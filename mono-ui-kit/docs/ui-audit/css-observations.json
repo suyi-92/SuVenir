@@ -1,0 +1,105 @@
+{
+  "scope": "Isolated Chromium DOM/CSS reproduction using unmodified original tokens.css and styles.css; NOT a full React app, Tauri, or Windows test.",
+  "source": "mono-ui-kit-source-20261020.zip",
+  "results": {
+    "light": {
+      "primary_default": {
+        "background": "rgb(32, 33, 38)",
+        "color": "rgb(255, 255, 255)",
+        "border": "rgb(32, 33, 38)",
+        "outline": "rgb(255, 255, 255) none 0px",
+        "outlineOffset": "0px",
+        "opacity": "1",
+        "width": 74.015625,
+        "height": 36
+      },
+      "primary_hover": {
+        "background": "rgb(240, 240, 242)",
+        "color": "rgb(255, 255, 255)",
+        "border": "rgb(32, 33, 38)",
+        "outline": "rgb(255, 255, 255) none 0px",
+        "outlineOffset": "0px",
+        "opacity": "0.88",
+        "width": 74.015625,
+        "height": 36
+      },
+      "input_focused": {
+        "background": "rgb(255, 255, 255)",
+        "color": "rgb(32, 33, 38)",
+        "border": "rgb(216, 216, 223)",
+        "outline": "rgb(85, 89, 104) solid 2px",
+        "outlineOffset": "2px",
+        "opacity": "1",
+        "width": 920,
+        "height": 36
+      },
+      "input_disabled": {
+        "background": "rgb(255, 255, 255)",
+        "color": "rgb(32, 33, 38)",
+        "border": "rgb(216, 216, 223)",
+        "outline": "rgb(32, 33, 38) none 0px",
+        "outlineOffset": "0px",
+        "opacity": "1",
+        "width": 920,
+        "height": 36
+      }
+    },
+    "dark": {
+      "primary_default": {
+        "background": "rgb(237, 237, 240)",
+        "color": "rgb(25, 25, 28)",
+        "border": "rgb(237, 237, 240)",
+        "outline": "rgb(25, 25, 28) none 0px",
+        "outlineOffset": "0px",
+        "opacity": "1",
+        "width": 74.015625,
+        "height": 36
+      },
+      "primary_hover": {
+        "background": "rgb(38, 38, 44)",
+        "color": "rgb(25, 25, 28)",
+        "border": "rgb(237, 237, 240)",
+        "outline": "rgb(25, 25, 28) none 0px",
+        "outlineOffset": "0px",
+        "opacity": "0.88",
+        "width": 74.015625,
+        "height": 36
+      },
+      "input_focused": {
+        "background": "rgb(25, 25, 28)",
+        "color": "rgb(239, 239, 241)",
+        "border": "rgb(59, 59, 69)",
+        "outline": "rgb(185, 189, 205) solid 2px",
+        "outlineOffset": "2px",
+        "opacity": "1",
+        "width": 920,
+        "height": 36
+      },
+      "input_disabled": {
+        "background": "rgb(25, 25, 28)",
+        "color": "rgb(239, 239, 241)",
+        "border": "rgb(59, 59, 69)",
+        "outline": "rgb(239, 239, 241) none 0px",
+        "outlineOffset": "0px",
+        "opacity": "1",
+        "width": 920,
+        "height": 36
+      }
+    },
+    "icon_button_dimensions": {
+      "background": "rgba(0, 0, 0, 0)",
+      "color": "rgb(102, 104, 112)",
+      "border": "rgba(0, 0, 0, 0)",
+      "outline": "rgb(102, 104, 112) none 0px",
+      "outlineOffset": "0px",
+      "opacity": "1",
+      "width": 42,
+      "height": 36
+    },
+    "loading_width": {
+      "before": 50.015625,
+      "after": 72.015625,
+      "delta": 22.0
+    }
+  }
+}

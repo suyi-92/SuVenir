@@ -1,0 +1,17 @@
+{
+  "uiVersion": "0.1.0",
+  "visualStatus": "draft-not-user-approved",
+  "build": "offline TypeScript transpile; not a Vite production build",
+  "sourceSha256": {
+    "packages/core/src/version.ts": "02f0eb24f05ae6e8c4afcadced0b9dd8131064204b8e7c070c2ea07cb034cea7",
+    "packages/core/src/icons.tsx": "3227e5b43745c97288222c8f175298d5434597efe9067c948e82e8a798c826e5",
+    "packages/core/src/components.tsx": "0e9c218c8dc6e96b5f6cde4760efa8162b05684f87e9866a22954b4aa2af6376",
+    "packages/core/src/patterns.tsx": "14be9484f13a65cc023a77226acd8b72d955f719fe78428e36bddb0991b9602a",
+    "packages/core/src/index.ts": "d61840ce5ba92d0b808eb14f11437bd3bcbc3731a6d53bda4c84cbfc93dbcf00",
+    "packages/core/src/styles.css": "0a489942474f3bd67018259b05d92d7009982dee88ec23eb468c0ad7f87d9ef5",
+    "packages/core/src/tokens.css": "10646a13debcc1c36c6f2e0f82b2e726f2a5ab4d3461a4a50ac8cbca760d05d0",
+    "apps/ui-lab/src/model.mjs": "072ded5cc02457fba8ca94d5e34a39547015abf505bbc9e18d80126f38eccae7",
+    "apps/ui-lab/src/App.tsx": "dc264a8707678476017e72c7adaf7099ef7bcd617b380fc1e1e6b8e41da086c6",
+    "apps/ui-lab/src/main.tsx": "368f2bc484dbf09bf88a4e5b711c5558399a95774db848d5cc01120b71baf403"
+  }
+}

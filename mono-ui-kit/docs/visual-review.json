@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "status": "draft",
+  "uiVersion": "0.1.0",
+  "approvedBy": null,
+  "approvedAt": null,
+  "referenceScreens": [
+    "preview/projects-light.png",
+    "preview/projects-dark.png",
+    "preview/settings-light.png",
+    "preview/create-dialog.png"
+  ],
+  "notes": "Initial generated-source screenshots. User has not approved this visual direction."
+}

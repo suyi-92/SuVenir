@@ -1,0 +1,15 @@
+{
+  "source_zip": "mono-ui-kit-source-20261020.zip",
+  "source_sha256": "1234eee9aa32db06abeee5f45722d9ef8da1f7a7c52ed7575a59fb1cd3889fe9",
+  "performed": [
+    "source inspection",
+    "inspection of supplied first-pass screenshots",
+    "isolated original CSS/DOM Chromium reproduction"
+  ],
+  "not_performed": [
+    "full app dependency install",
+    "full application E2E",
+    "Windows/Tauri validation",
+    "complete source repair"
+  ]
+}

@@ -1,0 +1,12 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {initialRecords,filterRecords,validateName,decodeRecords,isRecord} from '../apps/ui-lab/src/model.mjs';
+test('initial data are valid and unique',()=>{assert.equal(initialRecords.every(isRecord),true);assert.equal(new Set(initialRecords.map(x=>x.id)).size,initialRecords.length);});
+test('name validation trims whitespace',()=>assert.notEqual(validateName('   ',initialRecords),''));
+test('name validation detects case-insensitive duplicates',()=>assert.notEqual(validateName('desktop studio',initialRecords),''));
+test('name validation accepts a new name',()=>assert.equal(validateName('我的软件',initialRecords),''));
+test('name validation rejects overlong names',()=>assert.notEqual(validateName('a'.repeat(41),initialRecords),''));
+test('search combines name description and kind',()=>{assert.equal(filterRecords(initialRecords,'文件').length,1);assert.equal(filterRecords(initialRecords,'效率工具').length,2);});
+test('status and kind filters combine',()=>assert.equal(filterRecords(initialRecords,'','active','效率工具').length,2));
+test('empty results are represented as empty array',()=>assert.deepEqual(filterRecords(initialRecords,'not-found'),[]));
+test('null or corrupted storage falls back safely',()=>{assert.equal(decodeRecords(null).length,7);assert.equal(decodeRecords('not json').length,7);assert.equal(decodeRecords('[{}]').length,7);});
+test('an intentionally empty list is not reset',()=>assert.deepEqual(decodeRecords('[]'),[]));

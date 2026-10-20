@@ -1,0 +1,140 @@
+{
+  "clientDate": "2026-10-19",
+  "origin": "http://127.0.0.1:5173/",
+  "kind": "live-vite-browser-screenshots",
+  "visualStatus": "draft",
+  "viewports": [
+    {
+      "width": 1280,
+      "height": 880
+    },
+    {
+      "width": 960,
+      "height": 680
+    }
+  ],
+  "sources": {
+    "package.json": "bd3dfc7d669b09ea7050655522df24d943d384159b15a5cdb3b7bcf02a3321e9",
+    "package-lock.json": "3634bfdcfccb340a57b1327be31cda34d366b7104e82ddd20221e817b9b45a2a",
+    "apps/ui-lab/src/App.tsx": "dc264a8707678476017e72c7adaf7099ef7bcd617b380fc1e1e6b8e41da086c6",
+    "apps/ui-lab/src/main.tsx": "368f2bc484dbf09bf88a4e5b711c5558399a95774db848d5cc01120b71baf403",
+    "apps/ui-lab/src/model.mjs": "072ded5cc02457fba8ca94d5e34a39547015abf505bbc9e18d80126f38eccae7",
+    "apps/ui-lab/vite.config.ts": "2423ad22640ccc56aa020544c2186204978625b745db65e3995cdbef397a7174",
+    "apps/ui-lab/src-tauri/tauri.conf.json": "808e90e544cdf6947c3ab192e1842f704960f70aacbafe496698ce6c8f12e2b1",
+    "packages/core/src/components.tsx": "fdfd03274011ee1a8e6c791eb47aa41957f795455a7975d61c2eafcd822e0852",
+    "packages/core/src/patterns.tsx": "14be9484f13a65cc023a77226acd8b72d955f719fe78428e36bddb0991b9602a",
+    "packages/core/src/styles.css": "9d4508bda6971f94070f5c18f5244e77e50527f28be06492cdf59281a6f70660",
+    "packages/core/src/tokens.css": "10646a13debcc1c36c6f2e0f82b2e726f2a5ab4d3461a4a50ac8cbca760d05d0",
+    "packages/core/src/icons.tsx": "3227e5b43745c97288222c8f175298d5434597efe9067c948e82e8a798c826e5",
+    "packages/core/src/index.ts": "d61840ce5ba92d0b808eb14f11437bd3bcbc3731a6d53bda4c84cbfc93dbcf00",
+    "playwright.config.ts": "30503dda3b85c09161aa08e3b9eb4e41bd2682808e377cd812cc3d89e3c6d621",
+    "tests/e2e/workbench.spec.ts": "f9127b074f2ec3cd41447b45500155c0cbf2e118a2e2b842df1a1ae5bbba2b59"
+  },
+  "screenshots": {
+    "components-light.jpg": {
+      "size": [
+        1264,
+        1331
+      ],
+      "sha256": "04ebe3b6122e60cd37d54c5a00bf528a5a35c245a91eb184dd10b1fbea618bb9"
+    },
+    "create-dialog-dark.jpg": {
+      "size": [
+        1265,
+        870
+      ],
+      "sha256": "f2b220562a0d60890d88109fe1c591b3e2d150d7d729258d757295386b239d81"
+    },
+    "create-dialog-light.jpg": {
+      "size": [
+        1265,
+        870
+      ],
+      "sha256": "ed53022cd5bcf5a50b760204e10726fecb7f5260fe001af385a7245e6684ab6f"
+    },
+    "create-dialog-minimum-dark.jpg": {
+      "size": [
+        945,
+        669
+      ],
+      "sha256": "fb7be0d16cbe17d5db167b8575995eaa649b8070c3b0d40b123745ee048db8db"
+    },
+    "create-dialog-minimum-light.jpg": {
+      "size": [
+        945,
+        669
+      ],
+      "sha256": "9885f54a6e4943e76ee22ed40e4cca85c420e0bff9c65457a252e3cf2746fd3e"
+    },
+    "detail-dark.jpg": {
+      "size": [
+        1264,
+        1009
+      ],
+      "sha256": "fdb74944d1ebed70f50fb5db9b82032be64840fa50e9b419712342f9f31cf534"
+    },
+    "detail-light.jpg": {
+      "size": [
+        1264,
+        1009
+      ],
+      "sha256": "ce4a105c30748ee6ebb307bd3ebf3c478cb051c6e31ba1271e28b203dddba2af"
+    },
+    "projects-dark.jpg": {
+      "size": [
+        1264,
+        1009
+      ],
+      "sha256": "27093a0c9a390591495b5abdeb4fda56922a7dbe7696a585409f8990560e9f2f"
+    },
+    "projects-light.jpg": {
+      "size": [
+        1264,
+        1009
+      ],
+      "sha256": "416a974c50c764f69b134c2ad5ad391f29592ea613aec685c421be11bf023587"
+    },
+    "projects-minimum-dark.jpg": {
+      "size": [
+        944,
+        1018
+      ],
+      "sha256": "4000685b5edc8098251d753f3f8404020f10e117de8e26d4f970462a6913363e"
+    },
+    "projects-minimum-light.jpg": {
+      "size": [
+        944,
+        1018
+      ],
+      "sha256": "71f3bb453682a32d6208b4a3249fe2141dbd607a1be3a4b9c038f4072d3eef7a"
+    },
+    "settings-dark.jpg": {
+      "size": [
+        1264,
+        898
+      ],
+      "sha256": "ee4a306564ee634f928d65086046b9da1e1a1ceb2f2177b6be15b57095eef935"
+    },
+    "settings-light.jpg": {
+      "size": [
+        1264,
+        898
+      ],
+      "sha256": "fcf1adf932543684b4675582b44944eb53b066d64f8ea40d7b4907781a43c328"
+    },
+    "settings-minimum-dark.jpg": {
+      "size": [
+        944,
+        974
+      ],
+      "sha256": "5ae600000f720a3a4412a6ced8667b96337162599e6d188e9599069a436f131c"
+    },
+    "settings-minimum-light.jpg": {
+      "size": [
+        944,
+        974
+      ],
+      "sha256": "e5d931137bbd8756d4165573e1ce24db72697cc3cdf4e61494f8016b4a0e2365"
+    }
+  }
+}

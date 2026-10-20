@@ -1,0 +1,25 @@
+# Dependencies and generated build files.
+node_modules/
+**/dist/
+**/target/
+**/src-tauri/gen/
+*.tsbuildinfo
+
+# Temporary test and preview output.
+playwright-report/
+test-results/
+.preview-build/
+
+# Local settings and operating system files.
+**/.DS_Store
+Thumbs.db
+Desktop.ini
+*.local
+.env*
+!.env.example
+
+# Local source handoff archives.
+/mono-ui-kit-source*.zip
+/mono-ui-audit-and-codex-tasks.zip
+
+# Keep released .tgz files and lockfiles when deliberately committed.

@@ -1,0 +1,1783 @@
+     Running DevCommand (`cargo  run --no-default-features --color always --`)
+       Error Failed to parse version `2` for crate `tauri`
+    Updating crates.io index
+        Info Watching E:\11\SuVenir\mono-ui-kit\apps\ui-lab\src-tauri for changes...
+       Fetch 0 complete; 1 pending                        
+       Fetch 1 complete; 2 pending                        
+       Fetch 2 complete; 1 pending                        
+       Fetch 3 complete; 50 pending                       
+       Fetch 19 complete; 34 pending                      
+       Fetch 35 complete; 18 pending                      
+       Fetch 38 complete; 15 pending                      
+       Fetch 45 complete; 8 pending                       
+       Fetch 50 complete; 3 pending                       
+       Fetch 51 complete; 2 pending                       
+       Fetch 52 complete; 1 pending                       
+       Fetch 53 complete; 104 pending                     
+       Fetch 71 complete; 86 pending                      
+       Fetch 91 complete; 66 pending                      
+       Fetch 99 complete; 58 pending                      
+       Fetch 116 complete; 41 pending                     
+       Fetch 132 complete; 25 pending                     
+       Fetch 146 complete; 11 pending                     
+       Fetch 149 complete; 8 pending                      
+       Fetch 153 complete; 4 pending                      
+       Fetch 157 complete; 121 pending                    
+       Fetch 184 complete; 94 pending                     
+       Fetch 204 complete; 74 pending                     
+       Fetch 248 complete; 30 pending                     
+       Fetch 278 complete; 68 pending                     
+       Fetch 333 complete; 13 pending                     
+       Fetch 346 complete; 27 pending                     
+       Fetch 373 complete; 8 pending                      
+       Fetch 381 complete; 1 pending                      
+                                                            
+     Locking 407 packages to highest compatible versions
+      Adding brotli-decompressor v6.0.1 (available: v6.1.0)
+      Adding generic-array v0.14.7 (available: v0.14.9)
+      Adding toml v0.8.2 (available: v0.8.23)
+      Adding toml_datetime v0.6.3 (available: v0.6.11)
+      Adding toml_edit v0.20.2 (available: v0.20.7)
+ Downloading 0 crates                                     
+ Downloading 1 crate                                      
+ Downloading 2 crates                                     
+ Downloading 3 crates                                     
+ Downloading 4 crates                                     
+ Downloading 5 crates                                     
+ Downloading 6 crates                                     
+ Downloading 7 crates                                     
+ Downloading 8 crates                                     
+ Downloading 9 crates                                     
+ Downloading 10 crates                                    
+ Downloading 11 crates                                    
+ Downloading 12 crates                                    
+ Downloading 13 crates                                    
+ Downloading 14 crates                                    
+ Downloading 15 crates                                    
+ Downloading 16 crates                                    
+ Downloading 17 crates                                    
+ Downloading 18 crates                                    
+ Downloading 19 crates                                    
+ Downloading 20 crates                                    
+ Downloading 21 crates                                    
+ Downloading 22 crates                                    
+ Downloading 23 crates                                    
+ Downloading 24 crates                                    
+ Downloading 25 crates                                    
+ Downloading 26 crates                                    
+ Downloading 27 crates                                    
+ Downloading 28 crates                                    
+ Downloading 29 crates                                    
+ Downloading 30 crates                                    
+ Downloading 31 crates                                    
+ Downloading 32 crates                                    
+ Downloading 33 crates                                    
+ Downloading 34 crates                                    
+ Downloading 35 crates                                    
+ Downloading 36 crates                                    
+ Downloading 37 crates                                    
+ Downloading 38 crates                                    
+ Downloading 39 crates                                    
+ Downloading 40 crates                                    
+ Downloading 41 crates                                    
+ Downloading 42 crates                                    
+ Downloading 43 crates                                    
+ Downloading 44 crates                                    
+ Downloading 45 crates                                    
+ Downloading 46 crates                                    
+ Downloading 47 crates                                    
+ Downloading 48 crates                                    
+ Downloading 49 crates                                    
+ Downloading 50 crates                                    
+ Downloading 51 crates                                    
+ Downloading 52 crates                                    
+ Downloading 53 crates                                    
+ Downloading 54 crates                                    
+ Downloading 55 crates                                    
+ Downloading 56 crates                                    
+ Downloading 57 crates                                    
+ Downloading 58 crates                                    
+ Downloading 59 crates                                    
+ Downloading 60 crates                                    
+ Downloading 61 crates                                    
+ Downloading 62 crates                                    
+ Downloading 63 crates                                    
+ Downloading 64 crates                                    
+ Downloading 65 crates                                    
+ Downloading 66 crates                                    
+ Downloading 67 crates                                    
+ Downloading 68 crates                                    
+ Downloading 69 crates                                    
+ Downloading 70 crates                                    
+ Downloading 71 crates                                    
+ Downloading 72 crates                                    
+ Downloading 73 crates                                    
+ Downloading 74 crates                                    
+ Downloading 75 crates                                    
+ Downloading 76 crates                                    
+ Downloading 77 crates                                    
+ Downloading 78 crates                                    
+ Downloading 79 crates                                    
+ Downloading 80 crates                                    
+ Downloading 81 crates                                    
+ Downloading 82 crates                                    
+ Downloading 83 crates                                    
+ Downloading 84 crates                                    
+ Downloading 85 crates                                    
+ Downloading 86 crates                                    
+ Downloading 87 crates                                    
+ Downloading 88 crates                                    
+ Downloading 89 crates                                    
+ Downloading 90 crates                                    
+ Downloading 91 crates                                    
+ Downloading 92 crates                                    
+ Downloading 93 crates                                    
+ Downloading 94 crates                                    
+ Downloading 95 crates                                    
+ Downloading 96 crates                                    
+ Downloading 97 crates                                    
+ Downloading 98 crates                                    
+ Downloading 99 crates                                    
+ Downloading 100 crates                                   
+ Downloading 101 crates                                   
+ Downloading 102 crates                                   
+ Downloading 103 crates                                   
+ Downloading 104 crates                                   
+ Downloading 105 crates                                   
+ Downloading 106 crates                                   
+ Downloading 107 crates                                   
+ Downloading 108 crates                                   
+ Downloading 109 crates                                   
+ Downloading 110 crates                                   
+ Downloading 111 crates                                   
+ Downloading 112 crates                                   
+ Downloading 113 crates                                   
+ Downloading 114 crates                                   
+ Downloading 115 crates                                   
+ Downloading 116 crates                                   
+ Downloading 117 crates                                   
+ Downloading 118 crates                                   
+ Downloading 119 crates                                   
+ Downloading 120 crates                                   
+ Downloading 121 crates                                   
+ Downloading 122 crates                                   
+ Downloading 123 crates                                   
+ Downloading 124 crates                                   
+ Downloading 125 crates                                   
+ Downloading 126 crates                                   
+ Downloading 127 crates                                   
+ Downloading 128 crates                                   
+ Downloading 129 crates                                   
+ Downloading 130 crates                                   
+ Downloading 131 crates                                   
+ Downloading 132 crates                                   
+ Downloading 133 crates                                   
+ Downloading 134 crates                                   
+ Downloading 135 crates                                   
+ Downloading 136 crates                                   
+ Downloading 137 crates                                   
+ Downloading 138 crates                                   
+ Downloading 139 crates                                   
+ Downloading 140 crates                                   
+ Downloading 141 crates                                   
+ Downloading 142 crates                                   
+ Downloading 143 crates                                   
+ Downloading 144 crates                                   
+ Downloading 145 crates                                   
+ Downloading 146 crates                                   
+ Downloading 147 crates                                   
+ Downloading 148 crates                                   
+ Downloading 149 crates                                   
+ Downloading 150 crates                                   
+ Downloading 151 crates                                   
+ Downloading 152 crates                                   
+ Downloading 153 crates                                   
+ Downloading 154 crates                                   
+ Downloading 155 crates                                   
+ Downloading 156 crates                                   
+ Downloading 157 crates                                   
+ Downloading 158 crates                                   
+ Downloading 159 crates                                   
+ Downloading 160 crates                                   
+ Downloading 161 crates                                   
+ Downloading 162 crates                                   
+ Downloading 163 crates                                   
+ Downloading 164 crates                                   
+ Downloading 165 crates                                   
+ Downloading 166 crates                                   
+ Downloading 167 crates                                   
+ Downloading 168 crates                                   
+ Downloading 169 crates                                   
+ Downloading 170 crates                                   
+ Downloading 171 crates                                   
+ Downloading 172 crates                                   
+ Downloading 173 crates                                   
+ Downloading 174 crates                                   
+ Downloading 175 crates                                   
+ Downloading 176 crates                                   
+ Downloading 177 crates                                   
+ Downloading 178 crates                                   
+ Downloading 179 crates                                   
+ Downloading 180 crates                                   
+ Downloading 181 crates                                   
+ Downloading 182 crates                                   
+ Downloading 183 crates                                   
+ Downloading 184 crates                                   
+ Downloading 185 crates                                   
+ Downloading 186 crates                                   
+ Downloading 187 crates                                   
+ Downloading 188 crates                                   
+ Downloading 189 crates                                   
+ Downloading 190 crates                                   
+ Downloading 191 crates                                   
+ Downloading 192 crates                                   
+ Downloading 193 crates                                   
+ Downloading 194 crates                                   
+ Downloading 195 crates                                   
+ Downloading 196 crates                                   
+ Downloading 197 crates                                   
+ Downloading 198 crates                                   
+ Downloading 199 crates                                   
+ Downloading 200 crates                                   
+ Downloading 201 crates                                   
+ Downloading 202 crates                                   
+ Downloading 203 crates                                   
+ Downloading 204 crates                                   
+ Downloading 205 crates                                   
+ Downloading 206 crates                                   
+ Downloading 207 crates                                   
+ Downloading 208 crates                                   
+ Downloading 209 crates                                   
+ Downloading 210 crates                                   
+ Downloading 211 crates                                   
+ Downloading 212 crates                                   
+ Downloading 213 crates                                   
+ Downloading 214 crates                                   
+ Downloading 215 crates                                   
+ Downloading 216 crates                                   
+ Downloading 217 crates                                   
+ Downloading 218 crates                                   
+ Downloading 219 crates                                   
+ Downloading 220 crates                                   
+ Downloading 221 crates                                   
+ Downloading 222 crates                                   
+ Downloading 223 crates                                   
+ Downloading 224 crates                                   
+ Downloading 225 crates                                   
+ Downloading 226 crates                                   
+ Downloading 227 crates                                   
+ Downloading 228 crates                                   
+ Downloading 229 crates                                   
+ Downloading 230 crates                                   
+ Downloading 231 crates                                   
+ Downloading 232 crates                                   
+ Downloading 233 crates                                   
+ Downloading 234 crates                                   
+ Downloading 235 crates                                   
+ Downloading 236 crates                                   
+ Downloading 237 crates                                   
+ Downloading 238 crates                                   
+ Downloading 239 crates                                   
+ Downloading 240 crates                                   
+ Downloading 241 crates                                   
+ Downloading 242 crates                                   
+ Downloading 243 crates                                   
+                                                            
+  Downloaded servo_arc v0.4.3
+ Downloading 242 crates                                   
+                                                            
+  Downloaded raw-window-handle v0.6.2
+ Downloading 241 crates, remaining bytes: 137.4KiB        
+                                                            
+  Downloaded same-file v1.0.6
+ Downloading 240 crates, remaining bytes: 165.8KiB        
+                                                            
+  Downloaded rustc-hash v2.1.3
+ Downloading 239 crates, remaining bytes: 133.8KiB        
+                                                            
+  Downloaded adler2 v2.0.1
+ Downloading 238 crates, remaining bytes: 25.0MiB         
+                                                            
+  Downloaded ref-cast-impl v1.0.27
+ Downloading 237 crates, remaining bytes: 24.9MiB         
+                                                            
+  Downloaded rustc_version v0.4.1
+ Downloading 236 crates, remaining bytes: 24.9MiB         
+                                                            
+  Downloaded serde_spanned v1.1.2
+ Downloading 235 crates, remaining bytes: 24.9MiB         
+                                                            
+  Downloaded ref-cast v1.0.27
+ Downloading 234 crates, remaining bytes: 24.8MiB         
+                                                            
+  Downloaded strsim v0.11.1
+ Downloading 233 crates, remaining bytes: 24.8MiB         
+                                                            
+  Downloaded windows-threading v0.2.1
+ Downloading 232 crates, remaining bytes: 24.7MiB         
+                                                            
+  Downloaded siphasher v1.0.4
+ Downloading 231 crates, remaining bytes: 24.7MiB         
+                                                            
+  Downloaded string_cache_codegen v0.6.1
+ Downloading 230 crates, remaining bytes: 24.6MiB         
+                                                            
+  Downloaded serialize-to-javascript v0.1.2
+ Downloading 229 crates, remaining bytes: 24.6MiB         
+                                                            
+  Downloaded serialize-to-javascript-impl v0.1.2
+ Downloading 228 crates, remaining bytes: 24.5MiB         
+                                                            
+  Downloaded static_vcruntime v3.0.0
+ Downloading 227 crates, remaining bytes: 24.5MiB         
+                                                            
+  Downloaded num-conv v0.2.2
+ Downloading 226 crates, remaining bytes: 24.4MiB         
+                                                            
+  Downloaded new_debug_unreachable v1.0.6
+ Downloading 225 crates, remaining bytes: 24.4MiB         
+                                                            
+  Downloaded winapi-util v0.1.11
+ Downloading 224 crates, remaining bytes: 24.3MiB         
+                                                            
+  Downloaded time-core v0.1.9
+ Downloading 223 crates, remaining bytes: 24.2MiB         
+                                                            
+  Downloaded webview2-com-macros v0.8.1
+ Downloading 222 crates, remaining bytes: 24.1MiB         
+                                                            
+  Downloaded typeid v1.0.3
+ Downloading 221 crates, remaining bytes: 24.1MiB         
+                                                            
+  Downloaded version_check v0.9.5
+ Downloading 220 crates, remaining bytes: 24.0MiB         
+                                                            
+  Downloaded utf8_iter v1.0.4
+ Downloading 219 crates, remaining bytes: 24.0MiB         
+                                                            
+  Downloaded windows-result v0.4.1
+ Downloading 218 crates, remaining bytes: 23.8MiB         
+                                                            
+  Downloaded windows-numerics v0.3.1
+ Downloading 217 crates, remaining bytes: 23.7MiB         
+                                                            
+  Downloaded windows-strings v0.5.1
+ Downloading 216 crates, remaining bytes: 23.7MiB         
+                                                            
+  Downloaded windows-implement v0.60.2
+ Downloading 215 crates, remaining bytes: 23.3MiB         
+                                                            
+  Downloaded windows-link v0.2.1
+ Downloading 214 crates, remaining bytes: 25.0MiB         
+                                                            
+  Downloaded stable_deref_trait v1.2.1
+ Downloading 213 crates, remaining bytes: 24.9MiB         
+                                                            
+  Downloaded vswhom v0.1.0
+ Downloading 212 crates, remaining bytes: 24.7MiB         
+                                                            
+  Downloaded schemars_derive v0.8.22
+ Downloading 211 crates, remaining bytes: 24.6MiB         
+                                                            
+  Downloaded num-traits v0.2.19
+ Downloading 210 crates, remaining bytes: 24.4MiB         
+                                                            
+  Downloaded scopeguard v1.2.0
+ Downloading 209 crates, remaining bytes: 24.0MiB         
+                                                            
+  Downloaded serde-untagged v0.1.9
+ Downloading 208 crates, remaining bytes: 23.9MiB         
+                                                            
+  Downloaded serde_repr v0.1.21
+ Downloading 207 crates, remaining bytes: 23.7MiB         
+                                                            
+  Downloaded string_cache v0.9.0
+ Downloading 206 crates, remaining bytes: 23.4MiB         
+                                                            
+  Downloaded powerfmt v0.2.1
+ Downloading 205 crates, remaining bytes: 26.4MiB         
+                                                            
+  Downloaded shlex v2.0.1
+ Downloading 204 crates, remaining bytes: 26.3MiB         
+                                                            
+  Downloaded simd-adler32 v0.3.10
+ Downloading 203 crates, remaining bytes: 26.2MiB         
+                                                            
+  Downloaded synstructure v0.14.0
+ Downloading 202 crates, remaining bytes: 26.1MiB         
+                                                            
+  Downloaded windows-interface v0.59.3
+ Downloading 201 crates, remaining bytes: 26.1MiB         
+                                                            
+  Downloaded toml_datetime v1.1.2+spec-1.1.0
+ Downloading 200 crates, remaining bytes: 26.1MiB         
+                                                            
+  Downloaded tinystr v0.8.4
+ Downloading 199 crates, remaining bytes: 26.1MiB         
+                                                            
+  Downloaded web-time v1.1.0
+ Downloading 198 crates, remaining bytes: 26.1MiB         
+                                                            
+  Downloaded windows-collections v0.3.2
+ Downloading 197 crates, remaining bytes: 26.0MiB         
+                                                            
+  Downloaded toml_writer v1.1.3+spec-1.1.0
+ Downloading 196 crates, remaining bytes: 25.5MiB         
+                                                            
+  Downloaded web_atoms v0.2.6
+ Downloading 195 crates, remaining bytes: 25.3MiB         
+                                                            
+  Downloaded vswhom-sys v0.1.3
+ Downloading 194 crates, remaining bytes: 25.2MiB         
+                                                            
+  Downloaded walkdir v2.5.0
+ Downloading 193 crates, remaining bytes: 25.1MiB         
+                                                            
+  Downloaded webview2-com v0.39.1
+ Downloading 192 crates, remaining bytes: 24.9MiB         
+                                                            
+  Downloaded windows-future v0.3.2
+ Downloading 191 crates, remaining bytes: 24.8MiB         
+                                                            
+  Downloaded sha2 v0.10.9
+ Downloading 190 crates, remaining bytes: 24.7MiB         
+                                                            
+  Downloaded thiserror-impl v2.0.21
+ Downloading 189 crates, remaining bytes: 24.5MiB         
+                                                            
+  Downloaded tauri-winres v0.3.7
+ Downloading 188 crates, remaining bytes: 24.4MiB         
+                                                            
+  Downloaded thiserror v2.0.21
+ Downloading 187 crates, remaining bytes: 24.3MiB         
+                                                            
+  Downloaded semver v1.0.28
+ Downloading 186 crates, remaining bytes: 23.6MiB         
+                                                            
+  Downloaded serde_with_macros v3.24.0
+ Downloading 185 crates, remaining bytes: 23.5MiB         
+                                                            
+  Downloaded serde_derive_internals v0.29.1
+ Downloading 184 crates, remaining bytes: 23.3MiB         
+                                                            
+  Downloaded smallvec v1.16.3
+ Downloading 183 crates, remaining bytes: 23.2MiB         
+                                                            
+  Downloaded time-macros v0.2.32
+ Downloading 182 crates, remaining bytes: 23.1MiB         
+                                                            
+  Downloaded tendril v0.5.1
+ Downloading 181 crates, remaining bytes: 22.9MiB         
+                                                            
+  Downloaded unicode-ident v1.0.27
+ Downloading 180 crates, remaining bytes: 22.9MiB         
+                                                            
+  Downloaded windows-core v0.62.2
+ Downloading 179 crates, remaining bytes: 22.7MiB         
+                                                            
+  Downloaded urlpattern v0.6.0
+ Downloading 178 crates, remaining bytes: 22.4MiB         
+                                                            
+  Downloaded tauri-build v2.7.3
+ Downloading 177 crates, remaining bytes: 22.2MiB         
+                                                            
+  Downloaded tauri-macros v2.7.3
+ Downloading 176 crates, remaining bytes: 22.0MiB         
+                                                            
+  Downloaded option-ext v0.2.0
+ Downloading 175 crates, remaining bytes: 21.9MiB         
+                                                            
+  Downloaded serde_derive v1.0.229
+ Downloading 174 crates, remaining bytes: 21.9MiB         
+                                                            
+  Downloaded softbuffer v0.4.8
+ Downloading 173 crates, remaining bytes: 21.6MiB         
+                                                            
+  Downloaded socket2 v0.6.5
+ Downloading 172 crates, remaining bytes: 21.4MiB         
+                                                            
+  Downloaded tauri-runtime v2.12.2
+ Downloading 171 crates, remaining bytes: 21.3MiB         
+                                                            
+  Downloaded toml_parser v1.1.5+spec-1.1.0
+ Downloading 170 crates, remaining bytes: 21.2MiB         
+                                                            
+  Downloaded tinyvec v1.13.3
+ Downloading 169 crates, remaining bytes: 21.0MiB         
+                                                            
+  Downloaded tray-icon v0.25.1
+ Downloading 168 crates, remaining bytes: 21.0MiB         
+                                                            
+  Downloaded tauri-codegen v2.7.3
+ Downloading 167 crates, remaining bytes: 20.8MiB         
+                                                            
+  Downloaded windows-version v0.1.7
+ Downloading 166 crates, remaining bytes: 20.7MiB         
+                                                            
+  Downloaded tracing-core v0.1.36
+ Downloading 165 crates, remaining bytes: 20.6MiB         
+                                                            
+  Downloaded toml v1.1.8+spec-1.1.0
+ Downloading 164 crates, remaining bytes: 20.5MiB         
+                                                            
+  Downloaded serde_core v1.0.229
+ Downloading 163 crates, remaining bytes: 20.3MiB         
+                                                            
+  Downloaded schemars v0.8.22
+ Downloading 162 crates, remaining bytes: 20.3MiB         
+                                                            
+  Downloaded selectors v0.38.0
+ Downloading 161 crates, remaining bytes: 20.6MiB         
+                                                            
+  Downloaded tauri-runtime-wry v2.12.2
+ Downloading 160 crates, remaining bytes: 20.4MiB         
+                                                            
+  Downloaded uuid v1.28.0
+ Downloading 159 crates, remaining bytes: 20.2MiB         
+                                                            
+  Downloaded schemars v0.9.0
+ Downloading 158 crates, remaining bytes: 19.9MiB         
+                                                            
+  Downloaded schemars v1.2.3
+ Downloading 157 crates, remaining bytes: 18.4MiB         
+                                                            
+  Downloaded serde v1.0.229
+ Downloading 156 crates, remaining bytes: 18.0MiB         
+                                                            
+  Downloaded url v2.5.8
+ Downloading 155 crates, remaining bytes: 18.0MiB         
+                                                            
+  Downloaded zerofrom-derive v0.1.8
+ Downloading 154 crates, remaining bytes: 18.0MiB         
+                                                            
+  Downloaded alloc-no-stdlib v3.0.0
+ Downloading 153 crates, remaining bytes: 18.0MiB         
+                                                            
+  Downloaded phf_generator v0.13.1
+ Downloading 152 crates, remaining bytes: 18.0MiB         
+                                                            
+  Downloaded yoke-derive v0.8.4
+ Downloading 151 crates, remaining bytes: 17.9MiB         
+                                                            
+  Downloaded phf_shared v0.13.1
+ Downloading 150 crates, remaining bytes: 17.8MiB         
+                                                            
+  Downloaded zerofrom v0.1.8
+ Downloading 149 crates, remaining bytes: 17.7MiB         
+                                                            
+  Downloaded phf_codegen v0.13.1
+ Downloading 148 crates, remaining bytes: 16.9MiB         
+                                                            
+  Downloaded potential_utf v0.1.6
+ Downloading 147 crates, remaining bytes: 15.8MiB         
+                                                            
+  Downloaded regex v1.13.1
+ Downloading 146 crates, remaining bytes: 15.2MiB         
+                                                            
+  Downloaded typenum v1.20.1
+ Downloading 145 crates, remaining bytes: 14.8MiB         
+                                                            
+  Downloaded unicode-segmentation v1.13.3
+ Downloading 144 crates, remaining bytes: 14.8MiB         
+                                                            
+  Downloaded cfg-if v1.0.5
+ Downloading 143 crates, remaining bytes: 14.8MiB         
+                                                            
+  Downloaded jiff-core v0.1.1
+ Downloading 142 crates, remaining bytes: 14.8MiB         
+                                                            
+  Downloaded block-buffer v0.10.4
+ Downloading 141 crates, remaining bytes: 14.8MiB         
+                                                            
+  Downloaded fnv v1.0.7
+ Downloading 140 crates, remaining bytes: 14.8MiB         
+                                                            
+  Downloaded lock_api v0.4.14
+ Downloading 139 crates, remaining bytes: 14.8MiB         
+                                                            
+  Downloaded jsonptr v0.7.1
+ Downloading 138 crates, remaining bytes: 14.8MiB         
+                                                            
+  Downloaded serde_json v1.0.154
+ Downloading 137 crates, remaining bytes: 14.8MiB         
+                                                            
+  Downloaded alloc-stdlib v0.3.0
+ Downloading 136 crates, remaining bytes: 13.0MiB         
+                                                            
+  Downloaded tauri-utils v2.10.2
+ Downloading 135 crates, remaining bytes: 12.3MiB         
+                                                            
+  Downloaded crypto-common v0.1.7
+ Downloading 134 crates, remaining bytes: 12.0MiB         
+                                                            
+  Downloaded darling_macro v0.24.1
+ Downloading 133 crates, remaining bytes: 12.0MiB         
+                                                            
+  Downloaded mime v0.3.17
+ Downloading 132 crates, remaining bytes: 11.9MiB         
+                                                            
+  Downloaded cpufeatures v0.2.17
+ Downloading 131 crates, remaining bytes: 11.9MiB         
+                                                            
+  Downloaded cssparser-macros v0.7.1
+ Downloading 130 crates, remaining bytes: 11.8MiB         
+                                                            
+  Downloaded dirs v7.0.0
+ Downloading 129 crates, remaining bytes: 11.8MiB         
+                                                            
+  Downloaded equivalent v1.0.3
+ Downloading 128 crates, remaining bytes: 11.3MiB         
+                                                            
+  Downloaded dtoa-short v0.3.5
+ Downloading 127 crates, remaining bytes: 11.1MiB         
+                                                            
+  Downloaded dyn-clone v1.0.20
+ Downloading 126 crates, remaining bytes: 11.1MiB         
+                                                            
+  Downloaded dunce v1.0.5
+ Downloading 125 crates, remaining bytes: 10.9MiB         
+                                                            
+  Downloaded dirs-sys v0.5.0
+ Downloading 124 crates, remaining bytes: 10.8MiB         
+                                                            
+  Downloaded percent-encoding v2.3.2
+ Downloading 123 crates, remaining bytes: 10.6MiB         
+                                                            
+  Downloaded serde_with v3.24.0
+ Downloading 122 crates, remaining bytes: 10.5MiB         
+                                                            
+  Downloaded precomputed-hash v0.1.1
+ Downloading 121 crates, remaining bytes: 8.8MiB          
+                                                            
+  Downloaded bit-set v0.8.0
+ Downloading 120 crates, remaining bytes: 8.7MiB          
+                                                            
+  Downloaded dpi v0.1.2
+ Downloading 119 crates, remaining bytes: 8.5MiB          
+                                                            
+  Downloaded phf v0.13.1
+ Downloading 118 crates, remaining bytes: 8.4MiB          
+                                                            
+  Downloaded zerovec-derive v0.11.6
+ Downloading 117 crates, remaining bytes: 8.1MiB          
+                                                            
+  Downloaded phf_macros v0.13.1
+ Downloading 116 crates, remaining bytes: 7.8MiB          
+                                                            
+  Downloaded writeable v0.6.4
+ Downloading 115 crates, remaining bytes: 7.6MiB          
+                                                            
+  Downloaded parking_lot_core v0.9.12
+ Downloading 114 crates, remaining bytes: 7.1MiB          
+                                                            
+  Downloaded pin-project-lite v0.2.17
+ Downloading 113 crates, remaining bytes: 6.8MiB          
+                                                            
+  Downloaded cargo-platform v0.1.9
+ Downloading 112 crates, remaining bytes: 6.0MiB          
+                                                            
+  Downloaded bit-vec v0.8.0
+ Downloading 111 crates, remaining bytes: 5.8MiB          
+                                                            
+  Downloaded bitflags v1.3.2
+ Downloading 110 crates, remaining bytes: 5.6MiB          
+                                                            
+  Downloaded byteorder v1.5.0
+ Downloading 109 crates, remaining bytes: 5.2MiB          
+                                                            
+  Downloaded defmt-parser v1.1.0
+ Downloading 108 crates, remaining bytes: 5.1MiB          
+                                                            
+  Downloaded defmt-macros v1.2.0
+ Downloading 107 crates, remaining bytes: 5.0MiB          
+                                                            
+  Downloaded displaydoc v0.2.7
+ Downloading 106 crates, remaining bytes: 4.3MiB          
+                                                            
+  Downloaded foldhash v0.2.0
+ Downloading 105 crates, remaining bytes: 4.1MiB          
+                                                            
+  Downloaded deranged v0.5.9
+ Downloading 104 crates, remaining bytes: 3.9MiB          
+                                                            
+  Downloaded cargo_metadata v0.19.2
+ Downloading 103 crates, remaining bytes: 3.8MiB          
+                                                            
+  Downloaded bs58 v0.5.1
+ Downloading 102 crates, remaining bytes: 3.6MiB          
+                                                            
+  Downloaded autocfg v1.5.1
+ Downloading 101 crates, remaining bytes: 3.3MiB          
+                                                            
+  Downloaded embed-resource v3.0.12
+ Downloading 100 crates, remaining bytes: 3.1MiB          
+                                                            
+  Downloaded digest v0.10.7
+ Downloading 99 crates, remaining bytes: 2.9MiB           
+                                                            
+  Downloaded find-msvc-tools v0.1.15
+ Downloading 98 crates, remaining bytes: 2.6MiB           
+                                                            
+  Downloaded fastrand v2.5.0
+ Downloading 97 crates, remaining bytes: 2.4MiB           
+                                                            
+  Downloaded erased-serde v0.4.10
+ Downloading 96 crates, remaining bytes: 2.3MiB           
+                                                            
+  Downloaded yoke v0.8.3
+ Downloading 95 crates, remaining bytes: 1.9MiB           
+                                                            
+  Downloaded once_cell v1.21.4
+ Downloading 94 crates, remaining bytes: 1.7MiB           
+                                                            
+  Downloaded dtoa v1.0.11
+ Downloading 93 crates, remaining bytes: 1.5MiB           
+                                                            
+  Downloaded quote v1.0.47
+ Downloading 92 crates, remaining bytes: 1.4MiB           
+                                                            
+  Downloaded parking_lot v0.12.5
+ Downloading 91 crates, remaining bytes: 1.1MiB           
+                                                            
+  Downloaded infer v0.22.0
+ Downloading 90 crates, remaining bytes: 893.2KiB         
+                                                            
+  Downloaded winreg v0.56.0
+ Downloading 89 crates, remaining bytes: 609.2KiB         
+                                                            
+  Downloaded zmij v1.0.23
+ Downloading 88 crates, remaining bytes: 277.2KiB         
+                                                            
+  Downloaded camino v1.2.6
+ Downloading 87 crates, remaining bytes: 113.2KiB         
+                                                            
+  Downloaded cargo_toml v1.0.1
+ Downloading 86 crates, remaining bytes: 9.2KiB           
+                                                            
+  Downloaded defmt v1.2.0
+ Downloading 85 crates                                    
+                                                            
+  Downloaded crossbeam-utils v0.8.23
+ Downloading 84 crates                                    
+                                                            
+  Downloaded crc32fast v1.5.2
+ Downloading 83 crates                                    
+                                                            
+  Downloaded cookie v0.18.2
+ Downloading 82 crates                                    
+                                                            
+  Downloaded fdeflate v0.3.7
+ Downloading 81 crates                                    
+                                                            
+  Downloaded anyhow v1.0.104
+ Downloading 80 crates                                    
+                                                            
+  Downloaded bitflags v2.13.2
+ Downloading 79 crates                                    
+                                                            
+  Downloaded darling v0.24.1
+ Downloading 78 crates                                    
+                                                            
+  Downloaded proc-macro2 v1.0.107
+ Downloading 77 crates                                    
+                                                            
+  Downloaded ctor v1.0.13
+ Downloading 76 crates                                    
+                                                            
+  Downloaded cssparser v0.37.0
+ Downloading 75 crates                                    
+                                                            
+  Downloaded bytes v1.12.1
+ Downloading 74 crates                                    
+                                                            
+  Downloaded flate2 v1.1.10
+ Downloading 73 crates                                    
+                                                            
+  Downloaded idna_adapter v1.2.2
+ Downloading 72 crates                                    
+                                                            
+  Downloaded plist v1.10.2
+ Downloading 71 crates                                    
+                                                            
+  Downloaded icu_provider v2.3.1
+ Downloading 70 crates                                    
+                                                            
+  Downloaded itoa v1.0.18
+ Downloading 69 crates                                    
+                                                            
+  Downloaded zerotrie v0.2.5
+ Downloading 68 crates                                    
+                                                            
+  Downloaded darling_core v0.24.1
+ Downloading 67 crates                                    
+                                                            
+  Downloaded derive_more v2.1.1
+ Downloading 66 crates                                    
+                                                            
+  Downloaded cfb v0.14.0
+ Downloading 65 crates                                    
+                                                            
+  Downloaded icu_locale_core v2.3.0
+ Downloading 64 crates                                    
+                                                            
+  Downloaded form_urlencoded v1.2.2
+ Downloading 63 crates                                    
+                                                            
+  Downloaded derive_more-impl v2.1.1
+ Downloading 62 crates                                    
+                                                            
+  Downloaded crossbeam-channel v0.5.17
+ Downloading 61 crates                                    
+                                                            
+  Downloaded base64 v0.23.1
+ Downloading 60 crates                                    
+                                                            
+  Downloaded dom_query v0.28.0
+ Downloading 59 crates                                    
+                                                            
+  Downloaded png v0.17.16
+ Downloading 58 crates                                    
+                                                            
+  Downloaded glob v0.3.4
+ Downloading 57 crates                                    
+                                                            
+  Downloaded muda v0.20.0
+ Downloading 56 crates                                    
+                                                            
+  Downloaded time v0.3.55
+ Downloading 55 crates                                    
+                                                            
+  Downloaded jiff-tzdb-platform v0.1.3
+ Downloading 54 crates                                    
+                                                            
+  Downloaded syn v2.0.119
+ Downloading 53 crates                                    
+                                                            
+  Downloaded zerovec v0.11.8
+ Downloading 52 crates                                    
+                                                            
+  Downloaded cc v1.9.0
+ Downloading 51 crates                                    
+                                                            
+  Downloaded png v0.18.1
+ Downloading 50 crates                                    
+                                                            
+  Downloaded winnow v1.0.4
+ Downloading 49 crates                                    
+                                                            
+  Downloaded wry v0.57.0
+ Downloading 48 crates                                    
+                                                            
+  Downloaded aho-corasick v1.1.5
+ Downloading 47 crates                                    
+                                                            
+  Downloaded zlib-rs v0.6.8
+ Downloading 46 crates                                    
+                                                            
+  Downloaded quick-xml v0.42.0
+ Downloading 45 crates                                    
+                                                            
+  Downloaded brotli-decompressor v6.0.1
+ Downloading 44 crates                                    
+                                                            
+  Downloaded chrono v0.4.45
+ Downloading 43 crates                                    
+                                                            
+  Downloaded brotli v9.0.0
+ Downloading 42 crates, extracting brotli ...             
+                                                            
+  Downloaded heck v0.5.0
+ Downloading 41 crates                                    
+                                                            
+  Downloaded litemap v0.8.3
+ Downloading 40 crates                                    
+                                                            
+  Downloaded tauri v2.12.4
+ Downloading 39 crates                                    
+                                                            
+  Downloaded generic-array v0.14.7
+ Downloading 38 crates                                    
+                                                            
+  Downloaded hex v0.4.3
+ Downloading 37 crates                                    
+                                                            
+  Downloaded syn v3.0.9
+ Downloading 36 crates                                    
+                                                            
+  Downloaded json-patch v4.2.0
+ Downloading 35 crates                                    
+                                                            
+  Downloaded markup5ever v0.39.0
+ Downloading 34 crates                                    
+                                                            
+  Downloaded tao v0.37.1
+ Downloading 33 crates                                    
+                                                            
+  Downloaded icu_collections v2.3.0
+ Downloading 32 crates                                    
+                                                            
+  Downloaded getrandom v0.3.4
+ Downloading 31 crates                                    
+                                                            
+  Downloaded ident_case v1.0.1
+ Downloading 30 crates                                    
+                                                            
+  Downloaded hashbrown v0.12.3
+ Downloading 29 crates                                    
+                                                            
+  Downloaded miniz_oxide v0.8.9
+ Downloading 28 crates                                    
+                                                            
+  Downloaded indexmap v1.9.3
+ Downloading 27 crates                                    
+                                                            
+  Downloaded regex-syntax v0.8.11
+ Downloading 26 crates                                    
+                                                            
+  Downloaded icu_properties v2.3.0
+ Downloading 25 crates                                    
+                                                            
+  Downloaded html5ever v0.39.0
+ Downloading 24 crates                                    
+                                                            
+  Downloaded icu_normalizer_data v2.3.0
+ Downloading 23 crates                                    
+                                                            
+  Downloaded miniz_oxide v0.9.1
+ Downloading 22 crates                                    
+                                                            
+  Downloaded keyboard-types v0.8.3
+ Downloading 21 crates                                    
+                                                            
+  Downloaded getrandom v0.4.3
+ Downloading 20 crates                                    
+                                                            
+  Downloaded log v0.4.34
+ Downloading 19 crates                                    
+                                                            
+  Downloaded indexmap v2.14.2
+ Downloading 18 crates                                    
+                                                            
+  Downloaded jiff-tzdb v0.1.9
+ Downloading 17 crates                                    
+                                                            
+  Downloaded idna v1.1.0
+ Downloading 16 crates                                    
+                                                            
+  Downloaded memchr v2.8.3
+ Downloading 15 crates                                    
+                                                            
+  Downloaded ico v0.5.0
+ Downloading 14 crates                                    
+                                                            
+  Downloaded http v1.5.0
+ Downloading 13 crates                                    
+                                                            
+  Downloaded mio v1.2.4
+ Downloading 12 crates                                    
+                                                            
+  Downloaded tracing v0.1.44
+ Downloading 11 crates, extracting tracing ...            
+                                                            
+  Downloaded icu_properties_data v2.3.0
+ Downloading 10 crates                                    
+                                                            
+  Downloaded hashbrown v0.17.1
+ Downloading 9 crates                                     
+                                                            
+  Downloaded regex-automata v0.4.18
+ Downloading 8 crates, extracting regex-automata ...      
+                                                            
+  Downloaded icu_normalizer v2.3.0
+ Downloading 7 crates, extracting icu_normalizer ...      
+                                                            
+  Downloaded tokio v1.54.0
+ Downloading 6 crates, extracting tokio ...               
+                                                            
+  Downloaded jiff v0.2.38
+ Downloading 5 crates, extracting jiff ...                
+                                                            
+  Downloaded libc v0.2.191
+ Downloading 4 crates, extracting libc ...                
+                                                            
+  Downloaded window-vibrancy v0.8.1
+ Downloading 3 crates, extracting window-vibrancy ...     
+                                                            
+  Downloaded windows-sys v0.61.2
+ Downloading 2 crates, extracting windows-sys ...         
+                                                            
+  Downloaded webview2-com-sys v0.39.1
+ Downloading 1 crate, extracting webview2-com-sys ...     
+                                                            
+  Downloaded windows v0.62.2
+ Downloading 0 crates, extracting windows ...             
+                                                            
+  Downloaded 243 crates (34.9MiB) in 9.11s (largest was `windows` at 8.9MiB)
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling windows-link v0.2.1
+   Compiling serde_core v1.0.229
+   Compiling smallvec v1.16.3
+   Compiling cfg-if v1.0.5
+   Compiling siphasher v1.0.4
+   Compiling litemap v0.8.3
+   Compiling writeable v0.6.4
+   Compiling memchr v2.8.3
+   Compiling fastrand v2.5.0
+   Compiling utf8_iter v1.0.4
+   Compiling stable_deref_trait v1.2.1
+   Compiling icu_normalizer_data v2.3.0
+   Compiling icu_properties_data v2.3.0
+   Compiling itoa v1.0.18
+   Compiling thiserror v2.0.21
+   Compiling zmij v1.0.23
+   Compiling serde v1.0.229
+   Compiling time-core v0.1.9
+   Compiling num-conv v0.2.2
+    Building [                           ] 0/345: proc-ma…
+                                                            
+   Compiling parking_lot_core v0.9.12
+    Building [                           ] 1/345: proc-ma…
+                                                            
+   Compiling deranged v0.5.9
+    Building [                           ] 2/345: proc-ma…
+                                                            
+   Compiling typeid v1.0.3
+    Building [                           ] 3/345: proc-ma…
+                                                            
+   Compiling winnow v1.0.4
+    Building [                           ] 4/345: proc-ma…
+                                                            
+   Compiling ident_case v1.0.1
+    Building [                           ] 5/345: proc-ma…
+                                                            
+   Compiling phf_shared v0.13.1
+    Building [                           ] 6/345: proc-ma…
+                                                            
+   Compiling scopeguard v1.2.0
+    Building [                           ] 7/345: proc-ma…
+                                                            
+   Compiling powerfmt v0.2.1
+    Building [                           ] 8/345: proc-ma…
+                                                            
+   Compiling strsim v0.11.1
+    Building [                           ] 9/345: proc-ma…
+                                                            
+   Compiling windows-sys v0.61.2
+    Building [                          ] 10/345: proc-ma…
+                                                            
+   Compiling erased-serde v0.4.10
+    Building [                          ] 11/345: proc-ma…
+    Building [                          ] 12/345: proc-ma…
+                                                            
+   Compiling log v0.4.34
+   Compiling toml_writer v1.1.3+spec-1.1.0
+   Compiling aho-corasick v1.1.5
+    Building [>                         ] 15/345: proc-ma…
+    Building [>                         ] 16/345: memchr,…
+    Building [>                         ] 17/345: memchr,…
+    Building [>                         ] 18/345: memchr,…
+    Building [>                         ] 19/345: memchr,…
+    Building [>                         ] 23/345: serde_c…
+    Building [>                         ] 24/345: serde_c…
+    Building [>                         ] 25/345: serde_c…
+                                                            
+   Compiling toml_parser v1.1.5+spec-1.1.0
+    Building [>                         ] 26/345: serde_c…
+                                                            
+   Compiling phf_generator v0.13.1
+    Building [=>                        ] 27/345: serde_c…
+    Building [=>                        ] 28/345: serde_c…
+                                                            
+   Compiling lock_api v0.4.14
+    Building [=>                        ] 29/345: serde_c…
+                                                            
+   Compiling version_check v0.9.5
+    Building [=>                        ] 30/345: serde_c…
+                                                            
+   Compiling fnv v1.0.7
+    Building [=>                        ] 31/345: serde_c…
+                                                            
+   Compiling new_debug_unreachable v1.0.6
+    Building [=>                        ] 32/345: serde_c…
+    Building [=>                        ] 33/345: serde_c…
+                                                            
+   Compiling web-time v1.1.0
+    Building [=>                        ] 34/345: serde_c…
+                                                            
+   Compiling regex-syntax v0.8.11
+    Building [=>                        ] 35/345: serde_c…
+    Building [=>                        ] 36/345: serde_c…
+    Building [=>                        ] 37/345: serde_c…
+                                                            
+   Compiling bytes v1.12.1
+    Building [=>                        ] 38/345: serde_c…
+    Building [=>                        ] 39/345: serde_c…
+    Building [==>                       ] 40/345: serde_c…
+                                                            
+   Compiling serde_json v1.0.154
+    Building [==>                       ] 41/345: serde_c…
+    Building [==>                       ] 42/345: serde_c…
+    Building [==>                       ] 43/345: serde(b…
+    Building [==>                       ] 44/345: serde(b…
+    Building [==>                       ] 45/345: serde(b…
+                                                            
+   Compiling hashbrown v0.17.1
+    Building [==>                       ] 46/345: serde(b…
+                                                            
+   Compiling precomputed-hash v0.1.1
+    Building [==>                       ] 47/345: serde(b…
+                                                            
+   Compiling phf_codegen v0.13.1
+    Building [==>                       ] 48/345: serde(b…
+    Building [==>                       ] 49/345: serde(b…
+                                                            
+   Compiling getrandom v0.4.3
+    Building [==>                       ] 50/345: serde(b…
+                                                            
+   Compiling alloc-no-stdlib v3.0.0
+    Building [==>                       ] 51/345: alloc-n…
+                                                            
+   Compiling equivalent v1.0.3
+    Building [==>                       ] 52/345: alloc-n…
+                                                            
+   Compiling quick-xml v0.42.0
+    Building [==>                       ] 53/345: alloc-n…
+                                                            
+   Compiling base64 v0.23.1
+    Building [===>                      ] 54/345: alloc-n…
+                                                            
+   Compiling parking_lot v0.12.5
+    Building [===>                      ] 55/345: alloc-n…
+                                                            
+   Compiling dunce v1.0.5
+    Building [===>                      ] 56/345: alloc-n…
+                                                            
+   Compiling libc v0.2.191
+    Building [===>                      ] 57/345: alloc-n…
+                                                            
+   Compiling anyhow v1.0.104
+    Building [===>                      ] 58/345: alloc-n…
+                                                            
+   Compiling dtoa v1.0.11
+    Building [===>                      ] 59/345: alloc-n…
+                                                            
+   Compiling shlex v2.0.1
+    Building [===>                      ] 60/345: alloc-n…
+                                                            
+   Compiling alloc-stdlib v0.3.0
+    Building [===>                      ] 61/345: alloc-n…
+                                                            
+   Compiling autocfg v1.5.1
+    Building [===>                      ] 62/345: windows…
+                                                            
+   Compiling percent-encoding v2.3.2
+   Compiling find-msvc-tools v0.1.15
+    Building [===>                      ] 64/345: windows…
+                                                            
+   Compiling string_cache v0.9.0
+    Building [===>                      ] 65/345: string_…
+                                                            
+   Compiling brotli-decompressor v6.0.1
+    Building [===>                      ] 66/345: string_…
+    Building [====>                     ] 67/345: string_…
+    Building [====>                     ] 68/345: string_…
+                                                            
+   Compiling http v1.5.0
+    Building [====>                     ] 69/345: string_…
+    Building [====>                     ] 70/345: string_…
+                                                            
+   Compiling form_urlencoded v1.2.2
+    Building [====>                     ] 71/345: string_…
+                                                            
+   Compiling dtoa-short v0.3.5
+    Building [====>                     ] 72/345: string_…
+                                                            
+   Compiling indexmap v2.14.2
+    Building [====>                     ] 73/345: indexma…
+    Building [====>                     ] 74/345: indexma…
+                                                            
+   Compiling syn v3.0.9
+    Building [====>                     ] 75/345: indexma…
+                                                            
+   Compiling syn v2.0.119
+    Building [====>                     ] 76/345: indexma…
+                                                            
+   Compiling string_cache_codegen v0.6.1
+    Building [====>                     ] 77/345: indexma…
+                                                            
+   Compiling cc v1.9.0
+    Building [====>                     ] 79/345: indexma…
+                                                            
+   Compiling selectors v0.38.0
+    Building [=====>                    ] 80/345: indexma…
+                                                            
+   Compiling tendril v0.5.1
+    Building [=====>                    ] 81/345: indexma…
+                                                            
+   Compiling windows-strings v0.5.1
+    Building [=====>                    ] 82/345: indexma…
+                                                            
+   Compiling indexmap v1.9.3
+    Building [=====>                    ] 83/345: indexma…
+    Building [=====>                    ] 84/345: indexma…
+                                                            
+   Compiling windows-result v0.4.1
+    Building [=====>                    ] 85/345: indexma…
+    Building [=====>                    ] 86/345: indexma…
+    Building [=====>                    ] 87/345: indexma…
+                                                            
+   Compiling camino v1.2.6
+    Building [=====>                    ] 88/345: indexma…
+                                                            
+   Compiling glob v0.3.4
+    Building [=====>                    ] 89/345: indexma…
+    Building [=====>                    ] 90/345: indexma…
+                                                            
+   Compiling bitflags v2.13.2
+    Building [=====>                    ] 91/345: windows…
+                                                            
+   Compiling brotli v9.0.0
+    Building [=====>                    ] 92/345: windows…
+                                                            
+   Compiling ctor v1.0.13
+    Building [======>                   ] 93/345: windows…
+                                                            
+   Compiling regex-automata v0.4.18
+    Building [======>                   ] 94/345: windows…
+    Building [======>                   ] 95/345: windows…
+                                                            
+   Compiling servo_arc v0.4.3
+    Building [======>                   ] 96/345: windows…
+                                                            
+   Compiling schemars v0.8.22
+    Building [======>                   ] 97/345: windows…
+                                                            
+   Compiling hashbrown v0.12.3
+    Building [======>                   ] 98/345: windows…
+                                                            
+   Compiling rustc-hash v2.1.3
+    Building [======>                   ] 99/345: windows…
+                                                            
+   Compiling bit-vec v0.8.0
+   Compiling web_atoms v0.2.6
+    Building [======>                  ] 101/345: windows…
+    Building [======>                  ] 102/345: windows…
+    Building [======>                  ] 103/345: selecto…
+                                                            
+   Compiling time v0.3.55
+    Building [======>                  ] 104/345: selecto…
+                                                            
+   Compiling semver v1.0.28
+    Building [======>                  ] 105/345: selecto…
+                                                            
+   Compiling serde_spanned v1.1.2
+    Building [======>                  ] 106/345: selecto…
+                                                            
+   Compiling toml_datetime v1.1.2+spec-1.1.0
+    Building [======>                  ] 107/345: selecto…
+    Building [======>                  ] 108/345: selecto…
+                                                            
+   Compiling uuid v1.28.0
+    Building [======>                  ] 109/345: selecto…
+    Building [======>                  ] 110/345: selecto…
+                                                            
+   Compiling foldhash v0.2.0
+    Building [=======>                 ] 111/345: selecto…
+                                                            
+   Compiling bit-set v0.8.0
+    Building [=======>                 ] 112/345: selecto…
+    Building [=======>                 ] 113/345: selecto…
+                                                            
+   Compiling winapi-util v0.1.11
+    Building [=======>                 ] 114/345: selecto…
+                                                            
+   Compiling simd-adler32 v0.3.10
+    Building [=======>                 ] 115/345: selecto…
+    Building [=======>                 ] 116/345: selecto…
+                                                            
+   Compiling tauri-utils v2.10.2
+    Building [=======>                 ] 117/345: tauri-u…
+                                                            
+   Compiling dyn-clone v1.0.20
+    Building [=======>                 ] 118/345: tauri-u…
+                                                            
+   Compiling same-file v1.0.6
+    Building [=======>                 ] 119/345: tauri-u…
+                                                            
+   Compiling toml v1.1.8+spec-1.1.0
+    Building [=======>                 ] 120/345: tauri-u…
+    Building [=======>                 ] 121/345: tauri-u…
+                                                            
+   Compiling cfb v0.14.0
+    Building [=======>                 ] 122/345: tauri-u…
+                                                            
+   Compiling option-ext v0.2.0
+    Building [=======>                 ] 123/345: tauri-u…
+                                                            
+   Compiling generic-array v0.14.7
+    Building [=======>                 ] 124/345: tauri-u…
+                                                            
+   Compiling walkdir v2.5.0
+    Building [========>                ] 125/345: tauri-u…
+                                                            
+   Compiling serde-untagged v0.1.9
+    Building [========>                ] 126/345: tauri-u…
+                                                            
+   Compiling windows-threading v0.2.1
+    Building [========>                ] 127/345: tauri-u…
+                                                            
+   Compiling adler2 v2.0.1
+    Building [========>                ] 129/345: adler2,…
+    Building [========>                ] 130/345: adler2,…
+                                                            
+   Compiling crc32fast v1.5.2
+    Building [========>                ] 131/345: adler2,…
+                                                            
+   Compiling rustc_version v0.4.1
+    Building [========>                ] 132/345: adler2,…
+                                                            
+   Compiling winreg v0.56.0
+    Building [========>                ] 133/345: adler2,…
+                                                            
+   Compiling time-macros v0.2.32
+    Building [========>                ] 134/345: adler2,…
+    Building [========>                ] 135/345: adler2,…
+                                                            
+   Compiling typenum v1.20.1
+    Building [========>                ] 136/345: adler2,…
+                                                            
+   Compiling miniz_oxide v0.9.1
+    Building [========>                ] 137/345: toml, c…
+                                                            
+   Compiling dirs-sys v0.5.0
+    Building [=========>               ] 138/345: toml, c…
+    Building [=========>               ] 139/345: form_ur…
+    Building [=========>               ] 140/345: form_ur…
+    Building [=========>               ] 141/345: form_ur…
+                                                            
+   Compiling infer v0.22.0
+    Building [=========>               ] 142/345: form_ur…
+                                                            
+   Compiling raw-window-handle v0.6.2
+    Building [=========>               ] 143/345: form_ur…
+                                                            
+   Compiling crossbeam-utils v0.8.23
+   Compiling heck v0.5.0
+    Building [=========>               ] 147/345: form_ur…
+                                                            
+   Compiling dirs v7.0.0
+    Building [=========>               ] 148/345: form_ur…
+                                                            
+   Compiling miniz_oxide v0.8.9
+    Building [=========>               ] 149/345: form_ur…
+                                                            
+   Compiling fdeflate v0.3.7
+    Building [=========>               ] 150/345: form_ur…
+                                                            
+   Compiling vswhom-sys v0.1.3
+    Building [=========>               ] 151/345: form_ur…
+                                                            
+   Compiling regex v1.13.1
+    Building [==========>              ] 152/345: crossbe…
+    Building [==========>              ] 153/345: crossbe…
+                                                            
+   Compiling cookie v0.18.2
+    Building [==========>              ] 154/345: crossbe…
+                                                            
+   Compiling static_vcruntime v3.0.0
+    Building [==========>              ] 155/345: crossbe…
+    Building [==========>              ] 156/345: crossbe…
+    Building [==========>              ] 157/345: crossbe…
+    Building [==========>              ] 158/345: crossbe…
+    Building [==========>              ] 159/345: heck, t…
+    Building [==========>              ] 160/345: heck, t…
+    Building [==========>              ] 161/345: serde_s…
+                                                            
+   Compiling serde_derive_internals v0.29.1
+    Building [==========>              ] 162/345: serde_s…
+                                                            
+   Compiling flate2 v1.1.10
+    Building [==========>              ] 163/345: serde_s…
+    Building [==========>              ] 164/345: serde_s…
+    Building [==========>              ] 165/345: serde_s…
+                                                            
+   Compiling synstructure v0.14.0
+    Building [===========>             ] 166/345: serde_s…
+                                                            
+   Compiling darling_core v0.24.1
+    Building [===========>             ] 167/345: fdeflat…
+    Building [===========>             ] 168/345: fdeflat…
+    Building [===========>             ] 169/345: fdeflat…
+    Building [===========>             ] 170/345: uuid, t…
+    Building [===========>             ] 171/345: time-ma…
+                                                            
+   Compiling block-buffer v0.10.4
+    Building [===========>             ] 172/345: block-b…
+                                                            
+   Compiling crypto-common v0.1.7
+    Building [===========>             ] 173/345: block-b…
+                                                            
+   Compiling windows-version v0.1.7
+    Building [===========>             ] 174/345: block-b…
+                                                            
+   Compiling bitflags v1.3.2
+    Building [===========>             ] 175/345: block-b…
+    Building [===========>             ] 176/345: block-b…
+                                                            
+   Compiling pin-project-lite v0.2.17
+    Building [===========>             ] 178/345: block-b…
+                                                            
+   Compiling crossbeam-channel v0.5.17
+    Building [===========>             ] 179/345: block-b…
+    Building [============>            ] 180/345: block-b…
+    Building [============>            ] 181/345: block-b…
+                                                            
+   Compiling tracing-core v0.1.36
+    Building [============>            ] 182/345: block-b…
+                                                            
+   Compiling digest v0.10.7
+    Building [============>            ] 183/345: block-b…
+                                                            
+   Compiling png v0.17.16
+    Building [============>            ] 184/345: block-b…
+    Building [============>            ] 185/345: block-b…
+                                                            
+   Compiling tauri-runtime v2.12.2
+   Compiling byteorder v1.5.0
+    Building [============>            ] 187/345: toml, s…
+    Building [============>            ] 188/345: toml, s…
+                                                            
+   Compiling wry v0.57.0
+    Building [============>            ] 189/345: toml, s…
+    Building [============>            ] 190/345: toml, s…
+    Building [============>            ] 191/345: toml, s…
+                                                            
+   Compiling once_cell v1.21.4
+    Building [============>            ] 192/345: toml, s…
+    Building [============>            ] 193/345: toml, s…
+                                                            
+   Compiling cpufeatures v0.2.17
+    Building [=============>           ] 194/345: cpufeat…
+                                                            
+   Compiling tracing v0.1.44
+    Building [=============>           ] 195/345: cpufeat…
+                                                            
+   Compiling png v0.18.1
+    Building [=============>           ] 196/345: cpufeat…
+                                                            
+   Compiling unicode-segmentation v1.13.3
+    Building [=============>           ] 197/345: cpufeat…
+                                                            
+   Compiling getrandom v0.3.4
+    Building [=============>           ] 198/345: cpufeat…
+    Building [=============>           ] 199/345: cpufeat…
+                                                            
+   Compiling muda v0.20.0
+    Building [=============>           ] 200/345: cpufeat…
+    Building [=============>           ] 201/345: unicode…
+                                                            
+   Compiling sha2 v0.10.9
+    Building [=============>           ] 202/345: unicode…
+                                                            
+   Compiling tauri-runtime-wry v2.12.2
+    Building [=============>           ] 203/345: unicode…
+    Building [=============>           ] 204/345: unicode…
+    Building [=============>           ] 205/345: unicode…
+                                                            
+   Compiling softbuffer v0.4.8
+    Building [=============>           ] 206/345: unicode…
+                                                            
+   Compiling tokio v1.54.0
+    Building [==============>          ] 207/345: unicode…
+                                                            
+   Compiling window-vibrancy v0.8.1
+    Building [==============>          ] 208/345: unicode…
+    Building [==============>          ] 209/345: unicode…
+                                                            
+   Compiling mime v0.3.17
+    Building [==============>          ] 210/345: unicode…
+                                                            
+   Compiling ico v0.5.0
+    Building [==============>          ] 211/345: unicode…
+    Building [==============>          ] 212/345: unicode…
+    Building [==============>          ] 213/345: unicode…
+    Building [==============>          ] 214/345: unicode…
+    Building [==============>          ] 215/345: unicode…
+    Building [==============>          ] 216/345: muda(bu…
+                                                            
+   Compiling vswhom v0.1.0
+    Building [==============>          ] 217/345: muda(bu…
+    Building [==============>          ] 218/345: muda(bu…
+    Building [==============>          ] 219/345: muda(bu…
+    Building [==============>          ] 220/345: muda(bu…
+    Building [===============>         ] 221/345: muda(bu…
+    Building [===============>         ] 222/345: muda(bu…
+    Building [===============>         ] 223/345: muda(bu…
+    Building [===============>         ] 224/345: muda(bu…
+    Building [===============>         ] 225/345: muda(bu…
+    Building [===============>         ] 226/345: muda(bu…
+    Building [===============>         ] 227/345: muda(bu…
+    Building [===============>         ] 228/345: toml, s…
+                                                            
+   Compiling zerofrom-derive v0.1.8
+    Building [===============>         ] 229/345: toml, s…
+                                                            
+   Compiling yoke-derive v0.8.4
+    Building [===============>         ] 230/345: yoke-de…
+                                                            
+   Compiling zerovec-derive v0.11.6
+    Building [===============>         ] 231/345: yoke-de…
+                                                            
+   Compiling displaydoc v0.2.7
+    Building [===============>         ] 232/345: yoke-de…
+                                                            
+   Compiling serde_derive v1.0.229
+    Building [===============>         ] 232/345: yoke-de…
+                                                            
+   Compiling thiserror-impl v2.0.21
+    Building [===============>         ] 233/345: yoke-de…
+                                                            
+   Compiling phf_macros v0.13.1
+    Building [===============>         ] 233/345: yoke-de…
+                                                            
+   Compiling derive_more-impl v2.1.1
+    Building [===============>         ] 233/345: yoke-de…
+                                                            
+   Compiling windows-implement v0.60.2
+    Building [===============>         ] 234/345: yoke-de…
+                                                            
+   Compiling windows-interface v0.59.3
+    Building [===============>         ] 234/345: yoke-de…
+                                                            
+   Compiling cssparser-macros v0.7.1
+    Building [===============>         ] 234/345: yoke-de…
+                                                            
+   Compiling schemars_derive v0.8.22
+    Building [===============>         ] 234/345: yoke-de…
+                                                            
+   Compiling embed-resource v3.0.12
+    Building [================>        ] 235/345: yoke-de…
+                                                            
+   Compiling webview2-com-macros v0.8.1
+    Building [================>        ] 236/345: yoke-de…
+                                                            
+   Compiling serialize-to-javascript-impl v0.1.2
+    Building [================>        ] 236/345: yoke-de…
+                                                            
+   Compiling serde_repr v0.1.21
+    Building [================>        ] 236/345: yoke-de…
+    Building [================>        ] 237/345: yoke-de…
+    Building [================>        ] 238/345: yoke-de…
+                                                            
+   Compiling darling_macro v0.24.1
+    Building [================>        ] 239/345: yoke-de…
+                                                            
+   Compiling tauri-winres v0.3.7
+    Building [================>        ] 239/345: tauri-w…
+    Building [================>        ] 240/345: tauri-w…
+    Building [================>        ] 241/345: yoke-de…
+    Building [================>        ] 242/345: yoke-de…
+    Building [================>        ] 243/345: yoke-de…
+                                                            
+   Compiling darling v0.24.1
+    Building [================>        ] 246/345: yoke-de…
+    Building [================>        ] 247/345: yoke-de…
+                                                            
+   Compiling serde_with_macros v3.24.0
+    Building [================>        ] 248/345: serde_w…
+    Building [=================>       ] 249/345: serde_w…
+    Building [=================>       ] 250/345: serde_w…
+                                                            
+   Compiling windows-core v0.62.2
+   Compiling phf v0.13.1
+    Building [=================>       ] 253/345: serde_w…
+                                                            
+   Compiling zerofrom v0.1.8
+    Building [=================>       ] 255/345: serde_w…
+                                                            
+   Compiling cssparser v0.37.0
+    Building [=================>       ] 255/345: serde_w…
+                                                            
+   Compiling derive_more v2.1.1
+    Building [=================>       ] 256/345: serde_w…
+                                                            
+   Compiling yoke v0.8.3
+    Building [=================>       ] 256/345: serde_w…
+    Building [=================>       ] 257/345: serde_w…
+    Building [=================>       ] 258/345: serde_w…
+    Building [=================>       ] 259/345: serde_w…
+    Building [=================>       ] 260/345: serde_w…
+    Building [=================>       ] 261/345: serde_w…
+    Building [=================>       ] 262/345: serde_w…
+                                                            
+   Compiling windows-numerics v0.3.1
+   Compiling windows-future v0.3.2
+   Compiling windows-collections v0.3.2
+    Building [=================>       ] 262/345: serde_w…
+    Building [==================>      ] 263/345: serde_w…
+                                                            
+   Compiling webview2-com-sys v0.39.1
+    Building [==================>      ] 264/345: serde_w…
+                                                            
+   Compiling zerovec v0.11.8
+   Compiling zerotrie v0.2.5
+    Building [==================>      ] 264/345: serde_w…
+                                                            
+   Compiling tinystr v0.8.4
+   Compiling potential_utf v0.1.6
+   Compiling markup5ever v0.39.0
+   Compiling windows v0.62.2
+    Building [==================>      ] 264/345: tinystr…
+    Building [==================>      ] 265/345: tinystr…
+    Building [==================>      ] 266/345: tinystr…
+    Building [==================>      ] 267/345: tinystr…
+    Building [==================>      ] 268/345: tinystr…
+    Building [==================>      ] 269/345: tinystr…
+    Building [==================>      ] 270/345: tinystr…
+                                                            
+   Compiling icu_collections v2.3.0
+    Building [==================>      ] 270/345: tinystr…
+    Building [==================>      ] 271/345: tinystr…
+    Building [==================>      ] 272/345: tinystr…
+    Building [==================>      ] 273/345: tinystr…
+                                                            
+   Compiling icu_locale_core v2.3.0
+    Building [==================>      ] 273/345: tinystr…
+    Building [==================>      ] 274/345: tinystr…
+    Building [==================>      ] 275/345: tinystr…
+    Building [===================>     ] 276/345: tinystr…
+                                                            
+   Compiling html5ever v0.39.0
+    Building [===================>     ] 276/345: tinystr…
+    Building [===================>     ] 277/345: tinystr…
+                                                            
+   Compiling serde_with v3.24.0
+    Building [===================>     ] 278/345: tinystr…
+    Building [===================>     ] 279/345: tinystr…
+    Building [===================>     ] 280/345: selecto…
+    Building [===================>     ] 281/345: selecto…
+    Building [===================>     ] 282/345: selecto…
+    Building [===================>     ] 283/345: selecto…
+    Building [===================>     ] 284/345: selecto…
+    Building [===================>     ] 285/345: selecto…
+    Building [===================>     ] 286/345: selecto…
+                                                            
+   Compiling dpi v0.1.2
+   Compiling jsonptr v0.7.1
+   Compiling plist v1.10.2
+   Compiling keyboard-types v0.8.3
+   Compiling serialize-to-javascript v0.1.2
+    Building [===================>     ] 286/345: selecto…
+                                                            
+   Compiling cargo-platform v0.1.9
+   Compiling cargo_toml v1.0.1
+    Building [===================>     ] 286/345: cargo-p…
+    Building [===================>     ] 287/345: cargo-p…
+    Building [===================>     ] 288/345: cargo-p…
+    Building [===================>     ] 289/345: cargo-p…
+    Building [====================>    ] 290/345: cargo-p…
+                                                            
+   Compiling cargo_metadata v0.19.2
+    Building [====================>    ] 290/345: cargo-p…
+    Building [====================>    ] 291/345: selecto…
+                                                            
+   Compiling json-patch v4.2.0
+    Building [====================>    ] 291/345: selecto…
+    Building [====================>    ] 292/345: selecto…
+    Building [====================>    ] 293/345: selecto…
+    Building [====================>    ] 294/345: selecto…
+                                                            
+   Compiling dom_query v0.28.0
+    Building [====================>    ] 294/345: selecto…
+    Building [====================>    ] 295/345: plist, …
+    Building [====================>    ] 296/345: plist, …
+    Building [====================>    ] 297/345: plist, …
+    Building [====================>    ] 298/345: plist, …
+                                                            
+   Compiling icu_provider v2.3.1
+    Building [====================>    ] 298/345: plist, …
+    Building [====================>    ] 299/345: plist, …
+    Building [====================>    ] 300/345: plist, …
+                                                            
+   Compiling icu_normalizer v2.3.0
+   Compiling icu_properties v2.3.0
+    Building [====================>    ] 300/345: plist, …
+    Building [====================>    ] 301/345: plist, …
+    Building [====================>    ] 302/345: icu_pro…
+    Building [====================>    ] 303/345: icu_pro…
+    Building [=====================>   ] 304/345: icu_pro…
+    Building [=====================>   ] 305/345: icu_nor…
+    Building [=====================>   ] 306/345: icu_nor…
+    Building [=====================>   ] 307/345: icu_nor…
+    Building [=====================>   ] 308/345: icu_nor…
+    Building [=====================>   ] 309/345: icu_nor…
+    Building [=====================>   ] 310/345: icu_nor…
+    Building [=====================>   ] 311/345: muda, s…
+    Building [=====================>   ] 312/345: muda, s…
+    Building [=====================>   ] 313/345: muda, i…
+                                                            
+   Compiling idna_adapter v1.2.2
+    Building [=====================>   ] 313/345: muda, i…
+    Building [=====================>   ] 314/345: muda, i…
+                                                            
+   Compiling idna v1.1.0
+    Building [=====================>   ] 314/345: muda, i…
+    Building [=====================>   ] 315/345: muda, i…
+    Building [=====================>   ] 315/345: idna_ad…
+    Building [=====================>   ] 316/345: idna_ad…
+    Building [=====================>   ] 317/345: icu_pro…
+    Building [======================>  ] 318/345: icu_pro…
+                                                            
+   Compiling url v2.5.8
+    Building [======================>  ] 318/345: icu_pro…
+    Building [======================>  ] 319/345: idna, u…
+    Building [======================>  ] 319/345: url, id…
+    Building [======================>  ] 320/345: url, ur…
+    Building [======================>  ] 321/345: url, ur…
+                                                            
+   Compiling urlpattern v0.6.0
+    Building [======================>  ] 321/345: schemar…
+    Building [======================>  ] 322/345: schemar…
+    Building [======================>  ] 323/345: schemar…
+    Building [======================>  ] 324/345: schemar…
+    Building [======================>  ] 325/345: schemar…
+    Building [======================>  ] 326/345: tauri-u…
+                                                            
+   Compiling tauri-build v2.7.3
+   Compiling tauri-codegen v2.7.3
+    Building [======================>  ] 326/345: tauri-u…
+    Building [======================>  ] 327/345: tauri-c…
+    Building [======================>  ] 328/345: tauri-c…
+    Building [======================>  ] 329/345: windows…
+                                                            
+   Compiling tauri v2.12.4
+   Compiling tauri-macros v2.7.3
+   Compiling mono-ui-studio v0.1.0 (E:\11\SuVenir\mono-ui-kit\apps\ui-lab\src-tauri)
+    Building [======================>  ] 330/345: mono-ui…
+    Building [======================>  ] 331/345: mono-ui…
+    Building [=======================> ] 332/345: tauri-m…
+    Building [=======================> ] 333/345: windows…
+    Building [=======================> ] 334/345: mono-ui…
+    Building [=======================> ] 335/345: windows 
+                                                            
+   Compiling tao v0.37.1
+    Building [=======================> ] 335/345: webview…
+    Building [=======================> ] 336/345: webview…
+                                                            
+   Compiling webview2-com v0.39.1
+    Building [=======================> ] 336/345: webview…
+    Building [=======================> ] 337/345: webview…
+    Building [=======================> ] 337/345: wry, we…
+    Building [=======================> ] 338/345: wry, we…
+    Building [=======================> ] 339/345: wry, ta…
+    Building [=======================> ] 340/345: tauri-r…
+    Building [=======================> ] 340/345: tauri, …
+    Building [=======================> ] 341/345: tauri, …
+    Building [=======================> ] 342/345: tauri   
+    Building [=======================> ] 343/345: mono-ui…
+    Building [=======================> ] 344/345: mono-ui…
+                                                            
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 01s
+     Running `target\debug\mono-ui-studio.exe`

@@ -1,0 +1,594 @@
+{
+  "origin": "http://127.0.0.1:5173",
+  "capturedAt": "2026-10-20T07:46:57.730Z",
+  "browser": "140.0.7339.186",
+  "visualStatus": "draft",
+  "screenshots": [
+    {
+      "file": "projects-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page"
+    },
+    {
+      "file": "projects-select-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page"
+    },
+    {
+      "file": "detail-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page"
+    },
+    {
+      "file": "settings-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page"
+    },
+    {
+      "file": "components-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page"
+    },
+    {
+      "file": "button-states-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "control panel"
+    },
+    {
+      "file": "button-pressed-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "control panel"
+    },
+    {
+      "file": "fields-mouse-focus-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "control panel"
+    },
+    {
+      "file": "fields-keyboard-focus-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "control panel"
+    },
+    {
+      "file": "fields-invalid-focus-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "control panel"
+    },
+    {
+      "file": "fields-select-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page"
+    },
+    {
+      "file": "create-dialog-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page"
+    },
+    {
+      "file": "create-dialog-invalid-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page"
+    },
+    {
+      "file": "create-dialog-select-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page"
+    },
+    {
+      "file": "projects-minimum-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page"
+    },
+    {
+      "file": "detail-minimum-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page"
+    },
+    {
+      "file": "settings-minimum-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page"
+    },
+    {
+      "file": "create-dialog-minimum-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page"
+    },
+    {
+      "file": "long-dialog-minimum-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page"
+    },
+    {
+      "file": "long-dialog-menu-minimum-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page"
+    },
+    {
+      "file": "projects-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page"
+    },
+    {
+      "file": "projects-select-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page"
+    },
+    {
+      "file": "detail-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page"
+    },
+    {
+      "file": "settings-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page"
+    },
+    {
+      "file": "components-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page"
+    },
+    {
+      "file": "button-states-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "control panel"
+    },
+    {
+      "file": "button-pressed-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "control panel"
+    },
+    {
+      "file": "fields-mouse-focus-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "control panel"
+    },
+    {
+      "file": "fields-keyboard-focus-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "control panel"
+    },
+    {
+      "file": "fields-invalid-focus-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "control panel"
+    },
+    {
+      "file": "fields-select-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page"
+    },
+    {
+      "file": "create-dialog-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page"
+    },
+    {
+      "file": "create-dialog-invalid-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page"
+    },
+    {
+      "file": "create-dialog-select-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page"
+    },
+    {
+      "file": "projects-minimum-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page"
+    },
+    {
+      "file": "detail-minimum-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page"
+    },
+    {
+      "file": "settings-minimum-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page"
+    },
+    {
+      "file": "create-dialog-minimum-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page"
+    },
+    {
+      "file": "long-dialog-minimum-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page"
+    },
+    {
+      "file": "long-dialog-menu-minimum-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page"
+    }
+  ],
+  "themes": {
+    "light": {
+      "primary": {
+        "default": {
+          "color": "rgb(255, 255, 255)",
+          "background": "rgb(32, 33, 38)",
+          "opacity": "1",
+          "width": 52,
+          "height": 36,
+          "contrast": 16.07
+        },
+        "hover": {
+          "color": "rgb(255, 255, 255)",
+          "background": "rgb(54, 56, 64)",
+          "opacity": "1",
+          "width": 52,
+          "height": 36,
+          "contrast": 11.69
+        },
+        "pressed": {
+          "color": "rgb(255, 255, 255)",
+          "background": "rgb(16, 17, 21)",
+          "opacity": "1",
+          "width": 52,
+          "height": 36,
+          "contrast": 18.87
+        }
+      },
+      "buttonSizes": {
+        "preview-text": {
+          "normal": {
+            "x": 283,
+            "y": 365.875,
+            "width": 52,
+            "height": 36
+          },
+          "loading": {
+            "x": 283,
+            "y": 365.875,
+            "width": 52,
+            "height": 36
+          }
+        },
+        "preview-icon-text": {
+          "normal": {
+            "x": 351,
+            "y": 365.875,
+            "width": 76,
+            "height": 36
+          },
+          "loading": {
+            "x": 351,
+            "y": 365.875,
+            "width": 76,
+            "height": 36
+          }
+        },
+        "preview-small": {
+          "normal": {
+            "x": 443,
+            "y": 368.875,
+            "width": 46,
+            "height": 30
+          },
+          "loading": {
+            "x": 443,
+            "y": 368.875,
+            "width": 46,
+            "height": 30
+          }
+        },
+        "preview-icon": {
+          "normal": {
+            "x": 505,
+            "y": 365.875,
+            "width": 36,
+            "height": 36
+          },
+          "loading": {
+            "x": 505,
+            "y": 365.875,
+            "width": 36,
+            "height": 36
+          }
+        },
+        "preview-icon-small": {
+          "normal": {
+            "x": 557,
+            "y": 368.875,
+            "width": 30,
+            "height": 30
+          },
+          "loading": {
+            "x": 557,
+            "y": 368.875,
+            "width": 30,
+            "height": 30
+          }
+        }
+      },
+      "windows": {
+        "minimum": {
+          "documentOverflow": false
+        },
+        "longDialogMenu": {
+          "x": 269,
+          "y": 197,
+          "width": 422,
+          "height": 320
+        }
+      }
+    },
+    "dark": {
+      "primary": {
+        "default": {
+          "color": "rgb(25, 25, 28)",
+          "background": "rgb(237, 237, 240)",
+          "opacity": "1",
+          "width": 52,
+          "height": 36,
+          "contrast": 15.01
+        },
+        "hover": {
+          "color": "rgb(25, 25, 28)",
+          "background": "rgb(216, 216, 223)",
+          "opacity": "1",
+          "width": 52,
+          "height": 36,
+          "contrast": 12.37
+        },
+        "pressed": {
+          "color": "rgb(25, 25, 28)",
+          "background": "rgb(198, 198, 207)",
+          "opacity": "1",
+          "width": 52,
+          "height": 36,
+          "contrast": 10.34
+        }
+      },
+      "buttonSizes": {
+        "preview-text": {
+          "normal": {
+            "x": 283,
+            "y": 365.875,
+            "width": 52,
+            "height": 36
+          },
+          "loading": {
+            "x": 283,
+            "y": 365.875,
+            "width": 52,
+            "height": 36
+          }
+        },
+        "preview-icon-text": {
+          "normal": {
+            "x": 351,
+            "y": 365.875,
+            "width": 76,
+            "height": 36
+          },
+          "loading": {
+            "x": 351,
+            "y": 365.875,
+            "width": 76,
+            "height": 36
+          }
+        },
+        "preview-small": {
+          "normal": {
+            "x": 443,
+            "y": 368.875,
+            "width": 46,
+            "height": 30
+          },
+          "loading": {
+            "x": 443,
+            "y": 368.875,
+            "width": 46,
+            "height": 30
+          }
+        },
+        "preview-icon": {
+          "normal": {
+            "x": 505,
+            "y": 365.875,
+            "width": 36,
+            "height": 36
+          },
+          "loading": {
+            "x": 505,
+            "y": 365.875,
+            "width": 36,
+            "height": 36
+          }
+        },
+        "preview-icon-small": {
+          "normal": {
+            "x": 557,
+            "y": 368.875,
+            "width": 30,
+            "height": 30
+          },
+          "loading": {
+            "x": 557,
+            "y": 368.875,
+            "width": 30,
+            "height": 30
+          }
+        }
+      },
+      "windows": {
+        "minimum": {
+          "documentOverflow": false
+        },
+        "longDialogMenu": {
+          "x": 269,
+          "y": 197,
+          "width": 422,
+          "height": 320
+        }
+      }
+    }
+  },
+  "consoleErrors": [],
+  "pageErrors": []
+}
