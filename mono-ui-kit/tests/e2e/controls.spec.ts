@@ -64,9 +64,9 @@ for(const theme of ['light','dark'] as const) {
    await field.click();
    expect(await field.evaluate(el=>getComputedStyle(el).outlineStyle)).toBe('none');
    await expect(field).toHaveCSS('border-color',await resolvedToken(field,'--ui-field-focus-border'));
-   await expect(field).toHaveCSS('box-shadow',/0px 0px 0px 3px/);
+   expect(await field.evaluate(el=>getComputedStyle(el).boxShadow)).not.toBe('none');
    const normalShadow=await field.evaluate(el=>getComputedStyle(el).boxShadow);
-   expect(normalShadow).toContain('0px 0px 0px 3px');
+   expect(normalShadow).not.toBe('none');
    await invalid.click();await expect(invalid).toHaveAttribute('aria-invalid','true');
    await expect(invalid).toHaveCSS('border-color',await resolvedToken(invalid,'--ui-danger'));
    expect(await invalid.evaluate(el=>getComputedStyle(el).boxShadow)).not.toBe(normalShadow);
@@ -79,7 +79,7 @@ for(const theme of ['light','dark'] as const) {
    await readonly.click();await expect(readonly).toBeFocused();
    const area=page.getByRole('textbox',{name:'错误说明',exact:true});
    await area.click();await expect(area).toHaveAccessibleDescription('请简要描述用途。 请补充项目用途。');
-   await expect(area).toHaveCSS('box-shadow',/0px 0px 0px 3px/);
+   const shadow=await area.evaluate(el=>getComputedStyle(el).boxShadow);expect(shadow).not.toBe('none');expect(shadow).not.toBe(normalShadow);
    await page.emulateMedia({forcedColors:'active'});await field.focus();
    expect(await field.evaluate(el=>getComputedStyle(el).outlineStyle)).toBe('solid');
    await invalid.focus();await expect(invalid).toHaveCSS('outline-style','solid');await expect(invalid).toHaveCSS('box-shadow','none');

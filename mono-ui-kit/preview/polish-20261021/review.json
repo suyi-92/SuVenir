@@ -1,0 +1,1084 @@
+{
+  "generatedAt": "2026-10-20T17:06:58.718Z",
+  "beforeCapturedAt": "2026-10-20T16:50:03.931Z",
+  "afterCapturedAt": "2026-10-20T17:01:21.646Z",
+  "origin": "http://127.0.0.1:5173",
+  "browser": "140.0.7339.186",
+  "visualStatus": "draft",
+  "comparisons": [
+    {
+      "file": "projects-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "projects",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "projects-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "projects",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "settings-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "settings",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "settings-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "settings",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "create-dialog-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "create-dialog",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "create-dialog-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "create-dialog",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "create-dialog-select-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "create-dialog-select",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "create-dialog-select-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "create-dialog-select",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "detail-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "detail",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "detail-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "detail",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "projects-minimum-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page",
+      "name": "projects-minimum",
+      "beforeSize": {
+        "width": 960,
+        "height": 680
+      },
+      "afterSize": {
+        "width": 960,
+        "height": 680
+      }
+    },
+    {
+      "file": "projects-minimum-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page",
+      "name": "projects-minimum",
+      "beforeSize": {
+        "width": 960,
+        "height": 680
+      },
+      "afterSize": {
+        "width": 960,
+        "height": 680
+      }
+    },
+    {
+      "file": "settings-minimum-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page",
+      "name": "settings-minimum",
+      "beforeSize": {
+        "width": 960,
+        "height": 680
+      },
+      "afterSize": {
+        "width": 960,
+        "height": 680
+      }
+    },
+    {
+      "file": "settings-minimum-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page",
+      "name": "settings-minimum",
+      "beforeSize": {
+        "width": 960,
+        "height": 680
+      },
+      "afterSize": {
+        "width": 960,
+        "height": 680
+      }
+    },
+    {
+      "file": "detail-minimum-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page",
+      "name": "detail-minimum",
+      "beforeSize": {
+        "width": 960,
+        "height": 680
+      },
+      "afterSize": {
+        "width": 960,
+        "height": 680
+      }
+    },
+    {
+      "file": "detail-minimum-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page",
+      "name": "detail-minimum",
+      "beforeSize": {
+        "width": 960,
+        "height": 680
+      },
+      "afterSize": {
+        "width": 960,
+        "height": 680
+      }
+    },
+    {
+      "file": "button-pressed-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "control panel",
+      "name": "button-pressed",
+      "beforeSize": {
+        "width": 993,
+        "height": 305
+      },
+      "afterSize": {
+        "width": 985,
+        "height": 314
+      }
+    },
+    {
+      "file": "button-pressed-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "control panel",
+      "name": "button-pressed",
+      "beforeSize": {
+        "width": 993,
+        "height": 305
+      },
+      "afterSize": {
+        "width": 985,
+        "height": 314
+      }
+    },
+    {
+      "file": "button-states-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "control panel",
+      "name": "button-states",
+      "beforeSize": {
+        "width": 993,
+        "height": 305
+      },
+      "afterSize": {
+        "width": 985,
+        "height": 314
+      }
+    },
+    {
+      "file": "button-states-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "control panel",
+      "name": "button-states",
+      "beforeSize": {
+        "width": 993,
+        "height": 305
+      },
+      "afterSize": {
+        "width": 985,
+        "height": 314
+      }
+    },
+    {
+      "file": "components-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "components",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "components-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "components",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "create-dialog-invalid-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "create-dialog-invalid",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "create-dialog-invalid-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "create-dialog-invalid",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "create-dialog-minimum-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page",
+      "name": "create-dialog-minimum",
+      "beforeSize": {
+        "width": 960,
+        "height": 680
+      },
+      "afterSize": {
+        "width": 960,
+        "height": 680
+      }
+    },
+    {
+      "file": "create-dialog-minimum-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page",
+      "name": "create-dialog-minimum",
+      "beforeSize": {
+        "width": 960,
+        "height": 680
+      },
+      "afterSize": {
+        "width": 960,
+        "height": 680
+      }
+    },
+    {
+      "file": "create-dialog-selected-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "create-dialog-selected",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "create-dialog-selected-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "create-dialog-selected",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "delete-confirmation-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "delete-confirmation",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "delete-confirmation-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "delete-confirmation",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "delete-confirmation-minimum-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page",
+      "name": "delete-confirmation-minimum",
+      "beforeSize": {
+        "width": 960,
+        "height": 680
+      },
+      "afterSize": {
+        "width": 960,
+        "height": 680
+      }
+    },
+    {
+      "file": "delete-confirmation-minimum-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page",
+      "name": "delete-confirmation-minimum",
+      "beforeSize": {
+        "width": 960,
+        "height": 680
+      },
+      "afterSize": {
+        "width": 960,
+        "height": 680
+      }
+    },
+    {
+      "file": "fields-invalid-focus-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "control panel",
+      "name": "fields-invalid-focus",
+      "beforeSize": {
+        "width": 993,
+        "height": 692
+      },
+      "afterSize": {
+        "width": 985,
+        "height": 720
+      }
+    },
+    {
+      "file": "fields-invalid-focus-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "control panel",
+      "name": "fields-invalid-focus",
+      "beforeSize": {
+        "width": 993,
+        "height": 692
+      },
+      "afterSize": {
+        "width": 985,
+        "height": 720
+      }
+    },
+    {
+      "file": "fields-keyboard-focus-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "control panel",
+      "name": "fields-keyboard-focus",
+      "beforeSize": {
+        "width": 993,
+        "height": 692
+      },
+      "afterSize": {
+        "width": 985,
+        "height": 720
+      }
+    },
+    {
+      "file": "fields-keyboard-focus-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "control panel",
+      "name": "fields-keyboard-focus",
+      "beforeSize": {
+        "width": 993,
+        "height": 692
+      },
+      "afterSize": {
+        "width": 985,
+        "height": 720
+      }
+    },
+    {
+      "file": "fields-mouse-focus-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "control panel",
+      "name": "fields-mouse-focus",
+      "beforeSize": {
+        "width": 993,
+        "height": 692
+      },
+      "afterSize": {
+        "width": 985,
+        "height": 720
+      }
+    },
+    {
+      "file": "fields-mouse-focus-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "control panel",
+      "name": "fields-mouse-focus",
+      "beforeSize": {
+        "width": 993,
+        "height": 692
+      },
+      "afterSize": {
+        "width": 985,
+        "height": 720
+      }
+    },
+    {
+      "file": "fields-select-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "fields-select",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "fields-select-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "fields-select",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "long-dialog-menu-minimum-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page",
+      "name": "long-dialog-menu-minimum",
+      "beforeSize": {
+        "width": 960,
+        "height": 680
+      },
+      "afterSize": {
+        "width": 960,
+        "height": 680
+      }
+    },
+    {
+      "file": "long-dialog-menu-minimum-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page",
+      "name": "long-dialog-menu-minimum",
+      "beforeSize": {
+        "width": 960,
+        "height": 680
+      },
+      "afterSize": {
+        "width": 960,
+        "height": 680
+      }
+    },
+    {
+      "file": "long-dialog-minimum-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page",
+      "name": "long-dialog-minimum",
+      "beforeSize": {
+        "width": 960,
+        "height": 680
+      },
+      "afterSize": {
+        "width": 960,
+        "height": 680
+      }
+    },
+    {
+      "file": "long-dialog-minimum-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page",
+      "name": "long-dialog-minimum",
+      "beforeSize": {
+        "width": 960,
+        "height": 680
+      },
+      "afterSize": {
+        "width": 960,
+        "height": 680
+      }
+    },
+    {
+      "file": "projects-select-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "projects-select",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "projects-select-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "projects-select",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "settings-dirty-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "settings-dirty",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "settings-dirty-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "settings-dirty",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "settings-invalid-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "settings-invalid",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "settings-invalid-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "settings-invalid",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "settings-minimum-actions-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page",
+      "name": "settings-minimum-actions",
+      "beforeSize": {
+        "width": 960,
+        "height": 680
+      },
+      "afterSize": {
+        "width": 960,
+        "height": 680
+      }
+    },
+    {
+      "file": "settings-minimum-actions-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 960,
+        "height": 680
+      },
+      "target": "page",
+      "name": "settings-minimum-actions",
+      "beforeSize": {
+        "width": 960,
+        "height": 680
+      },
+      "afterSize": {
+        "width": 960,
+        "height": 680
+      }
+    },
+    {
+      "file": "settings-save-failed-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "settings-save-failed",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "settings-save-failed-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "settings-save-failed",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "settings-saved-dark.png",
+      "theme": "dark",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "settings-saved",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    },
+    {
+      "file": "settings-saved-light.png",
+      "theme": "light",
+      "viewport": {
+        "width": 1280,
+        "height": 880
+      },
+      "target": "page",
+      "name": "settings-saved",
+      "beforeSize": {
+        "width": 1280,
+        "height": 880
+      },
+      "afterSize": {
+        "width": 1280,
+        "height": 880
+      }
+    }
+  ],
+  "native": [
+    {
+      "file": "create-dialog-light.png",
+      "size": {
+        "width": 9437184,
+        "height": 4292542531
+      }
+    },
+    {
+      "file": "create-select-light.png",
+      "size": {
+        "width": 9437184,
+        "height": 4292542531
+      }
+    },
+    {
+      "file": "detail-light.png",
+      "size": {
+        "width": 9437184,
+        "height": 4292542531
+      }
+    },
+    {
+      "file": "projects-dark.png",
+      "size": {
+        "width": 9437184,
+        "height": 4292542531
+      }
+    },
+    {
+      "file": "projects-light.png",
+      "size": {
+        "width": 9437184,
+        "height": 4292542531
+      }
+    },
+    {
+      "file": "projects-select-light.png",
+      "size": {
+        "width": 9437184,
+        "height": 4292542531
+      }
+    },
+    {
+      "file": "settings-dark.png",
+      "size": {
+        "width": 9437184,
+        "height": 4292542531
+      }
+    },
+    {
+      "file": "settings-light.png",
+      "size": {
+        "width": 9437184,
+        "height": 4292542531
+      }
+    }
+  ],
+  "consoleErrors": [],
+  "pageErrors": [],
+  "unverified": [
+    "Windows 100%/125% system DPI switching",
+    "Native minimum window: drag did not resize the window",
+    "Native WebView2 platform fonts",
+    "NSIS installer and install/uninstall"
+  ]
+}

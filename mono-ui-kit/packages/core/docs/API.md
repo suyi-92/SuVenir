@@ -39,3 +39,11 @@ PatternCard 是模板入口的结构缩略图，不是产品截图。CodeBlock/S
 ## 检查边界
 AST 检查能发现原生控件、直接 source 导入、共享控件 style/className 覆盖。
 它无法证明不同命名的业务动作语义完全相同，也无法判定美丑。仍需审查接口与实际页面。
+
+## 0.1.1 兼容扩展
+Button.treatment=control|text；ActionButton.emphasis=default|subtle。
+Stack.align=stretch|start|center|end；Panel.surface=card|plain。
+Dialog.placement=center|side，仍是同一交互实现。
+DataTable.selectedKey/caption；Column.width/hideBelow（medium|small）。
+TextField.trailing 为组合用尾部插槽；SearchField.shortcut 可选，清除操作使用共享 IconButton。
+公共样式的视觉变化是有意修改；完整测试状态以根 docs/CURRENT-POLISH.md 为准。

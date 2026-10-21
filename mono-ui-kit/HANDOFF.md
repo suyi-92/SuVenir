@@ -1,3 +1,5 @@
+> 历史交接资料。当前 0.1.1 改动和验证以 `START_HERE.md`、`docs/CURRENT-POLISH.md` 为准。下文中的旧版本结果不代表本轮已通过。
+
 # 交接摘要
 
 已确定：Windows 先落地；React/TypeScript/Vite/Tauri 2；内部 UI 库；调试台而非可视化编辑器；业务项目固定版本。

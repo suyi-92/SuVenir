@@ -1,0 +1,51 @@
+{
+  "scope": "isolated actual React components; no Radix substitutes rendered; NOT full application validation",
+  "typescript": "5.8.3",
+  "diagnostics": [],
+  "files": [
+    {
+      "file": "packages/core/src/version.ts",
+      "sha256": "7d0bc08d3d1f7026260d4950bbe34f3af1ed2d12df825a484844ae49afce18b1"
+    },
+    {
+      "file": "packages/core/src/icons.tsx",
+      "sha256": "3227e5b43745c97288222c8f175298d5434597efe9067c948e82e8a798c826e5"
+    },
+    {
+      "file": "packages/core/src/components.tsx",
+      "sha256": "804408b6f22b42dd708601c4105b6c98809506b0ce94beb47b1532b843e13d41"
+    },
+    {
+      "file": "packages/core/src/patterns.tsx",
+      "sha256": "be53b366f241fc76f0012a9cc298d8ca4d974710214409929c57e079f1e5166e"
+    },
+    {
+      "file": "packages/core/src/index.ts",
+      "sha256": "d61840ce5ba92d0b808eb14f11437bd3bcbc3731a6d53bda4c84cbfc93dbcf00"
+    },
+    {
+      "file": "apps/ui-lab/src/model.mjs",
+      "sha256": "072ded5cc02457fba8ca94d5e34a39547015abf505bbc9e18d80126f38eccae7"
+    },
+    {
+      "file": "apps/ui-lab/src/App.tsx",
+      "sha256": "4283de47a2c8ac9bb4ceec5272436fdceabd6e68f525517c90dd33dc988894fb"
+    },
+    {
+      "file": "tests/visual-fixtures/current.tsx",
+      "sha256": "14318b6a532c06a1998b741ee841e5c670529505681962f4a32b0fa94e326375"
+    },
+    {
+      "file": "packages/core/src/tokens.css",
+      "sha256": "7d7f349d4996065d91fdfe36cbeddf02767c17aac0d814abbf82edbc636c6af4"
+    },
+    {
+      "file": "packages/core/src/styles.css",
+      "sha256": "3db9dd33404bb693d49ad93270aeded651f028f585e78634b09d925dfdf64158"
+    },
+    {
+      "file": "apps/ui-lab/src/lab.css",
+      "sha256": "b9b291df1a84011839e8b355c0251bace9a54d718b9e49d5c2652d5e5ea3d3ab"
+    }
+  ]
+}

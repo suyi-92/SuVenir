@@ -1,0 +1,62 @@
+{
+  "appVersion": "0.1.1",
+  "origin": "http://127.0.0.1:5173",
+  "scope": "existing full Workbench; same public controls and pages",
+  "commands": {
+    "npm ci": {
+      "exit": 0,
+      "packagesAdded": 117,
+      "npmAuditVulnerabilities": 0
+    },
+    "npm run verify": {
+      "exit": 0,
+      "nodeTestsPassed": 14,
+      "fullTypecheck": true,
+      "productionBuild": true
+    },
+    "npm run test:e2e": {
+      "exit": 0,
+      "passed": 42,
+      "failed": 0
+    },
+    "node scripts/check-ui.mjs --strict": {
+      "exit": 0
+    },
+    "node scripts/capture-ui-audit.mjs": {
+      "exit": 0,
+      "originalScreenshots": 56,
+      "comparisons": 8,
+      "consoleErrors": [],
+      "pageErrors": []
+    }
+  },
+  "native": {
+    "devCompilationAndWindowStartup": "passed",
+    "interactionAndScreenshots": "not verified",
+    "reason": "Computer Use initialization failed: failed to write kernel assets (os error 3), including after reset and retry"
+  },
+  "notRun": [
+    "desktop:build",
+    "NSIS install/uninstall",
+    "code signing",
+    "native Windows DPI at 100/125/150%",
+    "publishing"
+  ],
+  "visualStatus": "draft; no user approval",
+  "sourceFilesChangedThisRun": [
+    "packages/core/src/patterns.tsx",
+    "tests/e2e/overlays.spec.ts",
+    "tests/e2e/current-ui.spec.ts",
+    "scripts/capture-ui-audit.mjs"
+  ],
+  "sourceHashes": {
+    "packages/core/src/patterns.tsx": "5a4d5b7dbb46fe09682b693b1b0d07bf418b3018304f7d984e656cf40216c96f",
+    "packages/core/src/components.tsx": "804408b6f22b42dd708601c4105b6c98809506b0ce94beb47b1532b843e13d41",
+    "packages/core/src/styles.css": "3db9dd33404bb693d49ad93270aeded651f028f585e78634b09d925dfdf64158",
+    "packages/core/src/tokens.css": "7d7f349d4996065d91fdfe36cbeddf02767c17aac0d814abbf82edbc636c6af4",
+    "apps/ui-lab/src/App.tsx": "4283de47a2c8ac9bb4ceec5272436fdceabd6e68f525517c90dd33dc988894fb",
+    "tests/e2e/current-ui.spec.ts": "382e7926b6f56589513c0c668e645d2bda7eb171ebb580b3661a898a9e90781c",
+    "tests/e2e/overlays.spec.ts": "302164416e72b09fb496207136112b6b70df14f86a7a0e59962b87ed09ed51ac",
+    "scripts/capture-ui-audit.mjs": "bbee654c21a6731229d5a9f9c16a52b9575d644112c98f41906d5445396cd3d8"
+  }
+}

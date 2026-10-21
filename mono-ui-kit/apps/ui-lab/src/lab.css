@@ -1,24 +1,14 @@
-.lab-button-states {
-  display: grid;
-  gap: var(--ui-space-4);
+/* Page composition only; shared control appearance stays in @mono-ui/core. */
+.lab-project-controls { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px 24px; margin-bottom:16px; }
+.lab-project-controls > .ui-toolbar { padding:0; margin-left:auto; }
+.lab-project-controls .ui-toolbar-start > .ui-field:first-child { width:220px; }
+.lab-settings-actions { display:flex; align-items:center; justify-content:space-between; gap:16px; border-top:1px solid var(--ui-border); padding-top:20px; }
+.lab-button-states { display:grid; gap:var(--ui-space-4); }
+.lab-button-row { display:flex; align-items:center; flex-wrap:wrap; gap:var(--ui-space-4); }
+.lab-button-row > .ui-text { width:76px; }
+.lab-field-states { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); align-items:start; gap:24px 20px; }
+@media(max-width:1050px) {
+  .lab-project-controls > .ui-toolbar { flex-basis:100%; margin-left:0; }
+  .lab-field-states { grid-template-columns:repeat(2,minmax(0,1fr)); }
 }
-.lab-button-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--ui-space-4);
-}
-.lab-button-row > .ui-text {
-  width: 76px;
-}
-.lab-field-states {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  align-items: start;
-  gap: var(--ui-space-6) var(--ui-space-4);
-}
-@media (max-width: 1150px) {
-  .lab-field-states {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
+@media(max-width:760px) { .lab-field-states { grid-template-columns:1fr; } }

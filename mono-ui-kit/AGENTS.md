@@ -6,6 +6,10 @@
 第一阶段不做拖拽编辑器、低代码平台、手机适配、云服务、插件市场。
 组件库内部使用；成品未来可能闭源商用。
 
+## 当前这一轮
+先读 `docs/CURRENT-POLISH.md`。只把现有页面和控件做好；不要增加整套新库或无关页面。
+完整程序尚未在本轮环境验证，先本机运行并修正真实问题，再提交新截图。
+
 ## 先看什么
 开始接手：`START_HERE.md`、`docs/DECISIONS.md`、`docs/VALIDATION.md`。
 调整外观：`docs/DESIGN.md`、`docs/VISUAL_REVIEW.md`，查看 `preview/` 的实际渲染截图。

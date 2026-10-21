@@ -1,0 +1,4 @@
+     Running DevCommand (`cargo  run --no-default-features --color always --`)
+        Info Watching E:\11\SuVenir\mono-ui-kit\apps\ui-lab\src-tauri for changes...
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.32s
+     Running `target\debug\mono-ui-studio.exe`

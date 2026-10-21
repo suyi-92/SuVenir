@@ -1,6 +1,6 @@
 {
   "name": "mono-ui-workspace",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "workspaces": [
@@ -25,7 +25,8 @@
     "app:create": "node scripts/create-app.mjs",
     "app:upgrade": "node scripts/update-app.mjs",
     "component:create": "node scripts/create-component.mjs",
-    "preview:offline": "node scripts/serve-preview.mjs"
+    "preview:offline": "node scripts/serve-preview.mjs",
+    "preview:components": "node scripts/build-source-fixture.mjs"
   },
   "devDependencies": {
     "@playwright/test": "1.55.1",

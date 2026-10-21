@@ -33,7 +33,13 @@ for(const theme of ['light','dark'] as const) {
    const invalid=page.getByRole('combobox',{name:'错误类型',exact:true});
    await expect(invalid).toHaveText('请选择项目类型');await expect(invalid).toHaveAttribute('aria-invalid','true');
    await expect(invalid).toHaveAccessibleDescription('选择一项以继续。 请选择类型。');
-   await invalid.focus();await expect(invalid).toHaveCSS('box-shadow',/0px 0px 0px 3px/);
+   const restingShadow=await invalid.evaluate(el=>getComputedStyle(el).boxShadow);
+   await invalid.focus();await expect(invalid).toBeFocused();
+   // The current design uses a tighter halo; verify visible feedback and error semantics.
+   await expect(invalid).not.toHaveCSS('box-shadow',restingShadow);
+   await expect(invalid).not.toHaveCSS('box-shadow','none');
+   const danger=await invalid.evaluate(el=>{const probe=document.createElement('span');probe.style.color='var(--ui-danger)';el.parentElement!.append(probe);const color=getComputedStyle(probe).color;probe.remove();return color;});
+   await expect(invalid).toHaveCSS('border-color',danger);
    await expect(page.getByRole('combobox',{name:'禁用类型',exact:true})).toBeDisabled();
    const empty=page.getByRole('combobox',{name:'空值类型',exact:true});await expect(empty).toHaveText('全部类型');await empty.click();
    const longOption=page.getByRole('option',{name:'用于验证菜单边界与换行策略的超长项目类型名称及说明文字',exact:true});

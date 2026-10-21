@@ -1,3 +1,10 @@
+# 当前交接：0.1.1 现有界面打磨
+
+先读 [START_HERE.md](START_HERE.md) 和 [本轮改动与验证](docs/CURRENT-POLISH.md)。
+`preview/index.html` 已换成当前截图索引；旧离线 App 不代表本轮。
+
+---
+
 # Mono UI Kit · 0.1.0
 
 内部 React 组件库、桌面样板工作台和项目模板。

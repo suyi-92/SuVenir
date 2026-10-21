@@ -1,0 +1,94 @@
+TAP version 13
+# Subtest: create, refuse overwrite, dry-run, apply and rollback preserve pinned version records
+ok 1 - create, refuse overwrite, dry-run, apply and rollback preserve pinned version records
+  ---
+  duration_ms: 290.986708
+  type: 'test'
+  ...
+# Subtest: initial data are valid and unique
+ok 2 - initial data are valid and unique
+  ---
+  duration_ms: 2.035349
+  type: 'test'
+  ...
+# Subtest: name validation trims whitespace
+ok 3 - name validation trims whitespace
+  ---
+  duration_ms: 0.311328
+  type: 'test'
+  ...
+# Subtest: name validation detects case-insensitive duplicates
+ok 4 - name validation detects case-insensitive duplicates
+  ---
+  duration_ms: 0.216966
+  type: 'test'
+  ...
+# Subtest: name validation accepts a new name
+ok 5 - name validation accepts a new name
+  ---
+  duration_ms: 0.194112
+  type: 'test'
+  ...
+# Subtest: name validation rejects overlong names
+ok 6 - name validation rejects overlong names
+  ---
+  duration_ms: 0.15957
+  type: 'test'
+  ...
+# Subtest: search combines name description and kind
+ok 7 - search combines name description and kind
+  ---
+  duration_ms: 0.24668
+  type: 'test'
+  ...
+# Subtest: status and kind filters combine
+ok 8 - status and kind filters combine
+  ---
+  duration_ms: 0.187592
+  type: 'test'
+  ...
+# Subtest: empty results are represented as empty array
+ok 9 - empty results are represented as empty array
+  ---
+  duration_ms: 0.85173
+  type: 'test'
+  ...
+# Subtest: null or corrupted storage falls back safely
+ok 10 - null or corrupted storage falls back safely
+  ---
+  duration_ms: 0.672671
+  type: 'test'
+  ...
+# Subtest: an intentionally empty list is not reset
+ok 11 - an intentionally empty list is not reset
+  ---
+  duration_ms: 0.399761
+  type: 'test'
+  ...
+# Subtest: project name excludes paths and shell characters
+ok 12 - project name excludes paths and shell characters
+  ---
+  duration_ms: 1.141175
+  type: 'test'
+  ...
+# Subtest: version names require an exact version
+ok 13 - version names require an exact version
+  ---
+  duration_ms: 0.255554
+  type: 'test'
+  ...
+# Subtest: archive checks fail on tampering
+ok 14 - archive checks fail on tampering
+  ---
+  duration_ms: 17.661607
+  type: 'test'
+  ...
+1..14
+# tests 14
+# suites 0
+# pass 14
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 361.101456

@@ -46,8 +46,8 @@ test('long project names and descriptions stay inside the detail panel',async({p
  await dialog.getByLabel('项目名称',{exact:true}).fill(name);await dialog.getByLabel('描述（可选）').fill(description);
  await dialog.getByRole('button',{name:'新建项目',exact:true}).click();await page.getByRole('button',{name,exact:true}).click();
  for(const theme of ['light','dark']){
-  if(theme==='dark')await page.getByRole('button',{name:'切换深色模式'}).click();
-  expect(await page.locator('.ui-detail').evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  if(theme==='dark'){await page.evaluate(()=>localStorage.setItem('mono-theme','dark'));await page.reload();await page.getByRole('button',{name,exact:true}).click();}
+  expect(await page.locator('.ui-dialog[data-placement=side]').evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
  }
 });

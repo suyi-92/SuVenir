@@ -1,50 +1,43 @@
-# 先从这里开始
+# 从这里开始 · 0.1.1 当前源码交接
 
-这是第一版可交接源码，不是已完成 Windows 验证的商业发行版。
-名称 Mono 是临时工程名，可后续统一更换，不必在接手时先做品牌重构。
+这是 2026-10-21 当前工作区的源码快照：现有页面与控件已打磨，视觉仍为草案，等待用户评估。没有增加另一套组件库或无关页面。
 
-## 先看效果，不需要安装
-打开 `preview/index.html`；它是由同一份 React 页面源码转译生成的离线快照。
-如果浏览器限制本地文件存储，执行 `node scripts/serve-preview.mjs`，打开显示的本地地址。
-预览可以切换明暗模式、搜索筛选、新建/删除示例记录、调整设置、查看组件和模板。
-它不会在磁盘上真正创建项目，也不是代码编辑器；创建工程使用脚本。
-修改源码不会自动更新这个静态快照。开发时请运行下面的 Vite 调试台。
+本次打包前重新运行 npm run verify、npm run test:e2e 和 strict UI 复用检查，均通过。源码检查、浏览器检查与 Windows 原生检查的边界见 docs/VALIDATION.md。
 
-## 在开发机运行
-要求 Node.js >=22.12；建议选择仍受支持的 Node LTS 并固定团队版本。
-在工程根目录运行：
+## 给 GPT Pro 评审
+
+先读 FOR_GPT_PRO.md、AGENTS.md、docs/CURRENT-POLISH.md 和 docs/DECISIONS.md。当前源码是评审依据；docs/ui-audit/ 与早期截图保留历史背景，不能直接当作当前缺陷。
+
+最新视觉对比：preview/polish-20261021/index.html，包含同条件的修改前后原图、明暗主题、1280×880 / 960×680 浏览器视口、字体证据及单独标记的 Windows 原生截图。
+
+preview/index.html 是截图总入口；preview/full-app-20261020/ 是上一轮完整应用证据；preview/current/ 是早期部分源组件组合；preview/history/ 是旧离线样板。它们都不是已批准设计。
+
+SOURCE_PACKAGE_MANIFEST.json 提供归档文件的 SHA256；docs/CHANGED-FILES.json 记录相对上一 Git 提交的变更。同级 mono-ui-polish-20261021/baseline/ 保存视觉校准前的源码和工作区差异。
+
+## 本机运行
+
+Node.js >=22.12。在 mono-ui-kit 根目录执行：
+
 ```powershell
 npm ci
+npm run verify
+npm run test:e2e
 npm run dev
 ```
-启动后打开终端显示的地址，默认是 http://127.0.0.1:5173/。
-2026-10-19 首轮已执行 npm install 并生成 package-lock.json；后续安装使用 npm ci，变更依赖时才用 npm install。
-本轮按安全通告对 Vite、Playwright 及 esbuild 做了兼容修补，npm audit 报告 0 项通告。实际检查范围见 docs/VALIDATION.md。
-本轮真实页面截图在 preview/first-pass/；preview/index.html 仍是交接时的旧离线快照。
 
-## Windows 桌面
-安装 Tauri 官方要求的 Rust/MSVC 工具链、Windows C++ Build Tools 和 WebView2，再运行：
+首次 E2E 若缺少浏览器，执行 npx playwright install chromium。开发页为 http://127.0.0.1:5173/。
+
+本次交接复用现有依赖，未重新安装或审计依赖；14 项 Node 测试与 42 项浏览器 E2E 均通过，日志见 preview/handoff-20261021/。
+
+## Windows
+
+需要 Rust/MSVC、Windows SDK 和 WebView2：
+
 ```powershell
 npm run desktop:dev
 npm run desktop:build
 ```
-原生窗口使用系统标题栏；不做假窗口按钮。NSIS 打包配置已提供。
-首次 Rust 解析后保留 Cargo.lock。更换 `com.example.monoui.studio` 后再分发；签名、安装卸载、DPI、WebView2 行为均需 Windows 实机确认。
-本轮机器已有 MSVC 和 WebView2，但缺少 Rust/Cargo；desktop:dev 在 cargo metadata 阶段失败，尚未启动原生窗口。
 
-## 交给 Codex
-在此工程根目录启动 Codex，粘贴 `prompts/00-first-pass.md` 的内容。
-它的第一任务是安装/检查/运行当前工程，不是另建一套 UI、不扩展产品范围。
-确认能跑之后，再按你的视觉反馈迭代；你没确认前不要把截图当正式视觉基准。
+Tauri dev 自带 Vite，与 npm run dev 共用 5173 端口，请择一启动。
 
-## 最常用命令
-```powershell
-npm run ui:check
-npm run verify
-npm run test:e2e
-npm run component:create -- ImportSummary
-npm run ui:release
-npm run app:create -- my-desktop-app
-```
-`ui:release` 会真实构建并生成固定版本 .tgz，未实际执行前不应声称已发布。
-检查边界与已做验证见 `docs/VALIDATION.md`；源码与脚本的使用方式见 `docs/WORKFLOW.md`。
+前一轮已记录 dev 编译、窗口启动和部分原生交互；本次打包没有重跑。Windows 100% / 125% DPI 切换、原生最小窗口、WebView2 实际字体、正式构建、NSIS 安装卸载和签名仍未完整验证。浏览器截图不能代替这些检查。

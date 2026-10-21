@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "status": "draft",
-  "uiVersion": "0.1.0",
+  "uiVersion": "0.1.1",
   "approvedBy": null,
   "approvedAt": null,
   "referenceScreens": [
-    "preview/projects-light.png",
-    "preview/projects-dark.png",
-    "preview/settings-light.png",
-    "preview/create-dialog.png"
+    "preview/full-app-20261020/projects-light.png",
+    "preview/full-app-20261020/detail-minimum-dark.png",
+    "preview/full-app-20261020/settings-light.png",
+    "preview/full-app-20261020/create-dialog-select-dark.png"
   ],
-  "notes": "Initial generated-source screenshots. User has not approved this visual direction."
+  "notes": "Full Workbench Chromium captures in both themes, 1280x880 and 960x680. 42 E2E checks passed. Draft only, no user approval. Native Windows interaction, screenshots, DPI and installer unverified; native dev compilation and window startup confirmed."
 }

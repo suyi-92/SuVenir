@@ -36,3 +36,6 @@ output; install the declared dependencies and build the project normally.
 The source project separately declares npm and Rust dependencies. Their
 actual lockfiles, transitive licenses and notices must be reviewed on the
 development machine before distributing a product.
+
+Current-pass note:
+The 0.1.1 isolated source fixture retains the runtime already supplied in the input archive; no new runtime download was performed. It renders current source components, omits Radix runtime rendering, and is not a production build.

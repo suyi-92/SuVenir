@@ -1,11 +1,4 @@
 node_modules/
 dist/
 src-tauri/target/
-src-tauri/gen/
-*.tsbuildinfo
-*.local
 .env*
-!.env.example
-.DS_Store
-Thumbs.db
-Desktop.ini

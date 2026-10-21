@@ -1,0 +1,93 @@
+{
+  "chineseTitle": {
+    "selector": ".ui-page-header h1",
+    "text": "所有项目",
+    "fonts": [
+      {
+        "familyName": "Microsoft YaHei",
+        "postScriptName": "MicrosoftYaHei-Bold",
+        "isCustomFont": false,
+        "glyphCount": 4
+      }
+    ],
+    "style": {
+      "fontSize": "22px",
+      "lineHeight": "30px",
+      "fontWeight": "600"
+    }
+  },
+  "chineseContent": {
+    "selector": "tbody tr:nth-child(2) .ui-item-copy .ui-button-content",
+    "text": "文件整理助手",
+    "fonts": [
+      {
+        "familyName": "Microsoft YaHei",
+        "postScriptName": "MicrosoftYaHei",
+        "isCustomFont": false,
+        "glyphCount": 6
+      }
+    ],
+    "style": {
+      "fontSize": "14px",
+      "lineHeight": "22px",
+      "fontWeight": "500"
+    }
+  },
+  "chineseDescription": {
+    "selector": ".ui-item-copy small",
+    "text": "通用桌面工作台 · 第一份视觉样板",
+    "fonts": [
+      {
+        "familyName": "Segoe UI Variable",
+        "postScriptName": "Segoe-UI-Variable-Text",
+        "isCustomFont": false,
+        "glyphCount": 3
+      },
+      {
+        "familyName": "Microsoft YaHei",
+        "postScriptName": "MicrosoftYaHei",
+        "isCustomFont": false,
+        "glyphCount": 14
+      }
+    ],
+    "style": {
+      "fontSize": "14px",
+      "lineHeight": "22px",
+      "fontWeight": "400"
+    }
+  },
+  "english": {
+    "selector": ".ui-item-copy .ui-button-content",
+    "text": "Desktop Studio",
+    "fonts": [
+      {
+        "familyName": "Segoe UI Variable",
+        "postScriptName": "Segoe-UI-Variable-Text-Semibold",
+        "isCustomFont": false,
+        "glyphCount": 14
+      }
+    ],
+    "style": {
+      "fontSize": "14px",
+      "lineHeight": "22px",
+      "fontWeight": "500"
+    }
+  },
+  "numbers": {
+    "selector": "tbody tr:first-child td:nth-child(5) .ui-text",
+    "text": "2026.10.18",
+    "fonts": [
+      {
+        "familyName": "Segoe UI Variable",
+        "postScriptName": "Segoe-UI-Variable-Text",
+        "isCustomFont": false,
+        "glyphCount": 10
+      }
+    ],
+    "style": {
+      "fontSize": "13px",
+      "lineHeight": "20px",
+      "fontWeight": "400"
+    }
+  }
+}
