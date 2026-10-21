@@ -14,6 +14,7 @@ for(const theme of ['light','dark'] as const){
    const originalHeights=await heights(listControls),rowHeight=(await size(page.locator('tbody tr').first())).height;
    await listControls[0].click();
    const dialog=page.getByRole('dialog');
+   await dialog.evaluate(async el=>{await Promise.all(el.getAnimations().map(animation=>animation.finished));});
    const dialogHeights=await heights([dialog.getByRole('textbox',{name:'项目名称',exact:true}),dialog.getByRole('combobox'),dialog.getByRole('button',{name:'新建项目',exact:true})]);
    await page.keyboard.press('Escape');await navigate(page,'设置');
    const settingsControls=[page.getByRole('textbox',{name:'工作区名称',exact:true}),page.getByRole('button',{name:'保存更改',exact:true}),page.getByRole('button',{name:'明亮',exact:true})];
@@ -26,7 +27,7 @@ for(const theme of ['light','dark'] as const){
     expect(await cell.evaluate(el=>Array.from(el.children).every(child=>{const a=child.getBoundingClientRect(),b=el.getBoundingClientRect();return a.top>=b.top&&a.bottom<=b.bottom;}))).toBe(true);
    }
    const action=await size(listControls[3]);expect(action.width).toBe(action.height);
-   await listControls[0].click();expect(await heights([dialog.getByRole('textbox',{name:'项目名称',exact:true}),dialog.getByRole('combobox'),dialog.getByRole('button',{name:'新建项目',exact:true})])).toEqual(dialogHeights);
+   await listControls[0].click();await dialog.evaluate(async el=>{await Promise.all(el.getAnimations().map(animation=>animation.finished));});expect(await heights([dialog.getByRole('textbox',{name:'项目名称',exact:true}),dialog.getByRole('combobox'),dialog.getByRole('button',{name:'新建项目',exact:true})])).toEqual(dialogHeights);
    await page.keyboard.press('Escape');await page.reload();
    await expect(page.locator('[data-list-density]')).toHaveAttribute('data-list-density','compact');
    expect((await size(page.locator('tbody tr').first())).height).toBeLessThan(rowHeight);expect(await heights(listControls)).toEqual(originalHeights);

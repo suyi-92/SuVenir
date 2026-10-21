@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import * as SelectPrimitive from '@radix-ui/react-select';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { Icon, type IconName } from './icons.js';
@@ -48,9 +48,22 @@ export function Panel({title,description,children,footer,surface='card'}:{title?
 type InputProps=Omit<React.InputHTMLAttributes<HTMLInputElement>,'className'|'style'|'size'>;
 type FieldProps={label:string;description?:string;error?:string;hideLabel?:boolean;id?:string;required?:boolean;'aria-describedby'?:string};
 function Field({label,description,error,hideLabel=false,id,required,children,'aria-describedby':describedBy}:FieldProps&{children:(attributes:{id:string;'aria-invalid'?:true;'aria-describedby'?:string})=>React.ReactNode}) {
+ const ref=useRef<HTMLDivElement>(null);
+ useEffect(()=>{
+  const field=ref.current;if(!field)return;
+  const dismiss=(event:PointerEvent)=>{
+   const active=field.ownerDocument.activeElement,target=event.target;
+   if(!(active instanceof HTMLElement)||!field.contains(active)||!(target instanceof Element))return;
+   // Keep label activation, editing and trailing actions native. Blank space is not a label.
+   if(field.contains(target)&&target.closest('label,input,textarea,button,a,[role="combobox"]'))return;
+   active.blur();
+  };
+  field.ownerDocument.addEventListener('pointerdown',dismiss,true);
+  return()=>field.ownerDocument.removeEventListener('pointerdown',dismiss,true);
+ },[]);
  const generated=useId(),fieldId=id??generated;
  const helpIds=[describedBy,description?fieldId+'-description':null,error?fieldId+'-error':null].filter(Boolean).join(' ')||undefined;
- return <div className="ui-field">
+ return <div className="ui-field" ref={ref}>
   <label htmlFor={fieldId} className={hideLabel?'ui-sr-only':'ui-label'}>{label}{required&&<span className="ui-field-required" aria-hidden="true"/>}</label>
   {children({id:fieldId,'aria-invalid':error?true:undefined,'aria-describedby':helpIds})}
   {description&&<p id={fieldId+'-description'} className="ui-field-help">{description}</p>}
@@ -66,25 +79,58 @@ export function TextField({label,description,error,hideLabel,icon,trailing,id,re
   {trailing&&<span className="ui-input-trailing">{trailing}</span>}
  </div>}</Field>;
 }
-export function SearchField({value,onValueChange,placeholder='搜索项目…',shortcut}:{value:string;onValueChange:(value:string)=>void;placeholder?:string;shortcut?:string}) {
- return <TextField label="搜索项目" hideLabel icon="search" type="search" value={value} placeholder={placeholder} onChange={e=>onValueChange(e.target.value)} trailing={value?<IconButton label="清除搜索" icon="close" size="sm" onClick={event=>{onValueChange('');event.currentTarget.closest('.ui-input-wrap')?.querySelector('input')?.focus();}}/>:shortcut?<kbd className="ui-keycap">{shortcut}</kbd>:undefined}/>;
+export function SearchField({value,onValueChange,placeholder='搜索项目…',shortcut,label='搜索项目'}:{value:string;onValueChange:(value:string)=>void;placeholder?:string;shortcut?:string;label?:string}) {
+ return <TextField label={label} hideLabel icon="search" type="search" value={value} placeholder={placeholder} onChange={e=>onValueChange(e.target.value)} trailing={value?<IconButton label="清除搜索" icon="close" size="sm" onClick={event=>{onValueChange('');event.currentTarget.closest('.ui-input-wrap')?.querySelector('input')?.focus();}}/>:shortcut?<kbd className="ui-keycap">{shortcut}</kbd>:undefined}/>;
 }
 export function TextArea({label,description,error,hideLabel,id,required,'aria-describedby':describedBy,...props}:Omit<React.TextareaHTMLAttributes<HTMLTextAreaElement>,'className'|'style'>&FieldProps) {
  return <Field {...{label,description,error,hideLabel,id,required}} aria-describedby={describedBy}>{attributes=><textarea {...props} {...attributes} aria-invalid={attributes['aria-invalid']??props['aria-invalid']} required={required} ref={node=>syncAutofocus(node,props.autoFocus)} className="ui-input ui-textarea"/>}</Field>;
 }
 export type SelectFieldProps=FieldProps&{value:string;onValueChange:(value:string)=>void;options:ReadonlyArray<{value:string;label:string;disabled?:boolean}>;disabled?:boolean;placeholder?:string;name?:string;autoFocus?:boolean;form?:string};
+const selectPointerScopes=new WeakMap<HTMLElement,number>();
+function retainSelectPointerScope(scope:HTMLElement){
+ selectPointerScopes.set(scope,(selectPointerScopes.get(scope)??0)+1);
+ scope.setAttribute('data-ui-select-pointer-scope','');
+ return()=>{
+  const remaining=(selectPointerScopes.get(scope)??1)-1;
+  if(remaining)selectPointerScopes.set(scope,remaining);
+  else{selectPointerScopes.delete(scope);scope.removeAttribute('data-ui-select-pointer-scope');}
+ };
+}
 export function SelectField({label,description,error,hideLabel,id,required,value,onValueChange,options,placeholder='请选择…',disabled,name,form,autoFocus,'aria-describedby':describedBy}:SelectFieldProps) {
+ const [open,setOpen]=useState(false);
+ const trigger=useRef<HTMLButtonElement>(null),dismissedByPointer=useRef(false);
+ const menuRef=useCallback((menu:HTMLDivElement|null)=>{
+  if(!menu)return;
+  // Keep the real pointer target available through the exit animation. Radix still
+  // dismisses the menu and manages keyboard focus; no click is replayed or synthesized.
+  // A dialog is the boundary, so its backdrop continues to protect the page behind it.
+  return retainSelectPointerScope(trigger.current?.closest<HTMLElement>('[role="dialog"]')??menu.ownerDocument.body);
+ },[]);
+ useEffect(()=>{
+  if(!open||!trigger.current)return;
+  const current=trigger.current,scope=current.closest<HTMLElement>('[role="dialog"]')??current.ownerDocument.body;
+  const dismissForAnotherSelect=(event:PointerEvent)=>{
+   const next=event.target instanceof Element?event.target.closest('[data-ui-primitive="select-trigger"]'):null;
+   // Close before another Select registers its layer; otherwise Radix can consider
+   // this menu a lower layer and skip its document-level outside dismissal.
+   if(next&&next!==current&&scope.contains(next)){dismissedByPointer.current=true;setOpen(false);}
+  };
+  current.ownerDocument.addEventListener('pointerdown',dismissForAnotherSelect,true);
+  return()=>current.ownerDocument.removeEventListener('pointerdown',dismissForAnotherSelect,true);
+ },[open]);
  // Radix reserves the empty string for a placeholder. Encoding options preserves existing
  // callers with a real empty-valued option, without reserving any user-provided string.
  const encodedValue=value!==''||options.some(option=>option.value==='')?JSON.stringify(value):'';
  return <Field {...{label,description,error,hideLabel,id,required}} aria-describedby={describedBy}>{attributes=><>
   {name&&<input type="hidden" name={name} form={form} disabled={disabled} value={value}/>}
-  <SelectPrimitive.Root value={encodedValue} onValueChange={next=>onValueChange(next===''?'':JSON.parse(next) as string)} disabled={disabled} required={required} form={form}>
-   <SelectPrimitive.Trigger {...attributes} autoFocus={autoFocus} className="ui-input ui-select" data-ui-primitive="select-trigger">
+  <SelectPrimitive.Root open={open} value={encodedValue} onValueChange={next=>onValueChange(next===''?'':JSON.parse(next) as string)} onOpenChange={next=>{if(next)dismissedByPointer.current=false;setOpen(next);}} disabled={disabled} required={required} form={form}>
+   <SelectPrimitive.Trigger {...attributes} ref={trigger} autoFocus={autoFocus} className="ui-input ui-select" data-ui-primitive="select-trigger">
     <span className="ui-select-value"><SelectPrimitive.Value placeholder={placeholder}/></span>
     <SelectPrimitive.Icon className="ui-select-chevron"><Icon name="chevron" size={14}/></SelectPrimitive.Icon>
    </SelectPrimitive.Trigger>
-   <SelectPrimitive.Portal><SelectPrimitive.Content className="ui-select-menu" position="popper" side="bottom" align="start" sideOffset={6} collisionPadding={12}>
+   <SelectPrimitive.Portal><SelectPrimitive.Content ref={menuRef} className="ui-select-menu" position="popper" side="bottom" align="start" sideOffset={6} collisionPadding={12}
+    onPointerDownOutside={()=>{dismissedByPointer.current=true;}}
+    onCloseAutoFocus={event=>{if(dismissedByPointer.current){event.preventDefault();trigger.current?.blur();}}}>
     <SelectPrimitive.ScrollUpButton className="ui-select-scroll" aria-label="向上滚动"><Icon name="chevron" size={14}/></SelectPrimitive.ScrollUpButton>
     <SelectPrimitive.Viewport className="ui-select-viewport">
      {options.map(option=><SelectPrimitive.Item key={option.value} value={JSON.stringify(option.value)} disabled={option.disabled} className="ui-select-item">
@@ -124,8 +170,9 @@ export function Dialog({open,onOpenChange,title,description,children,footer,plac
   </DialogPrimitive.Content>
  </DialogPrimitive.Portal></DialogPrimitive.Root>;
 }
-export function Notice({children,tone='neutral'}:{children:React.ReactNode;tone?:'neutral'|'positive'|'danger'}) {
- return <div className="ui-notice" data-tone={tone} role={tone==='danger'?'alert':'status'}><Icon name={tone==='positive'?'check':'info'} size={16}/><span>{children}</span></div>;
+export type NoticeTone='neutral'|'info'|'positive'|'warning'|'danger';
+export function Notice({children,tone='neutral',title,announce=true}:{children:React.ReactNode;tone?:NoticeTone;title?:React.ReactNode;announce?:boolean}) {
+ return <div className="ui-notice" data-tone={tone} role={announce?(tone==='danger'?'alert':'status'):undefined}><Icon name={tone==='positive'?'check':tone==='danger'?'close':'info'} size={18}/><div className="ui-notice-content">{title&&<strong className="ui-notice-title">{title}</strong>}<div>{children}</div></div></div>;
 }
 export function EmptyState({title,description,action,icon='folder'}:{title:string;description:string;action?:React.ReactNode;icon?:IconName}) {
  return <div className="ui-empty"><span className="ui-empty-icon"><Icon name={icon} size={24}/></span><h3>{title}</h3><p>{description}</p>{action}</div>;
@@ -138,8 +185,18 @@ export function ThemeProvider({children}:{children:React.ReactNode}) {
  const [mode,setMode]=useState<ThemeMode>(()=>{try{const v=localStorage.getItem('mono-theme');return v==='dark'||v==='light'||v==='system'?v:'light';}catch{return 'light';}});
  const [systemDark,setSystemDark]=useState(()=>window.matchMedia('(prefers-color-scheme: dark)').matches);
  const resolved=mode==='system'?(systemDark?'dark':'light'):mode;
+ const previous=useRef(resolved),transitionTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
  useEffect(()=>{const media=window.matchMedia('(prefers-color-scheme: dark)');const listener=(e:MediaQueryListEvent)=>setSystemDark(e.matches);media.addEventListener('change',listener);return()=>media.removeEventListener('change',listener);},[]);
- useEffect(()=>{document.documentElement.dataset.theme=resolved;try{localStorage.setItem('mono-theme',mode);}catch{/* Theme remains usable without persistence. */}},[mode,resolved]);
+ useLayoutEffect(()=>{
+  const root=document.documentElement;
+  if(previous.current!==resolved&&!window.matchMedia('(prefers-reduced-motion: reduce)').matches){
+   clearTimeout(transitionTimer.current);root.dataset.themeChanging='true';
+   transitionTimer.current=setTimeout(()=>{delete root.dataset.themeChanging;},220);
+  }
+  root.dataset.theme=resolved;previous.current=resolved;
+ },[resolved]);
+ useEffect(()=>()=>{clearTimeout(transitionTimer.current);delete document.documentElement.dataset.themeChanging;},[]);
+ useEffect(()=>{try{localStorage.setItem('mono-theme',mode);}catch{/* Theme remains usable without persistence. */}},[mode]);
  return <ThemeContext.Provider value={{mode,resolved,setMode}}>{children}</ThemeContext.Provider>;
 }
 export function useTheme(){const context=useContext(ThemeContext);if(!context)throw new Error('Wrap the app in ThemeProvider');return context;}

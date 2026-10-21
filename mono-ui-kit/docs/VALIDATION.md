@@ -1,6 +1,59 @@
 # 当前验证状态
 
-## 2026-10-21 · 小范围精修与功能收尾（最新）
+## 2026-10-21 · Select 单击衔接（最新）
+
+接手为 main / 08ad9aa，保留上一轮组件实验室完善的全部未提交修改。用户确认单击衔接规则，并授权本次一并提交、推送和打包源码供 GPT Pro 查看；没有新增依赖或发布组件版本。
+
+### 本轮实际执行
+
+| 检查 | 结果与范围 |
+| --- | --- |
+| `npm run verify` | 最终通过：UI 复用检查、core / UI Lab 完整类型检查、14/14 Node 测试、组件与完整 Vite 应用构建。 |
+| `node scripts/check-ui.mjs --strict` | 通过，不判断审美。 |
+| `npx playwright test tests/e2e/select-pointer.spec.ts --workers=2` | 13/13 通过：明暗主题各 6 项，加 1 项触摸操作。 |
+| `npm run test:e2e` | 最终 84/84 通过（41.8 秒）：上一轮 71 项 + 本次 13 项。 |
+| 当前完整应用截图 | 隔离无界面 Chromium，1280×880、相同默认项目数据；项目、实验室、五色通知、设置、展开 Select 与单击后的文本框焦点各明暗两张，共 12 张真实 PNG。编码签名已检查，console error / pageerror 为 0。 |
+
+先用新增用例确认旧实现的首次点击只关菜单、不会聚焦输入框，再在共享 SelectField 修正。专项验证同一原生点击直接聚焦输入、执行取消/关闭、触发表单校验与单次创建；点击另一 Select 只留一个活动菜单；禁用保持禁用；悬停不改选中值；退场后不抢回焦点。另覆盖页面搜索与导航、空白、Esc、遮罩逐层关闭、不触发背后页面、触摸单击及指针范围清理。按钮监听确认点击来自可信原生事件且没有重复执行。
+
+连续切换检查发现 Radix 层登记顺序可能留下旧菜单，已在另一触发器的 pointerdown 捕获阶段关闭旧菜单；StrictMode 下的范围计数改用 React 19 ref 清理回调，所有范围在卸载后释放。没有模拟 click，也没有更换 Radix 或重写键盘/焦点管理。既有动效、尺寸、滚动、设置持久化与按钮回归仍通过。
+
+### 材料、归档与未验证范围
+
+本地日志与采集材料在 `.local/select-handoff-20261021/`：`verify.log`、`e2e.log`、`targeted.log`、`ui-check-strict.log`、`capture.json` 与 `screenshots/`。源码 ZIP 从提交树生成；额外截图与日志作为独立 `REVIEW_EVIDENCE/` 加入包内，由 `REVIEW_PACKAGE.md` 标明范围，不强制暂存 `.local/`。
+
+本轮未重新生成桌面 EXE，也未启动或操作桌面窗口。WebView2 原生交互、DPI、原生最小窗口及安装卸载均未复验；此前 EXE 不代表此次 Select 修改。没有重跑 npm ci 或 npm audit。Node 弃用与终端颜色提示仍存在，不阻塞上述检查。视觉仍待用户确认。开发与采集服务在检查结束后关闭；启动当前源码仍用工程根的 `npm run dev` 或 `npm run desktop:dev`（二选一）。
+
+## 历史 · 2026-10-21 · 组件交互与实验室完善
+
+这是唯一的当前验证状态入口。接手为 main / 08ad9aa、工作区干净；本轮修改当前共享组件和组件实验室，没有新增依赖、发布、Git 提交或推送。下方此前各轮记录保留为历史。
+
+### 本轮实际执行
+
+| 检查 | 结果与范围 |
+| --- | --- |
+| `npm run verify` | 通过：UI 复用检查、core / UI Lab 完整类型检查、14 项 Node 测试、组件与完整应用构建。 |
+| `node scripts/check-ui.mjs --strict` | 通过；不判断审美。当前 npm 会吞掉 `npm run ui:check -- --strict` 的参数，故直接调用脚本核实 strict。 |
+| `npm run test:e2e` | 最终 71/71 通过：原有 56 项 + 本轮 15 项，包含明暗与 reduced-motion。 |
+| 完整应用截图 | 隔离的无界面 Chromium 运行实际 Vite / React / Radix 应用；保存修改前 4 张、修改后 16 张真实 PNG。采集 console error / pageerror 为 0。 |
+| `npx tauri build --no-bundle`（`apps/ui-lab`） | 成功，生成当前 `src-tauri/target/release/mono-ui-studio.exe`；未构建 NSIS 安装包。 |
+| Windows 原生交互 | 为更新构建曾激活、检查并正常关闭旧版实验室窗口；随后按用户要求停止桌面操作。**没有启动或验证本轮新 EXE 的界面、焦点或动画。** |
+
+15 项专项覆盖：TextField/TextArea 标签文字聚焦、标签旁与外侧空白失焦、只读及错误内容保留；实验室与真实项目 SearchField 清除回焦/外侧失焦；Select 指针外侧关闭、Esc/选项确认回焦、弹窗内嵌套行为；菜单、Dialog、侧层进入退出动画及 reduced-motion；Notice 五种语义、标题强调、明暗文本对比度、静态示例不广播；实验室组件入口、25 个 Icon、网格对齐、1280/960px 布局和分类导航；主题即时预览、保留当前状态、重载偏好及过渡标记清理。另以逐帧颜色采样确认主题确有中间颜色，而非只增加 transition 声明。
+
+现有浮层尺寸测试先等待入场动画完成，再比较实际静止布局；原尺寸、滚动及焦点断言保留。开发中修正了选择器歧义、测试初始化反复覆盖主题和动画定位同步问题；分类跳转发现的整页滚动也已修复并增加顶栏/导航保留回归。最终完整套件重新通过。
+
+### 本地材料与入口
+
+一次性日志、采集脚本和截图放 `.local/lab-refinement-20261021/`，不作为构建依赖或提交材料：`verify.log`、`e2e.log`、`ui-check-strict.log`、`desktop-build.log`、`capture.json`。`before/` 为修改前的实验室/设置明暗图；`after/` 为同条件原图，另含列表、字段、五色通知、弹窗 Select、按钮焦点及 960×680 实验室。常规图为 1280×880、相同默认项目数据与主题；PNG 编码签名和尺寸已核对，没有用原生 JPEG 冒充 PNG。
+
+旧 `.local/component-catalog-20261021/output/index.html` 已停用，入口保留为带 closed 标记的本地历史文件；不再提供组件截图列表站点。现在在完整程序左侧进入“组件实验室”，按八类导航查看实际控件；应用页面和模板不混入该页。
+
+启动：工程根 `npm run dev`（浏览器）或 `npm run desktop:dev`（Tauri，二选一）；已编译 EXE 可直接运行，已只读核实桌面快捷方式仍指向该路径。本轮验证用的 5173 服务已关闭，不自动启动程序。
+
+未验证：新 EXE 的 WebView2 交互、原生 DPI、原生最小窗口及安装/卸载。未修改用户真实存储，也不沿用历史原生通过结论。工具链仍有 Node 弃用提示及 STATIC_VCRUNTIME 既有警告；最终 verify/E2E/EXE 构建退出码均为 0。视觉效果待用户确认。
+
+## 历史 · 2026-10-21 · 小范围精修与功能收尾
 
 这是唯一的当前验证状态入口；AGENTS.md、START_HERE.md 与 CURRENT-POLISH.md 指向这里。接手时为 main / 0f15b80，Git 工作区干净。本轮直接修改当前源码，未恢复旧 ZIP、提交 Git、升级依赖或发布。
 

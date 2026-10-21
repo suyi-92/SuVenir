@@ -32,6 +32,7 @@ p,h1,h2,h3,pre { margin:0; }
   vertical-align:middle; flex-shrink:0;
 }
 .ui-button-content { display:inline-flex; align-items:center; justify-content:center; gap:7px; min-width:0; max-width:100%; }
+.ui-button-content>svg { stroke-width:var(--ui-control-icon-stroke); }
 .ui-button-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .ui-button:hover:not(:disabled) { background:var(--button-hover); }
 .ui-button:active:not(:disabled) { background:var(--button-pressed); }
@@ -79,7 +80,7 @@ p,h1,h2,h3,pre { margin:0; }
 
 /* Fields: the same label, height, edge, focus and error language for all input surfaces. */
 .ui-field { display:flex; flex-direction:column; gap:7px; min-width:0; }
-.ui-label { font-size:var(--ui-label-font); font-weight:var(--ui-content-weight); line-height:var(--ui-body-line); }
+.ui-label { align-self:flex-start; max-width:100%; font-size:var(--ui-label-font); font-weight:var(--ui-content-weight); line-height:var(--ui-body-line); }
 .ui-field-required { color:var(--ui-danger); }
 .ui-field-required::after { content:' *'; }
 .ui-input-wrap { position:relative; min-width:0; }
@@ -107,7 +108,16 @@ p,h1,h2,h3,pre { margin:0; }
 .ui-select-chevron { display:flex; flex-shrink:0; color:var(--ui-muted); }
 .ui-select-chevron svg { transform:rotate(90deg); transition:transform .13s; }
 .ui-select[data-state=open] .ui-select-chevron svg { transform:rotate(-90deg); }
+/* Override Radix's inline pointer lock only within this menu's interaction scope,
+   including its exit animation, so one native click can focus or activate a sibling. */
+[data-ui-select-pointer-scope] { pointer-events:auto!important; }
 .ui-select-menu { z-index:var(--ui-layer-menu); width:var(--radix-select-trigger-width); max-width:calc(100vw - 24px); max-height:min(320px,var(--radix-select-content-available-height)); overflow:hidden; background:var(--ui-surface); color:var(--ui-text); border:1px solid var(--ui-border-strong); border-radius:var(--ui-radius-md); box-shadow:var(--ui-menu-shadow); font-size:var(--ui-control-font); }
+.ui-select-menu { transform-origin:var(--radix-select-content-transform-origin); --ui-select-offset:-4px; }
+.ui-select-menu[data-side=top] { --ui-select-offset:4px; }
+.ui-select-menu[data-state=open] { animation:ui-select-in var(--ui-motion-enter) var(--ui-ease-enter); }
+.ui-select-menu[data-state=closed] { animation:ui-select-out var(--ui-motion-exit) var(--ui-ease-exit); pointer-events:none; }
+@keyframes ui-select-in { from { opacity:0; transform:translateY(var(--ui-select-offset)) scale(.985); } to { opacity:1; transform:translateY(0) scale(1); } }
+@keyframes ui-select-out { from { opacity:1; transform:translateY(0) scale(1); } to { opacity:0; transform:translateY(var(--ui-select-offset)) scale(.99); } }
 .ui-select-viewport { padding:4px; }
 .ui-select-item { position:relative; display:flex; align-items:center; min-height:34px; padding:7px 30px 7px 7px; border-radius:5px; line-height:var(--ui-control-line); cursor:default; user-select:none; outline:none; }
 .ui-select-item-text { white-space:normal; overflow-wrap:anywhere; }
@@ -155,13 +165,13 @@ p,h1,h2,h3,pre { margin:0; }
 .ui-panel[data-surface=plain] { border:0; border-radius:0; background:transparent; }
 .ui-panel[data-surface=plain] > .ui-panel-heading { padding:0; }
 .ui-panel[data-surface=plain] > .ui-panel-body { padding:20px 0 0; }
-.ui-setting-row { display:flex; justify-content:space-between; align-items:center; gap:24px; padding:18px 0; border-bottom:1px solid var(--ui-border); }
+.ui-setting-row { display:flex; justify-content:space-between; align-items:flex-start; gap:24px; padding:18px 0; border-bottom:1px solid var(--ui-border); }
 .ui-setting-row:first-child { padding-top:0; }
 .ui-setting-row:last-child { border-bottom:0; padding-bottom:0; }
-.ui-setting-row>div:first-child { min-width:0; }
+.ui-setting-row>div:first-child { min-width:0; padding-top:calc((var(--ui-control) - var(--ui-body-line))/2); }
 .ui-setting-row strong { font-size:var(--ui-body-font); font-weight:var(--ui-content-weight); line-height:var(--ui-body-line); }
 .ui-setting-row p { font-size:var(--ui-small-font); color:var(--ui-secondary); margin-top:4px; line-height:var(--ui-small-line); }
-.ui-setting-row>div:last-child { min-width:0; flex-shrink:0; }
+.ui-setting-row>div:last-child { display:flex; align-items:center; min-height:var(--ui-control); min-width:0; flex-shrink:0; }
 .ui-setting-row>div:last-child>.ui-field { width:264px; }
 
 /* Dialog and detail drawer share one implementation and one focus/overlay stack. */
@@ -180,10 +190,26 @@ p,h1,h2,h3,pre { margin:0; }
 .ui-dialog[data-placement=side] .ui-dialog-header { padding-bottom:24px; border-bottom:1px solid var(--ui-border); }
 .ui-dialog[data-placement=side] .ui-dialog-body { flex:1; }
 .ui-dialog[data-placement=side] .ui-dialog-footer { justify-content:space-between; }
+.ui-dialog-overlay[data-state=open] { animation:ui-overlay-in var(--ui-motion-enter) ease-out; }
+.ui-dialog-overlay[data-state=closed] { animation:ui-overlay-out var(--ui-motion-exit) ease-in; pointer-events:none; }
+.ui-dialog[data-state=open] { animation:ui-dialog-in var(--ui-motion-enter) var(--ui-ease-enter); }
+.ui-dialog[data-state=closed] { animation:ui-dialog-out var(--ui-motion-exit) var(--ui-ease-exit); pointer-events:none; }
+.ui-dialog[data-placement=side][data-state=open] { animation-name:ui-drawer-in; }
+.ui-dialog[data-placement=side][data-state=closed] { animation-name:ui-drawer-out; }
+@keyframes ui-overlay-in { from { opacity:0; } to { opacity:1; } }
+@keyframes ui-overlay-out { from { opacity:1; } to { opacity:0; } }
+@keyframes ui-dialog-in { from { opacity:0; transform:translate(-50%,calc(-50% + 8px)) scale(.985); } to { opacity:1; transform:translate(-50%,-50%) scale(1); } }
+@keyframes ui-dialog-out { from { opacity:1; transform:translate(-50%,-50%) scale(1); } to { opacity:0; transform:translate(-50%,calc(-50% + 4px)) scale(.99); } }
+@keyframes ui-drawer-in { from { opacity:0; transform:translateX(20px); } to { opacity:1; transform:translateX(0); } }
+@keyframes ui-drawer-out { from { opacity:1; transform:translateX(0); } to { opacity:0; transform:translateX(12px); } }
 .ui-notice { display:flex; align-items:flex-start; gap:9px; padding:11px 14px; border:1px solid var(--ui-border); border-radius:var(--ui-radius-sm); background:var(--ui-subtle); color:var(--ui-secondary); font-size:var(--ui-small-font); line-height:var(--ui-small-line); }
 .ui-notice svg { flex-shrink:0; margin-top:2px; }
 .ui-notice[data-tone=positive] { background:var(--ui-positive-bg); border-color:transparent; color:var(--ui-positive); }
 .ui-notice[data-tone=danger] { background:var(--ui-danger-bg); border-color:transparent; color:var(--ui-danger); }
+.ui-notice[data-tone=info] { background:var(--ui-accent-bg); border-color:transparent; color:var(--ui-accent); }
+.ui-notice[data-tone=warning] { background:var(--ui-warning-bg); border-color:transparent; color:var(--ui-warning); }
+.ui-notice-content { min-width:0; overflow-wrap:anywhere; }
+.ui-notice-title { display:block; font-weight:600; margin-bottom:3px; }
 .ui-empty { min-height:260px; display:flex; flex-direction:column; align-items:center; justify-content:center; padding:40px; text-align:center; }
 .ui-empty-icon { display:flex; align-items:center; justify-content:center; width:48px; height:48px; color:var(--ui-muted); background:var(--ui-subtle); border-radius:12px; margin-bottom:16px; }
 .ui-empty h3 { font-size:var(--ui-section-font); line-height:var(--ui-section-line); font-weight:600; }
@@ -436,6 +462,11 @@ p,h1,h2,h3,pre { margin:0; }
   .ui-setting-row { align-items:flex-start; flex-wrap:wrap; gap:12px; }
   .ui-setting-row>div:last-child>.ui-field { width:min(300px,100%); }
   .ui-swatch-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+/* Only a live theme change fades semantic surfaces. Initial rendering stays immediate. */
+:root[data-theme-changing],:root[data-theme-changing] *,
+:root[data-theme-changing] *::before,:root[data-theme-changing] *::after {
+  transition:background-color 200ms ease-out,color 200ms ease-out,border-color 200ms ease-out,box-shadow 200ms ease-out,transform .13s ease-out;
 }
 @media(forced-colors:active) {
   .ui-button:focus-visible,.ui-input:focus,.ui-select[data-state=open],.ui-input[aria-invalid=true]:focus,.ui-toggle input:focus-visible+.ui-toggle-track { outline:2px solid Highlight; outline-offset:1px; box-shadow:none; }

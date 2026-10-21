@@ -1,6 +1,6 @@
 # 从这里开始 · 0.1.1 当前源码交接
 
-这是当前 Mono UI 工作区的入口：本轮完成局部精修与功能收尾，视觉仍为草案，等待用户评估。没有增加另一套组件库或无关页面。
+这是当前 Mono UI 工作区的入口：最新工作为组件实验室完善与 Select 单击衔接，视觉仍等待用户评估。没有增加另一套组件库或无关页面。
 
 SuVenir 总根的项目组织见 [上层 README](../README.md)；本工程目录与依赖方式见 [README.md](README.md)，本地探针、测试、产物和清理规则见 [docs/FILES.md](docs/FILES.md)。
 
@@ -10,7 +10,9 @@ SuVenir 总根的项目组织见 [上层 README](../README.md)；本工程目录
 
 先读 FOR_GPT_PRO.md、AGENTS.md、docs/CURRENT-POLISH.md 和 docs/DECISIONS.md。当前源码是评审依据；docs/ui-audit/ 与早期截图保留历史背景，不能直接当作当前缺陷。
 
-最新视觉对比：[preview/finish-20261021/index.html](preview/finish-20261021/index.html)，包含当前完整应用的同条件前后 PNG、明暗列表、弹窗内菜单、设置开关及 220px 按钮焦点示例。视觉未经用户确认。
+当前组件直接运行完整程序，打开左侧“组件实验室”；不再使用 `.local/component-catalog-20261021/output/index.html` 临时图库。最新实际检查及本地截图位置见 [docs/VALIDATION.md](docs/VALIDATION.md)。
+
+上一轮视觉对比：[preview/finish-20261021/index.html](preview/finish-20261021/index.html)，保留精修收尾当时的同条件 PNG；不是最新组件实验室截图。视觉未经用户确认。
 
 preview/index.html 是截图总入口；preview/polish-20261021/ 与 preview/full-app-20261020/ 是前两轮完整应用记录；preview/current/ 是早期部分源组件组合；preview/history/ 是旧离线样板。
 

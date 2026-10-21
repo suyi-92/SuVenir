@@ -68,6 +68,8 @@ for(const theme of ['light','dark'] as const) {
    const open=page.getByRole('button',{name:'打开长表单',exact:true});await open.click();
    const dialog=page.getByRole('dialog'),body=dialog.locator('.ui-dialog-body'),header=dialog.locator('.ui-dialog-header'),footer=dialog.locator('.ui-dialog-footer');
    await expect(dialog.getByRole('textbox',{name:'自动聚焦名称',exact:true})).toBeFocused();
+   // Measure the resting layout after the shared opening motion, not a transformed frame.
+   await dialog.evaluate(async el=>{await Promise.all(el.getAnimations().map(animation=>animation.finished));});
    const headerBefore=await header.boundingBox(),footerBefore=await footer.boundingBox();
    expect(await body.evaluate(el=>el.scrollHeight>el.clientHeight)).toBe(true);
    await body.evaluate(el=>{el.scrollTop=el.scrollHeight;});
