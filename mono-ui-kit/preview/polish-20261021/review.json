@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-10-20T17:06:58.718Z",
+  "generatedAt": "2026-10-21T02:06:44.812Z",
   "beforeCapturedAt": "2026-10-20T16:50:03.931Z",
   "afterCapturedAt": "2026-10-20T17:01:21.646Z",
   "origin": "http://127.0.0.1:5173",
@@ -1017,59 +1017,75 @@
   ],
   "native": [
     {
-      "file": "create-dialog-light.png",
+      "file": "create-dialog-light.jpg",
+      "format": "JPEG",
+      "lossy": true,
       "size": {
-        "width": 9437184,
-        "height": 4292542531
+        "width": 1283,
+        "height": 911
       }
     },
     {
-      "file": "create-select-light.png",
+      "file": "create-select-light.jpg",
+      "format": "JPEG",
+      "lossy": true,
       "size": {
-        "width": 9437184,
-        "height": 4292542531
+        "width": 1283,
+        "height": 911
       }
     },
     {
-      "file": "detail-light.png",
+      "file": "detail-light.jpg",
+      "format": "JPEG",
+      "lossy": true,
       "size": {
-        "width": 9437184,
-        "height": 4292542531
+        "width": 1283,
+        "height": 911
       }
     },
     {
-      "file": "projects-dark.png",
+      "file": "projects-dark.jpg",
+      "format": "JPEG",
+      "lossy": true,
       "size": {
-        "width": 9437184,
-        "height": 4292542531
+        "width": 1283,
+        "height": 911
       }
     },
     {
-      "file": "projects-light.png",
+      "file": "projects-light.jpg",
+      "format": "JPEG",
+      "lossy": true,
       "size": {
-        "width": 9437184,
-        "height": 4292542531
+        "width": 1283,
+        "height": 911
       }
     },
     {
-      "file": "projects-select-light.png",
+      "file": "projects-select-light.jpg",
+      "format": "JPEG",
+      "lossy": true,
       "size": {
-        "width": 9437184,
-        "height": 4292542531
+        "width": 1283,
+        "height": 911
       }
     },
     {
-      "file": "settings-dark.png",
+      "file": "settings-dark.jpg",
+      "format": "JPEG",
+      "lossy": true,
       "size": {
-        "width": 9437184,
-        "height": 4292542531
+        "width": 1283,
+        "height": 911
       }
     },
     {
-      "file": "settings-light.png",
+      "file": "settings-light.jpg",
+      "format": "JPEG",
+      "lossy": true,
       "size": {
-        "width": 9437184,
-        "height": 4292542531
+        "width": 1283,
+        "height": 911
       }
     }
   ],

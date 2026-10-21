@@ -6,6 +6,8 @@
 .lab-button-states { display:grid; gap:var(--ui-space-4); }
 .lab-button-row { display:flex; align-items:center; flex-wrap:wrap; gap:var(--ui-space-4); }
 .lab-button-row > .ui-text { width:76px; }
+.lab-button-boundaries { display:grid; grid-template-columns:repeat(auto-fit,minmax(0,220px)); gap:16px; margin-top:12px; }
+.lab-button-boundaries > div { min-width:0; }
 .lab-field-states { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); align-items:start; gap:24px 20px; }
 @media(max-width:1050px) {
   .lab-project-controls > .ui-toolbar { flex-basis:100%; margin-left:0; }

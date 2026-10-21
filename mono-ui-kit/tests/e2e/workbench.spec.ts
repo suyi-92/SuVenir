@@ -27,7 +27,7 @@ test('authored buttons and primitive select triggers have explicit shared owners
 test('settings persist and affect other screens',async({page})=>{
  await page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'设置',exact:true}).click();
  await page.getByLabel('工作区名称').fill('我的工作区');await page.getByRole('switch',{name:'紧凑列表'}).check();await page.getByRole('button',{name:'保存更改',exact:true}).first().click();
- await page.reload();await expect(page.getByText('我的工作区',{exact:true})).toBeVisible();await expect(page.locator('html')).toHaveAttribute('data-density','compact');
+ await page.reload();await expect(page.getByText('我的工作区',{exact:true})).toBeVisible();await expect(page.locator('[data-list-density]')).toHaveAttribute('data-list-density','compact');
 });
 test('no document overflow at the desktop minimum width',async({page})=>{
  await page.setViewportSize({width:960,height:720});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);

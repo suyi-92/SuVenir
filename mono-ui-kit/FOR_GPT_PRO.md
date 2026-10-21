@@ -8,7 +8,7 @@
 2. packages/core/AGENTS.md、packages/core/docs/API.md，以及 src/components.tsx、patterns.tsx、styles.css、tokens.css。
 3. apps/ui-lab/AGENTS.md、docs/PAGES.md，以及 src/App.tsx、src/lab.css。
 4. preview/polish-20261021/index.html：最新完整应用前后对比、字体证据、控件状态与 Windows 原生截图。preview/full-app-20261020/ 是上一轮完整应用证据；preview/current/ 仅为早期部分源组件组合。
-5. SOURCE_PACKAGE_MANIFEST.json：归档文件的 SHA256。docs/CHANGED-FILES.json：相对上一 Git 提交的实际变更。包内同级 mono-ui-polish-20261021/baseline/ 保存视觉校准前的源码与当时工作区差异。
+5. SOURCE_PACKAGE_MANIFEST.json 与 docs/CHANGED-FILES.json 是先前归档的文件 SHA256 与变更记录。旧压缩包及同级临时基线目录已清理；视觉校准前的源码与当时工作区差异仍可从 Git 提交 0f15b80 的 mono-ui-polish-20261021/baseline/ 读取。当前验证入口为 docs/VALIDATION.md。
 
 ## 当前实现
 

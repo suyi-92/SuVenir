@@ -1,0 +1,273 @@
+{
+  "phase": "after",
+  "screenshots": 28,
+  "errors": [],
+  "themes": {
+    "light": {
+      "comfortable": {
+        "row": {
+          "x": 249,
+          "y": 233.5,
+          "width": 983,
+          "height": 64
+        },
+        "controls": [
+          {
+            "width": 105,
+            "height": 36
+          },
+          {
+            "width": 220,
+            "height": 36
+          },
+          {
+            "width": 124,
+            "height": 36
+          },
+          {
+            "width": 30,
+            "height": 30
+          }
+        ],
+        "type": [
+          {
+            "font": "14px",
+            "line": "22px",
+            "weight": "500",
+            "color": "rgb(37, 37, 37)"
+          },
+          {
+            "font": "13px",
+            "line": "20px",
+            "weight": "400",
+            "color": "rgb(100, 100, 100)"
+          }
+        ]
+      },
+      "dialogControl": {
+        "x": 425,
+        "y": 331,
+        "width": 430,
+        "height": 36
+      },
+      "select": [
+        {
+          "label": "桌面应用",
+          "selected": "checked",
+          "highlighted": false,
+          "background": "rgba(0, 0, 0, 0)"
+        },
+        {
+          "label": "效率工具",
+          "selected": "unchecked",
+          "highlighted": true,
+          "background": "rgb(241, 241, 241)"
+        },
+        {
+          "label": "组件库",
+          "selected": "unchecked",
+          "highlighted": false,
+          "background": "rgba(0, 0, 0, 0)"
+        },
+        {
+          "label": "项目模板",
+          "selected": "unchecked",
+          "highlighted": false,
+          "background": "rgba(0, 0, 0, 0)"
+        }
+      ],
+      "toggle": [
+        {
+          "checked": false,
+          "track": "rgb(214, 214, 214)",
+          "thumb": "rgb(255, 255, 255)"
+        },
+        {
+          "checked": true,
+          "track": "rgb(36, 36, 36)",
+          "thumb": "rgb(255, 255, 255)"
+        }
+      ],
+      "compact": {
+        "row": {
+          "x": 249,
+          "y": 233.5,
+          "width": 983,
+          "height": 56
+        },
+        "controls": [
+          {
+            "width": 105,
+            "height": 36
+          },
+          {
+            "width": 220,
+            "height": 36
+          },
+          {
+            "width": 124,
+            "height": 36
+          },
+          {
+            "width": 30,
+            "height": 30
+          }
+        ],
+        "type": [
+          {
+            "font": "14px",
+            "line": "22px",
+            "weight": "500",
+            "color": "rgb(37, 37, 37)"
+          },
+          {
+            "font": "13px",
+            "line": "20px",
+            "weight": "400",
+            "color": "rgb(100, 100, 100)"
+          }
+        ]
+      },
+      "compactDialogControl": {
+        "x": 425,
+        "y": 331,
+        "width": 430,
+        "height": 36
+      },
+      "retryAfterNavigation": true
+    },
+    "dark": {
+      "comfortable": {
+        "row": {
+          "x": 249,
+          "y": 233.5,
+          "width": 983,
+          "height": 64
+        },
+        "controls": [
+          {
+            "width": 105,
+            "height": 36
+          },
+          {
+            "width": 220,
+            "height": 36
+          },
+          {
+            "width": 124,
+            "height": 36
+          },
+          {
+            "width": 30,
+            "height": 30
+          }
+        ],
+        "type": [
+          {
+            "font": "14px",
+            "line": "22px",
+            "weight": "500",
+            "color": "rgb(237, 237, 237)"
+          },
+          {
+            "font": "13px",
+            "line": "20px",
+            "weight": "400",
+            "color": "rgb(184, 184, 184)"
+          }
+        ]
+      },
+      "dialogControl": {
+        "x": 425,
+        "y": 331,
+        "width": 430,
+        "height": 36
+      },
+      "select": [
+        {
+          "label": "桌面应用",
+          "selected": "checked",
+          "highlighted": false,
+          "background": "rgba(0, 0, 0, 0)"
+        },
+        {
+          "label": "效率工具",
+          "selected": "unchecked",
+          "highlighted": true,
+          "background": "rgb(40, 40, 40)"
+        },
+        {
+          "label": "组件库",
+          "selected": "unchecked",
+          "highlighted": false,
+          "background": "rgba(0, 0, 0, 0)"
+        },
+        {
+          "label": "项目模板",
+          "selected": "unchecked",
+          "highlighted": false,
+          "background": "rgba(0, 0, 0, 0)"
+        }
+      ],
+      "toggle": [
+        {
+          "checked": false,
+          "track": "rgb(70, 70, 70)",
+          "thumb": "rgb(184, 184, 184)"
+        },
+        {
+          "checked": true,
+          "track": "rgb(240, 240, 240)",
+          "thumb": "rgb(32, 32, 32)"
+        }
+      ],
+      "compact": {
+        "row": {
+          "x": 249,
+          "y": 233.5,
+          "width": 983,
+          "height": 56
+        },
+        "controls": [
+          {
+            "width": 105,
+            "height": 36
+          },
+          {
+            "width": 220,
+            "height": 36
+          },
+          {
+            "width": 124,
+            "height": 36
+          },
+          {
+            "width": 30,
+            "height": 30
+          }
+        ],
+        "type": [
+          {
+            "font": "14px",
+            "line": "22px",
+            "weight": "500",
+            "color": "rgb(237, 237, 237)"
+          },
+          {
+            "font": "13px",
+            "line": "20px",
+            "weight": "400",
+            "color": "rgb(184, 184, 184)"
+          }
+        ]
+      },
+      "compactDialogControl": {
+        "x": 425,
+        "y": 331,
+        "width": 430,
+        "height": 36
+      },
+      "retryAfterNavigation": true
+    }
+  }
+}

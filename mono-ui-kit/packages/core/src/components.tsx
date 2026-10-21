@@ -12,7 +12,7 @@ export type ButtonProps = Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'c
 export function Button({variant='secondary', size='md', icon, loading=false, fullWidth=false, treatment='control', children, disabled, type='button', ...props}: ButtonProps) {
   return <button {...props} type={type} className="ui-button" data-variant={variant} data-treatment={treatment} data-size={size} data-full={fullWidth || undefined}
     disabled={disabled || loading} data-loading={loading || undefined} aria-busy={loading || undefined}>
-    <span className="ui-button-content">{icon && <Icon name={icon} size={16}/>}{children}</span>
+    <span className="ui-button-content">{icon && <Icon name={icon} size={16}/>}{children!=null&&<span className="ui-button-label">{children}</span>}</span>
     {loading && <span className="ui-spinner" aria-hidden="true"/>}
   </button>;
 }
@@ -104,7 +104,7 @@ export function SegmentedControl<T extends string>({label,options,value,onValueC
  return <div className="ui-segmented" role="group" aria-label={label}>{options.map(o=><Button key={o.value} size="sm" variant="ghost" icon={o.icon} aria-pressed={value===o.value} onClick={()=>onValueChange(o.value)}>{o.label}</Button>)}</div>;
 }
 export function TabBar<T extends string>({label,items,value,onValueChange}:{label:string;items:ReadonlyArray<{value:T;label:string;count?:number}>;value:T;onValueChange:(v:T)=>void}) {
- return <nav className="ui-tabs" aria-label={label}>{items.map(item=><Button key={item.value} variant="ghost" aria-pressed={value===item.value} onClick={()=>onValueChange(item.value)}>{item.label}{item.count!==undefined&&<span className="ui-tab-count">{item.count}</span>}</Button>)}</nav>;
+ return <nav className="ui-tabs" aria-label={label}>{items.map(item=><Button key={item.value} variant="ghost" aria-pressed={value===item.value} onClick={()=>onValueChange(item.value)}><span>{item.label}</span>{item.count!==undefined&&<span className="ui-tab-count">{item.count}</span>}</Button>)}</nav>;
 }
 
 export function Dialog({open,onOpenChange,title,description,children,footer,placement='center'}:{open:boolean;onOpenChange:(v:boolean)=>void;title:string;description?:string;children:React.ReactNode;footer?:React.ReactNode;placement?:'center'|'side'}) {

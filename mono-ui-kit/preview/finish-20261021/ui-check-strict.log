@@ -1,0 +1,2 @@
+UI ownership check passed: no authored raw controls, deep source imports or visual overrides found in scanned pages.
+This AST check cannot prove semantic sameness or visual quality. It does not evaluate aesthetic changes.

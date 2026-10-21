@@ -8,7 +8,7 @@
 
 ## 当前这一轮
 先读 `docs/CURRENT-POLISH.md`。只把现有页面和控件做好；不要增加整套新库或无关页面。
-完整程序尚未在本轮环境验证，先本机运行并修正真实问题，再提交新截图。
+本轮与历史验证范围统一查 `docs/VALIDATION.md`；先本机运行并修正真实问题，再提交新截图。
 
 ## 先看什么
 开始接手：`START_HERE.md`、`docs/DECISIONS.md`、`docs/VALIDATION.md`。
