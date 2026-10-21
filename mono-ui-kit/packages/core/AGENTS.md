@@ -1,7 +1,7 @@
 # 共享组件开发入口
 
-先读仓库根 AGENTS.md，再读本目录 docs/API.md 和 ../../docs/DESIGN.md、../../docs/WORKFLOW.md。
-公共视觉规则只在根 docs 维护；发布时会把快照放入 dist/guidelines，供固定版本项目读取。
+源码工程中先读 `../../AGENTS.md`（Mono UI 工程入口，含 SuVenir 总根约定），再读本目录 docs/API.md 和 ../../docs/DESIGN.md、../../docs/WORKFLOW.md。
+公共视觉规则只在 Mono UI 工程的 docs 维护；发布时会把快照放入 dist/guidelines，供固定版本项目读取。安装固定包的消费项目以包内对应版本的 API 与规范快照为准，不依赖另一份源码检出的最新文档。
 
 这里只放显示/交互能力，不依赖业务项目、网络服务或桌面系统 API。
 Button 是唯一手写按钮基础实现；语义操作在 actionRegistry 统一登记。

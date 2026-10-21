@@ -1,6 +1,6 @@
 # UI Lab 开发入口
 
-先读根 AGENTS.md、../../docs/DESIGN.md 和 docs/PAGES.md。
+先读 `../../AGENTS.md`（Mono UI 工程入口，含 SuVenir 总根约定）、../../docs/DESIGN.md 和 docs/PAGES.md。
 UI Lab 是组件库的真实使用者，不建立演示专用控件体系。
 通过 @mono-ui/core 使用公开组件；只有 vite.config.ts 的开发 alias 指向源码。
 页面负责业务数据/本地示例存储/组合，核心库负责显示与交互。

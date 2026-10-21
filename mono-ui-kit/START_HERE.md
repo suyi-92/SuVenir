@@ -2,6 +2,8 @@
 
 这是当前 Mono UI 工作区的入口：本轮完成局部精修与功能收尾，视觉仍为草案，等待用户评估。没有增加另一套组件库或无关页面。
 
+SuVenir 总根的项目组织见 [上层 README](../README.md)；本工程目录与依赖方式见 [README.md](README.md)，本地探针、测试、产物和清理规则见 [docs/FILES.md](docs/FILES.md)。
+
 **最新实际检查与未验证范围只在 [docs/VALIDATION.md](docs/VALIDATION.md) 维护。** 改动说明见 [docs/CURRENT-POLISH.md](docs/CURRENT-POLISH.md)，请先看最新记录，再看历史材料。
 
 ## 给 GPT Pro 评审
@@ -12,7 +14,7 @@
 
 preview/index.html 是截图总入口；preview/polish-20261021/ 与 preview/full-app-20261020/ 是前两轮完整应用记录；preview/current/ 是早期部分源组件组合；preview/history/ 是旧离线样板。
 
-SOURCE_PACKAGE_MANIFEST.json 与 docs/CHANGED-FILES.json 属于先前归档，不描述本轮未提交修改。旧压缩包与同级临时基线目录已清理；需要历史基线时，可从 Git 提交 0f15b80 的 mono-ui-polish-20261021/baseline/ 读取。本轮以当前工作区和 Git diff 为准；未创建新源码包、提交或发布。
+SOURCE_PACKAGE_MANIFEST.json 与 docs/CHANGED-FILES.json 属于先前归档，不枚举后续修改。旧压缩包与同级临时基线目录已清理；需要历史基线时，可从 Git 提交 0f15b80 的 mono-ui-polish-20261021/baseline/ 读取。当前状态以实际源码、Git 日志和工作区差异为准；源码提交与组件发布分别管理。
 
 ## 本机运行
 

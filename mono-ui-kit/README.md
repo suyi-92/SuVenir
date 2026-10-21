@@ -1,22 +1,64 @@
-# 当前交接：0.1.1 现有界面打磨
+# Mono UI Kit
 
-先读 [START_HERE.md](START_HERE.md) 和 [本轮改动与验证](docs/CURRENT-POLISH.md)。
-`preview/index.html` 已换成当前截图索引；旧离线 App 不代表本轮。
+SuVenir 总根下的内部共享 UI 工程，包含 React / TypeScript 组件包、Windows 桌面 UI Lab 和可复用桌面项目模板。其他应用引用的包是 `@mono-ui/core`；整个工程不是供业务项目复制的源码模板。当前沿用 React、Vite、Radix 和 Tauri 2 的结构。
 
----
+上层组织见 [SuVenir README](../README.md)，开发约定见 [AGENTS.md](AGENTS.md)。当前阶段看 [START_HERE.md](START_HERE.md)；实际执行过的检查及限制统一在 [docs/VALIDATION.md](docs/VALIDATION.md) 维护，不在本页重复列通过状态。
 
-# Mono UI Kit · 0.1.0
+## 目录与职责
 
-内部 React 组件库、桌面样板工作台和项目模板。
-**先阅读 [START_HERE.md](START_HERE.md)。**
+下列路径相对本工程根，部分生成目录仅在相关命令执行后出现。
 
-- `packages/core`：唯一共享组件实现、语义动作、设计参数和页面模式。
-- `apps/ui-lab`：真实组件使用者；源码联动，支持明暗主题。
-- `templates/desktop`：使用固定组件包的独立业务项目模板。
-- `scripts`：复用检查、组件脚手架、发布、创建项目、升级计划。
-- `docs`：规范单一来源；`AGENTS.md` 是入口，不是第二份设计规范。
-- `prompts`：Codex 的分阶段任务。
-- `preview`：实际源码渲染的离线快照和截图，初始草案而非用户已批准基线。
+| 位置 | 负责什么 | 边界 |
+| --- | --- | --- |
+| `packages/core/` | 共享组件、语义动作、主题参数、页面模式和公共导出 | 不处理业务数据、网络请求或 Tauri 系统调用。 |
+| `apps/ui-lab/` | 真实组件使用与开发验证、示例数据、页面组合和自身桌面宿主 | 不另建一套控件，也不承接未来各产品的业务源码。 |
+| `templates/desktop/` | 独立应用骨架，生成后使用固定组件发布包 | 不作为运行中的产品修改，不直连 core 源码。 |
+| `scripts/` | 持续维护的检查、构建辅助、组件脚手架、打包和升级工具 | 一次性验证代码不堆在这里。 |
+| `tests/` | 正式逻辑测试、脚本生命周期、E2E 与视觉夹具源码 | 与一次性探针、测试运行输出分开。 |
+| `docs/` | 架构、设计、API 之外的公共规范、文件生命周期和验证记录 | 专题只维护一份；入口文档负责导航。 |
+| `preview/` | 已保留的截图、对比页、历史样片、日志和所需资源 | 当前已跟踪内容不当作可随意重建的缓存；历史样片不代替完整程序。 |
+| `prompts/` | 已有工作流程的任务参考 | 使用前核对当前源码与入口，不作为最新状态来源。 |
+| `projects/` | 现有 `app:create` 生成的独立应用 | 不属于本工程 npm workspace，也不因由脚本生成就可删除。 |
+| `releases/` | 内部固定版本 `.tgz` 与校验元数据 | 与桌面 EXE、NSIS 安装包分别管理，同版本不覆盖。 |
+| `.local/<任务名>/` | 一次性脚本、探针、合成输入和输出 | Git 忽略；不放正式依赖、唯一源码或用户数据。 |
 
-没有直接复制 Dub/Polar/ReUI 的产品代码，没有捆绑字体文件，没有业务后端和自动更新服务。
-当前已做的验证及环境限制详见 `docs/VALIDATION.md`。
+## 复用与依赖方式
+
+公共控件从 `@mono-ui/core` 和其公开 CSS 入口使用。同类组件共用一份实现，已登记的新建、保存、删除等动作使用 `ActionButton`，业务函数由页面传入。差异使用既有公开变体和尺寸，缺少共性能力时在共享层做最小兼容扩展。
+
+UI Lab 的 Vite alias 联动 core 源码，便于开发。独立业务项目固定 `vendor/` 中的组件 `.tgz`，保留 `ui-system.json`、校验信息和锁文件；不复制组件实现、不深层导入源码，也不自动跟随本地最新修改。
+
+SuVenir 后续应用可以与本工程同级。当前脚手架仍输出到 `mono-ui-kit/projects/<名称>/`，没有输出目录参数；如要迁至同级目录，需完整保留项目自身的 vendor、版本记录和配置，再核对路径与运行。本文不迁移目录或改变脚本行为。
+
+## 运行与检查
+
+以下命令在 `mono-ui-kit` 根目录执行。已有锁文件时使用 `npm ci`；需要 Node.js >= 22.12。
+
+```powershell
+npm ci
+npm run dev
+```
+
+实际浏览器应用为 `http://127.0.0.1:5173/`。Windows 桌面开发运行 `npm run desktop:dev`，需要 Rust/MSVC、Windows SDK 和 WebView2；该命令包含 Vite，与 `npm run dev` 择一使用。
+
+| 命令 | 检查或产物 |
+| --- | --- |
+| `npm run verify` | UI 复用报告、类型检查、Node 测试及组件与应用构建。 |
+| `npm run test:e2e` | 实际 Vite 应用的浏览器交互回归；首次缺浏览器时执行 `npx playwright install chromium`。 |
+| `npm run ui:check -- --strict` | 将可定位的复用边界问题作为失败；不评判审美。 |
+| `npm run desktop:build` | Tauri 桌面构建与配置中的 NSIS 打包；是否成功以完整命令和实际产物为准。 |
+| `npm run preview:offline` | 端口 4173 的截图与历史样片索引，不是完整应用。 |
+
+已构建的 release EXE 可独立启动，不需要 Vite；它仍可能位于 Rust `target/release/`，因此清理 target 前要检查实际启动路径和桌面快捷方式。源码修改后需重新构建，旧 EXE 不代表最新源码。
+
+## 文件、版本与文档
+
+依赖目录和构建缓存可按条件重建；测试源码、保留的截图、组件发布包和真实项目各有生命周期。具体跟踪与清理边界见 [文件与清理](docs/FILES.md)，不按目录名或 Git 忽略状态一概删除。
+
+- [架构与边界](docs/ARCHITECTURE.md)、[公共 API](packages/core/docs/API.md)：共享层与页面的职责。
+- [设计规范](docs/DESIGN.md)、[视觉验证](docs/VISUAL_REVIEW.md)：统一显示与真实状态检查。
+- [日常流程](docs/WORKFLOW.md)、[测试入口](docs/TESTING.md)：从修改到验证。
+- [版本、更新与回退](docs/VERSIONING.md)、[组件变更记录](packages/core/CHANGELOG.md)：固定依赖与升级影响。
+- [当前交接](START_HERE.md)、[本轮改动](docs/CURRENT-POLISH.md)、[实际验证](docs/VALIDATION.md)：按日期区分当前和历史。
+
+组件库内部使用，成品可能闭源商用。视觉仍是等待用户判断的草案；构建、打包或测试通过不表示视觉批准、安装链路或生产可用性已确认。
