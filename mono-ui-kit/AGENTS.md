@@ -6,6 +6,12 @@
 
 目录导航见 [README.md](README.md)，详细分层见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。`packages/core` 维护公共显示与交互，`apps/ui-lab` 负责开发组合验证及自己的示例业务，`templates/desktop` 提供固定版本的应用骨架。新产品的业务逻辑不放进 core 或 UI Lab。
 
+## Computer Use 使用限制
+
+- 非必要情况下，不使用 Computer Use 技能，优先使用文件、命令行、API 和项目已有的自动化检查。
+- 确需使用时，必须先通过弹窗向用户申请，说明必要性、目标应用或窗口及拟操作范围；获得用户明确同意后，才能在批准范围内使用。
+- 构建、截图或原生验证任务本身不视为 Computer Use 授权。未获同意或当前环境无法弹窗申请时，不执行该操作，继续处理可独立完成的工作，并如实说明未执行部分。
+
 ## 目标与已确认范围
 
 内部共享 UI 库 + Windows 桌面界面调试台 + 可复用项目模板。

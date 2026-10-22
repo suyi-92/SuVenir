@@ -4,6 +4,12 @@ SuVenir 总根下的内部共享 UI 工程，包含 React / TypeScript 组件包
 
 上层组织见 [SuVenir README](../README.md)，开发约定见 [AGENTS.md](AGENTS.md)。当前阶段看 [START_HERE.md](START_HERE.md)；实际执行过的检查及限制统一在 [docs/VALIDATION.md](docs/VALIDATION.md) 维护，不在本页重复列通过状态。
 
+## Computer Use 使用限制
+
+非必要情况下，不使用 Computer Use 技能，优先使用文件、命令行、API 和项目已有的自动化检查。确需使用时，必须先通过弹窗向用户申请，说明必要性、目标应用或窗口及拟操作范围；获得用户明确同意后，才能在批准范围内使用。
+
+构建、截图或原生验证任务本身不视为 Computer Use 授权。未获同意或当前环境无法弹窗申请时，不执行该操作，继续处理可独立完成的工作，并如实说明未执行部分。
+
 ## 目录与职责
 
 下列路径相对本工程根，部分生成目录仅在相关命令执行后出现。
