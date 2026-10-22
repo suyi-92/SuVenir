@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-10-22 — 共享右键菜单（未发布）
+新增 Radix ContextMenu 2.4.1 及 ContextMenu/ContextMenuProps/ContextMenuItem 公开入口；锁文件只新增该依赖，复用已有 Radix Menu。MenuItem、actionRegistry 映射和项/分隔线/危险/禁用视觉由普通菜单与右键菜单共享，DropdownMenu 旧项类型与接口兼容，触发和焦点机制各自保留。
+DataTable 仅增加可选 renderRow 组合真实 tr，UI Lab 每行同一份配置用于更多与右键菜单；名称直接查看、复选与详情独立、原删除确认和异步复制反馈保留。Dialog 从两种菜单捕获明确返回目标，菜单退场不抢新弹窗焦点；目标删除/卸载/禁用后在存活弹窗或主内容中后备聚焦。输入区域保留原生 contextmenu，无全局禁用、合成/重放 click 或 Select 指针补丁。
+实验室补状态、长中文、禁用、输入原生操作、Dialog 内菜单与调用代码；新增契约和真实列表回归，真实 tgz 消费加入 ContextMenu 类型/CSS/Portal/原生键盘/弹窗交接。实际执行与 Windows 构建见根 docs/VALIDATION.md；没有组件发布、标签或真实消费项目升级。
+
 ## 2026-10-22 — 提示与普通操作菜单（未发布）
 新增 Tooltip/TooltipProvider、DropdownMenu 与公开类型；只增加 Radix Tooltip 1.4.1、DropdownMenu 2.2.1 及必要传递依赖。Button 类型支持 React 19 ref，IconButton/ActionButton 继续沿用同一实现。
 操作菜单复用 actionRegistry；与 Dialog/Tooltip 的焦点衔接局部处理，不改 Select 底层或复制其指针特例。菜单/提示外观采用现有控件 token。

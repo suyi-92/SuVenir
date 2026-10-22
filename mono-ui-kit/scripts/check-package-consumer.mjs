@@ -57,7 +57,7 @@ try{
  await write(path.join(consumer,'vite.config.ts'),`import {defineConfig} from 'vite';import react from '@vitejs/plugin-react';export default defineConfig({plugins:[react()],base:'./',build:{target:'es2022'}});\n`);
  await write(path.join(consumer,'index.html'),'<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"/><title>隔离真实包消费测试（非完整应用）</title></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>');
  await write(path.join(consumer,'src/main.tsx'),`import React,{StrictMode,useState} from 'react';import {createRoot} from 'react-dom/client';
-import {ActionButton,Badge,Button,Checkbox,Dialog,DropdownMenu,IconButton,Page,Panel,RadioGroup,SelectField,Stack,Text,TextField,ThemeProvider,ThemeToggle,Tooltip,TooltipProvider,uiVersion,type SelectFieldProps,type CheckboxProps,type CheckboxState,type RadioGroupProps,type TooltipProps,type DropdownMenuProps} from '@mono-ui/core';
+import {ActionButton,Badge,Button,Checkbox,ContextMenu,Dialog,DropdownMenu,IconButton,Page,Panel,RadioGroup,SelectField,Stack,Text,TextField,ThemeProvider,ThemeToggle,Tooltip,TooltipProvider,uiVersion,type SelectFieldProps,type CheckboxProps,type CheckboxState,type RadioGroupProps,type TooltipProps,type DropdownMenuProps,type ContextMenuProps,type ContextMenuItem,type MenuItem} from '@mono-ui/core';
 import packageInfo from '@mono-ui/core/package.json';import '@mono-ui/core/styles.css';import '@mono-ui/core/tokens.css';
 const options:SelectFieldProps['options']=[{value:'desktop',label:'桌面应用'},{value:'tools',label:'效率工具'}];
 const choices:RadioGroupProps['options']=[{value:'summary',label:'包内摘要',description:'纵向单选说明'},{value:'locked',label:'包内禁用单选',disabled:true},{value:'detail',label:'包内完整说明'}];
@@ -65,6 +65,7 @@ const checkboxLabel:CheckboxProps['label']='包内复选框';const tipSide:Toolt
 function Consumer(){const [open,setOpen]=useState(false),[name,setName]=useState('tgz 字段'),[kind,setKind]=useState('desktop');
 const [checked,setChecked]=useState<CheckboxState>('indeterminate'),[display,setDisplay]=useState('summary'),[formResult,setFormResult]=useState(''),[menuCount,setMenuCount]=useState(0);
 const actions:DropdownMenuProps['items']=[{id:'open',label:'从消费包菜单打开弹窗',onSelect:()=>setOpen(true)},{id:'locked',label:'包内禁用菜单项',disabled:true,onSelect:()=>setMenuCount(100)},{id:'copy',action:'copy',onSelect:()=>setMenuCount(n=>n+1)},{id:'separator',type:'separator'},{id:'delete',action:'delete',onSelect:()=>setMenuCount(n=>n+1)}];
+const contextItems:readonly ContextMenuItem[]=actions satisfies readonly MenuItem[];const contextLabel:ContextMenuProps['label']='包内右键操作';
 return <Page narrow><Panel title="隔离真实包消费测试（非完整应用）"><Stack gap={5}>
 <Text>仅安装测试 .tgz；没有源码 alias</Text><Badge>渲染标识 {uiVersion}</Badge><output aria-label="安装版本">{packageInfo.version}</output><ThemeToggle/>
 <TextField label="消费项目名称" value={name} onChange={event=>setName(event.target.value)}/><Button onPointerDown={event=>event.preventDefault()}>消费包保留焦点</Button>
@@ -74,6 +75,7 @@ return <Page narrow><Panel title="隔离真实包消费测试（非完整应用�
 <Button type="submit">提交包内选择</Button><output aria-label="包内表单结果">{formResult}</output></Stack></form>
 <Tooltip content="包内说明提示" side={tipSide}><IconButton label="包内提示触发器" icon="info"/></Tooltip>
 <DropdownMenu trigger={<IconButton label="包内更多操作" icon="more"/>} tooltip="包内菜单提示" items={actions}/><output aria-label="包内菜单次数">{menuCount}</output>
+<ContextMenu label={contextLabel} items={contextItems} trigger={<div tabIndex={0} aria-label="包内右键区域"><Text>在此右键或使用菜单键</Text></div>}/>
 <Dialog open={open} onOpenChange={setOpen} title="消费包 Portal" footer={<ActionButton action="cancel" onClick={()=>setOpen(false)}/>}><Stack gap={4}><TextField label="包内弹窗名称" autoFocus/><SelectField label="包内弹窗类型" value={kind} onValueChange={setKind} options={options}/>{Array.from({length:40},(_,index)=><Text key={index}>包内弹窗长内容 {index+1}</Text>)}</Stack></Dialog>
 </Stack></Panel><Stack gap={5}>{Array.from({length:60},(_,index)=><Text key={index}>包内独立 Page 长内容 {index+1}</Text>)}<Text>消费 Page 末尾</Text></Stack></Page>;}
 createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><TooltipProvider><Consumer/></TooltipProvider></ThemeProvider></StrictMode>);\n`);
@@ -92,6 +94,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
   console.log(`PASS guideline-links-${label}: ${guidelineLinks} package-local links`);
   const state=await json(path.join(consumer,'ui-system.json'));assert.equal(state.version,expected);
   const context=await browser.newContext({viewport:{width:1120,height:800}}),page=await context.newPage(),errors=[];
+  const focused=async locator=>{await page.waitForFunction(el=>document.activeElement===el,await locator.elementHandle());assert.equal(await locator.evaluate(el=>document.activeElement===el),true);};
   page.on('pageerror',error=>errors.push(error.message));page.on('console',message=>{if(message.type()==='error')errors.push(message.text());});
   await page.goto('http://127.0.0.1:5186/');await page.getByText('渲染标识 '+expected,{exact:true}).waitFor();assert.equal(await page.getByLabel('安装版本').innerText(),expected);
   await page.mouse.move(900,700);
@@ -123,11 +126,21 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
    assert.equal(await menu.evaluate(el=>document.getElementById('root').contains(el)),false);assert.equal(await menu.evaluate(el=>getComputedStyle(el).borderTopStyle),'solid');
    assert.equal(await menu.getByRole('menuitem',{name:'包内禁用菜单项'}).getAttribute('aria-disabled'),'true');assert.equal(await menu.locator('button').count(),0);
    assert.equal(await menu.locator('[data-ui-action="delete"]').getAttribute('data-danger'),'true');
-   await menu.getByRole('menuitem',{name:'复制',exact:true}).click();assert.equal(await page.getByLabel('包内菜单次数').innerText(),theme==='light'?'1':'2');
+   await menu.getByRole('menuitem',{name:'复制',exact:true}).click();assert.equal(await page.getByLabel('包内菜单次数').innerText(),theme==='light'?'1':'3');
    await menuTrigger.click();await page.getByRole('menuitem',{name:'从消费包菜单打开弹窗'}).click();await page.getByRole('dialog').waitFor();
    await page.waitForFunction(()=>document.activeElement?.getAttribute('autofocus')!==null&&document.activeElement?.closest('[role="dialog"]'));
    await page.keyboard.press('Escape');await page.locator('.ui-dialog').waitFor({state:'detached'});
    assert.equal(await menuTrigger.evaluate(el=>document.activeElement===el),true);assert.equal(await page.getByRole('tooltip').count(),0);
+   const contextRegion=page.getByLabel('包内右键区域',{exact:true});await contextRegion.click({button:'right'});const contextMenu=page.getByRole('menu',{name:'包内右键操作',exact:true});await contextMenu.waitFor();
+   assert.equal(await contextMenu.evaluate(el=>document.getElementById('root').contains(el)),false);assert.equal(await contextMenu.evaluate(el=>getComputedStyle(el).borderTopStyle),'solid');
+   assert.equal(await contextMenu.getByRole('menuitem',{name:'包内禁用菜单项'}).getAttribute('aria-disabled'),'true');assert.equal(await contextMenu.locator('[data-ui-action="delete"]').getAttribute('data-danger'),'true');
+   await page.keyboard.press('Home');await page.waitForFunction(()=>document.activeElement?.textContent==='从消费包菜单打开弹窗');
+   await page.keyboard.press('ArrowDown');await page.waitForFunction(()=>document.activeElement?.textContent==='复制');assert.equal(await contextMenu.getByRole('menuitem',{name:'复制',exact:true}).evaluate(el=>document.activeElement===el),true);
+   await page.keyboard.press('Enter');await page.locator('.ui-context-menu').waitFor({state:'detached'});assert.equal(await page.getByLabel('包内菜单次数').innerText(),theme==='light'?'2':'4');await focused(contextRegion);
+   await page.keyboard.press('Shift+F10');await contextMenu.waitFor();await contextMenu.getByRole('menuitem',{name:'从消费包菜单打开弹窗'}).click();await page.getByRole('dialog').waitFor();
+   await page.locator('.ui-context-menu').waitFor({state:'detached'});await focused(page.getByRole('textbox',{name:'包内弹窗名称'}));
+   await page.keyboard.press('Escape');await page.locator('.ui-dialog').waitFor({state:'detached'});await focused(contextRegion);
+   await page.keyboard.press('ContextMenu');await contextMenu.waitFor();await page.keyboard.press('Escape');await page.locator('.ui-context-menu').waitFor({state:'detached'});await focused(contextRegion);
    await page.getByRole('button',{name:'打开消费包弹窗'}).click();const dialog=page.getByRole('dialog');await dialog.waitFor();
    assert.equal(await dialog.evaluate(element=>document.getElementById('root').contains(element)),false);
    assert.equal(await page.locator('body').getAttribute('data-scroll-locked'),'1');
@@ -146,7 +159,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
    assert.equal(await page.locator('body').getAttribute('data-scroll-locked'),null);
    assert.notEqual(await page.locator('body').evaluate(element=>getComputedStyle(element).overflow),'hidden');
   }
-  assert.deepEqual(errors,[]);await context.close();records.push({label:`browser-${label}`,version:expected,errors,checks:'exports/types/CSS/docs, physical tgz install, Checkbox/RadioGroup form and keyboard, Tooltip and DropdownMenu portals/actions/Dialog handoff, standalone long Page, Dialog scrolling/lock, focus and themes'});console.log(`PASS browser-${label}: ${expected}`);
+  assert.deepEqual(errors,[]);await context.close();records.push({label:`browser-${label}`,version:expected,errors,checks:'exports/types/CSS/docs, physical tgz install, Checkbox/RadioGroup form and keyboard, Tooltip/DropdownMenu/ContextMenu portals/actions/Dialog handoff, native context keys and focus return, standalone long Page, Dialog scrolling/lock, focus and themes'});console.log(`PASS browser-${label}: ${expected}`);
  };
  await install('a');await build('a');
  let previewLog='';preview=spawn(process.execPath,[path.join(consumer,'node_modules/vite/bin/vite.js'),'preview','--host','127.0.0.1','--port','5186','--strictPort'],{cwd:consumer,windowsHide:true,stdio:'pipe'});

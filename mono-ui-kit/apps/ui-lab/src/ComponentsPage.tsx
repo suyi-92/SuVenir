@@ -1,6 +1,6 @@
 import React,{useState} from 'react';
 import {
- ActionButton,Badge,Button,CardGrid,Checkbox,CodeBlock,DataTable,DetailHeader,DetailList,Dialog,Divider,DropdownMenu,EmptyState,Icon,IconButton,
+ ActionButton,Badge,Button,CardGrid,Checkbox,CodeBlock,ContextMenu,DataTable,DetailHeader,DetailList,Dialog,Divider,DropdownMenu,EmptyState,Icon,IconButton,
  Inline,ItemIdentity,Notice,Page,PageHeader,Panel,SearchField,SegmentedControl,SelectField,SettingRow,
  RadioGroup,SplitView,Stack,SwatchGrid,TabBar,Text,TextArea,TextField,ThemeToggle,Toggle,Toolbar,Tooltip,useTheme,
  type ActionKind,type ButtonVariant,type CheckboxState,type Column,type IconName,type ThemeMode,
@@ -28,6 +28,7 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
  const [exampleTitle,setExampleTitle]=useState('选择控件示例'),[exampleMode,setExampleMode]=useState(''),[exampleError,setExampleError]=useState(''),[exampleResult,setExampleResult]=useState('');
  const [tooltipSide,setTooltipSide]=useState<'top'|'right'|'bottom'|'left'>('top'),[tooltipDelay,setTooltipDelay]=useState('500');
  const [menuDisabled,setMenuDisabled]=useState(false),[menuResult,setMenuResult]=useState('尚未执行菜单动作。');
+ const [contextDisabled,setContextDisabled]=useState(false),[contextDetail,setContextDetail]=useState(false);
  const menuItems=[
   {id:'view',label:'打开示例弹窗',icon:'arrow' as const,onSelect:()=>setDialogOpen(true)},
   {id:'copy',action:'copy' as const,onSelect:()=>setMenuResult('复制动作示例已触发；此示例不写剪贴板。')},
@@ -204,12 +205,20 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
      <Text size="small" tone="secondary">{menuResult}</Text>
      <details className="lab-code-example"><summary>查看 DropdownMenu 调用方式</summary><CodeBlock>{`<DropdownMenu trigger={<IconButton icon="more" label="更多操作" />}\n  tooltip="查看、复制或删除" items={[\n    {id:'view', label:'查看详情', icon:'arrow', onSelect:openDetails},\n    {id:'copy', action:'copy', label:'复制项目名称', onSelect:copyName},\n    {id:'line', type:'separator'},\n    {id:'delete', action:'delete', onSelect:openDeleteConfirmation},\n  ]} />`}</CodeBlock></details>
     </Stack></Panel></div>
+    <div data-testid="context-examples"><Panel title="ContextMenu / 右键菜单" description="右键区域或聚焦后按 Shift+F10 / 菜单键。与普通操作菜单共享动作配置和视觉；输入框保留原生右键操作。"><Stack gap={5}>
+     <Checkbox label="禁用右键区域" checked={contextDisabled} onCheckedChange={value=>setContextDisabled(value===true)}/>
+     <ContextMenu label="实验室右键操作" disabled={contextDisabled} items={menuItems} trigger={<div className="lab-context-region" aria-label="右键操作示例区域"><Stack gap={3}><Text>在这里右键，或 Tab 聚焦后使用菜单键</Text><Text size="small" tone="secondary">包含图标、长中文、禁用项、分隔线和危险动作。普通点击不执行菜单动作。</Text><TextField label="保留原生右键的输入框" placeholder="试试复制、粘贴和选择文字"/></Stack></div>}/>
+     <Text size="small" tone="secondary">最近操作：{menuResult}</Text>
+     <details className="lab-code-example"><summary>查看 ContextMenu 调用方式</summary><CodeBlock>{`const items: MenuItem[] = projectActions(project);\n// 同一份 items 同时传给 DropdownMenu 与 ContextMenu\n<ContextMenu label={project.name + '的操作'} items={items}\n  trigger={<div tabIndex={0}>右键或 Shift+F10 打开</div>} />\n\n<DataTable rows={projects} columns={columns} getKey={row => row.id}\n  renderRow={(row, element) => (\n    <ContextMenu label={row.name + '的操作'}\n      trigger={element} items={actions.get(row.id)!} />\n  )} />`}</CodeBlock></details>
+    </Stack></Panel></div>
     <Panel title="Dialog / 弹窗与侧层" description="弹窗、侧层及菜单使用轻量进入与退出动效，保留初始焦点、Esc 和焦点返回。"><Stack gap={5}>
      <Inline gap={3} wrap><Button onClick={()=>setDialogOpen(true)}>打开弹窗</Button><Button onClick={()=>setSideOpen(true)}>打开侧层</Button><Button onClick={()=>setOverlayOpen(true)}>打开长表单</Button></Inline>
      <SelectField label="长列表类型" value={overlaySelect} onValueChange={setOverlaySelect} options={longOptions}/>
     </Stack></Panel>
     </Stack>
-    <Dialog open={dialogOpen} onOpenChange={setDialogOpen} title="操作弹窗" description="检查输入、下拉、弹窗内菜单和关闭后的焦点返回。" footer={<><ActionButton action="cancel" onClick={()=>setDialogOpen(false)}/><ActionButton action="confirm" onClick={()=>setDialogOpen(false)}/></>}><Stack gap={5}><TextField label="示例名称" placeholder="输入内容" autoFocus/><SelectField label="弹窗类型" value={overlaySelect} onValueChange={setOverlaySelect} options={longOptions}/><DropdownMenu align="start" trigger={<Button icon="more">弹窗内操作</Button>} items={[{id:'feedback',label:'显示示例反馈',onSelect:()=>setMenuResult('弹窗内菜单动作已执行。')},{id:'disabled',label:'禁用的弹窗内操作',disabled:true,onSelect:()=>{}},{id:'close',label:'关闭示例弹窗',onSelect:()=>setDialogOpen(false)}]}/><Text size="small">{menuResult}</Text></Stack></Dialog>
+    <Dialog open={dialogOpen} onOpenChange={setDialogOpen} title="操作弹窗" description="检查输入、下拉、弹窗内菜单和关闭后的焦点返回。" footer={<><ActionButton action="cancel" onClick={()=>setDialogOpen(false)}/><ActionButton action="confirm" onClick={()=>setDialogOpen(false)}/></>}><Stack gap={5}><TextField label="示例名称" placeholder="输入内容" autoFocus/><SelectField label="弹窗类型" value={overlaySelect} onValueChange={setOverlaySelect} options={longOptions}/><DropdownMenu align="start" trigger={<Button icon="more">弹窗内操作</Button>} items={[{id:'feedback',label:'显示示例反馈',onSelect:()=>setMenuResult('弹窗内菜单动作已执行。')},{id:'disabled',label:'禁用的弹窗内操作',disabled:true,onSelect:()=>{}},{id:'close',label:'关闭示例弹窗',onSelect:()=>setDialogOpen(false)}]}/>
+     <ContextMenu label="弹窗内右键操作" trigger={<div className="lab-context-region" aria-label="弹窗内右键区域"><Text>右键打开弹窗内菜单，Esc 逐层返回</Text></div>} items={[{id:'detail',label:'打开内层详情',icon:'arrow',onSelect:()=>setContextDetail(true)},{id:'copy',action:'copy',onSelect:()=>setMenuResult('弹窗内右键动作已执行。')},{id:'disabled',label:'禁用的右键动作',disabled:true,onSelect:()=>{}},{id:'line',type:'separator'},{id:'close',label:'关闭示例弹窗',onSelect:()=>setDialogOpen(false)}]}/><Text size="small">{menuResult}</Text></Stack></Dialog>
+    <Dialog open={contextDetail} onOpenChange={setContextDetail} title="右键菜单详情" description="关闭后回到外层弹窗的右键区域。"><TextField label="右键详情名称" autoFocus/></Dialog>
     <Dialog open={sideOpen} onOpenChange={setSideOpen} placement="side" title="详情侧层" description="使用 Dialog 的同一份交互实现。" footer={<Button onClick={()=>setSideOpen(false)}>关闭</Button>}><DetailList items={[{label:'组件',value:'Dialog'},{label:'形态',value:'side'},{label:'关闭',value:'Esc / 关闭按钮 / 外侧点击'}]}/></Dialog>
     <Dialog open={overlayOpen} onOpenChange={setOverlayOpen} title="长表单与浮层" description="标题和操作区固定，菜单可以越过内容滚动区。" footer={<><ActionButton action="cancel" onClick={()=>setOverlayOpen(false)}/><ActionButton action="confirm" label="完成检查" onClick={()=>setOverlayOpen(false)}/></>}>
      <Stack gap={5}><TextField label="自动聚焦名称" placeholder="打开时自动聚焦这里" autoFocus/><SelectField label="表单类型" value={overlaySelect} onValueChange={setOverlaySelect} options={longOptions} description="第 3 项禁用，第 5 项包含长文本。"/>{Array.from({length:8},(_,index)=><TextField key={index} label={`补充信息 ${index+1}`} placeholder="用于检查滚动与焦点"/>)}<SelectField label="底部类型" value={overlaySelect} onValueChange={setOverlaySelect} options={longOptions}/></Stack>

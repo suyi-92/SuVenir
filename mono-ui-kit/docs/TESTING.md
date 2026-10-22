@@ -31,3 +31,5 @@
 `page-scroll.spec.ts` 使用同一夹具验证独立 / AppShell 长 Page 在 1280×880 与 960×680 的真实滚轮滚动、唯一滚动区、横向溢出、Dialog 开关和背景锁定释放。`records-persistence.spec.ts` 还覆盖混入非法记录、JSON 损坏、读取失败、合法空数组和首次使用，检查异常加载后的普通操作不会覆盖原存档，并注入备份 / 恢复写入失败。两者由现有 `test:e2e` 默认发现；不访问真实用户存储。窗口尺寸回归是 Chromium 检查，不能代替 Windows WebView2 原生最小窗口验收。
 
 `action-overlays.spec.ts` 使用真实 React/Radix 行为夹具检查 Tooltip 的延迟、独立名称/说明、ref/事件、Space、Esc、禁用；DropdownMenu 的键盘/禁用/单次回调、语义动作/分隔线、焦点返回、菜单打开 Dialog、Dialog 内菜单/嵌套 Esc/遮罩保护、共用 Tooltip、卸载清理及 960×680 边缘与长中文。`project-actions.spec.ts` 在完整应用明暗主题检查勾选与更多菜单独立、直接查看入口、详情/删除确认焦点、删除 key 清理；延迟 clipboard Promise 和失败注入确认成功反馈只在实际完成后显示，未保存 Notice 不被覆盖。保留原选择控件及 Select/Dialog 全套回归；更新图标数量断言仅因新增共享 more 图标。
+
+`context-menu.spec.ts` 验证原生鼠标右键、Shift+F10 / 菜单键、方向/Home/End/禁用跳过/单次选择、独立 click、菜单与 Dialog 焦点交接、取消删除、Dialog 内菜单/内层 Dialog/逐层 Esc/遮罩保护、目标删除/卸载后的后备焦点及锁清理；明暗 960×680 四角避让与长中文、区域内/外输入保留未取消的原生 contextmenu。`project-context-menu.spec.ts` 验证完整应用明暗中同一份菜单动作、checkedKeys 独立、名称直接查看、合法 table/tr/td、单行删除与取消、真实复制 Promise、删除后焦点、实验室组合。两者由现有 test:e2e 自动发现。test:package 同时使用 ContextMenu/ContextMenuProps/ContextMenuItem/MenuItem 公共导出，在物理 tgz 安装、升级和回退的每阶段检查 CSS、Portal、禁用项、单次动作、原生键盘和 Dialog 焦点交接；不操作真实消费项目。

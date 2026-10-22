@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useId, useLay
 import * as SelectPrimitive from '@radix-ui/react-select';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { Icon, type IconName } from './icons.js';
+import {captureReturnFocus,restoreReturnFocus} from './menu-focus.js';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 export type ButtonProps = Omit<React.ComponentPropsWithRef<'button'>, 'className' | 'style'> & {
@@ -156,24 +157,21 @@ export function TabBar<T extends string>({label,items,value,onValueChange}:{labe
 }
 
 export function Dialog({open,onOpenChange,title,description,children,footer,placement='center'}:{open:boolean;onOpenChange:(v:boolean)=>void;title:string;description?:string;children:React.ReactNode;footer?:React.ReactNode;placement?:'center'|'side'}) {
- const ref=useRef<HTMLDivElement>(null), returnFocus=useRef<HTMLElement|null>(null);
+ const ref=useRef<HTMLDivElement>(null), returnFocus=useRef<ReturnType<typeof captureReturnFocus>>({target:null,scope:null});
  useLayoutEffect(()=>{
   if(!open)return;
   const active=document.activeElement instanceof HTMLElement?document.activeElement:null;
-  // A menu item disappears after it opens this Dialog. Retain its connected
-  // trigger as the return target rather than the transient item itself.
-  const menu=active?.closest('[data-ui-primitive="dropdown-menu"]');
-  returnFocus.current=(menu?document.getElementById(menu.getAttribute('aria-labelledby')??''):null)??active;
+  returnFocus.current=captureReturnFocus(active);
  },[open]);
  return <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}><DialogPrimitive.Portal>
   <DialogPrimitive.Overlay className="ui-dialog-overlay" data-placement={placement} onPointerDown={event=>{
    // A backdrop press belongs to the open Select first. Subsequent presses dismiss
    // the Dialog directly, including after a nested layer restores pointer handling.
-   if(event.target===event.currentTarget&&event.button===0&&!event.ctrlKey&&!event.currentTarget.ownerDocument.querySelector('.ui-select-menu[data-state="open"]'))onOpenChange(false);
+   if(event.target===event.currentTarget&&event.button===0&&!event.ctrlKey&&!event.currentTarget.ownerDocument.querySelector('.ui-select-menu[data-state="open"],[data-ui-menu-content][data-state="open"]'))onOpenChange(false);
   }}/>
   <DialogPrimitive.Content ref={ref} className="ui-dialog" data-placement={placement} aria-modal="true"
    onOpenAutoFocus={event=>{const target=ref.current?.querySelector<HTMLElement>('[autofocus]:not(:disabled)');if(target){event.preventDefault();target.focus();}}}
-   onCloseAutoFocus={event=>{event.preventDefault();if(returnFocus.current?.isConnected)returnFocus.current.focus();else document.querySelector<HTMLElement>('main button:not(:disabled)')?.focus();}}>
+   onCloseAutoFocus={event=>{event.preventDefault();restoreReturnFocus(returnFocus.current,ref.current?.ownerDocument??document);}}>
    <header className="ui-dialog-header"><div><DialogPrimitive.Title>{title}</DialogPrimitive.Title>{description&&<DialogPrimitive.Description>{description}</DialogPrimitive.Description>}</div><IconButton icon="close" label="关闭弹窗" onClick={()=>onOpenChange(false)}/></header>
    <div className="ui-dialog-body">{children}</div>{footer&&<footer className="ui-dialog-footer">{footer}</footer>}
   </DialogPrimitive.Content>

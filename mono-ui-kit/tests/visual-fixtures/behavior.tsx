@@ -1,7 +1,7 @@
 /** Real React/Radix contract fixture. Served by Vite only in tests; not a product route. */
 import React,{StrictMode,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {ActionButton,AppShell,Button,Checkbox,DataTable,Dialog,DropdownMenu,IconButton,Inline,Page,Panel,RadioGroup,SearchField,SelectField,Stack,Text,TextArea,TextField,ThemeProvider,Tooltip,TooltipProvider,type CheckboxState} from '@mono-ui/core';
+import {ActionButton,AppShell,Button,Checkbox,ContextMenu,DataTable,Dialog,DropdownMenu,IconButton,Inline,Page,Panel,RadioGroup,SearchField,SelectField,Stack,Text,TextArea,TextField,ThemeProvider,Tooltip,TooltipProvider,type CheckboxState,type MenuItem} from '@mono-ui/core';
 import '@mono-ui/core/styles.css';
 
 const options=[{value:'alpha',label:'Alpha'},{value:'beta',label:'Beta'},{value:'locked',label:'Locked',disabled:true}];
@@ -99,5 +99,31 @@ function OverlayContract(){
   <Dialog open={details} onOpenChange={setDetails} title="菜单详情"><TextField label="菜单详情字段" autoFocus/></Dialog>
  </Stack>;
 }
-const content=params.get('case')==='scroll'?<ScrollContract/>:<Page narrow><Panel title="共享组件行为夹具（非完整应用）">{params.get('case')==='overlays'?<OverlayContract/>:params.get('case')==='selection'?<SelectionContract/>:params.get('case')==='table-checking'?<TableCheckingContract/>:params.get('case')==='form'?<FormContract/>:params.get('case')==='lifecycle'?<Lifecycle/>:<Fields/>}</Panel></Page>;
+function ContextContract(){
+ const regionRef=useRef<HTMLDivElement>(null);
+ const [actions,setActions]=useState(0),[clicks,setClicks]=useState(0),[changes,setChanges]=useState(0),[background,setBackground]=useState(0);
+ const [mounted,setMounted]=useState(true),[parent,setParent]=useState(false),[details,setDetails]=useState(false),[confirm,setConfirm]=useState(false),[insideMounted,setInsideMounted]=useState(true);
+ const region=(inside=false)=>{
+  const items:MenuItem[]=[
+   {id:'count',label:'执行右键动作',icon:'check',onSelect:()=>setActions(n=>n+1)},
+   {id:'locked',label:'禁用的右键动作',disabled:true,onSelect:()=>setActions(n=>n+100)},
+   {id:'copy',action:'copy',onSelect:()=>setActions(n=>n+1)},
+   {id:'long',label:'完整查看包含很长中文说明的右键菜单项以及LongUnbrokenEnglishTextWithoutSpacesAtTheWindowEdge',onSelect:()=>setActions(n=>n+1)},
+   {id:'line',type:'separator'},
+   {id:'details',label:'打开右键详情',onSelect:()=>setDetails(true)},
+   {id:'delete',action:'delete',onSelect:()=>setConfirm(true)},
+   {id:'remove',label:inside?'卸载弹窗右键区域':'卸载右键区域',onSelect:()=>inside?setInsideMounted(false):setMounted(false)},
+   ...(inside?[{id:'parent',label:'关闭右键父弹窗',onSelect:()=>setParent(false)}]:[]),
+  ];
+  return <ContextMenu label={inside?'弹窗右键菜单':'契约右键菜单'} items={items} disabled={params.has('disabled')} onOpenChange={()=>setChanges(n=>n+1)} trigger={<div ref={inside?undefined:regionRef} data-testid={inside?'inner-region':'context-region'} aria-label={inside?'弹窗右键区域':'契约右键区域'} onClick={()=>setClicks(n=>n+1)}><Stack gap={3}><Text>右键区域：普通点击只记录原生 click</Text><TextField label={inside?'弹窗原生输入':'区域原生输入'}/></Stack></div>}/>;
+ };
+ return <Stack gap={4}>
+  {mounted&&region()}<Button onClick={()=>setParent(true)}>打开右键外层弹窗</Button><Button onClick={()=>regionRef.current?.focus()}>通过 ref 聚焦右键区域</Button><Button onClick={()=>setBackground(n=>n+1)}>右键背景操作</Button><TextField label="区域外原生输入"/>
+  <output aria-label="右键动作次数">{actions}</output><output aria-label="右键区域点击次数">{clicks}</output><output aria-label="右键开关次数">{changes}</output><output aria-label="右键背景次数">{background}</output>
+  <Dialog open={parent} onOpenChange={setParent} title="右键外层弹窗"><Stack gap={4}><TextField label="右键外层字段" autoFocus/>{insideMounted&&region(true)}<Button onClick={()=>setInsideMounted(false)}>移除外层右键目标</Button></Stack></Dialog>
+  <Dialog open={details} onOpenChange={setDetails} title="右键详情"><Stack gap={4}><TextField label="右键详情字段" autoFocus/><Button onClick={()=>{setMounted(false);setInsideMounted(false);}}>移除右键返回目标</Button></Stack></Dialog>
+  <Dialog open={confirm} onOpenChange={setConfirm} title="右键删除确认" footer={<><ActionButton action="cancel" onClick={()=>setConfirm(false)}/><ActionButton action="delete" label="确认移除区域" onClick={()=>{setActions(n=>n+1);setMounted(false);setConfirm(false);}}/></>}><Text>取消时不删除区域。</Text></Dialog>
+ </Stack>;
+}
+const content=params.get('case')==='scroll'?<ScrollContract/>:<Page narrow><Panel title="共享组件行为夹具（非完整应用）">{params.get('case')==='context'?<ContextContract/>:params.get('case')==='overlays'?<OverlayContract/>:params.get('case')==='selection'?<SelectionContract/>:params.get('case')==='table-checking'?<TableCheckingContract/>:params.get('case')==='form'?<FormContract/>:params.get('case')==='lifecycle'?<Lifecycle/>:<Fields/>}</Panel></Page>;
 createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><TooltipProvider>{content}</TooltipProvider></ThemeProvider></StrictMode>);

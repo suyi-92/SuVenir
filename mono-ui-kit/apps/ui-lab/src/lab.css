@@ -40,3 +40,4 @@
  .lab-field-states,.lab-toggle-grid,.lab-layout-grid { grid-template-columns:1fr; }
  .lab-button-row { grid-template-columns:64px repeat(4,minmax(46px,1fr)) 30px; gap:6px; }
 }
+.lab-context-region { padding:16px; border:1px dashed var(--ui-border-strong); border-radius:var(--ui-radius-md); }

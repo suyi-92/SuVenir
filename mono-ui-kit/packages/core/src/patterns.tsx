@@ -30,8 +30,9 @@ export type DataTableChecking<T> = {
 } | {checkedKeys?:undefined;onCheckedKeysChange?:undefined;getRowLabel?:undefined;isRowCheckable?:undefined};
 export type DataTableProps<T> = {
  rows:ReadonlyArray<T>;columns:ReadonlyArray<Column<T>>;getKey:(row:T)=>string;empty?:React.ReactNode;selectedKey?:string|null;caption?:string;
+ renderRow?:(row:T,element:React.ReactElement<React.ComponentPropsWithRef<'tr'>>)=>React.ReactElement;
 } & DataTableChecking<T>;
-export function DataTable<T>({rows,columns,getKey,empty,selectedKey,caption='项目列表',checkedKeys,onCheckedKeysChange,getRowLabel,isRowCheckable}:DataTableProps<T>){
+export function DataTable<T>({rows,columns,getKey,empty,selectedKey,caption='项目列表',checkedKeys,onCheckedKeysChange,getRowLabel,isRowCheckable,renderRow}:DataTableProps<T>){
  if(!rows.length)return <div className="ui-table-empty">{empty??<EmptyState title="暂无内容" description="新建第一项内容以开始使用。"/>}</div>;
  const checked=new Set(checkedKeys),eligible=rows.filter(row=>isRowCheckable?.(row)??true).map(getKey),eligibleSet=new Set(eligible);
  const checkedCount=eligible.filter(key=>checked.has(key)).length;
@@ -42,10 +43,11 @@ export function DataTable<T>({rows,columns,getKey,empty,selectedKey,caption='项
   <thead><tr>{checkedKeys&&<th scope="col" className="ui-table-check-cell"><Checkbox label="全选当前可选行" hideLabel disabled={!eligible.length} checked={allChecked?true:checkedCount?'indeterminate':false} onCheckedChange={next=>changeVisible(next===true)}/></th>}{columns.map(c=><th key={c.key} scope="col" data-align={c.align} data-hide-below={c.hideBelow}>{c.heading}</th>)}</tr></thead>
   <tbody>{rows.map(row=>{
    const key=getKey(row);
-   return <tr key={key} data-selected={key===selectedKey||undefined} aria-current={key===selectedKey?'true':undefined}>
+   const element=<tr data-selected={key===selectedKey||undefined} aria-current={key===selectedKey?'true':undefined}>
     {checkedKeys&&<td className="ui-table-check-cell" onClick={event=>event.stopPropagation()}><Checkbox label={getRowLabel!(row)} hideLabel disabled={!(isRowCheckable?.(row)??true)} checked={checked.has(key)} onCheckedChange={next=>onCheckedKeysChange?.(next===true?[...new Set([...checkedKeys,key])]:checkedKeys.filter(value=>value!==key))}/></td>}
     {columns.map(c=><td key={c.key} data-align={c.align} data-hide-below={c.hideBelow}>{c.cell(row)}</td>)}
    </tr>;
+   return <React.Fragment key={key}>{renderRow?renderRow(row,element):element}</React.Fragment>;
   })}</tbody></table></div>;
 }
 export function ItemIdentity({title,description,icon='folder',onOpen}:{title:string;description:string;icon?:IconName;onOpen:()=>void}){

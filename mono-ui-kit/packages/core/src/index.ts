@@ -6,3 +6,5 @@ export * from './extensions/Checkbox.js';
 export * from './extensions/RadioGroup.js';
 export * from './extensions/Tooltip.js';
 export * from './extensions/DropdownMenu.js';
+export * from './extensions/ContextMenu.js';
+export type {MenuItem} from './menu-items.js';

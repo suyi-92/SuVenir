@@ -1,6 +1,32 @@
 # 当前验证状态
 
-## 2026-10-22 · Tooltip / DropdownMenu（最新实际执行）
+## 2026-10-22 · ContextMenu 与项目行接入（最新实际执行）
+
+新增共享 Radix ContextMenu `2.4.1`，锁文件只增加该包，复用已锁定的 Menu `2.2.1`。与 DropdownMenu 小范围共享 MenuItem 类型、actionRegistry 映射和视觉规则；两种菜单保留各自的触发与焦点机制。DataTable 仅新增可选 renderRow，组合原有真实 tr/td；UI Lab 每条项目的一份动作配置同时用于更多与右键菜单，复用现有详情、异步复制和删除确认。原 Checkbox、RadioGroup、Tooltip 和勾选行为继续保留。
+
+Dialog 捕获真实菜单触发器作为返回目标；菜单关闭不会抢新弹窗的初始焦点，目标卸载后在仍打开的 Dialog 或主内容中寻找可用控件。没有合成/重放 click、全局禁用原生右键或引入批量操作。区域内输入保留原生右键；未加入子菜单、勾选菜单、命令面板或全局快捷键系统。
+
+| 检查 | 本轮实际结果 |
+| --- | --- |
+| `npm.cmd run verify` | 通过：归属报告、core/UI Lab 类型检查、**52/52 Node 测试**、组件与完整 Vite 应用构建。[日志](../.local/context-menu/output/verify.log)。 |
+| `node scripts/check-ui.mjs --strict` | 通过，没有平行基础组件、深层源码导入或页面视觉覆盖。[日志](../.local/context-menu/output/ownership-strict.log)。 |
+| 相关 E2E | ContextMenu、项目行、原动作浮层与项目动作四个文件 **32/32（14.0s）**。[日志](../.local/context-menu/output/related-final.log)。 |
+| 完整 `test:e2e`（实际执行 Playwright CLI，4 workers） | **175/175（1.2m）**，没有跳过或自动重试；保留原 157 项并新增 18 项。[日志](../.local/context-menu/output/e2e-full.log)。 |
+| 行为范围 | 单次动作、禁用项、右键/Shift+F10/菜单键、checkedKeys 独立、名称直接查看、单行删除/取消、复制 Promise 成功/失败、合法 table/tr/td；菜单打开详情/删除确认的焦点交接、Dialog 内菜单/内层 Dialog、逐层 Esc、遮罩保护、目标与父层卸载后的后备焦点及指针/滚动锁清理；输入原生右键、明暗、长中文和 960×680 四角避让。正式入口为 context-menu 与 project-context-menu 两个 E2E 文件。 |
+| `npm.cmd run test:package` | 通过物理 tgz 安装 → 测试版升级 dry-run/apply → 回退；每阶段类型/生产构建、明暗主题和 23 个包内规范链接通过。ContextMenu/ContextMenuProps/ContextMenuItem/MenuItem 公开导出、CSS、Portal、禁用、单次动作、原生键盘和 Dialog 焦点交接已加入原检查。主版本与锁文件哈希不变，只写隔离目录。[结果](../.local/package-consumer-yUrWzV/output/package-result.json)、[日志](../.local/context-menu/output/package-check-complete.log)。 |
+| 完整应用截图与字体 | **10 张 PNG**：明暗 × 项目行右键、详情、长中文/禁用/危险状态、Dialog 内右键菜单、960×680 长中文列表；标准窗口 1280×880。来自实际 Vite React/Radix UI Lab 的隔离 Chromium，静帧使用 reduced-motion，没有产品字体或 CSS 覆盖，pageerror 为 0。[入口](../preview/index.html#context-menu)、[采集记录](../.local/context-menu/output/capture.json)。系统已有微软雅黑三份 TTC；CDP 对菜单文字节点实测使用 Microsoft YaHei，无需补环境或放松断言。[字体记录](../.local/context-menu/output/font-platform.json)。 |
+| `npm.cmd run desktop:build` | 退出码 **0**，Vite、Rust release（15.43s）和 NSIS x64 打包成功。[日志](../.local/context-menu/output/desktop-build.log)、[大小/时间/SHA-256](../.local/context-menu/output/desktop-artifacts.json)。 |
+| 文档、锁文件与截图 | `git diff --check`、维护文档/预览本地目标、图片格式/尺寸、锁文件旧包版本核对通过。[核对结果](../.local/context-menu/output/review.json)。 |
+
+真实包消费前两次新断言在 Radix 异步焦点移动前立即读取而失败；改为等待 Home 后首项、ArrowDown 后复制项及卸载后真实返回目标，再保留原断言。最终结果如上，未放松焦点要求或修改产品来迎合测试。生成器恢复材料位于 `.local/context-menu/generator-recovery/`，不进入组件包或正式源码依赖。API、类型、CHANGELOG 与现有归属登记已更新；没有组件发布、标签或真实消费项目升级。
+
+本轮 [EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe) 为 **9,022,464 字节**（2026-10-22 19:41:44 +08:00），[NSIS 安装包](<../apps/ui-lab/src-tauri/target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>)为 **2,017,377 字节**（19:41:47 +08:00）。构建后仅补充验证脚本等待与交付文档，运行产品源码未再变化。产物沿用 target 忽略规则，不强制纳入 Git。
+
+已实际启动该 EXE：原生 WebView2 项目行鼠标右键打开对应菜单，查看详情后 Esc 关闭；Shift+F10 重新打开同项目菜单，End/Enter 打开删除确认，取消后仍为 7 条记录，实体菜单键再次打开同项目菜单。[本轮原生完整窗口 JPEG](../preview/context-menu-20261022/native-menu-light.jpg)保留键盘聚焦危险项的画面。原生 UIA 主要暴露窗格/RootWebArea，不能据此声称精确 DOM 焦点人工验收完成；后续原生操作已按用户要求停止，不再使用 Computer Use。
+
+原生 Dialog 内嵌套菜单/焦点的完整人工验收、100/125/150% DPI、原生最小窗口、读屏器、真实剪贴板及 NSIS 安装/卸载/签名未验证。上述嵌套焦点、锁清理和最小窗口的 Chromium 回归不代替原生验收。构建仍有既存 STATIC_VCRUNTIME 弃用和 `__TAURI_BUNDLE_TYPE` 警告，未为消除警告升级依赖；未重跑 npm ci 或 npm audit。视觉仍待用户确认。
+
+## 2026-10-22 · Tooltip / DropdownMenu（此前实际执行）
 
 保留工作区内上一阶段的 Checkbox、RadioGroup、DataTable 勾选和测试，新增共享 Tooltip/TooltipProvider、DropdownMenu，接入真实列表和实验室。本轮只安装 Radix Tooltip `1.4.1`、DropdownMenu `2.2.1` 与必要 Menu 传递包；未升级原有依赖。字体、整体布局和 Select 底层不变，不增加 ContextMenu、Toast、子菜单、多选菜单或命令面板。没有暂存、Git 提交、推送、打标签、公共发布或覆盖真实消费包。
 

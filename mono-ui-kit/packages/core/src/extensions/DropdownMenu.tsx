@@ -1,16 +1,12 @@
 import React,{useRef,useState} from 'react';
 import * as MenuPrimitive from '@radix-ui/react-dropdown-menu';
-import {actionRegistry,type ActionKind,type ButtonProps} from '../components.js';
-import {Icon,type IconName} from '../icons.js';
+import {type ButtonProps} from '../components.js';
+import {Icon} from '../icons.js';
+import {type MenuItem,resolveMenuAction} from '../menu-items.js';
+import {focusEnteredAnotherDialog,registerMenuTrigger} from '../menu-focus.js';
 import {Tooltip} from './Tooltip.js';
 
-type MenuAction = {
- id:string;
- type?:'item';
- disabled?:boolean;
- onSelect:()=>void;
-} & ({action:ActionKind;label?:string;icon?:never;danger?:never}|{action?:never;label:string;icon?:IconName;danger?:boolean});
-export type DropdownMenuItem = MenuAction | {id:string;type:'separator'};
+export type DropdownMenuItem = MenuItem;
 export interface DropdownMenuProps {
  trigger:React.ReactElement;
  items:ReadonlyArray<DropdownMenuItem>;
@@ -34,13 +30,12 @@ export function DropdownMenu({trigger,items,tooltip,side='bottom',align='end',op
   }}>{trigger}</MenuPrimitive.Trigger>;
  return <MenuPrimitive.Root open={open} onOpenChange={changeOpen}>
   {tooltip?<Tooltip content={tooltip} disabled={open}>{button}</Tooltip>:button}
-  <MenuPrimitive.Portal><MenuPrimitive.Content className="ui-dropdown-menu" data-ui-primitive="dropdown-menu" side={side} align={align} sideOffset={6} collisionPadding={12} loop
+  <MenuPrimitive.Portal><MenuPrimitive.Content ref={node=>{registerMenuTrigger(node,triggerRef.current);}} className="ui-action-menu ui-dropdown-menu" data-ui-menu-content="" data-ui-primitive="dropdown-menu" side={side} align={align} sideOffset={6} collisionPadding={12} loop
    onCloseAutoFocus={event=>{
     // A selected action may have opened a new Dialog. Its focus must win over
     // the menu's normal return to its trigger; ordinary menu dismissal is unchanged.
-    const activeDialog=triggerRef.current?.ownerDocument.activeElement?.closest('[role="dialog"][data-state="open"]');
     returningFocus.current=true;
-    if(activeDialog&&activeDialog!==triggerRef.current?.closest('[role="dialog"]')){
+    if(focusEnteredAnotherDialog(triggerRef.current,event.target instanceof HTMLElement?event.target.ownerDocument:document)){
      event.preventDefault();
      // Keep the one-focus marker until the new Dialog returns to this trigger.
     }else{
@@ -50,11 +45,10 @@ export function DropdownMenu({trigger,items,tooltip,side='bottom',align='end',op
     }
    }}>
    {items.map(item=>{
-    if(item.type==='separator')return <MenuPrimitive.Separator key={item.id} className="ui-dropdown-separator"/>;
-    const spec=item.action?actionRegistry[item.action]:undefined;
-    const icon=spec?.icon??item.icon;
-    return <MenuPrimitive.Item key={item.id} className="ui-dropdown-item" disabled={item.disabled} data-danger={(spec?spec.variant==='danger':item.danger)||undefined} data-ui-action={item.action} onSelect={()=>item.onSelect()}>
-     {icon&&<Icon name={icon} size={16}/>}<span>{item.label??spec?.label}</span>
+    if(item.type==='separator')return <MenuPrimitive.Separator key={item.id} className="ui-menu-separator"/>;
+    const {label,icon,danger}=resolveMenuAction(item);
+    return <MenuPrimitive.Item key={item.id} className="ui-menu-item" disabled={item.disabled} data-danger={danger||undefined} data-ui-action={item.action} onSelect={()=>item.onSelect()}>
+     {icon&&<Icon name={icon} size={16}/>}<span>{label}</span>
     </MenuPrimitive.Item>;
    })}
   </MenuPrimitive.Content></MenuPrimitive.Portal>

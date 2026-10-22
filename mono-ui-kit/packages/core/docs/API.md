@@ -31,6 +31,9 @@
   Tauri CSP 需允许生成的内联样式（Popper 定位及滚动锁）；调试台和 desktop 模板已同步 style-src，script-src 约束不变。
 - [Tooltip / TooltipProvider](components/Tooltip.md)：唯一补充说明提示实现，使用 Radix Tooltip。根部 Provider 统一 500 ms 悬停/300 ms 连续浏览延迟；content 为纯字符串，children 为可透传 ref/事件的单个 Button/IconButton。支持 side/align/delayDuration/disabled，聚焦、Esc 与避让沿用 Radix。名称仍由触发器 label 提供，必读说明/错误保持可见。
 - [DropdownMenu](components/DropdownMenu.md)：唯一普通操作菜单实现，使用 Radix DropdownMenu；trigger/items 必填，支持 side/align、受控 open/onOpenChange、集成 tooltip。DropdownMenuItem 为普通项（label/icon?/danger?/disabled?/onSelect）、语义项（action/label?/disabled?/onSelect）或 separator，均有唯一 id。语义项复用 actionRegistry 标签/图标/危险规则，不在 menuitem 中嵌按钮。Portal、键盘、禁用、焦点返回、Dialog 衔接由共享层负责；回调中的剪贴板、反馈、确认与持久化属于调用方。TooltipProps、TooltipProviderProps、DropdownMenuProps、DropdownMenuItem 公开导出。消费项目根需配置 TooltipProvider 并加载共享 CSS，完整示例见组件文档。
+- [ContextMenu](components/ContextMenu.md)：唯一右键动作菜单，使用 Radix ContextMenu。`trigger: ReactElement`、`label: string`（菜单名称）、`items: readonly ContextMenuItem[]` 必填，可选 `disabled/onOpenChange`。asChild 复用真实元素，默认 tabIndex=0，可保留调用方显式 tabIndex；触发器须透传 ref/事件，禁用/loading 的按钮不能打开。鼠标右键、浏览器原生 Shift+F10 / 菜单键入口、方向键/Home/End、禁用跳过、Enter/Space、Esc 和窗口避让沿用 Radix，不伪造 click。输入框、select、可编辑区域的原生右键保留，只绑定指定区域。
+  `MenuItem` 是两种菜单共享的公开项类型，`DropdownMenuItem`、`ContextMenuItem` 是兼容别名；只共享类型、actionRegistry 映射和视觉规则，两种触发/焦点机制独立。普通项可提供 icon/danger，语义项从 actionRegistry 取标签、图标和危险色，分隔线不承担动作。ContextMenuProps、ContextMenuItem 从公共入口导出。不包含子菜单、勾选菜单或快捷键系统。
+  两种菜单打开共享 Dialog 时，新弹窗的初始焦点优先。Dialog 记住真实菜单触发器；右键菜单关闭回到具体行/区域，弹窗关闭也返回该目标。目标被删除/卸载/禁用时优先留在仍打开的外层 Dialog，否则回到主内容区首个可用控件；菜单所在 Dialog 一同关闭时由该 Dialog 返回其入口。无需菜单项存活，也不重放点击。
 - Badge/EmptyState：状态标签与空内容。
 - Notice：tone=neutral|info|positive|warning|danger；可选 title 强调标题，children 为正文。默认 announce=true，danger 使用 alert、其他使用 status；静态展示用 announce=false，避免无意义广播。
 - ThemeProvider/useTheme/ThemeToggle：light/dark/system；实际明暗改变时短暂过渡语义颜色，初始加载与 reduced-motion 不播放主题过渡。Text/Stack/Inline/Divider/Panel：基础组合。
@@ -42,6 +45,7 @@ PatternCard 是模板入口的结构缩略图，不是产品截图。CodeBlock/S
 
 ## 相同功能，唯一实现
 保存入口 → ActionButton action="save"；删除入口 → action="delete"；新建 → action="create"。
+动作菜单中的语义项 → MenuItem.action → 同一 actionRegistry；menuitem 使用 Radix Item，不在其中嵌套按钮。DropdownMenu / ContextMenu 各自负责普通触发 / 右键触发，页面生成一次动作配置供二者使用。
 文案可以“保存设置”“保存记录”，业务函数可以不同，但不能另做控件视觉实现。
 导航/一般开关面板等非业务动作 → Button 或已有页面模式。
 
@@ -67,6 +71,8 @@ DataTable.selectedKey/caption；Column.width/hideBelow（medium|small）。
 DataTable 兼容增加受控行勾选：`checkedKeys: readonly string[]`、`onCheckedKeysChange(keys: string[])` 与 `getRowLabel(row): string` 配套传入；可选 `isRowCheckable(row)`（默认全部可选）。不传这些参数时保持原调用和列结构。`DataTableProps<T>` 与 `DataTableChecking<T>` 从公共入口导出。
 表头仅统计和切换传入 rows 中的可选行，部分勾选显示半选；没有可选行时禁用全选。回调保留 rows 之外的已有 key，不擅自清理调用方的其他分页或记录；复选框单元格隔离点击冒泡。`selectedKey` 仍仅用于当前详情高亮，与勾选集合互不替代；组件不读取存储、不修改记录、不执行批量业务。
 UI Lab 自己规定：已归档项目不可勾选，搜索/状态/类型筛选变化立即清空，删除后保留仍有效的 key，重新读取/恢复示例时清空；展示数量与清除按钮，不包含批量删除或导出。
+
+DataTable 兼容新增 `renderRow?(row, element): ReactElement`：element 是组件已构建的单个 `<tr>`，包含原有 td、勾选与详情状态。调用方可通过不新增 DOM 包裹的 asChild 组件组合整行；必须保留合法 tbody/tr/td，不将 div/span 放进 tbody，也不重建表格。默认不传时完全保留旧调用。ContextMenu 默认使行可 Tab 聚焦；行焦点不表示 checked 或 selected，名称按钮仍是直接查看入口。该插槽不携带动作、存储或批量业务逻辑。
 
 ```tsx
 <DataTable rows={visibleRows} columns={columns} getKey={row => row.id}
