@@ -1,11 +1,11 @@
 [package]
-name = "mono-ui-studio"
+name = "mono-desktop-template"
 version = "0.1.0"
-description = "Internal UI workbench"
+description = "Independent desktop application"
 edition = "2021"
 
 [lib]
-name = "mono_ui_studio_lib"
+name = "mono_desktop_template_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

@@ -71,7 +71,7 @@ PatternCard 是模板入口的结构缩略图，不是产品截图。CodeBlock/S
 AST 检查能发现原生控件、直接 source 导入、共享控件 style/className 覆盖。
 它无法证明不同命名的业务动作语义完全相同，也无法判定美丑。仍需审查接口与实际页面。
 
-## 0.1.1 兼容扩展
+## 公共兼容能力与接口约定
 Button.treatment=control|text；ActionButton.emphasis=default|subtle。
 Stack.align=stretch|start|center|end；Panel.surface=card|plain。
 Dialog.placement=center|side，仍是同一交互实现。

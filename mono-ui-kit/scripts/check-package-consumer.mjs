@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';import path from 'node:path';import crypto fro
 import {spawn,spawnSync} from 'node:child_process';import {chromium} from 'playwright';import assert from 'node:assert/strict';
 import {root} from './lib.mjs';
 import {checkGuidelineLinks} from './guideline-links.mjs';
+import {checkTemplateConsumer} from './check-template-consumer.mjs';
 const npmCli=process.env.npm_execpath;
 if(!npmCli||!path.isAbsolute(npmCli))throw new Error('Run this check with npm run test:package.');
 await fs.access(npmCli);
@@ -243,7 +244,9 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
  const state=await json(path.join(consumer,'ui-system.json'));assert.equal(state.history.length,2);
  for(const entry of state.history)for(const file of protectedConsumer)await fs.access(path.join(consumer,entry.backup,file));
  const protectedAfter=await Promise.all(protectedFiles.map(async file=>[file,await hash(path.join(root,file))]));assert.deepEqual(protectedAfter,protectedBefore);
- await write(path.join(out,'package-result.json'),{status:'passed',archives,records,protectedFilesUnchanged:true,note:'Two isolated test versions of the current source; no official release or historical rollback claim.'});
+ const templateResult=await checkTemplateConsumer({archive:archives[0].archive,npmCli});
+ records.push({label:'full-template-consumer',status:templateResult.status,result:path.join(templateResult.base,'output/template-result.json'),version:templateResult.version});
+ await write(path.join(out,'package-result.json'),{status:'passed',archives,records,protectedFilesUnchanged:true,note:'Two isolated test versions of the current source and full template generation/install/browser check; no official release or historical rollback claim.'});
  console.log('PASS real tgz install → upgrade → rollback; source versions/lockfiles unchanged.');
 }catch(error){await write(path.join(out,'package-result.json'),{status:'failed',error:error.stack,records});throw error;}
 finally{await browser?.close();preview?.kill();}

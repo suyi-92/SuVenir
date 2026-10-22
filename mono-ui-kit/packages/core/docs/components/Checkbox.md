@@ -1,6 +1,6 @@
 # Checkbox
 
-状态：未发布，视觉待用户确认。类型与完整契约见 [公共 API](../API.md)。
+状态：已纳入内部固定版本 0.2.0，视觉待用户确认。类型与完整契约见 [公共 API](../API.md)。
 
 ## 当前需求
 在表单与 DataTable 中表达独立勾选和半选。Toggle 的 switch 语义、SegmentedControl 的按压按钮语义不适用；本组件封装 Radix Checkbox，沿用 core 的文字、边框、焦点和错误参数。

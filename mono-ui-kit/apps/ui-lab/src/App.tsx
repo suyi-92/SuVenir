@@ -154,7 +154,7 @@ function Workbench(){
   {view==='versions'&&<Page narrow><PageHeader title="版本与交接" description="开发时联动，发布时固定，升级时可检查、可回退。"/><Stack gap={6}>
   <Panel title="当前运行方式"><DetailList items={[{label:'组件库',value:<Badge>@mono-ui/core v{uiVersion}</Badge>},{label:'调试台依赖',value:'开发源码（Vite alias）'},{label:'视觉状态',value:<Badge>草案 · 未经用户确认</Badge>},{label:'Windows 构建',value:'需在你的 Windows 环境验证'}]}/></Panel>
   <Panel title="创建固定版本的业务项目" description="以下命令在工程根目录运行。本界面不执行系统命令。"><CodeBlock>{`npm run ui:release\nnpm run app:create -- my-desktop-app\n# 新项目引用本地不可变 .tgz，不复制组件源码`}</CodeBlock></Panel>
-  <Panel title="升级与回退" description="升级脚本先给出计划，显式 --apply 才修改依赖。"><CodeBlock>{`npm run app:upgrade -- ./projects/my-desktop-app ./releases/mono-ui-core-0.1.1.tgz\n# 检查计划后加 --apply；回退使用已保留的旧版本包\n# 改依赖后重新安装、检查页面并构建应用`}</CodeBlock></Panel>
+  <Panel title="升级与回退" description="升级脚本先给出计划，显式 --apply 才修改依赖。"><CodeBlock>{`npm run app:upgrade -- ./projects/my-desktop-app ./releases/mono-ui-core-${uiVersion}.tgz\n# 检查计划后加 --apply；回退使用已保留的旧版本包\n# 改依赖后重新安装、检查页面并构建应用`}</CodeBlock></Panel>
   <Notice>这里的版本记录用于说明流程；发布命令才会实际构建组件包并计算校验值。升级不意味着已安装的软件会自动更新。</Notice>
   </Stack></Page>}
   <CreateProjectDialog open={createOpen} onOpenChange={setCreateOpen} records={records} onCreate={record=>{persist([record,...records]);changeSort(null);changeQuery('');changeStatus('all');changeKind('all');setView('projects');}}/>

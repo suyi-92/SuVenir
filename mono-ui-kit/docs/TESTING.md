@@ -8,6 +8,8 @@
 需要指定 worker 时核对日志中的实际数量；本机 PowerShell 的 npm 入口曾吞掉转发参数，本轮 `npm.cmd run test:e2e -- --workers=4` 已确认正确转发，也可直接运行 `node node_modules/@playwright/test/cli.js test --workers=4`。4 worker 是本轮全套回归的执行配置，不是新的全局限制。
 `npm run desktop:dev` / `npm run desktop:build`：Windows 工具链下验证原生应用。
 
+`npm.cmd run test:template -- ./releases/mono-ui-core-0.2.0.tgz`：使用指定真实包、实际生成器和完整 desktop 模板，在 `.local/template-consumer-*` 内生成不同名称的隔离应用，首次安装、verify 并启动页面；检查机器名/显示名/标识、实际运行版本、固定依赖、锁文件、ui-system.json、vendor 归档与 SHA-256 一致及已有目标保护。`test:package` 同时用合成固定包调用此流程，保留原安装/升级/回退检查；最终正式包需显式再执行本命令。Windows 生成应用构建独立执行，结果不代表原生操作或安装验收。
+
 `npm run build:ui` 先清理本工程 `packages/core/dist`，再编译 JS / 类型并复制 CSS 与规范；路径以脚本位置为准，拒绝清理被链接或重解析到其他位置的组件目录。`copy-assets.mjs` 只复制资源，不负责清理过期 JS / 类型，完整构建应使用 `build:ui`。
 
 `node scripts/capture-ui-audit.mjs` 从 `MONO_AUDIT_ORIGIN`（默认 `http://127.0.0.1:5173`）采集截图到 `MONO_AUDIT_OUTPUT`（默认 `.local/ui-capture/output`）。报告只链接该输出目录中实际存在的 `verify.log`、`e2e.log`、`desktop-dev.log`。也可设置 `MONO_AUDIT_VERIFY_LOG`、`MONO_AUDIT_E2E_LOG`、`MONO_AUDIT_DESKTOP_LOG` 明确传入文件，脚本会复制到对应报告日志位置；路径支持绝对路径，相对路径以工程根为准。明确传入的文件缺失会报错，不回退到旧日志。未提供的日志及测试结果会明确标注，日志存在不表示测试通过。

@@ -15,17 +15,44 @@ SuVenir 总根可以容纳多个应用和库，它们分别管理自己的版本
 4. 产物 `releases/mono-ui-core-X.Y.Z.tgz` 和对应 `.json`。命令不向公共 npm 发布。
 5. 构建成功不代表视觉/安全已确认。版本发布和视觉批准分开记录。
 
+本轮内部固定版本为 `@mono-ui/core 0.2.0`，私有 workspace 记为 `0.2.0`，Lab 的组件依赖同步为 `0.2.0`。Lab 自身 npm/Cargo/Tauri 产品版本与模板生成应用的初始产品版本仍为 `0.1.0`；这些版本不代表所用组件版本。发布前核对 manifest、版本常量、Lab 精确依赖和锁文件，已有 `.tgz` 或 `.tgz.json` 任一文件即拒绝同版本发布，归档和元数据均不覆盖已有文件。
+
 `ui:release` 生成的组件包、Tauri `target/release/` 中的桌面程序、NSIS 安装包和源码 ZIP 是不同产物。EXE 已生成不等于完整打包成功，组件包存在也不等于消费项目已经升级；实际执行范围见 [VALIDATION.md](VALIDATION.md)。
 
 只有当前任务明确包含打包或发布时才生成新发布物；纯文档、整理目录或源码提交不自动运行 `ui:release`、打标签或发布。组件 `.tgz` 与对应 `.json` 按交付需要明确跟踪，不全局忽略；临时依赖和构建缓存按 [FILES.md](FILES.md) 管理。
+
+## 创建独立应用
+
+保留旧调用 `npm run app:create -- my-desktop-app [组件包路径]`；不传组件包时使用当前 core 版本对应的 `releases/mono-ui-core-X.Y.Z.tgz`。输出固定为本工程 `projects/<机器项目名>`，已有文件或目录拒绝覆盖。可选名称参数如下（PowerShell 用 `npm.cmd` 转发参数）：
+
+```powershell
+npm.cmd run app:create -- memo-desk ./releases/mono-ui-core-0.2.0.tgz --display-name "SuVenir 笔记" --identifier cn.suvenir.memo
+cd projects/memo-desk
+npm.cmd install
+npm.cmd run verify
+npm.cmd run dev
+# Windows 构建，与浏览器运行、原生操作验收分别记录
+npm.cmd run desktop:build
+```
+
+| 配置 | 来源及对应位置 |
+| --- | --- |
+| 机器项目名 `memo-desk` | 项目目录、npm `name`、Cargo 包名和 Tauri `mainBinaryName`；默认可执行文件 `memo-desk.exe`。Rust library 名将连字符转为下划线并加 `_lib`，`main.rs` 调用相同入口。 |
+| 显示名称 `SuVenir 笔记` | `--display-name`，默认机器项目名；对应 Tauri `productName`、主窗口标题、HTML title 和 AppShell 品牌。支持中文、空格、单引号和 `&`，按各文件格式编码；遵守 Tauri 产品名限制，拒绝控制字符及 `/ \\ : * ? " < > |`，不静默改名。 |
+| 应用标识 `cn.suvenir.memo` | `--identifier`，默认 `com.example.<机器项目名>`；用于 Tauri 身份和存储隔离。分发前使用自己控制的反向域名，后续变更应视为应用身份变更。 |
+| 应用版本 `0.1.0` | 新应用自己的 npm/Cargo/Tauri 产品版本，独立于组件包的版本。 |
+
+生成器校验包文件名、元数据版本及 SHA-256，将真实归档与元数据复制到 `vendor/`，依赖固定为 `file:vendor/<包名>.tgz`，`ui-system.json` 记录同一版本与摘要。首次生成没有锁文件时运行 `npm install`；生成的锁文件应随应用保存，后续按锁文件执行 `npm ci`。页面的 `uiVersion` 来自实际安装包，无源码 alias。
+
+`npm run test:package` 在原有合成版本安装/升级/回退之外，调用完整模板生成、首次安装、verify 和浏览器检查。正式包生成后运行 `npm.cmd run test:template -- ./releases/mono-ui-core-0.2.0.tgz`，用最终归档再检查不同机器名、显示名、已有目标保护、实际运行版本、固定依赖、锁文件及 SHA-256；全部输出在独立 `.local/template-consumer-*`，不替换真实项目。生成应用的 Windows 构建另在结果记录指明的应用路径执行，不把 browser 或源码通过当作原生操作验收。
 
 ## 业务项目升级
 
 下面以总根下与 `mono-ui-kit` 同级的业务项目为例，目录与版本号替换为实际目标及已有发布包。当前脚手架输出在本工程 `projects/`，升级那里的项目时将目标改为 `./projects/<名称>`；升级脚本支持显式项目路径。
 
 ```powershell
-npm run app:upgrade -- ../my-desktop-app ./releases/mono-ui-core-0.1.1.tgz
-npm run app:upgrade -- ../my-desktop-app ./releases/mono-ui-core-0.1.1.tgz --apply
+npm run app:upgrade -- ../my-desktop-app ./releases/mono-ui-core-0.2.0.tgz
+npm run app:upgrade -- ../my-desktop-app ./releases/mono-ui-core-0.2.0.tgz --apply
 ```
 默认只展示计划，不创建目录或备份。只有 ui-system.json 的版本、archive、SHA-256，package.json 中精确的 `file:vendor/...` 依赖，以及目标 vendor 包和元数据全部一致，才报告已经固定到目标版本；缺失、损坏或路径不一致都会逐项列出。
 

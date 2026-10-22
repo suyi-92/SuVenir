@@ -1,4 +1,4 @@
-/* Mono UI 0.1.1. Shared visual draft: light and dark map the same semantic roles. */
+/* Mono UI 0.2.0. Shared visual draft: light and dark map the same semantic roles. */
 :root,[data-theme="light"] {
   color-scheme:light;
   --ui-bg:#ffffff; --ui-sidebar:#fafafa; --ui-surface:#ffffff;

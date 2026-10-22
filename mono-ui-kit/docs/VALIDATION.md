@@ -1,6 +1,29 @@
 # 当前验证状态
 
-## 2026-10-22 · SelectField 鼠标选择后高亮修复（最新实际执行）
+## 2026-10-22 · 内部固定版本与独立应用模板（最新实际执行）
+
+内部组件版本固定为 **@mono-ui/core 0.2.0**，workspace、版本常量、Lab 精确依赖及相关锁条目同步；Lab 和生成应用自己的 npm/Cargo/Tauri 产品版本仍为 **0.1.0**，没有升级现有依赖或真实业务项目。生成器兼容旧调用，新增 `--display-name` 与 `--identifier`，分别配置机器名、显示名和应用身份；npm/Cargo/Rust 入口/默认 EXE、窗口/HTML/AppShell 品牌保持对应，已有目录拒绝覆盖。
+
+正式产物为 [mono-ui-core-0.2.0.tgz](../releases/mono-ui-core-0.2.0.tgz)（75,095 字节）及 [校验元数据](../releases/mono-ui-core-0.2.0.tgz.json)，SHA-256：`2943c60f37cd00f9170796558538a91d9c1f27f2e47d7ff60fd7369852b958aa`。实际包含 58 个文件，涵盖当前公开 JS、类型、CSS、API/组件文档和规范快照。发布前确认没有既有正式包；本轮执行 `ui:release` 生成，不覆盖旧版本，不向公共 npm 发布或打标签。
+
+| 检查 | 本轮实际结果 |
+| --- | --- |
+| `npm.cmd run verify` / `npm test` | 通过：类型、完整组件/Lab 构建及 **83/83 Node 测试**。新增生成器名称与目标保护、发布版本一致性与排他写入回归；保留全部既有测试。[日志](../.local/internal-020/output/verify.log)。 |
+| 严格归属 | 通过，未出现平行控件、深层导入或页面视觉覆盖。[日志](../.local/internal-020/output/ownership-strict.log)。 |
+| `npm.cmd run test:e2e -- --workers=4` | **247/247（1.7m）**，无跳过或自动重试，排序、分页、SelectField 与原有页面行为保留。[日志](../.local/internal-020/output/e2e.log)。 |
+| `npm.cmd run test:package` | 实际合成版本 tgz 安装、升级、回退通过；新增完整模板生成、首次安装、verify、严格归属和明暗浏览器检查。[结果](../.local/package-consumer-yy88Q7/output/package-result.json)、[日志](../.local/internal-020/output/package-check.log)。 |
+| `npm.cmd run ui:release` | 退出码 **0**；发布流程的严格归属、类型、**83/83 Node 测试**、组件编译与 pack 均通过。tgz 与元数据均使用排他写入；已有文件和竞争覆盖拒绝由回归验证。[日志](../.local/internal-020/output/release.log)。 |
+| 最终正式包 `test:template` | **通过**。`legacy-workbench` 与 `atelier-desktop2` 分别使用默认名及中文/空格/引号/`&` 显示名。覆盖默认包查找、已有目标逐文件不变、首次安装、verify、页面启动、title/品牌、运行版本 **0.2.0**、锁文件精确 file 依赖/SHA-512、vendor/元数据/ui-system 的 SHA-256 一致及 23 个包内规范链接。[结果](../.local/template-consumer-j2EkYc/output/template-result.json)、[日志](../.local/internal-020/output/template-final.log)。 |
+| 页面与隔离 | 两个完整生成应用均在隔离 Chromium 中验证明暗主题、共享样式、Dialog 及示例回调，无 console/pageerror；复核了中文显示名的两张实际截图。所有合成输入、安装与构建位于 `.local/`，未替换用户项目或存档。 |
+| Lab Windows 构建 | `npm.cmd run desktop:build` 退出码 **0**，Rust release **20.81s**，NSIS x64 成功。[EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe) **9,031,168 字节**，[安装包](<../apps/ui-lab/src-tauri/target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>) **2,027,667 字节**。[日志](../.local/internal-020/output/desktop-build.log)、[产物摘要](../.local/internal-020/output/desktop-artifacts.json)。 |
+| 普通名称生成应用 Windows 构建 | 完整生成的 `legacy-workbench` 执行 `desktop:build` 退出码 **0**，首次 Rust release **1m 04s**，实际 `legacy-workbench.exe` 与 NSIS 均成功；EXE 产品资源名为 `legacy-workbench`，版本 `0.1.0`。[日志](../.local/internal-020/output/generated-legacy-desktop-build.log)。 |
+| 中文显示名生成应用 Windows 构建 | 另用最终包隔离生成 `atelier-cn3`，显示名为 `苏忆 工作台 & “3”`、标识 `cn.suvenir.atelier3`；首次安装、verify、`desktop:build` 均退出 **0**，Rust release **1m 03s**。实际 [atelier-cn3.exe](../.local/template-consumer-j2EkYc/workspace/projects/atelier-cn3/src-tauri/target/release/atelier-cn3.exe) **8,978,944 字节**，NSIS **1,973,996 字节**；两份产物的 Windows 产品资源名与显示名称一致，产品版本为 `0.1.0`。[日志](../.local/internal-020/output/generated-cn-desktop-build.log)、[三种名称产物摘要](../.local/internal-020/output/generated-artifacts.json)。 |
+
+**已发现的 Windows 限制：** `atelier-desktop2` 的页面名称、配置与 EXE 文件名均正确，EXE 编译成功，但包含 ASCII 单引号的显示名在 Windows 产品资源中多出转义反斜线，NSIS 快捷方式宏报 `NSISCOMCALL requires 4 parameter(s), passed 7`，完整 `desktop:build` 退出码 **1**。[失败日志](../.local/internal-020/output/generated-desktop-build.log)。当前 Tauri CLI 未提供独立的快捷方式名称参数，`startMenuFolder` 也不能改变有问题的文件名；本轮未复制或改写上游安装宏。模板 [README](../templates/desktop/README.md) 已明确 Windows 成品应避免 ASCII 单引号，建议中文引号；没有静默替换用户名称或更改失败夹具来掩盖结果。
+
+未使用 Computer Use，未启动 EXE 操作原生 WebView2、DPI、读屏器或安装/卸载，也未做签名与自动更新验收。构建保留 `STATIC_VCRUNTIME` 弃用和 `__TAURI_BUNDLE_TYPE` 警告。正式包生成后仅补充模板限制与本页记录，未改包内组件源码或覆盖归档。生成命令与后续安装方式见 [VERSIONING](VERSIONING.md)；请在生成应用“工作台”检查品牌、窗口标题、UI 0.2.0、主题切换及“新建内容”示例，视觉仍待用户确认。
+
+## 2026-10-22 · SelectField 鼠标选择后高亮修复（此前实际执行）
 
 复现用户截图：鼠标选完每页数量，Radix 返回的真实焦点仍被浏览器判断为 focus-visible，共享 input 样式也持续显示 halo。修复放在公共 SelectField：保留回焦，区分指针与键盘输入；鼠标选完恢复普通边框，键盘确认、Esc 和 Tab 返回保留焦点环，打开态、错误色与强制颜色模式保持可用。API 和 CHANGELOG 已更新，页面未覆盖控件样式。
 
