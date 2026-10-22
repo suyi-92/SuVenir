@@ -1,7 +1,7 @@
 /** Real React/Radix contract fixture. Served by Vite only in tests; not a product route. */
-import React,{StrictMode,useState} from 'react';
+import React,{StrictMode,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {ActionButton,AppShell,Button,Dialog,Inline,Page,Panel,SearchField,SelectField,Stack,Text,TextArea,TextField,ThemeProvider} from '@mono-ui/core';
+import {ActionButton,AppShell,Button,Checkbox,DataTable,Dialog,DropdownMenu,IconButton,Inline,Page,Panel,RadioGroup,SearchField,SelectField,Stack,Text,TextArea,TextField,ThemeProvider,Tooltip,TooltipProvider,type CheckboxState} from '@mono-ui/core';
 import '@mono-ui/core/styles.css';
 
 const options=[{value:'alpha',label:'Alpha'},{value:'beta',label:'Beta'},{value:'locked',label:'Locked',disabled:true}];
@@ -52,5 +52,52 @@ function ScrollContract(){
  }
  return content;
 }
-const content=params.get('case')==='scroll'?<ScrollContract/>:<Page narrow><Panel title="共享组件行为夹具（非完整应用）">{params.get('case')==='form'?<FormContract/>:params.get('case')==='lifecycle'?<Lifecycle/>:<Fields/>}</Panel></Page>;
-createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider>{content}</ThemeProvider></StrictMode>);
+function SelectionContract(){
+ const [checked,setChecked]=useState<CheckboxState>(params.has('mixed')?'indeterminate':params.has('checked'));
+ const [value,setValue]=useState(params.get('value')??''),[changes,setChanges]=useState(0),[submitted,setSubmitted]=useState(''),[locked,setLocked]=useState(false);
+ const external=params.has('external'),radio=params.has('radio');
+ const common={required:params.has('required'),disabled:params.has('disabled'),name:params.has('unnamed')?undefined:'choice',form:external?'selection-form':undefined,description:'选择说明',error:params.has('error')?'选择错误':undefined};
+ const field=radio
+  ?<RadioGroup {...common} id="radio-contract" label="测试单选组" value={value} onValueChange={next=>{setChanges(count=>count+1);if(!locked)setValue(next);}} options={[
+    ...(params.has('empty-radio')?[{value:'',label:'空值选项'}]:[]),{value:'alpha',label:'选项甲',description:'甲的说明'},{value:'locked',label:'禁用选项',description:'不可选择',disabled:true},{value:'beta',label:'选项乙',description:'乙的说明'},
+   ]}/>
+  :<Checkbox {...common} id="checkbox-contract" label="测试复选框" value={params.has('default-value')?undefined:'yes'} checked={checked} onCheckedChange={next=>{setChanges(count=>count+1);if(!locked)setChecked(next);}} hideLabel={params.has('hide')}/>;
+ return <Stack gap={4}>
+  <form id="selection-form" onSubmit={event=>{event.preventDefault();setSubmitted(JSON.stringify([...new FormData(event.currentTarget)]));}}><Stack gap={4}>{!external&&field}<ActionButton action="confirm" label="提交选择" type="submit"/></Stack></form>
+  {external&&field}<Button onClick={()=>setLocked(true)}>锁定选择</Button><output aria-label="选择变化次数">{changes}</output><output aria-label="选择受控值">{radio?value:String(checked)}</output><output aria-label="选择提交结果">{submitted}</output>
+ </Stack>;
+}
+function TableCheckingContract(){
+ const [keys,setKeys]=useState(['hidden']),[selected,setSelected]=useState('b'),[locked,setLocked]=useState(false);
+ const rows=[{id:'a',name:'甲'},{id:'b',name:'乙'},{id:'c',name:'禁用行'}];
+ return <Stack gap={4}><DataTable caption="勾选契约表格" rows={rows} getKey={row=>row.id} selectedKey={selected}
+  checkedKeys={keys} onCheckedKeysChange={next=>{if(!locked)setKeys(next);}} getRowLabel={row=>`勾选${row.name}`} isRowCheckable={row=>row.id!=='c'}
+  columns={[{key:'name',heading:'名称',cell:row=><Button onClick={()=>setSelected(row.id)}>{row.name}</Button>}]}/>
+  <Button onClick={()=>setLocked(true)}>锁定勾选集合</Button><output aria-label="勾选集合">{JSON.stringify(keys)}</output><output aria-label="详情 key">{selected}</output>
+ </Stack>;
+}
+function OverlayContract(){
+ const tip=useRef<HTMLButtonElement>(null),menuTrigger=useRef<HTMLButtonElement>(null);
+ const [clicks,setClicks]=useState(0),[pointers,setPointers]=useState(0),[keys,setKeys]=useState(0),[actions,setActions]=useState(0),[background,setBackground]=useState(0);
+ const [parent,setParent]=useState(false),[details,setDetails]=useState(false),[mounted,setMounted]=useState(true),[open,setOpen]=useState(false),[select,setSelect]=useState('alpha');
+ const menu=(inside=false)=><DropdownMenu open={inside?undefined:open} onOpenChange={inside?undefined:setOpen} trigger={<IconButton ref={inside?undefined:menuTrigger} label={inside?'弹窗菜单':'契约菜单'} icon="more" disabled={params.has('disabled')}/>} tooltip="菜单补充说明" side={params.has('edge')?'right':'bottom'} align="start" items={[
+  {id:'count',label:'执行普通操作',icon:'check',onSelect:()=>setActions(n=>n+1)},
+  {id:'locked',label:'禁用操作',disabled:true,onSelect:()=>setActions(n=>n+100)},
+  {id:'copy',action:'copy',onSelect:()=>setActions(n=>n+1)},
+  {id:'long',label:'完整查看包含很长中文说明的菜单项以及LongUnbrokenEnglishTextWithoutSpacesAtTheWindowEdge',onSelect:()=>setActions(n=>n+1)},
+  {id:'divider',type:'separator'},
+  {id:'details',label:'打开菜单详情',onSelect:()=>setDetails(true)},
+  {id:'delete',action:'delete',onSelect:()=>setActions(n=>n+1)},
+  {id:'unmount',label:inside?'关闭父弹窗':'卸载菜单',onSelect:()=>inside?setParent(false):setMounted(false)},
+ ]}/>;
+ return <Stack gap={4}>
+  <Tooltip content="补充说明，按钮名称独立保留" delayDuration={params.has('slow')?800:300}><IconButton ref={tip} label="提示触发器" icon="info" disabled={params.has('disabled')} onPointerDown={()=>setPointers(n=>n+1)} onKeyDown={()=>setKeys(n=>n+1)} onClick={()=>setClicks(n=>n+1)}/></Tooltip>
+  <Button onClick={()=>tip.current?.focus()}>通过 ref 聚焦提示</Button><Button onClick={()=>menuTrigger.current?.focus()}>通过 ref 聚焦菜单</Button>
+  {mounted&&menu()}<Button onClick={()=>setParent(true)}>打开菜单外层弹窗</Button><Button onClick={()=>setBackground(n=>n+1)}>背景操作</Button><Button onClick={()=>setMounted(value=>!value)}>切换菜单挂载</Button>
+  <output aria-label="提示点击次数">{clicks}</output><output aria-label="指针事件次数">{pointers}</output><output aria-label="按键事件次数">{keys}</output><output aria-label="菜单动作次数">{actions}</output><output aria-label="背景操作次数">{background}</output>
+  <Dialog open={parent} onOpenChange={setParent} title="菜单外层弹窗"><Stack gap={4}><TextField label="外层字段" autoFocus/>{menu(true)}<SelectField label="外层 Select" value={select} onValueChange={setSelect} options={options}/></Stack></Dialog>
+  <Dialog open={details} onOpenChange={setDetails} title="菜单详情"><TextField label="菜单详情字段" autoFocus/></Dialog>
+ </Stack>;
+}
+const content=params.get('case')==='scroll'?<ScrollContract/>:<Page narrow><Panel title="共享组件行为夹具（非完整应用）">{params.get('case')==='overlays'?<OverlayContract/>:params.get('case')==='selection'?<SelectionContract/>:params.get('case')==='table-checking'?<TableCheckingContract/>:params.get('case')==='form'?<FormContract/>:params.get('case')==='lifecycle'?<Lifecycle/>:<Fields/>}</Panel></Page>;
+createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><TooltipProvider>{content}</TooltipProvider></ThemeProvider></StrictMode>);

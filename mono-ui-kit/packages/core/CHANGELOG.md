@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-10-22 — 提示与普通操作菜单（未发布）
+新增 Tooltip/TooltipProvider、DropdownMenu 与公开类型；只增加 Radix Tooltip 1.4.1、DropdownMenu 2.2.1 及必要传递依赖。Button 类型支持 React 19 ref，IconButton/ActionButton 继续沿用同一实现。
+操作菜单复用 actionRegistry；与 Dialog/Tooltip 的焦点衔接局部处理，不改 Select 底层或复制其指针特例。菜单/提示外观采用现有控件 token。
+UI Lab 项目行更多菜单提供详情、复制名称、删除确认，复制结果与未保存状态分别反馈。保留 Checkbox/RadioGroup/DataTable 勾选及直接查看入口。实验室补参数、长中文、禁用/危险、弹窗组合和调用代码。
+保留既有回归，新增动作浮层/真实列表测试；真实 tgz 消费检查加入四组件类型、CSS、表单、键盘、Portal 与弹窗衔接。未公共发布，视觉仍待用户判断。
+
+## 2026-10-22 — 第一批选择控件（未发布）
+新增 Radix Checkbox / RadioGroup 的共享受控封装、公共类型与导出，复用字段文字、边框、焦点、错误和明暗参数；支持半选、禁用、可点击标签、键盘和 name/value/form/required 表单契约。RadioGroup 分别关联组与选项标签，处理快速方向键后异步焦点仍需选择，以及无名/禁用值的组级必填校验。
+DataTable 兼容新增 checkedKeys/onCheckedKeysChange/getRowLabel/isRowCheckable，与 selectedKey 独立；表头只切换传入可选行，保留范围外 key。清空/删除等业务规则留在 UI Lab，新增实验室参数、状态与设置式表单组合。只新增两个 Radix 直接依赖及所需传递依赖，不升级原依赖、不发布组件版本；测试、截图与 Windows 构建结果见根 docs/VALIDATION.md。
+为选择控件、字段与表格补充局部定位范围，使隐藏标签、原生校验输入与表格 caption 保留在所属滚动内容内，避免长实验室和窄窗关闭详情后撑出文档滚动；未改字体、布局或全局视觉参数。
+
 ## 2026-10-22 — 页面滚动范围（未发布）
 独立 Page 使用文档滚动，共享 CSS 不再全局锁定 body。AppShell 在自身视口内限制溢出并保留唯一主内容滚动区，Dialog 仍沿用 Radix 的背景锁定与内容滚动。公共 props、视觉参数和依赖不变；实际验证与 Windows 原生限制见根 docs/VALIDATION.md。
 

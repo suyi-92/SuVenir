@@ -2,8 +2,12 @@
 
 所有项目：搜索、状态/类型筛选、详情、创建、删除确认；本地示例，不操作实际电脑文件。
 组件实验室：源码在 `src/ComponentsPage.tsx`，按按钮、输入与搜索、选择与切换、状态与反馈、弹窗与侧层、文字与图标、排列与分组、数据展示八类组织。分类导航只滚动内容区，保留顶栏和侧栏；所有示例直接调用共享实现。
-按钮按尺寸和状态比较；字段分别展示默认、错误、禁用、只读；包含 SearchField、Toggle、SegmentedControl、TabBar、五种 Notice、EmptyState、Dialog/侧层/长表单、全部 25 个 Icon 以及现有布局和数据组件。AppShell/Page/PageHeader 等作为实际页面骨架使用；不在实验室混入模板缩略图或整页截图。
+按钮按尺寸和状态比较；字段分别展示默认、错误、禁用、只读；包含 SearchField、Toggle、SegmentedControl、TabBar、五种 Notice、EmptyState、Dialog/侧层/长表单、全部 26 个 Icon 以及现有布局和数据组件。AppShell/Page/PageHeader 等作为实际页面骨架使用；不在实验室混入模板缩略图或整页截图。
+提示与浮层分类增加 Tooltip 的位置/延迟/键盘/禁用、DropdownMenu 的文字/图标触发器、长中文、禁用项、分隔线、危险项与调用代码；操作弹窗中可测试菜单组合。所有示例继续调用 core，不写页面控件皮肤。TooltipProvider 与 ThemeProvider 在应用根统一配置。
+选择与切换新增 Checkbox（label/checked/disabled 参数、未选/选中/半选/错误及禁用对照）、RadioGroup（受控 value、长中文与选项说明、单项/整组禁用）和各自调用代码。设置式表单示例与 TextField、说明、错误、共享操作按钮组合，只在当前会话中展示提交值，不新增业务设置，不持久化实验室状态。
+所有项目列表将详情 selectedKey 与 checkedKeys 分开：已归档项目不可勾选；表头全选只处理当前筛选结果中的可选行，无可选行时禁用，部分勾选显示半选。搜索、状态或类型变化立即清空；删除后移除无效 key，重新读取/恢复示例时清空。显示“已选 N 项”和“清除选择”，不实现批量删除或导出。规则在 App.tsx，DataTable 只接收展示数据与回调，不保存记录。打开/关闭详情不改变勾选，点击复选框不打开详情。
 界面模板：入口打开真实页面；卡片缩略图仅表达结构。
+项目行保留名称直接查看，并使用统一“更多操作”菜单提供查看详情、复制名称、删除项目；删除仍打开原确认弹窗。复制等待 navigator.clipboard.writeText 完成，失败使用现有 Notice，不显示成功；未保存/受保护的持久提示与普通反馈并列保留。菜单项和触发器不切换勾选，详情 selectedKey 不与 checkedKeys 混用。动作来自 UI Lab，core 不读写剪贴板或存储。
 设置：工作区名、密度、版本列；保存后跨页应用。主题即时应用。
 版本与交接：展示命令和当前模式，不从界面执行 shell。
 

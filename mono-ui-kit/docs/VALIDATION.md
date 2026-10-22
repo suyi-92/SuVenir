@@ -1,6 +1,58 @@
 # 当前验证状态
 
-## 2026-10-22 · Windows EXE 重建与交付约定（最新实际执行）
+## 2026-10-22 · Tooltip / DropdownMenu（最新实际执行）
+
+保留工作区内上一阶段的 Checkbox、RadioGroup、DataTable 勾选和测试，新增共享 Tooltip/TooltipProvider、DropdownMenu，接入真实列表和实验室。本轮只安装 Radix Tooltip `1.4.1`、DropdownMenu `2.2.1` 与必要 Menu 传递包；未升级原有依赖。字体、整体布局和 Select 底层不变，不增加 ContextMenu、Toast、子菜单、多选菜单或命令面板。没有暂存、Git 提交、推送、打标签、公共发布或覆盖真实消费包。
+
+Button 类型透传 React 19 ref；菜单项保持 menuitem 语义，复用 actionRegistry 的复制/删除定义。初次组合测试复现菜单关闭会重开 Tooltip，以及从菜单打开 Dialog 后无法回到已卸载菜单项的问题；局部处理返回焦点的提示抑制，并让 Dialog 记住原菜单触发器。新 Dialog 的初始焦点优先，未复制 Select 的指针特例或合成/重放 click。实际列表保留名称直接查看；菜单调用现有详情、剪贴板写入和删除确认。普通反馈与未保存/受保护记录的持久 Notice 并列保留，复制成功仅在写入 Promise 完成后显示。
+
+| 检查 | 本轮最终结果 |
+| --- | --- |
+| `npm.cmd run verify` | 通过：归属报告、core/UI Lab 类型检查、**52/52 Node 测试**、组件与完整 Vite 应用构建。[日志](../.local/action-overlays/output/verify-final.log)。 |
+| `node scripts/check-ui.mjs --strict` | 通过，没有平行按钮、深层源码导入或页面视觉覆盖。[日志](../.local/action-overlays/output/ui-check-strict.log)。 |
+| 完整 `test:e2e`（实际执行 Playwright CLI，4 workers） | **157/157（1.1m）**，没有跳过/自动重试，包含上一阶段 143 项及新增 14 项；原 Select/Dialog、字段、列表/详情和保存失败检查保留。[日志](../.local/action-overlays/output/e2e-final.log)。额外加强 Dialog 中 Tooltip 的 Esc 当前层断言后，动作浮层 **8/8** 再通过，[日志](../.local/action-overlays/output/tooltip-dialog-escape.log)。 |
+| 新增行为 | Tooltip 延迟/名称/描述/ref/事件/Space/Esc/禁用；菜单键盘、禁用、单次回调、长中文、危险项、分隔线、焦点返回、Dialog 打开/嵌套/背景保护、共享 Tooltip、卸载后锁释放与窄窗避让；真实列表勾选独立、复制等待成功/失败、未保存提示共存及实验室组合。 |
+| `npm.cmd run test:package` | 通过真实物理 tgz 安装 → 测试版升级 dry-run/apply → 回退，各步 TypeScript/生产构建/明暗浏览器检查通过。四组件均经公开类型、CSS、原生表单/键盘和 Portal 使用，另验证菜单 → Dialog 焦点衔接。原 Page/Select/Dialog 检查保留，各次 23 个包内规范链接有效；主版本和锁文件哈希不变。只使用独立 `.local/package-consumer-OLvWlI`，没有源码 alias 或正式发布。[结果](../.local/package-consumer-OLvWlI/output/package-result.json)、[主日志](../.local/action-overlays/output/package-check-final.log)。首次新断言错误地假设 Radio 有 aria-labelledby，已改为根据实际原生 label 定位对应公开 id；未改组件语义来迎合断言。 |
+| 完整应用截图 | **14 张 PNG**：浅/深 × 列表勾选与菜单、图标 Tooltip、菜单长中文/禁用/危险状态、Dialog 内菜单、RadioGroup 长标签、设置式表单错误与 960×680 列表。标准 1280×880，来自实际 React/Radix UI Lab 的隔离 Chromium，采集 pageerror 为 0。[截图入口](../preview/index.html#action-overlays)、[采集记录](../.local/action-overlays/output/capture.json)。文字菜单在实验室使用 align=start，列表图标菜单沿用 align=end，未改整体布局。 |
+| `npm.cmd run desktop:build` | 退出码 **0**，Vite、Rust release 和 NSIS x64 打包成功。[日志](../.local/action-overlays/output/desktop-build.log)、[产物信息](../.local/action-overlays/output/desktop-artifacts.json)。 |
+| 文档、锁文件与截图核对 | `git diff --check` 通过；151 个维护文档/预览本地目标存在，14 张 PNG 签名与尺寸正确，原已锁定依赖版本未改变。[核对结果](../.local/action-overlays/output/review.json)。 |
+
+新组件的 API/公开类型/归属见 core 的 API 与 components/Tooltip.md、DropdownMenu.md。本轮生成器恢复材料保留在 `.local/action-overlays/recovery/`，未纳入组件包；测试、脚本不依赖该目录。
+
+Windows 产物为 [EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe) 与 [NSIS 安装包](<../apps/ui-lab/src-tauri/target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>)，大小/时间/SHA-256 见上述产物信息。仍有原有 STATIC_VCRUNTIME 弃用及 `__TAURI_BUNDLE_TYPE` 警告，未为消除警告升级无关依赖。没有启动本轮 EXE 操作 WebView2、验证原生 DPI/最小窗口、读屏器人工交互、NSIS 安装/卸载/签名或系统真实剪贴板权限；复制成功/失败通过隔离浏览器 Promise 与拒绝注入覆盖，不冒充原生剪贴板验收。视觉仍由用户判断。
+
+开发服务保留在 `http://127.0.0.1:5173/`。从工程根运行 `npm.cmd run dev`，查看“所有项目”和“组件实验室 → 提示与浮层 / 选择与切换”；服务已启动时直接打开即可。Windows 源码运行用 `npm.cmd run desktop:dev`，与 dev 二选一；已构建的 EXE 可独立启动。本阶段完成后停止。
+
+## 2026-10-22 · 第一批选择控件（此前实际执行）
+
+开始时 Git 工作区干净；本轮直接实现 Checkbox、RadioGroup，兼容扩展 DataTable 的受控行勾选，并接入完整 UI Lab。新增 Radix Checkbox `1.4.1`、RadioGroup `1.5.1` 与必要传递依赖，锁文件只增加对应条目，原依赖未升级。字体、主题参数与整体布局沿用现状；未创建 AdvancedTable、批量业务或下一批组件。按当次要求没有暂存、提交、推送、打标签或发布。
+
+Checkbox 覆盖标签、Space、未选/选中/半选、禁用、说明/错误、required 与原生表单提交。RadioGroup 分别关联组与项标签，支持纵向长文案、说明、组/项禁用和键盘选择；修复快速 keyup 先于 Radix 异步焦点时漏选的问题，并使用单个不提交的原生校验输入验证整组可用选择。DataTable 的 selectedKey 与 checkedKeys 独立；UI Lab 自己处理可选范围、筛选清空、删除 key 清理、数量与清除操作，不把业务规则或持久化放入 core。
+
+### 实际检查
+
+| 检查 | 本轮最终结果 |
+| --- | --- |
+| `npm.cmd run verify` | 通过：归属报告、core/UI Lab 类型检查、**52/52 Node 测试**、组件及完整 Vite 应用构建。[最终日志](../.local/selection-controls/output/verify-complete.log)。 |
+| `node scripts/check-ui.mjs --strict` | 通过，没有用归属检查代替视觉判断。[日志](../.local/selection-controls/output/ui-check-strict-final.log)。 |
+| `node node_modules/@playwright/test/cli.js test --workers=4` | **143/143（56.6s）**，无跳过或自动重试；包含原有 119 项及本阶段新增 24 项。[最终日志](../.local/selection-controls/output/e2e-final.log)。 |
+| 针对性回归 | Checkbox 标签只切换一次、Space/半选/禁用、RadioGroup 快速/持续按键/循环/禁用跳过/标签关联；两者 FormData、required、无 name、表单外关联、空值与无效值；表格全选/半选/筛选清空/删除/详情独立/保存失败；明暗/悬停/键盘焦点/错误/forced-colors/960×680 对齐与滚动。正式入口为 selection-controls、selection-appearance、table-checking 三个 E2E 文件。 |
+| 完整应用截图 | **18 张 PNG**，浅/深主题 × 列表、Checkbox 状态、RadioGroup 长标签、设置式示例错误、原设置页和弹窗，以及 960×680 列表/单选组/错误表单。标准 1280×880，均为隔离 Chromium 的完整应用，不是静态 HTML 夹具；采集 pageerror 为 0。[统一截图入口](../preview/index.html#selection)、[本轮采集数据](../.local/selection-controls/output/capture.json)。 |
+| `npm.cmd run desktop:build` | 最终退出码 **0**，Vite、Rust release 编译和 NSIS x64 打包成功。[最终构建日志](../.local/selection-controls/output/desktop-build-final.log)、[产物大小/时间/哈希](../.local/selection-controls/output/desktop-artifacts.json)。 |
+| 文档与 diff | `git diff --check` 通过；维护文档/预览的 116 个本地目标存在，18 张截图的 PNG 签名和尺寸有效。[链接检查](../.local/selection-controls/output/links.log)。 |
+
+完整 E2E 首轮为 140/142：新增隐藏标签的定位范围使窄窗关闭详情后文档溢出；第二轮 140/142：新增长实验室滚动断言进一步暴露既有隐藏字段标签和表格 caption 的定位范围。保留原断言，为选择控件、Field 和 DataTable 增加局部定位容器后解决，没有通过修改检查预期或关闭真实交互绕过。首次 [日志](../.local/selection-controls/output/e2e-first.log)/[trace](../.local/selection-controls/output/e2e-first-traces/)，第二次 [日志](../.local/selection-controls/output/e2e-second.log)/[trace](../.local/selection-controls/output/e2e-second-traces/)，[定位探针前](../.local/selection-controls/output/overflow-probe.log)/[后](../.local/selection-controls/output/overflow-probe-after.log)。最终完整结果以上表为准；一次性脚本与日志在忽略的 .local 内，正式测试不依赖它们。
+
+### Windows 产物与限制
+
+- [当前 EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe)：9,014,272 字节，2026-10-22 17:49:18，SHA-256 `27b4559e3c1185eb055cbf9b208fc8a70191b4bbd48d46f7a516fd5cddb874cf`。
+- [NSIS 安装包](<../apps/ui-lab/src-tauri/target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>)：2,019,921 字节，2026-10-22 17:49:21，SHA-256 `fb5ab14ed27314b22e8a31e432de1c046cb87f35e89d015afc7052f73330d86d`。均为本轮最终源码重新构建，沿用 target 忽略规则，不纳入源码或正式发布。
+
+构建仍输出已有 STATIC_VCRUNTIME 弃用和 `__TAURI_BUNDLE_TYPE` 写入警告，未为消除警告升级依赖。本轮没有启动 EXE 验证 WebView2 交互、原生最小窗口、100/125/150% DPI、读屏器人工操作或 NSIS 安装/卸载/签名，也未重跑独立 `test:package`；浏览器回归与构建通过不代替这些检查，视觉仍待用户确认。
+
+开发服务保留在 `http://127.0.0.1:5173/`，方便查看“所有项目”和“组件实验室 → 选择与切换”。服务退出后，在本工程根运行 `npm.cmd run dev`；Windows 源码启动用 `npm.cmd run desktop:dev`，二者择一。当前 EXE 可独立启动，不需要 Vite。本阶段完成后停止，不自动推进后续控件。
+
+## 2026-10-22 · 此前 Windows EXE 重建与交付约定
 
 按用户要求在本工程 `AGENTS.md` 写入持续交付约定：每轮修改完成后重建当前源码的 Windows EXE，再提交并推送本子项目改动；不夹带其他工程，不自动发布组件或打标签。下面的三阶段测试结果为同日此前实际执行，本轮只补充桌面构建与交付约定，未重复运行整套 Node / E2E。
 

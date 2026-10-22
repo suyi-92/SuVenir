@@ -2,7 +2,7 @@
 
 ## 基础控件
 - Button：普通点击/导航；variant=primary|secondary|ghost|danger，size=sm|md，disabled/loading。
-  默认单行，受限宽度下文字省略，icon 固定尺寸；保留 React children 和完整可访问名称，不裁切按钮焦点。完整文案的额外悬停展示可用已有 title 属性；复杂 children 不自动转成字符串，也未增加 Tooltip。
+  默认单行，受限宽度下文字省略，icon 固定尺寸；保留 React children 和完整可访问名称，不裁切按钮焦点。额外说明可用共享 Tooltip，复杂 children 不自动转成字符串。React 19 的 ref 直接透传到真实 button，IconButton/ActionButton 同样支持，可作为 Radix asChild 触发器。
 - ActionButton：action=create|save|delete|cancel|confirm|refresh|copy，label 可改变文案，onClick/type/form 由调用方提供。
 - IconButton：统一 icon 与 label；必须提供可访问名称。
   显式方形尺寸随 sm/md 与明确请求的 data-density 变化；Button/IconButton loading 保留原内容占位和可访问名称，不改变宽高。data-list-density=compact 仅调整后代列表的行高/边距，不改变控件规格；UI Lab 的“紧凑列表”使用此范围。
@@ -17,12 +17,20 @@
 - SearchField：TextField 的受控组合，value/onValueChange；可选 label（默认“搜索项目”）、placeholder、shortcut。清除后回到输入框，点击外侧空白退出焦点。
 - Toggle：受控 checked/onCheckedChange。SegmentedControl/TabBar：受控值与选项。
   Toggle 的轨道/圆点使用 --ui-toggle-track/--ui-toggle-thumb 及对应 -checked 语义颜色，按主题映射，不依赖页面 surface 充当关闭态圆点。
+- [Checkbox](components/Checkbox.md)：唯一复选框实现，内部使用 Radix Checkbox。`label`、受控 `checked: boolean | 'indeterminate'` 与 `onCheckedChange` 必填；另有 `hideLabel/description/error/disabled/required/name/value/form/id`。`CheckboxState`、`CheckboxProps` 从公共入口导出。
+  `label` 通过 htmlFor 关联具体复选框，点击一次只请求一次变化，Space 切换；半选点击后请求 true，具体集合由调用方管理。隐藏可见标签时仍须提供有意义的 label。禁用不改变值；说明与错误同时关联，错误使用现有字段样式。
+  有 name 且 checked=true 时提交一次 value（默认 `on`）；未选、半选、禁用或无 name 不提交。required 仅在 true 时有效，disabled 不参与校验；form 可关联外部表单。原生必填失败聚焦可见复选框。业务校验由调用方通过 error 展示。
+- [RadioGroup](components/RadioGroup.md)：唯一纵向单选组实现，内部使用 Radix RadioGroup。`label/value/onValueChange/options` 必填，options 为 `{value,label,description?,disabled?}[]`；支持组级 `description/error/disabled/required/name/form/id`。`RadioOption`、`RadioGroupProps` 从公共入口导出。
+  组用 aria-labelledby 关联组标题，每项用独立 htmlFor 关联选项；组说明/错误与选项说明各自关联。Tab 进入组的活动项，↑/↓ 移动并选择、跳过禁用项、首尾循环，Space 选择当前项；快速按键和持续按键均保留单次选择。长标签与说明自然换行，不提供页面覆盖皮肤或卡片变体。
+  有 name 时只提交选中的可用项原始 value 一次；整组禁用、单项禁用、无匹配项或无 name 不提交。required 要求匹配一个可用选项，包括未指定 name 时；组内使用一个不提交的原生校验输入，避免无名 radio 无法成组、禁用已选项被浏览器算作有效等问题。必填失败聚焦首个可用项。空字符串可以是实际选项值；没有对应选项时表示未选。form 支持外部表单，整组 disabled 不参与校验。
 - Dialog：open/onOpenChange、title/description、children/footer；与 SelectField 一起内部封装 Radix Primitives（MIT），不包含 Radix Themes。
   两者 portal 到 body，共用浮层层级；菜单 Esc 或确认选项后返回触发器。点击同一页面或弹窗内其他控件，关闭菜单并由该次原生点击正常聚焦、打开另一菜单或执行按钮动作，不合成或重放 click；悬停项不会自动确认为选中值。
   点击空白只关菜单并退出触发器高亮；弹窗遮罩与 Esc 逐层关闭，不穿透到弹窗后页面。取消、关闭或提交按钮直接执行自身动作。菜单退场期间保留点击目标，卸载时释放其内部指针范围，支持 React StrictMode 和连续切换 Select。弹窗仅 body 滚动，保留初始焦点、焦点循环和关闭后焦点返回。
   退场菜单及其定位容器不截获指针；当前页面/弹窗的范围计数仍保留到真正卸载，防止退场期间吞掉原生点击。保持 Radix 的键盘异步聚焦与模态遮罩管理。
   菜单、居中弹窗与侧层使用共享进入/退出动效；prefers-reduced-motion 时减少动画，不依赖动画结束来执行业务操作。
   Tauri CSP 需允许生成的内联样式（Popper 定位及滚动锁）；调试台和 desktop 模板已同步 style-src，script-src 约束不变。
+- [Tooltip / TooltipProvider](components/Tooltip.md)：唯一补充说明提示实现，使用 Radix Tooltip。根部 Provider 统一 500 ms 悬停/300 ms 连续浏览延迟；content 为纯字符串，children 为可透传 ref/事件的单个 Button/IconButton。支持 side/align/delayDuration/disabled，聚焦、Esc 与避让沿用 Radix。名称仍由触发器 label 提供，必读说明/错误保持可见。
+- [DropdownMenu](components/DropdownMenu.md)：唯一普通操作菜单实现，使用 Radix DropdownMenu；trigger/items 必填，支持 side/align、受控 open/onOpenChange、集成 tooltip。DropdownMenuItem 为普通项（label/icon?/danger?/disabled?/onSelect）、语义项（action/label?/disabled?/onSelect）或 separator，均有唯一 id。语义项复用 actionRegistry 标签/图标/危险规则，不在 menuitem 中嵌按钮。Portal、键盘、禁用、焦点返回、Dialog 衔接由共享层负责；回调中的剪贴板、反馈、确认与持久化属于调用方。TooltipProps、TooltipProviderProps、DropdownMenuProps、DropdownMenuItem 公开导出。消费项目根需配置 TooltipProvider 并加载共享 CSS，完整示例见组件文档。
 - Badge/EmptyState：状态标签与空内容。
 - Notice：tone=neutral|info|positive|warning|danger；可选 title 强调标题，children 为正文。默认 announce=true，danger 使用 alert、其他使用 status；静态展示用 announce=false，避免无意义广播。
 - ThemeProvider/useTheme/ThemeToggle：light/dark/system；实际明暗改变时短暂过渡语义颜色，初始加载与 reduced-motion 不播放主题过渡。Text/Stack/Inline/Divider/Panel：基础组合。
@@ -56,5 +64,17 @@ Button.treatment=control|text；ActionButton.emphasis=default|subtle。
 Stack.align=stretch|start|center|end；Panel.surface=card|plain。
 Dialog.placement=center|side，仍是同一交互实现。
 DataTable.selectedKey/caption；Column.width/hideBelow（medium|small）。
+DataTable 兼容增加受控行勾选：`checkedKeys: readonly string[]`、`onCheckedKeysChange(keys: string[])` 与 `getRowLabel(row): string` 配套传入；可选 `isRowCheckable(row)`（默认全部可选）。不传这些参数时保持原调用和列结构。`DataTableProps<T>` 与 `DataTableChecking<T>` 从公共入口导出。
+表头仅统计和切换传入 rows 中的可选行，部分勾选显示半选；没有可选行时禁用全选。回调保留 rows 之外的已有 key，不擅自清理调用方的其他分页或记录；复选框单元格隔离点击冒泡。`selectedKey` 仍仅用于当前详情高亮，与勾选集合互不替代；组件不读取存储、不修改记录、不执行批量业务。
+UI Lab 自己规定：已归档项目不可勾选，搜索/状态/类型筛选变化立即清空，删除后保留仍有效的 key，重新读取/恢复示例时清空；展示数量与清除按钮，不包含批量删除或导出。
+
+```tsx
+<DataTable rows={visibleRows} columns={columns} getKey={row => row.id}
+  selectedKey={detailKey}
+  checkedKeys={checkedKeys} onCheckedKeysChange={setCheckedKeys}
+  getRowLabel={row => `选择 ${row.name}`}
+  isRowCheckable={row => row.status !== 'archived'} />
+```
+
 TextField.trailing 为组合用尾部插槽；SearchField.shortcut 可选，清除操作使用共享 IconButton。
 公共样式的视觉变化是有意修改；完整测试状态以根 docs/VALIDATION.md 为准。

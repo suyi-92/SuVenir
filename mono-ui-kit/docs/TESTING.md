@@ -21,8 +21,13 @@
 自动检查不负责审美批准；视觉变化按 VISUAL_REVIEW.md 处理。
 已执行与未执行的区别在 VALIDATION.md 中，不要因为存在测试文件就声称它运行过。
 
-`npm run test:package`：可选的真实包消费检查，先构建组件，再在独立 `.local/package-consumer-*` 中编译和打两个明确标注的测试版本、安装、生产构建，验证导出、类型、CSS、规范及其包内链接、独立长 Page 滚动、Dialog 内容滚动与背景锁定、焦点与真实 Portal，并执行升级 dry-run / apply / 回退。只使用测试项目，不写正式 releases 或真实项目；可能需要 npm 缓存或网络。脚本及合成页面在 `scripts/check-package-consumer.mjs`，不依赖已清理的旧本地材料。日志保留在该次输出目录，失败不会自动覆盖上次结果。
+`tests/e2e/selection-controls.spec.ts` 使用已有行为夹具验证 Checkbox 的标签、Space、半选、禁用与受控值，以及 RadioGroup 的组/项标签、说明、快速/持续方向键、循环、禁用跳过和 Space。覆盖两者的 FormData、required、禁用与无 name、表单外关联；DataTable 契约验证可选范围、保留外部 key、受控拒绝与详情独立。
+`table-checking.spec.ts` 在完整应用明暗主题中验证全选/半选、数量/清除、搜索/状态/类型变化清空、无可选行、删除 key 清理、详情独立及保存失败提示保留。`selection-appearance.spec.ts` 在完整应用检查明暗/悬停/键盘焦点/禁用/半选/错误/forced-colors、长中文、1280×880 和 960×680 布局与字段/按钮对齐。以上均由原 `test:e2e` 发现；浏览器检查不代替 Windows WebView2 原生验收。
+
+`npm run test:package`：可选的真实包消费检查，先构建组件，再在独立 `.local/package-consumer-*` 中编译和打两个明确标注的测试版本、安装、生产构建，验证导出、类型、CSS、规范及其包内链接、独立长 Page 滚动、Dialog 内容滚动与背景锁定、焦点与真实 Portal，并执行升级 dry-run / apply / 回退。合成消费页面通过公开类型和实际导入使用 Checkbox、RadioGroup、Tooltip/TooltipProvider、DropdownMenu，检查半选、键盘跳过禁用、FormData、提示与菜单 Portal、动作回调、Dialog 焦点衔接和明暗 CSS；无源码 alias。只使用测试项目，不写正式 releases 或真实项目；可能需要 npm 缓存或网络。脚本及合成页面在 `scripts/check-package-consumer.mjs`，不依赖已清理的旧本地材料。日志保留在该次输出目录，失败不会自动覆盖上次结果。
 
 `tests/e2e/field-focus.spec.ts`、`select-contract.spec.ts`、`select-lifecycle.spec.ts` 使用 `tests/visual-fixtures/behavior.html` 中的真实 React/Radix 组合，借用 Vite 的 `/@fs/` 入口，不新增产品测试路由，也不模拟浮层实现；这些是隔离契约测试，不替代完整应用。`records-persistence.spec.ts` 在完整应用的隔离浏览器会话中注入写入失败，并使用固定时间、明确时区检查新建日期。Node 模型测试另覆盖跨月跨年与历史日期保留。
 
 `page-scroll.spec.ts` 使用同一夹具验证独立 / AppShell 长 Page 在 1280×880 与 960×680 的真实滚轮滚动、唯一滚动区、横向溢出、Dialog 开关和背景锁定释放。`records-persistence.spec.ts` 还覆盖混入非法记录、JSON 损坏、读取失败、合法空数组和首次使用，检查异常加载后的普通操作不会覆盖原存档，并注入备份 / 恢复写入失败。两者由现有 `test:e2e` 默认发现；不访问真实用户存储。窗口尺寸回归是 Chromium 检查，不能代替 Windows WebView2 原生最小窗口验收。
+
+`action-overlays.spec.ts` 使用真实 React/Radix 行为夹具检查 Tooltip 的延迟、独立名称/说明、ref/事件、Space、Esc、禁用；DropdownMenu 的键盘/禁用/单次回调、语义动作/分隔线、焦点返回、菜单打开 Dialog、Dialog 内菜单/嵌套 Esc/遮罩保护、共用 Tooltip、卸载清理及 960×680 边缘与长中文。`project-actions.spec.ts` 在完整应用明暗主题检查勾选与更多菜单独立、直接查看入口、详情/删除确认焦点、删除 key 清理；延迟 clipboard Promise 和失败注入确认成功反馈只在实际完成后显示，未保存 Notice 不被覆盖。保留原选择控件及 Select/Dialog 全套回归；更新图标数量断言仅因新增共享 more 图标。

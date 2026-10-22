@@ -1,16 +1,16 @@
 import React,{useState} from 'react';
 import {
- ActionButton,Badge,Button,CardGrid,CodeBlock,DataTable,DetailHeader,DetailList,Dialog,Divider,EmptyState,Icon,IconButton,
+ ActionButton,Badge,Button,CardGrid,Checkbox,CodeBlock,DataTable,DetailHeader,DetailList,Dialog,Divider,DropdownMenu,EmptyState,Icon,IconButton,
  Inline,ItemIdentity,Notice,Page,PageHeader,Panel,SearchField,SegmentedControl,SelectField,SettingRow,
- SplitView,Stack,SwatchGrid,TabBar,Text,TextArea,TextField,ThemeToggle,Toggle,Toolbar,useTheme,
- type ActionKind,type ButtonVariant,type Column,type IconName,type ThemeMode,
+ RadioGroup,SplitView,Stack,SwatchGrid,TabBar,Text,TextArea,TextField,ThemeToggle,Toggle,Toolbar,Tooltip,useTheme,
+ type ActionKind,type ButtonVariant,type CheckboxState,type Column,type IconName,type ThemeMode,
 } from '@mono-ui/core';
 import {initialRecords,type ProjectRecord} from './model.mjs';
 
-const sections=[['buttons','按钮'],['fields','输入与搜索'],['selection','选择与切换'],['feedback','状态与反馈'],['overlays','弹窗与侧层'],['display','文字与图标'],['layout','排列与分组'],['data','数据展示']] as const;
+const sections=[['buttons','按钮'],['fields','输入与搜索'],['selection','选择与切换'],['feedback','状态与反馈'],['overlays','提示与浮层'],['display','文字与图标'],['layout','排列与分组'],['data','数据展示']] as const;
 const variants=['primary','secondary','ghost','danger'] as const;
 const variantNames={primary:'主要操作',secondary:'次要操作',ghost:'轻量操作',danger:'危险操作'};
-const icons:IconName[]=['grid','layers','layout','settings','search','plus','arrow','chevron','check','close','sun','moon','monitor','folder','file','clock','code','trash','save','refresh','copy','download','info','link','sliders'];
+const icons:IconName[]=['grid','layers','layout','settings','search','plus','arrow','chevron','check','close','sun','moon','monitor','folder','file','clock','code','trash','save','refresh','copy','download','info','link','sliders','more'];
 
 export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;notice:string}){
  const [label,setLabel]=useState('继续'),[variant,setVariant]=useState<ButtonVariant>('primary');
@@ -22,6 +22,20 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
  const [overlayOpen,setOverlayOpen]=useState(false),[overlaySelect,setOverlaySelect]=useState('type-1');
  const [selected,setSelected]=useState(initialRecords[0]!.id);
  const [showDetail,setShowDetail]=useState(true);
+ const [checkbox,setCheckbox]=useState<CheckboxState>(false),[checkboxLabel,setCheckboxLabel]=useState('包含项目说明');
+ const [checkboxDisabled,setCheckboxDisabled]=useState(false),[checkOff,setCheckOff]=useState<CheckboxState>(false),[checkOn,setCheckOn]=useState<CheckboxState>(true),[checkMixed,setCheckMixed]=useState<CheckboxState>('indeterminate');
+ const [radioValue,setRadioValue]=useState('summary'),[radioDisabled,setRadioDisabled]=useState(false);
+ const [exampleTitle,setExampleTitle]=useState('选择控件示例'),[exampleMode,setExampleMode]=useState(''),[exampleError,setExampleError]=useState(''),[exampleResult,setExampleResult]=useState('');
+ const [tooltipSide,setTooltipSide]=useState<'top'|'right'|'bottom'|'left'>('top'),[tooltipDelay,setTooltipDelay]=useState('500');
+ const [menuDisabled,setMenuDisabled]=useState(false),[menuResult,setMenuResult]=useState('尚未执行菜单动作。');
+ const menuItems=[
+  {id:'view',label:'打开示例弹窗',icon:'arrow' as const,onSelect:()=>setDialogOpen(true)},
+  {id:'copy',action:'copy' as const,onSelect:()=>setMenuResult('复制动作示例已触发；此示例不写剪贴板。')},
+  {id:'long',label:'查看包含较长中文名称与完整补充说明的项目操作示例',onSelect:()=>setMenuResult('长中文菜单项已执行。')},
+  {id:'disabled',label:'暂不可用的操作（禁用项）',disabled:true,onSelect:()=>setMenuResult('不应执行禁用项。')},
+  {id:'separator',type:'separator' as const},
+  {id:'delete',action:'delete' as const,onSelect:()=>setMenuResult('删除动作仅作示例；真实列表会先确认。')},
+ ];
  const {mode,setMode}=useTheme();
  const longOptions=Array.from({length:32},(_,index)=>({value:`type-${index+1}`,label:index===4?'用于检查超长项目类型名称、连续英文 LongProjectTypeWithoutBreaksAndMoreText 以及窗口边界的可读性':`项目类型 ${index+1}`,disabled:index===2}));
  const columns:Column<ProjectRecord>[]=[
@@ -109,6 +123,38 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
    </section>
    <section id="lab-selection" className="lab-section" aria-label="选择与切换示例">
     <Stack gap={5}>
+     <div data-testid="checkbox-examples"><Panel title="Checkbox / 复选框" description="受控 checked 支持 false、true 和 indeterminate。标签与 Space 均可操作，半选所代表的集合由调用方决定。"><Stack gap={5}>
+      <div className="lab-field-states"><TextField label="复选框标签" value={checkboxLabel} onChange={event=>setCheckboxLabel(event.target.value)}/><SelectField label="checked 参数" value={String(checkbox)} onValueChange={value=>setCheckbox(value==='indeterminate'?'indeterminate':value==='true')} options={[{value:'false',label:'未选 false'},{value:'true',label:'选中 true'},{value:'indeterminate',label:'半选 indeterminate'}]}/></div>
+      <Checkbox label="禁用预览复选框" checked={checkboxDisabled} onCheckedChange={value=>setCheckboxDisabled(value===true)}/>
+      <Checkbox label={checkboxLabel||'包含项目说明'} checked={checkbox} onCheckedChange={setCheckbox} disabled={checkboxDisabled} description="只修改实验室状态，不写入项目记录。"/>
+      <Divider/>
+      <div className="lab-field-states" data-testid="checkbox-states">
+       <Checkbox label="未选示例" checked={checkOff} onCheckedChange={setCheckOff}/><Checkbox label="选中示例" checked={checkOn} onCheckedChange={setCheckOn}/>
+       <Checkbox label="半选示例" checked={checkMixed} onCheckedChange={setCheckMixed} description="点击半选后请求选中。"/><Checkbox label="错误复选框" checked={false} onCheckedChange={()=>{}} required description="示例说明与错误同时关联。" error="请先确认此项。"/>
+       <Checkbox label="禁用未选" checked={false} disabled onCheckedChange={()=>{}}/><Checkbox label="禁用选中" checked disabled onCheckedChange={()=>{}}/>
+       <Checkbox label="禁用半选" checked="indeterminate" disabled onCheckedChange={()=>{}}/>
+      </div>
+      <details className="lab-code-example"><summary>查看 Checkbox 调用方式</summary><CodeBlock>{`const [checked, setChecked] = useState<CheckboxState>(false);\n<Checkbox label="包含项目说明" checked={checked}\n  onCheckedChange={setChecked} description="可点击标签或按 Space。"\n  name="includeDescription" value="yes" />`}</CodeBlock></details>
+     </Stack></Panel></div>
+     <div data-testid="radio-examples"><Panel title="RadioGroup / 单选组" description="纵向单选，方向键移动并选择，跳过禁用项。组标签与每个选项标签分别关联。"><Stack gap={5}>
+      <div className="lab-field-states">
+       <RadioGroup label="内容展示（参数示例）" value={radioValue} onValueChange={setRadioValue} disabled={radioDisabled} description="选项可附带说明，长中文自然换行。" options={[
+        {value:'summary',label:'摘要',description:'简要说明当前内容。'},
+        {value:'locked',label:'完整报告（暂不可用）',description:'此项用于验证单项禁用。',disabled:true},
+        {value:'detail',label:'展示每一项的完整名称与补充说明，以便在较窄窗口中核对较长的中文内容',description:'这里只演示换行与键盘选择，不改变应用的列表设置。'},
+       ]}/>
+       <Stack gap={4}><SelectField label="value 参数" value={radioValue} onValueChange={setRadioValue} options={[{value:'summary',label:'summary · 摘要'},{value:'detail',label:'detail · 完整说明'}]}/><Checkbox label="禁用整个单选组" checked={radioDisabled} onCheckedChange={value=>setRadioDisabled(value===true)}/><RadioGroup label="禁用组对照" value="summary" onValueChange={()=>{}} disabled options={[{value:'summary',label:'已选选项'},{value:'detail',label:'未选选项'}]}/></Stack>
+      </div>
+      <details className="lab-code-example"><summary>查看 RadioGroup 调用方式</summary><CodeBlock>{`<RadioGroup label="展示方式" value={mode} onValueChange={setMode}\n  name="displayMode" required description="仅用于此示例。"\n  options={[\n    {value: 'summary', label: '摘要', description: '显示简要说明。'},\n    {value: 'detail', label: '完整说明'},\n    {value: 'locked', label: '暂不可用', disabled: true},\n  ]} />`}</CodeBlock></details>
+     </Stack></Panel></div>
+     <div data-testid="selection-form"><Panel title="设置式表单 / 仅作组合示例" description="与 TextField、说明和错误提示一起使用。提交只显示表单值，不保存设置或项目数据。">
+      <form onSubmit={event=>{event.preventDefault();if(!exampleMode){setExampleError('请选择示例展示方式。');event.currentTarget.querySelector<HTMLButtonElement>('[role="radio"]:not(:disabled)')?.focus();return;}setExampleError('');setExampleResult(JSON.stringify(Object.fromEntries(new FormData(event.currentTarget))));}} noValidate><Stack gap={5}>
+       <TextField label="示例标题" name="title" value={exampleTitle} onChange={event=>setExampleTitle(event.target.value)} description="此标题仅在当前实验室会话中使用。"/>
+       <RadioGroup label="示例展示方式" name="display" value={exampleMode} onValueChange={value=>{setExampleMode(value);setExampleError('');}} required description="先直接提交可查看错误状态，再选择一项。" error={exampleError} options={[{value:'summary',label:'只显示摘要',description:'适合快速查看。'},{value:'detail',label:'显示完整名称和详细说明',description:'保留长内容以验证表单组合与对齐。'}]}/>
+       <Inline><ActionButton action="confirm" label="提交示例" type="submit"/><Button onClick={()=>{setExampleTitle('选择控件示例');setExampleMode('');setExampleError('');setExampleResult('');}}>重置示例</Button></Inline>
+       {exampleResult&&<Text size="mono">{exampleResult}</Text>}
+      </Stack></form>
+     </Panel></div>
      <Panel title="SelectField / 下拉选择" description="检查占位、禁用、错误、空值和长选项。Esc 返回触发器；点击外侧空白关闭并退出高亮。">
       <div className="lab-field-states">
        <SelectField label="默认类型" value={variant} onValueChange={value=>setVariant(value as ButtonVariant)} options={[{value:'primary',label:'主要操作'},{value:'secondary',label:'次要操作'},{value:'ghost',label:'轻量操作'},{value:'danger',label:'危险操作',disabled:true}]} description="危险操作项在此示例中禁用。"/>
@@ -146,11 +192,24 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
     </Stack>
    </section>
    <section id="lab-overlays" className="lab-section" aria-label="弹层示例">
+    <Stack gap={5}>
+    <div data-testid="tooltip-examples"><Panel title="Tooltip / 说明提示" description="悬停延迟、键盘聚焦即显示，Esc 关闭。只补充说明，可访问名称始终在触发器上；必读信息和错误保持可见。"><Stack gap={5}>
+     <div className="lab-field-states"><SelectField label="提示位置" value={tooltipSide} onValueChange={value=>setTooltipSide(value as typeof tooltipSide)} options={['top','right','bottom','left'].map(value=>({value,label:value}))}/><SelectField label="提示延迟" value={tooltipDelay} onValueChange={setTooltipDelay} options={[{value:'500',label:'500 ms（默认）'},{value:'800',label:'800 ms'}]}/></div>
+     <Inline gap={4} wrap><Tooltip content="仅演示说明；此按钮不修改项目。" side={tooltipSide} delayDuration={Number(tooltipDelay)}><IconButton icon="info" label="查看提示示例" onClick={()=>setMenuResult('提示图标点击一次。')}/></Tooltip><Tooltip content="键盘聚焦后立即显示，按 Esc 关闭。" side="bottom"><Button>键盘提示示例</Button></Tooltip><Tooltip content="禁用按钮不会获得键盘焦点。"><IconButton icon="info" label="禁用提示按钮" disabled/></Tooltip><Text size="small" tone="secondary">Tab 可检查焦点，指针离开后提示关闭。</Text></Inline>
+     <details className="lab-code-example"><summary>查看 Tooltip 调用方式</summary><CodeBlock>{`// 应用根部：<TooltipProvider delayDuration={500}>{children}</TooltipProvider>\n<Tooltip content="项目操作说明" side="top">\n  <IconButton icon="info" label="查看说明" onClick={showInfo} />\n</Tooltip>`}</CodeBlock></details>
+    </Stack></Panel></div>
+    <div data-testid="dropdown-examples"><Panel title="DropdownMenu / 操作菜单" description="执行动作，不表示选择值。方向键、Home/End、Enter/Space 与 Esc 使用菜单语义，禁用项跳过。复制和删除复用语义动作登记。"><Stack gap={5}>
+     <Checkbox label="禁用菜单触发器" checked={menuDisabled} onCheckedChange={value=>setMenuDisabled(value===true)}/>
+     <Inline gap={4} wrap><DropdownMenu align="start" trigger={<Button icon="more" disabled={menuDisabled}>示例操作菜单</Button>} items={menuItems}/><DropdownMenu trigger={<IconButton icon="more" label="图标操作菜单示例" disabled={menuDisabled}/>} tooltip="与菜单共用触发器，打开菜单后提示关闭" items={menuItems}/><DropdownMenu trigger={<Button disabled>禁用菜单对照</Button>} items={menuItems}/></Inline>
+     <Text size="small" tone="secondary">{menuResult}</Text>
+     <details className="lab-code-example"><summary>查看 DropdownMenu 调用方式</summary><CodeBlock>{`<DropdownMenu trigger={<IconButton icon="more" label="更多操作" />}\n  tooltip="查看、复制或删除" items={[\n    {id:'view', label:'查看详情', icon:'arrow', onSelect:openDetails},\n    {id:'copy', action:'copy', label:'复制项目名称', onSelect:copyName},\n    {id:'line', type:'separator'},\n    {id:'delete', action:'delete', onSelect:openDeleteConfirmation},\n  ]} />`}</CodeBlock></details>
+    </Stack></Panel></div>
     <Panel title="Dialog / 弹窗与侧层" description="弹窗、侧层及菜单使用轻量进入与退出动效，保留初始焦点、Esc 和焦点返回。"><Stack gap={5}>
      <Inline gap={3} wrap><Button onClick={()=>setDialogOpen(true)}>打开弹窗</Button><Button onClick={()=>setSideOpen(true)}>打开侧层</Button><Button onClick={()=>setOverlayOpen(true)}>打开长表单</Button></Inline>
      <SelectField label="长列表类型" value={overlaySelect} onValueChange={setOverlaySelect} options={longOptions}/>
     </Stack></Panel>
-    <Dialog open={dialogOpen} onOpenChange={setDialogOpen} title="操作弹窗" description="检查输入、下拉和关闭后的焦点返回。" footer={<><ActionButton action="cancel" onClick={()=>setDialogOpen(false)}/><ActionButton action="confirm" onClick={()=>setDialogOpen(false)}/></>}><Stack gap={5}><TextField label="示例名称" placeholder="输入内容" autoFocus/><SelectField label="弹窗类型" value={overlaySelect} onValueChange={setOverlaySelect} options={longOptions}/></Stack></Dialog>
+    </Stack>
+    <Dialog open={dialogOpen} onOpenChange={setDialogOpen} title="操作弹窗" description="检查输入、下拉、弹窗内菜单和关闭后的焦点返回。" footer={<><ActionButton action="cancel" onClick={()=>setDialogOpen(false)}/><ActionButton action="confirm" onClick={()=>setDialogOpen(false)}/></>}><Stack gap={5}><TextField label="示例名称" placeholder="输入内容" autoFocus/><SelectField label="弹窗类型" value={overlaySelect} onValueChange={setOverlaySelect} options={longOptions}/><DropdownMenu align="start" trigger={<Button icon="more">弹窗内操作</Button>} items={[{id:'feedback',label:'显示示例反馈',onSelect:()=>setMenuResult('弹窗内菜单动作已执行。')},{id:'disabled',label:'禁用的弹窗内操作',disabled:true,onSelect:()=>{}},{id:'close',label:'关闭示例弹窗',onSelect:()=>setDialogOpen(false)}]}/><Text size="small">{menuResult}</Text></Stack></Dialog>
     <Dialog open={sideOpen} onOpenChange={setSideOpen} placement="side" title="详情侧层" description="使用 Dialog 的同一份交互实现。" footer={<Button onClick={()=>setSideOpen(false)}>关闭</Button>}><DetailList items={[{label:'组件',value:'Dialog'},{label:'形态',value:'side'},{label:'关闭',value:'Esc / 关闭按钮 / 外侧点击'}]}/></Dialog>
     <Dialog open={overlayOpen} onOpenChange={setOverlayOpen} title="长表单与浮层" description="标题和操作区固定，菜单可以越过内容滚动区。" footer={<><ActionButton action="cancel" onClick={()=>setOverlayOpen(false)}/><ActionButton action="confirm" label="完成检查" onClick={()=>setOverlayOpen(false)}/></>}>
      <Stack gap={5}><TextField label="自动聚焦名称" placeholder="打开时自动聚焦这里" autoFocus/><SelectField label="表单类型" value={overlaySelect} onValueChange={setOverlaySelect} options={longOptions} description="第 3 项禁用，第 5 项包含长文本。"/>{Array.from({length:8},(_,index)=><TextField key={index} label={`补充信息 ${index+1}`} placeholder="用于检查滚动与焦点"/>)}<SelectField label="底部类型" value={overlaySelect} onValueChange={setOverlaySelect} options={longOptions}/></Stack>
@@ -158,7 +217,7 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
    </section>
    <section id="lab-display" className="lab-section" aria-label="文字与图标示例"><Stack gap={5}>
     <Panel title="Text / 文字层级"><div className="lab-text-samples"><Text size="label">分组标题 Label</Text><Text>正文内容 Body · Mono UI 组件示例</Text><Text size="small" tone="secondary">说明文字 Small · 解释操作与内容。</Text><Text size="small" tone="muted">辅助文字 Muted · 用于次要信息。</Text><Text size="mono">Monospace · @mono-ui/core 0.1.1</Text></div></Panel>
-    <Panel title="Icon / 图标" description="当前全部 25 个图标；按钮中的图标使用更清楚的控件描边。"><div className="lab-icon-grid">{icons.map(name=><div key={name}><Icon name={name} size={24}/><Text size="mono" tone="secondary">{name}</Text></div>)}</div></Panel>
+    <Panel title="Icon / 图标" description="当前全部 26 个图标；按钮中的图标使用更清楚的控件描边。"><div className="lab-icon-grid">{icons.map(name=><div key={name}><Icon name={name} size={24}/><Text size="mono" tone="secondary">{name}</Text></div>)}</div></Panel>
     <Panel title="SwatchGrid / 语义配色"><SwatchGrid items={[{name:'画布',token:'bg'},{name:'表面',token:'surface'},{name:'弱背景',token:'subtle'},{name:'分隔线',token:'border'},{name:'主要文字',token:'text'},{name:'辅助文字',token:'secondary'},{name:'主要操作',token:'primary'},{name:'成功状态',token:'positive'}]}/></Panel>
    </Stack></section>
    <section id="lab-layout" className="lab-section" aria-label="排列与分组示例"><Stack gap={5}>

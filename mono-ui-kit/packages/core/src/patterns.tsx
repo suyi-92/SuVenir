@@ -2,6 +2,7 @@ import React from 'react';
 import {Badge,Button,EmptyState,IconButton,Inline,Text,ThemeToggle} from './components.js';
 import {Icon,type IconName} from './icons.js';
 import {uiVersion} from './version.js';
+import {Checkbox} from './extensions/Checkbox.js';
 
 export interface NavigationItem {id:string;label:string;icon:IconName;count?:number;}
 export function AppShell({brand='mono.',brandCaption,workspace='个人工作区',workspaceDescription='本地工作区',sidebarNote,footerStart,footerEnd,items,activeId,onNavigate,children,headerExtra}:{brand?:string;brandCaption?:string;workspace?:string;workspaceDescription?:string;sidebarNote?:{title:string;description:string};footerStart?:React.ReactNode;footerEnd?:React.ReactNode;items:ReadonlyArray<NavigationItem>;activeId:string;onNavigate:(id:string)=>void;children:React.ReactNode;headerExtra?:React.ReactNode}){
@@ -21,9 +22,31 @@ export function Page({children,narrow=false}:{children:React.ReactNode;narrow?:b
 export function Toolbar({children,trailing}:{children:React.ReactNode;trailing?:React.ReactNode}){return <div className="ui-toolbar"><div className="ui-toolbar-start">{children}</div>{trailing&&<div className="ui-toolbar-end">{trailing}</div>}</div>;}
 /** Fixed layout keeps user text inside its own column. The fluid column receives the remainder. */
 export interface Column<T>{key:string;heading:string;cell:(row:T)=>React.ReactNode;align?:'left'|'right';width?:number;hideBelow?:'medium'|'small';}
-export function DataTable<T>({rows,columns,getKey,empty,selectedKey,caption='项目列表'}:{rows:ReadonlyArray<T>;columns:ReadonlyArray<Column<T>>;getKey:(row:T)=>string;empty?:React.ReactNode;selectedKey?:string|null;caption?:string}){
+export type DataTableChecking<T> = {
+ checkedKeys:ReadonlyArray<string>;
+ onCheckedKeysChange:(keys:string[])=>void;
+ getRowLabel:(row:T)=>string;
+ isRowCheckable?:(row:T)=>boolean;
+} | {checkedKeys?:undefined;onCheckedKeysChange?:undefined;getRowLabel?:undefined;isRowCheckable?:undefined};
+export type DataTableProps<T> = {
+ rows:ReadonlyArray<T>;columns:ReadonlyArray<Column<T>>;getKey:(row:T)=>string;empty?:React.ReactNode;selectedKey?:string|null;caption?:string;
+} & DataTableChecking<T>;
+export function DataTable<T>({rows,columns,getKey,empty,selectedKey,caption='项目列表',checkedKeys,onCheckedKeysChange,getRowLabel,isRowCheckable}:DataTableProps<T>){
  if(!rows.length)return <div className="ui-table-empty">{empty??<EmptyState title="暂无内容" description="新建第一项内容以开始使用。"/>}</div>;
- return <div className="ui-table-scroll"><table className="ui-table"><caption className="ui-sr-only">{caption}</caption><colgroup>{columns.map(c=><col key={c.key} data-hide-below={c.hideBelow} style={c.width?{width:c.width}:undefined}/>)}</colgroup><thead><tr>{columns.map(c=><th key={c.key} scope="col" data-align={c.align} data-hide-below={c.hideBelow}>{c.heading}</th>)}</tr></thead><tbody>{rows.map(row=><tr key={getKey(row)} data-selected={getKey(row)===selectedKey||undefined} aria-current={getKey(row)===selectedKey?'true':undefined}>{columns.map(c=><td key={c.key} data-align={c.align} data-hide-below={c.hideBelow}>{c.cell(row)}</td>)}</tr>)}</tbody></table></div>;
+ const checked=new Set(checkedKeys),eligible=rows.filter(row=>isRowCheckable?.(row)??true).map(getKey),eligibleSet=new Set(eligible);
+ const checkedCount=eligible.filter(key=>checked.has(key)).length;
+ const allChecked=eligible.length>0&&checkedCount===eligible.length;
+ const changeVisible=(next:boolean)=>onCheckedKeysChange?.([...new Set([...(checkedKeys??[]).filter(key=>!eligibleSet.has(key)),...(next?eligible:[])])]);
+ return <div className="ui-table-scroll"><table className="ui-table"><caption className="ui-sr-only">{caption}</caption>
+  <colgroup>{checkedKeys&&<col className="ui-table-check-column"/>}{columns.map(c=><col key={c.key} data-hide-below={c.hideBelow} style={c.width?{width:c.width}:undefined}/>)}</colgroup>
+  <thead><tr>{checkedKeys&&<th scope="col" className="ui-table-check-cell"><Checkbox label="全选当前可选行" hideLabel disabled={!eligible.length} checked={allChecked?true:checkedCount?'indeterminate':false} onCheckedChange={next=>changeVisible(next===true)}/></th>}{columns.map(c=><th key={c.key} scope="col" data-align={c.align} data-hide-below={c.hideBelow}>{c.heading}</th>)}</tr></thead>
+  <tbody>{rows.map(row=>{
+   const key=getKey(row);
+   return <tr key={key} data-selected={key===selectedKey||undefined} aria-current={key===selectedKey?'true':undefined}>
+    {checkedKeys&&<td className="ui-table-check-cell" onClick={event=>event.stopPropagation()}><Checkbox label={getRowLabel!(row)} hideLabel disabled={!(isRowCheckable?.(row)??true)} checked={checked.has(key)} onCheckedChange={next=>onCheckedKeysChange?.(next===true?[...new Set([...checkedKeys,key])]:checkedKeys.filter(value=>value!==key))}/></td>}
+    {columns.map(c=><td key={c.key} data-align={c.align} data-hide-below={c.hideBelow}>{c.cell(row)}</td>)}
+   </tr>;
+  })}</tbody></table></div>;
 }
 export function ItemIdentity({title,description,icon='folder',onOpen}:{title:string;description:string;icon?:IconName;onOpen:()=>void}){
  return <div className="ui-item-identity"><span className="ui-item-icon" aria-hidden="true"><Icon name={icon} size={18}/></span><span className="ui-item-copy"><Button variant="ghost" treatment="text" onClick={onOpen}>{title}</Button>{description&&<small>{description}</small>}</span></div>;

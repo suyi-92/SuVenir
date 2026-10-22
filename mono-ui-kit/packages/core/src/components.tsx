@@ -4,7 +4,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { Icon, type IconName } from './icons.js';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
-export type ButtonProps = Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'className' | 'style'> & {
+export type ButtonProps = Omit<React.ComponentPropsWithRef<'button'>, 'className' | 'style'> & {
   variant?: ButtonVariant; size?: 'sm' | 'md'; icon?: IconName; loading?: boolean; fullWidth?: boolean;
   treatment?: 'control' | 'text';
 };
@@ -157,7 +157,14 @@ export function TabBar<T extends string>({label,items,value,onValueChange}:{labe
 
 export function Dialog({open,onOpenChange,title,description,children,footer,placement='center'}:{open:boolean;onOpenChange:(v:boolean)=>void;title:string;description?:string;children:React.ReactNode;footer?:React.ReactNode;placement?:'center'|'side'}) {
  const ref=useRef<HTMLDivElement>(null), returnFocus=useRef<HTMLElement|null>(null);
- useLayoutEffect(()=>{if(open)returnFocus.current=document.activeElement instanceof HTMLElement?document.activeElement:null;},[open]);
+ useLayoutEffect(()=>{
+  if(!open)return;
+  const active=document.activeElement instanceof HTMLElement?document.activeElement:null;
+  // A menu item disappears after it opens this Dialog. Retain its connected
+  // trigger as the return target rather than the transient item itself.
+  const menu=active?.closest('[data-ui-primitive="dropdown-menu"]');
+  returnFocus.current=(menu?document.getElementById(menu.getAttribute('aria-labelledby')??''):null)??active;
+ },[open]);
  return <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}><DialogPrimitive.Portal>
   <DialogPrimitive.Overlay className="ui-dialog-overlay" data-placement={placement} onPointerDown={event=>{
    // A backdrop press belongs to the open Select first. Subsequent presses dismiss

@@ -19,9 +19,9 @@ test('Escape closes modal and focus stays in the dialog',async({page})=>{
  await trigger.click();await expect(page.getByRole('dialog').getByLabel('项目名称',{exact:true})).toBeFocused();
  await page.keyboard.press('Escape');await expect(trigger).toBeFocused();
 });
-test('authored buttons and primitive select triggers have explicit shared ownership',async({page})=>{
- // Select's semantic trigger comes from Radix inside SelectField; authored actions still use Button.
- expect(await page.locator('button').evaluateAll(buttons=>buttons.every(button=>button.matches('.ui-button, .ui-select[data-ui-primitive="select-trigger"][role="combobox"]')))).toBe(true);
+test('authored buttons and primitive selection triggers have explicit shared ownership',async({page})=>{
+ // Semantic selection triggers come from Radix inside shared controls; authored actions use Button.
+ expect(await page.locator('button').evaluateAll(buttons=>buttons.every(button=>button.matches('.ui-button, .ui-select[data-ui-primitive="select-trigger"][role="combobox"], .ui-checkbox[data-ui-primitive="checkbox"][role="checkbox"]')))).toBe(true);
  await expect(page.locator('button[role="combobox"][data-ui-primitive="select-trigger"]')).toHaveCount(1);
 });
 test('settings persist and affect other screens',async({page})=>{

@@ -4,7 +4,7 @@
  * an attempted Select/Dialog render throws, so this fixture cannot verify those layers.
  */
 import React,{useState} from 'react';
-import {AppShell,Page,PageHeader,Toolbar,SearchField,ActionButton,ThemeProvider,Button,IconButton,TextField,TextArea,Toggle,Badge,Stack,Inline,Panel,Text,TabBar} from '@mono-ui/core';
+import {AppShell,Page,PageHeader,Toolbar,SearchField,ActionButton,ThemeProvider,TooltipProvider,Button,IconButton,TextField,TextArea,Toggle,Badge,Stack,Inline,Panel,Text,TabBar} from '@mono-ui/core';
 import {SettingsPage,ProjectList} from '../../apps/ui-lab/src/App.js';
 import {initialRecords,filterRecords} from '../../apps/ui-lab/src/model.mjs';
 const items=[{id:'projects',label:'所有项目',icon:'grid' as const,count:7},{id:'controls',label:'现有控件',icon:'layers' as const},{id:'settings',label:'设置',icon:'settings' as const}];
@@ -21,4 +21,4 @@ function Fixture(){
  </Stack></Page>:<Page><PageHeader title="所有项目" actions={<ActionButton action="create"/>}/><TabBar label="项目状态" value={status} onValueChange={setStatus} items={[{value:'all',label:'全部项目',count:7},{value:'active',label:'进行中',count:4},{value:'draft',label:'草稿',count:2},{value:'archived',label:'已归档'}]}/><Toolbar trailing={<Text size="small" tone="muted">{rows.length} 个项目</Text>}><SearchField value={query} onValueChange={setQuery} shortcut="Ctrl K"/></Toolbar><Stack gap={4}><ProjectList records={rows} selectedKey={selected} onOpen={setSelected}/><Text size="small" tone="muted">保存在此设备 · 本地示例数据</Text></Stack></Page>}
  </AppShell>;
 }
-export function CurrentFixture(){return <ThemeProvider><Fixture/></ThemeProvider>;}
+export function CurrentFixture(){return <ThemeProvider><TooltipProvider><Fixture/></TooltipProvider></ThemeProvider>;}

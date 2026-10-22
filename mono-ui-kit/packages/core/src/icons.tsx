@@ -1,6 +1,7 @@
 import React from 'react';
-export type IconName = 'grid' | 'layers' | 'layout' | 'settings' | 'search' | 'plus' | 'arrow' | 'chevron' | 'check' | 'close' | 'sun' | 'moon' | 'monitor' | 'folder' | 'file' | 'clock' | 'code' | 'trash' | 'save' | 'refresh' | 'copy' | 'download' | 'info' | 'link' | 'sliders';
+export type IconName = 'grid' | 'layers' | 'layout' | 'settings' | 'search' | 'plus' | 'arrow' | 'chevron' | 'check' | 'close' | 'sun' | 'moon' | 'monitor' | 'folder' | 'file' | 'clock' | 'code' | 'trash' | 'save' | 'refresh' | 'copy' | 'download' | 'info' | 'link' | 'sliders' | 'more';
 const paths: Record<IconName, React.ReactNode> = {
+  more: <><circle cx="5" cy="12" r=".8"/><circle cx="12" cy="12" r=".8"/><circle cx="19" cy="12" r=".8"/></>,
   grid: <><rect x="3.5" y="3.5" width="6" height="6" rx="1.4"/><rect x="14.5" y="3.5" width="6" height="6" rx="1.4"/><rect x="3.5" y="14.5" width="6" height="6" rx="1.4"/><rect x="14.5" y="14.5" width="6" height="6" rx="1.4"/></>,
   layers: <><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 12 9 5 9-5M3 16l9 5 9-5"/></>,
   layout: <><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 4v16M8 9h13"/></>,
