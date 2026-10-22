@@ -101,6 +101,9 @@ function retainSelectPointerScope(scope:HTMLElement){
  };
 }
 export function SelectField({label,description,error,hideLabel,id,required,value,onValueChange,options,placeholder='请选择…',disabled,name,form,autoFocus,'aria-describedby':describedBy}:SelectFieldProps) {
+ // Radix restores focus after selection; browsers can carry :focus-visible from
+ // the focused option even for a pointer choice. Keep focus, but track its origin.
+ const [pointerFocus,setPointerFocus]=useState(false);
  const [open,setOpen]=useState(false);
  const trigger=useRef<HTMLButtonElement>(null),dismissedByPointer=useRef(false);
  const menuRef=useCallback((menu:HTMLDivElement|null)=>{
@@ -128,11 +131,13 @@ export function SelectField({label,description,error,hideLabel,id,required,value
  return <Field {...{label,description,error,hideLabel,id,required}} aria-describedby={describedBy}>{attributes=><>
   {name&&<input type="hidden" name={name} form={form} disabled={disabled} value={value}/>}
   <SelectPrimitive.Root open={open} value={encodedValue} onValueChange={next=>onValueChange(next===''?'':JSON.parse(next) as string)} onOpenChange={next=>{if(next)dismissedByPointer.current=false;setOpen(next);}} disabled={disabled} required={required} form={form}>
-   <SelectPrimitive.Trigger {...attributes} ref={trigger} autoFocus={autoFocus} className="ui-input ui-select" data-ui-primitive="select-trigger">
+   <SelectPrimitive.Trigger {...attributes} ref={trigger} autoFocus={autoFocus} className="ui-input ui-select" data-ui-primitive="select-trigger" data-pointer-focus={pointerFocus||undefined}
+    onPointerDown={()=>setPointerFocus(true)} onKeyDown={()=>setPointerFocus(false)} onBlur={()=>setPointerFocus(false)}>
     <span className="ui-select-value"><SelectPrimitive.Value placeholder={placeholder}/></span>
     <SelectPrimitive.Icon className="ui-select-chevron"><Icon name="chevron" size={14}/></SelectPrimitive.Icon>
    </SelectPrimitive.Trigger>
    <SelectPrimitive.Portal><SelectPrimitive.Content ref={menuRef} className="ui-select-menu" position="popper" side="bottom" align="start" sideOffset={6} collisionPadding={12}
+    onPointerDownCapture={()=>setPointerFocus(true)} onPointerUpCapture={()=>setPointerFocus(true)} onKeyDownCapture={()=>setPointerFocus(false)}
     onPointerDownOutside={()=>{dismissedByPointer.current=true;}}
     onCloseAutoFocus={event=>{if(dismissedByPointer.current){event.preventDefault();trigger.current?.blur();}}}>
     <SelectPrimitive.ScrollUpButton className="ui-select-scroll" aria-label="向上滚动"><Icon name="chevron" size={14}/></SelectPrimitive.ScrollUpButton>

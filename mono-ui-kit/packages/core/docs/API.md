@@ -11,6 +11,7 @@
   标签文字保留原生聚焦；未取消的主要指针普通左键点击非交互空白时退出当前字段焦点，不清空内容。按钮、链接、标签、其他字段、可编辑或可聚焦元素及 Portal 交互保留原生行为；调用方 onPointerDown.preventDefault() 可以保留输入焦点和选区。右键、修饰操作不触发主动失焦。键盘焦点、输入和尾部操作保持可用。
   TextField/TextArea 的 autoFocus 同步保留 autofocus 属性；在 Dialog 初次打开与重新打开时均可作为初始焦点。
   SelectField 保留 value/onValueChange/options 调用方式，支持 disabled、placeholder、option.disabled、name/form/autoFocus；空字符串可表示占位或 options 中的真实空值，提交值保留原字符串。
+  鼠标/触控选项确认后仍将焦点返回触发器，但关闭状态恢复普通外观；键盘确认、Esc、Tab 返回保留可见焦点环。菜单打开时仍显示展开状态，错误边框与高对比模式保留；此规则在共享 SelectField 中统一实现。
   SelectField 的界面 / 内部 / 提交关系：没有空值选项且 value="" 时显示占位、内部值为空、FormData 提交原始空串；options 含 value="" 时它是已选中的真实选项，内部编码为 JSON 字符串，提交仍为空串。其他值内部同样编码，对外 value/onValueChange 和有 name 的提交均是原始字符串，不重复提交编码值。
   required 表示必须有选项：占位不通过原生表单校验，真实空值选项视为有效选择（如“全部类型”），保持现有调用语义。如果业务还要求非空内容，由业务层校验或不提供空值选项。disabled 字段不参与 FormData 和必填校验；option.disabled 不可正常选择。
   name 指定提交字段，form 支持表单外关联；无 name 不提交，但 required 仍参与关联表单的原生校验。form.reset() 经 onValueChange 请求挂载时的值，调用方应更新受控 value；调用方若拒绝更新，显示和提交继续由 value 决定。autoFocus 支持页面和 Dialog 初次/再次打开时的初始聚焦。

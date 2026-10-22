@@ -111,9 +111,10 @@ p,h1,h2,h3,pre { margin:0; }
 .ui-input { display:block; width:100%; min-width:0; height:var(--ui-control); padding:0 var(--ui-field-padding); border:1px solid var(--ui-border-strong); border-radius:var(--ui-radius-sm); color:var(--ui-text); background:var(--ui-surface); box-shadow:var(--ui-shadow); font-size:var(--ui-control-font); transition:border-color .12s,box-shadow .12s,background .12s; }
 .ui-input::placeholder { color:var(--ui-muted); opacity:1; }
 .ui-input:hover:where(:not(:disabled):not([data-disabled])) { border-color:var(--ui-field-hover-border); }
-.ui-input:focus,.ui-select[data-state=open] { outline:none; border-color:var(--ui-field-focus-border); box-shadow:var(--ui-field-ring) var(--ui-field-halo); }
+.ui-select:focus { outline:none; }
+.ui-input:not(.ui-select):focus,.ui-select:focus-visible:not([data-pointer-focus]),.ui-select[data-state=open] { outline:none; border-color:var(--ui-field-focus-border); box-shadow:var(--ui-field-ring) var(--ui-field-halo); }
 .ui-input[aria-invalid=true],.ui-input[aria-invalid=true]:hover { border-color:var(--ui-danger); }
-.ui-input[aria-invalid=true]:focus,.ui-select[aria-invalid=true][data-state=open] { border-color:var(--ui-danger); box-shadow:var(--ui-field-ring) var(--ui-field-error-halo); }
+.ui-input[aria-invalid=true]:not(.ui-select):focus,.ui-select[aria-invalid=true]:focus-visible:not([data-pointer-focus]),.ui-select[aria-invalid=true][data-state=open] { border-color:var(--ui-danger); box-shadow:var(--ui-field-ring) var(--ui-field-error-halo); }
 .ui-input[readonly] { background:var(--ui-field-readonly-bg); }
 .ui-input:disabled,.ui-input[data-disabled] { cursor:not-allowed; color:var(--ui-disabled-text); background:var(--ui-disabled-bg); border-color:var(--ui-disabled-border); box-shadow:none; opacity:1; }
 .ui-input:disabled::placeholder { color:var(--ui-disabled-text); }
@@ -556,7 +557,7 @@ p,h1,h2,h3,pre { margin:0; }
   .ui-choice-control[aria-invalid=true]:not(:disabled) { border-color:Mark; }
   .ui-choice-control:disabled { color:GrayText; border-color:GrayText; }
   .ui-checkbox:where([data-state=checked],[data-state=indeterminate]),.ui-radio-dot { forced-color-adjust:none; background:Highlight; color:HighlightText; border-color:Highlight; }
-  .ui-button:focus-visible,.ui-input:focus,.ui-select[data-state=open],.ui-input[aria-invalid=true]:focus,.ui-toggle input:focus-visible+.ui-toggle-track { outline:2px solid Highlight; outline-offset:1px; box-shadow:none; }
+  .ui-button:focus-visible,.ui-input:not(.ui-select):focus,.ui-select:focus-visible:not([data-pointer-focus]),.ui-select[data-state=open],.ui-input[aria-invalid=true]:not(.ui-select):focus,.ui-select[aria-invalid=true]:focus-visible:not([data-pointer-focus]),.ui-select[aria-invalid=true][data-state=open],.ui-toggle input:focus-visible+.ui-toggle-track { outline:2px solid Highlight; outline-offset:1px; box-shadow:none; }
   .ui-input[aria-invalid=true] { border-color:Mark; }
   .ui-select-item[data-highlighted]:not([data-disabled]) { outline:1px solid Highlight; background:Highlight; color:HighlightText; }
   .ui-menu-item[data-highlighted]:not([data-disabled]) { outline:1px solid Highlight; background:Highlight; color:HighlightText; }

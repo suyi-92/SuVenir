@@ -1,6 +1,17 @@
 # 当前验证状态
 
-## 2026-10-22 · 独立受控 Pagination（最新实际执行）
+## 2026-10-22 · SelectField 鼠标选择后高亮修复（最新实际执行）
+
+复现用户截图：鼠标选完每页数量，Radix 返回的真实焦点仍被浏览器判断为 focus-visible，共享 input 样式也持续显示 halo。修复放在公共 SelectField：保留回焦，区分指针与键盘输入；鼠标选完恢复普通边框，键盘确认、Esc 和 Tab 返回保留焦点环，打开态、错误色与强制颜色模式保持可用。API 和 CHANGELOG 已更新，页面未覆盖控件样式。
+
+- `npm.cmd run verify` 通过，含 **60/60 Node 测试**、类型和完整构建；严格归属检查通过。[verify 日志](../.local/select-focus/output/verify.log)、[归属日志](../.local/select-focus/output/ownership-strict.log)。
+- 最终完整浏览器回归 **247/247（1.6m）**，无跳过或自动重试；新增 5 项真实分页、弹窗、错误选择器、混合输入与强制颜色回归，既有回焦断言全部保留。专项首轮新增用例引用了错误类型中不存在的选项，修正夹具选项名称后纳入完整回归，没有修改产品行为以迎合测试。[E2E 日志](../.local/select-focus/output/e2e.log)。
+- 复核列表、详情、设置、新建弹窗的深浅主题，列表为 960×680，其他页面为 1280×880；鼠标选完仍持有焦点，但 shadow/outline 为 none，键盘返回恢复焦点环，pageerror 为 0。[状态记录](../.local/select-focus/output/visual-check.json)。截图保留在同目录，未覆盖字体或产品 CSS。
+- `npm.cmd run desktop:build` 退出码 **0**，Rust release 14.13s，NSIS x64 成功。[日志](../.local/select-focus/output/desktop-build.log)、[大小/时间/SHA-256](../.local/select-focus/output/desktop-artifacts.json)。[EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe) **9,031,168 字节**（22:46:41 +08:00），[NSIS](<../apps/ui-lab/src-tauri/target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>) **2,026,414 字节**（22:46:43 +08:00）。
+
+未使用 Computer Use，未做本轮原生 WebView2、DPI、读屏器或安装/卸载验收；未重跑真实包消费。保留既存 STATIC_VCRUNTIME 与 `__TAURI_BUNDLE_TYPE` 构建警告，依赖、版本、存档及旧行为测试未改动。请在“所有项目 → 每页数量”鼠标选择一项，确认关闭后高亮消失，再用 Tab/Shift+Tab 返回检查键盘焦点。
+
+## 2026-10-22 · 独立受控 Pagination（此前实际执行）
 
 core 新增 Pagination/PaginationProps，复用 Button 与 SelectField，提供受控页码、范围、总数及可选每页数量。异常参数只归一化显示，不触发纠正回调；零条和单页禁用翻页，末页范围不越界。Lab 按“筛选 → 完整结果稳定排序 → 分页”处理，默认 10 条，可选 5/10/20；当前页全选，换页清空勾选，排序/搜索/筛选/数量变化同时回第一页。删除收敛页码，新建保留默认排序置顶，详情/菜单继续绑定记录 ID，翻页/排序不写存档且保留持久错误。公开文档、组件示例和真实包消费同步更新；未扩展批量操作、虚拟滚动或可编辑表格。
 
