@@ -65,7 +65,8 @@ p,h1,h2,h3,pre { margin:0; }
 .ui-progress-indicator { height:100%; width:100%; background:var(--ui-text); transition:transform .16s ease-out; }
 .ui-progress-indicator[data-state=indeterminate] { width:35%; animation:ui-progress-travel 1.5s ease-in-out infinite alternate; }
 @keyframes ui-progress-travel { from { transform:translateX(0); } to { transform:translateX(185%); } }
-.ui-toast-viewport { position:fixed; right:16px; bottom:16px; z-index:var(--ui-layer-toast); display:flex; flex-direction:column; gap:8px; width:min(360px,calc(100vw - 32px)); max-height:calc(100dvh - 32px); overflow:auto; padding:0; margin:0; list-style:none; pointer-events:none; }
+/* Leave room inside the scrollport for card shadows and keyboard focus rings. */
+.ui-toast-viewport { position:fixed; right:0; bottom:0; z-index:var(--ui-layer-toast); display:flex; flex-direction:column; gap:8px; width:min(392px,100vw); max-height:100dvh; overflow:auto; padding:16px; margin:0; list-style:none; pointer-events:none; }
 .ui-toast-viewport:empty { display:none; }
 .ui-toast { display:flex; flex:none; align-items:flex-start; gap:10px; padding:12px; border:1px solid var(--ui-border-strong); border-radius:var(--ui-radius-md); background:var(--ui-surface); color:var(--ui-text); box-shadow:var(--ui-menu-shadow); pointer-events:auto; font-size:var(--ui-small-font); line-height:var(--ui-small-line); }
 .ui-toast>svg { flex:none; margin-top:3px; color:var(--ui-secondary); }
@@ -73,7 +74,10 @@ p,h1,h2,h3,pre { margin:0; }
 .ui-toast-message { flex:1; min-width:0; overflow-wrap:anywhere; }
 .ui-toast>.ui-button { margin-top:-3px; margin-right:-3px; }
 .ui-dialog>.ui-toast-host { flex:none; min-height:0; }
-.ui-dialog .ui-toast-viewport { position:static; width:auto; max-height:160px; margin:0 16px 16px; }
+.ui-dialog .ui-toast-viewport { position:static; width:auto; max-height:192px; }
+/* Toasts moved into the active Dialog belong to that pointer scope even if
+   their Radix layer was registered before the Dialog opened. */
+.ui-dialog[data-state=open] .ui-toast { pointer-events:auto!important; }
 
 .ui-badge { display:inline-flex; align-items:center; width:fit-content; max-width:100%; flex-shrink:0; gap:6px; padding:2px 7px; border-radius:5px; background:var(--ui-subtle); border:1px solid transparent; color:var(--ui-secondary); font-size:var(--ui-meta-font); font-weight:400; line-height:var(--ui-meta-line); white-space:nowrap; }
 .ui-badge[data-tone=positive] { color:var(--ui-positive); background:var(--ui-positive-bg); border-color:transparent; }

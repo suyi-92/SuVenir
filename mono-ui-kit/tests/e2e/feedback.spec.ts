@@ -46,7 +46,10 @@ test('Toast hover and focus pause the remaining lifetime; duplicates do not exte
  await page.getByRole('button',{name:'重复发送',exact:true}).click();await page.clock.runFor(601);await expect(page.locator('.ui-toast')).toHaveCount(0);
  await page.getByRole('button',{name:'发送通知',exact:true}).click();await page.clock.runFor(400);await page.locator('.ui-toast').hover();await page.clock.runFor(3000);await expect(page.locator('.ui-toast')).toHaveCount(1);
  await page.mouse.move(1,1);await page.clock.runFor(599);await expect(page.locator('.ui-toast')).toHaveCount(1);await page.clock.runFor(2);await expect(page.locator('.ui-toast')).toHaveCount(0);
- const source=page.getByRole('button',{name:'发送通知',exact:true});await source.click();await expect(page.locator('.ui-toast')).toBeVisible();await page.keyboard.press('F8');await expect(page.locator('.ui-toast-viewport')).toBeFocused();await page.keyboard.press('Tab');await expect(page.locator('.ui-toast')).toBeFocused();await page.clock.runFor(3000);await expect(page.locator('.ui-toast')).toHaveCount(1);
+ const source=page.getByRole('button',{name:'发送通知',exact:true});await source.click();await expect(page.locator('.ui-toast')).toBeVisible();
+ // Let the new Radix instance install its pause listeners and two-frame announcement.
+ await page.clock.runFor(34);await expect(page.getByRole('status').filter({hasText:'测试短消息'})).toHaveCount(1);
+ await page.keyboard.press('F8');await expect(page.locator('.ui-toast-viewport')).toBeFocused();await page.keyboard.press('Tab');await expect(page.locator('.ui-toast')).toBeFocused();await page.clock.runFor(3000);await expect(page.locator('.ui-toast')).toHaveCount(1);
  await page.keyboard.press('Escape');await expect(page.locator('.ui-toast')).toHaveCount(0);await expect(source).toBeFocused();await page.clock.runFor(3000);await expect(page.getByRole('alert')).toContainText('持久错误');
 });
 
@@ -74,6 +77,22 @@ test('menu actions notify once, retain their return focus and release pointer lo
  const region=dialog.getByLabel('通知右键区域',{exact:true});await region.click({button:'right'});await page.getByRole('menuitem',{name:'右键发送通知',exact:true}).click();await expect(region).toBeFocused();await expect(page.locator('.ui-toast-message')).toHaveText(['测试短消息','弹窗菜单通知','弹窗右键通知']);
  await dialog.getByRole('button',{name:'关闭弹窗',exact:true}).click();await expect(dialog).toHaveCount(0);await expect(page.getByRole('button',{name:'打开通知弹窗'})).toBeFocused();await expect(page.locator('.ui-toast-host')).toHaveCount(1);await expect(page.locator('.ui-toast')).toHaveCount(3);await expect(page.locator('body')).not.toHaveCSS('pointer-events','none');await expect(page.locator('body')).not.toHaveAttribute('data-scroll-locked');
  await page.getByRole('button',{name:'关闭通知：弹窗菜单通知',exact:true}).click();await expect(page.locator('.ui-toast')).toHaveCount(2);
+});
+
+test('existing long Toasts remain scrollable and closable after moving into a Dialog',async({page})=>{
+ await page.goto(fixture('duration=10000'));
+ for(let i=1;i<=3;i++){
+  await page.getByRole('textbox',{name:'通知内容',exact:true}).fill(`通知 ${i}：`+'较长中文通知需要保留滚动内容和关闭入口。'.repeat(20));
+  await page.getByRole('button',{name:'发送通知',exact:true}).click();
+ }
+ await page.getByRole('button',{name:'打开通知弹窗',exact:true}).click();const dialog=page.getByRole('dialog',{name:'通知共存弹窗',exact:true}),viewport=dialog.locator('.ui-toast-viewport');
+ await expect(dialog.getByRole('textbox')).toBeFocused();expect(await viewport.evaluate(el=>el.scrollHeight>el.clientHeight)).toBe(true);
+ for(const i of [3,2,1]){
+  await dialog.getByRole('button',{name:new RegExp(`^关闭通知：通知 ${i}：`)}).click();
+  await expect(dialog.locator('.ui-toast')).toHaveCount(i-1);await expect(dialog).toBeVisible();
+ }
+ await expect(dialog.getByRole('textbox')).toBeFocused();await page.keyboard.press('Escape');await expect(dialog).toHaveCount(0);
+ await expect(page.getByRole('button',{name:'打开通知弹窗',exact:true})).toBeFocused();await expect(page.locator('body')).not.toHaveCSS('pointer-events','none');await expect(page.locator('body')).not.toHaveAttribute('data-scroll-locked');
 });
 
 for(const theme of ['light','dark'] as const){

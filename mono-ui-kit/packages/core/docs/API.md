@@ -39,6 +39,7 @@
 - [Spinner](components/Spinner.md)：唯一加载圆环，Button loading 复用装饰形式并保留尺寸、占位、禁用及 aria-busy。独立使用必须提供 label，生成 status；`decorative={true}` 时禁止 label、不播报。size=sm|md|lg（12/16/24px），默认 md；独立布局不绝对定位，减少动态效果时停止旋转。SpinnerProps 公开导出。
 - [Progress](components/Progress.md)：Radix 受控进度，label 必填，可选 value/max/description。max 默认 100，无效时回退 100；有限 value 限制在 [0,max]，null/省略/非有限值为未知，不显示百分比或 aria-valuenow。确定值显示百分比和实际 ARIA 值；不执行任务或保存业务状态。ProgressProps 公开导出。
 - [Toast / ToastProvider / useToast](components/Toast.md)：统一 Radix 短消息及容器。根配置 ToastProvider，duration 默认 5000ms；`toast(message,{tone?:'neutral'|'positive'})` 返回 id，`dismiss(id)` 关闭。最多 3 条，超出淘汰最旧；活动相同文本+tone 合并，不续时/重播，空白忽略。悬停/聚焦/窗口失焦暂停，出现不移焦点；F8 进入通知，聚焦通知时 Esc 只关当前条。与 Dialog 共存时稳定容器移入当前焦点范围，不重建消息；计时清理由 Radix 管理。ToastProps/ToastProviderProps/ToastOptions/ToastApi 均公开。
+  容器为阴影和焦点环留白，长消息保持换行与受限滚动；移入 Dialog 的已有通知仍可通过关闭按钮操作，保留原有实例和剩余计时。
 - ThemeProvider/useTheme/ThemeToggle：light/dark/system；实际明暗改变时短暂过渡语义颜色，初始加载与 reduced-motion 不播放主题过渡。Text/Stack/Inline/Divider/Panel：基础组合。
 
 ## 页面模式

@@ -32,7 +32,8 @@ export function ToastProvider({children,duration=5000}:ToastProviderProps){
  const dismiss=useCallback((id:string)=>{
   if(!current.current.some(entry=>entry.id===id))return;
   const active=host?.ownerDocument.activeElement;
-  if(active instanceof HTMLElement&&active.closest<HTMLElement>('[data-ui-toast]')?.dataset.toastId===id)returnPending.current=true;
+  // Radix moves a manually closed Toast's focus to the viewport before onClose.
+  if(active instanceof HTMLElement&&(active.closest<HTMLElement>('[data-ui-toast]')?.dataset.toastId===id||active===host?.querySelector('.ui-toast-viewport')))returnPending.current=true;
   update(current.current.filter(entry=>entry.id!==id));
  },[host,update]);
  const toast=useCallback((message:string,{tone='neutral'}:ToastOptions={})=>{

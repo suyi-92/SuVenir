@@ -1,6 +1,20 @@
 # 当前验证状态
 
-## 2026-10-22 · Spinner / Progress / Toast 与模拟任务（最新实际执行）
+## 2026-10-22 · Toast 阴影修复（最新实际执行）
+
+修复 `overflow:auto` 的零留白容器裁切卡片阴影：页面和 Dialog 内均为阴影及焦点环留出空间，页面卡片仍为 360px 上限、右下 16px，长消息继续受限滚动。补查发现已存在的通知移入 Dialog 后仍被旧 Radix 层禁用指针，现仅在打开的 Dialog 内恢复其操作；手动关闭接续 Radix 移到容器的焦点，转向剩余通知或真实来源。公共接口、依赖、锁文件不变。
+
+| 检查 | 本轮实际结果 |
+| --- | --- |
+| `npm.cmd run verify` | 通过：归属报告、类型、**52/52 Node 测试**、组件及完整应用构建。[日志](../.local/toast-shadow/output/verify.log)。 |
+| `node scripts/check-ui.mjs --strict` | 通过。[日志](../.local/toast-shadow/output/ownership-strict.log)。 |
+| 完整 E2E（Playwright CLI，4 workers） | **190/190（1.3m）**，没有跳过或自动重试。新增已有超长通知移入 Dialog 后滚动关闭、逐条回焦、Dialog 返回焦点与锁清理检查；原暂停测试在新实例的两帧播报完成后再验证 F8 暂停，原行为断言保留。[日志](../.local/toast-shadow/output/e2e-full.log)。 |
+| 实际应用与布局 | 查看列表、详情、设置及打开弹窗的明暗组合；960×680 连续/长中文、超长内容滚动关闭、F8/Esc 回焦与指针锁检查通过，pageerror 为 0。1280×880 下对比卡片位置和尺寸不变。[布局结果](../.local/toast-shadow/output/layout.json)、[修复前](../.local/toast-shadow/output/before.json)、[修复后](../.local/toast-shadow/output/after.json)。保留两张完整应用原始截图：1.5 倍像素比、reduced-motion，无字体或产品 CSS 覆盖，[浅色](../preview/feedback-20261022/toast-shadow-light.png) / [深色](../preview/feedback-20261022/toast-shadow-dark.png)。 |
+| `npm.cmd run desktop:build` | 退出码 **0**；Rust release（14.41s）与 NSIS x64 打包成功。[日志](../.local/toast-shadow/output/desktop-build.log)、[产物大小/时间/SHA-256](../.local/toast-shadow/output/desktop-artifacts.json)。 |
+
+本轮 [EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe) **9,028,608 字节**（2026-10-22 21:01:29 +08:00），[NSIS](<../apps/ui-lab/src-tauri/target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>) **2,024,276 字节**（21:01:32 +08:00）。构建后只补验证记录与截图，产品源码未再变化。未使用 Computer Use、未启动本轮 EXE 操作原生 WebView2，未做原生 DPI 或安装/卸载验收；未重跑真实包消费检查。构建保留既存 STATIC_VCRUNTIME 和 `__TAURI_BUNDLE_TYPE` 警告，没有升级依赖、发布组件或操作真实消费项目。
+
+## 2026-10-22 · Spinner / Progress / Toast 与模拟任务（此前实际执行）
 
 从 Button loading 提取共享 Spinner，按钮原尺寸、文字占位、禁用和 aria-busy 保留；独立加载提供 status 说明，装饰形式不重复播报。Progress 使用 Radix `1.2.1`，受控展示确定/未知进度，有限值限制范围、非有限值为未知，无效 max 回退 100。Toast 使用 Radix `1.3.1`，统一 Provider/容器/useToast，默认 5 秒、最多三条、活动同文同 tone 合并且不续时，手动/接口关闭、悬停/焦点暂停及卸载清理；出现不抢焦点，F8 和 Esc、Dialog 与菜单共存保持可用。锁文件只新增这两个包，没有升级旧包。
 
