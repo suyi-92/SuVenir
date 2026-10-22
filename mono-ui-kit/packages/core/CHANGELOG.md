@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-10-22 — 加载、进度与短消息（未发布）
+从 Button loading 提取共享 Spinner：正常独立布局、12/16/24px、独立状态说明与装饰类型互斥；按钮尺寸、原文字占位、禁用及 aria-busy 保留。新增 Radix Progress 1.2.1，受控展示有限值/未知进度，处理越界、非有限值及无效 max；减少动态效果时停止圆环和未知进度动画。
+新增 Radix Toast 1.3.1、ToastProvider/useToast 与公开类型，统一容器、5000ms、最多三条、活动同文同 tone 合并且不续时、手动/接口关闭及悬停/焦点暂停。通知不抢焦点；稳定容器跟随当前 Dialog 的可访问范围，支持 F8、逐层 Esc、返回来源及卸载清理。锁文件只新增这两个包，未升级原依赖。
+UI Lab 状态反馈增加明确标注的模拟任务、尺寸/边界/连续消息及调用示例；任务代次与定时器留在应用，取消/重启/离页使旧回调失效。复制项目名称等待实际写入成功后显示 Toast；失败用可重试 Notice，记录读取/未保存与设置保存失败保持持久提示；成功组合仅播报一次。补齐真实包消费及浏览器回归，保留选择控件、菜单、Select/Dialog 与数据保存检查。实际结果、Windows 构建及原生限制见根 docs/VALIDATION.md；不发布组件或升级真实消费项目。
+
 ## 2026-10-22 — 共享右键菜单（未发布）
 新增 Radix ContextMenu 2.4.1 及 ContextMenu/ContextMenuProps/ContextMenuItem 公开入口；锁文件只新增该依赖，复用已有 Radix Menu。MenuItem、actionRegistry 映射和项/分隔线/危险/禁用视觉由普通菜单与右键菜单共享，DropdownMenu 旧项类型与接口兼容，触发和焦点机制各自保留。
 DataTable 仅增加可选 renderRow 组合真实 tr，UI Lab 每行同一份配置用于更多与右键菜单；名称直接查看、复选与详情独立、原删除确认和异步复制反馈保留。Dialog 从两种菜单捕获明确返回目标，菜单退场不抢新弹窗焦点；目标删除/卸载/禁用后在存活弹窗或主内容中后备聚焦。输入区域保留原生 contextmenu，无全局禁用、合成/重放 click 或 Select 指针补丁。

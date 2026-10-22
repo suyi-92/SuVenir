@@ -34,9 +34,9 @@ for(const theme of ['light','dark'] as const){
    await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:(name:string)=>{(window as any).names=[...((window as any).names??[]),name];return new Promise<void>(resolve=>(window as any).finish=resolve);}}}));
    await page.getByRole('checkbox',{name:'选择 文件整理助手',exact:true}).click();await open(page);await page.getByRole('menuitem',{name:'复制项目名称'}).click();
    expect(await page.evaluate(()=>(window as any).names)).toEqual(['Desktop Studio']);await expect(page.getByText('已复制项目名称：Desktop Studio',{exact:true})).toHaveCount(0);await expect(row(page)).toBeFocused();
-   await page.evaluate(()=>(window as any).finish());await expect(page.getByRole('status')).toHaveText('已复制项目名称：Desktop Studio');
+   await page.evaluate(()=>(window as any).finish());await expect(page.locator('.ui-toast-message')).toHaveText('已复制项目名称：Desktop Studio');
    await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:()=>Promise.reject(new DOMException('Injected denied','NotAllowedError'))}}));
-   await open(page);await page.getByRole('menuitem',{name:'复制项目名称'}).click();await expect(page.getByRole('alert')).toHaveText('复制项目名称失败，请检查剪贴板权限后重试。');await expect(page.getByText('已选 1 项',{exact:true})).toBeVisible();
+   await open(page);await page.getByRole('menuitem',{name:'复制项目名称'}).click();await expect(page.getByRole('alert').filter({hasText:'复制项目名称失败'})).toContainText('复制项目名称失败，请检查剪贴板权限后重试。');await expect(page.getByRole('button',{name:'重试复制项目名称'})).toBeVisible();await expect(page.getByText('已选 1 项',{exact:true})).toBeVisible();
   });
   test('lab states and Dialog context → nested details preserve focus and layer dismissal',async({page})=>{
    await page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'组件实验室'}).click();const trigger=page.getByLabel('右键操作示例区域',{exact:true});

@@ -36,6 +36,9 @@
   两种菜单打开共享 Dialog 时，新弹窗的初始焦点优先。Dialog 记住真实菜单触发器；右键菜单关闭回到具体行/区域，弹窗关闭也返回该目标。目标被删除/卸载/禁用时优先留在仍打开的外层 Dialog，否则回到主内容区首个可用控件；菜单所在 Dialog 一同关闭时由该 Dialog 返回其入口。无需菜单项存活，也不重放点击。
 - Badge/EmptyState：状态标签与空内容。
 - Notice：tone=neutral|info|positive|warning|danger；可选 title 强调标题，children 为正文。默认 announce=true，danger 使用 alert、其他使用 status；静态展示用 announce=false，避免无意义广播。
+- [Spinner](components/Spinner.md)：唯一加载圆环，Button loading 复用装饰形式并保留尺寸、占位、禁用及 aria-busy。独立使用必须提供 label，生成 status；`decorative={true}` 时禁止 label、不播报。size=sm|md|lg（12/16/24px），默认 md；独立布局不绝对定位，减少动态效果时停止旋转。SpinnerProps 公开导出。
+- [Progress](components/Progress.md)：Radix 受控进度，label 必填，可选 value/max/description。max 默认 100，无效时回退 100；有限 value 限制在 [0,max]，null/省略/非有限值为未知，不显示百分比或 aria-valuenow。确定值显示百分比和实际 ARIA 值；不执行任务或保存业务状态。ProgressProps 公开导出。
+- [Toast / ToastProvider / useToast](components/Toast.md)：统一 Radix 短消息及容器。根配置 ToastProvider，duration 默认 5000ms；`toast(message,{tone?:'neutral'|'positive'})` 返回 id，`dismiss(id)` 关闭。最多 3 条，超出淘汰最旧；活动相同文本+tone 合并，不续时/重播，空白忽略。悬停/聚焦/窗口失焦暂停，出现不移焦点；F8 进入通知，聚焦通知时 Esc 只关当前条。与 Dialog 共存时稳定容器移入当前焦点范围，不重建消息；计时清理由 Radix 管理。ToastProps/ToastProviderProps/ToastOptions/ToastApi 均公开。
 - ThemeProvider/useTheme/ThemeToggle：light/dark/system；实际明暗改变时短暂过渡语义颜色，初始加载与 reduced-motion 不播放主题过渡。Text/Stack/Inline/Divider/Panel：基础组合。
 
 ## 页面模式
@@ -46,6 +49,7 @@ PatternCard 是模板入口的结构缩略图，不是产品截图。CodeBlock/S
 ## 相同功能，唯一实现
 保存入口 → ActionButton action="save"；删除入口 → action="delete"；新建 → action="create"。
 动作菜单中的语义项 → MenuItem.action → 同一 actionRegistry；menuitem 使用 Radix Item，不在其中嵌套按钮。DropdownMenu / ContextMenu 各自负责普通触发 / 右键触发，页面生成一次动作配置供二者使用。
+加载图形 → Spinner；受控进度 → Progress；短暂成功/普通反馈 → ToastProvider + useToast。持久错误及必要重试 → Notice + ActionButton；同一结果由 Toast 播报时，对应可见 Notice 使用 announce=false。模拟任务的状态、计时器与失效回调清理属于 UI Lab，不进入 core。
 文案可以“保存设置”“保存记录”，业务函数可以不同，但不能另做控件视觉实现。
 导航/一般开关面板等非业务动作 → Button 或已有页面模式。
 

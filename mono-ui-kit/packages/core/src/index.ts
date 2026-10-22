@@ -8,3 +8,6 @@ export * from './extensions/Tooltip.js';
 export * from './extensions/DropdownMenu.js';
 export * from './extensions/ContextMenu.js';
 export type {MenuItem} from './menu-items.js';
+export * from './extensions/Spinner.js';
+export * from './extensions/Progress.js';
+export * from './extensions/Toast.js';

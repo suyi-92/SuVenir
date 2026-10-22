@@ -23,7 +23,7 @@
   --ui-shadow:none;
   --ui-menu-shadow:0 8px 24px #00000012,0 1px 4px #0000000a;
   --ui-dialog-shadow:0 16px 60px #00000026,0 2px 8px #0000000a;
-  --ui-layer-dialog:50; --ui-layer-menu:60;
+  --ui-layer-dialog:50; --ui-layer-menu:60; --ui-layer-toast:70;
   --ui-font:'Segoe UI Variable Text','Segoe UI',-apple-system,BlinkMacSystemFont,'Noto Sans CJK SC','Microsoft YaHei',sans-serif;
   --ui-mono:'Cascadia Code','Consolas',monospace;
   --ui-space-1:4px; --ui-space-2:8px; --ui-space-3:12px; --ui-space-4:16px;

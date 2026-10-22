@@ -1,6 +1,30 @@
 # 当前验证状态
 
-## 2026-10-22 · ContextMenu 与项目行接入（最新实际执行）
+## 2026-10-22 · Spinner / Progress / Toast 与模拟任务（最新实际执行）
+
+从 Button loading 提取共享 Spinner，按钮原尺寸、文字占位、禁用和 aria-busy 保留；独立加载提供 status 说明，装饰形式不重复播报。Progress 使用 Radix `1.2.1`，受控展示确定/未知进度，有限值限制范围、非有限值为未知，无效 max 回退 100。Toast 使用 Radix `1.3.1`，统一 Provider/容器/useToast，默认 5 秒、最多三条、活动同文同 tone 合并且不续时，手动/接口关闭、悬停/焦点暂停及卸载清理；出现不抢焦点，F8 和 Esc、Dialog 与菜单共存保持可用。锁文件只新增这两个包，没有升级旧包。
+
+UI Lab → 组件实验室 → 状态与反馈增加明确标注的模拟任务：准备、确定进度、成功、失败、取消和重启；状态、单个定时器和代次隔离留在应用，取消/重启/离页后旧回调不会更新或发完成通知。没有真实下载、扫描、文件操作或新任务平台。复制项目名称等待剪贴板 Promise 成功才显示 Toast，失败使用独立可重试 Notice；读取异常/未保存记录和设置失败保持持久 Notice，成功不会覆盖。设置失败 Notice 现在跨页保留，原最新草稿与重试行为继续验证。模拟成功 Notice 设置 announce=false，由 Toast 单次播报。
+
+| 检查 | 本轮实际结果 |
+| --- | --- |
+| `npm.cmd run verify`（包含 `npm test`） | 通过：归属报告、core/UI Lab 类型检查、**52/52 Node 测试**、组件及完整 Vite 构建。[日志](../.local/feedback/output/verify.log)。 |
+| `node scripts/check-ui.mjs --strict` | 通过，无平行基础组件、深层源码导入或页面视觉覆盖。[日志](../.local/feedback/output/ownership-strict.log)。 |
+| 相关 E2E（4 workers） | **42/42（18.6s）**，覆盖新增反馈/模拟任务、原项目动作/右键及设置精修回归。[日志](../.local/feedback/output/related-final.log)。 |
+| 完整 `test:e2e`（实际 Playwright CLI，4 workers） | **189/189（1.2m）**；保留原 175 项，新增 14 项，无跳过或自动重试。选择控件、勾选、菜单、Select/Dialog、焦点、数据读写保护与设置回归全部保留。[日志](../.local/feedback/output/e2e-full.log)。 |
+| 新增行为 | Button loading 前后尺寸与语义；独立 Spinner；Progress 的 0/完成/越界/非有限值/无效 max；取消/重启/离页无旧回调完成通知；Toast 连续/合并/不续时、接口/手动关闭、暂停剩余时间、Provider 卸载、新 Provider 独立、polite、F8/逐层 Esc、Dialog 与两种菜单、焦点返回和锁清理；复制成功等待/失败重试与持久读取/记录/设置错误。正式入口为 feedback 与 simulated-task E2E。 |
+| `npm.cmd run test:package` | 物理 tgz 安装 → 测试版升级 dry-run/apply → 回退全部通过，各阶段类型/生产构建/明暗主题与 **23 个包内规范链接**通过。新增 Spinner/Progress/Toast/ToastProvider/useToast 及全部公开类型，验证 CSS/语义、按钮 busy、确定/未知进度、数量/重复/关闭/暂停、F8/Esc 和 polite。原 Page/选择/菜单/Dialog 检查保留；主版本和锁文件哈希未被消费检查修改，无源码 alias 或真实消费项目操作。[结果](../.local/package-consumer-fAfDr6/output/package-result.json)、[日志](../.local/feedback/output/package-check-final.log)。 |
+| 完整应用视觉与字体 | **12 张 PNG**：明暗 × 模拟进度、成功/失败、复制与未保存提示、Dialog 共存及 960×680 长中文；标准 1280×880。隔离 Chromium，静帧 reduced-motion，无产品字体或 CSS 覆盖，pageerror 为 0。另查看准备中、设置错误明暗临时截图。中文 Toast 节点 CDP 实测 Microsoft YaHei，无需安装字体或放松断言。[入口](../preview/index.html#feedback)、[采集记录](../.local/feedback/output/capture.json)。 |
+| Windows `npm.cmd run desktop:build` | 退出码 **0**；Vite、Rust release（15.09s）与 NSIS x64 打包成功。[日志](../.local/feedback/output/desktop-build.log)、[产物大小/时间/SHA-256](../.local/feedback/output/desktop-artifacts.json)。 |
+| 文档、锁文件与截图核对 | `git diff --check`、维护文档/预览本地目标、12 张 PNG 的格式与尺寸均通过；锁文件原有包条目未变化，只新增两个必要 Radix 包。[核对结果](../.local/feedback/output/review.json)。 |
+
+验证中修复了减少动态效果下未知进度动画的 CSS 优先级问题；静态 Spinner 对照改为装饰，实际准备中继续有独立说明。旧测试定位细化到对应错误/反馈 Notice，设置失败跨页断言加强为持久 Notice。键盘暂停检查在通知实际挂载后验证 F8/Tab 焦点，再推进时钟；物理包测试也显式推进 Radix 播报所需的两帧。没有删除行为断言、增加重试或改变产品以迎合错误断言。
+
+本轮 [EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe) **9,029,120 字节**（2026-10-22 20:35:57 +08:00），[NSIS 安装包](<../apps/ui-lab/src-tauri/target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>) **2,028,312 字节**（20:36:00 +08:00）。构建后只更新验证与截图索引，产品源码未再变化。API/类型/CHANGELOG/现有归属与实验室调用代码已更新；生成器恢复材料保留在 `.local/feedback/generator-recovery/`，不进入组件包。
+
+本轮未使用 Computer Use，未启动 EXE 操作 WebView2、进行原生 DPI/最小窗口/读屏器/真实剪贴板权限验收，也未安装、卸载或签名验收 NSIS。浏览器通过与桌面构建不代替这些原生验证。构建保留既存 STATIC_VCRUNTIME 弃用和 `__TAURI_BUNDLE_TYPE` 警告；未为消除警告升级无关依赖。没有发布组件、打标签或升级真实消费项目。视觉仍待用户确认；本阶段完成后停止。
+
+## 2026-10-22 · ContextMenu 与项目行接入（此前实际执行）
 
 新增共享 Radix ContextMenu `2.4.1`，锁文件只增加该包，复用已锁定的 Menu `2.2.1`。与 DropdownMenu 小范围共享 MenuItem 类型、actionRegistry 映射和视觉规则；两种菜单保留各自的触发与焦点机制。DataTable 仅新增可选 renderRow，组合原有真实 tr/td；UI Lab 每条项目的一份动作配置同时用于更多与右键菜单，复用现有详情、异步复制和删除确认。原 Checkbox、RadioGroup、Tooltip 和勾选行为继续保留。
 

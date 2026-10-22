@@ -56,12 +56,15 @@ try{
  const config=await json(path.join(root,'tsconfig.base.json'));config.compilerOptions.noEmit=true;config.include=['src','vite.config.ts'];await write(path.join(consumer,'tsconfig.json'),config);
  await write(path.join(consumer,'vite.config.ts'),`import {defineConfig} from 'vite';import react from '@vitejs/plugin-react';export default defineConfig({plugins:[react()],base:'./',build:{target:'es2022'}});\n`);
  await write(path.join(consumer,'index.html'),'<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"/><title>隔离真实包消费测试（非完整应用）</title></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>');
- await write(path.join(consumer,'src/main.tsx'),`import React,{StrictMode,useState} from 'react';import {createRoot} from 'react-dom/client';
-import {ActionButton,Badge,Button,Checkbox,ContextMenu,Dialog,DropdownMenu,IconButton,Page,Panel,RadioGroup,SelectField,Stack,Text,TextField,ThemeProvider,ThemeToggle,Tooltip,TooltipProvider,uiVersion,type SelectFieldProps,type CheckboxProps,type CheckboxState,type RadioGroupProps,type TooltipProps,type DropdownMenuProps,type ContextMenuProps,type ContextMenuItem,type MenuItem} from '@mono-ui/core';
+ await write(path.join(consumer,'src/main.tsx'),`import React,{StrictMode,useRef,useState} from 'react';import {createRoot} from 'react-dom/client';
+import {ActionButton,Badge,Button,Checkbox,ContextMenu,Dialog,DropdownMenu,IconButton,Page,Panel,Progress,RadioGroup,SelectField,Spinner,Stack,Text,TextField,ThemeProvider,ThemeToggle,Toast,ToastProvider,Tooltip,TooltipProvider,useToast,uiVersion,type SelectFieldProps,type CheckboxProps,type CheckboxState,type RadioGroupProps,type TooltipProps,type DropdownMenuProps,type ContextMenuProps,type ContextMenuItem,type MenuItem,type SpinnerProps,type ProgressProps,type ToastProps,type ToastProviderProps,type ToastOptions,type ToastApi} from '@mono-ui/core';
 import packageInfo from '@mono-ui/core/package.json';import '@mono-ui/core/styles.css';import '@mono-ui/core/tokens.css';
 const options:SelectFieldProps['options']=[{value:'desktop',label:'桌面应用'},{value:'tools',label:'效率工具'}];
 const choices:RadioGroupProps['options']=[{value:'summary',label:'包内摘要',description:'纵向单选说明'},{value:'locked',label:'包内禁用单选',disabled:true},{value:'detail',label:'包内完整说明'}];
 const checkboxLabel:CheckboxProps['label']='包内复选框';const tipSide:TooltipProps['side']='right';
+const spinner:SpinnerProps={label:'包内内容加载中',size:'sm'},progress:ProgressProps={label:'包内确定进度',value:25,max:50,description:'仅展示调用方数值'},toastOptions:ToastOptions={tone:'positive'},duration:ToastProviderProps['duration']=1000;
+const toastComponent:React.ComponentType<ToastProps>=Toast;if(typeof toastComponent!=='function')throw new Error('Missing public Toast export');
+function Feedback(){const {toast,dismiss}:ToastApi=useToast(),last=useRef('');return <Stack gap={4}><Spinner {...spinner}/><Progress {...progress}/><Progress label="包内未知进度" value={null}/><Button loading size="sm">包内加载按钮</Button><Button onClick={()=>{last.current=toast('包内短通知',toastOptions);toast('包内短通知',toastOptions);}}>包内发送通知</Button><Button onClick={()=>{for(let index=1;index<=4;index++)toast('包内连续通知 '+index);}}>包内连续通知</Button><Button onClick={()=>dismiss(last.current)}>包内接口关闭通知</Button></Stack>;}
 function Consumer(){const [open,setOpen]=useState(false),[name,setName]=useState('tgz 字段'),[kind,setKind]=useState('desktop');
 const [checked,setChecked]=useState<CheckboxState>('indeterminate'),[display,setDisplay]=useState('summary'),[formResult,setFormResult]=useState(''),[menuCount,setMenuCount]=useState(0);
 const actions:DropdownMenuProps['items']=[{id:'open',label:'从消费包菜单打开弹窗',onSelect:()=>setOpen(true)},{id:'locked',label:'包内禁用菜单项',disabled:true,onSelect:()=>setMenuCount(100)},{id:'copy',action:'copy',onSelect:()=>setMenuCount(n=>n+1)},{id:'separator',type:'separator'},{id:'delete',action:'delete',onSelect:()=>setMenuCount(n=>n+1)}];
@@ -76,9 +79,10 @@ return <Page narrow><Panel title="隔离真实包消费测试（非完整应用�
 <Tooltip content="包内说明提示" side={tipSide}><IconButton label="包内提示触发器" icon="info"/></Tooltip>
 <DropdownMenu trigger={<IconButton label="包内更多操作" icon="more"/>} tooltip="包内菜单提示" items={actions}/><output aria-label="包内菜单次数">{menuCount}</output>
 <ContextMenu label={contextLabel} items={contextItems} trigger={<div tabIndex={0} aria-label="包内右键区域"><Text>在此右键或使用菜单键</Text></div>}/>
+<Feedback/>
 <Dialog open={open} onOpenChange={setOpen} title="消费包 Portal" footer={<ActionButton action="cancel" onClick={()=>setOpen(false)}/>}><Stack gap={4}><TextField label="包内弹窗名称" autoFocus/><SelectField label="包内弹窗类型" value={kind} onValueChange={setKind} options={options}/>{Array.from({length:40},(_,index)=><Text key={index}>包内弹窗长内容 {index+1}</Text>)}</Stack></Dialog>
 </Stack></Panel><Stack gap={5}>{Array.from({length:60},(_,index)=><Text key={index}>包内独立 Page 长内容 {index+1}</Text>)}<Text>消费 Page 末尾</Text></Stack></Page>;}
-createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><TooltipProvider><Consumer/></TooltipProvider></ThemeProvider></StrictMode>);\n`);
+createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><TooltipProvider><ToastProvider duration={duration}><Consumer/></ToastProvider></TooltipProvider></ThemeProvider></StrictMode>);\n`);
 
  const install=label=>npm(`install-${label}`,['install','--prefer-offline','--ignore-scripts','--no-audit','--no-fund','--workspaces=false'],consumer);
  const build=label=>npm(`build-${label}`,['run','build'],consumer);
@@ -108,6 +112,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
   // A flex item blockifies inline-flex; both computed values indicate the actual shared CSS.
   assert.ok(['flex','inline-flex'].includes(await page.getByRole('button',{name:'消费包保留焦点'}).evaluate(element=>getComputedStyle(element).display)));
   assert.ok(await field.evaluate(element=>getComputedStyle(element).getPropertyValue('--ui-control').trim()));
+  await page.clock.install();
   for(const theme of ['light','dark']){
    if(theme==='dark')await page.getByRole('button',{name:'切换深色模式'}).click();
    const checkbox=page.getByRole('checkbox',{name:'包内复选框',exact:true});
@@ -158,8 +163,20 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
    await page.keyboard.press('Escape');await page.locator('.ui-dialog').waitFor({state:'detached'});
    assert.equal(await page.locator('body').getAttribute('data-scroll-locked'),null);
    assert.notEqual(await page.locator('body').evaluate(element=>getComputedStyle(element).overflow),'hidden');
+   const spinner=page.getByRole('status').filter({hasText:'包内内容加载中'});await spinner.waitFor();assert.equal(await spinner.locator('.ui-spinner').evaluate(el=>getComputedStyle(el).position),'static');assert.equal(await spinner.locator('.ui-spinner').evaluate(el=>getComputedStyle(el).width),'12px');
+   const progress=page.getByRole('progressbar',{name:'包内确定进度',exact:true});assert.equal(await progress.getAttribute('aria-valuenow'),'25');assert.equal(await progress.getAttribute('aria-valuemax'),'50');assert.equal(await progress.getAttribute('aria-valuetext'),'50%');assert.equal(await page.getByRole('progressbar',{name:'包内未知进度'}).getAttribute('aria-valuenow'),null);
+   const loading=page.getByRole('button',{name:'包内加载按钮',exact:true});assert.equal(await loading.isDisabled(),true);assert.equal(await loading.getAttribute('aria-busy'),'true');assert.equal(await loading.getByRole('status').count(),0);
+   await page.clock.pauseAt(new Date(await page.evaluate(()=>Date.now()+1000)));
+   const send=page.getByRole('button',{name:'包内发送通知',exact:true});await send.click();await page.locator('.ui-toast').waitFor();assert.equal(await page.locator('.ui-toast').count(),1);await focused(send);
+   // Radix inserts polite announcement text after two animation frames.
+   await page.clock.runFor(50);assert.equal(await page.getByRole('status').filter({hasText:'包内短通知'}).getAttribute('aria-live'),'polite');
+   await page.clock.runFor(350);await page.locator('.ui-toast').hover();await page.clock.runFor(2000);assert.equal(await page.locator('.ui-toast').count(),1);await page.mouse.move(1,1);await page.clock.runFor(601);await page.locator('.ui-toast').waitFor({state:'detached'});
+   await send.click();await page.getByRole('button',{name:'包内接口关闭通知',exact:true}).click();assert.equal(await page.locator('.ui-toast').count(),0);
+   await page.getByRole('button',{name:'包内连续通知',exact:true}).click();assert.deepEqual(await page.locator('.ui-toast-message').allTextContents(),['包内连续通知 2','包内连续通知 3','包内连续通知 4']);
+   await page.keyboard.press('F8');await page.keyboard.press('Tab');assert.equal(await page.locator('.ui-toast').evaluateAll(els=>els.some(el=>el.contains(document.activeElement))),true);await page.keyboard.press('Escape');assert.equal(await page.locator('.ui-toast').count(),2);
+   while(await page.getByRole('button',{name:/^关闭通知：包内连续通知/}).count())await page.getByRole('button',{name:/^关闭通知：包内连续通知/}).first().click();assert.equal(await page.locator('.ui-toast').count(),0);await page.clock.resume();
   }
-  assert.deepEqual(errors,[]);await context.close();records.push({label:`browser-${label}`,version:expected,errors,checks:'exports/types/CSS/docs, physical tgz install, Checkbox/RadioGroup form and keyboard, Tooltip/DropdownMenu/ContextMenu portals/actions/Dialog handoff, native context keys and focus return, standalone long Page, Dialog scrolling/lock, focus and themes'});console.log(`PASS browser-${label}: ${expected}`);
+  assert.deepEqual(errors,[]);await context.close();records.push({label:`browser-${label}`,version:expected,errors,checks:'exports/types/CSS/docs, physical tgz install, Checkbox/RadioGroup form and keyboard, Tooltip/DropdownMenu/ContextMenu portals/actions/Dialog handoff, context keys and focus return, Spinner semantics/Button loading, determinate/unknown Progress, Toast dedup/bursts/close/pause/keyboard, standalone long Page, Dialog scrolling/lock, focus and themes'});console.log(`PASS browser-${label}: ${expected}`);
  };
  await install('a');await build('a');
  let previewLog='';preview=spawn(process.execPath,[path.join(consumer,'node_modules/vite/bin/vite.js'),'preview','--host','127.0.0.1','--port','5186','--strictPort'],{cwd:consumer,windowsHide:true,stdio:'pipe'});

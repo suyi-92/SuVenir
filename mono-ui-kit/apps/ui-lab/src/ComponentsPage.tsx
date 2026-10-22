@@ -1,11 +1,12 @@
 import React,{useState} from 'react';
 import {
  ActionButton,Badge,Button,CardGrid,Checkbox,CodeBlock,ContextMenu,DataTable,DetailHeader,DetailList,Dialog,Divider,DropdownMenu,EmptyState,Icon,IconButton,
- Inline,ItemIdentity,Notice,Page,PageHeader,Panel,SearchField,SegmentedControl,SelectField,SettingRow,
- RadioGroup,SplitView,Stack,SwatchGrid,TabBar,Text,TextArea,TextField,ThemeToggle,Toggle,Toolbar,Tooltip,useTheme,
+ Inline,ItemIdentity,Notice,Page,PageHeader,Panel,Progress,SearchField,SegmentedControl,SelectField,SettingRow,
+ RadioGroup,Spinner,SplitView,Stack,SwatchGrid,TabBar,Text,TextArea,TextField,ThemeToggle,Toggle,Toolbar,Tooltip,useTheme,useToast,
  type ActionKind,type ButtonVariant,type CheckboxState,type Column,type IconName,type ThemeMode,
 } from '@mono-ui/core';
 import {initialRecords,type ProjectRecord} from './model.mjs';
+import {SimulatedTask} from './SimulatedTask.js';
 
 const sections=[['buttons','按钮'],['fields','输入与搜索'],['selection','选择与切换'],['feedback','状态与反馈'],['overlays','提示与浮层'],['display','文字与图标'],['layout','排列与分组'],['data','数据展示']] as const;
 const variants=['primary','secondary','ghost','danger'] as const;
@@ -13,6 +14,8 @@ const variantNames={primary:'主要操作',secondary:'次要操作',ghost:'轻�
 const icons:IconName[]=['grid','layers','layout','settings','search','plus','arrow','chevron','check','close','sun','moon','monitor','folder','file','clock','code','trash','save','refresh','copy','download','info','link','sliders','more'];
 
 export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;notice:string}){
+ const {toast}=useToast();
+ const [progressValue,setProgressValue]=useState('35'),[progressUnknown,setProgressUnknown]=useState(false);
  const [label,setLabel]=useState('继续'),[variant,setVariant]=useState<ButtonVariant>('primary');
  const [disabled,setDisabled]=useState(false),[loading,setLoading]=useState(false);
  const [query,setQuery]=useState(''),[emptySelect,setEmptySelect]=useState('');
@@ -181,6 +184,10 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
    </section>
    <section id="lab-feedback" className="lab-section" aria-label="状态与反馈示例">
     <Stack gap={5}>
+     <SimulatedTask/>
+     <Panel title="Spinner / 内容加载" description="与按钮使用相同图形；独立加载必须提供说明，按钮内部与下列静态尺寸对照只作装饰。"><Inline gap={6} wrap><Inline gap={3}><Spinner size="sm" decorative/><Text size="small">小 · 12px</Text></Inline><Inline gap={3}><Spinner decorative/><Text size="small">默认 · 16px</Text></Inline><Inline gap={3}><Spinner size="lg" decorative/><Text size="small">大 · 24px</Text></Inline></Inline></Panel>
+     <Panel title="Progress / 受控进度" description="有限数值限制在 0 到 max；未知或非有限值不显示百分比，无效 max 使用 100。"><Stack gap={4}><Inline gap={3} wrap><TextField label="示例进度值" type="number" value={progressValue} onChange={event=>setProgressValue(event.target.value)}/><Checkbox label="进度未知" checked={progressUnknown} onCheckedChange={value=>setProgressUnknown(value===true)}/></Inline><Progress label="受控示例进度" value={progressUnknown||progressValue===''?null:Number(progressValue)} description="可以输入负数或超过 100 的值观察边界。"/><Progress label="尚未开始" value={0}/><Progress label="已经完成" value={100}/></Stack></Panel>
+     <Panel title="Toast / 短消息" description="最多显示 3 条；活动中的相同消息合并且不延长计时。悬停、聚焦和窗口失焦时暂停，按 F8 进入通知。"><Inline gap={3} wrap><Button onClick={()=>toast('这是共享 Toast 的短消息。')}>发送示例通知</Button><Button onClick={()=>{for(let index=1;index<=4;index++)toast(`连续通知 ${index}：仅用于展示数量限制。`);}}>连续发送四条</Button><Button onClick={()=>toast('包含较长中文名称与完整说明的短消息会自然换行，不遮挡窗口之外的内容。',{tone:'positive'})}>发送长中文通知</Button></Inline></Panel>
      <Panel title="Badge / 状态标签"><Inline gap={3} wrap><Badge>草稿</Badge><Badge tone="positive">进行中</Badge><Badge tone="accent">新能力</Badge><Badge tone="danger">需要处理</Badge></Inline></Panel>
      <Panel title="Notice / 通知" description="按情况使用语义颜色；标题强调关键结果，正文保留原因与下一步。下列为静态示例。"><Stack gap={3}>
       <Notice announce={false} title="普通提示">内容仅保存在当前设备。</Notice>

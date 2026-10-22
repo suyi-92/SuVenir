@@ -45,8 +45,8 @@ for(const theme of ['light','dark'] as const){
    await expect(page.getByRole('alert')).toHaveText('设置已应用，但本地保存失败。');await expect(page.locator('.ui-workspace')).toContainText('已应用但未保存');
    expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('mono-preferences')!).workspace)).toBe('已持久化的工作区');
    // Replace ordinary feedback as well as clearing it by navigation.
-   await navigate(page,'组件实验室');await page.getByTestId('preview-text').click();await expect(page.getByRole('status')).toBeVisible();
-   await navigate(page,'设置');await expect(page.getByRole('alert')).toHaveCount(0);await expect(page.getByRole('status')).toHaveCount(0);
+   await navigate(page,'组件实验室');await page.getByTestId('preview-text').click();await expect(page.getByRole('status').filter({hasText:'预览按钮已触发；调用方负责业务逻辑。'})).toBeVisible();
+   await navigate(page,'设置');await expect(page.getByRole('alert')).toHaveText('设置已应用，但本地保存失败。');await expect(page.getByRole('status')).toHaveCount(0);
    await expect(field).toHaveValue('已应用但未保存');await expect(save).toBeEnabled();await expect(page.locator('.lab-settings-actions')).toContainText('本地保存失败');
    await field.fill('最新希望保存的工作区');await page.getByRole('switch',{name:'紧凑列表',exact:true}).check();await page.getByRole('switch',{name:'显示 UI 版本',exact:true}).uncheck();
    // Another failure must also keep the newest applied values when the page remounts.

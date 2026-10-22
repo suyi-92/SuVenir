@@ -52,8 +52,28 @@ p,h1,h2,h3,pre { margin:0; }
 .ui-button[data-treatment=text] { height:auto; min-height:22px; padding:0; border:0; border-radius:3px; box-shadow:none; color:var(--ui-text); justify-content:flex-start; }
 .ui-button[data-treatment=text]:hover:not(:disabled) { background:transparent; text-decoration:underline; text-underline-offset:3px; }
 .ui-button[data-treatment=text]:focus-visible { box-shadow:var(--ui-field-ring) var(--ui-field-halo); }
-.ui-spinner { position:absolute; width:16px; height:16px; border:1.5px solid currentColor; border-right-color:transparent; border-radius:50%; animation:ui-spin .7s linear infinite; }
+.ui-button-spinner { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; pointer-events:none; }
+.ui-loading { display:inline-flex; flex:none; align-items:center; justify-content:center; vertical-align:middle; }
+.ui-spinner { display:block; width:16px; height:16px; border:1.5px solid currentColor; border-right-color:transparent; border-radius:50%; animation:ui-spin .7s linear infinite; }
+.ui-loading[data-size=sm] .ui-spinner { width:12px; height:12px; }
+.ui-loading[data-size=lg] .ui-spinner { width:24px; height:24px; border-width:2px; }
 @keyframes ui-spin { to { transform:rotate(360deg); } }
+.ui-progress-group { display:flex; flex-direction:column; gap:8px; min-width:0; width:100%; }
+.ui-progress-heading { display:flex; gap:12px; justify-content:space-between; align-items:baseline; }
+.ui-progress-heading>:last-child { flex:none; }
+.ui-progress { height:6px; width:100%; overflow:hidden; border-radius:var(--ui-radius-sm); background:var(--ui-selected); }
+.ui-progress-indicator { height:100%; width:100%; background:var(--ui-text); transition:transform .16s ease-out; }
+.ui-progress-indicator[data-state=indeterminate] { width:35%; animation:ui-progress-travel 1.5s ease-in-out infinite alternate; }
+@keyframes ui-progress-travel { from { transform:translateX(0); } to { transform:translateX(185%); } }
+.ui-toast-viewport { position:fixed; right:16px; bottom:16px; z-index:var(--ui-layer-toast); display:flex; flex-direction:column; gap:8px; width:min(360px,calc(100vw - 32px)); max-height:calc(100dvh - 32px); overflow:auto; padding:0; margin:0; list-style:none; pointer-events:none; }
+.ui-toast-viewport:empty { display:none; }
+.ui-toast { display:flex; flex:none; align-items:flex-start; gap:10px; padding:12px; border:1px solid var(--ui-border-strong); border-radius:var(--ui-radius-md); background:var(--ui-surface); color:var(--ui-text); box-shadow:var(--ui-menu-shadow); pointer-events:auto; font-size:var(--ui-small-font); line-height:var(--ui-small-line); }
+.ui-toast>svg { flex:none; margin-top:3px; color:var(--ui-secondary); }
+.ui-toast[data-tone=positive]>svg { color:var(--ui-positive); }
+.ui-toast-message { flex:1; min-width:0; overflow-wrap:anywhere; }
+.ui-toast>.ui-button { margin-top:-3px; margin-right:-3px; }
+.ui-dialog>.ui-toast-host { flex:none; min-height:0; }
+.ui-dialog .ui-toast-viewport { position:static; width:auto; max-height:160px; margin:0 16px 16px; }
 
 .ui-badge { display:inline-flex; align-items:center; width:fit-content; max-width:100%; flex-shrink:0; gap:6px; padding:2px 7px; border-radius:5px; background:var(--ui-subtle); border:1px solid transparent; color:var(--ui-secondary); font-size:var(--ui-meta-font); font-weight:400; line-height:var(--ui-meta-line); white-space:nowrap; }
 .ui-badge[data-tone=positive] { color:var(--ui-positive); background:var(--ui-positive-bg); border-color:transparent; }
@@ -533,4 +553,4 @@ p,h1,h2,h3,pre { margin:0; }
   .ui-button:disabled,.ui-input:disabled,.ui-input[data-disabled] { color:GrayText; border-color:GrayText; }
   .ui-table tr[data-selected] { outline:1px solid Highlight; }
 }
-@media(prefers-reduced-motion:reduce) { *,*::before,*::after { animation-duration:.001ms!important; transition:none!important; scroll-behavior:auto!important; } }
+@media(prefers-reduced-motion:reduce) { *,*::before,*::after { animation-duration:.001ms!important; transition:none!important; scroll-behavior:auto!important; } .ui-spinner,.ui-progress-indicator[data-state=indeterminate] { animation:none; } }

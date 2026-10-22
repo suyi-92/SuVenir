@@ -3,6 +3,7 @@ import * as SelectPrimitive from '@radix-ui/react-select';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { Icon, type IconName } from './icons.js';
 import {captureReturnFocus,restoreReturnFocus} from './menu-focus.js';
+import {Spinner} from './extensions/Spinner.js';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 export type ButtonProps = Omit<React.ComponentPropsWithRef<'button'>, 'className' | 'style'> & {
@@ -14,7 +15,7 @@ export function Button({variant='secondary', size='md', icon, loading=false, ful
   return <button {...props} type={type} className="ui-button" data-variant={variant} data-treatment={treatment} data-size={size} data-full={fullWidth || undefined}
     disabled={disabled || loading} data-loading={loading || undefined} aria-busy={loading || undefined}>
     <span className="ui-button-content">{icon && <Icon name={icon} size={16}/>}{children!=null&&<span className="ui-button-label">{children}</span>}</span>
-    {loading && <span className="ui-spinner" aria-hidden="true"/>}
+    {loading && <span className="ui-button-spinner"><Spinner decorative/></span>}
   </button>;
 }
 export type ActionKind = 'create' | 'save' | 'delete' | 'cancel' | 'confirm' | 'refresh' | 'copy';

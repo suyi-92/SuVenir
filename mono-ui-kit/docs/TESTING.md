@@ -33,3 +33,9 @@
 `action-overlays.spec.ts` 使用真实 React/Radix 行为夹具检查 Tooltip 的延迟、独立名称/说明、ref/事件、Space、Esc、禁用；DropdownMenu 的键盘/禁用/单次回调、语义动作/分隔线、焦点返回、菜单打开 Dialog、Dialog 内菜单/嵌套 Esc/遮罩保护、共用 Tooltip、卸载清理及 960×680 边缘与长中文。`project-actions.spec.ts` 在完整应用明暗主题检查勾选与更多菜单独立、直接查看入口、详情/删除确认焦点、删除 key 清理；延迟 clipboard Promise 和失败注入确认成功反馈只在实际完成后显示，未保存 Notice 不被覆盖。保留原选择控件及 Select/Dialog 全套回归；更新图标数量断言仅因新增共享 more 图标。
 
 `context-menu.spec.ts` 验证原生鼠标右键、Shift+F10 / 菜单键、方向/Home/End/禁用跳过/单次选择、独立 click、菜单与 Dialog 焦点交接、取消删除、Dialog 内菜单/内层 Dialog/逐层 Esc/遮罩保护、目标删除/卸载后的后备焦点及锁清理；明暗 960×680 四角避让与长中文、区域内/外输入保留未取消的原生 contextmenu。`project-context-menu.spec.ts` 验证完整应用明暗中同一份菜单动作、checkedKeys 独立、名称直接查看、合法 table/tr/td、单行删除与取消、真实复制 Promise、删除后焦点、实验室组合。两者由现有 test:e2e 自动发现。test:package 同时使用 ContextMenu/ContextMenuProps/ContextMenuItem/MenuItem 公共导出，在物理 tgz 安装、升级和回退的每阶段检查 CSS、Portal、禁用项、单次动作、原生键盘和 Dialog 焦点交接；不操作真实消费项目。
+
+`feedback.spec.ts` 使用同一真实行为夹具验证 Button loading 前后 sm/md/图标按钮的尺寸、名称/禁用/busy 与装饰语义；独立 Spinner 的三种尺寸和 status；Progress 的 0/完成/越界/非有限值/无效 max、未知 ARIA 与说明。Toast 覆盖连续四条保留最新三条、同文合并不续时/不重播、手动/接口关闭、不移焦点、悬停/聚焦暂停剩余时间、Provider 卸载、新 Provider 独立计时、Dialog 内 F8/逐层 Esc、两种菜单发送一次后的焦点和锁清理。明暗 960×680 长中文、减少动态效果使用真实 DOM/CSS 断言；不会删除断言或增加重试掩盖失败。测试使用 Playwright clock 控制时间，键盘入口在通知真正挂载后验证焦点。
+
+`simulated-task.spec.ts` 在完整 UI Lab 检查准备未知、确定进度、取消后无完成通知、运行中重启的代次隔离、失败持久/重试、离页清理，以及完成 Notice 与 Toast 只有一处播报。明暗复制 Promise 成功等待/失败重试与记录未保存、设置失败 Notice 共存；另验证记录读取异常时复制成功也保留错误和重新读取入口。原 polish-finish 设置回归加强为跨页仍有持久 Notice，保存最新草稿/重试与持久化断言保留。
+
+真实包消费同时导入 Spinner/Progress/Toast/ToastProvider/useToast 及其全部公开类型；每次物理 tgz 安装、升级、回退都验证独立加载 CSS/语义、按钮 busy、确定/未知进度、Toast 单次 polite 播报、数量/重复/接口和手动关闭、暂停及 F8/Esc。测试版只写隔离 `.local/package-consumer-*`，不发布或升级真实项目。

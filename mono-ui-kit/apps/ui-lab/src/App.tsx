@@ -1,9 +1,9 @@
-import React,{useEffect,useState} from 'react';
+import React,{useEffect,useRef,useState} from 'react';
 import {
  ActionButton,AppShell,Badge,Button,CardGrid,CodeBlock,ContextMenu,DataTable,DetailList,Dialog,Divider,DropdownMenu,
  EmptyState,Icon,IconButton,Inline,ItemIdentity,Notice,Page,PageHeader,Panel,PatternCard,SearchField,
  SegmentedControl,SelectField,SettingRow,Stack,TabBar,Text,TextArea,TextField,
- ThemeProvider,Toggle,Toolbar,TooltipProvider,uiVersion,useTheme,
+ ThemeProvider,ToastProvider,Toggle,Toolbar,TooltipProvider,uiVersion,useTheme,useToast,
  type Column,type MenuItem,type NavigationItem,type ThemeMode,
 } from '@mono-ui/core';
 import {filterRecords,formatLocalDate,loadRecords,recordsStorageKey,restoreDefaultRecords,validateName,type ProjectRecord} from './model.mjs';
@@ -16,8 +16,11 @@ const statusTone={active:'positive',draft:'neutral',archived:'neutral'} as const
 const read=(key:string)=>{try{return localStorage.getItem(key);}catch{return null;}};
 const write=(key:string,value:unknown)=>{try{localStorage.setItem(key,JSON.stringify(value));return true;}catch{return false;}};
 function loadPreferences(){try{const v=JSON.parse(read('mono-preferences')??'{}');return {workspace:typeof v.workspace==='string'?v.workspace:'个人工作区',compact:!!v.compact,showVersion:v.showVersion!==false};}catch{return {workspace:'个人工作区',compact:false,showVersion:true};}}
-export function App(){return <ThemeProvider><TooltipProvider><Workbench/></TooltipProvider></ThemeProvider>;}
+export function App(){return <ThemeProvider><TooltipProvider><ToastProvider><Workbench/></ToastProvider></TooltipProvider></ThemeProvider>;}
 function Workbench(){
+ const {toast,dismiss}=useToast();
+ const copyToast=useRef('');
+ const [copyError,setCopyError]=useState<ProjectRecord|null>(null);
  const [view,setView]=useState<View>('projects');
  const [recordsLoad,setRecordsLoad]=useState(()=>loadRecords());
  const [records,setRecords]=useState<ProjectRecord[]>(()=>recordsLoad.records);
@@ -39,8 +42,9 @@ function Workbench(){
  const navigate=(id:string)=>{setView(id as View);setNotice('');};
  const feedback=(message:string,isError=false)=>{setNotice(message);setFailed(isError);};
  const copyProjectName=async(record:ProjectRecord)=>{
-  try{await navigator.clipboard.writeText(record.name);feedback(`已复制项目名称：${record.name}`);}
-  catch{feedback('复制项目名称失败，请检查剪贴板权限后重试。',true);}
+  dismiss(copyToast.current);setCopyError(null);
+  try{await navigator.clipboard.writeText(record.name);copyToast.current=toast(`已复制项目名称：${record.name}`,{tone:'positive'});}
+  catch{setCopyError(record);}
  };
  useEffect(()=>{const listener=(event:KeyboardEvent)=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'&&!document.querySelector('[role="dialog"][data-state="open"]')){event.preventDefault();setView('projects');setTimeout(()=>document.querySelector<HTMLInputElement>('input[type="search"]')?.focus(),0);}};window.addEventListener('keydown',listener);return()=>window.removeEventListener('keydown',listener);},[]);
  const persist=(next:ProjectRecord[])=>{
@@ -119,7 +123,7 @@ function Workbench(){
   {view==='projects'&&<Page><PageHeader title="所有项目" actions={<ActionButton action="create" onClick={()=>setCreateOpen(true)}/>}/>
   <div className="lab-project-controls"><TabBar label="项目状态" value={status} onValueChange={changeStatus} items={[{value:'all',label:'全部项目',count:records.length},{value:'active',label:'进行中',count:records.filter(x=>x.status==='active').length},{value:'draft',label:'草稿',count:records.filter(x=>x.status==='draft').length},{value:'archived',label:'已归档'}]}/>
   <Toolbar trailing={<Text size="small" tone="muted">{visible.length} 个项目</Text>}><SearchField value={query} onValueChange={changeQuery} shortcut="Ctrl K"/><SelectField label="项目类型" hideLabel value={kind} onValueChange={changeKind} options={[{value:'all',label:'所有类型'},...['桌面应用','效率工具','组件库','项目模板'].map(x=>({value:x,label:x}))]}/></Toolbar></div>
-  <Stack gap={4}>{recordsNotice}{(recordsIssue||recordsSaveFailed)&&notice&&<Notice tone={failed?'danger':'positive'}>{notice}</Notice>}<Inline justify="between" wrap><Inline gap={3}><Text size="small">已选 {checkedKeys.length} 项</Text><Button size="sm" variant="ghost" disabled={!checkedKeys.length} onClick={()=>setCheckedKeys([])}>清除选择</Button></Inline><Text size="small" tone="muted">勾选示例 · 已归档项目不可选</Text></Inline>{list}<Text size="small" tone="muted">{recordsSummary}</Text></Stack></Page>}
+  <Stack gap={4}>{recordsNotice}{(recordsIssue||recordsSaveFailed)&&notice&&<Notice tone={failed?'danger':'positive'}>{notice}</Notice>}{copyError&&<Notice tone="danger"><Stack gap={3}><Text>复制项目名称失败，请检查剪贴板权限后重试。</Text><Inline><ActionButton action="copy" label="重试复制项目名称" onClick={()=>copyProjectName(copyError)}/></Inline></Stack></Notice>}<Inline justify="between" wrap><Inline gap={3}><Text size="small">已选 {checkedKeys.length} 项</Text><Button size="sm" variant="ghost" disabled={!checkedKeys.length} onClick={()=>setCheckedKeys([])}>清除选择</Button></Inline><Text size="small" tone="muted">勾选示例 · 已归档项目不可选</Text></Inline>{list}<Text size="small" tone="muted">{recordsSummary}</Text></Stack></Page>}
   <Dialog open={!!selectedRecord} onOpenChange={open=>{if(!open)setSelected(null);}} placement="side" title={selectedRecord?.name??'项目详情'} description={selectedRecord?.description||'暂无描述'} footer={<><ActionButton action="delete" label="删除项目" emphasis="subtle" onClick={()=>{if(selectedRecord)setDeleteTarget(selectedRecord);}}/><Button onClick={()=>setSelected(null)}>关闭</Button></>}>
    {selectedRecord&&<Stack gap={6}><Inline><Text size="small" tone="secondary">状态</Text><Badge tone={statusTone[selectedRecord.status]}>{statusLabel[selectedRecord.status]}</Badge></Inline><Divider/>
     <DetailList items={[{label:'项目类型',value:selectedRecord.kind},{label:'依赖版本',value:<Text size="mono">v{selectedRecord.version}</Text>},{label:'更新日期',value:selectedRecord.updated}]}/><Divider/>
@@ -184,7 +188,7 @@ export function SettingsPage({value,persistedValue=value,saveFailed=false,onSave
  const dirty=draft.workspace!==persistedValue.workspace||draft.compact!==persistedValue.compact||draft.showVersion!==persistedValue.showVersion;
  const submit=(e:React.FormEvent)=>{e.preventDefault();if(!draft.workspace.trim()){setError('请输入工作区名称。');document.getElementById('workspace-name')?.focus();return;}setError('');const next={...draft,workspace:draft.workspace.trim()};setDraft(next);onSave(next);};
  return <Page narrow><PageHeader title="设置" description="管理工作区与界面偏好。"/><form id="settings-form" onSubmit={submit} noValidate><Stack gap={8}>
- {notice&&<Notice tone={failed?'danger':'positive'}>{notice}</Notice>}
+ {saveFailed?<Notice tone="danger">设置已应用，但本地保存失败。</Notice>:notice&&<Notice tone={failed?'danger':'positive'}>{notice}</Notice>}
  <Panel title="工作区" surface="plain"><SettingRow label="工作区名称" description="显示在侧边栏，仅保存在当前设备。"><TextField id="workspace-name" label="工作区名称" hideLabel value={draft.workspace} maxLength={30} error={error} onChange={e=>{setDraft({...draft,workspace:e.target.value});setError('');}}/></SettingRow></Panel>
  <Panel title="外观与显示" surface="plain"><SettingRow label="界面主题" description="选择外观，立即应用到所有页面。"><SegmentedControl<ThemeMode> label="界面主题" value={mode} onValueChange={setMode} options={[{value:'light',label:'明亮',icon:'sun'},{value:'dark',label:'黑夜',icon:'moon'},{value:'system',label:'系统',icon:'monitor'}]}/></SettingRow>
  <SettingRow label="紧凑列表" description="减少行间距，显示更多项目。"><Toggle label="紧凑列表" checked={draft.compact} onCheckedChange={v=>setDraft({...draft,compact:v})}/></SettingRow>

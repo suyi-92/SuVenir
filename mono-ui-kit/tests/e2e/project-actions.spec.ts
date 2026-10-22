@@ -19,14 +19,14 @@ for(const theme of ['light','dark'] as const){
     Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:(value:string)=>{(window as any).copiedNames=[...((window as any).copiedNames??[]),value];return new Promise<void>(resolve=>(window as any).finishCopy=resolve);}}});
    });
    await more(page).click();await page.getByRole('menuitem',{name:'复制项目名称'}).click();await expect(page.getByText('已复制项目名称：Desktop Studio',{exact:true})).toHaveCount(0);
-   expect(await page.evaluate(()=>(window as any).copiedNames)).toEqual(['Desktop Studio']);await page.evaluate(()=>(window as any).finishCopy());await expect(page.getByRole('status')).toHaveText('已复制项目名称：Desktop Studio');
+   expect(await page.evaluate(()=>(window as any).copiedNames)).toEqual(['Desktop Studio']);await page.evaluate(()=>(window as any).finishCopy());await expect(page.locator('.ui-toast-message')).toHaveText('已复制项目名称：Desktop Studio');
    await page.evaluate(()=>{
     Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:()=>Promise.reject(new DOMException('Injected denied','NotAllowedError'))}});
     const original=Storage.prototype.setItem;Storage.prototype.setItem=function(key,value){if(key==='mono-records-v1')throw new DOMException('Injected save failure','QuotaExceededError');original.call(this,key,value);};
    });
    await more(page,'文件整理助手').click();await page.getByRole('menuitem',{name:'删除项目'}).click();await page.getByRole('button',{name:'确认删除'}).click();await expect(page.getByText('项目变更尚未保存到此设备',{exact:true})).toBeVisible();
-   await more(page).click();await page.getByRole('menuitem',{name:'复制项目名称'}).click();await expect(page.getByRole('alert')).toHaveText('复制项目名称失败，请检查剪贴板权限后重试。');await expect(page.getByText('已复制项目名称：Desktop Studio',{exact:true})).toHaveCount(0);await expect(page.getByRole('button',{name:'重试保存记录'})).toBeVisible();
-   await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:()=>Promise.resolve()}}));await more(page).click();await page.getByRole('menuitem',{name:'复制项目名称'}).click();await expect(page.getByRole('status').filter({hasText:'已复制项目名称：Desktop Studio'})).toBeVisible();await expect(page.getByText('项目变更尚未保存到此设备',{exact:true})).toBeVisible();
+   await more(page).click();await page.getByRole('menuitem',{name:'复制项目名称'}).click();await expect(page.getByRole('alert').filter({hasText:'复制项目名称失败'})).toContainText('复制项目名称失败，请检查剪贴板权限后重试。');await expect(page.getByRole('button',{name:'重试复制项目名称'})).toBeVisible();await expect(page.getByText('已复制项目名称：Desktop Studio',{exact:true})).toHaveCount(0);await expect(page.getByRole('button',{name:'重试保存记录'})).toBeVisible();
+   await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:()=>Promise.resolve()}}));await more(page).click();await page.getByRole('menuitem',{name:'复制项目名称'}).click();await expect(page.locator('.ui-toast-message')).toHaveText('已复制项目名称：Desktop Studio');await expect(page.getByText('项目变更尚未保存到此设备',{exact:true})).toBeVisible();
   });
   test('lab menu renders long Chinese and disabled items, combines with Dialog and disables its shared trigger',async({page})=>{
    await page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'组件实验室'}).click();

@@ -1,7 +1,7 @@
 /** Real React/Radix contract fixture. Served by Vite only in tests; not a product route. */
 import React,{StrictMode,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {ActionButton,AppShell,Button,Checkbox,ContextMenu,DataTable,Dialog,DropdownMenu,IconButton,Inline,Page,Panel,RadioGroup,SearchField,SelectField,Stack,Text,TextArea,TextField,ThemeProvider,Tooltip,TooltipProvider,type CheckboxState,type MenuItem} from '@mono-ui/core';
+import {ActionButton,AppShell,Button,Checkbox,ContextMenu,DataTable,Dialog,DropdownMenu,IconButton,Inline,Notice,Page,Panel,Progress,RadioGroup,SearchField,SelectField,Spinner,Stack,Text,TextArea,TextField,ThemeProvider,ToastProvider,Tooltip,TooltipProvider,useToast,type CheckboxState,type MenuItem} from '@mono-ui/core';
 import '@mono-ui/core/styles.css';
 
 const options=[{value:'alpha',label:'Alpha'},{value:'beta',label:'Beta'},{value:'locked',label:'Locked',disabled:true}];
@@ -125,5 +125,26 @@ function ContextContract(){
   <Dialog open={confirm} onOpenChange={setConfirm} title="右键删除确认" footer={<><ActionButton action="cancel" onClick={()=>setConfirm(false)}/><ActionButton action="delete" label="确认移除区域" onClick={()=>{setActions(n=>n+1);setMounted(false);setConfirm(false);}}/></>}><Text>取消时不删除区域。</Text></Dialog>
  </Stack>;
 }
-const content=params.get('case')==='scroll'?<ScrollContract/>:<Page narrow><Panel title="共享组件行为夹具（非完整应用）">{params.get('case')==='context'?<ContextContract/>:params.get('case')==='overlays'?<OverlayContract/>:params.get('case')==='selection'?<SelectionContract/>:params.get('case')==='table-checking'?<TableCheckingContract/>:params.get('case')==='form'?<FormContract/>:params.get('case')==='lifecycle'?<Lifecycle/>:<Fields/>}</Panel></Page>;
+function FeedbackControls(){
+ const {toast,dismiss}=useToast(),last=useRef('');
+ const [loading,setLoading]=useState(false),[open,setOpen]=useState(false),[message,setMessage]=useState('测试短消息');
+ const value=params.get('value'),max=params.get('max');
+ const send=()=>{last.current=toast(message,{tone:'positive'});};
+ return <Stack gap={4}>
+  <Checkbox label="加载按钮" checked={loading} onCheckedChange={value=>setLoading(value===true)}/>
+  <Inline wrap>{(['sm','md'] as const).map(size=><Button key={size} size={size} loading={loading} icon="save">{size} 保存原有文字占位</Button>)}<IconButton label="加载图标按钮" icon="refresh" loading={loading}/></Inline>
+  <Inline gap={4}><Spinner size="sm" label="小内容加载中"/><Spinner label="内容加载中"/><Spinner size="lg" label="大内容加载中"/></Inline>
+  <Progress label="契约进度" value={value===null||value==='null'?null:Number(value)} max={max===null?undefined:Number(max)} description="受控进度说明，不执行任务。"/>
+  <TextField label="通知内容" value={message} onChange={event=>setMessage(event.target.value)}/>
+  <Inline wrap><Button onClick={send}>发送通知</Button><Button onClick={()=>{for(let i=0;i<5;i++)send();}}>重复发送</Button><Button onClick={()=>{for(let i=1;i<=4;i++)toast(`连续消息 ${i}`);}}>连续发送</Button><Button onClick={()=>dismiss(last.current)}>通过接口关闭</Button><Button onClick={()=>setOpen(true)}>打开通知弹窗</Button></Inline>
+  <Notice tone="danger" title="持久错误">需要持续处理，不因成功通知消失。</Notice>
+  <DropdownMenu trigger={<Button>通知菜单</Button>} items={[{id:'notify',label:'从菜单发送通知',onSelect:send}]}/>
+  <Dialog open={open} onOpenChange={setOpen} title="通知共存弹窗"><Stack gap={4}><TextField label="通知弹窗字段" autoFocus/><Button onClick={()=>toast('弹窗内通知')}>发送弹窗通知</Button><DropdownMenu trigger={<Button>弹窗内通知菜单</Button>} items={[{id:'notify',label:'菜单内发送通知',onSelect:()=>toast('弹窗菜单通知')}]}/><ContextMenu label="通知右键菜单" trigger={<div tabIndex={0} aria-label="通知右键区域">弹窗内右键区域</div>} items={[{id:'notify',label:'右键发送通知',onSelect:()=>toast('弹窗右键通知')}]}/></Stack></Dialog>
+ </Stack>;
+}
+function FeedbackContract(){
+ const [mounted,setMounted]=useState(true);
+ return <Stack gap={4}><Button onClick={()=>setMounted(value=>!value)}>切换通知 Provider</Button>{mounted&&<ToastProvider duration={Number(params.get('duration')??1000)}><FeedbackControls/></ToastProvider>}</Stack>;
+}
+const content=params.get('case')==='scroll'?<ScrollContract/>:<Page narrow><Panel title="共享组件行为夹具（非完整应用）">{params.get('case')==='feedback'?<FeedbackContract/>:params.get('case')==='context'?<ContextContract/>:params.get('case')==='overlays'?<OverlayContract/>:params.get('case')==='selection'?<SelectionContract/>:params.get('case')==='table-checking'?<TableCheckingContract/>:params.get('case')==='form'?<FormContract/>:params.get('case')==='lifecycle'?<Lifecycle/>:<Fields/>}</Panel></Page>;
 createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><TooltipProvider>{content}</TooltipProvider></ThemeProvider></StrictMode>);
