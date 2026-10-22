@@ -57,7 +57,7 @@ try{
  await write(path.join(consumer,'vite.config.ts'),`import {defineConfig} from 'vite';import react from '@vitejs/plugin-react';export default defineConfig({plugins:[react()],base:'./',build:{target:'es2022'}});\n`);
  await write(path.join(consumer,'index.html'),'<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"/><title>隔离真实包消费测试（非完整应用）</title></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>');
  await write(path.join(consumer,'src/main.tsx'),`import React,{StrictMode,useRef,useState} from 'react';import {createRoot} from 'react-dom/client';
-import {ActionButton,Badge,Button,Checkbox,ContextMenu,Dialog,DropdownMenu,IconButton,Page,Panel,Progress,RadioGroup,SelectField,Spinner,Stack,Text,TextField,ThemeProvider,ThemeToggle,Toast,ToastProvider,Tooltip,TooltipProvider,useToast,uiVersion,type SelectFieldProps,type CheckboxProps,type CheckboxState,type RadioGroupProps,type TooltipProps,type DropdownMenuProps,type ContextMenuProps,type ContextMenuItem,type MenuItem,type SpinnerProps,type ProgressProps,type ToastProps,type ToastProviderProps,type ToastOptions,type ToastApi} from '@mono-ui/core';
+import {ActionButton,Badge,Button,Checkbox,ContextMenu,DataTable,Dialog,DropdownMenu,IconButton,Page,Panel,Progress,RadioGroup,SelectField,Spinner,Stack,Text,TextField,ThemeProvider,ThemeToggle,Toast,ToastProvider,Tooltip,TooltipProvider,useToast,uiVersion,type Column,type DataTableProps,type DataTableSort,type DataTableSorting,type SelectFieldProps,type CheckboxProps,type CheckboxState,type RadioGroupProps,type TooltipProps,type DropdownMenuProps,type ContextMenuProps,type ContextMenuItem,type MenuItem,type SpinnerProps,type ProgressProps,type ToastProps,type ToastProviderProps,type ToastOptions,type ToastApi} from '@mono-ui/core';
 import packageInfo from '@mono-ui/core/package.json';import '@mono-ui/core/styles.css';import '@mono-ui/core/tokens.css';
 const options:SelectFieldProps['options']=[{value:'desktop',label:'桌面应用'},{value:'tools',label:'效率工具'}];
 const choices:RadioGroupProps['options']=[{value:'summary',label:'包内摘要',description:'纵向单选说明'},{value:'locked',label:'包内禁用单选',disabled:true},{value:'detail',label:'包内完整说明'}];
@@ -65,6 +65,15 @@ const checkboxLabel:CheckboxProps['label']='包内复选框';const tipSide:Toolt
 const spinner:SpinnerProps={label:'包内内容加载中',size:'sm'},progress:ProgressProps={label:'包内确定进度',value:25,max:50,description:'仅展示调用方数值'},toastOptions:ToastOptions={tone:'positive'},duration:ToastProviderProps['duration']=1000;
 const toastComponent:React.ComponentType<ToastProps>=Toast;if(typeof toastComponent!=='function')throw new Error('Missing public Toast export');
 function Feedback(){const {toast,dismiss}:ToastApi=useToast(),last=useRef('');return <Stack gap={4}><Spinner {...spinner}/><Progress {...progress}/><Progress label="包内未知进度" value={null}/><Button loading size="sm">包内加载按钮</Button><Button onClick={()=>{last.current=toast('包内短通知',toastOptions);toast('包内短通知',toastOptions);}}>包内发送通知</Button><Button onClick={()=>{for(let index=1;index<=4;index++)toast('包内连续通知 '+index);}}>包内连续通知</Button><Button onClick={()=>dismiss(last.current)}>包内接口关闭通知</Button></Stack>;}
+type SortRow={id:string;name:string};
+const sortRows:readonly SortRow[]=Object.freeze([Object.freeze({id:'two-first',name:'项目 2'}),Object.freeze({id:'ten',name:'项目 10'}),Object.freeze({id:'two-second',name:'项目 2'})]);
+const sortColumns:readonly Column<SortRow>[]=[{key:'name',heading:'包内名称',sortable:true,cell:row=>row.name},{key:'id',heading:'记录标识',cell:row=>row.id}];
+const nameCollator=new Intl.Collator('zh-CN',{numeric:true});
+function SortingSample(){const [sort,setSort]=useState<DataTableSort|null>(null);const sorting:DataTableSorting={sort,onSortChange:setSort};
+// The consumer owns comparison and copy sorting; the package only renders the controlled state.
+const rows=sort?[...sortRows].sort((a,b)=>(sort.direction==='asc'?1:-1)*nameCollator.compare(a.name,b.name)):sortRows;
+const legacy:DataTableProps<SortRow>={rows:sortRows,columns:sortColumns,getKey:row=>row.id,caption:'包内旧表格'};
+return <Stack gap={4}><DataTable rows={rows} columns={sortColumns} getKey={row=>row.id} caption="包内排序表格" {...sorting}/><DataTable {...legacy}/></Stack>;}
 function Consumer(){const [open,setOpen]=useState(false),[name,setName]=useState('tgz 字段'),[kind,setKind]=useState('desktop');
 const [checked,setChecked]=useState<CheckboxState>('indeterminate'),[display,setDisplay]=useState('summary'),[formResult,setFormResult]=useState(''),[menuCount,setMenuCount]=useState(0);
 const actions:DropdownMenuProps['items']=[{id:'open',label:'从消费包菜单打开弹窗',onSelect:()=>setOpen(true)},{id:'locked',label:'包内禁用菜单项',disabled:true,onSelect:()=>setMenuCount(100)},{id:'copy',action:'copy',onSelect:()=>setMenuCount(n=>n+1)},{id:'separator',type:'separator'},{id:'delete',action:'delete',onSelect:()=>setMenuCount(n=>n+1)}];
@@ -80,6 +89,7 @@ return <Page narrow><Panel title="隔离真实包消费测试（非完整应用�
 <DropdownMenu trigger={<IconButton label="包内更多操作" icon="more"/>} tooltip="包内菜单提示" items={actions}/><output aria-label="包内菜单次数">{menuCount}</output>
 <ContextMenu label={contextLabel} items={contextItems} trigger={<div tabIndex={0} aria-label="包内右键区域"><Text>在此右键或使用菜单键</Text></div>}/>
 <Feedback/>
+<SortingSample/>
 <Dialog open={open} onOpenChange={setOpen} title="消费包 Portal" footer={<ActionButton action="cancel" onClick={()=>setOpen(false)}/>}><Stack gap={4}><TextField label="包内弹窗名称" autoFocus/><SelectField label="包内弹窗类型" value={kind} onValueChange={setKind} options={options}/>{Array.from({length:40},(_,index)=><Text key={index}>包内弹窗长内容 {index+1}</Text>)}</Stack></Dialog>
 </Stack></Panel><Stack gap={5}>{Array.from({length:60},(_,index)=><Text key={index}>包内独立 Page 长内容 {index+1}</Text>)}<Text>消费 Page 末尾</Text></Stack></Page>;}
 createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><TooltipProvider><ToastProvider duration={duration}><Consumer/></ToastProvider></TooltipProvider></ThemeProvider></StrictMode>);\n`);
@@ -115,6 +125,17 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
   await page.clock.install();
   for(const theme of ['light','dark']){
    if(theme==='dark')await page.getByRole('button',{name:'切换深色模式'}).click();
+   const sortedTable=page.getByRole('table',{name:'包内排序表格',exact:true}),legacyTable=page.getByRole('table',{name:'包内旧表格',exact:true});
+   const sortHeader=sortedTable.getByRole('columnheader',{name:/包内名称/}),sortButton=sortHeader.getByRole('button');
+   const rowIds=table=>table.locator('tbody tr td:last-child').allTextContents(),defaultOrder=['two-first','ten','two-second'];
+   assert.deepEqual(await rowIds(sortedTable),defaultOrder);assert.equal(await sortedTable.locator('[aria-sort]').count(),0);
+   assert.equal(await legacyTable.getByRole('button').count(),0);assert.equal(await legacyTable.locator('[aria-sort]').count(),0);
+   assert.equal(await sortButton.getAttribute('class'),'ui-button');assert.match(await sortButton.getAttribute('aria-label'),/包内名称/);
+   await sortButton.click();assert.equal(await sortHeader.getAttribute('aria-sort'),'ascending');assert.equal(await sortedTable.locator('th[aria-sort]').count(),1);assert.equal(await sortButton.getAttribute('aria-sort'),null);
+   assert.deepEqual(await rowIds(sortedTable),['two-first','two-second','ten']);await focused(sortButton);
+   await page.keyboard.press('Enter');assert.equal(await sortHeader.getAttribute('aria-sort'),'descending');assert.deepEqual(await rowIds(sortedTable),['ten','two-first','two-second']);await focused(sortButton);
+   await page.keyboard.press('Space');assert.equal(await sortedTable.locator('[aria-sort]').count(),0);assert.deepEqual(await rowIds(sortedTable),defaultOrder);await focused(sortButton);
+   assert.deepEqual(await rowIds(legacyTable),defaultOrder);
    const checkbox=page.getByRole('checkbox',{name:'包内复选框',exact:true});
    if(theme==='light')assert.equal(await checkbox.getAttribute('aria-checked'),'mixed');
    assert.equal(await checkbox.evaluate(el=>getComputedStyle(el).width),'18px');
@@ -176,7 +197,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
    await page.keyboard.press('F8');await page.keyboard.press('Tab');assert.equal(await page.locator('.ui-toast').evaluateAll(els=>els.some(el=>el.contains(document.activeElement))),true);await page.keyboard.press('Escape');assert.equal(await page.locator('.ui-toast').count(),2);
    while(await page.getByRole('button',{name:/^关闭通知：包内连续通知/}).count())await page.getByRole('button',{name:/^关闭通知：包内连续通知/}).first().click();assert.equal(await page.locator('.ui-toast').count(),0);await page.clock.resume();
   }
-  assert.deepEqual(errors,[]);await context.close();records.push({label:`browser-${label}`,version:expected,errors,checks:'exports/types/CSS/docs, physical tgz install, Checkbox/RadioGroup form and keyboard, Tooltip/DropdownMenu/ContextMenu portals/actions/Dialog handoff, context keys and focus return, Spinner semantics/Button loading, determinate/unknown Progress, Toast dedup/bursts/close/pause/keyboard, standalone long Page, Dialog scrolling/lock, focus and themes'});console.log(`PASS browser-${label}: ${expected}`);
+  assert.deepEqual(errors,[]);await context.close();records.push({label:`browser-${label}`,version:expected,errors,checks:'exports/types/CSS/docs, physical tgz install, DataTable controlled sorting/public types/click/Enter/Space/ARIA/stable numeric copy order/reset/legacy compatibility, Checkbox/RadioGroup form and keyboard, Tooltip/DropdownMenu/ContextMenu portals/actions/Dialog handoff, context keys and focus return, Spinner semantics/Button loading, determinate/unknown Progress, Toast dedup/bursts/close/pause/keyboard, standalone long Page, Dialog scrolling/lock, focus and themes'});console.log(`PASS browser-${label}: ${expected}`);
  };
  await install('a');await build('a');
  let previewLog='';preview=spawn(process.execPath,[path.join(consumer,'node_modules/vite/bin/vite.js'),'preview','--host','127.0.0.1','--port','5186','--strictPort'],{cwd:consumer,windowsHide:true,stdio:'pipe'});

@@ -21,6 +21,8 @@
 自动检查不负责审美批准；视觉变化按 VISUAL_REVIEW.md 处理。
 已执行与未执行的区别在 VALIDATION.md 中，不要因为存在测试文件就声称它运行过。
 
+`tests/project-sorting.test.mjs` 检查 Lab 排序函数的中文与数字名称、日历日期、同值稳定顺序、清除后恢复原序及输入不变。`table-sorting-contract.spec.ts` 通过真实行为夹具验证 DataTable 受控拒绝、三态循环、切列、键盘、ARIA、旧调用和勾选独立；`project-sorting.spec.ts` 在完整应用明暗主题验证整体筛选结果排序、无存档写入、搜索/筛选/排序清空勾选、空结果与窄窗口清除排序、新建置顶，以及同名不同 ID 在排序后的详情和两种菜单目标。真实包消费的安装、升级、回退阶段增加公共排序类型、消费方比较、三态顺序、键盘/ARIA 与旧调用检查。
+
 `tests/e2e/selection-controls.spec.ts` 使用已有行为夹具验证 Checkbox 的标签、Space、半选、禁用与受控值，以及 RadioGroup 的组/项标签、说明、快速/持续方向键、循环、禁用跳过和 Space。覆盖两者的 FormData、required、禁用与无 name、表单外关联；DataTable 契约验证可选范围、保留外部 key、受控拒绝与详情独立。
 `table-checking.spec.ts` 在完整应用明暗主题中验证全选/半选、数量/清除、搜索/状态/类型变化清空、无可选行、删除 key 清理、详情独立及保存失败提示保留。`selection-appearance.spec.ts` 在完整应用检查明暗/悬停/键盘焦点/禁用/半选/错误/forced-colors、长中文、1280×880 和 960×680 布局与字段/按钮对齐。以上均由原 `test:e2e` 发现；浏览器检查不代替 Windows WebView2 原生验收。
 

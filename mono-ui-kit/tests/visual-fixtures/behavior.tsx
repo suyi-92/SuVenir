@@ -1,7 +1,7 @@
 /** Real React/Radix contract fixture. Served by Vite only in tests; not a product route. */
 import React,{StrictMode,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {ActionButton,AppShell,Button,Checkbox,ContextMenu,DataTable,Dialog,DropdownMenu,IconButton,Inline,Notice,Page,Panel,Progress,RadioGroup,SearchField,SelectField,Spinner,Stack,Text,TextArea,TextField,ThemeProvider,ToastProvider,Tooltip,TooltipProvider,useToast,type CheckboxState,type MenuItem} from '@mono-ui/core';
+import {ActionButton,AppShell,Button,Checkbox,ContextMenu,DataTable,Dialog,DropdownMenu,IconButton,Inline,Notice,Page,Panel,Progress,RadioGroup,SearchField,SelectField,Spinner,Stack,Text,TextArea,TextField,ThemeProvider,ToastProvider,Tooltip,TooltipProvider,useToast,type CheckboxState,type DataTableSort,type DataTableSorting,type MenuItem} from '@mono-ui/core';
 import '@mono-ui/core/styles.css';
 
 const options=[{value:'alpha',label:'Alpha'},{value:'beta',label:'Beta'},{value:'locked',label:'Locked',disabled:true}];
@@ -76,6 +76,25 @@ function TableCheckingContract(){
   <Button onClick={()=>setLocked(true)}>锁定勾选集合</Button><output aria-label="勾选集合">{JSON.stringify(keys)}</output><output aria-label="详情 key">{selected}</output>
  </Stack>;
 }
+const sortingRows=Object.freeze([
+ Object.freeze({id:'b',name:'项目 10',updated:'2026-10-20',note:'乙'}),
+ Object.freeze({id:'a',name:'项目 2',updated:'2026-10-21',note:'甲'}),
+ Object.freeze({id:'c',name:'项目 1',updated:'2026-10-19',note:'丙'}),
+]);
+function TableSortingContract(){
+ const [sort,setSort]=useState<DataTableSort|null>(params.has('invalid')?{columnKey:params.get('invalid')!,direction:'desc'}:null);
+ const [changes,setChanges]=useState<Array<DataTableSort|null>>([]),[locked,setLocked]=useState(params.has('locked'));
+ const [checked,setChecked]=useState(['b']),[checkChanges,setCheckChanges]=useState(0),[submitted,setSubmitted]=useState(0);
+ const sorting:DataTableSorting=params.has('legacy')?{}:{sort,onSortChange:next=>{setChanges(previous=>[...previous,next]);if(!locked)setSort(next);}};
+ return <Stack gap={4}><form onSubmit={event=>{event.preventDefault();setSubmitted(value=>value+1);}}><DataTable {...sorting} caption="排序契约表格" rows={sortingRows} getKey={row=>row.id} selectedKey="a"
+  checkedKeys={checked} onCheckedKeysChange={next=>{setCheckChanges(value=>value+1);setChecked(next);}} getRowLabel={row=>`勾选${row.name}`}
+  columns={[{key:'name',heading:'名称',sortable:true,cell:row=>row.name},{key:'updated',heading:'更新日期',sortable:true,cell:row=>row.updated},{key:'note',heading:'说明',cell:row=>row.note}]}/></form>
+  <Inline><Button onClick={()=>setLocked(value=>!value)}>切换父组件接受排序</Button><Button onClick={()=>setSort({columnKey:'name',direction:'asc'})}>父组件设置名称升序</Button></Inline>
+  <output aria-label="排序受控值">{JSON.stringify(sort)}</output><output aria-label="排序回调">{JSON.stringify(changes)}</output>
+  <output aria-label="排序勾选集合">{JSON.stringify(checked)}</output><output aria-label="排序勾选回调次数">{checkChanges}</output>
+  <output aria-label="排序输入记录">{JSON.stringify(sortingRows)}</output><output aria-label="排序提交次数">{submitted}</output>
+ </Stack>;
+}
 function OverlayContract(){
  const tip=useRef<HTMLButtonElement>(null),menuTrigger=useRef<HTMLButtonElement>(null);
  const [clicks,setClicks]=useState(0),[pointers,setPointers]=useState(0),[keys,setKeys]=useState(0),[actions,setActions]=useState(0),[background,setBackground]=useState(0);
@@ -146,5 +165,5 @@ function FeedbackContract(){
  const [mounted,setMounted]=useState(true);
  return <Stack gap={4}><Button onClick={()=>setMounted(value=>!value)}>切换通知 Provider</Button>{mounted&&<ToastProvider duration={Number(params.get('duration')??1000)}><FeedbackControls/></ToastProvider>}</Stack>;
 }
-const content=params.get('case')==='scroll'?<ScrollContract/>:<Page narrow><Panel title="共享组件行为夹具（非完整应用）">{params.get('case')==='feedback'?<FeedbackContract/>:params.get('case')==='context'?<ContextContract/>:params.get('case')==='overlays'?<OverlayContract/>:params.get('case')==='selection'?<SelectionContract/>:params.get('case')==='table-checking'?<TableCheckingContract/>:params.get('case')==='form'?<FormContract/>:params.get('case')==='lifecycle'?<Lifecycle/>:<Fields/>}</Panel></Page>;
+const content=params.get('case')==='scroll'?<ScrollContract/>:<Page narrow><Panel title="共享组件行为夹具（非完整应用）">{params.get('case')==='feedback'?<FeedbackContract/>:params.get('case')==='context'?<ContextContract/>:params.get('case')==='overlays'?<OverlayContract/>:params.get('case')==='selection'?<SelectionContract/>:params.get('case')==='table-checking'?<TableCheckingContract/>:params.get('case')==='table-sorting'?<TableSortingContract/>:params.get('case')==='form'?<FormContract/>:params.get('case')==='lifecycle'?<Lifecycle/>:<Fields/>}</Panel></Page>;
 createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><TooltipProvider>{content}</TooltipProvider></ThemeProvider></StrictMode>);

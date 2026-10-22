@@ -75,7 +75,27 @@ Dialog.placement=center|side，仍是同一交互实现。
 DataTable.selectedKey/caption；Column.width/hideBelow（medium|small）。
 DataTable 兼容增加受控行勾选：`checkedKeys: readonly string[]`、`onCheckedKeysChange(keys: string[])` 与 `getRowLabel(row): string` 配套传入；可选 `isRowCheckable(row)`（默认全部可选）。不传这些参数时保持原调用和列结构。`DataTableProps<T>` 与 `DataTableChecking<T>` 从公共入口导出。
 表头仅统计和切换传入 rows 中的可选行，部分勾选显示半选；没有可选行时禁用全选。回调保留 rows 之外的已有 key，不擅自清理调用方的其他分页或记录；复选框单元格隔离点击冒泡。`selectedKey` 仍仅用于当前详情高亮，与勾选集合互不替代；组件不读取存储、不修改记录、不执行批量业务。
-UI Lab 自己规定：已归档项目不可勾选，搜索/状态/类型筛选变化立即清空，删除后保留仍有效的 key，重新读取/恢复示例时清空；展示数量与清除按钮，不包含批量删除或导出。
+UI Lab 自己规定：已归档项目不可勾选，排序/搜索/状态/类型筛选变化立即清空，删除后保留仍有效的 key，重新读取/恢复示例时清空；展示数量与清除按钮，不包含批量删除或导出。
+
+DataTable 兼容增加可选的单列受控排序：`Column<T>.sortable?: boolean` 声明列可排序，同时配套传入 `sort: DataTableSort | null` 与 `onSortChange(next)` 才显示排序按钮。`DataTableSort` 为 `{ columnKey: string; direction: 'asc' | 'desc' }`，`null` 表示默认顺序；`DataTableSorting` 定义成对的受控参数或不传参数的兼容分支，均从公开入口导出。列 key 必须唯一，sort 应引用当前 sortable 列；无匹配或不可排序的 key 不会给其他表头标记排序。只声明 sortable、未传排序配置的旧调用仍显示原文字表头。
+
+点击当前列按「无排序 → 升序 → 降序 → 无排序」产生下一状态，切换列从升序开始。表头复用原生 Button，支持鼠标、Enter/Space 和公共焦点样式；只有当前排序列的原生 `th` 带 `aria-sort="ascending" | "descending"`，按钮名称包含列名及下一动作，可见箭头表示当前方向。core 只发出回调，父组件未接受时不会提前更新 UI 或推进循环，不排序/修改 rows，不清理 checkedKeys，也不改变 selectedKey。
+
+比较、筛选与数据转换由调用方负责：UI Lab 对筛选结果的副本整体稳定排序，名称使用支持中文与数字的比较，日期按时间值比较，相同值保留输入相对顺序；清除排序恢复 records 的默认顺序，不写入存档。新建后恢复默认排序以保留新记录置顶。隐藏可排序列时，调用方须在可见区域持续提供当前状态及清除入口，UI Lab 的列表工具栏负责这一点；空 rows 仍沿用 EmptyState，清除入口也保留在表格外。
+
+```tsx
+import {DataTable, type Column, type DataTableSort} from '@mono-ui/core';
+
+const [sort, setSort] = useState<DataTableSort | null>(null);
+const columns: Column<Project>[] = [
+  {key: 'name', heading: '名称', sortable: true, cell: row => row.name},
+  {key: 'updated', heading: '更新日期', sortable: true, cell: row => row.updated},
+];
+// stableSortProjects belongs to the application and returns a sorted copy.
+const visibleRows = stableSortProjects(filteredRows, sort);
+<DataTable rows={visibleRows} columns={columns} getKey={row => row.id}
+  sort={sort} onSortChange={next => {setSort(next); setCheckedKeys([]);}} />
+```
 
 DataTable 兼容新增 `renderRow?(row, element): ReactElement`：element 是组件已构建的单个 `<tr>`，包含原有 td、勾选与详情状态。调用方可通过不新增 DOM 包裹的 asChild 组件组合整行；必须保留合法 tbody/tr/td，不将 div/span 放进 tbody，也不重建表格。默认不传时完全保留旧调用。ContextMenu 默认使行可 Tab 聚焦；行焦点不表示 checked 或 selected，名称按钮仍是直接查看入口。该插槽不携带动作、存储或批量业务逻辑。
 

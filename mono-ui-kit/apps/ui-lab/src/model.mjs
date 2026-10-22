@@ -18,6 +18,24 @@ export function filterRecords(records,query='',status='all',kind='all'){
  const q=query.trim().toLocaleLowerCase();
  return records.filter(x=>(status==='all'||x.status===status)&&(kind==='all'||x.kind===kind)&&`${x.name} ${x.description} ${x.kind}`.toLocaleLowerCase().includes(q));
 }
+const projectNameCollator=new Intl.Collator('zh-CN',{numeric:true,sensitivity:'base'});
+function calendarDateValue(value){
+ // Records permit historical strings. Only compare actual YYYY-MM-DD dates;
+ // leave unknown values unchanged and stable at the end in either direction.
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(value))return null;
+ const time=Date.parse(`${value}T00:00:00.000Z`);
+ return Number.isFinite(time)&&new Date(time).toISOString().slice(0,10)===value?time:null;
+}
+/** Sort a copy of the full filtered list; records and persistence keep their default order. */
+export function sortProjectRecords(records,sort=null){
+ if(!sort||!['name','updated'].includes(sort.columnKey))return [...records];
+ const direction=sort.direction==='asc'?1:-1;
+ return records.map((record,index)=>({record,index,date:sort.columnKey==='updated'?calendarDateValue(record.updated):null})).sort((a,b)=>{
+  if(sort.columnKey==='name')return direction*projectNameCollator.compare(a.record.name,b.record.name)||a.index-b.index;
+  if(a.date===null||b.date===null)return a.date===b.date?a.index-b.index:a.date===null?1:-1;
+  return direction*(a.date-b.date)||a.index-b.index;
+ }).map(({record})=>record);
+}
 export function isRecord(value){return !!value&&typeof value==='object'&&['id','name','description','kind','updated','version'].every(key=>typeof value[key]==='string')&&['active','draft','archived'].includes(value.status);}
 export function decodeRecords(raw){
  if(raw===null){

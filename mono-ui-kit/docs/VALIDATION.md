@@ -1,6 +1,24 @@
 # 当前验证状态
 
-## 2026-10-22 · Toast 阴影修复（最新实际执行）
+## 2026-10-22 · DataTable 受控排序（最新实际执行）
+
+现有 DataTable 兼容增加 Column.sortable、sort/onSortChange 和公开排序类型，复用 Button 表头、原生 table 与当前列 aria-sort；父组件不接受状态时不提前推进。项目列表支持名称/更新日期，对筛选副本整体稳定排序，清除恢复 records 默认顺序、新建恢复置顶，不因排序写存档。排序/搜索/筛选变化由 Lab 清空勾选；详情及两种菜单继续按记录 ID 操作。工具区在日期列隐藏和空结果时保留排序状态与清除入口；组件示例、API、CHANGELOG 和真实包消费检查同步更新，没有进入分页。
+
+| 检查 | 本轮实际结果 |
+| --- | --- |
+| `npm.cmd run verify`（包含 `npm test`） | 通过：归属报告、core/Lab 类型检查、**56/56 Node 测试**、组件及完整应用构建。[日志](../.local/data-table-sorting/output/verify.log)。 |
+| `node scripts/check-ui.mjs --strict` | 通过，无平行控件、深层导入或页面视觉覆盖。[日志](../.local/data-table-sorting/output/ownership-strict.log)。 |
+| 排序专项浏览器回归 | 项目列表明暗 **10/10**，core 受控契约 **7/7**；覆盖拒绝回调、循环/切列、Enter/Space、焦点与 ARIA、旧调用、稳定顺序、冻结输入、勾选独立/业务清空、无存档写入、空结果/隐藏列清除、新建置顶和同名不同 ID 的详情/菜单目标。[项目日志](../.local/data-table-sorting/output/project-sorting-initial.log)、[core 日志](../.local/data-table-sorting/output/core-contract-final.log)。 |
+| `npm.cmd run test:e2e -- --workers=4` | 最终完整回归 **207/207（1.3m）**，无跳过或自动重试；保留原 190 项，新增 17 项。[日志](../.local/data-table-sorting/output/e2e-complete.log)。 |
+| `npm.cmd run test:package` | 物理 tgz 安装 → 测试版升级 dry-run/apply → 回退全部通过，每阶段类型/生产构建、明暗主题和 23 个包内规范链接通过。新增公开排序类型、消费方副本排序、稳定数字顺序、鼠标/Enter/Space/ARIA、恢复原序与旧调用检查；原检查保留，源版本和锁文件未改动。[结果](../.local/package-consumer-AvUwYl/output/package-result.json)、[日志](../.local/data-table-sorting/output/package-check.log)。 |
+| 实际页面与布局 | 检查列表、详情、设置、新建弹窗及数据组件示例的明暗主题；1280×880 与 960×680，排序标题无裁切，表头按钮高 30px，无文档横向溢出，pageerror 为 0。14 张临时原始截图保留在本轮 `.local`，使用隔离 Chromium、reduced-motion，未覆盖产品字体/CSS。[布局记录](../.local/data-table-sorting/output/visual-check.json)。 |
+| `npm.cmd run desktop:build` | 退出码 **0**；Vite、Rust release（19.57s）与 NSIS x64 打包成功。[日志](../.local/data-table-sorting/output/desktop-build.log)、[产物大小/时间/SHA-256](../.local/data-table-sorting/output/desktop-artifacts.json)。 |
+
+新焦点测试最初错误要求 ghost Button 有阴影，随后发现即时读取会命中 120ms 边框过渡的透明首帧；最终检查等待已有可见焦点边框，保留键盘、ARIA、焦点和不提交表单断言。修正的是测试观测方式，没有修改产品焦点样式或增加自动重试。
+
+本轮 [EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe) **9,030,144 字节**（2026-10-22 21:38:12 +08:00），[NSIS](<../apps/ui-lab/src-tauri/target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>) **2,028,091 字节**（21:38:15 +08:00）。构建后仅测试等待和验证文档变化，产品源码未再修改。没有使用 Computer Use、启动本轮 EXE 操作 WebView2，未做原生 DPI、读屏器、安装/卸载或签名验收。保留既存 STATIC_VCRUNTIME 和 `__TAURI_BUNDLE_TYPE` 构建警告，未升级依赖、发布组件或操作真实消费项目。请查看“所有项目”的名称/日期排序及窄窗口清除入口，以及“组件实验室 → 数据展示”；视觉仍待用户确认。
+
+## 2026-10-22 · Toast 阴影修复（此前实际执行）
 
 修复 `overflow:auto` 的零留白容器裁切卡片阴影：页面和 Dialog 内均为阴影及焦点环留出空间，页面卡片仍为 360px 上限、右下 16px，长消息继续受限滚动。补查发现已存在的通知移入 Dialog 后仍被旧 Radix 层禁用指针，现仅在打开的 Dialog 内恢复其操作；手动关闭接续 Radix 移到容器的焦点，转向剩余通知或真实来源。公共接口、依赖、锁文件不变。
 

@@ -3,9 +3,9 @@ import {
  ActionButton,Badge,Button,CardGrid,Checkbox,CodeBlock,ContextMenu,DataTable,DetailHeader,DetailList,Dialog,Divider,DropdownMenu,EmptyState,Icon,IconButton,
  Inline,ItemIdentity,Notice,Page,PageHeader,Panel,Progress,SearchField,SegmentedControl,SelectField,SettingRow,
  RadioGroup,Spinner,SplitView,Stack,SwatchGrid,TabBar,Text,TextArea,TextField,ThemeToggle,Toggle,Toolbar,Tooltip,useTheme,useToast,
- type ActionKind,type ButtonVariant,type CheckboxState,type Column,type IconName,type ThemeMode,
+ type ActionKind,type ButtonVariant,type CheckboxState,type Column,type DataTableSort,type IconName,type ThemeMode,
 } from '@mono-ui/core';
-import {initialRecords,type ProjectRecord} from './model.mjs';
+import {initialRecords,sortProjectRecords,type ProjectRecord} from './model.mjs';
 import {SimulatedTask} from './SimulatedTask.js';
 
 const sections=[['buttons','按钮'],['fields','输入与搜索'],['selection','选择与切换'],['feedback','状态与反馈'],['overlays','提示与浮层'],['display','文字与图标'],['layout','排列与分组'],['data','数据展示']] as const;
@@ -24,6 +24,7 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
  const [dialogOpen,setDialogOpen]=useState(false),[sideOpen,setSideOpen]=useState(false);
  const [overlayOpen,setOverlayOpen]=useState(false),[overlaySelect,setOverlaySelect]=useState('type-1');
  const [selected,setSelected]=useState(initialRecords[0]!.id);
+ const [tableSort,setTableSort]=useState<DataTableSort|null>(null);
  const [showDetail,setShowDetail]=useState(true);
  const [checkbox,setCheckbox]=useState<CheckboxState>(false),[checkboxLabel,setCheckboxLabel]=useState('包含项目说明');
  const [checkboxDisabled,setCheckboxDisabled]=useState(false),[checkOff,setCheckOff]=useState<CheckboxState>(false),[checkOn,setCheckOn]=useState<CheckboxState>(true),[checkMixed,setCheckMixed]=useState<CheckboxState>('indeterminate');
@@ -43,8 +44,9 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
  const {mode,setMode}=useTheme();
  const longOptions=Array.from({length:32},(_,index)=>({value:`type-${index+1}`,label:index===4?'用于检查超长项目类型名称、连续英文 LongProjectTypeWithoutBreaksAndMoreText 以及窗口边界的可读性':`项目类型 ${index+1}`,disabled:index===2}));
  const columns:Column<ProjectRecord>[]=[
-  {key:'name',heading:'名称与说明',cell:row=><ItemIdentity title={row.name} description={row.description} onOpen={()=>setSelected(row.id)}/>},
+  {key:'name',heading:'名称与说明',sortable:true,cell:row=><ItemIdentity title={row.name} description={row.description} onOpen={()=>setSelected(row.id)}/>},
   {key:'status',heading:'状态',width:100,cell:row=><Badge tone={row.status==='active'?'positive':'neutral'}>{row.status==='active'?'进行中':'草稿'}</Badge>},
+  {key:'updated',heading:'更新日期',sortable:true,width:140,cell:row=><Text size="small" tone="secondary">{row.updated}</Text>},
   {key:'action',heading:'',width:64,cell:row=><IconButton icon="arrow" label={`选择示例 ${row.name}`} onClick={()=>setSelected(row.id)}/>},
  ];
  const selectedRecord=initialRecords.find(row=>row.id===selected)!;
@@ -246,7 +248,11 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
     <Panel title="SplitView / DetailHeader" description="并排内容与信息区；窄窗口下信息区移到内容之前。"><SplitView detail={showDetail?<Stack gap={4}><DetailHeader title="信息区示例" subtitle="独立内容，不打开完整应用页面。" onClose={()=>setShowDetail(false)}/><DetailList items={[{label:'排列',value:'并排 / 窄窗纵向'},{label:'状态',value:'可关闭'}]}/></Stack>:<Button onClick={()=>setShowDetail(true)}>显示信息区</Button>}><Text>主要内容区域</Text></SplitView></Panel>
    </Stack></section>
    <section id="lab-data" className="lab-section" aria-label="数据展示示例"><Stack gap={5}>
-    <Panel title="DataTable / ItemIdentity" description="使用固定示例数据查看列、名称说明和选中行，不修改项目记录。"><DataTable caption="组件实验室表格示例" rows={initialRecords.slice(0,3)} columns={columns} getKey={row=>row.id} selectedKey={selected}/></Panel>
+    <Panel title="DataTable / ItemIdentity" description="点击名称或更新日期，依次切换升序、降序和默认顺序；Tab 聚焦后可使用 Enter / Space。示例排序由页面受控，不修改项目记录。"><Stack gap={4}>
+     <Inline gap={3} wrap><Text size="small" tone="secondary">{tableSort?`排序：${tableSort.columnKey==='name'?'名称':'更新日期'} · ${tableSort.direction==='asc'?'升序':'降序'}`:'默认顺序'}</Text><Button size="sm" variant="ghost" disabled={!tableSort} onClick={()=>setTableSort(null)}>清除示例排序</Button></Inline>
+     <DataTable caption="组件实验室表格示例" rows={sortProjectRecords(initialRecords.slice(0,3),tableSort)} columns={columns} getKey={row=>row.id} selectedKey={selected} sort={tableSort} onSortChange={setTableSort}/>
+     <details className="lab-code-example"><summary>查看 DataTable 排序调用方式</summary><CodeBlock>{`const [sort, setSort] = useState<DataTableSort | null>(null);\nconst columns: Column<ProjectRecord>[] = [\n  {key:'name', heading:'名称', sortable:true, cell:row => row.name},\n  {key:'updated', heading:'更新日期', sortable:true, cell:row => row.updated},\n];\n// Lab 的比较函数：对完整筛选结果的副本稳定排序，null 恢复原顺序。\nconst rows = sortProjectRecords(filterRecords(records, query), sort);\n<DataTable rows={rows} columns={columns} getKey={row => row.id}\n  sort={sort} onSortChange={setSort} />\n// 表头只请求状态变化，父页面接受 sort 后再转换 rows。\n// 如有业务勾选，页面可在 onSortChange 中同时清空 checkedKeys。`}</CodeBlock></details>
+    </Stack></Panel>
     <Panel title="DetailList / 信息列表"><DetailList items={[{label:'名称',value:selectedRecord.name},{label:'项目类型',value:selectedRecord.kind},{label:'依赖版本',value:selectedRecord.version}]}/></Panel>
    </Stack></section>
   </Stack>

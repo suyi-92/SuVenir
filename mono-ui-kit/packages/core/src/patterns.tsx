@@ -21,7 +21,13 @@ export function PageHeader({eyebrow,title,description,actions}:{eyebrow?:string;
 export function Page({children,narrow=false}:{children:React.ReactNode;narrow?:boolean}){return <div className="ui-page" data-narrow={narrow||undefined}>{children}</div>;}
 export function Toolbar({children,trailing}:{children:React.ReactNode;trailing?:React.ReactNode}){return <div className="ui-toolbar"><div className="ui-toolbar-start">{children}</div>{trailing&&<div className="ui-toolbar-end">{trailing}</div>}</div>;}
 /** Fixed layout keeps user text inside its own column. The fluid column receives the remainder. */
-export interface Column<T>{key:string;heading:string;cell:(row:T)=>React.ReactNode;align?:'left'|'right';width?:number;hideBelow?:'medium'|'small';}
+export interface Column<T>{key:string;heading:string;cell:(row:T)=>React.ReactNode;align?:'left'|'right';width?:number;hideBelow?:'medium'|'small';sortable?:boolean;}
+export interface DataTableSort {columnKey:string;direction:'asc'|'desc';}
+/** Sort state is owned by the caller; the table never reorders rows. */
+export type DataTableSorting = {
+ sort:DataTableSort|null;
+ onSortChange:(next:DataTableSort|null)=>void;
+} | {sort?:undefined;onSortChange?:undefined};
 export type DataTableChecking<T> = {
  checkedKeys:ReadonlyArray<string>;
  onCheckedKeysChange:(keys:string[])=>void;
@@ -31,8 +37,8 @@ export type DataTableChecking<T> = {
 export type DataTableProps<T> = {
  rows:ReadonlyArray<T>;columns:ReadonlyArray<Column<T>>;getKey:(row:T)=>string;empty?:React.ReactNode;selectedKey?:string|null;caption?:string;
  renderRow?:(row:T,element:React.ReactElement<React.ComponentPropsWithRef<'tr'>>)=>React.ReactElement;
-} & DataTableChecking<T>;
-export function DataTable<T>({rows,columns,getKey,empty,selectedKey,caption='项目列表',checkedKeys,onCheckedKeysChange,getRowLabel,isRowCheckable,renderRow}:DataTableProps<T>){
+} & DataTableChecking<T> & DataTableSorting;
+export function DataTable<T>({rows,columns,getKey,empty,selectedKey,caption='项目列表',checkedKeys,onCheckedKeysChange,getRowLabel,isRowCheckable,renderRow,sort,onSortChange}:DataTableProps<T>){
  if(!rows.length)return <div className="ui-table-empty">{empty??<EmptyState title="暂无内容" description="新建第一项内容以开始使用。"/>}</div>;
  const checked=new Set(checkedKeys),eligible=rows.filter(row=>isRowCheckable?.(row)??true).map(getKey),eligibleSet=new Set(eligible);
  const checkedCount=eligible.filter(key=>checked.has(key)).length;
@@ -40,7 +46,15 @@ export function DataTable<T>({rows,columns,getKey,empty,selectedKey,caption='项
  const changeVisible=(next:boolean)=>onCheckedKeysChange?.([...new Set([...(checkedKeys??[]).filter(key=>!eligibleSet.has(key)),...(next?eligible:[])])]);
  return <div className="ui-table-scroll"><table className="ui-table"><caption className="ui-sr-only">{caption}</caption>
   <colgroup>{checkedKeys&&<col className="ui-table-check-column"/>}{columns.map(c=><col key={c.key} data-hide-below={c.hideBelow} style={c.width?{width:c.width}:undefined}/>)}</colgroup>
-  <thead><tr>{checkedKeys&&<th scope="col" className="ui-table-check-cell"><Checkbox label="全选当前可选行" hideLabel disabled={!eligible.length} checked={allChecked?true:checkedCount?'indeterminate':false} onCheckedChange={next=>changeVisible(next===true)}/></th>}{columns.map(c=><th key={c.key} scope="col" data-align={c.align} data-hide-below={c.hideBelow}>{c.heading}</th>)}</tr></thead>
+  <thead><tr>{checkedKeys&&<th scope="col" className="ui-table-check-cell"><Checkbox label="全选当前可选行" hideLabel disabled={!eligible.length} checked={allChecked?true:checkedCount?'indeterminate':false} onCheckedChange={next=>changeVisible(next===true)}/></th>}{columns.map(c=>{
+   const sortable=c.sortable&&onSortChange!==undefined;
+   const direction=sortable&&sort?.columnKey===c.key?sort.direction:undefined;
+   const next:DataTableSort|null=direction==='desc'?null:{columnKey:c.key,direction:direction==='asc'?'desc':'asc'};
+   const action=direction==='desc'?'清除排序':direction==='asc'?'降序排序':'升序排序';
+   return <th key={c.key} scope="col" data-align={c.align} data-hide-below={c.hideBelow} aria-sort={direction==='asc'?'ascending':direction==='desc'?'descending':undefined}>{sortable
+    ?<Button variant="ghost" size="sm" data-ui-table-sort aria-label={`${c.heading}，${action}`} onClick={()=>onSortChange(next)}><span className="ui-table-sort-label">{c.heading}<span className="ui-table-sort-indicator" aria-hidden="true">{direction==='asc'?'↑':direction==='desc'?'↓':'↕'}</span></span></Button>
+    :c.heading}</th>;
+  })}</tr></thead>
   <tbody>{rows.map(row=>{
    const key=getKey(row);
    const element=<tr data-selected={key===selectedKey||undefined} aria-current={key===selectedKey?'true':undefined}>

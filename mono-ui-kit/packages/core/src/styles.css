@@ -338,6 +338,9 @@ p,h1,h2,h3,pre { margin:0; }
 .ui-table .ui-table-check-cell { padding-right:8px; overflow:visible; }
 .ui-table { border-collapse:collapse; table-layout:fixed; width:100%; text-align:left; background:var(--ui-surface); }
 .ui-table th { font-size:var(--ui-meta-font); line-height:var(--ui-meta-line); font-weight:500; color:var(--ui-secondary); height:38px; background:var(--ui-table-heading); padding:0 16px; border-bottom:1px solid var(--ui-border); white-space:nowrap; }
+.ui-table th>.ui-button[data-ui-table-sort] { font:inherit; margin-inline:-9px; }
+.ui-table-sort-label { display:inline-flex; align-items:center; gap:6px; }
+.ui-table-sort-indicator { display:inline-block; width:14px; flex:none; text-align:center; }
 .ui-table td { font-size:var(--ui-body-font); padding:var(--ui-row-padding) 16px; border-bottom:1px solid var(--ui-row-border); height:var(--ui-row-height); overflow:hidden; }
 .ui-table tr:last-child td { border-bottom:0; }
 .ui-table tbody tr:hover { background:var(--ui-subtle); }

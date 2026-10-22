@@ -4,9 +4,9 @@ import {
  EmptyState,Icon,IconButton,Inline,ItemIdentity,Notice,Page,PageHeader,Panel,PatternCard,SearchField,
  SegmentedControl,SelectField,SettingRow,Stack,TabBar,Text,TextArea,TextField,
  ThemeProvider,ToastProvider,Toggle,Toolbar,TooltipProvider,uiVersion,useTheme,useToast,
- type Column,type MenuItem,type NavigationItem,type ThemeMode,
+ type Column,type DataTableSort,type DataTableSorting,type MenuItem,type NavigationItem,type ThemeMode,
 } from '@mono-ui/core';
-import {filterRecords,formatLocalDate,loadRecords,recordsStorageKey,restoreDefaultRecords,validateName,type ProjectRecord} from './model.mjs';
+import {filterRecords,formatLocalDate,loadRecords,recordsStorageKey,restoreDefaultRecords,sortProjectRecords,validateName,type ProjectRecord} from './model.mjs';
 import {ComponentsPage} from './ComponentsPage.js';
 import './lab.css';
 
@@ -27,10 +27,12 @@ function Workbench(){
  const [recordsSaveFailed,setRecordsSaveFailed]=useState(false);
  const [restoreOpen,setRestoreOpen]=useState(false),[recordsRecoveryMessage,setRecordsRecoveryMessage]=useState('');
  const [query,setQuery]=useState(''),[status,setStatus]=useState('all'),[kind,setKind]=useState('all');
+ const [sort,setSort]=useState<DataTableSort|null>(null);
  const [checkedKeys,setCheckedKeys]=useState<string[]>([]);
  const changeQuery=(value:string)=>{setQuery(value);setCheckedKeys([]);};
  const changeStatus=(value:string)=>{setStatus(value);setCheckedKeys([]);};
  const changeKind=(value:string)=>{setKind(value);setCheckedKeys([]);};
+ const changeSort=(value:DataTableSort|null)=>{setSort(value);setCheckedKeys([]);};
  const [selected,setSelected]=useState<string|null>(null),[createOpen,setCreateOpen]=useState(false),[deleteTarget,setDeleteTarget]=useState<ProjectRecord|null>(null);
  const [notice,setNotice]=useState(''),[failed,setFailed]=useState(false),[preferences,setPreferences]=useState(loadPreferences);
  // Applied values and durable values can differ after a failed local write.
@@ -88,12 +90,12 @@ function Workbench(){
   feedback(`已恢复示例。原始内容保留在本地存储键 ${result.backupKey}。`);
  };
 
- const visible=filterRecords(records,query,status,kind);
+ const visible=sortProjectRecords(filterRecords(records,query,status,kind),sort);
  let emptyTitle='从你的第一个项目开始';
  if(query||status!=='all'||kind!=='all')emptyTitle='没有找到匹配项目';
  else if(recordsIssue)emptyTitle='原存档未加载';
  const list=<div data-list-density={preferences.compact?'compact':'comfortable'}>
-  <ProjectList records={visible} selectedKey={selected} checkedKeys={checkedKeys} onCheckedKeysChange={setCheckedKeys} showVersion={preferences.showVersion} onOpen={setSelected} onCopy={copyProjectName} onDelete={setDeleteTarget} empty={
+  <ProjectList records={visible} sort={sort} onSortChange={changeSort} selectedKey={selected} checkedKeys={checkedKeys} onCheckedKeysChange={setCheckedKeys} showVersion={preferences.showVersion} onOpen={setSelected} onCopy={copyProjectName} onDelete={setDeleteTarget} empty={
    <EmptyState icon="search" title={emptyTitle}
     description={recordsIssue?'可以创建仅供本次会话使用的项目；原存档保持受保护。':'尝试调整筛选条件，或创建一个新的本地示例项目。'}
     action={<ActionButton action="create" onClick={()=>setCreateOpen(true)}/>}/>
@@ -122,7 +124,8 @@ function Workbench(){
  return <AppShell workspaceDescription="本地工作区" items={nav} activeId={view} onNavigate={navigate} workspace={preferences.workspace}>
   {view==='projects'&&<Page><PageHeader title="所有项目" actions={<ActionButton action="create" onClick={()=>setCreateOpen(true)}/>}/>
   <div className="lab-project-controls"><TabBar label="项目状态" value={status} onValueChange={changeStatus} items={[{value:'all',label:'全部项目',count:records.length},{value:'active',label:'进行中',count:records.filter(x=>x.status==='active').length},{value:'draft',label:'草稿',count:records.filter(x=>x.status==='draft').length},{value:'archived',label:'已归档'}]}/>
-  <Toolbar trailing={<Text size="small" tone="muted">{visible.length} 个项目</Text>}><SearchField value={query} onValueChange={changeQuery} shortcut="Ctrl K"/><SelectField label="项目类型" hideLabel value={kind} onValueChange={changeKind} options={[{value:'all',label:'所有类型'},...['桌面应用','效率工具','组件库','项目模板'].map(x=>({value:x,label:x}))]}/></Toolbar></div>
+  <Toolbar trailing={<Text size="small" tone="muted">{visible.length} 个项目</Text>}><SearchField value={query} onValueChange={changeQuery} shortcut="Ctrl K"/><SelectField label="项目类型" hideLabel value={kind} onValueChange={changeKind} options={[{value:'all',label:'所有类型'},...['桌面应用','效率工具','组件库','项目模板'].map(x=>({value:x,label:x}))]}/></Toolbar>
+  {sort&&<Inline gap={3} wrap><Text size="small" tone="secondary">排序：{sort.columnKey==='name'?'名称':'更新日期'} · {sort.direction==='asc'?'升序':'降序'}</Text><Button size="sm" variant="ghost" onClick={()=>changeSort(null)}>清除排序</Button></Inline>}</div>
   <Stack gap={4}>{recordsNotice}{(recordsIssue||recordsSaveFailed)&&notice&&<Notice tone={failed?'danger':'positive'}>{notice}</Notice>}{copyError&&<Notice tone="danger"><Stack gap={3}><Text>复制项目名称失败，请检查剪贴板权限后重试。</Text><Inline><ActionButton action="copy" label="重试复制项目名称" onClick={()=>copyProjectName(copyError)}/></Inline></Stack></Notice>}<Inline justify="between" wrap><Inline gap={3}><Text size="small">已选 {checkedKeys.length} 项</Text><Button size="sm" variant="ghost" disabled={!checkedKeys.length} onClick={()=>setCheckedKeys([])}>清除选择</Button></Inline><Text size="small" tone="muted">勾选示例 · 已归档项目不可选</Text></Inline>{list}<Text size="small" tone="muted">{recordsSummary}</Text></Stack></Page>}
   <Dialog open={!!selectedRecord} onOpenChange={open=>{if(!open)setSelected(null);}} placement="side" title={selectedRecord?.name??'项目详情'} description={selectedRecord?.description||'暂无描述'} footer={<><ActionButton action="delete" label="删除项目" emphasis="subtle" onClick={()=>{if(selectedRecord)setDeleteTarget(selectedRecord);}}/><Button onClick={()=>setSelected(null)}>关闭</Button></>}>
    {selectedRecord&&<Stack gap={6}><Inline><Text size="small" tone="secondary">状态</Text><Badge tone={statusTone[selectedRecord.status]}>{statusLabel[selectedRecord.status]}</Badge></Inline><Divider/>
@@ -143,7 +146,7 @@ function Workbench(){
   <Panel title="升级与回退" description="升级脚本先给出计划，显式 --apply 才修改依赖。"><CodeBlock>{`npm run app:upgrade -- ./projects/my-desktop-app ./releases/mono-ui-core-0.1.1.tgz\n# 检查计划后加 --apply；回退使用已保留的旧版本包\n# 改依赖后重新安装、检查页面并构建应用`}</CodeBlock></Panel>
   <Notice>这里的版本记录用于说明流程；发布命令才会实际构建组件包并计算校验值。升级不意味着已安装的软件会自动更新。</Notice>
   </Stack></Page>}
-  <CreateProjectDialog open={createOpen} onOpenChange={setCreateOpen} records={records} onCreate={record=>{persist([record,...records]);changeQuery('');changeStatus('all');changeKind('all');setView('projects');}}/>
+  <CreateProjectDialog open={createOpen} onOpenChange={setCreateOpen} records={records} onCreate={record=>{persist([record,...records]);changeSort(null);changeQuery('');changeStatus('all');changeKind('all');setView('projects');}}/>
   <Dialog open={restoreOpen} onOpenChange={setRestoreOpen} title="恢复示例记录？" description="先备份完整原始存档，再用示例记录替换。当前会话中的新增或删除将被替换。" footer={<><ActionButton action="cancel" onClick={()=>setRestoreOpen(false)}/><ActionButton action="confirm" label="备份并恢复示例" onClick={restoreRecords}/></>}>
    <Text>只有备份成功后才会写入示例。备份保留在此设备的本地存储中，不会自动清理；此操作不会修复或迁移原存档。</Text>
   </Dialog>
@@ -152,21 +155,22 @@ function Workbench(){
 }
 
 /** Page-level column configuration, reused by the real workbench and visual fixtures. */
-export function ProjectList({records,selectedKey,showVersion=true,onOpen,onCopy,onDelete,empty,checkedKeys,onCheckedKeysChange}:{records:ProjectRecord[];selectedKey?:string|null;showVersion?:boolean;onOpen:(id:string)=>void;onCopy?:(record:ProjectRecord)=>void;onDelete?:(record:ProjectRecord)=>void;empty?:React.ReactNode;checkedKeys?:ReadonlyArray<string>;onCheckedKeysChange?:(keys:string[])=>void}) {
+export function ProjectList({records,selectedKey,showVersion=true,onOpen,onCopy,onDelete,empty,checkedKeys,onCheckedKeysChange,sort,onSortChange}:{records:ProjectRecord[];selectedKey?:string|null;showVersion?:boolean;onOpen:(id:string)=>void;onCopy?:(record:ProjectRecord)=>void;onDelete?:(record:ProjectRecord)=>void;empty?:React.ReactNode;checkedKeys?:ReadonlyArray<string>;onCheckedKeysChange?:(keys:string[])=>void}&DataTableSorting) {
  const actions=new Map(records.map(row=>[row.id,[
   {id:'view',label:'查看详情',icon:'arrow',onSelect:()=>onOpen(row.id)},
   ...(onCopy?[{id:'copy',action:'copy' as const,label:'复制项目名称',onSelect:()=>onCopy(row)}]:[]),
   ...(onDelete?[{id:'divider',type:'separator' as const},{id:'delete',action:'delete' as const,label:'删除项目',onSelect:()=>onDelete(row)}]:[]),
  ] satisfies MenuItem[]]));
  const tableColumns:Column<ProjectRecord>[]=[
-  {key:'name',heading:'项目名称',cell:row=><ItemIdentity title={row.name} description={row.description} icon={row.kind==='组件库'?'layers':'folder'} onOpen={()=>onOpen(row.id)}/>},
+  {key:'name',heading:'项目名称',sortable:true,cell:row=><ItemIdentity title={row.name} description={row.description} icon={row.kind==='组件库'?'layers':'folder'} onOpen={()=>onOpen(row.id)}/>},
   {key:'status',heading:'状态',width:116,cell:row=><Badge tone={statusTone[row.status]}>{statusLabel[row.status]}</Badge>},
   {key:'kind',heading:'类型',width:144,hideBelow:'medium',cell:row=><Text size="small" tone="secondary">{row.kind}</Text>},
   ...(showVersion?[{key:'version',heading:'UI 版本',width:104,hideBelow:'small' as const,cell:(row:ProjectRecord)=><Text size="mono" tone="secondary">v{row.version}</Text>}]:[]),
-  {key:'updated',heading:'更新日期',width:140,hideBelow:'medium',cell:row=><Text size="small" tone="muted">{row.updated.replaceAll('-','.')}</Text>},
+  {key:'updated',heading:'更新日期',sortable:true,width:140,hideBelow:'medium',cell:row=><Text size="small" tone="muted">{row.updated.replaceAll('-','.')}</Text>},
   {key:'actions',heading:'',width:64,align:'right',cell:row=><DropdownMenu trigger={<IconButton label={`更多操作：${row.name}`} icon="more" size="sm"/>} tooltip="项目操作：查看、复制名称或删除" items={actions.get(row.id)!}/>},
  ];
- const base={rows:records,columns:tableColumns,getKey:(row:ProjectRecord)=>row.id,selectedKey,empty,
+ const sorting:DataTableSorting=onSortChange&&sort!==undefined?{sort,onSortChange}:{};
+ const base={...sorting,rows:records,columns:tableColumns,getKey:(row:ProjectRecord)=>row.id,selectedKey,empty,
   renderRow:(row:ProjectRecord,element:React.ReactElement)=><ContextMenu trigger={element} label={`项目操作：${row.name}`} items={actions.get(row.id)!}/>,
  };
  return checkedKeys&&onCheckedKeysChange
