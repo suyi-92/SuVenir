@@ -27,10 +27,19 @@ SuVenir 总根可以容纳多个应用和库，它们分别管理自己的版本
 npm run app:upgrade -- ../my-desktop-app ./releases/mono-ui-core-0.1.1.tgz
 npm run app:upgrade -- ../my-desktop-app ./releases/mono-ui-core-0.1.1.tgz --apply
 ```
-默认只展示计划；--apply 复制并检查包，备份 package.json、lockfile 和 ui-system.json，再改依赖。
+默认只展示计划，不创建目录或备份。只有 ui-system.json 的版本、archive、SHA-256，package.json 中精确的 `file:vendor/...` 依赖，以及目标 vendor 包和元数据全部一致，才报告已经固定到目标版本；缺失、损坏或路径不一致都会逐项列出。
+
+`--apply` 先校验输入、保存 package.json / lockfile / ui-system.json 与被替换 vendor 文件的原始内容，再准备所有替换文件，最后逐文件替换。备份位于项目 `.ui-history/<时间戳与唯一后缀>/`；`recovery.json` 记录哪些目标原来不存在，已有回退材料保留。同名本地 vendor 文件损坏时，可用明确提供且已校验的发布包修复，原内容先备份；这不允许覆盖正式 releases 的同版本发布物。
+
+中途写入失败会逐项尝试恢复；若恢复也失败，错误信息列出受影响路径及备份位置，不能继续当作已完成升级。每个文件单独替换不等于跨文件绝对原子性，进程终止、断电或其他进程同时修改仍需依据备份人工核对。
 脚本不自动运行安装/执行脚本，不将“改依赖文件”冒充“升级成功”。
 随后进入业务项目 npm install，npm run verify，查看代表界面，然后重新编译原生应用。
 记录中标明 pending-install-and-review，最终确认由开发流程完成。
+尚未运行 npm install 时，node_modules / lockfile 仍指向旧版本是预期的待安装状态，不据此把依赖文件修复判为失败。
+
+## 包内规范
+
+`dist/guidelines/` 提供固定版本规范快照，API 与包入口使用包内相对路径。源码仓库的总根约定、验证记录与历史截图明确标为源码专属，不随包补齐历史报告；构建复制资源后和真实包安装后分别校验包内规范链接。规范快照不代表视觉批准。
 
 ## 回退
 

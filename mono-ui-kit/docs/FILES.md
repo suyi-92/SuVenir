@@ -20,6 +20,7 @@
 | `projects/` | 现有脚手架生成的完整应用，不属于 npm workspace | 可能已经有真实开发内容，不能全局忽略或按缓存删除。 |
 | 消费项目的 `vendor/`、`ui-system.json`、锁文件 | 固定 UI 依赖与可重现安装所需材料 | 通常随消费项目版本管理；不能当成 node_modules 的替代缓存清理。 |
 | 消费项目的 `.ui-history/` | 升级脚本保存的 manifest、锁文件与版本记录备份 | 核对回退需要后再定保留范围，不随普通测试输出一起删。 |
+| `packages/core/.ui-history/` | 组件生成器的入口文件备份与写入恢复记录 | 不进入组件包；失败恢复需要时保留，不与普通 dist 一起清理。 |
 | `package-lock.json`、实际工程的 `Cargo.lock` | 对应依赖树的锁定信息，跟踪 | 不在目录整理时删除、重置或顺便升级。 |
 | `docs/VALIDATION-HISTORY.md`、`docs/ui-audit/`、`preview/history/` | 历轮实际执行、旧审计结论及少量历史证据 | 不当作当前缺陷、当前清单或本轮重新通过；旧完整源码清单随对应快照外部归档。 |
 

@@ -1,5 +1,8 @@
 # Changelog
 
+## 2026-10-22 — 页面滚动范围（未发布）
+独立 Page 使用文档滚动，共享 CSS 不再全局锁定 body。AppShell 在自身视口内限制溢出并保留唯一主内容滚动区，Dialog 仍沿用 Radix 的背景锁定与内容滚动。公共 props、视觉参数和依赖不变；实际验证与 Windows 原生限制见根 docs/VALIDATION.md。
+
 ## 2026-10-21 — 公共组件行为与数据保存流程收尾（未发布）
 Field 将空白失焦监听移到冒泡阶段，尊重 preventDefault，只对主要指针的普通左键非交互空白主动失焦；外部控件、选区、右键、修饰操作与 Portal 保持原生意图。
 Select 退场菜单和定位容器不再拦截后方目标；保留单击衔接、动画、范围计数及 Radix 焦点管理。补测并写清占位/真实空值、required、FormData、form.reset 与 autoFocus 现有契约，未改变公开 props 或既有空值语义。实际执行范围见根 docs/VALIDATION.md。

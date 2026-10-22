@@ -4,4 +4,13 @@ export function validateName(name:string,records:ReadonlyArray<ProjectRecord>):s
 export function filterRecords(records:ReadonlyArray<ProjectRecord>,query?:string,status?:string,kind?:string):ProjectRecord[];
 export function isRecord(value:unknown):value is ProjectRecord;
 export function decodeRecords(raw:string|null):ProjectRecord[];
+export const recordsStorageKey:'mono-records-v1';
+export type RecordsLoad =
+ | {status:'missing'|'ready';records:ProjectRecord[]}
+ | {status:'invalid';records:ProjectRecord[];raw:string;message:string}
+ | {status:'read-error';records:ProjectRecord[];message:string};
+export function loadRecords(storage?:Pick<Storage,'getItem'>):RecordsLoad;
+export function restoreDefaultRecords(loaded:RecordsLoad,storage?:Pick<Storage,'getItem'|'setItem'>):
+ | {ok:true;records:ProjectRecord[];backupKey:string}
+ | {ok:false;message:string;backupKey?:string};
 export function formatLocalDate(date?:Date):string;

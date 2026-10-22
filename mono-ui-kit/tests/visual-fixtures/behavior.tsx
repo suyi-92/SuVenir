@@ -1,7 +1,7 @@
 /** Real React/Radix contract fixture. Served by Vite only in tests; not a product route. */
 import React,{StrictMode,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {ActionButton,Button,Dialog,Inline,Page,Panel,SearchField,SelectField,Stack,TextArea,TextField,ThemeProvider} from '@mono-ui/core';
+import {ActionButton,AppShell,Button,Dialog,Inline,Page,Panel,SearchField,SelectField,Stack,Text,TextArea,TextField,ThemeProvider} from '@mono-ui/core';
 import '@mono-ui/core/styles.css';
 
 const options=[{value:'alpha',label:'Alpha'},{value:'beta',label:'Beta'},{value:'locked',label:'Locked',disabled:true}];
@@ -39,4 +39,18 @@ function Lifecycle(){
   <Dialog open={open} onOpenChange={setOpen} title="生命周期弹窗" footer={<ActionButton action="cancel" onClick={()=>setOpen(false)}/>}><Stack gap={4}>{fields('弹窗')}<Button onClick={()=>setOpen(false)}>关闭父弹窗</Button></Stack></Dialog>
  </Stack>;
 }
-createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><Page narrow><Panel title="共享组件行为夹具（非完整应用）">{params.get('case')==='form'?<FormContract/>:params.get('case')==='lifecycle'?<Lifecycle/>:<Fields/>}</Panel></Page></ThemeProvider></StrictMode>);
+function ScrollContract(){
+ const [open,setOpen]=useState(false);
+ const paragraphs=(prefix:string)=>Array.from({length:60},(_,index)=><Text key={index}>{prefix} {index+1}：共享 Page 的长内容保留正常滚动。</Text>);
+ const content=<Page><Panel title="长 Page 滚动夹具"><Stack gap={5}>
+  <Button onClick={()=>setOpen(true)}>打开滚动弹窗</Button>{paragraphs('页面内容')}<Text>页面末尾</Text>
+ </Stack></Panel><Dialog open={open} onOpenChange={setOpen} title="长内容滚动弹窗" description="只有内容区滚动，标题和操作区保留。" footer={<ActionButton action="cancel" onClick={()=>setOpen(false)}/>}>
+  <Stack gap={5}><TextField label="弹窗初始字段" autoFocus/>{paragraphs('弹窗内容')}<Text>弹窗末尾</Text></Stack>
+ </Dialog></Page>;
+ if(params.has('shell')){
+  return <AppShell items={[{id:'scroll',label:'滚动页面',icon:'layout'}]} activeId="scroll" onNavigate={()=>{}}>{content}</AppShell>;
+ }
+ return content;
+}
+const content=params.get('case')==='scroll'?<ScrollContract/>:<Page narrow><Panel title="共享组件行为夹具（非完整应用）">{params.get('case')==='form'?<FormContract/>:params.get('case')==='lifecycle'?<Lifecycle/>:<Fields/>}</Panel></Page>;
+createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider>{content}</ThemeProvider></StrictMode>);

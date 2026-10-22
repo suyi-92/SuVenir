@@ -1,6 +1,53 @@
 # 当前验证状态
 
-## 2026-10-21～22 · 收尾清理（最新实际执行）
+## 2026-10-22 · Windows EXE 重建与交付约定（最新实际执行）
+
+按用户要求在本工程 `AGENTS.md` 写入持续交付约定：每轮修改完成后重建当前源码的 Windows EXE，再提交并推送本子项目改动；不夹带其他工程，不自动发布组件或打标签。下面的三阶段测试结果为同日此前实际执行，本轮只补充桌面构建与交付约定，未重复运行整套 Node / E2E。
+
+`npm.cmd run desktop:build` 完整退出码为 0：Vite 生产构建、Rust Release 编译（35.10s）及 NSIS x64 打包均成功。实际产物：
+
+- [Mono UI Studio EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe)：9,007,616 字节，2026-10-22 15:36:25；SHA-256 `8077c1205158a9b664657c92e258395559467f0c69f6c79c5e3bccbfbd236b36`。
+- [NSIS 安装包](<../apps/ui-lab/src-tauri/target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>)：2,003,193 字节，2026-10-22 15:37:35；SHA-256 `48afcd9a62954d0921760740bf010708e0a8916838860532ca404cf824cc5a59`。
+- [完整构建日志](../.local/desktop-rebuild-20261022/output/desktop-build-first.log)保留在本轮本地输出目录；EXE 与安装包沿用现有 target 忽略规则，不强制纳入 Git。
+
+构建仍输出已有的 STATIC_VCRUNTIME 弃用与 `__TAURI_BUNDLE_TYPE` 写入警告，未为消除警告升级依赖。构建成功不等于安装或自动更新验证：本轮未启动 EXE、安装 / 卸载安装包，WebView2 交互、DPI、原生最小窗口与签名仍未验收。
+
+## 2026-10-22 · 此前三阶段边界维护
+
+在当前工作区保留已有未提交修改，完成本阶段后停止。未升级依赖、修改组件公开 props 或视觉参数，未自动提交、推送或正式发布。所有消费工程与存储故障注入均使用临时项目或隔离浏览器上下文，没有操作真实消费项目或用户存档。
+
+### 实际修改
+
+1. 截图报告与构建：`scripts/capture-ui-audit.mjs`、`ui-audit-report.mjs` 只链接实际存在或明确传入并复制的日志；缺失结果标为未提供，不由日志存在推断通过，移除固定 E2E 数量结论。`scripts/build-ui.mjs` 和 `package.json` 将清理限定在脚本定位的 core/dist，先清理再编译、复制资源，拒绝链接或重解析目标。回归在 `tests/audit-report.test.mjs`、`build-ui.test.mjs`。
+2. 工具链：`scripts/create-component.mjs` 按 TypeScript 的真实公共导出检查组件、Props 与目标文件冲突；`update-app.mjs` 同时核对版本记录、精确依赖、vendor 包、元数据与哈希，预演无写入，待 npm install 的状态单独处理。`file-updates.mjs` 先校验、备份与准备，再逐文件替换，失败时尽力恢复并保留回退材料。`copy-assets.mjs`、`guideline-links.mjs` 修正包内规范的复制路径，标注源码仓库专属资料；`check-package-consumer.mjs` 检查实际安装包的本地链接。回归在 `tests/create-component.test.mjs`、`update-app.test.mjs`、`guideline-links.test.mjs`。
+3. 页面与业务：`packages/core/src/styles.css` 让独立 Page 使用文档滚动，将桌面溢出限制放在 AppShell 自身；Dialog 继续由 Radix 锁定背景。`apps/ui-lab/src/model.mjs`、`model.d.mts`、`App.tsx` 区分首次、正常、格式异常和读取失败，异常整档拒绝加载并阻止普通操作写回；明确确认恢复示例前先保留完整原文，失败时显示原因及已完成的备份位置。`tests/model.test.mjs`、`e2e/records-persistence.spec.ts`、`e2e/page-scroll.spec.ts`、`visual-fixtures/behavior.tsx` 覆盖这些边界；`e2e/overlays.spec.ts` 只修正本轮发现的动画测量时序。
+
+必要说明更新在 `packages/core/docs/API.md`、`packages/core/CHANGELOG.md`、`apps/ui-lab/docs/PAGES.md` 和现有 `docs/FILES.md`、`TESTING.md`、`VERSIONING.md`、`WORKFLOW.md`。没有新增报告体系。全部新增 Node 回归由现有 `tests/*.test.mjs` 入口发现，新增浏览器回归由原 `test:e2e` 入口发现。
+
+### 本轮最终执行
+
+| 检查 | 实际结果 |
+| --- | --- |
+| `npm.cmd run verify` | 通过：UI 归属检查、core / UI Lab 类型检查、**52/52 Node 测试**、组件及 Vite 应用构建。[日志](../.local/final-boundaries-20261022/output/verify.log)。 |
+| `node scripts/check-ui.mjs --strict` | 通过；没有以归属检查代替视觉判断。[日志](../.local/final-boundaries-20261022/output/ui-check-strict.log)。 |
+| `npm.cmd run test:e2e -- --workers=4` | 最终 **119/119（59.6s）**，日志确认 4 workers，无跳过或自动重试。[最终日志](../.local/final-boundaries-20261022/output/e2e.log)。 |
+| `npm.cmd run test:package` | 通过：两个真实测试 .tgz 在独立项目安装、类型及生产构建，A→B 预演 / 执行→A 回退；每阶段 **23 个包内规范链接**有效，明暗主题、独立长 Page、Dialog 内容滚动 / 背景锁定、焦点及真实 Portal 均通过。主版本与锁文件哈希保持一致。[日志](../.local/final-boundaries-20261022/output/package-consumer.log)、[结果](../.local/package-consumer-wCkFrX/output/package-result.json)。 |
+| 针对性失败场景 | 修复前真实滚轮操作后独立 Page 滚动值仍为 0，[失败日志与 trace](../.local/final-boundaries-20261022/output/scroll-before.log)已保留。修复后滚动专项 4/4、记录持久化专项 13/13 通过，并已纳入上述全套。[滚动日志](../.local/final-boundaries-20261022/output/scroll-after.log)、[持久化日志](../.local/final-boundaries-20261022/output/records.log)。 |
+| 文档与最终 diff | 8 份维护文档的 29 个本地 Markdown 目标存在；最后运行 copy-assets 再次通过 23 个包内链接检查。相关 JS 语法检查及 `git diff --check` 通过。 |
+
+E2E 首轮为 **117/119（49.0s）**：明暗两个菜单宽度检查均立即读到入场 `scale(.985)`，差值 1.86px。保留[首次日志](../.local/final-boundaries-20261022/output/e2e-first.log)与[首次 trace 目录](../.local/final-boundaries-20261022/output/e2e-first-traces/)；仅等待该元素真实动画完成再测量，原 1px 宽度断言、位置断言、动效和后续交互检查全部保留，没有通过放宽阈值、关闭动画或自动重试掩盖失败。修改后完整套件执行一次，结果见上表。
+
+Node 故障注入覆盖生成前冲突、第二次文件替换失败及恢复失败，检查受影响文件、备份与旧回退材料；隔离构建先放置过期 JS / 声明再重建，检查删除残留且正常 JS / 类型 / CSS / 指南仍完整。记录回归覆盖合法记录混入非法记录、JSON 损坏、读取失败、合法空数组与首次使用；异常加载后的新增、删除、普通设置操作与导航都不会写回原存档。恢复时备份失败不写主键，主键写入失败保留完整原文和已完成备份。此前保存失败提示、跨页重试与保存最新集合的用例继续通过，历史日期不迁移。
+
+### 限制与启动
+
+本轮是 Node、TypeScript、Vite 和 Chromium 验证；未重新构建 / 启动 Windows EXE，未验证当前源码的 WebView2、原生最小窗口、100/125/150% DPI、NSIS 安装卸载或签名。浏览器的 960×680 回归不等于 Windows 原生验收。未重跑 npm ci、npm audit 或整套截图采集；阶段一的真实报告链接检查及本轮报告回归不代表新的截图审美确认。
+
+测试包版本 `0.1.1-consumer-a/b` 仅用于当前源码隔离消费，不是正式发行或历史版本回退认证。链接检查验证包内本地目标，不检查远程 URL 或标题锚点。跨文件替换只承诺尽力恢复，不宣称绝对原子性；记录备份仍在同一设备的本地存储中，不能代替外部备份。测试输出保留在忽略的 `.local` 目录，正式测试不依赖这些输出。
+
+在工程根运行 `npm run dev`，打开 `http://127.0.0.1:5173/`；本轮验证结束会关闭自行启动的服务。Windows 源码启动使用 `npm run desktop:dev`，需要 Rust/MSVC、Windows SDK 与 WebView2，且与前一条命令择一启动。没有替用户操作桌面窗口或已有服务。
+
+## 2026-10-21～22 · 此前收尾清理
 
 接手为 main / `9f65427e89c42be624cee04c73ad4ad6ce894167`，保留上一轮未提交的 Field、项目持久化、本地日期、Select 修复及新增正式回归。SuVenir 是 Git 总根，本次仅整理 mono-ui-kit；没有 reset、restore、stash、提交、推送、打标签、升级依赖或正式发布。
 

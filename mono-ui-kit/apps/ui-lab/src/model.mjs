@@ -20,8 +20,62 @@ export function filterRecords(records,query='',status='all',kind='all'){
 }
 export function isRecord(value){return !!value&&typeof value==='object'&&['id','name','description','kind','updated','version'].every(key=>typeof value[key]==='string')&&['active','draft','archived'].includes(value.status);}
 export function decodeRecords(raw){
- if(raw===null)return initialRecords.map(x=>({...x}));
- try{const data=JSON.parse(raw);return Array.isArray(data)&&data.every(isRecord)?data:initialRecords.map(x=>({...x}));}catch{return initialRecords.map(x=>({...x}));}
+ if(raw===null){
+  return initialRecords.map(record=>({...record}));
+ }
+ const data=JSON.parse(raw);
+ if(!Array.isArray(data)){
+  throw new TypeError('存档必须是项目记录数组。');
+ }
+ const invalidIndex=data.findIndex(record=>!isRecord(record));
+ if(invalidIndex!==-1){
+  throw new TypeError(`第 ${invalidIndex+1} 条项目记录格式异常；整份存档未加载。`);
+ }
+ return data;
+}
+
+export const recordsStorageKey='mono-records-v1';
+const errorMessage=error=>error instanceof Error?error.message:String(error);
+
+/** Absence may use examples; malformed or unreadable archives are protected as a whole. */
+export function loadRecords(storage){
+ let raw;
+ try{
+  raw=(storage??globalThis.localStorage).getItem(recordsStorageKey);
+ }catch(error){
+  return {status:'read-error',records:[],message:errorMessage(error)};
+ }
+ try{
+  return {status:raw===null?'missing':'ready',records:decodeRecords(raw)};
+ }catch(error){
+  return {status:'invalid',records:[],raw,message:errorMessage(error)};
+ }
+}
+
+/** Called only after explicit confirmation. Keep the exact original before replacing it. */
+export function restoreDefaultRecords(loaded,storage){
+ let backupKey;
+ try{
+  if(loaded.status!=='invalid'){
+   throw new Error('请先成功读取异常存档，再恢复示例。');
+  }
+  const target=storage??globalThis.localStorage;
+  if(target.getItem(recordsStorageKey)!==loaded.raw){
+   throw new Error('原存档已变化，请重新读取后再决定是否恢复示例。');
+  }
+  const records=decodeRecords(null);
+  const replacement=JSON.stringify(records);
+  const candidate=`${recordsStorageKey}-backup-${globalThis.crypto.randomUUID()}`;
+  if(target.getItem(candidate)!==null){
+   throw new Error('备份位置已存在，未修改原存档。');
+  }
+  target.setItem(candidate,loaded.raw);
+  backupKey=candidate;
+  target.setItem(recordsStorageKey,replacement);
+  return {ok:true,records,backupKey};
+ }catch(error){
+  return {ok:false,message:errorMessage(error),backupKey};
+ }
 }
 /** Device-local calendar date; existing persisted date strings are left unchanged. */
 export function formatLocalDate(date=new Date()){

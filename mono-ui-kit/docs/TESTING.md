@@ -1,16 +1,28 @@
 # 检查命令
 
-`npm test`：纯逻辑与脚本生命周期，使用 Node 内置测试，无需 React。
+`npm test`：通过 `tests/*.test.mjs` 纳入逻辑、脚本生命周期与组件构建回归，包含三个维护阶段新增的审计链接、构建残留、生成器冲突、升级一致性、写入恢复、规范链接和异常记录读取测试；构建回归需要已安装工程依赖。
 `npm run ui:check`：AST 复用报告；加 --strict 可在发布时检查明确边界，不检查美丑。
 `npm run typecheck`：需要安装真实依赖，检查组件和应用类型。
 `npm run build`：编译组件并构建 Vite 应用。
 `npx playwright install chromium` 然后 `npm run test:e2e`：在实际 Vite origin 检查交互与持久化。
-需要指定 worker 时核对日志中的实际数量；本机 npm 曾吞掉转发参数，可直接运行 `node node_modules/@playwright/test/cli.js test --workers=4`。4 worker 是收尾全套回归的执行配置，不是新的全局限制。
+需要指定 worker 时核对日志中的实际数量；本机 PowerShell 的 npm 入口曾吞掉转发参数，本轮 `npm.cmd run test:e2e -- --workers=4` 已确认正确转发，也可直接运行 `node node_modules/@playwright/test/cli.js test --workers=4`。4 worker 是本轮全套回归的执行配置，不是新的全局限制。
 `npm run desktop:dev` / `npm run desktop:build`：Windows 工具链下验证原生应用。
+
+`npm run build:ui` 先清理本工程 `packages/core/dist`，再编译 JS / 类型并复制 CSS 与规范；路径以脚本位置为准，拒绝清理被链接或重解析到其他位置的组件目录。`copy-assets.mjs` 只复制资源，不负责清理过期 JS / 类型，完整构建应使用 `build:ui`。
+
+`node scripts/capture-ui-audit.mjs` 从 `MONO_AUDIT_ORIGIN`（默认 `http://127.0.0.1:5173`）采集截图到 `MONO_AUDIT_OUTPUT`（默认 `.local/ui-capture/output`）。报告只链接该输出目录中实际存在的 `verify.log`、`e2e.log`、`desktop-dev.log`。也可设置 `MONO_AUDIT_VERIFY_LOG`、`MONO_AUDIT_E2E_LOG`、`MONO_AUDIT_DESKTOP_LOG` 明确传入文件，脚本会复制到对应报告日志位置；路径支持绝对路径，相对路径以工程根为准。明确传入的文件缺失会报错，不回退到旧日志。未提供的日志及测试结果会明确标注，日志存在不表示测试通过。
+
+`tests/audit-report.test.mjs` 检查缺失 / 已提供日志、无效输入及生成页面的全部本地链接；`tests/build-ui.test.mjs` 在隔离夹具中预置过期 JS / 声明后运行真实组件构建，同时检查资源完整、异地工作目录及链接目标保护。
+
+`tests/create-component.test.mjs` 使用临时组件工程检查真实导出冲突、Props / 文件冲突、正常创建、重复创建与写入恢复。`tests/update-app.test.mjs` 使用临时消费项目检查各版本记录、精确依赖、vendor 包及元数据的一致性和无副作用预演，通过文件操作注入模拟准备失败、第二次依赖文件替换失败及恢复失败；不操作真实消费项目。依赖文件已一致但尚未 npm install 的状态单独覆盖。
+
+`tests/guideline-links.test.mjs` 检查复制后的规范链接与源码专属资料标注。`copy-assets.mjs` 和 `test:package` 都会检查 `dist/guidelines` 中 Markdown / HTML 相对链接目标必须存在于同一组件包内；不依赖源码检出目录恰好存在，也不检查远程 URL 可用性或页内标题锚点。
 
 自动检查不负责审美批准；视觉变化按 VISUAL_REVIEW.md 处理。
 已执行与未执行的区别在 VALIDATION.md 中，不要因为存在测试文件就声称它运行过。
 
-`npm run test:package`：可选的真实包消费检查，先构建组件，再在独立 `.local/package-consumer-*` 中编译和打两个明确标注的测试版本、安装、生产构建，验证导出、类型、CSS、规范、焦点与真实 Portal，并执行升级 dry-run / apply / 回退。只使用测试项目，不写正式 releases 或真实项目；可能需要 npm 缓存或网络。脚本及合成页面在 `scripts/check-package-consumer.mjs`，不依赖已清理的旧本地材料。日志保留在该次输出目录，失败不会自动覆盖上次结果。
+`npm run test:package`：可选的真实包消费检查，先构建组件，再在独立 `.local/package-consumer-*` 中编译和打两个明确标注的测试版本、安装、生产构建，验证导出、类型、CSS、规范及其包内链接、独立长 Page 滚动、Dialog 内容滚动与背景锁定、焦点与真实 Portal，并执行升级 dry-run / apply / 回退。只使用测试项目，不写正式 releases 或真实项目；可能需要 npm 缓存或网络。脚本及合成页面在 `scripts/check-package-consumer.mjs`，不依赖已清理的旧本地材料。日志保留在该次输出目录，失败不会自动覆盖上次结果。
 
 `tests/e2e/field-focus.spec.ts`、`select-contract.spec.ts`、`select-lifecycle.spec.ts` 使用 `tests/visual-fixtures/behavior.html` 中的真实 React/Radix 组合，借用 Vite 的 `/@fs/` 入口，不新增产品测试路由，也不模拟浮层实现；这些是隔离契约测试，不替代完整应用。`records-persistence.spec.ts` 在完整应用的隔离浏览器会话中注入写入失败，并使用固定时间、明确时区检查新建日期。Node 模型测试另覆盖跨月跨年与历史日期保留。
+
+`page-scroll.spec.ts` 使用同一夹具验证独立 / AppShell 长 Page 在 1280×880 与 960×680 的真实滚轮滚动、唯一滚动区、横向溢出、Dialog 开关和背景锁定释放。`records-persistence.spec.ts` 还覆盖混入非法记录、JSON 损坏、读取失败、合法空数组和首次使用，检查异常加载后的普通操作不会覆盖原存档，并注入备份 / 恢复写入失败。两者由现有 `test:e2e` 默认发现；不访问真实用户存储。窗口尺寸回归是 Chromium 检查，不能代替 Windows WebView2 原生最小窗口验收。

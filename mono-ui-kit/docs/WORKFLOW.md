@@ -19,6 +19,7 @@
 先查 `packages/core/docs/API.md` 和当前 index.ts，避免平行实现。
 `npm run component:create -- ImportSummary` 创建源码、公开导出和一份简短说明。
 这个脚手架不是成品：实现具体需求，在 ComponentsPage 添加实例，检查明暗/焦点/空内容等。
+生成前通过 TypeScript 公共导出表（包含 `export *`、类型与别名）检查组件名及对应 `NameProps`，并检查源文件和设计说明目标冲突；拒绝时不写入。写入前备份和准备全部内容，失败时尝试恢复；生成器的恢复材料位于 `packages/core/.ui-history/`，不作为组件发布内容。
 需要业务函数就用回调输入，不把服务请求塞进 UI 组件。
 
 ## 创建项目

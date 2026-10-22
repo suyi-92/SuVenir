@@ -2,6 +2,7 @@
 import fs from 'node:fs/promises';import path from 'node:path';import crypto from 'node:crypto';
 import {spawn,spawnSync} from 'node:child_process';import {chromium} from 'playwright';import assert from 'node:assert/strict';
 import {root} from './lib.mjs';
+import {checkGuidelineLinks} from './guideline-links.mjs';
 const npmCli=process.env.npm_execpath;
 if(!npmCli||!path.isAbsolute(npmCli))throw new Error('Run this check with npm run test:package.');
 await fs.access(npmCli);
@@ -64,8 +65,8 @@ return <Page narrow><Panel title="隔离真实包消费测试（非完整应用�
 <Text>仅安装测试 .tgz；没有源码 alias</Text><Badge>渲染标识 {uiVersion}</Badge><output aria-label="安装版本">{packageInfo.version}</output><ThemeToggle/>
 <TextField label="消费项目名称" value={name} onChange={event=>setName(event.target.value)}/><Button onPointerDown={event=>event.preventDefault()}>消费包保留焦点</Button>
 <SelectField label="消费项目类型" value={kind} onValueChange={setKind} options={options}/><Button onClick={()=>setOpen(true)}>打开消费包弹窗</Button>
-<Dialog open={open} onOpenChange={setOpen} title="消费包 Portal" footer={<ActionButton action="cancel" onClick={()=>setOpen(false)}/>}><Stack gap={4}><TextField label="包内弹窗名称" autoFocus/><SelectField label="包内弹窗类型" value={kind} onValueChange={setKind} options={options}/></Stack></Dialog>
-</Stack></Panel></Page>;}
+<Dialog open={open} onOpenChange={setOpen} title="消费包 Portal" footer={<ActionButton action="cancel" onClick={()=>setOpen(false)}/>}><Stack gap={4}><TextField label="包内弹窗名称" autoFocus/><SelectField label="包内弹窗类型" value={kind} onValueChange={setKind} options={options}/>{Array.from({length:40},(_,index)=><Text key={index}>包内弹窗长内容 {index+1}</Text>)}</Stack></Dialog>
+</Stack></Panel><Stack gap={5}>{Array.from({length:60},(_,index)=><Text key={index}>包内独立 Page 长内容 {index+1}</Text>)}<Text>消费 Page 末尾</Text></Stack></Page>;}
 createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><Consumer/></ThemeProvider></StrictMode>);\n`);
 
  const install=label=>npm(`install-${label}`,['install','--prefer-offline','--ignore-scripts','--no-audit','--no-fund','--workspaces=false'],consumer);
@@ -77,10 +78,19 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
   for(const file of [manifest.exports['.'].import,manifest.exports['.'].types,manifest.exports['./styles.css'],manifest.exports['./tokens.css'],'README.md','docs/API.md','dist/guidelines/DESIGN.md'])await fs.access(path.join(location,file));
   const guidance=await fs.readdir(path.join(location,'dist/guidelines'));
   assert.ok(!guidance.some(name=>/VALIDATION|CHANGED-FILES|CURRENT-POLISH|ui-audit/.test(name)),'Historical reports must not be shipped as consumer guidance');
+  const guidelineLinks = await checkGuidelineLinks(location);
+  records.push({label:`guideline-links-${label}`,checked:guidelineLinks});
+  console.log(`PASS guideline-links-${label}: ${guidelineLinks} package-local links`);
   const state=await json(path.join(consumer,'ui-system.json'));assert.equal(state.version,expected);
   const context=await browser.newContext({viewport:{width:1120,height:800}}),page=await context.newPage(),errors=[];
   page.on('pageerror',error=>errors.push(error.message));page.on('console',message=>{if(message.type()==='error')errors.push(message.text());});
   await page.goto('http://127.0.0.1:5186/');await page.getByText('渲染标识 '+expected,{exact:true}).waitFor();assert.equal(await page.getByLabel('安装版本').innerText(),expected);
+  await page.mouse.move(900,700);
+  await page.mouse.wheel(0,600);
+  await page.waitForFunction(()=>window.scrollY>100);
+  await page.getByText('消费 Page 末尾',{exact:true}).scrollIntoViewIfNeeded();
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth),true);
+  await page.evaluate(()=>window.scrollTo(0,0));
   const field=page.getByRole('textbox',{name:'消费项目名称'});await field.focus();await field.evaluate(element=>element.setSelectionRange(1,4));await page.getByRole('button',{name:'消费包保留焦点'}).click();
   assert.equal(await field.evaluate(element=>document.activeElement===element&&element.selectionStart===1&&element.selectionEnd===4),true);
   // A flex item blockifies inline-flex; both computed values indicate the actual shared CSS.
@@ -90,13 +100,23 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
    if(theme==='dark')await page.getByRole('button',{name:'切换深色模式'}).click();
    await page.getByRole('button',{name:'打开消费包弹窗'}).click();const dialog=page.getByRole('dialog');await dialog.waitFor();
    assert.equal(await dialog.evaluate(element=>document.getElementById('root').contains(element)),false);
+   assert.equal(await page.locator('body').getAttribute('data-scroll-locked'),'1');
+   assert.equal(await page.locator('body').evaluate(element=>getComputedStyle(element).overflow),'hidden');
+   const backgroundScroll=await page.evaluate(()=>window.scrollY);
+   const dialogBody=dialog.locator('.ui-dialog-body');
+   await dialogBody.hover();
+   await page.mouse.wheel(0,500);
+   await page.waitForFunction(()=>document.querySelector('.ui-dialog-body').scrollTop>100);
+   assert.equal(await page.evaluate(()=>window.scrollY),backgroundScroll);
    await page.getByRole('textbox',{name:'包内弹窗名称'}).waitFor();await page.getByRole('combobox',{name:'包内弹窗类型'}).click();
    await page.getByRole('option',{name:'效率工具',exact:true}).waitFor();assert.equal(await page.getByRole('listbox').evaluate(element=>document.getElementById('root').contains(element)),false);
    await page.screenshot({path:path.join(out,`consumer-${label}-${theme}.png`)});
    await page.getByRole('option',{name:'效率工具',exact:true}).click();await page.locator('.ui-select-menu').waitFor({state:'detached'});assert.equal(await page.getByRole('combobox',{name:'包内弹窗类型'}).innerText(),'效率工具');
    await page.keyboard.press('Escape');await page.locator('.ui-dialog').waitFor({state:'detached'});
+   assert.equal(await page.locator('body').getAttribute('data-scroll-locked'),null);
+   assert.notEqual(await page.locator('body').evaluate(element=>getComputedStyle(element).overflow),'hidden');
   }
-  assert.deepEqual(errors,[]);await context.close();records.push({label:`browser-${label}`,version:expected,errors,checks:'exports/types/CSS/docs, physical tgz install, focus, theme and real Portal'});console.log(`PASS browser-${label}: ${expected}`);
+  assert.deepEqual(errors,[]);await context.close();records.push({label:`browser-${label}`,version:expected,errors,checks:'exports/types/CSS/docs, physical tgz install, standalone long Page, Dialog scrolling/lock, focus, theme and real Portal'});console.log(`PASS browser-${label}: ${expected}`);
  };
  await install('a');await build('a');
  let previewLog='';preview=spawn(process.execPath,[path.join(consumer,'node_modules/vite/bin/vite.js'),'preview','--host','127.0.0.1','--port','5186','--strictPort'],{cwd:consumer,windowsHide:true,stdio:'pipe'});

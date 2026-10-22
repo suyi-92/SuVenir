@@ -11,6 +11,10 @@ for(const theme of ['light','dark'] as const) {
    const triggerBox=(await trigger.boundingBox())!;
    await trigger.click();
    const menu=page.getByRole('listbox');await expect(menu).toBeVisible();
+   // Measure final layout, after the real entrance scale finishes.
+   await menu.evaluate(async element=>{
+    await Promise.all(element.getAnimations().map(animation=>animation.finished));
+   });
    const menuBox=(await menu.boundingBox())!;
    expect(Math.abs(menuBox.width-triggerBox.width)).toBeLessThanOrEqual(1);
    expect(menuBox.y).toBeGreaterThanOrEqual(triggerBox.y+triggerBox.height);
