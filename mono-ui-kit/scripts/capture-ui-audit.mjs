@@ -5,7 +5,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
-const output=path.resolve(root,process.env.MONO_AUDIT_OUTPUT??'preview/full-app-20261020');
+const output=path.resolve(root,process.env.MONO_AUDIT_OUTPUT??'.local/ui-capture/output');
 const origin=process.env.MONO_AUDIT_ORIGIN??'http://127.0.0.1:5173';
 await fs.mkdir(output,{recursive:true});
 const browser=await chromium.launch();

@@ -1,5 +1,0 @@
-Command: node scripts/check-ui.mjs --strict
-Result: passed during the 2026-10-21 source handoff check.
-
-UI ownership check passed: no authored raw controls, deep source imports or visual overrides found in scanned pages.
-This AST check cannot prove semantic sameness or visual quality. It does not evaluate aesthetic changes.

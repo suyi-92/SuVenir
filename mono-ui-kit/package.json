@@ -18,6 +18,7 @@
     "ui:check": "node scripts/check-ui.mjs",
     "test": "node --test tests/*.test.mjs",
     "test:e2e": "playwright test",
+    "test:package": "npm run build:ui && node scripts/check-package-consumer.mjs",
     "verify": "npm run ui:check && npm run typecheck && npm test && npm run build",
     "desktop:dev": "npm run desktop:dev -w @mono-ui/lab",
     "desktop:build": "npm run desktop:build -w @mono-ui/lab",
@@ -25,8 +26,7 @@
     "app:create": "node scripts/create-app.mjs",
     "app:upgrade": "node scripts/update-app.mjs",
     "component:create": "node scripts/create-component.mjs",
-    "preview:offline": "node scripts/serve-preview.mjs",
-    "preview:components": "node scripts/build-source-fixture.mjs"
+    "preview:offline": "node scripts/serve-preview.mjs"
   },
   "devDependencies": {
     "@playwright/test": "1.55.1",

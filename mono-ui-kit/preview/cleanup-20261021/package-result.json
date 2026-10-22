@@ -1,0 +1,97 @@
+{
+  "status": "passed",
+  "archives": [
+    {
+      "archive": "E:\\11\\SuVenir\\mono-ui-kit\\.local\\package-consumer-O0TXxS\\test-packages\\mono-ui-core-0.1.1-consumer-a.tgz",
+      "meta": {
+        "name": "@mono-ui/core",
+        "version": "0.1.1-consumer-a",
+        "sha256": "ea0dd86a67b9c31666a013c600f71509dcd92a0d63b4162adb010d11ba3bc66f",
+        "notes": "Isolated test package from current modified source. Not a historical or official release."
+      }
+    },
+    {
+      "archive": "E:\\11\\SuVenir\\mono-ui-kit\\.local\\package-consumer-O0TXxS\\test-packages\\mono-ui-core-0.1.1-consumer-b.tgz",
+      "meta": {
+        "name": "@mono-ui/core",
+        "version": "0.1.1-consumer-b",
+        "sha256": "31b0fa5ad96e814fc64d1199dcee3280b0bb0b68614e6bac8d2bcee19b0205f7",
+        "notes": "Isolated test package from current modified source. Not a historical or official release."
+      }
+    }
+  ],
+  "records": [
+    {
+      "label": "compile-0.1.1-consumer-a",
+      "status": 0
+    },
+    {
+      "label": "pack-0.1.1-consumer-a",
+      "status": 0
+    },
+    {
+      "label": "compile-0.1.1-consumer-b",
+      "status": 0
+    },
+    {
+      "label": "pack-0.1.1-consumer-b",
+      "status": 0
+    },
+    {
+      "label": "install-a",
+      "status": 0
+    },
+    {
+      "label": "build-a",
+      "status": 0
+    },
+    {
+      "label": "browser-a",
+      "version": "0.1.1-consumer-a",
+      "errors": [],
+      "checks": "exports/types/CSS/docs, physical tgz install, focus, theme and real Portal"
+    },
+    {
+      "label": "dry-upgrade",
+      "status": 0
+    },
+    {
+      "label": "apply-upgrade",
+      "status": 0
+    },
+    {
+      "label": "install-b",
+      "status": 0
+    },
+    {
+      "label": "build-b",
+      "status": 0
+    },
+    {
+      "label": "browser-b",
+      "version": "0.1.1-consumer-b",
+      "errors": [],
+      "checks": "exports/types/CSS/docs, physical tgz install, focus, theme and real Portal"
+    },
+    {
+      "label": "apply-rollback",
+      "status": 0
+    },
+    {
+      "label": "install-rollback-a",
+      "status": 0
+    },
+    {
+      "label": "build-rollback-a",
+      "status": 0
+    },
+    {
+      "label": "browser-rollback-a",
+      "version": "0.1.1-consumer-a",
+      "errors": [],
+      "checks": "exports/types/CSS/docs, physical tgz install, focus, theme and real Portal"
+    }
+  ],
+  "protectedFilesUnchanged": true,
+  "note": "Two isolated test versions of the current source; no official release or historical rollback claim."
+}

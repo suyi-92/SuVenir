@@ -1,6 +1,6 @@
 # 文件、产物与清理
 
-本文说明 Mono UI 当前文件的归属与生命周期。路径相对 `mono-ui-kit` 工程根；总根和其他工程遵循 [SuVenir 开发约定](../../AGENTS.md)，各自补充实际工具布局。这里不新增清理脚本、不迁移现有目录，也不把其他工程的构建规则引入 Mono UI。
+本文说明 Mono UI 当前文件的归属与生命周期。路径相对 `mono-ui-kit` 工程根；总根和其他工程遵循 [SuVenir 开发约定](../../AGENTS.md)，各自补充实际工具布局，不把其他工程的构建规则引入 Mono UI。
 
 ## 正式材料与本地材料
 
@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | `packages/core/src/`、`apps/ui-lab/src/`、`templates/desktop/` | 正式组件、应用与模板源码，跟踪 | 不能用构建或旧源码包覆盖当前修改。 |
 | `scripts/`、`tests/*.test.mjs`、`tests/e2e/`、`tests/visual-fixtures/` | 持续维护的工具、回归和固定夹具源码，跟踪 | 不因名称含 test、fixture 或脚本后缀移入临时目录。 |
-| `preview/` | 已保留的实际截图、对比页、日志、历史样片与预览资源，当前内容已跟踪 | 先查入口、文档和脚本引用；截图或日志不因是生成物就自动成为垃圾。 |
+| `preview/` | 从 `index.html` 进入必要行为证据、视觉对比、历史画面及检查日志 | 标明阶段与验证范围；先查入口、文档和脚本引用，截图或日志不因是生成物就自动成为垃圾。 |
 | `.local/<任务名>/` | 一次性探针、脚本、合成输入和输出，总根规则忽略 | 按任务整理，可清理；不存唯一源码、用户原件或唯一恢复材料。 |
 | `.preview-build/` | 现有本地预览、Tauri 开发配置等临时材料，忽略 | 保留工具实际位置；确认相关进程不再使用后处理。 |
 | `test-results/`、`playwright-report/` | 浏览器测试输出，忽略 | 排障所需 trace、截图或失败记录先保留；不是正式测试源码。 |
@@ -21,7 +21,7 @@
 | 消费项目的 `vendor/`、`ui-system.json`、锁文件 | 固定 UI 依赖与可重现安装所需材料 | 通常随消费项目版本管理；不能当成 node_modules 的替代缓存清理。 |
 | 消费项目的 `.ui-history/` | 升级脚本保存的 manifest、锁文件与版本记录备份 | 核对回退需要后再定保留范围，不随普通测试输出一起删。 |
 | `package-lock.json`、实际工程的 `Cargo.lock` | 对应依赖树的锁定信息，跟踪 | 不在目录整理时删除、重置或顺便升级。 |
-| `SOURCE_PACKAGE_MANIFEST.json`、`docs/CHANGED-FILES.json` | 先前源码包的历史文件清单 | 不是当前 Git 状态；不为每次修改重建一套归档说明。 |
+| `docs/VALIDATION-HISTORY.md`、`docs/ui-audit/`、`preview/history/` | 历轮实际执行、旧审计结论及少量历史证据 | 不当作当前缺陷、当前清单或本轮重新通过；旧完整源码清单随对应快照外部归档。 |
 
 `.local/` 由总根 `.gitignore` 覆盖各工程；本工程其他工具目录按自身 `.gitignore` 管理。不要把这些专属规则扩大为总仓库的所有 `*.log`、`*.png`、`*.tgz`、`*.dll` 或同名业务目录的忽略规则。忽略规则不会自动解除已跟踪文件。
 
@@ -58,3 +58,17 @@ UI Lab 的示例记录与偏好使用当前浏览器或 WebView2 origin 的本�
 4. 处理后确认目标状态、保留的源码与未提交修改、链接和实际启动入口。回收站中的内容仍占磁盘空间，不能把移入回收站报告为已经释放空间。
 
 本页是保留边界，不是一条自动清理授权。固定版本的发布、消费和回退流程见 [VERSIONING.md](VERSIONING.md)；不按“旧版本”标签自动删除仍被引用的包。
+
+## 2026-10-21 收尾清理的恢复材料
+
+本次外部交接目录为 `E:\11\SuVenir-handoff\mono-ui-kit-cleanup-20261021-215657`，位于 Git 工作树之外。`recovery/RESTORE.json` 保存原路径映射、哈希与恢复说明；`recovery/cleanup-actions.json` 列出本次移除及保留位置。
+
+- `recovery/prior-handoffs/`：清理前两份源码 ZIP 原样保留，未相互嵌套；其中 `*-worktree.zip` 已逐文件核对清理前的当前源码、未提交修改及新增测试。
+- `recovery/local-material-before-cleanup.zip`：旧 `.local` 探针、输入、日志及补充证据。没有复制其 node_modules、构建输出或可重建的测试包源码副本。
+- 早期重复截图站、旧 HANDOFF / 精修长文、历史 SOURCE_PACKAGE_MANIFEST / CHANGED-FILES 和退役离线工具的原件均可从上述清理前源码 ZIP 按原路径恢复；历史清单字节没有改写成当前清单。
+
+恢复时先解压所需条目到独立目录，对比当前文件后再选择性取回；不要将整份旧快照覆盖到当前工作区。备份不是构建或测试依赖，也不进入本次源码交接包。
+
+项目源码、正式 TS / Node 回归与夹具、模板、锁文件、Tauri schema、主 node_modules、正常构建缓存和现有 EXE 保留；`projects/`、固定发布包、真实消费项目的 vendor / 回退材料没有纳入清理。旧临时消费工程的真实包验证已整理为 `scripts/check-package-consumer.mjs`，新运行输出使用独立 `.local/package-consumer-*` 目录。
+
+本轮新建的 `.local/package-consumer-O0TXxS` 与通过后的 `test-results` 递归清理请求被自动审批拒绝。2026-10-22 按用户要求改为先逐文件删除、再逐个删除空目录，非递归删除命令同样在执行前被拒绝（`blocked by policy`，两次均无进一步原因）。核对后两处仍分别保留 3302 个文件、375 个子目录及 1 个文件，均为可重建输出，不纳入已有源码包；未再尝试其他删除方式。

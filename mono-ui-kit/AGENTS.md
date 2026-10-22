@@ -13,10 +13,9 @@
 第一阶段不做拖拽编辑器、低代码平台、手机适配、云服务、插件市场。
 组件库内部使用；成品未来可能闭源商用。
 
-## 当前这一轮
+## 接手与验证
 
-先读 `docs/CURRENT-POLISH.md`。只把现有页面和控件做好；不要增加整套新库或无关页面。
-本轮与历史验证范围统一查 `docs/VALIDATION.md`；先本机运行并修正真实问题，再提交新截图。
+当前接手方式见 `START_HERE.md`，实际检查与限制统一见 `docs/VALIDATION.md`，历轮结果从其历史入口查阅。按当前任务检查受影响行为；只有需要视觉证据时才采集新截图，不把旧精修任务当作每轮必做事项。
 
 ## 先看什么
 
@@ -57,7 +56,7 @@
 
 ## 命令与完成说明
 
-首次 `npm install`，之后提交 lockfile 并用 `npm ci`。
+已有锁文件使用 `npm ci`；仅在明确调整依赖或首次没有锁文件时使用 `npm install` 并保留锁文件。
 `npm run dev` / `npm run verify` / `npm run test:e2e`。
 Windows: `npm run desktop:dev` / `npm run desktop:build`。
 `npm run ui:check` 默认报告；`--strict` 仅把可定位的复用边界问题设为失败，不检查审美。

@@ -1,5 +1,9 @@
 # Changelog
 
+## 2026-10-21 — 公共组件行为与数据保存流程收尾（未发布）
+Field 将空白失焦监听移到冒泡阶段，尊重 preventDefault，只对主要指针的普通左键非交互空白主动失焦；外部控件、选区、右键、修饰操作与 Portal 保持原生意图。
+Select 退场菜单和定位容器不再拦截后方目标；保留单击衔接、动画、范围计数及 Radix 焦点管理。补测并写清占位/真实空值、required、FormData、form.reset 与 autoFocus 现有契约，未改变公开 props 或既有空值语义。实际执行范围见根 docs/VALIDATION.md。
+
 ## 2026-10-21 — Select 单击衔接（未发布）
 展开菜单后，点击同一交互范围的文本框、其他 Select 或按钮，关闭当前菜单并正常处理这一次原生指针操作；不合成点击，不把悬停项当成确认。指针范围覆盖退场动画，按挂载生命周期释放，保留 Esc/确认回焦、禁用行为与弹窗遮罩边界。公开 props 不变；回归与原生限制见根 docs/VALIDATION.md。
 
@@ -16,18 +20,18 @@ ItemIdentity 名称维持原字号与字重，说明复用 small 字号/行高�
 ## 2026-10-21 — 现有界面视觉校准（未发布）
 统一页面标题 22/30、分组标题 15/22、主要内容和正文 14/22、辅助内容 12–13px；保留现有字体，移除名称的局部 13px 覆盖。
 协调 216px 侧栏、48px 顶栏、64px 双行列表、控制区及列宽；设置保持平整分组与单一保存入口。共享控件的菜单、状态、边框和浮层分别校准明暗主题，公共接口不变。
-本轮检查与同条件截图见根 docs/CURRENT-POLISH.md；保留既有交互和本地数据，视觉仍待用户评估。
+该阶段检查与同条件截图见根 docs/VALIDATION-HISTORY.md；保留既有交互和本地数据，视觉仍待用户评估。
 
 ## 0.1.1 — 当前页面与控件打磨（源码草案）
 统一中性主题、文字/容器比例、焦点和展开状态；完善受控布局、标签内容宽度、搜索清除、列表选中及长文本；详情复用 Dialog side 形态；设置平整分组和单一保存入口。
-本机补验修正顶栏不受支持的图标尺寸；完整类型、构建、14 项 Node 测试与 42 项全应用 E2E 通过，保留当前布局和 2px 焦点设计。Windows 仅确认 dev 编译与启动，原生交互仍待验证。见 docs/CURRENT-POLISH.md。
+本机补验修正顶栏不受支持的图标尺寸；该阶段完整类型、构建、14 项 Node 测试与 42 项全应用 E2E 通过，保留当前布局和 2px 焦点设计。当时 Windows 仅确认 dev 编译与启动；历轮范围见根 docs/VALIDATION-HISTORY.md，当前限制见 docs/VALIDATION.md。
 
 
 ## 未发布
 修复所有按钮变体的 hover/pressed 对比；IconButton 显式方形尺寸，loading 不改变按钮宽高，加载状态保留变体配色。
 字段共用标签、说明、错误与 required 结构，增加贴边焦点 halo、错误聚焦、禁用与只读状态及 forced-colors 回退。
 SelectField/Dialog 内部统一 Radix Primitives；保持公共调用兼容，补齐菜单状态、边界避让、空值/禁用选项、嵌套关闭及焦点返回。长弹窗仅滚动内容区。
-验证与真实明暗截图：见 preview/ui-audit-20261020 及根 docs/VALIDATION.md，视觉仍待用户确认。
+该阶段验证见根 docs/VALIDATION-HISTORY.md，保留的明暗证据从 preview/index.html 查阅；视觉仍待用户确认。
 
 修正 TextField/TextArea 的 autoFocus 在原生 Dialog 打开时失效的问题；保持现有接口与外观。
 长工作区名、项目详情标题和描述按容器宽度换行，避免连续英文或标识符溢出。

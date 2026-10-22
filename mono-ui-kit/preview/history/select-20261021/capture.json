@@ -1,0 +1,34 @@
+{
+  "surface": "complete Vite/React/Radix application; isolated headless Chromium",
+  "viewport": {
+    "width": 1280,
+    "height": 880
+  },
+  "images": [
+    "dialog-input-focus-dark.png",
+    "dialog-input-focus-light.png",
+    "dialog-select-dark.png",
+    "dialog-select-light.png",
+    "lab-dark.png",
+    "lab-light.png",
+    "notices-dark.png",
+    "notices-light.png",
+    "projects-dark.png",
+    "projects-light.png",
+    "settings-dark.png",
+    "settings-light.png"
+  ],
+  "results": [
+    {
+      "theme": "light",
+      "oneClickFocus": true,
+      "selectedValue": "桌面应用"
+    },
+    {
+      "theme": "dark",
+      "oneClickFocus": true,
+      "selectedValue": "桌面应用"
+    }
+  ],
+  "errors": []
+}

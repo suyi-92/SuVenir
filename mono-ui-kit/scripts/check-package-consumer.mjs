@@ -1,0 +1,118 @@
+// Optional real archive regression. Synthetic projects stay in a unique ignored task directory.
+import fs from 'node:fs/promises';import path from 'node:path';import crypto from 'node:crypto';
+import {spawn,spawnSync} from 'node:child_process';import {chromium} from 'playwright';import assert from 'node:assert/strict';
+import {root} from './lib.mjs';
+const npmCli=process.env.npm_execpath;
+if(!npmCli||!path.isAbsolute(npmCli))throw new Error('Run this check with npm run test:package.');
+await fs.access(npmCli);
+await fs.mkdir(path.join(root,'.local'),{recursive:true});
+const base=await fs.mkdtemp(path.join(root,'.local/package-consumer-')),packages=path.join(base,'test-packages'),consumer=path.join(base,'consumer'),out=path.join(base,'output');
+await fs.mkdir(out,{recursive:true});
+console.log(`Isolated package check: ${base}`);
+const hash=async file=>crypto.createHash('sha256').update(await fs.readFile(file)).digest('hex');
+const json=async file=>JSON.parse(await fs.readFile(file,'utf8'));
+const write=async(file,value)=>{await fs.mkdir(path.dirname(file),{recursive:true});await fs.writeFile(file,typeof value==='string'?value:JSON.stringify(value,null,2)+'\n');};
+const records=[];let preview,browser;
+function run(label,command,args,cwd=root){
+ console.log(`START ${label}`);
+ const result=spawnSync(command,args,{cwd,encoding:'utf8',windowsHide:true,maxBuffer:12*1024*1024});
+ const output=(result.stdout??'')+(result.stderr??'');
+ records.push({label,status:result.status});
+ // The output directory already exists; retain the exact command result for this experiment.
+ return fs.writeFile(path.join(out,`package-${label}.log`),output).then(()=>{
+  if(result.error)throw result.error;if(result.status!==0)throw new Error(`${label} failed (${result.status})\n${output}`);
+  console.log(`PASS ${label}`);return output;
+ });
+}
+const npm=(label,args,cwd)=>run(label,process.execPath,[npmCli,...args],cwd);
+const protectedFiles=['package.json','package-lock.json','packages/core/package.json','packages/core/src/version.ts'];
+const protectedBefore=await Promise.all(protectedFiles.map(async file=>[file,await hash(path.join(root,file))]));
+const core=await json(path.join(root,'packages/core/package.json'));
+const versions=[`${core.version}-consumer-a`,`${core.version}-consumer-b`],archives=[];
+try{
+ await fs.mkdir(packages,{recursive:true});
+ for(const version of versions){
+  const copy=path.join(packages,version);await fs.mkdir(copy,{recursive:true});
+  for(const name of ['src','docs','README.md','AGENTS.md','CHANGELOG.md'])await fs.cp(path.join(root,'packages/core',name),path.join(copy,name),{recursive:true});
+  const manifest=await json(path.join(root,'packages/core/package.json'));manifest.version=version;await write(path.join(copy,'package.json'),manifest);
+  await write(path.join(copy,'src/version.ts'),`// Isolated test version; not an official release.\nexport const uiVersion = '${version}' as const;\n`);
+  const config=await json(path.join(root,'tsconfig.base.json'));Object.assign(config.compilerOptions,{declaration:true,outDir:'dist',rootDir:'src'});config.include=['src'];await write(path.join(copy,'tsconfig.json'),config);
+  await run(`compile-${version}`,process.execPath,[path.join(root,'node_modules/typescript/bin/tsc'),'-p',path.join(copy,'tsconfig.json')],copy);
+  for(const file of ['styles.css','tokens.css'])await fs.copyFile(path.join(copy,'src',file),path.join(copy,'dist',file));
+  await fs.cp(path.join(root,'packages/core/dist/guidelines'),path.join(copy,'dist/guidelines'),{recursive:true});
+  await npm(`pack-${version}`,['pack',copy,'--ignore-scripts','--workspaces=false','--pack-destination',packages],base);
+  const archive=path.join(packages,`mono-ui-core-${version}.tgz`),meta={name:'@mono-ui/core',version,sha256:await hash(archive),notes:'Isolated test package from current modified source. Not a historical or official release.'};
+  await write(archive+'.json',meta);archives.push({archive,meta});
+ }
+ await fs.mkdir(path.join(consumer,'src'),{recursive:true});await fs.mkdir(path.join(consumer,'vendor'),{recursive:true});
+ const first=archives[0];for(const suffix of ['', '.json'])await fs.copyFile(first.archive+suffix,path.join(consumer,'vendor',path.basename(first.archive)+suffix));
+ await write(path.join(consumer,'package.json'),{
+  name:'mono-isolated-consumer',version:'0.0.0',private:true,type:'module',
+  scripts:{build:'tsc --noEmit && vite build'},dependencies:{'@mono-ui/core':`file:vendor/${path.basename(first.archive)}`,react:'19.1.1','react-dom':'19.1.1'},
+  devDependencies:{'@types/react':'19.1.10','@types/react-dom':'19.1.9','@types/node':'22.15.30',typescript:'5.8.3',vite:'7.3.6','@vitejs/plugin-react':'5.0.4'},
+ });
+ await write(path.join(consumer,'ui-system.json'),{schemaVersion:1,package:'@mono-ui/core',version:first.meta.version,archive:`vendor/${path.basename(first.archive)}`,sha256:first.meta.sha256,history:[]});
+ const config=await json(path.join(root,'tsconfig.base.json'));config.compilerOptions.noEmit=true;config.include=['src','vite.config.ts'];await write(path.join(consumer,'tsconfig.json'),config);
+ await write(path.join(consumer,'vite.config.ts'),`import {defineConfig} from 'vite';import react from '@vitejs/plugin-react';export default defineConfig({plugins:[react()],base:'./',build:{target:'es2022'}});\n`);
+ await write(path.join(consumer,'index.html'),'<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"/><title>隔离真实包消费测试（非完整应用）</title></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>');
+ await write(path.join(consumer,'src/main.tsx'),`import React,{StrictMode,useState} from 'react';import {createRoot} from 'react-dom/client';
+import {ActionButton,Badge,Button,Dialog,Page,Panel,SelectField,Stack,Text,TextField,ThemeProvider,ThemeToggle,uiVersion,type SelectFieldProps} from '@mono-ui/core';
+import packageInfo from '@mono-ui/core/package.json';import '@mono-ui/core/styles.css';import '@mono-ui/core/tokens.css';
+const options:SelectFieldProps['options']=[{value:'desktop',label:'桌面应用'},{value:'tools',label:'效率工具'}];
+function Consumer(){const [open,setOpen]=useState(false),[name,setName]=useState('tgz 字段'),[kind,setKind]=useState('desktop');
+return <Page narrow><Panel title="隔离真实包消费测试（非完整应用）"><Stack gap={5}>
+<Text>仅安装测试 .tgz；没有源码 alias</Text><Badge>渲染标识 {uiVersion}</Badge><output aria-label="安装版本">{packageInfo.version}</output><ThemeToggle/>
+<TextField label="消费项目名称" value={name} onChange={event=>setName(event.target.value)}/><Button onPointerDown={event=>event.preventDefault()}>消费包保留焦点</Button>
+<SelectField label="消费项目类型" value={kind} onValueChange={setKind} options={options}/><Button onClick={()=>setOpen(true)}>打开消费包弹窗</Button>
+<Dialog open={open} onOpenChange={setOpen} title="消费包 Portal" footer={<ActionButton action="cancel" onClick={()=>setOpen(false)}/>}><Stack gap={4}><TextField label="包内弹窗名称" autoFocus/><SelectField label="包内弹窗类型" value={kind} onValueChange={setKind} options={options}/></Stack></Dialog>
+</Stack></Panel></Page>;}
+createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><Consumer/></ThemeProvider></StrictMode>);\n`);
+
+ const install=label=>npm(`install-${label}`,['install','--prefer-offline','--ignore-scripts','--no-audit','--no-fund','--workspaces=false'],consumer);
+ const build=label=>npm(`build-${label}`,['run','build'],consumer);
+ const installed=async()=>json(path.join(consumer,'node_modules/@mono-ui/core/package.json'));
+ const checks=async(expected,label)=>{
+  const location=path.join(consumer,'node_modules/@mono-ui/core'),manifest=await installed();assert.equal(manifest.version,expected);assert.equal((await fs.lstat(location)).isSymbolicLink(),false);
+  const lock=await json(path.join(consumer,'package-lock.json'));assert.equal(lock.packages['node_modules/@mono-ui/core'].version,expected);
+  for(const file of [manifest.exports['.'].import,manifest.exports['.'].types,manifest.exports['./styles.css'],manifest.exports['./tokens.css'],'README.md','docs/API.md','dist/guidelines/DESIGN.md'])await fs.access(path.join(location,file));
+  const guidance=await fs.readdir(path.join(location,'dist/guidelines'));
+  assert.ok(!guidance.some(name=>/VALIDATION|CHANGED-FILES|CURRENT-POLISH|ui-audit/.test(name)),'Historical reports must not be shipped as consumer guidance');
+  const state=await json(path.join(consumer,'ui-system.json'));assert.equal(state.version,expected);
+  const context=await browser.newContext({viewport:{width:1120,height:800}}),page=await context.newPage(),errors=[];
+  page.on('pageerror',error=>errors.push(error.message));page.on('console',message=>{if(message.type()==='error')errors.push(message.text());});
+  await page.goto('http://127.0.0.1:5186/');await page.getByText('渲染标识 '+expected,{exact:true}).waitFor();assert.equal(await page.getByLabel('安装版本').innerText(),expected);
+  const field=page.getByRole('textbox',{name:'消费项目名称'});await field.focus();await field.evaluate(element=>element.setSelectionRange(1,4));await page.getByRole('button',{name:'消费包保留焦点'}).click();
+  assert.equal(await field.evaluate(element=>document.activeElement===element&&element.selectionStart===1&&element.selectionEnd===4),true);
+  // A flex item blockifies inline-flex; both computed values indicate the actual shared CSS.
+  assert.ok(['flex','inline-flex'].includes(await page.getByRole('button',{name:'消费包保留焦点'}).evaluate(element=>getComputedStyle(element).display)));
+  assert.ok(await field.evaluate(element=>getComputedStyle(element).getPropertyValue('--ui-control').trim()));
+  for(const theme of ['light','dark']){
+   if(theme==='dark')await page.getByRole('button',{name:'切换深色模式'}).click();
+   await page.getByRole('button',{name:'打开消费包弹窗'}).click();const dialog=page.getByRole('dialog');await dialog.waitFor();
+   assert.equal(await dialog.evaluate(element=>document.getElementById('root').contains(element)),false);
+   await page.getByRole('textbox',{name:'包内弹窗名称'}).waitFor();await page.getByRole('combobox',{name:'包内弹窗类型'}).click();
+   await page.getByRole('option',{name:'效率工具',exact:true}).waitFor();assert.equal(await page.getByRole('listbox').evaluate(element=>document.getElementById('root').contains(element)),false);
+   await page.screenshot({path:path.join(out,`consumer-${label}-${theme}.png`)});
+   await page.getByRole('option',{name:'效率工具',exact:true}).click();await page.locator('.ui-select-menu').waitFor({state:'detached'});assert.equal(await page.getByRole('combobox',{name:'包内弹窗类型'}).innerText(),'效率工具');
+   await page.keyboard.press('Escape');await page.locator('.ui-dialog').waitFor({state:'detached'});
+  }
+  assert.deepEqual(errors,[]);await context.close();records.push({label:`browser-${label}`,version:expected,errors,checks:'exports/types/CSS/docs, physical tgz install, focus, theme and real Portal'});console.log(`PASS browser-${label}: ${expected}`);
+ };
+ await install('a');await build('a');
+ let previewLog='';preview=spawn(process.execPath,[path.join(consumer,'node_modules/vite/bin/vite.js'),'preview','--host','127.0.0.1','--port','5186','--strictPort'],{cwd:consumer,windowsHide:true,stdio:'pipe'});
+ preview.stdout.on('data',chunk=>previewLog+=chunk);preview.stderr.on('data',chunk=>previewLog+=chunk);
+ let ready=false;for(let attempt=0;attempt<50;attempt++){if(preview.exitCode!==null)throw new Error(previewLog);try{if((await fetch('http://127.0.0.1:5186/')).ok){ready=true;break;}}catch{}await new Promise(resolve=>setTimeout(resolve,100));}
+ if(!ready)throw new Error('Consumer preview did not start: '+previewLog);
+ browser=await chromium.launch({headless:true});await checks(versions[0],'a');
+ const update=path.join(root,'scripts/update-app.mjs'),protectedConsumer=['package.json','package-lock.json','ui-system.json'];
+ const beforeDry=await Promise.all(protectedConsumer.map(file=>hash(path.join(consumer,file))));
+ await run('dry-upgrade',process.execPath,[update,consumer,archives[1].archive]);assert.deepEqual(await Promise.all(protectedConsumer.map(file=>hash(path.join(consumer,file)))),beforeDry);
+ await run('apply-upgrade',process.execPath,[update,consumer,archives[1].archive,'--apply']);assert.equal((await installed()).version,versions[0]);await install('b');await build('b');await checks(versions[1],'b');
+ await run('apply-rollback',process.execPath,[update,consumer,archives[0].archive,'--apply']);assert.equal((await installed()).version,versions[1]);await install('rollback-a');await build('rollback-a');await checks(versions[0],'rollback-a');
+ const state=await json(path.join(consumer,'ui-system.json'));assert.equal(state.history.length,2);
+ for(const entry of state.history)for(const file of protectedConsumer)await fs.access(path.join(consumer,entry.backup,file));
+ const protectedAfter=await Promise.all(protectedFiles.map(async file=>[file,await hash(path.join(root,file))]));assert.deepEqual(protectedAfter,protectedBefore);
+ await write(path.join(out,'package-result.json'),{status:'passed',archives,records,protectedFilesUnchanged:true,note:'Two isolated test versions of the current source; no official release or historical rollback claim.'});
+ console.log('PASS real tgz install → upgrade → rollback; source versions/lockfiles unchanged.');
+}catch(error){await write(path.join(out,'package-result.json'),{status:'failed',error:error.stack,records});throw error;}
+finally{await browser?.close();preview?.kill();}

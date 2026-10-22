@@ -35,6 +35,8 @@ try {
   assert.deepEqual(violations,[]);assert.deepEqual(errors,[]);
   result.themes[theme]={violations,errors,menuBounds};await context.close();
  }
- await fs.writeFile(new URL('preview/ui-audit-20261020/production-csp.json',root),JSON.stringify(result,null,2)+'\n');
+ const output=new URL('.local/csp-check/output/',root);
+ await fs.mkdir(output,{recursive:true});
+ await fs.writeFile(new URL('production-csp.json',output),JSON.stringify(result,null,2)+'\n');
  console.log(JSON.stringify(result,null,2));
 } finally {await browser.close();}

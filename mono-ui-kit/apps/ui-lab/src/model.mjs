@@ -23,3 +23,7 @@ export function decodeRecords(raw){
  if(raw===null)return initialRecords.map(x=>({...x}));
  try{const data=JSON.parse(raw);return Array.isArray(data)&&data.every(isRecord)?data:initialRecords.map(x=>({...x}));}catch{return initialRecords.map(x=>({...x}));}
 }
+/** Device-local calendar date; existing persisted date strings are left unchanged. */
+export function formatLocalDate(date=new Date()){
+ return `${String(date.getFullYear()).padStart(4,'0')}-${String(date.getMonth()+1).padStart(2,'0')}-${String(date.getDate()).padStart(2,'0')}`;
+}

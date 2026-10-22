@@ -6,7 +6,7 @@ import {
  ThemeProvider,Toggle,Toolbar,uiVersion,useTheme,
  type Column,type NavigationItem,type ThemeMode,
 } from '@mono-ui/core';
-import {decodeRecords,filterRecords,validateName,type ProjectRecord} from './model.mjs';
+import {decodeRecords,filterRecords,formatLocalDate,validateName,type ProjectRecord} from './model.mjs';
 import {ComponentsPage} from './ComponentsPage.js';
 import './lab.css';
 
@@ -20,6 +20,7 @@ export function App(){return <ThemeProvider><Workbench/></ThemeProvider>;}
 function Workbench(){
  const [view,setView]=useState<View>('projects');
  const [records,setRecords]=useState<ProjectRecord[]>(()=>decodeRecords(read('mono-records-v1')));
+ const [recordsSaveFailed,setRecordsSaveFailed]=useState(false);
  const [query,setQuery]=useState(''),[status,setStatus]=useState('all'),[kind,setKind]=useState('all');
  const [selected,setSelected]=useState<string|null>(null),[createOpen,setCreateOpen]=useState(false),[deleteTarget,setDeleteTarget]=useState<ProjectRecord|null>(null);
  const [notice,setNotice]=useState(''),[failed,setFailed]=useState(false),[preferences,setPreferences]=useState(loadPreferences);
@@ -31,7 +32,7 @@ function Workbench(){
  const navigate=(id:string)=>{setView(id as View);setNotice('');};
  const feedback=(message:string,isError=false)=>{setNotice(message);setFailed(isError);};
  useEffect(()=>{const listener=(event:KeyboardEvent)=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'&&!document.querySelector('[role="dialog"][data-state="open"]')){event.preventDefault();setView('projects');setTimeout(()=>document.querySelector<HTMLInputElement>('input[type="search"]')?.focus(),0);}};window.addEventListener('keydown',listener);return()=>window.removeEventListener('keydown',listener);},[]);
- const persist=(next:ProjectRecord[])=>{setRecords(next);const saved=write('mono-records-v1',next);feedback(saved?'已保存到此设备的本地示例数据。':'当前环境无法保存到本地；本次会话内仍可继续使用。',!saved);};
+ const persist=(next:ProjectRecord[])=>{setRecords(next);const saved=write('mono-records-v1',next);setRecordsSaveFailed(!saved);feedback(saved?'已保存到此设备的本地示例数据。':'当前环境无法保存到本地；本次会话内仍可继续使用。',!saved);};
 
  const visible=filterRecords(records,query,status,kind);
  const list=<div data-list-density={preferences.compact?'compact':'comfortable'}><ProjectList records={visible} selectedKey={selected} showVersion={preferences.showVersion} onOpen={setSelected} empty={<EmptyState icon="search" title={query||status!=='all'||kind!=='all'?'没有找到匹配项目':'从你的第一个项目开始'} description="尝试调整筛选条件，或创建一个新的本地示例项目。" action={<ActionButton action="create" onClick={()=>setCreateOpen(true)}/>}/>}/></div>;
@@ -39,9 +40,9 @@ function Workbench(){
   {view==='projects'&&<Page><PageHeader title="所有项目" actions={<ActionButton action="create" onClick={()=>setCreateOpen(true)}/>}/>
   <div className="lab-project-controls"><TabBar label="项目状态" value={status} onValueChange={setStatus} items={[{value:'all',label:'全部项目',count:records.length},{value:'active',label:'进行中',count:records.filter(x=>x.status==='active').length},{value:'draft',label:'草稿',count:records.filter(x=>x.status==='draft').length},{value:'archived',label:'已归档'}]}/>
   <Toolbar trailing={<Text size="small" tone="muted">{visible.length} 个项目</Text>}><SearchField value={query} onValueChange={setQuery} shortcut="Ctrl K"/><SelectField label="项目类型" hideLabel value={kind} onValueChange={setKind} options={[{value:'all',label:'所有类型'},...['桌面应用','效率工具','组件库','项目模板'].map(x=>({value:x,label:x}))]}/></Toolbar></div>
-  <Stack gap={4}>{notice&&<Notice tone={failed?'danger':'positive'}>{notice}</Notice>}
+  <Stack gap={4}>{recordsSaveFailed?<Notice tone="warning" title="项目变更尚未保存到此设备"><Stack gap={3}><Text size="small">当前列表包含仅在本次会话中生效的新增或删除。请重试保存；重新加载可能丢失这些变更。</Text><Inline><ActionButton action="save" label="重试保存记录" onClick={()=>persist(records)}/></Inline></Stack></Notice>:notice&&<Notice tone={failed?'danger':'positive'}>{notice}</Notice>}
   {list}
-  <Text size="small" tone="muted">保存在此设备 · 本地示例数据</Text></Stack></Page>}
+  <Text size="small" tone="muted">{recordsSaveFailed?'未保存到此设备 · 仅当前会话可用':'保存在此设备 · 本地示例数据'}</Text></Stack></Page>}
   <Dialog open={!!selectedRecord} onOpenChange={open=>{if(!open)setSelected(null);}} placement="side" title={selectedRecord?.name??'项目详情'} description={selectedRecord?.description||'暂无描述'} footer={<><ActionButton action="delete" label="删除项目" emphasis="subtle" onClick={()=>{if(selectedRecord)setDeleteTarget(selectedRecord);}}/><Button onClick={()=>setSelected(null)}>关闭</Button></>}>
    {selectedRecord&&<Stack gap={6}><Inline><Text size="small" tone="secondary">状态</Text><Badge tone={statusTone[selectedRecord.status]}>{statusLabel[selectedRecord.status]}</Badge></Inline><Divider/>
     <DetailList items={[{label:'项目类型',value:selectedRecord.kind},{label:'依赖版本',value:<Text size="mono">v{selectedRecord.version}</Text>},{label:'更新日期',value:selectedRecord.updated}]}/><Divider/>
@@ -82,7 +83,7 @@ export function ProjectList({records,selectedKey,showVersion=true,onOpen,empty}:
 function CreateProjectDialog({open,onOpenChange,records,onCreate}:{open:boolean;onOpenChange:(value:boolean)=>void;records:ProjectRecord[];onCreate:(row:ProjectRecord)=>void}){
  const [name,setName]=useState(''),[description,setDescription]=useState(''),[kind,setKind]=useState('桌面应用'),[error,setError]=useState('');
  useEffect(()=>{if(open){setName('');setDescription('');setKind('桌面应用');setError('');}},[open]);
- const submit=(event:React.FormEvent)=>{event.preventDefault();const problem=validateName(name,records);if(problem){setError(problem);document.getElementById('project-name')?.focus();return;}onCreate({id:globalThis.crypto?.randomUUID?.()??`local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,name:name.trim(),description:description.trim(),kind,status:'draft',updated:new Date().toISOString().slice(0,10),version:uiVersion});onOpenChange(false);};
+ const submit=(event:React.FormEvent)=>{event.preventDefault();const problem=validateName(name,records);if(problem){setError(problem);document.getElementById('project-name')?.focus();return;}onCreate({id:globalThis.crypto?.randomUUID?.()??`local-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,name:name.trim(),description:description.trim(),kind,status:'draft',updated:formatLocalDate(),version:uiVersion});onOpenChange(false);};
  return <Dialog open={open} onOpenChange={onOpenChange} title="新建项目" description="添加名称与类型，创建一个本地项目记录。" footer={<><ActionButton action="cancel" onClick={()=>onOpenChange(false)}/><ActionButton action="create" type="submit" form="create-project-form"/></>}>
  <form id="create-project-form" onSubmit={submit} noValidate><Stack gap={5}><TextField id="project-name" label="项目名称" placeholder="例如：我的桌面工具" value={name} maxLength={40} autoFocus required error={error} onChange={e=>{setName(e.target.value);setError('');}}/><SelectField label="项目类型" value={kind} onValueChange={setKind} options={['桌面应用','效率工具','组件库','项目模板'].map(x=>({value:x,label:x}))}/><TextArea label="描述（可选）" value={description} maxLength={200} placeholder="用一句话说明这个项目…" onChange={e=>setDescription(e.target.value)}/></Stack></form>
  </Dialog>;

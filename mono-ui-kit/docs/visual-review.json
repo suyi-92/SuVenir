@@ -5,10 +5,10 @@
   "approvedBy": null,
   "approvedAt": null,
   "referenceScreens": [
-    "preview/full-app-20261020/projects-light.png",
-    "preview/full-app-20261020/detail-minimum-dark.png",
-    "preview/full-app-20261020/settings-light.png",
-    "preview/full-app-20261020/create-dialog-select-dark.png"
+    "preview/finish-20261021/after/projects-light.png",
+    "preview/finish-20261021/after/detail-dark.png",
+    "preview/finish-20261021/after/settings-light.png",
+    "preview/finish-20261021/after/create-select-dark.png"
   ],
-  "notes": "Full Workbench Chromium captures in both themes, 1280x880 and 960x680. 42 E2E checks passed. Draft only, no user approval. Native Windows interaction, screenshots, DPI and installer unverified; native dev compilation and window startup confirmed."
+  "notes": "Historical full Workbench Chromium captures from the small polish stage; no new visual captures during cleanup. Draft only, no user approval. Current execution and native verification limits are maintained only in docs/VALIDATION.md."
 }

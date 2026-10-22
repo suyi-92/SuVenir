@@ -1,47 +1,29 @@
-# 从这里开始 · 0.1.1 当前源码交接
+# 从这里接手 Mono UI
 
-这是当前 Mono UI 工作区的入口：最新工作为组件实验室完善与 Select 单击衔接，视觉仍等待用户评估。没有增加另一套组件库或无关页面。
+这是当前工程唯一的接手入口。SuVenir 是 Git 总根，`mono-ui-kit` 是共享 UI 工程；目录、职责和常用命令见 [README.md](README.md)，开发边界见 [AGENTS.md](AGENTS.md)。
 
-SuVenir 总根的项目组织见 [上层 README](../README.md)；本工程目录与依赖方式见 [README.md](README.md)，本地探针、测试、产物和清理规则见 [docs/FILES.md](docs/FILES.md)。
+先读 [最新实际验证与限制](docs/VALIDATION.md)，再读目标目录的 AGENTS 和专题文档。历史执行结果只在 [VALIDATION-HISTORY.md](docs/VALIDATION-HISTORY.md) 查阅；不要把旧截图、报告或包清单当成当前状态。
 
-**最新实际检查与未验证范围只在 [docs/VALIDATION.md](docs/VALIDATION.md) 维护。** 改动说明见 [docs/CURRENT-POLISH.md](docs/CURRENT-POLISH.md)，请先看最新记录，再看历史材料。
+## 运行当前源码
 
-## 给 GPT Pro 评审
-
-先读 FOR_GPT_PRO.md、AGENTS.md、docs/CURRENT-POLISH.md 和 docs/DECISIONS.md。当前源码是评审依据；docs/ui-audit/ 与早期截图保留历史背景，不能直接当作当前缺陷。
-
-当前组件直接运行完整程序，打开左侧“组件实验室”；不再使用 `.local/component-catalog-20261021/output/index.html` 临时图库。最新实际检查及本地截图位置见 [docs/VALIDATION.md](docs/VALIDATION.md)。
-
-上一轮视觉对比：[preview/finish-20261021/index.html](preview/finish-20261021/index.html)，保留精修收尾当时的同条件 PNG；不是最新组件实验室截图。视觉未经用户确认。
-
-preview/index.html 是截图总入口；preview/polish-20261021/ 与 preview/full-app-20261020/ 是前两轮完整应用记录；preview/current/ 是早期部分源组件组合；preview/history/ 是旧离线样板。
-
-SOURCE_PACKAGE_MANIFEST.json 与 docs/CHANGED-FILES.json 属于先前归档，不枚举后续修改。旧压缩包与同级临时基线目录已清理；需要历史基线时，可从 Git 提交 0f15b80 的 mono-ui-polish-20261021/baseline/ 读取。当前状态以实际源码、Git 日志和工作区差异为准；源码提交与组件发布分别管理。
-
-## 本机运行
-
-Node.js >=22.12。在 mono-ui-kit 根目录执行：
+Node.js >=22.12；在本工程根执行，已有依赖可以直接启动：
 
 ```powershell
 npm ci
-npm run verify
-npm run test:e2e
 npm run dev
 ```
 
-首次 E2E 若缺少浏览器，执行 npx playwright install chromium。开发页为 http://127.0.0.1:5173/。
+打开 http://127.0.0.1:5173/ 。现有组件在左侧“组件实验室”，项目、设置、模板和弹窗也在同一完整程序中。浏览器检查用隔离会话，不操作用户真实存储。
 
-各轮测试日志由 docs/VALIDATION.md 指向；preview/handoff-20261021/ 是先前源码交接的记录。
+Windows 源码运行用 `npm run desktop:dev`，需要 Rust/MSVC、Windows SDK 和 WebView2；它自带 Vite，与 `npm run dev` 择一启动。已有 EXE 可能早于当前源码，不能代替本轮原生验收。
 
-## Windows
+检查入口为 `npm run verify`、`node scripts/check-ui.mjs --strict`、`npm run test:e2e`。缺少浏览器时先 `npx playwright install chromium`；隔离真实包消费可按 [TESTING.md](docs/TESTING.md) 执行。
 
-需要 Rust/MSVC、Windows SDK 和 WebView2：
+## 接着验收什么
 
-```powershell
-npm run desktop:dev
-npm run desktop:build
-```
+- Windows 当前源码的真实 WebView2 交互、DPI、最小窗口、安装卸载及签名；已执行和未覆盖范围以验证记录为准。
+- 用户对完整程序明暗主题、列表、设置、实验室和弹窗的视觉确认；当前仍为草案。
 
-Tauri dev 自带 Vite，与 npm run dev 共用 5173 端口，请择一启动。
+查看证据从 [预览总入口](preview/index.html) 开始：新行为证据、仍有效的历史视觉对比和原生 JPEG 分开标注。预览不是完整应用，也不代表最新全量截图。
 
-Windows 原生、DPI、正式构建及安装验证的实际执行范围也统一查 docs/VALIDATION.md；浏览器截图不能代替这些检查。
+文件生命周期、外部清理备份与恢复方法见 [FILES.md](docs/FILES.md)。源码交接 ZIP 是工作区快照，包含应保留的未提交和新增文件；它与组件发布、EXE 和安装包分别管理。

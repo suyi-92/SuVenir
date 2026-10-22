@@ -115,7 +115,10 @@ p,h1,h2,h3,pre { margin:0; }
 .ui-select-menu { transform-origin:var(--radix-select-content-transform-origin); --ui-select-offset:-4px; }
 .ui-select-menu[data-side=top] { --ui-select-offset:4px; }
 .ui-select-menu[data-state=open] { animation:ui-select-in var(--ui-motion-enter) var(--ui-ease-enter); }
-.ui-select-menu[data-state=closed] { animation:ui-select-out var(--ui-motion-exit) var(--ui-ease-exit); pointer-events:none; }
+/* Override Radix's inline pointer-events:auto while the closed layer animates out. */
+.ui-select-menu[data-state=closed] { animation:ui-select-out var(--ui-motion-exit) var(--ui-ease-exit); pointer-events:none!important; }
+/* The positioning wrapper also has a box; it must not intercept the released target. */
+[data-radix-popper-content-wrapper]:has(> .ui-select-menu[data-state=closed]) { pointer-events:none; }
 @keyframes ui-select-in { from { opacity:0; transform:translateY(var(--ui-select-offset)) scale(.985); } to { opacity:1; transform:translateY(0) scale(1); } }
 @keyframes ui-select-out { from { opacity:1; transform:translateY(0) scale(1); } to { opacity:0; transform:translateY(var(--ui-select-offset)) scale(.99); } }
 .ui-select-viewport { padding:4px; }

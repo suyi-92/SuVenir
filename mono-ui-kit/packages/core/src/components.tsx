@@ -52,14 +52,16 @@ function Field({label,description,error,hideLabel=false,id,required,children,'ar
  useEffect(()=>{
   const field=ref.current;if(!field)return;
   const dismiss=(event:PointerEvent)=>{
+   if(event.defaultPrevented||!event.isPrimary||event.button!==0||event.ctrlKey||event.metaKey||event.altKey||event.shiftKey)return;
    const active=field.ownerDocument.activeElement,target=event.target;
    if(!(active instanceof HTMLElement)||!field.contains(active)||!(target instanceof Element))return;
-   // Keep label activation, editing and trailing actions native. Blank space is not a label.
-   if(field.contains(target)&&target.closest('label,input,textarea,button,a,[role="combobox"]'))return;
+   // Only dismiss on actual blank space. External controls and portals keep their
+   // native focus behavior, including a caller's canceled pointer default/selection.
+   if(target.closest('label,input,textarea,select,button,a[href],[contenteditable]:not([contenteditable="false"]),[tabindex],[role="option"]'))return;
    active.blur();
   };
-  field.ownerDocument.addEventListener('pointerdown',dismiss,true);
-  return()=>field.ownerDocument.removeEventListener('pointerdown',dismiss,true);
+  field.ownerDocument.addEventListener('pointerdown',dismiss);
+  return()=>field.ownerDocument.removeEventListener('pointerdown',dismiss);
  },[]);
  const generated=useId(),fieldId=id??generated;
  const helpIds=[describedBy,description?fieldId+'-description':null,error?fieldId+'-error':null].filter(Boolean).join(' ')||undefined;

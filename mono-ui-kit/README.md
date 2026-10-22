@@ -16,7 +16,7 @@ SuVenir 总根下的内部共享 UI 工程，包含 React / TypeScript 组件包
 | `scripts/` | 持续维护的检查、构建辅助、组件脚手架、打包和升级工具 | 一次性验证代码不堆在这里。 |
 | `tests/` | 正式逻辑测试、脚本生命周期、E2E 与视觉夹具源码 | 与一次性探针、测试运行输出分开。 |
 | `docs/` | 架构、设计、API 之外的公共规范、文件生命周期和验证记录 | 专题只维护一份；入口文档负责导航。 |
-| `preview/` | 已保留的截图、对比页、历史样片、日志和所需资源 | 当前已跟踪内容不当作可随意重建的缓存；历史样片不代替完整程序。 |
+| `preview/` | 必要行为证据、历史视觉对比与实际检查日志，统一从 index.html 查阅 | 早期重复截图站已外部归档；保留的历史画面不代替当前完整程序。 |
 | `prompts/` | 已有工作流程的任务参考 | 使用前核对当前源码与入口，不作为最新状态来源。 |
 | `projects/` | 现有 `app:create` 生成的独立应用 | 不属于本工程 npm workspace，也不因由脚本生成就可删除。 |
 | `releases/` | 内部固定版本 `.tgz` 与校验元数据 | 与桌面 EXE、NSIS 安装包分别管理，同版本不覆盖。 |
@@ -45,7 +45,8 @@ npm run dev
 | --- | --- |
 | `npm run verify` | UI 复用报告、类型检查、Node 测试及组件与应用构建。 |
 | `npm run test:e2e` | 实际 Vite 应用的浏览器交互回归；首次缺浏览器时执行 `npx playwright install chromium`。 |
-| `npm run ui:check -- --strict` | 将可定位的复用边界问题作为失败；不评判审美。 |
+| `node scripts/check-ui.mjs --strict` | 将可定位的复用边界问题作为失败；不评判审美，直接调用避免 npm 参数转发差异。 |
+| `npm run test:package` | 可选：隔离真实测试包安装、生产构建、浏览器及升级回退；不创建正式发布物。 |
 | `npm run desktop:build` | Tauri 桌面构建与配置中的 NSIS 打包；是否成功以完整命令和实际产物为准。 |
 | `npm run preview:offline` | 端口 4173 的截图与历史样片索引，不是完整应用。 |
 
@@ -59,6 +60,6 @@ npm run dev
 - [设计规范](docs/DESIGN.md)、[视觉验证](docs/VISUAL_REVIEW.md)：统一显示与真实状态检查。
 - [日常流程](docs/WORKFLOW.md)、[测试入口](docs/TESTING.md)：从修改到验证。
 - [版本、更新与回退](docs/VERSIONING.md)、[组件变更记录](packages/core/CHANGELOG.md)：固定依赖与升级影响。
-- [当前交接](START_HERE.md)、[本轮改动](docs/CURRENT-POLISH.md)、[实际验证](docs/VALIDATION.md)：按日期区分当前和历史。
+- [当前交接](START_HERE.md)、[实际验证](docs/VALIDATION.md)、[历史记录](docs/VALIDATION-HISTORY.md)：接手入口与执行事实分开维护。
 
 组件库内部使用，成品可能闭源商用。视觉仍是等待用户判断的草案；构建、打包或测试通过不表示视觉批准、安装链路或生产可用性已确认。
