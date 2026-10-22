@@ -21,6 +21,8 @@
 自动检查不负责审美批准；视觉变化按 VISUAL_REVIEW.md 处理。
 已执行与未执行的区别在 VALIDATION.md 中，不要因为存在测试文件就声称它运行过。
 
+`tests/project-pagination.test.mjs` 检查 Lab 分页的零条、单页、完整/不足末页、异常参数、删除/筛选后页码收敛、先整体排序再切页及输入不变。`pagination-contract.spec.ts` 验证独立 Pagination 的受控拒绝/外部更新、合法范围、选项过滤、无纠正回调/隐式重置、键盘/ARIA/表单和窄容器明暗布局。`project-pagination.spec.ts` 使用隔离的多页存档覆盖默认 10 条及 5/10/20、当前页全选/半选、各类变化清空与回第一页、删除末页最后一条/全部记录、详情与两种菜单的 ID 目标、触发行消失后的回焦，以及翻页/排序不写存档且保留持久错误。测试不替换真实用户存档。真实包消费在安装、升级、回退的明暗阶段同时检查 Pagination/PaginationProps 导出、受控拒绝、键盘、零条/单页/末页、每页数量及消费方切页。
+
 `tests/project-sorting.test.mjs` 检查 Lab 排序函数的中文与数字名称、日历日期、同值稳定顺序、清除后恢复原序及输入不变。`table-sorting-contract.spec.ts` 通过真实行为夹具验证 DataTable 受控拒绝、三态循环、切列、键盘、ARIA、旧调用和勾选独立；`project-sorting.spec.ts` 在完整应用明暗主题验证整体筛选结果排序、无存档写入、搜索/筛选/排序清空勾选、空结果与窄窗口清除排序、新建置顶，以及同名不同 ID 在排序后的详情和两种菜单目标。真实包消费的安装、升级、回退阶段增加公共排序类型、消费方比较、三态顺序、键盘/ARIA 与旧调用检查。
 
 `tests/e2e/selection-controls.spec.ts` 使用已有行为夹具验证 Checkbox 的标签、Space、半选、禁用与受控值，以及 RadioGroup 的组/项标签、说明、快速/持续方向键、循环、禁用跳过和 Space。覆盖两者的 FormData、required、禁用与无 name、表单外关联；DataTable 契约验证可选范围、保留外部 key、受控拒绝与详情独立。

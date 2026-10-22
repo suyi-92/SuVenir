@@ -57,7 +57,7 @@ try{
  await write(path.join(consumer,'vite.config.ts'),`import {defineConfig} from 'vite';import react from '@vitejs/plugin-react';export default defineConfig({plugins:[react()],base:'./',build:{target:'es2022'}});\n`);
  await write(path.join(consumer,'index.html'),'<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"/><title>隔离真实包消费测试（非完整应用）</title></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>');
  await write(path.join(consumer,'src/main.tsx'),`import React,{StrictMode,useRef,useState} from 'react';import {createRoot} from 'react-dom/client';
-import {ActionButton,Badge,Button,Checkbox,ContextMenu,DataTable,Dialog,DropdownMenu,IconButton,Page,Panel,Progress,RadioGroup,SelectField,Spinner,Stack,Text,TextField,ThemeProvider,ThemeToggle,Toast,ToastProvider,Tooltip,TooltipProvider,useToast,uiVersion,type Column,type DataTableProps,type DataTableSort,type DataTableSorting,type SelectFieldProps,type CheckboxProps,type CheckboxState,type RadioGroupProps,type TooltipProps,type DropdownMenuProps,type ContextMenuProps,type ContextMenuItem,type MenuItem,type SpinnerProps,type ProgressProps,type ToastProps,type ToastProviderProps,type ToastOptions,type ToastApi} from '@mono-ui/core';
+import {ActionButton,Badge,Button,Checkbox,ContextMenu,DataTable,Dialog,DropdownMenu,IconButton,Page,Pagination,Panel,Progress,RadioGroup,SelectField,Spinner,Stack,Text,TextField,ThemeProvider,ThemeToggle,Toast,ToastProvider,Tooltip,TooltipProvider,useToast,uiVersion,type Column,type DataTableProps,type DataTableSort,type DataTableSorting,type PaginationProps,type SelectFieldProps,type CheckboxProps,type CheckboxState,type RadioGroupProps,type TooltipProps,type DropdownMenuProps,type ContextMenuProps,type ContextMenuItem,type MenuItem,type SpinnerProps,type ProgressProps,type ToastProps,type ToastProviderProps,type ToastOptions,type ToastApi} from '@mono-ui/core';
 import packageInfo from '@mono-ui/core/package.json';import '@mono-ui/core/styles.css';import '@mono-ui/core/tokens.css';
 const options:SelectFieldProps['options']=[{value:'desktop',label:'桌面应用'},{value:'tools',label:'效率工具'}];
 const choices:RadioGroupProps['options']=[{value:'summary',label:'包内摘要',description:'纵向单选说明'},{value:'locked',label:'包内禁用单选',disabled:true},{value:'detail',label:'包内完整说明'}];
@@ -74,6 +74,14 @@ function SortingSample(){const [sort,setSort]=useState<DataTableSort|null>(null)
 const rows=sort?[...sortRows].sort((a,b)=>(sort.direction==='asc'?1:-1)*nameCollator.compare(a.name,b.name)):sortRows;
 const legacy:DataTableProps<SortRow>={rows:sortRows,columns:sortColumns,getKey:row=>row.id,caption:'包内旧表格'};
 return <Stack gap={4}><DataTable rows={rows} columns={sortColumns} getKey={row=>row.id} caption="包内排序表格" {...sorting}/><DataTable {...legacy}/></Stack>;}
+const pageSizes:PaginationProps['pageSizeOptions']=[5,10,20];
+const paginationItems=Array.from({length:12},(_,index)=>index+1);
+function PaginationSample(){const [page,setPage]=useState(1),[pageSize,setPageSize]=useState(5),[rejectedPages,setRejectedPages]=useState<number[]>([]),[emptyRequests,setEmptyRequests]=useState(0);
+const pagination:PaginationProps={label:'包内分页',page,pageSize,totalItems:paginationItems.length,onPageChange:setPage,pageSizeOptions:pageSizes,onPageSizeChange:value=>{setPageSize(value);setPage(1);}};
+// The consumer owns slicing and resets; the public control only requests changes.
+return <Stack gap={4}><Pagination {...pagination}/><output aria-label="包内当前页记录">{paginationItems.slice((page-1)*pageSize,page*pageSize).join(',')}</output>
+<Pagination label="包内拒绝分页" page={1} pageSize={5} totalItems={12} onPageChange={value=>setRejectedPages(values=>[...values,value])}/><output aria-label="包内分页请求">{rejectedPages.join(',')}</output>
+<Pagination label="包内空分页" page={1} pageSize={5} totalItems={0} onPageChange={()=>setEmptyRequests(value=>value+1)}/><output aria-label="包内空分页请求">{emptyRequests}</output></Stack>;}
 function Consumer(){const [open,setOpen]=useState(false),[name,setName]=useState('tgz 字段'),[kind,setKind]=useState('desktop');
 const [checked,setChecked]=useState<CheckboxState>('indeterminate'),[display,setDisplay]=useState('summary'),[formResult,setFormResult]=useState(''),[menuCount,setMenuCount]=useState(0);
 const actions:DropdownMenuProps['items']=[{id:'open',label:'从消费包菜单打开弹窗',onSelect:()=>setOpen(true)},{id:'locked',label:'包内禁用菜单项',disabled:true,onSelect:()=>setMenuCount(100)},{id:'copy',action:'copy',onSelect:()=>setMenuCount(n=>n+1)},{id:'separator',type:'separator'},{id:'delete',action:'delete',onSelect:()=>setMenuCount(n=>n+1)}];
@@ -90,6 +98,7 @@ return <Page narrow><Panel title="隔离真实包消费测试（非完整应用�
 <ContextMenu label={contextLabel} items={contextItems} trigger={<div tabIndex={0} aria-label="包内右键区域"><Text>在此右键或使用菜单键</Text></div>}/>
 <Feedback/>
 <SortingSample/>
+<PaginationSample/>
 <Dialog open={open} onOpenChange={setOpen} title="消费包 Portal" footer={<ActionButton action="cancel" onClick={()=>setOpen(false)}/>}><Stack gap={4}><TextField label="包内弹窗名称" autoFocus/><SelectField label="包内弹窗类型" value={kind} onValueChange={setKind} options={options}/>{Array.from({length:40},(_,index)=><Text key={index}>包内弹窗长内容 {index+1}</Text>)}</Stack></Dialog>
 </Stack></Panel><Stack gap={5}>{Array.from({length:60},(_,index)=><Text key={index}>包内独立 Page 长内容 {index+1}</Text>)}<Text>消费 Page 末尾</Text></Stack></Page>;}
 createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><TooltipProvider><ToastProvider duration={duration}><Consumer/></ToastProvider></TooltipProvider></ThemeProvider></StrictMode>);\n`);
@@ -136,6 +145,27 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
    await page.keyboard.press('Enter');assert.equal(await sortHeader.getAttribute('aria-sort'),'descending');assert.deepEqual(await rowIds(sortedTable),['ten','two-first','two-second']);await focused(sortButton);
    await page.keyboard.press('Space');assert.equal(await sortedTable.locator('[aria-sort]').count(),0);assert.deepEqual(await rowIds(sortedTable),defaultOrder);await focused(sortButton);
    assert.deepEqual(await rowIds(legacyTable),defaultOrder);
+   const pagination=page.getByRole('navigation',{name:'包内分页',exact:true}),previous=pagination.getByRole('button',{name:'上一页',exact:true}),next=pagination.getByRole('button',{name:'下一页',exact:true});
+   const currentItems=page.getByLabel('包内当前页记录',{exact:true});
+   assert.equal(await pagination.getByText('第 1 / 3 页',{exact:true}).count(),1);assert.equal(await pagination.getByText('第 1–5 条，共 12 条',{exact:true}).count(),1);
+   assert.equal(await previous.isDisabled(),true);assert.equal(await next.isDisabled(),false);assert.equal(await currentItems.innerText(),'1,2,3,4,5');
+   assert.equal(await next.getAttribute('class'),'ui-button');assert.equal(await next.getAttribute('type'),'button');assert.equal(await pagination.evaluate(el=>getComputedStyle(el).display),'flex');
+   await next.focus();await page.keyboard.press('Enter');assert.equal(await pagination.getByText('第 2 / 3 页',{exact:true}).count(),1);assert.equal(await currentItems.innerText(),'6,7,8,9,10');await focused(next);
+   await page.keyboard.press('Space');assert.equal(await pagination.getByText('第 3 / 3 页',{exact:true}).count(),1);assert.equal(await pagination.getByText('第 11–12 条，共 12 条',{exact:true}).count(),1);assert.equal(await currentItems.innerText(),'11,12');
+   assert.equal(await next.isDisabled(),true);assert.equal(await previous.isDisabled(),false);
+   await previous.click();assert.equal(await pagination.getByText('第 2 / 3 页',{exact:true}).count(),1);assert.equal(await currentItems.innerText(),'6,7,8,9,10');
+   const pageSize=pagination.getByRole('combobox',{name:'每页数量',exact:true});await pageSize.click();await page.getByRole('option',{name:'10 条 / 页',exact:true}).click();await page.locator('.ui-select-menu').waitFor({state:'detached'});
+   assert.equal(await pagination.getByText('第 1 / 2 页',{exact:true}).count(),1);assert.equal(await pagination.getByText('第 1–10 条，共 12 条',{exact:true}).count(),1);assert.equal(await currentItems.innerText(),'1,2,3,4,5,6,7,8,9,10');assert.equal(await previous.isDisabled(),true);
+   await pageSize.click();await page.getByRole('option',{name:'20 条 / 页',exact:true}).click();await page.locator('.ui-select-menu').waitFor({state:'detached'});
+   assert.equal(await pagination.getByText('第 1 / 1 页',{exact:true}).count(),1);assert.equal(await pagination.getByText('第 1–12 条，共 12 条',{exact:true}).count(),1);assert.equal(await previous.isDisabled(),true);assert.equal(await next.isDisabled(),true);assert.equal(await currentItems.innerText(),'1,2,3,4,5,6,7,8,9,10,11,12');
+   await pageSize.click();await page.getByRole('option',{name:'5 条 / 页',exact:true}).click();await page.locator('.ui-select-menu').waitFor({state:'detached'});
+   assert.equal(await pagination.getByText('第 1 / 3 页',{exact:true}).count(),1);assert.equal(await currentItems.innerText(),'1,2,3,4,5');
+   const rejectedPagination=page.getByRole('navigation',{name:'包内拒绝分页',exact:true}),rejectedNext=rejectedPagination.getByRole('button',{name:'下一页',exact:true});
+   assert.equal(await rejectedPagination.getByRole('combobox').count(),0);assert.equal(await page.getByLabel('包内分页请求',{exact:true}).innerText(),theme==='light'?'':'2,2');
+   await rejectedNext.click();await rejectedNext.click();assert.equal(await rejectedPagination.getByText('第 1 / 3 页',{exact:true}).count(),1);assert.equal(await page.getByLabel('包内分页请求',{exact:true}).innerText(),theme==='light'?'2,2':'2,2,2,2');
+   assert.equal(await rejectedPagination.getByRole('button',{name:'上一页',exact:true}).isDisabled(),true);assert.equal(await rejectedNext.isDisabled(),false);
+   const emptyPagination=page.getByRole('navigation',{name:'包内空分页',exact:true});assert.equal(await emptyPagination.getByText('共 0 条',{exact:true}).count(),1);assert.equal(await emptyPagination.getByText('暂无数据',{exact:true}).count(),1);
+   assert.equal(await emptyPagination.getByText(/第.*页/).count(),0);assert.equal(await emptyPagination.getByRole('button',{name:'上一页',exact:true}).isDisabled(),true);assert.equal(await emptyPagination.getByRole('button',{name:'下一页',exact:true}).isDisabled(),true);assert.equal(await page.getByLabel('包内空分页请求',{exact:true}).innerText(),'0');
    const checkbox=page.getByRole('checkbox',{name:'包内复选框',exact:true});
    if(theme==='light')assert.equal(await checkbox.getAttribute('aria-checked'),'mixed');
    assert.equal(await checkbox.evaluate(el=>getComputedStyle(el).width),'18px');
@@ -197,7 +227,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
    await page.keyboard.press('F8');await page.keyboard.press('Tab');assert.equal(await page.locator('.ui-toast').evaluateAll(els=>els.some(el=>el.contains(document.activeElement))),true);await page.keyboard.press('Escape');assert.equal(await page.locator('.ui-toast').count(),2);
    while(await page.getByRole('button',{name:/^关闭通知：包内连续通知/}).count())await page.getByRole('button',{name:/^关闭通知：包内连续通知/}).first().click();assert.equal(await page.locator('.ui-toast').count(),0);await page.clock.resume();
   }
-  assert.deepEqual(errors,[]);await context.close();records.push({label:`browser-${label}`,version:expected,errors,checks:'exports/types/CSS/docs, physical tgz install, DataTable controlled sorting/public types/click/Enter/Space/ARIA/stable numeric copy order/reset/legacy compatibility, Checkbox/RadioGroup form and keyboard, Tooltip/DropdownMenu/ContextMenu portals/actions/Dialog handoff, context keys and focus return, Spinner semantics/Button loading, determinate/unknown Progress, Toast dedup/bursts/close/pause/keyboard, standalone long Page, Dialog scrolling/lock, focus and themes'});console.log(`PASS browser-${label}: ${expected}`);
+  assert.deepEqual(errors,[]);await context.close();records.push({label:`browser-${label}`,version:expected,errors,checks:'exports/types/CSS/docs, physical tgz install, DataTable controlled sorting/public types/click/Enter/Space/ARIA/stable numeric copy order/reset/legacy compatibility, Pagination public types/controlled rejection/first-middle-last/partial last page/zero/single page/page size/consumer slicing and reset/shared Button and Select/keyboard/disabled/no automatic callbacks, Checkbox/RadioGroup form and keyboard, Tooltip/DropdownMenu/ContextMenu portals/actions/Dialog handoff, context keys and focus return, Spinner semantics/Button loading, determinate/unknown Progress, Toast dedup/bursts/close/pause/keyboard, standalone long Page, Dialog scrolling/lock, focus and themes'});console.log(`PASS browser-${label}: ${expected}`);
  };
  await install('a');await build('a');
  let previewLog='';preview=spawn(process.execPath,[path.join(consumer,'node_modules/vite/bin/vite.js'),'preview','--host','127.0.0.1','--port','5186','--strictPort'],{cwd:consumer,windowsHide:true,stdio:'pipe'});

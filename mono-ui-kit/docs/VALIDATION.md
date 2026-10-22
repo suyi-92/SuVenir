@@ -1,6 +1,26 @@
 # 当前验证状态
 
-## 2026-10-22 · DataTable 受控排序（最新实际执行）
+## 2026-10-22 · 独立受控 Pagination（最新实际执行）
+
+core 新增 Pagination/PaginationProps，复用 Button 与 SelectField，提供受控页码、范围、总数及可选每页数量。异常参数只归一化显示，不触发纠正回调；零条和单页禁用翻页，末页范围不越界。Lab 按“筛选 → 完整结果稳定排序 → 分页”处理，默认 10 条，可选 5/10/20；当前页全选，换页清空勾选，排序/搜索/筛选/数量变化同时回第一页。删除收敛页码，新建保留默认排序置顶，详情/菜单继续绑定记录 ID，翻页/排序不写存档且保留持久错误。公开文档、组件示例和真实包消费同步更新；未扩展批量操作、虚拟滚动或可编辑表格。
+
+| 检查 | 本轮实际结果 |
+| --- | --- |
+| `npm.cmd run verify`（包含 `npm test`） | 通过：归属报告、core/Lab 类型检查、**60/60 Node 测试**、组件及完整应用构建。[日志](../.local/pagination/output/verify.log)。 |
+| `node scripts/check-ui.mjs --strict` | 通过，无平行控件、深层导入或页面视觉覆盖。[日志](../.local/pagination/output/ownership-strict.log)。 |
+| 分页专项浏览器回归 | core **19/19**、完整项目列表明暗 **16/16**，并纳入最终全套回归。覆盖受控拒绝、异常参数、零条/单页/末页、键盘/ARIA、先排序后切页、当前页全选/半选与清空、筛选缩页、末页最后一条/唯一记录删除、两种菜单和 Dialog 回焦、新建回第一页、存档与持久错误保护。全部使用隔离数据。[项目专项日志](../.local/pagination/output/project-pagination-final.log)。 |
+| `npm.cmd run test:e2e -- --workers=4` | 最终完整回归 **242/242（2.2m）**，无跳过或自动重试；保留原 207 项，新增 35 项。[日志](../.local/pagination/output/e2e-final.log)。 |
+| `npm.cmd run test:package` | 物理 tgz 安装 → 测试版升级 dry-run/apply → 回退全部通过，每阶段类型/生产构建、明暗主题及 23 个包内规范链接通过。分页覆盖公开类型、受控拒绝、键盘、零条/单页/末页、数量选择和消费方切页，原排序与其他控件检查保留。源版本及锁文件未改动。[结果](../.local/package-consumer-3jkfq6/output/package-result.json)、[日志](../.local/pagination/output/package-check.log)。 |
+| 实际页面与布局 | 复核列表、详情、设置、新建弹窗及分页示例的明暗主题，检查 1280×880 与 960×680 的范围、末页、数量菜单和空结果；无文档或分页横向溢出，公共控件高 36px，pageerror 为 0。20 张原始临时截图使用隔离 Chromium、reduced-motion，无字体或产品 CSS 覆盖。[布局记录](../.local/pagination/output/visual-check.json)。 |
+| `npm.cmd run desktop:build` | 退出码 **0**；Vite、Rust release（19.46s）与 NSIS x64 打包成功。[日志](../.local/pagination/output/desktop-build.log)、[产物大小/时间/SHA-256](../.local/pagination/output/desktop-artifacts.json)。 |
+
+全套浏览器首轮 241/242：旧归属测试仍要求一个 Select，新增每页数量后已有两个；最终明确验证项目类型和每页数量均来自公共 SelectField，保留全部按钮归属断言。已有反馈测试的 status 定位限定到 Notice，以免与分页范围的 status 混淆；没有删除行为断言或增加自动重试。
+
+本轮 [EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe) **9,030,656 字节**（2026-10-22 22:11:36 +08:00），[NSIS](<../apps/ui-lab/src-tauri/target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>) **2,028,680 字节**（22:11:40 +08:00）。构建后仅补验证文档，产品源码未再修改。未使用 Computer Use，未启动本轮 EXE 操作原生 WebView2，未做原生 DPI、读屏器、安装/卸载或签名验收。保留既存 STATIC_VCRUNTIME 与 `__TAURI_BUNDLE_TYPE` 警告，未升级依赖、发布组件或操作真实消费项目。
+
+验收入口：“所有项目”把每页数量改为 5（默认 7 条示例可分两页），查看当前范围与末页；勾选后翻页应清空，排序/搜索/筛选/数量变化应回第一页。窄窗口和明暗主题下均可操作；“组件实验室 → 数据展示 → Pagination”可独立体验 23 条总数的分页。删除边界已在隔离回归覆盖，无需删除有价值的记录。视觉仍待用户确认。
+
+## 2026-10-22 · DataTable 受控排序（此前实际执行）
 
 现有 DataTable 兼容增加 Column.sortable、sort/onSortChange 和公开排序类型，复用 Button 表头、原生 table 与当前列 aria-sort；父组件不接受状态时不提前推进。项目列表支持名称/更新日期，对筛选副本整体稳定排序，清除恢复 records 默认顺序、新建恢复置顶，不因排序写存档。排序/搜索/筛选变化由 Lab 清空勾选；详情及两种菜单继续按记录 ID 操作。工具区在日期列隐藏和空结果时保留排序状态与清除入口；组件示例、API、CHANGELOG 和真实包消费检查同步更新，没有进入分页。
 

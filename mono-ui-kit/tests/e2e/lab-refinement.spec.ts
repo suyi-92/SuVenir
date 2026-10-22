@@ -92,7 +92,7 @@ for(const theme of ['light','dark'] as const){
     expect(await notice.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
    }
    expect(new Set(colors).size).toBe(5);
-   await page.getByTestId('preview-text').click();await expect(page.getByRole('status')).toHaveText('预览按钮已触发；调用方负责业务逻辑。');
+   await page.getByTestId('preview-text').click();await expect(page.locator('.ui-notice[role="status"]')).toHaveText('预览按钮已触发；调用方负责业务逻辑。');
   });
 
   test('component navigation covers existing controls and layout; aligned rows fit normal and narrow windows',async({page})=>{

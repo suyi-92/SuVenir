@@ -350,6 +350,10 @@ p,h1,h2,h3,pre { margin:0; }
 .ui-table [data-align=right] { text-align:right; }
 .ui-table [data-align=right]>.ui-inline { justify-content:flex-end; }
 .ui-table-empty { border:1px solid var(--ui-border); border-radius:var(--ui-radius-md); }
+.ui-pagination { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px 20px; min-width:0; }
+.ui-pagination-summary { display:flex; flex-wrap:wrap; align-items:baseline; gap:4px 16px; min-width:0; }
+.ui-pagination-controls { display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-width:0; }
+.ui-pagination-controls>.ui-field { width:136px; max-width:100%; }
 .ui-item-identity { display:flex; align-items:center; gap:12px; min-width:0; }
 .ui-item-icon { display:flex; align-items:center; justify-content:center; width:24px; color:var(--ui-secondary); flex-shrink:0; }
 .ui-item-copy { display:flex; flex-direction:column; align-items:flex-start; gap:2px; min-width:0; flex:1; }

@@ -35,6 +35,8 @@
   `MenuItem` 是两种菜单共享的公开项类型，`DropdownMenuItem`、`ContextMenuItem` 是兼容别名；只共享类型、actionRegistry 映射和视觉规则，两种触发/焦点机制独立。普通项可提供 icon/danger，语义项从 actionRegistry 取标签、图标和危险色，分隔线不承担动作。ContextMenuProps、ContextMenuItem 从公共入口导出。不包含子菜单、勾选菜单或快捷键系统。
   两种菜单打开共享 Dialog 时，新弹窗的初始焦点优先。Dialog 记住真实菜单触发器；右键菜单关闭回到具体行/区域，弹窗关闭也返回该目标。目标被删除/卸载/禁用时优先留在仍打开的外层 Dialog，否则回到主内容区首个可用控件；菜单所在 Dialog 一同关闭时由该 Dialog 返回其入口。无需菜单项存活，也不重放点击。
 - Badge/EmptyState：状态标签与空内容。
+- [Pagination](components/Pagination.md)：独立受控分页，`page/pageSize/totalItems/onPageChange` 必填，page 从 1 开始；`pageSizeOptions?: readonly number[]` 与 `onPageSizeChange?` 同时提供时显示公共 SelectField，`label?` 为 nav 名称（默认“分页”）。`PaginationProps` 从公共入口导出。上一页/下一页复用 Button，支持键盘、焦点、禁用且不提交表单；范围与页码使用 polite 状态。零条显示“共 0 条 / 暂无数据”，两按钮禁用，单页两按钮禁用，末页范围不超过总数。
+  有限 totalItems 向下取整并限制到 `[0, Number.MAX_SAFE_INTEGER]`，非有限按 0；pageSize 有限且至少 1 时取整并限制到最大安全整数，其余回退 10；page 有限时取整并限制到有效页（零条按 1），非有限按 1。选项过滤为正安全整数、保持顺序去重并补入当前有效数量，不修改输入。归一化仅用于显示和交互请求，不触发纠正回调或更新父状态；父组件拒绝时 UI 不提前改变。每页数量回调不隐式发出页码重置。core 不取数、切割记录、存储或清理勾选；调用方负责筛选 → 完整结果排序 → 分页及自己的页码/选择策略。
 - Notice：tone=neutral|info|positive|warning|danger；可选 title 强调标题，children 为正文。默认 announce=true，danger 使用 alert、其他使用 status；静态展示用 announce=false，避免无意义广播。
 - [Spinner](components/Spinner.md)：唯一加载圆环，Button loading 复用装饰形式并保留尺寸、占位、禁用及 aria-busy。独立使用必须提供 label，生成 status；`decorative={true}` 时禁止 label、不播报。size=sm|md|lg（12/16/24px），默认 md；独立布局不绝对定位，减少动态效果时停止旋转。SpinnerProps 公开导出。
 - [Progress](components/Progress.md)：Radix 受控进度，label 必填，可选 value/max/description。max 默认 100，无效时回退 100；有限 value 限制在 [0,max]，null/省略/非有限值为未知，不显示百分比或 aria-valuenow。确定值显示百分比和实际 ARIA 值；不执行任务或保存业务状态。ProgressProps 公开导出。
@@ -75,7 +77,7 @@ Dialog.placement=center|side，仍是同一交互实现。
 DataTable.selectedKey/caption；Column.width/hideBelow（medium|small）。
 DataTable 兼容增加受控行勾选：`checkedKeys: readonly string[]`、`onCheckedKeysChange(keys: string[])` 与 `getRowLabel(row): string` 配套传入；可选 `isRowCheckable(row)`（默认全部可选）。不传这些参数时保持原调用和列结构。`DataTableProps<T>` 与 `DataTableChecking<T>` 从公共入口导出。
 表头仅统计和切换传入 rows 中的可选行，部分勾选显示半选；没有可选行时禁用全选。回调保留 rows 之外的已有 key，不擅自清理调用方的其他分页或记录；复选框单元格隔离点击冒泡。`selectedKey` 仍仅用于当前详情高亮，与勾选集合互不替代；组件不读取存储、不修改记录、不执行批量业务。
-UI Lab 自己规定：已归档项目不可勾选，排序/搜索/状态/类型筛选变化立即清空，删除后保留仍有效的 key，重新读取/恢复示例时清空；展示数量与清除按钮，不包含批量删除或导出。
+UI Lab 自己规定：已归档项目不可勾选，表头仅操作当前页可选行；换页/每页数量/排序/搜索/状态/类型筛选变化立即清空，删除后清理失效 key，重新读取/恢复示例时清空。搜索/筛选/排序/每页数量变化回第一页，新建清除筛选与排序并回第一页，删除后页码收敛到最后一个有效页。展示数量与清除按钮，不包含批量删除或导出。
 
 DataTable 兼容增加可选的单列受控排序：`Column<T>.sortable?: boolean` 声明列可排序，同时配套传入 `sort: DataTableSort | null` 与 `onSortChange(next)` 才显示排序按钮。`DataTableSort` 为 `{ columnKey: string; direction: 'asc' | 'desc' }`，`null` 表示默认顺序；`DataTableSorting` 定义成对的受控参数或不传参数的兼容分支，均从公开入口导出。列 key 必须唯一，sort 应引用当前 sortable 列；无匹配或不可排序的 key 不会给其他表头标记排序。只声明 sortable、未传排序配置的旧调用仍显示原文字表头。
 

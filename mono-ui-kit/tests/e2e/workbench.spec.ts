@@ -22,7 +22,10 @@ test('Escape closes modal and focus stays in the dialog',async({page})=>{
 test('authored buttons and primitive selection triggers have explicit shared ownership',async({page})=>{
  // Semantic selection triggers come from Radix inside shared controls; authored actions use Button.
  expect(await page.locator('button').evaluateAll(buttons=>buttons.every(button=>button.matches('.ui-button, .ui-select[data-ui-primitive="select-trigger"][role="combobox"], .ui-checkbox[data-ui-primitive="checkbox"][role="checkbox"]')))).toBe(true);
- await expect(page.locator('button[role="combobox"][data-ui-primitive="select-trigger"]')).toHaveCount(1);
+ // Project type and page size both use the shared SelectField primitive.
+ await expect(page.locator('button[role="combobox"][data-ui-primitive="select-trigger"]')).toHaveCount(2);
+ await expect(page.getByRole('combobox',{name:'项目类型',exact:true})).toHaveAttribute('data-ui-primitive','select-trigger');
+ await expect(page.getByRole('navigation',{name:'项目分页',exact:true}).getByRole('combobox',{name:'每页数量',exact:true})).toHaveAttribute('data-ui-primitive','select-trigger');
 });
 test('settings persist and affect other screens',async({page})=>{
  await page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'设置',exact:true}).click();

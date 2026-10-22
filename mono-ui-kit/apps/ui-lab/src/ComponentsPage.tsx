@@ -1,7 +1,7 @@
 import React,{useState} from 'react';
 import {
  ActionButton,Badge,Button,CardGrid,Checkbox,CodeBlock,ContextMenu,DataTable,DetailHeader,DetailList,Dialog,Divider,DropdownMenu,EmptyState,Icon,IconButton,
- Inline,ItemIdentity,Notice,Page,PageHeader,Panel,Progress,SearchField,SegmentedControl,SelectField,SettingRow,
+ Inline,ItemIdentity,Notice,Page,PageHeader,Pagination,Panel,Progress,SearchField,SegmentedControl,SelectField,SettingRow,
  RadioGroup,Spinner,SplitView,Stack,SwatchGrid,TabBar,Text,TextArea,TextField,ThemeToggle,Toggle,Toolbar,Tooltip,useTheme,useToast,
  type ActionKind,type ButtonVariant,type CheckboxState,type Column,type DataTableSort,type IconName,type ThemeMode,
 } from '@mono-ui/core';
@@ -25,6 +25,7 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
  const [overlayOpen,setOverlayOpen]=useState(false),[overlaySelect,setOverlaySelect]=useState('type-1');
  const [selected,setSelected]=useState(initialRecords[0]!.id);
  const [tableSort,setTableSort]=useState<DataTableSort|null>(null);
+ const [examplePage,setExamplePage]=useState(1),[examplePageSize,setExamplePageSize]=useState(10);
  const [showDetail,setShowDetail]=useState(true);
  const [checkbox,setCheckbox]=useState<CheckboxState>(false),[checkboxLabel,setCheckboxLabel]=useState('包含项目说明');
  const [checkboxDisabled,setCheckboxDisabled]=useState(false),[checkOff,setCheckOff]=useState<CheckboxState>(false),[checkOn,setCheckOn]=useState<CheckboxState>(true),[checkMixed,setCheckMixed]=useState<CheckboxState>('indeterminate');
@@ -252,6 +253,10 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
      <Inline gap={3} wrap><Text size="small" tone="secondary">{tableSort?`排序：${tableSort.columnKey==='name'?'名称':'更新日期'} · ${tableSort.direction==='asc'?'升序':'降序'}`:'默认顺序'}</Text><Button size="sm" variant="ghost" disabled={!tableSort} onClick={()=>setTableSort(null)}>清除示例排序</Button></Inline>
      <DataTable caption="组件实验室表格示例" rows={sortProjectRecords(initialRecords.slice(0,3),tableSort)} columns={columns} getKey={row=>row.id} selectedKey={selected} sort={tableSort} onSortChange={setTableSort}/>
      <details className="lab-code-example"><summary>查看 DataTable 排序调用方式</summary><CodeBlock>{`const [sort, setSort] = useState<DataTableSort | null>(null);\nconst columns: Column<ProjectRecord>[] = [\n  {key:'name', heading:'名称', sortable:true, cell:row => row.name},\n  {key:'updated', heading:'更新日期', sortable:true, cell:row => row.updated},\n];\n// Lab 的比较函数：对完整筛选结果的副本稳定排序，null 恢复原顺序。\nconst rows = sortProjectRecords(filterRecords(records, query), sort);\n<DataTable rows={rows} columns={columns} getKey={row => row.id}\n  sort={sort} onSortChange={setSort} />\n// 表头只请求状态变化，父页面接受 sort 后再转换 rows。\n// 如有业务勾选，页面可在 onSortChange 中同时清空 checkedKeys。`}</CodeBlock></details>
+    </Stack></Panel>
+    <Panel title="Pagination / 受控分页" description="独立使用，不需要 DataTable。这里用 23 条示例总数展示末页；页码与每页数量由页面持有，不读取或保存项目记录。"><Stack gap={4}>
+     <Pagination label="示例分页" page={examplePage} pageSize={examplePageSize} totalItems={23} onPageChange={setExamplePage} pageSizeOptions={[5,10,20]} onPageSizeChange={value=>{setExamplePageSize(value);setExamplePage(1);}}/>
+     <details className="lab-code-example"><summary>查看 Pagination 调用方式</summary><CodeBlock>{`const [page, setPage] = useState(1);\nconst [pageSize, setPageSize] = useState(10);\n// 筛选 → 对完整结果稳定排序 → 切分当前页。\nconst sorted = sortProjectRecords(filterRecords(records, query), sort);\nconst current = paginateProjectRecords(sorted, page, pageSize);\n<DataTable rows={current.rows} columns={columns} getKey={row => row.id} />\n<Pagination page={current.page} pageSize={pageSize} totalItems={sorted.length}\n  onPageChange={setPage} pageSizeOptions={[5, 10, 20]}\n  onPageSizeChange={size => { setPageSize(size); setPage(1); }} />\n// 项目页还在换页时清空勾选；排序/筛选/搜索变化时回到第一页。\n// 公共 Pagination 只请求变更，不切分业务数据、不写存档。`}</CodeBlock></details>
     </Stack></Panel>
     <Panel title="DetailList / 信息列表"><DetailList items={[{label:'名称',value:selectedRecord.name},{label:'项目类型',value:selectedRecord.kind},{label:'依赖版本',value:selectedRecord.version}]}/></Panel>
    </Stack></section>

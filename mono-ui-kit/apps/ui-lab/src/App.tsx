@@ -1,12 +1,12 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {
  ActionButton,AppShell,Badge,Button,CardGrid,CodeBlock,ContextMenu,DataTable,DetailList,Dialog,Divider,DropdownMenu,
- EmptyState,Icon,IconButton,Inline,ItemIdentity,Notice,Page,PageHeader,Panel,PatternCard,SearchField,
+ EmptyState,Icon,IconButton,Inline,ItemIdentity,Notice,Page,PageHeader,Pagination,Panel,PatternCard,SearchField,
  SegmentedControl,SelectField,SettingRow,Stack,TabBar,Text,TextArea,TextField,
  ThemeProvider,ToastProvider,Toggle,Toolbar,TooltipProvider,uiVersion,useTheme,useToast,
  type Column,type DataTableSort,type DataTableSorting,type MenuItem,type NavigationItem,type ThemeMode,
 } from '@mono-ui/core';
-import {filterRecords,formatLocalDate,loadRecords,recordsStorageKey,restoreDefaultRecords,sortProjectRecords,validateName,type ProjectRecord} from './model.mjs';
+import {filterRecords,formatLocalDate,loadRecords,paginateProjectRecords,recordsStorageKey,restoreDefaultRecords,sortProjectRecords,validateName,type ProjectRecord} from './model.mjs';
 import {ComponentsPage} from './ComponentsPage.js';
 import './lab.css';
 
@@ -28,11 +28,15 @@ function Workbench(){
  const [restoreOpen,setRestoreOpen]=useState(false),[recordsRecoveryMessage,setRecordsRecoveryMessage]=useState('');
  const [query,setQuery]=useState(''),[status,setStatus]=useState('all'),[kind,setKind]=useState('all');
  const [sort,setSort]=useState<DataTableSort|null>(null);
+ const [page,setPage]=useState(1),[pageSize,setPageSize]=useState(10);
  const [checkedKeys,setCheckedKeys]=useState<string[]>([]);
- const changeQuery=(value:string)=>{setQuery(value);setCheckedKeys([]);};
- const changeStatus=(value:string)=>{setStatus(value);setCheckedKeys([]);};
- const changeKind=(value:string)=>{setKind(value);setCheckedKeys([]);};
- const changeSort=(value:DataTableSort|null)=>{setSort(value);setCheckedKeys([]);};
+ const resetListPosition=()=>{setPage(1);setCheckedKeys([]);};
+ const changeQuery=(value:string)=>{setQuery(value);resetListPosition();};
+ const changeStatus=(value:string)=>{setStatus(value);resetListPosition();};
+ const changeKind=(value:string)=>{setKind(value);resetListPosition();};
+ const changeSort=(value:DataTableSort|null)=>{setSort(value);resetListPosition();};
+ const changePage=(value:number)=>{setPage(value);setCheckedKeys([]);};
+ const changePageSize=(value:number)=>{setPageSize(value);resetListPosition();};
  const [selected,setSelected]=useState<string|null>(null),[createOpen,setCreateOpen]=useState(false),[deleteTarget,setDeleteTarget]=useState<ProjectRecord|null>(null);
  const [notice,setNotice]=useState(''),[failed,setFailed]=useState(false),[preferences,setPreferences]=useState(loadPreferences);
  // Applied values and durable values can differ after a failed local write.
@@ -51,7 +55,11 @@ function Workbench(){
  useEffect(()=>{const listener=(event:KeyboardEvent)=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'&&!document.querySelector('[role="dialog"][data-state="open"]')){event.preventDefault();setView('projects');setTimeout(()=>document.querySelector<HTMLInputElement>('input[type="search"]')?.focus(),0);}};window.addEventListener('keydown',listener);return()=>window.removeEventListener('keydown',listener);},[]);
  const persist=(next:ProjectRecord[])=>{
   setRecords(next);
-  setCheckedKeys(keys=>keys.filter(key=>next.some(row=>row.id===key&&row.status!=='archived')));
+  // A deletion can remove the final row on this page. Converge here without
+  // saving again or asking Pagination to own record/selection policy.
+  const nextPage=paginateProjectRecords(sortProjectRecords(filterRecords(next,query,status,kind),sort),page,pageSize);
+  setPage(nextPage.page);
+  setCheckedKeys(keys=>nextPage.page!==page?[]:keys.filter(key=>nextPage.rows.some(row=>row.id===key&&row.status!=='archived')));
   if(recordsIssue){
    // Ordinary create/delete/retry paths must never replace an archive we could not load.
    return;
@@ -65,7 +73,7 @@ function Workbench(){
   const loaded=loadRecords();
   setRecordsLoad(loaded);
   setRecords(loaded.records);
-  setCheckedKeys([]);
+  resetListPosition();
   setRecordsSaveFailed(false);
   setRecordsRecoveryMessage('');
   setSelected(null);
@@ -81,7 +89,7 @@ function Workbench(){
    return;
   }
   setRecords(result.records);
-  setCheckedKeys([]);
+  resetListPosition();
   setRecordsLoad({status:'ready',records:result.records});
   setRecordsSaveFailed(false);
   setRecordsRecoveryMessage('');
@@ -91,11 +99,12 @@ function Workbench(){
  };
 
  const visible=sortProjectRecords(filterRecords(records,query,status,kind),sort);
+ const currentPage=paginateProjectRecords(visible,page,pageSize);
  let emptyTitle='从你的第一个项目开始';
  if(query||status!=='all'||kind!=='all')emptyTitle='没有找到匹配项目';
  else if(recordsIssue)emptyTitle='原存档未加载';
  const list=<div data-list-density={preferences.compact?'compact':'comfortable'}>
-  <ProjectList records={visible} sort={sort} onSortChange={changeSort} selectedKey={selected} checkedKeys={checkedKeys} onCheckedKeysChange={setCheckedKeys} showVersion={preferences.showVersion} onOpen={setSelected} onCopy={copyProjectName} onDelete={setDeleteTarget} empty={
+  <ProjectList records={currentPage.rows} sort={sort} onSortChange={changeSort} selectedKey={selected} checkedKeys={checkedKeys} onCheckedKeysChange={setCheckedKeys} showVersion={preferences.showVersion} onOpen={setSelected} onCopy={copyProjectName} onDelete={setDeleteTarget} empty={
    <EmptyState icon="search" title={emptyTitle}
     description={recordsIssue?'可以创建仅供本次会话使用的项目；原存档保持受保护。':'尝试调整筛选条件，或创建一个新的本地示例项目。'}
     action={<ActionButton action="create" onClick={()=>setCreateOpen(true)}/>}/>
@@ -126,7 +135,9 @@ function Workbench(){
   <div className="lab-project-controls"><TabBar label="项目状态" value={status} onValueChange={changeStatus} items={[{value:'all',label:'全部项目',count:records.length},{value:'active',label:'进行中',count:records.filter(x=>x.status==='active').length},{value:'draft',label:'草稿',count:records.filter(x=>x.status==='draft').length},{value:'archived',label:'已归档'}]}/>
   <Toolbar trailing={<Text size="small" tone="muted">{visible.length} 个项目</Text>}><SearchField value={query} onValueChange={changeQuery} shortcut="Ctrl K"/><SelectField label="项目类型" hideLabel value={kind} onValueChange={changeKind} options={[{value:'all',label:'所有类型'},...['桌面应用','效率工具','组件库','项目模板'].map(x=>({value:x,label:x}))]}/></Toolbar>
   {sort&&<Inline gap={3} wrap><Text size="small" tone="secondary">排序：{sort.columnKey==='name'?'名称':'更新日期'} · {sort.direction==='asc'?'升序':'降序'}</Text><Button size="sm" variant="ghost" onClick={()=>changeSort(null)}>清除排序</Button></Inline>}</div>
-  <Stack gap={4}>{recordsNotice}{(recordsIssue||recordsSaveFailed)&&notice&&<Notice tone={failed?'danger':'positive'}>{notice}</Notice>}{copyError&&<Notice tone="danger"><Stack gap={3}><Text>复制项目名称失败，请检查剪贴板权限后重试。</Text><Inline><ActionButton action="copy" label="重试复制项目名称" onClick={()=>copyProjectName(copyError)}/></Inline></Stack></Notice>}<Inline justify="between" wrap><Inline gap={3}><Text size="small">已选 {checkedKeys.length} 项</Text><Button size="sm" variant="ghost" disabled={!checkedKeys.length} onClick={()=>setCheckedKeys([])}>清除选择</Button></Inline><Text size="small" tone="muted">勾选示例 · 已归档项目不可选</Text></Inline>{list}<Text size="small" tone="muted">{recordsSummary}</Text></Stack></Page>}
+  <Stack gap={4}>{recordsNotice}{(recordsIssue||recordsSaveFailed)&&notice&&<Notice tone={failed?'danger':'positive'}>{notice}</Notice>}{copyError&&<Notice tone="danger"><Stack gap={3}><Text>复制项目名称失败，请检查剪贴板权限后重试。</Text><Inline><ActionButton action="copy" label="重试复制项目名称" onClick={()=>copyProjectName(copyError)}/></Inline></Stack></Notice>}<Inline justify="between" wrap><Inline gap={3}><Text size="small">已选 {checkedKeys.length} 项</Text><Button size="sm" variant="ghost" disabled={!checkedKeys.length} onClick={()=>setCheckedKeys([])}>清除选择</Button></Inline><Text size="small" tone="muted">当前页勾选 · 已归档项目不可选</Text></Inline>{list}
+   <Pagination label="项目分页" page={currentPage.page} pageSize={pageSize} totalItems={visible.length} onPageChange={changePage} pageSizeOptions={[5,10,20]} onPageSizeChange={changePageSize}/>
+   <Text size="small" tone="muted">{recordsSummary}</Text></Stack></Page>}
   <Dialog open={!!selectedRecord} onOpenChange={open=>{if(!open)setSelected(null);}} placement="side" title={selectedRecord?.name??'项目详情'} description={selectedRecord?.description||'暂无描述'} footer={<><ActionButton action="delete" label="删除项目" emphasis="subtle" onClick={()=>{if(selectedRecord)setDeleteTarget(selectedRecord);}}/><Button onClick={()=>setSelected(null)}>关闭</Button></>}>
    {selectedRecord&&<Stack gap={6}><Inline><Text size="small" tone="secondary">状态</Text><Badge tone={statusTone[selectedRecord.status]}>{statusLabel[selectedRecord.status]}</Badge></Inline><Divider/>
     <DetailList items={[{label:'项目类型',value:selectedRecord.kind},{label:'依赖版本',value:<Text size="mono">v{selectedRecord.version}</Text>},{label:'更新日期',value:selectedRecord.updated}]}/><Divider/>

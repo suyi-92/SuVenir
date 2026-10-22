@@ -36,6 +36,13 @@ export function sortProjectRecords(records,sort=null){
   return direction*(a.date-b.date)||a.index-b.index;
  }).map(({record})=>record);
 }
+/** Slice only after filtering and sorting the complete result; empty lists retain page 1. */
+export function paginateProjectRecords(records,page=1,pageSize=10){
+ const size=Number.isFinite(pageSize)&&pageSize>=1?Math.floor(pageSize):10;
+ const totalPages=Math.max(1,Math.ceil(records.length/size));
+ const currentPage=Number.isFinite(page)?Math.min(totalPages,Math.max(1,Math.floor(page))):1;
+ return {page:currentPage,rows:records.slice((currentPage-1)*size,currentPage*size)};
+}
 export function isRecord(value){return !!value&&typeof value==='object'&&['id','name','description','kind','updated','version'].every(key=>typeof value[key]==='string')&&['active','draft','archived'].includes(value.status);}
 export function decodeRecords(raw){
  if(raw===null){

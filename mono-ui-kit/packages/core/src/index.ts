@@ -11,3 +11,4 @@ export type {MenuItem} from './menu-items.js';
 export * from './extensions/Spinner.js';
 export * from './extensions/Progress.js';
 export * from './extensions/Toast.js';
+export * from './extensions/Pagination.js';

@@ -1,7 +1,7 @@
 /** Real React/Radix contract fixture. Served by Vite only in tests; not a product route. */
 import React,{StrictMode,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {ActionButton,AppShell,Button,Checkbox,ContextMenu,DataTable,Dialog,DropdownMenu,IconButton,Inline,Notice,Page,Panel,Progress,RadioGroup,SearchField,SelectField,Spinner,Stack,Text,TextArea,TextField,ThemeProvider,ToastProvider,Tooltip,TooltipProvider,useToast,type CheckboxState,type DataTableSort,type DataTableSorting,type MenuItem} from '@mono-ui/core';
+import {ActionButton,AppShell,Button,Checkbox,ContextMenu,DataTable,Dialog,DropdownMenu,IconButton,Inline,Notice,Page,Pagination,Panel,Progress,RadioGroup,SearchField,SelectField,Spinner,Stack,Text,TextArea,TextField,ThemeProvider,ToastProvider,Tooltip,TooltipProvider,useToast,type CheckboxState,type DataTableSort,type DataTableSorting,type MenuItem} from '@mono-ui/core';
 import '@mono-ui/core/styles.css';
 
 const options=[{value:'alpha',label:'Alpha'},{value:'beta',label:'Beta'},{value:'locked',label:'Locked',disabled:true}];
@@ -95,6 +95,17 @@ function TableSortingContract(){
   <output aria-label="排序输入记录">{JSON.stringify(sortingRows)}</output><output aria-label="排序提交次数">{submitted}</output>
  </Stack>;
 }
+function PaginationContract(){
+ const [page,setPage]=useState(Number(params.get('page')??1)),[size,setSize]=useState(Number(params.get('size')??10)),[total,setTotal]=useState(Number(params.get('total')??23));
+ const [pageChanges,setPageChanges]=useState<number[]>([]),[sizeChanges,setSizeChanges]=useState<number[]>([]),[locked,setLocked]=useState(params.has('locked')),[submitted,setSubmitted]=useState(0);
+ const sizes=Object.freeze(params.has('invalid-options')?[0,NaN,5,5,2.5,-2,Infinity,Number.MAX_SAFE_INTEGER+1,20]:[5,10,20]);
+ return <Stack gap={4}><form onSubmit={event=>{event.preventDefault();setSubmitted(value=>value+1);}}>
+  <Pagination page={page} pageSize={size} totalItems={total} label={params.get('label')??undefined} onPageChange={next=>{setPageChanges(previous=>[...previous,next]);if(!locked)setPage(next);}}
+   pageSizeOptions={params.has('without-options')?undefined:sizes} onPageSizeChange={params.has('without-size-callback')?undefined:next=>{setSizeChanges(previous=>[...previous,next]);if(!locked)setSize(next);}}/>
+ </form><Inline wrap><Button onClick={()=>setLocked(value=>!value)}>切换父组件接受分页</Button><Button onClick={()=>setPage(3)}>父组件设置第 3 页</Button><Button onClick={()=>setTotal(6)}>父组件减少总数为 6</Button></Inline>
+ <output aria-label="分页受控值">{String(page)}</output><output aria-label="分页回调">{JSON.stringify(pageChanges)}</output><output aria-label="数量受控值">{String(size)}</output><output aria-label="数量回调">{JSON.stringify(sizeChanges)}</output><output aria-label="分页提交次数">{submitted}</output><output aria-label="数量输入选项">{JSON.stringify(sizes)}</output>
+ </Stack>;
+}
 function OverlayContract(){
  const tip=useRef<HTMLButtonElement>(null),menuTrigger=useRef<HTMLButtonElement>(null);
  const [clicks,setClicks]=useState(0),[pointers,setPointers]=useState(0),[keys,setKeys]=useState(0),[actions,setActions]=useState(0),[background,setBackground]=useState(0);
@@ -165,5 +176,5 @@ function FeedbackContract(){
  const [mounted,setMounted]=useState(true);
  return <Stack gap={4}><Button onClick={()=>setMounted(value=>!value)}>切换通知 Provider</Button>{mounted&&<ToastProvider duration={Number(params.get('duration')??1000)}><FeedbackControls/></ToastProvider>}</Stack>;
 }
-const content=params.get('case')==='scroll'?<ScrollContract/>:<Page narrow><Panel title="共享组件行为夹具（非完整应用）">{params.get('case')==='feedback'?<FeedbackContract/>:params.get('case')==='context'?<ContextContract/>:params.get('case')==='overlays'?<OverlayContract/>:params.get('case')==='selection'?<SelectionContract/>:params.get('case')==='table-checking'?<TableCheckingContract/>:params.get('case')==='table-sorting'?<TableSortingContract/>:params.get('case')==='form'?<FormContract/>:params.get('case')==='lifecycle'?<Lifecycle/>:<Fields/>}</Panel></Page>;
+const content=params.get('case')==='scroll'?<ScrollContract/>:<Page narrow><Panel title="共享组件行为夹具（非完整应用）">{params.get('case')==='pagination'?<PaginationContract/>:params.get('case')==='feedback'?<FeedbackContract/>:params.get('case')==='context'?<ContextContract/>:params.get('case')==='overlays'?<OverlayContract/>:params.get('case')==='selection'?<SelectionContract/>:params.get('case')==='table-checking'?<TableCheckingContract/>:params.get('case')==='table-sorting'?<TableSortingContract/>:params.get('case')==='form'?<FormContract/>:params.get('case')==='lifecycle'?<Lifecycle/>:<Fields/>}</Panel></Page>;
 createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><TooltipProvider>{content}</TooltipProvider></ThemeProvider></StrictMode>);
