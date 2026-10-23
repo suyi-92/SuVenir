@@ -3,9 +3,9 @@
 .lab-project-controls > .ui-toolbar { padding:0; margin-left:auto; }
 .lab-project-controls .ui-toolbar-start > .ui-field:first-child { width:220px; }
 .lab-settings-actions { display:flex; align-items:center; justify-content:space-between; gap:16px; border-top:1px solid var(--ui-border); padding-top:20px; }
-.lab-component-index { position:sticky; top:0; z-index:1; padding-top:12px; margin-bottom:24px; background:var(--ui-bg); }
+.lab-component-index { position:sticky; top:0; z-index:1; padding:12px 0 16px; margin-bottom:8px; background:var(--ui-bg); }
 .lab-section { min-width:0; scroll-margin-top:16px; }
-.ui-main:has(.lab-component-index) { scroll-padding-top:112px; }
+.ui-main:has(.lab-component-index) { scroll-padding-top:128px; }
 .lab-button-controls { display:grid; grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) 72px 80px; align-items:start; gap:20px; max-width:800px; }
 .lab-control-toggle { display:flex; flex-direction:column; gap:7px; }
 .lab-control-toggle>div { display:flex; align-items:center; min-height:var(--ui-control); }
