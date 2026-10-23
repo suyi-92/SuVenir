@@ -73,13 +73,16 @@ test('real form reset requests mounted values and rejected reset retains the con
 });
 
 test('category changes preserve sample values and remove query / list state without writing application storage',async({page})=>{
- await enter(page);const before=await page.evaluate(()=>({records:localStorage.getItem('mono-records-v1'),preferences:localStorage.getItem('mono-preferences-v1')}));
+ const preferences=JSON.stringify({workspace:'Combobox 存档保护工作区',compact:true,showVersion:false});
+ await page.addInitScript(preferences=>localStorage.setItem('mono-preferences',preferences),preferences);
+ await enter(page);const before=await page.evaluate(()=>({records:localStorage.getItem('mono-records-v1'),preferences:localStorage.getItem('mono-preferences')}));
+ expect(before.preferences).not.toBeNull();expect(before.preferences).toBe(preferences);
  await choose(page,'api','API 工具台');await page.getByRole('spinbutton',{name:'本地项目份数',exact:true}).fill('7');await submit(page).click();
  await field(page).fill('尚未提交');await category(page,'按钮').click();await expect(example(page)).toHaveCount(0);await expect(page.getByRole('listbox')).toHaveCount(0);
  await category(page,'输入与搜索').click();await expect(field(page)).toHaveValue('API 工具台');await expect(field(page)).toHaveAttribute('aria-expanded','false');
  await expect(page.getByRole('spinbutton',{name:'本地项目份数',exact:true})).toHaveValue('7');
  await expect(page.getByLabel('本地项目提交结果',{exact:true})).toContainText('ID：project-api');
- expect(await page.evaluate(()=>({records:localStorage.getItem('mono-records-v1'),preferences:localStorage.getItem('mono-preferences-v1')}))).toEqual(before);
+ expect(await page.evaluate(()=>({records:localStorage.getItem('mono-records-v1'),preferences:localStorage.getItem('mono-preferences')}))).toEqual(before);
 });
 
 test('Dialog uses its real form, native outside click and one Escape per layer with return focus',async({page})=>{

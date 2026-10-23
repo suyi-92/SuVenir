@@ -10,6 +10,8 @@ import {SimulatedTask} from './SimulatedTask.js';
 import {NumericParameters,useNumericParameters} from './NumericParameters.js';
 import {PopoverExamples,usePopoverExamples} from './PopoverExamples.js';
 import {ComboboxExamples,useComboboxExamples} from './ComboboxExamples.js';
+import {FoldingExamples,useFoldingExamples} from './FoldingExamples.js';
+import {SimulatedContent,type ContentOutcome} from './SimulatedContent.js';
 
 const sections=[['buttons','按钮'],['fields','输入与搜索'],['selection','选择与切换'],['feedback','状态与反馈'],['overlays','提示与浮层'],['display','文字与图标'],['layout','排列与分组'],['data','数据展示']] as const;
 const variants=['primary','secondary','ghost','danger'] as const;
@@ -34,6 +36,8 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
  const numericParameters=useNumericParameters();
  const popoverExamples=usePopoverExamples();
  const comboboxExamples=useComboboxExamples();
+ const foldingExamples=useFoldingExamples();
+ const [contentOutcome,setContentOutcome]=useState<ContentOutcome>('success');
  const [dismissibleNoticeOpen,setDismissibleNoticeOpen]=useState(false),noticeTrigger=useRef<HTMLButtonElement>(null);
  const [label,setLabel]=useState('继续'),[variant,setVariant]=useState<ButtonVariant>('primary');
  const [disabled,setDisabled]=useState(false),[loading,setLoading]=useState(false);
@@ -207,6 +211,7 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
    </section>}
    {category==='feedback'&&<section id="lab-feedback" className="lab-section" aria-label="状态与反馈示例">
     <Stack gap={5}>
+     <SimulatedContent outcome={contentOutcome} onOutcomeChange={setContentOutcome}/>
      <SimulatedTask/>
      <Panel title="Spinner / 内容加载" description="与按钮使用相同图形；独立加载必须提供说明，按钮内部与下列静态尺寸对照只作装饰。"><Inline gap={6} wrap><Inline gap={3}><Spinner size="sm" decorative/><Text size="small">小 · 12px</Text></Inline><Inline gap={3}><Spinner decorative/><Text size="small">默认 · 16px</Text></Inline><Inline gap={3}><Spinner size="lg" decorative/><Text size="small">大 · 24px</Text></Inline></Inline></Panel>
      <Panel title="Progress / 受控进度" description="有限数值限制在 0 到 max；未知或非有限值不显示百分比，无效 max 使用 100。"><Stack gap={4}><Inline gap={3} wrap><TextField label="示例进度值" type="number" value={progressValue} onChange={event=>setProgressValue(event.target.value)}/><Checkbox label="进度未知" checked={progressUnknown} onCheckedChange={value=>setProgressUnknown(value===true)}/></Inline><Progress label="受控示例进度" value={progressUnknown||progressValue===''?null:Number(progressValue)} description="可以输入负数或超过 100 的值观察边界。"/><Progress label="尚未开始" value={0}/><Progress label="已经完成" value={100}/></Stack></Panel>
@@ -264,6 +269,7 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
     <Panel title="SwatchGrid / 语义配色"><SwatchGrid items={[{name:'画布',token:'bg'},{name:'表面',token:'surface'},{name:'弱背景',token:'subtle'},{name:'分隔线',token:'border'},{name:'主要文字',token:'text'},{name:'辅助文字',token:'secondary'},{name:'主要操作',token:'primary'},{name:'成功状态',token:'positive'}]}/></Panel>
    </Stack></section>}
    {category==='layout'&&<section id="lab-layout" className="lab-section" aria-label="排列与分组示例"><Stack gap={5}>
+    <FoldingExamples state={foldingExamples}/>
     <Panel title="Stack / Inline / Divider" description="纵向与横向排列使用相同间距，边框只标示示例范围。"><div className="lab-layout-grid">
      <div><Text size="small" tone="secondary">Stack · 纵向排列</Text><div className="lab-layout-sample"><Stack gap={4} align="start"><Text>第一项</Text><Text>第二项</Text><Badge tone="positive">第三项</Badge></Stack></div></div>
      <div><Text size="small" tone="secondary">Inline · 横向排列</Text><div className="lab-layout-sample"><Inline gap={4} wrap><Text>第一项</Text><Text>第二项</Text><Badge tone="positive">第三项</Badge></Inline><Divider/><Text size="small" tone="secondary">Divider · 内容分隔</Text></div></div>

@@ -2,6 +2,13 @@
 
 ## 未发布
 
+### 2026-10-23 — Collapsible、单开 Accordion 与 Skeleton
+先修正 Combobox Lab 存档保护回归读取的偏好键，进入应用前预置可辨识合法偏好，并核验非空原始字符串及真实记录存档在交互/分类切换后保持一致。
+通过生成器新增 Collapsible/CollapsibleProps、Accordion/AccordionProps/AccordionItem 和 Skeleton/SkeletonProps，精确新增 Radix Collapsible 1.2.1、Accordion 1.3.1，复用现有传递依赖。折叠触发器复用 Button/图标，受控拒绝不提前隐藏；Accordion 仅垂直单开/允许全部收起，稳定 ID、可选 heading 层级、方向/Home/End 导航与禁用保持父值有明确边界。
+关闭立即卸载字段和 Combobox 候选，已接受值由调用方保存，关闭字段不参加 FormData/required。私有焦点快照在 DOM 删除前判定内容及实际 Combobox Portal 归属、删除后才回焦，避免程序收起人为 blur 提交 NumberField 草稿；已在外部或新标题的焦点保留，disabled/移除使用局部程序性回退。不改变已有 NumberField、Combobox 或 Popover 公开契约。
+Skeleton 提供有限 text/list/block、尺寸与行数，整体装饰隐藏、无 Tab 停靠点，减少动态效果时明确停止动画。Lab 在“排列与分组”加入高级选项真实表单和分组说明，在“状态与反馈”加入本地模拟加载/成功/空/持久失败及当前条件重试；accepted 值、aria-busy、唯一状态播报、任务代次和卸载清理由 Lab 管理，不写真实偏好或项目存档。
+维护公共契约、Lab、真实隔离 tgz 公开类型/CSS/表单/交互回归，保留安装、升级、回退及三类模板流程。以上为未发布源码，不覆盖固定 0.2.0、不升级真实应用；实际执行和 Windows 限制见工程 VALIDATION.md。
+
 ### 2026-10-23 — Combobox 本地单选与 Popover 复核修补
 修复 Select 在 Popover 内打开后吞掉同级控件首次原生点击的问题，存活指针范围同时覆盖真实面板及合法页面/父 Dialog，保持遮罩和退出清理。Popover 初始焦点逐个跳过 hidden、不可见、inert、disabled 目标，并核对实际 focus 成功后才停止。
 通过生成器新增 Combobox/ComboboxProps/ComboboxOption，复用 Field、输入与 IconButton 及既有 Radix Popover 定位，不添加依赖。受控 string|null 选择与 query/活动候选分离，本地中英文子串过滤、稳定身份、重复标签、禁用与空结果、清除/拒绝/候选变化、IME 与分层 Esc 有明确边界。FormData 只提交一个有效已选 ID，缺失项投影空值，required、外部 form 与可取消 reset 读取受控选择。

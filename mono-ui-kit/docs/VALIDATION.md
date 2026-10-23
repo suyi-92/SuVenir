@@ -1,6 +1,23 @@
 # 当前验证状态
 
-## 2026-10-23 · 第四轮：Popover 复核修补与本地 Combobox（最新实际执行）
+## 2026-10-23 · 第五轮：Collapsible、单开 Accordion 与 Skeleton（最新实际执行）
+
+从 `main` 的 `e6b725b4bb6d41f001940c558af68ce74b790509` 开始，保留根目录总计划、各轮实施文档及已有 `.ui-history`。先修正 R4-1：Combobox Lab 进入应用前预置合法、可辨识的偏好，读取真实 `mono-preferences` 并核对非空原串，交互与分类切换后偏好和记录原串保持一致。前置定向 **1/1**、完整 Combobox Lab **12/12** 通过后才开始新增功能。
+
+通过现有生成器新增公共 Collapsible、Accordion、Skeleton 及 Props/AccordionItem。精确新增 Radix Collapsible **1.2.1**、Accordion **1.3.1**，锁文件只新增这两个包，未升级旧依赖。Collapsible 仅受控开关；Accordion 仅垂直单开、允许全部收起，使用稳定唯一 ID、可选 h2–h6 标题层级及纵向标题键盘导航。异常 ID 排除并诊断，未知父值显示全收起，不在挂载时自动回调，禁用项可保留父级已展开内容。
+
+关闭立即卸载内容、字段与实际 Combobox Portal；父级保存已接受值，关闭字段不进入原生 FormData、不参加 required，重新展开恢复已接受值。私有快照在 DOM 删除前确认焦点归属，卸载后才回到可用标题或局部程序性回退，避免人为 blur 提交 NumberField 草稿；自然失焦仍提交，外部/新标题焦点保留。Skeleton 仅提供装饰性 text/list/block 和有限尺寸/行数，减少动态效果时完全停止动画；Lab 单独管理 busy、唯一播报、模拟结果、代次及卸载清理。原生代码 details/summary、导航和真实业务保存流程保留。
+
+- 最终 `npm.cmd run verify` 退出 **0**：**95/95 Node**、core/Lab 类型检查及构建通过，包内规范 **26** 个链接有效；最终严格 UI 归属检查退出 **0**。[verify](../.local/round-5/output/verify-release.log)、[退出状态](../.local/round-5/output/verify-release-status.json)、[严格归属](../.local/round-5/output/ownership-strict-release.log)。首次新增 TESTING 文档链接错误指向未打入规范快照的 VALIDATION，真实构建检查捕获后已修正引用；没有放松链接检查。
+- 折叠契约专项最终 **17/17** 通过，覆盖接受/拒绝、禁用、标题导航/单开、ID 变化、草稿、真实 FormData/requestSubmit/required、内容内外焦点、局部回退与真实 Portal 清理。[折叠专项](../.local/round-05/output/folding-contract-final.log)。首轮窄夹具裸 JSON 输出溢出，修正夹具换行而未放宽断言；两条 browserContext.close 超时原样复验通过。
+- 完整浏览器回归 **498/498（4.1m）**，退出 **0**，无失败、跳过或重试，保留全部既有回归。[完整 E2E](../.local/round-5/output/e2e-full.log)。Lab 专项实际发现并修复计数 output 的隐式 status 重复播报，以及外部开关关闭后 native disabled 导致丢焦；最终复核将延时收起按钮也改为幂等可用，并补等待关闭后仍留焦的断言。该末次局部修补后再次通过 **15/15（24.1s）** Lab/Skeleton 专项和上述最终 verify，未重复无关完整套件。[最终专项](../.local/round-5/output/e2e-lab-release.log)。覆盖非空真实存档、分类保值、模拟成功/空/持久失败/按当前条件重试、快速重启/卸载作废旧代次、明暗/1280与960/reduced-motion。
+- `npm.cmd run test:package` 退出 **0**：当前源码隔离 consumer-a/b 真实 tgz 的安装、升级预演/应用、回退及各阶段两主题通过，消费三个公开组件、必要类型、CSS、折叠表单/焦点/Portal 和占位样式。普通、中文、含单引号 **3 类完整模板**的首次安装、verify、严格检查、名称预检与浏览器消费通过；未执行模板 Rust/NSIS。[包日志](../.local/round-5/output/package.log)、[包结果](../.local/package-consumer-N6J5vb/output/package-result.json)、[模板结果](../.local/template-consumer-VmEU71/output/template-result.json)。protectedFilesUnchanged 为 true。
+- 隔离 Chromium 采集 **24 张**实际页面截图，实际复核 **14 张**代表画面，覆盖新组合及列表/详情/设置/弹窗两主题、1280/960 互补画面；布局指标无整页或主内容横向溢出，pageerror/console error 均 **0**。使用实际视口上下片段查看长内容，避免内部滚动容器裁剪元素截图；截图时结束有限进入动画，不修改产品样式。[指标](../.local/round-5/visual/report.json)。尚非全部视觉状态交叉组合，外观仍待用户确认。
+- 正式 `npm.cmd run desktop:build` 退出 **0**，Rust release **15.59s**，NSIS x64 成功。正式 [EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe) 于 **22:14:50 +08:00** 更新，**9,049,088 字节**，SHA-256 `2ff1d044da4ddb4e87ebfaa9bece19ae546fc3d51ab314d06468fc29f55cfc0e`；[NSIS 安装包](<../apps/ui-lab/src-tauri/target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>) 于 **22:14:53 +08:00** 更新，**2,047,482 字节**，SHA-256 `3b54f071dfe11c8f163daca16c69499da66cc98a974b1c20ed42d637a5f83580`。两产物均晚于 **22:14:30** 构建开始，正式输出路径已更新；构建前没有本工程桌面实例，无需终止，Vite JS/CSS 与最终 verify 一致。[构建日志](../.local/round-5/output/desktop-build.log)、[退出状态](../.local/round-5/output/desktop-build-status.json)、[产物摘要](../.local/round-5/output/desktop-artifacts.json)。构建后只补验证记录，未再修改产品源码。
+
+实现及要求的自动化检查无未完成项。未使用 Computer Use；未验证 Windows WebView2 原生交互、真实中文输入法、DPI、读屏器、安装卸载或签名；保留既存 `STATIC_VCRUNTIME` 与 `__TAURI_BUNDLE_TYPE` 构建警告。未发布组件、打标签、覆盖固定 0.2.0 或升级真实消费项目；固定归档 SHA-256 仍为 `2943c60f37cd00f9170796558538a91d9c1f27f2e47d7ff60fd7369852b958aa`，五份根目录计划/实施文件哈希未变。验收入口：正式 EXE → **组件实验室 → 排列与分组 → 高级选项 / 分组说明**，以及 **状态与反馈 → 模拟内容加载**。第五轮到此停止，等待源码复核，不进入第六轮。
+
+## 2026-10-23 · 第四轮：Popover 复核修补与本地 Combobox（此前实际执行）
 
 从 `main` 的 `905ac51f21297860dd8970ed0818ede92b647f39` 开始，保留根目录总计划、各轮实施文档及已有 `.ui-history`。先完成 R3-1/R3-2 并通过前置专项，再通过现有生成器新增公共 Combobox、Lab 本地项目表单与公共 Dialog 组合。
 

@@ -180,7 +180,7 @@ function Workbench(){
   <Panel title="Windows 应用构建" description="工作目录：生成的 projects/my-desktop-app。先结束开发服务，再按需构建。"><CodeBlock>{`npm.cmd run desktop:build\n# 分别核对 EXE 与 NSIS 安装包结果，再做原生操作和安装验收`}</CodeBlock><Text tone="secondary">显示名包含 ASCII 单引号时，生成器保留原名并提示，Windows NSIS 构建预检会提前拒绝。需要安装包时请主动选择不含该字符的名称，例如中文引号；网页或 EXE 可构建不代表完整安装包可交付。</Text></Panel>
   <Panel title="升级与回退" description="工作目录：mono-ui-kit 工程根。将示例归档换成实际目标版本；脚本先展示计划，显式 --apply 才修改依赖。"><CodeBlock>{`npm.cmd run app:upgrade -- ./projects/my-desktop-app ./releases/mono-ui-core-0.2.0.tgz\n# 核对计划后，在上面的命令末尾加 --apply\n# 然后进入业务项目：npm.cmd install → npm.cmd run verify\n# 检查代表页面并重新构建；回退使用保留的旧版本归档`}</CodeBlock></Panel>
   <Panel title="组件维护者：发布新版本" description="仅在需要交付新的组件能力时执行；创建每个应用无需重新发布组件包。"><CodeBlock>{`# 工作目录：mono-ui-kit 工程根\n# 先按 docs/VERSIONING.md 确定新版本并同步版本记录与 CHANGELOG\nnpm.cmd run ui:release\n# 同版本 .tgz 或元数据已存在即拒绝，不能覆盖 0.2.0\n# 按文档验证新归档，再由各应用显式升级`}</CodeBlock></Panel>
-  <Notice>独立应用使用 vendor 中固定的组件归档，没有源码 alias。NumberField、Slider、Popover、Combobox 等 Lab 未发布能力不属于旧 0.2.0 归档，源码提交或 EXE 更新也不会自动升级已有应用。</Notice>
+  <Notice>独立应用使用 vendor 中固定的组件归档，没有源码 alias。NumberField、Slider、Popover、Combobox、Collapsible、Accordion、Skeleton 等 Lab 未发布能力不属于旧 0.2.0 归档，源码提交或 EXE 更新也不会自动升级已有应用。</Notice>
   </Stack></Page>}
   <CreateProjectDialog open={createOpen} onOpenChange={setCreateOpen} records={records} onCreate={record=>{persist([record,...records]);changeSort(null);changeQuery('');changeStatus('all');changeKind('all');setView('projects');}}/>
   <Dialog open={restoreOpen} onOpenChange={setRestoreOpen} title="恢复示例记录？" description="先备份完整原始存档，再用示例记录替换。当前会话中的新增或删除将被替换。" footer={<><ActionButton action="cancel" onClick={()=>setRestoreOpen(false)}/><ActionButton action="confirm" label="备份并恢复示例" onClick={restoreRecords}/></>}>

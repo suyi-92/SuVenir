@@ -16,3 +16,6 @@ export * from './extensions/NumberField.js';
 export * from './extensions/Slider.js';
 export * from './extensions/Popover.js';
 export * from './extensions/Combobox.js';
+export * from './extensions/Collapsible.js';
+export * from './extensions/Accordion.js';
+export * from './extensions/Skeleton.js';

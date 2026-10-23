@@ -1,5 +1,9 @@
 # 检查命令
 
+第五轮折叠专项使用真实 React/Radix 组合，检查 Collapsible 受控接受/拒绝、禁用、按钮语义、关闭卸载与原生 FormData/required，以及 NumberField 的自然 blur 提交和程序收起草稿丢弃。Accordion 检查稳定 ID、纵向标题导航、单开/全部收起、标题层级及切换焦点；折叠中的 Combobox 检查查询、候选 Portal 和重新展开清理。Lab 专项在真实 `mono-preferences` 非空预置原文和 `mono-records-v1` 快照下检查分类状态保留、模拟内容加载的成功/空结果/失败/按当前条件重试、快速重启与卸载作废旧代次。模拟时钟和浏览器语义检查不等同原生输入法、读屏器或 WebView2 验收。
+
+当前源码真实 tgz 消费同时导入 Collapsible、Accordion、Skeleton 及其公开类型和 CSS，覆盖受控折叠交互、关闭后的字段/校验参与、单开标题语义及装饰占位的减少动态效果。仍在隔离测试版本完成安装、升级预演/应用、回退和两主题检查，并保留普通、中文、含单引号三类完整模板流程；固定 0.2.0 不包含这些未发布源码能力。实际执行结果见源码工程的 VALIDATION.md；当前状态记录不打入固定组件包规范快照。
+
 第四轮 `combobox.spec.ts` 使用公开组件夹具检查本地过滤、选择/query/活动项分离、真实指针命中、键盘与原生文本编辑、中文组合事件、稳定 ID/候选变化、清除和受控拒绝、FormData/required/外部 form、真实 requestSubmit/提交按钮及 reset 生命周期，并在公共 Dialog 中验证 Esc、焦点和遮罩。`combobox-lab.spec.ts` 检查真实 Lab 表单、NumberField 参数、移除/替换候选及两主题/1280和960宽。`popover.spec.ts` 增加同面板 Select 后同级输入/按钮一次原生点击与隐藏 autofocus 回退，保留既有检查。组合事件仅证明浏览器程序路径。
 
 test:package 从当前源码隔离归档导入 Combobox/ComboboxProps/ComboboxOption 和真实 CSS，检查表单与 Dialog、查询不提交、required、清除/拒绝、reset、缺失项与禁用；保留安装、升级、回退及三类完整模板流程。固定0.2.0不代替新源码消费，实际结果单独记录在 VALIDATION.md。
