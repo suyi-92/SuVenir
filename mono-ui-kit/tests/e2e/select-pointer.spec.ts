@@ -71,6 +71,7 @@ for(const theme of ['light','dark'] as const){
 
   test('one click switches Selects; disabled controls stay disabled and scope cleanup preserves later clicks',async({page})=>{
    await navigate(page,'组件实验室');
+   await page.getByRole('navigation',{name:'组件分类'}).getByRole('button',{name:'选择与切换',exact:true}).click();
    const first=page.getByRole('combobox',{name:'空值类型',exact:true,includeHidden:true}),next=page.getByRole('combobox',{name:'默认类型',exact:true,includeHidden:true});
    await first.scrollIntoViewIfNeeded();await first.click();await clickCenter(page,next);
    await expect(openMenu(page)).toHaveCount(1);await expect(next).toHaveAttribute('aria-expanded','true');await expect(first).toHaveAttribute('aria-expanded','false');

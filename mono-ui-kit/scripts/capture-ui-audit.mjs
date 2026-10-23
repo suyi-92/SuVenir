@@ -62,9 +62,11 @@ try {
   await page.getByRole('switch',{name:'按钮加载中'}).check();
   for(const id of previews)metrics.buttonSizes[id].loading=await page.getByTestId(id).boundingBox();
   await page.getByRole('switch',{name:'按钮加载中'}).uncheck();
+  await page.getByRole('navigation',{name:'组件分类'}).getByRole('button',{name:'输入与搜索',exact:true}).click();
   const normalField=page.getByRole('textbox',{name:'名称',exact:true});await normalField.click();await capture('fields-mouse-focus',fields);
   await page.keyboard.press('Tab');await page.keyboard.press('Shift+Tab');await capture('fields-keyboard-focus',fields);
   await page.getByRole('textbox',{name:'错误名称',exact:true}).click();await capture('fields-invalid-focus',fields);
+  await page.getByRole('navigation',{name:'组件分类'}).getByRole('button',{name:'选择与切换',exact:true}).click();
   await page.getByRole('combobox',{name:'默认类型',exact:true}).click();await page.getByRole('option',{name:'次要操作',exact:true}).hover();await capture('fields-select');await page.keyboard.press('Escape');
   await navigate('所有项目');await page.getByRole('button',{name:'新建项目',exact:true}).click();
   let dialog=page.getByRole('dialog');await expect(dialog.getByRole('textbox',{name:'项目名称',exact:true})).toBeFocused();await capture('create-dialog');
@@ -77,7 +79,7 @@ try {
   await detail.getByRole('button',{name:'删除项目',exact:true}).click();await capture('delete-confirmation-minimum');await page.keyboard.press('Escape');await detail.getByRole('button',{name:'关闭',exact:true}).click();
   await navigate('设置');await capture('settings-minimum');await save.scrollIntoViewIfNeeded();await capture('settings-minimum-actions');
   await navigate('所有项目');await page.getByRole('button',{name:'新建项目',exact:true}).click();await capture('create-dialog-minimum');await page.keyboard.press('Escape');
-  await navigate('组件实验室');await page.getByRole('button',{name:'打开长表单',exact:true}).click();await capture('long-dialog-minimum');
+  await navigate('组件实验室');await page.getByRole('navigation',{name:'组件分类'}).getByRole('button',{name:'提示与浮层',exact:true}).click();await page.getByRole('button',{name:'打开长表单',exact:true}).click();await capture('long-dialog-minimum');
   dialog=page.getByRole('dialog');await dialog.locator('.ui-dialog-body').evaluate(el=>{el.scrollTop=el.scrollHeight;});await dialog.getByRole('combobox',{name:'底部类型',exact:true}).click();await capture('long-dialog-menu-minimum');
   metrics.windows.longDialogMenu=await page.getByRole('listbox').boundingBox();await page.keyboard.press('Escape');await page.keyboard.press('Escape');
   await context.close();

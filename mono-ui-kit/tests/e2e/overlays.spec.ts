@@ -29,6 +29,7 @@ for(const theme of ['light','dark'] as const) {
   });
   test('field descriptions, placeholders, empty options, disabled items and long labels are preserved',async({page})=>{
    await page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'组件实验室',exact:true}).click();
+   await page.getByRole('navigation',{name:'组件分类'}).getByRole('button',{name:'选择与切换',exact:true}).click();
    const trigger=page.getByRole('combobox',{name:'默认类型',exact:true});await trigger.click();
    const disabled=page.getByRole('option',{name:'危险操作',exact:true});await expect(disabled).toHaveAttribute('aria-disabled','true');
    await page.keyboard.press('End');await expect(page.getByRole('option',{name:'轻量操作',exact:true})).toBeFocused();
@@ -69,6 +70,7 @@ for(const theme of ['light','dark'] as const) {
   test('minimum window keeps long dialog actions visible and scrollable menus inside the viewport',async({page})=>{
    await page.setViewportSize({width:960,height:680});
    await page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'组件实验室',exact:true}).click();
+   await page.getByRole('navigation',{name:'组件分类'}).getByRole('button',{name:'提示与浮层',exact:true}).click();
    const open=page.getByRole('button',{name:'打开长表单',exact:true});await open.click();
    const dialog=page.getByRole('dialog'),body=dialog.locator('.ui-dialog-body'),header=dialog.locator('.ui-dialog-header'),footer=dialog.locator('.ui-dialog-footer');
    await expect(dialog.getByRole('textbox',{name:'自动聚焦名称',exact:true})).toBeFocused();

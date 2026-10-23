@@ -30,6 +30,7 @@ for(const theme of ['light','dark'] as const){
   });
   test('lab menu renders long Chinese and disabled items, combines with Dialog and disables its shared trigger',async({page})=>{
    await page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'组件实验室'}).click();
+   await page.getByRole('navigation',{name:'组件分类'}).getByRole('button',{name:'提示与浮层',exact:true}).click();
    const trigger=page.getByRole('button',{name:'示例操作菜单',exact:true});await trigger.click();
    const menu=page.getByRole('menu');await expect(menu.getByRole('menuitem',{name:'暂不可用的操作（禁用项）'})).toHaveAttribute('aria-disabled','true');
    const long=menu.getByRole('menuitem',{name:'查看包含较长中文名称与完整补充说明的项目操作示例',exact:true});

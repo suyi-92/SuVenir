@@ -4,25 +4,26 @@ import {ActionButton,Button,Checkbox,CodeBlock,Inline,Notice,Panel,Progress,Spin
 type Phase='idle'|'preparing'|'running'|'success'|'failed'|'cancelled';
 /** Lab-only timers. No download, scan, file operation or business persistence. */
 export function SimulatedTask(){
- const {toast}=useToast();
+ const {toast,dismiss}=useToast();
+ const completionToast=useRef('');
  const [phase,setPhase]=useState<Phase>('idle'),[value,setValue]=useState(0),[fail,setFail]=useState(false);
  const generation=useRef(0),timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
  const stop=()=>{generation.current++;clearTimeout(timer.current);timer.current=undefined;};
- useEffect(()=>()=>{generation.current++;clearTimeout(timer.current);},[]);
+ useEffect(()=>()=>{generation.current++;clearTimeout(timer.current);dismiss(completionToast.current);},[dismiss]);
  const start=()=>{
-  stop();const run=generation.current,willFail=fail;
+  stop();dismiss(completionToast.current);const run=generation.current,willFail=fail;
   setValue(0);setPhase('preparing');
   const later=(callback:()=>void,delay:number)=>{timer.current=setTimeout(()=>{if(generation.current===run)callback();},delay);};
   const tick=(next:number)=>{
    setValue(next);
    if(willFail&&next===60){timer.current=undefined;setPhase('failed');return;}
-   if(next===100){timer.current=undefined;setPhase('success');toast('模拟任务已完成，未执行真实文件操作。',{tone:'positive'});return;}
+   if(next===100){timer.current=undefined;setPhase('success');completionToast.current=toast('模拟任务已完成，未执行真实文件操作。',{tone:'positive'});return;}
    later(()=>tick(next+20),600);
   };
   later(()=>{setPhase('running');later(()=>tick(20),600);},900);
  };
  const busy=phase==='preparing'||phase==='running';
- return <Panel title="模拟任务 / 仅作组件组合" description="仅使用定时器模拟准备与进度，没有执行真实下载、扫描或文件操作。离开组件实验室会停止示例。"><Stack gap={5}>
+ return <Panel title="模拟任务 / 仅作组件组合" description="仅使用定时器模拟准备与进度，没有执行真实下载、扫描或文件操作。切换类别或离开组件实验室会停止示例。"><Stack gap={5}>
   <Checkbox label="模拟任务失败（在 60% 停止）" checked={fail} onCheckedChange={value=>setFail(value===true)} disabled={busy}/>
   <Inline gap={3} wrap>
    <Button variant="primary" onClick={start}>{phase==='idle'?'开始模拟任务':'重新开始模拟任务'}</Button>

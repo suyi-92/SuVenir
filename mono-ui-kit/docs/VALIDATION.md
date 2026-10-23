@@ -1,6 +1,17 @@
 # 当前验证状态
 
-## 2026-10-23 · 项目保存成功改为短时通知（最新实际执行）
+## 2026-10-23 · 组件实验室分类切换（最新实际执行）
+
+顶部八个公共 Button 现在切换实际展示类别，默认“按钮”，使用 secondary / aria-pressed 表达当前选中项；页面只挂载一个类别。切换后主内容区回到顶部，顶栏与侧栏保持位置，支持 Tab、Enter / Space。保留受控示例参数，清理临时反馈、弹窗打开状态和实验室示例 Toast；模拟任务离开类别即停止，回来从等待开始恢复。项目操作 Toast 与持久错误不受清理影响。Notice 示例更名为“Notice / 页面提示”，仍位于“状态与反馈”。公共组件、接口与固定发布包未改动。
+
+- `npm.cmd run verify` 通过：类型、**83/83 Node 测试**、core / Lab 构建；严格归属检查通过。[verify](../.local/lab-categories/output/verify.log)、[严格归属](../.local/lab-categories/output/ownership-strict.log)。
+- 完整浏览器回归 **258/258（1.7m）**，无跳过或自动重试。新增 7 项分类检查覆盖两种窗口与深浅主题、单类别挂载、选中 ARIA、键盘与焦点、滚动复位、受控参数保留、任务卸载、重复通知清理及业务通知保留；既有组件回归改为先进入对应类别，原行为断言保留。专项首轮 4 项测试错误地用 class 检查 Button 变体，按现有 `data-variant` 更正观测后完整通过，未改产品样式迎合测试。[E2E 日志](../.local/lab-categories/output/e2e.log)。
+- 实际源码页面以隔离 Chromium 检查组件分类、Notice、项目列表、详情、设置、新建弹窗的深浅主题，覆盖 1280×880 与 960×680；无文档横向溢出或 pageerror。已复核截图，未覆盖字体或产品 CSS。[检查记录](../.local/lab-categories/output/visual-check.json)、[默认分类](../.local/lab-categories/output/light-categories-buttons.png)、[窄窗分类](../.local/lab-categories/output/dark-categories-data-min.png)。维护中的 UI 审计采集脚本同步分类入口，`node --check` 通过；本轮截图使用 `.local` 内的定向脚本。
+- `npm.cmd run desktop:build` 退出 **0**，Rust release **20.24s**，NSIS x64 成功。[EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe) **9,032,192 字节**（14:20:19 +08:00），[安装包](<../apps/ui-lab/src-tauri/target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>) **2,029,332 字节**（14:20:21 +08:00）。[构建日志](../.local/lab-categories/output/desktop-build.log)、[大小 / 时间 / SHA-256](../.local/lab-categories/output/desktop-artifacts.json)。
+
+未使用 Computer Use，未进行本轮原生 WebView2、DPI、读屏器或安装 / 卸载验收；未重跑真实包消费，core、依赖和 0.2.0 固定包均无修改。构建保留既存 `STATIC_VCRUNTIME` 与 `__TAURI_BUNDLE_TYPE` 警告。请启动本轮 EXE，在“组件实验室”切换顶部类别，确认仅显示该类；“状态与反馈”内可查看 Notice 与 Toast，窄窗口中分类按钮允许换行。视觉仍待用户确认。
+
+## 2026-10-23 · 项目保存成功改为短时通知（此前实际执行）
 
 截图中的“已保存到此设备的本地示例数据。”原来是列表内持续显示的 Notice。本轮只在 UI Lab 的记录保存成功路径复用公共 positive Toast：右下显示，带 X，默认 5 秒关闭，悬停/聚焦/窗口失焦暂停；新建、删除和重试保存使用相同行为。下一次写入先撤回旧成功通知，失败仍保留未保存说明与重试入口。记录读取保护、恢复备份键、复制失败及设置提示继续使用既有流程，没有为 Notice 增加全局计时或改公共接口。
 

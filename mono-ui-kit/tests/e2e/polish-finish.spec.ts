@@ -1,6 +1,7 @@
 import {test,expect,type Page,type Locator} from '@playwright/test';
 
 const navigate=(page:Page,name:string)=>page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:name==='所有项目'?/^所有项目/:name,exact:name!=='所有项目'}).click();
+const category=(page:Page,name:string)=>page.getByRole('navigation',{name:'组件分类'}).getByRole('button',{name,exact:true}).click();
 const size=(control:Locator)=>control.evaluate(el=>({width:el.getBoundingClientRect().width,height:el.getBoundingClientRect().height}));
 const heights=(controls:Locator[])=>Promise.all(controls.map(async control=>(await size(control)).height));
 const track=(control:Locator)=>control.evaluate(el=>{const track=el.nextElementSibling!,style=getComputedStyle(track),thumb=getComputedStyle(track,'::after');return {background:style.backgroundColor,thumb:thumb.backgroundColor,transform:thumb.transform,opacity:Number(style.opacity),shadow:style.boxShadow};});
@@ -103,7 +104,7 @@ for(const theme of ['light','dark'] as const){
    await selected.hover();await expect(selected).toHaveAttribute('data-highlighted','');expect(await selected.evaluate(el=>getComputedStyle(el).backgroundColor)).not.toBe('rgba(0, 0, 0, 0)');
    await page.keyboard.press('ArrowDown');await expect(other).toHaveAttribute('data-highlighted','');await expect(selected).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
    await page.keyboard.press('Enter');await expect(trigger).toContainText('效率工具');await expect(trigger).toBeFocused();await trigger.click();await page.keyboard.press('Escape');await expect(dialog).toBeVisible();await expect(trigger).toBeFocused();await page.keyboard.press('Escape');await expect(dialog).toHaveCount(0);await expect(page.getByRole('button',{name:'新建项目',exact:true})).toBeFocused();
-   await navigate(page,'组件实验室');await page.getByRole('button',{name:'打开长表单',exact:true}).click();const form=page.getByRole('dialog');await form.getByRole('combobox',{name:'表单类型',exact:true}).click();
+   await navigate(page,'组件实验室');await category(page,'提示与浮层');await page.getByRole('button',{name:'打开长表单',exact:true}).click();const form=page.getByRole('dialog');await form.getByRole('combobox',{name:'表单类型',exact:true}).click();
    const disabled=page.getByRole('option',{name:'项目类型 3',exact:true});await expect(disabled).toHaveAttribute('data-disabled','');await disabled.hover();await expect(disabled).not.toHaveAttribute('data-highlighted','');await expect(disabled).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
    await page.getByRole('option',{name:'项目类型 2',exact:true}).hover();await page.keyboard.press('ArrowDown');await expect(page.getByRole('option',{name:'项目类型 4',exact:true})).toHaveAttribute('data-highlighted','');
    await page.keyboard.press('Escape');await expect(form).toBeVisible();await expect(form.getByRole('combobox',{name:'表单类型',exact:true})).toBeFocused();await page.keyboard.press('Escape');await expect(page.getByRole('button',{name:'打开长表单',exact:true})).toBeFocused();
@@ -118,6 +119,7 @@ for(const theme of ['light','dark'] as const){
    expect(on.background).not.toBe(off.background);expect(on.transform).not.toBe(off.transform);expect(await size(toggle)).toEqual(before);
    await page.keyboard.press('Space');await expect(toggle).not.toBeChecked();
    await navigate(page,'组件实验室');
+   await category(page,'选择与切换');
    const disabledOff=page.getByRole('switch',{name:'禁用关闭',exact:true}),disabledOn=page.getByRole('switch',{name:'禁用开启',exact:true});
    for(const control of [disabledOff,disabledOn]){await expect(control).toBeDisabled();expect((await track(control)).opacity).toBeLessThan(off.opacity);expect(await size(control)).toEqual(before);}
    await expect(disabledOff).not.toBeChecked();await expect(disabledOn).toBeChecked();

@@ -39,7 +39,8 @@ for(const theme of ['light','dark'] as const){
    await open(page);await page.getByRole('menuitem',{name:'复制项目名称'}).click();await expect(page.getByRole('alert').filter({hasText:'复制项目名称失败'})).toContainText('复制项目名称失败，请检查剪贴板权限后重试。');await expect(page.getByRole('button',{name:'重试复制项目名称'})).toBeVisible();await expect(page.getByText('已选 1 项',{exact:true})).toBeVisible();
   });
   test('lab states and Dialog context → nested details preserve focus and layer dismissal',async({page})=>{
-   await page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'组件实验室'}).click();const trigger=page.getByLabel('右键操作示例区域',{exact:true});
+   await page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'组件实验室'}).click();
+   await page.getByRole('navigation',{name:'组件分类'}).getByRole('button',{name:'提示与浮层',exact:true}).click();const trigger=page.getByLabel('右键操作示例区域',{exact:true});
    await trigger.click({button:'right',position:{x:15,y:15}});await expect(page.getByRole('menu',{name:'实验室右键操作'})).toBeVisible();await expect(page.getByRole('menuitem',{name:'暂不可用的操作（禁用项）'})).toHaveAttribute('aria-disabled','true');
    await page.getByRole('menuitem',{name:'打开示例弹窗'}).click();const parent=page.getByRole('dialog',{name:'操作弹窗',exact:true});await expect(parent.getByRole('textbox',{name:'示例名称'})).toBeFocused();
    const inner=page.getByLabel('弹窗内右键区域',{exact:true});await inner.focus();await page.keyboard.press('Shift+F10');await page.getByRole('menuitem',{name:'打开内层详情'}).click();const child=page.getByRole('dialog',{name:'右键菜单详情',exact:true});await expect(child.getByRole('textbox')).toBeFocused();

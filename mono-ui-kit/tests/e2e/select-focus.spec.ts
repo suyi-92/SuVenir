@@ -37,6 +37,7 @@ for(const theme of ['light','dark'] as const){
   await page.keyboard.press('Shift+Tab');await keyboardRing(trigger,resting);
   await page.keyboard.press('Escape');await expect(page.getByRole('dialog')).toHaveCount(0);await expect(opener).toBeFocused();
   await page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'组件实验室',exact:true}).click();
+  await page.getByRole('navigation',{name:'组件分类'}).getByRole('button',{name:'选择与切换',exact:true}).click();
   const invalid=page.getByRole('combobox',{name:'错误类型',exact:true}),border=await invalid.evaluate(el=>getComputedStyle(el).borderColor);
   const errorResting=await invalid.evaluate(el=>getComputedStyle(el).boxShadow);
   await pointerChoice(page,invalid,'桌面应用');await expect(invalid).toHaveAttribute('aria-invalid','true');await expect(invalid).toHaveCSS('border-color',border);await expect(invalid).toHaveCSS('box-shadow',errorResting);
@@ -50,6 +51,7 @@ test('forced colors preserve a visible keyboard outline without leaving one afte
  await page.keyboard.press('Tab');await page.keyboard.press('Shift+Tab');await expect(trigger).toBeFocused();await expect(trigger).toHaveCSS('outline-style','solid');await expect(trigger).toHaveCSS('outline-width','2px');
  await trigger.click();await page.keyboard.press('Escape');await expect(page.locator('.ui-select-menu')).toHaveCount(0);await expect(trigger).toHaveCSS('outline-style','solid');
  await page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'组件实验室',exact:true}).click();
+ await page.getByRole('navigation',{name:'组件分类'}).getByRole('button',{name:'选择与切换',exact:true}).click();
  const invalid=page.getByRole('combobox',{name:'错误类型',exact:true});await pointerChoice(page,invalid,'桌面应用');await expect(invalid).toHaveCSS('outline-style','none');
  await page.keyboard.press('Tab');await page.keyboard.press('Shift+Tab');await expect(invalid).toBeFocused();await expect(invalid).toHaveCSS('outline-style','solid');await expect(invalid).toHaveCSS('box-shadow','none');
 });

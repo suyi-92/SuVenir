@@ -8,6 +8,7 @@ for(const theme of ['light','dark'] as const){
   test.beforeEach(async({page})=>{
    await page.addInitScript(theme=>localStorage.setItem('mono-theme',theme),theme);await page.goto('/');
    await page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'组件实验室',exact:true}).click();
+   await page.getByRole('navigation',{name:'组件分类'}).getByRole('button',{name:'选择与切换',exact:true}).click();
   });
   test('shared normal, hover, keyboard focus, mixed, disabled and forced-color states',async({page})=>{
    const normal=page.getByRole('checkbox',{name:'未选示例',exact:true}),mixed=page.getByRole('checkbox',{name:'半选示例',exact:true});

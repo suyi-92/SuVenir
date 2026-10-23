@@ -59,6 +59,7 @@ for(const theme of ['light','dark'] as const) {
    for(const button of buttons.slice(3)) {const box=await button.boundingBox();expect(box?.width).toBe(box?.height);}
   });
   test('fields retain descriptions, distinguish disabled and readonly, and use an attached focus halo',async({page})=>{
+   await page.getByRole('navigation',{name:'组件分类'}).getByRole('button',{name:'输入与搜索',exact:true}).click();
    const field=page.getByRole('textbox',{name:'名称',exact:true}),invalid=page.getByRole('textbox',{name:'错误名称',exact:true});
    const normalBackground=await field.evaluate(el=>getComputedStyle(el).backgroundColor);
    await field.click();

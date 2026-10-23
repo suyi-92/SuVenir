@@ -1,4 +1,4 @@
-import React,{useState} from 'react';
+import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {
  ActionButton,Badge,Button,CardGrid,Checkbox,CodeBlock,ContextMenu,DataTable,DetailHeader,DetailList,Dialog,Divider,DropdownMenu,EmptyState,Icon,IconButton,
  Inline,ItemIdentity,Notice,Page,PageHeader,Pagination,Panel,Progress,SearchField,SegmentedControl,SelectField,SettingRow,
@@ -14,7 +14,19 @@ const variantNames={primary:'主要操作',secondary:'次要操作',ghost:'轻�
 const icons:IconName[]=['grid','layers','layout','settings','search','plus','arrow','chevron','check','close','sun','moon','monitor','folder','file','clock','code','trash','save','refresh','copy','download','info','link','sliders','more'];
 
 export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;notice:string}){
- const {toast}=useToast();
+ const {toast,dismiss}=useToast();
+ const [category,setCategory]=useState<typeof sections[number][0]>('buttons');
+ const categoryNav=useRef<HTMLElement>(null),demoToasts=useRef(new Set<string>());
+ const showDemoToast:typeof toast=(...args)=>{
+  const id=toast(...args);demoToasts.current.add(id);return id;
+ };
+ useEffect(()=>()=>{
+  demoToasts.current.forEach(dismiss);demoToasts.current.clear();
+ },[category,dismiss]);
+ useLayoutEffect(()=>{
+  // Reset only the app content after the new category has mounted.
+  categoryNav.current?.closest('main')?.scrollTo({top:0,behavior:'instant'});
+ },[category]);
  const [progressValue,setProgressValue]=useState('35'),[progressUnknown,setProgressUnknown]=useState(false);
  const [label,setLabel]=useState('继续'),[variant,setVariant]=useState<ButtonVariant>('primary');
  const [disabled,setDisabled]=useState(false),[loading,setLoading]=useState(false);
@@ -52,21 +64,20 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
  ];
  const selectedRecord=initialRecords.find(row=>row.id===selected)!;
  const previewProps={variant,disabled,loading};
- const goToSection=(id:string)=>{
-  const section=document.getElementById(`lab-${id}`),main=section?.closest('main');if(!section||!main)return;
-  const index=main.querySelector('.lab-component-index');
-  const top=section.getBoundingClientRect().top-main.getBoundingClientRect().top+main.scrollTop-(index?.getBoundingClientRect().height??0)-16;
-  // Scroll the app content only; scrollIntoView also moves the document around the shell.
-  main.scrollTo({top,behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'instant':'smooth'});
+ const changeCategory=(id:typeof category)=>{
+  if(id===category)return;
+  setCategory(id);feedback('');
+  setDialogOpen(false);setSideOpen(false);setOverlayOpen(false);setContextDetail(false);
  };
  return <Page>
   <PageHeader title="组件实验室" description="按组件查看外观、状态和交互，所有示例直接使用共享实现。" actions={<Badge>源码联动</Badge>}/>
-  <nav className="lab-component-index" aria-label="组件分类">
-   {sections.map(([id,title])=><Button key={id} size="sm" variant="ghost" aria-controls={`lab-${id}`} onClick={()=>goToSection(id)}>{title}</Button>)}
+  <nav ref={categoryNav} className="lab-component-index" aria-label="组件分类">
+   {sections.map(([id,title])=><Button key={id} id={`lab-category-${id}`} size="sm" variant={category===id?'secondary':'ghost'} aria-pressed={category===id} aria-controls="lab-category-content" onClick={()=>changeCategory(id)}>{title}</Button>)}
   </nav>
+  <div id="lab-category-content" role="region" aria-labelledby={`lab-category-${category}`}>
   <Stack gap={8}>
    {notice&&<Notice>{notice}</Notice>}
-   <section id="lab-buttons" className="lab-section" aria-label="按钮示例">
+   {category==='buttons'&&<section id="lab-buttons" className="lab-section" aria-label="按钮示例">
     <Stack gap={5}>
      <Panel title="Button / 通用按钮" description="先调整参数，再按尺寸比较文字、图文和图标按钮。">
       <Stack gap={6}>
@@ -104,8 +115,8 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
       </div>
      </Panel>
     </Stack>
-   </section>
-   <section id="lab-fields" className="lab-section" aria-label="输入与搜索示例">
+   </section>}
+   {category==='fields'&&<section id="lab-fields" className="lab-section" aria-label="输入与搜索示例">
     <div data-testid="field-states"><Stack gap={5}>
      <Panel title="TextField / 单行输入" description="标签文字可聚焦输入；点击标签旁或字段外的空白可退出焦点。">
       <div className="lab-field-states">
@@ -127,8 +138,8 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
       <div className="lab-search-example"><Toolbar><SearchField label="搜索示例" value={query} onValueChange={setQuery} placeholder="输入搜索内容…" shortcut="Ctrl K"/></Toolbar><Text size="small" tone="secondary">{query?`当前输入：${query}`:'支持受控输入与一键清除。'}</Text></div>
      </Panel>
     </Stack></div>
-   </section>
-   <section id="lab-selection" className="lab-section" aria-label="选择与切换示例">
+   </section>}
+   {category==='selection'&&<section id="lab-selection" className="lab-section" aria-label="选择与切换示例">
     <Stack gap={5}>
      <div data-testid="checkbox-examples"><Panel title="Checkbox / 复选框" description="受控 checked 支持 false、true 和 indeterminate。标签与 Space 均可操作，半选所代表的集合由调用方决定。"><Stack gap={5}>
       <div className="lab-field-states"><TextField label="复选框标签" value={checkboxLabel} onChange={event=>setCheckboxLabel(event.target.value)}/><SelectField label="checked 参数" value={String(checkbox)} onValueChange={value=>setCheckbox(value==='indeterminate'?'indeterminate':value==='true')} options={[{value:'false',label:'未选 false'},{value:'true',label:'选中 true'},{value:'indeterminate',label:'半选 indeterminate'}]}/></div>
@@ -184,15 +195,15 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
      </Stack></Panel>
      <Panel title="TabBar / 页签导航" description="带计数的页签，共用按钮与键盘焦点。"><Stack gap={4}><TabBar<'overview'|'activity'|'archive'> label="页签示例" value={tab} onValueChange={setTab} items={[{value:'overview',label:'概览',count:7},{value:'activity',label:'记录',count:2},{value:'archive',label:'已归档'}]}/><Text tone="secondary">当前：{({overview:'概览',activity:'记录',archive:'已归档'})[tab]}</Text></Stack></Panel>
     </Stack>
-   </section>
-   <section id="lab-feedback" className="lab-section" aria-label="状态与反馈示例">
+   </section>}
+   {category==='feedback'&&<section id="lab-feedback" className="lab-section" aria-label="状态与反馈示例">
     <Stack gap={5}>
      <SimulatedTask/>
      <Panel title="Spinner / 内容加载" description="与按钮使用相同图形；独立加载必须提供说明，按钮内部与下列静态尺寸对照只作装饰。"><Inline gap={6} wrap><Inline gap={3}><Spinner size="sm" decorative/><Text size="small">小 · 12px</Text></Inline><Inline gap={3}><Spinner decorative/><Text size="small">默认 · 16px</Text></Inline><Inline gap={3}><Spinner size="lg" decorative/><Text size="small">大 · 24px</Text></Inline></Inline></Panel>
      <Panel title="Progress / 受控进度" description="有限数值限制在 0 到 max；未知或非有限值不显示百分比，无效 max 使用 100。"><Stack gap={4}><Inline gap={3} wrap><TextField label="示例进度值" type="number" value={progressValue} onChange={event=>setProgressValue(event.target.value)}/><Checkbox label="进度未知" checked={progressUnknown} onCheckedChange={value=>setProgressUnknown(value===true)}/></Inline><Progress label="受控示例进度" value={progressUnknown||progressValue===''?null:Number(progressValue)} description="可以输入负数或超过 100 的值观察边界。"/><Progress label="尚未开始" value={0}/><Progress label="已经完成" value={100}/></Stack></Panel>
-     <Panel title="Toast / 短消息" description="最多显示 3 条；活动中的相同消息合并且不延长计时。悬停、聚焦和窗口失焦时暂停，按 F8 进入通知。"><Inline gap={3} wrap><Button onClick={()=>toast('这是共享 Toast 的短消息。')}>发送示例通知</Button><Button onClick={()=>{for(let index=1;index<=4;index++)toast(`连续通知 ${index}：仅用于展示数量限制。`);}}>连续发送四条</Button><Button onClick={()=>toast('包含较长中文名称与完整说明的短消息会自然换行，不遮挡窗口之外的内容。',{tone:'positive'})}>发送长中文通知</Button></Inline></Panel>
+     <Panel title="Toast / 短消息" description="最多显示 3 条；活动中的相同消息合并且不延长计时。悬停、聚焦和窗口失焦时暂停，按 F8 进入通知。"><Inline gap={3} wrap><Button onClick={()=>showDemoToast('这是共享 Toast 的短消息。')}>发送示例通知</Button><Button onClick={()=>{for(let index=1;index<=4;index++)showDemoToast(`连续通知 ${index}：仅用于展示数量限制。`);}}>连续发送四条</Button><Button onClick={()=>showDemoToast('包含较长中文名称与完整说明的短消息会自然换行，不遮挡窗口之外的内容。',{tone:'positive'})}>发送长中文通知</Button></Inline></Panel>
      <Panel title="Badge / 状态标签"><Inline gap={3} wrap><Badge>草稿</Badge><Badge tone="positive">进行中</Badge><Badge tone="accent">新能力</Badge><Badge tone="danger">需要处理</Badge></Inline></Panel>
-     <Panel title="Notice / 通知" description="按情况使用语义颜色；标题强调关键结果，正文保留原因与下一步。下列为静态示例。"><Stack gap={3}>
+     <Panel title="Notice / 页面提示" description="持续展示在页面内，保留原因与下一步；短时通知使用 Toast。下列为静态语义颜色示例。"><Stack gap={3}>
       <Notice announce={false} title="普通提示">内容仅保存在当前设备。</Notice>
       <Notice announce={false} tone="info" title="有新的说明">可以在设置中调整列表显示偏好。</Notice>
       <Notice announce={false} tone="positive" title="保存成功">设置已成功写入本地，重新打开后仍会保留。</Notice>
@@ -201,8 +212,8 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
      </Stack></Panel>
      <Panel title="EmptyState / 空状态" description="空内容使用简短说明和明确操作，不替换整个页面骨架。"><EmptyState title="暂无内容" description="创建第一项内容，或调整搜索与筛选条件。" action={<ActionButton action="create" label="新建示例" onClick={()=>feedback('空状态操作已触发；未创建项目数据。')}/>}/></Panel>
     </Stack>
-   </section>
-   <section id="lab-overlays" className="lab-section" aria-label="弹层示例">
+   </section>}
+   {category==='overlays'&&<section id="lab-overlays" className="lab-section" aria-label="弹层示例">
     <Stack gap={5}>
     <div data-testid="tooltip-examples"><Panel title="Tooltip / 说明提示" description="悬停延迟、键盘聚焦即显示，Esc 关闭。只补充说明，可访问名称始终在触发器上；必读信息和错误保持可见。"><Stack gap={5}>
      <div className="lab-field-states"><SelectField label="提示位置" value={tooltipSide} onValueChange={value=>setTooltipSide(value as typeof tooltipSide)} options={['top','right','bottom','left'].map(value=>({value,label:value}))}/><SelectField label="提示延迟" value={tooltipDelay} onValueChange={setTooltipDelay} options={[{value:'500',label:'500 ms（默认）'},{value:'800',label:'800 ms'}]}/></div>
@@ -233,13 +244,13 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
     <Dialog open={overlayOpen} onOpenChange={setOverlayOpen} title="长表单与浮层" description="标题和操作区固定，菜单可以越过内容滚动区。" footer={<><ActionButton action="cancel" onClick={()=>setOverlayOpen(false)}/><ActionButton action="confirm" label="完成检查" onClick={()=>setOverlayOpen(false)}/></>}>
      <Stack gap={5}><TextField label="自动聚焦名称" placeholder="打开时自动聚焦这里" autoFocus/><SelectField label="表单类型" value={overlaySelect} onValueChange={setOverlaySelect} options={longOptions} description="第 3 项禁用，第 5 项包含长文本。"/>{Array.from({length:8},(_,index)=><TextField key={index} label={`补充信息 ${index+1}`} placeholder="用于检查滚动与焦点"/>)}<SelectField label="底部类型" value={overlaySelect} onValueChange={setOverlaySelect} options={longOptions}/></Stack>
     </Dialog>
-   </section>
-   <section id="lab-display" className="lab-section" aria-label="文字与图标示例"><Stack gap={5}>
+   </section>}
+   {category==='display'&&<section id="lab-display" className="lab-section" aria-label="文字与图标示例"><Stack gap={5}>
     <Panel title="Text / 文字层级"><div className="lab-text-samples"><Text size="label">分组标题 Label</Text><Text>正文内容 Body · Mono UI 组件示例</Text><Text size="small" tone="secondary">说明文字 Small · 解释操作与内容。</Text><Text size="small" tone="muted">辅助文字 Muted · 用于次要信息。</Text><Text size="mono">Monospace · @mono-ui/core {uiVersion}</Text></div></Panel>
     <Panel title="Icon / 图标" description="当前全部 26 个图标；按钮中的图标使用更清楚的控件描边。"><div className="lab-icon-grid">{icons.map(name=><div key={name}><Icon name={name} size={24}/><Text size="mono" tone="secondary">{name}</Text></div>)}</div></Panel>
     <Panel title="SwatchGrid / 语义配色"><SwatchGrid items={[{name:'画布',token:'bg'},{name:'表面',token:'surface'},{name:'弱背景',token:'subtle'},{name:'分隔线',token:'border'},{name:'主要文字',token:'text'},{name:'辅助文字',token:'secondary'},{name:'主要操作',token:'primary'},{name:'成功状态',token:'positive'}]}/></Panel>
-   </Stack></section>
-   <section id="lab-layout" className="lab-section" aria-label="排列与分组示例"><Stack gap={5}>
+   </Stack></section>}
+   {category==='layout'&&<section id="lab-layout" className="lab-section" aria-label="排列与分组示例"><Stack gap={5}>
     <Panel title="Stack / Inline / Divider" description="纵向与横向排列使用相同间距，边框只标示示例范围。"><div className="lab-layout-grid">
      <div><Text size="small" tone="secondary">Stack · 纵向排列</Text><div className="lab-layout-sample"><Stack gap={4} align="start"><Text>第一项</Text><Text>第二项</Text><Badge tone="positive">第三项</Badge></Stack></div></div>
      <div><Text size="small" tone="secondary">Inline · 横向排列</Text><div className="lab-layout-sample"><Inline gap={4} wrap><Text>第一项</Text><Text>第二项</Text><Badge tone="positive">第三项</Badge></Inline><Divider/><Text size="small" tone="secondary">Divider · 内容分隔</Text></div></div>
@@ -247,8 +258,8 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
     <Panel title="Panel / SettingRow" description="分组标题与内容对齐，设置标签和右侧控件按同一行高排列。"><SettingRow label="工作区名称" description="说明放在标签下方，输入框与标签对齐。"><TextField label="示例工作区" hideLabel defaultValue="个人工作区"/></SettingRow><SettingRow label="显示辅助信息" description="开关沿用同一条控件对齐线。"><Toggle label="布局开关" checked={toggleOn} onCheckedChange={setToggleOn}/></SettingRow></Panel>
     <Panel title="CardGrid / 卡片排列" description="根据可用宽度排列已有内容容器。"><CardGrid><Panel title="第一组"><Text tone="secondary">内容随容器宽度排列。</Text></Panel><Panel title="第二组"><Text tone="secondary">使用相同的 Panel。</Text></Panel></CardGrid></Panel>
     <Panel title="SplitView / DetailHeader" description="并排内容与信息区；窄窗口下信息区移到内容之前。"><SplitView detail={showDetail?<Stack gap={4}><DetailHeader title="信息区示例" subtitle="独立内容，不打开完整应用页面。" onClose={()=>setShowDetail(false)}/><DetailList items={[{label:'排列',value:'并排 / 窄窗纵向'},{label:'状态',value:'可关闭'}]}/></Stack>:<Button onClick={()=>setShowDetail(true)}>显示信息区</Button>}><Text>主要内容区域</Text></SplitView></Panel>
-   </Stack></section>
-   <section id="lab-data" className="lab-section" aria-label="数据展示示例"><Stack gap={5}>
+   </Stack></section>}
+   {category==='data'&&<section id="lab-data" className="lab-section" aria-label="数据展示示例"><Stack gap={5}>
     <Panel title="DataTable / ItemIdentity" description="点击名称或更新日期，依次切换升序、降序和默认顺序；Tab 聚焦后可使用 Enter / Space。示例排序由页面受控，不修改项目记录。"><Stack gap={4}>
      <Inline gap={3} wrap><Text size="small" tone="secondary">{tableSort?`排序：${tableSort.columnKey==='name'?'名称':'更新日期'} · ${tableSort.direction==='asc'?'升序':'降序'}`:'默认顺序'}</Text><Button size="sm" variant="ghost" disabled={!tableSort} onClick={()=>setTableSort(null)}>清除示例排序</Button></Inline>
      <DataTable caption="组件实验室表格示例" rows={sortProjectRecords(initialRecords.slice(0,3),tableSort)} columns={columns} getKey={row=>row.id} selectedKey={selected} sort={tableSort} onSortChange={setTableSort}/>
@@ -259,7 +270,8 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
      <details className="lab-code-example"><summary>查看 Pagination 调用方式</summary><CodeBlock>{`const [page, setPage] = useState(1);\nconst [pageSize, setPageSize] = useState(10);\n// 筛选 → 对完整结果稳定排序 → 切分当前页。\nconst sorted = sortProjectRecords(filterRecords(records, query), sort);\nconst current = paginateProjectRecords(sorted, page, pageSize);\n<DataTable rows={current.rows} columns={columns} getKey={row => row.id} />\n<Pagination page={current.page} pageSize={pageSize} totalItems={sorted.length}\n  onPageChange={setPage} pageSizeOptions={[5, 10, 20]}\n  onPageSizeChange={size => { setPageSize(size); setPage(1); }} />\n// 项目页还在换页时清空勾选；排序/筛选/搜索变化时回到第一页。\n// 公共 Pagination 只请求变更，不切分业务数据、不写存档。`}</CodeBlock></details>
     </Stack></Panel>
     <Panel title="DetailList / 信息列表"><DetailList items={[{label:'名称',value:selectedRecord.name},{label:'项目类型',value:selectedRecord.kind},{label:'依赖版本',value:selectedRecord.version}]}/></Panel>
-   </Stack></section>
+   </Stack></section>}
   </Stack>
+  </div>
  </Page>;
 }

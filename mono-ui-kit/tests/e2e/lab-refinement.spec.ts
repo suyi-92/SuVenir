@@ -1,6 +1,7 @@
 import {test,expect,type Page,type Locator} from '@playwright/test';
 
 const navigate=(page:Page,name:string)=>page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name,exact:true}).click();
+const category=(page:Page,name:string)=>page.getByRole('navigation',{name:'组件分类'}).getByRole('button',{name,exact:true}).click();
 const box=async(control:Locator)=>(await control.boundingBox())!;
 const fieldOf=(control:Locator)=>control.locator('xpath=ancestor::div[contains(@class,"ui-field")][1]');
 async function clickLabelSpace(page:Page,control:Locator){
@@ -17,6 +18,7 @@ for(const theme of ['light','dark'] as const){
   });
 
   test('labels focus fields; blank label space and outside space blur text inputs without losing values',async({page})=>{
+   await category(page,'输入与搜索');
    for(const name of ['名称','错误名称','只读名称','项目说明','错误说明','只读说明']){
     const input=page.getByRole('textbox',{name,exact:true});await input.scrollIntoViewIfNeeded();
     await fieldOf(input).locator('label').click();await expect(input).toBeFocused();
@@ -33,6 +35,7 @@ for(const theme of ['light','dark'] as const){
   });
 
   test('SearchField clears back to the input and blurs on outside space in lab and projects',async({page})=>{
+   await category(page,'输入与搜索');
    const search=page.getByRole('searchbox',{name:'搜索示例',exact:true});
    await search.fill('Mono 搜索');await page.getByRole('button',{name:'清除搜索',exact:true}).click();
    await expect(search).toHaveValue('');await expect(search).toBeFocused();
@@ -43,6 +46,7 @@ for(const theme of ['light','dark'] as const){
   });
 
   test('Select outside dismissal removes trigger focus while Escape and selection restore it',async({page})=>{
+   await category(page,'选择与切换');
    const trigger=page.getByRole('combobox',{name:'空值类型',exact:true});await trigger.scrollIntoViewIfNeeded();
    const heading=page.getByRole('heading',{name:'SelectField / 下拉选择',exact:true}),bounds=await box(heading);await trigger.click();
    await page.mouse.click(bounds.x+5,bounds.y+5);await expect(page.getByRole('listbox')).not.toBeVisible();
@@ -51,6 +55,7 @@ for(const theme of ['light','dark'] as const){
    await page.keyboard.press('Space');await expect(page.getByRole('option',{name:'全部类型',exact:true})).toBeFocused();
    await page.keyboard.press('ArrowDown');await expect(page.getByRole('option',{name:'桌面应用',exact:true})).toBeFocused();await page.keyboard.press('Enter');
    await expect(trigger).toHaveText('桌面应用');await expect(trigger).toBeFocused();
+   await category(page,'提示与浮层');
    await page.getByRole('button',{name:'打开弹窗',exact:true}).click();
    const dialog=page.getByRole('dialog'),inner=dialog.getByRole('combobox');
    const title=await box(dialog.getByRole('heading'));await inner.click();await page.mouse.click(title.x+4,title.y+4);
@@ -59,6 +64,7 @@ for(const theme of ['light','dark'] as const){
   });
 
   test('Select, centered Dialog and side Dialog play both entering and leaving animations',async({page})=>{
+   await category(page,'选择与切换');
    await page.emulateMedia({reducedMotion:'no-preference'});
    await page.evaluate(()=>{
     const names:string[]=[];(window as typeof window & {labMotion:string[]}).labMotion=names;
@@ -67,6 +73,7 @@ for(const theme of ['light','dark'] as const){
    const trigger=page.getByRole('combobox',{name:'空值类型',exact:true});await trigger.click();await expect(page.getByRole('listbox')).toBeVisible();
    await page.getByRole('listbox').evaluate(async el=>{await Promise.all(el.getAnimations().map(animation=>animation.finished));});
    await page.keyboard.press('Escape');await expect(page.getByRole('listbox')).not.toBeVisible();
+   await category(page,'提示与浮层');
    for(const name of ['打开弹窗','打开侧层']){
     const open=page.getByRole('button',{name,exact:true});await open.click();const dialog=page.getByRole('dialog');await expect(dialog).toBeVisible();
     await dialog.evaluate(async el=>{await Promise.all(el.getAnimations().map(animation=>animation.finished));});
@@ -78,6 +85,7 @@ for(const theme of ['light','dark'] as const){
   });
 
   test('Notice has five readable semantic tones and emphasized titles; static examples do not announce',async({page})=>{
+   await category(page,'状态与反馈');
    const notices=page.locator('#lab-feedback .ui-notice');await expect(notices).toHaveCount(5);
    const colors:string[]=[];
    for(const notice of await notices.all()){
@@ -92,20 +100,26 @@ for(const theme of ['light','dark'] as const){
     expect(await notice.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
    }
    expect(new Set(colors).size).toBe(5);
+   await category(page,'按钮');
    await page.getByTestId('preview-text').click();await expect(page.locator('.ui-notice[role="status"]')).toHaveText('预览按钮已触发；调用方负责业务逻辑。');
   });
 
   test('component navigation covers existing controls and layout; aligned rows fit normal and narrow windows',async({page})=>{
    await expect(page.getByRole('navigation',{name:'组件分类'}).getByRole('button')).toHaveCount(8);
-   await expect(page.locator('.ui-pattern-card')).toHaveCount(0);await expect(page.locator('#lab-display .lab-icon-grid svg')).toHaveCount(26);
-   await expect(page.getByRole('searchbox',{name:'搜索示例'})).toHaveCount(1);await expect(page.getByRole('navigation',{name:'页签示例'})).toHaveCount(1);
+   await expect(page.locator('.ui-pattern-card')).toHaveCount(0);
+   await category(page,'文字与图标');await expect(page.locator('#lab-display .lab-icon-grid svg')).toHaveCount(26);
+   await category(page,'输入与搜索');await expect(page.getByRole('searchbox',{name:'搜索示例'})).toHaveCount(1);await expect(page.locator('#lab-display')).toHaveCount(0);
+   await category(page,'选择与切换');await expect(page.getByRole('navigation',{name:'页签示例'})).toHaveCount(1);await expect(page.getByRole('searchbox',{name:'搜索示例'})).toHaveCount(0);
+   await category(page,'数据展示');
    await expect(page.getByRole('table',{name:'组件实验室表格示例'})).toHaveCount(1);
+   await category(page,'按钮');
    const text=await box(page.getByRole('textbox',{name:'文字',exact:true})),select=await box(page.getByRole('combobox',{name:'外观',exact:true}));
    const slots=await page.locator('.lab-control-toggle>div').all();
    expect(Math.abs(text.y-select.y)).toBeLessThan(1);
    for(const slot of slots){const rect=await box(slot);expect(Math.abs(rect.y+rect.height/2-(text.y+text.height/2))).toBeLessThan(1);}
    for(const width of [1280,960]){
     await page.setViewportSize({width,height:width===960?680:880});
+    await category(page,'按钮');
     const centerDelta=await page.getByTestId('button-size-comparison').evaluate(el=>{
      const primary=el.querySelector('[data-testid="preview-text"]')!.getBoundingClientRect(),icon=el.querySelector('[data-testid="preview-icon-text"]')!.getBoundingClientRect();
      return Math.abs(primary.y+primary.height/2-icon.y-icon.height/2);
@@ -144,9 +158,11 @@ test('reduced motion avoids theme fades and reduces overlay animation while reta
  await page.emulateMedia({reducedMotion:'reduce'});await page.goto('/');await navigate(page,'组件实验室');
  await page.locator('.ui-topbar').getByRole('button',{name:'切换深色模式',exact:true}).click();await expect(page.locator('html')).toHaveAttribute('data-theme','dark');await expect(page.locator('html')).not.toHaveAttribute('data-theme-changing');
  await expect(page.locator('body')).toHaveCSS('transition-duration','0s');
+ await category(page,'选择与切换');
  const trigger=page.getByRole('combobox',{name:'空值类型',exact:true});await trigger.click();
  expect(await page.getByRole('listbox').evaluate(el=>parseFloat(getComputedStyle(el).animationDuration))).toBeLessThan(.01);
  await page.keyboard.press('Escape');await expect(trigger).toBeFocused();
+ await category(page,'提示与浮层');
  const open=page.getByRole('button',{name:'打开弹窗',exact:true});await open.click();
  const dialog=page.getByRole('dialog');expect(await dialog.evaluate(el=>parseFloat(getComputedStyle(el).animationDuration))).toBeLessThan(.01);
  await page.keyboard.press('Escape');await expect(dialog).not.toBeVisible();await expect(open).toBeFocused();

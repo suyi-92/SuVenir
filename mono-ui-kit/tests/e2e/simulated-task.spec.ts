@@ -20,7 +20,7 @@ test('task failure stays readable with retry; leaving the lab cleans the old cal
  await page.clock.runFor(10000);await expect(page.getByRole('alert').filter({hasText:'模拟任务失败'})).toBeVisible();
  await page.getByRole('checkbox',{name:'模拟任务失败（在 60% 停止）',exact:true}).click();await page.getByRole('button',{name:'重试模拟任务',exact:true}).click();await page.clock.runFor(1500);
  await page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'所有项目'}).click();await page.clock.runFor(10000);await expect(page.locator('.ui-toast')).toHaveCount(0);
- await page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'组件实验室'}).click();await expect(page.getByRole('button',{name:'开始模拟任务',exact:true})).toBeVisible();await expect(page.getByRole('progressbar',{name:'模拟任务进度'})).toHaveCount(0);
+ await page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'组件实验室'}).click();await page.getByRole('button',{name:'状态与反馈',exact:true}).click();await expect(page.getByRole('button',{name:'开始模拟任务',exact:true})).toBeVisible();await expect(page.getByRole('progressbar',{name:'模拟任务进度'})).toHaveCount(0);
 });
 
 test('a successful copy Toast leaves a record read error and its retry visible',async({page})=>{
