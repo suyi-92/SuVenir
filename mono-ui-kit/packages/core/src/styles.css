@@ -69,6 +69,10 @@ p,h1,h2,h3,pre { margin:0; }
 .ui-toast-viewport { position:fixed; right:0; bottom:0; z-index:var(--ui-layer-toast); display:flex; flex-direction:column; gap:8px; width:min(392px,100vw); max-height:100dvh; overflow:auto; padding:16px; margin:0; list-style:none; pointer-events:none; }
 .ui-toast-viewport:empty { display:none; }
 .ui-toast { display:flex; flex:none; align-items:flex-start; gap:10px; padding:12px; border:1px solid var(--ui-border-strong); border-radius:var(--ui-radius-md); background:var(--ui-surface); color:var(--ui-text); box-shadow:var(--ui-menu-shadow); pointer-events:auto; font-size:var(--ui-small-font); line-height:var(--ui-small-line); }
+.ui-toast[data-state=open] { animation:ui-toast-in var(--ui-motion-enter) var(--ui-ease-enter); }
+.ui-toast[data-state=closed] { animation:ui-toast-out var(--ui-motion-exit) var(--ui-ease-exit) forwards; pointer-events:none!important; }
+@keyframes ui-toast-in { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:translateY(0); } }
+@keyframes ui-toast-out { from { opacity:1; transform:translateY(0); } to { opacity:0; transform:translateY(6px); } }
 .ui-toast>svg { flex:none; margin-top:3px; color:var(--ui-secondary); }
 .ui-toast[data-tone=positive]>svg { color:var(--ui-positive); }
 .ui-toast-message { flex:1; min-width:0; overflow-wrap:anywhere; }
@@ -77,7 +81,7 @@ p,h1,h2,h3,pre { margin:0; }
 .ui-dialog .ui-toast-viewport { position:static; width:auto; max-height:192px; }
 /* Toasts moved into the active Dialog belong to that pointer scope even if
    their Radix layer was registered before the Dialog opened. */
-.ui-dialog[data-state=open] .ui-toast { pointer-events:auto!important; }
+.ui-dialog[data-state=open] .ui-toast[data-state=open] { pointer-events:auto!important; }
 
 .ui-badge { display:inline-flex; align-items:center; width:fit-content; max-width:100%; flex-shrink:0; gap:6px; padding:2px 7px; border-radius:5px; background:var(--ui-subtle); border:1px solid transparent; color:var(--ui-secondary); font-size:var(--ui-meta-font); font-weight:400; line-height:var(--ui-meta-line); white-space:nowrap; }
 .ui-badge[data-tone=positive] { color:var(--ui-positive); background:var(--ui-positive-bg); border-color:transparent; }
@@ -565,4 +569,4 @@ p,h1,h2,h3,pre { margin:0; }
   .ui-button:disabled,.ui-input:disabled,.ui-input[data-disabled] { color:GrayText; border-color:GrayText; }
   .ui-table tr[data-selected] { outline:1px solid Highlight; }
 }
-@media(prefers-reduced-motion:reduce) { *,*::before,*::after { animation-duration:.001ms!important; transition:none!important; scroll-behavior:auto!important; } .ui-spinner,.ui-progress-indicator[data-state=indeterminate] { animation:none; } }
+@media(prefers-reduced-motion:reduce) { *,*::before,*::after { animation-duration:.001ms!important; transition:none!important; scroll-behavior:auto!important; } .ui-spinner,.ui-progress-indicator[data-state=indeterminate],.ui-toast[data-state] { animation:none; } }

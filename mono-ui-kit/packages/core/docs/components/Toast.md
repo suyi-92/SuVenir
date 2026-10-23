@@ -18,7 +18,9 @@ dismiss(id);
 
 `toast(message: string, options?: ToastOptions): string` 返回本 Provider 内的 id；tone 为 neutral（默认）或 positive。空白文本忽略并返回空字符串。`dismiss(id)` 对不存在的 id 无副作用。
 
-同时最多 3 条，按调用顺序展示；超出时淘汰最旧一条。活动中的相同文本（去除首尾空白）与 tone 合并，返回相同 id，不叠加、不续时、不重新播报；已关闭后可再次发送。同文不同 tone 视为不同消息。不保留队列、历史或跨窗口状态。
+同时最多 3 条，按调用顺序展示；达到上限时优先清理正在退出的条目，否则淘汰最旧一条。活动中的相同文本（去除首尾空白）与 tone 合并，返回相同 id，不叠加、不续时、不重新播报；已关闭后可再次发送。同文不同 tone 视为不同消息。不保留队列、历史或跨窗口状态。
+
+进场使用轻微上移与淡入，Provider 管理的手动、接口及自动关闭使用轻微下移与淡出，沿用公共 motion tokens（当前进入 180ms、退出 120ms）。关闭请求立即生效：退出项不可点击、不可聚焦、不参与活动消息去重；仅保留视觉退出过程，Radix Presence 完成或取消动画后卸载。关闭幂等，动画结束不重复回焦。连续新通知仍遵守三条上限，容量不足时可提前淘汰最旧项；Provider 卸载立即清理。`prefers-reduced-motion: reduce` 下不播放 Toast 动画，也不等待退出时长。没有新增公开参数或第二个寿命计时器。
 
 公开的 `Toast` 是 Provider 使用的单条展示，`ToastProps` 为 `message`、`onClose()`、可选 `id/tone`。常规应用通过 useToast 调用，无需自行管理 Radix Root 或第二套容器。所有相关组件、Props、ToastOptions 和 ToastApi 从 `@mono-ui/core` 公开导出。
 
@@ -32,6 +34,8 @@ dismiss(id);
 
 统一使用 Radix background/polite 播报；不另加竞争 live region。重要错误不使用短消息：复制失败有持久 Notice 与重试入口；记录读取异常、记录未保存和设置保存失败保留原有可读处理入口。模拟任务成功同时保留可见 Notice 时 `announce={false}`，由 Toast 播报一次；失败由 danger Notice 播报并保留重试。
 
+业务页面按信息用途选择：保存成功、复制成功等短暂结果用 Toast；保存失败、未保存、权限或数据异常等需要持续阅读与处理的状态用 Notice。同一次保存成功不同时显示两份反馈；项目列表保存成功已只显示 Toast，失败仍保留页面 Notice 与重试。这允许同一页面展示不同问题，不代表同一消息重复通知。
+
 ## 检查
 
-UI Lab → 状态与反馈展示普通、连续、长中文通知及模拟任务；所有项目的更多/右键复制在剪贴板 Promise 成功后才通知。`feedback.spec.ts` 检查数量、重复、不续时、接口/手动关闭、暂停、卸载、F8/Esc、Dialog 与两种菜单、已有长通知移入 Dialog 后滚动关闭、焦点/锁清理、明暗长中文最小窗口及减少动态效果；`simulated-task.spec.ts` 检查旧任务隔离与持久错误保留。真实包消费覆盖公开类型、CSS、单一播报、暂停与键盘。实际结果及原生限制见工程 docs/VALIDATION.md。
+UI Lab → 状态与反馈展示普通、连续、长中文通知及模拟任务；所有项目的更多/右键复制在剪贴板 Promise 成功后才通知。`feedback.spec.ts` 检查数量、重复、不续时、接口/手动关闭、暂停、卸载、F8/Esc、Dialog 与两种菜单、已有长通知移入 Dialog 后滚动关闭、焦点/锁清理、明暗长中文最小窗口及减少动态效果；`toast-motion.spec.ts` 检查实际动画中间帧、关闭后清理、关闭中重发、重复关闭、Dialog 迁移及减少动态效果；`simulated-task.spec.ts` 检查旧任务隔离与持久错误保留。真实包消费覆盖公开类型、CSS、单一播报、暂停与键盘。实际结果及原生限制见工程 docs/VALIDATION.md。

@@ -1,6 +1,18 @@
 # 当前验证状态
 
-## 2026-10-23 · 组件实验室分类切换（最新实际执行）
+## 2026-10-23 · Toast 进出场动效（最新实际执行）
+
+公共 Toast 新增轻微位移与淡入淡出，沿用 180ms / 120ms 公共动效参数。Provider 关闭时保留视觉退出过程，关闭项立即 inert、不可点击且移出可访问目标；动画结束不重复回焦。容量满时优先移除退出项，保留仍活动的消息；退出中同文可重发。连续 Esc 会在同一次真实事件传播前释放已关闭的 Radix 层，避免吞掉关闭 Dialog 的下一次按键。减少动态效果时明确关闭动画。公开接口、5 秒默认寿命、暂停及业务持久提示规则不变；图三所示项目保存成功继续只显示 Toast，失败使用 Notice 与重试。分类导航本轮未修改：Lab 是公共 Button 组合，项目筛选是公共 TabBar。
+
+- `npm.cmd run verify` 通过，含 **83/83 Node 测试**、类型及 core / Lab 构建；严格归属检查通过。[verify](../.local/toast-motion/output/verify-final.log)、[严格归属](../.local/toast-motion/output/ownership-strict.log)。
+- 完整浏览器回归 **267/267（2.2m）**，无跳过或自动重试，新增 9 项实际动效中间帧、退出生命周期、关闭中重发、容量边界、重复回焦、Dialog 迁移与连续 Esc、同事件立即关闭、减少动态效果回归。最后收紧 Dialog 的指针覆盖只针对 open Toast，再跑相关反馈与动效 **19/19（8.0s）**。初轮并行测试因共享 Vite 被另一 runner 关闭出现连接拒绝，随后统一串行运行；开发中发现的减少动态效果优先级与退场吞 Esc 问题已修复。[完整回归](../.local/toast-motion/output/e2e-final.log)、[最终专项](../.local/toast-motion/output/feedback-final.log)。
+- `npm.cmd run test:package` 通过真实合成 tgz 安装、升级、回退与完整模板首次安装 / verify / 浏览器检查，23 个包内规范链接有效；等待退出完成后保留原数量、暂停与焦点断言。[日志](../.local/toast-motion/output/package-final.log)、[包消费结果](../.local/package-consumer-5StFo4/output/package-result.json)、[模板结果](../.local/template-consumer-nJvKIT/output/template-result.json)。此后仅收紧 Dialog 的关闭态指针样式，使用上述 19 项相关回归和最终桌面构建复查，未再次打测试包。
+- 隔离 Chromium 查看 Lab Toast / Notice、真实保存成功提示、列表、详情、设置、新建弹窗的深浅主题，含 960×680 列表；无横向溢出或 pageerror，静态截图已复核。使用正常动效偏好，无字体与产品 CSS 覆盖；动画中间状态由专项浏览器回归验证。[页面记录](../.local/toast-motion/output/visual-check.json)。
+- 默认 `desktop:build` 因正在运行的 `target/release/mono-ui-studio.exe`（PID 69848）被占用而失败，实际返回 `failed to remove file / 拒绝访问 / os error 5`。[原失败日志](../.local/toast-motion/output/desktop-build.log)。未终止用户程序；仅在构建进程设置 `CARGO_TARGET_DIR=.local/toast-motion/desktop-target` 生成独立产物。最终构建退出 **0**，Rust release **15.35s**，NSIS x64 成功。[最终构建日志](../.local/toast-motion/output/desktop-build-final.log)、[产物摘要](../.local/toast-motion/output/desktop-artifacts.json)。本轮 [EXE](../.local/toast-motion/desktop-target/release/mono-ui-studio.exe) **9,031,168 字节**（14:58:12 +08:00），[安装包](<../.local/toast-motion/desktop-target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>) **2,026,542 字节**（14:58:15 +08:00）；常规 target 下的旧 EXE 没有更新。
+
+未使用 Computer Use，未做本轮原生 WebView2 操作、DPI、读屏器、安装 / 卸载或签名验收；保留既存 `STATIC_VCRUNTIME` 与 `__TAURI_BUNDLE_TYPE` 构建警告。源码变更记入未发布 CHANGELOG，未升级依赖、重发 0.2.0 固定包或升级真实消费项目；归档 SHA-256 仍为 `2943c60f37cd00f9170796558538a91d9c1f27f2e47d7ff60fd7369852b958aa`。请关闭旧窗口，打开本轮独立 EXE，在“组件实验室 → 状态与反馈 → Toast”发送并关闭通知，或在“所有项目”新建一条测试记录，检查淡入淡出是否自然。视觉仍待用户确认。
+
+## 2026-10-23 · 组件实验室分类切换（此前实际执行）
 
 顶部八个公共 Button 现在切换实际展示类别，默认“按钮”，使用 secondary / aria-pressed 表达当前选中项；页面只挂载一个类别。切换后主内容区回到顶部，顶栏与侧栏保持位置，支持 Tab、Enter / Space。保留受控示例参数，清理临时反馈、弹窗打开状态和实验室示例 Toast；模拟任务离开类别即停止，回来从等待开始恢复。项目操作 Toast 与持久错误不受清理影响。Notice 示例更名为“Notice / 页面提示”，仍位于“状态与反馈”。公共组件、接口与固定发布包未改动。
 
