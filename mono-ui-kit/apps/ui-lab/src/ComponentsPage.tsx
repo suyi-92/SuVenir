@@ -9,6 +9,7 @@ import {initialRecords,sortProjectRecords,type ProjectRecord} from './model.mjs'
 import {SimulatedTask} from './SimulatedTask.js';
 import {NumericParameters,useNumericParameters} from './NumericParameters.js';
 import {PopoverExamples,usePopoverExamples} from './PopoverExamples.js';
+import {ComboboxExamples,useComboboxExamples} from './ComboboxExamples.js';
 
 const sections=[['buttons','按钮'],['fields','输入与搜索'],['selection','选择与切换'],['feedback','状态与反馈'],['overlays','提示与浮层'],['display','文字与图标'],['layout','排列与分组'],['data','数据展示']] as const;
 const variants=['primary','secondary','ghost','danger'] as const;
@@ -32,6 +33,7 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
  const [progressValue,setProgressValue]=useState('35'),[progressUnknown,setProgressUnknown]=useState(false);
  const numericParameters=useNumericParameters();
  const popoverExamples=usePopoverExamples();
+ const comboboxExamples=useComboboxExamples();
  const [dismissibleNoticeOpen,setDismissibleNoticeOpen]=useState(false),noticeTrigger=useRef<HTMLButtonElement>(null);
  const [label,setLabel]=useState('继续'),[variant,setVariant]=useState<ButtonVariant>('primary');
  const [disabled,setDisabled]=useState(false),[loading,setLoading]=useState(false);
@@ -124,6 +126,7 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
    {category==='fields'&&<section id="lab-fields" className="lab-section" aria-label="输入与搜索示例">
     <div data-testid="field-states"><Stack gap={5}>
      <NumericParameters state={numericParameters}/>
+     <ComboboxExamples state={comboboxExamples}/>
      <Panel title="TextField / 单行输入" description="标签文字可聚焦输入；点击标签旁或字段外的空白可退出焦点。">
       <div className="lab-field-states">
        <TextField label="名称" placeholder="输入项目名称" description="可编辑的普通输入框。"/>

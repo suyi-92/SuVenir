@@ -15,6 +15,8 @@
   SelectField 的界面 / 内部 / 提交关系：没有空值选项且 value="" 时显示占位、内部值为空、FormData 提交原始空串；options 含 value="" 时它是已选中的真实选项，内部编码为 JSON 字符串，提交仍为空串。其他值内部同样编码，对外 value/onValueChange 和有 name 的提交均是原始字符串，不重复提交编码值。
   required 表示必须有选项：占位不通过原生表单校验，真实空值选项视为有效选择（如“全部类型”），保持现有调用语义。如果业务还要求非空内容，由业务层校验或不提供空值选项。disabled 字段不参与 FormData 和必填校验；option.disabled 不可正常选择。
   name 指定提交字段，form 支持表单外关联；无 name 不提交，但 required 仍参与关联表单的原生校验。form.reset() 经 onValueChange 请求挂载时的值，调用方应更新受控 value；调用方若拒绝更新，显示和提交继续由 value 决定。autoFocus 支持页面和 Dialog 初次/再次打开时的初始聚焦。
+- [Combobox](components/Combobox.md)：本地可搜索单选，公开 Combobox/ComboboxProps/ComboboxOption；受控 `value:string|null/onValueChange/options`，null 表示未选择。复用 Field 标准属性，支持 `size/disabled/name/form/placeholder/autoFocus/clearable`，无 readOnly 或任意样式覆盖。打开显示完整候选，输入后按中文/大小写不敏感子串过滤并保留顺序；query、活动候选与已选值分开，方向键只高亮，Enter/点击才请求既有可用 ID。同值不重复回调，清空搜索不清选择，明确清除才请求 null；拒绝后显示和提交仍读取 props，Esc/Tab/失焦取消查询。
+  非空唯一 value 是身份，label 可重复；空/缺失/重复 value 的歧义项全部排除并显示诊断。options 重排校正活动 ID，普通 rerender/相同内容新数组保留查询。当前项缺失不回写，显示“当前选项不可用”，有 name 提交一个空串，required 阻止提交；已选项 disabled 仍表示/提交原值，但不能新选。整组 disabled 不提交/不校验；无 name 仍校验，query 不进入 FormData。required 在可见输入校验有效已选项，form 外部关联与挂载初值 reset 支持拒绝、preventDefault、晚更新和卸载。输入保留焦点，listbox/活动后代语义，列表行不进入 Tab；IME Enter/方向键/Esc 与 Dialog 分层取消复用共享机制。详见组件文档；属于未发布源码，不进入固定 0.2.0。
 - SearchField：TextField 的受控组合，value/onValueChange；可选 label（默认“搜索项目”）、placeholder、shortcut。清除后回到输入框，点击外侧空白退出焦点。
 - [NumberField](components/NumberField.md)：可空受控数值，必填 `label/value: number | null/onValueChange`；支持 `min/max/step`、`size=sm|md`、可选 `showStepper`、`description/error/hideLabel/id/required/aria-describedby`、`disabled/readOnly/name/form/placeholder/autoFocus`。`NumberFieldProps` 公开导出；复用私有 Field 和 Button，不将业务逻辑带入 core。
   草稿与已提交值分离：保留空串、负号、小数点、越界和输入法文本，失焦或非 IME Enter 请求提交；空串请求 null，非法文本恢复受控值并显示可清除错误。Enter 阻止默认表单提交；Home/End、选区和剪贴板保留文本操作，ArrowUp/Down 或按钮立即步进，Escape 取消草稿。父组件拒绝时恢复 props；外部值/范围/禁用/只读变化丢弃草稿，不自动回写，卸载不提交。
@@ -37,7 +39,7 @@
 - Dialog：open/onOpenChange、title/description、children/footer；与 SelectField 一起内部封装 Radix Primitives（MIT），不包含 Radix Themes。
   两者 portal 到 body，共用浮层层级；菜单 Esc 或确认选项后返回触发器。点击同一页面或弹窗内其他控件，关闭菜单并由该次原生点击正常聚焦、打开另一菜单或执行按钮动作，不合成或重放 click；悬停项不会自动确认为选中值。
   点击空白只关菜单并退出触发器高亮；弹窗遮罩与 Esc 逐层关闭，不穿透到弹窗后页面。取消、关闭或提交按钮直接执行自身动作。菜单退场期间保留点击目标，卸载时释放其内部指针范围，支持 React StrictMode 和连续切换 Select。弹窗仅 body 滚动，保留初始焦点、焦点循环和关闭后焦点返回。
-  退场菜单及其定位容器不截获指针；当前页面/弹窗的范围计数仍保留到真正卸载，防止退场期间吞掉原生点击。保持 Radix 的键盘异步聚焦与模态遮罩管理。
+  退场菜单及其定位容器不截获指针；当前页面/弹窗与 Select 实际所在 Popover 的范围计数仍保留到真正卸载，防止退场期间吞掉原生点击。保持 Radix 的键盘异步聚焦与模态遮罩管理。
   菜单、居中弹窗与侧层使用共享进入/退出动效；prefers-reduced-motion 时减少动画，不依赖动画结束来执行业务操作。
   Tauri CSP 需允许生成的内联样式（Popper 定位及滚动锁）；调试台和 desktop 模板已同步 style-src，script-src 约束不变。
 - [Tooltip / TooltipProvider](components/Tooltip.md)：唯一补充说明提示实现，使用 Radix Tooltip。根部 Provider 统一 500 ms 悬停/300 ms 连续浏览延迟；content 为纯字符串，children 为可透传 ref/事件的单个 Button/IconButton。支持 side/align/delayDuration/disabled，聚焦、Esc 与避让沿用 Radix。名称仍由触发器 label 提供，必读说明/错误保持可见。

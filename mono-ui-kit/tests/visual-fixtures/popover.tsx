@@ -14,7 +14,7 @@ function PopoverContract(){
  const [disabled,setDisabled]=useState(params.has('disabled')),[present,setPresent]=useState(true),[parent,setParent]=useState(false),[details,setDetails]=useState(false);
  const [text,setText]=useState(''),[second,setSecond]=useState(''),[outside,setOutside]=useState(''),[checked,setChecked]=useState(false),[choice,setChoice]=useState('alpha');
  const [number,setNumber]=useState<number|null>(0.2),[range,setRange]=useState(0.2),[commits,setCommits]=useState<number[]>([]);
- const [clicks,setClicks]=useState(0),[pointers,setPointers]=useState(0),[keys,setKeys]=useState(0),[background,setBackground]=useState(0),[menuActions,setMenuActions]=useState(0),[lastActions,setLastActions]=useState(0);
+ const [clicks,setClicks]=useState(0),[pointers,setPointers]=useState(0),[keys,setKeys]=useState(0),[background,setBackground]=useState(0),[menuActions,setMenuActions]=useState(0),[lastActions,setLastActions]=useState(0),[siblingActions,setSiblingActions]=useState(0);
  const [menuOpen,setMenuOpen]=useState(false),[menuMounted,setMenuMounted]=useState(true),[menuRequests,setMenuRequests]=useState<boolean[]>([]);
  const triggerRef=useRef<HTMLButtonElement>(null),inDialog=params.has('dialog'),empty=params.has('empty');
  const closeForDetails=()=>{setOpen(false);setDetails(true);};
@@ -23,8 +23,13 @@ function PopoverContract(){
   onClick={event=>{setClicks(old=>old+1);if(params.has('prevented'))event.preventDefault();}}>打开契约浮层</OptionalTrigger>;
  const popover=mounted&&<Popover title="契约浮层" description="用于验证公共字段和浮层的实际组合。" open={open} onOpenChange={next=>{setRequests(old=>[...old,next]);if(next?!rejectOpen:!rejectClose)setOpen(next);}} trigger={trigger}>
   {empty?<Text>只有说明文字，没有业务交互控件。</Text>:<Stack gap={4}>
+   {params.get('focus')==='hiddenAutofocus'&&<div hidden><TextField label="隐藏自动聚焦字段" autoFocus/></div>}
+   {params.get('focus')==='inertAutofocus'&&<div inert><TextField label="不可交互自动聚焦字段" autoFocus/></div>}
+   {params.get('focus')==='disabledAutofocus'&&<TextField label="禁用自动聚焦字段" disabled autoFocus/>}
+   {params.get('focus')?.startsWith('invisible')&&<div style={{visibility:'hidden'}}><TextField label="不可见首个字段" autoFocus={params.get('focus')==='invisibleAutofocus'}/></div>}
    <TextField label="浮层第一个字段" value={text} onChange={event=>setText(event.target.value)}/>
    <TextField label="浮层自动聚焦字段" value={second} onChange={event=>setSecond(event.target.value)} autoFocus={params.has('autofocus')}/>
+   <Button onClick={()=>setSiblingActions(old=>old+1)}>浮层同级动作</Button>
    <Checkbox label="连续调整选项" checked={checked} onCheckedChange={next=>setChecked(next===true)}/>
    <SelectField label="浮层选择" value={choice} onValueChange={setChoice} options={[{value:'alpha',label:'Alpha'},{value:'beta',label:'Beta'}]}/>
    {menuMounted&&<DropdownMenu open={params.has('controlledMenu')?menuOpen:undefined} onOpenChange={next=>{setMenuRequests(old=>[...old,next]);if(next||!params.has('rejectMenu'))setMenuOpen(next);}} trigger={<Button>浮层操作菜单</Button>} items={[{id:'action',label:'执行浮层菜单操作',onSelect:()=>setMenuActions(old=>old+1)},{id:'disabled',label:'禁用浮层菜单操作',disabled:true,onSelect:()=>setMenuActions(old=>old+1)}]}/>}
@@ -57,6 +62,7 @@ function PopoverContract(){
   <output aria-label="页面背景动作次数">{background}</output><output aria-label="浮层选择值">{choice}</output><output aria-label="浮层菜单动作次数">{menuActions}</output><output aria-label="浮层末尾动作次数">{lastActions}</output>
   <output aria-label="浮层数值">{String(number)}</output><output aria-label="浮层滑块完成">{JSON.stringify(commits)}</output>
   <output aria-label="子菜单开关请求">{JSON.stringify(menuRequests)}</output>
+  <output aria-label="浮层同级动作次数">{siblingActions}</output>
  </Stack></Panel>
  <Dialog open={parent} onOpenChange={setParent} title="父级弹窗" description="包含公共 Popover 的真实模态父层。"><Stack gap={4}><TextField label="父级字段"/>{inDialog&&anchor}<Button onClick={()=>setParent(false)}>关闭父级弹窗</Button></Stack></Dialog>
  <Dialog open={details} onOpenChange={setDetails} title="新详情弹窗" description="新弹窗应持有自己的焦点。"><TextField label="详情焦点字段" autoFocus/></Dialog>

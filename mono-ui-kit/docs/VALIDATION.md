@@ -1,6 +1,23 @@
 # 当前验证状态
 
-## 2026-10-23 · 第三轮：数值复核修补、Popover 与表格列选择（最新实际执行）
+## 2026-10-23 · 第四轮：Popover 复核修补与本地 Combobox（最新实际执行）
+
+从 `main` 的 `905ac51f21297860dd8970ed0818ede92b647f39` 开始，保留根目录总计划、各轮实施文档及已有 `.ui-history`。先完成 R3-1/R3-2 并通过前置专项，再通过现有生成器新增公共 Combobox、Lab 本地项目表单与公共 Dialog 组合。
+
+R3-1 让 Select 存活指针范围同时覆盖实际 Popover 和合法 body/父模态 Dialog，保持计数、退出与卸载清理；同面板的输入和按钮一次原生点击可生效，保留遮罩保护。R3-2 按可用 autofocus、普通交互控件、面板逐个尝试，跳过 hidden、visibility:hidden/collapse、inert、disabled 与无布局框目标，并核对实际 activeElement。没有合成或重放点击。
+
+Combobox 的受控 `string|null` 是唯一选择来源，query、活动候选独立；打开展示完整候选，输入后按中英文子串过滤，方向键不提交，Enter/真实点击才请求已有可用 ID，明确清除才请求 null。父拒绝恢复 props；重复标签以稳定 value 区分，歧义/空/缺失 value 条目排除并诊断。缺失的已选项显示“当前选项不可用”，投影为空串并参与 required；已选项变 disabled 仍表示和提交原值，但不能新选。FormData 只提交一个有效选择字段，query 不提交；可见输入校验有效已选项，支持外部 form、可取消的挂载初值 reset 及晚更新/卸载清理。复用 Field、IconButton、既有 Radix Popover 定位和共享 Esc 协调，无新增依赖/版本升级。Lab 的16个候选、NumberField 参数、拒绝/重置/移除/换标签及实际提交结果只在示例会话中持有。
+
+- 前置 Popover **40/40**、受影响 Select/字段 **36/36** 通过。新增同级输入/按钮在页面及 Dialog 中先滚入可视区，再核对 elementFromPoint、真实鼠标一次点击和动作/焦点/父层；隐藏 autofocus、普通不可见首项和可见 autofocus 优先均通过。[前置](../.local/round-4/output/e2e-popover-prerequisites-final.log)、[相关回归](../.local/round-4/output/e2e-select-affected.log)。首次新增点击测试遇到 Radix 正常 aria-hidden 下层可访问树，定位改为实际 DOM surface，仍保留真实命中和焦点断言。
+- 最终 `npm.cmd run verify` 退出 **0**：**95/95 Node**、core/Lab 类型检查和构建通过，包内规范 **26** 个链接有效；`node scripts/check-ui.mjs --strict` 退出 **0**。[verify](../.local/round-4/output/verify-final.log)、[严格归属](../.local/round-4/output/ownership-strict-final.log)。
+- 完整浏览器 E2E **466/466（2.9m）**，退出 **0**，无失败、跳过或重试；含 Combobox **55** 项、Lab **12** 项、Popover **40** 项及全部既有数值、Select/Dialog、表格列选择、分页、项目与设置保存回归。[完整回归](../.local/round-4/output/e2e-full.log)。独立复核实际发现候选打开时遮罩同时关闭 Dialog、末项重新打开未滚入可见区，均已局部修复并补回归：同次物理遮罩指针只关闭候选、下次关闭父层，背景动作保持0；Portal挂载/可用高度变化后只调整列表scrollTop。组合输入模拟覆盖 Enter/箭头/Esc/229、失焦/外部更新/禁用/卸载及迟到事件，不等同真实输入法。
+- `npm.cmd run test:package` 退出 **0**：当前源码隔离 `consumer-a/consumer-b` 真实 tgz 安装、升级预演/应用及回退通过，每阶段明暗主题消费 Combobox 公开类型/CSS/Portal、表单、query/选择、清除/拒绝、失效投影、required requestSubmit/按钮、reset 与 Dialog；保留原全部断言。普通、中文、ASCII单引号 **3类完整模板**的首次安装、verify、严格归属、名称预检及浏览器通过，未执行模板 Rust/NSIS。[日志](../.local/round-4/output/package.log)、[包结果](../.local/package-consumer-1268Mm/output/package-result.json)、[模板结果](../.local/template-consumer-a5JWyo/output/template-result.json)。protectedFilesUnchanged 为 true，未操作真实消费项目。
+- 隔离 Chromium 采集并实际查看 **12张**代表画面：Combobox与组合Dialog覆盖明暗/1280与960互补状态，列表、详情、设置和新建弹窗各有两主题。长中文与连续英文换行、清除按钮命中、活动候选滚动及模态层级正常，无整页/面板横向溢出，pageerror/console error 均0，关闭后无指针锁。未覆盖所有交叉组合，外观仍待用户确认。[指标](../.local/round-4/visual/report.json)、[逐页观察](../.local/round-4/visual/notes.md)。
+- 正式 `npm.cmd run desktop:build` 退出 **0**，Rust release **17.12s**，NSIS x64 成功。正式 [EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe) 于 **21:21:37 +08:00** 更新，**9,043,456字节**，SHA-256 `b77e164f7099db57aed768a0c01bff2f6c14c47dec01ba881ac7bc10737611e9`；[NSIS安装包](<../apps/ui-lab/src-tauri/target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>) 于 **21:21:41 +08:00** 更新，**2,042,160字节**，SHA-256 `e2654393d0efdef3a8173dceec5036a97541abd3466277bb5107bbfad9629a5f`。两产物时间均晚于 **21:21:17** 构建开始，构建前无本工程运行实例，无需终止；最终 Vite JS/CSS 与 verify 一致。构建后只补验证文档，没有再改产品源码。[构建日志](../.local/round-4/output/desktop-build.log)、[退出状态](../.local/round-4/output/desktop-build-status.json)、[产物摘要](../.local/round-4/output/desktop-artifacts.json)。
+
+实现与要求的自动化验证无未完成项。未使用 Computer Use；未验证 Windows WebView2 原生交互、真实中文输入法、DPI、读屏器、安装卸载或签名。保留既存 `STATIC_VCRUNTIME` 与 `__TAURI_BUNDLE_TYPE` 警告；构建成功不表示这些原生验证已通过。没有发布组件、打标签、覆盖固定0.2.0或升级真实应用，旧归档 SHA-256 仍为 `2943c60f37cd00f9170796558538a91d9c1f27f2e47d7ff60fd7369852b958aa`。只提交本轮相关源码/文档/回归，不纳入用户轮次文档、`.local`、生成器恢复材料或构建产物。验收入口：正式 EXE → **组件实验室 → 输入与搜索 → 本地项目选择**，以及其中 **打开项目选择组合弹窗**；Popover 修补可在 **提示与浮层** 复核。第四轮完成后停止，等待源码复核，不进入第五轮。
+
+## 2026-10-23 · 第三轮：数值复核修补、Popover 与表格列选择（此前实际执行）
 
 从 `main` 的 `696e5a028f5ed93bb731362342031c34cdd93562` 开始，先完成 R2-1～R2-4 并通过前置专项，再新增公共 Popover 与应用层列选择。NumberField 对越界草稿先归一化再步进，required 与 FormData 统一读取已提交值；Slider 将拖动中的键盘调整并入同一次指针操作，取消后继续识别旧指针；共享 Esc 取消入口在 Radix document 捕获阶段让内部编辑先取消、外层稍后关闭。
 

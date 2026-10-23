@@ -2,6 +2,11 @@
 
 ## 未发布
 
+### 2026-10-23 — Combobox 本地单选与 Popover 复核修补
+修复 Select 在 Popover 内打开后吞掉同级控件首次原生点击的问题，存活指针范围同时覆盖真实面板及合法页面/父 Dialog，保持遮罩和退出清理。Popover 初始焦点逐个跳过 hidden、不可见、inert、disabled 目标，并核对实际 focus 成功后才停止。
+通过生成器新增 Combobox/ComboboxProps/ComboboxOption，复用 Field、输入与 IconButton 及既有 Radix Popover 定位，不添加依赖。受控 string|null 选择与 query/活动候选分离，本地中英文子串过滤、稳定身份、重复标签、禁用与空结果、清除/拒绝/候选变化、IME 与分层 Esc 有明确边界。FormData 只提交一个有效已选 ID，缺失项投影空值，required、外部 form 与可取消 reset 读取受控选择。
+Lab“输入与搜索”新增16项本地项目表单与公共 Dialog 组合，NumberField 参数和实际提交结果留在调用方；新增专项和真实隔离 tgz 消费回归。能力尚未进入固定0.2.0；不发布组件、不升级真实应用，实际检查与原生限制见工程 VALIDATION.md。
+
 ### 2026-10-23 — Popover、列表列选择与数值复核修补
 修复 NumberField 越界草稿的方向键/加减按钮：先归一化到合法格点，再朝范围内部步进；required 与 FormData 统一按已提交值判断，保留必填可访问语义，空草稿不再阻止有效已提交值的 requestSubmit。Slider 将拖动期间的键盘调整并入同一指针操作，取消后旧指针移动/释放不再产生完成回调。数值草稿或活动操作通过共享取消机制先消费 Escape，公共 Dialog/Popover 留到闲置后的下一次 Escape 关闭。
 通过现有生成器新增 Popover/PopoverProps，精确依赖 Radix Popover 1.3.1。采用受控 open/onOpenChange、单个共享按钮触发器、明确 title/description、非模态焦点与边缘避让；支持字段、Checkbox、SelectField 和按钮组合。关闭按来源保留外部焦点、返回有效触发器或让新 Dialog 优先，退出及卸载清理指针/焦点影响。与 Dialog 遮罩、Select/Menu 的最上层关闭规则协同，长内容受限滚动，沿用明暗浮层参数。

@@ -32,10 +32,14 @@ export function Popover({trigger,open,onOpenChange,title,description,children,si
     const panel=contentRef.current;if(!panel)return;
     event.preventDefault();
     const body=panel.querySelector<HTMLElement>('.ui-popover-body');
-    const candidates=body?.querySelectorAll<HTMLElement>('[autofocus]:not(:disabled),button:not(:disabled),input:not(:disabled):not([type="hidden"]),textarea:not(:disabled),select:not(:disabled),a[href],[tabindex]:not([tabindex="-1"])');
-    const autofocus=body?.querySelector<HTMLElement>('[autofocus]:not(:disabled)');
-    const target=autofocus??Array.from(candidates??[]).find(node=>node.getClientRects().length&&!node.closest('[inert]'))??panel;
-    target.focus({preventScroll:true});
+    const autofocus=body?.querySelectorAll<HTMLElement>('[autofocus]');
+    const candidates=body?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled):not([type="hidden"]),textarea:not(:disabled),select:not(:disabled),a[href],[tabindex]:not([tabindex="-1"])');
+    for(const target of new Set([...Array.from(autofocus??[]),...Array.from(candidates??[]),panel])){
+     const visibility=target.ownerDocument.defaultView?.getComputedStyle(target).visibility;
+     if(target.matches(':disabled')||target.closest('[hidden],[inert]')||!target.getClientRects().length||visibility==='hidden'||visibility==='collapse')continue;
+     target.focus({preventScroll:true});
+     if(target.ownerDocument.activeElement===target)break;
+    }
    }}
    onInteractOutside={event=>{
     // Preserve Radix's trigger-click and pointer/focus coordination. A rejected

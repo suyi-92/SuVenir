@@ -25,6 +25,8 @@ Lab 使用源码 alias，可能包含 [CHANGELOG 的未发布改动](../packages
 
 只有当前任务明确包含打包或发布时才生成新发布物；纯文档、整理目录或源码提交不自动运行 `ui:release`、打标签或发布。组件 `.tgz` 与对应 `.json` 按交付需要明确跟踪，不全局忽略；临时依赖和构建缓存按 [FILES.md](FILES.md) 管理。
 
+第四轮 Combobox 及 Popover 复核修补同属未发布源码。Lab 的本地项目表单/Dialog 与正式 EXE 更新不生成组件发布物；test:package 用当前源码的隔离测试归档验证公开类型、CSS、表单和浮层组合，保留原安装/升级/回退及模板流程，不覆盖固定 0.2.0 或操作真实消费项目。
+
 ## 创建独立应用
 
 保留旧调用 `npm run app:create -- my-desktop-app [组件包路径]`；不传组件包时使用当前 core 版本对应的 `releases/mono-ui-core-X.Y.Z.tgz`。输出固定为本工程 `projects/<机器项目名>`，已有文件或目录拒绝覆盖。可选名称参数如下（PowerShell 用 `npm.cmd` 转发参数）：

@@ -79,6 +79,14 @@ function retainSelectPointerScope(scope:HTMLElement){
   else{selectPointerScopes.delete(scope);scope.removeAttribute('data-ui-select-pointer-scope');}
  };
 }
+function getSelectPointerScopes(trigger:HTMLButtonElement|null,dialog:HTMLDivElement|null,doc:Document){
+ const boundary=dialog??trigger?.closest<HTMLElement>('[role="dialog"][aria-modal="true"]')??doc.body;
+ const scopes=new Set<HTMLElement>([boundary]);
+ // A portalled Popover is outside the modal's DOM subtree and Radix gives the
+ // lower layer its own inline pointer lock. Retain that real surface as well.
+ for(let panel=trigger?.closest<HTMLElement>('[data-ui-popover-content]');panel;panel=panel.parentElement?.closest<HTMLElement>('[data-ui-popover-content]'))scopes.add(panel);
+ return scopes;
+}
 export function SelectField({label,description,error,hideLabel,id,required,value,onValueChange,options,placeholder='请选择…',disabled,name,form,autoFocus,'aria-describedby':describedBy}:SelectFieldProps) {
  const dialogScope=useContext(DialogScopeContext);
  // Radix restores focus after selection; browsers can carry :focus-visible from
@@ -91,16 +99,17 @@ export function SelectField({label,description,error,hideLabel,id,required,value
   // Keep the real pointer target available through the exit animation. Radix still
   // dismisses the menu and manages keyboard focus; no click is replayed or synthesized.
   // A dialog is the boundary, so its backdrop continues to protect the page behind it.
-  return retainSelectPointerScope(dialogScope?.current??trigger.current?.closest<HTMLElement>('[role="dialog"][aria-modal="true"]')??menu.ownerDocument.body);
+  const releases=Array.from(getSelectPointerScopes(trigger.current,dialogScope?.current??null,menu.ownerDocument),retainSelectPointerScope);
+  return()=>releases.forEach(release=>release());
  },[dialogScope]);
  useEffect(()=>{
   if(!open||!trigger.current)return;
-  const current=trigger.current,scope=dialogScope?.current??current.closest<HTMLElement>('[role="dialog"][aria-modal="true"]')??current.ownerDocument.body;
+  const current=trigger.current,scopes=getSelectPointerScopes(current,dialogScope?.current??null,current.ownerDocument);
   const dismissForAnotherSelect=(event:PointerEvent)=>{
    const next=event.target instanceof Element?event.target.closest('[data-ui-primitive="select-trigger"]'):null;
    // Close before another Select registers its layer; otherwise Radix can consider
    // this menu a lower layer and skip its document-level outside dismissal.
-   if(next&&next!==current&&scope.contains(next)){dismissedByPointer.current=true;setOpen(false);}
+   if(next&&next!==current&&Array.from(scopes).some(scope=>scope.contains(next))){dismissedByPointer.current=true;setOpen(false);}
   };
   current.ownerDocument.addEventListener('pointerdown',dismissForAnotherSelect,true);
   return()=>current.ownerDocument.removeEventListener('pointerdown',dismissForAnotherSelect,true);
@@ -155,12 +164,12 @@ export function Dialog({open,onOpenChange,title,description,children,footer,plac
    // Remember the physical press through Radix's deferred outside callback. It
    // belongs to the child Popover even if that child has begun exiting by then.
    const doc=event.currentTarget.ownerDocument;
-   if(doc.querySelector('[data-ui-popover-content][data-state="open"]'))popoverBackdrop.current=event.nativeEvent;
-   if(event.target===event.currentTarget&&event.button===0&&!event.ctrlKey&&!doc.querySelector('.ui-select-menu[data-state="open"],[data-ui-menu-content][data-state="open"],[data-ui-popover-content][data-state="open"]'))onOpenChange(false);
+   if(doc.querySelector('[data-ui-popover-content][data-state="open"],.ui-combobox-list[data-state="open"]'))popoverBackdrop.current=event.nativeEvent;
+   if(event.target===event.currentTarget&&event.button===0&&!event.ctrlKey&&!doc.querySelector('.ui-select-menu[data-state="open"],[data-ui-menu-content][data-state="open"],[data-ui-popover-content][data-state="open"],.ui-combobox-list[data-state="open"]'))onOpenChange(false);
   }}/>
   <DialogPrimitive.Content ref={ref} className="ui-dialog" data-placement={placement} aria-modal="true"
    onEscapeKeyDown={cancelPendingEscape}
-   onPointerDownOutside={event=>{if(event.detail.originalEvent===popoverBackdrop.current||ref.current?.ownerDocument.querySelector('[data-ui-popover-content][data-state="open"]'))event.preventDefault();}}
+   onPointerDownOutside={event=>{if(event.detail.originalEvent===popoverBackdrop.current||ref.current?.ownerDocument.querySelector('[data-ui-popover-content][data-state="open"],.ui-combobox-list[data-state="open"]'))event.preventDefault();}}
    onOpenAutoFocus={event=>{const target=ref.current?.querySelector<HTMLElement>('[autofocus]:not(:disabled)');if(target){event.preventDefault();target.focus();}}}
    onCloseAutoFocus={event=>{event.preventDefault();restoreReturnFocus(returnFocus.current,ref.current?.ownerDocument??document);}}>
    <header className="ui-dialog-header"><div><DialogPrimitive.Title>{title}</DialogPrimitive.Title>{description&&<DialogPrimitive.Description>{description}</DialogPrimitive.Description>}</div><IconButton icon="close" label="关闭弹窗" onClick={()=>onOpenChange(false)}/></header>

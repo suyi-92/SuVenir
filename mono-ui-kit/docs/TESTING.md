@@ -1,5 +1,9 @@
 # 检查命令
 
+第四轮 `combobox.spec.ts` 使用公开组件夹具检查本地过滤、选择/query/活动项分离、真实指针命中、键盘与原生文本编辑、中文组合事件、稳定 ID/候选变化、清除和受控拒绝、FormData/required/外部 form、真实 requestSubmit/提交按钮及 reset 生命周期，并在公共 Dialog 中验证 Esc、焦点和遮罩。`combobox-lab.spec.ts` 检查真实 Lab 表单、NumberField 参数、移除/替换候选及两主题/1280和960宽。`popover.spec.ts` 增加同面板 Select 后同级输入/按钮一次原生点击与隐藏 autofocus 回退，保留既有检查。组合事件仅证明浏览器程序路径。
+
+test:package 从当前源码隔离归档导入 Combobox/ComboboxProps/ComboboxOption 和真实 CSS，检查表单与 Dialog、查询不提交、required、清除/拒绝、reset、缺失项与禁用；保留安装、升级、回退及三类完整模板流程。固定0.2.0不代替新源码消费，实际结果单独记录在 VALIDATION.md。
+
 `npm test`：通过 `tests/*.test.mjs` 纳入逻辑、脚本生命周期与组件构建回归，包含三个维护阶段新增的审计链接、构建残留、生成器冲突、升级一致性、写入恢复、规范链接和异常记录读取测试；构建回归需要已安装工程依赖。
 `npm run ui:check`：AST 复用报告；加 --strict 可在发布时检查明确边界，不检查美丑。
 `npm run typecheck`：需要安装真实依赖，检查组件和应用类型。

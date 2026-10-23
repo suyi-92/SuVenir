@@ -6,6 +6,13 @@ const panel=(page:Page)=>page.getByRole('dialog',{name:'契约浮层',exact:true
 const trigger=(page:Page)=>page.getByRole('button',{name:'打开契约浮层',exact:true});
 const parent=(page:Page)=>page.getByRole('dialog',{name:'父级弹窗',exact:true});
 async function clickAt(page:Page,locator:Locator){const box=await locator.boundingBox();expect(box).not.toBeNull();await page.mouse.click(box!.x+box!.width/2,box!.y+box!.height/2);}
+async function clickActualTarget(page:Page,locator:Locator){
+ await locator.scrollIntoViewIfNeeded();
+ const box=await locator.boundingBox();expect(box).not.toBeNull();
+ const point={x:box!.x+box!.width/2,y:box!.y+box!.height/2};
+ expect(await locator.evaluate((target,point)=>{const hit=document.elementFromPoint(point.x,point.y);return hit===target||!!hit&&target.contains(hit);},point)).toBe(true);
+ await page.mouse.click(point.x,point.y);
+}
 async function open(page:Page,query=''){
  await page.goto(fixture(query));if(new URLSearchParams(query).has('dialog'))await page.getByRole('button',{name:'打开父级弹窗'}).click();
  await trigger(page).click();await expect(panel(page)).toBeVisible();
@@ -39,6 +46,16 @@ test('explicit autofocus wins and Tab/Shift+Tab cycle within the nonmodal conten
 
 test('content without business focus targets focuses its panel and remains keyboard dismissible',async({page})=>{
  await open(page,'empty');await expect(panel(page)).toBeFocused();await expect(panel(page)).toContainText('只有说明文字');
+ await page.keyboard.press('Escape');await released(page);await expect(trigger(page)).toBeFocused();
+});
+
+for(const initial of ['hiddenAutofocus','invisibleAutofocus','invisibleFirst','inertAutofocus','disabledAutofocus'])test(`initial focus skips ${initial} and reaches the next usable public field`,async({page})=>{
+ await open(page,`focus=${initial}`);await expect(panel(page).getByRole('textbox',{name:'浮层第一个字段'})).toBeFocused();
+ await page.keyboard.press('Escape');await released(page);await expect(trigger(page)).toBeFocused();
+});
+
+test('a later visible autofocus remains preferred after an unusable autofocus candidate',async({page})=>{
+ await open(page,'focus=hiddenAutofocus&autofocus');await expect(panel(page).getByRole('textbox',{name:'浮层自动聚焦字段'})).toBeFocused();
  await page.keyboard.press('Escape');await released(page);await expect(trigger(page)).toBeFocused();
 });
 
@@ -135,6 +152,23 @@ for(const context of ['page','dialog'])test(`Select in Popover preserves a singl
  await expect(page.getByRole('listbox')).toHaveCount(0);await expect(outside).toBeFocused();await outside.fill('一次点击后继续输入');await expect(outside).toHaveValue('一次点击后继续输入');
  if(context==='dialog'){await expect(parent(page)).toBeVisible();await expect(page.getByLabel('页面背景动作次数')).toHaveText('0');}
  if(await panel(page).count()){await panel(page).getByRole('button',{name:'关闭契约浮层',exact:true}).click();await expect(panel(page)).toHaveCount(0);}
+ if(context==='dialog'){await page.keyboard.press('Escape');await expect(parent(page)).toHaveCount(0);}await released(page);
+});
+
+for(const context of ['page','dialog'])for(const target of ['input','button'])test(`Select in ${context} Popover allows one native click on a sibling ${target}`,async({page})=>{
+ await open(page,context==='dialog'?'dialog':'');
+ await panel(page).getByRole('combobox',{name:'浮层选择'}).click();await expect(page.getByRole('listbox')).toBeVisible();
+ // Select temporarily aria-hides lower layers, without hiding their real pixels.
+ const surface=page.locator('[data-ui-popover-content][data-state="open"]');
+ await expect(surface).toHaveAttribute('data-ui-select-pointer-scope','');
+ const sibling=target==='input'?surface.getByRole('textbox',{name:'浮层第一个字段',includeHidden:true}):surface.getByRole('button',{name:'浮层同级动作',exact:true,includeHidden:true});
+ await clickActualTarget(page,sibling);
+ await expect(page.getByRole('listbox')).toHaveCount(0);await expect(sibling).toBeFocused();await expect(panel(page)).toHaveAttribute('data-state','open');
+ await expect(page.getByLabel('浮层开关请求')).toHaveText('[true]');
+ if(target==='input'){await sibling.fill('原生一次点击后输入');await expect(sibling).toHaveValue('原生一次点击后输入');}
+ else await expect(page.getByLabel('浮层同级动作次数')).toHaveText('1');
+ if(context==='dialog'){await expect(parent(page)).toHaveAttribute('data-state','open');await expect(page.getByLabel('页面背景动作次数')).toHaveText('0');}
+ await page.keyboard.press('Escape');await expect(panel(page)).toHaveCount(0);
  if(context==='dialog'){await page.keyboard.press('Escape');await expect(parent(page)).toHaveCount(0);}await released(page);
 });
 

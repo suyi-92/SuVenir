@@ -30,11 +30,12 @@ const [visible,setVisible]=useState(true);
 
 ## 焦点与关闭
 
-- 打开优先聚焦内容中标记 autofocus 的可用控件，否则聚焦内容内首个可用交互控件；纯文字内容聚焦面板自身。标题关闭按钮不抢初始焦点。
+- 打开逐个尝试内容中标记 autofocus 的可用控件，其后尝试普通交互控件；跳过 hidden、visibility:hidden/collapse、inert、disabled 或无布局框的目标。每次 focus 后核对实际 activeElement，失败继续，最终聚焦面板。标题关闭按钮不抢初始焦点。
 - Tab / Shift+Tab 按 Radix FocusScope 在面板内循环（包括关闭按钮）；外部指针或程序焦点可离开并请求关闭，不将背景设为 inert、不独立锁滚动。关闭或再次点击触发器即可返回页面键盘顺序。
 - Esc、右上关闭或内容内调用 `setOpen(false)` 通常返回可用触发器。外部点击/焦点关闭保留外部目标；不会合成或重放 click。触发器再次点击切换状态，原 onClick 可以 preventDefault 取消默认切换。
 - 触发器移除/禁用时，回焦到仍打开的模态 Dialog 内或主内容区首个可用控件；新 Dialog 已接管焦点时保持它的焦点。父 Dialog 一起关闭时由父层负责回焦。外部关闭请求被拒绝后，Popover 保持非模态，外部控件仍可操作；再次进入面板后正常取消/关闭恢复自身回焦规则。
 - Select/Menu 打开时先处理其 Esc；数值字段有草稿、Slider 有操作时，第一次 Esc 先取消内部操作，再按才关闭 Popover，更外层 Dialog 继续逐层关闭。共享取消入口在 Radix document 捕获阶段运行。
+- Select 存活指针范围同时覆盖实际 Popover 与合法 body/父模态 Dialog，保持计数及退出卸载清理；同一 Popover 的输入、按钮或其他 Select 一次原生点击可正常操作，父 Dialog 遮罩保护仍生效。
 - Dialog 遮罩点击先交给打开的 Popover；同一次指针不会关闭父 Dialog 或点击被遮挡的页面。Select/Menu 自己的模态指针行为仍沿用既有实现。
 - 条件卸载由 Radix 清理 Portal、FocusScope 和事件；退出动画内容与定位容器不截获指针。
 

@@ -128,6 +128,14 @@ p,h1,h2,h3,pre { margin:0; }
 .ui-input-icon { position:absolute; pointer-events:none; left:var(--ui-field-padding); top:50%; transform:translateY(-50%); height:16px; color:var(--ui-muted); }
 .ui-input-trailing { position:absolute; top:50%; right:4px; transform:translateY(-50%); display:flex; align-items:center; }
 .ui-keycap { font-family:var(--ui-font); font-size:10px; font-weight:500; line-height:1; border:1px solid var(--ui-border); border-radius:4px; color:var(--ui-muted); padding:3px 4px; margin-right:3px; background:var(--ui-subtle); pointer-events:none; }
+.ui-combobox-input { padding-right:76px; }
+.ui-combobox[data-size=sm] .ui-combobox-input { height:var(--ui-control-sm); }
+.ui-combobox-list { position:relative; z-index:var(--ui-layer-menu); width:var(--radix-popover-trigger-width); max-width:min(calc(100vw - 24px),var(--radix-popover-content-available-width)); max-height:min(320px,var(--radix-popover-content-available-height)); overflow-y:auto; overscroll-behavior:contain; padding:4px; background:var(--ui-surface); color:var(--ui-text); border:1px solid var(--ui-border-strong); border-radius:var(--ui-radius-md); box-shadow:var(--ui-menu-shadow); font-size:var(--ui-control-font); outline:none; }
+.ui-combobox-option { display:flex; justify-content:space-between; align-items:center; gap:12px; min-height:var(--ui-control); padding:8px 10px; border-radius:var(--ui-radius-sm); overflow-wrap:anywhere; cursor:default; }
+.ui-combobox-option>span:first-child { min-width:0; }
+.ui-combobox-option[data-highlighted]:not([aria-disabled=true]) { background:var(--ui-selected); }
+.ui-combobox-option[aria-disabled=true] { color:var(--ui-disabled-text); }
+.ui-combobox-empty { padding:12px 10px; color:var(--ui-secondary); }
 .ui-field-help { font-size:var(--ui-help-font); color:var(--ui-secondary); line-height:var(--ui-small-line); overflow-wrap:anywhere; }
 .ui-field-help[data-error] { color:var(--ui-danger); }
 /* Numeric controls keep the shared field surface and authored Button primitive. */
@@ -606,6 +614,8 @@ p,h1,h2,h3,pre { margin:0; }
   .ui-button:focus-visible,.ui-input:not(.ui-select):focus,.ui-select:focus-visible:not([data-pointer-focus]),.ui-select[data-state=open],.ui-input[aria-invalid=true]:not(.ui-select):focus,.ui-select[aria-invalid=true]:focus-visible:not([data-pointer-focus]),.ui-select[aria-invalid=true][data-state=open],.ui-toggle input:focus-visible+.ui-toggle-track { outline:2px solid Highlight; outline-offset:1px; box-shadow:none; }
   .ui-input[aria-invalid=true] { border-color:Mark; }
   .ui-select-item[data-highlighted]:not([data-disabled]) { outline:1px solid Highlight; background:Highlight; color:HighlightText; }
+  .ui-combobox-option[data-highlighted]:not([aria-disabled=true]) { outline:1px solid Highlight; background:Highlight; color:HighlightText; }
+  .ui-combobox-option[aria-disabled=true] { color:GrayText; }
   .ui-menu-item[data-highlighted]:not([data-disabled]) { outline:1px solid Highlight; background:Highlight; color:HighlightText; }
   .ui-menu-item[data-disabled] { color:GrayText; }
   .ui-button:disabled,.ui-input:disabled,.ui-input[data-disabled] { color:GrayText; border-color:GrayText; }
