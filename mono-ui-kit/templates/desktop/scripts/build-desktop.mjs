@@ -8,8 +8,12 @@ const options = args.slice(0, args.indexOf('--') < 0 ? args.length : args.indexO
 let bundles;
 for (let index = 0; index < options.length; index++) {
   const option = options[index];
+  // CLI 2.8.4 permits grouped value-free d/v/h/V flags before b. Other short
+  // options (r/t/f/c) consume their suffix as a value; never search inside it.
+  // Unknown options and all argument validation remain Tauri's responsibility.
+  const shortBundle = /^-[dvhV]*b(.*)$/.exec(option);
   const attached = option.startsWith('--bundles=') ? option.slice('--bundles='.length)
-    : option.startsWith('-b') && !option.startsWith('--') ? option.slice(2).replace(/^=/, '') : undefined;
+    : shortBundle ? shortBundle[1].replace(/^=/, '') : undefined;
   if (option !== '--bundles' && attached === undefined) continue;
   bundles ??= [];
   if (attached) bundles.push(...attached.split(','));

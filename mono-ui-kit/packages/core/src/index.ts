@@ -12,3 +12,5 @@ export * from './extensions/Spinner.js';
 export * from './extensions/Progress.js';
 export * from './extensions/Toast.js';
 export * from './extensions/Pagination.js';
+export * from './extensions/NumberField.js';
+export * from './extensions/Slider.js';

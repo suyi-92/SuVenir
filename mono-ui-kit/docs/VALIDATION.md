@@ -1,6 +1,20 @@
 # 当前验证状态
 
-## 2026-10-23 · 第一轮：交付流程修复与版本说明（最新实际执行）
+## 2026-10-23 · 第二轮：NumberField 与单值 Slider（最新实际执行）
+
+从 `main` 的 `607bc7ccbdf1d622f5b13f6b7ba32b7fbd27eae1` 开始，保留仓库根两份实施文档。新增公共 NumberField / Slider 与 Props，复用 Field、Button、设计参数和十进制数值规则；Lab“输入与搜索”提供共享受控值、空值、拒绝更新和外部重置组合，Progress 越界输入保留。模板构建包装器补齐合法的组合短参数，版本页明确数值组件属于未发布源码。
+
+- `npm.cmd run verify` 退出 **0**：**94/94 Node 测试**、类型检查、core / Lab 构建通过，包内规范 **26** 个链接有效；`node scripts/check-ui.mjs --strict` 退出 **0**。[verify](../.local/round-2/output/verify.log)、[严格归属](../.local/round-2/output/ownership-strict.log)。纯数值回归覆盖格点、正负小数、空值、非法配置及极端有限数；没有新增依赖或改动锁文件。
+- 数值浏览器专项最终 **37/37**，现有相关回归 **64/64**，无重试：覆盖真实键盘/指针/粘贴、组合输入事件、草稿与受控拒绝、外部更新、表单取值与 reset、取消/禁用/卸载、窄容器明暗主题，以及既有字段、选择、分类和主要页面。[数值专项](../.local/round-2/output/e2e-numeric.log)、[既有回归](../.local/round-2/output/e2e-existing.log)。取消回归使用 Chromium CDP 的真实 `touchCancel`；独立 input 事件仅模拟辅助技术的输入路径，不等同实际读屏器验收。
+- 独立复核修复了草稿步进按钮误禁用、后注册监听器取消 reset 的时序，以及滑块取消后的独立输入恢复问题。晚注册 `preventDefault`、真实取消、IME 外部更新/失焦及表单提交顺序复测通过，无 pageerror。[独立复核](../.local/round-2/output/numeric-lifecycle-review.json)。
+- 隔离 Chromium 查看数值组合的 **1280 / 960** 宽与两主题，及列表、详情、设置、新建弹窗；无整页横向溢出或页面异常，未覆盖产品 CSS / 字体。长说明与错误可滚动完整查看，外观仍待用户确认。[页面检查](../.local/round-2/output/visual/result.json)。
+- 名称/生成器专项 **11/11** 通过；`-dbmsi`、`-vbmsi`、`-db nsis`、重复/多值、`--no-bundle`、`--`、带值短选项及原参数逐项转发均有回归。包装器联动真实预检验证 Windows 单引号名与 NSIS/MSI 选择；实际 Tauri CLI **2.8.4** 完成 **16** 项 `--help` 解析探针，未执行 hook 或 Rust/MSI/NSIS 编译。[名称专项](../.local/round-2/output/desktop-name-tests.log)、[CLI 解析](../.local/round-2/output/cli-bundle-parse.json)。
+- `npm.cmd run test:package` 退出 **0**：当前源码隔离 `consumer-a` / `consumer-b` 测试包完成真实安装、升级预演/应用、回退，以及每阶段明暗主题的公开组件 / Props / CSS 和受控数值组合检查，页面及控制台错误均为空。流程还完成普通、中文、单引号 **3 类完整模板**的首次安装、verify、严格归属与浏览器消费；没有执行三个模板的原生构建。保护文件未被流程改写，不覆盖正式 releases。[包消费日志](../.local/round-2/output/package.log)、[包结果](../.local/package-consumer-ZkxZDf/output/package-result.json)、[模板结果](../.local/template-consumer-ET9G2d/output/template-result.json)。
+- 最终 `npm.cmd run desktop:build` 退出 **0**，Rust release **17.13s**，NSIS x64 打包成功。正式 [EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe) 于 **19:39:34 +08:00** 更新，**9,036,288 字节**，SHA-256 `b06dd8466e43ce81453af2d5725fc31f3ea12a34632c53afd956ea8a548b3043`；NSIS 安装包于 **19:39:37 +08:00** 更新，**2,033,206 字节**。两产物修改时间晚于本次构建开始；构建前未发现运行中的本工程实例，无需终止。最终 Vite JS / CSS 与 verify 构建文件名一致。[构建日志](../.local/round-2/output/desktop-build.log)、[命令与退出状态](../.local/round-2/output/desktop-build-status.json)、[产物摘要](../.local/round-2/output/desktop-artifacts.json)。
+
+未使用 Computer Use；未验证本轮原生 WebView2 操作、Windows 中文输入法、DPI、读屏器、安装/卸载或签名，未运行全量 E2E。保留既存 `STATIC_VCRUNTIME` 与 `__TAURI_BUNDLE_TYPE` 构建警告。未发布正式组件归档或升级真实消费项目；已有 0.2.0 归档 SHA-256 仍为 `2943c60f37cd00f9170796558538a91d9c1f27f2e47d7ff60fd7369852b958aa`，根目录两份实施文档哈希未变。组件生成器恢复材料保留于本机 `.ui-history/`，不纳入源码提交。验收入口：正式 EXE → **组件实验室 → 输入与搜索 → 数值参数设置**；“版本与交接”可查看未发布与固定包的区别。第二轮到此停止，等待源码复核，不自动进入第三轮。
+
+## 2026-10-23 · 第一轮：交付流程修复与版本说明（此前实际执行）
 
 生成器保留含 ASCII 单引号的原始显示名并给出 Windows 交付提示；模板在 Tauri `beforeBuildCommand` 中、网页和 Rust 编译前检查实际 Windows NSIS 名称。预检处理基础 / Windows JSON 配置、Tauri 已解析的 CLI 覆盖及 bundle 选择，`desktop:build:exe` 明确只编译 EXE。页面“版本与交接”改为直接消费已有 0.2.0 归档，列出工作目录、首次安装、verify 与启动；维护者发布独立说明，区分开发源码与固定包。公共组件 API、依赖及版本未改。
 

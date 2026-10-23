@@ -47,3 +47,9 @@
 `simulated-task.spec.ts` 在完整 UI Lab 检查准备未知、确定进度、取消后无完成通知、运行中重启的代次隔离、失败持久/重试、离页清理，以及完成 Notice 与 Toast 只有一处播报。明暗复制 Promise 成功等待/失败重试与记录未保存、设置失败 Notice 共存；另验证记录读取异常时复制成功也保留错误和重新读取入口。原 polish-finish 设置回归加强为跨页仍有持久 Notice，保存最新草稿/重试与持久化断言保留。
 
 真实包消费同时导入 Spinner/Progress/Toast/ToastProvider/useToast 及其全部公开类型；每次物理 tgz 安装、升级、回退都验证独立加载 CSS/语义、按钮 busy、确定/未知进度、Toast 单次 polite 播报、数量/重复/接口和手动关闭、暂停及 F8/Esc。测试版只写隔离 `.local/package-consumer-*`，不发布或升级真实项目。
+
+真实包消费同时从公开入口导入 NumberField、Slider、NumberFieldProps、SliderProps 和公共 CSS；在安装、升级、回退的明暗主题阶段运行调用方持值的最小组合，覆盖空值映射为“未设置”并禁用滑块、外部重置无自动回调、编辑草稿和非法恢复、小数提交归一化、方向键及共享加减按钮步进、Slider 变化与一次完成回调，以及调用方拒绝更新后的显示恢复和无完成回调。测试包直接来自本轮当前源码，沿用隔离 `consumer-a` / `consumer-b` 版本；已有 `releases/mono-ui-core-0.2.0.tgz` 不包含这些未发布能力，不能代替新增能力的消费检查。
+
+`tests/number-rules.test.mjs` 直接运行两组件共用的数值源码，覆盖十进制步进、范围与步长网格、非法配置、极端有限数和草稿解析。`numeric-controls.spec.ts` 使用 `tests/visual-fixtures/numeric.html` 的真实 React 夹具检查键盘、指针、粘贴、组合输入事件、受控拒绝与外部更新、表单取值和重置、取消与卸载，以及窄容器的明暗主题；另在完整 Lab 验证共享值与 Progress 越界演示。组合事件检查不代表 Windows 原生中文输入法或读屏器验收。
+
+名称专项另覆盖 Tauri CLI 2.8.4 的 `-dbmsi`、`-vbmsi`、`-db nsis` 组合、`--` 分界及带值短选项；逐项核对原参数转发，并联动真实名称预检。轻量 CLI 解析、替身转发与模拟 Windows 预检各自独立于最终 Rust / NSIS 构建。

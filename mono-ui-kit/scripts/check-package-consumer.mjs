@@ -58,7 +58,7 @@ try{
  await write(path.join(consumer,'vite.config.ts'),`import {defineConfig} from 'vite';import react from '@vitejs/plugin-react';export default defineConfig({plugins:[react()],base:'./',build:{target:'es2022'}});\n`);
  await write(path.join(consumer,'index.html'),'<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"/><title>隔离真实包消费测试（非完整应用）</title></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>');
  await write(path.join(consumer,'src/main.tsx'),`import React,{StrictMode,useRef,useState} from 'react';import {createRoot} from 'react-dom/client';
-import {ActionButton,Badge,Button,Checkbox,ContextMenu,DataTable,Dialog,DropdownMenu,IconButton,Notice,Page,Pagination,Panel,Progress,RadioGroup,SelectField,Spinner,Stack,Text,TextField,ThemeProvider,ThemeToggle,Toast,ToastProvider,Tooltip,TooltipProvider,useToast,uiVersion,type Column,type DataTableProps,type DataTableSort,type DataTableSorting,type PaginationProps,type SelectFieldProps,type CheckboxProps,type CheckboxState,type RadioGroupProps,type TooltipProps,type DropdownMenuProps,type ContextMenuProps,type ContextMenuItem,type MenuItem,type NoticeProps,type SpinnerProps,type ProgressProps,type ToastProps,type ToastProviderProps,type ToastOptions,type ToastApi} from '@mono-ui/core';
+import {ActionButton,Badge,Button,Checkbox,ContextMenu,DataTable,Dialog,DropdownMenu,IconButton,Notice,NumberField,Page,Pagination,Panel,Progress,RadioGroup,SelectField,Slider,Spinner,Stack,Text,TextField,ThemeProvider,ThemeToggle,Toast,ToastProvider,Tooltip,TooltipProvider,useToast,uiVersion,type Column,type DataTableProps,type DataTableSort,type DataTableSorting,type PaginationProps,type SelectFieldProps,type CheckboxProps,type CheckboxState,type RadioGroupProps,type TooltipProps,type DropdownMenuProps,type ContextMenuProps,type ContextMenuItem,type MenuItem,type NoticeProps,type NumberFieldProps,type SliderProps,type SpinnerProps,type ProgressProps,type ToastProps,type ToastProviderProps,type ToastOptions,type ToastApi} from '@mono-ui/core';
 import packageInfo from '@mono-ui/core/package.json';import '@mono-ui/core/styles.css';import '@mono-ui/core/tokens.css';
 const options:SelectFieldProps['options']=[{value:'desktop',label:'桌面应用'},{value:'tools',label:'效率工具'}];
 const choices:RadioGroupProps['options']=[{value:'summary',label:'包内摘要',description:'纵向单选说明'},{value:'locked',label:'包内禁用单选',disabled:true},{value:'detail',label:'包内完整说明'}];
@@ -86,6 +86,13 @@ const pagination:PaginationProps={label:'包内分页',page,pageSize,totalItems:
 return <Stack gap={4}><Pagination {...pagination}/><output aria-label="包内当前页记录">{paginationItems.slice((page-1)*pageSize,page*pageSize).join(',')}</output>
 <Pagination label="包内拒绝分页" page={1} pageSize={5} totalItems={12} onPageChange={value=>setRejectedPages(values=>[...values,value])}/><output aria-label="包内分页请求">{rejectedPages.join(',')}</output>
 <Pagination label="包内空分页" page={1} pageSize={5} totalItems={0} onPageChange={()=>setEmptyRequests(value=>value+1)}/><output aria-label="包内空分页请求">{emptyRequests}</output></Stack>;}
+function NumericSample(){const [value,setValue]=useState<number|null>(null),[reject,setReject]=useState(false),[requests,setRequests]=useState<(number|null)[]>([]),[commits,setCommits]=useState<number[]>([]);
+const request:NumberFieldProps['onValueChange']=next=>{setRequests(values=>[...values,next]);if(!reject)setValue(next);};
+const number:NumberFieldProps={label:'包内精确数值',value,onValueChange:request,min:-1,max:1,step:0.1,showStepper:true,description:'输入草稿在提交时归一化，消费方决定是否接受。'};
+// Null is a consumer decision: display an unset state and disable the numeric-only Slider without emitting a value.
+const slider:SliderProps={label:'包内滑块数值',value:value??-1,onValueChange:request,onValueCommit:next=>setCommits(values=>[...values,next]),min:-1,max:1,step:0.1,disabled:value===null,unit:'倍'};
+return <Stack gap={4}><NumberField {...number}/><Slider {...slider}/><output aria-label="包内已提交数值">{value===null?'未设置':String(value)}</output><output aria-label="包内数值请求">{JSON.stringify(requests)}</output><output aria-label="包内滑块完成">{JSON.stringify(commits)}</output>
+<Checkbox label="拒绝包内数值更新" checked={reject} onCheckedChange={next=>setReject(next===true)}/><Button onClick={()=>{setValue(0.2);setReject(false);setRequests([]);setCommits([]);}}>重置包内数值</Button><Button onClick={()=>setValue(null)}>清空包内数值</Button></Stack>;}
 function Consumer(){const [open,setOpen]=useState(false),[name,setName]=useState('tgz 字段'),[kind,setKind]=useState('desktop');
 const [checked,setChecked]=useState<CheckboxState>('indeterminate'),[display,setDisplay]=useState('summary'),[formResult,setFormResult]=useState(''),[menuCount,setMenuCount]=useState(0);
 const actions:DropdownMenuProps['items']=[{id:'open',label:'从消费包菜单打开弹窗',onSelect:()=>setOpen(true)},{id:'locked',label:'包内禁用菜单项',disabled:true,onSelect:()=>setMenuCount(100)},{id:'copy',action:'copy',onSelect:()=>setMenuCount(n=>n+1)},{id:'separator',type:'separator'},{id:'delete',action:'delete',onSelect:()=>setMenuCount(n=>n+1)}];
@@ -104,6 +111,7 @@ return <Page narrow><Panel title="隔离真实包消费测试（非完整应用�
 <NoticeSample/>
 <SortingSample/>
 <PaginationSample/>
+<NumericSample/>
 <Dialog open={open} onOpenChange={setOpen} title="消费包 Portal" footer={<ActionButton action="cancel" onClick={()=>setOpen(false)}/>}><Stack gap={4}><TextField label="包内弹窗名称" autoFocus/><SelectField label="包内弹窗类型" value={kind} onValueChange={setKind} options={options}/>{Array.from({length:40},(_,index)=><Text key={index}>包内弹窗长内容 {index+1}</Text>)}</Stack></Dialog>
 </Stack></Panel><Stack gap={5}>{Array.from({length:60},(_,index)=><Text key={index}>包内独立 Page 长内容 {index+1}</Text>)}<Text>消费 Page 末尾</Text></Stack></Page>;}
 createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><TooltipProvider><ToastProvider duration={duration}><Consumer/></ToastProvider></TooltipProvider></ThemeProvider></StrictMode>);\n`);
@@ -125,6 +133,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
   const focused=async locator=>{await page.waitForFunction(el=>document.activeElement===el,await locator.elementHandle());assert.equal(await locator.evaluate(el=>document.activeElement===el),true);};
   page.on('pageerror',error=>errors.push(error.message));page.on('console',message=>{if(message.type()==='error')errors.push(message.text());});
   await page.goto('http://127.0.0.1:5186/');await page.getByText('渲染标识 '+expected,{exact:true}).waitFor();assert.equal(await page.getByLabel('安装版本').innerText(),expected);
+  assert.equal(await page.getByRole('spinbutton',{name:'包内精确数值',exact:true}).inputValue(),'');assert.equal(await page.getByRole('slider',{name:'包内滑块数值',exact:true}).isDisabled(),true);assert.equal(await page.getByLabel('包内数值请求',{exact:true}).innerText(),'[]');assert.equal(await page.getByLabel('包内滑块完成',{exact:true}).innerText(),'[]');
   await page.mouse.move(900,700);
   await page.mouse.wheel(0,600);
   await page.waitForFunction(()=>window.scrollY>100);
@@ -139,6 +148,28 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
   await page.clock.install();
   for(const theme of ['light','dark']){
    if(theme==='dark')await page.getByRole('button',{name:'切换深色模式'}).click();
+   const numberField=page.getByRole('spinbutton',{name:'包内精确数值',exact:true}),slider=page.getByRole('slider',{name:'包内滑块数值',exact:true});
+   const numberValue=page.getByLabel('包内已提交数值',{exact:true}),numberRequests=page.getByLabel('包内数值请求',{exact:true}),sliderCommits=page.getByLabel('包内滑块完成',{exact:true});
+   await page.getByRole('button',{name:'重置包内数值',exact:true}).click();await page.getByRole('button',{name:'清空包内数值',exact:true}).click();
+   assert.equal(await numberValue.innerText(),'未设置');assert.equal(await numberField.inputValue(),'');assert.equal(await slider.isDisabled(),true);assert.equal(await numberRequests.innerText(),'[]');assert.equal(await sliderCommits.innerText(),'[]');
+   await page.getByRole('button',{name:'重置包内数值',exact:true}).click();assert.equal(await numberField.inputValue(),'0.2');assert.equal(await slider.inputValue(),'0.2');assert.equal(await slider.isDisabled(),false);assert.equal(await numberRequests.innerText(),'[]');
+   assert.equal(await numberField.getAttribute('aria-valuemin'),'-1');assert.equal(await numberField.getAttribute('aria-valuemax'),'1');
+   assert.ok(await numberField.evaluate(el=>getComputedStyle(el).getPropertyValue('--ui-control').trim()));
+   assert.equal(await numberField.evaluate(el=>getComputedStyle(el.parentElement).display),'flex');assert.equal(await slider.evaluate(el=>getComputedStyle(el).appearance),'none');
+   await numberField.fill('-');assert.equal(await numberField.inputValue(),'-');assert.equal(await numberValue.innerText(),'0.2');assert.equal(await numberRequests.innerText(),'[]');
+   await slider.focus();assert.equal(await numberField.inputValue(),'0.2');assert.equal(await numberRequests.innerText(),'[]');
+   await numberField.fill('0.31');assert.equal(await numberValue.innerText(),'0.2');await numberField.press('Enter');assert.equal(await numberField.inputValue(),'0.3');assert.equal(await slider.inputValue(),'0.3');
+   await numberField.press('ArrowUp');assert.equal(await numberField.inputValue(),'0.4');assert.equal(await numberValue.innerText(),'0.4');
+   await numberField.press('ArrowDown');assert.equal(await numberField.inputValue(),'0.3');assert.equal(await numberValue.innerText(),'0.3');assert.deepEqual(JSON.parse(await numberRequests.innerText()),[0.3,0.4,0.3]);
+   const increment=page.getByRole('button',{name:'增加包内精确数值',exact:true}),decrement=page.getByRole('button',{name:'减少包内精确数值',exact:true});assert.equal(await increment.getAttribute('class'),'ui-button');
+   await increment.click();assert.equal(await numberField.inputValue(),'0.4');await decrement.click();assert.equal(await numberField.inputValue(),'0.3');assert.deepEqual(JSON.parse(await numberRequests.innerText()),[0.3,0.4,0.3,0.4,0.3]);
+   await slider.focus();await page.keyboard.down('ArrowRight');assert.equal(await numberValue.innerText(),'0.4');assert.equal(await numberField.inputValue(),'0.4');assert.equal(await sliderCommits.innerText(),'[]');
+   await page.keyboard.up('ArrowRight');assert.deepEqual(JSON.parse(await sliderCommits.innerText()),[0.4]);await numberField.focus();assert.deepEqual(JSON.parse(await sliderCommits.innerText()),[0.4]);
+   await page.getByRole('checkbox',{name:'拒绝包内数值更新',exact:true}).click();await numberField.fill('0.8');await numberField.press('Enter');
+   assert.equal(await numberField.inputValue(),'0.4');assert.equal(await numberValue.innerText(),'0.4');assert.equal(await slider.inputValue(),'0.4');assert.equal(JSON.parse(await numberRequests.innerText()).at(-1),0.8);
+   await slider.focus();await page.keyboard.press('ArrowRight');assert.equal(await slider.inputValue(),'0.4');assert.equal(await numberValue.innerText(),'0.4');assert.equal(JSON.parse(await numberRequests.innerText()).at(-1),0.5);assert.deepEqual(JSON.parse(await sliderCommits.innerText()),[0.4]);
+   await page.getByRole('button',{name:'重置包内数值',exact:true}).click();await numberField.fill('');await numberField.press('Enter');
+   assert.equal(await numberValue.innerText(),'未设置');assert.equal(await slider.isDisabled(),true);assert.deepEqual(JSON.parse(await numberRequests.innerText()),[null]);assert.equal(await sliderCommits.innerText(),'[]');
    const sortedTable=page.getByRole('table',{name:'包内排序表格',exact:true}),legacyTable=page.getByRole('table',{name:'包内旧表格',exact:true});
    const sortHeader=sortedTable.getByRole('columnheader',{name:/包内名称/}),sortButton=sortHeader.getByRole('button');
    const rowIds=table=>table.locator('tbody tr td:last-child').allTextContents(),defaultOrder=['two-first','ten','two-second'];
@@ -241,7 +272,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
    await page.keyboard.press('F8');await page.keyboard.press('Tab');assert.equal(await page.locator('.ui-toast').evaluateAll(els=>els.some(el=>el.contains(document.activeElement))),true);await page.keyboard.press('Escape');await page.locator('.ui-toast').nth(2).waitFor({state:'detached'});assert.equal(await page.locator('.ui-toast').count(),2);
    while(await page.getByRole('button',{name:/^关闭通知：包内连续通知/}).count())await page.getByRole('button',{name:/^关闭通知：包内连续通知/}).first().click();await page.locator('.ui-toast').first().waitFor({state:'detached'});assert.equal(await page.locator('.ui-toast').count(),0);await page.clock.resume();
   }
-  assert.deepEqual(errors,[]);await context.close();records.push({label:`browser-${label}`,version:expected,errors,checks:'exports/types/CSS/docs, physical tgz install, DataTable controlled sorting/public types/click/Enter/Space/ARIA/stable numeric copy order/reset/legacy compatibility, Pagination public types/controlled rejection/first-middle-last/partial last page/zero/single page/page size/consumer slicing and reset/shared Button and Select/keyboard/disabled/no automatic callbacks, Checkbox/RadioGroup form and keyboard, Tooltip/DropdownMenu/ContextMenu portals/actions/Dialog handoff, context keys and focus return, Notice public types/legacy/no timer/controlled dismissal rejection/acceptance/restore/shared button/click/Space/Enter, Spinner semantics/Button loading, determinate/unknown Progress, Toast dedup/bursts/close/pause/keyboard, standalone long Page, Dialog scrolling/lock, focus and themes'});console.log(`PASS browser-${label}: ${expected}`);
+  assert.deepEqual(errors,[]);await context.close();records.push({label:`browser-${label}`,version:expected,errors,checks:'exports/types/CSS/docs, physical tgz install, NumberField/Slider public types/null mapping/draft/decimal normalization/keyboard steps/controlled acceptance and rejection/external reset/Slider change versus completion/no duplicate or rejected commits, DataTable controlled sorting/public types/click/Enter/Space/ARIA/stable numeric copy order/reset/legacy compatibility, Pagination public types/controlled rejection/first-middle-last/partial last page/zero/single page/page size/consumer slicing and reset/shared Button and Select/keyboard/disabled/no automatic callbacks, Checkbox/RadioGroup form and keyboard, Tooltip/DropdownMenu/ContextMenu portals/actions/Dialog handoff, context keys and focus return, Notice public types/legacy/no timer/controlled dismissal rejection/acceptance/restore/shared button/click/Space/Enter, Spinner semantics/Button loading, determinate/unknown Progress, Toast dedup/bursts/close/pause/keyboard, standalone long Page, Dialog scrolling/lock, focus and themes'});console.log(`PASS browser-${label}: ${expected}`);
  };
  await install('a');await build('a');
  let previewLog='';preview=spawn(process.execPath,[path.join(consumer,'node_modules/vite/bin/vite.js'),'preview','--host','127.0.0.1','--port','5186','--strictPort'],{cwd:consumer,windowsHide:true,stdio:'pipe'});

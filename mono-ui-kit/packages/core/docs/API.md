@@ -16,6 +16,13 @@
   required 表示必须有选项：占位不通过原生表单校验，真实空值选项视为有效选择（如“全部类型”），保持现有调用语义。如果业务还要求非空内容，由业务层校验或不提供空值选项。disabled 字段不参与 FormData 和必填校验；option.disabled 不可正常选择。
   name 指定提交字段，form 支持表单外关联；无 name 不提交，但 required 仍参与关联表单的原生校验。form.reset() 经 onValueChange 请求挂载时的值，调用方应更新受控 value；调用方若拒绝更新，显示和提交继续由 value 决定。autoFocus 支持页面和 Dialog 初次/再次打开时的初始聚焦。
 - SearchField：TextField 的受控组合，value/onValueChange；可选 label（默认“搜索项目”）、placeholder、shortcut。清除后回到输入框，点击外侧空白退出焦点。
+- [NumberField](components/NumberField.md)：可空受控数值，必填 `label/value: number | null/onValueChange`；支持 `min/max/step`、`size=sm|md`、可选 `showStepper`、`description/error/hideLabel/id/required/aria-describedby`、`disabled/readOnly/name/form/placeholder/autoFocus`。`NumberFieldProps` 公开导出；复用私有 Field 和 Button，不将业务逻辑带入 core。
+  草稿与已提交值分离：保留空串、负号、小数点、越界和输入法文本，失焦或非 IME Enter 请求提交；空串请求 null，非法文本恢复受控值并显示可清除错误。Enter 阻止默认表单提交；Home/End、选区和剪贴板保留文本操作，ArrowUp/Down 或按钮立即步进，Escape 取消草稿。父组件拒绝时恢复 props；外部值/范围/禁用/只读变化丢弃草稿，不自动回写，卸载不提交。
+  step 默认 1 且须有限正数，min/max 若指定须有限且有序；无效配置显示说明并禁用。两数值组件共用以 min（省略时 0）为锚的最近格点、平局向较大值、范围内有效格点规则，小数步进避免可见尾差；max 非格点时最高值向下取有效格点，min=max 是合法固定值。非有限 NumberField value 按空值显示。有限但越界/不对齐的 props 仅归一化显示，不发挂载纠正请求；number 的精度上限仍适用。
+  name 提交一个隐藏字段中的受控已提交值，null 为空串，草稿不进入 FormData；disabled/无效配置不提交，readOnly 提交但不可编辑。required 校验已提交值，form 支持表单外关联。reset 在完整事件结束后请求挂载初值，父拒绝保持当前值，preventDefault、随后外部更新或卸载会阻止迟来请求。
+- [Slider](components/Slider.md)：原生单值水平 range，必填 `label/value: number/onValueChange`，可选 `onValueCommit/min=0/max=100/step=1/unit/description/error/hideLabel/id/aria-describedby/disabled/name/form`。`SliderProps` 公开导出，无新增依赖。当前数值与单位可见，标签/说明/错误、范围、键盘焦点和 forced-colors 使用共享规则。
+  右/上增加、左/下减少、Home/End 跳有效端点、PageUp/PageDown 增减十步。变化请求 onValueChange；对应 pointerup、调整键 keyup 或活动中失焦完成一次 onValueCommit，仅在父接受且最终值异于起点时触发。拒绝、无变化、普通失焦不完成；pointercancel、活动 Escape、窗口失焦、外部变值/范围变化、禁用或卸载取消完成，不回滚已接受值。真实取消后独立辅助技术输入仍可用。有限范围内的单格点禁用调整；无效参数/非有限值禁用且不纠正调用方。
+  与 NumberField 组合时由调用方持有同一值；null 时明确显示“未设置”并禁用 Slider，显示占位不等于挂载提交 min。name 提交受控有限值；reset 请求挂载初值且不调用完成回调。源码能力尚未发布，已有 0.2.0 归档不包含这两个组件。
 - Toggle：受控 checked/onCheckedChange。SegmentedControl/TabBar：受控值与选项。
   TabBar 使用下划线与 aria-pressed 表达选中项，窄容器中的多项自然换行；键盘通过 Tab 逐项聚焦、Enter/Space 请求切换。页面负责当前内容和区域名称，不在页面重写页签皮肤。
   Toggle 的轨道/圆点使用 --ui-toggle-track/--ui-toggle-thumb 及对应 -checked 语义颜色，按主题映射，不依赖页面 surface 充当关闭态圆点。
