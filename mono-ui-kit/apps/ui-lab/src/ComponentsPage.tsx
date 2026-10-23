@@ -28,6 +28,7 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
   categoryNav.current?.closest('main')?.scrollTo({top:0,behavior:'instant'});
  },[category]);
  const [progressValue,setProgressValue]=useState('35'),[progressUnknown,setProgressUnknown]=useState(false);
+ const [dismissibleNoticeOpen,setDismissibleNoticeOpen]=useState(false),noticeTrigger=useRef<HTMLButtonElement>(null);
  const [label,setLabel]=useState('继续'),[variant,setVariant]=useState<ButtonVariant>('primary');
  const [disabled,setDisabled]=useState(false),[loading,setLoading]=useState(false);
  const [query,setQuery]=useState(''),[emptySelect,setEmptySelect]=useState('');
@@ -203,12 +204,15 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
      <Panel title="Progress / 受控进度" description="有限数值限制在 0 到 max；未知或非有限值不显示百分比，无效 max 使用 100。"><Stack gap={4}><Inline gap={3} wrap><TextField label="示例进度值" type="number" value={progressValue} onChange={event=>setProgressValue(event.target.value)}/><Checkbox label="进度未知" checked={progressUnknown} onCheckedChange={value=>setProgressUnknown(value===true)}/></Inline><Progress label="受控示例进度" value={progressUnknown||progressValue===''?null:Number(progressValue)} description="可以输入负数或超过 100 的值观察边界。"/><Progress label="尚未开始" value={0}/><Progress label="已经完成" value={100}/></Stack></Panel>
      <Panel title="Toast / 短消息" description="最多显示 3 条；活动中的相同消息合并且不延长计时。悬停、聚焦和窗口失焦时暂停，按 F8 进入通知。"><Inline gap={3} wrap><Button onClick={()=>showDemoToast('这是共享 Toast 的短消息。')}>发送示例通知</Button><Button onClick={()=>{for(let index=1;index<=4;index++)showDemoToast(`连续通知 ${index}：仅用于展示数量限制。`);}}>连续发送四条</Button><Button onClick={()=>showDemoToast('包含较长中文名称与完整说明的短消息会自然换行，不遮挡窗口之外的内容。',{tone:'positive'})}>发送长中文通知</Button></Inline></Panel>
      <Panel title="Badge / 状态标签"><Inline gap={3} wrap><Badge>草稿</Badge><Badge tone="positive">进行中</Badge><Badge tone="accent">新能力</Badge><Badge tone="danger">需要处理</Badge></Inline></Panel>
-     <Panel title="Notice / 页面提示" description="持续展示在页面内，保留原因与下一步；短时通知使用 Toast。下列为静态语义颜色示例。"><Stack gap={3}>
+     <Panel title="Notice / 页面提示" description="持续展示在页面内，保留原因与下一步；短时通知使用 Toast。先体验手动关闭，再查看下方静态语义颜色示例。"><Stack gap={3}>
+      <Inline><Button ref={noticeTrigger} onClick={()=>setDismissibleNoticeOpen(true)}>显示可关闭 Notice</Button></Inline>
+      {dismissibleNoticeOpen&&<Notice tone="info" title="手动关闭示例" dismissLabel="关闭 Notice 示例" onDismiss={()=>{setDismissibleNoticeOpen(false);noticeTrigger.current?.focus();}}>这条页面提示没有自动关闭计时，点击右侧 × 后才会关闭；关闭后可再次点击上方按钮显示。</Notice>}
       <Notice announce={false} title="普通提示">内容仅保存在当前设备。</Notice>
       <Notice announce={false} tone="info" title="有新的说明">可以在设置中调整列表显示偏好。</Notice>
       <Notice announce={false} tone="positive" title="保存成功">设置已成功写入本地，重新打开后仍会保留。</Notice>
       <Notice announce={false} tone="warning" title="还有未保存的更改">离开前请确认当前希望保留的设置。</Notice>
       <Notice announce={false} tone="danger" title="保存失败">当前设置仍已应用，请检查存储状态后重试。</Notice>
+      <details className="lab-code-example"><summary>查看 Notice 调用方式</summary><CodeBlock>{`const [visible, setVisible] = useState(false);\n<Button onClick={() => setVisible(true)}>显示提示</Button>\n{visible && <Notice title="本地数据说明"\n  onDismiss={() => setVisible(false)}>\n  项目记录只保存在当前设备，不会自动同步。\n</Notice>}\n// 调用方维护可见状态与关闭后的焦点；Notice 没有自动关闭计时。`}</CodeBlock></details>
      </Stack></Panel>
      <Panel title="EmptyState / 空状态" description="空内容使用简短说明和明确操作，不替换整个页面骨架。"><EmptyState title="暂无内容" description="创建第一项内容，或调整搜索与筛选条件。" action={<ActionButton action="create" label="新建示例" onClick={()=>feedback('空状态操作已触发；未创建项目数据。')}/>}/></Panel>
     </Stack>

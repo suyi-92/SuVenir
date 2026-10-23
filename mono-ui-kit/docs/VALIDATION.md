@@ -1,6 +1,17 @@
 # 当前验证状态
 
-## 2026-10-23 · 实验室分类复用 TabBar（最新实际执行）
+## 2026-10-23 · Notice 手动关闭与项目页体验（最新实际执行）
+
+移除实验室分类容器的浅灰长线，保留 TabBar 选中短线。“所有项目”新增“体验 Notice”，在列表上方显示持续的本地数据说明；没有自动关闭计时，重复点击不叠加，搜索、排序、分页、保存结果及切页再返回都保留，点击 × 后返回入口焦点。演示状态不写存档，与真实持久错误独立；刷新 / 重启后重新开始。公共 Notice 兼容扩展 `onDismiss` / `dismissLabel` / `NoticeProps`，父组件决定关闭是否生效；实验室补充同一组件的交互示例与代码。
+
+- `npm.cmd run verify` 通过，含 **83/83 Node 测试**、类型与 core / Lab 构建；严格归属检查通过。[verify](../.local/notice-demo/output/verify.log)、[严格归属](../.local/notice-demo/output/ownership-strict.log)。
+- 全量浏览器回归 **276/276（1.4m）**。新增 8 项覆盖深浅主题 / 960 与 1280、鼠标与 Enter / Space、关闭回焦、重复触发、时间经过 / 页面操作 / 切页不关闭、不写原存档、真实错误独立保留、保存 Toast 自动退出但 Notice 仍存在，以及 Lab 示例状态保留。[E2E](../.local/notice-demo/output/e2e.log)。隔离 Chromium 查看列表、详情、设置、新建弹窗与 Notice 示例，截图已复核，无 pageerror 或横向溢出，无产品 CSS / 字体覆盖。[页面记录](../.local/notice-demo/output/visual-check.json)。
+- `npm.cmd run test:package` 通过真实测试 tgz 安装、升级、回退及完整模板消费；新增 Notice 公开类型、旧调用、关闭请求被拒绝、接受与重开、超过 5 秒仍保留、默认 / 自定义关闭名及键盘检查。[包消费](../.local/notice-demo/output/package.log)。
+- `npm.cmd run desktop:build` 退出 **0**，正式 [EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe) 于 **15:45:06 +08:00** 更新，NSIS x64 成功；桌面快捷方式指向本轮 EXE，内嵌 JS / CSS 与 dist 逐字节一致。构建前未发现运行实例，无需终止。[构建日志](../.local/notice-demo/output/desktop-build.log)、[快捷方式及产物](../.local/notice-demo/output/desktop-artifacts.json)、[内嵌资源](../.local/notice-demo/output/embedded-assets.json)。
+
+未使用 Computer Use，未做原生 WebView2 操作、DPI、读屏器或安装 / 卸载验收；保留 `STATIC_VCRUNTIME` 与 `__TAURI_BUNDLE_TYPE` 既存构建警告。未改组件版本、覆盖固定 0.2.0 包或升级真实消费项目。验收入口：桌面快捷方式 → 所有项目 → 体验 Notice，等待并操作列表后点 ×；组件实验室 → 状态与反馈也有可关闭示例。
+
+## 2026-10-23 · 实验室分类复用 TabBar（此前实际执行）
 
 组件实验室顶部八类改为与项目列表相同的公共 TabBar，选中态使用共享下划线；公共 TabBar 在窄容器中按项换行。保留单类别挂载、受控参数、临时状态清理和滚动复位，内容区域使用当前类别名称。不改变公共调用参数或固定 0.2.0 包。
 

@@ -184,8 +184,16 @@ export function Dialog({open,onOpenChange,title,description,children,footer,plac
  </DialogPrimitive.Portal></DialogPrimitive.Root>;
 }
 export type NoticeTone='neutral'|'info'|'positive'|'warning'|'danger';
-export function Notice({children,tone='neutral',title,announce=true}:{children:React.ReactNode;tone?:NoticeTone;title?:React.ReactNode;announce?:boolean}) {
- return <div className="ui-notice" data-tone={tone} role={announce?(tone==='danger'?'alert':'status'):undefined}><Icon name={tone==='positive'?'check':tone==='danger'?'close':'info'} size={18}/><div className="ui-notice-content">{title&&<strong className="ui-notice-title">{title}</strong>}<div>{children}</div></div></div>;
+export type NoticeProps={
+ children:React.ReactNode;
+ tone?:NoticeTone;
+ title?:React.ReactNode;
+ announce?:boolean;
+ onDismiss?:()=>void;
+ dismissLabel?:string;
+};
+export function Notice({children,tone='neutral',title,announce=true,onDismiss,dismissLabel='关闭提示'}:NoticeProps) {
+ return <div className="ui-notice" data-tone={tone} role={announce?(tone==='danger'?'alert':'status'):undefined}><Icon name={tone==='positive'?'check':tone==='danger'?'close':'info'} size={18}/><div className="ui-notice-content">{title&&<strong className="ui-notice-title">{title}</strong>}<div>{children}</div></div>{onDismiss&&<IconButton icon="close" label={dismissLabel} size="sm" onClick={onDismiss}/>}</div>;
 }
 export function EmptyState({title,description,action,icon='folder'}:{title:string;description:string;action?:React.ReactNode;icon?:IconName}) {
  return <div className="ui-empty"><span className="ui-empty-icon"><Icon name={icon} size={24}/></span><h3>{title}</h3><p>{description}</p>{action}</div>;

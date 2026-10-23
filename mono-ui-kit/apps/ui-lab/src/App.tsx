@@ -21,6 +21,8 @@ function Workbench(){
  const {toast,dismiss}=useToast();
  const copyToast=useRef('');
  const recordsToast=useRef('');
+ const noticeDemoTrigger=useRef<HTMLButtonElement>(null);
+ const [noticeDemoOpen,setNoticeDemoOpen]=useState(false);
  const [copyError,setCopyError]=useState<ProjectRecord|null>(null);
  const [view,setView]=useState<View>('projects');
  const [recordsLoad,setRecordsLoad]=useState(()=>loadRecords());
@@ -137,11 +139,16 @@ function Workbench(){
   if(notice)recordsNotice=<Notice tone={failed?'danger':'positive'}>{notice}</Notice>;
  }
  return <AppShell workspaceDescription="本地工作区" items={nav} activeId={view} onNavigate={navigate} workspace={preferences.workspace}>
-  {view==='projects'&&<Page><PageHeader title="所有项目" actions={<ActionButton action="create" onClick={()=>setCreateOpen(true)}/>}/>
+  {view==='projects'&&<Page><PageHeader title="所有项目" actions={<Inline gap={3} wrap><ActionButton action="create" onClick={()=>setCreateOpen(true)}/><Button ref={noticeDemoTrigger} icon="info" onClick={()=>setNoticeDemoOpen(true)}>体验 Notice</Button></Inline>}/>
   <div className="lab-project-controls"><TabBar label="项目状态" value={status} onValueChange={changeStatus} items={[{value:'all',label:'全部项目',count:records.length},{value:'active',label:'进行中',count:records.filter(x=>x.status==='active').length},{value:'draft',label:'草稿',count:records.filter(x=>x.status==='draft').length},{value:'archived',label:'已归档'}]}/>
   <Toolbar trailing={<Text size="small" tone="muted">{visible.length} 个项目</Text>}><SearchField value={query} onValueChange={changeQuery} shortcut="Ctrl K"/><SelectField label="项目类型" hideLabel value={kind} onValueChange={changeKind} options={[{value:'all',label:'所有类型'},...['桌面应用','效率工具','组件库','项目模板'].map(x=>({value:x,label:x}))]}/></Toolbar>
   {sort&&<Inline gap={3} wrap><Text size="small" tone="secondary">排序：{sort.columnKey==='name'?'名称':'更新日期'} · {sort.direction==='asc'?'升序':'降序'}</Text><Button size="sm" variant="ghost" onClick={()=>changeSort(null)}>清除排序</Button></Inline>}</div>
-  <Stack gap={4}>{recordsNotice}{(recordsIssue||recordsSaveFailed)&&notice&&<Notice tone={failed?'danger':'positive'}>{notice}</Notice>}{copyError&&<Notice tone="danger"><Stack gap={3}><Text>复制项目名称失败，请检查剪贴板权限后重试。</Text><Inline><ActionButton action="copy" label="重试复制项目名称" onClick={()=>copyProjectName(copyError)}/></Inline></Stack></Notice>}<Inline justify="between" wrap><Inline gap={3}><Text size="small">已选 {checkedKeys.length} 项</Text><Button size="sm" variant="ghost" disabled={!checkedKeys.length} onClick={()=>setCheckedKeys([])}>清除选择</Button></Inline><Text size="small" tone="muted">当前页勾选 · 已归档项目不可选</Text></Inline>{list}
+  <Stack gap={4}>{recordsNotice}{(recordsIssue||recordsSaveFailed)&&notice&&<Notice tone={failed?'danger':'positive'}>{notice}</Notice>}{copyError&&<Notice tone="danger"><Stack gap={3}><Text>复制项目名称失败，请检查剪贴板权限后重试。</Text><Inline><ActionButton action="copy" label="重试复制项目名称" onClick={()=>copyProjectName(copyError)}/></Inline></Stack></Notice>}
+   {noticeDemoOpen&&<Notice tone="info" title="Notice / 页面提示体验" dismissLabel="关闭 Notice 体验提示" onDismiss={()=>{setNoticeDemoOpen(false);noticeDemoTrigger.current?.focus();}}><Stack gap={2}>
+    <Text size="small">例如：项目记录只保存在当前设备，换设备后不会自动同步。这类与当前页面有关、需要留意的说明适合用 Notice。</Text>
+    <Text size="small">这条提示不会自动消失，请点击右侧 × 手动关闭。你可以继续搜索、排序或切换页面再回来；提示会保留，也不会修改项目记录。保存成功等短暂反馈使用 Toast。</Text>
+   </Stack></Notice>}
+   <Inline justify="between" wrap><Inline gap={3}><Text size="small">已选 {checkedKeys.length} 项</Text><Button size="sm" variant="ghost" disabled={!checkedKeys.length} onClick={()=>setCheckedKeys([])}>清除选择</Button></Inline><Text size="small" tone="muted">当前页勾选 · 已归档项目不可选</Text></Inline>{list}
    <Pagination label="项目分页" page={currentPage.page} pageSize={pageSize} totalItems={visible.length} onPageChange={changePage} pageSizeOptions={[5,10,20]} onPageSizeChange={changePageSize}/>
    <Text size="small" tone="muted">{recordsSummary}</Text></Stack></Page>}
   <Dialog open={!!selectedRecord} onOpenChange={open=>{if(!open)setSelected(null);}} placement="side" title={selectedRecord?.name??'项目详情'} description={selectedRecord?.description||'暂无描述'} footer={<><ActionButton action="delete" label="删除项目" emphasis="subtle" onClick={()=>{if(selectedRecord)setDeleteTarget(selectedRecord);}}/><Button onClick={()=>setSelected(null)}>关闭</Button></>}>
