@@ -1,6 +1,17 @@
 # 当前验证状态
 
-## 2026-10-23 · Toast 进出场动效（最新实际执行）
+## 2026-10-23 · 实验室分类复用 TabBar（最新实际执行）
+
+组件实验室顶部八类改为与项目列表相同的公共 TabBar，选中态使用共享下划线；公共 TabBar 在窄容器中按项换行。保留单类别挂载、受控参数、临时状态清理和滚动复位，内容区域使用当前类别名称。不改变公共调用参数或固定 0.2.0 包。
+
+- `npm.cmd run verify` 通过，含 **83/83 Node 测试**、类型与 core / Lab 构建；严格归属检查通过。[verify](../.local/category-tabbar/output/verify.log)、[严格归属](../.local/category-tabbar/output/ownership-strict.log)。
+- 相关浏览器回归 **22/22**，追加窄容器换行回归 **1/1**：覆盖与项目状态 TabBar 的实际字体、尺寸和下划线一致性，1280 / 960 深浅主题、键盘焦点不被吸顶栏遮挡、原分类清理与浮层回焦，以及 800 宽浏览器下真实换行、完整标签和最后项操作；800 仅验证窄容器，不代表 Windows 最小窗口范围变化。[分类与实验室](../.local/category-tabbar/output/e2e-categories.log)、[换行](../.local/category-tabbar/output/e2e-wrap.log)。隔离 Chromium 另检查列表、详情、设置、新建弹窗和分类页，无页面异常或横向溢出，未覆盖产品 CSS 或字体。[页面记录](../.local/category-tabbar/output/visual-check.json)。
+- `npm.cmd run test:package` 通过真实测试 tgz 安装、升级、回退及完整模板首次安装 / verify / 浏览器消费；未覆盖正式归档。[包消费日志](../.local/category-tabbar/output/package.log)。
+- `npm.cmd run desktop:build` 退出 **0**，正式 EXE 于 **15:20:31 +08:00** 更新，NSIS x64 打包成功。桌面 `Mono UI Studio.lnk` 的目标已核对为本轮 [正式 EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe)，其内嵌 JS / CSS 与本轮 dist 逐字节一致；构建前没有运行中的 Mono UI 实例，无需终止。[构建日志](../.local/category-tabbar/output/desktop-build.log)、[快捷方式与产物校验](../.local/category-tabbar/output/desktop-artifacts.json)、[内嵌资源校验](../.local/category-tabbar/output/embedded-assets.json)。
+
+未使用 Computer Use，未做本轮原生 WebView2 操作、DPI、读屏器或安装 / 卸载验收；未重跑全量 E2E。保留既存 `STATIC_VCRUNTIME` 与 `__TAURI_BUNDLE_TYPE` 构建警告。请从桌面快捷方式进入“组件实验室”，确认顶部分类与“所有项目”页签一样使用下划线选中态。
+
+## 2026-10-23 · Toast 进出场动效（此前实际执行）
 
 公共 Toast 新增轻微位移与淡入淡出，沿用 180ms / 120ms 公共动效参数。Provider 关闭时保留视觉退出过程，关闭项立即 inert、不可点击且移出可访问目标；动画结束不重复回焦。容量满时优先移除退出项，保留仍活动的消息；退出中同文可重发。连续 Esc 会在同一次真实事件传播前释放已关闭的 Radix 层，避免吞掉关闭 Dialog 的下一次按键。减少动态效果时明确关闭动画。公开接口、5 秒默认寿命、暂停及业务持久提示规则不变；图三所示项目保存成功继续只显示 Toast，失败使用 Notice 与重试。分类导航本轮未修改：Lab 是公共 Button 组合，项目筛选是公共 TabBar。
 

@@ -214,7 +214,7 @@ p,h1,h2,h3,pre { margin:0; }
 .ui-segmented .ui-button { border-radius:5px; }
 .ui-segmented .ui-button[aria-pressed=true] { background:var(--ui-surface); box-shadow:var(--ui-shadow); color:var(--ui-text); border-color:var(--ui-border); }
 .ui-segmented .ui-button[aria-pressed=true]:focus-visible { border-color:var(--ui-field-focus-border); box-shadow:var(--ui-field-ring) var(--ui-field-halo); }
-.ui-tabs { display:flex; align-items:center; gap:20px; }
+.ui-tabs { display:flex; flex-wrap:wrap; align-items:center; gap:4px 20px; }
 .ui-tabs .ui-button { position:relative; border-radius:4px 4px 0 0; padding:0 1px; height:42px; border:0; }
 .ui-tabs .ui-button::after { content:''; position:absolute; bottom:-1px; inset-inline:0; height:2px; background:transparent; }
 .ui-tabs .ui-button[aria-pressed=true] { color:var(--ui-text); }

@@ -17,6 +17,7 @@
   name 指定提交字段，form 支持表单外关联；无 name 不提交，但 required 仍参与关联表单的原生校验。form.reset() 经 onValueChange 请求挂载时的值，调用方应更新受控 value；调用方若拒绝更新，显示和提交继续由 value 决定。autoFocus 支持页面和 Dialog 初次/再次打开时的初始聚焦。
 - SearchField：TextField 的受控组合，value/onValueChange；可选 label（默认“搜索项目”）、placeholder、shortcut。清除后回到输入框，点击外侧空白退出焦点。
 - Toggle：受控 checked/onCheckedChange。SegmentedControl/TabBar：受控值与选项。
+  TabBar 使用下划线与 aria-pressed 表达选中项，窄容器中的多项自然换行；键盘通过 Tab 逐项聚焦、Enter/Space 请求切换。页面负责当前内容和区域名称，不在页面重写页签皮肤。
   Toggle 的轨道/圆点使用 --ui-toggle-track/--ui-toggle-thumb 及对应 -checked 语义颜色，按主题映射，不依赖页面 surface 充当关闭态圆点。
 - [Checkbox](components/Checkbox.md)：唯一复选框实现，内部使用 Radix Checkbox。`label`、受控 `checked: boolean | 'indeterminate'` 与 `onCheckedChange` 必填；另有 `hideLabel/description/error/disabled/required/name/value/form/id`。`CheckboxState`、`CheckboxProps` 从公共入口导出。
   `label` 通过 htmlFor 关联具体复选框，点击一次只请求一次变化，Space 切换；半选点击后请求 true，具体集合由调用方管理。隐藏可见标签时仍须提供有意义的 label。禁用不改变值；说明与错误同时关联，错误使用现有字段样式。

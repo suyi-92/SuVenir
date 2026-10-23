@@ -16,7 +16,7 @@ const icons:IconName[]=['grid','layers','layout','settings','search','plus','arr
 export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;notice:string}){
  const {toast,dismiss}=useToast();
  const [category,setCategory]=useState<typeof sections[number][0]>('buttons');
- const categoryNav=useRef<HTMLElement>(null),demoToasts=useRef(new Set<string>());
+ const categoryNav=useRef<HTMLDivElement>(null),demoToasts=useRef(new Set<string>());
  const showDemoToast:typeof toast=(...args)=>{
   const id=toast(...args);demoToasts.current.add(id);return id;
  };
@@ -71,10 +71,10 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
  };
  return <Page>
   <PageHeader title="组件实验室" description="按组件查看外观、状态和交互，所有示例直接使用共享实现。" actions={<Badge>源码联动</Badge>}/>
-  <nav ref={categoryNav} className="lab-component-index" aria-label="组件分类">
-   {sections.map(([id,title])=><Button key={id} id={`lab-category-${id}`} size="sm" variant={category===id?'secondary':'ghost'} aria-pressed={category===id} aria-controls="lab-category-content" onClick={()=>changeCategory(id)}>{title}</Button>)}
-  </nav>
-  <div id="lab-category-content" role="region" aria-labelledby={`lab-category-${category}`}>
+  <div ref={categoryNav} className="lab-component-index">
+   <TabBar label="组件分类" value={category} onValueChange={changeCategory} items={sections.map(([value,label])=>({value,label}))}/>
+  </div>
+  <div id="lab-category-content" role="region" aria-label={sections.find(([id])=>id===category)![1]}>
   <Stack gap={8}>
    {notice&&<Notice>{notice}</Notice>}
    {category==='buttons'&&<section id="lab-buttons" className="lab-section" aria-label="按钮示例">
