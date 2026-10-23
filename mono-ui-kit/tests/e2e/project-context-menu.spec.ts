@@ -22,7 +22,7 @@ for(const theme of ['light','dark'] as const){
   test('keyboard menus from row or name, cancel delete and delete only the target with fallback focus',async({page})=>{
    await page.getByRole('checkbox',{name:'选择 Desktop Studio',exact:true}).click();await page.getByRole('checkbox',{name:'选择 文件整理助手',exact:true}).click();
    await row(page).getByRole('button',{name:'Desktop Studio',exact:true}).focus();await page.keyboard.press('Shift+F10');await expect(page.getByRole('menu')).toBeVisible();
-   await page.getByRole('menuitem',{name:'删除项目',exact:true}).click();const confirm=page.getByRole('dialog',{name:'删除这个项目？'});await expect(confirm).toBeVisible();expect(await confirm.evaluate(el=>el.contains(document.activeElement))).toBe(true);
+   await page.getByRole('menuitem',{name:'删除项目',exact:true}).click();const confirm=page.getByRole('alertdialog',{name:'删除这个项目？'});await expect(confirm).toBeVisible();expect(await confirm.evaluate(el=>el.contains(document.activeElement))).toBe(true);
    await confirm.getByRole('button',{name:'取消',exact:true}).click();await expect(row(page)).toBeFocused();await expect(page.getByText('已选 2 项',{exact:true})).toBeVisible();await expect(page.locator('tbody tr')).toHaveCount(7);
    await page.keyboard.press('ContextMenu');await page.keyboard.press('End');await page.keyboard.press('Enter');await expect(confirm).toBeVisible();
    await confirm.getByRole('button',{name:'确认删除',exact:true}).click();await expect(confirm).toHaveCount(0);await expect(row(page)).toHaveCount(0);await expect(page.locator('tbody tr')).toHaveCount(6);

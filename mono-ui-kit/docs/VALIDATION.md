@@ -1,6 +1,53 @@
 # 当前验证状态
 
-## 2026-10-23 · 第五轮：Collapsible、单开 Accordion 与 Skeleton（最新实际执行）
+## 2026-10-23 · 第六轮：内容 Tabs、ConfirmDialog 与内部 0.3.0 交付（最新实际执行）
+
+起始分支 `main`、SHA `7575cb4ee202a1620000005e576d0e7e36e3429b`，开始和提交前均刷新并核对 `origin/main`。提交范围为本轮工程实现、回归、版本文档及新内部归档；总根九轮计划/实施文档、已有 `packages/core/.ui-history` 与旧归档保留。最终提交 SHA 与推送结果见本轮 Git 提交及交付消息。
+
+通过现有生成器新增公共 **Tabs/TabsProps/TabsItem**、**ConfirmDialog/ConfirmDialogProps**。组件、workspace、uiVersion、Lab 精确组件依赖及锁文件统一 **0.3.0**；Lab 和模板应用自身 npm/Cargo/Tauri 产品版本继续 **0.1.0**。依赖树只新增精确 Radix Tabs、AlertDialog **1.2.1**，没有升级原有依赖。
+
+Tabs 固定水平手动激活：左右/Home/End 只移焦，Enter/Space/完成点击才请求受控切换；拒绝保留旧面板，有效 disabled 父值仍显示面板，异常身份排除诊断。非活动内容卸载，字段退出原生 FormData/required，不复制隐藏业务字段；调用方保留已接受值。程序切换先卸载草稿与真实 Combobox Portal 再按归属回焦，外部及新面板 autofocus 不被抢回；动态子树控件入口和嵌套 Tabs 焦点均覆盖。TabBar 保留原导航/筛选与换行用途。
+
+ConfirmDialog 采用有 title/description 关联的模态 alertdialog，复用 Dialog 表面与共享 ActionButton。初始聚焦取消；非忙碌取消/Esc 请求关闭，遮罩不关闭、不穿透，无关闭叉。确认只请求调用方执行业务，不先关闭；busy 阻止真实快速重复确认和用户关闭并保留模态焦点，错误持续显示且单一播报。Lab 持有异步代次/目标身份与异常处理。App 删除项目、恢复示例均迁移至公共组件，原 persist、异常存档保护、备份/恢复、会话失败与页面持久错误处理保持。菜单、Toast、Select 与 Ctrl/Cmd+K 识别 alertdialog，非模态 Popover 通过真实 content→trigger 关系保留所属模态及回焦。
+
+执行中完整 E2E 首轮 **543/544**，定位到父 Dialog 中 Popover 的右键菜单退出回焦被新模态范围误排除；修复真实关联后原用例 **1/1**、直接相关浮层回归 **154/154** 通过，再执行下列最终完整门禁。没有删除原检查或增加重试。首次 verify 发现版本文档遗漏 CHANGELOG 规范链接，恢复真实链接后重跑通过；前期并行专项的开发服务/输出目录冲突已隔离，未计为最终通过证据。
+
+| 最终发布前门禁 | 实际结果 |
+| --- | --- |
+| `npm.cmd run verify` | 退出 0；**101/101 Node**、core/Lab 类型与构建、**26** 个包内规范链接通过。[日志](../.local/round-06/verify-final.log) |
+| `node scripts/check-ui.mjs --strict` | 退出 0，无可定位复用边界问题。[日志](../.local/round-06/ui-strict-final.log) |
+| `npm.cmd run test:e2e -- --workers=4` | **544/544**，3.2 分钟，无失败、跳过或重试；覆盖所有前六轮回归。[日志](../.local/round-06/e2e-final.log) |
+| `npm.cmd run test:package` | 退出 0；当前源码合成 a→b→a 的全部公开接口/类型/CSS、两主题及三类完整模板通过。[结果](../.local/package-consumer-pjV6Ga/output/package-result.json)、[输入逐文件比对](../.local/round-06/package-input-comparison-gates.json)、[日志](../.local/round-06/package-consumer-gates.log) |
+| `npm.cmd run desktop:build` | 退出 0，正式 release EXE 与 x64 NSIS 成功；Rust 25.35 秒。[日志](../.local/round-06/desktop-final.log)、[状态](../.local/round-06/desktop-final-status.json) |
+
+Tabs/旧折叠专项 **35/35**、ConfirmDialog **17/17**、既有业务 **51** 项及新 Lab **11** 项也实际执行通过；最终完整 544 项已包含这些范围。Lab 新组合及代表列表/详情/设置/新建在明暗、1280/960 与 reduced-motion 下核对，28 张必要组合画面留在 [本地视觉材料](../.local/round-06/visual/light-960-tabs.png)。实际查看了窄窗 Tabs、深色确认框、说明与详情等代表图；无整页/main 横向溢出，长中文/连续英文、键盘、关闭后指针清理及遮罩保护通过。真实 `mono-preferences` 的合法非空原文及 `mono-records-v1` 原串保护保留，模拟组合不写真实存档。
+
+全部规定门禁通过后才运行无版本参数的 `npm.cmd run ui:release`，退出 **0**，于 **23:40:18 +08:00** 生成新的不可变内部包。归档含 **96** 文件、**129155** 字节；公开 JS/d.ts/CSS、新旧组件文档、规范快照和依赖检查通过，包内 docs/CSS/入口及规范与最终输入逐字节一致。没有临时材料、恢复备份或源码 alias。检查 [归档摘要](../.local/round-06/official-archive-inspection.json)。
+
+| 固定文件 | SHA-256 |
+| --- | --- |
+| [0.3.0 tgz](../releases/mono-ui-core-0.3.0.tgz) | `61c47d482cdddba229cbe3946178f64a631c911d16809c5361dab71dfde55830` |
+| [0.3.0 元数据](../releases/mono-ui-core-0.3.0.tgz.json) | `e810ef1ff427f14dbb51189e426a0939a1402e1197cb0c62482e46471658ad2c` |
+| 保留的真实 0.2.0 tgz | `2943c60f37cd00f9170796558538a91d9c1f27f2e47d7ff60fd7369852b958aa` |
+| 保留的 0.2.0 元数据 | `99e7037e73f73c8457ca7b4a555863435a68498ec2f083d23c0fd2d13d89a2e8` |
+
+归档后直接验证同一份正式文件，以下三种证据分别完成：
+
+| 正式包验证 | 实际结果 |
+| --- | --- |
+| A · `npm.cmd run test:package -- ./releases/mono-ui-core-0.3.0.tgz` | 退出 0，显式 archive 分支实际安装正式 **0.3.0**；Tabs/ConfirmDialog 及前五轮公开接口、类型、CSS、26 规范链接和两主题全过。实际 node_modules、运行 uiVersion、file:vendor、锁文件 resolved/SHA512 integrity、归档 SHA 一致，无源码 alias。[结果](../.local/package-consumer-6YXasq/output/package-result.json)、[日志](../.local/round-06/official-package.log) |
+| B · `npm.cmd run test:template -- ./releases/mono-ui-core-0.3.0.tgz` | 退出 0，普通、中文、含 ASCII 单引号 **3 类完整模板**，默认归档查找、首次安装、verify、严格归属、运行版本、vendor/ui-system/锁文件与 SHA 全过。[结果](../.local/template-consumer-OORGgn/output/template-result.json)、[日志](../.local/round-06/official-template.log) |
+| C · `npm.cmd run test:release-upgrade -- ./releases/mono-ui-core-0.3.0.tgz` | 退出 0，完整兼容模板只用真实 0.2.0 已有 API，完成 **真实 0.2.0 → 正式 0.3.0 → 真实 0.2.0**。两个转换均先预演且无写入，再 app:upgrade --apply，明确处于 pending-install-and-review，随后实际 npm install、verify、strict 与两主题代表 Dialog/回调/运行版本检查通过。两份 .ui-history 的原清单/锁/版本记录及恢复文件保留并核对，vendor 新旧包保留。[结果](../.local/release-upgrade-hb5fKD/output/release-upgrade-result.json)、[日志](../.local/round-06/historical-upgrade.log) |
+
+验证前后四个新旧归档/元数据字节及正式包自身均未变，保护输入检查通过；未操作真实 projects 或升级真实消费项目。90 个产品/包输入在最终门禁、归档及消费后快照一致。归档后仅补本源码专属验证记录、接手入口及限定 releases 的 Git 字节保留规则，未改已归档源码、文档或依赖。本机 core.autocrlf=true；工程 .gitattributes 对 tgz 与其元数据禁用文本换行转换，已核对暂存字节与工作区四份文件一致，避免后续检出改变不可变元数据。
+
+正式 [EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe) 于 **23:36:48 +08:00** 更新，**9054208** 字节，SHA-256 `266eeadf567c39a76a0fbc1cd8672e5c974ab2a8faa411e9a41fb6034a93141d`；[NSIS 安装包](<../apps/ui-lab/src-tauri/target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>) 于 **23:36:52 +08:00** 更新，**2052216** 字节，SHA-256 `a5719a62b7a2f87589f6dcefe98c15c29b334fa73c97a9db875c2c9fe2abb64f`。均晚于 **23:36:17** 最终构建开始；构建前未发现本工程运行实例，无需终止。[产物摘要](../.local/round-06/desktop-final-artifacts.json)。
+
+本轮要求的实现、自动门禁及内部归档消费没有未完成项。未使用 Computer Use；未验证 Windows WebView2 原生交互、真实中文输入法、DPI、读屏器、安装卸载或签名；三类模板未运行 Rust/NSIS，ASCII 单引号 NSIS 上游限制与预检保留。构建仍有 Vite 大 chunk、STATIC_VCRUNTIME 和 __TAURI_BUNDLE_TYPE 警告，成功不代表这些原生事项或视觉批准。没有公共 npm 发布、标签或 GitHub Release。
+
+用户验收入口：正式 EXE → **组件实验室 → 排列与分组 → 内容标签页**；**提示与浮层 → 确认组合**；**所有项目 → 删除/恢复**；**版本与交接**。第六轮完成后停止，等待源码复核，不进入第七轮。
+
+## 2026-10-23 · 第五轮：Collapsible、单开 Accordion 与 Skeleton（此前实际执行）
 
 从 `main` 的 `e6b725b4bb6d41f001940c558af68ce74b790509` 开始，保留根目录总计划、各轮实施文档及已有 `.ui-history`。先修正 R4-1：Combobox Lab 进入应用前预置合法、可辨识的偏好，读取真实 `mono-preferences` 并核对非空原串，交互与分类切换后偏好和记录原串保持一致。前置定向 **1/1**、完整 Combobox Lab **12/12** 通过后才开始新增功能。
 

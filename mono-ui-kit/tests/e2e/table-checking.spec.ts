@@ -26,7 +26,7 @@ for(const theme of ['light','dark'] as const){
    await page.getByRole('checkbox',{name:'选择 Desktop Studio',exact:true}).click();await page.getByRole('checkbox',{name:'选择 文件整理助手',exact:true}).click();
    await page.evaluate(()=>{const original=Storage.prototype.setItem;Storage.prototype.setItem=function(key,value){if(key==='mono-records-v1')throw new DOMException('Injected selection test','QuotaExceededError');original.call(this,key,value);};});
    await page.getByRole('button',{name:'Desktop Studio',exact:true}).click();await page.getByRole('button',{name:'删除项目',exact:true}).click();await page.getByRole('button',{name:'确认删除',exact:true}).click();
-   await expect(page.getByRole('dialog')).toHaveCount(0);await expect(selected(page,1)).toBeVisible();await expect(page.getByRole('checkbox',{name:'选择 文件整理助手',exact:true})).toBeChecked();
+   await expect(page.getByRole('alertdialog',{name:'删除这个项目？',exact:true})).toHaveCount(0);await expect(page.getByRole('dialog')).toHaveCount(0);await expect(selected(page,1)).toBeVisible();await expect(page.getByRole('checkbox',{name:'选择 文件整理助手',exact:true})).toBeChecked();
    await expect(page.getByRole('button',{name:'Desktop Studio',exact:true})).toHaveCount(0);await expect(page.getByRole('button',{name:'重试保存记录',exact:true})).toBeEnabled();
    await page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'设置',exact:true}).click();await page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:/^所有项目/}).click();
    await expect(page.getByText('项目变更尚未保存到此设备',{exact:true})).toBeVisible();await expect(selected(page,1)).toBeVisible();

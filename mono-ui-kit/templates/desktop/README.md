@@ -4,7 +4,7 @@
 
 ```powershell
 npm run app:create -- my-app
-npm run app:create -- my-app ./releases/mono-ui-core-0.2.0.tgz --display-name "我的工作台" --identifier cn.example.my-app
+npm run app:create -- my-app ./releases/mono-ui-core-0.3.0.tgz --display-name "我的工作台" --identifier cn.example.my-app
 ```
 
 第一条使用工程当前 core 版本的发布包；也可保留旧用法 `app:create <机器项目名> <包路径>`。第二条是另一种调用方式，不要在已生成同名项目后重复执行。省略显示名称时使用机器项目名；省略应用标识时使用 `com.example.<机器项目名>`，发布前换为自己控制的标识。

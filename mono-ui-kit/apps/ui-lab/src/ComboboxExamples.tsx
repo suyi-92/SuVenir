@@ -60,7 +60,7 @@ export function ComboboxExamples({state}:{state:ExampleState}){
  const {value,setValue,copies,setCopies,reject,setReject,disabled,setDisabled,removed,setRemoved,relabelled,setRelabelled,request}=state;
  const options=sampleOptions.filter(option=>option.value!==removed).map(option=>option.value===relabelled?{...option,label:`${option.label}（标签已更新）`}:option);
  const current=options.find(option=>option.value===value);
- return <div data-testid="combobox-examples"><Panel title="本地项目选择 / Combobox 表单" description="16 个本地中文候选，包含同名不同 ID、禁用项和长名称。当前源码能力尚未进入固定 0.2.0；此处只作表单组合，不执行真实任务。"><Stack gap={5}>
+ return <div data-testid="combobox-examples"><Panel title="本地项目选择 / Combobox 表单" description="16 个本地中文候选，包含同名不同 ID、禁用项和长名称。组件能力随本轮 0.3.0 交付，旧 0.2.0 不包含；此处只作表单组合，不执行真实任务。"><Stack gap={5}>
   <ProjectForm state={state} options={options}/>
   <Text size="small" tone="secondary">已接受的选择：<output aria-label="项目受控 ID">{value??'null'}</output> · <output aria-label="项目受控标签">{current?.label??(value===null?'未选择':'当前选项不可用')}</output> · 份数：{copies===null?'未设置':copies}</Text>
   <Inline gap={4} wrap><Checkbox label="拒绝项目选择请求" checked={reject} onCheckedChange={next=>setReject(next===true)}/><Checkbox label="禁用项目选择组合" checked={disabled} onCheckedChange={next=>setDisabled(next===true)}/></Inline>
@@ -91,6 +91,6 @@ export function ComboboxExamples({state}:{state:ExampleState}){
 // 打开展示完整候选；输入只过滤。清空查询不清除选择，明确清除才请求 null。
 // label 可以重复，value 必须唯一；父组件拒绝请求时仍显示、提交原已接受值。
 // 当前已选项变为 disabled 仍可显示和提交；被移除后投影为空并参与 required 校验。
-// 此能力属于未发布源码，旧 0.2.0 固定归档不包含。`}</CodeBlock></details>
+// 此能力随 0.3.0 交付，旧 0.2.0 固定归档不包含。`}</CodeBlock></details>
  </Stack></Panel></div>;
 }

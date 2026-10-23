@@ -1,10 +1,13 @@
 // Optional real archive regression. Synthetic projects stay in a unique ignored task directory.
 import fs from 'node:fs/promises';import path from 'node:path';import crypto from 'node:crypto';
 import {spawn,spawnSync} from 'node:child_process';import {chromium} from 'playwright';import assert from 'node:assert/strict';
-import {root} from './lib.mjs';
+import {root,verifyArchive} from './lib.mjs';
+import {checkInstalledArchive} from './consumer-archive.mjs';
 import {checkGuidelineLinks} from './guideline-links.mjs';
 import {checkTemplateConsumer} from './check-template-consumer.mjs';
 const npmCli=process.env.npm_execpath;
+if(process.argv.length>3)throw new Error('Usage: npm run test:package -- [path/to/mono-ui-core-X.Y.Z.tgz]');
+const suppliedArchive=process.argv[2]?path.resolve(process.argv[2]):null;
 if(!npmCli||!path.isAbsolute(npmCli))throw new Error('Run this check with npm run test:package.');
 await fs.access(npmCli);
 await fs.mkdir(path.join(root,'.local'),{recursive:true});
@@ -27,11 +30,15 @@ function run(label,command,args,cwd=root){
  });
 }
 const npm=(label,args,cwd)=>run(label,process.execPath,[npmCli,...args],cwd);
-const protectedFiles=['package.json','package-lock.json','packages/core/package.json','packages/core/src/version.ts'];
-const protectedBefore=await Promise.all(protectedFiles.map(async file=>[file,await hash(path.join(root,file))]));
+const protectedFiles=['package.json','package-lock.json','packages/core/package.json','packages/core/src/version.ts',...(await fs.readdir(path.join(root,'releases'))).map(file=>path.join('releases',file))];
+if(suppliedArchive)protectedFiles.push(suppliedArchive,suppliedArchive+'.json');
+const protectedBefore=await Promise.all(protectedFiles.map(async file=>[file,await hash(path.resolve(root,file))]));
 const core=await json(path.join(root,'packages/core/package.json'));
-const versions=[`${core.version}-consumer-a`,`${core.version}-consumer-b`],archives=[];
+const versions=[],archives=[];
 try{
+ if(suppliedArchive){const meta=await verifyArchive(suppliedArchive);archives.push({archive:suppliedArchive,meta});versions.push(meta.version);}
+ else {
+ versions.push(`${core.version}-consumer-a`,`${core.version}-consumer-b`);
  await fs.mkdir(packages,{recursive:true});
  for(const version of versions){
   const copy=path.join(packages,version);await fs.mkdir(copy,{recursive:true});
@@ -46,6 +53,7 @@ try{
   const archive=path.join(packages,`mono-ui-core-${version}.tgz`),meta={name:'@mono-ui/core',version,sha256:await hash(archive),notes:'Isolated test package from current modified source. Not a historical or official release.'};
   await write(archive+'.json',meta);archives.push({archive,meta});
  }
+ }
  await fs.mkdir(path.join(consumer,'src'),{recursive:true});await fs.mkdir(path.join(consumer,'vendor'),{recursive:true});
  const first=archives[0];for(const suffix of ['', '.json'])await fs.copyFile(first.archive+suffix,path.join(consumer,'vendor',path.basename(first.archive)+suffix));
  await write(path.join(consumer,'package.json'),{
@@ -58,7 +66,7 @@ try{
  await write(path.join(consumer,'vite.config.ts'),`import {defineConfig} from 'vite';import react from '@vitejs/plugin-react';export default defineConfig({plugins:[react()],base:'./',build:{target:'es2022'}});\n`);
  await write(path.join(consumer,'index.html'),'<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"/><title>隔离真实包消费测试（非完整应用）</title></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>');
  await write(path.join(consumer,'src/main.tsx'),`import React,{StrictMode,useRef,useState} from 'react';import {createRoot} from 'react-dom/client';
-import {Accordion,ActionButton,Badge,Button,Checkbox,Collapsible,Combobox,ContextMenu,DataTable,Dialog,DropdownMenu,IconButton,Notice,NumberField,Page,Pagination,Panel,Popover,Progress,RadioGroup,SelectField,Skeleton,Slider,Spinner,Stack,Text,TextField,ThemeProvider,ThemeToggle,Toast,ToastProvider,Tooltip,TooltipProvider,useToast,uiVersion,type AccordionItem,type AccordionProps,type CollapsibleProps,type Column,type ComboboxOption,type ComboboxProps,type DataTableProps,type DataTableSort,type DataTableSorting,type PaginationProps,type PopoverProps,type SelectFieldProps,type CheckboxProps,type CheckboxState,type RadioGroupProps,type TooltipProps,type DropdownMenuProps,type ContextMenuProps,type ContextMenuItem,type MenuItem,type NoticeProps,type NumberFieldProps,type SkeletonProps,type SliderProps,type SpinnerProps,type ProgressProps,type ToastProps,type ToastProviderProps,type ToastOptions,type ToastApi} from '@mono-ui/core';
+import {Accordion,ActionButton,Badge,Button,Checkbox,Collapsible,Combobox,ConfirmDialog,ContextMenu,DataTable,Dialog,DropdownMenu,IconButton,Notice,NumberField,Page,Pagination,Panel,Popover,Progress,RadioGroup,SelectField,Skeleton,Slider,Spinner,Stack,Tabs,Text,TextField,ThemeProvider,ThemeToggle,Toast,ToastProvider,Tooltip,TooltipProvider,useToast,uiVersion,type AccordionItem,type AccordionProps,type CollapsibleProps,type Column,type ComboboxOption,type ComboboxProps,type ConfirmDialogProps,type DataTableProps,type DataTableSort,type DataTableSorting,type PaginationProps,type PopoverProps,type SelectFieldProps,type CheckboxProps,type CheckboxState,type RadioGroupProps,type TabsItem,type TabsProps,type TooltipProps,type DropdownMenuProps,type ContextMenuProps,type ContextMenuItem,type MenuItem,type NoticeProps,type NumberFieldProps,type SkeletonProps,type SliderProps,type SpinnerProps,type ProgressProps,type ToastProps,type ToastProviderProps,type ToastOptions,type ToastApi} from '@mono-ui/core';
 import packageInfo from '@mono-ui/core/package.json';import '@mono-ui/core/styles.css';import '@mono-ui/core/tokens.css';
 const options:SelectFieldProps['options']=[{value:'desktop',label:'桌面应用'},{value:'tools',label:'效率工具'}];
 const choices:RadioGroupProps['options']=[{value:'summary',label:'包内摘要',description:'纵向单选说明'},{value:'locked',label:'包内禁用单选',disabled:true},{value:'detail',label:'包内完整说明'}];
@@ -120,6 +128,13 @@ return <Stack gap={4}><form aria-label="包内折叠表单" onSubmit={event=>{ev
 <Button onClick={()=>{setOpen(true);setReject(false);setDisabled(false);setRequests([]);setInclude(true);setCopies(3);setProject('desktop');setDetails('');setResult('');setSubmits(0);setGroup('rules');setRejectGroup(false);setGroupRequests([]);}}>重置包内折叠组合</Button></Stack>;}
 const skeletonText:SkeletonProps={variant:'text',size:'sm',lines:2},skeletonList:SkeletonProps={variant:'list',size:'md',lines:2},skeletonBlock:SkeletonProps={variant:'block',size:'lg'};
 function SkeletonSample(){return <div data-testid="package-skeletons"><Stack gap={4}><Skeleton {...skeletonText}/><Skeleton {...skeletonList}/><Skeleton {...skeletonBlock}/></Stack></div>;}
+function TabsSample(){const [value,setValue]=useState<string|null>('parameters'),[reject,setReject]=useState(false),[requests,setRequests]=useState<(string|null)[]>([]),[copies,setCopies]=useState<number|null>(3),[project,setProject]=useState<string|null>('desktop'),[details,setDetails]=useState(''),[submits,setSubmits]=useState(0);
+const items:readonly TabsItem[]=[{value:'parameters',label:'包内参数',content:<Stack><NumberField label="包内标签份数" value={copies} onValueChange={setCopies} name="copies" min={1} max={10}/><Combobox label="包内标签项目" value={project} onValueChange={setProject} name="project" options={localProjects} required/><TextField label="包内标签必填" name="details" value={details} onChange={event=>setDetails(event.target.value)} required/></Stack>},{value:'preview',label:'包内预览',content:<Text>包内预览已接受份数 {copies}</Text>},{value:'locked',label:'包内禁用标签',disabled:true,content:<Text>包内外部禁用内容</Text>}];
+const tabs:TabsProps={label:'包内内容标签',value,onValueChange:next=>{setRequests(values=>[...values,next]);if(!reject)setValue(next);},items};
+return <Stack><form aria-label="包内标签表单" onSubmit={event=>{event.preventDefault();setSubmits(count=>count+1);}}><Tabs {...tabs}/><Button type="submit">提交包内标签表单</Button></form><Checkbox label="拒绝包内标签切换" checked={reject} onCheckedChange={next=>setReject(next===true)}/><Button onPointerDown={event=>event.preventDefault()} onClick={()=>setValue('preview')}>包内程序切换标签</Button><Button onClick={()=>setValue('locked')}>包内显示禁用标签</Button><Button onClick={()=>setValue('missing')}>包内显示未知标签</Button><Button onClick={()=>{setValue('parameters');setReject(false);setRequests([]);setCopies(3);setProject('desktop');setDetails('');setSubmits(0);}}>重置包内标签组合</Button><output aria-label="包内标签值">{value??'null'}</output><output aria-label="包内标签请求">{JSON.stringify(requests)}</output><output aria-label="包内标签提交次数">{submits}</output><output aria-label="包内标签已接受份数">{copies}</output></Stack>;}
+function ConfirmSample(){const [open,setOpen]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[reject,setReject]=useState(false),[fail,setFail]=useState(true),[intent,setIntent]=useState<'confirm'|'delete'>('delete'),[count,setCount]=useState(0),[closeRequests,setCloseRequests]=useState(0);
+const confirm:ConfirmDialogProps={open,onOpenChange:next=>{if(!next)setCloseRequests(value=>value+1);if(!reject)setOpen(next);},title:'包内确认动作',description:'动作与完成状态由消费方管理。',confirmLabel:'执行包内动作',intent,busy,error,onConfirm:()=>{setBusy(true);setError('');setCount(value=>value+1);window.setTimeout(()=>{setBusy(false);if(fail)setError('包内模拟失败，请重试');else setOpen(false);},300);},children:<Text>当前目标：包内示例记录</Text>};
+return <Stack><Checkbox label="包内确认拒绝关闭" checked={reject} onCheckedChange={next=>setReject(next===true)}/><Checkbox label="包内确认模拟失败" checked={fail} onCheckedChange={next=>setFail(next===true)}/><Button onClick={()=>{setIntent('confirm');setOpen(true);setError('');}}>打开包内普通确认</Button><Button onClick={()=>{setIntent('delete');setOpen(true);setError('');}}>打开包内删除确认</Button><output aria-label="包内确认执行次数">{count}</output><output aria-label="包内确认关闭请求">{closeRequests}</output><ConfirmDialog {...confirm}/></Stack>;}
 function Consumer(){const [open,setOpen]=useState(false),[name,setName]=useState('tgz 字段'),[kind,setKind]=useState('desktop');
 const [checked,setChecked]=useState<CheckboxState>('indeterminate'),[display,setDisplay]=useState('summary'),[formResult,setFormResult]=useState(''),[menuCount,setMenuCount]=useState(0);
 const actions:DropdownMenuProps['items']=[{id:'open',label:'从消费包菜单打开弹窗',onSelect:()=>setOpen(true)},{id:'locked',label:'包内禁用菜单项',disabled:true,onSelect:()=>setMenuCount(100)},{id:'copy',action:'copy',onSelect:()=>setMenuCount(n=>n+1)},{id:'separator',type:'separator'},{id:'delete',action:'delete',onSelect:()=>setMenuCount(n=>n+1)}];
@@ -143,6 +158,8 @@ return <Page narrow><Panel title="隔离真实包消费测试（非完整应用�
 <ComboboxSample prefix="包内搜索"/>
 <FoldingSample/>
 <SkeletonSample/>
+<TabsSample/>
+<ConfirmSample/>
 <Dialog open={open} onOpenChange={setOpen} title="消费包 Portal" footer={<ActionButton action="cancel" onClick={()=>setOpen(false)}/>}><Stack gap={4}><TextField label="包内弹窗名称" autoFocus/><SelectField label="包内弹窗类型" value={kind} onValueChange={setKind} options={options}/><PopoverSample prefix="包内弹窗浮层"/><ComboboxSample prefix="包内弹窗搜索"/>{Array.from({length:40},(_,index)=><Text key={index}>包内弹窗长内容 {index+1}</Text>)}</Stack></Dialog>
 </Stack></Panel><Stack gap={5}>{Array.from({length:60},(_,index)=><Text key={index}>包内独立 Page 长内容 {index+1}</Text>)}<Text>消费 Page 末尾</Text></Stack></Page>;}
 createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><TooltipProvider><ToastProvider duration={duration}><Consumer/></ToastProvider></TooltipProvider></ThemeProvider></StrictMode>);\n`);
@@ -152,8 +169,9 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
  const installed=async()=>json(path.join(consumer,'node_modules/@mono-ui/core/package.json'));
  const checks=async(expected,label)=>{
   const location=path.join(consumer,'node_modules/@mono-ui/core'),manifest=await installed();assert.equal(manifest.version,expected);assert.equal((await fs.lstat(location)).isSymbolicLink(),false);
-  const lock=await json(path.join(consumer,'package-lock.json'));assert.equal(lock.packages['node_modules/@mono-ui/core'].version,expected);
-  for(const file of [manifest.exports['.'].import,manifest.exports['.'].types,manifest.exports['./styles.css'],manifest.exports['./tokens.css'],'README.md','docs/API.md','docs/components/Collapsible.md','docs/components/Accordion.md','docs/components/Skeleton.md','dist/guidelines/DESIGN.md'])await fs.access(path.join(location,file));
+  const archive=archives.find(entry=>entry.meta.version===expected).archive;
+  records.push({label:`installed-archive-${label}`,...await checkInstalledArchive(consumer,archive)});
+  for(const file of [manifest.exports['.'].import,manifest.exports['.'].types,manifest.exports['./styles.css'],manifest.exports['./tokens.css'],'README.md','docs/API.md','docs/components/Collapsible.md','docs/components/Accordion.md','docs/components/Skeleton.md','docs/components/Tabs.md','docs/components/ConfirmDialog.md','dist/guidelines/DESIGN.md'])await fs.access(path.join(location,file));
   const guidance=await fs.readdir(path.join(location,'dist/guidelines'));
   assert.ok(!guidance.some(name=>/VALIDATION|CHANGED-FILES|CURRENT-POLISH|ui-audit/.test(name)),'Historical reports must not be shipped as consumer guidance');
   const guidelineLinks = await checkGuidelineLinks(location);
@@ -269,6 +287,35 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
    assert.equal(await skeletons.evaluateAll(elements=>elements.every(el=>el.getBoundingClientRect().height>0&&getComputedStyle(el).animationName!=='none')),true);assert.ok(await skeletons.first().evaluate(el=>getComputedStyle(el).getPropertyValue('--ui-surface').trim()));
    await page.emulateMedia({reducedMotion:'reduce'});assert.deepEqual(await skeletons.evaluateAll(elements=>elements.map(el=>getComputedStyle(el).animationName)),['none','none','none']);assert.equal(await skeletons.evaluateAll(elements=>elements.every(el=>el.getBoundingClientRect().height>0)),true);await page.emulateMedia({reducedMotion:'no-preference'});
   };
+  const checkTabs=async()=>{
+   await page.getByRole('button',{name:'重置包内标签组合',exact:true}).click();
+   const list=page.getByRole('tablist',{name:'包内内容标签',exact:true}),parameters=list.getByRole('tab',{name:'包内参数',exact:true}),next=list.getByRole('tab',{name:'包内预览',exact:true}),locked=list.getByRole('tab',{name:'包内禁用标签',exact:true});
+   const form=page.getByRole('form',{name:'包内标签表单',exact:true}),count=page.getByRole('spinbutton',{name:'包内标签份数',exact:true}),project=page.getByRole('combobox',{name:'包内标签项目',exact:true}),details=page.getByRole('textbox',{name:'包内标签必填',exact:true}),requests=page.getByLabel('包内标签请求',{exact:true});
+   assert.equal(await parameters.getAttribute('aria-selected'),'true');assert.equal(await parameters.getAttribute('type'),'button');assert.equal(await parameters.locator('button').count(),0);assert.equal(await locked.isDisabled(),true);assert.equal(await requests.innerText(),'[]');
+   const panel=page.getByRole('tabpanel',{name:'包内参数',exact:true});assert.equal(await parameters.getAttribute('aria-controls'),await panel.getAttribute('id'));assert.equal(await panel.getAttribute('aria-labelledby'),await parameters.getAttribute('id'));
+   assert.ok(await parameters.evaluate(el=>getComputedStyle(el).getPropertyValue('--ui-control').trim()));
+   assert.deepEqual(await form.evaluate(el=>[...new FormData(el)]),[['copies','3'],['project','desktop'],['details','']]);assert.equal(await form.evaluate(el=>el.checkValidity()),false);await form.evaluate(el=>el.requestSubmit());await focused(details);assert.equal(await page.getByLabel('包内标签提交次数',{exact:true}).innerText(),'0');
+   await parameters.focus();await page.keyboard.press('ArrowRight');await focused(next);assert.equal(await parameters.getAttribute('aria-selected'),'true');assert.equal(await requests.innerText(),'[]');await page.keyboard.press('End');await focused(next);await page.keyboard.press('Home');await focused(parameters);
+   await page.getByRole('checkbox',{name:'拒绝包内标签切换',exact:true}).click();await next.click();await focused(next);assert.equal(await parameters.getAttribute('aria-selected'),'true');assert.equal(await count.inputValue(),'3');assert.deepEqual(JSON.parse(await requests.innerText()),['preview']);
+   await page.getByRole('checkbox',{name:'拒绝包内标签切换',exact:true}).click();await next.focus();await page.keyboard.press('Space');assert.equal(await next.getAttribute('aria-selected'),'true');assert.equal(await details.count(),0);assert.deepEqual(await form.evaluate(el=>[...new FormData(el)]),[]);assert.equal(await form.evaluate(el=>el.checkValidity()),true);await form.evaluate(el=>el.requestSubmit());assert.equal(await page.getByLabel('包内标签提交次数',{exact:true}).innerText(),'1');
+   await parameters.click();await count.fill('8');await page.getByRole('button',{name:'包内程序切换标签',exact:true}).evaluate(el=>el.click());await count.waitFor({state:'detached'});await focused(next);assert.equal(await page.getByLabel('包内标签已接受份数',{exact:true}).innerText(),'3');
+   await parameters.click();assert.equal(await count.inputValue(),'3');await project.fill('PIN');await page.getByRole('listbox').waitFor();await page.getByRole('button',{name:'包内程序切换标签',exact:true}).evaluate(el=>el.click());await project.waitFor({state:'detached'});await page.locator('.ui-combobox-list').waitFor({state:'detached'});await focused(next);await parameters.click();assert.equal(await project.inputValue(),'桌面应用');assert.equal(await project.getAttribute('aria-expanded'),'false');
+   const before=await requests.innerText();await page.getByRole('button',{name:'包内显示禁用标签',exact:true}).click();assert.equal(await locked.getAttribute('aria-selected'),'true');assert.equal(await page.getByText('包内外部禁用内容',{exact:true}).count(),1);assert.equal(await requests.innerText(),before);
+   await page.getByRole('button',{name:'包内显示未知标签',exact:true}).click();assert.equal(await list.getByRole('tab',{selected:true}).count(),0);assert.equal(await page.getByRole('tabpanel',{name:'包内禁用标签',exact:true}).count(),0);assert.equal(await requests.innerText(),before);
+   await page.getByRole('button',{name:'重置包内标签组合',exact:true}).click();
+  };
+  const checkConfirm=async()=>{
+   const open=page.getByRole('button',{name:'打开包内删除确认',exact:true}),dialog=page.getByRole('alertdialog',{name:'包内确认动作',exact:true}),calls=page.getByLabel('包内确认执行次数',{exact:true});
+   const request=page.getByLabel('包内确认关闭请求',{exact:true}),reject=page.getByRole('checkbox',{name:'包内确认拒绝关闭',exact:true,includeHidden:true}),fail=page.getByRole('checkbox',{name:'包内确认模拟失败',exact:true});
+   const initial=Number(await calls.innerText());await page.getByRole('button',{name:'打开包内普通确认',exact:true}).click();await dialog.waitFor();const cancel=dialog.getByRole('button',{name:'取消',exact:true}),confirm=dialog.getByRole('button',{name:'执行包内动作',exact:true});await focused(cancel);assert.equal(await dialog.getAttribute('aria-modal'),'true');assert.ok(await dialog.getAttribute('aria-describedby'));await cancel.click();await dialog.waitFor({state:'detached'});
+   await reject.click();const beforeRejectedClose=Number(await request.innerText());await open.click();await dialog.waitFor();await focused(cancel);await page.keyboard.press('Escape');assert.equal(await dialog.count(),1);assert.equal(await calls.innerText(),String(initial));await cancel.click();assert.equal(await dialog.count(),1);assert.equal(await request.innerText(),String(beforeRejectedClose+2));
+   // Change only the consumer's controlled rejection flag while preserving the open dialog.
+   await reject.evaluate(el=>el.click());await page.keyboard.press('Escape');await dialog.waitFor({state:'detached'});await focused(open);
+   if(await fail.getAttribute('aria-checked')!=='true')await fail.click();await open.click();await dialog.waitFor();await confirm.dblclick();assert.equal(await calls.innerText(),String(initial+1));assert.equal(await cancel.isDisabled(),true);assert.equal(await confirm.isDisabled(),true);assert.equal(await dialog.getByRole('status').count(),1);
+   const beforeBusyClose=await request.innerText();await page.keyboard.press('Escape');await page.mouse.click(2,2);assert.equal(await request.innerText(),beforeBusyClose);assert.equal(await dialog.count(),1);assert.equal(await dialog.evaluate(el=>el.contains(document.activeElement)),true);
+   await page.clock.runFor(400);assert.equal(await confirm.isDisabled(),false);assert.equal(await cancel.isDisabled(),false);await dialog.getByText('包内模拟失败，请重试',{exact:true}).waitFor();await page.clock.runFor(2000);assert.equal(await dialog.getByText('包内模拟失败，请重试',{exact:true}).count(),1);assert.equal(await calls.innerText(),String(initial+1));await cancel.click();await dialog.waitFor({state:'detached'});await focused(open);
+   await fail.click();await open.click();await dialog.waitFor();await confirm.click();await page.clock.runFor(400);await dialog.waitFor({state:'detached'});assert.equal(await calls.innerText(),String(initial+2));await focused(open);
+  };
   for(const theme of ['light','dark']){
    if(theme==='dark')await page.getByRole('button',{name:'切换深色模式'}).click();
    const numberField=page.getByRole('spinbutton',{name:'包内精确数值',exact:true}),slider=page.getByRole('slider',{name:'包内滑块数值',exact:true});
@@ -297,6 +344,10 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
    await checkCombobox('包内搜索');
    await checkFolding();
    await checkSkeleton();
+   console.log(`START browser-${label}-${theme}-tabs`);
+   await checkTabs();
+   console.log(`START browser-${label}-${theme}-confirm`);
+   await checkConfirm();
    const sortedTable=page.getByRole('table',{name:'包内排序表格',exact:true}),legacyTable=page.getByRole('table',{name:'包内旧表格',exact:true});
    const sortHeader=sortedTable.getByRole('columnheader',{name:/包内名称/}),sortButton=sortHeader.getByRole('button');
    const rowIds=table=>table.locator('tbody tr td:last-child').allTextContents(),defaultOrder=['two-first','ten','two-second'];
@@ -409,6 +460,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
  let ready=false;for(let attempt=0;attempt<50;attempt++){if(preview.exitCode!==null)throw new Error(previewLog);try{if((await fetch('http://127.0.0.1:5186/')).ok){ready=true;break;}}catch{}await new Promise(resolve=>setTimeout(resolve,100));}
  if(!ready)throw new Error('Consumer preview did not start: '+previewLog);
  browser=await chromium.launch({headless:true});await checks(versions[0],'a');
+ if(!suppliedArchive){
  const update=path.join(root,'scripts/update-app.mjs'),protectedConsumer=['package.json','package-lock.json','ui-system.json'];
  const beforeDry=await Promise.all(protectedConsumer.map(file=>hash(path.join(consumer,file))));
  await run('dry-upgrade',process.execPath,[update,consumer,archives[1].archive]);assert.deepEqual(await Promise.all(protectedConsumer.map(file=>hash(path.join(consumer,file)))),beforeDry);
@@ -416,10 +468,13 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
  await run('apply-rollback',process.execPath,[update,consumer,archives[0].archive,'--apply']);assert.equal((await installed()).version,versions[1]);await install('rollback-a');await build('rollback-a');await checks(versions[0],'rollback-a');
  const state=await json(path.join(consumer,'ui-system.json'));assert.equal(state.history.length,2);
  for(const entry of state.history)for(const file of protectedConsumer)await fs.access(path.join(consumer,entry.backup,file));
- const protectedAfter=await Promise.all(protectedFiles.map(async file=>[file,await hash(path.join(root,file))]));assert.deepEqual(protectedAfter,protectedBefore);
- const templateResult=await checkTemplateConsumer({archive:archives[0].archive,npmCli});
- records.push({label:'full-template-consumer',status:templateResult.status,result:path.join(templateResult.base,'output/template-result.json'),version:templateResult.version});
- await write(path.join(out,'package-result.json'),{status:'passed',archives,records,protectedFilesUnchanged:true,note:'Two isolated test versions of the current source and full template generation/install/browser check; no official release or historical rollback claim.'});
- console.log('PASS real tgz install → upgrade → rollback; source versions/lockfiles unchanged.');
+ }
+ const protectedAfter=await Promise.all(protectedFiles.map(async file=>[file,await hash(path.resolve(root,file))]));assert.deepEqual(protectedAfter,protectedBefore);
+ if(!suppliedArchive){
+  const templateResult=await checkTemplateConsumer({archive:archives[0].archive,npmCli});
+  records.push({label:'full-template-consumer',status:templateResult.status,result:path.join(templateResult.base,'output/template-result.json'),version:templateResult.version});
+ }
+ await write(path.join(out,'package-result.json'),{status:'passed',mode:suppliedArchive?'supplied-archive':'synthetic-a-b',base,consumer,archives,records,protectedFilesUnchanged:true,note:suppliedArchive?'Supplied archive installed without source alias; Tabs/ConfirmDialog and all prior public API fixtures, runtime uiVersion, exact vendor dependency, lockfile resolved/integrity and SHA-256 checked. Full template and historical release rollback are separate checks.':'Two isolated test versions of the current source, Tabs/ConfirmDialog and all prior public API fixtures, and full template generation/install/browser check; no official release or historical rollback claim.'});
+ console.log(`PASS ${suppliedArchive?'supplied tgz public API consumption':'real tgz install → upgrade → rollback'}; results: ${path.join(out,'package-result.json')}`);
 }catch(error){await write(path.join(out,'package-result.json'),{status:'failed',error:error.stack,records});throw error;}
 finally{await browser?.close();preview?.kill();}

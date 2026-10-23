@@ -1,6 +1,17 @@
 # Changelog
 
-## 未发布
+## 0.3.0 — 内部固定版本交付（2026-10-23）
+
+兼容新增内容 Tabs、ConfirmDialog，并汇总 0.2.0 之后的 Notice 手动关闭、Toast 进出场动效、TabBar 换行、NumberField、Slider、Popover、Combobox、Collapsible、单开 Accordion 和 Skeleton 及相应修补。旧 0.2.0 归档保持原字节；独立应用需显式升级固定包。视觉仍为待用户确认的草案。
+
+### 2026-10-23 — 内容 Tabs 与公共确认框
+Tabs 固定水平、手动激活，以受控稳定 value 显示内容；左右/Home/End 移焦，Enter/Space/点击才请求切换。无效身份排除并诊断，禁用仅限制用户激活，不覆盖父级有效选择；非活动内容卸载，字段退出 FormData/required，已接受值由调用方持有，程序切换先清理草稿和 Combobox Portal 再按归属回焦。TabBar 保留导航/筛选和换行用途。
+ConfirmDialog 使用有标题/说明的模态 alertdialog，复用 Dialog 外观和 ActionButton；初始聚焦取消，遮罩不关闭，无额外关闭叉。确认只请求业务执行，busy 阻止重复确认与用户关闭，错误由调用方保留和清除；open 始终由调用方决定。共享菜单回焦、Toast 宿主、Select 模态范围兼容 alertdialog；非模态 Popover 通过实际触发关系保留其所属模态和菜单回焦，不扩大背景交互范围。
+精确新增 Radix Tabs/AlertDialog 1.2.1，复用现有依赖，不升级其他包。Lab 加入真实字段关联的参数/预览/说明和模拟异步确认；删除项目、恢复示例记录迁移至公共 ConfirmDialog，目标、存储、备份、持久错误与迟到结果处理留在应用。Lab/模板产品版本独立维持 0.1.0。
+
+配套工具保留合成测试包流程，并支持最终正式归档公开接口消费及真实 0.2.0 升级/回退验证；这些属于源码工具，核心包仅携带公共实现、类型、CSS、API 与规范快照。归档须通过全部门禁后生成，实际结果和产物摘要在源码 VALIDATION.md，校验值不表示视觉批准、原生安装或签名验收。
+
+以下研发记录保留各轮当时“未发布”的过程含义，以上能力在本版汇总，不重复计为 0.2.0 新增。
 
 ### 2026-10-23 — Collapsible、单开 Accordion 与 Skeleton
 先修正 Combobox Lab 存档保护回归读取的偏好键，进入应用前预置可辨识合法偏好，并核验非空原始字符串及真实记录存档在交互/分类切换后保持一致。

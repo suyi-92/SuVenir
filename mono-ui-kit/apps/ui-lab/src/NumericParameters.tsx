@@ -12,7 +12,7 @@ export function useNumericParameters(){
 export function NumericParameters({state}:{state:ReturnType<typeof useNumericParameters>}){
  const {value,setValue,decimal,setDecimal,reject,setReject,disabled,setDisabled,readOnly,setReadOnly,completed,setCompleted}=state;
  const change=(next:number|null)=>{if(!reject)setValue(next);};
- return <div data-testid="numeric-parameters"><Panel title="数值参数设置 / NumberField + Slider" description="精确输入和拖动调整共用同一个已提交值。此示例属于当前源码的未发布能力，固定 0.2.0 归档尚未包含。"><Stack gap={5}>
+ return <div data-testid="numeric-parameters"><Panel title="数值参数设置 / NumberField + Slider" description="精确输入和拖动调整共用同一个已提交值。组件能力随本轮 0.3.0 交付，旧 0.2.0 归档不包含。"><Stack gap={5}>
   <div className="lab-field-states">
    <NumberField label="参数数值" value={value} onValueChange={change} min={-10} max={100} step={1} showStepper disabled={disabled} readOnly={readOnly} description="范围 −10 到 100，步长 1。编辑时保留草稿，失焦或 Enter 提交；可清空为未设置。"/>
    <Slider label="参数滑块" value={value??-10} onValueChange={change} onValueCommit={setCompleted} min={-10} max={100} step={1} unit="%" disabled={disabled||value===null} description={value===null?'未设置：滑块暂停，输入数值或点击外部重置后再调整。':'方向键微调，Home / End 到两端；一次操作完成后记录下方结果。'}/>

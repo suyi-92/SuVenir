@@ -2,7 +2,7 @@ import React,{useLayoutEffect,useRef} from 'react';
 import * as PopoverPrimitive from '@radix-ui/react-popover';
 import {IconButton,type ButtonProps} from '../components.js';
 import {cancelPendingEscape} from '../escape-cancellation.js';
-import {captureReturnFocus,focusEnteredAnotherDialog,restoreReturnFocus} from '../menu-focus.js';
+import {captureReturnFocus,focusEnteredAnotherDialog,registerPopoverTrigger,restoreReturnFocus} from '../menu-focus.js';
 
 export interface PopoverProps {
   trigger:React.ReactElement;
@@ -24,7 +24,7 @@ export function Popover({trigger,open,onOpenChange,title,description,children,si
  const props=trigger.props as ButtonProps;
  return <PopoverPrimitive.Root modal={false} open={open} onOpenChange={onOpenChange}>
   <PopoverPrimitive.Trigger asChild ref={triggerRef} disabled={props.disabled||props.loading} onClick={()=>{outside.current=false;}}>{trigger}</PopoverPrimitive.Trigger>
-  <PopoverPrimitive.Portal><PopoverPrimitive.Content ref={contentRef} className="ui-popover" data-ui-popover-content="" aria-modal={false}
+  <PopoverPrimitive.Portal><PopoverPrimitive.Content ref={node=>{contentRef.current=node;registerPopoverTrigger(node,triggerRef.current);}} className="ui-popover" data-ui-popover-content="" aria-modal={false}
    side={side} align={align} sideOffset={6} collisionPadding={12}
    onFocusCapture={()=>{outside.current=false;}} onPointerDownCapture={()=>{outside.current=false;}}
    onEscapeKeyDown={event=>{cancelPendingEscape(event);if(!event.defaultPrevented)outside.current=false;}}

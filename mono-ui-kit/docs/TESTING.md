@@ -2,7 +2,7 @@
 
 第五轮折叠专项使用真实 React/Radix 组合，检查 Collapsible 受控接受/拒绝、禁用、按钮语义、关闭卸载与原生 FormData/required，以及 NumberField 的自然 blur 提交和程序收起草稿丢弃。Accordion 检查稳定 ID、纵向标题导航、单开/全部收起、标题层级及切换焦点；折叠中的 Combobox 检查查询、候选 Portal 和重新展开清理。Lab 专项在真实 `mono-preferences` 非空预置原文和 `mono-records-v1` 快照下检查分类状态保留、模拟内容加载的成功/空结果/失败/按当前条件重试、快速重启与卸载作废旧代次。模拟时钟和浏览器语义检查不等同原生输入法、读屏器或 WebView2 验收。
 
-当前源码真实 tgz 消费同时导入 Collapsible、Accordion、Skeleton 及其公开类型和 CSS，覆盖受控折叠交互、关闭后的字段/校验参与、单开标题语义及装饰占位的减少动态效果。仍在隔离测试版本完成安装、升级预演/应用、回退和两主题检查，并保留普通、中文、含单引号三类完整模板流程；固定 0.2.0 不包含这些未发布源码能力。实际执行结果见源码工程的 VALIDATION.md；当前状态记录不打入固定组件包规范快照。
+当前源码真实 tgz 消费同时导入 Tabs、ConfirmDialog、Collapsible、Accordion、Skeleton 及其公开类型和 CSS。Tabs 检查手动键盘激活、受控拒绝、禁用项外部显示、未知值、卸载后原生 FormData/required 和 NumberField/Combobox 草稿及 Portal 清理；ConfirmDialog 检查 alertdialog 关联、初始取消焦点、受控拒绝关闭、快速重复动作、busy 阻止 Esc/遮罩、失败保持及重试。原有前五轮消费断言继续保留，覆盖受控折叠、字段/校验参与、单开标题语义和装饰占位减少动态效果。默认命令仍在隔离 consumer-a/b 完成安装、升级预演/应用、回退和两主题检查，并保留普通、中文、含单引号三类完整模板流程。固定 0.2.0 的内容保持归档时状态，新增能力由本轮新版本单独消费验证。实际执行结果见源码工程的 VALIDATION.md；当前状态记录不打入固定组件包规范快照。
 
 第四轮 `combobox.spec.ts` 使用公开组件夹具检查本地过滤、选择/query/活动项分离、真实指针命中、键盘与原生文本编辑、中文组合事件、稳定 ID/候选变化、清除和受控拒绝、FormData/required/外部 form、真实 requestSubmit/提交按钮及 reset 生命周期，并在公共 Dialog 中验证 Esc、焦点和遮罩。`combobox-lab.spec.ts` 检查真实 Lab 表单、NumberField 参数、移除/替换候选及两主题/1280和960宽。`popover.spec.ts` 增加同面板 Select 后同级输入/按钮一次原生点击与隐藏 autofocus 回退，保留既有检查。组合事件仅证明浏览器程序路径。
 
@@ -17,6 +17,12 @@ test:package 从当前源码隔离归档导入 Combobox/ComboboxProps/ComboboxOp
 `npm run desktop:dev` / `npm run desktop:build`：Windows 工具链下验证原生应用。
 
 `npm.cmd run test:template -- ./releases/mono-ui-core-0.2.0.tgz`：使用指定真实包、实际生成器和完整 desktop 模板，在 `.local/template-consumer-*` 内生成普通、中文及含 ASCII 单引号名称的隔离应用，首次安装、verify 并启动页面；检查机器名/显示名/标识、实际运行版本、固定依赖、锁文件、ui-system.json、vendor 归档与 SHA-256 一致及已有目标保护。单引号名称保留原文并输出生成警告；通过生成项目的预检脚本分别断言 Windows NSIS 放行/拒绝及文件不变，这一步不运行 Rust 或 NSIS。`test:package` 同时用合成固定包调用此流程，保留原安装/升级/回退检查；最终正式包需显式再执行本命令。Windows 生成应用构建独立执行，结果不代表原生操作或安装验收。
+
+`npm.cmd run test:package -- ./releases/mono-ui-core-0.3.0.tgz`：显式安装最终正式归档，复用上述完整公开接口夹具，检查实际 `node_modules` 版本、运行 `uiVersion`、无源码 alias 的物理安装、`file:vendor`、锁文件 `resolved`/SHA-512 `integrity`、`ui-system.json`、vendor 与源归档 SHA-256 及元数据字节。这个参数分支不生成 consumer-a/b，也不把相同源码合成升级作为历史回退证据；三类完整模板另执行 `npm.cmd run test:template -- ./releases/mono-ui-core-0.3.0.tgz`。不带参数的 `test:package` 保留合成 a/b 及模板流程，两种模式的结果写明实际 archive、版本和摘要。归档与元数据在验证前后核对不变。
+
+`npm.cmd run test:release-upgrade -- ./releases/mono-ui-core-0.3.0.tgz`：在 `.local/release-upgrade-*` 用实际生成器和仅消费 0.2.0 已有 API 的完整兼容模板，执行真实固定 `0.2.0 → 新正式包 → 0.2.0`。每次转换先运行同一 `app:upgrade` CLI 的无写入预演，再 `--apply`，确认此时仍为 pending-install-and-review；随后执行 `npm install`、`npm run verify`、严格 UI 归属与两主题浏览器页面/公共 Dialog/业务回调，核对安装版本与运行 `uiVersion`。每个 `.ui-history` 保留原 package/lock/state 字节和 recovery 清单；旧、新 vendor 及原正式归档和元数据均保留并核对。该流程独立于新接口消费，不要求 Tabs/ConfirmDialog consumer 回退到不含这些 API 的 0.2.0 后编译。测试不会操作真实 `projects/`，原生 EXE、安装卸载及签名仍分别验证。
+
+`tests/consumer-archive.test.mjs` 使用不可安装的隔离字节夹具验证消费身份检查本身：各记录一致时通过；锁文件 resolved/integrity/version 过期、vendor 字节改变或 apply 后仍安装旧版本时拒绝。它不替代上面实际 npm 安装和浏览器流程。
 
 `tests/desktop-name.test.mjs` 检查构建名称预检的目标平台、基础/Windows/CLI 配置合并、NSIS 选择、仅 EXE 分支及参数转发；使用隔离夹具和最小 CLI 替身验证传参与判断，不能代替真实 Tauri 构建。`tests/create-app.test.mjs` 同时检查三类名称、生成提示、已有目标及预检拒绝时保留原文件。
 
@@ -40,7 +46,7 @@ test:package 从当前源码隔离归档导入 Combobox/ComboboxProps/ComboboxOp
 `tests/e2e/selection-controls.spec.ts` 使用已有行为夹具验证 Checkbox 的标签、Space、半选、禁用与受控值，以及 RadioGroup 的组/项标签、说明、快速/持续方向键、循环、禁用跳过和 Space。覆盖两者的 FormData、required、禁用与无 name、表单外关联；DataTable 契约验证可选范围、保留外部 key、受控拒绝与详情独立。
 `table-checking.spec.ts` 在完整应用明暗主题中验证全选/半选、数量/清除、搜索/状态/类型变化清空、无可选行、删除 key 清理、详情独立及保存失败提示保留。`selection-appearance.spec.ts` 在完整应用检查明暗/悬停/键盘焦点/禁用/半选/错误/forced-colors、长中文、1280×880 和 960×680 布局与字段/按钮对齐。以上均由原 `test:e2e` 发现；浏览器检查不代替 Windows WebView2 原生验收。
 
-`npm run test:package`：可选的真实包消费检查，先构建组件，再在独立 `.local/package-consumer-*` 中编译和打两个明确标注的测试版本、安装、生产构建，验证导出、类型、CSS、规范及其包内链接、独立长 Page 滚动、Dialog 内容滚动与背景锁定、焦点与真实 Portal，并执行升级 dry-run / apply / 回退。合成消费页面通过公开类型和实际导入使用 Checkbox、RadioGroup、Tooltip/TooltipProvider、DropdownMenu，检查半选、键盘跳过禁用、FormData、提示与菜单 Portal、动作回调、Dialog 焦点衔接和明暗 CSS；无源码 alias。只使用测试项目，不写正式 releases 或真实项目；可能需要 npm 缓存或网络。脚本及合成页面在 `scripts/check-package-consumer.mjs`，不依赖已清理的旧本地材料。日志保留在该次输出目录，失败不会自动覆盖上次结果。
+`npm run test:package` 不带参数：先构建组件，再在独立 `.local/package-consumer-*` 中编译和打两个明确标注的测试版本、安装、生产构建，验证导出、类型、CSS、规范及其包内链接、独立长 Page 滚动、Dialog 内容滚动与背景锁定、焦点与真实 Portal，并执行升级 dry-run / apply / 回退。合成消费页面通过公开类型和实际导入使用 Checkbox、RadioGroup、Tooltip/TooltipProvider、DropdownMenu，检查半选、键盘跳过禁用、FormData、提示与菜单 Portal、动作回调、Dialog 焦点衔接和明暗 CSS；无源码 alias。显式 archive 参数按上文直接验证指定包。两种模式只使用测试项目，不写正式 releases 或真实项目；可能需要 npm 缓存或网络。脚本及消费页面在 `scripts/check-package-consumer.mjs`，不依赖已清理的旧本地材料。日志保留在该次输出目录，失败不会自动覆盖上次结果。
 
 `tests/e2e/field-focus.spec.ts`、`select-contract.spec.ts`、`select-lifecycle.spec.ts` 使用 `tests/visual-fixtures/behavior.html` 中的真实 React/Radix 组合，借用 Vite 的 `/@fs/` 入口，不新增产品测试路由，也不模拟浮层实现；这些是隔离契约测试，不替代完整应用。`records-persistence.spec.ts` 在完整应用的隔离浏览器会话中注入写入失败，并使用固定时间、明确时区检查新建日期。Node 模型测试另覆盖跨月跨年与历史日期保留。
 
@@ -56,7 +62,7 @@ test:package 从当前源码隔离归档导入 Combobox/ComboboxProps/ComboboxOp
 
 真实包消费同时导入 Spinner/Progress/Toast/ToastProvider/useToast 及其全部公开类型；每次物理 tgz 安装、升级、回退都验证独立加载 CSS/语义、按钮 busy、确定/未知进度、Toast 单次 polite 播报、数量/重复/接口和手动关闭、暂停及 F8/Esc。测试版只写隔离 `.local/package-consumer-*`，不发布或升级真实项目。
 
-真实包消费同时从公开入口导入 NumberField、Slider、NumberFieldProps、SliderProps 和公共 CSS；在安装、升级、回退的明暗主题阶段运行调用方持值的最小组合，覆盖空值映射为“未设置”并禁用滑块、外部重置无自动回调、编辑草稿和非法恢复、小数提交归一化、方向键及共享加减按钮步进、Slider 变化与一次完成回调，以及调用方拒绝更新后的显示恢复和无完成回调。测试包直接来自本轮当前源码，沿用隔离 `consumer-a` / `consumer-b` 版本；已有 `releases/mono-ui-core-0.2.0.tgz` 不包含这些未发布能力，不能代替新增能力的消费检查。
+真实包消费同时从公开入口导入 NumberField、Slider、NumberFieldProps、SliderProps 和公共 CSS；在安装、升级、回退的明暗主题阶段运行调用方持值的最小组合，覆盖空值映射为“未设置”并禁用滑块、外部重置无自动回调、编辑草稿和非法恢复、小数提交归一化、方向键及共享加减按钮步进、Slider 变化与一次完成回调，以及调用方拒绝更新后的显示恢复和无完成回调。默认测试包来自当前源码的隔离 `consumer-a` / `consumer-b`，正式包参数使用实际指定归档；已有 `releases/mono-ui-core-0.2.0.tgz` 不包含这些后续新增能力，不能代替新版本的消费检查。
 
 `tests/number-rules.test.mjs` 直接运行两组件共用的数值源码，覆盖十进制步进、范围与步长网格、非法配置、极端有限数和草稿解析。`numeric-controls.spec.ts` 使用 `tests/visual-fixtures/numeric.html` 的真实 React 夹具检查键盘、指针、粘贴、组合输入事件、受控拒绝与外部更新、表单取值和重置、取消与卸载，以及窄容器的明暗主题；另在完整 Lab 验证共享值与 Progress 越界演示。组合事件检查不代表 Windows 原生中文输入法或读屏器验收。
 
@@ -66,6 +72,6 @@ test:package 从当前源码隔离归档导入 Combobox/ComboboxProps/ComboboxOp
 
 `project-columns.spec.ts` 在完整 Lab 检查会话级状态/类型/更新日期列选择，第二页勾选后隐藏/恢复保持页码、记录顺序、checkedKeys、详情和菜单 ID；隐藏活动排序列保留排序说明/清除入口，恢复后恢复 aria-sort。1280→960→1280 保留选择并沿用 hideBelow；版本列仍由设置页 showVersion 单独管理，列调整不写存档/偏好、不清理保存失败，返回设置仍可重试当前草稿。
 
-真实包消费从公开入口同时导入 Popover/PopoverProps，并在每个安装、升级、回退的明暗阶段检查实际 CSS、Portal、受控开关拒绝、共享触发器 ref/事件/ARIA、Checkbox 连续调整、Select 最上层 Escape、NumberField/Slider 内部取消、显式/触发器关闭返回与外部输入/动作的原生点击。相同样例在真实包的公共 Dialog 中再组合，遮罩先关闭 Popover 并保留父 Dialog；保留原有全部断言及普通/中文/单引号名称的完整模板流程。所有归档均来自当前源码的隔离 consumer-a/consumer-b，不操作既有正式 0.2.0 包或真实消费项目。执行结果单独记录在 VALIDATION.md，本节测试定义不代表本轮已通过。
+真实包消费从公开入口同时导入 Popover/PopoverProps，并在每个安装、升级、回退的明暗阶段检查实际 CSS、Portal、受控开关拒绝、共享触发器 ref/事件/ARIA、Checkbox 连续调整、Select 最上层 Escape、NumberField/Slider 内部取消、显式/触发器关闭返回与外部输入/动作的原生点击。相同样例在真实包的公共 Dialog 中再组合，遮罩先关闭 Popover 并保留父 Dialog；保留原有全部断言及普通/中文/单引号名称的完整模板流程。默认归档来自当前源码的隔离 consumer-a/consumer-b；正式包参数复用相同新接口检查，真实 0.2.0 历史回退由单独兼容模板完成。所有检查保留既有正式归档，不操作真实消费项目。执行结果单独记录在 VALIDATION.md，本节测试定义不代表本轮已通过。
 
 名称专项另覆盖 Tauri CLI 2.8.4 的 `-dbmsi`、`-vbmsi`、`-db nsis` 组合、`--` 分界及带值短选项；逐项核对原参数转发，并联动真实名称预检。轻量 CLI 解析、替身转发与模拟 Windows 预检各自独立于最终 Rust / NSIS 构建。

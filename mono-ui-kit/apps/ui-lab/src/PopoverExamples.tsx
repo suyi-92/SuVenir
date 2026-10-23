@@ -57,6 +57,6 @@ export function PopoverExamples({state}:{state:ReturnType<typeof usePopoverExamp
     onCheckedChange={value => setShowStatus(value === true)} />
 </Popover>
 // 显示值、是否接受请求与保存策略由调用方持有。
-// 当前源码能力尚未包含在旧 0.2.0 固定归档中。`}</CodeBlock></details>
+// 此能力随 0.3.0 交付，旧 0.2.0 固定归档不包含。`}</CodeBlock></details>
  </Stack></Panel></div>;
 }

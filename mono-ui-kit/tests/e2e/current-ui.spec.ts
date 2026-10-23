@@ -18,7 +18,7 @@ for(const theme of ['light','dark'] as const){
   test('nested deletion cancellation returns to the existing detail',async({page})=>{
    await page.getByRole('button',{name:'Desktop Studio',exact:true}).click();
    const drawer=page.locator('.ui-dialog[data-placement=side]');await drawer.getByRole('button',{name:'删除项目'}).click();
-   const confirmation=page.getByRole('dialog',{name:'删除这个项目？'});await expect(confirmation).toBeVisible();
+   const confirmation=page.getByRole('alertdialog',{name:'删除这个项目？'});await expect(confirmation).toBeVisible();
    await confirmation.getByRole('button',{name:'取消',exact:true}).click();await expect(confirmation).not.toBeVisible();await expect(drawer).toBeVisible();await expect(drawer.getByRole('button',{name:'删除项目'})).toBeFocused();
   });
   test('single save action and explicit dirty state',async({page})=>{
@@ -37,23 +37,24 @@ for(const theme of ['light','dark'] as const){
    expect(await page.locator('.ui-main').evaluate(el=>el.scrollHeight>el.clientHeight)).toBe(true);
    expect(await page.evaluate(()=>document.documentElement.scrollHeight<=innerHeight)).toBe(true);
   });
-  test('nested confirmation traps focus and closes before the detail on Escape and outside click',async({page})=>{
+  test('nested confirmation traps focus, ignores overlay and closes before the detail on Escape',async({page})=>{
    const trigger=page.getByRole('button',{name:'Desktop Studio',exact:true});await trigger.click();
    const drawer=page.locator('.ui-dialog[data-placement=side]'),remove=drawer.getByRole('button',{name:'删除项目',exact:true});
-   await remove.click();const confirmation=page.getByRole('dialog',{name:'删除这个项目？',exact:true});
+   await remove.click();const confirmation=page.getByRole('alertdialog',{name:'删除这个项目？',exact:true});
    await expect(confirmation).toBeVisible();
    for(let i=0;i<9;i++){expect(await confirmation.evaluate(el=>el.contains(document.activeElement))).toBe(true);await page.keyboard.press('Tab');}
    await page.keyboard.press('Escape');await expect(confirmation).not.toBeVisible();await expect(drawer).toBeVisible();await expect(remove).toBeFocused();
    await remove.click();await expect(confirmation).toBeVisible();await page.mouse.click(8,8);
-   await expect(confirmation).not.toBeVisible();await expect(drawer).toBeVisible();await expect(remove).toBeFocused();
+   await expect(confirmation).toBeVisible();await expect(drawer).toBeVisible();expect(await confirmation.evaluate(el=>el.contains(document.activeElement))).toBe(true);
+   await page.keyboard.press('Escape');await expect(confirmation).not.toBeVisible();await expect(remove).toBeFocused();
    await page.keyboard.press('Escape');await expect(drawer).not.toBeVisible();await expect(trigger).toBeFocused();
   });
   test('confirmed deletion closes both layers, restores usable focus and persists',async({page})=>{
    await page.getByRole('button',{name:'新建项目',exact:true}).click();const create=page.getByRole('dialog');
    const name='删除焦点回归';await create.getByLabel('项目名称',{exact:true}).fill(name);await create.getByRole('button',{name:'新建项目',exact:true}).click();
    await page.getByRole('button',{name,exact:true}).click();await page.getByRole('dialog').getByRole('button',{name:'删除项目',exact:true}).click();
-   await page.getByRole('dialog',{name:'删除这个项目？',exact:true}).getByRole('button',{name:'确认删除',exact:true}).click();
-   await expect(page.getByRole('dialog')).toHaveCount(0);await expect(page.getByRole('button',{name,exact:true})).toHaveCount(0);
+   await page.getByRole('alertdialog',{name:'删除这个项目？',exact:true}).getByRole('button',{name:'确认删除',exact:true}).click();
+   await expect(page.getByRole('alertdialog')).toHaveCount(0);await expect(page.getByRole('dialog')).toHaveCount(0);await expect(page.getByRole('button',{name,exact:true})).toHaveCount(0);
    await expect(page.getByRole('button',{name:'新建项目',exact:true})).toBeFocused();
    await expect(page.locator('.ui-toast-message')).toHaveText('已保存到此设备的本地示例数据。');await page.reload();await expect(page.locator('tbody tr')).toHaveCount(7);
    await expect(page.getByRole('button',{name,exact:true})).toHaveCount(0);

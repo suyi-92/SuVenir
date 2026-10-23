@@ -77,7 +77,7 @@ const [copies, setCopies] = useState<number | null>(3);
 </form>
 // 关闭时卸载：字段不在 FormData，也不参加 required。
 // 已接受值由父级保留；未提交草稿与候选查询不由折叠缓存。
-// 本轮源码能力尚未进入固定 0.2.0。`}</CodeBlock></details>
+// 此能力随 0.3.0 交付，旧 0.2.0 不包含。`}</CodeBlock></details>
   </Stack></Panel></div>
   <div data-testid="accordion-examples"><Panel title="分组说明" description="Accordion 只允许一项展开，也允许全部收起。方向键、Home 与 End 只移动标题焦点；Enter 或 Space 请求切换。"><Stack gap={4}>
    <Accordion value={state.group} onValueChange={state.setGroup} headingLevel={3} items={[

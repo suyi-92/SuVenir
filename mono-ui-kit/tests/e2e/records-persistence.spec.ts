@@ -195,7 +195,7 @@ test('restoring examples is explicit and keeps the exact complete archive in a b
  const raw=JSON.stringify([validRecord,{illegal:true}]);
  await loadArchive(page,raw);
  await page.getByRole('button',{name:'恢复示例记录',exact:true}).click();
- const dialog=page.getByRole('dialog',{name:'恢复示例记录？',exact:true});
+ const dialog=page.getByRole('alertdialog',{name:'恢复示例记录？',exact:true});
  await dialog.getByRole('button',{name:'取消',exact:true}).click();
  await expect(page.locator('.ui-dialog')).toHaveCount(0);
  expect(await readControl(page)).toEqual({raw,writes:[]});

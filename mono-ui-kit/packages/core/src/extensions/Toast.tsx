@@ -4,6 +4,7 @@ import * as ToastPrimitive from '@radix-ui/react-toast';
 import {IconButton} from '../components.js';
 import {Icon} from '../icons.js';
 import {captureReturnFocus,restoreReturnFocus} from '../menu-focus.js';
+import {openModalSelector} from '../modal-scope.js';
 
 export type ToastOptions={tone?:'neutral'|'positive'};
 export interface ToastApi {
@@ -69,7 +70,7 @@ export function ToastProvider({children,duration=5000}:ToastProviderProps){
  useLayoutEffect(()=>{
   const node=document.createElement('div');node.className='ui-toast-host';node.setAttribute('aria-live','off');
   const place=()=>{
-   const dialogs=document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"][data-state="open"]');
+   const dialogs=document.querySelectorAll<HTMLElement>(openModalSelector);
    const parent=dialogs.item(dialogs.length-1)??document.body;
    if(node.parentElement!==parent)parent.appendChild(node);
   };

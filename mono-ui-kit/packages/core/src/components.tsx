@@ -6,6 +6,7 @@ import {captureReturnFocus,restoreReturnFocus} from './menu-focus.js';
 import {Spinner} from './extensions/Spinner.js';
 import {Field,type FieldProps} from './field.js';
 import {cancelPendingEscape} from './escape-cancellation.js';
+import {ModalScopeContext,modalSelector} from './modal-scope.js';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 export type ButtonProps = Omit<React.ComponentPropsWithRef<'button'>, 'className' | 'style'> & {
@@ -68,7 +69,6 @@ export function TextArea({label,description,error,hideLabel,id,required,'aria-de
 export type SelectFieldProps=FieldProps&{value:string;onValueChange:(value:string)=>void;options:ReadonlyArray<{value:string;label:string;disabled?:boolean}>;disabled?:boolean;placeholder?:string;name?:string;autoFocus?:boolean;form?:string};
 // React scope survives Popover portals; a non-modal panel is not a boundary for
 // the Select's existing outside-click behavior. Only the enclosing modal is.
-const DialogScopeContext=createContext<React.RefObject<HTMLDivElement|null>|null>(null);
 const selectPointerScopes=new WeakMap<HTMLElement,number>();
 function retainSelectPointerScope(scope:HTMLElement){
  selectPointerScopes.set(scope,(selectPointerScopes.get(scope)??0)+1);
@@ -80,7 +80,7 @@ function retainSelectPointerScope(scope:HTMLElement){
  };
 }
 function getSelectPointerScopes(trigger:HTMLButtonElement|null,dialog:HTMLDivElement|null,doc:Document){
- const boundary=dialog??trigger?.closest<HTMLElement>('[role="dialog"][aria-modal="true"]')??doc.body;
+ const boundary=dialog??trigger?.closest<HTMLElement>(modalSelector)??doc.body;
  const scopes=new Set<HTMLElement>([boundary]);
  // A portalled Popover is outside the modal's DOM subtree and Radix gives the
  // lower layer its own inline pointer lock. Retain that real surface as well.
@@ -88,7 +88,7 @@ function getSelectPointerScopes(trigger:HTMLButtonElement|null,dialog:HTMLDivEle
  return scopes;
 }
 export function SelectField({label,description,error,hideLabel,id,required,value,onValueChange,options,placeholder='请选择…',disabled,name,form,autoFocus,'aria-describedby':describedBy}:SelectFieldProps) {
- const dialogScope=useContext(DialogScopeContext);
+ const dialogScope=useContext(ModalScopeContext);
  // Radix restores focus after selection; browsers can carry :focus-visible from
  // the focused option even for a pointer choice. Keep focus, but track its origin.
  const [pointerFocus,setPointerFocus]=useState(false);
@@ -159,7 +159,7 @@ export function Dialog({open,onOpenChange,title,description,children,footer,plac
   const active=document.activeElement instanceof HTMLElement?document.activeElement:null;
   returnFocus.current=captureReturnFocus(active);
  },[open]);
- return <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}><DialogScopeContext.Provider value={ref}><DialogPrimitive.Portal>
+ return <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}><ModalScopeContext.Provider value={ref}><DialogPrimitive.Portal>
   <DialogPrimitive.Overlay className="ui-dialog-overlay" data-placement={placement} onPointerDown={event=>{
    // Remember the physical press through Radix's deferred outside callback. It
    // belongs to the child Popover even if that child has begun exiting by then.
@@ -175,7 +175,7 @@ export function Dialog({open,onOpenChange,title,description,children,footer,plac
    <header className="ui-dialog-header"><div><DialogPrimitive.Title>{title}</DialogPrimitive.Title>{description&&<DialogPrimitive.Description>{description}</DialogPrimitive.Description>}</div><IconButton icon="close" label="关闭弹窗" onClick={()=>onOpenChange(false)}/></header>
    <div className="ui-dialog-body">{children}</div>{footer&&<footer className="ui-dialog-footer">{footer}</footer>}
   </DialogPrimitive.Content>
- </DialogPrimitive.Portal></DialogScopeContext.Provider></DialogPrimitive.Root>;
+ </DialogPrimitive.Portal></ModalScopeContext.Provider></DialogPrimitive.Root>;
 }
 export type NoticeTone='neutral'|'info'|'positive'|'warning'|'danger';
 export type NoticeProps={

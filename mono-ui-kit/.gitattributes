@@ -1,0 +1,3 @@
+# Keep immutable release bytes identical across Git checkouts.
+releases/*.tgz -text
+releases/*.tgz.json -text

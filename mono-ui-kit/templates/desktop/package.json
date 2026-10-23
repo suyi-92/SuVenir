@@ -15,7 +15,7 @@
     "desktop:build:exe": "node scripts/build-desktop.mjs --no-bundle"
   },
   "dependencies": {
-    "@mono-ui/core": "file:vendor/mono-ui-core-0.2.0.tgz",
+    "@mono-ui/core": "file:vendor/mono-ui-core-0.3.0.tgz",
     "react": "19.1.1",
     "react-dom": "19.1.1"
   },

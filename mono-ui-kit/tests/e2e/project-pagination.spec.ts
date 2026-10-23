@@ -89,7 +89,7 @@ for(const theme of ['light','dark'] as const){
     await open();await page.getByRole('menuitem',{name:'删除项目',exact:true}).click();await page.getByRole('button',{name:'取消',exact:true}).click();
     if(menu==='more')await expect(page.getByRole('button',{name:'更多操作：项目1',exact:true})).toBeFocused();else await expect(row(page,'项目1')).toBeFocused();
     await expect(selected(page,1)).toBeVisible();await open();await page.getByRole('menuitem',{name:'删除项目',exact:true}).click();await page.getByRole('button',{name:'确认删除',exact:true}).click();
-    await expect(page.getByRole('dialog')).toHaveCount(0);await pageNumber(page,1,1);await expect(rowNames(page)).toHaveText(names(items.slice(0,10)));await expect(selected(page,0)).toBeVisible();
+    await expect(page.getByRole('alertdialog',{name:'删除这个项目？',exact:true})).toHaveCount(0);await expect(page.getByRole('dialog')).toHaveCount(0);await pageNumber(page,1,1);await expect(rowNames(page)).toHaveText(names(items.slice(0,10)));await expect(selected(page,0)).toBeVisible();
     await expect(page.getByRole('button',{name:'新建项目',exact:true})).toBeFocused();await expect(page.locator('body')).not.toHaveCSS('pointer-events','none');await expect(page.locator('body')).not.toHaveAttribute('data-scroll-locked');
     expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('mono-records-v1')!))).toEqual(items.slice(0,10));
    });
@@ -98,7 +98,7 @@ for(const theme of ['light','dark'] as const){
   test('deleting the only record shows zero results and usable fallback focus',async({page})=>{
    await seed(page,theme,makeRecords(1));await pageNumber(page,1,1);await expect(prev(page)).toBeDisabled();await expect(next(page)).toBeDisabled();
    await page.getByRole('button',{name:'项目1',exact:true}).click();await page.getByRole('button',{name:'删除项目',exact:true}).click();await page.getByRole('button',{name:'确认删除',exact:true}).click();
-   await expect(page.getByRole('dialog')).toHaveCount(0);await expect(page.getByRole('table')).toHaveCount(0);await expect(pager(page)).toContainText('共 0 条');await expect(prev(page)).toBeDisabled();await expect(next(page)).toBeDisabled();
+   await expect(page.getByRole('alertdialog',{name:'删除这个项目？',exact:true})).toHaveCount(0);await expect(page.getByRole('dialog')).toHaveCount(0);await expect(page.getByRole('table')).toHaveCount(0);await expect(pager(page)).toContainText('共 0 条');await expect(prev(page)).toBeDisabled();await expect(next(page)).toBeDisabled();
    await expect(page.getByRole('button',{name:'新建项目',exact:true}).first()).toBeFocused();
    expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('mono-records-v1')!))).toEqual([]);
   });

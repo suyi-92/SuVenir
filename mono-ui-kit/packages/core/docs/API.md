@@ -16,7 +16,7 @@
   required 表示必须有选项：占位不通过原生表单校验，真实空值选项视为有效选择（如“全部类型”），保持现有调用语义。如果业务还要求非空内容，由业务层校验或不提供空值选项。disabled 字段不参与 FormData 和必填校验；option.disabled 不可正常选择。
   name 指定提交字段，form 支持表单外关联；无 name 不提交，但 required 仍参与关联表单的原生校验。form.reset() 经 onValueChange 请求挂载时的值，调用方应更新受控 value；调用方若拒绝更新，显示和提交继续由 value 决定。autoFocus 支持页面和 Dialog 初次/再次打开时的初始聚焦。
 - [Combobox](components/Combobox.md)：本地可搜索单选，公开 Combobox/ComboboxProps/ComboboxOption；受控 `value:string|null/onValueChange/options`，null 表示未选择。复用 Field 标准属性，支持 `size/disabled/name/form/placeholder/autoFocus/clearable`，无 readOnly 或任意样式覆盖。打开显示完整候选，输入后按中文/大小写不敏感子串过滤并保留顺序；query、活动候选与已选值分开，方向键只高亮，Enter/点击才请求既有可用 ID。同值不重复回调，清空搜索不清选择，明确清除才请求 null；拒绝后显示和提交仍读取 props，Esc/Tab/失焦取消查询。
-  非空唯一 value 是身份，label 可重复；空/缺失/重复 value 的歧义项全部排除并显示诊断。options 重排校正活动 ID，普通 rerender/相同内容新数组保留查询。当前项缺失不回写，显示“当前选项不可用”，有 name 提交一个空串，required 阻止提交；已选项 disabled 仍表示/提交原值，但不能新选。整组 disabled 不提交/不校验；无 name 仍校验，query 不进入 FormData。required 在可见输入校验有效已选项，form 外部关联与挂载初值 reset 支持拒绝、preventDefault、晚更新和卸载。输入保留焦点，listbox/活动后代语义，列表行不进入 Tab；IME Enter/方向键/Esc 与 Dialog 分层取消复用共享机制。详见组件文档；属于未发布源码，不进入固定 0.2.0。
+  非空唯一 value 是身份，label 可重复；空/缺失/重复 value 的歧义项全部排除并显示诊断。options 重排校正活动 ID，普通 rerender/相同内容新数组保留查询。当前项缺失不回写，显示“当前选项不可用”，有 name 提交一个空串，required 阻止提交；已选项 disabled 仍表示/提交原值，但不能新选。整组 disabled 不提交/不校验；无 name 仍校验，query 不进入 FormData。required 在可见输入校验有效已选项，form 外部关联与挂载初值 reset 支持拒绝、preventDefault、晚更新和卸载。输入保留焦点，listbox/活动后代语义，列表行不进入 Tab；IME Enter/方向键/Esc 与 Dialog 分层取消复用共享机制。详见组件文档；纳入 0.3.0 交付范围，旧固定 0.2.0 不包含。
 - SearchField：TextField 的受控组合，value/onValueChange；可选 label（默认“搜索项目”）、placeholder、shortcut。清除后回到输入框，点击外侧空白退出焦点。
 - [NumberField](components/NumberField.md)：可空受控数值，必填 `label/value: number | null/onValueChange`；支持 `min/max/step`、`size=sm|md`、可选 `showStepper`、`description/error/hideLabel/id/required/aria-describedby`、`disabled/readOnly/name/form/placeholder/autoFocus`。`NumberFieldProps` 公开导出；复用私有 Field 和 Button，不将业务逻辑带入 core。
   草稿与已提交值分离：保留空串、负号、小数点、越界和输入法文本，失焦或非 IME Enter 请求提交；空串请求 null，非法文本恢复受控值并显示可清除错误。Enter 阻止默认表单提交；Home/End、选区和剪贴板保留文本操作，ArrowUp/Down 或按钮立即步进，Escape 取消草稿。父组件拒绝时恢复 props；外部值/范围/禁用/只读变化丢弃草稿，不自动回写，卸载不提交。
@@ -26,11 +26,11 @@
 - [Slider](components/Slider.md)：原生单值水平 range，必填 `label/value: number/onValueChange`，可选 `onValueCommit/min=0/max=100/step=1/unit/description/error/hideLabel/id/aria-describedby/disabled/name/form`。`SliderProps` 公开导出，无新增依赖。当前数值与单位可见，标签/说明/错误、范围、键盘焦点和 forced-colors 使用共享规则。
   右/上增加、左/下减少、Home/End 跳有效端点、PageUp/PageDown 增减十步。变化请求 onValueChange；对应 pointerup、调整键 keyup 或活动中失焦完成一次 onValueCommit，仅在父接受且最终值异于起点时触发。拒绝、无变化、普通失焦不完成；pointercancel、活动 Escape、窗口失焦、外部变值/范围变化、禁用或卸载取消完成，不回滚已接受值。真实取消后独立辅助技术输入仍可用。有限范围内的单格点禁用调整；无效参数/非有限值禁用且不纠正调用方。
   指针仍按下时的方向键调整并入同一次指针操作，不独立完成；继续移动后在最终释放时至多完成一次。取消后尚未结束的旧物理指针仍受抑制，旧移动、pointerup 或 keyup 不补发完成回调。公共 Dialog/Popover 内的活动操作优先消费 Escape，取消完成回调并保留浮层；后续闲置 Escape 才关闭当前浮层。
-  与 NumberField 组合时由调用方持有同一值；null 时明确显示“未设置”并禁用 Slider，显示占位不等于挂载提交 min。name 提交受控有限值；reset 请求挂载初值且不调用完成回调。源码能力尚未发布，已有 0.2.0 归档不包含这两个组件。
+  与 NumberField 组合时由调用方持有同一值；null 时明确显示“未设置”并禁用 Slider，显示占位不等于挂载提交 min。name 提交受控有限值；reset 请求挂载初值且不调用完成回调。两组件纳入 0.3.0，旧 0.2.0 归档不包含。
 - [Collapsible](components/Collapsible.md)：单块受控 Disclosure，公开 Collapsible/CollapsibleProps；`title/open/onOpenChange/children` 必填，可选 `description/disabled`。共享 Button 提供 type=button、Enter/Space、实际 aria-expanded/aria-controls。只发切换请求，props 决定是否接受；拒绝不提前隐藏、卸载或程序回焦，disabled 阻止用户切换但保留父级已展开内容。
   关闭立即卸载子树（无 keepMounted/forceMount）；已接受值由上层保存，关闭字段不进入原生 FormData/required，组件不复制隐藏字段。NumberField 先正常 blur 则沿用提交，程序直接收起先卸载再回焦以丢弃未提交草稿；Combobox 查询丢弃而已接受选择可恢复。仅焦点仍在内容/其实际 Combobox 候选 Portal 时回可用触发器，disabled 则回本地 tabIndex=-1 group；外部已有焦点不抢。无 Tab 陷阱或 Esc 整块收起，内部浮层随卸载清理。
 - [Accordion](components/Accordion.md)：垂直受控单开且可全部收起，公开 Accordion/AccordionProps/AccordionItem；必填 `value:string|null/onValueChange/items`，条目 `{id,title,content,disabled?}`，可选 `headingLevel=2|3|4|5|6`（默认 3）。另一项请求它的 ID，当前项关闭请求 null；拒绝保留原项。非空唯一稳定 ID 负责身份，空/缺失/重复 ID 全部歧义项排除并可见诊断；未知父 value 显示全闭，无挂载纠正或自动首选。disabled 不自行改父展开值。
-  标题 heading 内只有共享触发按钮，内容关联完整且不为每项添加 region landmark；Enter/Space 切换，↑/↓/Home/End 在可用标题间移动焦点而不展开，跳过 disabled，Tab 保留页面和已展开内容顺序。关闭卸载、表单、草稿与焦点规则同 Collapsible；切项保留已获焦点的新标题，父程序收起内容时回旧标题或局部回退，旧项移除则回存活根容器。以上均为未进入固定 0.2.0 的源码能力。
+  标题 heading 内只有共享触发按钮，内容关联完整且不为每项添加 region landmark；Enter/Space 切换，↑/↓/Home/End 在可用标题间移动焦点而不展开，跳过 disabled，Tab 保留页面和已展开内容顺序。关闭卸载、表单、草稿与焦点规则同 Collapsible；切项保留已获焦点的新标题，父程序收起内容时回旧标题或局部回退，旧项移除则回存活根容器。以上能力纳入 0.3.0，旧固定 0.2.0 不包含。
 - Toggle：受控 checked/onCheckedChange。SegmentedControl/TabBar：受控值与选项。
   TabBar 使用下划线与 aria-pressed 表达选中项，窄容器中的多项自然换行；键盘通过 Tab 逐项聚焦、Enter/Space 请求切换。页面负责当前内容和区域名称，不在页面重写页签皮肤。
   Toggle 的轨道/圆点使用 --ui-toggle-track/--ui-toggle-thumb 及对应 -checked 语义颜色，按主题映射，不依赖页面 surface 充当关闭态圆点。
@@ -59,12 +59,19 @@
   有限 totalItems 向下取整并限制到 `[0, Number.MAX_SAFE_INTEGER]`，非有限按 0；pageSize 有限且至少 1 时取整并限制到最大安全整数，其余回退 10；page 有限时取整并限制到有效页（零条按 1），非有限按 1。选项过滤为正安全整数、保持顺序去重并补入当前有效数量，不修改输入。归一化仅用于显示和交互请求，不触发纠正回调或更新父状态；父组件拒绝时 UI 不提前改变。每页数量回调不隐式发出页码重置。core 不取数、切割记录、存储或清理勾选；调用方负责筛选 → 完整结果排序 → 分页及自己的页码/选择策略。
 - [Notice](components/Notice.md)：tone=neutral|info|positive|warning|danger；可选 title 强调标题，children 为正文。默认 announce=true，danger 使用 alert、其他使用 status；静态展示用 announce=false，避免无意义广播。`NoticeProps` 与 `NoticeTone` 从公共入口导出。
   可选 `onDismiss` 显示右上角共享 IconButton，`dismissLabel` 默认为“关闭提示”。只请求关闭，由调用方决定是否卸载并处理关闭后的焦点；回调未被接受时继续显示。不计时、不自动关闭、不抢焦点，也不监听全局 Esc。旧调用不显示关闭按钮。Notice 承载持续的页面上下文，Toast 用于短暂操作结果；关闭提示不代表问题已解决，必须持续可见的错误可不传 onDismiss。
-- [Skeleton](components/Skeleton.md)：装饰性文本/列表行/内容块占位，公开 Skeleton/SkeletonProps；`variant=text|list|block` 默认 text、`size=sm|md|lg` 默认 md、`lines` 默认 3，有限值向下取整并夹在 1–6，非有限回退 3，block 忽略 lines。无任意宽高/className/style、数据读取、生命周期或结果判断。整体 aria-hidden，无交互/Tab/逐行播报；调用方有名称内容区负责 aria-busy，并在区外保留唯一加载状态，成功/空/失败均清除 busy。减少动态效果明确 animation:none；调用方用相近结构替换占位，失败 Notice 持续可见，任务重启和卸载清理由 Lab 管理。未进入固定 0.2.0。
+- [Skeleton](components/Skeleton.md)：装饰性文本/列表行/内容块占位，公开 Skeleton/SkeletonProps；`variant=text|list|block` 默认 text、`size=sm|md|lg` 默认 md、`lines` 默认 3，有限值向下取整并夹在 1–6，非有限回退 3，block 忽略 lines。无任意宽高/className/style、数据读取、生命周期或结果判断。整体 aria-hidden，无交互/Tab/逐行播报；调用方有名称内容区负责 aria-busy，并在区外保留唯一加载状态，成功/空/失败均清除 busy。减少动态效果明确 animation:none；调用方用相近结构替换占位，失败 Notice 持续可见，任务重启和卸载清理由 Lab 管理。纳入 0.3.0，旧固定 0.2.0 不包含。
 - [Spinner](components/Spinner.md)：唯一加载圆环，Button loading 复用装饰形式并保留尺寸、占位、禁用及 aria-busy。独立使用必须提供 label，生成 status；`decorative={true}` 时禁止 label、不播报。size=sm|md|lg（12/16/24px），默认 md；独立布局不绝对定位，减少动态效果时停止旋转。SpinnerProps 公开导出。
 - [Progress](components/Progress.md)：Radix 受控进度，label 必填，可选 value/max/description。max 默认 100，无效时回退 100；有限 value 限制在 [0,max]，null/省略/非有限值为未知，不显示百分比或 aria-valuenow。确定值显示百分比和实际 ARIA 值；不执行任务或保存业务状态。ProgressProps 公开导出。
 - [Toast / ToastProvider / useToast](components/Toast.md)：统一 Radix 短消息及容器。根配置 ToastProvider，duration 默认 5000ms；`toast(message,{tone?:'neutral'|'positive'})` 返回 id，`dismiss(id)` 关闭。最多 3 条，超出淘汰最旧；活动相同文本+tone 合并，不续时/重播，空白忽略。通知轻微上移淡入，Provider 管理的手动、接口与自动关闭淡出后移除；退出项立即不可交互，减少动态效果时无动画。悬停/聚焦/窗口失焦暂停，出现不移焦点；F8 进入通知，聚焦通知时 Esc 只关当前条。与 Dialog 共存时稳定容器移入当前焦点范围，不重建消息；计时清理由 Radix 管理。ToastProps/ToastProviderProps/ToastOptions/ToastApi 均公开。
   容器为阴影和焦点环留白，长消息保持换行与受限滚动；移入 Dialog 的已有通知仍可通过关闭按钮操作，保留原有实例和剩余计时。
 - ThemeProvider/useTheme/ThemeToggle：light/dark/system；实际明暗改变时短暂过渡语义颜色，初始加载与 reduced-motion 不播放主题过渡。Text/Stack/Inline/Divider/Panel：基础组合。
+
+## 内容切换与确认
+
+- [Tabs](components/Tabs.md)：公开 Tabs、TabsProps、TabsItem；必填 `label/value:string|null/onValueChange/items:readonly TabsItem[]`，条目 `{value,label,content,disabled?}`。固定水平、手动激活，左右/Home/End 只移焦，Enter/Space/点击才请求新值；不自动初选或回写，父级拒绝保留原面板。空/重复身份全部排除并诊断，重排按身份处理；无效/null 值无活动内容，disabled 只约束用户导航/激活，有效父值仍显示其面板。
+  非活动内容卸载，不提供 keepMounted/forceMount；字段退出 FormData/required，已接受业务值放在调用方。程序切换先卸载取消局部草稿和 Combobox Portal，再按旧焦点归属回新可用标签或有名称局部回退；外部或新内容已获焦点不抢回。纯文字面板可聚焦，标签采用单一 roving Tab 入口与局部横向滚动，TabBar 的导航/筛选用途及换行保持。完整身份、禁用和焦点细节见组件文档。
+- [ConfirmDialog](components/ConfirmDialog.md)：公开 ConfirmDialog/ConfirmDialogProps；受控 `open/onOpenChange/title/description/onConfirm` 必填，可选 `confirmLabel/intent='confirm'|'delete'/busy/error/children`。使用模态 alertdialog 与共享 Dialog 外观、ActionButton；优先聚焦取消，非忙碌取消/Esc 请求关闭，遮罩不关闭，无关闭叉。确认仅调用 onConfirm，不自动关闭、存储或判断成功；父级决定 open，拒绝关闭保持展示。
+  调用方开始异步动作前同步占用 busy；busy 阻止重复确认和用户取消/Esc，保留模态焦点，父级仍可关闭/卸载。错误框内持续显示且单次播报，清除、重试、目标身份和迟到结果防护归调用方。菜单入口、存活父 Dialog、Toast 宿主及 Select 模态范围识别 alertdialog；非模态 Popover 保持独立。业务删除及恢复由 App/model 执行，页面持久错误与备份不会因框关闭丢失。
 
 ## 页面模式
 AppShell、Page、PageHeader、Toolbar、DataTable<T>、ItemIdentity、SplitView、DetailHeader、DetailList、SettingRow。SettingRow 将控件与标签行对齐，说明保留在标签下方。

@@ -25,7 +25,7 @@ export function SimulatedContent({outcome,onOutcomeChange}:{outcome:ContentOutco
  };
  const busy=phase==='loading';
  const announcement=phase==='idle'?'等待开始模拟内容加载。':phase==='loading'?`第 ${runs} 次：正在加载本地示例内容。`:phase==='success'?`第 ${runs} 次：加载完成，共 ${records.length} 条本地示例。`:phase==='empty'?`第 ${runs} 次：加载完成，没有匹配的本地示例。`:`第 ${runs} 次：模拟内容加载失败，请调整结果条件后重试。`;
- return <div data-testid="simulated-content"><Panel title="模拟内容加载" description="只使用少量本地记录和 1.2 秒定时器，未执行真实下载、扫描、项目读取或文件操作。当前源码能力尚未进入固定 0.2.0。"><Stack gap={5}>
+ return <div data-testid="simulated-content"><Panel title="模拟内容加载" description="只使用少量本地记录和 1.2 秒定时器，未执行真实下载、扫描、项目读取或文件操作。组件能力随本轮 0.3.0 交付，旧 0.2.0 不包含。"><Stack gap={5}>
   <RadioGroup label="模拟内容结果" value={outcome} onValueChange={value=>onOutcomeChange(value as ContentOutcome)} options={[
    {value:'success',label:'成功：显示 3 条本地记录'},
    {value:'empty',label:'空结果：没有匹配内容'},
