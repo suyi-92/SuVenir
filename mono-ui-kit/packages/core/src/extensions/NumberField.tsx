@@ -1,6 +1,7 @@
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {Button} from '../components.js';
 import {Field,type FieldProps} from '../field.js';
+import {useEscapeCancellation} from '../escape-cancellation.js';
 import {normalizeNumber,numberRules,parseNumberDraft,stepNumber} from '../number-rules.js';
 
 export interface NumberFieldProps extends FieldProps {
@@ -30,6 +31,13 @@ export function NumberField({value,onValueChange,min,max,step=1,size='md',showSt
  const initial=useRef(value),resetVersion=useRef(0);
  const latest=useRef({current,rules,onValueChange,blocked,readOnly});
  latest.current={current,rules,onValueChange,blocked,readOnly};
+ const cancelEditing=()=>{
+  if(draft===null)return false;
+  setDraft(null);setInputError(undefined);
+  if(composing.current)cancelComposition.current=true;
+  return true;
+ };
+ useEscapeCancellation(input,cancelEditing);
 
  // External changes replace unfinished editing, including IME drafts. No effect
  // writes back to the caller, and accepted/rejected requests both resolve to props.
@@ -91,7 +99,7 @@ export function NumberField({value,onValueChange,min,max,step=1,size='md',showSt
   <div className="ui-number-field" data-size={size}>
    <input {...attributes} ref={node=>{input.current=node;if(node)node.autofocus=!!autoFocus;}} className="ui-input ui-number-input"
     type="text" role="spinbutton" inputMode="decimal" autoComplete="off" value={shown} disabled={blocked} readOnly={readOnly}
-    form={form} required={field.required} placeholder={placeholder} autoFocus={autoFocus}
+    form={form} aria-required={field.required||undefined} placeholder={placeholder} autoFocus={autoFocus}
     aria-valuemin={rules.valid?min:undefined} aria-valuemax={rules.valid?max:undefined} aria-valuenow={ariaNow}
     aria-invalid={attributes['aria-invalid']||draftInvalid||undefined}
     aria-valuetext={shown===''?'未设置':ariaNow===undefined?'正在编辑':undefined}
@@ -113,8 +121,8 @@ export function NumberField({value,onValueChange,min,max,step=1,size='md',showSt
      if(composing.current||event.nativeEvent.isComposing||event.keyCode===229)return;
      if(event.key==='Enter'){
       event.preventDefault();commit();
-     }else if(event.key==='Escape'&&draft!==null){
-      event.preventDefault();event.stopPropagation();setDraft(null);setInputError(undefined);
+     }else if(event.key==='Escape'&&cancelEditing()){
+      event.preventDefault();event.stopPropagation();
      }else if((event.key==='ArrowUp'||event.key==='ArrowDown')&&!event.altKey&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey){
       event.preventDefault();adjust(event.key==='ArrowUp'?1:-1);
      }

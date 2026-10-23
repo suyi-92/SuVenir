@@ -52,4 +52,12 @@
 
 `tests/number-rules.test.mjs` 直接运行两组件共用的数值源码，覆盖十进制步进、范围与步长网格、非法配置、极端有限数和草稿解析。`numeric-controls.spec.ts` 使用 `tests/visual-fixtures/numeric.html` 的真实 React 夹具检查键盘、指针、粘贴、组合输入事件、受控拒绝与外部更新、表单取值和重置、取消与卸载，以及窄容器的明暗主题；另在完整 Lab 验证共享值与 Progress 越界演示。组合事件检查不代表 Windows 原生中文输入法或读屏器验收。
 
+`numberfield-review.spec.ts` 与 `slider-review.spec.ts` 保留上述回归并覆盖第二轮定向复核：越界草稿先归一化再向内步进，真实加减按钮与方向键一致；required 按已提交值执行真实 form.requestSubmit 校验；鼠标保持按下、方向键调整、继续移动到释放的单次完成，以及取消后旧指针结束不补发。公共 Dialog 内使用真实 Escape 验证草稿/活动操作先取消、下一次才关闭，等待浮层退出后核对状态，不以单个 stopPropagation 断言代替组合行为。
+
+`popover.spec.ts` 验证受控 Popover 的公共名称、asChild/ref/原事件、disabled/loading、初始焦点、Tab/Shift+Tab 循环、Esc/显式关闭/触发器切换与外部点击的不同回焦路径。覆盖开关拒绝、外部更新、触发器移除/禁用、条件卸载与重新打开，以及 Dialog 内 Popover、Popover 内 Select/Menu 和数值取消的实际组合；检查遮罩不穿透、逐层关闭、长内容/窄容器/边缘/滚动范围及明暗样式。非模态面板内的 Tab 循环是 Radix 的键盘顺序，外部指针与程序焦点仍可正常交互，不等同于模态锁定。
+
+`project-columns.spec.ts` 在完整 Lab 检查会话级状态/类型/更新日期列选择，第二页勾选后隐藏/恢复保持页码、记录顺序、checkedKeys、详情和菜单 ID；隐藏活动排序列保留排序说明/清除入口，恢复后恢复 aria-sort。1280→960→1280 保留选择并沿用 hideBelow；版本列仍由设置页 showVersion 单独管理，列调整不写存档/偏好、不清理保存失败，返回设置仍可重试当前草稿。
+
+真实包消费从公开入口同时导入 Popover/PopoverProps，并在每个安装、升级、回退的明暗阶段检查实际 CSS、Portal、受控开关拒绝、共享触发器 ref/事件/ARIA、Checkbox 连续调整、Select 最上层 Escape、NumberField/Slider 内部取消、显式/触发器关闭返回与外部输入/动作的原生点击。相同样例在真实包的公共 Dialog 中再组合，遮罩先关闭 Popover 并保留父 Dialog；保留原有全部断言及普通/中文/单引号名称的完整模板流程。所有归档均来自当前源码的隔离 consumer-a/consumer-b，不操作既有正式 0.2.0 包或真实消费项目。执行结果单独记录在 VALIDATION.md，本节测试定义不代表本轮已通过。
+
 名称专项另覆盖 Tauri CLI 2.8.4 的 `-dbmsi`、`-vbmsi`、`-db nsis` 组合、`--` 分界及带值短选项；逐项核对原参数转发，并联动真实名称预检。轻量 CLI 解析、替身转发与模拟 Windows 预检各自独立于最终 Rust / NSIS 构建。

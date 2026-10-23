@@ -52,6 +52,21 @@ test('invalid parameters and non-finite controlled values never produce a numeri
  assert.equal(normalizeNumber(3,rules,Infinity),null);
 });
 
+test('stepping normalizes finite drafts before moving from either range endpoint',()=>{
+ const rules=numberRules({min:-1,max:1,step:.1});
+ assert.equal(stepNumber(2.7,-1,rules),.9);
+ assert.equal(stepNumber(2.7,1,rules),1);
+ assert.equal(stepNumber(-2.7,1,rules),-.9);
+ assert.equal(stepNumber(-2.7,-1,rules),-1);
+ const nonAligned=numberRules({min:0,max:1,step:.3});
+ assert.equal(stepNumber(2.7,-1,nonAligned),.6);
+ assert.equal(stepNumber(-2.7,1,nonAligned),.3);
+ assert.equal(stepNumber(Number.MAX_VALUE,-1,rules),.9);
+ assert.equal(stepNumber(-Number.MAX_VALUE,1,rules),-.9);
+ assert.equal(stepNumber(null,1,rules),-1);
+ assert.equal(stepNumber(null,-1,nonAligned),0);
+});
+
 test('equal endpoints and a range smaller than one step remain a stable single grid point',()=>{
  for(const rules of [numberRules({min:2,max:2,step:.1}),numberRules({min:2,max:2.1,step:1})]){
   assert.equal(rules.valid,true);

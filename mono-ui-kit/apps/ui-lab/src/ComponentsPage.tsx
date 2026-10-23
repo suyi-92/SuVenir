@@ -8,6 +8,7 @@ import {
 import {initialRecords,sortProjectRecords,type ProjectRecord} from './model.mjs';
 import {SimulatedTask} from './SimulatedTask.js';
 import {NumericParameters,useNumericParameters} from './NumericParameters.js';
+import {PopoverExamples,usePopoverExamples} from './PopoverExamples.js';
 
 const sections=[['buttons','按钮'],['fields','输入与搜索'],['selection','选择与切换'],['feedback','状态与反馈'],['overlays','提示与浮层'],['display','文字与图标'],['layout','排列与分组'],['data','数据展示']] as const;
 const variants=['primary','secondary','ghost','danger'] as const;
@@ -30,6 +31,7 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
  },[category]);
  const [progressValue,setProgressValue]=useState('35'),[progressUnknown,setProgressUnknown]=useState(false);
  const numericParameters=useNumericParameters();
+ const popoverExamples=usePopoverExamples();
  const [dismissibleNoticeOpen,setDismissibleNoticeOpen]=useState(false),noticeTrigger=useRef<HTMLButtonElement>(null);
  const [label,setLabel]=useState('继续'),[variant,setVariant]=useState<ButtonVariant>('primary');
  const [disabled,setDisabled]=useState(false),[loading,setLoading]=useState(false);
@@ -222,6 +224,7 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
    </section>}
    {category==='overlays'&&<section id="lab-overlays" className="lab-section" aria-label="弹层示例">
     <Stack gap={5}>
+    <PopoverExamples state={popoverExamples}/>
     <div data-testid="tooltip-examples"><Panel title="Tooltip / 说明提示" description="悬停延迟、键盘聚焦即显示，Esc 关闭。只补充说明，可访问名称始终在触发器上；必读信息和错误保持可见。"><Stack gap={5}>
      <div className="lab-field-states"><SelectField label="提示位置" value={tooltipSide} onValueChange={value=>setTooltipSide(value as typeof tooltipSide)} options={['top','right','bottom','left'].map(value=>({value,label:value}))}/><SelectField label="提示延迟" value={tooltipDelay} onValueChange={setTooltipDelay} options={[{value:'500',label:'500 ms（默认）'},{value:'800',label:'800 ms'}]}/></div>
      <Inline gap={4} wrap><Tooltip content="仅演示说明；此按钮不修改项目。" side={tooltipSide} delayDuration={Number(tooltipDelay)}><IconButton icon="info" label="查看提示示例" onClick={()=>setMenuResult('提示图标点击一次。')}/></Tooltip><Tooltip content="键盘聚焦后立即显示，按 Esc 关闭。" side="bottom"><Button>键盘提示示例</Button></Tooltip><Tooltip content="禁用按钮不会获得键盘焦点。"><IconButton icon="info" label="禁用提示按钮" disabled/></Tooltip><Text size="small" tone="secondary">Tab 可检查焦点，指针离开后提示关闭。</Text></Inline>

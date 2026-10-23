@@ -27,7 +27,7 @@ null 映射由调用方明确决定。示例只给禁用 Slider 一个显示用�
 | --- | --- |
 | 输入、粘贴、选择、光标移动 | 保留原始草稿，允许空串、负号、小数点及临时越界；不逐键格式化，不通知调用方。Home/End 保留文本首尾定位。 |
 | 失焦、非输入法组合中的 Enter | 空串/纯空白请求 null；有限十进制数归一化后请求；非法文本恢复受控值并显示“请输入有效数值”错误。Enter 阻止默认表单提交，调用方使用明确的提交按钮，不依赖同一次 Enter 再次提交。 |
-| ArrowUp/ArrowDown、加减按钮 | 以有效草稿或当前值为基础先归一化、再增减一个 step，并立即请求；非法草稿回退当前值。空值首次步进落在 min 或 0 附近的有效格点。修饰方向键保持原生行为。 |
+| ArrowUp/ArrowDown、加减按钮 | 以有效草稿或当前值为基础先归一化、再增减一个 step，并立即请求；非法草稿回退当前值。越界草稿仍可编辑，朝范围内部的按钮可用，例如 −1..1、step=0.1 时，2.7 减少得到 0.9，−2.7 增加得到 −0.9。空值首次步进落在 min 或 0 附近的有效格点。修饰方向键保持原生行为。 |
 | Escape | 有草稿时取消草稿并阻止同一次 Esc 关闭外层弹窗；无草稿时保留外层处理。 |
 | 外部 value / min / max / step / disabled / readOnly 改变 | 放弃草稿，显示新的受控值；不触发纠正回调。禁用、只读和卸载不提交未完成编辑。 |
 
@@ -47,10 +47,10 @@ step 默认 1，必须有限且大于 0；min/max 可省略，但指定时必须
 
 参照 [WAI-ARIA Spinbutton](https://www.w3.org/WAI/ARIA/apg/patterns/spinbutton/)：可访问名称、范围、有限当前草稿数值、说明与错误均关联到真实输入。非法/越界/不对齐草稿设置 aria-invalid，但不阻断编辑；空或非法草稿没有 aria-valuenow，分别提供“未设置”/“正在编辑”的值说明。为保留文本编辑，Home/End 在此组件中执行光标首尾定位，没有覆盖为 APG 描述的范围跳转；ArrowUp/Down 提供无指针步进。
 
-name 通过单个隐藏输入提交**受控已提交值**，不提交草稿；null 提交空字符串，未指定 name 不提交。disabled 或无效范围不参与 FormData，readOnly 正常提交但不允许编辑、步进或 reset 请求。required 根据已提交值检查，null 时阻止原生提交并聚焦可见输入；只读和禁用不参与必填校验。form 支持表单外关联。
+name 通过单个隐藏输入提交**受控已提交值**，不提交草稿；null 提交空字符串，未指定 name 不提交。disabled 或无效范围不参与 FormData，readOnly 正常提交但不允许编辑、步进或 reset 请求。required 通过可见输入的自定义约束校验检查已提交值，同时提供 aria-required；不让原生 required 再按文本草稿判空。已提交值有效时，空草稿或非法草稿下的 `form.requestSubmit()` 均提交已提交值；已提交 null 时阻止原生提交并聚焦可见输入。只读和禁用不参与必填校验。form 支持表单外关联。普通点击提交会先失焦，因而仍遵循上表的草稿提交边界。
 
 `form.reset()` 在完整事件结束后清除草稿，并通过 onValueChange 请求挂载时的初值（按当前范围归一化）；父组件拒绝时保持当前 props，阻止默认 reset 的表单不触发请求。排队期间外部值或配置改变会使旧 reset 请求失效；卸载时清除任务。reset 不执行表单提交。
 
 ## 验证位置
 
-`tests/number-rules.test.mjs` 检查共享数值规则；`tests/e2e/numeric-controls.spec.ts` 验证真实输入、剪贴板、键盘、IME 事件、受控拒绝、表单和布局。`test:package` 安装当前源码生成的隔离测试包后验证公开入口、类型、样式与受控组合。UI Lab 的组件实验室 → 输入与搜索 → 数值参数设置展示实际组合。实际执行结果以工程 `docs/VALIDATION.md` 为准；浏览器 IME 事件回归不等同于 Windows 实际输入法验收。
+`tests/number-rules.test.mjs` 检查共享数值规则；`tests/e2e/numeric-controls.spec.ts` 验证真实输入、剪贴板、键盘、IME 事件、受控拒绝、表单和布局；`tests/e2e/numberfield-review.spec.ts` 检查越界草稿的双向按钮/键盘步进、已提交值必填校验与真实 `requestSubmit()`。`test:package` 安装当前源码生成的隔离测试包后验证公开入口、类型、样式与受控组合。UI Lab 的组件实验室 → 输入与搜索 → 数值参数设置展示实际组合。实际执行结果以工程 `docs/VALIDATION.md` 为准；浏览器 IME 事件回归不等同于 Windows 实际输入法验收。

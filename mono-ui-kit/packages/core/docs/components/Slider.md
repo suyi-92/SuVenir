@@ -17,15 +17,18 @@
 | 操作 | 变化与完成规则 |
 | --- | --- |
 | 指针拖动 | 变化时请求 onValueChange；对应 pointerup 完成一次，释放到控件外仍有效。 |
+| 指针仍按下时调整键盘 | 方向键、Home/End、PageUp/PageDown 的变化并入当前指针操作；释放这些键不单独完成，继续拖动仍属于同一次操作，最终 pointerup 至多完成一次。 |
 | 方向键 | 右/上增加一个 step，左/下减少；连续按住可多次变化，启动该次键盘操作的键释放时完成一次。 |
 | Home/End | 跳到最小/最大有效格点，keyup 完成。 |
 | PageUp/PageDown | 增减 10 个 step，范围内归一化，keyup 完成。 |
 | 失焦 | 若仍有活动操作，完成一次；之后的 keyup/pointerup 不重复完成。普通聚焦/失焦没有提交。 |
 | pointercancel、活动操作中的 Escape、窗口失焦 | 取消本次完成回调，不回滚父组件已经接受的变化；活动 Esc 不继续关闭外层弹窗。 |
-| 外部 value 改变、范围/步长改变、禁用、卸载 | 取消活动操作和监听，不把旧操作的 pointerup/keyup 当成完成；外部更新不发变化请求。 |
+| 外部 value 改变、范围/步长改变、禁用、卸载 | 取消活动操作，不把旧操作的 pointerup/keyup 当成完成；仍按下的旧指针保留对应结束监听，卸载时清理全部监听；外部更新不发变化请求。 |
 | 辅助技术发出的独立原生 change | 请求变化，父组件接受后作为单次操作完成。 |
 
 “外部 value 改变”指非本次请求的 props 更新；本次请求的同步回传是正常接受。异步接受可以更新展示，但不会追认已经取消/结束的操作；需要异步业务确认时由调用方管理自己的工作队列。
+
+指针身份独立于完成回调：取消、失焦完成或暂时禁用不会把仍按下的旧指针输入当成新的辅助输入。组件保留该指针的结束监听，在对应 pointerup/pointercancel 后恢复独立输入；卸载清理监听。取消后的闲置 Esc 可正常交给外层浮层，不必等旧指针释放。
 
 ## 数值边界和表单
 
@@ -41,4 +44,4 @@ name 提交一次归一化后的受控数值；disabled、无效范围、非有�
 
 ## 验证位置
 
-共享规则见 `tests/number-rules.test.mjs`；真实键盘、指针、取消、外部更新、禁用与卸载回归见 `tests/e2e/numeric-controls.spec.ts`。真实测试 tgz 消费包含公开类型、CSS、NumberField 组合与拒绝/完成回调检查。实际执行与 Windows 原生限制以工程 `docs/VALIDATION.md` 为准。
+共享规则见 `tests/number-rules.test.mjs`；真实键盘、指针、取消、外部更新、禁用与卸载回归见 `tests/e2e/numeric-controls.spec.ts`；混合输入的物理指针生命周期、取消后继续移动、临时禁用、回到起点和失焦见 `tests/e2e/slider-review.spec.ts`。真实测试 tgz 消费包含公开类型、CSS、NumberField 组合与拒绝/完成回调检查。实际执行与 Windows 原生限制以工程 `docs/VALIDATION.md` 为准。

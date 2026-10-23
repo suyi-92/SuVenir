@@ -1,6 +1,23 @@
 # 当前验证状态
 
-## 2026-10-23 · 第二轮：NumberField 与单值 Slider（最新实际执行）
+## 2026-10-23 · 第三轮：数值复核修补、Popover 与表格列选择（最新实际执行）
+
+从 `main` 的 `696e5a028f5ed93bb731362342031c34cdd93562` 开始，先完成 R2-1～R2-4 并通过前置专项，再新增公共 Popover 与应用层列选择。NumberField 对越界草稿先归一化再步进，required 与 FormData 统一读取已提交值；Slider 将拖动中的键盘调整并入同一次指针操作，取消后继续识别旧指针；共享 Esc 取消入口在 Radix document 捕获阶段让内部编辑先取消、外层稍后关闭。
+
+Popover 通过现有生成器创建，公开受控 `trigger/open/onOpenChange/title/children` 与可选 `description/side/align`；固定非模态，使用共享触发器、关闭按钮、主题及尺寸参数。Esc/显式关闭恢复入口焦点，外部交互保留目标焦点，新 Dialog 接管焦点时不抢回。修正实际 Dialog/Popover/Select/Menu 组合的关闭顺序、遮罩与指针作用域。仅新增精确 `@radix-ui/react-popover@1.3.1` 依赖，没有升级其他依赖或组件版本。
+
+“所有项目 → 显示列”在 Workbench 保持会话级状态，控制状态、类型和更新日期；名称、更多操作与 checking 列保持原职责，UI 版本仍唯一读取 `preferences.showVersion`。列变化不改变真实排序、分页、勾选或详情，不写项目/偏好存储；隐藏日期排序列只投影表头状态，原排序说明与清除入口保留，响应式 `hideBelow` 继续生效。
+
+- 前置数值与 Dialog 专项最终 **69/69** 通过，完成后才开始 Popover：[前置回归](../.local/round-3/output/e2e-prerequisites-final.log)。覆盖 ±2.7 草稿的按钮/方向键、真实 `requestSubmit()`、已提交值与必填语义、混合指针/键盘、取消后的旧释放及公共 Dialog 中逐次 Esc。首次 **66/67** 中新增表单夹具的错误段落造成点击中按钮位移；将夹具提交按钮置于字段前，保留真实点击、提交次数及 FormData 断言。未据此声称通用表单布局位移已修复。[首次记录](../.local/round-3/output/e2e-prerequisites.log)。
+- 最终 `npm.cmd run verify` 退出 **0**：**95/95 Node 测试**、core/Lab 类型检查与构建通过，包内规范 **26** 个链接有效；`node scripts/check-ui.mjs --strict` 退出 **0**。[verify](../.local/round-3/output/verify-final.log)、[严格归属](../.local/round-3/output/ownership-strict-final.log)。
+- 完整浏览器 E2E **389/389（2.6m）**，退出 **0**，无失败或重试，保留既有断言。包括 Popover **30** 项、列选择 **14** 项、全部数值修补，以及既有浮层、表格、分页、设置保存失败与重试回归。验证第二页的顺序/勾选/详情、隐藏排序列后恢复 `aria-sort`、1280→960→1280、版本偏好边界、受控拒绝与卸载清理。[完整回归](../.local/round-3/output/e2e-full.log)。Popover 首次 **21/22** 暴露 Menu 关闭后遮罩需要额外点击，已修复嵌套菜单关闭时序；后续复核补齐 Select 指针作用域与拒绝关闭后的独立焦点离开回归，最终套件通过。[首次 Popover 记录](../.local/round-3/output/e2e-popover-first.log)。
+- `npm.cmd run test:package` 退出 **0**：当前源码隔离真实 `consumer-a`/`consumer-b` tgz 完成安装、升级预演/应用与回退；每阶段明暗主题验证公开 Popover 类型、CSS、Portal、触发器 ref/事件、受控拒绝、Checkbox/Select、数值 Esc 与 Dialog 组合。普通、中文、含单引号 **3 类完整模板**均完成首次安装、verify、严格归属与浏览器消费；未执行三个模板的原生构建。[包消费日志](../.local/round-3/output/package.log)、[包结果](../.local/package-consumer-6sU92v/output/package-result.json)、[模板结果](../.local/template-consumer-Mp3aIC/output/template-result.json)。
+- 隔离 Chromium 采集列表、显示列、详情、设置、新建弹窗、基本 Popover、Dialog/Popover 与 Select 组合的两主题、1280/960 宽 **32 张**截图，实际复核其中 **16 张**互补场景。无 pageerror、console error 或整页横向溢出，未覆盖产品 CSS/字体；窄窗口浮层受可用高度约束并内部滚动，长内容末尾操作与窗口四角避让由 E2E 验证。外观仍待用户确认。[页面检查](../.local/round-3/output/visual/result.json)。
+- 正式 `npm.cmd run desktop:build` 退出 **0**，Rust release **19.97s**，NSIS x64 成功。正式 [EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe) 于 **20:29:30 +08:00** 更新，**9,039,360 字节**，SHA-256 `bf1b1b15da88f6805099f72b7bad19c628613b09f1ce6e105f9303ed5ac14536`；[NSIS 安装包](<../apps/ui-lab/src-tauri/target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>) 于 **20:29:34 +08:00** 更新，**2,036,221 字节**。两产物修改时间晚于本次构建开始，构建前无本工程运行实例，无需终止；Vite JS/CSS 文件名与最终 verify 一致。构建后只补文档，没有再改产品源码。[构建日志](../.local/round-3/output/desktop-build.log)、[命令与退出状态](../.local/round-3/output/desktop-build-status.json)、[产物摘要](../.local/round-3/output/desktop-artifacts.json)。
+
+未使用 Computer Use；未验证原生 WebView2 操作、Windows 中文输入法、DPI、读屏器、安装/卸载或签名。保留既存 `STATIC_VCRUNTIME` 与 `__TAURI_BUNDLE_TYPE` 构建警告。未发布组件归档、打标签或升级真实消费项目；已有 0.2.0 归档 SHA-256 仍为 `2943c60f37cd00f9170796558538a91d9c1f27f2e47d7ff60fd7369852b958aa`，根目录总计划、第二轮与第三轮实施文档保持原样。组件生成器恢复材料留在本机 `.ui-history/`，不纳入提交。验收入口：正式 EXE → **所有项目 → 显示列**、**组件实验室 → 提示与浮层**、**设置 → 显示 UI 版本**。第三轮到此停止，等待源码复核。
+
+## 2026-10-23 · 第二轮：NumberField 与单值 Slider（此前实际执行）
 
 从 `main` 的 `607bc7ccbdf1d622f5b13f6b7ba32b7fbd27eae1` 开始，保留仓库根两份实施文档。新增公共 NumberField / Slider 与 Props，复用 Field、Button、设计参数和十进制数值规则；Lab“输入与搜索”提供共享受控值、空值、拒绝更新和外部重置组合，Progress 越界输入保留。模板构建包装器补齐合法的组合短参数，版本页明确数值组件属于未发布源码。
 

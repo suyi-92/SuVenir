@@ -1,6 +1,7 @@
 import React,{useEffect,useLayoutEffect,useRef} from 'react';
 import {Field,type FieldProps} from '../field.js';
 import {normalizeNumber,numberRules,stepNumber} from '../number-rules.js';
+import {useEscapeCancellation} from '../escape-cancellation.js';
 
 export interface SliderProps extends Omit<FieldProps,'required'> {
  value:number;
@@ -23,22 +24,26 @@ export function Slider({value,onValueChange,onValueCommit,min=0,max=100,step=1,d
  const maximum=normalizeNumber(max,rules);
  const blocked=disabled||!rules.valid||current===null||maximum===null||min===maximum;
  const input=useRef<HTMLInputElement>(null),operation=useRef<Operation|null>(null);
- const pointerCleanup=useRef<()=>void>(()=>{}),ignorePointer=useRef(false),mounted=useRef(false),initial=useRef(value),resetVersion=useRef(0);
+ const pointerCleanup=useRef<()=>void>(()=>{}),pointer=useRef<number|null>(null),ignorePointer=useRef(false),mounted=useRef(false),initial=useRef(value),resetVersion=useRef(0);
  const latest=useRef({current,onValueChange,onValueCommit,blocked,rules});
  latest.current={current,onValueChange,onValueCommit,blocked,rules};
- const clearPointer=()=>{pointerCleanup.current();pointerCleanup.current=()=>{};ignorePointer.current=false;};
+ const clearPointer=()=>{pointerCleanup.current();pointerCleanup.current=()=>{};pointer.current=null;ignorePointer.current=false;};
  const cancel=()=>{
-  if(operation.current?.kind==='pointer')ignorePointer.current=true;
+  if(pointer.current!==null)ignorePointer.current=true;
   // Keep only the current pointer's end listeners until it ends. In-flight native
   // input remains ignored, but a later assistive change is not permanently blocked.
   operation.current=null;
  };
  const finish=()=>{
   const active=operation.current,state=latest.current;
-  operation.current=null;clearPointer();
+  // Logical completion (for example blur) does not end a physical drag. Keep
+  // its identity and suppress remaining native input until its matching end.
+  operation.current=null;if(pointer.current!==null)ignorePointer.current=true;
   if(active&&mounted.current&&!state.blocked&&state.current===active.accepted&&active.accepted!==active.start)
    state.onValueCommit?.(active.accepted);
  };
+ const cancelEscape=()=>{if(!operation.current)return false;cancel();return true;};
+ useEscapeCancellation(input,cancelEscape);
  const request=(next:number|null)=>{
   const state=latest.current,active=operation.current;
   if(!active||next===null||state.blocked||next===state.current)return;
@@ -47,7 +52,7 @@ export function Slider({value,onValueChange,onValueCommit,min=0,max=100,step=1,d
  // Only an echo of this operation's requested value is acceptance. Any unrelated
  // external update cancels it, so stale pointerup/keyup cannot commit reset state.
  useLayoutEffect(()=>{
-  if(blocked){cancel();clearPointer();return;}
+  if(blocked){cancel();return;}
   const active=operation.current;if(!active)return;
   if(current!==active.accepted){
    if(current!==null&&current===active.requested){active.accepted=current;active.requested=undefined;}
@@ -58,7 +63,7 @@ export function Slider({value,onValueChange,onValueCommit,min=0,max=100,step=1,d
  useLayoutEffect(()=>{resetVersion.current++;},[value,min,max,step,disabled]);
  useEffect(()=>{
   mounted.current=true;
-  const windowBlur=()=>{cancel();clearPointer();};
+  const windowBlur=()=>cancel();
   const view=input.current?.ownerDocument.defaultView;
   view?.addEventListener('blur',windowBlur);
   return()=>{mounted.current=false;cancel();clearPointer();view?.removeEventListener('blur',windowBlur);};
@@ -95,7 +100,8 @@ export function Slider({value,onValueChange,onValueCommit,min=0,max=100,step=1,d
      operation.current={kind:'pointer',start:current,accepted:current};
      const view=event.currentTarget.ownerDocument.defaultView,pointerId=event.pointerId;
      if(!view)return;
-     const up=(native:PointerEvent)=>{if(native.pointerId===pointerId)finish();};
+     pointer.current=pointerId;
+     const up=(native:PointerEvent)=>{if(native.pointerId===pointerId){finish();clearPointer();}};
      const abort=(native:PointerEvent)=>{if(native.pointerId===pointerId){cancel();clearPointer();}};
      view.addEventListener('pointerup',up);view.addEventListener('pointercancel',abort);
      pointerCleanup.current=()=>{view.removeEventListener('pointerup',up);view.removeEventListener('pointercancel',abort);};
@@ -108,11 +114,14 @@ export function Slider({value,onValueChange,onValueCommit,min=0,max=100,step=1,d
      if(standalone)queueMicrotask(()=>{if(operation.current?.kind==='assistive')finish();});
     }}
     onKeyDown={event=>{
-     if(event.key==='Escape'&&operation.current){event.preventDefault();event.stopPropagation();cancel();return;}
+     if(event.key==='Escape'&&cancelEscape()){event.preventDefault();event.stopPropagation();return;}
      if(!adjustmentKeys.has(event.key)||event.altKey||event.ctrlKey||event.metaKey||blocked||current===null)return;
      event.preventDefault();
-     if(operation.current?.kind!=='keyboard'){
-      cancel();clearPointer();operation.current={kind:'keyboard',start:current,accepted:current,key:event.key};
+     // Adjustment keys during a drag belong to that pointer operation. A
+     // canceled pointer stays suppressed until it physically ends.
+     if(ignorePointer.current)return;
+     if(operation.current?.kind!=='keyboard'&&operation.current?.kind!=='pointer'){
+      cancel();operation.current={kind:'keyboard',start:current,accepted:current,key:event.key};
      }
      let next:number|null;
      if(event.key==='Home')next=min;

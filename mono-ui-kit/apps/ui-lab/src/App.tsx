@@ -1,7 +1,7 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {
- ActionButton,AppShell,Badge,Button,CardGrid,CodeBlock,ContextMenu,DataTable,DetailList,Dialog,Divider,DropdownMenu,
- EmptyState,Icon,IconButton,Inline,ItemIdentity,Notice,Page,PageHeader,Pagination,Panel,PatternCard,SearchField,
+ ActionButton,AppShell,Badge,Button,CardGrid,Checkbox,CodeBlock,ContextMenu,DataTable,DetailList,Dialog,Divider,DropdownMenu,
+ EmptyState,Icon,IconButton,Inline,ItemIdentity,Notice,Page,PageHeader,Pagination,Panel,PatternCard,Popover,SearchField,
  SegmentedControl,SelectField,SettingRow,Stack,TabBar,Text,TextArea,TextField,
  ThemeProvider,ToastProvider,Toggle,Toolbar,TooltipProvider,uiVersion,useTheme,useToast,
  type Column,type DataTableSort,type DataTableSorting,type MenuItem,type NavigationItem,type ThemeMode,
@@ -11,6 +11,9 @@ import {ComponentsPage} from './ComponentsPage.js';
 import './lab.css';
 
 type View='projects'|'components'|'templates'|'versions'|'settings';
+type ProjectOptionalColumn='status'|'kind'|'updated';
+type ProjectColumnVisibility=Record<ProjectOptionalColumn,boolean>;
+const optionalProjectColumns=[{key:'status',label:'状态'},{key:'kind',label:'类型'},{key:'updated',label:'更新日期'}] as const;
 const statusLabel={active:'进行中',draft:'草稿',archived:'已归档'} as const;
 const statusTone={active:'positive',draft:'neutral',archived:'neutral'} as const;
 const read=(key:string)=>{try{return localStorage.getItem(key);}catch{return null;}};
@@ -33,6 +36,8 @@ function Workbench(){
  const [sort,setSort]=useState<DataTableSort|null>(null);
  const [page,setPage]=useState(1),[pageSize,setPageSize]=useState(10);
  const [checkedKeys,setCheckedKeys]=useState<string[]>([]);
+ const [columnVisibility,setColumnVisibility]=useState<ProjectColumnVisibility>({status:true,kind:true,updated:true});
+ const [columnsOpen,setColumnsOpen]=useState(false);
  const resetListPosition=()=>{setPage(1);setCheckedKeys([]);};
  const changeQuery=(value:string)=>{setQuery(value);resetListPosition();};
  const changeStatus=(value:string)=>{setStatus(value);resetListPosition();};
@@ -48,7 +53,7 @@ function Workbench(){
  const recordsIssue=recordsLoad.status==='invalid'||recordsLoad.status==='read-error'?recordsLoad:null;
  const selectedRecord=records.find(x=>x.id===selected);
  const nav:NavigationItem[]=[{id:'projects',label:'所有项目',icon:'grid',count:records.length},{id:'components',label:'组件实验室',icon:'layers'},{id:'templates',label:'界面模板',icon:'layout'},{id:'versions',label:'版本与交接',icon:'code'},{id:'settings',label:'设置',icon:'settings'}];
- const navigate=(id:string)=>{setView(id as View);setNotice('');};
+ const navigate=(id:string)=>{setView(id as View);setColumnsOpen(false);setNotice('');};
  const feedback=(message:string,isError=false)=>{setNotice(message);setFailed(isError);};
  const copyProjectName=async(record:ProjectRecord)=>{
   dismiss(copyToast.current);setCopyError(null);
@@ -112,7 +117,7 @@ function Workbench(){
  if(query||status!=='all'||kind!=='all')emptyTitle='没有找到匹配项目';
  else if(recordsIssue)emptyTitle='原存档未加载';
  const list=<div data-list-density={preferences.compact?'compact':'comfortable'}>
-  <ProjectList records={currentPage.rows} sort={sort} onSortChange={changeSort} selectedKey={selected} checkedKeys={checkedKeys} onCheckedKeysChange={setCheckedKeys} showVersion={preferences.showVersion} onOpen={setSelected} onCopy={copyProjectName} onDelete={setDeleteTarget} empty={
+  <ProjectList records={currentPage.rows} sort={sort} onSortChange={changeSort} selectedKey={selected} checkedKeys={checkedKeys} onCheckedKeysChange={setCheckedKeys} showVersion={preferences.showVersion} columnVisibility={columnVisibility} onOpen={setSelected} onCopy={copyProjectName} onDelete={setDeleteTarget} empty={
    <EmptyState icon="search" title={emptyTitle}
     description={recordsIssue?'可以创建仅供本次会话使用的项目；原存档保持受保护。':'尝试调整筛选条件，或创建一个新的本地示例项目。'}
     action={<ActionButton action="create" onClick={()=>setCreateOpen(true)}/>}/>
@@ -141,7 +146,12 @@ function Workbench(){
  return <AppShell workspaceDescription="本地工作区" items={nav} activeId={view} onNavigate={navigate} workspace={preferences.workspace}>
   {view==='projects'&&<Page><PageHeader title="所有项目" actions={<Inline gap={3} wrap><ActionButton action="create" onClick={()=>setCreateOpen(true)}/><Button ref={noticeDemoTrigger} icon="info" onClick={()=>setNoticeDemoOpen(true)}>体验 Notice</Button></Inline>}/>
   <div className="lab-project-controls"><TabBar label="项目状态" value={status} onValueChange={changeStatus} items={[{value:'all',label:'全部项目',count:records.length},{value:'active',label:'进行中',count:records.filter(x=>x.status==='active').length},{value:'draft',label:'草稿',count:records.filter(x=>x.status==='draft').length},{value:'archived',label:'已归档'}]}/>
-  <Toolbar trailing={<Text size="small" tone="muted">{visible.length} 个项目</Text>}><SearchField value={query} onValueChange={changeQuery} shortcut="Ctrl K"/><SelectField label="项目类型" hideLabel value={kind} onValueChange={changeKind} options={[{value:'all',label:'所有类型'},...['桌面应用','效率工具','组件库','项目模板'].map(x=>({value:x,label:x}))]}/></Toolbar>
+  <Toolbar trailing={<Inline gap={3} wrap><Popover open={columnsOpen} onOpenChange={setColumnsOpen} title="显示列" description="连续勾选需要显示的项目列。" trigger={<Button icon="sliders">显示列</Button>}><Stack gap={4}>
+   {optionalProjectColumns.map(column=><Checkbox key={column.key} label={column.label} checked={columnVisibility[column.key]} onCheckedChange={checked=>setColumnVisibility(previous=>({...previous,[column.key]:checked===true}))}/>)}
+   <Divider/><Text size="small" tone="secondary">项目名称与更多操作始终保留。勾选表示允许显示；窄窗口仍会按布局隐藏部分列。</Text>
+   <Text size="small" tone="secondary">UI 版本：{preferences.showVersion?'显示':'隐藏'}。请在“设置 → 显示 UI 版本”中更改。</Text>
+   <Text size="small" tone="muted">列选择仅在本次会话保留，不保存到设备。</Text>
+  </Stack></Popover><Text size="small" tone="muted">{visible.length} 个项目</Text></Inline>}><SearchField value={query} onValueChange={changeQuery} shortcut="Ctrl K"/><SelectField label="项目类型" hideLabel value={kind} onValueChange={changeKind} options={[{value:'all',label:'所有类型'},...['桌面应用','效率工具','组件库','项目模板'].map(x=>({value:x,label:x}))]}/></Toolbar>
   {sort&&<Inline gap={3} wrap><Text size="small" tone="secondary">排序：{sort.columnKey==='name'?'名称':'更新日期'} · {sort.direction==='asc'?'升序':'降序'}</Text><Button size="sm" variant="ghost" onClick={()=>changeSort(null)}>清除排序</Button></Inline>}</div>
   <Stack gap={4}>{recordsNotice}{(recordsIssue||recordsSaveFailed)&&notice&&<Notice tone={failed?'danger':'positive'}>{notice}</Notice>}{copyError&&<Notice tone="danger"><Stack gap={3}><Text>复制项目名称失败，请检查剪贴板权限后重试。</Text><Inline><ActionButton action="copy" label="重试复制项目名称" onClick={()=>copyProjectName(copyError)}/></Inline></Stack></Notice>}
    {noticeDemoOpen&&<Notice tone="info" title="Notice / 页面提示体验" dismissLabel="关闭 Notice 体验提示" onDismiss={()=>{setNoticeDemoOpen(false);noticeDemoTrigger.current?.focus();}}><Stack gap={2}>
@@ -170,7 +180,7 @@ function Workbench(){
   <Panel title="Windows 应用构建" description="工作目录：生成的 projects/my-desktop-app。先结束开发服务，再按需构建。"><CodeBlock>{`npm.cmd run desktop:build\n# 分别核对 EXE 与 NSIS 安装包结果，再做原生操作和安装验收`}</CodeBlock><Text tone="secondary">显示名包含 ASCII 单引号时，生成器保留原名并提示，Windows NSIS 构建预检会提前拒绝。需要安装包时请主动选择不含该字符的名称，例如中文引号；网页或 EXE 可构建不代表完整安装包可交付。</Text></Panel>
   <Panel title="升级与回退" description="工作目录：mono-ui-kit 工程根。将示例归档换成实际目标版本；脚本先展示计划，显式 --apply 才修改依赖。"><CodeBlock>{`npm.cmd run app:upgrade -- ./projects/my-desktop-app ./releases/mono-ui-core-0.2.0.tgz\n# 核对计划后，在上面的命令末尾加 --apply\n# 然后进入业务项目：npm.cmd install → npm.cmd run verify\n# 检查代表页面并重新构建；回退使用保留的旧版本归档`}</CodeBlock></Panel>
   <Panel title="组件维护者：发布新版本" description="仅在需要交付新的组件能力时执行；创建每个应用无需重新发布组件包。"><CodeBlock>{`# 工作目录：mono-ui-kit 工程根\n# 先按 docs/VERSIONING.md 确定新版本并同步版本记录与 CHANGELOG\nnpm.cmd run ui:release\n# 同版本 .tgz 或元数据已存在即拒绝，不能覆盖 0.2.0\n# 按文档验证新归档，再由各应用显式升级`}</CodeBlock></Panel>
-  <Notice>独立应用使用 vendor 中固定的组件归档，没有源码 alias。NumberField、Slider 等 Lab 未发布能力不属于旧 0.2.0 归档，源码提交或 EXE 更新也不会自动升级已有应用。</Notice>
+  <Notice>独立应用使用 vendor 中固定的组件归档，没有源码 alias。NumberField、Slider、Popover 等 Lab 未发布能力不属于旧 0.2.0 归档，源码提交或 EXE 更新也不会自动升级已有应用。</Notice>
   </Stack></Page>}
   <CreateProjectDialog open={createOpen} onOpenChange={setCreateOpen} records={records} onCreate={record=>{persist([record,...records]);changeSort(null);changeQuery('');changeStatus('all');changeKind('all');setView('projects');}}/>
   <Dialog open={restoreOpen} onOpenChange={setRestoreOpen} title="恢复示例记录？" description="先备份完整原始存档，再用示例记录替换。当前会话中的新增或删除将被替换。" footer={<><ActionButton action="cancel" onClick={()=>setRestoreOpen(false)}/><ActionButton action="confirm" label="备份并恢复示例" onClick={restoreRecords}/></>}>
@@ -181,7 +191,7 @@ function Workbench(){
 }
 
 /** Page-level column configuration, reused by the real workbench and visual fixtures. */
-export function ProjectList({records,selectedKey,showVersion=true,onOpen,onCopy,onDelete,empty,checkedKeys,onCheckedKeysChange,sort,onSortChange}:{records:ProjectRecord[];selectedKey?:string|null;showVersion?:boolean;onOpen:(id:string)=>void;onCopy?:(record:ProjectRecord)=>void;onDelete?:(record:ProjectRecord)=>void;empty?:React.ReactNode;checkedKeys?:ReadonlyArray<string>;onCheckedKeysChange?:(keys:string[])=>void}&DataTableSorting) {
+export function ProjectList({records,selectedKey,showVersion=true,columnVisibility,onOpen,onCopy,onDelete,empty,checkedKeys,onCheckedKeysChange,sort,onSortChange}:{records:ProjectRecord[];selectedKey?:string|null;showVersion?:boolean;columnVisibility?:Partial<ProjectColumnVisibility>;onOpen:(id:string)=>void;onCopy?:(record:ProjectRecord)=>void;onDelete?:(record:ProjectRecord)=>void;empty?:React.ReactNode;checkedKeys?:ReadonlyArray<string>;onCheckedKeysChange?:(keys:string[])=>void}&DataTableSorting) {
  const actions=new Map(records.map(row=>[row.id,[
   {id:'view',label:'查看详情',icon:'arrow',onSelect:()=>onOpen(row.id)},
   ...(onCopy?[{id:'copy',action:'copy' as const,label:'复制项目名称',onSelect:()=>onCopy(row)}]:[]),
@@ -195,8 +205,10 @@ export function ProjectList({records,selectedKey,showVersion=true,onOpen,onCopy,
   {key:'updated',heading:'更新日期',sortable:true,width:140,hideBelow:'medium',cell:row=><Text size="small" tone="muted">{row.updated.replaceAll('-','.')}</Text>},
   {key:'actions',heading:'',width:64,align:'right',cell:row=><DropdownMenu trigger={<IconButton label={`更多操作：${row.name}`} icon="more" size="sm"/>} tooltip="项目操作：查看、复制名称或删除" items={actions.get(row.id)!}/>},
  ];
- const sorting:DataTableSorting=onSortChange&&sort!==undefined?{sort,onSortChange}:{};
- const base={...sorting,rows:records,columns:tableColumns,getKey:(row:ProjectRecord)=>row.id,selectedKey,empty,
+ const visibleColumns=tableColumns.filter(column=>!optionalProjectColumns.some(option=>option.key===column.key)||columnVisibility?.[column.key as ProjectOptionalColumn]!==false);
+ // Only project header state; the Workbench retains its real sorting and row order.
+ const sorting:DataTableSorting=onSortChange&&sort!==undefined?{sort:sort&&visibleColumns.some(column=>column.key===sort.columnKey)?sort:null,onSortChange}:{};
+ const base={...sorting,rows:records,columns:visibleColumns,getKey:(row:ProjectRecord)=>row.id,selectedKey,empty,
   renderRow:(row:ProjectRecord,element:React.ReactElement)=><ContextMenu trigger={element} label={`项目操作：${row.name}`} items={actions.get(row.id)!}/>,
  };
  return checkedKeys&&onCheckedKeysChange

@@ -69,7 +69,7 @@ export function ToastProvider({children,duration=5000}:ToastProviderProps){
  useLayoutEffect(()=>{
   const node=document.createElement('div');node.className='ui-toast-host';node.setAttribute('aria-live','off');
   const place=()=>{
-   const dialogs=document.querySelectorAll<HTMLElement>('[role="dialog"][data-state="open"]');
+   const dialogs=document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"][data-state="open"]');
    const parent=dialogs.item(dialogs.length-1)??document.body;
    if(node.parentElement!==parent)parent.appendChild(node);
   };

@@ -48,7 +48,10 @@ export function normalizeNumber(value:number,rules:NumberRules,offset=0):number|
 }
 
 export function stepNumber(value:number|null,direction:1|-1,rules:NumberRules):number|null {
- return normalizeNumber(value??rules.min??0,rules,value===null?0:direction);
+ const base=normalizeNumber(value??rules.min??0,rules);
+ // Clamp a finite draft to the valid grid before moving, so an out-of-range
+ // draft can step back inside the range instead of staying at its endpoint.
+ return base===null?null:normalizeNumber(base,rules,value===null?0:direction);
 }
 
 /** null is intentionally empty, undefined is invalid text; never parse prefixes. */

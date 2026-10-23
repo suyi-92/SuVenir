@@ -23,6 +23,6 @@ export function restoreReturnFocus(saved:ReturnFocus,doc:Document){
  for(const candidate of (scope??doc.querySelector('main')??doc.body).querySelectorAll<HTMLElement>(selector))if(focus(candidate))return;
 }
 export function focusEnteredAnotherDialog(trigger:HTMLElement|null,doc:Document){
- const dialog=doc.activeElement?.closest('[role="dialog"][data-state="open"]');
- return !!dialog&&dialog!==trigger?.closest('[role="dialog"]');
+ const dialog=doc.activeElement?.closest('[role="dialog"][aria-modal="true"][data-state="open"]');
+ return !!dialog&&dialog!==trigger?.closest('[role="dialog"][aria-modal="true"]');
 }

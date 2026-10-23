@@ -19,7 +19,7 @@ SuVenir 总根可以容纳多个应用和库，它们分别管理自己的版本
 
 已有内部固定版本为 `@mono-ui/core 0.2.0`（2026-10-22），私有 workspace 和 Lab 的组件依赖记为 `0.2.0`。Lab 自身 npm/Cargo/Tauri 产品版本与模板生成应用的初始产品版本仍为 `0.1.0`；这些版本不代表所用组件版本。发布前核对 manifest、版本常量、Lab 精确依赖和锁文件，已有 `.tgz` 或 `.tgz.json` 任一文件即拒绝同版本发布，归档和元数据均不覆盖已有文件。
 
-Lab 使用源码 alias，可能包含 [CHANGELOG 的未发布改动](../packages/core/CHANGELOG.md)，即使源码版本标记尚为 `0.2.0`，也不表示旧归档拥有这些能力。例如后续 Toast 动效、TabBar 换行、Notice 手动关闭以及 NumberField / Slider 属于未发布源码。固定包仍是归档时的 JS / 类型 / CSS；只有维护者确定新版本、生成并验证新的不可变归档，消费应用显式升级后才获得对应能力。第二轮数值组件与 Lab EXE 更新不发布新组件包；`test:package` 使用当前源码的隔离测试版本，不覆盖正式归档。
+Lab 使用源码 alias，可能包含 [CHANGELOG 的未发布改动](../packages/core/CHANGELOG.md)，即使源码版本标记尚为 `0.2.0`，也不表示旧归档拥有这些能力。例如后续 Toast 动效、TabBar 换行、Notice 手动关闭、NumberField / Slider 及其复核修补、Popover 属于未发布源码。固定包仍是归档时的 JS / 类型 / CSS；只有维护者确定新版本、生成并验证新的不可变归档，消费应用显式升级后才获得对应能力。第三轮 Popover、Lab 会话列选择和 EXE 更新不发布新组件包；`test:package` 使用当前源码的隔离测试版本，并安装其声明的精确 Radix Popover 依赖，不覆盖正式归档。
 
 `ui:release` 生成的组件包、Tauri `target/release/` 中的桌面程序、NSIS 安装包和源码 ZIP 是不同产物。EXE 已生成不等于完整打包成功，组件包存在也不等于消费项目已经升级；实际执行范围见 [VALIDATION.md](VALIDATION.md)。
 

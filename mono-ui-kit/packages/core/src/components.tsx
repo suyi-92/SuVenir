@@ -5,6 +5,7 @@ import { Icon, type IconName } from './icons.js';
 import {captureReturnFocus,restoreReturnFocus} from './menu-focus.js';
 import {Spinner} from './extensions/Spinner.js';
 import {Field,type FieldProps} from './field.js';
+import {cancelPendingEscape} from './escape-cancellation.js';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 export type ButtonProps = Omit<React.ComponentPropsWithRef<'button'>, 'className' | 'style'> & {
@@ -65,6 +66,9 @@ export function TextArea({label,description,error,hideLabel,id,required,'aria-de
  return <Field {...{label,description,error,hideLabel,id,required}} aria-describedby={describedBy}>{attributes=><textarea {...props} {...attributes} aria-invalid={attributes['aria-invalid']??props['aria-invalid']} required={required} ref={node=>syncAutofocus(node,props.autoFocus)} className="ui-input ui-textarea"/>}</Field>;
 }
 export type SelectFieldProps=FieldProps&{value:string;onValueChange:(value:string)=>void;options:ReadonlyArray<{value:string;label:string;disabled?:boolean}>;disabled?:boolean;placeholder?:string;name?:string;autoFocus?:boolean;form?:string};
+// React scope survives Popover portals; a non-modal panel is not a boundary for
+// the Select's existing outside-click behavior. Only the enclosing modal is.
+const DialogScopeContext=createContext<React.RefObject<HTMLDivElement|null>|null>(null);
 const selectPointerScopes=new WeakMap<HTMLElement,number>();
 function retainSelectPointerScope(scope:HTMLElement){
  selectPointerScopes.set(scope,(selectPointerScopes.get(scope)??0)+1);
@@ -76,6 +80,7 @@ function retainSelectPointerScope(scope:HTMLElement){
  };
 }
 export function SelectField({label,description,error,hideLabel,id,required,value,onValueChange,options,placeholder='请选择…',disabled,name,form,autoFocus,'aria-describedby':describedBy}:SelectFieldProps) {
+ const dialogScope=useContext(DialogScopeContext);
  // Radix restores focus after selection; browsers can carry :focus-visible from
  // the focused option even for a pointer choice. Keep focus, but track its origin.
  const [pointerFocus,setPointerFocus]=useState(false);
@@ -86,11 +91,11 @@ export function SelectField({label,description,error,hideLabel,id,required,value
   // Keep the real pointer target available through the exit animation. Radix still
   // dismisses the menu and manages keyboard focus; no click is replayed or synthesized.
   // A dialog is the boundary, so its backdrop continues to protect the page behind it.
-  return retainSelectPointerScope(trigger.current?.closest<HTMLElement>('[role="dialog"]')??menu.ownerDocument.body);
- },[]);
+  return retainSelectPointerScope(dialogScope?.current??trigger.current?.closest<HTMLElement>('[role="dialog"][aria-modal="true"]')??menu.ownerDocument.body);
+ },[dialogScope]);
  useEffect(()=>{
   if(!open||!trigger.current)return;
-  const current=trigger.current,scope=current.closest<HTMLElement>('[role="dialog"]')??current.ownerDocument.body;
+  const current=trigger.current,scope=dialogScope?.current??current.closest<HTMLElement>('[role="dialog"][aria-modal="true"]')??current.ownerDocument.body;
   const dismissForAnotherSelect=(event:PointerEvent)=>{
    const next=event.target instanceof Element?event.target.closest('[data-ui-primitive="select-trigger"]'):null;
    // Close before another Select registers its layer; otherwise Radix can consider
@@ -99,7 +104,7 @@ export function SelectField({label,description,error,hideLabel,id,required,value
   };
   current.ownerDocument.addEventListener('pointerdown',dismissForAnotherSelect,true);
   return()=>current.ownerDocument.removeEventListener('pointerdown',dismissForAnotherSelect,true);
- },[open]);
+ },[open,dialogScope]);
  // Radix reserves the empty string for a placeholder. Encoding options preserves existing
  // callers with a real empty-valued option, without reserving any user-provided string.
  const encodedValue=value!==''||options.some(option=>option.value==='')?JSON.stringify(value):'';
@@ -139,24 +144,29 @@ export function TabBar<T extends string>({label,items,value,onValueChange}:{labe
 
 export function Dialog({open,onOpenChange,title,description,children,footer,placement='center'}:{open:boolean;onOpenChange:(v:boolean)=>void;title:string;description?:string;children:React.ReactNode;footer?:React.ReactNode;placement?:'center'|'side'}) {
  const ref=useRef<HTMLDivElement>(null), returnFocus=useRef<ReturnType<typeof captureReturnFocus>>({target:null,scope:null});
+ const popoverBackdrop=useRef<Event|null>(null);
  useLayoutEffect(()=>{
   if(!open)return;
   const active=document.activeElement instanceof HTMLElement?document.activeElement:null;
   returnFocus.current=captureReturnFocus(active);
  },[open]);
- return <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}><DialogPrimitive.Portal>
+ return <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}><DialogScopeContext.Provider value={ref}><DialogPrimitive.Portal>
   <DialogPrimitive.Overlay className="ui-dialog-overlay" data-placement={placement} onPointerDown={event=>{
-   // A backdrop press belongs to the open Select first. Subsequent presses dismiss
-   // the Dialog directly, including after a nested layer restores pointer handling.
-   if(event.target===event.currentTarget&&event.button===0&&!event.ctrlKey&&!event.currentTarget.ownerDocument.querySelector('.ui-select-menu[data-state="open"],[data-ui-menu-content][data-state="open"]'))onOpenChange(false);
+   // Remember the physical press through Radix's deferred outside callback. It
+   // belongs to the child Popover even if that child has begun exiting by then.
+   const doc=event.currentTarget.ownerDocument;
+   if(doc.querySelector('[data-ui-popover-content][data-state="open"]'))popoverBackdrop.current=event.nativeEvent;
+   if(event.target===event.currentTarget&&event.button===0&&!event.ctrlKey&&!doc.querySelector('.ui-select-menu[data-state="open"],[data-ui-menu-content][data-state="open"],[data-ui-popover-content][data-state="open"]'))onOpenChange(false);
   }}/>
   <DialogPrimitive.Content ref={ref} className="ui-dialog" data-placement={placement} aria-modal="true"
+   onEscapeKeyDown={cancelPendingEscape}
+   onPointerDownOutside={event=>{if(event.detail.originalEvent===popoverBackdrop.current||ref.current?.ownerDocument.querySelector('[data-ui-popover-content][data-state="open"]'))event.preventDefault();}}
    onOpenAutoFocus={event=>{const target=ref.current?.querySelector<HTMLElement>('[autofocus]:not(:disabled)');if(target){event.preventDefault();target.focus();}}}
    onCloseAutoFocus={event=>{event.preventDefault();restoreReturnFocus(returnFocus.current,ref.current?.ownerDocument??document);}}>
    <header className="ui-dialog-header"><div><DialogPrimitive.Title>{title}</DialogPrimitive.Title>{description&&<DialogPrimitive.Description>{description}</DialogPrimitive.Description>}</div><IconButton icon="close" label="关闭弹窗" onClick={()=>onOpenChange(false)}/></header>
    <div className="ui-dialog-body">{children}</div>{footer&&<footer className="ui-dialog-footer">{footer}</footer>}
   </DialogPrimitive.Content>
- </DialogPrimitive.Portal></DialogPrimitive.Root>;
+ </DialogPrimitive.Portal></DialogScopeContext.Provider></DialogPrimitive.Root>;
 }
 export type NoticeTone='neutral'|'info'|'positive'|'warning'|'danger';
 export type NoticeProps={

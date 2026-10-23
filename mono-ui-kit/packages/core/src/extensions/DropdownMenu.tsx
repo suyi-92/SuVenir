@@ -1,4 +1,4 @@
-import React,{useRef,useState} from 'react';
+import React,{useLayoutEffect,useRef,useState} from 'react';
 import * as MenuPrimitive from '@radix-ui/react-dropdown-menu';
 import {type ButtonProps} from '../components.js';
 import {Icon} from '../icons.js';
@@ -21,8 +21,24 @@ export function DropdownMenu({trigger,items,tooltip,side='bottom',align='end',op
  const [internalOpen,setInternalOpen]=useState(false);
  const triggerRef=useRef<HTMLButtonElement>(null);
  const returningFocus=useRef(false);
+ const pointerDismiss=useRef(false),closeTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
+ const latestOnOpenChange=useRef(onOpenChange);latestOnOpenChange.current=onOpenChange;
  const open=controlledOpen??internalOpen;
- const changeOpen=(next:boolean)=>{setInternalOpen(next);onOpenChange?.(next);};
+ const changeOpen=(next:boolean)=>{
+  const defer=!next&&pointerDismiss.current&&triggerRef.current?.closest('[data-ui-popover-content]');
+  pointerDismiss.current=false;
+  if(closeTimer.current!==undefined){clearTimeout(closeTimer.current);closeTimer.current=undefined;}
+  // A synchronous outside close can remove the parent Popover's document
+  // listener before it clears this pointer's React-tree marker. Let the same
+  // native dispatch finish before removing this nested modal layer.
+  if(defer){closeTimer.current=setTimeout(()=>{closeTimer.current=undefined;setInternalOpen(false);latestOnOpenChange.current?.(false);},0);}
+  else{setInternalOpen(next);onOpenChange?.(next);}
+ };
+ useLayoutEffect(()=>{
+  // A newer controlled state owns the menu; never replay a prior pointer close.
+  if(closeTimer.current!==undefined){clearTimeout(closeTimer.current);closeTimer.current=undefined;}
+  return()=>{if(closeTimer.current!==undefined)clearTimeout(closeTimer.current);};
+ },[controlledOpen]);
  const triggerProps=trigger.props as ButtonProps;
  const button=<MenuPrimitive.Trigger ref={triggerRef} asChild disabled={triggerProps.disabled||triggerProps.loading}
   onFocus={event=>{
@@ -31,6 +47,7 @@ export function DropdownMenu({trigger,items,tooltip,side='bottom',align='end',op
  return <MenuPrimitive.Root open={open} onOpenChange={changeOpen}>
   {tooltip?<Tooltip content={tooltip} disabled={open}>{button}</Tooltip>:button}
   <MenuPrimitive.Portal><MenuPrimitive.Content ref={node=>{registerMenuTrigger(node,triggerRef.current);}} className="ui-action-menu ui-dropdown-menu" data-ui-menu-content="" data-ui-primitive="dropdown-menu" side={side} align={align} sideOffset={6} collisionPadding={12} loop
+   onPointerDownOutside={()=>{pointerDismiss.current=true;queueMicrotask(()=>{pointerDismiss.current=false;});}}
    onCloseAutoFocus={event=>{
     // A selected action may have opened a new Dialog. Its focus must win over
     // the menu's normal return to its trigger; ordinary menu dismissal is unchanged.

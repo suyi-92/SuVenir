@@ -18,10 +18,12 @@
 - SearchField：TextField 的受控组合，value/onValueChange；可选 label（默认“搜索项目”）、placeholder、shortcut。清除后回到输入框，点击外侧空白退出焦点。
 - [NumberField](components/NumberField.md)：可空受控数值，必填 `label/value: number | null/onValueChange`；支持 `min/max/step`、`size=sm|md`、可选 `showStepper`、`description/error/hideLabel/id/required/aria-describedby`、`disabled/readOnly/name/form/placeholder/autoFocus`。`NumberFieldProps` 公开导出；复用私有 Field 和 Button，不将业务逻辑带入 core。
   草稿与已提交值分离：保留空串、负号、小数点、越界和输入法文本，失焦或非 IME Enter 请求提交；空串请求 null，非法文本恢复受控值并显示可清除错误。Enter 阻止默认表单提交；Home/End、选区和剪贴板保留文本操作，ArrowUp/Down 或按钮立即步进，Escape 取消草稿。父组件拒绝时恢复 props；外部值/范围/禁用/只读变化丢弃草稿，不自动回写，卸载不提交。
+  非空草稿先归一化为合法格点，再步进；例如 min=-1/max=1/step=0.1 时，草稿 2.7 可减少到 0.9，-2.7 可增加到 -0.9，按钮与方向键一致。空值首次步进规则保持不变。公共 Dialog/Popover 内有待取消草稿时，第一次 Escape 只恢复已提交值，闲置后的 Escape 才请求关闭当前浮层。
   step 默认 1 且须有限正数，min/max 若指定须有限且有序；无效配置显示说明并禁用。两数值组件共用以 min（省略时 0）为锚的最近格点、平局向较大值、范围内有效格点规则，小数步进避免可见尾差；max 非格点时最高值向下取有效格点，min=max 是合法固定值。非有限 NumberField value 按空值显示。有限但越界/不对齐的 props 仅归一化显示，不发挂载纠正请求；number 的精度上限仍适用。
-  name 提交一个隐藏字段中的受控已提交值，null 为空串，草稿不进入 FormData；disabled/无效配置不提交，readOnly 提交但不可编辑。required 校验已提交值，form 支持表单外关联。reset 在完整事件结束后请求挂载初值，父拒绝保持当前值，preventDefault、随后外部更新或卸载会阻止迟来请求。
+  name 提交一个隐藏字段中的受控已提交值，null 为空串，草稿不进入 FormData；disabled/无效配置不提交，readOnly 提交但不可编辑。required 使用已提交值校验并保留 aria-required，不让可见文本草稿触发另一套原生判空；有效值加空草稿可经 requestSubmit 提交，已提交 null 仍阻止提交并聚焦输入，form 支持表单外关联。reset 在完整事件结束后请求挂载初值，父拒绝保持当前值，preventDefault、随后外部更新或卸载会阻止迟来请求。
 - [Slider](components/Slider.md)：原生单值水平 range，必填 `label/value: number/onValueChange`，可选 `onValueCommit/min=0/max=100/step=1/unit/description/error/hideLabel/id/aria-describedby/disabled/name/form`。`SliderProps` 公开导出，无新增依赖。当前数值与单位可见，标签/说明/错误、范围、键盘焦点和 forced-colors 使用共享规则。
   右/上增加、左/下减少、Home/End 跳有效端点、PageUp/PageDown 增减十步。变化请求 onValueChange；对应 pointerup、调整键 keyup 或活动中失焦完成一次 onValueCommit，仅在父接受且最终值异于起点时触发。拒绝、无变化、普通失焦不完成；pointercancel、活动 Escape、窗口失焦、外部变值/范围变化、禁用或卸载取消完成，不回滚已接受值。真实取消后独立辅助技术输入仍可用。有限范围内的单格点禁用调整；无效参数/非有限值禁用且不纠正调用方。
+  指针仍按下时的方向键调整并入同一次指针操作，不独立完成；继续移动后在最终释放时至多完成一次。取消后尚未结束的旧物理指针仍受抑制，旧移动、pointerup 或 keyup 不补发完成回调。公共 Dialog/Popover 内的活动操作优先消费 Escape，取消完成回调并保留浮层；后续闲置 Escape 才关闭当前浮层。
   与 NumberField 组合时由调用方持有同一值；null 时明确显示“未设置”并禁用 Slider，显示占位不等于挂载提交 min。name 提交受控有限值；reset 请求挂载初值且不调用完成回调。源码能力尚未发布，已有 0.2.0 归档不包含这两个组件。
 - Toggle：受控 checked/onCheckedChange。SegmentedControl/TabBar：受控值与选项。
   TabBar 使用下划线与 aria-pressed 表达选中项，窄容器中的多项自然换行；键盘通过 Tab 逐项聚焦、Enter/Space 请求切换。页面负责当前内容和区域名称，不在页面重写页签皮肤。
@@ -39,6 +41,9 @@
   菜单、居中弹窗与侧层使用共享进入/退出动效；prefers-reduced-motion 时减少动画，不依赖动画结束来执行业务操作。
   Tauri CSP 需允许生成的内联样式（Popper 定位及滚动锁）；调试台和 desktop 模板已同步 style-src，script-src 约束不变。
 - [Tooltip / TooltipProvider](components/Tooltip.md)：唯一补充说明提示实现，使用 Radix Tooltip。根部 Provider 统一 500 ms 悬停/300 ms 连续浏览延迟；content 为纯字符串，children 为可透传 ref/事件的单个 Button/IconButton。支持 side/align/delayDuration/disabled，聚焦、Esc 与避让沿用 Radix。名称仍由触发器 label 提供，必读说明/错误保持可见。
+- [Popover](components/Popover.md)：可组合字段、Checkbox、SelectField 和按钮的小型非模态交互浮层，内部封装 Radix Popover；`title/trigger/children/open/onOpenChange` 必填，可选 `description/side/align`，默认 bottom/end。`PopoverProps` 从公开入口导出。单个 trigger 复用 Button/IconButton，保留 ref、原事件、disabled/loading 与展开语义，不嵌套 button；title 提供可见标题和 dialog 名称，内置共享“关闭{title}”按钮。
+  仅受控：打开、触发器再次点击、外部交互、Esc 和关闭按钮都请求 onOpenChange；调用方拒绝时保持当前 open。首次打开优先 autoFocus 字段，其后是内容内首个可聚焦控件或面板；Tab/Shift+Tab 按 Radix 在面板中循环，外部可交互控件仍可正常点击。长内容在受限面板中滚动，窗口边缘自动避让，不锁定页面滚动。
+  Esc/显式关闭通常返回触发器，外部点击或焦点离开保留新目标；触发器禁用、移除或新 Dialog 接管时使用存活弹窗/页面的有效后备，不抢新弹窗焦点。Dialog 内 Popover、Popover 内 Select/Menu 逐层处理关闭，第一次遮罩点击只关闭上层浮层，不触发被父模态 Dialog 遮挡的页面操作；数值控件待取消操作先于浮层 Escape。它不替代 Tooltip 或操作菜单，不保存应用选择与偏好。
 - [DropdownMenu](components/DropdownMenu.md)：唯一普通操作菜单实现，使用 Radix DropdownMenu；trigger/items 必填，支持 side/align、受控 open/onOpenChange、集成 tooltip。DropdownMenuItem 为普通项（label/icon?/danger?/disabled?/onSelect）、语义项（action/label?/disabled?/onSelect）或 separator，均有唯一 id。语义项复用 actionRegistry 标签/图标/危险规则，不在 menuitem 中嵌按钮。Portal、键盘、禁用、焦点返回、Dialog 衔接由共享层负责；回调中的剪贴板、反馈、确认与持久化属于调用方。TooltipProps、TooltipProviderProps、DropdownMenuProps、DropdownMenuItem 公开导出。消费项目根需配置 TooltipProvider 并加载共享 CSS，完整示例见组件文档。
 - [ContextMenu](components/ContextMenu.md)：唯一右键动作菜单，使用 Radix ContextMenu。`trigger: ReactElement`、`label: string`（菜单名称）、`items: readonly ContextMenuItem[]` 必填，可选 `disabled/onOpenChange`。asChild 复用真实元素，默认 tabIndex=0，可保留调用方显式 tabIndex；触发器须透传 ref/事件，禁用/loading 的按钮不能打开。鼠标右键、浏览器原生 Shift+F10 / 菜单键入口、方向键/Home/End、禁用跳过、Enter/Space、Esc 和窗口避让沿用 Radix，不伪造 click。输入框、select、可编辑区域的原生右键保留，只绑定指定区域。
   `MenuItem` 是两种菜单共享的公开项类型，`DropdownMenuItem`、`ContextMenuItem` 是兼容别名；只共享类型、actionRegistry 映射和视觉规则，两种触发/焦点机制独立。普通项可提供 icon/danger，语义项从 actionRegistry 取标签、图标和危险色，分隔线不承担动作。ContextMenuProps、ContextMenuItem 从公共入口导出。不包含子菜单、勾选菜单或快捷键系统。

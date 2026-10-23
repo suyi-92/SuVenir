@@ -2,6 +2,12 @@
 
 ## 未发布
 
+### 2026-10-23 — Popover、列表列选择与数值复核修补
+修复 NumberField 越界草稿的方向键/加减按钮：先归一化到合法格点，再朝范围内部步进；required 与 FormData 统一按已提交值判断，保留必填可访问语义，空草稿不再阻止有效已提交值的 requestSubmit。Slider 将拖动期间的键盘调整并入同一指针操作，取消后旧指针移动/释放不再产生完成回调。数值草稿或活动操作通过共享取消机制先消费 Escape，公共 Dialog/Popover 留到闲置后的下一次 Escape 关闭。
+通过现有生成器新增 Popover/PopoverProps，精确依赖 Radix Popover 1.3.1。采用受控 open/onOpenChange、单个共享按钮触发器、明确 title/description、非模态焦点与边缘避让；支持字段、Checkbox、SelectField 和按钮组合。关闭按来源保留外部焦点、返回有效触发器或让新 Dialog 优先，退出及卸载清理指针/焦点影响。与 Dialog 遮罩、Select/Menu 的最上层关闭规则协同，长内容受限滚动，沿用明暗浮层参数。
+UI Lab 在“提示与浮层”加入示例，在“所有项目”通过 Popover/Checkbox 调整状态、类型、更新日期三个可选列。会话列状态留在 Workbench，名称/操作列和 DataTable checking 保留，版本列仍唯一使用设置中的 showVersion；列显隐不改变排序、分页、选择、记录或偏好保存。隐藏活动排序列时只投影可见表头状态，表格外排序说明与清除入口保留，响应式隐藏不回写列选择。
+补充数值、浮层/列表组合及当前源码真实隔离 tgz 的类型、样式、交互消费检查，保留安装/升级/回退与三类完整模板流程。不发布组件、不覆盖 0.2.0 固定归档、不升级真实消费项目；实际执行结果和 Windows 原生限制见工程 docs/VALIDATION.md。
+
 ### 2026-10-23 — NumberField 与单值 Slider
 新增 NumberField/Slider 及公开 Props，通过现有生成器创建组件并抽取私有 Field 复用标签、说明和错误；加减入口沿用 Button，Slider 使用原生水平 range，无新增依赖。共享十进制格点规则统一范围、步长、半步舍入、小数连续步进及非有限/无效配置处理，不在挂载时回写业务状态。
 NumberField 区分可空受控值与文本草稿，保留负号、小数、粘贴、选区与 IME；失焦/Enter 提交、非法恢复和错误、方向键/按钮步进、受控拒绝、外部更新及表单 reset 有明确边界。Slider 区分变化与单次完成，覆盖键盘/拖动、拒绝、真实取消、外部重置、禁用和卸载；取消不回滚已接受值，结束监听和延迟 reset 均受生命周期保护。
