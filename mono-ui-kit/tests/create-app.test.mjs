@@ -58,6 +58,7 @@ test('legacy positional and default archive calls generate complete, consistentl
   for (const [name, args] of [['workbench', ['workbench', archive]], ['report-tool2', ['report-tool2']]]) {
     const result = execute(args);
     assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '', 'Ordinary names must not receive a Windows name warning');
     await assertNames(project(name), name, name, `com.example.${name}`);
     assert.match(await fs.readFile(path.join(project(name), 'index.html'), 'utf8'), new RegExp(`<title>${name}</title>`));
     const state = await readJson(path.join(project(name), 'ui-system.json'));
@@ -78,10 +79,40 @@ test('display and identifier options preserve Chinese, quotes, ampersands and re
   const display = "苏忆 '桌面' & “工作台” $& $$ ${name}";
   const result = execute(['atelier-desktop2', '--display-name', display, archive, '--identifier', 'cn.suvenir.atelier2']);
   assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /ASCII 单引号/);
+  assert.match(result.stderr, /NSIS/);
+  assert.match(result.stderr, /desktop:build:exe/);
+  assert.match(result.stderr, /底层尚未修复/);
   await assertNames(project('atelier-desktop2'), 'atelier-desktop2', display, 'cn.suvenir.atelier2');
   const document = await fs.readFile(path.join(project('atelier-desktop2'), 'index.html'), 'utf8');
   assert.ok(document.includes('<title>苏忆 &#39;桌面&#39; &amp; “工作台” $&amp; $$ ${name}</title>'));
   assert.equal((document.match(/<title>/g) ?? []).length, 1);
+  const before = await tree(project('atelier-desktop2'));
+  const preflight = spawnSync(process.execPath, ['scripts/check-desktop-name.mjs'], {
+    cwd: project('atelier-desktop2'), encoding: 'utf8', env: {...process.env, TAURI_ENV_PLATFORM: 'windows', TAURI_CONFIG: '{}', MONO_UI_BUILD_BUNDLES: '["nsis"]'},
+  });
+  assert.notEqual(preflight.status, 0);
+  assert.match(preflight.stderr, /Windows NSIS 打包预检失败/);
+  assert.deepEqual(await tree(project('atelier-desktop2')), before, 'Rejected build preflight must preserve all generated files');
+});
+
+test('Chinese display names pass the generated Windows NSIS preflight without a warning', async t => {
+  const {execute, project} = await fixture(t);
+  const display = '苏忆 工作台 & “桌面”';
+  const result = execute(['chinese-workbench', '--display-name', display]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, '');
+  await assertNames(project('chinese-workbench'), 'chinese-workbench', display, 'com.example.chinese-workbench');
+  const preflight = spawnSync(process.execPath, ['scripts/check-desktop-name.mjs'], {
+    cwd: project('chinese-workbench'), encoding: 'utf8', env: {...process.env, TAURI_ENV_PLATFORM: 'windows', TAURI_CONFIG: '{}', MONO_UI_BUILD_BUNDLES: '["nsis"]'},
+  });
+  assert.equal(preflight.status, 0, preflight.stderr);
+  assert.equal(preflight.stderr, '');
+  const manifest = await readJson(path.join(project('chinese-workbench'), 'package.json'));
+  const tauri = await readJson(path.join(project('chinese-workbench'), 'src-tauri/tauri.conf.json'));
+  assert.equal(manifest.scripts['desktop:build'], 'node scripts/build-desktop.mjs');
+  assert.equal(manifest.scripts['desktop:build:exe'], 'node scripts/build-desktop.mjs --no-bundle');
+  assert.equal(tauri.build.beforeBuildCommand, 'node scripts/check-desktop-name.mjs && npm run build');
 });
 
 test('invalid naming and CLI options fail before creating project output', async t => {

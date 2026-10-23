@@ -57,9 +57,9 @@ export async function checkTemplateConsumer({archive,npmCli=process.env.npm_exec
  const protectedFiles=[archive,archive+'.json',path.join(root,'scripts/create-app.mjs'),path.join(root,'scripts/lib.mjs')];
  const protectedBefore=await Promise.all(protectedFiles.map(async file=>[file,await hash(file)]));
  let browser;
- const run=async(label,command,args,cwd=workspace,{reject=false}={})=>{
+ const run=async(label,command,args,cwd=workspace,{reject=false,env=process.env}={})=>{
   console.log(`START template-${label}`);
-  const result=spawnSync(command,args,{cwd,encoding:'utf8',windowsHide:true,maxBuffer:12*1024*1024});
+  const result=spawnSync(command,args,{cwd,encoding:'utf8',env,windowsHide:true,maxBuffer:12*1024*1024});
   const log=(result.stdout??'')+(result.stderr??'');
   await fs.writeFile(path.join(output,`${label}.log`),log);
   records.push({label,status:result.status,expected:reject?'nonzero':0});
@@ -84,6 +84,7 @@ export async function checkTemplateConsumer({archive,npmCli=process.env.npm_exec
   const generator=path.join(workspace,'scripts/create-app.mjs');
   const cases=[
    {name:'legacy-workbench',displayName:'legacy-workbench',identifier:'com.example.legacy-workbench',args:['legacy-workbench',archive]},
+   {name:'chinese-workbench',displayName:'苏忆 工作台 & “桌面”',identifier:'cn.suvenir.workbench',args:['chinese-workbench',archive,'--display-name','苏忆 工作台 & “桌面”','--identifier','cn.suvenir.workbench']},
    {name:'atelier-desktop2',displayName:"苏忆 工作台 & '桌面' “2”",identifier:'cn.suvenir.atelier2',args:['atelier-desktop2',archive,'--display-name',"苏忆 工作台 & '桌面' “2”",'--identifier','cn.suvenir.atelier2']},
   ];
   // Preserve the no-archive legacy command as well as the explicit archive form used below.
@@ -97,7 +98,13 @@ export async function checkTemplateConsumer({archive,npmCli=process.env.npm_exec
   browser=await chromium.launch({headless:true});
   for(const fixture of cases) {
    const project=path.join(workspace,'projects',fixture.name),label=fixture.name;
-   await run(`generate-${label}`,process.execPath,[generator,...fixture.args]);
+   const generationLog=await run(`generate-${label}`,process.execPath,[generator,...fixture.args]);
+   const hasApostrophe=fixture.displayName.includes("'");
+   if(hasApostrophe) {
+    assert.match(generationLog,/Windows 交付提示/);
+    assert.match(generationLog,/NSIS/);
+    assert.match(generationLog,/desktop:build:exe/);
+   } else assert.doesNotMatch(generationLog,/Windows 交付提示/);
    const manifest=await readJson(path.join(project,'package.json'));
    const tauri=await readJson(path.join(project,'src-tauri/tauri.conf.json'));
    const cargo=await fs.readFile(path.join(project,'src-tauri/Cargo.toml'),'utf8');
@@ -109,13 +116,17 @@ export async function checkTemplateConsumer({archive,npmCli=process.env.npm_exec
    assert.match(cargo,new RegExp(`\\[package\\]\\s+name\\s*=\\s*"${fixture.name}"`));
    assert.match(cargo,new RegExp(`\\[lib\\]\\s+name\\s*=\\s*"${crate}"`));
    assert.match(main,new RegExp(`\\b${crate}::run\\(\\)`));
-   for(const required of ['src-tauri/src/lib.rs','src-tauri/build.rs','src-tauri/capabilities/default.json','src-tauri/icons/icon.ico','scripts/check-ui.mjs','AGENTS.md','docs/UI.md'])await fs.access(path.join(project,required));
+   for(const required of ['src-tauri/src/lib.rs','src-tauri/build.rs','src-tauri/capabilities/default.json','src-tauri/icons/icon.ico','scripts/check-ui.mjs','scripts/check-desktop-name.mjs','scripts/build-desktop.mjs','AGENTS.md','docs/UI.md'])await fs.access(path.join(project,required));
    const vite=await fs.readFile(path.join(project,'vite.config.ts'),'utf8');
    assert.doesNotMatch(vite,/\balias\s*:|packages[\\/](?:core|ui)[\\/]src/);
    const generatedSnapshot=await treeSnapshot(project);
    const overwriteLog=await run(`refuse-overwrite-${label}`,process.execPath,[generator,...fixture.args],workspace,{reject:true});
    assert.match(overwriteLog,/Destination already exists/);
    assert.deepEqual(await treeSnapshot(project),generatedSnapshot,'Existing project files changed after refused generation');
+   const preflightEnvironment={...process.env,TAURI_ENV_PLATFORM:'windows',TAURI_CONFIG:'{}',MONO_UI_BUILD_BUNDLES:'["nsis"]'};
+   const preflightLog=await run(`windows-preflight-${label}`,process.execPath,['scripts/check-desktop-name.mjs'],project,{reject:hasApostrophe,env:preflightEnvironment});
+   if(hasApostrophe)assert.match(preflightLog,/Windows NSIS 打包预检失败/);
+   assert.deepEqual(await treeSnapshot(project),generatedSnapshot,'Build name preflight must not alter generated files');
 
    assert.equal(await exists(path.join(project,'package-lock.json')),false,'The first install must start without a lockfile');
    await npm(`install-${label}`,['install','--prefer-offline','--no-audit','--no-fund','--workspaces=false'],project);

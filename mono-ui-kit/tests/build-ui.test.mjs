@@ -21,6 +21,7 @@ async function fixture(t) {
   await fs.copyFile(path.join(root, 'packages/core/tsconfig.build.json'), path.join(core, 'tsconfig.build.json'));
   await fs.cp(path.join(root, 'packages/core/src'), path.join(core, 'src'), {recursive: true});
   await fs.copyFile(path.join(root, 'packages/core/README.md'), path.join(core, 'README.md'));
+  await fs.copyFile(path.join(root, 'packages/core/CHANGELOG.md'), path.join(core, 'CHANGELOG.md'));
   await fs.cp(path.join(root, 'packages/core/docs'), path.join(core, 'docs'), {recursive: true});
   await fs.mkdir(path.join(directory, 'docs'));
   for (const file of await fs.readdir(path.join(root, 'docs'), {withFileTypes: true})) {

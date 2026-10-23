@@ -12,4 +12,6 @@
 
 AppShell 从 `src/app-config.ts` 读取 `appName`。生成后重命名显示名称时，应同步修改该文件、`index.html` 和 `src-tauri/tauri.conf.json` 的 `productName` 与主窗口 `title`。重命名机器项目名需同步 npm、Cargo、`mainBinaryName` 与 `main.rs` 的 Rust 库引用；不要只更改产品标题后假定 EXE 已更名。更换应用标识可能改变系统配置或 WebView 数据目录，作为独立迁移处理。
 
+含 ASCII 单引号的显示名会原样保留并在生成时警告。当前 Tauri CLI 2.8.4 的 Windows NSIS 快捷方式宏仍不支持该名称；`npm run desktop:build` 在前端/Rust 编译前拒绝这类完整安装包构建。网页使用 `npm run verify`，仅编译 EXE 使用 `npm run desktop:build:exe`，但 EXE 的 Windows 产品资源名仍可能有额外反斜线。这些提示没有修复底层限制，也不代表安装或原生窗口已验收。需要完整 Windows 交付时，由应用维护者自行选择支持的显示名并同步上述位置；机器名和应用标识无需随显示名修改。
+
 应用 npm/Cargo/Tauri 版本从 `0.1.0` 开始自行管理，组件运行版本由 `@mono-ui/core` 的 `uiVersion` 显示在工作台说明中。确认固定依赖时，同时核对 `package.json`、锁文件、`ui-system.json`、vendor 校验元数据与 `.tgz` 的 SHA-256；升级组件不自动提升应用版本。

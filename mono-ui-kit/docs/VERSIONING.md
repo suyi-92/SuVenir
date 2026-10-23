@@ -3,11 +3,13 @@
 ## 采用的流程
 
 开发时 Lab 用源码 alias，其他项目使用独立 .tgz。
-SuVenir 总根可以容纳多个应用和库，它们分别管理自己的版本；共处一个 Git 仓库不意味着依赖或版本全部同步。本文命令均在 `mono-ui-kit` 工程根执行。
+SuVenir 总根可以容纳多个应用和库，它们分别管理自己的版本；共处一个 Git 仓库不意味着依赖或版本全部同步。本文命令注明各自工作目录；创建、发布和升级脚本在 `mono-ui-kit` 工程根执行，生成应用的安装、verify、启动和桌面构建在该应用目录执行。
 包内含具体 JS/类型/CSS/API 和当时的规范；项目记录确切版本与 SHA-256。
 同版本发布物不可覆盖。校验值用于检测内容改变，不等于签名/可信发布者认证。
 
-## 发布
+已有可用归档时，创建应用直接使用该归档，无需先发布新版本。当前示例使用仓库已存在的 `releases/mono-ui-core-0.2.0.tgz` 及对应元数据，生成器会核对文件名、版本与 SHA-256。创建步骤见下文“创建独立应用”。
+
+## 组件维护者发布新版本
 
 1. 以 `packages/core/package.json` 为组件版本来源，保持 `packages/core/src/version.ts`、UI Lab 的 core 依赖和受影响的 workspace/锁文件信息一致。应用自身版本、Tauri 产品版本和模板示例版本分别判断，不批量替换所有版本号。
 2. 更新 CHANGELOG，写清 API 与视觉变化。
@@ -15,7 +17,9 @@ SuVenir 总根可以容纳多个应用和库，它们分别管理自己的版本
 4. 产物 `releases/mono-ui-core-X.Y.Z.tgz` 和对应 `.json`。命令不向公共 npm 发布。
 5. 构建成功不代表视觉/安全已确认。版本发布和视觉批准分开记录。
 
-本轮内部固定版本为 `@mono-ui/core 0.2.0`，私有 workspace 记为 `0.2.0`，Lab 的组件依赖同步为 `0.2.0`。Lab 自身 npm/Cargo/Tauri 产品版本与模板生成应用的初始产品版本仍为 `0.1.0`；这些版本不代表所用组件版本。发布前核对 manifest、版本常量、Lab 精确依赖和锁文件，已有 `.tgz` 或 `.tgz.json` 任一文件即拒绝同版本发布，归档和元数据均不覆盖已有文件。
+已有内部固定版本为 `@mono-ui/core 0.2.0`（2026-10-22），私有 workspace 和 Lab 的组件依赖记为 `0.2.0`。Lab 自身 npm/Cargo/Tauri 产品版本与模板生成应用的初始产品版本仍为 `0.1.0`；这些版本不代表所用组件版本。发布前核对 manifest、版本常量、Lab 精确依赖和锁文件，已有 `.tgz` 或 `.tgz.json` 任一文件即拒绝同版本发布，归档和元数据均不覆盖已有文件。
+
+Lab 使用源码 alias，可能包含 [CHANGELOG 的未发布改动](../packages/core/CHANGELOG.md)，即使源码版本标记尚为 `0.2.0`，也不表示旧归档拥有这些能力。例如后续 Toast 动效、TabBar 换行和 Notice 手动关闭属于未发布源码。固定包仍是归档时的 JS / 类型 / CSS；只有维护者确定新版本、生成并验证新的不可变归档，消费应用显式升级后才获得对应能力。本轮交付流程修复不发布新组件包。
 
 `ui:release` 生成的组件包、Tauri `target/release/` 中的桌面程序、NSIS 安装包和源码 ZIP 是不同产物。EXE 已生成不等于完整打包成功，组件包存在也不等于消费项目已经升级；实际执行范围见 [VALIDATION.md](VALIDATION.md)。
 
@@ -26,23 +30,32 @@ SuVenir 总根可以容纳多个应用和库，它们分别管理自己的版本
 保留旧调用 `npm run app:create -- my-desktop-app [组件包路径]`；不传组件包时使用当前 core 版本对应的 `releases/mono-ui-core-X.Y.Z.tgz`。输出固定为本工程 `projects/<机器项目名>`，已有文件或目录拒绝覆盖。可选名称参数如下（PowerShell 用 `npm.cmd` 转发参数）：
 
 ```powershell
+# 工作目录：mono-ui-kit 工程根；直接消费已有归档
 npm.cmd run app:create -- memo-desk ./releases/mono-ui-core-0.2.0.tgz --display-name "SuVenir 笔记" --identifier cn.suvenir.memo
+# 此后的命令在生成应用目录执行
 cd projects/memo-desk
+# 首次无锁文件；保存生成的 package-lock.json，后续使用 npm.cmd ci
 npm.cmd install
 npm.cmd run verify
 npm.cmd run dev
-# Windows 构建，与浏览器运行、原生操作验收分别记录
+# 结束开发服务后按需 Windows 构建；EXE、NSIS、原生操作和安装验收分别记录
 npm.cmd run desktop:build
 ```
 
 | 配置 | 来源及对应位置 |
 | --- | --- |
 | 机器项目名 `memo-desk` | 项目目录、npm `name`、Cargo 包名和 Tauri `mainBinaryName`；默认可执行文件 `memo-desk.exe`。Rust library 名将连字符转为下划线并加 `_lib`，`main.rs` 调用相同入口。 |
-| 显示名称 `SuVenir 笔记` | `--display-name`，默认机器项目名；对应 Tauri `productName`、主窗口标题、HTML title 和 AppShell 品牌。支持中文、空格、单引号和 `&`，按各文件格式编码；遵守 Tauri 产品名限制，拒绝控制字符及 `/ \\ : * ? " < > |`，不静默改名。 |
+| 显示名称 `SuVenir 笔记` | `--display-name`，默认机器项目名；对应 Tauri `productName`、主窗口标题、HTML title 和 AppShell 品牌。生成与网页可保留中文、空格、单引号和 `&`，按各文件格式编码；ASCII 单引号的 Windows NSIS 限制见下文。遵守 Tauri 产品名限制，拒绝控制字符及 `/ \\ : * ? " < > |`，不静默改名。 |
 | 应用标识 `cn.suvenir.memo` | `--identifier`，默认 `com.example.<机器项目名>`；用于 Tauri 身份和存储隔离。分发前使用自己控制的反向域名，后续变更应视为应用身份变更。 |
 | 应用版本 `0.1.0` | 新应用自己的 npm/Cargo/Tauri 产品版本，独立于组件包的版本。 |
 
 生成器校验包文件名、元数据版本及 SHA-256，将真实归档与元数据复制到 `vendor/`，依赖固定为 `file:vendor/<包名>.tgz`，`ui-system.json` 记录同一版本与摘要。首次生成没有锁文件时运行 `npm install`；生成的锁文件应随应用保存，后续按锁文件执行 `npm ci`。页面的 `uiVersion` 来自实际安装包，无源码 alias。
+
+### Windows 显示名限制
+
+当前模板固定 Tauri CLI `2.8.4`。ASCII 单引号（`'`）在 Windows NSIS 快捷方式宏中仍有解析问题：EXE 可编译并不表示安装包可交付，Windows 产品资源也可能带多余转义。生成器保留用户原始名称并输出提示；生成应用的完整 Windows NSIS 构建在进入前端 / Rust 编译前检查名称并报告可操作的错误。此改动是提前提示与拦截，没有修复上游转义。
+
+需要 NSIS 安装包时，请明确选择不含 ASCII 单引号的显示名，例如中文引号 `“”`。不要静默替换 `productName` 或只改窗口标题；更名时同步 Tauri 产品名 / 主窗口标题、`src/app-config.ts` 与 HTML title，机器项目名和应用标识按各自职责保留。网页 `npm.cmd run build` 仍可用；仅需 EXE 时可在生成应用执行 `npm.cmd run desktop:build:exe`，该结果不包含安装包，也不消除资源转义限制。实际验证范围见 [VALIDATION.md](VALIDATION.md)。
 
 `npm run test:package` 在原有合成版本安装/升级/回退之外，调用完整模板生成、首次安装、verify 和浏览器检查。正式包生成后运行 `npm.cmd run test:template -- ./releases/mono-ui-core-0.2.0.tgz`，用最终归档再检查不同机器名、显示名、已有目标保护、实际运行版本、固定依赖、锁文件及 SHA-256；全部输出在独立 `.local/template-consumer-*`，不替换真实项目。生成应用的 Windows 构建另在结果记录指明的应用路径执行，不把 browser 或源码通过当作原生操作验收。
 

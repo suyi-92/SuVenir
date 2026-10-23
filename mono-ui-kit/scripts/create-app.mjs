@@ -102,12 +102,16 @@ export async function createApp(args, {projectRoot = root} = {}) {
   } catch (error) {
     throw new Error(`Creation stopped: ${error.message}. Partial project retained at ${target}; inspect it before retrying.`);
   }
-  return {target, name, displayName, identifier, version: meta.version};
+  const warnings = displayName.includes("'")
+    ? [`Windows 交付提示：显示名称 ${JSON.stringify(displayName)} 含 ASCII 单引号 (')，已原样保留。网页可运行；EXE 可单独编译，但 Windows 产品资源名称可能出现额外反斜线，当前 Tauri CLI 2.8.4 的 NSIS 安装包不支持此名称。\n完整 npm run desktop:build 会在网页/Rust 编译前拒绝；仅验证网页使用 npm run verify，仅编译 EXE 使用 npm run desktop:build:exe。完整 Windows 交付请自行选择不含 ASCII 单引号的显示名（可用中文引号），重命名同步位置见生成项目 docs/UI.md。这是已知限制的提前提示，底层尚未修复。`]
+    : [];
+  return {target, name, displayName, identifier, version: meta.version, warnings};
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const {target, name, displayName, identifier} = await createApp(process.argv.slice(2));
+    const {target, name, displayName, identifier, warnings} = await createApp(process.argv.slice(2));
     console.log(`Created ${target}\nDisplay name: ${displayName}\nIdentifier: ${identifier}\nWindows executable: ${name}.exe\nNext: cd projects/${name}, npm install, npm run dev.\nThe UI is a pinned archive; the source library was NOT copied.\nBefore distributing: use an identifier you control instead of com.example.*.`);
+    for (const warning of warnings) console.warn(warning);
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }

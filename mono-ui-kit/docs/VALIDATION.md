@@ -1,6 +1,19 @@
 # 当前验证状态
 
-## 2026-10-23 · Notice 手动关闭与项目页体验（最新实际执行）
+## 2026-10-23 · 第一轮：交付流程修复与版本说明（最新实际执行）
+
+生成器保留含 ASCII 单引号的原始显示名并给出 Windows 交付提示；模板在 Tauri `beforeBuildCommand` 中、网页和 Rust 编译前检查实际 Windows NSIS 名称。预检处理基础 / Windows JSON 配置、Tauri 已解析的 CLI 覆盖及 bundle 选择，`desktop:build:exe` 明确只编译 EXE。页面“版本与交接”改为直接消费已有 0.2.0 归档，列出工作目录、首次安装、verify 与启动；维护者发布独立说明，区分开发源码与固定包。公共组件 API、依赖及版本未改。
+
+- `npm.cmd run verify` 最终退出 **0**：**87/87 Node 测试**、类型检查及 core / Lab 构建通过，包内规范 **26** 个链接有效；严格归属检查通过。[verify](../.local/round-1/output/verify-complete.log)、[严格归属](../.local/round-1/output/ownership-strict.log)。初轮发现新增 CHANGELOG 链接与重复 VALIDATION 链接的包内重定位缺口，已修复转换并补齐隔离包夹具的 CHANGELOG，没有删除或放松检查。
+- `npm.cmd run test:template -- ./releases/mono-ui-core-0.2.0.tgz` 最终通过普通、中文、含单引号 **3 类完整生成应用**的首次安装、verify、严格归属及深浅主题浏览器消费，核对名称 / 标识 / 运行版本 / 固定依赖 / 锁文件 / 归档摘要；拒绝覆盖已有目标，预检失败后文件不变。源模板、生成器及固定归档均核对未被检查改写。[日志](../.local/round-1/output/template-final.log)、[完整结果](../.local/template-consumer-yiU5Vz/output/template-result.json)。这项检查没有执行三个生成应用的 Rust / NSIS 构建。
+- 在实际安装的单引号项目运行 `npm.cmd run desktop:build`，预期退出 **1**，实际 Tauri hook 明确拒绝，未开始 Vite / Rust 编译、未产生 EXE。[真实入口日志](../.local/round-1/output/generated-quote-preflight.log)。CLI 另输出 `Failed to parse version 2 for crate tauri` 的版本探测信息，随后仍进入 hook；此结果只证明提前拒绝。名称与参数专项 **10/10** 覆盖配置合并、字符串 / 数组目标、重复 / 附着 / 多值参数、非 Windows 和仅 EXE 路径。[专项日志](../.local/round-1/output/names-tests.log)。
+- 使用本机 MakeNSIS **v3.08** 和当前 CLI **2.8.4** 构建生成的 `utils.nsh` 最小复现：普通 / 中文名称宏编译退出 **0**，含单引号退出 **1**，仍报 `NSISCOMCALL requires 4 parameter(s), passed 7`。宏文件 SHA-256 与本轮正式 Lab 构建后的文件一致；未运行探针安装程序。此项证明限制仍存在，不声称底层转义已修复。[结果](../.local/round-1/output/nsis-name-probe.json)。
+- 现有页面浏览器回归 **28/28**（`current-ui` / `workbench`）；隔离 Chromium 检查版本页命令与上下滚动，以及列表、详情、设置、新建弹窗的明暗主题，1280 / 960 宽下无 pageerror 或横向溢出。版本页截图已复核，无产品 CSS / 字体覆盖。[E2E](../.local/round-1/output/e2e.log)、[页面检查](../.local/round-1/output/page-check.json)。
+- 正式 `npm.cmd run desktop:build` 退出 **0**，Rust release **15.14s**，NSIS x64 成功。正式 [EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe) 于 **18:41:00 +08:00** 更新，**9,032,704 字节**，SHA-256 `87f27476984d1f5ef69bd7a753106a2abac7ab69e51fa9590c3c3fe73f7a5fbf`；NSIS 安装包于 **18:41:03 +08:00** 更新，**2,027,202 字节**。构建前未发现运行中的本工程实例，无需终止。[构建日志](../.local/round-1/output/desktop-build.log)、[产物摘要](../.local/round-1/output/desktop-artifacts.json)。后续仅修改交付脚本、文档及测试，最终 verify 的 Lab JS / CSS 文件名与本次桌面构建一致。
+
+未使用 Computer Use，未操作原生 WebView2、DPI、读屏器或安装 / 卸载，未重跑全量 E2E 或合成版本升级回退。保留正式构建的 `STATIC_VCRUNTIME` 与 `__TAURI_BUNDLE_TYPE` 既存警告。未发布新组件包或升级真实消费项目；固定 0.2.0 归档 SHA-256 仍为 `2943c60f37cd00f9170796558538a91d9c1f27f2e47d7ff60fd7369852b958aa`。验收入口：正式 EXE → **版本与交接**。第一轮未新增基础控件，第二轮尚未开始。
+
+## 2026-10-23 · Notice 手动关闭与项目页体验（此前实际执行）
 
 移除实验室分类容器的浅灰长线，保留 TabBar 选中短线。“所有项目”新增“体验 Notice”，在列表上方显示持续的本地数据说明；没有自动关闭计时，重复点击不叠加，搜索、排序、分页、保存结果及切页再返回都保留，点击 × 后返回入口焦点。演示状态不写存档，与真实持久错误独立；刷新 / 重启后重新开始。公共 Notice 兼容扩展 `onDismiss` / `dismissLabel` / `NoticeProps`，父组件决定关闭是否生效；实验室补充同一组件的交互示例与代码。
 

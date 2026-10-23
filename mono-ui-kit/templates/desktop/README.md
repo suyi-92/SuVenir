@@ -17,7 +17,9 @@ npm run app:create -- my-app ./releases/mono-ui-core-0.2.0.tgz --display-name "�
 
 机器项目名为 2–49 位小写字母、数字或连字符，字母开头，不能是 Windows 保留设备名。显示名称支持中文、空格、`&`、单引号和中文引号；受 Tauri 产品名与 Windows 文件名限制，不接受 `/ \ : * ? " < > |`、控制字符、首尾空白或结尾句点。应用标识使用以点分隔的反向域名形式，仅含字母、数字、连字符和点。Rust 库名将机器项目名中的 `-` 换为 `_` 并加 `_lib`，`main.rs` 同步引用。
 
-已知 Windows 交付限制：当前 Tauri 工具链未正确处理显示名中的 ASCII 单引号。包含 `'` 时，页面和 EXE 可生成，但 EXE 资源中的产品名多出转义反斜线，NSIS 安装包构建失败（快捷方式宏 `NSISCOMCALL` 参数数量错误）。Windows 成品请使用不含 ASCII 单引号的显示名，例如 `苏忆“工作台”`；生成器不会静默更改名称。此限制不影响机器名对应的 EXE 文件名。
+已知 Windows 交付限制：当前固定的 Tauri CLI 2.8.4 未正确处理显示名中的 ASCII 单引号。包含 `'` 时，生成器原样保留名称并输出警告；页面和 EXE 可生成，但 EXE 资源中的产品名可能多出转义反斜线，NSIS 安装包的快捷方式宏 `NSISCOMCALL` 会失败。Windows 成品请自行选择不含 ASCII 单引号的显示名，例如 `苏忆“工作台”`。此限制不影响机器名对应的 EXE 文件名，前置检查不表示底层已经修复。
+
+生成项目的 `npm run desktop:build` 使用 Tauri 的 `beforeBuildCommand` 在网页与 Rust 编译前检查 Windows NSIS 名称，不支持时明确拒绝。检查使用模板的 JSON 基础/Windows 配置与 Tauri 已解析的 `--config` 覆盖，并按实际目标平台、`--bundles` 和 `--no-bundle` 判断；配置解析及其他构建参数仍交给 Tauri。仅验证网页使用 `npm run verify`；仅生成 EXE 使用 `npm run desktop:build:exe`，仍会提示 Windows 产品资源名称的限制，不生成安装包。使用这两个 npm 桌面入口传递构建参数；直接运行 Tauri 无法向预检传递 CLI 的 bundle 选择。
 
 生成后进入项目，首次运行 `npm install` 生成锁文件，再执行 `npm run verify` 和 `npm run dev`；已有锁文件的后续安装使用 `npm ci`。Windows 上可运行 `npm run desktop:dev` 或 `npm run desktop:build`，需要 Rust/MSVC、Windows SDK 和 WebView2。网页运行、桌面构建与原生窗口验证分别完成。
 

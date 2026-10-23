@@ -12,7 +12,8 @@ export function packageGuideline(file, text) {
     text = text.replace('[工程 README](../README.md)', '[组件包入口](../../README.md)');
   }
   if (file === 'VERSIONING.md') {
-    text = text.replace('[VALIDATION.md](VALIDATION.md)', 'VALIDATION.md（源码仓库专属，未随包提供）');
+    text = text.replaceAll('[VALIDATION.md](VALIDATION.md)', 'VALIDATION.md（源码仓库专属，未随包提供）');
+    text = text.replaceAll('(../packages/core/CHANGELOG.md)', '(../../CHANGELOG.md)');
   }
   if (file === 'FILES.md' || file === 'WORKFLOW.md') {
     text = text.replace(/\[([^\]]+)\]\(\.\.\/\.\.\/AGENTS\.md\)/g, '$1（源码仓库专属，未随包提供）');

@@ -14,6 +14,7 @@ async function fixture(t) {
   await fs.mkdir(guidelines, {recursive: true});
   await fs.mkdir(path.join(pkg, 'docs'));
   await fs.writeFile(path.join(pkg, 'README.md'), '# Package');
+  await fs.writeFile(path.join(pkg, 'CHANGELOG.md'), '# Changelog');
   await fs.writeFile(path.join(pkg, 'docs/API.md'), '# API');
   return {directory, pkg, guidelines};
 }
@@ -30,6 +31,7 @@ test('packaged guidelines rebase package links and label repository-only materia
   const versioning = await fs.readFile(path.join(guidelines, 'VERSIONING.md'), 'utf8');
   assert.match(versioning, /VALIDATION\.md（源码仓库专属，未随包提供）/);
   assert.doesNotMatch(versioning, /\]\(VALIDATION\.md\)/);
+  assert.match(versioning, /\]\(\.\.\/\.\.\/CHANGELOG\.md\)/);
   const sourceReview = await fs.readFile(path.join(root, 'docs/visual-review.json'), 'utf8');
   const review = JSON.parse(packageGuideline('visual-review.json', sourceReview));
   assert.equal(review.status, JSON.parse(sourceReview).status);

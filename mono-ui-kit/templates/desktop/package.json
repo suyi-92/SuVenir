@@ -11,7 +11,8 @@
     "build": "tsc --noEmit && vite build",
     "verify": "node scripts/check-ui.mjs && npm run build",
     "desktop:dev": "tauri dev",
-    "desktop:build": "tauri build"
+    "desktop:build": "node scripts/build-desktop.mjs",
+    "desktop:build:exe": "node scripts/build-desktop.mjs --no-bundle"
   },
   "dependencies": {
     "@mono-ui/core": "file:vendor/mono-ui-core-0.2.0.tgz",

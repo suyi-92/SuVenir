@@ -8,7 +8,9 @@
 需要指定 worker 时核对日志中的实际数量；本机 PowerShell 的 npm 入口曾吞掉转发参数，本轮 `npm.cmd run test:e2e -- --workers=4` 已确认正确转发，也可直接运行 `node node_modules/@playwright/test/cli.js test --workers=4`。4 worker 是本轮全套回归的执行配置，不是新的全局限制。
 `npm run desktop:dev` / `npm run desktop:build`：Windows 工具链下验证原生应用。
 
-`npm.cmd run test:template -- ./releases/mono-ui-core-0.2.0.tgz`：使用指定真实包、实际生成器和完整 desktop 模板，在 `.local/template-consumer-*` 内生成不同名称的隔离应用，首次安装、verify 并启动页面；检查机器名/显示名/标识、实际运行版本、固定依赖、锁文件、ui-system.json、vendor 归档与 SHA-256 一致及已有目标保护。`test:package` 同时用合成固定包调用此流程，保留原安装/升级/回退检查；最终正式包需显式再执行本命令。Windows 生成应用构建独立执行，结果不代表原生操作或安装验收。
+`npm.cmd run test:template -- ./releases/mono-ui-core-0.2.0.tgz`：使用指定真实包、实际生成器和完整 desktop 模板，在 `.local/template-consumer-*` 内生成普通、中文及含 ASCII 单引号名称的隔离应用，首次安装、verify 并启动页面；检查机器名/显示名/标识、实际运行版本、固定依赖、锁文件、ui-system.json、vendor 归档与 SHA-256 一致及已有目标保护。单引号名称保留原文并输出生成警告；通过生成项目的预检脚本分别断言 Windows NSIS 放行/拒绝及文件不变，这一步不运行 Rust 或 NSIS。`test:package` 同时用合成固定包调用此流程，保留原安装/升级/回退检查；最终正式包需显式再执行本命令。Windows 生成应用构建独立执行，结果不代表原生操作或安装验收。
+
+`tests/desktop-name.test.mjs` 检查构建名称预检的目标平台、基础/Windows/CLI 配置合并、NSIS 选择、仅 EXE 分支及参数转发；使用隔离夹具和最小 CLI 替身验证传参与判断，不能代替真实 Tauri 构建。`tests/create-app.test.mjs` 同时检查三类名称、生成提示、已有目标及预检拒绝时保留原文件。
 
 `npm run build:ui` 先清理本工程 `packages/core/dist`，再编译 JS / 类型并复制 CSS 与规范；路径以脚本位置为准，拒绝清理被链接或重解析到其他位置的组件目录。`copy-assets.mjs` 只复制资源，不负责清理过期 JS / 类型，完整构建应使用 `build:ui`。
 
