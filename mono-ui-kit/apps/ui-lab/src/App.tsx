@@ -20,6 +20,7 @@ export function App(){return <ThemeProvider><TooltipProvider><ToastProvider><Wor
 function Workbench(){
  const {toast,dismiss}=useToast();
  const copyToast=useRef('');
+ const recordsToast=useRef('');
  const [copyError,setCopyError]=useState<ProjectRecord|null>(null);
  const [view,setView]=useState<View>('projects');
  const [recordsLoad,setRecordsLoad]=useState(()=>loadRecords());
@@ -54,6 +55,8 @@ function Workbench(){
  };
  useEffect(()=>{const listener=(event:KeyboardEvent)=>{if((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='k'&&!document.querySelector('[role="dialog"][data-state="open"]')){event.preventDefault();setView('projects');setTimeout(()=>document.querySelector<HTMLInputElement>('input[type="search"]')?.focus(),0);}};window.addEventListener('keydown',listener);return()=>window.removeEventListener('keydown',listener);},[]);
  const persist=(next:ProjectRecord[])=>{
+  // A previous success must not remain visible if this write fails or is protected.
+  dismiss(recordsToast.current);recordsToast.current='';
   setRecords(next);
   // A deletion can remove the final row on this page. Converge here without
   // saving again or asking Pagination to own record/selection policy.
@@ -66,8 +69,11 @@ function Workbench(){
   }
   const saved=write(recordsStorageKey,next);
   setRecordsSaveFailed(!saved);
-  if(saved)setRecordsLoad({status:'ready',records:next});
-  feedback(saved?'已保存到此设备的本地示例数据。':'当前环境无法保存到本地；本次会话内仍可继续使用。',!saved);
+  if(saved){
+   setRecordsLoad({status:'ready',records:next});
+   setNotice('');
+   recordsToast.current=toast('已保存到此设备的本地示例数据。',{tone:'positive'});
+  }else feedback('当前环境无法保存到本地；本次会话内仍可继续使用。',true);
  };
  const reloadRecords=()=>{
   const loaded=loadRecords();

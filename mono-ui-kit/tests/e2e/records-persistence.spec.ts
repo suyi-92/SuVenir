@@ -22,12 +22,54 @@ async function failWrites(page:Page){
  });
 }
 const stored=(page:Page)=>page.evaluate(()=>JSON.parse(localStorage.getItem('mono-records-v1')??'[]') as {name:string;updated:string}[]);
+const savedMessage='已保存到此设备的本地示例数据。';
+const savedToast=(page:Page)=>page.locator('.ui-toast').filter({hasText:savedMessage});
 test.beforeEach(async({page})=>{await page.goto('/');});
 test('successful creation is durable after reload',async({page})=>{
- await create(page,'成功记录');await expect(page.getByText('已保存到此设备的本地示例数据。')).toBeVisible();
+ await create(page,'成功记录');await expect(savedToast(page)).toBeVisible();
  await expect(page.getByRole('button',{name:'重试保存记录'})).toHaveCount(0);
  await page.reload();await expect(page.getByRole('button',{name:'成功记录',exact:true})).toBeVisible();
 });
+
+for(const theme of ['light','dark'] as const){
+ test(`project save Toast closes manually or after five seconds without leaving an inline success / ${theme}`,async({page})=>{
+  await page.addInitScript(theme=>localStorage.setItem('mono-theme',theme),theme);
+  await page.clock.install({time:new Date('2026-10-23T12:00:00Z')});await page.clock.pauseAt(new Date('2026-10-23T12:00:01Z'));await page.reload();
+  const trigger=page.locator('.ui-page-header').getByRole('button',{name:'新建项目',exact:true});
+  await create(page,'手动关闭通知');await expect(savedToast(page)).toHaveAttribute('data-tone','positive');
+  // Flush the Dialog's deferred return focus and Toast's two-frame announcement.
+  await page.clock.runFor(34);
+  await expect(page.locator('.ui-notice').filter({hasText:savedMessage})).toHaveCount(0);await expect(trigger).toBeFocused();
+  await page.getByRole('button',{name:`关闭通知：${savedMessage}`,exact:true}).click();await expect(savedToast(page)).toHaveCount(0);await expect(trigger).toBeFocused();
+  await create(page,'键盘关闭通知');await page.clock.runFor(34);
+  await expect(page.getByRole('status').filter({hasText:savedMessage})).toHaveAttribute('aria-live','polite');
+  await page.keyboard.press('F8');await page.keyboard.press('Tab');await expect(savedToast(page)).toBeFocused();
+  await page.clock.runFor(6000);await expect(savedToast(page)).toBeVisible();
+  await page.keyboard.press('Escape');await expect(savedToast(page)).toHaveCount(0);await expect(trigger).toBeFocused();
+  await create(page,'自动关闭通知');await page.mouse.move(1,1);
+  await page.clock.runFor(4900);await expect(savedToast(page)).toBeVisible();
+  await page.clock.runFor(101);await expect(savedToast(page)).toHaveCount(0);
+  await expect(page.getByRole('button',{name:'自动关闭通知',exact:true})).toBeVisible();
+  expect((await stored(page)).map(record=>record.name).slice(0,3)).toEqual(['自动关闭通知','键盘关闭通知','手动关闭通知']);
+ });
+
+ test(`a later failed save removes stale success, keeps a persistent warning and notifies only after retry succeeds / ${theme}`,async({page})=>{
+  await page.addInitScript(theme=>localStorage.setItem('mono-theme',theme),theme);
+  await page.clock.install({time:new Date('2026-10-23T12:00:00Z')});await page.clock.pauseAt(new Date('2026-10-23T12:00:01Z'));await page.reload();
+  await create(page,'已成功保存');await expect(savedToast(page)).toBeVisible();
+  await failWrites(page);await create(page,'失败后重试保存');await expect(savedToast(page)).toHaveCount(0);
+  const warning=page.getByText('项目变更尚未保存到此设备',{exact:true}),retry=page.getByRole('button',{name:'重试保存记录',exact:true});
+  await expect(warning).toBeVisible();await expect(retry).toBeEnabled();
+  await page.clock.runFor(6000);await expect(warning).toBeVisible();
+  await page.locator('thead').getByRole('button',{name:/^项目名称，/}).click();await expect(warning).toBeVisible();
+  expect((await stored(page)).map(record=>record.name)).not.toContain('失败后重试保存');
+  await page.evaluate(()=>(window as typeof window & {recordWriteControl:{fail:boolean}}).recordWriteControl.fail=false);
+  await retry.click();await expect(warning).toHaveCount(0);await expect(retry).toHaveCount(0);await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(savedToast(page)).toBeVisible();await expect(page.locator('.ui-notice').filter({hasText:savedMessage})).toHaveCount(0);
+  await page.mouse.move(1,1);await page.clock.runFor(5001);await expect(savedToast(page)).toHaveCount(0);
+  await page.reload();await expect(page.getByRole('button',{name:'失败后重试保存',exact:true})).toBeVisible();await expect(warning).toHaveCount(0);
+ });
+}
 test('failed creation remains visibly unsaved after navigation and retries the latest collection',async({page})=>{
  await failWrites(page);await create(page,'失败后待保存');
  await expect(page.getByRole('button',{name:'重试保存记录'})).toBeVisible();

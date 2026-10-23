@@ -1,6 +1,17 @@
 # 当前验证状态
 
-## 2026-10-22 · 内部固定版本与独立应用模板（最新实际执行）
+## 2026-10-23 · 项目保存成功改为短时通知（最新实际执行）
+
+截图中的“已保存到此设备的本地示例数据。”原来是列表内持续显示的 Notice。本轮只在 UI Lab 的记录保存成功路径复用公共 positive Toast：右下显示，带 X，默认 5 秒关闭，悬停/聚焦/窗口失焦暂停；新建、删除和重试保存使用相同行为。下一次写入先撤回旧成功通知，失败仍保留未保存说明与重试入口。记录读取保护、恢复备份键、复制失败及设置提示继续使用既有流程，没有为 Notice 增加全局计时或改公共接口。
+
+- `npm.cmd run verify` 通过：类型、**83/83 Node 测试**、core/Lab 构建；严格归属检查通过。[verify](../.local/save-toast/output/verify.log)、[严格归属](../.local/save-toast/output/ownership-strict.log)。
+- 完整浏览器回归 **251/251（1.7m）**，无跳过或自动重试。新增明暗主题的 X/F8/Esc 关闭与回焦、聚焦暂停、5 秒关闭、成功转失败撤回旧消息、持久错误及重试成功；原详情、菜单、排序、分页和存储保护断言保留。专项首轮两项因测试暂停时钟未推进 Dialog 异步回焦失败，补上明确两帧推进后保留原回焦断言，最终全套通过。[E2E 日志](../.local/save-toast/output/e2e.log)。
+- 复核列表、详情、设置和新建弹窗明暗主题，以及 960×680 列表；截图为真实源码应用的隔离 Chromium，无字体或 CSS 覆盖，未发现文档横向溢出或 pageerror。[检查记录](../.local/save-toast/output/visual-check.json)、[浅色列表](../.local/save-toast/output/light-list-min.png)、[深色列表](../.local/save-toast/output/dark-list-min.png)。
+- `npm.cmd run desktop:build` 退出 **0**，Rust release **14.97s**，NSIS x64 成功。[EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe) **9,030,656 字节**（13:56:25 +08:00），[安装包](<../apps/ui-lab/src-tauri/target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>) **2,030,199 字节**（13:56:28 +08:00）。[构建日志](../.local/save-toast/output/desktop-build.log)、[产物摘要](../.local/save-toast/output/desktop-artifacts.json)。
+
+本轮没有改 core、依赖、版本或固定归档；`0.2.0` 包的 SHA-256 仍为 `2943c60f37cd00f9170796558538a91d9c1f27f2e47d7ff60fd7369852b958aa`，未重跑包消费。未使用 Computer Use，未做本轮 EXE 原生操作、DPI 或安装/卸载验收；构建保留既存 `STATIC_VCRUNTIME` 与 `__TAURI_BUNDLE_TYPE` 警告。请关闭旧程序后启动本轮 EXE，在“所有项目”新建一条测试记录，确认右下通知可点 X，也会在未悬停/聚焦时自动消失。
+
+## 2026-10-22 · 内部固定版本与独立应用模板（此前实际执行）
 
 内部组件版本固定为 **@mono-ui/core 0.2.0**，workspace、版本常量、Lab 精确依赖及相关锁条目同步；Lab 和生成应用自己的 npm/Cargo/Tauri 产品版本仍为 **0.1.0**，没有升级现有依赖或真实业务项目。生成器兼容旧调用，新增 `--display-name` 与 `--identifier`，分别配置机器名、显示名和应用身份；npm/Cargo/Rust 入口/默认 EXE、窗口/HTML/AppShell 品牌保持对应，已有目录拒绝覆盖。
 

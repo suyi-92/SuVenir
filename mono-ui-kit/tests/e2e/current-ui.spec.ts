@@ -55,7 +55,7 @@ for(const theme of ['light','dark'] as const){
    await page.getByRole('dialog',{name:'删除这个项目？',exact:true}).getByRole('button',{name:'确认删除',exact:true}).click();
    await expect(page.getByRole('dialog')).toHaveCount(0);await expect(page.getByRole('button',{name,exact:true})).toHaveCount(0);
    await expect(page.getByRole('button',{name:'新建项目',exact:true})).toBeFocused();
-   await expect(page.locator('.ui-notice[role="status"]')).toContainText('已保存');await page.reload();await expect(page.locator('tbody tr')).toHaveCount(7);
+   await expect(page.locator('.ui-toast-message')).toHaveText('已保存到此设备的本地示例数据。');await page.reload();await expect(page.locator('tbody tr')).toHaveCount(7);
    await expect(page.getByRole('button',{name,exact:true})).toHaveCount(0);
   });
   test('settings validation focuses the error and theme preview preserves the draft',async({page})=>{
