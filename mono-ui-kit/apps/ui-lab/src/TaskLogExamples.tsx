@@ -4,8 +4,8 @@ import {createTaskLogModel,filterTaskLogs,type LogFilter} from './task-log-model
 import './task-log-examples.css';
 
 /** This sample owns execution, operation identities, bounded logs and clipboard. */
-export function TaskLogExamples(){
- const {toast,dismiss}=useToast(),[model]=useState(()=>createTaskLogModel()),[state,setState]=useState(model.getSnapshot);
+export function TaskLogExamples({showcase=false}:{showcase?:boolean}={}){
+ const {toast,dismiss}=useToast(),[model]=useState(()=>{const next=createTaskLogModel();if(showcase)next.appendSynthetic(12);return next;}),[state,setState]=useState(model.getSnapshot);
  const [level,setLevel]=useState<LogFilter>('all'),[follow,setFollow]=useState(true),[size,setSize]=useState(42),[narrow,setNarrow]=useState(false),[dialog,setDialog]=useState(false);
  const [cancelFails,setCancelFails]=useState(false),[retryRequestFails,setRetryRequestFails]=useState(false),[retryOutcome,setRetryOutcome]=useState<'succeeded'|'failed'>('succeeded');
  const completionToast=useRef(''),streamRevision=useRef(state.streamRevision);
@@ -20,20 +20,21 @@ export function TaskLogExamples(){
  },[model,dismiss]);
  const selected=state.tasks.find(task=>task.id===state.selectedId)!,entries=filterTaskLogs(selected.entries,level),streamKey=`${selected.id}:attempt-${selected.attempt}:reset-${state.streamRevision}`;
  const copy=()=>void model.copy(level,text=>navigator.clipboard.writeText(text),count=>{dismiss(completionToast.current);completionToast.current=toast(`已复制当前筛选日志，共 ${count} 条。`,{tone:'positive'});});
- return <div data-testid="task-log-examples"><Panel title="模拟批处理任务与日志" description="三个有限合成任务，只更新本页内存；没有真实文件、网络、扫描或下载。离开分类即停止，返回恢复初始示例。"><Stack gap={5}>
+ const controls=<details className="lab-code-example" data-testid="task-log-controls"><summary>模拟结果与容量边界</summary><Stack gap={4}>
+   <Checkbox label="模拟取消请求失败" checked={cancelFails} onCheckedChange={value=>setCancelFails(value===true)}/>
+   <Checkbox label="模拟重试请求失败" checked={retryRequestFails} onCheckedChange={value=>setRetryRequestFails(value===true)}/>
+   <RadioGroup label="重试真正开始后的结果" value={retryOutcome} onValueChange={value=>setRetryOutcome(value as 'succeeded'|'failed')} options={[{value:'succeeded',label:'成功：完成五个步骤'},{value:'failed',label:'失败：第三步保持错误'}]}/>
+   <Inline gap={3} wrap><Button onClick={()=>model.appendSynthetic()}>追加 520 条合成日志</Button><Checkbox label="批处理使用 360px 窄容器" checked={narrow} onCheckedChange={value=>setNarrow(value===true)}/></Inline>
+   <Text size="small" tone="secondary">每个任务只保留当前尝试最近 500 条。重试请求失败保留旧流，真正开始才替换为新尝试。容量按钮只追加有限合成文本。</Text>
+  </Stack></details>;
+ return <div data-testid="task-log-examples"><Panel title="模拟批处理任务与日志" description={showcase?'准备、检查、等待三个合成任务。点击开始体验进度、失败重试与取消；查看切换当前尝试日志。':'三个有限合成任务，只更新本页内存；没有真实文件、网络、扫描或下载。离开分类即停止，返回恢复初始示例。'}><Stack gap={showcase?3:5}>
   <Inline gap={3} wrap>
    <Button variant="primary" onClick={()=>model.start()}>{state.started?'重新开始模拟批处理':'开始模拟批处理'}</Button>
    <ActionButton action="refresh" label="重置模拟批处理" onClick={()=>model.reset()}/>
    <Button onClick={()=>setDialog(true)}>打开批处理说明弹窗</Button>
   </Inline>
   <div role="status" aria-live="polite" aria-atomic="true" aria-label="批处理任务状态"><Text size="small">{state.announcement}</Text></div>
-  <details className="lab-code-example" data-testid="task-log-controls"><summary>模拟结果与容量边界</summary><Stack gap={4}>
-   <Checkbox label="模拟取消请求失败" checked={cancelFails} onCheckedChange={value=>setCancelFails(value===true)}/>
-   <Checkbox label="模拟重试请求失败" checked={retryRequestFails} onCheckedChange={value=>setRetryRequestFails(value===true)}/>
-   <RadioGroup label="重试真正开始后的结果" value={retryOutcome} onValueChange={value=>setRetryOutcome(value as 'succeeded'|'failed')} options={[{value:'succeeded',label:'成功：完成五个步骤'},{value:'failed',label:'失败：第三步保持错误'}]}/>
-   <Inline gap={3} wrap><Button onClick={()=>model.appendSynthetic()}>追加 520 条合成日志</Button><Checkbox label="批处理使用 360px 窄容器" checked={narrow} onCheckedChange={value=>setNarrow(value===true)}/></Inline>
-   <Text size="small" tone="secondary">每个任务只保留当前尝试最近 500 条。重试请求失败保留旧流，真正开始才替换为新尝试。容量按钮只追加有限合成文本。</Text>
-  </Stack></details>
+  {!showcase&&controls}
   <div className="lab-task-log-container" data-narrow={narrow||undefined}>
    <ResizablePanels primaryLabel="模拟任务主栏" secondaryLabel="当前尝试日志副栏" primarySize={size} onSizeChange={setSize}
     primary={<TaskList label="模拟批处理任务" tasks={state.tasks} onAction={(id,action)=>model.request(id,action,{cancelFails,retryRequestFails,retryOutcome})}/>}
@@ -50,6 +51,7 @@ export function TaskLogExamples(){
      <LogView label="当前尝试日志" streamKey={streamKey} entries={entries} follow={follow} onFollowChange={setFollow} discardedCount={selected.discardedCount} emptyMessage="当前尝试没有符合筛选的已保留日志。"/>
     </Stack>}/>
   </div>
+  {showcase&&controls}
   <Dialog open={dialog} onOpenChange={setDialog} title="批处理说明弹窗" description="此弹窗不会停止本页有效模拟；背景更新只修改任务和本地日志，不夺取弹窗焦点。"><Stack gap={4}><Text>这是应用层有限模拟，不包含调度器、真实系统调用或持久化。</Text><TextField label="批处理说明草稿" placeholder="后台进度和日志更新时保留焦点"/></Stack></Dialog>
   <details className="lab-code-example"><summary>查看任务与日志调用边界</summary><CodeBlock>{`<TaskList label="任务" tasks={acceptedTasks} onAction={requestAction} />
 <LogView label="当前尝试日志" streamKey={attemptKey}

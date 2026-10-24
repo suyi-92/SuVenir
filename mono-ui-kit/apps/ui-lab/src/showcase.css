@@ -1,0 +1,3 @@
+/* Showcase composition only; component appearance is provided by core. */
+.showcase-scene { min-width:0; }
+.showcase-scene > * { min-width:0; }

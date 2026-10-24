@@ -1,21 +1,20 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {
- ActionButton,AppShell,Badge,Button,CardGrid,Checkbox,CodeBlock,ConfirmDialog,ContextMenu,DataTable,DetailList,Dialog,Divider,DropdownMenu,
- EmptyState,Icon,IconButton,Inline,ItemIdentity,Notice,Page,PageHeader,Pagination,Panel,PatternCard,Popover,SearchField,
+ ActionButton,AppShell,Badge,Button,Checkbox,CodeBlock,ConfirmDialog,DetailList,Dialog,Divider,
+ EmptyState,Inline,Notice,Page,PageHeader,Pagination,Panel,Popover,SearchField,
  SegmentedControl,SelectField,SettingRow,Stack,TabBar,Text,TextArea,TextField,
  ThemeProvider,ToastProvider,Toggle,Toolbar,TooltipProvider,uiVersion,useTheme,useToast,
- type Column,type DataTableSort,type DataTableSorting,type MenuItem,type NavigationItem,type ThemeMode,
+ type DataTableSort,type NavigationItem,type ThemeMode,
 } from '@mono-ui/core';
 import {filterRecords,formatLocalDate,loadRecords,paginateProjectRecords,recordsStorageKey,restoreDefaultRecords,sortProjectRecords,validateName,type ProjectRecord} from './model.mjs';
 import {ComponentsPage} from './ComponentsPage.js';
+import {ShowcasePage,type ShowcaseTab} from './ShowcasePage.js';
+import type {LabJumpRequest} from './showcase-registry.js';
+import {ProjectList,optionalProjectColumns,statusLabel,statusTone,type ProjectColumnVisibility} from './ProjectList.js';
+export {ProjectList} from './ProjectList.js';
 import './lab.css';
 
 type View='projects'|'components'|'templates'|'versions'|'settings';
-type ProjectOptionalColumn='status'|'kind'|'updated';
-type ProjectColumnVisibility=Record<ProjectOptionalColumn,boolean>;
-const optionalProjectColumns=[{key:'status',label:'状态'},{key:'kind',label:'类型'},{key:'updated',label:'更新日期'}] as const;
-const statusLabel={active:'进行中',draft:'草稿',archived:'已归档'} as const;
-const statusTone={active:'positive',draft:'neutral',archived:'neutral'} as const;
 const read=(key:string)=>{try{return localStorage.getItem(key);}catch{return null;}};
 const write=(key:string,value:unknown)=>{try{localStorage.setItem(key,JSON.stringify(value));return true;}catch{return false;}};
 function loadPreferences(){try{const v=JSON.parse(read('mono-preferences')??'{}');return {workspace:typeof v.workspace==='string'?v.workspace:'个人工作区',compact:!!v.compact,showVersion:v.showVersion!==false};}catch{return {workspace:'个人工作区',compact:false,showVersion:true};}}
@@ -28,6 +27,12 @@ function Workbench(){
  const [noticeDemoOpen,setNoticeDemoOpen]=useState(false);
  const [copyError,setCopyError]=useState<ProjectRecord|null>(null);
  const [view,setView]=useState<View>('projects');
+ const [showcaseTab,setShowcaseTab]=useState<ShowcaseTab>('projects'),[catalogQuery,setCatalogQuery]=useState(''),[catalogGroup,setCatalogGroup]=useState('all');
+ const [labJump,setLabJump]=useState<LabJumpRequest|undefined>(),[returnToCatalog,setReturnToCatalog]=useState(false);
+ const jumpSequence=useRef(0);
+ const openShowcase=()=>{setLabJump(undefined);setReturnToCatalog(false);setShowcaseTab('projects');navigate('templates');};
+ const openExample=(request:Omit<LabJumpRequest,'requestId'>)=>{setLabJump({...request,requestId:++jumpSequence.current});setReturnToCatalog(true);navigate('components');};
+ const backToCatalog=()=>{setLabJump(undefined);setReturnToCatalog(false);setShowcaseTab('catalog');navigate('templates');};
  const [recordsLoad,setRecordsLoad]=useState(()=>loadRecords());
  const [records,setRecords]=useState<ProjectRecord[]>(()=>recordsLoad.records);
  const [recordsSaveFailed,setRecordsSaveFailed]=useState(false);
@@ -53,7 +58,7 @@ function Workbench(){
  const recordsIssue=recordsLoad.status==='invalid'||recordsLoad.status==='read-error'?recordsLoad:null;
  const selectedRecord=records.find(x=>x.id===selected);
  const nav:NavigationItem[]=[{id:'projects',label:'所有项目',icon:'grid',count:records.length},{id:'components',label:'组件实验室',icon:'layers'},{id:'templates',label:'界面模板',icon:'layout'},{id:'versions',label:'版本与交接',icon:'code'},{id:'settings',label:'设置',icon:'settings'}];
- const navigate=(id:string)=>{setView(id as View);setColumnsOpen(false);setNotice('');};
+ const navigate=(id:string)=>{setView(id as View);setColumnsOpen(false);setNotice('');if(id!=='components'){setLabJump(undefined);setReturnToCatalog(false);}};
  const feedback=(message:string,isError=false)=>{setNotice(message);setFailed(isError);};
  const copyProjectName=async(record:ProjectRecord)=>{
   dismiss(copyToast.current);setCopyError(null);
@@ -144,7 +149,7 @@ function Workbench(){
   if(notice)recordsNotice=<Notice tone={failed?'danger':'positive'}>{notice}</Notice>;
  }
  return <AppShell workspaceDescription="本地工作区" items={nav} activeId={view} onNavigate={navigate} workspace={preferences.workspace}>
-  {view==='projects'&&<Page><PageHeader title="所有项目" actions={<Inline gap={3} wrap><ActionButton action="create" onClick={()=>setCreateOpen(true)}/><Button ref={noticeDemoTrigger} icon="info" onClick={()=>setNoticeDemoOpen(true)}>体验 Notice</Button></Inline>}/>
+  {view==='projects'&&<Page><PageHeader title="所有项目" actions={<Inline gap={3} wrap><ActionButton action="create" onClick={()=>setCreateOpen(true)}/><Button icon="layers" onClick={openShowcase}>查看全部组件效果</Button><Button ref={noticeDemoTrigger} icon="info" onClick={()=>setNoticeDemoOpen(true)}>体验 Notice</Button></Inline>}/>
   <div className="lab-project-controls"><TabBar label="项目状态" value={status} onValueChange={changeStatus} items={[{value:'all',label:'全部项目',count:records.length},{value:'active',label:'进行中',count:records.filter(x=>x.status==='active').length},{value:'draft',label:'草稿',count:records.filter(x=>x.status==='draft').length},{value:'archived',label:'已归档'}]}/>
   <Toolbar trailing={<Inline gap={3} wrap><Popover open={columnsOpen} onOpenChange={setColumnsOpen} title="显示列" description="连续勾选需要显示的项目列。" trigger={<Button icon="sliders">显示列</Button>}><Stack gap={4}>
    {optionalProjectColumns.map(column=><Checkbox key={column.key} label={column.label} checked={columnVisibility[column.key]} onCheckedChange={checked=>setColumnVisibility(previous=>({...previous,[column.key]:checked===true}))}/>)}
@@ -167,12 +172,8 @@ function Workbench(){
     <Stack gap={2}><Text size="label">关于此项目</Text><Text size="small" tone="secondary">此记录用于预览项目界面，不会创建或删除电脑上的文件。</Text></Stack>
    </Stack>}
   </Dialog>
-  {view==='components'&&<ComponentsPage feedback={feedback} notice={notice}/>}
-  {view==='templates'&&<Page><PageHeader title="界面模板" description="不是重新搭一遍组件，而是复用已经打磨过的页面结构。"/><Stack gap={6}><CardGrid>
-   <PatternCard title="列表 / 详情" description="搜索、筛选与侧栏详情。适合文件、任务和内容管理。" kind="list" onOpen={()=>{setSelected(records[0]?.id??null);navigate('projects');}}/>
-   <PatternCard title="设置页面" description="分组表单、明暗主题与统一保存操作。" kind="settings" onOpen={()=>navigate('settings')}/>
-   <PatternCard title="操作弹窗" description="明确的输入、即时校验与一致的确认操作。" kind="dialog" onOpen={()=>setCreateOpen(true)}/>
-  </CardGrid><Panel title="让页面反过来完善组件" description="先在实际页面中验证，再把有共性的改进沉淀为组件接口。"><Inline gap={4}><Icon name="layers" size={24}/><Text tone="secondary">组件实验室、页面模板和业务界面，引用的是同一个 @mono-ui/core。</Text></Inline></Panel><Notice>模板缩略图是结构示意；点击后打开真实可操作的页面。视觉基准尚待你的确认。</Notice></Stack></Page>}
+  {view==='components'&&<ComponentsPage feedback={feedback} notice={notice} jumpRequest={labJump} onJumpConsumed={requestId=>setLabJump(current=>current?.requestId===requestId?undefined:current)} onReturnToCatalog={returnToCatalog?backToCatalog:undefined} onShowcase={openShowcase}/>}
+  {view==='templates'&&<ShowcasePage tab={showcaseTab} onTabChange={setShowcaseTab} query={catalogQuery} onQueryChange={setCatalogQuery} group={catalogGroup} onGroupChange={setCatalogGroup} onOpenExample={openExample} onOpenPage={target=>{if(target==='projects')setSelected(records[0]?.id??null);navigate(target);}} onOpenDialog={()=>setCreateOpen(true)}/>}
   {view==='settings'&&<SettingsPage value={preferences} persistedValue={persistedPreferences} saveFailed={preferenceSaveFailed} onSave={value=>{setPreferences(value);const ok=write('mono-preferences',value);if(ok)setPersistedPreferences(value);setPreferenceSaveFailed(!ok);feedback(ok?'设置已保存，所有页面已应用。':'设置已应用，但本地保存失败。',!ok);}} notice={notice} failed={failed}/>}
   {view==='versions'&&<Page narrow><PageHeader title="版本与交接" description="开发时联动，发布时固定，升级时可检查、可回退。"/><Stack gap={6}>
   <Panel title="当前运行方式"><DetailList items={[{label:'源码版本标记',value:<Badge>@mono-ui/core v{uiVersion}</Badge>},{label:'调试台依赖',value:'开发源码（Vite alias）'},{label:'当前源码能力',value:'第九轮 · TaskList / LogView / TreeView / PathField / ResizablePanels'},{label:'固定组件归档',value:'@mono-ui/core 0.4.0 · 能力到第九轮'},{label:'保留的历史归档',value:'0.3.0 · 前六轮；0.2.0 · 历史能力与回退'},{label:'视觉状态',value:<Badge>草案 · 未经用户确认</Badge>},{label:'Windows 验收',value:'EXE 构建、原生操作与安装验收分别记录'}]}/><Text tone="secondary">Lab 使用当前 0.4.1 维护源码（未归档），修补 TaskList 整批替换焦点回退。内部固定 0.4.0 汇总第七至九轮桌面扩展及全部保留能力，归档与元数据保持原字节；旧固定 0.3.0 和 0.2.0 同样保留。实际归档和验收结果见源码 docs/VALIDATION.md；本页仅展示静态版本与调用说明。</Text></Panel>
@@ -188,32 +189,6 @@ function Workbench(){
   </ConfirmDialog>
   <ConfirmDialog open={!!deleteTarget} onOpenChange={open=>{if(!open)setDeleteTarget(null);}} title="删除这个项目？" description="这会删除本地示例记录，不会删除任何电脑文件。" intent="delete" confirmLabel="确认删除" onConfirm={()=>{if(deleteTarget){persist(records.filter(x=>x.id!==deleteTarget.id));if(selected===deleteTarget.id)setSelected(null);}setDeleteTarget(null);}}><Text>“{deleteTarget?.name}”将从列表中移除。此操作无法在界面中撤销。</Text></ConfirmDialog>
  </AppShell>;
-}
-
-/** Page-level column configuration, reused by the real workbench and visual fixtures. */
-export function ProjectList({records,selectedKey,showVersion=true,columnVisibility,onOpen,onCopy,onDelete,empty,checkedKeys,onCheckedKeysChange,sort,onSortChange}:{records:ProjectRecord[];selectedKey?:string|null;showVersion?:boolean;columnVisibility?:Partial<ProjectColumnVisibility>;onOpen:(id:string)=>void;onCopy?:(record:ProjectRecord)=>void;onDelete?:(record:ProjectRecord)=>void;empty?:React.ReactNode;checkedKeys?:ReadonlyArray<string>;onCheckedKeysChange?:(keys:string[])=>void}&DataTableSorting) {
- const actions=new Map(records.map(row=>[row.id,[
-  {id:'view',label:'查看详情',icon:'arrow',onSelect:()=>onOpen(row.id)},
-  ...(onCopy?[{id:'copy',action:'copy' as const,label:'复制项目名称',onSelect:()=>onCopy(row)}]:[]),
-  ...(onDelete?[{id:'divider',type:'separator' as const},{id:'delete',action:'delete' as const,label:'删除项目',onSelect:()=>onDelete(row)}]:[]),
- ] satisfies MenuItem[]]));
- const tableColumns:Column<ProjectRecord>[]=[
-  {key:'name',heading:'项目名称',sortable:true,cell:row=><ItemIdentity title={row.name} description={row.description} icon={row.kind==='组件库'?'layers':'folder'} onOpen={()=>onOpen(row.id)}/>},
-  {key:'status',heading:'状态',width:116,cell:row=><Badge tone={statusTone[row.status]}>{statusLabel[row.status]}</Badge>},
-  {key:'kind',heading:'类型',width:144,hideBelow:'medium',cell:row=><Text size="small" tone="secondary">{row.kind}</Text>},
-  ...(showVersion?[{key:'version',heading:'UI 版本',width:104,hideBelow:'small' as const,cell:(row:ProjectRecord)=><Text size="mono" tone="secondary">v{row.version}</Text>}]:[]),
-  {key:'updated',heading:'更新日期',sortable:true,width:140,hideBelow:'medium',cell:row=><Text size="small" tone="muted">{row.updated.replaceAll('-','.')}</Text>},
-  {key:'actions',heading:'',width:64,align:'right',cell:row=><DropdownMenu trigger={<IconButton label={`更多操作：${row.name}`} icon="more" size="sm"/>} tooltip="项目操作：查看、复制名称或删除" items={actions.get(row.id)!}/>},
- ];
- const visibleColumns=tableColumns.filter(column=>!optionalProjectColumns.some(option=>option.key===column.key)||columnVisibility?.[column.key as ProjectOptionalColumn]!==false);
- // Only project header state; the Workbench retains its real sorting and row order.
- const sorting:DataTableSorting=onSortChange&&sort!==undefined?{sort:sort&&visibleColumns.some(column=>column.key===sort.columnKey)?sort:null,onSortChange}:{};
- const base={...sorting,rows:records,columns:visibleColumns,getKey:(row:ProjectRecord)=>row.id,selectedKey,empty,
-  renderRow:(row:ProjectRecord,element:React.ReactElement)=><ContextMenu trigger={element} label={`项目操作：${row.name}`} items={actions.get(row.id)!}/>,
- };
- return checkedKeys&&onCheckedKeysChange
-  ?<DataTable {...base} checkedKeys={checkedKeys} onCheckedKeysChange={onCheckedKeysChange} getRowLabel={row=>`选择 ${row.name}`} isRowCheckable={row=>row.status!=='archived'}/>
-  :<DataTable {...base}/>;
 }
 
 function CreateProjectDialog({open,onOpenChange,records,onCreate}:{open:boolean;onOpenChange:(value:boolean)=>void;records:ProjectRecord[];onCreate:(row:ProjectRecord)=>void}){

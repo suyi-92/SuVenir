@@ -1,6 +1,31 @@
 # 当前验证状态
 
-## 2026-10-24 · 0.4.1 维护源码：TaskList 整批替换焦点回退（最新实际执行）
+## 2026-10-24 · 组件展厅：四个交互场景与全组件图鉴（最新实际执行）
+
+从 `main / 8f3b432f37c0726f4e5cfac97dc8ee3b1d9ec931` 开始，实际 fetch 后与 origin/main 同步。保留已有总根 Prompt 与 `packages/core/.ui-history/`，不纳入本轮提交；只修改本工程 Lab 组合、回归、入口文档与本轮截图。维护源码/core/uiVersion/Lab 精确依赖保持 **0.4.1（未归档）**，Lab/模板产品版本保持 0.1.0；固定 0.2.0/0.3.0/0.4.0 的六份 tgz/元数据摘要不变，没有执行 ui:release、升级依赖、打标签、发布或操作真实消费项目。
+
+查看 **正式 EXE → 界面模板 → 项目工作台 / 参数与设置 / 资源浏览 / 任务与日志 / 全组件图鉴**，或在原项目页、实验室点击“查看全部组件效果”。启动仍默认原“所有项目”。项目场景有 28 条稳定内存记录与真实分页；参数保存快照、模拟路径、任务执行与剪贴板分别持有操作身份。重置/切换/离开只清理当前场景的内存、计时器与通知，不写项目/偏好存档，也不撤回其他页面通知。原 ProjectList 仅提取到应用层模块，App 兼容导出保留，没有 App→Showcase→App 循环。
+
+图鉴类型化清单与实际公开入口核对：**65 个运行时导出 = 58 个可视组件、布局原语与页面模式 + 7 个支撑 API**，无遗漏、额外项或重复。58 项均有真实可达实例或实际浮层入口；支持中英文检索、分组、精确挂载后聚焦及返回时保留检索。原八类实验室保持单分类挂载、普通切换回顶与清理规则。布局与原三张 PatternCard 展示真实组件，结构缩略图仍明确不作截图。
+
+| 本轮实际检查 | 结果与证据 |
+| --- | --- |
+| `npm.cmd run verify` | 最终退出 **0**；core/Lab 类型、**116/116 Node**、组件与 Vite 构建、26 个包内规范链接通过。[最终日志](../.local/component-showcase/output/verify-final.log) |
+| `node scripts/check-ui.mjs --strict` | 退出 **0**；没有另写公共控件、深层导入或控件皮肤覆盖。[日志](../.local/component-showcase/output/strict-final.log) |
+| 新场景与图鉴专项 | 新增 **25 项**用户流程回归；项目 5、参数 5、资源 4、图鉴 4、导航/隔离/任务 7。图鉴另与旧 lab-categories 合跑 **12/12**。修正下述回退问题后，旧 current-ui / project-context-menu / project-pagination 与新导航任务合跑 **51/51**，退出 **0**。[定向日志](../.local/component-showcase/output/focus-fix.log) |
+| `npm.cmd run test:e2e -- --workers=4` | 最终完整 **736/736（4.0m）**，退出 **0**，零重试、零跳过；保留原有回归与本轮 25 项新流程。[最终日志](../.local/component-showcase/output/e2e-final.log) |
+| 新回归严格 TypeScript | 退出 **0**；临时配置继承工程 strict/noUncheckedIndexedAccess，从公共 core 源码检查五份 showcase 回归。[日志](../.local/component-showcase/output/showcase-tests-typecheck.log) |
+| 画面与预览 | 真实完整应用的明暗 1280×880 共 **10 张页面 + 2 张浮层**；逐张查看。两主题五页各检查 960×680，共 20 组布局，无页面/控制台错误或整页横向溢出；12 张 PNG 尺寸与本地预览加载通过。[截图入口](../preview/component-showcase-20261024/index.html)、[采集](../.local/component-showcase/output/screenshots.json)、[覆盖与预览检查](../.local/component-showcase/output/coverage-preview-check.json) |
+| Windows 正式构建 | 最终 `npm.cmd run desktop:build` 退出 **0**；Rust release **15.22s**，正式路径 EXE 与 NSIS x64 均晚于最终构建开始时间。初次构建后修正项目页动作顺序，因此重新正式构建，以此次为交付结果。构建前未发现本工程桌面实例，无需终止进程。[日志](../.local/component-showcase/output/desktop-build.log)、[时间与摘要](../.local/component-showcase/output/desktop-artifacts.json) |
+
+首轮完整 E2E 实际 **726/736**，退出 1：新入口排在“新建项目”前，导致原删除目标消失后公共焦点回退选中新增入口，影响两主题的 10 项原项目用例。仅将“新建项目”保持为原第一操作，新展厅入口紧随其后；未修改共享回退逻辑、旧断言或增加重试。定向 51/51 通过后再完整复跑，首次日志和 trace 保留在 [首次日志](../.local/component-showcase/output/e2e-first.log)、[首次输出](../.local/component-showcase/e2e-first-results/)。另在开发复核中修正新项目场景关闭详情重挂表格的问题：稳定 SplitView 与表格实例，关闭回焦记录或搜索；新增真实 DOM/勾选/键盘回归。首屏调整只处理场景 Toolbar 排列与默认可选列，1280×880 分页实际在首屏内。
+
+- [正式 EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe)：9,084,928 字节，**2026-10-24 16:28:33 +08:00**，SHA-256 `f6b539af15e86fdce4409b009d24e16b9eae2cdc6e626fc2242c77858abc1a87`。
+- [NSIS 安装包](<../apps/ui-lab/src-tauri/target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>)：2,081,560 字节，**2026-10-24 16:28:36 +08:00**，SHA-256 `5c9f3d9931bbcce844d5b53888972a02753192e8752c0e19749d727fe23920f2`。
+
+没有启动或操作 EXE，没有使用 Computer Use；**Windows WebView2 交互、DPI、读屏器、真实中文输入法、安装卸载和签名均未验证**。浏览器路径/clipboard Promise 只证明隔离浏览器行为，截图与构建不表示用户视觉批准。保留 Vite 大 chunk、STATIC_VCRUNTIME 与 __TAURI_BUNDLE_TYPE 警告，未为消除警告升级工具链。本轮纯 Lab 组合，未重跑无关的包发布/历史升级消费。源码提交与推送结果见最终交付 SHA；本轮完成后等待用户看效果及源码复核。
+
+## 2026-10-24 · 0.4.1 维护源码：TaskList 整批替换焦点回退（此前实际执行）
 
 从 `main / 79ce836` 开始，fetch 后与 origin/main 同步。只修补 TaskList 的一个回退分支：更新前焦点属于旧任务按钮或行容器，旧顺序中没有任务存续、但新列表非空时，回到第一条新任务；新列表为空时继续使用命名空态。原有后继/前驱优先级、焦点归属和提交期间外部新焦点保护保留，无新公共接口或动作回调。没有改动任务执行、日志或 Lab 固定任务 ID 模型。
 

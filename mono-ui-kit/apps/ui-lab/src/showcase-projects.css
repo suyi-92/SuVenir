@@ -1,0 +1,8 @@
+/* Workbench composition only; controls keep the shared Mono UI appearance. */
+.showcase-projects { min-width:0; }
+.showcase-projects .ui-toolbar { padding-block:4px; }
+.showcase-projects .ui-toolbar-start { min-width:0; }
+.showcase-projects .ui-toolbar-start > .ui-field:first-child { width:250px; max-width:100%; }
+.showcase-project-options { margin-top:4px; }
+.showcase-project-options > summary { color:var(--ui-secondary); cursor:pointer; font-size:var(--ui-small-font); margin-bottom:12px; }
+@media(max-width:1050px) { .showcase-projects .ui-toolbar { flex-wrap:wrap; } }
