@@ -1,5 +1,6 @@
 import React from 'react';
 import {Button} from '../components.js';
+import {bindScrollArea} from '../scroll-area.js';
 
 export interface LogEntry {
  id:string;
@@ -31,6 +32,11 @@ function invalidIds(entries:readonly LogEntry[]){
 export class LogView extends React.Component<LogViewProps,State,Viewport|null> {
  state:State={readingHold:!this.props.follow};
  private region=React.createRef<HTMLDivElement>();
+ private scrollCleanup:(()=>void)|undefined;
+ private bindRegion=(node:HTMLDivElement|null)=>{
+  this.scrollCleanup?.();this.scrollCleanup=undefined;this.region.current=node;
+  if(node)this.scrollCleanup=bindScrollArea(node);
+ };
  private content=React.createRef<HTMLOListElement>();
  private lastView:Viewport|null=null;
  private readingHold=!this.props.follow;
@@ -206,7 +212,7 @@ export class LogView extends React.Component<LogViewProps,State,Viewport|null> {
     <div className="ui-log-summary"><span>{paused?'已暂停跟随 · 日志仍在接收':'正在跟随最新日志'}</span><span>显示 {invalid?0:entries.length} 条 · 容量已丢弃 {discarded} 条</span></div>
     <Button size="sm" onClick={this.toggleFollow}>{paused?'回到最新':'暂停跟随'}</Button>
    </div>
-   <div ref={this.region} role="region" aria-label={label} tabIndex={0} className="ui-log-region" onScroll={this.onScroll} onWheel={()=>this.beginIntent(true)} onKeyDown={this.onKeyDown}
+   <div ref={this.bindRegion} role="region" aria-label={label} tabIndex={0} className="ui-log-region" onScroll={this.onScroll} onWheel={()=>this.beginIntent(true)} onKeyDown={this.onKeyDown}
     onPointerDown={()=>{this.beginIntent();this.pointerReading=true;}} onPointerUp={()=>{this.pointerReading=false;}} onPointerCancel={()=>{this.pointerReading=false;}}>
     {invalid?<p className="ui-log-empty">日志数据无效，请提供唯一且非空的条目 ID。</p>:entries.length?<ol ref={this.content} className="ui-log-entries">{entries.map(entry=><li key={entry.id} data-log-id={entry.id} className="ui-log-entry" data-level={entry.level}>
      <div className="ui-log-metadata"><span>{entry.timestamp}</span><span>{levelLabel[entry.level]}</span></div><div className="ui-log-message">{entry.message}</div>

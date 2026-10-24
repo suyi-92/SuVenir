@@ -52,6 +52,19 @@ function Lifecycle(){
   <Dialog open={open} onOpenChange={setOpen} title="生命周期弹窗" footer={<ActionButton action="cancel" onClick={()=>setOpen(false)}/>}><Stack gap={4}>{fields('弹窗')}<Button onClick={()=>setOpen(false)}>关闭父弹窗</Button></Stack></Dialog>
  </Stack>;
 }
+function SharedScrollContract(){
+ const [mounted,setMounted]=useState(true),[version,setVersion]=useState(0);
+ return <Page><Stack gap={4}>
+  <Inline><Button onClick={()=>setMounted(value=>!value)}>切换共享滚动区</Button><Button onClick={()=>setVersion(value=>value+1)}>重渲染共享滚动区</Button></Inline>
+  {mounted&&<div role="region" aria-label="应用外层滚动区" className="ui-scroll-area" style={{height:180,overflow:'auto'}}>
+   <div style={{height:680,padding:12}}><Text>原生滚动区域 {version}</Text>
+    <div role="region" aria-label="应用内层滚动区" className="ui-scroll-area" style={{height:100,overflow:'auto'}}>
+     <div style={{height:500}}><TextField label="滚动区原生字段" defaultValue="保留输入值"/></div>
+    </div>
+   </div>
+  </div>}
+ </Stack></Page>;
+}
 function ScrollContract(){
  const [open,setOpen]=useState(false);
  const paragraphs=(prefix:string)=>Array.from({length:60},(_,index)=><Text key={index}>{prefix} {index+1}：共享 Page 的长内容保留正常滚动。</Text>);
@@ -189,5 +202,5 @@ function FeedbackContract(){
  const [mounted,setMounted]=useState(true);
  return <Stack gap={4}><Button onClick={()=>setMounted(value=>!value)}>切换通知 Provider</Button>{mounted&&<ToastProvider duration={Number(params.get('duration')??1000)}><FeedbackControls/></ToastProvider>}</Stack>;
 }
-const content=params.get('case')==='scroll'?<ScrollContract/>:<Page narrow><Panel title="共享组件行为夹具（非完整应用）">{params.get('case')==='field-typography'?<FieldTypographyContract/>:params.get('case')==='pagination'?<PaginationContract/>:params.get('case')==='feedback'?<FeedbackContract/>:params.get('case')==='context'?<ContextContract/>:params.get('case')==='overlays'?<OverlayContract/>:params.get('case')==='selection'?<SelectionContract/>:params.get('case')==='table-checking'?<TableCheckingContract/>:params.get('case')==='table-sorting'?<TableSortingContract/>:params.get('case')==='form'?<FormContract/>:params.get('case')==='lifecycle'?<Lifecycle/>:<Fields/>}</Panel></Page>;
+const content=params.get('case')==='scroll'?<ScrollContract/>:params.get('case')==='shared-scroll'?<SharedScrollContract/>:<Page narrow><Panel title="共享组件行为夹具（非完整应用）">{params.get('case')==='field-typography'?<FieldTypographyContract/>:params.get('case')==='pagination'?<PaginationContract/>:params.get('case')==='feedback'?<FeedbackContract/>:params.get('case')==='context'?<ContextContract/>:params.get('case')==='overlays'?<OverlayContract/>:params.get('case')==='selection'?<SelectionContract/>:params.get('case')==='table-checking'?<TableCheckingContract/>:params.get('case')==='table-sorting'?<TableSortingContract/>:params.get('case')==='form'?<FormContract/>:params.get('case')==='lifecycle'?<Lifecycle/>:<Fields/>}</Panel></Page>;
 createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><TooltipProvider>{content}</TooltipProvider></ThemeProvider></StrictMode>);

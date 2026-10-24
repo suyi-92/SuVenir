@@ -4,6 +4,7 @@ import {ActionButton,Notice} from '../components.js';
 import {cancelPendingEscape} from '../escape-cancellation.js';
 import {captureReturnFocus,restoreReturnFocus} from '../menu-focus.js';
 import {ModalScopeContext} from '../modal-scope.js';
+import {useScrollArea} from '../scroll-area.js';
 
 export interface ConfirmDialogProps {
  open:boolean;
@@ -20,6 +21,7 @@ export interface ConfirmDialogProps {
 /** A controlled request. The caller owns execution, errors and accepted closure. */
 export function ConfirmDialog({open,onOpenChange,title,description,confirmLabel,intent='confirm',onConfirm,busy=false,error,children}:ConfirmDialogProps){
  const content=useRef<HTMLDivElement>(null),cancel=useRef<HTMLButtonElement>(null);
+ const bodyScroll=useScrollArea<HTMLDivElement>();
  const returnFocus=useRef<ReturnType<typeof captureReturnFocus>>({target:null,scope:null});
  const wasBusy=useRef(false);
  useLayoutEffect(()=>{
@@ -41,7 +43,7 @@ export function ConfirmDialog({open,onOpenChange,title,description,confirmLabel,
    onEscapeKeyDown={event=>{cancelPendingEscape(event);if(busy)event.preventDefault();}}
    onCloseAutoFocus={event=>{event.preventDefault();restoreReturnFocus(returnFocus.current,content.current?.ownerDocument??document);}}>
    <header className="ui-dialog-header"><div><AlertDialogPrimitive.Title>{title}</AlertDialogPrimitive.Title><AlertDialogPrimitive.Description>{description}</AlertDialogPrimitive.Description></div></header>
-   <div className="ui-dialog-body ui-confirm-dialog-body">{children}{busy&&<p className="ui-confirm-dialog-status" role="status">处理中…</p>}{error&&<Notice tone="danger">{error}</Notice>}</div>
+   <div ref={bodyScroll} className="ui-dialog-body ui-confirm-dialog-body">{children}{busy&&<p className="ui-confirm-dialog-status" role="status">处理中…</p>}{error&&<Notice tone="danger">{error}</Notice>}</div>
    <footer className="ui-dialog-footer">
     <AlertDialogPrimitive.Cancel asChild><ActionButton ref={cancel} action="cancel" disabled={busy}/></AlertDialogPrimitive.Cancel>
     <ActionButton action={intent} label={confirmLabel} loading={busy} onClick={()=>{if(!busy)onConfirm();}}/>

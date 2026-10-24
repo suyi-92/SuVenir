@@ -1,6 +1,7 @@
 import React,{useEffect,useId,useLayoutEffect,useRef,useState} from 'react';
 import {Text} from '../components.js';
 import {useEscapeCancellation} from '../escape-cancellation.js';
+import {useScrollArea} from '../scroll-area.js';
 
 export type ResizablePanelsSize = {
  primarySize:number;
@@ -36,6 +37,7 @@ export function ResizablePanels({primary,secondary,primaryLabel,secondaryLabel='
  const [availableWidth,setAvailableWidth]=useState(0),[dragging,setDragging]=useState(false);
  const initialDefault=useRef(defaultPrimarySize);
  const root=useRef<HTMLDivElement>(null),separator=useRef<HTMLDivElement>(null),operation=useRef<Operation|null>(null);
+ const primaryScroll=useScrollArea<HTMLDivElement>(),secondaryScroll=useScrollArea<HTMLDivElement>();
  const pointerCleanup=useRef<()=>void>(()=>{}),mounted=useRef(false);
  const primaryId=`${useId()}-primary`,secondaryId=`${useId()}-secondary`;
  const validRange=Number.isFinite(minSize)&&Number.isFinite(maxSize)&&0<minSize&&minSize<=maxSize&&maxSize<100;
@@ -103,8 +105,8 @@ export function ResizablePanels({primary,secondary,primaryLabel,secondaryLabel='
  },[]);
  return <div className="ui-resizable-layout">
   <div ref={root} className="ui-resizable-panels" data-resizing={dragging||undefined} dir="ltr"
-   style={{gridTemplateColumns:`minmax(0,${display}fr) 16px minmax(0,${100-display}fr)`}}>
-   <div id={primaryId} className="ui-resizable-panel" data-panel="primary" role="region" aria-label={primaryLabel||'主栏'}>{primary}</div>
+   style={{gridTemplateColumns:`minmax(0,${display}fr) var(--ui-resizable-gutter) minmax(0,${100-display}fr)`}}>
+   <div ref={primaryScroll} id={primaryId} className="ui-resizable-panel" data-panel="primary" role="region" aria-label={primaryLabel||'主栏'}>{primary}</div>
    <div ref={separator} className="ui-resizable-separator" role="separator" tabIndex={0}
     aria-label={primaryLabel||'主栏'} aria-orientation="vertical" aria-controls={primaryId}
     aria-valuemin={minimum} aria-valuemax={maximum} aria-valuenow={display} aria-valuetext={`${display}%`} aria-disabled={blocked||undefined}
@@ -140,7 +142,7 @@ export function ResizablePanels({primary,secondary,primaryLabel,secondaryLabel='
     }}
     onKeyUp={event=>{if(operation.current?.kind==='keyboard'&&operation.current.key===event.key)finish();}}
     onBlur={()=>{if(operation.current?.kind==='pointer')cancel();else finish();}}/>
-   <div id={secondaryId} className="ui-resizable-panel" data-panel="secondary" role="region" aria-label={secondaryLabel}>{secondary}</div>
+   <div ref={secondaryScroll} id={secondaryId} className="ui-resizable-panel" data-panel="secondary" role="region" aria-label={secondaryLabel}>{secondary}</div>
   </div>
   {error&&<Text tone="secondary">ResizablePanels 配置错误：{error}</Text>}
  </div>;

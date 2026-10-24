@@ -1,8 +1,9 @@
-import React,{useRef} from 'react';
+import React,{useCallback,useRef} from 'react';
 import * as MenuPrimitive from '@radix-ui/react-context-menu';
 import {Icon} from '../icons.js';
 import {type MenuItem,resolveMenuAction} from '../menu-items.js';
 import {captureReturnFocus,focusEnteredAnotherDialog,registerMenuTrigger,restoreReturnFocus} from '../menu-focus.js';
+import {useScrollArea} from '../scroll-area.js';
 
 export type ContextMenuItem=MenuItem;
 export interface ContextMenuProps {
@@ -16,6 +17,8 @@ const nativeEditing='input,textarea,select,[contenteditable]:not([contenteditabl
 /** One real trigger element (including a table row); never wraps it in another DOM node. */
 export function ContextMenu({trigger,label,items,disabled=false,onOpenChange}:ContextMenuProps){
  const triggerRef=useRef<HTMLElement>(null);
+ const scrollRef=useScrollArea<HTMLDivElement>();
+ const bindContent=useCallback((node:HTMLDivElement|null)=>{scrollRef(node);registerMenuTrigger(node,triggerRef.current);},[scrollRef]);
  const returnFocus=useRef<ReturnType<typeof captureReturnFocus>>({target:null,scope:null});
  const props=trigger.props as {tabIndex?:number;disabled?:boolean;loading?:boolean};
  return <MenuPrimitive.Root onOpenChange={onOpenChange}>
@@ -27,7 +30,7 @@ export function ContextMenu({trigger,label,items,disabled=false,onOpenChange}:Co
    onContextMenu={event=>{
     returnFocus.current=captureReturnFocus(event.currentTarget);
    }}>{trigger}</MenuPrimitive.Trigger>
-  <MenuPrimitive.Portal><MenuPrimitive.Content ref={node=>{registerMenuTrigger(node,triggerRef.current);}} aria-label={label} className="ui-action-menu ui-context-menu" data-ui-menu-content="" data-ui-primitive="context-menu" collisionPadding={12} loop
+  <MenuPrimitive.Portal><MenuPrimitive.Content ref={bindContent} aria-label={label} className="ui-action-menu ui-context-menu" data-ui-menu-content="" data-ui-primitive="context-menu" collisionPadding={12} loop
    onCloseAutoFocus={event=>{
     event.preventDefault();
     const doc=triggerRef.current?.ownerDocument??document;

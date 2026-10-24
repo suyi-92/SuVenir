@@ -99,8 +99,9 @@
 以上两组件为第七轮新增，纳入内部固定 **0.4.0**，旧固定 0.3.0 不含它们。Lab 使用源码，独立应用须明确选择或升级固定归档。
 AppShell、Page、PageHeader、Toolbar、DataTable<T>、ItemIdentity、SplitView、DetailHeader、DetailList、SettingRow。SettingRow 将控件与标签行对齐，说明保留在标签下方。
 Page 默认随文档内容滚动，单独导入共享 CSS 不会锁定 body。AppShell 是明确的桌面宿主：自身限制在视口内，由 `.ui-main` 滚动长 Page，顶栏与侧栏保持原位；消费页面无需再给 body 添加 overflow:hidden。Dialog 继续由 Radix 在打开期间锁定背景，长内容仅在弹窗 body 中滚动，关闭后恢复原滚动方式。公共 props 不变。
-AppShell 主内容区保留原生滚动，滚动条使用独立灰色参数，平时透明，实际滚动时以 160ms 淡入，最后一次滚动后 500ms 开始以 160ms 淡出；新滚动可中断淡出并恢复显示。显隐保留滚动槽宽度，滚轮、键盘和拖动继续可用。嵌套区域滚动不点亮主滚动条；系统高对比度模式保留系统滚动条，减少动态效果时直接切换显隐。
-Chrome/WebView2 的普通、悬停、按下和拖动状态使用相同灰度，通过原生滚动条皮肤避免系统交互态自动压黑；其他引擎保留标准滚动条颜色实现。
+共享滚动区使用同一控制器和原生皮肤：AppShell/导航、TreeView、LogView、ResizablePanels 两栏、Dialog/ConfirmDialog、Popover/Combobox、Tabs 标签条、DataTable、CodeBlock、Toast、TextArea 和操作菜单均接入；Page 与 ThemeProvider 同时处理独立文档滚动。每个区域独立以 160ms 淡入，最后一次滚动后 500ms 开始以 160ms 淡出，新滚动可反向恢复；嵌套区域仅点亮实际滚动的区域。保留原生滚轮、键盘、拖动、编辑和既有 overflow/布局，高对比使用系统样式，减少动态效果直接切换。SelectField 的 Radix Viewport 继续使用原有隐藏滚动条与上下滚动按钮。
+页面自有滚动容器可在 ThemeProvider 内追加公开 CSS 行为标记 `ui-scroll-area`，例如 `<div className="result-preview ui-scroll-area">…</div>`；尺寸与 overflow 由原布局决定，页面复用共享计时与皮肤。独立 core 组件自行绑定，不要求额外 Provider。多区域、多个 Page/Provider 及 Portal 共用一份文档监听，释放时按实际绑定清理。此行为自当前 0.4.1 维护源码提供，旧固定归档不变。
+Chrome/WebView2 的普通、悬停、按下和拖动状态使用相同灰度，避免系统交互态自动压黑；其他引擎保留标准滚动条颜色实现。
 PatternCard 是模板入口的结构缩略图，不是产品截图。CodeBlock/SwatchGrid 用于调试展示。
 
 ## 相同功能，唯一实现

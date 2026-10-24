@@ -7,6 +7,7 @@ import {Spinner} from './extensions/Spinner.js';
 import {Field,type FieldProps} from './field.js';
 import {cancelPendingEscape} from './escape-cancellation.js';
 import {ModalScopeContext,modalSelector} from './modal-scope.js';
+import {retainScrollAreas,useScrollArea} from './scroll-area.js';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 export type ButtonProps = Omit<React.ComponentPropsWithRef<'button'>, 'className' | 'style'> & {
@@ -64,7 +65,9 @@ export function SearchField({value,onValueChange,placeholder='搜索项目…',s
  return <TextField label={label} hideLabel icon="search" type="search" value={value} placeholder={placeholder} onChange={e=>onValueChange(e.target.value)} trailing={value?<IconButton label="清除搜索" icon="close" size="sm" onClick={event=>{onValueChange('');event.currentTarget.closest('.ui-input-wrap')?.querySelector('input')?.focus();}}/>:shortcut?<kbd className="ui-keycap">{shortcut}</kbd>:undefined}/>;
 }
 export function TextArea({label,description,error,hideLabel,id,required,'aria-describedby':describedBy,...props}:Omit<React.TextareaHTMLAttributes<HTMLTextAreaElement>,'className'|'style'>&FieldProps) {
- return <Field {...{label,description,error,hideLabel,id,required}} aria-describedby={describedBy}>{attributes=><textarea {...props} {...attributes} aria-invalid={attributes['aria-invalid']??props['aria-invalid']} required={required} ref={node=>syncAutofocus(node,props.autoFocus)} className="ui-input ui-textarea"/>}</Field>;
+ const scrollRef=useScrollArea<HTMLTextAreaElement>();
+ const bind=useCallback((node:HTMLTextAreaElement|null)=>{scrollRef(node);syncAutofocus(node,props.autoFocus);},[scrollRef,props.autoFocus]);
+ return <Field {...{label,description,error,hideLabel,id,required}} aria-describedby={describedBy}>{attributes=><textarea {...props} {...attributes} aria-invalid={attributes['aria-invalid']??props['aria-invalid']} required={required} ref={bind} className="ui-input ui-textarea"/>}</Field>;
 }
 export type SelectFieldProps=FieldProps&{value:string;onValueChange:(value:string)=>void;options:ReadonlyArray<{value:string;label:string;disabled?:boolean}>;disabled?:boolean;placeholder?:string;name?:string;autoFocus?:boolean;form?:string};
 // React scope survives Popover portals; a non-modal panel is not a boundary for
@@ -152,6 +155,7 @@ export function TabBar<T extends string>({label,items,value,onValueChange}:{labe
 }
 
 export function Dialog({open,onOpenChange,title,description,children,footer,placement='center'}:{open:boolean;onOpenChange:(v:boolean)=>void;title:string;description?:string;children:React.ReactNode;footer?:React.ReactNode;placement?:'center'|'side'}) {
+ const bodyScroll=useScrollArea<HTMLDivElement>();
  const ref=useRef<HTMLDivElement>(null), returnFocus=useRef<ReturnType<typeof captureReturnFocus>>({target:null,scope:null});
  const popoverBackdrop=useRef<Event|null>(null);
  useLayoutEffect(()=>{
@@ -173,7 +177,7 @@ export function Dialog({open,onOpenChange,title,description,children,footer,plac
    onOpenAutoFocus={event=>{const target=ref.current?.querySelector<HTMLElement>('[autofocus]:not(:disabled)');if(target){event.preventDefault();target.focus();}}}
    onCloseAutoFocus={event=>{event.preventDefault();restoreReturnFocus(returnFocus.current,ref.current?.ownerDocument??document);}}>
    <header className="ui-dialog-header"><div><DialogPrimitive.Title>{title}</DialogPrimitive.Title>{description&&<DialogPrimitive.Description>{description}</DialogPrimitive.Description>}</div><IconButton icon="close" label="关闭弹窗" onClick={()=>onOpenChange(false)}/></header>
-   <div className="ui-dialog-body">{children}</div>{footer&&<footer className="ui-dialog-footer">{footer}</footer>}
+   <div ref={bodyScroll} className="ui-dialog-body">{children}</div>{footer&&<footer className="ui-dialog-footer">{footer}</footer>}
   </DialogPrimitive.Content>
  </DialogPrimitive.Portal></ModalScopeContext.Provider></DialogPrimitive.Root>;
 }
@@ -197,6 +201,7 @@ export type ThemeMode='light'|'dark'|'system';
 type ThemeState={mode:ThemeMode;resolved:'light'|'dark';setMode:(value:ThemeMode)=>void};
 const ThemeContext=createContext<ThemeState|null>(null);
 export function ThemeProvider({children}:{children:React.ReactNode}) {
+ useLayoutEffect(()=>retainScrollAreas(document),[]);
  const [mode,setMode]=useState<ThemeMode>(()=>{try{const v=localStorage.getItem('mono-theme');return v==='dark'||v==='light'||v==='system'?v:'light';}catch{return 'light';}});
  const [systemDark,setSystemDark]=useState(()=>window.matchMedia('(prefers-color-scheme: dark)').matches);
  const resolved=mode==='system'?(systemDark?'dark':'light'):mode;

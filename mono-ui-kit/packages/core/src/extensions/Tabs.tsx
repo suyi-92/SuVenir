@@ -2,6 +2,7 @@ import React,{useLayoutEffect,useRef,useState} from 'react';
 import * as TabsPrimitive from '@radix-ui/react-tabs';
 import {Button} from '../components.js';
 import {FoldingFocusBoundary} from '../folding-focus.js';
+import {useScrollArea} from '../scroll-area.js';
 
 export interface TabsItem {value:string;label:string;content:React.ReactNode;disabled?:boolean}
 export interface TabsProps {
@@ -32,6 +33,7 @@ function Panel({item,active}:{item:TabsItem;active:boolean}){
 }
 /** Controlled horizontal content tabs. Arrow navigation never activates. */
 export function Tabs({label,value,onValueChange,items}:TabsProps){
+ const listScroll=useScrollArea<HTMLDivElement>();
  const counts=new Map<string,number>();
  for(const item of items)if(typeof item?.value==='string'&&item.value.trim()!=='')counts.set(item.value,(counts.get(item.value)??0)+1);
  const valid=items.filter(item=>typeof item?.value==='string'&&item.value.trim()!==''&&counts.get(item.value)===1&&typeof item.label==='string');
@@ -47,7 +49,7 @@ export function Tabs({label,value,onValueChange,items}:TabsProps){
   {root=><TabsPrimitive.Root ref={root} value={current===null?'':primitiveValue(current)} orientation="horizontal" activationMode="manual"
    className="ui-content-tabs" tabIndex={-1} role="group" aria-label={label}>
    {valid.length!==items.length&&<p className="ui-content-tabs-diagnostic">标签 value 必须是唯一的非空字符串，异常标签已排除。</p>}
-   <TabsPrimitive.List className="ui-content-tabs-list" aria-label={label} loop onFocusCapture={event=>{
+   <TabsPrimitive.List ref={listScroll} className="ui-content-tabs-list" aria-label={label} loop onFocusCapture={event=>{
     const target=event.target as HTMLElement,list=event.currentTarget;
     if(!target.hasAttribute('data-ui-tabs-trigger'))return;
     const bounds=list.getBoundingClientRect(),tab=target.getBoundingClientRect();

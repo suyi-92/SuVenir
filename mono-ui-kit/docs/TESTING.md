@@ -4,6 +4,8 @@
 
 本轮没有公共组件接口或版本变更，不触发新组件归档与真实消费项目升级。实际命令、数量和未覆盖范围只记在源码仓库的 `docs/VALIDATION.md`（不随固定组件包提供）。
 
+`shared-scroll-areas.spec.ts` 验证树内层、LogView、独立文档和页面显式 `ui-scroll-area` 标记共用控制器，包含嵌套独立计时、类组件重渲染/阅读位置、原生编辑、卸载清理与无双重根滚动槽。`shared-navigation-appearance.spec.ts` 检查 Tabs/Collapsible/Accordion 的透明选中/悬停反馈、真实键盘焦点及展厅组合；分栏继续由原鼠标、键盘、约束、稳定子树和资源场景回归验证。
+
 `field-alignment.spec.ts` 使用真实 native UA 文字框、Select Range 与 PNG 笔画检查单行基线，覆盖明暗、100/125/150% 像素比、标准/紧凑和中英混排；独立字体 probe 通过实际平台字体确认 Noto 可用时默认中文回退命中，并检查“继/续”字形。未安装 Noto 时仍检查真实兜底字体和两个完整 glyph。`auto-hide-scrollbar.spec.ts` 同时观测原生颜色过渡中间帧、500ms 后淡出与再次滚动反向恢复，保留拖动、高对比与减少动态效果检查。
 
 `resource-dialog.spec.ts` 在真实退出动画中逐帧检查资源表单、标题、底部、通知与取消时的外框尺寸，覆盖两主题、两窗口和关闭叉/取消/Escape/保存/重开；`auto-hide-scrollbar.spec.ts` 检查 AppShell 滚动条的默认隐藏、500ms 延迟与连续滚动续时、稳定宽度、滚轮/键盘/原生拖动、嵌套滚动隔离和系统高对比度模式。

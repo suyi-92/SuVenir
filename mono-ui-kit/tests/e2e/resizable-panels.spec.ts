@@ -29,7 +29,7 @@ test('percentage layout excludes separator, projects out-of-range size and never
  await expect(handle).toHaveAttribute('aria-valuenow','80');await expect(handle).toHaveAttribute('aria-valuemin','20');await expect(handle).toHaveAttribute('aria-valuemax','80');await expect(handle).toHaveAttribute('aria-orientation','vertical');
  const primary=page.getByRole('region',{name:'资源设置',exact:true});expect(await handle.getAttribute('aria-controls')).toBe(await primary.getAttribute('id'));
  const widths=await page.locator('.ui-resizable-panels').evaluate(element=>{const [left,bar,right]=Array.from(element.children).map(child=>child.getBoundingClientRect().width);return {left:left!,bar:bar!,right:right!,total:element.getBoundingClientRect().width};});
- expect(widths.bar).toBe(16);expect(widths.left/(widths.total-widths.bar)).toBeCloseTo(.8,3);expect(widths.left+widths.bar+widths.right).toBeCloseTo(widths.total,1);
+ expect(widths.bar).toBeGreaterThanOrEqual(24);expect(widths.left/(widths.total-widths.bar)).toBeCloseTo(.8,3);expect(widths.left+widths.bar+widths.right).toBeCloseTo(widths.total,1);
  await page.getByRole('button',{name:'普通重渲染 0'}).click();await expect(changes(page)).toHaveText('[]');await expect(commits(page)).toHaveText('[]');
  await handle.focus();await page.keyboard.press('ArrowLeft');await expect(handle).toHaveAttribute('aria-valuenow','79');await expect(changes(page)).toHaveText('[79]');await expect(commits(page)).toHaveText('[79]');
 });

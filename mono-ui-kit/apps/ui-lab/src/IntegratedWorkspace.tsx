@@ -94,7 +94,7 @@ function ProjectWorkspaceView({project,model,snapshot,data,onBack}:{project:Proj
    <Inline justify="between" wrap><Badge>{selected.kind==='json'?'JSON':'文本'} · {selected.content.length} 字符</Badge><Checkbox label="加入本次处理" checked={data.checkedResourceIds.includes(selected.id)} onCheckedChange={value=>checkResource(selected.id,value===true)}/></Inline>
    {selected.description&&<Text as="p" size="small" tone="secondary">{selected.description}</Text>}
    <PathField label="资源逻辑路径" value={selected.path} onValueChange={()=>{}} onBrowse={()=>{}} readOnly/>
-   <div className="iw-content-preview" aria-label="资源文本预览"><CodeBlock>{selected.content||'（空文本）'}</CodeBlock></div>
+   <div className="iw-content-preview ui-scroll-area" aria-label="资源文本预览"><CodeBlock>{selected.content||'（空文本）'}</CodeBlock></div>
    <TextArea label="预览备注" rows={2} value={selected.note} onChange={event=>model.updateResource(project.id,selected.id,{note:event.target.value})} placeholder="只属于这份资源的备注"/>
    <Inline justify="between" wrap><Text size="small" tone="muted">备注与资源一起保存</Text><ActionButton action="delete" emphasis="subtle" size="sm" label="删除此资源" onClick={()=>setDeleteIds([selected.id])}/></Inline>
   </>:<EmptyState title="选择一份资源" description="在左侧查看资源；勾选的内容会参与处理。"/>}
@@ -102,7 +102,7 @@ function ProjectWorkspaceView({project,model,snapshot,data,onBack}:{project:Proj
  const executionSummary=<aside className="iw-execution-summary"><Stack gap={5}>
   <div><Text size="small" tone="muted">执行摘要</Text><h2>生成资源清单</h2></div>
   <DetailList items={[{label:'当前项目',value:project.name},{label:'处理范围',value:`${selectedInputs.length} / ${data.resources.length} 份资源`},{label:'预计输出',value:`${data.draftConfig.prefix||'未命名'}.${data.draftConfig.format==='json'?'json':'md'}`}]}/>
-  {selectedInputs.length?<ul className="iw-input-list" aria-label="本次处理资源">{selectedInputs.map(resource=><li key={resource.id}><Text size="small">{resource.name}</Text><Badge>{resource.kind==='json'?'JSON 校验':'文本整理'}</Badge></li>)}</ul>:<Text as="p" size="small" tone="secondary">先回到资源页，勾选需要处理的内容。</Text>}
+  {selectedInputs.length?<ul className="iw-input-list ui-scroll-area" aria-label="本次处理资源">{selectedInputs.map(resource=><li key={resource.id}><Text size="small">{resource.name}</Text><Badge>{resource.kind==='json'?'JSON 校验':'文本整理'}</Badge></li>)}</ul>:<Text as="p" size="small" tone="secondary">先回到资源页，勾选需要处理的内容。</Text>}
   <Text as="p" size="small" tone="secondary">{data.draftConfig.mode==='trim'?'移除文本两端空白；':'保留原始文本；'}JSON 将校验语法。{data.draftConfig.includeSummary?'输出包含项目摘要与资源统计。':'输出仅保留资源清单。'}最多同时处理 {data.draftConfig.concurrency} 份资源。</Text>
   {startError&&<Notice tone="danger" title="尚未开始处理">{startError}</Notice>}
   {running&&<Notice tone="info" announce={false}>该项目仍有批次进行中。请在任务页查看或取消后再运行。</Notice>}
@@ -137,7 +137,7 @@ function ProjectWorkspaceView({project,model,snapshot,data,onBack}:{project:Proj
    {startError&&<Notice tone="danger" title="尚未开始处理">{startError}</Notice>}
    {retryBlocked&&activeRun.tasks.some(task=>task.status==='failed'||task.status==='cancelled')&&<Notice tone="info" announce={false}>{retryBlockedReason}</Notice>}
    <Text size="small" tone="secondary">本批次：{activeRun.resources.length} 份资源 · {activeRun.config.prefix} · {activeRun.config.format==='json'?'JSON':'Markdown'} · {activeRun.config.mode==='trim'?'整理空白':'保留原文'} · 并发 {activeRun.config.concurrency}。重试沿用本批次快照；修改后请新建运行。</Text>
-   <div className="iw-task-panels"><ResizablePanels primaryLabel="资源处理任务" secondaryLabel="任务日志与结果" primarySize={taskSize} minSize={30} maxSize={55} onSizeChange={setTaskSize} primary={<div className="iw-task-list"><TaskList label="资源处理任务" tasks={visibleTasks} onAction={(id,action)=>{if(action==='view'){model.selectTask(project.id,activeRun.id,id);setTaskPane('logs');}else model.requestTask(project.id,activeRun.id,id,action);}}/></div>} secondary={<div className="iw-run-details"><Stack gap={4}>
+   <div className="iw-task-panels"><ResizablePanels primaryLabel="资源处理任务" secondaryLabel="任务日志与结果" primarySize={taskSize} minSize={30} maxSize={55} onSizeChange={setTaskSize} primary={<div className="iw-task-list ui-scroll-area"><TaskList label="资源处理任务" tasks={visibleTasks} onAction={(id,action)=>{if(action==='view'){model.selectTask(project.id,activeRun.id,id);setTaskPane('logs');}else model.requestTask(project.id,activeRun.id,id,action);}}/></div>} secondary={<div className="iw-run-details"><Stack gap={4}>
     <SegmentedControl label="任务详情" value={taskPane} onValueChange={setTaskPane} options={[{value:'logs',label:'任务日志'},{value:'result',label:'生成结果'}]}/>
     {taskPane==='logs'&&selectedTask?<>
      <SelectField label="当前任务" value={selectedTask.id} onValueChange={id=>model.selectTask(project.id,activeRun.id,id)} options={activeRun.tasks.map(task=>({value:task.id,label:task.title}))}/>
@@ -147,7 +147,7 @@ function ProjectWorkspaceView({project,model,snapshot,data,onBack}:{project:Proj
     </>:taskPane==='result'?<>
      <div className="iw-section-heading"><h2>{activeRun.resultName}</h2><ActionButton action="copy" label={copyVisible.error?'重试复制结果':'复制完整结果'} size="sm" loading={copyVisible.pending} disabled={!activeRun.result} onClick={()=>void copy(activeRun.result,'完整结果')}/></div>
      {(activeRun.status==='failed'||activeRun.status==='cancelled')&&<Notice tone="warning" announce={false} title="本批次未全部完成">下方清单仅包含成功处理的资源。请检查失败或已取消的任务；重试使用原快照，修正输入后需新建运行。</Notice>}
-     {activeRun.result?<div className="iw-result" data-testid="workbench-result" aria-label="生成结果预览"><CodeBlock>{activeRun.result}</CodeBlock></div>:<EmptyState title={activeRun.status==='running'?'等待资源处理完成':'本批次没有生成结果'} description={activeRun.status==='running'?'处理完成后可在此预览并复制清单。':'查看任务错误，重试原快照或修正资源后重新运行。'}/>}
+     {activeRun.result?<div className="iw-result ui-scroll-area" data-testid="workbench-result" aria-label="生成结果预览"><CodeBlock>{activeRun.result}</CodeBlock></div>:<EmptyState title={activeRun.status==='running'?'等待资源处理完成':'本批次没有生成结果'} description={activeRun.status==='running'?'处理完成后可在此预览并复制清单。':'查看任务错误，重试原快照或修正资源后重新运行。'}/>}
     </>:null}
     {copyVisible.error&&<Notice tone="danger" title="复制未完成">{copyVisible.error}</Notice>}
    </Stack></div>}/></div>

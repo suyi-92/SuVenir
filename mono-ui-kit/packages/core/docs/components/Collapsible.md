@@ -5,6 +5,8 @@
 ## 当前需求
 展示可展开的单块高级选项。Radix Collapsible 1.2.1 提供 Disclosure 语义，共享 Button 和图标负责触发器；页面仍负责字段值和表单业务。现有代码展示的原生 details/summary 不需要替换。
 
+共享折叠触发器保留全宽命中区域，悬停和按下保持透明，通过文字与箭头反馈；键盘焦点有独立轮廓。Accordion 的折叠项复用同一规则。
+
 ## 接口
 公开 `Collapsible`、`CollapsibleProps`：`title:string`、`open:boolean`、`onOpenChange:(open:boolean)=>void`、`children:ReactNode` 必填，可选 `description:string`、`disabled:boolean`。不开放 className/style、默认值、forceMount 或 keepMounted。
 

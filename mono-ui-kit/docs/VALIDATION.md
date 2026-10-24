@@ -1,6 +1,19 @@
 # 当前验证状态
 
-## 2026-10-24 · 滚动条继续调浅并统一交互态（最新实际执行）
+## 2026-10-24 · 共享滚动区、标签页、折叠与分栏精修（最新实际执行）
+
+把原 AppShell 专属滚动计时迁为 core 的统一控制器与 `ui-scroll-area` 皮肤，覆盖树、日志、分栏、弹窗、通知、代码、输入、浮层、菜单和独立文档；Lab 六个现有局部滚动容器复用公开 CSS 标记，不复制计时或皮肤。各区独立 160ms 淡入/500ms 后淡出，嵌套仅处理实际滚动目标，绑定引用计数与活动区域卸载清理共用一套逻辑；保留原生 overflow、焦点、编辑与 LogView 阅读。Select 的 Radix 隐藏滚动条和上下按钮保留特例。没有新增公共运行时导出、组件发布或消费项目升级，源码仍为 0.4.1 未归档。
+
+共享 Tabs 去掉灰色选中块，使用透明文字/细底线和明确键盘焦点；Collapsible/Accordion 保留全宽点击但去掉整行灰色 hover/pressed。ResizablePanels 使用透明拖动槽、短双线把手与两侧留白，尺寸仍按真实槽宽测量，保留比例、拖动、键盘和稳定子树。修正适用于所有使用这些共享组件的页面。
+
+- `npm.cmd run verify` 退出 **0**，类型、**137/137 Node**、core/Lab 构建和 26 个包内规范链接通过；严格复用检查、新测试 TypeScript 与 diff 检查通过。[verify](../.local/shared-components-polish/output/verify.log)、[复用检查](../.local/shared-components-polish/output/ui-strict.log)。
+- 完整 E2E **792/792（5.0m）**，退出 **0**，无重试/跳过；含新共享滚动 5 项和导航外观 4 项，保留原有行为回归。分栏旧测试改为核对扩大后的命中槽下限，仍校验总宽/比例；页面滚动 owner 观测仅去掉新增行为类，仍要求唯一滚动 owner。[完整日志](../.local/shared-components-polish/output/e2e.log)。开发定向滚动 **19/19**、受影响浮层/树/日志等 **189/189**、导航 **44/44**、分栏/资源 **58/58** 均通过。
+- 最终实际展厅明暗 × 1280/960 检查资源树活动/停止、Tabs/焦点、折叠 hover、分栏拖动保留备注，另查两主题项目详情；无页面/控制台错误或整页溢出。树实际普通/悬停灰度为 RGB 193/153，660ms 后隐藏；详情关闭无额外根槽。[最终画面与检查](../.local/shared-components-polish/final-visual/checks.json)。
+- `npm.cmd run desktop:build` 退出 **0**，Rust release **24.56s**；正式 EXE **9,095,680 字节 / 20:59:19 +08:00**，NSIS x64 **2,094,533 字节 / 20:59:23 +08:00**，均晚于本次构建开始时间。[构建](../.local/shared-components-polish/output/desktop-build.log)、[产物时间与 SHA-256](../.local/shared-components-polish/output/desktop-artifacts.json)、[正式 EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe)。
+
+未使用 Computer Use 或操作 EXE；Windows WebView2、系统 DPI、真实输入法、读屏器、安装卸载及签名未验证。请查看“界面模板 → 参数与设置 / 资源浏览”，并在组件实验室或工作台复核同一组件效果；视觉仍待用户确认。
+
+## 2026-10-24 · 滚动条继续调浅并统一交互态（此前实际执行）
 
 主内容区滚动条改为浅色 `#c1c1c1` / 深色 `#999999`。实际 PNG 发现 Chromium 会把标准颜色在悬停/按下/拖动时由 193 压至约 142；现通过原生 thumb 皮肤与注册颜色变量统一这些状态，保留 160ms 淡入淡出、500ms 延迟、原生拖动和稳定滚动槽。非 WebKit 与系统高对比保留相应兜底。
 

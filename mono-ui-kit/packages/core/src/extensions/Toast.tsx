@@ -5,6 +5,7 @@ import {IconButton} from '../components.js';
 import {Icon} from '../icons.js';
 import {captureReturnFocus,restoreReturnFocus} from '../menu-focus.js';
 import {closedModalSelector,openModalSelector} from '../modal-scope.js';
+import {useScrollArea} from '../scroll-area.js';
 
 export type ToastOptions={tone?:'neutral'|'positive'};
 export interface ToastApi {
@@ -39,6 +40,7 @@ function ToastPresentation({id,message,tone='neutral',onClose,open,onExited}:Toa
 }
 
 export function ToastProvider({children,duration=5000}:ToastProviderProps){
+ const viewportScroll=useScrollArea<HTMLOListElement>();
  const [entries,setEntries]=useState<Entry[]>([]),current=useRef<Entry[]>([]),sequence=useRef(0);
  const [host,setHost]=useState<HTMLDivElement|null>(null);
  const savedFocus=useRef<ReturnType<typeof captureReturnFocus>>({target:null,scope:null}),returnPending=useRef(false);
@@ -108,7 +110,7 @@ export function ToastProvider({children,duration=5000}:ToastProviderProps){
  return <Context.Provider value={api}><ToastPrimitive.Provider duration={timeout} label="通知" announcerContainer={host??undefined}>
   {children}
   {entries.map(entry=><ToastPresentation key={entry.id} {...entry} onClose={()=>dismiss(entry.id)} onExited={()=>removeClosed(entry.id)}/>)}
-  {host&&createPortal(<ToastPrimitive.Viewport className="ui-toast-viewport" label="通知（按 {hotkey} 聚焦）" onFocusCapture={event=>{
+  {host&&createPortal(<ToastPrimitive.Viewport ref={viewportScroll} className="ui-toast-viewport" label="通知（按 {hotkey} 聚焦）" onFocusCapture={event=>{
    if(event.relatedTarget instanceof HTMLElement&&!event.currentTarget.contains(event.relatedTarget))savedFocus.current=captureReturnFocus(event.relatedTarget);
   }}/>,host)}
  </ToastPrimitive.Provider></Context.Provider>;

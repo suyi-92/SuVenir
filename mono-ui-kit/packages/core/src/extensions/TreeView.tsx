@@ -1,5 +1,6 @@
 import React,{useEffect,useId,useMemo,useRef,useState} from 'react';
 import {Icon} from '../icons.js';
+import {useScrollArea} from '../scroll-area.js';
 
 export interface TreeViewNode {
  id:string;
@@ -79,6 +80,7 @@ class TreeFocusBoundary extends React.Component<FocusProps,Record<string,never>,
 /** Controlled, single-select in-memory tree. Navigation never changes selection. */
 export function TreeView({label,nodes,expandedIds,onExpandedChange,selectedId,onSelectedChange,emptyMessage='暂无资源'}:TreeViewProps){
  const index=useMemo(()=>indexNodes(nodes),[nodes]),root=useRef<HTMLDivElement>(null),instance=useId();
+ const scrollRef=useScrollArea(root);
  const [focusedId,setFocusedId]=useState<string|null>(null),composing=useRef(false);
  const prefix=useRef(''),timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
  const clearPrefix=()=>{prefix.current='';if(timer.current!==undefined)clearTimeout(timer.current);timer.current=undefined;};
@@ -157,7 +159,7 @@ export function TreeView({label,nodes,expandedIds,onExpandedChange,selectedId,on
  });
  const hasItems=visible.length>0,descriptionId=`${instance}-tree-empty`;
  return <TreeFocusBoundary root={root} index={index} visible={visible} entryId={entryId}>
-  <div ref={root} className="ui-tree" role={hasItems?'tree':'group'} aria-label={label} dir="ltr"
+  <div ref={scrollRef} className="ui-tree" role={hasItems?'tree':'group'} aria-label={label} dir="ltr"
    aria-describedby={hasItems?undefined:descriptionId} tabIndex={hasItems?-1:0}
    onFocusCapture={event=>{if(event.target!==event.currentTarget)setFocusedId((event.target as HTMLElement).getAttribute('data-tree-id'));}}
    onBlurCapture={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node|null)){setFocusedId(null);clearPrefix();composing.current=false;}}}

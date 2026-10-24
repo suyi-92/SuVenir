@@ -69,7 +69,7 @@ function TreePreview({state}:{state:TreeState}){
    <Text>{preview.description}</Text>
   </>:<EmptyState title={state.selectedId===null?'尚未选择资源':'已选资源不可用'} description={state.selectedId===null?'使用鼠标、Enter 或 Space 请求选择；方向键只移动焦点。':'父级选择保持原值，当前数据中已无可用的对应资源。请明确选择其他资源或恢复数据。'}/>}
   <TextField label="树预览局部草稿" placeholder="调整双栏或缩窄容器后保留"/>
-  <div className="lab-resource-copy" tabIndex={0} aria-label="树资源说明滚动区">
+  <div className="lab-resource-copy ui-scroll-area" tabIndex={0} aria-label="树资源说明滚动区">
    {Array.from({length:8},(_,index)=><Text as="p" key={index}>合成说明 {index+1}：方向键浏览不会改变预览，父级接受选择才更新名称与路径。调整分栏保留内容挂载与滚动，不读取文件、不写入真实存档。</Text>)}
   </div>
  </Stack>;

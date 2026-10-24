@@ -1,4 +1,5 @@
 import React,{useCallback,useEffect,useId,useLayoutEffect,useRef,useState} from 'react';
+import {useScrollArea} from '../scroll-area.js';
 import * as PopoverPrimitive from '@radix-ui/react-popover';
 import {IconButton} from '../components.js';
 import {Field,type FieldProps} from '../field.js';
@@ -37,8 +38,9 @@ export function Combobox({value,onValueChange,options,size='md',disabled=false,n
  const display=selected?.label??(value===null?'':'当前选项不可用');
  const [open,setOpen]=useState(false),[query,setQuery]=useState<string|null>(null),[active,setActive]=useState<string|null>(null);
  const input=useRef<HTMLInputElement>(null),anchor=useRef<HTMLDivElement>(null),list=useRef<HTMLDivElement>(null);
+ const scrollRef=useScrollArea(list);
  const [listNode,setListNode]=useState<HTMLDivElement|null>(null);
- const bindList=useCallback((node:HTMLDivElement|null)=>{list.current=node;setListNode(node);},[]);
+ const bindList=useCallback((node:HTMLDivElement|null)=>{scrollRef(node);setListNode(node);},[scrollRef]);
  const composing=useRef(false),cancelComposition=useRef(false),resetVersion=useRef(0),initial=useRef(value);
  const generated=useId(),listId=`${generated}-list`;
  const expanded=open&&!disabled;

@@ -1,10 +1,11 @@
-import React,{useLayoutEffect,useRef,useState} from 'react';
+import React,{useCallback,useLayoutEffect,useRef,useState} from 'react';
 import * as MenuPrimitive from '@radix-ui/react-dropdown-menu';
 import {type ButtonProps} from '../components.js';
 import {Icon} from '../icons.js';
 import {type MenuItem,resolveMenuAction} from '../menu-items.js';
 import {focusEnteredAnotherDialog,registerMenuTrigger} from '../menu-focus.js';
 import {Tooltip} from './Tooltip.js';
+import {useScrollArea} from '../scroll-area.js';
 
 export type DropdownMenuItem = MenuItem;
 export interface DropdownMenuProps {
@@ -20,6 +21,8 @@ export interface DropdownMenuProps {
 export function DropdownMenu({trigger,items,tooltip,side='bottom',align='end',open:controlledOpen,onOpenChange}:DropdownMenuProps){
  const [internalOpen,setInternalOpen]=useState(false);
  const triggerRef=useRef<HTMLButtonElement>(null);
+ const scrollRef=useScrollArea<HTMLDivElement>();
+ const bindContent=useCallback((node:HTMLDivElement|null)=>{scrollRef(node);registerMenuTrigger(node,triggerRef.current);},[scrollRef]);
  const returningFocus=useRef(false);
  const pointerDismiss=useRef(false),closeTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
  const latestOnOpenChange=useRef(onOpenChange);latestOnOpenChange.current=onOpenChange;
@@ -46,7 +49,7 @@ export function DropdownMenu({trigger,items,tooltip,side='bottom',align='end',op
   }}>{trigger}</MenuPrimitive.Trigger>;
  return <MenuPrimitive.Root open={open} onOpenChange={changeOpen}>
   {tooltip?<Tooltip content={tooltip} disabled={open}>{button}</Tooltip>:button}
-  <MenuPrimitive.Portal><MenuPrimitive.Content ref={node=>{registerMenuTrigger(node,triggerRef.current);}} className="ui-action-menu ui-dropdown-menu" data-ui-menu-content="" data-ui-primitive="dropdown-menu" side={side} align={align} sideOffset={6} collisionPadding={12} loop
+  <MenuPrimitive.Portal><MenuPrimitive.Content ref={bindContent} className="ui-action-menu ui-dropdown-menu" data-ui-menu-content="" data-ui-primitive="dropdown-menu" side={side} align={align} sideOffset={6} collisionPadding={12} loop
    onPointerDownOutside={()=>{pointerDismiss.current=true;queueMicrotask(()=>{pointerDismiss.current=false;});}}
    onCloseAutoFocus={event=>{
     // A selected action may have opened a new Dialog. Its focus must win over

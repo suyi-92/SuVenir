@@ -1,8 +1,9 @@
-import React,{useLayoutEffect,useRef} from 'react';
+import React,{useCallback,useLayoutEffect,useRef} from 'react';
 import * as PopoverPrimitive from '@radix-ui/react-popover';
 import {IconButton,type ButtonProps} from '../components.js';
 import {cancelPendingEscape} from '../escape-cancellation.js';
 import {captureReturnFocus,focusEnteredAnotherDialog,registerPopoverTrigger,restoreReturnFocus} from '../menu-focus.js';
+import {useScrollArea} from '../scroll-area.js';
 
 export interface PopoverProps {
   trigger:React.ReactElement;
@@ -17,6 +18,8 @@ export interface PopoverProps {
 /** A controlled, non-modal editor. Values and persistence belong to the caller. */
 export function Popover({trigger,open,onOpenChange,title,description,children,side='bottom',align='end'}:PopoverProps){
  const triggerRef=useRef<HTMLButtonElement>(null),contentRef=useRef<HTMLDivElement>(null);
+ const scrollRef=useScrollArea(contentRef);
+ const bindContent=useCallback((node:HTMLDivElement|null)=>{scrollRef(node);registerPopoverTrigger(node,triggerRef.current);},[scrollRef]);
  const outside=useRef(false),returnFocus=useRef<ReturnType<typeof captureReturnFocus>>({target:null,scope:null});
  useLayoutEffect(()=>{
   if(open){outside.current=false;returnFocus.current=captureReturnFocus(triggerRef.current);}
@@ -24,7 +27,7 @@ export function Popover({trigger,open,onOpenChange,title,description,children,si
  const props=trigger.props as ButtonProps;
  return <PopoverPrimitive.Root modal={false} open={open} onOpenChange={onOpenChange}>
   <PopoverPrimitive.Trigger asChild ref={triggerRef} disabled={props.disabled||props.loading} onClick={()=>{outside.current=false;}}>{trigger}</PopoverPrimitive.Trigger>
-  <PopoverPrimitive.Portal><PopoverPrimitive.Content ref={node=>{contentRef.current=node;registerPopoverTrigger(node,triggerRef.current);}} className="ui-popover" data-ui-popover-content="" aria-modal={false}
+  <PopoverPrimitive.Portal><PopoverPrimitive.Content ref={bindContent} className="ui-popover" data-ui-popover-content="" aria-modal={false}
    side={side} align={align} sideOffset={6} collisionPadding={12}
    onFocusCapture={()=>{outside.current=false;}} onPointerDownCapture={()=>{outside.current=false;}}
    onEscapeKeyDown={event=>{cancelPendingEscape(event);if(!event.defaultPrevented)outside.current=false;}}

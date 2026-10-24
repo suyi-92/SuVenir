@@ -135,7 +135,7 @@ function ResourcePreview({state}:{state:ResourceState}){
   <Text as="div" size="mono"><span aria-label="资源预览路径">{state.path||'未设置路径'}</span></Text>
   <Text>此预览读取同一份已接受状态。输入的路径只是文字；下方内容为合成说明，并非文件内容。</Text>
   <TextField label="预览局部草稿" placeholder="拖动、缩窄后保留这份未提交文本"/>
-  <div className="lab-resource-copy" tabIndex={0} aria-label="合成资源说明滚动区">
+  <div className="lab-resource-copy ui-scroll-area" tabIndex={0} aria-label="合成资源说明滚动区">
    {Array.from({length:8},(_,index)=><Text as="p" key={index}>合成段落 {index+1}：路径设置与预览共享状态。LongContinuousEnglishResourceNameWithoutBreaksAndWithMoreCharacters。拖动不卸载内容、不访问真实文件。</Text>)}
   </div>
  </Stack>;

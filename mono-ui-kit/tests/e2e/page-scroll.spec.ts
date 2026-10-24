@@ -14,7 +14,7 @@ for(const shell of [false,true]){
    await expect(opener).toBeVisible();
    const owners=()=>page.evaluate(()=>[...document.querySelectorAll<HTMLElement>('body *')]
     .filter(element=>['auto','scroll'].includes(getComputedStyle(element).overflowY)&&element.scrollHeight>element.clientHeight)
-    .map(element=>element.className));
+    .map(element=>Array.from(element.classList).filter(name=>name!=='ui-scroll-area').join(' ')));
    expect(await owners()).toEqual(shell?['ui-main']:[]);
    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth)).toBe(true);
    if(shell){
