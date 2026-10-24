@@ -16,6 +16,7 @@ import {ConfirmExamples} from './ConfirmExamples.js';
 import {PathExamples,ResizableExamples,useResourceExamples} from './ResourceExamples.js';
 import {TreeExamples,useTreeExamples} from './TreeExamples.js';
 import {SimulatedContent,type ContentOutcome} from './SimulatedContent.js';
+import {TaskLogExamples} from './TaskLogExamples.js';
 
 const sections=[['buttons','按钮'],['fields','输入与搜索'],['selection','选择与切换'],['feedback','状态与反馈'],['overlays','提示与浮层'],['display','文字与图标'],['layout','排列与分组'],['data','数据展示']] as const;
 const variants=['primary','secondary','ghost','danger'] as const;
@@ -221,6 +222,7 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
     <Stack gap={5}>
      <SimulatedContent outcome={contentOutcome} onOutcomeChange={setContentOutcome}/>
      <SimulatedTask/>
+     <TaskLogExamples/>
      <Panel title="Spinner / 内容加载" description="与按钮使用相同图形；独立加载必须提供说明，按钮内部与下列静态尺寸对照只作装饰。"><Inline gap={6} wrap><Inline gap={3}><Spinner size="sm" decorative/><Text size="small">小 · 12px</Text></Inline><Inline gap={3}><Spinner decorative/><Text size="small">默认 · 16px</Text></Inline><Inline gap={3}><Spinner size="lg" decorative/><Text size="small">大 · 24px</Text></Inline></Inline></Panel>
      <Panel title="Progress / 受控进度" description="有限数值限制在 0 到 max；未知或非有限值不显示百分比，无效 max 使用 100。"><Stack gap={4}><Inline gap={3} wrap><TextField label="示例进度值" type="number" value={progressValue} onChange={event=>setProgressValue(event.target.value)}/><Checkbox label="进度未知" checked={progressUnknown} onCheckedChange={value=>setProgressUnknown(value===true)}/></Inline><Progress label="受控示例进度" value={progressUnknown||progressValue===''?null:Number(progressValue)} description="可以输入负数或超过 100 的值观察边界。"/><Progress label="尚未开始" value={0}/><Progress label="已经完成" value={100}/></Stack></Panel>
      <Panel title="Toast / 短消息" description="最多显示 3 条；活动中的相同消息合并且不延长计时。悬停、聚焦和窗口失焦时暂停，按 F8 进入通知。"><Inline gap={3} wrap><Button onClick={()=>showDemoToast('这是共享 Toast 的短消息。')}>发送示例通知</Button><Button onClick={()=>{for(let index=1;index<=4;index++)showDemoToast(`连续通知 ${index}：仅用于展示数量限制。`);}}>连续发送四条</Button><Button onClick={()=>showDemoToast('包含较长中文名称与完整说明的短消息会自然换行，不遮挡窗口之外的内容。',{tone:'positive'})}>发送长中文通知</Button></Inline></Panel>

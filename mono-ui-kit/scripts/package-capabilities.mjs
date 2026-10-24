@@ -1,0 +1,17 @@
+// Explicit official-input support: an arbitrary older or future archive must not
+// silently be treated as the latest source merely because it is not 0.3.0.
+export function packageCapabilities({suppliedArchive, version}) {
+  if (!suppliedArchive) return {
+    capabilityScope: 'synthetic-current-source-through-round9',
+    round7Capabilities: true, round8Capabilities: true, round9Capabilities: true,
+  };
+  if (version === '0.3.0') return {
+    capabilityScope: 'fixed-0.3.0-through-round6',
+    round7Capabilities: false, round8Capabilities: false, round9Capabilities: false,
+  };
+  if (version === '0.4.0') return {
+    capabilityScope: 'fixed-0.4.0-through-round9',
+    round7Capabilities: true, round8Capabilities: true, round9Capabilities: true,
+  };
+  throw new Error(`Unsupported supplied archive version ${JSON.stringify(version)}. This consumer supports fixed 0.3.0 (Rounds 1–6), fixed 0.4.0 (Rounds 1–9), or the no-argument current-source synthetic check.`);
+}

@@ -1,5 +1,55 @@
 # 当前验证状态
 
+## 2026-10-24 · 第九轮：TaskList、LogView 与内部固定 0.4.0（最新实际执行）
+
+从 **main / 290efcd00c0ee20b855ae8c734e42f4232da5a5a** 开始，初始 fetch 后与 origin/main 同步。保留总根所有轮次 Prompt、旧规划/实施文档、0.2.0/0.3.0 固定归档、已有 .ui-history 和真实消费项目。本轮只提交 mono-ui-kit 相关源码、工具、回归、文档与新内部归档；最终提交 SHA、标题及推送核对结果见 Git 与本轮交付消息。没有确认的前置产品缺陷；完整回归暴露的旧 Select 测试准备问题按下文最小修正。
+
+通过现有生成器创建 **TaskList / TaskListProps / TaskListItem / TaskStatus / TaskAction** 和 **LogView / LogViewProps / LogEntry**，从公共入口消费。TaskList 只显示稳定 ID 的受控五态任务快照，动作取状态与 actions 交集；pending 请求与执行状态分开，查看仍可用，错误由调用方保留。Progress/Spinner/Notice/ActionButton 均复用共享实现，100% 不自行成功，终态未知不动画；更新前真实焦点归属保护动作失效、整行删除回退及外部控件焦点。
+
+LogView 只渲染有界纯文本输入，follow 与内部阅读暂停分开：固定 4px 的更新前近底判定，拒绝暂停后仍保护历史，同值 true 的回到最新可明确恢复，false 请求接受前不提前跳动。ID + 相对偏移锚点处理追加、裁剪、过滤、替换、清空和换行；流代次使旧滚动工作失效。只滚动本区、无程序 focus、无逐条 live 播报。开发专项实际修补 passive wheel 晚于 compositor 滚动导致漏暂停，以及 Chromium 阅读键平滑动画跨流继续移动：保存之前的 viewport.scrollTop 基线，region 本身的标准阅读键改为即时局部滚动，IME/229/组合键与子控件保留。
+
+Lab 入口为 **组件实验室 → 状态与反馈 → 模拟批处理任务与日志**。三个有限合成任务使用独立执行/操作/重置身份，同步占用后才公布 pending；取消失败继续有效执行，终态作废迟到取消，重试真正开始才替换尝试日志。注入不可取消旧 Promise，验证旧 resolve/reject/catch/finally 到达也不能污染新状态、日志、错误、pending 或播报。每流只保留当前尝试最近 **500 条**，过滤/容量计数分开；复制应用持有的已保留且已过滤确定快照，等待真实 clipboard Promise 才 Toast，失败持续 Notice 可重试，A→B→A/新请求/卸载同步使旧复制失效。离开示例停止并重置，无存档写入、真实系统任务或通用 scheduler。
+
+| 本轮实际检查 | 结果与证据 |
+| --- | --- |
+| verify / strict | 最终均退出 **0**；**116/116 Node**、core/Lab 类型与生产构建通过，**26** 包内规范链接有效。[verify](../.local/round-09/output/verify-final.log)、[strict](../.local/round-09/output/ui-strict-final.log) |
+| 专项与类型 | TaskList **20/20**、LogView **25/25**、R9 Lab **12/12**；Lab 生命周期 Node **12/12** 已纳入116项。新组件夹具与R9包夹具另做严格 TypeScript，退出0。[任务](../.local/round9-task-list/final.log)、[日志](../.local/r9-log-view/verified-final.log)、[Lab](../.local/round09-lab/e2e-final.log)、[模型](../.local/round09-lab/model-final.log) |
+| 完整 E2E | 最终完整 **709/709（3.7m）**，退出 **0**，零重试、零跳过；保留原652项。[最终日志](../.local/round-09/output/e2e-final.log) |
+| 当前源码合成 tgz | 无参数 test:package 退出0；实际安装 **0.4.0-consumer-a/b**，scope=synthetic-current-source-through-round9，R7/R8/R9 全部能力与旧接口、六个明暗阶段、升级预演/应用及回退通过，protectedFilesUnchanged=true。[日志](../.local/round-09/output/package-synthetic.log)、[结果](../.local/package-consumer-w8btzs/output/package-result.json) |
+| 合成包三类模板 | 上一命令包含普通、中文、含 ASCII 单引号三类完整模板生成/首次安装/verify/strict/浏览器/名称预检，无等价重复运行。[结果](../.local/template-consumer-3Q00SC/output/template-result.json) |
+| 旧固定 0.3.0 | 显式归档 test:package 退出0；scope=fixed-0.3.0-through-round6，R7/R8/R9 均false，前六轮完整公开消费、两主题及 lock/vendor/元数据身份保护通过。[日志](../.local/round-09/output/package-fixed-030.log)、[结果](../.local/package-consumer-7HXoFl/output/package-result.json) |
+| 内部 release | 不带版本参数的 ui:release 退出0，strict/typecheck/116项Node/build:ui/pack完成，生成不可变0.4.0；未调用公共npm发布、标签或GitHub Release。[日志](../.local/round-09/output/release.log) |
+| 最终正式 0.4.0 | 显式 test:package 退出0；scope=fixed-0.4.0-through-round9，实际安装正式包并使用全部旧/新公开组件/类型/JS/CSS/说明，两主题、26链接、lock resolved/integrity与vendor原字节/元数据身份一致。[日志](../.local/round-09/output/package-official-040.log)、[结果](../.local/package-consumer-hsWyyr/output/package-result.json) |
+| 正式包三类模板 | 显式 test:template 退出0，普通/中文/含单引号三类完整模板全部通过；未进行模板Rust/NSIS/原生安装。[日志](../.local/round-09/output/template-official-040.log)、[结果](../.local/template-consumer-fSIK2w/output/template-result.json) |
+| 真实历史转换 | 显式 --from 0.3.0，实际 **0.3.0 → 正式0.4.0 → 真实0.3.0** 退出0；共同0.2.0 API子集模板，各阶段真实install/verify/strict/两主题、dry-run无写入、apply后pending、备份恢复材料、lock/vendor/两端元数据及四个旧文件保护通过。[日志](../.local/round-09/output/history-030-040.log)、[结果](../.local/release-upgrade-g8nw44/output/release-upgrade-result.json) |
+| 输入对应与静态交接 | 正式pack前冻结的 **76** 个包输入未改变；解包后 **111/111** 文件（含JS/声明/CSS/组件说明/规范）与当前构建/文档逐文件摘要一致。正式归档验收后再核对交接页0.4.0、旧0.3.0和创建/回退命令。[对照](../.local/round-09/output/final-package-comparison.json)、[交接检查](../.local/round-09/output/handoff-final.json) |
+| 画面与组合 | CLI/Playwright检查明暗1280/960、新组合及360px局部容器、列表/详情侧栏/设置/新建弹窗/交接页，共 **14** 张代表图并逐张查看，无pageerror/console error和整页横向溢出；视觉仍待用户确认。[画面目录](../.local/round-09/visual/)、[检查](../.local/round-09/output/visual-development.json) |
+| Windows 正式构建 | npm.cmd run desktop:build 最终退出 **0**；Rust release **35.84s**，正式EXE与NSIS x64均晚于本轮构建开始更新时间，构建前无工程桌面实例，无需终止进程。[日志](../.local/round-09/output/desktop-build.log)、[摘要](../.local/round-09/output/desktop-artifacts.json) |
+
+首次完整E2E **708/709**，仅旧 polish-finish 的浅色 Select 指针→键盘用例失败。trace证实 hover2 返回时高亮，keydown前因移动的Dialog/Select产生pointer-leave而失去起点，随后ArrowDown从首项开始；隔离原样两主题2/2，未确认产品缺陷。测试仅等待真实入场 Animation.finished 并确认第二项真实focus/highlight，保留禁用3跳到4、颜色、Esc及回焦断言；该文件14/14，再完整709/709通过。[首次日志](../.local/round-09/output/e2e-first.log)、[首次trace](../.local/round-09/e2e-final-results/polish-finish-polish-finis-dd468--disabled-items-and-dialogs/trace.zip)、[专项](../.local/round9-select/final.log)。未改共享Select、未删断言、未增加重试。
+
+开发专项的首次失败也保留区别：TaskList首次17/18为夹具误用不透传ref的TextField，改用容器查真实input后复验，原trace保留在 .local/round9-task-list/output/；早期stdout未另存，最终20/20原始stdout已保存。LogView首轮含output隐式status/StrictMode setter副作用/背景Dialog定位、滚动未稳定或合法offset夹取的夹具问题，同时确实复现并修补了上文两项新实现时序缺口；失败日志/trace保留在 .local/r9-log-view/，最终25/25。Lab首次5过7失败为导航数量名、Select退场、原生Home落点、Button实际属性及冻结时钟回焦准备；初次stdout未另存，按工具输出整理的摘要明确标注不是原始日志，最终12/12原始stdout保留。[Lab首次摘要](../.local/round09-lab/first-attempt-summary.md)。
+
+core/workspace/uiVersion/Lab精确core依赖及锁文件同步 **0.4.0**，Lab npm/Cargo/Tauri与模板应用初始版本仍为 **0.1.0**。新固定包保留0.3.0全部能力并包含第七至九轮 **PathField、ResizablePanels、TreeView、TaskList、LogView**；旧0.3.0只到第六轮，0.2.0保留历史能力。历史工具默认0.2.0路径保留并有参数/元数据回归；本轮未实跑0.2.0直升0.4.0，也未重复旧0.2.0→0.3.0→0.2.0。使用新API的业务源码不能无修改地回退旧包。没有操作真实消费项目、自动升级或公共发布。九轮目标概览见 START_HERE；系统选择、真实任务执行/依赖调度、ANSI/终端、无限日志/虚拟化与持久化由未来真实业务决定。
+
+| 本轮正式产物 | SHA-256 |
+| --- | --- |
+| [0.4.0 tgz](../releases/mono-ui-core-0.4.0.tgz)（163,088字节） | `71a83cc64a6a2eeac738ae7baa760da431530b9d7009db087b0e5e760b57002e` |
+| [0.4.0 元数据](../releases/mono-ui-core-0.4.0.tgz.json) | `bee91c3db6e89caa5165d649d2e74e3fb84cc5d9641372c6e83063153f3b8330` |
+| [正式EXE](<../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe>)，2026-10-24 14:10:52 +08:00，9,069,568字节 | `3cb75acc3168af5672cc639ba8012a9c8b23983fae4ef8867b1844b44d190861` |
+| [NSIS安装包](<../apps/ui-lab/src-tauri/target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>)，2026-10-24 14:10:55 +08:00，2,066,854字节 | `849aeda8ca1c971efd2ffea8a288c539c328914030569ce20a2da1dc27f00dda` |
+
+| 旧固定文件（开工及所有包验收/Windows构建后核对一致） | SHA-256 |
+| --- | --- |
+| mono-ui-core-0.2.0.tgz | `2943c60f37cd00f9170796558538a91d9c1f27f2e47d7ff60fd7369852b958aa` |
+| mono-ui-core-0.2.0.tgz.json | `99e7037e73f73c8457ca7b4a555863435a68498ec2f083d23c0fd2d13d89a2e8` |
+| mono-ui-core-0.3.0.tgz | `61c47d482cdddba229cbe3946178f64a631c911d16809c5361dab71dfde55830` |
+| mono-ui-core-0.3.0.tgz.json | `e810ef1ff427f14dbb51189e426a0939a1402e1197cb0c62482e46471658ad2c` |
+
+正式包生成后未修改任何包输入；最终Windows构建后只补本源码专属验证记录。保留既有Vite大chunk、STATIC_VCRUNTIME和__TAURI_BUNDLE_TYPE警告，没有为消警升级依赖。本轮未使用Computer Use，未启动EXE或验证原生WebView2交互、真实中文输入法、DPI、读屏器、Windows实际剪贴板、安装卸载或签名；浏览器程序路径与构建成功不能替代这些验收。
+
+第九轮实施、内部固定包验收和正式Windows构建已完成。用户查看 **组件实验室 → 状态与反馈 → 模拟批处理任务与日志** 与 **版本与交接**。完成提交推送后停止，等待最终源码复核，不启动下一轮。
+
 ## 2026-10-24 · 第八轮：TreeView 受控展开、单选与树形资源浏览（最新实际执行）
 
 从 `main` / `e597326e53be3efea43e5afee1cc587e9846e5af` 开始，初始远端核对与交付前 `git fetch origin` 均确认 `origin/main` 同步。保留总根所有轮次 Prompt、旧实施文档、固定归档、已有 `.ui-history` 和真实消费项目；本轮仅提交相关源码、回归和文档。最终提交 SHA、标题和推送核对结果见 Git 记录与本轮交付消息。没有复现需要修补的第七轮前置问题，没有开展第九轮。

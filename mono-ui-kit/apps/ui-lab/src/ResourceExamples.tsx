@@ -113,7 +113,7 @@ function PathEditor({state,prefix='',compact=false}:{state:ResourceState;prefix?
 }
 
 export function PathExamples({state}:{state:ResourceState}){
- return <div data-testid="path-examples"><Panel title="路径选择" description="PathField 保留原始文本；公共层只请求清除或选择，应用处理异步与平台适配。本轮为未发布源码，固定 0.3.0 不含此组件。"><Stack gap={5}>
+ return <div data-testid="path-examples"><Panel title="路径选择" description="PathField 保留原始文本；公共层只请求清除或选择，应用处理异步与平台适配。纳入内部固定 0.4.0，旧固定 0.3.0 不含此组件。"><Stack gap={5}>
   <PathEditor state={state}/>
   <div className="lab-field-states">
    <PathField label="禁用路径对照" value={resourcePaths.B} onValueChange={()=>{}} onBrowse={()=>{}} disabled/>

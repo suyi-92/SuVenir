@@ -2,11 +2,19 @@
 
 ## 基础控件
 
+- [TaskList](components/TaskList.md)：公开 `TaskList/TaskListProps/TaskListItem/TaskStatus/TaskAction`。必填 `label/tasks`，可选 `onAction/emptyMessage`；稳定唯一非空任务 ID，快照包含 `title/status/description?/progress?/error?/actions?/disabled?/pendingAction?`。状态为 queued/running/succeeded/failed/cancelled，动作 cancel/retry/view。空或重复 ID 呈现可恢复的命名无效空态，不改输入、不发业务回调。
+  只有有回调且状态允许并被 actions 授予的动作可用：等待/执行可取消，失败/取消可重试，全部状态可查看；disabled 全禁用，pending 只禁取消/重试，查看仍可用。点击只请求，不推测 Promise 或更新任务、不内锁；调用方先同步占用操作身份再公布 pending。错误由调用方持续保留。Progress 复用有限值/max/夹取规则，等待/进行中未知进度有不确定指示，终态未知不动画、不编造 100%，100% 不自动完成。
+  命名原生列表/稳定行，普通 Tab 操作；行 `tabIndex=-1` 仅程序回退。只有更新前本行操作拥有焦点且该动作失效/移除时回同行；整行删除按旧顺序下一存续、上一存续、命名空态回退，外部新焦点优先。普通 tick/重排/受控拒绝不移焦，卸载不延迟回焦。内部 Spinner 装饰、Notice 不播报，列表无整块 live/busy；应用提供一处离散任务摘要。纳入内部 0.4.0。
+
+- [LogView](components/LogView.md)：公开 `LogView/LogViewProps/LogEntry`。必填 `label/streamKey/entries/follow/onFollowChange`，可选 `discardedCount/emptyMessage`。条目为 `{id,timestamp,level:'debug'|'info'|'warning'|'error',message}`；同流非空唯一稳定 ID，顺序和时间字符串照传，正文为保留换行的纯文本，不解释 HTML/ANSI/链接。输入应由应用有界维护，以 500 条代表规模；无第二份历史缓存、虚拟化或隐式显示裁剪。无效 ID 显示可恢复说明，不发 follow 清理请求。
+  `follow` 允许自动跟随，内部阅读暂停保护历史位置。初次 true 测量到底、false 顶部暂停；正常追加只在更新前近底（固定 4px）、follow=true 且无阅读暂停时到底。真实用户上翻立即暂停并只请求一次 false；父级拒绝并继续重传 true 不解除、不反复请求。稳定“回到最新”按钮在 true 时显式解除内部暂停，在 false 时只请求 true，接受前不跳；已接收 false→true 才是外部恢复。手动滚到底本轮仍暂停。暂停按钮仅请求 false，拒绝时不假装已接受。
+  暂停锚点为第一条部分可见 ID 与顶部相对偏移；同 ID 保持、移除后按旧序后继/前驱回退、全替换顶部、空列表归零。resize/换行尽量保同 ID 并夹取可见偏移，不触发用户暂停回调。切流清旧锚点/阅读暂停并按当前 follow 初始化，旧测量失效；同流清空再追加保留暂停规则。只修改本区滚动、无程序 focus；正文是命名可聚焦 region，无逐条 live 出口。筛选/清空/复制/过滤计数由应用组合，组件仅显示当前 entries 数与容量丢弃数。纳入内部 0.4.0。
+
 - [TreeView](components/TreeView.md)：内存树的受控展开与单选，公开 `TreeView/TreeViewProps/TreeViewNode`。必填 `label/nodes/expandedIds/onExpandedChange/selectedId/onSelectedChange`，可选 `emptyMessage`；节点 `{id,label,children?,disabled?,selectable?}`，标签只接收文字。整棵树（含折叠分支）ID 必须为稳定、唯一的非空原始字符串；空或重复 ID 时不渲染冲突树，显示有名称的“树数据无效”空态及适量诊断，修复数据后恢复，不发业务回调。`children: []` 为叶节点，不修改输入。
   展开、选择与焦点分离：props 决定结构、图标与 ARIA，用户只请求；拒绝/延迟接受不提前显示。展开请求基于去重的有效分支 ID，收起祖先保留后代展开记忆；无效选择投影为空，不替选、不回调清理。隐藏的有效选择保留，外部改选不自动展开；已选节点后来禁用仍可显示选中，同值选择不重复回调。
   有效禁用继承祖先，禁用节点及后代仍可聚焦发现但不请求状态变化；外部受控状态正常显示。`selectable=false` 仅影响当前节点并省略 `aria-selected`；启用不可选分组的行/Enter/Space 切换展开，可选节点则只选择。展开命中区只切换展开，不连带选择、无额外 Tab 入口；不可选叶仅聚焦。
   LTR、真实 DOM roving `tabIndex`，非空树恰有一个可见入口。↑/↓/Home/End 仅浏览，→ 请求展开关闭分支或进入已可见首子项，← 请求收起已展开分支或移到父项；禁用仅阻止状态修改。Enter/Space 防止表单提交/滚动与重复激活，Escape 留给外层，Ctrl/Meta/Alt 与组合输入不转作快捷键。约 1 秒标签前缀缓冲只在可见标签定位，忽略大小写，重复同字符循环；失焦、数据替换及卸载清理。
-  树内焦点不随外部选择跳动；树外下次入口按可见已选项、隐藏选择最近可见祖先、首可见项确定。动态隐藏/删除仅在树更新前拥有实际焦点且外部未获焦时回退：最近存活可见祖先 → 原位置之后首存续项 → 前方最近存续项 → 空态。换父级/重排按稳定 ID 保焦，外部按钮/字段/Dialog 不被抢焦。空树切换为有名称、关联说明且可聚焦的 group；恢复数据仅在空态仍拥有焦点时移到入口。节点名称只含自身标签，焦点与选择外观区分。详细示例见组件说明；当前 Unreleased，固定 0.3.0 不包含。
+  树内焦点不随外部选择跳动；树外下次入口按可见已选项、隐藏选择最近可见祖先、首可见项确定。动态隐藏/删除仅在树更新前拥有实际焦点且外部未获焦时回退：最近存活可见祖先 → 原位置之后首存续项 → 前方最近存续项 → 空态。换父级/重排按稳定 ID 保焦，外部按钮/字段/Dialog 不被抢焦。空树切换为有名称、关联说明且可聚焦的 group；恢复数据仅在空态仍拥有焦点时移到入口。节点名称只含自身标签，焦点与选择外观区分。详细示例见组件说明；纳入内部 0.4.0，旧固定 0.3.0 不包含。
 
 - Button：普通点击/导航；variant=primary|secondary|ghost|danger，size=sm|md，disabled/loading。
   默认单行，受限宽度下文字省略，icon 固定尺寸；保留 React children 和完整可访问名称，不裁切按钮焦点。额外说明可用共享 Tooltip，复杂 children 不自动转成字符串。React 19 的 ref 直接透传到真实 button，IconButton/ActionButton 同样支持，可作为 Radix asChild 触发器。
@@ -85,7 +93,7 @@
 - [PathField](components/PathField.md)：公开 PathField/PathFieldProps。受控 `value:string/onValueChange/onBrowse`；复用 Field 的 label/description/error/id/required，支持 name/form/placeholder/disabled/readOnly/busy。原生 type=text 保存完整原串，清除仅请求空串；选择只请求适配，不读取路径。busy 暂只读并禁用动作但不禁用实际 input，因此保留 FormData；readOnly/busy 遵循原生只读字段不参与 required 校验的规则，调用方决定任务中是否允许整表提交。
 - [ResizablePanels](components/ResizablePanels.md)：公开 ResizablePanels/ResizablePanelsProps/ResizablePanelsSize。`primary/secondary/primaryLabel` 为左右槽和主栏名称；受控 `primarySize/onSizeChange` 与非受控 `defaultPrimarySize` 互斥。所有尺寸为扣除分隔条的可分配宽度百分比，默认 20–80；LTR 物理左右，键盘步长 1%。最终已接受显示值改变且正常结束才请求一次 onSizeCommit；取消不回滚父值，两槽始终挂载。
 
-以上两组件为第七轮 **Unreleased 源码**，当前固定 0.3.0 不含它们；同名版本标记不表示固定包内容更新。Lab 使用源码，独立应用继续使用原归档。
+以上两组件为第七轮新增，纳入内部固定 **0.4.0**，旧固定 0.3.0 不含它们。Lab 使用源码，独立应用须明确选择或升级固定归档。
 AppShell、Page、PageHeader、Toolbar、DataTable<T>、ItemIdentity、SplitView、DetailHeader、DetailList、SettingRow。SettingRow 将控件与标签行对齐，说明保留在标签下方。
 Page 默认随文档内容滚动，单独导入共享 CSS 不会锁定 body。AppShell 是明确的桌面宿主：自身限制在视口内，由 `.ui-main` 滚动长 Page，顶栏与侧栏保持原位；消费页面无需再给 body 添加 overflow:hidden。Dialog 继续由 Radix 在打开期间锁定背景，长内容仅在弹窗 body 中滚动，关闭后恢复原滚动方式。公共 props 不变。
 PatternCard 是模板入口的结构缩略图，不是产品截图。CodeBlock/SwatchGrid 用于调试展示。

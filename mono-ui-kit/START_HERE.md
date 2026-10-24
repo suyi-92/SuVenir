@@ -4,9 +4,19 @@
 
 先读 [最新实际验证与限制](docs/VALIDATION.md)，再读目标目录的 AGENTS 和专题文档。历史执行结果只在 [VALIDATION-HISTORY.md](docs/VALIDATION-HISTORY.md) 查阅；不要把旧截图、报告或包清单当成当前状态。
 
-第八轮新增 **TreeView 受控展开、单选与树形资源浏览**，与第七轮 **PathField、ResizablePanels** 一起记入 **Unreleased**。固定 **0.3.0** 继续保持前六轮内容（含 Tabs、ConfirmDialog），不含这三个新接口；旧 **0.2.0** 与所有归档/元数据保留。版本关系仍为 0.3.0，app:create 消费原固定包。当前源码门禁、真实包消费和正式 EXE/NSIS 的实际结果见最新验证记录。本轮完成后停在第八轮，等待源码复核，不进入第九轮 TaskList / LogView。
+第九轮新增 **TaskList 受控任务快照/动作请求** 与 **LogView 纯文本日志/阅读暂停/锚点保持**，并以内部固定 **0.4.0** 汇总第七至九轮桌面能力（另含 PathField、ResizablePanels、TreeView）与全部保留能力。版本关系同步到 0.4.0，Lab/模板产品版本独立保持 0.1.0。旧固定 **0.3.0** 只包含前六轮，**0.2.0** 保持自己的历史能力；旧归档、元数据和恢复材料保留。实际门禁、归档验收及正式 EXE/NSIS 结果见最新验证记录。完成后停止，等待最终源码复核，不开展下一轮。
 
-用户查看“组件实验室 → 排列与分组 → 树形资源浏览”及“版本与交接”。树的展开与选择由父级接受后显示，方向键仅浏览；右侧预览只从已接受 ID 派生，分类切换保留会话状态，不写用户存档。公共接口和焦点规则见 [TreeView 说明](packages/core/docs/components/TreeView.md)。
+用户查看“组件实验室 → 状态与反馈 → 模拟批处理任务与日志”及“版本与交接”。任务执行、有限日志缓存、过滤与剪贴板适配属于 Lab；公共层只展示快照和请求交互。离开示例会停止模拟，回来显示初始任务，不写用户存档。树示例继续位于“排列与分组”，保留原有会话规则。接口见 [TaskList](packages/core/docs/components/TaskList.md)、[LogView](packages/core/docs/components/LogView.md) 与 [TreeView](packages/core/docs/components/TreeView.md)。
+
+九轮目标已形成以下能力范围；执行事实仍以验证记录为准，不表示原生或视觉验收通过：
+
+| 轮次 | 当前能力 |
+| --- | --- |
+| 1–3 | 显示名/NSIS 预检与版本交接，NumberField/Slider，Popover 与列可见性 |
+| 4–6 | Combobox，Collapsible/Accordion/Skeleton，Tabs/ConfirmDialog；固定 0.3.0 截止于此 |
+| 7–9 | PathField/ResizablePanels，TreeView，TaskList/LogView；内部 0.4.0 汇总 |
+
+真实系统选择、任务执行器/依赖调度、海量日志虚拟化、ANSI/终端与跨会话日志持久化留待具体业务决定，本轮不扩展。
 
 ## 运行当前源码
 

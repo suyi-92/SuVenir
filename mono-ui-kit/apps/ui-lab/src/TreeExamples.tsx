@@ -77,7 +77,7 @@ function TreePreview({state}:{state:TreeState}){
 
 export function TreeExamples({state}:{state:TreeState}){
  const [narrow,setNarrow]=useState(false);
- return <div data-testid="tree-examples"><Panel title="树形资源浏览" description="TreeView 受控展开与单选，配合可调整双栏和只读路径。仅为第八轮 Unreleased 源码；固定 0.3.0 不包含此能力。"><Stack gap={5}>
+ return <div data-testid="tree-examples"><Panel title="树形资源浏览" description="TreeView 受控展开与单选，配合可调整双栏和只读路径。第八轮新增，纳入内部固定 0.4.0；旧固定 0.3.0 不包含此能力。"><Stack gap={5}>
   <Text size="small" tone="secondary">模拟资源，不读取真实文件。方向键只移焦；点击行或 Enter / Space 请求选择，不自动展开。不可选择分组的默认动作是展开或收起。</Text>
   <Inline gap={3} wrap><Checkbox label="树示例使用 360px 窄容器" checked={narrow} onCheckedChange={value=>setNarrow(value===true)}/><Text size="small">已接受主栏比例：<span aria-label="树主栏比例">{state.size.toFixed(2)}%</span></Text></Inline>
   <div className="lab-resource-container" data-narrow={narrow||undefined}>
@@ -107,6 +107,6 @@ const [selectedId, setSelectedId] = useState<string | null>(null);
   selectedId={selectedId} onSelectedChange={setSelectedId} />
 // 预览只从已接受 selectedId 查当前节点与原始路径；路径不另存状态。
 // 禁用继承祖先；selectable=false 仅影响当前节点。
-// 当前为 Unreleased，固定 0.3.0 不含 TreeView、PathField 或 ResizablePanels。`}</CodeBlock></details>
+// 内部 0.4.0 包含 TreeView、PathField、ResizablePanels；旧固定 0.3.0 不含这些接口。`}</CodeBlock></details>
  </Stack></Panel></div>;
 }

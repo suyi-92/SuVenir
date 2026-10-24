@@ -4,7 +4,7 @@ SuVenir 总根下的内部共享 UI 工程，包含 React / TypeScript 组件包
 
 上层组织见 [SuVenir README](../README.md)，开发约定见 [AGENTS.md](AGENTS.md)。当前阶段看 [START_HERE.md](START_HERE.md)；实际执行过的检查及限制统一在 [docs/VALIDATION.md](docs/VALIDATION.md) 维护，不在本页重复列通过状态。
 
-当前源码包含第八轮 TreeView，入口为“组件实验室 → 排列与分组 → 树形资源浏览”。TreeView 与第七轮 PathField/ResizablePanels 均记入 Unreleased；固定组件 0.3.0 仍止于第六轮，创建独立应用继续消费原归档。公共能力见 [API](packages/core/docs/API.md) 和 [TreeView 说明](packages/core/docs/components/TreeView.md)。
+第九轮交付目标为内部固定组件 **0.4.0**：保留前六轮能力，汇总 PathField、ResizablePanels、TreeView，并新增 TaskList 与 LogView。新组合入口为“组件实验室 → 状态与反馈 → 模拟批处理任务与日志”；交付状态、实际归档和门禁结果以 [验证记录](docs/VALIDATION.md) 为准。旧固定 0.3.0 的能力仍止于第六轮，0.2.0/0.3.0 归档原样保留；独立应用需明确选择或升级到新包。公共能力见 [API](packages/core/docs/API.md)。
 
 ## Computer Use 使用限制
 

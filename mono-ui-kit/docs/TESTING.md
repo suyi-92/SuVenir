@@ -1,5 +1,13 @@
 # 检查命令
 
+第九轮专项由 `task-list.spec.ts`、`log-view.spec.ts`、`round9-lab.spec.ts` 及对应正式夹具覆盖。TaskList 检查五种状态、动作交集、拒绝/延迟/pending、更新前焦点归属和稳定 ID；LogView 使用真实滚轮/键盘阅读与实际内容追加检查受控拒绝、内部阅读暂停、同值 true 的恢复、ID 锚点裁剪/过滤、换行和切流失效。Lab 检查执行/操作代次竞争、500 条容量、过滤计数和复制确定快照的 Promise/切流/卸载身份。DOM/ARIA 检查只证明自动化路径，不声称真实读屏器或 Windows 剪贴板通过。
+
+第九轮包消费新增 `tests/package-consumer/round9.tsx` 与 `scripts/package-consumer-round9.mjs`，从公开入口强制导入组件与类型、实际包 JS/CSS/说明，保留全部旧消费。无参数 consumer-a/b 包含至第九轮；显式旧固定 0.3.0 只包含至第六轮；显式新固定 0.4.0 包含至第九轮并记录实际版本、归档和 SHA-256。未知正式版本明确拒绝，不能检测到缺导出后跳过。
+
+最终包输入上运行 `npm.cmd run verify`、`npm.cmd run ui:check -- --strict`、完整 `npm.cmd run test:e2e -- --workers=4`、无参数 `npm.cmd run test:package`，再运行显式旧固定 `npm.cmd run test:package -- ./releases/mono-ui-core-0.3.0.tgz`。各消费命令按顺序执行，避免固定端口冲突。正式 `ui:release` 后必须独立运行新归档 `test:package`、`test:template` 与 `test:release-upgrade`，命令见 VERSIONING；显式 package 分支不隐含后两条。
+
+历史转换支持 `npm.cmd run test:release-upgrade -- <新正式归档> --from <旧正式归档>`，原来只传新包仍默认旧 0.2.0。参数/default/无效输入有 Node 回归；两端只用共同 API，保留预演无写入、apply 后 pending、真实安装/lock/vendor 身份、恢复材料与输入字节保护。第九轮主验证路径为 **0.3.0 → 0.4.0 → 0.3.0**，不与合成 a/b 回退混用，也不代表含新 API 的业务源码能直接编译旧包。以下历轮定义保留其当时范围，实际执行结果统一见源码 VALIDATION。
+
 第八轮 `treeview.spec.ts` 使用真实公共组件检查内存树身份与语义、受控接受/拒绝/延迟、可见序列键盘与指针、禁用继承、不可选分组、隐藏选择、动态数据与内外焦点归属、空态/恢复、前缀定位及 Dialog 的 Tab/Esc。`round8-lab.spec.ts` 验证只跟随已接受选择的预览、只读路径原串、分类会话状态、窄容器局部横滚和真实分栏拖动的持续挂载。组合事件仅证明自动化浏览器路径，不能称为真实中文输入法或读屏器验证。
 
 当前源码的真实合成包消费通过 `tests/package-consumer/round8.tsx`、`scripts/package-consumer-round8.mjs` 强制导入 TreeView 及公开类型、实际 CSS，在安装/升级/回退的明暗阶段检查受控树与双栏组合；保留第七轮及更早完整消费和三类模板。当前源码 capabilityScope 包含第八轮；显式固定 0.3.0 仍只验证到第六轮，不导入 PathField、ResizablePanels 或 TreeView。两条包入口顺序执行，实际结果见源码 VALIDATION。

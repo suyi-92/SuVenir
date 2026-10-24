@@ -1,0 +1,56 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {root, hash, writeJson} from '../scripts/lib.mjs';
+import {parseReleaseUpgradeArgs, resolveReleaseUpgradeInput} from '../scripts/release-upgrade-input.mjs';
+import {packageCapabilities} from '../scripts/package-capabilities.mjs';
+
+test('historical release CLI preserves default and accepts one explicit --from archive', () => {
+  assert.deepEqual(parseReleaseUpgradeArgs(['new.tgz']), {archive: 'new.tgz', from: undefined});
+  assert.deepEqual(parseReleaseUpgradeArgs(['new.tgz', '--from', 'old.tgz']), {archive: 'new.tgz', from: 'old.tgz'});
+  assert.deepEqual(parseReleaseUpgradeArgs(['--from', 'old.tgz', 'new.tgz']), {archive: 'new.tgz', from: 'old.tgz'});
+  for (const args of [[], ['--from', 'old.tgz'], ['new.tgz', '--from'], ['new.tgz', '--from', '--other'], ['new.tgz', '--other'], ['new.tgz', 'extra.tgz'], ['new.tgz', '--from', 'old.tgz', '--from', 'old.tgz']]) {
+    assert.throws(() => parseReleaseUpgradeArgs(args), /Usage:/);
+  }
+});
+
+test('historical inputs use verified old metadata, preserve 0.2.0 default, and reject invalid identities before writes', async t => {
+  await fs.mkdir(path.join(root, '.local'), {recursive: true});
+  const projectRoot = await fs.mkdtemp(path.join(root, '.local', 'release-input-test-'));
+  t.after(() => fs.rm(projectRoot, {recursive: true, force: true}));
+  const releases = path.join(projectRoot, 'releases');
+  await fs.mkdir(releases);
+  const archives = {};
+  for (const version of ['0.2.0', '0.3.0', '0.4.0']) {
+    const file = path.join(releases, `mono-ui-core-${version}.tgz`);
+    await fs.writeFile(file, `Identity-only fixture ${version}; not an installable package.\n`);
+    await writeJson(file + '.json', {name: '@mono-ui/core', version, sha256: await hash(file)});
+    archives[version] = file;
+  }
+  const before = await fs.readdir(projectRoot);
+  const defaults = await resolveReleaseUpgradeInput({projectRoot, archive: archives['0.4.0']});
+  assert.equal(defaults.oldMeta.version, '0.2.0');
+  const explicit = await resolveReleaseUpgradeInput({projectRoot, archive: archives['0.4.0'], from: archives['0.3.0']});
+  assert.equal(explicit.oldMeta.version, '0.3.0'); assert.equal(explicit.newMeta.version, '0.4.0');
+  await assert.rejects(resolveReleaseUpgradeInput({projectRoot, archive: archives['0.3.0'], from: archives['0.3.0']}), /different release versions/);
+  await assert.rejects(resolveReleaseUpgradeInput({projectRoot, archive: path.join(projectRoot, 'outside.tgz')}), /formal archives/);
+  await assert.rejects(resolveReleaseUpgradeInput({projectRoot, archive: archives['0.4.0'], from: path.join(projectRoot, 'outside.tgz')}), /formal archives/);
+  await fs.appendFile(archives['0.3.0'], 'changed');
+  await assert.rejects(resolveReleaseUpgradeInput({projectRoot, archive: archives['0.4.0'], from: archives['0.3.0']}), /checksum/);
+  await writeJson(archives['0.3.0'] + '.json', {name: '@mono-ui/core', version: '0.3.1', sha256: await hash(archives['0.3.0'])});
+  await assert.rejects(resolveReleaseUpgradeInput({projectRoot, archive: archives['0.4.0'], from: archives['0.3.0']}), /name\/version/);
+  assert.deepEqual(await fs.readdir(projectRoot), before);
+});
+
+test('package capability scope distinguishes synthetic source, exact formal releases, and unsupported archives', () => {
+  const current = packageCapabilities({suppliedArchive: false, version: '0.4.0-consumer-a'});
+  assert.equal(current.round9Capabilities, true); assert.match(current.capabilityScope, /^synthetic-/);
+  const old = packageCapabilities({suppliedArchive: true, version: '0.3.0'});
+  assert.deepEqual([old.round7Capabilities, old.round8Capabilities, old.round9Capabilities], [false, false, false]);
+  const formal = packageCapabilities({suppliedArchive: true, version: '0.4.0'});
+  assert.equal(formal.capabilityScope, 'fixed-0.4.0-through-round9'); assert.equal(formal.round9Capabilities, true);
+  for (const version of ['0.2.0', '0.3.1', '0.4.0-consumer-a', '0.5.0', undefined]) {
+    assert.throws(() => packageCapabilities({suppliedArchive: true, version}), /Unsupported supplied archive/);
+  }
+});

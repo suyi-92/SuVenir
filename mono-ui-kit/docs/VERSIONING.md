@@ -7,7 +7,7 @@ SuVenir 总根可以容纳多个应用和库，它们分别管理自己的版本
 包内含具体 JS/类型/CSS/API 和当时的规范；项目记录确切版本与 SHA-256。
 同版本发布物不可覆盖。校验值用于检测内容改变，不等于签名/可信发布者认证。
 
-已有可用归档时，创建应用直接使用该归档，无需先发布新版本。当前示例使用已有固定 `releases/mono-ui-core-0.3.0.tgz` 及对应元数据，生成器核对文件名、版本与 SHA-256；旧 `0.2.0` 归档及其元数据保留用于历史回退。创建步骤见下文“创建独立应用”。
+已有可用归档时，创建应用直接使用该归档，无需先发布新版本。第九轮目标为内部固定 `releases/mono-ui-core-0.4.0.tgz` 及对应元数据，生成器核对文件名、版本与 SHA-256；旧 `0.2.0`、`0.3.0` 归档及元数据保留。是否已完成正式归档和验收以源码 VALIDATION 记录为准，不以版本标记或界面文案推定。创建步骤见下文“创建独立应用”。
 
 ## 组件维护者发布新版本
 
@@ -27,7 +27,25 @@ SuVenir 总根可以容纳多个应用和库，它们分别管理自己的版本
 
 只有当前任务明确包含打包或发布时才生成新发布物；纯文档、整理目录或源码提交不自动运行 `ui:release`、打标签或发布。组件 `.tgz` 与对应 `.json` 按交付需要明确跟踪，不全局忽略；临时依赖和构建缓存按 [FILES.md](FILES.md) 管理。
 
-## 当前第八轮：Unreleased 源码
+## 第九轮：0.4.0 桌面扩展交付
+
+core manifest、uiVersion、Lab 精确 core 依赖、workspace 和锁文件同步至 **0.4.0**；Lab 的 npm/Cargo/Tauri 与模板初始产品版本独立保持 **0.1.0**。0.4.0 兼容汇总第七轮 PathField/ResizablePanels、第八轮 TreeView、第九轮 TaskList/LogView 和全部既有能力。固定 **0.3.0 只到第六轮**，不含这五个接口；固定 **0.2.0** 保持自己的历史能力。旧归档不覆盖，真实消费项目不自动升级。
+
+包输入（源码/类型/样式/API/组件说明/CHANGELOG/README，以及 copy-assets 复制的规范）须先定稿，再执行 `verify`、`ui:check -- --strict`、完整 `test:e2e`、无参数 `test:package` 和显式旧固定 `test:package -- ./releases/mono-ui-core-0.3.0.tgz`。无参数消费使用隔离的 consumer-a/b，包含全部第九轮能力、真实安装/升级/回退和三类模板；旧 0.3.0 分支只检查前六轮。不能以“不是 0.3.0”推定未知正式包支持全部新 API。
+
+然后运行不带版本参数的 `npm.cmd run ui:release`。正式归档生成后依次执行：
+
+```powershell
+npm.cmd run test:package -- ./releases/mono-ui-core-0.4.0.tgz
+npm.cmd run test:template -- ./releases/mono-ui-core-0.4.0.tgz
+npm.cmd run test:release-upgrade -- ./releases/mono-ui-core-0.4.0.tgz --from ./releases/mono-ui-core-0.3.0.tgz
+```
+
+三条检查分别证明新包全部公开接口、三类完整模板和共同 API 的真实历史 **0.3.0 → 0.4.0 → 0.3.0**。`test:release-upgrade` 只传新包时仍默认从 0.2.0 开始；`--from` 验证旧归档元数据并使用真实版本作为标签/断言。默认路径保留不表示本轮实测了 0.2.0 直升新包。使用新 API 的业务源码回退旧包需另行处理源码兼容性。
+
+正式 pack 后若包输入改变，必须保留原归档和失败证据，选择新的未占用版本，不能同版本重打。只有测试工具/环境或 Lab 修补且包输入和归档摘要均未改变时，复验同一归档。可在源码专属 VALIDATION 中补真实执行结果，不将待执行门禁写成通过。最后核对静态交接页、归档/元数据 SHA-256 和包输入对应关系，再构建正式路径 Windows EXE 与 NSIS；浏览器/包验收不替代原生交互、安装或签名。
+
+## 第八轮当时：Unreleased 源码（历史）
 
 第七轮 PathField/ResizablePanels 与第八轮 TreeView、合成资源预览仅进入当前开发源码和 Lab EXE，新增记录写入 CHANGELOG 的 Unreleased。workspace/core/uiVersion/Lab 精确依赖与锁文件继续保持 0.3.0；Lab/模板产品版本仍为 0.1.0。固定 **0.3.0 的能力止于第六轮，不含 PathField、ResizablePanels、TreeView**，版本标记相同不意味着归档更新。`app:create` 继续消费固定 0.3.0，不能把源码示例直接当作固定包 API。
 
@@ -47,7 +65,7 @@ SuVenir 总根可以容纳多个应用和库，它们分别管理自己的版本
 
 ```powershell
 # 工作目录：mono-ui-kit 工程根；直接消费已有归档
-npm.cmd run app:create -- memo-desk ./releases/mono-ui-core-0.3.0.tgz --display-name "SuVenir 笔记" --identifier cn.suvenir.memo
+npm.cmd run app:create -- memo-desk ./releases/mono-ui-core-0.4.0.tgz --display-name "SuVenir 笔记" --identifier cn.suvenir.memo
 # 此后的命令在生成应用目录执行
 cd projects/memo-desk
 # 首次无锁文件；保存生成的 package-lock.json，后续使用 npm.cmd ci
@@ -73,15 +91,15 @@ npm.cmd run desktop:build
 
 需要 NSIS 安装包时，请明确选择不含 ASCII 单引号的显示名，例如中文引号 `“”`。不要静默替换 `productName` 或只改窗口标题；更名时同步 Tauri 产品名 / 主窗口标题、`src/app-config.ts` 与 HTML title，机器项目名和应用标识按各自职责保留。网页 `npm.cmd run build` 仍可用；仅需 EXE 时可在生成应用执行 `npm.cmd run desktop:build:exe`，该结果不包含安装包，也不消除资源转义限制。实际验证范围见 [VALIDATION.md](VALIDATION.md)。
 
-`npm run test:package` 在原有合成版本安装/升级/回退之外，调用完整模板生成、首次安装、verify 和浏览器检查。正式包生成后运行 `npm.cmd run test:template -- ./releases/mono-ui-core-0.3.0.tgz`，用最终归档再检查不同机器名、显示名、已有目标保护、实际运行版本、固定依赖、锁文件及 SHA-256；全部输出在独立 `.local/template-consumer-*`，不替换真实项目。生成应用的 Windows 构建另在结果记录指明的应用路径执行，不把 browser 或源码通过当作原生操作验收。
+`npm run test:package` 在原有合成版本安装/升级/回退之外，调用完整模板生成、首次安装、verify 和浏览器检查。正式包生成后运行 `npm.cmd run test:template -- ./releases/mono-ui-core-0.4.0.tgz`，用最终归档再检查不同机器名、显示名、已有目标保护、实际运行版本、固定依赖、锁文件及 SHA-256；全部输出在独立 `.local/template-consumer-*`，不替换真实项目。生成应用的 Windows 构建另在结果记录指明的应用路径执行，不把 browser 或源码通过当作原生操作验收。
 
 ## 业务项目升级
 
 下面以总根下与 `mono-ui-kit` 同级的业务项目为例，目录与版本号替换为实际目标及已有发布包。当前脚手架输出在本工程 `projects/`，升级那里的项目时将目标改为 `./projects/<名称>`；升级脚本支持显式项目路径。
 
 ```powershell
-npm run app:upgrade -- ../my-desktop-app ./releases/mono-ui-core-0.3.0.tgz
-npm run app:upgrade -- ../my-desktop-app ./releases/mono-ui-core-0.3.0.tgz --apply
+npm run app:upgrade -- ../my-desktop-app ./releases/mono-ui-core-0.4.0.tgz
+npm run app:upgrade -- ../my-desktop-app ./releases/mono-ui-core-0.4.0.tgz --apply
 ```
 默认只展示计划，不创建目录或备份。只有 ui-system.json 的版本、archive、SHA-256，package.json 中精确的 `file:vendor/...` 依赖，以及目标 vendor 包和元数据全部一致，才报告已经固定到目标版本；缺失、损坏或路径不一致都会逐项列出。
 

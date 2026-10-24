@@ -104,9 +104,15 @@ for(const theme of ['light','dark'] as const){
    await selected.hover();await expect(selected).toHaveAttribute('data-highlighted','');expect(await selected.evaluate(el=>getComputedStyle(el).backgroundColor)).not.toBe('rgba(0, 0, 0, 0)');
    await page.keyboard.press('ArrowDown');await expect(other).toHaveAttribute('data-highlighted','');await expect(selected).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
    await page.keyboard.press('Enter');await expect(trigger).toContainText('效率工具');await expect(trigger).toBeFocused();await trigger.click();await page.keyboard.press('Escape');await expect(dialog).toBeVisible();await expect(trigger).toBeFocused();await page.keyboard.press('Escape');await expect(dialog).toHaveCount(0);await expect(page.getByRole('button',{name:'新建项目',exact:true})).toBeFocused();
-   await navigate(page,'组件实验室');await category(page,'提示与浮层');await page.getByRole('button',{name:'打开长表单',exact:true}).click();const form=page.getByRole('dialog');await form.getByRole('combobox',{name:'表单类型',exact:true}).click();
+   await navigate(page,'组件实验室');await category(page,'提示与浮层');await page.getByRole('button',{name:'打开长表单',exact:true}).click();const form=page.getByRole('dialog');
+   // Establish a settled pointer target before mixing hover and keyboard input.
+   // A moving Dialog/Select can emit pointer-leave after hover has returned.
+   await form.evaluate(async el=>{await Promise.all(el.getAnimations().map(animation=>animation.finished));});
+   await form.getByRole('combobox',{name:'表单类型',exact:true}).click();
+   await page.getByRole('listbox').evaluate(async el=>{await Promise.all(el.getAnimations().map(animation=>animation.finished));});
    const disabled=page.getByRole('option',{name:'项目类型 3',exact:true});await expect(disabled).toHaveAttribute('data-disabled','');await disabled.hover();await expect(disabled).not.toHaveAttribute('data-highlighted','');await expect(disabled).toHaveCSS('background-color','rgba(0, 0, 0, 0)');
-   await page.getByRole('option',{name:'项目类型 2',exact:true}).hover();await page.keyboard.press('ArrowDown');await expect(page.getByRole('option',{name:'项目类型 4',exact:true})).toHaveAttribute('data-highlighted','');
+   const second=page.getByRole('option',{name:'项目类型 2',exact:true});await second.hover();await expect(second).toBeFocused();await expect(second).toHaveAttribute('data-highlighted','');
+   await page.keyboard.press('ArrowDown');await expect(page.getByRole('option',{name:'项目类型 4',exact:true})).toHaveAttribute('data-highlighted','');
    await page.keyboard.press('Escape');await expect(form).toBeVisible();await expect(form.getByRole('combobox',{name:'表单类型',exact:true})).toBeFocused();await page.keyboard.press('Escape');await expect(page.getByRole('button',{name:'打开长表单',exact:true})).toBeFocused();
   });
 

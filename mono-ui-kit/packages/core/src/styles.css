@@ -715,3 +715,31 @@ p,h1,h2,h3,pre { margin:0; }
  .ui-tree-item[aria-selected=true]:focus-visible>.ui-tree-row { outline:2px dashed HighlightText; }
  .ui-tree-item[aria-disabled=true]>.ui-tree-row { color:GrayText; }
 }
+
+.ui-task-list {min-width:0;}
+.ui-task-items {list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:var(--ui-space-3);}
+.ui-task-item {min-width:0;border:1px solid var(--ui-border);border-radius:var(--ui-radius-md);padding:var(--ui-space-4);display:flex;flex-direction:column;gap:var(--ui-space-2);overflow-wrap:anywhere;}
+.ui-task-heading {display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:var(--ui-space-2);}
+.ui-task-title {font-size:var(--ui-body-font);font-weight:600;min-width:0;}
+.ui-task-status {display:inline-flex;align-items:center;gap:var(--ui-space-2);font-size:var(--ui-small-font);color:var(--ui-secondary);}
+.ui-task-actions {display:flex;flex-wrap:wrap;gap:var(--ui-space-2);}
+.ui-task-item p {margin:0;}
+.ui-task-empty {padding:var(--ui-space-3);overflow-wrap:anywhere;}
+.ui-task-item:focus-visible,.ui-task-empty:focus-visible {outline:2px solid var(--ui-focus);outline-offset:2px;}
+
+/* LogView owns one bounded reading viewport. Host applications bound the data. */
+.ui-log-view { min-width:0; max-width:100%; display:flex; flex-direction:column; gap:var(--ui-space-3); }
+.ui-log-toolbar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:var(--ui-space-3); }
+.ui-log-summary { min-width:0; display:flex; flex-direction:column; gap:var(--ui-space-1); color:var(--ui-secondary); font-size:var(--ui-small-font); line-height:var(--ui-body-line); overflow-wrap:anywhere; }
+.ui-log-toolbar>.ui-button { flex:none; }
+.ui-log-region { min-width:0; max-width:100%; height:320px; overflow:auto; overscroll-behavior:contain; overflow-anchor:none; border:1px solid var(--ui-border); border-radius:var(--ui-radius-sm); background:var(--ui-surface); color:var(--ui-text); }
+.ui-log-region:focus-visible { outline:2px solid var(--ui-focus); outline-offset:2px; }
+.ui-log-entries { list-style:none; margin:0; padding:var(--ui-space-3); min-width:0; }
+.ui-log-entry { min-width:0; padding:var(--ui-space-2) 0; border-bottom:1px solid var(--ui-border); }
+.ui-log-entry:last-child { border-bottom:0; }
+.ui-log-metadata { display:flex; gap:var(--ui-space-3); flex-wrap:wrap; color:var(--ui-secondary); font-size:var(--ui-small-font); line-height:var(--ui-body-line); overflow-wrap:anywhere; }
+.ui-log-entry[data-level=warning] .ui-log-metadata { color:var(--ui-warning); }
+.ui-log-entry[data-level=error] .ui-log-metadata { color:var(--ui-danger); }
+.ui-log-message { min-width:0; white-space:pre-wrap; overflow-wrap:anywhere; font-family:var(--ui-font); font-size:var(--ui-body-font); line-height:var(--ui-body-line); }
+.ui-log-empty { margin:0; padding:var(--ui-space-4); color:var(--ui-secondary); overflow-wrap:anywhere; font-size:var(--ui-body-font); line-height:var(--ui-body-line); }
+@media(forced-colors:active) { .ui-log-region:focus-visible { outline-color:Highlight; } }

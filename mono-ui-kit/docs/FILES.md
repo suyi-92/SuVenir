@@ -28,6 +28,8 @@
 
 ## 临时探针与正式回归
 
+第九轮正式契约及组合回归位于 `tests/visual-fixtures/task-list.*`、`log-view.*`、`tests/e2e/task-list.spec.ts`、`log-view.spec.ts`、`round9-lab.spec.ts`；包入口为 `tests/package-consumer/round9.tsx` 与 `scripts/package-consumer-round9.mjs`。一次性门禁日志与必要画面位于 `.local/round-09/` 或各专项独立 `.local`，不提交。新正式 0.4.0 tgz 与元数据按内部交付跟踪；0.2.0/0.3.0、已有文档和恢复材料保留。
+
 第八轮 TreeView 的正式契约夹具与回归位于 `tests/visual-fixtures/treeview.html`、`treeview.tsx`、`tests/e2e/treeview.spec.ts` 和 `tests/e2e/round8-lab.spec.ts`；真实包新增接口夹具为 `tests/package-consumer/round8.tsx` 与 `scripts/package-consumer-round8.mjs`。本轮一次性门禁日志/画面位于 `.local/round-08/`，开发专项与首次失败 trace 位于 `.local/round8-tree-e2e/`；固定归档、旧实施文档及 `.ui-history` 恢复材料保留。
 
 新增材料先判断是否需要持续维护：

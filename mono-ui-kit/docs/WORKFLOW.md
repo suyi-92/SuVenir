@@ -24,7 +24,7 @@
 
 ## 创建项目
 
-直接使用已有且经校验的固定归档：`npm.cmd run app:create -- my-desktop-app ./releases/mono-ui-core-0.3.0.tgz`。命令在 `mono-ui-kit` 工程根执行；每次创建应用无需重新运行 `ui:release`。只有组件维护者交付新版本时才按 [版本流程](VERSIONING.md) 发布新归档，不能覆盖已存在的版本。
+正式交付并校验归档后，直接使用固定包：`npm.cmd run app:create -- my-desktop-app ./releases/mono-ui-core-0.4.0.tgz`。命令在 `mono-ui-kit` 工程根执行；每次创建应用无需重新运行 `ui:release`。只有组件维护者交付新版本时才按 [版本流程](VERSIONING.md) 发布新归档，不能覆盖已存在的版本。
 生成在 `projects/my-desktop-app`，不自动加入源码联动工作区。
 后续正式业务项目可与 `mono-ui-kit` 放在 SuVenir 总根下的同级目录；当前脚本没有输出目录参数。如需迁移生成项目，完整保留 vendor、ui-system.json、源码和已有锁文件，再检查配置路径与运行，不把生成位置误写成已支持同级输出。
 它复制的是项目骨架与固定组件发布包，不复制 core 的实现源文件。

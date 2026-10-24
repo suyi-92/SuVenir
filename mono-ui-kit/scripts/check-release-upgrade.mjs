@@ -6,8 +6,9 @@ import {fileURLToPath} from 'node:url';
 import {spawn,spawnSync} from 'node:child_process';
 import assert from 'node:assert/strict';
 import {chromium} from 'playwright';
-import {root,readJson,writeJson,hash,verifyArchive} from './lib.mjs';
+import {root,readJson,writeJson,hash} from './lib.mjs';
 import {checkInstalledArchive} from './consumer-archive.mjs';
+import {parseReleaseUpgradeArgs, resolveReleaseUpgradeInput, releaseUpgradeUsage} from './release-upgrade-input.mjs';
 
 async function snapshot(directory) {
  const files=[];
@@ -28,19 +29,19 @@ async function availablePort() {
  const port=server.address().port;await new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));return port;
 }
 
-export async function checkReleaseUpgrade({archive,npmCli=process.env.npm_execpath}={}) {
- if(!archive)throw new Error('Usage: npm run test:release-upgrade -- <new-official-release.tgz>');
+export async function checkReleaseUpgrade({archive,from,npmCli=process.env.npm_execpath}={}) {
+ if(!archive)throw new Error(releaseUpgradeUsage);
  if(!npmCli||!path.isAbsolute(npmCli))throw new Error('Run this check through npm run test:release-upgrade.');
- archive=path.resolve(archive);
- const oldArchive=path.join(root,'releases/mono-ui-core-0.2.0.tgz');
- const oldMeta=await verifyArchive(oldArchive),newMeta=await verifyArchive(archive);
- assert.equal(oldMeta.version,'0.2.0');assert.notEqual(newMeta.version,oldMeta.version);
- assert.equal(path.dirname(archive),path.join(root,'releases'),'Historical validation requires the final formal releases archive');
+ const input=await resolveReleaseUpgradeInput({archive,from});
+ archive=input.archive;
+ const {oldArchive,oldMeta,newMeta}=input;
  await fs.mkdir(path.join(root,'.local'),{recursive:true});
  const base=await fs.mkdtemp(path.join(root,'.local/release-upgrade-')),workspace=path.join(base,'workspace'),output=path.join(base,'output');
  await fs.mkdir(output,{recursive:true});console.log(`Isolated historical release check: ${base}`);
  const records=[],sourceTemplate=path.join(root,'templates/desktop'),templateBefore=await snapshot(sourceTemplate);
- const protectedFiles=[oldArchive,oldArchive+'.json',archive,archive+'.json',path.join(root,'scripts/create-app.mjs'),path.join(root,'scripts/update-app.mjs')];
+ const protectedFiles=[...new Set([oldArchive,oldArchive+'.json',archive,archive+'.json',
+  ...['0.2.0','0.3.0'].flatMap(version=>['', '.json'].map(suffix=>path.join(root,`releases/mono-ui-core-${version}.tgz${suffix}`))),
+  path.join(root,'scripts/create-app.mjs'),path.join(root,'scripts/update-app.mjs')])];
  const protectedBefore=await Promise.all(protectedFiles.map(async file=>[file,await hash(file)]));
  const manifests=['package.json','package-lock.json','ui-system.json'];
  let browser;
@@ -57,11 +58,11 @@ export async function checkReleaseUpgrade({archive,npmCli=process.env.npm_execpa
   for(const file of ['create-app.mjs','lib.mjs'])await fs.copyFile(path.join(root,'scripts',file),path.join(workspace,'scripts',file));
   await fs.cp(sourceTemplate,path.join(workspace,'templates/desktop'),{recursive:true});
   await writeJson(path.join(workspace,'packages/core/package.json'),await readJson(path.join(root,'packages/core/package.json')));
-  await run('generate-real-0.2.0',process.execPath,[path.join(workspace,'scripts/create-app.mjs'),'history-workbench',oldArchive,'--display-name','历史兼容工作台','--identifier','cn.suvenir.historycheck']);
+  await run(`generate-real-${oldMeta.version}`,process.execPath,[path.join(workspace,'scripts/create-app.mjs'),'history-workbench',oldArchive,'--display-name','历史兼容工作台','--identifier','cn.suvenir.historycheck']);
   const project=path.join(workspace,'projects/history-workbench');
   const appSource=await fs.readFile(path.join(project,'src/App.tsx'),'utf8');
   // Keep this compatibility fixture independent from the new-API consumer, which must retain Tabs/ConfirmDialog coverage.
-  assert.doesNotMatch(appSource,/\b(?:Tabs|ConfirmDialog|Collapsible|Accordion|Skeleton|Combobox|NumberField|Slider|Popover)\b/);
+  assert.doesNotMatch(appSource,/\b(?:Tabs|ConfirmDialog|Collapsible|Accordion|Skeleton|Combobox|NumberField|Slider|Popover|PathField|ResizablePanels|TreeView|TaskList|LogView)\b/);
   assert.doesNotMatch(await fs.readFile(path.join(project,'vite.config.ts'),'utf8'),/\balias\s*:|packages[\\/](?:core|ui)[\\/]src/);
   browser=await chromium.launch({headless:true});
   const verify=async(label,release)=>{
@@ -97,7 +98,7 @@ export async function checkReleaseUpgrade({archive,npmCli=process.env.npm_execpa
     await fs.writeFile(path.join(output,`preview-${label}.log`),previewLog);
    }
   };
-  await verify('initial-0.2.0',oldArchive);
+  await verify(`initial-${oldMeta.version}`,oldArchive);
   const historyBackups=[];
   for(const [label,from,to] of [['upgrade',oldMeta,newMeta],['rollback',newMeta,oldMeta]]) {
    const release=label==='upgrade'?archive:oldArchive,beforeDry=await snapshot(project);
@@ -113,12 +114,12 @@ export async function checkReleaseUpgrade({archive,npmCli=process.env.npm_execpa
    await fs.access(path.join(backup,'recovery.json'));historyBackups.push({backup,files:before});
    await verify(`${label}-${to.version}`,release);
   }
-  const state=await readJson(path.join(project,'ui-system.json'));assert.equal(state.version,'0.2.0');assert.equal(state.history.length,2);
+  const state=await readJson(path.join(project,'ui-system.json'));assert.equal(state.version,oldMeta.version);assert.equal(state.history.length,2);
   for(const backup of historyBackups)assert.deepEqual(await Promise.all(manifests.map(async file=>[file,await hash(path.join(backup.backup,file))])),backup.files);
   for(const release of [oldArchive,archive])for(const suffix of ['', '.json'])assert.deepEqual(await fs.readFile(path.join(project,'vendor',path.basename(release)+suffix)),await fs.readFile(release+suffix));
   assert.deepEqual(await snapshot(sourceTemplate),templateBefore);
   assert.deepEqual(await Promise.all(protectedFiles.map(async file=>[file,await hash(file)])),protectedBefore);
-  const result={status:'passed',base,project,oldArchive,archive,from:oldMeta.version,to:newMeta.version,returnedTo:state.version,historyBackups,records,sourceInputsUnchanged:true,archiveBytesUnchanged:true,note:'Real fixed 0.2.0 → final official archive → real fixed 0.2.0. Each transition used dry-run/apply, npm install, verify, strict ownership, installed archive identity and browser runtime checks. Native/installer validation is separate.'};
+  const result={status:'passed',base,project,oldArchive,archive,oldMeta,newMeta,from:oldMeta.version,to:newMeta.version,returnedTo:state.version,historyBackups,records,sourceInputsUnchanged:true,archiveBytesUnchanged:true,note:`Real fixed ${oldMeta.version} → final official ${newMeta.version} → real fixed ${oldMeta.version}, using the common 0.2.0 API subset. Each transition used dry-run/apply, npm install, verify, strict ownership, installed archive identity and browser runtime checks. Full new API consumption and native/installer validation are separate.`};
   await writeJson(path.join(output,'release-upgrade-result.json'),result);console.log(`PASS real historical upgrade and rollback; results: ${path.join(output,'release-upgrade-result.json')}`);return result;
  } catch(error) {
   await writeJson(path.join(output,'release-upgrade-result.json'),{status:'failed',base,archive,oldArchive,error:error.stack,records});throw error;
@@ -126,6 +127,6 @@ export async function checkReleaseUpgrade({archive,npmCli=process.env.npm_execpa
 }
 
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
- try {if(process.argv.length!==3)throw new Error('Usage: npm run test:release-upgrade -- <new-official-release.tgz>');await checkReleaseUpgrade({archive:process.argv[2]});}
+ try {await checkReleaseUpgrade(parseReleaseUpgradeArgs(process.argv.slice(2)));}
  catch(error) {console.error(error.stack??error.message);process.exitCode=1;}
 }
