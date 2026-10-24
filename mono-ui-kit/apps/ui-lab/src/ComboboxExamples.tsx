@@ -1,5 +1,5 @@
 import React,{useState} from 'react';
-import {ActionButton,Button,Checkbox,CodeBlock,Combobox,Dialog,Divider,Inline,NumberField,Panel,Stack,Text,TextField,type ComboboxOption} from '@mono-ui/core';
+import {Collapsible,ActionButton,Button,Checkbox,CodeBlock,Combobox,Dialog,Divider,Inline,NumberField,Panel,Stack,Text,TextField,type ComboboxOption} from '@mono-ui/core';
 
 const initialProject='project-ui';
 const sampleOptions:readonly ComboboxOption[]=[
@@ -76,7 +76,7 @@ export function ComboboxExamples({state}:{state:ExampleState}){
   <Dialog open={dialogOpen} onOpenChange={setDialogOpen} title="本地项目选择组合弹窗" description="真实表单组合 Combobox、NumberField、原生输入和 ActionButton；不保存项目或偏好。">
    <ProjectForm state={state} options={options} dialog/>
   </Dialog>
-  <details className="lab-code-example"><summary>查看 Combobox 表单调用方式</summary><CodeBlock>{`const [projectId, setProjectId] = useState<string | null>('project-ui');
+  <div className="lab-code-example"><Collapsible keepMounted title={"查看 Combobox 表单调用方式"}><CodeBlock>{`const [projectId, setProjectId] = useState<string | null>('project-ui');
 <form onSubmit={event => {
   event.preventDefault();
   const data = new FormData(event.currentTarget);
@@ -91,6 +91,6 @@ export function ComboboxExamples({state}:{state:ExampleState}){
 // 打开展示完整候选；输入只过滤。清空查询不清除选择，明确清除才请求 null。
 // label 可以重复，value 必须唯一；父组件拒绝请求时仍显示、提交原已接受值。
 // 当前已选项变为 disabled 仍可显示和提交；被移除后投影为空并参与 required 校验。
-// 此能力随 0.3.0 交付，旧 0.2.0 固定归档不包含。`}</CodeBlock></details>
+// 此能力随 0.3.0 交付，旧 0.2.0 固定归档不包含。`}</CodeBlock></Collapsible></div>
  </Stack></Panel></div>;
 }

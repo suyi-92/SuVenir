@@ -6,6 +6,12 @@
 未经过用户确认的界面仍为草案；不自行记为 approved。
 本模板没有真实业务存储、自动升级或签名配置。发布前更换 com.example.* 应用标识。
 
+## 接入检查边界
+
+`node scripts/check-ui.mjs --strict` 扫描本项目 src 下 TSX/CSS：原生控件与 details/summary、直接 core 导入/覆盖、可追踪的私有 DOM 修改，以及简单 CSS overflow 类在字面量 JSX 中漏接 `ui-scroll-area`。成功只表示这些有限规则未命中，不能证明任意动态布局、语义或视觉一致。新增滚动区还须用实际内容检查真实 scroll owner、嵌套滚动、键盘和显隐；不要靠复制内部 .ui-* 样式接入。
+
+公开 CSS 行为标记和主题变量以安装包自己的 API 为准，页面自己的 class/id/ref 和布局可正常使用。需要本轮 0.4.1 的新参数时等待新固定归档再显式升级；检查工具同步不改变模板或已有项目的固定组件依赖。
+
 ## 应用名称与版本
 
 机器项目名用于项目目录、npm/Cargo 包名和默认可执行文件名；显示名称用于 Tauri 产品名、主窗口标题、HTML 标题及 AppShell 品牌；`identifier` 是独立的应用身份。生成器支持 `--display-name` 与 `--identifier`，完整命令和字符限制见项目 [README](../README.md)。

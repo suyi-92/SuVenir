@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
-import {ActionButton,Button,Checkbox,CodeBlock,Combobox,Inline,NumberField,Panel,Stack,Tabs,Text,TextField} from '@mono-ui/core';
+import {Collapsible,ActionButton,Button,Checkbox,CodeBlock,Combobox,Inline,NumberField,Panel,Stack,Tabs,Text,TextField} from '@mono-ui/core';
 
 const configurations=[
  {value:'compact',label:'简洁配置'},
@@ -45,13 +45,13 @@ export function TabsExamples({state}:{state:ReturnType<typeof useTabsExamples>})
   <Text size="small">提交次数：<output aria-label="标签页表单提交次数">{state.submits}</output></Text>
   <Text as="div" size="mono"><output aria-label="标签页 FormData">{state.result}</output></Text>
   <Text as="div" size="small" tone="secondary">父级已接受值：<output aria-label="标签页已接受值">{accepted}</output></Text>
-  <details className="lab-code-example"><summary>查看 Tabs 调用方式</summary><CodeBlock>{`<Tabs label="内容标签页" value={panel} onValueChange={setPanel}
+  <div className="lab-code-example"><Collapsible keepMounted title={"查看 Tabs 调用方式"}><CodeBlock>{`<Tabs label="内容标签页" value={panel} onValueChange={setPanel}
   items={[
     {value:'parameters', label:'参数', content:<ParameterFields />},
     {value:'preview', label:'预览', content:<Preview values={values} />},
     {value:'instructions', label:'说明', content:<Text>使用说明</Text>},
   ]} />
 // 手动激活；非活动内容卸载，已接受值由调用方保留。
-// Tabs 与导航/筛选用途的 TabBar 分别使用。`}</CodeBlock></details>
+// Tabs 与导航/筛选用途的 TabBar 分别使用。`}</CodeBlock></Collapsible></div>
  </Stack></Panel></div>;
 }

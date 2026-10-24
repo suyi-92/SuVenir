@@ -2,6 +2,11 @@
 
 ## 0.4.1 — TaskList 整批替换焦点维护（未归档，2026-10-24）
 
+- Dialog/ConfirmDialog 共用退出呈现输入保留，关闭后保持最后正确目标、数量、错误和底部直到 Radix 实际卸载，重开立即切换；退出动作不可再次执行，业务回调和请求生命周期不延迟。子组件自己的异步状态不由 ReactNode 快照冻结。
+- 字段过渡与共享滚动过渡组合，TextArea 保留边框/焦点/背景变化；SelectField 的原生 Viewport 纳入同一滚动皮肤与控制器，保留 Radix 的选择、键盘、上下滚动按钮和 Portal。500ms 是开始淡出，160ms 后完全透明。
+- Collapsible 兼容增加非受控 defaultOpen 与 keepMounted；默认关闭卸载不变，保留模式维持隐藏字段/草稿和实验清理契约。Lab 代码、控制和说明折叠统一使用公共入口。
+- AppShell 公开 navigationRef 和内容滚动留白变量，ItemIdentity 公开 buttonRef；Toolbar 提供 spacing/wrap，SettingRow 提供 standalone 外观，页面不再深入内部 DOM/CSS 修改基础交互与样式。图鉴定位页面自有锚点，不修改 LogView 键盘入口。
+
 - 将 AppShell 专属滚动逻辑提为共享滚动区控制器与皮肤，接入树、日志、分栏、弹窗、浮层、标签条、表格、代码、多行输入、通知与菜单；公开 `ui-scroll-area` CSS 行为标记供页面现有容器复用，独立组件和文档滚动同样覆盖。保留区域独立计时、原生滚动、减少动态效果与高对比，未改运行时导出或固定归档。
 - Tabs 改为透明文字与细底线，Collapsible/Accordion 去掉整行灰色悬停底；ResizablePanels 改为透明拖动槽、居中短把手和两侧留白，保留原有鼠标/键盘、焦点、比例与草稿语义。
 - 按后续视觉反馈继续调浅滚动条：浅色主题由 #909090 调为 #c1c1c1，深色主题由 #808080 调为 #999999；Chrome/WebView2 的悬停、按下和拖动也保持同一灰度。保留原生滚动、稳定滚动槽与 160ms 淡入淡出/500ms 延迟，其他引擎和高对比模式保留对应兜底。

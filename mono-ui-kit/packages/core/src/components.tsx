@@ -8,6 +8,7 @@ import {Field,type FieldProps} from './field.js';
 import {cancelPendingEscape} from './escape-cancellation.js';
 import {ModalScopeContext,modalSelector} from './modal-scope.js';
 import {retainScrollAreas,useScrollArea} from './scroll-area.js';
+import {useExitPresentation} from './exit-presentation.js';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 export type ButtonProps = Omit<React.ComponentPropsWithRef<'button'>, 'className' | 'style'> & {
@@ -91,6 +92,7 @@ function getSelectPointerScopes(trigger:HTMLButtonElement|null,dialog:HTMLDivEle
  return scopes;
 }
 export function SelectField({label,description,error,hideLabel,id,required,value,onValueChange,options,placeholder='请选择…',disabled,name,form,autoFocus,'aria-describedby':describedBy}:SelectFieldProps) {
+ const viewportScroll=useScrollArea<HTMLDivElement>();
  const dialogScope=useContext(ModalScopeContext);
  // Radix restores focus after selection; browsers can carry :focus-visible from
  // the focused option even for a pointer choice. Keep focus, but track its origin.
@@ -133,7 +135,7 @@ export function SelectField({label,description,error,hideLabel,id,required,value
     onPointerDownOutside={()=>{dismissedByPointer.current=true;}}
     onCloseAutoFocus={event=>{if(dismissedByPointer.current){event.preventDefault();trigger.current?.blur();}}}>
     <SelectPrimitive.ScrollUpButton className="ui-select-scroll" aria-label="向上滚动"><Icon name="chevron" size={14}/></SelectPrimitive.ScrollUpButton>
-    <SelectPrimitive.Viewport className="ui-select-viewport">
+    <SelectPrimitive.Viewport ref={viewportScroll} className="ui-select-viewport">
      {options.map(option=><SelectPrimitive.Item key={option.value} value={JSON.stringify(option.value)} disabled={option.disabled} className="ui-select-item">
       <SelectPrimitive.ItemIndicator className="ui-select-indicator"><Icon name="check" size={16}/></SelectPrimitive.ItemIndicator>
       <SelectPrimitive.ItemText><span className="ui-select-item-text">{option.label}</span></SelectPrimitive.ItemText>
@@ -155,8 +157,10 @@ export function TabBar<T extends string>({label,items,value,onValueChange}:{labe
 }
 
 export function Dialog({open,onOpenChange,title,description,children,footer,placement='center'}:{open:boolean;onOpenChange:(v:boolean)=>void;title:string;description?:string;children:React.ReactNode;footer?:React.ReactNode;placement?:'center'|'side'}) {
+ const {shown,release,blockClosed}=useExitPresentation(open,{title,description,children,footer,placement});
  const bodyScroll=useScrollArea<HTMLDivElement>();
  const ref=useRef<HTMLDivElement>(null), returnFocus=useRef<ReturnType<typeof captureReturnFocus>>({target:null,scope:null});
+ const bindContent=useCallback((node:HTMLDivElement|null)=>{ref.current=node;if(!node)release();},[release]);
  const popoverBackdrop=useRef<Event|null>(null);
  useLayoutEffect(()=>{
   if(!open)return;
@@ -164,20 +168,20 @@ export function Dialog({open,onOpenChange,title,description,children,footer,plac
   returnFocus.current=captureReturnFocus(active);
  },[open]);
  return <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}><ModalScopeContext.Provider value={ref}><DialogPrimitive.Portal>
-  <DialogPrimitive.Overlay className="ui-dialog-overlay" data-placement={placement} onPointerDown={event=>{
+  <DialogPrimitive.Overlay className="ui-dialog-overlay" data-placement={shown.placement} onPointerDown={event=>{
    // Remember the physical press through Radix's deferred outside callback. It
    // belongs to the child Popover even if that child has begun exiting by then.
    const doc=event.currentTarget.ownerDocument;
    if(doc.querySelector('[data-ui-popover-content][data-state="open"],.ui-combobox-list[data-state="open"]'))popoverBackdrop.current=event.nativeEvent;
    if(event.target===event.currentTarget&&event.button===0&&!event.ctrlKey&&!doc.querySelector('.ui-select-menu[data-state="open"],[data-ui-menu-content][data-state="open"],[data-ui-popover-content][data-state="open"],.ui-combobox-list[data-state="open"]'))onOpenChange(false);
   }}/>
-  <DialogPrimitive.Content ref={ref} className="ui-dialog" data-placement={placement} aria-modal="true"
+  <DialogPrimitive.Content ref={bindContent} className="ui-dialog" data-placement={shown.placement} aria-modal="true" inert={!open} onClickCapture={blockClosed} onSubmitCapture={blockClosed}
    onEscapeKeyDown={cancelPendingEscape}
    onPointerDownOutside={event=>{if(event.detail.originalEvent===popoverBackdrop.current||ref.current?.ownerDocument.querySelector('[data-ui-popover-content][data-state="open"],.ui-combobox-list[data-state="open"]'))event.preventDefault();}}
    onOpenAutoFocus={event=>{const target=ref.current?.querySelector<HTMLElement>('[autofocus]:not(:disabled)');if(target){event.preventDefault();target.focus();}}}
    onCloseAutoFocus={event=>{event.preventDefault();restoreReturnFocus(returnFocus.current,ref.current?.ownerDocument??document);}}>
-   <header className="ui-dialog-header"><div><DialogPrimitive.Title>{title}</DialogPrimitive.Title>{description&&<DialogPrimitive.Description>{description}</DialogPrimitive.Description>}</div><IconButton icon="close" label="关闭弹窗" onClick={()=>onOpenChange(false)}/></header>
-   <div ref={bodyScroll} className="ui-dialog-body">{children}</div>{footer&&<footer className="ui-dialog-footer">{footer}</footer>}
+   <header className="ui-dialog-header"><div><DialogPrimitive.Title>{shown.title}</DialogPrimitive.Title>{shown.description&&<DialogPrimitive.Description>{shown.description}</DialogPrimitive.Description>}</div><IconButton icon="close" label="关闭弹窗" onClick={()=>{if(open)onOpenChange(false);}}/></header>
+   <div ref={bodyScroll} className="ui-dialog-body">{shown.children}</div>{shown.footer&&<footer className="ui-dialog-footer">{shown.footer}</footer>}
   </DialogPrimitive.Content>
  </DialogPrimitive.Portal></ModalScopeContext.Provider></DialogPrimitive.Root>;
 }

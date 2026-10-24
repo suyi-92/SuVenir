@@ -1,5 +1,5 @@
 import React,{useState} from 'react';
-import {Button,Checkbox,CodeBlock,EmptyState,Inline,Panel,PathField,ResizablePanels,Stack,Text,TextField,TreeView,type TreeViewNode} from '@mono-ui/core';
+import {Collapsible,Button,Checkbox,CodeBlock,EmptyState,Inline,Panel,PathField,ResizablePanels,Stack,Text,TextField,TreeView,type TreeViewNode} from '@mono-ui/core';
 import {resourcePaths} from './ResourceExamples.js';
 
 // Identity, display text and literal paths are intentionally separate.
@@ -86,7 +86,7 @@ export function TreeExamples({state}:{state:TreeState}){
     secondary={<TreePreview state={state}/>}/>
   </div>
   <Text as="div" size="mono">已接受 ID：<span aria-label="树已接受选择">{state.selectedId??'null'}</span> · 展开请求：<span aria-label="树展开请求次数">{state.expansionRequests}</span> · 选择请求：<span aria-label="树选择请求次数">{state.selectionRequests}</span></Text>
-  <details className="lab-code-example" data-testid="tree-controls"><summary>树状态与数据控制</summary><Stack gap={4}>
+  <div className="lab-code-example" data-testid="tree-controls"><Collapsible keepMounted title={"树状态与数据控制"}><Stack gap={4}>
    <Inline gap={3} wrap><Checkbox label="拒绝树展开请求" checked={state.rejectExpansion} onCheckedChange={value=>state.setRejectExpansion(value===true)}/><Checkbox label="拒绝树选择请求" checked={state.rejectSelection} onCheckedChange={value=>state.setRejectSelection(value===true)}/></Inline>
    <Inline gap={3} wrap>
     <Button onClick={()=>state.setSelectedId('resource-b')}>外部选择资源 B</Button>
@@ -99,14 +99,14 @@ export function TreeExamples({state}:{state:TreeState}){
     <Button onClick={state.restoreData}>恢复合成树</Button>
    </Inline>
    <Text size="small" tone="secondary">外部操作不会请求业务回调或把焦点拉回树。折叠只隐藏资源，保留选择及预览；删除已选资源后显示不可用，不替选其他资源。切分类保留已接受的展开、选择与比例。</Text>
-  </Stack></details>
-  <details className="lab-code-example"><summary>查看 TreeView 调用方式</summary><CodeBlock>{`const [expandedIds, setExpandedIds] = useState<readonly string[]>([]);
+  </Stack></Collapsible></div>
+  <div className="lab-code-example"><Collapsible keepMounted title={"查看 TreeView 调用方式"}><CodeBlock>{`const [expandedIds, setExpandedIds] = useState<readonly string[]>([]);
 const [selectedId, setSelectedId] = useState<string | null>(null);
 <TreeView label="资源" nodes={nodes}
   expandedIds={expandedIds} onExpandedChange={setExpandedIds}
   selectedId={selectedId} onSelectedChange={setSelectedId} />
 // 预览只从已接受 selectedId 查当前节点与原始路径；路径不另存状态。
 // 禁用继承祖先；selectable=false 仅影响当前节点。
-// 内部 0.4.0 包含 TreeView、PathField、ResizablePanels；旧固定 0.3.0 不含这些接口。`}</CodeBlock></details>
+// 内部 0.4.0 包含 TreeView、PathField、ResizablePanels；旧固定 0.3.0 不含这些接口。`}</CodeBlock></Collapsible></div>
  </Stack></Panel></div>;
 }

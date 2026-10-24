@@ -26,7 +26,7 @@ function Workbench(){
  const copyToast=useRef('');
  const recordsToast=useRef('');
  const pendingResourceDeletions=useRef(new Set<string>());
- const noticeDemoTrigger=useRef<HTMLButtonElement>(null);
+ const noticeDemoTrigger=useRef<HTMLButtonElement>(null),createProjectTrigger=useRef<HTMLButtonElement>(null),navigationRef=useRef<HTMLElement>(null);
  const [noticeDemoOpen,setNoticeDemoOpen]=useState(false);
  const [copyError,setCopyError]=useState<ProjectRecord|null>(null);
  const [view,setView]=useState<View>('projects');
@@ -67,7 +67,7 @@ function Workbench(){
  const selectedRecord=records.find(x=>x.id===selected);
  const activeProject=records.find(x=>x.id===activeProjectId);
  const openWorkspace=(id:string)=>{workspaceModel.ensureProject(id);setActiveProjectId(id);setSelected(null);setView('workspace');};
- const returnToProjects=()=>{navigate('projects');requestAnimationFrame(()=>document.querySelector<HTMLButtonElement>('.ui-page-header button')?.focus());};
+ const returnToProjects=()=>{navigate('projects');requestAnimationFrame(()=>createProjectTrigger.current?.focus());};
  const nav:NavigationItem[]=[{id:'projects',label:'所有项目',icon:'grid',count:records.length},...(activeProject?[{id:'workspace',label:'当前项目',icon:'folder' as const}]:[]),{id:'settings',label:'设置',icon:'settings'},{id:'components',label:'组件实验室',icon:'layers'},{id:'templates',label:'界面模板',icon:'layout'},{id:'versions',label:'版本与交接',icon:'code'}];
  const navigate=(id:string)=>{setView(id as View);setColumnsOpen(false);setNotice('');if(id!=='components'){setLabJump(undefined);setReturnToCatalog(false);}};
  const feedback=(message:string,isError=false)=>{setNotice(message);setFailed(isError);};
@@ -165,16 +165,16 @@ function Workbench(){
   if(recordsLoad.status==='missing')recordsSummary='首次使用 · 本地示例数据尚未保存';
   if(notice)recordsNotice=<Notice tone={failed?'danger':'positive'}>{notice}</Notice>;
  }
- return <AppShell workspaceDescription="本地工作区" items={nav} activeId={view} onNavigate={navigate} workspace={preferences.workspace}>
+ return <AppShell navigationRef={navigationRef} workspaceDescription="本地工作区" items={nav} activeId={view} onNavigate={navigate} workspace={preferences.workspace}>
   {view==='workspace'&&activeProject&&<>{(recordsIssue||recordsSaveFailed)&&<div className="lab-workspace-record-notice">{recordsNotice}</div>}<IntegratedWorkspace project={activeProject} model={workspaceModel} snapshot={workspaceSnapshot} onBack={returnToProjects}/></>}
-  {view==='projects'&&<Page><PageHeader title="所有项目" description="打开项目，整理资源并生成清单。" actions={<ActionButton action="create" onClick={()=>setCreateOpen(true)}/>}/>
+  {view==='projects'&&<Page><PageHeader title="所有项目" description="打开项目，整理资源并生成清单。" actions={<ActionButton ref={createProjectTrigger} action="create" onClick={()=>setCreateOpen(true)}/>}/>
   <div className="lab-project-controls"><TabBar label="项目状态" value={status} onValueChange={changeStatus} items={[{value:'all',label:'全部项目',count:records.length},{value:'active',label:'进行中',count:records.filter(x=>x.status==='active').length},{value:'draft',label:'草稿',count:records.filter(x=>x.status==='draft').length},{value:'archived',label:'已归档'}]}/>
-  <Toolbar trailing={<Inline gap={3} wrap><Popover open={columnsOpen} onOpenChange={setColumnsOpen} title="显示列" description="连续勾选需要显示的项目列。" trigger={<Button icon="sliders">显示列</Button>}><Stack gap={4}>
+  <div className="lab-project-toolbar"><Toolbar spacing="none" wrap trailing={<Inline gap={3} wrap><Popover open={columnsOpen} onOpenChange={setColumnsOpen} title="显示列" description="连续勾选需要显示的项目列。" trigger={<Button icon="sliders">显示列</Button>}><Stack gap={4}>
    {optionalProjectColumns.map(column=><Checkbox key={column.key} label={column.label} checked={columnVisibility[column.key]} onCheckedChange={checked=>setColumnVisibility(previous=>({...previous,[column.key]:checked===true}))}/>)}
    <Divider/><Text size="small" tone="secondary">项目名称与更多操作始终保留。勾选表示允许显示；窄窗口仍会按布局隐藏部分列。</Text>
    <Text size="small" tone="secondary">UI 版本：{preferences.showVersion?'显示':'隐藏'}。请在“设置 → 显示 UI 版本”中更改。</Text>
    <Text size="small" tone="muted">列选择仅在本次会话保留，不保存到设备。</Text>
-  </Stack></Popover><Text size="small" tone="muted">{visible.length} 个项目</Text></Inline>}><SearchField value={query} onValueChange={changeQuery} shortcut="Ctrl K"/><SelectField label="项目类型" hideLabel value={kind} onValueChange={changeKind} options={[{value:'all',label:'所有类型'},...['桌面应用','效率工具','组件库','项目模板'].map(x=>({value:x,label:x}))]}/></Toolbar>
+  </Stack></Popover><Text size="small" tone="muted">{visible.length} 个项目</Text></Inline>}><div className="lab-project-search"><SearchField value={query} onValueChange={changeQuery} shortcut="Ctrl K"/></div><SelectField label="项目类型" hideLabel value={kind} onValueChange={changeKind} options={[{value:'all',label:'所有类型'},...['桌面应用','效率工具','组件库','项目模板'].map(x=>({value:x,label:x}))]}/></Toolbar></div>
   {sort&&<Inline gap={3} wrap><Text size="small" tone="secondary">排序：{sort.columnKey==='name'?'名称':'更新日期'} · {sort.direction==='asc'?'升序':'降序'}</Text><Button size="sm" variant="ghost" onClick={()=>changeSort(null)}>清除排序</Button></Inline>}</div>
   <Stack gap={4}>{recordsNotice}{(recordsIssue||recordsSaveFailed)&&notice&&<Notice tone={failed?'danger':'positive'}>{notice}</Notice>}{copyError&&<Notice tone="danger"><Stack gap={3}><Text>复制项目名称失败，请检查剪贴板权限后重试。</Text><Inline><ActionButton action="copy" label="重试复制项目名称" onClick={()=>copyProjectName(copyError)}/></Inline></Stack></Notice>}
    {projectActionError&&<Notice tone="danger"><Stack gap={3}><Text>{projectActionError}</Text>{pendingResourceDeletions.current.size>0&&<Inline><Button onClick={()=>persist(records)}>重试清理资源存档</Button></Inline>}</Stack></Notice>}
@@ -190,7 +190,7 @@ function Workbench(){
   {view==='components'&&<ComponentsPage feedback={feedback} notice={notice} jumpRequest={labJump} onJumpConsumed={requestId=>setLabJump(current=>current?.requestId===requestId?undefined:current)} onReturnToCatalog={returnToCatalog?backToCatalog:undefined} onShowcase={openShowcase}/>}
   {view==='templates'&&<><div className="lab-development-notice"><Inline gap={3}><Text size="small" tone="secondary">开发工具 · 独立组件示例</Text><Button ref={noticeDemoTrigger} icon="info" onClick={()=>setNoticeDemoOpen(true)}>体验 Notice</Button></Inline>
    {noticeDemoOpen&&<Notice tone="info" title="Notice / 页面提示体验" dismissLabel="关闭 Notice 体验提示" onDismiss={()=>{setNoticeDemoOpen(false);noticeDemoTrigger.current?.focus();}}><Stack gap={2}><Text size="small">例如：项目记录只保存在当前设备，换设备后不会自动同步。这类与当前页面有关、需要留意的说明适合用 Notice。</Text><Text size="small">这条提示不会自动消失，请点击右侧 × 手动关闭。你可以继续搜索、排序或切换页面再回来；提示会保留，也不会修改项目记录。保存成功等短暂反馈使用 Toast。</Text></Stack></Notice>}
-  </div><ShowcasePage tab={showcaseTab} onTabChange={setShowcaseTab} query={catalogQuery} onQueryChange={setCatalogQuery} group={catalogGroup} onGroupChange={setCatalogGroup} onOpenExample={openExample} onOpenPage={target=>{if(target==='projects')setSelected(records[0]?.id??null);navigate(target);}} onOpenDialog={()=>setCreateOpen(true)}/></>}
+  </div><ShowcasePage onFocusNavigation={()=>navigationRef.current?.focus({preventScroll:true})} tab={showcaseTab} onTabChange={setShowcaseTab} query={catalogQuery} onQueryChange={setCatalogQuery} group={catalogGroup} onGroupChange={setCatalogGroup} onOpenExample={openExample} onOpenPage={target=>{if(target==='projects')setSelected(records[0]?.id??null);navigate(target);}} onOpenDialog={()=>setCreateOpen(true)}/></>}
   {view==='settings'&&<SettingsPage value={preferences} persistedValue={persistedPreferences} saveFailed={preferenceSaveFailed} onSave={value=>{setPreferences(value);const ok=write('mono-preferences',value);if(ok)setPersistedPreferences(value);setPreferenceSaveFailed(!ok);feedback(ok?'设置已保存，所有页面已应用。':'设置已应用，但本地保存失败。',!ok);}} notice={notice} failed={failed}/>}
   {view==='versions'&&<Page narrow><PageHeader title="版本与交接" description="开发时联动，发布时固定，升级时可检查、可回退。"/><Stack gap={6}>
   <Panel title="当前运行方式"><DetailList items={[{label:'源码版本标记',value:<Badge>@mono-ui/core v{uiVersion}</Badge>},{label:'调试台依赖',value:'开发源码（Vite alias）'},{label:'当前源码能力',value:'第九轮 · TaskList / LogView / TreeView / PathField / ResizablePanels'},{label:'固定组件归档',value:'@mono-ui/core 0.4.0 · 能力到第九轮'},{label:'保留的历史归档',value:'0.3.0 · 前六轮；0.2.0 · 历史能力与回退'},{label:'视觉状态',value:<Badge>草案 · 未经用户确认</Badge>},{label:'Windows 验收',value:'EXE 构建、原生操作与安装验收分别记录'}]}/><Text tone="secondary">Lab 使用当前 0.4.1 维护源码（未归档），修补 TaskList 整批替换焦点回退。内部固定 0.4.0 汇总第七至九轮桌面扩展及全部保留能力，归档与元数据保持原字节；旧固定 0.3.0 和 0.2.0 同样保留。实际归档和验收结果见源码 docs/VALIDATION.md；本页仅展示静态版本与调用说明。</Text></Panel>

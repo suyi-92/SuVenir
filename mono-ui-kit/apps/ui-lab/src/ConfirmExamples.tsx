@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
-import {Button,Checkbox,CodeBlock,ConfirmDialog,Inline,Panel,SelectField,Stack,Text} from '@mono-ui/core';
+import {Collapsible,Button,Checkbox,CodeBlock,ConfirmDialog,Inline,Panel,SelectField,Stack,Text} from '@mono-ui/core';
 
 type Intent='confirm'|'delete';
 type Outcome='success'|'retry'|'failure';
@@ -58,13 +58,13 @@ export function ConfirmExamples(){
   <ConfirmDialog open={!!target} onOpenChange={requestOpen} title={target?.intent==='delete'?'删除模拟目标？':'应用模拟方案？'} description="这是隔离的组件组合。错误保持在框内，调用方确认成功后才关闭；处理中禁止重复确认与用户取消。" intent={target?.intent} confirmLabel={target?.intent==='delete'?'确认模拟删除':'应用模拟方案'} onConfirm={confirm} busy={busy} error={error}>
    <Text>当前目标：{target?.name}。{reject?'调用方将拒绝下一次取消或 Esc 关闭请求，之后可正常取消。':'操作不会影响本地项目存档。'}</Text>
   </ConfirmDialog>
-  <details className="lab-code-example"><summary>查看 ConfirmDialog 调用方式</summary><CodeBlock>{`<ConfirmDialog open={open} onOpenChange={setOpen}
+  <div className="lab-code-example"><Collapsible keepMounted title={"查看 ConfirmDialog 调用方式"}><CodeBlock>{`<ConfirmDialog open={open} onOpenChange={setOpen}
   title="删除这个项目？" description="仅删除本地示例记录。"
   intent="delete" confirmLabel="确认删除"
   onConfirm={requestDeletion} busy={busy} error={error}>
   <Text>{target.name}</Text>
 </ConfirmDialog>
 // onConfirm 只请求执行。调用方同步设置 busy，并处理异常、
-// 成功关闭、目标身份与过期结果；公共组件不读写存档。`}</CodeBlock></details>
+// 成功关闭、目标身份与过期结果；公共组件不读写存档。`}</CodeBlock></Collapsible></div>
  </Stack></Panel></div>;
 }

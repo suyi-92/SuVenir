@@ -9,7 +9,7 @@ const out=(page:Page,name:string)=>example(page).getByLabel(name,{exact:true});
 const field=(page:Page)=>example(page).getByRole('textbox',{name:'树资源原始路径',exact:true});
 const action=(page:Page,name:string)=>example(page).getByRole('button',{name,exact:true});
 async function enter(page:Page){await page.goto('/');await nav(page,'组件实验室').click();await category(page,'排列与分组').click();await expect(field(page)).toHaveValue("E:\\合成资源\\项目 A\\说明 '初稿'.txt");}
-async function controls(page:Page){const control=page.getByTestId('tree-controls');if(await control.getAttribute('open')===null)await control.locator('summary').click();}
+async function controls(page:Page){const control=page.getByTestId('tree-controls');const trigger=control.getByRole('button',{name:'树状态与数据控制',exact:true});if(await trigger.getAttribute('aria-expanded')==='false')await trigger.click();}
 
 test('Tree Lab preview follows only accepted selection; keyboard focus and rejected requests keep the prior resource',async({page})=>{
  await enter(page);await item(page,'resource-a').focus();await page.keyboard.press('ArrowDown');await expect(item(page,'resource-b')).toBeFocused();await expect(out(page,'树资源预览名称')).toHaveText('资源 A');

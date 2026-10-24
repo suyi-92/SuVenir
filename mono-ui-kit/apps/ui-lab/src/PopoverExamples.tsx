@@ -1,5 +1,5 @@
 import React,{useState} from 'react';
-import {Button,Checkbox,CodeBlock,Dialog,Inline,NumberField,Panel,Popover,SelectField,Slider,Stack,Text,TextField} from '@mono-ui/core';
+import {Collapsible,Button,Checkbox,CodeBlock,Dialog,Inline,NumberField,Panel,Popover,SelectField,Slider,Stack,Text,TextField} from '@mono-ui/core';
 
 // Example values belong to the Lab session; open layers belong to their mounted
 // category so switching categories always removes temporary interaction state.
@@ -50,13 +50,13 @@ export function PopoverExamples({state}:{state:ReturnType<typeof usePopoverExamp
     <Text size="small" tone="secondary">先关闭最上层选择框，再关闭 Popover，最后关闭弹窗；非模态浮层不会锁住外层表单。</Text>
    </Stack>
   </Dialog>
-  <details className="lab-code-example"><summary>查看 Popover 调用方式</summary><CodeBlock>{`const [open, setOpen] = useState(false);
+  <div className="lab-code-example"><Collapsible keepMounted title={"查看 Popover 调用方式"}><CodeBlock>{`const [open, setOpen] = useState(false);
 <Popover open={open} onOpenChange={setOpen} title="显示设置"
   trigger={<Button icon="sliders">显示列</Button>}>
   <Checkbox label="状态" checked={showStatus}
     onCheckedChange={value => setShowStatus(value === true)} />
 </Popover>
 // 显示值、是否接受请求与保存策略由调用方持有。
-// 此能力随 0.3.0 交付，旧 0.2.0 固定归档不包含。`}</CodeBlock></details>
+// 此能力随 0.3.0 交付，旧 0.2.0 固定归档不包含。`}</CodeBlock></Collapsible></div>
  </Stack></Panel></div>;
 }

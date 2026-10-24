@@ -1,5 +1,5 @@
 import React,{useState} from 'react';
-import {Button,Checkbox,CodeBlock,Divider,Inline,NumberField,Panel,Slider,Stack,Text} from '@mono-ui/core';
+import {Collapsible,Button,Checkbox,CodeBlock,Divider,Inline,NumberField,Panel,Slider,Stack,Text} from '@mono-ui/core';
 
 // The Lab owns sample values; nothing here persists or executes a business task.
 export function useNumericParameters(){
@@ -29,13 +29,13 @@ export function NumericParameters({state}:{state:ReturnType<typeof useNumericPar
    <NumberField label="需要确认的数值参数与较长中文标签" value={null} onValueChange={()=>{}} required error="请确认后填写有效数值。" description="说明与错误同时保留；此处使用较长文案检查窄容器中的自然换行、字段关联和可访问名称。"/>
    <Slider label="禁用滑块" value={60} onValueChange={()=>{}} disabled unit="%" description="当前值与范围仍可读取。"/>
   </div>
-  <details className="lab-code-example"><summary>查看数值组合调用方式</summary><CodeBlock>{`const [value, setValue] = useState<number | null>(35);
+  <div className="lab-code-example"><Collapsible keepMounted title={"查看数值组合调用方式"}><CodeBlock>{`const [value, setValue] = useState<number | null>(35);
 <NumberField label="参数数值" value={value} onValueChange={setValue}
   min={-10} max={100} step={1} showStepper />
 <Slider label="参数滑块" value={value ?? -10}
   disabled={value === null} min={-10} max={100} step={1}
   onValueChange={setValue} onValueCommit={runAfterInteraction} />
 // null 映射与是否执行任务由调用方决定；组件挂载不会提交默认值。
-// 父组件拒绝请求时保留原受控值；外部重置会取消正在编辑的草稿。`}</CodeBlock></details>
+// 父组件拒绝请求时保留原受控值；外部重置会取消正在编辑的草稿。`}</CodeBlock></Collapsible></div>
  </Stack></Panel></div>;
 }

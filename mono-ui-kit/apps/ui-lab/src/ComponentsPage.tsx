@@ -1,5 +1,5 @@
 import React,{useEffect,useLayoutEffect,useRef,useState} from 'react';
-import {
+import {Collapsible,
  ActionButton,Badge,Button,CardGrid,Checkbox,CodeBlock,ContextMenu,DataTable,DetailHeader,DetailList,Dialog,Divider,DropdownMenu,EmptyState,Icon,IconButton,
  Inline,ItemIdentity,Notice,Page,PageHeader,Pagination,Panel,Progress,SearchField,SegmentedControl,SelectField,SettingRow,
  RadioGroup,Skeleton,Spinner,SplitView,Stack,SwatchGrid,TabBar,Text,TextArea,TextField,ThemeToggle,Toggle,Toolbar,Tooltip,uiVersion,useTheme,useToast,
@@ -26,7 +26,7 @@ const variantNames={primary:'主要操作',secondary:'次要操作',ghost:'轻�
 const icons:IconName[]=['grid','layers','layout','settings','search','plus','arrow','chevron','check','close','sun','moon','monitor','folder','file','clock','code','trash','save','refresh','copy','download','info','link','sliders','more'];
 
 function LabExample({id,children}:{id:LabExampleId;children:React.ReactNode}){
- return <div id={labExampleDomId(id)} className="lab-example" data-showcase-example={id}>{children}</div>;
+ return <div id={labExampleDomId(id)} className="lab-example" tabIndex={-1} role="region" aria-label={`${id} 示例定位`} data-showcase-example={id}>{children}</div>;
 }
 export interface ComponentsPageProps {
  feedback:(text:string)=>void;notice:string;jumpRequest?:LabJumpRequest|null;
@@ -54,17 +54,14 @@ export function ComponentsPage({feedback,notice,jumpRequest,onJumpConsumed,onRet
     return;
    }
    const known=Object.prototype.hasOwnProperty.call(labExampleTargets,jumpRequest.exampleId)&&labExampleTargets[jumpRequest.exampleId as LabExampleId]===category;
-   const nested:Record<string,string>={accordion:'[data-testid="accordion-examples"]',logs:'[data-testid="task-log-examples"] .ui-log-region'};
-   const selector=nested[jumpRequest.exampleId];
-   const target=known?(selector?document.querySelector<HTMLElement>(selector):document.getElementById(labExampleDomId(jumpRequest.exampleId))):null;
-   const focusTarget=target?.querySelector<HTMLElement>('h2,h3')??target;
+   const focusTarget=known?document.getElementById(labExampleDomId(jumpRequest.exampleId)):null;
    if(focusTarget&&main){
-    focusTarget.tabIndex=-1;focusTarget.focus({preventScroll:true});
+    focusTarget.focus({preventScroll:true});
     const top=main.scrollTop+focusTarget.getBoundingClientRect().top-main.getBoundingClientRect().top-(categoryNav.current?.offsetHeight??0)-20;
     main.scrollTo({top:Math.max(0,top),behavior:'instant'});setJumpIssue('');
    }else{
     main?.scrollTo({top:0,behavior:'instant'});setJumpIssue('暂时找不到这个示例，请使用组件分类或返回图鉴重新选择。');
-    const fallback=main?.querySelector<HTMLElement>('h1');if(fallback){fallback.tabIndex=-1;fallback.focus({preventScroll:true});}
+    categoryNav.current?.focus({preventScroll:true});
    }
    handledJump.current=jumpRequest.requestId;onJumpConsumed?.(jumpRequest.requestId);
   }else if(categoryChanged){
@@ -125,7 +122,7 @@ export function ComponentsPage({feedback,notice,jumpRequest,onJumpConsumed,onRet
  };
  return <Page>
   <PageHeader title="组件实验室" description="按组件查看外观、状态和交互，所有示例直接使用共享实现。" actions={<Inline gap={3} wrap>{onShowcase&&<Button icon="grid" onClick={onShowcase}>查看全部组件效果</Button>}{onReturnToCatalog&&<Button onClick={onReturnToCatalog}>返回全组件图鉴</Button>}<Badge>源码联动</Badge></Inline>}/>
-  <div ref={categoryNav} className="lab-component-index">
+  <div ref={categoryNav} className="lab-component-index" tabIndex={-1}>
    <TabBar label="组件分类" value={category} onValueChange={changeCategory} items={sections.map(([value,label])=>({value,label}))}/>
   </div>
   <div id="lab-category-content" role="region" aria-label={sections.find(([id])=>id===category)![1]}>
@@ -148,7 +145,7 @@ export function ComponentsPage({feedback,notice,jumpRequest,onJumpConsumed,onRet
         <div className="lab-size-row"><Text size="mono">md</Text><div><Button data-testid="preview-text" {...previewProps} onClick={()=>feedback('预览按钮已触发；调用方负责业务逻辑。')}>{label||'按钮'}</Button></div><div><Button data-testid="preview-icon-text" icon="arrow" {...previewProps}>{label||'按钮'}</Button></div><div><IconButton data-testid="preview-icon" label="图标按钮预览" icon="arrow" {...previewProps}/></div></div>
         <div className="lab-size-row"><Text size="mono">sm</Text><div><Button data-testid="preview-small" size="sm" {...previewProps} onClick={()=>feedback('小尺寸按钮已触发。')}>{label||'按钮'}</Button></div><div><Button data-testid="preview-small-icon-text" size="sm" icon="arrow" {...previewProps}>{label||'按钮'}</Button></div><div><IconButton data-testid="preview-icon-small" label="小图标按钮预览" size="sm" icon="arrow" {...previewProps}/></div></div>
        </div>
-       <details className="lab-code-example"><summary>查看调用方式</summary><CodeBlock>{`<Button variant="${variant}" disabled={${disabled}} loading={${loading}}>\n  ${label||'按钮'}\n</Button>`}</CodeBlock></details>
+       <div className="lab-code-example"><Collapsible keepMounted title={"查看调用方式"}><CodeBlock>{`<Button variant="${variant}" disabled={${disabled}} loading={${loading}}>\n  ${label||'按钮'}\n</Button>`}</CodeBlock></Collapsible></div>
       </Stack>
      </Panel></LabExample>
      <div data-testid="button-states"><Panel title="按钮状态" description="按列比较普通、加载、禁用、图文与图标形态；Tab 可以查看焦点。">
@@ -210,7 +207,7 @@ export function ComponentsPage({feedback,notice,jumpRequest,onJumpConsumed,onRet
        <Checkbox label="禁用未选" checked={false} disabled onCheckedChange={()=>{}}/><Checkbox label="禁用选中" checked disabled onCheckedChange={()=>{}}/>
        <Checkbox label="禁用半选" checked="indeterminate" disabled onCheckedChange={()=>{}}/>
       </div>
-      <details className="lab-code-example"><summary>查看 Checkbox 调用方式</summary><CodeBlock>{`const [checked, setChecked] = useState<CheckboxState>(false);\n<Checkbox label="包含项目说明" checked={checked}\n  onCheckedChange={setChecked} description="可点击标签或按 Space。"\n  name="includeDescription" value="yes" />`}</CodeBlock></details>
+      <div className="lab-code-example"><Collapsible keepMounted title={"查看 Checkbox 调用方式"}><CodeBlock>{`const [checked, setChecked] = useState<CheckboxState>(false);\n<Checkbox label="包含项目说明" checked={checked}\n  onCheckedChange={setChecked} description="可点击标签或按 Space。"\n  name="includeDescription" value="yes" />`}</CodeBlock></Collapsible></div>
      </Stack></Panel></LabExample></div>
      <div data-testid="radio-examples"><LabExample id="radio"><Panel title="RadioGroup / 单选组" description="纵向单选，方向键移动并选择，跳过禁用项。组标签与每个选项标签分别关联。"><Stack gap={5}>
       <div className="lab-field-states">
@@ -221,7 +218,7 @@ export function ComponentsPage({feedback,notice,jumpRequest,onJumpConsumed,onRet
        ]}/>
        <Stack gap={4}><SelectField label="value 参数" value={radioValue} onValueChange={setRadioValue} options={[{value:'summary',label:'summary · 摘要'},{value:'detail',label:'detail · 完整说明'}]}/><Checkbox label="禁用整个单选组" checked={radioDisabled} onCheckedChange={value=>setRadioDisabled(value===true)}/><RadioGroup label="禁用组对照" value="summary" onValueChange={()=>{}} disabled options={[{value:'summary',label:'已选选项'},{value:'detail',label:'未选选项'}]}/></Stack>
       </div>
-      <details className="lab-code-example"><summary>查看 RadioGroup 调用方式</summary><CodeBlock>{`<RadioGroup label="展示方式" value={mode} onValueChange={setMode}\n  name="displayMode" required description="仅用于此示例。"\n  options={[\n    {value: 'summary', label: '摘要', description: '显示简要说明。'},\n    {value: 'detail', label: '完整说明'},\n    {value: 'locked', label: '暂不可用', disabled: true},\n  ]} />`}</CodeBlock></details>
+      <div className="lab-code-example"><Collapsible keepMounted title={"查看 RadioGroup 调用方式"}><CodeBlock>{`<RadioGroup label="展示方式" value={mode} onValueChange={setMode}\n  name="displayMode" required description="仅用于此示例。"\n  options={[\n    {value: 'summary', label: '摘要', description: '显示简要说明。'},\n    {value: 'detail', label: '完整说明'},\n    {value: 'locked', label: '暂不可用', disabled: true},\n  ]} />`}</CodeBlock></Collapsible></div>
      </Stack></Panel></LabExample></div>
      <div data-testid="selection-form"><Panel title="设置式表单 / 仅作组合示例" description="与 TextField、说明和错误提示一起使用。提交只显示表单值，不保存设置或项目数据。">
       <form onSubmit={event=>{event.preventDefault();if(!exampleMode){setExampleError('请选择示例展示方式。');event.currentTarget.querySelector<HTMLButtonElement>('[role="radio"]:not(:disabled)')?.focus();return;}setExampleError('');setExampleResult(JSON.stringify(Object.fromEntries(new FormData(event.currentTarget))));}} noValidate><Stack gap={5}>
@@ -241,10 +238,10 @@ export function ComponentsPage({feedback,notice,jumpRequest,onJumpConsumed,onRet
      </Panel></LabExample>
      <LabExample id="toggle"><Panel title="Toggle / 开关" description="对照可用与禁用的开关状态，Space 切换，Tab 查看焦点。">
       <div className="lab-toggle-grid">
-       <SettingRow label="可用关闭"><Toggle label="可用关闭" checked={toggleOff} onCheckedChange={setToggleOff}/></SettingRow>
-       <SettingRow label="可用开启"><Toggle label="可用开启" checked={toggleOn} onCheckedChange={setToggleOn}/></SettingRow>
-       <SettingRow label="禁用关闭"><Toggle label="禁用关闭" checked={false} disabled onCheckedChange={()=>{}}/></SettingRow>
-       <SettingRow label="禁用开启"><Toggle label="禁用开启" checked disabled onCheckedChange={()=>{}}/></SettingRow>
+       <SettingRow appearance="standalone" label="可用关闭"><Toggle label="可用关闭" checked={toggleOff} onCheckedChange={setToggleOff}/></SettingRow>
+       <SettingRow appearance="standalone" label="可用开启"><Toggle label="可用开启" checked={toggleOn} onCheckedChange={setToggleOn}/></SettingRow>
+       <SettingRow appearance="standalone" label="禁用关闭"><Toggle label="禁用关闭" checked={false} disabled onCheckedChange={()=>{}}/></SettingRow>
+       <SettingRow appearance="standalone" label="禁用开启"><Toggle label="禁用开启" checked disabled onCheckedChange={()=>{}}/></SettingRow>
       </div>
      </Panel></LabExample>
      <LabExample id="segmented"><Panel title="SegmentedControl / 分段选择"><Stack gap={5}>
@@ -271,7 +268,7 @@ export function ComponentsPage({feedback,notice,jumpRequest,onJumpConsumed,onRet
       <Notice announce={false} tone="positive" title="保存成功">设置已成功写入本地，重新打开后仍会保留。</Notice>
       <Notice announce={false} tone="warning" title="还有未保存的更改">离开前请确认当前希望保留的设置。</Notice>
       <Notice announce={false} tone="danger" title="保存失败">当前设置仍已应用，请检查存储状态后重试。</Notice>
-      <details className="lab-code-example"><summary>查看 Notice 调用方式</summary><CodeBlock>{`const [visible, setVisible] = useState(false);\n<Button onClick={() => setVisible(true)}>显示提示</Button>\n{visible && <Notice title="本地数据说明"\n  onDismiss={() => setVisible(false)}>\n  项目记录只保存在当前设备，不会自动同步。\n</Notice>}\n// 调用方维护可见状态与关闭后的焦点；Notice 没有自动关闭计时。`}</CodeBlock></details>
+      <div className="lab-code-example"><Collapsible keepMounted title={"查看 Notice 调用方式"}><CodeBlock>{`const [visible, setVisible] = useState(false);\n<Button onClick={() => setVisible(true)}>显示提示</Button>\n{visible && <Notice title="本地数据说明"\n  onDismiss={() => setVisible(false)}>\n  项目记录只保存在当前设备，不会自动同步。\n</Notice>}\n// 调用方维护可见状态与关闭后的焦点；Notice 没有自动关闭计时。`}</CodeBlock></Collapsible></div>
      </Stack></Panel></LabExample>
      <LabExample id="empty"><Panel title="EmptyState / 空状态" description="空内容使用简短说明和明确操作，不替换整个页面骨架。"><EmptyState title="暂无内容" description="创建第一项内容，或调整搜索与筛选条件。" action={<ActionButton action="create" label="新建示例" onClick={()=>feedback('空状态操作已触发；未创建项目数据。')}/>}/></Panel></LabExample>
     </Stack>
@@ -283,19 +280,19 @@ export function ComponentsPage({feedback,notice,jumpRequest,onJumpConsumed,onRet
     <div data-testid="tooltip-examples"><LabExample id="tooltip"><Panel title="Tooltip / 说明提示" description="悬停延迟、键盘聚焦即显示，Esc 关闭。只补充说明，可访问名称始终在触发器上；必读信息和错误保持可见。"><Stack gap={5}>
      <div className="lab-field-states"><SelectField label="提示位置" value={tooltipSide} onValueChange={value=>setTooltipSide(value as typeof tooltipSide)} options={['top','right','bottom','left'].map(value=>({value,label:value}))}/><SelectField label="提示延迟" value={tooltipDelay} onValueChange={setTooltipDelay} options={[{value:'500',label:'500 ms（默认）'},{value:'800',label:'800 ms'}]}/></div>
      <Inline gap={4} wrap><Tooltip content="仅演示说明；此按钮不修改项目。" side={tooltipSide} delayDuration={Number(tooltipDelay)}><IconButton icon="info" label="查看提示示例" onClick={()=>setMenuResult('提示图标点击一次。')}/></Tooltip><Tooltip content="键盘聚焦后立即显示，按 Esc 关闭。" side="bottom"><Button>键盘提示示例</Button></Tooltip><Tooltip content="禁用按钮不会获得键盘焦点。"><IconButton icon="info" label="禁用提示按钮" disabled/></Tooltip><Text size="small" tone="secondary">Tab 可检查焦点，指针离开后提示关闭。</Text></Inline>
-     <details className="lab-code-example"><summary>查看 Tooltip 调用方式</summary><CodeBlock>{`// 应用根部：<TooltipProvider delayDuration={500}>{children}</TooltipProvider>\n<Tooltip content="项目操作说明" side="top">\n  <IconButton icon="info" label="查看说明" onClick={showInfo} />\n</Tooltip>`}</CodeBlock></details>
+     <div className="lab-code-example"><Collapsible keepMounted title={"查看 Tooltip 调用方式"}><CodeBlock>{`// 应用根部：<TooltipProvider delayDuration={500}>{children}</TooltipProvider>\n<Tooltip content="项目操作说明" side="top">\n  <IconButton icon="info" label="查看说明" onClick={showInfo} />\n</Tooltip>`}</CodeBlock></Collapsible></div>
     </Stack></Panel></LabExample></div>
     <div data-testid="dropdown-examples"><LabExample id="dropdown"><Panel title="DropdownMenu / 操作菜单" description="执行动作，不表示选择值。方向键、Home/End、Enter/Space 与 Esc 使用菜单语义，禁用项跳过。复制和删除复用语义动作登记。"><Stack gap={5}>
      <Checkbox label="禁用菜单触发器" checked={menuDisabled} onCheckedChange={value=>setMenuDisabled(value===true)}/>
      <Inline gap={4} wrap><DropdownMenu align="start" trigger={<Button icon="more" disabled={menuDisabled}>示例操作菜单</Button>} items={menuItems}/><DropdownMenu trigger={<IconButton icon="more" label="图标操作菜单示例" disabled={menuDisabled}/>} tooltip="与菜单共用触发器，打开菜单后提示关闭" items={menuItems}/><DropdownMenu trigger={<Button disabled>禁用菜单对照</Button>} items={menuItems}/></Inline>
      <Text size="small" tone="secondary">{menuResult}</Text>
-     <details className="lab-code-example"><summary>查看 DropdownMenu 调用方式</summary><CodeBlock>{`<DropdownMenu trigger={<IconButton icon="more" label="更多操作" />}\n  tooltip="查看、复制或删除" items={[\n    {id:'view', label:'查看详情', icon:'arrow', onSelect:openDetails},\n    {id:'copy', action:'copy', label:'复制项目名称', onSelect:copyName},\n    {id:'line', type:'separator'},\n    {id:'delete', action:'delete', onSelect:openDeleteConfirmation},\n  ]} />`}</CodeBlock></details>
+     <div className="lab-code-example"><Collapsible keepMounted title={"查看 DropdownMenu 调用方式"}><CodeBlock>{`<DropdownMenu trigger={<IconButton icon="more" label="更多操作" />}\n  tooltip="查看、复制或删除" items={[\n    {id:'view', label:'查看详情', icon:'arrow', onSelect:openDetails},\n    {id:'copy', action:'copy', label:'复制项目名称', onSelect:copyName},\n    {id:'line', type:'separator'},\n    {id:'delete', action:'delete', onSelect:openDeleteConfirmation},\n  ]} />`}</CodeBlock></Collapsible></div>
     </Stack></Panel></LabExample></div>
     <div data-testid="context-examples"><LabExample id="context"><Panel title="ContextMenu / 右键菜单" description="右键区域或聚焦后按 Shift+F10 / 菜单键。与普通操作菜单共享动作配置和视觉；输入框保留原生右键操作。"><Stack gap={5}>
      <Checkbox label="禁用右键区域" checked={contextDisabled} onCheckedChange={value=>setContextDisabled(value===true)}/>
      <ContextMenu label="实验室右键操作" disabled={contextDisabled} items={menuItems} trigger={<div className="lab-context-region" aria-label="右键操作示例区域"><Stack gap={3}><Text>在这里右键，或 Tab 聚焦后使用菜单键</Text><Text size="small" tone="secondary">包含图标、长中文、禁用项、分隔线和危险动作。普通点击不执行菜单动作。</Text><TextField label="保留原生右键的输入框" placeholder="试试复制、粘贴和选择文字"/></Stack></div>}/>
      <Text size="small" tone="secondary">最近操作：{menuResult}</Text>
-     <details className="lab-code-example"><summary>查看 ContextMenu 调用方式</summary><CodeBlock>{`const items: MenuItem[] = projectActions(project);\n// 同一份 items 同时传给 DropdownMenu 与 ContextMenu\n<ContextMenu label={project.name + '的操作'} items={items}\n  trigger={<div tabIndex={0}>右键或 Shift+F10 打开</div>} />\n\n<DataTable rows={projects} columns={columns} getKey={row => row.id}\n  renderRow={(row, element) => (\n    <ContextMenu label={row.name + '的操作'}\n      trigger={element} items={actions.get(row.id)!} />\n  )} />`}</CodeBlock></details>
+     <div className="lab-code-example"><Collapsible keepMounted title={"查看 ContextMenu 调用方式"}><CodeBlock>{`const items: MenuItem[] = projectActions(project);\n// 同一份 items 同时传给 DropdownMenu 与 ContextMenu\n<ContextMenu label={project.name + '的操作'} items={items}\n  trigger={<div tabIndex={0}>右键或 Shift+F10 打开</div>} />\n\n<DataTable rows={projects} columns={columns} getKey={row => row.id}\n  renderRow={(row, element) => (\n    <ContextMenu label={row.name + '的操作'}\n      trigger={element} items={actions.get(row.id)!} />\n  )} />`}</CodeBlock></Collapsible></div>
     </Stack></Panel></LabExample></div>
     <LabExample id="dialog"><Panel title="Dialog / 弹窗与侧层" description="弹窗、侧层及菜单使用轻量进入与退出动效，保留初始焦点、Esc 和焦点返回。"><Stack gap={5}>
      <Inline gap={3} wrap><Button onClick={()=>setDialogOpen(true)}>打开弹窗</Button><Button onClick={()=>setSideOpen(true)}>打开侧层</Button><Button onClick={()=>setOverlayOpen(true)}>打开长表单</Button></Inline>
@@ -332,11 +329,11 @@ export function ComponentsPage({feedback,notice,jumpRequest,onJumpConsumed,onRet
     <LabExample id="table"><Panel title="DataTable / ItemIdentity" description="点击名称或更新日期，依次切换升序、降序和默认顺序；Tab 聚焦后可使用 Enter / Space。示例排序由页面受控，不修改项目记录。"><Stack gap={4}>
      <Inline gap={3} wrap><Text size="small" tone="secondary">{tableSort?`排序：${tableSort.columnKey==='name'?'名称':'更新日期'} · ${tableSort.direction==='asc'?'升序':'降序'}`:'默认顺序'}</Text><Button size="sm" variant="ghost" disabled={!tableSort} onClick={()=>setTableSort(null)}>清除示例排序</Button></Inline>
      <DataTable caption="组件实验室表格示例" rows={sortProjectRecords(initialRecords.slice(0,3),tableSort)} columns={columns} getKey={row=>row.id} selectedKey={selected} sort={tableSort} onSortChange={setTableSort}/>
-     <details className="lab-code-example"><summary>查看 DataTable 排序调用方式</summary><CodeBlock>{`const [sort, setSort] = useState<DataTableSort | null>(null);\nconst columns: Column<ProjectRecord>[] = [\n  {key:'name', heading:'名称', sortable:true, cell:row => row.name},\n  {key:'updated', heading:'更新日期', sortable:true, cell:row => row.updated},\n];\n// Lab 的比较函数：对完整筛选结果的副本稳定排序，null 恢复原顺序。\nconst rows = sortProjectRecords(filterRecords(records, query), sort);\n<DataTable rows={rows} columns={columns} getKey={row => row.id}\n  sort={sort} onSortChange={setSort} />\n// 表头只请求状态变化，父页面接受 sort 后再转换 rows。\n// 如有业务勾选，页面可在 onSortChange 中同时清空 checkedKeys。`}</CodeBlock></details>
+     <div className="lab-code-example"><Collapsible keepMounted title={"查看 DataTable 排序调用方式"}><CodeBlock>{`const [sort, setSort] = useState<DataTableSort | null>(null);\nconst columns: Column<ProjectRecord>[] = [\n  {key:'name', heading:'名称', sortable:true, cell:row => row.name},\n  {key:'updated', heading:'更新日期', sortable:true, cell:row => row.updated},\n];\n// Lab 的比较函数：对完整筛选结果的副本稳定排序，null 恢复原顺序。\nconst rows = sortProjectRecords(filterRecords(records, query), sort);\n<DataTable rows={rows} columns={columns} getKey={row => row.id}\n  sort={sort} onSortChange={setSort} />\n// 表头只请求状态变化，父页面接受 sort 后再转换 rows。\n// 如有业务勾选，页面可在 onSortChange 中同时清空 checkedKeys。`}</CodeBlock></Collapsible></div>
     </Stack></Panel></LabExample>
     <LabExample id="pagination"><Panel title="Pagination / 受控分页" description="独立使用，不需要 DataTable。这里用 23 条示例总数展示末页；页码与每页数量由页面持有，不读取或保存项目记录。"><Stack gap={4}>
      <Pagination label="示例分页" page={examplePage} pageSize={examplePageSize} totalItems={23} onPageChange={setExamplePage} pageSizeOptions={[5,10,20]} onPageSizeChange={value=>{setExamplePageSize(value);setExamplePage(1);}}/>
-     <details className="lab-code-example"><summary>查看 Pagination 调用方式</summary><CodeBlock>{`const [page, setPage] = useState(1);\nconst [pageSize, setPageSize] = useState(10);\n// 筛选 → 对完整结果稳定排序 → 切分当前页。\nconst sorted = sortProjectRecords(filterRecords(records, query), sort);\nconst current = paginateProjectRecords(sorted, page, pageSize);\n<DataTable rows={current.rows} columns={columns} getKey={row => row.id} />\n<Pagination page={current.page} pageSize={pageSize} totalItems={sorted.length}\n  onPageChange={setPage} pageSizeOptions={[5, 10, 20]}\n  onPageSizeChange={size => { setPageSize(size); setPage(1); }} />\n// 项目页还在换页时清空勾选；排序/筛选/搜索变化时回到第一页。\n// 公共 Pagination 只请求变更，不切分业务数据、不写存档。`}</CodeBlock></details>
+     <div className="lab-code-example"><Collapsible keepMounted title={"查看 Pagination 调用方式"}><CodeBlock>{`const [page, setPage] = useState(1);\nconst [pageSize, setPageSize] = useState(10);\n// 筛选 → 对完整结果稳定排序 → 切分当前页。\nconst sorted = sortProjectRecords(filterRecords(records, query), sort);\nconst current = paginateProjectRecords(sorted, page, pageSize);\n<DataTable rows={current.rows} columns={columns} getKey={row => row.id} />\n<Pagination page={current.page} pageSize={pageSize} totalItems={sorted.length}\n  onPageChange={setPage} pageSizeOptions={[5, 10, 20]}\n  onPageSizeChange={size => { setPageSize(size); setPage(1); }} />\n// 项目页还在换页时清空勾选；排序/筛选/搜索变化时回到第一页。\n// 公共 Pagination 只请求变更，不切分业务数据、不写存档。`}</CodeBlock></Collapsible></div>
     </Stack></Panel></LabExample>
     <LabExample id="details"><Panel title="DetailList / 信息列表"><DetailList items={[{label:'名称',value:selectedRecord.name},{label:'项目类型',value:selectedRecord.kind},{label:'依赖版本',value:selectedRecord.version}]}/></Panel></LabExample>
    </Stack></section>}

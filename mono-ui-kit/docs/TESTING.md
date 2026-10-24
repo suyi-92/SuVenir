@@ -1,8 +1,14 @@
 # 检查命令
 
+本轮兼容参数的隔离消费另由 `tests/package-consumer/consistency.tsx` 与 `scripts/package-consumer-consistency.mjs` 检查：实际 tgz 安装/升级/回退的明暗阶段编译并使用保留折叠、布局参数、正式名称 ref、TextArea 组合过渡、长 Select 与目标退出。仅默认的当前源码合成包包含未归档 0.4.1 参数，显式固定归档继续按其原 API 合同检查，不探测缺导出后跳过。
+
+`shared-consistency.spec.ts` 覆盖本轮确定风险：普通/图鉴进入 LogView 的 Tab 顺序；TextArea 与 TextField/NumberField 的过渡和状态组合；项目详情/删除/归档及资源删除在真实退出动画里的 DOM/帧采样；共享弹层实时换目标、快速重开、退出动作、busy/error、减少动态效果、Select/Popover/Toast；折叠保留/卸载模式的草稿和 FormData；ThemeProvider 单独接入及已知路由的实际 scroll owner。保留资源编辑逐帧回归和完整工作台执行/存档回归。原生 details 的旧定位断言改为公共按钮及 aria-expanded，目标、状态和业务断言不放宽。
+
+`ui-ownership.test.mjs` 检查有限 TSX/CSS 规则的正反例与工程/模板一致性。静态检查能定位简单 overflow 类漏接、原生折叠、私有 CSS 与可追踪的内部 DOM 修改；动态 class、复杂选择器、未知内容和任意语义仍需审查和渲染验证。代码字符串、只读测试观察、页面自己的 id/ref、公开 ui-scroll-area 与主题变量正确区分。
+
 工作台专项为 `tests/workspace-model.test.mjs` 与 `tests/e2e/integrated-workbench.spec.ts`。模型用注入调度/存储验证项目与资源身份、保存期间编辑、失败重试、原始快照、真实 JSON/Markdown、并发、取消/重试竞争、500 条日志、读写保护、备份恢复及精确保存键。完整应用用隔离存储验证创建到可复制结果、跨项目推进、重开恢复资源与成功配置、日期、单一播报、无效 JSON、取消/重试、新旧批次与归档限制、删除失败数据保护、日志筛选/阅读和剪贴板 A→B→A/迟到 Promise，以及明暗 960×680 焦点和布局。旧展厅的隔离场景生命周期继续单独验证；项目列表相关回归在创建后显式返回列表，并同时检查工具行消失与真实复选框归零。
 
-本轮没有公共组件接口或版本变更，不触发新组件归档与真实消费项目升级。实际命令、数量和未覆盖范围只记在源码仓库的 `docs/VALIDATION.md`（不随固定组件包提供）。
+当前 0.4.1 增加兼容的折叠、布局与正式 ref 参数；使用无参数 test:package 验证当前源码隔离消费，不生成正式组件归档或升级真实消费项目。实际命令、数量和未覆盖范围只记在源码仓库的 `docs/VALIDATION.md`（不随固定组件包提供）。
 
 `shared-scroll-areas.spec.ts` 验证树内层、LogView、独立文档和页面显式 `ui-scroll-area` 标记共用控制器，包含嵌套独立计时、类组件重渲染/阅读位置、原生编辑、卸载清理与无双重根滚动槽。`shared-navigation-appearance.spec.ts` 检查 Tabs/Collapsible/Accordion 的透明选中/悬停反馈、真实键盘焦点及展厅组合；分栏继续由原鼠标、键盘、约束、稳定子树和资源场景回归验证。
 

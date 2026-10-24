@@ -8,6 +8,7 @@ import {checkTemplateConsumer} from './check-template-consumer.mjs';
 import {checkRound7Consumer} from './package-consumer-round7.mjs';
 import {checkRound8Consumer} from './package-consumer-round8.mjs';
 import {checkRound9Consumer} from './package-consumer-round9.mjs';
+import {checkConsistencyConsumer} from './package-consumer-consistency.mjs';
 import {packageCapabilities} from './package-capabilities.mjs';
 const npmCli=process.env.npm_execpath;
 if(process.argv.length>3)throw new Error('Usage: npm run test:package -- [path/to/mono-ui-core-X.Y.Z.tgz]');
@@ -61,6 +62,10 @@ try{
  const {capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities}=packageCapabilities({suppliedArchive,version:versions[0]});
  console.log(`Consumer capability scope: ${capabilityScope}`);
  await fs.mkdir(path.join(consumer,'src'),{recursive:true});await fs.mkdir(path.join(consumer,'vendor'),{recursive:true});
+ // Only the current synthetic source promises these unarchived 0.4.1 additions.
+ await write(path.join(consumer,'src/consistency.tsx'),!suppliedArchive
+  ?await fs.readFile(path.join(root,'tests/package-consumer/consistency.tsx'),'utf8')
+  :'// Fixed archives keep their original API contract.\nexport function ConsistencySample(){return null;}\n');
  await write(path.join(consumer,'src/round7.tsx'),round7Capabilities
   ?await fs.readFile(path.join(root,'tests/package-consumer/round7.tsx'),'utf8')
   :'// Fixed 0.3.0 predates PathField and ResizablePanels; all existing fixtures remain active.\nexport function Round7Sample(){return null;}\n');
@@ -86,6 +91,7 @@ import packageInfo from '@mono-ui/core/package.json';import '@mono-ui/core/style
 import {Round7Sample} from './round7';
 import {Round8Sample} from './round8';
 import {Round9Sample} from './round9';
+import {ConsistencySample} from './consistency';
 const options:SelectFieldProps['options']=[{value:'desktop',label:'桌面应用'},{value:'tools',label:'效率工具'}];
 const choices:RadioGroupProps['options']=[{value:'summary',label:'包内摘要',description:'纵向单选说明'},{value:'locked',label:'包内禁用单选',disabled:true},{value:'detail',label:'包内完整说明'}];
 const checkboxLabel:CheckboxProps['label']='包内复选框';const tipSide:TooltipProps['side']='right';
@@ -181,6 +187,7 @@ return <Page narrow><Panel title="隔离真实包消费测试（非完整应用�
 <Round7Sample/>
 <Round8Sample/>
 <Round9Sample/>
+<ConsistencySample/>
 <Dialog open={open} onOpenChange={setOpen} title="消费包 Portal" footer={<ActionButton action="cancel" onClick={()=>setOpen(false)}/>}><Stack gap={4}><TextField label="包内弹窗名称" autoFocus/><SelectField label="包内弹窗类型" value={kind} onValueChange={setKind} options={options}/><PopoverSample prefix="包内弹窗浮层"/><ComboboxSample prefix="包内弹窗搜索"/>{Array.from({length:40},(_,index)=><Text key={index}>包内弹窗长内容 {index+1}</Text>)}</Stack></Dialog>
 </Stack></Panel><Stack gap={5}>{Array.from({length:60},(_,index)=><Text key={index}>包内独立 Page 长内容 {index+1}</Text>)}<Text>消费 Page 末尾</Text></Stack></Page>;}
 createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><TooltipProvider><ToastProvider duration={duration}><Consumer/></ToastProvider></TooltipProvider></ThemeProvider></StrictMode>);\n`);
@@ -284,7 +291,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
    const formData=()=>form.evaluate(element=>[...new FormData(element)]),requestSubmit=()=>form.evaluate(element=>element.requestSubmit());
    await page.getByRole('button',{name:'重置包内折叠组合',exact:true}).click();
    assert.equal(await trigger.getAttribute('type'),'button');assert.equal(await trigger.getAttribute('aria-expanded'),'true');assert.ok(await trigger.getAttribute('aria-controls'));assert.equal(await page.locator('[id="'+await trigger.getAttribute('aria-controls')+'"]').count(),1);assert.equal(await trigger.locator('button').count(),0);assert.equal(await trigger.evaluate(el=>el.classList.contains('ui-button')),true);
-   assert.equal(await page.locator('.ui-collapsible').evaluate(el=>getComputedStyle(el).borderTopStyle),'solid');assert.deepEqual(await formData(),[['base','always'],['include','yes'],['copies','3'],['project','desktop'],['details','']]);
+   assert.equal(await page.getByRole('group',{name:'包内高级选项',exact:true}).evaluate(el=>getComputedStyle(el).borderTopStyle),'solid');assert.deepEqual(await formData(),[['base','always'],['include','yes'],['copies','3'],['project','desktop'],['details','']]);
    assert.equal(await form.evaluate(element=>element.checkValidity()),false);await requestSubmit();assert.equal(await submits.innerText(),'0');await focused(details);
    await trigger.focus();await page.keyboard.press('Space');assert.equal(await trigger.getAttribute('aria-expanded'),'false');assert.equal(await details.count(),0);assert.equal(await count.count(),0);assert.equal(await project.count(),0);await focused(trigger);assert.equal(await submits.innerText(),'0');
    assert.deepEqual(await formData(),[['base','always']]);assert.equal(await form.evaluate(element=>element.checkValidity()),true);await requestSubmit();assert.equal(await submits.innerText(),'1');assert.deepEqual(JSON.parse(await result.innerText()),[['base','always']]);
@@ -380,6 +387,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
    if(round7Capabilities){console.log(`START browser-${label}-${theme}-round7`);records.push({label:`browser-${label}-${theme}-round7`,...await checkRound7Consumer(page)});}
    if(round8Capabilities){console.log(`START browser-${label}-${theme}-round8`);records.push({label:`browser-${label}-${theme}-round8`,...await checkRound8Consumer(page)});}
    if(round9Capabilities){console.log(`START browser-${label}-${theme}-round9`);records.push({label:`browser-${label}-${theme}-round9`,...await checkRound9Consumer(page)});}
+   if(!suppliedArchive){console.log(`START browser-${label}-${theme}-consistency`);records.push({label:`browser-${label}-${theme}-consistency`,...await checkConsistencyConsumer(page)});}
    const sortedTable=page.getByRole('table',{name:'包内排序表格',exact:true}),legacyTable=page.getByRole('table',{name:'包内旧表格',exact:true});
    const sortHeader=sortedTable.getByRole('columnheader',{name:/包内名称/}),sortButton=sortHeader.getByRole('button');
    const rowIds=table=>table.locator('tbody tr td:last-child').allTextContents(),defaultOrder=['two-first','ten','two-second'];

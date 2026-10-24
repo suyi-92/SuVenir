@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
-import {ActionButton,Button,CodeBlock,EmptyState,Icon,Inline,Notice,Panel,RadioGroup,Skeleton,Stack,Text} from '@mono-ui/core';
+import {Collapsible,ActionButton,Button,CodeBlock,EmptyState,Icon,Inline,Notice,Panel,RadioGroup,Skeleton,Stack,Text} from '@mono-ui/core';
 
 export type ContentOutcome='success'|'empty'|'failed';
 type Phase='idle'|'loading'|ContentOutcome;
@@ -47,7 +47,7 @@ export function SimulatedContent({outcome,onOutcomeChange}:{outcome:ContentOutco
     <Inline><ActionButton action="refresh" label="重试模拟内容加载" onClick={start}/></Inline>
    </Stack></Notice>}
   </section>
-  <details className="lab-code-example"><summary>查看 Skeleton 加载组合调用方式</summary><CodeBlock>{`// 调用方管理 loading、结果、定时器与 generation。
+  <div className="lab-code-example"><Collapsible keepMounted title={"查看 Skeleton 加载组合调用方式"}><CodeBlock>{`// 调用方管理 loading、结果、定时器与 generation。
 <div role="status" aria-live="polite">{message}</div>
 <section aria-label="示例内容" aria-busy={loading}>
   {loading ? <>
@@ -58,6 +58,6 @@ export function SimulatedContent({outcome,onOutcomeChange}:{outcome:ContentOutco
 </section>
 // Skeleton 对辅助技术隐藏，无交互；唯一播报留在 busy 区域外。
 // Notice 使用 announce={false}，失败持久显示，重试按当前条件执行。
-// 重新开始、切分类、离开页面和卸载作废旧代次并清理定时器。`}</CodeBlock></details>
+// 重新开始、切分类、离开页面和卸载作废旧代次并清理定时器。`}</CodeBlock></Collapsible></div>
  </Stack></Panel></div>;
 }

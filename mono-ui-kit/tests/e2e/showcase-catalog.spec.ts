@@ -26,7 +26,7 @@ test('showcase entry, five scenes, bilingual catalog search and repeat jump reta
  for(let visit=0;visit<2;visit++){
   await page.getByRole('button',{name:'查看 Slider 示例',exact:true}).click();
   await expect(page.locator('.lab-section')).toHaveCount(1);await expect(page.locator('.lab-section')).toHaveAttribute('id','lab-fields');
-  await expect(page.getByRole('heading',{name:'数值参数设置 / NumberField + Slider',exact:true})).toBeFocused();await expectLabHeadingClear(page);
+  await expect(page.locator('#lab-example-numeric')).toBeFocused();await expectLabHeadingClear(page);
   await page.getByRole('button',{name:'返回全组件图鉴'}).click();await expect(search).toHaveValue('Slider');
  }
  await search.fill('');
@@ -43,7 +43,7 @@ test('each of the 58 registered entries reaches its real target and focuses the 
    await page.getByRole('searchbox',{name:'搜索全部组件'}).fill(entry.name);
    await page.getByRole('button',{name:`查看 ${entry.name} 示例`,exact:true}).click();
    if(entry.target.kind==='lab'){
-    const target=entry.target.exampleId==='accordion'?page.getByTestId('accordion-examples'):entry.target.exampleId==='logs'?page.locator('[data-testid="task-log-examples"] .ui-log-region'):page.locator(`#${labExampleDomId(entry.target.exampleId)}`);
+    const target=page.locator(`#${labExampleDomId(entry.target.exampleId)}`);
     await expect(target).toBeVisible();await expectLabHeadingClear(page);
     expect(await target.evaluate(el=>el===document.activeElement||el.contains(document.activeElement))).toBe(true);
     await page.getByRole('button',{name:'返回全组件图鉴'}).click();

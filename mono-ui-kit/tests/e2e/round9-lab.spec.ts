@@ -11,7 +11,7 @@ const logs=(page:Page)=>log(page).locator('[data-log-id]');
 const current=(page:Page)=>out(page,'当前日志尝试');
 async function enter(page:Page){await page.emulateMedia({reducedMotion:'reduce'});await page.goto('/');await nav(page,'组件实验室').click();await category(page,'状态与反馈').click();await expect(example(page)).toBeVisible();}
 async function freeze(page:Page){await page.clock.install({time:new Date('2026-10-24T04:00:00Z')});await page.clock.pauseAt(new Date('2026-10-24T04:00:01Z'));}
-async function controls(page:Page){const control=page.getByTestId('task-log-controls');if(await control.getAttribute('open')===null)await control.locator('summary').click();}
+async function controls(page:Page){const control=page.getByTestId('task-log-controls');const trigger=control.getByRole('button',{name:'模拟结果与容量边界',exact:true});if(await trigger.getAttribute('aria-expanded')==='false')await trigger.click();}
 async function view(page:Page,id:string){await row(page,id).getByRole('button',{name:'查看日志',exact:true}).click();}
 async function filter(page:Page,level:string){await example(page).getByRole('combobox',{name:'日志级别筛选',exact:true}).click();await page.getByRole('option',{name:level,exact:true}).click();await expect(page.getByRole('listbox')).toHaveCount(0);await expect(example(page).getByRole('combobox',{name:'日志级别筛选',exact:true})).toHaveText(level);}
 async function stubClipboard(page:Page){await page.evaluate(()=>{

@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
-import {ActionButton,Button,Checkbox,CodeBlock,Dialog,Inline,Panel,PathField,RadioGroup,ResizablePanels,SelectField,Stack,Text,TextField} from '@mono-ui/core';
+import {Collapsible,ActionButton,Button,Checkbox,CodeBlock,Dialog,Inline,Panel,PathField,RadioGroup,ResizablePanels,SelectField,Stack,Text,TextField} from '@mono-ui/core';
 
 type Outcome='success'|'cancel'|'failure';
 export const resourcePaths={
@@ -104,7 +104,7 @@ function PathEditor({state,prefix='',compact=false}:{state:ResourceState;prefix?
    if(event.currentTarget.ownerDocument.activeElement===event.currentTarget)form.current?.querySelector('input')?.focus({preventScroll:true});
    picker.browse();
   }} disabled={state.disabled||state.readOnly||picker.busy}/>}
-  {compact&&<details className="lab-code-example" data-testid="resource-picker-controls"><summary>模拟结果与外部状态</summary>{controls}</details>}
+  {compact&&<div className="lab-code-example" data-testid="resource-picker-controls"><Collapsible keepMounted title={"模拟结果与外部状态"}>{controls}</Collapsible></div>}
   <Text size="small">选择次数：<span aria-label={`${prefix}路径选择次数`}>{state.requests}</span> · 值请求次数：<span aria-label={`${prefix}路径值请求次数`}>{state.changes}</span></Text>
   <Text size="small"><span aria-label={`${prefix}路径选择结果`}>{picker.busy?`正在模拟选择目标 ${state.target}。`:state.result}</span></Text>
   {!compact&&<Text as="div" size="mono">已接受原串：<span aria-label={`${prefix}已接受路径`}>{JSON.stringify(state.path)}</span></Text>}
@@ -119,13 +119,13 @@ export function PathExamples({state}:{state:ResourceState}){
    <PathField label="禁用路径对照" value={resourcePaths.B} onValueChange={()=>{}} onBrowse={()=>{}} disabled/>
    <PathField label="只读路径对照" value={resourcePaths.A} onValueChange={()=>{}} onBrowse={()=>{}} readOnly/>
   </div>
-  <details className="lab-code-example"><summary>未来应用选择适配方式</summary><CodeBlock>{`// 应用 adapter 调用系统选择器；本 Lab 没有安装原生 dialog 插件。
+  <div className="lab-code-example"><Collapsible keepMounted title={"未来应用选择适配方式"}><CodeBlock>{`// 应用 adapter 调用系统选择器；本 Lab 没有安装原生 dialog 插件。
 // 同步占用请求身份/busy，并在外部重置、切目标和卸载时作废。
 const result = await applicationAdapter.choosePath();
 // 仅当前有效请求：成功 setPath(result.path)，取消保持当前值，失败保留错误。
 <PathField label="资源路径" value={path} onValueChange={setPath}
   onBrowse={requestBrowse} busy={busy} error={error} name="resourcePath" />
-// 原串不 trim、不变换斜杠、不推断路径存在。busy/readOnly 不参加原生 required 校验。`}</CodeBlock></details>
+// 原串不 trim、不变换斜杠、不推断路径存在。busy/readOnly 不参加原生 required 校验。`}</CodeBlock></Collapsible></div>
  </Stack></Panel></div>;
 }
 
@@ -154,12 +154,12 @@ export function ResizableExamples({state}:{state:ResourceState}){
   <Dialog open={open} onOpenChange={value=>{state.invalidate();setOpen(value);}} title="资源预览组合弹窗" description="活动拖动先按 Esc 取消，保留已接受比例；再次 Esc 关闭弹窗。关闭同时卸载并清理本次选择任务。">
    <ResourcePanels state={state} prefix="弹窗"/>
   </Dialog>
-  <details className="lab-code-example"><summary>查看 ResizablePanels 调用方式</summary><CodeBlock>{`<ResizablePanels primaryLabel="资源设置主栏"
+  <div className="lab-code-example"><Collapsible keepMounted title={"查看 ResizablePanels 调用方式"}><CodeBlock>{`<ResizablePanels primaryLabel="资源设置主栏"
   primarySize={size} onSizeChange={setSize} onSizeCommit={recordAcceptedSize}
   primary={<PathField value={path} onValueChange={setPath} onBrowse={requestBrowse} label="路径" />}
   secondary={<Preview path={path} />} />
 // 百分比扣除分隔条；受控父值唯一来源。正常结束且最终显示值改变才 commit。
 // Esc/pointercancel/失焦/外部重置/约束或宽度变化/卸载只清理，不回滚已接受值。
-// 首版 LTR 物理左右，不折叠、不持久化，不承诺固定像素最小宽度。`}</CodeBlock></details>
+// 首版 LTR 物理左右，不折叠、不持久化，不承诺固定像素最小宽度。`}</CodeBlock></Collapsible></div>
  </Stack></Panel></div>;
 }

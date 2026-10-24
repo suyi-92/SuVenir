@@ -63,7 +63,7 @@ export function FoldingExamples({state}:{state:FoldingState}){
    </Stack></form>
    <Text as="div" size="small" tone="secondary">父级已接受值：<output aria-label="高级参数已接受值">{JSON.stringify({includeDescription:state.include,copies:state.copies,configuration:state.configuration})}</output></Text>
    <Text size="small" tone="secondary">点击其他控件产生的合法失焦仍会提交份数；直接程序收起先卸载草稿，再处理内容内焦点。重新展开恢复已接受值，查询与未提交草稿不会保留。外部已获焦点时不抢回；禁用触发器时回退到可程序聚焦的局部分组。若业务要求始终提交高级参数，应基于自己持有的值构造 payload。</Text>
-   <details className="lab-code-example"><summary>查看 Collapsible 表单调用方式</summary><CodeBlock>{`const [open, setOpen] = useState(true);
+   <div className="lab-code-example"><Collapsible keepMounted title={"查看 Collapsible 表单调用方式"}><CodeBlock>{`const [open, setOpen] = useState(true);
 const [copies, setCopies] = useState<number | null>(3);
 <form onSubmit={event => {
   event.preventDefault();
@@ -77,23 +77,23 @@ const [copies, setCopies] = useState<number | null>(3);
 </form>
 // 关闭时卸载：字段不在 FormData，也不参加 required。
 // 已接受值由父级保留；未提交草稿与候选查询不由折叠缓存。
-// 此能力随 0.3.0 交付，旧 0.2.0 不包含。`}</CodeBlock></details>
+// 此能力随 0.3.0 交付，旧 0.2.0 不包含。`}</CodeBlock></Collapsible></div>
   </Stack></Panel></div>
-  <div data-testid="accordion-examples"><Panel title="分组说明" description="Accordion 只允许一项展开，也允许全部收起。方向键、Home 与 End 只移动标题焦点；Enter 或 Space 请求切换。"><Stack gap={4}>
+  <div id="lab-example-accordion" tabIndex={-1} role="region" aria-label="Accordion 分组示例定位" data-testid="accordion-examples"><Panel title="分组说明" description="Accordion 只允许一项展开，也允许全部收起。方向键、Home 与 End 只移动标题焦点；Enter 或 Space 请求切换。"><Stack gap={4}>
    <Accordion value={state.group} onValueChange={state.setGroup} headingLevel={3} items={[
     {id:'submission',title:'参数提交规则：区分父级已接受值、未提交草稿与当前参与表单的字段',content:<Stack gap={3}><Text>基础标题始终参与表单；高级参数仅在展开时挂载。父级继续持有已接受值，关闭区域不会偷偷添加隐藏字段。</Text><Text size="small" tone="secondary">原生校验通过后，提交按钮和 requestSubmit 都读取真实 FormData。需要完整高级参数时由应用构造业务 payload。</Text></Stack>},
     {id:'loading',title:'加载状态规则',content:<Stack gap={3}><Text>Skeleton 只呈现占位。示例负责等待、成功、空结果、失败与按当前条件重试，离开分类就作废旧任务。</Text><Text size="small" tone="secondary">LongEnglishContentWithoutBreaksMustWrapWithinTheAvailableWidthAndNeverCreateHorizontalOverflow.</Text></Stack>},
     {id:'boundary',title:'使用边界（暂不可用）',disabled:true,content:<Text>此禁用项用于演示跳过标题；不包含真实项目任务。</Text>},
    ]}/>
    <Text size="small" tone="secondary">当前展开 ID：<output aria-label="分组说明当前 ID">{state.group??'null（全部收起）'}</output>。标题使用 h3，禁用项阻止新切换；父级仍可更新受控状态。</Text>
-   <details className="lab-code-example"><summary>查看 Accordion 调用方式</summary><CodeBlock>{`<Accordion value={expandedId} onValueChange={setExpandedId}
+   <div className="lab-code-example"><Collapsible keepMounted title={"查看 Accordion 调用方式"}><CodeBlock>{`<Accordion value={expandedId} onValueChange={setExpandedId}
   headingLevel={3} items={[
     {id: 'submission', title: '参数提交规则', content: <Text>说明</Text>},
     {id: 'loading', title: '加载状态规则', content: <Text>说明</Text>},
     {id: 'boundary', title: '使用边界', disabled: true, content: <Text>说明</Text>},
   ]} />
 // string | null：单开，null 表示全部收起；关闭时卸载内容。
-// ID 稳定唯一，方向导航不改变展开项。`}</CodeBlock></details>
+// ID 稳定唯一，方向导航不改变展开项。`}</CodeBlock></Collapsible></div>
   </Stack></Panel></div>
  </Stack>;
 }

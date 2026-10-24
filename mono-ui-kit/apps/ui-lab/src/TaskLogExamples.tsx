@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
-import {ActionButton,Button,Checkbox,CodeBlock,Dialog,Inline,LogView,Notice,Panel,RadioGroup,ResizablePanels,SelectField,Stack,TaskList,Text,TextField,useToast} from '@mono-ui/core';
+import {Collapsible,ActionButton,Button,Checkbox,CodeBlock,Dialog,Inline,LogView,Notice,Panel,RadioGroup,ResizablePanels,SelectField,Stack,TaskList,Text,TextField,useToast} from '@mono-ui/core';
 import {createTaskLogModel,filterTaskLogs,type LogFilter} from './task-log-model.mjs';
 import './task-log-examples.css';
 
@@ -20,13 +20,13 @@ export function TaskLogExamples({showcase=false}:{showcase?:boolean}={}){
  },[model,dismiss]);
  const selected=state.tasks.find(task=>task.id===state.selectedId)!,entries=filterTaskLogs(selected.entries,level),streamKey=`${selected.id}:attempt-${selected.attempt}:reset-${state.streamRevision}`;
  const copy=()=>void model.copy(level,text=>navigator.clipboard.writeText(text),count=>{dismiss(completionToast.current);completionToast.current=toast(`已复制当前筛选日志，共 ${count} 条。`,{tone:'positive'});});
- const controls=<details className="lab-code-example" data-testid="task-log-controls"><summary>模拟结果与容量边界</summary><Stack gap={4}>
+ const controls=<div className="lab-code-example" data-testid="task-log-controls"><Collapsible keepMounted title={"模拟结果与容量边界"}><Stack gap={4}>
    <Checkbox label="模拟取消请求失败" checked={cancelFails} onCheckedChange={value=>setCancelFails(value===true)}/>
    <Checkbox label="模拟重试请求失败" checked={retryRequestFails} onCheckedChange={value=>setRetryRequestFails(value===true)}/>
    <RadioGroup label="重试真正开始后的结果" value={retryOutcome} onValueChange={value=>setRetryOutcome(value as 'succeeded'|'failed')} options={[{value:'succeeded',label:'成功：完成五个步骤'},{value:'failed',label:'失败：第三步保持错误'}]}/>
    <Inline gap={3} wrap><Button onClick={()=>model.appendSynthetic()}>追加 520 条合成日志</Button><Checkbox label="批处理使用 360px 窄容器" checked={narrow} onCheckedChange={value=>setNarrow(value===true)}/></Inline>
    <Text size="small" tone="secondary">每个任务只保留当前尝试最近 500 条。重试请求失败保留旧流，真正开始才替换为新尝试。容量按钮只追加有限合成文本。</Text>
-  </Stack></details>;
+  </Stack></Collapsible></div>;
  return <div data-testid="task-log-examples"><Panel title="模拟批处理任务与日志" description={showcase?'准备、检查、等待三个合成任务。点击开始体验进度、失败重试与取消；查看切换当前尝试日志。':'三个有限合成任务，只更新本页内存；没有真实文件、网络、扫描或下载。离开分类即停止，返回恢复初始示例。'}><Stack gap={showcase?3:5}>
   <Inline gap={3} wrap>
    <Button variant="primary" onClick={()=>model.start()}>{state.started?'重新开始模拟批处理':'开始模拟批处理'}</Button>
@@ -48,12 +48,12 @@ export function TaskLogExamples({showcase=false}:{showcase?:boolean}={}){
      <Text size="small"><span aria-label="筛选显示日志数">当前筛选显示 {entries.length} 条</span>；<span aria-label="筛选未显示日志数">因筛选未显示 {selected.entries.length-entries.length} 条</span>；<span aria-label="容量丢弃日志数">容量已丢弃 {selected.discardedCount} 条</span>。</Text>
      <Text size="small" tone="secondary">复制范围为当前已保留、已筛选的全部日志，包含滚动区外的条目；排除筛选隐藏和容量丢弃内容。{state.copyPending?'正在等待剪贴板完成。':''}</Text>
      {state.copyError&&<Notice tone="danger" title="筛选日志复制失败">{state.copyError}</Notice>}
-     <LogView label="当前尝试日志" streamKey={streamKey} entries={entries} follow={follow} onFollowChange={setFollow} discardedCount={selected.discardedCount} emptyMessage="当前尝试没有符合筛选的已保留日志。"/>
+     <div id={showcase?undefined:'lab-example-logs'} tabIndex={-1} role="region" aria-label="LogView 日志示例定位"><LogView label="当前尝试日志" streamKey={streamKey} entries={entries} follow={follow} onFollowChange={setFollow} discardedCount={selected.discardedCount} emptyMessage="当前尝试没有符合筛选的已保留日志。"/></div>
     </Stack>}/>
   </div>
   {showcase&&controls}
   <Dialog open={dialog} onOpenChange={setDialog} title="批处理说明弹窗" description="此弹窗不会停止本页有效模拟；背景更新只修改任务和本地日志，不夺取弹窗焦点。"><Stack gap={4}><Text>这是应用层有限模拟，不包含调度器、真实系统调用或持久化。</Text><TextField label="批处理说明草稿" placeholder="后台进度和日志更新时保留焦点"/></Stack></Dialog>
-  <details className="lab-code-example"><summary>查看任务与日志调用边界</summary><CodeBlock>{`<TaskList label="任务" tasks={acceptedTasks} onAction={requestAction} />
+  <div className="lab-code-example"><Collapsible keepMounted title={"查看任务与日志调用边界"}><CodeBlock>{`<TaskList label="任务" tasks={acceptedTasks} onAction={requestAction} />
 <LogView label="当前尝试日志" streamKey={attemptKey}
   entries={filteredRetainedLogs} follow={follow} onFollowChange={setFollow}
   discardedCount={discardedCount} />
@@ -61,6 +61,6 @@ export function TaskLogExamples({showcase=false}:{showcase?:boolean}={}){
 // 执行代次、请求代次和页面重置身份共同保护所有异步写入。
 // 重试真正开始才换流。每流仅保留 500 条，过滤不改变缓存。
 // 剪贴板每次取得当前筛选文本快照，等待实际 Promise 成功才显示 Toast。
-// 切流（含 A→B→A）、新请求和卸载作废旧复制完成、错误及 finally。`}</CodeBlock></details>
+// 切流（含 A→B→A）、新请求和卸载作废旧复制完成、错误及 finally。`}</CodeBlock></Collapsible></div>
  </Stack></Panel></div>;
 }

@@ -18,7 +18,7 @@ async function freeze(page:Page){const now=new Date('2026-10-24T04:00:00Z');awai
 async function openPickerControls(page:Page){
  const dialog=page.getByRole('dialog',{name:'资源预览组合弹窗',exact:true});
  const controls=(await dialog.count()?dialog:page).getByTestId('resource-picker-controls');
- if(await controls.count()&&await controls.getAttribute('open')===null)await controls.locator('summary').click();
+ if(await controls.count()){const trigger=controls.getByRole('button',{name:'模拟结果与外部状态',exact:true});if(await trigger.getAttribute('aria-expanded')==='false')await trigger.click();}
 }
 async function outcome(page:Page,name:'success'|'cancel'|'failure'){
  await openPickerControls(page);

@@ -108,7 +108,7 @@ export function ShowcaseSettings(){
     </Stack>
    </Panel>
   </form>
-  <Stack gap={4}>
+  <div className="showcase-parameter-aside">
    <Panel title="已保存快照" description="只显示上一次成功保存的已接受参数。">
     <Stack gap={4}>
      <Inline><Badge tone={saved?'positive':'neutral'}>{saved?'本次内存快照':'尚未保存'}</Badge></Inline>
@@ -123,6 +123,6 @@ export function ShowcaseSettings(){
      <Text as="p" size="small" tone="secondary">每次保存等待 0.8 秒。普通提示、切换标签和修改参数不会清除持续错误；成功保存后才清除。</Text>
     </Stack>
    </Collapsible>
-  </Stack>
+  </div>
  </div>;
 }

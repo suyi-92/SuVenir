@@ -44,3 +44,15 @@ UI 版本固定不等于整个依赖树固定；还必须提交 npm lockfile 和
 当前实现是 React DOM；它可被 Tauri/Electron 承载，不等于 Flutter/Qt/原生手机可以直接调用。
 未来优先复用设计参数、语义与规范；原生平台可能需要对应组件实现。
 预览不提供假原生标题栏；真实 Windows 窗口保留系统窗口行为。
+## 共享基础能力的实际关系（0.4.1 维护源码）
+
+| 能力权威实现 | 受支持入口与库内使用者 | 当前页面接入及代表回归 |
+| --- | --- | --- |
+| components.tsx 的 Button / actionRegistry | Button.ref、ActionButton、IconButton；字段步进、折叠触发器等组合 | 项目新建/删除、资源与配置动作；project-actions / integrated-workbench |
+| field.tsx + styles.css 字段皮肤 | TextField、TextArea、NumberField、SelectField 等；字段与滚动 transition 在共享样式组合 | 新建项目描述、资源文本、设置/实验室参数；shared-consistency、既有字段契约 |
+| scroll-area.ts + styles.css / tokens.css | 私有 useScrollArea/bindScrollArea 绑定核心 viewport；ThemeProvider 下公开 ui-scroll-area 标记用于自有容器 | 文档/主区、树/日志、分栏、菜单/弹层（含长 Select）、文本/结果预览；shared-scroll-areas / auto-hide-scrollbar / shared-consistency |
+| Collapsible / Accordion + folding-focus.tsx | 默认关闭卸载；Collapsible.keepMounted 保留隐藏子树，defaultOpen 支持普通本地折叠；相同 Button/焦点样式 | 高级参数保持卸载；代码、树/任务/路径控制迁为保留模式；folding-contract、round7–9-lab、shared-consistency |
+| exit-presentation.ts + Dialog / ConfirmDialog | 打开时实时呈现公共输入，接受关闭后保留到 Radix Presence 实际卸载；inert/动作门禁；无页面动画计时器 | 项目详情/删除/归档、资源删除与编辑、展厅确认；shared-consistency 真实退出帧、resource-dialog 原回归 |
+| menu-focus.ts / folding-focus.tsx 与组件自身语义导航 | 按焦点归属恢复；Button.ref、ItemIdentity.buttonRef、AppShell.navigationRef 是正式目标；页面拥有的命名锚点用于定位 | 图鉴跳转与返回、具体项目名称返回、弹窗/菜单/折叠；showcase-catalog / showcase-projects / shared-consistency |
+
+公共能力可以由组件、私有 hook、焦点工具和共享样式共同实现；树、Tabs、TabBar、菜单与选择器保留各自语义键盘规则。内部 .ui-* 结构和 Radix 属性不是页面修改交互/样式的接口。公开行为标记、文档化主题变量及正式 ref 按 API 边界使用；页面拥有的容器可决定网格、宽高和响应式排列。有限静态检查与真实布局回归共同发现漏接，不能仅靠组件清单或测试数量证明唯一性。
