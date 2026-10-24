@@ -1,11 +1,24 @@
 /** Real React/Radix contract fixture. Served by Vite only in tests; not a product route. */
 import React,{StrictMode,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {ActionButton,AppShell,Button,Checkbox,ContextMenu,DataTable,Dialog,DropdownMenu,IconButton,Inline,Notice,Page,Pagination,Panel,Progress,RadioGroup,SearchField,SelectField,Spinner,Stack,Text,TextArea,TextField,ThemeProvider,ToastProvider,Tooltip,TooltipProvider,useToast,type CheckboxState,type DataTableSort,type DataTableSorting,type MenuItem} from '@mono-ui/core';
+import {ActionButton,AppShell,Button,Checkbox,Combobox,ContextMenu,DataTable,Dialog,DropdownMenu,IconButton,Inline,Notice,NumberField,Page,Pagination,Panel,PathField,Progress,RadioGroup,SearchField,SelectField,Spinner,Stack,Text,TextArea,TextField,ThemeProvider,ToastProvider,Tooltip,TooltipProvider,useToast,type CheckboxState,type DataTableSort,type DataTableSorting,type MenuItem} from '@mono-ui/core';
 import '@mono-ui/core/styles.css';
 
 const options=[{value:'alpha',label:'Alpha'},{value:'beta',label:'Beta'},{value:'locked',label:'Locked',disabled:true}];
 const params=new URLSearchParams(location.search);
+function FieldTypographyContract(){
+ const samples=[{value:'chinese',label:'主要操作'},{value:'latin',label:'AgjpQy Save'},{value:'mixed',label:'继续 AgjpQy'}];
+ const [choice,setChoice]=useState('chinese'),[text,setText]=useState(samples[0]!.label),[path,setPath]=useState(samples[0]!.label),[compact,setCompact]=useState(false),[number,setNumber]=useState<number|null>(42);
+ const sample=samples.find(sample=>sample.value===choice)!;
+ const choose=(value:string)=>{const label=samples.find(sample=>sample.value===value)!.label;setChoice(value);setText(label);setPath(label);};
+ return <div data-density={compact?'compact':undefined}><Stack gap={4}>
+  <span id="noto-font-probe" aria-hidden="true" style={{position:'absolute',opacity:0,pointerEvents:'none',fontFamily:'Noto Sans SC'}}>继续</span>
+  <Checkbox label="紧凑字段" checked={compact} onCheckedChange={checked=>setCompact(checked===true)}/>
+  <Inline gap={4}><TextField label="对齐文本" name="text" value={text} onChange={event=>setText(event.target.value)} placeholder="字段占位文字"/><SelectField label="对齐选择" value={choice} onValueChange={choose} options={samples}/></Inline>
+  <Inline gap={4}><Combobox label="对齐搜索选择" value={choice} onValueChange={value=>{if(value)choose(value);}} options={samples}/><PathField label="对齐路径" value={path} onValueChange={setPath} onBrowse={()=>setPath(sample.label)}/></Inline>
+  <NumberField label="对齐数值" value={number} onValueChange={setNumber}/><TextArea label="多行排版" defaultValue="多行正文保留阅读行距。"/>
+ </Stack></div>;
+}
 function Fields(){
  const [text,setText]=useState('保留 selection 文字'),[search,setSearch]=useState('搜索'),[count,setCount]=useState(0),[open,setOpen]=useState(false),[choice,setChoice]=useState('alpha');
  return <Stack gap={5}>
@@ -176,5 +189,5 @@ function FeedbackContract(){
  const [mounted,setMounted]=useState(true);
  return <Stack gap={4}><Button onClick={()=>setMounted(value=>!value)}>切换通知 Provider</Button>{mounted&&<ToastProvider duration={Number(params.get('duration')??1000)}><FeedbackControls/></ToastProvider>}</Stack>;
 }
-const content=params.get('case')==='scroll'?<ScrollContract/>:<Page narrow><Panel title="共享组件行为夹具（非完整应用）">{params.get('case')==='pagination'?<PaginationContract/>:params.get('case')==='feedback'?<FeedbackContract/>:params.get('case')==='context'?<ContextContract/>:params.get('case')==='overlays'?<OverlayContract/>:params.get('case')==='selection'?<SelectionContract/>:params.get('case')==='table-checking'?<TableCheckingContract/>:params.get('case')==='table-sorting'?<TableSortingContract/>:params.get('case')==='form'?<FormContract/>:params.get('case')==='lifecycle'?<Lifecycle/>:<Fields/>}</Panel></Page>;
+const content=params.get('case')==='scroll'?<ScrollContract/>:<Page narrow><Panel title="共享组件行为夹具（非完整应用）">{params.get('case')==='field-typography'?<FieldTypographyContract/>:params.get('case')==='pagination'?<PaginationContract/>:params.get('case')==='feedback'?<FeedbackContract/>:params.get('case')==='context'?<ContextContract/>:params.get('case')==='overlays'?<OverlayContract/>:params.get('case')==='selection'?<SelectionContract/>:params.get('case')==='table-checking'?<TableCheckingContract/>:params.get('case')==='table-sorting'?<TableSortingContract/>:params.get('case')==='form'?<FormContract/>:params.get('case')==='lifecycle'?<Lifecycle/>:<Fields/>}</Panel></Page>;
 createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><TooltipProvider>{content}</TooltipProvider></ThemeProvider></StrictMode>);

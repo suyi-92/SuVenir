@@ -1,6 +1,20 @@
 # 当前验证状态
 
-## 2026-10-24 · 按钮文字、资源弹窗退出与滚动条（最新实际执行）
+## 2026-10-24 · 中文字形回退与灰色滚动条淡入淡出（最新实际执行）
+
+用户澄清问题为“继”和“续”两个汉字的字面高低差。逐字 CDP 证实原来均为微软雅黑；本机安装的是 `Noto Sans SC`，原字体栈仅写 `Noto Sans CJK SC` 而未命中。现在兼容两个实际家族名，保留西文与系统兜底；150% 下两字顶缘一致，字面中心差由原图约 1.5 物理像素降至约 0.5。保留汉字自然结构和原生输入编辑、选区，撤除上一轮 Button 整体上移 1px 的过补偿。另修正原生输入与 Select 的单行行盒，使同文案基线一致，TextArea 保留 22px 阅读行距。
+
+AppShell 原生滚动条采用浅色 `#909090` / 深色 `#808080`，160ms 淡入；最后一次滚动后 500ms 开始 160ms 淡出，继续滚动可反向恢复。原生拖动、滚轮、键盘和稳定滚动槽保留；减少动态效果即时切换，高对比使用系统样式。实际原生 thumb 截图像素已确认灰色和透明度中间帧。
+
+- `npm.cmd run verify` 退出 **0**，**137/137 Node**、core/Lab 类型与构建、26 个包内规范链接通过；撤除旧 Button 偏移后又执行最终 core 构建、正式桌面构建和按钮/字段专项。[verify](../.local/field-scroll-polish/output/verify-final.log)、[最终 core 构建](../.local/field-scroll-polish/output/core-build-final.log)。
+- 全量 E2E 首次 **778/780**。两主题右键菜单的 End→Enter 用例未等待 Radix 延迟焦点调度，实际激活“查看详情”；补充菜单可见、首项焦点与 End 后删除项真实焦点断言，保留删除/选择/回焦等原期望与产品逻辑。最终按钮、字段、项目右键专项 **35/35（22.8s）**；其中包括两处失败及新增真实字体回退检查，字段独立最终 **7/7（9.2s）**，无跳过或自动重试。[全量首次日志](../.local/field-scroll-polish/output/e2e-final.log)、[最终专项](../.local/field-scroll-polish/output/final-focused.log)、[字体与字段专项](../.local/field-scroll-polish/fields/font-and-alignment-final.log)。
+- 滚动条专项 **8/8**；初始受影响输入/选择/数字/路径与工作台组合 **268/268**。新回归严格 TypeScript、复用严格检查、`git diff --check` 通过。[滚动专项](../.local/field-scroll-polish/output/scrollbar-test.log)、[受影响组合](../.local/field-scroll-polish/output/e2e.log)。
+- 最终实际应用明暗 **14 张临时 PNG**，含列表、详情、设置、1280×880 / 960×680 资源弹窗和字段裁图，无页面/控制台错误或横向溢出。最终字体和 Button 偏移取消另有 A/B 与平台字体实测；用户视觉判断仍待确认。[实际页面](../.local/field-scroll-polish/visual-final/visual-check.json)、[两字墨迹](../.local/field-scroll-polish/visual-final/pair-glyph-pixels.json)、[按钮位置](../.local/field-scroll-polish/fields/button-offset.json)、[原生滚动条像素](../.local/field-scroll-polish/visual-final/scrollbar-native-pixels.json)。
+- 最终 `npm.cmd run desktop:build` 退出 **0**，Rust release **41.97s**，正式 EXE **9,094,656 字节 / 19:49:01 +08:00**，NSIS x64 **2,093,730 字节 / 19:49:05 +08:00**，均晚于最终构建开始时间。前一次构建在用户澄清字形含义之前，最终交付仅以此产物为准。[最终构建](../.local/field-scroll-polish/output/desktop-final.log)、[时间与 SHA-256](../.local/field-scroll-polish/output/desktop-final-artifacts.json)、[正式 EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe)。构建前核对路径后关闭了本工程正式 EXE 实例，未终止其他工程或无关进程。
+
+没有使用 Computer Use 或启动 EXE 验证；Windows WebView2、系统 DPI、真实输入法、读屏器、安装卸载及签名未验证。字体为本机已有系统字体，未打包或安装新字体；未安装 Noto 的设备继续按系统兜底，不承诺不同汉字外轮廓完全等高。源码仍为 0.4.1 未归档，无组件发布、标签或消费项目升级。请查看正式 EXE 的“组件实验室 → 按钮”的“继续”与主内容区滚动条。
+
+## 2026-10-24 · 按钮文字、资源弹窗退出与滚动条（此前实际执行）
 
 按用户截图修补：共享 Button 标签上移 1px，保留图标、尺寸、行高、截断和加载占位；资源弹窗将开关与草稿分开，取消/关闭/Escape 退出期间保留表单和编辑标题，重开重新初始化；最后一层模态退出时保留 Toast 容器，避免提前搬离造成高度收缩。AppShell 主内容区原生滚动条平时透明，滚动显示，最后一次滚动后 500ms 隐藏，保留稳定滚动槽、滚轮、键盘与拖动；高对比度模式使用系统滚动条。源码保持 0.4.1 未归档，无组件发布或消费项目升级。
 

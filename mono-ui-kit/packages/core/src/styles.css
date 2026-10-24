@@ -33,8 +33,7 @@ p,h1,h2,h3,pre { margin:0; }
 }
 .ui-button-content { display:inline-flex; align-items:center; justify-content:center; gap:7px; min-width:0; max-width:100%; }
 .ui-button-content>svg { stroke-width:var(--ui-control-icon-stroke); }
-/* Optical correction for Windows CJK glyphs; keep the icon and line box intact. */
-.ui-button-label { position:relative; top:-1px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ui-button-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .ui-button:hover:not(:disabled) { background:var(--button-hover); }
 .ui-button:active:not(:disabled) { background:var(--button-pressed); }
 .ui-button:focus-visible { outline:2px solid transparent; outline-offset:0; border-color:var(--ui-field-focus-border); box-shadow:var(--ui-field-ring) var(--ui-field-halo); }
@@ -113,7 +112,9 @@ p,h1,h2,h3,pre { margin:0; }
 .ui-field-required { color:var(--ui-danger); }
 .ui-field-required::after { content:' *'; }
 .ui-input-wrap { position:relative; min-width:0; }
-.ui-input { display:block; width:100%; min-width:0; height:var(--ui-control); padding:0 var(--ui-field-padding); border:1px solid var(--ui-border-strong); border-radius:var(--ui-radius-sm); color:var(--ui-text); background:var(--ui-surface); box-shadow:var(--ui-shadow); font-size:var(--ui-control-font); transition:border-color .12s,box-shadow .12s,background .12s; }
+/* Native single-line editors use the font's normal line box. Match Select's
+   text to that box instead of inheriting the body's fixed reading line height. */
+.ui-input { display:block; width:100%; min-width:0; height:var(--ui-control); padding:0 var(--ui-field-padding); border:1px solid var(--ui-border-strong); border-radius:var(--ui-radius-sm); color:var(--ui-text); background:var(--ui-surface); box-shadow:var(--ui-shadow); font-size:var(--ui-control-font); line-height:normal; transition:border-color .12s,box-shadow .12s,background .12s; }
 .ui-input::placeholder { color:var(--ui-muted); opacity:1; }
 .ui-input:hover:where(:not(:disabled):not([data-disabled])) { border-color:var(--ui-field-hover-border); }
 .ui-select:focus { outline:none; }
@@ -422,17 +423,17 @@ p,h1,h2,h3,pre { margin:0; }
 .ui-topbar { display:flex; align-items:center; justify-content:space-between; height:48px; flex-shrink:0; border-bottom:1px solid var(--ui-border); padding:0 32px; color:var(--ui-muted); }
 .ui-breadcrumb-divider { font-size:12px; color:var(--ui-border-strong); }
 .ui-main { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable; }
-/* Keep the native scrollport and its gutter stable; only its ink changes. */
-.ui-main { scrollbar-width:thin; scrollbar-color:transparent transparent; }
-.ui-main[data-scrolling] { scrollbar-color:var(--ui-muted) transparent; }
+/* Animate the native scrollbar colors, retaining its gutter and hit target. */
+.ui-main { scrollbar-width:thin; scrollbar-color:transparent transparent; transition:scrollbar-color 160ms ease-out; }
+.ui-main[data-scrolling] { scrollbar-color:var(--ui-scrollbar-thumb) transparent; }
 .ui-main::-webkit-scrollbar { width:10px; height:10px; }
 .ui-main::-webkit-scrollbar-track,.ui-main::-webkit-scrollbar-corner { background:transparent; }
 .ui-main::-webkit-scrollbar-thumb { border:2px solid transparent; border-radius:6px; background:transparent; background-clip:padding-box; }
-.ui-main[data-scrolling]::-webkit-scrollbar-thumb { background-color:var(--ui-muted); }
+.ui-main[data-scrolling]::-webkit-scrollbar-thumb { background-color:var(--ui-scrollbar-thumb); }
 .ui-main::-webkit-scrollbar-button { display:none; }
 /* Preserve the system's high contrast scroll affordance. */
 @media (forced-colors:active) {
- .ui-main,.ui-main[data-scrolling] { scrollbar-color:auto; }
+ .ui-main,.ui-main[data-scrolling] { scrollbar-color:auto; transition:none; }
 }
 .ui-shell-status { display:flex; justify-content:space-between; gap:12px; padding:8px 32px; border-top:1px solid var(--ui-border); }
 .ui-page { max-width:var(--ui-content-max); margin:0 auto; padding:28px 32px 36px; min-width:0; }

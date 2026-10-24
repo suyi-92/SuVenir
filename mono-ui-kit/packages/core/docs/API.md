@@ -17,12 +17,13 @@
   树内焦点不随外部选择跳动；树外下次入口按可见已选项、隐藏选择最近可见祖先、首可见项确定。动态隐藏/删除仅在树更新前拥有实际焦点且外部未获焦时回退：最近存活可见祖先 → 原位置之后首存续项 → 前方最近存续项 → 空态。换父级/重排按稳定 ID 保焦，外部按钮/字段/Dialog 不被抢焦。空树切换为有名称、关联说明且可聚焦的 group；恢复数据仅在空态仍拥有焦点时移到入口。节点名称只含自身标签，焦点与选择外观区分。详细示例见组件说明；纳入内部 0.4.0，旧固定 0.3.0 不包含。
 
 - Button：普通点击/导航；variant=primary|secondary|ghost|danger，size=sm|md，disabled/loading。
-  共享文字标签统一做 1px 向上光学补偿，改善 Windows 中文相对图标偏低；不移动图标、不改变按钮尺寸、行高或加载占位。
+  文字使用统一的系统字体回退与原有行盒，不对汉字逐字定位；保留图标、按钮尺寸、行高与加载占位。
   默认单行，受限宽度下文字省略，icon 固定尺寸；保留 React children 和完整可访问名称，不裁切按钮焦点。额外说明可用共享 Tooltip，复杂 children 不自动转成字符串。React 19 的 ref 直接透传到真实 button，IconButton/ActionButton 同样支持，可作为 Radix asChild 触发器。
 - ActionButton：action=create|save|delete|cancel|confirm|refresh|copy，label 可改变文案，onClick/type/form 由调用方提供。
 - IconButton：统一 icon 与 label；必须提供可访问名称。
   显式方形尺寸随 sm/md 与明确请求的 data-density 变化；Button/IconButton loading 保留原内容占位和可访问名称，不改变宽高。data-list-density=compact 仅调整后代列表的行高/边距，不改变控件规格；UI Lab 的“紧凑列表”使用此范围。
 - TextField/TextArea/SelectField：统一标签、输入外观、描述与校验显示。
+  单行字段使用字体的自然行盒，让原生输入区域与 Select 文字保持相同基线；SearchField、NumberField、Combobox、PathField 共用此规则。TextArea 保留多行阅读行高，不加文字位置偏移。
   共用 description/error/required/hideLabel/id，说明与错误同时关联；TextField/TextArea 支持 disabled/readOnly。
   标签文字保留原生聚焦；未取消的主要指针普通左键点击非交互空白时退出当前字段焦点，不清空内容。按钮、链接、标签、其他字段、可编辑或可聚焦元素及 Portal 交互保留原生行为；调用方 onPointerDown.preventDefault() 可以保留输入焦点和选区。右键、修饰操作不触发主动失焦。键盘焦点、输入和尾部操作保持可用。
   TextField/TextArea 的 autoFocus 同步保留 autofocus 属性；在 Dialog 初次打开与重新打开时均可作为初始焦点。
@@ -98,7 +99,7 @@
 以上两组件为第七轮新增，纳入内部固定 **0.4.0**，旧固定 0.3.0 不含它们。Lab 使用源码，独立应用须明确选择或升级固定归档。
 AppShell、Page、PageHeader、Toolbar、DataTable<T>、ItemIdentity、SplitView、DetailHeader、DetailList、SettingRow。SettingRow 将控件与标签行对齐，说明保留在标签下方。
 Page 默认随文档内容滚动，单独导入共享 CSS 不会锁定 body。AppShell 是明确的桌面宿主：自身限制在视口内，由 `.ui-main` 滚动长 Page，顶栏与侧栏保持原位；消费页面无需再给 body 添加 overflow:hidden。Dialog 继续由 Radix 在打开期间锁定背景，长内容仅在弹窗 body 中滚动，关闭后恢复原滚动方式。公共 props 不变。
-AppShell 主内容区保留原生滚动，滚动条平时透明，实际滚动时显示，最后一次滚动后 500ms 隐藏；显隐保留滚动槽宽度，滚轮、键盘和拖动继续可用。嵌套区域滚动不点亮主滚动条；系统高对比度模式保留系统滚动条。
+AppShell 主内容区保留原生滚动，滚动条使用独立灰色参数，平时透明，实际滚动时以 160ms 淡入，最后一次滚动后 500ms 开始以 160ms 淡出；新滚动可中断淡出并恢复显示。显隐保留滚动槽宽度，滚轮、键盘和拖动继续可用。嵌套区域滚动不点亮主滚动条；系统高对比度模式保留系统滚动条，减少动态效果时直接切换显隐。
 PatternCard 是模板入口的结构缩略图，不是产品截图。CodeBlock/SwatchGrid 用于调试展示。
 
 ## 相同功能，唯一实现

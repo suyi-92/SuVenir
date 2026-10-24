@@ -4,6 +4,7 @@
   --ui-bg:#ffffff; --ui-sidebar:#fafafa; --ui-surface:#ffffff;
   --ui-subtle:#f6f6f6; --ui-hover:#f1f1f1; --ui-selected:#ededed;
   --ui-text:#252525; --ui-secondary:#646464; --ui-muted:#737373;
+  --ui-scrollbar-thumb:#909090;
   --ui-border:#e5e5e5; --ui-border-strong:#d6d6d6;
   --ui-row-border:#ededed; --ui-table-heading:#fafafa;
   --ui-primary:#242424; --ui-on-primary:#ffffff;
@@ -24,7 +25,7 @@
   --ui-menu-shadow:0 8px 24px #00000012,0 1px 4px #0000000a;
   --ui-dialog-shadow:0 16px 60px #00000026,0 2px 8px #0000000a;
   --ui-layer-dialog:50; --ui-layer-menu:60; --ui-layer-toast:70;
-  --ui-font:'Segoe UI Variable Text','Segoe UI',-apple-system,BlinkMacSystemFont,'Noto Sans CJK SC','Microsoft YaHei',sans-serif;
+  --ui-font:'Segoe UI Variable Text','Segoe UI',-apple-system,BlinkMacSystemFont,'Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei',sans-serif;
   --ui-mono:'Cascadia Code','Consolas',monospace;
   --ui-space-1:4px; --ui-space-2:8px; --ui-space-3:12px; --ui-space-4:16px;
   --ui-space-5:20px; --ui-space-6:24px; --ui-space-8:32px; --ui-space-10:40px; --ui-space-12:48px;
@@ -49,6 +50,7 @@
   --ui-bg:#171717; --ui-sidebar:#131313; --ui-surface:#1b1b1b;
   --ui-subtle:#202020; --ui-hover:#282828; --ui-selected:#303030;
   --ui-text:#ededed; --ui-secondary:#b8b8b8; --ui-muted:#a0a0a0;
+  --ui-scrollbar-thumb:#808080;
   --ui-border:#303030; --ui-border-strong:#464646;
   --ui-row-border:#2b2b2b; --ui-table-heading:#202020;
   --ui-primary:#f0f0f0; --ui-on-primary:#202020;
