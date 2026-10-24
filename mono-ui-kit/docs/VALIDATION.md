@@ -1,6 +1,18 @@
 # 当前验证状态
 
-## 2026-10-24 · 项目资源处理工作台整合（最新实际执行）
+## 2026-10-24 · 按钮文字、资源弹窗退出与滚动条（最新实际执行）
+
+按用户截图修补：共享 Button 标签上移 1px，保留图标、尺寸、行高、截断和加载占位；资源弹窗将开关与草稿分开，取消/关闭/Escape 退出期间保留表单和编辑标题，重开重新初始化；最后一层模态退出时保留 Toast 容器，避免提前搬离造成高度收缩。AppShell 主内容区原生滚动条平时透明，滚动显示，最后一次滚动后 500ms 隐藏，保留稳定滚动槽、滚轮、键盘与拖动；高对比度模式使用系统滚动条。源码保持 0.4.1 未归档，无组件发布或消费项目升级。
+
+- `npm.cmd run verify` 退出 **0**：类型、**137/137 Node**、组件与应用构建、26 个包内规范链接通过。[最终日志](../.local/button-dialog-scroll/output/verify-final.log)。首次为 136/137，发现既有 TESTING 链接指向未随包提供的源码验证记录；修正说明后完整重跑通过。
+- `node scripts/check-ui.mjs --strict` 与两份新回归的严格 TypeScript 均退出 **0**；`git diff --check` 通过。[复用检查](../.local/button-dialog-scroll/output/ui-strict.log)、[测试类型检查](../.local/button-dialog-scroll/output/tests-typecheck.log)。
+- 完整 E2E **771/771（7.3m）**，退出 **0**，无重试或跳过。新增 16 项真实动画逐帧回归与 5 项原生滚动条回归，覆盖明暗/两窗口、取消各入口、编辑/保存/重开、通知与表单稳定、500ms 续时、透明后的原生拖动、键盘、嵌套隔离和高对比度。[完整日志](../.local/button-dialog-scroll/output/e2e.log)。保存产生新成功通知时允许相应高度增长，取消仍严格保持外框尺寸。
+- 隔离 Chromium 以 1.5 倍像素比检查明暗的列表、详情、设置、混排按钮及 1280×880 / 960×680 资源弹窗，12 张临时 PNG；无页面/控制台错误或横向溢出，文字未裁、图标中心不变。[检查记录](../.local/button-dialog-scroll/analysis/visual-check.json)。
+- `npm.cmd run desktop:build` 退出 **0**，Rust release **14m 28s**，正式 EXE 与 NSIS x64 均已更新且晚于本次构建开始时间。编译期间有机械盘读取等待，保留同一次构建完成，未重启或改构建配置。EXE 为 **9,094,656 字节 / 19:14:58 +08:00**，NSIS 为 **2,092,577 字节 / 19:15:02 +08:00**。[构建日志](../.local/button-dialog-scroll/output/desktop-build.log)、[产物时间与 SHA-256](../.local/button-dialog-scroll/output/desktop-artifacts.json)、[正式 EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe)、[安装包](<../apps/ui-lab/src-tauri/target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>)。
+
+没有使用 Computer Use 或操作 EXE；Windows WebView2 原生交互、系统 DPI、中文输入法、读屏器、安装卸载和签名未验证。浏览器截图仍待用户判断，不表示视觉批准；Vite 大 chunk 与既有工具链警告保留。请查看正式 EXE 的“当前项目 → 资源 → 添加资源”和“组件实验室”。
+
+## 2026-10-24 · 项目资源处理工作台整合（此前实际执行）
 
 从 `main / 2f8f3ad2ba37c364661255e99d74f27bff6bafc2` 开始，实际 fetch 后与 origin/main 同步。按最新完整工作台要求改造 Lab 应用层；总根历史 Prompt、已有 `.ui-history`、固定归档和消费项目原样保留。core/workspace/uiVersion/Lab 精确依赖仍为 **0.4.1（未归档）**，Lab/模板产品版本仍为 0.1.0，没有组件发布、标签、依赖升级或真实消费项目变更。
 

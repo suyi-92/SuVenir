@@ -28,6 +28,7 @@ function ProjectWorkspaceView({project,model,snapshot,data,onBack}:{project:Proj
  const [tab,setTab]=useState<WorkspaceTab>('resources'),[resourceView,setResourceView]=useState<ResourceView>('list');
  const [query,setQuery]=useState(''),[resourceSort,setResourceSort]=useState<DataTableSort|null>(null),[size,setSize]=useState(50),[taskSize,setTaskSize]=useState(42);
  const [expanded,setExpanded]=useState<readonly string[]>(['resources']),[editor,setEditor]=useState<{id?:string;value:ResourceForm}|null>(null),[editorError,setEditorError]=useState('');
+ const [editorOpen,setEditorOpen]=useState(false);
  const [deleteIds,setDeleteIds]=useState<string[]>([]),[startError,setStartError]=useState(''),[recoveryOpen,setRecoveryOpen]=useState(false),[recoveryError,setRecoveryError]=useState('');
  const [level,setLevel]=useState<'all'|LogEntry['level']>('all'),[follow,setFollow]=useState(true),[taskPane,setTaskPane]=useState('logs');
  const [copyState,setCopyState]=useState<{scope:string;epoch:number;pending:boolean;error:string}>({scope:'',epoch:0,pending:false,error:''});
@@ -59,14 +60,16 @@ function ProjectWorkspaceView({project,model,snapshot,data,onBack}:{project:Proj
  const setConfig=(patch:Partial<ProcessingConfig>)=>model.updateConfig(project.id,patch);
  const changeTab=(value:string)=>{setStartError('');setTab(value as WorkspaceTab);};
  const checkResource=(id:string,checked:boolean)=>model.checkResources(project.id,checked?[...new Set([...data.checkedResourceIds,id])]:data.checkedResourceIds.filter(value=>value!==id));
- const openEditor=(resource?:Resource)=>{setEditorError('');setEditor(resource?{id:resource.id,value:{name:resource.name,path:resource.path,kind:resource.kind,content:resource.content,description:resource.description}}:{value:{...emptyResource}});};
+ // Keep the last form snapshot while Dialog finishes its exit animation.
+ // Each new opening creates a fresh draft, so cancelled values never return.
+ const openEditor=(resource?:Resource)=>{setEditorError('');setEditor(resource?{id:resource.id,value:{name:resource.name,path:resource.path,kind:resource.kind,content:resource.content,description:resource.description}}:{value:{...emptyResource}});setEditorOpen(true);};
  const updateEditor=(patch:Partial<ResourceForm>)=>setEditor(previous=>previous?{...previous,value:{...previous.value,...patch}}:null);
  const submitResource=()=>{
-  if(!editor)return;
+  if(!editorOpen||!editor)return;
   if(!editor.value.name.trim()){setEditorError('请输入资源名称。');return;}
   const value={...editor.value,name:editor.value.name.trim()};
   if(editor.id)model.updateResource(project.id,editor.id,value);else model.addResource(project.id,value);
-  setEditor(null);toast(editor.id?'资源已更新。':'资源已添加。',{tone:'positive'});
+  setEditorOpen(false);toast(editor.id?'资源已更新。':'资源已添加。',{tone:'positive'});
  };
  const save=async()=>{const success=await model.saveConfig(project.id);if(success&&mounted.current)toast('处理配置已保存到此设备。',{tone:'positive'});return success;};
  const start=()=>{
@@ -149,7 +152,7 @@ function ProjectWorkspaceView({project,model,snapshot,data,onBack}:{project:Proj
     {copyVisible.error&&<Notice tone="danger" title="复制未完成">{copyVisible.error}</Notice>}
    </Stack></div>}/></div>
   </Stack>)}
-  <Dialog open={!!editor} onOpenChange={open=>{if(!open)setEditor(null);}} title={editor?.id?'编辑资源':'添加资源'} description="输入资源文本和逻辑位置，用于当前项目的清单处理。" footer={<><Button onClick={()=>setEditor(null)}>取消</Button><ActionButton action={editor?.id?'save':'create'} label={editor?.id?'保存资源':'添加到项目'} type="submit" form="integrated-resource-form"/></>}>
+  <Dialog open={editorOpen} onOpenChange={setEditorOpen} title={editor?.id?'编辑资源':'添加资源'} description="输入资源文本和逻辑位置，用于当前项目的清单处理。" footer={<><Button onClick={()=>setEditorOpen(false)}>取消</Button><ActionButton action={editor?.id?'save':'create'} label={editor?.id?'保存资源':'添加到项目'} type="submit" form="integrated-resource-form"/></>}>
    {editor&&<form id="integrated-resource-form" onSubmit={event=>{event.preventDefault();submitResource();}}><Stack gap={4}>
     <TextField label="资源名称" autoFocus required value={editor.value.name} onChange={event=>updateEditor({name:event.target.value})} error={editorError}/>
     <SelectField label="资源类型" value={editor.value.kind} onValueChange={value=>updateEditor({kind:value as Resource['kind']})} options={[{value:'text',label:'文本'},{value:'json',label:'JSON'}]}/>

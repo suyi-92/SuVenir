@@ -33,7 +33,8 @@ p,h1,h2,h3,pre { margin:0; }
 }
 .ui-button-content { display:inline-flex; align-items:center; justify-content:center; gap:7px; min-width:0; max-width:100%; }
 .ui-button-content>svg { stroke-width:var(--ui-control-icon-stroke); }
-.ui-button-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+/* Optical correction for Windows CJK glyphs; keep the icon and line box intact. */
+.ui-button-label { position:relative; top:-1px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .ui-button:hover:not(:disabled) { background:var(--button-hover); }
 .ui-button:active:not(:disabled) { background:var(--button-pressed); }
 .ui-button:focus-visible { outline:2px solid transparent; outline-offset:0; border-color:var(--ui-field-focus-border); box-shadow:var(--ui-field-ring) var(--ui-field-halo); }
@@ -421,6 +422,18 @@ p,h1,h2,h3,pre { margin:0; }
 .ui-topbar { display:flex; align-items:center; justify-content:space-between; height:48px; flex-shrink:0; border-bottom:1px solid var(--ui-border); padding:0 32px; color:var(--ui-muted); }
 .ui-breadcrumb-divider { font-size:12px; color:var(--ui-border-strong); }
 .ui-main { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable; }
+/* Keep the native scrollport and its gutter stable; only its ink changes. */
+.ui-main { scrollbar-width:thin; scrollbar-color:transparent transparent; }
+.ui-main[data-scrolling] { scrollbar-color:var(--ui-muted) transparent; }
+.ui-main::-webkit-scrollbar { width:10px; height:10px; }
+.ui-main::-webkit-scrollbar-track,.ui-main::-webkit-scrollbar-corner { background:transparent; }
+.ui-main::-webkit-scrollbar-thumb { border:2px solid transparent; border-radius:6px; background:transparent; background-clip:padding-box; }
+.ui-main[data-scrolling]::-webkit-scrollbar-thumb { background-color:var(--ui-muted); }
+.ui-main::-webkit-scrollbar-button { display:none; }
+/* Preserve the system's high contrast scroll affordance. */
+@media (forced-colors:active) {
+ .ui-main,.ui-main[data-scrolling] { scrollbar-color:auto; }
+}
 .ui-shell-status { display:flex; justify-content:space-between; gap:12px; padding:8px 32px; border-top:1px solid var(--ui-border); }
 .ui-page { max-width:var(--ui-content-max); margin:0 auto; padding:28px 32px 36px; min-width:0; }
 .ui-page[data-narrow] { max-width:860px; margin-left:0; }

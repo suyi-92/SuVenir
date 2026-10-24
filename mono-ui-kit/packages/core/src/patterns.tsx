@@ -7,13 +7,22 @@ import {Checkbox} from './extensions/Checkbox.js';
 export interface NavigationItem {id:string;label:string;icon:IconName;count?:number;}
 export function AppShell({brand='mono.',brandCaption,workspace='个人工作区',workspaceDescription='本地工作区',sidebarNote,footerStart,footerEnd,items,activeId,onNavigate,children,headerExtra}:{brand?:string;brandCaption?:string;workspace?:string;workspaceDescription?:string;sidebarNote?:{title:string;description:string};footerStart?:React.ReactNode;footerEnd?:React.ReactNode;items:ReadonlyArray<NavigationItem>;activeId:string;onNavigate:(id:string)=>void;children:React.ReactNode;headerExtra?:React.ReactNode}){
  const active=items.find(x=>x.id===activeId);
+ const [scrolling,setScrolling]=React.useState(false);
+ const scrollIdleTimer=React.useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
+ React.useEffect(()=>()=>clearTimeout(scrollIdleTimer.current),[]);
+ const showScrollbar=(event:React.UIEvent<HTMLElement>)=>{
+  if(event.target!==event.currentTarget)return;
+  setScrolling(true);
+  clearTimeout(scrollIdleTimer.current);
+  scrollIdleTimer.current=setTimeout(()=>setScrolling(false),500);
+ };
  return <div className="ui-shell">
  <aside className="ui-sidebar"><div className="ui-brand"><span className="ui-brand-mark" aria-hidden="true"><span/><span/></span><strong>{brand}</strong>{brandCaption&&<span className="ui-brand-caption">{brandCaption}</span>}</div>
  <div className="ui-workspace"><span className="ui-avatar" aria-hidden="true">M</span><span><strong>{workspace}</strong><small>{workspaceDescription}</small></span></div>
  <div className="ui-nav-label">工作空间</div><nav className="ui-nav" aria-label="主导航">{items.map(item=><Button key={item.id} variant="ghost" fullWidth icon={item.icon} aria-current={item.id===activeId?'page':undefined} onClick={()=>onNavigate(item.id)}><span>{item.label}</span>{item.count!==undefined&&<small>{item.count}</small>}</Button>)}</nav>
  <div className="ui-sidebar-bottom">{sidebarNote&&<div className="ui-sidebar-note"><strong>{sidebarNote.title}</strong><p>{sidebarNote.description}</p></div>}<div className="ui-sidebar-meta"><Icon name="layers" size={14}/><Text size="small" tone="muted">Mono UI</Text><Text size="mono" tone="muted">v{uiVersion}</Text></div></div></aside>
  <div className="ui-shell-main"><header className="ui-topbar"><Inline gap={3}><Icon name="layout" size={16}/><Text size="small" tone="muted">工作区</Text><span className="ui-breadcrumb-divider" aria-hidden="true">/</span><Text size="small">{active?.label??'界面'}</Text></Inline><Inline gap={3}>{headerExtra}<ThemeToggle/></Inline></header>
- <main className="ui-main" id="main-content">{children}</main>{(footerStart||footerEnd)&&<footer className="ui-shell-status">{footerStart}{footerEnd}</footer>}</div></div>;
+ <main className="ui-main" id="main-content" data-scrolling={scrolling||undefined} onScroll={showScrollbar}>{children}</main>{(footerStart||footerEnd)&&<footer className="ui-shell-status">{footerStart}{footerEnd}</footer>}</div></div>;
 }
 export function PageHeader({eyebrow,title,description,actions}:{eyebrow?:string;title:string;description?:string;actions?:React.ReactNode}){
  return <header className="ui-page-header"><div>{eyebrow&&<div className="ui-eyebrow">{eyebrow}</div>}<h1>{title}</h1>{description&&<p>{description}</p>}</div>{actions&&<div className="ui-page-actions">{actions}</div>}</header>;

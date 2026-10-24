@@ -4,7 +4,7 @@ import * as ToastPrimitive from '@radix-ui/react-toast';
 import {IconButton} from '../components.js';
 import {Icon} from '../icons.js';
 import {captureReturnFocus,restoreReturnFocus} from '../menu-focus.js';
-import {openModalSelector} from '../modal-scope.js';
+import {closedModalSelector,openModalSelector} from '../modal-scope.js';
 
 export type ToastOptions={tone?:'neutral'|'positive'};
 export interface ToastApi {
@@ -71,7 +71,11 @@ export function ToastProvider({children,duration=5000}:ToastProviderProps){
   const node=document.createElement('div');node.className='ui-toast-host';node.setAttribute('aria-live','off');
   const place=()=>{
    const dialogs=document.querySelectorAll<HTMLElement>(openModalSelector);
-   const parent=dialogs.item(dialogs.length-1)??document.body;
+   // A closing modal remains visible during Presence's exit animation. Keep
+   // its host in place until removal so the panel does not suddenly shrink.
+   // A new or outer open modal always takes precedence for focus/aria scope.
+   const exiting=node.parentElement?.isConnected&&node.parentElement.matches(closedModalSelector)?node.parentElement:null;
+   const parent=dialogs.item(dialogs.length-1)??exiting??document.body;
    if(node.parentElement!==parent)parent.appendChild(node);
   };
   place();setHost(node);

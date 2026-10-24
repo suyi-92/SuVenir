@@ -17,6 +17,7 @@
   树内焦点不随外部选择跳动；树外下次入口按可见已选项、隐藏选择最近可见祖先、首可见项确定。动态隐藏/删除仅在树更新前拥有实际焦点且外部未获焦时回退：最近存活可见祖先 → 原位置之后首存续项 → 前方最近存续项 → 空态。换父级/重排按稳定 ID 保焦，外部按钮/字段/Dialog 不被抢焦。空树切换为有名称、关联说明且可聚焦的 group；恢复数据仅在空态仍拥有焦点时移到入口。节点名称只含自身标签，焦点与选择外观区分。详细示例见组件说明；纳入内部 0.4.0，旧固定 0.3.0 不包含。
 
 - Button：普通点击/导航；variant=primary|secondary|ghost|danger，size=sm|md，disabled/loading。
+  共享文字标签统一做 1px 向上光学补偿，改善 Windows 中文相对图标偏低；不移动图标、不改变按钮尺寸、行高或加载占位。
   默认单行，受限宽度下文字省略，icon 固定尺寸；保留 React children 和完整可访问名称，不裁切按钮焦点。额外说明可用共享 Tooltip，复杂 children 不自动转成字符串。React 19 的 ref 直接透传到真实 button，IconButton/ActionButton 同样支持，可作为 Radix asChild 触发器。
 - ActionButton：action=create|save|delete|cancel|confirm|refresh|copy，label 可改变文案，onClick/type/form 由调用方提供。
 - IconButton：统一 icon 与 label；必须提供可访问名称。
@@ -79,6 +80,7 @@
 - [Progress](components/Progress.md)：Radix 受控进度，label 必填，可选 value/max/description。max 默认 100，无效时回退 100；有限 value 限制在 [0,max]，null/省略/非有限值为未知，不显示百分比或 aria-valuenow。确定值显示百分比和实际 ARIA 值；不执行任务或保存业务状态。ProgressProps 公开导出。
 - [Toast / ToastProvider / useToast](components/Toast.md)：统一 Radix 短消息及容器。根配置 ToastProvider，duration 默认 5000ms；`toast(message,{tone?:'neutral'|'positive'})` 返回 id，`dismiss(id)` 关闭。最多 3 条，超出淘汰最旧；活动相同文本+tone 合并，不续时/重播，空白忽略。通知轻微上移淡入，Provider 管理的手动、接口与自动关闭淡出后移除；退出项立即不可交互，减少动态效果时无动画。悬停/聚焦/窗口失焦暂停，出现不移焦点；F8 进入通知，聚焦通知时 Esc 只关当前条。与 Dialog 共存时稳定容器移入当前焦点范围，不重建消息；计时清理由 Radix 管理。ToastProps/ToastProviderProps/ToastOptions/ToastApi 均公开。
   容器为阴影和焦点环留白，长消息保持换行与受限滚动；移入 Dialog 的已有通知仍可通过关闭按钮操作，保留原有实例和剩余计时。
+  关闭最后一层 Dialog 时，通知容器保留到面板退出动画结束再迁回页面，避免面板高度瞬间收缩；其他打开的模态层优先接管通知的焦点范围。
 - ThemeProvider/useTheme/ThemeToggle：light/dark/system；实际明暗改变时短暂过渡语义颜色，初始加载与 reduced-motion 不播放主题过渡。Text/Stack/Inline/Divider/Panel：基础组合。
 
 ## 内容切换与确认
@@ -96,6 +98,7 @@
 以上两组件为第七轮新增，纳入内部固定 **0.4.0**，旧固定 0.3.0 不含它们。Lab 使用源码，独立应用须明确选择或升级固定归档。
 AppShell、Page、PageHeader、Toolbar、DataTable<T>、ItemIdentity、SplitView、DetailHeader、DetailList、SettingRow。SettingRow 将控件与标签行对齐，说明保留在标签下方。
 Page 默认随文档内容滚动，单独导入共享 CSS 不会锁定 body。AppShell 是明确的桌面宿主：自身限制在视口内，由 `.ui-main` 滚动长 Page，顶栏与侧栏保持原位；消费页面无需再给 body 添加 overflow:hidden。Dialog 继续由 Radix 在打开期间锁定背景，长内容仅在弹窗 body 中滚动，关闭后恢复原滚动方式。公共 props 不变。
+AppShell 主内容区保留原生滚动，滚动条平时透明，实际滚动时显示，最后一次滚动后 500ms 隐藏；显隐保留滚动槽宽度，滚轮、键盘和拖动继续可用。嵌套区域滚动不点亮主滚动条；系统高对比度模式保留系统滚动条。
 PatternCard 是模板入口的结构缩略图，不是产品截图。CodeBlock/SwatchGrid 用于调试展示。
 
 ## 相同功能，唯一实现
