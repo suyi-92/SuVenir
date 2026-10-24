@@ -167,7 +167,7 @@ for(const scenario of [
 });
 
 for(const reject of [false,true])test(`native form reset requests the mount value once, honors rejection=${reject}, and cancels the open draft`,async({page})=>{
- await open(page,reject?'reject&external':'');await page.getByRole('button',{name:'外部设置 Beta',exact:true}).click();await field(page).click();await field(page).fill('旧查询');
+ await page.goto(fixture(reject?'reject&external':''));await page.getByRole('button',{name:'外部设置 Beta',exact:true}).click();await field(page).click();await expect(list(page)).toBeVisible();await field(page).fill('旧查询');
  await page.getByRole('button',{name:'重置项目表单',exact:true}).click();await expect(list(page)).toHaveCount(0);await expect(requests(page)).toHaveText('["alpha"]');await expect(field(page)).toHaveValue(reject?'边界验证项目':'Atlas 中文项目');
  await requestSubmit(page);await expect(output(page,'项目表单结果')).toHaveText(reject?'[["project","beta"]]':'[["project","alpha"]]');
 });

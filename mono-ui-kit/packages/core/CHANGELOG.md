@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased — 第七轮路径与可调整双栏
+
+- 新增 PathField/PathFieldProps，组合 TextField 与共享 IconButton。受控原始字符串直接参与原生表单，清除后按焦点归属回到输入；disabled/readOnly/busy 限制修改入口，busy 保留表单值。公共层只发选择请求，不执行平台或文件操作。
+- 新增 ResizablePanels/ResizablePanelsProps/ResizablePanelsSize：LTR 左右双栏，主栏尺寸为扣除分隔条后宽度的百分比；受控请求或非受控初值，拖动/键盘、接受后的一次完成与取消清理，两槽持续挂载。
+- Lab 使用明确标注的模拟选择器与合成资源预览，成功、取消、失败重试、请求代次/目标/外部更新防护只属于应用会话。切分类保留已接受路径和比例，不写用户存档。
+- 修稳 R6-1～R6-3：Confirm 测试动作前暂停时钟，Select 夹具暂停真实退出动画并正常 finish，Combobox 在候选关闭时设置 reset 准备值；保留原断言，不改变已发布组件行为。
+
+本节仅为未发布源码。版本标记与依赖关系保持 0.3.0；固定 0.3.0 不包含 PathField/ResizablePanels，0.2.0/0.3.0 归档和元数据保持原字节。未发布新包或升级消费项目。
+
 ## 0.3.0 — 内部固定版本交付（2026-10-23）
 
 兼容新增内容 Tabs、ConfirmDialog，并汇总 0.2.0 之后的 Notice 手动关闭、Toast 进出场动效、TabBar 换行、NumberField、Slider、Popover、Combobox、Collapsible、单开 Accordion 和 Skeleton 及相应修补。旧 0.2.0 归档保持原字节；独立应用需显式升级固定包。视觉仍为待用户确认的草案。

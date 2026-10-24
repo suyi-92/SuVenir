@@ -13,6 +13,7 @@ import {ComboboxExamples,useComboboxExamples} from './ComboboxExamples.js';
 import {FoldingExamples,useFoldingExamples} from './FoldingExamples.js';
 import {TabsExamples,useTabsExamples} from './TabsExamples.js';
 import {ConfirmExamples} from './ConfirmExamples.js';
+import {PathExamples,ResizableExamples,useResourceExamples} from './ResourceExamples.js';
 import {SimulatedContent,type ContentOutcome} from './SimulatedContent.js';
 
 const sections=[['buttons','按钮'],['fields','输入与搜索'],['selection','选择与切换'],['feedback','状态与反馈'],['overlays','提示与浮层'],['display','文字与图标'],['layout','排列与分组'],['data','数据展示']] as const;
@@ -40,6 +41,7 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
  const comboboxExamples=useComboboxExamples();
  const foldingExamples=useFoldingExamples();
  const tabsExamples=useTabsExamples();
+ const resourceExamples=useResourceExamples();
  const [contentOutcome,setContentOutcome]=useState<ContentOutcome>('success');
  const [dismissibleNoticeOpen,setDismissibleNoticeOpen]=useState(false),noticeTrigger=useRef<HTMLButtonElement>(null);
  const [label,setLabel]=useState('继续'),[variant,setVariant]=useState<ButtonVariant>('primary');
@@ -134,6 +136,7 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
     <div data-testid="field-states"><Stack gap={5}>
      <NumericParameters state={numericParameters}/>
      <ComboboxExamples state={comboboxExamples}/>
+     <PathExamples state={resourceExamples}/>
      <Panel title="TextField / 单行输入" description="标签文字可聚焦输入；点击标签旁或字段外的空白可退出焦点。">
       <div className="lab-field-states">
        <TextField label="名称" placeholder="输入项目名称" description="可编辑的普通输入框。"/>
@@ -273,6 +276,7 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
     <Panel title="SwatchGrid / 语义配色"><SwatchGrid items={[{name:'画布',token:'bg'},{name:'表面',token:'surface'},{name:'弱背景',token:'subtle'},{name:'分隔线',token:'border'},{name:'主要文字',token:'text'},{name:'辅助文字',token:'secondary'},{name:'主要操作',token:'primary'},{name:'成功状态',token:'positive'}]}/></Panel>
    </Stack></section>}
    {category==='layout'&&<section id="lab-layout" className="lab-section" aria-label="排列与分组示例"><Stack gap={5}>
+    <ResizableExamples state={resourceExamples}/>
     <TabsExamples state={tabsExamples}/>
     <FoldingExamples state={foldingExamples}/>
     <Panel title="Stack / Inline / Divider" description="纵向与横向排列使用相同间距，边框只标示示例范围。"><div className="lab-layout-grid">

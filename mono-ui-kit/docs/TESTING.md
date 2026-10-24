@@ -1,8 +1,15 @@
 # 检查命令
 
+第七轮新增 `path-field.spec.ts`、`resizable-panels.spec.ts` 与 `round7-lab.spec.ts`：使用真实输入、剪贴板、鼠标拖动、键盘、FormData/requestSubmit 检查原串、受控拒绝、清除/忙碌焦点、原生状态、百分比口径、一次完成/取消、隐藏恢复和两槽持续挂载。Lab 覆盖模拟成功/取消/持久失败/重试、同串外部重置与旧 finally 身份保护、切目标/禁用/只读/分类卸载、存档原文保护、Dialog Esc 和两主题 1280/960 与 360px 局部容器。浏览器组合事件不等于真实中文输入法验收。
+
+R6-1～R6-3 回归准备明确控制时钟与真实 CSS Animation：Confirm 动作前暂停、Select 相关夹具暂停 `ui-select-out` 并用 `CSSAnimation.finish()` 沿原生 animationend 清理、Combobox 在候选关闭时设置 Beta；保留真实双击、命中、焦点、scope、FormData 与拒绝断言，不增加重试。
+
+当前源码真实合成 tgz 消费额外通过 `tests/package-consumer/round7.tsx` 与 `scripts/package-consumer-round7.mjs` 导入 PathField/ResizablePanels/Props，检查 CSS、真实表单、尺寸交互和同份预览状态。默认 `test:package` 保留合成 a/b、升级/回退和三类模板。显式 `npm.cmd run test:package -- ./releases/mono-ui-core-0.3.0.tgz` 保留前六轮完整消费，只将第七轮新接口以明确 capabilityScope 分开，不让固定包导入尚未发布接口；固定 0.3.0 不含本轮新组件。调整过该消费分支后才复验正式路径，不改历史升级工具或归档。实际执行结果由源码 VALIDATION 记录。
+
+
 第五轮折叠专项使用真实 React/Radix 组合，检查 Collapsible 受控接受/拒绝、禁用、按钮语义、关闭卸载与原生 FormData/required，以及 NumberField 的自然 blur 提交和程序收起草稿丢弃。Accordion 检查稳定 ID、纵向标题导航、单开/全部收起、标题层级及切换焦点；折叠中的 Combobox 检查查询、候选 Portal 和重新展开清理。Lab 专项在真实 `mono-preferences` 非空预置原文和 `mono-records-v1` 快照下检查分类状态保留、模拟内容加载的成功/空结果/失败/按当前条件重试、快速重启与卸载作废旧代次。模拟时钟和浏览器语义检查不等同原生输入法、读屏器或 WebView2 验收。
 
-当前源码真实 tgz 消费同时导入 Tabs、ConfirmDialog、Collapsible、Accordion、Skeleton 及其公开类型和 CSS。Tabs 检查手动键盘激活、受控拒绝、禁用项外部显示、未知值、卸载后原生 FormData/required 和 NumberField/Combobox 草稿及 Portal 清理；ConfirmDialog 检查 alertdialog 关联、初始取消焦点、受控拒绝关闭、快速重复动作、busy 阻止 Esc/遮罩、失败保持及重试。原有前五轮消费断言继续保留，覆盖受控折叠、字段/校验参与、单开标题语义和装饰占位减少动态效果。默认命令仍在隔离 consumer-a/b 完成安装、升级预演/应用、回退和两主题检查，并保留普通、中文、含单引号三类完整模板流程。固定 0.2.0 的内容保持归档时状态，新增能力由本轮新版本单独消费验证。实际执行结果见源码工程的 VALIDATION.md；当前状态记录不打入固定组件包规范快照。
+当前源码真实 tgz 消费同时导入 Tabs、ConfirmDialog、Collapsible、Accordion、Skeleton 及其公开类型和 CSS。Tabs 检查手动键盘激活、受控拒绝、禁用项外部显示、未知值、卸载后原生 FormData/required 和 NumberField/Combobox 草稿及 Portal 清理；ConfirmDialog 检查 alertdialog 关联、初始取消焦点、受控拒绝关闭、快速重复动作、busy 阻止 Esc/遮罩、失败保持及重试。原有前五轮消费断言继续保留，覆盖受控折叠、字段/校验参与、单开标题语义和装饰占位减少动态效果。默认命令仍在隔离 consumer-a/b 完成安装、升级预演/应用、回退和两主题检查，并保留普通、中文、含单引号三类完整模板流程。固定 0.2.0 的内容保持归档时状态，第七轮新增能力由当前源码的隔离合成包单独消费验证，固定 0.3.0 不含新增接口。实际执行结果见源码工程的 VALIDATION.md；当前状态记录不打入固定组件包规范快照。
 
 第四轮 `combobox.spec.ts` 使用公开组件夹具检查本地过滤、选择/query/活动项分离、真实指针命中、键盘与原生文本编辑、中文组合事件、稳定 ID/候选变化、清除和受控拒绝、FormData/required/外部 form、真实 requestSubmit/提交按钮及 reset 生命周期，并在公共 Dialog 中验证 Esc、焦点和遮罩。`combobox-lab.spec.ts` 检查真实 Lab 表单、NumberField 参数、移除/替换候选及两主题/1280和960宽。`popover.spec.ts` 增加同面板 Select 后同级输入/按钮一次原生点击与隐藏 autofocus 回退，保留既有检查。组合事件仅证明浏览器程序路径。
 
@@ -18,7 +25,7 @@ test:package 从当前源码隔离归档导入 Combobox/ComboboxProps/ComboboxOp
 
 `npm.cmd run test:template -- ./releases/mono-ui-core-0.2.0.tgz`：使用指定真实包、实际生成器和完整 desktop 模板，在 `.local/template-consumer-*` 内生成普通、中文及含 ASCII 单引号名称的隔离应用，首次安装、verify 并启动页面；检查机器名/显示名/标识、实际运行版本、固定依赖、锁文件、ui-system.json、vendor 归档与 SHA-256 一致及已有目标保护。单引号名称保留原文并输出生成警告；通过生成项目的预检脚本分别断言 Windows NSIS 放行/拒绝及文件不变，这一步不运行 Rust 或 NSIS。`test:package` 同时用合成固定包调用此流程，保留原安装/升级/回退检查；最终正式包需显式再执行本命令。Windows 生成应用构建独立执行，结果不代表原生操作或安装验收。
 
-`npm.cmd run test:package -- ./releases/mono-ui-core-0.3.0.tgz`：显式安装最终正式归档，复用上述完整公开接口夹具，检查实际 `node_modules` 版本、运行 `uiVersion`、无源码 alias 的物理安装、`file:vendor`、锁文件 `resolved`/SHA-512 `integrity`、`ui-system.json`、vendor 与源归档 SHA-256 及元数据字节。这个参数分支不生成 consumer-a/b，也不把相同源码合成升级作为历史回退证据；三类完整模板另执行 `npm.cmd run test:template -- ./releases/mono-ui-core-0.3.0.tgz`。不带参数的 `test:package` 保留合成 a/b 及模板流程，两种模式的结果写明实际 archive、版本和摘要。归档与元数据在验证前后核对不变。
+`npm.cmd run test:package -- ./releases/mono-ui-core-0.3.0.tgz`：显式安装固定正式归档，复用前六轮公开接口夹具（不导入第七轮 Unreleased 新接口），检查实际 `node_modules` 版本、运行 `uiVersion`、无源码 alias 的物理安装、`file:vendor`、锁文件 `resolved`/SHA-512 `integrity`、`ui-system.json`、vendor 与源归档 SHA-256 及元数据字节。这个参数分支不生成 consumer-a/b，也不把相同源码合成升级作为历史回退证据；三类完整模板另执行 `npm.cmd run test:template -- ./releases/mono-ui-core-0.3.0.tgz`。不带参数的 `test:package` 保留合成 a/b 及模板流程，两种模式的结果写明实际 archive、版本和摘要。归档与元数据在验证前后核对不变。
 
 `npm.cmd run test:release-upgrade -- ./releases/mono-ui-core-0.3.0.tgz`：在 `.local/release-upgrade-*` 用实际生成器和仅消费 0.2.0 已有 API 的完整兼容模板，执行真实固定 `0.2.0 → 新正式包 → 0.2.0`。每次转换先运行同一 `app:upgrade` CLI 的无写入预演，再 `--apply`，确认此时仍为 pending-install-and-review；随后执行 `npm install`、`npm run verify`、严格 UI 归属与两主题浏览器页面/公共 Dialog/业务回调，核对安装版本与运行 `uiVersion`。每个 `.ui-history` 保留原 package/lock/state 字节和 recovery 清单；旧、新 vendor 及原正式归档和元数据均保留并核对。该流程独立于新接口消费，不要求 Tabs/ConfirmDialog consumer 回退到不含这些 API 的 0.2.0 后编译。测试不会操作真实 `projects/`，原生 EXE、安装卸载及签名仍分别验证。
 

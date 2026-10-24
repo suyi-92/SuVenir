@@ -13,7 +13,7 @@ async function select(page:Page,label:string,name:string){await page.getByRole('
 
 test('Tabs Lab uses manual activation, controlled rejection and real current-panel FormData/required',async({page})=>{
  await enter(page);await tab(page,'参数').focus();await page.keyboard.press('ArrowRight');await expect(tab(page,'预览')).toBeFocused();await expect(tab(page,'参数')).toHaveAttribute('aria-selected','true');
- await page.keyboard.press('ArrowRight');await page.keyboard.press('ArrowRight');await expect(tab(page,'参数')).toBeFocused();
+ await page.keyboard.press('ArrowRight');await expect(tab(page,'说明')).toBeFocused();await page.keyboard.press('ArrowRight');await expect(tab(page,'参数')).toBeFocused();
  await tabs(page).getByRole('checkbox',{name:'拒绝内容标签页切换请求'}).click();await tab(page,'预览').click();await expect(tab(page,'预览')).toBeFocused();await expect(tab(page,'参数')).toHaveAttribute('aria-selected','true');await expect(copies(page)).toBeVisible();
  await expect(page.getByLabel('内容标签页最近请求',{exact:true})).toHaveText('已拒绝：preview');
  await tabs(page).getByRole('checkbox').click();await copies(page).fill('7');await tab(page,'预览').click();await expect(tab(page,'预览')).toBeFocused();await expect(copies(page)).toHaveCount(0);await expect(tabs(page).getByRole('tabpanel')).toContainText('份数：7');

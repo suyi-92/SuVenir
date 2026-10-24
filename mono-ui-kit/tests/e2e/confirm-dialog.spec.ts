@@ -21,7 +21,7 @@ test('cancel and Escape honor a refused close without hiding or losing focus',as
 });
 
 test('real rapid double click and Enter run once, busy blocks user close and keeps modal focus',async({page})=>{
- await page.clock.install();await page.goto(fixture());await open(page);
+ const now=new Date('2026-10-24T04:00:00Z');await page.clock.install({time:now});await page.clock.pauseAt(now);await page.goto(fixture());await open(page);
  await dialog(page).getByRole('button',{name:'执行确认',exact:true}).dblclick();
  await expect(page.getByLabel('确认动作次数')).toHaveText('1');await expect(dialog(page).getByRole('button',{name:'执行确认',exact:true})).toBeDisabled();await expect(dialog(page).getByRole('button',{name:'取消',exact:true})).toBeDisabled();await expect(dialog(page)).toBeFocused();
  await page.keyboard.press('Enter');await page.keyboard.press('Escape');await page.mouse.click(5,5);

@@ -1,5 +1,45 @@
 # 当前验证状态
 
+## 2026-10-24 · 第七轮：PathField、ResizablePanels 与合成资源预览（最新实际执行）
+
+从 `main` 的 `0220b97f1e8e4f2dfbad17f43b5ed23230f722cb` 开始，核对 `origin/main`，保留总根九轮计划/各轮实施文件、已有 `.ui-history`、真实 projects/vendor 与恢复材料。当前为 **Unreleased 源码**：workspace/core/uiVersion/Lab 精确依赖及锁文件继续为 **0.3.0**，Lab/模板产品版本仍为 **0.1.0**；固定 0.3.0 不含本轮两个新组件。最终提交 SHA 与推送结果见本轮交付消息和 Git 记录。
+
+先完成 R6-1～R6-3：Confirm 动作前 install+pauseAt，保留真实双击、Enter/Esc/遮罩、busy/焦点与持续错误断言，再显式推进 900ms；Select 仅相关夹具暂停真实 `ui-select-out`，重叠、命中和 scope 检查后 finish，沿原生 animationend 清理；Combobox 在候选关闭时真实设置 Beta 再输入 reset 草稿。三个文件最终 **77/77（17.6s，4 workers）** 通过，未改已发布组件行为。初次共享动画暂停后有一项未显式结束旧动画，补齐完成点后重跑三文件通过；不改写第六轮历史结果或 Prompt 的独立复核失败事实。
+
+通过现有生成器新增公共 **PathField/PathFieldProps** 与 **ResizablePanels/ResizablePanelsProps/ResizablePanelsSize**。PathField 用共享 TextField/Field/IconButton 保存完整原串，不修剪、不改斜杠或解析路径；清除只请求空串，接受/拒绝后按实际焦点归属留在输入。真实 input 参与 name/form/required/FormData；disabled 排除提交，readOnly/busy 禁止全部修改入口，busy 暂只读而非 disabled，保留表单值并遵循原生只读字段的 required 豁免。公共层只发选择请求。
+
+ResizablePanels 固定 LTR 物理左右两槽、一个垂直 separator，尺寸为扣除 16px 分隔条后可分配宽度的百分比，默认范围 20–80；受控父值唯一来源，非受控默认值仅初始化一次。键盘步长 1%、Home/End，真实指针捕获；正常结束且最后已接受显示值相对起点改变才完成一次。取消/拒绝/外部更新/约束或横宽变化/失焦/卸载不报完成、不回滚父值。宽度在 ResizeObserver 交付前改变也在结束时同步识别；两槽持续挂载，局部内容滚动，清理仅涉及自身监听、捕获与局部光标，不改全局选择锁。
+
+Lab 的 `ResourceExamples.tsx` 在“路径选择”和“可调整双栏与资源预览”共享已接受路径、目标、比例与持久失败。明确标注**模拟路径选择，不读取真实文件**：成功、取消、失败重试均可复现，开始前同步占用请求身份，结果/异常/finally 核对代次、路径版本和目标；同串重置、切目标、显式禁用/只读、分类离开/卸载同步释放 busy 并取消任务，旧 finally 不解除新任务。取消不回填快照；错误跨分类及 Dialog 关闭保留，明确新请求才清除。重试动作消失前仅交接其拥有的焦点；无无条件异步回焦。Dialog 中真实验证拖动 Esc 先取消、再 Esc 关闭。视觉复核后将组合的附加模拟控制收进原生 details，路径/清除/选择与预览先呈现。没有新增原生插件、权限、文件/网络读取或用户存档写入。
+
+| 最终检查 | 实际结果 |
+| --- | --- |
+| `npm.cmd run verify` | 退出 0；**101/101 Node**、core/Lab 类型与构建通过，**26** 包内规范链接有效。[日志](../.local/round-07/output/verify-final.log) |
+| `node scripts/check-ui.mjs --strict` | 退出 0，无复用边界发现。[日志](../.local/round-07/output/ui-strict-final.log) |
+| `npm.cmd run test:e2e -- --workers=4` | **623/623（3.6m）**，退出 0，无重试、跳过；保留既有真实存档保护与焦点/指针断言。[日志](../.local/round-07/output/e2e-final.log) |
+| 新契约专项 | PathField **25/25**；ResizablePanels **36/36**；Lab **18/18**。末次受影响 Tabs/分类/Lab 三文件 **37/37（20.6s，4 workers）**，未放宽原断言。 |
+| `npm.cmd run test:package` | 退出 0；当前源码合成 **0.3.0-consumer-a/b** 的真实 tgz 安装、类型/生产构建、两主题旧/新完整消费、升级预演/应用及回退通过；普通、中文、含 ASCII 单引号 **3 类完整模板**生成、首次安装、verify、strict 与浏览器通过。`protectedFilesUnchanged=true`。[日志](../.local/round-07/output/package-final.log)、[包结果](../.local/package-consumer-wHMO7N/output/package-result.json)、[模板结果](../.local/template-consumer-zEQCPs/output/template-result.json) |
+| 显式固定 0.3.0 消费 | 调整工具能力范围后实际安装原正式包并复验，前六轮完整公开接口、类型/CSS、两主题、26 链接与归档身份/保护通过；scope=`fixed-0.3.0-through-round6`，不导入第七轮接口。包消费 Confirm 同类时序也改为明确暂停并推进正常卸载任务，保留焦点断言。[结果](../.local/package-consumer-BHKL0x/output/package-result.json) |
+| 画面与溢出 | 浏览器检查明暗、1280/960、360px 局部容器、长中文/连续英文、键盘与 reduced-motion；最终按需采集 **20 张**代表画面，实际查看 **12 张**，含新组合和列表/详情/设置/新建弹窗两主题，无明显整页/main 横向溢出，代表页面 pageerror 为空。视觉仍待用户确认。[浅色组合](../.local/round-07/visual-final/light-1280-resources.png)、[深色 Dialog](../.local/round-07/visual-final/dark-960-resource-dialog.png)、[检查日志](../.local/round-07/output/visual-final.log) |
+| `npm.cmd run desktop:build` | 退出 **0**；Rust release **1m 02s**，正式 EXE 与 **NSIS x64** 打包成功。构建前未发现本工程桌面实例，无需终止。[日志](../.local/round-07/output/desktop-final.log)、[摘要](../.local/round-07/output/desktop-artifacts.json) |
+
+首轮完整 E2E 实际为 **620/623（3.5m）**，保留[首轮日志](../.local/round-07/output/e2e-first.log)及 `.local/round-07/e2e-first-test-results/`：静态模拟说明占用 Notice 与旧临时反馈计数冲突，改用共享 Text；Tabs 连续方向键缺少中间异步焦点到达检查，新增说明 focused 断言；lostcapture 夹具先释放 pending capture 却未交付后续原生指针事件，现记录实际 pointerId/核验捕获、真实 move 交付 lostpointercapture 后保留所有清理与尾部断言。没有增加重试、删除检查或将首轮失败覆盖为全绿。开发专项也暴露过重试按钮消失后焦点落 body、失败跨分类/关闭丢失，均已在调用方修复并加入回归；普通文本选区会随原生焦点转移变化，不将其冒充重挂载，保留节点、草稿、资源勾选及滚动实例检查。
+
+固定归档在本轮开始、消费及构建后核对保持下列字节；未生成新正式归档，不反写固定包内文档、不操作真实消费项目。合成 a/b 不充当历史兼容证明；历史升级工具未改，本轮未重跑真实 0.2.0→0.3.0→0.2.0 全流程。
+
+| 固定文件 | SHA-256 |
+| --- | --- |
+| 0.2.0 tgz | `2943c60f37cd00f9170796558538a91d9c1f27f2e47d7ff60fd7369852b958aa` |
+| 0.2.0 元数据 | `99e7037e73f73c8457ca7b4a555863435a68498ec2f083d23c0fd2d13d89a2e8` |
+| 0.3.0 tgz | `61c47d482cdddba229cbe3946178f64a631c911d16809c5361dab71dfde55830` |
+| 0.3.0 元数据 | `e810ef1ff427f14dbb51189e426a0939a1402e1197cb0c62482e46471658ad2c` |
+
+正式 [EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe) 于 **10:14:04 +08:00** 更新，**9,059,328 字节**，SHA-256 `4569696525c5d1437d5c323f0e57e88230c4262a1c26b955b204a3a437318ff1`；[NSIS](<../apps/ui-lab/src-tauri/target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>) 于 **10:14:07 +08:00** 更新，**2,057,917 字节**，SHA-256 `632a0d0664c6ac56fd3e067f53366fb09559bae20d55776e9e17553e8735f808`。均晚于 **10:12:51 +08:00** 构建开始，正式路径更新。最终产品输入哈希与门禁前一致，Vite JS/CSS 和最终 verify 一致；构建后仅补源码专属验证和接手记录。
+
+本轮要求的实现、自动门禁与正式构建无未完成项。未使用 Computer Use；未验证 Windows WebView2 原生交互、真实中文输入法、DPI、读屏器、真实文件选择、安装卸载或签名。没有原生 dialog 插件、真实文件读取、组件发布、标签或第八轮 TreeView。保留既有 Vite 大 chunk、STATIC_VCRUNTIME 和 __TAURI_BUNDLE_TYPE 警告；构建通过不等于这些原生验收或视觉批准。三类模板只完成源码与浏览器检查，未执行模板 Rust/NSIS。
+
+用户入口：正式 EXE → **组件实验室 → 输入与搜索 → 路径选择**；**排列与分组 → 可调整双栏与资源预览**；**版本与交接**。第七轮到此停止，等待复核。
+
 ## 2026-10-23 · 第六轮：内容 Tabs、ConfirmDialog 与内部 0.3.0 交付（最新实际执行）
 
 起始分支 `main`、SHA `7575cb4ee202a1620000005e576d0e7e36e3429b`，开始和提交前均刷新并核对 `origin/main`。提交范围为本轮工程实现、回归、版本文档及新内部归档；总根九轮计划/实施文档、已有 `packages/core/.ui-history` 与旧归档保留。最终提交 SHA 与推送结果见本轮 Git 提交及交付消息。

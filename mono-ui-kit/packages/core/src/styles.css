@@ -668,3 +668,26 @@ p,h1,h2,h3,pre { margin:0; }
   .ui-table tr[data-selected] { outline:1px solid Highlight; }
 }
 @media(prefers-reduced-motion:reduce) { *,*::before,*::after { animation-duration:.001ms!important; transition:none!important; scroll-behavior:auto!important; } .ui-spinner,.ui-progress-indicator[data-state=indeterminate],.ui-toast[data-state] { animation:none; } }
+
+/* PathField composes TextField and two shared IconButtons; literal text scrolls
+   inside its native input while every action remains visible in narrow panels. */
+.ui-path-field { min-width:0; display:flex; flex-direction:column; gap:7px; }
+.ui-path-field .ui-input[data-has-trailing] { padding-right:calc(var(--ui-control-sm) * 2 + 12px); }
+.ui-path-field .ui-input-trailing { gap:2px; }
+
+/* ResizablePanels: percentages share the width remaining after the 16px handle. */
+.ui-resizable-layout { min-width:0; min-height:0; max-width:100%; }
+.ui-resizable-panels { display:grid; min-width:0; min-height:0; max-width:100%; align-items:stretch; }
+.ui-resizable-panel { min-width:0; min-height:0; overflow:auto; }
+.ui-resizable-separator { position:relative; min-width:0; min-height:44px; border-radius:var(--ui-radius-sm); cursor:col-resize; touch-action:none; user-select:none; }
+.ui-resizable-separator::before { content:''; position:absolute; top:0; bottom:0; left:7px; width:2px; border-radius:1px; background:var(--ui-border-strong); }
+.ui-resizable-separator:hover::before,.ui-resizable-panels[data-resizing]>.ui-resizable-separator::before { background:var(--ui-secondary); }
+.ui-resizable-separator:focus-visible { outline:2px solid var(--ui-focus); outline-offset:-2px; }
+.ui-resizable-separator[aria-disabled=true] { cursor:default; }
+.ui-resizable-separator[aria-disabled=true]::before { background:var(--ui-disabled-border); }
+.ui-resizable-panels[data-resizing] { cursor:col-resize; }
+@media (forced-colors:active) {
+ .ui-resizable-separator::before { background:ButtonText; }
+ .ui-resizable-separator[aria-disabled=true]::before { background:GrayText; }
+ .ui-resizable-separator:focus-visible { outline-color:Highlight; }
+}

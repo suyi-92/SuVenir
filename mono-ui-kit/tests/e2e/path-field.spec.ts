@@ -1,0 +1,147 @@
+import {expect,test,type Page} from '@playwright/test';
+import {fileURLToPath} from 'node:url';
+
+const fixture=(query='')=>`/@fs/${fileURLToPath(new URL('../visual-fixtures/path-field.html',import.meta.url)).replaceAll('\\','/')}?${query}`;
+const field=(page:Page)=>page.getByRole('textbox',{name:'契约资源路径',exact:true});
+const clear=(page:Page)=>page.getByRole('button',{name:'清除契约资源路径',exact:true});
+const browse=(page:Page)=>page.getByRole('button',{name:'选择契约资源路径',exact:true});
+const output=(page:Page,label:string)=>page.getByLabel(label,{exact:true});
+const requestSubmit=(page:Page)=>page.locator('#path-field-form').evaluate(form=>(form as HTMLFormElement).requestSubmit());
+const original=String.raw`  \\合成服务器\资源\中文 O'Neil "原图".png  `;
+
+for(const path of [
+ String.raw`  C:\中文 资源\O'Neil\"双引号".png  `,
+ String.raw`\\server\share\连续中文目录\文件.txt`,
+ String.raw`%USERPROFILE%\MixedCASE\..\输入.png`,
+ `C:\\${'VeryLongContinuousEnglishResource'.repeat(18)}.txt`,
+ '',
+])test(`literal text is preserved in the real input and singular FormData: ${path.slice(0,40)||'empty'}`,async({page})=>{
+ await page.goto(fixture());const input=field(page);
+ await expect(input).toHaveAttribute('type','text');await input.fill(path);
+ await page.getByRole('button',{name:'提交路径表单',exact:true}).click();
+ await expect(input).toHaveValue(path);await expect(output(page,'路径表单结果')).toHaveText(JSON.stringify([['resourcePath',path]]));
+ await expect(output(page,'路径提交次数')).toHaveText('1');
+ expect(await page.locator('input[name="resourcePath"]').count()).toBe(1);
+ expect(await page.locator('input[type="hidden"][name="resourcePath"]').count()).toBe(0);
+});
+
+test('controlled rejection restores typing and clear to props, with clear focus and unchanged FormData',async({page})=>{
+ await page.goto(fixture('reject'));const input=field(page);
+ await input.fill('a completely rejected path');await expect(input).toHaveValue(original);
+ await clear(page).click();await expect(input).toHaveValue(original);await expect(input).toBeFocused();
+ await expect(output(page,'路径变化请求')).toHaveText(JSON.stringify(['a completely rejected path','']));
+ await requestSubmit(page);await expect(output(page,'路径表单结果')).toHaveText(JSON.stringify([['resourcePath',original]]));
+ await expect(output(page,'路径提交次数')).toHaveText('1');
+});
+
+test('native clipboard paste and copy retain the complete path without normalization',async({page,context})=>{
+ await context.grantPermissions(['clipboard-read','clipboard-write']);await page.goto(fixture());
+ const path=String.raw`  \\合成服务器\共享 资源\O'Neil\"未读取".png  `;
+ await page.evaluate(path=>navigator.clipboard.writeText(path),path);
+ await field(page).focus();await field(page).press('Control+A');await field(page).press('Control+V');await expect(field(page)).toHaveValue(path);
+ await field(page).press('Control+A');await field(page).press('Control+C');expect(await page.evaluate(()=>navigator.clipboard.readText())).toBe(path);
+ await requestSubmit(page);await expect(output(page,'路径表单结果')).toHaveText(JSON.stringify([['resourcePath',path]]));
+});
+
+test('normal pointer and keyboard clear request empty once and focus the input without submitting',async({page})=>{
+ await page.goto(fixture());const input=field(page);
+ await clear(page).click();await expect(input).toHaveValue('');await expect(input).toBeFocused();await expect(clear(page)).toBeDisabled();
+ await expect(output(page,'路径变化请求')).toHaveText('[""]');await expect(output(page,'路径提交次数')).toHaveText('0');
+ await input.fill(original);await input.press('Tab');await expect(clear(page)).toBeFocused();await page.keyboard.press('Enter');
+ await expect(input).toHaveValue('');await expect(input).toBeFocused();await expect(output(page,'路径提交次数')).toHaveText('0');
+ await expect(clear(page)).toHaveAttribute('type','button');await expect(browse(page)).toHaveAttribute('type','button');
+});
+
+for(const action of ['clearFocusOutside','clearUnmount','clearDisable'])test(`clear respects caller ${action} focus and lifetime changes`,async({page})=>{
+ await page.goto(fixture(action));await clear(page).click();
+ if(action==='clearFocusOutside')await expect(page.getByRole('textbox',{name:'外部字段',exact:true})).toBeFocused();
+ else if(action==='clearUnmount')await expect(field(page)).toHaveCount(0);
+ else {await expect(field(page)).toBeDisabled();expect(await field(page).evaluate(input=>document.activeElement===input)).toBe(false);}
+ await expect(output(page,'路径变化请求')).toHaveText('[""]');
+});
+
+for(const mode of ['disabled','readonly','busy'])test(`${mode} prevents all modification entries and preserves native form rules`,async({page})=>{
+ await page.goto(fixture(mode));const input=field(page);
+ await expect(clear(page)).toBeDisabled();await expect(browse(page)).toBeDisabled();
+ expect(await input.evaluate(element=>({disabled:(element as HTMLInputElement).disabled,readOnly:(element as HTMLInputElement).readOnly}))).toEqual({disabled:mode==='disabled',readOnly:mode!=='disabled'});
+ if(mode!=='disabled'){
+  await input.focus();await input.press('Control+A');await input.press('Backspace');await expect(input).toHaveValue(original);
+  await input.press('Home');expect(await input.evaluate(element=>(element as HTMLInputElement).selectionStart)).toBe(0);
+  await input.press('End');expect(await input.evaluate(element=>(element as HTMLInputElement).selectionEnd)).toBe(original.length);
+ }
+ await requestSubmit(page);await expect(output(page,'路径表单结果')).toHaveText(JSON.stringify(mode==='disabled'?[]:[['resourcePath',original]]));
+ await expect(output(page,'路径变化请求')).toHaveText('[]');await expect(output(page,'路径选择请求次数')).toHaveText('0');
+ if(mode==='busy')await expect(page.locator('.ui-path-field [role="status"]')).toHaveText('正在选择契约资源路径…');
+});
+
+for(const query of ['required&empty','required&empty&external'])test(`required empty real input blocks requestSubmit and focuses the field: ${query}`,async({page})=>{
+ await page.goto(fixture(query));await requestSubmit(page);
+ await expect(output(page,'路径提交次数')).toHaveText('0');await expect(field(page)).toBeFocused();
+ expect(await field(page).evaluate(input=>({missing:(input as HTMLInputElement).validity.valueMissing,required:(input as HTMLInputElement).required}))).toEqual({missing:true,required:true});
+ await field(page).fill('   ');await requestSubmit(page);
+ await expect(output(page,'路径表单结果')).toHaveText(JSON.stringify([['resourcePath','   ']]));
+});
+
+for(const mode of ['disabled','readonly','busy'])test(`required obeys native ${mode} exemption without inventing a hidden value`,async({page})=>{
+ await page.goto(fixture(`required&empty&external&${mode}`));await requestSubmit(page);
+ await expect(output(page,'路径提交次数')).toHaveText('1');
+ await expect(output(page,'路径表单结果')).toHaveText(mode==='disabled'?'[]':'[["resourcePath",""]]');
+ expect(await field(page).evaluate(element=>(element as HTMLInputElement).willValidate)).toBe(false);
+});
+
+test('busy transitions keep owned focus on the readOnly input and respect explicitly moved focus',async({page})=>{
+ await page.goto(fixture('browseBusy'));await browse(page).click();
+ await expect(field(page)).toBeFocused();await expect(browse(page)).toBeDisabled();await expect(clear(page)).toBeDisabled();
+ await expect(output(page,'路径选择请求次数')).toHaveText('1');
+ await field(page).press('Enter');await expect(output(page,'路径选择请求次数')).toHaveText('1');
+ await requestSubmit(page);await expect(output(page,'路径表单结果')).toHaveText(JSON.stringify([['resourcePath',original]]));
+ const finish=page.getByRole('button',{name:'结束忙碌',exact:true});await finish.click();await expect(finish).toBeFocused();await expect(browse(page)).toBeEnabled();
+ await page.goto(fixture('browseBusy&browseFocusOutside'));await browse(page).click();
+ await expect(page.getByRole('textbox',{name:'外部字段',exact:true})).toBeFocused();await expect(browse(page)).toBeDisabled();
+});
+
+test('input and its two named actions keep ordinary forward and reverse Tab order',async({page})=>{
+ await page.goto(fixture());const input=field(page);
+ await page.getByRole('textbox',{name:'前一个字段',exact:true}).focus();await page.keyboard.press('Tab');await expect(input).toBeFocused();
+ await page.keyboard.press('Tab');await expect(clear(page)).toBeFocused();await page.keyboard.press('Tab');await expect(browse(page)).toBeFocused();
+ await page.keyboard.press('Tab');await expect(page.getByRole('textbox',{name:'后一个字段',exact:true})).toBeFocused();
+ await page.keyboard.press('Shift+Tab');await expect(browse(page)).toBeFocused();await page.keyboard.press('Shift+Tab');await expect(clear(page)).toBeFocused();
+ await page.goto(fixture('empty'));await field(page).focus();await page.keyboard.press('Tab');await expect(browse(page)).toBeFocused();
+});
+
+test('Field associations, unique names, text selection and unhandled Enter/Escape remain native',async({page})=>{
+ await page.goto(fixture('error&second'));const input=field(page);
+ await expect(input).toHaveAttribute('aria-invalid','true');
+ const descriptions=(await input.getAttribute('aria-describedby'))!.split(' ');
+ expect(descriptions).toEqual(['path-extra-help','contract-resource-path-description','contract-resource-path-error']);
+ for(const id of descriptions)expect(await page.locator(`[id="${id}"]`).count()).toBe(1);
+ await expect(page.getByRole('button',{name:'选择第二资源路径',exact:true})).toBeEnabled();
+ await input.focus();await input.press('Home');expect(await input.evaluate(element=>(element as HTMLInputElement).selectionStart)).toBe(0);
+ await input.press('End');expect(await input.evaluate(element=>(element as HTMLInputElement).selectionStart)).toBe(original.length);
+ await input.press('Control+A');expect(await input.evaluate(element=>(element as HTMLInputElement).selectionEnd!-(element as HTMLInputElement).selectionStart!)).toBe(original.length);
+ await input.press('Escape');await expect(input).toHaveValue(original);await expect(output(page,'路径变化请求')).toHaveText('[]');
+ await input.press('Enter');await expect(output(page,'路径提交次数')).toHaveText('1');await expect(output(page,'路径选择请求次数')).toHaveText('0');
+});
+
+test('composition simulation does not map Enter, Escape or 229 to browse or clear',async({page})=>{
+ await page.goto(fixture());const input=field(page);
+ await input.focus();await input.dispatchEvent('compositionstart',{data:''});
+ for(const event of [{key:'Enter',isComposing:true},{key:'Escape',isComposing:true},{key:'Enter',keyCode:229}])await input.dispatchEvent('keydown',event);
+ await input.dispatchEvent('compositionend',{data:'中文'});
+ await expect(input).toHaveValue(original);await expect(output(page,'路径变化请求')).toHaveText('[]');
+ await expect(output(page,'路径选择请求次数')).toHaveText('0');await expect(output(page,'路径提交次数')).toHaveText('0');
+});
+
+for(const theme of ['light','dark'])test(`long text, buttons and focus remain local in a narrow ${theme} container with reduced motion`,async({page})=>{
+ await page.addInitScript(theme=>localStorage.setItem('mono-theme',theme),theme);await page.emulateMedia({reducedMotion:'reduce'});
+ await page.setViewportSize({width:960,height:880});await page.goto(fixture('narrow'));
+ const input=field(page),long=String.raw`C:\很长的中文路径`+'\\'+'ContinuousEnglishResource'.repeat(30);
+ await input.fill(long);await input.press('End');await expect(input).toHaveValue(long);
+ const inputBox=await input.boundingBox(),clearBox=await clear(page).boundingBox(),browseBox=await browse(page).boundingBox();
+ expect(inputBox&&clearBox&&browseBox).toBeTruthy();expect(browseBox!.x+browseBox!.width).toBeLessThanOrEqual(inputBox!.x+inputBox!.width+1);
+ expect(clearBox!.x).toBeGreaterThan(inputBox!.x);expect(clearBox!.x+clearBox!.width).toBeLessThanOrEqual(browseBox!.x+1);
+ expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+ expect(await input.evaluate(element=>(element as HTMLInputElement).scrollWidth>element.clientWidth)).toBe(true);
+ await browse(page).click();await expect(output(page,'路径选择请求次数')).toHaveText('1');
+ await clear(page).click();await expect(input).toHaveValue('');await expect(input).toBeFocused();
+});

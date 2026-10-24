@@ -7,7 +7,7 @@ SuVenir 总根可以容纳多个应用和库，它们分别管理自己的版本
 包内含具体 JS/类型/CSS/API 和当时的规范；项目记录确切版本与 SHA-256。
 同版本发布物不可覆盖。校验值用于检测内容改变，不等于签名/可信发布者认证。
 
-已有可用归档时，创建应用直接使用该归档，无需先发布新版本。当前示例使用本轮组件版本对应的 `releases/mono-ui-core-0.3.0.tgz` 及对应元数据，生成器核对文件名、版本与 SHA-256；旧 `0.2.0` 归档及其元数据保留用于历史回退。创建步骤见下文“创建独立应用”。
+已有可用归档时，创建应用直接使用该归档，无需先发布新版本。当前示例使用已有固定 `releases/mono-ui-core-0.3.0.tgz` 及对应元数据，生成器核对文件名、版本与 SHA-256；旧 `0.2.0` 归档及其元数据保留用于历史回退。创建步骤见下文“创建独立应用”。
 
 ## 组件维护者发布新版本
 
@@ -17,15 +17,21 @@ SuVenir 总根可以容纳多个应用和库，它们分别管理自己的版本
 4. 产物 `releases/mono-ui-core-X.Y.Z.tgz` 和对应 `.json`。命令不向公共 npm 发布。
 5. 构建成功不代表视觉/安全已确认。版本发布和视觉批准分开记录。
 
-本轮组件版本为 `@mono-ui/core 0.3.0`，私有 workspace、uiVersion、Lab 精确组件依赖与锁文件一致。Lab 自身 npm/Cargo/Tauri 产品版本及模板应用初始产品版本仍为 `0.1.0`。完整门禁通过后才能生成新归档；已有 `.tgz` 或 `.tgz.json` 任一文件即拒绝同版本发布，归档及元数据均不可覆盖。
+第六轮固定组件版本为 `@mono-ui/core 0.3.0`，私有 workspace、uiVersion、Lab 精确组件依赖与锁文件一致。Lab 自身 npm/Cargo/Tauri 产品版本及模板应用初始产品版本仍为 `0.1.0`。完整门禁通过后才能生成新归档；已有 `.tgz` 或 `.tgz.json` 任一文件即拒绝同版本发布，归档及元数据均不可覆盖。
 
 0.3.0 的交付范围为 Notice 手动关闭、Toast 动效、TabBar 换行、NumberField/Slider 及修补、Popover、Combobox、Collapsible/Accordion、Skeleton、内容 Tabs 和 ConfirmDialog，详见 [组件变更记录](../packages/core/CHANGELOG.md)。旧固定 0.2.0 不因源码更新获得这些能力；独立应用必须显式升级。Tabs 的面板卸载/原生表单规则与 ConfirmDialog 的业务完成控制见公共 API 和 CHANGELOG；工具改动与核心包内容分别管理。
 
-本轮先运行 verify、严格 UI 归属、完整 E2E、合成真实包消费和正式 Windows 构建，再执行不带版本参数的 `npm.cmd run ui:release`。生成后还需直接验证最终归档公开接口、三类完整模板及真实固定 `0.2.0 → 0.3.0 → 0.2.0`。合成 consumer-a/b 来自同份当前源码，不能充当历史回退证明。未执行的检查不能预写通过；实际结果见 [VALIDATION.md](VALIDATION.md)。
+第六轮当时先运行 verify、严格 UI 归属、完整 E2E、合成真实包消费和正式 Windows 构建，再执行不带版本参数的 `npm.cmd run ui:release`。第六轮生成后已直接验证最终归档公开接口、三类完整模板及真实固定 `0.2.0 → 0.3.0 → 0.2.0`，这是历史结果，不是第七轮的发布待办。合成 consumer-a/b 来自同份当前源码，不能充当历史回退证明。未执行的检查不能预写通过；实际结果见 [VALIDATION.md](VALIDATION.md)。
 
 `ui:release` 生成的组件包、Tauri `target/release/` 中的桌面程序、NSIS 安装包和源码 ZIP 是不同产物。EXE 已生成不等于完整打包成功，组件包存在也不等于消费项目已经升级；实际执行范围见 [VALIDATION.md](VALIDATION.md)。
 
 只有当前任务明确包含打包或发布时才生成新发布物；纯文档、整理目录或源码提交不自动运行 `ui:release`、打标签或发布。组件 `.tgz` 与对应 `.json` 按交付需要明确跟踪，不全局忽略；临时依赖和构建缓存按 [FILES.md](FILES.md) 管理。
+
+## 当前第七轮：Unreleased 源码
+
+PathField/ResizablePanels 与合成资源预览仅进入当前开发源码和 Lab EXE，新增记录写入 CHANGELOG 的 Unreleased。workspace/core/uiVersion/Lab 精确依赖与锁文件继续保持 0.3.0；Lab/模板产品版本仍为 0.1.0。固定 **0.3.0 不含这两个新增接口**，版本标记相同不意味着归档更新。`app:create` 继续消费固定 0.3.0，不能把源码示例直接当作固定包 API。
+
+本轮不执行 `ui:release`，不产生新的 releases、不覆盖 0.2.0/0.3.0 及元数据、不打标签、不升级真实应用。当前源码 `test:package` 使用隔离合成 a/b 验证新旧公共接口及安装/升级/回退和三类模板；显式正式 0.3.0 路径只检查其前六轮能力。两种能力范围由独立的新接口夹具明确区分，旧公共消费断言保留；合成升级不充当真实历史兼容证明。历史升级工具未改，本轮不重跑整套真实历史升级回退。原生文件选择、读取和平台权限未新增，未来由应用 adapter 提供。
 
 ## 历轮源码状态（当时未发布）
 

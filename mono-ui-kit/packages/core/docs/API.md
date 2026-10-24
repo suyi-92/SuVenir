@@ -74,6 +74,11 @@
   调用方开始异步动作前同步占用 busy；busy 阻止重复确认和用户取消/Esc，保留模态焦点，父级仍可关闭/卸载。错误框内持续显示且单次播报，清除、重试、目标身份和迟到结果防护归调用方。菜单入口、存活父 Dialog、Toast 宿主及 Select 模态范围识别 alertdialog；非模态 Popover 保持独立。业务删除及恢复由 App/model 执行，页面持久错误与备份不会因框关闭丢失。
 
 ## 页面模式
+
+- [PathField](components/PathField.md)：公开 PathField/PathFieldProps。受控 `value:string/onValueChange/onBrowse`；复用 Field 的 label/description/error/id/required，支持 name/form/placeholder/disabled/readOnly/busy。原生 type=text 保存完整原串，清除仅请求空串；选择只请求适配，不读取路径。busy 暂只读并禁用动作但不禁用实际 input，因此保留 FormData；readOnly/busy 遵循原生只读字段不参与 required 校验的规则，调用方决定任务中是否允许整表提交。
+- [ResizablePanels](components/ResizablePanels.md)：公开 ResizablePanels/ResizablePanelsProps/ResizablePanelsSize。`primary/secondary/primaryLabel` 为左右槽和主栏名称；受控 `primarySize/onSizeChange` 与非受控 `defaultPrimarySize` 互斥。所有尺寸为扣除分隔条的可分配宽度百分比，默认 20–80；LTR 物理左右，键盘步长 1%。最终已接受显示值改变且正常结束才请求一次 onSizeCommit；取消不回滚父值，两槽始终挂载。
+
+以上两组件为第七轮 **Unreleased 源码**，当前固定 0.3.0 不含它们；同名版本标记不表示固定包内容更新。Lab 使用源码，独立应用继续使用原归档。
 AppShell、Page、PageHeader、Toolbar、DataTable<T>、ItemIdentity、SplitView、DetailHeader、DetailList、SettingRow。SettingRow 将控件与标签行对齐，说明保留在标签下方。
 Page 默认随文档内容滚动，单独导入共享 CSS 不会锁定 body。AppShell 是明确的桌面宿主：自身限制在视口内，由 `.ui-main` 滚动长 Page，顶栏与侧栏保持原位；消费页面无需再给 body 添加 overflow:hidden。Dialog 继续由 Radix 在打开期间锁定背景，长内容仅在弹窗 body 中滚动，关闭后恢复原滚动方式。公共 props 不变。
 PatternCard 是模板入口的结构缩略图，不是产品截图。CodeBlock/SwatchGrid 用于调试展示。

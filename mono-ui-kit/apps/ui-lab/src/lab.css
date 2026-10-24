@@ -45,3 +45,7 @@
 .lab-content-records { display:grid; gap:var(--ui-space-3); margin:0; padding:0; list-style:none; }
 .lab-content-records>li { display:flex; align-items:center; min-width:0; min-height:48px; gap:var(--ui-space-3); }
 .lab-content-records>li>svg { flex-shrink:0; color:var(--ui-secondary); }
+.lab-resource-container { min-width:0; max-width:100%; }
+.lab-resource-container[data-narrow] { width:360px; }
+.lab-resource-copy { max-height:240px; overflow:auto; min-width:0; }
+.lab-resource-copy p+p { margin-top:var(--ui-space-3); }
