@@ -3,7 +3,7 @@ import {showcaseRegistry,labExampleDomId} from '../../apps/ui-lab/src/showcase-r
 
 const scenes=(page:Page)=>page.getByRole('navigation',{name:'组件展厅页面'});
 async function enter(page:Page){
- await page.goto('/');await page.getByRole('button',{name:'查看全部组件效果',exact:true}).click();
+ await page.goto('/');await page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'界面模板',exact:true}).click();
  await scenes(page).getByRole('button',{name:'全组件图鉴',exact:true}).click();
 }
 async function expectLabHeadingClear(page:Page){

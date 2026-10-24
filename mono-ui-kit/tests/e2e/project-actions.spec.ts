@@ -1,5 +1,10 @@
 import {test,expect,type Page} from '@playwright/test';
 
+async function noSelection(page:Page){
+ await expect(page.getByText(/^已选 \d+ 项$/)).toHaveCount(0);
+ await expect(page.locator('tbody [role="checkbox"][aria-checked="true"]')).toHaveCount(0);
+}
+
 const more=(page:Page,name='Desktop Studio')=>page.getByRole('button',{name:`更多操作：${name}`,exact:true});
 for(const theme of ['light','dark'] as const){
  test.describe(`real project menu / ${theme}`,()=>{
@@ -11,7 +16,7 @@ for(const theme of ['light','dark'] as const){
    await more(page).click();await page.getByRole('menuitem',{name:'删除项目',exact:true}).click();const confirm=page.getByRole('alertdialog',{name:'删除这个项目？'});await expect(confirm).toBeVisible();expect(await confirm.evaluate(el=>el.contains(document.activeElement))).toBe(true);
    await expect(page.getByRole('button',{name:'Desktop Studio',exact:true,includeHidden:true})).toHaveCount(1);await expect(page.locator('tbody tr')).toHaveCount(7);
    await confirm.getByRole('button',{name:'取消',exact:true}).click();await expect(more(page)).toBeFocused();await expect(page.getByRole('checkbox',{name:'选择 Desktop Studio',exact:true})).toBeChecked();
-   await more(page).click();await page.getByRole('menuitem',{name:'删除项目',exact:true}).click();await page.getByRole('button',{name:'确认删除',exact:true}).click();await expect(confirm).toHaveCount(0);await expect(page.getByRole('dialog')).toHaveCount(0);await expect(page.locator('tbody tr')).toHaveCount(6);await expect(page.getByText('已选 0 项',{exact:true})).toBeVisible();
+   await more(page).click();await page.getByRole('menuitem',{name:'删除项目',exact:true}).click();await page.getByRole('button',{name:'确认删除',exact:true}).click();await expect(confirm).toHaveCount(0);await expect(page.getByRole('dialog')).toHaveCount(0);await expect(page.locator('tbody tr')).toHaveCount(6);await noSelection(page);
    await page.getByRole('button',{name:'文件整理助手',exact:true}).click();await expect(page.getByRole('dialog',{name:'文件整理助手',exact:true})).toBeVisible();
   });
   test('copy reports after actual success/failure and retains persistent unsaved warning',async({page})=>{

@@ -8,7 +8,7 @@ test('search, filtering and same-layout dark theme',async({page})=>{
 test('create validation and persistent sample record',async({page})=>{
  await page.getByRole('button',{name:'新建项目',exact:true}).click();const dialog=page.getByRole('dialog');
  await dialog.getByRole('button',{name:'新建项目',exact:true}).click();await expect(dialog.getByText('请输入项目名称。')).toBeVisible();
- await dialog.getByLabel('项目名称',{exact:true}).fill('测试项目');await dialog.getByRole('button',{name:'新建项目',exact:true}).click();await expect(page.locator('tbody tr')).toHaveCount(8);
+ await dialog.getByLabel('项目名称',{exact:true}).fill('测试项目');await dialog.getByRole('button',{name:'新建项目',exact:true}).click();await page.getByRole('button',{name:'返回所有项目',exact:true}).click();await expect(page.locator('tbody tr')).toHaveCount(8);
  await page.reload();await expect(page.getByRole('button',{name:'测试项目',exact:true})).toBeVisible();
 });
 test('Escape closes modal and focus stays in the dialog',async({page})=>{
@@ -47,7 +47,7 @@ test('long project names and descriptions stay inside the detail panel',async({p
  const name='W'.repeat(40),description='W'.repeat(200);
  await page.getByRole('button',{name:'新建项目',exact:true}).click();const dialog=page.getByRole('dialog');
  await dialog.getByLabel('项目名称',{exact:true}).fill(name);await dialog.getByLabel('描述（可选）').fill(description);
- await dialog.getByRole('button',{name:'新建项目',exact:true}).click();await page.getByRole('button',{name,exact:true}).click();
+ await dialog.getByRole('button',{name:'新建项目',exact:true}).click();await page.getByRole('button',{name:'返回所有项目',exact:true}).click();await page.getByRole('button',{name,exact:true}).click();
  for(const theme of ['light','dark']){
   if(theme==='dark'){await page.evaluate(()=>localStorage.setItem('mono-theme','dark'));await page.reload();await page.getByRole('button',{name,exact:true}).click();}
   expect(await page.locator('.ui-dialog[data-placement=side]').evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);

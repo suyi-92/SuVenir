@@ -1,4 +1,4 @@
-import React,{useEffect,useRef,useState} from 'react';
+import React,{useEffect,useRef,useState,useSyncExternalStore} from 'react';
 import {
  ActionButton,AppShell,Badge,Button,Checkbox,CodeBlock,ConfirmDialog,DetailList,Dialog,Divider,
  EmptyState,Inline,Notice,Page,PageHeader,Pagination,Panel,Popover,SearchField,
@@ -11,10 +11,12 @@ import {ComponentsPage} from './ComponentsPage.js';
 import {ShowcasePage,type ShowcaseTab} from './ShowcasePage.js';
 import type {LabJumpRequest} from './showcase-registry.js';
 import {ProjectList,optionalProjectColumns,statusLabel,statusTone,type ProjectColumnVisibility} from './ProjectList.js';
+import {createWorkspaceModel} from './workspace-model.mjs';
+import {IntegratedWorkspace} from './IntegratedWorkspace.js';
 export {ProjectList} from './ProjectList.js';
 import './lab.css';
 
-type View='projects'|'components'|'templates'|'versions'|'settings';
+type View='projects'|'workspace'|'components'|'templates'|'versions'|'settings';
 const read=(key:string)=>{try{return localStorage.getItem(key);}catch{return null;}};
 const write=(key:string,value:unknown)=>{try{localStorage.setItem(key,JSON.stringify(value));return true;}catch{return false;}};
 function loadPreferences(){try{const v=JSON.parse(read('mono-preferences')??'{}');return {workspace:typeof v.workspace==='string'?v.workspace:'个人工作区',compact:!!v.compact,showVersion:v.showVersion!==false};}catch{return {workspace:'个人工作区',compact:false,showVersion:true};}}
@@ -23,10 +25,15 @@ function Workbench(){
  const {toast,dismiss}=useToast();
  const copyToast=useRef('');
  const recordsToast=useRef('');
+ const pendingResourceDeletions=useRef(new Set<string>());
  const noticeDemoTrigger=useRef<HTMLButtonElement>(null);
  const [noticeDemoOpen,setNoticeDemoOpen]=useState(false);
  const [copyError,setCopyError]=useState<ProjectRecord|null>(null);
  const [view,setView]=useState<View>('projects');
+ const [workspaceModel]=useState(()=>createWorkspaceModel());
+ const workspaceSnapshot=useSyncExternalStore(workspaceModel.subscribe,workspaceModel.getSnapshot);
+ const [activeProjectId,setActiveProjectId]=useState<string|null>(null);
+ useEffect(()=>{workspaceModel.activate();return()=>workspaceModel.dispose();},[workspaceModel]);
  const [showcaseTab,setShowcaseTab]=useState<ShowcaseTab>('projects'),[catalogQuery,setCatalogQuery]=useState(''),[catalogGroup,setCatalogGroup]=useState('all');
  const [labJump,setLabJump]=useState<LabJumpRequest|undefined>(),[returnToCatalog,setReturnToCatalog]=useState(false);
  const jumpSequence=useRef(0);
@@ -51,13 +58,17 @@ function Workbench(){
  const changePage=(value:number)=>{setPage(value);setCheckedKeys([]);};
  const changePageSize=(value:number)=>{setPageSize(value);resetListPosition();};
  const [selected,setSelected]=useState<string|null>(null),[createOpen,setCreateOpen]=useState(false),[deleteTarget,setDeleteTarget]=useState<ProjectRecord|null>(null);
+ const [archiveOpen,setArchiveOpen]=useState(false),[projectActionError,setProjectActionError]=useState('');
  const [notice,setNotice]=useState(''),[failed,setFailed]=useState(false),[preferences,setPreferences]=useState(loadPreferences);
  // Applied values and durable values can differ after a failed local write.
  // Keep this status above the settings page; navigation only clears temporary feedback.
  const [persistedPreferences,setPersistedPreferences]=useState(preferences),[preferenceSaveFailed,setPreferenceSaveFailed]=useState(false);
  const recordsIssue=recordsLoad.status==='invalid'||recordsLoad.status==='read-error'?recordsLoad:null;
  const selectedRecord=records.find(x=>x.id===selected);
- const nav:NavigationItem[]=[{id:'projects',label:'所有项目',icon:'grid',count:records.length},{id:'components',label:'组件实验室',icon:'layers'},{id:'templates',label:'界面模板',icon:'layout'},{id:'versions',label:'版本与交接',icon:'code'},{id:'settings',label:'设置',icon:'settings'}];
+ const activeProject=records.find(x=>x.id===activeProjectId);
+ const openWorkspace=(id:string)=>{workspaceModel.ensureProject(id);setActiveProjectId(id);setSelected(null);setView('workspace');};
+ const returnToProjects=()=>{navigate('projects');requestAnimationFrame(()=>document.querySelector<HTMLButtonElement>('.ui-page-header button')?.focus());};
+ const nav:NavigationItem[]=[{id:'projects',label:'所有项目',icon:'grid',count:records.length},...(activeProject?[{id:'workspace',label:'当前项目',icon:'folder' as const}]:[]),{id:'settings',label:'设置',icon:'settings'},{id:'components',label:'组件实验室',icon:'layers'},{id:'templates',label:'界面模板',icon:'layout'},{id:'versions',label:'版本与交接',icon:'code'}];
  const navigate=(id:string)=>{setView(id as View);setColumnsOpen(false);setNotice('');if(id!=='components'){setLabJump(undefined);setReturnToCatalog(false);}};
  const feedback=(message:string,isError=false)=>{setNotice(message);setFailed(isError);};
  const copyProjectName=async(record:ProjectRecord)=>{
@@ -82,15 +93,19 @@ function Workbench(){
   const saved=write(recordsStorageKey,next);
   setRecordsSaveFailed(!saved);
   if(saved){
+   for(const id of pendingResourceDeletions.current){if(next.some(record=>record.id===id)||workspaceModel.removeProject(id))pendingResourceDeletions.current.delete(id);}
+   setProjectActionError(pendingResourceDeletions.current.size?'项目记录已删除，资源存档清理未完成，原资源仍保留。请重试清理。':'');
    setRecordsLoad({status:'ready',records:next});
    setNotice('');
    recordsToast.current=toast('已保存到此设备的本地示例数据。',{tone:'positive'});
   }else feedback('当前环境无法保存到本地；本次会话内仍可继续使用。',true);
  };
  const reloadRecords=()=>{
+  if(Object.keys(workspaceSnapshot.projects).some(id=>workspaceModel.hasActiveRun(id))){feedback('仍有项目正在处理，请先完成或取消任务，再重新读取项目记录。',true);return;}
   const loaded=loadRecords();
   setRecordsLoad(loaded);
   setRecords(loaded.records);
+  for(const record of loaded.records)pendingResourceDeletions.current.delete(record.id);
   resetListPosition();
   setRecordsSaveFailed(false);
   setRecordsRecoveryMessage('');
@@ -99,6 +114,7 @@ function Workbench(){
   feedback(loaded.status==='ready'||loaded.status==='missing'?'已重新读取项目记录。':'');
  };
  const restoreRecords=()=>{
+  if(Object.keys(workspaceSnapshot.projects).some(id=>workspaceModel.hasActiveRun(id))){setRecordsRecoveryMessage('仍有项目正在处理，请先完成或取消任务，再恢复示例。');setRestoreOpen(false);return;}
   const result=restoreDefaultRecords(recordsLoad);
   setRestoreOpen(false);
   if(!result.ok){
@@ -107,6 +123,7 @@ function Workbench(){
    return;
   }
   setRecords(result.records);
+  for(const record of result.records)pendingResourceDeletions.current.delete(record.id);
   resetListPosition();
   setRecordsLoad({status:'ready',records:result.records});
   setRecordsSaveFailed(false);
@@ -149,7 +166,8 @@ function Workbench(){
   if(notice)recordsNotice=<Notice tone={failed?'danger':'positive'}>{notice}</Notice>;
  }
  return <AppShell workspaceDescription="本地工作区" items={nav} activeId={view} onNavigate={navigate} workspace={preferences.workspace}>
-  {view==='projects'&&<Page><PageHeader title="所有项目" actions={<Inline gap={3} wrap><ActionButton action="create" onClick={()=>setCreateOpen(true)}/><Button icon="layers" onClick={openShowcase}>查看全部组件效果</Button><Button ref={noticeDemoTrigger} icon="info" onClick={()=>setNoticeDemoOpen(true)}>体验 Notice</Button></Inline>}/>
+  {view==='workspace'&&activeProject&&<>{(recordsIssue||recordsSaveFailed)&&<div className="lab-workspace-record-notice">{recordsNotice}</div>}<IntegratedWorkspace project={activeProject} model={workspaceModel} snapshot={workspaceSnapshot} onBack={returnToProjects}/></>}
+  {view==='projects'&&<Page><PageHeader title="所有项目" description="打开项目，整理资源并生成清单。" actions={<ActionButton action="create" onClick={()=>setCreateOpen(true)}/>}/>
   <div className="lab-project-controls"><TabBar label="项目状态" value={status} onValueChange={changeStatus} items={[{value:'all',label:'全部项目',count:records.length},{value:'active',label:'进行中',count:records.filter(x=>x.status==='active').length},{value:'draft',label:'草稿',count:records.filter(x=>x.status==='draft').length},{value:'archived',label:'已归档'}]}/>
   <Toolbar trailing={<Inline gap={3} wrap><Popover open={columnsOpen} onOpenChange={setColumnsOpen} title="显示列" description="连续勾选需要显示的项目列。" trigger={<Button icon="sliders">显示列</Button>}><Stack gap={4}>
    {optionalProjectColumns.map(column=><Checkbox key={column.key} label={column.label} checked={columnVisibility[column.key]} onCheckedChange={checked=>setColumnVisibility(previous=>({...previous,[column.key]:checked===true}))}/>)}
@@ -159,21 +177,20 @@ function Workbench(){
   </Stack></Popover><Text size="small" tone="muted">{visible.length} 个项目</Text></Inline>}><SearchField value={query} onValueChange={changeQuery} shortcut="Ctrl K"/><SelectField label="项目类型" hideLabel value={kind} onValueChange={changeKind} options={[{value:'all',label:'所有类型'},...['桌面应用','效率工具','组件库','项目模板'].map(x=>({value:x,label:x}))]}/></Toolbar>
   {sort&&<Inline gap={3} wrap><Text size="small" tone="secondary">排序：{sort.columnKey==='name'?'名称':'更新日期'} · {sort.direction==='asc'?'升序':'降序'}</Text><Button size="sm" variant="ghost" onClick={()=>changeSort(null)}>清除排序</Button></Inline>}</div>
   <Stack gap={4}>{recordsNotice}{(recordsIssue||recordsSaveFailed)&&notice&&<Notice tone={failed?'danger':'positive'}>{notice}</Notice>}{copyError&&<Notice tone="danger"><Stack gap={3}><Text>复制项目名称失败，请检查剪贴板权限后重试。</Text><Inline><ActionButton action="copy" label="重试复制项目名称" onClick={()=>copyProjectName(copyError)}/></Inline></Stack></Notice>}
-   {noticeDemoOpen&&<Notice tone="info" title="Notice / 页面提示体验" dismissLabel="关闭 Notice 体验提示" onDismiss={()=>{setNoticeDemoOpen(false);noticeDemoTrigger.current?.focus();}}><Stack gap={2}>
-    <Text size="small">例如：项目记录只保存在当前设备，换设备后不会自动同步。这类与当前页面有关、需要留意的说明适合用 Notice。</Text>
-    <Text size="small">这条提示不会自动消失，请点击右侧 × 手动关闭。你可以继续搜索、排序或切换页面再回来；提示会保留，也不会修改项目记录。保存成功等短暂反馈使用 Toast。</Text>
-   </Stack></Notice>}
-   <Inline justify="between" wrap><Inline gap={3}><Text size="small">已选 {checkedKeys.length} 项</Text><Button size="sm" variant="ghost" disabled={!checkedKeys.length} onClick={()=>setCheckedKeys([])}>清除选择</Button></Inline><Text size="small" tone="muted">当前页勾选 · 已归档项目不可选</Text></Inline>{list}
+   {projectActionError&&<Notice tone="danger"><Stack gap={3}><Text>{projectActionError}</Text>{pendingResourceDeletions.current.size>0&&<Inline><Button onClick={()=>persist(records)}>重试清理资源存档</Button></Inline>}</Stack></Notice>}
+   {!!checkedKeys.length&&<Inline justify="between" wrap><Inline gap={3}><Text size="small">已选 {checkedKeys.length} 项</Text><Button size="sm" onClick={()=>setArchiveOpen(true)}>归档所选项目</Button><Button size="sm" variant="ghost" onClick={()=>setCheckedKeys([])}>清除选择</Button></Inline></Inline>}{list}
    <Pagination label="项目分页" page={currentPage.page} pageSize={pageSize} totalItems={visible.length} onPageChange={changePage} pageSizeOptions={[5,10,20]} onPageSizeChange={changePageSize}/>
    <Text size="small" tone="muted">{recordsSummary}</Text></Stack></Page>}
-  <Dialog open={!!selectedRecord} onOpenChange={open=>{if(!open)setSelected(null);}} placement="side" title={selectedRecord?.name??'项目详情'} description={selectedRecord?.description||'暂无描述'} footer={<><ActionButton action="delete" label="删除项目" emphasis="subtle" onClick={()=>{if(selectedRecord)setDeleteTarget(selectedRecord);}}/><Button onClick={()=>setSelected(null)}>关闭</Button></>}>
+  <Dialog open={!!selectedRecord} onOpenChange={open=>{if(!open)setSelected(null);}} placement="side" title={selectedRecord?.name??'项目详情'} description={selectedRecord?.description||'暂无描述'} footer={<><ActionButton action="delete" label="删除项目" emphasis="subtle" onClick={()=>{if(selectedRecord)setDeleteTarget(selectedRecord);}}/><Button onClick={()=>setSelected(null)}>关闭</Button><Button variant="primary" onClick={()=>{if(selectedRecord)openWorkspace(selectedRecord.id);}}>打开工作区</Button></>}>
    {selectedRecord&&<Stack gap={6}><Inline><Text size="small" tone="secondary">状态</Text><Badge tone={statusTone[selectedRecord.status]}>{statusLabel[selectedRecord.status]}</Badge></Inline><Divider/>
     <DetailList items={[{label:'项目类型',value:selectedRecord.kind},{label:'依赖版本',value:<Text size="mono">v{selectedRecord.version}</Text>},{label:'更新日期',value:selectedRecord.updated}]}/><Divider/>
-    <Stack gap={2}><Text size="label">关于此项目</Text><Text size="small" tone="secondary">此记录用于预览项目界面，不会创建或删除电脑上的文件。</Text></Stack>
+    <Stack gap={2}><Text size="label">项目资源处理</Text><Text size="small" tone="secondary">在工作区添加文本或 JSON 资源、保存处理规则，生成可预览和复制的资源清单。逻辑路径不会读取电脑文件。</Text></Stack>
    </Stack>}
   </Dialog>
   {view==='components'&&<ComponentsPage feedback={feedback} notice={notice} jumpRequest={labJump} onJumpConsumed={requestId=>setLabJump(current=>current?.requestId===requestId?undefined:current)} onReturnToCatalog={returnToCatalog?backToCatalog:undefined} onShowcase={openShowcase}/>}
-  {view==='templates'&&<ShowcasePage tab={showcaseTab} onTabChange={setShowcaseTab} query={catalogQuery} onQueryChange={setCatalogQuery} group={catalogGroup} onGroupChange={setCatalogGroup} onOpenExample={openExample} onOpenPage={target=>{if(target==='projects')setSelected(records[0]?.id??null);navigate(target);}} onOpenDialog={()=>setCreateOpen(true)}/>}
+  {view==='templates'&&<><div className="lab-development-notice"><Inline gap={3}><Text size="small" tone="secondary">开发工具 · 独立组件示例</Text><Button ref={noticeDemoTrigger} icon="info" onClick={()=>setNoticeDemoOpen(true)}>体验 Notice</Button></Inline>
+   {noticeDemoOpen&&<Notice tone="info" title="Notice / 页面提示体验" dismissLabel="关闭 Notice 体验提示" onDismiss={()=>{setNoticeDemoOpen(false);noticeDemoTrigger.current?.focus();}}><Stack gap={2}><Text size="small">例如：项目记录只保存在当前设备，换设备后不会自动同步。这类与当前页面有关、需要留意的说明适合用 Notice。</Text><Text size="small">这条提示不会自动消失，请点击右侧 × 手动关闭。你可以继续搜索、排序或切换页面再回来；提示会保留，也不会修改项目记录。保存成功等短暂反馈使用 Toast。</Text></Stack></Notice>}
+  </div><ShowcasePage tab={showcaseTab} onTabChange={setShowcaseTab} query={catalogQuery} onQueryChange={setCatalogQuery} group={catalogGroup} onGroupChange={setCatalogGroup} onOpenExample={openExample} onOpenPage={target=>{if(target==='projects')setSelected(records[0]?.id??null);navigate(target);}} onOpenDialog={()=>setCreateOpen(true)}/></>}
   {view==='settings'&&<SettingsPage value={preferences} persistedValue={persistedPreferences} saveFailed={preferenceSaveFailed} onSave={value=>{setPreferences(value);const ok=write('mono-preferences',value);if(ok)setPersistedPreferences(value);setPreferenceSaveFailed(!ok);feedback(ok?'设置已保存，所有页面已应用。':'设置已应用，但本地保存失败。',!ok);}} notice={notice} failed={failed}/>}
   {view==='versions'&&<Page narrow><PageHeader title="版本与交接" description="开发时联动，发布时固定，升级时可检查、可回退。"/><Stack gap={6}>
   <Panel title="当前运行方式"><DetailList items={[{label:'源码版本标记',value:<Badge>@mono-ui/core v{uiVersion}</Badge>},{label:'调试台依赖',value:'开发源码（Vite alias）'},{label:'当前源码能力',value:'第九轮 · TaskList / LogView / TreeView / PathField / ResizablePanels'},{label:'固定组件归档',value:'@mono-ui/core 0.4.0 · 能力到第九轮'},{label:'保留的历史归档',value:'0.3.0 · 前六轮；0.2.0 · 历史能力与回退'},{label:'视觉状态',value:<Badge>草案 · 未经用户确认</Badge>},{label:'Windows 验收',value:'EXE 构建、原生操作与安装验收分别记录'}]}/><Text tone="secondary">Lab 使用当前 0.4.1 维护源码（未归档），修补 TaskList 整批替换焦点回退。内部固定 0.4.0 汇总第七至九轮桌面扩展及全部保留能力，归档与元数据保持原字节；旧固定 0.3.0 和 0.2.0 同样保留。实际归档和验收结果见源码 docs/VALIDATION.md；本页仅展示静态版本与调用说明。</Text></Panel>
@@ -183,11 +200,12 @@ function Workbench(){
   <Panel title="组件维护者：发布新版本" description="仅在需要交付新的组件能力时执行；创建每个应用无需重新发布组件包。"><CodeBlock>{`# 工作目录：mono-ui-kit 工程根\n# 先按 docs/VERSIONING.md 确定新版本并同步版本记录与 CHANGELOG\nnpm.cmd run ui:release\n# 同版本 .tgz 或元数据已存在即拒绝，保留 0.2.0 / 0.3.0 / 0.4.0\n# 按文档验证新归档，再由各应用显式升级`}</CodeBlock></Panel>
   <Notice>内部固定 0.4.0 汇总第七至九轮与全部保留能力；旧固定 0.3.0 只到第六轮，0.2.0 保持历史能力。任务执行、日志生成与平台适配属于应用层，没有引入原生选择插件。独立应用须明确选用或升级；源码提交或 EXE 更新不会自动升级已有应用。</Notice>
   </Stack></Page>}
-  <CreateProjectDialog open={createOpen} onOpenChange={setCreateOpen} records={records} onCreate={record=>{persist([record,...records]);changeSort(null);changeQuery('');changeStatus('all');changeKind('all');setView('projects');}}/>
+  <CreateProjectDialog open={createOpen} onOpenChange={setCreateOpen} records={records} onCreate={record=>{persist([record,...records]);changeSort(null);changeQuery('');changeStatus('all');changeKind('all');openWorkspace(record.id);}}/>
   <ConfirmDialog open={restoreOpen} onOpenChange={setRestoreOpen} title="恢复示例记录？" description="先备份完整原始存档，再用示例记录替换。当前会话中的新增或删除将被替换。" confirmLabel="备份并恢复示例" onConfirm={restoreRecords}>
    <Text>只有备份成功后才会写入示例。备份保留在此设备的本地存储中，不会自动清理；此操作不会修复或迁移原存档。</Text>
   </ConfirmDialog>
-  <ConfirmDialog open={!!deleteTarget} onOpenChange={open=>{if(!open)setDeleteTarget(null);}} title="删除这个项目？" description="这会删除本地示例记录，不会删除任何电脑文件。" intent="delete" confirmLabel="确认删除" onConfirm={()=>{if(deleteTarget){persist(records.filter(x=>x.id!==deleteTarget.id));if(selected===deleteTarget.id)setSelected(null);}setDeleteTarget(null);}}><Text>“{deleteTarget?.name}”将从列表中移除。此操作无法在界面中撤销。</Text></ConfirmDialog>
+  <ConfirmDialog open={archiveOpen} onOpenChange={setArchiveOpen} title="归档所选项目？" description="归档后保留资源、配置与结果，项目不可开始新的处理。" confirmLabel="确认归档" onConfirm={()=>{if(checkedKeys.some(id=>workspaceModel.hasActiveRun(id))){setProjectActionError('所选项目仍在处理，请先在任务与结果中取消任务，再归档。');setArchiveOpen(false);return;}persist(records.map(row=>checkedKeys.includes(row.id)?{...row,status:'archived'}:row));setCheckedKeys([]);setProjectActionError('');setArchiveOpen(false);}}><Text>将归档 {checkedKeys.length} 个项目。</Text></ConfirmDialog>
+  <ConfirmDialog open={!!deleteTarget} onOpenChange={open=>{if(!open)setDeleteTarget(null);}} title="删除这个项目？" description="这会删除项目及其资源和配置，不会删除任何电脑文件。" intent="delete" confirmLabel="确认删除" onConfirm={()=>{if(deleteTarget){if(workspaceModel.hasActiveRun(deleteTarget.id)){setProjectActionError('项目仍在处理，请先在任务与结果中取消任务，再删除。');setSelected(null);setDeleteTarget(null);return;}pendingResourceDeletions.current.add(deleteTarget.id);persist(records.filter(x=>x.id!==deleteTarget.id));if(selected===deleteTarget.id)setSelected(null);if(activeProjectId===deleteTarget.id)setActiveProjectId(null);}setDeleteTarget(null);}}><Text>“{deleteTarget?.name}”将从列表中移除。此操作无法在界面中撤销。</Text></ConfirmDialog>
  </AppShell>;
 }
 

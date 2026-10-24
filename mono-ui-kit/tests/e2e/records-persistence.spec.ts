@@ -5,6 +5,7 @@ async function create(page:Page,name:string){
  await page.locator('.ui-page-header').getByRole('button',{name:'新建项目',exact:true}).click();const dialog=page.getByRole('dialog',{name:'新建项目',exact:true});
  await dialog.getByLabel('项目名称',{exact:true}).fill(name);await dialog.getByRole('button',{name:'新建项目',exact:true}).click();
  await expect(page.locator('.ui-dialog')).toHaveCount(0);
+ await page.getByRole('button',{name:'返回所有项目',exact:true}).click();
 }
 async function remove(page:Page,name:string){
  await page.getByRole('button',{name,exact:true}).click();await page.getByRole('button',{name:'删除项目',exact:true}).click();

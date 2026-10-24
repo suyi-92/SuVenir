@@ -1,0 +1,49 @@
+/* Application composition only. Shared controls retain their authored appearance. */
+.iw-workspace { min-width:0; display:flex; flex-direction:column; gap:18px; }
+.iw-header { display:flex; align-items:center; justify-content:space-between; gap:16px; min-width:0; }
+.iw-title { display:flex; flex-direction:column; align-items:flex-start; min-width:0; }
+.iw-title h1 { font-size:var(--ui-title-font); font-weight:600; line-height:var(--ui-title-line); overflow-wrap:anywhere; }
+.iw-title p { margin-top:6px; }
+.iw-header>button { flex:none; }
+.iw-resource-toolbar { display:flex; justify-content:space-between; align-items:center; gap:16px; min-width:0; flex-wrap:wrap; }
+.iw-resource-toolbar-start { display:flex; align-items:center; gap:12px; min-width:0; flex-wrap:wrap; }
+.iw-selection { padding:7px 12px; background:var(--ui-subtle); border:1px solid var(--ui-border); border-radius:var(--ui-radius-sm); }
+.iw-resource-panels,.iw-task-panels { min-width:0; }
+.iw-resource-browser { min-width:0; min-height:320px; }
+.iw-preview { min-width:0; padding:4px 0 12px 10px; }
+.iw-object-heading,.iw-section-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; min-width:0; }
+.iw-object-heading h2,.iw-section-heading h2,.iw-execution-summary h2 { font-size:var(--ui-section-font); line-height:var(--ui-section-line); font-weight:600; overflow-wrap:anywhere; }
+.iw-object-heading>div { min-width:0; }
+.iw-object-heading>button { flex:none; }
+.iw-content-preview { min-width:0; max-height:180px; overflow:auto; }
+.iw-resource-card { display:flex; flex-direction:column; gap:20px; min-width:0; padding:18px; border:1px solid var(--ui-border); border-radius:var(--ui-radius-sm); background:var(--ui-surface); }
+.iw-resource-card[data-selected] { border-color:var(--ui-border-strong); background:var(--ui-subtle); }
+.iw-config-layout { display:grid; grid-template-columns:minmax(0,1.35fr) minmax(260px,1fr); gap:32px; align-items:start; }
+.iw-config-layout>form { min-width:0; }
+.iw-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:20px; align-items:start; }
+.iw-execution-summary { min-width:0; border-left:1px solid var(--ui-border); padding-left:28px; }
+.iw-input-list { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:12px; max-height:180px; overflow:auto; }
+.iw-input-list>li { display:flex; align-items:center; justify-content:space-between; gap:12px; min-width:0; overflow-wrap:anywhere; }
+.iw-input-list>li>span:first-child { min-width:0; }
+.iw-input-list>li>span:last-child { flex:none; }
+.iw-run-header { display:flex; align-items:end; justify-content:space-between; gap:16px; min-width:0; }
+.iw-task-list { min-width:0; max-height:600px; overflow:auto; padding-right:4px; }
+.iw-run-details { min-width:0; padding-left:10px; }
+.iw-log-controls { display:flex; align-items:end; justify-content:space-between; gap:12px; min-width:0; }
+.iw-log-controls>div { min-width:0; flex:1; }
+.iw-log-controls>button { flex:none; }
+.iw-result { min-width:0; max-height:470px; overflow:auto; }
+@media(max-width:1100px) {
+ .iw-workspace { gap:16px; }
+ .iw-header { align-items:start; }
+ .iw-header>span { display:none; }
+ .iw-config-layout { grid-template-columns:minmax(0,1.1fr) minmax(230px,1fr); gap:22px; }
+ .iw-execution-summary { padding-left:20px; }
+ .iw-fields { grid-template-columns:1fr; gap:16px; }
+ .iw-run-header { align-items:start; flex-wrap:wrap; }
+ .iw-object-heading { align-items:start; flex-wrap:wrap; }
+}
+@media(max-width:760px) {
+ .iw-config-layout { grid-template-columns:1fr; }
+ .iw-execution-summary { border-left:0; border-top:1px solid var(--ui-border); padding:20px 0 0; }
+}

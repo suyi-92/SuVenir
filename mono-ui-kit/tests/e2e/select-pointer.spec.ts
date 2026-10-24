@@ -65,6 +65,7 @@ for(const theme of ['light','dark'] as const){
    await expect(page.locator('.ui-select-menu')).toHaveCount(0);await expect(input).toBeFocused();
    const name=`单击创建-${theme}`;await input.fill(name);await trigger.click();await clickCenter(page,submit);
    await expect(dialogOf(page)).toHaveCount(0);
+   await page.getByRole('button',{name:'返回所有项目',exact:true}).click();
    await expect(page.getByRole('row').filter({hasText:name})).toHaveCount(1);
    expect(await page.evaluate(name=>JSON.parse(localStorage.getItem('mono-records-v1')!).filter((row:{name:string})=>row.name===name).length,name)).toBe(1);
   });

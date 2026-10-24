@@ -1,6 +1,6 @@
 import {test,expect,type Page} from '@playwright/test';
 
-async function enter(page:Page){await page.goto('/');await page.getByRole('button',{name:'查看全部组件效果',exact:true}).click();await expect(page.getByRole('region',{name:'项目工作台场景',exact:true})).toBeVisible();}
+async function enter(page:Page){await page.goto('/');await page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'界面模板',exact:true}).click();await expect(page.getByRole('region',{name:'项目工作台场景',exact:true})).toBeVisible();}
 const scene=(page:Page)=>page.getByRole('region',{name:'项目工作台场景',exact:true});
 const more=(page:Page,name:string)=>scene(page).getByRole('button',{name:`更多操作：${name}`,exact:true});
 

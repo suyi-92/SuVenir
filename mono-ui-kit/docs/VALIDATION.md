@@ -1,6 +1,32 @@
 # 当前验证状态
 
-## 2026-10-24 · 组件展厅：四个交互场景与全组件图鉴（最新实际执行）
+## 2026-10-24 · 项目资源处理工作台整合（最新实际执行）
+
+从 `main / 2f8f3ad2ba37c364661255e99d74f27bff6bafc2` 开始，实际 fetch 后与 origin/main 同步。按最新完整工作台要求改造 Lab 应用层；总根历史 Prompt、已有 `.ui-history`、固定归档和消费项目原样保留。core/workspace/uiVersion/Lab 精确依赖仍为 **0.4.1（未归档）**，Lab/模板产品版本仍为 0.1.0，没有组件发布、标签、依赖升级或真实消费项目变更。
+
+查看 **正式 EXE → 所有项目 → 新建项目/项目详情中的打开工作区 → 资源 → 处理配置 → 任务与结果**。项目使用原唯一集合，资源/备注和成功配置使用受保护的 `mono-workbench-v1`。处理读取本次文本/元数据快照，校验 JSON、整理空白、按实际并发生成 JSON/Markdown 清单；格式、前缀和摘要均影响输出。跨页面和项目继续执行；普通导航保留草稿，运行与重试沿用各自快照。任务、日志和结果只在本次应用会话保留，重开不伪装恢复运行；逻辑路径不读取磁盘。旧展厅与实验室继续作为隔离开发工具。
+
+已修复确认的备注串项、无更改重复保存、切页丢项目/配置/任务、动态日期写死、同一成功重复播报、空选择工具行和无效批量动作。新增保护涵盖保存期间编辑、失败重试、取消/重试迟到响应、旧结果不受新草稿污染、运行中项目禁止删除/归档、跨存储删除失败保留资源、恢复后不清理已恢复项目、精确项目保存键，以及复制 A→B→A 的旧 pending 不复现。旧项目表格、详情/菜单回焦、组件契约和原实验室卸载清理保持回归。
+
+| 本轮实际检查 | 结果与证据 |
+| --- | --- |
+| `npm.cmd run verify` | 最终退出 **0**；core/Lab 类型、**137/137 Node**（新增工作区模型 **21**）、组件和 Vite 构建、26 个包内规范链接通过。[最终日志](../.local/integrated-workbench/output/verify-final-stable.log) |
+| `node scripts/check-ui.mjs --strict` | 退出 **0**，没有平行控件、深层导入或公共控件皮肤覆盖。[日志](../.local/integrated-workbench/output/strict-final.log) |
+| 工作台连续流程专项 | 新增 **14** 项完整应用回归，覆盖两主题输入到解析输出、跨项目实际推进、备注/成功配置重开、真实失败/旧快照重试/新运行、取消、存储保护、删除失败、旧批次与归档限制、500 条日志、过滤/阅读、剪贴板真实 Promise 与迟到身份、小窗口焦点。最终完整 E2E 包含这 14 项。 |
+| `npm.cmd run test:e2e -- --workers=4` | 最终完整 **750/750（4.9m）**，退出 **0**，零重试、零跳过。前一完整运行 **749/749（4.2m）** 后补充重试限制及更严格的选择清空断言，再在最终源码完整复跑。[最终日志](../.local/integrated-workbench/output/e2e-final-stable.log) |
+| 新回归严格 TypeScript | 临时配置继承工程 strict/noUncheckedIndexedAccess，检查 integrated-workbench/showcase 两份回归，退出 **0**；配置在 `.local/integrated-workbench/tsconfig-e2e.json`。 |
+| 实际连续流程与画面 | 隔离 Chromium、Asia/Singapore；每主题同一“秋季素材清单”贯穿列表、两份输入/不同备注、配置、运行、跨项目返回与完成结果，实际复制并读回完整输出。**14 张 PNG**：两主题五阶段 + 两主题 960×680 结果 + 两张业务弹窗；明暗资源/配置/任务均检查 960×680，无页面/控制台错误或整页横向溢出。[截图入口](../preview/integrated-workbench-20261024/index.html)、[采集记录](../.local/integrated-workbench/output/screenshots.json) |
+| 文档、版本与保留材料 | 四份入口/业务文档的 **40** 个本地链接、14 张图尺寸与预览引用、`git diff --check` 通过；六份 0.2.0/0.3.0/0.4.0 固定归档/元数据 SHA-256 与开工相同。版本关系未改。[一次性核对脚本](../.local/integrated-workbench/scripts/check-delivery.mjs) |
+| Windows 正式构建 | 最终 `npm.cmd run desktop:build` 退出 **0**；Rust release **35.16s**，正式路径 EXE 与 NSIS x64 均晚于最终构建开始时间。首个构建后复核补充删除/重试身份保护，因此重新正式构建，以最终产物为准。构建前未发现本工程桌面进程，无需终止。[最终日志](../.local/integrated-workbench/output/desktop-build-final.log)、[产物时间与摘要](../.local/integrated-workbench/output/desktop-artifacts-final.json) |
+
+- [正式 EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe)：9,094,656 字节，**2026-10-24 17:44:39 +08:00**，SHA-256 `7ee3618cb180abfde42750793519408b0a343c471c10a38ccce5c276a319b049`。
+- [NSIS 安装包](<../apps/ui-lab/src-tauri/target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>)：2,092,580 字节，**2026-10-24 17:44:42 +08:00**，SHA-256 `54af7ecb68f292634ad8d44e19a19ebeee6d31d6e48ab783153a39f0d66f50de`。
+
+开发定向检查实际发现并修复了复制回切复现旧 pending、活动项目删除原因被详情遮挡等问题；旧创建用例在按钮文案切换期间有 4 项失败，文案稳定后 current-ui **20/20** 通过。旧需求相关入口/创建返回/零选择断言按新行为调整，选择清空同时核验真实复选框归零，没有删除有效组件断言、跳过测试或增加重试。截图首轮浅色完成后测试宿主退出导致深色连接失败，最终以独立 Vite 会话重新完整采集成功。
+
+没有启动或操作 EXE，没有使用 Computer Use。**Windows WebView2 原生交互、DPI、读屏器、真实中文输入法、安装卸载和签名未验证**；浏览器截图和正式构建不表示视觉批准。保留 Vite 大 chunk、STATIC_VCRUNTIME、__TAURI_BUNDLE_TYPE 及 Node/Playwright 既有警告，未为消除警告升级工具链。本轮未执行组件包发布/历史升级消费。最终源码提交与推送 SHA 见 Git 与交付消息；完成后等待用户看整体效果及后续源码复核。
+
+## 2026-10-24 · 组件展厅：四个交互场景与全组件图鉴（此前实际执行）
 
 从 `main / 8f3b432f37c0726f4e5cfac97dc8ee3b1d9ec931` 开始，实际 fetch 后与 origin/main 同步。保留已有总根 Prompt 与 `packages/core/.ui-history/`，不纳入本轮提交；只修改本工程 Lab 组合、回归、入口文档与本轮截图。维护源码/core/uiVersion/Lab 精确依赖保持 **0.4.1（未归档）**，Lab/模板产品版本保持 0.1.0；固定 0.2.0/0.3.0/0.4.0 的六份 tgz/元数据摘要不变，没有执行 ui:release、升级依赖、打标签、发布或操作真实消费项目。
 

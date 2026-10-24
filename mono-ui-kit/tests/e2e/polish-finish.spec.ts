@@ -133,7 +133,7 @@ for(const theme of ['light','dark'] as const){
 
   test('long project names and descriptions retain two readable lines in both densities',async({page})=>{
    const samples=[{name:'W'.repeat(40),description:'LongProjectDescriptionWithoutBreaks'.repeat(5)},{name:'用于检查项目名称边界的长中文名称以及完整可访问文案',description:'用于验证说明的阅读层级与列表边界。'.repeat(8)}];
-   for(const sample of samples){await page.getByRole('button',{name:'新建项目',exact:true}).click();const dialog=page.getByRole('dialog');await dialog.getByLabel('项目名称',{exact:true}).fill(sample.name);await dialog.getByLabel('描述（可选）').fill(sample.description);await dialog.getByRole('button',{name:'新建项目',exact:true}).click();}
+   for(const sample of samples){await page.getByRole('button',{name:'新建项目',exact:true}).click();const dialog=page.getByRole('dialog');await dialog.getByLabel('项目名称',{exact:true}).fill(sample.name);await dialog.getByLabel('描述（可选）').fill(sample.description);await dialog.getByRole('button',{name:'新建项目',exact:true}).click();await page.getByRole('button',{name:'返回所有项目',exact:true}).click();}
    for(const compact of [false,true]){
     if(compact){await navigate(page,'设置');await page.getByRole('switch',{name:'紧凑列表',exact:true}).check();await page.getByRole('button',{name:'保存更改',exact:true}).click();await navigate(page,'所有项目');}
     for(const width of [1280,960]){

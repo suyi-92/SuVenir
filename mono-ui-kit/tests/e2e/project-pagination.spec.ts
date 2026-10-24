@@ -1,5 +1,10 @@
 import {expect,test,type Page} from '@playwright/test';
 
+async function noSelection(page:Page){
+ await expect(page.getByText(/^已选 \d+ 项$/)).toHaveCount(0);
+ await expect(page.locator('tbody [role="checkbox"][aria-checked="true"]')).toHaveCount(0);
+}
+
 const makeRecords=(count=23)=>Array.from({length:count},(_,index)=>{
  const n=count-index;
  return {id:`p${n}`,name:`项目${n}`,description:`记录 ID p${n}`,kind:n%2?'桌面应用':'效率工具',status:n%5===0?'archived':n%3===0?'draft':'active',updated:`2026-10-${String(n).padStart(2,'0')}`,version:'0.1.0'};
@@ -56,13 +61,13 @@ for(const theme of ['light','dark'] as const){
    await page.getByRole('checkbox',{name:'选择 项目23',exact:true}).click();await expect(all(page)).toHaveAttribute('aria-checked','mixed');
    await all(page).click();await expect(selected(page,8)).toBeVisible();await expect(all(page)).toBeChecked();
    await expect(page.getByRole('checkbox',{name:'选择 项目20',exact:true})).toBeDisabled();
-   await next(page).click();await expect(selected(page,0)).toBeVisible();await expect(all(page)).not.toBeChecked();
-   await all(page).click();await expect(selected(page,8)).toBeVisible();await prev(page).click();await expect(selected(page,0)).toBeVisible();
-   await all(page).click();await chooseSize(page,5);await pageNumber(page,1,5);await expect(selected(page,0)).toBeVisible();
-   await next(page).click();await all(page).click();await sort(page).click();await pageNumber(page,1,5);await expect(selected(page,0)).toBeVisible();
-   await next(page).click();await all(page).click();await page.getByRole('searchbox',{name:'搜索项目'}).fill('项目1');await pageNumber(page,1,3);await expect(selected(page,0)).toBeVisible();
-   await next(page).click();await all(page).click();await chooseKind(page,'桌面应用');await pageNumber(page,1,2);await expect(selected(page,0)).toBeVisible();
-   await all(page).click();await page.getByRole('navigation',{name:'项目状态'}).getByRole('button',{name:/^进行中/}).click();await pageNumber(page,1,1);await expect(selected(page,0)).toBeVisible();
+   await next(page).click();await noSelection(page);await expect(all(page)).not.toBeChecked();
+   await all(page).click();await expect(selected(page,8)).toBeVisible();await prev(page).click();await noSelection(page);
+   await all(page).click();await chooseSize(page,5);await pageNumber(page,1,5);await noSelection(page);
+   await next(page).click();await all(page).click();await sort(page).click();await pageNumber(page,1,5);await noSelection(page);
+   await next(page).click();await all(page).click();await page.getByRole('searchbox',{name:'搜索项目'}).fill('项目1');await pageNumber(page,1,3);await noSelection(page);
+   await next(page).click();await all(page).click();await chooseKind(page,'桌面应用');await pageNumber(page,1,2);await noSelection(page);
+   await all(page).click();await page.getByRole('navigation',{name:'项目状态'}).getByRole('button',{name:/^进行中/}).click();await pageNumber(page,1,1);await noSelection(page);
    await expect(rowNames(page)).toHaveText(['项目1','项目11','项目13','项目17','项目19']);await noWrites(page);
   });
 
@@ -89,7 +94,7 @@ for(const theme of ['light','dark'] as const){
     await open();await page.getByRole('menuitem',{name:'删除项目',exact:true}).click();await page.getByRole('button',{name:'取消',exact:true}).click();
     if(menu==='more')await expect(page.getByRole('button',{name:'更多操作：项目1',exact:true})).toBeFocused();else await expect(row(page,'项目1')).toBeFocused();
     await expect(selected(page,1)).toBeVisible();await open();await page.getByRole('menuitem',{name:'删除项目',exact:true}).click();await page.getByRole('button',{name:'确认删除',exact:true}).click();
-    await expect(page.getByRole('alertdialog',{name:'删除这个项目？',exact:true})).toHaveCount(0);await expect(page.getByRole('dialog')).toHaveCount(0);await pageNumber(page,1,1);await expect(rowNames(page)).toHaveText(names(items.slice(0,10)));await expect(selected(page,0)).toBeVisible();
+    await expect(page.getByRole('alertdialog',{name:'删除这个项目？',exact:true})).toHaveCount(0);await expect(page.getByRole('dialog')).toHaveCount(0);await pageNumber(page,1,1);await expect(rowNames(page)).toHaveText(names(items.slice(0,10)));await noSelection(page);
     await expect(page.getByRole('button',{name:'新建项目',exact:true})).toBeFocused();await expect(page.locator('body')).not.toHaveCSS('pointer-events','none');await expect(page.locator('body')).not.toHaveAttribute('data-scroll-locked');
     expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('mono-records-v1')!))).toEqual(items.slice(0,10));
    });
@@ -107,7 +112,7 @@ for(const theme of ['light','dark'] as const){
    await seed(page,theme);await chooseSize(page,5);await sort(page).click();await page.getByRole('searchbox',{name:'搜索项目'}).fill('项目1');await next(page).click();
    await page.evaluate(()=>{const original=Storage.prototype.setItem;Storage.prototype.setItem=function(key,value){if(key==='mono-records-v1'){(window as any).recordWrites.push(value);throw new DOMException('Injected failure','QuotaExceededError');}original.call(this,key,value);};});
    await page.getByRole('button',{name:'新建项目',exact:true}).click();const dialog=page.getByRole('dialog',{name:'新建项目',exact:true});
-   await dialog.getByRole('textbox',{name:'项目名称',exact:true}).fill('新记录99');await dialog.getByRole('button',{name:'新建项目',exact:true}).click();
+   await dialog.getByRole('textbox',{name:'项目名称',exact:true}).fill('新记录99');await dialog.getByRole('button',{name:'新建项目',exact:true}).click();await page.getByRole('button',{name:'返回所有项目',exact:true}).click();
    await pageNumber(page,1,5);await expect(rowNames(page).first()).toHaveText('新记录99');await expect(page.locator('th[aria-sort]')).toHaveCount(0);await expect(page.getByRole('searchbox',{name:'搜索项目'})).toHaveValue('');
    await expect(page.getByText('项目变更尚未保存到此设备',{exact:true})).toBeVisible();
    await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:()=>Promise.reject(new Error('Injected clipboard failure'))}}));

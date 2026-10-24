@@ -12,7 +12,7 @@ async function seed(page:Page,theme='light'){
   localStorage.setItem('mono-records-v1',JSON.stringify(records));
   localStorage.setItem('notice-unrelated-data','保留原有内容');
  },{theme,records});
- await page.goto('/');
+ await page.goto('/');await nav(page,'界面模板').click();
  await expect(trigger(page)).toBeVisible();
  await page.evaluate(()=>{
   Object.assign(window,{noticeStorageWrites:[] as string[]});
@@ -53,41 +53,42 @@ for(const theme of ['light','dark'] as const){
 test('Notice stays until manually dismissed across elapsed time, page actions and navigation without archive writes',async({page})=>{
  await page.clock.install({time:new Date('2026-10-23T12:00:00Z')});await page.clock.pauseAt(new Date('2026-10-23T12:00:01Z'));await seed(page);
  await trigger(page).click();await page.mouse.move(1,1);await page.clock.runFor(6001);await expect(demo(page)).toBeVisible();
- await page.getByRole('heading',{name:'所有项目',exact:true}).click();await page.keyboard.press('Escape');await expect(demo(page)).toBeVisible();
- await page.locator('thead').getByRole('button',{name:/^项目名称，/}).click();await expect(demo(page)).toBeVisible();
- const pager=page.getByRole('navigation',{name:'项目分页',exact:true});await pager.getByRole('button',{name:'下一页',exact:true}).click();await expect(demo(page)).toBeVisible();
- await page.getByRole('searchbox',{name:'搜索项目'}).fill('项目1');await expect(demo(page)).toBeVisible();
- await page.getByRole('combobox',{name:'项目类型',exact:true}).click();await page.getByRole('option',{name:'桌面应用',exact:true}).click();await expect(demo(page)).toBeVisible();
- await nav(page,'组件实验室').click();await nav(page,'所有项目').click();await expect(demo(page)).toBeVisible();
+ await page.keyboard.press('Escape');await expect(demo(page)).toBeVisible();
+ await nav(page,'所有项目').click();await page.getByRole('heading',{name:'所有项目',exact:true}).click();
+ await page.locator('thead').getByRole('button',{name:/^项目名称，/}).click();
+ const pager=page.getByRole('navigation',{name:'项目分页',exact:true});await pager.getByRole('button',{name:'下一页',exact:true}).click();
+ await page.getByRole('searchbox',{name:'搜索项目'}).fill('项目1');
+ await page.getByRole('combobox',{name:'项目类型',exact:true}).click();await page.getByRole('option',{name:'桌面应用',exact:true}).click();
+ await nav(page,'组件实验室').click();await nav(page,'界面模板').click();await expect(demo(page)).toBeVisible();
  await page.clock.runFor(30000);await expect(demo(page)).toBeVisible();await close(page).click();await expect(demo(page)).toHaveCount(0);await expect(trigger(page)).toBeFocused();
- await nav(page,'组件实验室').click();await nav(page,'所有项目').click();await expect(demo(page)).toHaveCount(0);
+ await nav(page,'组件实验室').click();await nav(page,'界面模板').click();await expect(demo(page)).toHaveCount(0);
  await trigger(page).click();await expect(demo(page)).toHaveCount(1);
  await unchangedArchive(page);expect(await page.evaluate(()=>(window as typeof window & {noticeStorageWrites:string[]}).noticeStorageWrites)).toEqual([]);
 });
 
 test('Notice experience remains independent from a real failed-save notice and keeps the original archive',async({page})=>{
- await seed(page);await trigger(page).click();
+ await seed(page);await trigger(page).click();await nav(page,'所有项目').click();
  await page.evaluate(()=>{const original=Storage.prototype.setItem;Storage.prototype.setItem=function(key,value){if(key==='mono-records-v1')throw new DOMException('Injected quota failure','QuotaExceededError');return original.call(this,key,value);};});
  await page.locator('.ui-page-header').getByRole('button',{name:'新建项目',exact:true}).click();const dialog=page.getByRole('dialog',{name:'新建项目',exact:true});
- await dialog.getByRole('textbox',{name:'项目名称',exact:true}).fill('Notice 保存失败隔离记录');await dialog.getByRole('button',{name:'新建项目',exact:true}).click();
+ await dialog.getByRole('textbox',{name:'项目名称',exact:true}).fill('Notice 保存失败隔离记录');await dialog.getByRole('button',{name:'新建项目',exact:true}).click();await page.getByRole('button',{name:'返回所有项目',exact:true}).click();
  const warning=page.locator('.ui-notice').filter({has:page.getByText('项目变更尚未保存到此设备',{exact:true})});
- await expect(warning).toBeVisible();await expect(warning.getByRole('button',{name:'重试保存记录',exact:true})).toBeEnabled();await expect(demo(page)).toBeVisible();
- await close(page).click();await expect(demo(page)).toHaveCount(0);await expect(warning).toBeVisible();await expect(trigger(page)).toBeFocused();
- await trigger(page).click();await trigger(page).click();await expect(demo(page)).toHaveCount(1);await expect(warning).toBeVisible();
+ await expect(warning).toBeVisible();await expect(warning.getByRole('button',{name:'重试保存记录',exact:true})).toBeEnabled();await nav(page,'界面模板').click();await expect(demo(page)).toBeVisible();
+ await close(page).click();await expect(demo(page)).toHaveCount(0);await expect(trigger(page)).toBeFocused();await nav(page,'所有项目').click();await expect(warning).toBeVisible();await nav(page,'界面模板').click();
+ await trigger(page).click();await trigger(page).click();await expect(demo(page)).toHaveCount(1);await nav(page,'所有项目').click();await expect(warning).toBeVisible();
  await page.locator('thead').getByRole('button',{name:/^项目名称，/}).click();await nav(page,'组件实验室').click();await nav(page,'所有项目').click();
- await expect(warning).toBeVisible();await expect(demo(page)).toBeVisible();await unchangedArchive(page);
+ await nav(page,'界面模板').click();await expect(demo(page)).toBeVisible();await nav(page,'所有项目').click();await expect(warning).toBeVisible();await unchangedArchive(page);
 });
 
 test('successful save Toast expires independently while the manually controlled Notice remains',async({page})=>{
  await page.clock.install({time:new Date('2026-10-23T12:00:00Z')});await page.clock.pauseAt(new Date('2026-10-23T12:00:01Z'));await seed(page);
- await trigger(page).click();
+ await trigger(page).click();await nav(page,'所有项目').click();
  await page.locator('.ui-page-header').getByRole('button',{name:'新建项目',exact:true}).click();const dialog=page.getByRole('dialog',{name:'新建项目',exact:true});
- const name='Notice 与 Toast 独立体验';await dialog.getByRole('textbox',{name:'项目名称',exact:true}).fill(name);await dialog.getByRole('button',{name:'新建项目',exact:true}).click();
+ const name='Notice 与 Toast 独立体验';await dialog.getByRole('textbox',{name:'项目名称',exact:true}).fill(name);await dialog.getByRole('button',{name:'新建项目',exact:true}).click();await nav(page,'界面模板').click();
  const saved=page.locator('.ui-toast').filter({hasText:'已保存到此设备的本地示例数据。'});
  await expect(saved).toBeVisible();await expect(demo(page)).toBeVisible();
  await page.mouse.move(1,1);await page.clock.runFor(6200);await expect(saved).toHaveCount(0);await expect(demo(page)).toBeVisible();
  await close(page).click();await expect(demo(page)).toHaveCount(0);await expect(trigger(page)).toBeFocused();
- await expect(page.getByRole('button',{name,exact:true})).toBeVisible();
+ await nav(page,'所有项目').click();await expect(page.getByRole('button',{name,exact:true})).toBeVisible();
  const stored=await page.evaluate(()=>JSON.parse(localStorage.getItem('mono-records-v1')!) as Array<{name:string}>);
  expect(stored).toHaveLength(records.length+1);expect(stored[0].name).toBe(name);expect(stored.slice(1)).toEqual(records);
  expect(await page.evaluate(()=>(window as typeof window & {noticeStorageWrites:string[]}).noticeStorageWrites)).toEqual(['mono-records-v1']);

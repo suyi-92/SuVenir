@@ -51,7 +51,7 @@ for(const theme of ['light','dark'] as const){
   });
   test('confirmed deletion closes both layers, restores usable focus and persists',async({page})=>{
    await page.getByRole('button',{name:'新建项目',exact:true}).click();const create=page.getByRole('dialog');
-   const name='删除焦点回归';await create.getByLabel('项目名称',{exact:true}).fill(name);await create.getByRole('button',{name:'新建项目',exact:true}).click();
+   const name='删除焦点回归';await create.getByLabel('项目名称',{exact:true}).fill(name);await create.getByRole('button',{name:'新建项目',exact:true}).click();await page.getByRole('button',{name:'返回所有项目',exact:true}).click();
    await page.getByRole('button',{name,exact:true}).click();await page.getByRole('dialog').getByRole('button',{name:'删除项目',exact:true}).click();
    await page.getByRole('alertdialog',{name:'删除这个项目？',exact:true}).getByRole('button',{name:'确认删除',exact:true}).click();
    await expect(page.getByRole('alertdialog')).toHaveCount(0);await expect(page.getByRole('dialog')).toHaveCount(0);await expect(page.getByRole('button',{name,exact:true})).toHaveCount(0);
@@ -83,7 +83,7 @@ for(const theme of ['light','dark'] as const){
   });
   test('long content stays in its own column',async({page})=>{
    await page.getByRole('button',{name:'新建项目',exact:true}).click();const form=page.getByRole('dialog');
-   await form.getByLabel('项目名称',{exact:true}).fill('W'.repeat(40));await form.getByLabel('描述（可选）').fill('W'.repeat(200));await form.getByRole('button',{name:'新建项目',exact:true}).click();
+   await form.getByLabel('项目名称',{exact:true}).fill('W'.repeat(40));await form.getByLabel('描述（可选）').fill('W'.repeat(200));await form.getByRole('button',{name:'新建项目',exact:true}).click();await page.getByRole('button',{name:'返回所有项目',exact:true}).click();
    for(const width of [1280,960]){await page.setViewportSize({width,height:680});expect(await page.locator('.ui-table-scroll').evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);}
   });
  });

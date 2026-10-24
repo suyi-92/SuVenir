@@ -31,7 +31,7 @@ test('a successful copy Toast leaves a record read error and its retry visible',
   Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:()=>Promise.resolve()}});
  });
  await page.goto('/');const error=page.getByRole('alert').filter({hasText:'无法读取项目记录'});await expect(error).toBeVisible();
- await page.getByRole('button',{name:'新建项目',exact:true}).first().click();const dialog=page.getByRole('dialog',{name:'新建项目'});await dialog.getByRole('textbox',{name:'项目名称',exact:true}).fill('读取异常下的会话项目');await dialog.getByRole('button',{name:'新建项目',exact:true}).click();
+ await page.getByRole('button',{name:'新建项目',exact:true}).first().click();const dialog=page.getByRole('dialog',{name:'新建项目'});await dialog.getByRole('textbox',{name:'项目名称',exact:true}).fill('读取异常下的会话项目');await dialog.getByRole('button',{name:'新建项目',exact:true}).click();await page.getByRole('button',{name:'返回所有项目',exact:true}).click();
  await page.getByRole('button',{name:'更多操作：读取异常下的会话项目',exact:true}).click();await page.getByRole('menuitem',{name:'复制项目名称'}).click();
  await expect(page.locator('.ui-toast-message')).toHaveText('已复制项目名称：读取异常下的会话项目');await expect(error).toBeVisible();await expect(page.getByRole('button',{name:'重新读取记录',exact:true})).toBeVisible();
  await page.clock.runFor(6000);await expect(page.locator('.ui-toast')).toHaveCount(0);await expect(error).toBeVisible();

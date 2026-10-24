@@ -1,5 +1,10 @@
 import {expect,test,type Page} from '@playwright/test';
 
+async function noSelection(page:Page){
+ await expect(page.getByText(/^已选 \d+ 项$/)).toHaveCount(0);
+ await expect(page.locator('tbody [role="checkbox"][aria-checked="true"]')).toHaveCount(0);
+}
+
 const records=Array.from({length:23},(_,index)=>{
  const n=23-index;
  return {id:`columns-${n}`,name:`项目${n}`,description:`列回归记录 ID ${n}`,kind:n%2?'桌面应用':'效率工具',status:n%5===0?'archived':n%3===0?'draft':'active',updated:`2026-10-${String(n).padStart(2,'0')}`,version:'0.1.0'};
@@ -89,7 +94,7 @@ for(const theme of ['light','dark'] as const){
    await expect(optionalHeader(page,'更新日期')).toHaveAttribute('aria-sort','ascending');await expect(rowNames(page)).toHaveText(sortedNames);
    await openPicker(page);await picker(page).getByRole('checkbox',{name:'更新日期',exact:true}).click();await closePicker(page);
    await page.getByRole('button',{name:'清除排序',exact:true}).click();
-   await expect(pager(page)).toContainText('第 1 / 3 页');await expect(page.getByText('已选 0 项',{exact:true})).toBeVisible();
+   await expect(pager(page)).toContainText('第 1 / 3 页');await noSelection(page);
    await expect(rowNames(page)).toHaveText(records.slice(0,10).map(record=>record.name));await expect(page.locator('th[aria-sort]')).toHaveCount(0);
    await noWrites(page);
   });

@@ -1,5 +1,10 @@
 import {test,expect,type Page} from '@playwright/test';
 
+async function noSelection(page:Page){
+ await expect(page.getByText(/^已选 \d+ 项$/)).toHaveCount(0);
+ await expect(page.locator('tbody [role="checkbox"][aria-checked="true"]')).toHaveCount(0);
+}
+
 // Deliberately unsorted storage, equal names/dates and distinct IDs/descriptions.
 const records=[
  {id:'ten',name:'项目10',description:'记录十',kind:'桌面应用',status:'active',updated:'2026-02-10',version:'0.1.0'},
@@ -66,13 +71,13 @@ for(const theme of ['light','dark'] as const){
 
   test('sorting, search and filters clear checks; empty results retain a way to clear sorting',async({page})=>{
    await all(page).click();await expect(selected(page,5)).toBeVisible();
-   await header(page,'项目名称').click();await expect(selected(page,0)).toBeVisible();
-   await all(page).click();await header(page,'项目名称').click();await expect(selected(page,0)).toBeVisible();
-   await all(page).click();await clear(page).click();await expect(selected(page,0)).toBeVisible();
-   await all(page).click();await header(page,'更新日期').click();await expect(selected(page,0)).toBeVisible();
-   await all(page).click();await page.getByRole('searchbox',{name:'搜索项目'}).fill('项目');await expect(selected(page,0)).toBeVisible();
-   await all(page).click();await page.getByRole('navigation',{name:'项目状态'}).getByRole('button',{name:/^进行中/}).click();await expect(selected(page,0)).toBeVisible();
-   await all(page).click();await chooseType(page,'桌面应用');await expect(selected(page,0)).toBeVisible();
+   await header(page,'项目名称').click();await noSelection(page);
+   await all(page).click();await header(page,'项目名称').click();await noSelection(page);
+   await all(page).click();await clear(page).click();await noSelection(page);
+   await all(page).click();await header(page,'更新日期').click();await noSelection(page);
+   await all(page).click();await page.getByRole('searchbox',{name:'搜索项目'}).fill('项目');await noSelection(page);
+   await all(page).click();await page.getByRole('navigation',{name:'项目状态'}).getByRole('button',{name:/^进行中/}).click();await noSelection(page);
+   await all(page).click();await chooseType(page,'桌面应用');await noSelection(page);
    await expect(rowOrder(page)).toHaveText(['记录一','记录十']);
    await page.getByRole('searchbox',{name:'搜索项目'}).fill('不存在');
    await expect(page.getByRole('table')).toHaveCount(0);await expect(clear(page)).toBeVisible();
@@ -89,7 +94,7 @@ for(const theme of ['light','dark'] as const){
    await expect(page.getByText(/更新日期.*降序/).filter({visible:true}).first()).toBeVisible();
    await expect(clear(page)).toBeVisible();
    await all(page).click();await clear(page).focus();await page.keyboard.press('Enter');
-   await expect(rowOrder(page)).toHaveText(original);await expect(selected(page,0)).toBeVisible();
+   await expect(rowOrder(page)).toHaveText(original);await noSelection(page);
    await expect(page.locator('th[aria-sort]')).toHaveCount(0);
    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
    await assertNoStorageWrites(page);
@@ -102,9 +107,9 @@ for(const theme of ['light','dark'] as const){
    const dialog=page.getByRole('dialog',{name:'新建项目',exact:true});
    await dialog.getByRole('textbox',{name:'项目名称',exact:true}).fill('新增项目99');
    await dialog.getByRole('textbox',{name:'描述（可选）',exact:true}).fill('新建置顶记录');
-   await dialog.getByRole('button',{name:'新建项目',exact:true}).click();
+   await dialog.getByRole('button',{name:'新建项目',exact:true}).click();await page.getByRole('button',{name:'返回所有项目',exact:true}).click();
    await expect(dialog).toHaveCount(0);await expect(rowOrder(page)).toHaveText(['新建置顶记录',...original]);
-   await expect(page.locator('th[aria-sort]')).toHaveCount(0);await expect(selected(page,0)).toBeVisible();
+   await expect(page.locator('th[aria-sort]')).toHaveCount(0);await noSelection(page);
    await expect(page.getByRole('searchbox',{name:'搜索项目'})).toHaveValue('');
    const stored=await page.evaluate(()=>JSON.parse(localStorage.getItem('mono-records-v1')!));
    expect(stored[0].name).toBe('新增项目99');expect(stored.slice(1)).toEqual(records);

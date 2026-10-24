@@ -7,7 +7,7 @@ async function enterTasks(page:Page){await page.goto('/');await nav(page,'界面
 for(const theme of ['light','dark'])for(const viewport of [{width:1280,height:880},{width:960,height:680}])test(`showcase discovery, all five scenes and old pages / ${theme} / ${viewport.width}`,async({page})=>{
  await page.setViewportSize(viewport);await page.emulateMedia({reducedMotion:'reduce'});await page.addInitScript(theme=>localStorage.setItem('mono-theme',theme),theme);
  const errors:string[]=[];page.on('pageerror',error=>errors.push(error.message));await page.goto('/');await expect(page.getByRole('heading',{name:'所有项目',exact:true})).toBeVisible();
- await page.getByRole('button',{name:'查看全部组件效果',exact:true}).click();await expect(scene(page,'项目工作台')).toHaveAttribute('aria-pressed','true');await expect(page.locator('tbody tr')).toHaveCount(5);
+ await nav(page,'界面模板').click();await expect(scene(page,'项目工作台')).toHaveAttribute('aria-pressed','true');await expect(page.locator('tbody tr')).toHaveCount(5);
  for(const name of ['项目工作台','参数与设置','资源浏览','任务与日志','全组件图鉴']){
   await scene(page,name).click();await expect(page.getByRole('heading',{name:'界面模板 · 组件展厅',exact:true})).toBeVisible();
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);expect(await page.locator('.ui-main').evaluate(node=>node.scrollWidth<=node.clientWidth+1)).toBe(true);

@@ -3,6 +3,7 @@
 .lab-project-controls > .ui-toolbar { padding:0; margin-left:auto; }
 .lab-project-controls .ui-toolbar-start > .ui-field:first-child { width:220px; }
 .lab-settings-actions { display:flex; align-items:center; justify-content:space-between; gap:16px; border-top:1px solid var(--ui-border); padding-top:20px; }
+.lab-development-notice,.lab-workspace-record-notice { padding:16px 32px 0; display:grid; gap:12px; }
 .lab-component-index { position:sticky; top:0; z-index:1; padding:12px 0 16px; margin-bottom:8px; background:var(--ui-bg); }
 .lab-section { min-width:0; scroll-margin-top:16px; }
 .ui-main:has(.lab-component-index) { scroll-padding-top:128px; }
