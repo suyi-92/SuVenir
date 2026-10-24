@@ -4,7 +4,7 @@
   --ui-bg:#ffffff; --ui-sidebar:#fafafa; --ui-surface:#ffffff;
   --ui-subtle:#f6f6f6; --ui-hover:#f1f1f1; --ui-selected:#ededed;
   --ui-text:#252525; --ui-secondary:#646464; --ui-muted:#737373;
-  --ui-scrollbar-thumb:#909090;
+  --ui-scrollbar-thumb:#c1c1c1;
   --ui-border:#e5e5e5; --ui-border-strong:#d6d6d6;
   --ui-row-border:#ededed; --ui-table-heading:#fafafa;
   --ui-primary:#242424; --ui-on-primary:#ffffff;
@@ -50,7 +50,7 @@
   --ui-bg:#171717; --ui-sidebar:#131313; --ui-surface:#1b1b1b;
   --ui-subtle:#202020; --ui-hover:#282828; --ui-selected:#303030;
   --ui-text:#ededed; --ui-secondary:#b8b8b8; --ui-muted:#a0a0a0;
-  --ui-scrollbar-thumb:#808080;
+  --ui-scrollbar-thumb:#999999;
   --ui-border:#303030; --ui-border-strong:#464646;
   --ui-row-border:#2b2b2b; --ui-table-heading:#202020;
   --ui-primary:#f0f0f0; --ui-on-primary:#202020;

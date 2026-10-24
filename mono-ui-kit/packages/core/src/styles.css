@@ -423,17 +423,24 @@ p,h1,h2,h3,pre { margin:0; }
 .ui-topbar { display:flex; align-items:center; justify-content:space-between; height:48px; flex-shrink:0; border-bottom:1px solid var(--ui-border); padding:0 32px; color:var(--ui-muted); }
 .ui-breadcrumb-divider { font-size:12px; color:var(--ui-border-strong); }
 .ui-main { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; scrollbar-gutter:stable; }
-/* Animate the native scrollbar colors, retaining its gutter and hit target. */
-.ui-main { scrollbar-width:thin; scrollbar-color:transparent transparent; transition:scrollbar-color 160ms ease-out; }
-.ui-main[data-scrolling] { scrollbar-color:var(--ui-scrollbar-thumb) transparent; }
-.ui-main::-webkit-scrollbar { width:10px; height:10px; }
-.ui-main::-webkit-scrollbar-track,.ui-main::-webkit-scrollbar-corner { background:transparent; }
-.ui-main::-webkit-scrollbar-thumb { border:2px solid transparent; border-radius:6px; background:transparent; background-clip:padding-box; }
-.ui-main[data-scrolling]::-webkit-scrollbar-thumb { background-color:var(--ui-scrollbar-thumb); }
-.ui-main::-webkit-scrollbar-button { display:none; }
+/* Keep native scrolling and hit targets while animating only the thumb's ink. */
+@property --ui-scrollbar-ink { syntax:'<color>'; inherits:true; initial-value:transparent; }
+.ui-main { --ui-scrollbar-ink:transparent; scrollbar-width:thin; scrollbar-color:transparent transparent; transition:--ui-scrollbar-ink 160ms ease-out,scrollbar-color 160ms ease-out; }
+.ui-main[data-scrolling] { --ui-scrollbar-ink:var(--ui-scrollbar-thumb); scrollbar-color:var(--ui-scrollbar-thumb) transparent; }
+/* Chromium's standard scrollbar colors darken on hover/press. Its native
+   pseudo-elements retain the requested gray in every pointer state. */
+@supports selector(::-webkit-scrollbar) {
+ .ui-main,.ui-main[data-scrolling] { scrollbar-width:auto; scrollbar-color:auto; transition:--ui-scrollbar-ink 160ms ease-out; }
+ .ui-main::-webkit-scrollbar { width:10px; height:10px; }
+ .ui-main::-webkit-scrollbar-track,.ui-main::-webkit-scrollbar-corner { background:transparent; }
+ .ui-main::-webkit-scrollbar-thumb { border:2px solid transparent; border-radius:6px; background:var(--ui-scrollbar-ink); background-clip:padding-box; }
+ .ui-main::-webkit-scrollbar-button { display:none; }
+}
 /* Preserve the system's high contrast scroll affordance. */
 @media (forced-colors:active) {
- .ui-main,.ui-main[data-scrolling] { scrollbar-color:auto; transition:none; }
+ .ui-main,.ui-main[data-scrolling] { --ui-scrollbar-ink:CanvasText; scrollbar-width:thin; scrollbar-color:auto; transition:none; }
+ .ui-main::-webkit-scrollbar-thumb { background-color:CanvasText; border-color:Canvas; }
+ .ui-main::-webkit-scrollbar-track,.ui-main::-webkit-scrollbar-corner { background-color:Canvas; }
 }
 .ui-shell-status { display:flex; justify-content:space-between; gap:12px; padding:8px 32px; border-top:1px solid var(--ui-border); }
 .ui-page { max-width:var(--ui-content-max); margin:0 auto; padding:28px 32px 36px; min-width:0; }

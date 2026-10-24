@@ -100,6 +100,7 @@
 AppShell、Page、PageHeader、Toolbar、DataTable<T>、ItemIdentity、SplitView、DetailHeader、DetailList、SettingRow。SettingRow 将控件与标签行对齐，说明保留在标签下方。
 Page 默认随文档内容滚动，单独导入共享 CSS 不会锁定 body。AppShell 是明确的桌面宿主：自身限制在视口内，由 `.ui-main` 滚动长 Page，顶栏与侧栏保持原位；消费页面无需再给 body 添加 overflow:hidden。Dialog 继续由 Radix 在打开期间锁定背景，长内容仅在弹窗 body 中滚动，关闭后恢复原滚动方式。公共 props 不变。
 AppShell 主内容区保留原生滚动，滚动条使用独立灰色参数，平时透明，实际滚动时以 160ms 淡入，最后一次滚动后 500ms 开始以 160ms 淡出；新滚动可中断淡出并恢复显示。显隐保留滚动槽宽度，滚轮、键盘和拖动继续可用。嵌套区域滚动不点亮主滚动条；系统高对比度模式保留系统滚动条，减少动态效果时直接切换显隐。
+Chrome/WebView2 的普通、悬停、按下和拖动状态使用相同灰度，通过原生滚动条皮肤避免系统交互态自动压黑；其他引擎保留标准滚动条颜色实现。
 PatternCard 是模板入口的结构缩略图，不是产品截图。CodeBlock/SwatchGrid 用于调试展示。
 
 ## 相同功能，唯一实现

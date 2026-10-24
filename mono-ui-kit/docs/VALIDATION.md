@@ -1,6 +1,15 @@
 # 当前验证状态
 
-## 2026-10-24 · 中文字形回退与灰色滚动条淡入淡出（最新实际执行）
+## 2026-10-24 · 滚动条继续调浅并统一交互态（最新实际执行）
+
+主内容区滚动条改为浅色 `#c1c1c1` / 深色 `#999999`。实际 PNG 发现 Chromium 会把标准颜色在悬停/按下/拖动时由 193 压至约 142；现通过原生 thumb 皮肤与注册颜色变量统一这些状态，保留 160ms 淡入淡出、500ms 延迟、原生拖动和稳定滚动槽。非 WebKit 与系统高对比保留相应兜底。
+
+- 滚动条 **10/10（12.6s）**、页面/弹窗滚动 **4/4（18.7s）**、新回归严格 TypeScript、复用严格检查与 diff 检查通过。两主题普通/悬停/按下/拖动的真实像素分别恒为 RGB 193 / 153，无产品 CSS 注入。[滚动专项](../.local/scrollbar-lighten/output/scrollbar-test.log)、[页面滚动](../.local/scrollbar-lighten/output/page-scroll.log)、[实际像素](../.local/scrollbar-lighten/output/native-pixels.json)。
+- core 构建及 26 个包内规范链接通过；`npm.cmd run desktop:build` 退出 **0**，Rust release **28.63s**。正式 EXE **9,095,168 字节 / 20:25:03 +08:00**，NSIS **2,092,803 字节 / 20:25:10 +08:00**，均晚于本次构建开始时间。[core 构建](../.local/scrollbar-lighten/output/core-build.log)、[桌面构建](../.local/scrollbar-lighten/output/desktop-build.log)、[产物时间与 SHA-256](../.local/scrollbar-lighten/output/desktop-artifacts.json)。
+
+仅修改主内容区滚动条皮肤与颜色，未扩展局部滚动区或变更公共 props；没有组件发布或版本升级。未使用 Computer Use，Windows 原生交互和安装未验证。请查看正式 EXE“组件实验室”右侧主滚动条，包括悬停与拖动。
+
+## 2026-10-24 · 中文字形回退与灰色滚动条淡入淡出（此前实际执行）
 
 用户澄清问题为“继”和“续”两个汉字的字面高低差。逐字 CDP 证实原来均为微软雅黑；本机安装的是 `Noto Sans SC`，原字体栈仅写 `Noto Sans CJK SC` 而未命中。现在兼容两个实际家族名，保留西文与系统兜底；150% 下两字顶缘一致，字面中心差由原图约 1.5 物理像素降至约 0.5。保留汉字自然结构和原生输入编辑、选区，撤除上一轮 Button 整体上移 1px 的过补偿。另修正原生输入与 Select 的单行行盒，使同文案基线一致，TextArea 保留 22px 阅读行距。
 
