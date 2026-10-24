@@ -4,6 +4,8 @@ SuVenir 总根下的内部共享 UI 工程，包含 React / TypeScript 组件包
 
 上层组织见 [SuVenir README](../README.md)，开发约定见 [AGENTS.md](AGENTS.md)。当前阶段看 [START_HERE.md](START_HERE.md)；实际执行过的检查及限制统一在 [docs/VALIDATION.md](docs/VALIDATION.md) 维护，不在本页重复列通过状态。
 
+当前源码包含第八轮 TreeView，入口为“组件实验室 → 排列与分组 → 树形资源浏览”。TreeView 与第七轮 PathField/ResizablePanels 均记入 Unreleased；固定组件 0.3.0 仍止于第六轮，创建独立应用继续消费原归档。公共能力见 [API](packages/core/docs/API.md) 和 [TreeView 说明](packages/core/docs/components/TreeView.md)。
+
 ## Computer Use 使用限制
 
 非必要情况下，不使用 Computer Use 技能，优先使用文件、命令行、API 和项目已有的自动化检查。确需使用时，必须先通过弹窗向用户申请，说明必要性、目标应用或窗口及拟操作范围；获得用户明确同意后，才能在批准范围内使用。

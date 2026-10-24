@@ -4,7 +4,9 @@
 
 先读 [最新实际验证与限制](docs/VALIDATION.md)，再读目标目录的 AGENTS 和专题文档。历史执行结果只在 [VALIDATION-HISTORY.md](docs/VALIDATION-HISTORY.md) 查阅；不要把旧截图、报告或包清单当成当前状态。
 
-第七轮源码已完成 **PathField、ResizablePanels 与模拟资源预览**，属于 **Unreleased**。固定 **0.3.0** 继续保持前六轮内容（含 Tabs、ConfirmDialog），不含本轮两个新接口；旧 **0.2.0** 与所有归档/元数据保留。版本关系仍为 0.3.0，app:create 消费原固定包。实际自动门禁、包消费和正式 EXE 结果见最新验证记录。最终 623/623 E2E、真实合成包消费与正式 Windows EXE/NSIS 已通过。当前停在第七轮完成，等待复核，不进入第八轮 TreeView。
+第八轮新增 **TreeView 受控展开、单选与树形资源浏览**，与第七轮 **PathField、ResizablePanels** 一起记入 **Unreleased**。固定 **0.3.0** 继续保持前六轮内容（含 Tabs、ConfirmDialog），不含这三个新接口；旧 **0.2.0** 与所有归档/元数据保留。版本关系仍为 0.3.0，app:create 消费原固定包。当前源码门禁、真实包消费和正式 EXE/NSIS 的实际结果见最新验证记录。本轮完成后停在第八轮，等待源码复核，不进入第九轮 TaskList / LogView。
+
+用户查看“组件实验室 → 排列与分组 → 树形资源浏览”及“版本与交接”。树的展开与选择由父级接受后显示，方向键仅浏览；右侧预览只从已接受 ID 派生，分类切换保留会话状态，不写用户存档。公共接口和焦点规则见 [TreeView 说明](packages/core/docs/components/TreeView.md)。
 
 ## 运行当前源码
 

@@ -1,10 +1,14 @@
 # 检查命令
 
+第八轮 `treeview.spec.ts` 使用真实公共组件检查内存树身份与语义、受控接受/拒绝/延迟、可见序列键盘与指针、禁用继承、不可选分组、隐藏选择、动态数据与内外焦点归属、空态/恢复、前缀定位及 Dialog 的 Tab/Esc。`round8-lab.spec.ts` 验证只跟随已接受选择的预览、只读路径原串、分类会话状态、窄容器局部横滚和真实分栏拖动的持续挂载。组合事件仅证明自动化浏览器路径，不能称为真实中文输入法或读屏器验证。
+
+当前源码的真实合成包消费通过 `tests/package-consumer/round8.tsx`、`scripts/package-consumer-round8.mjs` 强制导入 TreeView 及公开类型、实际 CSS，在安装/升级/回退的明暗阶段检查受控树与双栏组合；保留第七轮及更早完整消费和三类模板。当前源码 capabilityScope 包含第八轮；显式固定 0.3.0 仍只验证到第六轮，不导入 PathField、ResizablePanels 或 TreeView。两条包入口顺序执行，实际结果见源码 VALIDATION。
+
 第七轮新增 `path-field.spec.ts`、`resizable-panels.spec.ts` 与 `round7-lab.spec.ts`：使用真实输入、剪贴板、鼠标拖动、键盘、FormData/requestSubmit 检查原串、受控拒绝、清除/忙碌焦点、原生状态、百分比口径、一次完成/取消、隐藏恢复和两槽持续挂载。Lab 覆盖模拟成功/取消/持久失败/重试、同串外部重置与旧 finally 身份保护、切目标/禁用/只读/分类卸载、存档原文保护、Dialog Esc 和两主题 1280/960 与 360px 局部容器。浏览器组合事件不等于真实中文输入法验收。
 
 R6-1～R6-3 回归准备明确控制时钟与真实 CSS Animation：Confirm 动作前暂停、Select 相关夹具暂停 `ui-select-out` 并用 `CSSAnimation.finish()` 沿原生 animationend 清理、Combobox 在候选关闭时设置 Beta；保留真实双击、命中、焦点、scope、FormData 与拒绝断言，不增加重试。
 
-当前源码真实合成 tgz 消费额外通过 `tests/package-consumer/round7.tsx` 与 `scripts/package-consumer-round7.mjs` 导入 PathField/ResizablePanels/Props，检查 CSS、真实表单、尺寸交互和同份预览状态。默认 `test:package` 保留合成 a/b、升级/回退和三类模板。显式 `npm.cmd run test:package -- ./releases/mono-ui-core-0.3.0.tgz` 保留前六轮完整消费，只将第七轮新接口以明确 capabilityScope 分开，不让固定包导入尚未发布接口；固定 0.3.0 不含本轮新组件。调整过该消费分支后才复验正式路径，不改历史升级工具或归档。实际执行结果由源码 VALIDATION 记录。
+第七轮当前源码真实合成 tgz 消费通过 `tests/package-consumer/round7.tsx` 与 `scripts/package-consumer-round7.mjs` 导入 PathField/ResizablePanels/Props，检查 CSS、真实表单、尺寸交互和同份预览状态。默认 `test:package` 保留合成 a/b、升级/回退和三类模板。显式 `npm.cmd run test:package -- ./releases/mono-ui-core-0.3.0.tgz` 保留前六轮完整消费，将第七、八轮新接口以明确 capabilityScope 分开，不让固定包导入尚未发布接口；固定 0.3.0 不含这些新组件。调整过该消费分支后复验正式路径，不改历史升级工具或归档。实际执行结果由源码 VALIDATION 记录。
 
 
 第五轮折叠专项使用真实 React/Radix 组合，检查 Collapsible 受控接受/拒绝、禁用、按钮语义、关闭卸载与原生 FormData/required，以及 NumberField 的自然 blur 提交和程序收起草稿丢弃。Accordion 检查稳定 ID、纵向标题导航、单开/全部收起、标题层级及切换焦点；折叠中的 Combobox 检查查询、候选 Portal 和重新展开清理。Lab 专项在真实 `mono-preferences` 非空预置原文和 `mono-records-v1` 快照下检查分类状态保留、模拟内容加载的成功/空结果/失败/按当前条件重试、快速重启与卸载作废旧代次。模拟时钟和浏览器语义检查不等同原生输入法、读屏器或 WebView2 验收。

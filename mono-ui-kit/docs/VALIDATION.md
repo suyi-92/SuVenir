@@ -1,5 +1,47 @@
 # 当前验证状态
 
+## 2026-10-24 · 第八轮：TreeView 受控展开、单选与树形资源浏览（最新实际执行）
+
+从 `main` / `e597326e53be3efea43e5afee1cc587e9846e5af` 开始，初始远端核对与交付前 `git fetch origin` 均确认 `origin/main` 同步。保留总根所有轮次 Prompt、旧实施文档、固定归档、已有 `.ui-history` 和真实消费项目；本轮仅提交相关源码、回归和文档。最终提交 SHA、标题和推送核对结果见 Git 记录与本轮交付消息。没有复现需要修补的第七轮前置问题，没有开展第九轮。
+
+通过现有生成器新增公开 **TreeView / TreeViewProps / TreeViewNode**。内存节点以整树唯一的非空原始 ID 标识，包含折叠分支校验；不修改调用方输入。重复/空 ID 显示命名的无效数据空态，持续无效期间诊断一次且不发业务回调，修复后恢复。展开和单选各自完全受控，拒绝/延迟接受不提前改变结构、图标、ARIA 或预览；隐藏选择与有效后代展开记忆保留，未知/不可选选择不替选、不自动清空。
+
+有效禁用继承祖先，仍可键盘发现，用户不请求选择/展开/收起；父级受控状态继续投影。不可选分组的行/Enter/Space 切换展开，普通可选项只选择；展开图标独立命中，无额外 Tab 入口。真实 DOM roving 焦点与选择分离；基础方向键/Home/End、约 1 秒标签前缀、重复单字符循环、IME/组合键忽略与 Escape 交给外层均有回归。提交前快照只在树拥有焦点时处理动态回退，稳定 ID 可见换父/重排保焦，隐藏项按当前祖先回退、删除项按旧祖先/存续位置回退，外部字段/按钮/新 Dialog 不被抢焦。空态有名称和说明且可聚焦，恢复数据按实际归属移入新入口。
+
+Lab 在 **组件实验室 → 排列与分组 → 树形资源浏览** 组合已有 ResizablePanels 与只读 PathField。树的独立会话状态由 ComponentsPage 同层管理，分类切换保留已接受展开、选择和比例；预览只按已接受 ID 查当前节点与原始模拟路径。多层分支、不可选分组、禁用后代、同名不同 ID、空 children、长中英、拒绝/外部更新/删除/替换/清空恢复均可验证。没有改旧 ResourceState、PathEditor 或模拟选择请求生命周期，没有真实文件读取、平台插件或用户存档写入。
+
+| 最终检查 | 实际结果 |
+| --- | --- |
+| `npm.cmd run verify` | 退出 **0**，**101/101 Node**、core/Lab 类型及生产构建通过，**26** 包内规范链接有效；末尾空行清理后再次通过。[最终日志](../.local/round-08/output/verify-final-format.log) |
+| `npm.cmd run ui:check -- --strict` | 退出 **0**，没有可定位的复用边界发现。[日志](../.local/round-08/output/ui-strict-final.log) |
+| `npm.cmd run test:e2e -- --workers=4` | 最终实现完整执行 **652/652（3.2m）**，退出 **0**，零重试、零跳过；保留前七轮全部检查。[日志](../.local/round-08/output/e2e-final.log) |
+| 开发专项 | TreeView 初版 **23/23**；补齐 Unicode、换父后隐藏和外部 Dialog 后，TreeView + R8 Lab + R7 Lab **47/47（15.1s）**。窄树修补后 R8 Lab **5/5（9.0s）**，最终完整 652 项已覆盖；独立 fixture TypeScript 通过。[专项复验](../.local/round8-tree-e2e/recheck.log)、[窄树复验](../.local/round8-tree-e2e/narrow.log) |
+| `npm.cmd run test:package` | 最终退出 **0**；物理安装当前源码合成 **0.3.0-consumer-a/b**，公开组件/类型/CSS、六个明暗阶段、升级预演/应用与回退通过。scope=`current-source-through-round8`，R7 与更早检查完整保留，TreeView 缺导出/类型不会自动跳过；`protectedFilesUnchanged=true`。[日志](../.local/round-08/output/package-final.log)、[包结果](../.local/package-consumer-qL8U64/output/package-result.json) |
+| 三类完整模板 | 上一命令实际完成普通、中文、含 ASCII 单引号三类模板的生成、首次安装、verify、strict、浏览器和名称预检，版本/锁/vendor/元数据一致；没有重复执行等价流程。[结果](../.local/template-consumer-vW75Cr/output/template-result.json) |
+| 显式固定 `0.3.0` | `npm.cmd run test:package -- ./releases/mono-ui-core-0.3.0.tgz` 退出 **0**；实际安装旧固定包，前六轮完整公开消费、两主题、26 链接和归档身份保护通过。scope=`fixed-0.3.0-through-round6`，R7/R8 capability 均为 false，明确不含 PathField/ResizablePanels/TreeView。[日志](../.local/round-08/output/package-fixed-030.log)、[结果](../.local/package-consumer-umvg79/output/package-result.json) |
+| 实际画面与滚动 | CLI/Playwright 采集并实看最终 **4 张**新组合代表图（浅色 1280、深色 960，各普通/360px 局部容器），无 pageerror/console error。焦点环与选择背景可辨，窄树长标签改为树内局部横滚；实际横向滚轮只移动本树，页面横滚为 0。[日志](../.local/round-08/output/visual-final.log)、[浅色窄树](../.local/round-08/visual-final/light-1280-narrow360.png)、[深色普通](../.local/round-08/visual-final/dark-960-normal.png) |
+| `npm.cmd run desktop:build` | 最终退出 **0**；Rust release **13.69s**，正式 EXE 与 NSIS x64 成功。构建前没有本工程桌面实例，无需终止进程。[日志](../.local/round-08/output/desktop-delivery.log)、[产物摘要](../.local/round-08/output/desktop-artifacts.json) |
+| 文档与最终输入 | 12 份维护文档的本轮范围内 **77** 个本地链接目标存在，暂存 diff 检查通过；末尾空行清理前最终合成包 core 源码逐文件一致，清理后公共 JS/类型/CSS 与实际安装的测试 tgz 逐文件哈希仍相同（测试版版本标记除外），Vite JS/CSS 产物名不变。 |
+
+开发组合专项首次 **44/47**，三项失败属于新测试的选择器和预期错误：嵌套分支的宽泛展开图标定位命中两项；只读 PathField 按既有契约保留禁用动作，测试误认为不存在按钮。限定自身行、逐项检查既有动作禁用后同范围 47/47 通过，保留原串/受控/焦点断言，未删旧检查或增加重试。[首次失败日志](../.local/round8-tree-e2e/final.log)与 `final-results/` trace 保留。旧 R7 的 360px 断言只限定到其自身示例，避免新树实例导致定位歧义，原断言不变。
+
+独立审查修正了新实现的 Unicode 补充平面单字符循环、移入折叠新父级后的当前祖先回退。初版 `toReversed` 不符合现有 ES2022，改为复制后 reverse，未修改编译目标。实际截图还复现了 142px 树可视区内深层英文逐字符换行（scrollHeight 2610）；本树保留最小可读内容宽度并在移焦时只调整本树双轴滚动，修后 scrollHeight 564、深层行与焦点可见。[首次画面日志](../.local/round-08/output/visual.log)和旧 `visual/` 保留。首次真实包消费本已通过，样式修补后重新完整执行最终包门禁，上表对应最终源码。
+
+最终暂存检查发现两个新文件末尾多余空行，清理 TreeView.tsx 与组件说明的文件尾后再次运行 verify、核对已安装测试包的公共编译产物，并重建正式 EXE/NSIS。仅文件尾格式变化，运行代码及样式字节不变，未重复无受影响行为的完整 E2E 或包安装流程；下列产物为最后一次重建结果，首次成功构建日志与产物摘要也保留在本轮输出目录。
+
+workspace/core/uiVersion/Lab 精确依赖及锁文件仍为 **0.3.0**，Lab/模板产品版本仍为 **0.1.0**。本轮继续 **Unreleased**，不执行 ui:release、不发布组件、不打标签、不覆盖固定包、不升级真实消费项目。固定 0.3.0 仅证明到第六轮；当前源码合成包才包含第七、八轮。历史发布/升级实现未改，本轮未重复整套真实 0.2.0→0.3.0→0.2.0 历史回退。
+
+| 固定文件（开始及全部门禁/构建后保持一致） | SHA-256 |
+| --- | --- |
+| 0.2.0 tgz | `2943c60f37cd00f9170796558538a91d9c1f27f2e47d7ff60fd7369852b958aa` |
+| 0.2.0 元数据 | `99e7037e73f73c8457ca7b4a555863435a68498ec2f083d23c0fd2d13d89a2e8` |
+| 0.3.0 tgz | `61c47d482cdddba229cbe3946178f64a631c911d16809c5361dab71dfde55830` |
+| 0.3.0 元数据 | `e810ef1ff427f14dbb51189e426a0939a1402e1197cb0c62482e46471658ad2c` |
+
+正式 [EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe) 于 **2026-10-24 13:03:35 +08:00** 更新，**9,062,912 字节**，SHA-256 `42f4fed83c9a8e1ccbc1e07c750efe31ad34378835ca01f2d3a8af8180d012a3`；[NSIS 安装包](<../apps/ui-lab/src-tauri/target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>) 于 **13:03:38 +08:00** 更新，**2,061,266 字节**，SHA-256 `264bcd61970408cf1b3bf922115a813284929c975cddd226977c93f49459a10c`。均晚于 **13:03:18 +08:00** 最后一次构建开始，正式路径已更新；当前产品输入与最后一次 verify 相同，Vite JS/CSS 与完整门禁产物一致。最后构建后仅补源码专属验证记录。
+
+本轮实施、自动门禁与正式构建均已完成。未使用 Computer Use，未启动 EXE 或执行原生 WebView2 交互、真实中文输入法、DPI、读屏器、安装卸载、签名验证；三类模板只做源码/浏览器/构建名称预检，未做模板 Rust/NSIS。保留既有 Vite 大 chunk、STATIC_VCRUNTIME 和 __TAURI_BUNDLE_TYPE 警告，没有为消警升级依赖；视觉仍待用户确认。用户查看 **组件实验室 → 排列与分组 → 树形资源浏览** 和 **版本与交接**。完成第八轮后停止，等待源码复核，不进入第九轮 TaskList / LogView。
+
 ## 2026-10-24 · 第七轮：PathField、ResizablePanels 与合成资源预览（最新实际执行）
 
 从 `main` 的 `0220b97f1e8e4f2dfbad17f43b5ed23230f722cb` 开始，核对 `origin/main`，保留总根九轮计划/各轮实施文件、已有 `.ui-history`、真实 projects/vendor 与恢复材料。当前为 **Unreleased 源码**：workspace/core/uiVersion/Lab 精确依赖及锁文件继续为 **0.3.0**，Lab/模板产品版本仍为 **0.1.0**；固定 0.3.0 不含本轮两个新组件。最终提交 SHA 与推送结果见本轮交付消息和 Git 记录。

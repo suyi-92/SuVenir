@@ -1,6 +1,13 @@
 # 公共 API 与复用登记
 
 ## 基础控件
+
+- [TreeView](components/TreeView.md)：内存树的受控展开与单选，公开 `TreeView/TreeViewProps/TreeViewNode`。必填 `label/nodes/expandedIds/onExpandedChange/selectedId/onSelectedChange`，可选 `emptyMessage`；节点 `{id,label,children?,disabled?,selectable?}`，标签只接收文字。整棵树（含折叠分支）ID 必须为稳定、唯一的非空原始字符串；空或重复 ID 时不渲染冲突树，显示有名称的“树数据无效”空态及适量诊断，修复数据后恢复，不发业务回调。`children: []` 为叶节点，不修改输入。
+  展开、选择与焦点分离：props 决定结构、图标与 ARIA，用户只请求；拒绝/延迟接受不提前显示。展开请求基于去重的有效分支 ID，收起祖先保留后代展开记忆；无效选择投影为空，不替选、不回调清理。隐藏的有效选择保留，外部改选不自动展开；已选节点后来禁用仍可显示选中，同值选择不重复回调。
+  有效禁用继承祖先，禁用节点及后代仍可聚焦发现但不请求状态变化；外部受控状态正常显示。`selectable=false` 仅影响当前节点并省略 `aria-selected`；启用不可选分组的行/Enter/Space 切换展开，可选节点则只选择。展开命中区只切换展开，不连带选择、无额外 Tab 入口；不可选叶仅聚焦。
+  LTR、真实 DOM roving `tabIndex`，非空树恰有一个可见入口。↑/↓/Home/End 仅浏览，→ 请求展开关闭分支或进入已可见首子项，← 请求收起已展开分支或移到父项；禁用仅阻止状态修改。Enter/Space 防止表单提交/滚动与重复激活，Escape 留给外层，Ctrl/Meta/Alt 与组合输入不转作快捷键。约 1 秒标签前缀缓冲只在可见标签定位，忽略大小写，重复同字符循环；失焦、数据替换及卸载清理。
+  树内焦点不随外部选择跳动；树外下次入口按可见已选项、隐藏选择最近可见祖先、首可见项确定。动态隐藏/删除仅在树更新前拥有实际焦点且外部未获焦时回退：最近存活可见祖先 → 原位置之后首存续项 → 前方最近存续项 → 空态。换父级/重排按稳定 ID 保焦，外部按钮/字段/Dialog 不被抢焦。空树切换为有名称、关联说明且可聚焦的 group；恢复数据仅在空态仍拥有焦点时移到入口。节点名称只含自身标签，焦点与选择外观区分。详细示例见组件说明；当前 Unreleased，固定 0.3.0 不包含。
+
 - Button：普通点击/导航；variant=primary|secondary|ghost|danger，size=sm|md，disabled/loading。
   默认单行，受限宽度下文字省略，icon 固定尺寸；保留 React children 和完整可访问名称，不裁切按钮焦点。额外说明可用共享 Tooltip，复杂 children 不自动转成字符串。React 19 的 ref 直接透传到真实 button，IconButton/ActionButton 同样支持，可作为 Radix asChild 触发器。
 - ActionButton：action=create|save|delete|cancel|confirm|refresh|copy，label 可改变文案，onClick/type/form 由调用方提供。

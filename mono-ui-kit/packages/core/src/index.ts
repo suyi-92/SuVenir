@@ -23,3 +23,4 @@ export * from './extensions/Tabs.js';
 export * from './extensions/ConfirmDialog.js';
 export * from './extensions/PathField.js';
 export * from './extensions/ResizablePanels.js';
+export * from './extensions/TreeView.js';

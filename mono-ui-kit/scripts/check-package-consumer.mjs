@@ -6,6 +6,7 @@ import {checkInstalledArchive} from './consumer-archive.mjs';
 import {checkGuidelineLinks} from './guideline-links.mjs';
 import {checkTemplateConsumer} from './check-template-consumer.mjs';
 import {checkRound7Consumer} from './package-consumer-round7.mjs';
+import {checkRound8Consumer} from './package-consumer-round8.mjs';
 const npmCli=process.env.npm_execpath;
 if(process.argv.length>3)throw new Error('Usage: npm run test:package -- [path/to/mono-ui-core-X.Y.Z.tgz]');
 const suppliedArchive=process.argv[2]?path.resolve(process.argv[2]):null;
@@ -56,14 +57,18 @@ try{
  }
  }
  // Only the immutable 0.3.0 archive has the previous capability scope. A current-source
- // synthetic archive must compile and exercise Round 7; missing new exports are failures.
+ // synthetic archive must compile and exercise Rounds 7 and 8; missing exports fail.
  const round7Capabilities=!suppliedArchive||versions[0]!=='0.3.0';
- const capabilityScope=round7Capabilities?'current-source-through-round7':'fixed-0.3.0-through-round6';
+ const round8Capabilities=round7Capabilities;
+ const capabilityScope=round8Capabilities?'current-source-through-round8':'fixed-0.3.0-through-round6';
  console.log(`Consumer capability scope: ${capabilityScope}`);
  await fs.mkdir(path.join(consumer,'src'),{recursive:true});await fs.mkdir(path.join(consumer,'vendor'),{recursive:true});
  await write(path.join(consumer,'src/round7.tsx'),round7Capabilities
   ?await fs.readFile(path.join(root,'tests/package-consumer/round7.tsx'),'utf8')
   :'// Fixed 0.3.0 predates PathField and ResizablePanels; all existing fixtures remain active.\nexport function Round7Sample(){return null;}\n');
+ await write(path.join(consumer,'src/round8.tsx'),round8Capabilities
+  ?await fs.readFile(path.join(root,'tests/package-consumer/round8.tsx'),'utf8')
+  :'// Fixed 0.3.0 predates TreeView, PathField and ResizablePanels; the complete previous suite stays active.\nexport function Round8Sample(){return null;}\n');
  const first=archives[0];for(const suffix of ['', '.json'])await fs.copyFile(first.archive+suffix,path.join(consumer,'vendor',path.basename(first.archive)+suffix));
  await write(path.join(consumer,'package.json'),{
   name:'mono-isolated-consumer',version:'0.0.0',private:true,type:'module',
@@ -78,6 +83,7 @@ try{
 import {Accordion,ActionButton,Badge,Button,Checkbox,Collapsible,Combobox,ConfirmDialog,ContextMenu,DataTable,Dialog,DropdownMenu,IconButton,Notice,NumberField,Page,Pagination,Panel,Popover,Progress,RadioGroup,SelectField,Skeleton,Slider,Spinner,Stack,Tabs,Text,TextField,ThemeProvider,ThemeToggle,Toast,ToastProvider,Tooltip,TooltipProvider,useToast,uiVersion,type AccordionItem,type AccordionProps,type CollapsibleProps,type Column,type ComboboxOption,type ComboboxProps,type ConfirmDialogProps,type DataTableProps,type DataTableSort,type DataTableSorting,type PaginationProps,type PopoverProps,type SelectFieldProps,type CheckboxProps,type CheckboxState,type RadioGroupProps,type TabsItem,type TabsProps,type TooltipProps,type DropdownMenuProps,type ContextMenuProps,type ContextMenuItem,type MenuItem,type NoticeProps,type NumberFieldProps,type SkeletonProps,type SliderProps,type SpinnerProps,type ProgressProps,type ToastProps,type ToastProviderProps,type ToastOptions,type ToastApi} from '@mono-ui/core';
 import packageInfo from '@mono-ui/core/package.json';import '@mono-ui/core/styles.css';import '@mono-ui/core/tokens.css';
 import {Round7Sample} from './round7';
+import {Round8Sample} from './round8';
 const options:SelectFieldProps['options']=[{value:'desktop',label:'桌面应用'},{value:'tools',label:'效率工具'}];
 const choices:RadioGroupProps['options']=[{value:'summary',label:'包内摘要',description:'纵向单选说明'},{value:'locked',label:'包内禁用单选',disabled:true},{value:'detail',label:'包内完整说明'}];
 const checkboxLabel:CheckboxProps['label']='包内复选框';const tipSide:TooltipProps['side']='right';
@@ -171,6 +177,7 @@ return <Page narrow><Panel title="隔离真实包消费测试（非完整应用�
 <TabsSample/>
 <ConfirmSample/>
 <Round7Sample/>
+<Round8Sample/>
 <Dialog open={open} onOpenChange={setOpen} title="消费包 Portal" footer={<ActionButton action="cancel" onClick={()=>setOpen(false)}/>}><Stack gap={4}><TextField label="包内弹窗名称" autoFocus/><SelectField label="包内弹窗类型" value={kind} onValueChange={setKind} options={options}/><PopoverSample prefix="包内弹窗浮层"/><ComboboxSample prefix="包内弹窗搜索"/>{Array.from({length:40},(_,index)=><Text key={index}>包内弹窗长内容 {index+1}</Text>)}</Stack></Dialog>
 </Stack></Panel><Stack gap={5}>{Array.from({length:60},(_,index)=><Text key={index}>包内独立 Page 长内容 {index+1}</Text>)}<Text>消费 Page 末尾</Text></Stack></Page>;}
 createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><TooltipProvider><ToastProvider duration={duration}><Consumer/></ToastProvider></TooltipProvider></ThemeProvider></StrictMode>);\n`);
@@ -184,6 +191,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
   records.push({label:`installed-archive-${label}`,...await checkInstalledArchive(consumer,archive)});
   for(const file of [manifest.exports['.'].import,manifest.exports['.'].types,manifest.exports['./styles.css'],manifest.exports['./tokens.css'],'README.md','docs/API.md','docs/components/Collapsible.md','docs/components/Accordion.md','docs/components/Skeleton.md','docs/components/Tabs.md','docs/components/ConfirmDialog.md','dist/guidelines/DESIGN.md'])await fs.access(path.join(location,file));
   if(round7Capabilities)for(const file of ['docs/components/PathField.md','docs/components/ResizablePanels.md'])await fs.access(path.join(location,file));
+  if(round8Capabilities)await fs.access(path.join(location,'docs/components/TreeView.md'));
   const guidance=await fs.readdir(path.join(location,'dist/guidelines'));
   assert.ok(!guidance.some(name=>/VALIDATION|CHANGED-FILES|CURRENT-POLISH|ui-audit/.test(name)),'Historical reports must not be shipped as consumer guidance');
   const guidelineLinks = await checkGuidelineLinks(location);
@@ -362,6 +370,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
    console.log(`START browser-${label}-${theme}-confirm`);
    await checkConfirm();
    if(round7Capabilities){console.log(`START browser-${label}-${theme}-round7`);records.push({label:`browser-${label}-${theme}-round7`,...await checkRound7Consumer(page)});}
+   if(round8Capabilities){console.log(`START browser-${label}-${theme}-round8`);records.push({label:`browser-${label}-${theme}-round8`,...await checkRound8Consumer(page)});}
    const sortedTable=page.getByRole('table',{name:'包内排序表格',exact:true}),legacyTable=page.getByRole('table',{name:'包内旧表格',exact:true});
    const sortHeader=sortedTable.getByRole('columnheader',{name:/包内名称/}),sortButton=sortHeader.getByRole('button');
    const rowIds=table=>table.locator('tbody tr td:last-child').allTextContents(),defaultOrder=['two-first','ten','two-second'];
@@ -488,9 +497,9 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
   const templateResult=await checkTemplateConsumer({archive:archives[0].archive,npmCli});
   records.push({label:'full-template-consumer',status:templateResult.status,result:path.join(templateResult.base,'output/template-result.json'),version:templateResult.version});
  }
- await write(path.join(out,'package-result.json'),{status:'passed',mode:suppliedArchive?'supplied-archive':'synthetic-a-b',capabilityScope,round7Capabilities,base,consumer,archives,records,protectedFilesUnchanged:true,note:suppliedArchive
-  ?`Supplied archive installed without source alias; ${round7Capabilities?'PathField/ResizablePanels and all prior public API fixtures':'fixed 0.3.0 Tabs/ConfirmDialog and all prior public API fixtures; PathField/ResizablePanels explicitly outside this archive scope'}, runtime uiVersion, exact vendor dependency, lockfile resolved/integrity and SHA-256 checked. Full template and historical release rollback are separate checks.`
-  :'Two isolated test versions of the current source, PathField/ResizablePanels and all prior public API fixtures, and full template generation/install/browser check; no official release or historical rollback claim.'});
+ await write(path.join(out,'package-result.json'),{status:'passed',mode:suppliedArchive?'supplied-archive':'synthetic-a-b',capabilityScope,round7Capabilities,round8Capabilities,base,consumer,archives,records,protectedFilesUnchanged:true,note:suppliedArchive
+  ?`Supplied archive installed without source alias; ${round8Capabilities?'TreeView/PathField/ResizablePanels and all prior public API fixtures':'fixed 0.3.0 Tabs/ConfirmDialog and all prior public API fixtures; PathField/ResizablePanels/TreeView explicitly outside this archive scope'}, runtime uiVersion, exact vendor dependency, lockfile resolved/integrity and SHA-256 checked. Full template and historical release rollback are separate checks.`
+  :'Two isolated test versions of the current source through Round 8, TreeView/PathField/ResizablePanels and all prior public API fixtures, and full template generation/install/browser check; no official release or historical rollback claim.'});
  console.log(`PASS ${suppliedArchive?'supplied tgz public API consumption':'real tgz install → upgrade → rollback'}; results: ${path.join(out,'package-result.json')}`);
 }catch(error){await write(path.join(out,'package-result.json'),{status:'failed',error:error.stack,records});throw error;}
 finally{await browser?.close();preview?.kill();}

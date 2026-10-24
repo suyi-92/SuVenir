@@ -14,6 +14,7 @@ import {FoldingExamples,useFoldingExamples} from './FoldingExamples.js';
 import {TabsExamples,useTabsExamples} from './TabsExamples.js';
 import {ConfirmExamples} from './ConfirmExamples.js';
 import {PathExamples,ResizableExamples,useResourceExamples} from './ResourceExamples.js';
+import {TreeExamples,useTreeExamples} from './TreeExamples.js';
 import {SimulatedContent,type ContentOutcome} from './SimulatedContent.js';
 
 const sections=[['buttons','按钮'],['fields','输入与搜索'],['selection','选择与切换'],['feedback','状态与反馈'],['overlays','提示与浮层'],['display','文字与图标'],['layout','排列与分组'],['data','数据展示']] as const;
@@ -42,6 +43,7 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
  const foldingExamples=useFoldingExamples();
  const tabsExamples=useTabsExamples();
  const resourceExamples=useResourceExamples();
+ const treeExamples=useTreeExamples();
  const [contentOutcome,setContentOutcome]=useState<ContentOutcome>('success');
  const [dismissibleNoticeOpen,setDismissibleNoticeOpen]=useState(false),noticeTrigger=useRef<HTMLButtonElement>(null);
  const [label,setLabel]=useState('继续'),[variant,setVariant]=useState<ButtonVariant>('primary');
@@ -276,6 +278,7 @@ export function ComponentsPage({feedback,notice}:{feedback:(text:string)=>void;n
     <Panel title="SwatchGrid / 语义配色"><SwatchGrid items={[{name:'画布',token:'bg'},{name:'表面',token:'surface'},{name:'弱背景',token:'subtle'},{name:'分隔线',token:'border'},{name:'主要文字',token:'text'},{name:'辅助文字',token:'secondary'},{name:'主要操作',token:'primary'},{name:'成功状态',token:'positive'}]}/></Panel>
    </Stack></section>}
    {category==='layout'&&<section id="lab-layout" className="lab-section" aria-label="排列与分组示例"><Stack gap={5}>
+    <TreeExamples state={treeExamples}/>
     <ResizableExamples state={resourceExamples}/>
     <TabsExamples state={tabsExamples}/>
     <FoldingExamples state={foldingExamples}/>

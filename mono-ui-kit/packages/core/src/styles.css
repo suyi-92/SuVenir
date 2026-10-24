@@ -691,3 +691,27 @@ p,h1,h2,h3,pre { margin:0; }
  .ui-resizable-separator[aria-disabled=true]::before { background:GrayText; }
  .ui-resizable-separator:focus-visible { outline-color:Highlight; }
 }
+
+/* TreeView keeps the selection surface distinct from the keyboard focus ring. */
+.ui-tree { min-width:0; max-width:100%; max-height:360px; overflow:auto; padding:4px; color:var(--ui-text); border:1px solid var(--ui-border); border-radius:var(--ui-radius-sm); background:var(--ui-surface); }
+.ui-tree-item { min-width:0; outline:none; }
+.ui-tree>.ui-tree-item { min-width:280px; }
+.ui-tree-row { display:flex; align-items:flex-start; min-height:var(--ui-control); min-width:220px; gap:var(--ui-space-2); border-radius:var(--ui-radius-sm); padding:7px 8px 7px 0; cursor:default; }
+.ui-tree-row>svg { flex:none; margin-top:3px; color:var(--ui-secondary); }
+.ui-tree-item>.ui-tree-row:hover { background:var(--ui-hover); }
+.ui-tree-item[aria-selected=true]>.ui-tree-row { background:var(--ui-selected); }
+.ui-tree-item:focus-visible>.ui-tree-row,.ui-tree:focus-visible { outline:2px solid var(--ui-focus); outline-offset:-2px; }
+.ui-tree-toggle { display:flex; align-items:center; justify-content:center; flex:none; width:24px; min-height:22px; color:var(--ui-secondary); }
+.ui-tree-toggle[data-tree-toggle] { cursor:pointer; }
+.ui-tree-item[aria-expanded=true]>.ui-tree-row>.ui-tree-toggle>svg { transform:rotate(90deg); }
+.ui-tree-label { min-width:0; overflow-wrap:anywhere; line-height:var(--ui-body-line); font-size:var(--ui-body-font); }
+.ui-tree-group { margin-left:var(--ui-space-5); min-width:0; }
+.ui-tree-item[aria-disabled=true]>.ui-tree-row { color:var(--ui-muted); }
+.ui-tree-item[aria-disabled=true]>.ui-tree-row .ui-tree-toggle { cursor:default; }
+.ui-tree-empty { color:var(--ui-secondary); margin:0; padding:var(--ui-space-4); overflow-wrap:anywhere; font-size:var(--ui-body-font); }
+@media(forced-colors:active) {
+ .ui-tree-item[aria-selected=true]>.ui-tree-row { background:Highlight; color:HighlightText; forced-color-adjust:none; }
+ .ui-tree-item:focus-visible>.ui-tree-row,.ui-tree:focus-visible { outline-color:Highlight; }
+ .ui-tree-item[aria-selected=true]:focus-visible>.ui-tree-row { outline:2px dashed HighlightText; }
+ .ui-tree-item[aria-disabled=true]>.ui-tree-row { color:GrayText; }
+}

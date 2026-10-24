@@ -27,9 +27,9 @@ SuVenir 总根可以容纳多个应用和库，它们分别管理自己的版本
 
 只有当前任务明确包含打包或发布时才生成新发布物；纯文档、整理目录或源码提交不自动运行 `ui:release`、打标签或发布。组件 `.tgz` 与对应 `.json` 按交付需要明确跟踪，不全局忽略；临时依赖和构建缓存按 [FILES.md](FILES.md) 管理。
 
-## 当前第七轮：Unreleased 源码
+## 当前第八轮：Unreleased 源码
 
-PathField/ResizablePanels 与合成资源预览仅进入当前开发源码和 Lab EXE，新增记录写入 CHANGELOG 的 Unreleased。workspace/core/uiVersion/Lab 精确依赖与锁文件继续保持 0.3.0；Lab/模板产品版本仍为 0.1.0。固定 **0.3.0 不含这两个新增接口**，版本标记相同不意味着归档更新。`app:create` 继续消费固定 0.3.0，不能把源码示例直接当作固定包 API。
+第七轮 PathField/ResizablePanels 与第八轮 TreeView、合成资源预览仅进入当前开发源码和 Lab EXE，新增记录写入 CHANGELOG 的 Unreleased。workspace/core/uiVersion/Lab 精确依赖与锁文件继续保持 0.3.0；Lab/模板产品版本仍为 0.1.0。固定 **0.3.0 的能力止于第六轮，不含 PathField、ResizablePanels、TreeView**，版本标记相同不意味着归档更新。`app:create` 继续消费固定 0.3.0，不能把源码示例直接当作固定包 API。
 
 本轮不执行 `ui:release`，不产生新的 releases、不覆盖 0.2.0/0.3.0 及元数据、不打标签、不升级真实应用。当前源码 `test:package` 使用隔离合成 a/b 验证新旧公共接口及安装/升级/回退和三类模板；显式正式 0.3.0 路径只检查其前六轮能力。两种能力范围由独立的新接口夹具明确区分，旧公共消费断言保留；合成升级不充当真实历史兼容证明。历史升级工具未改，本轮不重跑整套真实历史升级回退。原生文件选择、读取和平台权限未新增，未来由应用 adapter 提供。
 

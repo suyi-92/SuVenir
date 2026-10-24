@@ -28,6 +28,8 @@
 
 ## 临时探针与正式回归
 
+第八轮 TreeView 的正式契约夹具与回归位于 `tests/visual-fixtures/treeview.html`、`treeview.tsx`、`tests/e2e/treeview.spec.ts` 和 `tests/e2e/round8-lab.spec.ts`；真实包新增接口夹具为 `tests/package-consumer/round8.tsx` 与 `scripts/package-consumer-round8.mjs`。本轮一次性门禁日志/画面位于 `.local/round-08/`，开发专项与首次失败 trace 位于 `.local/round8-tree-e2e/`；固定归档、旧实施文档及 `.ui-history` 恢复材料保留。
+
 新增材料先判断是否需要持续维护：
 
 - 复现后就结束的一次性脚本和合成数据，放工程根 `.local/<任务名>/`，按需划分 scripts、inputs、output，不在源码树旁再复制一整套工程。

@@ -1,13 +1,17 @@
 # Changelog
 
-## Unreleased — 第七轮路径与可调整双栏
+## Unreleased — 第七轮路径/双栏与第八轮 TreeView
+
+- 新增 TreeView/TreeViewProps/TreeViewNode：稳定唯一非空 ID 的内存树，展开与单选分别受控；方向键和标签前缀仅移焦，Enter/Space/行点击才请求默认动作。父级拒绝或延迟接受时结构和选择外观保持实际参数值。
+- 禁用沿祖先继承，仍可聚焦发现；不可选分组可切换展开且不禁用后代。隐藏选择保留，空/冲突 ID 显示命名空态且不触发业务回调；真实 DOM roving 入口及动态数据焦点回退只在树拥有焦点时生效。
+- Lab 在“排列与分组”新增“树形资源浏览”：复用 ResizablePanels 与只读 PathField，预览从已接受 ID 派生，分类切换保留独立会话状态；控制面板与正式回归覆盖拒绝、删除、替换和空树恢复。当前源码真实合成包增加第八轮公开入口消费，固定包继续只验证前六轮。
 
 - 新增 PathField/PathFieldProps，组合 TextField 与共享 IconButton。受控原始字符串直接参与原生表单，清除后按焦点归属回到输入；disabled/readOnly/busy 限制修改入口，busy 保留表单值。公共层只发选择请求，不执行平台或文件操作。
 - 新增 ResizablePanels/ResizablePanelsProps/ResizablePanelsSize：LTR 左右双栏，主栏尺寸为扣除分隔条后宽度的百分比；受控请求或非受控初值，拖动/键盘、接受后的一次完成与取消清理，两槽持续挂载。
 - Lab 使用明确标注的模拟选择器与合成资源预览，成功、取消、失败重试、请求代次/目标/外部更新防护只属于应用会话。切分类保留已接受路径和比例，不写用户存档。
 - 修稳 R6-1～R6-3：Confirm 测试动作前暂停时钟，Select 夹具暂停真实退出动画并正常 finish，Combobox 在候选关闭时设置 reset 准备值；保留原断言，不改变已发布组件行为。
 
-本节仅为未发布源码。版本标记与依赖关系保持 0.3.0；固定 0.3.0 不包含 PathField/ResizablePanels，0.2.0/0.3.0 归档和元数据保持原字节。未发布新包或升级消费项目。
+本节仅为未发布源码。版本标记与依赖关系保持 0.3.0；固定 0.3.0 不包含 PathField/ResizablePanels/TreeView，0.2.0/0.3.0 归档和元数据保持原字节。未发布新包或升级消费项目。
 
 ## 0.3.0 — 内部固定版本交付（2026-10-23）
 
