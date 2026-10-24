@@ -4,6 +4,8 @@
 
 先读 [最新实际验证与限制](docs/VALIDATION.md)，再读目标目录的 AGENTS 和专题文档。历史执行结果只在 [VALIDATION-HISTORY.md](docs/VALIDATION-HISTORY.md) 查阅；不要把旧截图、报告或包清单当成当前状态。
 
+当前维护源码为 **0.4.1（未归档）**，仅修补 TaskList 整批替换任务的焦点回退。源码版本、uiVersion、Lab 精确依赖和 workspace/锁文件同步，Lab/模板产品版本仍为 0.1.0。已固定 0.4.0 及旧归档/元数据保留；本次没有生成新组件发布包，创建应用需显式选择已有归档。下面第九轮描述保留当时的交付范围与版本关系。
+
 第九轮新增 **TaskList 受控任务快照/动作请求** 与 **LogView 纯文本日志/阅读暂停/锚点保持**，并以内部固定 **0.4.0** 汇总第七至九轮桌面能力（另含 PathField、ResizablePanels、TreeView）与全部保留能力。版本关系同步到 0.4.0，Lab/模板产品版本独立保持 0.1.0。旧固定 **0.3.0** 只包含前六轮，**0.2.0** 保持自己的历史能力；旧归档、元数据和恢复材料保留。实际门禁、归档验收及正式 EXE/NSIS 结果见最新验证记录。完成后停止，等待最终源码复核，不开展下一轮。
 
 用户查看“组件实验室 → 状态与反馈 → 模拟批处理任务与日志”及“版本与交接”。任务执行、有限日志缓存、过滤与剪贴板适配属于 Lab；公共层只展示快照和请求交互。离开示例会停止模拟，回来显示初始任务，不写用户存档。树示例继续位于“排列与分组”，保留原有会话规则。接口见 [TaskList](packages/core/docs/components/TaskList.md)、[LogView](packages/core/docs/components/LogView.md) 与 [TreeView](packages/core/docs/components/TreeView.md)。

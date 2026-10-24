@@ -46,6 +46,7 @@ function Contract(){
    <Button onClick={()=>setTasks(old=>old.filter(task=>task.id!=='running'))}>删除运行</Button>
    <Button onClick={()=>setTasks(old=>old.filter(task=>task.id!==' spaced '))}>删除末行</Button>
    <Button onClick={()=>setTasks([])}>清空任务</Button>
+   <Button onClick={()=>setTasks([{...initial[0]!,id:'new-first',title:'新批次首任务'},{...initial[1]!,id:'new-second',title:'新批次末任务'}])}>整批替换任务</Button>
    <Button onClick={()=>{locks.current.clear();setTasks(initial);}}>恢复任务</Button>
    <Button onClick={()=>setTasks(old=>[...old].reverse())}>外部倒序</Button>
    <Button onClick={()=>update('running',{progress:{value:65}})}>进度更新</Button>

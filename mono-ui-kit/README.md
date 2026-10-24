@@ -4,7 +4,7 @@ SuVenir 总根下的内部共享 UI 工程，包含 React / TypeScript 组件包
 
 上层组织见 [SuVenir README](../README.md)，开发约定见 [AGENTS.md](AGENTS.md)。当前阶段看 [START_HERE.md](START_HERE.md)；实际执行过的检查及限制统一在 [docs/VALIDATION.md](docs/VALIDATION.md) 维护，不在本页重复列通过状态。
 
-第九轮交付目标为内部固定组件 **0.4.0**：保留前六轮能力，汇总 PathField、ResizablePanels、TreeView，并新增 TaskList 与 LogView。新组合入口为“组件实验室 → 状态与反馈 → 模拟批处理任务与日志”；交付状态、实际归档和门禁结果以 [验证记录](docs/VALIDATION.md) 为准。旧固定 0.3.0 的能力仍止于第六轮，0.2.0/0.3.0 归档原样保留；独立应用需明确选择或升级到新包。公共能力见 [API](packages/core/docs/API.md)。
+当前维护源码为 **0.4.1（未归档）**，修补 TaskList 整批替换任务 ID 时的焦点回退；已固定的 **0.4.0** 保留第七至九轮 PathField、ResizablePanels、TreeView、TaskList、LogView 及前六轮能力，归档与元数据不变。独立应用仍须明确选择已有包；0.4.1 归档生成前，创建应用需显式传入现有 0.4.0 包路径。组合入口为“组件实验室 → 状态与反馈 → 模拟批处理任务与日志”；实际检查见 [验证记录](docs/VALIDATION.md)，公共能力见 [API](packages/core/docs/API.md)。旧固定 0.3.0 的能力止于第六轮，0.2.0/0.3.0 归档原样保留。
 
 ## Computer Use 使用限制
 

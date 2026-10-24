@@ -4,7 +4,7 @@
 
 - [TaskList](components/TaskList.md)：公开 `TaskList/TaskListProps/TaskListItem/TaskStatus/TaskAction`。必填 `label/tasks`，可选 `onAction/emptyMessage`；稳定唯一非空任务 ID，快照包含 `title/status/description?/progress?/error?/actions?/disabled?/pendingAction?`。状态为 queued/running/succeeded/failed/cancelled，动作 cancel/retry/view。空或重复 ID 呈现可恢复的命名无效空态，不改输入、不发业务回调。
   只有有回调且状态允许并被 actions 授予的动作可用：等待/执行可取消，失败/取消可重试，全部状态可查看；disabled 全禁用，pending 只禁取消/重试，查看仍可用。点击只请求，不推测 Promise 或更新任务、不内锁；调用方先同步占用操作身份再公布 pending。错误由调用方持续保留。Progress 复用有限值/max/夹取规则，等待/进行中未知进度有不确定指示，终态未知不动画、不编造 100%，100% 不自动完成。
-  命名原生列表/稳定行，普通 Tab 操作；行 `tabIndex=-1` 仅程序回退。只有更新前本行操作拥有焦点且该动作失效/移除时回同行；整行删除按旧顺序下一存续、上一存续、命名空态回退，外部新焦点优先。普通 tick/重排/受控拒绝不移焦，卸载不延迟回焦。内部 Spinner 装饰、Notice 不播报，列表无整块 live/busy；应用提供一处离散任务摘要。纳入内部 0.4.0。
+  命名原生列表/稳定行，普通 Tab 操作；行 `tabIndex=-1` 仅程序回退。只有更新前本行操作拥有焦点且该动作失效/移除时回同行；整行删除按旧顺序下一存续、上一存续回退，无旧任务存续时回到第一条新任务，列表为空时回到命名空态，外部新焦点优先。普通 tick/重排/受控拒绝不移焦，卸载不延迟回焦。内部 Spinner 装饰、Notice 不播报，列表无整块 live/busy；应用提供一处离散任务摘要。组件纳入内部 0.4.0，整批替换回退修补自 0.4.1 源码提供，旧归档不变。
 
 - [LogView](components/LogView.md)：公开 `LogView/LogViewProps/LogEntry`。必填 `label/streamKey/entries/follow/onFollowChange`，可选 `discardedCount/emptyMessage`。条目为 `{id,timestamp,level:'debug'|'info'|'warning'|'error',message}`；同流非空唯一稳定 ID，顺序和时间字符串照传，正文为保留换行的纯文本，不解释 HTML/ANSI/链接。输入应由应用有界维护，以 500 条代表规模；无第二份历史缓存、虚拟化或隐式显示裁剪。无效 ID 显示可恢复说明，不发 follow 清理请求。
   `follow` 允许自动跟随，内部阅读暂停保护历史位置。初次 true 测量到底、false 顶部暂停；正常追加只在更新前近底（固定 4px）、follow=true 且无阅读暂停时到底。真实用户上翻立即暂停并只请求一次 false；父级拒绝并继续重传 true 不解除、不反复请求。稳定“回到最新”按钮在 true 时显式解除内部暂停，在 false 时只请求 true，接受前不跳；已接收 false→true 才是外部恢复。手动滚到底本轮仍暂停。暂停按钮仅请求 false，拒绝时不假装已接受。

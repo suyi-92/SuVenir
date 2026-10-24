@@ -13,7 +13,7 @@ async function freeze(page:Page){const now=new Date('2026-10-24T05:00:00Z');awai
 test('all task states use controlled text, Progress rules and allowed action intersection',async({page})=>{
  await page.goto(fixture());await expect(list(page)).toHaveCount(1);await expect(list(page).getByRole('listitem')).toHaveCount(6);
  await expect(list(page).getByRole('listitem',{name:'同名任务',exact:true})).toHaveCount(2);
- for(const [id,status] of [['queued','等待中'],['running','进行中'],['succeeded','已完成'],['failed','失败'],['cancelled','已取消']])await expect(task(page,id).locator('.ui-task-status')).toHaveText(status);
+ for(const [id,status] of [['queued','等待中'],['running','进行中'],['succeeded','已完成'],['failed','失败'],['cancelled','已取消']] as const)await expect(task(page,id).locator('.ui-task-status')).toHaveText(status);
  for(const id of ['queued','running']){await expect(action(page,id,'取消')).toBeEnabled();await expect(action(page,id,'重试')).toHaveCount(0);}
  for(const id of ['failed','cancelled']){await expect(action(page,id,'重试')).toBeEnabled();await expect(action(page,id,'取消')).toHaveCount(0);}
  await expect(task(page,'succeeded').getByRole('button')).toHaveCount(1);await expect(action(page,'succeeded','查看日志')).toBeEnabled();
@@ -71,6 +71,26 @@ test('row removal chooses next old survivor, previous survivor, then named empty
  await page.goto(fixture());await action(page,'queued','取消').focus();await retained(page,'删除队列');await expect(task(page,'running')).toBeFocused();
  await retained(page,'删除运行');await expect(task(page,'succeeded')).toBeFocused();await task(page,' spaced ').focus();await retained(page,'删除末行');await expect(task(page,'cancelled')).toBeFocused();
  await retained(page,'清空任务');await expect(page.getByRole('group',{name:'契约任务',exact:true})).toBeFocused();await expect(page.getByRole('group',{name:'契约任务',exact:true})).toHaveText('没有合成任务');await expect(requests(page)).toHaveText('[]');
+});
+
+test('replacing all task IDs restores owned button or row focus to the first new task without callbacks',async({page})=>{
+ const errors:string[]=[];page.on('pageerror',error=>errors.push(error.message));
+ await page.goto(fixture());
+ for(const source of ['button','row']){
+  if(source==='button')await action(page,'queued','取消').focus();else await task(page,'running').focus();
+  await retained(page,'整批替换任务');
+  await expect(list(page).getByRole('listitem')).toHaveCount(2);await expect(task(page,'new-first')).toBeFocused();
+  await expect(task(page,'new-first')).toHaveAccessibleName('新批次首任务');await expect(task(page,'new-second')).toBeVisible();
+  await expect(page.locator('[data-task-empty]')).toHaveCount(0);await expect(requests(page)).toHaveText('[]');await expect(page.getByLabel('接受记录')).toHaveText('[]');
+  await retained(page,'恢复任务');
+ }
+ expect(errors).toEqual([]);
+});
+
+test('replacing all task IDs preserves focus and text in an external input without callbacks',async({page})=>{
+ await page.goto(fixture());const field=page.getByLabel('任务外字段',{exact:true});await field.fill('正在编辑');
+ await retained(page,'整批替换任务');await expect(list(page).getByRole('listitem')).toHaveCount(2);
+ await expect(field).toBeFocused();await expect(field).toHaveValue('正在编辑');await expect(requests(page)).toHaveText('[]');await expect(page.getByLabel('接受记录')).toHaveText('[]');
 });
 
 test('ordinary rerenders, progress ticks, other rows and reorder retain focused button and node identity',async({page})=>{

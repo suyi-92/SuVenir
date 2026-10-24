@@ -5,6 +5,8 @@
 API 见 docs/API.md；构建后的版本规范快照在 dist/guidelines。
 此包 private=true；通过内部 .tgz 使用，不向公共注册表发布。
 
+当前维护源码为 0.4.1（未归档），修补 TaskList 在全部任务 ID 被替换且新列表非空时回焦第一条新任务；外部焦点保护保持原有行为。已固定 0.4.0 及更早归档和元数据保留，本次不生成新组件发布包，独立应用不自动升级。
+
 0.3.0 汇总内容 Tabs、ConfirmDialog、数值与搜索字段、小型浮层、受控折叠和装饰占位等兼容能力，具体边界见 [公共 API](docs/API.md) 与 [变更记录](CHANGELOG.md)。旧 0.2.0 归档保持不变，独立应用须显式升级；产品版本与组件版本分别管理。
 
 0.4.0 汇总第七轮 PathField/ResizablePanels、第八轮 [TreeView](docs/components/TreeView.md) 和第九轮 [TaskList](docs/components/TaskList.md)/[LogView](docs/components/LogView.md)。树的展开/单选、任务快照/操作请求与日志数据/自动跟随均有清楚的受控边界。任务执行、500 条等容量策略、筛选、复制、持久化和平台适配由应用管理；本包不包含 scheduler、终端、ANSI 或虚拟化。LogView 的输入须有界，以 500 条代表规模验收，不承诺无限日志性能。

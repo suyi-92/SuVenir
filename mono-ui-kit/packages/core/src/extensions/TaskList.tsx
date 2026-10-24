@@ -62,7 +62,7 @@ class TaskFocusBoundary extends React.Component<FocusProps,Record<string,never>,
   let targetId=survives?snapshot.id:undefined;
   if(targetId===undefined){
    const position=snapshot.ids.indexOf(snapshot.id),ids=new Set(this.props.ids);
-   targetId=snapshot.ids.slice(position+1).find(id=>ids.has(id))??snapshot.ids.slice(0,position).reverse().find(id=>ids.has(id));
+   targetId=snapshot.ids.slice(position+1).find(id=>ids.has(id))??snapshot.ids.slice(0,position).reverse().find(id=>ids.has(id))??this.props.ids[0];
   }
   const target=targetId===undefined?root.querySelector<HTMLElement>('[data-task-empty]'):Array.from(root.querySelectorAll<HTMLElement>('[data-task-id]')).find(row=>row.dataset.taskId===targetId);
   if(target?.isConnected&&!target.closest('[hidden],[inert]'))target.focus({preventScroll:true});

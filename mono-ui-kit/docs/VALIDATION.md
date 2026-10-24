@@ -1,6 +1,29 @@
 # 当前验证状态
 
-## 2026-10-24 · 第九轮：TaskList、LogView 与内部固定 0.4.0（最新实际执行）
+## 2026-10-24 · 0.4.1 维护源码：TaskList 整批替换焦点回退（最新实际执行）
+
+从 `main / 79ce836` 开始，fetch 后与 origin/main 同步。只修补 TaskList 的一个回退分支：更新前焦点属于旧任务按钮或行容器，旧顺序中没有任务存续、但新列表非空时，回到第一条新任务；新列表为空时继续使用命名空态。原有后继/前驱优先级、焦点归属和提交期间外部新焦点保护保留，无新公共接口或动作回调。没有改动任务执行、日志或 Lab 固定任务 ID 模型。
+
+core/workspace/uiVersion/Lab 精确 core 依赖与锁文件同步至 **0.4.1（未归档）**，Lab/模板产品版本仍为 0.1.0。API、CHANGELOG、接手入口和“版本与交接”区分维护源码与固定 0.4.0。没有执行 ui:release、组件发布、打标签或升级真实消费项目；创建应用需显式选择已有归档。已有根目录 Prompt 与 packages/core/.ui-history 保留，不纳入本次提交。
+
+| 本轮实际检查 | 结果与证据 |
+| --- | --- |
+| 修补前复现 | 新增整批替换回归失败：第一条新任务未获焦；外部输入框对照通过。失败日志和 trace 保留在 [本地输出](../.local/task-list-focus/output/regression-before.log)。 |
+| TaskList 与 Lab 组合 | **34/34**，包含 TaskList **22/22**（新增按钮/行容器整批替换与外部输入框对照）和 Lab **12/12**；旧行删除、空态、外部提交焦点与取消/重试/日志行为保留。[日志](../.local/task-list-focus/output/task-list-lab.log) |
+| 明暗实际应用 | `current-ui.spec.ts` **20/20**，覆盖列表、详情、设置、弹窗及焦点行为；使用隔离浏览器数据。[日志](../.local/task-list-focus/output/current-ui.log) |
+| verify / strict | 两者退出 **0**；core/Lab 类型检查、**116/116 Node**、组件与 Vite 构建、**26** 包内规范链接通过。[verify](../.local/task-list-focus/output/verify.log)、[strict](../.local/task-list-focus/output/ui-strict.log) |
+| 夹具与回归严格类型 | 退出 **0**。额外检查首轮暴露原有状态映射数组的 tuple 推断问题，仅补 `as const`，未改断言或运行行为。[最终日志](../.local/task-list-focus/output/fixture-typecheck-final.log) |
+| 版本、文档与 diff | 维护版本关系一致；**7** 份维护文档的 **62** 个本地链接目标存在，六个旧归档摘要一致；`git diff --check` 通过。[检查](../.local/task-list-focus/output/final-check.log) |
+| Windows 正式构建 | `npm.cmd run desktop:build` 退出 **0**，Rust release **20.67s**，正式路径 EXE 与 NSIS x64 均晚于本轮开始更新时间。构建前未发现工程桌面实例，无需终止进程。[日志](../.local/task-list-focus/output/desktop-build.log)、[时间与摘要](../.local/task-list-focus/output/desktop-artifacts.json) |
+
+- [正式 EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe)：9,070,592 字节，2026-10-24 14:50:17 +08:00，SHA-256 `6b9a17782d680a5cb92f1740965fce75e12d7101cc9f46af6b0b4f75ff9406b3`。
+- [NSIS 安装包](<../apps/ui-lab/src-tauri/target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>)：2,068,277 字节，2026-10-24 14:50:20 +08:00，SHA-256 `8f9999fbf23fc3b8210ccc206635db68d3593341ec9274636ffb7c15c6a04155`。
+
+0.2.0/0.3.0/0.4.0 的 tgz 与元数据共六个文件，构建后与本轮开工 SHA-256 均一致；正式 0.4.0 不包含本次修补。未重跑完整 E2E 或真实包消费/历史升级，未启动 EXE、使用 Computer Use 或执行原生 WebView2/读屏器/DPI/安装卸载验收。保留既有 Vite 大 chunk、STATIC_VCRUNTIME 和 __TAURI_BUNDLE_TYPE 警告，未升级依赖。
+
+用户查看 **组件实验室 → 状态与反馈 → 模拟批处理任务与日志** 及 **版本与交接**；整批换 ID 边界通过公开 TaskList 夹具验证，当前 Lab 三个固定 ID 不会触发该场景。本次为局部维护，不开展组件扩充。
+
+## 2026-10-24 · 第九轮：TaskList、LogView 与内部固定 0.4.0（此前实际执行）
 
 从 **main / 290efcd00c0ee20b855ae8c734e42f4232da5a5a** 开始，初始 fetch 后与 origin/main 同步。保留总根所有轮次 Prompt、旧规划/实施文档、0.2.0/0.3.0 固定归档、已有 .ui-history 和真实消费项目。本轮只提交 mono-ui-kit 相关源码、工具、回归、文档与新内部归档；最终提交 SHA、标题及推送核对结果见 Git 与本轮交付消息。没有确认的前置产品缺陷；完整回归暴露的旧 Select 测试准备问题按下文最小修正。
 
