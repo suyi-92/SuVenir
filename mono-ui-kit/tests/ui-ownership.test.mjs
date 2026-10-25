@@ -73,3 +73,20 @@ test('unknown, mismatched and future identities stay unconfirmed and independent
  const cap=await resolveUiCapabilities(fileURLToPath(new URL('../templates/desktop',import.meta.url)));
  assert.equal(cap.scrollArea,'unsupported');assert.match(cap.identity,/0\.3\.0/);
 });
+
+test('a corrupt local installed manifest stays unconfirmed instead of claiming the known archive is not installed',async t=>{
+ const root=await consumer(t,'file:vendor/mono-ui-core-0.4.0.tgz','0.4.0');
+ await fs.writeFile(path.join(root,'node_modules/@mono-ui/core/package.json'),'{invalid');
+ const cap=await resolveUiCapabilities(root);
+ assert.equal(cap.scrollArea,'unknown');assert.match(cap.reason,/manifest cannot be parsed:.*SyntaxError/);assert.doesNotMatch(cap.identity+' '+cap.reason,/not installed|no local installed package/);
+ assert.match(scan('<div className="preview ui-scroll-area"/>','.preview{overflow:auto}',cap)[0].message,/unconfirmed/);
+});
+
+test('a local manifest read failure is reported without treating it as an absent installation',async t=>{
+ const root=await consumer(t,'file:vendor/mono-ui-core-0.4.0.tgz','0.4.0'),manifest=path.join(root,'node_modules/@mono-ui/core/package.json');
+ // A directory at the manifest path gives a deterministic read error on Windows
+ // and Linux, without relying on user privileges or changing permissions.
+ await fs.unlink(manifest);await fs.mkdir(manifest);
+ const cap=await resolveUiCapabilities(root);
+ assert.equal(cap.scrollArea,'unknown');assert.match(cap.reason,/manifest cannot be read:.*EISDIR/);assert.doesNotMatch(cap.identity+' '+cap.reason,/not installed|no local installed package/);
+});

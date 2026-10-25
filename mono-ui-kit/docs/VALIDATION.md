@@ -1,6 +1,31 @@
 # 当前验证状态
 
-## 2026-10-25 · 共享生命周期边界收尾（最新实际执行）
+## 2026-10-25 · 键盘重开与消费清单诊断收尾（最新实际执行）
+
+从 `main / 977eea72374c94f1e3eb8bf61ea1f00a341e4f52` 接手，开工及提交准备时实际 fetch 均确认 `origin/main` 未前进；读取适用约定后只修复两项复核缺口。维护源码仍为 **0.4.1 未归档**，Lab/模板产品版本仍为 0.1.0。完整工作台业务、父子 Portal 归属、keepMounted 草稿/FormData/reset、返回目标算法、依赖、锁文件、版本元数据、旧固定归档与真实消费项目均未改，没有组件发布或打标签；总根三份未跟踪执行文件保留在本轮提交范围外。
+
+- **先复现再修复**：原代码上新增的两条键盘回归均在内部焦点断言失败；真实 Enter 的 click.isTrusted=true，旧面板仍连接、closed/inert 且退出动画运行。损坏安装 JSON 回归也失败，实测返回 unsupported。原始 [键盘日志](../.local/keyboard-reopen-closure/output/keyboard-before.log) 与 [诊断日志](../.local/keyboard-reopen-closure/output/ownership-before.log) 保留。
+- **共享模态焦点**：`useModalFocus` 只调整入口激活身份的生命周期，避免捕获阶段 microtask 早于 React 的打开提交清除身份。未产生打开/拒绝打开在事件任务结束时失效，接受打开后用于现有内部焦点修复并清除，新的 focusin 使旧身份失效；没有延迟业务 open 或新增定时 focus。Dialog 恢复有效初始控件，ConfirmDialog 仍取消优先、busy 时面板；最终真实 B 回焦及外部字段后的程序重开保护保留。
+- **消费诊断**：工程/模板脚本保持逐字一致。只有真正 ENOENT 可按明确旧固定声明兜底“不支持、未安装”；JSON 损坏和读取异常均为 unknown，并保留解析/读取原因。新增损坏 JSON 与目录占据清单路径的 EISDIR 回归，不改权限；旧固定正常/未安装、未知、支持、锁冲突和正常旧页面断言保留，模板说明同步收紧。
+
+| 本轮最终检查 | 实际结果 |
+| --- | --- |
+| `npm.cmd run verify` | 退出 **0**；core/Lab 类型、**146/146 Node**、组件与应用构建、26 个包内规范链接通过。[日志](../.local/keyboard-reopen-closure/output/verify.log) |
+| `node scripts/check-ui.mjs --strict` | 退出 **0**；workspace 支持、固定旧模板未安装时不支持的分类正确。受影响 E2E/夹具独立继承 strict/noUncheckedIndexedAccess 的 TypeScript 检查退出 **0**，`git diff --check` 通过。[严格检查](../.local/keyboard-reopen-closure/output/ui-strict.log) |
+| `npm.cmd run test:e2e -- --workers=4` | **834/834（4.5m）**，退出 **0**，无重试或跳过。原 **15+23** 项共享断言保留，新增两类模态各一条真实 Enter 与一条激活失效/外部新焦点回归。开发侧修复后先定向 **54/54**，补齐激活生命周期后新入口专项 **4/4**；最终以上述全量为准。[全量](../.local/keyboard-reopen-closure/output/e2e.log)、[入口专项](../.local/keyboard-reopen-closure/output/entry-lifetime.log) |
+| 完整工作台 | 全量继续包含 **14/14** 专项：资源→配置→任务→JSON/Markdown 结果、跨页/跨项目执行、存档保护、失败重试、运行中归档/删除限制、日志与剪贴板身份。业务源码未改。 |
+| `npm.cmd run test:package` | 退出 **0**；当前源码合成 tgz **A→B→A** 实际安装、生产构建及明暗浏览器通过，每阶段保留原断言并增加两类模态退出中的真实 Enter、内部初始焦点与最终 B 回焦；普通/中文/含单引号三类完整模板流程、26 个包内规范链接及受保护版本/锁/旧归档检查通过。结果 `protectedFilesUnchanged=true`。这是当前源码合成包回退，不是历史固定包全能力验收。[日志](../.local/keyboard-reopen-closure/output/package.log) |
+| `npm.cmd run desktop:build` | 最终退出 **0**；Rust release **14.20s**，EXE/NSIS 均晚于 **12:59:57 +08:00** 重跑开始。两次核对 PID/完整路径均未发现需关闭的本工程桌面实例。首次 EXE 编译成功但 NSIS 固定工具下载报 `protocol: http response missing version`、退出 1；用 curl 下载同版本 NSIS 与插件，核对其 SHA-1 与已安装 Tauri CLI 2.8.4 内置校验值一致，补齐缺失工具缓存后按原命令成功重跑，未改依赖或构建配置。[最终构建](../.local/keyboard-reopen-closure/output/desktop-build.log)、[首次失败](../.local/keyboard-reopen-closure/output/desktop-build-first-failed.log)、[工具校验](../.local/keyboard-reopen-closure/output/nsis-cache-repair.json)、[产物时间与 SHA-256](../.local/keyboard-reopen-closure/output/desktop-artifacts.json) |
+
+正式 [EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe)：**9,097,216 字节 / 2026-10-25 13:00:13 +08:00**，SHA-256 `165583903d1864560f24cd84cc37c383e1f27c93f9624f985c22c074375b3e0e`。正式 [NSIS x64 安装包](<../apps/ui-lab/src-tauri/target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>)：**2,093,324 字节 / 13:00:16 +08:00**，SHA-256 `5850d9dcffff88231198e7336a32714f9bae8271c2ad57ce90ffad1adcc0e407`。产物沿用忽略规则，不提交 target、安装包或临时日志；上述 `.local` 证据只在本机可用，不是 GitHub 公开附件。
+
+本轮浏览器为 Windows x64 无界面 **Chromium 140.0.7339.186**。关键夹具使用 zh-CN、Asia/Singapore、1280×880、正常动画；全量保留明暗、窄窗口、reduced-motion 与 forced-colors 原有设置。入口用 includeHidden 定位以免等待退出期的 ARIA 隐藏解除；实际激活使用真实 Enter，捕获只读观察旧节点/动画，没有 force click、合成 click 或注入修复 CSS/DOM，没有新增截图归档。
+
+未使用 Computer Use，未启动 EXE 做交互验收。**Windows WebView2 原生交互、系统 DPI/原生最小窗口、真实输入法、读屏器、NSIS 安装卸载及签名未验证**；其他浏览器未实测。大 chunk、Node 弃用/颜色、STATIC_VCRUNTIME 和 NSIS bundler-type 既有警告保留。构建通过不代表安装链路或视觉获批。
+
+请查看正式 EXE 的 **所有项目 → 新建项目/打开工作区 → 资源 → 处理配置 → 任务与结果**；保留完整工作台和组件实验室，视觉继续由用户确认。本轮两项范围与交付门禁完成后停止，不扩大改造。
+
+## 2026-10-25 · 共享生命周期边界收尾（此前实际执行）
 
 从 `main / 5e3bac14b328ea74d82c2877d0f950a3f506b835` 接手，实际 fetch 后确认当时 `origin/main` 与复核基线一致；读取总根、工程、core、Lab、模板约定后做增量修复。上一轮共享一致性成果与完整工作台保留。维护源码仍为 **0.4.1 未归档**，Lab/模板产品版本仍为 0.1.0；没有改依赖、锁文件、版本元数据、旧固定归档、真实消费项目或业务存档格式，没有组件发布或打标签。
 

@@ -24,7 +24,8 @@ export async function resolveUiCapabilities(project){
   if(!spec)return unknown('no declared @mono-ui/core dependency');
   const declared=fixedVersion(spec);
   let installed;
-  try{installed=await readJson(path.join(location,'package.json'));}catch{
+  try{installed=await readJson(path.join(location,'package.json'));}catch(error){
+   if(error.code!=='ENOENT')return unknown(`declared ${spec}; local installed package manifest cannot be ${error instanceof SyntaxError?'parsed':'read'}: ${error.name}: ${error.message}`);
    if(legacy(declared))return {scrollArea:'unsupported',identity:`@mono-ui/core ${declared} (declared ${spec}; not installed)`,reason:'this fixed archive predates ui-scroll-area'};
    return unknown(`declared ${spec}; no local installed package to verify`);
   }

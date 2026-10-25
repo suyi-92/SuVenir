@@ -33,19 +33,27 @@ export function useModalFocus(open:boolean,content:RefObject<HTMLDivElement|null
  },[content,focusContent]);
  useLayoutEffect(()=>{
   const doc=content.current?.ownerDocument??document;
+  const focused=()=>{openingEntry.current=null;if(!open)remember();};
+  doc.addEventListener('focusin',focused);
   if(open){
-   remember();repair();const frame=doc.defaultView?.requestAnimationFrame(repair);
-   return()=>{if(frame!==undefined)doc.defaultView?.cancelAnimationFrame(frame);};
+   remember();repair();const frame=doc.defaultView?.requestAnimationFrame(()=>{repair();openingEntry.current=null;});
+   return()=>{if(frame!==undefined)doc.defaultView?.cancelAnimationFrame(frame);doc.removeEventListener('focusin',focused);openingEntry.current=null;};
   }
   // Capture a real new entrance before React mounts/autoFocuses its children.
   // Body, exiting surfaces and hidden fields cannot overwrite this identity.
+  let expiry:ReturnType<typeof setTimeout>|undefined;
   const clicked=(event:MouseEvent)=>{
    if(!event.isTrusted)return;
-   remember();openingEntry.current=doc.activeElement instanceof HTMLElement?doc.activeElement:null;
-   queueMicrotask(()=>{openingEntry.current=null;});
+   remember();const target=doc.activeElement;
+   openingEntry.current=target instanceof HTMLElement&&isUsableFocusTarget(target)?target:null;
+   // A capture-phase microtask precedes React's delegated click/commit. Expire
+   // unhandled/refused activation at the dispatch task boundary instead; an
+   // accepted open cancels expiry and consumes it during focus repair above.
+   if(expiry!==undefined)clearTimeout(expiry);
+   expiry=setTimeout(()=>{openingEntry.current=null;},0);
   };
-  doc.addEventListener('focusin',remember);doc.addEventListener('click',clicked,true);
-  return()=>{doc.removeEventListener('focusin',remember);doc.removeEventListener('click',clicked,true);};
+  doc.addEventListener('click',clicked,true);
+  return()=>{doc.removeEventListener('focusin',focused);doc.removeEventListener('click',clicked,true);if(expiry!==undefined)clearTimeout(expiry);if(!current.current.open)openingEntry.current=null;};
  },[open,content,remember,repair]);
  const onOpenAutoFocus=useCallback((event:AutoFocusEvent)=>{
   event.preventDefault();if(!current.current.open)return;

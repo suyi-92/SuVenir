@@ -3,7 +3,7 @@ import {createRoot} from 'react-dom/client';
 import {ActionButton,Button,Collapsible,Combobox,ConfirmDialog,ContextMenu,Dialog,DropdownMenu,Inline,NumberField,Page,Panel,Popover,SelectField,Stack,Text,TextArea,TextField,ThemeProvider,ToastProvider,useToast} from '@mono-ui/core';
 import '@mono-ui/core/styles.css';
 
-declare global {interface Window {consistency:{open:(target:string)=>void;update:(target:string)=>void;close:()=>void;requestClose:()=>void;busy:(busy:boolean)=>void;error:(error:string)=>void;fold:(open:boolean)=>void;requestFold:()=>void;reject:(reject:boolean)=>void;rejectChild:(reject:boolean)=>void;entrance:(state:'normal'|'disabled'|'removed'|'hidden')=>void}}}
+declare global {interface Window {consistency:{open:(target:string)=>void;update:(target:string)=>void;close:()=>void;requestClose:()=>void;busy:(busy:boolean)=>void;error:(error:string)=>void;fold:(open:boolean)=>void;requestFold:()=>void;reject:(reject:boolean)=>void;rejectChild:(reject:boolean)=>void;rejectOpening:(reject:boolean)=>void;entrance:(state:'normal'|'disabled'|'removed'|'hidden')=>void}}}
 function AsyncChild(){
  const [value,setValue]=useState('初始内部状态');
  useEffect(()=>{const update=()=>setValue('内部异步已更新');window.addEventListener('consistency-child',update);return()=>window.removeEventListener('consistency-child',update);},[]);
@@ -15,9 +15,10 @@ function Contract(){
  const [choice,setChoice]=useState('option-1'),[popover,setPopover]=useState(false),[fieldState,setFieldState]=useState('normal');
  const [foldedOpen,setFoldedOpen]=useState(false),[foldedPopup,setFoldedPopup]=useState(false),[draft,setDraft]=useState('初始浮层草稿'),[reject,setReject]=useState(false),[rejectChild,setRejectChild]=useState(false),[sibling,setSibling]=useState(false),[nested,setNested]=useState(false);
  const [entrance,setEntrance]=useState<'normal'|'disabled'|'removed'|'hidden'>('normal');
+ const [rejectOpening,setRejectOpening]=useState(false);
  const close=()=>{setOpen(false);setTarget(null);setError('');setBusy(false);};
- const show=(value:string)=>{setTarget(value);setOpen(true);};
- window.consistency={open:show,update:setTarget,close,requestClose:()=>{if(!reject)close();},busy:setBusy,error:setError,fold:setFoldedOpen,requestFold:()=>{if(!reject)setFoldedOpen(false);},reject:setReject,rejectChild:setRejectChild,entrance:setEntrance};
+ const show=(value:string)=>{if(!rejectOpening){setTarget(value);setOpen(true);}};
+ window.consistency={open:show,update:setTarget,close,requestClose:()=>{if(!reject)close();},busy:setBusy,error:setError,fold:setFoldedOpen,requestFold:()=>{if(!reject)setFoldedOpen(false);},reject:setReject,rejectChild:setRejectChild,rejectOpening:setRejectOpening,entrance:setEntrance};
  const options=Array.from({length:60},(_,i)=>({value:`option-${i+1}`,label:`选项 ${i+1}`,disabled:i===2}));
  const temporaryControls=<><Combobox label="所属搜索选择" value={choice} onValueChange={next=>{if(next)setChoice(next);}} options={options}/><DropdownMenu trigger={<Button>所属动作菜单</Button>} items={[{id:'act',label:'执行所属动作',onSelect:()=>setCount(value=>value+1)}]}/><ContextMenu label="所属右键菜单" trigger={<Button>所属右键区域</Button>} items={[{id:'act',label:'执行所属动作',onSelect:()=>setCount(value=>value+1)}]}/></>;
  const fields=<Stack gap={4}><Text>目标正文：{target}</Text><TextField label="目标字段" value={target??''} readOnly/>

@@ -64,6 +64,7 @@
   退场菜单及其定位容器不截获指针；当前页面/弹窗与 Select 实际所在 Popover 的范围计数仍保留到真正卸载，防止退场期间吞掉原生点击。保持 Radix 的键盘异步聚焦与模态遮罩管理。
   Dialog 与 ConfirmDialog 共用退出呈现保留：打开时公共显示输入实时更新，接受关闭后保持最后一次已提交的打开输入直至真实卸载（含 placement、children/footer，确认框另含 busy/error/文案）。父级可同步清空目标或选择；无需延时清理，不延迟业务回调。退出面板 inert，普通 Dialog 额外阻断旧点击/提交，ConfirmDialog 确认回调只在打开且非忙碌时执行；重开立即使用新输入。该快照不冻结后代自己的 state/effect/context/异步响应；业务身份与迟到响应仍归应用，见 ConfirmDialog 说明。菜单、居中弹窗与侧层使用共享进入/退出动效；prefers-reduced-motion 时减少动画，不依赖动画结束来执行业务操作。
   所属呈现作用域独立读取当前已接受的 open，不随退出快照冻结；父层关闭后，其 Select/Popover/Combobox/菜单及嵌套模态 Portal 立即撤销交互、焦点与自身指针/ARIA/滚动锁，兄弟或独立区域不受影响。父级拒绝关闭不提前撤销。Dialog/ConfirmDialog 共用焦点会话：退出反转复用内容时仍恢复内部有效焦点，确认框优先取消（busy 时面板）；关闭期的 body/退出节点不覆盖真实返回入口。新真实入口取代旧入口，失效入口回到存活父模态/页面可用控件；已进入其他有效浮层或外部控件的焦点优先。
+  退出期间通过真实键盘激活入口并被接受重开时，焦点进入当前面板，最终关闭仍回该入口。入口激活身份只覆盖本次打开提交与内部焦点修复；未产生打开或被拒绝时随本次事件派发结束失效，新的有效外部焦点选择立即优先。仅选择外部字段后的程序重开继续保留外部焦点，不用业务延时或页面焦点补丁。
   Tauri CSP 需允许生成的内联样式（Popper 定位及滚动锁）；调试台和 desktop 模板已同步 style-src，script-src 约束不变。
 - [Tooltip / TooltipProvider](components/Tooltip.md)：唯一补充说明提示实现，使用 Radix Tooltip。根部 Provider 统一 500 ms 悬停/300 ms 连续浏览延迟；content 为纯字符串，children 为可透传 ref/事件的单个 Button/IconButton。支持 side/align/delayDuration/disabled，聚焦、Esc 与避让沿用 Radix。名称仍由触发器 label 提供，必读说明/错误保持可见。
 - [Popover](components/Popover.md)：可组合字段、Checkbox、SelectField 和按钮的小型非模态交互浮层，内部封装 Radix Popover；`title/trigger/children/open/onOpenChange` 必填，可选 `description/side/align`，默认 bottom/end。`PopoverProps` 从公开入口导出。单个 trigger 复用 Button/IconButton，保留 ref、原事件、disabled/loading 与展开语义，不嵌套 button；title 提供可见标题和 dialog 名称，内置共享“关闭{title}”按钮。
