@@ -2,7 +2,7 @@
 
 当前状态：`draft`。`preview/*.png` 是本包实际源码渲染，不是 Dub/Polar 原图，也没有得到用户审美批准。
 
-2026-10-25 完整工作台体验验收：查看[四张当前画面与实际输出](../preview/integrated-workbench-20261024/index.html#experience-20261025)。同一隔离项目自然执行资源 → 配置 → JSON 结果，再以相同输入运行 Markdown；核对所有项目、资源、处理配置、任务与结果、设置的明暗 1280×880 / 960×680，以及既有紧凑列表和业务弹窗。未发现本次需改动的明确布局或共享外观缺陷，保留现有设计；窄窗长内容通过原主区/局部滚动可达。浏览器尺寸不代表 Windows DPI 或原生最小窗口。视觉继续待用户确认，实际门禁见 [VALIDATION](VALIDATION.md)。
+2026-10-25 完整工作台体验验收：查看源码仓库固定提交的[四张当前画面与实际输出](https://github.com/suyi-92/SuVenir/blob/a67f1af843368d7f19b2464403881b059333c997/mono-ui-kit/preview/integrated-workbench-20261024/index.html#experience-20261025)。同一隔离项目自然执行资源 → 配置 → JSON 结果，再以相同输入运行 Markdown；核对所有项目、资源、处理配置、任务与结果、设置的明暗 1280×880 / 960×680，以及既有紧凑列表和业务弹窗。未发现本次需改动的明确布局或共享外观缺陷，保留现有设计；窄窗长内容通过原主区/局部滚动可达。浏览器尺寸不代表 Windows DPI 或原生最小窗口。视觉继续待用户确认，当时实际门禁见同一源码提交的 [VALIDATION](https://github.com/suyi-92/SuVenir/blob/a67f1af843368d7f19b2464403881b059333c997/mono-ui-kit/docs/VALIDATION.md)；这些源码证据不随组件包提供。
 
 ## 一次只解决一类问题
 1. 运行真实页面；先修文字截断、错位、焦点丢失等明确缺陷。

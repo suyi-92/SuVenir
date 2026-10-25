@@ -1,6 +1,43 @@
 # 当前验证状态
 
-## 2026-10-25 · 工作台体验验收与负向回归时序收尾（最新实际执行）
+## 2026-10-25 · 自然退场正向编排收尾（最新实际执行）
+
+从 `main / a67f1af843368d7f19b2464403881b059333c997` 接手，实际 fetch 确认最新 `origin/main` 与复核基线一致；工程内原无已有修改，总根五份未跟踪执行文件保留且不纳入提交。本轮只调整两条自然正向测试的共用编排、必要交接及一处门禁发现的文档链接问题。两条受控负向修复和完整工作台验收材料保持已接受状态；没有新增体验反馈，**产品实现、动画、公开 API、共享层与工作台界面均未改**。源码继续 **0.4.1 未归档**，Lab/模板产品版本仍为 0.1.0；依赖、锁、固定归档和元数据、真实消费项目及用户数据均保留，没有组件发布或打标签。
+
+用户提供的独立复核分别保留如下；本轮没有在 Linux 环境重跑，不能用后一次定向通过覆盖联合失败，也不能将错过退场窗口直接归为产品焦点缺陷。
+
+| 独立 Linux Chromium 140 / 正常动画 / 复核基线 | 实际结果 |
+| --- | --- |
+| 三组联合，4 workers | **55/56，退出 1，约 1.6m**。唯一失败为自然正向 Dialog：真实 Enter/click 到达时旧面板 `connected:false / state:closed / inert:true / exiting:false`，失败发生在内部焦点断言之前；ConfirmDialog 与两条受控负向均通过。 |
+| 随后原样自然正向定向，1 worker | **2/2，退出 0，6.3s**。这是编排敏感性的诊断结果，不改写上一行。 |
+
+自然正向在关闭前取得原面板/B 句柄并安装观察器；真实 closed 提交的 MutationObserver 回调立即聚焦 B，关闭与等待该聚焦在一个浏览器 evaluate 中完成，下一条协议调用直接发送真实 Enter。删除的是关闭后的属性轮询与 locator 聚焦往返；click 时的 **trusted / connected / closed / inert / running** 完整断言保留，另增加重开仍为原 DOM 的身份核对。Dialog 关闭入口/ConfirmDialog 取消入口的初始焦点、最终自然卸载、B 回焦和页面解锁均保留，finally 清理 observer/listener/句柄。未暂停自然正向动画、冻结时钟、延长动画、合成点击、程序重开替代 Enter，未放宽断言或增加 retry/skip。受控负向及其 unhandled/refused/external 三分支原样保留。
+
+已检查两份定向 trace：关闭/聚焦 evaluate 后直接为 Enter，捕获值均满足原状态断言。[本地 trace 摘要](../.local/natural-reopen/output/trace-summary.json)记录 Dialog 的两段协议区间为 36.40ms / 39.00ms，ConfirmDialog 为 36.51ms / 38.69ms；这些不是动画时长，本机结果不保证任意极端输入投递延迟下都能赶上自然窗口。
+
+`verify` 首次实际为 **145/146 Node、退出 1**：[原始日志](../.local/natural-reopen/output/verify.log)。基线 `VISUAL_REVIEW.md` 新增的两条相对链接指向未随包提供的预览/VALIDATION，复制进组件包后断链。仅把它们改为 `a67f1af` 固定提交的源码证据链接并标明不随包提供，核对两个目标及预览锚点存在；没有修改打包脚本、检查器或测试预期。原有构建/规范链接定向 **6/6** 后重跑 verify，通过结果见下表；首次失败保留。
+
+| 本机本轮检查 | 实际结果 |
+| --- | --- |
+| 两条自然正向定向 | **2/2，6.2s，1 worker，退出 0**；启用 trace 观测，未重试。[日志](../.local/natural-reopen/output/targeted.log) |
+| 三组四 worker 联合 | `shared-consistency + shared-lifecycle + integrated-workbench` **56/56，43.4s，退出 0**；自然正向、受控负向及工作台 14 项均通过。[日志](../.local/natural-reopen/output/combined.log) |
+| 类型与严格检查 | 受影响 E2E/夹具继承 strict/noUncheckedIndexedAccess 的独立 TypeScript 检查退出 **0**；`node scripts/check-ui.mjs --strict` 与 `git diff --check` 通过。[类型](../.local/natural-reopen/output/typecheck-tests.log)、[严格检查](../.local/natural-reopen/output/ui-strict.log) |
+| 构建/规范链接定向与 `npm.cmd run verify` | 原有定向 **6/6**；最终 verify 退出 **0**，core/Lab 类型、**146/146 Node**、组件/应用构建和 **26** 个包内规范链接通过。[定向](../.local/natural-reopen/output/guideline-targeted.log)、[最终 verify](../.local/natural-reopen/output/verify-final.log) |
+| `npm.cmd run test:e2e -- --workers=4` | **834/834，5.2m，退出 0**；无 retry/skip，包含两条自然正向和两条受控负向。输出单独保存在本轮目录，没有覆盖前轮结果。[日志](../.local/natural-reopen/output/e2e.log) |
+| `npm.cmd run test:package` | 退出 **0**；当前源码合成 tgz **A→B→A** 安装、生产构建、明暗浏览器与既有真实 Enter 检查通过，普通/中文/单引号名称三类完整模板通过，**26** 个包内链接及 `protectedFilesUnchanged=true`。这是合成包消费，未重跑历史固定包回退。[日志](../.local/natural-reopen/output/package.log)、[消费结果](../.local/package-consumer-aGIxLT/output/package-result.json)、[模板结果](../.local/template-consumer-YmS0cX/output/template-result.json) |
+| `npm.cmd run desktop:build` | 集中一次，退出 **0**，Rust release **15.99s**；正式 EXE 与 x64 NSIS 均晚于 **14:56:04 +08:00** 构建开始时间。构建前核对 PID/完整路径，未发现需关闭的本工程实例。[构建](../.local/natural-reopen/output/desktop-build.log)、[产物时间与 SHA-256](../.local/natural-reopen/output/desktop-artifacts.json)、[进程核对](../.local/natural-reopen/output/desktop-processes.json) |
+
+正式 [EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe)：**9,097,216 字节 / 2026-10-25 14:56:23 +08:00**，SHA-256 `34b0d97d3d97e3309c82d2ce5555e13ca031af2fe0b3008f6705e580e0f62df6`。正式 [NSIS x64 安装包](<../apps/ui-lab/src-tauri/target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>)：**2,095,808 字节 / 14:56:26 +08:00**，SHA-256 `11b67249da228c2f34dcf8d3701e3e2ff5c8a9f9428c14f025618a2aa332e1f0`。沿用忽略规则，target、安装包与 `.local` 不提交；上述本地日志不是 GitHub 附件。
+
+本机为 Windows x64、Node **26.0.0**、无界面 Chromium **140.0.7339.186**；自然正向为 zh-CN、Asia/Singapore、1280×880、正常动画。保留 Vite 大 chunk、Node DEP0205、STATIC_VCRUNTIME 与 NSIS bundler-type 的非失败警告。
+
+**视觉未确认**：沿用已接受的[四图及 JSON/Markdown 证据入口](../preview/integrated-workbench-20261024/index.html#experience-20261025)，本轮未重新采集画面或调整页面；`visual-review.json` 继续 draft，材料接受与浏览器通过不代表用户批准整体视觉。
+
+**原生未验证**：没有使用 Computer Use 或启动 EXE 做交互；Windows WebView2、系统 DPI/原生最小窗口、真实输入法、读屏器、NSIS 安装卸载及签名仍未验证。源码/浏览器、包消费、EXE/NSIS 构建与原生验收分别记录。
+
+本轮定点收尾及必要门禁已完成，交付后停止并等待体验反馈。请从正式 EXE 查看 **资源列表/详情比例、960×680 下任务与结果密度、编辑弹窗内部滚动与底部操作**；这些是反馈方向，不是已确认缺陷，不追加共享层审计、组件补齐、页面或业务流程。
+
+## 2026-10-25 · 工作台体验验收与负向回归时序收尾（此前实际执行）
 
 从 `main / 1fb0e2a3b62f2810076e594419653267eff6d589` 接手，实际 fetch 确认 `origin/main` 与复核基线一致，工程原无已有修改。保留总根四份未跟踪执行文件。本轮只修改 `shared-lifecycle` 两条新增负向回归的编排，以及必要交接、页面位置说明和四张实际流程画面；**产品实现、视觉设计、公开 API 与完整工作台均未改**。源码保持 **0.4.1 未归档**，Lab/模板产品版本保持 0.1.0；依赖、锁、旧固定归档及元数据、真实消费项目和用户数据保留，没有组件发布或打标签。
 

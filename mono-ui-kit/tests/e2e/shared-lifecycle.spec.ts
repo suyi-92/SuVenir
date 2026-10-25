@@ -34,14 +34,26 @@ for(const confirm of [false,true]){
   const original=await panel.elementHandle();
   const click=await trigger.evaluateHandle((button,panel)=>{
    const observed:{trusted?:boolean;connected?:boolean;state?:string|null;inert?:boolean;exiting?:boolean}={};
-   button.addEventListener('click',event=>Object.assign(observed,{trusted:event.isTrusted,connected:panel!.isConnected,state:panel!.getAttribute('data-state'),inert:panel!.hasAttribute('inert'),exiting:panel!.getAnimations().some(animation=>animation.playState==='running')}),{capture:true,once:true});
-   return observed;
+   const observeClick=(event:Event)=>Object.assign(observed,{trusted:event.isTrusted,connected:panel!.isConnected,state:panel!.getAttribute('data-state'),inert:panel!.hasAttribute('inert'),exiting:panel!.getAnimations().some(animation=>animation.playState==='running')});
+   button.addEventListener('click',observeClick,{capture:true,once:true});
+   let resolveClosed!:()=>void;const closed=new Promise<void>(resolve=>{resolveClosed=resolve;});
+   // Focus the real entry in the closing commit's browser callback. No attribute
+   // polling or locator focus round trip consumes the natural exit window.
+   const observer=new MutationObserver(()=>{
+    if(panel!.getAttribute('data-state')!=='closed')return;
+    observer.disconnect();button.focus();resolveClosed();
+   });
+   observer.observe(panel!,{attributes:true,attributeFilter:['data-state']});
+   return {observed,closed,cleanup:()=>{observer.disconnect();button.removeEventListener('click',observeClick,true);}};
   },original);
-  await page.evaluate(()=>window.consistency.close());await expect(panel).toHaveAttribute('data-state','closed');await trigger.focus();await page.keyboard.press('Enter');
-  expect(await click.jsonValue()).toEqual({trusted:true,connected:true,state:'closed',inert:true,exiting:true});
-  await expect(panel).toHaveAttribute('data-state','open');await settled(panel);await expect.poll(()=>panel.evaluate(node=>node.contains(node.ownerDocument.activeElement))).toBe(true);
-  await expect(panel.getByRole('button',{name:confirm?'取消':'关闭弹窗',exact:true})).toBeFocused();
-  await page.keyboard.press('Escape');await expect(panel).toHaveCount(0);await expect(trigger).toBeFocused();await unlocked(page);
+  try{
+   await click.evaluate(async({closed})=>{window.consistency.close();await closed;});await page.keyboard.press('Enter');
+   expect(await click.evaluate(({observed})=>observed)).toEqual({trusted:true,connected:true,state:'closed',inert:true,exiting:true});
+   await expect(panel).toHaveAttribute('data-state','open');expect(await panel.evaluate((node,old)=>node===old,original)).toBe(true);
+   await settled(panel);await expect.poll(()=>panel.evaluate(node=>node.contains(node.ownerDocument.activeElement))).toBe(true);
+   await expect(panel.getByRole('button',{name:confirm?'取消':'关闭弹窗',exact:true})).toBeFocused();
+   await page.keyboard.press('Escape');await expect(panel).toHaveCount(0);await expect(trigger).toBeFocused();await unlocked(page);
+  }finally{await click.evaluate(({cleanup})=>cleanup());await click.dispose();await original!.dispose();}
  });
  test(`unhandled or refused activation expires and a new external focus wins before the opening commit / controlled exit completion / confirm=${confirm}`,async({page})=>{
   for(const mode of ['unhandled','refused','external'] as const){
