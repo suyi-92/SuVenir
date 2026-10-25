@@ -45,7 +45,8 @@
   指针仍按下时的方向键调整并入同一次指针操作，不独立完成；继续移动后在最终释放时至多完成一次。取消后尚未结束的旧物理指针仍受抑制，旧移动、pointerup 或 keyup 不补发完成回调。公共 Dialog/Popover 内的活动操作优先消费 Escape，取消完成回调并保留浮层；后续闲置 Escape 才关闭当前浮层。
   与 NumberField 组合时由调用方持有同一值；null 时明确显示“未设置”并禁用 Slider，显示占位不等于挂载提交 min。name 提交受控有限值；reset 请求挂载初值且不调用完成回调。两组件纳入 0.3.0，旧 0.2.0 归档不包含。
 - [Collapsible](components/Collapsible.md)：单块 Disclosure，公开 Collapsible/CollapsibleProps；`title/children` 必填，可选 `description/disabled/open/onOpenChange/defaultOpen/keepMounted`。提供 open 时受控，省略时由 defaultOpen（默认 false）初始化内部开关。共享 Button 提供 type=button、Enter/Space、实际 aria-expanded/aria-controls。只发切换请求，props 决定是否接受；拒绝不提前隐藏、卸载或程序回焦，disabled 阻止用户切换但保留父级已展开内容。
-  默认关闭立即卸载子树；keepMounted=true 则从挂载起保留并用 hidden 隐藏，保留局部草稿、计时器与原生 FormData/校验参与，适合代码和实验控制。默认卸载模式下，已接受值由上层保存，关闭字段不进入原生 FormData/required，组件不复制隐藏字段。NumberField 先正常 blur 则沿用提交，程序直接收起先卸载再回焦以丢弃未提交草稿；Combobox 查询丢弃而已接受选择可恢复。仅焦点仍在内容/其实际 Combobox 候选 Portal 时回可用触发器，disabled 则回本地 tabIndex=-1 group；外部已有焦点不抢。无 Tab 陷阱或 Esc 整块收起，内部浮层随卸载清理。
+  默认关闭立即卸载子树；keepMounted=true 则从挂载起保留并用 hidden 隐藏，保留局部草稿、计时器与原生 FormData/校验参与，适合代码和实验控制。默认卸载模式下，已接受值由上层保存，关闭字段不进入原生 FormData/required，组件不复制隐藏字段；NumberField 先正常 blur 则沿用提交，程序直接收起先卸载再回焦以丢弃未提交草稿。这一卸载规则不套给保留子树。
+  两种模式接受收起后，所属 Select/Popover/Combobox/菜单及嵌套模态 Portal 立即停止交互并释放自身锁；保留模式只撤销临时浮层，不卸载普通字段。受控子浮层收到关闭请求，拒绝后仍被所属隐藏范围抑制，重新展开不会复活旧浮层，需一次新的显式打开或接受 false 后重新打开；不修改业务选择值。焦点仅在内容或本库所属 Portal 时回可用触发器，disabled 则回本地 tabIndex=-1 group；外部已有焦点不抢。父级拒绝收起则交互不变。无 Tab 陷阱或 Esc 整块收起，不管理任意第三方 Portal。
 - [Accordion](components/Accordion.md)：垂直受控单开且可全部收起，公开 Accordion/AccordionProps/AccordionItem；必填 `value:string|null/onValueChange/items`，条目 `{id,title,content,disabled?}`，可选 `headingLevel=2|3|4|5|6`（默认 3）。另一项请求它的 ID，当前项关闭请求 null；拒绝保留原项。非空唯一稳定 ID 负责身份，空/缺失/重复 ID 全部歧义项排除并可见诊断；未知父 value 显示全闭，无挂载纠正或自动首选。disabled 不自行改父展开值。
   标题 heading 内只有共享触发按钮，内容关联完整且不为每项添加 region landmark；Enter/Space 切换，↑/↓/Home/End 在可用标题间移动焦点而不展开，跳过 disabled，Tab 保留页面和已展开内容顺序。关闭卸载、表单、草稿与焦点规则同 Collapsible；切项保留已获焦点的新标题，父程序收起内容时回旧标题或局部回退，旧项移除则回存活根容器。以上能力纳入 0.3.0，旧固定 0.2.0 不包含。
 - Toggle：受控 checked/onCheckedChange。SegmentedControl/TabBar：受控值与选项。
@@ -62,6 +63,7 @@
   点击空白只关菜单并退出触发器高亮；弹窗遮罩与 Esc 逐层关闭，不穿透到弹窗后页面。取消、关闭或提交按钮直接执行自身动作。菜单退场期间保留点击目标，卸载时释放其内部指针范围，支持 React StrictMode 和连续切换 Select。弹窗仅 body 滚动，保留初始焦点、焦点循环和关闭后焦点返回。
   退场菜单及其定位容器不截获指针；当前页面/弹窗与 Select 实际所在 Popover 的范围计数仍保留到真正卸载，防止退场期间吞掉原生点击。保持 Radix 的键盘异步聚焦与模态遮罩管理。
   Dialog 与 ConfirmDialog 共用退出呈现保留：打开时公共显示输入实时更新，接受关闭后保持最后一次已提交的打开输入直至真实卸载（含 placement、children/footer，确认框另含 busy/error/文案）。父级可同步清空目标或选择；无需延时清理，不延迟业务回调。退出面板 inert，普通 Dialog 额外阻断旧点击/提交，ConfirmDialog 确认回调只在打开且非忙碌时执行；重开立即使用新输入。该快照不冻结后代自己的 state/effect/context/异步响应；业务身份与迟到响应仍归应用，见 ConfirmDialog 说明。菜单、居中弹窗与侧层使用共享进入/退出动效；prefers-reduced-motion 时减少动画，不依赖动画结束来执行业务操作。
+  所属呈现作用域独立读取当前已接受的 open，不随退出快照冻结；父层关闭后，其 Select/Popover/Combobox/菜单及嵌套模态 Portal 立即撤销交互、焦点与自身指针/ARIA/滚动锁，兄弟或独立区域不受影响。父级拒绝关闭不提前撤销。Dialog/ConfirmDialog 共用焦点会话：退出反转复用内容时仍恢复内部有效焦点，确认框优先取消（busy 时面板）；关闭期的 body/退出节点不覆盖真实返回入口。新真实入口取代旧入口，失效入口回到存活父模态/页面可用控件；已进入其他有效浮层或外部控件的焦点优先。
   Tauri CSP 需允许生成的内联样式（Popper 定位及滚动锁）；调试台和 desktop 模板已同步 style-src，script-src 约束不变。
 - [Tooltip / TooltipProvider](components/Tooltip.md)：唯一补充说明提示实现，使用 Radix Tooltip。根部 Provider 统一 500 ms 悬停/300 ms 连续浏览延迟；content 为纯字符串，children 为可透传 ref/事件的单个 Button/IconButton。支持 side/align/delayDuration/disabled，聚焦、Esc 与避让沿用 Radix。名称仍由触发器 label 提供，必读说明/错误保持可见。
 - [Popover](components/Popover.md)：可组合字段、Checkbox、SelectField 和按钮的小型非模态交互浮层，内部封装 Radix Popover；`title/trigger/children/open/onOpenChange` 必填，可选 `description/side/align`，默认 bottom/end。`PopoverProps` 从公开入口导出。单个 trigger 复用 Button/IconButton，保留 ref、原事件、disabled/loading 与展开语义，不嵌套 button；title 提供可见标题和 dialog 名称，内置共享“关闭{title}”按钮。
@@ -87,7 +89,7 @@
 ## 内容切换与确认
 
 - [Tabs](components/Tabs.md)：公开 Tabs、TabsProps、TabsItem；必填 `label/value:string|null/onValueChange/items:readonly TabsItem[]`，条目 `{value,label,content,disabled?}`。固定水平、手动激活，左右/Home/End 只移焦，Enter/Space/点击才请求新值；不自动初选或回写，父级拒绝保留原面板。空/重复身份全部排除并诊断，重排按身份处理；无效/null 值无活动内容，disabled 只约束用户导航/激活，有效父值仍显示其面板。
-  非活动内容卸载，不提供 keepMounted/forceMount；字段退出 FormData/required，已接受业务值放在调用方。程序切换先卸载取消局部草稿和 Combobox Portal，再按旧焦点归属回新可用标签或有名称局部回退；外部或新内容已获焦点不抢回。纯文字面板可聚焦，标签采用单一 roving Tab 入口与局部横向滚动，TabBar 的导航/筛选用途及换行保持。完整身份、禁用和焦点细节见组件文档。
+  非活动内容卸载，不提供 keepMounted/forceMount；字段退出 FormData/required，已接受业务值放在调用方。程序切换先卸载取消局部草稿和本库所属 Portal，通过相同呈现归属按旧焦点回新可用标签或有名称局部回退；外部或新内容已获焦点不抢回。纯文字面板可聚焦，标签采用单一 roving Tab 入口与局部横向滚动，TabBar 的导航/筛选用途及换行保持。完整身份、禁用和焦点细节见组件文档。
 - [ConfirmDialog](components/ConfirmDialog.md)：公开 ConfirmDialog/ConfirmDialogProps；受控 `open/onOpenChange/title/description/onConfirm` 必填，可选 `confirmLabel/intent='confirm'|'delete'/busy/error/children`。使用模态 alertdialog 与共享 Dialog 外观、ActionButton；优先聚焦取消，非忙碌取消/Esc 请求关闭，遮罩不关闭，无关闭叉。确认仅调用 onConfirm，不自动关闭、存储或判断成功；父级决定 open，拒绝关闭保持展示。
   调用方开始异步动作前同步占用 busy；busy 阻止重复确认和用户取消/Esc，保留模态焦点，父级仍可关闭/卸载。错误框内持续显示且单次播报，清除、重试、目标身份和迟到结果防护归调用方。菜单入口、存活父 Dialog、Toast 宿主及 Select 模态范围识别 alertdialog；非模态 Popover 保持独立。业务删除及恢复由 App/model 执行，页面持久错误与备份不会因框关闭丢失。
 
@@ -100,7 +102,8 @@
 AppShell、Page、PageHeader、Toolbar、DataTable<T>、ItemIdentity、SplitView、DetailHeader、DetailList、SettingRow。AppShell.navigationRef 是可选 RefObject<HTMLElement|null>，指向核心拥有的具名导航（程序可聚焦，不增加 Tab 入口），挂载绑定/卸载清空；仅供正常聚焦，不授权改写属性/样式。ItemIdentity.buttonRef 指向真实 Button，用于返回具体名称入口；Button 的原有 ref 继续可用。Toolbar.spacing=default|compact|none 只决定纵向留白，wrap 允许整组折行；字段宽度放页面自有包装容器。SettingRow.appearance=row|standalone，后者去除行分隔与留白；控件与标签对齐仍由公共实现负责。
 Page 默认随文档内容滚动，单独导入共享 CSS 不会锁定 body。AppShell 是明确的桌面宿主：自身限制在视口内，由 `.ui-main` 滚动长 Page，顶栏与侧栏保持原位；消费页面无需再给 body 添加 overflow:hidden。Dialog 继续由 Radix 在打开期间锁定背景，长内容仅在弹窗 body 中滚动，关闭后恢复原滚动方式。应用吸顶内容需要留白时，可在页面拥有的祖先设置公开 CSS 变量 `--ui-content-scroll-padding-start`（长度，默认 0px），仅设置 AppShell 主内容区的 scroll-padding-block-start；不改变 overflow 或控件样式，不作为任意内部 CSS 覆盖入口。
 共享滚动区使用同一控制器和原生皮肤：AppShell/导航、TreeView、LogView、ResizablePanels 两栏、Dialog/ConfirmDialog、Popover/Combobox、Tabs 标签条、DataTable、CodeBlock、Toast、TextArea 和操作菜单均接入；Page 与 ThemeProvider 同时处理独立文档滚动。每个区域独立以 160ms 淡入，最后一次滚动后 500ms 开始以 160ms 淡出，新滚动可反向恢复；嵌套区域仅点亮实际滚动的区域。保留原生滚轮、键盘、拖动、编辑和既有 overflow/布局，高对比使用系统样式，减少动态效果直接切换。SelectField 的 Radix Viewport 同样绑定共享控制器和原生滚动条；核心内部适配第三方的隐藏规则，上下滚动按钮、方向键、禁用跳过、定位和 Portal 保留。
-页面自有滚动容器须在 ThemeProvider 内追加公开 CSS 行为标记 `ui-scroll-area`，例如 `<div className="result-preview ui-scroll-area">…</div>`；尺寸与 overflow 由原布局决定，页面复用共享计时与皮肤。独立 core 组件自行绑定，不要求额外 Provider。多区域、多个 Page/Provider 及 Portal 共用一份文档监听，释放时按实际绑定清理。此行为自当前 0.4.1 维护源码提供，旧固定归档不变。新 overflow 区域在同一元素上标记；ThemeProvider 单独即可启用，无须碰巧存在其他 viewport。漏接由有限 TSX/CSS 检查和真实布局 scroll-owner 回归共同发现：静态检查覆盖简单 overflow 类与字面量 className；动态 class/复杂选择器、条件尺寸和未知内容仍需审查及渲染验证。
+页面自有滚动容器须在 ThemeProvider 内追加公开 CSS 行为标记 `ui-scroll-area`，例如 `<div className="result-preview ui-scroll-area">…</div>`；尺寸与 overflow 由原布局决定，页面复用共享计时与皮肤。独立 core 组件自行绑定，不要求额外 Provider。多区域、多个 Page/Provider 及 Portal 共用一份文档监听，释放时按实际绑定清理。此行为自当前 0.4.1 维护源码提供，旧固定归档不变。新 overflow 区域在同一元素上标记；ThemeProvider 单独即可启用，无须碰巧存在其他 viewport。漏接由有限 TSX/CSS 检查和真实布局 scroll-owner 回归共同发现。门禁只在消费方实际身份及 API/CSS/Provider 控制器确认支持后提示漏标；固定 0.3.0/0.4.0 加 class 不能获得此能力，应使用其版本已有的适用滚动组件，或待新固定包可用后显式升级。身份未知/安装与锁不一致保持“能力未确认”，不借相邻源码推断。静态检查覆盖简单 overflow 类与字面量 className；动态 class/复杂选择器、条件尺寸和未知内容仍需审查及渲染验证。
+高对比度下共享滚动区和 Select Viewport 同样采用系统颜色与 thin 原生滚动条；第三方隐藏规则适配不压过公共高对比度策略。
 Chrome/WebView2 的普通、悬停、按下和拖动状态使用相同灰度，避免系统交互态自动压黑；其他引擎保留标准滚动条颜色实现。
 PatternCard 是模板入口的结构缩略图，不是产品截图。CodeBlock/SwatchGrid 用于调试展示。
 

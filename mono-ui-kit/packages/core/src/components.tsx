@@ -2,13 +2,14 @@ import React, { createContext, useCallback, useContext, useEffect, useLayoutEffe
 import * as SelectPrimitive from '@radix-ui/react-select';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import { Icon, type IconName } from './icons.js';
-import {captureReturnFocus,restoreReturnFocus} from './menu-focus.js';
 import {Spinner} from './extensions/Spinner.js';
 import {Field,type FieldProps} from './field.js';
 import {cancelPendingEscape} from './escape-cancellation.js';
 import {ModalScopeContext,modalSelector} from './modal-scope.js';
 import {retainScrollAreas,useScrollArea} from './scroll-area.js';
 import {useExitPresentation} from './exit-presentation.js';
+import {PresentationScopeContext,useOwnedOpen,useOwnedPortal,usePresentationScope} from './presentation-scope.js';
+import {useModalFocus} from './modal-focus.js';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 export type ButtonProps = Omit<React.ComponentPropsWithRef<'button'>, 'className' | 'style'> & {
@@ -97,16 +98,18 @@ export function SelectField({label,description,error,hideLabel,id,required,value
  // Radix restores focus after selection; browsers can carry :focus-visible from
  // the focused option even for a pointer choice. Keep focus, but track its origin.
  const [pointerFocus,setPointerFocus]=useState(false);
- const [open,setOpen]=useState(false);
+ const [requestedOpen,setOpen]=useState(false);
+ const {open,active,isActive,changeOpen}=useOwnedOpen(requestedOpen,setOpen),ownedPortal=useOwnedPortal();
  const trigger=useRef<HTMLButtonElement>(null),dismissedByPointer=useRef(false);
  const menuRef=useCallback((menu:HTMLDivElement|null)=>{
+  ownedPortal(menu);
   if(!menu)return;
   // Keep the real pointer target available through the exit animation. Radix still
   // dismisses the menu and manages keyboard focus; no click is replayed or synthesized.
   // A dialog is the boundary, so its backdrop continues to protect the page behind it.
   const releases=Array.from(getSelectPointerScopes(trigger.current,dialogScope?.current??null,menu.ownerDocument),retainSelectPointerScope);
-  return()=>releases.forEach(release=>release());
- },[dialogScope]);
+  return()=>{releases.forEach(release=>release());ownedPortal(null);};
+ },[dialogScope,ownedPortal]);
  useEffect(()=>{
   if(!open||!trigger.current)return;
   const current=trigger.current,scopes=getSelectPointerScopes(current,dialogScope?.current??null,current.ownerDocument);
@@ -124,16 +127,16 @@ export function SelectField({label,description,error,hideLabel,id,required,value
  const encodedValue=value!==''||options.some(option=>option.value==='')?JSON.stringify(value):'';
  return <Field {...{label,description,error,hideLabel,id,required}} aria-describedby={describedBy}>{attributes=><>
   {name&&<input type="hidden" name={name} form={form} disabled={disabled} value={value}/>}
-  <SelectPrimitive.Root open={open} value={encodedValue} onValueChange={next=>onValueChange(next===''?'':JSON.parse(next) as string)} onOpenChange={next=>{if(next)dismissedByPointer.current=false;setOpen(next);}} disabled={disabled} required={required} form={form}>
+  <SelectPrimitive.Root open={open} value={encodedValue} onValueChange={next=>onValueChange(next===''?'':JSON.parse(next) as string)} onOpenChange={next=>{if(next)dismissedByPointer.current=false;changeOpen(next);}} disabled={disabled} required={required} form={form}>
    <SelectPrimitive.Trigger {...attributes} ref={trigger} autoFocus={autoFocus} className="ui-input ui-select" data-ui-primitive="select-trigger" data-pointer-focus={pointerFocus||undefined}
     onPointerDown={()=>setPointerFocus(true)} onKeyDown={()=>setPointerFocus(false)} onBlur={()=>setPointerFocus(false)}>
     <span className="ui-select-value"><SelectPrimitive.Value placeholder={placeholder}/></span>
     <SelectPrimitive.Icon className="ui-select-chevron"><Icon name="chevron" size={14}/></SelectPrimitive.Icon>
    </SelectPrimitive.Trigger>
-   <SelectPrimitive.Portal><SelectPrimitive.Content ref={menuRef} className="ui-select-menu" position="popper" side="bottom" align="start" sideOffset={6} collisionPadding={12}
+   <SelectPrimitive.Portal><SelectPrimitive.Content key={active?'available':'hidden'} ref={menuRef} className="ui-select-menu" position="popper" side="bottom" align="start" sideOffset={6} collisionPadding={12}
     onPointerDownCapture={()=>setPointerFocus(true)} onPointerUpCapture={()=>setPointerFocus(true)} onKeyDownCapture={()=>setPointerFocus(false)}
     onPointerDownOutside={()=>{dismissedByPointer.current=true;}}
-    onCloseAutoFocus={event=>{if(dismissedByPointer.current){event.preventDefault();trigger.current?.blur();}}}>
+    onCloseAutoFocus={event=>{if(!isActive())event.preventDefault();else if(dismissedByPointer.current){event.preventDefault();trigger.current?.blur();}}}>
     <SelectPrimitive.ScrollUpButton className="ui-select-scroll" aria-label="向上滚动"><Icon name="chevron" size={14}/></SelectPrimitive.ScrollUpButton>
     <SelectPrimitive.Viewport ref={viewportScroll} className="ui-select-viewport">
      {options.map(option=><SelectPrimitive.Item key={option.value} value={JSON.stringify(option.value)} disabled={option.disabled} className="ui-select-item">
@@ -156,34 +159,29 @@ export function TabBar<T extends string>({label,items,value,onValueChange}:{labe
  return <nav className="ui-tabs" aria-label={label}>{items.map(item=><Button key={item.value} variant="ghost" aria-pressed={value===item.value} onClick={()=>onValueChange(item.value)}><span>{item.label}</span>{item.count!==undefined&&<span className="ui-tab-count">{item.count}</span>}</Button>)}</nav>;
 }
 
-export function Dialog({open,onOpenChange,title,description,children,footer,placement='center'}:{open:boolean;onOpenChange:(v:boolean)=>void;title:string;description?:string;children:React.ReactNode;footer?:React.ReactNode;placement?:'center'|'side'}) {
+export function Dialog({open:requestedOpen,onOpenChange,title,description,children,footer,placement='center'}:{open:boolean;onOpenChange:(v:boolean)=>void;title:string;description?:string;children:React.ReactNode;footer?:React.ReactNode;placement?:'center'|'side'}) {
+ const {open,active,changeOpen}=useOwnedOpen(requestedOpen,onOpenChange),{scope,bindOwner}=usePresentationScope(open),ownedPortal=useOwnedPortal();
  const {shown,release,blockClosed}=useExitPresentation(open,{title,description,children,footer,placement});
  const bodyScroll=useScrollArea<HTMLDivElement>();
- const ref=useRef<HTMLDivElement>(null), returnFocus=useRef<ReturnType<typeof captureReturnFocus>>({target:null,scope:null});
- const bindContent=useCallback((node:HTMLDivElement|null)=>{ref.current=node;if(!node)release();},[release]);
+ const ref=useRef<HTMLDivElement>(null),focus=useModalFocus(open,ref,undefined,active);
+ const bindContent=useCallback((node:HTMLDivElement|null)=>{ref.current=node;bindOwner(node);ownedPortal(node);if(!node)release();},[release,bindOwner,ownedPortal]);
  const popoverBackdrop=useRef<Event|null>(null);
- useLayoutEffect(()=>{
-  if(!open)return;
-  const active=document.activeElement instanceof HTMLElement?document.activeElement:null;
-  returnFocus.current=captureReturnFocus(active);
- },[open]);
- return <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}><ModalScopeContext.Provider value={ref}><DialogPrimitive.Portal>
+ return <DialogPrimitive.Root open={open} onOpenChange={changeOpen}><ModalScopeContext.Provider value={ref}><PresentationScopeContext.Provider value={scope}>{active&&<DialogPrimitive.Portal>
   <DialogPrimitive.Overlay className="ui-dialog-overlay" data-placement={shown.placement} onPointerDown={event=>{
    // Remember the physical press through Radix's deferred outside callback. It
    // belongs to the child Popover even if that child has begun exiting by then.
    const doc=event.currentTarget.ownerDocument;
    if(doc.querySelector('[data-ui-popover-content][data-state="open"],.ui-combobox-list[data-state="open"]'))popoverBackdrop.current=event.nativeEvent;
-   if(event.target===event.currentTarget&&event.button===0&&!event.ctrlKey&&!doc.querySelector('.ui-select-menu[data-state="open"],[data-ui-menu-content][data-state="open"],[data-ui-popover-content][data-state="open"],.ui-combobox-list[data-state="open"]'))onOpenChange(false);
+   if(event.target===event.currentTarget&&event.button===0&&!event.ctrlKey&&!doc.querySelector('.ui-select-menu[data-state="open"],[data-ui-menu-content][data-state="open"],[data-ui-popover-content][data-state="open"],.ui-combobox-list[data-state="open"]'))changeOpen(false);
   }}/>
   <DialogPrimitive.Content ref={bindContent} className="ui-dialog" data-placement={shown.placement} aria-modal="true" inert={!open} onClickCapture={blockClosed} onSubmitCapture={blockClosed}
    onEscapeKeyDown={cancelPendingEscape}
    onPointerDownOutside={event=>{if(event.detail.originalEvent===popoverBackdrop.current||ref.current?.ownerDocument.querySelector('[data-ui-popover-content][data-state="open"],.ui-combobox-list[data-state="open"]'))event.preventDefault();}}
-   onOpenAutoFocus={event=>{const target=ref.current?.querySelector<HTMLElement>('[autofocus]:not(:disabled)');if(target){event.preventDefault();target.focus();}}}
-   onCloseAutoFocus={event=>{event.preventDefault();restoreReturnFocus(returnFocus.current,ref.current?.ownerDocument??document);}}>
-   <header className="ui-dialog-header"><div><DialogPrimitive.Title>{shown.title}</DialogPrimitive.Title>{shown.description&&<DialogPrimitive.Description>{shown.description}</DialogPrimitive.Description>}</div><IconButton icon="close" label="关闭弹窗" onClick={()=>{if(open)onOpenChange(false);}}/></header>
+   {...focus}>
+   <header className="ui-dialog-header"><div><DialogPrimitive.Title>{shown.title}</DialogPrimitive.Title>{shown.description&&<DialogPrimitive.Description>{shown.description}</DialogPrimitive.Description>}</div><IconButton icon="close" label="关闭弹窗" onClick={()=>{if(open)changeOpen(false);}}/></header>
    <div ref={bodyScroll} className="ui-dialog-body">{shown.children}</div>{shown.footer&&<footer className="ui-dialog-footer">{shown.footer}</footer>}
   </DialogPrimitive.Content>
- </DialogPrimitive.Portal></ModalScopeContext.Provider></DialogPrimitive.Root>;
+ </DialogPrimitive.Portal>}</PresentationScopeContext.Provider></ModalScopeContext.Provider></DialogPrimitive.Root>;
 }
 export type NoticeTone='neutral'|'info'|'positive'|'warning'|'danger';
 export type NoticeProps={

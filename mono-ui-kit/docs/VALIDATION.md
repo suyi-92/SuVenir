@@ -1,6 +1,34 @@
 # 当前验证状态
 
-## 2026-10-24 · 共享基础能力一致性修复（最新实际执行）
+## 2026-10-25 · 共享生命周期边界收尾（最新实际执行）
+
+从 `main / 5e3bac14b328ea74d82c2877d0f950a3f506b835` 接手，实际 fetch 后确认当时 `origin/main` 与复核基线一致；读取总根、工程、core、Lab、模板约定后做增量修复。上一轮共享一致性成果与完整工作台保留。维护源码仍为 **0.4.1 未归档**，Lab/模板产品版本仍为 0.1.0；没有改依赖、锁文件、版本元数据、旧固定归档、真实消费项目或业务存档格式，没有组件发布或打标签。
+
+- **所属 Portal**：core 的呈现作用域按父层当前已接受的 open 传递交互有效性，与退出呈现快照分开。Collapsible/Accordion/Tabs、Dialog/ConfirmDialog/Popover 接入同一归属；Select、Popover、Combobox、菜单、Tooltip 与嵌套模态只撤销所属的临时表面和锁，不全局清空浮层。父级拒绝关闭/收起时保持交互；受控子层收到关闭请求，旧 true 不在父级重新展开时复活。Select 保留关闭态选项注册和显示文字，不能用移除整个 Portal 破坏退出呈现或原生表单重置。普通 keepMounted 节点、草稿、内部更新与 FormData 保留；默认模式继续卸载，应用级跨导航任务契约不变。
+- **重开与回焦**：Dialog/ConfirmDialog 共用焦点会话；真实 B 入口打开、退出 30ms 后程序重开 B/换到 A，重新稳定后内部焦点有效，最终仍回真实 B 入口。取消优先、busy/error、减少动态效果、入口移除/禁用/隐藏及外部新焦点保护保留。body 或退出期节点不会覆盖返回身份。
+- **包能力门禁**：工程与模板仍使用逐字相同的两份脚本。按各自声明、已有锁与本地安装身份，核对 API、CSS 和 Provider 控制器确认支持；固定 0.3.0/0.4.0 不因加无效 class 通过，未知/不一致保持能力未确认，版本无关规则照常执行。直接只读检查两份真实旧 tgz，均不存在 `.ui-scroll-area` CSS；模板没有借用相邻 0.4.1 源码身份。正常旧页面继续通过。
+- **高对比度**：Select 的第三方适配纳入公共 forced-colors 优先级，Viewport 与 TextArea 均为 `scrollbar-width:thin` 和系统颜色，保留真实滚动与键盘选择。
+
+| 本轮最终检查 | 实际结果 |
+| --- | --- |
+| `npm.cmd run verify` | 退出 **0**；core/Lab 类型、**144/144 Node**、组件与应用构建，26 个包内规范链接通过。[日志](../.local/lifecycle-closure/output/verify-final.log) |
+| `node scripts/check-ui.mjs --strict` | 退出 **0**；当前 workspace 确认为支持、未安装模板按固定 0.3.0 正确提示不支持，正常模板没有新能力误报。新增/受影响测试继承 strict/noUncheckedIndexedAccess 的独立 TypeScript 检查退出 **0**，`git diff --check` 通过。 |
+| `npm.cmd run test:e2e -- --workers=4` | 最终 **830/830（4.7m）**，退出 **0**，无重试或跳过。保留原 **15** 项共享一致性，新增 **23** 项真实输入/键盘生命周期回归；已有选择、Tabs、弹层、Toast 与完整工作台回归继续执行。[日志](../.local/lifecycle-closure/output/e2e-final.log) |
+| 完整工作台浏览器链路 | 全量包含原 **14** 项工作台专项：明暗资源→配置→任务→JSON/Markdown 结果、跨页/跨项目推进、存档保护、失败重试、运行中归档/删除限制、日志和剪贴板身份，均通过。业务源码未改。 |
+| `npm.cmd run test:package` | 最终退出 **0**；当前源码两个隔离合成 tgz **A→B→A** 的实际安装、生产构建、明暗浏览器及普通/中文/含单引号名称三类完整模板流程通过。每阶段增加所属 Select、Dialog/ConfirmDialog 快速重开、内部焦点和真实入口回焦；26 个包内规范链接、版本/锁/旧归档保护通过。这是当前源码合成包回退，未宣称重新验收历史固定包全能力。[日志](../.local/lifecycle-closure/output/package-final-source.log) |
+| `npm.cmd run desktop:build` | 退出 **0**；Rust release **17.07s**，本轮集中构建一次，正式 EXE 与 x64 NSIS 均晚于 **11:59:12 +08:00** 构建开始时间。核对 PID/路径未发现需关闭的本工程桌面实例。[日志](../.local/lifecycle-closure/output/desktop-build.log)、[时间与 SHA-256](../.local/lifecycle-closure/output/desktop-artifacts.json) |
+
+正式 [EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe)：**9,097,216 字节 / 2026-10-25 11:59:36 +08:00**，SHA-256 `df0da324275b86a52be67b50346a6842a93b7ffec8db87d444e4536947418299`。正式 [NSIS x64 安装包](<../apps/ui-lab/src-tauri/target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>)：**2,093,741 字节 / 11:59:39 +08:00**，SHA-256 `0f5b04122c7b2d1377eb0a7b49fc25aed6502cc77b830be5faaefa9cb65dc7a1`。产物沿用忽略规则，没有强制提交 target 或安装包。
+
+浏览器为本机 Windows x64 无界面 **Chromium 140.0.7339.186**。关键专项为 zh-CN、Asia/Singapore、1 倍像素比、1280×880、正常动画；保留全量既有明暗/960×680、减少动态效果与高对比度回归。[环境实测](../.local/lifecycle-closure/output/browser-environment.json)。只读 DOM/动画观察配合真实键盘输入、方向键、Enter 和自然点击；没有临时注入修复 CSS/DOM 后宣称通过。本轮没有新增截图归档，上一轮画面仍只代表当时源码和视觉草案。
+
+开发过程保留事实：修复前选跑的 7 项均复现失败；全量首轮为 827/829，发现本轮过度拦截 Select 关闭态 form.reset、迁移焦点归属时遗漏 Tabs 的 Combobox Portal，已在共享层修正，保留两条原断言并补充隐藏保留字段 reset。相关 64 项定向通过后固定生产源码，得到上述最终 830/830。Popover 的既有清理改为只操作仍 open 的面板，随后严格等待真实退出，避免已接受关闭的动画节点被再次点击；单次自然点击、外部焦点与动作次数断言未改。隔离包首轮在新增夹具 Window 类型声明处失败，补齐正式声明，并修正测试的 Playwright contextOptions 类型后完整重跑通过；没有放宽业务断言、增加重试或跳过检查。原始日志和首轮 trace 保留在忽略的 `.local/lifecycle-closure/`，不是 GitHub 可访问证据。
+
+本轮没有使用 Computer Use，也没有启动 EXE 做交互验收。**Windows WebView2 原生交互、系统 DPI/原生最小窗口、真实输入法、读屏器、NSIS 安装卸载及签名未验证**；其他浏览器未实测。Vite 大 chunk、Node 弃用/颜色、STATIC_VCRUNTIME 和 NSIS bundler-type 既有警告保留，不据此宣称安装/更新链路通过。视觉继续待用户确认。
+
+请查看正式 EXE 的 **所有项目 → 新建项目/打开工作区 → 资源 → 处理配置 → 任务与结果**；共享组合位于“组件实验室 → 提示与浮层 / 排列与分组”，没有另建精简演示工作台。
+
+## 2026-10-24 · 共享基础能力一致性修复（此前实际执行）
 
 执行总根的共享一致性要求，维护源码保持 **0.4.1 未归档**。公共实现与接入关系见 [架构映射](ARCHITECTURE.md)，参数与生命周期见 [公共 API](../packages/core/docs/API.md)。没有修改既有组件归档、真实消费项目、业务存档格式或完整工作台流程。
 

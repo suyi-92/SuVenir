@@ -28,8 +28,13 @@ export function captureReturnFocus(active:HTMLElement|null){
  return {target,scope:containingModal(target??null)};
 }
 type ReturnFocus=ReturnType<typeof captureReturnFocus>;
+export function isUsableFocusTarget(target:HTMLElement|null|undefined):target is HTMLElement{
+ if(!target?.isConnected||target===target.ownerDocument.body||target===target.ownerDocument.documentElement||target.matches(':disabled,[aria-disabled="true"]')||target.closest(`[hidden],[inert],${closedModalSelector},[data-ui-popover-content][data-state="closed"]`)||!target.getClientRects().length)return false;
+ const visibility=target.ownerDocument.defaultView?.getComputedStyle(target).visibility;
+ return visibility!=='hidden'&&visibility!=='collapse';
+}
 function focus(target:HTMLElement|null|undefined){
- if(!target?.isConnected||target.matches(':disabled,[aria-disabled="true"]')||target.closest(`[inert],${closedModalSelector},[data-ui-popover-content][data-state="closed"]`)||!target.getClientRects().length)return false;
+ if(!isUsableFocusTarget(target))return false;
  target.focus({preventScroll:true});
  return target.ownerDocument.activeElement===target;
 }

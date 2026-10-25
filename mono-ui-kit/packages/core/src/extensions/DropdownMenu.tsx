@@ -6,6 +6,7 @@ import {type MenuItem,resolveMenuAction} from '../menu-items.js';
 import {focusEnteredAnotherDialog,registerMenuTrigger} from '../menu-focus.js';
 import {Tooltip} from './Tooltip.js';
 import {useScrollArea} from '../scroll-area.js';
+import {useOwnedOpen,useOwnedPortal} from '../presentation-scope.js';
 
 export type DropdownMenuItem = MenuItem;
 export interface DropdownMenuProps {
@@ -22,12 +23,12 @@ export function DropdownMenu({trigger,items,tooltip,side='bottom',align='end',op
  const [internalOpen,setInternalOpen]=useState(false);
  const triggerRef=useRef<HTMLButtonElement>(null);
  const scrollRef=useScrollArea<HTMLDivElement>();
- const bindContent=useCallback((node:HTMLDivElement|null)=>{scrollRef(node);registerMenuTrigger(node,triggerRef.current);},[scrollRef]);
+ const ownedPortal=useOwnedPortal();
+ const bindContent=useCallback((node:HTMLDivElement|null)=>{scrollRef(node);ownedPortal(node);registerMenuTrigger(node,triggerRef.current);},[scrollRef,ownedPortal]);
  const returningFocus=useRef(false);
  const pointerDismiss=useRef(false),closeTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
  const latestOnOpenChange=useRef(onOpenChange);latestOnOpenChange.current=onOpenChange;
- const open=controlledOpen??internalOpen;
- const changeOpen=(next:boolean)=>{
+ const requestOpen=(next:boolean)=>{
   const defer=!next&&pointerDismiss.current&&triggerRef.current?.closest('[data-ui-popover-content]');
   pointerDismiss.current=false;
   if(closeTimer.current!==undefined){clearTimeout(closeTimer.current);closeTimer.current=undefined;}
@@ -37,6 +38,7 @@ export function DropdownMenu({trigger,items,tooltip,side='bottom',align='end',op
   if(defer){closeTimer.current=setTimeout(()=>{closeTimer.current=undefined;setInternalOpen(false);latestOnOpenChange.current?.(false);},0);}
   else{setInternalOpen(next);onOpenChange?.(next);}
  };
+ const {open,active,isActive,changeOpen}=useOwnedOpen(controlledOpen??internalOpen,requestOpen);
  useLayoutEffect(()=>{
   // A newer controlled state owns the menu; never replay a prior pointer close.
   if(closeTimer.current!==undefined){clearTimeout(closeTimer.current);closeTimer.current=undefined;}
@@ -49,9 +51,10 @@ export function DropdownMenu({trigger,items,tooltip,side='bottom',align='end',op
   }}>{trigger}</MenuPrimitive.Trigger>;
  return <MenuPrimitive.Root open={open} onOpenChange={changeOpen}>
   {tooltip?<Tooltip content={tooltip} disabled={open}>{button}</Tooltip>:button}
-  <MenuPrimitive.Portal><MenuPrimitive.Content ref={bindContent} className="ui-action-menu ui-dropdown-menu" data-ui-menu-content="" data-ui-primitive="dropdown-menu" side={side} align={align} sideOffset={6} collisionPadding={12} loop
+  {active&&<MenuPrimitive.Portal><MenuPrimitive.Content ref={bindContent} className="ui-action-menu ui-dropdown-menu" data-ui-menu-content="" data-ui-primitive="dropdown-menu" side={side} align={align} sideOffset={6} collisionPadding={12} loop
    onPointerDownOutside={()=>{pointerDismiss.current=true;queueMicrotask(()=>{pointerDismiss.current=false;});}}
    onCloseAutoFocus={event=>{
+    if(!isActive()){event.preventDefault();return;}
     // A selected action may have opened a new Dialog. Its focus must win over
     // the menu's normal return to its trigger; ordinary menu dismissal is unchanged.
     returningFocus.current=true;
@@ -67,10 +70,10 @@ export function DropdownMenu({trigger,items,tooltip,side='bottom',align='end',op
    {items.map(item=>{
     if(item.type==='separator')return <MenuPrimitive.Separator key={item.id} className="ui-menu-separator"/>;
     const {label,icon,danger}=resolveMenuAction(item);
-    return <MenuPrimitive.Item key={item.id} className="ui-menu-item" disabled={item.disabled} data-danger={danger||undefined} data-ui-action={item.action} onSelect={()=>item.onSelect()}>
+    return <MenuPrimitive.Item key={item.id} className="ui-menu-item" disabled={item.disabled} data-danger={danger||undefined} data-ui-action={item.action} onSelect={()=>{if(open)item.onSelect();}}>
      {icon&&<Icon name={icon} size={16}/>}<span>{label}</span>
     </MenuPrimitive.Item>;
    })}
-  </MenuPrimitive.Content></MenuPrimitive.Portal>
+  </MenuPrimitive.Content></MenuPrimitive.Portal>}
  </MenuPrimitive.Root>;
 }

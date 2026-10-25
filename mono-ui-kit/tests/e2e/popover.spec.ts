@@ -151,7 +151,11 @@ for(const context of ['page','dialog'])test(`Select in Popover preserves a singl
  const outside=page.getByRole('textbox',{name:context==='dialog'?'父级字段':'页面外部字段',includeHidden:true});await clickAt(page,outside);
  await expect(page.getByRole('listbox')).toHaveCount(0);await expect(outside).toBeFocused();await outside.fill('一次点击后继续输入');await expect(outside).toHaveValue('一次点击后继续输入');
  if(context==='dialog'){await expect(parent(page)).toBeVisible();await expect(page.getByLabel('页面背景动作次数')).toHaveText('0');}
- if(await panel(page).count()){await panel(page).getByRole('button',{name:'关闭契约浮层',exact:true}).click();await expect(panel(page)).toHaveCount(0);}
+ // The child now releases its locks as soon as an ancestor accepts closure.
+ // Its disappearance can precede the Popover's visual exit: only an open panel
+ // is actionable, and either accepted outside-close path must finish unmounting.
+ if(await panel(page).and(page.locator('[data-state="open"]')).count())await panel(page).getByRole('button',{name:'关闭契约浮层',exact:true}).click();
+ await expect(panel(page)).toHaveCount(0);
  if(context==='dialog'){await page.keyboard.press('Escape');await expect(parent(page)).toHaveCount(0);}await released(page);
 });
 

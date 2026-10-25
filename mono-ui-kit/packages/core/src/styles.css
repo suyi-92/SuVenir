@@ -454,7 +454,7 @@ p,h1,h2,h3,pre { margin:0; }
 }
 /* Preserve the system's high contrast scroll affordance. */
 @media (forced-colors:active) {
- .ui-scroll-area,.ui-scroll-area[data-scrolling] { --ui-scrollbar-ink:CanvasText; scrollbar-width:thin; scrollbar-color:auto; transition:none; }
+ .ui-scroll-area,.ui-scroll-area[data-scrolling],.ui-select-viewport.ui-scroll-area { --ui-scrollbar-ink:CanvasText; scrollbar-width:thin; scrollbar-color:auto; transition:none; }
  .ui-scroll-area::-webkit-scrollbar-thumb { background-color:CanvasText; border-color:Canvas; }
  .ui-scroll-area::-webkit-scrollbar-track,.ui-scroll-area::-webkit-scrollbar-corner { background-color:Canvas; }
 }

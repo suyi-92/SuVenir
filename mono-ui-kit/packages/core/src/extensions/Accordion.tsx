@@ -3,6 +3,7 @@ import * as AccordionPrimitive from '@radix-ui/react-accordion';
 import {Button} from '../components.js';
 import {Icon} from '../icons.js';
 import {FoldingFocusBoundary} from '../folding-focus.js';
+import {PresentationScopeContext,usePresentationScope} from '../presentation-scope.js';
 
 export interface AccordionItem {id:string;title:string;content:React.ReactNode;disabled?:boolean}
 export interface AccordionProps {
@@ -12,6 +13,7 @@ export interface AccordionProps {
  headingLevel?:2|3|4|5|6;
 }
 function Entry({item,open,headingLevel}:{item:AccordionItem;open:boolean;headingLevel:2|3|4|5|6}){
+ const {scope,bindOwner}=usePresentationScope(open);
  const id=useId(),triggerId=`${id}-trigger`,contentId=`${id}-content`;
  const Heading=`h${headingLevel}` as 'h2'|'h3'|'h4'|'h5'|'h6';
  return <AccordionPrimitive.Item value={item.id} disabled={item.disabled} className="ui-folding-item" data-ui-folding-item=""
@@ -21,8 +23,8 @@ function Entry({item,open,headingLevel}:{item:AccordionItem;open:boolean;heading
     <Button variant="ghost" fullWidth><span className="ui-folding-title">{item.title}</span><span className="ui-folding-chevron"><Icon name="chevron" size={16}/></span></Button>
    </AccordionPrimitive.Trigger>
   </Heading></AccordionPrimitive.Header>
-  <AccordionPrimitive.Content className="ui-folding-content" id={contentId} role={undefined} hidden={!open} aria-labelledby={triggerId} data-ui-folding-panel={item.id}>
-   {open?item.content:null}
+  <AccordionPrimitive.Content ref={bindOwner} className="ui-folding-content" id={contentId} role={undefined} hidden={!open} aria-labelledby={triggerId} data-ui-folding-panel={item.id}>
+   <PresentationScopeContext.Provider value={scope}>{open?item.content:null}</PresentationScopeContext.Provider>
   </AccordionPrimitive.Content>
  </AccordionPrimitive.Item>;
 }

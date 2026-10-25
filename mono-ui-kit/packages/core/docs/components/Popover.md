@@ -38,6 +38,7 @@ const [visible,setVisible]=useState(true);
 - Select 存活指针范围同时覆盖实际 Popover 与合法 body/父模态 Dialog，保持计数及退出卸载清理；同一 Popover 的输入、按钮或其他 Select 一次原生点击可正常操作，父 Dialog 遮罩保护仍生效。
 - Dialog 遮罩点击先交给打开的 Popover；同一次指针不会关闭父 Dialog 或点击被遮挡的页面。Select/Menu 自己的模态指针行为仍沿用既有实现。
 - 条件卸载由 Radix 清理 Portal、FocusScope 和事件；退出动画内容与定位容器不截获指针。
+- 所属 Collapsible 收起或 Dialog/ConfirmDialog/Popover 接受关闭时，本库子 Portal 即时失效并释放自身焦点/指针/ARIA/滚动锁，不能在父层退出期继续输入或执行动作。归属沿 React 组合关系传递，只处理自己的后代；父级拒绝关闭/收起不改变交互。受控 Popover 收到关闭请求；若调用方暂留旧 true，父级重新展开不会复活旧面板，需接受 false 后重新打开或新的触发器打开请求。普通保留子树草稿与临时面板开关分别管理，不改业务值。
 
 ## 尺寸与主题
 

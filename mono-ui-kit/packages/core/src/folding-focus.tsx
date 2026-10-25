@@ -1,4 +1,5 @@
 import React from 'react';
+import {ownsPresentationFocus} from './presentation-scope.js';
 
 interface FoldingFocusProps {
  openKey:string|null;
@@ -10,16 +11,6 @@ interface FoldingFocusProps {
 }
 interface ClosingFocus {document:Document;active:Element;trigger:HTMLElement|null;fallback:HTMLElement|null}
 
-function ownsFocus(panel:HTMLElement,active:Element){
- if(panel.contains(active))return true;
- // Only the Combobox combination shipped by this package needs portal
- // ownership here. Follow its actual relation, never a document-wide portal.
- for(const input of panel.querySelectorAll('[role="combobox"][aria-controls]')){
-  const list=panel.ownerDocument.getElementById(input.getAttribute('aria-controls')!);
-  if(list?.matches('.ui-combobox-list[role="listbox"]')&&list.contains(active))return true;
- }
- return false;
-}
 function focus(target:HTMLElement|null){
  if(!target?.isConnected||target.matches(':disabled')||target.closest('[hidden],[inert]')||!target.getClientRects().length)return false;
  const visibility=target.ownerDocument.defaultView?.getComputedStyle(target).visibility;
@@ -41,7 +32,7 @@ export class FoldingFocusBoundary extends React.Component<FoldingFocusProps,Reco
   if(previous.openKey===null||previous.openKey===this.props.openKey)return null;
   const attribute=this.props.panelAttribute??'data-ui-folding-panel';
   const panel=Array.from(root.querySelectorAll<HTMLElement>(`[${attribute}]`)).find(node=>node.getAttribute(attribute)===previous.openKey);
-  if(!panel||!ownsFocus(panel,active))return null;
+  if(!panel||!ownsPresentationFocus(panel,active))return null;
   const item=panel.closest<HTMLElement>('[data-ui-folding-item]');
   return {document:doc,active,trigger:item?.querySelector<HTMLElement>('[data-ui-folding-trigger]')??null,fallback:item??root};
  }

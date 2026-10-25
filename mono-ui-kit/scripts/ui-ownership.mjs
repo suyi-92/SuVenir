@@ -1,7 +1,52 @@
 import ts from 'typescript';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+
+const readJson=async file=>JSON.parse(await fs.readFile(file,'utf8'));
+const unknown=reason=>({scrollArea:'unknown',identity:'@mono-ui/core',reason});
+const fixedVersion=spec=>typeof spec==='string'?(spec.match(/^(\d+\.\d+\.\d+(?:-[\w.-]+)?)$/)?.[1]??spec.match(/(?:^|\/)mono-ui-core-(\d+\.\d+\.\d+(?:-[\w.-]+)?)\.tgz$/)?.[1]):undefined;
+const legacy=version=>['0.2.0','0.3.0','0.4.0'].includes(version);
+
+/** Read only this consumer's declared/local installed identity. A surrounding
+ * repository's node_modules is never a substitute for a fixed consumer package.
+ * Support needs the package's documented marker, CSS and Provider/controller
+ * implementation, rather than an assumed semver threshold. */
+export async function resolveUiCapabilities(project){
+ try{
+  const manifest=await readJson(path.join(project,'package.json'));
+  let spec=manifest.dependencies?.['@mono-ui/core'],location=path.join(project,'node_modules/@mono-ui/core'),source=false;
+  if(manifest.name==='mono-ui-workspace'&&manifest.workspaces?.includes('packages/*')&&manifest.workspaces?.includes('apps/*')){
+   const core=path.join(project,'packages/core'),lab=await readJson(path.join(project,'apps/ui-lab/package.json')),lock=await readJson(path.join(project,'package-lock.json'));
+   const installed=await fs.realpath(location);
+   if(installed!==await fs.realpath(core)||lock.packages?.['node_modules/@mono-ui/core']?.resolved!=='packages/core'||!lock.packages['node_modules/@mono-ui/core'].link)return unknown('workspace core link/lock identity does not match');
+   spec=lab.dependencies?.['@mono-ui/core'];location=core;source=true;
+  }
+  if(!spec)return unknown('no declared @mono-ui/core dependency');
+  const declared=fixedVersion(spec);
+  let installed;
+  try{installed=await readJson(path.join(location,'package.json'));}catch{
+   if(legacy(declared))return {scrollArea:'unsupported',identity:`@mono-ui/core ${declared} (declared ${spec}; not installed)`,reason:'this fixed archive predates ui-scroll-area'};
+   return unknown(`declared ${spec}; no local installed package to verify`);
+  }
+  if(installed.name!=='@mono-ui/core'||typeof installed.version!=='string'||declared&&declared!==installed.version)return unknown(`declared ${spec}; installed identity ${installed.name}@${installed.version} does not match`);
+  const identity=`@mono-ui/core ${installed.version} (${source?'workspace source':`installed for ${spec}`})`;
+  if(!source){
+   let lock;try{lock=await readJson(path.join(project,'package-lock.json'));}catch(error){if(error.code!=='ENOENT')return unknown(`consumer lockfile cannot be read: ${error.message}`);}
+   if(lock){
+    const entry=lock.packages?.['node_modules/@mono-ui/core'];
+    if(!entry||entry.version!==installed.version||lock.packages?.['']?.dependencies?.['@mono-ui/core']!==spec||spec.startsWith('file:')&&entry.resolved!==spec)return unknown(`declared ${spec}, local installed ${installed.version} and consumer lockfile disagree`);
+   }
+  }
+  if(legacy(installed.version))return {scrollArea:'unsupported',identity,reason:'this fixed archive predates ui-scroll-area'};
+  const [api,css,provider,controller]=await Promise.all(['docs/API.md',source?'src/styles.css':'dist/styles.css',source?'src/components.tsx':'dist/components.js',source?'src/scroll-area.ts':'dist/scroll-area.js'].map(file=>fs.readFile(path.join(location,file),'utf8').catch(()=>'')));
+  const bindsMarker=controller.includes("classList.add('ui-scroll-area')")||controller.includes('classList.add("ui-scroll-area")');
+  if(api.includes('ui-scroll-area')&&api.includes('ThemeProvider')&&/\.ui-scroll-area\s*\{/.test(css)&&/retainScrollAreas\(document\)/.test(provider)&&bindsMarker)return {scrollArea:'supported',identity,reason:'local API, CSS and ThemeProvider scroll controller verified'};
+  return {scrollArea:'unknown',identity,reason:'local API/CSS/ThemeProvider scroll controller support is not confirmed'};
+ }catch(error){return unknown(`cannot verify consumer identity: ${error.message}`);}
+}
 
 /** Deliberately bounded checks; source strings and read-only DOM observations are not violations. */
-export function inspectOwnership(entries){
+export function inspectOwnership(entries,capabilities=unknown('consumer identity was not supplied')){
  const findings=[],overflowClasses=new Set();
  const report=(file,line,message)=>findings.push({file,line,message});
  for(const {file,text} of entries.filter(entry=>entry.file.endsWith('.css'))){
@@ -13,7 +58,7 @@ export function inspectOwnership(entries){
    if(/\boverflow(?:-[xy])?\s*:[^;}]*\b(?:auto|scroll)\b/.test(body)){
     for(const part of selector.split(',')){
      // Only a simple terminal app class can be related to literal JSX reliably.
-     const owner=part.trim().match(/^\.([\w-]+)$/);
+     const owner=part.trim().match(/^\.([\w-]+)(?:\.ui-scroll-area)?$/);
      if(owner&&!owner[1].startsWith('ui-'))overflowClasses.add(owner[1]);
     }
    }
@@ -56,7 +101,12 @@ export function inspectOwnership(entries){
      if(name==='role'&&value==='button'&&!managed.has(tag))at(attribute,'A custom button role bypasses the shared Button implementation.');
      if(name==='className'&&value){
       const classes=value.split(/\s+/),owners=classes.filter(value=>overflowClasses.has(value));
-      if(owners.length&&!classes.includes('ui-scroll-area'))at(attribute,`Declared CSS scroll owner (${owners.join(', ')}) is missing the public ui-scroll-area marker (requires ThemeProvider).`);
+      if(owners.length||classes.includes('ui-scroll-area')){
+       if(capabilities.scrollArea==='supported'){
+        if(owners.length&&!classes.includes('ui-scroll-area'))at(attribute,`Declared CSS scroll owner (${owners.join(', ')}) is missing the public ui-scroll-area marker (requires ThemeProvider; ${capabilities.identity}).`);
+       }else if(capabilities.scrollArea==='unsupported')at(attribute,`${capabilities.identity} does not support ui-scroll-area; adding the class cannot supply it. Use this version's documented Page/Dialog or another applicable scroll component, or explicitly upgrade after a supporting fixed archive is available.`);
+       else at(attribute,`ui-scroll-area capability is unconfirmed (${capabilities.identity}: ${capabilities.reason}). Verify this consumer's package.json, lockfile and local installed API/runtime before choosing its public scroll entry.`);
+      }
      }
     }
    }

@@ -4,6 +4,7 @@ import * as PopoverPrimitive from '@radix-ui/react-popover';
 import {IconButton} from '../components.js';
 import {Field,type FieldProps} from '../field.js';
 import {cancelPendingEscape,useEscapeCancellation} from '../escape-cancellation.js';
+import {useOwnedOpen,useOwnedPortal} from '../presentation-scope.js';
 
 export interface ComboboxOption {value:string;label:string;disabled?:boolean}
 export interface ComboboxProps extends FieldProps {
@@ -36,13 +37,15 @@ export function Combobox({value,onValueChange,options,size='md',disabled=false,n
  const signature=JSON.stringify(valid.map(option=>[option.value,option.label,!!option.disabled]));
  const committed=selected?.value??'';
  const display=selected?.label??(value===null?'':'当前选项不可用');
- const [open,setOpen]=useState(false),[query,setQuery]=useState<string|null>(null),[active,setActive]=useState<string|null>(null);
+ const [requestedOpen,setOpen]=useState(false),[query,setQuery]=useState<string|null>(null),[active,setActive]=useState<string|null>(null);
+ const ownedPortal=useOwnedPortal();
  const input=useRef<HTMLInputElement>(null),anchor=useRef<HTMLDivElement>(null),list=useRef<HTMLDivElement>(null);
  const scrollRef=useScrollArea(list);
  const [listNode,setListNode]=useState<HTMLDivElement|null>(null);
- const bindList=useCallback((node:HTMLDivElement|null)=>{scrollRef(node);setListNode(node);},[scrollRef]);
+ const bindList=useCallback((node:HTMLDivElement|null)=>{scrollRef(node);ownedPortal(node);setListNode(node);},[scrollRef,ownedPortal]);
  const composing=useRef(false),cancelComposition=useRef(false),resetVersion=useRef(0),initial=useRef(value);
  const generated=useId(),listId=`${generated}-list`;
+ const {open,active:present}=useOwnedOpen(requestedOpen,next=>{if(!next)close();});
  const expanded=open&&!disabled;
  const filtered=valid.filter(option=>query===null||option.label.toLowerCase().includes(query.trim().toLowerCase()));
  const enabled=filtered.filter(option=>!option.disabled);
@@ -53,7 +56,7 @@ export function Combobox({value,onValueChange,options,size='md',disabled=false,n
   setOpen(false);setQuery(null);setActive(null);
   if(composing.current){cancelComposition.current=true;composing.current=false;}
  };
- const show=()=>{if(!disabled){setOpen(true);setActive(selected&&!selected.disabled?selected.value:null);}};
+ const show=()=>{if(present&&!disabled){setOpen(true);setActive(selected&&!selected.disabled?selected.value:null);}};
  const cancel=(event:KeyboardEvent)=>{
   // Radix calls during capture, including when a parent Dialog is the top layer.
   if(composing.current||event.isComposing||event.keyCode===229)return true;
@@ -97,7 +100,7 @@ export function Combobox({value,onValueChange,options,size='md',disabled=false,n
  },[form]);
  const request=(next:string|null)=>{
   close();
-  if(!disabled&&next!==value&&(next===null||valid.some(option=>option.value===next&&!option.disabled)))onValueChange(next);
+  if(present&&!disabled&&next!==value&&(next===null||valid.some(option=>option.value===next&&!option.disabled)))onValueChange(next);
  };
  const move=(direction:1|-1)=>{
   if(!expanded){show();if(!selected||selected.disabled)setActive(direction===1?enabled[0]?.value??null:enabled.at(-1)?.value??null);return;}
@@ -147,7 +150,7 @@ export function Combobox({value,onValueChange,options,size='md',disabled=false,n
       onClick={()=>{if(expanded)close();else show();input.current?.focus({preventScroll:true});}}/>
     </span>
    </div></PopoverPrimitive.Anchor>
-   <PopoverPrimitive.Portal><PopoverPrimitive.Content ref={bindList} id={listId} role="listbox" aria-label={`${field.label}候选`}
+   {present&&<PopoverPrimitive.Portal><PopoverPrimitive.Content ref={bindList} id={listId} role="listbox" aria-label={`${field.label}候选`}
     className="ui-combobox-list" align="start" sideOffset={6} collisionPadding={12} tabIndex={-1}
     onOpenAutoFocus={event=>event.preventDefault()} onCloseAutoFocus={event=>event.preventDefault()}
     onEscapeKeyDown={cancelPendingEscape}
@@ -161,7 +164,7 @@ export function Combobox({value,onValueChange,options,size='md',disabled=false,n
      <span>{option.label}</span>{option.value===value&&<span aria-hidden="true">✓</span>}
     </div>)}
     {filtered.length===0&&<div className="ui-combobox-empty" role="status">没有匹配的选项</div>}
-   </PopoverPrimitive.Content></PopoverPrimitive.Portal>
+   </PopoverPrimitive.Content></PopoverPrimitive.Portal>}
   </PopoverPrimitive.Root>
  </>}</Field>;
 }

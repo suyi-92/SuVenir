@@ -1,0 +1,67 @@
+import {useCallback,useLayoutEffect,useRef,type RefObject} from 'react';
+import {captureReturnFocus,isUsableFocusTarget,restoreReturnFocus} from './menu-focus.js';
+import {ownsPresentationFocus} from './presentation-scope.js';
+import {openModalSelector} from './modal-scope.js';
+
+type AutoFocusEvent=Event;
+const candidates='button:not(:disabled),input:not(:disabled):not([type="hidden"]),textarea:not(:disabled),select:not(:disabled),a[href],[tabindex]:not([tabindex="-1"])';
+/** One session's return identity survives a Presence exit reversal. Radix's
+ * mount-only autofocus still handles mounting; a reused surface also repairs
+ * focus after inert sent it to body. No page timers or guessed exit duration. */
+export function useModalFocus(open:boolean,content:RefObject<HTMLDivElement|null>,preferred?:()=>HTMLElement|null,active=true){
+ const saved=useRef<ReturnType<typeof captureReturnFocus>|null>(null);
+ if(saved.current===null)saved.current=captureReturnFocus(document.activeElement instanceof HTMLElement?document.activeElement:null);
+ const current=useRef({open,preferred,active});current.current={open,preferred,active};
+ const openingEntry=useRef<HTMLElement|null>(null);
+ const remember=useCallback(()=>{
+  const panel=content.current,doc=panel?.ownerDocument??document,active=doc.activeElement;
+  if(active instanceof HTMLElement&&isUsableFocusTarget(active)&&(!panel||!ownsPresentationFocus(panel,active)))saved.current=captureReturnFocus(active);
+ },[content]);
+ const focusContent=useCallback(()=>{
+  const panel=content.current;if(!current.current.open||!panel)return;
+  const targets=[current.current.preferred?.(),...panel.querySelectorAll<HTMLElement>('[autofocus]'),...panel.querySelectorAll<HTMLElement>(candidates),panel];
+  for(const target of targets)if(isUsableFocusTarget(target)){target.focus({preventScroll:true});if(panel.ownerDocument.activeElement===target)break;}
+ },[content]);
+ const repair=useCallback(()=>{
+  const panel=content.current;if(!current.current.open||!panel)return;
+  const active=panel.ownerDocument.activeElement;
+  if(active instanceof HTMLElement&&isUsableFocusTarget(active)){
+   if(ownsPresentationFocus(panel,active))return;
+   if(openingEntry.current!==active)return;
+  }
+  focusContent();
+ },[content,focusContent]);
+ useLayoutEffect(()=>{
+  const doc=content.current?.ownerDocument??document;
+  if(open){
+   remember();repair();const frame=doc.defaultView?.requestAnimationFrame(repair);
+   return()=>{if(frame!==undefined)doc.defaultView?.cancelAnimationFrame(frame);};
+  }
+  // Capture a real new entrance before React mounts/autoFocuses its children.
+  // Body, exiting surfaces and hidden fields cannot overwrite this identity.
+  const clicked=(event:MouseEvent)=>{
+   if(!event.isTrusted)return;
+   remember();openingEntry.current=doc.activeElement instanceof HTMLElement?doc.activeElement:null;
+   queueMicrotask(()=>{openingEntry.current=null;});
+  };
+  doc.addEventListener('focusin',remember);doc.addEventListener('click',clicked,true);
+  return()=>{doc.removeEventListener('focusin',remember);doc.removeEventListener('click',clicked,true);};
+ },[open,content,remember,repair]);
+ const onOpenAutoFocus=useCallback((event:AutoFocusEvent)=>{
+  event.preventDefault();if(!current.current.open)return;
+  remember();
+  const panel=content.current,active=panel?.ownerDocument.activeElement;
+  const other=active instanceof HTMLElement?active.closest(openModalSelector):null;
+  if(other&&other!==panel&&saved.current?.scope!==other)return;
+  focusContent();
+ },[content,remember,focusContent]);
+ const onCloseAutoFocus=useCallback((event:AutoFocusEvent)=>{
+  event.preventDefault();
+  if(!current.current.active)return;
+  if(current.current.open){repair();return;}
+  const panel=event.target instanceof HTMLElement?event.target:content.current,doc=panel?.ownerDocument??document,active=doc.activeElement;
+  if(active instanceof HTMLElement&&isUsableFocusTarget(active)&&(!panel||!ownsPresentationFocus(panel,active)))return;
+  if(saved.current)restoreReturnFocus(saved.current,doc);
+ },[content,repair]);
+ return {onOpenAutoFocus,onCloseAutoFocus};
+}

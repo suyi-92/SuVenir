@@ -1,5 +1,6 @@
 import React,{useEffect,useState} from 'react';
 import * as TooltipPrimitive from '@radix-ui/react-tooltip';
+import {useOwnedOpen,useOwnedPortal} from '../presentation-scope.js';
 
 export interface TooltipProviderProps {
  children:React.ReactNode;
@@ -20,12 +21,13 @@ export interface TooltipProps {
 }
 /** One ref/event-forwarding trigger (Button or IconButton); no extra DOM button. */
 export function Tooltip({children,content,side='top',align='center',delayDuration,disabled=false}:TooltipProps){
- const [open,setOpen]=useState(false);
+ const [requestedOpen,setOpen]=useState(false);
+ const {open,active,changeOpen}=useOwnedOpen(requestedOpen,setOpen),ownedPortal=useOwnedPortal();
  const triggerProps=children.props as {disabled?:boolean;loading?:boolean};
  const unavailable=disabled||!!triggerProps.disabled||!!triggerProps.loading;
  useEffect(()=>{if(unavailable)setOpen(false);},[unavailable]);
- return <TooltipPrimitive.Root open={open&&!unavailable} onOpenChange={next=>setOpen(next&&!unavailable)} delayDuration={delayDuration}>
+ return <TooltipPrimitive.Root open={open&&!unavailable} onOpenChange={next=>changeOpen(next&&!unavailable)} delayDuration={delayDuration}>
   <TooltipPrimitive.Trigger asChild>{children}</TooltipPrimitive.Trigger>
-  <TooltipPrimitive.Portal><TooltipPrimitive.Content className="ui-tooltip" side={side} align={align} sideOffset={6} collisionPadding={12}>{content}</TooltipPrimitive.Content></TooltipPrimitive.Portal>
+  {active&&<TooltipPrimitive.Portal><TooltipPrimitive.Content ref={ownedPortal} className="ui-tooltip" side={side} align={align} sideOffset={6} collisionPadding={12}>{content}</TooltipPrimitive.Content></TooltipPrimitive.Portal>}
  </TooltipPrimitive.Root>;
 }

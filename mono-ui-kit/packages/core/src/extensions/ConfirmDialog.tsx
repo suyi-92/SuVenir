@@ -2,10 +2,11 @@ import React,{useCallback,useLayoutEffect,useRef} from 'react';
 import * as AlertDialogPrimitive from '@radix-ui/react-alert-dialog';
 import {ActionButton,Notice} from '../components.js';
 import {cancelPendingEscape} from '../escape-cancellation.js';
-import {captureReturnFocus,restoreReturnFocus} from '../menu-focus.js';
 import {ModalScopeContext} from '../modal-scope.js';
 import {useScrollArea} from '../scroll-area.js';
 import {useExitPresentation} from '../exit-presentation.js';
+import {PresentationScopeContext,useOwnedOpen,useOwnedPortal,usePresentationScope} from '../presentation-scope.js';
+import {useModalFocus} from '../modal-focus.js';
 
 export interface ConfirmDialogProps {
  open:boolean;
@@ -20,16 +21,14 @@ export interface ConfirmDialogProps {
  children?:React.ReactNode;
 }
 /** A controlled request. The caller owns execution, errors and accepted closure. */
-export function ConfirmDialog({open,onOpenChange,title,description,confirmLabel,intent='confirm',onConfirm,busy=false,error,children}:ConfirmDialogProps){
+export function ConfirmDialog({open:requestedOpen,onOpenChange,title,description,confirmLabel,intent='confirm',onConfirm,busy=false,error,children}:ConfirmDialogProps){
+ const {open,active,changeOpen}=useOwnedOpen(requestedOpen,onOpenChange),{scope,bindOwner}=usePresentationScope(open),ownedPortal=useOwnedPortal();
  const {shown,release,blockClosed}=useExitPresentation(open,{title,description,confirmLabel,intent,busy,error,children});
  const content=useRef<HTMLDivElement>(null),cancel=useRef<HTMLButtonElement>(null);
- const bindContent=useCallback((node:HTMLDivElement|null)=>{content.current=node;if(!node)release();},[release]);
+ const bindContent=useCallback((node:HTMLDivElement|null)=>{content.current=node;bindOwner(node);ownedPortal(node);if(!node)release();},[release,bindOwner,ownedPortal]);
  const bodyScroll=useScrollArea<HTMLDivElement>();
- const returnFocus=useRef<ReturnType<typeof captureReturnFocus>>({target:null,scope:null});
+ const focus=useModalFocus(open,content,()=>busy?content.current:cancel.current,active);
  const wasBusy=useRef(false);
- useLayoutEffect(()=>{
-  if(open)returnFocus.current=captureReturnFocus(document.activeElement instanceof HTMLElement?document.activeElement:null);
- },[open]);
  useLayoutEffect(()=>{
   const panel=content.current;if(!open||!panel){wasBusy.current=busy;return;}
   const active=panel.ownerDocument.activeElement;
@@ -38,13 +37,13 @@ export function ConfirmDialog({open,onOpenChange,title,description,confirmLabel,
   else if(!busy&&wasBusy.current&&(active===panel||active===panel.ownerDocument.body))cancel.current?.focus({preventScroll:true});
   wasBusy.current=busy;
  },[busy,open]);
- const requestOpen=(next:boolean)=>{if(next||open&&!busy)onOpenChange(next);};
- return <AlertDialogPrimitive.Root open={open} onOpenChange={requestOpen}><ModalScopeContext.Provider value={content}><AlertDialogPrimitive.Portal>
+ const requestOpen=(next:boolean)=>{if(next||open&&!busy)changeOpen(next);};
+ return <AlertDialogPrimitive.Root open={open} onOpenChange={requestOpen}><ModalScopeContext.Provider value={content}><PresentationScopeContext.Provider value={scope}>{active&&<AlertDialogPrimitive.Portal>
   <AlertDialogPrimitive.Overlay className="ui-dialog-overlay" data-placement="center" onPointerDown={event=>{if(event.target===event.currentTarget)event.preventDefault();}}/>
   <AlertDialogPrimitive.Content ref={bindContent} className="ui-dialog ui-confirm-dialog" data-placement="center" aria-modal="true" aria-busy={shown.busy||undefined} inert={!open} onClickCapture={blockClosed} onSubmitCapture={blockClosed}
-   onOpenAutoFocus={event=>{event.preventDefault();(busy?content.current:cancel.current)?.focus({preventScroll:true});}}
+   {...focus}
    onEscapeKeyDown={event=>{cancelPendingEscape(event);if(busy)event.preventDefault();}}
-   onCloseAutoFocus={event=>{event.preventDefault();restoreReturnFocus(returnFocus.current,content.current?.ownerDocument??document);}}>
+   >
    <header className="ui-dialog-header"><div><AlertDialogPrimitive.Title>{shown.title}</AlertDialogPrimitive.Title><AlertDialogPrimitive.Description>{shown.description}</AlertDialogPrimitive.Description></div></header>
    <div ref={bodyScroll} className="ui-dialog-body ui-confirm-dialog-body">{shown.children}{shown.busy&&<p className="ui-confirm-dialog-status" role="status">处理中…</p>}{shown.error&&<Notice tone="danger">{shown.error}</Notice>}</div>
    <footer className="ui-dialog-footer">
@@ -52,5 +51,5 @@ export function ConfirmDialog({open,onOpenChange,title,description,confirmLabel,
     <ActionButton action={shown.intent} label={shown.confirmLabel} loading={shown.busy} onClick={()=>{if(open&&!busy)onConfirm();}}/>
    </footer>
   </AlertDialogPrimitive.Content>
- </AlertDialogPrimitive.Portal></ModalScopeContext.Provider></AlertDialogPrimitive.Root>;
+ </AlertDialogPrimitive.Portal>}</PresentationScopeContext.Provider></ModalScopeContext.Provider></AlertDialogPrimitive.Root>;
 }

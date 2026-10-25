@@ -4,6 +4,7 @@ import {IconButton,type ButtonProps} from '../components.js';
 import {cancelPendingEscape} from '../escape-cancellation.js';
 import {captureReturnFocus,focusEnteredAnotherDialog,registerPopoverTrigger,restoreReturnFocus} from '../menu-focus.js';
 import {useScrollArea} from '../scroll-area.js';
+import {PresentationScopeContext,useOwnedOpen,useOwnedPortal,usePresentationScope} from '../presentation-scope.js';
 
 export interface PopoverProps {
   trigger:React.ReactElement;
@@ -16,18 +17,19 @@ export interface PopoverProps {
   align?:'start'|'center'|'end';
 }
 /** A controlled, non-modal editor. Values and persistence belong to the caller. */
-export function Popover({trigger,open,onOpenChange,title,description,children,side='bottom',align='end'}:PopoverProps){
+export function Popover({trigger,open:requestedOpen,onOpenChange,title,description,children,side='bottom',align='end'}:PopoverProps){
+ const {open,active,isActive,changeOpen}=useOwnedOpen(requestedOpen,onOpenChange),{scope,bindOwner}=usePresentationScope(open),ownedPortal=useOwnedPortal();
  const triggerRef=useRef<HTMLButtonElement>(null),contentRef=useRef<HTMLDivElement>(null);
  const scrollRef=useScrollArea(contentRef);
- const bindContent=useCallback((node:HTMLDivElement|null)=>{scrollRef(node);registerPopoverTrigger(node,triggerRef.current);},[scrollRef]);
+ const bindContent=useCallback((node:HTMLDivElement|null)=>{scrollRef(node);ownedPortal(node);bindOwner(node);registerPopoverTrigger(node,triggerRef.current);},[scrollRef,ownedPortal,bindOwner]);
  const outside=useRef(false),returnFocus=useRef<ReturnType<typeof captureReturnFocus>>({target:null,scope:null});
  useLayoutEffect(()=>{
   if(open){outside.current=false;returnFocus.current=captureReturnFocus(triggerRef.current);}
  },[open]);
  const props=trigger.props as ButtonProps;
- return <PopoverPrimitive.Root modal={false} open={open} onOpenChange={onOpenChange}>
+ return <PopoverPrimitive.Root modal={false} open={open} onOpenChange={changeOpen}>
   <PopoverPrimitive.Trigger asChild ref={triggerRef} disabled={props.disabled||props.loading} onClick={()=>{outside.current=false;}}>{trigger}</PopoverPrimitive.Trigger>
-  <PopoverPrimitive.Portal><PopoverPrimitive.Content ref={bindContent} className="ui-popover" data-ui-popover-content="" aria-modal={false}
+  {active&&<PresentationScopeContext.Provider value={scope}><PopoverPrimitive.Portal><PopoverPrimitive.Content ref={bindContent} className="ui-popover" data-ui-popover-content="" aria-modal={false} inert={!open}
    side={side} align={align} sideOffset={6} collisionPadding={12}
    onFocusCapture={()=>{outside.current=false;}} onPointerDownCapture={()=>{outside.current=false;}}
    onEscapeKeyDown={event=>{cancelPendingEscape(event);if(!event.defaultPrevented)outside.current=false;}}
@@ -57,12 +59,12 @@ export function Popover({trigger,open,onOpenChange,title,description,children,si
     if(!open)return;
     if(triggerRef.current?.contains(event.target as Node))return;
     if(contentRef.current?.ownerDocument.querySelector('.ui-select-menu[data-state="open"],[data-ui-menu-content][data-state="open"]'))return;
-    outside.current=true;onOpenChange(false);
+    outside.current=true;changeOpen(false);
    }}
    onCloseAutoFocus={event=>{
     event.preventDefault();
     const doc=event.target instanceof HTMLElement?event.target.ownerDocument:document;
-    if(outside.current||focusEnteredAnotherDialog(triggerRef.current,doc))return;
+    if(!isActive()||outside.current||focusEnteredAnotherDialog(triggerRef.current,doc))return;
     const scope=returnFocus.current.scope;
     if(scope&&(!scope.isConnected||scope.dataset.state!=='open'))return;
     restoreReturnFocus(returnFocus.current,doc);
@@ -70,6 +72,6 @@ export function Popover({trigger,open,onOpenChange,title,description,children,si
    <header className="ui-popover-header"><PopoverPrimitive.Title>{title}</PopoverPrimitive.Title><PopoverPrimitive.Close asChild><IconButton size="sm" icon="close" label={`关闭${title}`}/></PopoverPrimitive.Close></header>
    {description&&<PopoverPrimitive.Description className="ui-popover-description">{description}</PopoverPrimitive.Description>}
    <div className="ui-popover-body">{children}</div>
-  </PopoverPrimitive.Content></PopoverPrimitive.Portal>
+  </PopoverPrimitive.Content></PopoverPrimitive.Portal></PresentationScopeContext.Provider>}
  </PopoverPrimitive.Root>;
 }
