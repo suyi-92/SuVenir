@@ -21,6 +21,22 @@
 
 新连续流程回归为 `tests/e2e/integrated-workbench.spec.ts`，模型回归为 `tests/workspace-model.test.mjs`；旧项目焦点、排序、分页、勾选和存档保护仍保留。代表画面见 [连续流程截图](../../../preview/integrated-workbench-20261024/index.html)，本轮执行结果见 [VALIDATION](../../../docs/VALIDATION.md)。
 
+## 工作台能力位置 · 2026-10-25
+
+以下按完整工作台的实际操作与状态记录；不把图鉴登记或 import 数量当作自然融合的证明。当前四张画面与应用生成的 JSON/Markdown 见[本次体验验收](../../../preview/integrated-workbench-20261024/index.html#experience-20261025)。
+
+| 打开哪里 / 何时出现 | 可见的共享能力 |
+| --- | --- |
+| 应用外壳与各页 | AppShell、Page、PageHeader、Toolbar；ThemeToggle 切换整个应用。Text、Stack、Inline、Icon 负责相同文字层级、排列与图标。IconButton 出现在主题、行菜单、字段尾部及弹窗关闭入口。 |
+| 所有项目 | SearchField、TabBar、SelectField 筛选；DataTable、ItemIdentity、Badge、Checkbox 显示与选择同一项目集合；Pagination 翻页。显示列展开 Popover；更多操作显示 Tooltip、DropdownMenu，行右键显示同一份动作的 ContextMenu。 |
+| 新建 / 项目详情 / 删除或归档 | Dialog 中填写 TextField、TextArea 或查看 DetailList；ConfirmDialog 在删除、归档及显式存档恢复时出现，取消优先。 |
+| 资源 | SegmentedControl 切换 DataTable、TreeView、CardGrid，ResizablePanels 调整列表和预览；同一资源的勾选、PathField、CodeBlock、TextArea 备注与编辑 Dialog 联动。删除仍用 ConfirmDialog。 |
+| 处理配置 | TextField、SelectField、RadioGroup、NumberField、Slider、Checkbox、Divider、DetailList；ActionButton 保存，实际输入、规则与成功配置决定运行。 |
+| 任务与结果 | TaskList 的运行、取消、失败与重试状态；执行中显示 Spinner，Progress 保留执行与终态的实际进度，LogView 查看对应尝试；SelectField 切批次/任务/日志级别，SegmentedControl 切日志或 CodeBlock 结果，ActionButton 复制完整文本。 |
+| 设置 / 持续反馈 | Panel、SettingRow、TextField、Toggle 与 SegmentedControl 管理现有偏好。成功后出现 Toast；保存失败、受保护存档、执行错误或部分结果出现 Notice；无资源、空筛选及尚无批次出现 EmptyState。 |
+
+当前五个业务页面尚未自然使用的能力：Combobox、Collapsible、Accordion、Skeleton、Tabs、SplitView、DetailHeader、SwatchGrid；仍可从既有实验室或图鉴对应示例体验。PatternCard 保留在原“界面模板/图鉴”的结构入口。未为补齐这些能力新增业务控件、页面或流程；非可视 Provider/Hook 与运行时 API 不伪造画面。实现仍唯一位于 `packages/core/src`，页面只从 `@mono-ui/core` 公开入口接入。
+
 ## 组件展厅 · 2026-10-24（保留的隔离开发工具）
 
 保留“界面模板 → 组件展厅”及“组件实验室 → 查看全部组件效果”，默认展示独立的“项目工作台”样例。本入口用于隔离开发验证；主业务从“所有项目”进入真实项目工作区，不与下列内存样例混用。

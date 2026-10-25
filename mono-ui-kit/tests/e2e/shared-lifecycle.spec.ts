@@ -43,22 +43,49 @@ for(const confirm of [false,true]){
   await expect(panel.getByRole('button',{name:confirm?'取消':'关闭弹窗',exact:true})).toBeFocused();
   await page.keyboard.press('Escape');await expect(panel).toHaveCount(0);await expect(trigger).toBeFocused();await unlocked(page);
  });
- test(`unhandled or refused activation expires and a new external focus wins before the opening commit / confirm=${confirm}`,async({page})=>{
+ test(`unhandled or refused activation expires and a new external focus wins before the opening commit / controlled exit completion / confirm=${confirm}`,async({page})=>{
   for(const mode of ['unhandled','refused','external'] as const){
    await page.goto(fixture(confirm));const trigger=page.getByRole('button',{name:'打开 B',exact:true,includeHidden:true});await trigger.click();const panel=page.getByRole(confirm?'alertdialog':'dialog',{name:confirm?'确认 B':'详情 B',exact:true,includeHidden:true});await settled(panel);const original=await panel.elementHandle();
    const outside=page.getByRole('textbox',{name:'组合单行字段',exact:true,includeHidden:true});
    const entry=mode==='unhandled'?page.getByRole('button',{name:'保留子树的折叠',exact:true,includeHidden:true}):trigger;
    if(mode==='refused')await page.evaluate(()=>window.consistency.rejectOpening(true));
    if(mode==='external')await trigger.evaluate((button,field)=>{button.addEventListener('click',()=>field!.focus(),{once:true});},await outside.elementHandle());
-   await page.evaluate(()=>window.consistency.close());await entry.focus();await page.keyboard.press('Enter');
-   if(mode!=='external'){
-    if(mode==='refused')await page.evaluate(()=>window.consistency.rejectOpening(false));
-    // A new task ends an activation that did not produce an accepted open.
-    await page.evaluate(()=>new Promise<void>(resolve=>setTimeout(resolve,0)));
-    expect(await original!.evaluate(node=>{const observed={connected:node.isConnected,state:node.getAttribute('data-state'),inert:node.hasAttribute('inert')};window.consistency.open('B');return observed;})).toEqual({connected:true,state:'closed',inert:true});
-   }
-   await expect(panel).toHaveAttribute('data-state','open');await settled(panel);await expect(mode==='external'?outside:entry).toBeFocused();
-   await page.evaluate(()=>window.consistency.close());await expect(panel).toHaveCount(0);await expect(mode==='external'?outside:entry).toBeFocused();
+   // Only this negative scenario controls exit completion. The observer pauses
+   // the actual old surface as soon as it closes, before any protocol round trip
+   // can consume its natural exit window. Task-boundary activation expiry stays
+   // real; the separate trusted-keyboard test above retains natural animation.
+   const exit=await original!.evaluateHandle(node=>{
+    const animations:Animation[]=[];
+    const observer=new MutationObserver(()=>{
+     if(node.getAttribute('data-state')!=='closed')return;
+     animations.push(...node.getAnimations());for(const animation of animations)animation.pause();observer.disconnect();
+    });
+    observer.observe(node,{attributes:true,attributeFilter:['data-state']});
+    return {animations,observer};
+   });
+   const release=()=>exit.evaluate(({animations,observer})=>{observer.disconnect();for(const animation of animations)if(animation.playState==='paused')animation.play();});
+   try{
+    const click=await entry.evaluateHandle((button,node)=>{
+     const observed:{trusted?:boolean;connected?:boolean;state?:string|null;inert?:boolean;paused?:boolean}={};
+     button.addEventListener('click',event=>Object.assign(observed,{trusted:event.isTrusted,connected:node!.isConnected,state:node!.getAttribute('data-state'),inert:node!.hasAttribute('inert'),paused:node!.getAnimations().some(animation=>animation.playState==='paused')}),{capture:true,once:true});
+     return observed;
+    },original);
+    await page.evaluate(()=>window.consistency.close());
+    await expect.poll(()=>exit.evaluate(({animations})=>animations.length)).toBeGreaterThan(0);
+    await entry.focus();await page.keyboard.press('Enter');
+    expect(await click.jsonValue()).toEqual({trusted:true,connected:true,state:'closed',inert:true,paused:true});await click.dispose();
+    if(mode!=='external'){
+     if(mode==='refused')await page.evaluate(()=>window.consistency.rejectOpening(false));
+     // A real new task expires activation independently of animation completion.
+     await page.evaluate(()=>new Promise<void>(resolve=>setTimeout(resolve,0)));
+     expect(await original!.evaluate(node=>{const observed={connected:node.isConnected,state:node.getAttribute('data-state'),inert:node.hasAttribute('inert'),paused:node.getAnimations().some(animation=>animation.playState==='paused')};window.consistency.open('B');return observed;})).toEqual({connected:true,state:'closed',inert:true,paused:true});
+    }
+    await expect(panel).toHaveAttribute('data-state','open');
+    expect(await panel.evaluate((node,old)=>node===old,original)).toBe(true);
+    await release();await settled(panel);await expect(mode==='external'?outside:entry).toBeFocused();
+    // The final close is natural again, including unmount and focus protection.
+    await page.evaluate(()=>window.consistency.close());await expect(panel).toHaveCount(0);await expect(mode==='external'?outside:entry).toBeFocused();
+   }finally{await release();await exit.dispose();}
   }
  });
  for(const kind of ['select','popover'] as const)test(`accepted modal close stops its live ${kind} during exit / confirm=${confirm}`,async({page})=>{

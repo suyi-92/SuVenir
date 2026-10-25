@@ -6,7 +6,7 @@ SuVenir 总根下的内部共享 UI 工程，包含 React / TypeScript 组件包
 
 当前维护源码为 **0.4.1（未归档）**，包含 TaskList 焦点维护及共享弹层退出、字段/滚动组合、折叠与公开接入修复；已固定的 **0.4.0** 保留第七至九轮 PathField、ResizablePanels、TreeView、TaskList、LogView 及前六轮能力，归档与元数据不变。独立应用仍须明确选择已有包；0.4.1 归档生成前，创建应用需显式传入现有 0.4.0 包路径。组合入口为“组件实验室 → 状态与反馈 → 模拟批处理任务与日志”；实际检查见 [验证记录](docs/VALIDATION.md)，公共能力见 [API](packages/core/docs/API.md)。旧固定 0.3.0 的能力止于第六轮，0.2.0/0.3.0 归档原样保留。
 
-当前应用主流程为 **所有项目 → 新建项目/打开工作区 → 资源 → 处理配置 → 任务与结果**。添加文本或 JSON 并勾选，保存规则后生成可复制的实际 JSON/Markdown 清单；跨页面和项目继续执行，资源/备注与成功配置保存在本机，运行日志和结果仅在会话保留。操作规则见 [页面与状态](apps/ui-lab/docs/PAGES.md)，当前画面见 [连续流程截图](preview/integrated-workbench-20261024/index.html)。组件展厅、图鉴和实验室保留为开发工具。
+当前应用主流程为 **所有项目 → 新建项目/打开工作区 → 资源 → 处理配置 → 任务与结果**。添加文本或 JSON 并勾选，保存规则后生成可复制的实际 JSON/Markdown 清单；跨页面和项目继续执行，资源/备注与成功配置保存在本机，运行日志和结果仅在会话保留。操作规则与组件位置见 [页面与状态](apps/ui-lab/docs/PAGES.md)，最新四张画面及实际输出见 [体验验收](preview/integrated-workbench-20261024/index.html#experience-20261025)。组件展厅、图鉴和实验室保留为开发工具。
 
 ## Computer Use 使用限制
 

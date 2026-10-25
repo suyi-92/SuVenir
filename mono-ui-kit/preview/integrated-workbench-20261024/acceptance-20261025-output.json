@@ -1,0 +1,46 @@
+{
+  "projectId": "2d6c7a68-820a-47f8-996b-6f955903557c",
+  "runId": "run-af746a12-2cc8-4df7-8cf6-ae60536ffd89",
+  "prefix": "autumn-acceptance",
+  "mode": "trim",
+  "resources": [
+    {
+      "id": "resource-05e895ef-3a9a-42bc-aef7-8d434567a6b1",
+      "name": "交付说明.txt",
+      "path": "/体验验收/交付说明.txt",
+      "kind": "text",
+      "description": "保留两端空白供规则核对；取消编辑不能更改已保存输入。",
+      "note": "说明已核对，备注只属于文本资源。",
+      "characters": 35,
+      "lines": 3,
+      "content": "秋季素材交付\n整理封面说明、核对主题配置。\n交付包含两份资源及其摘要。",
+      "summary": "秋季素材交付 整理封面说明、核对主题配置。 交付包含两份资源及其摘要。"
+    },
+    {
+      "id": "resource-768b6f42-9ce3-4a03-ad8b-95d22b49297a",
+      "name": "主题配置.json",
+      "path": "/体验验收/主题配置.json",
+      "kind": "json",
+      "description": "字段校验已复核：主题、颜色与数量。",
+      "note": "已核对主题、颜色与数量。",
+      "characters": 90,
+      "lines": 6,
+      "content": "{\n  \"theme\": \"autumn\",\n  \"title\": \"秋季素材\",\n  \"colors\": [\"sand\", \"charcoal\"],\n  \"count\": 2\n}",
+      "value": {
+        "theme": "autumn",
+        "title": "秋季素材",
+        "colors": [
+          "sand",
+          "charcoal"
+        ],
+        "count": 2
+      },
+      "summary": "{ \"theme\": \"autumn\", \"title\": \"秋季素材\", \"colors\": [\"sand\", \"charcoal\"], \"count\": 2 }"
+    }
+  ],
+  "summary": {
+    "resourceCount": 2,
+    "totalCharacters": 125,
+    "totalLines": 9
+  }
+}

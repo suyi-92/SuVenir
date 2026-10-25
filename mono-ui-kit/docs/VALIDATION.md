@@ -1,6 +1,33 @@
 # 当前验证状态
 
-## 2026-10-25 · 键盘重开与消费清单诊断收尾（最新实际执行）
+## 2026-10-25 · 工作台体验验收与负向回归时序收尾（最新实际执行）
+
+从 `main / 1fb0e2a3b62f2810076e594419653267eff6d589` 接手，实际 fetch 确认 `origin/main` 与复核基线一致，工程原无已有修改。保留总根四份未跟踪执行文件。本轮只修改 `shared-lifecycle` 两条新增负向回归的编排，以及必要交接、页面位置说明和四张实际流程画面；**产品实现、视觉设计、公开 API 与完整工作台均未改**。源码保持 **0.4.1 未归档**，Lab/模板产品版本保持 0.1.0；依赖、锁、旧固定归档及元数据、真实消费项目和用户数据保留，没有组件发布或打标签。
+
+- **保留独立复核事实**：用户提供的 Linux Chromium 140 复核为三组联合 **54/56**，两条负向测试在单 worker 下也因旧节点已自然卸载而失败；这是修改前编排依赖 120ms 退出窗口的证据。本机 Windows 修改前原样定向为 **2/2**，不能据此否定该环境差异。[本机原始日志](../.local/workbench-acceptance/output/lifecycle-before.log)。未在本轮重新执行 Linux 环境。
+- **受控负向时序**：仅在这两条测试内，在旧面板变为 closed 的 MutationObserver 回调中暂停真实退出动画，让事件任务边界的激活过期独立于动画卸载完成；标题明确标记 controlled exit completion。真实 Enter 的 `trusted`、旧节点 connected/closed/inert 与 **paused** 均实际断言，程序重开后还核对同一 DOM 身份；unhandled/refused/external 三分支及外部字段保护完整保留。重开后释放控制，最终关闭自然卸载；finally 清理动画/观察器。另两条自然键盘正向用例的 animation running、内部初始焦点与最终 B 回焦原样保留，旧程序重开回归未改。未加 retry、skip、固定长等待或产品聚焦补丁。
+- **实际输入到输出**：同一隔离“秋季素材 · 体验验收”项目经过新建、列表详情再打开，添加文本与有效 JSON，核对列表/目录/卡片身份、选择与备注，取消草稿并保存一次编辑。保存前缀、JSON、整理空白、摘要与并发 1 后开始；在其他页面和项目导航后返回同批次完成，随后同输入切 Markdown 新建第二批。两种完整输出均真实复制并回读 Windows 剪贴板，仅规范化系统 CRLF 换行后比较。[JSON](../preview/integrated-workbench-20261024/acceptance-20261025-output.json) / [Markdown](../preview/integrated-workbench-20261024/acceptance-20261025-output.md) 为程序生成结果原文：**2 份资源、125 字符、9 行**，文本 trim、JSON value、资源与批次身份均符合实际输入。未写进产品默认存档，也未读取逻辑路径对应磁盘。
+- **画面与位置**：同一自然计时会话查看所有项目、资源、处理配置、任务与结果、设置的明暗 **1280×880 / 960×680**，原标准/紧凑列表及编辑、确认状态；没有页面/控制台错误或主区横向溢出，关键操作和长内容通过既有滚动可达。未发现需要改动的明确产品布局缺陷，沿用现有设计。只在[既有证据入口](../preview/integrated-workbench-20261024/index.html#experience-20261025)增加四张当前代表画面，旧图明确保留为历史。[组件位置](../apps/ui-lab/docs/PAGES.md#工作台能力位置--2026-10-25)按实际页面与展开/执行/错误状态说明，尚仅在开发工具出现的能力如实列出，未凑数新增控件。
+
+| 本轮检查 | 实际结果 |
+| --- | --- |
+| 焦点定向 / 三组联合 | 相关自然键盘、重开、外部焦点定向 **10/10**（1 worker）；`shared-consistency + shared-lifecycle + integrated-workbench` 联合 **56/56（40.7s，4 workers）**，均退出 0。[焦点](../.local/workbench-acceptance/output/focus-targeted.log)、[联合](../.local/workbench-acceptance/output/combined.log) |
+| `npm.cmd run verify` | 退出 **0**；core/Lab 类型、**146/146 Node**、组件与应用构建、26 个包内规范链接通过。[日志](../.local/workbench-acceptance/output/verify.log) |
+| `node scripts/check-ui.mjs --strict` | 退出 **0**；受影响 E2E/夹具另以 strict/noUncheckedIndexedAccess 独立类型检查通过（无诊断，退出 0），`git diff --check` 通过。[严格检查](../.local/workbench-acceptance/output/ui-strict.log) |
+| `npm.cmd run test:e2e -- --workers=4` | **834/834（4.8m）**，退出 **0**，无重试或跳过。包含完整工作台 **14/14**：无效 JSON 失败、取消/重试、原快照不被更正资源覆盖、修正后新批次、资源/配置保存失败与当前值重试、跨导航执行、旧日志/复制反馈作废及受保护存档。最终生产源码固定后运行，没有边改产品源码边验证。[日志](../.local/workbench-acceptance/output/e2e.log) |
+| `npm.cmd run test:package` | 退出 **0**；当前源码合成 tgz **A→B→A** 的实际安装、生产构建、明暗浏览器与原有真实 Enter 聚焦断言通过；普通/中文/含单引号三类完整模板流程、26 个包内规范链接及受保护版本/锁/归档检查通过，`protectedFilesUnchanged=true`。这是当前源码合成包回退，不是历史固定包全能力重验。[日志](../.local/workbench-acceptance/output/package.log) |
+| 实际工作台会话 / 当前证据 | 自然动画与自然任务计时，无 clock 或产品 CSS/DOM 修补；实际 JSON/Markdown 和剪贴板核对通过，四张交付原图已查看，临时其他画面留在 `.local`。[环境、布局与身份记录](../.local/workbench-acceptance/output/acceptance.json) |
+| `npm.cmd run desktop:build` | 退出 **0**；Rust release **15.80s**，集中构建一次。正式 EXE 与 x64 NSIS 均晚于 **14:17:47 +08:00** 构建开始时间；构建前核对 PID/完整路径，未发现需关闭的本工程桌面实例。[构建](../.local/workbench-acceptance/output/desktop-build.log)、[时间与 SHA-256](../.local/workbench-acceptance/output/desktop-artifacts.json) |
+
+正式 [EXE](../apps/ui-lab/src-tauri/target/release/mono-ui-studio.exe)：**9,097,216 字节 / 2026-10-25 14:18:06 +08:00**，SHA-256 `9eddfc9b750a4970d65fec59c726f4a6ddcf0d1db06efcc77eff4446218c3868`。正式 [NSIS x64 安装包](<../apps/ui-lab/src-tauri/target/release/bundle/nsis/Mono UI Studio_0.1.0_x64-setup.exe>)：**2,093,586 字节 / 14:18:09 +08:00**，SHA-256 `10b2f846e5107d0c13c47c6008e4c9e27664a39fcd0f335a5d798af7800048e7`。沿用产物忽略规则；target、安装包与 `.local` 不提交。上述本地日志不是 GitHub 附件。
+
+本轮浏览器为 Windows x64 无界面 **Chromium 140.0.7339.186**，zh-CN、Asia/Singapore、1 倍像素比；工作台画面为正常动画。全量保留原减少动态效果、高对比和共享滚动专项。一次联合入口因启动参数转发误用导致 Vite 根路径不可用/端口占用而未进入测试，改回标准 `npm.cmd run dev` 后得到上述 56/56；[原始日志](../.local/workbench-acceptance/output/combined-server-failed.log)保留。临时采集探针的通知索引、Windows 剪贴板换行、保存文案及详情退出中的主题读取编排已修正，首次失败日志保留在同一 `.local`，最终四图与两份结果来自最后完整通过的同一会话，没有因此改产品行为或正式测试期望。
+
+没有使用 Computer Use 或启动 EXE 做交互验收；**Windows WebView2 原生交互、系统 DPI/原生最小窗口、真实输入法、读屏器、NSIS 安装卸载与签名仍未验证**。960×680 只代表浏览器检查；构建保留 Vite 大 chunk、STATIC_VCRUNTIME 与 NSIS bundler-type 的既有警告。`visual-review.json` 保持 draft，浏览器检查、构建或推送不代表用户视觉批准。
+
+请从正式 EXE 的 **所有项目 → 新建项目/已有项目详情 → 资源 → 处理配置 → 任务与结果** 体验，核对页面融合、明暗层次、窄窗密度与输出是否符合预期。本轮停止条件已满足，交付后等待用户体验反馈，不继续追加底层审计、组件、业务页面或测试矩阵。
+
+## 2026-10-25 · 键盘重开与消费清单诊断收尾（此前实际执行）
 
 从 `main / 977eea72374c94f1e3eb8bf61ea1f00a341e4f52` 接手，开工及提交准备时实际 fetch 均确认 `origin/main` 未前进；读取适用约定后只修复两项复核缺口。维护源码仍为 **0.4.1 未归档**，Lab/模板产品版本仍为 0.1.0。完整工作台业务、父子 Portal 归属、keepMounted 草稿/FormData/reset、返回目标算法、依赖、锁文件、版本元数据、旧固定归档与真实消费项目均未改，没有组件发布或打标签；总根三份未跟踪执行文件保留在本轮提交范围外。
 
