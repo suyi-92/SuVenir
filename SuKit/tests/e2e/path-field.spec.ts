@@ -25,6 +25,22 @@ for(const path of [
  expect(await page.locator('input[type="hidden"][name="resourcePath"]').count()).toBe(0);
 });
 
+test('manual mode without a browse callback preserves typing, clear, Tab order and busy FormData',async({page})=>{
+ await page.goto(fixture('no-browse'));const input=field(page);
+ await expect(browse(page)).toHaveCount(0);await expect(page.locator('.ui-path-field button')).toHaveCount(1);
+ const path=String.raw`  C:\手动 路径\O'Neil\"原串".aedt  `;
+ await input.fill(path);await requestSubmit(page);
+ await expect(input).toHaveValue(path);await expect(output(page,'路径表单结果')).toHaveText(JSON.stringify([['resourcePath',path]]));
+ await clear(page).click();await expect(input).toHaveValue('');await expect(input).toBeFocused();await expect(clear(page)).toBeDisabled();
+ await expect(output(page,'路径提交次数')).toHaveText('1');
+ await input.fill(path);await input.press('Tab');await expect(clear(page)).toBeFocused();
+ await page.keyboard.press('Tab');await expect(page.getByRole('textbox',{name:'后一个字段',exact:true})).toBeFocused();
+ await page.getByRole('button',{name:'切换忙碌',exact:true}).click();await expect(input).toHaveAttribute('readonly','');await expect(clear(page)).toBeDisabled();
+ await expect(browse(page)).toHaveCount(0);await requestSubmit(page);await expect(output(page,'路径表单结果')).toHaveText(JSON.stringify([['resourcePath',path]]));
+ await page.getByRole('button',{name:'结束忙碌',exact:true}).click();await expect(input).not.toHaveAttribute('readonly');await expect(clear(page)).toBeEnabled();
+ await expect(output(page,'路径选择请求次数')).toHaveText('0');
+});
+
 test('controlled rejection restores typing and clear to props, with clear focus and unchanged FormData',async({page})=>{
  await page.goto(fixture('reject'));const input=field(page);
  await input.fill('a completely rejected path');await expect(input).toHaveValue(original);

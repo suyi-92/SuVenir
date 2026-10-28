@@ -187,6 +187,35 @@ test('Dialog receives Escape from the tree and returns focus without delayed tre
  await page.keyboard.press('Escape');await expect(dialog).toHaveCount(0);await page.clock.runFor(1500);await expect(trigger).toBeFocused();await expect(page.locator('body')).not.toHaveCSS('pointer-events','none');
 });
 
+for(const theme of ['light','dark'])test(`visible tree rows keep one 2px gap across nested and sibling boundaries / ${theme}`,async({page})=>{
+ await page.addInitScript(theme=>localStorage.setItem('mono-theme',theme),theme);await page.goto(fixture('selected=alpha'));
+ await expect(page.locator('html')).toHaveAttribute('data-theme',theme);
+ const expectRowGaps=async()=>{
+  const gaps=await tree(page).locator('.ui-tree-row').evaluateAll(rows=>rows.slice(1).map((row,index)=>({
+   pair:[rows[index].parentElement!.getAttribute('data-tree-id'),row.parentElement!.getAttribute('data-tree-id')],
+   gap:row.getBoundingClientRect().top-rows[index].getBoundingClientRect().bottom,
+  })));
+  expect(gaps.length).toBeGreaterThan(10);
+  for(const {pair,gap} of gaps)expect(gap,`${pair.join(' → ')} must have exactly one visible row gap`).toBeCloseTo(2,5);
+  return gaps;
+ };
+ const expanded=await expectRowGaps();
+ expect(expanded.map(({pair})=>pair)).toEqual(expect.arrayContaining([
+  ['project','alpha'],['alpha','group'],['group','nested'],['nested','locked'],['locked-child','locked-leaf'],['locked-leaf','beta'],
+ ]));
+ await row(page,'group').hover();
+ const adjacent=await tree(page).evaluate(element=>{
+  const selected=element.querySelector('[data-tree-id="alpha"]>.ui-tree-row')!,hovered=element.querySelector('[data-tree-id="group"]>.ui-tree-row')!;
+  const before=selected.getBoundingClientRect(),after=hovered.getBoundingClientRect();
+  return {selected:getComputedStyle(selected).backgroundColor,hovered:getComputedStyle(hovered).backgroundColor,
+   gapHitsRow:Boolean(document.elementFromPoint(Math.max(before.left,after.left)+80,(before.bottom+after.top)/2)?.closest('.ui-tree-row'))};
+ });
+ expect(adjacent.selected).not.toBe('rgba(0, 0, 0, 0)');expect(adjacent.hovered).not.toBe('rgba(0, 0, 0, 0)');expect(adjacent.gapHitsRow).toBe(false);
+ await item(page,'group').focus();await page.keyboard.press('ArrowLeft');await expect(item(page,'nested')).toHaveCount(0);await expectRowGaps();
+ await page.keyboard.press('ArrowRight');await expect(item(page,'nested')).toBeVisible();await expectRowGaps();
+ await expect(item(page,'alpha')).toHaveAttribute('aria-selected','true');await expect(sel(page)).toHaveText('[]');await oneEntry(page);
+});
+
 for(const theme of ['light','dark'])test(`narrow ${theme} tree contains long labels and separates focus from selection`,async({page})=>{
  await page.addInitScript(theme=>localStorage.setItem('mono-theme',theme),theme);await page.setViewportSize({width:960,height:680});await page.goto(fixture('narrow&selected=alpha'));
  await expect(page.locator('html')).toHaveAttribute('data-theme',theme);await item(page,'beta').focus();await expect(item(page,'alpha')).toHaveAttribute('aria-selected','true');await expect(item(page,'beta')).toHaveAttribute('aria-selected','false');

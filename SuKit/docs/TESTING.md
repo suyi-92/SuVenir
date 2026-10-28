@@ -1,6 +1,6 @@
 # 检查命令
 
-本轮兼容参数的隔离消费另由 `tests/package-consumer/consistency.tsx` 与 `scripts/package-consumer-consistency.mjs` 检查：实际 tgz 安装/升级/回退的明暗阶段编译并使用保留折叠、布局参数、正式名称 ref、TextArea 组合过渡、长 Select 与目标退出。仅默认的当前源码合成包包含未归档 0.4.1 参数，显式固定归档继续按其原 API 合同检查，不探测缺导出后跳过。
+0.4.1 兼容参数的隔离消费由 `tests/package-consumer/consistency.tsx` 与 `scripts/package-consumer-consistency.mjs` 检查：实际 tgz 安装/升级/回退的明暗阶段编译并使用保留折叠、布局参数、正式名称 ref、TextArea 组合过渡、长 Select 与目标退出。能力映射显式区分当前源码合成包、固定 0.3.0、0.4.0 和 0.4.1；合成包与固定 0.4.1 启用同一 consistency 夹具的编译和明暗检查，并在结果中记录能力范围。旧固定归档继续按其原 API 合同检查，未知版本应拒绝，不能探测缺导出后跳过。这里定义检查入口，不表示 0.4.1 归档已经生成或通过验收。
 
 `shared-lifecycle.spec.ts` 继续使用真实 React/Radix 夹具，新增父折叠/模态接受关闭时子 Portal 仍打开的输入与 ArrowDown/Enter 回归；检查保留节点、草稿、FormData、隐藏期内部更新与原生 form.reset，受控拒绝、过期 true 不复活、独立/兄弟区域与存活父模态、最终锁释放。快速重开从 B 真实入口开始，先检查内部焦点再检查最终回焦，覆盖换目标、隐藏/禁用/移除入口、减少动态效果和外部焦点优先。Select 的 forced-colors 与 TextArea 同为 thin/系统颜色，真实键盘到末项仍有效。原有 15 项共享一致性专项保留。真实包消费在每个 A→B→A 阶段另检查保留折叠所属 Select、Dialog/ConfirmDialog 的快速重开、内部焦点和最终真实入口。
 
@@ -14,11 +14,13 @@
 
 工作台专项为 `tests/workspace-model.test.mjs` 与 `tests/e2e/integrated-workbench.spec.ts`。模型用注入调度/存储验证项目与资源身份、保存期间编辑、失败重试、原始快照、真实 JSON/Markdown、并发、取消/重试竞争、500 条日志、读写保护、备份恢复及精确保存键。完整应用用隔离存储验证创建到可复制结果、跨项目推进、重开恢复资源与成功配置、日期、单一播报、无效 JSON、取消/重试、新旧批次与归档限制、删除失败数据保护、日志筛选/阅读和剪贴板 A→B→A/迟到 Promise，以及明暗 960×680 焦点和布局。旧展厅的隔离场景生命周期继续单独验证；项目列表相关回归在创建后显式返回列表，并同时检查工具行消失与真实复选框归零。
 
-当前 0.4.1 增加兼容的折叠、布局与正式 ref 参数；使用无参数 test:package 验证当前源码隔离消费，不生成正式组件归档或升级真实消费项目。实际命令、数量和未覆盖范围只记在源码仓库的 `docs/VALIDATION.md`（不随固定组件包提供）。
+0.4.1 包含兼容的折叠、布局与正式 ref 参数，以及共享生命周期、滚动、Tabs 外观、Dialog 拖动和可选 PathField 选择回调。无参数 `test:package` 验证当前源码隔离消费，不生成正式组件归档或升级真实消费项目。固定包以 `releases/` 实际文件、对应元数据和 SHA-256 为准；生成归档后须对该文件执行显式包消费、完整模板和真实历史升级回退检查，不能用合成包结果代替。旧包不自动升级，命令见 [版本流程](VERSIONING.md)；实际命令、数量和未覆盖范围只记在源码仓库的 `docs/VALIDATION.md`（不随固定组件包提供）。
 
 `shared-scroll-areas.spec.ts` 验证树内层、LogView、独立文档和页面显式 `ui-scroll-area` 标记共用控制器，包含嵌套独立计时、类组件重渲染/阅读位置、原生编辑、卸载清理与无双重根滚动槽。`shared-navigation-appearance.spec.ts` 检查 Tabs/Collapsible/Accordion 的透明选中/悬停反馈、真实键盘焦点及展厅组合；分栏继续由原鼠标、键盘、约束、稳定子树和资源场景回归验证。
 
-`field-alignment.spec.ts` 使用真实 native UA 文字框、Select Range 与 PNG 笔画检查单行基线，覆盖明暗、100/125/150% 像素比、标准/紧凑和中英混排；独立字体 probe 通过实际平台字体确认 Noto 可用时默认中文回退命中，并检查“继/续”字形。未安装 Noto 时仍检查真实兜底字体和两个完整 glyph。`auto-hide-scrollbar.spec.ts` 同时观测原生颜色过渡中间帧、500ms 后淡出与再次滚动反向恢复，保留拖动、高对比与减少动态效果检查。
+`dialog-drag.spec.ts` 检查居中 Dialog 的可选标题拖动、可见边界、草稿与字段焦点、关闭/重开和标题双击复位。`path-field.spec.ts` 继续覆盖原串、清除、受控拒绝、busy 与原生表单合同；0.4.1 的可选 `onBrowse` 还须验证省略时选择按钮不存在、文本编辑和清除可用，提供回调时保留原行为。原生文件选择及平台权限由消费应用另行验证。这些是检查范围，不能据此推定本轮已执行或通过。
+
+`field-alignment.spec.ts` 使用真实 native UA 文字框、Select Range 与 PNG 笔画检查单行基线，覆盖明暗、100/125/150% 像素比、标准/紧凑和中英混排；独立字体 probe 通过实际平台字体确认 Noto 可用时默认中文回退命中，并检查“继/续”字形。默认栈优先 Segoe UI Variable Text / Segoe UI，中文依次使用本机可用的 Noto Sans CJK SC、Noto Sans SC、Microsoft YaHei；组件包不附带字体，未安装 Noto 时仍检查真实兜底字体和两个完整 glyph。`auto-hide-scrollbar.spec.ts` 同时观测原生颜色过渡中间帧、500ms 后淡出与再次滚动反向恢复，保留拖动、高对比与减少动态效果检查。
 
 `resource-dialog.spec.ts` 在真实退出动画中逐帧检查资源表单、标题、底部、通知与取消时的外框尺寸，覆盖两主题、两窗口和关闭叉/取消/Escape/保存/重开；`auto-hide-scrollbar.spec.ts` 检查 AppShell 滚动条的默认隐藏、500ms 延迟与连续滚动续时、稳定宽度、滚轮/键盘/原生拖动、嵌套滚动隔离和系统高对比度模式。
 

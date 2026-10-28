@@ -714,7 +714,8 @@ p,h1,h2,h3,pre { margin:0; }
 /* PathField composes TextField and two shared IconButtons; literal text scrolls
    inside its native input while every action remains visible in narrow panels. */
 .ui-path-field { min-width:0; display:flex; flex-direction:column; gap:7px; }
-.ui-path-field .ui-input[data-has-trailing] { padding-right:calc(var(--ui-control-sm) * 2 + 12px); }
+.ui-path-field .ui-input[data-has-trailing] { padding-right:calc(var(--ui-control-sm) + 10px); }
+.ui-path-field[data-has-browse] .ui-input[data-has-trailing] { padding-right:calc(var(--ui-control-sm) * 2 + 12px); }
 .ui-path-field .ui-input-trailing { gap:2px; }
 
 /* ResizablePanels: percentages share the width remaining after the handle gutter. */
@@ -742,6 +743,8 @@ p,h1,h2,h3,pre { margin:0; }
 }
 
 /* TreeView keeps the selection surface distinct from the keyboard focus ring. */
+/* Each boundary owns one gap: siblings in the tree/group, parent row to its child group in the item. */
+.ui-tree,.ui-tree-item,.ui-tree-group { display:grid; align-content:start; row-gap:2px; }
 .ui-tree { min-width:0; max-width:100%; max-height:360px; overflow:auto; padding:4px; color:var(--ui-text); border:1px solid var(--ui-border); border-radius:var(--ui-radius-sm); background:var(--ui-surface); }
 .ui-tree-item { min-width:0; outline:none; }
 .ui-tree>.ui-tree-item { min-width:280px; }

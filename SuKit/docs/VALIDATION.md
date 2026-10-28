@@ -1,6 +1,22 @@
 # 当前验证状态
 
-## 2026-10-28 · 拖动指针简化（最新实际执行）
+## 2026-10-28 · SuForma 消费问题修复与 0.4.1 固定分发（最新实际执行）
+
+用户截图暴露应用接入与旧固定版本的差别：SuForma 0.4.0 的路径回调仍为演示，结果 Notice 未传 onDismiss；Dialog 拖动和透明细线 Tabs 当时仅在开发源码。共享 TreeView 的相邻选中/悬停行无间隙则是公共样式问题。本轮在共享层增加可见行 2px 留白，PathField 兼容允许省略 onBrowse 以隐藏不可用选择入口；没有改 Button 几何或为应用增加私有样式覆盖。API/CHANGELOG/消费规范在正式 pack 前定稿，视觉仍待用户确认。
+
+实际检查与交付：
+
+- TreeView 新用例先复现间距 0，修复后树与 Lab 专项 **31/31**；PathField 缺省回调用例先复现错误按钮，修复后相关专项 **44/44**。完整源码 E2E **849/849，4.9m，退出 0**：[日志](../.local/suforma-distribution/output/e2e.log)。
+- `ui:release` 的严格归属、类型、Node **146/146**、组件构建和 **27** 个包内规范链接全部通过。正式生成 `releases/mono-ui-core-0.4.1.tgz` 与元数据，SHA-256 **8a33af8a131800682614b6f151fce63fca30f1111e2b7284f156f14e82d61217**：[发布日志](../.local/suforma-distribution/output/release.log)。未向公共 npm 发布，未覆盖旧归档。
+- 当前源码合成包安装→升级→回退与三种完整模板通过；正式 **0.4.1** 的独立包公开接口/一致性检查和三种完整模板通过：[源码消费](../.local/package-consumer-ILGoBe/output/package-result.json)、[正式包消费](../.local/package-consumer-ijAEPK/output/package-result.json)、[正式模板](../.local/template-consumer-fzrfFR/output/template-result.json)。消费脚本显式识别 0.4.1 的新能力，未知正式版本仍拒绝。
+- 真实 **0.4.0 → 0.4.1 → 0.4.0** 首次被测试工具硬编码的旧品牌期待拒绝，实际新包已正确显示 SuKit。修正未打包工具为精确版本品牌映射，保留完整品牌/版本强断言，最小脚本回归 **4/4**；重跑通过：[首次日志](../.local/suforma-distribution/output/history-release.log)、[最终结果](../.local/release-upgrade-lr5fxM/output/release-upgrade-result.json)。归档及其输入保持原字节，没有同版本重打。最后测试工具修改后的 Node 完整回归 **147/147**：[日志](../.local/suforma-distribution/output/unit-final.log)。
+- `desktop:build` 退出 **0**，Rust release **21.54s**，正式 `sukit.exe` 与 NSIS 均更新：[日志](../.local/suforma-distribution/output/desktop-build.log)。EXE SHA-256 `c739aad5c8c649b48c282ece3249f8478e61191e08a2d644a560273aae3d707c`，NSIS `4b81cfaebc2cf92124eea817245021d477e4f424a168ce876996f5f260a94bd2`。保留既有大 chunk、STATIC_VCRUNTIME 和 bundle-type 警告。
+
+SuForma 通过官方 dry-run/apply 升级，保留旧 vendor 和 `.ui-history`，使用同一 SHA 的正式 0.4.1。应用原生选择适配、结果关闭/焦点、示例 Dialog draggable 已接通；其 19/19 单元与 16/16 无头回归通过，EXE/NSIS 已重建并静默更新安装副本。实际记录在消费项目 `E:\11\Meshing\SuForma\docs\ACCEPTANCE-2026-10-28.md`，不把消费项目业务代码放进共享层。
+
+本轮未使用 Computer Use，未执行新的 Windows 原生文件选择器、原生字体观感、DPI 或 SuKit 安装/卸载验收。浏览器测量与构建通过不等于视觉批准。请查看 SuForma 的工程转换页（树/提示/记录标签）和示例弹窗；SuKit 查看组件实验室的树与路径字段。
+
+## 2026-10-28 · 拖动指针简化（当时实际执行）
 
 按用户外观反馈，将可拖动 Dialog 标题区的 grab/grabbing 改为统一的系统四向移动指针；关闭按钮和字段保留自身指针，拖动逻辑及公共 API 不变。同步设计说明和 CHANGELOG。
 

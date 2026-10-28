@@ -9,6 +9,7 @@ import {chromium} from 'playwright';
 import {root,readJson,writeJson,hash} from './lib.mjs';
 import {checkInstalledArchive} from './consumer-archive.mjs';
 import {parseReleaseUpgradeArgs, resolveReleaseUpgradeInput, releaseUpgradeUsage} from './release-upgrade-input.mjs';
+import {fixedReleaseLibraryBrand} from './package-capabilities.mjs';
 
 async function snapshot(directory) {
  const files=[];
@@ -35,6 +36,8 @@ export async function checkReleaseUpgrade({archive,from,npmCli=process.env.npm_e
  const input=await resolveReleaseUpgradeInput({archive,from});
  archive=input.archive;
  const {oldArchive,oldMeta,newMeta}=input;
+ // Resolve exact historical expectations before creating or installing anything.
+ const brands=new Map([oldMeta,newMeta].map(meta=>[meta.version,fixedReleaseLibraryBrand(meta.version)]));
  await fs.mkdir(path.join(root,'.local'),{recursive:true});
  const base=await fs.mkdtemp(path.join(root,'.local/release-upgrade-')),workspace=path.join(base,'workspace'),output=path.join(base,'output');
  await fs.mkdir(output,{recursive:true});console.log(`Isolated historical release check: ${base}`);
@@ -80,7 +83,7 @@ export async function checkReleaseUpgrade({archive,from,npmCli=process.env.npm_e
     assert.ok(ready,`History preview did not start: ${previewLog}`);
     await page.goto(url);await page.getByRole('heading',{name:'工作台',exact:true}).waitFor();
     await page.getByText(`开始接入你的业务 · UI ${installed.version}`,{exact:true}).waitFor();
-    assert.equal(await page.locator('.ui-sidebar-meta').innerText(),`Mono UI\nv${installed.version}`);
+    assert.equal(await page.locator('.ui-sidebar-meta').innerText(),`${brands.get(installed.version)}\nv${installed.version}`);
     assert.equal(await page.title(),'历史兼容工作台');assert.equal(await page.locator('.ui-brand strong').innerText(),'历史兼容工作台');
     assert.equal(await page.locator('.ui-shell').evaluate(el=>getComputedStyle(el).display),'grid');
     for(const theme of ['light','dark']) {

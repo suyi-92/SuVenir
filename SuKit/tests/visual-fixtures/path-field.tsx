@@ -19,7 +19,7 @@ function PathFieldContract(){
    if(params.has('clearUnmount'))setMounted(false);
    if(params.has('clearDisable'))setDisabled(true);
   }
- },onBrowse:()=>{
+ },onBrowse:params.has('no-browse')?undefined:()=>{
   setBrowseCount(count=>count+1);
   if(params.has('browseBusy'))setBusy(true);
   if(params.has('browseFocusOutside'))outside.current?.querySelector('input')?.focus();

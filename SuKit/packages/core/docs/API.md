@@ -14,7 +14,7 @@
   展开、选择与焦点分离：props 决定结构、图标与 ARIA，用户只请求；拒绝/延迟接受不提前显示。展开请求基于去重的有效分支 ID，收起祖先保留后代展开记忆；无效选择投影为空，不替选、不回调清理。隐藏的有效选择保留，外部改选不自动展开；已选节点后来禁用仍可显示选中，同值选择不重复回调。
   有效禁用继承祖先，禁用节点及后代仍可聚焦发现但不请求状态变化；外部受控状态正常显示。`selectable=false` 仅影响当前节点并省略 `aria-selected`；启用不可选分组的行/Enter/Space 切换展开，可选节点则只选择。展开命中区只切换展开，不连带选择、无额外 Tab 入口；不可选叶仅聚焦。
   LTR、真实 DOM roving `tabIndex`，非空树恰有一个可见入口。↑/↓/Home/End 仅浏览，→ 请求展开关闭分支或进入已可见首子项，← 请求收起已展开分支或移到父项；禁用仅阻止状态修改。Enter/Space 防止表单提交/滚动与重复激活，Escape 留给外层，Ctrl/Meta/Alt 与组合输入不转作快捷键。约 1 秒标签前缀缓冲只在可见标签定位，忽略大小写，重复同字符循环；失焦、数据替换及卸载清理。
-  树内焦点不随外部选择跳动；树外下次入口按可见已选项、隐藏选择最近可见祖先、首可见项确定。动态隐藏/删除仅在树更新前拥有实际焦点且外部未获焦时回退：最近存活可见祖先 → 原位置之后首存续项 → 前方最近存续项 → 空态。换父级/重排按稳定 ID 保焦，外部按钮/字段/Dialog 不被抢焦。空树切换为有名称、关联说明且可聚焦的 group；恢复数据仅在空态仍拥有焦点时移到入口。节点名称只含自身标签，焦点与选择外观区分。详细示例见组件说明；纳入内部 0.4.0，旧固定 0.3.0 不包含。
+  树内焦点不随外部选择跳动；树外下次入口按可见已选项、隐藏选择最近可见祖先、首可见项确定。动态隐藏/删除仅在树更新前拥有实际焦点且外部未获焦时回退：最近存活可见祖先 → 原位置之后首存续项 → 前方最近存续项 → 空态。换父级/重排按稳定 ID 保焦，外部按钮/字段/Dialog 不被抢焦。空树切换为有名称、关联说明且可聚焦的 group；恢复数据仅在空态仍拥有焦点时移到入口。节点名称只含自身标签，焦点与选择外观区分。自 0.4.1 起相邻可见行保留 2px 纵向间隔，父子、同级及展开子树末行到下一项均只计一次；缩进、行高与键盘合同不变，固定 0.4.0 保持旧外观。详细示例见组件说明；纳入内部 0.4.0，旧固定 0.3.0 不包含。
 
 - Button：普通点击/导航；variant=primary|secondary|ghost|danger，size=sm|md，disabled/loading。
   文字使用统一的系统字体回退与原有行盒，不对汉字逐字定位；保留图标、按钮尺寸、行高与加载占位。
@@ -59,7 +59,7 @@
   组用 aria-labelledby 关联组标题，每项用独立 htmlFor 关联选项；组说明/错误与选项说明各自关联。Tab 进入组的活动项，↑/↓ 移动并选择、跳过禁用项、首尾循环，Space 选择当前项；快速按键和持续按键均保留单次选择。长标签与说明自然换行，不提供页面覆盖皮肤或卡片变体。
   有 name 时只提交选中的可用项原始 value 一次；整组禁用、单项禁用、无匹配项或无 name 不提交。required 要求匹配一个可用选项，包括未指定 name 时；组内使用一个不提交的原生校验输入，避免无名 radio 无法成组、禁用已选项被浏览器算作有效等问题。必填失败聚焦首个可用项。空字符串可以是实际选项值；没有对应选项时表示未选。form 支持外部表单，整组 disabled 不参与校验。
 - Dialog：open/onOpenChange、title/description、children/footer；与 SelectField 一起内部封装 Radix Primitives（MIT），不包含 Radix Themes。
-  公开 `DialogProps`；可选 `draggable` 默认 false，仅 `placement="center"` 生效。启用后按住标题/说明区域可拖动，双击标题区回到中央；关闭叉、正文、字段和底部操作不作为抓手。位置仅保留本次打开，关闭时保持原位退场，再打开居中；窗口和内容尺寸变化会重新限制到可见边界。拖动保留原字段焦点、选区、草稿及模态键盘操作；指针释放/取消、丢失 capture、窗口失焦、关闭或卸载会结束操作。它是可选位置调整，所有表单和关闭动作仍可直接通过键盘完成。当前 0.4.1 未归档源码提供该能力，已有固定归档不变。
+  公开 `DialogProps`；可选 `draggable` 默认 false，仅 `placement="center"` 生效。启用后按住标题/说明区域可拖动，双击标题区回到中央；关闭叉、正文、字段和底部操作不作为抓手。位置仅保留本次打开，关闭时保持原位退场，再打开居中；窗口和内容尺寸变化会重新限制到可见边界。拖动保留原字段焦点、选区、草稿及模态键盘操作；指针释放/取消、丢失 capture、窗口失焦、关闭或卸载会结束操作。它是可选位置调整，所有表单和关闭动作仍可直接通过键盘完成。0.4.1 提供该能力；固定 0.4.0 不支持。
   两者 portal 到 body，共用浮层层级；菜单 Esc 或确认选项后返回触发器。点击同一页面或弹窗内其他控件，关闭菜单并由该次原生点击正常聚焦、打开另一菜单或执行按钮动作，不合成或重放 click；悬停项不会自动确认为选中值。
   点击空白只关菜单并退出触发器高亮；弹窗遮罩与 Esc 逐层关闭，不穿透到弹窗后页面。取消、关闭或提交按钮直接执行自身动作。菜单退场期间保留点击目标，卸载时释放其内部指针范围，支持 React StrictMode 和连续切换 Select。弹窗仅 body 滚动，保留初始焦点、焦点循环和关闭后焦点返回。
   退场菜单及其定位容器不截获指针；当前页面/弹窗与 Select 实际所在 Popover 的范围计数仍保留到真正卸载，防止退场期间吞掉原生点击。保持 Radix 的键盘异步聚焦与模态遮罩管理。
@@ -97,7 +97,7 @@
 
 ## 页面模式
 
-- [PathField](components/PathField.md)：公开 PathField/PathFieldProps。受控 `value:string/onValueChange/onBrowse`；复用 Field 的 label/description/error/id/required，支持 name/form/placeholder/disabled/readOnly/busy。原生 type=text 保存完整原串，清除仅请求空串；选择只请求适配，不读取路径。busy 暂只读并禁用动作但不禁用实际 input，因此保留 FormData；readOnly/busy 遵循原生只读字段不参与 required 校验的规则，调用方决定任务中是否允许整表提交。
+- [PathField](components/PathField.md)：公开 PathField/PathFieldProps。受控 `value:string/onValueChange`，`onBrowse?:()=>void` 自 0.4.1 起可省略；未提供时不渲染选择按钮，手动输入、清除及原生表单合同保留，固定 0.4.0 仍要求回调。复用 Field 的 label/description/error/id/required，支持 name/form/placeholder/disabled/readOnly/busy。原生 type=text 保存完整原串，清除仅请求空串；选择只请求适配，不读取路径。busy 暂只读并禁用动作但不禁用实际 input，因此保留 FormData；readOnly/busy 遵循原生只读字段不参与 required 校验的规则，调用方决定任务中是否允许整表提交。
 - [ResizablePanels](components/ResizablePanels.md)：公开 ResizablePanels/ResizablePanelsProps/ResizablePanelsSize。`primary/secondary/primaryLabel` 为左右槽和主栏名称；受控 `primarySize/onSizeChange` 与非受控 `defaultPrimarySize` 互斥。所有尺寸为扣除分隔条的可分配宽度百分比，默认 20–80；LTR 物理左右，键盘步长 1%。最终已接受显示值改变且正常结束才请求一次 onSizeCommit；取消不回滚父值，两槽始终挂载。
 
 以上两组件为第七轮新增，纳入内部固定 **0.4.0**，旧固定 0.3.0 不含它们。Lab 使用源码，独立应用须明确选择或升级固定归档。

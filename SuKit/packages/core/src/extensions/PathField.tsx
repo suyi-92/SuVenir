@@ -5,7 +5,7 @@ import type {FieldProps} from '../field.js';
 export interface PathFieldProps extends FieldProps {
  value:string;
  onValueChange:(value:string)=>void;
- onBrowse:()=>void;
+ onBrowse?:()=>void;
  disabled?:boolean;
  readOnly?:boolean;
  busy?:boolean;
@@ -46,15 +46,15 @@ export function PathField({value,onValueChange,onBrowse,disabled=false,readOnly=
   });
  };
  const describedBy=[field['aria-describedby'],busy?statusId:null].filter(Boolean).join(' ')||undefined;
- return <div className="ui-path-field" ref={root} data-busy={busy||undefined}>
+ return <div className="ui-path-field" ref={root} data-busy={busy||undefined} data-has-browse={Boolean(onBrowse)||undefined}>
   <TextField {...field} aria-describedby={describedBy} type="text" value={value} name={name} form={form}
    placeholder={placeholder} autoFocus={autoFocus} disabled={disabled} readOnly={readOnly||busy}
    aria-busy={busy||undefined} onChange={event=>{if(!blocked)onValueChange(event.currentTarget.value);}}
    trailing={<>
     <IconButton type="button" label={`清除${field.label}`} icon="close" size="sm" data-ui-path-clear
      disabled={blocked||value===''} onClick={clear}/>
-    <IconButton type="button" label={`选择${field.label}`} icon="folder" size="sm" data-ui-path-browse
-     disabled={disabled||readOnly} loading={busy} onClick={()=>{if(!blocked)onBrowse();}}/>
+    {onBrowse&&<IconButton type="button" label={`选择${field.label}`} icon="folder" size="sm" data-ui-path-browse
+     disabled={disabled||readOnly} loading={busy} onClick={()=>{if(!blocked)onBrowse();}}/>}
    </>}/>
   {busy&&<p id={statusId} role="status" className="ui-field-help">正在选择{field.label}…</p>}
  </div>;
