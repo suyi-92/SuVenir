@@ -21,7 +21,7 @@
 
 ## 接手与验证
 
-当前接手方式见 `START_HERE.md`，实际检查与限制统一见 `docs/VALIDATION.md`，历轮结果从其历史入口查阅。按当前任务检查受影响行为；只有需要视觉证据时才采集新截图，不把旧精修任务当作每轮必做事项。
+当前接手方式见 `START_HERE.md`，能力边界与接入责任见 [docs/LIMITATIONS.md](docs/LIMITATIONS.md)，实际检查和未覆盖范围见 `docs/VALIDATION.md`，历轮结果从其历史入口查阅。按当前任务检查受影响行为；只有需要视觉证据时才采集新截图，不把旧精修任务当作每轮必做事项。
 
 ## 先看什么
 
@@ -31,6 +31,7 @@
 修改调试台：再读 `apps/ui-lab/AGENTS.md` 和 `apps/ui-lab/docs/PAGES.md`。
 修改项目模板：再读 `templates/desktop/AGENTS.md`。
 发布或升级：`docs/VERSIONING.md`。
+公共能力、默认行为或分发限制变化时，按事实同步 `docs/LIMITATIONS.md` 的分类与依据；API 合同和实际执行结果仍各归原文档。该文是发布后的源码补充，不回写旧固定包，不为局部布局调整增加审批。
 不要假定工具自动加载任意 docs 文件夹；从仓库根目录跨目录工作时，主动读目标目录入口。
 
 ## 工作方式：适度约束，不要过敏
