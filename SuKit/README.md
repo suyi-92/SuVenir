@@ -71,7 +71,7 @@ npm run dev
 - [架构与边界](docs/ARCHITECTURE.md)、[公共 API](packages/core/docs/API.md)：共享层与页面的职责。
 - [当前能力边界与接入限制](docs/LIMITATIONS.md)：0.4.1 的可选能力、应用责任、当前未提供的接口及验收边界；发布后的源码补充，不替代固定包 API。
 - [设计规范](docs/DESIGN.md)、[视觉验证](docs/VISUAL_REVIEW.md)：统一显示与真实状态检查。
-- [日常流程](docs/WORKFLOW.md)、[测试入口](docs/TESTING.md)：从修改到验证。
+- [新功能、组件与动作实施流程](docs/WORKFLOW.md)、[测试入口](docs/TESTING.md)：核对实际版本、判断归属、定义合同、接通验证及分发/桌面交付。
 - [版本、更新与回退](docs/VERSIONING.md)、[组件变更记录](packages/core/CHANGELOG.md)：固定依赖与升级影响。
 - [当前交接](START_HERE.md)、[实际验证](docs/VALIDATION.md)、[历史记录](docs/VALIDATION-HISTORY.md)：接手入口与执行事实分开维护。
 

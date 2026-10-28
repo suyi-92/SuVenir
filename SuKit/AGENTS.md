@@ -26,6 +26,7 @@
 ## 先看什么
 
 开始接手：`START_HERE.md`、`docs/DECISIONS.md`、`docs/VALIDATION.md`。
+新增功能、组件或动作：先按 [docs/WORKFLOW.md](docs/WORKFLOW.md) 核对消费者实际版本与实现归属，再完成适用合同、接入、验证和交付；不以源码能力或空回调代替已接通功能。
 调整外观：`docs/DESIGN.md`、`docs/VISUAL_REVIEW.md`，查看 `preview/` 的实际渲染截图。
 修改公共组件：再读 `packages/core/AGENTS.md` 和 `packages/core/docs/API.md`。
 修改调试台：再读 `apps/ui-lab/AGENTS.md` 和 `apps/ui-lab/docs/PAGES.md`。
