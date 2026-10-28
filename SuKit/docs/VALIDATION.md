@@ -1,6 +1,14 @@
 # 当前验证状态
 
-## 2026-10-28 · 新建项目弹窗可拖动（最新实际执行）
+## 2026-10-28 · 拖动指针简化（最新实际执行）
+
+按用户外观反馈，将可拖动 Dialog 标题区的 grab/grabbing 改为统一的系统四向移动指针；关闭按钮和字段保留自身指针，拖动逻辑及公共 API 不变。同步设计说明和 CHANGELOG。
+
+`build:ui` 退出 **0**，规范链接 **26** 个通过；现有明暗拖动回归 **12/12、退出 0、14.4s**：[日志](../.local/dialog-cursor/output/e2e.log)。另在真实浏览器核对标题悬停、按住移动和释放后的 computed cursor 均为 `move`，关闭按钮仍为 `pointer`：[记录](../.local/dialog-cursor/output/cursor-check.log)。没有为样式修改新增正式测试或重跑无关门禁。
+
+`desktop:build` 退出 **0**，Rust release **14.51s**，NSIS x64 成功；正式 EXE 和安装包分别于 **21:08:23 / 21:08:26 +08:00** 更新，均晚于本轮构建开始。[构建日志](../.local/dialog-cursor/output/desktop-build.log)、[时间/大小/SHA-256](../.local/dialog-cursor/output/artifacts.json)。保留原有构建警告；未使用 Computer Use，未执行 Windows 原生指针外观、DPI 或安装验收。请查看 **SuKit → 新建项目** 的标题区悬停与拖动指针。
+
+## 2026-10-28 · 新建项目弹窗可拖动（当时实际执行）
 
 承接前一轮尚未提交的 SuKit 更名工作树，按用户截图为“所有项目 → 新建项目”启用标题区拖动。唯一共享 Dialog 兼容增加 `draggable`（默认 false、仅居中形态）与公开 `DialogProps`；内部 CSS translate 与原 transform 动画分离，移动限制在窗口边界内，双击标题居中，关闭保持原位置退场、重新打开归中。保留字段焦点/选区/草稿、Select、模态键盘与关闭回焦；释放/取消指针、丢失 capture、窗口失焦、resize、关闭和卸载均清理操作身份。侧边详情及默认未启用 Dialog 保留原行为。当前仍为 0.4.1 未归档源码，没有组件发布或依赖升级。
 
