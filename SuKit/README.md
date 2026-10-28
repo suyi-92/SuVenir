@@ -1,0 +1,77 @@
+# SuKit
+
+SuVenir 总根下的内部共享 UI 工程，包含 React / TypeScript 组件包、Windows 桌面 UI Lab 和可复用桌面项目模板。其他应用引用的包是 `@mono-ui/core`；整个工程不是供业务项目复制的源码模板。当前沿用 React、Vite、Radix 和 Tauri 2 的结构。
+
+工程品牌与桌面显示名统一为 **SuKit**，目录为 `SuKit/`，Windows 程序为 `sukit.exe`。组件包身份 `@mono-ui/core`、Lab 包身份 `@mono-ui/lab`、已有归档名、Tauri identifier 和本地存储键继续保留，维持固定依赖与已有数据的兼容性。历史记录、原始截图和固定提交链接中的旧名称及路径保持原样；总根旧任务文档的恢复位置见 [文件与清理](docs/FILES.md#2026-10-28-总根任务文档整理)。
+
+上层组织见 [SuVenir README](../README.md)，开发约定见 [AGENTS.md](AGENTS.md)。当前阶段看 [START_HERE.md](START_HERE.md)；实际执行过的检查及限制统一在 [docs/VALIDATION.md](docs/VALIDATION.md) 维护，不在本页重复列通过状态。
+
+当前维护源码为 **0.4.1（未归档）**，包含 TaskList 焦点维护及共享弹层退出、字段/滚动组合、折叠与公开接入修复；已固定的 **0.4.0** 保留第七至九轮 PathField、ResizablePanels、TreeView、TaskList、LogView 及前六轮能力，归档与元数据不变。独立应用仍须明确选择已有包；0.4.1 归档生成前，创建应用需显式传入现有 0.4.0 包路径。组合入口为“组件实验室 → 状态与反馈 → 模拟批处理任务与日志”；实际检查见 [验证记录](docs/VALIDATION.md)，公共能力见 [API](packages/core/docs/API.md)。旧固定 0.3.0 的能力止于第六轮，0.2.0/0.3.0 归档原样保留。
+
+当前应用主流程为 **所有项目 → 新建项目/打开工作区 → 资源 → 处理配置 → 任务与结果**。添加文本或 JSON 并勾选，保存规则后生成可复制的实际 JSON/Markdown 清单；跨页面和项目继续执行，资源/备注与成功配置保存在本机，运行日志和结果仅在会话保留。操作规则与组件位置见 [页面与状态](apps/ui-lab/docs/PAGES.md)，最新四张画面及实际输出见 [体验验收](preview/integrated-workbench-20261024/index.html#experience-20261025)。组件展厅、图鉴和实验室保留为开发工具。
+
+## Computer Use 使用限制
+
+非必要情况下，不使用 Computer Use 技能，优先使用文件、命令行、API 和项目已有的自动化检查。确需使用时，必须先通过弹窗向用户申请，说明必要性、目标应用或窗口及拟操作范围；获得用户明确同意后，才能在批准范围内使用。
+
+构建、截图或原生验证任务本身不视为 Computer Use 授权。未获同意或当前环境无法弹窗申请时，不执行该操作，继续处理可独立完成的工作，并如实说明未执行部分。
+
+## 目录与职责
+
+下列路径相对本工程根，部分生成目录仅在相关命令执行后出现。
+
+| 位置 | 负责什么 | 边界 |
+| --- | --- | --- |
+| `packages/core/` | 共享组件、语义动作、主题参数、页面模式和公共导出 | 不处理业务数据、网络请求或 Tauri 系统调用。 |
+| `apps/ui-lab/` | 真实组件使用与开发验证、示例数据、页面组合和自身桌面宿主 | 不另建一套控件，也不承接未来各产品的业务源码。 |
+| `templates/desktop/` | 独立应用骨架，生成后使用固定组件发布包 | 不作为运行中的产品修改，不直连 core 源码。 |
+| `scripts/` | 持续维护的检查、构建辅助、组件脚手架、打包和升级工具 | 一次性验证代码不堆在这里。 |
+| `tests/` | 正式逻辑测试、脚本生命周期、E2E 与视觉夹具源码 | 与一次性探针、测试运行输出分开。 |
+| `docs/` | 架构、设计、API 之外的公共规范、文件生命周期和验证记录 | 专题只维护一份；入口文档负责导航。 |
+| `preview/` | 必要行为证据、历史视觉对比与实际检查日志，统一从 index.html 查阅 | 早期重复截图站已外部归档；保留的历史画面不代替当前完整程序。 |
+| `prompts/` | 已有工作流程的任务参考 | 使用前核对当前源码与入口，不作为最新状态来源。 |
+| `projects/` | 现有 `app:create` 生成的独立应用 | 不属于本工程 npm workspace，也不因由脚本生成就可删除。 |
+| `releases/` | 内部固定版本 `.tgz` 与校验元数据 | 与桌面 EXE、NSIS 安装包分别管理，同版本不覆盖。 |
+| `.local/<任务名>/` | 一次性脚本、探针、合成输入和输出 | Git 忽略；不放正式依赖、唯一源码或用户数据。 |
+
+## 复用与依赖方式
+
+公共控件从 `@mono-ui/core` 和其公开 CSS 入口使用。同类组件共用一份实现，已登记的新建、保存、删除等动作使用 `ActionButton`，业务函数由页面传入。差异使用既有公开变体和尺寸，缺少共性能力时在共享层做最小兼容扩展。
+
+UI Lab 的 Vite alias 联动 core 源码，便于开发。独立业务项目固定 `vendor/` 中的组件 `.tgz`，保留 `ui-system.json`、校验信息和锁文件；不复制组件实现、不深层导入源码，也不自动跟随本地最新修改。
+
+SuVenir 后续应用可以与本工程同级。当前脚手架仍输出到 `SuKit/projects/<名称>/`，没有输出目录参数；如要迁至同级目录，需完整保留项目自身的 vendor、版本记录和配置，再核对路径与运行。本文不迁移目录或改变脚本行为。
+
+## 运行与检查
+
+以下命令在 `SuKit` 根目录执行。已有锁文件时使用 `npm ci`；需要 Node.js >= 22.12。
+
+```powershell
+npm ci
+npm run dev
+```
+
+实际浏览器应用为 `http://127.0.0.1:5173/`。Windows 桌面开发运行 `npm run desktop:dev`，需要 Rust/MSVC、Windows SDK 和 WebView2；该命令包含 Vite，与 `npm run dev` 择一使用。
+
+| 命令 | 检查或产物 |
+| --- | --- |
+| `npm run verify` | UI 复用报告、类型检查、Node 测试及组件与应用构建。 |
+| `npm run test:e2e` | 实际 Vite 应用的浏览器交互回归；首次缺浏览器时执行 `npx playwright install chromium`。 |
+| `node scripts/check-ui.mjs --strict` | 将可定位的复用边界问题作为失败；不评判审美，直接调用避免 npm 参数转发差异。 |
+| `npm run test:package` | 可选：隔离真实测试包安装、生产构建、浏览器及升级回退；不创建正式发布物。 |
+| `npm run desktop:build` | Tauri 桌面构建与配置中的 NSIS 打包；是否成功以完整命令和实际产物为准。 |
+| `npm run preview:offline` | 端口 4173 的截图与历史样片索引，不是完整应用。 |
+
+已构建的 release EXE 可独立启动，不需要 Vite；它仍可能位于 Rust `target/release/`，因此清理 target 前要检查实际启动路径和桌面快捷方式。源码修改后需重新构建，旧 EXE 不代表最新源码。
+
+## 文件、版本与文档
+
+依赖目录和构建缓存可按条件重建；测试源码、保留的截图、组件发布包和真实项目各有生命周期。具体跟踪与清理边界见 [文件与清理](docs/FILES.md)，不按目录名或 Git 忽略状态一概删除。
+
+- [架构与边界](docs/ARCHITECTURE.md)、[公共 API](packages/core/docs/API.md)：共享层与页面的职责。
+- [设计规范](docs/DESIGN.md)、[视觉验证](docs/VISUAL_REVIEW.md)：统一显示与真实状态检查。
+- [日常流程](docs/WORKFLOW.md)、[测试入口](docs/TESTING.md)：从修改到验证。
+- [版本、更新与回退](docs/VERSIONING.md)、[组件变更记录](packages/core/CHANGELOG.md)：固定依赖与升级影响。
+- [当前交接](START_HERE.md)、[实际验证](docs/VALIDATION.md)、[历史记录](docs/VALIDATION-HISTORY.md)：接手入口与执行事实分开维护。
+
+组件库内部使用，成品可能闭源商用。视觉仍是等待用户判断的草案；构建、打包或测试通过不表示视觉批准、安装链路或生产可用性已确认。
