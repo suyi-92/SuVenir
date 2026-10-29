@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
-import {Collapsible,ActionButton,Button,Checkbox,CodeBlock,Dialog,Inline,LogView,Notice,Panel,RadioGroup,ResizablePanels,SelectField,Stack,TaskList,Text,TextField,useToast} from '@mono-ui/core';
+import {Collapsible,ActionButton,Button,Checkbox,CodeBlock,Dialog,IconButton,Inline,LogView,Notice,Panel,RadioGroup,ResizablePanels,SelectField,Stack,TaskList,Text,TextField,Tooltip,useToast} from '@mono-ui/core';
 import {createTaskLogModel,filterTaskLogs,type LogFilter} from './task-log-model.mjs';
 import './task-log-examples.css';
 
@@ -7,6 +7,7 @@ import './task-log-examples.css';
 export function TaskLogExamples({showcase=false}:{showcase?:boolean}={}){
  const {toast,dismiss}=useToast(),[model]=useState(()=>{const next=createTaskLogModel();if(showcase)next.appendSynthetic(12);return next;}),[state,setState]=useState(model.getSnapshot);
  const [level,setLevel]=useState<LogFilter>('all'),[follow,setFollow]=useState(true),[size,setSize]=useState(42),[narrow,setNarrow]=useState(false),[dialog,setDialog]=useState(false);
+ const [iconToolbar,setIconToolbar]=useState(false);
  const [cancelFails,setCancelFails]=useState(false),[retryRequestFails,setRetryRequestFails]=useState(false),[retryOutcome,setRetryOutcome]=useState<'succeeded'|'failed'>('succeeded');
  const completionToast=useRef(''),streamRevision=useRef(state.streamRevision);
  useEffect(()=>{
@@ -41,14 +42,15 @@ export function TaskLogExamples({showcase=false}:{showcase?:boolean}={}){
     secondary={<Stack gap={4}>
      <Text size="label"><span aria-label="当前日志任务">{selected.title}</span> · 第 <span aria-label="当前日志尝试">{selected.attempt}</span> 次尝试</Text>
      <SelectField label="日志级别筛选" value={level} onValueChange={value=>setLevel(value as LogFilter)} options={[{value:'all',label:'全部级别'},{value:'debug',label:'debug'},{value:'info',label:'info'},{value:'warning',label:'warning'},{value:'error',label:'error'}]}/>
-     <Inline gap={3} wrap>
+     <Checkbox label="仅图标日志工具栏" checked={iconToolbar} onCheckedChange={value=>setIconToolbar(value===true)}/>
+     {!iconToolbar&&<Inline gap={3} wrap>
       <ActionButton action="copy" label={state.copyError?'重试复制筛选日志':'复制筛选日志'} aria-disabled={state.copyPending||undefined} onClick={copy}/>
       <Button onClick={()=>model.clear()}>清空当前尝试日志</Button>
-     </Inline>
+     </Inline>}
      <Text size="small"><span aria-label="筛选显示日志数">当前筛选显示 {entries.length} 条</span>；<span aria-label="筛选未显示日志数">因筛选未显示 {selected.entries.length-entries.length} 条</span>；<span aria-label="容量丢弃日志数">容量已丢弃 {selected.discardedCount} 条</span>。</Text>
      <Text size="small" tone="secondary">复制范围为当前已保留、已筛选的全部日志，包含滚动区外的条目；排除筛选隐藏和容量丢弃内容。{state.copyPending?'正在等待剪贴板完成。':''}</Text>
      {state.copyError&&<Notice tone="danger" title="筛选日志复制失败">{state.copyError}</Notice>}
-     <div id={showcase?undefined:'lab-example-logs'} tabIndex={-1} role="region" aria-label="LogView 日志示例定位"><LogView label="当前尝试日志" streamKey={streamKey} entries={entries} follow={follow} onFollowChange={setFollow} discardedCount={selected.discardedCount} emptyMessage="当前尝试没有符合筛选的已保留日志。"/></div>
+     <div id={showcase?undefined:'lab-example-logs'} tabIndex={-1} role="region" aria-label="LogView 日志示例定位"><LogView label="当前尝试日志" streamKey={streamKey} entries={entries} follow={follow} onFollowChange={setFollow} discardedCount={selected.discardedCount} emptyMessage="当前尝试没有符合筛选的已保留日志。" followControl={iconToolbar?'icon':'text'} actions={iconToolbar?<><Tooltip content={state.copyError?'重试复制筛选日志':'复制筛选日志'}><IconButton icon="copy" size="sm" label={state.copyError?'重试复制筛选日志':'复制筛选日志'} aria-disabled={state.copyPending||undefined} onClick={copy}/></Tooltip><Tooltip content="清空当前尝试日志"><IconButton icon="trash" size="sm" label="清空当前尝试日志" onClick={()=>model.clear()}/></Tooltip></>:undefined}/></div>
     </Stack>}/>
   </div>
   {showcase&&controls}
@@ -56,7 +58,10 @@ export function TaskLogExamples({showcase=false}:{showcase?:boolean}={}){
   <div className="lab-code-example"><Collapsible keepMounted title={"查看任务与日志调用边界"}><CodeBlock>{`<TaskList label="任务" tasks={acceptedTasks} onAction={requestAction} />
 <LogView label="当前尝试日志" streamKey={attemptKey}
   entries={filteredRetainedLogs} follow={follow} onFollowChange={setFollow}
-  discardedCount={discardedCount} />
+  discardedCount={discardedCount} followControl="icon"
+  actions={<Tooltip content="复制筛选日志"><IconButton icon="copy"
+    label="复制筛选日志" onClick={copyFilteredLogs}/></Tooltip>} />
+// 使用图标模式时由应用根提供 TooltipProvider；默认 followControl="text"。
 // 应用同步占用操作身份，再公布 pending；只有已接受结果更新任务。
 // 执行代次、请求代次和页面重置身份共同保护所有异步写入。
 // 重试真正开始才换流。每流仅保留 500 条，过滤不改变缓存。

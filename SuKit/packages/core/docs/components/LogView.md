@@ -4,7 +4,7 @@
 
 ## 数据与边界
 
-`LogEntry` 为 `{id, timestamp, level, message}`，其中 `level` 是 `debug | info | warning | error`。`timestamp` 原文显示，顺序沿用 `entries`。公开 `LogViewProps` 包含必填 `label`、`streamKey`、`entries: readonly LogEntry[]`、`follow`、`onFollowChange`，可选 `discardedCount`、`emptyMessage`、`density?: 'standard' | 'compact'`。不开放任意 `className/style`，不解析时间、HTML、ANSI、链接或终端命令。
+`LogEntry` 为 `{id, timestamp, level, message}`，其中 `level` 是 `debug | info | warning | error`。`timestamp` 原文显示，顺序沿用 `entries`。公开 `LogViewProps` 包含必填 `label`、`streamKey`、`entries: readonly LogEntry[]`、`follow`、`onFollowChange`，可选 `discardedCount`、`emptyMessage`、`density?: 'standard' | 'compact'`、`followControl?: 'text' | 'icon'`、`actions?: ReactNode`。不开放任意 `className/style`，不解析时间、HTML、ANSI、链接或终端命令。
 
 同一 `streamKey` 内 ID 必须稳定、唯一且非空；不同流可以复用 ID。过滤和裁剪不能重新编号。输入无效时显示“日志数据无效”，不渲染冲突条目、不请求清理、不改写调用方日志；修正数据后恢复，诊断仅在进入无效状态时输出一次。正文保留换行，长词局部换行。
 
@@ -13,6 +13,10 @@
 `density` 默认 `standard`，保留原有两行元数据/正文及分割线。需要连续阅读转换日志时显式选择 `compact`：时间、级别与等宽正文同行，长消息仍局部换行，不使用每行分割线；级别保留文字并用语义色区分。紧凑工具栏将跟随状态与条数排成一行，容量丢弃为 0 时不重复显示该项。两种密度共用 320px 视口、同一条目 ID、跟随和阅读锚点规则，密度仅改变排版，不过滤或删改正文，也不扩大缓存。
 
 ## 跟随和阅读暂停
+
+`followControl` 默认 `text`，保留文字按钮；0.4.6 的 `icon` 选择同一 Button 基础实现的 IconButton 与 Tooltip，暂停使用 `pause`、回到最新使用 `arrow-down`。可访问名称与提示仍是“暂停跟随”/“回到最新”，左侧可见摘要说明实际状态；模式仅改变呈现，不提前接受请求。图标模式由消费应用根提供 `TooltipProvider`，组件不建立第二份全局 Provider。
+
+`actions` 默认空，应用可传入已有 Button/IconButton/Tooltip，将导出、复制等动作排在工具栏右侧、跟随控件之前；整组按可用宽度换行。组件不克隆传入动作、不增加业务回调或共享 loading 状态。动作的名称、禁用、操作身份、反馈及异步请求由应用负责；重要错误仍需可见展示，不能只放 Tooltip。切换文字/图标模式可能替换跟随按钮呈现，不应依赖模式切换时的节点身份；同一模式下暂停/恢复继续保留同一按钮节点。
 
 `follow` 表示允许自动滚动，日志始终接收、渲染和裁剪。正常追加只有在更新前距底部 **4px** 以内、`follow=true` 且没有内部阅读暂停时滚到底。初次显示按 `follow` 到底或从顶部开始；不移动焦点。使用 React 更新前快照，不在追加后的新 `scrollHeight` 上猜测此前位置。
 
@@ -48,6 +52,19 @@ const entries: readonly LogEntry[] = [
 <LogView label="当前任务日志" streamKey="task-a:attempt-1" density="compact"
   entries={entries} follow={follow} onFollowChange={setFollow}
   discardedCount={discardedCount} />;
+```
+
+仅图标工具栏组合使用已有公共组件：
+
+```tsx
+import {IconButton, LogView, Tooltip, TooltipProvider} from '@mono-ui/core';
+
+<TooltipProvider>
+  <LogView label="当前任务日志" streamKey={attemptId} density="compact"
+    entries={entries} follow={follow} onFollowChange={setFollow} followControl="icon"
+    actions={<Tooltip content="导出完整日志"><IconButton icon="download"
+      label="导出日志" size="sm" disabled={exportPending} onClick={exportLogs}/></Tooltip>} />
+</TooltipProvider>;
 ```
 
 ## 验证

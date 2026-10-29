@@ -59,7 +59,7 @@ try{
   await write(archive+'.json',meta);archives.push({archive,meta});
  }
  }
- const {capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities=false}=packageCapabilities({suppliedArchive,version:versions[0]});
+ const {capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities=false,logToolbarCapabilities=false}=packageCapabilities({suppliedArchive,version:versions[0]});
  console.log(`Consumer capability scope: ${capabilityScope}`);
  await fs.mkdir(path.join(consumer,'src'),{recursive:true});await fs.mkdir(path.join(consumer,'vendor'),{recursive:true});
  // Current source and exact fixed 0.4.1 share this contract; older archives do not.
@@ -73,7 +73,7 @@ try{
   ?await fs.readFile(path.join(root,'tests/package-consumer/round8.tsx'),'utf8')
   :'// Fixed 0.3.0 predates TreeView, PathField and ResizablePanels; the complete previous suite stays active.\nexport function Round8Sample(){return null;}\n');
  await write(path.join(consumer,'src/round9.tsx'),round9Capabilities
-  ?(await fs.readFile(path.join(root,'tests/package-consumer/round9.tsx'),'utf8')).replace('/* COMPACT_LOG_PROPS */',compactLogCapabilities?"density: 'compact',":'')
+  ?(await fs.readFile(path.join(root,'tests/package-consumer/round9.tsx'),'utf8')).replace('/* COMPACT_LOG_PROPS */',compactLogCapabilities?"density: 'compact',":'').replace('/* LOG_TOOLBAR_PROPS */',logToolbarCapabilities?"followControl: 'icon', actions: <IconButton icon=\"download\" label=\"请求包内日志导出\" size=\"sm\" onClick={() => setActionRequests(count => count + 1)}/>,":'')
   :'// Fixed 0.3.0 predates TaskList and LogView; the complete Rounds 1–6 suite stays active.\nexport function Round9Sample(){return null;}\n');
  const first=archives[0];for(const suffix of ['', '.json'])await fs.copyFile(first.archive+suffix,path.join(consumer,'vendor',path.basename(first.archive)+suffix));
  await write(path.join(consumer,'package.json'),{
@@ -386,7 +386,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
    await checkConfirm();
    if(round7Capabilities){console.log(`START browser-${label}-${theme}-round7`);records.push({label:`browser-${label}-${theme}-round7`,...await checkRound7Consumer(page)});}
    if(round8Capabilities){console.log(`START browser-${label}-${theme}-round8`);records.push({label:`browser-${label}-${theme}-round8`,...await checkRound8Consumer(page)});}
-   if(round9Capabilities){console.log(`START browser-${label}-${theme}-round9`);records.push({label:`browser-${label}-${theme}-round9`,...await checkRound9Consumer(page,{compactLogCapabilities})});}
+   if(round9Capabilities){console.log(`START browser-${label}-${theme}-round9`);records.push({label:`browser-${label}-${theme}-round9`,...await checkRound9Consumer(page,{compactLogCapabilities,logToolbarCapabilities})});}
    if(consistencyCapabilities){console.log(`START browser-${label}-${theme}-consistency`);records.push({label:`browser-${label}-${theme}-consistency`,...await checkConsistencyConsumer(page)});}
    const sortedTable=page.getByRole('table',{name:'包内排序表格',exact:true}),legacyTable=page.getByRole('table',{name:'包内旧表格',exact:true});
    const sortHeader=sortedTable.getByRole('columnheader',{name:/包内名称/}),sortButton=sortHeader.getByRole('button');
@@ -514,7 +514,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
   const templateResult=await checkTemplateConsumer({archive:archives[0].archive,npmCli,expectedLibraryBrand:'SuKit'});
   records.push({label:'full-template-consumer',status:templateResult.status,result:path.join(templateResult.base,'output/template-result.json'),version:templateResult.version});
  }
- await write(path.join(out,'package-result.json'),{status:'passed',mode:suppliedArchive?'supplied-archive':'synthetic-a-b',capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities,base,consumer,archives,records,protectedFilesUnchanged:true,note:suppliedArchive
+ await write(path.join(out,'package-result.json'),{status:'passed',mode:suppliedArchive?'supplied-archive':'synthetic-a-b',capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities,logToolbarCapabilities,base,consumer,archives,records,protectedFilesUnchanged:true,note:suppliedArchive
   ?`Final supplied archive ${path.basename(suppliedArchive)} (${versions[0]}, SHA-256 ${archives[0].meta.sha256}) installed without source alias; ${round9Capabilities?'TaskList/LogView/TreeView/PathField/ResizablePanels and all prior public API fixtures':'fixed 0.3.0 Tabs/ConfirmDialog and all prior public API fixtures; PathField/ResizablePanels/TreeView/TaskList/LogView explicitly outside this archive scope'}${consistencyCapabilities?'; 0.4.1 shared consistency fixture compiled and checked in both themes':''}, runtime uiVersion, exact vendor dependency, lockfile resolved/integrity and SHA-256 checked. Full template and historical release rollback are separate checks.`
   :'Two isolated test versions of the current source through Round 9, shared consistency, TaskList/LogView/TreeView/PathField/ResizablePanels and all prior public API fixtures, and full template generation/install/browser check; no official release or historical rollback claim.'});
  console.log(`PASS ${suppliedArchive?'supplied tgz public API consumption':'real tgz install → upgrade → rollback'}; results: ${path.join(out,'package-result.json')}`);

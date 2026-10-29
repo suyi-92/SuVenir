@@ -1,7 +1,7 @@
 /** Pure in-memory log snapshots; controls simulate a caller accepting/rejecting requests. */
 import React,{StrictMode,useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Button,Dialog,Inline,LogView,Page,Panel,ResizablePanels,Stack,TextField,ThemeProvider,type LogEntry,type LogViewProps} from '@mono-ui/core';
+import {Button,Dialog,IconButton,Inline,LogView,Page,Panel,ResizablePanels,Stack,TextField,ThemeProvider,Tooltip,TooltipProvider,type LogEntry,type LogViewProps} from '@mono-ui/core';
 import '@mono-ui/core/styles.css';
 
 const params=new URLSearchParams(location.search);
@@ -10,7 +10,7 @@ const initial=Object.freeze(Array.from({length:80},(_,i)=>entry(i)));
 function LogContract(){
  const [entries,setEntries]=useState<readonly LogEntry[]>(params.has('empty')?[]:initial),[follow,setFollow]=useState(!params.has('paused'));
  const [requests,setRequests]=useState<boolean[]>([]),[stream,setStream]=useState('alpha'),[mounted,setMounted]=useState(true),[narrow,setNarrow]=useState(params.has('narrow'));
- const [renders,setRenders]=useState(0),[open,setOpen]=useState(false),[dialog,setDialog]=useState(false),[discarded,setDiscarded]=useState(0);
+ const [renders,setRenders]=useState(0),[open,setOpen]=useState(false),[dialog,setDialog]=useState(false),[discarded,setDiscarded]=useState(0),[actionCount,setActionCount]=useState(0);
  const sequence=useRef(80),timers=useRef<ReturnType<typeof setTimeout>[]>([]),ratio=useState(48);
  useEffect(()=>()=>timers.current.forEach(clearTimeout),[]);
  const append=(amount:number)=>{const added=Array.from({length:amount},()=>entry(sequence.current++));setEntries(previous=>Object.freeze([...previous,...added]));};
@@ -18,7 +18,8 @@ function LogContract(){
  const props:LogViewProps={label:'契约日志',streamKey:stream,entries,follow,onFollowChange:next=>{
   setRequests(old=>[...old,next]);if(params.has('reject'))return;
   if(params.has('delay'))timers.current.push(setTimeout(()=>setFollow(next),150));else setFollow(next);
- },discardedCount:discarded,emptyMessage:'尚无合成日志',density:params.has('compact')?'compact':'standard'};
+ },discardedCount:discarded,emptyMessage:'尚无合成日志',density:params.has('compact')?'compact':'standard',
+ followControl:params.has('icons')?'icon':'text',actions:params.has('actions')?<Tooltip content="请求导出当前日志"><IconButton icon="download" label="导出契约日志" size="sm" onClick={()=>setActionCount(count=>count+1)}/></Tooltip>:undefined};
  const log=<LogView {...props}/>;
  return <Page><Panel title="LogView 契约"><Stack gap={5}>
   <TextField label="日志外字段"/>
@@ -42,9 +43,10 @@ function LogContract(){
    <Button onClick={()=>setOpen(true)}>打开外围弹窗</Button>
   </Inline>
   <output aria-label="跟随请求">{JSON.stringify(requests)}</output><output aria-label="父级跟随">{String(follow)}</output><output aria-label="当前日志流">{stream}</output>
+  <output aria-label="日志动作请求">{actionCount}</output>
   <output aria-label="原始输入">{JSON.stringify(initial)}</output>
   <Dialog open={open} onOpenChange={setOpen} title="日志外围弹窗" description="日志更新不抢走外部焦点。"><TextField label="外围弹窗字段" autoFocus/></Dialog>
   {params.has('dialog')&&<Dialog open={dialog} onOpenChange={setDialog} title="日志组合弹窗" description="日志使用原生阅读键，不截获 Esc。">{mounted&&log}</Dialog>}
  </Stack></Panel></Page>;
 }
-createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><LogContract/></ThemeProvider></StrictMode>);
+createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><TooltipProvider><LogContract/></TooltipProvider></ThemeProvider></StrictMode>);

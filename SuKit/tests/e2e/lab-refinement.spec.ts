@@ -107,7 +107,7 @@ for(const theme of ['light','dark'] as const){
   test('component navigation covers existing controls and layout; aligned rows fit normal and narrow windows',async({page})=>{
    await expect(page.getByRole('navigation',{name:'组件分类'}).getByRole('button')).toHaveCount(8);
    await expect(page.locator('.ui-pattern-card')).toHaveCount(0);
-   await category(page,'文字与图标');await expect(page.locator('#lab-display .lab-icon-grid svg')).toHaveCount(26);
+   await category(page,'文字与图标');await expect(page.locator('#lab-display .lab-icon-grid svg')).toHaveCount(28);
    await category(page,'输入与搜索');await expect(page.getByRole('searchbox',{name:'搜索示例'})).toHaveCount(1);await expect(page.locator('#lab-display')).toHaveCount(0);
    await category(page,'选择与切换');await expect(page.getByRole('navigation',{name:'页签示例'})).toHaveCount(1);await expect(page.getByRole('searchbox',{name:'搜索示例'})).toHaveCount(0);
    await category(page,'数据展示');

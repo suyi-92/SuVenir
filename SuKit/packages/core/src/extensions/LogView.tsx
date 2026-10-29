@@ -1,5 +1,6 @@
 import React from 'react';
-import {Button} from '../components.js';
+import {Button,IconButton} from '../components.js';
+import {Tooltip} from './Tooltip.js';
 import {bindScrollArea} from '../scroll-area.js';
 
 export interface LogEntry {
@@ -17,6 +18,8 @@ export interface LogViewProps {
  discardedCount?:number;
  emptyMessage?:string;
  density?:'standard'|'compact';
+ followControl?:'text'|'icon';
+ actions?:React.ReactNode;
 }
 interface Anchor {id:string;offset:number}
 interface Viewport {anchor:Anchor|null;ids:readonly string[];nearBottom:boolean;scrollTop:number}
@@ -205,13 +208,17 @@ export class LogView extends React.Component<LogViewProps,State,Viewport|null> {
   this.cancelIntent();this.pauseRequested=false;this.hold(false);this.bottom();this.lastView=this.capture();
  };
  render(){
-  const {label,entries,follow,discardedCount=0,emptyMessage='暂无日志',density='standard'}=this.props;
+  const {label,entries,follow,discardedCount=0,emptyMessage='暂无日志',density='standard',followControl='text',actions}=this.props;
   const invalid=invalidIds(entries),paused=!follow||this.state.readingHold;
+  const followLabel=paused?'回到最新':'暂停跟随';
   const discarded=Number.isFinite(discardedCount)?Math.max(0,Math.floor(discardedCount)):0;
   return <div className="ui-log-view" data-log-density={density}>
    <div className="ui-log-toolbar">
     <div className="ui-log-summary"><span>{density==='compact'?(paused?'已暂停跟随':'实时跟随'):(paused?'已暂停跟随 · 日志仍在接收':'正在跟随最新日志')}</span><span>显示 {invalid?0:entries.length} 条{density!=='compact'||discarded>0?` · 容量已丢弃 ${discarded} 条`:''}</span></div>
-    <Button size="sm" onClick={this.toggleFollow}>{paused?'回到最新':'暂停跟随'}</Button>
+    <div className="ui-log-actions">
+     {actions}
+     {followControl==='icon'?<Tooltip content={followLabel}><IconButton size="sm" icon={paused?'arrow-down':'pause'} label={followLabel} onClick={this.toggleFollow}/></Tooltip>:<Button size="sm" onClick={this.toggleFollow}>{followLabel}</Button>}
+    </div>
    </div>
    <div ref={this.bindRegion} role="region" aria-label={label} tabIndex={0} className="ui-log-region" onScroll={this.onScroll} onWheel={()=>this.beginIntent(true)} onKeyDown={this.onKeyDown}
     onPointerDown={()=>{this.beginIntent();this.pointerReading=true;}} onPointerUp={()=>{this.pointerReading=false;}} onPointerCancel={()=>{this.pointerReading=false;}}>

@@ -1,5 +1,16 @@
 # 当前验证状态
 
+## 2026-10-29 · 日志图标工具栏 0.4.6（最新实际执行）
+
+LogView 兼容增加 `followControl="icon"` 与 `actions`，默认文字控制保留；图标模式复用 IconButton、Tooltip 和原跟随逻辑，业务动作与跟随控制排列在同一工具栏。新增 pause/arrow-down 图标；业务详情、报告与再次转换仍由应用负责。未修改 Button 的全局文字或字体定位。
+
+- 类型检查、Node **147/147**、LogView 浏览器回归 **30/30**、相关 Lab 回归 **27/27** 通过；覆盖图标名称、提示、键盘、受控拒绝、锚点、切流与窄窗。证据位于 [.local/log-toolbar-20261029/output](../.local/log-toolbar-20261029/output/)。
+- 正式 [0.4.6 归档](../releases/mono-ui-core-0.4.6.tgz)及元数据由 `ui:release` 生成，SHA-256 为 `ac5100bd057d90e05110a9e1c05480ba587287a4b052459eb022b09afc048857`；旧归档保持原字节。严格归属、类型、Node、组件构建及 29 个包内规范链接通过。
+- 最终归档的独立安装、公开类型、生产构建和深浅主题消费通过，[消费结果](../.local/package-consumer-HEKchh/output/package-result.json)。首次失败来自测试恢复后沿用旧按钮名称，已改为捕获原节点并以新名称核对焦点和稳定性；第二次与应用预览共用 5186 端口，停止应用预览后独立复核通过。保留全部失败日志，包输入与归档未为重试修改。
+- 正式 Windows EXE/NSIS 构建退出 0，[构建日志](../.local/log-toolbar-20261029/output/desktop-build.log)。EXE SHA-256 为 `3a364fe0dc78f299422cd4920c3a0bc06d845b5780bd21307b4f6c2390903ec9`，NSIS 为 `3e8d262ccd0b7612ec7a4e42c75f282edc2870fbd7f3e3b98fe37d74447c3252`。
+
+SuForma 经官方升级流程接入相同归档，两配置按钮使用纯文字居中；重复工程/时间/状态移入按任务绑定的日志详情 Dialog，报告/日志/再次转换与跟随采用单行图标工具栏。其单元 34/34、40 个不同浏览器用例（首轮 38 项与修正测试前提后复跑 2 项）均通过；已重建、静默安装并核对安装 EXE 一致。浏览器为本地夹具验证，未新增原生窗口、DPI、读屏器或真实转换验收；视觉状态仍为 `pending-review`。
+
 ## 2026-10-29 · Notice 色彩与紧凑日志 0.4.5（最新实际执行）
 
 Notice 关闭按钮默认透明，按 tone 使用强调色及同色系 hover/pressed，保留键盘焦点和强对比。LogView 兼容新增公开 `density="compact"`，时间/级别/等宽正文同行、移除逐条分割线和大留白；默认 standard 保持原样，320px 正文、原始文本、跟随和锚点合同保留。任务绑定与环境行清理由 SuForma 业务层承担，core 不读取工程、不筛业务日志。

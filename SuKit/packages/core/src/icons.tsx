@@ -1,5 +1,5 @@
 import React from 'react';
-export type IconName = 'grid' | 'layers' | 'layout' | 'settings' | 'search' | 'plus' | 'arrow' | 'chevron' | 'check' | 'close' | 'sun' | 'moon' | 'monitor' | 'folder' | 'file' | 'clock' | 'code' | 'trash' | 'save' | 'refresh' | 'copy' | 'download' | 'info' | 'link' | 'sliders' | 'more';
+export type IconName = 'grid' | 'layers' | 'layout' | 'settings' | 'search' | 'plus' | 'arrow' | 'arrow-down' | 'pause' | 'chevron' | 'check' | 'close' | 'sun' | 'moon' | 'monitor' | 'folder' | 'file' | 'clock' | 'code' | 'trash' | 'save' | 'refresh' | 'copy' | 'download' | 'info' | 'link' | 'sliders' | 'more';
 const paths: Record<IconName, React.ReactNode> = {
   more: <><circle cx="5" cy="12" r=".8"/><circle cx="12" cy="12" r=".8"/><circle cx="19" cy="12" r=".8"/></>,
   grid: <><rect x="3.5" y="3.5" width="6" height="6" rx="1.4"/><rect x="14.5" y="3.5" width="6" height="6" rx="1.4"/><rect x="3.5" y="14.5" width="6" height="6" rx="1.4"/><rect x="14.5" y="14.5" width="6" height="6" rx="1.4"/></>,
@@ -8,6 +8,8 @@ const paths: Record<IconName, React.ReactNode> = {
   settings: <><path d="m9 3-1 3-3 1-2 3 2 2-1 3 2 3h3l2 3 3-1 1-3 3-1 2-3-2-2 1-3-2-3h-3l-2-3-3 1Z"/><circle cx="12" cy="12" r="3"/></>,
   search: <><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></>,
   plus: <path d="M12 5v14M5 12h14"/>, arrow: <path d="M4 12h16m-6-6 6 6-6 6"/>,
+  'arrow-down': <path d="M12 4v16m-6-6 6 6 6-6"/>,
+  pause: <><path d="M8 5v14M16 5v14"/></>,
   chevron: <path d="m9 5 7 7-7 7"/>, check: <path d="m5 12 4 4L19 6"/>,
   close: <path d="m6 6 12 12M6 18 18 6"/>,
   sun: <><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1 1m12 12 1 1M5 19l1-1M18 6l1-1"/></>,

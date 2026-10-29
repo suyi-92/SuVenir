@@ -213,3 +213,49 @@ for(const theme of ['light','dark'])test(`long messages fit a narrow ${theme} vi
  await expect(region(page)).toBeFocused();expect(await region(page).evaluate(element=>element.scrollWidth<=element.clientWidth+1)).toBe(true);
  await page.keyboard.press('PageDown');await expect.poll(()=>top(page)).toBeGreaterThan(0);await page.keyboard.press('Escape');await expect(page.getByRole('dialog')).toHaveCount(0);await expect(button(page,'打开日志弹窗')).toBeFocused();
 });
+
+test('icon follow control and caller actions share a named, keyboard usable toolbar without duplicating the text control',async({page})=>{
+ await page.goto(fixture('icons&actions&compact'));await expectBottom(page);
+ const pause=button(page,'暂停跟随'),exportAction=button(page,'导出契约日志');
+ await expect(pause).toHaveAttribute('data-icon-only','true');await expect(pause).toHaveText('');
+ await expect(exportAction).toHaveAttribute('data-icon-only','true');
+ await expect(page.locator('.ui-log-actions').getByRole('button')).toHaveCount(2);
+ await pause.evaluate(element=>{(window as unknown as {followNode:Element}).followNode=element;});
+ await exportAction.focus();await expect(page.getByRole('tooltip')).toContainText('请求导出当前日志');
+ await page.keyboard.press('Escape');await expect(page.getByRole('tooltip')).toHaveCount(0);await expect(exportAction).toBeFocused();
+ await page.keyboard.press('Enter');await expect(page.getByLabel('日志动作请求',{exact:true})).toHaveText('1');await expect(requests(page)).toHaveText('[]');
+ await pause.focus();await page.keyboard.press('Space');await expect(follow(page)).toHaveText('false');
+ const latest=button(page,'回到最新');await expect(latest).toBeFocused();await expect(latest).toHaveText('');
+ expect(await latest.evaluate(element=>element===(window as unknown as {followNode:Element}).followNode)).toBe(true);
+ await retained(page,'追加二十条');expect(await distance(page)).toBeGreaterThan(4);
+ await page.keyboard.press('Enter');await expectBottom(page);await expect(pause).toBeFocused();await expect(requests(page)).toHaveText('[false,true]');
+});
+
+test('icon follow preserves rejected requests, internal reading hold and same-value explicit resume',async({page})=>{
+ await page.goto(fixture('icons&actions&reject'));await expectBottom(page);
+ await button(page,'暂停跟随').click();await expect(requests(page)).toHaveText('[false]');await expect(button(page,'暂停跟随')).toBeFocused();
+ await retained(page,'追加二十条');await expectBottom(page);await wheel(page,-500);await expect(requests(page)).toHaveText('[false,false]');
+ const reading=(await anchor(page))!;await retained(page,'追加二十条');await expectAnchor(page,reading);
+ await button(page,'导出契约日志').click();await expect(page.getByLabel('日志动作请求',{exact:true})).toHaveText('1');await expectAnchor(page,reading);
+ await button(page,'回到最新').click();await expectBottom(page);await expect(button(page,'暂停跟随')).toBeFocused();await expect(requests(page)).toHaveText('[false,false]');
+ await wheel(page,-400);await button(page,'回到最新').focus();await retained(page,'切换日志流');await expectBottom(page);await expect(button(page,'暂停跟随')).toBeFocused();
+ await expect(requests(page)).toHaveText('[false,false,false]');
+});
+
+test('icon recovery waits for controlled acceptance while caller actions leave the paused anchor unchanged',async({page})=>{
+ await page.goto(fixture('icons&actions&paused&reject'));await wheel(page,800);const reading=(await anchor(page))!;
+ await button(page,'回到最新').click();await expect(requests(page)).toHaveText('[true]');await expect(follow(page)).toHaveText('false');await expectAnchor(page,reading);
+ await retained(page,'追加二十条');await expectAnchor(page,reading);await retained(page,'外部恢复');await expectBottom(page);await expect(button(page,'暂停跟随')).toBeFocused();
+});
+
+for(const theme of ['light','dark'])test(`icon toolbar actions wrap locally and retain accessible names in a narrow ${theme} log`,async({page})=>{
+ await page.goto(fixture('icons&actions&compact&narrow'));await page.evaluate(value=>document.documentElement.dataset.theme=value,theme);
+ const actions=page.locator('.ui-log-actions'),buttons=actions.getByRole('button');
+ await expect(buttons).toHaveCount(2);await expect(button(page,'暂停跟随')).toHaveAttribute('aria-label','暂停跟随');
+ expect(await actions.evaluate(element=>element.scrollWidth<=element.clientWidth+1)).toBe(true);
+ expect(await region(page).evaluate(element=>element.scrollWidth<=element.clientWidth+1)).toBe(true);
+ const actionBox=await button(page,'导出契约日志').boundingBox(),followBox=await button(page,'暂停跟随').boundingBox();
+ expect(actionBox!.width).toBe(30);expect(followBox!.width).toBe(30);expect(Math.abs(actionBox!.y-followBox!.y)).toBeLessThan(.1);
+ await button(page,'暂停跟随').hover();await expect(page.getByRole('tooltip')).toHaveText('暂停跟随');
+ await page.screenshot({path:test.info().outputPath(`icon-toolbar-${theme}.png`)});
+});

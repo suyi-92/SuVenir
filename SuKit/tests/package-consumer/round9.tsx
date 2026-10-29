@@ -1,6 +1,6 @@
 import React, {useRef, useState} from 'react';
 import {
-  Button, Checkbox, LogView, ResizablePanels, Stack, TaskList, Text,
+  Button, Checkbox, IconButton, LogView, ResizablePanels, Stack, TaskList, Text,
   type LogEntry, type LogViewProps, type TaskAction, type TaskListItem,
   type TaskListProps, type TaskStatus,
 } from '@mono-ui/core';
@@ -32,6 +32,7 @@ export function Round9Sample() {
   const [followRequests, setFollowRequests] = useState<boolean[]>([]);
   const [size, setSize] = useState(42);
   const [narrow, setNarrow] = useState(false);
+  const [actionRequests, setActionRequests] = useState(0);
   const nextLog = useRef(60);
   const taskList: TaskListProps = {
     label: '包内任务快照', tasks,
@@ -46,6 +47,7 @@ export function Round9Sample() {
   const logView: LogViewProps = {
     label: '包内日志正文', streamKey, entries, follow, discardedCount: 7,
     /* COMPACT_LOG_PROPS */
+    /* LOG_TOOLBAR_PROPS */
     onFollowChange: next => {setFollowRequests(values => [...values, next]); if (!rejectFollow) setFollow(next);},
   };
   return <div data-testid="package-round9"><Stack gap={4}>
@@ -56,6 +58,7 @@ export function Round9Sample() {
     </div>
     <output aria-label="包内任务请求">{JSON.stringify(taskRequests)}</output>
     <output aria-label="包内日志跟随请求">{JSON.stringify(followRequests)}</output>
+    <output aria-label="包内日志动作请求">{actionRequests}</output>
     <Checkbox label="拒绝包内任务请求" checked={rejectTasks} onCheckedChange={next => setRejectTasks(next === true)}/>
     <Checkbox label="拒绝包内日志跟随" checked={rejectFollow} onCheckedChange={next => setRejectFollow(next === true)}/>
     <Checkbox label="包内任务日志窄容器" checked={narrow} onCheckedChange={next => setNarrow(next === true)}/>
@@ -70,7 +73,7 @@ export function Round9Sample() {
     <Button onClick={() => {
       occupied.current.clear(); setTasks(initialTasks); setTaskRequests([]); setRejectTasks(true);
       setStreamKey('package-a'); setEntries(logs(60)); setFollow(true); setRejectFollow(true); setFollowRequests([]);
-      setSize(42); setNarrow(false); nextLog.current = 60;
+      setSize(42); setNarrow(false); setActionRequests(0); nextLog.current = 60;
     }}>重置包内任务日志</Button>
   </Stack></div>;
 }

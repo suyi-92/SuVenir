@@ -6,7 +6,7 @@
 - [发布元数据](../releases/mono-ui-core-0.4.1.tgz.json)中的 SHA-256：`8a33af8a131800682614b6f151fce63fca30f1111e2b7284f156f14e82d61217`。
 - 发布后审计已核对包内公共 API、相关组件说明、CSS 及十份规范快照，与审计时对应源码一致；规范快照按正式打包规则改写包内链接。后续源码文档更新不改变该固定快照。
 
-**这是发布后的源码补充文档，不在上述固定归档内，也不回写其内容。** 安装项目仍以该版本包内 `docs/API.md`、公开类型和 `dist/guidelines/` 为接口依据。本文保留上述 0.4.1 固定包的审计依据，并补充 0.4.2 的 PathField、0.4.3 的滚动内容区悬停行为、0.4.4 的实际滚动槽位命中修正及 0.4.5 的 Notice/紧凑日志能力，不改变旧归档。各版归档身份与实际执行结果见[验证记录](VALIDATION.md)；本文不把文档核对当作新一轮运行验收。
+**这是发布后的源码补充文档，不在上述固定归档内，也不回写其内容。** 安装项目仍以该版本包内 `docs/API.md`、公开类型和 `dist/guidelines/` 为接口依据。本文保留上述 0.4.1 固定包的审计依据，并补充 0.4.2 的 PathField、0.4.3 的滚动内容区悬停行为、0.4.4 的实际滚动槽位命中修正、0.4.5 的 Notice/紧凑日志及 0.4.6 的日志图标工具栏能力，不改变旧归档。各版归档身份与实际执行结果见[验证记录](VALIDATION.md)；本文不把文档核对当作新一轮运行验收。
 
 ## 必须遵守的边界
 
@@ -35,7 +35,7 @@
 | TreeView | 内存树、受控展开和单选；全树 ID 稳定、唯一、非空，label 为文字。焦点、选择和展开独立；`selectable=false` 可建立不可选分组，禁用继承祖先。 | 选择回调不读取文件或生成预览；隐藏的有效选择保留，外部改选不自动展开。数据身份错误会显示无效空态，不自动修写 ID。0.4.1 的相邻可见行已有 2px 留白，不能继续把旧包的零间隙列为当前未修复问题。见[TreeView](../packages/core/docs/components/TreeView.md)。 |
 | AppShell | 支持品牌/工作区文字、导航、侧栏说明、headerExtra、footerStart/footerEnd 和 navigationRef；导航内容由应用按已接受状态切换。 | 不提供路由、账号、存储或窗口生命周期。品牌 mark、工作区 `S` 头像、侧栏 `SuKit` 库名及库版本由组件固定，无 logo/avatar 替换参数。Tauri/HTML 图标不会自动变成侧栏 logo；需要该插槽时应共享扩展。见[页面模式接口](../packages/core/src/patterns.tsx)。 |
 | TaskList | 提供任务快照及允许动作；实际按钮是 `onAction` 存在、`actions` 授权和状态允许的交集。应用接受取消/重试前先同步占用操作身份，再设置 pending。 | 无 callback 或未授予动作就无入口；组件不推测 Promise、不内置调度或异步锁、不清错误。100% 不等于成功；pending 只阻止取消/重试，查看仍可用。应用保留错误并提供一处离散结果播报。见[TaskList](../packages/core/docs/components/TaskList.md)。 |
-| LogView | 应用提供有界 entries、稳定流身份/条目 ID 及 follow 状态；日志为原样顺序与时间字符串、保留换行的纯文本。用户上翻可进入内部阅读暂停，“回到最新”按受控状态恢复。0.4.5 可选 `density="compact"` 使时间/级别/等宽消息同行，默认标准布局保持。 | `follow=true` 不会强行解除用户阅读暂停；它不是实时终端或日志存储。应用负责容量、筛选、清空、复制、持久化和丢弃计数；500 条是代表规模，不是强制上限。见[LogView](../packages/core/docs/components/LogView.md)。 |
+| LogView | 应用提供有界 entries、稳定流身份/条目 ID 及 follow 状态；日志为原样顺序与时间字符串、保留换行的纯文本。用户上翻可进入内部阅读暂停，“回到最新”按受控状态恢复。0.4.5 可选 `density="compact"` 使时间/级别/等宽消息同行，默认标准布局保持。0.4.6 可选 `followControl="icon"` 与 `actions` 将动作和跟随控制同组；图标模式应用根提供 TooltipProvider，默认仍为文字控制。 | `follow=true` 不会强行解除用户阅读暂停；它不是实时终端或日志存储。应用负责容量、筛选、清空、复制、持久化和丢弃计数；500 条是代表规模，不是强制上限。见[LogView](../packages/core/docs/components/LogView.md)。 |
 
 AppShell 自己约束视口并让主内容区滚动，独立 Page 使用文档滚动。应用自有 overflow 容器需要共享滚动行为时，在 ThemeProvider 内为该容器加公开标记 `ui-scroll-area`；需要吸顶内容留白可使用 `--ui-content-scroll-padding-start`。这不授权覆盖组件内部样式，也不能让 0.3.0/0.4.0 自动获得 0.4.1 的滚动能力。详见[API 的页面模式](../packages/core/docs/API.md#页面模式)。
 

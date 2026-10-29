@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 
 // No export probes or conditional skips: the installed archive must compile the
 // typed fixture and ship working public JS, CSS and documentation before this runs.
-export async function checkRound9Consumer(page, {compactLogCapabilities = false} = {}) {
+export async function checkRound9Consumer(page, {compactLogCapabilities = false, logToolbarCapabilities = false} = {}) {
   const sample = page.getByTestId('package-round9');
   await sample.getByRole('button', {name: '重置包内任务日志', exact: true}).click();
   const list = sample.getByRole('list', {name: '包内任务快照', exact: true});
@@ -65,6 +65,15 @@ export async function checkRound9Consumer(page, {compactLogCapabilities = false}
     await page.waitForFunction(element => Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop) <= 4, await log.elementHandle());
   };
   await atBottom();
+  if (logToolbarCapabilities) {
+    const action = sample.getByRole('button', {name: '请求包内日志导出', exact: true});
+    const pause = sample.getByRole('button', {name: '暂停跟随', exact: true});
+    assert.equal(await sample.locator('.ui-log-actions').getByRole('button').count(), 2);
+    assert.equal(await pause.getAttribute('data-icon-only'), 'true'); assert.equal(await pause.innerText(), '');
+    assert.equal(await action.getAttribute('data-icon-only'), 'true'); await action.click();
+    assert.equal(await sample.getByLabel('包内日志动作请求', {exact: true}).innerText(), '1');
+    assert.deepEqual(JSON.parse(await followRequests.innerText()), [], 'Caller action must not request a follow change');
+  }
   assert.equal(await log.getAttribute('tabindex'), '0'); assert.equal(await log.getAttribute('aria-live'), null);
   assert.equal(await log.locator('script').count(), 0);
   assert.match(await log.innerText(), /<script>window\.__monoLogExecuted = true<\/script>/);
@@ -82,10 +91,15 @@ export async function checkRound9Consumer(page, {compactLogCapabilities = false}
   await sample.getByRole('button', {name: '追加包内日志', exact: true}).click();
   assert.equal((await position()).top, paused.top, 'Rejected follow=false still protects historical reading');
   assert.deepEqual(JSON.parse(await followRequests.innerText()), [false]);
-  const latest = sample.locator('.ui-log-toolbar').getByRole('button');
-  assert.equal(await latest.innerText(), '回到最新');
-  await latest.click(); await atBottom(); await focused(latest);
-  assert.equal(await latest.evaluate(element => element.isConnected), true);
+  const latest = sample.getByRole('button', {name: '回到最新', exact: true});
+  assert.equal(await latest.innerText(), logToolbarCapabilities ? '' : '回到最新');
+  const latestNode = await latest.elementHandle(); assert.ok(latestNode);
+  await latest.click(); await atBottom();
+  const resumed = sample.getByRole('button', {name: '暂停跟随', exact: true});
+  await focused(resumed);
+  assert.equal(await resumed.evaluate((element, original) => element === original, latestNode), true, 'Resume keeps the same button node despite its accessible name changing');
+  assert.equal(await latestNode.evaluate(element => element.isConnected && document.activeElement === element), true);
+  await latestNode.dispose();
   await sample.getByRole('button', {name: '外部暂停包内日志', exact: true}).click();
   await log.focus(); await page.keyboard.press('Home');
   await page.waitForFunction(element => element.scrollTop === 0, await log.elementHandle());
