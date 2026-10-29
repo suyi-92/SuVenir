@@ -39,6 +39,8 @@ function Contract(){
   <Inline wrap>
    <Button onClick={()=>update('queued',{pendingAction:'cancel'})}>外部挂起取消</Button>
    <Button onClick={()=>update('queued',{status:'succeeded',progress:{value:100},pendingAction:null})}>外部完成队列</Button>
+   <Button onClick={()=>update('queued',{status:'running',progress:{value:null},pendingAction:null})}>外部未知进度运行</Button>
+   <Button onClick={()=>update('queued',{status:'failed',progress:{value:null},pendingAction:null,error:'模拟转换失败'})}>外部失败队列</Button>
    <Button onClick={()=>update('queued',{disabled:true})}>外部禁用队列</Button>
    <Button onClick={()=>update('queued',{actions:['view']})}>外部移除队列动作</Button>
    <Button onClick={()=>update('queued',{pendingAction:null})}>外部解除挂起</Button>

@@ -32,6 +32,23 @@ test('controlled Progress handles finite limits, non-finite values and unknown p
  }
 });
 
+test('omitted and null Progress values show a moving waiting bar without percentages and honor reduced motion',async({page})=>{
+ for(const query of ['value=null','omit-value']){
+  await page.emulateMedia({reducedMotion:'no-preference'});await page.goto(fixture(query));
+  const bar=page.getByRole('progressbar',{name:'契约进度'}),indicator=bar.locator('.ui-progress-indicator');
+  await expect(bar).toHaveAttribute('data-state','indeterminate');await expect(bar).not.toHaveAttribute('aria-valuenow');
+  await expect(bar).toHaveAttribute('aria-valuetext','进度未知');await expect(indicator).toHaveCSS('animation-name','ui-progress-travel');
+  const initial=await indicator.evaluate(element=>getComputedStyle(element).transform);
+  await expect.poll(()=>indicator.evaluate(element=>getComputedStyle(element).transform)).not.toBe(initial);
+  await page.emulateMedia({reducedMotion:'reduce'});await expect(indicator).toHaveCSS('animation-name','none');
+  await expect(bar).not.toHaveAttribute('aria-valuenow');await expect(bar).toHaveAttribute('aria-valuetext','进度未知');
+ }
+ await page.goto(fixture('value=50&max=200'));
+ const known=page.getByRole('progressbar',{name:'契约进度'});
+ await expect(known).toHaveAttribute('data-state','loading');await expect(known).toHaveAttribute('aria-valuenow','50');
+ await expect(known).toHaveAttribute('aria-valuetext','25%');await expect(known.locator('.ui-progress-indicator')).toHaveCSS('animation-name','none');
+});
+
 test('Toast bounds bursts, deduplicates active messages, closes by API/manual and keeps focus',async({page})=>{
  await page.goto(fixture('duration=10000'));const trigger=page.getByRole('button',{name:'重复发送',exact:true});await trigger.click();await expect(trigger).toBeFocused();
  await expect(page.locator('.ui-toast')).toHaveCount(1);await expect(page.getByRole('status')).toHaveCount(4); // three spinners plus one Radix announcement

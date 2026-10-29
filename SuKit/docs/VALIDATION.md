@@ -1,6 +1,17 @@
 # 当前验证状态
 
-## 2026-10-29 · PathField 修正与 0.4.2 固定分发（最新实际执行）
+## 2026-10-29 · 滚动条悬停显示与 0.4.3 固定分发（最新实际执行）
+
+按用户反馈，共享滚动条新增最内层滚动区域的 hover/active 显示；原滚动控制器、500ms 延迟隐藏、原生拖动、高对比和减少动态效果保持。Progress 的省略 value/null 不确定移动条原已存在，本次仅补说明与回归，没有新增重复进度 API、估算百分比或转换执行逻辑。
+
+- 滚动条相关三组浏览器回归 **33/33** 通过，覆盖明暗、实际 thumb 绘制与拖动、嵌套 LogView/TextArea/Select、悬停与移开、原滚动计时和可访问模式。Progress/TaskList 两组 **34/34** 通过，覆盖不确定动画、无 aria-valuenow、缩减动画、确定进度及任务失败后停止等待。均在本次已获授权的本地浏览器自动化范围内执行。
+- 正式 `ui:release` 严格归属、类型、Node **147/147**、组件构建与 **29** 个包内规范链接通过，[日志](../.local/scroll-progress-20261029/output/release.log)。[0.4.3 归档](../releases/mono-ui-core-0.4.3.tgz)及[元数据](../releases/mono-ui-core-0.4.3.tgz.json) SHA-256 为 `4078e2ba338b4b11976e20c3197d9f86f0553062ed482916fffd594e7b562adf`，旧归档保留原字节。
+- 正式归档的独立安装、生产构建、全部既有公开 API 夹具及明暗消费通过，[结果](../.local/package-consumer-R5N5D3/output/package-result.json)。本次未重复全部历史升级/回退、三类模板或完整 E2E。
+- SuKit 正式 EXE/NSIS 构建退出 **0**，[日志](../.local/scroll-progress-20261029/output/desktop-build.log)。`apps/ui-lab/src-tauri/target/release/sukit.exe` SHA-256 为 `4fe6687e6ee2fc2ed96a43ebfefe88ab34805105d1bfc0166f0dd1013feeb6dd`。
+
+SuForma 已通过官方 dry-run/apply 接入同一归档，移除转换页范围说明，30 项单元及31 项完整浏览器回归通过；已重建并按持续授权静默更新安装版，安装 EXE 与本次构建一致。其 Coupler 失败另经只读日志/网格头诊断，属于转换器模型描述字段检查的兼容限制；本轮未改转换器或重跑真实转换。浏览器与文件身份核验不替代新构建的 Windows 原生选择器、DPI、读屏器或视觉批准，状态仍为 `pending-review`。
+
+## 2026-10-29 · PathField 修正与 0.4.2 固定分发
 
 本轮按用户要求在共享层修正空路径的清除入口、禁用图标灰块及原生选择期间的输入聚焦，再显式同步 SuForma。`PathField` 空值不渲染清除按钮；路径内部禁用的 ghost 图标保持透明；busy 开始不聚焦输入，结束后仅在本次浏览仍拥有焦点且目标可用时恢复浏览按钮。清空后输入聚焦、受控拒绝、原始路径与原生表单规则保留，未改全局 Button 外观或业务转换逻辑。
 

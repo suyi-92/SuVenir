@@ -190,7 +190,7 @@ function FeedbackControls(){
   <Checkbox label="加载按钮" checked={loading} onCheckedChange={value=>setLoading(value===true)}/>
   <Inline wrap>{(['sm','md'] as const).map(size=><Button key={size} size={size} loading={loading} icon="save">{size} 保存原有文字占位</Button>)}<IconButton label="加载图标按钮" icon="refresh" loading={loading}/></Inline>
   <Inline gap={4}><Spinner size="sm" label="小内容加载中"/><Spinner label="内容加载中"/><Spinner size="lg" label="大内容加载中"/></Inline>
-  <Progress label="契约进度" value={value===null||value==='null'?null:Number(value)} max={max===null?undefined:Number(max)} description="受控进度说明，不执行任务。"/>
+  <Progress label="契约进度" {...(params.has('omit-value')?{}:{value:value===null||value==='null'?null:Number(value)})} max={max===null?undefined:Number(max)} description="受控进度说明，不执行任务。"/>
   <TextField label="通知内容" value={message} onChange={event=>setMessage(event.target.value)}/>
   <Inline wrap><Button onClick={send}>发送通知</Button><Button onClick={()=>{for(let i=0;i<5;i++)send();}}>重复发送</Button><Button onClick={()=>{for(let i=1;i<=4;i++)toast(`连续消息 ${i}`);}}>连续发送</Button><Button onClick={()=>dismiss(last.current)}>通过接口关闭</Button><Button onClick={()=>{dismiss(last.current);send();}}>关闭并重发</Button><Button onClick={()=>{send();dismiss(last.current);}}>发送后立即关闭</Button><Button onClick={()=>setOpen(true)}>打开通知弹窗</Button></Inline>
   <Notice tone="danger" title="持久错误">需要持续处理，不因成功通知消失。</Notice>

@@ -26,6 +26,20 @@ test('all task states use controlled text, Progress rules and allowed action int
  await expect(list(page).locator('li[tabindex="-1"]')).toHaveCount(6);await expect(requests(page)).toHaveText('[]');
 });
 
+test('unknown queued and running progress stops its waiting indicator when the caller reports failure',async({page})=>{
+ await page.emulateMedia({reducedMotion:'no-preference'});await page.goto(fixture());const current=task(page,'queued');
+ for(const status of ['queued','running']){
+  if(status==='running')await button(page,'外部未知进度运行').click();
+  await expect(current).toHaveAttribute('data-task-status',status);
+  const bar=current.getByRole('progressbar');await expect(bar).not.toHaveAttribute('aria-valuenow');
+  await expect(bar).toHaveAttribute('aria-valuetext','进度未知');await expect(bar.locator('.ui-progress-indicator')).toHaveCSS('animation-name','ui-progress-travel');
+ }
+ await button(page,'外部失败队列').click();await expect(current).toHaveAttribute('data-task-status','failed');
+ await expect(current.getByRole('progressbar')).toHaveCount(0);await expect(current.locator('.ui-spinner')).toHaveCount(0);
+ await expect(current).toContainText('最后进度未知，任务已结束');await expect(current).toContainText('模拟转换失败');
+ await expect(requests(page)).toHaveText('[]');
+});
+
 for(const query of ['no-callback','no-actions'])test(`${query} renders no inert operation entry`,async({page})=>{await page.goto(fixture(query));await expect(list(page).getByRole('button')).toHaveCount(0);});
 
 test('rejected requests preserve state, error and button focus; later independent requests remain possible',async({page})=>{

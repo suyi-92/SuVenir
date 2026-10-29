@@ -74,9 +74,9 @@ for(const theme of ['light','dark'] as const){
    const field=page.getByRole(label==='组合数值字段'?'spinbutton':'textbox',{name:label,exact:true});await expect(field).toHaveCSS('transition-property',/border-color, box-shadow, background/);
    await field.focus();expect(await field.evaluate(node=>getComputedStyle(node).boxShadow)).not.toBe('none');
   }
-  const area=page.getByRole('textbox',{name:'组合多行字段',exact:true});await expect(area).toHaveCSS('transition-property',/--ui-scrollbar-ink/);await area.focus();await scrollBy(area,30);await expect(area).toBeFocused();await expect(area).toHaveAttribute('data-scrolling','true');await expect(area).toHaveCSS('transition-property',/border-color, box-shadow, background.*--ui-scrollbar-ink/);
+  const area=page.getByRole('textbox',{name:'组合多行字段',exact:true});await expect(area).toHaveCSS('transition-property',/--ui-scrollbar-ink/);await area.hover();await expect(area).not.toHaveCSS('--ui-scrollbar-ink','rgba(0, 0, 0, 0)');await area.focus();await scrollBy(area,30);await expect(area).toBeFocused();await expect(area).toHaveAttribute('data-scrolling','true');await expect(area).toHaveCSS('transition-property',/border-color, box-shadow, background.*--ui-scrollbar-ink/);
   await page.getByRole('combobox',{name:'独立长列表',exact:true}).click();const viewport=page.locator('.ui-select-viewport');expect(await viewport.evaluate(node=>node.scrollHeight-node.clientHeight)).toBeGreaterThan(100);
-  expect(await viewport.evaluate(node=>getComputedStyle(node,'::-webkit-scrollbar').display)).not.toBe('none');await scrollBy(viewport,70);await expect(viewport).toHaveAttribute('data-scrolling','true');
+  expect(await viewport.evaluate(node=>getComputedStyle(node,'::-webkit-scrollbar').display)).not.toBe('none');await viewport.hover();await expect(viewport).not.toHaveCSS('--ui-scrollbar-ink','rgba(0, 0, 0, 0)');await scrollBy(viewport,70);await expect(viewport).toHaveAttribute('data-scrolling','true');
   expect(await scrollAudit(page)).toEqual([]);
   await page.keyboard.press('End');await expect(page.getByRole('option',{name:'选项 60',exact:true})).toBeFocused();await page.keyboard.press('Enter');await expect(page.getByRole('combobox',{name:'独立长列表',exact:true})).toHaveText('选项 60');
   for(const state of ['error','disabled','readonly']){

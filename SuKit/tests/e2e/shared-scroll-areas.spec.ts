@@ -17,6 +17,31 @@ async function enterResources(page:Page){
  await page.getByRole('navigation',{name:'组件展厅页面'}).getByRole('button',{name:'资源浏览',exact:true}).click();
 }
 
+for(const theme of ['light','dark'] as const)test(`hover reveals only the innermost shared scroll area and leaving hides it / ${theme}`,async({page})=>{
+ await page.addInitScript(theme=>localStorage.setItem('mono-theme',theme),theme);await page.goto(fixture('case=shared-scroll'));
+ const outer=page.getByRole('region',{name:'应用外层滚动区',exact:true}),inner=page.getByRole('region',{name:'应用内层滚动区',exact:true});
+ const before=await outer.evaluate(node=>({width:node.clientWidth,height:node.clientHeight,scrollTop:node.scrollTop}));
+ await expect(outer).toHaveCSS('--ui-scrollbar-ink','rgba(0, 0, 0, 0)');await expect(inner).toHaveCSS('--ui-scrollbar-ink','rgba(0, 0, 0, 0)');
+ await outer.hover({position:{x:6,y:170}});
+ await expect(outer).not.toHaveCSS('--ui-scrollbar-ink','rgba(0, 0, 0, 0)');await expect(outer).not.toHaveAttribute('data-scrolling');
+ await expect(inner).toHaveCSS('--ui-scrollbar-ink','rgba(0, 0, 0, 0)');
+ await inner.hover();
+ await expect(inner).not.toHaveCSS('--ui-scrollbar-ink','rgba(0, 0, 0, 0)');await expect(inner).not.toHaveAttribute('data-scrolling');
+ await expect(outer).toHaveCSS('--ui-scrollbar-ink','rgba(0, 0, 0, 0)');await expect(page.locator('html')).toHaveCSS('--ui-scrollbar-ink','rgba(0, 0, 0, 0)');
+ expect(await outer.evaluate(node=>({width:node.clientWidth,height:node.clientHeight,scrollTop:node.scrollTop}))).toEqual(before);
+ await page.mouse.move(0,0);
+ await expect(inner).toHaveCSS('--ui-scrollbar-ink','rgba(0, 0, 0, 0)');await expect(outer).toHaveCSS('--ui-scrollbar-ink','rgba(0, 0, 0, 0)');
+});
+
+test('hovering LogView reveals its native thumb without activating the document scrollbar',async({page})=>{
+ await page.goto(file('log-view','paused'));const log=page.getByRole('region',{name:'契约日志',exact:true});
+ await expect(log).not.toHaveAttribute('data-scrolling');const before=await log.evaluate(node=>node.scrollTop);
+ await log.hover();await expect(log).not.toHaveCSS('--ui-scrollbar-ink','rgba(0, 0, 0, 0)');
+ await expect(page.locator('html')).toHaveCSS('--ui-scrollbar-ink','rgba(0, 0, 0, 0)');await expect(log).not.toHaveAttribute('data-scrolling');
+ expect(await log.evaluate(node=>node.scrollTop)).toBe(before);
+ await page.mouse.move(0,0);await expect(log).toHaveCSS('--ui-scrollbar-ink','rgba(0, 0, 0, 0)');
+});
+
 for(const theme of ['light','dark'] as const)test(`TreeView uses the shared scrollbar without revealing its pane or AppShell / ${theme}`,async({page})=>{
  await page.addInitScript(theme=>localStorage.setItem('mono-theme',theme),theme);await enterResources(page);
  const tree=page.getByRole('tree',{name:'展厅合成资源树',exact:true}),main=page.locator('.ui-main'),pane=tree.locator('xpath=ancestor::*[@data-panel="primary"]');

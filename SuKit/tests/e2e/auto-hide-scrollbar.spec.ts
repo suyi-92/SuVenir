@@ -51,7 +51,7 @@ async function thumbPixel(page:Page,main:Locator){
 }
 
 for(const theme of ['light','dark'] as const){
- test(`AppShell hides idle scrollbar and renews the 500ms delay without shifting content / ${theme}`,async({page})=>{
+ test(`AppShell reveals its scrollbar on hover and renews the 500ms scroll delay without shifting content / ${theme}`,async({page})=>{
   await page.addInitScript(theme=>localStorage.setItem('mono-theme',theme),theme);
   await page.goto(fixture('case=scroll&shell'));
   const main=page.locator('.ui-main');
@@ -60,6 +60,7 @@ for(const theme of ['light','dark'] as const){
   const before=await geometry(main);
   await main.hover();
   await expect(main).not.toHaveAttribute('data-scrolling');
+  await expect(main).not.toHaveCSS('--ui-scrollbar-ink',transparent);
   await page.clock.install({time:new Date('2026-10-24T00:00:00Z')});
   await page.clock.pauseAt(new Date('2026-10-24T00:00:01Z'));
   await scrollBy(main,160);
@@ -72,6 +73,8 @@ for(const theme of ['light','dark'] as const){
   await expect(main).toHaveAttribute('data-scrolling','true');
   await page.clock.runFor(1);
   await expect(main).not.toHaveAttribute('data-scrolling');
+  await expect(main).not.toHaveCSS('--ui-scrollbar-ink',transparent);
+  await page.mouse.move(20,20);
   await expect(main).toHaveCSS('--ui-scrollbar-ink',transparent);
   expect(await geometry(main)).toEqual(before);
   expect(await main.evaluate(element=>element.scrollTop)).toBe(320);

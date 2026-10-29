@@ -16,10 +16,11 @@
 
 ```tsx
 <Progress label="准备内容" value={null} description="尚未获得可计算的总量。" />
+<Progress label="正在转换" description="转换器尚未提供完成量与总量。" />
 <Progress label="处理进度" value={completed} max={total} />
 ```
 
-确定值通过位移显示，不确定状态使用移动条；减少动态效果时停止移动与过渡。进度条自身不是 live region，不逐点打断播报。完成、失败、取消等文字由调用方使用 Text/Notice 与操作按钮组合；同一结果使用 Toast 播报时，对应 Notice 设 `announce={false}`。
+确定值通过位移显示，不确定状态使用移动条；减少动态效果时停止移动与过渡。没有可计算总量的转换可省略 value 或传 null，不能根据经过时间估造百分比。进度条自身不是 live region，不逐点打断播报。完成、失败、取消等文字由调用方使用 Text/Notice 与操作按钮组合；任务结束后移除等待条，TaskList 已按终态执行此规则。同一结果使用 Toast 播报时，对应 Notice 设 `announce={false}`。
 
 ## 归属与检查
 
