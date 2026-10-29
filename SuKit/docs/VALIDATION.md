@@ -1,5 +1,18 @@
 # 当前验证状态
 
+## 2026-10-29 · Panel 等高填充 0.4.9（最新实际执行）
+
+Panel 兼容新增 `fill?: boolean`，默认 false 保留自然排版；启用后正文吸收父布局余量，使 footer 靠底。应用负责 Grid/flex 与包装容器的拉伸；长内容自然增高，不固定高度、裁切正文或增加内部滚动。
+
+- [类型检查](../.local/panel-fill-20261029/output/typecheck.log)、[Node 147/147](../.local/panel-fill-20261029/output/node-test.log) 通过；[浏览器 10/10](../.local/panel-fill-20261029/output/panel-layout-e2e.log) 包含 6 项明暗 Panel 回归及 4 项既有 Page/Dialog 滚动回归，最终执行 **8.5s、退出 0**。覆盖包装层等高/footer 对齐、右卡长错误自然增高、默认排版及 640px 单列；已实际查看[浅色](../.local/panel-fill-20261029/output/panel-fill-light.png)与[深色](../.local/panel-fill-20261029/output/panel-fill-dark.png)截图。
+- 正式 `ui:release` 退出 **0**，[发布日志](../.local/panel-fill-20261029/output/release.log)；[0.4.9 归档](../releases/mono-ui-core-0.4.9.tgz)及[元数据](../releases/mono-ui-core-0.4.9.tgz.json)已生成，归档 SHA-256 为 `1b846b8d2168c5fd92aaa061e738beb90f380fa90f62c905adde09b2fb2c7e6f`，旧归档保持原字节。
+- 正式包独立消费通过，包含公开 fill 类型编译及明暗等高/footer 核对；旧版本不引用 fill，未知正式版本仍拒绝。[消费结果](../.local/package-consumer-95izjn/output/package-result.json)、[消费日志](../.local/panel-fill-20261029/output/package-consumer.log)。
+- SuKit 正式 Windows EXE/NSIS 构建退出 **0**，[构建日志](../.local/panel-fill-20261029/output/desktop-build.log)。EXE SHA-256 为 `51bd54db4137a26705e6aaba5a1117ee5ce6b2418de4a236d6885f937b7cc2b7`，NSIS 为 `4f4818cf8ecad1a41cbd92e3a1ded5ff8ab263c8eb2e0d34944c873e0d198b31`。
+
+SuForma 经官方流程升级同一包，两侧应用自有包装容器承接外层 Grid 拉伸，两个 Panel 均启用 fill。`verify` 的 **39/39** 单元及完整 E2E **49/49** 通过，后者一次通过、耗时 **2.2m**；宽窗准备、运行、完成、关闭提示、编辑、长错误及 GPCX 状态的两卡边框/footer 等高误差不超过 **1px**，960px 单列按内容自然增高且无裁剪。已实际查看正常、错误及 GPCX 三张页面截图。应用已正式重建并以 NSIS 静默安装，返回 **0**，构建/安装 EXE 哈希一致；**96** 个应用数据文件原路径/哈希保持一致，快捷方式目标正确。
+
+本轮未新增真实转换、Windows 原生交互、DPI 或读屏器验收，视觉状态仍为 `pending-review`。请查看 SuForma 工程转换页的左右卡片与底部操作区对齐。
+
 ## 2026-10-29 · Notice 垂直居中与设置图标 0.4.8（最新实际执行）
 
 Notice 的前导图标、文字内容块及关闭按钮改为上下居中，正文仍左对齐；单行、多行与标题加正文使用同一规则，移除前导图标的顶部偏移。`settings` 重绘为 24×24 中心对称六齿轮廓，沿用原尺寸、描边、语义色和装饰语义；没有新增公共参数、图标名或依赖。

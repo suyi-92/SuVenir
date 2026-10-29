@@ -297,6 +297,8 @@ p,h1,h2,h3,pre { margin:0; }
 
 /* Panels can be a surface or a plain section. A settings group is not another card. */
 .ui-panel { min-width:0; border:1px solid var(--ui-border); border-radius:var(--ui-radius-md); background:var(--ui-surface); }
+.ui-panel[data-fill] { display:flex; flex-direction:column; min-height:0; }
+.ui-panel[data-fill] > .ui-panel-body { flex:1; }
 .ui-panel-heading { padding:24px 24px 0; }
 .ui-panel-heading h2 { font-size:var(--ui-section-font); font-weight:600; line-height:var(--ui-section-line); }
 .ui-panel-heading p { font-size:var(--ui-small-font); color:var(--ui-secondary); margin-top:5px; line-height:var(--ui-small-line); }

@@ -86,7 +86,7 @@
 - [Toast / ToastProvider / useToast](components/Toast.md)：统一 Radix 短消息及容器。根配置 ToastProvider，duration 默认 5000ms；`toast(message,{tone?:'neutral'|'positive'})` 返回 id，`dismiss(id)` 关闭。最多 3 条，超出淘汰最旧；活动相同文本+tone 合并，不续时/重播，空白忽略。通知轻微上移淡入，Provider 管理的手动、接口与自动关闭淡出后移除；退出项立即不可交互，减少动态效果时无动画。悬停/聚焦/窗口失焦暂停，出现不移焦点；F8 进入通知，聚焦通知时 Esc 只关当前条。与 Dialog 共存时稳定容器移入当前焦点范围，不重建消息；计时清理由 Radix 管理。ToastProps/ToastProviderProps/ToastOptions/ToastApi 均公开。
   容器为阴影和焦点环留白，长消息保持换行与受限滚动；移入 Dialog 的已有通知仍可通过关闭按钮操作，保留原有实例和剩余计时。
   关闭最后一层 Dialog 时，通知容器保留到面板退出动画结束再迁回页面，避免面板高度瞬间收缩；其他打开的模态层优先接管通知的焦点范围。
-- ThemeProvider/useTheme/ThemeToggle：light/dark/system；实际明暗改变时短暂过渡语义颜色，初始加载与 reduced-motion 不播放主题过渡。Text/Stack/Inline/Divider/Panel：基础组合。
+- ThemeProvider/useTheme/ThemeToggle：light/dark/system；实际明暗改变时短暂过渡语义颜色，初始加载与 reduced-motion 不播放主题过渡。Text/Stack/Inline/Divider：基础组合；[Panel](components/Panel.md) 支持 title/description/children/footer、surface=card|plain。自 0.4.9 兼容新增 `fill?: boolean`，默认 false；启用时根元素纵向 flex，正文吸收父布局给予的剩余高度，使 footer 靠底。应用负责 Grid/flex 拉伸及中间包装容器的高度传递；不固定高度、裁剪长内容或创建内部滚动区。
 
 ## 内容切换与确认
 

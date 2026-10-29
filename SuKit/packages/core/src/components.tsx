@@ -50,8 +50,8 @@ export function Inline({children,gap=2,justify='start',wrap=false}:{children:Rea
  return <div className="ui-inline" data-gap={gap} data-justify={justify} data-wrap={wrap || undefined}>{children}</div>;
 }
 export function Divider(){return <hr className="ui-divider"/>;}
-export function Panel({title,description,children,footer,surface='card'}:{title?:string;description?:string;children:React.ReactNode;footer?:React.ReactNode;surface?:'card'|'plain'}) {
- return <section className="ui-panel" data-surface={surface}>{title&&<header className="ui-panel-heading"><h2>{title}</h2>{description&&<p>{description}</p>}</header>}<div className="ui-panel-body">{children}</div>{footer&&<footer className="ui-panel-footer">{footer}</footer>}</section>;
+export function Panel({title,description,children,footer,surface='card',fill=false}:{title?:string;description?:string;children:React.ReactNode;footer?:React.ReactNode;surface?:'card'|'plain';fill?:boolean}) {
+ return <section className="ui-panel" data-surface={surface} data-fill={fill||undefined}>{title&&<header className="ui-panel-heading"><h2>{title}</h2>{description&&<p>{description}</p>}</header>}<div className="ui-panel-body">{children}</div>{footer&&<footer className="ui-panel-footer">{footer}</footer>}</section>;
 }
 
 type InputProps=Omit<React.InputHTMLAttributes<HTMLInputElement>,'className'|'style'|'size'>;
