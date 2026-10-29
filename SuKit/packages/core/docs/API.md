@@ -98,6 +98,7 @@
 ## 页面模式
 
 - [PathField](components/PathField.md)：公开 PathField/PathFieldProps。受控 `value:string/onValueChange`，`onBrowse?:()=>void` 自 0.4.1 起可省略；未提供时不渲染选择按钮，手动输入、清除及原生表单合同保留，固定 0.4.0 仍要求回调。复用 Field 的 label/description/error/id/required，支持 name/form/placeholder/disabled/readOnly/busy。原生 type=text 保存完整原串，清除仅请求空串；选择只请求适配，不读取路径。busy 暂只读并禁用动作但不禁用实际 input，因此保留 FormData；readOnly/busy 遵循原生只读字段不参与 required 校验的规则，调用方决定任务中是否允许整表提交。
+  自 0.4.2 起空值隐藏清除按钮，路径内禁用图标按钮保持透明背景和边框；清除后仍回到可用输入。选择进入 busy 不主动聚焦输入；由选择按钮发起的 busy 结束时，仅在该次选择仍拥有焦点或因按钮禁用暂失焦、且按钮仍可用时回到选择按钮。外部新焦点、禁用/只读、入口移除或卸载优先；外部直接设置 busy 不建立回焦请求。取消和失败由应用保留原值，成功仍通过受控 value 接受；旧固定包行为不变。
 - [ResizablePanels](components/ResizablePanels.md)：公开 ResizablePanels/ResizablePanelsProps/ResizablePanelsSize。`primary/secondary/primaryLabel` 为左右槽和主栏名称；受控 `primarySize/onSizeChange` 与非受控 `defaultPrimarySize` 互斥。所有尺寸为扣除分隔条的可分配宽度百分比，默认 20–80；LTR 物理左右，键盘步长 1%。最终已接受显示值改变且正常结束才请求一次 onSizeCommit；取消不回滚父值，两槽始终挂载。
 
 以上两组件为第七轮新增，纳入内部固定 **0.4.0**，旧固定 0.3.0 不含它们。Lab 使用源码，独立应用须明确选择或升级固定归档。

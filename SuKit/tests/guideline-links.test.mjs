@@ -21,7 +21,7 @@ async function fixture(t) {
 
 test('packaged guidelines rebase package links and label repository-only material without bundling history', async t => {
   const {pkg, guidelines} = await fixture(t);
-  for (const file of ['ARCHITECTURE.md', 'VERSIONING.md', 'FILES.md', 'WORKFLOW.md']) {
+  for (const file of ['ARCHITECTURE.md', 'VERSIONING.md', 'FILES.md', 'WORKFLOW.md', 'TESTING.md']) {
     const source = await fs.readFile(path.join(root, 'docs', file), 'utf8');
     await fs.writeFile(path.join(guidelines, file), packageGuideline(file, source));
   }

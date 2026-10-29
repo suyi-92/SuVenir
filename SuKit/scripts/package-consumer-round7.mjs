@@ -17,6 +17,7 @@ export async function checkRound7Consumer(page) {
   const draft=sample.getByRole('textbox',{name:'包内资源草稿',exact:true});
   const formData=()=>form.evaluate(element=>[...new FormData(element)]);
   const focused=async locator=>{await page.waitForFunction(element=>document.activeElement===element,await locator.elementHandle());};
+  const historicalClear=['0.4.0','0.4.1'].includes(await page.getByLabel('安装版本',{exact:true}).innerText());
   const shownSize=async()=>Number(await separator.getAttribute('aria-valuenow'));
   const geometry=async()=>{
     const [left,right,bar]=await Promise.all([primary.boundingBox(),secondary.boundingBox(),separator.boundingBox()]);
@@ -46,7 +47,9 @@ export async function checkRound7Consumer(page) {
   await clear.click();assert.equal(await input.inputValue(),raw);assert.equal(JSON.parse(await pathRequests.innerText()).at(-1),'');await focused(input);
   await browse.click();assert.equal(await input.inputValue(),raw);assert.equal(await sample.getByLabel('包内选择次数',{exact:true}).innerText(),'1');assert.deepEqual(await formData(),[['path',raw]]);
   await reject.click();await clear.click();assert.equal(await input.inputValue(),'');await focused(input);
-  assert.equal(await clear.isDisabled(),true);assert.deepEqual(await formData(),[['path','']]);
+  if(historicalClear)assert.equal(await clear.isDisabled(),true);
+  else assert.equal(await clear.count(),0,'Empty paths hide the clear action in the current release');
+  assert.deepEqual(await formData(),[['path','']]);
   const beforeRequired=await sample.getByLabel('包内路径提交次数',{exact:true}).innerText();
   await form.evaluate(element=>element.requestSubmit());assert.equal(await sample.getByLabel('包内路径提交次数',{exact:true}).innerText(),beforeRequired);await focused(input);
   await browse.click();const selected=String.raw`\\合成服务器\共享 目录\模拟选择.txt`;

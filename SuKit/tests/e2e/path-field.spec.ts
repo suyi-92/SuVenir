@@ -31,8 +31,11 @@ test('manual mode without a browse callback preserves typing, clear, Tab order a
  const path=String.raw`  C:\手动 路径\O'Neil\"原串".aedt  `;
  await input.fill(path);await requestSubmit(page);
  await expect(input).toHaveValue(path);await expect(output(page,'路径表单结果')).toHaveText(JSON.stringify([['resourcePath',path]]));
- await clear(page).click();await expect(input).toHaveValue('');await expect(input).toBeFocused();await expect(clear(page)).toBeDisabled();
+ await clear(page).click();await expect(input).toHaveValue('');await expect(input).toBeFocused();await expect(clear(page)).toHaveCount(0);
  await expect(output(page,'路径提交次数')).toHaveText('1');
+ await input.press('Tab');await expect(page.getByRole('textbox',{name:'后一个字段',exact:true})).toBeFocused();
+ const emptyPadding=await input.evaluate(element=>getComputedStyle(element).paddingRight);
+ expect(emptyPadding).toBe(await page.getByRole('textbox',{name:'后一个字段',exact:true}).evaluate(element=>getComputedStyle(element).paddingRight));
  await input.fill(path);await input.press('Tab');await expect(clear(page)).toBeFocused();
  await page.keyboard.press('Tab');await expect(page.getByRole('textbox',{name:'后一个字段',exact:true})).toBeFocused();
  await page.getByRole('button',{name:'切换忙碌',exact:true}).click();await expect(input).toHaveAttribute('readonly','');await expect(clear(page)).toBeDisabled();
@@ -61,11 +64,12 @@ test('native clipboard paste and copy retain the complete path without normaliza
 
 test('normal pointer and keyboard clear request empty once and focus the input without submitting',async({page})=>{
  await page.goto(fixture());const input=field(page);
- await clear(page).click();await expect(input).toHaveValue('');await expect(input).toBeFocused();await expect(clear(page)).toBeDisabled();
+ await expect(clear(page)).toHaveAttribute('type','button');await expect(browse(page)).toHaveAttribute('type','button');
+ await clear(page).click();await expect(input).toHaveValue('');await expect(input).toBeFocused();await expect(clear(page)).toHaveCount(0);
  await expect(output(page,'路径变化请求')).toHaveText('[""]');await expect(output(page,'路径提交次数')).toHaveText('0');
  await input.fill(original);await input.press('Tab');await expect(clear(page)).toBeFocused();await page.keyboard.press('Enter');
  await expect(input).toHaveValue('');await expect(input).toBeFocused();await expect(output(page,'路径提交次数')).toHaveText('0');
- await expect(clear(page)).toHaveAttribute('type','button');await expect(browse(page)).toHaveAttribute('type','button');
+ await expect(clear(page)).toHaveCount(0);await expect(browse(page)).toHaveAttribute('type','button');
 });
 
 for(const action of ['clearFocusOutside','clearUnmount','clearDisable'])test(`clear respects caller ${action} focus and lifetime changes`,async({page})=>{
@@ -105,15 +109,53 @@ for(const mode of ['disabled','readonly','busy'])test(`required obeys native ${m
  expect(await field(page).evaluate(element=>(element as HTMLInputElement).willValidate)).toBe(false);
 });
 
-test('busy transitions keep owned focus on the readOnly input and respect explicitly moved focus',async({page})=>{
+test('busy begins without focusing the input and preserves a caller-selected completion target',async({page})=>{
  await page.goto(fixture('browseBusy'));await browse(page).click();
- await expect(field(page)).toBeFocused();await expect(browse(page)).toBeDisabled();await expect(clear(page)).toBeDisabled();
+ await expect(field(page)).not.toBeFocused();await expect(browse(page)).toBeDisabled();await expect(clear(page)).toBeDisabled();
  await expect(output(page,'路径选择请求次数')).toHaveText('1');
- await field(page).press('Enter');await expect(output(page,'路径选择请求次数')).toHaveText('1');
  await requestSubmit(page);await expect(output(page,'路径表单结果')).toHaveText(JSON.stringify([['resourcePath',original]]));
  const finish=page.getByRole('button',{name:'结束忙碌',exact:true});await finish.click();await expect(finish).toBeFocused();await expect(browse(page)).toBeEnabled();
+ await expect(field(page)).not.toBeFocused();await expect(output(page,'路径选择请求次数')).toHaveText('1');
  await page.goto(fixture('browseBusy&browseFocusOutside'));await browse(page).click();
  await expect(page.getByRole('textbox',{name:'外部字段',exact:true})).toBeFocused();await expect(browse(page)).toBeDisabled();
+ await page.getByRole('button',{name:'取消路径选择',exact:true}).click();
+ await expect(page.getByRole('textbox',{name:'外部字段',exact:true})).toBeFocused();
+});
+
+for(const outcome of [
+ {label:'完成路径选择',result:'success',value:String.raw`D:\选择结果\新的路径.txt`},
+ {label:'取消路径选择',result:'cancelled',value:original},
+ {label:'路径选择失败',result:'error',value:original},
+])test(`browse restores its own button after ${outcome.result}, without an input caret or extra request`,async({page})=>{
+ await page.goto(fixture('browseBusy'));await browse(page).click();
+ await expect(field(page)).not.toBeFocused();await expect(browse(page)).toBeDisabled();
+ await page.getByRole('button',{name:outcome.label,exact:true}).click();
+ await expect(output(page,'路径选择结果')).toHaveText(outcome.result);
+ await expect(field(page)).toHaveValue(outcome.value);await expect(field(page)).not.toBeFocused();
+ await expect(browse(page)).toBeEnabled();await expect(browse(page)).toBeFocused();
+ await expect(output(page,'路径选择请求次数')).toHaveText('1');
+ await page.keyboard.press('Tab');await expect(page.getByRole('textbox',{name:'后一个字段',exact:true})).toBeFocused();
+});
+
+for(const target of ['外部字段','契约资源路径'])test(`browse completion preserves deliberate focus on ${target}`,async({page})=>{
+ await page.goto(fixture('browseBusy'));await browse(page).click();
+ const chosen=page.getByRole('textbox',{name:target,exact:true});await chosen.focus();
+ await page.getByRole('button',{name:'完成路径选择',exact:true}).click();
+ await expect(chosen).toBeFocused();await expect(browse(page)).not.toBeFocused();
+});
+
+for(const mode of ['finishDisable','finishReadonly','finishUnmount'])test(`browse completion does not restore an unavailable ${mode} field`,async({page})=>{
+ await page.goto(fixture(`browseBusy&${mode}`));await browse(page).click();
+ await page.getByRole('button',{name:'取消路径选择',exact:true}).click();
+ await expect(output(page,'路径选择结果')).toHaveText('cancelled');
+ if(mode==='finishUnmount')await expect(field(page)).toHaveCount(0);
+ else {await expect(browse(page)).toBeDisabled();await expect(browse(page)).not.toBeFocused();await expect(field(page)).not.toBeFocused();}
+});
+
+test('busy state started outside a browse request never creates a focus return target',async({page})=>{
+ await page.goto(fixture());const trigger=page.getByRole('button',{name:'切换忙碌',exact:true});await trigger.click();
+ await expect(field(page)).not.toBeFocused();await page.getByRole('button',{name:'取消路径选择',exact:true}).click();
+ await expect(trigger).toBeFocused();await expect(browse(page)).not.toBeFocused();
 });
 
 test('input and its two named actions keep ordinary forward and reverse Tab order',async({page})=>{
@@ -123,6 +165,7 @@ test('input and its two named actions keep ordinary forward and reverse Tab orde
  await page.keyboard.press('Tab');await expect(page.getByRole('textbox',{name:'后一个字段',exact:true})).toBeFocused();
  await page.keyboard.press('Shift+Tab');await expect(browse(page)).toBeFocused();await page.keyboard.press('Shift+Tab');await expect(clear(page)).toBeFocused();
  await page.goto(fixture('empty'));await field(page).focus();await page.keyboard.press('Tab');await expect(browse(page)).toBeFocused();
+ await expect(clear(page)).toHaveCount(0);
 });
 
 test('Field associations, unique names, text selection and unhandled Enter/Escape remain native',async({page})=>{
@@ -159,5 +202,14 @@ for(const theme of ['light','dark'])test(`long text, buttons and focus remain lo
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
  expect(await input.evaluate(element=>(element as HTMLInputElement).scrollWidth>element.clientWidth)).toBe(true);
  await browse(page).click();await expect(output(page,'路径选择请求次数')).toHaveText('1');
- await clear(page).click();await expect(input).toHaveValue('');await expect(input).toBeFocused();
+ const fullPadding=await input.evaluate(element=>parseFloat(getComputedStyle(element).paddingRight));
+ await clear(page).click();await expect(input).toHaveValue('');await expect(input).toBeFocused();await expect(clear(page)).toHaveCount(0);
+ expect(await input.evaluate(element=>parseFloat(getComputedStyle(element).paddingRight))).toBeLessThan(fullPadding);
+});
+
+for(const theme of ['light','dark'])test(`disabled clear remains a flat icon in the ${theme} theme`,async({page})=>{
+ await page.addInitScript(theme=>localStorage.setItem('mono-theme',theme),theme);await page.goto(fixture('readonly'));
+ await expect(clear(page)).toBeDisabled();
+ const appearance=await clear(page).evaluate(element=>{const style=getComputedStyle(element);return {background:style.backgroundColor,border:style.borderTopColor,shadow:style.boxShadow};});
+ expect(appearance).toEqual({background:'rgba(0, 0, 0, 0)',border:'rgba(0, 0, 0, 0)',shadow:'none'});
 });

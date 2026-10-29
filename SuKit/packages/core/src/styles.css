@@ -715,8 +715,9 @@ p,h1,h2,h3,pre { margin:0; }
    inside its native input while every action remains visible in narrow panels. */
 .ui-path-field { min-width:0; display:flex; flex-direction:column; gap:7px; }
 .ui-path-field .ui-input[data-has-trailing] { padding-right:calc(var(--ui-control-sm) + 10px); }
-.ui-path-field[data-has-browse] .ui-input[data-has-trailing] { padding-right:calc(var(--ui-control-sm) * 2 + 12px); }
+.ui-path-field[data-has-browse][data-has-clear] .ui-input[data-has-trailing] { padding-right:calc(var(--ui-control-sm) * 2 + 12px); }
 .ui-path-field .ui-input-trailing { gap:2px; }
+.ui-path-field .ui-button[data-variant=ghost]:disabled:not([data-loading]) { background:transparent; border-color:transparent; box-shadow:none; }
 
 /* ResizablePanels: percentages share the width remaining after the handle gutter. */
 .ui-resizable-layout { min-width:0; min-height:0; max-width:100%; }

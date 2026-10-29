@@ -6,7 +6,7 @@
 - [发布元数据](../releases/mono-ui-core-0.4.1.tgz.json)中的 SHA-256：`8a33af8a131800682614b6f151fce63fca30f1111e2b7284f156f14e82d61217`。
 - 发布后审计已核对包内公共 API、相关组件说明、CSS 及十份规范快照，与审计时对应源码一致；规范快照按正式打包规则改写包内链接。后续源码文档更新不改变该固定快照。
 
-**这是发布后的源码补充文档，不在上述固定归档内，也不回写其内容。** 安装项目仍以该版本包内 `docs/API.md`、公开类型和 `dist/guidelines/` 为接口依据。本文说明怎样使用和验证现有能力，不新增 API、不发布新版本。实际执行结果见[验证记录](VALIDATION.md)；本文不把文档核对当作新一轮运行验收。
+**这是发布后的源码补充文档，不在上述固定归档内，也不回写其内容。** 安装项目仍以该版本包内 `docs/API.md`、公开类型和 `dist/guidelines/` 为接口依据。本文保留上述 0.4.1 固定包的审计依据，并补充 0.4.2 的 PathField 行为差异，不改变旧归档。0.4.2 的归档身份与实际执行结果见[验证记录](VALIDATION.md)；本文不把文档核对当作新一轮运行验收。
 
 ## 必须遵守的边界
 
@@ -30,7 +30,7 @@
 | Icon | 从 26 个注册图标名选择，支持 `14/16/18/20/24/32` 六档尺寸；颜色继承文本。 | 图标本身是装饰性、`aria-hidden`；独立动作名称由 IconButton 等宿主提供。`icon` 参数不是任意 SVG/图片插槽；应用 PNG 图标与公共控件图标分开配置。见[图标接口](../packages/core/src/icons.tsx)。 |
 | Notice | 选择 `neutral/info/positive/warning/danger`；需要关闭时提供 `onDismiss`，应用移除对应提示并处理焦点。默认播报；同一结果已由 Toast 播报时可设 `announce=false`。 | 未传 `onDismiss` 就不显示关闭按钮。组件无内部隐藏状态、倒计时、全局 Escape 或自动回焦；必要的持续错误可以有意不允许关闭。关闭提示不等于错误已解决。见[Notice](../packages/core/docs/components/Notice.md)。 |
 | Dialog | 由 `open/onOpenChange` 控制；`placement=center/side`。需要移动居中弹窗时显式传 `draggable`，标题/说明可拖动，双击居中；关闭后重新打开复位。 | 默认不拖动，侧层不支持标题拖动。退出呈现快照保留最后的显示输入，不冻结后代 state/effect/context/异步请求；应用仍须防止迟到业务结果。普通 Dialog 的关闭规则不可套成 ConfirmDialog 的 busy/遮罩规则。见[API](../packages/core/docs/API.md#基础控件)与[ConfirmDialog](../packages/core/docs/components/ConfirmDialog.md)。 |
-| PathField | 受控保存完整路径字符串；0.4.1 的 `onBrowse` 可省略，省略时隐藏选择按钮，输入与清除保留。原生选择器通过应用 adapter 接入。 | 组件不读取文件、不检查路径存在/权限，也不 trim 或规范化路径。`busy` 使字段暂只读并阻止动作，但 input 仍参与 FormData；应用决定任务中能否提交、维护操作身份和迟到结果。网页未接选择能力时应省略回调，不能用空回调制造可用入口。见[PathField](../packages/core/docs/components/PathField.md)。 |
+| PathField | 受控保存完整路径字符串；0.4.1 的 `onBrowse` 可省略。0.4.2 空值隐藏清除按钮，路径内禁用图标按钮保持透明；清除后仍聚焦输入，选择 busy 开始不主动聚焦输入，结束仅按有效所有权恢复可用选择按钮。原生选择器通过应用 adapter 接入。 | 组件不读取文件、不检查路径存在/权限，也不 trim 或规范化路径。`busy` 使字段暂只读并阻止动作，但 input 仍参与 FormData；应用决定任务中能否提交、维护操作身份和迟到结果，取消/失败保持原值。用户外部焦点、字段禁用/只读及卸载优先于回焦，外部直接设置 busy 不建立回焦请求。网页未接选择能力时应省略回调，不能用空回调制造可用入口。见[PathField](../packages/core/docs/components/PathField.md)。 |
 | Tabs / TabBar | 内容 Tabs 是水平手动激活：方向键/Home/End 移焦，Enter/Space/点击请求切换。应用持有当前值及已接受的业务数据；TabBar 用于导航或筛选。 | Tabs 非活动面板卸载，局部草稿和字段的 FormData/required 参与随之消失，无 `keepMounted/forceMount`。需要长期保留的状态放到上层。TabBar 的换行和普通 Tab 导航不等于内容 Tabs 的语义。见[Tabs](../packages/core/docs/components/Tabs.md)。 |
 | TreeView | 内存树、受控展开和单选；全树 ID 稳定、唯一、非空，label 为文字。焦点、选择和展开独立；`selectable=false` 可建立不可选分组，禁用继承祖先。 | 选择回调不读取文件或生成预览；隐藏的有效选择保留，外部改选不自动展开。数据身份错误会显示无效空态，不自动修写 ID。0.4.1 的相邻可见行已有 2px 留白，不能继续把旧包的零间隙列为当前未修复问题。见[TreeView](../packages/core/docs/components/TreeView.md)。 |
 | AppShell | 支持品牌/工作区文字、导航、侧栏说明、headerExtra、footerStart/footerEnd 和 navigationRef；导航内容由应用按已接受状态切换。 | 不提供路由、账号、存储或窗口生命周期。品牌 mark、工作区 `S` 头像、侧栏 `SuKit` 库名及库版本由组件固定，无 logo/avatar 替换参数。Tauri/HTML 图标不会自动变成侧栏 logo；需要该插槽时应共享扩展。见[页面模式接口](../packages/core/src/patterns.tsx)。 |
@@ -58,14 +58,14 @@ AppShell 自己约束视口并让主内容区滚动，独立 Page 使用文档�
 
 | 事项 | 当前合同及操作要求 |
 | --- | --- |
-| 版本不能只看源码或 EXE | 0.3.0 不含 PathField/ResizablePanels/TreeView/TaskList/LogView；0.4.0 已含这些组件，但不含 0.4.1 的 Dialog 拖动、可省略 onBrowse 等后续能力。核对应用声明、vendor、锁文件、实际安装包和运行 uiVersion。 |
+| 版本不能只看源码或 EXE | 0.3.0 不含 PathField/ResizablePanels/TreeView/TaskList/LogView；0.4.0 已含这些组件，但不含 0.4.1 的 Dialog 拖动、可省略 onBrowse 等后续能力；0.4.1 仍保留空值清除入口与 busy 开始时的输入聚焦，0.4.2 才包含对应修正。核对应用声明、vendor、锁文件、实际安装包和运行 uiVersion。 |
 | 固定分发 | 包名仍为 `@mono-ui/core`，`private=true`、`UNLICENSED`，当前通过内部 tgz 使用。同版本归档和元数据不可覆盖。SHA-256 用于核对字节，不是发布者签名或视觉/安全认证。应用产品版本独立于 UI 包版本。 |
 | 创建目录 | `app:create` 输出固定为 `SuKit/projects/<机器项目名>`，无任意输出目录参数，拒绝覆盖已有文件/目录。迁移完整项目时保留 vendor、版本记录、锁文件并检查配置路径。 |
 | 升级不是自动安装 | `app:upgrade` 默认仅显示计划；`--apply` 备份并替换依赖相关文件，结果仍为 `pending-install-and-review`。随后在应用目录安装、verify、查看代表页面并重建原生应用。 |
 | 恢复不是跨文件原子事务 | `.ui-history` 保存原文件和恢复清单；写入失败逐项尝试恢复。进程终止、断电或并发修改仍需人工核对。回退旧 UI 不迁移业务数据库、不替换用户已安装软件；使用新 API 的源码可能也需回退。 |
 | 模板与产品身份 | 机器名、显示名、identifier 和应用版本有各自作用。模板默认标识仅是起点，分发前配置产品实际身份；网页、EXE、NSIS、安装副本分别核验。 |
 
-具体命令和恢复步骤见[版本、更新与回退](VERSIONING.md)及[桌面模板说明](../templates/desktop/README.md)。本次补充文档不修改包输入或 copy-assets，不把它追加进已发布 0.4.1，也不顺便发布 0.4.2。
+具体命令和恢复步骤见[版本、更新与回退](VERSIONING.md)及[桌面模板说明](../templates/desktop/README.md)。本文不追加进已发布 0.4.1；0.4.2 按正式发布与消费流程分发，文档更新本身不代表归档已生成或消费应用已升级。
 
 ## 已知问题与环境差异
 
@@ -73,7 +73,8 @@ AppShell 自己约束视口并让主内容区滚动，独立 Page 使用文档�
 | --- | --- | --- |
 | 已知上游缺陷 | 模板固定的 Tauri CLI 2.8.4 对显示名称中的 ASCII 单引号 `'` 处理有误：EXE 资源可能出现多余转义，NSIS 快捷方式宏会失败。完整 Windows NSIS 构建有前置检查；它是拦截，不是修复。 | 需要 NSIS 时明确选择不含 ASCII 单引号的显示名并同步产品配置。不要把此问题扩写成中文、空格或全部 Unicode 不支持。见[Windows 显示名限制](VERSIONING.md#windows-显示名限制)。 |
 | 环境差异，非已判定缺陷 | 字体栈使用系统字体，并包含 Noto Sans CJK SC / Noto Sans SC / Microsoft YaHei 回退；包不附带或安装字体。同一行盒不保证不同字体、DPI 的字形视觉完全相同。 | 在目标机器检查实际字体和截图；Button 没有针对汉字逐字位移。不要将浏览器几何检查写成所有 Windows 字体观感已经修复。见[包入口](../packages/core/README.md)。 |
-| 已解决的历史问题 | TreeView 零间隙、PathField 无回调仍显示选择入口、TaskList 全部任务替换后的焦点回退已进入 0.4.1；真实历史升级测试的旧品牌硬编码已在测试工具修正。 | 不再列为当前待修复缺陷。旧归档仍保留原行为；核对消费版本和接入状态。执行证据见[最新 0.4.1 验证记录](VALIDATION.md)。 |
+| 已解决的历史问题 | TreeView 零间隙、PathField 无回调仍显示选择入口、TaskList 全部任务替换后的焦点回退已进入 0.4.1；真实历史升级测试的旧品牌硬编码已在测试工具修正。 | 不再列为当前待修复缺陷。旧归档仍保留原行为；核对消费版本和接入状态。执行证据见[验证记录](VALIDATION.md)。 |
+| 本轮 PathField 修正 | 0.4.2 修正空值清除灰块、路径内禁用图标背景及选择期间主动聚焦输入；选择结束按有效所有权回到浏览按钮。 | 旧 0.4.1 归档保持原行为，应用须显式升级；原生选择器、安装副本和视觉认可按实际验证记录，不由源码修正推定。 |
 
 ## 检查实际能证明什么
 

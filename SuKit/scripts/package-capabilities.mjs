@@ -2,8 +2,8 @@
 // silently be treated as the latest source merely because it is not 0.3.0.
 export function fixedReleaseLibraryBrand(version) {
   if (['0.2.0', '0.3.0', '0.4.0'].includes(version)) return 'Mono UI';
-  if (version === '0.4.1') return 'SuKit';
-  throw new Error(`Unsupported fixed release brand for version ${JSON.stringify(version)}. Expected exact 0.2.0, 0.3.0, 0.4.0 or 0.4.1.`);
+  if (['0.4.1', '0.4.2'].includes(version)) return 'SuKit';
+  throw new Error(`Unsupported fixed release brand for version ${JSON.stringify(version)}. Expected exact 0.2.0, 0.3.0, 0.4.0, 0.4.1 or 0.4.2.`);
 }
 
 export function packageCapabilities({suppliedArchive, version}) {
@@ -27,5 +27,10 @@ export function packageCapabilities({suppliedArchive, version}) {
     round7Capabilities: true, round8Capabilities: true, round9Capabilities: true,
     consistencyCapabilities: true,
   };
-  throw new Error(`Unsupported supplied archive version ${JSON.stringify(version)}. This consumer supports fixed 0.3.0 (Rounds 1–6), fixed 0.4.0 (Rounds 1–9), fixed 0.4.1 (Rounds 1–9 and shared consistency), or the no-argument current-source synthetic check.`);
+  if (version === '0.4.2') return {
+    capabilityScope: 'fixed-0.4.2-through-round9-and-path-field-refinements',
+    round7Capabilities: true, round8Capabilities: true, round9Capabilities: true,
+    consistencyCapabilities: true,
+  };
+  throw new Error(`Unsupported supplied archive version ${JSON.stringify(version)}. This consumer supports fixed 0.3.0 (Rounds 1–6), fixed 0.4.0 (Rounds 1–9), fixed 0.4.1 (Rounds 1–9 and shared consistency), fixed 0.4.2 (with PathField refinements), or the no-argument current-source synthetic check.`);
 }

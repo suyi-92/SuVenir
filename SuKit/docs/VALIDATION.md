@@ -1,6 +1,17 @@
 # 当前验证状态
 
-## 2026-10-28 · SuForma 消费问题修复与 0.4.1 固定分发（最新实际执行）
+## 2026-10-29 · PathField 修正与 0.4.2 固定分发（最新实际执行）
+
+本轮按用户要求在共享层修正空路径的清除入口、禁用图标灰块及原生选择期间的输入聚焦，再显式同步 SuForma。`PathField` 空值不渲染清除按钮；路径内部禁用的 ghost 图标保持透明；busy 开始不聚焦输入，结束后仅在本次浏览仍拥有焦点且目标可用时恢复浏览按钮。清空后输入聚焦、受控拒绝、原始路径与原生表单规则保留，未改全局 Button 外观或业务转换逻辑。
+
+- 发布门禁的严格组件归属、类型、Node **147/147**、组件构建及 **29** 个包内规范链接通过；[发布日志](../.local/path-field-20261029/output/release-final.log)。首轮 Node 检查发现已有测试夹具漏带 `TESTING.md`，已补齐清单并保留链接断言；正式打包脚本原本包含该文件，[首次失败日志](../.local/path-field-20261029/output/release.log)保留。移动目录后的 workspace 链接已通过锁定安装重建。
+- PathField 与 field-focus 联合浏览器回归 **41/41** 通过，覆盖空值/清空、成功/取消/失败、外部焦点接管、禁用/只读/卸载、键盘顺序、窄容器及明暗主题透明禁用图标。用户明确授权本次本地浏览器自动化，未操作现有桌面窗口。
+- 正式 [0.4.2 归档](../releases/mono-ui-core-0.4.2.tgz)与[元数据](../releases/mono-ui-core-0.4.2.tgz.json)已生成，SHA-256 为 `a3d73263333ea2f0f5355baf92476370eb518279852442c0d3370103cb3d5fe8`；独立安装、生产构建、全部公开接口夹具及明暗主题消费通过，[结果](../.local/package-consumer-aNpur9/output/package-result.json)。旧 0.4.1 归档 SHA 保持 `8a33af8a131800682614b6f151fce63fca30f1111e2b7284f156f14e82d61217`。
+- 正式 Windows EXE 与 NSIS 构建退出 **0**，[日志](../.local/path-field-20261029/output/desktop-build.log)。`apps/ui-lab/src-tauri/target/release/sukit.exe` SHA-256 为 `a44d9c7b288ff88305f7ead8da9b388e92ea3021d9eee299a177c3d99cd38145`；NSIS 为 `407db1a7fcdb16be0600147382f61a6c8c4c669bc23765fdd2bb3b24b8ca270e`。
+
+SuForma 已按官方 dry-run/apply 接入同一正式归档，30 项单元与29 项完整浏览器回归通过，并重建 EXE/NSIS。其安装副本尚未替换；此轮未运行真实 Windows 选择器、真实转换或安装验收，也未重复三类模板和完整历史升级/回退。浏览器回归使用模拟平台适配，不替代原生行为与视觉批准；视觉仍为 `pending-review`。桌面构建保留现有静态运行库及 updater bundler 警告，不影响本轮构建退出码。
+
+## 2026-10-28 · SuForma 消费问题修复与 0.4.1 固定分发
 
 用户截图暴露应用接入与旧固定版本的差别：SuForma 0.4.0 的路径回调仍为演示，结果 Notice 未传 onDismiss；Dialog 拖动和透明细线 Tabs 当时仅在开发源码。共享 TreeView 的相邻选中/悬停行无间隙则是公共样式问题。本轮在共享层增加可见行 2px 留白，PathField 兼容允许省略 onBrowse 以隐藏不可用选择入口；没有改 Button 几何或为应用增加私有样式覆盖。API/CHANGELOG/消费规范在正式 pack 前定稿，视觉仍待用户确认。
 
