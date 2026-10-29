@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 
 // No export probes or conditional skips: the installed archive must compile the
 // typed fixture and ship working public JS, CSS and documentation before this runs.
-export async function checkRound9Consumer(page) {
+export async function checkRound9Consumer(page, {compactLogCapabilities = false} = {}) {
   const sample = page.getByTestId('package-round9');
   await sample.getByRole('button', {name: '重置包内任务日志', exact: true}).click();
   const list = sample.getByRole('list', {name: '包内任务快照', exact: true});
@@ -45,6 +45,21 @@ export async function checkRound9Consumer(page) {
 
   const log = sample.getByRole('region', {name: '包内日志正文', exact: true});
   await log.scrollIntoViewIfNeeded();
+  if (compactLogCapabilities) {
+    assert.equal(await sample.locator('.ui-log-view').getAttribute('data-log-density'), 'compact', 'The exact new archive compiles and renders density=compact');
+    assert.equal(await log.evaluate(element => getComputedStyle(element).height), '320px');
+    const appearance = await log.locator('.ui-log-entry').last().evaluate(element => {
+      const style = getComputedStyle(element), metadata = element.querySelector('.ui-log-metadata'), message = element.querySelector('.ui-log-message');
+      const rowBox = element.getBoundingClientRect(), metaBox = metadata.getBoundingClientRect(), messageBox = message.getBoundingClientRect(), messageStyle = getComputedStyle(message);
+      return {border: style.borderBottomWidth, sameRow: Math.abs(metaBox.top - messageBox.top), extraHeight: rowBox.height - Math.max(metaBox.height, messageBox.height), lineHeight: parseFloat(messageStyle.lineHeight), font: messageStyle.fontFamily, overflow: element.scrollWidth > element.clientWidth || message.scrollWidth > message.clientWidth};
+    });
+    assert.equal(appearance.border, '0px', 'Compact records have no per-entry separator');
+    assert.ok(appearance.sameRow <= 3, 'Compact timestamp/level and message share one row');
+    assert.ok(appearance.extraHeight <= 8 && appearance.lineHeight <= 24, 'Compact records keep tight row spacing while allowing multiline messages');
+    assert.equal(appearance.overflow, false, 'Compact metadata and messages fit the local reading width');
+    assert.equal(await log.evaluate(element => element.scrollWidth > element.clientWidth), false);
+    assert.match(appearance.font, /monospace/i);
+  }
   const position = () => log.evaluate(element => ({top: element.scrollTop, bottom: element.scrollHeight - element.clientHeight, height: element.clientHeight}));
   const atBottom = async () => {
     await page.waitForFunction(element => Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop) <= 4, await log.elementHandle());

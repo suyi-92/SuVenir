@@ -18,7 +18,7 @@ function LogContract(){
  const props:LogViewProps={label:'契约日志',streamKey:stream,entries,follow,onFollowChange:next=>{
   setRequests(old=>[...old,next]);if(params.has('reject'))return;
   if(params.has('delay'))timers.current.push(setTimeout(()=>setFollow(next),150));else setFollow(next);
- },discardedCount:discarded,emptyMessage:'尚无合成日志'};
+ },discardedCount:discarded,emptyMessage:'尚无合成日志',density:params.has('compact')?'compact':'standard'};
  const log=<LogView {...props}/>;
  return <Page><Panel title="LogView 契约"><Stack gap={5}>
   <TextField label="日志外字段"/>

@@ -1,6 +1,17 @@
 # 当前验证状态
 
-## 2026-10-29 · 滚动槽命中修正与 0.4.4 固定分发（最新实际执行）
+## 2026-10-29 · Notice 色彩与紧凑日志 0.4.5（最新实际执行）
+
+Notice 关闭按钮默认透明，按 tone 使用强调色及同色系 hover/pressed，保留键盘焦点和强对比。LogView 兼容新增公开 `density="compact"`，时间/级别/等宽正文同行、移除逐条分割线和大留白；默认 standard 保持原样，320px 正文、原始文本、跟随和锚点合同保留。任务绑定与环境行清理由 SuForma 业务层承担，core 不读取工程、不筛业务日志。
+
+- Notice/LogView 联合浏览器回归 **38/38**，compact 锚点补充 **1/1** 通过；最后字号 token 微调后相关外观/行为 **6/6** 复验通过。实际查看两组件明暗截图，[回归日志](../.local/notice-log-polish/output/regression.log)、[锚点日志](../.local/notice-log-polish/output/compact-anchor.log)、[最终外观日志](../.local/notice-log-polish/output/appearance-final.log)。
+- 正式 `ui:release` 严格归属、类型、Node **147/147**、构建和包内链接检查通过，[日志](../.local/notice-log-project-20261029/output/release.log)。[0.4.5 归档](../releases/mono-ui-core-0.4.5.tgz)及[元数据](../releases/mono-ui-core-0.4.5.tgz.json) SHA-256 为 `344b4b2374844d56ee995a0628f2c70449aa2db95c4b13aea080c05e2ecea2c3`，旧归档保留。
+- 正式归档独立安装、生产构建、明暗主题公共接口消费通过，精确新 capability 还验证 typed compact、同行、无逐行分割、等宽、无横向溢出及原跟随/锚点/切流；旧包不编译新增 Props。[结果](../.local/package-consumer-gaO7s5/output/package-result.json)。
+- SuKit EXE/NSIS 构建退出 **0**，[日志](../.local/notice-log-project-20261029/output/desktop-build.log)，正式 EXE SHA-256 为 `bdd06ea95e7ce8892784402e9d9bb9ab81b3f84e86ae561f8eff6b8490cc5241`。
+
+SuForma 以固定归档显式接入，业务日志按当前工程/所选任务隔离，34 项单元和35 项完整页面回归通过，已重建并静默更新安装副本。EMBridge 的 Coupler 兼容修复及真实转换由相邻项目独立验证，不放入共享 UI；本轮未重复全历史升级/回退、模板或原生窗口/DPI/读屏器验收，视觉仍为 `pending-review`。
+
+## 2026-10-29 · 滚动槽命中修正与 0.4.4 固定分发
 
 用户明确更正 0.4.3 的悬停范围：应命中滚动条所在槽位，不能悬停整个内容区就显示。本轮移除容器宽泛 hover CSS，在共享控制器中按实际原生槽位几何识别指针；边框、缩放、RTL、文档视口及无溢出保留槽分别处理。内容悬停保持隐藏，槽位悬停或原生拖动显示；滚动后 500ms、淡入淡出、键盘、嵌套独立、高对比及减少动态效果保持。指针、拖动与滚动状态在卸载、失焦和 resize 时清理，不增加覆盖原生滚动条的交互层。
 

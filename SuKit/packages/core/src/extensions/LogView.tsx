@@ -16,6 +16,7 @@ export interface LogViewProps {
  onFollowChange:(next:boolean)=>void;
  discardedCount?:number;
  emptyMessage?:string;
+ density?:'standard'|'compact';
 }
 interface Anchor {id:string;offset:number}
 interface Viewport {anchor:Anchor|null;ids:readonly string[];nearBottom:boolean;scrollTop:number}
@@ -204,18 +205,18 @@ export class LogView extends React.Component<LogViewProps,State,Viewport|null> {
   this.cancelIntent();this.pauseRequested=false;this.hold(false);this.bottom();this.lastView=this.capture();
  };
  render(){
-  const {label,entries,follow,discardedCount=0,emptyMessage='暂无日志'}=this.props;
+  const {label,entries,follow,discardedCount=0,emptyMessage='暂无日志',density='standard'}=this.props;
   const invalid=invalidIds(entries),paused=!follow||this.state.readingHold;
   const discarded=Number.isFinite(discardedCount)?Math.max(0,Math.floor(discardedCount)):0;
-  return <div className="ui-log-view">
+  return <div className="ui-log-view" data-log-density={density}>
    <div className="ui-log-toolbar">
-    <div className="ui-log-summary"><span>{paused?'已暂停跟随 · 日志仍在接收':'正在跟随最新日志'}</span><span>显示 {invalid?0:entries.length} 条 · 容量已丢弃 {discarded} 条</span></div>
+    <div className="ui-log-summary"><span>{density==='compact'?(paused?'已暂停跟随':'实时跟随'):(paused?'已暂停跟随 · 日志仍在接收':'正在跟随最新日志')}</span><span>显示 {invalid?0:entries.length} 条{density!=='compact'||discarded>0?` · 容量已丢弃 ${discarded} 条`:''}</span></div>
     <Button size="sm" onClick={this.toggleFollow}>{paused?'回到最新':'暂停跟随'}</Button>
    </div>
    <div ref={this.bindRegion} role="region" aria-label={label} tabIndex={0} className="ui-log-region" onScroll={this.onScroll} onWheel={()=>this.beginIntent(true)} onKeyDown={this.onKeyDown}
     onPointerDown={()=>{this.beginIntent();this.pointerReading=true;}} onPointerUp={()=>{this.pointerReading=false;}} onPointerCancel={()=>{this.pointerReading=false;}}>
     {invalid?<p className="ui-log-empty">日志数据无效，请提供唯一且非空的条目 ID。</p>:entries.length?<ol ref={this.content} className="ui-log-entries">{entries.map(entry=><li key={entry.id} data-log-id={entry.id} className="ui-log-entry" data-level={entry.level}>
-     <div className="ui-log-metadata"><span>{entry.timestamp}</span><span>{levelLabel[entry.level]}</span></div><div className="ui-log-message">{entry.message}</div>
+     <div className="ui-log-metadata"><span className="ui-log-time">{entry.timestamp}</span><span className="ui-log-level">{levelLabel[entry.level]}</span></div><div className="ui-log-message">{entry.message}</div>
     </li>)}</ol>:<p className="ui-log-empty">{emptyMessage}</p>}
    </div>
   </div>;

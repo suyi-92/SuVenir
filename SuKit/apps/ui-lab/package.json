@@ -11,7 +11,7 @@
     "desktop:build": "tauri build"
   },
   "dependencies": {
-    "@mono-ui/core": "0.4.4",
+    "@mono-ui/core": "0.4.5",
     "react": "19.1.1",
     "react-dom": "19.1.1"
   },

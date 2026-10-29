@@ -6,7 +6,7 @@ SuVenir 总根下的内部共享 UI 工程，包含 React / TypeScript 组件包
 
 上层组织见 [SuVenir README](../README.md)，开发约定见 [AGENTS.md](AGENTS.md)。当前阶段看 [START_HERE.md](START_HERE.md)；能力边界与接入责任见 [docs/LIMITATIONS.md](docs/LIMITATIONS.md)，实际执行过的检查及未覆盖范围在 [docs/VALIDATION.md](docs/VALIDATION.md) 维护，不在本页重复列通过状态。
 
-当前维护版本为 **0.4.4**，修正 0.4.3 过宽的滚动条悬停触发范围：静止悬停内容区不显示，仅命中实际原生滚动槽位（竖向边线或底部横槽）或拖动该条时显示，嵌套区域独立命中。保留实际滚动后隐藏、高对比、减少动态效果、Progress 与 PathField 等既有行为，不新增重复 API。实际归档和验证见 `releases/` 元数据与验证记录；旧 **0.4.3** 及之前归档原样保留。独立应用须显式升级固定包，再按 API 接通拖动、提示关闭和平台选择回调；源码/EXE 更新不等于应用依赖更新。组合入口为“组件实验室 → 状态与反馈”及具有滚动内容的页面；实际检查见 [验证记录](docs/VALIDATION.md)，公共能力见 [API](packages/core/docs/API.md)。旧固定 0.3.0 的能力止于第六轮，0.2.0/0.3.0 归档原样保留。
+当前维护版本为 **0.4.5**，Notice 关闭图标随提示 tone 使用更深语义色，默认透明并提供同色系交互背景；LogView 新增公开 `density="compact"`，以同行时间/级别/等宽消息呈现紧凑日志，默认标准布局保持兼容。滚动槽位命中、Progress、PathField 与既有工作台行为保留。实际归档和验证见 `releases/` 元数据与验证记录；旧 **0.4.4** 及之前归档原样保留。独立应用须显式升级固定包，并由应用接通任务绑定、有效日志筛选和关闭回调；源码/EXE 更新不等于应用依赖更新。查看“组件实验室 → 状态与反馈”及[公共 API](packages/core/docs/API.md)，[验证记录](docs/VALIDATION.md)分别说明实际执行和未覆盖范围。
 
 当前应用主流程为 **所有项目 → 新建项目/打开工作区 → 资源 → 处理配置 → 任务与结果**。添加文本或 JSON 并勾选，保存规则后生成可复制的实际 JSON/Markdown 清单；跨页面和项目继续执行，资源/备注与成功配置保存在本机，运行日志和结果仅在会话保留。操作规则与组件位置见 [页面与状态](apps/ui-lab/docs/PAGES.md)，最新四张画面及实际输出见 [体验验收](preview/integrated-workbench-20261024/index.html#experience-20261025)。组件展厅、图鉴和实验室保留为开发工具。
 

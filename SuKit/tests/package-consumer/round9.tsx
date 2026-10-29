@@ -45,6 +45,7 @@ export function Round9Sample() {
   };
   const logView: LogViewProps = {
     label: '包内日志正文', streamKey, entries, follow, discardedCount: 7,
+    /* COMPACT_LOG_PROPS */
     onFollowChange: next => {setFollowRequests(values => [...values, next]); if (!rejectFollow) setFollow(next);},
   };
   return <div data-testid="package-round9"><Stack gap={4}>
