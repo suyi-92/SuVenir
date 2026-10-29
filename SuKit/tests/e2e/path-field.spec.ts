@@ -213,3 +213,25 @@ for(const theme of ['light','dark'])test(`disabled clear remains a flat icon in 
  const appearance=await clear(page).evaluate(element=>{const style=getComputedStyle(element);return {background:style.backgroundColor,border:style.borderTopColor,shadow:style.boxShadow};});
  expect(appearance).toEqual({background:'rgba(0, 0, 0, 0)',border:'rgba(0, 0, 0, 0)',shadow:'none'});
 });
+
+for(const theme of ['light','dark'])test(`busy feedback preserves field and enclosing Dialog geometry in ${theme}`,async({page})=>{
+ await page.addInitScript(theme=>localStorage.setItem('mono-theme',theme),theme);await page.emulateMedia({reducedMotion:'reduce'});
+ await page.goto(fixture('dialog&browseBusy'));await page.getByRole('button',{name:'打开路径弹窗',exact:true}).click();
+ const dialog=page.getByRole('dialog',{name:'路径选择设置',exact:true}),input=field(page),next=page.getByRole('textbox',{name:'后一个字段',exact:true});
+ await expect(dialog).toHaveCSS('opacity','1');
+ const geometry=async()=>({dialog:await dialog.boundingBox(),field:await page.locator('.ui-path-field').boundingBox(),input:await input.boundingBox(),browse:await browse(page).boundingBox(),next:await next.boundingBox()});
+ const before=await geometry(),descriptions=(await input.getAttribute('aria-describedby'))!.split(' ');
+ await browse(page).click();await expect(input).toHaveAttribute('aria-busy','true');await expect(input).not.toBeFocused();
+ await expect(browse(page)).toBeDisabled();await expect(browse(page)).toHaveAttribute('data-loading','true');
+ await expect(browse(page).locator('.ui-spinner')).toBeVisible();await expect(browse(page).locator('.ui-button-spinner .ui-loading')).toHaveAttribute('aria-hidden','true');
+ const status=page.locator('.ui-path-field [role="status"]');await expect(status).toHaveText('正在选择契约资源路径…');
+ const statusId=await status.getAttribute('id');expect(statusId).toBeTruthy();
+ const busyDescriptions=(await input.getAttribute('aria-describedby'))!.split(' ');expect(busyDescriptions).toContain(statusId);expect(busyDescriptions.filter(id=>id!==statusId)).toEqual(descriptions);
+ expect(await status.evaluate(element=>({position:getComputedStyle(element).position,width:element.getBoundingClientRect().width,height:element.getBoundingClientRect().height}))).toEqual({position:'absolute',width:1,height:1});
+ const during=await geometry();expect(during).toEqual(before);
+ await page.getByRole('button',{name:'取消路径选择',exact:true}).click();await expect(browse(page)).toBeFocused();await expect(input).not.toBeFocused();
+ await expect(status).toHaveCount(0);await expect(input).not.toHaveAttribute('aria-busy');expect((await input.getAttribute('aria-describedby'))!.split(' ')).toEqual(descriptions);
+ const after=await geometry();expect(after).toEqual(before);await expect(output(page,'路径选择请求次数')).toHaveText('1');
+ await test.info().attach(`stable-picker-${theme}`,{body:JSON.stringify({before,during,after}),contentType:'application/json'});
+ await page.getByRole('button',{name:'关闭路径弹窗',exact:true}).click();await expect(dialog).toHaveCount(0);await expect(page.getByRole('button',{name:'打开路径弹窗',exact:true})).toBeFocused();
+});

@@ -1,7 +1,7 @@
 /** Maintained public-component fixture. No path is resolved or read. */
 import React,{StrictMode,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Button,Inline,Page,Panel,PathField,Stack,TextField,ThemeProvider,type PathFieldProps} from '@mono-ui/core';
+import {Button,Dialog,Inline,Page,Panel,PathField,Stack,TextField,ThemeProvider,type PathFieldProps} from '@mono-ui/core';
 import '@mono-ui/core/styles.css';
 
 const params=new URLSearchParams(location.search);
@@ -11,6 +11,7 @@ function PathFieldContract(){
  const [busy,setBusy]=useState(params.has('busy')),[disabled,setDisabled]=useState(params.has('disabled')),[mounted,setMounted]=useState(true);
  const [readOnly,setReadOnly]=useState(params.has('readonly')),[selectionResult,setSelectionResult]=useState('');
  const [submitted,setSubmitted]=useState(''),[submits,setSubmits]=useState(0),[other,setOther]=useState('');
+ const [dialogOpen,setDialogOpen]=useState(false);
  const outside=useRef<HTMLDivElement>(null),external=params.has('external');
  const finishSelection=(result:'success'|'cancelled'|'error')=>{
   if(result==='success')setValue(String.raw`D:\选择结果\新的路径.txt`);
@@ -36,6 +37,19 @@ function PathFieldContract(){
  description:'只保留原始文本，不解释或读取路径。',error:params.has('error')?'调用方校验失败，可修改后重试。':undefined,
  'aria-describedby':'path-extra-help',id:'contract-resource-path'};
  const field=mounted&&<PathField {...inputProps}/>;
+ if(params.has('dialog'))return <Page><Button onClick={()=>setDialogOpen(true)}>打开路径弹窗</Button>
+  <Dialog open={dialogOpen} onOpenChange={setDialogOpen} title="路径选择设置" description="选择路径时保持布局稳定。" footer={<Button onClick={()=>setDialogOpen(false)}>关闭路径弹窗</Button>}>
+   <Stack gap={4}>
+    <p id="path-extra-help">合成路径仅用于显示。</p>{field}<TextField label="后一个字段"/>
+    <Inline wrap>
+     <Button onPointerDown={event=>event.preventDefault()} onClick={()=>finishSelection('success')}>完成路径选择</Button>
+     <Button onPointerDown={event=>event.preventDefault()} onClick={()=>finishSelection('cancelled')}>取消路径选择</Button>
+     <Button onPointerDown={event=>event.preventDefault()} onClick={()=>finishSelection('error')}>路径选择失败</Button>
+    </Inline>
+    <output aria-label="路径选择请求次数">{browseCount}</output><output aria-label="路径选择结果">{selectionResult||'等待选择'}</output>
+   </Stack>
+  </Dialog>
+ </Page>;
  return <Page><Panel title="PathField 契约"><div data-testid="path-field-contract" style={{maxWidth:params.has('narrow')?180:640,overflowWrap:'anywhere'}}><Stack gap={4}>
   <p id="path-extra-help">合成路径仅用于显示。</p>
   <TextField label="前一个字段"/>

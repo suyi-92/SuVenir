@@ -1,5 +1,16 @@
 # 当前验证状态
 
+## 2026-10-29 · 路径选择忙碌布局稳定 0.4.7（最新实际执行）
+
+PathField 将选择期间的状态说明改用共享 `ui-sr-only`，不再新增可见段落或撑高字段、Dialog；浏览按钮内固定尺寸的 loading 环、status 文本及描述关联、禁用/只读与焦点合同保留。没有新增公共参数、覆盖消费方样式或扩展手动输入尾部布局。
+
+- 类型检查、Node **147/147** 通过。PathField/field-focus 首轮 **41/43**，新增两项明暗尺寸检查在 busy 阶段本已通过，但夹具完成后结果文字从空变为一行造成最后尺寸断言失败；改为夹具初始即保留结果行，维持严格尺寸断言，两项复跑 **2/2** 通过，全部 **43 个不同用例**通过。
+- 正式 `ui:release` 严格归属、类型、Node、组件构建与 29 个包内规范链接通过；[0.4.7 归档](../releases/mono-ui-core-0.4.7.tgz)及元数据 SHA-256 为 `cfdad253ac0820cc2e0e7da3b27f25a52fa52ced4fb55cb3aa68d7ff8cd99713`，旧归档保持原字节。
+- [固定包消费](../.local/package-consumer-JmFT0Y/output/package-result.json)通过独立安装、类型、生产构建、深浅主题和 busy 前中后尺寸检查；工具精确接受 0.4.7 的稳定反馈能力，不将该断言套给 0.4.6 或未知版本。
+- Windows 正式 EXE/NSIS 构建成功；EXE SHA-256 为 `c48a3c1ab2f9b9aa2a7c33ffb228870f3c40caa31abf107efd0fd758f2d876c4`，NSIS 为 `47b206cf66e5c133cb3ff9e781bd2bcc735f70a75b287f85c2da7570ba13495e`。本轮证据位于 [.local/stable-layout-20261029/output](../.local/stable-layout-20261029/output/)。
+
+SuForma 显式升级同一归档；另在应用层将路径检查改为常驻状态行和按需详情 Dialog，成功检查不再插入卡片或全页提示。其单元 34/34，44 个不同浏览器用例通过（首轮 43 项，补齐成功检查的归属焦点恢复后关联 2 项复跑通过）。已重建并更新安装版，71 个应用数据文件路径/哈希保持一致。以上浏览器证据为本地夹具，不替代本轮原生文件对话框、DPI、读屏器或真实转换验收，视觉状态仍为 `pending-review`。
+
 ## 2026-10-29 · 日志图标工具栏 0.4.6（最新实际执行）
 
 LogView 兼容增加 `followControl="icon"` 与 `actions`，默认文字控制保留；图标模式复用 IconButton、Tooltip 和原跟随逻辑，业务动作与跟随控制排列在同一工具栏。新增 pause/arrow-down 图标；业务详情、报告与再次转换仍由应用负责。未修改 Button 的全局文字或字体定位。

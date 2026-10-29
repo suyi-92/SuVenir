@@ -81,6 +81,6 @@ export function PathField({value,onValueChange,onBrowse,disabled=false,readOnly=
     {onBrowse&&<IconButton ref={browseButton} type="button" label={`选择${field.label}`} icon="folder" size="sm" data-ui-path-browse
      disabled={disabled||readOnly} loading={busy} onClick={()=>{if(!blocked)onBrowse();}}/>}
    </>:undefined}/>
-  {busy&&<p id={statusId} role="status" className="ui-field-help">正在选择{field.label}…</p>}
+  {busy&&<p id={statusId} role="status" className="ui-sr-only">正在选择{field.label}…</p>}
  </div>;
 }

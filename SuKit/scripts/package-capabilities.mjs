@@ -2,15 +2,15 @@
 // silently be treated as the latest source merely because it is not 0.3.0.
 export function fixedReleaseLibraryBrand(version) {
   if (['0.2.0', '0.3.0', '0.4.0'].includes(version)) return 'Mono UI';
-  if (['0.4.1', '0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6'].includes(version)) return 'SuKit';
-  throw new Error(`Unsupported fixed release brand for version ${JSON.stringify(version)}. Expected exact 0.2.0, 0.3.0, 0.4.0, 0.4.1, 0.4.2, 0.4.3, 0.4.4, 0.4.5 or 0.4.6.`);
+  if (['0.4.1', '0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7'].includes(version)) return 'SuKit';
+  throw new Error(`Unsupported fixed release brand for version ${JSON.stringify(version)}. Expected exact 0.2.0, 0.3.0, 0.4.0, 0.4.1, 0.4.2, 0.4.3, 0.4.4, 0.4.5, 0.4.6 or 0.4.7.`);
 }
 
 export function packageCapabilities({suppliedArchive, version}) {
   if (!suppliedArchive) return {
     capabilityScope: 'synthetic-current-source-through-round9',
     round7Capabilities: true, round8Capabilities: true, round9Capabilities: true,
-    consistencyCapabilities: true, compactLogCapabilities: true, logToolbarCapabilities: true,
+    consistencyCapabilities: true, compactLogCapabilities: true, logToolbarCapabilities: true, stablePathBusyCapabilities: true,
   };
   if (version === '0.3.0') return {
     capabilityScope: 'fixed-0.3.0-through-round6',
@@ -52,5 +52,10 @@ export function packageCapabilities({suppliedArchive, version}) {
     round7Capabilities: true, round8Capabilities: true, round9Capabilities: true,
     consistencyCapabilities: true, compactLogCapabilities: true, logToolbarCapabilities: true,
   };
-  throw new Error(`Unsupported supplied archive version ${JSON.stringify(version)}. This consumer supports fixed 0.3.0 (Rounds 1–6), fixed 0.4.0 (Rounds 1–9), fixed 0.4.1 (Rounds 1–9 and shared consistency), fixed 0.4.2 (with PathField refinements), fixed 0.4.3 (with scroll-area hover visibility), fixed 0.4.4 (with scrollbar-track hover visibility), fixed 0.4.5 (with compact LogView and tonal Notice close), fixed 0.4.6 (with LogView icon controls and actions), or the no-argument current-source synthetic check.`);
+  if (version === '0.4.7') return {
+    capabilityScope: 'fixed-0.4.7-through-round9-and-stable-path-busy',
+    round7Capabilities: true, round8Capabilities: true, round9Capabilities: true,
+    consistencyCapabilities: true, compactLogCapabilities: true, logToolbarCapabilities: true, stablePathBusyCapabilities: true,
+  };
+  throw new Error(`Unsupported supplied archive version ${JSON.stringify(version)}. This consumer supports fixed 0.3.0 (Rounds 1–6), fixed 0.4.0 (Rounds 1–9), fixed 0.4.1 (Rounds 1–9 and shared consistency), fixed 0.4.2 (with PathField refinements), fixed 0.4.3 (with scroll-area hover visibility), fixed 0.4.4 (with scrollbar-track hover visibility), fixed 0.4.5 (with compact LogView and tonal Notice close), fixed 0.4.6 (with LogView icon controls and actions), fixed 0.4.7 (with stable PathField busy feedback), or the no-argument current-source synthetic check.`);
 }

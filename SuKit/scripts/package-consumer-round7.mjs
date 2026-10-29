@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 
 // Only called for current-source archives. Fixed 0.3.0 keeps the shared old suite.
-export async function checkRound7Consumer(page) {
+export async function checkRound7Consumer(page, {stablePathBusyCapabilities = false} = {}) {
   const sample=page.getByTestId('package-round7');
   const input=sample.getByRole('textbox',{name:'包内资源路径',exact:true});
+  const pathField=sample.locator('.ui-path-field');
+  const fieldSize=()=>pathField.evaluate(element=>{const rect=element.getBoundingClientRect();return {width:rect.width,height:rect.height};});
   const clear=sample.getByRole('button',{name:'清除包内资源路径',exact:true});
   const browse=sample.getByRole('button',{name:'选择包内资源路径',exact:true});
   const form=sample.getByRole('form',{name:'包内路径表单',exact:true});
@@ -56,10 +58,18 @@ export async function checkRound7Consumer(page) {
   assert.equal(await input.inputValue(),selected);assert.deepEqual(await formData(),[['path',selected]]);
   assert.equal(await sample.getByLabel('包内路径提交次数',{exact:true}).innerText(),beforeRequired,'Auxiliary buttons never submit');
   for(const label of ['包内路径忙碌','包内路径只读']){
+    const beforeBusy=stablePathBusyCapabilities&&label==='包内路径忙碌'?await fieldSize():null;
     const flag=sample.getByRole('checkbox',{name:label,exact:true});await flag.click();
     assert.equal(await input.isDisabled(),false);assert.equal(await input.getAttribute('readonly'),'');
     assert.equal(await clear.isDisabled(),true);assert.equal(await browse.isDisabled(),true);assert.deepEqual(await formData(),[['path',selected]]);
+    if(beforeBusy){
+      const status=sample.locator('.ui-path-field [role="status"]');assert.equal(await status.textContent(),'正在选择包内资源路径…');
+      assert.equal(await status.evaluate(element=>getComputedStyle(element).position),'absolute');
+      assert.ok((await input.getAttribute('aria-describedby')).split(' ').includes(await status.getAttribute('id')));
+      assert.deepEqual(await fieldSize(),beforeBusy,'busy feedback must not enlarge the field');
+    }
     await flag.click();assert.equal(await input.getAttribute('readonly'),null);
+    if(beforeBusy)assert.deepEqual(await fieldSize(),beforeBusy,'completion must preserve the original field size');
   }
   const disabled=sample.getByRole('checkbox',{name:'包内路径禁用',exact:true});await disabled.click();
   assert.equal(await input.isDisabled(),true);assert.equal(await clear.isDisabled(),true);assert.equal(await browse.isDisabled(),true);assert.deepEqual(await formData(),[]);await disabled.click();

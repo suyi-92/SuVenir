@@ -5,6 +5,8 @@ SuKit 的内部共享 React UI 组件、语义操作、桌面布局模式。工�
 API 见 docs/API.md；构建后的版本规范快照在 dist/guidelines。
 此包 private=true；通过内部 .tgz 使用，不向公共注册表发布。
 
+0.4.7 的 PathField 将选择状态说明保留为辅助技术可读文本，浏览按钮仍在原尺寸内显示 loading 环；busy 不再插入可见说明行改变字段或弹窗大小。状态关联、焦点和表单行为保持，不新增公共参数。
+
 0.4.6 兼容提供 `LogView followControl="icon"` 和 `actions` 工具栏插槽，复用共享 IconButton/Tooltip；应用根提供 TooltipProvider，动作业务由应用接通。默认文字跟随按钮、阅读锚点与受控拒绝/接受合同保持。公开图标新增 `pause`、`arrow-down`，旧固定包不因源码更新获得这些接口。
 
 0.4.1 包含 TaskList 整批替换时的焦点回退、共享弹层退出与字段/滚动组合修补，以及兼容的折叠、布局和正式 ref 参数。内容 Tabs 使用透明底色、选中下划线和独立键盘焦点，相邻 TreeView 可见行保留 2px 间隔；既有受控与键盘合同保留。
