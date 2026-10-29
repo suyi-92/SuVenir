@@ -444,8 +444,7 @@ p,h1,h2,h3,pre { margin:0; }
 /* Keep native scrolling and hit targets while animating only the thumb's ink. */
 @property --ui-scrollbar-ink { syntax:'<color>'; inherits:true; initial-value:transparent; }
 .ui-scroll-area { --ui-scrollbar-ink:transparent; scrollbar-width:thin; scrollbar-color:transparent transparent; transition:var(--ui-surface-transition,outline-color 0s),--ui-scrollbar-ink 160ms ease-out,scrollbar-color 160ms ease-out; }
-.ui-scroll-area:where(:is(:hover,:active):not(:has(.ui-scroll-area:is(:hover,:active)))) { --ui-scrollbar-ink:var(--ui-scrollbar-thumb); scrollbar-color:var(--ui-scrollbar-thumb) transparent; }
-.ui-scroll-area[data-scrolling] { --ui-scrollbar-ink:var(--ui-scrollbar-thumb); scrollbar-color:var(--ui-scrollbar-thumb) transparent; }
+.ui-scroll-area:where([data-scrollbar-hover],[data-scrollbar-dragging]),.ui-scroll-area[data-scrolling] { --ui-scrollbar-ink:var(--ui-scrollbar-thumb); scrollbar-color:var(--ui-scrollbar-thumb) transparent; }
 /* Chromium's standard scrollbar colors darken on hover/press. Its native
    pseudo-elements retain the requested gray in every pointer state. */
 @supports selector(::-webkit-scrollbar) {

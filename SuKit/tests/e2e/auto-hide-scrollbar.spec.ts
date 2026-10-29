@@ -40,6 +40,17 @@ async function thumbCenter(main:Locator){
   return {x:rect.right-gutter/2,y:rect.top+(port.scrollTop+port.clientHeight/2)*port.clientHeight/port.scrollHeight};
  });
 }
+async function trackPoint(main:Locator,fraction=0.8){
+ return main.evaluate((element,fraction)=>{
+  const port=element as HTMLElement,rect=port.getBoundingClientRect(),css=getComputedStyle(port);
+  const scaleX=rect.width/port.offsetWidth,scaleY=rect.height/port.offsetHeight;
+  const left=parseFloat(css.borderLeftWidth),right=parseFloat(css.borderRightWidth);
+  const gutter=port.offsetWidth-port.clientWidth-left-right;
+  const leftGutter=port.clientLeft-left;
+  return {x:rect.left+(leftGutter>0?left+leftGutter/2:port.clientLeft+port.clientWidth+gutter/2)*scaleX,
+   y:rect.top+(port.clientTop+port.clientHeight*fraction)*scaleY,gutter};
+ },fraction);
+}
 async function thumbPixel(page:Page,main:Locator){
  const point=await thumbCenter(main),png=(await page.screenshot()).toString('base64');
  return page.evaluate(async({png,point})=>{
@@ -51,7 +62,7 @@ async function thumbPixel(page:Page,main:Locator){
 }
 
 for(const theme of ['light','dark'] as const){
- test(`AppShell reveals its scrollbar on hover and renews the 500ms scroll delay without shifting content / ${theme}`,async({page})=>{
+ test(`AppShell reveals its scrollbar only over the native track and renews the 500ms scroll delay without shifting content / ${theme}`,async({page})=>{
   await page.addInitScript(theme=>localStorage.setItem('mono-theme',theme),theme);
   await page.goto(fixture('case=scroll&shell'));
   const main=page.locator('.ui-main');
@@ -60,7 +71,13 @@ for(const theme of ['light','dark'] as const){
   const before=await geometry(main);
   await main.hover();
   await expect(main).not.toHaveAttribute('data-scrolling');
+  await expect(main).toHaveCSS('--ui-scrollbar-ink',transparent);
+  const track=await trackPoint(main);expect(track.gutter).toBeGreaterThan(0);
+  await page.mouse.move(track.x,track.y);
+  await expect(main).not.toHaveAttribute('data-scrolling');
   await expect(main).not.toHaveCSS('--ui-scrollbar-ink',transparent);
+  await main.hover();await expect(main).toHaveCSS('--ui-scrollbar-ink',transparent);
+  await page.mouse.move(track.x,track.y);
   await page.clock.install({time:new Date('2026-10-24T00:00:00Z')});
   await page.clock.pauseAt(new Date('2026-10-24T00:00:01Z'));
   await scrollBy(main,160);
@@ -74,7 +91,7 @@ for(const theme of ['light','dark'] as const){
   await page.clock.runFor(1);
   await expect(main).not.toHaveAttribute('data-scrolling');
   await expect(main).not.toHaveCSS('--ui-scrollbar-ink',transparent);
-  await page.mouse.move(20,20);
+  await main.hover();
   await expect(main).toHaveCSS('--ui-scrollbar-ink',transparent);
   expect(await geometry(main)).toEqual(before);
   expect(await main.evaluate(element=>element.scrollTop)).toBe(320);
@@ -151,8 +168,14 @@ test('wheel, keyboard and native thumb remain usable after the thumb becomes tra
  const held=await main.evaluate(element=>element.scrollTop);
  await page.mouse.move(thumb.x,thumb.y+85,{steps:5});
  await expect.poll(()=>main.evaluate(element=>element.scrollTop)).toBeGreaterThan(held+30);
+ // Drag ownership keeps the thumb visible after moving away from its gutter.
+ const contentBox=(await main.boundingBox())!;
+ await page.mouse.move(contentBox.x+contentBox.width/2,thumb.y+85,{steps:5});
+ await expect(main).not.toHaveAttribute('data-scrolling');
+ await expect(main).not.toHaveCSS('--ui-scrollbar-ink',transparent);
  await page.mouse.up();
  await expect(main).not.toHaveAttribute('data-scrolling');
+ await expect(main).toHaveCSS('--ui-scrollbar-ink',transparent);
  expect(await page.evaluate(()=>window.scrollY)).toBe(0);
 });
 

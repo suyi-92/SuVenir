@@ -63,6 +63,10 @@ function SharedScrollContract(){
     </div>
    </div>
   </div>}
+  {params.has('scroll-edges')&&<>
+   <div role="region" aria-label="边框缩放 RTL 滚动区" className="ui-scroll-area" style={{height:110,width:280,overflow:'auto',direction:'rtl',border:'4px solid currentColor',padding:8,scrollbarGutter:'stable both-edges',transform:'scale(.8)',transformOrigin:'top left'}}><div style={{height:500}}><Text>RTL 滚动内容</Text></div></div>
+   <div role="region" aria-label="无溢出保留槽位" className="ui-scroll-area" style={{height:80,width:280,overflow:'auto',border:'3px solid currentColor',scrollbarGutter:'stable'}}><Text>短内容</Text></div>
+  </>}
  </Stack></Page>;
 }
 function ScrollContract(){
