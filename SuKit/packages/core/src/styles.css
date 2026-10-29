@@ -388,8 +388,8 @@ p,h1,h2,h3,pre { margin:0; }
 @keyframes ui-dialog-out { from { opacity:1; transform:translate(-50%,-50%) scale(1); } to { opacity:0; transform:translate(-50%,calc(-50% + 4px)) scale(.99); } }
 @keyframes ui-drawer-in { from { opacity:0; transform:translateX(20px); } to { opacity:1; transform:translateX(0); } }
 @keyframes ui-drawer-out { from { opacity:1; transform:translateX(0); } to { opacity:0; transform:translateX(12px); } }
-.ui-notice { --ui-notice-action:var(--ui-text); display:flex; align-items:flex-start; gap:9px; padding:11px 14px; border:1px solid var(--ui-border); border-radius:var(--ui-radius-sm); background:var(--ui-subtle); color:var(--ui-secondary); font-size:var(--ui-small-font); line-height:var(--ui-small-line); }
-.ui-notice > svg { flex-shrink:0; margin-top:2px; }
+.ui-notice { --ui-notice-action:var(--ui-text); display:flex; align-items:center; gap:9px; padding:11px 14px; border:1px solid var(--ui-border); border-radius:var(--ui-radius-sm); background:var(--ui-subtle); color:var(--ui-secondary); font-size:var(--ui-small-font); line-height:var(--ui-small-line); }
+.ui-notice > svg { flex-shrink:0; }
 .ui-notice > .ui-button { --button-fg:var(--ui-notice-action); --button-hover:color-mix(in srgb,var(--ui-notice-action) 9%,transparent); --button-pressed:color-mix(in srgb,var(--ui-notice-action) 16%,transparent); flex-shrink:0; }
 .ui-notice > .ui-button[data-variant=ghost]:hover:not(:disabled),.ui-notice > .ui-button[data-variant=ghost]:active:not(:disabled) { color:var(--ui-notice-action); }
 .ui-notice > .ui-button:focus-visible { border-color:var(--ui-notice-action); box-shadow:var(--ui-field-ring) color-mix(in srgb,var(--ui-notice-action) 20%,transparent); }

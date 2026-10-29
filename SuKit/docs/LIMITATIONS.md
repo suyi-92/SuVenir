@@ -6,7 +6,7 @@
 - [发布元数据](../releases/mono-ui-core-0.4.1.tgz.json)中的 SHA-256：`8a33af8a131800682614b6f151fce63fca30f1111e2b7284f156f14e82d61217`。
 - 发布后审计已核对包内公共 API、相关组件说明、CSS 及十份规范快照，与审计时对应源码一致；规范快照按正式打包规则改写包内链接。后续源码文档更新不改变该固定快照。
 
-**这是发布后的源码补充文档，不在上述固定归档内，也不回写其内容。** 安装项目仍以该版本包内 `docs/API.md`、公开类型和 `dist/guidelines/` 为接口依据。本文保留上述 0.4.1 固定包的审计依据，并补充 0.4.2 的 PathField、0.4.3 的滚动内容区悬停行为、0.4.4 的实际滚动槽位命中修正、0.4.5 的 Notice/紧凑日志、0.4.6 的日志图标工具栏及 0.4.7 的 PathField 稳定 busy 布局能力，不改变旧归档。各版归档身份与实际执行结果见[验证记录](VALIDATION.md)；本文不把文档核对当作新一轮运行验收。
+**这是发布后的源码补充文档，不在上述固定归档内，也不回写其内容。** 安装项目仍以该版本包内 `docs/API.md`、公开类型和 `dist/guidelines/` 为接口依据。本文保留上述 0.4.1 固定包的审计依据，并补充 0.4.2 的 PathField、0.4.3 的滚动内容区悬停行为、0.4.4 的实际滚动槽位命中修正、0.4.5 的 Notice/紧凑日志、0.4.6 的日志图标工具栏、0.4.7 的 PathField 稳定 busy 布局及 0.4.8 的 Notice 垂直居中/settings 对称轮廓，不改变旧归档。各版归档身份与实际执行结果见[验证记录](VALIDATION.md)；本文不把文档核对当作新一轮运行验收。
 
 ## 必须遵守的边界
 
@@ -27,8 +27,8 @@
 | 组件 | 正确使用 | 容易踩的坑与应用责任 |
 | --- | --- | --- |
 | Button / ActionButton / IconButton | Button 支持 `primary/secondary/ghost/danger`、`sm/md`、`loading/fullWidth`、`treatment=control\|text`，透传原生按钮属性与 ref。ActionButton 的动作是 `create/save/delete/cancel/confirm/refresh/copy`，可改文案和 emphasis。IconButton 必须有可访问 label。 | 变体差异是正式能力，不要求所有按钮外观相同。`loading` 禁用按钮并保留占位，不启动、取消或判断任务结果；保存等业务仍由回调执行。详情见[API](../packages/core/docs/API.md#基础控件)。 |
-| Icon | 从 26 个注册图标名选择，支持 `14/16/18/20/24/32` 六档尺寸；颜色继承文本。 | 图标本身是装饰性、`aria-hidden`；独立动作名称由 IconButton 等宿主提供。`icon` 参数不是任意 SVG/图片插槽；应用 PNG 图标与公共控件图标分开配置。见[图标接口](../packages/core/src/icons.tsx)。 |
-| Notice | 选择 `neutral/info/positive/warning/danger`；需要关闭时提供 `onDismiss`，应用移除对应提示并处理焦点。默认播报；同一结果已由 Toast 播报时可设 `announce=false`。 | 未传 `onDismiss` 就不显示关闭按钮。组件无内部隐藏状态、倒计时、全局 Escape 或自动回焦；必要的持续错误可以有意不允许关闭。0.4.5 关闭图标按提示 tone 使用深色语义色与浅色交互背景，默认透明。关闭提示不等于错误已解决。见[Notice](../packages/core/docs/components/Notice.md)。 |
+| Icon | 当前源码从 28 个注册图标名选择（0.4.6 新增 pause/arrow-down），支持 `14/16/18/20/24/32` 六档尺寸；颜色继承文本；0.4.8 的 settings 使用中心对称六齿轮廓。 | 图标本身是装饰性、`aria-hidden`；独立动作名称由 IconButton 等宿主提供。`icon` 参数不是任意 SVG/图片插槽；应用 PNG 图标与公共控件图标分开配置。见[图标接口](../packages/core/src/icons.tsx)。 |
+| Notice | 选择 `neutral/info/positive/warning/danger`；需要关闭时提供 `onDismiss`，应用移除对应提示并处理焦点。默认播报；同一结果已由 Toast 播报时可设 `announce=false`。 | 未传 `onDismiss` 就不显示关闭按钮。组件无内部隐藏状态、倒计时、全局 Escape 或自动回焦；必要的持续错误可以有意不允许关闭。0.4.5 关闭图标按提示 tone 使用深色语义色与浅色交互背景，默认透明。0.4.8 的图标、文字块和关闭入口上下居中，正文仍左对齐。关闭提示不等于错误已解决。见[Notice](../packages/core/docs/components/Notice.md)。 |
 | Dialog | 由 `open/onOpenChange` 控制；`placement=center/side`。需要移动居中弹窗时显式传 `draggable`，标题/说明可拖动，双击居中；关闭后重新打开复位。 | 默认不拖动，侧层不支持标题拖动。退出呈现快照保留最后的显示输入，不冻结后代 state/effect/context/异步请求；应用仍须防止迟到业务结果。普通 Dialog 的关闭规则不可套成 ConfirmDialog 的 busy/遮罩规则。见[API](../packages/core/docs/API.md#基础控件)与[ConfirmDialog](../packages/core/docs/components/ConfirmDialog.md)。 |
 | PathField | 受控保存完整路径字符串；0.4.1 的 `onBrowse` 可省略。0.4.2 空值隐藏清除按钮，路径内禁用图标按钮保持透明；清除后仍聚焦输入，选择 busy 开始不主动聚焦输入，结束仅按有效所有权恢复可用选择按钮。0.4.7 的 busy 说明仅辅助技术可读，不插入可见行改变字段或弹窗尺寸，浏览按钮 loading 保留。原生选择器通过应用 adapter 接入。 | 组件不读取文件、不检查路径存在/权限，也不 trim 或规范化路径。`busy` 使字段暂只读并阻止动作，但 input 仍参与 FormData；应用决定任务中能否提交、维护操作身份和迟到结果，取消/失败保持原值。用户外部焦点、字段禁用/只读及卸载优先于回焦，外部直接设置 busy 不建立回焦请求。网页未接选择能力时应省略回调，不能用空回调制造可用入口。见[PathField](../packages/core/docs/components/PathField.md)。 |
 | Tabs / TabBar | 内容 Tabs 是水平手动激活：方向键/Home/End 移焦，Enter/Space/点击请求切换。应用持有当前值及已接受的业务数据；TabBar 用于导航或筛选。 | Tabs 非活动面板卸载，局部草稿和字段的 FormData/required 参与随之消失，无 `keepMounted/forceMount`。需要长期保留的状态放到上层。TabBar 的换行和普通 Tab 导航不等于内容 Tabs 的语义。见[Tabs](../packages/core/docs/components/Tabs.md)。 |

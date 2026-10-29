@@ -20,7 +20,7 @@
   文字使用统一的系统字体回退与原有行盒，不对汉字逐字定位；保留图标、按钮尺寸、行高与加载占位。
   默认单行，受限宽度下文字省略，icon 固定尺寸；保留 React children 和完整可访问名称，不裁切按钮焦点。额外说明可用共享 Tooltip，复杂 children 不自动转成字符串。React 19 的 ref 直接透传到真实 button，IconButton/ActionButton 同样支持，可作为 Radix asChild 触发器。
 - ActionButton：action=create|save|delete|cancel|confirm|refresh|copy，label 可改变文案，onClick/type/form 由调用方提供。
-- IconButton：统一 icon 与 label；必须提供可访问名称。
+- IconButton：统一 icon 与 label；必须提供可访问名称。公共 `settings` 自 0.4.8 使用中心对称的六齿轮廓，保持原图标名、尺寸、继承颜色和装饰语义。
   显式方形尺寸随 sm/md 与明确请求的 data-density 变化；Button/IconButton loading 保留原内容占位和可访问名称，不改变宽高。data-list-density=compact 仅调整后代列表的行高/边距，不改变控件规格；UI Lab 的“紧凑列表”使用此范围。
 - TextField/TextArea/SelectField：统一标签、输入外观、描述与校验显示。
   单行字段使用字体的自然行盒，让原生输入区域与 Select 文字保持相同基线；SearchField、NumberField、Combobox、PathField 共用此规则。TextArea 保留多行阅读行高，不加文字位置偏移。
@@ -79,7 +79,7 @@
 - [Pagination](components/Pagination.md)：独立受控分页，`page/pageSize/totalItems/onPageChange` 必填，page 从 1 开始；`pageSizeOptions?: readonly number[]` 与 `onPageSizeChange?` 同时提供时显示公共 SelectField，`label?` 为 nav 名称（默认“分页”）。`PaginationProps` 从公共入口导出。上一页/下一页复用 Button，支持键盘、焦点、禁用且不提交表单；范围与页码使用 polite 状态。零条显示“共 0 条 / 暂无数据”，两按钮禁用，单页两按钮禁用，末页范围不超过总数。
   有限 totalItems 向下取整并限制到 `[0, Number.MAX_SAFE_INTEGER]`，非有限按 0；pageSize 有限且至少 1 时取整并限制到最大安全整数，其余回退 10；page 有限时取整并限制到有效页（零条按 1），非有限按 1。选项过滤为正安全整数、保持顺序去重并补入当前有效数量，不修改输入。归一化仅用于显示和交互请求，不触发纠正回调或更新父状态；父组件拒绝时 UI 不提前改变。每页数量回调不隐式发出页码重置。core 不取数、切割记录、存储或清理勾选；调用方负责筛选 → 完整结果排序 → 分页及自己的页码/选择策略。
 - [Notice](components/Notice.md)：tone=neutral|info|positive|warning|danger；可选 title 强调标题，children 为正文。默认 announce=true，danger 使用 alert、其他使用 status；静态展示用 announce=false，避免无意义广播。`NoticeProps` 与 `NoticeTone` 从公共入口导出。
-  可选 `onDismiss` 显示右上角共享 IconButton，`dismissLabel` 默认为“关闭提示”。只请求关闭，由调用方决定是否卸载并处理关闭后的焦点；回调未被接受时继续显示。不计时、不自动关闭、不抢焦点，也不监听全局 Esc。旧调用不显示关闭按钮。Notice 承载持续的页面上下文，Toast 用于短暂操作结果；关闭提示不代表问题已解决，必须持续可见的错误可不传 onDismiss。
+  可选 `onDismiss` 显示右侧共享 IconButton，`dismissLabel` 默认为“关闭提示”。只请求关闭，由调用方决定是否卸载并处理关闭后的焦点；回调未被接受时继续显示。不计时、不自动关闭、不抢焦点，也不监听全局 Esc。旧调用不显示关闭按钮。自 0.4.8 起前导图标、文字块和关闭按钮上下居中；多行及标题加正文保持文字左对齐、自然高度。Notice 承载持续的页面上下文，Toast 用于短暂操作结果；关闭提示不代表问题已解决，必须持续可见的错误可不传 onDismiss。
 - [Skeleton](components/Skeleton.md)：装饰性文本/列表行/内容块占位，公开 Skeleton/SkeletonProps；`variant=text|list|block` 默认 text、`size=sm|md|lg` 默认 md、`lines` 默认 3，有限值向下取整并夹在 1–6，非有限回退 3，block 忽略 lines。无任意宽高/className/style、数据读取、生命周期或结果判断。整体 aria-hidden，无交互/Tab/逐行播报；调用方有名称内容区负责 aria-busy，并在区外保留唯一加载状态，成功/空/失败均清除 busy。减少动态效果明确 animation:none；调用方用相近结构替换占位，失败 Notice 持续可见，任务重启和卸载清理由 Lab 管理。纳入 0.3.0，旧固定 0.2.0 不包含。
 - [Spinner](components/Spinner.md)：唯一加载圆环，Button loading 复用装饰形式并保留尺寸、占位、禁用及 aria-busy。独立使用必须提供 label，生成 status；`decorative={true}` 时禁止 label、不播报。size=sm|md|lg（12/16/24px），默认 md；独立布局不绝对定位，减少动态效果时停止旋转。SpinnerProps 公开导出。
 - [Progress](components/Progress.md)：Radix 受控进度，label 必填，可选 value/max/description。max 默认 100，无效时回退 100；有限 value 限制在 [0,max]，null/省略/非有限值为未知，不显示百分比或 aria-valuenow。确定值显示百分比和实际 ARIA 值；不执行任务或保存业务状态。ProgressProps 公开导出。

@@ -1,5 +1,18 @@
 # 当前验证状态
 
+## 2026-10-29 · Notice 垂直居中与设置图标 0.4.8（最新实际执行）
+
+Notice 的前导图标、文字内容块及关闭按钮改为上下居中，正文仍左对齐；单行、多行与标题加正文使用同一规则，移除前导图标的顶部偏移。`settings` 重绘为 24×24 中心对称六齿轮廓，沿用原尺寸、描边、语义色和装饰语义；没有新增公共参数、图标名或依赖。
+
+- 类型检查、Node **147/147** 及 Notice 对齐/外观/原行为浏览器回归 **18/18** 通过。覆盖明暗主题、单行/多行/标题组合、14–32px 齿轮居中与不裁切、Lab 960/1280 布局、受控关闭与焦点、语义色及 forced-colors。这三项检查结果保留在工具输出，未单独保存日志；已实际查看[浅色截图](../.local/notice-alignment-20261029/output/notice-settings-light.png)与[深色截图](../.local/notice-alignment-20261029/output/notice-settings-dark.png)。
+- 正式 `ui:release` 退出 **0**，严格归属、类型、Node、组件构建及包内规范链接检查通过，[发布日志](../.local/notice-alignment-20261029/output/release.log)。[0.4.8 归档](../releases/mono-ui-core-0.4.8.tgz)及[元数据](../releases/mono-ui-core-0.4.8.tgz.json)已生成，归档 SHA-256 为 `57c9f107c56f3a6260f60afa598564727f659119f6e53b3d300419167e67a065`；旧固定归档保持原字节。
+- 最终固定包的独立安装、公开类型、生产构建、明暗主题消费及既有公共合同通过；工具精确识别 0.4.8，未知正式版本仍拒绝。[消费结果](../.local/package-consumer-sTir5n/output/package-result.json)、[消费日志](../.local/notice-alignment-20261029/output/package-consumer.log)。
+- SuKit 正式 Windows EXE/NSIS 构建退出 **0**，[构建日志](../.local/notice-alignment-20261029/output/desktop-build.log)。`apps/ui-lab/src-tauri/target/release/sukit.exe` SHA-256 为 `fece8b24431833a6f68f2a764c3424e30802242598fff3dd95a5852482298d34`，NSIS 为 `454e2cff663f2c4363f563d51ff6f24b8b2662bc7afdd0458cba45a36e0d7249`。
+
+SuForma 通过官方升级流程接入同一固定包：检查结果与转换设置移至工程区域标题的图文入口，底部仅保留两个主要动作；转换摘要以 Panel 内普通文本和定位箭头呈现。应用 `verify` 的 **34/34** 单元及完整浏览器 **44/44** 用例均一次通过，后者耗时 **2.2m**；已实际查看深浅主题及 960px 截图。应用已重建并静默安装，返回 **0**，构建/安装 EXE 的 SHA-256 一致；**76** 个应用数据文件的原路径/哈希保持一致，快捷方式目标已核对正确。
+
+本轮未新增真实转换、Windows 原生窗口交互、DPI 或读屏器验收；浏览器和构建结果不代表视觉批准，视觉状态仍为 `pending-review`。请查看 SuForma 的工程转换页：提示内容与关闭叉的上下对齐、工程区域标题中的检查结果/转换设置入口，以及 Panel 内的转换摘要；SuKit 可查看组件实验室的状态与反馈。
+
 ## 2026-10-29 · 路径选择忙碌布局稳定 0.4.7（最新实际执行）
 
 PathField 将选择期间的状态说明改用共享 `ui-sr-only`，不再新增可见段落或撑高字段、Dialog；浏览按钮内固定尺寸的 loading 环、status 文本及描述关联、禁用/只读与焦点合同保留。没有新增公共参数、覆盖消费方样式或扩展手动输入尾部布局。

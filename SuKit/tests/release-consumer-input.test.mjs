@@ -45,19 +45,19 @@ test('historical inputs use verified old metadata, preserve 0.2.0 default, and r
 
 test('historical library brand is exact for each fixed archive and remains strict across upgrade and rollback', () => {
   for (const version of ['0.2.0', '0.3.0', '0.4.0']) assert.equal(fixedReleaseLibraryBrand(version), 'Mono UI');
-  for (const version of ['0.4.1', '0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7']) assert.equal(fixedReleaseLibraryBrand(version), 'SuKit');
+  for (const version of ['0.4.1', '0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8']) assert.equal(fixedReleaseLibraryBrand(version), 'SuKit');
   assert.deepEqual(['0.4.0', '0.4.1', '0.4.0'].map(fixedReleaseLibraryBrand), ['Mono UI', 'SuKit', 'Mono UI']);
   assert.deepEqual(['0.4.1', '0.4.2', '0.4.1'].map(fixedReleaseLibraryBrand), ['SuKit', 'SuKit', 'SuKit']);
   assert.deepEqual(['0.4.2', '0.4.3', '0.4.2'].map(fixedReleaseLibraryBrand), ['SuKit', 'SuKit', 'SuKit']);
   assert.deepEqual(['0.4.3', '0.4.4', '0.4.3'].map(fixedReleaseLibraryBrand), ['SuKit', 'SuKit', 'SuKit']);
   assert.deepEqual(['0.4.4', '0.4.5', '0.4.4'].map(fixedReleaseLibraryBrand), ['SuKit', 'SuKit', 'SuKit']);
-  for (const version of ['0.3.1', '0.4.0-consumer-a', '0.4.1-consumer-a', '0.4.1+local', '0.4.2-consumer-a', '0.4.2+local', '0.4.3-consumer-a', '0.4.3+local', '0.4.4-consumer-a', '0.4.4+local', '0.4.5-consumer-a', '0.4.5+local', '0.4.6-consumer-a', '0.4.6+local', '0.4.7-consumer-a', '0.4.7+local', '0.4.8', '0.5.0', undefined]) {
+  for (const version of ['0.3.1', '0.4.0-consumer-a', '0.4.1-consumer-a', '0.4.1+local', '0.4.2-consumer-a', '0.4.2+local', '0.4.3-consumer-a', '0.4.3+local', '0.4.4-consumer-a', '0.4.4+local', '0.4.5-consumer-a', '0.4.5+local', '0.4.6-consumer-a', '0.4.6+local', '0.4.7-consumer-a', '0.4.7+local', '0.4.8-consumer-a', '0.4.8+local', '0.4.9', '0.5.0', undefined]) {
     assert.throws(() => fixedReleaseLibraryBrand(version), /Unsupported fixed release brand/);
   }
 });
 
 test('package capability scope distinguishes synthetic source, exact formal releases, and unsupported archives', () => {
-  const current = packageCapabilities({suppliedArchive: false, version: '0.4.7-consumer-a'});
+  const current = packageCapabilities({suppliedArchive: false, version: '0.4.8-consumer-a'});
   assert.equal(current.round9Capabilities, true); assert.equal(current.consistencyCapabilities, true); assert.match(current.capabilityScope, /^synthetic-/); assert.equal(current.compactLogCapabilities, true);
   const old = packageCapabilities({suppliedArchive: true, version: '0.3.0'});
   assert.deepEqual([old.round7Capabilities, old.round8Capabilities, old.round9Capabilities], [false, false, false]);
@@ -91,7 +91,10 @@ test('package capability scope distinguishes synthetic source, exact formal rele
   assert.equal(stablePath.capabilityScope, 'fixed-0.4.7-through-round9-and-stable-path-busy');
   assert.deepEqual([stablePath.round7Capabilities, stablePath.round8Capabilities, stablePath.round9Capabilities, stablePath.consistencyCapabilities, stablePath.compactLogCapabilities, stablePath.logToolbarCapabilities, stablePath.stablePathBusyCapabilities], [true,true,true,true,true,true,true]);
   assert.equal(current.stablePathBusyCapabilities, true);
-  for (const version of ['0.2.0', '0.3.1', '0.4.0-consumer-a', '0.4.1-consumer-a', '0.4.1+local', '0.4.2-consumer-a', '0.4.2+local', '0.4.3-consumer-a', '0.4.3+local', '0.4.4-consumer-a', '0.4.4+local', '0.4.5-consumer-a', '0.4.5+local', '0.4.6-consumer-a', '0.4.6+local', '0.4.7-consumer-a', '0.4.7+local', '0.4.8', '0.5.0', undefined]) {
+  const centeredNotice = packageCapabilities({suppliedArchive: true, version: '0.4.8'});
+  assert.equal(centeredNotice.capabilityScope, 'fixed-0.4.8-through-round9-and-notice-icon-alignment');
+  assert.deepEqual([centeredNotice.round7Capabilities, centeredNotice.round8Capabilities, centeredNotice.round9Capabilities, centeredNotice.consistencyCapabilities, centeredNotice.compactLogCapabilities, centeredNotice.logToolbarCapabilities, centeredNotice.stablePathBusyCapabilities], [true,true,true,true,true,true,true]);
+  for (const version of ['0.2.0', '0.3.1', '0.4.0-consumer-a', '0.4.1-consumer-a', '0.4.1+local', '0.4.2-consumer-a', '0.4.2+local', '0.4.3-consumer-a', '0.4.3+local', '0.4.4-consumer-a', '0.4.4+local', '0.4.5-consumer-a', '0.4.5+local', '0.4.6-consumer-a', '0.4.6+local', '0.4.7-consumer-a', '0.4.7+local', '0.4.8-consumer-a', '0.4.8+local', '0.4.9', '0.5.0', undefined]) {
     assert.throws(() => packageCapabilities({suppliedArchive: true, version}), /Unsupported supplied archive/);
   }
 });
