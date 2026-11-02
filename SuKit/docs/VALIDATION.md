@@ -1,6 +1,15 @@
 ﻿# 当前验证状态
 
-## 2026-11-02 · 菜单关闭焦点与复选框行内说明 0.4.13（最新实际执行）
+## 2026-11-02 · 日志整行分级辨识 0.4.14（最新实际执行）
+
+LogView 两种密度使用语义整行浅底、左侧 3px 色标和有边框的文字等级；LogEntry.level 兼容新增 progress，由应用按真实类型提供，进度日志不代表任务成功。数据、筛选和运行归属仍由调用方维护。
+
+- `ui:release` 的严格复用、类型、Node 147 项、组件构建及包内 29 链接检查通过；日志浏览器回归 **42/42** 通过，覆盖跟随/拒绝、阅读锚点、裁剪/过滤、切流、大小变化、纯文本、明暗两种密度及高对比边界。
+- 正式固定归档 `mono-ui-core-0.4.14.tgz` SHA-256 `0cad3927a85e520ba22266c8550f908e2d004929d4128e238da87e8570b7e682`，旧归档字节保持；最终包独立安装、类型、生产构建、明暗进度类型/整行色标、实际版本/vendor/lock/哈希及既有公共合同通过。[消费结果](../.local/package-consumer-7VUGzP/output/package-result.json)。本轮未重跑完整模板及真实历史版本回退。
+- 已实际查看隔离明暗紧凑日志截图；SuForma 通过正式 app:upgrade 预演/应用并 npm install 接入同一包，应用自己的业务与部署验证由其单独记录。
+- 正式 `apps/ui-lab/src-tauri/target/release/sukit.exe` 与 NSIS 构建退出 0。EXE SHA-256 `e4e444a99bf092583e12b71581ddd470a40cdfe2f487e76da82a94dcab6d1d82`，NSIS SHA-256 `9e48847e6209891ec7bc85214c66acf6955062fc2c6c3322556069b775f9f780`；保留既有 chunk、STATIC_VCRUNTIME 与 bundle-type 提示。未执行 Windows 原生交互、安装、DPI、读屏器或用户视觉认可。
+
+## 2026-11-02 · 菜单关闭焦点与复选框行内说明 0.4.13（历史实际执行）
 
 已隔离复现菜单关闭后 aria-expanded=false、几何不变，但浏览器将返回触发器的焦点判为 focus-visible，导致 ghost 残留键盘边框。修正按输入来源保留真实焦点，鼠标返回不画键盘边框/outline；Escape 与下一次键盘访问仍显示焦点指示。Checkbox 公开 descriptionLayout=inline 仅调整说明布局，默认 below 与描述/错误关联保持。
 

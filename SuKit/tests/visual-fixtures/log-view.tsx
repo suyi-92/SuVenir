@@ -5,7 +5,7 @@ import {Button,Dialog,IconButton,Inline,LogView,Page,Panel,ResizablePanels,Stack
 import '@mono-ui/core/styles.css';
 
 const params=new URLSearchParams(location.search);
-const entry=(n:number):LogEntry=>Object.freeze({id:`line-${n}`,timestamp:`T${String(n).padStart(4,'0')}`,level:(['debug','info','warning','error'] as const)[n%4]!,message:`日志 ${n} · 中文与 LongUnbrokenEnglishMessageThatMustWrapWithoutPageOverflow `.repeat(n%3===0?4:1)});
+const entry=(n:number):LogEntry=>Object.freeze({id:`line-${n}`,timestamp:`T${String(n).padStart(4,'0')}`,level:(['debug','info','progress','warning','error'] as const)[n%5]!,message:`日志 ${n} · 中文与 LongUnbrokenEnglishMessageThatMustWrapWithoutPageOverflow `.repeat(n%3===0?4:1)});
 const initial=Object.freeze(Array.from({length:80},(_,i)=>entry(i)));
 function LogContract(){
  const [entries,setEntries]=useState<readonly LogEntry[]>(params.has('empty')?[]:initial),[follow,setFollow]=useState(!params.has('paused'));

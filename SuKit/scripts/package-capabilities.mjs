@@ -2,14 +2,14 @@
 // silently be treated as the latest source merely because it is not 0.3.0.
 export function fixedReleaseLibraryBrand(version) {
   if (['0.2.0', '0.3.0', '0.4.0'].includes(version)) return 'Mono UI';
-  if (['0.4.1', '0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13'].includes(version)) return 'SuKit';
-  throw new Error(`Unsupported fixed release brand for version ${JSON.stringify(version)}. Expected exact 0.2.0, 0.3.0, 0.4.0, 0.4.1, 0.4.2, 0.4.3, 0.4.4, 0.4.5, 0.4.6, 0.4.7, 0.4.8, 0.4.9, 0.4.10, 0.4.11, 0.4.12 or 0.4.13.`);
+  if (['0.4.1', '0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.14'].includes(version)) return 'SuKit';
+  throw new Error(`Unsupported fixed release brand for version ${JSON.stringify(version)}. Expected exact 0.2.0, 0.3.0, 0.4.0, 0.4.1, 0.4.2, 0.4.3, 0.4.4, 0.4.5, 0.4.6, 0.4.7, 0.4.8, 0.4.9, 0.4.10, 0.4.11, 0.4.12, 0.4.13 or 0.4.14.`);
 }
 
 export function packageCapabilities({suppliedArchive, version}) {
   if (!suppliedArchive) return {
     capabilityScope: 'synthetic-current-source-through-round9',
-    panelFillCapabilities: true, workbenchSizingCapabilities: true, modelessDialogCapabilities: true, inlineCheckboxCapabilities: true,
+    panelFillCapabilities: true, workbenchSizingCapabilities: true, modelessDialogCapabilities: true, inlineCheckboxCapabilities: true, logToneCapabilities: true,
     round7Capabilities: true, round8Capabilities: true, round9Capabilities: true,
     consistencyCapabilities: true, compactLogCapabilities: true, logToolbarCapabilities: true, stablePathBusyCapabilities: true,
   };
@@ -73,6 +73,10 @@ export function packageCapabilities({suppliedArchive, version}) {
     round7Capabilities: true, round8Capabilities: true, round9Capabilities: true,
     consistencyCapabilities: true, compactLogCapabilities: true, logToolbarCapabilities: true, stablePathBusyCapabilities: true, panelFillCapabilities: true, workbenchSizingCapabilities: true,
   };
+  if (version === '0.4.14') return {
+    ...packageCapabilities({suppliedArchive:true,version:'0.4.13'}),
+    capabilityScope:'fixed-0.4.14-through-round9-and-log-tones',logToneCapabilities:true,
+  };
   if (version === '0.4.13') return {
     capabilityScope: 'fixed-0.4.13-through-round9-and-inline-checkbox',
     round7Capabilities:true,round8Capabilities:true,round9Capabilities:true,consistencyCapabilities:true,compactLogCapabilities:true,logToolbarCapabilities:true,stablePathBusyCapabilities:true,panelFillCapabilities:true,workbenchSizingCapabilities:true,modelessDialogCapabilities:true,inlineCheckboxCapabilities:true,
@@ -82,5 +86,5 @@ export function packageCapabilities({suppliedArchive, version}) {
     round7Capabilities: true, round8Capabilities: true, round9Capabilities: true,
     consistencyCapabilities: true, compactLogCapabilities: true, logToolbarCapabilities: true, stablePathBusyCapabilities: true, panelFillCapabilities: true, workbenchSizingCapabilities: true, modelessDialogCapabilities: true,
   };
-  throw new Error(`Unsupported supplied archive version ${JSON.stringify(version)}. This consumer supports fixed 0.3.0 (Rounds 1–6), fixed 0.4.0 (Rounds 1–9), fixed 0.4.1 (Rounds 1–9 and shared consistency), fixed 0.4.2 (with PathField refinements), fixed 0.4.3 (with scroll-area hover visibility), fixed 0.4.4 (with scrollbar-track hover visibility), fixed 0.4.5 (with compact LogView and tonal Notice close), fixed 0.4.6 (with LogView icon controls and actions), fixed 0.4.7 (with stable PathField busy feedback), fixed 0.4.8 (with centered Notice content and symmetric settings icon), fixed 0.4.9 (with opt-in filling Panels), fixed 0.4.10/0.4.11/0.4.12/0.4.13 (with workbench sizing and their exact later capabilities), or the no-argument current-source synthetic check.`);
+  throw new Error(`Unsupported supplied archive version ${JSON.stringify(version)}. This consumer supports fixed 0.3.0 (Rounds 1–6), fixed 0.4.0 (Rounds 1–9), fixed 0.4.1 (Rounds 1–9 and shared consistency), fixed 0.4.2 (with PathField refinements), fixed 0.4.3 (with scroll-area hover visibility), fixed 0.4.4 (with scrollbar-track hover visibility), fixed 0.4.5 (with compact LogView and tonal Notice close), fixed 0.4.6 (with LogView icon controls and actions), fixed 0.4.7 (with stable PathField busy feedback), fixed 0.4.8 (with centered Notice content and symmetric settings icon), fixed 0.4.9 (with opt-in filling Panels), fixed 0.4.10/0.4.11/0.4.12/0.4.13/0.4.14 (with workbench sizing and their exact later capabilities), or the no-argument current-source synthetic check.`);
 }

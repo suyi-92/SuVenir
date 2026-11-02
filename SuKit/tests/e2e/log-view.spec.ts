@@ -295,11 +295,25 @@ test('wide centered Dialog supports title dragging and stays bounded when the vi
  await page.keyboard.press('Escape');await expect(dialog).toHaveCount(0);await expect(button(page,'打开日志弹窗')).toBeFocused();
 });
 
-for(const theme of ['light','dark'])test(`compact level labels remain textual and use distinct tonal surfaces / ${theme}`,async({page})=>{
- await page.goto(fixture('compact'));await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
+for(const theme of ['light','dark'])for(const density of ['standard','compact'])test(`level rows have text, semantic surfaces and left markers / ${density} / ${theme}`,async({page})=>{
+ await page.goto(fixture(density==='compact'?'paused&compact':'paused'));await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
  const labels=region(page).locator('.ui-log-level');
- for(const label of ['调试','信息','警告','错误'])await expect(labels.filter({hasText:label}).first()).toBeVisible();
- const tones=await region(page).locator('.ui-log-entry').evaluateAll(rows=>rows.slice(0,4).map(row=>{const style=getComputedStyle(row.querySelector('.ui-log-level')!);return {color:style.color,background:style.backgroundColor};}));
- expect(new Set(tones.map(tone=>tone.background)).size).toBe(4);for(const tone of tones)expect(tone.background).not.toBe('rgba(0, 0, 0, 0)');
- await page.screenshot({path:test.info().outputPath(`level-tones-${theme}.png`)});
+ for(const label of ['调试','信息','进度','警告','错误'])await expect(labels.filter({hasText:label}).first()).toBeVisible();
+ const tones=await region(page).locator('.ui-log-entry').evaluateAll(rows=>rows.slice(0,5).map(row=>{
+  const style=getComputedStyle(row),label=getComputedStyle(row.querySelector('.ui-log-level')!);
+  return {background:style.backgroundColor,marker:style.borderLeftColor,width:style.borderLeftWidth,labelBorder:label.borderTopWidth,label:label.color};
+ }));
+ expect(new Set(tones.map(tone=>tone.background)).size).toBe(5);
+ for(const tone of tones){expect(tone.background).not.toBe('rgba(0, 0, 0, 0)');expect(tone.width).toBe('3px');expect(tone.labelBorder).toBe('1px');}
+ expect(await region(page).evaluate(element=>element.scrollWidth<=element.clientWidth+1)).toBe(true);
+ await page.screenshot({path:test.info().outputPath(`level-rows-${density}-${theme}.png`)});
+});
+
+test('forced colors keeps textual levels and visible row boundaries',async({page})=>{
+ await page.emulateMedia({forcedColors:'active'});await page.goto(fixture('paused&compact'));
+ for(const level of ['debug','info','progress','warning','error']){
+  const row=region(page).locator(`[data-level=${level}]`).first();
+  expect(await row.evaluate(element=>getComputedStyle(element).borderLeftWidth)).toBe('3px');
+  await expect(row.locator('.ui-log-level')).not.toHaveText('');
+ }
 });

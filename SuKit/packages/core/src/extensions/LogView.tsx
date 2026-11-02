@@ -6,7 +6,7 @@ import {bindScrollArea} from '../scroll-area.js';
 export interface LogEntry {
  id:string;
  timestamp:string;
- level:'debug'|'info'|'warning'|'error';
+ level:'debug'|'info'|'progress'|'warning'|'error';
  message:string;
 }
 export interface LogViewProps {
@@ -27,7 +27,7 @@ interface Anchor {id:string;offset:number}
 interface Viewport {anchor:Anchor|null;ids:readonly string[];nearBottom:boolean;scrollTop:number}
 interface State {readingHold:boolean}
 const bottomTolerance=4;
-const levelLabel:Record<LogEntry['level'],string>={debug:'调试',info:'信息',warning:'警告',error:'错误'};
+const levelLabel:Record<LogEntry['level'],string>={debug:'调试',info:'信息',progress:'进度',warning:'警告',error:'错误'};
 function invalidIds(entries:readonly LogEntry[]){
  const ids=new Set<string>();
  for(const entry of entries){if(typeof entry.id!=='string'||entry.id.length===0||ids.has(entry.id))return true;ids.add(entry.id);}
