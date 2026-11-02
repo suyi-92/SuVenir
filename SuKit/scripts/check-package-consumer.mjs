@@ -62,7 +62,7 @@ try{
   await write(archive+'.json',meta);archives.push({archive,meta});
  }
  }
- const {capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities=false,logToolbarCapabilities=false,stablePathBusyCapabilities=false,panelFillCapabilities=false,workbenchSizingCapabilities=false}=packageCapabilities({suppliedArchive,version:versions[0]});
+ const {capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities=false,logToolbarCapabilities=false,stablePathBusyCapabilities=false,panelFillCapabilities=false,workbenchSizingCapabilities=false,modelessDialogCapabilities=false}=packageCapabilities({suppliedArchive,version:versions[0]});
  console.log(`Consumer capability scope: ${capabilityScope}`);
  await fs.mkdir(path.join(consumer,'src'),{recursive:true});await fs.mkdir(path.join(consumer,'vendor'),{recursive:true});
  // Current source and exact fixed 0.4.1 share this contract; older archives do not.
@@ -102,6 +102,7 @@ const spinner:SpinnerProps={label:'包内内容加载中',size:'sm'},progress:Pr
 const toastComponent:React.ComponentType<ToastProps>=Toast;if(typeof toastComponent!=='function')throw new Error('Missing public Toast export');
 function Feedback(){const {toast,dismiss}:ToastApi=useToast(),last=useRef('');return <Stack gap={4}><Spinner {...spinner}/><Progress {...progress}/><Progress label="包内未知进度" value={null}/><Button loading size="sm">包内加载按钮</Button><Button onClick={()=>{last.current=toast('包内短通知',toastOptions);toast('包内短通知',toastOptions);}}>包内发送通知</Button><Button onClick={()=>{for(let index=1;index<=4;index++)toast('包内连续通知 '+index);}}>包内连续通知</Button><Button onClick={()=>dismiss(last.current)}>包内接口关闭通知</Button></Stack>;}
 ${panelFillCapabilities ? `function PanelFillSample(){const fill:NonNullable<React.ComponentProps<typeof Panel>['fill']>=true;return <div data-panel-fill-consumer style={{display:'grid',gridTemplateColumns:'repeat(2,minmax(0,1fr))',alignItems:'stretch',gap:20}}><Panel fill={fill} title="包内填充配置" footer={<Button>包内配置动作</Button>}><Stack gap={4}><Text>第一行完整配置。</Text><Text>第二行完整配置。</Text><Text>第三行完整配置。</Text></Stack></Panel><section style={{display:'grid',minWidth:0}}><Panel fill={fill} title="包内填充进度" footer={<Button>包内进度动作</Button>}><Text>短摘要。</Text></Panel></section></div>;}` : 'function PanelFillSample(){return null;}'}
+${modelessDialogCapabilities ? `function ModelessSample(){const [open,setOpen]=useState(false),[runs,setRuns]=useState(0);return <Stack><Button onClick={()=>setOpen(true)}>打开包内参数工具</Button><Button onClick={()=>setRuns(n=>n+1)}>包内工作区动作</Button><output aria-label="包内工具求解次数">{runs}</output><Dialog modal={false} draggable size="wide" open={open} onOpenChange={setOpen} title="包内参数工具" description="非模态工具与主区共享一个页面。"><TextField label="包内工具线程" defaultValue="24"/><DropdownMenu trigger={<IconButton label="包内工具菜单" icon="more"/>} items={[{id:'read',label:'包内工具检查',onSelect:()=>{}}]}/></Dialog></Stack>;}` : 'function ModelessSample(){return null;}'}
 ${workbenchSizingCapabilities ? `function SizingSample(){const [open,setOpen]=useState(false);return <><div data-page-fill-host style={{height:280}}><Page fill><div style={{flex:1}}>包内满高页面</div></Page></div><LogView viewportHeight={410} label="包内尺寸日志" streamKey="sizing" follow={false} onFollowChange={()=>{}} entries={[{id:"info",timestamp:"10:00",level:"info",message:"信息日志"},{id:"warning",timestamp:"10:01",level:"warning",message:"警告日志"},{id:"error",timestamp:"10:02",level:"error",message:"错误日志"}]} density="compact"/><Button onClick={()=>setOpen(true)}>打开包内宽弹窗</Button><Dialog open={open} onOpenChange={setOpen} title="包内宽弹窗" size="wide" draggable><Text>宽表单内容保留视口边界。</Text></Dialog></>;}` : 'function SizingSample(){return null;}'}
 function NoticeSample(){const [visible,setVisible]=useState(true),[requests,setRequests]=useState(0);
 const notice:NoticeProps={tone:'info',title:'包内可关闭提示',children:'等待使用者手动关闭，不随通知计时消失。',dismissLabel:'关闭包内可关闭提示',onDismiss:()=>setVisible(false)};
@@ -180,7 +181,7 @@ return <Page narrow><Panel title="隔离真实包消费测试（非完整应用�
 <ContextMenu label={contextLabel} items={contextItems} trigger={<div tabIndex={0} aria-label="包内右键区域"><Text>在此右键或使用菜单键</Text></div>}/>
 <Feedback/>
 <NoticeSample/>
-<PanelFillSample/><SizingSample/>
+<PanelFillSample/><SizingSample/><ModelessSample/>
 <SortingSample/>
 <PaginationSample/>
 <NumericSample/>
@@ -480,6 +481,22 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
    const progress=page.getByRole('progressbar',{name:'包内确定进度',exact:true});assert.equal(await progress.getAttribute('aria-valuenow'),'25');assert.equal(await progress.getAttribute('aria-valuemax'),'50');assert.equal(await progress.getAttribute('aria-valuetext'),'50%');assert.equal(await page.getByRole('progressbar',{name:'包内未知进度'}).getAttribute('aria-valuenow'),null);
    const loading=page.getByRole('button',{name:'包内加载按钮',exact:true});assert.equal(await loading.isDisabled(),true);assert.equal(await loading.getAttribute('aria-busy'),'true');assert.equal(await loading.getByRole('status').count(),0);
    await page.clock.pauseAt(new Date(await page.evaluate(()=>Date.now()+1000)));
+   if(modelessDialogCapabilities){
+    await page.getByRole('button',{name:'打开包内参数工具',exact:true}).click();
+    const tool=page.getByRole('dialog',{name:'包内参数工具',exact:true,includeHidden:true});
+    await tool.waitFor({state:'visible'});assert.equal(await tool.getAttribute('aria-modal'),'false');
+    assert.notEqual(await page.locator('body').evaluate(node=>getComputedStyle(node).pointerEvents),'none');
+    const previousRuns=Number(await page.getByLabel('包内工具求解次数').textContent());
+    const outside=page.getByRole('button',{name:'包内工作区动作',exact:true});await outside.evaluate(node=>node.scrollIntoView({block:'start'}));await outside.click();
+    assert.equal(await page.getByLabel('包内工具求解次数').textContent(),String(previousRuns+1));assert.equal(await tool.isVisible(),true);
+    await page.keyboard.press('Escape');assert.equal(await tool.isVisible(),true);
+    await tool.getByRole('textbox',{name:'包内工具线程'}).fill('12');
+    const trigger=tool.getByRole('button',{name:'包内工具菜单',exact:true,includeHidden:true});await trigger.click();
+    assert.equal(await trigger.getAttribute('aria-expanded'),'true');assert.equal(await trigger.getAttribute('data-ui-popup-trigger'),'');
+    assert.notEqual(await trigger.evaluate(node=>getComputedStyle(node).backgroundColor),'rgba(0, 0, 0, 0)');
+    await page.keyboard.press('Escape');await tool.getByRole('button',{name:'关闭弹窗',exact:true}).click();await tool.waitFor({state:'detached'});
+    records.push({label:`browser-${label}-${theme}-modeless-dialog-and-expanded-trigger`,status:'passed'});
+   }
    if(workbenchSizingCapabilities){
     await page.clock.resume();
     const log=page.getByRole('region',{name:'包内尺寸日志',exact:true});assert.equal(await log.evaluate(element=>element.getBoundingClientRect().height),410);
@@ -532,7 +549,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
   const templateResult=await checkTemplateConsumer({archive:archives[0].archive,npmCli,expectedLibraryBrand:'SuKit'});
   records.push({label:'full-template-consumer',status:templateResult.status,result:path.join(templateResult.base,'output/template-result.json'),version:templateResult.version});
  }
- await write(path.join(out,'package-result.json'),{status:'passed',mode:suppliedArchive?'supplied-archive':'synthetic-a-b',capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities,logToolbarCapabilities,stablePathBusyCapabilities,panelFillCapabilities,workbenchSizingCapabilities,base,consumer,archives,records,protectedFilesUnchanged:true,note:suppliedArchive
+ await write(path.join(out,'package-result.json'),{status:'passed',mode:suppliedArchive?'supplied-archive':'synthetic-a-b',capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities,logToolbarCapabilities,stablePathBusyCapabilities,panelFillCapabilities,workbenchSizingCapabilities,modelessDialogCapabilities,base,consumer,archives,records,protectedFilesUnchanged:true,note:suppliedArchive
   ?`Final supplied archive ${path.basename(suppliedArchive)} (${versions[0]}, SHA-256 ${archives[0].meta.sha256}) installed without source alias; ${round9Capabilities?'TaskList/LogView/TreeView/PathField/ResizablePanels and all prior public API fixtures':'fixed 0.3.0 Tabs/ConfirmDialog and all prior public API fixtures; PathField/ResizablePanels/TreeView/TaskList/LogView explicitly outside this archive scope'}${consistencyCapabilities?'; 0.4.1 shared consistency fixture compiled and checked in both themes':''}, runtime uiVersion, exact vendor dependency, lockfile resolved/integrity and SHA-256 checked. Full template and historical release rollback are separate checks.`
   :'Two isolated test versions of the current source through Round 9, shared consistency, TaskList/LogView/TreeView/PathField/ResizablePanels and all prior public API fixtures, and full template generation/install/browser check; no official release or historical rollback claim.'});
  console.log(`PASS ${suppliedArchive?'supplied tgz public API consumption':'real tgz install → upgrade → rollback'}; results: ${path.join(out,'package-result.json')}`);

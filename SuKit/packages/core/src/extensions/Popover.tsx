@@ -28,7 +28,7 @@ export function Popover({trigger,open:requestedOpen,onOpenChange,title,descripti
  },[open]);
  const props=trigger.props as ButtonProps;
  return <PopoverPrimitive.Root modal={false} open={open} onOpenChange={changeOpen}>
-  <PopoverPrimitive.Trigger asChild ref={triggerRef} disabled={props.disabled||props.loading} onClick={()=>{outside.current=false;}}>{trigger}</PopoverPrimitive.Trigger>
+  <PopoverPrimitive.Trigger asChild ref={triggerRef} data-ui-popup-trigger="" disabled={props.disabled||props.loading} onClick={()=>{outside.current=false;}}>{trigger}</PopoverPrimitive.Trigger>
   {active&&<PresentationScopeContext.Provider value={scope}><PopoverPrimitive.Portal><PopoverPrimitive.Content ref={bindContent} className="ui-popover" data-ui-popover-content="" aria-modal={false} inert={!open}
    side={side} align={align} sideOffset={6} collisionPadding={12}
    onFocusCapture={()=>{outside.current=false;}} onPointerDownCapture={()=>{outside.current=false;}}

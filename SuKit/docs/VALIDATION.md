@@ -1,5 +1,17 @@
 ﻿# 当前验证状态
 
+## 2026-11-02 · 非模态参数工具与浮层入口 0.4.12（最新实际执行）
+
+兼容新增公开 `Dialog modal?: boolean`，默认 true 保持。顶层 false 无遮罩/背景锁/焦点陷阱，点击外部保持打开；Escape 仅在工具仍拥有焦点时关闭，关闭不抢主区新焦点。真实模态祖先内继续按模态呈现，保留父级边界；原生跨窗口由消费宿主负责。DropdownMenu、Popover、SelectField 与 Combobox 展开期间保留入口选中状态，关闭恢复原变体，primary/danger、错误、禁用、加载与键盘指示保持。
+
+- 类型检查、严格归属、Node **147/147** 与组件构建/包内 **29** 个链接检查通过；新增 **24/24** 明暗回归、包含新增项的相关默认模态/Confirm/Select/Popover/Combobox/拖动回归 **162/162** 通过。[浏览器日志](../.local/popup-trigger-20261102/output/related-e2e.log)、[浅色入口](../.local/popup-trigger-20261102/output/menu-light.png)、[深色入口](../.local/popup-trigger-20261102/output/menu-dark.png)；两张截图均实际读取复核。
+- 本地正式 [0.4.12 归档](../releases/mono-ui-core-0.4.12.tgz) 与元数据不可变生成，SHA-256 `870a84ee857cebe693a0b23e9945de59df0b3dd559aca01ebaaacc8c30539083`；[发布日志](../.local/popup-trigger-20261102/output/release.log)。未覆盖旧归档、联系公共注册表或打标签。发布后仅补充源码版本说明中的历史时点和当前消费示例，固定包规范快照不回写。
+- 最终固定包实际安装、公开类型/生产构建、版本/vendor/lock/哈希、既有明暗合同及新非模态工具/展开入口消费通过：[结果](../.local/package-consumer-R43FiR/output/package-result.json)、[日志](../.local/popup-trigger-20261102/output/package-consumer-final.log)。首次新增消费断言因查询链未包含被模态菜单 aria-hidden 的父 dialog 而超时；修正测试查询与跨主题计数后复验同一归档，组件源码和发布字节未改。
+- 最终包三类完整模板生成、安装、verify、归属和浏览器消费通过：[结果](../.local/template-consumer-TTr3mE/output/template-result.json)、[日志](../.local/popup-trigger-20261102/output/template.log)。本次未重跑真实历史版本升级回退，精确能力门禁及旧发布物保留；0.4.11 的历史回退证据不冒充本次执行。
+- 正式 Windows [EXE](../apps/ui-lab/src-tauri/target/release/sukit.exe) 与 NSIS 构建退出 **0**，[构建日志](../.local/popup-trigger-20261102/output/desktop-build.log)。EXE SHA-256 `e1b8610904b54b50922dc09f13f0b979c6e4126393b3f21819b521c1e1c083af`，NSIS `a6da80e1794b6ef8895462a187ef17a961aeab81ca904c1dc118acfbc31ad859`。保留既有大 chunk、STATIC_VCRUNTIME 与 bundle-type 提示，实际打包成功。
+
+未执行 Windows 原生拖动、DPI、读屏器或安装验收。浏览器与构建不等于用户视觉批准，仍为 `pending-review`；SuForma 的原生独立工具窗、应用状态与最终部署由其自身验证。
+
 ## 2026-11-02 · 工作区尺寸与日志辨识 0.4.11（最新实际执行）
 
 兼容新增 `Dialog size="wide"`、`Page fill` 与 `LogView viewportHeight`；宽弹窗仍受视口限制，填充页面不裁切长内容，日志高度变化保留阅读锚点、跟随与外部焦点。紧凑日志的调试、信息、警告和错误使用有文字的语义浅底标记。0.4.11 将拖动原生说明限定到标题/说明文字块，关闭按钮不再继承拖动提示，原标题区拖动事件保持。

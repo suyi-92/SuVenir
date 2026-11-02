@@ -1,4 +1,4 @@
-# Combobox
+﻿# Combobox
 
 状态：纳入 0.3.0，视觉草案待确认；固定 0.2.0 归档不包含此能力。
 
@@ -51,3 +51,5 @@ compositionstart/end、isComposing、229 兼容路径下 Enter 不选择/提交�
 Lab“组件实验室 → 输入与搜索 → 本地项目选择”使用真实表单、NumberField 与 ActionButton，并在公共 Dialog 中复用。专项定义在 `tests/e2e/combobox.spec.ts` 和 `combobox-lab.spec.ts`，当前源码真实 tgz 的公开类型、CSS、表单/Dialog 消费纳入 test:package；实际结果见工程 VALIDATION.md。
 
 语义与交互参考 [WAI-ARIA Combobox 模式](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/)、[可编辑示例](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/examples/combobox-autocomplete-list/) 与 [Radix Popover 官方文档](https://www.radix-ui.com/primitives/docs/components/popover)。示例允许任意文本的行为不用于本组件，生产实现仅能选择已有选项。
+
+0.4.12 起，候选展开期间输入框与展开按钮保留选中背景；关闭后恢复输入表面。aria-expanded 仍表示实际展开状态，错误、禁用和键盘焦点边框优先。

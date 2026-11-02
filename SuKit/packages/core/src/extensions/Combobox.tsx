@@ -145,7 +145,7 @@ export function Combobox({value,onValueChange,options,size='md',disabled=false,n
      {clearable&&value!==null&&<IconButton size="sm" icon="close" label={`清除${field.label}选择`} disabled={disabled}
       onPointerDown={event=>{if(event.button===0)event.preventDefault();}} onClick={()=>{request(null);input.current?.focus({preventScroll:true});}}/>}
      <IconButton size="sm" icon="chevron" tabIndex={-1} label={`${expanded?'收起':'展开'}${field.label}候选`} disabled={disabled}
-      aria-expanded={expanded} aria-controls={expanded?listId:undefined}
+      aria-expanded={expanded} aria-controls={expanded?listId:undefined} data-ui-popup-trigger=""
       onPointerDown={event=>{if(event.button===0)event.preventDefault();}}
       onClick={()=>{if(expanded)close();else show();input.current?.focus({preventScroll:true});}}/>
     </span>

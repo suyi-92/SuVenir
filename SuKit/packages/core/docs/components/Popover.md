@@ -1,4 +1,4 @@
-# Popover
+﻿# Popover
 
 状态：纳入 0.3.0；视觉草案待确认。已有 0.2.0 固定归档不包含此组件。
 
@@ -48,3 +48,5 @@ const [visible,setVisible]=useState(true);
 Lab“提示与浮层”和“所有项目 → 显示列”展示真实组合。正式浏览器契约在 `tests/e2e/popover.spec.ts`，列表组合在 `project-columns.spec.ts`；当前源码隔离测试包的类型、CSS、交互与嵌套验证纳入 `test:package`，没有用旧归档代替。
 
 基础行为参考 [Radix Popover 官方文档](https://www.radix-ui.com/primitives/docs/components/popover)，安装依赖以精确锁定的 1.3.1 为准。浏览器结果不代表 Windows WebView2、输入法或读屏器人工验收。
+
+0.4.12 起，已接受 open=true 时触发按钮持续使用选中背景与边框；外部焦点或父级拒绝关闭不会提前清除。关闭后恢复原有变体，禁用、加载和键盘焦点指示保留。

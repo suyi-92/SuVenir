@@ -43,6 +43,9 @@ p,h1,h2,h3,pre { margin:0; }
 .ui-button[data-variant=danger] { --button-bg:var(--ui-danger-bg); --button-fg:var(--ui-danger); --button-border:transparent; --button-hover:var(--ui-danger-hover); --button-pressed:var(--ui-danger-pressed); box-shadow:none; }
 .ui-button[data-variant=danger][data-emphasis=subtle] { --button-bg:transparent; }
 .ui-button:disabled:not([data-loading]) { background:var(--ui-disabled-bg); color:var(--ui-disabled-text); border-color:var(--ui-disabled-border); box-shadow:none; }
+/* Expanded popup triggers remain selected even while focus moves into their layer. */
+.ui-button[data-ui-popup-trigger][aria-expanded=true]:not(:disabled):not([data-loading]) { --button-bg:var(--button-pressed); --button-hover:var(--button-pressed); }
+.ui-button[data-ui-popup-trigger][aria-expanded=true][data-variant=ghost]:not(:disabled):not([data-loading]) { --button-fg:var(--ui-text); --button-border:var(--ui-border-strong); }
 .ui-button[data-loading] { cursor:wait; }
 .ui-button[data-loading] .ui-button-content { opacity:0; }
 .ui-button[data-size=sm] { height:var(--ui-control-sm); padding:0 9px; }
@@ -121,6 +124,7 @@ p,h1,h2,h3,pre { margin:0; }
 .ui-input:not(.ui-select):focus,.ui-select:focus-visible:not([data-pointer-focus]),.ui-select[data-state=open] { outline:none; border-color:var(--ui-field-focus-border); box-shadow:var(--ui-field-ring) var(--ui-field-halo); }
 .ui-input[aria-invalid=true],.ui-input[aria-invalid=true]:hover { border-color:var(--ui-danger); }
 .ui-input[aria-invalid=true]:not(.ui-select):focus,.ui-select[aria-invalid=true]:focus-visible:not([data-pointer-focus]),.ui-select[aria-invalid=true][data-state=open] { border-color:var(--ui-danger); box-shadow:var(--ui-field-ring) var(--ui-field-error-halo); }
+.ui-select[data-state=open]:not(:disabled):not([data-disabled]),.ui-combobox-input[aria-expanded=true]:not(:disabled) { background:var(--ui-selected); }
 .ui-input[readonly] { background:var(--ui-field-readonly-bg); }
 .ui-input:disabled,.ui-input[data-disabled] { cursor:not-allowed; color:var(--ui-disabled-text); background:var(--ui-disabled-bg); border-color:var(--ui-disabled-border); box-shadow:none; opacity:1; }
 .ui-input:disabled::placeholder { color:var(--ui-disabled-text); }
@@ -706,6 +710,7 @@ p,h1,h2,h3,pre { margin:0; }
   .ui-choice-control:disabled { color:GrayText; border-color:GrayText; }
   .ui-checkbox:where([data-state=checked],[data-state=indeterminate]),.ui-radio-dot { forced-color-adjust:none; background:Highlight; color:HighlightText; border-color:Highlight; }
   .ui-button:focus-visible,.ui-input:not(.ui-select):focus,.ui-select:focus-visible:not([data-pointer-focus]),.ui-select[data-state=open],.ui-input[aria-invalid=true]:not(.ui-select):focus,.ui-select[aria-invalid=true]:focus-visible:not([data-pointer-focus]),.ui-select[aria-invalid=true][data-state=open],.ui-toggle input:focus-visible+.ui-toggle-track { outline:2px solid Highlight; outline-offset:1px; box-shadow:none; }
+  .ui-button[data-ui-popup-trigger][aria-expanded=true]:not(:disabled) { border-color:Highlight; outline:1px solid Highlight; outline-offset:0; }
   .ui-input[aria-invalid=true] { border-color:Mark; }
   .ui-select-item[data-highlighted]:not([data-disabled]) { outline:1px solid Highlight; background:Highlight; color:HighlightText; }
   .ui-combobox-option[data-highlighted]:not([aria-disabled=true]) { outline:1px solid Highlight; background:Highlight; color:HighlightText; }

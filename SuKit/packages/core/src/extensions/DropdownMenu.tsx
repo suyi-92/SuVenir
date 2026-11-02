@@ -45,7 +45,7 @@ export function DropdownMenu({trigger,items,tooltip,side='bottom',align='end',op
   return()=>{if(closeTimer.current!==undefined)clearTimeout(closeTimer.current);};
  },[controlledOpen]);
  const triggerProps=trigger.props as ButtonProps;
- const button=<MenuPrimitive.Trigger ref={triggerRef} asChild disabled={triggerProps.disabled||triggerProps.loading}
+ const button=<MenuPrimitive.Trigger ref={triggerRef} asChild data-ui-popup-trigger="" disabled={triggerProps.disabled||triggerProps.loading}
   onFocus={event=>{
    if(returningFocus.current){returningFocus.current=false;event.preventDefault();}
   }}>{trigger}</MenuPrimitive.Trigger>;
