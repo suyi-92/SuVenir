@@ -259,3 +259,47 @@ for(const theme of ['light','dark'])test(`icon toolbar actions wrap locally and 
  await button(page,'暂停跟随').hover();await expect(page.getByRole('tooltip')).toHaveText('暂停跟随');
  await page.screenshot({path:test.info().outputPath(`icon-toolbar-${theme}.png`)});
 });
+
+
+test('public viewportHeight follows valid caller sizing without changing paused anchors or focus',async({page})=>{
+ await page.goto(fixture('paused&compact&height=410'));
+ await expect.poll(()=>region(page).evaluate(element=>element.getBoundingClientRect().height)).toBe(410);
+ await wheel(page,900);const reading=(await anchor(page))!;
+ const outside=page.getByLabel('日志外字段',{exact:true});await outside.fill('保留外部焦点');
+ await retained(page,'增高日志视口');
+ await expect.poll(()=>region(page).evaluate(element=>element.getBoundingClientRect().height)).toBe(520);
+ await expectAnchor(page,reading);await expect(outside).toBeFocused();
+ await retained(page,'缩短日志视口');
+ await expect.poll(()=>region(page).evaluate(element=>element.getBoundingClientRect().height)).toBe(240);
+ await expectAnchor(page,reading);await expect(outside).toBeFocused();await expect(requests(page)).toHaveText('[]');
+});
+
+for(const value of ['', '0','-20','Infinity','NaN'])test(`viewportHeight ${JSON.stringify(value)} retains safe default sizing`,async({page})=>{
+ await page.goto(fixture(value===''?'':`height=${value}`));
+ await expect.poll(()=>region(page).evaluate(element=>element.getBoundingClientRect().height)).toBe(320);
+ await expectBottom(page);await expect(requests(page)).toHaveText('[]');
+});
+
+test('wide centered Dialog supports title dragging and stays bounded when the viewport narrows',async({page})=>{
+ await page.goto(fixture('dialog&wide'));await button(page,'打开日志弹窗').click();
+ const dialog=page.getByRole('dialog',{name:'日志组合弹窗',exact:true});await expect(dialog).toBeVisible();
+ await dialog.evaluate(async element=>{await Promise.all(element.getAnimations().map(animation=>animation.finished.catch(()=>{})));});
+ const before=(await dialog.boundingBox())!;expect(before.width).toBe(800);
+ const header=(await dialog.locator('header').first().boundingBox())!,x=header.x+70,y=header.y+25;
+ await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+60,y+30,{steps:6});await page.mouse.up();
+ await expect.poll(async()=>(await dialog.boundingBox())!.x).toBeCloseTo(before.x+60,0);
+ await page.setViewportSize({width:620,height:700});
+ await expect.poll(async()=>{const box=(await dialog.boundingBox())!;return Math.min(box.x,box.y,620-box.x-box.width,700-box.y-box.height);}).toBeGreaterThanOrEqual(-1);
+ expect((await dialog.boundingBox())!.width).toBe(580);
+ await expect(dialog.getByRole('button',{name:'关闭弹窗',exact:true})).toBeInViewport();
+ await page.keyboard.press('Escape');await expect(dialog).toHaveCount(0);await expect(button(page,'打开日志弹窗')).toBeFocused();
+});
+
+for(const theme of ['light','dark'])test(`compact level labels remain textual and use distinct tonal surfaces / ${theme}`,async({page})=>{
+ await page.goto(fixture('compact'));await page.evaluate(theme=>document.documentElement.dataset.theme=theme,theme);
+ const labels=region(page).locator('.ui-log-level');
+ for(const label of ['调试','信息','警告','错误'])await expect(labels.filter({hasText:label}).first()).toBeVisible();
+ const tones=await region(page).locator('.ui-log-entry').evaluateAll(rows=>rows.slice(0,4).map(row=>{const style=getComputedStyle(row.querySelector('.ui-log-level')!);return {color:style.color,background:style.backgroundColor};}));
+ expect(new Set(tones.map(tone=>tone.background)).size).toBe(4);for(const tone of tones)expect(tone.background).not.toBe('rgba(0, 0, 0, 0)');
+ await page.screenshot({path:test.info().outputPath(`level-tones-${theme}.png`)});
+});

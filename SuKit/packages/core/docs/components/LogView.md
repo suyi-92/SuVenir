@@ -4,13 +4,15 @@
 
 ## 数据与边界
 
-`LogEntry` 为 `{id, timestamp, level, message}`，其中 `level` 是 `debug | info | warning | error`。`timestamp` 原文显示，顺序沿用 `entries`。公开 `LogViewProps` 包含必填 `label`、`streamKey`、`entries: readonly LogEntry[]`、`follow`、`onFollowChange`，可选 `discardedCount`、`emptyMessage`、`density?: 'standard' | 'compact'`、`followControl?: 'text' | 'icon'`、`actions?: ReactNode`。不开放任意 `className/style`，不解析时间、HTML、ANSI、链接或终端命令。
+`LogEntry` 为 `{id, timestamp, level, message}`，其中 `level` 是 `debug | info | warning | error`。`timestamp` 原文显示，顺序沿用 `entries`。公开 `LogViewProps` 包含必填 `label`、`streamKey`、`entries: readonly LogEntry[]`、`follow`、`onFollowChange`，可选 `discardedCount`、`emptyMessage`、`density?: 'standard' | 'compact'`、`followControl?: 'text' | 'icon'`、`actions?: ReactNode`、`viewportHeight?: number`。不开放任意 `className/style`，不解析时间、HTML、ANSI、链接或终端命令。
 
 同一 `streamKey` 内 ID 必须稳定、唯一且非空；不同流可以复用 ID。过滤和裁剪不能重新编号。输入无效时显示“日志数据无效”，不渲染冲突条目、不请求清理、不改写调用方日志；修正数据后恢复，诊断仅在进入无效状态时输出一次。正文保留换行，长词局部换行。
 
 应用负责生成、过滤、清空、持久化、复制与有界缓存。组件渲染全部给定条目，只保存 ID/偏移等视口信息，不暗存被裁剪日志、不再加显示窗口裁剪。要求传入有界数据；Lab 与验收的代表规模为每流最近 500 条，不承诺无限日志性能。摘要只显示当前 `entries.length` 与传入的容量丢弃数，不猜测过滤前数量。
 
-`density` 默认 `standard`，保留原有两行元数据/正文及分割线。需要连续阅读转换日志时显式选择 `compact`：时间、级别与等宽正文同行，长消息仍局部换行，不使用每行分割线；级别保留文字并用语义色区分。紧凑工具栏将跟随状态与条数排成一行，容量丢弃为 0 时不重复显示该项。两种密度共用 320px 视口、同一条目 ID、跟随和阅读锚点规则，密度仅改变排版，不过滤或删改正文，也不扩大缓存。
+`density` 默认 `standard`，保留原有两行元数据/正文及分割线。需要连续阅读转换日志时显式选择 `compact`：时间、级别与等宽正文同行，长消息仍局部换行，不使用每行分割线；级别保留文字并用语义色区分。紧凑工具栏将跟随状态与条数排成一行，容量丢弃为 0 时不重复显示该项。0.4.10 的紧凑级别保留文字，并使用调试中性、信息强调、警告和错误语义浅底标记，明暗主题同构，不只依赖颜色识别。两种密度共用默认 320px 视口、同一条目 ID、跟随和阅读锚点规则，密度仅改变排版，不过滤或删改正文，也不扩大缓存。
+
+`viewportHeight` 自 0.4.10 起指定正文阅读区的 CSS px 高度；仅接受正有限数，省略、非正、NaN 或 Infinity 均使用 320px。工具栏不计入该高度。调用方按自有布局计算可用高度，组件不测量其他窗口区域、不设置外层布局；改变高度复用原阅读锚点与跟随规则，不发送跟随请求或移动焦点。
 
 ## 跟随和阅读暂停
 
@@ -39,7 +41,7 @@
 
 ## 可访问与组合
 
-正文使用有 `label` 名称、可 Tab 聚焦的 `role="region"`，高度 320px、局部滚动。工具栏位于滚动区外；只有本区域滚动，不调用 `focus` 或滚动外层 Page。状态、时间与级别均有文字；正文没有隐式 live、逐行 alert 或 `role="log"` 的高频播报。任务离散结果由应用的一处稳定 `role="status"` 统一宣布，复制成功由 Toast 反馈。
+正文使用有 `label` 名称、可 Tab 聚焦的 `role="region"`，默认高度 320px（可通过 `viewportHeight` 明确调整）、局部滚动。工具栏位于滚动区外；只有本区域滚动，不调用 `focus` 或滚动外层 Page。状态、时间与级别均有文字；正文没有隐式 live、逐行 alert 或 `role="log"` 的高频播报。任务离散结果由应用的一处稳定 `role="status"` 统一宣布，复制成功由 Toast 反馈。
 
 ```tsx
 import {LogView, type LogEntry} from '@mono-ui/core';

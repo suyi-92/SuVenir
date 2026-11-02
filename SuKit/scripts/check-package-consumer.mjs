@@ -11,6 +11,9 @@ import {checkRound9Consumer} from './package-consumer-round9.mjs';
 import {checkConsistencyConsumer} from './package-consumer-consistency.mjs';
 import {packageCapabilities} from './package-capabilities.mjs';
 const npmCli=process.env.npm_execpath;
+const previewPort=Number(process.env.SUKIT_CONSUMER_PORT??5186);
+if(!Number.isInteger(previewPort)||previewPort<1024||previewPort>65535)throw new Error('SUKIT_CONSUMER_PORT must be an integer from 1024 to 65535.');
+const previewUrl=`http://127.0.0.1:${previewPort}`;
 if(process.argv.length>3)throw new Error('Usage: npm run test:package -- [path/to/mono-ui-core-X.Y.Z.tgz]');
 const suppliedArchive=process.argv[2]?path.resolve(process.argv[2]):null;
 if(!npmCli||!path.isAbsolute(npmCli))throw new Error('Run this check with npm run test:package.');
@@ -59,7 +62,7 @@ try{
   await write(archive+'.json',meta);archives.push({archive,meta});
  }
  }
- const {capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities=false,logToolbarCapabilities=false,stablePathBusyCapabilities=false,panelFillCapabilities=false}=packageCapabilities({suppliedArchive,version:versions[0]});
+ const {capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities=false,logToolbarCapabilities=false,stablePathBusyCapabilities=false,panelFillCapabilities=false,workbenchSizingCapabilities=false}=packageCapabilities({suppliedArchive,version:versions[0]});
  console.log(`Consumer capability scope: ${capabilityScope}`);
  await fs.mkdir(path.join(consumer,'src'),{recursive:true});await fs.mkdir(path.join(consumer,'vendor'),{recursive:true});
  // Current source and exact fixed 0.4.1 share this contract; older archives do not.
@@ -86,7 +89,7 @@ try{
  await write(path.join(consumer,'vite.config.ts'),`import {defineConfig} from 'vite';import react from '@vitejs/plugin-react';export default defineConfig({plugins:[react()],base:'./',build:{target:'es2022'}});\n`);
  await write(path.join(consumer,'index.html'),'<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"/><title>隔离真实包消费测试（非完整应用）</title></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>');
  await write(path.join(consumer,'src/main.tsx'),`import React,{StrictMode,useRef,useState} from 'react';import {createRoot} from 'react-dom/client';
-import {Accordion,ActionButton,Badge,Button,Checkbox,Collapsible,Combobox,ConfirmDialog,ContextMenu,DataTable,Dialog,DropdownMenu,IconButton,Notice,NumberField,Page,Pagination,Panel,Popover,Progress,RadioGroup,SelectField,Skeleton,Slider,Spinner,Stack,Tabs,Text,TextField,ThemeProvider,ThemeToggle,Toast,ToastProvider,Tooltip,TooltipProvider,useToast,uiVersion,type AccordionItem,type AccordionProps,type CollapsibleProps,type Column,type ComboboxOption,type ComboboxProps,type ConfirmDialogProps,type DataTableProps,type DataTableSort,type DataTableSorting,type PaginationProps,type PopoverProps,type SelectFieldProps,type CheckboxProps,type CheckboxState,type RadioGroupProps,type TabsItem,type TabsProps,type TooltipProps,type DropdownMenuProps,type ContextMenuProps,type ContextMenuItem,type MenuItem,type NoticeProps,type NumberFieldProps,type SkeletonProps,type SliderProps,type SpinnerProps,type ProgressProps,type ToastProps,type ToastProviderProps,type ToastOptions,type ToastApi} from '@mono-ui/core';
+import {Accordion,ActionButton,Badge,Button,Checkbox,Collapsible,Combobox,ConfirmDialog,ContextMenu,DataTable,Dialog,DropdownMenu,IconButton,${workbenchSizingCapabilities?'LogView,':''}Notice,NumberField,Page,Pagination,Panel,Popover,Progress,RadioGroup,SelectField,Skeleton,Slider,Spinner,Stack,Tabs,Text,TextField,ThemeProvider,ThemeToggle,Toast,ToastProvider,Tooltip,TooltipProvider,useToast,uiVersion,type AccordionItem,type AccordionProps,type CollapsibleProps,type Column,type ComboboxOption,type ComboboxProps,type ConfirmDialogProps,type DataTableProps,type DataTableSort,type DataTableSorting,type PaginationProps,type PopoverProps,type SelectFieldProps,type CheckboxProps,type CheckboxState,type RadioGroupProps,type TabsItem,type TabsProps,type TooltipProps,type DropdownMenuProps,type ContextMenuProps,type ContextMenuItem,type MenuItem,type NoticeProps,type NumberFieldProps,type SkeletonProps,type SliderProps,type SpinnerProps,type ProgressProps,type ToastProps,type ToastProviderProps,type ToastOptions,type ToastApi} from '@mono-ui/core';
 import packageInfo from '@mono-ui/core/package.json';import '@mono-ui/core/styles.css';import '@mono-ui/core/tokens.css';
 import {Round7Sample} from './round7';
 import {Round8Sample} from './round8';
@@ -99,6 +102,7 @@ const spinner:SpinnerProps={label:'包内内容加载中',size:'sm'},progress:Pr
 const toastComponent:React.ComponentType<ToastProps>=Toast;if(typeof toastComponent!=='function')throw new Error('Missing public Toast export');
 function Feedback(){const {toast,dismiss}:ToastApi=useToast(),last=useRef('');return <Stack gap={4}><Spinner {...spinner}/><Progress {...progress}/><Progress label="包内未知进度" value={null}/><Button loading size="sm">包内加载按钮</Button><Button onClick={()=>{last.current=toast('包内短通知',toastOptions);toast('包内短通知',toastOptions);}}>包内发送通知</Button><Button onClick={()=>{for(let index=1;index<=4;index++)toast('包内连续通知 '+index);}}>包内连续通知</Button><Button onClick={()=>dismiss(last.current)}>包内接口关闭通知</Button></Stack>;}
 ${panelFillCapabilities ? `function PanelFillSample(){const fill:NonNullable<React.ComponentProps<typeof Panel>['fill']>=true;return <div data-panel-fill-consumer style={{display:'grid',gridTemplateColumns:'repeat(2,minmax(0,1fr))',alignItems:'stretch',gap:20}}><Panel fill={fill} title="包内填充配置" footer={<Button>包内配置动作</Button>}><Stack gap={4}><Text>第一行完整配置。</Text><Text>第二行完整配置。</Text><Text>第三行完整配置。</Text></Stack></Panel><section style={{display:'grid',minWidth:0}}><Panel fill={fill} title="包内填充进度" footer={<Button>包内进度动作</Button>}><Text>短摘要。</Text></Panel></section></div>;}` : 'function PanelFillSample(){return null;}'}
+${workbenchSizingCapabilities ? `function SizingSample(){const [open,setOpen]=useState(false);return <><div data-page-fill-host style={{height:280}}><Page fill><div style={{flex:1}}>包内满高页面</div></Page></div><LogView viewportHeight={410} label="包内尺寸日志" streamKey="sizing" follow={false} onFollowChange={()=>{}} entries={[{id:"info",timestamp:"10:00",level:"info",message:"信息日志"},{id:"warning",timestamp:"10:01",level:"warning",message:"警告日志"},{id:"error",timestamp:"10:02",level:"error",message:"错误日志"}]} density="compact"/><Button onClick={()=>setOpen(true)}>打开包内宽弹窗</Button><Dialog open={open} onOpenChange={setOpen} title="包内宽弹窗" size="wide" draggable><Text>宽表单内容保留视口边界。</Text></Dialog></>;}` : 'function SizingSample(){return null;}'}
 function NoticeSample(){const [visible,setVisible]=useState(true),[requests,setRequests]=useState(0);
 const notice:NoticeProps={tone:'info',title:'包内可关闭提示',children:'等待使用者手动关闭，不随通知计时消失。',dismissLabel:'关闭包内可关闭提示',onDismiss:()=>setVisible(false)};
 return <Stack gap={4}><Notice title="包内旧提示">未提供关闭回调的原有用法。</Notice><Notice title="包内拒绝关闭提示" onDismiss={()=>setRequests(value=>value+1)}>父组件保留提示，关闭只发送请求。</Notice><output aria-label="包内提示关闭请求">{requests}</output>{visible&&<Notice {...notice}/>}<Button onClick={()=>setVisible(true)}>恢复包内提示</Button></Stack>;}
@@ -176,7 +180,7 @@ return <Page narrow><Panel title="隔离真实包消费测试（非完整应用�
 <ContextMenu label={contextLabel} items={contextItems} trigger={<div tabIndex={0} aria-label="包内右键区域"><Text>在此右键或使用菜单键</Text></div>}/>
 <Feedback/>
 <NoticeSample/>
-<PanelFillSample/>
+<PanelFillSample/><SizingSample/>
 <SortingSample/>
 <PaginationSample/>
 <NumericSample/>
@@ -218,7 +222,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
   const context=await browser.newContext({viewport:{width:1120,height:800}}),page=await context.newPage(),errors=[];
   const focused=async locator=>{await page.waitForFunction(el=>document.activeElement===el,await locator.elementHandle());assert.equal(await locator.evaluate(el=>document.activeElement===el),true);};
   page.on('pageerror',error=>errors.push(error.message));page.on('console',message=>{if(message.type()==='error')errors.push(message.text());});
-  await page.goto('http://127.0.0.1:5186/');await page.getByText('渲染标识 '+expected,{exact:true}).waitFor();assert.equal(await page.getByLabel('安装版本').innerText(),expected);
+  await page.goto(previewUrl+'/');await page.getByText('渲染标识 '+expected,{exact:true}).waitFor();assert.equal(await page.getByLabel('安装版本').innerText(),expected);
   assert.equal(await page.getByRole('spinbutton',{name:'包内精确数值',exact:true}).inputValue(),'');assert.equal(await page.getByRole('slider',{name:'包内滑块数值',exact:true}).isDisabled(),true);assert.equal(await page.getByLabel('包内数值请求',{exact:true}).innerText(),'[]');assert.equal(await page.getByLabel('包内滑块完成',{exact:true}).innerText(),'[]');
   await page.mouse.move(900,700);
   await page.mouse.wheel(0,600);
@@ -476,6 +480,12 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
    const progress=page.getByRole('progressbar',{name:'包内确定进度',exact:true});assert.equal(await progress.getAttribute('aria-valuenow'),'25');assert.equal(await progress.getAttribute('aria-valuemax'),'50');assert.equal(await progress.getAttribute('aria-valuetext'),'50%');assert.equal(await page.getByRole('progressbar',{name:'包内未知进度'}).getAttribute('aria-valuenow'),null);
    const loading=page.getByRole('button',{name:'包内加载按钮',exact:true});assert.equal(await loading.isDisabled(),true);assert.equal(await loading.getAttribute('aria-busy'),'true');assert.equal(await loading.getByRole('status').count(),0);
    await page.clock.pauseAt(new Date(await page.evaluate(()=>Date.now()+1000)));
+   if(workbenchSizingCapabilities){
+    await page.clock.resume();
+    const log=page.getByRole('region',{name:'包内尺寸日志',exact:true});assert.equal(await log.evaluate(element=>element.getBoundingClientRect().height),410);
+    const full=page.locator('[data-page-fill-host] .ui-page');assert.equal(await full.evaluate(element=>element.getBoundingClientRect().height),280);
+    await page.getByRole('button',{name:'打开包内宽弹窗',exact:true}).click();const wide=page.getByRole('dialog',{name:'包内宽弹窗',exact:true});await wide.waitFor();await wide.evaluate(async element=>{await Promise.all(element.getAnimations().map(animation=>animation.finished.catch(()=>{})));});assert.equal(Math.round((await wide.boundingBox()).width),800);await page.keyboard.press('Escape');await wide.waitFor({state:'detached'});await page.clock.pauseAt(new Date(await page.evaluate(()=>Date.now()+1000)));
+   }
    if(panelFillCapabilities){
     const filled=page.locator('[data-panel-fill-consumer] .ui-panel');assert.equal(await filled.count(),2);
     const boxes=await filled.evaluateAll(nodes=>nodes.map(node=>{const panel=node.getBoundingClientRect(),footer=node.querySelector('footer').getBoundingClientRect();return {height:panel.height,bottom:panel.bottom,footerTop:footer.top,footerBottom:footer.bottom,fill:node.getAttribute('data-fill'),display:getComputedStyle(node).display};}));
@@ -503,9 +513,9 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
   assert.deepEqual(errors,[]);await context.close();records.push({label:`browser-${label}`,version:expected,errors,checks:'exports/types/CSS/docs, physical tgz install, Collapsible/Accordion public components/Props/AccordionItem and CSS, controlled acceptance/rejection/disabled parent updates, close unmount and accepted value restore, native FormData/required/requestSubmit and submit button, NumberField draft discard before focus return, Combobox Portal/query/pointer cleanup, Accordion heading level/association/single and all closed/keyboard focus navigation/unknown value, Skeleton public component/Props/text-list-block CSS/decorative noninteractive semantics/reduced-motion animation none, Combobox public types/local filtering/query versus value/stable duplicate-label IDs/keyboard and pointer choice/disabled options/empty result/controlled rejection/explicit clear/external form and FormData/required requestSubmit and click/reset/missing selection/disabled projection/Portal and Dialog Escape nesting, Popover public type/CSS/Portal/ref/events/controlled rejection/checkbox/Select and numeric Escape/Dialog nesting/outside click and focus/lock cleanup, NumberField/Slider public types/null mapping/draft/decimal normalization/keyboard steps/controlled acceptance and rejection/external reset/Slider change versus completion/no duplicate or rejected commits, DataTable controlled sorting/public types/click/Enter/Space/ARIA/stable numeric copy order/reset/legacy compatibility, Pagination public types/controlled rejection/first-middle-last/partial last page/zero/single page/page size/consumer slicing and reset/shared Button and Select/keyboard/disabled/no automatic callbacks, Checkbox/RadioGroup form and keyboard, Tooltip/DropdownMenu/ContextMenu portals/actions/Dialog handoff, context keys and focus return, Notice public types/legacy/no timer/controlled dismissal rejection/acceptance/restore/shared button/click/Space/Enter, Spinner semantics/Button loading, determinate/unknown Progress, Toast dedup/bursts/close/pause/keyboard, standalone long Page, Dialog scrolling/lock, focus and themes'});console.log(`PASS browser-${label}: ${expected}`);
  };
  await install('a');await build('a');
- let previewLog='';preview=spawn(process.execPath,[path.join(consumer,'node_modules/vite/bin/vite.js'),'preview','--host','127.0.0.1','--port','5186','--strictPort'],{cwd:consumer,windowsHide:true,stdio:'pipe'});
+ let previewLog='';preview=spawn(process.execPath,[path.join(consumer,'node_modules/vite/bin/vite.js'),'preview','--host','127.0.0.1','--port',String(previewPort),'--strictPort'],{cwd:consumer,windowsHide:true,stdio:'pipe'});
  preview.stdout.on('data',chunk=>previewLog+=chunk);preview.stderr.on('data',chunk=>previewLog+=chunk);
- let ready=false;for(let attempt=0;attempt<50;attempt++){if(preview.exitCode!==null)throw new Error(previewLog);try{if((await fetch('http://127.0.0.1:5186/')).ok){ready=true;break;}}catch{}await new Promise(resolve=>setTimeout(resolve,100));}
+ let ready=false;for(let attempt=0;attempt<50;attempt++){if(preview.exitCode!==null)throw new Error(previewLog);try{if((await fetch(previewUrl+'/')).ok){ready=true;break;}}catch{}await new Promise(resolve=>setTimeout(resolve,100));}
  if(!ready)throw new Error('Consumer preview did not start: '+previewLog);
  browser=await chromium.launch({headless:true});await checks(versions[0],'a');
  if(!suppliedArchive){
@@ -522,7 +532,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
   const templateResult=await checkTemplateConsumer({archive:archives[0].archive,npmCli,expectedLibraryBrand:'SuKit'});
   records.push({label:'full-template-consumer',status:templateResult.status,result:path.join(templateResult.base,'output/template-result.json'),version:templateResult.version});
  }
- await write(path.join(out,'package-result.json'),{status:'passed',mode:suppliedArchive?'supplied-archive':'synthetic-a-b',capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities,logToolbarCapabilities,stablePathBusyCapabilities,panelFillCapabilities,base,consumer,archives,records,protectedFilesUnchanged:true,note:suppliedArchive
+ await write(path.join(out,'package-result.json'),{status:'passed',mode:suppliedArchive?'supplied-archive':'synthetic-a-b',capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities,logToolbarCapabilities,stablePathBusyCapabilities,panelFillCapabilities,workbenchSizingCapabilities,base,consumer,archives,records,protectedFilesUnchanged:true,note:suppliedArchive
   ?`Final supplied archive ${path.basename(suppliedArchive)} (${versions[0]}, SHA-256 ${archives[0].meta.sha256}) installed without source alias; ${round9Capabilities?'TaskList/LogView/TreeView/PathField/ResizablePanels and all prior public API fixtures':'fixed 0.3.0 Tabs/ConfirmDialog and all prior public API fixtures; PathField/ResizablePanels/TreeView/TaskList/LogView explicitly outside this archive scope'}${consistencyCapabilities?'; 0.4.1 shared consistency fixture compiled and checked in both themes':''}, runtime uiVersion, exact vendor dependency, lockfile resolved/integrity and SHA-256 checked. Full template and historical release rollback are separate checks.`
   :'Two isolated test versions of the current source through Round 9, shared consistency, TaskList/LogView/TreeView/PathField/ResizablePanels and all prior public API fixtures, and full template generation/install/browser check; no official release or historical rollback claim.'});
  console.log(`PASS ${suppliedArchive?'supplied tgz public API consumption':'real tgz install → upgrade → rollback'}; results: ${path.join(out,'package-result.json')}`);

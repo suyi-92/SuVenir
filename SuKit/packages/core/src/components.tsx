@@ -160,10 +160,10 @@ export function TabBar<T extends string>({label,items,value,onValueChange}:{labe
  return <nav className="ui-tabs" aria-label={label}>{items.map(item=><Button key={item.value} variant="ghost" aria-pressed={value===item.value} onClick={()=>onValueChange(item.value)}><span>{item.label}</span>{item.count!==undefined&&<span className="ui-tab-count">{item.count}</span>}</Button>)}</nav>;
 }
 
-export interface DialogProps {open:boolean;onOpenChange:(v:boolean)=>void;title:string;description?:string;children:React.ReactNode;footer?:React.ReactNode;placement?:'center'|'side';draggable?:boolean;}
-export function Dialog({open:requestedOpen,onOpenChange,title,description,children,footer,placement='center',draggable=false}:DialogProps) {
+export interface DialogProps {open:boolean;onOpenChange:(v:boolean)=>void;title:string;description?:string;children:React.ReactNode;footer?:React.ReactNode;placement?:'center'|'side';draggable?:boolean;size?:'default'|'wide';}
+export function Dialog({open:requestedOpen,onOpenChange,title,description,children,footer,placement='center',draggable=false,size='default'}:DialogProps) {
  const {open,active,changeOpen}=useOwnedOpen(requestedOpen,onOpenChange),{scope,bindOwner}=usePresentationScope(open),ownedPortal=useOwnedPortal();
- const {shown,release,blockClosed}=useExitPresentation(open,{title,description,children,footer,placement,draggable});
+ const {shown,release,blockClosed}=useExitPresentation(open,{title,description,children,footer,placement,draggable,size});
  const drag=useDialogDrag(open,shown.draggable&&shown.placement==='center'),bindDrag=drag.bind;
  const bodyScroll=useScrollArea<HTMLDivElement>();
  const ref=useRef<HTMLDivElement>(null),focus=useModalFocus(open,ref,undefined,active);
@@ -177,11 +177,11 @@ export function Dialog({open:requestedOpen,onOpenChange,title,description,childr
    if(doc.querySelector('[data-ui-popover-content][data-state="open"],.ui-combobox-list[data-state="open"]'))popoverBackdrop.current=event.nativeEvent;
    if(event.target===event.currentTarget&&event.button===0&&!event.ctrlKey&&!doc.querySelector('.ui-select-menu[data-state="open"],[data-ui-menu-content][data-state="open"],[data-ui-popover-content][data-state="open"],.ui-combobox-list[data-state="open"]'))changeOpen(false);
   }}/>
-  <DialogPrimitive.Content ref={bindContent} className="ui-dialog" data-placement={shown.placement} data-draggable={shown.draggable&&shown.placement==='center'||undefined} aria-modal="true" inert={!open} onClickCapture={blockClosed} onSubmitCapture={blockClosed}
+  <DialogPrimitive.Content ref={bindContent} className="ui-dialog" data-placement={shown.placement} data-size={shown.size} data-draggable={shown.draggable&&shown.placement==='center'||undefined} aria-modal="true" inert={!open} onClickCapture={blockClosed} onSubmitCapture={blockClosed}
    onEscapeKeyDown={cancelPendingEscape}
    onPointerDownOutside={event=>{if(event.detail.originalEvent===popoverBackdrop.current||ref.current?.ownerDocument.querySelector('[data-ui-popover-content][data-state="open"],.ui-combobox-list[data-state="open"]'))event.preventDefault();}}
    {...focus}>
-   <header className="ui-dialog-header" onPointerDown={drag.onPointerDown} onDoubleClick={drag.onDoubleClick} title={shown.draggable&&shown.placement==='center'?'拖动标题移动弹窗，双击标题居中':undefined}><div><DialogPrimitive.Title>{shown.title}</DialogPrimitive.Title>{shown.description&&<DialogPrimitive.Description>{shown.description}</DialogPrimitive.Description>}</div><IconButton icon="close" label="关闭弹窗" onClick={()=>{if(open)changeOpen(false);}}/></header>
+   <header className="ui-dialog-header" onPointerDown={drag.onPointerDown} onDoubleClick={drag.onDoubleClick}><div title={shown.draggable&&shown.placement==='center'?'拖动标题移动弹窗，双击标题居中':undefined}><DialogPrimitive.Title>{shown.title}</DialogPrimitive.Title>{shown.description&&<DialogPrimitive.Description>{shown.description}</DialogPrimitive.Description>}</div><IconButton icon="close" label="关闭弹窗" onClick={()=>{if(open)changeOpen(false);}}/></header>
    <div ref={bodyScroll} className="ui-dialog-body">{shown.children}</div>{shown.footer&&<footer className="ui-dialog-footer">{shown.footer}</footer>}
   </DialogPrimitive.Content>
  </DialogPrimitive.Portal>}</PresentationScopeContext.Provider></ModalScopeContext.Provider></DialogPrimitive.Root>;

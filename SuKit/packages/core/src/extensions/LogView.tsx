@@ -20,6 +20,8 @@ export interface LogViewProps {
  density?:'standard'|'compact';
  followControl?:'text'|'icon';
  actions?:React.ReactNode;
+ /** Positive finite reading-region height in CSS pixels; otherwise 320. */
+ viewportHeight?:number;
 }
 interface Anchor {id:string;offset:number}
 interface Viewport {anchor:Anchor|null;ids:readonly string[];nearBottom:boolean;scrollTop:number}
@@ -208,7 +210,8 @@ export class LogView extends React.Component<LogViewProps,State,Viewport|null> {
   this.cancelIntent();this.pauseRequested=false;this.hold(false);this.bottom();this.lastView=this.capture();
  };
  render(){
-  const {label,entries,follow,discardedCount=0,emptyMessage='暂无日志',density='standard',followControl='text',actions}=this.props;
+  const {label,entries,follow,discardedCount=0,emptyMessage='暂无日志',density='standard',followControl='text',actions,viewportHeight}=this.props;
+  const height=typeof viewportHeight==='number'&&Number.isFinite(viewportHeight)&&viewportHeight>0?viewportHeight:320;
   const invalid=invalidIds(entries),paused=!follow||this.state.readingHold;
   const followLabel=paused?'回到最新':'暂停跟随';
   const discarded=Number.isFinite(discardedCount)?Math.max(0,Math.floor(discardedCount)):0;
@@ -220,7 +223,7 @@ export class LogView extends React.Component<LogViewProps,State,Viewport|null> {
      {followControl==='icon'?<Tooltip content={followLabel}><IconButton size="sm" icon={paused?'arrow-down':'pause'} label={followLabel} onClick={this.toggleFollow}/></Tooltip>:<Button size="sm" onClick={this.toggleFollow}>{followLabel}</Button>}
     </div>
    </div>
-   <div ref={this.bindRegion} role="region" aria-label={label} tabIndex={0} className="ui-log-region" onScroll={this.onScroll} onWheel={()=>this.beginIntent(true)} onKeyDown={this.onKeyDown}
+   <div ref={this.bindRegion} role="region" aria-label={label} tabIndex={0} className="ui-log-region" style={{height}} onScroll={this.onScroll} onWheel={()=>this.beginIntent(true)} onKeyDown={this.onKeyDown}
     onPointerDown={()=>{this.beginIntent();this.pointerReading=true;}} onPointerUp={()=>{this.pointerReading=false;}} onPointerCancel={()=>{this.pointerReading=false;}}>
     {invalid?<p className="ui-log-empty">日志数据无效，请提供唯一且非空的条目 ID。</p>:entries.length?<ol ref={this.content} className="ui-log-entries">{entries.map(entry=><li key={entry.id} data-log-id={entry.id} className="ui-log-entry" data-level={entry.level}>
      <div className="ui-log-metadata"><span className="ui-log-time">{entry.timestamp}</span><span className="ui-log-level">{levelLabel[entry.level]}</span></div><div className="ui-log-message">{entry.message}</div>

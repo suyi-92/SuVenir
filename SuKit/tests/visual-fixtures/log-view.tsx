@@ -11,6 +11,7 @@ function LogContract(){
  const [entries,setEntries]=useState<readonly LogEntry[]>(params.has('empty')?[]:initial),[follow,setFollow]=useState(!params.has('paused'));
  const [requests,setRequests]=useState<boolean[]>([]),[stream,setStream]=useState('alpha'),[mounted,setMounted]=useState(true),[narrow,setNarrow]=useState(params.has('narrow'));
  const [renders,setRenders]=useState(0),[open,setOpen]=useState(false),[dialog,setDialog]=useState(false),[discarded,setDiscarded]=useState(0),[actionCount,setActionCount]=useState(0);
+ const [viewportHeight,setViewportHeight]=useState<number|undefined>(params.has('height')?Number(params.get('height')):undefined);
  const sequence=useRef(80),timers=useRef<ReturnType<typeof setTimeout>[]>([]),ratio=useState(48);
  useEffect(()=>()=>timers.current.forEach(clearTimeout),[]);
  const append=(amount:number)=>{const added=Array.from({length:amount},()=>entry(sequence.current++));setEntries(previous=>Object.freeze([...previous,...added]));};
@@ -18,13 +19,14 @@ function LogContract(){
  const props:LogViewProps={label:'契约日志',streamKey:stream,entries,follow,onFollowChange:next=>{
   setRequests(old=>[...old,next]);if(params.has('reject'))return;
   if(params.has('delay'))timers.current.push(setTimeout(()=>setFollow(next),150));else setFollow(next);
- },discardedCount:discarded,emptyMessage:'尚无合成日志',density:params.has('compact')?'compact':'standard',
+ },viewportHeight,discardedCount:discarded,emptyMessage:'尚无合成日志',density:params.has('compact')?'compact':'standard',
  followControl:params.has('icons')?'icon':'text',actions:params.has('actions')?<Tooltip content="请求导出当前日志"><IconButton icon="download" label="导出契约日志" size="sm" onClick={()=>setActionCount(count=>count+1)}/></Tooltip>:undefined};
  const log=<LogView {...props}/>;
  return <Page><Panel title="LogView 契约"><Stack gap={5}>
   <TextField label="日志外字段"/>
   <div data-testid="log-width" style={{width:narrow?240:760,maxWidth:'100%'}}>{mounted&&(params.has('dialog')?<Button onClick={()=>setDialog(true)}>打开日志弹窗</Button>:params.has('split')?<ResizablePanels primarySize={ratio[0]} onSizeChange={ratio[1]} primaryLabel="说明" secondaryLabel="日志" primary={<div>合成日志内容</div>} secondary={log}/>:log)}</div>
   <Inline wrap>
+   <Button onClick={()=>setViewportHeight(520)}>增高日志视口</Button><Button onClick={()=>setViewportHeight(240)}>缩短日志视口</Button>
    <Button onClick={()=>append(1)}>追加一条</Button><Button onClick={()=>append(20)}>追加二十条</Button>
    <Button onClick={appendBounded}>追加并限量</Button>
    <Button onClick={()=>setEntries(old=>Object.freeze(old.slice(10)))}>裁剪前十条</Button>
@@ -46,7 +48,7 @@ function LogContract(){
   <output aria-label="日志动作请求">{actionCount}</output>
   <output aria-label="原始输入">{JSON.stringify(initial)}</output>
   <Dialog open={open} onOpenChange={setOpen} title="日志外围弹窗" description="日志更新不抢走外部焦点。"><TextField label="外围弹窗字段" autoFocus/></Dialog>
-  {params.has('dialog')&&<Dialog open={dialog} onOpenChange={setDialog} title="日志组合弹窗" description="日志使用原生阅读键，不截获 Esc。">{mounted&&log}</Dialog>}
+  {params.has('dialog')&&<Dialog open={dialog} onOpenChange={setDialog} title="日志组合弹窗" size={params.has('wide')?'wide':'default'} draggable={params.has('wide')} description="日志使用原生阅读键，不截获 Esc。">{mounted&&log}</Dialog>}
  </Stack></Panel></Page>;
 }
 createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><TooltipProvider><LogContract/></TooltipProvider></ThemeProvider></StrictMode>);

@@ -1,4 +1,16 @@
-# 当前验证状态
+﻿# 当前验证状态
+
+## 2026-11-02 · 工作区尺寸与日志辨识 0.4.11（最新实际执行）
+
+兼容新增 `Dialog size="wide"`、`Page fill` 与 `LogView viewportHeight`；宽弹窗仍受视口限制，填充页面不裁切长内容，日志高度变化保留阅读锚点、跟随与外部焦点。紧凑日志的调试、信息、警告和错误使用有文字的语义浅底标记。0.4.11 将拖动原生说明限定到标题/说明文字块，关闭按钮不再继承拖动提示，原标题区拖动事件保持。
+
+- 类型检查、严格 UI 归属、Node **147/147**、组件编译及 **29** 个包内规范链接通过。日志/拖动 **49** 项、Page 填充及既有滚动 **5** 项、明暗日志等级 **2** 项、关闭按钮提示 **1** 项回归分别通过，共覆盖 **57** 个不同场景。
+- 本地正式发布先生成不可变 **0.4.10**，随后修正关闭提示并发布 **0.4.11**；两份归档和元数据均保留，未覆盖旧版，也未联系公共 npm 注册表或打标签。最终 [0.4.11 归档](../releases/mono-ui-core-0.4.11.tgz) SHA-256 为 `4800a992f502b192ec61d773abe3d559e086e2ea96c14c65b5746b2963833877`；[发布日志](../.local/workspace-sizing-20261102/output/release-0.4.11.log)。
+- 最终固定包独立安装、公开类型、生产构建、版本/vendor/lock/哈希，以及既有公共合同和新尺寸接口的明暗浏览器消费通过。[结果](../.local/package-consumer-DYKzEA/output/package-result.json)、[日志](../.local/workspace-sizing-20261102/output/package-consumer-final.log)。首次消费新增宽度断言在冻结时钟下测到入场动画中的 794px；测试改为恢复真实时钟并等待实际 CSS 动画结束，同一归档复验得到 800px，包输入未改。包消费检查可用 `SUKIT_CONSUMER_PORT` 指定隔离预览端口，默认 5186 保持。
+- 最终包的三类完整模板生成、首次安装、verify、归属检查和浏览器验证通过；[模板结果](../.local/template-consumer-Fkfyut/output/template-result.json)、[日志](../.local/workspace-sizing-20261102/output/template.log)。真实固定 **0.4.9 → 0.4.11 → 0.4.9** 的升级、安装、verify、归属及回退通过；[回退结果](../.local/release-upgrade-3HE9xH/output/release-upgrade-result.json)、[日志](../.local/workspace-sizing-20261102/output/release-upgrade.log)。
+- 正式 Windows [EXE](../apps/ui-lab/src-tauri/target/release/sukit.exe) 与 NSIS 构建退出 **0**；[构建日志](../.local/workspace-sizing-20261102/output/desktop-build.log)。EXE SHA-256 为 `36140a6c971f2b30698aed53b5c473945c357834af6d8d34fbae52cf5678ff4d`，NSIS 为 `606bcc4a23e09e10b70c7ee75716757bf2e0d459c1442a1970982b9ae570df94`。保留既有大 chunk、STATIC_VCRUNTIME 弃用和 Tauri bundle-type 提示，打包实际成功。
+
+未执行 Windows 原生拖动、DPI、读屏器或安装验收；浏览器与构建通过不代表用户视觉批准，仍为 `pending-review`。独立消费应用须按自己的升级/验证/部署流程接入；本记录不冒充 SuForma 的最终运行结果。
 
 ## 2026-10-29 · Panel 等高填充 0.4.9（最新实际执行）
 

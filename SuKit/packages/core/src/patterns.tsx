@@ -20,7 +20,8 @@ export function AppShell({brand='SuKit',brandCaption,workspace='个人工作区'
 export function PageHeader({eyebrow,title,description,actions}:{eyebrow?:string;title:string;description?:string;actions?:React.ReactNode}){
  return <header className="ui-page-header"><div>{eyebrow&&<div className="ui-eyebrow">{eyebrow}</div>}<h1>{title}</h1>{description&&<p>{description}</p>}</div>{actions&&<div className="ui-page-actions">{actions}</div>}</header>;
 }
-export function Page({children,narrow=false}:{children:React.ReactNode;narrow?:boolean}){React.useLayoutEffect(()=>retainScrollAreas(document),[]);return <div className="ui-page" data-narrow={narrow||undefined}>{children}</div>;}
+export interface PageProps {children:React.ReactNode;narrow?:boolean;fill?:boolean;}
+export function Page({children,narrow=false,fill=false}:PageProps){React.useLayoutEffect(()=>retainScrollAreas(document),[]);return <div className="ui-page" data-narrow={narrow||undefined} data-fill={fill||undefined}>{children}</div>;}
 export function Toolbar({children,trailing,spacing='default',wrap=false}:{children:React.ReactNode;trailing?:React.ReactNode;spacing?:'default'|'compact'|'none';wrap?:boolean}){return <div className="ui-toolbar" data-spacing={spacing} data-wrap={wrap||undefined}><div className="ui-toolbar-start">{children}</div>{trailing&&<div className="ui-toolbar-end">{trailing}</div>}</div>;}
 /** Fixed layout keeps user text inside its own column. The fluid column receives the remainder. */
 export interface Column<T>{key:string;heading:string;cell:(row:T)=>React.ReactNode;align?:'left'|'right';width?:number;hideBelow?:'medium'|'small';sortable?:boolean;}

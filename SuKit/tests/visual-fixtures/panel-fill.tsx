@@ -3,6 +3,12 @@ import {createRoot} from 'react-dom/client';
 import {Button,Inline,Notice,Page,Panel,Progress,Stack,Text,TextField,ThemeProvider} from '@mono-ui/core';
 import '@mono-ui/core/styles.css';
 
+function PageFill(){
+ const [height,setHeight]=useState(500),[long,setLong]=useState(false);
+ return <><Inline><Button onClick={()=>setHeight(780)}>增高页面容器</Button><Button onClick={()=>setLong(true)}>显示长页面内容</Button></Inline>
+ <div data-testid="page-fill-host" style={{height}}><Page fill><section data-testid="page-fill-content" style={{flex:1,minWidth:0}}>{long?Array.from({length:90},(_,i)=><Text as="p" key={i}>完整内容第 {i+1} 行</Text>):<Text>短页面内容</Text>}</section></Page></div>
+ <div data-testid="page-default-host" style={{height:500}}><Page><Text>默认自然高度</Text></Page></div></>;
+}
 function PanelFill(){
  const [long,setLong]=useState(false);
  return <Page><style>{`.panel-fill-grid,.panel-default-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch;gap:20px}.panel-fill-shell{display:grid;min-width:0}.panel-default-grid{margin-top:24px}@media(max-width:760px){.panel-fill-grid{grid-template-columns:1fr}}`}</style><Stack gap={4}>
@@ -24,4 +30,4 @@ function PanelFill(){
   </div>
  </Stack></Page>;
 }
-createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><PanelFill/></ThemeProvider></StrictMode>);
+createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider>{new URLSearchParams(location.search).has('pagefill')?<PageFill/>:<PanelFill/>}</ThemeProvider></StrictMode>);

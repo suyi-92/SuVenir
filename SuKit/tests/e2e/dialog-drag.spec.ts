@@ -137,3 +137,13 @@ for(const theme of ['light','dark'] as const){
   });
  });
 }
+
+
+test('native drag hint belongs only to the title text and cannot be inherited by the close action',async({page})=>{
+ await page.goto('/');const {dialog}=await openCreate(page);
+ const close=dialog.getByRole('button',{name:'关闭弹窗',exact:true});
+ expect(await close.evaluate(element=>element.closest('[title]')?.getAttribute('title')??'')).toBe('');
+ const heading=dialog.getByRole('heading',{name:'新建项目',exact:true});
+ expect(await heading.evaluate(element=>element.closest('[title]')?.getAttribute('title')??'')).toBe('拖动标题移动弹窗，双击标题居中');
+ await close.click();await expect(dialog).toHaveCount(0);
+});

@@ -361,6 +361,7 @@ p,h1,h2,h3,pre { margin:0; }
 .ui-dialog-overlay { position:fixed; inset:0; z-index:var(--ui-layer-dialog); background:var(--ui-overlay); }
 .ui-dialog-overlay[data-placement=side] { background:var(--ui-side-overlay); }
 .ui-dialog { position:fixed; top:50%; left:50%; transform:translate(-50%,-50%); z-index:var(--ui-layer-dialog); display:flex; flex-direction:column; width:480px; max-width:calc(100vw - 40px); max-height:calc(100dvh - 40px); border:1px solid var(--ui-border-strong); border-radius:var(--ui-radius-lg); padding:0; background:var(--ui-surface); color:var(--ui-text); box-shadow:var(--ui-dialog-shadow); overflow:hidden; }
+.ui-dialog[data-placement=center][data-size=wide] { width:800px; }
 .ui-dialog:focus { outline:none; }
 .ui-dialog[data-draggable] { translate:var(--ui-dialog-drag-x,0px) var(--ui-dialog-drag-y,0px); }
 .ui-dialog[data-draggable] .ui-dialog-header { cursor:move; touch-action:none; user-select:none; }
@@ -466,6 +467,7 @@ p,h1,h2,h3,pre { margin:0; }
 }
 .ui-shell-status { display:flex; justify-content:space-between; gap:12px; padding:8px 32px; border-top:1px solid var(--ui-border); }
 .ui-page { max-width:var(--ui-content-max); margin:0 auto; padding:28px 32px 36px; min-width:0; }
+.ui-page[data-fill] { min-block-size:100%; display:flex; flex-direction:column; }
 .ui-page[data-narrow] { max-width:860px; margin-left:0; }
 .ui-page-header { display:flex; align-items:center; justify-content:space-between; gap:20px; margin-bottom:24px; }
 .ui-page-header>div:first-child { min-width:0; }
@@ -806,12 +808,13 @@ p,h1,h2,h3,pre { margin:0; }
 .ui-log-view[data-log-density=compact] .ui-log-entry { display:grid; grid-template-columns:104px minmax(0,1fr); gap:var(--ui-space-3); align-items:baseline; padding:3px 0; border:0; }
 .ui-log-view[data-log-density=compact] .ui-log-metadata { display:grid; grid-template-columns:64px 32px; gap:var(--ui-space-2); align-items:baseline; font-family:var(--ui-mono); font-size:var(--ui-meta-font); line-height:var(--ui-small-line); }
 .ui-log-view[data-log-density=compact] .ui-log-time { color:var(--ui-muted); }
-.ui-log-view[data-log-density=compact] .ui-log-level { border-radius:3px; text-align:center; font-family:var(--ui-font); font-size:var(--ui-meta-font); line-height:var(--ui-meta-line); }
-.ui-log-view[data-log-density=compact] .ui-log-entry[data-level=warning] .ui-log-level { background:var(--ui-warning-bg); }
-.ui-log-view[data-log-density=compact] .ui-log-entry[data-level=error] .ui-log-level { background:var(--ui-danger-bg); }
+.ui-log-view[data-log-density=compact] .ui-log-level { border:1px solid transparent; border-radius:var(--ui-radius-sm); text-align:center; font-family:var(--ui-font); font-size:var(--ui-meta-font); line-height:var(--ui-meta-line); font-weight:600; color:var(--ui-secondary); background:var(--ui-subtle); }
+.ui-log-view[data-log-density=compact] .ui-log-entry[data-level=info] .ui-log-level { color:var(--ui-accent-strong); background:var(--ui-accent-bg); }
+.ui-log-view[data-log-density=compact] .ui-log-entry[data-level=warning] .ui-log-level { color:var(--ui-warning-strong); background:var(--ui-warning-bg); }
+.ui-log-view[data-log-density=compact] .ui-log-entry[data-level=error] .ui-log-level { color:var(--ui-danger-strong); background:var(--ui-danger-bg); }
 .ui-log-view[data-log-density=compact] .ui-log-message { font-family:var(--ui-mono); font-size:var(--ui-small-font); line-height:var(--ui-small-line); }
 .ui-log-view[data-log-density=compact] .ui-log-entry[data-level=error] .ui-log-message { color:var(--ui-danger); }
-@media(forced-colors:active) { .ui-log-region:focus-visible { outline-color:Highlight; } }
+@media(forced-colors:active) { .ui-log-region:focus-visible { outline-color:Highlight; } .ui-log-view[data-log-density=compact] .ui-log-level { border-color:CanvasText; } }
 @media(forced-colors:active) {
  .ui-notice > .ui-button { --ui-notice-action:ButtonText; }
  .ui-notice > .ui-button[data-variant=ghost]:hover:not(:disabled),.ui-notice > .ui-button[data-variant=ghost]:active:not(:disabled) { background:Highlight; color:HighlightText; }

@@ -29,7 +29,7 @@
 | Button / ActionButton / IconButton | Button 支持 `primary/secondary/ghost/danger`、`sm/md`、`loading/fullWidth`、`treatment=control\|text`，透传原生按钮属性与 ref。ActionButton 的动作是 `create/save/delete/cancel/confirm/refresh/copy`，可改文案和 emphasis。IconButton 必须有可访问 label。 | 变体差异是正式能力，不要求所有按钮外观相同。`loading` 禁用按钮并保留占位，不启动、取消或判断任务结果；保存等业务仍由回调执行。详情见[API](../packages/core/docs/API.md#基础控件)。 |
 | Icon | 当前源码从 28 个注册图标名选择（0.4.6 新增 pause/arrow-down），支持 `14/16/18/20/24/32` 六档尺寸；颜色继承文本；0.4.8 的 settings 使用中心对称六齿轮廓。 | 图标本身是装饰性、`aria-hidden`；独立动作名称由 IconButton 等宿主提供。`icon` 参数不是任意 SVG/图片插槽；应用 PNG 图标与公共控件图标分开配置。见[图标接口](../packages/core/src/icons.tsx)。 |
 | Notice | 选择 `neutral/info/positive/warning/danger`；需要关闭时提供 `onDismiss`，应用移除对应提示并处理焦点。默认播报；同一结果已由 Toast 播报时可设 `announce=false`。 | 未传 `onDismiss` 就不显示关闭按钮。组件无内部隐藏状态、倒计时、全局 Escape 或自动回焦；必要的持续错误可以有意不允许关闭。0.4.5 关闭图标按提示 tone 使用深色语义色与浅色交互背景，默认透明。0.4.8 的图标、文字块和关闭入口上下居中，正文仍左对齐。关闭提示不等于错误已解决。见[Notice](../packages/core/docs/components/Notice.md)。 |
-| Dialog | 由 `open/onOpenChange` 控制；`placement=center/side`。需要移动居中弹窗时显式传 `draggable`，标题/说明可拖动，双击居中；关闭后重新打开复位。 | 默认不拖动，侧层不支持标题拖动。退出呈现快照保留最后的显示输入，不冻结后代 state/effect/context/异步请求；应用仍须防止迟到业务结果。普通 Dialog 的关闭规则不可套成 ConfirmDialog 的 busy/遮罩规则。见[API](../packages/core/docs/API.md#基础控件)与[ConfirmDialog](../packages/core/docs/components/ConfirmDialog.md)。 |
+| Dialog | 由 `open/onOpenChange` 控制；`placement=center/side`，0.4.10 的 `size=default/wide` 仅选择居中 480/800px 宽度并受视口限制。需要移动居中弹窗时显式传 `draggable`，标题/说明可拖动，双击居中；关闭后重新打开复位。 | 默认不拖动，侧层不支持标题拖动。退出呈现快照保留最后的显示输入，不冻结后代 state/effect/context/异步请求；应用仍须防止迟到业务结果。普通 Dialog 的关闭规则不可套成 ConfirmDialog 的 busy/遮罩规则。见[API](../packages/core/docs/API.md#基础控件)与[ConfirmDialog](../packages/core/docs/components/ConfirmDialog.md)。 |
 | Panel | `title/description/children/footer`、`surface=card\|plain`；0.4.9 可选 `fill` 默认 false，启用后正文吸收父布局余量、footer 靠底。 | 父级 Grid/flex 及中间包装容器须传递拉伸高度；不自动让任意兄弟等高、不固定/裁切正文或增加内部滚动。长内容自然增长，窄屏上下排列按内容排版。见[Panel](../packages/core/docs/components/Panel.md)。 |
 | PathField | 受控保存完整路径字符串；0.4.1 的 `onBrowse` 可省略。0.4.2 空值隐藏清除按钮，路径内禁用图标按钮保持透明；清除后仍聚焦输入，选择 busy 开始不主动聚焦输入，结束仅按有效所有权恢复可用选择按钮。0.4.7 的 busy 说明仅辅助技术可读，不插入可见行改变字段或弹窗尺寸，浏览按钮 loading 保留。原生选择器通过应用 adapter 接入。 | 组件不读取文件、不检查路径存在/权限，也不 trim 或规范化路径。`busy` 使字段暂只读并阻止动作，但 input 仍参与 FormData；应用决定任务中能否提交、维护操作身份和迟到结果，取消/失败保持原值。用户外部焦点、字段禁用/只读及卸载优先于回焦，外部直接设置 busy 不建立回焦请求。网页未接选择能力时应省略回调，不能用空回调制造可用入口。见[PathField](../packages/core/docs/components/PathField.md)。 |
 | Tabs / TabBar | 内容 Tabs 是水平手动激活：方向键/Home/End 移焦，Enter/Space/点击请求切换。应用持有当前值及已接受的业务数据；TabBar 用于导航或筛选。 | Tabs 非活动面板卸载，局部草稿和字段的 FormData/required 参与随之消失，无 `keepMounted/forceMount`。需要长期保留的状态放到上层。TabBar 的换行和普通 Tab 导航不等于内容 Tabs 的语义。见[Tabs](../packages/core/docs/components/Tabs.md)。 |
@@ -38,7 +38,7 @@
 | TaskList | 提供任务快照及允许动作；实际按钮是 `onAction` 存在、`actions` 授权和状态允许的交集。应用接受取消/重试前先同步占用操作身份，再设置 pending。 | 无 callback 或未授予动作就无入口；组件不推测 Promise、不内置调度或异步锁、不清错误。100% 不等于成功；pending 只阻止取消/重试，查看仍可用。应用保留错误并提供一处离散结果播报。见[TaskList](../packages/core/docs/components/TaskList.md)。 |
 | LogView | 应用提供有界 entries、稳定流身份/条目 ID 及 follow 状态；日志为原样顺序与时间字符串、保留换行的纯文本。用户上翻可进入内部阅读暂停，“回到最新”按受控状态恢复。0.4.5 可选 `density="compact"` 使时间/级别/等宽消息同行，默认标准布局保持。0.4.6 可选 `followControl="icon"` 与 `actions` 将动作和跟随控制同组；图标模式应用根提供 TooltipProvider，默认仍为文字控制。 | `follow=true` 不会强行解除用户阅读暂停；它不是实时终端或日志存储。应用负责容量、筛选、清空、复制、持久化和丢弃计数；500 条是代表规模，不是强制上限。见[LogView](../packages/core/docs/components/LogView.md)。 |
 
-AppShell 自己约束视口并让主内容区滚动，独立 Page 使用文档滚动。应用自有 overflow 容器需要共享滚动行为时，在 ThemeProvider 内为该容器加公开标记 `ui-scroll-area`；需要吸顶内容留白可使用 `--ui-content-scroll-padding-start`。这不授权覆盖组件内部样式，也不能让 0.3.0/0.4.0 自动获得 0.4.1 的滚动能力。详见[API 的页面模式](../packages/core/docs/API.md#页面模式)。
+AppShell 自己约束视口并让主内容区滚动，独立 Page 使用文档滚动。0.4.10 的 `Page fill` 需要父容器提供高度，自有子布局继续传递拉伸；不自动固定视口或裁切长内容。应用自有 overflow 容器需要共享滚动行为时，在 ThemeProvider 内为该容器加公开标记 `ui-scroll-area`；需要吸顶内容留白可使用 `--ui-content-scroll-padding-start`。这不授权覆盖组件内部样式，也不能让 0.3.0/0.4.0 自动获得 0.4.1 的滚动能力。详见[API 的页面模式](../packages/core/docs/API.md#页面模式)。
 
 0.4.3 曾将最内层共享滚动内容区的悬停/按住作为显示触发范围，范围过宽；0.4.4 修正为静止悬停内容不显示，仅实际原生槽位命中或拖动该条时显示，嵌套区域独立命中。实际滚动仍沿用原500ms延迟隐藏，强制颜色与减少动态效果合同保留。旧固定归档保持原行为，须显式升级。Progress 的不确定移动条已经支持省略 value/null；调用方提供真实完成量和总量时才可显示确定百分比，终态应移除等待显示。
 
@@ -52,7 +52,7 @@ AppShell 自己约束视口并让主内容区滚动，独立 Page 使用文档�
 | Dialog | 拖动侧层、拖动位置跨打开持久化、公共调整尺寸/最大化参数。 | 原生窗口行为由宿主处理；新的弹窗交互在共享层评估。 |
 | Tabs | 垂直内容 Tabs、自动激活模式、保留非活动面板参数。 | 先确认业务状态能否上提；不可借私有 CSS/DOM 改写 Tabs 合同。 |
 | TreeView | 多选、复选级联、拖拽排序、重命名、异步文件系统、任意交互节点渲染插槽；当前键盘合同为 LTR。 | 文件系统和预览由应用维护；新的树交互作为共享扩展处理。 |
-| TaskList / LogView | 执行器、调度器、终端/ANSI/HTML 解释、日志虚拟化或无限历史性能承诺。LogView 渲染全部输入，当前正文高度为 320px，无公共高度参数。 | 应用维护有界任务/日志快照与业务生命周期；超出现有规模或布局需先验证并明确扩展。 |
+| TaskList / LogView | 执行器、调度器、终端/ANSI/HTML 解释、日志虚拟化或无限历史性能承诺。LogView 渲染全部输入，默认正文高度 320px；0.4.10 的 `viewportHeight` 仅接受正有限 CSS px，不提供无限高度或自动工作区测量。 | 应用维护有界任务/日志快照与业务生命周期；超出现有规模或布局需先验证并明确扩展。 |
 | 产品与跨平台 | 模板不实现任意产品的业务服务；本阶段不做拖拽编辑器、低代码平台、手机适配、云服务或插件市场。 | 独立应用实现自己的领域服务；新平台另行验证或实现组件。 |
 
 接口出处为[公共 API](../packages/core/docs/API.md)、[LogView](../packages/core/docs/components/LogView.md)、[TreeView](../packages/core/docs/components/TreeView.md)和[工程范围](../AGENTS.md#目标与已确认范围)。
