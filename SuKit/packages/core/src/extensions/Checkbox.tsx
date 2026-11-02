@@ -9,6 +9,7 @@ export interface CheckboxProps {
   onCheckedChange: (checked: CheckboxState) => void;
   hideLabel?: boolean;
   description?: string;
+  descriptionLayout?: 'below'|'inline';
   error?: string;
   disabled?: boolean;
   required?: boolean;
@@ -18,10 +19,10 @@ export interface CheckboxProps {
   id?: string;
 }
 /** A controlled checkbox; the caller decides which records a mixed state represents. */
-export function Checkbox({label,checked,onCheckedChange,hideLabel=false,description,error,disabled,required,name,value,form,id}: CheckboxProps) {
+export function Checkbox({label,checked,onCheckedChange,hideLabel=false,description,descriptionLayout='below',error,disabled,required,name,value,form,id}: CheckboxProps) {
   const generated=useId(),controlId=id??generated,control=useRef<HTMLButtonElement>(null);
   const describedBy=[description?`${controlId}-description`:null,error?`${controlId}-error`:null].filter(Boolean).join(' ')||undefined;
-  return <div className="ui-choice" data-disabled={disabled||undefined} data-hide-label={hideLabel||undefined} onInvalid={event=>{event.preventDefault();control.current?.focus();}}>
+  return <div className="ui-choice" data-description-layout={descriptionLayout==='inline'?'inline':undefined} data-disabled={disabled||undefined} data-hide-label={hideLabel||undefined} onInvalid={event=>{event.preventDefault();control.current?.focus();}}>
     <div className="ui-choice-row">
       <CheckboxPrimitive.Root ref={control} id={controlId} className="ui-choice-control ui-checkbox" data-ui-primitive="checkbox"
         checked={checked} onCheckedChange={onCheckedChange} disabled={disabled} required={required} name={name} value={value} form={form}

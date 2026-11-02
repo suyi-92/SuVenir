@@ -1,6 +1,15 @@
 ﻿# 当前验证状态
 
-## 2026-11-02 · 非模态参数工具与浮层入口 0.4.12（最新实际执行）
+## 2026-11-02 · 菜单关闭焦点与复选框行内说明 0.4.13（最新实际执行）
+
+已隔离复现菜单关闭后 aria-expanded=false、几何不变，但浏览器将返回触发器的焦点判为 focus-visible，导致 ghost 残留键盘边框。修正按输入来源保留真实焦点，鼠标返回不画键盘边框/outline；Escape 与下一次键盘访问仍显示焦点指示。Checkbox 公开 descriptionLayout=inline 仅调整说明布局，默认 below 与描述/错误关联保持。
+
+- 最终同源相关浏览器 **88/88** 通过，涵盖明暗外点/选项/键盘、几何、inline 宽窄布局与旧选择/菜单/Popover合同；类型、严格归属、Node **147/147**、组件构建及包内 **29** 链接通过。
+- 正式 `mono-ui-core-0.4.13.tgz` SHA-256 为 `bc73d7541e2ddab068a5a2cfcd0e718b5e88dfada19feb339c505dbb91daf530`；最终归档独立安装、公开类型、生产构建、版本/锁/归档身份、明暗组合及 inline 实际布局通过，三类完整模板生成→首次安装→verify→浏览器通过。旧归档未覆盖，本轮未重跑历史版本升级回退。
+- 正式 `apps/ui-lab/src-tauri/target/release/sukit.exe` 与 NSIS 构建成功；EXE SHA-256 为 `7d1ce735387b8196655d266c9c1d8b4593e70a3e40022f2e2bade8366462ab8a`。构建保留既有 Tauri bundle-type 提示，不影响本轮 NSIS 成功。
+- 已实际读取隔离明暗截图；未执行 Windows 原生交互、安装、DPI 或读屏器验收，不把浏览器证明扩大为视觉批准。
+
+## 2026-11-02 · 非模态参数工具与浮层入口 0.4.12（历史实际执行）
 
 兼容新增公开 `Dialog modal?: boolean`，默认 true 保持。顶层 false 无遮罩/背景锁/焦点陷阱，点击外部保持打开；Escape 仅在工具仍拥有焦点时关闭，关闭不抢主区新焦点。真实模态祖先内继续按模态呈现，保留父级边界；原生跨窗口由消费宿主负责。DropdownMenu、Popover、SelectField 与 Combobox 展开期间保留入口选中状态，关闭恢复原变体，primary/danger、错误、禁用、加载与键盘指示保持。
 

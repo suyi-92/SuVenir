@@ -52,7 +52,7 @@
 - Toggle：受控 checked/onCheckedChange。SegmentedControl/TabBar：受控值与选项。
   TabBar 使用下划线与 aria-pressed 表达选中项，窄容器中的多项自然换行；键盘通过 Tab 逐项聚焦、Enter/Space 请求切换。页面负责当前内容和区域名称，不在页面重写页签皮肤。
   Toggle 的轨道/圆点使用 --ui-toggle-track/--ui-toggle-thumb 及对应 -checked 语义颜色，按主题映射，不依赖页面 surface 充当关闭态圆点。
-- [Checkbox](components/Checkbox.md)：唯一复选框实现，内部使用 Radix Checkbox。`label`、受控 `checked: boolean | 'indeterminate'` 与 `onCheckedChange` 必填；另有 `hideLabel/description/error/disabled/required/name/value/form/id`。`CheckboxState`、`CheckboxProps` 从公共入口导出。
+- [Checkbox](components/Checkbox.md)：唯一复选框实现，内部使用 Radix Checkbox。`label`、受控 `checked: boolean | 'indeterminate'` 与 `onCheckedChange` 必填；另有 `hideLabel/description/descriptionLayout/error/disabled/required/name/value/form/id`。`CheckboxState`、`CheckboxProps` 从公共入口导出。`descriptionLayout` 默认 `below`，`inline` 让说明在标签右侧使用剩余宽度、窄处自然换行；描述关联、错误及标签点击行为不变。
   `label` 通过 htmlFor 关联具体复选框，点击一次只请求一次变化，Space 切换；半选点击后请求 true，具体集合由调用方管理。隐藏可见标签时仍须提供有意义的 label。禁用不改变值；说明与错误同时关联，错误使用现有字段样式。
   有 name 且 checked=true 时提交一次 value（默认 `on`）；未选、半选、禁用或无 name 不提交。required 仅在 true 时有效，disabled 不参与校验；form 可关联外部表单。原生必填失败聚焦可见复选框。业务校验由调用方通过 error 展示。
 - [RadioGroup](components/RadioGroup.md)：唯一纵向单选组实现，内部使用 Radix RadioGroup。`label/value/onValueChange/options` 必填，options 为 `{value,label,description?,disabled?}[]`；支持组级 `description/error/disabled/required/name/form/id`。`RadioOption`、`RadioGroupProps` 从公共入口导出。

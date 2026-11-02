@@ -26,6 +26,7 @@ export function DropdownMenu({trigger,items,tooltip,side='bottom',align='end',op
  const ownedPortal=useOwnedPortal();
  const bindContent=useCallback((node:HTMLDivElement|null)=>{scrollRef(node);ownedPortal(node);registerMenuTrigger(node,triggerRef.current);},[scrollRef,ownedPortal]);
  const returningFocus=useRef(false);
+ const [pointerFocus,setPointerFocus]=useState(false);
  const pointerDismiss=useRef(false),closeTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
  const latestOnOpenChange=useRef(onOpenChange);latestOnOpenChange.current=onOpenChange;
  const requestOpen=(next:boolean)=>{
@@ -45,14 +46,16 @@ export function DropdownMenu({trigger,items,tooltip,side='bottom',align='end',op
   return()=>{if(closeTimer.current!==undefined)clearTimeout(closeTimer.current);};
  },[controlledOpen]);
  const triggerProps=trigger.props as ButtonProps;
- const button=<MenuPrimitive.Trigger ref={triggerRef} asChild data-ui-popup-trigger="" disabled={triggerProps.disabled||triggerProps.loading}
+ const button=<MenuPrimitive.Trigger ref={triggerRef} asChild data-ui-popup-trigger="" data-pointer-focus={pointerFocus||undefined} disabled={triggerProps.disabled||triggerProps.loading}
+  onPointerDown={()=>setPointerFocus(true)} onKeyDown={()=>setPointerFocus(false)} onBlur={()=>setPointerFocus(false)}
   onFocus={event=>{
    if(returningFocus.current){returningFocus.current=false;event.preventDefault();}
   }}>{trigger}</MenuPrimitive.Trigger>;
  return <MenuPrimitive.Root open={open} onOpenChange={changeOpen}>
   {tooltip?<Tooltip content={tooltip} disabled={open}>{button}</Tooltip>:button}
   {active&&<MenuPrimitive.Portal><MenuPrimitive.Content ref={bindContent} className="ui-action-menu ui-dropdown-menu" data-ui-menu-content="" data-ui-primitive="dropdown-menu" side={side} align={align} sideOffset={6} collisionPadding={12} loop
-   onPointerDownOutside={()=>{pointerDismiss.current=true;queueMicrotask(()=>{pointerDismiss.current=false;});}}
+   onPointerDownCapture={()=>setPointerFocus(true)} onKeyDownCapture={()=>setPointerFocus(false)}
+   onPointerDownOutside={()=>{setPointerFocus(true);pointerDismiss.current=true;queueMicrotask(()=>{pointerDismiss.current=false;});}}
    onCloseAutoFocus={event=>{
     if(!isActive()){event.preventDefault();return;}
     // A selected action may have opened a new Dialog. Its focus must win over

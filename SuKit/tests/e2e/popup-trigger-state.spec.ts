@@ -47,3 +47,46 @@ for(const theme of ['light','dark'])test.describe(theme,()=>{
   await expect(page.getByRole('dialog')).toHaveCount(0);await expect(page.getByRole('menu')).toHaveCount(0);await expect(page.getByRole('listbox')).toHaveCount(0);
  });
 });
+
+for(const theme of ['light','dark'])test.describe(`dismiss focus / ${theme}`,()=>{
+ test.beforeEach(async({page})=>{await page.addInitScript(theme=>localStorage.setItem('mono-theme',theme),theme);});
+ test('outside pointer dismissal restores the ghost trigger without a false keyboard border',async({page})=>{
+  await page.goto(fixture());const trigger=page.getByRole('button',{name:'参数操作',exact:true,includeHidden:true});
+  const original=await trigger.boundingBox(),border=await color(trigger,'border-color'),background=await color(trigger,'background-color');
+  await trigger.click();await expect(trigger).toHaveAttribute('aria-expanded','true');
+  await page.mouse.click(12,600);await expect(trigger).toHaveAttribute('aria-expanded','false');await page.mouse.move(0,0);
+  await expect(trigger).toBeFocused();await expect(trigger).toHaveCSS('border-color',border);await expect(trigger).toHaveCSS('outline-style','none');await expect(trigger).toHaveCSS('background-color',background);
+  expect(await trigger.boundingBox()).toEqual(original);
+  await page.screenshot({path:path.resolve(`.local/menu-dismiss-20261102/closed-${theme}.png`)});
+  await page.keyboard.press('Enter');await expect(page.getByRole('menu')).toBeVisible();await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();await expect(trigger).not.toHaveAttribute('data-pointer-focus','true');
+  await expect(trigger).toHaveCSS('border-color',await token(trigger,'--ui-field-focus-border'));
+  await expect(page.getByLabel('操作次数')).toHaveText('0');
+ });
+ test('pointer selection restores normal appearance while keyboard selection keeps its focus indication',async({page})=>{
+  await page.goto(fixture());const trigger=page.getByRole('button',{name:'参数操作',exact:true,includeHidden:true}),border=await color(trigger,'border-color');
+  await trigger.click();await page.getByRole('menuitem',{name:'执行参数操作',exact:true}).click();
+  await expect(trigger).toHaveAttribute('aria-expanded','false');await page.mouse.move(0,0);await expect(trigger).toHaveCSS('border-color',border);
+  await expect(page.getByLabel('操作次数')).toHaveText('1');
+  await trigger.focus();await page.keyboard.press('ArrowDown');await page.keyboard.press('Enter');
+  await expect(trigger).toHaveAttribute('aria-expanded','false');await expect(trigger).toBeFocused();
+  await expect(trigger).toHaveCSS('border-color',await token(trigger,'--ui-field-focus-border'));
+  await expect(page.getByLabel('操作次数')).toHaveText('2');
+ });
+ test('inline checkbox descriptions use available width and retain label, description and error semantics',async({page})=>{
+  await page.goto(fixture('checkbox&error'));const checkbox=page.getByRole('checkbox',{name:'暂停修改求解设置',exact:true});
+  const description=page.getByText('准备完成后等待确认，再继续执行。',{exact:true});
+  const label=page.locator('label').filter({hasText:'暂停修改求解设置'});
+  const labelBox=await label.boundingBox(),helpBox=await description.boundingBox();
+  expect(Math.abs(helpBox!.y-labelBox!.y)).toBeLessThanOrEqual(6);expect(helpBox!.x).toBeGreaterThan(labelBox!.x+labelBox!.width);
+  await expect(checkbox).toHaveAttribute('aria-describedby',new RegExp((await description.getAttribute('id'))!));await expect(checkbox).toHaveAttribute('aria-invalid','true');
+  await label.click();await expect(checkbox).toBeChecked();await expect(page.getByLabel('操作次数')).toHaveText('1');await expect(page.getByRole('alert')).toHaveText('请选择后重试');
+  const standard=page.getByText('默认仍显示在下一行。',{exact:true}),standardLabel=page.locator('label').filter({hasText:'默认说明布局'});
+  expect((await standard.boundingBox())!.y).toBeGreaterThan((await standardLabel.boundingBox())!.y);
+  await page.screenshot({path:path.resolve(`.local/menu-dismiss-20261102/inline-${theme}.png`)});
+  await page.goto(fixture('checkbox&narrow&disabled'));await expect(page.getByRole('checkbox',{name:'暂停修改求解设置',exact:true})).toBeDisabled();
+  const wrapped=page.getByText('准备完成后等待确认，再继续执行。',{exact:true});
+  expect((await wrapped.boundingBox())!.y).toBeGreaterThan((await page.locator('label').filter({hasText:'暂停修改求解设置'}).boundingBox())!.y);
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+ });
+});

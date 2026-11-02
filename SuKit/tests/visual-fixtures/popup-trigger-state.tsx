@@ -9,6 +9,11 @@ function Contract(){
  const [popover,setPopover]=useState(false),[reject,setReject]=useState(params.has('reject'));
  const [selected,setSelected]=useState('one'),[project,setProject]=useState<string|null>('one'),[actions,setActions]=useState(0);
  const disabled=params.has('disabled');
+ if(params.has('checkbox'))return <Page><Panel title="说明布局"><Stack gap={4}>
+  <div style={{width:params.has('narrow')?240:800,maxWidth:'100%'}}><Checkbox label="暂停修改求解设置" description="准备完成后等待确认，再继续执行。" descriptionLayout="inline" checked={reject} onCheckedChange={next=>{setReject(next===true);setActions(n=>n+1);}} error={params.has('error')?'请选择后重试':undefined} disabled={disabled}/></div>
+  <Checkbox label="默认说明布局" description="默认仍显示在下一行。" checked={false} onCheckedChange={()=>{}}/>
+  <output aria-label="操作次数">{actions}</output>
+ </Stack></Panel></Page>;
  return <Page><Panel title="浮层入口状态"><Stack gap={5}>
   <Inline gap={4}>
    <DropdownMenu trigger={<IconButton label="参数操作" icon="more" disabled={disabled}/>} items={[{id:'action',label:'执行参数操作',onSelect:()=>setActions(n=>n+1)}]}/>
