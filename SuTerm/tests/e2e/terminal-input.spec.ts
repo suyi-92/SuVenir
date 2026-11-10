@@ -1,0 +1,180 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import type { Terminal } from "@xterm/xterm";
+
+const host = {
+  id: "terminal-input-host",
+  name: "terminal-host",
+  address: "192.0.2.20",
+  port: 22,
+  user: "developer",
+  group: "开发环境",
+  note: "Isolated terminal input fixture",
+};
+const prompt = `${host.user}@${host.name} ~/projects $ `;
+
+type TestWindow = Window & { __testTerminals: Record<string, Terminal> };
+
+async function openTerminal(page: Page) {
+  // Capture the instance only in this isolated browser to inspect the public
+  // buffer API, including rows outside the visible viewport.
+  await page.route("**/src/TerminalPane.tsx*", async (route) => {
+    const response = await route.fetch();
+    const source = await response.text();
+    const open = "terminal.open(container.current);";
+    expect(source).toContain(open);
+    await route.fulfill({
+      response,
+      body: source.replace(open, `${open}\n(globalThis.__testTerminals ??= {})[container.current.dataset.sessionId] = terminal;`),
+    });
+  });
+  await page.goto("/");
+  await page.evaluate((fixture) => localStorage.setItem("suterm.hosts.v1", JSON.stringify([fixture])), host);
+  await page.reload();
+  await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
+  const sessionId = await page.locator(".session-pane[data-primary=true] .terminal-emulator").getAttribute("data-session-id");
+  const pane = page.locator(`.terminal-emulator[data-session-id="${sessionId}"]`);
+  await expect.poll(async () => (await buffer(pane)).lines.at(-1)).toBe(prompt.trimEnd());
+  return pane;
+}
+
+async function buffer(pane: Locator) {
+  return pane.evaluate((element) => {
+    const terminal = (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!];
+    const active = terminal.buffer.active;
+    const lines: string[] = [];
+    for (let row = 0; row < active.length; row++) {
+      const line = active.getLine(row)!;
+      const text = line.translateToString(true);
+      if (line.isWrapped && lines.length) lines[lines.length - 1] += text;
+      else lines.push(text);
+    }
+    while (lines.at(-1) === "") lines.pop();
+    return { lines: lines.map((line) => line.trimEnd()), cols: terminal.cols, rows: terminal.rows, baseY: active.baseY };
+  });
+}
+
+async function type(pane: Locator, page: Page, command: string) {
+  await pane.locator("textarea.xterm-helper-textarea").focus();
+  await page.keyboard.insertText(command);
+}
+
+async function expectInput(pane: Locator, command: string) {
+  await expect.poll(async () => (await buffer(pane)).lines.at(-1)).toBe(`${prompt}${command}`.trimEnd());
+}
+
+test("active input reflows through split, narrow window and command panel without losing characters", async ({ page }) => {
+  const pane = await openTerminal(page);
+  const command = `echo ${"x".repeat(180)}`;
+  await type(pane, page, command);
+  await expectInput(pane, command);
+  const before = (await buffer(pane)).lines;
+  const wideCols = (await buffer(pane)).cols;
+  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await expect.poll(async () => (await buffer(pane)).cols).toBeLessThan(wideCols);
+  await expect.poll(async () => (await buffer(pane)).lines).toEqual(before);
+  await page.setViewportSize({ width: 920, height: 620 });
+  await expectInput(pane, command);
+  await page.getByRole("button", { name: "退出分屏", exact: true }).click();
+  await page.getByRole("button", { name: "命令片段", exact: true }).click();
+  await expectInput(pane, command);
+  await page.getByRole("button", { name: "关闭命令面板", exact: true }).click();
+  await page.setViewportSize({ width: 1400, height: 960 });
+  await expectInput(pane, command);
+  await pane.locator("textarea").press("Enter");
+  await expect.poll(async () => (await buffer(pane)).lines).toContain("x".repeat(180));
+});
+
+test("editing a scrolled 3500-character command preserves output and removes all old input", async ({ page }) => {
+  const pane = await openTerminal(page);
+  await type(pane, page, "echo retained-output");
+  await pane.locator("textarea").press("Enter");
+  await expect.poll(async () => (await buffer(pane)).lines).toContain("retained-output");
+  const before = (await buffer(pane)).lines.slice(0, -1);
+  const command = `echo ${"z".repeat(3495)}`;
+  await type(pane, page, command);
+  await expectInput(pane, command);
+  await expect.poll(async () => (await buffer(pane)).baseY).toBeGreaterThan(0);
+  await pane.locator("textarea").press("Backspace");
+  await expect.poll(async () => (await buffer(pane)).lines).toEqual([...before, prompt + command.slice(0, -1)]);
+  await page.getByRole("button", { name: "命令片段", exact: true }).click();
+  await page.getByRole("button", { name: "填入命令 ls -la", exact: true }).click();
+  await expect.poll(async () => (await buffer(pane)).lines).toEqual([...before, prompt + "ls -la"]);
+  await pane.locator("textarea").press("ArrowUp");
+  await expectInput(pane, "echo retained-output");
+  await pane.locator("textarea").press("ArrowDown");
+  await expectInput(pane, "ls -la");
+  await page.setViewportSize({ width: 920, height: 620 });
+  await expect.poll(async () => (await buffer(pane)).lines).toEqual([...before, prompt + "ls -la"]);
+  await pane.locator("textarea").press("Control+l");
+  await expect.poll(async () => (await buffer(pane)).lines).toEqual([prompt + "ls -la"]);
+  await type(pane, page, "q".repeat(3500));
+  await pane.locator("textarea").press("Backspace");
+  await page.getByRole("button", { name: "填入命令 status", exact: true }).click();
+  await expect.poll(async () => (await buffer(pane)).lines).toEqual([prompt + "status"]);
+  await pane.locator("textarea").press("Control+c");
+  await expect.poll(async () => (await buffer(pane)).lines).toEqual([prompt + "status^C", prompt.trimEnd()]);
+  await type(pane, page, "clear");
+  await pane.locator("textarea").press("Enter");
+  await expect.poll(async () => (await buffer(pane)).lines).toEqual([prompt.trimEnd()]);
+});
+
+test("wide Unicode and maximum-length input survive resize and replacement", async ({ page }) => {
+  const pane = await openTerminal(page);
+  const command = `echo ${"中文界".repeat(1363)}AB`;
+  expect(command.length).toBe(4096);
+  await type(pane, page, command + "ignored");
+  await expectInput(pane, command);
+  await page.setViewportSize({ width: 920, height: 620 });
+  await expectInput(pane, command);
+  await pane.locator("textarea").press("Backspace");
+  await expectInput(pane, command.slice(0, -1));
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  await expectInput(pane, command.slice(0, -1));
+  await pane.locator("textarea").press("Control+c");
+  await expectInput(pane, "");
+  await type(pane, page, "echo fresh-input");
+  await pane.locator("textarea").press("Enter");
+  await expect.poll(async () => (await buffer(pane)).lines).toContain("fresh-input");
+});
+
+
+test("queued multiline paste keeps prompt directories and committed history through long edits", async ({ page }) => {
+  const pane = await openTerminal(page);
+  await type(pane, page, "echo first-queued-output\r\ncd mesh-pipeline\r\necho second-queued-output\r\n");
+  const changedPrompt = `${host.user}@${host.name} ~/projects/mesh-pipeline $ `;
+  await expect.poll(async () => (await buffer(pane)).lines.at(-1)).toBe(changedPrompt.trimEnd());
+  const before = (await buffer(pane)).lines.slice(0, -1);
+  expect(before).toContain("first-queued-output");
+  expect(before).toContain("second-queued-output");
+  expect(before).toContain(`${changedPrompt}echo second-queued-output`);
+  await type(pane, page, "echo " + "m".repeat(3500));
+  await pane.locator("textarea").press("Backspace");
+  await pane.locator("textarea").press("ArrowUp");
+  await expect.poll(async () => (await buffer(pane)).lines).toEqual([...before, changedPrompt + "echo second-queued-output"]);
+  await pane.locator("textarea").press("ArrowDown");
+  await expect.poll(async () => (await buffer(pane)).lines).toEqual([...before, changedPrompt + "echo " + "m".repeat(3499)]);
+  await pane.locator("textarea").press("Control+c");
+  await type(pane, page, "cd ..\r\necho after-queued-edit\r\n");
+  await expectInput(pane, "");
+  await expect.poll(async () => (await buffer(pane)).lines).toContain("after-queued-edit");
+  expect((await buffer(pane)).lines).toContain("first-queued-output");
+});
+
+
+test("large multiline paste drains as a batch and retains output through long-input editing", async ({ page }) => {
+  const pane = await openTerminal(page);
+  const input = pane.locator("textarea");
+  await input.focus();
+  await input.evaluate((element) => {
+    const clipboard = new DataTransfer();
+    clipboard.setData("text/plain", Array.from({ length: 500 }, (_, index) => `echo bulk${index}`).join("\n") + "\n");
+    element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: clipboard, bubbles: true, cancelable: true }));
+  });
+  await expect.poll(async () => (await buffer(pane)).lines, { timeout: 5000 }).toContain("bulk499");
+  await expectInput(pane, "");
+  const before = (await buffer(pane)).lines.slice(0, -1);
+  expect(before.filter((line) => /^bulk\d+$/.test(line))).toHaveLength(500);
+  await type(pane, page, "echo " + "b".repeat(3500));
+  await input.press("Backspace");
+  await expect.poll(async () => (await buffer(pane)).lines).toEqual([...before, prompt + "echo " + "b".repeat(3499)]);
+});

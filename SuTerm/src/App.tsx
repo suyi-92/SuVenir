@@ -147,6 +147,8 @@ function Workbench() {
     text: string;
   } | null>(null);
   const sessionButtons = useRef(new Map<string, HTMLButtonElement>());
+  const emptySessionAction = useRef<HTMLButtonElement>(null);
+  const hostSearch = useRef<HTMLDivElement>(null);
   const active = sessions.find((session) => session.id === activeId) ?? null;
   const connectedCount = sessions.filter((session) => session.connected).length;
   const groups = Array.from(new Set(hosts.map((host) => host.group)));
@@ -216,6 +218,17 @@ function Workbench() {
     if (id === splitId || splitId === nextId) setSplitId(null);
     requestAnimationFrame(() => {
       if (nextId) sessionButtons.current.get(nextId)?.focus();
+      else emptySessionAction.current?.focus();
+    });
+  }
+
+  function chooseHost() {
+    setView("hosts");
+    setGroupFilter(null);
+    setSearch("");
+    setRecentOnly(false);
+    requestAnimationFrame(() => {
+      hostSearch.current?.querySelector<HTMLInputElement>("input")?.focus();
     });
   }
 
@@ -614,7 +627,7 @@ function Workbench() {
                 />
               </header>
               <div className="host-toolbar">
-                <div className="host-search">
+                <div className="host-search" ref={hostSearch}>
                   <SearchField
                     label="搜索主机"
                     placeholder="搜索主机名称、地址或备注…"
@@ -645,8 +658,7 @@ function Workbench() {
                     host={host}
                     key={host.id}
                     opened={sessions.some(
-                      (session) =>
-                        session.host.id === host.id && session.connected,
+                      (session) => session.host.id === host.id,
                     )}
                     onConnect={() => connect(host)}
                     onEdit={() => openHost(host)}
@@ -677,8 +689,8 @@ function Workbench() {
               )}
               <footer className="hosts-page-footer">
                 <span>
-                  <span className="connection-dot" />
-                  {connectedCount} 个演示会话已打开
+                  <span className="connection-dot" data-connected={connectedCount > 0} />
+                  {sessions.length} 个演示会话已打开 · {connectedCount} 个已连接
                 </span>
                 <span>所有连接与命令输出均为模拟数据</span>
               </footer>
@@ -691,9 +703,9 @@ function Workbench() {
             aria-label="终端工作区"
           >
             <header className="terminal-page-heading">
-              <div>
+              <div className="terminal-page-copy">
                 <div className="terminal-title">
-                  <h1>{active?.host.name ?? "终端"}</h1>
+                  <h1 title={active?.host.name}>{active?.host.name ?? "终端"}</h1>
                   {active && (
                     <Badge tone={active.connected ? "positive" : "neutral"}>
                       {active.connected ? "演示连接" : "已断开"}
@@ -764,7 +776,7 @@ function Workbench() {
                       >
                         <span className="session-tab-label">
                           <Terminal size={13} aria-hidden="true" />
-                          {session.host.name}
+                          <span className="session-tab-name">{session.host.name}</span>
                           {session.number > 1 && (
                             <small className="session-number">
                               · {session.number}
@@ -781,12 +793,12 @@ function Workbench() {
                     </div>
                   ))}
                 </nav>
-                <Tooltip content="打开新的演示会话">
+                <Tooltip content={active ? "打开新的演示会话" : "选择主机打开演示会话"}>
                   <IconButton
                     icon="plus"
-                    label="打开新的演示会话"
+                    label={active ? "打开新的演示会话" : "选择主机打开演示会话"}
                     size="sm"
-                    onClick={() => (active ? connect(active.host) : openHost())}
+                    onClick={() => (active ? connect(active.host) : chooseHost())}
                   />
                 </Tooltip>
                 <div className="terminal-bar-end">
@@ -874,7 +886,8 @@ function Workbench() {
                         description="前往主机连接页，选择你要使用的主机。"
                         action={
                           <Button
-                            onClick={() => setView("hosts")}
+                            ref={emptySessionAction}
+                            onClick={chooseHost}
                             icon="monitor"
                           >
                             选择主机

@@ -243,8 +243,7 @@ input {
   background: var(--app-muted);
 }
 .session-dot[data-connected="true"],
-.connection-dot[data-connected="true"],
-.hosts-page-footer .connection-dot {
+.connection-dot[data-connected="true"] {
   background: var(--ui-positive);
 }
 .sidebar-session-empty {
@@ -468,25 +467,41 @@ input {
   gap: 16px;
   flex-shrink: 0;
 }
+.terminal-page-copy {
+  flex: 1;
+  min-width: 0;
+}
 .terminal-title {
   display: flex;
   align-items: center;
   gap: 11px;
+  min-width: 0;
 }
 .terminal-title h1 {
   font-size: 23px;
   font-weight: 500;
   margin: 0;
   letter-spacing: -0.4px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.terminal-title > :not(h1) {
+  flex-shrink: 0;
 }
 .terminal-page-heading p {
   color: var(--app-muted);
   font: 11px/20px var(--ui-mono);
   margin: 6px 0 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .terminal-page-actions {
   display: flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 7px;
 }
 .terminal-workspace {
@@ -540,8 +555,17 @@ input {
   gap: 8px;
   max-width: 180px;
   overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 12px;
+}
+.session-tab-label > svg,
+.session-tab-label > .session-number {
+  flex-shrink: 0;
+}
+.session-tab-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .session-number {
   color: #a3adbc;
@@ -551,6 +575,7 @@ input {
 .terminal-bar-end {
   display: flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 12px;
   margin-left: auto;
   padding: 0 3px 0 10px;
@@ -610,9 +635,16 @@ input {
   font: 11px var(--ui-mono);
 }
 .pane-heading > span:last-child {
+  flex-shrink: 0;
   font-family: var(--ui-font);
   color: #a3adbc;
   font-size: 10px;
+}
+.pane-heading > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .terminal-emulator {
   position: relative;

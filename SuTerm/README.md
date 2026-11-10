@@ -40,7 +40,7 @@ npm run desktop:dev
 npm run desktop:build
 ```
 
-`verify` 执行主机存档逻辑测试、TypeScript 检查和前端生产构建；`test:e2e` 在隔离的 5187 端口启动 Vite，用合成数据验证存档保护、多标签并发、失败重试及会话配置生命周期，首次缺少浏览器时执行 `npx playwright install chromium`。`desktop:dev` 启动桌面开发窗口。`desktop:build` 生成 `src-tauri/target/release/suterm.exe`，仅生成 EXE。需要 NSIS 安装包时另执行 `npm run desktop:bundle`。
+`verify` 执行主机存档逻辑测试、TypeScript 检查和前端生产构建；`test:e2e` 在隔离的 5187 端口启动 Vite，用合成数据验证存档保护、多标签并发、失败重试、会话配置生命周期、终端输入重绘、空会话焦点与长名称布局，首次缺少浏览器时执行 `npx playwright install chromium`。`desktop:dev` 启动桌面开发窗口。`desktop:build` 生成 `src-tauri/target/release/suterm.exe`，仅生成 EXE。需要 NSIS 安装包时另执行 `npm run desktop:bundle`。
 
 正式回归放在 `tests/` 与 `tests/e2e/`。一次性脚本、合成输入与检查截图放在 `.local/<任务名>/`，Playwright 输出位于 `.local/playwright-results/`，均不属于运行或构建输入。
 

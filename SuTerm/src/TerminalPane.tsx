@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { Terminal } from "@xterm/xterm";
+import { Terminal, type IMarker } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import {
@@ -48,6 +48,7 @@ export function TerminalPane(props: TerminalPaneProps) {
       fontSize: 14,
       lineHeight: 1.55,
       scrollback: 3000,
+      reflowCursorLine: true,
       convertEol: true,
       cursorBlink: true,
       cursorStyle: "bar",
@@ -95,6 +96,35 @@ export function TerminalPane(props: TerminalPaneProps) {
     let selectionFrame = 0;
     let selecting = false;
     let columnSelection = false;
+    let promptMarker: IMarker | undefined;
+    let transcript = "";
+    const outputQueue: Array<(done: () => void) => void> = [];
+    let writing = false;
+    const writeNext = () => {
+      if (disposed) return;
+      const operation = outputQueue.shift();
+      if (!operation) return;
+      writing = true;
+      operation(() => {
+        writing = false;
+        writeNext();
+      });
+    };
+    // Continue synchronously from write callbacks so xterm can parse the next
+    // operation in the same batch while buffer reads and resizes stay ordered.
+    const enqueue = (operation: (done: () => void) => void) => {
+      outputQueue.push(operation);
+      if (!writing) writeNext();
+    };
+    const write = (text: string) => enqueue((done) => terminal.write(text, done));
+    const remember = (text: string) => {
+      // Retain enough complete logical lines to rebuild the 3000-row scrollback.
+      transcript = `${transcript}${text}`.split("\r\n").slice(-3001).join("\r\n");
+    };
+    const writeLine = (text: string) => {
+      remember(`${text}\r\n`);
+      write(`${text}\r\n`);
+    };
 
     const trimSelection = () => {
       if (disposed || !terminal.hasSelection()) return;
@@ -168,49 +198,83 @@ export function TerminalPane(props: TerminalPaneProps) {
 
     const prompt = () =>
       `${colors.green}${terminalText(host.user)}@${terminalText(host.name)}${colors.reset} ${colors.blue}${displayDirectory(state.directory, host)}${colors.reset} $ `;
-    // Save the start of the prompt so editing a wrapped line clears every row.
-    const writePrompt = () => terminal.write(`\u001b7${prompt()}`);
-    const redraw = () =>
-      terminal.write(`\u001b8\u001b[J${prompt()}${terminalText(input)}`);
-    const clearScreen = () => terminal.write("\u001b[2J\u001b[3J\u001b[H");
+    const writePrompt = () => {
+      const text = prompt();
+      enqueue((done) => {
+        promptMarker?.dispose();
+        promptMarker = terminal.registerMarker();
+        terminal.write(text, done);
+      });
+    };
+    const redraw = () => {
+      const text = `${prompt()}${terminalText(input)}`;
+      const output = transcript;
+      enqueue((done) => {
+        const row = promptMarker && !promptMarker.isDisposed
+          ? promptMarker.line - terminal.buffer.active.baseY
+          : -1;
+        if (row >= 0) {
+          terminal.write(`\u001b[${row + 1};1H\u001b[J${text}`, done);
+          return;
+        }
+        // Cursor addressing cannot reach scrollback. Rebuild only when editing
+        // has scrolled the prompt out of the viewport, preserving committed output.
+        terminal.write(`\u001b[2J\u001b[3J\u001b[H${output}`, () => {
+          if (disposed) return done();
+          promptMarker?.dispose();
+          promptMarker = terminal.registerMarker();
+          terminal.write(text, done);
+        });
+      });
+    };
+    const finishPrompt = (suffix: string) => {
+      remember(`${prompt()}${terminalText(input)}${suffix}`);
+      write(suffix);
+    };
+    const clearScreen = () => {
+      transcript = "";
+      write("\u001b[2J\u001b[3J\u001b[H");
+    };
     const fit = () => {
       cancelAnimationFrame(fitFrame);
       fitFrame = requestAnimationFrame(() => {
-        const bounds = container.current?.getBoundingClientRect();
-        if (!disposed && bounds && bounds.width > 0 && bounds.height > 0) {
-          fitAddon.fit();
-        }
+        enqueue((done) => {
+          const bounds = container.current?.getBoundingClientRect();
+          if (bounds && bounds.width > 0 && bounds.height > 0) fitAddon.fit();
+          done();
+        });
       });
     };
 
-    terminal.writeln(
+    writeLine(
       `${colors.muted}Welcome to Ubuntu 24.04 LTS · SuTerm Demo${colors.reset}`,
     );
-    terminal.writeln(
+    writeLine(
       `${colors.muted}交互演示 · 输入 help 查看可用命令${colors.reset}`,
     );
-    terminal.writeln("");
-    terminal.writeln(
+    writeLine("");
+    writeLine(
       `${colors.green}${terminalText(host.user)}@${terminalText(host.name)}${colors.reset} ${colors.blue}~${colors.reset} $ cd ~/projects`,
     );
-    terminal.writeln(`${prompt()}ls`);
-    terminal.writeln(
+    writeLine(`${prompt()}ls`);
+    writeLine(
       `${colors.blue}mesh-pipeline/    solver-tools/${colors.reset}    README.md`,
     );
-    terminal.writeln("");
+    writeLine("");
     if (isConnected) writePrompt();
-    else terminal.writeln(`${colors.muted}[演示会话已断开]${colors.reset}`);
+    else writeLine(`${colors.muted}[演示会话已断开]${colors.reset}`);
     liveProps.current.onPathChange?.(displayDirectory(state.directory, host));
 
     const setConnected = (connected: boolean, nextHost: DemoHost) => {
       if (connected === isConnected || disposed) return;
       terminal.clearSelection();
+      if (isConnected) finishPrompt("\r\n");
+      else writeLine("");
       isConnected = connected;
       terminal.options.disableStdin = !connected;
       input = "";
       historyDraft = "";
       historyIndex = history.length;
-      terminal.write("\r\n");
       if (connected) {
         host = { ...nextHost };
         terminal.textarea?.setAttribute(
@@ -218,20 +282,20 @@ export function TerminalPane(props: TerminalPaneProps) {
           `${terminalText(host.name)} 演示终端`,
         );
         state = initialDemoState(host);
-        terminal.writeln(`${colors.muted}[已建立新的演示会话]${colors.reset}`);
+        writeLine(`${colors.muted}[已建立新的演示会话]${colors.reset}`);
         liveProps.current.onPathChange?.(
           displayDirectory(state.directory, host),
         );
         writePrompt();
       } else {
-        terminal.writeln(
+        writeLine(
           `${colors.muted}[演示会话已断开 · 点击重新连接继续]${colors.reset}`,
         );
       }
     };
 
     const submit = () => {
-      terminal.write("\r\n");
+      finishPrompt("\r\n");
       if (input.trim()) {
         history.push(input);
         if (history.length > 100) history = history.slice(-100);
@@ -242,7 +306,7 @@ export function TerminalPane(props: TerminalPaneProps) {
       historyDraft = "";
       historyIndex = history.length;
       if (result.clear) clearScreen();
-      result.lines.forEach((line) => terminal.writeln(terminalText(line)));
+      result.lines.forEach((line) => writeLine(terminalText(line)));
       liveProps.current.onPathChange?.(displayDirectory(state.directory, host));
       writePrompt();
     };
@@ -253,25 +317,36 @@ export function TerminalPane(props: TerminalPaneProps) {
       const tokens =
         data.slice(0, 16000).match(/\u001b\[[0-9;?]*[A-Za-z~]|[\s\S]/gu) ?? [];
       let previousWasReturn = false;
+      let appended = "";
+      let edited = false;
+      const flushInput = () => {
+        if (edited) redraw();
+        else if (appended) write(appended);
+        appended = "";
+        edited = false;
+      };
       for (const token of tokens) {
         if (token === "\r" || token === "\n") {
+          flushInput();
           if (!(token === "\n" && previousWasReturn)) submit();
           previousWasReturn = token === "\r";
         } else if (token === "\u007f" || token === "\b") {
           input = Array.from(input).slice(0, -1).join("");
-          redraw();
+          edited = true;
           previousWasReturn = false;
         } else if (token === "\u0003") {
-          terminal.write("^C\r\n");
+          flushInput();
+          finishPrompt("^C\r\n");
           input = "";
           historyIndex = history.length;
           historyDraft = "";
           writePrompt();
           previousWasReturn = false;
         } else if (token === "\u000c") {
+          flushInput();
           clearScreen();
           writePrompt();
-          terminal.write(terminalText(input));
+          write(terminalText(input));
           previousWasReturn = false;
         } else if (token === "\u001b[A" || token === "\u001b[B") {
           if (historyIndex === history.length) historyDraft = input;
@@ -283,18 +358,19 @@ export function TerminalPane(props: TerminalPaneProps) {
             historyIndex === history.length
               ? historyDraft
               : history[historyIndex];
-          redraw();
+          edited = true;
           previousWasReturn = false;
         } else if (
           !token.startsWith("\u001b") &&
           terminalText(token) &&
-          input.length < 4096
+          input.length + token.length <= 4096
         ) {
           input += token;
-          terminal.write(token);
+          appended += token;
           previousWasReturn = false;
         }
       }
+      flushInput();
     });
     const focus = () => liveProps.current.onFocus();
     container.current.addEventListener("focusin", focus);
@@ -321,6 +397,7 @@ export function TerminalPane(props: TerminalPaneProps) {
     const element = container.current;
     return () => {
       disposed = true;
+      outputQueue.length = 0;
       cancelAnimationFrame(fitFrame);
       cancelAnimationFrame(selectionFrame);
       observer.disconnect();
@@ -333,6 +410,7 @@ export function TerminalPane(props: TerminalPaneProps) {
         true,
       );
       subscription.dispose();
+      promptMarker?.dispose();
       runtime.current = null;
       terminal.dispose();
     };
