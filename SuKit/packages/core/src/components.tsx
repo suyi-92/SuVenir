@@ -103,6 +103,40 @@ export function SelectField({label,description,error,hideLabel,id,required,value
  const [requestedOpen,setOpen]=useState(false);
  const {open,active,isActive,changeOpen}=useOwnedOpen(requestedOpen,setOpen),ownedPortal=useOwnedPortal();
  const trigger=useRef<HTMLButtonElement>(null),dismissedByPointer=useRef(false);
+ const initialValue=useRef(value),resetEvent=useRef<Event|null>(null),resetVersion=useRef(0);
+ const latest=useRef({value,onValueChange,disabled});latest.current={value,onValueChange,disabled};
+ useLayoutEffect(()=>{resetVersion.current++;},[value,disabled,form]);
+ useEffect(()=>{
+  const current=trigger.current,field=current?.closest('.ui-field');if(!current||!field)return;
+  // Let native validation choose the first invalid control. checkValidity() only
+  // reports validity; redirect focus only when the hidden select actually gets it.
+  const focus=(event:Event)=>{
+   if(event.target instanceof HTMLSelectElement&&event.target.getAttribute('aria-hidden')==='true'){
+    setPointerFocus(false);current.focus();
+   }
+  };
+  field.addEventListener('focus',focus,true);
+  return()=>field.removeEventListener('focus',focus,true);
+ },[]);
+ useEffect(()=>{
+  const current=trigger.current,owner=form?current?.ownerDocument.getElementById(form):current?.form;
+  if(!(owner instanceof HTMLFormElement))return;
+  const timers=new Set<ReturnType<typeof setTimeout>>();
+  const reset=(event:Event)=>{
+   resetEvent.current=event;const version=++resetVersion.current;
+   // Radix requests its initial value synchronously during reset. Wait until
+   // every listener (including React and later native listeners) may cancel it.
+   const timer=setTimeout(()=>{
+    timers.delete(timer);
+    if(resetEvent.current===event)resetEvent.current=null;
+    if(event.defaultPrevented||version!==resetVersion.current)return;
+    const state=latest.current;
+    if(!state.disabled&&state.value!==initialValue.current)state.onValueChange(initialValue.current);
+   },0);timers.add(timer);
+  };
+  owner.addEventListener('reset',reset,true);
+  return()=>{for(const timer of timers)clearTimeout(timer);resetEvent.current=null;owner.removeEventListener('reset',reset,true);};
+ },[form]);
  const menuRef=useCallback((menu:HTMLDivElement|null)=>{
   ownedPortal(menu);
   if(!menu)return;
@@ -129,7 +163,10 @@ export function SelectField({label,description,error,hideLabel,id,required,value
  const encodedValue=value!==''||options.some(option=>option.value==='')?JSON.stringify(value):'';
  return <Field {...{label,description,error,hideLabel,id,required}} aria-describedby={describedBy}>{attributes=><>
   {name&&<input type="hidden" name={name} form={form} disabled={disabled} value={value}/>}
-  <SelectPrimitive.Root open={open} value={encodedValue} onValueChange={next=>onValueChange(next===''?'':JSON.parse(next) as string)} onOpenChange={next=>{if(next)dismissedByPointer.current=false;changeOpen(next);}} disabled={disabled} required={required} form={form}>
+  <SelectPrimitive.Root open={open} value={encodedValue} onValueChange={next=>{
+   if(resetEvent.current&&resetEvent.current.eventPhase!==Event.NONE)return;
+   onValueChange(next===''?'':JSON.parse(next) as string);
+  }} onOpenChange={next=>{if(next)dismissedByPointer.current=false;changeOpen(next);}} disabled={disabled} required={required} form={form}>
    <SelectPrimitive.Trigger {...attributes} ref={trigger} autoFocus={autoFocus} className="ui-input ui-select" data-ui-primitive="select-trigger" data-pointer-focus={pointerFocus||undefined}
     onPointerDown={()=>setPointerFocus(true)} onKeyDown={()=>setPointerFocus(false)} onBlur={()=>setPointerFocus(false)}>
     <span className="ui-select-value"><SelectPrimitive.Value placeholder={placeholder}/></span>

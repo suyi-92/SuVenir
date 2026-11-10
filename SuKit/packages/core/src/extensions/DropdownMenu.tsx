@@ -3,7 +3,7 @@ import * as MenuPrimitive from '@radix-ui/react-dropdown-menu';
 import {type ButtonProps} from '../components.js';
 import {Icon} from '../icons.js';
 import {type MenuItem,resolveMenuAction} from '../menu-items.js';
-import {focusEnteredAnotherDialog,registerMenuTrigger} from '../menu-focus.js';
+import {captureReturnFocus,focusEnteredAnotherDialog,isUsableFocusTarget,registerMenuTrigger,restoreReturnFocus} from '../menu-focus.js';
 import {Tooltip} from './Tooltip.js';
 import {useScrollArea} from '../scroll-area.js';
 import {useOwnedOpen,useOwnedPortal} from '../presentation-scope.js';
@@ -40,6 +40,10 @@ export function DropdownMenu({trigger,items,tooltip,side='bottom',align='end',op
   else{setInternalOpen(next);onOpenChange?.(next);}
  };
  const {open,active,isActive,changeOpen}=useOwnedOpen(controlledOpen??internalOpen,requestOpen);
+ const returnFocus=useRef<ReturnType<typeof captureReturnFocus>>({target:null,scope:null});
+ useLayoutEffect(()=>{
+  if(open)returnFocus.current=captureReturnFocus(triggerRef.current);
+ },[open]);
  useLayoutEffect(()=>{
   // A newer controlled state owns the menu; never replay a prior pointer close.
   if(closeTimer.current!==undefined){clearTimeout(closeTimer.current);closeTimer.current=undefined;}
@@ -58,13 +62,22 @@ export function DropdownMenu({trigger,items,tooltip,side='bottom',align='end',op
    onPointerDownOutside={()=>{setPointerFocus(true);pointerDismiss.current=true;queueMicrotask(()=>{pointerDismiss.current=false;});}}
    onCloseAutoFocus={event=>{
     if(!isActive()){event.preventDefault();return;}
+    const doc=event.target instanceof HTMLElement?event.target.ownerDocument:document;
+    const saved=returnFocus.current;
+    // A closing parent Dialog owns its return; never focus its exiting tree.
+    if(saved.scope&&(!saved.scope.isConnected||saved.scope.dataset.state!=='open')){event.preventDefault();return;}
     // A selected action may have opened a new Dialog. Its focus must win over
     // the menu's normal return to its trigger; ordinary menu dismissal is unchanged.
     returningFocus.current=true;
-    if(focusEnteredAnotherDialog(triggerRef.current,event.target instanceof HTMLElement?event.target.ownerDocument:document)){
+    if(focusEnteredAnotherDialog(triggerRef.current??saved.scope??saved.target,doc)){
      event.preventDefault();
      // Keep the one-focus marker until the new Dialog returns to this trigger.
     }else{
+     // Radix only knows its current trigger ref, which is null after a row/menu
+     // unmount. Keep the opening scope so shared fallback can find a live target.
+     if(!isUsableFocusTarget(triggerRef.current)){
+      event.preventDefault();restoreReturnFocus(saved,doc);
+     }
      // Radix normally returns focus synchronously after this callback. Suppress
      // that tooltip focus event, but allow subsequent hover and keyboard visits.
      queueMicrotask(()=>{returningFocus.current=false;});

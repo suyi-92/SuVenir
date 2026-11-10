@@ -32,12 +32,17 @@ function Fields(){
  </Stack>;
 }
 function FormContract(){
- const initial=params.get('value')??'',hasEmpty=params.has('empty'),external=params.has('external'),[value,setValue]=useState(initial),[submitted,setSubmitted]=useState(''),[open,setOpen]=useState(false),[locked,setLocked]=useState(false);
- const field=<SelectField label="表单选择" name={params.has('unnamed')?undefined:'choice'} value={value} onValueChange={locked?()=>{}:setValue} options={hasEmpty?[{value:'',label:'全部选项'},...options]:options} required={params.has('required')} disabled={params.has('disabled')} form={external?'contract-form':undefined} autoFocus={params.has('auto')}/>;
+ const initial=params.get('value')??'',hasEmpty=params.has('empty'),external=params.has('external'),[value,setValue]=useState(initial),[submitted,setSubmitted]=useState(''),[open,setOpen]=useState(false),[locked,setLocked]=useState(false),[requests,setRequests]=useState<string[]>([]),[mounted,setMounted]=useState(true);
+ const field=mounted&&<SelectField label="表单选择" name={params.has('unnamed')?undefined:'choice'} value={value} onValueChange={next=>{setRequests(previous=>[...previous,next]);if(!locked)setValue(next);}} options={hasEmpty?[{value:'',label:'全部选项'},...options]:options} required={params.has('required')} disabled={params.has('disabled')} form={external?'contract-form':undefined} autoFocus={params.has('auto')}/>;
  const submit=(event:React.FormEvent<HTMLFormElement>)=>{event.preventDefault();setSubmitted(JSON.stringify([...new FormData(event.currentTarget)]));};
  return <Stack gap={5}>
-  <form id="contract-form" onSubmit={submit}><Stack gap={4}>{!external&&field}<Inline><ActionButton action="confirm" type="submit" label="提交表单"/><Button type="reset">重置表单</Button></Inline></Stack></form>
+  <form id="contract-form" onSubmit={submit} onReset={event=>{
+   if(params.has('cancel-reset'))event.preventDefault();
+   if(params.has('unmount-reset'))setMounted(false);
+   if(params.has('replace-reset'))setValue('beta');
+  }}><Stack gap={4}>{params.has('invalid-before')&&<TextField label="前置必填字段" required/>}{!external&&field}{params.has('invalid-after')&&<TextField label="后置必填字段" required/>}<Inline><ActionButton action="confirm" type="submit" label="提交表单"/><Button type="reset">重置表单</Button></Inline></Stack></form>
   {external&&field}<output aria-label="受控值">{JSON.stringify(value)}</output><output aria-label="提交结果">{submitted}</output>
+  <output aria-label="选择请求">{JSON.stringify(requests)}</output>
   {params.has('ignore')&&<Button onClick={()=>setLocked(true)}>锁定受控值</Button>}
   <Button onClick={()=>setOpen(true)}>打开初始聚焦弹窗</Button>
   <Dialog open={open} onOpenChange={setOpen} title="Select 初始聚焦"><Stack gap={4}><TextField label="弹窗首个文本框"/><SelectField label="初始选择" value={value} onValueChange={setValue} options={options} autoFocus/></Stack></Dialog>
@@ -139,7 +144,7 @@ function PaginationContract(){
 function OverlayContract(){
  const tip=useRef<HTMLButtonElement>(null),menuTrigger=useRef<HTMLButtonElement>(null);
  const [clicks,setClicks]=useState(0),[pointers,setPointers]=useState(0),[keys,setKeys]=useState(0),[actions,setActions]=useState(0),[background,setBackground]=useState(0);
- const [parent,setParent]=useState(false),[details,setDetails]=useState(false),[mounted,setMounted]=useState(true),[open,setOpen]=useState(false),[select,setSelect]=useState('alpha');
+ const [parent,setParent]=useState(false),[details,setDetails]=useState(false),[mounted,setMounted]=useState(true),[insideMounted,setInsideMounted]=useState(true),[open,setOpen]=useState(false),[select,setSelect]=useState('alpha');
  const menu=(inside=false)=><DropdownMenu open={inside?undefined:open} onOpenChange={inside?undefined:setOpen} trigger={<IconButton ref={inside?undefined:menuTrigger} label={inside?'弹窗菜单':'契约菜单'} icon="more" disabled={params.has('disabled')}/>} tooltip="菜单补充说明" side={params.has('edge')?'right':'bottom'} align="start" items={[
   {id:'count',label:'执行普通操作',icon:'check',onSelect:()=>setActions(n=>n+1)},
   {id:'locked',label:'禁用操作',disabled:true,onSelect:()=>setActions(n=>n+100)},
@@ -148,6 +153,8 @@ function OverlayContract(){
   {id:'divider',type:'separator'},
   {id:'details',label:'打开菜单详情',onSelect:()=>setDetails(true)},
   {id:'delete',action:'delete',onSelect:()=>setActions(n=>n+1)},
+  ...(inside?[{id:'remove-inside',label:'卸载弹窗菜单',onSelect:()=>setInsideMounted(false)}]:[]),
+  {id:'remove-and-details',label:'移除菜单后查看详情',onSelect:()=>{if(inside)setInsideMounted(false);else setMounted(false);setDetails(true);}},
   {id:'unmount',label:inside?'关闭父弹窗':'卸载菜单',onSelect:()=>inside?setParent(false):setMounted(false)},
  ]}/>;
  return <Stack gap={4}>
@@ -155,7 +162,7 @@ function OverlayContract(){
   <Button onClick={()=>tip.current?.focus()}>通过 ref 聚焦提示</Button><Button onClick={()=>menuTrigger.current?.focus()}>通过 ref 聚焦菜单</Button>
   {mounted&&menu()}<Button onClick={()=>setParent(true)}>打开菜单外层弹窗</Button><Button onClick={()=>setBackground(n=>n+1)}>背景操作</Button><Button onClick={()=>setMounted(value=>!value)}>切换菜单挂载</Button>
   <output aria-label="提示点击次数">{clicks}</output><output aria-label="指针事件次数">{pointers}</output><output aria-label="按键事件次数">{keys}</output><output aria-label="菜单动作次数">{actions}</output><output aria-label="背景操作次数">{background}</output>
-  <Dialog open={parent} onOpenChange={setParent} title="菜单外层弹窗"><Stack gap={4}><TextField label="外层字段" autoFocus/>{menu(true)}<SelectField label="外层 Select" value={select} onValueChange={setSelect} options={options}/></Stack></Dialog>
+  <Dialog open={parent} onOpenChange={setParent} title="菜单外层弹窗"><Stack gap={4}><TextField label="外层字段" autoFocus/>{insideMounted&&menu(true)}<SelectField label="外层 Select" value={select} onValueChange={setSelect} options={options}/></Stack></Dialog>
   <Dialog open={details} onOpenChange={setDetails} title="菜单详情"><TextField label="菜单详情字段" autoFocus/></Dialog>
  </Stack>;
 }

@@ -43,7 +43,7 @@ export function paginateProjectRecords(records,page=1,pageSize=10){
  const currentPage=Number.isFinite(page)?Math.min(totalPages,Math.max(1,Math.floor(page))):1;
  return {page:currentPage,rows:records.slice((currentPage-1)*size,currentPage*size)};
 }
-export function isRecord(value){return !!value&&typeof value==='object'&&['id','name','description','kind','updated','version'].every(key=>typeof value[key]==='string')&&['active','draft','archived'].includes(value.status);}
+export function isRecord(value){return !!value&&typeof value==='object'&&['id','name','description','kind','updated','version'].every(key=>typeof value[key]==='string')&&value.id.trim().length>0&&['active','draft','archived'].includes(value.status);}
 export function decodeRecords(raw){
  if(raw===null){
   return initialRecords.map(record=>({...record}));
@@ -55,6 +55,13 @@ export function decodeRecords(raw){
  const invalidIndex=data.findIndex(record=>!isRecord(record));
  if(invalidIndex!==-1){
   throw new TypeError(`第 ${invalidIndex+1} 条项目记录格式异常；整份存档未加载。`);
+ }
+ const ids=new Set();
+ for(const [index,record] of data.entries()){
+  if(ids.has(record.id)){
+   throw new TypeError(`第 ${index+1} 条项目记录 ID 重复；整份存档未加载。`);
+  }
+  ids.add(record.id);
  }
  return data;
 }

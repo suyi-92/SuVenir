@@ -10,6 +10,8 @@
 
 ## 必须遵守的边界
 
+2026-11-10 第三轮源码修复补齐 SelectField 的校验焦点/取消重置及 DropdownMenu 入口卸载后的回焦合同，见 [API](../packages/core/docs/API.md) 和 [Unreleased 变更](../packages/core/CHANGELOG.md)。这些修复尚未进入新固定包；现有 0.4.15 及更早归档、独立应用 vendor 不变，源码联动的 UI Lab 可验证，独立应用须待新版本显式升级。
+
 | 边界 | 应怎样做 | 依据 |
 | --- | --- | --- |
 | core 只提供公共显示和交互 | 业务校验、转换执行、文件读写、网络、权限、持久化及 Tauri 适配放在应用；通过值和回调连接。UI Lab 是开发使用者，不是所有产品的业务容器。 | [架构](ARCHITECTURE.md)、[core 约定](../packages/core/AGENTS.md) |

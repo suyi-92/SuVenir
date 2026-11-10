@@ -55,3 +55,54 @@ test('Select autoFocus works on a page and as the initial focus after a Dialog o
   await page.keyboard.press('Escape');await expect(page.locator('.ui-dialog')).toHaveCount(0);await expect(page.getByRole('button',{name:'打开初始聚焦弹窗'})).toBeFocused();
  }
 });
+
+for(const query of ['','&external','&unnamed']){
+ test(`required validation focuses the visible Select and keyboard opens its menu${query}`,async({page})=>{
+  await page.goto(fixture(`case=form&required${query}`));const trigger=page.getByRole('combobox',{name:'表单选择'});
+  const submit=page.getByRole('button',{name:'提交表单'});await submit.focus();
+  expect(await valid(page)).toBe(false);await expect(submit).toBeFocused();
+  await page.locator('form').evaluate(form=>(form as HTMLFormElement).requestSubmit());
+  await expect(trigger).toBeFocused();await expect(page.getByLabel('受控值')).toHaveText('""');
+  await page.keyboard.press('ArrowDown');await expect(page.getByRole('listbox')).toBeVisible();
+  await expect(page.getByLabel('受控值')).toHaveText('""');
+  await page.keyboard.press('Enter');await expect(trigger).toHaveText('Alpha');await expect(trigger).toBeFocused();
+ });
+}
+
+test('native validation keeps the first invalid field order around Select',async({page})=>{
+ for(const query of ['invalid-before&invalid-after','invalid-after']){
+  await page.goto(fixture(`case=form&required&${query}`));await page.getByRole('button',{name:'提交表单'}).click();
+  if(query.includes('invalid-before'))await expect(page.getByRole('textbox',{name:'前置必填字段'})).toBeFocused();
+  else await expect(page.getByRole('combobox',{name:'表单选择'})).toBeFocused();
+ }
+});
+
+for(const external of [false,true]){
+ for(const cancel of ['react','native']){
+  test(`canceled ${cancel} reset preserves Select value, requests and FormData; external=${external}`,async({page})=>{
+   await page.goto(fixture(`case=form&required${external?'&external':''}${cancel==='react'?'&cancel-reset':''}`));await choose(page,'Alpha');
+   if(cancel==='native')await page.locator('form').evaluate(form=>form.addEventListener('reset',event=>event.preventDefault()));
+   await page.getByRole('button',{name:'重置表单'}).click();
+   await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,0)));
+   await expect(page.getByRole('combobox',{name:'表单选择'})).toHaveText('Alpha');
+   await expect(page.getByLabel('受控值')).toHaveText('"alpha"');await expect(page.getByLabel('选择请求')).toHaveText('["alpha"]');
+   expect(await entries(page)).toEqual([['choice','alpha']]);expect(await valid(page)).toBe(true);
+  });
+ }
+}
+
+test('rejected reset preserves required validity as well as displayed and submitted value',async({page})=>{
+ await page.goto(fixture('case=form&required&ignore'));await choose(page,'Alpha');await page.getByRole('button',{name:'锁定受控值'}).click();
+ await page.getByRole('button',{name:'重置表单'}).click();await expect(page.getByLabel('选择请求')).toHaveText('["alpha",""]');
+ await expect(page.getByRole('combobox',{name:'表单选择'})).toHaveText('Alpha');expect(await entries(page)).toEqual([['choice','alpha']]);expect(await valid(page)).toBe(true);
+});
+
+for(const change of ['unmount-reset','replace-reset']){
+ test(`reset cannot send a stale request after ${change}`,async({page})=>{
+  await page.goto(fixture(`case=form&${change}`));await choose(page,'Alpha');await page.getByRole('button',{name:'重置表单'}).click();
+  await page.evaluate(()=>new Promise(resolve=>setTimeout(resolve,0)));
+  await expect(page.getByLabel('选择请求')).toHaveText('["alpha"]');
+  if(change==='unmount-reset')await expect(page.getByRole('combobox',{name:'表单选择'})).toHaveCount(0);
+  else{await expect(page.getByRole('combobox',{name:'表单选择'})).toHaveText('Beta');expect(await entries(page)).toEqual([['choice','beta']]);}
+ });
+}

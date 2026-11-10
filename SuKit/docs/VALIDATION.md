@@ -1,6 +1,17 @@
 ﻿# 当前验证状态
 
-## 2026-11-10 · Dialog 与 Tooltip 输入焦点 0.4.15（最新实际执行）
+## 2026-11-10 · 第三轮共享组件行为与项目身份（最新实际执行）
+
+本轮仅修改 SuKit 源码：SelectField 保留原生首个无效字段顺序，将校验焦点转到可见入口，重置等待事件完成并尊重取消/受控拒绝/生命周期；DropdownMenu 在入口消失时返回存活 Dialog 或主内容控件；UI Lab 拒绝空、全空白及重复项目 ID，沿用整份原文保护和确认备份恢复。两项旧 Tooltip 测试同步改用真实鼠标/键盘路径，保留焦点与提示断言。
+
+- `npm.cmd run verify` 通过：类型检查、Node **151/151**、组件与应用生产构建、包内 29 个规范链接检查；`node scripts/check-ui.mjs --strict` 通过。
+- 完整 Playwright 回归 **968/968** 通过，4 workers、5.4 分钟，无跳过或自动重试。新增覆盖校验焦点、取消重置、父级拒绝、卸载/外部更新、菜单消失后的继续 Tab，以及明暗主题的异常项目 ID 原文保护与恢复。
+- `npm.cmd run desktop:build` 退出 **0**，正式 [EXE](../apps/ui-lab/src-tauri/target/release/sukit.exe) 和 NSIS 已更新。EXE SHA-256：`b460dab612f238476056f9c4d4d311978c94b2f05fe426d4a700259677b73fb3`；NSIS SHA-256：`7190ef90364916b76a54b40f7a2466979b4bfd8e7c0cfa7bcf4d686e28279fe3`。仍有既有的大 chunk、STATIC_VCRUNTIME 弃用和 NSIS bundle-type 警告，后者可能影响 updater；本轮不声明更新器可用。
+- 已启动本轮正式 EXE，确认 SuKit 窗口存在且响应、WebView2 使用 `.local/round3/native-profile` 独立目录，并正常关闭。远程调试端口未提供连接，因此未进行 WebView2 页面交互自动化；此次仅是原生启动检查，不代表键鼠交互、DPI、读屏器或安装卸载验收。
+
+执行日志位于忽略目录 `.local/round3/output/`，完整 E2E 输出位于 `.local/round3/full-e2e-results/`。未改版本或生成新固定包，未运行正式包消费/升级回退；这些仍属于第四轮，SuTerm 的固定 0.4.14 依赖未变。公共修复列为 [Unreleased](../packages/core/CHANGELOG.md)，不回写旧归档。
+
+## 2026-11-10 · Dialog 与 Tooltip 输入焦点 0.4.15（历史实际执行）
 
 共享层按真实指针和键盘输入管理焦点外观。鼠标打开静态正文 Dialog 时聚焦面板，关闭浮层及工具窗口返回时收起程序回焦提示。键盘访问、重新悬停、确认框取消优先与高对比轮廓均有回归覆盖。
 

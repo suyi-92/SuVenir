@@ -124,11 +124,15 @@ async function loadArchive(page:Page,raw:string|null,failRead=false){
  },{failRead});
  await page.reload();
 }
-for(const [label,raw] of [
+for(const theme of ['light','dark'])for(const [label,raw] of [
  ['mixed legal and illegal records',JSON.stringify([validRecord,{...validRecord,id:'invalid-project',status:'unknown'}])],
  ['broken JSON','[{"broken":'],
+ ['empty project ID',JSON.stringify([validRecord,{...validRecord,id:'',name:'空 ID 项目'}])],
+ ['whitespace project ID',JSON.stringify([validRecord,{...validRecord,id:' \t\n',name:'空白 ID 项目'}])],
+ ['duplicate project ID',JSON.stringify([validRecord,{...validRecord,name:'重复 ID 项目'}])],
 ]){
- test(`${label} protect the entire archive through ordinary operations and navigation`,async({page})=>{
+ test(`${label} protect the entire archive through ordinary operations and navigation / ${theme}`,async({page})=>{
+  await page.addInitScript(theme=>localStorage.setItem('mono-theme',theme),theme);
   await loadArchive(page,raw);
   await expect(page.getByText('项目记录格式异常，原存档已保留',{exact:true})).toBeVisible();
   await expect(page.locator('tbody tr')).toHaveCount(0);
@@ -192,8 +196,10 @@ test('first use shows examples without eagerly persisting them',async({page})=>{
  await page.reload();
  await expect(page.getByRole('button',{name:'首次保存',exact:true})).toBeVisible();
 });
-test('restoring examples is explicit and keeps the exact complete archive in a backup',async({page})=>{
- const raw=JSON.stringify([validRecord,{illegal:true}]);
+for(const [label,raw] of [
+ ['malformed record',JSON.stringify([validRecord,{illegal:true}])],
+ ['duplicate project ID',JSON.stringify([validRecord,{...validRecord,name:'重复 ID 项目'}],null,2)],
+])test(`restoring examples is explicit and keeps the exact complete ${label} archive in a backup`,async({page})=>{
  await loadArchive(page,raw);
  await page.getByRole('button',{name:'恢复示例记录',exact:true}).click();
  const dialog=page.getByRole('alertdialog',{name:'恢复示例记录？',exact:true});

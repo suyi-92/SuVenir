@@ -33,7 +33,7 @@
 ## 验证
 UI Lab → 所有项目：名称直接查看，更多菜单调用详情、剪贴板和现有删除确认。复制反馈等待写入成功；失败使用 Notice，未保存警告保持可见。组件实验室 → 提示与浮层：标准/图标/禁用触发器、图标/无图标/长中文/禁用/危险项、分隔线、Dialog 内菜单与代码。
 
-`action-overlays.spec.ts`、`project-actions.spec.ts` 覆盖键盘、单次回调、焦点衔接、嵌套 Esc/背景保护、卸载、边缘和明暗主题。原 Select/Dialog 与选择控件测试保留，现有 tgz 消费检查涵盖四个新组件。实际执行见工程 docs/VALIDATION.md。
+`action-overlays.spec.ts`、`project-actions.spec.ts` 覆盖键盘、单次回调、焦点衔接、嵌套 Esc/背景保护、卸载、边缘和明暗主题。`dropdown-focus.spec.ts` 检查键盘卸载后的实际回焦与继续 Tab、存活外层 Dialog、新 Dialog 和父 Dialog 关闭。原 Select/Dialog 与选择控件测试保留，现有 tgz 消费检查涵盖四个新组件。实际执行见工程 docs/VALIDATION.md。
 
 展开期间实际触发器保留选中背景与边框，直到调用方接受关闭；移入菜单、键盘焦点和拒绝关闭不撤销该状态。原有 primary/danger 语义、禁用/加载、焦点指示保持，关闭后恢复原变体。
 

@@ -18,6 +18,16 @@ test('only missing storage uses fresh examples; malformed data is rejected',()=>
  assert.throws(()=>decodeRecords('{}'),/数组/);
 });
 test('an intentionally empty list is not reset',()=>assert.deepEqual(decodeRecords('[]'),[]));
+test('record identities must be nonblank and unique within the archive',()=>{
+ for(const id of ['', ' \t\n']){
+  assert.equal(isRecord({...initialRecords[0],id}),false);
+  assert.throws(()=>decodeRecords(JSON.stringify([{...initialRecords[0],id}])),/第 1 条/);
+ }
+ const duplicate=[initialRecords[0],{...initialRecords[1],id:initialRecords[0].id}];
+ assert.throws(()=>decodeRecords(JSON.stringify(duplicate)),/第 2 条.*ID.*重复/);
+ const distinct=[{...initialRecords[0],id:' project '},{...initialRecords[1],id:'project'}];
+ assert.deepEqual(decodeRecords(JSON.stringify(distinct)),distinct);
+});
 test('local dates cover positive and negative UTC offsets, month/year boundaries and daytime',()=>{
  const moduleUrl=new URL('../apps/ui-lab/src/model.mjs',import.meta.url).href;
  for(const [zone,examples] of [
@@ -60,6 +70,26 @@ test('mixed invalid records and broken JSON preserve the complete raw archive',(
   assert.deepEqual(storage.writes,[]);
  }
 });
+for(const [label,records] of [
+ ['empty ID',[initialRecords[0],{...initialRecords[1],id:''}]],
+ ['whitespace ID',[initialRecords[0],{...initialRecords[1],id:' \t\n'}]],
+ ['duplicate ID',[initialRecords[0],{...initialRecords[1],id:initialRecords[0].id}]],
+]){
+ test(`${label} protects the entire archive and explicit recovery backs up its exact text`,()=>{
+  const raw=JSON.stringify(records,null,2),storage=storageWith(raw),loaded=loadRecords(storage);
+  assert.equal(loaded.status,'invalid');
+  assert.deepEqual(loaded.records,[]);
+  assert.equal(loaded.raw,raw);
+  assert.ok(loaded.message);
+  assert.equal(storage.data.get(recordsStorageKey),raw);
+  assert.deepEqual(storage.writes,[]);
+  const result=restoreDefaultRecords(loaded,storage);
+  assert.equal(result.ok,true);
+  assert.equal(storage.data.get(result.backupKey),raw);
+  assert.deepEqual(storage.writes.map(([key])=>key),[result.backupKey,recordsStorageKey]);
+  assert.deepEqual(loadRecords(storage),{status:'ready',records:initialRecords});
+ });
+}
 test('read failure is distinct from first use and cannot reset an unknown archive',()=>{
  const storage={getItem(){throw new Error('Injected read failure');},setItem(){assert.fail('must not write');}};
  const loaded=loadRecords(storage);

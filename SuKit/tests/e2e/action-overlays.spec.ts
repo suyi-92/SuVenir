@@ -16,8 +16,11 @@ test('Tooltip hover delay, independent accessible name, ref/events, focus, Escap
  await expect(page.locator('button button')).toHaveCount(0);expect(await page.locator('.ui-tooltip').evaluate(el=>document.getElementById('root')!.contains(el))).toBe(false);
  await page.keyboard.press('Escape');await expect(page.getByRole('tooltip')).toHaveCount(0);
  await trigger.click();await expect(page.getByLabel('提示点击次数')).toHaveText('1');await expect(page.getByLabel('指针事件次数')).toHaveText('1');await expect(trigger).toBeFocused();
- await page.getByRole('button',{name:'通过 ref 聚焦提示'}).click();await expect(trigger).toBeFocused();await expect(page.getByRole('tooltip')).toBeVisible();
- await page.keyboard.press('Space');await expect(page.getByLabel('提示点击次数')).toHaveText('2');await expect(page.getByLabel('按键事件次数')).toContainText('1');
+ await page.getByRole('button',{name:'通过 ref 聚焦提示'}).click();await expect(trigger).toBeFocused();await expect(page.getByRole('tooltip')).toHaveCount(0);
+ // Pointer-driven programmatic focus stays quiet; a real keyboard visit shows help.
+ await page.keyboard.press('Tab');await expect(page.getByRole('button',{name:'通过 ref 聚焦提示'})).toBeFocused();
+ await page.keyboard.press('Shift+Tab');await expect(trigger).toBeFocused();await expect(page.getByRole('tooltip')).toBeVisible();
+ await page.keyboard.press('Space');await expect(page.getByLabel('提示点击次数')).toHaveText('2');await expect(page.getByLabel('按键事件次数')).toHaveText('2');
  await page.getByRole('button',{name:'背景操作'}).focus();await expect(page.getByRole('tooltip')).toHaveCount(0);
 });
 
@@ -47,7 +50,7 @@ test('menu action opens Dialog without closing autofocus stealing the new field 
 test('Dialog contains a menu; Escape dismisses current layer and backdrop never activates background',async({page})=>{
  await page.goto(fixture('case=overlays'));const opener=page.getByRole('button',{name:'打开菜单外层弹窗'});await opener.click();
  const parent=page.getByRole('dialog',{name:'菜单外层弹窗',exact:true}),trigger=parent.getByRole('button',{name:'弹窗菜单'});
- await trigger.focus();await expect(page.getByRole('tooltip')).toHaveText('菜单补充说明');await page.keyboard.press('Escape');await expect(page.getByRole('tooltip')).toHaveCount(0);await expect(parent).toBeVisible();await expect(trigger).toBeFocused();
+ await expect(parent.getByRole('textbox',{name:'外层字段'})).toBeFocused();await page.keyboard.press('Tab');await expect(trigger).toBeFocused();await expect(page.getByRole('tooltip')).toHaveText('菜单补充说明');await page.keyboard.press('Escape');await expect(page.getByRole('tooltip')).toHaveCount(0);await expect(parent).toBeVisible();await expect(trigger).toBeFocused();
  await trigger.click();await page.keyboard.press('Escape');await expect(menu(page)).toHaveCount(0);await expect(parent).toBeVisible();await expect(trigger).toBeFocused();
  await trigger.click();await menu(page).getByRole('menuitem',{name:'打开菜单详情'}).click();const child=page.getByRole('dialog',{name:'菜单详情',exact:true});await expect(child.getByRole('textbox')).toBeFocused();
  await page.keyboard.press('Escape');await expect(child).toHaveCount(0);await expect(parent).toBeVisible();await expect(trigger).toBeFocused();
