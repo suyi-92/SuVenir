@@ -2,16 +2,18 @@ import {useCallback,useLayoutEffect,useRef,type RefObject} from 'react';
 import {captureReturnFocus,isUsableFocusTarget,restoreReturnFocus} from './menu-focus.js';
 import {ownsPresentationFocus} from './presentation-scope.js';
 import {openModalSelector} from './modal-scope.js';
+import {isPointerInteraction,retainInputModality} from './input-modality.js';
 
 type AutoFocusEvent=Event;
 const candidates='button:not(:disabled),input:not(:disabled):not([type="hidden"]),textarea:not(:disabled),select:not(:disabled),a[href],[tabindex]:not([tabindex="-1"])';
 /** One session's return identity survives a Presence exit reversal. Radix's
  * mount-only autofocus still handles mounting; a reused surface also repairs
  * focus after inert sent it to body. No page timers or guessed exit duration. */
-export function useModalFocus(open:boolean,content:RefObject<HTMLDivElement|null>,preferred?:()=>HTMLElement|null,active=true){
+export function useModalFocus(open:boolean,content:RefObject<HTMLDivElement|null>,preferred?:()=>HTMLElement|null,active=true,preferPanelForPointer=false){
+ useLayoutEffect(()=>retainInputModality(content.current?.ownerDocument??document),[content]);
  const saved=useRef<ReturnType<typeof captureReturnFocus>|null>(null);
  if(saved.current===null)saved.current=captureReturnFocus(document.activeElement instanceof HTMLElement?document.activeElement:null);
- const current=useRef({open,preferred,active});current.current={open,preferred,active};
+ const current=useRef({open,preferred,active,preferPanelForPointer});current.current={open,preferred,active,preferPanelForPointer};
  const openingEntry=useRef<HTMLElement|null>(null);
  const remember=useCallback(()=>{
   const panel=content.current,doc=panel?.ownerDocument??document,active=doc.activeElement;
@@ -19,7 +21,12 @@ export function useModalFocus(open:boolean,content:RefObject<HTMLDivElement|null
  },[content]);
  const focusContent=useCallback(()=>{
   const panel=content.current;if(!current.current.open||!panel)return;
-  const targets=[current.current.preferred?.(),...panel.querySelectorAll<HTMLElement>('[autofocus]'),...panel.querySelectorAll<HTMLElement>(candidates),panel];
+  const explicit=current.current.preferred?.(),autofocus=panel.querySelectorAll<HTMLElement>('[autofocus]');
+  const body=panel.querySelector('.ui-dialog-body');
+  const staticContent=current.current.preferPanelForPointer&&!explicit&&!autofocus.length
+   &&!body?.querySelector(candidates);
+  const pointerPanel=staticContent&&isPointerInteraction(panel.ownerDocument)?panel:null;
+  const targets=[explicit,...autofocus,pointerPanel,...panel.querySelectorAll<HTMLElement>(candidates),panel];
   for(const target of targets)if(isUsableFocusTarget(target)){target.focus({preventScroll:true});if(panel.ownerDocument.activeElement===target)break;}
  },[content]);
  const repair=useCallback(()=>{

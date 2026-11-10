@@ -11,6 +11,7 @@ import {useExitPresentation} from './exit-presentation.js';
 import {PresentationScopeContext,useOwnedOpen,useOwnedPortal,usePresentationScope,ownsPresentationFocus} from './presentation-scope.js';
 import {useModalFocus} from './modal-focus.js';
 import {useDialogDrag} from './dialog-drag.js';
+import {retainInputModality} from './input-modality.js';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 export type ButtonProps = Omit<React.ComponentPropsWithRef<'button'>, 'className' | 'style'> & {
@@ -169,7 +170,7 @@ export function Dialog({open:requestedOpen,onOpenChange,title,description,childr
  const {shown,release,blockClosed}=useExitPresentation(open,{title,description,children,footer,placement,draggable,size,modal});
  const drag=useDialogDrag(open,shown.draggable&&shown.placement==='center'),bindDrag=drag.bind;
  const bodyScroll=useScrollArea<HTMLDivElement>();
- const ref=useRef<HTMLDivElement>(null),focus=useModalFocus(open,ref,undefined,active);
+ const ref=useRef<HTMLDivElement>(null),focus=useModalFocus(open,ref,undefined,active,true);
  const bindContent=useCallback((node:HTMLDivElement|null)=>{ref.current=node;bindDrag(node);bindOwner(node);ownedPortal(node);if(!node)release();},[release,bindOwner,ownedPortal,bindDrag]);
  const popoverBackdrop=useRef<Event|null>(null);
  return <DialogPrimitive.Root open={open} modal={shown.modal} onOpenChange={changeOpen}><ModalScopeContext.Provider value={shown.modal?ref:parentModal}><PresentationScopeContext.Provider value={scope}>{active&&<DialogPrimitive.Portal>
@@ -214,6 +215,7 @@ export type ThemeMode='light'|'dark'|'system';
 type ThemeState={mode:ThemeMode;resolved:'light'|'dark';setMode:(value:ThemeMode)=>void};
 const ThemeContext=createContext<ThemeState|null>(null);
 export function ThemeProvider({children}:{children:React.ReactNode}) {
+ useLayoutEffect(()=>retainInputModality(document),[]);
  useLayoutEffect(()=>retainScrollAreas(document),[]);
  const [mode,setMode]=useState<ThemeMode>(()=>{try{const v=localStorage.getItem('mono-theme');return v==='dark'||v==='light'||v==='system'?v:'light';}catch{return 'light';}});
  const [systemDark,setSystemDark]=useState(()=>window.matchMedia('(prefers-color-scheme: dark)').matches);

@@ -19,6 +19,7 @@
 - Button：普通点击/导航；variant=primary|secondary|ghost|danger，size=sm|md，disabled/loading。
   文字使用统一的系统字体回退与原有行盒，不对汉字逐字定位；保留图标、按钮尺寸、行高与加载占位。
   默认单行，受限宽度下文字省略，icon 固定尺寸；保留 React children 和完整可访问名称，不裁切按钮焦点。额外说明可用共享 Tooltip，复杂 children 不自动转成字符串。React 19 的 ref 直接透传到真实 button，IconButton/ActionButton 同样支持，可作为 Radix asChild 触发器。
+  自 0.4.15 起共享层按当前文档的真实指针/键盘输入区分按钮焦点外观，鼠标操作后的程序回焦保留实际焦点。键盘导航恢复可见焦点环，forced-colors 仍显示系统轮廓。ThemeProvider、TooltipProvider 与 Dialog 焦点会话共用输入跟踪和生命周期清理。
 - ActionButton：action=create|save|delete|cancel|confirm|refresh|copy，label 可改变文案，onClick/type/form 由调用方提供。
 - IconButton：统一 icon 与 label；必须提供可访问名称。公共 `settings` 自 0.4.8 使用中心对称的六齿轮廓，保持原图标名、尺寸、继承颜色和装饰语义。
   显式方形尺寸随 sm/md 与明确请求的 data-density 变化；Button/IconButton loading 保留原内容占位和可访问名称，不改变宽高。data-list-density=compact 仅调整后代列表的行高/边距，不改变控件规格；UI Lab 的“紧凑列表”使用此范围。
@@ -61,6 +62,7 @@
 - Dialog：open/onOpenChange、title/description、children/footer；与 SelectField 一起内部封装 Radix Primitives（MIT），不包含 Radix Themes。
   公开 `DialogProps`；0.4.10 可选 `size='default'|'wide'`，默认居中宽度 480px，wide 为 800px，均受视口减 40px 限制；仅居中形态生效，不改变 side 的 384px。可选 `draggable` 默认 false，仅 `placement="center"` 生效。启用后按住标题/说明区域可拖动，双击标题区回到中央；关闭叉、正文、字段和底部操作不作为抓手。位置仅保留本次打开，关闭时保持原位退场，再打开居中；窗口和内容尺寸变化会重新限制到可见边界。拖动保留原字段焦点、选区、草稿及模态键盘操作；指针释放/取消、丢失 capture、窗口失焦、关闭或卸载会结束操作。它是可选位置调整，所有表单和关闭动作仍可直接通过键盘完成。0.4.1 提供该能力；固定 0.4.0 不支持。
   0.4.12 新增 `modal?: boolean`，默认 true。顶层 `modal=false` 为非模态工具：无遮罩、不锁背景/滚动、不困住焦点，点击外部保持打开；只有工具仍拥有焦点时 Escape 请求关闭，关闭按钮始终按受控回调请求，关闭不抢已经进入主区的新焦点。可组合 size/draggable，仍局限当前 Web 视口，不负责原生跨窗口。嵌在实际模态祖先内时继续按模态呈现，以保留父级边界；需要自由操作主区的工具应挂在顶层。
+  自 0.4.15 起，鼠标打开正文无可交互控件的普通 Dialog 时，初始焦点落在面板。正文内有可用字段、按钮、链接或其他可聚焦控件时继续选择内部控件。显式 autoFocus 与键盘打开保留既有初始焦点顺序，ConfirmDialog 仍优先取消。只读输入框仍作为可聚焦控件处理。
   SelectField、Combobox 的候选和 DropdownMenu/Popover 的面板展开时，其实际入口保持选中背景，按钮保留选中边框；受控拒绝关闭不提前清状态，关闭后恢复原变体，错误、禁用与键盘焦点优先。
   两者 portal 到 body，共用浮层层级；菜单 Esc 或确认选项后返回触发器。点击同一页面或弹窗内其他控件，关闭菜单并由该次原生点击正常聚焦、打开另一菜单或执行按钮动作，不合成或重放 click；悬停项不会自动确认为选中值。
   点击空白只关菜单并退出触发器高亮；弹窗遮罩与 Esc 逐层关闭，不穿透到弹窗后页面。取消、关闭或提交按钮直接执行自身动作。菜单退场期间保留点击目标，卸载时释放其内部指针范围，支持 React StrictMode 和连续切换 Select。默认模态 Dialog 仅 body 滚动，保留初始焦点、焦点循环和关闭后焦点返回。
@@ -69,7 +71,7 @@
   所属呈现作用域独立读取当前已接受的 open，不随退出快照冻结；父层关闭后，其 Select/Popover/Combobox/菜单及嵌套模态 Portal 立即撤销交互、焦点与自身指针/ARIA/滚动锁，兄弟或独立区域不受影响。父级拒绝关闭不提前撤销。Dialog/ConfirmDialog 共用焦点会话：退出反转复用内容时仍恢复内部有效焦点，确认框优先取消（busy 时面板）；关闭期的 body/退出节点不覆盖真实返回入口。新真实入口取代旧入口，失效入口回到存活父模态/页面可用控件；已进入其他有效浮层或外部控件的焦点优先。
   退出期间通过真实键盘激活入口并被接受重开时，焦点进入当前面板，最终关闭仍回该入口。入口激活身份只覆盖本次打开提交与内部焦点修复；未产生打开或被拒绝时随本次事件派发结束失效，新的有效外部焦点选择立即优先。仅选择外部字段后的程序重开继续保留外部焦点，不用业务延时或页面焦点补丁。
   Tauri CSP 需允许生成的内联样式（Popper 定位及滚动锁）；调试台和 desktop 模板已同步 style-src，script-src 约束不变。
-- [Tooltip / TooltipProvider](components/Tooltip.md)：唯一补充说明提示实现，使用 Radix Tooltip。根部 Provider 统一 500 ms 悬停/300 ms 连续浏览延迟；content 为纯字符串，children 为可透传 ref/事件的单个 Button/IconButton。支持 side/align/delayDuration/disabled，聚焦、Esc 与避让沿用 Radix。名称仍由触发器 label 提供，必读说明/错误保持可见。
+- [Tooltip / TooltipProvider](components/Tooltip.md)：唯一补充说明提示实现，使用 Radix Tooltip。根部 Provider 统一 500 ms 悬停/300 ms 连续浏览延迟；content 为纯字符串，children 为可透传 ref/事件的单个 Button/IconButton。支持 side/align/delayDuration/disabled，键盘聚焦立即显示，Esc 与避让沿用 Radix。自 0.4.15 起，最后一次真实输入为指针时，程序回焦（含浮层关闭或外部工具窗口返回）保持提示关闭。重新悬停与后续键盘聚焦按正常规则显示。名称仍由触发器 label 提供，必读说明/错误保持可见。
 - [Popover](components/Popover.md)：可组合字段、Checkbox、SelectField 和按钮的小型非模态交互浮层，内部封装 Radix Popover；`title/trigger/children/open/onOpenChange` 必填，可选 `description/side/align`，默认 bottom/end。`PopoverProps` 从公开入口导出。单个 trigger 复用 Button/IconButton，保留 ref、原事件、disabled/loading 与展开语义，不嵌套 button；title 提供可见标题和 dialog 名称，内置共享“关闭{title}”按钮。
   仅受控：打开、触发器再次点击、外部交互、Esc 和关闭按钮都请求 onOpenChange；调用方拒绝时保持当前 open。首次打开优先 autoFocus 字段，其后是内容内首个可聚焦控件或面板；Tab/Shift+Tab 按 Radix 在面板中循环，外部可交互控件仍可正常点击。长内容在受限面板中滚动，窗口边缘自动避让，不锁定页面滚动。
   Esc/显式关闭通常返回触发器，外部点击或焦点离开保留新目标；触发器禁用、移除或新 Dialog 接管时使用存活弹窗/页面的有效后备，不抢新弹窗焦点。Dialog 内 Popover、Popover 内 Select/Menu 逐层处理关闭，第一次遮罩点击只关闭上层浮层，不触发被父模态 Dialog 遮挡的页面操作；数值控件待取消操作先于浮层 Escape。它不替代 Tooltip 或操作菜单，不保存应用选择与偏好。

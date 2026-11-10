@@ -1,6 +1,16 @@
 ﻿# 当前验证状态
 
-## 2026-11-02 · 日志整行分级辨识 0.4.14（最新实际执行）
+## 2026-11-10 · Dialog 与 Tooltip 输入焦点 0.4.15（最新实际执行）
+
+共享层按真实指针和键盘输入管理焦点外观。鼠标打开静态正文 Dialog 时聚焦面板，关闭浮层及工具窗口返回时收起程序回焦提示。键盘访问、重新悬停、确认框取消优先与高对比轮廓均有回归覆盖。
+
+- 正式 `ui:release` 的严格归属、类型、Node **147/147**、组件构建及包内链接检查通过。受影响浏览器 **58/58** 通过，包含首次打开、菜单衔接、第二页面返回、非模态、拖动、表单、确认框与高对比焦点。浏览器执行输出保留在本轮工具记录，夹具状态位于 `.local/focus-0.4.15/output/`。
+- 正式 [0.4.15 归档](../releases/mono-ui-core-0.4.15.tgz) SHA-256 为 `9064ddc99b895b616b42e8487919a8f4c603d075570ac5e2f1f4f38dcd037c22`。[发布日志](../.local/focus-release-20261110/release.log)。SuForma 已通过正式 `app:upgrade` 预演、应用与安装接入同一固定包，应用验证及部署结果由其自身记录。
+- 正式 Windows [EXE](../apps/ui-lab/src-tauri/target/release/sukit.exe) 与 NSIS 构建退出 **0**。[构建日志](../.local/focus-release-20261110/desktop-build.log)。EXE SHA-256 为 `8146454985a7001bde6ee7264be4ff03d78fd8cf710b363c533a8d09db58c9ae`，NSIS 为 `5990b2b14d02dca50762db3954729825c1c5ba7d3de340fc9d2a582a437265be`。构建报告大 chunk、STATIC_VCRUNTIME 弃用及 NSIS bundle-type 写入警告，后者提示 updater 插件可能无法更新该包。
+
+Windows 原生窗口往返、安装、多屏、DPI 与读屏器交互尚未执行 GUI 验证，视觉状态为 `pending-review`。静态正文判定按候选控件结构进行，若正文只有 hidden/inert 保留控件，可能继续初始聚焦关闭按钮。
+
+## 2026-11-02 · 日志整行分级辨识 0.4.14（历史实际执行）
 
 LogView 两种密度使用语义整行浅底、左侧 3px 色标和有边框的文字等级；LogEntry.level 兼容新增 progress，由应用按真实类型提供，进度日志不代表任务成功。数据、筛选和运行归属仍由调用方维护。
 
