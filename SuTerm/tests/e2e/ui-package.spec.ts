@@ -1,0 +1,153 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+const host = {
+  id: "ui-package-host",
+  name: "ui-package-host",
+  address: "192.0.2.73",
+  port: 22,
+  user: "tester",
+  group: "开发环境",
+  note: "Isolated fixed-package acceptance fixture",
+};
+
+async function seed(page: Page) {
+  await page.goto("/");
+  await page.evaluate((host) => {
+    localStorage.setItem("suterm.hosts.v1", JSON.stringify([host]));
+    localStorage.setItem("mono-theme", "dark");
+  }, host);
+  await page.reload();
+}
+
+async function focusStyle(target: Locator) {
+  return target.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { outline: style.outlineStyle, shadow: style.boxShadow };
+  });
+}
+
+async function expectInViewport(target: Locator, page: Page) {
+  await expect(target).toBeVisible();
+  const box = await target.boundingBox();
+  const viewport = page.viewportSize()!;
+  expect(box).not.toBeNull();
+  expect(box!.x).toBeGreaterThanOrEqual(0);
+  expect(box!.y).toBeGreaterThanOrEqual(0);
+  expect(box!.x + box!.width).toBeLessThanOrEqual(viewport.width + 1);
+  expect(box!.y + box!.height).toBeLessThanOrEqual(viewport.height + 1);
+}
+
+async function expectReleased(page: Page) {
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.locator("body")).not.toHaveCSS("pointer-events", "none");
+  await expect(page.locator("body")).not.toHaveAttribute("data-scroll-locked");
+}
+
+for (const closeAction of ["关闭弹窗", "开始体验"]) {
+  test(`pointer closing help with ${closeAction} restores focus without a stale tooltip`, async ({ page }) => {
+    await seed(page);
+    const help = page.getByRole("button", { name: "使用帮助", exact: true });
+    const ordinary = await focusStyle(help);
+    await help.hover();
+    await expect(page.getByRole("tooltip")).toHaveText("使用帮助");
+    await help.click();
+    const dialog = page.getByRole("dialog", { name: "SuTerm 交互预览", exact: true });
+    await expect(dialog).toBeFocused();
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await dialog.getByRole("button", { name: closeAction, exact: true }).click();
+    await page.mouse.move(0, 0, { steps: 6 });
+    await expectReleased(page);
+    await expect(help).toBeFocused();
+    await expect.poll(() => focusStyle(help)).toEqual(ordinary);
+    // Wait beyond the shared TooltipProvider delay to catch a delayed focus tooltip.
+    await page.waitForTimeout(650);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await help.hover();
+    await expect(page.getByRole("tooltip")).toHaveText("使用帮助");
+    await page.mouse.move(0, 0, { steps: 6 });
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+  });
+}
+
+test("keyboard help dismissal restores a visible focus indicator and its explanation", async ({ page }) => {
+  await seed(page);
+  const help = page.getByRole("button", { name: "使用帮助", exact: true });
+  await page.mouse.move(0, 0);
+  await help.focus();
+  // Enter the control through an actual keyboard focus transition.
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  await expect(help).toBeFocused();
+  await expect(page.getByRole("tooltip")).toHaveText("使用帮助");
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "SuTerm 交互预览", exact: true });
+  await expect(dialog.getByRole("button", { name: "关闭弹窗", exact: true })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expectReleased(page);
+  await expect(help).toBeFocused();
+  await expect(page.getByRole("tooltip")).toHaveText("使用帮助");
+  expect((await focusStyle(help)).shadow).not.toBe("none");
+});
+
+for (const theme of ["dark", "light"]) {
+  test(`fixed-package forms and help remain usable at the minimum window in ${theme} mode`, async ({ page }) => {
+    await page.setViewportSize({ width: 920, height: 620 });
+    await seed(page);
+    if (theme === "light") {
+      await page.getByRole("button", { name: "切换浅色模式", exact: true }).click();
+    }
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+
+    const edit = page.getByRole("button", { name: `编辑 ${host.name}`, exact: true });
+    await expectInViewport(edit, page);
+    await edit.click();
+    const dialog = page.getByRole("dialog", { name: "编辑连接", exact: true });
+    await expectInViewport(dialog, page);
+    await expect(dialog.getByLabel("连接名称", { exact: true })).toBeFocused();
+    const group = dialog.getByRole("combobox", { name: "分组", exact: true });
+    await group.click();
+    const option = page.getByRole("option", { name: "计算节点", exact: true });
+    await expectInViewport(option, page);
+    await option.click();
+    await expect(group).toHaveText("计算节点");
+    const cancel = dialog.getByRole("button", { name: "取消", exact: true });
+    await expectInViewport(cancel, page);
+    await cancel.click();
+    await page.mouse.move(0, 0);
+    await expectReleased(page);
+    await expect(edit).toBeFocused();
+    await page.waitForTimeout(650);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+
+    await edit.click();
+    await expect(group).toHaveText(host.group);
+    await group.focus();
+    await group.press("Enter");
+    await expect(page.getByRole("option", { name: host.group, exact: true })).toBeFocused();
+    await page.keyboard.press("End");
+    await expect(page.getByRole("option", { name: "其他", exact: true })).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(group).toHaveText("其他");
+    const save = dialog.getByRole("button", { name: "保存连接", exact: true });
+    await expectInViewport(save, page);
+    await save.click();
+    await expectReleased(page);
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem("suterm.hosts.v1")!)[0].group)).toBe("其他");
+    await page.reload();
+    await edit.click();
+    await expect(group).toHaveText("其他");
+    await cancel.click();
+
+    await page.getByRole("button", { name: "使用帮助", exact: true }).click();
+    const help = page.getByRole("dialog", { name: "SuTerm 交互预览", exact: true });
+    await expectInViewport(help, page);
+    const confirm = help.getByRole("button", { name: "开始体验", exact: true });
+    await expectInViewport(confirm, page);
+    await expectInViewport(help.getByRole("button", { name: "关闭弹窗", exact: true }), page);
+    await confirm.click();
+    await expectReleased(page);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  });
+}

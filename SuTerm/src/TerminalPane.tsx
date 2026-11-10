@@ -240,7 +240,16 @@ export function TerminalPane(props: TerminalPaneProps) {
       fitFrame = requestAnimationFrame(() => {
         enqueue((done) => {
           const bounds = container.current?.getBoundingClientRect();
-          if (bounds && bounds.width > 0 && bounds.height > 0) fitAddon.fit();
+          if (bounds && bounds.width > 0 && bounds.height > 0) {
+            const { cols, rows } = terminal;
+            fitAddon.fit();
+            if (isConnected && (terminal.cols !== cols || terminal.rows !== rows)) {
+              // Reflow preserves text but can leave the cursor at the old column.
+              // Queue a redraw after pending output so subsequent input appends
+              // to the actual prompt, including prompts wrapped across rows.
+              redraw();
+            }
+          }
           done();
         });
       });

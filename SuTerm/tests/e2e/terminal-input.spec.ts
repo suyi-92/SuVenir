@@ -14,7 +14,7 @@ const prompt = `${host.user}@${host.name} ~/projects $ `;
 
 type TestWindow = Window & { __testTerminals: Record<string, Terminal> };
 
-async function openTerminal(page: Page) {
+async function openTerminal(page: Page, fixture = host) {
   // Capture the instance only in this isolated browser to inspect the public
   // buffer API, including rows outside the visible viewport.
   await page.route("**/src/TerminalPane.tsx*", async (route) => {
@@ -28,12 +28,12 @@ async function openTerminal(page: Page) {
     });
   });
   await page.goto("/");
-  await page.evaluate((fixture) => localStorage.setItem("suterm.hosts.v1", JSON.stringify([fixture])), host);
+  await page.evaluate((fixture) => localStorage.setItem("suterm.hosts.v1", JSON.stringify([fixture])), fixture);
   await page.reload();
-  await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
+  await page.getByRole("button", { name: `打开 ${fixture.name} 终端`, exact: true }).click();
   const sessionId = await page.locator(".session-pane[data-primary=true] .terminal-emulator").getAttribute("data-session-id");
   const pane = page.locator(`.terminal-emulator[data-session-id="${sessionId}"]`);
-  await expect.poll(async () => (await buffer(pane)).lines.at(-1)).toBe(prompt.trimEnd());
+  await expect.poll(async () => (await buffer(pane)).lines.at(-1)).toBe(`${fixture.user}@${fixture.name} ~/projects $`.trimEnd());
   return pane;
 }
 
@@ -56,6 +56,73 @@ async function buffer(pane: Locator) {
 async function type(pane: Locator, page: Page, command: string) {
   await pane.locator("textarea.xterm-helper-textarea").focus();
   await page.keyboard.insertText(command);
+}
+
+async function cursorInput(pane: Locator) {
+  return pane.evaluate((element) => {
+    const terminal = (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!];
+    const active = terminal.buffer.active;
+    const cursorRow = active.baseY + active.cursorY;
+    let startRow = cursorRow;
+    while (startRow > 0 && active.getLine(startRow)!.isWrapped) startRow--;
+    let text = "";
+    // Preserve all columns on wrapped rows and the cells before the cursor:
+    // trimming each physical line hides an incorrect cursor's inserted spaces.
+    for (let row = startRow; row <= cursorRow; row++) {
+      text += active.getLine(row)!.translateToString(false, 0, row === cursorRow ? active.cursorX : terminal.cols);
+    }
+    return { text, cols: terminal.cols, x: active.cursorX, rows: cursorRow - startRow + 1 };
+  });
+}
+
+async function expectCursorInput(pane: Locator, text: string) {
+  const { cols } = await buffer(pane);
+  await expect.poll(async () => {
+    const cursor = await cursorInput(pane);
+    return { text: cursor.text, x: cursor.x, rows: cursor.rows };
+  }).toEqual({
+    text,
+    x: text.length % cols || cols,
+    rows: Math.ceil(text.length / cols),
+  });
+}
+
+async function openNarrowSplit(page: Page, fixture: typeof host) {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  const pane = await openTerminal(page, fixture);
+  const wideCols = (await buffer(pane)).cols;
+  await page.setViewportSize({ width: 920, height: 620 });
+  await expect.poll(async () => (await buffer(pane)).cols).toBeLessThan(wideCols);
+  const singleCols = (await buffer(pane)).cols;
+  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await expect.poll(async () => (await buffer(pane)).cols).toBeLessThan(singleCols);
+  return pane;
+}
+
+for (const boundary of ["wrapped prompt", "exact column boundary"]) {
+  test(`resizing then splitting keeps the prompt cursor aligned at ${boundary}`, async ({ page }) => {
+    let fixture = { ...host, name: "native-round5", user: "tester" };
+    let fixturePrompt = `${fixture.user}@${fixture.name} ~/projects $ `;
+    let pane = await openNarrowSplit(page, fixture);
+    if (boundary === "exact column boundary") {
+      const { cols } = await buffer(pane);
+      // Calibrate to this browser's font metrics while retaining real window/fit
+      // behavior. The adjusted ASCII prompt ends exactly at the last column.
+      fixture = { ...fixture, name: fixture.name + "x".repeat((cols - fixturePrompt.length % cols) % cols) };
+      fixturePrompt = `${fixture.user}@${fixture.name} ~/projects $ `;
+      pane = await openNarrowSplit(page, fixture);
+      expect(fixturePrompt.length % (await buffer(pane)).cols).toBe(0);
+    }
+    await expectCursorInput(pane, fixturePrompt);
+    const before = (await buffer(pane)).lines.slice(0, -1);
+    await type(pane, page, "pwd");
+    await expectCursorInput(pane, fixturePrompt + "pwd");
+    await expect.poll(async () => (await buffer(pane)).lines).toEqual([...before, fixturePrompt + "pwd"]);
+    await pane.locator("textarea").press("Enter");
+    await expectCursorInput(pane, fixturePrompt);
+    await expect.poll(async () => (await buffer(pane)).lines)
+      .toEqual([...before, fixturePrompt + "pwd", "/home/tester/projects", fixturePrompt.trimEnd()]);
+  });
 }
 
 async function expectInput(pane: Locator, command: string) {
