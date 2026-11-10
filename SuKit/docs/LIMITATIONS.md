@@ -10,7 +10,7 @@
 
 ## 必须遵守的边界
 
-2026-11-10 第三轮源码修复补齐 SelectField 的校验焦点/取消重置及 DropdownMenu 入口卸载后的回焦合同，见 [API](../packages/core/docs/API.md) 和 [Unreleased 变更](../packages/core/CHANGELOG.md)。这些修复尚未进入新固定包；现有 0.4.15 及更早归档、独立应用 vendor 不变，源码联动的 UI Lab 可验证，独立应用须待新版本显式升级。
+0.4.16 将第三轮 SelectField 的校验焦点/取消重置及 DropdownMenu 入口卸载后的回焦修复纳入固定包，见 [API](../packages/core/docs/API.md) 和 [变更记录](../packages/core/CHANGELOG.md)。0.4.15 仅包含此前的输入方式与 Tooltip 修复；旧归档和独立应用 vendor 不变，独立应用须显式升级、安装并验证。实际归档与消费结果见 [验证记录](VALIDATION.md)。
 
 | 边界 | 应怎样做 | 依据 |
 | --- | --- | --- |

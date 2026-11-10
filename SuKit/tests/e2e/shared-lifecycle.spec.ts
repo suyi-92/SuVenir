@@ -159,11 +159,14 @@ test('folding only affects its owned portals and preserves a sibling popup and o
 });
 
 for(const kind of ['combobox','dropdown','context'] as const)test(`folding releases its ${kind} portal and keyboard action without changing accepted business state`,async({page})=>{
- await page.goto(fixture());await page.getByRole('button',{name:'保留子树的折叠',exact:true}).click();
+ await page.goto(fixture());const toggle=page.getByRole('button',{name:'保留子树的折叠',exact:true,includeHidden:true});await toggle.click();
  if(kind==='combobox'){await page.getByRole('combobox',{name:'所属搜索选择',exact:true}).fill('选项');await page.keyboard.press('ArrowDown');}
  else if(kind==='dropdown'){await page.getByRole('button',{name:'所属动作菜单',exact:true}).click();await page.keyboard.press('ArrowDown');}
  else{await page.getByRole('button',{name:'所属右键区域',exact:true}).click({button:'right'});await page.keyboard.press('ArrowDown');}
- await expect(page.getByRole(kind==='combobox'?'listbox':'menu')).toBeVisible();await page.evaluate(()=>window.consistency.fold(false));await page.keyboard.press('Enter');
+ await expect(page.getByRole(kind==='combobox'?'listbox':'menu')).toBeVisible();await page.evaluate(()=>window.consistency.fold(false));
+ // The fixture requests a React update; its return is not the accepted close.
+ // Observe the parent commit, without waiting for the child Portal to disappear.
+ await expect(toggle).toHaveAttribute('aria-expanded','false');await page.keyboard.press('Enter');
  await expect(page.getByRole('menu')).toHaveCount(0);await expect(page.getByRole('listbox')).toHaveCount(0);await expect(page.getByText('执行次数：0',{exact:true})).toBeVisible();await expect(page.getByText('已接受选项：option-1',{exact:true})).toBeVisible();await unlocked(page);
 });
 

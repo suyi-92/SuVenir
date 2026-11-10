@@ -1,6 +1,20 @@
 ﻿# 当前验证状态
 
-## 2026-11-10 · 第三轮共享组件行为与项目身份（最新实际执行）
+## 2026-11-10 · 第四轮验证与固定包 0.4.16（最新实际执行）
+
+本轮仅修改 SuKit：精确登记 0.4.15 的输入方式合同和 0.4.16 的表单/菜单焦点合同，增加当前 core 版本必须被消费工具完整识别的门禁；包消费改用真实键盘路径并补上对应明暗回归。第三轮已经修好的两项 Tooltip 源码 E2E 本轮定向复验，不重复修改。0.4.16 汇总第三轮公共修复，版本、锁文件、包说明和 UI Lab“版本与交接”同步；Lab 项目 ID 校验仍属于应用层。
+
+- `npm.cmd run verify` 通过：类型检查、Node **152/152**、组件与应用生产构建、包内 **29** 个规范链接；`node scripts/check-ui.mjs --strict` 通过。正式 `ui:release` 再次通过严格归属、类型、152 项 Node 测试及组件构建。
+- 完整 Playwright 首跑 **966 通过、2 失败**；失败 trace 显示折叠请求返回后 React 尚未提交关闭，测试已发送 Enter。测试改为先观测父级 `aria-expanded=false`，不等待子 Portal 消失，保留菜单清理、动作计数、已接受值和解锁断言。完整复跑 **968/968** 通过（4 workers、7.0 分钟，无跳过或自动重试）；随后将父按钮定位明确为 `includeHidden`，避免 Radix 模态隐藏造成隐式等待，最终该文件 **27/27** 通过。原 Tooltip 两文件 **14/14**、新增消费 checker 两主题/能力开关 **4/4** 另行通过。
+- 无参数 `test:package` 的真实合成包安装 → 升级 → 回退及三类完整模板通过；正式 **0.3.0** 与 **0.4.15** 的显式包消费通过。真实 **0.4.14 → 0.4.15 → 0.4.14** 通过，先前版本识别遗漏不再阻塞历史入口。
+- 新固定 [0.4.16 归档](../releases/mono-ui-core-0.4.16.tgz)及[元数据](../releases/mono-ui-core-0.4.16.tgz.json)已生成，SHA-256：`c3c7c326b0ab4d3e470912276dd049705a2bd0abca8312f8682dbbbb8ecf3edf`。归档 **124** 个文件与本轮构建输入逐字节相同，冻结的包输入、所有历史归档及元数据摘要未变。未向公共 npm 发布或打标签。
+- 最终归档的 `test:package`、`test:template`、`test:release-upgrade -- ... --from ./releases/mono-ui-core-0.4.15.tgz` 全部通过：物理安装后的公开接口、类型/CSS、明暗交互、运行版本、vendor/lock/摘要，三类完整模板，以及真实 **0.4.15 → 0.4.16 → 0.4.15** 的预演、应用、安装、验证与恢复材料。结果分别位于 `.local/package-consumer-XseTLc/`、`.local/template-consumer-G7th9g/`、`.local/release-upgrade-HdRnHR/`。
+- `npm.cmd run desktop:build` 退出 **0**，正式 [EXE](../apps/ui-lab/src-tauri/target/release/sukit.exe) 和 NSIS 已更新。EXE SHA-256：`581f2e527743856dc482ca09c08a7fee9195de48d07504110bedc85a5f0a4f42`；NSIS SHA-256：`499825a623bba895f57db3b5f284dfa44a52ea77ada2d7cc524597d052e4185f`。保留既有大 chunk、STATIC_VCRUNTIME 弃用及 NSIS bundle-type 警告，后者可能影响 updater，不声明更新器可用。
+- 已使用 `.local/round4/native-profile` 独立 WebView2 数据目录启动本轮正式 EXE，确认 SuKit 窗口存在且响应、正常关闭。这是原生启动检查；未执行 Windows 原生键鼠交互、DPI、读屏器、安装卸载或签名验收，浏览器和构建通过不代表用户视觉批准。
+
+本轮命令日志、归档核对和原生启动记录位于 `.local/round4/output/`；失败与最终完整 E2E 输出分别保留在 `.local/round4/e2e-results/`、`.local/round4/e2e-final-results/`。本节为源码专属执行记录，不回写已生成的包快照。SuTerm 固定 0.4.14 及其他真实消费项目均未改动，第五轮再显式接入。
+
+## 2026-11-10 · 第三轮共享组件行为与项目身份（历史实际执行）
 
 本轮仅修改 SuKit 源码：SelectField 保留原生首个无效字段顺序，将校验焦点转到可见入口，重置等待事件完成并尊重取消/受控拒绝/生命周期；DropdownMenu 在入口消失时返回存活 Dialog 或主内容控件；UI Lab 拒绝空、全空白及重复项目 ID，沿用整份原文保护和确认备份恢复。两项旧 Tooltip 测试同步改用真实鼠标/键盘路径，保留焦点与提示断言。
 
