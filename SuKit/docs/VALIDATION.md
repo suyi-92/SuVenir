@@ -1,6 +1,18 @@
 ﻿# 当前验证状态
 
-## 2026-11-10 · 第四轮验证与固定包 0.4.16（最新实际执行）
+## 2026-11-10 · 第六轮菜单焦点与表单生命周期（最新实际执行）
+
+本轮修复 DropdownMenu/ContextMenu 打开非模态 Dialog 后被菜单退出夺走的焦点，以及 SelectField 外部表单替换后继续响应旧节点的重置。补充嵌套 reset 取消/接受、空值选项增删造成 Radix 监听重绑的边界。公共 API 不变，修复处于 Unreleased；现有 0.4.16 归档、历史归档及 SuTerm 固定依赖均未修改，UI Lab 通过源码联动获得修复。
+
+- 最终 `npm.cmd run verify` 通过：Node **152/152**、类型检查、组件与应用生产构建、**29** 个包内规范链接。`node scripts/check-ui.mjs --strict` 通过。
+- 源码冻结后完整 Playwright **995/995** 通过（4 workers、5.7 分钟，无跳过或自动重试）。菜单相关专项 **51/51**、最终 Select 专项 **30/30** 通过。早期全套运行有 2 条 popup 用例失败；trace 明确记录测试期间 components.tsx 热更新、夹具重载和原焦点丢失，保留原测试并在停止源码修改后完整复跑通过。
+- 无参数 `test:package` 通过当前源码合成 tgz 的真实安装 → 升级 → 回退、明暗主题及三类完整模板消费；结果位于 `.local/package-consumer-V1F1WX/output/package-result.json` 和 `.local/template-consumer-PpmOb2/output/template-result.json`。首轮消费在菜单展开的背景过渡首帧读取到透明色；实际 consumer-b 明暗各 8 次探针确认过渡完成后 16/16 均正常。检查改为等待真实 CSS 动画结束，保留仍展开与背景不透明的原断言。此流程没有生成正式归档或升级真实应用。
+- 最终 `npm.cmd run desktop:build` 退出 **0**，正式 [EXE](../apps/ui-lab/src-tauri/target/release/sukit.exe) 与 NSIS 已更新。EXE SHA-256：`49f74bae2f75b44a1b26b8cc9c6e1ee17c8d23ced64879738d7b7105ebbb7d69`；NSIS：`ecce33c672857d89d51e552c91fc45ef2d8389aa5e802672b7dce8557e8cd8a8`。既有大 chunk、STATIC_VCRUNTIME 弃用及 NSIS bundle-type 警告仍存在，不声明 updater 可用。
+- 同轮 SuTerm 修复恢复文件读取乱序、超过 16000 字符的多行粘贴截断和窄窗命令面板遮挡。`verify` 的 **20/20** 逻辑测试及生产构建、完整浏览器 **44/44**、正式 EXE 构建均通过；新增回归涵盖 1600 条命令完整顺序与断开清理、读取成功/失败/取消竞争，以及明暗主题的 920/1280px 右侧分屏。SuTerm EXE SHA-256：`b0ce340b60bb3f02827f74c7973c643b8be87111d422f204676d6e78c86a07af`。
+
+本轮日志分别位于 SuKit 与 SuTerm 的 `.local/round6/output/`，最终完整浏览器证据位于 SuKit 的 `.local/round6/e2e-final-results/`。自动审批在启动前拒绝了使用独立 WebView2 数据目录的隐藏 SuTerm EXE 启动，返回 `CreateProcess rejected: blocked by policy`，没有创建应用进程或接触真实用户数据，也未绕过策略。两工程本轮 Windows 原生交互、真实 IME、DPI、安装卸载与签名均未验证；浏览器运行和构建结果不代替这些验收。
+
+## 2026-11-10 · 第四轮验证与固定包 0.4.16（历史实际执行）
 
 本轮仅修改 SuKit：精确登记 0.4.15 的输入方式合同和 0.4.16 的表单/菜单焦点合同，增加当前 core 版本必须被消费工具完整识别的门禁；包消费改用真实键盘路径并补上对应明暗回归。第三轮已经修好的两项 Tooltip 源码 E2E 本轮定向复验，不重复修改。0.4.16 汇总第三轮公共修复，版本、锁文件、包说明和 UI Lab“版本与交接”同步；Lab 项目 ID 校验仍属于应用层。
 

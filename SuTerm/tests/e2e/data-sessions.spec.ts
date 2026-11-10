@@ -33,6 +33,47 @@ async function importRepair(page: Page, raw = JSON.stringify([host])) {
   });
 }
 
+async function deferRepairReads(page: Page) {
+  await page.evaluate(() => {
+    const read = File.prototype.text;
+    const pending = new Map<string, { resolve: () => Promise<void>; reject: () => void }>();
+    File.prototype.text = function () {
+      const file = this;
+      return new Promise<string>((resolve, reject) => {
+        pending.set(file.name, {
+          resolve: async () => { resolve(await read.call(file)); },
+          reject: () => reject(new Error("Synthetic file read failure")),
+        });
+      });
+    };
+    Object.assign(window, {
+      async finishRepairRead(name: string, fail: boolean) {
+        const request = pending.get(name);
+        if (!request) throw new Error(`No pending read for ${name}`);
+        pending.delete(name);
+        await request[fail ? "reject" : "resolve"]();
+        await new Promise(requestAnimationFrame);
+      },
+    });
+  });
+}
+
+async function selectDeferredRepair(page: Page, name: string, raw: string) {
+  await page.getByLabel("导入修复存档", { exact: true }).setInputFiles({
+    name,
+    mimeType: "application/json",
+    buffer: Buffer.from(raw, "utf8"),
+  });
+  await expect(page.getByRole("status").filter({ hasText: "正在读取修复文件" })).toContainText(name);
+}
+
+async function finishRepairRead(page: Page, name: string, fail = false) {
+  await page.evaluate(({ name, fail }) => {
+    return (window as typeof window & { finishRepairRead: (name: string, fail: boolean) => Promise<void> })
+      .finishRepairRead(name, fail);
+  }, { name, fail });
+}
+
 async function recoveryCopies(page: Page) {
   return page.evaluate((key) => Object.keys(localStorage)
     .filter((item) => item.startsWith(`${key}.recovery.`))
@@ -108,6 +149,84 @@ test("an invalid repair file is rejected without replacing or backing up the ori
   await expect(page.getByText("修复文件不是有效的主机列表", { exact: false })).toBeVisible();
   await expect(page.getByRole("dialog", { name: "恢复主机配置", exact: true })).toHaveCount(0);
   expect(await savedRaw(page)).toBe(raw);
+  expect(await recoveryCopies(page)).toEqual([]);
+});
+
+for (const oldReadFails of [false, true]) {
+  test(`only the latest repair file is confirmed when an older read ${oldReadFails ? "fails" : "succeeds"} later`, async ({ page }) => {
+    const original = "{ original malformed archive";
+    const latest = { ...host, name: "latest-repair-host", address: "198.51.100.57" };
+    await seed(page, original);
+    await deferRepairReads(page);
+    await selectDeferredRepair(page, "older.json", JSON.stringify([host]));
+    await selectDeferredRepair(page, "latest.json", JSON.stringify([latest]));
+    await finishRepairRead(page, "latest.json");
+    const dialog = page.getByRole("dialog", { name: "恢复主机配置", exact: true });
+    await expect(dialog).toContainText("latest.json");
+    await expect(dialog.getByRole("list", { name: "待恢复主机", exact: true }))
+      .toContainText(`${latest.name} · ${latest.user}@${latest.address}:${latest.port}`);
+    await finishRepairRead(page, "older.json", oldReadFails);
+    await expect(dialog).toContainText("latest.json");
+    await expect(dialog.getByRole("alert")).toHaveCount(0);
+    await dialog.getByRole("button", { name: "确认恢复", exact: true }).click();
+    await expect(dialog).not.toBeVisible();
+    expect(JSON.parse((await savedRaw(page))!)).toEqual([latest]);
+    expect(await recoveryCopies(page)).toEqual([original]);
+  });
+}
+
+test("canceling a repair confirmation or pending read invalidates every older file read", async ({ page }) => {
+  const original = "{ original malformed archive";
+  await seed(page, original);
+  await deferRepairReads(page);
+  await selectDeferredRepair(page, "older.json", JSON.stringify([host]));
+  await selectDeferredRepair(page, "latest.json", JSON.stringify([host]));
+  await finishRepairRead(page, "latest.json");
+  const dialog = page.getByRole("dialog", { name: "恢复主机配置", exact: true });
+  await expect(dialog).toContainText("latest.json");
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  await finishRepairRead(page, "older.json");
+  await expect(dialog).not.toBeVisible();
+
+  await selectDeferredRepair(page, "canceled.json", JSON.stringify([host]));
+  await page.getByRole("button", { name: "取消读取", exact: true }).click();
+  await finishRepairRead(page, "canceled.json", true);
+  await expect(dialog).not.toBeVisible();
+  await expect(page.getByText("无法读取修复文件", { exact: false })).toHaveCount(0);
+  expect(await savedRaw(page)).toBe(original);
+  expect(await recoveryCopies(page)).toEqual([]);
+});
+
+test("a completed restore ignores a still-pending older file read", async ({ page }) => {
+  const original = "{ original malformed archive";
+  const latest = { ...host, name: "completed-repair-host" };
+  await seed(page, original);
+  await deferRepairReads(page);
+  await selectDeferredRepair(page, "older.json", JSON.stringify([host]));
+  await selectDeferredRepair(page, "latest.json", JSON.stringify([latest]));
+  await finishRepairRead(page, "latest.json");
+  const dialog = page.getByRole("dialog", { name: "恢复主机配置", exact: true });
+  await dialog.getByRole("button", { name: "确认恢复", exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  await finishRepairRead(page, "older.json");
+  await expect(dialog).not.toBeVisible();
+  expect(JSON.parse((await savedRaw(page))!)).toEqual([latest]);
+  expect(await recoveryCopies(page)).toEqual([original]);
+});
+
+test("an invalid latest repair file cannot be replaced by an older successful read", async ({ page }) => {
+  const original = "{ original malformed archive";
+  await seed(page, original);
+  await deferRepairReads(page);
+  await selectDeferredRepair(page, "older.json", JSON.stringify([host]));
+  await selectDeferredRepair(page, "latest-invalid.json", "{ invalid repair");
+  await finishRepairRead(page, "latest-invalid.json");
+  await expect(page.getByText("修复文件不是有效的主机列表，原始存档未改动。", { exact: true })).toBeVisible();
+  await finishRepairRead(page, "older.json");
+  await expect(page.getByRole("dialog", { name: "恢复主机配置", exact: true })).toHaveCount(0);
+  await expect(page.getByText("修复文件不是有效的主机列表，原始存档未改动。", { exact: true })).toBeVisible();
+  expect(await savedRaw(page)).toBe(original);
   expect(await recoveryCopies(page)).toEqual([]);
 });
 

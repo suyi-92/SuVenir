@@ -116,6 +116,35 @@ for (const entry of ["选择主机", "选择主机打开演示会话"]) {
 }
 
 for (const theme of ["dark", "light"]) {
+  for (const width of [920, 1280]) {
+    test(`command snippets hand off to a visible right terminal at ${width}px in ${theme} mode`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 620 });
+      await seed(page, [host], theme);
+      await showTerminal(page);
+      await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+      const rightPane = page.locator(".session-pane").nth(1);
+      const input = rightPane.locator("textarea.xterm-helper-textarea");
+      await input.focus();
+      await expect(rightPane).toHaveAttribute("data-primary", "true");
+      await page.getByRole("button", { name: "命令片段", exact: true }).click();
+      const panel = page.getByRole("complementary", { name: "命令片段", exact: true });
+      await expect(panel).toBeVisible();
+      await panel.getByRole("button", { name: "填入命令 status", exact: true }).click();
+      await expect(input).toBeFocused();
+      if (width === 920) await expect(panel).not.toBeVisible();
+      else await expect(panel).toBeVisible();
+      await page.keyboard.press("Enter");
+      await expect.poll(async () => (await rightPane.locator(".xterm-rows").innerText()).replaceAll("\n", ""))
+        .toContain(`${host.name} · ${host.address}:${host.port}`);
+      await expect.poll(() => input.evaluate((element) => {
+        const rect = element.getBoundingClientRect();
+        const pane = element.closest(".session-pane")!;
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        return pane.contains(hit);
+      })).toBe(true);
+      await expect(input).toBeFocused();
+    });
+  }
   for (const viewport of [{ width: 1280, height: 880 }, { width: 920, height: 620 }]) {
     test(`long host names preserve terminal controls at ${viewport.width}px in ${theme} mode`, async ({ page }) => {
       const longHost = { ...host, name: "n".repeat(80), note: "Long terminal title fixture" };

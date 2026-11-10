@@ -98,6 +98,20 @@ export function TerminalPane(props: TerminalPaneProps) {
     let columnSelection = false;
     let promptMarker: IMarker | undefined;
     let transcript = "";
+    const inputQueue: Array<
+      | { tokens: Iterator<RegExpMatchArray>; previousWasReturn: boolean }
+      | { replacement: string }
+    > = [];
+    let drainingInput = false;
+    let inputTimer: number | undefined;
+    let inputGeneration = 0;
+    const cancelPendingInput = () => {
+      inputGeneration++;
+      inputQueue.length = 0;
+      window.clearTimeout(inputTimer);
+      inputTimer = undefined;
+      drainingInput = false;
+    };
     const outputQueue: Array<(done: () => void) => void> = [];
     let writing = false;
     const writeNext = () => {
@@ -276,6 +290,7 @@ export function TerminalPane(props: TerminalPaneProps) {
 
     const setConnected = (connected: boolean, nextHost: DemoHost) => {
       if (connected === isConnected || disposed) return;
+      cancelPendingInput();
       terminal.clearSelection();
       if (isConnected) finishPrompt("\r\n");
       else writeLine("");
@@ -320,12 +335,10 @@ export function TerminalPane(props: TerminalPaneProps) {
       writePrompt();
     };
 
-    const subscription = terminal.onData((data) => {
-      if (!isConnected) return;
-      terminal.clearSelection();
-      const tokens =
-        data.slice(0, 16000).match(/\u001b\[[0-9;?]*[A-Za-z~]|[\s\S]/gu) ?? [];
-      let previousWasReturn = false;
+    const drainInput = () => {
+      if (disposed || !isConnected) return;
+      drainingInput = true;
+      const generation = inputGeneration;
       let appended = "";
       let edited = false;
       const flushInput = () => {
@@ -334,15 +347,40 @@ export function TerminalPane(props: TerminalPaneProps) {
         appended = "";
         edited = false;
       };
-      for (const token of tokens) {
+      // Bound both parsing and command work. Keep the full data in its iterator,
+      // then wait for xterm to consume this batch before processing more input.
+      let processed = 0;
+      let submitted = 0;
+      while (inputQueue.length && processed < 2048 && submitted < 32) {
+        const operation = inputQueue[0];
+        if ("replacement" in operation) {
+          flushInput();
+          input = operation.replacement;
+          historyIndex = history.length;
+          historyDraft = input;
+          redraw();
+          inputQueue.shift();
+          processed++;
+          continue;
+        }
+        const next = operation.tokens.next();
+        if (next.done) {
+          inputQueue.shift();
+          continue;
+        }
+        const token = next.value[0];
+        processed++;
         if (token === "\r" || token === "\n") {
           flushInput();
-          if (!(token === "\n" && previousWasReturn)) submit();
-          previousWasReturn = token === "\r";
+          if (!(token === "\n" && operation.previousWasReturn)) {
+            submit();
+            submitted++;
+          }
+          operation.previousWasReturn = token === "\r";
         } else if (token === "\u007f" || token === "\b") {
           input = Array.from(input).slice(0, -1).join("");
           edited = true;
-          previousWasReturn = false;
+          operation.previousWasReturn = false;
         } else if (token === "\u0003") {
           flushInput();
           finishPrompt("^C\r\n");
@@ -350,13 +388,13 @@ export function TerminalPane(props: TerminalPaneProps) {
           historyIndex = history.length;
           historyDraft = "";
           writePrompt();
-          previousWasReturn = false;
+          operation.previousWasReturn = false;
         } else if (token === "\u000c") {
           flushInput();
           clearScreen();
           writePrompt();
           write(terminalText(input));
-          previousWasReturn = false;
+          operation.previousWasReturn = false;
         } else if (token === "\u001b[A" || token === "\u001b[B") {
           if (historyIndex === history.length) historyDraft = input;
           historyIndex =
@@ -368,7 +406,7 @@ export function TerminalPane(props: TerminalPaneProps) {
               ? historyDraft
               : history[historyIndex];
           edited = true;
-          previousWasReturn = false;
+          operation.previousWasReturn = false;
         } else if (
           !token.startsWith("\u001b") &&
           terminalText(token) &&
@@ -376,10 +414,28 @@ export function TerminalPane(props: TerminalPaneProps) {
         ) {
           input += token;
           appended += token;
-          previousWasReturn = false;
+          operation.previousWasReturn = false;
         }
       }
       flushInput();
+      enqueue((done) => {
+        done();
+        if (disposed || generation !== inputGeneration) return;
+        if (inputQueue.length) {
+          inputTimer = window.setTimeout(drainInput, 0);
+        } else {
+          drainingInput = false;
+        }
+      });
+    };
+    const subscription = terminal.onData((data) => {
+      if (!isConnected || disposed) return;
+      terminal.clearSelection();
+      inputQueue.push({
+        tokens: data.matchAll(/\u001b\[[0-9;?]*[A-Za-z~]|[\s\S]/gu),
+        previousWasReturn: false,
+      });
+      if (!drainingInput) drainInput();
     });
     const focus = () => liveProps.current.onFocus();
     container.current.addEventListener("focusin", focus);
@@ -395,10 +451,8 @@ export function TerminalPane(props: TerminalPaneProps) {
     const setInput = (text: string) => {
       if (!isConnected || disposed) return;
       terminal.clearSelection();
-      input = terminalText(text).slice(0, 4096);
-      historyIndex = history.length;
-      historyDraft = input;
-      redraw();
+      inputQueue.push({ replacement: terminalText(text).slice(0, 4096) });
+      if (!drainingInput) drainInput();
       terminal.focus();
     };
     runtime.current = { terminal, fit, setConnected, setInput };
@@ -406,6 +460,7 @@ export function TerminalPane(props: TerminalPaneProps) {
     const element = container.current;
     return () => {
       disposed = true;
+      cancelPendingInput();
       outputQueue.length = 0;
       cancelAnimationFrame(fitFrame);
       cancelAnimationFrame(selectionFrame);

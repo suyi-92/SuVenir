@@ -71,6 +71,9 @@ input {
   flex-wrap: wrap;
   gap: 8px;
 }
+.repair-preview {
+  overflow-wrap: anywhere;
+}
 .host-form-fields {
   display: grid;
   gap: 18px;

@@ -103,8 +103,11 @@ export function SelectField({label,description,error,hideLabel,id,required,value
  const [requestedOpen,setOpen]=useState(false);
  const {open,active,isActive,changeOpen}=useOwnedOpen(requestedOpen,setOpen),ownedPortal=useOwnedPortal();
  const trigger=useRef<HTMLButtonElement>(null),dismissedByPointer=useRef(false);
- const initialValue=useRef(value),resetEvent=useRef<Event|null>(null),resetVersion=useRef(0);
+ const initialValue=useRef(value),resetEvents=useRef(new Set<Event>()),resetVersion=useRef(0);
  const latest=useRef({value,onValueChange,disabled});latest.current={value,onValueChange,disabled};
+ // Radix reserves the empty string for a placeholder. Encoding options preserves existing
+ // callers with a real empty-valued option, without reserving any user-provided string.
+ const encodedValue=value!==''||options.some(option=>option.value==='')?JSON.stringify(value):'';
  useLayoutEffect(()=>{resetVersion.current++;},[value,disabled,form]);
  useEffect(()=>{
   const current=trigger.current,field=current?.closest('.ui-field');if(!current||!field)return;
@@ -119,24 +122,35 @@ export function SelectField({label,description,error,hideLabel,id,required,value
   return()=>field.removeEventListener('focus',focus,true);
  },[]);
  useEffect(()=>{
-  const current=trigger.current,owner=form?current?.ownerDocument.getElementById(form):current?.form;
-  if(!(owner instanceof HTMLFormElement))return;
+  const current=trigger.current;if(!current)return;
+  const doc=current.ownerDocument;
+  const getOwner=()=>{
+   if(!current.isConnected)return null;
+   const owner=form?doc.getElementById(form):current.form;
+   return owner instanceof HTMLFormElement?owner:null;
+  };
+  const boundOwner=getOwner();
   const timers=new Set<ReturnType<typeof setTimeout>>();
   const reset=(event:Event)=>{
-   resetEvent.current=event;const version=++resetVersion.current;
+   const owner=getOwner(),belongs=event.target===owner;
+   if(event.currentTarget===doc&&!belongs||resetEvents.current.has(event))return;
+   resetEvents.current.add(event);const version=belongs?++resetVersion.current:resetVersion.current;
    // Radix requests its initial value synchronously during reset. Wait until
    // every listener (including React and later native listeners) may cancel it.
    const timer=setTimeout(()=>{
     timers.delete(timer);
-    if(resetEvent.current===event)resetEvent.current=null;
-    if(event.defaultPrevented||version!==resetVersion.current)return;
+    resetEvents.current.delete(event);
+    if(!belongs||owner!==getOwner()||event.defaultPrevented||version!==resetVersion.current)return;
     const state=latest.current;
     if(!state.disabled&&state.value!==initialValue.current)state.onValueChange(initialValue.current);
    },0);timers.add(timer);
   };
-  owner.addEventListener('reset',reset,true);
-  return()=>{for(const timer of timers)clearTimeout(timer);resetEvent.current=null;owner.removeEventListener('reset',reset,true);};
- },[form]);
+  // Resolve the live form for every reset, including a replacement with the same
+  // ID or a form mounted after this field. Radix's listener follows encodedValue/form;
+  // keep a capture guard on that bound node to suppress its stale detached resets.
+  doc.addEventListener('reset',reset,true);boundOwner?.addEventListener('reset',reset,true);
+  return()=>{for(const timer of timers)clearTimeout(timer);resetEvents.current.clear();doc.removeEventListener('reset',reset,true);boundOwner?.removeEventListener('reset',reset,true);};
+ },[form,encodedValue]);
  const menuRef=useCallback((menu:HTMLDivElement|null)=>{
   ownedPortal(menu);
   if(!menu)return;
@@ -158,13 +172,12 @@ export function SelectField({label,description,error,hideLabel,id,required,value
   current.ownerDocument.addEventListener('pointerdown',dismissForAnotherSelect,true);
   return()=>current.ownerDocument.removeEventListener('pointerdown',dismissForAnotherSelect,true);
  },[open,dialogScope]);
- // Radix reserves the empty string for a placeholder. Encoding options preserves existing
- // callers with a real empty-valued option, without reserving any user-provided string.
- const encodedValue=value!==''||options.some(option=>option.value==='')?JSON.stringify(value):'';
  return <Field {...{label,description,error,hideLabel,id,required}} aria-describedby={describedBy}>{attributes=><>
   {name&&<input type="hidden" name={name} form={form} disabled={disabled} value={value}/>}
   <SelectPrimitive.Root open={open} value={encodedValue} onValueChange={next=>{
-   if(resetEvent.current&&resetEvent.current.eventPhase!==Event.NONE)return;
+   // A reset listener may synchronously reset another form. Protect the outer
+   // dispatch too after the nested event has returned to Event.NONE.
+   if(Array.from(resetEvents.current).some(event=>event.eventPhase!==Event.NONE))return;
    onValueChange(next===''?'':JSON.parse(next) as string);
   }} onOpenChange={next=>{if(next)dismissedByPointer.current=false;changeOpen(next);}} disabled={disabled} required={required} form={form}>
    <SelectPrimitive.Trigger {...attributes} ref={trigger} autoFocus={autoFocus} className="ui-input ui-select" data-ui-primitive="select-trigger" data-pointer-focus={pointerFocus||undefined}

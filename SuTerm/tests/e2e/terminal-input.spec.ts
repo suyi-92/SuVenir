@@ -12,7 +12,10 @@ const host = {
 };
 const prompt = `${host.user}@${host.name} ~/projects $ `;
 
-type TestWindow = Window & { __testTerminals: Record<string, Terminal> };
+type TestWindow = Window & {
+  __testTerminals: Record<string, Terminal>;
+  __releaseTerminalWrite?: () => void;
+};
 
 async function openTerminal(page: Page, fixture = host) {
   // Capture the instance only in this isolated browser to inspect the public
@@ -244,4 +247,81 @@ test("large multiline paste drains as a batch and retains output through long-in
   await type(pane, page, "echo " + "b".repeat(3500));
   await input.press("Backspace");
   await expect.poll(async () => (await buffer(pane)).lines).toEqual([...before, prompt + "echo " + "b".repeat(3499)]);
+});
+
+for (const newline of ["\n", "\r\n"]) {
+  test(`paste beyond 16000 characters executes every command in order (${JSON.stringify(newline)})`, async ({ page }) => {
+    const pane = await openTerminal(page);
+    // Retain all 3200 command/output rows for inspection in this browser only;
+    // the production terminal intentionally limits its scrollback to 3000 rows.
+    await pane.evaluate((element) => {
+      const terminal = (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!];
+      terminal.options.scrollback = 5000;
+    });
+    const before = (await buffer(pane)).lines.slice(0, -1);
+    const commands = Array.from({ length: 1600 }, (_, index) => `echo paste${index}`);
+    const text = commands.join(newline) + newline;
+    expect(text.length).toBeGreaterThan(16000);
+    const input = pane.locator("textarea");
+    await input.focus();
+    await input.evaluate((element, text) => {
+      const clipboard = new DataTransfer();
+      clipboard.setData("text/plain", text);
+      element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: clipboard, bubbles: true, cancelable: true }));
+    }, text);
+    await expect.poll(async () => (await buffer(pane)).lines.at(-2), { timeout: 15000 }).toBe("paste1599");
+    expect((await buffer(pane)).lines).toEqual([
+      ...before,
+      ...commands.flatMap((command, index) => [prompt + command, `paste${index}`]),
+      prompt.trimEnd(),
+    ]);
+    await expectCursorInput(pane, prompt);
+    await type(pane, page, "echo after-large-paste");
+    await input.press("Enter");
+    await expect.poll(async () => (await buffer(pane)).lines.slice(-3)).toEqual([
+      prompt + "echo after-large-paste", "after-large-paste", prompt.trimEnd(),
+    ]);
+  });
+}
+
+test("disconnecting cancels pending paste before a new connection accepts input", async ({ page }) => {
+  const pane = await openTerminal(page);
+  await pane.evaluate((element) => {
+    const terminal = (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!];
+    const original = terminal.write.bind(terminal);
+    let held = false;
+    // Hold an actual xterm write acknowledgment so the remaining paste is still
+    // queued when the user disconnects, independent of machine/browser speed.
+    terminal.write = (data, callback) => original(data, () => {
+      if (!held && callback) {
+        held = true;
+        (window as TestWindow).__releaseTerminalWrite = () => {
+          terminal.write = original;
+          callback();
+        };
+      } else callback?.();
+    });
+    terminal.input(Array.from({ length: 1600 }, (_, index) => `echo abandoned${index}`).join("\n") + "\n", true);
+  });
+  await expect.poll(() => page.evaluate(() => typeof (window as TestWindow).__releaseTerminalWrite)).toBe("function");
+  await page.getByRole("button", { name: "连接信息", exact: true }).click();
+  const details = page.getByRole("dialog", { name: "连接信息", exact: true });
+  await details.getByRole("button", { name: "断开连接", exact: true }).click();
+  await expect.poll(() => pane.evaluate((element) => {
+    return (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!].options.disableStdin;
+  })).toBe(true);
+  await details.getByRole("button", { name: "重新连接", exact: true }).click();
+  await details.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(details).toBeHidden();
+  await page.evaluate(() => (window as TestWindow).__releaseTerminalWrite!());
+  await type(pane, page, "echo new-connection");
+  await pane.locator("textarea").press("Enter");
+  await expect.poll(async () => (await buffer(pane)).lines.slice(-3)).toEqual([
+    prompt + "echo new-connection", "new-connection", prompt.trimEnd(),
+  ]);
+  const output = (await buffer(pane)).lines;
+  const abandoned = output.filter((line) => /^abandoned\d+$/.test(line));
+  expect(abandoned.length).toBeGreaterThan(0);
+  expect(abandoned.length).toBeLessThan(1600);
+  expect(output.slice(output.indexOf("[已建立新的演示会话]") + 1).some((line) => line.includes("abandoned"))).toBe(false);
 });

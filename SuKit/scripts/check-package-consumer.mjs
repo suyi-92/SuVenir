@@ -508,6 +508,10 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
     await tool.getByRole('textbox',{name:'包内工具线程'}).fill('12');
     const trigger=tool.getByRole('button',{name:'包内工具菜单',exact:true,includeHidden:true});await trigger.click();
     assert.equal(await trigger.getAttribute('aria-expanded'),'true');assert.equal(await trigger.getAttribute('data-ui-popup-trigger'),'');
+    // The ghost trigger starts a real CSS color transition when it expands.
+    // Observe its settled appearance, not the transparent first animation frame.
+    await trigger.evaluate(async node=>{await Promise.all(node.getAnimations().map(animation=>animation.finished.catch(()=>{})));});
+    assert.equal(await trigger.getAttribute('aria-expanded'),'true');
     assert.notEqual(await trigger.evaluate(node=>getComputedStyle(node).backgroundColor),'rgba(0, 0, 0, 0)');
     await page.keyboard.press('Escape');await tool.getByRole('button',{name:'关闭弹窗',exact:true}).click();await tool.waitFor({state:'detached'});
     records.push({label:`browser-${label}-${theme}-modeless-dialog-and-expanded-trigger`,status:'passed'});

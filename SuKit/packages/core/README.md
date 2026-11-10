@@ -5,6 +5,8 @@ SuKit 的内部共享 React UI 组件、语义操作、桌面布局模式。工�
 API 见 docs/API.md；构建后的版本规范快照在 dist/guidelines。
 此包 private=true；通过内部 .tgz 使用，不向公共注册表发布。
 
+当前源码另含未发布的非模态 Dialog 菜单焦点交接和 SelectField 外部表单替换修复；UI Lab 使用这些源码，固定 0.4.16 包不自动获得修复。见 CHANGELOG 的 Unreleased 条目。
+
 当前版本 **0.4.16** 修复 SelectField 的原生校验焦点、取消重置与受控值边界，以及 DropdownMenu 入口消失后的备用回焦。保留 0.4.15 的 Dialog/Tooltip 输入方式区分、0.4.14 的日志 progress 类型及整行语义色、0.4.13 的 Checkbox 行内说明和 0.4.12 的非模态 Dialog；完整合同见 API 与 CHANGELOG，旧归档不变。
 
 0.4.11 将 Dialog 的拖动提示限定在标题文字块，关闭按钮不再继承误导说明；关闭、拖动、焦点与尺寸能力保持。

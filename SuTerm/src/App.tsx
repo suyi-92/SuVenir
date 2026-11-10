@@ -117,6 +117,7 @@ function Workbench() {
   const [view, setView] = useState<"hosts" | "terminal">("hosts");
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
   const [commandsOpen, setCommandsOpen] = useState(false);
+  const commandPanel = useRef<HTMLElement>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [recentOnly, setRecentOnly] = useState(false);
   const [hostDialog, setHostDialog] = useState(false);
@@ -131,10 +132,14 @@ function Workbench() {
   });
   const [connectionError, setConnectionError] = useState("");
   const repairInput = useRef<HTMLInputElement>(null);
+  const repairReadId = useRef(0);
+  const [repairReading, setRepairReading] = useState("");
   const [repairDraft, setRepairDraft] = useState<{
     raw: string;
     sourceRaw: string;
+    fileName: string;
     count: number;
+    preview: Host[];
   } | null>(null);
   const [repairError, setRepairError] = useState("");
   const [repairing, setRepairing] = useState(false);
@@ -177,6 +182,8 @@ function Workbench() {
       window.removeEventListener("focus", refresh);
     };
   }, []);
+
+  useEffect(() => () => { repairReadId.current += 1; }, []);
 
   function latestHost(id: string): Host | null {
     const snapshot = readHostStorage();
@@ -346,24 +353,48 @@ function Workbench() {
   async function readRepairFile(event: ChangeEvent<HTMLInputElement>) {
     const file = event.currentTarget.files?.[0];
     event.currentTarget.value = "";
+    if (repairingRef.current) return;
+    const requestId = ++repairReadId.current;
+    setRepairDraft(null);
+    setRepairReading("");
     if (!file || hostStorage.status !== "invalid" || hostStorage.raw === null) return;
     const sourceRaw = hostStorage.raw;
     setRepairError("");
+    setRepairReading(file.name);
     try {
       const raw = await file.text();
+      if (requestId !== repairReadId.current) return;
       const candidate = parseHostStorage(raw);
       if (candidate.status !== "ready") {
         setRepairError("修复文件不是有效的主机列表，原始存档未改动。");
         return;
       }
-      setRepairDraft({ raw, sourceRaw, count: candidate.hosts.length });
+      setRepairDraft({
+        raw,
+        sourceRaw,
+        fileName: file.name,
+        count: candidate.hosts.length,
+        preview: candidate.hosts.slice(0, 3),
+      });
     } catch {
+      if (requestId !== repairReadId.current) return;
       setRepairError("无法读取修复文件，原始存档未改动。请重新选择文件。");
+    } finally {
+      if (requestId === repairReadId.current) setRepairReading("");
     }
+  }
+
+  function cancelRepair() {
+    if (repairingRef.current) return;
+    repairReadId.current += 1;
+    setRepairReading("");
+    setRepairDraft(null);
+    setRepairError("");
   }
 
   async function restoreHosts() {
     if (!repairDraft || repairingRef.current) return;
+    repairReadId.current += 1;
     repairingRef.current = true;
     setRepairing(true);
     const result = await repairHostStorage(repairDraft);
@@ -416,6 +447,10 @@ function Workbench() {
 
   function fillCommand(command: string) {
     if (!active?.connected) return;
+    // The narrow layout overlays the terminal; expose it before handing off focus.
+    if (commandPanel.current && getComputedStyle(commandPanel.current).position === "absolute") {
+      setCommandsOpen(false);
+    }
     setView("terminal");
     setInputRequest({
       sessionId: active.id,
@@ -594,14 +629,16 @@ function Workbench() {
             <Notice tone="danger" title="主机配置需要处理">
               <p>{hostStorage.message}</p>
               {repairError && !repairDraft && <p role="alert">{repairError}</p>}
+              {repairReading && <p role="status" className="repair-preview">正在读取修复文件：{repairReading}</p>}
               <div className="storage-notice-actions">
                 <Button size="sm" onClick={() => setHostStorage(readHostStorage())}>重新读取</Button>
                 {hostStorage.raw !== null && (
                   <Button size="sm" onClick={exportOriginal}>导出原始存档</Button>
                 )}
                 {hostStorage.status === "invalid" && (
-                  <Button size="sm" onClick={() => repairInput.current?.click()}>导入修复存档</Button>
+                  <Button size="sm" disabled={repairing} onClick={() => repairInput.current?.click()}>导入修复存档</Button>
                 )}
+                {repairReading && <Button size="sm" onClick={cancelRepair}>取消读取</Button>}
               </div>
             </Notice>
           </div>
@@ -898,7 +935,7 @@ function Workbench() {
                   )}
                 </div>
                 {commandsOpen && (
-                  <aside className="command-panel" aria-label="命令片段">
+                  <aside ref={commandPanel} className="command-panel" aria-label="命令片段">
                     <header>
                       <span>
                         <Command size={15} aria-hidden="true" />
@@ -969,10 +1006,7 @@ function Workbench() {
       <Dialog
         open={repairDraft !== null}
         onOpenChange={(open) => {
-          if (!open && !repairingRef.current) {
-            setRepairDraft(null);
-            setRepairError("");
-          }
+          if (!open) cancelRepair();
         }}
         title="恢复主机配置"
         description="确认后，先在本机备份原始异常存档，再导入修复后的主机列表。"
@@ -981,7 +1015,7 @@ function Workbench() {
             <ActionButton
               action="cancel"
               disabled={repairing}
-              onClick={() => { setRepairDraft(null); setRepairError(""); }}
+              onClick={cancelRepair}
             />
             <ActionButton
               action="confirm"
@@ -992,7 +1026,20 @@ function Workbench() {
           </>
         }
       >
-        <p>将恢复 {repairDraft?.count ?? 0} 台主机。已打开的终端保持原连接配置。</p>
+        <div className="repair-preview">
+          <p>修复文件：{repairDraft?.fileName}</p>
+          <p>将恢复 {repairDraft?.count ?? 0} 台主机。已打开的终端保持原连接配置。</p>
+          {!!repairDraft?.preview.length && (
+            <ul aria-label="待恢复主机">
+              {repairDraft.preview.map((host) => (
+                <li key={host.id}>{host.name} · {host.user}@{host.address}:{host.port}</li>
+              ))}
+            </ul>
+          )}
+          {repairDraft && repairDraft.count > repairDraft.preview.length && (
+            <p>另有 {repairDraft.count - repairDraft.preview.length} 台主机。</p>
+          )}
+        </div>
         {repairError && <Notice tone="danger" title="恢复未完成">{repairError}</Notice>}
       </Dialog>
       <Dialog
