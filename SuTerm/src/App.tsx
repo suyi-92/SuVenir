@@ -117,6 +117,7 @@ function Workbench() {
   const [view, setView] = useState<"hosts" | "terminal">("hosts");
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
   const [commandsOpen, setCommandsOpen] = useState(false);
+  const commandsTrigger = useRef<HTMLButtonElement>(null);
   const commandPanel = useRef<HTMLElement>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [recentOnly, setRecentOnly] = useState(false);
@@ -772,6 +773,7 @@ function Workbench() {
               </div>
               <div className="terminal-page-actions">
                 <Button
+                  ref={commandsTrigger}
                   icon="code"
                   size="sm"
                   variant="ghost"
@@ -963,7 +965,10 @@ function Workbench() {
                         icon="close"
                         label="关闭命令面板"
                         size="sm"
-                        onClick={() => setCommandsOpen(false)}
+                        onClick={() => {
+                          setCommandsOpen(false);
+                          commandsTrigger.current?.focus();
+                        }}
                       />
                     </header>
                     <p>点击填入当前终端，回车执行。</p>

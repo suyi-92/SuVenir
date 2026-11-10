@@ -172,6 +172,47 @@ for (const theme of ["dark", "light"]) {
   });
 
   for (const width of [920, 1280]) {
+    for (const activation of ["Enter", "Space", "click"]) {
+      test(`manually closing command snippets with ${activation} restores trigger focus at ${width}px in ${theme} mode`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 620 });
+        await seed(page, [host], theme);
+        await showTerminal(page);
+        await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+        const rightPane = page.locator(".session-pane").nth(1);
+        const input = rightPane.locator("textarea.xterm-helper-textarea");
+        await input.focus();
+        await page.keyboard.insertText("echo retained-draft");
+        const commands = page.getByRole("button", { name: "命令片段", exact: true });
+        await commands.focus();
+        await page.keyboard.press("Enter");
+        const panel = page.getByRole("complementary", { name: "命令片段", exact: true });
+        const close = panel.getByRole("button", { name: "关闭命令面板", exact: true });
+        await expect(panel).toBeVisible();
+        await expect(commands).toHaveAttribute("aria-expanded", "true");
+        if (activation === "click") {
+          await close.click();
+        } else {
+          await close.focus();
+          await page.keyboard.press(activation);
+        }
+
+        await expect(panel).toHaveCount(0);
+        await expect(commands).toBeFocused();
+        await expect(commands).toHaveAttribute("aria-expanded", "false");
+        await page.keyboard.press("Tab");
+        await expect(page.getByRole("button", { name: "退出分屏", exact: true })).toBeFocused();
+        await page.keyboard.press("Shift+Tab");
+        await page.keyboard.press("Enter");
+        await expect(panel).toBeVisible();
+        await input.focus();
+        await expect(input).toBeFocused();
+        await expect(rightPane).toHaveAttribute("data-primary", "true");
+        await page.keyboard.press("Enter");
+        await expect.poll(async () => (await rightPane.locator(".xterm-rows").innerText()).split("\n").map((line) => line.trim()))
+          .toContain("retained-draft");
+      });
+    }
+
     test(`command snippets hand off to a visible right terminal at ${width}px in ${theme} mode`, async ({ page }) => {
       await page.setViewportSize({ width, height: 620 });
       await seed(page, [host], theme);
