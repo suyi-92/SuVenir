@@ -2,7 +2,7 @@
 
 当前固定包门禁按精确版本选择能力：0.4.15 新增真实指针/键盘输入、程序回焦后的 Tooltip 检查；0.4.16 再增加 SelectField 校验可见焦点/取消重置与 DropdownMenu 入口卸载回焦。`tests/package-consumer/input-focus.tsx` 只从公共包入口导入，`scripts/package-consumer-input-focus.mjs` 在明暗主题、实际安装/升级/回退阶段检查对应能力。旧版不启用未发布合同，未知正式版本拒绝；Node 回归校验当前 core 版本已登记，避免正式版本再次被消费工具遗漏。
 
-当前 Unreleased 源码由 `menu-modeless-focus.spec.ts` 检查 DropdownMenu/ContextMenu 打开非模态工具窗的鼠标与键盘焦点交接、入口卸载及同一工具内的普通关闭；`select-form-owner.spec.ts` 检查同 ID 外部表单替换、旧节点 reset、待处理重置期间替换、迟挂载表单、嵌套重置取消与受控拒绝，以及空值选项变化后的监听身份。它们不扩展既有 0.4.16 固定包的能力声明。包消费的展开按钮样式检查等待真实 CSS 过渡结束，继续要求入口保持展开且背景不透明。
+当前 Unreleased 源码由 `menu-modeless-focus.spec.ts` 检查 DropdownMenu/ContextMenu 打开非模态工具窗的鼠标与键盘焦点交接、入口卸载及同一工具内的普通关闭；`select-form-owner.spec.ts` 检查同 ID 外部表单替换、旧节点 reset、待处理重置期间替换、迟挂载表单、嵌套重置取消与受控拒绝，以及空值选项变化后的监听身份。后者还通过真实点击重置按钮，检查捕获/冒泡阶段同步更新受控值、取消重置及下一次正常重置，防止监听重绑重新接受同一次旧事件。它们不扩展既有 0.4.16 固定包的能力声明。包消费的展开按钮样式检查等待真实 CSS 过渡结束，继续要求入口保持展开且背景不透明。
 
 0.4.1 兼容参数的隔离消费由 `tests/package-consumer/consistency.tsx` 与 `scripts/package-consumer-consistency.mjs` 检查：实际 tgz 安装/升级/回退的明暗阶段编译并使用保留折叠、布局参数、正式名称 ref、TextArea 组合过渡、长 Select 与目标退出。能力映射显式区分当前源码合成包、固定 0.3.0、0.4.0 和 0.4.1；合成包与固定 0.4.1 启用同一 consistency 夹具的编译和明暗检查，并在结果中记录能力范围。旧固定归档继续按其原 API 合同检查，未知版本应拒绝，不能探测缺导出后跳过。这里定义检查入口，不表示 0.4.1 归档已经生成或通过验收。
 

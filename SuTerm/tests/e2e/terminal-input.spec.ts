@@ -174,11 +174,13 @@ test("editing a scrolled 3500-character command preserves output and removes all
   await pane.locator("textarea").press("ArrowDown");
   await expectInput(pane, "ls -la");
   await page.setViewportSize({ width: 920, height: 620 });
+  await expect(page.getByRole("complementary", { name: "命令片段", exact: true })).not.toBeVisible();
   await expect.poll(async () => (await buffer(pane)).lines).toEqual([...before, prompt + "ls -la"]);
   await pane.locator("textarea").press("Control+l");
   await expect.poll(async () => (await buffer(pane)).lines).toEqual([prompt + "ls -la"]);
   await type(pane, page, "q".repeat(3500));
   await pane.locator("textarea").press("Backspace");
+  await page.getByRole("button", { name: "命令片段", exact: true }).click();
   await page.getByRole("button", { name: "填入命令 status", exact: true }).click();
   await expect.poll(async () => (await buffer(pane)).lines).toEqual([prompt + "status"]);
   await pane.locator("textarea").press("Control+c");

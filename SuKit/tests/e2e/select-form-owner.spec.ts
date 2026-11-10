@@ -37,6 +37,22 @@ test('replacing the owner during reset invalidates its pending request without c
  await expect(page.getByLabel('选择请求')).toHaveText('["beta","alpha"]');
 });
 
+for(const phase of ['capture','bubble'])for(const cancel of [false,true])test(`a controlled update during reset ${phase} survives listener rebinding; cancel=${cancel}`,async({page})=>{
+ await page.goto(fixture(`update-on-reset=${phase}${cancel?'&cancel-update':''}`));await chooseBeta(page);
+ // A real reset-button click exercises React capture, native target listeners,
+ // and the browser default reset in their actual propagation order.
+ await page.getByRole('button',{name:'重置当前表单'}).click();await settle(page);
+ await expect(page.getByLabel('选择请求')).toHaveText('["beta"]');
+ await expect(page.getByLabel('当前值')).toHaveText('gamma');
+ await expect(page.getByRole('combobox',{name:'外部选择'})).toHaveText('Gamma');
+ expect(await entries(page)).toEqual([['choice','gamma']]);
+ // Retaining the first event identity must not suppress a later valid reset.
+ await page.getByRole('button',{name:'重置当前表单'}).click();
+ await expect(page.getByLabel('选择请求')).toHaveText('["beta","alpha"]');
+ await expect(page.getByRole('combobox',{name:'外部选择'})).toHaveText('Alpha');
+ expect(await entries(page)).toEqual([['choice','alpha']]);
+});
+
 test('a form mounted after the external Select becomes its reset owner',async({page})=>{
  await page.goto(fixture('absent'));await chooseBeta(page);
  await page.getByRole('button',{name:'替换同 ID 表单'}).click();

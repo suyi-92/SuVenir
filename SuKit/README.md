@@ -8,7 +8,7 @@ SuVenir 总根下的内部共享 UI 工程，包含 React / TypeScript 组件包
 
 当前维护版本为 **0.4.16**。SelectField 的原生校验聚焦可见入口，重置尊重取消和受控值；DropdownMenu 在入口消失后恢复到存活控件。保留 0.4.15 的 Dialog/Tooltip 鼠标与键盘焦点合同。固定包消费按精确版本检查这些行为，独立应用须显式升级；归档及实际验证见 `releases/` 和 [验证记录](docs/VALIDATION.md)。
 
-源码另含 Unreleased 修复：菜单打开非模态 Dialog 后保留输入焦点，SelectField 在同 ID 外部表单被替换后响应新表单重置并忽略旧节点。UI Lab 源码联动生效，现有固定包保持原样，详见 [变更记录](packages/core/CHANGELOG.md)。
+源码另含 Unreleased 修复：菜单打开非模态 Dialog 后保留输入焦点，SelectField 在同 ID 外部表单被替换后响应新表单重置并忽略旧节点，并保留重置事件捕获或冒泡期间设置的新受控值。UI Lab 源码联动生效，现有固定包保持原样，详见 [变更记录](packages/core/CHANGELOG.md)。
 
 0.4.14 的日志两种密度使用整行语义浅底、左侧色标与文字级别，兼容新增真实 progress 类型；0.4.13 修复鼠标关闭菜单后的错误键盘焦点边框，并提供 Checkbox 行内说明布局；0.4.11 修正关闭按钮继承拖动标题提示；0.4.10 兼容新增 `Dialog size="wide"`、`Page fill` 与 `LogView viewportHeight`，改善宽参数表单及随窗伸展的日志阅读区，紧凑级别使用文字和语义浅底标记；默认尺寸与原阅读/焦点合同保持。0.4.9 的 Panel 可选 `fill` 让正文吸收父布局剩余高度、footer 靠底，默认排版与长内容自然增高保持；Notice 的前导图标、文字块和关闭按钮上下居中，`settings` 改为中心对称的六齿轮廓；PathField 的 busy 状态保留可访问说明与固定按钮 loading，不再插入可见状态行撑高字段/弹窗；LogView 兼容新增 `followControl="icon"` 与 `actions` 插槽，将应用动作和跟随控制合成一个图标工具栏；默认文字模式、受控跟随、阅读锚点与紧凑日志合同保持。Notice 继续使用 tone 深色关闭图标。滚动槽位命中、Progress、PathField 与既有工作台行为保留。实际归档和验证见 `releases/` 元数据与验证记录；旧 **0.4.8** 及之前归档原样保留。独立应用须显式升级固定包，并由应用接通任务绑定、有效日志筛选和关闭回调；源码/EXE 更新不等于应用依赖更新。查看“组件实验室 → 状态与反馈”及[公共 API](packages/core/docs/API.md)，[验证记录](docs/VALIDATION.md)分别说明实际执行和未覆盖范围。
 

@@ -185,6 +185,17 @@ function Workbench() {
 
   useEffect(() => () => { repairReadId.current += 1; }, []);
 
+  useEffect(() => {
+    if (!commandsOpen) return;
+    const keepTerminalVisible = () => {
+      // The CSS breakpoint can turn the adjacent panel into an overlay while
+      // xterm still owns keyboard input. Keep panel controls usable if they own focus.
+      if (document.activeElement?.closest(".terminal-emulator")) closeOverlayCommands();
+    };
+    window.addEventListener("resize", keepTerminalVisible);
+    return () => window.removeEventListener("resize", keepTerminalVisible);
+  }, [commandsOpen]);
+
   function latestHost(id: string): Host | null {
     const snapshot = readHostStorage();
     setHostStorage(snapshot);
@@ -445,12 +456,16 @@ function Workbench() {
     selectSession(session.id);
   }
 
-  function fillCommand(command: string) {
-    if (!active?.connected) return;
-    // The narrow layout overlays the terminal; expose it before handing off focus.
+  function closeOverlayCommands() {
     if (commandPanel.current && getComputedStyle(commandPanel.current).position === "absolute") {
       setCommandsOpen(false);
     }
+  }
+
+  function fillCommand(command: string) {
+    if (!active?.connected) return;
+    // The narrow layout overlays the terminal; expose it before handing off focus.
+    closeOverlayCommands();
     setView("terminal");
     setInputRequest({
       sessionId: active.id,
@@ -884,7 +899,10 @@ function Workbench() {
                           host={session.host}
                           visible={visible}
                           connected={session.connected}
-                          onFocus={() => selectSession(session.id)}
+                          onFocus={() => {
+                            closeOverlayCommands();
+                            selectSession(session.id);
+                          }}
                           onPathChange={(path) =>
                             setSessions((current) =>
                               current.map((item) =>

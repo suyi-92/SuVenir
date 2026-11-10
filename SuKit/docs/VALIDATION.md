@@ -1,6 +1,18 @@
 ﻿# 当前验证状态
 
-## 2026-11-10 · 第六轮菜单焦点与表单生命周期（最新实际执行）
+## 2026-11-10 · 复审重置更新与缩窗输入（最新实际执行）
+
+本轮修复 SelectField 在 `onResetCapture` 同步更新受控值后，被同一次重置事件覆盖的问题：事件身份和原始版本跨监听重绑保留，完成或卸载时清理。SuTerm 在终端持焦时缩窄窗口、或从面板移焦回窄窗终端时收起覆盖式命令面板；面板自身持焦及宽窗并列行为保留。共享修复继续处于 Unreleased，现有 0.4.16 归档、SuTerm 固定依赖和历史回退材料均未修改。
+
+- 两工程 `npm.cmd run verify` 均通过：SuKit Node **152/152**、SuTerm 逻辑 **20/20**，类型检查与前端生产构建通过；SuKit 组件构建、**29** 个包内规范链接和 `node scripts/check-ui.mjs --strict` 通过。
+- 新增回归先在旧实现准确复现缺陷；修复后 Select 专项 **34/34**、SuTerm 页面与输入专项 **26/26** 通过。最终完整浏览器回归 SuKit **999/999**（4 workers、5.8 分钟）、SuTerm **48/48**，无跳过或自动重试。覆盖真实重置点击的捕获/冒泡更新、取消及下一次正常重置，以及明暗主题的宽→窄转换、输入命中、面板持焦和 Shift+Tab 返回终端。
+- SuKit 首轮完整回归与桌面编译并行时出现 **4** 条浏览器 context 清理超时，trace 错误为 `Tearing down "context" exceeded the test timeout of 30000ms`；保留现场并中止该轮。桌面编译结束后，以同一源码和测试断言单独完整复跑，取得上述 **999/999** 结果。
+- 两工程 `npm.cmd run desktop:build` 均退出 **0**。SuKit 正式 [EXE](../apps/ui-lab/src-tauri/target/release/sukit.exe) SHA-256：`1be28c72f85a0450b78d970dc7e1887a609f7abb893b4328024e564d855b6de8`；NSIS：`38e70ee6a3cd3a6751d04788099c96bb7fb13067668f9269d5f8059e42417497`。SuTerm 正式 EXE SHA-256：`9dff6b96262e3cdb859c4700591fcff28c8ff7a9f875590b934f50439dda5308`；本轮未生成 SuTerm 安装包。保留既有大 chunk、STATIC_VCRUNTIME 弃用及 SuKit NSIS bundle-type 警告，不声明 updater 可用。
+- 分别用本轮独立 WebView2 数据目录启动两工程正式 EXE，确认 SuKit/SuTerm 窗口存在且响应后正常关闭；独立目录下 `EBWebView/Default` 已生成，所属应用及 WebView2 进程已退出。仅完成原生启动检查，未执行 Windows 键鼠交互、真实 IME、DPI、安装卸载或签名验收。
+
+两工程执行日志位于各自 `.local/review-fixes-20261110/output/`，SuKit 首轮及最终浏览器现场分别位于同任务目录的 `e2e-results/`、`e2e-final-results/`；跨工程产物摘要与启动脚本位于总根 `.local/review-fixes-20261110/`。本轮未发布新组件包、升级消费者或重跑固定包安装升级回退。
+
+## 2026-11-10 · 第六轮菜单焦点与表单生命周期（历史实际执行）
 
 本轮修复 DropdownMenu/ContextMenu 打开非模态 Dialog 后被菜单退出夺走的焦点，以及 SelectField 外部表单替换后继续响应旧节点的重置。补充嵌套 reset 取消/接受、空值选项增删造成 Radix 监听重绑的边界。公共 API 不变，修复处于 Unreleased；现有 0.4.16 归档、历史归档及 SuTerm 固定依赖均未修改，UI Lab 通过源码联动获得修复。
 

@@ -104,11 +104,16 @@ export function SelectField({label,description,error,hideLabel,id,required,value
  const {open,active,isActive,changeOpen}=useOwnedOpen(requestedOpen,setOpen),ownedPortal=useOwnedPortal();
  const trigger=useRef<HTMLButtonElement>(null),dismissedByPointer=useRef(false);
  const initialValue=useRef(value),resetEvents=useRef(new Set<Event>()),resetVersion=useRef(0);
+ const resetTimers=useRef(new Set<ReturnType<typeof setTimeout>>());
  const latest=useRef({value,onValueChange,disabled});latest.current={value,onValueChange,disabled};
  // Radix reserves the empty string for a placeholder. Encoding options preserves existing
  // callers with a real empty-valued option, without reserving any user-provided string.
  const encodedValue=value!==''||options.some(option=>option.value==='')?JSON.stringify(value):'';
  useLayoutEffect(()=>{resetVersion.current++;},[value,disabled,form]);
+ // A synchronous controlled update can rebind listeners in the middle of one
+ // reset dispatch. Keep its identity/version until completion so the new target
+ // listener cannot revive that stale request after React's capture handler.
+ useEffect(()=>()=>{for(const timer of resetTimers.current)clearTimeout(timer);resetTimers.current.clear();resetEvents.current.clear();},[]);
  useEffect(()=>{
   const current=trigger.current,field=current?.closest('.ui-field');if(!current||!field)return;
   // Let native validation choose the first invalid control. checkValidity() only
@@ -130,7 +135,7 @@ export function SelectField({label,description,error,hideLabel,id,required,value
    return owner instanceof HTMLFormElement?owner:null;
   };
   const boundOwner=getOwner();
-  const timers=new Set<ReturnType<typeof setTimeout>>();
+  const timers=resetTimers.current;
   const reset=(event:Event)=>{
    const owner=getOwner(),belongs=event.target===owner;
    if(event.currentTarget===doc&&!belongs||resetEvents.current.has(event))return;
@@ -149,7 +154,7 @@ export function SelectField({label,description,error,hideLabel,id,required,value
   // ID or a form mounted after this field. Radix's listener follows encodedValue/form;
   // keep a capture guard on that bound node to suppress its stale detached resets.
   doc.addEventListener('reset',reset,true);boundOwner?.addEventListener('reset',reset,true);
-  return()=>{for(const timer of timers)clearTimeout(timer);resetEvents.current.clear();doc.removeEventListener('reset',reset,true);boundOwner?.removeEventListener('reset',reset,true);};
+  return()=>{doc.removeEventListener('reset',reset,true);boundOwner?.removeEventListener('reset',reset,true);};
  },[form,encodedValue]);
  const menuRef=useCallback((menu:HTMLDivElement|null)=>{
   ownedPortal(menu);

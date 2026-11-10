@@ -116,6 +116,61 @@ for (const entry of ["选择主机", "选择主机打开演示会话"]) {
 }
 
 for (const theme of ["dark", "light"]) {
+  test(`resizing an open command panel keeps the focused terminal visible in ${theme} mode`, async ({ page }) => {
+    await seed(page, [host], theme);
+    await showTerminal(page);
+    await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+    const rightPane = page.locator(".session-pane").nth(1);
+    const input = rightPane.locator("textarea.xterm-helper-textarea");
+    await input.focus();
+    await expect(rightPane).toHaveAttribute("data-primary", "true");
+    await page.getByRole("button", { name: "命令片段", exact: true }).click();
+    const panel = page.getByRole("complementary", { name: "命令片段", exact: true });
+    await panel.getByRole("button", { name: "填入命令 status", exact: true }).click();
+    await expect(input).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect.poll(async () => (await rightPane.locator(".xterm-rows").innerText()).replaceAll("\n", ""))
+      .toContain(`${host.name} · ${host.address}:${host.port}`);
+
+    await page.setViewportSize({ width: 1200, height: 760 });
+    await expect(panel).toBeVisible();
+    await expect(input).toBeFocused();
+    await page.setViewportSize({ width: 920, height: 620 });
+    await expect(panel).not.toBeVisible();
+    await expect(input).toBeFocused();
+    await page.keyboard.insertText("pwd");
+    await expect.poll(async () => (await rightPane.locator(".xterm-rows").innerText()).replaceAll("\n", ""))
+      .toContain("~/projects $ pwd");
+    await expect.poll(() => input.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      const pane = element.closest(".session-pane")!;
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      return pane.contains(hit);
+    })).toBe(true);
+    await page.keyboard.press("Enter");
+    await expect.poll(async () => (await rightPane.locator(".xterm-rows").innerText()).replaceAll("\n", ""))
+      .toContain(`/home/${host.user}/projects`);
+  });
+
+  test(`resizing preserves command-panel focus until keyboard focus returns to the terminal in ${theme} mode`, async ({ page }) => {
+    await seed(page, [host], theme);
+    await showTerminal(page);
+    await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+    const rightPane = page.locator(".session-pane").nth(1);
+    const input = rightPane.locator("textarea.xterm-helper-textarea");
+    await input.focus();
+    await page.getByRole("button", { name: "命令片段", exact: true }).click();
+    const panel = page.getByRole("complementary", { name: "命令片段", exact: true });
+    const close = panel.getByRole("button", { name: "关闭命令面板", exact: true });
+    await close.focus();
+    await page.setViewportSize({ width: 920, height: 620 });
+    await expect(panel).toBeVisible();
+    await expect(close).toBeFocused();
+    await page.keyboard.press("Shift+Tab");
+    await expect(input).toBeFocused();
+    await expect(panel).not.toBeVisible();
+  });
+
   for (const width of [920, 1280]) {
     test(`command snippets hand off to a visible right terminal at ${width}px in ${theme} mode`, async ({ page }) => {
       await page.setViewportSize({ width, height: 620 });
