@@ -1,6 +1,6 @@
 ﻿# SuVenir
 
-SuVenir 是项目与共享库的总根目录。当前包含 SuKit 共享组件工程和 SuTerm SSH 桌面工作台，后续业务应用和其他库可以作为同级目录加入。各工程分别承担自己的业务、接口、依赖、构建与测试；总根负责导航和跨工程约定。
+SuVenir 是项目与共享库的总根目录。当前包含 SuKit 共享组件工程、SuTerm SSH 桌面工作台和 awesome-design-md 设计参考子模块，后续业务应用和其他库可以作为同级目录加入。各工程分别承担自己的业务、接口、依赖、构建与测试；总根负责导航和跨工程约定。
 
 开发行为见 [AGENTS.md](AGENTS.md)。本文路径相对 SuVenir 总根；工程内部命令以对应工程 README 为准。
 
@@ -14,6 +14,7 @@ SuVenir 是项目与共享库的总根目录。当前包含 SuKit 共享组件�
 | --- | --- |
 | [SuKit/](SuKit/README.md) | 共享 UI 工程；真正供应用引用的组件包是 `@mono-ui/core`，另含 UI Lab、桌面模板及发布、升级工具。 |
 | [SuTerm/](SuTerm/README.md) | SSH 桌面工作台，包含主机管理、真实 OpenSSH 终端、通用与专用密钥登录、多会话与分屏，提供浏览器配置页和 Windows 桌面入口。 |
+| [awesome-design-md/](awesome-design-md/README.md) | Git 子模块，来自 [suyi-92/awesome-design-md](https://github.com/suyi-92/awesome-design-md)，提供网站 DESIGN.md 设计参考；内容位于 `design-md/`。 |
 | `SuKit/packages/core/` | UI 的唯一公共实现：组件、语义动作、主题参数与页面模式。 |
 | `SuKit/apps/ui-lab/` | 组件的开发与实际组合验证应用，包含自己的 Tauri 桌面宿主。 |
 | 后续同级应用或库目录 | 有实际工程时再创建，分别维护职责和入口；当前没有预建这些项目。 |
@@ -21,6 +22,12 @@ SuVenir 是项目与共享库的总根目录。当前包含 SuKit 共享组件�
 | `.git/`、`.gitignore` | 当前总仓库的历史和跟踪规则，目录整理时保留。 |
 
 目前这里是一个 Git 仓库，`SuKit` 是普通子目录；npm workspace 仅覆盖其内部配置的 `packages/*` 和 `apps/*`。把另一个工程放在总根下，不会自动使其加入 npm workspace、共享依赖或源码联动。
+
+`awesome-design-md` 由总仓库记录具体提交，作为文档与设计资源参考使用，无需安装运行依赖，也没有接入本地构建或测试。首次克隆总仓库后，在总根执行以下命令拉取已记录版本的子模块：
+
+```powershell
+git submodule update --init --recursive
+```
 
 ## 组件如何供其他项目使用
 
