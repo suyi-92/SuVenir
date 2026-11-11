@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
-import { activeBackendId, installSshMock, outputSsh, sshCalls } from "./ssh-fixture";
+import { activeBackendId, installSshMock, outputSsh, setConnectionPanelOpen, sshCalls } from "./ssh-fixture";
 
 const storageKey = "suterm.hosts.v1";
 const host = {
@@ -93,8 +93,7 @@ async function save(dialog: Locator) {
 }
 
 async function showTerminal(page: Page) {
-  await page.getByRole("navigation", { name: "主要导航" })
-    .getByRole("button", { name: "终端", exact: true }).click();
+  await setConnectionPanelOpen(page, false);
 }
 
 test("mixed invalid records can be exported and restored from a repair file with the original backed up", async ({ page }) => {
@@ -344,7 +343,7 @@ test("a running session retains its connection snapshot and new sessions use sav
   await seed(page);
   await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
   const originalId = await activeBackendId(page);
-  await page.getByRole("navigation", { name: "主要导航" }).getByRole("button", { name: "主机连接", exact: true }).click();
+  await setConnectionPanelOpen(page, true);
   const dialog = await editHost(page);
   await dialog.getByLabel("连接名称", { exact: true }).fill("updated-host");
   await dialog.getByLabel("主机地址", { exact: true }).fill("192.0.2.77");
@@ -368,7 +367,7 @@ test("a running session retains its connection snapshot and new sessions use sav
 test("a newly created split pane reads the latest host configuration", async ({ page }) => {
   await seed(page);
   await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
-  await page.getByRole("navigation", { name: "主要导航" }).getByRole("button", { name: "主机连接", exact: true }).click();
+  await setConnectionPanelOpen(page, true);
   const dialog = await editHost(page);
   await dialog.getByLabel("连接名称", { exact: true }).fill("split-host");
   await dialog.getByLabel("用户名", { exact: true }).fill("split-user");

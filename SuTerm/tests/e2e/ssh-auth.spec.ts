@@ -18,7 +18,7 @@ async function seed(page: Page, auth = "default", keyPath?: string) {
 test("first use has no sample hosts or automatically opened sessions", async ({ page }) => {
   await page.goto("/");
   await expect(page.locator(".host-card")).toHaveCount(0);
-  await expect(page.locator(".sidebar-session")).toHaveCount(0);
+  await expect(page.locator(".session-tab")).toHaveCount(0);
   expect(await page.evaluate(() => localStorage.getItem("suterm.hosts.v1"))).toBeNull();
   await expect(page.getByRole("button", { name: "新建连接", exact: true })).toBeVisible();
   await expect(page.getByText("演示环境", { exact: true })).toHaveCount(0);
@@ -29,7 +29,7 @@ test("browser-only use reports desktop requirement without opening a fake sessio
   await page.evaluate(host => localStorage.setItem("suterm.hosts.v1", JSON.stringify([host])), host);
   await page.reload();
   await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
-  await expect(page.getByText("真实 SSH 连接需要使用 SuTerm 桌面应用。", { exact: true })).toBeVisible();
+  await expect(page.getByText("请在 SuTerm 桌面应用中建立 SSH 连接。浏览器可管理连接配置。", { exact: true })).toBeVisible();
   await expect(page.locator(".session-tab")).toHaveCount(0);
 });
 

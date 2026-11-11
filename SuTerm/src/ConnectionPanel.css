@@ -1,0 +1,166 @@
+.connection-browser {
+  display: flex;
+  flex-direction: column;
+  width: 300px;
+  min-width: 0;
+  min-height: 0;
+  flex-shrink: 0;
+  border-right: 1px solid var(--app-border);
+  background: var(--app-sidebar);
+}
+
+.connection-browser[hidden] {
+  display: none;
+}
+
+.connection-browser-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 14px 10px;
+}
+
+.connection-browser-heading h1 {
+  min-width: 0;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.connection-browser-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 14px 12px;
+}
+
+.connection-browser .host-search {
+  width: 100%;
+}
+
+.connection-browser-results {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 14px 10px;
+  color: var(--app-muted);
+  font-size: 11px;
+}
+
+.connection-browser-list {
+  flex: 1;
+  min-height: 0;
+  padding: 0 10px 10px;
+  overflow-y: auto;
+}
+
+.connection-host {
+  position: relative;
+  margin-bottom: 8px;
+}
+
+.connection-browser .host-card {
+  min-height: 0;
+  padding: 12px;
+  border-radius: 7px;
+}
+
+.connection-browser .host-card-heading {
+  justify-content: flex-end;
+  min-height: 22px;
+}
+
+.connection-browser .host-card-icon {
+  display: none;
+}
+
+.connection-host-source {
+  position: absolute;
+  top: 17px;
+  left: 13px;
+  max-width: 100px;
+  overflow: hidden;
+  color: var(--app-muted);
+  font-size: 11px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.connection-browser .host-card-copy {
+  margin-top: 5px;
+}
+
+.connection-browser .host-card-copy h2 {
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.connection-browser .host-card-address {
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.connection-browser .host-card-note {
+  margin-top: 3px;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.connection-browser .host-card-actions {
+  padding-top: 10px;
+}
+
+.connection-config {
+  flex-shrink: 0;
+  max-height: 30%;
+  overflow-y: auto;
+  border-top: 1px solid var(--app-border);
+  color: var(--app-muted);
+  font-size: 12px;
+}
+
+.connection-config summary {
+  padding: 10px 14px;
+  cursor: pointer;
+}
+
+.connection-config summary:focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: -3px;
+}
+
+.connection-config > div {
+  padding: 0 14px 12px;
+}
+
+.connection-config p {
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+.connection-browser .hosts-page-footer {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  margin: 0;
+  padding: 10px 14px;
+  border-top: 1px solid var(--app-border);
+  color: var(--app-muted);
+  font-size: 11px;
+}
+
+.connection-browser .hosts-page-footer > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+@media (max-width: 1000px) {
+  .connection-browser {
+    width: 280px;
+  }
+}

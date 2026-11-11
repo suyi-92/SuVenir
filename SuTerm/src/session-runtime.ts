@@ -155,7 +155,9 @@ export class SessionRuntime {
   }
 
   focus(): void {
-    if (!this.disposed && this.element.isConnected) this.terminal.focus();
+    if (this.disposed || !this.opened || !this.element.isConnected) return;
+    const bounds = this.element.getBoundingClientRect();
+    if (bounds.width > 0 && bounds.height > 0) this.terminal.focus();
   }
 
   sendSnippet(requestId: string, text: string): void {
@@ -409,6 +411,10 @@ export class SessionManager {
 
   reconnect(sessionId: string, host: Host, commonKeyPath: string | null): void {
     this.runtimes.get(sessionId)?.reconnect(host, commonKeyPath);
+  }
+
+  focus(sessionId: string): void {
+    this.runtimes.get(sessionId)?.focus();
   }
 
   disconnect(sessionId: string): void {

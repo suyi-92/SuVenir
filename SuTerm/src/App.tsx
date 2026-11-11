@@ -7,8 +7,6 @@ import {
   EmptyState,
   IconButton,
   Notice,
-  SearchField,
-  SegmentedControl,
   SelectField,
   TextField,
   ThemeProvider,
@@ -20,14 +18,13 @@ import {
 } from "@mono-ui/core";
 import {
   Command,
-  Plus,
-  FolderOpen,
   Server,
   Terminal,
   Unplug,
 } from "lucide-react";
 import { TerminalPane } from "./TerminalPane";
-import { HostCard } from "./HostCard";
+import { ConnectionPanel } from "./ConnectionPanel";
+import { WorkspaceTabs } from "./WorkspaceTabs";
 import { WindowTheme } from "./WindowTheme";
 import { SessionManager, type SessionSnapshot } from "./session-runtime";
 import {
@@ -114,7 +111,7 @@ function Workbench() {
   const [workspace, setWorkspace] = useState(createWorkspace);
   const lifecycleGeneration = useRef(0);
   const [search, setSearch] = useState("");
-  const [view, setView] = useState<"hosts" | "terminal">("hosts");
+  const [connectionsOpen, setConnectionsOpen] = useState(true);
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
   const [commandsOpen, setCommandsOpen] = useState(false);
   const commandsTrigger = useRef<HTMLButtonElement>(null);
@@ -160,14 +157,15 @@ function Workbench() {
     id: string;
     text: string;
   } | null>(null);
-  const sessionButtons = useRef(new Map<string, HTMLButtonElement>());
+  const tabButtons = useRef(new Map<string, HTMLButtonElement>());
+  const connectionsTrigger = useRef<HTMLButtonElement>(null);
+  const pendingFocus = useRef<number>(0);
   const emptySessionAction = useRef<HTMLButtonElement>(null);
   const hostSearch = useRef<HTMLDivElement>(null);
   const configHosts = sshEnvironment?.hosts ?? [];
   const discoveredHosts = mergeConfigHosts([], configHosts);
   const hosts = mergeConfigHosts(hostStorage.hosts, configHosts);
   const savedIds = new Set(hostStorage.hosts.map(host => host.id));
-  const discoveredCount = hosts.filter(host => !savedIds.has(host.id)).length;
   const panes = workspacePanes(workspace);
   const sessions: Session[] = panes.flatMap(pane => {
     const snapshot = sessionSnapshots.find(item => item.sessionId === pane.sessionId);
@@ -181,9 +179,8 @@ function Workbench() {
   const activeSessionCount = sessions.filter((session) => isSessionActive(session.status)).length;
   const canDisconnectActive = Boolean(active?.enabled
     && (isSessionActive(active.status) || active.status === "connecting"));
-  const groups = Array.from(new Set(hosts.map((host) => host.group)));
   const visibleHosts = hosts.filter((host) => {
-    const matches = `${host.name} ${host.address} ${host.user} ${host.note}`
+    const matches = `${host.name} ${host.address} ${host.user} ${host.note} ${host.group} ${host.sshAlias ?? ""}`
       .toLowerCase()
       .includes(search.toLowerCase().trim());
     return (
@@ -193,9 +190,29 @@ function Workbench() {
     );
   });
 
+  const workspaceTabs = workspace.tabs.flatMap(tab => {
+    const tabPanes = panesInNode(tab.root);
+    const first = sessions.find(session => session.id === tabPanes[0].sessionId);
+    const currentPane = tabPanes.find(pane => pane.id === tab.activePaneId);
+    const current = sessions.find(session => session.id === currentPane?.sessionId);
+    if (!first || !current) return [];
+    return [{
+      id: tab.id,
+      sessionId: current.id,
+      name: first.host.name,
+      number: first.number,
+      count: tabPanes.length,
+      status: current.status,
+      statusLabel: statusLabels[current.status],
+    }];
+  });
+
   useEffect(() => {
     const generation = ++lifecycleGeneration.current;
-    const dispose = () => sessionManager.dispose();
+    const dispose = () => {
+      cancelAnimationFrame(pendingFocus.current);
+      sessionManager.dispose();
+    };
     const onPageHide = (event: PageTransitionEvent) => {
       if (!event.persisted) dispose();
     };
@@ -322,8 +339,7 @@ function Workbench() {
     if (!latest) return;
     const key = connectionKey(latest);
     if (key === undefined) return;
-    openSession(latest, key);
-    setView("terminal");
+    focusSession(openSession(latest, key));
   }
 
   function openSession(host: Host, key: string | null): string {
@@ -339,31 +355,49 @@ function Workbench() {
     return sessionId;
   }
 
-  function selectSession(id: string) {
-    setWorkspace(current => selectWorkspaceSession(current, id));
-    setView("terminal");
+  function focusSession(id: string) {
+    scheduleFocus(() => sessionManager.focus(id));
   }
 
-  function closeSession(id: string) {
-    const next = closeWorkspaceSession(workspace, id);
+  function scheduleFocus(action: () => void) {
+    cancelAnimationFrame(pendingFocus.current);
+    pendingFocus.current = requestAnimationFrame(action);
+  }
+
+  function selectSession(id: string) {
+    setWorkspace(current => selectWorkspaceSession(current, id));
+    closeOverlayCommands();
+    focusSession(id);
+  }
+
+  function closeTab(tabId: string) {
+    const tab = workspace.tabs.find(item => item.id === tabId);
+    if (!tab) return;
+    const closedPanes = panesInNode(tab.root);
+    const next = closedPanes.reduce((current, pane) => closeWorkspaceSession(current, pane.sessionId), workspace);
     const nextTab = activeWorkspaceTab(next);
-    const nextId = nextTab && panesInNode(nextTab.root).find(pane => pane.id === nextTab.activePaneId)?.sessionId;
     setWorkspace(next);
-    sessionManager.close(id);
-    requestAnimationFrame(() => {
-      if (nextId) sessionButtons.current.get(nextId)?.focus();
+    for (const pane of closedPanes) sessionManager.close(pane.sessionId);
+    if (!nextTab) setCommandsOpen(false);
+    scheduleFocus(() => {
+      if (nextTab) tabButtons.current.get(nextTab.id)?.focus();
       else emptySessionAction.current?.focus();
     });
   }
 
   function chooseHost() {
-    setView("hosts");
+    setConnectionsOpen(true);
     setGroupFilter(null);
     setSearch("");
     setRecentOnly(false);
-    requestAnimationFrame(() => {
+    scheduleFocus(() => {
       hostSearch.current?.querySelector<HTMLInputElement>("input")?.focus();
     });
+  }
+
+  function toggleConnections() {
+    setConnectionsOpen(open => !open);
+    scheduleFocus(() => connectionsTrigger.current?.focus());
   }
 
   function toggleSplit() {
@@ -371,6 +405,7 @@ function Workbench() {
     if (splitId) {
       const tabIds = visiblePanes.slice(1).map(() => crypto.randomUUID());
       setWorkspace(current => separateWorkspaceTab(current, tabIds));
+      if (activeId) focusSession(activeId);
       return;
     }
     if (!active) return;
@@ -378,6 +413,7 @@ function Workbench() {
     const candidate = sessions.find((session) => session.id !== activeId);
     if (candidate) {
       setWorkspace(current => pairWorkspaceSessions(current, active.id, candidate.id, splitNodeId));
+      focusSession(active.id);
     } else {
       const latest = latestHost(active.host.id);
       if (!latest) return;
@@ -385,6 +421,7 @@ function Workbench() {
       if (key === undefined) return;
       const sessionId = openSession(latest, key);
       setWorkspace(current => pairWorkspaceSessions(current, active.id, sessionId, splitNodeId));
+      focusSession(active.id);
     }
   }
 
@@ -570,19 +607,19 @@ function Workbench() {
   function setConnected(connected: boolean) {
     if (!active) return;
     if (connected) {
-      reconnect(active);
+      reconnect(active, false);
       return;
     }
     sessionManager.disconnect(active.id);
   }
 
-  function reconnect(session: Session) {
+  function reconnect(session: Session, focusTerminal = true) {
     const host = latestHost(session.host.id);
     if (!host) return;
     const key = connectionKey(host);
     if (key === undefined) return;
     sessionManager.reconnect(session.id, host, key);
-    selectSession(session.id);
+    if (focusTerminal) selectSession(session.id);
   }
 
   function closeOverlayCommands() {
@@ -595,7 +632,6 @@ function Workbench() {
     if (!active || !isSessionActive(active.status)) return;
     // The narrow layout overlays the terminal; expose it before handing off focus.
     closeOverlayCommands();
-    setView("terminal");
     setInputRequest({
       sessionId: active.id,
       id: crypto.randomUUID(),
@@ -608,545 +644,291 @@ function Workbench() {
       <a className="skip-link" href="#workspace-main">
         跳到工作区
       </a>
-      <aside className="workspace-sidebar" aria-label="工作区导航">
-        <div className="app-brand">
-          <span className="brand-mark">
-            <Terminal size={18} strokeWidth={1.8} aria-hidden="true" />
-          </span>
+      <header className="workspace-topbar">
+        <div className="workbench-brand">
+          <Terminal size={17} aria-hidden="true" />
           <strong>SuTerm</strong>
         </div>
-        <div className="workspace-identity">
-          <span>
-            <FolderOpen size={18} aria-hidden="true" />
-          </span>
-          <div>
-            <strong>本地工作区</strong>
-            <small>默认工作区</small>
-          </div>
-          <span className="workspace-indicator" title="本地配置" />
-        </div>
-        <nav className="primary-navigation" aria-label="主要导航">
-          <div
-            className="sidebar-navigation-row"
-            data-active={view === "hosts" || undefined}
-          >
-            <Button
-              variant="ghost"
-              size="sm"
-              fullWidth
-              aria-current={view === "hosts" ? "page" : undefined}
-              onClick={() => {
-                setView("hosts");
-                setGroupFilter(null);
-              }}
-            >
-              <span className="navigation-label">
-                <Server size={16} aria-hidden="true" />
-                <span>主机连接</span>
-              </span>
-            </Button>
-          </div>
-          <div
-            className="sidebar-navigation-row"
-            data-active={view === "terminal" || undefined}
-          >
-            <Button
-              variant="ghost"
-              size="sm"
-              fullWidth
-              aria-current={view === "terminal" ? "page" : undefined}
-              onClick={() => setView("terminal")}
-            >
-              <span className="navigation-label">
-                <Terminal size={16} aria-hidden="true" />
-                <span>终端</span>
-              </span>
-            </Button>
-          </div>
-        </nav>
-        <div className="sidebar-section-label group-section-label">
-          主机分组
-        </div>
-        <nav className="group-navigation" aria-label="主机分组">
-          {groups.map((group) => (
-            <div
-              className="sidebar-navigation-row"
-              data-active={
-                (view === "hosts" && groupFilter === group) || undefined
-              }
-              key={group}
-            >
-              <Button
-                variant="ghost"
-                size="sm"
-                fullWidth
-                onClick={() => {
-                  setView("hosts");
-                  setGroupFilter(group);
-                  setSearch("");
-                }}
-                aria-pressed={view === "hosts" && groupFilter === group}
-              >
-                <span className="navigation-label">
-                  <FolderOpen size={15} aria-hidden="true" />
-                  <span>{group}</span>
-                  <small>
-                    {hosts.filter((host) => host.group === group).length}
-                  </small>
-                </span>
-              </Button>
-            </div>
-          ))}
-        </nav>
-        <div className="sidebar-session-section">
-          <div className="sidebar-section-label">
-            <span>会话</span>
-            <span>{sessions.length}</span>
-          </div>
-          <nav className="sidebar-sessions" aria-label="已打开的会话">
-            {sessions.map((session) => (
-              <div
-                className="sidebar-session"
-                data-active={
-                  (view === "terminal" && session.id === activeId) || undefined
-                }
-                key={session.id}
-              >
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  fullWidth
-                  aria-label={`进入 ${session.host.name} 会话 ${session.number}`}
-                  onClick={() => selectSession(session.id)}
-                >
-                  <span className="navigation-label">
-                    <span
-                      className="session-dot"
-                      data-connected={isSessionActive(session.status)}
-                    />
-                    <span>{session.host.name}</span>
-                    <small>
-                      {session.number > 1 ? `· ${session.number}` : ""}
-                    </small>
-                  </span>
-                </Button>
-              </div>
-            ))}
-          </nav>
-          {!sessions.length && (
-            <p className="sidebar-session-empty">从主机页打开一个终端</p>
-          )}
-        </div>
-        <footer className="sidebar-footer">
-          <span className="profile-avatar">S</span>
-          <div>
-            <strong>本地模式</strong>
-            <span>SuTerm · 0.1</span>
-          </div>
-          <Tooltip content="使用帮助">
-            <IconButton
-              icon="info"
-              label="使用帮助"
-              size="sm"
-              onClick={() => setHelpOpen(true)}
-            />
+        <Tooltip content={connectionsOpen ? "收起连接面板" : "展开连接面板"}>
+          <IconButton
+            ref={connectionsTrigger}
+            icon="layout"
+            label={connectionsOpen ? "收起连接面板" : "展开连接面板"}
+            aria-controls="connection-panel"
+            aria-expanded={connectionsOpen}
+            size="sm"
+            onClick={toggleConnections}
+          />
+        </Tooltip>
+        <WorkspaceTabs
+          tabs={workspaceTabs}
+          activeTabId={workspace.activeTabId}
+          buttons={tabButtons}
+          onSelect={selectSession}
+          onClose={closeTab}
+        />
+        <Tooltip content="选择主机打开 SSH 会话">
+          <IconButton icon="plus" label="选择主机打开 SSH 会话" size="sm" onClick={chooseHost} />
+        </Tooltip>
+        <div className="workspace-topbar-actions">
+          <Tooltip content="SSH 设置">
+            <IconButton icon="sliders" label="SSH 设置" size="sm" onClick={openSshSettings} />
           </Tooltip>
-        </footer>
-      </aside>
-
-      <div className="workspace-content">
-        <header className="workspace-topbar">
-          <div className="workspace-location">
-            <FolderOpen size={15} aria-hidden="true" />
-            <span>本地工作区</span>
-            <span className="location-divider">/</span>
-            <strong>{view === "hosts" ? "主机连接" : "终端"}</strong>
-          </div>
-          <div className="workspace-topbar-actions">
-            <Button size="sm" variant="ghost" icon="sliders" onClick={openSshSettings}>SSH 设置</Button>
-            <Badge>{isDesktop() ? "SSH 桌面端" : "连接配置"}</Badge>
-            <span className="topbar-divider" />
-            <ThemeToggle />
-          </div>
-        </header>
-        {hostStorage.message && (
-          <div className="storage-notice">
-            <Notice tone="danger" title="主机配置需要处理">
-              <p>{hostStorage.message}</p>
-              {repairError && !repairDraft && <p role="alert">{repairError}</p>}
-              {repairReading && <p role="status" className="repair-preview">正在读取修复文件：{repairReading}</p>}
-              <div className="storage-notice-actions">
-                <Button size="sm" onClick={() => setHostStorage(readHostStorage())}>重新读取</Button>
-                {hostStorage.raw !== null && (
-                  <Button size="sm" onClick={exportOriginal}>导出原始存档</Button>
-                )}
-                {hostStorage.status === "invalid" && (
-                  <Button size="sm" disabled={repairing} onClick={() => repairInput.current?.click()}>导入修复存档</Button>
-                )}
-                {repairReading && <Button size="sm" onClick={cancelRepair}>取消读取</Button>}
-              </div>
-            </Notice>
-          </div>
-        )}
-        {connectionError && !hostStorage.message && (
-          <div className="storage-notice">
-            <Notice tone="warning" onDismiss={() => setConnectionError("")}>{connectionError}</Notice>
-          </div>
-        )}
-        <main className="workspace-main" id="workspace-main" tabIndex={-1}>
-          {view === "hosts" && (
-            <section className="hosts-page" aria-label="主机连接">
-              <header className="page-heading">
-                <div>
-                  <div className="page-eyebrow">CONNECTIONS</div>
-                  <h1>{groupFilter ?? "主机连接"}</h1>
-                  <p>选择主机，打开终端开始工作。</p>
-                </div>
-                <ActionButton
-                  action="create"
-                  label="新建连接"
-                  onClick={() => openHost()}
-                />
-              </header>
-              {isDesktop() && (
-                <section className="ssh-environment" aria-label="SSH config 检测" aria-live="polite">
-                  <strong>SSH config 主机</strong>
-                  <p>{sshScanning ? "正在读取 .ssh/config…" : sshError || sshEnvironment?.configMessage || "等待 config 检测"}</p>
-                  {sshEnvironment?.configPath && <p>{sshEnvironment.configPath}</p>}
-                  <Button size="sm" icon="refresh" loading={sshScanning} onClick={() => void scanSshEnvironment()}>重新检测 config</Button>
-                </section>
-              )}
-              <div className="host-toolbar">
-                <div className="host-search" ref={hostSearch}>
-                  <SearchField
-                    label="搜索主机"
-                    placeholder="搜索主机名称、地址或备注…"
-                    value={search}
-                    onValueChange={setSearch}
-                  />
-                </div>
-                <SegmentedControl
-                  label="筛选主机"
-                  value={recentOnly ? "opened" : "all"}
-                  onValueChange={(value) => setRecentOnly(value === "opened")}
-                  options={[
-                    { value: "all", label: "全部主机" },
-                    { value: "opened", label: "已打开" },
-                  ]}
-                />
-              </div>
-              <div className="host-results-heading">
-                <span>
-                  {groupFilter ?? "全部主机"}
-                  <small>{visibleHosts.length}</small>
-                </span>
-                <span>{hostStorage.message ? "本机配置待处理" : `${hostStorage.hosts.length} 台本机 · ${discoveredCount} 台 config`}</span>
-              </div>
-              <div className="host-grid">
-                {visibleHosts.map((host) => (
-                  <HostCard
-                    host={host}
-                    discovered={!savedIds.has(host.id)}
-                    key={host.id}
-                    opened={sessions.some(
-                      (session) => session.host.id === host.id,
-                    )}
-                    onConnect={() => connect(host)}
-                    onEdit={() => openHost(host)}
-                  />
-                ))}
-                {!search && !recentOnly && (
-                  <article className="new-host-card">
-                    <span className="new-host-symbol">
-                      <Plus size={24} aria-hidden="true" />
-                    </span>
-                    <h2>添加一台主机</h2>
-                    <p>保存连接配置，随时打开终端。</p>
-                    <ActionButton
-                      action="create"
-                      label="添加主机"
-                      emphasis="subtle"
-                      size="sm"
-                      onClick={() => openHost()}
-                    />
-                  </article>
-                )}
-              </div>
-              {!visibleHosts.length && (search || recentOnly) && (
-                <EmptyState
-                  title="没有匹配的主机"
-                  description="试试其他关键词，或切换到全部主机。"
-                />
-              )}
-              <footer className="hosts-page-footer">
-                <span>
-                  <span className="connection-dot" data-connected={activeSessionCount > 0} />
-                  {sessions.length} 个会话已打开 · {activeSessionCount} 个运行中
-                </span>
-                <span>{sshScanning ? "正在检测 .ssh…" : sshEnvironment?.message || sshError || "等待 SSH 环境检测"}</span>
-              </footer>
-            </section>
-          )}
-
-          <section
-            className="terminal-page"
-            hidden={view !== "terminal"}
-            aria-label="终端工作区"
-          >
-            <header className="terminal-page-heading">
-              <div className="terminal-page-copy">
-                <div className="terminal-title">
-                  <h1 title={active?.host.name}>{active?.host.name ?? "终端"}</h1>
-                  {active && (
-                    <Badge tone={isSessionActive(active.status) ? "positive" : active.status === "error" ? "danger" : "neutral"}>
-                      {statusLabels[active.status]}
-                    </Badge>
+          <Tooltip content="使用帮助">
+            <IconButton icon="info" label="使用帮助" size="sm" onClick={() => setHelpOpen(true)} />
+          </Tooltip>
+          <ThemeToggle />
+        </div>
+      </header>
+      <div className="workbench-body">
+        <ConnectionPanel
+          open={connectionsOpen}
+          hosts={hosts}
+          visibleHosts={visibleHosts}
+          savedIds={savedIds}
+          openedHostIds={new Set(sessions.map(session => session.host.id))}
+          search={search}
+          onSearchChange={setSearch}
+          searchRef={hostSearch}
+          groupFilter={groupFilter}
+          onGroupChange={setGroupFilter}
+          recentOnly={recentOnly}
+          onRecentChange={setRecentOnly}
+          sshEnvironment={sshEnvironment}
+          sshScanning={sshScanning}
+          sshError={sshError}
+          onScan={() => void scanSshEnvironment()}
+          sessionCount={sessions.length}
+          activeSessionCount={activeSessionCount}
+          onConnect={connect}
+          onEdit={openHost}
+          onCreate={() => openHost()}
+        />
+        <div className="workspace-content">
+          {hostStorage.message && (
+            <div className="storage-notice">
+              <Notice tone="danger" title="主机配置需要处理">
+                <p>{hostStorage.message}</p>
+                {repairError && !repairDraft && <p role="alert">{repairError}</p>}
+                {repairReading && <p role="status" className="repair-preview">正在读取修复文件：{repairReading}</p>}
+                <div className="storage-notice-actions">
+                  <Button size="sm" onClick={() => setHostStorage(readHostStorage())}>重新读取</Button>
+                  {hostStorage.raw !== null && (
+                    <Button size="sm" onClick={exportOriginal}>导出原始存档</Button>
                   )}
+                  {hostStorage.status === "invalid" && (
+                    <Button size="sm" disabled={repairing} onClick={() => repairInput.current?.click()}>导入修复存档</Button>
+                  )}
+                  {repairReading && <Button size="sm" onClick={cancelRepair}>取消读取</Button>}
                 </div>
-                <p>
-                  {active
-                    ? `${active.host.user}@${active.host.address} · ${active.host.note || "SSH 会话"}`
-                    : "从主机连接页打开一个终端"}
-                </p>
-              </div>
-              <div className="terminal-page-actions">
-                <Button
-                  ref={commandsTrigger}
-                  icon="code"
-                  size="sm"
-                  variant="ghost"
-                  disabled={!active}
-                  aria-expanded={commandsOpen}
-                  onClick={() => setCommandsOpen((value) => !value)}
-                >
-                  命令片段
-                </Button>
-                <Button
-                  icon="layout"
-                  size="sm"
-                  disabled={!active}
-                  aria-pressed={Boolean(splitId)}
-                  onClick={toggleSplit}
-                >
-                  {splitId ? "退出分屏" : "左右分屏"}
-                </Button>
-                <Tooltip content="连接信息">
-                  <IconButton
-                    icon="sliders"
-                    label="连接信息"
-                    disabled={!active}
-                    size="sm"
-                    onClick={() => setDetailsOpen(true)}
-                  />
-                </Tooltip>
-              </div>
-            </header>
+              </Notice>
+            </div>
+          )}
+          {connectionError && !hostStorage.message && (
+            <div className="storage-notice">
+              <Notice tone="warning" onDismiss={() => setConnectionError("")}>{connectionError}</Notice>
+            </div>
+          )}
+          <main className="workspace-main" id="workspace-main" tabIndex={-1}>
             <section
-              className="terminal-workspace"
-              aria-label="终端会话"
-              data-theme="dark"
+              className="terminal-page"
+              aria-label="终端工作区"
             >
-              <div className="session-bar">
-                <nav className="session-tabs" aria-label="切换终端会话">
-                  {sessions.map((session) => (
-                    <div
-                      className="session-tab"
-                      data-active={session.id === activeId || undefined}
-                      key={session.id}
-                    >
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        aria-pressed={session.id === activeId}
-                        aria-label={`切换到 ${session.host.name} 会话 ${session.number}`}
-                        ref={(node) => {
-                          if (node)
-                            sessionButtons.current.set(session.id, node);
-                          else sessionButtons.current.delete(session.id);
-                        }}
-                        onClick={() => selectSession(session.id)}
-                      >
-                        <span className="session-tab-label">
-                          <Terminal size={13} aria-hidden="true" />
-                          <span className="session-tab-name">{session.host.name}</span>
-                          {session.number > 1 && (
-                            <small className="session-number">
-                              · {session.number}
-                            </small>
-                          )}
-                        </span>
-                      </Button>
-                      <IconButton
-                        icon="close"
-                        size="sm"
-                        label={`关闭 ${session.host.name} 会话 ${session.number}`}
-                        onClick={() => closeSession(session.id)}
-                      />
-                    </div>
-                  ))}
-                </nav>
-                <Tooltip content={active ? "打开新的 SSH 会话" : "选择主机打开 SSH 会话"}>
-                  <IconButton
-                    icon="plus"
-                    label={active ? "打开新的 SSH 会话" : "选择主机打开 SSH 会话"}
+              <header className="terminal-page-heading">
+                <div className="terminal-page-copy">
+                  <div className="terminal-title">
+                    <h1 title={active?.host.name}>{active?.host.name ?? "终端"}</h1>
+                    {active && (
+                      <Badge tone={isSessionActive(active.status) ? "positive" : active.status === "error" ? "danger" : "neutral"}>
+                        {statusLabels[active.status]}
+                      </Badge>
+                    )}
+                  </div>
+                </div>
+                <div className="terminal-page-actions">
+                  <Tooltip content="打开新的 SSH 会话">
+                    <IconButton icon="plus" label="打开新的 SSH 会话" size="sm" disabled={!active} onClick={() => active && connect(active.host)} />
+                  </Tooltip>
+                  <Button
+                    ref={commandsTrigger}
+                    icon="code"
                     size="sm"
-                    onClick={() => (active ? connect(active.host) : chooseHost())}
-                  />
-                </Tooltip>
-                <div className="terminal-bar-end">
-                  <span>SSH</span>
-                  <Tooltip content="复制 SSH 命令">
+                    variant="ghost"
+                    disabled={!active}
+                    aria-expanded={commandsOpen}
+                    onClick={() => setCommandsOpen((value) => !value)}
+                  >
+                    命令片段
+                  </Button>
+                  <Button
+                    icon="layout"
+                    size="sm"
+                    disabled={!active}
+                    aria-pressed={Boolean(splitId)}
+                    onClick={toggleSplit}
+                  >
+                    {splitId ? "退出分屏" : "左右分屏"}
+                  </Button>
+                  <Tooltip content="连接信息">
                     <IconButton
-                      icon="copy"
-                      label="复制 SSH 命令"
+                      icon="sliders"
+                      label="连接信息"
                       disabled={!active}
                       size="sm"
-                      onClick={copyConnection}
+                      onClick={() => setDetailsOpen(true)}
                     />
                   </Tooltip>
+                  <Tooltip content="复制 SSH 命令">
+                    <IconButton icon="copy" label="复制 SSH 命令" size="sm" disabled={!active} onClick={copyConnection} />
+                  </Tooltip>
                 </div>
-              </div>
-              <div className="terminal-content">
-                <div className="terminal-stage" data-split={Boolean(splitId)}>
-                  {sessions.map((session) => {
-                    const runtime = sessionManager.get(session.id);
-                    if (!runtime) return null;
-                    const visible =
-                      view === "terminal" &&
-                      (session.id === activeId || session.id === splitId);
-                    return (
-                      <section
-                        className="session-pane"
-                        data-primary={session.id === activeId}
-                        hidden={
-                          session.id !== activeId && session.id !== splitId
-                        }
-                        key={session.id}
-                        aria-label={`${session.host.name} 终端面板`}
-                      >
-                        {splitId && (
-                          <div className="pane-heading">
-                            <span>
-                              {session.host.user}@{session.host.name}
-                            </span>
-                            <span>
-                              {session.id === activeId
-                                ? "当前终端"
-                                : "分屏终端"}
-                            </span>
-                          </div>
-                        )}
-                        <TerminalPane
-                          runtime={runtime}
-                          visible={visible}
-                          onFocus={() => {
-                            closeOverlayCommands();
-                            selectSession(session.id);
-                          }}
-                          inputRequest={
-                            inputRequest?.sessionId === session.id
-                              ? inputRequest
-                              : undefined
+              </header>
+              <section
+                className="terminal-workspace"
+                aria-label="终端会话"
+                data-theme="dark"
+              >
+                <div className="terminal-content">
+                  <div className="terminal-stage" data-split={Boolean(splitId)}>
+                    {sessions.map((session) => {
+                      const runtime = sessionManager.get(session.id);
+                      if (!runtime) return null;
+                      const visible =
+                        session.id === activeId || session.id === splitId;
+                      return (
+                        <section
+                          className="session-pane"
+                          data-primary={session.id === activeId}
+                          hidden={
+                            session.id !== activeId && session.id !== splitId
+                          }
+                          key={session.id}
+                          aria-label={`${session.host.name} 终端面板`}
+                        >
+                          {splitId && (
+                            <div className="pane-heading">
+                              <span>
+                                {session.host.user}@{session.host.name}
+                              </span>
+                              <span>
+                                {session.id === activeId
+                                  ? "当前终端"
+                                  : "分屏终端"}
+                              </span>
+                            </div>
+                          )}
+                          <TerminalPane
+                            runtime={runtime}
+                            visible={visible}
+                            onFocus={() => {
+                              closeOverlayCommands();
+                              setWorkspace(current => selectWorkspaceSession(current, session.id));
+                            }}
+                            inputRequest={
+                              inputRequest?.sessionId === session.id
+                                ? inputRequest
+                                : undefined
+                            }
+                          />
+                          {(session.status === "disconnected" || session.status === "error") && (
+                            <div className="disconnected-overlay">
+                              <Unplug size={24} aria-hidden="true" />
+                              <strong>{statusLabels[session.status]}</strong>
+                              {session.message && <p role="status">{session.message}</p>}
+                              <Button
+                                size="sm"
+                                icon="refresh"
+                                onClick={() => reconnect(session)}
+                              >
+                                重新连接
+                              </Button>
+                            </div>
+                          )}
+                        </section>
+                      );
+                    })}
+                    {!active && (
+                      <div className="terminal-empty">
+                        <EmptyState
+                          title="打开一个终端"
+                          description="从连接面板选择主机，开始 SSH 会话。"
+                          action={
+                            <Button
+                              ref={emptySessionAction}
+                              onClick={chooseHost}
+                              icon="monitor"
+                            >
+                              选择主机
+                            </Button>
                           }
                         />
-                        {(session.status === "disconnected" || session.status === "error") && (
-                          <div className="disconnected-overlay">
-                            <Unplug size={24} aria-hidden="true" />
-                            <strong>{statusLabels[session.status]}</strong>
-                            {session.message && <p role="status">{session.message}</p>}
-                            <Button
-                              size="sm"
-                              icon="refresh"
-                              onClick={() => reconnect(session)}
-                            >
-                              重新连接
-                            </Button>
-                          </div>
-                        )}
-                      </section>
-                    );
-                  })}
-                  {!active && (
-                    <div className="terminal-empty">
-                      <EmptyState
-                        title="打开一个终端"
-                        description="前往主机连接页，选择你要使用的主机。"
-                        action={
+                      </div>
+                    )}
+                  </div>
+                  {commandsOpen && (
+                    <aside ref={commandPanel} className="command-panel" aria-label="命令片段">
+                      <header>
+                        <span>
+                          <Command size={15} aria-hidden="true" />
+                          命令片段
+                        </span>
+                        <IconButton
+                          icon="close"
+                          label="关闭命令面板"
+                          size="sm"
+                          onClick={() => {
+                            setCommandsOpen(false);
+                            commandsTrigger.current?.focus();
+                          }}
+                        />
+                      </header>
+                      <p>在 Shell 提示符下点击填入，回车执行。</p>
+                      {snippets.map((snippet) => (
+                        <div className="command-item" key={snippet.command}>
+                          <strong>{snippet.name}</strong>
+                          <p>{snippet.description}</p>
                           <Button
-                            ref={emptySessionAction}
-                            onClick={chooseHost}
-                            icon="monitor"
+                            size="sm"
+                            variant="secondary"
+                            disabled={!isSessionActive(active?.status)}
+                            aria-label={`填入命令 ${snippet.command}`}
+                            onClick={() => fillCommand(snippet.command)}
                           >
-                            选择主机
+                            <code>{snippet.command}</code>
                           </Button>
-                        }
-                      />
-                    </div>
+                        </div>
+                      ))}
+                      <Button
+                        icon="info"
+                        size="sm"
+                        disabled={!isSessionActive(active?.status)}
+                        onClick={() => fillCommand("pwd")}
+                      >
+                        查看当前目录
+                      </Button>
+                    </aside>
                   )}
                 </div>
-                {commandsOpen && (
-                  <aside ref={commandPanel} className="command-panel" aria-label="命令片段">
-                    <header>
-                      <span>
-                        <Command size={15} aria-hidden="true" />
-                        命令片段
-                      </span>
-                      <IconButton
-                        icon="close"
-                        label="关闭命令面板"
-                        size="sm"
-                        onClick={() => {
-                          setCommandsOpen(false);
-                          commandsTrigger.current?.focus();
-                        }}
-                      />
-                    </header>
-                    <p>在 Shell 提示符下点击填入，回车执行。</p>
-                    {snippets.map((snippet) => (
-                      <div className="command-item" key={snippet.command}>
-                        <strong>{snippet.name}</strong>
-                        <p>{snippet.description}</p>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          disabled={!isSessionActive(active?.status)}
-                          aria-label={`填入命令 ${snippet.command}`}
-                          onClick={() => fillCommand(snippet.command)}
-                        >
-                          <code>{snippet.command}</code>
-                        </Button>
-                      </div>
-                    ))}
-                    <Button
-                      icon="info"
-                      size="sm"
-                      disabled={!isSessionActive(active?.status)}
-                      onClick={() => fillCommand("pwd")}
-                    >
-                      查看当前目录
-                    </Button>
-                  </aside>
-                )}
-              </div>
-              <footer className="terminal-statusbar">
-                <div className="session-status">
-                  <span
-                    className="connection-dot"
-                    data-connected={isSessionActive(active?.status)}
-                  />
-                  <span>
-                    {active
-                      ? `${active.host.user}@${active.host.address}:${active.host.port}`
-                      : "等待连接"}
-                  </span>
-                  <span className="status-divider" />
-                  <span>{active ? statusLabels[active.status] : "本地工作区"}</span>
-                </div>
-                <span className="transport-status">OpenSSH</span>
-              </footer>
+                <footer className="terminal-statusbar">
+                  <div className="session-status">
+                    <span
+                      className="connection-dot"
+                      data-connected={isSessionActive(active?.status)}
+                    />
+                    <span>
+                      {active
+                        ? `${active.host.user}@${active.host.address}:${active.host.port}`
+                        : "等待连接"}
+                    </span>
+                    <span className="status-divider" />
+                    <span>{active ? statusLabels[active.status] : "本地工作区"}</span>
+                  </div>
+                  <span className="transport-status">OpenSSH</span>
+                </footer>
+              </section>
             </section>
-          </section>
-        </main>
+          </main>
+        </div>
       </div>
       <input
         ref={repairInput}
@@ -1526,10 +1308,10 @@ function Workbench() {
           </Notice>
           <h3>连接主机</h3>
           <ol>
-            <li>主机页自动显示 .ssh/config 中检测到的主机，点击即可按别名连接。</li>
+            <li>连接面板显示本机配置与 .ssh/config 主机，可搜索和筛选后打开终端。</li>
             <li>按需保存 config 主机到本机，或新建主机并选择通用密钥、专用密钥。</li>
             <li>首次连接核对终端中的主机指纹，按提示确认信任并完成认证。</li>
-            <li>点击终端右上角的分屏按钮，同时查看两个会话。</li>
+            <li>顶部标签切换会话，连接面板可收起；终端工具栏提供新会话与分屏。</li>
             <li>打开命令片段填入命令，或从连接信息编辑主机配置。</li>
           </ol>
           <p>

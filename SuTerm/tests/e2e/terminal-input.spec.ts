@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { Terminal } from "@xterm/xterm";
-import { activeBackendId, emitSsh, installSshMock, outputSsh, sshCalls } from "./ssh-fixture";
+import { activeBackendId, emitSsh, installSshMock, outputSsh, setConnectionPanelOpen, sshCalls } from "./ssh-fixture";
 
 const host = {
   id: "terminal-input-host", name: "terminal-host", address: "192.0.2.20",
@@ -79,7 +79,7 @@ test("a running SSH process accepts input and snippets and can disconnect before
   await emitSsh(page, backendId, { type: "status", status: "running" });
   await expect(page.locator(".terminal-title")).toContainText("运行中");
   await expect(page.locator(".terminal-title")).not.toContainText("已连接");
-  await expect(page.locator(".sidebar-sessions .session-dot")).toHaveAttribute("data-connected", "true");
+  await expect(page.locator(".session-tabs .session-dot")).toHaveAttribute("data-connected", "true");
   const input = pane.locator("textarea");
   await input.focus();
   await page.keyboard.insertText("pending-auth-input");
@@ -87,11 +87,9 @@ test("a running SSH process accepts input and snippets and can disconnect before
   await page.getByRole("button", { name: "命令片段", exact: true }).click();
   await page.getByRole("button", { name: "填入命令 ls -la", exact: true }).click();
   await expect.poll(() => writes(page, backendId)).toBe("pending-auth-inputls -la");
-  await page.getByRole("navigation", { name: "主要导航" })
-    .getByRole("button", { name: "主机连接", exact: true }).click();
+  await setConnectionPanelOpen(page, true);
   await expect(page.locator(".hosts-page-footer")).toContainText("1 个会话已打开 · 1 个运行中");
-  await page.getByRole("navigation", { name: "主要导航" })
-    .getByRole("button", { name: "终端", exact: true }).click();
+  await setConnectionPanelOpen(page, false);
   await page.getByRole("button", { name: "连接信息", exact: true }).click();
   const details = page.getByRole("dialog", { name: "连接信息", exact: true });
   await expect(details).toContainText("运行中");
@@ -280,11 +278,10 @@ test("StrictMode, view remounts, hiding and layout switches preserve terminal in
   expect(await pane.evaluate(element => element.closest(".session-pane")
     === (window as any).__savedPaneElement)).toBe(false);
 
-  const navigation = page.getByRole("navigation", { name: "主要导航" });
   for (let index = 0; index < 2; index++) {
-    await navigation.getByRole("button", { name: "主机连接", exact: true }).click();
-    await outputSsh(page, backendId, `\r\nHIDDEN_OUTPUT_${index}\r\n`);
-    await navigation.getByRole("button", { name: "终端", exact: true }).click();
+    await setConnectionPanelOpen(page, true);
+    await outputSsh(page, backendId, `\r\nPANEL_TOGGLE_OUTPUT_${index}\r\n`);
+    await setConnectionPanelOpen(page, false);
     await page.getByRole("button", { name: "命令片段", exact: true }).click();
     await page.getByRole("button", { name: "命令片段", exact: true }).click();
   }
@@ -299,7 +296,7 @@ test("StrictMode, view remounts, hiding and layout switches preserve terminal in
   await page.getByRole("button", { name: "退出分屏", exact: true }).click();
 
   await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("BACKGROUND_TAB_OUTPUT");
-  expect((await terminalBuffer(pane)).text).toContain("HIDDEN_OUTPUT_1");
+  expect((await terminalBuffer(pane)).text).toContain("PANEL_TOGGLE_OUTPUT_1");
   expect(await pane.evaluate(element => {
     const current = window as TestWindow & { __savedTerminal: Terminal; __savedXtermElement: Element };
     return current.__testTerminals[element.getAttribute("data-session-id")!] === current.__savedTerminal

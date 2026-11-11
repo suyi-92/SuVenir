@@ -114,3 +114,10 @@ export async function emitSsh(page: Page, sessionId: string, event: unknown) {
 export async function outputSsh(page: Page, sessionId: string, text: string) {
   await page.evaluate(({ sessionId, text }) => (window as any).__sshTest.output(sessionId, text), { sessionId, text });
 }
+
+export async function setConnectionPanelOpen(page: Page, open: boolean) {
+  const toggle = page.getByRole("button", { name: /^(展开|收起)连接面板$/u });
+  await expect(toggle).toBeVisible();
+  if (await toggle.getAttribute("aria-expanded") !== String(open)) await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", String(open));
+}

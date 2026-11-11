@@ -29,6 +29,7 @@ test("rescanning config updates the discovered list while keeping storage untouc
   await expect(page.getByRole("article", { name: configHost.alias, exact: true })).toBeVisible();
   const next = { ...configHost, alias: "config-build", address: "192.0.2.94", port: 2200 };
   await page.evaluate(next => { (window as any).__sshTest.controls.configHosts = [next]; }, next);
+  await page.locator('details[aria-label="SSH config 检测"] > summary').click();
   await page.getByRole("button", { name: "重新检测 config", exact: true }).click();
   await expect(page.getByRole("article", { name: configHost.alias, exact: true })).toHaveCount(0);
   await expect(page.getByRole("article", { name: next.alias, exact: true })).toContainText("192.0.2.94:2200");
