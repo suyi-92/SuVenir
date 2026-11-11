@@ -423,6 +423,18 @@ input {
   font-size: 12px;
   font-weight: 500;
 }
+.disconnected-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.disconnected-overlay[data-restored] {
+  grid-template-columns: auto auto minmax(0, 1fr);
+}
+.disconnected-overlay[data-restored] .disconnected-actions {
+  grid-column: 1 / -1;
+}
 .terminal-empty {
   height: 100%;
   display: grid;

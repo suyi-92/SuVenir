@@ -25,6 +25,8 @@ interface ConnectionPanelProps {
   onGroupChange: (value: string | null) => void;
   recentOnly: boolean;
   onRecentChange: (value: boolean) => void;
+  openedOnly: boolean;
+  onOpenedChange: (value: boolean) => void;
   sshEnvironment: SshEnvironment | null;
   sshScanning: boolean;
   sshError: string;
@@ -49,6 +51,8 @@ export function ConnectionPanel({
   onGroupChange,
   recentOnly,
   onRecentChange,
+  openedOnly,
+  onOpenedChange,
   sshEnvironment,
   sshScanning,
   sshError,
@@ -84,11 +88,12 @@ export function ConnectionPanel({
         </div>
         <SegmentedControl
           label="筛选主机"
-          value={recentOnly ? "opened" : "all"}
-          onValueChange={value => onRecentChange(value === "opened")}
+          value={recentOnly ? "recent" : openedOnly ? "opened" : "all"}
+          onValueChange={value => { onRecentChange(value === "recent"); onOpenedChange(value === "opened"); }}
           options={[
             { value: "all", label: "全部主机" },
             { value: "opened", label: "已打开" },
+            { value: "recent", label: "最近连接" },
           ]}
         />
         <SelectField

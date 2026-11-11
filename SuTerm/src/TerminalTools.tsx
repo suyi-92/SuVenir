@@ -23,7 +23,7 @@ export function TerminalTools({ runtime, onAction }: {
       </Tooltip>
       <span className="terminal-tools-divider" aria-hidden="true" />
       <Button size="sm" variant="ghost" aria-label="减小终端字号" title="Ctrl+-" disabled={!runtime || snapshot!.fontSize <= 10} onClick={() => onAction("font-decrease")}>A−</Button>
-      <Button size="sm" variant="ghost" aria-label="重置终端字号" title="Ctrl+0 · 重置为 14px" disabled={!runtime} onClick={() => onAction("font-reset")}>{snapshot?.fontSize ?? 14}px</Button>
+      <Button size="sm" variant="ghost" aria-label="重置终端字号" title="Ctrl+0 · 重置为终端设置中的默认字号" disabled={!runtime} onClick={() => onAction("font-reset")}>{snapshot?.fontSize ?? 14}px</Button>
       <Button size="sm" variant="ghost" aria-label="增大终端字号" title="Ctrl++" disabled={!runtime || snapshot!.fontSize >= 24} onClick={() => onAction("font-increase")}>A+</Button>
     </div>
   );

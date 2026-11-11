@@ -4,6 +4,7 @@ import { SearchAddon } from "@xterm/addon-search";
 import type { Host } from "./hosts";
 import { ackSsh, connectSsh, disconnectSsh, resizeSsh, writeSsh, type SshStatus } from "./ssh";
 import { normalizeTerminalPaste, resolveTerminalShortcut, type TerminalAction } from "./terminal-actions";
+import { defaultTerminalSettings, type TerminalSettings } from "./workspace-storage";
 
 export interface SessionSnapshot {
   sessionId: string;
@@ -14,6 +15,8 @@ export interface SessionSnapshot {
   attempt: number;
   commonKeyPath: string | null;
   fontSize: number;
+  lineHeight: number;
+  scrollback: number;
 }
 
 export interface TerminalSearchOptions {
@@ -64,17 +67,25 @@ export class SessionRuntime {
   private actionHandler: ((action: TerminalAction) => void) | null = null;
   private pasteHandler: ((text: string) => void) | null = null;
   private activeSearch: { query: string; options: TerminalSearchOptions } | null = null;
+  private defaultFontSize: number;
 
-  constructor(readonly sessionId: string, host: Host, commonKeyPath: string | null) {
+  constructor(
+    readonly sessionId: string,
+    host: Host,
+    commonKeyPath: string | null,
+    settings: TerminalSettings = defaultTerminalSettings,
+    defaultFontSize = settings.fontSize,
+  ) {
+    this.defaultFontSize = defaultFontSize;
     this.snapshot = {
       sessionId,
       host: { ...host },
       commonKeyPath,
-      status: "connecting",
-      message: "",
+      status: "disconnected",
+      message: "工作区已恢复，点击重新连接。",
       enabled: false,
       attempt: -1,
-      fontSize: 14,
+      ...settings,
     };
     this.element.className = "terminal-emulator";
     this.element.dataset.sessionId = sessionId;
@@ -88,9 +99,7 @@ export class SessionRuntime {
     });
     this.terminal = new Terminal({
       fontFamily: '"Cascadia Mono", Consolas, "Microsoft YaHei", monospace',
-      fontSize: 14,
-      lineHeight: 1.55,
-      scrollback: 3000,
+      ...settings,
       reflowCursorLine: true,
       cursorBlink: true,
       cursorStyle: "bar",
@@ -228,7 +237,24 @@ export class SessionRuntime {
   }
 
   resetFontSize(): number {
-    return this.adjustFontSize(14 - this.snapshot.fontSize);
+    return this.adjustFontSize(this.defaultFontSize - this.snapshot.fontSize);
+  }
+
+  applySettings(settings: TerminalSettings): void {
+    if (this.disposed) return;
+    this.defaultFontSize = settings.fontSize;
+    this.terminal.options.fontSize = settings.fontSize;
+    this.terminal.options.lineHeight = settings.lineHeight;
+    this.terminal.options.scrollback = settings.scrollback;
+    this.update({ ...settings });
+    this.fit();
+  }
+
+  updateRestoredHost(host: Host): void {
+    if (this.disposed || this.snapshot.enabled || this.snapshot.attempt >= 0) return;
+    if (JSON.stringify(this.snapshot.host) === JSON.stringify(host)) return;
+    this.update({ host: { ...host } });
+    this.updateLabel();
   }
 
   attach(container: HTMLElement, onFocus: () => void): () => void {
@@ -523,14 +549,39 @@ export class SessionManager {
     return this.runtimes.get(sessionId);
   }
 
-  open(sessionId: string, host: Host, commonKeyPath: string | null): SessionRuntime {
+  open(
+    sessionId: string,
+    host: Host,
+    commonKeyPath: string | null,
+    settings: TerminalSettings = defaultTerminalSettings,
+    defaultFontSize = settings.fontSize,
+  ): SessionRuntime {
     const existing = this.runtimes.get(sessionId);
     if (existing) return existing;
-    const runtime = new SessionRuntime(sessionId, host, commonKeyPath);
+    const runtime = new SessionRuntime(sessionId, host, commonKeyPath, settings, defaultFontSize);
     this.runtimes.set(sessionId, runtime);
     this.unsubscribers.set(sessionId, runtime.subscribe(this.publish));
     runtime.reconnect(host, commonKeyPath);
     return runtime;
+  }
+
+  restore(
+    sessionId: string,
+    host: Host,
+    settings: TerminalSettings = defaultTerminalSettings,
+    defaultFontSize = settings.fontSize,
+  ): SessionRuntime {
+    const existing = this.runtimes.get(sessionId);
+    if (existing) return existing;
+    const runtime = new SessionRuntime(sessionId, host, null, settings, defaultFontSize);
+    this.runtimes.set(sessionId, runtime);
+    this.unsubscribers.set(sessionId, runtime.subscribe(this.publish));
+    this.publish();
+    return runtime;
+  }
+
+  applySettings(settings: TerminalSettings): void {
+    for (const runtime of this.runtimes.values()) runtime.applySettings(settings);
   }
 
   reconnect(sessionId: string, host: Host, commonKeyPath: string | null): void {

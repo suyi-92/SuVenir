@@ -31,10 +31,11 @@ import { PaneActions } from "./PaneActions";
 import { SplitSeparators } from "./SplitSeparators";
 import { WindowTheme } from "./WindowTheme";
 import { SessionManager, type SessionSnapshot } from "./session-runtime";
+import { createWorkspaceDocument, isTerminalSettings, MAX_RECENT_HOSTS, readWorkspaceStorage, type TerminalSettings, type WorkspaceStorageSnapshot } from "./workspace-storage";
+import { useWorkspaceStorage } from "./use-workspace-storage";
 import {
   activeWorkspaceTab,
   closeWorkspaceSession,
-  createWorkspace,
   detachWorkspaceSession,
   layoutWorkspaceNode,
   MIN_PANE_HEIGHT,
@@ -118,21 +119,33 @@ export function App() {
 
 function Workbench() {
   const [hostStorage, setHostStorage] = useState(() => readHostStorage());
+  const [initialWorkspaceStorage] = useState(() => readWorkspaceStorage());
   const [sessionManager] = useState(() => new SessionManager());
   const sessionSnapshots = useSyncExternalStore(sessionManager.subscribe, sessionManager.getSnapshot);
-  const [workspace, setWorkspace] = useState(createWorkspace);
+  const [workspace, setWorkspace] = useState(initialWorkspaceStorage.document.workspace);
+  const [workspaceReady, setWorkspaceReady] = useState(false);
+  const restored = useRef(false);
+  const [recentHostIds, setRecentHostIds] = useState(initialWorkspaceStorage.document.recentHostIds);
+  const [terminalSettings, setTerminalSettings] = useState(initialWorkspaceStorage.document.terminalSettings);
+  const [terminalSettingsOpen, setTerminalSettingsOpen] = useState(false);
+  const [terminalSettingsDraft, setTerminalSettingsDraft] = useState({ fontSize: "14", lineHeight: "1.55", scrollback: "3000" });
+  const [terminalSettingsError, setTerminalSettingsError] = useState("");
+  const [reloadWorkspaceOpen, setReloadWorkspaceOpen] = useState(false);
+  const [replacementId, setReplacementId] = useState<string | null>(null);
+  const [replacementHostId, setReplacementHostId] = useState("");
   const stageViewport = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
   const [paneActionId, setPaneActionId] = useState<string | null>(null);
   const lifecycleGeneration = useRef(0);
   const [search, setSearch] = useState("");
-  const [connectionsOpen, setConnectionsOpen] = useState(true);
+  const [connectionsOpen, setConnectionsOpen] = useState(initialWorkspaceStorage.document.preferences.connectionsOpen);
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
-  const [commandsOpen, setCommandsOpen] = useState(false);
+  const [commandsOpen, setCommandsOpen] = useState(initialWorkspaceStorage.document.preferences.commandsOpen);
   const commandsTrigger = useRef<HTMLButtonElement>(null);
   const commandPanel = useRef<HTMLElement>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [recentOnly, setRecentOnly] = useState(false);
+  const [openedOnly, setOpenedOnly] = useState(false);
   const [hostDialog, setHostDialog] = useState(false);
   const [draft, setDraft] = useState<HostDraft>(blankHost);
   const [draftConfigAlias, setDraftConfigAlias] = useState<string | null>(null);
@@ -148,6 +161,7 @@ function Workbench() {
   const [sshEnvironment, setSshEnvironment] = useState<SshEnvironment | null>(null);
   const [sshScanning, setSshScanning] = useState(false);
   const [sshError, setSshError] = useState("");
+  const [configReady, setConfigReady] = useState(false);
   const [sshSettingsOpen, setSshSettingsOpen] = useState(false);
   const [commonKeyDraft, setCommonKeyDraft] = useState("");
   const [settingsError, setSettingsError] = useState("");
@@ -198,6 +212,8 @@ function Workbench() {
   const layout = activeTab ? layoutWorkspaceNode(activeTab.root, stageSize.width, stageSize.height) : null;
   const activePaneLayout = layout?.panes.find(item => item.pane.sessionId === activeId);
   const active = sessions.find((session) => session.id === activeId) ?? null;
+  const workspaceDocument = createWorkspaceDocument(workspace, sessionSnapshots, recentHostIds, terminalSettings, { connectionsOpen, commandsOpen });
+  const workspaceStorage = useWorkspaceStorage(initialWorkspaceStorage, workspaceDocument, workspaceReady);
   const searchRuntime = terminalSearchId ? sessionManager.get(terminalSearchId) : undefined;
   const pasteSession = sessions.find(session => session.id === pasteDraft?.sessionId);
   const pasteAvailable = Boolean(pasteDraft && pasteSession?.attempt === pasteDraft.attempt && pasteSession.enabled
@@ -207,16 +223,117 @@ function Workbench() {
   const activeSessionCount = sessions.filter((session) => isSessionActive(session.status)).length;
   const canDisconnectActive = Boolean(active?.enabled
     && (isSessionActive(active.status) || active.status === "connecting"));
-  const visibleHosts = hosts.filter((host) => {
+  const filteredHosts = hosts.filter((host) => {
     const matches = `${host.name} ${host.address} ${host.user} ${host.note} ${host.group} ${host.sshAlias ?? ""}`
       .toLowerCase()
       .includes(search.toLowerCase().trim());
     return (
       matches &&
       (groupFilter === null || host.group === groupFilter) &&
-      (!recentOnly || sessions.some((session) => session.host.id === host.id))
+      (!openedOnly || sessions.some((session) => session.host.id === host.id)) &&
+      (!recentOnly || recentHostIds.includes(host.id))
     );
   });
+  const visibleHosts = recentOnly ? [...filteredHosts].sort((a, b) => recentHostIds.indexOf(a.id) - recentHostIds.indexOf(b.id)) : filteredHosts;
+
+  useEffect(() => {
+    if (restored.current) return;
+    restored.current = true;
+    restoreWorkspaceSessions(initialWorkspaceStorage);
+    setWorkspaceReady(true);
+  }, []);
+
+  useEffect(() => {
+    for (const runtime of sessionSnapshots) {
+      const host = hosts.find(item => item.id === runtime.host.id);
+      if (host) sessionManager.get(runtime.sessionId)?.updateRestoredHost(host);
+    }
+  }, [hostStorage, sshEnvironment]);
+
+  function restoreWorkspaceSessions(snapshot: WorkspaceStorageSnapshot) {
+    const currentHosts = mergeConfigHosts(readHostStorage().hosts, configHosts);
+    for (const saved of snapshot.document.sessions) {
+      const host = currentHosts.find(item => item.id === saved.hostId) ?? {
+        id: saved.hostId, name: saved.hostName, address: "", user: "", port: 22, group: "待恢复", note: "",
+      };
+      sessionManager.restore(saved.sessionId, host, { ...snapshot.document.terminalSettings, fontSize: saved.fontSize }, snapshot.document.terminalSettings.fontSize);
+    }
+  }
+
+  function recordRecent(hostId: string) {
+    setRecentHostIds(current => [hostId, ...current.filter(id => id !== hostId)].slice(0, MAX_RECENT_HOSTS));
+  }
+
+  function missingHostMessage(hostId: string, currentHosts: readonly Host[] = hosts): string {
+    const host = currentHosts.find(item => item.id === hostId);
+    if (!host) return configReady || !isDesktop() ? "主机配置不存在，请更换主机或恢复原配置。" : "正在检测主机配置…";
+    if (host.sshAlias && (host.auth ?? "default") === "default" && isDesktop()) {
+      if (!configReady || sshScanning) return "正在检测 SSH config…";
+      if (sshError) return "无法检测 SSH config，请重新检测或更换主机。";
+      if (!configHosts.some(item => item.alias === host.sshAlias)) return "SSH config 别名已失效，请更换主机或修复 config。";
+    }
+    return "";
+  }
+
+  function exportWorkspaceOriginal() {
+    if (workspaceStorage.raw === null) return;
+    const url = URL.createObjectURL(new Blob([workspaceStorage.raw], { type: "application/json;charset=utf-8" }));
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = "suterm-workspace-original.json";
+    anchor.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function reloadWorkspace() {
+    const snapshot = readWorkspaceStorage();
+    if (snapshot.status === "invalid" || snapshot.status === "unavailable") {
+      workspaceStorage.reset(snapshot);
+      setReloadWorkspaceOpen(false);
+      return;
+    }
+    for (const session of sessionSnapshots) sessionManager.close(session.sessionId);
+    restoreWorkspaceSessions(snapshot);
+    setWorkspace(snapshot.document.workspace);
+    setRecentHostIds(snapshot.document.recentHostIds);
+    setTerminalSettings(snapshot.document.terminalSettings);
+    setConnectionsOpen(snapshot.document.preferences.connectionsOpen);
+    setCommandsOpen(snapshot.document.preferences.commandsOpen);
+    setTerminalSearchId(null);
+    setInputRequest(null);
+    setPasteDraft(null);
+    setPaneActionId(null);
+    setReplacementId(null);
+    pasteGeneration.current++;
+    workspaceStorage.reset(snapshot);
+    setReloadWorkspaceOpen(false);
+  }
+
+  function openTerminalSettings() {
+    setTerminalSettingsDraft({ fontSize: String(terminalSettings.fontSize), lineHeight: String(terminalSettings.lineHeight), scrollback: String(terminalSettings.scrollback) });
+    setTerminalSettingsError("");
+    setTerminalSettingsOpen(true);
+  }
+
+  function saveTerminalSettings(event: FormEvent) {
+    event.preventDefault();
+    const settings: TerminalSettings = { fontSize: Number(terminalSettingsDraft.fontSize), lineHeight: Number(terminalSettingsDraft.lineHeight), scrollback: Number(terminalSettingsDraft.scrollback) };
+    if (!isTerminalSettings(settings)) {
+      setTerminalSettingsError("字号请输入 10–24 的整数，行距 1–2，回滚行数 100–100000 的整数。");
+      return;
+    }
+    setTerminalSettings(settings);
+    sessionManager.applySettings(settings);
+    setTerminalSettingsOpen(false);
+  }
+
+  function replaceHost() {
+    if (!replacementId) return;
+    const host = latestHost(replacementHostId);
+    if (!host || missingHostMessage(host.id)) return;
+    sessionManager.get(replacementId)?.updateRestoredHost(host);
+    setReplacementId(null);
+  }
 
   const workspaceTabs = workspace.tabs.flatMap(tab => {
     const tabPanes = panesInNode(tab.root);
@@ -326,7 +443,7 @@ function Workbench() {
         setSshEnvironment(null);
       }
     } finally {
-      if (generation === scanGeneration.current) setSshScanning(false);
+      if (generation === scanGeneration.current) { setSshScanning(false); setConfigReady(true); }
     }
   }
 
@@ -389,11 +506,14 @@ function Workbench() {
   function latestHost(id: string): Host | null {
     const snapshot = readHostStorage();
     setHostStorage(snapshot);
-    const host = mergeConfigHosts(snapshot.hosts, configHosts).find((item) => item.id === id);
+    const currentHosts = mergeConfigHosts(snapshot.hosts, configHosts);
+    const host = currentHosts.find((item) => item.id === id);
     if (!host) {
       setConnectionError(snapshot.message || "此主机配置已被删除，请从主机页选择其他连接。");
       return null;
     }
+    const issue = missingHostMessage(id, currentHosts);
+    if (issue) { setConnectionError(issue); return null; }
     setConnectionError("");
     return host;
   }
@@ -414,7 +534,8 @@ function Workbench() {
       number: Math.max(0, ...sessions.filter(session => session.host.id === host.id).map(session => session.number)) + 1,
     };
     const tabId = crypto.randomUUID();
-    sessionManager.open(sessionId, host, key);
+    sessionManager.open(sessionId, host, key, terminalSettings);
+    recordRecent(host.id);
     setWorkspace(current => openWorkspaceTab(current, tabId, pane));
     return sessionId;
   }
@@ -458,6 +579,7 @@ function Workbench() {
     setGroupFilter(null);
     setSearch("");
     setRecentOnly(false);
+    setOpenedOnly(false);
     scheduleFocus(() => {
       hostSearch.current?.querySelector<HTMLInputElement>("input")?.focus();
     });
@@ -491,7 +613,8 @@ function Workbench() {
     };
     const next = splitWorkspacePane(workspace, source.id, pane, crypto.randomUUID(), direction);
     if (next === workspace) return;
-    sessionManager.open(sessionId, latest, key);
+    sessionManager.open(sessionId, latest, key, terminalSettings);
+    recordRecent(latest.id);
     setWorkspace(next);
     setCommandsOpen(false);
     focusSession(sessionId);
@@ -736,6 +859,7 @@ function Workbench() {
     const key = connectionKey(host);
     if (key === undefined) return;
     sessionManager.reconnect(session.id, host, key);
+    recordRecent(host.id);
     if (focusTerminal) selectSession(session.id);
   }
 
@@ -870,6 +994,9 @@ function Workbench() {
           <IconButton icon="plus" label="选择主机打开 SSH 会话" size="sm" onClick={() => runTerminalAction("new-session", null)} />
         </Tooltip>
         <div className="workspace-topbar-actions">
+          <Tooltip content="终端设置">
+            <IconButton icon="settings" label="终端设置" size="sm" onClick={openTerminalSettings} />
+          </Tooltip>
           <Tooltip content="SSH 设置">
             <IconButton icon="sliders" label="SSH 设置" size="sm" onClick={openSshSettings} />
           </Tooltip>
@@ -893,6 +1020,8 @@ function Workbench() {
           onGroupChange={setGroupFilter}
           recentOnly={recentOnly}
           onRecentChange={setRecentOnly}
+          openedOnly={openedOnly}
+          onOpenedChange={setOpenedOnly}
           sshEnvironment={sshEnvironment}
           sshScanning={sshScanning}
           sshError={sshError}
@@ -904,6 +1033,18 @@ function Workbench() {
           onCreate={() => openHost()}
         />
         <div className="workspace-content">
+          {workspaceStorage.message && (
+            <div className="storage-notice">
+              <Notice tone="warning" title="工作区保存已暂停">
+                <p>{workspaceStorage.message}</p>
+                <div className="storage-notice-actions">
+                  {workspaceStorage.retryable && <Button size="sm" onClick={workspaceStorage.retry}>重试保存工作区</Button>}
+                  <Button size="sm" onClick={() => setReloadWorkspaceOpen(true)}>重新读取工作区</Button>
+                  {workspaceStorage.raw !== null && <Button size="sm" onClick={exportWorkspaceOriginal}>导出工作区原文</Button>}
+                </div>
+              </Notice>
+            </div>
+          )}
           {hostStorage.message && (
             <div className="storage-notice">
               <Notice tone="danger" title="主机配置需要处理">
@@ -1075,17 +1216,21 @@ function Workbench() {
                               }
                             />
                             {(session.status === "disconnected" || session.status === "error") && (
-                              <div className="disconnected-overlay">
+                              <div className="disconnected-overlay" data-restored={session.attempt < 0 || undefined}>
                                 <Unplug size={16} aria-hidden="true" />
                                 <strong>{statusLabels[session.status]}</strong>
-                                <p role="status" title={session.message || "输出已保留，可滚动、选择、复制与搜索。"}>{session.message || "输出已保留"}</p>
-                                <Button
-                                  size="sm"
-                                  icon="refresh"
-                                  onClick={() => runTerminalAction("reconnect", session.id)}
-                                >
-                                  重新连接
-                                </Button>
+                                <p role="status" title={missingHostMessage(session.host.id) || session.message || "输出已保留，可滚动、选择、复制与搜索。"}>{missingHostMessage(session.host.id) || session.message || "输出已保留"}</p>
+                                <div className="disconnected-actions">
+                                  {session.attempt < 0 && <Button size="sm" onClick={() => { setReplacementId(session.id); setReplacementHostId(""); }}>更换主机</Button>}
+                                  <Button
+                                    size="sm"
+                                    icon="refresh"
+                                    disabled={Boolean(missingHostMessage(session.host.id))}
+                                    onClick={() => runTerminalAction("reconnect", session.id)}
+                                  >
+                                    重新连接
+                                  </Button>
+                                </div>
                               </div>
                             )}
                           </section>
@@ -1509,6 +1654,42 @@ function Workbench() {
           </fieldset>
         </form>
       </Dialog>
+
+      <Dialog
+        open={terminalSettingsOpen}
+        onOpenChange={setTerminalSettingsOpen}
+        title="终端设置"
+        description="应用到全部终端并保存；单个面板的字号调整也会随布局保留。"
+        footer={<><ActionButton action="cancel" onClick={() => setTerminalSettingsOpen(false)} /><ActionButton action="save" label="保存终端设置" type="submit" form="terminal-settings-form" /></>}
+      >
+        <form id="terminal-settings-form" className="host-form" onSubmit={saveTerminalSettings}>
+          {terminalSettingsError && <Notice tone="danger">{terminalSettingsError}</Notice>}
+          <TextField label="默认字号" type="number" min={10} max={24} step={1} required value={terminalSettingsDraft.fontSize} onChange={event => setTerminalSettingsDraft(current => ({ ...current, fontSize: event.target.value }))} />
+          <TextField label="行距" type="number" min={1} max={2} step={0.05} required value={terminalSettingsDraft.lineHeight} onChange={event => setTerminalSettingsDraft(current => ({ ...current, lineHeight: event.target.value }))} />
+          <TextField label="回滚行数" type="number" min={100} max={100000} step={1} required value={terminalSettingsDraft.scrollback} onChange={event => setTerminalSettingsDraft(current => ({ ...current, scrollback: event.target.value }))} />
+          <p className="ssh-hint">减少回滚行数会移除超出上限的历史输出。工作区不保存终端输出或远端任务，重新启动后需主动连接。</p>
+          {workspaceStorage.message && <Notice tone="warning">工作区保存已暂停，设置暂时只在本次运行中生效。请处理工作区提示后重试保存。</Notice>}
+        </form>
+      </Dialog>
+
+      <Dialog
+        open={replacementId !== null}
+        onOpenChange={open => { if (!open) setReplacementId(null); }}
+        title="更换主机"
+        description="保留面板位置，更换连接引用。应用后仍需点击重新连接。"
+        footer={<><ActionButton action="cancel" onClick={() => setReplacementId(null)} /><ActionButton action="confirm" label="应用到面板" disabled={!replacementHostId || Boolean(missingHostMessage(replacementHostId))} onClick={replaceHost} /></>}
+      >
+        <SelectField label="选择替代主机" value={replacementHostId} onValueChange={setReplacementHostId} options={[{ value: "", label: "请选择主机" }, ...hosts.filter(host => !missingHostMessage(host.id)).map(host => ({ value: host.id, label: `${host.name} · ${host.user}@${host.address}` }))]} />
+        {!hosts.length && <p>请先从连接面板添加主机，或重新检测 SSH config。</p>}
+      </Dialog>
+
+      <Dialog
+        open={reloadWorkspaceOpen}
+        onOpenChange={setReloadWorkspaceOpen}
+        title="重新读取工作区"
+        description="这会关闭本窗口的会话并读取已保存的布局。新布局保持断开，未保存的布局调整将放弃。存档仍异常时保留当前会话。"
+        footer={<><ActionButton action="cancel" onClick={() => setReloadWorkspaceOpen(false)} /><ActionButton action="confirm" label="重新读取" onClick={reloadWorkspace} /></>}
+      ><p>请确认已保存需要保留的终端内容。</p></Dialog>
 
       <Dialog
         open={sshSettingsOpen}
