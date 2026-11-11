@@ -160,7 +160,13 @@ impl ConfigReader<'_> {
                                 "Include 含动态路径，静态检测可能遗漏别名，连接时由 OpenSSH 解析。",
                             );
                         }
-                        match include_paths(&pattern, self.home, &self.ssh_directory) {
+                        let program_data = std::env::var_os("ProgramData").map(PathBuf::from);
+                        match include_paths(
+                            &pattern,
+                            self.home,
+                            &self.ssh_directory,
+                            program_data.as_deref(),
+                        ) {
                             Ok(paths) => {
                                 for path in paths {
                                     match self.read(&path, stack) {
@@ -302,7 +308,12 @@ fn wildcard_matches(pattern: &str, value: &str) -> bool {
     pattern_index == pattern.len()
 }
 
-fn include_paths(pattern: &str, home: &Path, ssh_directory: &Path) -> Result<Vec<PathBuf>, String> {
+fn include_paths(
+    pattern: &str,
+    home: &Path,
+    ssh_directory: &Path,
+    program_data: Option<&Path>,
+) -> Result<Vec<PathBuf>, String> {
     // Include uses filesystem glob syntax, which also allows bracket expressions.
     // Leave alias absence undetermined until these expressions can be expanded faithfully.
     if pattern.contains('[') {
@@ -311,7 +322,47 @@ fn include_paths(pattern: &str, home: &Path, ssh_directory: &Path) -> Result<Vec
                 .to_owned(),
         );
     }
-    let path = if let Some(relative) = pattern
+    let path = if cfg!(windows) && pattern.starts_with("__PROGRAMDATA__") {
+        // OpenSSH globs the marker's own component before resolving ProgramData.
+        if pattern
+            .split(['/', '\\'])
+            .next()
+            .unwrap()
+            .contains(['*', '?'])
+        {
+            return Err(
+                "Include 的 ProgramData 前缀含通配符，静态检测可能遗漏别名，连接时由 OpenSSH 解析。"
+                    .to_owned(),
+            );
+        }
+        let program_data = program_data
+            .ok_or_else(|| "无法读取 ProgramData，Include 静态检测可能遗漏别名。".to_owned())?;
+        // The bundled Windows client reads ProgramData through the narrow CRT
+        // environment, so non-ASCII values depend on its active code page.
+        if !program_data.to_str().is_some_and(str::is_ascii) {
+            return Err(
+                "ProgramData 含非 ASCII 字符，Windows OpenSSH 的路径编码可能不同，静态检测未完成。"
+                    .to_owned(),
+            );
+        }
+        // Windows OpenSSH recognizes this exact prefix before adding ~/.ssh and
+        // concatenates the suffix verbatim, even when it has no path separator.
+        let mut expanded = program_data.as_os_str().to_os_string();
+        expanded.push(&pattern["__PROGRAMDATA__".len()..]);
+        let path = PathBuf::from(expanded);
+        // SSH starts in the user's home, including for relative ProgramData values.
+        let path = if path.is_absolute() {
+            path
+        } else {
+            home.join(path)
+        };
+        if !path.is_absolute() {
+            return Err(
+                "无法确定 ProgramData 的绝对路径，Include 静态检测可能遗漏别名。".to_owned(),
+            );
+        }
+        path
+    } else if let Some(relative) = pattern
         .strip_prefix("~/")
         .or_else(|| pattern.strip_prefix("~\\"))
     {
@@ -668,6 +719,174 @@ mod tests {
         assert!(found.complete, "{}", found.message);
         assert_eq!(found.hosts.len(), 1);
         assert_eq!(found.hosts[0].alias, "literal-include");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn programdata_includes_expand_before_literal_and_wildcard_lookup() {
+        let home = fixture("");
+        let program_data = home.path().join("Program Data");
+        let directory = program_data.join("ssh");
+        fs::create_dir_all(&directory).unwrap();
+        let first = directory.join("10.conf");
+        let second = directory.join("20.conf");
+        let unicode = directory.join("中文配置");
+        fs::write(&first, "Host first\n").unwrap();
+        fs::write(&second, "Host second\n").unwrap();
+        fs::write(&unicode, "Host unicode\n").unwrap();
+        for (pattern, expected) in [
+            ("__PROGRAMDATA__/ssh/10.conf", vec![first.clone()]),
+            ("__PROGRAMDATA__\\ssh\\10.conf", vec![first.clone()]),
+            ("__PROGRAMDATA__//ssh//10.conf", vec![first.clone()]),
+            ("__PROGRAMDATA__/ssh/中文配置", vec![unicode]),
+            (
+                "__PROGRAMDATA__/ssh/*.conf",
+                vec![first.clone(), second.clone()],
+            ),
+            (
+                "__PROGRAMDATA__\\ssh\\*.conf",
+                vec![first.clone(), second.clone()],
+            ),
+            ("__PROGRAMDATA__/ssh/missing.conf", Vec::new()),
+        ] {
+            let paths = include_paths(
+                pattern,
+                home.path(),
+                &home.path().join(".ssh"),
+                Some(Path::new("Program Data")),
+            )
+            .unwrap();
+            assert_eq!(paths, expected, "{pattern}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn programdata_prefix_keeps_openssh_case_and_suffix_rules() {
+        let home = fixture("");
+        let program_data = Path::new("Program Data");
+        let appended = home.path().join("Program Data-extra.conf");
+        fs::write(&appended, "Host appended\n").unwrap();
+        assert_eq!(
+            include_paths(
+                "__PROGRAMDATA__-extra.conf",
+                home.path(),
+                &home.path().join(".ssh"),
+                Some(&program_data),
+            )
+            .unwrap(),
+            vec![appended],
+        );
+
+        let literal_directory = home.path().join(".ssh/__programdata__/ssh");
+        fs::create_dir_all(&literal_directory).unwrap();
+        let literal = literal_directory.join("included.conf");
+        fs::write(&literal, "Host literal\n").unwrap();
+        for prefix in ["__programdata__", "__ProgramData__", "./__PROGRAMDATA__"] {
+            let paths = include_paths(
+                &format!("{prefix}/ssh/included.conf"),
+                home.path(),
+                &home.path().join(".ssh"),
+                Some(&program_data),
+            )
+            .unwrap();
+            assert_eq!(paths.len(), 1, "{prefix}");
+            assert_eq!(
+                fs::canonicalize(&paths[0]).unwrap(),
+                fs::canonicalize(&literal).unwrap(),
+                "{prefix}",
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn relative_programdata_values_use_the_ssh_working_directory() {
+        let home = fixture("");
+        let directory = home.path().join("Program Data/ssh");
+        fs::create_dir_all(&directory).unwrap();
+        let included = directory.join("included.conf");
+        fs::write(&included, "Host relative\n").unwrap();
+        assert_eq!(
+            include_paths(
+                "__PROGRAMDATA__/ssh/included.conf",
+                home.path(),
+                &home.path().join(".ssh"),
+                Some(Path::new("Program Data")),
+            )
+            .unwrap(),
+            vec![included],
+        );
+        let empty = home.path().join("-empty.conf");
+        fs::write(&empty, "Host empty\n").unwrap();
+        assert_eq!(
+            include_paths(
+                "__PROGRAMDATA__-empty.conf",
+                home.path(),
+                &home.path().join(".ssh"),
+                Some(Path::new("")),
+            )
+            .unwrap(),
+            vec![empty],
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unavailable_programdata_leaves_include_scan_incomplete() {
+        let home = fixture("Include __PROGRAMDATA__/ssh/included.conf\n");
+        for program_data in [None, Some(Path::new("Z:relative"))] {
+            assert!(include_paths(
+                "__PROGRAMDATA__/ssh/included.conf",
+                home.path(),
+                &home.path().join(".ssh"),
+                program_data,
+            )
+            .unwrap_err()
+            .contains("ProgramData"));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn programdata_encoding_uncertainty_leaves_alias_absence_undetermined() {
+        let home = fixture("");
+        let program_data = home.path().join("Program Data 中文");
+        fs::create_dir_all(program_data.join("ssh")).unwrap();
+        fs::write(program_data.join("ssh/included.conf"), "Host included\n").unwrap();
+        assert!(include_paths(
+            "__PROGRAMDATA__/ssh/included.conf",
+            home.path(),
+            &home.path().join(".ssh"),
+            Some(&program_data),
+        )
+        .unwrap_err()
+        .contains("路径编码"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wildcards_in_the_programdata_component_leave_alias_absence_undetermined() {
+        let home = fixture("");
+        let program_data = home.path().join("Program Data");
+        fs::create_dir_all(program_data.join("ssh")).unwrap();
+        fs::write(home.path().join("Program Datasuffix.conf"), "Host suffix\n").unwrap();
+        fs::write(program_data.join("ssh/included.conf"), "Host included\n").unwrap();
+        for pattern in [
+            "__PROGRAMDATA__*.conf",
+            "__PROGRAMDATA__?uffix.conf",
+            "__PROGRAMDATA__*/ssh/included.conf",
+            "__PROGRAMDATA__*\\ssh\\included.conf",
+        ] {
+            assert!(include_paths(
+                pattern,
+                home.path(),
+                &home.path().join(".ssh"),
+                Some(&program_data),
+            )
+            .unwrap_err()
+            .contains("通配符"));
+        }
     }
 
     #[test]
