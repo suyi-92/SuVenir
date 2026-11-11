@@ -302,7 +302,7 @@ test("StrictMode, view remounts, hiding and layout switches preserve terminal in
     return current.__testTerminals[element.getAttribute("data-session-id")!] === current.__savedTerminal
       && element.querySelector(".xterm") === current.__savedXtermElement;
   })).toBe(true);
-  expect(await sshCalls(page, "ssh_connect")).toHaveLength(2);
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(3);
   expect(await sshCalls(page, "ssh_disconnect")).toHaveLength(0);
 });
 

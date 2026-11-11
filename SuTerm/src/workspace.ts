@@ -4,12 +4,14 @@ export interface WorkspacePane {
   number: number;
 }
 
+export type SplitDirection = "horizontal" | "vertical";
+
 export type SplitNode =
   | { type: "pane"; pane: WorkspacePane }
   | {
     type: "split";
     id: string;
-    direction: "horizontal" | "vertical";
+    direction: SplitDirection;
     ratio: number;
     children: readonly [SplitNode, SplitNode];
   };
@@ -23,6 +25,30 @@ export interface WorkspaceTab {
 export interface Workspace {
   tabs: readonly WorkspaceTab[];
   activeTabId: string | null;
+}
+
+export const MIN_PANE_WIDTH = 240;
+export const MIN_PANE_HEIGHT = 140;
+export const SPLIT_GAP = 6;
+
+interface LayoutRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface PaneLayout extends LayoutRect {
+  pane: WorkspacePane;
+}
+
+export interface SplitDivider extends LayoutRect {
+  id: string;
+  direction: SplitDirection;
+  ratio: number;
+  minRatio: number;
+  maxRatio: number;
+  bounds: LayoutRect;
 }
 
 export function createWorkspace(): Workspace {
@@ -99,42 +125,147 @@ export function closeWorkspaceSession(workspace: Workspace, sessionId: string): 
   };
 }
 
-function splitPane(node: SplitNode, targetId: string, sibling: WorkspacePane, splitId: string): SplitNode {
+function splitPane(node: SplitNode, targetId: string, sibling: WorkspacePane, splitId: string, direction: SplitDirection): SplitNode {
   if (node.type === "pane") {
     if (node.pane.id !== targetId) return node;
     return {
       type: "split",
       id: splitId,
-      direction: "horizontal",
+      direction,
       ratio: 0.5,
       children: [node, { type: "pane", pane: sibling }],
     };
   }
+  const first = splitPane(node.children[0], targetId, sibling, splitId, direction);
+  const second = splitPane(node.children[1], targetId, sibling, splitId, direction);
+  if (first === node.children[0] && second === node.children[1]) return node;
+  return { ...node, children: [first, second] };
+}
+
+function hasSplitId(node: SplitNode, splitId: string): boolean {
+  return node.type === "split"
+    && (node.id === splitId || node.children.some(child => hasSplitId(child, splitId)));
+}
+
+export function splitWorkspacePane(
+  workspace: Workspace,
+  targetSessionId: string,
+  pane: WorkspacePane,
+  splitId: string,
+  direction: SplitDirection = "horizontal",
+): Workspace {
+  const panes = workspacePanes(workspace);
+  const target = panes.find(item => item.sessionId === targetSessionId);
+  if (!target || panes.some(item => item.id === pane.id || item.sessionId === pane.sessionId)
+    || workspace.tabs.some(tab => hasSplitId(tab.root, splitId))) return workspace;
+  const tab = workspace.tabs.find(item => panesInNode(item.root).some(item => item.id === target.id))!;
   return {
-    ...node,
-    children: [
-      splitPane(node.children[0], targetId, sibling, splitId),
-      splitPane(node.children[1], targetId, sibling, splitId),
-    ],
+    ...workspace,
+    activeTabId: tab.id,
+    tabs: workspace.tabs.map(item => item.id === tab.id
+      ? { ...item, root: splitPane(item.root, target.id, pane, splitId, direction), activePaneId: pane.id }
+      : item),
   };
 }
 
-// The current shell can pair existing sessions. Moving their panes changes
-// ownership in the layout only, and keeps each session's runtime untouched.
-export function pairWorkspaceSessions(workspace: Workspace, primaryId: string, secondaryId: string, splitId: string): Workspace {
+// Moving a pane changes layout ownership while preserving its logical session.
+export function pairWorkspaceSessions(
+  workspace: Workspace,
+  primaryId: string,
+  secondaryId: string,
+  splitId: string,
+  direction: SplitDirection = "horizontal",
+): Workspace {
   if (primaryId === secondaryId) return workspace;
   const panes = workspacePanes(workspace);
   const primary = panes.find(pane => pane.sessionId === primaryId);
   const secondary = panes.find(pane => pane.sessionId === secondaryId);
-  if (!primary || !secondary) return workspace;
+  if (!primary || !secondary || workspace.tabs.some(tab => hasSplitId(tab.root, splitId))) return workspace;
   const detached = closeWorkspaceSession(workspace, secondaryId);
-  const selected = selectWorkspaceSession(detached, primaryId);
-  return {
-    ...selected,
-    tabs: selected.tabs.map(tab => tab.id === selected.activeTabId
-      ? { ...tab, root: splitPane(tab.root, primary.id, secondary, splitId) }
-      : tab),
-  };
+  const paired = splitWorkspacePane(detached, primaryId, secondary, splitId, direction);
+  return selectWorkspaceSession(paired, primaryId);
+}
+
+export function detachWorkspaceSession(workspace: Workspace, sessionId: string, newTabId: string): Workspace {
+  const source = workspace.tabs.find(tab => panesInNode(tab.root).some(pane => pane.sessionId === sessionId));
+  if (!source || workspace.tabs.some(tab => tab.id === newTabId)) return workspace;
+  if (source.root.type === "pane") return selectWorkspaceSession(workspace, sessionId);
+  const pane = panesInNode(source.root).find(item => item.sessionId === sessionId)!;
+  return openWorkspaceTab(closeWorkspaceSession(workspace, sessionId), newTabId, pane);
+}
+
+function resizeNode(node: SplitNode, splitId: string, ratio: number): SplitNode {
+  if (node.type === "pane") return node;
+  if (node.id === splitId) return node.ratio === ratio ? node : { ...node, ratio };
+  const first = resizeNode(node.children[0], splitId, ratio);
+  const second = resizeNode(node.children[1], splitId, ratio);
+  if (first === node.children[0] && second === node.children[1]) return node;
+  return { ...node, children: [first, second] };
+}
+
+export function resizeWorkspaceSplit(workspace: Workspace, splitId: string, ratio: number): Workspace {
+  if (!Number.isFinite(ratio)) return workspace;
+  const clamped = Math.max(0, Math.min(1, ratio));
+  const tabs = workspace.tabs.map(tab => {
+    const root = resizeNode(tab.root, splitId, clamped);
+    return root === tab.root ? tab : { ...tab, root };
+  });
+  if (tabs.every((tab, index) => tab === workspace.tabs[index])) return workspace;
+  return { ...workspace, tabs };
+}
+
+export function layoutWorkspaceNode(root: SplitNode, width: number, height: number): {
+  panes: PaneLayout[];
+  dividers: SplitDivider[];
+  minWidth: number;
+  minHeight: number;
+} {
+  const minimums = new Map<SplitNode, { width: number; height: number }>();
+  function measure(node: SplitNode): { width: number; height: number } {
+    let size = { width: MIN_PANE_WIDTH, height: MIN_PANE_HEIGHT };
+    if (node.type === "split") {
+      const first = measure(node.children[0]);
+      const second = measure(node.children[1]);
+      size = node.direction === "horizontal"
+        ? { width: first.width + SPLIT_GAP + second.width, height: Math.max(first.height, second.height) }
+        : { width: Math.max(first.width, second.width), height: first.height + SPLIT_GAP + second.height };
+    }
+    minimums.set(node, size);
+    return size;
+  }
+  const minimum = measure(root);
+  const panes: PaneLayout[] = [];
+  const dividers: SplitDivider[] = [];
+  function position(node: SplitNode, bounds: LayoutRect) {
+    if (node.type === "pane") {
+      panes.push({ pane: node.pane, ...bounds });
+      return;
+    }
+    const horizontal = node.direction === "horizontal";
+    const axis = horizontal ? "width" : "height";
+    const available = bounds[axis] - SPLIT_GAP;
+    const minRatio = minimums.get(node.children[0])![axis] / available;
+    const maxRatio = 1 - minimums.get(node.children[1])![axis] / available;
+    const preferred = Number.isFinite(node.ratio) ? node.ratio : 0.5;
+    const ratio = Math.max(minRatio, Math.min(maxRatio, preferred));
+    const firstSize = available * ratio;
+    const secondSize = available - firstSize;
+    const divider = horizontal
+      ? { x: bounds.x + firstSize, y: bounds.y, width: SPLIT_GAP, height: bounds.height }
+      : { x: bounds.x, y: bounds.y + firstSize, width: bounds.width, height: SPLIT_GAP };
+    dividers.push({ id: node.id, direction: node.direction, ratio, minRatio, maxRatio, ...divider, bounds });
+    position(node.children[0], { ...bounds, [axis]: firstSize });
+    position(node.children[1], horizontal
+      ? { ...bounds, x: bounds.x + firstSize + SPLIT_GAP, width: secondSize }
+      : { ...bounds, y: bounds.y + firstSize + SPLIT_GAP, height: secondSize });
+  }
+  position(root, {
+    x: 0,
+    y: 0,
+    width: Math.max(minimum.width, Number.isFinite(width) ? width : 0),
+    height: Math.max(minimum.height, Number.isFinite(height) ? height : 0),
+  });
+  return { panes, dividers, minWidth: minimum.width, minHeight: minimum.height };
 }
 
 export function separateWorkspaceTab(workspace: Workspace, newTabIds: readonly string[]): Workspace {

@@ -25,18 +25,28 @@ import {
 import { TerminalPane } from "./TerminalPane";
 import { ConnectionPanel } from "./ConnectionPanel";
 import { WorkspaceTabs } from "./WorkspaceTabs";
+import { PaneActions } from "./PaneActions";
+import { SplitSeparators } from "./SplitSeparators";
 import { WindowTheme } from "./WindowTheme";
 import { SessionManager, type SessionSnapshot } from "./session-runtime";
 import {
   activeWorkspaceTab,
   closeWorkspaceSession,
   createWorkspace,
+  detachWorkspaceSession,
+  layoutWorkspaceNode,
+  MIN_PANE_HEIGHT,
+  MIN_PANE_WIDTH,
   openWorkspaceTab,
   pairWorkspaceSessions,
   panesInNode,
+  resizeWorkspaceSplit,
   selectWorkspaceSession,
   separateWorkspaceTab,
+  SPLIT_GAP,
+  splitWorkspacePane,
   workspacePanes,
+  type SplitDirection,
 } from "./workspace";
 import { getSshEnvironment, isDesktop, isSessionActive, type SshEnvironment, type SshStatus } from "./ssh";
 import { hostStorageKey, mergeConfigHosts, sshCommand, type Host } from "./hosts";
@@ -109,6 +119,9 @@ function Workbench() {
   const [sessionManager] = useState(() => new SessionManager());
   const sessionSnapshots = useSyncExternalStore(sessionManager.subscribe, sessionManager.getSnapshot);
   const [workspace, setWorkspace] = useState(createWorkspace);
+  const stageViewport = useRef<HTMLDivElement>(null);
+  const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
+  const [paneActionId, setPaneActionId] = useState<string | null>(null);
   const lifecycleGeneration = useRef(0);
   const [search, setSearch] = useState("");
   const [connectionsOpen, setConnectionsOpen] = useState(true);
@@ -174,8 +187,12 @@ function Workbench() {
   const activeTab = activeWorkspaceTab(workspace);
   const visiblePanes = activeTab ? panesInNode(activeTab.root) : [];
   const activeId = visiblePanes.find(pane => pane.id === activeTab?.activePaneId)?.sessionId ?? null;
-  const splitId = visiblePanes.find(pane => pane.sessionId !== activeId)?.sessionId ?? null;
+  const isSplit = visiblePanes.length > 1;
+  const layout = activeTab ? layoutWorkspaceNode(activeTab.root, stageSize.width, stageSize.height) : null;
+  const activePaneLayout = layout?.panes.find(item => item.pane.sessionId === activeId);
   const active = sessions.find((session) => session.id === activeId) ?? null;
+  const paneActionSession = sessions.find(session => session.id === paneActionId) ?? null;
+  const paneActionTab = workspace.tabs.find(tab => panesInNode(tab.root).some(pane => pane.sessionId === paneActionId));
   const activeSessionCount = sessions.filter((session) => isSessionActive(session.status)).length;
   const canDisconnectActive = Boolean(active?.enabled
     && (isSessionActive(active.status) || active.status === "connecting"));
@@ -206,6 +223,19 @@ function Workbench() {
       statusLabel: statusLabels[current.status],
     }];
   });
+
+  useEffect(() => {
+    const viewport = stageViewport.current;
+    if (!viewport) return;
+    const measure = () => setStageSize(previous => {
+      const next = { width: viewport.clientWidth, height: viewport.clientHeight };
+      return previous.width === next.width && previous.height === next.height ? previous : next;
+    });
+    const observer = new ResizeObserver(measure);
+    observer.observe(viewport);
+    measure();
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     const generation = ++lifecycleGeneration.current;
@@ -356,7 +386,11 @@ function Workbench() {
   }
 
   function focusSession(id: string) {
-    scheduleFocus(() => sessionManager.focus(id));
+    scheduleFocus(() => {
+      stageViewport.current?.querySelector<HTMLElement>(`[data-pane-session-id="${id}"]`)
+        ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+      sessionManager.focus(id);
+    });
   }
 
   function scheduleFocus(action: () => void) {
@@ -400,29 +434,76 @@ function Workbench() {
     scheduleFocus(() => connectionsTrigger.current?.focus());
   }
 
-  function toggleSplit() {
+  function canSplit(direction: SplitDirection): boolean {
+    if (!activePaneLayout) return false;
+    return direction === "horizontal"
+      ? activePaneLayout.width >= MIN_PANE_WIDTH * 2 + SPLIT_GAP
+      : activePaneLayout.height >= MIN_PANE_HEIGHT * 2 + SPLIT_GAP;
+  }
+
+  function splitSession(direction: SplitDirection) {
+    if (!active || !canSplit(direction)) return;
+    const latest = latestHost(active.host.id);
+    if (!latest) return;
+    const key = connectionKey(latest);
+    if (key === undefined) return;
+    const sessionId = crypto.randomUUID();
+    const pane = {
+      id: crypto.randomUUID(),
+      sessionId,
+      number: Math.max(0, ...sessions.filter(session => session.host.id === latest.id).map(session => session.number)) + 1,
+    };
+    const next = splitWorkspacePane(workspace, active.id, pane, crypto.randomUUID(), direction);
+    if (next === workspace) return;
+    sessionManager.open(sessionId, latest, key);
+    setWorkspace(next);
     setCommandsOpen(false);
-    if (splitId) {
-      const tabIds = visiblePanes.slice(1).map(() => crypto.randomUUID());
-      setWorkspace(current => separateWorkspaceTab(current, tabIds));
-      if (activeId) focusSession(activeId);
-      return;
+    focusSession(sessionId);
+  }
+
+  function separateSplit() {
+    const tabIds = visiblePanes.slice(1).map(() => crypto.randomUUID());
+    setWorkspace(current => separateWorkspaceTab(current, tabIds));
+    if (activeId) focusSession(activeId);
+  }
+
+  function detachPane(id: string) {
+    const next = detachWorkspaceSession(workspace, id, crypto.randomUUID());
+    if (next === workspace) return;
+    setPaneActionId(null);
+    setWorkspace(next);
+    closeOverlayCommands();
+    focusSession(id);
+  }
+
+  function closePane(id: string) {
+    const next = closeWorkspaceSession(workspace, id);
+    setPaneActionId(null);
+    setWorkspace(next);
+    sessionManager.close(id);
+    const nextTab = activeWorkspaceTab(next);
+    const nextPane = nextTab && panesInNode(nextTab.root).find(pane => pane.id === nextTab.activePaneId);
+    if (nextPane) selectSession(nextPane.sessionId);
+    else {
+      setCommandsOpen(false);
+      scheduleFocus(() => emptySessionAction.current?.focus());
     }
-    if (!active) return;
-    const splitNodeId = crypto.randomUUID();
-    const candidate = sessions.find((session) => session.id !== activeId);
-    if (candidate) {
-      setWorkspace(current => pairWorkspaceSessions(current, active.id, candidate.id, splitNodeId));
-      focusSession(active.id);
-    } else {
-      const latest = latestHost(active.host.id);
-      if (!latest) return;
-      const key = connectionKey(latest);
-      if (key === undefined) return;
-      const sessionId = openSession(latest, key);
-      setWorkspace(current => pairWorkspaceSessions(current, active.id, sessionId, splitNodeId));
-      focusSession(active.id);
+  }
+
+  function movePane(id: string, targetId: string, direction: SplitDirection): string | null {
+    const moved = pairWorkspaceSessions(workspace, targetId, id, crypto.randomUUID(), direction);
+    if (moved === workspace) return "目标面板已关闭，请重新选择。";
+    const next = selectWorkspaceSession(moved, id);
+    const tab = activeWorkspaceTab(next)!;
+    const targetLayout = layoutWorkspaceNode(tab.root, stageSize.width, stageSize.height);
+    if (targetLayout.minWidth > stageSize.width || targetLayout.minHeight > stageSize.height) {
+      return "目标标签空间不足，请调整方向、收起连接面板或放大窗口。";
     }
+    setPaneActionId(null);
+    setWorkspace(next);
+    closeOverlayCommands();
+    focusSession(id);
+    return null;
   }
 
   function openHost(host?: Host) {
@@ -763,12 +844,30 @@ function Workbench() {
                   <Button
                     icon="layout"
                     size="sm"
-                    disabled={!active}
-                    aria-pressed={Boolean(splitId)}
-                    onClick={toggleSplit}
+                    disabled={!canSplit("horizontal")}
+                    title={canSplit("horizontal") ? "复制当前主机，在右侧新建连接" : "面板宽度不足，请放大窗口或收起连接面板"}
+                    onClick={() => splitSession("horizontal")}
                   >
-                    {splitId ? "退出分屏" : "左右分屏"}
+                    左右分屏
                   </Button>
+                  <Button
+                    icon="layout"
+                    size="sm"
+                    disabled={!canSplit("vertical")}
+                    title={canSplit("vertical") ? "复制当前主机，在下方新建连接" : "面板高度不足，请放大窗口"}
+                    onClick={() => splitSession("vertical")}
+                  >
+                    上下分屏
+                  </Button>
+                  {isSplit && <Button size="sm" onClick={separateSplit}>退出分屏</Button>}
+                  {active && !isSplit && (
+                    <IconButton
+                      icon="sliders"
+                      label={`操作 ${active.host.name} 会话 ${active.number}`}
+                      size="sm"
+                      onClick={() => setPaneActionId(active.id)}
+                    />
+                  )}
                   <Tooltip content="连接信息">
                     <IconButton
                       icon="sliders"
@@ -789,81 +888,108 @@ function Workbench() {
                 data-theme="dark"
               >
                 <div className="terminal-content">
-                  <div className="terminal-stage" data-split={Boolean(splitId)}>
-                    {sessions.map((session) => {
-                      const runtime = sessionManager.get(session.id);
-                      if (!runtime) return null;
-                      const visible =
-                        session.id === activeId || session.id === splitId;
-                      return (
-                        <section
-                          className="session-pane"
-                          data-primary={session.id === activeId}
-                          hidden={
-                            session.id !== activeId && session.id !== splitId
-                          }
-                          key={session.id}
-                          aria-label={`${session.host.name} 终端面板`}
-                        >
-                          {splitId && (
-                            <div className="pane-heading">
-                              <span>
-                                {session.host.user}@{session.host.name}
-                              </span>
-                              <span>
-                                {session.id === activeId
-                                  ? "当前终端"
-                                  : "分屏终端"}
-                              </span>
-                            </div>
-                          )}
-                          <TerminalPane
-                            runtime={runtime}
-                            visible={visible}
-                            onFocus={() => {
-                              closeOverlayCommands();
-                              setWorkspace(current => selectWorkspaceSession(current, session.id));
-                            }}
-                            inputRequest={
-                              inputRequest?.sessionId === session.id
-                                ? inputRequest
-                                : undefined
+                  <div className="terminal-stage-viewport" ref={stageViewport}>
+                    <div
+                      className="terminal-stage"
+                      data-split={isSplit}
+                      style={{
+                        width: Math.max(stageSize.width, layout?.minWidth ?? 0),
+                        height: Math.max(stageSize.height, layout?.minHeight ?? 0),
+                      }}
+                    >
+                      {sessions.map((session) => {
+                        const runtime = sessionManager.get(session.id);
+                        if (!runtime) return null;
+                        const position = layout?.panes.find(item => item.pane.sessionId === session.id);
+                        const visible = Boolean(position);
+                        return (
+                          <section
+                            className="session-pane"
+                            data-primary={session.id === activeId}
+                            data-pane-session-id={session.id}
+                            hidden={!visible}
+                            style={position ? {
+                              left: position.x,
+                              top: position.y,
+                              width: position.width,
+                              height: position.height,
+                            } : undefined}
+                            key={session.id}
+                            aria-label={`${session.host.name} 终端面板`}
+                          >
+                            {isSplit && visible && (
+                              <div className="pane-heading">
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  aria-label={`聚焦 ${session.host.name} 会话 ${session.number}`}
+                                  title={`${session.host.user}@${session.host.name} · ${session.number}`}
+                                  aria-pressed={session.id === activeId}
+                                  onClick={() => selectSession(session.id)}
+                                >
+                                  <span className="pane-name">{session.host.user}@{session.host.name} · {session.number}</span>
+                                </Button>
+                                <span>{session.id === activeId ? "当前终端" : "分屏终端"}</span>
+                                <IconButton
+                                  icon="sliders"
+                                  label={`操作 ${session.host.name} 会话 ${session.number}`}
+                                  size="sm"
+                                  onClick={() => setPaneActionId(session.id)}
+                                />
+                              </div>
+                            )}
+                            <TerminalPane
+                              runtime={runtime}
+                              visible={visible}
+                              onFocus={() => {
+                                closeOverlayCommands();
+                                setWorkspace(current => selectWorkspaceSession(current, session.id));
+                              }}
+                              inputRequest={
+                                inputRequest?.sessionId === session.id
+                                  ? inputRequest
+                                  : undefined
+                              }
+                            />
+                            {(session.status === "disconnected" || session.status === "error") && (
+                              <div className="disconnected-overlay">
+                                <Unplug size={24} aria-hidden="true" />
+                                <strong>{statusLabels[session.status]}</strong>
+                                {session.message && <p role="status">{session.message}</p>}
+                                <Button
+                                  size="sm"
+                                  icon="refresh"
+                                  onClick={() => reconnect(session)}
+                                >
+                                  重新连接
+                                </Button>
+                              </div>
+                            )}
+                          </section>
+                        );
+                      })}
+                      <SplitSeparators
+                        dividers={layout?.dividers ?? []}
+                        onResize={(id, ratio) => setWorkspace(current => resizeWorkspaceSplit(current, id, ratio))}
+                      />
+                      {!active && (
+                        <div className="terminal-empty">
+                          <EmptyState
+                            title="打开一个终端"
+                            description="从连接面板选择主机，开始 SSH 会话。"
+                            action={
+                              <Button
+                                ref={emptySessionAction}
+                                onClick={chooseHost}
+                                icon="monitor"
+                              >
+                                选择主机
+                              </Button>
                             }
                           />
-                          {(session.status === "disconnected" || session.status === "error") && (
-                            <div className="disconnected-overlay">
-                              <Unplug size={24} aria-hidden="true" />
-                              <strong>{statusLabels[session.status]}</strong>
-                              {session.message && <p role="status">{session.message}</p>}
-                              <Button
-                                size="sm"
-                                icon="refresh"
-                                onClick={() => reconnect(session)}
-                              >
-                                重新连接
-                              </Button>
-                            </div>
-                          )}
-                        </section>
-                      );
-                    })}
-                    {!active && (
-                      <div className="terminal-empty">
-                        <EmptyState
-                          title="打开一个终端"
-                          description="从连接面板选择主机，开始 SSH 会话。"
-                          action={
-                            <Button
-                              ref={emptySessionAction}
-                              onClick={chooseHost}
-                              icon="monitor"
-                            >
-                              选择主机
-                            </Button>
-                          }
-                        />
-                      </div>
-                    )}
+                        </div>
+                      )}
+                    </div>
                   </div>
                   {commandsOpen && (
                     <aside ref={commandPanel} className="command-panel" aria-label="命令片段">
@@ -930,6 +1056,15 @@ function Workbench() {
           </main>
         </div>
       </div>
+      <PaneActions
+        session={paneActionSession}
+        sessions={sessions}
+        canDetach={paneActionTab?.root.type === "split"}
+        onDismiss={() => setPaneActionId(null)}
+        onDetach={detachPane}
+        onClose={closePane}
+        onMove={movePane}
+      />
       <input
         ref={repairInput}
         type="file"

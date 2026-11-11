@@ -1,0 +1,57 @@
+.split-divider-shell {
+  position: absolute;
+  z-index: 2;
+}
+
+.split-divider {
+  position: absolute;
+  inset: 0;
+  background: var(--ui-border-strong);
+  touch-action: none;
+  user-select: none;
+}
+
+.split-divider-shell[data-direction="horizontal"] > .split-divider {
+  cursor: col-resize;
+}
+
+.split-divider-shell[data-direction="vertical"] > .split-divider {
+  cursor: row-resize;
+}
+
+.split-divider:hover,
+.split-divider:focus-visible,
+.split-divider-shell[data-dragging] > .split-divider {
+  background: var(--ui-focus);
+}
+
+.split-divider:focus-visible {
+  outline-offset: 0;
+}
+
+.split-divider-controls {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--ui-border-strong);
+  border-radius: var(--ui-radius-sm);
+  background: var(--terminal-bg);
+  transform: translate(-50%, -50%);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.split-divider-shell:hover > .split-divider-controls,
+.split-divider-shell:focus-within > .split-divider-controls {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.split-divider-shell[data-dragging] > .split-divider-controls {
+  opacity: 0;
+  pointer-events: none;
+}

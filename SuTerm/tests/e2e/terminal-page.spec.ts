@@ -364,6 +364,12 @@ for (const theme of ["dark", "light"]) {
     await page.setViewportSize({ width: 920, height: 620 });
     await expect(panel).toBeVisible();
     await expect(close).toBeFocused();
+    for (const name of ["左右分屏比例，扩大前面板", "左右分屏比例，均分", "左右分屏比例，缩小前面板"]) {
+      await page.keyboard.press("Shift+Tab");
+      await expect(page.getByRole("button", { name, exact: true })).toBeFocused();
+    }
+    await page.keyboard.press("Shift+Tab");
+    await expect(page.getByRole("separator", { name: "左右分屏比例", exact: true })).toBeFocused();
     await page.keyboard.press("Shift+Tab");
     await expect(input).toBeFocused();
     await expect(panel).not.toBeVisible();
@@ -398,7 +404,7 @@ for (const theme of ["dark", "light"]) {
         await expect(commands).toBeFocused();
         await expect(commands).toHaveAttribute("aria-expanded", "false");
         await page.keyboard.press("Tab");
-        await expect(page.getByRole("button", { name: "退出分屏", exact: true })).toBeFocused();
+        await expect(page.getByRole("button", { name: width === 920 ? "上下分屏" : "左右分屏", exact: true })).toBeFocused();
         await page.keyboard.press("Shift+Tab");
         await page.keyboard.press("Enter");
         await expect(panel).toBeVisible();
@@ -468,8 +474,8 @@ for (const theme of ["dark", "light"]) {
       await expect(page.locator(".pane-heading")).toHaveCount(2);
       for (const heading of await page.locator(".pane-heading").all()) {
         await expectInViewport(heading, page);
-        await expect(heading.locator("span").first()).toHaveCSS("text-overflow", "ellipsis");
-        await expectInViewport(heading.locator("span").last(), page);
+        await expect(heading.locator(".pane-name")).toHaveCSS("text-overflow", "ellipsis");
+        await expectInViewport(heading.getByText(/^(当前终端|分屏终端)$/u), page);
       }
       await expectInViewport(page.getByRole("button", { name: "退出分屏", exact: true }), page);
       await page.getByRole("button", { name: "退出分屏", exact: true }).click();
