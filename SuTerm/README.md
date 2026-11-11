@@ -35,6 +35,8 @@ config 主机默认遵循原有别名，保留 `HostName`、`User`、`Port`、`I
 ## 工程与依赖
 
 - `src/` 负责工作台页面、主机与认证设置、会话状态及 xterm.js 终端桥接。
+- `src/workspace.ts` 管理工作区、标签、面板及分屏树，面板通过会话 ID 引用运行时。现有界面接入该模型，分屏内切换焦点保留面板顺序，退出分屏后各面板回到独立标签。
+- `src/session-runtime.ts` 由应用级管理器持有 xterm、稳定终端 DOM 与每次 SSH 连接。页面组件挂载、隐藏与重挂载只改变显示，打开、关闭、断开和重连通过显式动作管理连接，应用退出统一清理。
 - `src-tauri/` 负责 Windows 桌面宿主、OpenSSH 进程、私钥检测及 ConPTY 输入输出，程序名为 `suterm.exe`。
 - `vendor/` 固定使用 `@mono-ui/core` 0.4.16 发布包与校验元数据，版本身份见 `ui-system.json`。本次显式升级接入 Dialog/Tooltip 的鼠标与键盘焦点修复，以及 SelectField 的表单行为修复。
 - 通用控件从 `@mono-ui/core` 的公开入口复用，终端由 xterm.js 渲染。
@@ -61,7 +63,7 @@ npm run desktop:dev
 npm run desktop:build
 ```
 
-`verify` 执行主机存档、config 主机合并与认证模型测试、TypeScript 检查和前端生产构建。`test:e2e` 在隔离的 5187 端口启动 Vite，以合成数据与测试内 IPC 传输夹具验证存档保护、多标签并发、config 自动发现、密钥表单、启动失败反馈、会话生命周期、终端输入输出和尺寸同步，并覆盖固定组件包、主题切换及最小窗口（920×620）。首次缺少浏览器时执行 `npx playwright install chromium`。Rust 测试验证 config 解析、密钥检测、认证参数与后端会话逻辑。
+`verify` 执行主机存档、config 主机合并、认证与工作区模型测试、TypeScript 检查和前端生产构建。`test:e2e` 在隔离的 5187 端口启动 Vite，以合成数据与测试内 IPC 传输夹具验证存档保护、多标签并发、config 自动发现、密钥表单、启动失败反馈、会话生命周期、终端输入输出和尺寸同步，并覆盖固定组件包、主题切换及最小窗口（920×620）。运行时回归还验证 StrictMode、真实组件重挂载、隐藏和布局切换复用终端与连接，以及连接启动或写入期间关闭后的队列取消。首次缺少浏览器时执行 `npx playwright install chromium`。Rust 测试验证 config 解析、密钥检测、认证参数与后端会话逻辑。
 
 `desktop:dev` 启动桌面开发窗口。`desktop:build` 生成 `src-tauri/target/release/suterm.exe`，仅生成 EXE。需要 NSIS 安装包时另执行 `npm run desktop:bundle`。
 

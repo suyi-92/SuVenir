@@ -11,9 +11,21 @@ type TestWindow = Window & {
   __releaseParsedOutput?: () => void;
 };
 
-async function openTerminal(page: Page, autoConnect = true) {
+async function openTerminal(page: Page, autoConnect = true, holdConnect = false, remountable = false) {
   await installSshMock(page, autoConnect);
-  await page.route("**/src/TerminalPane.tsx*", async route => {
+  if (remountable) {
+    await page.route("**/src/App.tsx*", async route => {
+      const response = await route.fetch();
+      const source = await response.text();
+      // Change only the terminal pane's React key to exercise a genuine view
+      // unmount/remount while the application still owns the same runtime.
+      const paneKey = /(className: "session-pane"[\s\S]*?\},\s*)session\.id(\s*,)/u;
+      expect(source).toMatch(paneKey);
+      await route.fulfill({ response, body: source.replace(paneKey,
+        "$1session.id + ':' + (globalThis.__terminalMountVersion ?? 0)$2") });
+    });
+  }
+  await page.route("**/src/session-runtime.ts*", async route => {
     const response = await route.fetch();
     const source = await response.text();
     const open = "terminal.open(element);";
@@ -24,6 +36,9 @@ async function openTerminal(page: Page, autoConnect = true) {
   await page.goto("/");
   await page.evaluate(host => localStorage.setItem("suterm.hosts.v1", JSON.stringify([host])), host);
   await page.reload();
+  if (holdConnect) {
+    await page.evaluate(() => { (window as any).__sshTest.controls.holdConnect = true; });
+  }
   await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
   const pane = page.locator(".session-pane[data-primary=true] .terminal-emulator");
   await expect(pane.locator("textarea")).toBeVisible();
@@ -242,4 +257,101 @@ test("closing a terminal tears down its backend session", async ({ page }) => {
   await page.getByRole("button", { name: `关闭 ${host.name} 会话 1`, exact: true }).click();
   await expect.poll(async () => (await sshCalls(page, "ssh_disconnect")).some(call => call.args.sessionId === backendId)).toBe(true);
   await expect(page.locator(".terminal-emulator")).toHaveCount(0);
+});
+
+test("StrictMode, view remounts, hiding and layout switches preserve terminal instances and connections", async ({ page }) => {
+  const primary = await openTerminal(page, true, false, true);
+  const backendId = await activeBackendId(page);
+  const sessionId = await primary.getAttribute("data-session-id");
+  const pane = page.locator(`.terminal-emulator[data-session-id="${sessionId}"]`);
+  await pane.evaluate(element => {
+    Object.assign(window, {
+      __savedTerminal: (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!],
+      __savedXtermElement: element.querySelector(".xterm"),
+      __savedPaneElement: element.closest(".session-pane"),
+    });
+  });
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
+  expect(await sshCalls(page, "ssh_disconnect")).toHaveLength(0);
+  await page.evaluate(() => { (window as any).__terminalMountVersion = 1; });
+  await page.getByRole("button", { name: "命令片段", exact: true }).click();
+  await page.getByRole("button", { name: "命令片段", exact: true }).click();
+  await expect(pane.locator("textarea")).toBeVisible();
+  expect(await pane.evaluate(element => element.closest(".session-pane")
+    === (window as any).__savedPaneElement)).toBe(false);
+
+  const navigation = page.getByRole("navigation", { name: "主要导航" });
+  for (let index = 0; index < 2; index++) {
+    await navigation.getByRole("button", { name: "主机连接", exact: true }).click();
+    await outputSsh(page, backendId, `\r\nHIDDEN_OUTPUT_${index}\r\n`);
+    await navigation.getByRole("button", { name: "终端", exact: true }).click();
+    await page.getByRole("button", { name: "命令片段", exact: true }).click();
+    await page.getByRole("button", { name: "命令片段", exact: true }).click();
+  }
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
+  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(2);
+  await page.getByRole("button", { name: "退出分屏", exact: true }).click();
+  await page.getByRole("button", { name: `切换到 ${host.name} 会话 2`, exact: true }).click();
+  await outputSsh(page, backendId, "\r\nBACKGROUND_TAB_OUTPUT\r\n");
+  await page.getByRole("button", { name: `切换到 ${host.name} 会话 1`, exact: true }).click();
+  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await page.getByRole("button", { name: "退出分屏", exact: true }).click();
+
+  await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("BACKGROUND_TAB_OUTPUT");
+  expect((await terminalBuffer(pane)).text).toContain("HIDDEN_OUTPUT_1");
+  expect(await pane.evaluate(element => {
+    const current = window as TestWindow & { __savedTerminal: Terminal; __savedXtermElement: Element };
+    return current.__testTerminals[element.getAttribute("data-session-id")!] === current.__savedTerminal
+      && element.querySelector(".xterm") === current.__savedXtermElement;
+  })).toBe(true);
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(2);
+  expect(await sshCalls(page, "ssh_disconnect")).toHaveLength(0);
+});
+
+test("closing during backend startup cancels queued input and cleans up the late connection", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const pane = await openTerminal(page, false, true);
+  const backendId = await activeBackendId(page);
+  await pane.locator("textarea").focus();
+  await page.keyboard.insertText("INPUT_QUEUED_DURING_STARTUP");
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+  await page.getByRole("button", { name: `关闭 ${host.name} 会话 1`, exact: true }).click();
+  await expect(page.locator(".terminal-emulator")).toHaveCount(0);
+  await expect.poll(async () => (await sshCalls(page, "ssh_disconnect"))
+    .filter(call => call.args.sessionId === backendId).length).toBeGreaterThan(0);
+  await page.evaluate(async backendId => {
+    (window as any).__sshTest.releaseConnect(backendId);
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+  }, backendId);
+  await expect.poll(async () => (await sshCalls(page, "ssh_disconnect"))
+    .filter(call => call.args.sessionId === backendId).length).toBeGreaterThan(1);
+  await emitSsh(page, backendId, { type: "status", status: "connected" });
+  await outputSsh(page, backendId, "LATE_OUTPUT_AFTER_CLOSE");
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
+  expect(errors).toEqual([]);
+});
+
+test("closing while a write is pending cancels remaining paste chunks and subsequent input", async ({ page }) => {
+  const pane = await openTerminal(page);
+  const backendId = await activeBackendId(page);
+  await page.evaluate(() => { (window as any).__sshTest.controls.holdWrite = true; });
+  await pane.locator("textarea").focus();
+  await page.keyboard.insertText("x".repeat(40000));
+  await expect.poll(async () => (await sshCalls(page, "ssh_write")).length).toBe(1);
+  await page.keyboard.insertText("QUEUED_AFTER_PASTE");
+  await page.getByRole("button", { name: `关闭 ${host.name} 会话 1`, exact: true }).click();
+  await expect(page.locator(".terminal-emulator")).toHaveCount(0);
+  await page.evaluate(async backendId => {
+    (window as any).__sshTest.controls.holdWrite = false;
+    (window as any).__sshTest.releaseWrite(backendId);
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+  }, backendId);
+  const calls = await sshCalls(page, "ssh_write");
+  expect(calls).toHaveLength(1);
+  expect(calls[0].args.data).toBe("x".repeat(16384));
 });

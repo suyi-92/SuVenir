@@ -13,7 +13,9 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
     const callbacks = new Map<number, (value: unknown) => void>();
     const channels = new Map<string, { id: number; index: number; sequence: number }>();
     const calls: Array<{ command: string; args: Record<string, unknown> }> = [];
-    const controls = { failAck: false, configHosts };
+    const controls = { failAck: false, holdConnect: false, holdWrite: false, configHosts };
+    const pendingConnects = new Map<string, () => void>();
+    const pendingWrites = new Map<string, () => void>();
     let nextCallback = 1;
     const emit = (sessionId: string, event: unknown) => {
       const channel = channels.get(sessionId);
@@ -56,6 +58,10 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
           if (command === "ssh_connect") {
             channels.set(args.sessionId, { id: onEvent.id, index: 0, sequence: 0 });
             emit(args.sessionId, { type: "status", status: "connecting" });
+            if (controls.holdConnect) {
+              await new Promise<void>(resolve => pendingConnects.set(args.sessionId, resolve));
+              pendingConnects.delete(args.sessionId);
+            }
             if (autoConnect) {
               setTimeout(() => {
                 emit(args.sessionId, { type: "status", status: "connected" });
@@ -63,7 +69,13 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
               }, 0);
             }
           }
-          if (command === "ssh_write") output(args.sessionId, args.data);
+          if (command === "ssh_write") {
+            if (controls.holdWrite) {
+              await new Promise<void>(resolve => pendingWrites.set(args.sessionId, resolve));
+              pendingWrites.delete(args.sessionId);
+            }
+            output(args.sessionId, args.data);
+          }
           if (command === "ssh_ack" && controls.failAck) {
             throw new Error("Synthetic SSH acknowledgement failure");
           }
@@ -73,7 +85,11 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
           return null;
         },
       },
-      __sshTest: { calls, emit, output, controls },
+      __sshTest: {
+        calls, emit, output, controls,
+        releaseConnect: (sessionId: string) => pendingConnects.get(sessionId)?.(),
+        releaseWrite: (sessionId: string) => pendingWrites.get(sessionId)?.(),
+      },
     });
   }, { autoConnect, configHosts });
 }

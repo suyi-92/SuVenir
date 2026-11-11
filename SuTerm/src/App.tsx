@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent } from "react";
 import {
   ActionButton,
   Badge,
@@ -29,6 +29,18 @@ import {
 import { TerminalPane } from "./TerminalPane";
 import { HostCard } from "./HostCard";
 import { WindowTheme } from "./WindowTheme";
+import { SessionManager, type SessionSnapshot } from "./session-runtime";
+import {
+  activeWorkspaceTab,
+  closeWorkspaceSession,
+  createWorkspace,
+  openWorkspaceTab,
+  pairWorkspaceSessions,
+  panesInNode,
+  selectWorkspaceSession,
+  separateWorkspaceTab,
+  workspacePanes,
+} from "./workspace";
 import { getSshEnvironment, isDesktop, isSessionActive, type SshEnvironment, type SshStatus } from "./ssh";
 import { hostStorageKey, mergeConfigHosts, sshCommand, type Host } from "./hosts";
 import {
@@ -39,14 +51,8 @@ import {
   type HostMutation,
 } from "./host-storage";
 
-interface Session {
+interface Session extends SessionSnapshot {
   id: string;
-  host: Host;
-  status: SshStatus;
-  message: string;
-  enabled: boolean;
-  attempt: number;
-  commonKeyPath: string | null;
   number: number;
 }
 
@@ -88,26 +94,6 @@ const snippets = [
   { name: "节点状态", command: "uptime", description: "查看运行时长与负载" },
 ];
 
-function newSession(host: Host, existing: readonly Session[], commonKeyPath: string | null): Session {
-  const number =
-    Math.max(
-      0,
-      ...existing
-        .filter((session) => session.host.id === host.id)
-        .map((session) => session.number),
-    ) + 1;
-  return {
-    id: crypto.randomUUID(),
-    host: { ...host },
-    status: "connecting",
-    message: "",
-    enabled: true,
-    attempt: 0,
-    commonKeyPath,
-    number,
-  };
-}
-
 export function App() {
   return (
     <ThemeProvider>
@@ -123,9 +109,10 @@ export function App() {
 
 function Workbench() {
   const [hostStorage, setHostStorage] = useState(() => readHostStorage());
-  const [sessions, setSessions] = useState<Session[]>([]);
-  const [activeId, setActiveId] = useState<string | null>(null);
-  const [splitId, setSplitId] = useState<string | null>(null);
+  const [sessionManager] = useState(() => new SessionManager());
+  const sessionSnapshots = useSyncExternalStore(sessionManager.subscribe, sessionManager.getSnapshot);
+  const [workspace, setWorkspace] = useState(createWorkspace);
+  const lifecycleGeneration = useRef(0);
   const [search, setSearch] = useState("");
   const [view, setView] = useState<"hosts" | "terminal">("hosts");
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
@@ -181,6 +168,15 @@ function Workbench() {
   const hosts = mergeConfigHosts(hostStorage.hosts, configHosts);
   const savedIds = new Set(hostStorage.hosts.map(host => host.id));
   const discoveredCount = hosts.filter(host => !savedIds.has(host.id)).length;
+  const panes = workspacePanes(workspace);
+  const sessions: Session[] = panes.flatMap(pane => {
+    const snapshot = sessionSnapshots.find(item => item.sessionId === pane.sessionId);
+    return snapshot ? [{ ...snapshot, id: pane.sessionId, number: pane.number }] : [];
+  });
+  const activeTab = activeWorkspaceTab(workspace);
+  const visiblePanes = activeTab ? panesInNode(activeTab.root) : [];
+  const activeId = visiblePanes.find(pane => pane.id === activeTab?.activePaneId)?.sessionId ?? null;
+  const splitId = visiblePanes.find(pane => pane.sessionId !== activeId)?.sessionId ?? null;
   const active = sessions.find((session) => session.id === activeId) ?? null;
   const activeSessionCount = sessions.filter((session) => isSessionActive(session.status)).length;
   const canDisconnectActive = Boolean(active?.enabled
@@ -196,6 +192,23 @@ function Workbench() {
       (!recentOnly || sessions.some((session) => session.host.id === host.id))
     );
   });
+
+  useEffect(() => {
+    const generation = ++lifecycleGeneration.current;
+    const dispose = () => sessionManager.dispose();
+    const onPageHide = (event: PageTransitionEvent) => {
+      if (!event.persisted) dispose();
+    };
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      window.removeEventListener("pagehide", onPageHide);
+      // StrictMode replays effects synchronously. Only an actual app unmount
+      // disposes the application-owned sessions after that replay completes.
+      queueMicrotask(() => {
+        if (lifecycleGeneration.current === generation) dispose();
+      });
+    };
+  }, [sessionManager]);
 
   useEffect(() => {
     const refresh = () => setHostStorage(readHostStorage());
@@ -309,29 +322,34 @@ function Workbench() {
     if (!latest) return;
     const key = connectionKey(latest);
     if (key === undefined) return;
-    const session = newSession(latest, sessions, key);
-    setSessions((current) => [...current, session]);
-    setActiveId(session.id);
+    openSession(latest, key);
     setView("terminal");
   }
 
+  function openSession(host: Host, key: string | null): string {
+    const sessionId = crypto.randomUUID();
+    const pane = {
+      id: crypto.randomUUID(),
+      sessionId,
+      number: Math.max(0, ...sessions.filter(session => session.host.id === host.id).map(session => session.number)) + 1,
+    };
+    const tabId = crypto.randomUUID();
+    sessionManager.open(sessionId, host, key);
+    setWorkspace(current => openWorkspaceTab(current, tabId, pane));
+    return sessionId;
+  }
+
   function selectSession(id: string) {
-    // Selecting the secondary pane keeps both visible and makes it the primary.
-    if (id === splitId) setSplitId(activeId);
-    setActiveId(id);
+    setWorkspace(current => selectWorkspaceSession(current, id));
     setView("terminal");
   }
 
   function closeSession(id: string) {
-    const index = sessions.findIndex((session) => session.id === id);
-    const remaining = sessions.filter((session) => session.id !== id);
-    const nextId =
-      id === activeId
-        ? (remaining[Math.min(index, remaining.length - 1)]?.id ?? null)
-        : activeId;
-    setSessions(remaining);
-    setActiveId(nextId);
-    if (id === splitId || splitId === nextId) setSplitId(null);
+    const next = closeWorkspaceSession(workspace, id);
+    const nextTab = activeWorkspaceTab(next);
+    const nextId = nextTab && panesInNode(nextTab.root).find(pane => pane.id === nextTab.activePaneId)?.sessionId;
+    setWorkspace(next);
+    sessionManager.close(id);
     requestAnimationFrame(() => {
       if (nextId) sessionButtons.current.get(nextId)?.focus();
       else emptySessionAction.current?.focus();
@@ -351,20 +369,22 @@ function Workbench() {
   function toggleSplit() {
     setCommandsOpen(false);
     if (splitId) {
-      setSplitId(null);
+      const tabIds = visiblePanes.slice(1).map(() => crypto.randomUUID());
+      setWorkspace(current => separateWorkspaceTab(current, tabIds));
       return;
     }
+    if (!active) return;
+    const splitNodeId = crypto.randomUUID();
     const candidate = sessions.find((session) => session.id !== activeId);
     if (candidate) {
-      setSplitId(candidate.id);
-    } else if (active) {
+      setWorkspace(current => pairWorkspaceSessions(current, active.id, candidate.id, splitNodeId));
+    } else {
       const latest = latestHost(active.host.id);
       if (!latest) return;
       const key = connectionKey(latest);
       if (key === undefined) return;
-      const session = newSession(latest, sessions, key);
-      setSessions((current) => [...current, session]);
-      setSplitId(session.id);
+      const sessionId = openSession(latest, key);
+      setWorkspace(current => pairWorkspaceSessions(current, active.id, sessionId, splitNodeId));
     }
   }
 
@@ -553,11 +573,7 @@ function Workbench() {
       reconnect(active);
       return;
     }
-    setSessions((current) =>
-      current.map((session) =>
-        session.id === active.id ? { ...session, enabled: false, status: "disconnected", message: "" } : session,
-      ),
-    );
+    sessionManager.disconnect(active.id);
   }
 
   function reconnect(session: Session) {
@@ -565,11 +581,7 @@ function Workbench() {
     if (!host) return;
     const key = connectionKey(host);
     if (key === undefined) return;
-    setSessions((current) =>
-      current.map((item) => item.id === session.id
-        ? { ...item, host: { ...host }, enabled: true, status: "connecting", message: "", attempt: item.attempt + 1, commonKeyPath: key }
-        : item),
-    );
+    sessionManager.reconnect(session.id, host, key);
     selectSession(session.id);
   }
 
@@ -997,6 +1009,8 @@ function Workbench() {
               <div className="terminal-content">
                 <div className="terminal-stage" data-split={Boolean(splitId)}>
                   {sessions.map((session) => {
+                    const runtime = sessionManager.get(session.id);
+                    if (!runtime) return null;
                     const visible =
                       view === "terminal" &&
                       (session.id === activeId || session.id === splitId);
@@ -1023,19 +1037,8 @@ function Workbench() {
                           </div>
                         )}
                         <TerminalPane
-                          sessionId={session.id}
-                          host={session.host}
+                          runtime={runtime}
                           visible={visible}
-                          enabled={session.enabled}
-                          attempt={session.attempt}
-                          commonKeyPath={session.commonKeyPath}
-                          onStatusChange={(status, message = "") =>
-                            setSessions((current) => current.map((item) =>
-                              item.id === session.id && item.enabled && item.attempt === session.attempt
-                                ? { ...item, status, message }
-                                : item,
-                            ))
-                          }
                           onFocus={() => {
                             closeOverlayCommands();
                             selectSession(session.id);
