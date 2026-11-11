@@ -1,0 +1,107 @@
+{
+  "schemaVersion": 1,
+  "upstream": {
+    "repository": "https://github.com/PowerShell/openssh-portable",
+    "commit": "b8c08ef9da9450a94a9c5ef717d96a7bd83f3332",
+    "version": "OpenSSH_for_Windows_10.0p2",
+    "release": "10.0.0.0p2-Preview"
+  },
+  "modification": "SuTerm opt-in console byte decoder in tncon.c and authentication unescaping in misc.c through the added suterm_input.h header. Client defaults in readconf.c retain Windows OpenSSH 8.6 legacy algorithm compatibility.",
+  "protocol": {
+    "version": 1,
+    "encoding": "UTF-8 private-use Unicode pairs",
+    "environment": "SUTERM_BYTE_INPUT=1",
+    "prefix": "U+E100",
+    "literalPrefix": "U+E100 U+E100",
+    "byteBase": "U+E000",
+    "byteRange": "U+E100 followed by U+E000 through U+E0FF",
+    "invalidPair": "Preserve both Unicode characters"
+  },
+  "build": {
+    "architecture": "x64",
+    "configuration": "Release",
+    "toolset": "v143",
+    "compilerVersion": "14.44.35207",
+    "windowsSdk": "10.0.26100.0",
+    "spectreMitigation": false,
+    "dsaKeySupport": true,
+    "pkcs11Helper": "Built from the pinned source with WITH_DSA",
+    "legacyClientDefaults": [
+      "ssh-rsa",
+      "ssh-rsa-cert-v01@openssh.com",
+      "hmac-sha1",
+      "hmac-sha1-etm@openssh.com"
+    ],
+    "recipe": "tools/build-openssh.ps1",
+    "patch": "patches/openssh-byte-input.patch",
+    "patchSha256": "8733525c402564368bba14f4ef19afe799a04492eabdb28d88cd968e5c812899"
+  },
+  "dependencies": [
+    {
+      "url": "https://codeload.github.com/PowerShell/openssh-portable/tar.gz/b8c08ef9da9450a94a9c5ef717d96a7bd83f3332",
+      "name": "OpenSSH source",
+      "file": "openssh-source.tar.gz",
+      "sha256": "45f316a54fdc0d81a2f8e503ecf78958e0ffc953936a022efc8405b7f14dae0d"
+    },
+    {
+      "url": "https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.0.0.0p2-Preview/OpenSSH-Win64.zip",
+      "name": "Official Win64 runtime",
+      "file": "OpenSSH-Win64.zip",
+      "sha256": "23f50f3458c4c5d0b12217c6a5ddfde0137210a30fa870e98b29827f7b43aba5"
+    },
+    {
+      "url": "https://ftp.openbsd.org/pub/OpenBSD/LibreSSL/libressl-4.2.0.tar.gz",
+      "name": "LibreSSL 4.2.0 headers",
+      "file": "libressl-4.2.0.tar.gz",
+      "sha256": "0f7dba44d7cb8df8d53f2cfbf1955254bc128e0089595f1aba2facfaee8408b2"
+    },
+    {
+      "url": "https://zlib.net/fossils/zlib-1.3.1.tar.gz",
+      "name": "Zlib 1.3.1",
+      "file": "zlib-1.3.1.tar.gz",
+      "sha256": "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"
+    }
+  ],
+  "files": [
+    {
+      "name": "ssh.exe",
+      "bytes": 1356288,
+      "sha256": "24a8b8ce1a7adf6af2771ce61a65354a0dedc0d0554773774f8cd33ef15f9b04"
+    },
+    {
+      "name": "libcrypto.dll",
+      "bytes": 1769032,
+      "sha256": "4652e861c0335ee80a51306ceab75aa35c8865b235f97ce7dd5a0fd9dab44b5d"
+    },
+    {
+      "name": "ssh-sk-helper.exe",
+      "bytes": 665672,
+      "sha256": "4550082d459bccc5baf13cfe43c36c1e484bb012c4e0efb3990ae33a79e71c96"
+    },
+    {
+      "name": "ssh-pkcs11-helper.exe",
+      "bytes": 525312,
+      "sha256": "1b96476873a99c44f3c987f4ada27a55f6aa6a7d9aed96103114809e2a5d2b6a"
+    },
+    {
+      "name": "LICENSE.txt",
+      "bytes": 21552,
+      "sha256": "568c41f330a50a7d2d2eba9d3f7807caaaf4e091705ab6652ec26a3f9d1acfdb"
+    },
+    {
+      "name": "NOTICE.txt",
+      "bytes": 36008,
+      "sha256": "2cd5f5d0064bc909dfe0f0fc8f4787882c7c379f2730d89e5faa0c2bc57c620b"
+    },
+    {
+      "name": "LibreSSL-LICENSE.txt",
+      "bytes": 6492,
+      "sha256": "9853507b8821c3f277aa60bf554eade41441ef06b2df538d247183ad28789b7f"
+    },
+    {
+      "name": "zlib-LICENSE.txt",
+      "bytes": 5317,
+      "sha256": "d106dcdb2a0b3087cb3a2380b9f00a0bbadc7eb835cd80408f94a2d78d69727d"
+    }
+  ]
+}

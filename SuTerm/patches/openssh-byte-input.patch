@@ -1,0 +1,375 @@
+diff --git a/contrib/win32/win32compat/misc.c b/contrib/win32/win32compat/misc.c
+index 861ee2d..4322529 100644
+--- a/contrib/win32/win32compat/misc.c
++++ b/contrib/win32/win32compat/misc.c
+@@ -38,6 +38,7 @@
+ #include <time.h>
+ #include <Shlwapi.h>
+ #include <conio.h>
++#include "suterm_input.h"
+ #include <LM.h>
+ #include <Sddl.h>
+ #include <Aclapi.h>
+@@ -1199,6 +1200,56 @@ w32_strerror(int errnum)
+ 	return errorBuf;
+ }
+ 
++extern HANDLE GetConsoleInputHandle(void);
++
++/* CRT _getwch discards the VK_MENU key-up events carrying ConPTY Unicode. */
++struct suterm_auth_input {
++	HANDLE handle;
++	DWORD saved_mode;
++	struct suterm_input_decoder decoder;
++	struct suterm_input_character decoded[2];
++	int count;
++	int index;
++	BOOL has_pending;
++	WCHAR pending;
++	DWORD repeats;
++	WCHAR repeated;
++};
++
++static WCHAR
++suterm_auth_getwch(struct suterm_auth_input *input)
++{
++	INPUT_RECORD record;
++	DWORD count;
++	if (input->has_pending) {
++		input->has_pending = FALSE;
++		return input->pending;
++	}
++	while (input->index == input->count) {
++		if (input->repeats) {
++			input->repeats--;
++		} else {
++			if (!ReadConsoleInputW(input->handle, &record, 1, &count)) {
++				SetConsoleMode(input->handle, input->saved_mode);
++				fatal("unable to read authentication console");
++			}
++			if (count == 0 || record.EventType != KEY_EVENT)
++				continue;
++			const KEY_EVENT_RECORD *key = &record.Event.KeyEvent;
++			if (!(key->bKeyDown || key->wVirtualKeyCode == VK_MENU) ||
++			    (key->uChar.UnicodeChar == 0 && key->wVirtualScanCode != 0))
++				continue;
++			input->repeated = key->uChar.UnicodeChar;
++			input->repeats = key->bKeyDown && key->wRepeatCount > 1 ?
++			    key->wRepeatCount - 1 : 0;
++		}
++		input->index = 0;
++		input->count = suterm_input_decode(&input->decoder,
++		    input->repeated, input->decoded);
++	}
++	return input->decoded[input->index++].value;
++}
++
+ char *
+ readpassphrase(const char *prompt, char *outBuf, size_t outBufLen, int flags)
+ {
+@@ -1207,33 +1258,50 @@ readpassphrase(const char *prompt, char *outBuf, size_t outBufLen, int flags)
+ 	char utf8_char[4];
+ 	wchar_t ch;
+ 	wchar_t* wtmp = NULL;
++	const BOOL byte_input = suterm_input_enabled();
++	struct suterm_auth_input input = { 0 };
+ 
+ 	if (outBufLen == 0) {
+ 		errno = EINVAL;
+ 		return NULL;
+ 	}
+ 
+-	while (_kbhit()) _getwch();
++	if (byte_input) {
++		input.handle = GetConsoleInputHandle();
++		if (!GetConsoleMode(input.handle, &input.saved_mode) ||
++		    !SetConsoleMode(input.handle, (input.saved_mode &
++		    ~(ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT | ENABLE_PROCESSED_INPUT |
++		    ENABLE_MOUSE_INPUT | ENABLE_VIRTUAL_TERMINAL_INPUT)) | ENABLE_WINDOW_INPUT))
++			fatal("unable to initialize authentication console");
++		if (!FlushConsoleInputBuffer(input.handle)) {
++			SetConsoleMode(input.handle, input.saved_mode);
++			fatal("unable to initialize authentication input");
++		}
++	} else {
++		while (_kbhit()) _getwch();
++	}
+ 
+ 	wtmp = utf8_to_utf16(prompt);
+-	if (wtmp == NULL)
++	if (wtmp == NULL) {
++		if (byte_input) SetConsoleMode(input.handle, input.saved_mode);
+ 		fatal("unable to alloc memory");
++	}
+ 
+ 	_cputws(wtmp);
+ 	free(wtmp);
+ 
+ 	while (current_index < (int)outBufLen - 1) {
+-		ch = _getwch();
++		ch = byte_input ? suterm_auth_getwch(&input) : _getwch();
+ 		
+ 		if (ch == L'\r') {
+-			if (_kbhit()) _getwch(); /* read linefeed if its there */
++			if (!byte_input && _kbhit()) _getwch(); /* read linefeed if its there */
+ 			break;
+ 		} else if (ch == L'\n') {
+ 			break;
+-		} else if (ch == L'\b') { /* backspace */
++		} else if (ch == L'\b' || (byte_input && ch == 0x7f)) { /* backspace */
+ 			if (current_index > 0) {
+ 				if (flags & RPP_ECHO_ON)
+-					wprintf_s(L"%c \b", ch);
++					wprintf_s(L"\b \b");
+ 
+ 				/* overwrite last character - remove any utf8 extended chars */
+ 				while (current_index > 0 && (outBuf[current_index - 1] & 0xC0) == 0x80)
+@@ -1244,6 +1312,7 @@ readpassphrase(const char *prompt, char *outBuf, size_t outBufLen, int flags)
+ 					current_index--;
+ 			}
+ 		} else if (ch == L'\003') { /* exit on Ctrl+C */
++			if (byte_input) SetConsoleMode(input.handle, input.saved_mode);
+ 			fatal("");
+ 		} else {
+ 			if (flags & RPP_SEVENBIT)
+@@ -1256,21 +1325,40 @@ readpassphrase(const char *prompt, char *outBuf, size_t outBufLen, int flags)
+ 					ch = towupper(ch);
+ 			}
+ 
+-			/* convert unicode to utf8 characters */
+-			int utf8_char_size = sizeof(utf8_char);
+-			if ((utf8_read = WideCharToMultiByte(CP_UTF8, 0, &ch, 1, utf8_char, sizeof(utf8_char), NULL, NULL)) == 0)
++			/* The private reader retains UTF-16 surrogate pairs for one UTF-8 conversion. */
++			wchar_t unicode[3] = { ch, 0, 0 };
++			int unicode_length = 1;
++			if (byte_input && IS_HIGH_SURROGATE(ch)) {
++				wchar_t next = suterm_auth_getwch(&input);
++				if (IS_LOW_SURROGATE(next)) {
++					unicode[1] = next;
++					unicode_length = 2;
++				} else if (next == L'\b' || next == 0x7f) {
++					continue;
++				} else {
++					input.pending = next;
++					input.has_pending = TRUE;
++				}
++			}
++			if ((utf8_read = WideCharToMultiByte(CP_UTF8, 0, unicode, unicode_length,
++			    utf8_char, sizeof(utf8_char), NULL, NULL)) == 0) {
++				if (byte_input) SetConsoleMode(input.handle, input.saved_mode);
+ 				fatal("character conversion failed");
++			}
+ 
+ 			/* append to output buffer if the characters fit */
+ 			if (current_index + utf8_read >= (int)outBufLen - 1) break;
+ 			memcpy(&outBuf[current_index], utf8_char, utf8_read);
+ 			current_index += utf8_read;
+ 
+-			if(flags & RPP_ECHO_ON)
+-				wprintf_s(L"%c", ch);
++			if(flags & RPP_ECHO_ON) {
++				if (byte_input) _cputws(unicode);
++				else wprintf_s(L"%c", ch);
++			}
+ 		}
+ 	}
+ 
++	if (byte_input) SetConsoleMode(input.handle, input.saved_mode);
+ 	outBuf[current_index] = '\0';
+ 	_cputs("\n");
+ 
+diff --git a/contrib/win32/win32compat/suterm_input.h b/contrib/win32/win32compat/suterm_input.h
+new file mode 100644
+index 0000000..d0c6ebf
+--- /dev/null
++++ b/contrib/win32/win32compat/suterm_input.h
+@@ -0,0 +1,57 @@
++/* SuTerm private console transport, enabled only by SUTERM_BYTE_INPUT=1. */
++#ifndef SUTERM_INPUT_H
++#define SUTERM_INPUT_H
++
++#include <Windows.h>
++
++#define SUTERM_INPUT_PREFIX 0xe100
++#define SUTERM_INPUT_BYTE_BASE 0xe000
++
++struct suterm_input_decoder {
++	BOOL pending_prefix;
++};
++
++struct suterm_input_character {
++	WCHAR value;
++	BOOL raw;
++};
++
++static BOOL
++suterm_input_enabled(void)
++{
++	WCHAR value[2];
++	return GetEnvironmentVariableW(L"SUTERM_BYTE_INPUT", value, 2) == 1 &&
++	    value[0] == L'1';
++}
++
++/* One UTF-16 unit produces at most two decoded units or one raw byte. */
++static int
++suterm_input_decode(struct suterm_input_decoder *decoder, WCHAR value,
++    struct suterm_input_character output[2])
++{
++	output[0].raw = FALSE;
++	if (!decoder->pending_prefix) {
++		if (value == SUTERM_INPUT_PREFIX) {
++			decoder->pending_prefix = TRUE;
++			return 0;
++		}
++		output[0].value = value;
++		return 1;
++	}
++	decoder->pending_prefix = FALSE;
++	if (value == SUTERM_INPUT_PREFIX) {
++		output[0].value = SUTERM_INPUT_PREFIX;
++		return 1;
++	}
++	if (value >= SUTERM_INPUT_BYTE_BASE && value <= SUTERM_INPUT_BYTE_BASE + 255) {
++		output[0].value = value - SUTERM_INPUT_BYTE_BASE;
++		output[0].raw = TRUE;
++		return 1;
++	}
++	output[0].value = SUTERM_INPUT_PREFIX;
++	output[1].value = value;
++	output[1].raw = FALSE;
++	return 2;
++}
++
++#endif
+diff --git a/contrib/win32/win32compat/tncon.c b/contrib/win32/win32compat/tncon.c
+index cbf0099..bcdfbca 100644
+--- a/contrib/win32/win32compat/tncon.c
++++ b/contrib/win32/win32compat/tncon.c
+@@ -40,6 +40,7 @@
+ #include "ansiprsr.h"
+ #include "tncon.h"
+ #include "tnnet.h"
++#include "suterm_input.h"
+ 
+ extern bool gbVTAppMode;
+ extern BOOL isAnsiParsingRequired;
+@@ -131,18 +132,25 @@ ReadConsoleForTermEmulModern(HANDLE hInput, char *destin, int destinlen)
+ 	// If the previous input ended on a lead (high) surrogate,
+ 	// we stash it here to combine it with the next input.
+ 	static wchar_t s_previous_lead;
++	static struct suterm_input_decoder s_decoder;
++	const BOOL byte_input = suterm_input_enabled();
+ 
+ 	INPUT_RECORD records[TERM_IO_BUF_SIZE_UTF16];
+ 	DWORD records_cap = ARRAYSIZE(records);
+ 	DWORD records_len = 0;
+ 	wchar_t text[TERM_IO_BUF_SIZE_UTF16];
+ 	int text_len = 0;
++	int raw_len = 0;
+ 
+ 	// If we'll restore the previous lead surrogate, we can only read
+ 	// ARRAYSIZE(records)-1 records before the storage overflows.
+ 	if (s_previous_lead) {
+ 		records_cap--;
+ 	}
++	// Reserve one unit for a prefix carried over from an earlier read.
++	if (byte_input && s_decoder.pending_prefix) {
++		records_cap--;
++	}
+ 
+ 	// As this application heavily relies on APCs, it's important that we call
+ 	// DataAvailable(), because it calls WaitForSingleObjectEx with bAlertable=TRUE.
+@@ -174,8 +182,29 @@ ReadConsoleForTermEmulModern(HANDLE hInput, char *destin, int destinlen)
+ 				// a KEY_EVENT with UnicodeChar=0 despite ENABLE_VIRTUAL_TERMINAL_INPUT being enabled.
+ 				// They can be identified by the fact that their UnicodeChar value is zero,
+ 				// but they still have a non-zero wVirtualScanCode.
+-				(k->uChar.UnicodeChar != L'\0' || k->wVirtualScanCode == 0))
+-				text[text_len++] = k->uChar.UnicodeChar;
++				(k->uChar.UnicodeChar != L'\0' || k->wVirtualScanCode == 0)) {
++				struct suterm_input_character decoded[2];
++				int count;
++				if (byte_input) {
++					count = suterm_input_decode(&s_decoder, k->uChar.UnicodeChar, decoded);
++				} else {
++					decoded[0].value = k->uChar.UnicodeChar;
++					decoded[0].raw = FALSE;
++					count = 1;
++				}
++				for (int j = 0; j < count; j++) {
++					if (!decoded[j].raw) {
++						text[text_len++] = decoded[j].value;
++						continue;
++					}
++					if (text_len) {
++						raw_len += WideCharToMultiByte(CP_UTF8, 0, text, text_len,
++						    destin + raw_len, destinlen - raw_len, NULL, NULL);
++						text_len = 0;
++					}
++					destin[raw_len++] = (char)decoded[j].value;
++				}
++			}
+ 			break;
+ 		}
+ 		default:
+@@ -184,15 +213,17 @@ ReadConsoleForTermEmulModern(HANDLE hInput, char *destin, int destinlen)
+ 	}
+ 
+ 	// Pop any lone lead surrogate from the input for later.
+-	const wchar_t last_char = text[text_len - 1];
+-	if (IS_HIGH_SURROGATE(last_char)) {
+-		s_previous_lead = last_char;
+-		text_len--;
++	if (text_len && IS_HIGH_SURROGATE(text[text_len - 1])) {
++		s_previous_lead = text[--text_len];
+ 	}
+ 
+ 	// ...and finally convert everything to UTF-8.
+ 	// It'll always fit, because we sized TERM_IO_BUF_SIZE to be large enough.
+-	return WideCharToMultiByte(CP_UTF8, 0, text, text_len, destin, destinlen, NULL, NULL);
++	if (text_len) {
++		raw_len += WideCharToMultiByte(CP_UTF8, 0, text, text_len,
++		    destin + raw_len, destinlen - raw_len, NULL, NULL);
++	}
++	return raw_len;
+ }
+ 
+ int
+diff --git a/readconf.c b/readconf.c
+index 3605a50..028cec8 100644
+--- a/readconf.c
++++ b/readconf.c
+@@ -337,6 +337,13 @@ static struct {
+ 	{ NULL, oBadOption }
+ };
+ 
++/* Preserve Windows OpenSSH 8.6 client capabilities through configurable defaults. */
++#define SUTERM_CLIENT_PK_ALG \
++	KEX_DEFAULT_PK_ALG ",ssh-rsa-cert-v01@openssh.com,ssh-rsa"
++/* The pinned Windows KEX_CLIENT_MAC list already ends with a comma. */
++#define SUTERM_CLIENT_MAC \
++	KEX_CLIENT_MAC "hmac-sha1-etm@openssh.com,hmac-sha1"
++
+ static const char *lookup_opcode_name(OpCodes code);
+ 
+ const char *
+@@ -349,7 +356,7 @@ kex_default_pk_alg(void)
+ 
+ 		all_key = sshkey_alg_list(0, 0, 1, ',');
+ 		if (NULL == all_key) return NULL; // fix CodeQL SM02311
+-		pkalgs = match_filter_allowlist(KEX_DEFAULT_PK_ALG, all_key);
++		pkalgs = match_filter_allowlist(SUTERM_CLIENT_PK_ALG, all_key);
+ 		free(all_key);
+ 	}
+ 	return pkalgs;
+@@ -3006,9 +3013,9 @@ fill_default_options(Options * options)
+ 	}
+ 	/* remove unsupported algos from default lists */
+ 	def_cipher = match_filter_allowlist(KEX_CLIENT_ENCRYPT, all_cipher);
+-	def_mac = match_filter_allowlist(KEX_CLIENT_MAC, all_mac);
++	def_mac = match_filter_allowlist(SUTERM_CLIENT_MAC, all_mac);
+ 	def_kex = match_filter_allowlist(KEX_CLIENT_KEX, all_kex);
+-	def_key = match_filter_allowlist(KEX_DEFAULT_PK_ALG, all_key);
++	def_key = match_filter_allowlist(SUTERM_CLIENT_PK_ALG, all_key);
+ 	def_sig = match_filter_allowlist(SSH_ALLOWED_CA_SIGALGS, all_sig);
+ #define ASSEMBLE(what, defaults, all) \
+ 	do { \

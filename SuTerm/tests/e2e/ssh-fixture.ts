@@ -75,7 +75,7 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
               await new Promise<void>(resolve => pendingWrites.set(args.sessionId, resolve));
               pendingWrites.delete(args.sessionId);
             }
-            output(args.sessionId, args.data);
+            if (typeof args.data === "string") output(args.sessionId, args.data);
           }
           if (command === "ssh_ack" && controls.failAck) {
             throw new Error("Synthetic SSH acknowledgement failure");

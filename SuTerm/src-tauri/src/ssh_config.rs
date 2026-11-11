@@ -265,6 +265,14 @@ fn wildcard_matches(pattern: &str, value: &str, ignore_case: bool) -> bool {
 }
 
 fn include_paths(pattern: &str, home: &Path, ssh_directory: &Path) -> Result<Vec<PathBuf>, String> {
+    // Include uses filesystem glob syntax, which also allows bracket expressions.
+    // Leave alias absence undetermined until these expressions can be expanded faithfully.
+    if pattern.contains('[') {
+        return Err(
+            "Include 含方括号模式，静态检测可能遗漏别名，连接时由 OpenSSH 解析完整模式。"
+                .to_owned(),
+        );
+    }
     let path = if let Some(relative) = pattern
         .strip_prefix("~/")
         .or_else(|| pattern.strip_prefix("~\\"))
@@ -548,6 +556,25 @@ mod tests {
         assert_eq!(found.hosts[0].user, "alice");
         assert_eq!(found.hosts[1].port, 2202);
         assert!(found.message.contains("循环 Include"));
+    }
+
+    #[test]
+    fn include_bracket_patterns_leave_alias_absence_undetermined() {
+        for pattern in ["[ab]", "[a-c]", "[!c]", "[^c]", "[a", "[[:alpha:]]"] {
+            let home = fixture(&format!(
+                "Include conf.d/{pattern}.conf conf.d/direct.conf\nHost explicit\n"
+            ));
+            let snippets = home.path().join(".ssh/conf.d");
+            fs::create_dir(&snippets).unwrap();
+            fs::write(snippets.join("a.conf"), "Host included\n").unwrap();
+            fs::write(snippets.join("direct.conf"), "Host direct\n").unwrap();
+            let found = read_config(home.path(), "local");
+            assert!(!found.complete, "{pattern}");
+            assert!(found.message.contains("方括号模式"), "{pattern}");
+            assert_eq!(found.hosts.len(), 2, "{pattern}");
+            assert_eq!(found.hosts[0].alias, "direct", "{pattern}");
+            assert_eq!(found.hosts[1].alias, "explicit", "{pattern}");
+        }
     }
 
     #[test]

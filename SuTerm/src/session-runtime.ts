@@ -40,6 +40,7 @@ interface ConnectionAttempt {
   disposed: boolean;
   ended: boolean;
   inputReady: boolean;
+  pendingInputs: Array<() => void>;
 }
 
 function messageText(value: unknown): string {
@@ -55,6 +56,7 @@ export class SessionRuntime {
   private readonly element = document.createElement("div");
   private readonly observer: ResizeObserver;
   private readonly input: IDisposable;
+  private readonly binaryInput: IDisposable;
   private readonly listeners = new Set<() => void>();
   private snapshot: SessionSnapshot;
   private connection: ConnectionAttempt | null = null;
@@ -148,6 +150,9 @@ export class SessionRuntime {
       this.terminal.clearSelection();
       this.send(data);
     });
+    this.binaryInput = this.terminal.onBinary((data) => {
+      this.send(Uint8Array.from(data, character => character.charCodeAt(0)));
+    });
     this.element.addEventListener("focusin", this.onFocus);
     this.element.addEventListener("compositionstart", this.beginComposition);
     this.element.addEventListener("compositionend", this.endComposition);
@@ -199,6 +204,10 @@ export class SessionRuntime {
   pasteText(text: string, expectedAttempt = this.snapshot.attempt): boolean {
     const connection = this.connection;
     if (!connection || !this.isCurrent(connection) || expectedAttempt !== this.snapshot.attempt) return false;
+    if (!connection.inputReady) {
+      connection.pendingInputs.push(() => this.terminal.paste(normalizeTerminalPaste(text)));
+      return true;
+    }
     // xterm owns newline normalization and bracketed-paste framing. The onData
     // path then uses the same ordered, cancellable queue as raw keyboard input.
     this.terminal.paste(normalizeTerminalPaste(text));
@@ -338,6 +347,7 @@ export class SessionRuntime {
       disposed: false,
       ended: false,
       inputReady: false,
+      pendingInputs: [],
     };
     this.connection = connection;
     this.update({
@@ -358,6 +368,9 @@ export class SessionRuntime {
       if (!this.isCurrent(connection)) return;
       connection.inputReady = true;
       this.terminal.options.disableStdin = false;
+      // Drain accepted inputs synchronously before parsing replacement output
+      // can yield to newer keyboard, paste or snippet actions.
+      for (const input of connection.pendingInputs.splice(0)) input();
     });
     this.terminal.writeln(`\r\n[正在连接 ${messageText(host.user)}@${messageText(host.address)}:${host.port}]`);
     connection.started = connectSsh({
@@ -419,6 +432,7 @@ export class SessionRuntime {
     this.element.ownerDocument.removeEventListener("mouseup", this.endSelection);
     this.element.ownerDocument.removeEventListener("pointerdown", this.clearOutsideSelection, true);
     this.input.dispose();
+    this.binaryInput.dispose();
     this.terminal.dispose();
     this.element.remove();
     this.focusCallback = null;
@@ -446,6 +460,7 @@ export class SessionRuntime {
   private report(connection: ConnectionAttempt, status: SshStatus, message = ""): void {
     if (!this.isCurrent(connection)) return;
     connection.ended = status === "disconnected" || status === "error";
+    if (connection.ended) connection.pendingInputs.length = 0;
     this.terminal.options.disableStdin = connection.ended || !connection.inputReady;
     this.update({ status, message });
     if (message && connection.ended) this.terminal.writeln(`\r\n[${messageText(message)}]`);
@@ -463,21 +478,28 @@ export class SessionRuntime {
     this.terminal.options.disableStdin = true;
     if (!connection) return;
     connection.disposed = true;
+    connection.pendingInputs.length = 0;
     void disconnectSsh(connection.backendId).catch(() => undefined);
     // An invocation still starting may create its process after the first close.
     void connection.started.then(() => disconnectSsh(connection.backendId)).catch(() => undefined);
   }
 
-  private send(data: string): void {
+  private send(data: string | Uint8Array): void {
     const connection = this.connection;
     if (!connection || !this.isCurrent(connection)) return;
+    if (!connection.inputReady) {
+      connection.pendingInputs.push(() => this.send(data));
+      return;
+    }
     connection.writeQueue = connection.writeQueue.then(async () => {
       await connection.started;
       let offset = 0;
       while (offset < data.length && this.isCurrent(connection)) {
         let end = Math.min(offset + 16384, data.length);
-        const lastUnit = data.charCodeAt(end - 1);
-        if (end < data.length && lastUnit >= 0xd800 && lastUnit <= 0xdbff) end--;
+        if (typeof data === "string") {
+          const lastUnit = data.charCodeAt(end - 1);
+          if (end < data.length && lastUnit >= 0xd800 && lastUnit <= 0xdbff) end--;
+        }
         await writeSsh(connection.backendId, data.slice(offset, end));
         offset = end;
       }

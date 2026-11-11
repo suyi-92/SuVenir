@@ -1,0 +1,3 @@
+# Preserve the exact checksummed vendor and upstream patch bytes.
+vendor/openssh-byte-input/** -text -whitespace
+patches/openssh-byte-input.patch -text -whitespace

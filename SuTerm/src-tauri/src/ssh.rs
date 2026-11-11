@@ -13,6 +13,9 @@ use tauri::State;
 
 #[path = "ssh_config.rs"]
 mod config;
+#[cfg(windows)]
+#[path = "ssh_engine.rs"]
+mod engine;
 
 #[derive(Clone, Default)]
 pub struct SshSessions {
@@ -181,6 +184,21 @@ impl OutputWindow {
 }
 
 impl SshSession {
+    fn write_input(&self, data: &[u8]) -> Result<(), String> {
+        let mut writer = self
+            .writer
+            .lock()
+            .map_err(|_| "SSH 输入状态不可用".to_owned())?;
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err("SSH 会话已关闭".to_owned());
+        }
+        let writer = writer.as_mut().ok_or_else(|| "SSH 会话已关闭".to_owned())?;
+        writer
+            .write_all(data)
+            .and_then(|()| writer.flush())
+            .map_err(|error| format!("SSH 输入发送失败：{error}"))
+    }
+
     fn stop(&self) {
         self.cancelled.store(true, Ordering::Release);
         // Hold the condition's mutex so a waiter cannot miss cancellation.
@@ -469,10 +487,12 @@ pub async fn ssh_environment() -> Result<SshEnvironment, String> {
 }
 
 fn detect_environment() -> SshEnvironment {
-    let available = ssh_binary().is_some();
+    let available = cfg!(windows) || ssh_binary().is_some();
     let home = home_directory();
     let directory = home.as_ref().map(|home| home.join(".ssh"));
-    let mut message = if available {
+    let mut message = if cfg!(windows) {
+        "内置 OpenSSH 客户端已就绪。".to_owned()
+    } else if available {
         "OpenSSH 客户端已就绪。".to_owned()
     } else {
         "未找到 OpenSSH 客户端，请在 Windows 可选功能中安装 OpenSSH 客户端。".to_owned()
@@ -587,6 +607,12 @@ fn identity_path(host: &SshHost, common_key_path: Option<&str>) -> Result<Option
 
 fn ssh_command(host: &SshHost, key: Option<&Path>, log: &Path) -> Result<CommandBuilder, String> {
     validate_host(host)?;
+    #[cfg(windows)]
+    let binary = engine::prepare(
+        log.parent()
+            .ok_or_else(|| "SSH 临时目录不可用".to_owned())?,
+    )?;
+    #[cfg(not(windows))]
     let binary = ssh_binary().ok_or_else(|| "未找到 OpenSSH 客户端".to_owned())?;
     let mut command = CommandBuilder::new(binary);
     command.args(["-tt", "-v", "-E"]);
@@ -633,6 +659,8 @@ fn ssh_command(host: &SshHost, key: Option<&Path>, log: &Path) -> Result<Command
         command.arg(&host.address);
     }
     command.env("TERM", "xterm-256color");
+    #[cfg(windows)]
+    command.env("SUTERM_BYTE_INPUT", "1");
     // Prompts belong to this PTY, including private-key passphrases.
     command.env_remove("SSH_ASKPASS");
     command.env_remove("SSH_ASKPASS_REQUIRE");
@@ -924,32 +952,49 @@ fn watch_session(
     status(&on_event, state, message);
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+pub enum SshInput {
+    Text(String),
+    Bytes(Vec<u8>),
+}
+
+impl SshInput {
+    fn byte_len(&self) -> usize {
+        match self {
+            Self::Text(text) => text.len(),
+            Self::Bytes(bytes) => bytes.len(),
+        }
+    }
+
+    fn into_terminal_bytes(self) -> Vec<u8> {
+        #[cfg(windows)]
+        match self {
+            Self::Text(text) => engine::encode_text(text),
+            Self::Bytes(bytes) => engine::encode_binary(bytes),
+        }
+        #[cfg(not(windows))]
+        match self {
+            Self::Text(text) => text.into_bytes(),
+            Self::Bytes(bytes) => bytes,
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn ssh_write(
     state: State<'_, SshSessions>,
     session_id: String,
-    data: String,
+    data: SshInput,
 ) -> Result<(), String> {
-    if data.len() > 1024 * 1024 {
+    if data.byte_len() > 1024 * 1024 {
         return Err("单次终端输入超过 1 MiB，请分批粘贴".to_owned());
     }
+    let data = data.into_terminal_bytes();
     let session = state.get(&session_id)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        if session.cancelled.load(Ordering::Acquire) {
-            return Err("SSH 会话已关闭".to_owned());
-        }
-        let mut writer = session
-            .writer
-            .lock()
-            .map_err(|_| "SSH 输入状态不可用".to_owned())?;
-        let writer = writer.as_mut().ok_or_else(|| "SSH 会话已关闭".to_owned())?;
-        writer
-            .write_all(data.as_bytes())
-            .and_then(|()| writer.flush())
-            .map_err(|error| format!("SSH 输入发送失败：{error}"))
-    })
-    .await
-    .map_err(|error| error.to_string())?
+    tauri::async_runtime::spawn_blocking(move || session.write_input(&data))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -1211,6 +1256,56 @@ mod tests {
         fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
             Box::new(Self)
         }
+    }
+
+    #[test]
+    fn terminal_input_accepts_utf8_text_and_preserves_all_binary_bytes() {
+        use serde::de::value::{Error, SeqDeserializer, StringDeserializer};
+
+        let text = "中文\x1b[A\x03";
+        let input =
+            SshInput::deserialize(StringDeserializer::<Error>::new(text.to_owned())).unwrap();
+        let SshInput::Text(decoded) = input else {
+            panic!("expected text input")
+        };
+        assert_eq!(decoded, text);
+
+        let bytes: Vec<u8> = (0..=255).collect();
+        let input =
+            SshInput::deserialize(SeqDeserializer::<_, Error>::new(bytes.iter().copied())).unwrap();
+        let SshInput::Bytes(decoded) = input else {
+            panic!("expected binary input")
+        };
+        assert_eq!(decoded, bytes);
+        assert!(
+            SshInput::deserialize(SeqDeserializer::<_, Error>::new([256u16].into_iter())).is_err()
+        );
+    }
+
+    struct CapturedInput(Arc<Mutex<Vec<u8>>>);
+
+    impl Write for CapturedInput {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn pty_input_preserves_binary_reports_and_rejects_cancelled_sessions() {
+        let session = full_output_session();
+        let received = Arc::new(Mutex::new(Vec::new()));
+        *session.writer.lock().unwrap() = Some(Box::new(CapturedInput(received.clone())));
+        let report = [0x1b, b'[', b'M', 32, 160, 255];
+        session.write_input(&report).unwrap();
+        assert_eq!(*received.lock().unwrap(), report);
+        session.stop();
+        assert!(session.write_input(b"obsolete").is_err());
+        assert_eq!(*received.lock().unwrap(), report);
     }
 
     fn full_output_session() -> Arc<SshSession> {

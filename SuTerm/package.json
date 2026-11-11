@@ -11,6 +11,7 @@
     "build": "tsc --noEmit && vite build",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "test:e2e": "playwright test",
+    "test:native": "python tests/native/openssh-input.py",
     "verify": "npm run test && npm run build",
     "preview": "vite preview --host 127.0.0.1 --port 4180 --strictPort",
     "desktop:dev": "tauri dev",

@@ -53,8 +53,8 @@ export async function connectSsh(options: {
   return invoke("ssh_connect", { ...connection, onEvent });
 }
 
-export function writeSsh(sessionId: string, data: string): Promise<void> {
-  return invoke("ssh_write", { sessionId, data });
+export function writeSsh(sessionId: string, data: string | Uint8Array): Promise<void> {
+  return invoke("ssh_write", { sessionId, data: typeof data === "string" ? data : Array.from(data) });
 }
 
 export function ackSsh(sessionId: string, sequence: number): Promise<void> {

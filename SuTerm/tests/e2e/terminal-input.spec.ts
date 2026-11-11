@@ -9,6 +9,10 @@ const host = {
 type TestWindow = Window & {
   __testTerminals: Record<string, Terminal>;
   __releaseParsedOutput?: () => void;
+  __releaseInputParser?: () => void;
+  __inputParserBlocked?: boolean;
+  __releaseReplacementParser?: () => void;
+  __replacementParserBlocked?: boolean;
 };
 
 async function openTerminal(page: Page, autoConnect = true, holdConnect = false, remountable = false) {
@@ -58,6 +62,39 @@ async function terminalBuffer(pane: Locator) {
 
 async function writes(page: Page, sessionId: string) {
   return (await sshCalls(page, "ssh_write")).filter(call => call.args.sessionId === sessionId).map(call => call.args.data).join("");
+}
+
+async function pasteDuringReconnect(page: Page, pane: Locator, texts: string[]) {
+  const backendId = await activeBackendId(page);
+  await pane.locator("textarea").focus();
+  await expect.poll(async () => (await terminalBuffer(pane)).disabled).toBe(false);
+  await pane.evaluate((element, { backendId, texts }) => {
+    const current = window as TestWindow;
+    const terminal = current.__testTerminals[element.getAttribute("data-session-id")!];
+    const parser = terminal.parser.registerCsiHandler({ prefix: "?", final: "z" }, () => {
+      parser.dispose();
+      current.__inputParserBlocked = true;
+      return new Promise<boolean>(resolve => { current.__releaseInputParser = () => resolve(true); });
+    });
+    // Hold old output parsing deterministically, including an old query reply.
+    // Reconnect and paste run in the same task before the reset can complete.
+    (window as any).__sshTest.output(backendId, "x".repeat(250000) + "\u001b[?777z\u001b[6n");
+    element.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "R", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true,
+    }));
+    element.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keyup", {
+      key: "R", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true,
+    }));
+    for (const text of texts) {
+      const clipboard = new DataTransfer();
+      clipboard.setData("text/plain", text);
+      element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: clipboard, bubbles: true, cancelable: true }));
+    }
+  }, { backendId, texts });
+  await expect.poll(() => page.evaluate(() => (window as TestWindow).__inputParserBlocked)).toBe(true);
+  await expect.poll(() => activeBackendId(page)).not.toBe(backendId);
+  await expect.poll(async () => (await terminalBuffer(pane)).disabled).toBe(true);
+  return { originalId: backendId, replacementId: await activeBackendId(page) };
 }
 
 async function holdResize(page: Page) {
@@ -234,6 +271,82 @@ test("queued terminal query replies stay out of a replacement connection while n
   await page.keyboard.insertText("new-connection-input");
   await expect.poll(() => writes(page, replacementId)).toBe(`${queryReply}new-connection-input`);
 });
+
+test("paste during the reconnect parser barrier waits and reaches the captured connection in order", async ({ page }) => {
+  const pane = await openTerminal(page);
+  const texts = ["FIRST_中文", "SECOND_🧪"];
+  const { originalId, replacementId } = await pasteDuringReconnect(page, pane, texts);
+  expect(await writes(page, originalId)).toBe("");
+  expect(await writes(page, replacementId)).toBe("");
+  await page.evaluate(() => (window as TestWindow).__releaseInputParser!());
+  await expect.poll(() => writes(page, replacementId)).toBe(texts.join(""));
+  await expect.poll(async () => (await terminalBuffer(pane)).disabled).toBe(false);
+  expect(await writes(page, originalId)).toBe("");
+});
+
+test("paste and a later command snippet keep their order while the reconnect parser is blocked", async ({ page }) => {
+  const pane = await openTerminal(page);
+  const { replacementId } = await pasteDuringReconnect(page, pane, ["PASTE_BEFORE_SNIPPET"]);
+  await page.getByRole("button", { name: "命令片段", exact: true }).click();
+  await page.getByRole("button", { name: "填入命令 ls -la", exact: true }).click();
+  expect(await writes(page, replacementId)).toBe("");
+  await page.evaluate(() => (window as TestWindow).__releaseInputParser!());
+  await expect.poll(() => writes(page, replacementId)).toBe("PASTE_BEFORE_SNIPPETls -la");
+});
+
+test("deferred paste precedes newer input even while replacement output parsing is blocked", async ({ page }) => {
+  const pane = await openTerminal(page);
+  await pane.evaluate(element => {
+    const current = window as TestWindow;
+    const terminal = current.__testTerminals[element.getAttribute("data-session-id")!];
+    const parser = terminal.parser.registerCsiHandler({ prefix: "?", final: "y" }, () => {
+      parser.dispose();
+      current.__replacementParserBlocked = true;
+      return new Promise<boolean>(resolve => { current.__releaseReplacementParser = () => resolve(true); });
+    });
+    const internals = (window as any).__TAURI_INTERNALS__;
+    const invoke = internals.invoke;
+    internals.invoke = (command: string, args: Record<string, unknown>) => {
+      const result = invoke(command, args);
+      if (command === "ssh_connect") (window as any).__sshTest.output(args.sessionId, "\u001b[?778y");
+      return result;
+    };
+  });
+  const { replacementId } = await pasteDuringReconnect(page, pane, ["FIRST_PASTE"]);
+  await page.evaluate(() => (window as TestWindow).__releaseInputParser!());
+  await expect.poll(() => page.evaluate(() => (window as TestWindow).__replacementParserBlocked)).toBe(true);
+  await expect.poll(async () => (await terminalBuffer(pane)).disabled).toBe(false);
+  await expect.poll(() => writes(page, replacementId)).toBe("FIRST_PASTE");
+  await pane.locator("textarea").focus();
+  await page.keyboard.insertText("SECOND_INPUT");
+  await expect.poll(() => writes(page, replacementId)).toBe("FIRST_PASTESECOND_INPUT");
+  await page.evaluate(() => (window as TestWindow).__releaseReplacementParser!());
+});
+
+for (const action of ["disconnect", "reconnect", "close"] as const) {
+  test(`paste waiting for the reconnect parser barrier is cancelled on ${action}`, async ({ page }) => {
+    const pane = await openTerminal(page);
+    await pasteDuringReconnect(page, pane, ["CANCELLED_BARRIER_PASTE"]);
+    if (action === "close") {
+      await page.getByRole("button", { name: `关闭 ${host.name} 会话 1`, exact: true }).click();
+      await expect(page.locator(".terminal-emulator")).toHaveCount(0);
+    } else if (action === "reconnect") {
+      await pane.locator("textarea").press("Control+Shift+r");
+      await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(3);
+    } else {
+      await page.getByRole("button", { name: "连接信息", exact: true }).click();
+      await page.getByRole("dialog", { name: "连接信息", exact: true })
+        .getByRole("button", { name: "断开连接", exact: true }).click();
+      await expect(page.locator(".terminal-title")).toContainText("已断开");
+    }
+    await page.evaluate(async () => {
+      (window as TestWindow).__releaseInputParser!();
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+    });
+    expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+  });
+}
 
 test("output acknowledgement failure reports a connection error and disconnects its backend", async ({ page }) => {
   await openTerminal(page);

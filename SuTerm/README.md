@@ -1,6 +1,6 @@
 # SuTerm
 
-SuVenir 下独立维护的 SSH 桌面工作台，通过系统 OpenSSH 和 Windows ConPTY 提供真实交互式终端，支持主机管理、多会话与分屏。
+SuVenir 下独立维护的 SSH 桌面工作台，通过内置 OpenSSH 和 Windows ConPTY 提供真实交互式终端，支持主机管理、多会话与分屏。
 
 顶部标签栏承载已打开的终端，左侧连接面板提供本机与 config 主机、搜索、分组筛选和编辑入口，可随时收起。打开连接与激活标签后焦点进入对应终端，切换与收起面板保留连接及输出。标签支持方向键、Home/End 浏览，Enter/Space 激活；关闭后焦点返回当前标签，最后一个标签关闭后回到选择主机入口。终端支持分屏和按需展开的命令片段面板，连接信息通过侧边对话框查看。新版首次使用深色外观，之后保存用户选择的主题，Windows 标题栏跟随主题。
 
@@ -8,7 +8,7 @@ SuVenir 下独立维护的 SSH 桌面工作台，通过系统 OpenSSH 和 Window
 
 终端操作栏提供搜索、复制选中内容、粘贴和当前面板字号调整（10–24px，默认 14px）。搜索使用 xterm 官方扩展，支持上一项、下一项、区分大小写和正则表达式；输入错误的正则会提示原因。搜索期间后台输出不抢焦点，关闭后返回搜索所属面板。断线后底部提示条显示状态、原因和重连入口，历史输出仍可滚动、选择、复制与搜索。重连保留历史并读取最新主机配置，Windows 的“运行中”仍只表示 SSH 进程已启动。
 
-按钮和快捷键共用动作入口，并绑定目标面板。Ctrl+Shift+F 搜索，Enter / Shift+Enter 查找下一项 / 上一项，Esc 关闭搜索；Ctrl+C 有选择时复制，没有选择时发送中断，Ctrl+Shift+C 始终用于复制。Ctrl+Shift+V、Shift+Insert、系统粘贴和操作栏粘贴共用文本输入路径：规范换行，遵循远端 bracketed paste 模式；包含换行的内容先预览确认。粘贴绑定发起时的会话和连接，读取剪贴板或确认期间断线、重连或关闭会使旧请求失效。命令片段保持只填入、回车执行。
+按钮和快捷键共用动作入口，并绑定目标面板。Ctrl+Shift+F 搜索，Enter / Shift+Enter 查找下一项 / 上一项，Esc 关闭搜索；Ctrl+C 有选择时复制，没有选择时发送中断，Ctrl+Shift+C 始终用于复制。Ctrl+Shift+V、Shift+Insert、系统粘贴和操作栏粘贴共用文本输入路径：规范换行，遵循远端 bracketed paste 模式；包含换行的内容先预览确认。粘贴绑定发起时的会话和连接，重连解析屏障期间等待输入恢复；读取剪贴板、确认或等待期间断线、重连或关闭会使旧请求失效。鼠标跟踪同时接入文本与原始字节报文，沿用同一有序输入队列。命令片段保持只填入、回车执行。
 
 Ctrl++ / Ctrl+- 调整字号，Ctrl+0 重置；Ctrl+Shift+E 左右分屏，Ctrl+Shift+O 上下分屏，Ctrl+Shift+W 关闭当前面板并聚焦剩余终端，Ctrl+Shift+R 重连，Ctrl+Tab / Ctrl+Shift+Tab 切换标签，Ctrl+Shift+T 打开主机选择。表单、对话框和输入法组合输入期间保留对应控件的键盘行为。每个面板的字号随工作区保存，重置字号遵循“终端设置”中的默认字号。
 
@@ -16,7 +16,7 @@ Ctrl++ / Ctrl+- 调整字号，Ctrl+0 重置；Ctrl+Shift+E 左右分屏，Ctrl+
 
 工作区通过独立的版本化存档 `suterm.workspace.v1` 自动保存标签、分屏方向和比例、当前面板、面板字号、连接面板与命令片段的开关。重启后先恢复布局与主机引用，所有面板保持断开，由用户点击“重新连接”；重新连接读取最新主机配置与密钥设置。工作区不保存主机地址、密钥路径、密码、终端输出或远端任务。原有 `suterm.hosts.v1` 主机存档、通用密钥与主题存储保持兼容。
 
-主机已删除或静态扫描确认默认认证使用的 config 别名已失效时，对应面板保留位置并提示处理。扫描支持 `Match all` 下的 `Include`，遇到动态条件或检测范围受限时保留已保存别名的连接入口，由系统 OpenSSH 解析完整配置。恢复的面板提供“更换主机”，应用替代配置后仍保持断开，也可恢复原主机资料或修复 config 后重新检测。连接面板中的“最近连接”按最近发起连接的顺序保留最多 20 个引用，与“已打开”分别筛选，关闭标签不会移除最近记录，已不存在的主机不会作为可连接条目显示。
+主机已删除或静态扫描确认默认认证使用的 config 别名已失效时，对应面板保留位置并提示处理。扫描支持 `Match all` 下的 `Include`，遇到动态条件、方括号 Include 模式或其他检测范围限制时明确提示扫描不完整，保留已保存别名的连接入口，由 OpenSSH 解析完整配置。恢复的面板提供“更换主机”，应用替代配置后仍保持断开，也可恢复原主机资料或修复 config 后重新检测。连接面板中的“最近连接”按最近发起连接的顺序保留最多 20 个引用，与“已打开”分别筛选，关闭标签不会移除最近记录，已不存在的主机不会作为可连接条目显示。
 
 顶部“终端设置”保存默认字号（10–24px）、行距（1–2）和回滚行数（100–100000），应用到所有面板，无需重连。新会话使用默认值，已有面板也可单独调整字号。减少回滚行数会移除超过新上限的历史。
 
@@ -32,11 +32,11 @@ Windows 首次导航先显示本地深色启动引导，再打开内置工作台
 
 ### SSH 环境与密钥
 
-启动时自动检测当前用户的 `.ssh` 文件夹，Windows 默认位置为 `%USERPROFILE%\.ssh`。检测器识别 OpenSSH / PEM 私钥文件头并返回文件名与路径，同时从 `config` 的显式 `Host` 别名和 `Include` 文件中识别主机。列表提供地址、用户名、端口与私钥的静态预览，复杂 `Match` 条件会显示预览提示，连接时由系统 OpenSSH 解析完整规则。SSH 设置和连接面板可以重新检测，也可手动填写私钥的绝对路径或 `~/.ssh/...`。
+启动时自动检测当前用户的 `.ssh` 文件夹，Windows 默认位置为 `%USERPROFILE%\.ssh`。检测器识别 OpenSSH / PEM 私钥文件头并返回文件名与路径，同时从 `config` 的显式 `Host` 别名和 `Include` 文件中识别主机。列表提供地址、用户名、端口与私钥的静态预览，复杂 `Match` 条件会显示预览提示，连接时由 OpenSSH 解析完整规则。SSH 设置和连接面板可以重新检测，也可手动填写私钥的绝对路径或 `~/.ssh/...`。
 
 config 主机默认遵循原有别名，保留 `HostName`、`User`、`Port`、`IdentityFile` 和 `ProxyJump` 等设置。保存到本机后可以选择“使用表单参数”并修改地址、用户名和端口。自动发现列表与本机存档分别管理，本机同别名配置优先显示。扫描以配置文本解析完成，`Match exec` 等命令在用户实际建立 SSH 连接时由 OpenSSH 处理。
 
-- **自动检测 .ssh** 使用系统 OpenSSH 的配置、默认私钥和 SSH Agent，并按服务器要求提示认证。旧主机存档默认采用此方式。
+- **自动检测 .ssh** 使用 OpenSSH 的配置、默认私钥和 SSH Agent，并按服务器要求提示认证。旧主机存档默认采用此方式。
 - **通用密钥** 使用“SSH 设置”中保存的一把私钥，供所有选择该方式的主机复用。
 - **专用密钥** 使用当前主机单独保存的私钥路径。
 
@@ -59,6 +59,8 @@ config 主机默认遵循原有别名，保留 `HostName`、`User`、`Port`、`I
 - `src/workspace-storage.ts` 校验并读写独立的版本化工作区，仅持久化布局、主机引用与显示设置；`src/use-workspace-storage.ts` 串行保存、取消过期请求并暂停冲突或失败的写入。
 - `src/terminal-actions.ts` 定义统一动作、快捷键和粘贴文本规则；`src/TerminalTools.tsx` 组合 SuKit 控件显示终端操作栏与搜索条。`session-runtime.ts` 提供面板级搜索、选择复制、粘贴和字号操作，搜索使用固定版本 `@xterm/addon-search` 0.16.0，兼容 xterm 6。
 - `src-tauri/` 负责 Windows 桌面宿主、OpenSSH 进程、私钥检测及 ConPTY 输入输出，程序名为 `suterm.exe`。
+- Windows x64 内置 OpenSSH 10.0p2 字节输入扩展，`src-tauri/src/ssh_engine.rs` 将运行文件与许可嵌入应用，在每个会话的临时目录中解出并随会话清理。文本与二进制输入通过可逆的本地编码穿过 ConPTY，OpenSSH 在认证读取和终端读取入口还原原文与原始字节，继续使用原有配置、Agent、密钥、主机信任与尺寸同步路径。客户端保留原 Windows OpenSSH 8.6 已允许的 RSA-SHA1、SHA1-MAC 默认算法及可显式配置的 DSA 能力，用户的算法配置继续优先。
+- `vendor/openssh-byte-input/` 保存定版运行文件、上游版本与校验信息和第三方许可。`patches/openssh-byte-input.patch` 保存对应源码补丁，`tools/build-openssh.ps1` 从校验过的固定上游源码、LibreSSL 与 zlib 依赖重建该运行包，构建材料位于 `src-tauri/target/openssh-build/`。普通桌面构建直接使用已固定的运行包。
 - 桌面 CSP 保留 `style-src 'self' 'unsafe-inline'`，仅对 `style-src` 停用 Tauri 自动 nonce 改写，允许 xterm 动态生成等宽字形、字号和选区样式；其他指令继续使用 Tauri 的 CSP 处理。
 - `vendor/` 固定使用 `@mono-ui/core` 0.4.16 发布包与校验元数据，版本身份见 `ui-system.json`。本次显式升级接入 Dialog/Tooltip 的鼠标与键盘焦点修复，以及 SelectField 的表单行为修复。
 - 通用控件从 `@mono-ui/core` 的公开入口复用，终端由 xterm.js 渲染。
@@ -68,7 +70,7 @@ config 主机默认遵循原有别名，保留 `HostName`、`User`、`Port`、`I
 
 ## 运行与检查
 
-以下命令在本目录执行。需要 Node.js >= 22.12，桌面构建还需要 Rust/MSVC、Windows SDK 与 WebView2。运行 SSH 需要 Windows OpenSSH 客户端，可在 Windows 可选功能中安装。
+以下命令在本目录执行。需要 Node.js >= 22.12，Windows x64 桌面构建还需要 Rust/MSVC、Windows SDK 与 WebView2。Windows SSH 运行文件已随应用嵌入。
 
 ```powershell
 npm ci
@@ -88,6 +90,8 @@ npm run desktop:build
 `verify` 执行主机存档、config 主机合并、认证与工作区模型测试、TypeScript 检查和前端生产构建。`test:e2e` 在隔离的 5187 端口启动 Vite，以合成数据与测试内 IPC 传输夹具验证存档保护、多标签并发、config 自动发现、密钥表单、启动失败反馈、会话生命周期、终端输入输出和尺寸同步，并覆盖固定组件包、主题切换及最小窗口（920×620）。工作台回归覆盖标签激活与关闭焦点、键盘浏览和溢出、后台输出期间的搜索与编辑焦点、连接面板收起，以及关闭分屏标签清理全部所属连接。运行时回归还验证 StrictMode、真实组件重挂载、隐藏和布局切换复用终端与连接，以及连接启动或写入期间关闭后的队列取消。首次缺少浏览器时执行 `npx playwright install chromium`。Rust 测试验证 config 解析、密钥检测、认证参数与后端会话逻辑。
 
 `desktop:dev` 启动桌面开发窗口。`desktop:build` 生成 `src-tauri/target/release/suterm.exe`，仅生成 EXE。需要 NSIS 安装包时另执行 `npm run desktop:bundle`。
+
+原生 SSH 回归在 Windows 执行。先在测试 Python 环境安装 `tests/native/requirements.txt` 中的依赖，再运行 `npm run test:native`。测试使用内置 OpenSSH、真实 ConPTY、回环 SSH 服务和显式指定的合成配置与信任文件，覆盖认证、Unicode、原始鼠标字节与尺寸同步，输出位于 `.local/native-results/`。
 
 分屏回归使用合成 SSH IPC 验证双向嵌套、每标签独立比例、拖动与键盘调整、面板跨标签移动、拆分与关闭归并，并检查终端 DOM、xterm 实例、连接身份、持续输出、输入归属和 ACK。最小窗口检查覆盖新增限制与已有面板的滚动访问。
 
