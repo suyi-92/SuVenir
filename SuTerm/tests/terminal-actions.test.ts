@@ -50,7 +50,7 @@ test("font shortcuts support plus and equal layouts without consuming shifted sh
 
 test("IME, AltGraph and unrelated modifier combinations never invoke actions", () => {
   for (const modifiers of [
-    { isComposing: true }, { altKey: true }, { metaKey: true },
+    { isComposing: true }, { keyCode: 229 }, { altKey: true }, { metaKey: true },
     { getModifierState: (modifier: string) => modifier === "AltGraph" },
   ]) {
     assert.equal(resolveTerminalShortcut(key("F", { shiftKey: true, ...modifiers })), null);

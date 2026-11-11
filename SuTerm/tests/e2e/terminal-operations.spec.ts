@@ -175,6 +175,90 @@ test("search supports case sensitivity, regular expressions and invalid expressi
   expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
 });
 
+test("IME composition keeps terminal shortcuts inactive and commits its text once", async ({ page }) => {
+  const { pane, backendId } = await openTerminal(page);
+  const input = pane.locator("textarea");
+  await input.focus();
+  await input.evaluate(element => {
+    element.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    // Some IME events omit isComposing. Let xterm process them before applying
+    // any workspace action, including after compositionend with keyCode 229.
+    for (const key of ["w", "e", "f"]) {
+      element.dispatchEvent(new KeyboardEvent("keydown", {
+        key, ctrlKey: true, shiftKey: true, keyCode: 229,
+        bubbles: true, cancelable: true, isComposing: false,
+      }));
+    }
+    element.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "f", ctrlKey: true, shiftKey: true,
+      bubbles: true, cancelable: true, isComposing: false,
+    }));
+    element.value = "中文输入";
+    element.dispatchEvent(new CompositionEvent("compositionupdate", { data: element.value, bubbles: true }));
+    element.dispatchEvent(new CompositionEvent("compositionend", { data: element.value, bubbles: true }));
+    element.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "w", ctrlKey: true, shiftKey: true, keyCode: 229,
+      bubbles: true, cancelable: true, isComposing: false,
+    }));
+  });
+  await expect(page.locator(".terminal-emulator")).toHaveCount(1);
+  await expect(page.getByRole("textbox", { name: "搜索终端", exact: true })).toHaveCount(0);
+  await expect(input).toBeFocused();
+  await expect.poll(() => writes(page, backendId)).toBe("中文输入");
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
+
+  // A blur can interrupt composition without compositionend. Refocusing the
+  // terminal must restore its normal shortcut behavior.
+  await input.dispatchEvent("compositionstart", { bubbles: true });
+  await page.getByRole("button", { name: "搜索终端", exact: true }).click();
+  const search = page.getByRole("textbox", { name: "搜索终端", exact: true });
+  await search.press("Escape");
+  await expect(input).toBeFocused();
+  await input.press("Control+Shift+f");
+  await expect(search).toBeFocused();
+});
+
+test("IME confirmation and cancellation keys leave terminal search open and focused", async ({ page }) => {
+  const { pane, backendId } = await openTerminal(page);
+  await outputSsh(page, backendId, "\r\nFIRST_NEEDLE\r\nSECOND_NEEDLE\r\n");
+  await expect.poll(() => bufferText(pane)).toContain("SECOND_NEEDLE");
+  await page.getByRole("button", { name: "搜索终端", exact: true }).click();
+  const search = page.getByRole("textbox", { name: "搜索终端", exact: true });
+  await search.fill("NEEDLE");
+  await expect.poll(() => selection(pane)).toBe("NEEDLE");
+  const selectedRow = () => pane.evaluate(element =>
+    (window as OperationsWindow).__operationsTerminals[element.getAttribute("data-session-id")!].getSelectionPosition()?.start.y);
+  const originalRow = await selectedRow();
+  const prevented = await search.evaluate(element => {
+    const results: boolean[] = [];
+    const keydown = (key: string, keyCode = 0) => {
+      const event = new KeyboardEvent("keydown", { key, keyCode, bubbles: true, cancelable: true, isComposing: false });
+      element.dispatchEvent(event);
+      results.push(event.defaultPrevented);
+    };
+    element.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    keydown("Enter");
+    keydown("Escape");
+    element.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+    keydown("Enter", 229);
+    keydown("Escape", 229);
+    return results;
+  });
+  expect(prevented).toEqual([false, false, false, false]);
+  await expect(search).toBeFocused();
+  expect(await selectedRow()).toBe(originalRow);
+  await search.press("Enter");
+  await expect.poll(selectedRow).not.toBe(originalRow);
+
+  await search.dispatchEvent("compositionstart", { bubbles: true });
+  await page.getByRole("button", { name: "下一项", exact: true }).click();
+  await search.focus();
+  await search.press("Escape");
+  await expect(search).toHaveCount(0);
+  await expect(pane.locator("textarea")).toBeFocused();
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+});
+
 test("Ctrl-C copies selected text once and sends interrupt only with no selection", async ({ page }) => {
   const { pane, backendId } = await openTerminal(page);
   await outputSsh(page, backendId, "\r\nCOPY_SELECTION\r\n");

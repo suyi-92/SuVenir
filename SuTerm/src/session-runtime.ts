@@ -34,7 +34,9 @@ interface ConnectionAttempt {
   decoder: TextDecoder;
   started: Promise<void>;
   writeQueue: Promise<void>;
-  resizeQueue: Promise<void>;
+  resizing: boolean;
+  pendingResize: { cols: number; rows: number } | null;
+  lastResize: { cols: number; rows: number };
   disposed: boolean;
   ended: boolean;
 }
@@ -61,6 +63,7 @@ export class SessionRuntime {
   private selectionFrame = 0;
   private selecting = false;
   private columnSelection = false;
+  private composing = false;
   private focusCallback: (() => void) | null = null;
   private attachment: object | null = null;
   private lastSnippetId: string | null = null;
@@ -131,6 +134,7 @@ export class SessionRuntime {
     this.terminal.loadAddon(this.fitAddon);
     this.terminal.loadAddon(this.searchAddon);
     this.terminal.attachCustomKeyEventHandler((event) => {
+      if (this.composing) return true;
       const action = resolveTerminalShortcut(event, this.terminal.hasSelection());
       if (!action) return true;
       event.preventDefault();
@@ -144,6 +148,9 @@ export class SessionRuntime {
       this.send(data);
     });
     this.element.addEventListener("focusin", this.onFocus);
+    this.element.addEventListener("compositionstart", this.beginComposition);
+    this.element.addEventListener("compositionend", this.endComposition);
+    this.element.addEventListener("focusout", this.endComposition);
     this.element.addEventListener("mousedown", this.beginSelection, true);
     this.element.addEventListener("paste", this.onPaste, true);
     this.element.ownerDocument.addEventListener("mouseup", this.endSelection);
@@ -275,6 +282,7 @@ export class SessionRuntime {
       if (this.attachment !== attachment) return;
       this.attachment = null;
       this.focusCallback = null;
+      this.composing = false;
       this.element.remove();
     };
   }
@@ -322,7 +330,10 @@ export class SessionRuntime {
       decoder: new TextDecoder(),
       started: Promise.resolve(),
       writeQueue: Promise.resolve(),
-      resizeQueue: Promise.resolve(),
+      resizing: false,
+      pendingResize: null,
+      // ssh_connect already creates the PTY with these dimensions.
+      lastResize: { cols: this.terminal.cols, rows: this.terminal.rows },
       disposed: false,
       ended: false,
     };
@@ -392,6 +403,9 @@ export class SessionRuntime {
     cancelAnimationFrame(this.selectionFrame);
     this.observer.disconnect();
     this.element.removeEventListener("focusin", this.onFocus);
+    this.element.removeEventListener("compositionstart", this.beginComposition);
+    this.element.removeEventListener("compositionend", this.endComposition);
+    this.element.removeEventListener("focusout", this.endComposition);
     this.element.removeEventListener("mousedown", this.beginSelection, true);
     this.element.removeEventListener("paste", this.onPaste, true);
     this.element.ownerDocument.removeEventListener("mouseup", this.endSelection);
@@ -462,12 +476,26 @@ export class SessionRuntime {
     }).catch((error: unknown) => this.fail(connection, error));
   }
 
-  private resize(connection: ConnectionAttempt): void {
+  private async resize(connection: ConnectionAttempt): Promise<void> {
     const { cols, rows } = this.terminal;
-    connection.resizeQueue = connection.resizeQueue.then(async () => {
+    // A slow IPC call needs only the latest size after the in-flight resize.
+    connection.pendingResize = { cols, rows };
+    if (connection.resizing) return;
+    connection.resizing = true;
+    try {
       await connection.started;
-      if (this.isCurrent(connection)) await resizeSsh(connection.backendId, cols, rows);
-    }).catch((error: unknown) => this.fail(connection, error));
+      while (this.isCurrent(connection) && connection.pendingResize) {
+        const size = connection.pendingResize;
+        connection.pendingResize = null;
+        if (size.cols === connection.lastResize.cols && size.rows === connection.lastResize.rows) continue;
+        await resizeSsh(connection.backendId, size.cols, size.rows);
+        connection.lastResize = size;
+      }
+    } catch (error: unknown) {
+      this.fail(connection, error);
+    } finally {
+      connection.resizing = false;
+    }
   }
 
   private fit = (): void => {
@@ -476,6 +504,10 @@ export class SessionRuntime {
   };
 
   private onFocus = (): void => this.focusCallback?.();
+
+  private beginComposition = (): void => { this.composing = true; };
+
+  private endComposition = (): void => { this.composing = false; };
 
   private onPaste = (event: ClipboardEvent): void => {
     event.preventDefault();

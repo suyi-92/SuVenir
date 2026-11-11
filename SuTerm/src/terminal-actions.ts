@@ -20,6 +20,7 @@ export interface TerminalShortcutEvent {
   altKey: boolean;
   shiftKey: boolean;
   isComposing?: boolean;
+  keyCode?: number;
   getModifierState?: (key: string) => boolean;
 }
 
@@ -39,7 +40,7 @@ export function resolveTerminalShortcut(
   event: TerminalShortcutEvent,
   hasSelection = false,
 ): TerminalAction | null {
-  if (event.isComposing || event.altKey || event.getModifierState?.("AltGraph")
+  if (event.isComposing || event.keyCode === 229 || event.altKey || event.getModifierState?.("AltGraph")
     || event.key === "Process" || event.key === "Dead") return null;
   const key = event.key.toLowerCase();
   if (!event.ctrlKey && !event.metaKey) {

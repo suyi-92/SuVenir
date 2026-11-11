@@ -35,6 +35,7 @@ export function TerminalSearch({ runtime, focusRequest, onClose }: { runtime: Se
   const [regex, setRegex] = useState(false);
   const [feedback, setFeedback] = useState("");
   const input = useRef<HTMLDivElement>(null);
+  const composing = useRef(false);
 
   function find(direction: "next" | "previous" = "next") {
     if (!query) { runtime.clearSearch(); setFeedback(""); return; }
@@ -53,8 +54,11 @@ export function TerminalSearch({ runtime, focusRequest, onClose }: { runtime: Se
 
   return (
     <div className="terminal-search" data-terminal-search role="search" aria-label={`${runtime.getSnapshot().host.name} 终端搜索`}
+      onCompositionStart={() => { composing.current = true; }}
+      onCompositionEnd={() => { composing.current = false; }}
+      onBlur={() => { composing.current = false; }}
       onKeyDown={event => {
-        if (event.nativeEvent.isComposing) return;
+        if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
         if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); onClose(); }
         if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
           event.preventDefault();

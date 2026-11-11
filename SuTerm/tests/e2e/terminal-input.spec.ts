@@ -60,6 +60,21 @@ async function writes(page: Page, sessionId: string) {
   return (await sshCalls(page, "ssh_write")).filter(call => call.args.sessionId === sessionId).map(call => call.args.data).join("");
 }
 
+async function holdResize(page: Page) {
+  await page.evaluate(() => {
+    const internals = (window as any).__TAURI_INTERNALS__;
+    const invoke = internals.invoke;
+    let held = true;
+    let release = () => {};
+    internals.invoke = async (command: string, args: Record<string, unknown>) => {
+      const result = await invoke(command, args);
+      if (command === "ssh_resize" && held) await new Promise<void>(resolve => { release = resolve; });
+      return result;
+    };
+    (window as any).__releaseHeldResize = () => { held = false; release(); };
+  });
+}
+
 test("terminal forwards Unicode, escape sequences and Ctrl-C to SSH without local command parsing", async ({ page }) => {
   const pane = await openTerminal(page);
   const backendId = await activeBackendId(page);
@@ -217,6 +232,74 @@ test("window resize and splitting send current terminal dimensions to the correc
   await expect.poll(async () => (await sshCalls(page, "ssh_connect")).some(call => call.args.sessionId !== backendId)).toBe(true);
 });
 
+test("slow PTY resize keeps only the latest dimensions and skips unchanged sizes", async ({ page }) => {
+  const pane = await openTerminal(page);
+  const backendId = await activeBackendId(page);
+  await expect.poll(async () => (await sshCalls(page, "ssh_resize")).length).toBeGreaterThan(0);
+  const baseline = (await sshCalls(page, "ssh_resize")).length;
+  await holdResize(page);
+  await page.setViewportSize({ width: 1240, height: 880 });
+  await expect.poll(async () => (await sshCalls(page, "ssh_resize")).length).toBe(baseline + 1);
+  for (const width of [1160, 1080, 1000, 960]) {
+    const before = (await terminalBuffer(pane)).cols;
+    await page.setViewportSize({ width, height: 880 });
+    await expect.poll(async () => (await terminalBuffer(pane)).cols).toBeLessThan(before);
+  }
+  expect((await sshCalls(page, "ssh_resize")).length).toBe(baseline + 1);
+  const final = await terminalBuffer(pane);
+  await page.evaluate(() => (window as any).__releaseHeldResize());
+  await expect.poll(async () => (await sshCalls(page, "ssh_resize")).slice(baseline)
+    .map(call => ({ cols: call.args.cols, rows: call.args.rows }))).toHaveLength(2);
+  const calls = (await sshCalls(page, "ssh_resize")).slice(baseline);
+  expect(calls.at(-1)!.args).toEqual({ sessionId: backendId, cols: final.cols, rows: final.rows });
+  await page.setViewportSize({ width: 961, height: 881 });
+  await page.evaluate(async () => {
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+  });
+  expect({ cols: (await terminalBuffer(pane)).cols, rows: (await terminalBuffer(pane)).rows })
+    .toEqual({ cols: final.cols, rows: final.rows });
+  expect((await sshCalls(page, "ssh_resize")).length).toBe(baseline + 2);
+});
+
+for (const action of ["close", "reconnect"] as const) {
+  test(`${action} cancels obsolete dimensions while a PTY resize is pending`, async ({ page }) => {
+    const pane = await openTerminal(page);
+    const backendId = await activeBackendId(page);
+    await expect.poll(async () => (await sshCalls(page, "ssh_resize")).length).toBeGreaterThan(0);
+    const baseline = (await sshCalls(page, "ssh_resize")).filter(call => call.args.sessionId === backendId).length;
+    await holdResize(page);
+    await page.setViewportSize({ width: 1200, height: 880 });
+    await expect.poll(async () => (await sshCalls(page, "ssh_resize"))
+      .filter(call => call.args.sessionId === backendId).length).toBe(baseline + 1);
+    const firstCols = (await terminalBuffer(pane)).cols;
+    await page.setViewportSize({ width: 960, height: 620 });
+    await expect.poll(async () => (await terminalBuffer(pane)).cols).toBeLessThan(firstCols);
+    if (action === "close") {
+      await page.getByRole("button", { name: `关闭 ${host.name} 会话 1`, exact: true }).click();
+      await expect(page.locator(".terminal-emulator")).toHaveCount(0);
+    } else {
+      await pane.locator("textarea").focus();
+      await pane.locator("textarea").press("Control+Shift+r");
+      await expect.poll(() => activeBackendId(page)).not.toBe(backendId);
+      await expect(page.locator(".terminal-title")).toContainText("已连接");
+    }
+    await page.evaluate(async () => {
+      (window as any).__releaseHeldResize();
+      await new Promise(requestAnimationFrame);
+      await new Promise(requestAnimationFrame);
+    });
+    expect((await sshCalls(page, "ssh_resize")).filter(call => call.args.sessionId === backendId)).toHaveLength(baseline + 1);
+    if (action === "reconnect") {
+      const newId = await activeBackendId(page);
+      const connection = (await sshCalls(page, "ssh_connect")).find(call => call.args.sessionId === newId)!;
+      const lastResize = (await sshCalls(page, "ssh_resize")).filter(call => call.args.sessionId === newId).at(-1);
+      const current = await terminalBuffer(pane);
+      expect(lastResize?.args ?? connection.args).toMatchObject({ cols: current.cols, rows: current.rows });
+    }
+  });
+}
+
 test("authentication prompts accept input while the connection is still pending", async ({ page }) => {
   const pane = await openTerminal(page, false);
   const backendId = await activeBackendId(page);
@@ -332,6 +415,7 @@ test("closing during backend startup cancels queued input and cleans up the late
   await emitSsh(page, backendId, { type: "status", status: "connected" });
   await outputSsh(page, backendId, "LATE_OUTPUT_AFTER_CLOSE");
   expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+  expect(await sshCalls(page, "ssh_resize")).toHaveLength(0);
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
   expect(errors).toEqual([]);
 });
