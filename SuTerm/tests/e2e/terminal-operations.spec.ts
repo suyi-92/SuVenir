@@ -297,6 +297,12 @@ test("disconnected history remains searchable, selectable and copyable without c
   await expect.poll(() => selection(pane)).toBe("DISCONNECTED_HISTORY");
   await search.press("Escape");
   await selectText(pane, "DISCONNECTED_HISTORY");
+  await page.evaluate(async () => {
+    await new Promise(requestAnimationFrame);
+    await new Promise(requestAnimationFrame);
+  });
+  await expect.poll(() => selection(pane)).toBe("DISCONNECTED_HISTORY");
+  await expect(pane.locator("textarea")).toBeFocused();
   await pane.locator("textarea").press("Control+c");
   await expect.poll(() => page.evaluate(() => (window as OperationsWindow).__operationsClipboard.text))
     .toBe("DISCONNECTED_HISTORY");

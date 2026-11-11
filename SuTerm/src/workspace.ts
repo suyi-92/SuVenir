@@ -30,6 +30,10 @@ export interface Workspace {
 export const MIN_PANE_WIDTH = 240;
 export const MIN_PANE_HEIGHT = 140;
 export const SPLIT_GAP = 6;
+export const MAX_WORKSPACE_TABS = 50;
+export const MAX_WORKSPACE_PANES = 200;
+export const MAX_WORKSPACE_DEPTH = 20;
+export const MAX_WORKSPACE_PANE_NUMBER = 100_000;
 
 interface LayoutRect {
   x: number;
@@ -64,6 +68,17 @@ export function workspacePanes(workspace: Workspace): WorkspacePane[] {
   return workspace.tabs.flatMap(tab => panesInNode(tab.root));
 }
 
+export function workspaceWithinLimits(workspace: Workspace): boolean {
+  if (workspace.tabs.length > MAX_WORKSPACE_TABS) return false;
+  let panes = 0;
+  function withinLimits(node: SplitNode, depth: number): boolean {
+    if (depth > MAX_WORKSPACE_DEPTH) return false;
+    if (node.type === "pane") return ++panes <= MAX_WORKSPACE_PANES;
+    return node.children.every(child => withinLimits(child, depth + 1));
+  }
+  return workspace.tabs.every(tab => withinLimits(tab.root, 0));
+}
+
 export function activeWorkspaceTab(workspace: Workspace): WorkspaceTab | undefined {
   return workspace.tabs.find(tab => tab.id === workspace.activeTabId);
 }
@@ -73,10 +88,11 @@ export function openWorkspaceTab(workspace: Workspace, tabId: string, pane: Work
     || workspacePanes(workspace).some(item => item.id === pane.id || item.sessionId === pane.sessionId)) {
     return workspace;
   }
-  return {
+  const next: Workspace = {
     tabs: [...workspace.tabs, { id: tabId, root: { type: "pane", pane }, activePaneId: pane.id }],
     activeTabId: tabId,
   };
+  return workspaceWithinLimits(next) ? next : workspace;
 }
 
 export function selectWorkspaceSession(workspace: Workspace, sessionId: string): Workspace {
@@ -159,13 +175,14 @@ export function splitWorkspacePane(
   if (!target || panes.some(item => item.id === pane.id || item.sessionId === pane.sessionId)
     || workspace.tabs.some(tab => hasSplitId(tab.root, splitId))) return workspace;
   const tab = workspace.tabs.find(item => panesInNode(item.root).some(item => item.id === target.id))!;
-  return {
+  const next: Workspace = {
     ...workspace,
     activeTabId: tab.id,
     tabs: workspace.tabs.map(item => item.id === tab.id
       ? { ...item, root: splitPane(item.root, target.id, pane, splitId, direction), activePaneId: pane.id }
       : item),
   };
+  return workspaceWithinLimits(next) ? next : workspace;
 }
 
 // Moving a pane changes layout ownership while preserving its logical session.
@@ -183,6 +200,7 @@ export function pairWorkspaceSessions(
   if (!primary || !secondary || workspace.tabs.some(tab => hasSplitId(tab.root, splitId))) return workspace;
   const detached = closeWorkspaceSession(workspace, secondaryId);
   const paired = splitWorkspacePane(detached, primaryId, secondary, splitId, direction);
+  if (paired === detached) return workspace;
   return selectWorkspaceSession(paired, primaryId);
 }
 
@@ -191,7 +209,9 @@ export function detachWorkspaceSession(workspace: Workspace, sessionId: string, 
   if (!source || workspace.tabs.some(tab => tab.id === newTabId)) return workspace;
   if (source.root.type === "pane") return selectWorkspaceSession(workspace, sessionId);
   const pane = panesInNode(source.root).find(item => item.sessionId === sessionId)!;
-  return openWorkspaceTab(closeWorkspaceSession(workspace, sessionId), newTabId, pane);
+  const detached = closeWorkspaceSession(workspace, sessionId);
+  const next = openWorkspaceTab(detached, newTabId, pane);
+  return next === detached ? workspace : next;
 }
 
 function resizeNode(node: SplitNode, splitId: string, ratio: number): SplitNode {
@@ -280,8 +300,9 @@ export function separateWorkspaceTab(workspace: Workspace, newTabIds: readonly s
     root: { type: "pane" as const, pane },
     activePaneId: pane.id,
   }));
-  return {
+  const next: Workspace = {
     tabs: workspace.tabs.flatMap(item => item.id === tab.id ? tabs : [item]),
     activeTabId: tabs.find(item => item.activePaneId === tab.activePaneId)!.id,
   };
+  return workspaceWithinLimits(next) ? next : workspace;
 }

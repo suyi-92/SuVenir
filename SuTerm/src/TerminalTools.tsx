@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button, IconButton, TextField, Tooltip } from "@mono-ui/core";
 import type { SessionRuntime } from "./session-runtime";
 import type { TerminalAction } from "./terminal-actions";
@@ -42,7 +42,7 @@ export function TerminalSearch({ runtime, focusRequest, onClose }: { runtime: Se
     setFeedback(result.error ?? (result.found ? "已找到匹配" : "未找到匹配"));
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     return () => runtime.clearSearch();
   }, [runtime]);
   useEffect(() => {

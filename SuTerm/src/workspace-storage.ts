@@ -1,4 +1,12 @@
-import { createWorkspace, type SplitNode, type Workspace } from "./workspace.ts";
+import {
+  createWorkspace,
+  MAX_WORKSPACE_DEPTH,
+  MAX_WORKSPACE_PANES,
+  MAX_WORKSPACE_PANE_NUMBER,
+  MAX_WORKSPACE_TABS,
+  type SplitNode,
+  type Workspace,
+} from "./workspace.ts";
 
 export const workspaceStorageKey = "suterm.workspace.v1";
 export const MAX_RECENT_HOSTS = 20;
@@ -106,8 +114,8 @@ function isWorkspaceDocument(value: unknown): value is WorkspaceDocument {
   if (!record(value) || !keys(value, ["version", "workspace", "sessions", "recentHostIds", "terminalSettings", "preferences"])
     || value.version !== 1 || !record(value.workspace)
     || !keys(value.workspace, ["tabs", "activeTabId"])
-    || !Array.isArray(value.workspace.tabs) || value.workspace.tabs.length > 50
-    || !Array.isArray(value.sessions) || value.sessions.length > 200
+    || !Array.isArray(value.workspace.tabs) || value.workspace.tabs.length > MAX_WORKSPACE_TABS
+    || !Array.isArray(value.sessions) || value.sessions.length > MAX_WORKSPACE_PANES
     || !Array.isArray(value.recentHostIds) || value.recentHostIds.length > MAX_RECENT_HOSTS
     || !value.recentHostIds.every(hostReference)
     || new Set(value.recentHostIds).size !== value.recentHostIds.length
@@ -124,13 +132,13 @@ function isWorkspaceDocument(value: unknown): value is WorkspaceDocument {
     return true;
   }
   function node(input: unknown, paneIds: Set<string>, depth: number): boolean {
-    if (depth > 20 || !record(input)) return false;
+    if (depth > MAX_WORKSPACE_DEPTH || !record(input)) return false;
     if (input.type === "pane") {
       if (!keys(input, ["type", "pane"]) || !record(input.pane)
         || !keys(input.pane, ["id", "sessionId", "number"])
         || !identity(input.pane.id) || !identity(input.pane.sessionId)
         || !Number.isSafeInteger(input.pane.number) || Number(input.pane.number) < 1
-        || Number(input.pane.number) > 100_000 || ++paneCount > 200) return false;
+        || Number(input.pane.number) > MAX_WORKSPACE_PANE_NUMBER || ++paneCount > MAX_WORKSPACE_PANES) return false;
       paneIds.add(input.pane.id);
       sessionIds.add(input.pane.sessionId);
       return true;

@@ -1,6 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 import { mkdir, readFile } from "node:fs/promises";
 import type { Terminal } from "@xterm/xterm";
+import { createWorkspaceDocument, defaultTerminalSettings } from "../../src/workspace-storage";
+import { createWorkspace, MAX_WORKSPACE_PANE_NUMBER, MAX_WORKSPACE_TABS, openWorkspaceTab, splitWorkspacePane, workspacePanes } from "../../src/workspace";
 import { installSshMock, outputSsh, setConnectionPanelOpen, sshCalls } from "./ssh-fixture";
 
 const workspaceKey = "suterm.workspace.v1";
@@ -377,4 +379,63 @@ test("restored actions remain inside a minimum-width split pane at the minimum w
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
   await mkdir(".local/round5-restore", { recursive: true });
   await page.screenshot({ path: ".local/round5-restore/restored-minimum.png", fullPage: true });
+});
+
+test("capacity failures preserve saved layout and create no connections until a tab is freed", async ({ page }) => {
+  let workspace = createWorkspace();
+  for (let index = 0; index < MAX_WORKSPACE_TABS; index++) {
+    workspace = openWorkspaceTab(workspace, `capacity-tab-${index}`, {
+      id: `capacity-pane-${index}`, sessionId: `capacity-session-${index}`, number: index + 1,
+    });
+  }
+  workspace = splitWorkspacePane(workspace, "capacity-session-0", {
+    id: "capacity-pane-extra", sessionId: "capacity-session-extra", number: MAX_WORKSPACE_TABS + 1,
+  }, "capacity-split");
+  const document = createWorkspaceDocument(workspace, workspacePanes(workspace).map(pane => ({
+    sessionId: pane.sessionId, host, fontSize: defaultTerminalSettings.fontSize,
+  })), [], defaultTerminalSettings, { connectionsOpen: true, commandsOpen: false });
+  await seed(page, JSON.stringify(document));
+  await expect(page.locator(".terminal-emulator")).toHaveCount(MAX_WORKSPACE_TABS + 1);
+  const before = await storedWorkspace(page);
+
+  await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
+  await expect(page.getByText("布局已达到工作区存档的容量上限，请关闭部分标签或减少分屏后重试。", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "退出分屏", exact: true }).click();
+  await page.getByRole("button", { name: `操作 ${host.name} 会话 1`, exact: true }).click();
+  const actions = page.getByRole("dialog", { name: "面板操作", exact: true });
+  await actions.getByRole("button", { name: "移至独立标签", exact: true }).click();
+  await expect(actions).toContainText("布局已达到工作区存档的容量上限");
+  await actions.getByRole("button", { name: "关闭", exact: true }).click();
+  expect(await storedWorkspace(page)).toEqual(before);
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
+  expect(await sshCalls(page, "ssh_disconnect")).toHaveLength(0);
+  await expect(page.getByText("工作区保存已暂停", { exact: true })).toHaveCount(0);
+
+  await page.getByRole("button", { name: `关闭 ${host.name} 会话 ${MAX_WORKSPACE_TABS}`, exact: true }).click();
+  await expect.poll(async () => (await storedWorkspace(page))?.workspace.tabs.length).toBe(MAX_WORKSPACE_TABS - 1);
+  await openHost(page);
+  await expect.poll(async () => (await storedWorkspace(page))?.workspace.tabs.length).toBe(MAX_WORKSPACE_TABS);
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
+  await expect(page.getByText("工作区保存已暂停", { exact: true })).toHaveCount(0);
+});
+
+test("restored maximum session numbers allow new tabs and splits to remain writable", async ({ page }) => {
+  const workspace = openWorkspaceTab(createWorkspace(), "number-limit-tab", {
+    id: "number-limit-pane", sessionId: "number-limit-session", number: MAX_WORKSPACE_PANE_NUMBER,
+  });
+  const document = createWorkspaceDocument(workspace, [{
+    sessionId: "number-limit-session", host, fontSize: defaultTerminalSettings.fontSize,
+  }], [], defaultTerminalSettings, { connectionsOpen: true, commandsOpen: false });
+  await seed(page, JSON.stringify(document));
+  await openHost(page);
+  await expect.poll(async () => (await storedWorkspace(page))?.workspace.tabs.length).toBe(2);
+  await setConnectionPanelOpen(page, false);
+  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await expect.poll(async () => (await storedWorkspace(page))?.sessions.length).toBe(3);
+  const saved = await storedWorkspace(page);
+  const split = saved.workspace.tabs[1].root;
+  expect(split.children.map((child: any) => child.pane.number)).toEqual([1, 2]);
+  expect(saved.workspace.tabs[0].root.pane.number).toBe(MAX_WORKSPACE_PANE_NUMBER);
+  await expect(page.getByText("工作区保存已暂停", { exact: true })).toHaveCount(0);
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(2);
 });

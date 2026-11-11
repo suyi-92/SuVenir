@@ -14,6 +14,7 @@ import {
 } from "../src/workspace-storage.ts";
 import {
   createWorkspace,
+  MAX_WORKSPACE_TABS,
   openWorkspaceTab,
   resizeWorkspaceSplit,
   splitWorkspacePane,
@@ -69,6 +70,23 @@ test("nested layout round trip retains ratios, focus, references and independent
   assert.equal(fixture.writes(), 1);
   assert.equal((await writeWorkspaceStorage(expected, snapshot.raw, fixture.access)).ok, true);
   assert.equal(fixture.writes(), 1);
+});
+
+test("the model tab limit stays writable and rejects the next tab before storage becomes invalid", async () => {
+  let workspace = createWorkspace();
+  for (let index = 0; index < MAX_WORKSPACE_TABS; index++) {
+    workspace = openWorkspaceTab(workspace, `tab-${index}`, { id: `pane-${index}`, sessionId: `session-${index}`, number: 1 });
+  }
+  assert.equal(openWorkspaceTab(workspace, "tab-extra", { id: "pane-extra", sessionId: "session-extra", number: 1 }), workspace);
+  const sessions = workspace.tabs.map(tab => {
+    assert.equal(tab.root.type, "pane");
+    if (tab.root.type !== "pane") throw new Error("Expected a single pane");
+    return { sessionId: tab.root.pane.sessionId, host: { id: "host", name: "host" }, fontSize: 14 };
+  });
+  const value = createWorkspaceDocument(workspace, sessions, [], defaultTerminalSettings, { connectionsOpen: true, commandsOpen: false });
+  const fixture = memory();
+  assert.equal((await writeWorkspaceStorage(value, null, fixture.access)).ok, true);
+  assert.equal(readWorkspaceStorage(fixture.access).document.workspace.tabs.length, MAX_WORKSPACE_TABS);
 });
 
 test("legacy host references are preserved while only the workspace display name is normalized", () => {

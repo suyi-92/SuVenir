@@ -285,6 +285,21 @@ export class SessionRuntime {
     else this.terminal.clearSelection();
   }
 
+  fitToContainer(): void {
+    cancelAnimationFrame(this.fitFrame);
+    if (this.disposed || !this.opened || !this.element.isConnected) return;
+    const bounds = this.element.getBoundingClientRect();
+    if (bounds.width <= 0 || bounds.height <= 0) return;
+    const { cols, rows } = this.terminal;
+    this.fitAddon.fit();
+    // Opening or wrapping the search controls changes the viewport. xterm
+    // clears its selection on resize, so restore the current match afterwards.
+    if (this.activeSearch && (cols !== this.terminal.cols || rows !== this.terminal.rows)) {
+      this.searchAddon.findNext(this.activeSearch.query, { ...this.activeSearch.options, incremental: true });
+    }
+    if (this.connection) this.resize(this.connection);
+  }
+
   focus(): void {
     if (this.disposed || !this.opened || !this.element.isConnected) return;
     const bounds = this.element.getBoundingClientRect();
@@ -457,19 +472,7 @@ export class SessionRuntime {
 
   private fit = (): void => {
     cancelAnimationFrame(this.fitFrame);
-    this.fitFrame = requestAnimationFrame(() => {
-      if (this.disposed || !this.opened || !this.element.isConnected) return;
-      const bounds = this.element.getBoundingClientRect();
-      if (bounds.width <= 0 || bounds.height <= 0) return;
-      const { cols, rows } = this.terminal;
-      this.fitAddon.fit();
-      // Opening or wrapping the search controls changes the viewport. xterm
-      // clears its selection on resize, so restore the current match afterwards.
-      if (this.activeSearch && (cols !== this.terminal.cols || rows !== this.terminal.rows)) {
-        this.searchAddon.findNext(this.activeSearch.query, { ...this.activeSearch.options, incremental: true });
-      }
-      if (this.connection) this.resize(this.connection);
-    });
+    this.fitFrame = requestAnimationFrame(() => this.fitToContainer());
   };
 
   private onFocus = (): void => this.focusCallback?.();

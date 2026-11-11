@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent } from "react";
 import {
   ActionButton,
   Badge,
@@ -38,6 +38,7 @@ import {
   closeWorkspaceSession,
   detachWorkspaceSession,
   layoutWorkspaceNode,
+  MAX_WORKSPACE_PANE_NUMBER,
   MIN_PANE_HEIGHT,
   MIN_PANE_WIDTH,
   openWorkspaceTab,
@@ -91,6 +92,7 @@ const blankHost: HostDraft = {
   keyPath: "",
 };
 const commonKeyStorageKey = "suterm.ssh.common-key.v1";
+const workspaceCapacityMessage = "布局已达到工作区存档的容量上限，请关闭部分标签或减少分屏后重试。";
 const statusLabels: Record<SshStatus, string> = {
   connecting: "连接中",
   running: "运行中",
@@ -375,7 +377,7 @@ function Workbench() {
     }
   }, [terminalSearchId, workspace]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const viewport = stageViewport.current;
     if (!viewport) return;
     const measure = () => setStageSize(previous => {
@@ -386,7 +388,12 @@ function Workbench() {
     observer.observe(viewport);
     measure();
     return () => observer.disconnect();
-  }, []);
+  }, [terminalSearchId]);
+
+  useLayoutEffect(() => {
+    // Settle toolbar height changes before new terminal selections can be made.
+    for (const pane of visiblePanes) sessionManager.get(pane.sessionId)?.fitToContainer();
+  }, [terminalSearchId, stageSize, activeTab?.root, sessionManager]);
 
   useEffect(() => {
     const generation = ++lifecycleGeneration.current;
@@ -523,20 +530,35 @@ function Workbench() {
     if (!latest) return;
     const key = connectionKey(latest);
     if (key === undefined) return;
-    focusSession(openSession(latest, key));
+    const sessionId = openSession(latest, key);
+    if (sessionId) focusSession(sessionId);
   }
 
-  function openSession(host: Host, key: string | null): string {
+  function nextSessionNumber(hostId: string): number {
+    const used = new Set(sessions.filter(session => session.host.id === hostId).map(session => session.number));
+    const maximum = Math.max(0, ...used);
+    if (maximum < MAX_WORKSPACE_PANE_NUMBER) return maximum + 1;
+    let number = 1;
+    while (used.has(number)) number++;
+    return number;
+  }
+
+  function openSession(host: Host, key: string | null): string | null {
     const sessionId = crypto.randomUUID();
     const pane = {
       id: crypto.randomUUID(),
       sessionId,
-      number: Math.max(0, ...sessions.filter(session => session.host.id === host.id).map(session => session.number)) + 1,
+      number: nextSessionNumber(host.id),
     };
     const tabId = crypto.randomUUID();
+    const next = openWorkspaceTab(workspace, tabId, pane);
+    if (next === workspace) {
+      setConnectionError(workspaceCapacityMessage);
+      return null;
+    }
     sessionManager.open(sessionId, host, key, terminalSettings);
     recordRecent(host.id);
-    setWorkspace(current => openWorkspaceTab(current, tabId, pane));
+    setWorkspace(next);
     return sessionId;
   }
 
@@ -609,10 +631,13 @@ function Workbench() {
     const pane = {
       id: crypto.randomUUID(),
       sessionId,
-      number: Math.max(0, ...sessions.filter(session => session.host.id === latest.id).map(session => session.number)) + 1,
+      number: nextSessionNumber(latest.id),
     };
     const next = splitWorkspacePane(workspace, source.id, pane, crypto.randomUUID(), direction);
-    if (next === workspace) return;
+    if (next === workspace) {
+      setConnectionError(workspaceCapacityMessage);
+      return;
+    }
     sessionManager.open(sessionId, latest, key, terminalSettings);
     recordRecent(latest.id);
     setWorkspace(next);
@@ -622,17 +647,25 @@ function Workbench() {
 
   function separateSplit() {
     const tabIds = visiblePanes.slice(1).map(() => crypto.randomUUID());
-    setWorkspace(current => separateWorkspaceTab(current, tabIds));
+    const next = separateWorkspaceTab(workspace, tabIds);
+    if (next === workspace) {
+      setConnectionError(workspaceCapacityMessage);
+      return;
+    }
+    setConnectionError("");
+    setWorkspace(next);
     if (activeId) focusSession(activeId);
   }
 
-  function detachPane(id: string) {
+  function detachPane(id: string): string | null {
     const next = detachWorkspaceSession(workspace, id, crypto.randomUUID());
-    if (next === workspace) return;
+    if (next === workspace) return workspaceCapacityMessage;
+    setConnectionError("");
     setPaneActionId(null);
     setWorkspace(next);
     closeOverlayCommands();
     focusSession(id);
+    return null;
   }
 
   function closePane(id: string) {
@@ -651,13 +684,14 @@ function Workbench() {
 
   function movePane(id: string, targetId: string, direction: SplitDirection): string | null {
     const moved = pairWorkspaceSessions(workspace, targetId, id, crypto.randomUUID(), direction);
-    if (moved === workspace) return "目标面板已关闭，请重新选择。";
+    if (moved === workspace) return "无法移动面板，目标已关闭或分屏层数已达到工作区存档的容量上限。";
     const next = selectWorkspaceSession(moved, id);
     const tab = activeWorkspaceTab(next)!;
     const targetLayout = layoutWorkspaceNode(tab.root, stageSize.width, stageSize.height);
     if (targetLayout.minWidth > stageSize.width || targetLayout.minHeight > stageSize.height) {
       return "目标标签空间不足，请调整方向、收起连接面板或放大窗口。";
     }
+    setConnectionError("");
     setPaneActionId(null);
     setWorkspace(next);
     closeOverlayCommands();

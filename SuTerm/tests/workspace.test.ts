@@ -8,6 +8,9 @@ import {
   layoutWorkspaceNode,
   MIN_PANE_HEIGHT,
   MIN_PANE_WIDTH,
+  MAX_WORKSPACE_DEPTH,
+  MAX_WORKSPACE_PANES,
+  MAX_WORKSPACE_TABS,
   openWorkspaceTab,
   pairWorkspaceSessions,
   panesInNode,
@@ -17,6 +20,7 @@ import {
   SPLIT_GAP,
   splitWorkspacePane,
   workspacePanes,
+  workspaceWithinLimits,
   type SplitNode,
   type Workspace,
   type WorkspacePane,
@@ -63,6 +67,51 @@ test("opening tabs keeps distinct pane, tab and session identities and rejects d
     id: "pane-new", sessionId: "session-new", number: 1,
   }), workspace);
   assert.equal(workspace.tabs.length, 3);
+});
+
+test("opening, detaching and separating never exceed the restorable tab limit", () => {
+  let workspace = createWorkspace();
+  for (let index = 0; index < MAX_WORKSPACE_TABS; index++) workspace = addTab(workspace, String(index));
+  assert.equal(workspace.tabs.length, MAX_WORKSPACE_TABS);
+  assert.equal(workspaceWithinLimits(workspace), true);
+  assert.equal(addTab(workspace, "extra"), workspace);
+
+  workspace = splitWorkspacePane(workspace, "session-0", pane("split"), "split-at-limit");
+  assert.equal(detachWorkspaceSession(workspace, "session-split", "tab-detached"), workspace);
+  assert.equal(separateWorkspaceTab(workspace, ["tab-separated"]), workspace);
+  assertOwnership(workspace);
+  assert.equal(workspacePanes(workspace).length, MAX_WORKSPACE_TABS + 1);
+});
+
+test("opening and splitting stop at the restorable pane limit", () => {
+  let workspace = createWorkspace();
+  for (let tab = 0; tab < 10; tab++) {
+    workspace = addTab(workspace, `${tab}-0`);
+    for (let index = 1; index < MAX_WORKSPACE_PANES / 10; index++) {
+      workspace = splitWorkspacePane(workspace, `session-${tab}-${index - 1}`, pane(`${tab}-${index}`), `split-${tab}-${index}`);
+    }
+  }
+  assert.equal(workspacePanes(workspace).length, MAX_WORKSPACE_PANES);
+  assert.equal(workspaceWithinLimits(workspace), true);
+  assert.equal(addTab(workspace, "extra"), workspace);
+  assert.equal(splitWorkspacePane(workspace, "session-0-0", pane("extra"), "split-extra"), workspace);
+  assertOwnership(workspace);
+});
+
+test("depth limits keep failed pane moves atomic and preserve every existing owner", () => {
+  let workspace = addTab(createWorkspace(), "depth-0");
+  for (let depth = 1; depth <= MAX_WORKSPACE_DEPTH; depth++) {
+    workspace = splitWorkspacePane(workspace, `session-depth-${depth - 1}`, pane(`depth-${depth}`), `split-depth-${depth}`);
+  }
+  const deepestSession = `session-depth-${MAX_WORKSPACE_DEPTH}`;
+  assert.equal(workspacePanes(workspace).length, MAX_WORKSPACE_DEPTH + 1);
+  assert.equal(workspaceWithinLimits(workspace), true);
+  assert.equal(splitWorkspacePane(workspace, deepestSession, pane("extra"), "split-extra"), workspace);
+  workspace = addTab(workspace, "move-source");
+  const moved = pairWorkspaceSessions(workspace, deepestSession, "session-move-source", "split-move");
+  assert.equal(moved, workspace);
+  assertOwnership(moved);
+  assert.equal(workspacePanes(moved).length, MAX_WORKSPACE_DEPTH + 2);
 });
 
 test("pairing transfers pane ownership and selecting a split changes focus without swapping its tree", () => {

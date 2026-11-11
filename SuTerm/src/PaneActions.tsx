@@ -13,7 +13,7 @@ interface PaneActionsProps {
   sessions: readonly PaneSession[];
   canDetach: boolean;
   onDismiss: () => void;
-  onDetach: (id: string) => void;
+  onDetach: (id: string) => string | null;
   onClose: (id: string) => void;
   onMove: (id: string, targetId: string, direction: SplitDirection) => string | null;
 }
@@ -42,7 +42,7 @@ export function PaneActions({ session, sessions, canDetach, onDismiss, onDetach,
       {session && (
         <div className="pane-actions">
           <div className="pane-actions-buttons">
-            <Button disabled={!canDetach} onClick={() => onDetach(session.id)}>移至独立标签</Button>
+            <Button disabled={!canDetach} onClick={() => setError(onDetach(session.id))}>移至独立标签</Button>
             <Button onClick={() => onClose(session.id)}>关闭面板</Button>
           </div>
           {targets.length > 0 && (
