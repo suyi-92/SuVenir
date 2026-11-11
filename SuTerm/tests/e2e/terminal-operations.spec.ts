@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { Terminal } from "@xterm/xterm";
-import { activeBackendId, emitSsh, installSshMock, outputSsh, setConnectionPanelOpen, sshCalls } from "./ssh-fixture";
+import { activeBackendId, emitSsh, installSshMock, outputSsh, setConnectionPanelOpen, sshCalls, terminalShortcut } from "./ssh-fixture";
 
 const host = {
   id: "operations-host", name: "operations-host", address: "192.0.2.77",
@@ -52,7 +52,7 @@ async function openTerminal(page: Page) {
   });
   await page.goto("/");
   await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
-  await expect(page.locator(".terminal-title")).toContainText("已连接");
+  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
   await setConnectionPanelOpen(page, false);
   const pane = page.locator(".terminal-emulator").first();
   const id = await pane.getAttribute("data-session-id");
@@ -176,7 +176,7 @@ test("search keeps its focus during output and returns to its original split pan
   await expect(search).toBeFocused();
   await expect(search).toHaveValue("NEEDLE");
   await pane.locator("textarea").focus();
-  await page.getByRole("button", { name: "搜索终端", exact: true }).click();
+  await terminalShortcut(page, "Control+Shift+f");
   await expect(search).toBeFocused();
   await expect(search).toHaveValue("NEEDLE");
   await search.focus();
@@ -191,7 +191,7 @@ test("search supports case sensitivity, regular expressions and invalid expressi
   const { pane, backendId } = await openTerminal(page);
   await outputSsh(page, backendId, "\r\nMiXeD\r\nREGEX_42\r\n");
   await expect.poll(() => bufferText(pane)).toContain("REGEX_42");
-  await page.getByRole("button", { name: "搜索终端", exact: true }).click();
+  await terminalShortcut(page, "Control+Shift+f");
   const search = page.getByRole("textbox", { name: "搜索终端", exact: true });
   await search.fill("mixed");
   await search.press("Enter");
@@ -253,7 +253,9 @@ test("IME composition keeps terminal shortcuts inactive and commits its text onc
   // A blur can interrupt composition without compositionend. Refocusing the
   // terminal must restore its normal shortcut behavior.
   await input.dispatchEvent("compositionstart", { bubbles: true });
-  await page.getByRole("button", { name: "搜索终端", exact: true }).click();
+  await page.getByRole("button", { name: "命令片段", exact: true }).click();
+  await page.getByRole("button", { name: "命令片段", exact: true }).click();
+  await terminalShortcut(page, "Control+Shift+f");
   const search = page.getByRole("textbox", { name: "搜索终端", exact: true });
   await search.press("Escape");
   await expect(input).toBeFocused();
@@ -265,7 +267,7 @@ test("IME confirmation and cancellation keys leave terminal search open and focu
   const { pane, backendId } = await openTerminal(page);
   await outputSsh(page, backendId, "\r\nFIRST_NEEDLE\r\nSECOND_NEEDLE\r\n");
   await expect.poll(() => bufferText(pane)).toContain("SECOND_NEEDLE");
-  await page.getByRole("button", { name: "搜索终端", exact: true }).click();
+  await terminalShortcut(page, "Control+Shift+f");
   const search = page.getByRole("textbox", { name: "搜索终端", exact: true });
   await search.fill("NEEDLE");
   await expect.poll(() => selection(pane)).toBe("NEEDLE");
@@ -319,9 +321,37 @@ test("Ctrl-C copies selected text once and sends interrupt only with no selectio
   await pane.locator("textarea").press("Control+Shift+c");
   expect(await writes(page, backendId)).toBe("\u0003");
   await selectText(pane, "COPY_SELECTION");
-  await page.getByRole("button", { name: "复制选中内容", exact: true }).click();
+  await pane.locator("textarea").press("Control+Shift+c");
   await expect.poll(() => page.evaluate(() => (window as OperationsWindow).__operationsClipboard.writes))
     .toEqual(["COPY_SELECTION", "COPY_SELECTION"]);
+});
+
+test("native right-click preserves terminal selection and copies disconnected output", async ({ page }) => {
+  const { pane, backendId } = await openTerminal(page);
+  await outputSsh(page, backendId, "\r\nNATIVE_CONTEXT_COPY\r\n");
+  await expect.poll(() => bufferText(pane)).toContain("NATIVE_CONTEXT_COPY");
+  await selectText(pane, "NATIVE_CONTEXT_COPY");
+  await emitSsh(page, backendId, { type: "status", status: "disconnected", message: "Synthetic preserved output" });
+  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已断开");
+
+  const screen = pane.locator(".xterm-screen");
+  const bounds = (await screen.boundingBox())!;
+  await screen.dispatchEvent("contextmenu", {
+    button: 2, bubbles: true, cancelable: true,
+    clientX: bounds.x + 20, clientY: bounds.y + 20,
+  });
+  const input = pane.locator("textarea.xterm-helper-textarea");
+  await expect(input).toHaveValue("NATIVE_CONTEXT_COPY");
+  await expect(input).toBeFocused();
+  await expect.poll(() => selection(pane)).toBe("NATIVE_CONTEXT_COPY");
+  const copied = await input.evaluate(element => {
+    const clipboardData = new DataTransfer();
+    const event = new ClipboardEvent("copy", { clipboardData, bubbles: true, cancelable: true });
+    element.dispatchEvent(event);
+    return { text: clipboardData.getData("text/plain"), handled: event.defaultPrevented };
+  });
+  expect(copied).toEqual({ text: "NATIVE_CONTEXT_COPY", handled: true });
+  expect(await writes(page, backendId)).toBe("");
 });
 
 test("clipboard paste and native paste share confirmation and bracketed-paste handling", async ({ page }) => {
@@ -406,7 +436,7 @@ test("disconnected history remains searchable, selectable and copyable without c
   await outputSsh(page, backendId, "\r\nDISCONNECTED_HISTORY\r\n");
   await expect.poll(() => bufferText(pane)).toContain("DISCONNECTED_HISTORY");
   await emitSsh(page, backendId, { type: "status", status: "error", message: "Synthetic network ended" });
-  await expect(page.locator(".terminal-title")).toContainText("连接失败");
+  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("连接失败");
   await expect(page.getByText("Synthetic network ended", { exact: true })).toBeVisible();
   const bounds = await pane.boundingBox();
   const middle = await pane.evaluate(element => {

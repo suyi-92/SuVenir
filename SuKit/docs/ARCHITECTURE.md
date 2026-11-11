@@ -54,7 +54,7 @@ UI 版本固定不等于整个依赖树固定；还必须提交 npm lockfile 和
 | scroll-area.ts + styles.css / tokens.css | 私有 useScrollArea/bindScrollArea 绑定核心 viewport；ThemeProvider 下公开 ui-scroll-area 标记用于自有容器 | 文档/主区、树/日志、分栏、菜单/弹层（含长 Select）、文本/结果预览；shared-scroll-areas / auto-hide-scrollbar / shared-consistency |
 | Collapsible / Accordion + folding-focus.tsx | 默认关闭卸载；Collapsible.keepMounted 保留隐藏子树，defaultOpen 支持普通本地折叠；相同 Button/焦点样式 | 高级参数保持卸载；代码、树/任务/路径控制迁为保留模式；folding-contract、round7–9-lab、shared-consistency |
 | exit-presentation.ts + Dialog / ConfirmDialog | 打开时实时呈现公共输入，接受关闭后保留到 Radix Presence 实际卸载；inert/动作门禁；无页面动画计时器 | 项目详情/删除/归档、资源删除与编辑、展厅确认；shared-consistency 真实退出帧、resource-dialog 原回归 |
-| Dialog + dialog-drag.ts | `draggable` 默认 false，仅居中弹窗可启用标题拖动、双击居中与可见边界约束；关闭后再打开复位 | 新建项目弹窗；dialog-drag，字段、关闭叉与底部动作不作为抓手 |
+| Dialog / ConfirmDialog + dialog-drag.ts | 0.4.17 起 `draggable` 默认 true，居中弹窗支持标题拖动、双击居中与可见边界约束，显式 false 固定位置，关闭后再打开复位 | 新建项目、确认弹窗与显式关闭夹具，dialog-drag |
 | extensions/PathField.tsx | 字符串输入、清除与可选 `onBrowse`；省略回调时不显示选择按钮 | 路径字段及 path-field；原生选择器、权限、异步锁和路径业务含义由应用适配 |
 | extensions/Tabs.tsx + styles.css / tokens.css | 内容 Tabs 的透明底色、选中下划线与独立焦点；共享字体栈优先 Segoe UI，中文按本机 Noto / Microsoft YaHei 回退 | shared-navigation-appearance / field-alignment；字体不随包安装，页面不覆盖私有控件样式 |
 | menu-focus.ts / folding-focus.tsx 与组件自身语义导航 | 按焦点归属恢复；Button.ref、ItemIdentity.buttonRef、AppShell.navigationRef 是正式目标；页面拥有的命名锚点用于定位 | 图鉴跳转与返回、具体项目名称返回、弹窗/菜单/折叠；showcase-catalog / showcase-projects / shared-consistency |

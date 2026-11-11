@@ -93,3 +93,46 @@ for(const theme of ['light','dark'])for(const width of [1280,960])test(`${theme}
  expect(await page.locator('html').evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);expect(await panel.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
  const duration=await panel.evaluate(node=>getComputedStyle(node).animationDuration);expect(parseFloat(duration)).toBeLessThanOrEqual(.01);await page.keyboard.press('Tab');await expect(panel.getByRole('button',{name:'执行确认',exact:true})).toBeFocused();await page.keyboard.press('Tab');await expect(panel.getByRole('button',{name:'取消',exact:true})).toBeFocused();
 });
+
+for(const theme of ['light','dark']){
+ test(`${theme} confirmation drags by default, preserves its draft, recenters and stays inside the viewport`,async({page})=>{
+  await page.emulateMedia({reducedMotion:'reduce'});await page.addInitScript(value=>localStorage.setItem('mono-theme',value),theme);
+  await page.goto(fixture('manual&controls'));await open(page);
+  const panel=dialog(page),field=panel.getByRole('textbox',{name:'确认内后继字段',exact:true});
+  await expect(panel).toHaveAttribute('data-draggable','true');await field.fill('确认草稿');
+  const before=(await panel.boundingBox())!;
+  const drag=async(dx:number,dy:number)=>{
+   const header=(await panel.locator('header').boundingBox())!,x=header.x+60,y=header.y+25;
+   await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+dx,y+dy,{steps:6});await page.mouse.up();
+  };
+  await drag(110,60);
+  await expect.poll(async()=>Math.round((await panel.boundingBox())!.x-before.x)).toBe(110);
+  await expect.poll(async()=>Math.round((await panel.boundingBox())!.y-before.y)).toBe(60);
+  await expect(field).toBeFocused();await expect(field).toHaveValue('确认草稿');
+  await panel.getByRole('heading',{name:'处理目标甲？',exact:true}).dblclick();
+  await expect.poll(async()=>Math.round((await panel.boundingBox())!.x-before.x)).toBe(0);
+  await expect.poll(async()=>Math.round((await panel.boundingBox())!.y-before.y)).toBe(0);
+  await drag(5000,5000);await page.setViewportSize({width:960,height:680});
+  await expect.poll(async()=>{
+   const box=(await panel.boundingBox())!;
+   return Math.min(box.x,box.y,960-box.x-box.width,680-box.y-box.height);
+  }).toBeGreaterThanOrEqual(-1);
+  await expect(field).toHaveValue('确认草稿');await expect(page.getByLabel('确认动作次数')).toHaveText('0');
+  await panel.getByRole('button',{name:'取消',exact:true}).click();await expect(panel).toHaveCount(0);await open(page);
+  await expect.poll(async()=>{
+   const box=(await panel.boundingBox())!;
+   return Math.max(Math.abs(box.x-(960-box.width)/2),Math.abs(box.y-(680-box.height)/2));
+  }).toBeLessThan(1);
+  await expect(panel.getByRole('button',{name:'取消',exact:true})).toBeFocused();
+ });
+
+ test(`${theme} confirmation accepts an explicit false to keep its title fixed`,async({page})=>{
+  await page.emulateMedia({reducedMotion:'reduce'});await page.addInitScript(value=>localStorage.setItem('mono-theme',value),theme);
+  await page.goto(fixture('manual&fixed'));await open(page);const panel=dialog(page),before=(await panel.boundingBox())!;
+  await expect(panel).not.toHaveAttribute('data-draggable');
+  const header=(await panel.locator('header').boundingBox())!,x=header.x+60,y=header.y+25;
+  await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+110,y+60,{steps:6});await page.mouse.up();
+  const after=(await panel.boundingBox())!;expect(after.x).toBeCloseTo(before.x);expect(after.y).toBeCloseTo(before.y);
+  await panel.getByRole('button',{name:'取消',exact:true}).click();await expect(panel).toHaveCount(0);await unlock(page);
+ });
+}

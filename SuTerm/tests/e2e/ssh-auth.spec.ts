@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { activeBackendId, installSshMock, sshCalls } from "./ssh-fixture";
+import { activeBackendId, installSshMock, sshCalls, chooseApplicationAction, chooseTerminalAction } from "./ssh-fixture";
 
 const host = {
   id: "auth-host", name: "auth-host", address: "192.0.2.61", port: 22,
@@ -37,7 +37,7 @@ test("desktop scans .ssh by default and saves a detected common identity across 
   await installSshMock(page);
   await page.goto("/");
   await expect.poll(async () => (await sshCalls(page, "ssh_environment")).length).toBeGreaterThan(0);
-  await page.getByRole("button", { name: "SSH 设置", exact: true }).click();
+  await chooseApplicationAction(page, "SSH 设置");
   let settings = page.getByRole("dialog", { name: "SSH 设置", exact: true });
   await expect(settings).toContainText("C:\\fixture-user\\.ssh");
   await settings.getByRole("combobox", { name: "检测到的私钥", exact: true }).click();
@@ -46,7 +46,7 @@ test("desktop scans .ssh by default and saves a detected common identity across 
   await settings.getByRole("button", { name: "保存设置", exact: true }).click();
   await expect(settings).not.toBeVisible();
   await page.reload();
-  await page.getByRole("button", { name: "SSH 设置", exact: true }).click();
+  await chooseApplicationAction(page, "SSH 设置");
   settings = page.getByRole("dialog", { name: "SSH 设置", exact: true });
   await expect(settings.getByLabel("通用私钥路径", { exact: true })).toHaveValue(commonKey);
   expect(await page.evaluate(() => localStorage.getItem("suterm.ssh.common-key.v1"))).toBe(commonKey);
@@ -57,7 +57,7 @@ test("common authentication requires a saved identity and passes it to SSH", asy
   await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
   await expect(page.getByText("此主机使用通用密钥，请先在 SSH 设置中保存通用私钥路径。", { exact: true })).toBeVisible();
   expect(await sshCalls(page, "ssh_connect")).toEqual([]);
-  await page.getByRole("button", { name: "SSH 设置", exact: true }).click();
+  await chooseApplicationAction(page, "SSH 设置");
   const settings = page.getByRole("dialog", { name: "SSH 设置", exact: true });
   await settings.getByLabel("通用私钥路径", { exact: true }).fill(commonKey);
   await settings.getByRole("button", { name: "保存设置", exact: true }).click();
@@ -89,13 +89,13 @@ test("changing the common identity leaves the running connection intact and appl
   await page.evaluate(commonKey => localStorage.setItem("suterm.ssh.common-key.v1", commonKey), commonKey);
   await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
   const originalId = await activeBackendId(page);
-  await expect(page.locator(".terminal-title")).toContainText("已连接");
-  await page.getByRole("button", { name: "SSH 设置", exact: true }).click();
+  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
+  await chooseApplicationAction(page, "SSH 设置");
   const settings = page.getByRole("dialog", { name: "SSH 设置", exact: true });
   await settings.getByLabel("通用私钥路径", { exact: true }).fill(dedicatedKey);
   await settings.getByRole("button", { name: "保存设置", exact: true }).click();
   expect(await activeBackendId(page)).toBe(originalId);
-  await page.getByRole("button", { name: "连接信息", exact: true }).click();
+  await chooseTerminalAction(page, "连接信息");
   const details = page.getByRole("dialog", { name: "连接信息", exact: true });
   await details.getByRole("button", { name: "断开连接", exact: true }).click();
   await details.getByRole("button", { name: "重新连接", exact: true }).click();

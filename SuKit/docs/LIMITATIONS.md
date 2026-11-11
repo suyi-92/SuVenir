@@ -10,7 +10,7 @@
 
 ## 必须遵守的边界
 
-2026-11-10 第六轮及后续复审的源码修复保留菜单打开非模态 Dialog 后的焦点，使 SelectField 重置跟随实际表单节点身份，并防止同一次重置覆盖捕获或冒泡期间设置的新受控值。这些修复处于 Unreleased，仅源码及由源码重建的 UI Lab 生效；现有 0.4.16 归档及 SuTerm 固定依赖保持不变。
+0.4.17 将居中 Dialog 与 ConfirmDialog 的标题拖动默认开启，需要固定位置时显式传 `draggable={false}`。同版纳入此前的菜单工具窗焦点及外部表单生命周期修复，保留菜单打开非模态 Dialog 后的焦点，使 SelectField 重置跟随实际表单节点身份，并保留同一次重置捕获或冒泡期间设置的新受控值。版本交付与消费检查见 [验证记录](VALIDATION.md)。
 
 0.4.16 将第三轮 SelectField 的校验焦点/取消重置及 DropdownMenu 入口卸载后的回焦修复纳入固定包，见 [API](../packages/core/docs/API.md) 和 [变更记录](../packages/core/CHANGELOG.md)。0.4.15 仅包含此前的输入方式与 Tooltip 修复；旧归档和独立应用 vendor 不变，独立应用须显式升级、安装并验证。实际归档与消费结果见 [验证记录](VALIDATION.md)。
 
@@ -33,7 +33,7 @@
 | Button / ActionButton / IconButton | Button 支持 `primary/secondary/ghost/danger`、`sm/md`、`loading/fullWidth`、`treatment=control\|text`，透传原生按钮属性与 ref。ActionButton 的动作是 `create/save/delete/cancel/confirm/refresh/copy`，可改文案和 emphasis。IconButton 必须有可访问 label。 | 变体差异是正式能力，不要求所有按钮外观相同。`loading` 禁用按钮并保留占位，不启动、取消或判断任务结果；保存等业务仍由回调执行。详情见[API](../packages/core/docs/API.md#基础控件)。 |
 | Icon | 当前源码从 28 个注册图标名选择（0.4.6 新增 pause/arrow-down），支持 `14/16/18/20/24/32` 六档尺寸；颜色继承文本；0.4.8 的 settings 使用中心对称六齿轮廓。 | 图标本身是装饰性、`aria-hidden`；独立动作名称由 IconButton 等宿主提供。`icon` 参数不是任意 SVG/图片插槽；应用 PNG 图标与公共控件图标分开配置。见[图标接口](../packages/core/src/icons.tsx)。 |
 | Notice | 选择 `neutral/info/positive/warning/danger`；需要关闭时提供 `onDismiss`，应用移除对应提示并处理焦点。默认播报；同一结果已由 Toast 播报时可设 `announce=false`。 | 未传 `onDismiss` 就不显示关闭按钮。组件无内部隐藏状态、倒计时、全局 Escape 或自动回焦；必要的持续错误可以有意不允许关闭。0.4.5 关闭图标按提示 tone 使用深色语义色与浅色交互背景，默认透明。0.4.8 的图标、文字块和关闭入口上下居中，正文仍左对齐。关闭提示不等于错误已解决。见[Notice](../packages/core/docs/components/Notice.md)。 |
-| Dialog | 由 `open/onOpenChange` 控制；`placement=center/side`，0.4.10 的 `size=default/wide` 仅选择居中 480/800px 宽度并受视口限制。需要移动居中弹窗时显式传 `draggable`，标题/说明可拖动，双击居中；关闭后重新打开复位。 | 默认不拖动，侧层不支持标题拖动。0.4.12 的顶层 `modal=false` 无遮罩与背景锁，允许主区操作且点击外部不关闭；真实模态祖先内仍按模态显示，跨原生窗口由宿主实现。退出呈现快照保留最后的显示输入，不冻结后代 state/effect/context/异步请求；应用仍须防止迟到业务结果。普通 Dialog 的关闭规则不可套成 ConfirmDialog 的 busy/遮罩规则。见[API](../packages/core/docs/API.md#基础控件)与[ConfirmDialog](../packages/core/docs/components/ConfirmDialog.md)。 |
+| Dialog | 由 `open/onOpenChange` 控制。`placement=center/side`，0.4.10 的 `size=default/wide` 选择居中 480/800px 宽度并受视口限制。0.4.17 起居中形态的 `draggable` 默认 true，标题/说明可拖动，双击居中，关闭后重新打开复位。需要固定位置时传 `draggable={false}`。 | 拖动适用于 center。0.4.12 的顶层 `modal=false` 允许主区操作且点击外部保持打开，真实模态祖先内按模态显示，跨原生窗口由宿主实现。退出呈现快照保留最后的显示输入，应用须处理后代异步业务结果。ConfirmDialog 的 busy/遮罩规则由其自身合同定义。见[API](../packages/core/docs/API.md#基础控件)与[ConfirmDialog](../packages/core/docs/components/ConfirmDialog.md)。 |
 | Panel | `title/description/children/footer`、`surface=card\|plain`；0.4.9 可选 `fill` 默认 false，启用后正文吸收父布局余量、footer 靠底。 | 父级 Grid/flex 及中间包装容器须传递拉伸高度；不自动让任意兄弟等高、不固定/裁切正文或增加内部滚动。长内容自然增长，窄屏上下排列按内容排版。见[Panel](../packages/core/docs/components/Panel.md)。 |
 | PathField | 受控保存完整路径字符串；0.4.1 的 `onBrowse` 可省略。0.4.2 空值隐藏清除按钮，路径内禁用图标按钮保持透明；清除后仍聚焦输入，选择 busy 开始不主动聚焦输入，结束仅按有效所有权恢复可用选择按钮。0.4.7 的 busy 说明仅辅助技术可读，不插入可见行改变字段或弹窗尺寸，浏览按钮 loading 保留。原生选择器通过应用 adapter 接入。 | 组件不读取文件、不检查路径存在/权限，也不 trim 或规范化路径。`busy` 使字段暂只读并阻止动作，但 input 仍参与 FormData；应用决定任务中能否提交、维护操作身份和迟到结果，取消/失败保持原值。用户外部焦点、字段禁用/只读及卸载优先于回焦，外部直接设置 busy 不建立回焦请求。网页未接选择能力时应省略回调，不能用空回调制造可用入口。见[PathField](../packages/core/docs/components/PathField.md)。 |
 | Tabs / TabBar | 内容 Tabs 是水平手动激活：方向键/Home/End 移焦，Enter/Space/点击请求切换。应用持有当前值及已接受的业务数据；TabBar 用于导航或筛选。 | Tabs 非活动面板卸载，局部草稿和字段的 FormData/required 参与随之消失，无 `keepMounted/forceMount`。需要长期保留的状态放到上层。TabBar 的换行和普通 Tab 导航不等于内容 Tabs 的语义。见[Tabs](../packages/core/docs/components/Tabs.md)。 |

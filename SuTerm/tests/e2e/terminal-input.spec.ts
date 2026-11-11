@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { Terminal } from "@xterm/xterm";
-import { activeBackendId, emitSsh, installSshMock, outputSsh, setConnectionPanelOpen, sshCalls } from "./ssh-fixture";
+import { activeBackendId, emitSsh, installSshMock, outputSsh, setConnectionPanelOpen, sshCalls, chooseTerminalAction } from "./ssh-fixture";
 
 const host = {
   id: "terminal-input-host", name: "terminal-host", address: "192.0.2.20",
@@ -47,7 +47,7 @@ async function openTerminal(page: Page, autoConnect = true, holdConnect = false,
   const pane = page.locator(".session-pane[data-primary=true] .terminal-emulator");
   await expect(pane.locator("textarea")).toBeVisible();
   await activeBackendId(page);
-  if (autoConnect) await expect(page.locator(".terminal-title")).toContainText("已连接");
+  if (autoConnect) await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
   return pane;
 }
 
@@ -129,8 +129,8 @@ test("a running SSH process accepts input and snippets and can disconnect before
   const pane = await openTerminal(page, false);
   const backendId = await activeBackendId(page);
   await emitSsh(page, backendId, { type: "status", status: "running" });
-  await expect(page.locator(".terminal-title")).toContainText("运行中");
-  await expect(page.locator(".terminal-title")).not.toContainText("已连接");
+  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("运行中");
+  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).not.toContainText("已连接");
   await expect(page.locator(".session-tabs .session-dot")).toHaveAttribute("data-connected", "true");
   const input = pane.locator("textarea");
   await input.focus();
@@ -142,12 +142,12 @@ test("a running SSH process accepts input and snippets and can disconnect before
   await setConnectionPanelOpen(page, true);
   await expect(page.locator(".hosts-page-footer")).toContainText("1 个会话已打开 · 1 个运行中");
   await setConnectionPanelOpen(page, false);
-  await page.getByRole("button", { name: "连接信息", exact: true }).click();
+  await chooseTerminalAction(page, "连接信息");
   const details = page.getByRole("dialog", { name: "连接信息", exact: true });
   await expect(details).toContainText("运行中");
   await details.getByRole("button", { name: "断开连接", exact: true }).click();
   await details.getByRole("button", { name: "关闭", exact: true }).click();
-  await expect(page.locator(".terminal-title")).toContainText("已断开");
+  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已断开");
   expect((await sshCalls(page, "ssh_disconnect")).some(call => call.args.sessionId === backendId)).toBe(true);
 });
 
@@ -222,7 +222,7 @@ test("a parsed output callback from the previous connection cannot acknowledge t
   await holdParsedOutput(pane, "OLD_HELD_OUTPUT");
   await outputSsh(page, originalId, "OLD_HELD_OUTPUT");
   await expect.poll(() => page.evaluate(() => typeof (window as TestWindow).__releaseParsedOutput)).toBe("function");
-  await page.getByRole("button", { name: "连接信息", exact: true }).click();
+  await chooseTerminalAction(page, "连接信息");
   const details = page.getByRole("dialog", { name: "连接信息", exact: true });
   await details.getByRole("button", { name: "断开连接", exact: true }).click();
   await details.getByRole("button", { name: "重新连接", exact: true }).click();
@@ -334,10 +334,10 @@ for (const action of ["disconnect", "reconnect", "close"] as const) {
       await pane.locator("textarea").press("Control+Shift+r");
       await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(3);
     } else {
-      await page.getByRole("button", { name: "连接信息", exact: true }).click();
+      await chooseTerminalAction(page, "连接信息");
       await page.getByRole("dialog", { name: "连接信息", exact: true })
         .getByRole("button", { name: "断开连接", exact: true }).click();
-      await expect(page.locator(".terminal-title")).toContainText("已断开");
+      await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已断开");
     }
     await page.evaluate(async () => {
       (window as TestWindow).__releaseInputParser!();
@@ -355,7 +355,7 @@ test("output acknowledgement failure reports a connection error and disconnects 
     .filter(call => call.args.sessionId === backendId).length).toBe(1);
   await page.evaluate(() => { (window as any).__sshTest.controls.failAck = true; });
   await outputSsh(page, backendId, "ACK_FAILURE_FIXTURE");
-  await expect(page.locator(".terminal-title")).toContainText("连接失败");
+  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("连接失败");
   await expect.poll(async () => (await sshCalls(page, "ssh_disconnect"))
     .some(call => call.args.sessionId === backendId)).toBe(true);
 });
@@ -428,7 +428,7 @@ for (const action of ["close", "reconnect"] as const) {
       await pane.locator("textarea").focus();
       await pane.locator("textarea").press("Control+Shift+r");
       await expect.poll(() => activeBackendId(page)).not.toBe(backendId);
-      await expect(page.locator(".terminal-title")).toContainText("已连接");
+      await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
     }
     await page.evaluate(async () => {
       (window as any).__releaseHeldResize();
@@ -450,7 +450,7 @@ test("authentication prompts accept input while the connection is still pending"
   const pane = await openTerminal(page, false);
   const backendId = await activeBackendId(page);
   await outputSsh(page, backendId, "Enter passphrase for key fixture-key: ");
-  await expect(page.locator(".terminal-title")).toContainText("连接中");
+  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("连接中");
   await expect.poll(async () => (await terminalBuffer(pane)).disabled).toBe(false);
   await pane.locator("textarea").focus();
   await page.keyboard.insertText("synthetic-passphrase");
@@ -458,14 +458,14 @@ test("authentication prompts accept input while the connection is still pending"
   await expect.poll(() => writes(page, backendId)).toContain("synthetic-passphrase\r");
   await expect(page.getByRole("button", { name: "填入命令 ls -la", exact: true })).toHaveCount(0);
   await emitSsh(page, backendId, { type: "status", status: "connected" });
-  await expect(page.locator(".terminal-title")).toContainText("已连接");
+  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
 });
 
 test("disconnect blocks input and reconnect ignores stale channel events while retaining output", async ({ page }) => {
   const pane = await openTerminal(page);
   const originalId = await activeBackendId(page);
   await outputSsh(page, originalId, "\r\nOUTPUT_BEFORE_RECONNECT\r\n");
-  await page.getByRole("button", { name: "连接信息", exact: true }).click();
+  await chooseTerminalAction(page, "连接信息");
   const details = page.getByRole("dialog", { name: "连接信息", exact: true });
   await details.getByRole("button", { name: "断开连接", exact: true }).click();
   await expect.poll(async () => (await terminalBuffer(pane)).disabled).toBe(true);
@@ -476,7 +476,7 @@ test("disconnect blocks input and reconnect ignores stale channel events while r
   await emitSsh(page, originalId, { type: "status", status: "error", message: "STALE_FAILURE" });
   await outputSsh(page, originalId, "STALE_REMOTE_OUTPUT");
   await outputSsh(page, newId, "NEW_REMOTE_OUTPUT");
-  await expect(page.locator(".terminal-title")).toContainText("已连接");
+  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
   await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("OUTPUT_BEFORE_RECONNECT");
   await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("NEW_REMOTE_OUTPUT");
   expect((await terminalBuffer(pane)).text).not.toContain("STALE_REMOTE_OUTPUT");
@@ -521,12 +521,12 @@ test("StrictMode, view remounts, hiding and layout switches preserve terminal in
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
   await page.getByRole("button", { name: "左右分屏", exact: true }).click();
   await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(2);
-  await page.getByRole("button", { name: "退出分屏", exact: true }).click();
+  await chooseTerminalAction(page, "退出分屏");
   await page.getByRole("button", { name: `切换到 ${host.name} 会话 2`, exact: true }).click();
   await outputSsh(page, backendId, "\r\nBACKGROUND_TAB_OUTPUT\r\n");
   await page.getByRole("button", { name: `切换到 ${host.name} 会话 1`, exact: true }).click();
   await page.getByRole("button", { name: "左右分屏", exact: true }).click();
-  await page.getByRole("button", { name: "退出分屏", exact: true }).click();
+  await chooseTerminalAction(page, "退出分屏");
 
   await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("BACKGROUND_TAB_OUTPUT");
   expect((await terminalBuffer(pane)).text).toContain("PANEL_TOGGLE_OUTPUT_1");

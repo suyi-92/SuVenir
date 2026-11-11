@@ -29,7 +29,7 @@ function ConfirmContract(){
   <DropdownMenu trigger={<Button>{inside?'侧栏更多':'更多确认入口'}</Button>} items={[{id:'confirm',label:'菜单请求确认',onSelect:start}]}/>
   <ContextMenu label={inside?'侧栏右键':'确认右键'} trigger={<div tabIndex={0} aria-label={inside?'侧栏右键区域':'确认右键区域'}>右键确认入口</div>} items={[{id:'confirm',label:'右键请求确认',onSelect:start}]}/>
  </Inline>;
- const props:ConfirmDialogProps={open,onOpenChange:next=>{setRequests(count=>count+1);if(!reject){if(next)start();else close();}},title:`处理目标${target}？`,description:params.has('long')?'确认处理这条很长很长的中文示例记录，此操作只演示提示以及LongUnbrokenEnglishTextWithoutSpacesThatMustRemainWithinTheDialogAtNarrowWidths。':'确认只提出请求，实际结果由调用方决定。',intent:params.has('delete')?'delete':'confirm',confirmLabel:'执行确认',busy,error,onConfirm:confirm};
+ const props:ConfirmDialogProps={open,onOpenChange:next=>{setRequests(count=>count+1);if(!reject){if(next)start();else close();}},title:`处理目标${target}？`,description:params.has('long')?'确认处理这条很长很长的中文示例记录，此操作只演示提示以及LongUnbrokenEnglishTextWithoutSpacesThatMustRemainWithinTheDialogAtNarrowWidths。':'确认只提出请求，实际结果由调用方决定。',intent:params.has('delete')?'delete':'confirm',confirmLabel:'执行确认',busy,error,onConfirm:confirm,draggable:params.has('fixed')?false:undefined};
  return <Page><Panel title="确认框契约"><Stack gap={4}>
   {entry&&<Button onClick={start}>打开确认框</Button>}{entry&&menus()}
   <Inline wrap><Button onClick={()=>setParent(true)}>打开详情侧栏</Button><Button onClick={()=>setBackground(count=>count+1)}>背景计数操作</Button><Button onClick={()=>setReject(value=>!value)}>切换受控拒绝</Button><Button onClick={()=>toast('确认前已有通知')}>发送已有通知</Button></Inline>

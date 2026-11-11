@@ -1,6 +1,18 @@
 ﻿# 当前验证状态
 
-## 2026-11-10 · 复审重置更新与缩窗输入（最新实际执行）
+## 2026-11-11 · 默认弹窗拖动与 SuTerm 接入（最新实际执行）
+
+0.4.17 将居中 Dialog 的标题拖动默认开启，ConfirmDialog 复用同一实现并默认开启，两者支持 `draggable={false}`。同版纳入此前 Unreleased 的菜单工具窗焦点交接与外部表单生命周期修复。SuTerm 已通过正式升级脚本、安装及身份核对接入新固定包，截图中的“保存 config 主机”直接使用共享默认值。
+
+- 两工程 `npm.cmd run verify` 通过，SuKit Node 152/152、SuTerm 逻辑 72/72，类型检查与生产构建通过。SuKit 严格 UI 归属、29 个包内规范链接及正式 `ui:release` 门禁通过。
+- 完整浏览器回归 SuKit 1005/1005、SuTerm 142/142 通过，无跳过或自动重试。默认拖动、显式关闭、侧层定位、双击居中、边界缩窗、草稿焦点及确认动作均有回归。SuTerm 的 config 主机保存专项 8/8 通过，新增明暗两项直接验证实际固定包的默认拖动与保存结果。浅色夹具首轮被首次启动深色初始化覆盖，改为使用现有主题切换入口后复验通过。
+- 当前源码合成包的真实安装、升级、回退及三类模板通过。最终 0.4.17 归档的 `test:package`、`test:template` 和真实 0.4.16 → 0.4.17 → 0.4.16 升级回退均通过。正式包消费首轮在 Popover 开启后立即点击遮罩，早于外部指针监听就绪而超时。消费工具在该步骤复用已有开启状态等待，保留原关闭与父层断言，重跑通过。修正仅涉及测试工具，归档未重打。
+- 新归档与 SuTerm vendor 的 SHA-256 均为 `3b4afa86ecde0f738e6e531ef9679e54362089c7e722498bfa6279c63ecd6940`，SuTerm 的 manifest、lock、版本记录、实际安装版本及摘要一致。最终消费结果位于 `.local/package-consumer-8XfVZJ/`，模板位于 `.local/template-consumer-ZQN7h6/`，历史升级回退位于 `.local/release-upgrade-DkGQuQ/`。
+- 两工程正式 `desktop:build` 均退出 0。SuKit 在同步“版本与交接”页后再次构建，最终 EXE SHA-256 为 `7ff9b1d66bf27bb1a1103c84ad51908835f7f04fbfc6293bc1ae13f407b721b9`，NSIS 为 `15323186b6758a8abdd62819c0d1cef385b29b81a7db2c0c65ee19ba3e770f40`。SuTerm EXE 为 `e6e89e9a48d5acf5aebc24eca2f246e24b91690f6125350b76b82d0e6fa92d8c`。SuKit 构建仍报告已有大 chunk、STATIC_VCRUNTIME 弃用及 NSIS bundle-type 警告。
+
+命令日志位于两工程各自 `.local/default-dialog-drag/`。SuKit 完整 E2E 后的应用改动仅为版本页说明，最终类型检查及桌面构建通过。本轮未执行 Windows 原生拖动手测、安装卸载、DPI 或签名验收。正式产物见 [SuKit EXE](../apps/ui-lab/src-tauri/target/release/sukit.exe) 和 [SuTerm EXE](../../SuTerm/src-tauri/target/release/suterm.exe)。
+
+## 2026-11-10 · 复审重置更新与缩窗输入（历史实际执行）
 
 本轮修复 SelectField 在 `onResetCapture` 同步更新受控值后，被同一次重置事件覆盖的问题：事件身份和原始版本跨监听重绑保留，完成或卸载时清理。SuTerm 在终端持焦时缩窄窗口、或从面板移焦回窄窗终端时收起覆盖式命令面板；面板自身持焦及宽窗并列行为保留。共享修复继续处于 Unreleased，现有 0.4.16 归档、SuTerm 固定依赖和历史回退材料均未修改。
 

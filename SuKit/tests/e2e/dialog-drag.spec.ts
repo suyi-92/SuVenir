@@ -1,4 +1,5 @@
 import {test,expect,type Locator,type Page} from '@playwright/test';
+import path from 'node:path';
 
 test.use({contextOptions:{reducedMotion:'no-preference'}});
 
@@ -41,7 +42,7 @@ async function expectPosition(dialog:Locator,position:{x:number;y:number}){
 }
 
 for(const theme of ['light','dark'] as const){
- test.describe(`draggable create dialog / ${theme}`,()=>{
+ test.describe(`default draggable dialog / ${theme}`,()=>{
   test.beforeEach(async({page})=>{
    await page.addInitScript(theme=>localStorage.setItem('mono-theme',theme),theme);
    await page.goto('/');
@@ -49,6 +50,7 @@ for(const theme of ['light','dark'] as const){
 
   test('title dragging moves the panel while preserving the form draft and focused input',async({page})=>{
    const {dialog}=await openCreate(page),before=await bounds(dialog);
+   await expect(dialog).toHaveAttribute('data-draggable','true');
    const name=dialog.getByLabel('项目名称',{exact:true}),description=dialog.getByLabel('描述（可选）',{exact:true});
    await name.fill('拖动草稿');await description.fill('移动弹窗后仍保留的说明');await name.click();
    await dragHeader(page,dialog,120,65);
@@ -132,8 +134,19 @@ for(const theme of ['light','dark'] as const){
    await page.keyboard.press('Escape');await expect(dialog).toHaveCount(0);await expect(trigger).toBeFocused();
    const detailTrigger=page.getByRole('button',{name:'Desktop Studio',exact:true});await detailTrigger.click();
    const detail=page.getByRole('dialog');await expect(detail).toBeVisible();await settle(detail);
+   await expect(detail).not.toHaveAttribute('data-draggable');
    const side=await bounds(detail);await dragHeader(page,detail,-100,80);await expectPosition(detail,side);
    await page.keyboard.press('Escape');await expect(detail).toHaveCount(0);await expect(detailTrigger).toBeFocused();
+  });
+
+  test('an explicit false keeps the dialog fixed when its title is dragged',async({page})=>{
+   await page.goto(`/@fs/${path.resolve('tests/visual-fixtures/log-view.html').replaceAll('\\','/')}?dialog`);
+   const trigger=page.getByRole('button',{name:'打开日志弹窗',exact:true});await trigger.click();
+   const dialog=page.getByRole('dialog',{name:'日志组合弹窗',exact:true});await expect(dialog).toBeVisible();await settle(dialog);
+   await expect(dialog).not.toHaveAttribute('data-draggable');
+   const before=await bounds(dialog);await dragHeader(page,dialog,120,65);await expectPosition(dialog,before);
+   await dialog.getByRole('button',{name:'关闭弹窗',exact:true}).click();
+   await expect(dialog).toHaveCount(0);await expect(trigger).toBeFocused();
   });
  });
 }

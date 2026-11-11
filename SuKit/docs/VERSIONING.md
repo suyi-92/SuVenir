@@ -9,19 +9,19 @@ SuVenir 总根可以容纳多个应用和库，它们分别管理自己的版本
 
 已有可用归档时，创建应用直接使用该归档，无需先发布新版本。第九轮目标为内部固定 `releases/mono-ui-core-0.4.0.tgz` 及对应元数据，生成器核对文件名、版本与 SHA-256；旧 `0.2.0`、`0.3.0` 归档及元数据保留。是否已完成正式归档和验收以源码 VALIDATION 记录为准，不以版本标记或界面文案推定。创建步骤见下文“创建独立应用”。
 
-## 当前维护版本 0.4.16
+## 当前维护版本 0.4.17
 
-0.4.16 交付 SelectField 原生校验的可见焦点、取消重置与受控值边界，以及 DropdownMenu 入口消失后的备用回焦。core、uiVersion、Lab 精确 core 依赖、workspace 和锁文件同步为 0.4.16；Lab/模板产品版本仍为 0.1.0。旧归档保持原字节，UI Lab 项目 ID 校验属于应用源码，不是 core 包能力。
+0.4.17 将居中 Dialog 的 `draggable` 默认值改为 true，ConfirmDialog 新增同名可选参数且默认 true。需要固定位置的调用显式传 `draggable={false}`。同版纳入菜单打开非模态 Dialog 后的焦点交接、SelectField 同 ID 外部表单替换及重置事件期间受控值更新的修复。core、uiVersion、Lab 精确 core 依赖、workspace 和锁文件同步为 0.4.17。Lab/模板产品版本为 0.1.0。
 
-消费工具按精确版本区分：0.4.15 启用输入方式合同检查；0.4.16 另外启用表单与菜单回焦检查。未知正式版本仍拒绝，当前源码版本必须有能力声明。源码 E2E、合成消费、最终归档消费、完整模板及真实历史升级回退分别验证，结果记在源码 VALIDATION。当前正式包验收命令为：
+消费工具按精确版本区分。0.4.15 启用输入方式合同检查，0.4.16 另外启用表单与菜单回焦检查，0.4.17 增加默认拖动合同。当前源码版本须声明对应能力。源码 E2E、合成消费、最终归档消费、完整模板及真实历史升级回退分别验证，结果记在源码 VALIDATION。当前正式包验收使用以下命令。
 
 ```powershell
-npm.cmd run test:package -- ./releases/mono-ui-core-0.4.16.tgz
-npm.cmd run test:template -- ./releases/mono-ui-core-0.4.16.tgz
-npm.cmd run test:release-upgrade -- ./releases/mono-ui-core-0.4.16.tgz --from ./releases/mono-ui-core-0.4.15.tgz
+npm.cmd run test:package -- ./releases/mono-ui-core-0.4.17.tgz
+npm.cmd run test:template -- ./releases/mono-ui-core-0.4.17.tgz
+npm.cmd run test:release-upgrade -- ./releases/mono-ui-core-0.4.17.tgz --from ./releases/mono-ui-core-0.4.16.tgz
 ```
 
-同时用显式 0.4.15 包消费及真实 0.4.14 → 0.4.15 → 0.4.14 验证此前遗漏的版本入口；这些隔离检查不升级 SuTerm 等真实应用。
+0.4.16 交付 SelectField 原生校验的可见焦点、取消重置与受控值边界，以及 DropdownMenu 入口消失后的备用回焦。UI Lab 项目 ID 校验属于应用源码。各次实际包消费和历史升级回退结果按执行版本记录在源码 VALIDATION。
 
 0.4.15 修复 Dialog 初始与返回焦点的鼠标/键盘区分，以及 Tooltip 在浮层关闭后因程序回焦重新显示的问题。正文无可交互控件的普通 Dialog 的鼠标入口聚焦内容面板，键盘导航和 ConfirmDialog 的取消优先合同分别处理。
 
@@ -45,7 +45,7 @@ npm.cmd run test:release-upgrade -- ./releases/mono-ui-core-0.4.16.tgz --from ./
 
 0.4.11 交付时，core manifest、uiVersion、Lab 精确 core 依赖、workspace 与锁文件保持 0.4.11；Lab/模板产品版本仍为 0.1.0。固定 0.2.0/0.3.0/0.4.0/0.4.1/0.4.2/0.4.3/0.4.4/0.4.5/0.4.6/0.4.7/0.4.8 归档与元数据保持原字节，不自动获得新能力。0.4.11 的实际归档状态由 `releases/mono-ui-core-0.4.11.tgz` 和对应 `.json` 确认，实际检查以源码 VALIDATION 为准；文档版本号本身不构成发布证据。
 
-当前新应用显式选择正式流程生成并核对的 `./releases/mono-ui-core-0.4.16.tgz`。已有应用先查看升级计划，再应用、安装、验证与重新构建；不得手改 vendor、重新打包同一版本或 alias 到开发源码。0.4.4 及旧包不接受 density 参数；0.4.5 及旧包不接受新增 followControl/actions。包消费按精确能力选择夹具。组件检查、发布、应用接入、视觉批准、原生交互与安装结果分别记录。
+当前新应用显式选择正式流程生成并核对的 `./releases/mono-ui-core-0.4.17.tgz`。已有应用先查看升级计划，再应用、安装、验证与重新构建；不得手改 vendor、重新打包同一版本或 alias 到开发源码。0.4.4 及旧包不接受 density 参数；0.4.5 及旧包不接受新增 followControl/actions。包消费按精确能力选择夹具。组件检查、发布、应用接入、视觉批准、原生交互与安装结果分别记录。
 
 ## 组件维护者发布新版本
 

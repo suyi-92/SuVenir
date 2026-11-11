@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { Terminal } from "@xterm/xterm";
-import { emitSsh, installSshMock, outputSsh, setConnectionPanelOpen, sshCalls } from "./ssh-fixture";
+import { emitSsh, installSshMock, outputSsh, setConnectionPanelOpen, sshCalls, chooseTerminalAction } from "./ssh-fixture";
 
 const host = {
   id: "split-workspace-host",
@@ -31,7 +31,7 @@ async function seed(page: Page) {
   await page.evaluate(host => localStorage.setItem("suterm.hosts.v1", JSON.stringify([host])), host);
   await page.reload();
   await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
-  await expect(page.locator(".terminal-title")).toContainText("已连接");
+  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
   await setConnectionPanelOpen(page, false);
 }
 
@@ -81,7 +81,12 @@ async function expectRememberedTerminals(page: Page) {
 }
 
 async function paneActions(page: Page, number: number) {
-  await page.getByRole("button", { name: `操作 ${host.name} 会话 ${number}`, exact: true }).click();
+  const name = `操作 ${host.name} 会话 ${number}`;
+  if (await page.locator(".session-pane:visible").count() > 1) {
+    await page.getByRole("button", { name, exact: true }).click();
+  } else {
+    await chooseTerminalAction(page, name);
+  }
   const dialog = page.getByRole("dialog", { name: "面板操作", exact: true });
   await expect(dialog).toBeVisible();
   return dialog;
@@ -140,7 +145,7 @@ test("mixed split directions retain terminal hosts, continuous output, ACKs and 
 
 test("splitting copies the selected host and each tab restores its own tree and ratio", async ({ page }) => {
   await seed(page);
-  await page.getByRole("button", { name: "打开新的 SSH 会话", exact: true }).click();
+  await chooseTerminalAction(page, "打开新的 SSH 会话");
   await page.getByRole("button", { name: `切换到 ${host.name} 会话 1`, exact: true }).click();
   await split(page, "左右", 3);
   await expect(page.locator(".session-tab")).toHaveCount(2);
@@ -210,7 +215,7 @@ test("split ratios support pointer dragging, keyboard bounds and single-pointer 
 test("moving between tabs and detaching a pane preserve connections while closing collapses only its branch", async ({ page }) => {
   await seed(page);
   await split(page, "左右", 2);
-  await page.getByRole("button", { name: "打开新的 SSH 会话", exact: true }).click();
+  await chooseTerminalAction(page, "打开新的 SSH 会话");
   await split(page, "上下", 4);
   await rememberTerminals(page);
   const connections = await sshCalls(page, "ssh_connect");
@@ -267,7 +272,7 @@ test("moving within a nested tree, separating it and closing its last pane keep 
   expect(first.y + first.height).toBeLessThanOrEqual(third.y);
   expect(second.x).toBeGreaterThan(first.x);
   await expectRememberedTerminals(page);
-  await page.getByRole("button", { name: "退出分屏", exact: true }).click();
+  await chooseTerminalAction(page, "退出分屏");
   await expect(page.locator(".session-tab")).toHaveCount(3);
   await expect(page.locator(".session-pane:visible")).toHaveCount(1);
   await expect(page.getByRole("button", { name: `切换到 ${host.name} 会话 3`, exact: true })).toHaveAttribute("aria-pressed", "true");

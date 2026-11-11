@@ -21,7 +21,7 @@ async function openTerminal(page: Page) {
   await page.evaluate(host => localStorage.setItem("suterm.hosts.v1", JSON.stringify([host])), host);
   await page.reload();
   await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
-  await expect(page.locator(".terminal-title")).toContainText("已连接");
+  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
   await setConnectionPanelOpen(page, false);
   const pane = page.locator(".session-pane[data-primary=true] .terminal-emulator");
   await expect(pane.locator("textarea")).toBeVisible();
@@ -82,6 +82,26 @@ test("legacy mouse reports retain high bytes and share text input ordering", asy
   expect(await reports(page)).toEqual(binary);
 });
 
+test("right-button mouse reports reach the terminal while Shift keeps the local context path", async ({ page }) => {
+  const pane = await openTerminal(page);
+  const sessionId = await activeBackendId(page);
+  await outputSsh(page, sessionId, "\u001b[?1000h\u001b[?1006h");
+  await expect(pane.locator(".xterm")).toHaveClass(/enable-mouse-events/u);
+  const screen = pane.locator(".xterm-screen");
+  const bounds = (await screen.boundingBox())!;
+  const point = { clientX: bounds.x + 90, clientY: bounds.y + 40, button: 2, bubbles: true };
+  await screen.dispatchEvent("mousedown", { ...point, buttons: 2 });
+  await screen.dispatchEvent("mouseup", { ...point, buttons: 0 });
+  await expect.poll(async () => (await writes(page, sessionId)).length).toBe(2);
+  const remote = await writes(page, sessionId);
+  expect(remote[0]).toMatch(/^\u001b\[<2;\d+;\d+M$/u);
+  expect(remote[1]).toMatch(/^\u001b\[<2;\d+;\d+m$/u);
+
+  await screen.dispatchEvent("mousedown", { ...point, buttons: 2, shiftKey: true });
+  await screen.dispatchEvent("mouseup", { ...point, buttons: 0, shiftKey: true });
+  expect(await writes(page, sessionId)).toEqual(remote);
+});
+
 for (const action of ["close", "reconnect"] as const) {
   test(`${action} cancels binary reports queued behind a pending text write`, async ({ page }) => {
     const pane = await openTerminal(page);
@@ -100,7 +120,7 @@ for (const action of ["close", "reconnect"] as const) {
     } else {
       await pane.locator("textarea").press("Control+Shift+r");
       await expect.poll(() => activeBackendId(page)).not.toBe(sessionId);
-      await expect(page.locator(".terminal-title")).toContainText("已连接");
+      await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
     }
     await releaseWrite(page, sessionId);
     if (action === "reconnect") {

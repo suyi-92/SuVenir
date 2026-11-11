@@ -63,7 +63,7 @@ try{
   await write(archive+'.json',meta);archives.push({archive,meta});
  }
  }
- const {capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities=false,logToolbarCapabilities=false,stablePathBusyCapabilities=false,panelFillCapabilities=false,workbenchSizingCapabilities=false,modelessDialogCapabilities=false,inlineCheckboxCapabilities=false,logToneCapabilities=false,inputModalityCapabilities=false,formFocusCapabilities=false}=packageCapabilities({suppliedArchive,version:versions[0]});
+ const {capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities=false,logToolbarCapabilities=false,stablePathBusyCapabilities=false,panelFillCapabilities=false,workbenchSizingCapabilities=false,modelessDialogCapabilities=false,inlineCheckboxCapabilities=false,logToneCapabilities=false,inputModalityCapabilities=false,formFocusCapabilities=false,defaultDialogDragCapabilities=false}=packageCapabilities({suppliedArchive,version:versions[0]});
  console.log(`Consumer capability scope: ${capabilityScope}`);
  await fs.mkdir(path.join(consumer,'src'),{recursive:true});await fs.mkdir(path.join(consumer,'vendor'),{recursive:true});
  // Current source and exact fixed 0.4.1 share this contract; older archives do not.
@@ -270,7 +270,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
    await trigger.click();await panel.waitFor();await trigger.click();await panel.waitFor({state:'detached'});await focused(trigger);
    await trigger.click();await panel.waitFor();const outsideInput=page.getByRole('textbox',{name:prefix+'外部输入',exact:true});await outsideInput.click();await panel.waitFor({state:'detached'});await focused(outsideInput);await parentRemains();
    await trigger.click();await panel.waitFor();const outsideAction=page.getByRole('button',{name:prefix+'外部动作',exact:true});await outsideAction.click();await panel.waitFor({state:'detached'});assert.equal(await page.getByLabel(prefix+'点击次数',{exact:true}).innerText(),'1');await focused(outsideAction);await parentRemains();
-   if(insideDialog){await trigger.click();await panel.waitFor();await page.locator('.ui-dialog-overlay[data-state="open"]').click({position:{x:8,y:8}});await panel.waitFor({state:'detached'});await parentRemains();}
+   if(insideDialog){await trigger.click();await panel.waitFor();await remainsOpen();await page.locator('.ui-dialog-overlay[data-state="open"]').click({position:{x:8,y:8}});await panel.waitFor({state:'detached'});await parentRemains();}
    else{assert.equal(await page.locator('body').getAttribute('data-scroll-locked'),null);assert.notEqual(await page.locator('body').evaluate(el=>getComputedStyle(el).pointerEvents),'none');}
   };
   const checkCombobox=async(prefix,insideDialog=false)=>{
@@ -468,6 +468,22 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
    await page.keyboard.press('ContextMenu');await contextMenu.waitFor();await page.keyboard.press('Escape');await page.locator('.ui-context-menu').waitFor({state:'detached'});await focused(contextRegion);
    await page.getByRole('button',{name:'打开消费包弹窗'}).click();const dialog=page.getByRole('dialog');await dialog.waitFor();
    assert.equal(await dialog.evaluate(element=>document.getElementById('root').contains(element)),false);
+   if(defaultDialogDragCapabilities){
+    await dialog.evaluate(async element=>{await Promise.all(element.getAnimations().map(animation=>animation.finished.catch(()=>{})));});
+    assert.equal(await dialog.getAttribute('data-draggable'),'true');
+    const before=await dialog.boundingBox(),header=await dialog.locator('.ui-dialog-header').boundingBox();
+    assert.ok(before);assert.ok(header);
+    const x=header.x+80,y=header.y+24;
+    await page.mouse.move(x,y);await page.mouse.down();
+    try{await page.mouse.move(x+80,y+30,{steps:6});}finally{await page.mouse.up();}
+    const moved=await dialog.boundingBox();assert.ok(moved);
+    assert.ok(Math.abs(moved.x-before.x-80)<1,'The installed Dialog must drag by default');
+    await focused(dialog.getByRole('textbox',{name:'包内弹窗名称',exact:true}));
+    await dialog.getByRole('heading',{name:'消费包 Portal',exact:true}).dblclick();
+    const recentered=await dialog.boundingBox();assert.ok(recentered);
+    assert.ok(Math.abs(recentered.x-before.x)<1&&Math.abs(recentered.y-before.y)<1,'Double-clicking the installed Dialog title must recenter it');
+    records.push({label:`browser-${label}-${theme}-default-dialog-drag`,status:'passed'});
+   }
    assert.equal(await page.locator('body').getAttribute('data-scroll-locked'),'1');
    assert.equal(await page.locator('body').evaluate(element=>getComputedStyle(element).overflow),'hidden');
    const backgroundScroll=await page.evaluate(()=>window.scrollY);
@@ -574,7 +590,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
   const templateResult=await checkTemplateConsumer({archive:archives[0].archive,npmCli,expectedLibraryBrand:'SuKit'});
   records.push({label:'full-template-consumer',status:templateResult.status,result:path.join(templateResult.base,'output/template-result.json'),version:templateResult.version});
  }
- await write(path.join(out,'package-result.json'),{status:'passed',mode:suppliedArchive?'supplied-archive':'synthetic-a-b',capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities,logToolbarCapabilities,stablePathBusyCapabilities,panelFillCapabilities,workbenchSizingCapabilities,modelessDialogCapabilities,inlineCheckboxCapabilities,logToneCapabilities,inputModalityCapabilities,formFocusCapabilities,base,consumer,archives,records,protectedFilesUnchanged:true,note:suppliedArchive
+  await write(path.join(out,'package-result.json'),{status:'passed',mode:suppliedArchive?'supplied-archive':'synthetic-a-b',capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities,logToolbarCapabilities,stablePathBusyCapabilities,panelFillCapabilities,workbenchSizingCapabilities,modelessDialogCapabilities,inlineCheckboxCapabilities,logToneCapabilities,inputModalityCapabilities,formFocusCapabilities,defaultDialogDragCapabilities,base,consumer,archives,records,protectedFilesUnchanged:true,note:suppliedArchive
   ?`Final supplied archive ${path.basename(suppliedArchive)} (${versions[0]}, SHA-256 ${archives[0].meta.sha256}) installed without source alias; ${round9Capabilities?'TaskList/LogView/TreeView/PathField/ResizablePanels and all prior public API fixtures':'fixed 0.3.0 Tabs/ConfirmDialog and all prior public API fixtures; PathField/ResizablePanels/TreeView/TaskList/LogView explicitly outside this archive scope'}${consistencyCapabilities?'; 0.4.1 shared consistency fixture compiled and checked in both themes':''}, runtime uiVersion, exact vendor dependency, lockfile resolved/integrity and SHA-256 checked. Full template and historical release rollback are separate checks.`
   :'Two isolated test versions of the current source through Round 9, shared consistency, TaskList/LogView/TreeView/PathField/ResizablePanels and all prior public API fixtures, and full template generation/install/browser check; no official release or historical rollback claim.'});
  console.log(`PASS ${suppliedArchive?'supplied tgz public API consumption':'real tgz install → upgrade → rollback'}; results: ${path.join(out,'package-result.json')}`);

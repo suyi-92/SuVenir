@@ -4,26 +4,28 @@ import {
   Badge,
   Button,
   Dialog,
+  DropdownMenu,
   EmptyState,
   IconButton,
   Notice,
   SelectField,
   TextField,
   ThemeProvider,
-  ThemeToggle,
   Tooltip,
   TooltipProvider,
   ToastProvider,
   useToast,
+  useTheme,
 } from "@mono-ui/core";
 import {
+  Columns2,
   Command,
+  Rows2,
   Server,
   Terminal,
-  Unplug,
 } from "lucide-react";
 import { TerminalPane } from "./TerminalPane";
-import { TerminalSearch, TerminalTools } from "./TerminalTools";
+import { TerminalSearch } from "./TerminalTools";
 import { pasteNeedsConfirmation, resolveTerminalShortcut, type TerminalAction } from "./terminal-actions";
 import { ConnectionPanel } from "./ConnectionPanel";
 import { WorkspaceTabs } from "./WorkspaceTabs";
@@ -120,6 +122,7 @@ export function App() {
 }
 
 function Workbench() {
+  const { resolved: theme, setMode: setTheme } = useTheme();
   const [hostStorage, setHostStorage] = useState(() => readHostStorage());
   const [initialWorkspaceStorage] = useState(() => readWorkspaceStorage());
   const [sessionManager] = useState(() => new SessionManager());
@@ -144,6 +147,7 @@ function Workbench() {
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
   const [commandsOpen, setCommandsOpen] = useState(initialWorkspaceStorage.document.preferences.commandsOpen);
   const commandsTrigger = useRef<HTMLButtonElement>(null);
+  const terminalMenuAction = useRef<(() => void) | null>(null);
   const commandPanel = useRef<HTMLElement>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [recentOnly, setRecentOnly] = useState(false);
@@ -216,7 +220,6 @@ function Workbench() {
   const active = sessions.find((session) => session.id === activeId) ?? null;
   const workspaceDocument = createWorkspaceDocument(workspace, sessionSnapshots, recentHostIds, terminalSettings, { connectionsOpen, commandsOpen });
   const workspaceStorage = useWorkspaceStorage(initialWorkspaceStorage, workspaceDocument, workspaceReady);
-  const searchRuntime = terminalSearchId ? sessionManager.get(terminalSearchId) : undefined;
   const pasteSession = sessions.find(session => session.id === pasteDraft?.sessionId);
   const pasteAvailable = Boolean(pasteDraft && pasteSession?.attempt === pasteDraft.attempt && pasteSession.enabled
     && pasteSession.status !== "error" && pasteSession.status !== "disconnected");
@@ -350,7 +353,7 @@ function Workbench() {
       number: first.number,
       count: tabPanes.length,
       status: current.status,
-      statusLabel: statusLabels[current.status],
+      statusLabel: current.attempt < 0 ? "等待连接" : statusLabels[current.status],
     }];
   });
 
@@ -361,7 +364,7 @@ function Workbench() {
       // xterm delegates through its runtime. Form controls and their portaled
       // option lists retain their keyboard behavior while they own focus.
       if (event.defaultPrevented || document.querySelector('[role="dialog"]') || !(target instanceof Element)
-        || target.closest('.terminal-emulator, input, textarea, select, [contenteditable="true"], [role="combobox"], [role="listbox"], [role="option"]')) return;
+        || target.closest('.terminal-emulator, input, textarea, select, [contenteditable="true"], [role="combobox"], [role="listbox"], [role="option"], [role="menu"], [role="menuitem"]')) return;
       const action = resolveTerminalShortcut(event);
       if (!action) return;
       event.preventDefault();
@@ -391,7 +394,7 @@ function Workbench() {
   }, [terminalSearchId]);
 
   useLayoutEffect(() => {
-    // Settle toolbar height changes before new terminal selections can be made.
+    // Fit every visible pane after workspace size and split layout changes.
     for (const pane of visiblePanes) sessionManager.get(pane.sessionId)?.fitToContainer();
   }, [terminalSearchId, stageSize, activeTab?.root, sessionManager]);
 
@@ -1002,10 +1005,6 @@ function Workbench() {
         跳到工作区
       </a>
       <header className="workspace-topbar">
-        <div className="workbench-brand">
-          <Terminal size={17} aria-hidden="true" />
-          <strong>SuTerm</strong>
-        </div>
         <Tooltip content={connectionsOpen ? "收起连接面板" : "展开连接面板"}>
           <IconButton
             ref={connectionsTrigger}
@@ -1027,17 +1026,81 @@ function Workbench() {
         <Tooltip content="选择主机打开 SSH 会话">
           <IconButton icon="plus" label="选择主机打开 SSH 会话" size="sm" onClick={() => runTerminalAction("new-session", null)} />
         </Tooltip>
+        <div className="workspace-terminal-actions" role="group" aria-label="当前终端操作">
+          <Tooltip content="命令片段">
+            <IconButton
+              ref={commandsTrigger}
+              icon="code"
+              label="命令片段"
+              size="sm"
+              disabled={!active}
+              aria-expanded={commandsOpen}
+              aria-controls="command-panel"
+              onClick={() => setCommandsOpen(value => !value)}
+            />
+          </Tooltip>
+          <Tooltip content={canSplit("horizontal") ? "左右分屏 · Ctrl+Shift+E" : "面板宽度不足，请放大窗口或收起连接面板"}>
+            <Button size="sm" variant="ghost" aria-label="左右分屏" disabled={!canSplit("horizontal")}
+              onClick={() => runTerminalAction("split-horizontal", activeId)}>
+              <Columns2 size={16} aria-hidden="true" />
+            </Button>
+          </Tooltip>
+          <Tooltip content={canSplit("vertical") ? "上下分屏 · Ctrl+Shift+O" : "面板高度不足，请放大窗口"}>
+            <Button size="sm" variant="ghost" aria-label="上下分屏" disabled={!canSplit("vertical")}
+              onClick={() => runTerminalAction("split-vertical", activeId)}>
+              <Rows2 size={16} aria-hidden="true" />
+            </Button>
+          </Tooltip>
+          <DropdownMenu
+            tooltip="更多终端操作"
+            onOpenChange={open => { if (open) terminalMenuAction.current = null; }}
+            trigger={<IconButton icon="more" label="更多终端操作" size="sm" disabled={!active}
+              onFocus={() => {
+                const action = terminalMenuAction.current;
+                terminalMenuAction.current = null;
+                action?.();
+              }} />}
+            items={[
+              // Run workspace navigation after the menu returns focus to its trigger.
+              {
+                id: "new", label: "打开新的 SSH 会话", icon: "plus",
+                onSelect: () => {
+                  terminalMenuAction.current = () => {
+                    if (active) connect(active.host);
+                  };
+                },
+              },
+              { id: "panes", label: active ? `操作 ${active.host.name} 会话 ${active.number}` : "面板操作", icon: "layout", onSelect: () => active && setPaneActionId(active.id) },
+              { id: "unsplit", label: "退出分屏", disabled: !isSplit, onSelect: () => { terminalMenuAction.current = separateSplit; } },
+              { id: "font-separator", type: "separator" },
+              { id: "font-increase", label: "增大终端字号", disabled: !active || active.fontSize >= 24, onSelect: () => runTerminalAction("font-increase", activeId) },
+              { id: "font-decrease", label: "减小终端字号", disabled: !active || active.fontSize <= 10, onSelect: () => runTerminalAction("font-decrease", activeId) },
+              { id: "font-reset", label: "重置终端字号", onSelect: () => runTerminalAction("font-reset", activeId) },
+              { id: "connection-separator", type: "separator" },
+              { id: "details", label: "连接信息", icon: "info", onSelect: () => setDetailsOpen(true) },
+              { id: "copy-command", label: "复制 SSH 命令", action: "copy", onSelect: copyConnection },
+              {
+                id: "replace", label: "更换主机", disabled: !active || active.attempt >= 0,
+                onSelect: () => {
+                  if (!active) return;
+                  setReplacementId(active.id);
+                  setReplacementHostId("");
+                },
+              },
+            ]}
+          />
+        </div>
         <div className="workspace-topbar-actions">
-          <Tooltip content="终端设置">
-            <IconButton icon="settings" label="终端设置" size="sm" onClick={openTerminalSettings} />
-          </Tooltip>
-          <Tooltip content="SSH 设置">
-            <IconButton icon="sliders" label="SSH 设置" size="sm" onClick={openSshSettings} />
-          </Tooltip>
-          <Tooltip content="使用帮助">
-            <IconButton icon="info" label="使用帮助" size="sm" onClick={() => setHelpOpen(true)} />
-          </Tooltip>
-          <ThemeToggle />
+          <DropdownMenu
+            tooltip="应用设置"
+            trigger={<IconButton icon="settings" label="应用设置" size="sm" />}
+            items={[
+              { id: "terminal", label: "终端设置", icon: "sliders", onSelect: openTerminalSettings },
+              { id: "ssh", label: "SSH 设置", icon: "link", onSelect: openSshSettings },
+              { id: "theme", label: theme === "dark" ? "切换浅色模式" : "切换深色模式", icon: theme === "dark" ? "sun" : "moon", onSelect: () => setTheme(theme === "dark" ? "light" : "dark") },
+              { id: "help", label: "使用帮助", icon: "info", onSelect: () => setHelpOpen(true) },
+            ]}
+          />
         </div>
       </header>
       <div className="workbench-body">
@@ -1108,76 +1171,6 @@ function Workbench() {
               className="terminal-page"
               aria-label="终端工作区"
             >
-              <header className="terminal-page-heading">
-                <div className="terminal-page-copy">
-                  <div className="terminal-title">
-                    <h1 title={active?.host.name}>{active?.host.name ?? "终端"}</h1>
-                    {active && (
-                      <Badge tone={isSessionActive(active.status) ? "positive" : active.status === "error" ? "danger" : "neutral"}>
-                        {statusLabels[active.status]}
-                      </Badge>
-                    )}
-                  </div>
-                </div>
-                <div className="terminal-page-actions">
-                  <Tooltip content="打开新的 SSH 会话">
-                    <IconButton icon="plus" label="打开新的 SSH 会话" size="sm" disabled={!active} onClick={() => active && connect(active.host)} />
-                  </Tooltip>
-                  <Button
-                    ref={commandsTrigger}
-                    icon="code"
-                    size="sm"
-                    variant="ghost"
-                    disabled={!active}
-                    aria-expanded={commandsOpen}
-                    onClick={() => setCommandsOpen((value) => !value)}
-                  >
-                    命令片段
-                  </Button>
-                  <Button
-                    icon="layout"
-                    size="sm"
-                    disabled={!canSplit("horizontal")}
-                    title={canSplit("horizontal") ? "复制当前主机，在右侧新建连接" : "面板宽度不足，请放大窗口或收起连接面板"}
-                    onClick={() => runTerminalAction("split-horizontal", activeId)}
-                  >
-                    左右分屏
-                  </Button>
-                  <Button
-                    icon="layout"
-                    size="sm"
-                    disabled={!canSplit("vertical")}
-                    title={canSplit("vertical") ? "复制当前主机，在下方新建连接" : "面板高度不足，请放大窗口"}
-                    onClick={() => runTerminalAction("split-vertical", activeId)}
-                  >
-                    上下分屏
-                  </Button>
-                  {isSplit && <Button size="sm" onClick={separateSplit}>退出分屏</Button>}
-                  {active && !isSplit && (
-                    <IconButton
-                      icon="sliders"
-                      label={`操作 ${active.host.name} 会话 ${active.number}`}
-                      size="sm"
-                      onClick={() => setPaneActionId(active.id)}
-                    />
-                  )}
-                  <Tooltip content="连接信息">
-                    <IconButton
-                      icon="sliders"
-                      label="连接信息"
-                      disabled={!active}
-                      size="sm"
-                      onClick={() => setDetailsOpen(true)}
-                    />
-                  </Tooltip>
-                  <Tooltip content="复制 SSH 命令">
-                    <IconButton icon="copy" label="复制 SSH 命令" size="sm" disabled={!active} onClick={copyConnection} />
-                  </Tooltip>
-                </div>
-              </header>
-              <TerminalTools runtime={activeId ? sessionManager.get(activeId) : undefined}
-                onAction={action => runTerminalAction(action, activeId)} />
-              {searchRuntime && <TerminalSearch key={searchRuntime.sessionId} runtime={searchRuntime} focusRequest={terminalSearchFocus} onClose={closeTerminalSearch} />}
               <section
                 className="terminal-workspace"
                 aria-label="终端会话"
@@ -1198,6 +1191,12 @@ function Workbench() {
                         if (!runtime) return null;
                         const position = layout?.panes.find(item => item.pane.sessionId === session.id);
                         const visible = Boolean(position);
+                        const disconnected = session.status === "disconnected" || session.status === "error";
+                        const restored = session.attempt < 0;
+                        const connectionStatus = restored ? "等待连接" : statusLabels[session.status];
+                        const connectionDescription = disconnected
+                          ? missingHostMessage(session.host.id) || (restored ? "工作区已恢复" : session.message || "输出已保留")
+                          : `${session.host.user}@${session.host.address}:${session.host.port}`;
                         return (
                           <section
                             className="session-pane"
@@ -1234,6 +1233,9 @@ function Workbench() {
                                 />
                               </div>
                             )}
+                            {visible && terminalSearchId === session.id && (
+                              <TerminalSearch runtime={runtime} focusRequest={terminalSearchFocus} onClose={closeTerminalSearch} />
+                            )}
                             <TerminalPane
                               runtime={runtime}
                               visible={visible}
@@ -1249,13 +1251,15 @@ function Workbench() {
                                   : undefined
                               }
                             />
-                            {(session.status === "disconnected" || session.status === "error") && (
-                              <div className="disconnected-overlay" data-restored={session.attempt < 0 || undefined}>
-                                <Unplug size={16} aria-hidden="true" />
-                                <strong>{statusLabels[session.status]}</strong>
-                                <p role="status" title={missingHostMessage(session.host.id) || session.message || "输出已保留，可滚动、选择、复制与搜索。"}>{missingHostMessage(session.host.id) || session.message || "输出已保留"}</p>
+                            <footer
+                              className={`terminal-connection-status${disconnected ? " disconnected-overlay" : ""}`}
+                              data-restored={restored || undefined}
+                            >
+                              <span className="connection-dot" data-connected={isSessionActive(session.status)} />
+                              <strong>{connectionStatus}</strong>
+                              <p role="status" title={connectionDescription}>{connectionDescription}</p>
+                              {disconnected && (
                                 <div className="disconnected-actions">
-                                  {session.attempt < 0 && <Button size="sm" onClick={() => { setReplacementId(session.id); setReplacementHostId(""); }}>更换主机</Button>}
                                   <Button
                                     size="sm"
                                     icon="refresh"
@@ -1265,8 +1269,8 @@ function Workbench() {
                                     重新连接
                                   </Button>
                                 </div>
-                              </div>
-                            )}
+                              )}
+                            </footer>
                           </section>
                         );
                       })}
@@ -1294,7 +1298,7 @@ function Workbench() {
                     </div>
                   </div>
                   {commandsOpen && (
-                    <aside ref={commandPanel} className="command-panel" aria-label="命令片段">
+                    <aside id="command-panel" ref={commandPanel} className="command-panel" aria-label="命令片段">
                       <header>
                         <span>
                           <Command size={15} aria-hidden="true" />
@@ -1337,22 +1341,6 @@ function Workbench() {
                     </aside>
                   )}
                 </div>
-                <footer className="terminal-statusbar">
-                  <div className="session-status">
-                    <span
-                      className="connection-dot"
-                      data-connected={isSessionActive(active?.status)}
-                    />
-                    <span>
-                      {active
-                        ? `${active.host.user}@${active.host.address}:${active.host.port}`
-                        : "等待连接"}
-                    </span>
-                    <span className="status-divider" />
-                    <span>{active ? statusLabels[active.status] : "本地工作区"}</span>
-                  </div>
-                  <span className="transport-status">OpenSSH</span>
-                </footer>
               </section>
             </section>
           </main>
@@ -1791,11 +1779,11 @@ function Workbench() {
             <li>连接面板显示本机配置与 .ssh/config 主机，可搜索和筛选后打开终端。</li>
             <li>按需保存 config 主机到本机，或新建主机并选择通用密钥、专用密钥。</li>
             <li>首次连接核对终端中的主机指纹，按提示确认信任并完成认证。</li>
-            <li>顶部标签切换会话，连接面板可收起；终端工具栏提供新会话与分屏。</li>
+            <li>顶部标签切换会话，连接面板可收起。右侧图标打开命令片段、调整分屏，更多菜单提供面板操作与连接信息。</li>
             <li>打开命令片段填入命令，或从连接信息编辑主机配置。</li>
           </ol>
           <h3>终端快捷键</h3>
-          <p>Ctrl+Shift+F 搜索；Enter / Shift+Enter 查找下一项 / 上一项，Esc 关闭搜索。Ctrl+C 有选择时复制，没有选择时发送中断；Ctrl+Shift+C 复制；Ctrl+Shift+V 或 Shift+Insert 粘贴。多行粘贴需确认，命令片段只填入，回车执行。</p>
+          <p>Ctrl+Shift+F 打开浮动搜索框，Enter / Shift+Enter 查找下一项 / 上一项，Esc 关闭并返回原终端。Ctrl+C 有选择时复制，没有选择时发送中断，Ctrl+Shift+C 复制。Ctrl+Shift+V 或 Shift+Insert 粘贴，也可使用终端原生右键菜单复制和粘贴。多行粘贴需确认，命令片段只填入，回车执行。</p>
           <p>Ctrl++ / Ctrl+- 调整当前面板字号，Ctrl+0 重置。Ctrl+Shift+E 左右分屏，Ctrl+Shift+O 上下分屏，Ctrl+Shift+W 关闭面板，Ctrl+Shift+R 重连，Ctrl+Tab / Ctrl+Shift+Tab 切换标签，Ctrl+Shift+T 选择主机。编辑表单时保留表单快捷键。</p>
           <p>
             主机资料与密钥路径保存在本机。终端显示远端 Shell 的实际输出，关闭会话或退出应用会断开连接。

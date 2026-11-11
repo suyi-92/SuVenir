@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { installSshMock, sshCalls } from "./ssh-fixture";
+import { installSshMock, sshCalls, chooseApplicationAction } from "./ssh-fixture";
 
 const configHost = {
   alias: "config-mesh", address: "192.0.2.93", port: 2222,
@@ -14,7 +14,7 @@ test("config hosts appear automatically and connect by alias without writing hos
   await expect(card.getByText("config", { exact: true })).toBeVisible();
   expect(await page.evaluate(() => localStorage.getItem("suterm.hosts.v1"))).toBeNull();
   await card.getByRole("button", { name: `打开 ${configHost.alias} 终端`, exact: true }).click();
-  await expect(page.locator(".terminal-title")).toContainText("已连接");
+  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
   const connections = await sshCalls(page, "ssh_connect");
   expect(connections.at(-1)!.args.host).toMatchObject({
     id: "ssh-config:config-mesh", sshAlias: configHost.alias, auth: "default",
@@ -69,14 +69,14 @@ test("incomplete static config scans allow saved aliases to open and reconnect t
   await expect.poll(async () => (await sshCalls(page, "ssh_environment")).length).toBe(scans + 1);
   await expect(page.locator('details[aria-label="SSH config 检测"] > summary')).toHaveText("SSH config 主机");
   await page.getByRole("button", { name: `打开 ${saved.name} 终端`, exact: true }).click();
-  await expect(page.locator(".terminal-title")).toContainText("已连接");
+  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
   expect((await sshCalls(page, "ssh_connect"))[0].args.host.sshAlias).toBe(saved.sshAlias);
 
   await page.locator(".xterm-helper-textarea").focus();
   await page.keyboard.press("Control+Shift+R");
   await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(2);
   expect((await sshCalls(page, "ssh_connect"))[1].args.host.sshAlias).toBe(saved.sshAlias);
-  await expect(page.locator(".terminal-title")).toContainText("已连接");
+  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
 });
 
 test("a discovered alias can be saved locally and explicitly switched to manual parameters", async ({ page }) => {
@@ -108,11 +108,56 @@ test("a discovered alias can be saved locally and explicitly switched to manual 
   expect(saved.sshAlias).toBeUndefined();
   expect(saved).toMatchObject({ address: "192.0.2.99", user: "manual-user", port: 2209 });
   await page.getByRole("button", { name: `打开 ${configHost.alias} 终端`, exact: true }).click();
-  await expect(page.locator(".terminal-title")).toContainText("已连接");
+  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
   const connection = (await sshCalls(page, "ssh_connect")).at(-1)!.args.host;
   expect(connection.sshAlias).toBeUndefined();
   expect(connection).toMatchObject({ address: "192.0.2.99", user: "manual-user", port: 2209 });
 });
+
+for (const theme of ["dark", "light"]) {
+  test(`saving a config host supports default title dragging and preserves its draft in ${theme} mode`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 1100 });
+    await installSshMock(page, true, [configHost]);
+    await page.goto("/");
+    if (theme === "light") {
+      await chooseApplicationAction(page, "切换浅色模式");
+    }
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await page.getByRole("button", { name: `保存 ${configHost.alias} 到本机`, exact: true }).click();
+
+    const dialog = page.getByRole("dialog", { name: "保存 config 主机", exact: true });
+    const title = dialog.getByRole("heading", { name: "保存 config 主机", exact: true });
+    const name = dialog.getByLabel("连接名称", { exact: true });
+    const draftName = `Moved config ${theme}`;
+    await expect(dialog).toHaveAttribute("data-draggable", "true");
+    await dialog.evaluate(element => Promise.all(element.getAnimations().map(animation => animation.finished)));
+    await name.fill(draftName);
+    const original = (await dialog.boundingBox())!;
+    const heading = (await title.boundingBox())!;
+
+    await page.mouse.move(heading.x + heading.width / 2, heading.y + heading.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(heading.x + heading.width / 2 + 120, heading.y + heading.height / 2 + 40, { steps: 8 });
+    await page.mouse.up();
+    const moved = (await dialog.boundingBox())!;
+    expect(moved.x).toBeCloseTo(original.x + 120, 0);
+    expect(moved.y).toBeCloseTo(original.y + 40, 0);
+    await expect(name).toBeFocused();
+    await expect(name).toHaveValue(draftName);
+    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("");
+
+    await title.dblclick();
+    const centered = (await dialog.boundingBox())!;
+    expect(centered.x).toBeCloseTo(original.x, 0);
+    expect(centered.y).toBeCloseTo(original.y, 0);
+    await expect(name).toHaveValue(draftName);
+    await dialog.getByRole("button", { name: "保存连接", exact: true }).click();
+    await expect(dialog).not.toBeVisible();
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem("suterm.hosts.v1")!)[0]))
+      .toMatchObject({ name: draftName, sshAlias: configHost.alias });
+    expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
+  });
+}
 
 test("a damaged local archive preserves its bytes while discovered config hosts remain usable", async ({ page }) => {
   await installSshMock(page, true, [configHost]);
@@ -128,6 +173,6 @@ test("a damaged local archive preserves its bytes while discovered config hosts 
   expect(await page.evaluate(() => localStorage.getItem("suterm.hosts.v1"))).toBe(raw);
   await dialog.getByRole("button", { name: "取消", exact: true }).click();
   await page.getByRole("button", { name: `打开 ${configHost.alias} 终端`, exact: true }).click();
-  await expect(page.locator(".terminal-title")).toContainText("已连接");
+  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
   expect(await page.evaluate(() => localStorage.getItem("suterm.hosts.v1"))).toBe(raw);
 });

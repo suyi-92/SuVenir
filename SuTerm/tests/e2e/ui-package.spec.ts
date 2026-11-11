@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { chooseApplicationAction } from "./ssh-fixture";
 
 const host = {
   id: "ui-package-host",
@@ -46,11 +47,12 @@ async function expectReleased(page: Page) {
 for (const closeAction of ["关闭弹窗", "知道了"]) {
   test(`pointer closing help with ${closeAction} restores focus without a stale tooltip`, async ({ page }) => {
     await seed(page);
-    const help = page.getByRole("button", { name: "使用帮助", exact: true });
+    const help = page.getByRole("button", { name: "应用设置", exact: true });
     const ordinary = await focusStyle(help);
     await help.hover();
-    await expect(page.getByRole("tooltip")).toHaveText("使用帮助");
+    await expect(page.getByRole("tooltip")).toHaveText("应用设置");
     await help.click();
+    await page.getByRole("menuitem", { name: "使用帮助", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "SuTerm 使用帮助", exact: true });
     await expect(dialog).toBeFocused();
     await expect(page.getByRole("tooltip")).toHaveCount(0);
@@ -63,7 +65,7 @@ for (const closeAction of ["关闭弹窗", "知道了"]) {
     await page.waitForTimeout(650);
     await expect(page.getByRole("tooltip")).toHaveCount(0);
     await help.hover();
-    await expect(page.getByRole("tooltip")).toHaveText("使用帮助");
+    await expect(page.getByRole("tooltip")).toHaveText("应用设置");
     await page.mouse.move(0, 0, { steps: 6 });
     await expect(page.getByRole("tooltip")).toHaveCount(0);
   });
@@ -71,22 +73,29 @@ for (const closeAction of ["关闭弹窗", "知道了"]) {
 
 test("keyboard help dismissal restores a visible focus indicator and its explanation", async ({ page }) => {
   await seed(page);
-  const help = page.getByRole("button", { name: "使用帮助", exact: true });
+  const help = page.getByRole("button", { name: "应用设置", exact: true });
   await page.mouse.move(0, 0);
   await help.focus();
   // Enter the control through an actual keyboard focus transition.
   await page.keyboard.press("Tab");
   await page.keyboard.press("Shift+Tab");
   await expect(help).toBeFocused();
-  await expect(page.getByRole("tooltip")).toHaveText("使用帮助");
+  await expect(page.getByRole("tooltip")).toHaveText("应用设置");
   await page.keyboard.press("Enter");
+  const helpItem = page.getByRole("menuitem", { name: "使用帮助", exact: true });
+  await helpItem.focus();
+  await helpItem.press("Enter");
   const dialog = page.getByRole("dialog", { name: "SuTerm 使用帮助", exact: true });
   await expect(dialog.getByRole("button", { name: "关闭弹窗", exact: true })).toBeFocused();
   await page.keyboard.press("Escape");
   await expectReleased(page);
   await expect(help).toBeFocused();
-  await expect(page.getByRole("tooltip")).toHaveText("使用帮助");
   expect((await focusStyle(help)).shadow).not.toBe("none");
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  await expect(help).toBeFocused();
+  await expect(page.getByRole("tooltip")).toHaveText("应用设置");
 });
 
 for (const theme of ["dark", "light"]) {
@@ -94,7 +103,7 @@ for (const theme of ["dark", "light"]) {
     await page.setViewportSize({ width: 920, height: 620 });
     await seed(page);
     if (theme === "light") {
-      await page.getByRole("button", { name: "切换浅色模式", exact: true }).click();
+      await chooseApplicationAction(page, "切换浅色模式");
     }
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await page.reload();
@@ -140,7 +149,7 @@ for (const theme of ["dark", "light"]) {
     await expect(group).toHaveText("其他");
     await cancel.click();
 
-    await page.getByRole("button", { name: "使用帮助", exact: true }).click();
+    await chooseApplicationAction(page, "使用帮助");
     const help = page.getByRole("dialog", { name: "SuTerm 使用帮助", exact: true });
     await expectInViewport(help, page);
     const confirm = help.getByRole("button", { name: "知道了", exact: true });

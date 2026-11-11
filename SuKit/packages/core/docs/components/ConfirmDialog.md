@@ -4,7 +4,9 @@
 
 ## 接口
 
-`ConfirmDialogProps` 包含 `open`、`onOpenChange`、`title`、`description`、`onConfirm`，以及可选 `confirmLabel`、`intent: 'confirm' | 'delete'`、`busy`、`error`、`children`。`intent` 默认 `confirm`，默认确认文字为“确认”或“删除”；取消固定为“取消”。`children` 只用于展示目标名称等上下文，首版不提供自定义 footer、任意 className/style 或底层事件透传。
+`ConfirmDialogProps` 包含 `open`、`onOpenChange`、`title`、`description`、`onConfirm`，以及可选 `confirmLabel`、`intent: 'confirm' | 'delete'`、`busy`、`error`、`children`、`draggable`。`intent` 默认 `confirm`，默认确认文字为“确认”或“删除”；取消固定为“取消”。`children` 只用于展示目标名称等上下文，首版不提供自定义 footer、任意 className/style 或底层事件透传。
+
+0.4.17 新增 `draggable?: boolean`，默认 true。按住标题/说明区域的非交互内容可移动弹窗，双击标题区居中，传 `draggable={false}` 可固定位置。复用 Dialog 的拖动实现与可见边界约束，关闭时保持当前位置退场，再次打开时居中。窗口和内容尺寸变化会将位置限制到可见范围，拖动保留焦点、选区和模态键盘操作。取消、确认、busy 与错误行为各按下述合同处理。
 
 `open` 是实际状态，`onOpenChange` 只提出请求；父级拒绝后保留面板。初始焦点在取消按钮。取消按钮与 Escape 请求关闭；遮罩不关闭、不穿透背景，无右上角关闭按钮。共享模态识别兼容 dialog/alertdialog，并继续区分非模态 Popover；从菜单进入确认后，退出菜单不抢焦点，关闭时回到存活入口或存活父弹窗/页面控件。
 

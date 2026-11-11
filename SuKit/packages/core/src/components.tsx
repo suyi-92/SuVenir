@@ -217,7 +217,7 @@ export function TabBar<T extends string>({label,items,value,onValueChange}:{labe
 }
 
 export interface DialogProps {open:boolean;onOpenChange:(v:boolean)=>void;title:string;description?:string;children:React.ReactNode;footer?:React.ReactNode;placement?:'center'|'side';draggable?:boolean;size?:'default'|'wide';modal?:boolean;}
-export function Dialog({open:requestedOpen,onOpenChange,title,description,children,footer,placement='center',draggable=false,size='default',modal:requestedModal=true}:DialogProps) {
+export function Dialog({open:requestedOpen,onOpenChange,title,description,children,footer,placement='center',draggable=true,size='default',modal:requestedModal=true}:DialogProps) {
  const parentModal=useContext(ModalScopeContext);
  // A non-modal tool must not release an enclosing real modal's interaction boundary.
  const modal=requestedModal||parentModal!==null;

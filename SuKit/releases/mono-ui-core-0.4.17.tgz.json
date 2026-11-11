@@ -1,0 +1,8 @@
+{
+  "name": "@mono-ui/core",
+  "version": "0.4.17",
+  "sha256": "3b4afa86ecde0f738e6e531ef9679e54362089c7e722498bfa6279c63ecd6940",
+  "createdAt": "2026-11-11T11:44:04.088Z",
+  "visualApproval": "not-implied",
+  "notes": "A buildable source release is not visual or security certification."
+}

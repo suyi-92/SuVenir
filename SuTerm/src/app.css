@@ -155,23 +155,14 @@ input {
   border-bottom: 1px solid var(--app-border);
   background: var(--app-sidebar);
 }
-.workbench-brand {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 0 8px 0 2px;
-  font-size: 13px;
-  color: var(--app-muted);
-}
-.workbench-brand strong {
-  color: var(--app-text);
-  font-weight: 600;
-}
+.workspace-terminal-actions,
 .workspace-topbar-actions {
   display: flex;
   align-items: center;
   flex-shrink: 0;
   gap: 3px;
+}
+.workspace-topbar-actions {
   padding-left: 8px;
   border-left: 1px solid var(--app-border);
 }
@@ -187,80 +178,34 @@ input {
   outline-offset: -3px;
 }
 .terminal-page {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
   flex: 1;
 }
-.terminal-page-heading {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-shrink: 0;
-  min-height: 42px;
-  padding: 5px 12px;
-  border-bottom: 1px solid var(--app-border);
-}
-.terminal-page-copy {
-  flex: 1;
-  min-width: 120px;
-}
-.terminal-title {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  min-width: 0;
-}
-.terminal-title h1 {
-  font-size: 13px;
-  font-weight: 500;
-  margin: 0;
-  letter-spacing: -0.4px;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.terminal-title > :not(h1) {
-  flex-shrink: 0;
-}
-.terminal-page-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  flex-shrink: 0;
-  gap: 7px;
-  max-width: 100%;
-}
-.terminal-tools {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 3px 12px;
-  flex-shrink: 0;
-  border-bottom: 1px solid var(--app-border);
-}
-.terminal-tools-divider {
-  height: 16px;
-  width: 1px;
-  margin: 0 4px;
-  background: var(--app-border);
-}
 .terminal-search {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 6;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 6px 12px;
-  flex-shrink: 0;
-  border-bottom: 1px solid var(--app-border);
+  width: min(560px, calc(100% - 16px));
+  max-height: calc(100% - 16px);
+  padding: 8px;
+  overflow-y: auto;
+  color: var(--ui-text);
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-border);
+  border-radius: 6px;
 }
+.terminal-stage[data-split="true"] .terminal-search { top: 44px; max-height: calc(100% - 52px); }
 .terminal-search-input { flex: 1; min-width: 160px; }
-.terminal-search-feedback { font-size: 12px; color: var(--app-muted); }
+.terminal-search-feedback { font-size: 12px; color: var(--ui-secondary); }
 .paste-preview {
   max-height: 280px;
   overflow: auto;
@@ -409,31 +354,25 @@ input {
 .terminal-emulator .xterm .xterm-viewport {
   background: var(--terminal-bg);
 }
-.disconnected-overlay {
+.terminal-connection-status {
   display: grid;
   grid-template-columns: auto auto minmax(0, 1fr) auto;
   align-items: center;
   flex-shrink: 0;
   gap: 6px;
+  min-height: 32px;
   padding: 5px 0 0;
   border-top: 1px solid var(--terminal-border);
-  color: var(--terminal-text);
+  color: var(--terminal-muted);
 }
-.disconnected-overlay strong {
+.terminal-connection-status strong {
   font-size: 12px;
   font-weight: 500;
 }
 .disconnected-actions {
   display: flex;
-  flex-wrap: wrap;
   justify-content: flex-end;
   gap: 6px;
-}
-.disconnected-overlay[data-restored] {
-  grid-template-columns: auto auto minmax(0, 1fr);
-}
-.disconnected-overlay[data-restored] .disconnected-actions {
-  grid-column: 1 / -1;
 }
 .terminal-empty {
   height: 100%;
@@ -452,45 +391,6 @@ input {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-}
-.terminal-statusbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-width: 0;
-  height: 32px;
-  flex-shrink: 0;
-  gap: 16px;
-  padding: 0 18px;
-  border-top: 1px solid #2b313a;
-  color: #a3adbc;
-  background: var(--terminal-bg);
-  font-size: 10px;
-}
-.session-status {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.session-status > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.session-status > span:nth-child(2),
-.session-status > span:last-child {
-  font-family: var(--ui-mono);
-}
-.status-divider {
-  flex-shrink: 0;
-  width: 1px;
-  height: 10px;
-  background: #414754;
-  margin: 0 5px;
-}
-.transport-status {
-  flex-shrink: 0;
 }
 .command-panel {
   width: 248px;
@@ -634,7 +534,7 @@ input {
   line-height: 1.7;
   overflow-wrap: anywhere;
 }
-.disconnected-overlay p {
+.terminal-connection-status p {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -696,17 +596,5 @@ input {
     inset: 0 0 0 auto;
     z-index: 5;
     width: 248px;
-  }
-}
-@media (max-width: 960px) {
-  .workbench-brand {
-    padding-right: 2px;
-  }
-  .terminal-page-heading {
-    gap: 6px;
-    padding: 0 8px;
-  }
-  .terminal-page-actions {
-    gap: 3px;
   }
 }

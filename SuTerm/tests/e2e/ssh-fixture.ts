@@ -122,3 +122,19 @@ export async function setConnectionPanelOpen(page: Page, open: boolean) {
   if (await toggle.getAttribute("aria-expanded") !== String(open)) await toggle.click();
   await expect(toggle).toHaveAttribute("aria-expanded", String(open));
 }
+
+export async function chooseApplicationAction(page: Page, name: string) {
+  await page.getByRole("button", { name: "应用设置", exact: true }).click();
+  await page.getByRole("menuitem", { name, exact: true }).click();
+}
+
+export async function chooseTerminalAction(page: Page, name: string) {
+  await page.getByRole("button", { name: "更多终端操作", exact: true }).click();
+  await page.getByRole("menuitem", { name, exact: true }).click();
+}
+
+export async function terminalShortcut(page: Page, key: string) {
+  const input = page.locator('.session-pane[data-primary="true"] textarea.xterm-helper-textarea');
+  await input.focus();
+  await input.press(key);
+}
