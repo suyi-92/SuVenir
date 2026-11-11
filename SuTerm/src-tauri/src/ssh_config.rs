@@ -83,22 +83,32 @@ impl ConfigReader<'_> {
         stack.push(canonical);
         let mut directives = Vec::new();
         for line in text.trim_start_matches('\u{feff}').lines() {
-            let line = line.trim_start();
-            if line.is_empty() || line.starts_with('#') {
+            let trimmed = line.trim_start();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
-            let separator =
-                line.find(|character: char| character.is_whitespace() || character == '=');
-            let Some(separator) = separator else {
+            // readconf retries an empty keyword exactly once, including leading whitespace.
+            let parts = split_keyword(line).and_then(|(keyword, arguments)| {
+                if keyword.is_empty() {
+                    split_keyword(arguments)
+                } else {
+                    Ok((keyword, arguments))
+                }
+            });
+            let (keyword, arguments) = match parts {
+                Ok(parts) => parts,
+                Err(()) => {
+                    self.warn("部分配置行参数或引号格式异常，请检查 SSH config。");
+                    continue;
+                }
+            };
+            if keyword.is_empty() || keyword.starts_with('#') {
+                continue;
+            }
+            if arguments.is_empty() {
                 self.warn("部分配置行缺少参数，请检查 SSH config。连接时由 OpenSSH 校验配置。");
                 continue;
-            };
-            let keyword = line[..separator].to_ascii_lowercase();
-            let arguments = line[separator..].trim_start();
-            let arguments = arguments
-                .strip_prefix('=')
-                .unwrap_or(arguments)
-                .trim_start();
+            }
             let arguments = match split_arguments(arguments) {
                 Ok(arguments) if !arguments.is_empty() => arguments,
                 _ => {
@@ -194,6 +204,29 @@ fn explicit_alias(alias: &str) -> bool {
             .any(|character| character.is_control() || character.is_whitespace())
 }
 
+fn split_keyword(line: &str) -> Result<(String, &str), ()> {
+    let Some(separator) = line.find([' ', '\t', '\r', '\n', '=', '"']) else {
+        return Ok((line.to_ascii_lowercase(), ""));
+    };
+    if line.as_bytes()[separator] == b'"' {
+        // OpenSSH's strdelim ends the keyword at the next double quote.
+        // This branch skips following whitespace, but leaves any '=' as an argument.
+        let quoted = &line[separator + 1..];
+        let closing_quote = quoted.find('"').ok_or(())?;
+        let keyword = format!("{}{}", &line[..separator], &quoted[..closing_quote]);
+        return Ok((
+            keyword.to_ascii_lowercase(),
+            quoted[closing_quote + 1..].trim_start_matches([' ', '\t', '\r', '\n']),
+        ));
+    }
+    let arguments = line[separator..].trim_start_matches([' ', '\t', '\r', '\n']);
+    let arguments = arguments
+        .strip_prefix('=')
+        .unwrap_or(arguments)
+        .trim_start_matches([' ', '\t', '\r', '\n']);
+    Ok((line[..separator].to_ascii_lowercase(), arguments))
+}
+
 fn split_arguments(text: &str) -> Result<Vec<String>, ()> {
     let mut arguments = Vec::new();
     let mut current = String::new();
@@ -237,17 +270,7 @@ fn split_arguments(text: &str) -> Result<Vec<String>, ()> {
     Ok(arguments)
 }
 
-fn wildcard_matches(pattern: &str, value: &str, ignore_case: bool) -> bool {
-    let pattern = if ignore_case {
-        pattern.to_ascii_lowercase()
-    } else {
-        pattern.to_owned()
-    };
-    let value = if ignore_case {
-        value.to_ascii_lowercase()
-    } else {
-        value.to_owned()
-    };
+fn wildcard_matches(pattern: &str, value: &str) -> bool {
     let pattern = pattern.as_bytes();
     let value = value.as_bytes();
     let (mut pattern_index, mut value_index) = (0, 0);
@@ -310,7 +333,14 @@ fn include_paths(pattern: &str, home: &Path, ssh_directory: &Path) -> Result<Vec
                 for directory in paths {
                     let entries = match fs::read_dir(directory) {
                         Ok(entries) => entries,
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                            ) =>
+                        {
+                            continue
+                        }
                         Err(error) => return Err(format!("无法读取 Include 目录（{error}）。")),
                     };
                     for (index, entry) in entries.enumerate() {
@@ -319,11 +349,14 @@ fn include_paths(pattern: &str, home: &Path, ssh_directory: &Path) -> Result<Vec
                         }
                         let entry =
                             entry.map_err(|error| format!("Include 目录读取失败（{error}）。"))?;
-                        if wildcard_matches(
-                            &pattern,
-                            &entry.file_name().to_string_lossy(),
-                            cfg!(windows),
-                        ) {
+                        let name = entry.file_name();
+                        let name = name.to_string_lossy();
+                        if name.starts_with('.') && !pattern.starts_with('.') {
+                            continue;
+                        }
+                        // The bundled OpenSSH glob compares wildcard components case-sensitively,
+                        // including on Windows. Literal components retain filesystem lookup rules.
+                        if wildcard_matches(&pattern, &name) {
                             matches.push(entry.path());
                             if matches.len() >= MAX_CONFIG_FILES {
                                 return Err("Include 匹配文件数量达到检测上限。".to_owned());
@@ -356,10 +389,10 @@ fn host_matches(patterns: &[String], alias: &str) -> bool {
     let mut positive = false;
     for pattern in patterns {
         if let Some(excluded) = pattern.strip_prefix('!') {
-            if wildcard_matches(excluded, alias, false) {
+            if wildcard_matches(excluded, alias) {
                 return false;
             }
-        } else if wildcard_matches(pattern, alias, false) {
+        } else if wildcard_matches(pattern, alias) {
             positive = true;
         }
     }
@@ -572,6 +605,70 @@ mod tests {
     }
 
     #[test]
+    fn include_wildcards_match_filename_case_on_every_platform() {
+        for (pattern, alias) in [
+            ("*.CONF", "uppercase-extension"),
+            ("?.CONF", "uppercase-extension"),
+            ("*.conf", "lowercase-extension"),
+            ("?.conf", "lowercase-extension"),
+        ] {
+            let home = fixture(&format!("Include conf.d/{pattern}\n"));
+            let snippets = home.path().join(".ssh/conf.d");
+            fs::create_dir(&snippets).unwrap();
+            fs::write(snippets.join("A.conf"), "Host lowercase-extension\n").unwrap();
+            fs::write(snippets.join("B.CONF"), "Host uppercase-extension\n").unwrap();
+            let found = read_config(home.path(), "local");
+            assert!(found.complete, "{pattern}: {}", found.message);
+            assert_eq!(found.hosts.len(), 1, "{pattern}");
+            assert_eq!(found.hosts[0].alias, alias, "{pattern}");
+        }
+    }
+
+    #[test]
+    fn include_wildcards_require_explicit_leading_dots_per_path_component() {
+        for (pattern, alias) in [
+            ("*.conf", "visible-file"),
+            (".*.conf", "hidden-file"),
+            ("*/*.conf", "visible-directory"),
+            (".*/*.conf", "hidden-directory"),
+        ] {
+            let home = fixture(&format!("Include conf.d/{pattern}\n"));
+            let snippets = home.path().join(".ssh/conf.d");
+            fs::create_dir(&snippets).unwrap();
+            fs::write(snippets.join("visible.conf"), "Host visible-file\n").unwrap();
+            fs::write(snippets.join(".hidden.conf"), "Host hidden-file\n").unwrap();
+            for (directory, alias) in [
+                ("visible", "visible-directory"),
+                (".hidden", "hidden-directory"),
+            ] {
+                fs::create_dir(snippets.join(directory)).unwrap();
+                fs::write(
+                    snippets.join(directory).join("nested.conf"),
+                    format!("Host {alias}\n"),
+                )
+                .unwrap();
+            }
+            let found = read_config(home.path(), "local");
+            assert!(found.complete, "{pattern}: {}", found.message);
+            assert_eq!(found.hosts.len(), 1, "{pattern}");
+            assert_eq!(found.hosts[0].alias, alias, "{pattern}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn literal_include_paths_keep_windows_filesystem_case_lookup() {
+        let home = fixture("Include conf.d/a.CONF\n");
+        let snippets = home.path().join(".ssh/conf.d");
+        fs::create_dir(&snippets).unwrap();
+        fs::write(snippets.join("A.conf"), "Host literal-include\n").unwrap();
+        let found = read_config(home.path(), "local");
+        assert!(found.complete, "{}", found.message);
+        assert_eq!(found.hosts.len(), 1);
+        assert_eq!(found.hosts[0].alias, "literal-include");
+    }
+
+    #[test]
     fn include_bracket_patterns_leave_alias_absence_undetermined() {
         for pattern in ["[ab]", "[a-c]", "[!c]", "[^c]", "[a", "[[:alpha:]]"] {
             let home = fixture(&format!(
@@ -687,6 +784,102 @@ mod tests {
         assert!(found.message.contains("无效端口"));
         assert!(found.message.contains("缺少参数"));
         assert!(found.message.contains("引号格式异常"));
+    }
+
+    #[test]
+    fn keywords_follow_openssh_double_quote_and_equals_boundaries() {
+        for (line, keyword, arguments) in [
+            ("Host alias", "host", "alias"),
+            ("Host=alias", "host", "alias"),
+            ("Host = alias", "host", "alias"),
+            ("\"Host\" alias", "host", "alias"),
+            ("Ho\"st\" alias", "host", "alias"),
+            ("\"Host\"=alias", "host", "=alias"),
+            ("\"Host\" = alias", "host", "= alias"),
+            ("\"Ho\"st alias", "ho", "st alias"),
+            ("'Host' alias", "'host'", "alias"),
+        ] {
+            assert_eq!(
+                split_keyword(line).unwrap(),
+                (keyword.to_owned(), arguments),
+                "{line}"
+            );
+        }
+        assert!(split_keyword("\"Host alias").is_err());
+    }
+
+    #[test]
+    fn quoted_keywords_discover_aliases_and_apply_connection_values() {
+        let home = fixture(
+            "\"Include\" quoted.conf # ignored.conf\n\"Host\" quoted#keyword # ignored-host\n \"HostName\" 192.0.2.154\n U\"ser\" quoted#user\n \"Port\" 2202\n \"IdentityFile\" ~/.ssh/quoted#key\nHo\"st\" partial-keyword\n HostName = partial.test\n\"Host\"=equals-keyword\n HostName=equals.test\n",
+        );
+        fs::write(
+            home.path().join(".ssh/quoted.conf"),
+            "\"Host\" included-keyword\n \"User\" include-user\n\"Match\" all\n",
+        )
+        .unwrap();
+        let found = read_config(home.path(), "local");
+        assert!(found.complete, "{}", found.message);
+        assert_eq!(
+            found
+                .hosts
+                .iter()
+                .map(|host| host.alias.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "included-keyword",
+                "quoted#keyword",
+                "partial-keyword",
+                "=equals-keyword"
+            ]
+        );
+        assert_eq!(found.hosts[0].user, "include-user");
+        assert_eq!(found.hosts[1].address, "192.0.2.154");
+        assert_eq!(found.hosts[1].user, "quoted#user");
+        assert_eq!(found.hosts[1].port, 2202);
+        assert_eq!(
+            found.hosts[1].identity_file.as_deref(),
+            Some(home.path().join(".ssh/quoted#key").to_str().unwrap())
+        );
+        assert_eq!(found.hosts[2].address, "partial.test");
+        assert_eq!(found.hosts[3].address, "equals.test");
+    }
+
+    #[test]
+    fn unclosed_keyword_quotes_leave_alias_absence_undetermined() {
+        for line in [
+            "\"Host missing-close",
+            " \"Host missing-close",
+            "\"\" \"Host missing-close",
+        ] {
+            let home = fixture(&format!("Host valid\n{line}\n"));
+            let found = read_config(home.path(), "local");
+            assert!(!found.complete, "{line}");
+            assert!(found.message.contains("引号格式异常"), "{line}");
+            assert_eq!(found.hosts.len(), 1, "{line}");
+            assert_eq!(found.hosts[0].alias, "valid", "{line}");
+        }
+    }
+
+    #[test]
+    fn empty_keywords_retry_once_and_preserve_openssh_comment_boundaries() {
+        let home = fixture(
+            "\"\" Host empty-spaced\n HostName spaced.test\n\"\"Host empty-joined\n HostName joined.test\n\"\" \"Host\" empty-quoted\n HostName quoted.test\n \"\" Host ignored-spaced\n \t\"\"Host ignored-joined\n\"\" # ignored-comment\n \"#\" ignored-quoted-comment\n  # ordinary comment\n",
+        );
+        let found = read_config(home.path(), "local");
+        assert!(found.complete, "{}", found.message);
+        assert_eq!(
+            found
+                .hosts
+                .iter()
+                .map(|host| (host.alias.as_str(), host.address.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("empty-spaced", "spaced.test"),
+                ("empty-joined", "joined.test"),
+                ("empty-quoted", "quoted.test")
+            ]
+        );
     }
 
     #[test]
