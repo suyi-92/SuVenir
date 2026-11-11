@@ -107,6 +107,11 @@ impl ConfigReader<'_> {
                 }
             };
             match keyword.as_str() {
+                "host" | "include" | "hostname" | "user" | "identityfile" | "port"
+                    if arguments.iter().any(String::is_empty) =>
+                {
+                    self.warn("部分配置行参数或引号格式异常，请检查 SSH config。");
+                }
                 "host" => {
                     // Wildcard Host entries can accept saved names absent from the explicit list.
                     if arguments.iter().any(|pattern| pattern.contains(['*', '?'])) {
@@ -192,25 +197,33 @@ fn explicit_alias(alias: &str) -> bool {
 fn split_arguments(text: &str) -> Result<Vec<String>, ()> {
     let mut arguments = Vec::new();
     let mut current = String::new();
+    let mut argument_started = false;
     let mut quote = None;
     let mut characters = text.chars().peekable();
     while let Some(character) = characters.next() {
+        // OpenSSH treats # as a comment only at the start of a new token.
+        // Empty quotes still start a token, so ""#host keeps its hash.
+        if quote.is_none() && character == '#' && !argument_started {
+            break;
+        }
+        if quote.is_none() && matches!(character, ' ' | '\t') {
+            if argument_started {
+                arguments.push(std::mem::take(&mut current));
+                argument_started = false;
+            }
+            continue;
+        }
+        argument_started = true;
         if character == '\\'
-            && characters
-                .peek()
-                .is_some_and(|next| matches!(*next, ' ' | '\t' | '\\' | '"' | '\'' | '#'))
+            && characters.peek().is_some_and(|next| {
+                matches!(*next, '\\' | '"' | '\'') || (quote.is_none() && *next == ' ')
+            })
         {
             current.push(characters.next().unwrap());
         } else if quote == Some(character) {
             quote = None;
         } else if quote.is_none() && matches!(character, '"' | '\'') {
             quote = Some(character);
-        } else if quote.is_none() && character == '#' {
-            break;
-        } else if quote.is_none() && character.is_whitespace() {
-            if !current.is_empty() {
-                arguments.push(std::mem::take(&mut current));
-            }
         } else {
             current.push(character);
         }
@@ -218,7 +231,7 @@ fn split_arguments(text: &str) -> Result<Vec<String>, ()> {
     if quote.is_some() {
         return Err(());
     }
-    if !current.is_empty() {
+    if argument_started {
         arguments.push(current);
     }
     Ok(arguments)
@@ -674,6 +687,92 @@ mod tests {
         assert!(found.message.contains("无效端口"));
         assert!(found.message.contains("缺少参数"));
         assert!(found.message.contains("引号格式异常"));
+    }
+
+    #[test]
+    fn hash_marks_only_start_comments_at_argument_boundaries() {
+        for (text, expected) in [
+            ("server#1 other#2 # ignored", vec!["server#1", "other#2"]),
+            ("server#1\t# ignored", vec!["server#1"]),
+            ("# ignored", vec![]),
+            (
+                r##""#quoted" '#single' ""#joined ''#joined2 # ignored"##,
+                vec!["#quoted", "#single", "#joined", "#joined2"],
+            ),
+            (r#""" '' # ignored"#, vec!["", ""]),
+            (
+                r#"server\#1 "key\#1" 'key\#2' # ignored"#,
+                vec![r"server\#1", r"key\#1", r"key\#2"],
+            ),
+            (
+                r#""C:\keys\ #1" C:\keys\ #2 # ignored"#,
+                vec![r"C:\keys\ #1", r"C:\keys #2"],
+            ),
+        ] {
+            assert_eq!(split_arguments(text).unwrap(), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn hash_values_and_includes_preserve_discovered_connection_targets() {
+        let home = fixture(
+            "# whole-line comment\nInclude hosts#1.conf # ignored.conf\nHost server#1 \"\"#joined # ignored-host\n HostName 192.0.2.154 # ignored-address\n User hash#user\n IdentityFile ~/.ssh/key#1\n",
+        );
+        fs::write(
+            home.path().join(".ssh/hosts#1.conf"),
+            "Host included#1\n HostName 192.0.2.155\n User include#user\n",
+        )
+        .unwrap();
+        let found = read_config(home.path(), "local");
+        assert!(found.complete, "{}", found.message);
+        assert_eq!(
+            found
+                .hosts
+                .iter()
+                .map(|host| host.alias.as_str())
+                .collect::<Vec<_>>(),
+            vec!["included#1", "server#1", "#joined"]
+        );
+        assert_eq!(found.hosts[0].address, "192.0.2.155");
+        assert_eq!(found.hosts[0].user, "include#user");
+        for host in &found.hosts[1..] {
+            assert_eq!(host.address, "192.0.2.154");
+            assert_eq!(host.user, "hash#user");
+            assert_eq!(
+                host.identity_file.as_deref(),
+                Some(home.path().join(".ssh/key#1").to_str().unwrap())
+            );
+        }
+    }
+
+    #[test]
+    fn empty_quoted_arguments_follow_directive_semantics() {
+        for directive in [
+            "Host",
+            "Include",
+            "HostName",
+            "User",
+            "IdentityFile",
+            "Port",
+        ] {
+            let home = fixture(&format!("Host valid#1\n{directive} \"\" # ignored\n"));
+            let found = read_config(home.path(), "local");
+            assert!(!found.complete, "{directive}");
+            assert!(found.message.contains("参数或引号格式异常"), "{directive}");
+            assert_eq!(found.hosts.len(), 1, "{directive}");
+            assert_eq!(found.hosts[0].alias, "valid#1", "{directive}");
+            assert_eq!(found.hosts[0].address, "valid#1", "{directive}");
+            assert_eq!(found.hosts[0].user, "local", "{directive}");
+            assert_eq!(found.hosts[0].port, 22, "{directive}");
+            assert!(found.hosts[0].identity_file.is_none(), "{directive}");
+        }
+        let home = fixture(
+            "Host valid#1\n RemoteCommand printf \"\"\n LocalCommand printf ''\n ProxyCommand printf \"\"\n",
+        );
+        let found = read_config(home.path(), "local");
+        assert!(found.complete, "{}", found.message);
+        assert_eq!(found.hosts.len(), 1);
+        assert_eq!(found.hosts[0].alias, "valid#1");
     }
 
     #[test]
