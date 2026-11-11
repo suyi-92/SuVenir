@@ -13,7 +13,7 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
     const callbacks = new Map<number, (value: unknown) => void>();
     const channels = new Map<string, { id: number; index: number; sequence: number }>();
     const calls: Array<{ command: string; args: Record<string, unknown> }> = [];
-    const controls = { failAck: false, holdConnect: false, holdWrite: false, configHosts };
+    const controls = { failAck: false, holdConnect: false, holdWrite: false, configHosts, configComplete: true };
     const pendingConnects = new Map<string, () => void>();
     const pendingWrites = new Map<string, () => void>();
     let nextCallback = 1;
@@ -53,6 +53,7 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
               configPath: "C:\\fixture-user\\.ssh\\config",
               hosts: controls.configHosts,
               configMessage: `从 config 检测到 ${controls.configHosts.length} 台主机`,
+              configComplete: controls.configComplete,
             };
           }
           if (command === "ssh_connect") {

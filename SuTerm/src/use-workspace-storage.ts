@@ -35,7 +35,7 @@ export function useWorkspaceStorage(initial: WorkspaceStorageSnapshot, document:
           pending.current ??= candidate;
           paused.current = true;
           setMessage(result.message ?? result.snapshot.message);
-          setRetryable(result.reason === "write" || result.reason === "lock-unavailable");
+          setRetryable(result.reason === "write" || result.reason === "lock" || result.reason === "lock-unavailable");
           // Keep the actual archive available for export, including conflicting bytes.
           setRaw(result.snapshot.raw);
           break;

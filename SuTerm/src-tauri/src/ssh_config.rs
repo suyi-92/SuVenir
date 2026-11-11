@@ -24,11 +24,13 @@ pub(super) struct ConfigDiscovery {
     pub path: Option<String>,
     pub hosts: Vec<ConfigHost>,
     pub message: String,
+    pub complete: bool,
 }
 
 enum Directive {
     Host(Vec<String>),
-    Match,
+    MatchAll,
+    MatchUnknown,
     Include(Vec<ConfigFile>),
     Value(String, String),
 }
@@ -43,12 +45,14 @@ struct ConfigReader<'a> {
     remaining_bytes: usize,
     files: usize,
     warnings: Vec<String>,
+    complete: bool,
     aliases: Vec<String>,
     seen_aliases: HashSet<String>,
 }
 
 impl ConfigReader<'_> {
     fn warn(&mut self, message: &str) {
+        self.complete = false;
         if self.warnings.len() < 8 && !self.warnings.iter().any(|item| item == message) {
             self.warnings.push(message.to_owned());
         }
@@ -104,7 +108,14 @@ impl ConfigReader<'_> {
             };
             match keyword.as_str() {
                 "host" => {
+                    // Wildcard Host entries can accept saved names absent from the explicit list.
+                    if arguments.iter().any(|pattern| pattern.contains(['*', '?'])) {
+                        self.complete = false;
+                    }
                     for alias in &arguments {
+                        if explicit_alias(alias) && self.aliases.len() >= MAX_HOSTS {
+                            self.warn("主机别名数量达到检测上限，部分别名未列出。");
+                        }
                         if explicit_alias(alias)
                             && self.aliases.len() < MAX_HOSTS
                             && self.seen_aliases.insert(alias.clone())
@@ -115,14 +126,23 @@ impl ConfigReader<'_> {
                     directives.push(Directive::Host(arguments));
                 }
                 "match" => {
-                    self.warn(
-                        "配置含 Match 条件，主机卡片显示静态预览，连接时由 OpenSSH 应用完整规则。",
-                    );
-                    directives.push(Directive::Match);
+                    if arguments.len() == 1 && arguments[0].eq_ignore_ascii_case("all") {
+                        directives.push(Directive::MatchAll);
+                    } else {
+                        self.warn(
+                            "配置含动态 Match 条件，静态检测可能遗漏别名，连接时由 OpenSSH 应用完整规则。",
+                        );
+                        directives.push(Directive::MatchUnknown);
+                    }
                 }
                 "include" => {
                     let mut included = Vec::new();
                     for pattern in arguments {
+                        if pattern.contains('%') || pattern.contains("${") {
+                            self.warn(
+                                "Include 含动态路径，静态检测可能遗漏别名，连接时由 OpenSSH 解析。",
+                            );
+                        }
                         match include_paths(&pattern, self.home, &self.ssh_directory) {
                             Ok(paths) => {
                                 for path in paths {
@@ -272,7 +292,10 @@ fn include_paths(pattern: &str, home: &Path, ssh_directory: &Path) -> Result<Vec
                         Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
                         Err(error) => return Err(format!("无法读取 Include 目录（{error}）。")),
                     };
-                    for entry in entries.take(4096) {
+                    for (index, entry) in entries.enumerate() {
+                        if index >= 4096 {
+                            return Err("Include 目录条目数量达到检测上限。".to_owned());
+                        }
                         let entry =
                             entry.map_err(|error| format!("Include 目录读取失败（{error}）。"))?;
                         if wildcard_matches(
@@ -331,7 +354,8 @@ fn evaluate(file: &ConfigFile, alias: &str, values: &mut HostValues, mut active:
                     values.declared = true;
                 }
             }
-            Directive::Match => active = false,
+            Directive::MatchAll => active = true,
+            Directive::MatchUnknown => active = false,
             Directive::Include(files) if active => {
                 for included in files {
                     // OpenSSH restores the parent's Host/Match context after Include.
@@ -398,6 +422,7 @@ fn read_config(home: &Path, default_user: &str) -> ConfigDiscovery {
         remaining_bytes: MAX_CONFIG_BYTES,
         files: 0,
         warnings: Vec::new(),
+        complete: true,
         aliases: Vec::new(),
         seen_aliases: HashSet::new(),
     };
@@ -407,6 +432,7 @@ fn read_config(home: &Path, default_user: &str) -> ConfigDiscovery {
             return ConfigDiscovery {
                 path: Some(path.to_string_lossy().into_owned()),
                 hosts: Vec::new(),
+                complete: path.try_exists().is_ok_and(|exists| !exists),
                 message: if path.try_exists().is_ok_and(|exists| !exists) {
                     "当前用户的 .ssh/config 尚不存在。".to_owned()
                 } else {
@@ -450,6 +476,7 @@ fn read_config(home: &Path, default_user: &str) -> ConfigDiscovery {
         path: Some(path.to_string_lossy().into_owned()),
         hosts,
         message,
+        complete: reader.complete,
     }
 }
 
@@ -459,6 +486,7 @@ pub(super) fn discover(home: Option<&Path>) -> ConfigDiscovery {
             path: None,
             hosts: Vec::new(),
             message: "无法确定当前用户目录，请检查用户环境设置。".to_owned(),
+            complete: false,
         };
     };
     let default_user = std::env::var("USERNAME")
@@ -544,9 +572,62 @@ mod tests {
     }
 
     #[test]
-    fn match_exec_is_kept_as_a_static_preview_boundary() {
-        let home = fixture("Host safe\n HostName safe.test\nMatch exec \"never-run-this\"\n User dynamic\nHost next\n Port 2200\n");
+    fn match_all_includes_discover_aliases_and_restore_parent_context() {
+        let home = fixture("Host before\n User before-user\nMatch all\n Include included.conf\n User parent-user\nHost after\n");
+        fs::write(
+            home.path().join(".ssh/included.conf"),
+            "Host included\n HostName included.test\n User included-user\n Port 2222\n",
+        )
+        .unwrap();
         let found = read_config(home.path(), "local");
+        assert!(found.complete);
+        assert_eq!(found.hosts.len(), 3);
+        assert_eq!(found.hosts[1].alias, "included");
+        assert_eq!(found.hosts[1].address, "included.test");
+        assert_eq!(found.hosts[1].user, "included-user");
+        assert_eq!(found.hosts[1].port, 2222);
+        assert_eq!(found.hosts[2].user, "parent-user");
+    }
+
+    #[test]
+    fn wildcard_hosts_and_dynamic_includes_leave_alias_absence_undetermined() {
+        let wildcard = fixture(
+            "Host explicit\nHost node-* !node-excluded\n User dynamic\nHost *\n Port 2222\n",
+        );
+        let found = read_config(wildcard.path(), "local");
+        assert!(!found.complete);
+        assert_eq!(found.hosts.len(), 1);
+        assert_eq!(found.hosts[0].alias, "explicit");
+
+        let dynamic = fixture("Include ${SUTERM_TEST_CONFIG}\nHost explicit\n");
+        let found = read_config(dynamic.path(), "local");
+        assert!(!found.complete);
+        assert_eq!(found.hosts.len(), 1);
+    }
+
+    #[test]
+    fn include_directory_limit_is_reported_as_an_incomplete_scan() {
+        let home = fixture("Include conf.d/*.conf\nHost explicit\n");
+        let directory = home.path().join(".ssh/conf.d");
+        fs::create_dir(&directory).unwrap();
+        for index in 0..4097 {
+            fs::write(directory.join(format!("{index}.txt")), "").unwrap();
+        }
+        let found = read_config(home.path(), "local");
+        assert!(!found.complete);
+        assert!(found.message.contains("目录条目数量"));
+    }
+
+    #[test]
+    fn match_exec_is_kept_as_a_static_preview_boundary() {
+        let home = fixture("Host safe\n HostName safe.test\nMatch exec \"never-run-this\"\n Include dynamic.conf\n User dynamic\nHost next\n Port 2200\n");
+        fs::write(
+            home.path().join(".ssh/dynamic.conf"),
+            "Host dynamic-alias\n HostName dynamic.test\n",
+        )
+        .unwrap();
+        let found = read_config(home.path(), "local");
+        assert!(!found.complete);
         assert_eq!(found.hosts.len(), 2);
         assert_eq!(found.hosts[0].user, "local");
         assert_eq!(found.hosts[1].port, 2200);
@@ -584,11 +665,13 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let missing = read_config(home.path(), "local");
         assert!(missing.hosts.is_empty());
+        assert!(missing.complete);
         assert!(missing.message.contains("尚不存在"));
         fs::create_dir(home.path().join(".ssh")).unwrap();
         fs::write(home.path().join(".ssh/config"), [255, 254, 0]).unwrap();
         let invalid = read_config(home.path(), "local");
         assert!(invalid.hosts.is_empty());
+        assert!(!invalid.complete);
         assert!(invalid.message.contains("UTF-8"));
     }
 }

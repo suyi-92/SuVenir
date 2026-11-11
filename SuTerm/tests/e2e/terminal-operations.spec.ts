@@ -102,6 +102,49 @@ async function setClipboard(page: Page, text: string) {
   await page.evaluate(text => { (window as OperationsWindow).__operationsClipboard.text = text; }, text);
 }
 
+test("host group combobox and its portaled options retain terminal shortcuts", async ({ page }) => {
+  const { pane, backendId } = await openTerminal(page);
+  await setClipboard(page, "GROUP_CLIPBOARD_TEXT");
+  await setConnectionPanelOpen(page, true);
+  const group = page.getByRole("combobox", { name: "主机分组", exact: true });
+  await group.focus();
+  for (const shortcut of ["Shift+Insert", "Control+Shift+w", "Control+Shift+e", "Control+Shift+f", "Control+Equal"]) {
+    await group.press(shortcut);
+    await expect(group).toBeFocused();
+    await expect(pane).toBeVisible();
+  }
+
+  await group.press("ArrowDown");
+  const list = page.getByRole("listbox");
+  const option = page.getByRole("option", { name: "开发环境", exact: true });
+  await expect(list).toBeVisible();
+  // SuKit portals this list outside the connection panel. Both the list and
+  // option descendants must keep the same protection as the trigger.
+  for (const target of [list, option]) {
+    await target.focus();
+    await target.press("Shift+Insert");
+    await target.press("Control+Shift+w");
+    await expect(target).toBeFocused();
+    await expect(pane).toBeVisible();
+  }
+  await option.press("Enter");
+  await expect(list).toHaveCount(0);
+  await expect(group).toBeFocused();
+  await expect(group).toContainText("开发环境");
+  await expect(page.locator(".terminal-emulator")).toHaveCount(1);
+  await expect(page.getByRole("textbox", { name: "搜索终端", exact: true })).toHaveCount(0);
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
+  expect(await sshCalls(page, "ssh_disconnect")).toHaveLength(0);
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+  expect(await page.evaluate(() => (window as OperationsWindow).__operationsClipboard.completedReads)).toBe(0);
+  expect(await pane.evaluate(element =>
+    (window as OperationsWindow).__operationsTerminals[element.getAttribute("data-session-id")!].options.fontSize)).toBe(14);
+
+  await pane.locator("textarea").focus();
+  await pane.locator("textarea").press("Shift+Insert");
+  await expect.poll(() => writes(page, backendId)).toBe("GROUP_CLIPBOARD_TEXT");
+});
+
 test("search keeps its focus during output and returns to its original split pane", async ({ page }) => {
   const { pane, backendId } = await openTerminal(page);
   await outputSsh(page, backendId, "\r\nFIRST_NEEDLE\r\nSECOND_NEEDLE\r\nTHIRD_NEEDLE\r\n");

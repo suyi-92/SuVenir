@@ -202,6 +202,39 @@ test("a parsed output callback from the previous connection cannot acknowledge t
   expect((await sshCalls(page, "ssh_ack")).filter(call => call.args.sessionId === originalId).map(call => call.args.sequence)).toEqual([1]);
 });
 
+test("queued terminal query replies stay out of a replacement connection while new queries and input still work", async ({ page }) => {
+  const pane = await openTerminal(page);
+  const originalId = await activeBackendId(page);
+  await expect.poll(async () => (await sshCalls(page, "ssh_ack"))
+    .filter(call => call.args.sessionId === originalId).length).toBe(1);
+  await pane.locator("textarea").focus();
+  await pane.evaluate((element, backendId) => {
+    // Both actions run in the same task, before xterm's asynchronous output
+    // parser can answer the old connection's cursor-position query.
+    (window as any).__sshTest.output(backendId, "OLD_QUERY_HISTORY\u001b[6n");
+    element.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keydown", {
+      key: "R", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true,
+    }));
+    element.querySelector("textarea")!.dispatchEvent(new KeyboardEvent("keyup", {
+      key: "R", ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true,
+    }));
+  }, originalId);
+  await expect.poll(() => activeBackendId(page)).not.toBe(originalId);
+  const replacementId = await activeBackendId(page);
+  await expect.poll(async () => (await sshCalls(page, "ssh_ack"))
+    .filter(call => call.args.sessionId === replacementId).map(call => call.args.sequence)).toEqual([1]);
+  expect(await writes(page, originalId)).toBe("");
+  expect(await writes(page, replacementId)).toBe("");
+  await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("OLD_QUERY_HISTORY");
+
+  await outputSsh(page, replacementId, "\u001b[6n");
+  await expect.poll(() => writes(page, replacementId)).toMatch(/^\u001b\[\d+;\d+R$/u);
+  const queryReply = await writes(page, replacementId);
+  await pane.locator("textarea").focus();
+  await page.keyboard.insertText("new-connection-input");
+  await expect.poll(() => writes(page, replacementId)).toBe(`${queryReply}new-connection-input`);
+});
+
 test("output acknowledgement failure reports a connection error and disconnects its backend", async ({ page }) => {
   await openTerminal(page);
   const backendId = await activeBackendId(page);

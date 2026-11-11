@@ -259,6 +259,52 @@ test("writes acquire the shared lock before checking the latest source and rejec
   assert.equal(fresh.writes(), 0);
 });
 
+test("a rejected lock leaves storage untouched and allows retrying the latest document", async () => {
+  const initial = JSON.stringify(document());
+  const fixture = memory(initial);
+  let rejectNext = true;
+  fixture.access.withLock = async action => {
+    if (rejectNext) {
+      rejectNext = false;
+      throw new Error("temporary lock failure");
+    }
+    return action();
+  };
+  const changed = document();
+  changed.sessions[0].fontSize = 18;
+  const failed = await writeWorkspaceStorage(changed, initial, fixture.access);
+  assert.equal(failed.ok, false);
+  if (!failed.ok) {
+    assert.equal(failed.reason, "lock");
+    assert.equal(failed.snapshot.raw, initial);
+  }
+  assert.equal(fixture.storage.getItem(workspaceStorageKey), initial);
+  assert.equal(fixture.writes(), 0);
+
+  changed.preferences.connectionsOpen = true;
+  assert.equal((await writeWorkspaceStorage(changed, initial, fixture.access)).ok, true);
+  assert.deepEqual(readWorkspaceStorage(fixture.access).document, changed);
+  assert.equal(fixture.writes(), 1);
+});
+
+test("retrying after a rejected lock still checks the original archive for conflicts", async () => {
+  const initial = JSON.stringify(document());
+  const fixture = memory(initial);
+  fixture.access.withLock = async () => { throw new Error("temporary lock failure"); };
+  assert.equal((await writeWorkspaceStorage(document(), initial, fixture.access)).ok, false);
+  const external = document();
+  external.sessions[0].fontSize = 20;
+  const externalRaw = JSON.stringify(external);
+  fixture.values.set(workspaceStorageKey, externalRaw);
+  fixture.access.withLock = async action => action();
+
+  const result = await writeWorkspaceStorage(document(), initial, fixture.access);
+  assert.equal(result.ok, false);
+  if (!result.ok) assert.equal(result.reason, "conflict");
+  assert.equal(fixture.storage.getItem(workspaceStorageKey), externalRaw);
+  assert.equal(fixture.writes(), 0);
+});
+
 test("a reset cancels a pending write after the held lock is released", async () => {
   const initial = JSON.stringify(document());
   const fixture = memory(initial);

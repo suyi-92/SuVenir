@@ -62,7 +62,7 @@ export type WorkspaceWriteResult =
   | { ok: true; snapshot: WorkspaceStorageSnapshot }
   | {
     ok: false;
-    reason: "conflict" | "invalid" | "unavailable" | "write" | "lock-unavailable" | "cancelled";
+    reason: "conflict" | "invalid" | "unavailable" | "write" | "lock" | "lock-unavailable" | "cancelled";
     snapshot: WorkspaceStorageSnapshot;
     message: string;
   };
@@ -276,6 +276,6 @@ export async function writeWorkspaceStorage(
     }
     return { ok: false, reason: "lock-unavailable", snapshot: readWorkspaceStorage(access), message: "当前环境不支持工作区安全保存，请使用支持 Web Locks 的桌面或浏览器环境。" };
   } catch {
-    return { ok: false, reason: "unavailable", snapshot: readWorkspaceStorage(access), message: "无法访问工作区存储锁，自动保存已暂停。请检查存储权限后重试。" };
+    return { ok: false, reason: "lock", snapshot: readWorkspaceStorage(access), message: "无法访问工作区存储锁，自动保存已暂停。请检查存储权限后重试。" };
   }
 }

@@ -272,7 +272,7 @@ function Workbench() {
     if (host.sshAlias && (host.auth ?? "default") === "default" && isDesktop()) {
       if (!configReady || sshScanning) return "正在检测 SSH config…";
       if (sshError) return "无法检测 SSH config，请重新检测或更换主机。";
-      if (!configHosts.some(item => item.alias === host.sshAlias)) return "SSH config 别名已失效，请更换主机或修复 config。";
+      if (sshEnvironment?.configComplete === true && !configHosts.some(item => item.alias === host.sshAlias)) return "SSH config 别名已失效，请更换主机或修复 config。";
     }
     return "";
   }
@@ -358,10 +358,10 @@ function Workbench() {
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
       const target = event.target;
-      // xterm delegates to the same dispatcher through its runtime. Editors and
-      // dialogs retain their own keyboard behavior while they own focus.
+      // xterm delegates through its runtime. Form controls and their portaled
+      // option lists retain their keyboard behavior while they own focus.
       if (event.defaultPrevented || document.querySelector('[role="dialog"]') || !(target instanceof Element)
-        || target.closest('.terminal-emulator, input, textarea, select, [contenteditable="true"]')) return;
+        || target.closest('.terminal-emulator, input, textarea, select, [contenteditable="true"], [role="combobox"], [role="listbox"], [role="option"]')) return;
       const action = resolveTerminalShortcut(event);
       if (!action) return;
       event.preventDefault();

@@ -15,6 +15,7 @@ export interface SshEnvironment {
   configPath: string | null;
   hosts: SshConfigHost[];
   configMessage: string;
+  configComplete?: boolean;
 }
 
 export type SshEvent =
@@ -31,7 +32,7 @@ export async function getSshEnvironment(): Promise<SshEnvironment> {
   if (!isDesktop()) {
     return {
       available: false, sshDirectory: null, keys: [], message: desktopRequiredMessage,
-      configPath: null, hosts: [], configMessage: "",
+      configPath: null, hosts: [], configMessage: "", configComplete: false,
     };
   }
   return invoke<SshEnvironment>("ssh_environment");

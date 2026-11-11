@@ -55,6 +55,23 @@ async function currentOptions(page: Page) {
   });
 }
 
+async function rejectNextWorkspaceLock(page: Page) {
+  await page.evaluate(key => {
+    const original = navigator.locks.request;
+    let rejectNext = true;
+    Object.defineProperty(navigator.locks, "request", {
+      configurable: true,
+      value(name: string, ...args: unknown[]) {
+        if (name === key && rejectNext) {
+          rejectNext = false;
+          return Promise.reject(new DOMException("Synthetic lock failure", "SecurityError"));
+        }
+        return Reflect.apply(original, navigator.locks, [name, ...args]);
+      },
+    });
+  }, workspaceKey);
+}
+
 test("reload restores nested layout, ratio, active pane and per-pane font without connecting or replaying output", async ({ page }) => {
   await seed(page);
   const hostsRaw = await page.evaluate(() => localStorage.getItem("suterm.hosts.v1"));
@@ -226,6 +243,55 @@ test("failed workspace writes retain the running layout and recover only after r
   await expect(page.getByText("工作区保存已暂停", { exact: true })).toHaveCount(0);
   await expect.poll(async () => (await storedWorkspace(page))?.sessions.length).toBe(1);
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
+});
+
+test("a rejected workspace lock can retry the latest running layout without reconnecting", async ({ page }) => {
+  await seed(page);
+  await openHost(page);
+  await expect.poll(async () => (await storedWorkspace(page))?.sessions.length).toBe(1);
+  const before = await page.evaluate(key => localStorage.getItem(key), workspaceKey);
+  await rejectNextWorkspaceLock(page);
+  await page.getByRole("button", { name: "增大终端字号", exact: true }).click();
+  await expect(page.getByText("工作区保存已暂停", { exact: true })).toBeVisible();
+  await expect(page.getByText("无法访问工作区存储锁，自动保存已暂停。请检查存储权限后重试。", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "重试保存工作区", exact: true })).toBeVisible();
+  expect(await page.evaluate(key => localStorage.getItem(key), workspaceKey)).toBe(before);
+
+  await setConnectionPanelOpen(page, false);
+  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await page.getByRole("button", { name: "增大终端字号", exact: true }).click();
+  await expect(page.locator(".terminal-emulator")).toHaveCount(2);
+  expect(await page.evaluate(key => localStorage.getItem(key), workspaceKey)).toBe(before);
+  await page.getByRole("button", { name: "重试保存工作区", exact: true }).click();
+  await expect(page.getByText("工作区保存已暂停", { exact: true })).toHaveCount(0);
+  await expect.poll(async () => (await storedWorkspace(page))?.sessions.map((session: { fontSize: number }) => session.fontSize)).toEqual([15, 15]);
+  expect((await storedWorkspace(page)).preferences.connectionsOpen).toBe(false);
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(2);
+  expect(await sshCalls(page, "ssh_disconnect")).toHaveLength(0);
+});
+
+test("retry after a rejected workspace lock preserves an archive changed during the pause", async ({ page }) => {
+  await seed(page);
+  await openHost(page);
+  await expect.poll(async () => (await storedWorkspace(page))?.sessions.length).toBe(1);
+  await rejectNextWorkspaceLock(page);
+  await page.getByRole("button", { name: "增大终端字号", exact: true }).click();
+  await expect(page.getByRole("button", { name: "重试保存工作区", exact: true })).toBeVisible();
+  const externalRaw = await page.evaluate(key => {
+    const value = JSON.parse(localStorage.getItem(key)!);
+    value.sessions[0].fontSize = 20;
+    const raw = JSON.stringify(value);
+    localStorage.setItem(key, raw);
+    return raw;
+  }, workspaceKey);
+
+  await page.getByRole("button", { name: "重试保存工作区", exact: true }).click();
+  await expect(page.getByText("工作区已在其他窗口修改，自动保存已暂停。重新读取前请先保留当前布局。", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "重试保存工作区", exact: true })).toHaveCount(0);
+  expect(await page.evaluate(key => localStorage.getItem(key), workspaceKey)).toBe(externalRaw);
+  expect((await currentOptions(page)).fontSize).toBe(15);
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
+  expect(await sshCalls(page, "ssh_disconnect")).toHaveLength(0);
 });
 
 test("a stale window preserves the newer archive and confirms before replacing its own layout", async ({ page, context }) => {

@@ -393,6 +393,7 @@ pub struct SshEnvironment {
     config_path: Option<String>,
     hosts: Vec<config::ConfigHost>,
     config_message: String,
+    config_complete: bool,
 }
 
 #[derive(Serialize)]
@@ -506,6 +507,7 @@ fn detect_environment() -> SshEnvironment {
         config_path: config.path,
         hosts: config.hosts,
         config_message: config.message,
+        config_complete: config.complete,
     }
 }
 

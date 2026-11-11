@@ -52,6 +52,33 @@ test("saved config aliases use fresh detected previews without duplicate discove
   expect(await page.evaluate(() => localStorage.getItem("suterm.hosts.v1"))).toBe(raw);
 });
 
+test("incomplete static config scans allow saved aliases to open and reconnect through OpenSSH", async ({ page }) => {
+  await installSshMock(page);
+  await page.goto("/");
+  const saved = {
+    id: "conditional-config", name: "Conditional config", address: "192.0.2.10", port: 22,
+    user: "saved-user", group: "开发环境", note: "Alias behind a dynamic Match Include", sshAlias: "conditional-alias",
+  };
+  await page.evaluate(saved => localStorage.setItem("suterm.hosts.v1", JSON.stringify([saved])), saved);
+  await page.reload();
+  await expect(page.locator(".connection-config p").first()).toHaveText("从 config 检测到 0 台主机");
+  await page.evaluate(() => { (window as any).__sshTest.controls.configComplete = false; });
+  const scans = (await sshCalls(page, "ssh_environment")).length;
+  await page.locator('details[aria-label="SSH config 检测"] > summary').click();
+  await page.getByRole("button", { name: "重新检测 config", exact: true }).click();
+  await expect.poll(async () => (await sshCalls(page, "ssh_environment")).length).toBe(scans + 1);
+  await expect(page.locator('details[aria-label="SSH config 检测"] > summary')).toHaveText("SSH config 主机");
+  await page.getByRole("button", { name: `打开 ${saved.name} 终端`, exact: true }).click();
+  await expect(page.locator(".terminal-title")).toContainText("已连接");
+  expect((await sshCalls(page, "ssh_connect"))[0].args.host.sshAlias).toBe(saved.sshAlias);
+
+  await page.locator(".xterm-helper-textarea").focus();
+  await page.keyboard.press("Control+Shift+R");
+  await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(2);
+  expect((await sshCalls(page, "ssh_connect"))[1].args.host.sshAlias).toBe(saved.sshAlias);
+  await expect(page.locator(".terminal-title")).toContainText("已连接");
+});
+
 test("a discovered alias can be saved locally and explicitly switched to manual parameters", async ({ page }) => {
   await installSshMock(page, true, [{ ...configHost, user: "Windows User" }]);
   await page.goto("/");

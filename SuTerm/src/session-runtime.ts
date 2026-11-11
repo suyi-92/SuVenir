@@ -39,6 +39,7 @@ interface ConnectionAttempt {
   lastResize: { cols: number; rows: number };
   disposed: boolean;
   ended: boolean;
+  inputReady: boolean;
 }
 
 function messageText(value: unknown): string {
@@ -336,6 +337,7 @@ export class SessionRuntime {
       lastResize: { cols: this.terminal.cols, rows: this.terminal.rows },
       disposed: false,
       ended: false,
+      inputReady: false,
     };
     this.connection = connection;
     this.update({
@@ -348,9 +350,15 @@ export class SessionRuntime {
     });
     this.updateLabel();
     this.terminal.clearSelection();
-    this.terminal.options.disableStdin = false;
     // Restore modes left by a lost vim/tmux session while retaining scrollback.
-    this.terminal.write("\u0018\u001b[?1049l\u001b[?1000;1002;1003;1004;1005;1006;1015;1016l\u001b[!p");
+    // Keep input disabled until all queued output from the previous connection
+    // has parsed. Its asynchronous terminal-query replies must never reach the
+    // replacement backend. New output is queued after this reset barrier.
+    this.terminal.write("\u0018\u001b[?1049l\u001b[?1000;1002;1003;1004;1005;1006;1015;1016l\u001b[!p", () => {
+      if (!this.isCurrent(connection)) return;
+      connection.inputReady = true;
+      this.terminal.options.disableStdin = false;
+    });
     this.terminal.writeln(`\r\n[正在连接 ${messageText(host.user)}@${messageText(host.address)}:${host.port}]`);
     connection.started = connectSsh({
       sessionId: connection.backendId,
@@ -438,7 +446,7 @@ export class SessionRuntime {
   private report(connection: ConnectionAttempt, status: SshStatus, message = ""): void {
     if (!this.isCurrent(connection)) return;
     connection.ended = status === "disconnected" || status === "error";
-    this.terminal.options.disableStdin = connection.ended;
+    this.terminal.options.disableStdin = connection.ended || !connection.inputReady;
     this.update({ status, message });
     if (message && connection.ended) this.terminal.writeln(`\r\n[${messageText(message)}]`);
   }
