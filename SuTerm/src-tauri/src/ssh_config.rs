@@ -1,0 +1,594 @@
+use serde::Serialize;
+use std::collections::HashSet;
+use std::fs::{self, File};
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+
+const MAX_CONFIG_BYTES: usize = 2 * 1024 * 1024;
+const MAX_CONFIG_FILES: usize = 128;
+const MAX_INCLUDE_DEPTH: usize = 16;
+const MAX_HOSTS: usize = 2048;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ConfigHost {
+    pub alias: String,
+    pub address: String,
+    pub port: u16,
+    pub user: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identity_file: Option<String>,
+}
+
+pub(super) struct ConfigDiscovery {
+    pub path: Option<String>,
+    pub hosts: Vec<ConfigHost>,
+    pub message: String,
+}
+
+enum Directive {
+    Host(Vec<String>),
+    Match,
+    Include(Vec<ConfigFile>),
+    Value(String, String),
+}
+
+struct ConfigFile {
+    directives: Vec<Directive>,
+}
+
+struct ConfigReader<'a> {
+    home: &'a Path,
+    ssh_directory: PathBuf,
+    remaining_bytes: usize,
+    files: usize,
+    warnings: Vec<String>,
+    aliases: Vec<String>,
+    seen_aliases: HashSet<String>,
+}
+
+impl ConfigReader<'_> {
+    fn warn(&mut self, message: &str) {
+        if self.warnings.len() < 8 && !self.warnings.iter().any(|item| item == message) {
+            self.warnings.push(message.to_owned());
+        }
+    }
+
+    fn read(&mut self, path: &Path, stack: &mut Vec<PathBuf>) -> Result<ConfigFile, String> {
+        if stack.len() >= MAX_INCLUDE_DEPTH || self.files >= MAX_CONFIG_FILES {
+            return Err("配置 Include 层级或文件数量达到检测上限。".to_owned());
+        }
+        let canonical =
+            fs::canonicalize(path).map_err(|error| format!("无法读取配置文件（{error}）。"))?;
+        if stack.contains(&canonical) {
+            return Err("检测到循环 Include，已跳过循环引用。".to_owned());
+        }
+        let file =
+            File::open(&canonical).map_err(|error| format!("无法打开配置文件（{error}）。"))?;
+        let mut bytes = Vec::new();
+        file.take(self.remaining_bytes as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("配置文件读取失败（{error}）。"))?;
+        if bytes.len() > self.remaining_bytes {
+            return Err("SSH 配置总大小超过 2 MiB 检测上限。".to_owned());
+        }
+        self.remaining_bytes -= bytes.len();
+        self.files += 1;
+        let text =
+            String::from_utf8(bytes).map_err(|_| "SSH 配置应使用 UTF-8 编码。".to_owned())?;
+        stack.push(canonical);
+        let mut directives = Vec::new();
+        for line in text.trim_start_matches('\u{feff}').lines() {
+            let line = line.trim_start();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let separator =
+                line.find(|character: char| character.is_whitespace() || character == '=');
+            let Some(separator) = separator else {
+                self.warn("部分配置行缺少参数，请检查 SSH config。连接时由 OpenSSH 校验配置。");
+                continue;
+            };
+            let keyword = line[..separator].to_ascii_lowercase();
+            let arguments = line[separator..].trim_start();
+            let arguments = arguments
+                .strip_prefix('=')
+                .unwrap_or(arguments)
+                .trim_start();
+            let arguments = match split_arguments(arguments) {
+                Ok(arguments) if !arguments.is_empty() => arguments,
+                _ => {
+                    self.warn("部分配置行参数或引号格式异常，请检查 SSH config。");
+                    continue;
+                }
+            };
+            match keyword.as_str() {
+                "host" => {
+                    for alias in &arguments {
+                        if explicit_alias(alias)
+                            && self.aliases.len() < MAX_HOSTS
+                            && self.seen_aliases.insert(alias.clone())
+                        {
+                            self.aliases.push(alias.clone());
+                        }
+                    }
+                    directives.push(Directive::Host(arguments));
+                }
+                "match" => {
+                    self.warn(
+                        "配置含 Match 条件，主机卡片显示静态预览，连接时由 OpenSSH 应用完整规则。",
+                    );
+                    directives.push(Directive::Match);
+                }
+                "include" => {
+                    let mut included = Vec::new();
+                    for pattern in arguments {
+                        match include_paths(&pattern, self.home, &self.ssh_directory) {
+                            Ok(paths) => {
+                                for path in paths {
+                                    match self.read(&path, stack) {
+                                        Ok(file) => included.push(file),
+                                        Err(message) => self.warn(&message),
+                                    }
+                                }
+                            }
+                            Err(message) => self.warn(&message),
+                        }
+                    }
+                    directives.push(Directive::Include(included));
+                }
+                "hostname" | "user" | "identityfile" => {
+                    directives.push(Directive::Value(keyword, arguments[0].clone()));
+                }
+                "port" => {
+                    if arguments[0].parse::<u16>().is_ok_and(|port| port > 0) {
+                        directives.push(Directive::Value(keyword, arguments[0].clone()));
+                    } else {
+                        self.warn("配置含无效端口，请检查 SSH config，连接时由 OpenSSH 校验配置。");
+                    }
+                }
+                "canonicalizehostname" if arguments[0] != "no" => {
+                    self.warn(
+                        "配置含动态主机解析，主机卡片显示静态预览，连接时由 OpenSSH 解析主机。",
+                    );
+                }
+                _ => {}
+            }
+        }
+        stack.pop();
+        Ok(ConfigFile { directives })
+    }
+}
+
+fn explicit_alias(alias: &str) -> bool {
+    !alias.is_empty()
+        && !alias.starts_with(['-', '!'])
+        && !alias.contains(['*', '?', '/', '\\', '@'])
+        && !alias
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+}
+
+fn split_arguments(text: &str) -> Result<Vec<String>, ()> {
+    let mut arguments = Vec::new();
+    let mut current = String::new();
+    let mut quote = None;
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character == '\\'
+            && characters
+                .peek()
+                .is_some_and(|next| matches!(*next, ' ' | '\t' | '\\' | '"' | '\'' | '#'))
+        {
+            current.push(characters.next().unwrap());
+        } else if quote == Some(character) {
+            quote = None;
+        } else if quote.is_none() && matches!(character, '"' | '\'') {
+            quote = Some(character);
+        } else if quote.is_none() && character == '#' {
+            break;
+        } else if quote.is_none() && character.is_whitespace() {
+            if !current.is_empty() {
+                arguments.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(character);
+        }
+    }
+    if quote.is_some() {
+        return Err(());
+    }
+    if !current.is_empty() {
+        arguments.push(current);
+    }
+    Ok(arguments)
+}
+
+fn wildcard_matches(pattern: &str, value: &str, ignore_case: bool) -> bool {
+    let pattern = if ignore_case {
+        pattern.to_ascii_lowercase()
+    } else {
+        pattern.to_owned()
+    };
+    let value = if ignore_case {
+        value.to_ascii_lowercase()
+    } else {
+        value.to_owned()
+    };
+    let pattern = pattern.as_bytes();
+    let value = value.as_bytes();
+    let (mut pattern_index, mut value_index) = (0, 0);
+    let mut star = None;
+    let mut retry = 0;
+    while value_index < value.len() {
+        if pattern_index < pattern.len()
+            && (pattern[pattern_index] == b'?' || pattern[pattern_index] == value[value_index])
+        {
+            pattern_index += 1;
+            value_index += 1;
+        } else if pattern_index < pattern.len() && pattern[pattern_index] == b'*' {
+            star = Some(pattern_index);
+            pattern_index += 1;
+            retry = value_index;
+        } else if let Some(star) = star {
+            retry += 1;
+            value_index = retry;
+            pattern_index = star + 1;
+        } else {
+            return false;
+        }
+    }
+    while pattern_index < pattern.len() && pattern[pattern_index] == b'*' {
+        pattern_index += 1;
+    }
+    pattern_index == pattern.len()
+}
+
+fn include_paths(pattern: &str, home: &Path, ssh_directory: &Path) -> Result<Vec<PathBuf>, String> {
+    let path = if let Some(relative) = pattern
+        .strip_prefix("~/")
+        .or_else(|| pattern.strip_prefix("~\\"))
+    {
+        home.join(relative)
+    } else if pattern.starts_with('~') {
+        return Err("Include 含其他用户的主目录缩写，请使用绝对路径。".to_owned());
+    } else {
+        let path = PathBuf::from(pattern);
+        if path.is_absolute() {
+            path
+        } else {
+            ssh_directory.join(path)
+        }
+    };
+    let mut paths = vec![PathBuf::new()];
+    for component in path.components() {
+        if let Component::Normal(name) = component {
+            let pattern = name.to_string_lossy();
+            if pattern.contains(['*', '?']) {
+                let mut matches = Vec::new();
+                for directory in paths {
+                    let entries = match fs::read_dir(directory) {
+                        Ok(entries) => entries,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(error) => return Err(format!("无法读取 Include 目录（{error}）。")),
+                    };
+                    for entry in entries.take(4096) {
+                        let entry =
+                            entry.map_err(|error| format!("Include 目录读取失败（{error}）。"))?;
+                        if wildcard_matches(
+                            &pattern,
+                            &entry.file_name().to_string_lossy(),
+                            cfg!(windows),
+                        ) {
+                            matches.push(entry.path());
+                            if matches.len() >= MAX_CONFIG_FILES {
+                                return Err("Include 匹配文件数量达到检测上限。".to_owned());
+                            }
+                        }
+                    }
+                }
+                matches.sort();
+                paths = matches;
+                continue;
+            }
+        }
+        for path in &mut paths {
+            path.push(component.as_os_str());
+        }
+    }
+    Ok(paths.into_iter().filter(|path| path.is_file()).collect())
+}
+
+#[derive(Default)]
+struct HostValues {
+    address: Option<String>,
+    user: Option<String>,
+    port: Option<u16>,
+    identity_file: Option<String>,
+    declared: bool,
+}
+
+fn host_matches(patterns: &[String], alias: &str) -> bool {
+    let mut positive = false;
+    for pattern in patterns {
+        if let Some(excluded) = pattern.strip_prefix('!') {
+            if wildcard_matches(excluded, alias, false) {
+                return false;
+            }
+        } else if wildcard_matches(pattern, alias, false) {
+            positive = true;
+        }
+    }
+    positive
+}
+
+fn evaluate(file: &ConfigFile, alias: &str, values: &mut HostValues, mut active: bool) {
+    for directive in &file.directives {
+        match directive {
+            Directive::Host(patterns) => {
+                active = host_matches(patterns, alias);
+                if active && patterns.iter().any(|pattern| pattern == alias) {
+                    values.declared = true;
+                }
+            }
+            Directive::Match => active = false,
+            Directive::Include(files) if active => {
+                for included in files {
+                    // OpenSSH restores the parent's Host/Match context after Include.
+                    evaluate(included, alias, values, active);
+                }
+            }
+            Directive::Value(keyword, value) if active => match keyword.as_str() {
+                "hostname" => {
+                    values.address.get_or_insert_with(|| value.clone());
+                }
+                "user" => {
+                    values.user.get_or_insert_with(|| value.clone());
+                }
+                "port" => {
+                    values.port.get_or_insert(value.parse().unwrap());
+                }
+                "identityfile" => {
+                    values.identity_file.get_or_insert_with(|| value.clone());
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+}
+
+fn preview_value(value: &str, alias: &str, address: &str, user: &str, home: &Path) -> String {
+    let mut result = String::new();
+    let mut characters = value.chars();
+    while let Some(character) = characters.next() {
+        if character != '%' {
+            result.push(character);
+            continue;
+        }
+        match characters.next() {
+            Some('%') => result.push('%'),
+            Some('h') => result.push_str(address),
+            Some('n') => result.push_str(alias),
+            Some('r') => result.push_str(user),
+            Some('d') => result.push_str(&home.to_string_lossy()),
+            Some(other) => {
+                result.push('%');
+                result.push(other);
+            }
+            None => result.push('%'),
+        }
+    }
+    if let Some(relative) = result
+        .strip_prefix("~/")
+        .or_else(|| result.strip_prefix("~\\"))
+    {
+        home.join(relative).to_string_lossy().into_owned()
+    } else {
+        result
+    }
+}
+
+fn read_config(home: &Path, default_user: &str) -> ConfigDiscovery {
+    let ssh_directory = home.join(".ssh");
+    let path = ssh_directory.join("config");
+    let mut reader = ConfigReader {
+        home,
+        ssh_directory,
+        remaining_bytes: MAX_CONFIG_BYTES,
+        files: 0,
+        warnings: Vec::new(),
+        aliases: Vec::new(),
+        seen_aliases: HashSet::new(),
+    };
+    let file = match reader.read(&path, &mut Vec::new()) {
+        Ok(file) => file,
+        Err(message) => {
+            return ConfigDiscovery {
+                path: Some(path.to_string_lossy().into_owned()),
+                hosts: Vec::new(),
+                message: if path.try_exists().is_ok_and(|exists| !exists) {
+                    "当前用户的 .ssh/config 尚不存在。".to_owned()
+                } else {
+                    message
+                },
+            };
+        }
+    };
+    let mut hosts = Vec::new();
+    for alias in &reader.aliases {
+        let mut values = HostValues::default();
+        evaluate(&file, alias, &mut values, true);
+        if !values.declared {
+            continue;
+        }
+        let user = values.user.unwrap_or_else(|| default_user.to_owned());
+        let address = preview_value(
+            values.address.as_deref().unwrap_or(alias),
+            alias,
+            alias,
+            &user,
+            home,
+        );
+        let identity_file = values
+            .identity_file
+            .map(|identity| preview_value(&identity, alias, &address, &user, home));
+        hosts.push(ConfigHost {
+            alias: alias.clone(),
+            address,
+            port: values.port.unwrap_or(22),
+            user,
+            identity_file,
+        });
+    }
+    let message = format!(
+        "已从 SSH config 识别 {} 个主机别名。{}",
+        hosts.len(),
+        reader.warnings.join(" ")
+    );
+    ConfigDiscovery {
+        path: Some(path.to_string_lossy().into_owned()),
+        hosts,
+        message,
+    }
+}
+
+pub(super) fn discover(home: Option<&Path>) -> ConfigDiscovery {
+    let Some(home) = home else {
+        return ConfigDiscovery {
+            path: None,
+            hosts: Vec::new(),
+            message: "无法确定当前用户目录，请检查用户环境设置。".to_owned(),
+        };
+    };
+    let default_user = std::env::var("USERNAME")
+        .ok()
+        .filter(|name| !name.trim().is_empty())
+        .or_else(|| {
+            std::env::var("USER")
+                .ok()
+                .filter(|name| !name.trim().is_empty())
+        })
+        .unwrap_or_else(|| "当前用户".to_owned());
+    read_config(home, &default_user)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(config: &str) -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir(home.path().join(".ssh")).unwrap();
+        fs::write(home.path().join(".ssh/config"), config).unwrap();
+        home
+    }
+
+    #[test]
+    fn explicit_aliases_follow_first_value_defaults_and_negated_patterns() {
+        let home = fixture("User global\nHost alpha beta\n HostName node-%h.test\n Port 2202\n User later\n IdentityFile ~/.ssh/id_%n\nHost alpha\n Port 9999\nHost * !beta\n HostName fallback\nHost bad !bad\n User excluded\n");
+        let found = read_config(home.path(), "local");
+        assert_eq!(found.hosts.len(), 2);
+        assert_eq!(found.hosts[0].alias, "alpha");
+        assert_eq!(found.hosts[0].address, "node-alpha.test");
+        assert_eq!(found.hosts[0].port, 2202);
+        assert_eq!(found.hosts[0].user, "global");
+        assert!(found.hosts[0]
+            .identity_file
+            .as_ref()
+            .unwrap()
+            .ends_with("id_alpha"));
+        assert_eq!(found.hosts[1].alias, "beta");
+    }
+
+    #[test]
+    fn includes_support_sorted_globs_home_paths_and_cycles() {
+        let home = fixture("Include conf.d/*.conf\nInclude ~/.ssh/config\nHost final\n");
+        let snippets = home.path().join(".ssh/conf.d");
+        fs::create_dir(&snippets).unwrap();
+        fs::write(snippets.join("20.conf"), "Host beta\n Port 2202\n").unwrap();
+        fs::write(snippets.join("10.conf"), "Host alpha\n User alice\n").unwrap();
+        let found = read_config(home.path(), "local");
+        assert_eq!(
+            found
+                .hosts
+                .iter()
+                .map(|host| host.alias.as_str())
+                .collect::<Vec<_>>(),
+            vec!["alpha", "beta", "final"]
+        );
+        assert_eq!(found.hosts[0].user, "alice");
+        assert_eq!(found.hosts[1].port, 2202);
+        assert!(found.message.contains("循环 Include"));
+    }
+
+    #[test]
+    fn conditional_includes_restore_the_parent_context() {
+        let home = fixture("Host target\n Include included.conf\n User parent\nHost untouched\n");
+        fs::write(
+            home.path().join(".ssh/included.conf"),
+            "Host hidden\n Port 2222\n",
+        )
+        .unwrap();
+        let found = read_config(home.path(), "local");
+        assert_eq!(
+            found
+                .hosts
+                .iter()
+                .map(|host| host.alias.as_str())
+                .collect::<Vec<_>>(),
+            vec!["target", "untouched"]
+        );
+        assert_eq!(found.hosts[0].user, "parent");
+        assert_eq!(found.hosts[1].user, "local");
+    }
+
+    #[test]
+    fn match_exec_is_kept_as_a_static_preview_boundary() {
+        let home = fixture("Host safe\n HostName safe.test\nMatch exec \"never-run-this\"\n User dynamic\nHost next\n Port 2200\n");
+        let found = read_config(home.path(), "local");
+        assert_eq!(found.hosts.len(), 2);
+        assert_eq!(found.hosts[0].user, "local");
+        assert_eq!(found.hosts[1].port, 2200);
+        assert!(found.message.contains("Match"));
+    }
+
+    #[test]
+    fn quoted_paths_equals_comments_and_invalid_lines_are_reported() {
+        let home = fixture("\u{feff}Host=alpha ALPHA\n HostName = alpha.test # comment\n IdentityFile \"C:\\Users\\sample user\\.ssh\\private key\"\n Port bad\n BadLine\nHost wildcard* ?\nHost \"broken\n");
+        let found = read_config(home.path(), "local");
+        assert_eq!(found.hosts.len(), 2);
+        assert_eq!(found.hosts[0].address, "alpha.test");
+        assert_eq!(
+            found.hosts[0].identity_file.as_deref(),
+            Some("C:\\Users\\sample user\\.ssh\\private key")
+        );
+        assert!(found.message.contains("无效端口"));
+        assert!(found.message.contains("缺少参数"));
+        assert!(found.message.contains("引号格式异常"));
+    }
+
+    #[test]
+    fn host_patterns_and_alias_identity_preserve_case() {
+        let home = fixture("Host UPPER\n HostName uppercase.test\n User upper-user\nHost upper\n HostName lowercase.test\n User lower-user\n");
+        let found = read_config(home.path(), "local");
+        assert_eq!(found.hosts.len(), 2);
+        assert_eq!(found.hosts[0].alias, "UPPER");
+        assert_eq!(found.hosts[0].address, "uppercase.test");
+        assert_eq!(found.hosts[1].alias, "upper");
+        assert_eq!(found.hosts[1].address, "lowercase.test");
+    }
+
+    #[test]
+    fn missing_or_invalid_config_preserves_a_useful_detection_message() {
+        let home = tempfile::tempdir().unwrap();
+        let missing = read_config(home.path(), "local");
+        assert!(missing.hosts.is_empty());
+        assert!(missing.message.contains("尚不存在"));
+        fs::create_dir(home.path().join(".ssh")).unwrap();
+        fs::write(home.path().join(".ssh/config"), [255, 254, 0]).unwrap();
+        let invalid = read_config(home.path(), "local");
+        assert!(invalid.hosts.is_empty());
+        assert!(invalid.message.contains("UTF-8"));
+    }
+}

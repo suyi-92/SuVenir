@@ -29,7 +29,8 @@ import {
 import { TerminalPane } from "./TerminalPane";
 import { HostCard } from "./HostCard";
 import { WindowTheme } from "./WindowTheme";
-import { hostStorageKey, sshCommand, type Host } from "./hosts";
+import { getSshEnvironment, isDesktop, isSessionActive, type SshEnvironment, type SshStatus } from "./ssh";
+import { hostStorageKey, mergeConfigHosts, sshCommand, type Host } from "./hosts";
 import {
   commitHost,
   parseHostStorage,
@@ -41,8 +42,11 @@ import {
 interface Session {
   id: string;
   host: Host;
-  connected: boolean;
-  path: string;
+  status: SshStatus;
+  message: string;
+  enabled: boolean;
+  attempt: number;
+  commonKeyPath: string | null;
   number: number;
 }
 
@@ -54,6 +58,9 @@ interface HostDraft {
   user: string;
   group: string;
   note: string;
+  auth: "default" | "common" | "dedicated";
+  keyPath: string;
+  sshAlias?: string;
 }
 
 const blankHost: HostDraft = {
@@ -64,14 +71,24 @@ const blankHost: HostDraft = {
   user: "root",
   group: "开发环境",
   note: "",
+  auth: "default",
+  keyPath: "",
+};
+const commonKeyStorageKey = "suterm.ssh.common-key.v1";
+const statusLabels: Record<SshStatus, string> = {
+  connecting: "连接中",
+  running: "运行中",
+  connected: "已连接",
+  disconnected: "已断开",
+  error: "连接失败",
 };
 const snippets = [
   { name: "查看目录", command: "ls -la", description: "列出当前目录文件" },
   { name: "系统信息", command: "uname -a", description: "查看系统与内核" },
-  { name: "节点状态", command: "status", description: "查看模拟节点状态" },
+  { name: "节点状态", command: "uptime", description: "查看运行时长与负载" },
 ];
 
-function newSession(host: Host, existing: readonly Session[] = []): Session {
+function newSession(host: Host, existing: readonly Session[], commonKeyPath: string | null): Session {
   const number =
     Math.max(
       0,
@@ -82,8 +99,11 @@ function newSession(host: Host, existing: readonly Session[] = []): Session {
   return {
     id: crypto.randomUUID(),
     host: { ...host },
-    connected: true,
-    path: "~/projects",
+    status: "connecting",
+    message: "",
+    enabled: true,
+    attempt: 0,
+    commonKeyPath,
     number,
   };
 }
@@ -103,15 +123,8 @@ export function App() {
 
 function Workbench() {
   const [hostStorage, setHostStorage] = useState(() => readHostStorage());
-  const hosts = hostStorage.hosts;
-  const [sessions, setSessions] = useState<Session[]>(() =>
-    hosts
-      .filter((host, index) => index === 0 || host.id === "gpu-node")
-      .map((host) => newSession(host)),
-  );
-  const [activeId, setActiveId] = useState<string | null>(
-    () => sessions[0]?.id ?? null,
-  );
+  const [sessions, setSessions] = useState<Session[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
   const [splitId, setSplitId] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [view, setView] = useState<"hosts" | "terminal">("hosts");
@@ -123,6 +136,7 @@ function Workbench() {
   const [recentOnly, setRecentOnly] = useState(false);
   const [hostDialog, setHostDialog] = useState(false);
   const [draft, setDraft] = useState<HostDraft>(blankHost);
+  const [draftConfigAlias, setDraftConfigAlias] = useState<string | null>(null);
   const [formError, setFormError] = useState("");
   const [saveConflict, setSaveConflict] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -132,6 +146,13 @@ function Workbench() {
     sourceRaw: null,
   });
   const [connectionError, setConnectionError] = useState("");
+  const [sshEnvironment, setSshEnvironment] = useState<SshEnvironment | null>(null);
+  const [sshScanning, setSshScanning] = useState(false);
+  const [sshError, setSshError] = useState("");
+  const [sshSettingsOpen, setSshSettingsOpen] = useState(false);
+  const [commonKeyDraft, setCommonKeyDraft] = useState("");
+  const [settingsError, setSettingsError] = useState("");
+  const scanGeneration = useRef(0);
   const repairInput = useRef<HTMLInputElement>(null);
   const repairReadId = useRef(0);
   const [repairReading, setRepairReading] = useState("");
@@ -155,8 +176,15 @@ function Workbench() {
   const sessionButtons = useRef(new Map<string, HTMLButtonElement>());
   const emptySessionAction = useRef<HTMLButtonElement>(null);
   const hostSearch = useRef<HTMLDivElement>(null);
+  const configHosts = sshEnvironment?.hosts ?? [];
+  const discoveredHosts = mergeConfigHosts([], configHosts);
+  const hosts = mergeConfigHosts(hostStorage.hosts, configHosts);
+  const savedIds = new Set(hostStorage.hosts.map(host => host.id));
+  const discoveredCount = hosts.filter(host => !savedIds.has(host.id)).length;
   const active = sessions.find((session) => session.id === activeId) ?? null;
-  const connectedCount = sessions.filter((session) => session.connected).length;
+  const activeSessionCount = sessions.filter((session) => isSessionActive(session.status)).length;
+  const canDisconnectActive = Boolean(active?.enabled
+    && (isSessionActive(active.status) || active.status === "connecting"));
   const groups = Array.from(new Set(hosts.map((host) => host.group)));
   const visibleHosts = hosts.filter((host) => {
     const matches = `${host.name} ${host.address} ${host.user} ${host.note}`
@@ -187,6 +215,73 @@ function Workbench() {
   useEffect(() => () => { repairReadId.current += 1; }, []);
 
   useEffect(() => {
+    void scanSshEnvironment();
+    return () => { scanGeneration.current += 1; };
+  }, []);
+
+  async function scanSshEnvironment() {
+    const generation = ++scanGeneration.current;
+    setSshScanning(true);
+    setSshError("");
+    try {
+      const environment = await getSshEnvironment();
+      if (generation === scanGeneration.current) setSshEnvironment(environment);
+    } catch (error) {
+      if (generation === scanGeneration.current) {
+        setSshError(String(error));
+        setSshEnvironment(null);
+      }
+    } finally {
+      if (generation === scanGeneration.current) setSshScanning(false);
+    }
+  }
+
+  function openSshSettings() {
+    try {
+      setCommonKeyDraft(localStorage.getItem(commonKeyStorageKey) ?? "");
+      setSettingsError("");
+    } catch {
+      setSettingsError("无法读取通用密钥设置，请检查本地存储权限后重试。");
+    }
+    setSshSettingsOpen(true);
+    void scanSshEnvironment();
+  }
+
+  function saveSshSettings(event: FormEvent) {
+    event.preventDefault();
+    const path = commonKeyDraft.trim();
+    if (/[\u0000-\u001f\u007f]/u.test(path)) {
+      setSettingsError("私钥路径不能包含控制字符。");
+      return;
+    }
+    try {
+      localStorage.setItem(commonKeyStorageKey, path);
+    } catch {
+      setSettingsError("通用密钥设置保存失败，草稿已保留，请检查本地存储后重试。");
+      return;
+    }
+    setSettingsError("");
+    setSshSettingsOpen(false);
+    toast("SSH 设置已保存", { tone: "positive" });
+  }
+
+  function connectionKey(host: Host): string | null | undefined {
+    if (!isDesktop()) {
+      setConnectionError("请在 SuTerm 桌面应用中建立 SSH 连接。浏览器可管理连接配置。");
+      return undefined;
+    }
+    if (host.auth !== "common") return null;
+    try {
+      const key = localStorage.getItem(commonKeyStorageKey)?.trim();
+      if (key) return key;
+      setConnectionError("此主机使用通用密钥，请先在 SSH 设置中保存通用私钥路径。");
+    } catch {
+      setConnectionError("无法读取通用密钥设置，请检查本地存储权限后重试。");
+    }
+    return undefined;
+  }
+
+  useEffect(() => {
     if (!commandsOpen) return;
     const keepTerminalVisible = () => {
       // The CSS breakpoint can turn the adjacent panel into an overlay while
@@ -200,7 +295,7 @@ function Workbench() {
   function latestHost(id: string): Host | null {
     const snapshot = readHostStorage();
     setHostStorage(snapshot);
-    const host = snapshot.hosts.find((item) => item.id === id);
+    const host = mergeConfigHosts(snapshot.hosts, configHosts).find((item) => item.id === id);
     if (!host) {
       setConnectionError(snapshot.message || "此主机配置已被删除，请从主机页选择其他连接。");
       return null;
@@ -212,7 +307,9 @@ function Workbench() {
   function connect(host: Host) {
     const latest = latestHost(host.id);
     if (!latest) return;
-    const session = newSession(latest, sessions);
+    const key = connectionKey(latest);
+    if (key === undefined) return;
+    const session = newSession(latest, sessions, key);
     setSessions((current) => [...current, session]);
     setActiveId(session.id);
     setView("terminal");
@@ -263,7 +360,9 @@ function Workbench() {
     } else if (active) {
       const latest = latestHost(active.host.id);
       if (!latest) return;
-      const session = newSession(latest, sessions);
+      const key = connectionKey(latest);
+      if (key === undefined) return;
+      const session = newSession(latest, sessions, key);
       setSessions((current) => [...current, session]);
       setSplitId(session.id);
     }
@@ -272,13 +371,15 @@ function Workbench() {
   function openHost(host?: Host) {
     const snapshot = readHostStorage();
     setHostStorage(snapshot);
-    const latest = host ? snapshot.hosts.find((item) => item.id === host.id) : null;
+    const local = host ? snapshot.hosts.find((item) => item.id === host.id) : null;
+    const latest = host ? mergeConfigHosts(snapshot.hosts, configHosts).find((item) => item.id === host.id) : null;
     if (host && !latest) {
       setConnectionError(snapshot.message || "此主机配置已被删除，请从主机页选择其他连接。");
       return;
     }
-    draftSource.current = { base: latest ? { ...latest } : null, sourceRaw: snapshot.raw };
-    setDraft(latest ? { ...latest, port: String(latest.port) } : { ...blankHost });
+    draftSource.current = { base: local ? { ...local } : null, sourceRaw: snapshot.raw };
+    setDraftConfigAlias(latest?.sshAlias ?? discoveredHosts.find(item => item.id === latest?.id)?.sshAlias ?? null);
+    setDraft(latest ? { ...latest, port: String(latest.port), auth: latest.auth ?? "default", keyPath: latest.keyPath ?? "" } : { ...blankHost });
     setFormError("");
     setSaveConflict(false);
     setConnectionError("");
@@ -302,12 +403,21 @@ function Workbench() {
       setFormError("端口请输入 1 到 65535 之间的整数。");
       return;
     }
-    if (
+    const usesConfig = draft.auth === "default" && Boolean(draft.sshAlias);
+    if (!usesConfig && (
       /\s|[\u0000-\u001f\u007f]/u.test(draft.address + draft.user) ||
       draft.address.startsWith("-") ||
       draft.user.startsWith("-")
-    ) {
+    )) {
       setFormError("主机地址和用户名不能包含空白、控制字符或以短横线开头。");
+      return;
+    }
+    if (draft.auth === "dedicated" && !draft.keyPath.trim()) {
+      setFormError("请选择或填写此主机的专用私钥路径。");
+      return;
+    }
+    if (/[\u0000-\u001f\u007f]/u.test(draft.keyPath)) {
+      setFormError("私钥路径不能包含控制字符。");
       return;
     }
     const host: Host = {
@@ -317,6 +427,8 @@ function Workbench() {
       address: draft.address.trim(),
       user: draft.user.trim(),
       note: draft.note.trim(),
+      keyPath: draft.auth === "dedicated" ? draft.keyPath.trim() : undefined,
+      sshAlias: draft.auth === "default" ? draft.sshAlias : undefined,
       port,
     };
     savingRef.current = true;
@@ -347,7 +459,9 @@ function Workbench() {
       return;
     }
     draftSource.current = { base: { ...latest }, sourceRaw: snapshot.raw };
-    setDraft({ ...latest, port: String(latest.port) });
+    const display = mergeConfigHosts([latest], configHosts)[0];
+    setDraftConfigAlias(display.sshAlias ?? discoveredHosts.find(item => item.id === display.id)?.sshAlias ?? null);
+    setDraft({ ...display, port: String(display.port), auth: display.auth ?? "default", keyPath: display.keyPath ?? "" });
     setFormError("");
     setSaveConflict(false);
   }
@@ -426,7 +540,7 @@ function Workbench() {
   async function copyConnection() {
     if (!active) return;
     try {
-      await navigator.clipboard.writeText(sshCommand(active.host));
+      await navigator.clipboard.writeText(sshCommand(active.host, active.commonKeyPath));
       toast("SSH 命令已复制", { tone: "positive" });
     } catch {
       toast("复制未完成，可从连接信息中选中并复制 SSH 命令。");
@@ -441,7 +555,7 @@ function Workbench() {
     }
     setSessions((current) =>
       current.map((session) =>
-        session.id === active.id ? { ...session, connected } : session,
+        session.id === active.id ? { ...session, enabled: false, status: "disconnected", message: "" } : session,
       ),
     );
   }
@@ -449,9 +563,11 @@ function Workbench() {
   function reconnect(session: Session) {
     const host = latestHost(session.host.id);
     if (!host) return;
+    const key = connectionKey(host);
+    if (key === undefined) return;
     setSessions((current) =>
       current.map((item) => item.id === session.id
-        ? { ...item, host: { ...host }, connected: true, path: "~/projects" }
+        ? { ...item, host: { ...host }, enabled: true, status: "connecting", message: "", attempt: item.attempt + 1, commonKeyPath: key }
         : item),
     );
     selectSession(session.id);
@@ -464,7 +580,7 @@ function Workbench() {
   }
 
   function fillCommand(command: string) {
-    if (!active?.connected) return;
+    if (!active || !isSessionActive(active.status)) return;
     // The narrow layout overlays the terminal; expose it before handing off focus.
     closeOverlayCommands();
     setView("terminal");
@@ -594,7 +710,7 @@ function Workbench() {
                   <span className="navigation-label">
                     <span
                       className="session-dot"
-                      data-connected={session.connected}
+                      data-connected={isSessionActive(session.status)}
                     />
                     <span>{session.host.name}</span>
                     <small>
@@ -635,7 +751,8 @@ function Workbench() {
             <strong>{view === "hosts" ? "主机连接" : "终端"}</strong>
           </div>
           <div className="workspace-topbar-actions">
-            <Badge>演示环境</Badge>
+            <Button size="sm" variant="ghost" icon="sliders" onClick={openSshSettings}>SSH 设置</Button>
+            <Badge>{isDesktop() ? "SSH 桌面端" : "连接配置"}</Badge>
             <span className="topbar-divider" />
             <ThemeToggle />
           </div>
@@ -679,6 +796,14 @@ function Workbench() {
                   onClick={() => openHost()}
                 />
               </header>
+              {isDesktop() && (
+                <section className="ssh-environment" aria-label="SSH config 检测" aria-live="polite">
+                  <strong>SSH config 主机</strong>
+                  <p>{sshScanning ? "正在读取 .ssh/config…" : sshError || sshEnvironment?.configMessage || "等待 config 检测"}</p>
+                  {sshEnvironment?.configPath && <p>{sshEnvironment.configPath}</p>}
+                  <Button size="sm" icon="refresh" loading={sshScanning} onClick={() => void scanSshEnvironment()}>重新检测 config</Button>
+                </section>
+              )}
               <div className="host-toolbar">
                 <div className="host-search" ref={hostSearch}>
                   <SearchField
@@ -703,12 +828,13 @@ function Workbench() {
                   {groupFilter ?? "全部主机"}
                   <small>{visibleHosts.length}</small>
                 </span>
-                <span>{hostStorage.status === "missing" ? "示例配置 · 保存后写入本机" : hostStorage.message ? "配置暂不可用" : "配置保存在本机"}</span>
+                <span>{hostStorage.message ? "本机配置待处理" : `${hostStorage.hosts.length} 台本机 · ${discoveredCount} 台 config`}</span>
               </div>
               <div className="host-grid">
                 {visibleHosts.map((host) => (
                   <HostCard
                     host={host}
+                    discovered={!savedIds.has(host.id)}
                     key={host.id}
                     opened={sessions.some(
                       (session) => session.host.id === host.id,
@@ -742,10 +868,10 @@ function Workbench() {
               )}
               <footer className="hosts-page-footer">
                 <span>
-                  <span className="connection-dot" data-connected={connectedCount > 0} />
-                  {sessions.length} 个演示会话已打开 · {connectedCount} 个已连接
+                  <span className="connection-dot" data-connected={activeSessionCount > 0} />
+                  {sessions.length} 个会话已打开 · {activeSessionCount} 个运行中
                 </span>
-                <span>所有连接与命令输出均为模拟数据</span>
+                <span>{sshScanning ? "正在检测 .ssh…" : sshEnvironment?.message || sshError || "等待 SSH 环境检测"}</span>
               </footer>
             </section>
           )}
@@ -760,8 +886,8 @@ function Workbench() {
                 <div className="terminal-title">
                   <h1 title={active?.host.name}>{active?.host.name ?? "终端"}</h1>
                   {active && (
-                    <Badge tone={active.connected ? "positive" : "neutral"}>
-                      {active.connected ? "演示连接" : "已断开"}
+                    <Badge tone={isSessionActive(active.status) ? "positive" : active.status === "error" ? "danger" : "neutral"}>
+                      {statusLabels[active.status]}
                     </Badge>
                   )}
                 </div>
@@ -847,10 +973,10 @@ function Workbench() {
                     </div>
                   ))}
                 </nav>
-                <Tooltip content={active ? "打开新的演示会话" : "选择主机打开演示会话"}>
+                <Tooltip content={active ? "打开新的 SSH 会话" : "选择主机打开 SSH 会话"}>
                   <IconButton
                     icon="plus"
-                    label={active ? "打开新的演示会话" : "选择主机打开演示会话"}
+                    label={active ? "打开新的 SSH 会话" : "选择主机打开 SSH 会话"}
                     size="sm"
                     onClick={() => (active ? connect(active.host) : chooseHost())}
                   />
@@ -900,30 +1026,31 @@ function Workbench() {
                           sessionId={session.id}
                           host={session.host}
                           visible={visible}
-                          connected={session.connected}
+                          enabled={session.enabled}
+                          attempt={session.attempt}
+                          commonKeyPath={session.commonKeyPath}
+                          onStatusChange={(status, message = "") =>
+                            setSessions((current) => current.map((item) =>
+                              item.id === session.id && item.enabled && item.attempt === session.attempt
+                                ? { ...item, status, message }
+                                : item,
+                            ))
+                          }
                           onFocus={() => {
                             closeOverlayCommands();
                             selectSession(session.id);
                           }}
-                          onPathChange={(path) =>
-                            setSessions((current) =>
-                              current.map((item) =>
-                                item.id === session.id
-                                  ? { ...item, path }
-                                  : item,
-                              ),
-                            )
-                          }
                           inputRequest={
                             inputRequest?.sessionId === session.id
                               ? inputRequest
                               : undefined
                           }
                         />
-                        {!session.connected && (
+                        {(session.status === "disconnected" || session.status === "error") && (
                           <div className="disconnected-overlay">
                             <Unplug size={24} aria-hidden="true" />
-                            <strong>演示会话已断开</strong>
+                            <strong>{statusLabels[session.status]}</strong>
+                            {session.message && <p role="status">{session.message}</p>}
                             <Button
                               size="sm"
                               icon="refresh"
@@ -971,7 +1098,7 @@ function Workbench() {
                         }}
                       />
                     </header>
-                    <p>点击填入当前终端，回车执行。</p>
+                    <p>在 Shell 提示符下点击填入，回车执行。</p>
                     {snippets.map((snippet) => (
                       <div className="command-item" key={snippet.command}>
                         <strong>{snippet.name}</strong>
@@ -979,7 +1106,7 @@ function Workbench() {
                         <Button
                           size="sm"
                           variant="secondary"
-                          disabled={!active?.connected}
+                          disabled={!isSessionActive(active?.status)}
                           aria-label={`填入命令 ${snippet.command}`}
                           onClick={() => fillCommand(snippet.command)}
                         >
@@ -990,10 +1117,10 @@ function Workbench() {
                     <Button
                       icon="info"
                       size="sm"
-                      disabled={!active?.connected}
-                      onClick={() => fillCommand("help")}
+                      disabled={!isSessionActive(active?.status)}
+                      onClick={() => fillCommand("pwd")}
                     >
-                      查看全部演示命令
+                      查看当前目录
                     </Button>
                   </aside>
                 )}
@@ -1002,7 +1129,7 @@ function Workbench() {
                 <div className="session-status">
                   <span
                     className="connection-dot"
-                    data-connected={Boolean(active?.connected)}
+                    data-connected={isSessionActive(active?.status)}
                   />
                   <span>
                     {active
@@ -1010,9 +1137,9 @@ function Workbench() {
                       : "等待连接"}
                   </span>
                   <span className="status-divider" />
-                  <span>{active?.path ?? "本地工作区"}</span>
+                  <span>{active ? statusLabels[active.status] : "本地工作区"}</span>
                 </div>
-                <span className="demo-status">模拟终端</span>
+                <span className="transport-status">OpenSSH</span>
               </footer>
             </section>
           </section>
@@ -1082,10 +1209,10 @@ function Workbench() {
             />
             {active && (
               <Button
-                icon={active.connected ? "pause" : "refresh"}
-                onClick={() => setConnected(!active.connected)}
+                icon={canDisconnectActive ? "pause" : "refresh"}
+                onClick={() => setConnected(!canDisconnectActive)}
               >
-                {active.connected ? "断开连接" : "重新连接"}
+                {canDisconnectActive ? "断开连接" : "重新连接"}
               </Button>
             )}
           </>
@@ -1101,11 +1228,17 @@ function Workbench() {
                 <h2>{active.host.name}</h2>
                 <p>{active.host.note || "自定义主机"}</p>
               </div>
-              <Badge tone={active.connected ? "positive" : "neutral"}>
-                {active.connected ? "演示连接" : "已断开"}
+              <Badge tone={isSessionActive(active.status) ? "positive" : "neutral"}>
+                {statusLabels[active.status]}
               </Badge>
             </div>
             <dl className="connection-details">
+              {active.host.sshAlias && (active.host.auth ?? "default") === "default" && (
+                <div>
+                  <dt>config 别名</dt>
+                  <dd>{active.host.sshAlias}</dd>
+                </div>
+              )}
               <div>
                 <dt>主机地址</dt>
                 <dd>{active.host.address}</dd>
@@ -1123,13 +1256,13 @@ function Workbench() {
                 <dd>{active.host.group}</dd>
               </div>
               <div>
-                <dt>当前目录</dt>
-                <dd>{active.path}</dd>
+                <dt>认证方式</dt>
+                <dd>{active.host.auth === "dedicated" ? "专用密钥" : active.host.auth === "common" ? "通用密钥" : "自动检测 .ssh"}</dd>
               </div>
             </dl>
             <div className="connection-command">
               <span>SSH 命令 · PowerShell</span>
-              <code>{sshCommand(active.host)}</code>
+              <code>{sshCommand(active.host, active.commonKeyPath)}</code>
             </div>
             <div className="connection-buttons">
               <ActionButton
@@ -1157,8 +1290,8 @@ function Workbench() {
       <Dialog
         open={hostDialog}
         onOpenChange={(open) => { if (!savingRef.current) setHostDialog(open); }}
-        title={draft.id ? "编辑连接" : "新建连接"}
-        description="保存主机资料，打开交互式演示终端。连接配置仅存储在本机。"
+        title={draft.id && draftSource.current.base === null ? "保存 config 主机" : draft.id ? "编辑连接" : "新建连接"}
+        description={draftConfigAlias ? "将主机资料保存到本机，可选择遵循 config 或使用表单中的连接参数。" : "保存主机与认证配置，在桌面应用中建立 SSH 连接。"}
         footer={
           <>
             <ActionButton
@@ -1189,6 +1322,29 @@ function Workbench() {
             </Notice>
           )}
           <fieldset className="host-form-fields" disabled={saving}>
+            {draftConfigAlias && draft.auth === "default" && (
+              <SelectField
+                label="连接参数"
+                value={draft.sshAlias ? "config" : "manual"}
+                onValueChange={(value) => {
+                  const config = discoveredHosts.find(host => host.sshAlias === draftConfigAlias);
+                  setDraft({
+                    ...draft,
+                    sshAlias: value === "config" ? draftConfigAlias : undefined,
+                    ...(value === "config" && config ? {
+                      address: config.address, user: config.user, port: String(config.port),
+                    } : {}),
+                  });
+                }}
+                options={[
+                  { value: "config", label: `遵循 config · ${draftConfigAlias}` },
+                  { value: "manual", label: "使用表单参数" },
+                ]}
+              />
+            )}
+            {draft.sshAlias && draft.auth === "default" && (
+              <p className="ssh-hint">连接时由 OpenSSH 读取此别名的完整配置，包含用户名、端口、密钥与跳板规则。下方显示检测预览。</p>
+            )}
             <TextField
               label="连接名称"
               placeholder="例如 mesh-dev"
@@ -1205,6 +1361,7 @@ function Workbench() {
                 label="主机地址"
                 placeholder="IP 地址或主机名"
                 value={draft.address}
+                disabled={Boolean(draft.sshAlias && draft.auth === "default")}
                 maxLength={253}
                 required
                 onChange={(event) =>
@@ -1215,6 +1372,7 @@ function Workbench() {
                 label="端口"
                 inputMode="numeric"
                 value={draft.port}
+                disabled={Boolean(draft.sshAlias && draft.auth === "default")}
                 maxLength={5}
                 required
                 onChange={(event) =>
@@ -1226,6 +1384,7 @@ function Workbench() {
               <TextField
                 label="用户名"
                 value={draft.user}
+                disabled={Boolean(draft.sshAlias && draft.auth === "default")}
                 maxLength={64}
                 required
                 onChange={(event) =>
@@ -1236,12 +1395,54 @@ function Workbench() {
                 label="分组"
                 value={draft.group}
                 onValueChange={(group) => setDraft({ ...draft, group })}
-                options={["开发环境", "计算节点", "其他"].map((group) => ({
+                options={Array.from(new Set(["开发环境", "计算节点", "其他", draft.group])).map((group) => ({
                   value: group,
                   label: group,
                 }))}
               />
             </div>
+            <SelectField
+              label="认证方式"
+              value={draft.auth}
+              onValueChange={(auth) => setDraft({
+                ...draft, auth: auth as HostDraft["auth"],
+                sshAlias: auth === "default" ? draft.sshAlias : undefined,
+              })}
+              options={[
+                { value: "default", label: "自动检测 .ssh" },
+                { value: "common", label: "通用密钥" },
+                { value: "dedicated", label: "专用密钥" },
+              ]}
+            />
+            {draft.auth === "default" && (
+              <p className="ssh-hint">使用系统 OpenSSH 的 .ssh/config、默认私钥与 SSH Agent，按远端要求完成认证。</p>
+            )}
+            {draft.auth === "common" && (
+              <p className="ssh-hint">使用 SSH 设置中保存的通用私钥。所有选择此方式的主机共用该密钥。</p>
+            )}
+            {draft.auth === "dedicated" && (
+              <>
+                {!!sshEnvironment?.keys.length && (
+                  <SelectField
+                    label="检测到的私钥"
+                    value={sshEnvironment.keys.some((key) => key.path === draft.keyPath) ? draft.keyPath : ""}
+                    onValueChange={(keyPath) => { if (keyPath) setDraft({ ...draft, keyPath }); }}
+                    options={[
+                      { value: "", label: "选择 .ssh 中的私钥" },
+                      ...sshEnvironment.keys.map((key) => ({ value: key.path, label: key.name })),
+                    ]}
+                  />
+                )}
+                <TextField
+                  label="专用私钥路径"
+                  placeholder="~/.ssh/id_ed25519 或私钥的绝对路径"
+                  value={draft.keyPath}
+                  required
+                  onChange={(event) => setDraft({ ...draft, keyPath: event.target.value })}
+                />
+                <p className="ssh-hint">此连接仅尝试指定的私钥。加密私钥的口令在终端提示时输入。</p>
+              </>
+            )}
             <TextField
               label="备注"
               placeholder="这台主机用来做什么"
@@ -1253,42 +1454,83 @@ function Workbench() {
             />
             <div className="form-note">
               <Terminal size={15} aria-hidden="true" />
-              <span>当前使用模拟连接，可以先用示例资料体验。</span>
+              <span>首次连接时在终端核对主机指纹，按提示输入密码或私钥口令。</span>
             </div>
           </fieldset>
         </form>
       </Dialog>
 
       <Dialog
+        open={sshSettingsOpen}
+        onOpenChange={setSshSettingsOpen}
+        title="SSH 设置"
+        description="默认检测当前用户的 .ssh 文件夹，通用密钥可供多台主机复用。"
+        footer={
+          <>
+            <ActionButton action="cancel" onClick={() => setSshSettingsOpen(false)} />
+            <ActionButton action="save" label="保存设置" type="submit" form="ssh-settings-form" />
+          </>
+        }
+      >
+        <form id="ssh-settings-form" className="host-form" onSubmit={saveSshSettings}>
+          {(settingsError || sshError) && <Notice tone="danger">{settingsError || sshError}</Notice>}
+          <div className="ssh-environment">
+            <strong>{sshScanning ? "正在检测 SSH 环境…" : sshEnvironment?.available ? "OpenSSH 已就绪" : "SSH 环境待就绪"}</strong>
+            <p>{sshEnvironment?.sshDirectory ?? "尚未检测到 .ssh 路径"}</p>
+            <p>{sshEnvironment?.message}</p>
+            {sshEnvironment?.configPath && <p>{sshEnvironment.configPath}</p>}
+            {sshEnvironment?.configMessage && <p>{sshEnvironment.configMessage}</p>}
+            <Button size="sm" icon="refresh" loading={sshScanning} onClick={() => void scanSshEnvironment()}>重新检测</Button>
+          </div>
+          {!!sshEnvironment?.keys.length && (
+            <SelectField
+              label="检测到的私钥"
+              value={sshEnvironment.keys.some((key) => key.path === commonKeyDraft) ? commonKeyDraft : ""}
+              onValueChange={(path) => { if (path) setCommonKeyDraft(path); }}
+              options={[
+                { value: "", label: "选择 .ssh 中的私钥" },
+                ...sshEnvironment.keys.map((key) => ({ value: key.path, label: key.name })),
+              ]}
+            />
+          )}
+          <TextField
+            label="通用私钥路径"
+            placeholder="~/.ssh/id_ed25519 或私钥的绝对路径"
+            value={commonKeyDraft}
+            onChange={(event) => setCommonKeyDraft(event.target.value)}
+          />
+          <p className="ssh-hint">选择“通用密钥”的主机使用此路径，留空可清除设置。专用密钥在各主机的连接配置中设置。修改设置后，新会话与重连会使用最新配置。</p>
+          <p className="ssh-hint">主机配置仅保存私钥路径。密码与私钥口令在 SSH 终端提示时输入。</p>
+        </form>
+      </Dialog>
+
+      <Dialog
         open={helpOpen}
         onOpenChange={setHelpOpen}
-        title="SuTerm 交互预览"
-        description="体验一张以 SSH 终端为中心的工作台。"
+        title="SuTerm 使用帮助"
+        description="通过系统 OpenSSH 连接远端主机。"
         footer={
           <ActionButton
             action="confirm"
-            label="开始体验"
+            label="知道了"
             onClick={() => setHelpOpen(false)}
           />
         }
       >
         <div className="help-content">
           <Notice tone="info">
-            当前为模拟终端，主机、文件与命令输出均为演示数据。
+            在桌面应用中打开真实 SSH 终端，支持多会话与分屏。
           </Notice>
-          <h3>可以这样试试</h3>
+          <h3>连接主机</h3>
           <ol>
-            <li>在主机连接页选择主机，打开新的终端。</li>
-            <li>
-              输入 <code>help</code>、<code>ls</code>、<code>pwd</code> 或{" "}
-              <code>cat README.md</code>。
-            </li>
+            <li>主机页自动显示 .ssh/config 中检测到的主机，点击即可按别名连接。</li>
+            <li>按需保存 config 主机到本机，或新建主机并选择通用密钥、专用密钥。</li>
+            <li>首次连接核对终端中的主机指纹，按提示确认信任并完成认证。</li>
             <li>点击终端右上角的分屏按钮，同时查看两个会话。</li>
             <li>打开命令片段填入命令，或从连接信息编辑主机配置。</li>
           </ol>
           <p>
-            主机资料会保存在本机。终端内容与会话布局保留在当前窗口，真实
-            SSH、认证和文件传输将在后续版本接入。
+            主机资料与密钥路径保存在本机。终端显示远端 Shell 的实际输出，关闭会话或退出应用会断开连接。
           </p>
         </div>
       </Dialog>

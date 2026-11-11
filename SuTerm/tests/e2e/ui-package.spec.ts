@@ -43,7 +43,7 @@ async function expectReleased(page: Page) {
   await expect(page.locator("body")).not.toHaveAttribute("data-scroll-locked");
 }
 
-for (const closeAction of ["关闭弹窗", "开始体验"]) {
+for (const closeAction of ["关闭弹窗", "知道了"]) {
   test(`pointer closing help with ${closeAction} restores focus without a stale tooltip`, async ({ page }) => {
     await seed(page);
     const help = page.getByRole("button", { name: "使用帮助", exact: true });
@@ -51,7 +51,7 @@ for (const closeAction of ["关闭弹窗", "开始体验"]) {
     await help.hover();
     await expect(page.getByRole("tooltip")).toHaveText("使用帮助");
     await help.click();
-    const dialog = page.getByRole("dialog", { name: "SuTerm 交互预览", exact: true });
+    const dialog = page.getByRole("dialog", { name: "SuTerm 使用帮助", exact: true });
     await expect(dialog).toBeFocused();
     await expect(page.getByRole("tooltip")).toHaveCount(0);
     await dialog.getByRole("button", { name: closeAction, exact: true }).click();
@@ -80,7 +80,7 @@ test("keyboard help dismissal restores a visible focus indicator and its explana
   await expect(help).toBeFocused();
   await expect(page.getByRole("tooltip")).toHaveText("使用帮助");
   await page.keyboard.press("Enter");
-  const dialog = page.getByRole("dialog", { name: "SuTerm 交互预览", exact: true });
+  const dialog = page.getByRole("dialog", { name: "SuTerm 使用帮助", exact: true });
   await expect(dialog.getByRole("button", { name: "关闭弹窗", exact: true })).toBeFocused();
   await page.keyboard.press("Escape");
   await expectReleased(page);
@@ -141,9 +141,9 @@ for (const theme of ["dark", "light"]) {
     await cancel.click();
 
     await page.getByRole("button", { name: "使用帮助", exact: true }).click();
-    const help = page.getByRole("dialog", { name: "SuTerm 交互预览", exact: true });
+    const help = page.getByRole("dialog", { name: "SuTerm 使用帮助", exact: true });
     await expectInViewport(help, page);
-    const confirm = help.getByRole("button", { name: "开始体验", exact: true });
+    const confirm = help.getByRole("button", { name: "知道了", exact: true });
     await expectInViewport(confirm, page);
     await expectInViewport(help.getByRole("button", { name: "关闭弹窗", exact: true }), page);
     await confirm.click();

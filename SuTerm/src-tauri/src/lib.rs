@@ -1,6 +1,90 @@
+mod ssh;
+mod startup;
+
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use std::time::Duration;
+use tauri::Manager;
+
+fn finish_shutdown() -> ! {
+    #[cfg(windows)]
+    unsafe {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetCurrentProcess() -> *mut std::ffi::c_void;
+            fn TerminateProcess(process: *mut std::ffi::c_void, exit_code: u32) -> i32;
+        }
+        // A stuck WebView2 DLL detach can also block ExitProcess. This fallback
+        // only targets this process after its SSH cleanup completed.
+        TerminateProcess(GetCurrentProcess(), 0);
+    }
+    std::process::exit(0);
+}
+
+fn begin_shutdown(app: &tauri::AppHandle, started: &AtomicBool, complete: &Arc<AtomicBool>) {
+    if started.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let sessions = app.state::<ssh::SshSessions>().inner().clone();
+    let handle = app.clone();
+    let complete = complete.clone();
+    std::thread::spawn(move || {
+        // Pending native launches must be reaped before the process can exit.
+        while !sessions.shutdown_and_wait(Duration::from_secs(1)) {}
+        complete.store(true, Ordering::Release);
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_secs(3));
+            finish_shutdown();
+        });
+        handle.exit(0);
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
-        .run(tauri::generate_context!())
-        .expect("Failed to run SuTerm");
+    let app = tauri::Builder::default()
+        .manage(ssh::SshSessions::default())
+        .on_page_load(|webview, payload| {
+            if webview.label() == "main"
+                && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
+            {
+                webview.state::<ssh::SshSessions>().reset_page();
+            }
+        })
+        .setup(|app| {
+            startup::create_main_window(app.handle())?;
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            ssh::ssh_environment,
+            ssh::ssh_connect,
+            ssh::ssh_write,
+            ssh::ssh_resize,
+            ssh::ssh_disconnect,
+            ssh::ssh_ack,
+        ])
+        .build(tauri::generate_context!())
+        .expect("Failed to build SuTerm");
+    let shutdown_started = Arc::new(AtomicBool::new(false));
+    let shutdown_complete = Arc::new(AtomicBool::new(false));
+    app.run(move |app, event| {
+        if matches!(
+            &event,
+            tauri::RunEvent::WindowEvent {
+                label,
+                event: tauri::WindowEvent::CloseRequested { .. },
+                ..
+            } if label == "main"
+        ) {
+            begin_shutdown(app, &shutdown_started, &shutdown_complete);
+        }
+        if let tauri::RunEvent::ExitRequested { api, .. } = event {
+            if !shutdown_complete.load(Ordering::Acquire) {
+                api.prevent_exit();
+                begin_shutdown(app, &shutdown_started, &shutdown_complete);
+            }
+        }
+    });
 }

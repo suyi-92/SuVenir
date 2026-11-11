@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { commitHost, parseHostStorage, readHostStorage, repairHostStorage, type HostStorageAccess } from "../src/host-storage.ts";
-import { demoHosts, hostStorageKey, type Host } from "../src/hosts.ts";
+import { hostStorageKey, type Host } from "../src/hosts.ts";
 
 function memoryStorage(initial: string | null) {
   let raw = initial;
@@ -54,13 +54,11 @@ function memoryStorage(initial: string | null) {
 const first: Host = { id: "custom-a", name: "Custom A", address: "192.0.2.77", port: 22, user: "alice", group: "tests", note: "original" };
 const second: Host = { ...first, id: "custom-b", name: "Custom B", address: "192.0.2.78" };
 
-test("first use returns independent demo records without creating a storage entry", () => {
+test("first use returns an empty host list without creating a storage entry", () => {
   const store = memoryStorage(null);
   const snapshot = readHostStorage(store.access);
   assert.equal(snapshot.status, "missing");
-  assert.deepEqual(snapshot.hosts, demoHosts);
-  snapshot.hosts[0].name = "locally changed";
-  assert.notEqual(demoHosts[0].name, "locally changed");
+  assert.deepEqual(snapshot.hosts, []);
   assert.equal(store.raw, null);
   assert.equal(store.writes, 0);
 });
@@ -110,11 +108,11 @@ test("storage getter and read failures are distinct from first use and never wri
   assert.equal(store.writes, 0);
 });
 
-test("saving a new profile from first use keeps the offered demo profiles", async () => {
+test("saving a new profile from first use persists only the saved profile", async () => {
   const store = memoryStorage(null);
   const result = await commitHost({ host: first, base: null, sourceRaw: null }, store.access);
   assert.equal(result.ok, true);
-  assert.deepEqual(JSON.parse(store.raw!), [...demoHosts, first]);
+  assert.deepEqual(JSON.parse(store.raw!), [first]);
   assert.equal(store.writes, 1);
 });
 
@@ -162,6 +160,43 @@ test("concurrent edits to the same record reject the stale writer and expose cur
   assert.equal(store.writes, 1);
 });
 
+test("authentication and dedicated key changes reject a stale editor", async () => {
+  const dedicated: Host = { ...first, auth: "dedicated", keyPath: "C:\\Keys\\original" };
+  for (const [base, winner] of [
+    [first, { ...first, auth: "common" }],
+    [dedicated, { ...dedicated, keyPath: "C:\\Keys\\replacement" }],
+  ] as Array<[Host, Host]>) {
+    const sourceRaw = JSON.stringify([base]);
+    const store = memoryStorage(sourceRaw);
+    const saved = await commitHost({ host: winner, base, sourceRaw }, store.access);
+    assert.equal(saved.ok, true);
+    const stale = await commitHost({ host: { ...base, note: "stale" }, base, sourceRaw }, store.access);
+    assert.equal(stale.ok, false);
+    if (!stale.ok) assert.equal(stale.reason, "conflict");
+    assert.deepEqual(JSON.parse(store.raw!), [winner]);
+  }
+});
+
+test("an explicit default mode remains compatible with an older editor snapshot", async () => {
+  const sourceRaw = JSON.stringify([first]);
+  const store = memoryStorage(JSON.stringify([{ ...first, auth: "default", keyPath: "" }]));
+  const result = await commitHost({ host: { ...first, note: "compatible edit" }, base: first, sourceRaw }, store.access);
+  assert.equal(result.ok, true);
+  assert.equal(result.snapshot.hosts[0].note, "compatible edit");
+});
+
+test("a changed SSH config alias rejects a stale editor", async () => {
+  const base: Host = { ...first, sshAlias: "mesh-a" };
+  const raw = JSON.stringify([base]);
+  const store = memoryStorage(raw);
+  const winner = { ...base, sshAlias: "mesh-b" };
+  assert.equal((await commitHost({ host: winner, base, sourceRaw: raw }, store.access)).ok, true);
+  const stale = await commitHost({ host: { ...base, note: "old editor" }, base, sourceRaw: raw }, store.access);
+  assert.equal(stale.ok, false);
+  if (!stale.ok) assert.equal(stale.reason, "conflict");
+  assert.deepEqual(JSON.parse(store.raw!), [winner]);
+});
+
 test("deleted records cannot be resurrected by a stale editor", async () => {
   const sourceRaw = JSON.stringify([first]);
   const store = memoryStorage("[]");
@@ -172,10 +207,10 @@ test("deleted records cannot be resurrected by a stale editor", async () => {
   assert.equal(store.writes, 0);
 });
 
-test("clearing the storage key is a conflict even when the old record equals a demo", async () => {
+test("clearing the storage key is a conflict for an existing record", async () => {
   const store = memoryStorage(null);
-  const sourceRaw = JSON.stringify(demoHosts);
-  const base = demoHosts[0];
+  const sourceRaw = JSON.stringify([first]);
+  const base = first;
   const result = await commitHost({ host: { ...base, port: 2202 }, base, sourceRaw }, store.access);
   assert.equal(result.ok, false);
   if (!result.ok) assert.equal(result.reason, "conflict");

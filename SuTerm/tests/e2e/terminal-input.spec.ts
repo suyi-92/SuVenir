@@ -1,329 +1,245 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { Terminal } from "@xterm/xterm";
+import { activeBackendId, emitSsh, installSshMock, outputSsh, sshCalls } from "./ssh-fixture";
 
 const host = {
-  id: "terminal-input-host",
-  name: "terminal-host",
-  address: "192.0.2.20",
-  port: 22,
-  user: "developer",
-  group: "开发环境",
-  note: "Isolated terminal input fixture",
+  id: "terminal-input-host", name: "terminal-host", address: "192.0.2.20",
+  port: 22, user: "developer", group: "开发环境", note: "Isolated SSH transport fixture",
 };
-const prompt = `${host.user}@${host.name} ~/projects $ `;
-
 type TestWindow = Window & {
   __testTerminals: Record<string, Terminal>;
-  __releaseTerminalWrite?: () => void;
+  __releaseParsedOutput?: () => void;
 };
 
-async function openTerminal(page: Page, fixture = host) {
-  // Capture the instance only in this isolated browser to inspect the public
-  // buffer API, including rows outside the visible viewport.
-  await page.route("**/src/TerminalPane.tsx*", async (route) => {
+async function openTerminal(page: Page, autoConnect = true) {
+  await installSshMock(page, autoConnect);
+  await page.route("**/src/TerminalPane.tsx*", async route => {
     const response = await route.fetch();
     const source = await response.text();
-    const open = "terminal.open(container.current);";
+    const open = "terminal.open(element);";
     expect(source).toContain(open);
-    await route.fulfill({
-      response,
-      body: source.replace(open, `${open}\n(globalThis.__testTerminals ??= {})[container.current.dataset.sessionId] = terminal;`),
-    });
+    await route.fulfill({ response, body: source.replace(open,
+      `${open}\n(globalThis.__testTerminals ??= {})[element.dataset.sessionId] = terminal;`) });
   });
   await page.goto("/");
-  await page.evaluate((fixture) => localStorage.setItem("suterm.hosts.v1", JSON.stringify([fixture])), fixture);
+  await page.evaluate(host => localStorage.setItem("suterm.hosts.v1", JSON.stringify([host])), host);
   await page.reload();
-  await page.getByRole("button", { name: `打开 ${fixture.name} 终端`, exact: true }).click();
-  const sessionId = await page.locator(".session-pane[data-primary=true] .terminal-emulator").getAttribute("data-session-id");
-  const pane = page.locator(`.terminal-emulator[data-session-id="${sessionId}"]`);
-  await expect.poll(async () => (await buffer(pane)).lines.at(-1)).toBe(`${fixture.user}@${fixture.name} ~/projects $`.trimEnd());
+  await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
+  const pane = page.locator(".session-pane[data-primary=true] .terminal-emulator");
+  await expect(pane.locator("textarea")).toBeVisible();
+  await activeBackendId(page);
+  if (autoConnect) await expect(page.locator(".terminal-title")).toContainText("已连接");
   return pane;
 }
 
-async function buffer(pane: Locator) {
-  return pane.evaluate((element) => {
+async function terminalBuffer(pane: Locator) {
+  return pane.evaluate(element => {
     const terminal = (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!];
-    const active = terminal.buffer.active;
-    const lines: string[] = [];
-    for (let row = 0; row < active.length; row++) {
-      const line = active.getLine(row)!;
-      const text = line.translateToString(true);
-      if (line.isWrapped && lines.length) lines[lines.length - 1] += text;
-      else lines.push(text);
-    }
-    while (lines.at(-1) === "") lines.pop();
-    return { lines: lines.map((line) => line.trimEnd()), cols: terminal.cols, rows: terminal.rows, baseY: active.baseY };
+    const buffer = terminal.buffer.active;
+    const lines = Array.from({ length: buffer.length }, (_, row) => buffer.getLine(row)!.translateToString(true));
+    return { text: lines.join("\n"), cols: terminal.cols, rows: terminal.rows, disabled: terminal.options.disableStdin };
   });
 }
 
-async function type(pane: Locator, page: Page, command: string) {
-  await pane.locator("textarea.xterm-helper-textarea").focus();
-  await page.keyboard.insertText(command);
+async function writes(page: Page, sessionId: string) {
+  return (await sshCalls(page, "ssh_write")).filter(call => call.args.sessionId === sessionId).map(call => call.args.data).join("");
 }
 
-async function cursorInput(pane: Locator) {
-  return pane.evaluate((element) => {
-    const terminal = (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!];
-    const active = terminal.buffer.active;
-    const cursorRow = active.baseY + active.cursorY;
-    let startRow = cursorRow;
-    while (startRow > 0 && active.getLine(startRow)!.isWrapped) startRow--;
-    let text = "";
-    // Preserve all columns on wrapped rows and the cells before the cursor:
-    // trimming each physical line hides an incorrect cursor's inserted spaces.
-    for (let row = startRow; row <= cursorRow; row++) {
-      text += active.getLine(row)!.translateToString(false, 0, row === cursorRow ? active.cursorX : terminal.cols);
-    }
-    return { text, cols: terminal.cols, x: active.cursorX, rows: cursorRow - startRow + 1 };
-  });
-}
-
-async function expectCursorInput(pane: Locator, text: string) {
-  const { cols } = await buffer(pane);
-  await expect.poll(async () => {
-    const cursor = await cursorInput(pane);
-    return { text: cursor.text, x: cursor.x, rows: cursor.rows };
-  }).toEqual({
-    text,
-    x: text.length % cols || cols,
-    rows: Math.ceil(text.length / cols),
-  });
-}
-
-async function openNarrowSplit(page: Page, fixture: typeof host) {
-  await page.setViewportSize({ width: 1400, height: 900 });
-  const pane = await openTerminal(page, fixture);
-  const wideCols = (await buffer(pane)).cols;
-  await page.setViewportSize({ width: 920, height: 620 });
-  await expect.poll(async () => (await buffer(pane)).cols).toBeLessThan(wideCols);
-  const singleCols = (await buffer(pane)).cols;
-  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
-  await expect.poll(async () => (await buffer(pane)).cols).toBeLessThan(singleCols);
-  return pane;
-}
-
-for (const boundary of ["wrapped prompt", "exact column boundary"]) {
-  test(`resizing then splitting keeps the prompt cursor aligned at ${boundary}`, async ({ page }) => {
-    let fixture = { ...host, name: "native-round5", user: "tester" };
-    let fixturePrompt = `${fixture.user}@${fixture.name} ~/projects $ `;
-    let pane = await openNarrowSplit(page, fixture);
-    if (boundary === "exact column boundary") {
-      const { cols } = await buffer(pane);
-      // Calibrate to this browser's font metrics while retaining real window/fit
-      // behavior. The adjusted ASCII prompt ends exactly at the last column.
-      fixture = { ...fixture, name: fixture.name + "x".repeat((cols - fixturePrompt.length % cols) % cols) };
-      fixturePrompt = `${fixture.user}@${fixture.name} ~/projects $ `;
-      pane = await openNarrowSplit(page, fixture);
-      expect(fixturePrompt.length % (await buffer(pane)).cols).toBe(0);
-    }
-    await expectCursorInput(pane, fixturePrompt);
-    const before = (await buffer(pane)).lines.slice(0, -1);
-    await type(pane, page, "pwd");
-    await expectCursorInput(pane, fixturePrompt + "pwd");
-    await expect.poll(async () => (await buffer(pane)).lines).toEqual([...before, fixturePrompt + "pwd"]);
-    await pane.locator("textarea").press("Enter");
-    await expectCursorInput(pane, fixturePrompt);
-    await expect.poll(async () => (await buffer(pane)).lines)
-      .toEqual([...before, fixturePrompt + "pwd", "/home/tester/projects", fixturePrompt.trimEnd()]);
-  });
-}
-
-async function expectInput(pane: Locator, command: string) {
-  await expect.poll(async () => (await buffer(pane)).lines.at(-1)).toBe(`${prompt}${command}`.trimEnd());
-}
-
-test("active input reflows through split, narrow window and command panel without losing characters", async ({ page }) => {
+test("terminal forwards Unicode, escape sequences and Ctrl-C to SSH without local command parsing", async ({ page }) => {
   const pane = await openTerminal(page);
-  const command = `echo ${"x".repeat(180)}`;
-  await type(pane, page, command);
-  await expectInput(pane, command);
-  const before = (await buffer(pane)).lines;
-  const wideCols = (await buffer(pane)).cols;
-  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
-  await expect.poll(async () => (await buffer(pane)).cols).toBeLessThan(wideCols);
-  await expect.poll(async () => (await buffer(pane)).lines).toEqual(before);
-  await page.setViewportSize({ width: 920, height: 620 });
-  await expectInput(pane, command);
-  await page.getByRole("button", { name: "退出分屏", exact: true }).click();
-  await page.getByRole("button", { name: "命令片段", exact: true }).click();
-  await expectInput(pane, command);
-  await page.getByRole("button", { name: "关闭命令面板", exact: true }).click();
-  await page.setViewportSize({ width: 1400, height: 960 });
-  await expectInput(pane, command);
-  await pane.locator("textarea").press("Enter");
-  await expect.poll(async () => (await buffer(pane)).lines).toContain("x".repeat(180));
-});
-
-test("editing a scrolled 3500-character command preserves output and removes all old input", async ({ page }) => {
-  const pane = await openTerminal(page);
-  await type(pane, page, "echo retained-output");
-  await pane.locator("textarea").press("Enter");
-  await expect.poll(async () => (await buffer(pane)).lines).toContain("retained-output");
-  const before = (await buffer(pane)).lines.slice(0, -1);
-  const command = `echo ${"z".repeat(3495)}`;
-  await type(pane, page, command);
-  await expectInput(pane, command);
-  await expect.poll(async () => (await buffer(pane)).baseY).toBeGreaterThan(0);
-  await pane.locator("textarea").press("Backspace");
-  await expect.poll(async () => (await buffer(pane)).lines).toEqual([...before, prompt + command.slice(0, -1)]);
-  await page.getByRole("button", { name: "命令片段", exact: true }).click();
-  await page.getByRole("button", { name: "填入命令 ls -la", exact: true }).click();
-  await expect.poll(async () => (await buffer(pane)).lines).toEqual([...before, prompt + "ls -la"]);
-  await pane.locator("textarea").press("ArrowUp");
-  await expectInput(pane, "echo retained-output");
-  await pane.locator("textarea").press("ArrowDown");
-  await expectInput(pane, "ls -la");
-  await page.setViewportSize({ width: 920, height: 620 });
-  await expect(page.getByRole("complementary", { name: "命令片段", exact: true })).not.toBeVisible();
-  await expect.poll(async () => (await buffer(pane)).lines).toEqual([...before, prompt + "ls -la"]);
-  await pane.locator("textarea").press("Control+l");
-  await expect.poll(async () => (await buffer(pane)).lines).toEqual([prompt + "ls -la"]);
-  await type(pane, page, "q".repeat(3500));
-  await pane.locator("textarea").press("Backspace");
-  await page.getByRole("button", { name: "命令片段", exact: true }).click();
-  await page.getByRole("button", { name: "填入命令 status", exact: true }).click();
-  await expect.poll(async () => (await buffer(pane)).lines).toEqual([prompt + "status"]);
-  await pane.locator("textarea").press("Control+c");
-  await expect.poll(async () => (await buffer(pane)).lines).toEqual([prompt + "status^C", prompt.trimEnd()]);
-  await type(pane, page, "clear");
-  await pane.locator("textarea").press("Enter");
-  await expect.poll(async () => (await buffer(pane)).lines).toEqual([prompt.trimEnd()]);
-});
-
-test("wide Unicode and maximum-length input survive resize and replacement", async ({ page }) => {
-  const pane = await openTerminal(page);
-  const command = `echo ${"中文界".repeat(1363)}AB`;
-  expect(command.length).toBe(4096);
-  await type(pane, page, command + "ignored");
-  await expectInput(pane, command);
-  await page.setViewportSize({ width: 920, height: 620 });
-  await expectInput(pane, command);
-  await pane.locator("textarea").press("Backspace");
-  await expectInput(pane, command.slice(0, -1));
-  await page.setViewportSize({ width: 1600, height: 1000 });
-  await expectInput(pane, command.slice(0, -1));
-  await pane.locator("textarea").press("Control+c");
-  await expectInput(pane, "");
-  await type(pane, page, "echo fresh-input");
-  await pane.locator("textarea").press("Enter");
-  await expect.poll(async () => (await buffer(pane)).lines).toContain("fresh-input");
-});
-
-
-test("queued multiline paste keeps prompt directories and committed history through long edits", async ({ page }) => {
-  const pane = await openTerminal(page);
-  await type(pane, page, "echo first-queued-output\r\ncd mesh-pipeline\r\necho second-queued-output\r\n");
-  const changedPrompt = `${host.user}@${host.name} ~/projects/mesh-pipeline $ `;
-  await expect.poll(async () => (await buffer(pane)).lines.at(-1)).toBe(changedPrompt.trimEnd());
-  const before = (await buffer(pane)).lines.slice(0, -1);
-  expect(before).toContain("first-queued-output");
-  expect(before).toContain("second-queued-output");
-  expect(before).toContain(`${changedPrompt}echo second-queued-output`);
-  await type(pane, page, "echo " + "m".repeat(3500));
-  await pane.locator("textarea").press("Backspace");
-  await pane.locator("textarea").press("ArrowUp");
-  await expect.poll(async () => (await buffer(pane)).lines).toEqual([...before, changedPrompt + "echo second-queued-output"]);
-  await pane.locator("textarea").press("ArrowDown");
-  await expect.poll(async () => (await buffer(pane)).lines).toEqual([...before, changedPrompt + "echo " + "m".repeat(3499)]);
-  await pane.locator("textarea").press("Control+c");
-  await type(pane, page, "cd ..\r\necho after-queued-edit\r\n");
-  await expectInput(pane, "");
-  await expect.poll(async () => (await buffer(pane)).lines).toContain("after-queued-edit");
-  expect((await buffer(pane)).lines).toContain("first-queued-output");
-});
-
-
-test("large multiline paste drains as a batch and retains output through long-input editing", async ({ page }) => {
-  const pane = await openTerminal(page);
+  const backendId = await activeBackendId(page);
   const input = pane.locator("textarea");
   await input.focus();
-  await input.evaluate((element) => {
-    const clipboard = new DataTransfer();
-    clipboard.setData("text/plain", Array.from({ length: 500 }, (_, index) => `echo bulk${index}`).join("\n") + "\n");
-    element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: clipboard, bubbles: true, cancelable: true }));
-  });
-  await expect.poll(async () => (await buffer(pane)).lines, { timeout: 5000 }).toContain("bulk499");
-  await expectInput(pane, "");
-  const before = (await buffer(pane)).lines.slice(0, -1);
-  expect(before.filter((line) => /^bulk\d+$/.test(line))).toHaveLength(500);
-  await type(pane, page, "echo " + "b".repeat(3500));
-  await input.press("Backspace");
-  await expect.poll(async () => (await buffer(pane)).lines).toEqual([...before, prompt + "echo " + "b".repeat(3499)]);
+  await page.keyboard.insertText("echo 中文 Unicode");
+  await input.press("Enter");
+  await input.press("ArrowUp");
+  await input.press("Control+c");
+  await expect.poll(() => writes(page, backendId)).toContain("echo 中文 Unicode\r\u001b[A\u0003");
+  await expect(pane.locator("textarea")).toHaveAttribute("aria-label", "terminal-host SSH 终端");
 });
 
-for (const newline of ["\n", "\r\n"]) {
-  test(`paste beyond 16000 characters executes every command in order (${JSON.stringify(newline)})`, async ({ page }) => {
-    const pane = await openTerminal(page);
-    // Retain all 3200 command/output rows for inspection in this browser only;
-    // the production terminal intentionally limits its scrollback to 3000 rows.
-    await pane.evaluate((element) => {
-      const terminal = (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!];
-      terminal.options.scrollback = 5000;
-    });
-    const before = (await buffer(pane)).lines.slice(0, -1);
-    const commands = Array.from({ length: 1600 }, (_, index) => `echo paste${index}`);
-    const text = commands.join(newline) + newline;
-    expect(text.length).toBeGreaterThan(16000);
-    const input = pane.locator("textarea");
-    await input.focus();
-    await input.evaluate((element, text) => {
-      const clipboard = new DataTransfer();
-      clipboard.setData("text/plain", text);
-      element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: clipboard, bubbles: true, cancelable: true }));
-    }, text);
-    await expect.poll(async () => (await buffer(pane)).lines.at(-2), { timeout: 15000 }).toBe("paste1599");
-    expect((await buffer(pane)).lines).toEqual([
-      ...before,
-      ...commands.flatMap((command, index) => [prompt + command, `paste${index}`]),
-      prompt.trimEnd(),
-    ]);
-    await expectCursorInput(pane, prompt);
-    await type(pane, page, "echo after-large-paste");
-    await input.press("Enter");
-    await expect.poll(async () => (await buffer(pane)).lines.slice(-3)).toEqual([
-      prompt + "echo after-large-paste", "after-large-paste", prompt.trimEnd(),
-    ]);
-  });
-}
+test("a running SSH process accepts input and snippets and can disconnect before authentication is known", async ({ page }) => {
+  const pane = await openTerminal(page, false);
+  const backendId = await activeBackendId(page);
+  await emitSsh(page, backendId, { type: "status", status: "running" });
+  await expect(page.locator(".terminal-title")).toContainText("运行中");
+  await expect(page.locator(".terminal-title")).not.toContainText("已连接");
+  await expect(page.locator(".sidebar-sessions .session-dot")).toHaveAttribute("data-connected", "true");
+  const input = pane.locator("textarea");
+  await input.focus();
+  await page.keyboard.insertText("pending-auth-input");
+  await expect.poll(() => writes(page, backendId)).toBe("pending-auth-input");
+  await page.getByRole("button", { name: "命令片段", exact: true }).click();
+  await page.getByRole("button", { name: "填入命令 ls -la", exact: true }).click();
+  await expect.poll(() => writes(page, backendId)).toBe("pending-auth-inputls -la");
+  await page.getByRole("navigation", { name: "主要导航" })
+    .getByRole("button", { name: "主机连接", exact: true }).click();
+  await expect(page.locator(".hosts-page-footer")).toContainText("1 个会话已打开 · 1 个运行中");
+  await page.getByRole("navigation", { name: "主要导航" })
+    .getByRole("button", { name: "终端", exact: true }).click();
+  await page.getByRole("button", { name: "连接信息", exact: true }).click();
+  const details = page.getByRole("dialog", { name: "连接信息", exact: true });
+  await expect(details).toContainText("运行中");
+  await details.getByRole("button", { name: "断开连接", exact: true }).click();
+  await details.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(page.locator(".terminal-title")).toContainText("已断开");
+  expect((await sshCalls(page, "ssh_disconnect")).some(call => call.args.sessionId === backendId)).toBe(true);
+});
 
-test("disconnecting cancels pending paste before a new connection accepts input", async ({ page }) => {
+test("large multiline paste reaches SSH in full and in order", async ({ page }) => {
   const pane = await openTerminal(page);
-  await pane.evaluate((element) => {
+  const backendId = await activeBackendId(page);
+  const text = Array.from({ length: 1600 }, (_, index) => `echo paste${index}`).join("\n") + "\n";
+  expect(text.length).toBeGreaterThan(16000);
+  const input = pane.locator("textarea");
+  await input.focus();
+  await input.evaluate((element, text) => {
+    const clipboard = new DataTransfer();
+    clipboard.setData("text/plain", text);
+    element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: clipboard, bubbles: true, cancelable: true }));
+  }, text);
+  await expect.poll(() => writes(page, backendId)).toBe(text.replaceAll("\n", "\r"));
+});
+
+test("split UTF-8 output and ANSI screen controls render through the real xterm parser", async ({ page }) => {
+  const pane = await openTerminal(page);
+  const backendId = await activeBackendId(page);
+  await emitSsh(page, backendId, { type: "data", data: [0xe6] });
+  await emitSsh(page, backendId, { type: "data", data: [0xb5, 0x8b, 0xe8, 0xaf] });
+  await emitSsh(page, backendId, { type: "data", data: [0x95] });
+  await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("测试");
+  await expect.poll(async () => (await sshCalls(page, "ssh_ack"))
+    .filter(call => call.args.sessionId === backendId).map(call => call.args.sequence)).toEqual([1, 2, 3, 4]);
+  await outputSsh(page, backendId, "\u001b[2J\u001b[H\u001b[32mREMOTE_SCREEN\u001b[0m");
+  await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("REMOTE_SCREEN");
+  expect((await terminalBuffer(pane)).text).not.toContain("测试");
+});
+
+async function holdParsedOutput(pane: Locator, marker: string) {
+  await pane.evaluate((element, marker) => {
     const terminal = (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!];
     const original = terminal.write.bind(terminal);
-    let held = false;
-    // Hold an actual xterm write acknowledgment so the remaining paste is still
-    // queued when the user disconnects, independent of machine/browser speed.
     terminal.write = (data, callback) => original(data, () => {
-      if (!held && callback) {
-        held = true;
-        (window as TestWindow).__releaseTerminalWrite = () => {
+      if (typeof data === "string" && data.includes(marker) && callback) {
+        (window as TestWindow).__releaseParsedOutput = () => {
           terminal.write = original;
           callback();
         };
       } else callback?.();
     });
-    terminal.input(Array.from({ length: 1600 }, (_, index) => `echo abandoned${index}`).join("\n") + "\n", true);
-  });
-  await expect.poll(() => page.evaluate(() => typeof (window as TestWindow).__releaseTerminalWrite)).toBe("function");
+  }, marker);
+}
+
+test("SSH output is acknowledged only after xterm finishes parsing the corresponding chunk", async ({ page }) => {
+  const pane = await openTerminal(page);
+  const backendId = await activeBackendId(page);
+  await expect.poll(async () => (await sshCalls(page, "ssh_ack"))
+    .filter(call => call.args.sessionId === backendId).length).toBe(1);
+  await holdParsedOutput(pane, "HELD_PARSED_OUTPUT");
+  await outputSsh(page, backendId, "HELD_PARSED_OUTPUT");
+  await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("HELD_PARSED_OUTPUT");
+  await expect.poll(() => page.evaluate(() => typeof (window as TestWindow).__releaseParsedOutput)).toBe("function");
+  expect((await sshCalls(page, "ssh_ack")).filter(call => call.args.sessionId === backendId).map(call => call.args.sequence)).toEqual([1]);
+  await page.evaluate(() => (window as TestWindow).__releaseParsedOutput!());
+  await expect.poll(async () => (await sshCalls(page, "ssh_ack"))
+    .filter(call => call.args.sessionId === backendId).map(call => call.args.sequence)).toEqual([1, 2]);
+});
+
+test("a parsed output callback from the previous connection cannot acknowledge the replacement session", async ({ page }) => {
+  const pane = await openTerminal(page);
+  const originalId = await activeBackendId(page);
+  await expect.poll(async () => (await sshCalls(page, "ssh_ack"))
+    .filter(call => call.args.sessionId === originalId).length).toBe(1);
+  await holdParsedOutput(pane, "OLD_HELD_OUTPUT");
+  await outputSsh(page, originalId, "OLD_HELD_OUTPUT");
+  await expect.poll(() => page.evaluate(() => typeof (window as TestWindow).__releaseParsedOutput)).toBe("function");
   await page.getByRole("button", { name: "连接信息", exact: true }).click();
   const details = page.getByRole("dialog", { name: "连接信息", exact: true });
   await details.getByRole("button", { name: "断开连接", exact: true }).click();
-  await expect.poll(() => pane.evaluate((element) => {
-    return (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!].options.disableStdin;
-  })).toBe(true);
   await details.getByRole("button", { name: "重新连接", exact: true }).click();
   await details.getByRole("button", { name: "关闭", exact: true }).click();
-  await expect(details).toBeHidden();
-  await page.evaluate(() => (window as TestWindow).__releaseTerminalWrite!());
-  await type(pane, page, "echo new-connection");
+  await expect.poll(() => activeBackendId(page)).not.toBe(originalId);
+  const newId = await activeBackendId(page);
+  await expect.poll(async () => (await sshCalls(page, "ssh_ack"))
+    .filter(call => call.args.sessionId === newId).map(call => call.args.sequence)).toEqual([1]);
+  await page.evaluate(() => (window as TestWindow).__releaseParsedOutput!());
+  await outputSsh(page, originalId, "STALE_IGNORED_OUTPUT");
+  await outputSsh(page, newId, "CURRENT_ACKED_OUTPUT");
+  await expect.poll(async () => (await sshCalls(page, "ssh_ack"))
+    .filter(call => call.args.sessionId === newId).map(call => call.args.sequence)).toEqual([1, 2]);
+  expect((await sshCalls(page, "ssh_ack")).filter(call => call.args.sessionId === originalId).map(call => call.args.sequence)).toEqual([1]);
+});
+
+test("output acknowledgement failure reports a connection error and disconnects its backend", async ({ page }) => {
+  await openTerminal(page);
+  const backendId = await activeBackendId(page);
+  await expect.poll(async () => (await sshCalls(page, "ssh_ack"))
+    .filter(call => call.args.sessionId === backendId).length).toBe(1);
+  await page.evaluate(() => { (window as any).__sshTest.controls.failAck = true; });
+  await outputSsh(page, backendId, "ACK_FAILURE_FIXTURE");
+  await expect(page.locator(".terminal-title")).toContainText("连接失败");
+  await expect.poll(async () => (await sshCalls(page, "ssh_disconnect"))
+    .some(call => call.args.sessionId === backendId)).toBe(true);
+});
+
+test("window resize and splitting send current terminal dimensions to the correct SSH PTY", async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  const pane = await openTerminal(page);
+  const backendId = await activeBackendId(page);
+  const original = await terminalBuffer(pane);
+  await page.setViewportSize({ width: 920, height: 620 });
+  await expect.poll(async () => (await terminalBuffer(pane)).cols).toBeLessThan(original.cols);
+  await expect.poll(async () => {
+    const last = (await sshCalls(page, "ssh_resize")).filter(call => call.args.sessionId === backendId).at(-1);
+    const buffer = await terminalBuffer(pane);
+    return { cols: last?.args.cols, rows: last?.args.rows };
+  }).toEqual({ cols: (await terminalBuffer(pane)).cols, rows: (await terminalBuffer(pane)).rows });
+  const singleCols = (await terminalBuffer(pane)).cols;
+  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await expect.poll(async () => (await terminalBuffer(pane)).cols).toBeLessThan(singleCols);
+  await expect.poll(async () => (await sshCalls(page, "ssh_connect")).some(call => call.args.sessionId !== backendId)).toBe(true);
+});
+
+test("authentication prompts accept input while the connection is still pending", async ({ page }) => {
+  const pane = await openTerminal(page, false);
+  const backendId = await activeBackendId(page);
+  await outputSsh(page, backendId, "Enter passphrase for key fixture-key: ");
+  await expect(page.locator(".terminal-title")).toContainText("连接中");
+  await expect.poll(async () => (await terminalBuffer(pane)).disabled).toBe(false);
+  await pane.locator("textarea").focus();
+  await page.keyboard.insertText("synthetic-passphrase");
   await pane.locator("textarea").press("Enter");
-  await expect.poll(async () => (await buffer(pane)).lines.slice(-3)).toEqual([
-    prompt + "echo new-connection", "new-connection", prompt.trimEnd(),
-  ]);
-  const output = (await buffer(pane)).lines;
-  const abandoned = output.filter((line) => /^abandoned\d+$/.test(line));
-  expect(abandoned.length).toBeGreaterThan(0);
-  expect(abandoned.length).toBeLessThan(1600);
-  expect(output.slice(output.indexOf("[已建立新的演示会话]") + 1).some((line) => line.includes("abandoned"))).toBe(false);
+  await expect.poll(() => writes(page, backendId)).toContain("synthetic-passphrase\r");
+  await expect(page.getByRole("button", { name: "填入命令 ls -la", exact: true })).toHaveCount(0);
+  await emitSsh(page, backendId, { type: "status", status: "connected" });
+  await expect(page.locator(".terminal-title")).toContainText("已连接");
+});
+
+test("disconnect blocks input and reconnect ignores stale channel events while retaining output", async ({ page }) => {
+  const pane = await openTerminal(page);
+  const originalId = await activeBackendId(page);
+  await outputSsh(page, originalId, "\r\nOUTPUT_BEFORE_RECONNECT\r\n");
+  await page.getByRole("button", { name: "连接信息", exact: true }).click();
+  const details = page.getByRole("dialog", { name: "连接信息", exact: true });
+  await details.getByRole("button", { name: "断开连接", exact: true }).click();
+  await expect.poll(async () => (await terminalBuffer(pane)).disabled).toBe(true);
+  await details.getByRole("button", { name: "重新连接", exact: true }).click();
+  await details.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect.poll(() => activeBackendId(page)).not.toBe(originalId);
+  const newId = await activeBackendId(page);
+  await emitSsh(page, originalId, { type: "status", status: "error", message: "STALE_FAILURE" });
+  await outputSsh(page, originalId, "STALE_REMOTE_OUTPUT");
+  await outputSsh(page, newId, "NEW_REMOTE_OUTPUT");
+  await expect(page.locator(".terminal-title")).toContainText("已连接");
+  await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("OUTPUT_BEFORE_RECONNECT");
+  await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("NEW_REMOTE_OUTPUT");
+  expect((await terminalBuffer(pane)).text).not.toContain("STALE_REMOTE_OUTPUT");
+});
+
+test("closing a terminal tears down its backend session", async ({ page }) => {
+  await openTerminal(page);
+  const backendId = await activeBackendId(page);
+  await page.getByRole("button", { name: `关闭 ${host.name} 会话 1`, exact: true }).click();
+  await expect.poll(async () => (await sshCalls(page, "ssh_disconnect")).some(call => call.args.sessionId === backendId)).toBe(true);
+  await expect(page.locator(".terminal-emulator")).toHaveCount(0);
 });

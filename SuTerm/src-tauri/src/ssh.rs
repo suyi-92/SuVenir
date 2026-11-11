@@ -1,0 +1,1448 @@
+use portable_pty::{native_pty_system, Child, ChildKiller, CommandBuilder, MasterPty, PtySize};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::Duration;
+use tauri::ipc::Channel;
+use tauri::State;
+
+#[path = "ssh_config.rs"]
+mod config;
+
+#[derive(Clone, Default)]
+pub struct SshSessions {
+    registry: Arc<Mutex<SessionRegistry>>,
+    completion: Arc<Condvar>,
+}
+
+#[derive(Default)]
+struct SessionRegistry {
+    sessions: HashMap<String, Arc<SshSession>>,
+    pending: HashMap<String, Arc<PendingLaunch>>,
+    in_flight: usize,
+    shutting_down: bool,
+    generation: u64,
+}
+
+#[derive(Default)]
+struct PendingLaunch {
+    cancelled: AtomicBool,
+}
+
+struct LaunchReservation {
+    state: SshSessions,
+    id: String,
+    generation: u64,
+    pending: Arc<PendingLaunch>,
+}
+
+impl LaunchReservation {
+    fn check_current(&self) -> Result<(), String> {
+        let registry = self
+            .state
+            .registry
+            .lock()
+            .map_err(|_| "SSH 会话状态不可用".to_owned())?;
+        registry.check_generation(self.generation)?;
+        if self.pending.cancelled.load(Ordering::Acquire)
+            || !registry
+                .pending
+                .get(&self.id)
+                .is_some_and(|pending| Arc::ptr_eq(pending, &self.pending))
+        {
+            return Err("SSH 启动已取消".to_owned());
+        }
+        Ok(())
+    }
+
+    fn register(&self, session: &Arc<SshSession>) -> Result<(), String> {
+        let mut registry = self
+            .state
+            .registry
+            .lock()
+            .map_err(|_| "SSH 会话状态不可用".to_owned())?;
+        registry.check_generation(self.generation)?;
+        if self.pending.cancelled.load(Ordering::Acquire)
+            || !registry
+                .pending
+                .get(&self.id)
+                .is_some_and(|pending| Arc::ptr_eq(pending, &self.pending))
+            || registry.sessions.contains_key(&self.id)
+        {
+            return Err("SSH 启动已取消".to_owned());
+        }
+        registry.pending.remove(&self.id);
+        registry.sessions.insert(self.id.clone(), session.clone());
+        Ok(())
+    }
+}
+
+impl Drop for LaunchReservation {
+    fn drop(&mut self) {
+        if let Ok(mut registry) = self.state.registry.lock() {
+            if registry
+                .pending
+                .get(&self.id)
+                .is_some_and(|pending| Arc::ptr_eq(pending, &self.pending))
+            {
+                registry.pending.remove(&self.id);
+            }
+            registry.in_flight -= 1;
+            self.state.completion.notify_all();
+        }
+    }
+}
+
+impl SessionRegistry {
+    fn check_generation(&self, generation: u64) -> Result<(), String> {
+        if self.shutting_down {
+            return Err("SuTerm 正在退出，无法启动新 SSH 会话".to_owned());
+        }
+        if self.generation != generation {
+            return Err("SSH 页面已重新加载，请重新连接".to_owned());
+        }
+        Ok(())
+    }
+}
+
+struct SshSession {
+    writer: Mutex<Option<Box<dyn Write + Send>>>,
+    master: Mutex<Option<Box<dyn MasterPty + Send>>>,
+    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    cancelled: AtomicBool,
+    output: Mutex<OutputWindow>,
+    output_ready: Condvar,
+}
+
+struct RunningSession {
+    child: Option<Box<dyn Child + Send + Sync>>,
+    session: Arc<SshSession>,
+    output_thread: Option<thread::JoinHandle<()>>,
+    launch: LaunchReservation,
+}
+
+impl RunningSession {
+    fn close_output(&mut self) {
+        self.session.drain_output();
+        self.session.close_terminal();
+        if let Some(output) = self.output_thread.take() {
+            let _ = output.join();
+        }
+    }
+}
+
+impl Drop for RunningSession {
+    fn drop(&mut self) {
+        // This guard also owns cleanup if a watcher thread cannot be created
+        // or the watcher unwinds before reaching its normal completion path.
+        if let Some(child) = self.child.as_mut() {
+            self.session.stop();
+            let _ = child.wait();
+        }
+        self.close_output();
+        self.launch
+            .state
+            .remove_active(&self.launch.id, &self.session);
+        // LaunchReservation drops after native cleanup and wakes exit waiters.
+    }
+}
+
+const OUTPUT_WINDOW_BYTES: usize = 256 * 1024;
+const MAX_SAFE_SEQUENCE: u64 = 9_007_199_254_740_991;
+
+#[derive(Default)]
+struct OutputWindow {
+    pending: VecDeque<(u64, usize)>,
+    pending_bytes: usize,
+    last_sent: u64,
+    draining: bool,
+}
+
+impl OutputWindow {
+    fn acknowledge(&mut self, sequence: u64) -> Result<(), String> {
+        if sequence > self.last_sent {
+            return Err("SSH 输出确认序号无效".to_owned());
+        }
+        while self
+            .pending
+            .front()
+            .is_some_and(|(sent, _)| *sent <= sequence)
+        {
+            let (_, length) = self.pending.pop_front().unwrap();
+            self.pending_bytes -= length;
+        }
+        Ok(())
+    }
+}
+
+impl SshSession {
+    fn stop(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        // Hold the condition's mutex so a waiter cannot miss cancellation.
+        if let Ok(_output) = self.output.lock() {
+            self.output_ready.notify_all();
+        }
+        if let Ok(mut killer) = self.killer.lock() {
+            let _ = killer.kill();
+        }
+    }
+
+    fn reserve_output(&self, length: usize) -> Result<Option<u64>, String> {
+        let mut output = self
+            .output
+            .lock()
+            .map_err(|_| "SSH 输出状态不可用".to_owned())?;
+        while !self.cancelled.load(Ordering::Acquire)
+            && !output.draining
+            && output.pending_bytes + length > OUTPUT_WINDOW_BYTES
+        {
+            output = self
+                .output_ready
+                .wait(output)
+                .map_err(|_| "SSH 输出状态不可用".to_owned())?;
+        }
+        if self.cancelled.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        if output.last_sent == MAX_SAFE_SEQUENCE {
+            return Err("SSH 输出序号达到上限，请重新连接".to_owned());
+        }
+        output.last_sent += 1;
+        let sequence = output.last_sent;
+        output.pending.push_back((sequence, length));
+        output.pending_bytes += length;
+        Ok(Some(sequence))
+    }
+
+    fn drain_output(&self) {
+        if let Ok(mut output) = self.output.lock() {
+            // The child has exited. Drain its finite remaining OS pipe output
+            // before closing ConPTY, including when its frontend has gone away.
+            output.draining = true;
+            self.output_ready.notify_all();
+        }
+    }
+
+    fn close_terminal(&self) {
+        // RunningSession calls this after waiting for the SSH child. ConPTY
+        // can still be waiting for its initial inherited-cursor response when
+        // cancellation happened before a frontend terminal could answer it.
+        #[cfg(windows)]
+        if self.cancelled.load(Ordering::Acquire) {
+            if let Ok(mut writer) = self.writer.lock() {
+                if let Some(writer) = writer.as_mut() {
+                    let _ = writer.write_all(b"\x1b[1;1R");
+                    let _ = writer.flush();
+                }
+            }
+        }
+        // Keep the input pipe open while ClosePseudoConsole finishes. No
+        // writer lock is held across that potentially blocking native call.
+        if let Ok(mut master) = self.master.lock() {
+            master.take();
+        }
+        if let Ok(mut writer) = self.writer.lock() {
+            writer.take();
+        }
+    }
+}
+
+impl SshSessions {
+    fn reserve(&self, id: &str, generation: u64) -> Result<LaunchReservation, String> {
+        let mut registry = self
+            .registry
+            .lock()
+            .map_err(|_| "SSH 会话状态不可用".to_owned())?;
+        registry.check_generation(generation)?;
+        if registry.sessions.contains_key(id) || registry.pending.contains_key(id) {
+            return Err("此 SSH 会话标识已在使用".to_owned());
+        }
+        let pending = Arc::new(PendingLaunch::default());
+        registry.pending.insert(id.to_owned(), pending.clone());
+        registry.in_flight += 1;
+        Ok(LaunchReservation {
+            state: self.clone(),
+            id: id.to_owned(),
+            generation,
+            pending,
+        })
+    }
+
+    fn cancel_all(&self, shutdown: bool) {
+        let sessions = if let Ok(mut registry) = self.registry.lock() {
+            registry.shutting_down |= shutdown;
+            registry.generation = registry.generation.wrapping_add(1);
+            for (_, pending) in registry.pending.drain() {
+                pending.cancelled.store(true, Ordering::Release);
+            }
+            let sessions: Vec<_> = registry
+                .sessions
+                .drain()
+                .map(|(_, session)| session)
+                .collect();
+            for session in &sessions {
+                session.cancelled.store(true, Ordering::Release);
+            }
+            sessions
+        } else {
+            return;
+        };
+        if !sessions.is_empty() {
+            // Native process termination can wait on Windows. Keep it outside
+            // the registry lock and the WebView's event-loop thread.
+            thread::spawn(move || {
+                for session in sessions {
+                    session.stop();
+                }
+            });
+        }
+    }
+
+    pub fn reset_page(&self) {
+        self.cancel_all(false);
+    }
+
+    pub fn shutdown(&self) {
+        self.cancel_all(true);
+    }
+
+    pub fn shutdown_and_wait(&self, timeout: Duration) -> bool {
+        self.shutdown();
+        let Ok(registry) = self.registry.lock() else {
+            return false;
+        };
+        self.completion
+            .wait_timeout_while(registry, timeout, |registry| registry.in_flight != 0)
+            .is_ok_and(|(registry, _)| registry.in_flight == 0)
+    }
+
+    fn remove_active(&self, id: &str, session: &Arc<SshSession>) {
+        if let Ok(mut registry) = self.registry.lock() {
+            if registry
+                .sessions
+                .get(id)
+                .is_some_and(|current| Arc::ptr_eq(current, session))
+            {
+                registry.sessions.remove(id);
+            }
+        }
+    }
+
+    fn cancel(&self, id: &str) -> Option<Arc<SshSession>> {
+        let mut registry = self.registry.lock().ok()?;
+        if let Some(pending) = registry.pending.remove(id) {
+            pending.cancelled.store(true, Ordering::Release);
+        }
+        let session = registry.sessions.remove(id);
+        if let Some(session) = &session {
+            session.cancelled.store(true, Ordering::Release);
+        }
+        session
+    }
+
+    fn get(&self, id: &str) -> Result<Arc<SshSession>, String> {
+        self.registry
+            .lock()
+            .map_err(|_| "SSH 会话状态不可用".to_owned())?
+            .sessions
+            .get(id)
+            .cloned()
+            .ok_or_else(|| "SSH 会话已关闭".to_owned())
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum SshEvent {
+    Data { data: Vec<u8>, sequence: u64 },
+    Status { status: String, message: String },
+}
+
+fn status(channel: &Channel<SshEvent>, state: &str, message: impl Into<String>) -> bool {
+    channel
+        .send(SshEvent::Status {
+            status: state.to_owned(),
+            message: message.into(),
+        })
+        .is_ok()
+}
+
+fn process_started_status() -> (&'static str, &'static str) {
+    #[cfg(windows)]
+    {
+        ("running", "SSH 进程已启动，请在终端完成认证")
+    }
+    #[cfg(not(windows))]
+    {
+        ("connecting", "正在连接，认证提示将显示在终端中。")
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshEnvironment {
+    available: bool,
+    ssh_directory: Option<String>,
+    keys: Vec<SshKey>,
+    message: String,
+    config_path: Option<String>,
+    hosts: Vec<config::ConfigHost>,
+    config_message: String,
+}
+
+#[derive(Serialize)]
+pub struct SshKey {
+    name: String,
+    path: String,
+}
+
+fn home_directory() -> Option<PathBuf> {
+    let variable = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(variable).map(PathBuf::from)
+}
+
+fn ssh_binary() -> Option<PathBuf> {
+    #[cfg(windows)]
+    if let Some(windows) = std::env::var_os("SystemRoot") {
+        let binary = PathBuf::from(windows).join("System32/OpenSSH/ssh.exe");
+        if binary.is_file() {
+            return Some(binary);
+        }
+    }
+    let executable = if cfg!(windows) { "ssh.exe" } else { "ssh" };
+    std::env::var_os("PATH").and_then(|paths| {
+        std::env::split_paths(&paths)
+            .filter(|path| path.is_absolute())
+            .map(|path| path.join(executable))
+            .find(|path| path.is_file())
+    })
+}
+
+fn is_private_key(path: &Path) -> bool {
+    let mut header = [0; 64];
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let Ok(length) = file.read(&mut header) else {
+        return false;
+    };
+    let text = String::from_utf8_lossy(&header[..length]);
+    [
+        "-----BEGIN OPENSSH PRIVATE KEY-----",
+        "-----BEGIN RSA PRIVATE KEY-----",
+        "-----BEGIN EC PRIVATE KEY-----",
+        "-----BEGIN DSA PRIVATE KEY-----",
+        "-----BEGIN PRIVATE KEY-----",
+        "-----BEGIN ENCRYPTED PRIVATE KEY-----",
+    ]
+    .iter()
+    .any(|prefix| text.starts_with(prefix))
+}
+
+fn discover_keys(directory: &Path) -> Result<Vec<SshKey>, std::io::Error> {
+    let mut keys = Vec::new();
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_file() && is_private_key(&path) {
+            keys.push(SshKey {
+                name: entry.file_name().to_string_lossy().into_owned(),
+                path: path.to_string_lossy().into_owned(),
+            });
+        }
+    }
+    keys.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(keys)
+}
+
+#[tauri::command]
+pub async fn ssh_environment() -> Result<SshEnvironment, String> {
+    tauri::async_runtime::spawn_blocking(detect_environment)
+        .await
+        .map_err(|error| format!("SSH 环境检测失败：{error}"))
+}
+
+fn detect_environment() -> SshEnvironment {
+    let available = ssh_binary().is_some();
+    let home = home_directory();
+    let directory = home.as_ref().map(|home| home.join(".ssh"));
+    let mut message = if available {
+        "OpenSSH 客户端已就绪。".to_owned()
+    } else {
+        "未找到 OpenSSH 客户端，请在 Windows 可选功能中安装 OpenSSH 客户端。".to_owned()
+    };
+    let keys = match directory.as_ref().map(|path| discover_keys(path)) {
+        Some(Ok(keys)) => {
+            message.push_str(&format!(
+                " 已检测 .ssh 目录，发现 {} 个私钥文件。",
+                keys.len()
+            ));
+            keys
+        }
+        Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {
+            message.push_str(" 当前用户的 .ssh 目录尚不存在，可手动填写私钥路径。");
+            Vec::new()
+        }
+        Some(Err(error)) => {
+            message.push_str(&format!(" 无法读取 .ssh 目录：{error}"));
+            Vec::new()
+        }
+        None => {
+            message.push_str(" 无法确定当前用户目录，请填写密钥的绝对路径。");
+            Vec::new()
+        }
+    };
+    let config = config::discover(home.as_deref());
+    SshEnvironment {
+        available,
+        ssh_directory: directory.map(|path| path.to_string_lossy().into_owned()),
+        keys,
+        message,
+        config_path: config.path,
+        hosts: config.hosts,
+        config_message: config.message,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshHost {
+    address: String,
+    port: u16,
+    user: String,
+    #[serde(default)]
+    auth: Option<String>,
+    #[serde(default)]
+    key_path: Option<String>,
+    #[serde(default)]
+    ssh_alias: Option<String>,
+}
+
+fn validate_host(host: &SshHost) -> Result<(), String> {
+    if host.auth.as_deref().unwrap_or("default") == "default" {
+        if let Some(alias) = &host.ssh_alias {
+            if alias.is_empty()
+                || alias.starts_with(['-', '!'])
+                || alias.contains(['*', '?', '/', '\\', '@'])
+                || alias
+                    .chars()
+                    .any(|character| character.is_control() || character.is_whitespace())
+            {
+                return Err("SSH 配置别名无效，请重新检测 config。".to_owned());
+            }
+            return Ok(());
+        }
+    }
+    if host.port == 0 {
+        return Err("SSH 端口应为 1–65535".to_owned());
+    }
+    for value in [&host.address, &host.user] {
+        if value.is_empty()
+            || value.starts_with('-')
+            || value
+                .chars()
+                .any(|character| character.is_control() || character.is_whitespace())
+        {
+            return Err("SSH 地址和用户名不能为空，不能包含空白、控制字符或以 - 开头".to_owned());
+        }
+    }
+    if host.address.contains(['/', '\\', '@']) {
+        return Err("请填写主机地址或 SSH 配置别名".to_owned());
+    }
+    Ok(())
+}
+
+fn identity_path(host: &SshHost, common_key_path: Option<&str>) -> Result<Option<PathBuf>, String> {
+    let raw = match host.auth.as_deref().unwrap_or("default") {
+        "default" => return Ok(None),
+        "common" => common_key_path,
+        "dedicated" => host.key_path.as_deref(),
+        _ => return Err("不支持的 SSH 认证方式".to_owned()),
+    }
+    .map(str::trim)
+    .filter(|path| !path.is_empty())
+    .ok_or_else(|| "请先设置所选认证方式使用的私钥路径".to_owned())?;
+    if raw.chars().any(char::is_control) {
+        return Err("私钥路径包含无效字符".to_owned());
+    }
+    let path = if raw.starts_with("~/") || raw.starts_with("~\\") {
+        home_directory()
+            .ok_or_else(|| "无法确定用户目录，请填写私钥的绝对路径".to_owned())?
+            .join(&raw[2..])
+    } else {
+        PathBuf::from(raw)
+    };
+    if !path.is_absolute() || !path.is_file() || !is_private_key(&path) {
+        return Err("私钥不存在、不可读或格式不受支持，请选择 OpenSSH / PEM 私钥文件".to_owned());
+    }
+    Ok(Some(path))
+}
+
+fn ssh_command(host: &SshHost, key: Option<&Path>, log: &Path) -> Result<CommandBuilder, String> {
+    validate_host(host)?;
+    let binary = ssh_binary().ok_or_else(|| "未找到 OpenSSH 客户端".to_owned())?;
+    let mut command = CommandBuilder::new(binary);
+    command.args(["-tt", "-v", "-E"]);
+    command.arg(log);
+    command.args([
+        "-o",
+        "StrictHostKeyChecking=ask",
+        "-o",
+        "ConnectTimeout=20",
+        "-o",
+        "ServerAliveInterval=30",
+        "-o",
+        "ServerAliveCountMax=3",
+    ]);
+    if let Some(path) = key {
+        command.args([
+            "-F",
+            "none",
+            "-o",
+            "IdentityAgent=none",
+            "-o",
+            "IdentitiesOnly=yes",
+            "-o",
+            "PreferredAuthentications=publickey",
+            "-o",
+            "PasswordAuthentication=no",
+            "-o",
+            "KbdInteractiveAuthentication=no",
+        ]);
+        // -i performs an early stat before expanding percent tokens. The
+        // configuration form preserves literal percent signs and spaced paths.
+        command.arg("-o");
+        command.arg(format!(
+            "IdentityFile=\"{}\"",
+            path.to_string_lossy().replace('%', "%%")
+        ));
+    }
+    if host.auth.as_deref().unwrap_or("default") == "default" && host.ssh_alias.is_some() {
+        // The alias lets OpenSSH apply HostName, User, Port, ProxyJump and
+        // IdentityFile from the user's complete configuration at connection time.
+        command.arg(host.ssh_alias.as_ref().unwrap());
+    } else {
+        command.args(["-p", &host.port.to_string(), "-l", &host.user]);
+        command.arg(&host.address);
+    }
+    command.env("TERM", "xterm-256color");
+    // Prompts belong to this PTY, including private-key passphrases.
+    command.env_remove("SSH_ASKPASS");
+    command.env_remove("SSH_ASKPASS_REQUIRE");
+    Ok(command)
+}
+
+fn terminal_size(cols: u16, rows: u16) -> Result<PtySize, String> {
+    if !(2..=1000).contains(&cols) || !(1..=1000).contains(&rows) {
+        return Err("终端尺寸无效".to_owned());
+    }
+    Ok(PtySize {
+        cols,
+        rows,
+        pixel_width: 0,
+        pixel_height: 0,
+    })
+}
+
+struct Diagnostics {
+    offset: u64,
+    pending: String,
+    authenticated: bool,
+    errors: Vec<String>,
+}
+
+impl Diagnostics {
+    fn new() -> Self {
+        Self {
+            offset: 0,
+            pending: String::new(),
+            authenticated: false,
+            errors: Vec::new(),
+        }
+    }
+
+    fn read(&mut self, path: &Path) {
+        let Ok(mut file) = File::open(path) else {
+            return;
+        };
+        if file.seek(SeekFrom::Start(self.offset)).is_err() {
+            return;
+        }
+        let mut data = Vec::new();
+        if file.read_to_end(&mut data).is_err() {
+            return;
+        }
+        self.offset += data.len() as u64;
+        self.push(&String::from_utf8_lossy(&data));
+    }
+
+    fn push(&mut self, text: &str) {
+        self.pending.push_str(text);
+        while let Some(end) = self.pending.find('\n') {
+            let line = self.pending[..end].trim_end_matches('\r').to_owned();
+            self.pending.drain(..=end);
+            if line.starts_with("Authenticated to ")
+                || line.starts_with("debug1: Authentication succeeded (")
+            {
+                self.authenticated = true;
+            }
+            if !line.starts_with("debug") && !line.trim().is_empty() {
+                self.errors.push(line);
+                if self.errors.len() > 12 {
+                    self.errors.remove(0);
+                }
+            }
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn ssh_connect(
+    state: State<'_, SshSessions>,
+    session_id: String,
+    host: SshHost,
+    common_key_path: Option<String>,
+    cols: u16,
+    rows: u16,
+    on_event: Channel<SshEvent>,
+) -> Result<(), String> {
+    let generation = state
+        .registry
+        .lock()
+        .map_err(|_| "SSH 会话状态不可用".to_owned())?
+        .generation;
+    let sessions = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        start_session(
+            sessions,
+            generation,
+            session_id,
+            host,
+            common_key_path,
+            cols,
+            rows,
+            on_event,
+        )
+    })
+    .await
+    .map_err(|error| format!("SSH 启动任务失败：{error}"))?
+}
+
+fn start_session(
+    sessions: SshSessions,
+    generation: u64,
+    session_id: String,
+    host: SshHost,
+    common_key_path: Option<String>,
+    cols: u16,
+    rows: u16,
+    on_event: Channel<SshEvent>,
+) -> Result<(), String> {
+    if session_id.is_empty() || session_id.len() > 200 {
+        return Err("SSH 会话标识无效".to_owned());
+    }
+    let launch = sessions.reserve(&session_id, generation)?;
+    let size = terminal_size(cols, rows)?;
+    let identity = identity_path(&host, common_key_path.as_deref())?;
+    let logs = tempfile::Builder::new()
+        .prefix("suterm-ssh-")
+        .tempdir()
+        .map_err(|error| format!("无法创建 SSH 临时诊断目录：{error}"))?;
+    let log = logs.path().join("connection.log");
+    let command = ssh_command(&host, identity.as_deref(), &log)?;
+    launch.check_current()?;
+    // Native console/process creation can take seconds on Windows. The pending
+    // reservation protects identity and cancellation without holding the map.
+    let pair = native_pty_system()
+        .openpty(size)
+        .map_err(|error| format!("无法创建 SSH 终端：{error}"))?;
+    let reader = pair
+        .master
+        .try_clone_reader()
+        .map_err(|error| error.to_string())?;
+    let writer = pair
+        .master
+        .take_writer()
+        .map_err(|error| error.to_string())?;
+    launch.check_current()?;
+    let child = pair
+        .slave
+        .spawn_command(command)
+        .map_err(|error| format!("无法启动 OpenSSH：{error}"))?;
+    drop(pair.slave);
+    let session = Arc::new(SshSession {
+        writer: Mutex::new(Some(writer)),
+        master: Mutex::new(Some(pair.master)),
+        killer: Mutex::new(child.clone_killer()),
+        cancelled: AtomicBool::new(false),
+        output: Mutex::new(OutputWindow::default()),
+        output_ready: Condvar::new(),
+    });
+    let mut running = RunningSession {
+        child: Some(child),
+        session: session.clone(),
+        output_thread: None,
+        launch,
+    };
+    let registration = running.launch.register(&session);
+    let (started_status, started_message) = process_started_status();
+    let channel_failed =
+        registration.is_ok() && !status(&on_event, started_status, started_message);
+    let must_stop = registration.is_err() || channel_failed;
+    if must_stop {
+        session.cancelled.store(true, Ordering::Release);
+    }
+    let output_session = session.clone();
+    let output_channel = on_event.clone();
+    running.output_thread = Some(
+        thread::Builder::new()
+            .name("suterm-ssh-output".to_owned())
+            .spawn(move || forward_output(reader, output_session, output_channel))
+            .map_err(|error| format!("无法启动 SSH 输出任务：{error}"))?,
+    );
+    // Start both cleanup paths even if refresh/exit cancelled this invocation
+    // while CreateProcess was running. No newly created SSH child is detached.
+    thread::Builder::new()
+        .name("suterm-ssh-session".to_owned())
+        .spawn(move || watch_session(running, logs, log, on_event))
+        .map_err(|error| format!("无法启动 SSH 会话监控：{error}"))?;
+    if must_stop {
+        session.stop();
+    }
+    registration
+}
+
+fn forward_output(
+    mut reader: Box<dyn Read + Send>,
+    session: Arc<SshSession>,
+    channel: Channel<SshEvent>,
+) {
+    let mut buffer = [0; 16384];
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Err(error) => {
+                if !session.cancelled.load(Ordering::Acquire) {
+                    status(&channel, "error", format!("SSH 输出读取失败：{error}"));
+                    session.stop();
+                }
+                break;
+            }
+            Ok(length) => {
+                let sequence = match session.reserve_output(length) {
+                    Ok(Some(sequence)) => sequence,
+                    // Keep draining after cancellation so ConPTY can close.
+                    Ok(None) => continue,
+                    Err(error) => {
+                        status(&channel, "error", error);
+                        session.stop();
+                        continue;
+                    }
+                };
+                if channel
+                    .send(SshEvent::Data {
+                        data: buffer[..length].to_vec(),
+                        sequence,
+                    })
+                    .is_err()
+                {
+                    session.stop();
+                }
+            }
+        }
+    }
+}
+
+fn watch_session(
+    mut running: RunningSession,
+    logs: tempfile::TempDir,
+    log: PathBuf,
+    on_event: Channel<SshEvent>,
+) {
+    let mut diagnostics = Diagnostics::new();
+    #[cfg(not(windows))]
+    let mut authenticated = false;
+    let result = loop {
+        // Windows OpenSSH holds an exclusive handle to -E while running.
+        // Read its trusted diagnostics after exit and represent the live
+        // process explicitly without claiming authentication completion.
+        #[cfg(not(windows))]
+        {
+            diagnostics.read(&log);
+            if diagnostics.authenticated
+                && !authenticated
+                && !running.session.cancelled.load(Ordering::Acquire)
+            {
+                authenticated = true;
+                if !status(&on_event, "connected", "SSH 认证成功") {
+                    running.session.stop();
+                }
+            }
+        }
+        match running.child.as_mut().unwrap().try_wait() {
+            Ok(Some(exit)) => break Ok(exit),
+            Err(error) => {
+                running.session.stop();
+                let _ = running.child.as_mut().unwrap().wait();
+                break Err(error);
+            }
+            Ok(None) => thread::sleep(Duration::from_millis(40)),
+        }
+    };
+    running.child.take();
+    diagnostics.read(&log);
+    running.close_output();
+    let cancelled = running.session.cancelled.load(Ordering::Acquire);
+    let (state, message) = if cancelled {
+        ("disconnected", "SSH 会话已断开".to_owned())
+    } else {
+        match result {
+            Ok(exit) if exit.success() => ("disconnected", "远端 SSH 会话已结束".to_owned()),
+            Ok(exit) => {
+                let details = diagnostics.errors.join("\r\n");
+                (
+                    "error",
+                    if details.is_empty() {
+                        format!("SSH 连接结束，退出码 {}", exit.exit_code())
+                    } else {
+                        details
+                    },
+                )
+            }
+            Err(error) => ("error", format!("SSH 进程状态读取失败：{error}")),
+        }
+    };
+    drop(logs);
+    drop(running);
+    status(&on_event, state, message);
+}
+
+#[tauri::command]
+pub async fn ssh_write(
+    state: State<'_, SshSessions>,
+    session_id: String,
+    data: String,
+) -> Result<(), String> {
+    if data.len() > 1024 * 1024 {
+        return Err("单次终端输入超过 1 MiB，请分批粘贴".to_owned());
+    }
+    let session = state.get(&session_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        if session.cancelled.load(Ordering::Acquire) {
+            return Err("SSH 会话已关闭".to_owned());
+        }
+        let mut writer = session
+            .writer
+            .lock()
+            .map_err(|_| "SSH 输入状态不可用".to_owned())?;
+        let writer = writer.as_mut().ok_or_else(|| "SSH 会话已关闭".to_owned())?;
+        writer
+            .write_all(data.as_bytes())
+            .and_then(|()| writer.flush())
+            .map_err(|error| format!("SSH 输入发送失败：{error}"))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn ssh_resize(
+    state: State<'_, SshSessions>,
+    session_id: String,
+    cols: u16,
+    rows: u16,
+) -> Result<(), String> {
+    let size = terminal_size(cols, rows)?;
+    let session = state.get(&session_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let master = session
+            .master
+            .lock()
+            .map_err(|_| "SSH 终端状态不可用".to_owned())?;
+        master
+            .as_ref()
+            .ok_or_else(|| "SSH 会话已关闭".to_owned())?
+            .resize(size)
+            .map_err(|error| format!("终端尺寸更新失败：{error}"))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn ssh_disconnect(
+    state: State<'_, SshSessions>,
+    session_id: String,
+) -> Result<(), String> {
+    if let Some(session) = state.cancel(&session_id) {
+        tauri::async_runtime::spawn_blocking(move || session.stop())
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn ssh_ack(
+    state: State<'_, SshSessions>,
+    session_id: String,
+    sequence: u64,
+) -> Result<(), String> {
+    let Ok(session) = state.get(&session_id) else {
+        // A final xterm callback can arrive after normal session cleanup.
+        return Ok(());
+    };
+    let mut output = session
+        .output
+        .lock()
+        .map_err(|_| "SSH 输出状态不可用".to_owned())?;
+    output.acknowledge(sequence)?;
+    session.output_ready.notify_all();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host() -> SshHost {
+        SshHost {
+            address: "example.test".into(),
+            port: 22,
+            user: "test".into(),
+            auth: None,
+            key_path: None,
+            ssh_alias: None,
+        }
+    }
+
+    #[test]
+    fn live_windows_status_reports_process_activity_explicitly() {
+        let (state, message) = process_started_status();
+        #[cfg(windows)]
+        {
+            assert_eq!(state, "running");
+            assert!(message.contains("终端完成认证"));
+        }
+        #[cfg(not(windows))]
+        assert_eq!(state, "connecting");
+        assert_ne!(state, "connected");
+    }
+
+    #[test]
+    fn config_alias_preserves_openssh_user_port_and_proxy_rules() {
+        let mut input = host();
+        input.ssh_alias = Some("configured-host".to_owned());
+        input.user.clear();
+        input.address.clear();
+        assert!(validate_host(&input).is_ok());
+        if ssh_binary().is_none() {
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let command = ssh_command(&input, None, &directory.path().join("log")).unwrap();
+        let arguments: Vec<_> = command
+            .get_argv()
+            .iter()
+            .map(|arg| arg.to_string_lossy())
+            .collect();
+        assert_eq!(arguments.last().unwrap(), "configured-host");
+        assert!(!arguments
+            .iter()
+            .any(|argument| argument == "-p" || argument == "-l"));
+        for alias in ["-bad", "!bad", "bad host", "bad\noption", "user@host", "*"] {
+            input.ssh_alias = Some(alias.to_owned());
+            assert!(validate_host(&input).is_err());
+        }
+    }
+
+    #[test]
+    fn explicit_identity_mode_uses_the_form_destination_even_for_saved_config_hosts() {
+        if ssh_binary().is_none() {
+            return;
+        }
+        let mut input = host();
+        input.auth = Some("dedicated".to_owned());
+        input.ssh_alias = Some("configured-host".to_owned());
+        let directory = tempfile::tempdir().unwrap();
+        let key = directory.path().join("selected-key");
+        let command = ssh_command(&input, Some(&key), &directory.path().join("log")).unwrap();
+        let arguments: Vec<_> = command
+            .get_argv()
+            .iter()
+            .map(|arg| arg.to_string_lossy())
+            .collect();
+        assert_eq!(arguments.last().unwrap(), "example.test");
+        assert!(arguments.iter().any(|argument| argument == "-p"));
+        assert!(arguments.iter().any(|argument| argument == "-l"));
+        assert!(!arguments
+            .iter()
+            .any(|argument| argument == "configured-host"));
+    }
+
+    #[test]
+    fn invalid_hosts_cannot_become_options() {
+        for address in [
+            "-oProxyCommand=bad",
+            "bad host",
+            "user@host",
+            "host\ncommand",
+            "ssh://host",
+        ] {
+            let mut input = host();
+            input.address = address.into();
+            assert!(validate_host(&input).is_err());
+        }
+        let mut ipv6 = host();
+        ipv6.address = "2001:db8::1".into();
+        assert!(validate_host(&ipv6).is_ok());
+    }
+
+    #[test]
+    fn discovery_returns_only_private_key_paths() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(
+            directory.path().join("custom key"),
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nSYNTHETIC",
+        )
+        .unwrap();
+        fs::write(
+            directory.path().join("id_ed25519.pub"),
+            "ssh-ed25519 synthetic",
+        )
+        .unwrap();
+        fs::write(directory.path().join("config"), "Host synthetic").unwrap();
+        let keys = discover_keys(directory.path()).unwrap();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].name, "custom key");
+        assert!(keys[0].path.ends_with("custom key"));
+    }
+
+    #[test]
+    fn selected_keys_are_required_and_isolated() {
+        let mut input = host();
+        input.auth = Some("dedicated".into());
+        assert!(identity_path(&input, Some("unused")).is_err());
+        let directory = tempfile::tempdir().unwrap();
+        let key = directory.path().join("private key");
+        fs::write(&key, "-----BEGIN OPENSSH PRIVATE KEY-----\nSYNTHETIC").unwrap();
+        input.key_path = Some(key.to_string_lossy().into_owned());
+        let selected = identity_path(&input, None).unwrap().unwrap();
+        assert_eq!(selected, key);
+        if ssh_binary().is_none() {
+            return;
+        }
+        let command = ssh_command(&input, Some(&key), &directory.path().join("log")).unwrap();
+        let arguments: Vec<_> = command
+            .get_argv()
+            .iter()
+            .map(|arg| arg.to_string_lossy())
+            .collect();
+        for option in [
+            "none",
+            "IdentityAgent=none",
+            "IdentitiesOnly=yes",
+            "PasswordAuthentication=no",
+            "KbdInteractiveAuthentication=no",
+            "StrictHostKeyChecking=ask",
+        ] {
+            assert!(arguments.iter().any(|argument| argument == option));
+        }
+        assert_eq!(arguments.last().unwrap(), "example.test");
+        assert!(arguments
+            .iter()
+            .any(|argument| argument == &format!("IdentityFile=\"{}\"", key.to_string_lossy())));
+    }
+
+    #[test]
+    fn connected_requires_complete_authentication_diagnostic() {
+        let mut diagnostics = Diagnostics::new();
+        diagnostics.push("debug1: Connecting to test\r\nAuthenticated ");
+        assert!(!diagnostics.authenticated);
+        diagnostics.push("to example.test using publickey.\r\n");
+        assert!(diagnostics.authenticated);
+        diagnostics.push("Permission denied (publickey).\r\n");
+        assert_eq!(
+            diagnostics.errors.last().unwrap(),
+            "Permission denied (publickey)."
+        );
+    }
+
+    #[test]
+    fn invalid_terminal_sizes_are_rejected() {
+        assert!(terminal_size(80, 24).is_ok());
+        assert!(terminal_size(0, 24).is_err());
+        assert!(terminal_size(80, u16::MAX).is_err());
+    }
+
+    #[test]
+    fn output_acknowledgements_are_cumulative_and_bounded() {
+        let mut output = OutputWindow {
+            pending: VecDeque::from([(1, 100), (2, 200), (3, 300)]),
+            pending_bytes: 600,
+            last_sent: 3,
+            draining: false,
+        };
+        assert!(output.acknowledge(4).is_err());
+        assert_eq!(output.pending_bytes, 600);
+        output.acknowledge(2).unwrap();
+        assert_eq!(output.pending_bytes, 300);
+        output.acknowledge(1).unwrap();
+        output.acknowledge(2).unwrap();
+        assert_eq!(output.pending_bytes, 300);
+        output.acknowledge(3).unwrap();
+        assert_eq!(output.pending_bytes, 0);
+    }
+
+    #[derive(Debug)]
+    struct TestKiller;
+
+    impl ChildKiller for TestKiller {
+        fn kill(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+            Box::new(Self)
+        }
+    }
+
+    fn full_output_session() -> Arc<SshSession> {
+        let session = Arc::new(SshSession {
+            writer: Mutex::new(None),
+            master: Mutex::new(None),
+            killer: Mutex::new(Box::new(TestKiller)),
+            cancelled: AtomicBool::new(false),
+            output: Mutex::new(OutputWindow::default()),
+            output_ready: Condvar::new(),
+        });
+        assert_eq!(
+            session.reserve_output(OUTPUT_WINDOW_BYTES).unwrap(),
+            Some(1)
+        );
+        session
+    }
+
+    #[test]
+    fn output_waits_for_consumption_and_resumes_after_ack() {
+        let session = full_output_session();
+        let waiting = session.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let task = thread::spawn(move || sender.send(waiting.reserve_output(1)).unwrap());
+        assert!(receiver.recv_timeout(Duration::from_millis(30)).is_err());
+        {
+            let mut output = session.output.lock().unwrap();
+            output.acknowledge(1).unwrap();
+            session.output_ready.notify_all();
+        }
+        assert_eq!(
+            receiver
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .unwrap(),
+            Some(2)
+        );
+        task.join().unwrap();
+    }
+
+    #[test]
+    fn cancellation_unblocks_output_without_sending_more_data() {
+        let session = full_output_session();
+        let waiting = session.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let task = thread::spawn(move || sender.send(waiting.reserve_output(1)).unwrap());
+        session.stop();
+        assert_eq!(
+            receiver
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .unwrap(),
+            None
+        );
+        task.join().unwrap();
+    }
+
+    #[test]
+    fn normal_process_exit_unblocks_final_output_without_marking_cancelled() {
+        let session = full_output_session();
+        let waiting = session.clone();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let task = thread::spawn(move || sender.send(waiting.reserve_output(1)).unwrap());
+        session.drain_output();
+        assert_eq!(
+            receiver
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap()
+                .unwrap(),
+            Some(2)
+        );
+        assert!(!session.cancelled.load(Ordering::Acquire));
+        task.join().unwrap();
+    }
+
+    #[test]
+    fn shutdown_closes_the_session_registry() {
+        let sessions = SshSessions::default();
+        sessions
+            .registry
+            .lock()
+            .unwrap()
+            .sessions
+            .insert("synthetic".into(), full_output_session());
+        sessions.shutdown();
+        let registry = sessions.registry.lock().unwrap();
+        assert!(registry.shutting_down);
+        assert!(registry.sessions.is_empty());
+    }
+
+    #[test]
+    fn page_reload_cancels_old_sessions_and_allows_new_generation() {
+        let sessions = SshSessions::default();
+        let old_session = full_output_session();
+        let old_generation = {
+            let mut registry = sessions.registry.lock().unwrap();
+            registry
+                .sessions
+                .insert("synthetic".into(), old_session.clone());
+            registry.generation
+        };
+        sessions.reset_page();
+        let registry = sessions.registry.lock().unwrap();
+        assert!(registry.sessions.is_empty());
+        assert!(old_session.cancelled.load(Ordering::Acquire));
+        assert!(registry.check_generation(old_generation).is_err());
+        assert!(registry.check_generation(registry.generation).is_ok());
+    }
+
+    #[test]
+    fn page_reload_cannot_reopen_a_shutting_down_application() {
+        let sessions = SshSessions::default();
+        sessions.shutdown();
+        sessions.reset_page();
+        let registry = sessions.registry.lock().unwrap();
+        assert!(registry.check_generation(registry.generation).is_err());
+        assert!(registry.shutting_down);
+    }
+
+    #[test]
+    fn pending_launch_reserves_its_id_before_native_process_creation() {
+        let sessions = SshSessions::default();
+        let generation = sessions.registry.lock().unwrap().generation;
+        let launch = sessions.reserve("pending", generation).unwrap();
+        assert!(sessions.reserve("pending", generation).is_err());
+        assert_eq!(sessions.registry.lock().unwrap().in_flight, 1);
+        drop(launch);
+        assert_eq!(sessions.registry.lock().unwrap().in_flight, 0);
+        let replacement = sessions.reserve("pending", generation).unwrap();
+        drop(replacement);
+    }
+
+    #[test]
+    fn reload_cancels_pending_launch_and_old_guard_cannot_remove_its_replacement() {
+        let sessions = SshSessions::default();
+        let generation = sessions.registry.lock().unwrap().generation;
+        let old = sessions.reserve("same-id", generation).unwrap();
+        sessions.reset_page();
+        let current_generation = sessions.registry.lock().unwrap().generation;
+        let current = sessions.reserve("same-id", current_generation).unwrap();
+        assert!(old.check_current().is_err());
+        assert!(old.register(&full_output_session()).is_err());
+        drop(old);
+        assert!(current.check_current().is_ok());
+        assert_eq!(sessions.registry.lock().unwrap().in_flight, 1);
+        drop(current);
+        assert_eq!(sessions.registry.lock().unwrap().in_flight, 0);
+    }
+
+    #[test]
+    fn disconnect_cancels_a_launch_that_has_not_registered_yet() {
+        let sessions = SshSessions::default();
+        let generation = sessions.registry.lock().unwrap().generation;
+        let launch = sessions.reserve("pending", generation).unwrap();
+        assert!(sessions.cancel("pending").is_none());
+        assert!(launch.check_current().is_err());
+        assert!(launch.register(&full_output_session()).is_err());
+        drop(launch);
+        assert!(sessions.shutdown_and_wait(Duration::from_millis(20)));
+    }
+
+    #[test]
+    fn late_session_cleanup_cannot_remove_a_new_session_with_the_same_id() {
+        let sessions = SshSessions::default();
+        let old_generation = sessions.registry.lock().unwrap().generation;
+        let old_launch = sessions.reserve("same-id", old_generation).unwrap();
+        let old_session = full_output_session();
+        old_launch.register(&old_session).unwrap();
+        sessions.reset_page();
+        let current_generation = sessions.registry.lock().unwrap().generation;
+        let current_launch = sessions.reserve("same-id", current_generation).unwrap();
+        let current_session = full_output_session();
+        current_launch.register(&current_session).unwrap();
+        sessions.remove_active("same-id", &old_session);
+        assert!(Arc::ptr_eq(
+            &sessions.get("same-id").unwrap(),
+            &current_session
+        ));
+        drop(old_launch);
+        sessions.remove_active("same-id", &current_session);
+        drop(current_launch);
+        assert!(sessions.shutdown_and_wait(Duration::from_millis(20)));
+    }
+
+    #[test]
+    fn shutdown_does_not_wait_for_a_pending_native_launch_registry_lock() {
+        let sessions = SshSessions::default();
+        let generation = sessions.registry.lock().unwrap().generation;
+        let launch = sessions.reserve("slow-native-launch", generation).unwrap();
+        let (ready_sender, ready_receiver) = std::sync::mpsc::channel();
+        let (release_sender, release_receiver) = std::sync::mpsc::channel();
+        let worker = thread::spawn(move || {
+            ready_sender.send(()).unwrap();
+            // Model a delayed CreateProcess with the reservation alive.
+            release_receiver.recv().unwrap();
+            assert!(launch.register(&full_output_session()).is_err());
+        });
+        ready_receiver.recv().unwrap();
+        let before = std::time::Instant::now();
+        assert!(!sessions.shutdown_and_wait(Duration::from_millis(30)));
+        assert!(before.elapsed() < Duration::from_secs(1));
+        release_sender.send(()).unwrap();
+        worker.join().unwrap();
+        assert!(sessions.shutdown_and_wait(Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn cleanup_completion_waits_for_active_session_ownership() {
+        let sessions = SshSessions::default();
+        let generation = sessions.registry.lock().unwrap().generation;
+        let launch = sessions.reserve("active", generation).unwrap();
+        let session = full_output_session();
+        launch.register(&session).unwrap();
+        assert!(!sessions.shutdown_and_wait(Duration::from_millis(20)));
+        assert!(session.cancelled.load(Ordering::Acquire));
+        drop(launch);
+        assert!(sessions.shutdown_and_wait(Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn literal_percent_and_spaces_in_identity_path_use_config_quoting() {
+        if ssh_binary().is_none() {
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let key = directory.path().join("private %literal with spaces");
+        let command = ssh_command(&host(), Some(&key), &directory.path().join("log")).unwrap();
+        assert!(command
+            .get_argv()
+            .iter()
+            .any(|argument| argument.to_string_lossy()
+                == format!(
+                    "IdentityFile=\"{}\"",
+                    key.to_string_lossy().replace('%', "%%")
+                )));
+    }
+}

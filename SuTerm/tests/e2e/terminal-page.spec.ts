@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { installSshMock } from "./ssh-fixture";
 
 const host = {
   id: "page-host",
@@ -18,12 +19,15 @@ const otherHost = {
 };
 
 async function seed(page: Page, hosts = [host, otherHost], theme = "dark") {
+  await installSshMock(page);
   await page.goto("/");
   await page.evaluate(({ hosts, theme }) => {
     localStorage.setItem("suterm.hosts.v1", JSON.stringify(hosts));
     localStorage.setItem("mono-theme", theme);
   }, { hosts, theme });
   await page.reload();
+  await page.getByRole("button", { name: `打开 ${hosts[0].name} 终端`, exact: true }).click();
+  await expect(page.locator(".terminal-title")).toContainText("已连接");
 }
 
 async function showTerminal(page: Page) {
@@ -62,7 +66,7 @@ test("a disconnected session remains opened in the host filter and card", async 
   await expect(card.getByText("会话已打开", { exact: true })).toBeVisible();
   await expect(page.getByRole("article", { name: otherHost.name, exact: true })).toHaveCount(0);
   await expect(page.locator(".hosts-page-footer"))
-    .toContainText("1 个演示会话已打开 · 0 个已连接");
+    .toContainText("1 个会话已打开 · 0 个运行中");
   await expect(page.locator(".hosts-page-footer .connection-dot"))
     .toHaveAttribute("data-connected", "false");
 });
@@ -70,7 +74,7 @@ test("a disconnected session remains opened in the host filter and card", async 
 test("keyboard closing a session focuses the next tab and then the empty-state action", async ({ page }) => {
   await seed(page);
   await showTerminal(page);
-  await page.getByRole("button", { name: "打开新的演示会话", exact: true }).click();
+  await page.getByRole("button", { name: "打开新的 SSH 会话", exact: true }).click();
   const closeSecond = page.getByRole("button", { name: `关闭 ${host.name} 会话 2`, exact: true });
   await closeSecond.focus();
   await closeSecond.press("Enter");
@@ -85,7 +89,7 @@ test("keyboard closing a session focuses the next tab and then the empty-state a
   await expect(page.getByRole("searchbox", { name: "搜索主机", exact: true })).toBeFocused();
 });
 
-for (const entry of ["选择主机", "选择主机打开演示会话"]) {
+for (const entry of ["选择主机", "选择主机打开 SSH 会话"]) {
   test(`the empty-session ${entry} entry clears filters and opens a selected host`, async ({ page }) => {
     await seed(page);
     await page.getByRole("navigation", { name: "主机分组", exact: true })
@@ -126,11 +130,11 @@ for (const theme of ["dark", "light"]) {
     await expect(rightPane).toHaveAttribute("data-primary", "true");
     await page.getByRole("button", { name: "命令片段", exact: true }).click();
     const panel = page.getByRole("complementary", { name: "命令片段", exact: true });
-    await panel.getByRole("button", { name: "填入命令 status", exact: true }).click();
+    await panel.getByRole("button", { name: "填入命令 ls -la", exact: true }).click();
     await expect(input).toBeFocused();
     await page.keyboard.press("Enter");
     await expect.poll(async () => (await rightPane.locator(".xterm-rows").innerText()).replaceAll("\n", ""))
-      .toContain(`${host.name} · ${host.address}:${host.port}`);
+      .toContain("ls -la");
 
     await page.setViewportSize({ width: 1200, height: 760 });
     await expect(panel).toBeVisible();
@@ -140,7 +144,7 @@ for (const theme of ["dark", "light"]) {
     await expect(input).toBeFocused();
     await page.keyboard.insertText("pwd");
     await expect.poll(async () => (await rightPane.locator(".xterm-rows").innerText()).replaceAll("\n", ""))
-      .toContain("~/projects $ pwd");
+      .toContain("pwd");
     await expect.poll(() => input.evaluate((element) => {
       const rect = element.getBoundingClientRect();
       const pane = element.closest(".session-pane")!;
@@ -149,7 +153,7 @@ for (const theme of ["dark", "light"]) {
     })).toBe(true);
     await page.keyboard.press("Enter");
     await expect.poll(async () => (await rightPane.locator(".xterm-rows").innerText()).replaceAll("\n", ""))
-      .toContain(`/home/${host.user}/projects`);
+      .toContain("pwd");
   });
 
   test(`resizing preserves command-panel focus until keyboard focus returns to the terminal in ${theme} mode`, async ({ page }) => {
@@ -208,7 +212,7 @@ for (const theme of ["dark", "light"]) {
         await expect(input).toBeFocused();
         await expect(rightPane).toHaveAttribute("data-primary", "true");
         await page.keyboard.press("Enter");
-        await expect.poll(async () => (await rightPane.locator(".xterm-rows").innerText()).split("\n").map((line) => line.trim()))
+        await expect.poll(async () => (await rightPane.locator(".xterm-rows").innerText()).replaceAll("\n", ""))
           .toContain("retained-draft");
       });
     }
@@ -225,13 +229,13 @@ for (const theme of ["dark", "light"]) {
       await page.getByRole("button", { name: "命令片段", exact: true }).click();
       const panel = page.getByRole("complementary", { name: "命令片段", exact: true });
       await expect(panel).toBeVisible();
-      await panel.getByRole("button", { name: "填入命令 status", exact: true }).click();
+      await panel.getByRole("button", { name: "填入命令 ls -la", exact: true }).click();
       await expect(input).toBeFocused();
       if (width === 920) await expect(panel).not.toBeVisible();
       else await expect(panel).toBeVisible();
       await page.keyboard.press("Enter");
       await expect.poll(async () => (await rightPane.locator(".xterm-rows").innerText()).replaceAll("\n", ""))
-        .toContain(`${host.name} · ${host.address}:${host.port}`);
+        .toContain("ls -la");
       await expect.poll(() => input.evaluate((element) => {
         const rect = element.getBoundingClientRect();
         const pane = element.closest(".session-pane")!;

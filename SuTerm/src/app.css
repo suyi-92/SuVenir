@@ -16,9 +16,42 @@ body {
   color: var(--ui-text);
   background: var(--ui-bg);
 }
+html:has(.startup-placeholder, .startup-failure),
+body:has(.startup-placeholder, .startup-failure) {
+  color-scheme: dark;
+  color: #d5dbe6;
+  background: #14171c;
+}
 button,
 input {
   font: inherit;
+}
+.startup-failure {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  min-height: 100%;
+  max-width: 720px;
+  padding: 40px;
+  margin: 0 auto;
+  color: #d5dbe6;
+  background: #14171c;
+  line-height: 1.7;
+}
+.startup-failure h1 {
+  margin: 0;
+  font-size: 22px;
+}
+.startup-failure pre {
+  max-width: 100%;
+  max-height: 40vh;
+  overflow: auto;
+  padding: 14px;
+  border: 1px solid #343b47;
+  border-radius: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .workbench {
   --sidebar-width: 232px;
@@ -670,6 +703,7 @@ input {
   align-items: center;
   justify-content: center;
   gap: 18px;
+  padding: 20px;
   background: #14171cf5;
   color: var(--terminal-text);
 }
@@ -719,7 +753,7 @@ input {
   background: #414754;
   margin: 0 5px;
 }
-.demo-status {
+.transport-status {
   flex-shrink: 0;
 }
 .command-panel {
@@ -844,6 +878,36 @@ input {
   display: flex;
   flex-direction: column;
   gap: 18px;
+}
+.ssh-hint {
+  margin: 0;
+  color: var(--ui-secondary);
+  font-size: 12px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.ssh-environment {
+  padding: 14px;
+  border: 1px solid var(--ui-border);
+  border-radius: 8px;
+  background: var(--ui-subtle);
+  font-size: 13px;
+}
+.ssh-environment p {
+  color: var(--ui-secondary);
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+.disconnected-overlay p {
+  max-width: min(520px, 90%);
+  max-height: 40%;
+  overflow-y: auto;
+  margin: 0;
+  text-align: center;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-size: 12px;
+  line-height: 1.6;
 }
 .host-form-address {
   display: grid;

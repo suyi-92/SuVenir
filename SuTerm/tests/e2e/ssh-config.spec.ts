@@ -1,0 +1,105 @@
+import { expect, test } from "@playwright/test";
+import { installSshMock, sshCalls } from "./ssh-fixture";
+
+const configHost = {
+  alias: "config-mesh", address: "192.0.2.93", port: 2222,
+  user: "config-user", identityFile: "~/.ssh/mesh-key",
+};
+
+test("config hosts appear automatically and connect by alias without writing host storage", async ({ page }) => {
+  await installSshMock(page, true, [configHost]);
+  await page.goto("/");
+  const card = page.getByRole("article", { name: configHost.alias, exact: true });
+  await expect(card).toContainText("config-user@192.0.2.93:2222");
+  await expect(card.getByText("config", { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("suterm.hosts.v1"))).toBeNull();
+  await card.getByRole("button", { name: `打开 ${configHost.alias} 终端`, exact: true }).click();
+  await expect(page.locator(".terminal-title")).toContainText("已连接");
+  const connections = await sshCalls(page, "ssh_connect");
+  expect(connections.at(-1)!.args.host).toMatchObject({
+    id: "ssh-config:config-mesh", sshAlias: configHost.alias, auth: "default",
+    address: configHost.address, user: configHost.user, port: configHost.port,
+  });
+  expect(await page.evaluate(() => localStorage.getItem("suterm.hosts.v1"))).toBeNull();
+});
+
+test("rescanning config updates the discovered list while keeping storage untouched", async ({ page }) => {
+  await installSshMock(page, true, [configHost]);
+  await page.goto("/");
+  await expect(page.getByRole("article", { name: configHost.alias, exact: true })).toBeVisible();
+  const next = { ...configHost, alias: "config-build", address: "192.0.2.94", port: 2200 };
+  await page.evaluate(next => { (window as any).__sshTest.controls.configHosts = [next]; }, next);
+  await page.getByRole("button", { name: "重新检测 config", exact: true }).click();
+  await expect(page.getByRole("article", { name: configHost.alias, exact: true })).toHaveCount(0);
+  await expect(page.getByRole("article", { name: next.alias, exact: true })).toContainText("192.0.2.94:2200");
+  expect(await page.evaluate(() => localStorage.getItem("suterm.hosts.v1"))).toBeNull();
+});
+
+test("saved config aliases use fresh detected previews without duplicate discovery cards", async ({ page }) => {
+  await installSshMock(page, true, [configHost]);
+  await page.goto("/");
+  const saved = {
+    id: "saved-config", name: "My mesh", address: "192.0.2.10", port: 22,
+    user: "old-user", group: "开发环境", note: "My saved note", sshAlias: configHost.alias,
+  };
+  const raw = JSON.stringify([saved]);
+  await page.evaluate(raw => localStorage.setItem("suterm.hosts.v1", raw), raw);
+  await page.reload();
+  await expect(page.locator(".host-card")).toHaveCount(1);
+  await expect(page.getByRole("article", { name: "My mesh", exact: true }))
+    .toContainText("config-user@192.0.2.93:2222");
+  expect(await page.evaluate(() => localStorage.getItem("suterm.hosts.v1"))).toBe(raw);
+});
+
+test("a discovered alias can be saved locally and explicitly switched to manual parameters", async ({ page }) => {
+  await installSshMock(page, true, [{ ...configHost, user: "Windows User" }]);
+  await page.goto("/");
+  await page.getByRole("button", { name: `保存 ${configHost.alias} 到本机`, exact: true }).click();
+  let dialog = page.getByRole("dialog", { name: "保存 config 主机", exact: true });
+  await expect(dialog.getByLabel("主机地址", { exact: true })).toBeDisabled();
+  await expect(dialog.getByLabel("端口", { exact: true })).toBeDisabled();
+  await expect(dialog.getByLabel("用户名", { exact: true })).toBeDisabled();
+  await expect(dialog.getByLabel("用户名", { exact: true })).toHaveValue("Windows User");
+  await dialog.getByRole("button", { name: "保存连接", exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("suterm.hosts.v1")!)[0]))
+    .toMatchObject({ id: "ssh-config:config-mesh", sshAlias: configHost.alias });
+  await page.reload();
+  await expect(page.locator(".host-card")).toHaveCount(1);
+  await page.getByRole("button", { name: `编辑 ${configHost.alias}`, exact: true }).click();
+  dialog = page.getByRole("dialog", { name: "编辑连接", exact: true });
+  await dialog.getByRole("combobox", { name: "连接参数", exact: true }).click();
+  await page.getByRole("option", { name: "使用表单参数", exact: true }).click();
+  await dialog.getByLabel("主机地址", { exact: true }).fill("192.0.2.99");
+  await dialog.getByLabel("用户名", { exact: true }).fill("manual-user");
+  await dialog.getByLabel("端口", { exact: true }).fill("2209");
+  await dialog.getByRole("button", { name: "保存连接", exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  await expect(page.locator(".host-card")).toHaveCount(1);
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("suterm.hosts.v1")!)[0]);
+  expect(saved.sshAlias).toBeUndefined();
+  expect(saved).toMatchObject({ address: "192.0.2.99", user: "manual-user", port: 2209 });
+  await page.getByRole("button", { name: `打开 ${configHost.alias} 终端`, exact: true }).click();
+  await expect(page.locator(".terminal-title")).toContainText("已连接");
+  const connection = (await sshCalls(page, "ssh_connect")).at(-1)!.args.host;
+  expect(connection.sshAlias).toBeUndefined();
+  expect(connection).toMatchObject({ address: "192.0.2.99", user: "manual-user", port: 2209 });
+});
+
+test("a damaged local archive preserves its bytes while discovered config hosts remain usable", async ({ page }) => {
+  await installSshMock(page, true, [configHost]);
+  await page.goto("/");
+  const raw = "{damaged-local-archive";
+  await page.evaluate(raw => localStorage.setItem("suterm.hosts.v1", raw), raw);
+  await page.reload();
+  await expect(page.getByRole("article", { name: configHost.alias, exact: true })).toBeVisible();
+  await page.getByRole("button", { name: `保存 ${configHost.alias} 到本机`, exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "保存 config 主机", exact: true });
+  await dialog.getByRole("button", { name: "保存连接", exact: true }).click();
+  await expect(dialog).toContainText("本地主机存档格式异常");
+  expect(await page.evaluate(() => localStorage.getItem("suterm.hosts.v1"))).toBe(raw);
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  await page.getByRole("button", { name: `打开 ${configHost.alias} 终端`, exact: true }).click();
+  await expect(page.locator(".terminal-title")).toContainText("已连接");
+  expect(await page.evaluate(() => localStorage.getItem("suterm.hosts.v1"))).toBe(raw);
+});

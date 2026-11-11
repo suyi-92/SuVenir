@@ -7,11 +7,12 @@ import "./HostCard.css";
 interface HostCardProps {
   host: Host;
   opened: boolean;
+  discovered?: boolean;
   onConnect: () => void;
   onEdit: () => void;
 }
 
-export function HostCard({ host, opened, onConnect, onEdit }: HostCardProps) {
+export function HostCard({ host, opened, discovered, onConnect, onEdit }: HostCardProps) {
   const titleId = useId();
   const address = `${host.user}@${host.address}:${host.port}`;
 
@@ -26,7 +27,7 @@ export function HostCard({ host, opened, onConnect, onEdit }: HostCardProps) {
           <Server size={19} strokeWidth={1.7} />
         </span>
         <Badge tone={opened ? "positive" : "neutral"}>
-          {opened ? "会话已打开" : "SSH"}
+          {opened ? "会话已打开" : host.sshAlias ? "config" : "SSH"}
         </Badge>
       </div>
 
@@ -52,11 +53,11 @@ export function HostCard({ host, opened, onConnect, onEdit }: HostCardProps) {
         >
           打开终端
         </Button>
-        <Tooltip content={`编辑 ${host.name} 的连接配置`}>
+        <Tooltip content={discovered ? `保存 ${host.name} 到本机` : `编辑 ${host.name} 的连接配置`}>
           <IconButton
             icon="sliders"
             size="sm"
-            label={`编辑 ${host.name}`}
+            label={discovered ? `保存 ${host.name} 到本机` : `编辑 ${host.name}`}
             onClick={onEdit}
           />
         </Tooltip>

@@ -1,4 +1,4 @@
-import { demoHosts, hostStorageKey, isHost, type Host } from "./hosts.ts";
+import { hostStorageKey, isHost, type Host } from "./hosts.ts";
 
 export interface HostStorageSnapshot {
   status: "missing" | "ready" | "invalid" | "unavailable";
@@ -49,7 +49,7 @@ export function readHostStorage(access: HostStorageAccess = {}): HostStorageSnap
 
 export function parseHostStorage(raw: string | null): HostStorageSnapshot {
   if (raw === null) {
-    return { status: "missing", hosts: demoHosts.map(host => ({ ...host })), raw, message: "" };
+    return { status: "missing", hosts: [], raw, message: "" };
   }
   try {
     const value: unknown = JSON.parse(raw);
@@ -58,7 +58,7 @@ export function parseHostStorage(raw: string | null): HostStorageSnapshot {
       return { status: "ready", hosts: value, raw, message: "" };
     }
   } catch {
-    // The malformed original is returned verbatim, never replaced with demo data.
+    // Keep the malformed original available for export and recovery.
   }
   return {
     status: "invalid", hosts: [], raw,
@@ -69,7 +69,10 @@ export function parseHostStorage(raw: string | null): HostStorageSnapshot {
 const hostFields: (keyof Host)[] = ["id", "name", "address", "port", "user", "group", "note"];
 
 function sameHost(left: Host, right: Host): boolean {
-  return hostFields.every(field => left[field] === right[field]);
+  return hostFields.every(field => left[field] === right[field])
+    && (left.auth ?? "default") === (right.auth ?? "default")
+    && (left.keyPath ?? "") === (right.keyPath ?? "")
+    && (left.sshAlias ?? "") === (right.sshAlias ?? "");
 }
 
 export async function commitHost(

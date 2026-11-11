@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
+import { activeBackendId, installSshMock, outputSsh, sshCalls } from "./ssh-fixture";
 
 const storageKey = "suterm.hosts.v1";
 const host = {
@@ -13,6 +14,7 @@ const host = {
 };
 
 async function seed(page: Page, raw = JSON.stringify([host])) {
+  await installSshMock(page);
   await page.goto("/");
   await page.evaluate(({ key, raw }) => localStorage.setItem(key, raw), {
     key: storageKey,
@@ -93,17 +95,6 @@ async function save(dialog: Locator) {
 async function showTerminal(page: Page) {
   await page.getByRole("navigation", { name: "主要导航" })
     .getByRole("button", { name: "终端", exact: true }).click();
-}
-
-async function runCommand(pane: Locator, command: string) {
-  const input = pane.locator("textarea.xterm-helper-textarea");
-  await input.focus();
-  await input.pressSequentially(command);
-  await input.press("Enter");
-}
-
-async function expectOutput(pane: Locator, text: string) {
-  await expect.poll(() => pane.locator(".xterm-rows").innerText()).toContain(text);
 }
 
 test("mixed invalid records can be exported and restored from a repair file with the original backed up", async ({ page }) => {
@@ -349,27 +340,35 @@ test("same-host conflict keeps the losing draft until the user loads the current
   expect(JSON.parse((await savedRaw(page))!)[0]).toMatchObject({ address: "192.0.2.77", note: "edit after resolving conflict" });
 });
 
-test("a running session keeps its snapshot while a new session uses the saved configuration", async ({ page }) => {
+test("a running session retains its connection snapshot and new sessions use saved authentication", async ({ page }) => {
   await seed(page);
+  await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
+  const originalId = await activeBackendId(page);
+  await page.getByRole("navigation", { name: "主要导航" }).getByRole("button", { name: "主机连接", exact: true }).click();
   const dialog = await editHost(page);
   await dialog.getByLabel("连接名称", { exact: true }).fill("updated-host");
   await dialog.getByLabel("主机地址", { exact: true }).fill("192.0.2.77");
   await dialog.getByLabel("用户名", { exact: true }).fill("updated-user");
   await dialog.getByLabel("端口", { exact: true }).fill("2202");
+  await dialog.getByRole("combobox", { name: "认证方式", exact: true }).click();
+  await page.getByRole("option", { name: "专用密钥", exact: true }).click();
+  await dialog.getByLabel("专用私钥路径", { exact: true }).fill("C:\\fixture-user\\.ssh\\server-specific");
   await save(dialog);
   await showTerminal(page);
   await expect(page.locator(".terminal-statusbar")).toContainText("original-user@192.0.2.12:22");
-  await page.getByRole("button", { name: "打开新的演示会话", exact: true }).click();
+  expect((await sshCalls(page, "ssh_connect")).at(-1)!.args.sessionId).toBe(originalId);
+  await page.getByRole("button", { name: "打开新的 SSH 会话", exact: true }).click();
   await expect(page.locator(".terminal-statusbar")).toContainText("updated-user@192.0.2.77:2202");
-  const pane = page.getByRole("region", { name: "updated-host 终端面板", exact: true });
-  await runCommand(pane, "pwd");
-  await expectOutput(pane, "/home/updated-user/projects");
-  await runCommand(pane, "status");
-  await expectOutput(pane, "updated-host · 192.0.2.77:2202");
+  await expect.poll(async () => (await sshCalls(page, "ssh_connect")).at(-1)!.args.host).toMatchObject({
+    address: "192.0.2.77", user: "updated-user", port: 2202,
+    auth: "dedicated", keyPath: "C:\\fixture-user\\.ssh\\server-specific",
+  });
 });
 
-test("a newly created split pane reads the latest host instead of the original session snapshot", async ({ page }) => {
+test("a newly created split pane reads the latest host configuration", async ({ page }) => {
   await seed(page);
+  await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
+  await page.getByRole("navigation", { name: "主要导航" }).getByRole("button", { name: "主机连接", exact: true }).click();
   const dialog = await editHost(page);
   await dialog.getByLabel("连接名称", { exact: true }).fill("split-host");
   await dialog.getByLabel("用户名", { exact: true }).fill("split-user");
@@ -377,20 +376,16 @@ test("a newly created split pane reads the latest host instead of the original s
   await showTerminal(page);
   await page.getByRole("button", { name: "左右分屏", exact: true }).click();
   await expect(page.getByRole("region", { name: "original-host 终端面板", exact: true })).toBeVisible();
-  const pane = page.getByRole("region", { name: "split-host 终端面板", exact: true });
-  await expect(pane).toBeVisible();
-  await runCommand(pane, "pwd");
-  await expectOutput(pane, "/home/split-user/projects");
+  await expect(page.getByRole("region", { name: "split-host 终端面板", exact: true })).toBeVisible();
+  await expect.poll(async () => (await sshCalls(page, "ssh_connect")).at(-1)!.args.host.user).toBe("split-user");
 });
 
 for (const reconnectFrom of ["details", "overlay"] as const) {
-  test(`reconnecting from ${reconnectFrom} updates terminal commands and clears old input`, async ({ page }) => {
+  test(`reconnecting from ${reconnectFrom} preserves output and uses a fresh backend session with updated configuration`, async ({ page }) => {
     await seed(page);
-    await showTerminal(page);
-    const oldPane = page.getByRole("region", { name: "original-host 终端面板", exact: true });
-    await runCommand(oldPane, "echo BUFFER_SURVIVES");
-    await expectOutput(oldPane, "BUFFER_SURVIVES");
-    await oldPane.locator("textarea.xterm-helper-textarea").pressSequentially("echo STALE_INPUT");
+    await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
+    const originalId = await activeBackendId(page);
+    await outputSsh(page, originalId, "\r\nBUFFER_SURVIVES\r\n");
     await page.getByRole("button", { name: "连接信息", exact: true }).click();
     let details = page.getByRole("dialog", { name: "连接信息", exact: true });
     await details.getByRole("button", { name: "断开连接", exact: true }).click();
@@ -405,18 +400,18 @@ for (const reconnectFrom of ["details", "overlay"] as const) {
       await page.getByRole("button", { name: "连接信息", exact: true }).click();
       details = page.getByRole("dialog", { name: "连接信息", exact: true });
       await details.getByRole("button", { name: "重新连接", exact: true }).click();
-      await expect(details.locator(".connection-command")).toContainText("ssh -p 2222 'reconnected-user@192.0.2.88'");
       await details.getByRole("button", { name: "关闭", exact: true }).click();
     } else {
       await page.locator(".disconnected-overlay").getByRole("button", { name: "重新连接", exact: true }).click();
     }
     await expect(page.locator(".terminal-statusbar")).toContainText("reconnected-user@192.0.2.88:2222");
     const pane = page.getByRole("region", { name: "reconnected-host 终端面板", exact: true });
-    await expectOutput(pane, "BUFFER_SURVIVES");
-    await runCommand(pane, "pwd");
-    await expectOutput(pane, "/home/reconnected-user/projects");
-    await runCommand(pane, "status");
-    await expectOutput(pane, "reconnected-host · 192.0.2.88:2222");
-    await expect(pane.locator("textarea.xterm-helper-textarea")).toHaveAttribute("aria-label", "reconnected-host 演示终端");
+    await expect.poll(() => pane.locator(".xterm-rows").innerText()).toContain("BUFFER_SURVIVES");
+    await expect.poll(async () => (await sshCalls(page, "ssh_connect")).at(-1)!.args.host).toMatchObject({
+      address: "192.0.2.88", user: "reconnected-user", port: 2222,
+    });
+    expect(await activeBackendId(page)).not.toBe(originalId);
+    await expect(pane.locator("textarea.xterm-helper-textarea")).toHaveAttribute("aria-label", "reconnected-host SSH 终端");
+    expect((await sshCalls(page, "ssh_disconnect")).some(call => call.args.sessionId === originalId)).toBe(true);
   });
 }
