@@ -111,6 +111,10 @@ test("large multiline paste reaches SSH in full and in order", async ({ page }) 
     clipboard.setData("text/plain", text);
     element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: clipboard, bubbles: true, cancelable: true }));
   }, text);
+  const confirmation = page.getByRole("dialog", { name: "确认多行粘贴", exact: true });
+  await expect(confirmation).toBeVisible();
+  expect(await writes(page, backendId)).toBe("");
+  await confirmation.getByRole("button", { name: "粘贴", exact: true }).click();
   await expect.poll(() => writes(page, backendId)).toBe(text.replaceAll("\n", "\r"));
 });
 

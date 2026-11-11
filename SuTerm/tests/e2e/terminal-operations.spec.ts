@@ -1,0 +1,359 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import type { Terminal } from "@xterm/xterm";
+import { activeBackendId, emitSsh, installSshMock, outputSsh, setConnectionPanelOpen, sshCalls } from "./ssh-fixture";
+
+const host = {
+  id: "operations-host", name: "operations-host", address: "192.0.2.77",
+  port: 22, user: "tester", group: "开发环境", note: "Isolated terminal operations fixture",
+};
+
+type OperationsWindow = Window & {
+  __operationsTerminals: Record<string, Terminal>;
+  __operationsClipboard: {
+    text: string;
+    writes: string[];
+    holdRead: boolean;
+    releaseRead?: () => void;
+    completedReads: number;
+  };
+};
+
+async function openTerminal(page: Page) {
+  await installSshMock(page);
+  await page.addInitScript(host => {
+    localStorage.setItem("suterm.hosts.v1", JSON.stringify([host]));
+    const clipboard: OperationsWindow["__operationsClipboard"] = {
+      text: "", writes: [], holdRead: false, completedReads: 0,
+    };
+    Object.assign(window, { __operationsClipboard: clipboard });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        readText: async () => {
+          const text = clipboard.text;
+          if (clipboard.holdRead) {
+            await new Promise<void>(resolve => { clipboard.releaseRead = resolve; });
+            delete clipboard.releaseRead;
+          }
+          clipboard.completedReads++;
+          return text;
+        },
+        writeText: async (text: string) => { clipboard.text = text; clipboard.writes.push(text); },
+      },
+    });
+  }, host);
+  await page.route("**/src/session-runtime.ts*", async route => {
+    const response = await route.fetch();
+    const source = await response.text();
+    const open = "terminal.open(element);";
+    expect(source).toContain(open);
+    await route.fulfill({ response, body: source.replace(open,
+      `${open}\n(globalThis.__operationsTerminals ??= {})[element.dataset.sessionId] = terminal;`) });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
+  await expect(page.locator(".terminal-title")).toContainText("已连接");
+  await setConnectionPanelOpen(page, false);
+  const pane = page.locator(".terminal-emulator").first();
+  const id = await pane.getAttribute("data-session-id");
+  return { pane: page.locator(`.terminal-emulator[data-session-id="${id}"]`), backendId: await activeBackendId(page) };
+}
+
+async function bufferText(pane: Locator) {
+  return pane.evaluate(element => {
+    const terminal = (window as OperationsWindow).__operationsTerminals[element.getAttribute("data-session-id")!];
+    return Array.from({ length: terminal.buffer.active.length }, (_, row) =>
+      terminal.buffer.active.getLine(row)!.translateToString(true)).join("\n");
+  });
+}
+
+async function selection(pane: Locator) {
+  return pane.evaluate(element =>
+    (window as OperationsWindow).__operationsTerminals[element.getAttribute("data-session-id")!].getSelection());
+}
+
+async function selectText(pane: Locator, text: string) {
+  await pane.evaluate((element, text) => {
+    const terminal = (window as OperationsWindow).__operationsTerminals[element.getAttribute("data-session-id")!];
+    for (let row = 0; row < terminal.buffer.active.length; row++) {
+      const line = terminal.buffer.active.getLine(row)!.translateToString(true);
+      const column = line.indexOf(text);
+      if (column >= 0) { terminal.select(column, row, text.length); return; }
+    }
+    throw new Error(`Missing selection fixture: ${text}`);
+  }, text);
+  await expect.poll(() => selection(pane)).toBe(text);
+}
+
+async function writes(page: Page, backendId: string) {
+  return (await sshCalls(page, "ssh_write")).filter(call => call.args.sessionId === backendId)
+    .map(call => call.args.data).join("");
+}
+
+async function pasteEvent(pane: Locator, text: string) {
+  await pane.locator("textarea").evaluate((element, text) => {
+    const data = new DataTransfer();
+    data.setData("text/plain", text);
+    element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+  }, text);
+}
+
+async function setClipboard(page: Page, text: string) {
+  await page.evaluate(text => { (window as OperationsWindow).__operationsClipboard.text = text; }, text);
+}
+
+test("search keeps its focus during output and returns to its original split pane", async ({ page }) => {
+  const { pane, backendId } = await openTerminal(page);
+  await outputSsh(page, backendId, "\r\nFIRST_NEEDLE\r\nSECOND_NEEDLE\r\nTHIRD_NEEDLE\r\n");
+  await expect.poll(() => bufferText(pane)).toContain("THIRD_NEEDLE");
+  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await expect(page.locator(".terminal-emulator")).toHaveCount(2);
+  await pane.locator("textarea").focus();
+  await pane.locator("textarea").press("Control+Shift+f");
+  const search = page.getByRole("textbox", { name: "搜索终端", exact: true });
+  await expect(search).toBeFocused();
+  await search.fill("NEEDLE");
+  await search.press("Enter");
+  await expect.poll(() => selection(pane)).toBe("NEEDLE");
+  await outputSsh(page, backendId, "BACKGROUND_OUTPUT_WITHOUT_FOCUS_CHANGE\r\n");
+  await expect.poll(() => bufferText(pane)).toContain("BACKGROUND_OUTPUT_WITHOUT_FOCUS_CHANGE");
+  await expect(search).toBeFocused();
+  const selectedRow = () => pane.evaluate(element =>
+    (window as OperationsWindow).__operationsTerminals[element.getAttribute("data-session-id")!].getSelectionPosition()?.start.y);
+  const originalRow = await selectedRow();
+  await page.getByRole("button", { name: "下一项", exact: true }).click();
+  await expect.poll(() => selection(pane)).toBe("NEEDLE");
+  await expect.poll(selectedRow).not.toBe(originalRow);
+  const previous = page.getByRole("button", { name: "上一项", exact: true });
+  await previous.focus();
+  await previous.press("Enter");
+  await expect.poll(selectedRow).toBe(originalRow);
+  await pane.locator("textarea").focus();
+  await pane.locator("textarea").press("Control+Shift+f");
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue("NEEDLE");
+  await pane.locator("textarea").focus();
+  await page.getByRole("button", { name: "搜索终端", exact: true }).click();
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue("NEEDLE");
+  await search.focus();
+  await search.press("Escape");
+  await expect(search).toHaveCount(0);
+  await expect(pane.locator("textarea")).toBeFocused();
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(2);
+});
+
+test("search supports case sensitivity, regular expressions and invalid expression recovery", async ({ page }) => {
+  const { pane, backendId } = await openTerminal(page);
+  await outputSsh(page, backendId, "\r\nMiXeD\r\nREGEX_42\r\n");
+  await expect.poll(() => bufferText(pane)).toContain("REGEX_42");
+  await page.getByRole("button", { name: "搜索终端", exact: true }).click();
+  const search = page.getByRole("textbox", { name: "搜索终端", exact: true });
+  await search.fill("mixed");
+  await search.press("Enter");
+  await expect.poll(() => selection(pane)).toBe("MiXeD");
+  const caseSensitive = page.getByRole("button", { name: "区分大小写", exact: true });
+  await caseSensitive.focus();
+  await caseSensitive.press("Enter");
+  await expect(caseSensitive).toHaveAttribute("aria-pressed", "true");
+  await search.press("Enter");
+  await expect.poll(() => selection(pane)).toBe("");
+  const regex = page.getByRole("button", { name: "正则表达式", exact: true });
+  await regex.focus();
+  await regex.press("Enter");
+  await expect(regex).toHaveAttribute("aria-pressed", "true");
+  await search.fill("REGEX_[0-9]+");
+  await search.press("Enter");
+  await expect.poll(() => selection(pane)).toBe("REGEX_42");
+  await search.fill("[");
+  await search.press("Enter");
+  await expect(page.getByText(/表达式无效/u)).toBeVisible();
+  await search.fill("MiXeD");
+  await search.press("Enter");
+  await expect.poll(() => selection(pane)).toBe("MiXeD");
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+});
+
+test("Ctrl-C copies selected text once and sends interrupt only with no selection", async ({ page }) => {
+  const { pane, backendId } = await openTerminal(page);
+  await outputSsh(page, backendId, "\r\nCOPY_SELECTION\r\n");
+  await expect.poll(() => bufferText(pane)).toContain("COPY_SELECTION");
+  await pane.locator("textarea").focus();
+  await selectText(pane, "COPY_SELECTION");
+  await pane.locator("textarea").press("Control+c");
+  await expect.poll(() => page.evaluate(() => (window as OperationsWindow).__operationsClipboard.writes))
+    .toEqual(["COPY_SELECTION"]);
+  expect(await writes(page, backendId)).toBe("");
+  await pane.evaluate(element =>
+    (window as OperationsWindow).__operationsTerminals[element.getAttribute("data-session-id")!].clearSelection());
+  await pane.locator("textarea").press("Control+c");
+  await expect.poll(() => writes(page, backendId)).toBe("\u0003");
+  await pane.locator("textarea").press("Control+Shift+c");
+  expect(await writes(page, backendId)).toBe("\u0003");
+  await selectText(pane, "COPY_SELECTION");
+  await page.getByRole("button", { name: "复制选中内容", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as OperationsWindow).__operationsClipboard.writes))
+    .toEqual(["COPY_SELECTION", "COPY_SELECTION"]);
+});
+
+test("clipboard paste and native paste share confirmation and bracketed-paste handling", async ({ page }) => {
+  const { pane, backendId } = await openTerminal(page);
+  await outputSsh(page, backendId, "\u001b[?2004h");
+  await expect.poll(async () => (await sshCalls(page, "ssh_ack")).filter(call => call.args.sessionId === backendId).length)
+    .toBeGreaterThan(1);
+  await setClipboard(page, "echo one\r\necho two\n");
+  await pane.locator("textarea").press("Control+Shift+v");
+  const confirmation = page.getByRole("dialog", { name: "确认多行粘贴", exact: true });
+  await expect(confirmation).toBeVisible();
+  await expect(confirmation).toContainText("echo one");
+  expect(await writes(page, backendId)).toBe("");
+  await confirmation.getByRole("button", { name: "粘贴", exact: true }).click();
+  await expect.poll(() => writes(page, backendId)).toBe("\u001b[200~echo one\recho two\r\u001b[201~");
+  await expect(pane.locator("textarea")).toBeFocused();
+  await pasteEvent(pane, "CANCELLED_LINE\nSECOND_CANCELLED_LINE");
+  await expect(confirmation).toBeVisible();
+  await confirmation.getByRole("button", { name: "取消", exact: true }).click();
+  expect(await writes(page, backendId)).toBe("\u001b[200~echo one\recho two\r\u001b[201~");
+  await pasteEvent(pane, "SINGLE_NATIVE_PASTE");
+  await expect.poll(() => writes(page, backendId))
+    .toBe("\u001b[200~echo one\recho two\r\u001b[201~\u001b[200~SINGLE_NATIVE_PASTE\u001b[201~");
+});
+
+test("pending multiline paste belongs to its captured connection and cannot leak after disconnect", async ({ page }) => {
+  const { pane, backendId } = await openTerminal(page);
+  await pasteEvent(pane, "DO_NOT_SEND_AFTER_DISCONNECT\nsecond line");
+  const confirmation = page.getByRole("dialog", { name: "确认多行粘贴", exact: true });
+  await expect(confirmation).toBeVisible();
+  await emitSsh(page, backendId, { type: "status", status: "disconnected", message: "Synthetic disconnected while confirming" });
+  await expect(confirmation.getByRole("button", { name: "粘贴", exact: true })).toBeDisabled();
+  await confirmation.getByRole("button", { name: "取消", exact: true }).click();
+  await expect(confirmation).not.toBeVisible();
+  expect(await writes(page, backendId)).toBe("");
+  await pane.locator("textarea").focus();
+  await pane.locator("textarea").press("Control+Shift+r");
+  await expect.poll(() => activeBackendId(page)).not.toBe(backendId);
+  const replacement = await activeBackendId(page);
+  await pane.locator("textarea").press("x");
+  await expect.poll(() => writes(page, replacement)).toBe("x");
+  expect(await writes(page, backendId)).toBe("");
+});
+
+test("delayed clipboard reads cancel after reconnect and keep their original split target", async ({ page }) => {
+  const { pane, backendId } = await openTerminal(page);
+  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await expect(page.locator(".terminal-emulator")).toHaveCount(2);
+  const second = page.locator(".terminal-emulator").last();
+  const secondBackendId = await activeBackendId(page);
+  await page.evaluate(() => { (window as OperationsWindow).__operationsClipboard.holdRead = true; });
+  await setClipboard(page, "STALE_READ_MUST_NOT_PASTE\nsecond line");
+  await pane.locator("textarea").focus();
+  await pane.locator("textarea").press("Control+Shift+v");
+  await expect.poll(() => page.evaluate(() =>
+    typeof (window as OperationsWindow).__operationsClipboard.releaseRead)).toBe("function");
+  await pane.locator("textarea").press("Control+Shift+r");
+  await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(3);
+  const replacementId = await activeBackendId(page);
+  expect(replacementId).not.toBe(backendId);
+  await page.evaluate(() => (window as OperationsWindow).__operationsClipboard.releaseRead!());
+  await expect.poll(() => page.evaluate(() => (window as OperationsWindow).__operationsClipboard.completedReads)).toBe(1);
+  await expect(page.getByRole("dialog", { name: "确认多行粘贴", exact: true })).toHaveCount(0);
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+
+  await setClipboard(page, "BOUND_TO_ORIGINAL_SPLIT");
+  await pane.locator("textarea").focus();
+  await pane.locator("textarea").press("Control+Shift+v");
+  await expect.poll(() => page.evaluate(() =>
+    typeof (window as OperationsWindow).__operationsClipboard.releaseRead)).toBe("function");
+  await second.locator("textarea").focus();
+  await expect(second.locator("textarea")).toBeFocused();
+  await page.evaluate(() => (window as OperationsWindow).__operationsClipboard.releaseRead!());
+  await expect.poll(() => writes(page, replacementId)).toBe("BOUND_TO_ORIGINAL_SPLIT");
+  expect(await writes(page, secondBackendId)).toBe("");
+  expect(await writes(page, backendId)).toBe("");
+  await expect(pane.locator("textarea")).toBeFocused();
+});
+
+test("disconnected history remains searchable, selectable and copyable without covering the terminal", async ({ page }) => {
+  const { pane, backendId } = await openTerminal(page);
+  await outputSsh(page, backendId, "\r\nDISCONNECTED_HISTORY\r\n");
+  await expect.poll(() => bufferText(pane)).toContain("DISCONNECTED_HISTORY");
+  await emitSsh(page, backendId, { type: "status", status: "error", message: "Synthetic network ended" });
+  await expect(page.locator(".terminal-title")).toContainText("连接失败");
+  await expect(page.getByText("Synthetic network ended", { exact: true })).toBeVisible();
+  const bounds = await pane.boundingBox();
+  const middle = await pane.evaluate(element => {
+    const rect = element.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+    return hit !== null && element.contains(hit);
+  });
+  expect(bounds!.height).toBeGreaterThan(140);
+  expect(middle).toBe(true);
+  await pane.locator("textarea").focus();
+  await pane.locator("textarea").press("Control+Shift+f");
+  const search = page.getByRole("textbox", { name: "搜索终端", exact: true });
+  await search.fill("DISCONNECTED_HISTORY");
+  await search.press("Enter");
+  await expect.poll(() => selection(pane)).toBe("DISCONNECTED_HISTORY");
+  await search.press("Escape");
+  await selectText(pane, "DISCONNECTED_HISTORY");
+  await pane.locator("textarea").press("Control+c");
+  await expect.poll(() => page.evaluate(() => (window as OperationsWindow).__operationsClipboard.text))
+    .toBe("DISCONNECTED_HISTORY");
+  await pane.locator("textarea").press("x");
+  expect(await writes(page, backendId)).toBe("");
+});
+
+test("font shortcuts apply only to their split terminal, clamp limits and reset without reconnecting", async ({ page }) => {
+  const { pane } = await openTerminal(page);
+  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await expect(page.locator(".terminal-emulator")).toHaveCount(2);
+  const other = page.locator(".terminal-emulator").last();
+  const fontSize = (element: Element) =>
+    (window as OperationsWindow).__operationsTerminals[element.getAttribute("data-session-id")!].options.fontSize;
+  const glyph = pane.locator(".xterm-rows span").filter({ hasText: "fixture-remote$" }).first();
+  const glyphMetrics = (element: Element) => {
+    const text = element.firstChild;
+    if (!(text instanceof Text) || !text.length) throw new Error("Missing rendered terminal glyph");
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, 1);
+    const bounds = range.getBoundingClientRect();
+    return { fontSize: Number.parseFloat(getComputedStyle(element).fontSize), width: bounds.width, height: bounds.height };
+  };
+  await expect(glyph).toBeVisible();
+  await expect.poll(async () => (await glyph.evaluate(glyphMetrics)).fontSize).toBe(14);
+  const originalGlyph = await glyph.evaluate(glyphMetrics);
+  await pane.locator("textarea").focus();
+  await pane.locator("textarea").press("Control+Equal");
+  await expect.poll(() => pane.evaluate(fontSize)).toBe(15);
+  await expect.poll(async () => (await glyph.evaluate(glyphMetrics)).fontSize).toBe(15);
+  await expect.poll(async () => (await glyph.evaluate(glyphMetrics)).width).toBeGreaterThan(originalGlyph.width);
+  await expect.poll(async () => (await glyph.evaluate(glyphMetrics)).height).toBeGreaterThan(originalGlyph.height);
+  expect(await other.evaluate(fontSize)).toBe(14);
+  for (let count = 0; count < 15; count++) await pane.locator("textarea").press("Control+Equal");
+  await expect.poll(() => pane.evaluate(fontSize)).toBe(24);
+  for (let count = 0; count < 20; count++) await pane.locator("textarea").press("Control+Minus");
+  await expect.poll(() => pane.evaluate(fontSize)).toBe(10);
+  await pane.locator("textarea").press("Control+0");
+  await expect.poll(() => pane.evaluate(fontSize)).toBe(14);
+  await expect.poll(async () => (await glyph.evaluate(glyphMetrics)).fontSize).toBe(14);
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(2);
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+});
+
+test("closing a split pane by keyboard focuses the survivor and clears only its connection", async ({ page }) => {
+  const { pane, backendId } = await openTerminal(page);
+  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await expect(page.locator(".terminal-emulator")).toHaveCount(2);
+  const secondId = await activeBackendId(page);
+  const second = page.locator(".terminal-emulator").last();
+  await expect(second.locator("textarea")).toBeFocused();
+  await second.locator("textarea").press("Control+Shift+w");
+  await expect(page.locator(".terminal-emulator")).toHaveCount(1);
+  await expect(pane.locator("textarea")).toBeFocused();
+  await expect.poll(async () => (await sshCalls(page, "ssh_disconnect")).some(call => call.args.sessionId === secondId)).toBe(true);
+  expect((await sshCalls(page, "ssh_disconnect")).some(call => call.args.sessionId === backendId)).toBe(false);
+  await pane.locator("textarea").press("x");
+  await expect.poll(() => writes(page, backendId)).toBe("x");
+});

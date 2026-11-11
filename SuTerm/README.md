@@ -6,6 +6,12 @@ SuVenir 下独立维护的 SSH 桌面工作台，通过系统 OpenSSH 和 Window
 
 每个标签独立保存分屏树、比例和当前面板。左右分屏与上下分屏在当前面板右侧或下方复制当前主机，新连接读取最新主机与密钥配置。分隔线支持拖动、方向键按 5% 调整、Home/End 到达边界、双击均分，也可通过分隔线上的按钮调整。面板操作支持移至指定面板右侧或下方、移至独立标签和关闭面板，移动沿用原连接与输出，关闭后自动归并剩余布局。退出分屏将该标签的各面板拆回独立标签。单面板最小布局为 240×140，空间不足时限制新增分屏，已有布局在窗口缩小时可滚动访问。
 
+终端操作栏提供搜索、复制选中内容、粘贴和当前面板字号调整（10–24px，默认 14px）。搜索使用 xterm 官方扩展，支持上一项、下一项、区分大小写和正则表达式；输入错误的正则会提示原因。搜索期间后台输出不抢焦点，关闭后返回搜索所属面板。断线后底部提示条显示状态、原因和重连入口，历史输出仍可滚动、选择、复制与搜索。重连保留历史并读取最新主机配置，Windows 的“运行中”仍只表示 SSH 进程已启动。
+
+按钮和快捷键共用动作入口，并绑定目标面板。Ctrl+Shift+F 搜索，Enter / Shift+Enter 查找下一项 / 上一项，Esc 关闭搜索；Ctrl+C 有选择时复制，没有选择时发送中断，Ctrl+Shift+C 始终用于复制。Ctrl+Shift+V、Shift+Insert、系统粘贴和操作栏粘贴共用文本输入路径：规范换行，遵循远端 bracketed paste 模式；包含换行的内容先预览确认。粘贴绑定发起时的会话和连接，读取剪贴板或确认期间断线、重连或关闭会使旧请求失效。命令片段保持只填入、回车执行。
+
+Ctrl++ / Ctrl+- 调整字号，Ctrl+0 重置；Ctrl+Shift+E 左右分屏，Ctrl+Shift+O 上下分屏，Ctrl+Shift+W 关闭当前面板并聚焦剩余终端，Ctrl+Shift+R 重连，Ctrl+Tab / Ctrl+Shift+Tab 切换标签，Ctrl+Shift+T 打开主机选择。表单、对话框和输入法组合输入期间保留对应控件的键盘行为；字号仅在本次会话内保留。
+
 ## 当前范围
 
 桌面端使用 xterm.js 显示 OpenSSH 的实际输入输出，支持 Shell、交互程序、终端尺寸同步、密码认证与加密私钥口令输入。Windows 的“运行中”表示 SSH 进程已启动，登录认证与远端 Shell 状态通过终端提示确认。SSH 进程退出后反馈认证或网络错误。关闭会话与退出应用会结束对应 SSH 进程。SFTP 文件面板与远端任务恢复仍待实现。
@@ -40,7 +46,9 @@ config 主机默认遵循原有别名，保留 `HostName`、`User`、`Port`、`I
 - `src/WorkspaceTabs.tsx` 显示工作区标签，提供激活、关闭、键盘浏览与溢出滚动；`src/ConnectionPanel.tsx` 组合主机选择、搜索、筛选与 config 检测。
 - `src/workspace.ts` 管理工作区、标签、面板及双向嵌套分屏树，计算比例、面板坐标与子树最小尺寸，面板通过会话 ID 引用运行时。`src/SplitSeparators.tsx` 提供比例调整，`src/PaneActions.tsx` 提供面板移动、独立标签及关闭操作。终端宿主保持同层，布局调整只更新位置与尺寸。关闭标签会结束全部所属会话，关闭面板只结束对应连接。
 - `src/session-runtime.ts` 由应用级管理器持有 xterm、稳定终端 DOM 与每次 SSH 连接。页面组件挂载、隐藏与重挂载只改变显示，打开、关闭、断开和重连通过显式动作管理连接，应用退出统一清理。
+- `src/terminal-actions.ts` 定义统一动作、快捷键和粘贴文本规则；`src/TerminalTools.tsx` 组合 SuKit 控件显示终端操作栏与搜索条。`session-runtime.ts` 提供面板级搜索、选择复制、粘贴和字号操作，搜索使用固定版本 `@xterm/addon-search` 0.16.0，兼容 xterm 6。
 - `src-tauri/` 负责 Windows 桌面宿主、OpenSSH 进程、私钥检测及 ConPTY 输入输出，程序名为 `suterm.exe`。
+- 桌面 CSP 保留 `style-src 'self' 'unsafe-inline'`，仅对 `style-src` 停用 Tauri 自动 nonce 改写，允许 xterm 动态生成等宽字形、字号和选区样式；其他指令继续使用 Tauri 的 CSP 处理。
 - `vendor/` 固定使用 `@mono-ui/core` 0.4.16 发布包与校验元数据，版本身份见 `ui-system.json`。本次显式升级接入 Dialog/Tooltip 的鼠标与键盘焦点修复，以及 SelectField 的表单行为修复。
 - 通用控件从 `@mono-ui/core` 的公开入口复用，终端由 xterm.js 渲染。
 - 本应用维护自己的 npm 锁文件与 Cargo 锁文件，未加入 SuKit 的 npm workspace。
@@ -71,6 +79,8 @@ npm run desktop:build
 `desktop:dev` 启动桌面开发窗口。`desktop:build` 生成 `src-tauri/target/release/suterm.exe`，仅生成 EXE。需要 NSIS 安装包时另执行 `npm run desktop:bundle`。
 
 分屏回归使用合成 SSH IPC 验证双向嵌套、每标签独立比例、拖动与键盘调整、面板跨标签移动、拆分与关闭归并，并检查终端 DOM、xterm 实例、连接身份、持续输出、输入归属和 ACK。最小窗口检查覆盖新增限制与已有面板的滚动访问。
+
+操作回归覆盖搜索导航、大小写与正则错误恢复、搜索重开和后台输出焦点、选择复制与中断、多行粘贴确认及取消、bracketed paste、连接失效后的粘贴取消、面板独立字号和键盘关闭后的焦点。真实中文输入法仍需单独的 Windows 人工验收。
 
 正式回归放在 `tests/` 与 `tests/e2e/`。一次性脚本、合成输入与检查截图放在 `.local/<任务名>/`，Playwright 输出位于 `.local/playwright-results/`，均不属于运行或构建输入。
 

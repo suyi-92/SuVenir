@@ -1,7 +1,9 @@
 import { Terminal, type IDisposable } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { SearchAddon } from "@xterm/addon-search";
 import type { Host } from "./hosts";
 import { ackSsh, connectSsh, disconnectSsh, resizeSsh, writeSsh, type SshStatus } from "./ssh";
+import { normalizeTerminalPaste, resolveTerminalShortcut, type TerminalAction } from "./terminal-actions";
 
 export interface SessionSnapshot {
   sessionId: string;
@@ -11,6 +13,17 @@ export interface SessionSnapshot {
   enabled: boolean;
   attempt: number;
   commonKeyPath: string | null;
+  fontSize: number;
+}
+
+export interface TerminalSearchOptions {
+  caseSensitive?: boolean;
+  regex?: boolean;
+}
+
+export interface TerminalSearchResult {
+  found: boolean;
+  error: string | null;
 }
 
 interface ConnectionAttempt {
@@ -32,6 +45,7 @@ function messageText(value: unknown): string {
 export class SessionRuntime {
   private readonly terminal: Terminal;
   private readonly fitAddon = new FitAddon();
+  private readonly searchAddon = new SearchAddon();
   private readonly element = document.createElement("div");
   private readonly observer: ResizeObserver;
   private readonly input: IDisposable;
@@ -47,6 +61,9 @@ export class SessionRuntime {
   private focusCallback: (() => void) | null = null;
   private attachment: object | null = null;
   private lastSnippetId: string | null = null;
+  private actionHandler: ((action: TerminalAction) => void) | null = null;
+  private pasteHandler: ((text: string) => void) | null = null;
+  private activeSearch: { query: string; options: TerminalSearchOptions } | null = null;
 
   constructor(readonly sessionId: string, host: Host, commonKeyPath: string | null) {
     this.snapshot = {
@@ -57,6 +74,7 @@ export class SessionRuntime {
       message: "",
       enabled: false,
       attempt: -1,
+      fontSize: 14,
     };
     this.element.className = "terminal-emulator";
     this.element.dataset.sessionId = sessionId;
@@ -102,10 +120,15 @@ export class SessionRuntime {
       },
     });
     this.terminal.loadAddon(this.fitAddon);
+    this.terminal.loadAddon(this.searchAddon);
     this.terminal.attachCustomKeyEventHandler((event) => {
-      const copy = event.key.toLowerCase() === "c" && (event.ctrlKey || event.metaKey)
-        && !event.altKey && !event.shiftKey;
-      return !(copy && this.terminal.hasSelection());
+      const action = resolveTerminalShortcut(event, this.terminal.hasSelection());
+      if (!action) return true;
+      event.preventDefault();
+      // xterm calls the handler for keydown, keypress and keyup. Only the first
+      // event dispatches an action, while all matching events stay off the wire.
+      if (event.type === "keydown") this.actionHandler?.(action);
+      return false;
     });
     this.input = this.terminal.onData((data) => {
       this.terminal.clearSelection();
@@ -113,6 +136,7 @@ export class SessionRuntime {
     });
     this.element.addEventListener("focusin", this.onFocus);
     this.element.addEventListener("mousedown", this.beginSelection, true);
+    this.element.addEventListener("paste", this.onPaste, true);
     this.element.ownerDocument.addEventListener("mouseup", this.endSelection);
     this.element.ownerDocument.addEventListener("pointerdown", this.clearOutsideSelection, true);
     this.observer = new ResizeObserver(this.fit);
@@ -125,6 +149,87 @@ export class SessionRuntime {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
   };
+
+  setActionHandler(handler: (action: TerminalAction) => void): () => void {
+    this.actionHandler = handler;
+    return () => {
+      if (this.actionHandler === handler) this.actionHandler = null;
+    };
+  }
+
+  setPasteHandler(handler: (text: string) => void): () => void {
+    this.pasteHandler = handler;
+    return () => {
+      if (this.pasteHandler === handler) this.pasteHandler = null;
+    };
+  }
+
+  hasSelection(): boolean {
+    return !this.disposed && this.terminal.hasSelection();
+  }
+
+  getSelection(): string {
+    return this.disposed ? "" : this.terminal.getSelection();
+  }
+
+  async copySelected(): Promise<boolean> {
+    const text = this.getSelection();
+    if (!text) return false;
+    await navigator.clipboard.writeText(text);
+    return true;
+  }
+
+  pasteText(text: string, expectedAttempt = this.snapshot.attempt): boolean {
+    const connection = this.connection;
+    if (!connection || !this.isCurrent(connection) || expectedAttempt !== this.snapshot.attempt) return false;
+    // xterm owns newline normalization and bracketed-paste framing. The onData
+    // path then uses the same ordered, cancellable queue as raw keyboard input.
+    this.terminal.paste(normalizeTerminalPaste(text));
+    return true;
+  }
+
+  search(query: string, options: TerminalSearchOptions = {}, direction: "next" | "previous" = "next"): TerminalSearchResult {
+    if (this.disposed || !this.opened) return { found: false, error: null };
+    if (!query) {
+      this.clearSearch();
+      return { found: false, error: null };
+    }
+    try {
+      // Validate before the addon uses the expression so malformed patterns do
+      // not escape the action and leave the search UI in a stale success state.
+      if (options.regex) new RegExp(query, options.caseSensitive ? "g" : "gi");
+      this.activeSearch = { query, options: { ...options } };
+      const found = direction === "previous"
+        ? this.searchAddon.findPrevious(query, options)
+        : this.searchAddon.findNext(query, options);
+      return { found, error: null };
+    } catch (error) {
+      this.clearSearch();
+      return { found: false, error: `搜索表达式无效：${messageText(error)}` };
+    }
+  }
+
+  clearSearch(): void {
+    if (this.disposed) return;
+    this.activeSearch = null;
+    this.searchAddon.clearDecorations();
+    this.terminal.clearSelection();
+  }
+
+  adjustFontSize(delta: number): number {
+    if (this.disposed || !Number.isFinite(delta)) return this.snapshot.fontSize;
+    const fontSize = Math.min(24, Math.max(10, Math.round(this.snapshot.fontSize + delta)));
+    if (fontSize !== this.snapshot.fontSize) {
+      this.terminal.options.fontSize = fontSize;
+      this.update({ fontSize });
+      this.fit();
+    }
+    return fontSize;
+  }
+
+  resetFontSize(): number {
+    return this.adjustFontSize(14 - this.snapshot.fontSize);
+  }
 
   attach(container: HTMLElement, onFocus: () => void): () => void {
     if (this.disposed) return () => undefined;
@@ -247,12 +352,15 @@ export class SessionRuntime {
     this.observer.disconnect();
     this.element.removeEventListener("focusin", this.onFocus);
     this.element.removeEventListener("mousedown", this.beginSelection, true);
+    this.element.removeEventListener("paste", this.onPaste, true);
     this.element.ownerDocument.removeEventListener("mouseup", this.endSelection);
     this.element.ownerDocument.removeEventListener("pointerdown", this.clearOutsideSelection, true);
     this.input.dispose();
     this.terminal.dispose();
     this.element.remove();
     this.focusCallback = null;
+    this.actionHandler = null;
+    this.pasteHandler = null;
     this.attachment = null;
     this.listeners.clear();
   }
@@ -327,12 +435,27 @@ export class SessionRuntime {
       if (this.disposed || !this.opened || !this.element.isConnected) return;
       const bounds = this.element.getBoundingClientRect();
       if (bounds.width <= 0 || bounds.height <= 0) return;
+      const { cols, rows } = this.terminal;
       this.fitAddon.fit();
+      // Opening or wrapping the search controls changes the viewport. xterm
+      // clears its selection on resize, so restore the current match afterwards.
+      if (this.activeSearch && (cols !== this.terminal.cols || rows !== this.terminal.rows)) {
+        this.searchAddon.findNext(this.activeSearch.query, { ...this.activeSearch.options, incremental: true });
+      }
       if (this.connection) this.resize(this.connection);
     });
   };
 
   private onFocus = (): void => this.focusCallback?.();
+
+  private onPaste = (event: ClipboardEvent): void => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const connection = this.connection;
+    if (!connection || !this.isCurrent(connection)) return;
+    const text = event.clipboardData?.getData("text/plain");
+    if (text) this.pasteHandler?.(text);
+  };
 
   private beginSelection = (event: MouseEvent): void => {
     if (event.button !== 0) return;
@@ -348,6 +471,7 @@ export class SessionRuntime {
   };
 
   private clearOutsideSelection = (event: PointerEvent): void => {
+    if (event.target instanceof Element && event.target.closest('[data-terminal-action="copy"], [data-terminal-search]')) return;
     if (event.button === 0 && event.target instanceof Node && !this.element.contains(event.target)) {
       this.terminal.clearSelection();
     }

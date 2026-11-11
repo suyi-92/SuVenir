@@ -23,6 +23,8 @@ import {
   Unplug,
 } from "lucide-react";
 import { TerminalPane } from "./TerminalPane";
+import { TerminalSearch, TerminalTools } from "./TerminalTools";
+import { pasteNeedsConfirmation, resolveTerminalShortcut, type TerminalAction } from "./terminal-actions";
 import { ConnectionPanel } from "./ConnectionPanel";
 import { WorkspaceTabs } from "./WorkspaceTabs";
 import { PaneActions } from "./PaneActions";
@@ -175,6 +177,11 @@ function Workbench() {
   const pendingFocus = useRef<number>(0);
   const emptySessionAction = useRef<HTMLButtonElement>(null);
   const hostSearch = useRef<HTMLDivElement>(null);
+  const [terminalSearchId, setTerminalSearchId] = useState<string | null>(null);
+  const [terminalSearchFocus, setTerminalSearchFocus] = useState(0);
+  const pasteGeneration = useRef(0);
+  const [pasteDraft, setPasteDraft] = useState<{ sessionId: string; attempt: number; text: string } | null>(null);
+  const shortcutHandler = useRef<(action: TerminalAction) => void>(() => undefined);
   const configHosts = sshEnvironment?.hosts ?? [];
   const discoveredHosts = mergeConfigHosts([], configHosts);
   const hosts = mergeConfigHosts(hostStorage.hosts, configHosts);
@@ -191,6 +198,10 @@ function Workbench() {
   const layout = activeTab ? layoutWorkspaceNode(activeTab.root, stageSize.width, stageSize.height) : null;
   const activePaneLayout = layout?.panes.find(item => item.pane.sessionId === activeId);
   const active = sessions.find((session) => session.id === activeId) ?? null;
+  const searchRuntime = terminalSearchId ? sessionManager.get(terminalSearchId) : undefined;
+  const pasteSession = sessions.find(session => session.id === pasteDraft?.sessionId);
+  const pasteAvailable = Boolean(pasteDraft && pasteSession?.attempt === pasteDraft.attempt && pasteSession.enabled
+    && pasteSession.status !== "error" && pasteSession.status !== "disconnected");
   const paneActionSession = sessions.find(session => session.id === paneActionId) ?? null;
   const paneActionTab = workspace.tabs.find(tab => panesInNode(tab.root).some(pane => pane.sessionId === paneActionId));
   const activeSessionCount = sessions.filter((session) => isSessionActive(session.status)).length;
@@ -223,6 +234,29 @@ function Workbench() {
       statusLabel: statusLabels[current.status],
     }];
   });
+
+  shortcutHandler.current = action => runTerminalAction(action, activeId);
+  useEffect(() => {
+    const handle = (event: KeyboardEvent) => {
+      const target = event.target;
+      // xterm delegates to the same dispatcher through its runtime. Editors and
+      // dialogs retain their own keyboard behavior while they own focus.
+      if (event.defaultPrevented || document.querySelector('[role="dialog"]') || !(target instanceof Element)
+        || target.closest('.terminal-emulator, input, textarea, select, [contenteditable="true"]')) return;
+      const action = resolveTerminalShortcut(event);
+      if (!action) return;
+      event.preventDefault();
+      shortcutHandler.current(action);
+    };
+    window.addEventListener("keydown", handle);
+    return () => window.removeEventListener("keydown", handle);
+  }, []);
+
+  useEffect(() => {
+    if (terminalSearchId && !visiblePanes.some(pane => pane.sessionId === terminalSearchId)) {
+      setTerminalSearchId(null);
+    }
+  }, [terminalSearchId, workspace]);
 
   useEffect(() => {
     const viewport = stageViewport.current;
@@ -434,16 +468,18 @@ function Workbench() {
     scheduleFocus(() => connectionsTrigger.current?.focus());
   }
 
-  function canSplit(direction: SplitDirection): boolean {
-    if (!activePaneLayout) return false;
+  function canSplit(direction: SplitDirection, id = activeId): boolean {
+    const paneLayout = id === activeId ? activePaneLayout : layout?.panes.find(item => item.pane.sessionId === id);
+    if (!paneLayout) return false;
     return direction === "horizontal"
-      ? activePaneLayout.width >= MIN_PANE_WIDTH * 2 + SPLIT_GAP
-      : activePaneLayout.height >= MIN_PANE_HEIGHT * 2 + SPLIT_GAP;
+      ? paneLayout.width >= MIN_PANE_WIDTH * 2 + SPLIT_GAP
+      : paneLayout.height >= MIN_PANE_HEIGHT * 2 + SPLIT_GAP;
   }
 
-  function splitSession(direction: SplitDirection) {
-    if (!active || !canSplit(direction)) return;
-    const latest = latestHost(active.host.id);
+  function splitSession(direction: SplitDirection, id = activeId) {
+    const source = sessions.find(session => session.id === id);
+    if (!source || !canSplit(direction, id)) return;
+    const latest = latestHost(source.host.id);
     if (!latest) return;
     const key = connectionKey(latest);
     if (key === undefined) return;
@@ -453,7 +489,7 @@ function Workbench() {
       sessionId,
       number: Math.max(0, ...sessions.filter(session => session.host.id === latest.id).map(session => session.number)) + 1,
     };
-    const next = splitWorkspacePane(workspace, active.id, pane, crypto.randomUUID(), direction);
+    const next = splitWorkspacePane(workspace, source.id, pane, crypto.randomUUID(), direction);
     if (next === workspace) return;
     sessionManager.open(sessionId, latest, key);
     setWorkspace(next);
@@ -720,6 +756,88 @@ function Workbench() {
     });
   }
 
+  function closeTerminalSearch() {
+    const id = terminalSearchId;
+    setTerminalSearchId(null);
+    if (id && sessionManager.get(id)) selectSession(id);
+  }
+
+  function cancelPaste() {
+    pasteGeneration.current++;
+    const id = pasteDraft?.sessionId;
+    setPasteDraft(null);
+    if (id && sessionManager.get(id)) selectSession(id);
+  }
+
+  async function requestPaste(sessionId: string, suppliedText?: string) {
+    const runtime = sessionManager.get(sessionId);
+    const snapshot = runtime?.getSnapshot();
+    if (!runtime || !snapshot?.enabled || snapshot.status === "error" || snapshot.status === "disconnected") return;
+    const generation = ++pasteGeneration.current;
+    const attempt = snapshot.attempt;
+    let text: string;
+    try { text = suppliedText ?? await navigator.clipboard.readText(); }
+    catch { toast("读取剪贴板失败，可在终端中使用 Ctrl+V 粘贴。"); return; }
+    const current = runtime.getSnapshot();
+    if (pasteGeneration.current !== generation || sessionManager.get(sessionId) !== runtime
+      || current.attempt !== attempt || current.status === "disconnected" || current.status === "error") return;
+    if (!text) return;
+    if (pasteNeedsConfirmation(text)) {
+      setPasteDraft({ sessionId, attempt, text });
+    } else if (runtime.pasteText(text, attempt)) {
+      selectSession(sessionId);
+    }
+  }
+
+  function confirmPaste() {
+    if (!pasteDraft) return;
+    const { sessionId, text, attempt } = pasteDraft;
+    pasteGeneration.current++;
+    setPasteDraft(null);
+    if (!sessionManager.get(sessionId)?.pasteText(text, attempt)) {
+      toast("连接已变化，粘贴已取消。请核对当前终端后重试。");
+    }
+    if (sessionManager.get(sessionId)) selectSession(sessionId);
+  }
+
+  function runTerminalAction(action: TerminalAction, sessionId: string | null) {
+    if (action === "new-session") { chooseHost(); return; }
+    if (action === "next-tab" || action === "previous-tab") {
+      if (!workspaceTabs.length) return;
+      const index = workspaceTabs.findIndex(tab => tab.id === workspace.activeTabId);
+      const next = (index + (action === "next-tab" ? 1 : -1) + workspaceTabs.length) % workspaceTabs.length;
+      selectSession(workspaceTabs[next].sessionId);
+      return;
+    }
+    if (!sessionId) return;
+    const runtime = sessionManager.get(sessionId);
+    if (!runtime) return;
+    switch (action) {
+      case "search":
+        closeOverlayCommands();
+        setTerminalSearchId(sessionId);
+        setTerminalSearchFocus(value => value + 1);
+        break;
+      case "copy":
+        void runtime.copySelected().then(copied => {
+          if (!copied) toast("请先选择要复制的终端输出。");
+        }).catch(() => toast("复制失败，可使用系统复制菜单重试。"));
+        break;
+      case "paste": void requestPaste(sessionId); break;
+      case "font-increase": runtime.adjustFontSize(1); break;
+      case "font-decrease": runtime.adjustFontSize(-1); break;
+      case "font-reset": runtime.resetFontSize(); break;
+      case "close-pane": closePane(sessionId); break;
+      case "reconnect": {
+        const session = sessions.find(item => item.id === sessionId);
+        if (session) reconnect(session);
+        break;
+      }
+      case "split-horizontal": splitSession("horizontal", sessionId); break;
+      case "split-vertical": splitSession("vertical", sessionId); break;
+    }
+  }
+
   return (
     <div className="workbench">
       <a className="skip-link" href="#workspace-main">
@@ -749,7 +867,7 @@ function Workbench() {
           onClose={closeTab}
         />
         <Tooltip content="选择主机打开 SSH 会话">
-          <IconButton icon="plus" label="选择主机打开 SSH 会话" size="sm" onClick={chooseHost} />
+          <IconButton icon="plus" label="选择主机打开 SSH 会话" size="sm" onClick={() => runTerminalAction("new-session", null)} />
         </Tooltip>
         <div className="workspace-topbar-actions">
           <Tooltip content="SSH 设置">
@@ -846,7 +964,7 @@ function Workbench() {
                     size="sm"
                     disabled={!canSplit("horizontal")}
                     title={canSplit("horizontal") ? "复制当前主机，在右侧新建连接" : "面板宽度不足，请放大窗口或收起连接面板"}
-                    onClick={() => splitSession("horizontal")}
+                    onClick={() => runTerminalAction("split-horizontal", activeId)}
                   >
                     左右分屏
                   </Button>
@@ -855,7 +973,7 @@ function Workbench() {
                     size="sm"
                     disabled={!canSplit("vertical")}
                     title={canSplit("vertical") ? "复制当前主机，在下方新建连接" : "面板高度不足，请放大窗口"}
-                    onClick={() => splitSession("vertical")}
+                    onClick={() => runTerminalAction("split-vertical", activeId)}
                   >
                     上下分屏
                   </Button>
@@ -882,6 +1000,9 @@ function Workbench() {
                   </Tooltip>
                 </div>
               </header>
+              <TerminalTools runtime={activeId ? sessionManager.get(activeId) : undefined}
+                onAction={action => runTerminalAction(action, activeId)} />
+              {searchRuntime && <TerminalSearch key={searchRuntime.sessionId} runtime={searchRuntime} focusRequest={terminalSearchFocus} onClose={closeTerminalSearch} />}
               <section
                 className="terminal-workspace"
                 aria-label="终端会话"
@@ -941,6 +1062,8 @@ function Workbench() {
                             <TerminalPane
                               runtime={runtime}
                               visible={visible}
+                              onAction={action => runTerminalAction(action, session.id)}
+                              onPaste={text => void requestPaste(session.id, text)}
                               onFocus={() => {
                                 closeOverlayCommands();
                                 setWorkspace(current => selectWorkspaceSession(current, session.id));
@@ -953,13 +1076,13 @@ function Workbench() {
                             />
                             {(session.status === "disconnected" || session.status === "error") && (
                               <div className="disconnected-overlay">
-                                <Unplug size={24} aria-hidden="true" />
+                                <Unplug size={16} aria-hidden="true" />
                                 <strong>{statusLabels[session.status]}</strong>
-                                {session.message && <p role="status">{session.message}</p>}
+                                <p role="status" title={session.message || "输出已保留，可滚动、选择、复制与搜索。"}>{session.message || "输出已保留"}</p>
                                 <Button
                                   size="sm"
                                   icon="refresh"
-                                  onClick={() => reconnect(session)}
+                                  onClick={() => runTerminalAction("reconnect", session.id)}
                                 >
                                   重新连接
                                 </Button>
@@ -1056,6 +1179,13 @@ function Workbench() {
           </main>
         </div>
       </div>
+      <Dialog open={pasteDraft !== null} onOpenChange={open => { if (!open) cancelPaste(); }}
+        title="确认多行粘贴" description={`目标：${pasteSession?.host.name ?? "已关闭的终端"}。多行文本可能立即执行命令，请核对内容。`}
+        footer={<><Button variant="secondary" onClick={cancelPaste}>取消</Button><Button disabled={!pasteAvailable} onClick={confirmPaste}>粘贴</Button></>}>
+        {!pasteAvailable && <Notice tone="warning">连接已变化，本次粘贴已失效。请取消后重新粘贴。</Notice>}
+        <pre className="paste-preview">{pasteDraft?.text.slice(0, 12000)}</pre>
+        {pasteDraft && pasteDraft.text.length > 12000 && <p className="ssh-hint">预览前 12000 个字符；确认后将粘贴全部 {pasteDraft.text.length} 个字符。</p>}
+      </Dialog>
       <PaneActions
         session={paneActionSession}
         sessions={sessions}
@@ -1449,6 +1579,9 @@ function Workbench() {
             <li>顶部标签切换会话，连接面板可收起；终端工具栏提供新会话与分屏。</li>
             <li>打开命令片段填入命令，或从连接信息编辑主机配置。</li>
           </ol>
+          <h3>终端快捷键</h3>
+          <p>Ctrl+Shift+F 搜索；Enter / Shift+Enter 查找下一项 / 上一项，Esc 关闭搜索。Ctrl+C 有选择时复制，没有选择时发送中断；Ctrl+Shift+C 复制；Ctrl+Shift+V 或 Shift+Insert 粘贴。多行粘贴需确认，命令片段只填入，回车执行。</p>
+          <p>Ctrl++ / Ctrl+- 调整当前面板字号，Ctrl+0 重置。Ctrl+Shift+E 左右分屏，Ctrl+Shift+O 上下分屏，Ctrl+Shift+W 关闭面板，Ctrl+Shift+R 重连，Ctrl+Tab / Ctrl+Shift+Tab 切换标签，Ctrl+Shift+T 选择主机。编辑表单时保留表单快捷键。</p>
           <p>
             主机资料与密钥路径保存在本机。终端显示远端 Shell 的实际输出，关闭会话或退出应用会断开连接。
           </p>

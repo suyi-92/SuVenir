@@ -1,0 +1,69 @@
+export type TerminalAction =
+  | "copy"
+  | "paste"
+  | "search"
+  | "font-increase"
+  | "font-decrease"
+  | "font-reset"
+  | "close-pane"
+  | "reconnect"
+  | "new-session"
+  | "split-horizontal"
+  | "split-vertical"
+  | "next-tab"
+  | "previous-tab";
+
+export interface TerminalShortcutEvent {
+  key: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+  isComposing?: boolean;
+  getModifierState?: (key: string) => boolean;
+}
+
+const shiftedActions: Readonly<Record<string, TerminalAction>> = {
+  c: "copy",
+  v: "paste",
+  f: "search",
+  w: "close-pane",
+  r: "reconnect",
+  t: "new-session",
+  e: "split-horizontal",
+  o: "split-vertical",
+};
+
+/** Resolve only application shortcuts; ordinary shell control keys pass through. */
+export function resolveTerminalShortcut(
+  event: TerminalShortcutEvent,
+  hasSelection = false,
+): TerminalAction | null {
+  if (event.isComposing || event.altKey || event.getModifierState?.("AltGraph")
+    || event.key === "Process" || event.key === "Dead") return null;
+  const key = event.key.toLowerCase();
+  if (!event.ctrlKey && !event.metaKey) {
+    return event.shiftKey && key === "insert" ? "paste" : null;
+  }
+  if (event.ctrlKey && event.metaKey) return null;
+  // Command+Tab belongs to the operating system; Ctrl+Tab switches workspace tabs.
+  if (key === "tab") {
+    return event.ctrlKey ? (event.shiftKey ? "previous-tab" : "next-tab") : null;
+  }
+  if (key === "+" || key === "=") return "font-increase";
+  if (event.shiftKey) return shiftedActions[key] ?? null;
+  if (key === "-") return "font-decrease";
+  if (key === "0") return "font-reset";
+  if (key === "c" && hasSelection) return "copy";
+  return null;
+}
+
+/** All line breaks can submit a command when bracketed paste is unavailable. */
+export function pasteNeedsConfirmation(text: string): boolean {
+  return /[\r\n]/u.test(text);
+}
+
+/** Terminal.paste supplies bracketed-paste framing according to the remote mode. */
+export function normalizeTerminalPaste(text: string): string {
+  return text.replace(/\r?\n/gu, "\r");
+}
