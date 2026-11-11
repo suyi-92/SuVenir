@@ -83,6 +83,8 @@ impl ConfigReader<'_> {
         stack.push(canonical);
         let mut directives = Vec::new();
         for line in text.trim_start_matches('\u{feff}').lines() {
+            // readconf removes these ASCII characters before parsing, including FF only at EOL.
+            let line = line.trim_end_matches([' ', '\t', '\r', '\n', '\u{000c}']);
             let trimmed = line.trim_start();
             if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
@@ -784,6 +786,54 @@ mod tests {
         assert!(found.message.contains("无效端口"));
         assert!(found.message.contains("缺少参数"));
         assert!(found.message.contains("引号格式异常"));
+    }
+
+    #[test]
+    fn trailing_config_whitespace_matches_openssh_preprocessing() {
+        for suffix in ["\u{000c}", "\t \r\u{000c} \t\r", "\u{000c}\u{000c}"] {
+            let home = fixture(&format!(
+                "Host ff-host{suffix}\n HostName ff.test{suffix}\n User ff-user{suffix}\n Port 2222{suffix}\n IdentityFile ~/.ssh/id_ff{suffix}"
+            ));
+            let found = read_config(home.path(), "local");
+            assert!(found.complete, "{suffix:?}: {}", found.message);
+            assert_eq!(found.hosts.len(), 1, "{suffix:?}");
+            assert_eq!(found.hosts[0].alias, "ff-host");
+            assert_eq!(found.hosts[0].address, "ff.test");
+            assert_eq!(found.hosts[0].user, "ff-user");
+            assert_eq!(found.hosts[0].port, 2222);
+            assert_eq!(
+                found.hosts[0].identity_file.as_deref(),
+                Some(home.path().join(".ssh/id_ff").to_str().unwrap())
+            );
+        }
+    }
+
+    #[test]
+    fn include_paths_strip_only_trailing_openssh_whitespace() {
+        for pattern in ["hosts/included.conf", "hosts/*.conf"] {
+            let home = fixture(&format!("Include {pattern}\u{000c} \t\r\n"));
+            let directory = home.path().join(".ssh/hosts");
+            fs::create_dir(&directory).unwrap();
+            fs::write(
+                directory.join("included.conf"),
+                "Host included\u{000c}\r\n User \"quoted\u{000c}\" \u{000c}\n IdentityFile ~/.ssh/key\u{000b}\u{00a0} \u{000c}",
+            )
+            .unwrap();
+            let found = read_config(home.path(), "local");
+            assert!(found.complete, "{pattern}: {}", found.message);
+            assert_eq!(found.hosts.len(), 1, "{pattern}");
+            assert_eq!(found.hosts[0].alias, "included");
+            assert_eq!(found.hosts[0].user, "quoted\u{000c}");
+            assert_eq!(
+                found.hosts[0].identity_file.as_deref(),
+                Some(
+                    home.path()
+                        .join(".ssh/key\u{000b}\u{00a0}")
+                        .to_str()
+                        .unwrap()
+                )
+            );
+        }
     }
 
     #[test]
