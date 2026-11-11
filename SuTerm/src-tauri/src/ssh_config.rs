@@ -346,9 +346,10 @@ fn include_paths(
             );
         }
         // Windows OpenSSH recognizes this exact prefix before adding ~/.ssh and
-        // concatenates the suffix verbatim, even when it has no path separator.
+        // concatenates the suffix, even when it has no path separator.
         let mut expanded = program_data.as_os_str().to_os_string();
-        expanded.push(&pattern["__PROGRAMDATA__".len()..]);
+        // Verbatim Windows paths require backslashes for component traversal.
+        expanded.push(pattern["__PROGRAMDATA__".len()..].replace('/', "\\"));
         let path = PathBuf::from(expanded);
         // SSH starts in the user's home, including for relative ProgramData values.
         let path = if path.is_absolute() {
@@ -757,6 +758,51 @@ mod tests {
             )
             .unwrap();
             assert_eq!(paths, expected, "{pattern}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn verbatim_programdata_paths_support_include_separators_and_globs() {
+        let home = fixture("");
+        let directory = home.path().join("Program Data/ssh");
+        fs::create_dir_all(&directory).unwrap();
+        let first = directory.join("10.conf");
+        let second = directory.join("20.conf");
+        fs::write(&first, "Host first\n").unwrap();
+        fs::write(&second, "Host second\n").unwrap();
+        let program_data = fs::canonicalize(directory.parent().unwrap()).unwrap();
+        assert!(matches!(
+            program_data.components().next(),
+            Some(Component::Prefix(prefix)) if prefix.kind().is_verbatim()
+        ));
+        let first = fs::canonicalize(first).unwrap();
+        let second = fs::canonicalize(second).unwrap();
+        let both = vec![first.clone(), second];
+        for (pattern, expected) in [
+            ("__PROGRAMDATA__/ssh/10.conf", vec![first]),
+            ("__PROGRAMDATA__\\ssh\\*.conf", both.clone()),
+            ("__PROGRAMDATA__/ssh/*.conf", both.clone()),
+            ("__PROGRAMDATA__/ssh\\*.conf", both.clone()),
+            ("__PROGRAMDATA__\\ssh/*.conf", both.clone()),
+            ("__PROGRAMDATA__//ssh//*.conf", both.clone()),
+            ("__PROGRAMDATA__/s?h/*.conf", both.clone()),
+            ("__PROGRAMDATA__/ssh/./*.conf", both.clone()),
+            ("__PROGRAMDATA__/ssh/../ssh/*.conf", both),
+        ] {
+            let paths = include_paths(
+                pattern,
+                home.path(),
+                &home.path().join(".ssh"),
+                Some(&program_data),
+            )
+            .unwrap();
+            let actual = paths
+                .into_iter()
+                .map(fs::canonicalize)
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            assert_eq!(actual, expected, "{pattern}");
         }
     }
 
