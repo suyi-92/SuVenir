@@ -72,6 +72,43 @@ test("nested layout round trip retains ratios, focus, references and independent
   assert.equal(fixture.writes(), 1);
 });
 
+test("early v1 terminal settings default to follow while preserving the source bytes for safe writes", async () => {
+  const legacy = document();
+  delete legacy.terminalSettings.colorScheme;
+  const raw = JSON.stringify(legacy, null, 2);
+  const fixture = memory(raw);
+  const snapshot = readWorkspaceStorage(fixture.access);
+  assert.equal(snapshot.status, "ready");
+  assert.equal(snapshot.raw, raw);
+  assert.deepEqual(snapshot.document.terminalSettings, { ...legacy.terminalSettings, colorScheme: "follow" });
+  assert.equal(fixture.writes(), 0);
+  assert.equal(fixture.storage.getItem(workspaceStorageKey), raw);
+
+  snapshot.document.terminalSettings.colorScheme = "light";
+  assert.equal((await writeWorkspaceStorage(snapshot.document, raw, fixture.access)).ok, true);
+  assert.equal(readWorkspaceStorage(fixture.access).document.terminalSettings.colorScheme, "light");
+  assert.equal(fixture.writes(), 1);
+});
+
+test("terminal color preferences round trip and invalid choices retain the original archive", async () => {
+  for (const colorScheme of ["follow", "light", "dark"] as const) {
+    const value = document();
+    value.terminalSettings.colorScheme = colorScheme;
+    const fixture = memory();
+    assert.equal(isTerminalSettings(value.terminalSettings), true);
+    assert.equal((await writeWorkspaceStorage(value, null, fixture.access)).ok, true);
+    assert.equal(readWorkspaceStorage(fixture.access).document.terminalSettings.colorScheme, colorScheme);
+  }
+  for (const colorScheme of ["auto", "system", "", null, true, 1]) {
+    const value = { ...document(), terminalSettings: { ...defaultTerminalSettings, colorScheme } };
+    const raw = JSON.stringify(value);
+    assert.equal(isTerminalSettings(value.terminalSettings), false);
+    const parsed = parseWorkspaceStorage(raw);
+    assert.equal(parsed.status, "invalid");
+    assert.equal(parsed.raw, raw);
+  }
+});
+
 test("the model tab limit stays writable and rejects the next tab before storage becomes invalid", async () => {
   let workspace = createWorkspace();
   for (let index = 0; index < MAX_WORKSPACE_TABS; index++) {

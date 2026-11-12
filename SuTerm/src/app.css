@@ -124,7 +124,6 @@ input {
   min-width: 0;
   min-height: 0;
 }
-.session-dot,
 .connection-dot {
   display: inline-block;
   width: 6px;
@@ -133,7 +132,6 @@ input {
   border-radius: 50%;
   background: var(--app-muted);
 }
-.session-dot[data-connected="true"],
 .connection-dot[data-connected="true"] {
   background: var(--ui-positive);
 }
@@ -148,7 +146,7 @@ input {
   display: flex;
   align-items: center;
   gap: 6px;
-  height: 48px;
+  height: 42px;
   flex-shrink: 0;
   min-width: 0;
   padding: 0 10px;
@@ -185,6 +183,9 @@ input {
   min-height: 0;
   flex: 1;
 }
+.terminal-page[hidden] {
+  display: none;
+}
 .terminal-search {
   position: absolute;
   top: 8px;
@@ -220,8 +221,8 @@ input {
 .terminal-workspace {
   --terminal-bg: #14171c;
   --terminal-text: #d5dbe6;
-  --terminal-border: #343b48;
-  --terminal-muted: #a3adbc;
+  --terminal-border: #343b47;
+  --terminal-muted: #a0adbf;
   --terminal-accent: #91b4fa;
   display: flex;
   flex: 1;
@@ -232,37 +233,90 @@ input {
   background: var(--terminal-bg);
   color: var(--terminal-text);
 }
-.session-tabs {
+.terminal-workspace[data-terminal-theme="light"] {
+  --terminal-bg: #f7f9fc;
+  --terminal-text: #252b35;
+  --terminal-border: #d4dce8;
+  --terminal-muted: #626f80;
+  --terminal-accent: #365f9d;
+}
+.workspace-tab-strip {
   display: flex;
   flex: 1;
+  min-width: 0;
+  align-self: stretch;
   align-items: stretch;
+  gap: 4px;
+}
+.session-tabs {
+  display: flex;
+  align-items: center;
+  flex: 0 1 auto;
   height: 100%;
   min-width: 0;
   overflow-x: auto;
-  gap: 4px;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  gap: 3px;
+}
+.session-tabs::-webkit-scrollbar {
+  display: none;
 }
 .session-tab {
+  position: relative;
   display: flex;
   flex-shrink: 0;
   align-items: center;
-  padding: 0 4px;
+  height: 34px;
+  max-width: 248px;
+  padding: 0 3px 0 0;
   gap: 1px;
-  border-bottom: 2px solid transparent;
+  border-radius: 4px;
+  color: var(--app-muted);
+  transition: background-color 140ms ease, color 140ms ease;
 }
-.session-tab[data-active] {
+.session-tab[data-active],
+.session-tab:hover {
   background: var(--app-selected);
-  border-bottom-color: var(--app-accent);
+  color: var(--app-text);
+}
+.session-tab[data-active]::after {
+  position: absolute;
+  right: 8px;
+  bottom: 0;
+  left: 8px;
+  height: 2px;
+  background: var(--app-accent);
+  content: "";
+  pointer-events: none;
+}
+.session-tab-trigger {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  height: 100%;
+  min-width: 0;
+  padding: 0 9px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.session-tab-trigger:focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: -2px;
 }
 .session-tab-label {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  max-width: 180px;
+  max-width: 190px;
   overflow: hidden;
   white-space: nowrap;
   font-size: 12px;
 }
-.session-tab-label > svg,
 .session-tab-label > .session-number {
   flex-shrink: 0;
 }
@@ -275,6 +329,77 @@ input {
   color: var(--app-muted);
   font-size: 11px;
   font-weight: 400;
+}
+.session-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  border: 1.5px solid var(--ui-accent);
+  border-radius: 50%;
+  background: transparent;
+}
+.session-dot[data-status="connected"] {
+  border-color: var(--ui-positive);
+  background: var(--ui-positive);
+}
+.session-dot[data-status="connecting"],
+.session-dot[data-status="disconnected"] {
+  border-color: var(--ui-warning);
+}
+.session-dot[data-status="running"] {
+  border-color: var(--ui-warning);
+  background: var(--ui-warning);
+}
+.session-dot[data-status="error"] {
+  border-color: var(--ui-danger);
+  background: var(--ui-danger);
+}
+.session-tab-close {
+  display: inline-flex;
+  width: var(--ui-control-sm);
+  flex-shrink: 0;
+  visibility: hidden;
+}
+.session-tab[data-active] .session-tab-close,
+.session-tab:hover .session-tab-close,
+.session-tab:focus-within .session-tab-close {
+  visibility: visible;
+}
+.session-tabs-create {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-right: 4px;
+}
+@media (hover: none), (pointer: coarse) {
+  .session-tab-close {
+    visibility: visible;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .session-tab {
+    transition: none;
+  }
+}
+@media (forced-colors: active) {
+  .session-tab[data-active] {
+    border-bottom: 2px solid Highlight;
+  }
+  .session-tab[data-active]::after {
+    display: none;
+  }
+  .session-tab-trigger:focus-visible {
+    outline-color: Highlight;
+  }
+  .session-dot {
+    border-color: CanvasText;
+  }
+  .session-dot[data-status="connected"],
+  .session-dot[data-status="running"],
+  .session-dot[data-status="error"] {
+    background: CanvasText;
+  }
 }
 .terminal-content {
   position: relative;
@@ -373,13 +498,6 @@ input {
   display: flex;
   justify-content: flex-end;
   gap: 6px;
-}
-.terminal-empty {
-  height: 100%;
-  display: grid;
-  flex: 1;
-  place-items: center;
-  padding: 32px;
 }
 .pane-actions,
 .pane-actions form {

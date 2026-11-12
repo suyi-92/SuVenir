@@ -4,7 +4,7 @@ const appModule = /\/src\/App\.tsx(?:\?.*)?$/;
 
 test("normal startup replaces its placeholder with the host workspace", async ({ page }) => {
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "主机连接", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "主机", exact: true })).toBeVisible();
   await expect(page.locator(".startup-placeholder")).toHaveCount(0);
   await expect(page.locator(".startup-failure")).toHaveCount(0);
 });
@@ -28,7 +28,7 @@ test("a pending application module keeps a visible dark startup screen", async (
     releaseImport();
   }
 
-  await expect(page.getByRole("heading", { name: "主机连接", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "主机", exact: true })).toBeVisible();
   await expect(page.locator(".startup-placeholder")).toHaveCount(0);
 });
 
@@ -66,7 +66,7 @@ for (const failure of failures) {
 
     await page.unroute(appModule);
     await reload.click();
-    await expect(page.getByRole("heading", { name: "主机连接", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "主机", exact: true })).toBeVisible();
     await expect(page.locator(".startup-failure")).toHaveCount(0);
   });
 }

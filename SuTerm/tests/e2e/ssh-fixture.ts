@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import type { SshConfigHost } from "../../src/hosts";
 
 export interface SshCall {
@@ -137,4 +137,40 @@ export async function terminalShortcut(page: Page, key: string) {
   const input = page.locator('.session-pane[data-primary="true"] textarea.xterm-helper-textarea');
   await input.focus();
   await input.press(key);
+}
+
+export async function readWorkspaceAfterConflict(page: Page, raw: string) {
+  await chooseApplicationAction(page, "终端设置");
+  const settings = page.getByRole("dialog", { name: "终端设置", exact: true });
+  const fontSize = settings.getByLabel("默认字号", { exact: true });
+  const nextFontSize = await fontSize.inputValue() === "14" ? "15" : "14";
+  await page.evaluate(raw => localStorage.setItem("suterm.workspace.v1", raw), raw);
+  await fontSize.fill(nextFontSize);
+  await settings.getByRole("button", { name: "保存终端设置", exact: true }).click();
+  await page.getByRole("button", { name: "重新读取工作区", exact: true }).click();
+  const confirmation = page.getByRole("dialog", { name: "重新读取工作区", exact: true });
+  await confirmation.getByRole("button", { name: "重新读取", exact: true }).click();
+  await expect(confirmation).not.toBeVisible();
+}
+
+export async function expectTabInsideStrip(page: Page, button: Locator) {
+  const tab = page.locator(".session-tab").filter({ has: button });
+  await expect.poll(() => tab.evaluate(element => {
+    const strip = element.closest(".session-tabs")!;
+    const stripBox = strip.getBoundingClientRect();
+    const left = stripBox.left + strip.clientLeft;
+    const top = stripBox.top + strip.clientTop;
+    const right = left + strip.clientWidth;
+    const bottom = top + strip.clientHeight;
+    const tabBox = element.getBoundingClientRect();
+    const close = element.querySelector<HTMLButtonElement>(".session-tab-close button")!;
+    const closeBox = close.getBoundingClientRect();
+    const inside = (box: DOMRect) => box.left >= left - 1 && box.right <= right + 1
+      && box.top >= top - 1 && box.bottom <= bottom + 1;
+    return {
+      tabInside: inside(tabBox),
+      closeInside: inside(closeBox),
+      closeHit: close.contains(document.elementFromPoint(closeBox.left + closeBox.width / 2, closeBox.top + closeBox.height / 2)),
+    };
+  })).toEqual({ tabInside: true, closeInside: true, closeHit: true });
 }

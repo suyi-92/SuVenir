@@ -5,6 +5,7 @@ import type { Host } from "./hosts";
 import { ackSsh, connectSsh, disconnectSsh, resizeSsh, writeSsh, type SshStatus } from "./ssh";
 import { normalizeTerminalPaste, resolveTerminalShortcut, type TerminalAction } from "./terminal-actions";
 import { defaultTerminalSettings, type TerminalSettings } from "./workspace-storage";
+import { resolveTerminalColorScheme, terminalThemes, type TerminalColorPreference, type TerminalColorScheme } from "./terminal-theme";
 
 export interface SessionSnapshot {
   sessionId: string;
@@ -17,6 +18,7 @@ export interface SessionSnapshot {
   fontSize: number;
   lineHeight: number;
   scrollback: number;
+  colorScheme: TerminalColorPreference;
 }
 
 export interface TerminalSearchOptions {
@@ -74,6 +76,7 @@ export class SessionRuntime {
   private pasteHandler: ((text: string) => void) | null = null;
   private activeSearch: { query: string; options: TerminalSearchOptions } | null = null;
   private defaultFontSize: number;
+  private interfaceTheme: TerminalColorScheme;
 
   constructor(
     readonly sessionId: string,
@@ -81,8 +84,10 @@ export class SessionRuntime {
     commonKeyPath: string | null,
     settings: TerminalSettings = defaultTerminalSettings,
     defaultFontSize = settings.fontSize,
+    interfaceTheme: TerminalColorScheme = "dark",
   ) {
     this.defaultFontSize = defaultFontSize;
+    this.interfaceTheme = interfaceTheme;
     this.snapshot = {
       sessionId,
       host: { ...host },
@@ -92,6 +97,7 @@ export class SessionRuntime {
       enabled: false,
       attempt: -1,
       ...settings,
+      colorScheme: settings.colorScheme ?? "follow",
     };
     this.element.className = "terminal-emulator";
     this.element.dataset.sessionId = sessionId;
@@ -105,34 +111,14 @@ export class SessionRuntime {
     });
     this.terminal = new Terminal({
       fontFamily: '"Cascadia Mono", Consolas, "Microsoft YaHei", monospace',
-      ...settings,
+      fontSize: settings.fontSize,
+      lineHeight: settings.lineHeight,
+      scrollback: settings.scrollback,
       reflowCursorLine: true,
       cursorBlink: true,
       cursorStyle: "bar",
       disableStdin: true,
-      theme: {
-        background: "#14171c",
-        foreground: "#d5dbe6",
-        cursor: "#91b4fa",
-        selectionBackground: "#91b4fa38",
-        selectionInactiveBackground: "#91b4fa1c",
-        black: "#14171c",
-        red: "#e58989",
-        green: "#8ec599",
-        yellow: "#d8bb83",
-        blue: "#91b4fa",
-        magenta: "#bea5e4",
-        cyan: "#8cc4ce",
-        white: "#d5dbe6",
-        brightBlack: "#a0adbf",
-        brightRed: "#f0a5a5",
-        brightGreen: "#a7d7b0",
-        brightYellow: "#e6ce9f",
-        brightBlue: "#b3cbff",
-        brightMagenta: "#d3bbf5",
-        brightCyan: "#a8dce4",
-        brightWhite: "#eef2f8",
-      },
+      theme: { ...terminalThemes[resolveTerminalColorScheme(settings.colorScheme, interfaceTheme)] },
     });
     this.terminal.loadAddon(this.fitAddon);
     this.terminal.loadAddon(this.searchAddon);
@@ -257,14 +243,27 @@ export class SessionRuntime {
     return this.adjustFontSize(this.defaultFontSize - this.snapshot.fontSize);
   }
 
-  applySettings(settings: TerminalSettings): void {
+  applySettings(settings: TerminalSettings, preserveFontSize = false): void {
     if (this.disposed) return;
     this.defaultFontSize = settings.fontSize;
-    this.terminal.options.fontSize = settings.fontSize;
+    const fontSize = preserveFontSize ? this.snapshot.fontSize : settings.fontSize;
+    this.terminal.options.fontSize = fontSize;
     this.terminal.options.lineHeight = settings.lineHeight;
     this.terminal.options.scrollback = settings.scrollback;
-    this.update({ ...settings });
+    this.update({ ...settings, fontSize, colorScheme: settings.colorScheme ?? "follow" });
+    this.applyTheme();
     this.fit();
+  }
+
+  setInterfaceTheme(theme: TerminalColorScheme): void {
+    if (this.disposed || this.interfaceTheme === theme) return;
+    this.interfaceTheme = theme;
+    this.applyTheme();
+  }
+
+  private applyTheme(): void {
+    const colorScheme = resolveTerminalColorScheme(this.snapshot.colorScheme, this.interfaceTheme);
+    this.terminal.options.theme = { ...terminalThemes[colorScheme] };
   }
 
   updateRestoredHost(host: Host): void {
@@ -602,6 +601,11 @@ export class SessionManager {
   private readonly unsubscribers = new Map<string, () => void>();
   private readonly listeners = new Set<() => void>();
   private snapshots: readonly SessionSnapshot[] = [];
+  private interfaceTheme: TerminalColorScheme;
+
+  constructor(interfaceTheme: TerminalColorScheme = "dark") {
+    this.interfaceTheme = interfaceTheme;
+  }
 
   getSnapshot = (): readonly SessionSnapshot[] => this.snapshots;
 
@@ -623,7 +627,7 @@ export class SessionManager {
   ): SessionRuntime {
     const existing = this.runtimes.get(sessionId);
     if (existing) return existing;
-    const runtime = new SessionRuntime(sessionId, host, commonKeyPath, settings, defaultFontSize);
+    const runtime = new SessionRuntime(sessionId, host, commonKeyPath, settings, defaultFontSize, this.interfaceTheme);
     this.runtimes.set(sessionId, runtime);
     this.unsubscribers.set(sessionId, runtime.subscribe(this.publish));
     runtime.reconnect(host, commonKeyPath);
@@ -638,15 +642,20 @@ export class SessionManager {
   ): SessionRuntime {
     const existing = this.runtimes.get(sessionId);
     if (existing) return existing;
-    const runtime = new SessionRuntime(sessionId, host, null, settings, defaultFontSize);
+    const runtime = new SessionRuntime(sessionId, host, null, settings, defaultFontSize, this.interfaceTheme);
     this.runtimes.set(sessionId, runtime);
     this.unsubscribers.set(sessionId, runtime.subscribe(this.publish));
     this.publish();
     return runtime;
   }
 
-  applySettings(settings: TerminalSettings): void {
-    for (const runtime of this.runtimes.values()) runtime.applySettings(settings);
+  applySettings(settings: TerminalSettings, preserveFontSize = false): void {
+    for (const runtime of this.runtimes.values()) runtime.applySettings(settings, preserveFontSize);
+  }
+
+  setInterfaceTheme(theme: TerminalColorScheme): void {
+    this.interfaceTheme = theme;
+    for (const runtime of this.runtimes.values()) runtime.setInterfaceTheme(theme);
   }
 
   reconnect(sessionId: string, host: Host, commonKeyPath: string | null): void {

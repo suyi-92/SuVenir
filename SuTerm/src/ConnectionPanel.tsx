@@ -1,11 +1,13 @@
-import type { Ref } from "react";
+import { useEffect, useState, type Ref } from "react";
 import {
   ActionButton,
   Button,
   EmptyState,
+  IconButton,
+  Popover,
   SearchField,
-  SegmentedControl,
   SelectField,
+  TabBar,
 } from "@mono-ui/core";
 import { HostCard } from "./HostCard";
 import type { Host } from "./hosts";
@@ -63,8 +65,20 @@ export function ConnectionPanel({
   onEdit,
   onCreate,
 }: ConnectionPanelProps) {
+  const [groupOpen, setGroupOpen] = useState(false);
   const groups = Array.from(new Set(hosts.map(host => host.group)));
   const discoveredCount = hosts.filter(host => !savedIds.has(host.id)).length;
+  const missingGroup = groupFilter !== null && !groups.includes(groupFilter);
+  const groupOptions = [
+    { value: "all", label: "全部分组" },
+    ...groups.map(group => ({ value: `group:${group}`, label: group })),
+    ...(missingGroup ? [{ value: `group:${groupFilter}`, label: `${groupFilter}（已不存在）`, disabled: true }] : []),
+  ];
+  const filtering = search.trim() !== "" || groupFilter !== null || recentOnly || openedOnly;
+
+  useEffect(() => {
+    if (!open) setGroupOpen(false);
+  }, [open]);
 
   return (
     <aside
@@ -74,41 +88,61 @@ export function ConnectionPanel({
       hidden={!open}
     >
       <header className="connection-browser-heading">
-        <h1>主机连接</h1>
-        <ActionButton action="create" size="sm" label="新建连接" onClick={onCreate} />
+        <h1>主机</h1>
+        <span className="connection-host-count" aria-label="主机数量">
+          {filtering ? `${visibleHosts.length} / ${hosts.length}` : hosts.length}
+        </span>
+        <IconButton icon="plus" size="sm" label="新建连接" onClick={onCreate} />
       </header>
       <div className="connection-browser-filters">
-        <div className="host-search" ref={searchRef}>
-          <SearchField
-            label="搜索主机"
-            placeholder="名称、地址、用户名或备注"
-            value={search}
-            onValueChange={onSearchChange}
-          />
+        <div className="connection-browser-search">
+          <div className="host-search" ref={searchRef}>
+            <SearchField
+              label="搜索主机"
+              placeholder="名称、地址、用户名或备注"
+              value={search}
+              onValueChange={onSearchChange}
+            />
+          </div>
+          <Popover
+            open={open && groupOpen}
+            onOpenChange={setGroupOpen}
+            title="主机分组筛选"
+            trigger={<IconButton icon="sliders" label="筛选主机分组" size="sm" aria-pressed={groupFilter !== null} />}
+          >
+            <SelectField
+              label="主机分组"
+              value={groupFilter === null ? "all" : `group:${groupFilter}`}
+              onValueChange={value => {
+                onGroupChange(value === "all" ? null : value.slice(6));
+                setGroupOpen(false);
+              }}
+              options={groupOptions}
+            />
+            <p className="connection-source-summary">
+              {hosts.length - discoveredCount} 台本机 · {discoveredCount} 台 config
+            </p>
+          </Popover>
         </div>
-        <SegmentedControl
+        <TabBar
           label="筛选主机"
           value={recentOnly ? "recent" : openedOnly ? "opened" : "all"}
           onValueChange={value => { onRecentChange(value === "recent"); onOpenedChange(value === "opened"); }}
-          options={[
-            { value: "all", label: "全部主机" },
+          items={[
+            { value: "all", label: "全部" },
             { value: "opened", label: "已打开" },
-            { value: "recent", label: "最近连接" },
+            { value: "recent", label: "最近" },
           ]}
         />
-        <SelectField
-          label="主机分组"
-          value={groupFilter === null ? "all" : `group:${groupFilter}`}
-          onValueChange={value => onGroupChange(value === "all" ? null : value.slice(6))}
-          options={[
-            { value: "all", label: "全部分组" },
-            ...groups.map(group => ({ value: `group:${group}`, label: group })),
-          ]}
-        />
+        {groupFilter !== null && (
+          <div className="connection-active-group">
+            <span>{groupFilter}{missingGroup && "（已不存在）"}</span>
+            <IconButton icon="close" size="sm" label="清除主机分组筛选" onClick={() => onGroupChange(null)} />
+          </div>
+        )}
       </div>
-      <div className="connection-browser-results" aria-live="polite">
-        <span>{visibleHosts.length} 台主机</span>
-        <span>{hosts.length - discoveredCount} 台本机 · {discoveredCount} 台 config</span>
+      <div className="connection-browser-results" role="status" aria-label="匹配主机数量">
+        匹配 {visibleHosts.length} 台主机，共 {hosts.length} 台
       </div>
       <div className="connection-browser-list">
         {visibleHosts.map(host => (

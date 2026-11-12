@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { Badge, Button, IconButton, Tooltip } from "@mono-ui/core";
+import { Badge, Button, IconButton } from "@mono-ui/core";
 import { Server } from "lucide-react";
 import type { Host } from "./hosts";
 import "./HostCard.css";
@@ -32,13 +32,13 @@ export function HostCard({ host, opened, discovered, onConnect, onEdit }: HostCa
       </div>
 
       <div className="host-card-copy">
-        <h2 id={titleId} title={host.name}>
+        <h2 id={titleId}>
           {host.name}
         </h2>
-        <p className="host-card-address" title={address}>
+        <p className="host-card-address">
           {address}
         </p>
-        <p className="host-card-note" title={host.note || "自定义主机"}>
+        <p className="host-card-note">
           {host.note || "自定义主机"}
         </p>
       </div>
@@ -53,14 +53,12 @@ export function HostCard({ host, opened, discovered, onConnect, onEdit }: HostCa
         >
           打开终端
         </Button>
-        <Tooltip content={discovered ? `保存 ${host.name} 到本机` : `编辑 ${host.name} 的连接配置`}>
-          <IconButton
-            icon="sliders"
-            size="sm"
-            label={discovered ? `保存 ${host.name} 到本机` : `编辑 ${host.name}`}
-            onClick={onEdit}
-          />
-        </Tooltip>
+        <IconButton
+          icon="sliders"
+          size="sm"
+          label={discovered ? `保存 ${host.name} 到本机` : `编辑 ${host.name}`}
+          onClick={onEdit}
+        />
       </footer>
     </article>
   );

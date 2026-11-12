@@ -50,7 +50,8 @@ for (const closeAction of ["关闭弹窗", "知道了"]) {
     const help = page.getByRole("button", { name: "应用设置", exact: true });
     const ordinary = await focusStyle(help);
     await help.hover();
-    await expect(page.getByRole("tooltip")).toHaveText("应用设置");
+    await page.waitForTimeout(650);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
     await help.click();
     await page.getByRole("menuitem", { name: "使用帮助", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "SuTerm 使用帮助", exact: true });
@@ -61,17 +62,18 @@ for (const closeAction of ["关闭弹窗", "知道了"]) {
     await expectReleased(page);
     await expect(help).toBeFocused();
     await expect.poll(() => focusStyle(help)).toEqual(ordinary);
-    // Wait beyond the shared TooltipProvider delay to catch a delayed focus tooltip.
+    // Wait beyond the former shared TooltipProvider delay.
     await page.waitForTimeout(650);
     await expect(page.getByRole("tooltip")).toHaveCount(0);
     await help.hover();
-    await expect(page.getByRole("tooltip")).toHaveText("应用设置");
+    await page.waitForTimeout(650);
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
     await page.mouse.move(0, 0, { steps: 6 });
     await expect(page.getByRole("tooltip")).toHaveCount(0);
   });
 }
 
-test("keyboard help dismissal restores a visible focus indicator and its explanation", async ({ page }) => {
+test("keyboard help dismissal restores a visible focus indicator without a hover explanation", async ({ page }) => {
   await seed(page);
   const help = page.getByRole("button", { name: "应用设置", exact: true });
   await page.mouse.move(0, 0);
@@ -80,7 +82,8 @@ test("keyboard help dismissal restores a visible focus indicator and its explana
   await page.keyboard.press("Tab");
   await page.keyboard.press("Shift+Tab");
   await expect(help).toBeFocused();
-  await expect(page.getByRole("tooltip")).toHaveText("应用设置");
+  await page.waitForTimeout(650);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
   await page.keyboard.press("Enter");
   const helpItem = page.getByRole("menuitem", { name: "使用帮助", exact: true });
   await helpItem.focus();
@@ -95,7 +98,8 @@ test("keyboard help dismissal restores a visible focus indicator and its explana
   await page.keyboard.press("Tab");
   await page.keyboard.press("Shift+Tab");
   await expect(help).toBeFocused();
-  await expect(page.getByRole("tooltip")).toHaveText("应用设置");
+  await page.waitForTimeout(650);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
 });
 
 for (const theme of ["dark", "light"]) {
@@ -109,12 +113,32 @@ for (const theme of ["dark", "light"]) {
     await page.reload();
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
 
+    await page.getByRole("button", { name: "新建连接", exact: true }).click();
+    const createDialog = page.getByRole("dialog", { name: "新建连接", exact: true });
+    const createName = createDialog.getByLabel("连接名称", { exact: true });
+    const createClose = createDialog.getByRole("button", { name: "关闭弹窗", exact: true });
+    await expect(createClose).toBeFocused();
+    await expect(createName).not.toBeFocused();
+    await expect(createName).toHaveJSProperty("autofocus", false);
+    await createClose.press("Tab");
+    await expect(createName).toBeFocused();
+    await page.keyboard.insertText("Keyboard connection draft");
+    await expect(createName).toHaveValue("Keyboard connection draft");
+    await createDialog.getByRole("button", { name: "取消", exact: true }).click();
+    await expectReleased(page);
+
     const edit = page.getByRole("button", { name: `编辑 ${host.name}`, exact: true });
     await expectInViewport(edit, page);
     await edit.click();
     const dialog = page.getByRole("dialog", { name: "编辑连接", exact: true });
     await expectInViewport(dialog, page);
-    await expect(dialog.getByLabel("连接名称", { exact: true })).toBeFocused();
+    const name = dialog.getByLabel("连接名称", { exact: true });
+    const close = dialog.getByRole("button", { name: "关闭弹窗", exact: true });
+    await expect(close).toBeFocused();
+    await expect(name).not.toBeFocused();
+    await expect(name).toHaveJSProperty("autofocus", false);
+    await close.press("Tab");
+    await expect(name).toBeFocused();
     const group = dialog.getByRole("combobox", { name: "分组", exact: true });
     await group.click();
     const option = page.getByRole("option", { name: "计算节点", exact: true });

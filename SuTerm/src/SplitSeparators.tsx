@@ -87,7 +87,6 @@ function SplitSeparator({ divider, onResize }: {
         aria-valuemax={Math.round(divider.maxRatio * 100)}
         aria-valuenow={Math.round(divider.ratio * 100)}
         aria-valuetext={`前面板 ${Math.round(divider.ratio * 100)}%`}
-        title="拖动或使用方向键调整比例，双击均分"
         onPointerDown={startDrag}
         onPointerMove={moveDrag}
         onPointerUp={endDrag}

@@ -3,7 +3,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import type { Terminal } from "@xterm/xterm";
 import { createWorkspaceDocument, defaultTerminalSettings } from "../../src/workspace-storage";
 import { createWorkspace, MAX_WORKSPACE_PANE_NUMBER, MAX_WORKSPACE_TABS, openWorkspaceTab, splitWorkspacePane, workspacePanes } from "../../src/workspace";
-import { installSshMock, outputSsh, setConnectionPanelOpen, sshCalls, chooseApplicationAction, chooseTerminalAction, terminalShortcut } from "./ssh-fixture";
+import { installSshMock, outputSsh, readWorkspaceAfterConflict, setConnectionPanelOpen, sshCalls, chooseApplicationAction, chooseTerminalAction, terminalShortcut } from "./ssh-fixture";
 
 const workspaceKey = "suterm.workspace.v1";
 const host = {
@@ -72,7 +72,64 @@ async function rejectNextWorkspaceLock(page: Page) {
   }, workspaceKey);
 }
 
-test("reload restores nested layout, ratio, active pane and per-pane font without connecting or replaying output", async ({ page }) => {
+test("startup clears saved tabs and nested splits while retaining hosts, recent connections and terminal settings", async ({ page }) => {
+  let workspace = openWorkspaceTab(createWorkspace(), "old-tab-a", { id: "old-pane-a", sessionId: "old-session-a", number: 1 });
+  workspace = splitWorkspacePane(workspace, "old-session-a", { id: "old-pane-b", sessionId: "old-session-b", number: 2 }, "old-horizontal", "horizontal");
+  workspace = splitWorkspacePane(workspace, "old-session-b", { id: "old-pane-c", sessionId: "old-session-c", number: 3 }, "old-vertical", "vertical");
+  workspace = openWorkspaceTab(workspace, "old-tab-b", { id: "old-pane-d", sessionId: "old-session-d", number: 1 });
+  const settings = { fontSize: 18, lineHeight: 1.8, scrollback: 5000 };
+  const archive = createWorkspaceDocument(workspace, workspacePanes(workspace).map(pane => ({
+    sessionId: pane.sessionId, host: pane.sessionId === "old-session-d" ? otherHost : host, fontSize: 20,
+  })), [otherHost.id, host.id], settings, { connectionsOpen: false, commandsOpen: true });
+  await seed(page, JSON.stringify(archive));
+  await expect(page.locator(".session-tab, .terminal-emulator, .disconnected-overlay")).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "主机首页", exact: true })).toBeVisible();
+  await expect(page.getByRole("article")).toHaveCount(2);
+  await expect(page.getByRole("complementary", { name: "命令片段", exact: true })).toHaveCount(0);
+  await expect.poll(async () => (await storedWorkspace(page))?.sessions).toEqual([]);
+  const saved = await storedWorkspace(page);
+  expect(saved.workspace).toEqual(createWorkspace());
+  expect(saved.preferences).toEqual({ connectionsOpen: true, commandsOpen: false });
+  expect(saved.recentHostIds).toEqual([otherHost.id, host.id]);
+  expect(saved.terminalSettings).toEqual({ ...settings, colorScheme: "follow" });
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("suterm.hosts.v1")!))).toEqual([host, otherHost]);
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+  await openHost(page);
+  await page.getByRole("navigation", { name: "筛选主机", exact: true }).getByRole("button", { name: "最近", exact: true }).click();
+  await expect(page.getByRole("article")).toHaveCount(2);
+  await expect.poll(() => currentOptions(page)).toEqual(settings);
+});
+
+test("startup stays on the host page when clearing the old layout cannot be saved and retries safely", async ({ page }) => {
+  await seed(page);
+  await openHost(page);
+  await setConnectionPanelOpen(page, false);
+  await expect.poll(async () => (await storedWorkspace(page))?.preferences.connectionsOpen).toBe(false);
+  const before = await page.evaluate(key => localStorage.getItem(key), workspaceKey);
+  await page.addInitScript(key => {
+    const original = Storage.prototype.setItem;
+    const control = { denied: true };
+    Object.assign(window, { __startupWorkspaceWrite: control });
+    Storage.prototype.setItem = function (name, value) {
+      if (name === key && control.denied) throw new DOMException("Synthetic startup quota failure", "QuotaExceededError");
+      return original.call(this, name, value);
+    };
+  }, workspaceKey);
+  await page.reload();
+  await expect(page.locator(".session-tab, .terminal-emulator")).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "主机首页", exact: true })).toBeVisible();
+  await expect(page.getByRole("article")).toHaveCount(2);
+  await expect(page.getByText("工作区保存已暂停", { exact: true })).toBeVisible();
+  expect(await page.evaluate(key => localStorage.getItem(key), workspaceKey)).toBe(before);
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
+  await page.evaluate(() => { (window as any).__startupWorkspaceWrite.denied = false; });
+  await page.getByRole("button", { name: "重试保存工作区", exact: true }).click();
+  await expect.poll(async () => (await storedWorkspace(page))?.sessions).toEqual([]);
+  await expect(page.getByText("工作区保存已暂停", { exact: true })).toHaveCount(0);
+});
+
+test("explicit archive reread restores nested layout, ratio, active pane and per-pane font without connecting or replaying output", async ({ page }) => {
   await seed(page);
   const hostsRaw = await page.evaluate(() => localStorage.getItem("suterm.hosts.v1"));
   await openHost(page);
@@ -91,6 +148,9 @@ test("reload restores nested layout, ratio, active pane and per-pane font withou
   await expect.poll(async () => (await storedWorkspace(page))?.sessions.map((item: any) => item.fontSize)).toEqual([14, 14, 16]);
   const before = await storedWorkspace(page);
   await page.reload();
+  await expect(page.locator(".terminal-emulator")).toHaveCount(0);
+  await expect.poll(async () => (await storedWorkspace(page))?.sessions.length).toBe(0);
+  await readWorkspaceAfterConflict(page, JSON.stringify(before));
   await expect(page.locator(".terminal-emulator")).toHaveCount(3);
   await expect(horizontal).toHaveAttribute("aria-valuenow", "55");
   await expect(page.getByRole("separator", { name: "上下分屏比例", exact: true })).toBeVisible();
@@ -109,9 +169,12 @@ test("explicit reconnect uses the current host configuration after layout restor
   await seed(page);
   await openHost(page);
   await expect.poll(async () => (await storedWorkspace(page))?.sessions.length).toBe(1);
+  const archive = JSON.stringify(await storedWorkspace(page));
   const latest = { ...host, address: "198.51.100.81", user: "updated-user", port: 2208 };
   await page.evaluate(hosts => localStorage.setItem("suterm.hosts.v1", JSON.stringify(hosts)), [latest, otherHost]);
   await page.reload();
+  await expect.poll(async () => (await storedWorkspace(page))?.sessions.length).toBe(0);
+  await readWorkspaceAfterConflict(page, archive);
   await expect(page.locator(".disconnected-overlay")).toBeVisible();
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
   await page.locator(".disconnected-overlay").getByRole("button", { name: "重新连接", exact: true }).click();
@@ -121,13 +184,16 @@ test("explicit reconnect uses the current host configuration after layout restor
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
 });
 
-test("a deleted host keeps its pane until a replacement is chosen and explicitly connected", async ({ page }) => {
+test("an explicitly reread archive retains a deleted host pane until replacement and reconnect", async ({ page }) => {
   await seed(page);
   await openHost(page);
   await expect.poll(async () => (await storedWorkspace(page))?.sessions.length).toBe(1);
-  const layout = (await storedWorkspace(page)).workspace;
+  const archive = await storedWorkspace(page);
+  const layout = archive.workspace;
   await page.evaluate(host => localStorage.setItem("suterm.hosts.v1", JSON.stringify([host])), otherHost);
   await page.reload();
+  await expect.poll(async () => (await storedWorkspace(page))?.sessions.length).toBe(0);
+  await readWorkspaceAfterConflict(page, JSON.stringify(archive));
   await expect(page.locator(".terminal-emulator")).toHaveCount(1);
   await page.getByRole("button", { name: "更多终端操作", exact: true }).click();
   await expect(page.getByRole("menuitem", { name: "更换主机", exact: true })).toBeEnabled();
@@ -147,7 +213,7 @@ test("a deleted host keeps its pane until a replacement is chosen and explicitly
 });
 
 for (const saved of [false, true]) {
-test(`a ${saved ? "locally saved" : "discovered"} config alias absent on the next launch stays disconnected`, async ({ page, context }) => {
+test(`a ${saved ? "locally saved" : "discovered"} config alias absent during explicit archive reread stays disconnected`, async ({ page, context }) => {
   const config = { alias: "restore-config", address: "192.0.2.83", user: "config-user", port: 22 };
   await installSshMock(page, true, [config]);
   await page.goto("/");
@@ -159,9 +225,13 @@ test(`a ${saved ? "locally saved" : "discovered"} config alias absent on the nex
   }
   await page.getByRole("button", { name: `打开 ${config.alias} 终端`, exact: true }).click();
   await expect.poll(async () => (await storedWorkspace(page))?.sessions.length).toBe(1);
+  const archive = JSON.stringify(await storedWorkspace(page));
   const next = await context.newPage();
   await installSshMock(next, true, []);
   await next.goto("/");
+  await expect(next.locator(".terminal-emulator")).toHaveCount(0);
+  await expect.poll(async () => (await storedWorkspace(next))?.sessions.length).toBe(0);
+  await readWorkspaceAfterConflict(next, archive);
   await expect(next.locator(".terminal-emulator")).toHaveCount(1);
   await next.getByRole("button", { name: "更多终端操作", exact: true }).click();
   await expect(next.getByRole("menuitem", { name: "更换主机", exact: true })).toBeEnabled();
@@ -178,14 +248,21 @@ test("recent connections survive closing all tabs and remain separate from the o
   await expect(page.locator(".session-tab")).toHaveCount(0);
   await expect.poll(async () => (await storedWorkspace(page))?.recentHostIds).toEqual([host.id]);
   await page.reload();
-  await setConnectionPanelOpen(page, true);
-  const filter = page.getByRole("group", { name: "筛选主机", exact: true });
-  await filter.getByRole("button", { name: "最近连接", exact: true }).click();
-  await expect(page.getByRole("article", { name: host.name, exact: true })).toBeVisible();
-  await expect(page.getByRole("article", { name: otherHost.name, exact: true })).toHaveCount(0);
-  await filter.getByRole("button", { name: "已打开", exact: true }).click();
-  await expect(page.locator(".host-card")).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "主机首页", exact: true })).toBeVisible();
+  await expect(page.getByRole("article")).toHaveCount(2);
+  await expect(page.locator(".session-tab")).toHaveCount(0);
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
+  expect((await storedWorkspace(page)).recentHostIds).toEqual([host.id]);
+  await openHost(page, otherHost.name);
+  const filter = page.getByRole("navigation", { name: "筛选主机", exact: true });
+  await filter.getByRole("button", { name: "最近", exact: true }).click();
+  await expect(page.getByRole("article", { name: host.name, exact: true })).toBeVisible();
+  await expect(page.getByRole("article", { name: host.name, exact: true })).not.toHaveAttribute("data-opened", "true");
+  await expect(page.getByRole("article", { name: otherHost.name, exact: true })).toBeVisible();
+  await filter.getByRole("button", { name: "已打开", exact: true }).click();
+  await expect(page.getByRole("article", { name: host.name, exact: true })).toHaveCount(0);
+  await expect(page.getByRole("article", { name: otherHost.name, exact: true })).toHaveAttribute("data-opened", "true");
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
 });
 
 test("terminal settings apply without reconnecting and survive restart as the reset defaults", async ({ page }) => {
@@ -204,8 +281,12 @@ test("terminal settings apply without reconnecting and survive restart as the re
   await expect.poll(async () => (await currentOptions(page)).fontSize).toBe(19);
   await expect.poll(async () => (await storedWorkspace(page))?.sessions[0].fontSize).toBe(19);
   await page.reload();
-  await expect.poll(() => currentOptions(page)).toEqual({ fontSize: 19, lineHeight: 1.8, scrollback: 5000 });
+  await expect(page.locator(".terminal-emulator")).toHaveCount(0);
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
+  await openHost(page);
+  await expect.poll(() => currentOptions(page)).toEqual({ fontSize: 18, lineHeight: 1.8, scrollback: 5000 });
+  await terminalShortcut(page, "Control+Equal");
+  await expect.poll(async () => (await currentOptions(page)).fontSize).toBe(19);
   await terminalShortcut(page, "Control+0");
   await expect.poll(async () => (await currentOptions(page)).fontSize).toBe(18);
 });
@@ -213,6 +294,8 @@ test("terminal settings apply without reconnecting and survive restart as the re
 for (const raw of ["{damaged-workspace", JSON.stringify({ version: 999, secret: "preserve-original" })]) {
   test(`unreadable workspace is preserved and can be exported (${raw.startsWith("{damaged") ? "malformed" : "future version"})`, async ({ page }) => {
     await seed(page, raw);
+    await expect(page.locator(".session-tab, .terminal-emulator")).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "主机首页", exact: true })).toBeVisible();
     await expect(page.getByText("工作区保存已暂停", { exact: true })).toBeVisible();
     await openHost(page);
     await setConnectionPanelOpen(page, false);
@@ -300,11 +383,13 @@ test("retry after a rejected workspace lock preserves an archive changed during 
 
 test("a stale window preserves the newer archive and confirms before replacing its own layout", async ({ page, context }) => {
   await seed(page);
-  await openHost(page);
-  await expect.poll(async () => (await storedWorkspace(page))?.sessions.length).toBe(1);
   const other = await context.newPage();
   await installSshMock(other);
   await other.goto("/");
+  await expect(other.locator(".terminal-emulator")).toHaveCount(0);
+  await openHost(page);
+  await expect.poll(async () => (await storedWorkspace(page))?.sessions.length).toBe(1);
+  await readWorkspaceAfterConflict(other, JSON.stringify(await storedWorkspace(page)));
   await expect(other.locator(".terminal-emulator")).toHaveCount(1);
   expect(await sshCalls(other, "ssh_connect")).toHaveLength(0);
   await other.locator(".disconnected-overlay").getByRole("button", { name: "重新连接", exact: true }).click();
@@ -391,7 +476,10 @@ test("reconnect validates fresh storage when a direct host has become an invalid
   await seed(page);
   await openHost(page);
   await expect.poll(async () => (await storedWorkspace(page))?.sessions.length).toBe(1);
+  const archive = JSON.stringify(await storedWorkspace(page));
   await page.reload();
+  await expect.poll(async () => (await storedWorkspace(page))?.sessions.length).toBe(0);
+  await readWorkspaceAfterConflict(page, archive);
   const reconnect = page.locator(".disconnected-overlay").getByRole("button", { name: "重新连接", exact: true });
   await expect(reconnect).toBeEnabled();
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
@@ -406,7 +494,7 @@ test("reconnect validates fresh storage when a direct host has become an invalid
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
 });
 
-test("restored status fits a minimum-width split and replacement follows its active-pane menu", async ({ page }) => {
+test("explicitly reread status fits a minimum-width split and replacement follows its active-pane menu", async ({ page }) => {
   await page.setViewportSize({ width: 920, height: 620 });
   await seed(page);
   await openHost(page);
@@ -419,7 +507,10 @@ test("restored status fits a minimum-width split and replacement follows its act
   await expect.poll(async () => Math.round((await firstPane.boundingBox())!.width)).toBe(240);
   const ratio = await divider.getAttribute("aria-valuenow");
   await expect.poll(async () => (await storedWorkspace(page))?.workspace.tabs[0].root.ratio).toBeLessThan(0.4);
+  const archive = JSON.stringify(await storedWorkspace(page));
   await page.reload();
+  await expect.poll(async () => (await storedWorkspace(page))?.sessions.length).toBe(0);
+  await readWorkspaceAfterConflict(page, archive);
   await expect(page.locator(".session-pane:visible")).toHaveCount(2);
   await expect(divider).toHaveAttribute("aria-valuenow", ratio!);
   await expect.poll(async () => Math.round((await firstPane.boundingBox())!.width)).toBe(240);
@@ -446,11 +537,11 @@ test("restored status fits a minimum-width split and replacement follows its act
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
-  await mkdir(".local/round5-restore", { recursive: true });
-  await page.screenshot({ path: ".local/round5-restore/restored-minimum.png", fullPage: true });
+  await mkdir(".local/flat-tabs-startup", { recursive: true });
+  await page.screenshot({ path: ".local/flat-tabs-startup/reread-minimum.png", fullPage: true });
 });
 
-test("capacity failures preserve saved layout and create no connections until a tab is freed", async ({ page }) => {
+test("capacity failures preserve explicitly reread layout and create no connections until a tab is freed", async ({ page }) => {
   let workspace = createWorkspace();
   for (let index = 0; index < MAX_WORKSPACE_TABS; index++) {
     workspace = openWorkspaceTab(workspace, `capacity-tab-${index}`, {
@@ -464,6 +555,8 @@ test("capacity failures preserve saved layout and create no connections until a 
     sessionId: pane.sessionId, host, fontSize: defaultTerminalSettings.fontSize,
   })), [], defaultTerminalSettings, { connectionsOpen: true, commandsOpen: false });
   await seed(page, JSON.stringify(document));
+  await expect.poll(async () => (await storedWorkspace(page))?.sessions.length).toBe(0);
+  await readWorkspaceAfterConflict(page, JSON.stringify(document));
   await expect(page.locator(".terminal-emulator")).toHaveCount(MAX_WORKSPACE_TABS + 1);
   const before = await storedWorkspace(page);
 
@@ -480,6 +573,7 @@ test("capacity failures preserve saved layout and create no connections until a 
   expect(await sshCalls(page, "ssh_disconnect")).toHaveLength(0);
   await expect(page.getByText("工作区保存已暂停", { exact: true })).toHaveCount(0);
 
+  await page.getByRole("button", { name: `切换到 ${host.name} 会话 ${MAX_WORKSPACE_TABS}`, exact: true }).hover();
   await page.getByRole("button", { name: `关闭 ${host.name} 会话 ${MAX_WORKSPACE_TABS}`, exact: true }).click();
   await expect.poll(async () => (await storedWorkspace(page))?.workspace.tabs.length).toBe(MAX_WORKSPACE_TABS - 1);
   await openHost(page);
@@ -488,7 +582,7 @@ test("capacity failures preserve saved layout and create no connections until a 
   await expect(page.getByText("工作区保存已暂停", { exact: true })).toHaveCount(0);
 });
 
-test("restored maximum session numbers allow new tabs and splits to remain writable", async ({ page }) => {
+test("explicitly reread maximum session numbers allow new tabs and splits to remain writable", async ({ page }) => {
   const workspace = openWorkspaceTab(createWorkspace(), "number-limit-tab", {
     id: "number-limit-pane", sessionId: "number-limit-session", number: MAX_WORKSPACE_PANE_NUMBER,
   });
@@ -496,6 +590,8 @@ test("restored maximum session numbers allow new tabs and splits to remain writa
     sessionId: "number-limit-session", host, fontSize: defaultTerminalSettings.fontSize,
   }], [], defaultTerminalSettings, { connectionsOpen: true, commandsOpen: false });
   await seed(page, JSON.stringify(document));
+  await expect.poll(async () => (await storedWorkspace(page))?.sessions.length).toBe(0);
+  await readWorkspaceAfterConflict(page, JSON.stringify(document));
   await openHost(page);
   await expect.poll(async () => (await storedWorkspace(page))?.workspace.tabs.length).toBe(2);
   await setConnectionPanelOpen(page, false);

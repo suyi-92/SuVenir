@@ -7,6 +7,7 @@ import {
   type SplitNode,
   type Workspace,
 } from "./workspace.ts";
+import { isTerminalColorPreference, type TerminalColorPreference } from "./terminal-theme.ts";
 
 export const workspaceStorageKey = "suterm.workspace.v1";
 export const MAX_RECENT_HOSTS = 20;
@@ -15,12 +16,15 @@ export interface TerminalSettings {
   fontSize: number;
   lineHeight: number;
   scrollback: number;
+  /** Early v1 archives omit this preference and follow the interface theme. */
+  colorScheme?: TerminalColorPreference;
 }
 
 export const defaultTerminalSettings: Readonly<TerminalSettings> = {
   fontSize: 14,
   lineHeight: 1.55,
   scrollback: 3000,
+  colorScheme: "follow",
 };
 
 export interface WorkspacePreferences {
@@ -103,7 +107,9 @@ function hostReference(value: unknown): value is string {
 }
 
 export function isTerminalSettings(value: unknown): value is TerminalSettings {
-  return record(value) && keys(value, ["fontSize", "lineHeight", "scrollback"])
+  return record(value)
+    && (keys(value, ["fontSize", "lineHeight", "scrollback"])
+      || (keys(value, ["fontSize", "lineHeight", "scrollback", "colorScheme"]) && isTerminalColorPreference(value.colorScheme)))
     && fontSize(value.fontSize)
     && typeof value.lineHeight === "number" && Number.isFinite(value.lineHeight)
     && value.lineHeight >= 1 && value.lineHeight <= 2
@@ -180,7 +186,10 @@ export function parseWorkspaceStorage(raw: string | null): WorkspaceStorageSnaps
     // Bound parse work as well as recursive layout validation.
     if (raw.length <= 1_000_000) {
       const value: unknown = JSON.parse(raw);
-      if (isWorkspaceDocument(value)) return { status: "ready", document: value, raw, message: "" };
+      if (isWorkspaceDocument(value)) {
+        value.terminalSettings.colorScheme ??= "follow";
+        return { status: "ready", document: value, raw, message: "" };
+      }
     }
   } catch {
     // Keep the exact original; corrupt and future formats are never migrated implicitly.
@@ -231,7 +240,12 @@ export function createWorkspaceDocument(
       fontSize: session.fontSize,
     })),
     recentHostIds: [...new Set(recentHostIds)].slice(0, MAX_RECENT_HOSTS),
-    terminalSettings: { fontSize: terminalSettings.fontSize, lineHeight: terminalSettings.lineHeight, scrollback: terminalSettings.scrollback },
+    terminalSettings: {
+      fontSize: terminalSettings.fontSize,
+      lineHeight: terminalSettings.lineHeight,
+      scrollback: terminalSettings.scrollback,
+      colorScheme: terminalSettings.colorScheme ?? "follow",
+    },
     preferences: { connectionsOpen: preferences.connectionsOpen, commandsOpen: preferences.commandsOpen },
   };
 }

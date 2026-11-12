@@ -106,6 +106,8 @@ test("host group combobox and its portaled options retain terminal shortcuts", a
   const { pane, backendId } = await openTerminal(page);
   await setClipboard(page, "GROUP_CLIPBOARD_TEXT");
   await setConnectionPanelOpen(page, true);
+  const groupFilter = page.getByRole("button", { name: "筛选主机分组", exact: true });
+  await groupFilter.click();
   const group = page.getByRole("combobox", { name: "主机分组", exact: true });
   await group.focus();
   for (const shortcut of ["Shift+Insert", "Control+Shift+w", "Control+Shift+e", "Control+Shift+f", "Control+Equal"]) {
@@ -129,8 +131,10 @@ test("host group combobox and its portaled options retain terminal shortcuts", a
   }
   await option.press("Enter");
   await expect(list).toHaveCount(0);
-  await expect(group).toBeFocused();
+  await expect(groupFilter).toBeFocused();
+  await groupFilter.press("Enter");
   await expect(group).toContainText("开发环境");
+  await page.keyboard.press("Escape");
   await expect(page.locator(".terminal-emulator")).toHaveCount(1);
   await expect(page.getByRole("textbox", { name: "搜索终端", exact: true })).toHaveCount(0);
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);

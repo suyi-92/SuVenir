@@ -5,14 +5,11 @@ import {
   Button,
   Dialog,
   DropdownMenu,
-  EmptyState,
   IconButton,
   Notice,
   SelectField,
   TextField,
   ThemeProvider,
-  Tooltip,
-  TooltipProvider,
   ToastProvider,
   useToast,
   useTheme,
@@ -28,16 +25,19 @@ import { TerminalPane } from "./TerminalPane";
 import { TerminalSearch } from "./TerminalTools";
 import { pasteNeedsConfirmation, resolveTerminalShortcut, type TerminalAction } from "./terminal-actions";
 import { ConnectionPanel } from "./ConnectionPanel";
+import { HostHome } from "./HostHome";
 import { WorkspaceTabs } from "./WorkspaceTabs";
 import { PaneActions } from "./PaneActions";
 import { SplitSeparators } from "./SplitSeparators";
 import { WindowTheme } from "./WindowTheme";
 import { SessionManager, type SessionSnapshot } from "./session-runtime";
-import { createWorkspaceDocument, isTerminalSettings, MAX_RECENT_HOSTS, readWorkspaceStorage, type TerminalSettings, type WorkspaceStorageSnapshot } from "./workspace-storage";
+import { resolveTerminalColorScheme } from "./terminal-theme";
+import { createWorkspaceDocument, isTerminalSettings, MAX_RECENT_HOSTS, readWorkspaceStorage, type WorkspaceStorageSnapshot } from "./workspace-storage";
 import { useWorkspaceStorage } from "./use-workspace-storage";
 import {
   activeWorkspaceTab,
   closeWorkspaceSession,
+  createWorkspace,
   detachWorkspaceSession,
   layoutWorkspaceNode,
   MAX_WORKSPACE_PANE_NUMBER,
@@ -111,12 +111,10 @@ const snippets = [
 export function App() {
   return (
     <ThemeProvider>
-      <TooltipProvider>
-        <ToastProvider duration={3200}>
-          <WindowTheme />
-          <Workbench />
-        </ToastProvider>
-      </TooltipProvider>
+      <ToastProvider duration={3200}>
+        <WindowTheme />
+        <Workbench />
+      </ToastProvider>
     </ThemeProvider>
   );
 }
@@ -125,15 +123,13 @@ function Workbench() {
   const { resolved: theme, setMode: setTheme } = useTheme();
   const [hostStorage, setHostStorage] = useState(() => readHostStorage());
   const [initialWorkspaceStorage] = useState(() => readWorkspaceStorage());
-  const [sessionManager] = useState(() => new SessionManager());
+  const [sessionManager] = useState(() => new SessionManager(theme));
   const sessionSnapshots = useSyncExternalStore(sessionManager.subscribe, sessionManager.getSnapshot);
-  const [workspace, setWorkspace] = useState(initialWorkspaceStorage.document.workspace);
-  const [workspaceReady, setWorkspaceReady] = useState(false);
-  const restored = useRef(false);
+  const [workspace, setWorkspace] = useState(createWorkspace);
   const [recentHostIds, setRecentHostIds] = useState(initialWorkspaceStorage.document.recentHostIds);
   const [terminalSettings, setTerminalSettings] = useState(initialWorkspaceStorage.document.terminalSettings);
   const [terminalSettingsOpen, setTerminalSettingsOpen] = useState(false);
-  const [terminalSettingsDraft, setTerminalSettingsDraft] = useState({ fontSize: "14", lineHeight: "1.55", scrollback: "3000" });
+  const [terminalSettingsDraft, setTerminalSettingsDraft] = useState({ fontSize: "14", lineHeight: "1.55", scrollback: "3000", colorScheme: "follow" });
   const [terminalSettingsError, setTerminalSettingsError] = useState("");
   const [reloadWorkspaceOpen, setReloadWorkspaceOpen] = useState(false);
   const [replacementId, setReplacementId] = useState<string | null>(null);
@@ -143,9 +139,9 @@ function Workbench() {
   const [paneActionId, setPaneActionId] = useState<string | null>(null);
   const lifecycleGeneration = useRef(0);
   const [search, setSearch] = useState("");
-  const [connectionsOpen, setConnectionsOpen] = useState(initialWorkspaceStorage.document.preferences.connectionsOpen);
+  const [connectionsOpen, setConnectionsOpen] = useState(true);
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
-  const [commandsOpen, setCommandsOpen] = useState(initialWorkspaceStorage.document.preferences.commandsOpen);
+  const [commandsOpen, setCommandsOpen] = useState(false);
   const commandsTrigger = useRef<HTMLButtonElement>(null);
   const terminalMenuAction = useRef<(() => void) | null>(null);
   const commandPanel = useRef<HTMLElement>(null);
@@ -195,8 +191,8 @@ function Workbench() {
   const tabButtons = useRef(new Map<string, HTMLButtonElement>());
   const connectionsTrigger = useRef<HTMLButtonElement>(null);
   const pendingFocus = useRef<number>(0);
-  const emptySessionAction = useRef<HTMLButtonElement>(null);
   const hostSearch = useRef<HTMLDivElement>(null);
+  const homeSearch = useRef<HTMLDivElement>(null);
   const [terminalSearchId, setTerminalSearchId] = useState<string | null>(null);
   const [terminalSearchFocus, setTerminalSearchFocus] = useState(0);
   const pasteGeneration = useRef(0);
@@ -218,8 +214,9 @@ function Workbench() {
   const layout = activeTab ? layoutWorkspaceNode(activeTab.root, stageSize.width, stageSize.height) : null;
   const activePaneLayout = layout?.panes.find(item => item.pane.sessionId === activeId);
   const active = sessions.find((session) => session.id === activeId) ?? null;
+  const terminalColorScheme = resolveTerminalColorScheme(terminalSettings.colorScheme, theme);
   const workspaceDocument = createWorkspaceDocument(workspace, sessionSnapshots, recentHostIds, terminalSettings, { connectionsOpen, commandsOpen });
-  const workspaceStorage = useWorkspaceStorage(initialWorkspaceStorage, workspaceDocument, workspaceReady);
+  const workspaceStorage = useWorkspaceStorage(initialWorkspaceStorage, workspaceDocument, true);
   const pasteSession = sessions.find(session => session.id === pasteDraft?.sessionId);
   const pasteAvailable = Boolean(pasteDraft && pasteSession?.attempt === pasteDraft.attempt && pasteSession.enabled
     && pasteSession.status !== "error" && pasteSession.status !== "disconnected");
@@ -228,25 +225,20 @@ function Workbench() {
   const activeSessionCount = sessions.filter((session) => isSessionActive(session.status)).length;
   const canDisconnectActive = Boolean(active?.enabled
     && (isSessionActive(active.status) || active.status === "connecting"));
-  const filteredHosts = hosts.filter((host) => {
+  const matchingHosts = hosts.filter((host) => {
     const matches = `${host.name} ${host.address} ${host.user} ${host.note} ${host.group} ${host.sshAlias ?? ""}`
       .toLowerCase()
       .includes(search.toLowerCase().trim());
-    return (
-      matches &&
-      (groupFilter === null || host.group === groupFilter) &&
-      (!openedOnly || sessions.some((session) => session.host.id === host.id)) &&
-      (!recentOnly || recentHostIds.includes(host.id))
-    );
+    return matches && (groupFilter === null || host.group === groupFilter);
   });
+  const filteredHosts = matchingHosts.filter(host =>
+    (!openedOnly || sessions.some(session => session.host.id === host.id))
+    && (!recentOnly || recentHostIds.includes(host.id)));
   const visibleHosts = recentOnly ? [...filteredHosts].sort((a, b) => recentHostIds.indexOf(a.id) - recentHostIds.indexOf(b.id)) : filteredHosts;
 
-  useEffect(() => {
-    if (restored.current) return;
-    restored.current = true;
-    restoreWorkspaceSessions(initialWorkspaceStorage);
-    setWorkspaceReady(true);
-  }, []);
+  useLayoutEffect(() => {
+    sessionManager.setInterfaceTheme(theme);
+  }, [sessionManager, theme]);
 
   useEffect(() => {
     for (const runtime of sessionSnapshots) {
@@ -315,20 +307,20 @@ function Workbench() {
   }
 
   function openTerminalSettings() {
-    setTerminalSettingsDraft({ fontSize: String(terminalSettings.fontSize), lineHeight: String(terminalSettings.lineHeight), scrollback: String(terminalSettings.scrollback) });
+    setTerminalSettingsDraft({ fontSize: String(terminalSettings.fontSize), lineHeight: String(terminalSettings.lineHeight), scrollback: String(terminalSettings.scrollback), colorScheme: terminalSettings.colorScheme ?? "follow" });
     setTerminalSettingsError("");
     setTerminalSettingsOpen(true);
   }
 
   function saveTerminalSettings(event: FormEvent) {
     event.preventDefault();
-    const settings: TerminalSettings = { fontSize: Number(terminalSettingsDraft.fontSize), lineHeight: Number(terminalSettingsDraft.lineHeight), scrollback: Number(terminalSettingsDraft.scrollback) };
+    const settings = { fontSize: Number(terminalSettingsDraft.fontSize), lineHeight: Number(terminalSettingsDraft.lineHeight), scrollback: Number(terminalSettingsDraft.scrollback), colorScheme: terminalSettingsDraft.colorScheme };
     if (!isTerminalSettings(settings)) {
       setTerminalSettingsError("字号请输入 10–24 的整数，行距 1–2，回滚行数 100–100000 的整数。");
       return;
     }
     setTerminalSettings(settings);
-    sessionManager.applySettings(settings);
+    sessionManager.applySettings(settings, settings.fontSize === terminalSettings.fontSize);
     setTerminalSettingsOpen(false);
   }
 
@@ -353,6 +345,7 @@ function Workbench() {
       number: first.number,
       count: tabPanes.length,
       status: current.status,
+      restored: current.attempt < 0,
       statusLabel: current.attempt < 0 ? "等待连接" : statusLabels[current.status],
     }];
   });
@@ -595,7 +588,7 @@ function Workbench() {
     if (!nextTab) setCommandsOpen(false);
     scheduleFocus(() => {
       if (nextTab) tabButtons.current.get(nextTab.id)?.focus();
-      else emptySessionAction.current?.focus();
+      else homeSearch.current?.querySelector<HTMLInputElement>("input")?.focus();
     });
   }
 
@@ -606,7 +599,7 @@ function Workbench() {
     setRecentOnly(false);
     setOpenedOnly(false);
     scheduleFocus(() => {
-      hostSearch.current?.querySelector<HTMLInputElement>("input")?.focus();
+      (homeSearch.current ?? hostSearch.current)?.querySelector<HTMLInputElement>("input")?.focus();
     });
   }
 
@@ -681,7 +674,7 @@ function Workbench() {
     if (nextPane) selectSession(nextPane.sessionId);
     else {
       setCommandsOpen(false);
-      scheduleFocus(() => emptySessionAction.current?.focus());
+      scheduleFocus(() => homeSearch.current?.querySelector<HTMLInputElement>("input")?.focus());
     }
   }
 
@@ -1005,54 +998,45 @@ function Workbench() {
         跳到工作区
       </a>
       <header className="workspace-topbar">
-        <Tooltip content={connectionsOpen ? "收起连接面板" : "展开连接面板"}>
-          <IconButton
-            ref={connectionsTrigger}
-            icon="layout"
-            label={connectionsOpen ? "收起连接面板" : "展开连接面板"}
-            aria-controls="connection-panel"
-            aria-expanded={connectionsOpen}
-            size="sm"
-            onClick={toggleConnections}
-          />
-        </Tooltip>
+        <IconButton
+          ref={connectionsTrigger}
+          icon="layout"
+          label={active ? (connectionsOpen ? "收起连接面板" : "展开连接面板") : "主机首页"}
+          aria-controls={active ? "connection-panel" : "host-home"}
+          aria-expanded={active ? connectionsOpen : undefined}
+          size="sm"
+          onClick={active ? toggleConnections : chooseHost}
+        />
         <WorkspaceTabs
           tabs={workspaceTabs}
           activeTabId={workspace.activeTabId}
           buttons={tabButtons}
           onSelect={selectSession}
           onClose={closeTab}
+          newSessionAction={
+            <IconButton icon="plus" label="选择主机打开 SSH 会话" size="sm" onClick={() => runTerminalAction("new-session", null)} />
+          }
         />
-        <Tooltip content="选择主机打开 SSH 会话">
-          <IconButton icon="plus" label="选择主机打开 SSH 会话" size="sm" onClick={() => runTerminalAction("new-session", null)} />
-        </Tooltip>
         <div className="workspace-terminal-actions" role="group" aria-label="当前终端操作">
-          <Tooltip content="命令片段">
-            <IconButton
-              ref={commandsTrigger}
-              icon="code"
-              label="命令片段"
-              size="sm"
-              disabled={!active}
-              aria-expanded={commandsOpen}
-              aria-controls="command-panel"
-              onClick={() => setCommandsOpen(value => !value)}
-            />
-          </Tooltip>
-          <Tooltip content={canSplit("horizontal") ? "左右分屏 · Ctrl+Shift+E" : "面板宽度不足，请放大窗口或收起连接面板"}>
-            <Button size="sm" variant="ghost" aria-label="左右分屏" disabled={!canSplit("horizontal")}
-              onClick={() => runTerminalAction("split-horizontal", activeId)}>
-              <Columns2 size={16} aria-hidden="true" />
-            </Button>
-          </Tooltip>
-          <Tooltip content={canSplit("vertical") ? "上下分屏 · Ctrl+Shift+O" : "面板高度不足，请放大窗口"}>
-            <Button size="sm" variant="ghost" aria-label="上下分屏" disabled={!canSplit("vertical")}
-              onClick={() => runTerminalAction("split-vertical", activeId)}>
-              <Rows2 size={16} aria-hidden="true" />
-            </Button>
-          </Tooltip>
+          <IconButton
+            ref={commandsTrigger}
+            icon="code"
+            label="命令片段"
+            size="sm"
+            disabled={!active}
+            aria-expanded={commandsOpen}
+            aria-controls="command-panel"
+            onClick={() => setCommandsOpen(value => !value)}
+          />
+          <Button size="sm" variant="ghost" aria-label="左右分屏" disabled={!canSplit("horizontal")}
+            onClick={() => runTerminalAction("split-horizontal", activeId)}>
+            <Columns2 size={16} aria-hidden="true" />
+          </Button>
+          <Button size="sm" variant="ghost" aria-label="上下分屏" disabled={!canSplit("vertical")}
+            onClick={() => runTerminalAction("split-vertical", activeId)}>
+            <Rows2 size={16} aria-hidden="true" />
+          </Button>
           <DropdownMenu
-            tooltip="更多终端操作"
             onOpenChange={open => { if (open) terminalMenuAction.current = null; }}
             trigger={<IconButton icon="more" label="更多终端操作" size="sm" disabled={!active}
               onFocus={() => {
@@ -1092,7 +1076,6 @@ function Workbench() {
         </div>
         <div className="workspace-topbar-actions">
           <DropdownMenu
-            tooltip="应用设置"
             trigger={<IconButton icon="settings" label="应用设置" size="sm" />}
             items={[
               { id: "terminal", label: "终端设置", icon: "sliders", onSelect: openTerminalSettings },
@@ -1104,7 +1087,7 @@ function Workbench() {
         </div>
       </header>
       <div className="workbench-body">
-        <ConnectionPanel
+        {active && <ConnectionPanel
           open={connectionsOpen}
           hosts={hosts}
           visibleHosts={visibleHosts}
@@ -1128,7 +1111,7 @@ function Workbench() {
           onConnect={connect}
           onEdit={openHost}
           onCreate={() => openHost()}
-        />
+        />}
         <div className="workspace-content">
           {workspaceStorage.message && (
             <div className="storage-notice">
@@ -1167,14 +1150,32 @@ function Workbench() {
             </div>
           )}
           <main className="workspace-main" id="workspace-main" tabIndex={-1}>
+            {!active && (
+              <HostHome
+                hosts={hosts}
+                visibleHosts={matchingHosts}
+                savedIds={savedIds}
+                openedHostIds={new Set(sessions.map(session => session.host.id))}
+                search={search}
+                onSearchChange={setSearch}
+                searchRef={homeSearch}
+                groupFilter={groupFilter}
+                onGroupChange={setGroupFilter}
+                onConnect={connect}
+                onEdit={openHost}
+                onCreate={() => openHost()}
+              />
+            )}
             <section
               className="terminal-page"
               aria-label="终端工作区"
+              hidden={!active}
             >
               <section
                 className="terminal-workspace"
                 aria-label="终端会话"
-                data-theme="dark"
+                data-theme={terminalColorScheme}
+                data-terminal-theme={terminalColorScheme}
               >
                 <div className="terminal-content">
                   <div className="terminal-stage-viewport" ref={stageViewport}>
@@ -1218,7 +1219,6 @@ function Workbench() {
                                   size="sm"
                                   variant="ghost"
                                   aria-label={`聚焦 ${session.host.name} 会话 ${session.number}`}
-                                  title={`${session.host.user}@${session.host.name} · ${session.number}`}
                                   aria-pressed={session.id === activeId}
                                   onClick={() => selectSession(session.id)}
                                 >
@@ -1257,7 +1257,7 @@ function Workbench() {
                             >
                               <span className="connection-dot" data-connected={isSessionActive(session.status)} />
                               <strong>{connectionStatus}</strong>
-                              <p role="status" title={connectionDescription}>{connectionDescription}</p>
+                              <p role="status">{connectionDescription}</p>
                               {disconnected && (
                                 <div className="disconnected-actions">
                                   <Button
@@ -1278,23 +1278,6 @@ function Workbench() {
                         dividers={layout?.dividers ?? []}
                         onResize={(id, ratio) => setWorkspace(current => resizeWorkspaceSplit(current, id, ratio))}
                       />
-                      {!active && (
-                        <div className="terminal-empty">
-                          <EmptyState
-                            title="打开一个终端"
-                            description="从连接面板选择主机，开始 SSH 会话。"
-                            action={
-                              <Button
-                                ref={emptySessionAction}
-                                onClick={chooseHost}
-                                icon="monitor"
-                              >
-                                选择主机
-                              </Button>
-                            }
-                          />
-                        </div>
-                      )}
                     </div>
                   </div>
                   {commandsOpen && (
@@ -1567,7 +1550,6 @@ function Workbench() {
               placeholder="例如 mesh-dev"
               value={draft.name}
               maxLength={80}
-              autoFocus
               required
               onChange={(event) =>
                 setDraft({ ...draft, name: event.target.value })
@@ -1686,6 +1668,16 @@ function Workbench() {
       >
         <form id="terminal-settings-form" className="host-form" onSubmit={saveTerminalSettings}>
           {terminalSettingsError && <Notice tone="danger">{terminalSettingsError}</Notice>}
+          <SelectField
+            label="终端配色"
+            value={terminalSettingsDraft.colorScheme}
+            onValueChange={colorScheme => setTerminalSettingsDraft(current => ({ ...current, colorScheme }))}
+            options={[
+              { value: "follow", label: "跟随界面（默认）" },
+              { value: "light", label: "浅色" },
+              { value: "dark", label: "深色" },
+            ]}
+          />
           <TextField label="默认字号" type="number" min={10} max={24} step={1} required value={terminalSettingsDraft.fontSize} onChange={event => setTerminalSettingsDraft(current => ({ ...current, fontSize: event.target.value }))} />
           <TextField label="行距" type="number" min={1} max={2} step={0.05} required value={terminalSettingsDraft.lineHeight} onChange={event => setTerminalSettingsDraft(current => ({ ...current, lineHeight: event.target.value }))} />
           <TextField label="回滚行数" type="number" min={100} max={100000} step={1} required value={terminalSettingsDraft.scrollback} onChange={event => setTerminalSettingsDraft(current => ({ ...current, scrollback: event.target.value }))} />
