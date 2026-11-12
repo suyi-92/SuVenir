@@ -15,6 +15,11 @@ const otherHost: Host = {
   ...host, id: "personalization-other", name: "Other personalization host", address: "192.0.2.152", group: "计算节点",
 };
 const backgroundColors = { light: "rgb(247, 249, 252)", dark: "rgb(20, 23, 28)" };
+const inactiveBackgroundColors = { light: "rgb(241, 244, 248)", dark: "rgb(26, 29, 36)" };
+const inactiveTerminalColors = {
+  light: { background: "#f1f4f8", foreground: "#454b55" },
+  dark: { background: "#1a1d24", foreground: "#b8bec9" },
+};
 type ThemeWindow = Window & {
   __personalizationTerminals: Record<string, Terminal>;
   __personalizationBefore: Record<string, { terminal: Terminal; node: Element }>;
@@ -64,13 +69,22 @@ async function expectTerminalTheme(page: Page, scheme: TerminalColorScheme, coun
   await expect(page.locator(".terminal-workspace")).toHaveAttribute("data-terminal-theme", scheme);
   await expect(page.locator(".terminal-workspace")).toHaveAttribute("data-theme", scheme);
   await expect(page.locator(".terminal-stage")).toHaveCSS("background-color", backgroundColors[scheme]);
+  await expect(page.locator(".terminal-emulator")).toHaveCount(count);
+  const expectedThemes = await page.locator(".terminal-emulator").evaluateAll((elements, { active, inactive }) =>
+    elements.map(element => element.closest('.terminal-stage[data-split="true"]')
+      && element.closest('.session-pane[data-primary="false"]') ? inactive : active),
+  { active: terminalThemes[scheme], inactive: { ...terminalThemes[scheme], ...inactiveTerminalColors[scheme] } });
   await expect.poll(() => page.evaluate(() => {
     const terminals = (window as ThemeWindow).__personalizationTerminals;
     return Array.from(document.querySelectorAll(".terminal-emulator"), element =>
       terminals[element.getAttribute("data-session-id")!].options.theme);
-  })).toEqual(Array.from({ length: count }, () => terminalThemes[scheme]));
-  for (const viewport of await page.locator(".session-pane:visible .xterm-viewport").all()) {
-    await expect(viewport).toHaveCSS("background-color", backgroundColors[scheme]);
+  })).toEqual(expectedThemes);
+  for (const pane of await page.locator(".session-pane:visible").all()) {
+    const inactive = await pane.evaluate(element => Boolean(element.closest('.terminal-stage[data-split="true"]')
+      && element.closest('.session-pane[data-primary="false"]')));
+    const background = inactive ? inactiveBackgroundColors[scheme] : backgroundColors[scheme];
+    await expect(pane.locator(".xterm-viewport")).toHaveCSS("background-color", background);
+    await expect(pane.locator(".xterm-scrollable-element")).toHaveCSS("background-color", background);
   }
 }
 

@@ -118,6 +118,17 @@ test("mixed split directions retain terminal hosts, continuous output, ACKs and 
   expect(second!.y + second!.height).toBeLessThanOrEqual(third!.y);
   expect(Math.abs(second!.x - third!.x)).toBeLessThan(1);
   expect(Math.abs(first!.height - second!.height - third!.height - 6)).toBeLessThan(2);
+  const ratioDialog = await paneActions(page, 3);
+  await expect(ratioDialog.getByRole("group", { name: "分屏比例", exact: true })).toBeVisible();
+  await selectOption(page, ratioDialog, "调整分隔线", "上下分屏 2");
+  await ratioDialog.getByRole("button", { name: "上下分屏比例，缩小前面板", exact: true }).click();
+  await expect(page.getByRole("separator", { name: "上下分屏比例", exact: true, includeHidden: true })).toHaveAttribute("aria-valuenow", "45");
+  await expect(page.getByRole("separator", { name: "左右分屏比例", exact: true, includeHidden: true })).toHaveAttribute("aria-valuenow", "50");
+  await selectOption(page, ratioDialog, "调整分隔线", "左右分屏 1");
+  await ratioDialog.getByRole("button", { name: "左右分屏比例，扩大前面板", exact: true }).click();
+  await expect(page.getByRole("separator", { name: "左右分屏比例", exact: true, includeHidden: true })).toHaveAttribute("aria-valuenow", "55");
+  await expect(page.getByRole("separator", { name: "上下分屏比例", exact: true, includeHidden: true })).toHaveAttribute("aria-valuenow", "45");
+  await ratioDialog.getByRole("button", { name: "关闭", exact: true }).click();
   const connections = await sshCalls(page, "ssh_connect");
   for (let index = 0; index < connections.length; index++) {
     await outputSsh(page, connections[index].args.sessionId, `\r\nOUTPUT_${index + 1}\r\n`);
@@ -177,11 +188,18 @@ test("splitting copies the selected host and each tab restores its own tree and 
   expect(await sshCalls(page, "ssh_disconnect")).toHaveLength(0);
 });
 
-test("split ratios support pointer dragging, keyboard bounds and single-pointer adjustment buttons", async ({ page }) => {
+test("split ratios support pointer dragging, keyboard bounds and pane-action adjustment controls", async ({ page }) => {
   await seed(page);
   await split(page, "左右", 2);
   await rememberTerminals(page);
-  const divider = page.getByRole("separator", { name: "左右分屏比例", exact: true });
+  const divider = page.getByRole("separator", { name: "左右分屏比例", exact: true, includeHidden: true });
+  await expect(page.locator(".split-divider-controls")).toHaveCount(0);
+  const dividerStyle = await divider.evaluate(element => ({
+    hitWidth: element.getBoundingClientRect().width,
+    lineWidth: getComputedStyle(element, "::after").width,
+    background: getComputedStyle(element).backgroundColor,
+  }));
+  expect(dividerStyle).toEqual({ hitWidth: 8, lineWidth: "1px", background: "rgba(0, 0, 0, 0)" });
   const bounds = (await divider.boundingBox())!;
   await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + 30);
   await page.mouse.down();
@@ -194,13 +212,26 @@ test("split ratios support pointer dragging, keyboard bounds and single-pointer 
   await expect.poll(async () => Number(await divider.getAttribute("aria-valuenow"))).toBeLessThan(beforeArrow);
   await divider.press("Home");
   expect(await divider.getAttribute("aria-valuenow")).toBe(await divider.getAttribute("aria-valuemin"));
+  const minimumDialog = await paneActions(page, 2);
+  await expect(minimumDialog.getByRole("button", { name: "左右分屏比例，缩小前面板", exact: true })).toBeDisabled();
+  await expect(minimumDialog.getByRole("button", { name: "左右分屏比例，扩大前面板", exact: true })).toBeEnabled();
+  await minimumDialog.getByRole("button", { name: "关闭", exact: true }).click();
   await divider.press("End");
   expect(await divider.getAttribute("aria-valuenow")).toBe(await divider.getAttribute("aria-valuemax"));
-  await page.getByRole("button", { name: "左右分屏比例，均分", exact: true }).click();
+  const dialog = await paneActions(page, 2);
+  await expect(dialog.getByRole("button", { name: "左右分屏比例，缩小前面板", exact: true })).toBeEnabled();
+  await expect(dialog.getByRole("button", { name: "左右分屏比例，扩大前面板", exact: true })).toBeDisabled();
+  await dialog.getByRole("button", { name: "左右分屏比例，均分", exact: true }).click();
   await expect(divider).toHaveAttribute("aria-valuenow", "50");
-  await divider.focus();
-  await page.getByRole("button", { name: "左右分屏比例，扩大前面板", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "左右分屏比例，缩小前面板", exact: true })).toBeEnabled();
+  await expect(dialog.getByRole("button", { name: "左右分屏比例，扩大前面板", exact: true })).toBeEnabled();
+  await dialog.getByRole("button", { name: "左右分屏比例，扩大前面板", exact: true }).click();
   await expect(divider).toHaveAttribute("aria-valuenow", "55");
+  await dialog.getByRole("button", { name: "左右分屏比例，缩小前面板", exact: true }).click();
+  await expect(divider).toHaveAttribute("aria-valuenow", "50");
+  await dialog.getByRole("button", { name: "左右分屏比例，扩大前面板", exact: true }).click();
+  await expect(divider).toHaveAttribute("aria-valuenow", "55");
+  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
   const moved = (await divider.boundingBox())!;
   await divider.dblclick({ position: { x: moved.width / 2, y: 30 } });
   await expect(divider).toHaveAttribute("aria-valuenow", "50");

@@ -6,52 +6,82 @@
 .split-divider {
   position: absolute;
   inset: 0;
-  background: var(--ui-border-strong);
+  background: transparent;
   touch-action: none;
   user-select: none;
 }
 
+.split-divider::after {
+  position: absolute;
+  background: var(--terminal-border);
+  content: "";
+  pointer-events: none;
+  transition: background-color 120ms ease;
+}
+
 .split-divider-shell[data-direction="horizontal"] > .split-divider {
+  left: 50%;
+  right: auto;
+  width: 8px;
+  transform: translateX(-50%);
   cursor: col-resize;
 }
 
+.split-divider-shell[data-direction="horizontal"] > .split-divider::after {
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+}
+
 .split-divider-shell[data-direction="vertical"] > .split-divider {
+  top: 50%;
+  bottom: auto;
+  height: 8px;
+  transform: translateY(-50%);
   cursor: row-resize;
 }
 
-.split-divider:hover,
-.split-divider:focus-visible,
-.split-divider-shell[data-dragging] > .split-divider {
-  background: var(--ui-focus);
-}
-
-.split-divider:focus-visible {
-  outline-offset: 0;
-}
-
-.split-divider-controls {
-  position: absolute;
+.split-divider-shell[data-direction="vertical"] > .split-divider::after {
   top: 50%;
-  left: 50%;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px;
-  border: 1px solid var(--ui-border-strong);
-  border-radius: var(--ui-radius-sm);
-  background: var(--terminal-bg);
-  transform: translate(-50%, -50%);
-  opacity: 0;
-  pointer-events: none;
+  right: 0;
+  left: 0;
+  height: 1px;
+  transform: translateY(-50%);
 }
 
-.split-divider-shell:hover > .split-divider-controls,
-.split-divider-shell:focus-within > .split-divider-controls {
-  opacity: 1;
-  pointer-events: auto;
+.split-divider:hover::after,
+.split-divider:focus-visible:not([data-pointer-focus])::after,
+.split-divider-shell[data-dragging] > .split-divider::after {
+  background: var(--terminal-muted);
 }
 
-.split-divider-shell[data-dragging] > .split-divider-controls {
-  opacity: 0;
-  pointer-events: none;
+.split-divider:focus-visible:not([data-pointer-focus]) {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: -2px;
+}
+
+.split-divider[data-pointer-focus] {
+  outline: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .split-divider::after {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .split-divider::after {
+    background: ButtonBorder;
+  }
+  .split-divider:hover::after,
+  .split-divider:focus-visible:not([data-pointer-focus])::after,
+  .split-divider-shell[data-dragging] > .split-divider::after {
+    background: Highlight;
+  }
+  .split-divider:focus-visible:not([data-pointer-focus]) {
+    outline-color: Highlight;
+  }
 }

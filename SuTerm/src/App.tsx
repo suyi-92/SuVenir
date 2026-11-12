@@ -222,6 +222,7 @@ function Workbench() {
     && pasteSession.status !== "error" && pasteSession.status !== "disconnected");
   const paneActionSession = sessions.find(session => session.id === paneActionId) ?? null;
   const paneActionTab = workspace.tabs.find(tab => panesInNode(tab.root).some(pane => pane.sessionId === paneActionId));
+  const paneActionDividers = paneActionTab ? layoutWorkspaceNode(paneActionTab.root, stageSize.width, stageSize.height).dividers : [];
   const activeSessionCount = sessions.filter((session) => isSessionActive(session.status)).length;
   const canDisconnectActive = Boolean(active?.enabled
     && (isSessionActive(active.status) || active.status === "connecting"));
@@ -1022,23 +1023,24 @@ function Workbench() {
             ref={commandsTrigger}
             icon="code"
             label="命令片段"
+            title="命令片段 · 填入常用命令"
             size="sm"
             disabled={!active}
             aria-expanded={commandsOpen}
             aria-controls="command-panel"
             onClick={() => setCommandsOpen(value => !value)}
           />
-          <Button size="sm" variant="ghost" aria-label="左右分屏" disabled={!canSplit("horizontal")}
+          <Button size="sm" variant="ghost" aria-label="左右分屏" title="左右分屏 · Ctrl+Shift+E" disabled={!canSplit("horizontal")}
             onClick={() => runTerminalAction("split-horizontal", activeId)}>
             <Columns2 size={16} aria-hidden="true" />
           </Button>
-          <Button size="sm" variant="ghost" aria-label="上下分屏" disabled={!canSplit("vertical")}
+          <Button size="sm" variant="ghost" aria-label="上下分屏" title="上下分屏 · Ctrl+Shift+O" disabled={!canSplit("vertical")}
             onClick={() => runTerminalAction("split-vertical", activeId)}>
             <Rows2 size={16} aria-hidden="true" />
           </Button>
           <DropdownMenu
             onOpenChange={open => { if (open) terminalMenuAction.current = null; }}
-            trigger={<IconButton icon="more" label="更多终端操作" size="sm" disabled={!active}
+            trigger={<IconButton icon="more" label="更多终端操作" title="更多终端操作 · 字号、面板与连接信息" size="sm" disabled={!active}
               onFocus={() => {
                 const action = terminalMenuAction.current;
                 terminalMenuAction.current = null;
@@ -1178,7 +1180,7 @@ function Workbench() {
                 data-terminal-theme={terminalColorScheme}
               >
                 <div className="terminal-content">
-                  <div className="terminal-stage-viewport" ref={stageViewport}>
+                  <div className="terminal-stage-viewport ui-scroll-area" ref={stageViewport}>
                     <div
                       className="terminal-stage"
                       data-split={isSplit}
@@ -1198,6 +1200,28 @@ function Workbench() {
                         const connectionDescription = disconnected
                           ? missingHostMessage(session.host.id) || (restored ? "工作区已恢复" : session.message || "输出已保留")
                           : `${session.host.user}@${session.host.address}:${session.host.port}`;
+                        const connectionStatusView = (
+                          <div
+                            className={`terminal-connection-status${disconnected ? " disconnected-overlay" : ""}`}
+                            data-restored={restored || undefined}
+                          >
+                            <span className="connection-dot" data-connected={isSessionActive(session.status)} />
+                            <strong>{connectionStatus}</strong>
+                            <p role="status">{connectionDescription}</p>
+                            {disconnected && (
+                              <div className="disconnected-actions">
+                                <Button
+                                  size="sm"
+                                  icon="refresh"
+                                  disabled={Boolean(missingHostMessage(session.host.id))}
+                                  onClick={() => runTerminalAction("reconnect", session.id)}
+                                >
+                                  重新连接
+                                </Button>
+                              </div>
+                            )}
+                          </div>
+                        );
                         return (
                           <section
                             className="session-pane"
@@ -1215,16 +1239,7 @@ function Workbench() {
                           >
                             {isSplit && visible && (
                               <div className="pane-heading">
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  aria-label={`聚焦 ${session.host.name} 会话 ${session.number}`}
-                                  aria-pressed={session.id === activeId}
-                                  onClick={() => selectSession(session.id)}
-                                >
-                                  <span className="pane-name">{session.host.user}@{session.host.name} · {session.number}</span>
-                                </Button>
-                                <span>{session.id === activeId ? "当前终端" : "分屏终端"}</span>
+                                {!disconnected && connectionStatusView}
                                 <IconButton
                                   icon="sliders"
                                   label={`操作 ${session.host.name} 会话 ${session.number}`}
@@ -1239,6 +1254,7 @@ function Workbench() {
                             <TerminalPane
                               runtime={runtime}
                               visible={visible}
+                              active={!isSplit || session.id === activeId}
                               onAction={action => runTerminalAction(action, session.id)}
                               onPaste={text => void requestPaste(session.id, text)}
                               onFocus={() => {
@@ -1251,26 +1267,7 @@ function Workbench() {
                                   : undefined
                               }
                             />
-                            <footer
-                              className={`terminal-connection-status${disconnected ? " disconnected-overlay" : ""}`}
-                              data-restored={restored || undefined}
-                            >
-                              <span className="connection-dot" data-connected={isSessionActive(session.status)} />
-                              <strong>{connectionStatus}</strong>
-                              <p role="status">{connectionDescription}</p>
-                              {disconnected && (
-                                <div className="disconnected-actions">
-                                  <Button
-                                    size="sm"
-                                    icon="refresh"
-                                    disabled={Boolean(missingHostMessage(session.host.id))}
-                                    onClick={() => runTerminalAction("reconnect", session.id)}
-                                  >
-                                    重新连接
-                                  </Button>
-                                </div>
-                              )}
-                            </footer>
+                            {(!isSplit || disconnected) && connectionStatusView}
                           </section>
                         );
                       })}
@@ -1340,6 +1337,8 @@ function Workbench() {
         session={paneActionSession}
         sessions={sessions}
         canDetach={paneActionTab?.root.type === "split"}
+        dividers={paneActionDividers}
+        onResize={(id, ratio) => setWorkspace(current => resizeWorkspaceSplit(current, id, ratio))}
         onDismiss={() => setPaneActionId(null)}
         onDetach={detachPane}
         onClose={closePane}

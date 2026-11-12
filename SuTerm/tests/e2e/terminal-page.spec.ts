@@ -356,16 +356,33 @@ test("closing a background tab preserves the selected tab and focuses its contro
 });
 
 for (const theme of ["dark", "light"]) {
-  test(`topbar controls and tabs keep accessible names without hover explanations in ${theme} mode`, async ({ page }) => {
+  test(`only terminal tools have concise native hover notes in ${theme} mode`, async ({ page }) => {
     await seed(page, [host], theme);
     const topbar = page.locator(".workspace-topbar");
-    await expect(topbar.locator("[title]")).toHaveCount(0);
+    const explanations: Record<string, string> = {
+      "命令片段": "命令片段 · 填入常用命令",
+      "左右分屏": "左右分屏 · Ctrl+Shift+E",
+      "上下分屏": "上下分屏 · Ctrl+Shift+O",
+      "更多终端操作": "更多终端操作 · 字号、面板与连接信息",
+    };
+    await expect(topbar.locator("[title]")).toHaveCount(4);
+    await expect(page.locator(".connection-browser [title]")).toHaveCount(0);
     for (const button of await topbar.getByRole("button").all()) {
       await button.hover();
       await page.waitForTimeout(650);
+      const label = await button.getAttribute("aria-label");
+      expect(label).toBeTruthy();
+      if (label && explanations[label]) {
+        await expect(button).toHaveAttribute("title", explanations[label]);
+      } else {
+        await expect(button).not.toHaveAttribute("title");
+      }
       await expect(page.getByRole("tooltip")).toHaveCount(0);
-      expect(await button.getAttribute("aria-label")).toBeTruthy();
     }
+    await page.getByRole("button", { name: "更多终端操作", exact: true }).click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await page.keyboard.press("Escape");
     expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
     expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
   });
@@ -612,10 +629,6 @@ for (const theme of ["dark", "light"]) {
     await page.setViewportSize({ width: 920, height: 620 });
     await expect(panel).toBeVisible();
     await expect(close).toBeFocused();
-    for (const name of ["左右分屏比例，扩大前面板", "左右分屏比例，均分", "左右分屏比例，缩小前面板"]) {
-      await page.keyboard.press("Shift+Tab");
-      await expect(page.getByRole("button", { name, exact: true })).toBeFocused();
-    }
     await page.keyboard.press("Shift+Tab");
     await expect(page.getByRole("separator", { name: "左右分屏比例", exact: true })).toBeFocused();
     await page.keyboard.press("Shift+Tab");
@@ -702,8 +715,9 @@ for (const theme of ["dark", "light"]) {
       await showTerminal(page);
       const stageBackground = await page.locator(".terminal-stage")
         .evaluate(element => getComputedStyle(element).backgroundColor);
-      await expect(page.locator(".session-pane:visible .xterm-viewport"))
-        .toHaveCSS("background-color", stageBackground);
+      for (const surface of await page.locator(".session-pane:visible .xterm-viewport, .session-pane:visible .xterm-scrollable-element").all()) {
+        await expect(surface).toHaveCSS("background-color", stageBackground);
+      }
       const tab = page.getByRole("button", { name: `切换到 ${longHost.name} 会话 1`, exact: true });
       const title = tab.locator(".session-tab-name");
       await expect(tab).not.toHaveAttribute("title");
@@ -725,8 +739,11 @@ for (const theme of ["dark", "light"]) {
       await expect(page.locator(".pane-heading")).toHaveCount(2);
       for (const heading of await page.locator(".pane-heading").all()) {
         await expectInViewport(heading, page);
-        await expect(heading.locator(".pane-name")).toHaveCSS("text-overflow", "ellipsis");
-        await expectInViewport(heading.getByText(/^(当前终端|分屏终端)$/u), page);
+        await expect(heading.locator(".pane-focus, .pane-name")).toHaveCount(0);
+        const status = heading.locator(".terminal-connection-status strong");
+        await expect(status).toHaveText("已连接");
+        await expectInViewport(status, page);
+        await expectInViewport(heading.getByRole("button", { name: /^操作 / }), page);
       }
       await info.click();
       const separate = page.getByRole("menuitem", { name: "退出分屏", exact: true });

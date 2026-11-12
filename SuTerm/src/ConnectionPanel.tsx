@@ -13,6 +13,7 @@ import { HostCard } from "./HostCard";
 import type { Host } from "./hosts";
 import { isDesktop, type SshEnvironment } from "./ssh";
 import "./ConnectionPanel.css";
+import "./scrollbars.css";
 
 interface ConnectionPanelProps {
   open: boolean;
@@ -144,7 +145,7 @@ export function ConnectionPanel({
       <div className="connection-browser-results" role="status" aria-label="匹配主机数量">
         匹配 {visibleHosts.length} 台主机，共 {hosts.length} 台
       </div>
-      <div className="connection-browser-list">
+      <div className="connection-browser-list ui-scroll-area">
         {visibleHosts.map(host => (
           <div className="connection-host" key={host.id}>
             <HostCard
@@ -170,7 +171,7 @@ export function ConnectionPanel({
         )}
       </div>
       {isDesktop() && (
-        <details className="connection-config" aria-label="SSH config 检测">
+        <details className="connection-config ui-scroll-area" aria-label="SSH config 检测">
           <summary>SSH config 主机{sshScanning ? " · 检测中" : ""}</summary>
           <div aria-live="polite">
             <p>{sshScanning ? "正在读取 .ssh/config…" : sshError || sshEnvironment?.configMessage || "等待 config 检测"}</p>

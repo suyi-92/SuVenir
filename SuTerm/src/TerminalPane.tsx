@@ -6,13 +6,14 @@ import type { TerminalAction } from "./terminal-actions";
 interface TerminalPaneProps {
   runtime: SessionRuntime;
   visible: boolean;
+  active?: boolean;
   onFocus: () => void;
   onAction: (action: TerminalAction) => void;
   onPaste: (text: string) => void;
   inputRequest?: { id: string; text: string };
 }
 
-export function TerminalPane({ runtime, visible, onFocus, onAction, onPaste, inputRequest }: TerminalPaneProps) {
+export function TerminalPane({ runtime, visible, active = true, onFocus, onAction, onPaste, inputRequest }: TerminalPaneProps) {
   const container = useRef<HTMLDivElement>(null);
   const focusCallback = useRef(onFocus);
   focusCallback.current = onFocus;
@@ -27,6 +28,7 @@ export function TerminalPane({ runtime, visible, onFocus, onAction, onPaste, inp
   }, [runtime]);
 
   useEffect(() => runtime.setVisible(visible), [runtime, visible]);
+  useEffect(() => runtime.setActive(active), [runtime, active]);
 
   useEffect(() => runtime.setActionHandler(action => actionCallback.current(action)), [runtime]);
   useEffect(() => runtime.setPasteHandler(text => pasteCallback.current(text)), [runtime]);

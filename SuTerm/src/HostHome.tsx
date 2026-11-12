@@ -38,7 +38,7 @@ export function HostHome({
   const filtering = search.trim() !== "" || groupFilter !== null || visibleHosts.length !== hosts.length;
 
   return (
-    <section className="host-home" id="host-home" aria-label="主机首页">
+    <section className="host-home ui-scroll-area" id="host-home" aria-label="主机首页">
       <header className="host-home-heading">
         <div className="host-home-title">
           <h1>主机</h1>

@@ -1,5 +1,4 @@
 import { useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
-import { Button } from "@mono-ui/core";
 import { SPLIT_GAP, type SplitDivider } from "./workspace";
 import "./split-separators.css";
 
@@ -14,6 +13,7 @@ function SplitSeparator({ divider, onResize }: {
 }) {
   const drag = useRef<{ pointerId: number; offset: number } | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [pointerFocus, setPointerFocus] = useState(false);
   const horizontal = divider.direction === "horizontal";
   const label = horizontal ? "左右分屏比例" : "上下分屏比例";
 
@@ -32,6 +32,7 @@ function SplitSeparator({ divider, onResize }: {
   function startDrag(event: PointerEvent<HTMLDivElement>) {
     if (event.button !== 0) return;
     event.preventDefault();
+    setPointerFocus(true);
     event.currentTarget.focus({ preventScroll: true });
     const available = (horizontal ? divider.bounds.width : divider.bounds.height) - SPLIT_GAP;
     drag.current = {
@@ -58,6 +59,7 @@ function SplitSeparator({ divider, onResize }: {
   }
 
   function adjustWithKeyboard(event: KeyboardEvent<HTMLDivElement>) {
+    setPointerFocus(false);
     let ratio: number;
     switch (event.key) {
       case horizontal ? "ArrowLeft" : "ArrowUp": ratio = divider.ratio - 0.05; break;
@@ -79,6 +81,7 @@ function SplitSeparator({ divider, onResize }: {
     >
       <div
         className="split-divider"
+        data-pointer-focus={pointerFocus || undefined}
         role="separator"
         tabIndex={0}
         aria-label={label}
@@ -93,19 +96,9 @@ function SplitSeparator({ divider, onResize }: {
         onPointerCancel={endDrag}
         onLostPointerCapture={endDrag}
         onKeyDown={adjustWithKeyboard}
+        onBlur={() => setPointerFocus(false)}
         onDoubleClick={() => resize(0.5)}
       />
-      <div className="split-divider-controls" role="group" aria-label={`${label}调整`}>
-        <Button size="sm" variant="secondary" aria-label={`${label}，缩小前面板`} onClick={() => resize(divider.ratio - 0.05)} disabled={divider.ratio <= divider.minRatio}>
-          −
-        </Button>
-        <Button size="sm" variant="secondary" aria-label={`${label}，均分`} onClick={() => resize(0.5)}>
-          均分
-        </Button>
-        <Button size="sm" variant="secondary" aria-label={`${label}，扩大前面板`} onClick={() => resize(divider.ratio + 0.05)} disabled={divider.ratio >= divider.maxRatio}>
-          +
-        </Button>
-      </div>
     </div>
   );
 }

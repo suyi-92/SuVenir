@@ -5,7 +5,8 @@ import type { Host } from "./hosts";
 import { ackSsh, connectSsh, disconnectSsh, resizeSsh, writeSsh, type SshStatus } from "./ssh";
 import { normalizeTerminalPaste, resolveTerminalShortcut, type TerminalAction } from "./terminal-actions";
 import { defaultTerminalSettings, type TerminalSettings } from "./workspace-storage";
-import { resolveTerminalColorScheme, terminalThemes, type TerminalColorPreference, type TerminalColorScheme } from "./terminal-theme";
+import { inactiveTerminalThemes, resolveTerminalColorScheme, terminalThemes, type TerminalColorPreference, type TerminalColorScheme } from "./terminal-theme";
+import { createTerminalScrollbarVisibility } from "./terminal-scrollbar";
 
 export interface SessionSnapshot {
   sessionId: string;
@@ -55,6 +56,7 @@ export class SessionRuntime {
   private readonly terminal: Terminal;
   private readonly fitAddon = new FitAddon();
   private readonly searchAddon = new SearchAddon();
+  private readonly scrollbarVisibility: ReturnType<typeof createTerminalScrollbarVisibility>;
   private readonly element = document.createElement("div");
   private readonly observer: ResizeObserver;
   private readonly input: IDisposable;
@@ -77,6 +79,7 @@ export class SessionRuntime {
   private activeSearch: { query: string; options: TerminalSearchOptions } | null = null;
   private defaultFontSize: number;
   private interfaceTheme: TerminalColorScheme;
+  private active = true;
 
   constructor(
     readonly sessionId: string,
@@ -117,11 +120,13 @@ export class SessionRuntime {
       reflowCursorLine: true,
       cursorBlink: true,
       cursorStyle: "bar",
+      cursorInactiveStyle: "none",
       disableStdin: true,
       theme: { ...terminalThemes[resolveTerminalColorScheme(settings.colorScheme, interfaceTheme)] },
     });
     this.terminal.loadAddon(this.fitAddon);
     this.terminal.loadAddon(this.searchAddon);
+    this.scrollbarVisibility = createTerminalScrollbarVisibility(this.element, this.terminal);
     this.terminal.attachCustomKeyEventHandler((event) => {
       if (this.composing) return true;
       const action = resolveTerminalShortcut(event, this.terminal.hasSelection());
@@ -261,9 +266,16 @@ export class SessionRuntime {
     this.applyTheme();
   }
 
+  setActive(active: boolean): void {
+    if (this.disposed || this.active === active) return;
+    this.active = active;
+    this.applyTheme();
+  }
+
   private applyTheme(): void {
     const colorScheme = resolveTerminalColorScheme(this.snapshot.colorScheme, this.interfaceTheme);
-    this.terminal.options.theme = { ...terminalThemes[colorScheme] };
+    const palette = this.active ? terminalThemes[colorScheme] : inactiveTerminalThemes[colorScheme];
+    this.terminal.options.theme = { ...palette };
   }
 
   updateRestoredHost(host: Host): void {
@@ -292,12 +304,14 @@ export class SessionRuntime {
       this.attachment = null;
       this.focusCallback = null;
       this.composing = false;
+      this.scrollbarVisibility.setVisible(false);
       this.element.remove();
     };
   }
 
   setVisible(visible: boolean): void {
     if (this.disposed) return;
+    this.scrollbarVisibility.setVisible(visible);
     if (visible) this.fit();
     else this.terminal.clearSelection();
   }
@@ -432,6 +446,7 @@ export class SessionRuntime {
     this.element.ownerDocument.removeEventListener("pointerdown", this.clearOutsideSelection, true);
     this.input.dispose();
     this.binaryInput.dispose();
+    this.scrollbarVisibility.dispose();
     this.terminal.dispose();
     this.element.remove();
     this.focusCallback = null;

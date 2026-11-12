@@ -1,0 +1,45 @@
+/* xterm 6 scrolls its buffer through xterm-scrollable-element. The legacy
+   viewport remains as the optional overview ruler's host. */
+.terminal-emulator .xterm .xterm-viewport {
+  overflow: hidden;
+}
+
+/* xterm keeps its bar revealed while its entire viewport is hovered. Use the
+   actual gutter and scroll activity for visibility, leaving its hit area intact. */
+.terminal-emulator .xterm .xterm-scrollable-element > .scrollbar.vertical {
+  transition: opacity 160ms ease;
+}
+.terminal-emulator .xterm .xterm-scrollable-element > .scrollbar.vertical.visible {
+  opacity: 0;
+}
+.terminal-emulator[data-terminal-scrolling] .xterm .xterm-scrollable-element > .scrollbar.vertical.visible,
+.terminal-emulator[data-scrollbar-pointer] .xterm .xterm-scrollable-element > .scrollbar.vertical.visible:hover,
+.terminal-emulator .xterm .xterm-scrollable-element > .scrollbar.vertical.visible:active {
+  opacity: 1;
+}
+.terminal-emulator[data-scrollbar-suspended] .xterm .xterm-scrollable-element > .scrollbar.vertical.visible {
+  opacity: 0;
+  pointer-events: none;
+  transition: none;
+}
+
+/* Keep xterm's drag target and calculated slider geometry while insetting
+   only the painted thumb. */
+.terminal-emulator .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider {
+  border: 4px solid transparent;
+  border-radius: 8px;
+  background-clip: padding-box;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .terminal-emulator .xterm .xterm-scrollable-element > .scrollbar.vertical {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .terminal-emulator .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider {
+    border-color: Canvas;
+    background: CanvasText;
+  }
+}

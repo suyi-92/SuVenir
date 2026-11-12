@@ -23,6 +23,9 @@ export const terminalThemes: Readonly<Record<TerminalColorScheme, Readonly<IThem
     selectionBackground: "#5c82c744",
     selectionInactiveBackground: "#5c82c726",
     selectionForeground: "#252b35",
+    scrollbarSliderBackground: "#626f8047",
+    scrollbarSliderHoverBackground: "#626f8073",
+    scrollbarSliderActiveBackground: "#626f8094",
     black: "#26313f",
     red: "#b23545",
     green: "#276a43",
@@ -48,6 +51,9 @@ export const terminalThemes: Readonly<Record<TerminalColorScheme, Readonly<IThem
     selectionBackground: "#91b4fa38",
     selectionInactiveBackground: "#91b4fa1c",
     selectionForeground: "#eef2f8",
+    scrollbarSliderBackground: "#a0adbf47",
+    scrollbarSliderHoverBackground: "#a0adbf73",
+    scrollbarSliderActiveBackground: "#a0adbf94",
     black: "#14171c",
     red: "#e58989",
     green: "#8ec599",
@@ -64,5 +70,18 @@ export const terminalThemes: Readonly<Record<TerminalColorScheme, Readonly<IThem
     brightMagenta: "#d3bbf5",
     brightCyan: "#a8dce4",
     brightWhite: "#eef2f8",
+  },
+};
+
+export const inactiveTerminalThemes: Readonly<Record<TerminalColorScheme, Readonly<ITheme>>> = {
+  light: {
+    ...terminalThemes.light,
+    background: "#f1f4f8",
+    foreground: "#454b55",
+  },
+  dark: {
+    ...terminalThemes.dark,
+    background: "#1a1d24",
+    foreground: "#b8bec9",
   },
 };
