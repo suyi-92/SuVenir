@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { Terminal } from "@xterm/xterm";
 import type { Host, SshConfigHost } from "../../src/hosts";
 import { terminalThemes, type TerminalColorScheme } from "../../src/terminal-theme";
@@ -14,11 +14,17 @@ const host: Host = {
 const otherHost: Host = {
   ...host, id: "personalization-other", name: "Other personalization host", address: "192.0.2.152", group: "计算节点",
 };
-const backgroundColors = { light: "rgb(247, 249, 252)", dark: "rgb(20, 23, 28)" };
-const inactiveBackgroundColors = { light: "rgb(241, 244, 248)", dark: "rgb(26, 29, 36)" };
-const inactiveTerminalColors = {
-  light: { background: "#f1f4f8", foreground: "#454b55" },
-  dark: { background: "#1a1d24", foreground: "#b8bec9" },
+const backgroundColors = { light: "rgb(255, 255, 255)", dark: "rgb(23, 25, 29)" };
+const cursorColors = { light: "rgb(54, 95, 157)", dark: "rgb(145, 180, 250)" };
+const commandPanelColors = {
+  light: {
+    background: "rgb(255, 255, 255)", text: "rgb(37, 43, 53)", muted: "rgb(103, 113, 127)",
+    buttonBackground: "rgb(255, 255, 255)", buttonText: "rgb(37, 37, 37)",
+  },
+  dark: {
+    background: "rgb(27, 31, 37)", text: "rgb(237, 240, 245)", muted: "rgb(163, 173, 188)",
+    buttonBackground: "rgb(27, 27, 27)", buttonText: "rgb(237, 237, 237)",
+  },
 };
 type ThemeWindow = Window & {
   __personalizationTerminals: Record<string, Terminal>;
@@ -53,7 +59,7 @@ async function seed(page: Page, options: {
 
 async function openHost(page: Page, name = host.name) {
   await page.getByRole("button", { name: `打开 ${name} 终端`, exact: true }).click();
-  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
+  await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
 }
 
 async function selectColorScheme(page: Page, label: string) {
@@ -70,22 +76,30 @@ async function expectTerminalTheme(page: Page, scheme: TerminalColorScheme, coun
   await expect(page.locator(".terminal-workspace")).toHaveAttribute("data-theme", scheme);
   await expect(page.locator(".terminal-stage")).toHaveCSS("background-color", backgroundColors[scheme]);
   await expect(page.locator(".terminal-emulator")).toHaveCount(count);
-  const expectedThemes = await page.locator(".terminal-emulator").evaluateAll((elements, { active, inactive }) =>
-    elements.map(element => element.closest('.terminal-stage[data-split="true"]')
-      && element.closest('.session-pane[data-primary="false"]') ? inactive : active),
-  { active: terminalThemes[scheme], inactive: { ...terminalThemes[scheme], ...inactiveTerminalColors[scheme] } });
   await expect.poll(() => page.evaluate(() => {
     const terminals = (window as ThemeWindow).__personalizationTerminals;
     return Array.from(document.querySelectorAll(".terminal-emulator"), element =>
       terminals[element.getAttribute("data-session-id")!].options.theme);
-  })).toEqual(expectedThemes);
+  })).toEqual(Array.from({ length: count }, () => terminalThemes[scheme]));
   for (const pane of await page.locator(".session-pane:visible").all()) {
-    const inactive = await pane.evaluate(element => Boolean(element.closest('.terminal-stage[data-split="true"]')
-      && element.closest('.session-pane[data-primary="false"]')));
-    const background = inactive ? inactiveBackgroundColors[scheme] : backgroundColors[scheme];
+    const background = backgroundColors[scheme];
+    await expect(pane).toHaveCSS("background-color", background);
     await expect(pane.locator(".xterm-viewport")).toHaveCSS("background-color", background);
     await expect(pane.locator(".xterm-scrollable-element")).toHaveCSS("background-color", background);
   }
+}
+
+async function expectCommandPanelTheme(panel: Locator, scheme: TerminalColorScheme) {
+  const colors = commandPanelColors[scheme];
+  await expect(panel).toHaveCSS("background-color", colors.background);
+  await expect(panel.locator("header > span")).toHaveCSS("color", colors.text);
+  for (const description of await panel.locator(":scope > p, .command-item p").all()) {
+    await expect(description).toHaveCSS("color", colors.muted);
+  }
+  const command = panel.getByRole("button", { name: "填入命令 ls -la", exact: true });
+  await expect(command).toBeEnabled();
+  await expect(command).toHaveCSS("background-color", colors.buttonBackground);
+  await expect(command).toHaveCSS("color", colors.buttonText);
 }
 
 async function fontSizes(page: Page) {
@@ -96,7 +110,79 @@ async function fontSizes(page: Page) {
   });
 }
 
+async function expectTerminalDropAccent(page: Page, scheme: TerminalColorScheme) {
+  const panes = page.locator(".session-pane:visible");
+  const source = panes.last();
+  const target = panes.first();
+  await source.locator(".pane-heading").hover();
+  const handle = (await source.getByRole("button", { name: /^拖动 / }).boundingBox())!;
+  const bounds = (await target.boundingBox())!;
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + 16, bounds.y + bounds.height / 2, { steps: 12 });
+  const preview = page.locator(".pane-drop-preview");
+  await expect(preview).toHaveAttribute("data-side", "left");
+  await expect(preview).toHaveAttribute("data-valid", "true");
+  await expect(preview).toHaveCSS("color", cursorColors[scheme]);
+  await expect(preview).toHaveCSS("background-color", cursorColors[scheme]);
+  await expect(preview).toHaveCSS("border-top-width", "0px");
+  await expect(preview.locator("span")).toHaveCount(0);
+  const marker = (await preview.boundingBox())!;
+  expect(marker.width).toBe(3);
+  expect(marker.height).toBeLessThanOrEqual(112);
+  expect(marker.x - bounds.x).toBeCloseTo(4, 0);
+  await expect(page.locator(".pane-drag-ghost")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await expect(preview).toHaveCount(0);
+  await expect(source.locator("textarea.xterm-helper-textarea")).toBeFocused();
+}
+
 for (const theme of ["dark", "light"] as const) {
+  test(`the toolbar theme switch and command snippets follow the ${theme} interface independently of the terminal palette`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await seed(page, { theme });
+    const next = theme === "light" ? "dark" : "light";
+    const switchLabel = next === "light" ? "切换浅色模式" : "切换深色模式";
+    const oppositeLabel = theme === "light" ? "切换浅色模式" : "切换深色模式";
+    const topbar = page.locator(".workspace-topbar");
+    const toggle = topbar.getByRole("button", { name: switchLabel, exact: true });
+    await expect(toggle).toBeEnabled();
+    await expect(toggle).not.toHaveAttribute("title");
+    await toggle.hover();
+    await expect(page.getByRole("tooltip")).toHaveText(switchLabel);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    await toggle.focus();
+    await toggle.press("Enter");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", next);
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", next);
+    await topbar.getByRole("button", { name: oppositeLabel, exact: true }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    await topbar.getByRole("button", { name: "应用设置", exact: true }).click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: /^切换[浅深]色模式$/u })).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
+
+    await openHost(page);
+    await selectColorScheme(page, next === "light" ? "浅色" : "深色");
+    await expectTerminalTheme(page, next);
+    await topbar.getByRole("button", { name: "命令片段", exact: true }).click();
+    const panel = page.getByRole("complementary", { name: "命令片段", exact: true });
+    await expect(panel).toBeVisible();
+    await expectCommandPanelTheme(panel, theme);
+    await topbar.getByRole("button", { name: switchLabel, exact: true }).click();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", next);
+    await expect(panel).toBeVisible();
+    await expectCommandPanelTheme(panel, next);
+    await expectTerminalTheme(page, next);
+    expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
+    expect(await sshCalls(page, "ssh_disconnect")).toHaveLength(0);
+    expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+  });
+
   test(`a legacy terminal preference defaults to following the ${theme} interface and updates live`, async ({ page }) => {
     const archive = createWorkspaceDocument(createWorkspace(), [], [], defaultTerminalSettings,
       { connectionsOpen: true, commandsOpen: false });
@@ -110,7 +196,7 @@ for (const theme of ["dark", "light"] as const) {
     await openHost(page);
     await expectTerminalTheme(page, theme);
     const next = theme === "light" ? "dark" : "light";
-    await chooseApplicationAction(page, next === "light" ? "切换浅色模式" : "切换深色模式");
+    await page.getByRole("button", { name: next === "light" ? "切换浅色模式" : "切换深色模式", exact: true }).click();
     await expectTerminalTheme(page, next);
     await expect.poll(() => page.evaluate(key => JSON.parse(localStorage.getItem(key)!).terminalSettings.colorScheme, workspaceKey)).toBe("follow");
     expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
@@ -144,10 +230,12 @@ test("terminal personalization updates visible and background sessions while pre
   await expectTerminalTheme(page, "dark", 3);
   await expect.poll(() => fontSizes(page)).toEqual([15, 14, 16]);
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-  await chooseApplicationAction(page, "切换深色模式");
+  await expectTerminalDropAccent(page, "dark");
+  await page.getByRole("button", { name: "切换深色模式", exact: true }).click();
   await expectTerminalTheme(page, "dark", 3);
   await selectColorScheme(page, "浅色");
   await expectTerminalTheme(page, "light", 3);
+  await expectTerminalDropAccent(page, "light");
   await selectColorScheme(page, "跟随界面（默认）");
   await expectTerminalTheme(page, "dark", 3);
   await expect.poll(() => fontSizes(page)).toEqual([15, 14, 16]);
@@ -238,7 +326,7 @@ for (const theme of ["dark", "light"] as const) {
       await open.press("Enter");
       await expect(home).toHaveCount(0);
       await expect(page.locator('.session-pane[data-primary="true"] textarea.xterm-helper-textarea')).toBeFocused();
-      await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
+      await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
       expect((await sshCalls(page, "ssh_connect"))[0].args.host.sshAlias).toBe(config.alias);
       const close = page.getByRole("button", { name: `关闭 ${config.alias} 会话 1`, exact: true });
       await close.focus();

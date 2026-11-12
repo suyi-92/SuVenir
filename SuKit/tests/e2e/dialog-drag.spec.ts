@@ -24,8 +24,9 @@ async function openCreate(page:Page){
 async function dragHeader(page:Page,dialog:Locator,dx:number,dy:number){
  const header=await bounds(dialog.locator('header').first());
  const x=header.x+Math.min(80,header.width/3),y=header.y+Math.min(30,header.height/2);
- await page.mouse.move(x,y);await page.mouse.down();
- await page.mouse.move(x+dx,y+dy,{steps:8});await page.mouse.up();
+ const draggable=await dialog.getAttribute('data-draggable')==='true';
+ await page.mouse.move(x,y);if(draggable)await expect(dialog.locator('header').first()).toHaveCSS('cursor','default');await page.mouse.down();
+ await page.mouse.move(x+dx,y+dy,{steps:8});if(draggable)await expect(dialog.locator('header').first()).toHaveCSS('cursor','default');await page.mouse.up();
 }
 
 async function expectInsideViewport(page:Page,dialog:Locator){

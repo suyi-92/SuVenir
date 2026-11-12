@@ -354,10 +354,11 @@ test("a running session retains its connection snapshot and new sessions use sav
   await dialog.getByLabel("专用私钥路径", { exact: true }).fill("C:\\fixture-user\\.ssh\\server-specific");
   await save(dialog);
   await showTerminal(page);
-  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("original-user@192.0.2.12:22");
+  expect((await sshCalls(page, "ssh_connect")).find(call => call.args.sessionId === originalId)!.args.host)
+    .toMatchObject({ address: "192.0.2.12", user: "original-user", port: 22 });
   expect((await sshCalls(page, "ssh_connect")).at(-1)!.args.sessionId).toBe(originalId);
   await chooseTerminalAction(page, "打开新的 SSH 会话");
-  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("updated-user@192.0.2.77:2202");
+  await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
   await expect.poll(async () => (await sshCalls(page, "ssh_connect")).at(-1)!.args.host).toMatchObject({
     address: "192.0.2.77", user: "updated-user", port: 2202,
     auth: "dedicated", keyPath: "C:\\fixture-user\\.ssh\\server-specific",
@@ -403,7 +404,7 @@ for (const reconnectFrom of ["details", "overlay"] as const) {
     } else {
       await page.locator(".disconnected-overlay").getByRole("button", { name: "重新连接", exact: true }).click();
     }
-    await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("reconnected-user@192.0.2.88:2222");
+    await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
     const pane = page.getByRole("region", { name: "reconnected-host 终端面板", exact: true });
     await expect.poll(() => pane.locator(".xterm-rows").innerText()).toContain("BUFFER_SURVIVES");
     await expect.poll(async () => (await sshCalls(page, "ssh_connect")).at(-1)!.args.host).toMatchObject({

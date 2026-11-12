@@ -103,7 +103,7 @@ for(const theme of ['light','dark']){
   const before=(await panel.boundingBox())!;
   const drag=async(dx:number,dy:number)=>{
    const header=(await panel.locator('header').boundingBox())!,x=header.x+60,y=header.y+25;
-   await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+dx,y+dy,{steps:6});await page.mouse.up();
+   await page.mouse.move(x,y);await expect(panel.locator('header')).toHaveCSS('cursor','default');await page.mouse.down();await page.mouse.move(x+dx,y+dy,{steps:6});await expect(panel.locator('header')).toHaveCSS('cursor','default');await page.mouse.up();
   };
   await drag(110,60);
   await expect.poll(async()=>Math.round((await panel.boundingBox())!.x-before.x)).toBe(110);

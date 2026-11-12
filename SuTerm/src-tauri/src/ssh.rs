@@ -377,8 +377,60 @@ impl SshSessions {
 #[derive(Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum SshEvent {
-    Data { data: Vec<u8>, sequence: u64 },
-    Status { status: String, message: String },
+    Data {
+        data: Vec<u8>,
+        sequence: u64,
+    },
+    Status {
+        status: String,
+        message: String,
+        #[serde(rename = "windowsPty", skip_serializing_if = "Option::is_none")]
+        windows_pty: Option<WindowsPty>,
+    },
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowsPty {
+    backend: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    build_number: Option<u32>,
+}
+
+fn windows_pty() -> Option<WindowsPty> {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct OsVersionInfo {
+            size: u32,
+            major: u32,
+            minor: u32,
+            build: u32,
+            platform: u32,
+            service_pack: [u16; 128],
+        }
+        #[link(name = "ntdll")]
+        extern "system" {
+            fn RtlGetVersion(version: *mut OsVersionInfo) -> i32;
+        }
+        let mut version = OsVersionInfo {
+            size: std::mem::size_of::<OsVersionInfo>() as u32,
+            major: 0,
+            minor: 0,
+            build: 0,
+            platform: 0,
+            service_pack: [0; 128],
+        };
+        let result = unsafe { RtlGetVersion(&mut version) };
+        Some(WindowsPty {
+            backend: "conpty",
+            build_number: (result >= 0 && version.build > 0).then_some(version.build),
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
 }
 
 fn status(channel: &Channel<SshEvent>, state: &str, message: impl Into<String>) -> bool {
@@ -386,6 +438,7 @@ fn status(channel: &Channel<SshEvent>, state: &str, message: impl Into<String>) 
         .send(SshEvent::Status {
             status: state.to_owned(),
             message: message.into(),
+            windows_pty: None,
         })
         .is_ok()
 }
@@ -821,8 +874,15 @@ fn start_session(
     };
     let registration = running.launch.register(&session);
     let (started_status, started_message) = process_started_status();
-    let channel_failed =
-        registration.is_ok() && !status(&on_event, started_status, started_message);
+    // xterm needs the native PTY resize behavior before any console output is parsed.
+    let channel_failed = registration.is_ok()
+        && on_event
+            .send(SshEvent::Status {
+                status: started_status.to_owned(),
+                message: started_message.to_owned(),
+                windows_pty: windows_pty(),
+            })
+            .is_err();
     let must_stop = registration.is_err() || channel_failed;
     if must_stop {
         session.cancelled.store(true, Ordering::Release);
@@ -1079,6 +1139,35 @@ mod tests {
         #[cfg(not(windows))]
         assert_eq!(state, "connecting");
         assert_ne!(state, "connected");
+    }
+
+    #[test]
+    fn native_pty_metadata_identifies_conpty_and_uses_the_channel_field_name() {
+        let pty = windows_pty();
+        #[cfg(windows)]
+        {
+            let native = pty.as_ref().unwrap();
+            assert_eq!(native.backend, "conpty");
+            assert!(native.build_number.is_some_and(|build| build >= 17763));
+        }
+        #[cfg(not(windows))]
+        assert!(pty.is_none());
+
+        let event = SshEvent::Status {
+            status: "running".to_owned(),
+            message: String::new(),
+            windows_pty: pty,
+        };
+        let tauri::ipc::InvokeResponseBody::Json(json) =
+            tauri::ipc::IpcResponse::body(event).unwrap()
+        else {
+            panic!("status metadata must be serialized as JSON");
+        };
+        assert_eq!(json.contains("\"windowsPty\""), cfg!(windows));
+        assert!(!json.contains("windows_pty"));
+        if cfg!(windows) {
+            assert!(json.contains("\"buildNumber\""));
+        }
     }
 
     #[test]

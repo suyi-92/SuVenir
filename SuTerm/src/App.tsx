@@ -11,13 +11,13 @@ import {
   TextField,
   ThemeProvider,
   ToastProvider,
+  Tooltip,
+  TooltipProvider,
   useToast,
   useTheme,
 } from "@mono-ui/core";
 import {
-  Columns2,
   Command,
-  Rows2,
   Server,
   Terminal,
 } from "lucide-react";
@@ -27,11 +27,12 @@ import { pasteNeedsConfirmation, resolveTerminalShortcut, type TerminalAction } 
 import { ConnectionPanel } from "./ConnectionPanel";
 import { HostHome } from "./HostHome";
 import { WorkspaceTabs } from "./WorkspaceTabs";
-import { PaneActions } from "./PaneActions";
+import { paneDropPositions, PaneDockingGuide, PaneDockingPreview, PaneDragHandle, TabReorderIndicator } from "./PaneDocking";
+import { usePaneDocking } from "./use-pane-docking";
 import { SplitSeparators } from "./SplitSeparators";
 import { WindowTheme } from "./WindowTheme";
 import { SessionManager, type SessionSnapshot } from "./session-runtime";
-import { resolveTerminalColorScheme } from "./terminal-theme";
+import { resolveTerminalColorScheme, terminalThemes } from "./terminal-theme";
 import { createWorkspaceDocument, isTerminalSettings, MAX_RECENT_HOSTS, readWorkspaceStorage, type WorkspaceStorageSnapshot } from "./workspace-storage";
 import { useWorkspaceStorage } from "./use-workspace-storage";
 import {
@@ -39,20 +40,25 @@ import {
   closeWorkspaceSession,
   createWorkspace,
   detachWorkspaceSession,
+  dockWorkspaceTab,
   layoutWorkspaceNode,
   MAX_WORKSPACE_PANE_NUMBER,
+  MAX_WORKSPACE_TABS,
   MIN_PANE_HEIGHT,
   MIN_PANE_WIDTH,
   openWorkspaceTab,
-  pairWorkspaceSessions,
+  moveWorkspaceSession,
   panesInNode,
   resizeWorkspaceSplit,
+  reorderWorkspaceTab,
   selectWorkspaceSession,
   separateWorkspaceTab,
   SPLIT_GAP,
   splitWorkspacePane,
   workspacePanes,
   type SplitDirection,
+  type PaneDropSide,
+  type Workspace,
 } from "./workspace";
 import { getSshEnvironment, isDesktop, isSessionActive, type SshEnvironment, type SshStatus } from "./ssh";
 import { hostStorageKey, mergeConfigHosts, sshCommand, type Host } from "./hosts";
@@ -111,10 +117,12 @@ const snippets = [
 export function App() {
   return (
     <ThemeProvider>
-      <ToastProvider duration={3200}>
-        <WindowTheme />
-        <Workbench />
-      </ToastProvider>
+      <TooltipProvider>
+        <ToastProvider duration={3200}>
+          <WindowTheme />
+          <Workbench />
+        </ToastProvider>
+      </TooltipProvider>
     </ThemeProvider>
   );
 }
@@ -136,7 +144,6 @@ function Workbench() {
   const [replacementHostId, setReplacementHostId] = useState("");
   const stageViewport = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
-  const [paneActionId, setPaneActionId] = useState<string | null>(null);
   const lifecycleGeneration = useRef(0);
   const [search, setSearch] = useState("");
   const [connectionsOpen, setConnectionsOpen] = useState(true);
@@ -144,6 +151,7 @@ function Workbench() {
   const [commandsOpen, setCommandsOpen] = useState(false);
   const commandsTrigger = useRef<HTMLButtonElement>(null);
   const terminalMenuAction = useRef<(() => void) | null>(null);
+  const [terminalMenuOpen, setTerminalMenuOpen] = useState(false);
   const commandPanel = useRef<HTMLElement>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [recentOnly, setRecentOnly] = useState(false);
@@ -211,7 +219,8 @@ function Workbench() {
   const visiblePanes = activeTab ? panesInNode(activeTab.root) : [];
   const activeId = visiblePanes.find(pane => pane.id === activeTab?.activePaneId)?.sessionId ?? null;
   const isSplit = visiblePanes.length > 1;
-  const layout = activeTab ? layoutWorkspaceNode(activeTab.root, stageSize.width, stageSize.height) : null;
+  const layout = activeTab && stageSize.width > 0 && stageSize.height > 0
+    ? layoutWorkspaceNode(activeTab.root, stageSize.width, stageSize.height) : null;
   const activePaneLayout = layout?.panes.find(item => item.pane.sessionId === activeId);
   const active = sessions.find((session) => session.id === activeId) ?? null;
   const terminalColorScheme = resolveTerminalColorScheme(terminalSettings.colorScheme, theme);
@@ -220,9 +229,35 @@ function Workbench() {
   const pasteSession = sessions.find(session => session.id === pasteDraft?.sessionId);
   const pasteAvailable = Boolean(pasteDraft && pasteSession?.attempt === pasteDraft.attempt && pasteSession.enabled
     && pasteSession.status !== "error" && pasteSession.status !== "disconnected");
-  const paneActionSession = sessions.find(session => session.id === paneActionId) ?? null;
-  const paneActionTab = workspace.tabs.find(tab => panesInNode(tab.root).some(pane => pane.sessionId === paneActionId));
-  const paneActionDividers = paneActionTab ? layoutWorkspaceNode(paneActionTab.root, stageSize.width, stageSize.height).dividers : [];
+  const paneDocking = usePaneDocking({
+    activeTabId: workspace.activeTabId,
+    activeSessionId: activeId,
+    layoutVersion: workspace,
+    width: stageSize.width,
+    height: stageSize.height,
+    sessionIds: sessions.map(session => session.id),
+    tabIds: workspace.tabs.map(tab => tab.id),
+    detachError,
+    moveError: (sourceId, targetId, side, splitRatio) => {
+      const result = planPaneMove(sourceId, targetId, side, splitRatio);
+      return typeof result === "string" ? result : null;
+    },
+    tabMoveError: (tabId, targetId, side, splitRatio) => {
+      const result = planTabMove(tabId, targetId, side, splitRatio);
+      return typeof result === "string" ? result : null;
+    },
+    canReorder: (sourceId, targetId, placement) => reorderWorkspaceTab(workspace, sourceId, targetId, placement) !== workspace,
+    onReorder: reorderTab,
+    onDockTab: moveTab,
+    onDetach: detachPane,
+    onMove: movePane,
+    placementRect,
+    onPreviewTab: tabId => setWorkspace(current => current.tabs.some(tab => tab.id === tabId)
+      ? { ...current, activeTabId: tabId } : current),
+    onFocus: focusSession,
+    onFocusTab: focusTabControl,
+    onError: message => toast(message),
+  });
   const activeSessionCount = sessions.filter((session) => isSessionActive(session.status)).length;
   const canDisconnectActive = Boolean(active?.enabled
     && (isSessionActive(active.status) || active.status === "connecting"));
@@ -300,7 +335,6 @@ function Workbench() {
     setTerminalSearchId(null);
     setInputRequest(null);
     setPasteDraft(null);
-    setPaneActionId(null);
     setReplacementId(null);
     pasteGeneration.current++;
     workspaceStorage.reset(snapshot);
@@ -385,7 +419,7 @@ function Workbench() {
     observer.observe(viewport);
     measure();
     return () => observer.disconnect();
-  }, [terminalSearchId]);
+  }, [terminalSearchId, active === null]);
 
   useLayoutEffect(() => {
     // Fit every visible pane after workspace size and split layout changes.
@@ -578,6 +612,14 @@ function Workbench() {
     focusSession(id);
   }
 
+  function focusTabControl(id: string) {
+    scheduleFocus(() => tabButtons.current.get(id)?.focus());
+  }
+
+  function reorderTab(sourceId: string, targetId: string, placement: "before" | "after") {
+    setWorkspace(current => reorderWorkspaceTab(current, sourceId, targetId, placement));
+  }
+
   function closeTab(tabId: string) {
     const tab = workspace.tabs.find(item => item.id === tabId);
     if (!tab) return;
@@ -654,11 +696,21 @@ function Workbench() {
     if (activeId) focusSession(activeId);
   }
 
-  function detachPane(id: string): string | null {
-    const next = detachWorkspaceSession(workspace, id, crypto.randomUUID());
-    if (next === workspace) return workspaceCapacityMessage;
+  function detachError(id: string): string | null {
+    const tab = workspace.tabs.find(item => panesInNode(item.root).some(pane => pane.sessionId === id));
+    if (!tab) return "此面板已关闭。";
+    if (tab.root.type === "pane") return "此面板已经位于独立标签。";
+    return workspace.tabs.length >= MAX_WORKSPACE_TABS ? workspaceCapacityMessage : null;
+  }
+
+  function detachPane(id: string, targetTabId?: string, placement: "before" | "after" = "after"): string | null {
+    const error = detachError(id);
+    if (error) return error;
+    const tabId = crypto.randomUUID();
+    const detached = detachWorkspaceSession(workspace, id, tabId);
+    if (detached === workspace) return workspaceCapacityMessage;
+    const next = targetTabId ? reorderWorkspaceTab(detached, tabId, targetTabId, placement) : detached;
     setConnectionError("");
-    setPaneActionId(null);
     setWorkspace(next);
     closeOverlayCommands();
     focusSession(id);
@@ -667,7 +719,6 @@ function Workbench() {
 
   function closePane(id: string) {
     const next = closeWorkspaceSession(workspace, id);
-    setPaneActionId(null);
     setWorkspace(next);
     sessionManager.close(id);
     const nextTab = activeWorkspaceTab(next);
@@ -679,21 +730,78 @@ function Workbench() {
     }
   }
 
-  function movePane(id: string, targetId: string, direction: SplitDirection): string | null {
-    const moved = pairWorkspaceSessions(workspace, targetId, id, crypto.randomUUID(), direction);
-    if (moved === workspace) return "无法移动面板，目标已关闭或分屏层数已达到工作区存档的容量上限。";
-    const next = selectWorkspaceSession(moved, id);
+  function planPaneMove(id: string, targetId: string, side: PaneDropSide, splitRatio = 0.5): { workspace: Workspace } | string {
+    const next = moveWorkspaceSession(workspace, id, targetId, crypto.randomUUID(), side, splitRatio);
+    if (next === workspace) return "无法移动面板，目标已关闭或分屏层数已达到工作区存档的容量上限。";
     const tab = activeWorkspaceTab(next)!;
     const targetLayout = layoutWorkspaceNode(tab.root, stageSize.width, stageSize.height);
     if (targetLayout.minWidth > stageSize.width || targetLayout.minHeight > stageSize.height) {
       return "目标标签空间不足，请调整方向、收起连接面板或放大窗口。";
     }
+    return { workspace: next };
+  }
+
+  function movePane(id: string, targetId: string, side: PaneDropSide, splitRatio = 0.5): string | null {
+    const next = planPaneMove(id, targetId, side, splitRatio);
+    if (typeof next === "string") return next;
     setConnectionError("");
-    setPaneActionId(null);
-    setWorkspace(next);
+    setWorkspace(next.workspace);
     closeOverlayCommands();
     focusSession(id);
     return null;
+  }
+
+  function planTabMove(tabId: string, targetId: string, side: PaneDropSide, splitRatio = 0.5) {
+    const source = workspace.tabs.find(tab => tab.id === tabId);
+    const next = dockWorkspaceTab(workspace, tabId, targetId, crypto.randomUUID(), side, splitRatio);
+    if (!source || next === workspace) return "此位置无法放置当前标签，请选择其他标签中的面板边缘。";
+    const tab = activeWorkspaceTab(next)!;
+    const nextLayout = layoutWorkspaceNode(tab.root, stageSize.width, stageSize.height);
+    if (nextLayout.minWidth > stageSize.width || nextLayout.minHeight > stageSize.height) {
+      return "目标标签空间不足，请调整方向、收起连接面板或放大窗口。";
+    }
+    const sourcePanes = panesInNode(source.root);
+    return {
+      workspace: next,
+      sessionId: sourcePanes.find(pane => pane.id === source.activePaneId)!.sessionId,
+    };
+  }
+
+  function moveTab(tabId: string, targetId: string, side: PaneDropSide, splitRatio = 0.5): string | null {
+    const next = planTabMove(tabId, targetId, side, splitRatio);
+    if (typeof next === "string") return next;
+    setConnectionError("");
+    setWorkspace(next.workspace);
+    closeOverlayCommands();
+    focusSession(next.sessionId);
+    return null;
+  }
+
+  function placementRect(kind: "pane" | "tab", sourceId: string, targetId: string, side: PaneDropSide, splitRatio: number) {
+    const viewport = stageViewport.current;
+    if (!viewport) return null;
+    const sourceTab = workspace.tabs.find(tab => tab.id === sourceId);
+    const sourceIds = kind === "pane" ? [sourceId] : sourceTab ? panesInNode(sourceTab.root).map(pane => pane.sessionId) : [];
+    const plan = kind === "pane"
+      ? planPaneMove(sourceId, targetId, side, splitRatio)
+      : planTabMove(sourceId, targetId, side, splitRatio);
+    if (typeof plan === "string") return null;
+    const tab = activeWorkspaceTab(plan.workspace)!;
+    // Accepted placements fit the viewport. Old overflow and scroll offsets
+    // disappear on drop, including the space occupied by a horizontal scrollbar.
+    const style = getComputedStyle(viewport);
+    const horizontalScrollbarHeight = Math.max(0, viewport.offsetHeight - viewport.clientHeight
+      - Number.parseFloat(style.borderTopWidth) - Number.parseFloat(style.borderBottomWidth));
+    const nextLayout = layoutWorkspaceNode(tab.root, viewport.clientWidth, viewport.clientHeight + horizontalScrollbarHeight);
+    const placed = nextLayout.panes.filter(item => sourceIds.includes(item.pane.sessionId));
+    if (!placed.length) return null;
+    const left = Math.min(...placed.map(item => item.x));
+    const top = Math.min(...placed.map(item => item.y));
+    const right = Math.max(...placed.map(item => item.x + item.width));
+    const bottom = Math.max(...placed.map(item => item.y + item.height));
+    const bounds = viewport.getBoundingClientRect();
+    return { left: bounds.left + viewport.clientLeft + left, top: bounds.top + viewport.clientTop + top,
+      width: right - left, height: bottom - top };
   }
 
   function openHost(host?: Host) {
@@ -1014,33 +1122,42 @@ function Workbench() {
           buttons={tabButtons}
           onSelect={selectSession}
           onClose={closeTab}
+          draggedTabId={paneDocking.draggedTabId}
+          onDragStart={paneDocking.startTab}
+          onReorder={reorderTab}
+          onFocusTab={focusTabControl}
           newSessionAction={
             <IconButton icon="plus" label="选择主机打开 SSH 会话" size="sm" onClick={() => runTerminalAction("new-session", null)} />
           }
         />
         <div className="workspace-terminal-actions" role="group" aria-label="当前终端操作">
-          <IconButton
-            ref={commandsTrigger}
-            icon="code"
-            label="命令片段"
-            title="命令片段 · 填入常用命令"
-            size="sm"
-            disabled={!active}
-            aria-expanded={commandsOpen}
-            aria-controls="command-panel"
-            onClick={() => setCommandsOpen(value => !value)}
-          />
-          <Button size="sm" variant="ghost" aria-label="左右分屏" title="左右分屏 · Ctrl+Shift+E" disabled={!canSplit("horizontal")}
-            onClick={() => runTerminalAction("split-horizontal", activeId)}>
-            <Columns2 size={16} aria-hidden="true" />
-          </Button>
-          <Button size="sm" variant="ghost" aria-label="上下分屏" title="上下分屏 · Ctrl+Shift+O" disabled={!canSplit("vertical")}
-            onClick={() => runTerminalAction("split-vertical", activeId)}>
-            <Rows2 size={16} aria-hidden="true" />
-          </Button>
+          <Tooltip content="命令片段" side="bottom" disabled={commandsOpen}>
+            <IconButton
+              ref={commandsTrigger}
+              icon="code"
+              label="命令片段"
+              size="sm"
+              disabled={!active}
+              aria-expanded={commandsOpen}
+              aria-controls="command-panel"
+              onClick={() => setCommandsOpen(value => !value)}
+            />
+          </Tooltip>
+          <Tooltip content="左右分屏 · Ctrl+Shift+E" side="bottom">
+            <IconButton icon="columns" label="左右分屏" size="sm" disabled={!canSplit("horizontal")}
+              aria-keyshortcuts="Control+Shift+E" onClick={() => runTerminalAction("split-horizontal", activeId)} />
+          </Tooltip>
+          <Tooltip content="上下分屏 · Ctrl+Shift+O" side="bottom">
+            <IconButton icon="rows" label="上下分屏" size="sm" disabled={!canSplit("vertical")}
+              aria-keyshortcuts="Control+Shift+O" onClick={() => runTerminalAction("split-vertical", activeId)} />
+          </Tooltip>
           <DropdownMenu
-            onOpenChange={open => { if (open) terminalMenuAction.current = null; }}
-            trigger={<IconButton icon="more" label="更多终端操作" title="更多终端操作 · 字号、面板与连接信息" size="sm" disabled={!active}
+            tooltip="更多终端操作"
+            onOpenChange={open => {
+              setTerminalMenuOpen(open);
+              if (open) terminalMenuAction.current = null;
+            }}
+            trigger={<IconButton icon="more" label="更多终端操作" size="sm" disabled={!active}
               onFocus={() => {
                 const action = terminalMenuAction.current;
                 terminalMenuAction.current = null;
@@ -1056,7 +1173,6 @@ function Workbench() {
                   };
                 },
               },
-              { id: "panes", label: active ? `操作 ${active.host.name} 会话 ${active.number}` : "面板操作", icon: "layout", onSelect: () => active && setPaneActionId(active.id) },
               { id: "unsplit", label: "退出分屏", disabled: !isSplit, onSelect: () => { terminalMenuAction.current = separateSplit; } },
               { id: "font-separator", type: "separator" },
               { id: "font-increase", label: "增大终端字号", disabled: !active || active.fontSize >= 24, onSelect: () => runTerminalAction("font-increase", activeId) },
@@ -1065,6 +1181,18 @@ function Workbench() {
               { id: "connection-separator", type: "separator" },
               { id: "details", label: "连接信息", icon: "info", onSelect: () => setDetailsOpen(true) },
               { id: "copy-command", label: "复制 SSH 命令", action: "copy", onSelect: copyConnection },
+              ...(terminalMenuOpen && activeTab ? sessions.filter(session => !visiblePanes.some(pane => pane.sessionId === session.id))
+                .flatMap(target => paneDropPositions.map(({ side, label }) => ({
+                  id: `dock-tab-${target.id}-${side}`,
+                  label: `将当前标签放到 ${target.host.name} 会话 ${target.number} ${label}`,
+                  disabled: typeof planTabMove(activeTab.id, target.id, side) === "string",
+                  onSelect: () => {
+                    terminalMenuAction.current = () => {
+                      const error = moveTab(activeTab.id, target.id, side);
+                      if (error) toast(error);
+                    };
+                  },
+                }))) : []),
               {
                 id: "replace", label: "更换主机", disabled: !active || active.attempt >= 0,
                 onSelect: () => {
@@ -1077,12 +1205,15 @@ function Workbench() {
           />
         </div>
         <div className="workspace-topbar-actions">
+          <Tooltip content={theme === "dark" ? "切换浅色模式" : "切换深色模式"} side="bottom">
+            <IconButton icon={theme === "dark" ? "sun" : "moon"} label={theme === "dark" ? "切换浅色模式" : "切换深色模式"}
+              size="sm" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} />
+          </Tooltip>
           <DropdownMenu
             trigger={<IconButton icon="settings" label="应用设置" size="sm" />}
             items={[
               { id: "terminal", label: "终端设置", icon: "sliders", onSelect: openTerminalSettings },
               { id: "ssh", label: "SSH 设置", icon: "link", onSelect: openSshSettings },
-              { id: "theme", label: theme === "dark" ? "切换浅色模式" : "切换深色模式", icon: theme === "dark" ? "sun" : "moon", onSelect: () => setTheme(theme === "dark" ? "light" : "dark") },
               { id: "help", label: "使用帮助", icon: "info", onSelect: () => setHelpOpen(true) },
             ]}
           />
@@ -1227,6 +1358,7 @@ function Workbench() {
                             className="session-pane"
                             data-primary={session.id === activeId}
                             data-pane-session-id={session.id}
+                            data-pane-number={session.number}
                             hidden={!visible}
                             style={position ? {
                               left: position.x,
@@ -1237,14 +1369,27 @@ function Workbench() {
                             key={session.id}
                             aria-label={`${session.host.name} 终端面板`}
                           >
-                            {isSplit && visible && (
+                            {visible && (
                               <div className="pane-heading">
-                                {!disconnected && connectionStatusView}
+                                <PaneDragHandle
+                                  session={session}
+                                  sessions={sessions}
+                                  dragging={paneDocking.preview?.kind === "pane" && paneDocking.preview.sourceId === session.id}
+                                  detachError={detachError(session.id)}
+                                  moveError={(targetId, side) => {
+                                    const result = planPaneMove(session.id, targetId, side);
+                                    return typeof result === "string" ? result : null;
+                                  }}
+                                  onStart={(event, onTap) => paneDocking.start(event, session.id, onTap)}
+                                  onDetach={() => { const error = detachPane(session.id); if (error) toast(error); }}
+                                  onMove={(targetId, side) => { const error = movePane(session.id, targetId, side); if (error) toast(error); }}
+                                />
+                                {isSplit && !disconnected && connectionStatusView}
                                 <IconButton
-                                  icon="sliders"
-                                  label={`操作 ${session.host.name} 会话 ${session.number}`}
+                                  icon="close"
+                                  label={`关闭 ${session.host.name} 面板 ${session.number}`}
                                   size="sm"
-                                  onClick={() => setPaneActionId(session.id)}
+                                  onClick={() => closePane(session.id)}
                                 />
                               </div>
                             )}
@@ -1254,7 +1399,6 @@ function Workbench() {
                             <TerminalPane
                               runtime={runtime}
                               visible={visible}
-                              active={!isSplit || session.id === activeId}
                               onAction={action => runTerminalAction(action, session.id)}
                               onPaste={text => void requestPaste(session.id, text)}
                               onFocus={() => {
@@ -1267,18 +1411,19 @@ function Workbench() {
                                   : undefined
                               }
                             />
-                            {(!isSplit || disconnected) && connectionStatusView}
+                            {disconnected && connectionStatusView}
                           </section>
                         );
                       })}
                       <SplitSeparators
                         dividers={layout?.dividers ?? []}
                         onResize={(id, ratio) => setWorkspace(current => resizeWorkspaceSplit(current, id, ratio))}
+                        onResizingChange={resizing => sessionManager.setResizing(resizing)}
                       />
                     </div>
                   </div>
                   {commandsOpen && (
-                    <aside id="command-panel" ref={commandPanel} className="command-panel" aria-label="命令片段">
+                    <aside id="command-panel" ref={commandPanel} className="command-panel ui-scroll-area" data-theme={theme} aria-label="命令片段">
                       <header>
                         <span>
                           <Command size={15} aria-hidden="true" />
@@ -1333,17 +1478,12 @@ function Workbench() {
         <pre className="paste-preview">{pasteDraft?.text.slice(0, 12000)}</pre>
         {pasteDraft && pasteDraft.text.length > 12000 && <p className="ssh-hint">预览前 12000 个字符；确认后将粘贴全部 {pasteDraft.text.length} 个字符。</p>}
       </Dialog>
-      <PaneActions
-        session={paneActionSession}
-        sessions={sessions}
-        canDetach={paneActionTab?.root.type === "split"}
-        dividers={paneActionDividers}
-        onResize={(id, ratio) => setWorkspace(current => resizeWorkspaceSplit(current, id, ratio))}
-        onDismiss={() => setPaneActionId(null)}
-        onDetach={detachPane}
-        onClose={closePane}
-        onMove={movePane}
+      <PaneDockingPreview
+        preview={paneDocking.preview}
+        accent={terminalThemes[terminalColorScheme].cursor}
       />
+      <PaneDockingGuide guide={paneDocking.guide} />
+      <TabReorderIndicator target={paneDocking.tabInsertion} />
       <input
         ref={repairInput}
         type="file"
@@ -1770,7 +1910,7 @@ function Workbench() {
             <li>连接面板显示本机配置与 .ssh/config 主机，可搜索和筛选后打开终端。</li>
             <li>按需保存 config 主机到本机，或新建主机并选择通用密钥、专用密钥。</li>
             <li>首次连接核对终端中的主机指纹，按提示确认信任并完成认证。</li>
-            <li>顶部标签切换会话，连接面板可收起。右侧图标打开命令片段、调整分屏，更多菜单提供面板操作与连接信息。</li>
+            <li>顶部标签切换会话，连接面板可收起。面板顶部把手可拖到其他面板边缘或标签栏，右上角关闭对应面板。更多菜单提供字号与连接信息。</li>
             <li>打开命令片段填入命令，或从连接信息编辑主机配置。</li>
           </ol>
           <h3>终端快捷键</h3>

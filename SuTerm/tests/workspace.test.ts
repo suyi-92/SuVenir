@@ -5,23 +5,27 @@ import {
   closeWorkspaceSession,
   createWorkspace,
   detachWorkspaceSession,
+  dockWorkspaceTab,
   layoutWorkspaceNode,
   MIN_PANE_HEIGHT,
   MIN_PANE_WIDTH,
   MAX_WORKSPACE_DEPTH,
   MAX_WORKSPACE_PANES,
   MAX_WORKSPACE_TABS,
+  moveWorkspaceSession,
   openWorkspaceTab,
   pairWorkspaceSessions,
   panesInNode,
   selectWorkspaceSession,
   separateWorkspaceTab,
   resizeWorkspaceSplit,
+  reorderWorkspaceTab,
   SPLIT_GAP,
   splitWorkspacePane,
   workspacePanes,
   workspaceWithinLimits,
   type SplitNode,
+  type PaneDropSide,
   type Workspace,
   type WorkspacePane,
 } from "../src/workspace.ts";
@@ -53,6 +57,31 @@ function assertOwnership(workspace: Workspace) {
   assert.equal(Boolean(activeWorkspaceTab(workspace)), workspace.tabs.length > 0);
 }
 
+test("docking presets retain requested split proportions and session ownership", () => {
+  const workspace = threeTabs();
+  for (const ratio of [0.5, 2 / 3, 1 / 3]) {
+    for (const side of ["left", "right", "top", "bottom"] as const) {
+      const moved = moveWorkspaceSession(workspace, "session-b", "session-a", "preset-pane", side, ratio);
+      assertOwnership(moved);
+      const movedRoot = activeWorkspaceTab(moved)!.root;
+      assert.equal(movedRoot.type, "split");
+      if (movedRoot.type === "split") assert.equal(movedRoot.ratio, ratio);
+      assert.equal(workspacePanes(moved).find(item => item.sessionId === "session-b"), workspacePanes(workspace)[1]);
+
+      const docked = dockWorkspaceTab(workspace, "tab-b", "session-a", "preset-tab", side, ratio);
+      assertOwnership(docked);
+      const dockedRoot = activeWorkspaceTab(docked)!.root;
+      assert.equal(dockedRoot.type, "split");
+      if (dockedRoot.type === "split") assert.equal(dockedRoot.ratio, ratio);
+      assert.deepEqual(new Set(workspacePanes(docked)), new Set(workspacePanes(workspace)));
+    }
+  }
+  for (const invalid of [0, 1, -0.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.equal(moveWorkspaceSession(workspace, "session-b", "session-a", "invalid-pane", "left", invalid), workspace);
+    assert.equal(dockWorkspaceTab(workspace, "tab-b", "session-a", "invalid-tab", "right", invalid), workspace);
+  }
+});
+
 test("opening tabs keeps distinct pane, tab and session identities and rejects duplicate ownership", () => {
   const workspace = threeTabs();
   assertOwnership(workspace);
@@ -67,6 +96,133 @@ test("opening tabs keeps distinct pane, tab and session identities and rejects d
     id: "pane-new", sessionId: "session-new", number: 1,
   }), workspace);
   assert.equal(workspace.tabs.length, 3);
+});
+
+test("reordering tabs preserves complete split trees, selected panes and session identities", () => {
+  let original = splitWorkspacePane(threeTabs(), "session-b", pane("d"), "split-bd", "vertical");
+  original = splitWorkspacePane(original, "session-d", pane("e"), "split-de");
+  original = resizeWorkspaceSplit(original, "split-bd", 0.35);
+  original = selectWorkspaceSession(original, "session-d");
+  const before = workspacePanes(original);
+  const cases = [
+    { source: "a", target: "c", placement: "before", order: ["b", "a", "c"] },
+    { source: "a", target: "c", placement: "after", order: ["b", "c", "a"] },
+    { source: "c", target: "a", placement: "before", order: ["c", "a", "b"] },
+    { source: "c", target: "a", placement: "after", order: ["a", "c", "b"] },
+    { source: "b", target: "a", placement: "before", order: ["b", "a", "c"] },
+    { source: "b", target: "c", placement: "after", order: ["a", "c", "b"] },
+  ] as const;
+  for (const { source, target, placement, order } of cases) {
+    const reordered = reorderWorkspaceTab(original, `tab-${source}`, `tab-${target}`, placement);
+    assertOwnership(reordered);
+    assert.deepEqual(reordered.tabs.map(tab => tab.id), order.map(id => `tab-${id}`));
+    assert.equal(reordered.activeTabId, original.activeTabId);
+    assert.equal(activeWorkspaceTab(reordered)!.activePaneId, "pane-d");
+    for (const tab of original.tabs) assert.equal(reordered.tabs.find(item => item.id === tab.id), tab);
+    assert.deepEqual(new Set(workspacePanes(reordered)), new Set(before));
+  }
+  assert.deepEqual(original.tabs.map(tab => tab.id), ["tab-a", "tab-b", "tab-c"]);
+});
+
+test("tab reordering rejects invalid targets and no-op drops while remaining valid at capacity", () => {
+  const workspace = threeTabs();
+  for (const placement of ["before", "after"] as const) {
+    assert.equal(reorderWorkspaceTab(workspace, "missing", "tab-a", placement), workspace);
+    assert.equal(reorderWorkspaceTab(workspace, "tab-a", "missing", placement), workspace);
+    assert.equal(reorderWorkspaceTab(workspace, "tab-a", "tab-a", placement), workspace);
+  }
+  assert.equal(reorderWorkspaceTab(workspace, "tab-a", "tab-b", "before"), workspace);
+  assert.equal(reorderWorkspaceTab(workspace, "tab-b", "tab-a", "after"), workspace);
+  assert.equal(reorderWorkspaceTab(workspace, "tab-b", "tab-c", "before"), workspace);
+  assert.equal(reorderWorkspaceTab(workspace, "tab-c", "tab-b", "after"), workspace);
+  assert.equal(reorderWorkspaceTab(workspace, "tab-a", "tab-c", "invalid" as "before"), workspace);
+  const empty = createWorkspace();
+  assert.equal(reorderWorkspaceTab(empty, "tab-a", "tab-b", "before"), empty);
+  let full = createWorkspace();
+  for (let index = 0; index < MAX_WORKSPACE_TABS; index++) full = addTab(full, String(index));
+  const reordered = reorderWorkspaceTab(full, `tab-${MAX_WORKSPACE_TABS - 1}`, "tab-0", "before");
+  assertOwnership(reordered);
+  assert.equal(reordered.tabs.length, MAX_WORKSPACE_TABS);
+  assert.equal(reordered.tabs[0], full.tabs[MAX_WORKSPACE_TABS - 1]);
+  assert.equal(reordered.activeTabId, full.activeTabId);
+  assert.equal(workspaceWithinLimits(reordered), true);
+});
+
+test("docking a tab on any pane edge preserves its entire split tree and selected pane", () => {
+  let original = splitWorkspacePane(threeTabs(), "session-b", pane("d"), "split-bd", "vertical");
+  original = splitWorkspacePane(original, "session-d", pane("e"), "split-de");
+  original = resizeWorkspaceSplit(original, "split-bd", 0.35);
+  original = resizeWorkspaceSplit(original, "split-de", 0.65);
+  original = splitWorkspacePane(original, "session-a", pane("f"), "split-af", "vertical");
+  original = selectWorkspaceSession(original, "session-d");
+  const source = original.tabs[1];
+  const targetRoot = original.tabs[0].root;
+  assert.equal(targetRoot.type, "split");
+  if (targetRoot.type !== "split") return;
+  const before = workspacePanes(original);
+  for (const side of ["left", "right", "top", "bottom"] as const) {
+    const docked = dockWorkspaceTab(original, source.id, "session-f", `dock-${side}`, side);
+    assertOwnership(docked);
+    assert.deepEqual(docked.tabs.map(tab => tab.id), ["tab-a", "tab-c"]);
+    assert.equal(docked.activeTabId, "tab-a");
+    assert.equal(activeWorkspaceTab(docked)!.activePaneId, source.activePaneId);
+    assert.equal(docked.tabs[1], original.tabs[2]);
+    assert.deepEqual(new Set(workspacePanes(docked)), new Set(before));
+    const root = docked.tabs[0].root;
+    assert.equal(root.type, "split");
+    if (root.type !== "split") continue;
+    assert.equal(root.id, targetRoot.id);
+    assert.equal(root.ratio, targetRoot.ratio);
+    assert.equal(root.children[0], targetRoot.children[0]);
+    const inserted = root.children[1];
+    assert.equal(inserted.type, "split");
+    if (inserted.type !== "split") continue;
+    assert.equal(inserted.id, `dock-${side}`);
+    assert.equal(inserted.direction, side === "left" || side === "right" ? "horizontal" : "vertical");
+    assert.equal(inserted.ratio, 0.5);
+    const sourceIndex = side === "left" || side === "top" ? 0 : 1;
+    assert.equal(inserted.children[sourceIndex], source.root);
+    assert.equal(inserted.children[1 - sourceIndex], targetRoot.children[1]);
+  }
+  assert.deepEqual(original.tabs.map(tab => tab.id), ["tab-a", "tab-b", "tab-c"]);
+  const simple = threeTabs();
+  const joined = dockWorkspaceTab(simple, "tab-b", "session-a", "dock-leaf", "right");
+  const joinedRoot = activeWorkspaceTab(joined)!.root;
+  assert.equal(joinedRoot.type, "split");
+  if (joinedRoot.type === "split") {
+    assert.equal(joinedRoot.children[0], simple.tabs[0].root);
+    assert.equal(joinedRoot.children[1], simple.tabs[1].root);
+  }
+});
+
+test("tab docking rejects invalid, self-containing and over-depth drops without losing its source", () => {
+  const grouped = splitWorkspacePane(threeTabs(), "session-b", pane("d"), "split-bd");
+  for (const side of ["left", "right", "top", "bottom"] as const) {
+    assert.equal(dockWorkspaceTab(grouped, "missing", "session-a", "dock", side), grouped);
+    assert.equal(dockWorkspaceTab(grouped, "tab-b", "missing", "dock", side), grouped);
+    assert.equal(dockWorkspaceTab(grouped, "tab-b", "session-b", "dock", side), grouped);
+    assert.equal(dockWorkspaceTab(grouped, "tab-b", "session-d", "dock", side), grouped);
+    assert.equal(dockWorkspaceTab(grouped, "tab-b", "session-a", "split-bd", side), grouped);
+    assert.equal(dockWorkspaceTab(grouped, "tab-a", "session-b", "split-bd", side), grouped);
+  }
+  assert.equal(dockWorkspaceTab(grouped, "tab-b", "session-a", "dock", "invalid" as PaneDropSide), grouped);
+  let deep = addTab(createWorkspace(), "deep-0");
+  for (let depth = 1; depth <= MAX_WORKSPACE_DEPTH; depth++) {
+    deep = splitWorkspacePane(deep, `session-deep-${depth - 1}`, pane(`deep-${depth}`), `split-deep-${depth}`);
+  }
+  deep = addTab(deep, "target");
+  for (const side of ["left", "right", "top", "bottom"] as const) {
+    assert.equal(dockWorkspaceTab(deep, "tab-deep-0", "session-target", "dock-source-depth", side), deep);
+    assert.equal(dockWorkspaceTab(deep, "tab-target", `session-deep-${MAX_WORKSPACE_DEPTH}`, "dock-target-depth", side), deep);
+  }
+  const atBoundary = closeWorkspaceSession(deep, `session-deep-${MAX_WORKSPACE_DEPTH}`);
+  const docked = dockWorkspaceTab(atBoundary, "tab-deep-0", "session-target", "dock-boundary", "bottom");
+  assertOwnership(docked);
+  assert.equal(docked.tabs.length, 1);
+  assert.equal(workspaceWithinLimits(docked), true);
+  const root = activeWorkspaceTab(docked)!.root;
+  assert.equal(root.type, "split");
+  if (root.type === "split") assert.equal(root.children[1], atBoundary.tabs[0].root);
 });
 
 test("opening, detaching and separating never exceed the restorable tab limit", () => {
@@ -110,6 +266,9 @@ test("depth limits keep failed pane moves atomic and preserve every existing own
   workspace = addTab(workspace, "move-source");
   const moved = pairWorkspaceSessions(workspace, deepestSession, "session-move-source", "split-move");
   assert.equal(moved, workspace);
+  for (const side of ["left", "right", "top", "bottom"] as const) {
+    assert.equal(moveWorkspaceSession(workspace, "session-move-source", deepestSession, "split-drop", side), workspace);
+  }
   assertOwnership(moved);
   assert.equal(workspacePanes(moved).length, MAX_WORKSPACE_DEPTH + 2);
 });
@@ -131,6 +290,30 @@ test("pairing transfers pane ownership and selecting a split changes focus witho
   const other = selectWorkspaceSession(focused, "session-c");
   const restored = selectWorkspaceSession(other, "session-b");
   assert.equal(activeWorkspaceTab(restored)!.root, root);
+  assert.equal(original.tabs.length, 3);
+  assert.equal(original.tabs[0].root.type, "pane");
+});
+
+test("dropping an existing pane on each side transfers its identity and focuses its destination", () => {
+  const source = { ...pane("source"), number: 7 };
+  const original = addTab(openWorkspaceTab(addTab(createWorkspace(), "target"), "tab-source", source), "other");
+  for (const side of ["left", "right", "top", "bottom"] as const) {
+    const moved = moveWorkspaceSession(original, source.sessionId, "session-target", `drop-${side}`, side);
+    assertOwnership(moved);
+    assert.equal(moved.activeTabId, "tab-target");
+    assert.equal(activeWorkspaceTab(moved)!.activePaneId, source.id);
+    assert.equal(workspacePanes(moved).find(item => item.sessionId === source.sessionId), source);
+    assert.equal(moved.tabs[1], original.tabs[2]);
+    const root = activeWorkspaceTab(moved)!.root;
+    assert.equal(root.type, "split");
+    if (root.type !== "split") continue;
+    assert.equal(root.direction, side === "left" || side === "right" ? "horizontal" : "vertical");
+    assert.equal(root.ratio, 0.5);
+    const expected = side === "left" || side === "top"
+      ? [source.sessionId, "session-target"]
+      : ["session-target", source.sessionId];
+    assert.deepEqual(panesInNode(root).map(item => item.sessionId), expected);
+  }
   assert.equal(original.tabs.length, 3);
   assert.equal(original.tabs[0].root.type, "pane");
 });
@@ -234,6 +417,38 @@ test("moving a pane inside its own nested tab collapses the old branch and prese
   const closed = closeWorkspaceSession(moved, "session-e");
   assertOwnership(closed);
   assert.deepEqual(panesInNode(activeWorkspaceTab(closed)!.root).map(item => item.sessionId), ["session-a", "session-d"]);
+});
+
+test("dragging within a nested tab collapses the source branch and rejects invalid drops atomically", () => {
+  let workspace = splitWorkspacePane(threeTabs(), "session-a", pane("d"), "split-ad");
+  workspace = splitWorkspacePane(workspace, "session-d", pane("e"), "split-de", "vertical");
+  workspace = resizeWorkspaceSplit(workspace, "split-ad", 0.4);
+  const before = workspacePanes(workspace);
+  for (const side of ["left", "right", "top", "bottom"] as const) {
+    const moved = moveWorkspaceSession(workspace, "session-e", "session-a", "split-drop", side);
+    assertOwnership(moved);
+    assert.equal(moved.tabs.length, workspace.tabs.length);
+    assert.deepEqual(new Set(workspacePanes(moved)), new Set(before));
+    assert.equal(moved.tabs[1], workspace.tabs[1]);
+    assert.equal(moved.tabs[2], workspace.tabs[2]);
+    assert.equal(activeWorkspaceTab(moved)!.activePaneId, "pane-e");
+    const root = activeWorkspaceTab(moved)!.root;
+    assert.equal(root.type, "split");
+    if (root.type !== "split") continue;
+    assert.equal(root.id, "split-ad");
+    assert.equal(root.ratio, 0.4);
+    assert.equal(root.children[0].type, "split");
+    assert.equal(root.children[1].type, "pane");
+    const order = side === "left" || side === "top"
+      ? ["session-e", "session-a", "session-d"]
+      : ["session-a", "session-e", "session-d"];
+    assert.deepEqual(panesInNode(root).map(item => item.sessionId), order);
+  }
+  assert.equal(moveWorkspaceSession(workspace, "session-a", "session-a", "unused", "left"), workspace);
+  assert.equal(moveWorkspaceSession(workspace, "missing", "session-a", "unused", "right"), workspace);
+  assert.equal(moveWorkspaceSession(workspace, "session-a", "missing", "unused", "top"), workspace);
+  assert.equal(moveWorkspaceSession(workspace, "session-e", "session-a", "split-de", "left"), workspace);
+  assert.equal(moveWorkspaceSession(workspace, "session-e", "session-a", "unused", "invalid" as PaneDropSide), workspace);
 });
 
 test("detaching only the chosen pane preserves its identity and the remaining split", () => {

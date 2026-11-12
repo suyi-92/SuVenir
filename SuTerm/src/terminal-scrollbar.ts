@@ -67,7 +67,7 @@ export function createTerminalScrollbarVisibility(element: HTMLElement, terminal
     reset();
   };
   const scrolling = terminal.onScroll(reveal);
-  element.addEventListener("wheel", reveal, { passive: true });
+  element.addEventListener("wheel", reveal, { passive: true, capture: true });
   element.addEventListener("pointerenter", rememberPointer);
   element.addEventListener("pointermove", rememberPointer);
   element.addEventListener("pointerdown", startDrag, true);
@@ -89,7 +89,7 @@ export function createTerminalScrollbarVisibility(element: HTMLElement, terminal
       finishDrag();
       reset();
       scrolling.dispose();
-      element.removeEventListener("wheel", reveal);
+      element.removeEventListener("wheel", reveal, true);
       element.removeEventListener("pointerenter", rememberPointer);
       element.removeEventListener("pointermove", rememberPointer);
       element.removeEventListener("pointerdown", startDrag, true);

@@ -1,0 +1,54 @@
+{
+  "source": "Captured from pinned OpenSSH 10.0p2 through native Windows ConPTY using the loopback-only SSH fixture on build 22631. Only the OSC executable title is replaced. CPR, authentication prompt and redraw bytes are preserved.",
+  "windowsPty": {
+    "backend": "conpty",
+    "buildNumber": 22631
+  },
+  "initial": {
+    "cols": 120,
+    "rows": 40,
+    "data": "\u001b[6n\u001b[m\u001b]0;fixture-ssh.exe\u0007\u001b[?25hsynthetic-user@127.0.0.1's password: \u001b[?25l\r\nSYNTHETIC-SHELL-1\r\nLinux preview-host 6.12.0 x86_64 GNU/Linux\u001b[6;1HSHORT_LOGO_LINE_01\r\nSHORT_LOGO_LINE_02\r\nSHORT_LOGO_LINE_03\r\nSHORT_LOGO_LINE_04\r\nSHORT_LOGO_LINE_05\r\nSHORT_LOGO_LINE_06\r\nSHORT_LOGO_LINE_07\u001b[14;1HSYNTHETIC_WELCOME_ONCE\r\nSYNTHETIC_LAST_LOGIN_ONCE\r\nsynthetic1$ \u001b[?25h"
+  },
+  "frames": [
+    {
+      "cols": 120,
+      "rows": 18,
+      "data": "\u001b[?25l\u001b[2;1Hsynthetic-user@127.0.0.1's password:\u001b[K\r\nSYNTHETIC-SHELL-1\u001b[K\r\nLinux preview-host 6.12.0 x86_64 GNU/Linux\u001b[K\r\n\u001b[K\r\nSHORT_LOGO_LINE_01\u001b[K\r\nSHORT_LOGO_LINE_02\u001b[K\r\nSHORT_LOGO_LINE_03\u001b[K\r\nSHORT_LOGO_LINE_04\u001b[K\r\nSHORT_LOGO_LINE_05\u001b[K\r\nSHORT_LOGO_LINE_06\u001b[K\r\nSHORT_LOGO_LINE_07\u001b[K\r\n\u001b[K\r\nSYNTHETIC_WELCOME_ONCE\u001b[K\r\nSYNTHETIC_LAST_LOGIN_ONCE\u001b[K\r\nsynthetic1$\u001b[K\r\n\u001b[K\r\n\u001b[K\u001b[16;13H\u001b[?25h"
+    },
+    {
+      "cols": 120,
+      "rows": 14,
+      "data": "\u001b[?25l\u001b[2;1HLinux preview-host 6.12.0 x86_64 GNU/Linux\u001b[K\r\n\u001b[K\r\nSHORT_LOGO_LINE_01\u001b[K\r\nSHORT_LOGO_LINE_02\u001b[K\r\nSHORT_LOGO_LINE_03\u001b[K\r\nSHORT_LOGO_LINE_04\u001b[K\r\nSHORT_LOGO_LINE_05\u001b[K\r\nSHORT_LOGO_LINE_06\u001b[K\r\nSHORT_LOGO_LINE_07\u001b[K\r\n\u001b[K\r\nSYNTHETIC_WELCOME_ONCE\u001b[K\r\nSYNTHETIC_LAST_LOGIN_ONCE\u001b[K\r\nsynthetic1$\u001b[K\u001b[1C\u001b[?25h"
+    },
+    {
+      "cols": 120,
+      "rows": 22,
+      "data": "\u001b[?25l\u001b[2;1HLinux preview-host 6.12.0 x86_64 GNU/Linux\u001b[K\r\n\u001b[K\r\nSHORT_LOGO_LINE_01\u001b[K\r\nSHORT_LOGO_LINE_02\u001b[K\r\nSHORT_LOGO_LINE_03\u001b[K\r\nSHORT_LOGO_LINE_04\u001b[K\r\nSHORT_LOGO_LINE_05\u001b[K\r\nSHORT_LOGO_LINE_06\u001b[K\r\nSHORT_LOGO_LINE_07\u001b[K\r\n\u001b[K\r\nSYNTHETIC_WELCOME_ONCE\u001b[K\r\nSYNTHETIC_LAST_LOGIN_ONCE\u001b[K\r\nsynthetic1$\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\u001b[14;13H\u001b[?25h"
+    },
+    {
+      "cols": 120,
+      "rows": 17,
+      "data": "\u001b[?25l\u001b[2;1HLinux preview-host 6.12.0 x86_64 GNU/Linux\u001b[K\r\n\u001b[K\r\nSHORT_LOGO_LINE_01\u001b[K\r\nSHORT_LOGO_LINE_02\u001b[K\r\nSHORT_LOGO_LINE_03\u001b[K\r\nSHORT_LOGO_LINE_04\u001b[K\r\nSHORT_LOGO_LINE_05\u001b[K\r\nSHORT_LOGO_LINE_06\u001b[K\r\nSHORT_LOGO_LINE_07\u001b[K\r\n\u001b[K\r\nSYNTHETIC_WELCOME_ONCE\u001b[K\r\nSYNTHETIC_LAST_LOGIN_ONCE\u001b[K\r\nsynthetic1$\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\u001b[14;13H\u001b[?25h"
+    },
+    {
+      "cols": 120,
+      "rows": 25,
+      "data": "\u001b[?25l\u001b[2;1HLinux preview-host 6.12.0 x86_64 GNU/Linux\u001b[K\r\n\u001b[K\r\nSHORT_LOGO_LINE_01\u001b[K\r\nSHORT_LOGO_LINE_02\u001b[K\r\nSHORT_LOGO_LINE_03\u001b[K\r\nSHORT_LOGO_LINE_04\u001b[K\r\nSHORT_LOGO_LINE_05\u001b[K\r\nSHORT_LOGO_LINE_06\u001b[K\r\nSHORT_LOGO_LINE_07\u001b[K\r\n\u001b[K\r\nSYNTHETIC_WELCOME_ONCE\u001b[K\r\nSYNTHETIC_LAST_LOGIN_ONCE\u001b[K\r\nsynthetic1$\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\u001b[14;13H\u001b[?25h"
+    },
+    {
+      "cols": 120,
+      "rows": 12,
+      "data": "\u001b[?25l\u001b[2;1HSHORT_LOGO_LINE_01\u001b[K\r\nSHORT_LOGO_LINE_02\u001b[K\r\nSHORT_LOGO_LINE_03\u001b[K\r\nSHORT_LOGO_LINE_04\u001b[K\r\nSHORT_LOGO_LINE_05\u001b[K\r\nSHORT_LOGO_LINE_06\u001b[K\r\nSHORT_LOGO_LINE_07\u001b[K\r\n\u001b[K\r\nSYNTHETIC_WELCOME_ONCE\u001b[K\r\nSYNTHETIC_LAST_LOGIN_ONCE\u001b[K\r\nsynthetic1$\u001b[K\u001b[1C\u001b[?25h"
+    },
+    {
+      "cols": 120,
+      "rows": 24,
+      "data": "\u001b[?25l\u001b[2;1HSHORT_LOGO_LINE_01\u001b[K\r\nSHORT_LOGO_LINE_02\u001b[K\r\nSHORT_LOGO_LINE_03\u001b[K\r\nSHORT_LOGO_LINE_04\u001b[K\r\nSHORT_LOGO_LINE_05\u001b[K\r\nSHORT_LOGO_LINE_06\u001b[K\r\nSHORT_LOGO_LINE_07\u001b[K\r\n\u001b[K\r\nSYNTHETIC_WELCOME_ONCE\u001b[K\r\nSYNTHETIC_LAST_LOGIN_ONCE\u001b[K\r\nsynthetic1$\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\u001b[12;13H\u001b[?25h"
+    },
+    {
+      "cols": 120,
+      "rows": 18,
+      "data": "\u001b[?25l\u001b[2;1HSHORT_LOGO_LINE_01\u001b[K\r\nSHORT_LOGO_LINE_02\u001b[K\r\nSHORT_LOGO_LINE_03\u001b[K\r\nSHORT_LOGO_LINE_04\u001b[K\r\nSHORT_LOGO_LINE_05\u001b[K\r\nSHORT_LOGO_LINE_06\u001b[K\r\nSHORT_LOGO_LINE_07\u001b[K\r\n\u001b[K\r\nSYNTHETIC_WELCOME_ONCE\u001b[K\r\nSYNTHETIC_LAST_LOGIN_ONCE\u001b[K\r\nsynthetic1$\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\r\n\u001b[K\u001b[12;13H\u001b[?25h"
+    }
+  ]
+}

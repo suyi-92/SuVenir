@@ -5,6 +5,7 @@ export interface WorkspacePane {
 }
 
 export type SplitDirection = "horizontal" | "vertical";
+export type PaneDropSide = "left" | "right" | "top" | "bottom";
 
 export type SplitNode =
   | { type: "pane"; pane: WorkspacePane }
@@ -95,6 +96,24 @@ export function openWorkspaceTab(workspace: Workspace, tabId: string, pane: Work
   return workspaceWithinLimits(next) ? next : workspace;
 }
 
+export function reorderWorkspaceTab(
+  workspace: Workspace,
+  sourceTabId: string,
+  targetTabId: string,
+  placement: "before" | "after",
+): Workspace {
+  if (placement !== "before" && placement !== "after") return workspace;
+  const sourceIndex = workspace.tabs.findIndex(tab => tab.id === sourceTabId);
+  const targetIndex = workspace.tabs.findIndex(tab => tab.id === targetTabId);
+  if (sourceIndex < 0 || targetIndex < 0 || sourceIndex === targetIndex) return workspace;
+  const insertionIndex = targetIndex + (placement === "after" ? 1 : 0) - (sourceIndex < targetIndex ? 1 : 0);
+  if (insertionIndex === sourceIndex) return workspace;
+  const tabs = [...workspace.tabs];
+  const [source] = tabs.splice(sourceIndex, 1);
+  tabs.splice(insertionIndex, 0, source);
+  return { ...workspace, tabs };
+}
+
 export function selectWorkspaceSession(workspace: Workspace, sessionId: string): Workspace {
   const tab = workspace.tabs.find(item => panesInNode(item.root).some(pane => pane.sessionId === sessionId));
   const pane = tab && panesInNode(tab.root).find(item => item.sessionId === sessionId);
@@ -141,19 +160,19 @@ export function closeWorkspaceSession(workspace: Workspace, sessionId: string): 
   };
 }
 
-function splitPane(node: SplitNode, targetId: string, sibling: WorkspacePane, splitId: string, direction: SplitDirection): SplitNode {
+function splitPane(node: SplitNode, targetId: string, sibling: SplitNode, splitId: string, direction: SplitDirection, before: boolean, ratio = 0.5): SplitNode {
   if (node.type === "pane") {
     if (node.pane.id !== targetId) return node;
     return {
       type: "split",
       id: splitId,
       direction,
-      ratio: 0.5,
-      children: [node, { type: "pane", pane: sibling }],
+      ratio,
+      children: before ? [sibling, node] : [node, sibling],
     };
   }
-  const first = splitPane(node.children[0], targetId, sibling, splitId, direction);
-  const second = splitPane(node.children[1], targetId, sibling, splitId, direction);
+  const first = splitPane(node.children[0], targetId, sibling, splitId, direction, before, ratio);
+  const second = splitPane(node.children[1], targetId, sibling, splitId, direction, before, ratio);
   if (first === node.children[0] && second === node.children[1]) return node;
   return { ...node, children: [first, second] };
 }
@@ -163,13 +182,16 @@ function hasSplitId(node: SplitNode, splitId: string): boolean {
     && (node.id === splitId || node.children.some(child => hasSplitId(child, splitId)));
 }
 
-export function splitWorkspacePane(
+function insertWorkspacePane(
   workspace: Workspace,
   targetSessionId: string,
   pane: WorkspacePane,
   splitId: string,
-  direction: SplitDirection = "horizontal",
+  direction: SplitDirection,
+  before: boolean,
+  ratio = 0.5,
 ): Workspace {
+  if (!Number.isFinite(ratio) || ratio <= 0 || ratio >= 1) return workspace;
   const panes = workspacePanes(workspace);
   const target = panes.find(item => item.sessionId === targetSessionId);
   if (!target || panes.some(item => item.id === pane.id || item.sessionId === pane.sessionId)
@@ -179,8 +201,63 @@ export function splitWorkspacePane(
     ...workspace,
     activeTabId: tab.id,
     tabs: workspace.tabs.map(item => item.id === tab.id
-      ? { ...item, root: splitPane(item.root, target.id, pane, splitId, direction), activePaneId: pane.id }
+      ? { ...item, root: splitPane(item.root, target.id, { type: "pane", pane }, splitId, direction, before, ratio), activePaneId: pane.id }
       : item),
+  };
+  return workspaceWithinLimits(next) ? next : workspace;
+}
+
+export function splitWorkspacePane(
+  workspace: Workspace,
+  targetSessionId: string,
+  pane: WorkspacePane,
+  splitId: string,
+  direction: SplitDirection = "horizontal",
+): Workspace {
+  return insertWorkspacePane(workspace, targetSessionId, pane, splitId, direction, false);
+}
+
+export function moveWorkspaceSession(
+  workspace: Workspace,
+  sourceSessionId: string,
+  targetSessionId: string,
+  splitId: string,
+  side: PaneDropSide,
+  ratio = 0.5,
+): Workspace {
+  if (sourceSessionId === targetSessionId || !["left", "right", "top", "bottom"].includes(side)) return workspace;
+  const panes = workspacePanes(workspace);
+  const source = panes.find(pane => pane.sessionId === sourceSessionId);
+  const target = panes.find(pane => pane.sessionId === targetSessionId);
+  if (!source || !target || workspace.tabs.some(tab => hasSplitId(tab.root, splitId))) return workspace;
+  const detached = closeWorkspaceSession(workspace, sourceSessionId);
+  const direction = side === "left" || side === "right" ? "horizontal" : "vertical";
+  const before = side === "left" || side === "top";
+  const moved = insertWorkspacePane(detached, targetSessionId, source, splitId, direction, before, ratio);
+  return moved === detached ? workspace : moved;
+}
+
+export function dockWorkspaceTab(
+  workspace: Workspace,
+  sourceTabId: string,
+  targetSessionId: string,
+  splitId: string,
+  side: PaneDropSide,
+  ratio = 0.5,
+): Workspace {
+  if (!["left", "right", "top", "bottom"].includes(side) || !Number.isFinite(ratio) || ratio <= 0 || ratio >= 1) return workspace;
+  const source = workspace.tabs.find(tab => tab.id === sourceTabId);
+  const target = workspace.tabs.find(tab => panesInNode(tab.root).some(pane => pane.sessionId === targetSessionId));
+  if (!source || !target || source.id === target.id || workspace.tabs.some(tab => hasSplitId(tab.root, splitId))) return workspace;
+  const targetPane = panesInNode(target.root).find(pane => pane.sessionId === targetSessionId)!;
+  const direction = side === "left" || side === "right" ? "horizontal" : "vertical";
+  const before = side === "left" || side === "top";
+  const next: Workspace = {
+    ...workspace,
+    activeTabId: target.id,
+    tabs: workspace.tabs.filter(tab => tab.id !== source.id).map(tab => tab.id === target.id
+      ? { ...tab, root: splitPane(tab.root, targetPane.id, source.root, splitId, direction, before, ratio), activePaneId: source.activePaneId }
+      : tab),
   };
   return workspaceWithinLimits(next) ? next : workspace;
 }
@@ -193,15 +270,9 @@ export function pairWorkspaceSessions(
   splitId: string,
   direction: SplitDirection = "horizontal",
 ): Workspace {
-  if (primaryId === secondaryId) return workspace;
-  const panes = workspacePanes(workspace);
-  const primary = panes.find(pane => pane.sessionId === primaryId);
-  const secondary = panes.find(pane => pane.sessionId === secondaryId);
-  if (!primary || !secondary || workspace.tabs.some(tab => hasSplitId(tab.root, splitId))) return workspace;
-  const detached = closeWorkspaceSession(workspace, secondaryId);
-  const paired = splitWorkspacePane(detached, primaryId, secondary, splitId, direction);
-  if (paired === detached) return workspace;
-  return selectWorkspaceSession(paired, primaryId);
+  const side = direction === "horizontal" ? "right" : "bottom";
+  const paired = moveWorkspaceSession(workspace, secondaryId, primaryId, splitId, side);
+  return paired === workspace ? workspace : selectWorkspaceSession(paired, primaryId);
 }
 
 export function detachWorkspaceSession(workspace: Workspace, sessionId: string, newTabId: string): Workspace {

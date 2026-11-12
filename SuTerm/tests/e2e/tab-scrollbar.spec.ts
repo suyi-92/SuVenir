@@ -11,7 +11,7 @@ async function seed(page: Page) {
   await page.addInitScript(host => localStorage.setItem("suterm.hosts.v1", JSON.stringify([host])), host);
   await page.goto("/");
   await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
-  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
+  await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
 }
 
 test.use({

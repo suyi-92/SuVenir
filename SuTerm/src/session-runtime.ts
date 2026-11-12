@@ -5,7 +5,7 @@ import type { Host } from "./hosts";
 import { ackSsh, connectSsh, disconnectSsh, resizeSsh, writeSsh, type SshStatus } from "./ssh";
 import { normalizeTerminalPaste, resolveTerminalShortcut, type TerminalAction } from "./terminal-actions";
 import { defaultTerminalSettings, type TerminalSettings } from "./workspace-storage";
-import { inactiveTerminalThemes, resolveTerminalColorScheme, terminalThemes, type TerminalColorPreference, type TerminalColorScheme } from "./terminal-theme";
+import { resolveTerminalColorScheme, terminalThemes, type TerminalColorPreference, type TerminalColorScheme } from "./terminal-theme";
 import { createTerminalScrollbarVisibility } from "./terminal-scrollbar";
 
 export interface SessionSnapshot {
@@ -67,6 +67,12 @@ export class SessionRuntime {
   private disposed = false;
   private opened = false;
   private fitFrame = 0;
+  private fitTimer: ReturnType<typeof setTimeout> | undefined;
+  private fitRequestVersion = 0;
+  private fitPendingVersion: number | undefined;
+  private fitDeferred = false;
+  private outputVersion = 0;
+  private resizeSuspended = false;
   private selectionFrame = 0;
   private selecting = false;
   private columnSelection = false;
@@ -79,7 +85,6 @@ export class SessionRuntime {
   private activeSearch: { query: string; options: TerminalSearchOptions } | null = null;
   private defaultFontSize: number;
   private interfaceTheme: TerminalColorScheme;
-  private active = true;
 
   constructor(
     readonly sessionId: string,
@@ -266,16 +271,9 @@ export class SessionRuntime {
     this.applyTheme();
   }
 
-  setActive(active: boolean): void {
-    if (this.disposed || this.active === active) return;
-    this.active = active;
-    this.applyTheme();
-  }
-
   private applyTheme(): void {
     const colorScheme = resolveTerminalColorScheme(this.snapshot.colorScheme, this.interfaceTheme);
-    const palette = this.active ? terminalThemes[colorScheme] : inactiveTerminalThemes[colorScheme];
-    this.terminal.options.theme = { ...palette };
+    this.terminal.options.theme = { ...terminalThemes[colorScheme] };
   }
 
   updateRestoredHost(host: Host): void {
@@ -317,18 +315,55 @@ export class SessionRuntime {
   }
 
   fitToContainer(): void {
-    cancelAnimationFrame(this.fitFrame);
-    if (this.disposed || !this.opened || !this.element.isConnected) return;
+    this.cancelFit();
+    if (this.disposed || this.resizeSuspended || !this.opened || !this.element.isConnected) return;
+    // Coalesce initial layout and adjacent gestures, including fits requested
+    // before the backend's ConPTY metadata arrives. Its repaint is asynchronous.
+    this.fitTimer = setTimeout(() => {
+      this.fitTimer = undefined;
+      this.flushAndFit();
+    }, 100);
+  }
+
+  private flushAndFit(requestVersion = this.fitRequestVersion): void {
+    if (this.disposed || this.resizeSuspended || this.fitPendingVersion === requestVersion) return;
+    this.fitPendingVersion = requestVersion;
+    const outputVersion = this.outputVersion;
+    // xterm 6 writes asynchronously. Parse all previously received VT at its
+    // existing dimensions before fitting, including output received in flight.
+    this.terminal.write("", () => {
+      if (this.fitPendingVersion === requestVersion) this.fitPendingVersion = undefined;
+      if (this.disposed || this.resizeSuspended || requestVersion !== this.fitRequestVersion) return;
+      if (outputVersion !== this.outputVersion) this.flushAndFit(requestVersion);
+      else this.applyFit();
+    });
+  }
+
+  private applyFit(): void {
+    if (this.disposed || this.resizeSuspended || !this.opened || !this.element.isConnected) return;
+    if (this.terminal.options.windowsPty?.backend === "conpty" && this.connection?.resizing) {
+      this.fitDeferred = true;
+      return;
+    }
+    this.fitDeferred = false;
     const bounds = this.element.getBoundingClientRect();
     if (bounds.width <= 0 || bounds.height <= 0) return;
     const { cols, rows } = this.terminal;
     this.fitAddon.fit();
-    // Opening or wrapping the search controls changes the viewport. xterm
-    // clears its selection on resize, so restore the current match afterwards.
-    if (this.activeSearch && (cols !== this.terminal.cols || rows !== this.terminal.rows)) {
+    // xterm clears selection on vertical resize. A surviving selection already
+    // identifies the current match, so searching again would advance it.
+    if (this.activeSearch && !this.terminal.hasSelection()
+      && (cols !== this.terminal.cols || rows !== this.terminal.rows)) {
       this.searchAddon.findNext(this.activeSearch.query, { ...this.activeSearch.options, incremental: true });
     }
     if (this.connection) this.resize(this.connection);
+  }
+
+  setResizing(resizing: boolean): void {
+    if (this.disposed || this.resizeSuspended === resizing) return;
+    this.resizeSuspended = resizing;
+    if (resizing) this.cancelFit();
+    else this.fit();
   }
 
   focus(): void {
@@ -377,7 +412,8 @@ export class SessionRuntime {
     // Keep input disabled until all queued output from the previous connection
     // has parsed. Its asynchronous terminal-query replies must never reach the
     // replacement backend. New output is queued after this reset barrier.
-    this.terminal.write("\u0018\u001b[?1049l\u001b[?1000;1002;1003;1004;1005;1006;1015;1016l\u001b[!p", () => {
+    // DECSC protects a normal-screen cursor from 1049l's unconditional restore.
+    this.terminal.write("\u0018\u001b7\u001b[?1049l\u001b[?1000;1002;1003;1004;1005;1006;1015;1016l\u001b[!p", () => {
       if (!this.isCurrent(connection)) return;
       connection.inputReady = true;
       this.terminal.options.disableStdin = false;
@@ -385,7 +421,8 @@ export class SessionRuntime {
       // can yield to newer keyboard, paste or snippet actions.
       for (const input of connection.pendingInputs.splice(0)) input();
     });
-    this.terminal.writeln(`\r\n[正在连接 ${messageText(host.user)}@${messageText(host.address)}:${host.port}]`);
+    const separator = this.snapshot.attempt === 0 ? "" : "\r\n";
+    this.terminal.writeln(`${separator}[正在连接 ${messageText(host.user)}@${messageText(host.address)}:${host.port}]`);
     connection.started = connectSsh({
       sessionId: connection.backendId,
       host: { ...host },
@@ -395,6 +432,7 @@ export class SessionRuntime {
       onEvent: (event) => {
         if (!this.isCurrent(connection)) return;
         if (event.type === "data") {
+          this.outputVersion++;
           const text = connection.decoder.decode(new Uint8Array(event.data), { stream: true });
           this.terminal.write(text, () => {
             if (!this.isCurrent(connection) || event.sequence === undefined) return;
@@ -404,6 +442,7 @@ export class SessionRuntime {
             });
           });
         } else {
+          if (event.windowsPty) this.terminal.options.windowsPty = { ...event.windowsPty };
           if (event.status === "error" || event.status === "disconnected") {
             const tail = connection.decoder.decode();
             if (tail) this.terminal.write(tail);
@@ -427,13 +466,13 @@ export class SessionRuntime {
       status: "disconnected",
       message: "",
     });
+    this.fit();
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
     this.cancelConnection();
-    cancelAnimationFrame(this.fitFrame);
     cancelAnimationFrame(this.selectionFrame);
     this.observer.disconnect();
     this.element.removeEventListener("focusin", this.onFocus);
@@ -487,6 +526,8 @@ export class SessionRuntime {
   }
 
   private cancelConnection(): void {
+    this.cancelFit();
+    this.fitDeferred = false;
     const connection = this.connection;
     this.connection = null;
     this.terminal.options.disableStdin = true;
@@ -539,11 +580,24 @@ export class SessionRuntime {
       this.fail(connection, error);
     } finally {
       connection.resizing = false;
+      if (this.fitDeferred && this.connection === connection) {
+        this.fitDeferred = false;
+        this.fit();
+      }
     }
   }
 
-  private fit = (): void => {
+  private cancelFit(): void {
+    this.fitRequestVersion++;
     cancelAnimationFrame(this.fitFrame);
+    this.fitFrame = 0;
+    clearTimeout(this.fitTimer);
+    this.fitTimer = undefined;
+  }
+
+  private fit = (): void => {
+    this.cancelFit();
+    if (this.disposed || this.resizeSuspended) return;
     this.fitFrame = requestAnimationFrame(() => this.fitToContainer());
   };
 
@@ -617,6 +671,7 @@ export class SessionManager {
   private readonly listeners = new Set<() => void>();
   private snapshots: readonly SessionSnapshot[] = [];
   private interfaceTheme: TerminalColorScheme;
+  private resizing = false;
 
   constructor(interfaceTheme: TerminalColorScheme = "dark") {
     this.interfaceTheme = interfaceTheme;
@@ -643,6 +698,7 @@ export class SessionManager {
     const existing = this.runtimes.get(sessionId);
     if (existing) return existing;
     const runtime = new SessionRuntime(sessionId, host, commonKeyPath, settings, defaultFontSize, this.interfaceTheme);
+    runtime.setResizing(this.resizing);
     this.runtimes.set(sessionId, runtime);
     this.unsubscribers.set(sessionId, runtime.subscribe(this.publish));
     runtime.reconnect(host, commonKeyPath);
@@ -658,6 +714,7 @@ export class SessionManager {
     const existing = this.runtimes.get(sessionId);
     if (existing) return existing;
     const runtime = new SessionRuntime(sessionId, host, null, settings, defaultFontSize, this.interfaceTheme);
+    runtime.setResizing(this.resizing);
     this.runtimes.set(sessionId, runtime);
     this.unsubscribers.set(sessionId, runtime.subscribe(this.publish));
     this.publish();
@@ -671,6 +728,12 @@ export class SessionManager {
   setInterfaceTheme(theme: TerminalColorScheme): void {
     this.interfaceTheme = theme;
     for (const runtime of this.runtimes.values()) runtime.setInterfaceTheme(theme);
+  }
+
+  setResizing(resizing: boolean): void {
+    if (this.resizing === resizing) return;
+    this.resizing = resizing;
+    for (const runtime of this.runtimes.values()) runtime.setResizing(resizing);
   }
 
   reconnect(sessionId: string, host: Host, commonKeyPath: string | null): void {

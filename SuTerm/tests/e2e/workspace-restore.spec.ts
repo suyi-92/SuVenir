@@ -38,7 +38,7 @@ async function seed(page: Page, raw?: string) {
 
 async function openHost(page: Page, name = host.name) {
   await page.getByRole("button", { name: `打开 ${name} 终端`, exact: true }).click();
-  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
+  await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
 }
 
 async function storedWorkspace(page: Page) {
@@ -178,7 +178,7 @@ test("explicit reconnect uses the current host configuration after layout restor
   await expect(page.locator(".disconnected-overlay")).toBeVisible();
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
   await page.locator(".disconnected-overlay").getByRole("button", { name: "重新连接", exact: true }).click();
-  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
+  await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
   const connection = (await sshCalls(page, "ssh_connect"))[0];
   expect(connection.args.host).toMatchObject(latest);
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
@@ -393,7 +393,7 @@ test("a stale window preserves the newer archive and confirms before replacing i
   await expect(other.locator(".terminal-emulator")).toHaveCount(1);
   expect(await sshCalls(other, "ssh_connect")).toHaveLength(0);
   await other.locator(".disconnected-overlay").getByRole("button", { name: "重新连接", exact: true }).click();
-  await expect(other.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
+  await expect(other.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
 
   await setConnectionPanelOpen(page, false);
   await page.getByRole("button", { name: "左右分屏", exact: true }).click();
@@ -563,12 +563,23 @@ test("capacity failures preserve explicitly reread layout and create no connecti
   await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
   await expect(page.getByText("布局已达到工作区存档的容量上限，请关闭部分标签或减少分屏后重试。", { exact: true })).toBeVisible();
   await chooseTerminalAction(page, "退出分屏");
-  await page.getByRole("button", { name: `操作 ${host.name} 会话 1`, exact: true }).click();
-  const actions = page.getByRole("dialog", { name: "面板操作", exact: true });
-  await actions.getByRole("button", { name: "移至独立标签", exact: true }).click();
-  await expect(actions).toContainText("布局已达到工作区存档的容量上限");
-  await actions.getByRole("button", { name: "关闭", exact: true }).click();
-  expect(await storedWorkspace(page)).toEqual(before);
+  await page.locator('.session-pane[data-pane-number="1"] .pane-heading').hover();
+  await page.getByRole("button", { name: `拖动 ${host.name} 会话 1`, exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: "移至独立标签", exact: true })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  const handle = (await page.getByRole("button", { name: `拖动 ${host.name} 会话 1`, exact: true }).boundingBox())!;
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+  await page.mouse.down();
+  const strip = (await page.locator("[data-pane-tab-strip]").boundingBox())!;
+  await page.mouse.move(strip.x + strip.width - 12, strip.y + strip.height / 2, { steps: 12 });
+  await expect(page.locator(".pane-drop-preview")).toHaveAttribute("data-side", "tab");
+  await expect(page.locator(".pane-drop-preview")).toHaveAttribute("data-valid", "false");
+  await page.mouse.up();
+  await expect(page.locator(".pane-drop-preview")).toHaveCount(0);
+  const expected = structuredClone(before);
+  // A rejected drop restores input focus to its source.
+  expected.workspace.tabs[0].activePaneId = "capacity-pane-0";
+  await expect.poll(() => storedWorkspace(page)).toEqual(expected);
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
   expect(await sshCalls(page, "ssh_disconnect")).toHaveLength(0);
   await expect(page.getByText("工作区保存已暂停", { exact: true })).toHaveCount(0);

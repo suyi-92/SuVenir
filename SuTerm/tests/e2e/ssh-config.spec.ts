@@ -14,7 +14,7 @@ test("config hosts appear automatically and connect by alias without writing hos
   await expect(card.getByText("config", { exact: true })).toBeVisible();
   expect(await page.evaluate(() => localStorage.getItem("suterm.hosts.v1"))).toBeNull();
   await card.getByRole("button", { name: `打开 ${configHost.alias} 终端`, exact: true }).click();
-  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
+  await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
   const connections = await sshCalls(page, "ssh_connect");
   expect(connections.at(-1)!.args.host).toMatchObject({
     id: "ssh-config:config-mesh", sshAlias: configHost.alias, auth: "default",
@@ -73,14 +73,14 @@ test("incomplete static config scans allow saved aliases to open and reconnect t
   await expect.poll(async () => (await sshCalls(page, "ssh_environment")).length).toBe(scans + 1);
   await settings.getByRole("button", { name: "取消", exact: true }).click();
   await page.getByRole("button", { name: `打开 ${saved.name} 终端`, exact: true }).click();
-  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
+  await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
   expect((await sshCalls(page, "ssh_connect"))[0].args.host.sshAlias).toBe(saved.sshAlias);
 
   await page.locator(".xterm-helper-textarea").focus();
   await page.keyboard.press("Control+Shift+R");
   await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(2);
   expect((await sshCalls(page, "ssh_connect"))[1].args.host.sshAlias).toBe(saved.sshAlias);
-  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
+  await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
 });
 
 test("a discovered alias can be saved locally and explicitly switched to manual parameters", async ({ page }) => {
@@ -112,7 +112,7 @@ test("a discovered alias can be saved locally and explicitly switched to manual 
   expect(saved.sshAlias).toBeUndefined();
   expect(saved).toMatchObject({ address: "192.0.2.99", user: "manual-user", port: 2209 });
   await page.getByRole("button", { name: `打开 ${configHost.alias} 终端`, exact: true }).click();
-  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
+  await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
   const connection = (await sshCalls(page, "ssh_connect")).at(-1)!.args.host;
   expect(connection.sshAlias).toBeUndefined();
   expect(connection).toMatchObject({ address: "192.0.2.99", user: "manual-user", port: 2209 });
@@ -124,7 +124,7 @@ for (const theme of ["dark", "light"]) {
     await installSshMock(page, true, [configHost]);
     await page.goto("/");
     if (theme === "light") {
-      await chooseApplicationAction(page, "切换浅色模式");
+      await page.getByRole("button", { name: "切换浅色模式", exact: true }).click();
     }
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await page.getByRole("button", { name: `保存 ${configHost.alias} 到本机`, exact: true }).click();
@@ -140,9 +140,14 @@ for (const theme of ["dark", "light"]) {
     const heading = (await title.boundingBox())!;
 
     await page.mouse.move(heading.x + heading.width / 2, heading.y + heading.height / 2);
+    await expect(title).toHaveCSS("cursor", "default");
+    const rootCursor = await page.evaluate(() => document.documentElement.style.cursor);
     await page.mouse.down();
     await page.mouse.move(heading.x + heading.width / 2 + 120, heading.y + heading.height / 2 + 40, { steps: 8 });
+    await expect(title).toHaveCSS("cursor", "default");
+    expect(await page.evaluate(() => document.documentElement.style.cursor)).toBe(rootCursor);
     await page.mouse.up();
+    await expect(title).toHaveCSS("cursor", "default");
     const moved = (await dialog.boundingBox())!;
     expect(moved.x).toBeCloseTo(original.x + 120, 0);
     expect(moved.y).toBeCloseTo(original.y + 40, 0);
@@ -177,6 +182,6 @@ test("a damaged local archive preserves its bytes while discovered config hosts 
   expect(await page.evaluate(() => localStorage.getItem("suterm.hosts.v1"))).toBe(raw);
   await dialog.getByRole("button", { name: "取消", exact: true }).click();
   await page.getByRole("button", { name: `打开 ${configHost.alias} 终端`, exact: true }).click();
-  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
+  await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
   expect(await page.evaluate(() => localStorage.getItem("suterm.hosts.v1"))).toBe(raw);
 });

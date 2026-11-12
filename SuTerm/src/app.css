@@ -219,9 +219,8 @@ input {
   font: 12px/1.7 var(--ui-mono);
 }
 .terminal-workspace {
-  --terminal-bg: #14171c;
-  --terminal-inactive-bg: #1a1d24;
-  --terminal-text: #d5dbe6;
+  --terminal-bg: #17191d;
+  --terminal-text: #e1e4e9;
   --terminal-border: #343b47;
   --terminal-muted: #a0adbf;
   --terminal-accent: #91b4fa;
@@ -235,9 +234,8 @@ input {
   color: var(--terminal-text);
 }
 .terminal-workspace[data-terminal-theme="light"] {
-  --terminal-bg: #f7f9fc;
-  --terminal-inactive-bg: #f1f4f8;
-  --terminal-text: #252b35;
+  --terminal-bg: #ffffff;
+  --terminal-text: #24282e;
   --terminal-border: #d4dce8;
   --terminal-muted: #626f80;
   --terminal-accent: #365f9d;
@@ -282,15 +280,8 @@ input {
   background: var(--app-selected);
   color: var(--app-text);
 }
-.session-tab[data-active]::after {
-  position: absolute;
-  right: 8px;
-  bottom: 0;
-  left: 8px;
-  height: 2px;
-  background: var(--app-accent);
-  content: "";
-  pointer-events: none;
+.session-tab[data-tab-dragging] {
+  opacity: 0.55;
 }
 .session-tab-trigger {
   display: flex;
@@ -304,11 +295,15 @@ input {
   background: transparent;
   color: inherit;
   text-align: left;
-  cursor: pointer;
+  cursor: default;
+  touch-action: none;
 }
 .session-tab-trigger:focus-visible {
   outline: 2px solid var(--ui-focus);
   outline-offset: -2px;
+}
+.session-tab[data-tab-dragging] .session-tab-trigger:focus-visible {
+  outline: none;
 }
 .session-tab-label {
   display: inline-flex;
@@ -386,10 +381,8 @@ input {
 }
 @media (forced-colors: active) {
   .session-tab[data-active] {
-    border-bottom: 2px solid Highlight;
-  }
-  .session-tab[data-active]::after {
-    display: none;
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
   }
   .session-tab-trigger:focus-visible {
     outline-color: Highlight;
@@ -428,7 +421,7 @@ input {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  padding: 10px 12px 8px;
+  padding: 4px 12px 8px;
   background: var(--terminal-bg);
 }
 .session-pane[hidden] {
@@ -437,21 +430,19 @@ input {
 .terminal-stage[data-split="true"] > .session-pane {
   padding: 0 6px 6px;
 }
-.terminal-stage[data-split="true"] > .session-pane[data-primary="false"] {
-  background: var(--terminal-inactive-bg);
-}
 .pane-heading {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: flex-end;
   flex-shrink: 0;
   gap: 4px;
-  height: 32px;
-  margin-bottom: 2px;
+  height: var(--ui-control-sm);
+  margin-bottom: 0;
   color: var(--terminal-muted);
 }
 @media (forced-colors: active) {
-  .terminal-stage[data-split="true"] > .session-pane[data-primary="false"] {
+  .terminal-stage[data-split="true"] > .session-pane {
     background: Canvas;
   }
   .session-pane:focus-within {
@@ -465,15 +456,27 @@ input {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  opacity: 1;
+  transition: opacity 120ms ease;
+}
+.terminal-stage[data-split="true"] > .session-pane[data-primary="false"] .terminal-emulator {
+  opacity: 0.68;
+}
+@media (prefers-reduced-motion: reduce) {
+  .terminal-emulator {
+    transition: none;
+  }
+}
+@media (forced-colors: active) {
+  .terminal-stage[data-split="true"] > .session-pane[data-primary="false"] .terminal-emulator {
+    opacity: 1;
+  }
 }
 .terminal-emulator .xterm {
   height: 100%;
 }
 .terminal-emulator .xterm .xterm-viewport {
   background: var(--terminal-bg);
-}
-.terminal-stage[data-split="true"] > .session-pane[data-primary="false"] .xterm-viewport {
-  background: var(--terminal-inactive-bg);
 }
 .terminal-connection-status {
   display: grid;
@@ -515,33 +518,13 @@ input {
   justify-content: flex-end;
   gap: 6px;
 }
-.pane-actions,
-.pane-actions form {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-.pane-actions-buttons {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.pane-actions-ratio {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-.pane-actions-ratio-label {
-  margin: 0;
-  color: var(--ui-secondary);
-  font-size: 12px;
-}
 .command-panel {
   width: 248px;
   flex-shrink: 0;
   padding: 13px 18px 20px;
-  border-left: 1px solid #2b313a;
-  background: #1b1f25;
+  border-left: 1px solid var(--app-border);
+  background: var(--app-panel);
+  color: var(--app-text);
   overflow-y: auto;
 }
 .command-panel > header {
@@ -558,7 +541,7 @@ input {
 }
 .command-panel > p,
 .command-item p {
-  color: #a3adbc;
+  color: var(--app-muted);
   font-size: 11px;
   margin: 9px 0 0;
 }

@@ -1,4 +1,4 @@
-﻿# 公共 API 与复用登记
+# 公共 API 与复用登记
 
 ## 基础控件
 
@@ -21,7 +21,7 @@
   默认单行，受限宽度下文字省略，icon 固定尺寸；保留 React children 和完整可访问名称，不裁切按钮焦点。额外说明可用共享 Tooltip，复杂 children 不自动转成字符串。React 19 的 ref 直接透传到真实 button，IconButton/ActionButton 同样支持，可作为 Radix asChild 触发器。
   自 0.4.15 起共享层按当前文档的真实指针/键盘输入区分按钮焦点外观，鼠标操作后的程序回焦保留实际焦点。键盘导航恢复可见焦点环，forced-colors 仍显示系统轮廓。ThemeProvider、TooltipProvider 与 Dialog 焦点会话共用输入跟踪和生命周期清理。
 - ActionButton：action=create|save|delete|cancel|confirm|refresh|copy，label 可改变文案，onClick/type/form 由调用方提供。
-- IconButton：统一 icon 与 label；必须提供可访问名称。公共 `settings` 自 0.4.8 使用中心对称的六齿轮廓，保持原图标名、尺寸、继承颜色和装饰语义。
+- IconButton：统一 icon 与 label；必须提供可访问名称。0.4.19 起 `icon` 支持 `columns`（左右分屏）与 `rows`（上下分屏），采用共享方形尺寸与居中图形。公共 `settings` 自 0.4.8 使用中心对称的六齿轮廓，保持原图标名、尺寸、继承颜色和装饰语义。
   显式方形尺寸随 sm/md 与明确请求的 data-density 变化；Button/IconButton loading 保留原内容占位和可访问名称，不改变宽高。data-list-density=compact 仅调整后代列表的行高/边距，不改变控件规格；UI Lab 的“紧凑列表”使用此范围。
 - TextField/TextArea/SelectField：统一标签、输入外观、描述与校验显示。
   单行字段使用字体的自然行盒，让原生输入区域与 Select 文字保持相同基线；SearchField、NumberField、Combobox、PathField 共用此规则。TextArea 保留多行阅读行高，不加文字位置偏移。
@@ -60,7 +60,7 @@
   组用 aria-labelledby 关联组标题，每项用独立 htmlFor 关联选项；组说明/错误与选项说明各自关联。Tab 进入组的活动项，↑/↓ 移动并选择、跳过禁用项、首尾循环，Space 选择当前项；快速按键和持续按键均保留单次选择。长标签与说明自然换行，不提供页面覆盖皮肤或卡片变体。
   有 name 时只提交选中的可用项原始 value 一次；整组禁用、单项禁用、无匹配项或无 name 不提交。required 要求匹配一个可用选项，包括未指定 name 时；组内使用一个不提交的原生校验输入，避免无名 radio 无法成组、禁用已选项被浏览器算作有效等问题。必填失败聚焦首个可用项。空字符串可以是实际选项值；没有对应选项时表示未选。form 支持外部表单，整组 disabled 不参与校验。
 - Dialog：open/onOpenChange、title/description、children/footer；与 SelectField 一起内部封装 Radix Primitives（MIT），不包含 Radix Themes。
-  公开 `DialogProps`；0.4.10 可选 `size='default'|'wide'`，默认居中宽度 480px，wide 为 800px，均受视口减 40px 限制；仅居中形态生效，不改变 side 的 384px。0.4.17 起可选 `draggable` 默认 true，仅 `placement="center"` 生效，需要固定位置时显式传 `draggable={false}`。按住标题/说明区域可拖动，双击标题区回到中央。抓手限于标题区的非交互内容。位置仅保留本次打开，关闭时保持原位退场，再打开居中；窗口和内容尺寸变化会重新限制到可见边界。拖动保留原字段焦点、选区、草稿及模态键盘操作；指针释放/取消、丢失 capture、窗口失焦、关闭或卸载会结束操作。所有表单和关闭动作仍可直接通过键盘完成。0.4.1 至 0.4.16 的该参数默认 false，固定 0.4.0 不支持。
+  公开 `DialogProps`；0.4.10 可选 `size='default'|'wide'`，默认居中宽度 480px，wide 为 800px，均受视口减 40px 限制；仅居中形态生效，不改变 side 的 384px。0.4.17 起可选 `draggable` 默认 true，仅 `placement="center"` 生效，需要固定位置时显式传 `draggable={false}`。按住标题/说明区域可拖动，双击标题区回到中央。抓手限于标题区的非交互内容。0.4.18 起标题区在悬停和拖动时使用普通箭头。位置仅保留本次打开，关闭时保持原位退场，再打开居中；窗口和内容尺寸变化会重新限制到可见边界。拖动保留原字段焦点、选区、草稿及模态键盘操作；指针释放/取消、丢失 capture、窗口失焦、关闭或卸载会结束操作。所有表单和关闭动作仍可直接通过键盘完成。0.4.1 至 0.4.16 的该参数默认 false，固定 0.4.0 不支持。
   0.4.12 新增 `modal?: boolean`，默认 true。顶层 `modal=false` 为非模态工具：无遮罩、不锁背景/滚动、不困住焦点，点击外部保持打开；只有工具仍拥有焦点时 Escape 请求关闭，关闭按钮始终按受控回调请求，关闭不抢已经进入主区的新焦点。可组合 size/draggable，仍局限当前 Web 视口，不负责原生跨窗口。嵌在实际模态祖先内时继续按模态呈现，以保留父级边界；需要自由操作主区的工具应挂在顶层。
   自 0.4.15 起，鼠标打开正文无可交互控件的普通 Dialog 时，初始焦点落在面板。正文内有可用字段、按钮、链接或其他可聚焦控件时继续选择内部控件。显式 autoFocus 与键盘打开保留既有初始焦点顺序，ConfirmDialog 仍优先取消。只读输入框仍作为可聚焦控件处理。
   SelectField、Combobox 的候选和 DropdownMenu/Popover 的面板展开时，其实际入口保持选中背景，按钮保留选中边框；受控拒绝关闭不提前清状态，关闭后恢复原变体，错误、禁用与键盘焦点优先。
@@ -96,7 +96,7 @@
 
 - [Tabs](components/Tabs.md)：公开 Tabs、TabsProps、TabsItem；必填 `label/value:string|null/onValueChange/items:readonly TabsItem[]`，条目 `{value,label,content,disabled?}`。固定水平、手动激活，左右/Home/End 只移焦，Enter/Space/点击才请求新值；不自动初选或回写，父级拒绝保留原面板。空/重复身份全部排除并诊断，重排按身份处理；无效/null 值无活动内容，disabled 只约束用户导航/激活，有效父值仍显示其面板。
   非活动内容卸载，不提供 keepMounted/forceMount；字段退出 FormData/required，已接受业务值放在调用方。程序切换先卸载取消局部草稿和本库所属 Portal，通过相同呈现归属按旧焦点回新可用标签或有名称局部回退；外部或新内容已获焦点不抢回。纯文字面板可聚焦，标签采用单一 roving Tab 入口与局部横向滚动，TabBar 的导航/筛选用途及换行保持。完整身份、禁用和焦点细节见组件文档。
-- [ConfirmDialog](components/ConfirmDialog.md)：公开 ConfirmDialog/ConfirmDialogProps；受控 `open/onOpenChange/title/description/onConfirm` 必填，可选 `confirmLabel/intent='confirm'|'delete'/busy/error/children/draggable`。0.4.17 新增 `draggable?: boolean`，默认 true，标题/说明区支持拖动及双击居中，显式 false 固定位置，关闭后重新打开复位。复用 Dialog 的拖动与可见边界实现。使用模态 alertdialog 与共享 Dialog 外观、ActionButton；优先聚焦取消，非忙碌取消/Esc 请求关闭，遮罩不关闭，无关闭叉。确认仅调用 onConfirm，不自动关闭、存储或判断成功；父级决定 open，拒绝关闭保持展示。
+- [ConfirmDialog](components/ConfirmDialog.md)：公开 ConfirmDialog/ConfirmDialogProps；受控 `open/onOpenChange/title/description/onConfirm` 必填，可选 `confirmLabel/intent='confirm'|'delete'/busy/error/children/draggable`。0.4.17 新增 `draggable?: boolean`，默认 true，标题/说明区支持拖动及双击居中，显式 false 固定位置，关闭后重新打开复位。复用 Dialog 的拖动与可见边界实现，0.4.18 起标题区在悬停和拖动时使用普通箭头。使用模态 alertdialog 与共享 Dialog 外观、ActionButton；优先聚焦取消，非忙碌取消/Esc 请求关闭，遮罩不关闭，无关闭叉。确认仅调用 onConfirm，不自动关闭、存储或判断成功；父级决定 open，拒绝关闭保持展示。
   调用方开始异步动作前同步占用 busy；busy 阻止重复确认和用户取消/Esc，保留模态焦点，父级仍可关闭/卸载。错误框内持续显示且单次播报，清除、重试、目标身份和迟到结果防护归调用方。菜单入口、存活父 Dialog、Toast 宿主及 Select 模态范围识别 alertdialog；非模态 Popover 保持独立。业务删除及恢复由 App/model 执行，页面持久错误与备份不会因框关闭丢失。
 
 ## 页面模式

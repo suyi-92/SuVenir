@@ -21,10 +21,15 @@ async function openTerminal(page: Page) {
   await page.evaluate(host => localStorage.setItem("suterm.hosts.v1", JSON.stringify([host])), host);
   await page.reload();
   await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
-  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
+  await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
   await setConnectionPanelOpen(page, false);
   const pane = page.locator(".session-pane[data-primary=true] .terminal-emulator");
   await expect(pane.locator("textarea")).toBeVisible();
+  await expect.poll(() => pane.evaluate(element => {
+    const bounds = element.getBoundingClientRect();
+    const screen = element.querySelector(".xterm-screen")!.getBoundingClientRect();
+    return Math.abs(bounds.width - screen.width) < 20 && Math.abs(bounds.height - screen.height) < 30;
+  })).toBe(true);
   return pane;
 }
 
@@ -120,7 +125,7 @@ for (const action of ["close", "reconnect"] as const) {
     } else {
       await pane.locator("textarea").press("Control+Shift+r");
       await expect.poll(() => activeBackendId(page)).not.toBe(sessionId);
-      await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
+      await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
     }
     await releaseWrite(page, sessionId);
     if (action === "reconnect") {

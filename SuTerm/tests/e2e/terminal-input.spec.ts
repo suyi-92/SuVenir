@@ -1,13 +1,25 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { readFileSync } from "node:fs";
 import type { Terminal } from "@xterm/xterm";
+import type { SessionRuntime } from "../../src/session-runtime";
 import { activeBackendId, emitSsh, installSshMock, outputSsh, setConnectionPanelOpen, sshCalls, chooseTerminalAction } from "./ssh-fixture";
 
 const host = {
   id: "terminal-input-host", name: "terminal-host", address: "192.0.2.20",
   port: 22, user: "developer", group: "开发环境", note: "Isolated SSH transport fixture",
 };
+
+const conptyResize = JSON.parse(readFileSync(new URL("../fixtures/conpty-resize.json", import.meta.url), "utf8")) as {
+  windowsPty: { backend: "conpty"; buildNumber: number };
+  initial: { cols: number; rows: number; data: string };
+  frames: Array<{ cols: number; rows: number; data: string }>;
+};
 type TestWindow = Window & {
   __testTerminals: Record<string, Terminal>;
+  __testRuntimes: Record<string, SessionRuntime>;
+  __resizeBarrierCalls?: number;
+  __resizeParserBlocked?: boolean;
+  __releaseResizeParser?: () => void;
   __releaseParsedOutput?: () => void;
   __releaseInputParser?: () => void;
   __inputParserBlocked?: boolean;
@@ -35,7 +47,7 @@ async function openTerminal(page: Page, autoConnect = true, holdConnect = false,
     const open = "terminal.open(element);";
     expect(source).toContain(open);
     await route.fulfill({ response, body: source.replace(open,
-      `${open}\n(globalThis.__testTerminals ??= {})[element.dataset.sessionId] = terminal;`) });
+      `${open}\n(globalThis.__testTerminals ??= {})[element.dataset.sessionId] = terminal;\n(globalThis.__testRuntimes ??= {})[element.dataset.sessionId] = this;`) });
   });
   await page.goto("/");
   await page.evaluate(host => localStorage.setItem("suterm.hosts.v1", JSON.stringify([host])), host);
@@ -47,7 +59,7 @@ async function openTerminal(page: Page, autoConnect = true, holdConnect = false,
   const pane = page.locator(".session-pane[data-primary=true] .terminal-emulator");
   await expect(pane.locator("textarea")).toBeVisible();
   await activeBackendId(page);
-  if (autoConnect) await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
+  if (autoConnect) await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
   return pane;
 }
 
@@ -62,6 +74,55 @@ async function terminalBuffer(pane: Locator) {
 
 async function writes(page: Page, sessionId: string) {
   return (await sshCalls(page, "ssh_write")).filter(call => call.args.sessionId === sessionId).map(call => call.args.data).join("");
+}
+
+async function expectNativeBannerOnce(pane: Locator) {
+  const markers = ["SYNTHETIC_WELCOME_ONCE", "SYNTHETIC_LAST_LOGIN_ONCE", "synthetic1$",
+    ...Array.from({ length: 7 }, (_, index) => `SHORT_LOGO_LINE_${String(index + 1).padStart(2, "0")}`)];
+  await expect.poll(async () => {
+    const { text } = await terminalBuffer(pane);
+    return markers.map(marker => text.split(marker).length - 1);
+  }).toEqual(markers.map(() => 1));
+}
+
+async function openNativeTerminal(page: Page) {
+  await page.setViewportSize({ width: 1600, height: 1100 });
+  const opened = await openTerminal(page, false);
+  const sessionId = await opened.getAttribute("data-session-id");
+  const pane = page.locator(`.terminal-emulator[data-session-id="${sessionId}"]`);
+  const backendId = await activeBackendId(page);
+  await expect.poll(() => pane.evaluate(element => {
+    const bounds = element.getBoundingClientRect();
+    const screen = element.querySelector(".xterm-screen")!.getBoundingClientRect();
+    return Math.abs(bounds.width - screen.width) < 32 && Math.abs(bounds.height - screen.height) < 30;
+  })).toBe(true);
+  expect((await sshCalls(page, "ssh_resize")).filter(call => call.args.sessionId === backendId)
+    .some(call => call.args.cols === 24 && call.args.rows === 2)).toBe(false);
+  const metrics = await pane.evaluate(element => {
+    const terminal = (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!];
+    const screen = element.querySelector(".xterm-screen")!.getBoundingClientRect();
+    return { cellWidth: screen.width / terminal.cols, cellHeight: screen.height / terminal.rows,
+      width: element.getBoundingClientRect().width, height: element.getBoundingClientRect().height, cols: terminal.cols,
+      stageHeight: element.closest(".terminal-stage")!.getBoundingClientRect().height };
+  });
+  // Hold columns at the real native capture's width while the actual split
+  // control changes heights. This keeps every recorded cursor position valid.
+  const width = metrics.width + (conptyResize.initial.cols - metrics.cols) * metrics.cellWidth;
+  await page.addStyleTag({ content: `.terminal-emulator { width: ${width}px !important; min-width: ${width}px !important; max-width: ${width}px !important; }` });
+  const viewport = page.viewportSize()!;
+  const stageHeight = conptyResize.initial.rows * metrics.cellHeight
+    + metrics.stageHeight - metrics.height + metrics.cellHeight / 2;
+  await page.setViewportSize({ width: viewport.width, height: Math.round(viewport.height + stageHeight - metrics.stageHeight) });
+  await expect.poll(async () => {
+    const buffer = await terminalBuffer(pane);
+    return { cols: buffer.cols, rows: buffer.rows };
+  }).toEqual({ cols: conptyResize.initial.cols, rows: conptyResize.initial.rows });
+  await emitSsh(page, backendId, { type: "status", status: "running", windowsPty: conptyResize.windowsPty });
+  expect(await pane.evaluate(element => (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!]
+    .options.windowsPty)).toEqual(conptyResize.windowsPty);
+  await outputSsh(page, backendId, conptyResize.initial.data);
+  await expectNativeBannerOnce(pane);
+  return { pane, backendId, cellHeight: metrics.cellHeight };
 }
 
 async function pasteDuringReconnect(page: Page, pane: Locator, texts: string[]) {
@@ -129,8 +190,8 @@ test("a running SSH process accepts input and snippets and can disconnect before
   const pane = await openTerminal(page, false);
   const backendId = await activeBackendId(page);
   await emitSsh(page, backendId, { type: "status", status: "running" });
-  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("运行中");
-  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).not.toContainText("已连接");
+  await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^运行中/u);
+  await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).not.toHaveAttribute("aria-description", /^已连接/u);
   await expect(page.locator(".session-tabs .session-dot")).toHaveAttribute("data-connected", "true");
   const input = pane.locator("textarea");
   await input.focus();
@@ -378,6 +439,257 @@ test("window resize and splitting send current terminal dimensions to the correc
   await expect.poll(async () => (await sshCalls(page, "ssh_connect")).some(call => call.args.sessionId !== backendId)).toBe(true);
 });
 
+test("resizing two live panes preserves native ConPTY output and commits dimensions after each gesture", async ({ page }) => {
+  const { pane: upper, backendId: upperId, cellHeight } = await openNativeTerminal(page);
+
+  await page.getByRole("button", { name: "上下分屏", exact: true }).click();
+  const lower = page.locator('.session-pane[data-pane-number="2"] .terminal-emulator');
+  await expect(lower).toBeVisible();
+  const lowerId = await activeBackendId(page);
+  await emitSsh(page, lowerId, { type: "status", status: "running", windowsPty: conptyResize.windowsPty });
+  await outputSsh(page, lowerId, conptyResize.initial.data);
+  await expectNativeBannerOnce(lower);
+  await expectNativeBannerOnce(upper);
+  for (const pane of [upper, lower]) {
+    const rows = await pane.evaluate((element, height) => Math.floor(element.clientHeight / height), cellHeight);
+    await expect.poll(async () => (await terminalBuffer(pane)).rows).toBe(rows);
+  }
+  await page.locator(".terminal-emulator").evaluateAll(elements => {
+    (window as any).__nativeResizeNodes = elements.map(element => ({
+      element, pane: element.closest(".session-pane"), xterm: element.querySelector(".xterm"),
+      terminal: (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!],
+    }));
+  });
+
+  const divider = page.getByRole("separator", { name: "上下分屏比例", exact: true });
+  const endings = ["pointerup", "Escape", "blur", "pointercancel", "lostcapture", "buttons0", "hidden", "pointerup"] as const;
+  for (const [index, frame] of conptyResize.frames.entries()) {
+    const before = await terminalBuffer(upper);
+    const lowerBefore = await terminalBuffer(lower);
+    const callsBefore = (await sshCalls(page, "ssh_resize")).filter(call => call.args.sessionId === upperId).length;
+    const bounds = (await divider.boundingBox())!;
+    const layout = await upper.evaluate(element => {
+      const pane = element.closest<HTMLElement>(".session-pane")!;
+      const style = getComputedStyle(pane);
+      const heading = pane.querySelector(".pane-heading")!.getBoundingClientRect();
+      return { top: pane.getBoundingClientRect().top, insets: heading.height + Number.parseFloat(style.paddingTop) + Number.parseFloat(style.paddingBottom) };
+    });
+    const y = layout.top + frame.rows * cellHeight + layout.insets + cellHeight / 2 + 3;
+    const x = bounds.x + bounds.width / 2;
+    await page.mouse.move(x, bounds.y + bounds.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(x, y + cellHeight, { steps: 4 });
+    await page.mouse.move(x, y, { steps: 4 });
+    await expect(divider.locator("..")).toHaveAttribute("data-dragging", "true");
+    expect((await terminalBuffer(upper)).rows).toBe(before.rows);
+    expect((await terminalBuffer(lower)).rows).toBe(lowerBefore.rows);
+    expect((await sshCalls(page, "ssh_resize")).filter(call => call.args.sessionId === upperId)).toHaveLength(callsBefore);
+    if (index === 0) {
+      const acksBefore = (await sshCalls(page, "ssh_ack")).filter(call => call.args.sessionId === upperId).length;
+      await outputSsh(page, upperId, "\u001b]0;resizing-output-active\u0007");
+      await expect.poll(async () => (await sshCalls(page, "ssh_ack")).filter(call => call.args.sessionId === upperId).length)
+        .toBeGreaterThan(acksBefore);
+    }
+
+    const ending = endings[index];
+    if (ending === "Escape") await page.keyboard.press("Escape");
+    if (ending === "blur") await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+    if (ending === "pointercancel") await divider.dispatchEvent("pointercancel", { pointerId: 1, bubbles: true });
+    if (ending === "lostcapture") await divider.evaluate(element => element.releasePointerCapture(1));
+    if (ending === "buttons0") await divider.dispatchEvent("pointermove", { pointerId: 1, buttons: 0, clientX: x, clientY: y, bubbles: true });
+    if (ending === "hidden") await page.evaluate(() => {
+      Object.defineProperty(document, "hidden", { configurable: true, value: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await page.mouse.up();
+    if (ending === "blur") await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    if (ending === "hidden") await page.evaluate(() => { delete (document as unknown as { hidden?: boolean }).hidden; });
+    await expect(divider.locator("..")).not.toHaveAttribute("data-dragging");
+    await expect.poll(async () => (await terminalBuffer(upper)).rows).toBe(frame.rows);
+    await expect.poll(async () => (await sshCalls(page, "ssh_resize"))
+      .filter(call => call.args.sessionId === upperId).slice(callsBefore).map(call => ({ cols: call.args.cols, rows: call.args.rows })))
+      .toEqual([{ cols: frame.cols, rows: frame.rows }]);
+    await outputSsh(page, upperId, frame.data);
+    await expectNativeBannerOnce(upper);
+    await expectNativeBannerOnce(lower);
+  }
+  await divider.evaluate(element => {
+    Object.defineProperty(element, "setPointerCapture", {
+      configurable: true,
+      value: () => { throw new DOMException("Synthetic pointer capture failure", "InvalidStateError"); },
+    });
+  });
+  const captureBounds = (await divider.boundingBox())!;
+  await page.mouse.move(captureBounds.x + captureBounds.width / 2, captureBounds.y + captureBounds.height / 2);
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(divider.locator("..")).not.toHaveAttribute("data-dragging");
+  await expect(page.locator("html")).not.toHaveAttribute("data-split-resizing");
+  await divider.evaluate(element => { delete (element as unknown as { setPointerCapture?: unknown }).setPointerCapture; });
+  const rowsBeforeKeyboard = (await terminalBuffer(upper)).rows;
+  await divider.press("ArrowDown");
+  await expect.poll(async () => (await terminalBuffer(upper)).rows).toBeGreaterThan(rowsBeforeKeyboard);
+  await divider.press("ArrowUp");
+  await expect.poll(async () => (await terminalBuffer(upper)).rows).toBe(rowsBeforeKeyboard);
+  expect(await page.locator(".terminal-emulator").evaluateAll(elements => elements.every((element, index) => {
+    const saved = (window as any).__nativeResizeNodes[index];
+    return element === saved.element && element.closest(".session-pane") === saved.pane
+      && element.querySelector(".xterm") === saved.xterm
+      && (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!] === saved.terminal;
+  }))).toBe(true);
+  await lower.locator("textarea").focus();
+  await page.keyboard.insertText("LOWER_PANE_INPUT_AFTER_RESIZE");
+  expect((await sshCalls(page, "ssh_write")).filter(call => call.args.data === "LOWER_PANE_INPUT_AFTER_RESIZE")
+    .map(call => call.args.sessionId)).toEqual([lowerId]);
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(2);
+  expect(await sshCalls(page, "ssh_disconnect")).toHaveLength(0);
+});
+
+test("adjacent ConPTY split gestures settle into one final character-grid resize", async ({ page }) => {
+  const { pane, backendId, cellHeight } = await openNativeTerminal(page);
+  await page.getByRole("button", { name: "上下分屏", exact: true }).click();
+  const initialRows = await pane.evaluate((element, height) => Math.floor(element.clientHeight / height), cellHeight);
+  await expect.poll(async () => (await terminalBuffer(pane)).rows).toBe(initialRows);
+  const callsBefore = (await sshCalls(page, "ssh_resize")).filter(call => call.args.sessionId === backendId).length;
+  const divider = page.getByRole("separator", { name: "上下分屏比例", exact: true });
+  const clockTime = new Date("2026-01-01T00:00:00Z");
+  await page.clock.install({ time: clockTime });
+  await page.clock.pauseAt(new Date(clockTime.valueOf() + 1000));
+
+  for (const rows of [22, 18]) {
+    const bounds = (await divider.boundingBox())!;
+    const layout = await pane.evaluate(element => {
+      const parent = element.closest<HTMLElement>(".session-pane")!;
+      const style = getComputedStyle(parent);
+      return { top: parent.getBoundingClientRect().top, insets: parent.querySelector(".pane-heading")!.getBoundingClientRect().height
+        + Number.parseFloat(style.paddingTop) + Number.parseFloat(style.paddingBottom) };
+    });
+    const x = bounds.x + bounds.width / 2;
+    const y = layout.top + rows * cellHeight + layout.insets + cellHeight / 2 + 3;
+    await page.mouse.move(x, bounds.y + bounds.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(x, y);
+    await page.mouse.up();
+    await page.clock.runFor(16);
+    expect((await terminalBuffer(pane)).rows).toBe(initialRows);
+    expect((await sshCalls(page, "ssh_resize")).filter(call => call.args.sessionId === backendId)).toHaveLength(callsBefore);
+  }
+  await page.clock.runFor(80);
+  expect((await terminalBuffer(pane)).rows).toBe(initialRows);
+  await page.clock.runFor(40);
+  await expect.poll(async () => (await terminalBuffer(pane)).rows).toBe(18);
+  await page.clock.resume();
+  await expect.poll(async () => (await sshCalls(page, "ssh_resize"))
+    .filter(call => call.args.sessionId === backendId).slice(callsBefore).map(call => ({ cols: call.args.cols, rows: call.args.rows })))
+    .toEqual([{ cols: 120, rows: 18 }]);
+  await outputSsh(page, backendId, conptyResize.frames[0].data);
+  await expectNativeBannerOnce(pane);
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(2);
+  expect(await sshCalls(page, "ssh_disconnect")).toHaveLength(0);
+});
+
+test("a queued native redraw parses before the latest settled fit and an obsolete barrier cannot resize early", async ({ page }) => {
+  const { pane, backendId, cellHeight } = await openNativeTerminal(page);
+  async function fitRows(rows: number) {
+    await pane.evaluate((element, height) => {
+      element.style.flex = "none";
+      element.style.height = `${height}px`;
+      (window as TestWindow).__testRuntimes[element.getAttribute("data-session-id")!].fitToContainer();
+    }, (rows + 0.25) * cellHeight);
+    await expect.poll(async () => (await terminalBuffer(pane)).rows).toBe(rows);
+  }
+  for (const frame of conptyResize.frames.slice(0, 4)) {
+    await fitRows(frame.rows);
+    await outputSsh(page, backendId, frame.data);
+    await expectNativeBannerOnce(pane);
+  }
+  await fitRows(25);
+  await pane.evaluate(element => {
+    const current = window as TestWindow;
+    const terminal = current.__testTerminals[element.getAttribute("data-session-id")!];
+    const originalWrite = terminal.write.bind(terminal);
+    current.__resizeBarrierCalls = 0;
+    terminal.write = (data, callback) => {
+      if (data === "") current.__resizeBarrierCalls!++;
+      originalWrite(data, callback);
+    };
+    const parser = terminal.parser.registerOscHandler(777, () => {
+      parser.dispose();
+      current.__resizeParserBlocked = true;
+      return new Promise<boolean>(resolve => { current.__releaseResizeParser = () => resolve(true); });
+    });
+  });
+  // Hold a genuine 25-row ConPTY repaint in xterm's asynchronous parser while
+  // the container requests 12 rows. Every resize must stay behind that repaint.
+  await outputSsh(page, backendId, "\u001b]777;hold-native-paint\u0007" + conptyResize.frames[4].data);
+  await expect.poll(() => page.evaluate(() => (window as TestWindow).__resizeParserBlocked)).toBe(true);
+  await pane.evaluate((element, height) => {
+    element.style.height = `${height}px`;
+    (window as TestWindow).__testRuntimes[element.getAttribute("data-session-id")!].fitToContainer();
+  }, (12 + 0.25) * cellHeight);
+  await expect.poll(() => page.evaluate(() => (window as TestWindow).__resizeBarrierCalls)).toBeGreaterThan(0);
+  expect((await terminalBuffer(pane)).rows).toBe(25);
+
+  const clockTime = new Date("2026-01-01T00:00:00Z");
+  await page.clock.install({ time: clockTime });
+  await page.clock.pauseAt(new Date(clockTime.valueOf() + 1000));
+  await pane.evaluate(element => {
+    const current = window as TestWindow;
+    const runtime = current.__testRuntimes[element.getAttribute("data-session-id")!];
+    runtime.setResizing(true);
+    runtime.setResizing(false);
+    current.__releaseResizeParser!();
+  });
+  await page.clock.runFor(16);
+  expect((await terminalBuffer(pane)).rows).toBe(25);
+  await page.clock.runFor(80);
+  expect((await terminalBuffer(pane)).rows).toBe(25);
+  await page.clock.runFor(40);
+  await expect.poll(async () => (await terminalBuffer(pane)).rows).toBe(12);
+  await page.clock.resume();
+  await outputSsh(page, backendId, conptyResize.frames[5].data);
+  await expectNativeBannerOnce(pane);
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
+  expect(await sshCalls(page, "ssh_disconnect")).toHaveLength(0);
+});
+
+test("transient layout sizes settle before resizing a terminal that has no PTY metadata yet", async ({ page }) => {
+  const pane = await openTerminal(page, false);
+  const backendId = await activeBackendId(page);
+  await expect.poll(() => pane.evaluate(element => {
+    const bounds = element.getBoundingClientRect();
+    const screen = element.querySelector(".xterm-screen")!.getBoundingClientRect();
+    return Math.abs(bounds.width - screen.width) < 32 && Math.abs(bounds.height - screen.height) < 30;
+  })).toBe(true);
+  expect(await pane.evaluate(element => (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!]
+    .options.windowsPty?.backend)).toBeUndefined();
+  const before = await terminalBuffer(pane);
+  const callsBefore = (await sshCalls(page, "ssh_resize")).filter(call => call.args.sessionId === backendId).length;
+  const originalStyle = await pane.getAttribute("style");
+  const clockTime = new Date("2026-01-01T00:00:00Z");
+  await page.clock.install({ time: clockTime });
+  await page.clock.pauseAt(new Date(clockTime.valueOf() + 1000));
+  await pane.evaluate(element => {
+    Object.assign(element.style, { flex: "none", width: "240px", minWidth: "240px", maxWidth: "240px", height: "140px" });
+    (window as TestWindow).__testRuntimes[element.getAttribute("data-session-id")!].fitToContainer();
+  });
+  await page.clock.runFor(16);
+  expect({ cols: (await terminalBuffer(pane)).cols, rows: (await terminalBuffer(pane)).rows })
+    .toEqual({ cols: before.cols, rows: before.rows });
+  await pane.evaluate((element, style) => {
+    element.setAttribute("style", style!);
+    (window as TestWindow).__testRuntimes[element.getAttribute("data-session-id")!].fitToContainer();
+  }, originalStyle);
+  await page.clock.runFor(16);
+  await page.clock.runFor(80);
+  expect((await sshCalls(page, "ssh_resize")).filter(call => call.args.sessionId === backendId)).toHaveLength(callsBefore);
+  await page.clock.runFor(40);
+  await page.clock.resume();
+  expect({ cols: (await terminalBuffer(pane)).cols, rows: (await terminalBuffer(pane)).rows })
+    .toEqual({ cols: before.cols, rows: before.rows });
+  expect((await sshCalls(page, "ssh_resize")).filter(call => call.args.sessionId === backendId)).toHaveLength(callsBefore);
+});
+
 test("slow PTY resize keeps only the latest dimensions and skips unchanged sizes", async ({ page }) => {
   const pane = await openTerminal(page);
   const backendId = await activeBackendId(page);
@@ -428,7 +740,7 @@ for (const action of ["close", "reconnect"] as const) {
       await pane.locator("textarea").focus();
       await pane.locator("textarea").press("Control+Shift+r");
       await expect.poll(() => activeBackendId(page)).not.toBe(backendId);
-      await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
+      await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
     }
     await page.evaluate(async () => {
       (window as any).__releaseHeldResize();
@@ -450,7 +762,7 @@ test("authentication prompts accept input while the connection is still pending"
   const pane = await openTerminal(page, false);
   const backendId = await activeBackendId(page);
   await outputSsh(page, backendId, "Enter passphrase for key fixture-key: ");
-  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("连接中");
+  await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^连接中/u);
   await expect.poll(async () => (await terminalBuffer(pane)).disabled).toBe(false);
   await pane.locator("textarea").focus();
   await page.keyboard.insertText("synthetic-passphrase");
@@ -458,7 +770,7 @@ test("authentication prompts accept input while the connection is still pending"
   await expect.poll(() => writes(page, backendId)).toContain("synthetic-passphrase\r");
   await expect(page.getByRole("button", { name: "填入命令 ls -la", exact: true })).toHaveCount(0);
   await emitSsh(page, backendId, { type: "status", status: "connected" });
-  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
+  await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
 });
 
 test("disconnect blocks input and reconnect ignores stale channel events while retaining output", async ({ page }) => {
@@ -476,10 +788,28 @@ test("disconnect blocks input and reconnect ignores stale channel events while r
   await emitSsh(page, originalId, { type: "status", status: "error", message: "STALE_FAILURE" });
   await outputSsh(page, originalId, "STALE_REMOTE_OUTPUT");
   await outputSsh(page, newId, "NEW_REMOTE_OUTPUT");
-  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
+  await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
   await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("OUTPUT_BEFORE_RECONNECT");
   await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("NEW_REMOTE_OUTPUT");
   expect((await terminalBuffer(pane)).text).not.toContain("STALE_REMOTE_OUTPUT");
+
+  await outputSsh(page, newId, "\r\nNORMAL_HISTORY_BEFORE_ALT");
+  await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("NORMAL_HISTORY_BEFORE_ALT");
+  await outputSsh(page, newId, "\u001b[?1049h\u001b[2J\u001b[HLOST_ALT_SCREEN\u001b[?1000h\u001b[?1006h\u001b[?2004h");
+  await expect.poll(() => pane.evaluate(element => (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!]
+    .buffer.active.type)).toBe("alternate");
+  await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("LOST_ALT_SCREEN");
+  await pane.locator("textarea").focus();
+  await pane.locator("textarea").press("Control+Shift+r");
+  await expect.poll(() => activeBackendId(page)).not.toBe(newId);
+  await expect.poll(() => pane.evaluate(element => {
+    const terminal = (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!];
+    return { buffer: terminal.buffer.active.type, mouse: terminal.modes.mouseTrackingMode, paste: terminal.modes.bracketedPasteMode };
+  })).toEqual({ buffer: "normal", mouse: "none", paste: false });
+  await expect.poll(async () => (await terminalBuffer(pane)).text)
+    .toMatch(/NORMAL_HISTORY_BEFORE_ALT\n\[正在连接 developer@192\.0\.2\.20:22\]/u);
+  expect((await terminalBuffer(pane)).text).toContain("OUTPUT_BEFORE_RECONNECT");
+  expect((await terminalBuffer(pane)).text).not.toContain("LOST_ALT_SCREEN");
 });
 
 test("closing a terminal tears down its backend session", async ({ page }) => {

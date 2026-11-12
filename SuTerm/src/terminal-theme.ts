@@ -16,13 +16,13 @@ export function resolveTerminalColorScheme(
 
 export const terminalThemes: Readonly<Record<TerminalColorScheme, Readonly<ITheme>>> = {
   light: {
-    background: "#f7f9fc",
-    foreground: "#252b35",
+    background: "#ffffff",
+    foreground: "#24282e",
     cursor: "#365f9d",
-    cursorAccent: "#f7f9fc",
+    cursorAccent: "#ffffff",
     selectionBackground: "#5c82c744",
     selectionInactiveBackground: "#5c82c726",
-    selectionForeground: "#252b35",
+    selectionForeground: "#24282e",
     scrollbarSliderBackground: "#626f8047",
     scrollbarSliderHoverBackground: "#626f8073",
     scrollbarSliderActiveBackground: "#626f8094",
@@ -44,17 +44,17 @@ export const terminalThemes: Readonly<Record<TerminalColorScheme, Readonly<IThem
     brightWhite: "#3e4654",
   },
   dark: {
-    background: "#14171c",
-    foreground: "#d5dbe6",
+    background: "#17191d",
+    foreground: "#e1e4e9",
     cursor: "#91b4fa",
-    cursorAccent: "#14171c",
+    cursorAccent: "#17191d",
     selectionBackground: "#91b4fa38",
     selectionInactiveBackground: "#91b4fa1c",
     selectionForeground: "#eef2f8",
     scrollbarSliderBackground: "#a0adbf47",
     scrollbarSliderHoverBackground: "#a0adbf73",
     scrollbarSliderActiveBackground: "#a0adbf94",
-    black: "#14171c",
+    black: "#17191d",
     red: "#e58989",
     green: "#8ec599",
     yellow: "#d8bb83",
@@ -70,18 +70,5 @@ export const terminalThemes: Readonly<Record<TerminalColorScheme, Readonly<IThem
     brightMagenta: "#d3bbf5",
     brightCyan: "#a8dce4",
     brightWhite: "#eef2f8",
-  },
-};
-
-export const inactiveTerminalThemes: Readonly<Record<TerminalColorScheme, Readonly<ITheme>>> = {
-  light: {
-    ...terminalThemes.light,
-    background: "#f1f4f8",
-    foreground: "#454b55",
-  },
-  dark: {
-    ...terminalThemes.dark,
-    background: "#1a1d24",
-    foreground: "#b8bec9",
   },
 };

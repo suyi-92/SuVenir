@@ -1,6 +1,26 @@
 ﻿# 当前验证状态
 
-## 2026-11-11 · 默认弹窗拖动与 SuTerm 接入（最新实际执行）
+## 2026-11-12 · 公共分屏图标（最新实际执行）
+
+0.4.19 新增 `columns` 与 `rows` 公共图标，供消费项目通过 IconButton 使用统一的方形按钮和居中图形。
+
+- 正式 `ui:release` 退出 0，严格 UI 归属、类型检查、Node 152/152、组件构建和打包均通过。归档 SHA-256 为 `fb6a5ebb7d4c2aa7d1719f01a17c1a2bd788cc9bb9fb83e85bc866abea8c06b6`。
+- UI Lab 的现有图标展示已纳入两个新图标，并由实际数组计算数量。隔离浏览器明暗两主题均显示全部 30 个图标，两个新图形在 24×24 viewBox 中的绘制中心均为 12×12。截图和布局数据位于 `.local/toolbar-icons/`。
+- 正式 `desktop:build` 退出 0，EXE SHA-256 为 `a1b54628725e5336e6e21085a55df9dd3cd11d98086074f36c77dc9ccd3431bb`，NSIS 为 `cd2d45de1bf57f4a18acb26d6c8ed0901c2dca1dff899a2f67a0b9c32be1e86c`。构建报告已有大 chunk、STATIC_VCRUNTIME 弃用及 NSIS bundle-type 警告，完整日志为 `.local/toolbar-icons/desktop-build-final.log`。
+
+本轮共享层检查覆盖包构建、隔离浏览器与正式桌面构建，安装和签名验收待单独执行。消费应用的实际接入结果由对应工程交付记录说明。
+
+## 2026-11-12 · 弹窗普通箭头（历史实际执行）
+
+0.4.18 将 Dialog 与 ConfirmDialog 可拖动标题区的悬停及移动指针统一为普通箭头，新固定归档供消费项目显式升级。
+
+- 正式 `ui:release` 门禁通过，包含严格 UI 归属、类型检查、Node 152/152、组件构建及包内规范链接核对。归档 SHA-256 为 `d64b1fa2fd3807f3e1c7ac14e6352bb245bc7948e78733afd8de608f46c2ff27`。
+- Dialog 与 ConfirmDialog 定向浏览器回归 36/36 通过，覆盖明暗主题的标题悬停、实际拖动、草稿焦点、边界、重开、取消和固定/侧层组合。首轮新增指针断言也套到了不可拖动标题，其计算值为 auto，修正测试作用范围后完整专项通过。
+- 正式 `desktop:build` 退出 0，EXE SHA-256 为 `c5b4c534b7fa71880f084d32eea6b73a86088209369a06c1f2acb1ac13f816ab`，NSIS 为 `7ee7e2f16ec6cb60d0f7a90255022d849cc94bd5f329b49fe762cdb4d83c9e38`。构建仍报告已有大 chunk、STATIC_VCRUNTIME 弃用及 NSIS bundle-type 警告。
+
+日志位于 `.local/dialog-arrow/`。本轮验证范围为隔离浏览器与正式桌面构建，Windows 原生拖动、DPI、安装卸载及签名验收待单独执行。
+
+## 2026-11-11 · 默认弹窗拖动与 SuTerm 接入（历史实际执行）
 
 0.4.17 将居中 Dialog 的标题拖动默认开启，ConfirmDialog 复用同一实现并默认开启，两者支持 `draggable={false}`。同版纳入此前 Unreleased 的菜单工具窗焦点交接与外部表单生命周期修复。SuTerm 已通过正式升级脚本、安装及身份核对接入新固定包，截图中的“保存 config 主机”直接使用共享默认值。
 

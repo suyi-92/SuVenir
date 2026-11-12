@@ -1,4 +1,4 @@
-import { useEffect, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
 import { IconButton } from "@mono-ui/core";
 import { isSessionActive, type SshStatus } from "./ssh";
 
@@ -19,16 +19,37 @@ interface WorkspaceTabsProps {
   buttons: RefObject<Map<string, HTMLButtonElement>>;
   onSelect: (sessionId: string) => void;
   onClose: (tabId: string) => void;
+  draggedTabId: string | null;
+  onDragStart: (event: PointerEvent<HTMLButtonElement>, tabId: string, onTap: () => void) => void;
+  onReorder: (sourceId: string, targetId: string, placement: "before" | "after") => void;
+  onFocusTab: (tabId: string) => void;
   newSessionAction?: ReactNode;
 }
 
-export function WorkspaceTabs({ tabs, activeTabId, buttons, onSelect, onClose, newSessionAction }: WorkspaceTabsProps) {
+export function WorkspaceTabs({ tabs, activeTabId, buttons, onSelect, onClose, draggedTabId, onDragStart, onReorder, onFocusTab, newSessionAction }: WorkspaceTabsProps) {
   const [hoveredCloseId, setHoveredCloseId] = useState<string | null>(null);
+  const latest = useRef({ tabs, onSelect });
+  latest.current = { tabs, onSelect };
   useEffect(() => {
     if (activeTabId) buttons.current.get(activeTabId)?.closest(".session-tab")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [activeTabId, buttons]);
 
+  function selectTab(tabId: string) {
+    const tab = latest.current.tabs.find(item => item.id === tabId);
+    if (tab) latest.current.onSelect(tab.sessionId);
+  }
+
   function navigate(event: KeyboardEvent, index: number) {
+    if (event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey
+      && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+      event.preventDefault();
+      const target = tabs[index + (event.key === "ArrowLeft" ? -1 : 1)];
+      if (target) {
+        onReorder(tabs[index].id, target.id, event.key === "ArrowLeft" ? "before" : "after");
+        onFocusTab(tabs[index].id);
+      }
+      return;
+    }
     let target: number;
     switch (event.key) {
       case "ArrowLeft": target = (index + tabs.length - 1) % tabs.length; break;
@@ -42,26 +63,29 @@ export function WorkspaceTabs({ tabs, activeTabId, buttons, onSelect, onClose, n
   }
 
   return (
-    <div className="workspace-tab-strip">
+    <div className="workspace-tab-strip" data-pane-tab-strip="">
       <nav className="session-tabs" aria-label="切换终端会话">
         {tabs.map((tab, index) => {
           const status = tab.restored ? "waiting" : tab.status;
           const statusLabel = tab.restored ? "等待连接" : tab.statusLabel;
           return (
-            <div className="session-tab" data-active={tab.id === activeTabId || undefined} key={tab.id}>
+            <div className="session-tab" data-active={tab.id === activeTabId || undefined} data-dock-tab-id={tab.id}
+              data-tab-dragging={tab.id === draggedTabId || undefined} key={tab.id}>
               <button
                 className="session-tab-trigger"
                 type="button"
                 aria-pressed={tab.id === activeTabId}
                 aria-label={`切换到 ${tab.name} 会话 ${tab.number}`}
                 aria-description={`${statusLabel}${tab.count > 1 ? `，${tab.count} 个分屏面板` : ""}`}
+                aria-keyshortcuts="Control+Shift+ArrowLeft Control+Shift+ArrowRight"
                 ref={node => {
                   if (node) buttons.current.set(tab.id, node);
                   else buttons.current.delete(tab.id);
                 }}
                 onFocus={event => event.currentTarget.closest(".session-tab")?.scrollIntoView({ block: "nearest", inline: "nearest" })}
                 onKeyDown={event => navigate(event, index)}
-                onClick={() => onSelect(tab.sessionId)}
+                onPointerDown={event => onDragStart(event, tab.id, () => selectTab(tab.id))}
+                onClick={event => { if (event.detail === 0) selectTab(tab.id); }}
               >
                 <span className="session-tab-label">
                   <span className="session-dot" data-status={status} data-connected={isSessionActive(tab.status)} aria-hidden="true" />

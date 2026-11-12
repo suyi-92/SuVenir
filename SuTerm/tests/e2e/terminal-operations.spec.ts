@@ -52,9 +52,14 @@ async function openTerminal(page: Page) {
   });
   await page.goto("/");
   await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
-  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
+  await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
   await setConnectionPanelOpen(page, false);
   const pane = page.locator(".terminal-emulator").first();
+  await expect.poll(() => pane.evaluate(element => {
+    const bounds = element.getBoundingClientRect();
+    const screen = element.querySelector(".xterm-screen")!.getBoundingClientRect();
+    return Math.abs(bounds.width - screen.width) < 20 && Math.abs(bounds.height - screen.height) < 30;
+  })).toBe(true);
   const id = await pane.getAttribute("data-session-id");
   return { pane: page.locator(`.terminal-emulator[data-session-id="${id}"]`), backendId: await activeBackendId(page) };
 }

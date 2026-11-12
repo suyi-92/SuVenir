@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { Terminal } from "@xterm/xterm";
 import { terminalThemes } from "../../src/terminal-theme";
 import { activeBackendId, chooseTerminalAction, installSshMock, outputSsh, sshCalls } from "./ssh-fixture";
@@ -9,10 +9,6 @@ const hosts = Array.from({ length: 40 }, (_, index) => ({
   note: "Synthetic scrollbar and pane focus fixture",
 }));
 type PolishWindow = Window & { __polishTerminals: Record<string, Terminal> };
-const inactiveTerminalColors = {
-  light: { background: "#f1f4f8", foreground: "#454b55" },
-  dark: { background: "#1a1d24", foreground: "#b8bec9" },
-};
 
 test.use({
   launchOptions: {
@@ -43,6 +39,31 @@ async function bufferViewport(page: Page) {
   return page.evaluate(() => Object.values((window as PolishWindow).__polishTerminals)[0].buffer.active.viewportY);
 }
 
+async function paneLayout(pane: Locator) {
+  return pane.evaluate(element => {
+    const heading = element.querySelector<HTMLElement>(".pane-heading")!;
+    const emulator = element.querySelector<HTMLElement>(".terminal-emulator")!;
+    const row = element.querySelector<HTMLElement>(".xterm-rows > div")!;
+    const headingBounds = heading.getBoundingClientRect();
+    const emulatorBounds = emulator.getBoundingClientRect();
+    const rowBounds = row.getBoundingClientRect();
+    const terminal = (window as PolishWindow).__polishTerminals[emulator.dataset.sessionId!];
+    return {
+      headingHeight: headingBounds.height,
+      controlHeight: Number.parseFloat(getComputedStyle(heading).getPropertyValue("--ui-control-sm")),
+      headingMarginBottom: getComputedStyle(heading).marginBottom,
+      firstRowOffset: rowBounds.top - element.getBoundingClientRect().top,
+      terminalGap: emulatorBounds.top - headingBounds.bottom,
+      terminalBottomGap: element.getBoundingClientRect().bottom - emulatorBounds.bottom,
+      controlsClear: Array.from(heading.querySelectorAll("button"))
+        .every(button => button.getBoundingClientRect().bottom <= rowBounds.top + 0.5),
+      terminalBounds: { x: emulatorBounds.x, y: emulatorBounds.y, width: emulatorBounds.width, height: emulatorBounds.height },
+      rows: terminal.rows,
+      cols: terminal.cols,
+    };
+  });
+}
+
 for (const theme of ["dark", "light"] as const) {
   test(`refined scrollbars retain dragging and pane activation stays clear in ${theme} mode`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 880 });
@@ -50,8 +71,20 @@ for (const theme of ["dark", "light"] as const) {
     const home = page.getByRole("region", { name: "主机首页", exact: true });
     await expect(home).toHaveClass(/ui-scroll-area/);
     await page.getByRole("button", { name: `打开 ${hosts[0].name} 终端`, exact: true }).click();
-    await expect(page.locator(".terminal-connection-status")).toContainText("已连接");
+    await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
+    await expect(page.locator(".session-pane:visible")).toHaveCSS("box-shadow", "none");
     const backendId = await activeBackendId(page);
+    const single = page.locator(".session-pane:visible");
+    await expect(single.locator(".terminal-connection-status")).toHaveCount(0);
+    await expect.poll(() => page.evaluate(() => Object.values((window as PolishWindow).__polishTerminals)[0]
+      .buffer.active.getLine(0)?.translateToString(true))).toBe(`[正在连接 ${hosts[0].user}@${hosts[0].address}:22]`);
+    const singleLayout = await paneLayout(single);
+    expect(singleLayout.headingHeight).toBe(singleLayout.controlHeight);
+    expect(singleLayout.headingMarginBottom).toBe("0px");
+    expect(singleLayout.firstRowOffset).toBeLessThanOrEqual(singleLayout.controlHeight + 4);
+    expect(singleLayout.terminalGap).toBe(0);
+    expect(singleLayout.terminalBottomGap).toBe(8);
+    expect(singleLayout.controlsClear).toBe(true);
     const list = page.locator(".connection-browser-list");
     await expect(list).toHaveClass(/ui-scroll-area/);
     expect(await list.evaluate(element => ({
@@ -141,10 +174,43 @@ for (const theme of ["dark", "light"] as const) {
     await expect(panes).toHaveCount(2);
     const first = panes.first();
     const second = panes.last();
+    const activeTab = page.locator(".session-tab[data-active]");
+    expect(await activeTab.evaluate(element => getComputedStyle(element, "::after").content)).toBe("none");
+    await expect(activeTab).toHaveCSS("border-bottom-width", "0px");
+    const firstHandle = first.getByRole("button", { name: `拖动 ${hosts[0].name} 会话 1`, exact: true });
+    const firstGrip = first.locator(".pane-drag-handle");
+    await list.hover();
+    await expect(firstGrip).toHaveCSS("opacity", "0");
+    await expect(firstGrip).toHaveCSS("pointer-events", "none");
+    await expect(second.locator(".pane-drag-handle")).toHaveCSS("opacity", "0");
+    const beforeHover = await paneLayout(first);
+    await first.locator(".pane-heading").hover({ position: { x: 12, y: 16 } });
+    await expect(firstGrip).toHaveCSS("opacity", "1");
+    await expect(firstGrip).toHaveCSS("pointer-events", "auto");
+    expect(await paneLayout(first)).toEqual(beforeHover);
+    await terminal.hover();
+    await expect(firstGrip).toHaveCSS("opacity", "0");
+    await firstHandle.focus();
+    await expect(firstGrip).toHaveCSS("opacity", "1");
+    await firstHandle.press("Enter");
+    await expect(page.getByRole("menu")).toBeVisible();
+    await page.mouse.move(0, 100);
+    await expect(firstGrip).toHaveAttribute("data-open", "true");
+    await expect(firstGrip).toHaveCSS("opacity", "1");
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(firstHandle).toBeFocused();
+    await expect(firstGrip).toHaveCSS("opacity", "1");
     for (const pane of [first, second]) {
       await expect(pane).toHaveCSS("box-shadow", "none");
+      await expect(pane).toHaveCSS("border-width", "0px");
       const heading = pane.locator(".pane-heading");
-      await expect(heading).toHaveCSS("height", "32px");
+      const compact = await paneLayout(pane);
+      expect(compact.headingHeight).toBe(compact.controlHeight);
+      expect(compact.headingMarginBottom).toBe("0px");
+      expect(compact.firstRowOffset).toBeLessThanOrEqual(compact.controlHeight);
+      expect(compact.terminalGap).toBe(0);
+      expect(compact.controlsClear).toBe(true);
       await expect(heading.locator(".terminal-connection-status strong")).toHaveText("已连接");
       await expect(pane.locator(":scope > .terminal-connection-status")).toHaveCount(0);
       expect(await heading.evaluate(element => getComputedStyle(element, "::before").content)).toBe("none");
@@ -153,36 +219,43 @@ for (const theme of ["dark", "light"] as const) {
     await expect(page.locator(".pane-focus, .pane-name")).toHaveCount(0);
     expect(await page.evaluate(() => Object.values((window as PolishWindow).__polishTerminals)
       .map(terminal => terminal.options.cursorInactiveStyle))).toEqual(["none", "none"]);
-    const firstActions = first.getByRole("button", { name: `操作 ${hosts[0].name} 会话 1`, exact: true });
-    await firstActions.focus();
-    await firstActions.press("Tab");
+    const firstClose = first.getByRole("button", { name: `关闭 ${hosts[0].name} 面板 1`, exact: true });
+    await firstClose.focus();
+    await firstClose.press("Tab");
     await expect(first).toHaveAttribute("data-primary", "true");
     await expect(first.locator("textarea.xterm-helper-textarea")).toBeFocused();
-    await expect(first.locator(".xterm")).toHaveCSS("opacity", "1");
-    await expect(second.locator(".xterm")).toHaveCSS("opacity", "1");
+    await expect(first.locator(".terminal-emulator")).toHaveCSS("opacity", "1");
+    await expect(second.locator(".terminal-emulator")).toHaveCSS("opacity", "0.68");
     await expect.poll(() => page.evaluate(() => Object.values((window as PolishWindow).__polishTerminals)
       .map(terminal => terminal.options.theme))).toEqual([
       terminalThemes[theme],
-      { ...terminalThemes[theme], ...inactiveTerminalColors[theme] },
+      terminalThemes[theme],
     ]);
     const activeBackground = await first.evaluate(element => getComputedStyle(element).backgroundColor);
-    expect(await second.evaluate(element => getComputedStyle(element).backgroundColor)).not.toBe(activeBackground);
+    expect(await second.evaluate(element => getComputedStyle(element).backgroundColor)).toBe(activeBackground);
+    await expect(first).toHaveCSS("box-shadow", "none");
+    await expect(second).toHaveCSS("box-shadow", "none");
     await second.locator(".terminal-emulator").click({ position: { x: 40, y: 40 } });
     await expect(second).toHaveAttribute("data-primary", "true");
     await expect(first).toHaveAttribute("data-primary", "false");
     await expect(second.locator("textarea.xterm-helper-textarea")).toBeFocused();
-    await expect(second.locator(".xterm")).toHaveCSS("opacity", "1");
-    await expect(first.locator(".xterm")).toHaveCSS("opacity", "1");
+    await expect(second).toHaveCSS("box-shadow", "none");
+    await expect(first).toHaveCSS("box-shadow", "none");
+    await expect(second.locator(".terminal-emulator")).toHaveCSS("opacity", "1");
+    await expect(first.locator(".terminal-emulator")).toHaveCSS("opacity", "0.68");
     await expect.poll(() => page.evaluate(() => Object.values((window as PolishWindow).__polishTerminals)
       .map(terminal => terminal.options.theme))).toEqual([
-      { ...terminalThemes[theme], ...inactiveTerminalColors[theme] },
+      terminalThemes[theme],
       terminalThemes[theme],
     ]);
     await page.emulateMedia({ forcedColors: "active" });
-    await expect(first.locator(".xterm")).toHaveCSS("opacity", "1");
-    await expect(second.locator(".xterm")).toHaveCSS("opacity", "1");
+    await expect(first.locator(".terminal-emulator")).toHaveCSS("opacity", "1");
+    await expect(second.locator(".terminal-emulator")).toHaveCSS("opacity", "1");
     await expect(second).toHaveCSS("outline-style", "solid");
     await page.emulateMedia({ forcedColors: "none" });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await expect(first.locator(".terminal-emulator")).toHaveCSS("transition-duration", "0s");
+    await page.emulateMedia({ reducedMotion: "no-preference" });
     await terminal.hover();
     await page.mouse.wheel(0, -100);
     await expect(scrollbar).toHaveCSS("opacity", "1");

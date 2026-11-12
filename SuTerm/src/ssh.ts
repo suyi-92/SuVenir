@@ -20,7 +20,7 @@ export interface SshEnvironment {
 
 export type SshEvent =
   | { type: "data"; data: number[]; sequence?: number }
-  | { type: "status"; status: SshStatus; message?: string };
+  | { type: "status"; status: SshStatus; message?: string; windowsPty?: { backend: "conpty"; buildNumber?: number } };
 
 export const desktopRequiredMessage = "真实 SSH 连接需要使用 SuTerm 桌面应用。";
 

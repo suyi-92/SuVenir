@@ -1,3 +1,12 @@
+:root[data-split-resizing="horizontal"] {
+  cursor: col-resize;
+}
+:root[data-split-resizing="vertical"] {
+  cursor: row-resize;
+}
+:root[data-split-resizing] * {
+  cursor: inherit !important;
+}
 .split-divider-shell {
   position: absolute;
   z-index: 2;
@@ -11,12 +20,23 @@
   user-select: none;
 }
 
+.split-divider::before,
 .split-divider::after {
   position: absolute;
-  background: var(--terminal-border);
   content: "";
   pointer-events: none;
-  transition: background-color 120ms ease;
+}
+.split-divider::before {
+  background: color-mix(in srgb, var(--terminal-text) 12%, var(--terminal-bg));
+}
+.split-divider::after {
+  top: 50%;
+  left: 50%;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--terminal-text) 35%, var(--terminal-bg));
+  opacity: 0;
+  transform: translate(-50%, -50%);
+  transition: opacity 120ms ease;
 }
 
 .split-divider-shell[data-direction="horizontal"] > .split-divider {
@@ -28,6 +48,10 @@
 }
 
 .split-divider-shell[data-direction="horizontal"] > .split-divider::after {
+  width: 2px;
+  height: 32px;
+}
+.split-divider-shell[data-direction="horizontal"] > .split-divider::before {
   top: 0;
   bottom: 0;
   left: 50%;
@@ -44,6 +68,10 @@
 }
 
 .split-divider-shell[data-direction="vertical"] > .split-divider::after {
+  width: 32px;
+  height: 2px;
+}
+.split-divider-shell[data-direction="vertical"] > .split-divider::before {
   top: 50%;
   right: 0;
   left: 0;
@@ -54,12 +82,15 @@
 .split-divider:hover::after,
 .split-divider:focus-visible:not([data-pointer-focus])::after,
 .split-divider-shell[data-dragging] > .split-divider::after {
-  background: var(--terminal-muted);
+  opacity: 1;
 }
 
 .split-divider:focus-visible:not([data-pointer-focus]) {
+  outline: none;
+}
+.split-divider:focus-visible:not([data-pointer-focus])::after {
   outline: 2px solid var(--ui-focus);
-  outline-offset: -2px;
+  outline-offset: 3px;
 }
 
 .split-divider[data-pointer-focus] {
@@ -73,15 +104,19 @@
 }
 
 @media (forced-colors: active) {
+  .split-divider::before {
+    background: ButtonBorder;
+  }
   .split-divider::after {
     background: ButtonBorder;
+    opacity: 1;
   }
   .split-divider:hover::after,
   .split-divider:focus-visible:not([data-pointer-focus])::after,
   .split-divider-shell[data-dragging] > .split-divider::after {
     background: Highlight;
   }
-  .split-divider:focus-visible:not([data-pointer-focus]) {
+  .split-divider:focus-visible:not([data-pointer-focus])::after {
     outline-color: Highlight;
   }
 }

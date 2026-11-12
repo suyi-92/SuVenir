@@ -107,7 +107,7 @@ for (const theme of ["dark", "light"]) {
     await page.setViewportSize({ width: 920, height: 620 });
     await seed(page);
     if (theme === "light") {
-      await chooseApplicationAction(page, "切换浅色模式");
+      await page.getByRole("button", { name: "切换浅色模式", exact: true }).click();
     }
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
     await page.reload();

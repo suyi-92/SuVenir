@@ -11,6 +11,7 @@
     "build": "tsc --noEmit && vite build",
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "test:e2e": "playwright test",
+    "test:preview": "npm run build && playwright test --config tests/preview/playwright.config.ts",
     "test:native": "python tests/native/openssh-input.py",
     "verify": "npm run test && npm run build",
     "preview": "vite preview --host 127.0.0.1 --port 4180 --strictPort",
@@ -19,7 +20,7 @@
     "desktop:bundle": "tauri build"
   },
   "dependencies": {
-    "@mono-ui/core": "file:vendor/mono-ui-core-0.4.17.tgz",
+    "@mono-ui/core": "file:vendor/mono-ui-core-0.4.19.tgz",
     "@tauri-apps/api": "2.12.4",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/addon-search": "0.16.0",

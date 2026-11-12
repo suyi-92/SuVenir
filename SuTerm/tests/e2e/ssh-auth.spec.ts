@@ -89,7 +89,7 @@ test("changing the common identity leaves the running connection intact and appl
   await page.evaluate(commonKey => localStorage.setItem("suterm.ssh.common-key.v1", commonKey), commonKey);
   await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
   const originalId = await activeBackendId(page);
-  await expect(page.locator('.session-pane[data-primary="true"] .terminal-connection-status')).toContainText("已连接");
+  await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
   await chooseApplicationAction(page, "SSH 设置");
   const settings = page.getByRole("dialog", { name: "SSH 设置", exact: true });
   await settings.getByLabel("通用私钥路径", { exact: true }).fill(dedicatedKey);

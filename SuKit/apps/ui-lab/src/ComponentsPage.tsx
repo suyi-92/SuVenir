@@ -23,7 +23,7 @@ import './showcase-catalog.css';
 const sections=[['buttons','按钮'],['fields','输入与搜索'],['selection','选择与切换'],['feedback','状态与反馈'],['overlays','提示与浮层'],['display','文字与图标'],['layout','排列与分组'],['data','数据展示']] as const;
 const variants=['primary','secondary','ghost','danger'] as const;
 const variantNames={primary:'主要操作',secondary:'次要操作',ghost:'轻量操作',danger:'危险操作'};
-const icons:IconName[]=['grid','layers','layout','settings','search','plus','arrow','arrow-down','pause','chevron','check','close','sun','moon','monitor','folder','file','clock','code','trash','save','refresh','copy','download','info','link','sliders','more'];
+const icons:IconName[]=['grid','layers','layout','columns','rows','settings','search','plus','arrow','arrow-down','pause','chevron','check','close','sun','moon','monitor','folder','file','clock','code','trash','save','refresh','copy','download','info','link','sliders','more'];
 
 function LabExample({id,children}:{id:LabExampleId;children:React.ReactNode}){
  return <div id={labExampleDomId(id)} className="lab-example" tabIndex={-1} role="region" aria-label={`${id} 示例定位`} data-showcase-example={id}>{children}</div>;
@@ -309,7 +309,7 @@ export function ComponentsPage({feedback,notice,jumpRequest,onJumpConsumed,onRet
    </section>}
    {category==='display'&&<section id="lab-display" className="lab-section" aria-label="文字与图标示例"><Stack gap={5}>
     <LabExample id="text"><Panel title="Text / 文字层级"><div className="lab-text-samples"><Text size="label">分组标题 Label</Text><Text>正文内容 Body · SuKit 组件示例</Text><Text size="small" tone="secondary">说明文字 Small · 解释操作与内容。</Text><Text size="small" tone="muted">辅助文字 Muted · 用于次要信息。</Text><Text size="mono">Monospace · @mono-ui/core {uiVersion}</Text></div></Panel></LabExample>
-    <LabExample id="icons"><Panel title="Icon / 图标" description="当前全部 26 个图标；按钮中的图标使用更清楚的控件描边。"><div className="lab-icon-grid">{icons.map(name=><div key={name}><Icon name={name} size={24}/><Text size="mono" tone="secondary">{name}</Text></div>)}</div></Panel></LabExample>
+    <LabExample id="icons"><Panel title="Icon / 图标" description={`当前全部 ${icons.length} 个图标，按钮中的图标使用统一控件描边。`}><div className="lab-icon-grid">{icons.map(name=><div key={name}><Icon name={name} size={24}/><Text size="mono" tone="secondary">{name}</Text></div>)}</div></Panel></LabExample>
     <LabExample id="swatches"><Panel title="SwatchGrid / 语义配色"><SwatchGrid items={[{name:'画布',token:'bg'},{name:'表面',token:'surface'},{name:'弱背景',token:'subtle'},{name:'分隔线',token:'border'},{name:'主要文字',token:'text'},{name:'辅助文字',token:'secondary'},{name:'主要操作',token:'primary'},{name:'成功状态',token:'positive'}]}/></Panel></LabExample>
    </Stack></section>}
    {category==='layout'&&<section id="lab-layout" className="lab-section" aria-label="排列与分组示例"><Stack gap={5}>
