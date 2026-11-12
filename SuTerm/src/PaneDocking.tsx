@@ -1,7 +1,6 @@
 import { useRef, useState, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
-import { Button, DropdownMenu, type MenuItem } from "@mono-ui/core";
-import { GripHorizontal } from "lucide-react";
+import { DropdownMenu, IconButton, type MenuItem } from "@mono-ui/core";
 import type { PaneDropSide } from "./workspace";
 import { dockingGuideLayouts, type PaneDockingGuideState, type PaneDragPreview, type TabReorderTarget } from "./use-pane-docking";
 import "./pane-docking.css";
@@ -46,10 +45,10 @@ export function PaneDragHandle({ session, sessions, dragging, detachError, moveE
         }}
         items={items}
         trigger={
-          <Button
-            variant="ghost"
+          <IconButton
+            icon="grip"
             size="sm"
-            aria-label={`拖动 ${session.host.name} 会话 ${session.number}`}
+            label={`拖动 ${session.host.name} 会话 ${session.number}`}
             aria-description="按住拖动到面板边缘或标签栏，点击可选择放置位置"
             onFocus={() => {
               const placement = pendingPlacement.current;
@@ -62,9 +61,7 @@ export function PaneDragHandle({ session, sessions, dragging, detachError, moveE
               setOpen(false);
               onStart(event, () => setOpen(!wasOpen));
             }}
-          >
-            <GripHorizontal size={18} aria-hidden="true" />
-          </Button>
+          />
         }
       />
     </span>

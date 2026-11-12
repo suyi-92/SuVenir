@@ -5,7 +5,7 @@ SuKit 的内部共享 React UI 组件、语义操作、桌面布局模式。工�
 API 见 docs/API.md；构建后的版本规范快照在 dist/guidelines。
 此包 private=true；通过内部 .tgz 使用，不向公共注册表发布。
 
-当前版本 **0.4.19** 提供 `columns` 与 `rows` 公共分屏图标，可由 IconButton 以统一方形尺寸和居中图形显示。居中 Dialog 与 ConfirmDialog 默认开启标题拖动，悬停及移动标题时使用普通箭头，双击标题区居中，需要固定位置时传 `draggable={false}`。拖动限制在当前视口内，重新打开时复位。
+当前版本 **0.4.20** 提供 `grip` 六点拖动把手，以及 `columns` 与 `rows` 公共分屏图标，可由 IconButton 以统一方形尺寸和居中图形显示。居中 Dialog 与 ConfirmDialog 默认开启标题拖动，悬停及移动标题时使用普通箭头，双击标题区居中，需要固定位置时传 `draggable={false}`。拖动限制在当前视口内，重新打开时复位。
 
 0.4.17 同时纳入非模态 Dialog 菜单焦点交接及 SelectField 外部表单替换、重置事件期间受控值更新的修复。见 CHANGELOG 的 0.4.17 条目。
 

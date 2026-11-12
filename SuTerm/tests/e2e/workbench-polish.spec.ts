@@ -64,7 +64,106 @@ async function paneLayout(pane: Locator) {
   });
 }
 
+async function paneHandleAppearance(pane: Locator) {
+  return pane.locator(".pane-drag-handle button").evaluate(async button => {
+    await Promise.all(button.getAnimations().map(animation => animation.finished.catch(() => undefined)));
+    const heading = button.closest(".pane-heading")!;
+    const bounds = button.getBoundingClientRect();
+    const headingBounds = heading.getBoundingClientRect();
+    const svg = button.querySelector("svg")!;
+    const svgBounds = svg.getBoundingClientRect();
+    const drawing = svg.getBBox();
+    const center = new DOMPoint(drawing.x + drawing.width / 2, drawing.y + drawing.height / 2)
+      .matrixTransform(svg.getScreenCTM()!);
+    const style = getComputedStyle(button);
+    return {
+      width: bounds.width,
+      height: bounds.height,
+      headingHeight: headingBounds.height,
+      headingCenterX: bounds.x + bounds.width / 2 - headingBounds.x - headingBounds.width / 2,
+      headingCenterY: bounds.y + bounds.height / 2 - headingBounds.y - headingBounds.height / 2,
+      svgCenterX: svgBounds.x + svgBounds.width / 2 - bounds.x - bounds.width / 2,
+      svgCenterY: svgBounds.y + svgBounds.height / 2 - bounds.y - bounds.height / 2,
+      drawingCenterX: center.x - bounds.x - bounds.width / 2,
+      drawingCenterY: center.y - bounds.y - bounds.height / 2,
+      background: style.backgroundColor,
+      color: style.color,
+      border: style.borderColor,
+      outline: style.outlineStyle,
+      shadow: style.boxShadow,
+    };
+  });
+}
+
 for (const theme of ["dark", "light"] as const) {
+  test(`upper and lower pane handles have matching geometry and interaction feedback in ${theme} mode`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await seed(page, theme);
+    await page.getByRole("button", { name: `打开 ${hosts[0].name} 终端`, exact: true }).click();
+    await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
+    await page.getByRole("button", { name: "上下分屏", exact: true }).click();
+    const panes = page.locator(".session-pane:visible");
+    await expect(panes).toHaveCount(2);
+    const source = [panes.first(), panes.last()];
+    const handles = source.map(pane => pane.locator(".pane-drag-handle button"));
+    const grips = source.map(pane => pane.locator(".pane-drag-handle"));
+    const reference: Record<string, Awaited<ReturnType<typeof paneHandleAppearance>>> = {};
+    for (const index of [0, 1]) {
+      const pane = source[index];
+      const handle = handles[index];
+      const grip = grips[index];
+      await pane.locator("textarea").focus();
+      await pane.locator(".pane-heading").hover();
+      await expect(grip).toHaveCSS("opacity", "1");
+      await handle.hover();
+      await expect(grips[1 - index]).toHaveCSS("opacity", "0");
+      const hover = await paneHandleAppearance(pane);
+      expect(hover.height).toBe(hover.headingHeight);
+      expect(hover.width).toBe(hover.height);
+      for (const coordinate of ["headingCenterX", "headingCenterY", "svgCenterX", "svgCenterY", "drawingCenterX", "drawingCenterY"] as const) {
+        expect(Math.abs(hover[coordinate])).toBeLessThan(0.5);
+      }
+      if (index === 0) reference.hover = hover;
+      else expect(hover).toEqual(reference.hover);
+
+      await page.mouse.move(20, 200, { steps: 8 });
+      await pane.getByRole("button", { name: /^关闭 .* 面板 / }).focus();
+      await page.keyboard.press("Shift+Tab");
+      await expect(handle).toBeFocused();
+      await expect(grip).toHaveCSS("opacity", "1");
+      await expect(grips[1 - index]).toHaveCSS("opacity", "0");
+      const focus = await paneHandleAppearance(pane);
+      if (index === 0) reference.focus = focus;
+      else expect(focus).toEqual(reference.focus);
+
+      await handle.press("Enter");
+      await expect(page.getByRole("menu")).toBeVisible();
+      await expect(grip).toHaveAttribute("data-open", "true");
+      await expect(grips[1 - index]).toHaveCSS("opacity", "0");
+      const open = await paneHandleAppearance(pane);
+      if (index === 0) reference.open = open;
+      else expect(open).toEqual(reference.open);
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("menu")).toHaveCount(0);
+      await expect(handle).toBeFocused();
+      await handle.click();
+      await expect(page.getByRole("menu")).toBeVisible();
+      await expect(grip).toHaveAttribute("data-open", "true");
+      await expect(grips[1 - index]).toHaveCSS("opacity", "0");
+      const pointerOpen = await paneHandleAppearance(pane);
+      if (index === 0) reference.pointerOpen = pointerOpen;
+      else expect(pointerOpen).toEqual(reference.pointerOpen);
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("menu")).toHaveCount(0);
+      await pane.locator("textarea").focus();
+      await page.mouse.move(20, 200, { steps: 8 });
+      await expect(grip).toHaveCSS("opacity", "0");
+    }
+    expect(await sshCalls(page, "ssh_connect")).toHaveLength(2);
+    expect(await sshCalls(page, "ssh_disconnect")).toHaveLength(0);
+    expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+  });
+
   test(`refined scrollbars retain dragging and pane activation stays clear in ${theme} mode`, async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 880 });
     await seed(page, theme);

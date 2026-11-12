@@ -23,7 +23,7 @@ import './showcase-catalog.css';
 const sections=[['buttons','按钮'],['fields','输入与搜索'],['selection','选择与切换'],['feedback','状态与反馈'],['overlays','提示与浮层'],['display','文字与图标'],['layout','排列与分组'],['data','数据展示']] as const;
 const variants=['primary','secondary','ghost','danger'] as const;
 const variantNames={primary:'主要操作',secondary:'次要操作',ghost:'轻量操作',danger:'危险操作'};
-const icons:IconName[]=['grid','layers','layout','columns','rows','settings','search','plus','arrow','arrow-down','pause','chevron','check','close','sun','moon','monitor','folder','file','clock','code','trash','save','refresh','copy','download','info','link','sliders','more'];
+const icons:IconName[]=['grid','layers','layout','columns','rows','grip','settings','search','plus','arrow','arrow-down','pause','chevron','check','close','sun','moon','monitor','folder','file','clock','code','trash','save','refresh','copy','download','info','link','sliders','more'];
 
 function LabExample({id,children}:{id:LabExampleId;children:React.ReactNode}){
  return <div id={labExampleDomId(id)} className="lab-example" tabIndex={-1} role="region" aria-label={`${id} 示例定位`} data-showcase-example={id}>{children}</div>;

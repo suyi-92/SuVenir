@@ -21,7 +21,7 @@
   默认单行，受限宽度下文字省略，icon 固定尺寸；保留 React children 和完整可访问名称，不裁切按钮焦点。额外说明可用共享 Tooltip，复杂 children 不自动转成字符串。React 19 的 ref 直接透传到真实 button，IconButton/ActionButton 同样支持，可作为 Radix asChild 触发器。
   自 0.4.15 起共享层按当前文档的真实指针/键盘输入区分按钮焦点外观，鼠标操作后的程序回焦保留实际焦点。键盘导航恢复可见焦点环，forced-colors 仍显示系统轮廓。ThemeProvider、TooltipProvider 与 Dialog 焦点会话共用输入跟踪和生命周期清理。
 - ActionButton：action=create|save|delete|cancel|confirm|refresh|copy，label 可改变文案，onClick/type/form 由调用方提供。
-- IconButton：统一 icon 与 label；必须提供可访问名称。0.4.19 起 `icon` 支持 `columns`（左右分屏）与 `rows`（上下分屏），采用共享方形尺寸与居中图形。公共 `settings` 自 0.4.8 使用中心对称的六齿轮廓，保持原图标名、尺寸、继承颜色和装饰语义。
+- IconButton：统一 icon 与 label；必须提供可访问名称。0.4.20 起 `icon` 支持 `grip`，以三列两行六点表示拖动入口。0.4.19 起支持 `columns`（左右分屏）与 `rows`（上下分屏），采用共享方形尺寸与居中图形。公共 `settings` 自 0.4.8 使用中心对称的六齿轮廓，保持原图标名、尺寸、继承颜色和装饰语义。
   显式方形尺寸随 sm/md 与明确请求的 data-density 变化；Button/IconButton loading 保留原内容占位和可访问名称，不改变宽高。data-list-density=compact 仅调整后代列表的行高/边距，不改变控件规格；UI Lab 的“紧凑列表”使用此范围。
 - TextField/TextArea/SelectField：统一标签、输入外观、描述与校验显示。
   单行字段使用字体的自然行盒，让原生输入区域与 Select 文字保持相同基线；SearchField、NumberField、Combobox、PathField 共用此规则。TextArea 保留多行阅读行高，不加文字位置偏移。

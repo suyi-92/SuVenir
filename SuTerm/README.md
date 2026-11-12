@@ -72,11 +72,11 @@ config 主机默认遵循原有别名，保留 `HostName`、`User`、`Port`、`I
 - Windows 会在首批终端输出前传递 ConPTY 后端与系统构建信息，使 xterm 使用对应的尺寸变化兼容规则。Windows x64 内置 OpenSSH 10.0p2 字节输入扩展，`src-tauri/src/ssh_engine.rs` 将运行文件与许可嵌入应用，在每个会话的临时目录中解出并随会话清理。文本与二进制输入通过可逆的本地编码穿过 ConPTY，OpenSSH 在认证读取和终端读取入口还原原文与原始字节，继续使用原有配置、Agent、密钥、主机信任与尺寸同步路径。客户端保留原 Windows OpenSSH 8.6 已允许的 RSA-SHA1、SHA1-MAC 默认算法及可显式配置的 DSA 能力，用户的算法配置继续优先。
 - `vendor/openssh-byte-input/` 保存定版运行文件、上游版本与校验信息和第三方许可。`patches/openssh-byte-input.patch` 保存对应源码补丁，`tools/build-openssh.ps1` 从校验过的固定上游源码、LibreSSL 与 zlib 依赖重建该运行包，构建材料位于 `src-tauri/target/openssh-build/`。普通桌面构建直接使用已固定的运行包。
 - 桌面 CSP 保留 `style-src 'self' 'unsafe-inline'`，仅对 `style-src` 停用 Tauri 自动 nonce 改写，允许 xterm 动态生成等宽字形、字号和选区样式；其他指令继续使用 Tauri 的 CSP 处理。
-- `vendor/` 固定使用 `@mono-ui/core` 0.4.19 发布包与校验元数据，版本身份见 `ui-system.json`。分屏使用共享的 `columns` 与 `rows` 图标入口。居中弹窗默认支持拖动标题移动、双击标题居中，重新打开时归中；标题悬浮与拖动使用普通箭头，表单草稿与焦点随拖动保留。0.4.17 已接入菜单打开非模态弹窗的焦点交接，以及 SelectField 外部表单替换和重置期间受控值更新的修复。
+- `vendor/` 固定使用 `@mono-ui/core` 0.4.20 发布包与校验元数据，版本身份见 `ui-system.json`。分屏与面板拖动把手使用共享的 `columns`、`rows`、`grip` 图标入口，把手采用方形图标按钮，六点图形居中，上下分屏使用相同尺寸与交互反馈。居中弹窗默认支持拖动标题移动、双击标题居中，重新打开时归中；标题悬浮与拖动使用普通箭头，表单草稿与焦点随拖动保留。0.4.17 已接入菜单打开非模态弹窗的焦点交接，以及 SelectField 外部表单替换和重置期间受控值更新的修复。
 - 通用控件从 `@mono-ui/core` 的公开入口复用，终端由 xterm.js 渲染。
 - 本应用维护自己的 npm 锁文件与 Cargo 锁文件，未加入 SuKit 的 npm workspace。
 
-保留旧 0.4.14、0.4.16、0.4.17、0.4.18 归档及 `.ui-history/` 中的升级前依赖、锁文件和版本记录，用于组件依赖回退；备份路径见 `ui-system.json`。恢复备份中的 `package.json`、`package-lock.json` 和 `ui-system.json` 后执行 `npm ci`，再验证并重建桌面程序。该回退不修改主机存档，也不恢复终端会话；`history` 中的 pending 状态记录升级脚本执行当时的阶段，安装及验收另行执行。
+保留旧 0.4.14、0.4.16、0.4.17、0.4.18、0.4.19 归档及 `.ui-history/` 中的升级前依赖、锁文件和版本记录，用于组件依赖回退；备份路径见 `ui-system.json`。恢复备份中的 `package.json`、`package-lock.json` 和 `ui-system.json` 后执行 `npm ci`，再验证并重建桌面程序。该回退不修改主机存档，也不恢复终端会话；`history` 中的 pending 状态记录升级脚本执行当时的阶段，安装及验收另行执行。
 
 ## 运行与检查
 
