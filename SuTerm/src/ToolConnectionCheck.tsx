@@ -1,0 +1,241 @@
+import { useState, useSyncExternalStore, type FormEvent } from "react";
+import {
+  Badge,
+  Button,
+  Dialog,
+  Notice,
+  SelectField,
+  TextField,
+} from "@mono-ui/core";
+import type { Host } from "./hosts";
+import { isDesktop } from "./ssh";
+import {
+  ToolJobManager,
+  toolCheckCommand,
+  toolResultText,
+  type ToolSnapshot,
+} from "./tool-runtime";
+import "./tool-connection-check.css";
+
+const statusText = {
+  starting: "正在启动",
+  running: "运行中",
+  cancelling: "正在取消",
+  finished: "已结束",
+};
+
+export function ToolConnectionCheck({
+  open,
+  onOpenChange,
+  hosts,
+  manager,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  hosts: readonly Host[];
+  manager: ToolJobManager;
+}) {
+  const jobs = useSyncExternalStore(manager.subscribe, manager.getSnapshot);
+  const [hostId, setHostId] = useState("");
+  const [error, setError] = useState("");
+  const selected = hosts.find((host) => host.id === hostId);
+  const promptJob = jobs.find((job) => job.prompts.length > 0);
+  const prompt = promptJob?.prompts[0];
+
+  function start() {
+    if (!selected) return;
+    setError("");
+    try {
+      let key: string | null = null;
+      if (selected.auth === "common") {
+        key = localStorage.getItem("suterm.ssh.common-key.v1")?.trim() || null;
+        if (!key) throw new Error("请先在 SSH 设置中保存通用私钥路径。");
+      }
+      manager.start(selected, key);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : String(error));
+    }
+  }
+  function changeOpen(value: boolean) {
+    if (!value) manager.cancelAll();
+    onOpenChange(value);
+  }
+
+  return (
+    <>
+      <Dialog
+        open={open}
+        modal={false}
+        onOpenChange={changeOpen}
+        title="工具连接检查"
+        description="工具建立独立 SSH 连接，必要时单独认证。关闭此面板会取消检查。"
+        footer={
+          <Button variant="secondary" onClick={() => changeOpen(false)}>
+            关闭工具检查
+          </Button>
+        }
+      >
+        <div className="tool-check-form">
+          <SelectField
+            label="检查主机"
+            value={hostId}
+            onValueChange={setHostId}
+            options={[
+              { value: "", label: "选择已有主机", disabled: true },
+              ...hosts.map((host) => ({ value: host.id, label: host.name })),
+            ]}
+          />
+          <Button onClick={start} disabled={!selected || !isDesktop()}>
+            开始检查
+          </Button>
+        </div>
+        <p className="ssh-hint">
+          执行 <code>{toolCheckCommand}</code>，总超时 60 秒，包含认证等待。
+        </p>
+        {!isDesktop() && (
+          <Notice tone="warning">
+            请使用 SuTerm Windows 桌面应用运行工具连接检查。
+          </Notice>
+        )}
+        {error && <Notice tone="danger">{error}</Notice>}
+        <div className="tool-check-jobs" aria-label="工具检查作业">
+          {jobs.map((job) => (
+            <section
+              key={job.id}
+              className="tool-check-job"
+              aria-label={`${job.host.name} 工具检查`}
+            >
+              <div className="tool-check-heading">
+                <strong>{job.host.name}</strong>
+                <Badge>{statusText[job.status]}</Badge>
+                {job.status !== "finished" && (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={job.status === "cancelling"}
+                    onClick={() => manager.cancel(job.id)}
+                    aria-label={`取消 ${job.host.name} 工具检查`}
+                  >
+                    取消检查
+                  </Button>
+                )}
+              </div>
+              {job.truncated && (
+                <p className="ssh-hint" role="status">
+                  较早输出已截断，保留最近最多 64 KiB 的原始输出。
+                </p>
+              )}
+              <pre
+                className="tool-check-output"
+                aria-label={`${job.host.name} 工具输出`}
+              >
+                {job.output.map((output, index) => (
+                  <span key={index} data-stream={output.stream}>
+                    {output.text}
+                  </span>
+                ))}
+              </pre>
+              {job.error && <Notice tone="danger">{job.error}</Notice>}
+              {job.result && (
+                <p role="status">
+                  {toolResultText(job.result, job.markerFound)}
+                </p>
+              )}
+            </section>
+          ))}
+        </div>
+        <p className="ssh-hint">取消完成表示本地连接资源已清理。</p>
+      </Dialog>
+      {open && promptJob && prompt && (
+        <ToolAuthentication
+          key={prompt.id}
+          job={promptJob}
+          prompt={prompt}
+          manager={manager}
+        />
+      )}
+    </>
+  );
+}
+
+function ToolAuthentication({
+  job,
+  prompt,
+  manager,
+}: {
+  job: ToolSnapshot;
+  prompt: { id: string; text: string };
+  manager: ToolJobManager;
+}) {
+  const [response, setResponse] = useState("");
+  const [visible, setVisible] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (submitting) return;
+    if (
+      new TextEncoder().encode(response).length > 1023 ||
+      /[\0\r\n]/u.test(response)
+    ) {
+      setError("响应最多 1023 个 UTF-8 字节，不能包含换行或空字符。");
+      return;
+    }
+    setSubmitting(true);
+    setError("");
+    try {
+      await manager.respond(job.id, prompt.id, response);
+      setResponse("");
+    } catch (error) {
+      setError(String(error));
+      setSubmitting(false);
+    }
+  }
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) manager.cancel(job.id);
+      }}
+      title="工具 SSH 认证"
+      description={`${job.host.name} · ${job.host.user}@${job.host.address}`}
+      footer={
+        <>
+          <Button variant="secondary" onClick={() => manager.cancel(job.id)}>
+            取消此工具作业
+          </Button>
+          <Button
+            type="submit"
+            form="tool-authentication"
+            disabled={submitting}
+          >
+            提交响应
+          </Button>
+        </>
+      }
+    >
+      <pre className="tool-authentication-prompt">{prompt.text}</pre>
+      <form id="tool-authentication" onSubmit={(event) => void submit(event)}>
+        <TextField
+          label="认证响应"
+          type={visible ? "text" : "password"}
+          value={response}
+          autoComplete="off"
+          autoFocus
+          disabled={submitting}
+          onChange={(event) => setResponse(event.target.value)}
+        />
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          aria-pressed={visible}
+          onClick={() => setVisible((value) => !value)}
+        >
+          {visible ? "隐藏输入" : "显示输入"}
+        </Button>
+        {error && <Notice tone="danger">{error}</Notice>}
+      </form>
+    </Dialog>
+  );
+}

@@ -15,7 +15,7 @@ use tauri::State;
 mod config;
 #[cfg(windows)]
 #[path = "ssh_engine.rs"]
-mod engine;
+pub(crate) mod engine;
 
 #[derive(Clone, Default)]
 pub struct SshSessions {
@@ -584,7 +584,7 @@ fn detect_environment() -> SshEnvironment {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SshHost {
     address: String,
@@ -632,7 +632,10 @@ fn validate_host(host: &SshHost) -> Result<(), String> {
     Ok(())
 }
 
-fn identity_path(host: &SshHost, common_key_path: Option<&str>) -> Result<Option<PathBuf>, String> {
+pub(crate) fn identity_path(
+    host: &SshHost,
+    common_key_path: Option<&str>,
+) -> Result<Option<PathBuf>, String> {
     let raw = match host.auth.as_deref().unwrap_or("default") {
         "default" => return Ok(None),
         "common" => common_key_path,
@@ -658,8 +661,68 @@ fn identity_path(host: &SshHost, common_key_path: Option<&str>) -> Result<Option
     Ok(Some(path))
 }
 
-fn ssh_command(host: &SshHost, key: Option<&Path>, log: &Path) -> Result<CommandBuilder, String> {
+pub(crate) fn connection_arguments(
+    host: &SshHost,
+    key: Option<&Path>,
+) -> Result<Vec<std::ffi::OsString>, String> {
     validate_host(host)?;
+    let mut arguments: Vec<std::ffi::OsString> = [
+        "-o",
+        "StrictHostKeyChecking=ask",
+        "-o",
+        "ConnectTimeout=20",
+        "-o",
+        "ServerAliveInterval=30",
+        "-o",
+        "ServerAliveCountMax=3",
+    ]
+    .into_iter()
+    .map(Into::into)
+    .collect();
+    if let Some(path) = key {
+        arguments.extend(
+            [
+                "-F",
+                "none",
+                "-o",
+                "IdentityAgent=none",
+                "-o",
+                "IdentitiesOnly=yes",
+                "-o",
+                "PreferredAuthentications=publickey",
+                "-o",
+                "PasswordAuthentication=no",
+                "-o",
+                "KbdInteractiveAuthentication=no",
+            ]
+            .into_iter()
+            .map(std::ffi::OsString::from),
+        );
+        arguments.push("-o".into());
+        arguments.push(
+            format!(
+                "IdentityFile=\"{}\"",
+                path.to_string_lossy().replace('%', "%%")
+            )
+            .into(),
+        );
+    }
+    if host.auth.as_deref().unwrap_or("default") == "default" && host.ssh_alias.is_some() {
+        arguments.push(host.ssh_alias.as_ref().unwrap().into());
+    } else {
+        arguments.extend([
+            "-p".into(),
+            host.port.to_string().into(),
+            "-l".into(),
+            host.user.clone().into(),
+            host.address.clone().into(),
+        ]);
+    }
+    Ok(arguments)
+}
+
+fn ssh_command(host: &SshHost, key: Option<&Path>, log: &Path) -> Result<CommandBuilder, String> {
+    let arguments = connection_arguments(host, key)?;
     #[cfg(windows)]
     let binary = engine::prepare(
         log.parent()
@@ -670,47 +733,7 @@ fn ssh_command(host: &SshHost, key: Option<&Path>, log: &Path) -> Result<Command
     let mut command = CommandBuilder::new(binary);
     command.args(["-tt", "-v", "-E"]);
     command.arg(log);
-    command.args([
-        "-o",
-        "StrictHostKeyChecking=ask",
-        "-o",
-        "ConnectTimeout=20",
-        "-o",
-        "ServerAliveInterval=30",
-        "-o",
-        "ServerAliveCountMax=3",
-    ]);
-    if let Some(path) = key {
-        command.args([
-            "-F",
-            "none",
-            "-o",
-            "IdentityAgent=none",
-            "-o",
-            "IdentitiesOnly=yes",
-            "-o",
-            "PreferredAuthentications=publickey",
-            "-o",
-            "PasswordAuthentication=no",
-            "-o",
-            "KbdInteractiveAuthentication=no",
-        ]);
-        // -i performs an early stat before expanding percent tokens. The
-        // configuration form preserves literal percent signs and spaced paths.
-        command.arg("-o");
-        command.arg(format!(
-            "IdentityFile=\"{}\"",
-            path.to_string_lossy().replace('%', "%%")
-        ));
-    }
-    if host.auth.as_deref().unwrap_or("default") == "default" && host.ssh_alias.is_some() {
-        // The alias lets OpenSSH apply HostName, User, Port, ProxyJump and
-        // IdentityFile from the user's complete configuration at connection time.
-        command.arg(host.ssh_alias.as_ref().unwrap());
-    } else {
-        command.args(["-p", &host.port.to_string(), "-l", &host.user]);
-        command.arg(&host.address);
-    }
+    command.args(arguments);
     command.env("TERM", "xterm-256color");
     #[cfg(windows)]
     command.env("SUTERM_BYTE_INPUT", "1");

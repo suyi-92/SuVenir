@@ -1,5 +1,7 @@
 mod ssh;
 mod startup;
+mod tool_jobs;
+pub use tool_jobs::askpass_mode as tool_askpass_mode;
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -28,11 +30,15 @@ fn begin_shutdown(app: &tauri::AppHandle, started: &AtomicBool, complete: &Arc<A
         return;
     }
     let sessions = app.state::<ssh::SshSessions>().inner().clone();
+    let tools = app.state::<tool_jobs::ToolJobs>().inner().clone();
     let handle = app.clone();
     let complete = complete.clone();
     std::thread::spawn(move || {
         // Pending native launches must be reaped before the process can exit.
+        sessions.shutdown();
+        tools.shutdown();
         while !sessions.shutdown_and_wait(Duration::from_secs(1)) {}
+        while !tools.shutdown_and_wait(Duration::from_secs(1)) {}
         complete.store(true, Ordering::Release);
         std::thread::spawn(|| {
             std::thread::sleep(Duration::from_secs(3));
@@ -46,11 +52,13 @@ fn begin_shutdown(app: &tauri::AppHandle, started: &AtomicBool, complete: &Arc<A
 pub fn run() {
     let app = tauri::Builder::default()
         .manage(ssh::SshSessions::default())
+        .manage(tool_jobs::ToolJobs::default())
         .on_page_load(|webview, payload| {
             if webview.label() == "main"
                 && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
             {
                 webview.state::<ssh::SshSessions>().reset_page();
+                webview.state::<tool_jobs::ToolJobs>().reset_page();
             }
         })
         .setup(|app| {
@@ -64,6 +72,10 @@ pub fn run() {
             ssh::ssh_resize,
             ssh::ssh_disconnect,
             ssh::ssh_ack,
+            tool_jobs::tool_start,
+            tool_jobs::tool_cancel,
+            tool_jobs::tool_respond,
+            tool_jobs::tool_ack,
         ])
         .build(tauri::generate_context!())
         .expect("Failed to build SuTerm");

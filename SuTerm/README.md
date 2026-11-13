@@ -40,6 +40,18 @@ Windows 首次导航先显示本地深色启动引导，再打开内置工作台
 
 桌面启动时自动读取当前用户的 `.ssh/config`，将识别到的主机显示在连接列表，连接由用户主动打开。发现的主机可直接连接，也可保存到本机管理名称、分组和备注。主机配置、通用密钥路径与界面偏好保存在当前浏览器或桌面应用的本地存储中。运行中的 SSH 连接和输出仅在本次运行中保留。浏览器入口用于管理配置与检查页面，真实 SSH 通过桌面端运行。
 
+### 工具连接检查
+
+“应用设置 → 工具连接检查”可选择已有主机，使用独立 OpenSSH 连接执行 `echo SUTERM_TOOL_OK`。stdout 收到完整标记且客户端退出码为 0 后显示检查成功。工具窗口使用 SuKit 非模态对话框，可继续操作终端；关闭终端后检查继续运行，取消检查、关闭工具窗口、刷新页面和退出应用会回收对应工具连接。
+
+检查总超时为 60 秒，包含认证等待。界面最多同时运行 4 项检查，保留最近 8 项记录。每项按原始字节预算保留最近最多 64 KiB 输出，并限制显示片段数量，较早内容移除时显示截断提示。后台以 256 KiB 确认窗口控制输出背压，完成结果在本地进程树、管道和后台任务清理后送达。
+
+工具沿用默认 config、Agent、ProxyJump 及通用、专用密钥的认证语义，启动时保存主机和密钥路径快照。工具模式显式设置无 PTY、前台 exec、关闭 stdin 和清除附带端口转发，并覆盖 config 中的 RemoteCommand 与 SessionType。密码、加密私钥口令、首次主机信任及其他 OpenSSH 提示显示完整原文，响应默认遮蔽，可以显式查看。每次响应归属于本作业的一次性提示，取消认证会结束整项作业。
+
+stdout 与 stderr 按原始字节分流，界面分别增量解码 UTF-8，无效字节以替换字符呈现。stderr 可能包含远端错误与 OpenSSH 本地诊断。结果保留客户端退出码，255 的来源可能是远端命令或客户端失败，界面结合原始输出提示失败原因待确定。本地取消回收客户端、ProxyJump 与认证助手，远端派生进程由远端系统及程序处理。
+
+`src-tauri/src/tool_jobs.rs` 管理工具作业、提示、背压及结果，`tool_process.rs` 在 Windows 进程恢复运行前将其加入专属 Job Object，并通过显式句柄列表隔离各作业的标准管道。认证使用当前 SuTerm EXE 的临时副本，在 Tauri 初始化前进入受控助手模式，通过本地回环 IPC 返回响应。助手存放在作业临时目录的专用子目录，文件名采用 ASCII，仅将该子目录前置到所属 SSH 的 PATH，供外部 ProxyCommand 客户端查找。应用工作目录沿用原值，助手支持含空格及中文的安装路径。助手启动失败或提示失效时直接结束。`src/tool-runtime.ts` 与 `ToolConnectionCheck.tsx` 维护应用级工具状态和检查界面。
+
 ### SSH 环境与密钥
 
 启动时自动检测当前用户的 `.ssh` 文件夹，Windows 默认位置为 `%USERPROFILE%\.ssh`。检测器识别 OpenSSH / PEM 私钥文件头并返回文件名与路径，同时从 `config` 的显式 `Host` 别名和 `Include` 文件中识别主机。列表提供地址、用户名、端口与私钥的静态预览，复杂 `Match` 条件会显示预览提示，连接时由 OpenSSH 解析完整规则。SSH 设置和连接面板可以重新检测，也可手动填写私钥的绝对路径或 `~/.ssh/...`。
@@ -103,6 +115,8 @@ npm run desktop:build
 `desktop:dev` 启动桌面开发窗口。`desktop:build` 生成 `src-tauri/target/release/suterm.exe`，仅生成 EXE。需要 NSIS 安装包时另执行 `npm run desktop:bundle`。
 
 原生 SSH 回归在 Windows 执行。先在测试 Python 环境安装 `tests/native/requirements.txt` 中的依赖，再运行 `npm run test:native`。测试使用内置 OpenSSH、真实 ConPTY、回环 SSH 服务和显式指定的合成配置与信任文件，覆盖认证、Unicode、原始鼠标字节与尺寸同步，输出位于 `.local/native-results/`。
+
+工具原生回归在构建当前桌面 EXE 后运行 `npm run test:native:tools`。脚本通过 Cargo 的隔离原生夹具调用实际 Rust 工具启动、提示和清理入口，使用当前 release EXE 作为认证助手。合成 config、known_hosts、私钥、Agent 与回环 SSH 服务覆盖独立认证、Include/ProxyJump、原始 exec、双流大量输出、退出结果、取消、超时、刷新和应用退出清理，输出位于 `.local/openssh-tools/`。`python tests/native/tools-exec.py --probe --helper "<EXE路径>"` 可单独检查认证助手，包括带空格与中文的路径。
 
 分屏回归使用合成 SSH IPC 验证双向嵌套、每标签独立比例、拖动与键盘调整、面板跨标签移动、拆分与关闭归并，并检查终端 DOM、xterm 实例、连接身份、持续输出、输入归属和 ACK。最小窗口检查覆盖新增限制与已有面板的滚动访问。
 

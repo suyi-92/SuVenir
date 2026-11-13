@@ -32,6 +32,8 @@ import { usePaneDocking } from "./use-pane-docking";
 import { SplitSeparators } from "./SplitSeparators";
 import { WindowTheme } from "./WindowTheme";
 import { SessionManager, type SessionSnapshot } from "./session-runtime";
+import { ToolJobManager } from "./tool-runtime";
+import { ToolConnectionCheck } from "./ToolConnectionCheck";
 import { resolveTerminalColorScheme, terminalThemes } from "./terminal-theme";
 import { createWorkspaceDocument, isTerminalSettings, MAX_RECENT_HOSTS, readWorkspaceStorage, type WorkspaceStorageSnapshot } from "./workspace-storage";
 import { useWorkspaceStorage } from "./use-workspace-storage";
@@ -132,6 +134,8 @@ function Workbench() {
   const [hostStorage, setHostStorage] = useState(() => readHostStorage());
   const [initialWorkspaceStorage] = useState(() => readWorkspaceStorage());
   const [sessionManager] = useState(() => new SessionManager(theme));
+  const [toolManager] = useState(() => new ToolJobManager());
+  const [toolCheckOpen, setToolCheckOpen] = useState(false);
   const sessionSnapshots = useSyncExternalStore(sessionManager.subscribe, sessionManager.getSnapshot);
   const [workspace, setWorkspace] = useState(createWorkspace);
   const [recentHostIds, setRecentHostIds] = useState(initialWorkspaceStorage.document.recentHostIds);
@@ -431,6 +435,7 @@ function Workbench() {
     const dispose = () => {
       cancelAnimationFrame(pendingFocus.current);
       sessionManager.dispose();
+      toolManager.dispose();
     };
     const onPageHide = (event: PageTransitionEvent) => {
       if (!event.persisted) dispose();
@@ -444,7 +449,7 @@ function Workbench() {
         if (lifecycleGeneration.current === generation) dispose();
       });
     };
-  }, [sessionManager]);
+  }, [sessionManager, toolManager]);
 
   useEffect(() => {
     const refresh = () => setHostStorage(readHostStorage());
@@ -1214,6 +1219,7 @@ function Workbench() {
             items={[
               { id: "terminal", label: "终端设置", icon: "sliders", onSelect: openTerminalSettings },
               { id: "ssh", label: "SSH 设置", icon: "link", onSelect: openSshSettings },
+              { id: "tools", label: "工具连接检查", icon: "link", onSelect: () => setToolCheckOpen(true) },
               { id: "help", label: "使用帮助", icon: "info", onSelect: () => setHelpOpen(true) },
             ]}
           />
@@ -1479,6 +1485,7 @@ function Workbench() {
         <pre className="paste-preview">{pasteDraft?.text.slice(0, 12000)}</pre>
         {pasteDraft && pasteDraft.text.length > 12000 && <p className="ssh-hint">预览前 12000 个字符；确认后将粘贴全部 {pasteDraft.text.length} 个字符。</p>}
       </Dialog>
+      <ToolConnectionCheck open={toolCheckOpen} onOpenChange={setToolCheckOpen} hosts={hosts} manager={toolManager} />
       <PaneDockingPreview
         preview={paneDocking.preview}
         accent={terminalThemes[terminalColorScheme].cursor}

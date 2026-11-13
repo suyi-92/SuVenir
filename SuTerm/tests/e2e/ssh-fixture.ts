@@ -70,6 +70,16 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
               }, 0);
             }
           }
+          if (command === "tool_start") {
+            channels.set(args.request.jobId, { id: onEvent.id, index: 0, sequence: 0 });
+            emit(args.request.jobId, { type: "started", pid: 12345 });
+          }
+          if (command === "tool_cancel") {
+            emit(args.jobId, { type: "finished", reason: "cancelled", exitCode: 1, message: "工具作业已取消" });
+          }
+          if (command === "tool_respond") {
+            emit(args.jobId, { type: "promptClosed", id: args.promptId });
+          }
           if (command === "ssh_write") {
             if (controls.holdWrite) {
               await new Promise<void>(resolve => pendingWrites.set(args.sessionId, resolve));
