@@ -87,9 +87,9 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager }: {
     <Trend history={state.history} />
     <section aria-label="网络接口速率">
       <div className="monitor-section-heading"><h3>网络接口</h3><span>按远端采样间隔计算</span></div>
-      <div className="monitor-table-scroll"><table className="monitor-table"><thead><tr><th>接口</th><th>接收</th><th>发送</th></tr></thead>
+      <div className="monitor-table-scroll ui-scroll-area" role="region" aria-label="网络接口列表" tabIndex={0}><table className="monitor-table"><thead><tr><th scope="col">接口</th><th scope="col" className="monitor-number">接收</th><th scope="col" className="monitor-number">发送</th></tr></thead>
         <tbody>{sample?.interfaces.map(value => <tr key={value.name}><td>{value.name}</td>
-          <td>{value.rx === null ? "等待区间样本" : `${bytes(value.rx)}/s`}</td><td>{value.tx === null ? "等待区间样本" : `${bytes(value.tx)}/s`}</td></tr>)}</tbody></table>
+          <td className="monitor-number">{value.rx === null ? "等待区间样本" : `${bytes(value.rx)}/s`}</td><td className="monitor-number">{value.tx === null ? "等待区间样本" : `${bytes(value.tx)}/s`}</td></tr>)}</tbody></table>
         {!sample?.interfaces.length && <p className="ssh-hint">网络接口等待 / 不可用</p>}</div>
     </section>
     <section aria-label="文件系统容量">
@@ -97,38 +97,40 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager }: {
       {state.disk?.frame.status === "error" && <Notice tone="warning">文件系统采集失败或超过 3 秒，主指标继续采样。</Notice>}
       {state.disk?.frame.status === "unavailable" && <Notice tone="warning">GNU df、timeout 或临时目录能力不可用。</Notice>}
       {state.disk && sample && sample.seconds - state.disk.sampledSeconds > 15 && <Notice tone="warning">文件系统数据已过期。</Notice>}
-      <div className="monitor-table-scroll"><table className="monitor-table"><thead><tr><th>挂载点</th><th>类型</th><th>已用 / 总量</th><th>可用</th><th>使用率</th></tr></thead>
+      <div className="monitor-table-scroll ui-scroll-area" role="region" aria-label="文件系统列表" tabIndex={0}><table className="monitor-table"><thead><tr><th scope="col">挂载点</th><th scope="col">类型</th><th scope="col" className="monitor-number">已用 / 总量</th><th scope="col" className="monitor-number">可用</th><th scope="col" className="monitor-number">使用率</th></tr></thead>
         <tbody>{state.disk?.frame.filesystems.map(value => <tr key={`${value.type}:${value.mount}`}><td className="monitor-path">{value.mount}</td><td>{value.type}</td>
-          <td>{bytes(value.used)} / {bytes(value.total)}</td><td>{bytes(value.available)}</td><td>{value.percent}%</td></tr>)}</tbody></table></div>
+          <td className="monitor-number">{bytes(value.used)} / {bytes(value.total)}</td><td className="monitor-number">{bytes(value.available)}</td><td className="monitor-number">{value.percent}%</td></tr>)}</tbody></table></div>
     </section>
   </div>;
   const processView = <section className="monitor-processes">
-    <div className="monitor-section-heading"><p>{sample ? `已采到 ${sample.processes.length} 项 · 显示前 20 项` : "等待进程样本"}</p>
+    <div className="monitor-section-heading monitor-process-heading"><p className="monitor-process-count">{sample ? `已采到 ${sample.processes.length} 项 · 显示前 20 项` : "等待进程样本"}</p>
       <SelectField label="进程排序" value={sort} onValueChange={setSort} options={[{ value: "cpu", label: "CPU 从高到低" }, { value: "memory", label: "内存从高到低" }]} /></div>
     <p className="ssh-hint">CPU 以单核 100% 计算，多核进程可超过 100%。RSS 为驻留内存。</p>
     {sample && !sample.ticksAvailable && <Notice tone="warning">CLK_TCK 不可用，进程 CPU 无法计算。</Notice>}
     {sample && (sample.unreadable > 0 || sample.limited) && <Notice tone="warning">
       {sample.unreadable} 项读取失败或已退出。{sample.limited && "已达到 2048 项采集上限。"}仅展示当前可见范围。</Notice>}
-    <div className="monitor-table-scroll monitor-process-table"><table className="monitor-table"><thead><tr><th>PID</th><th>进程名</th><th>区间 CPU</th><th>RSS</th></tr></thead>
-      <tbody>{processes.map(value => <tr key={value.pid}><td>{value.pid}</td><td className="monitor-path">{value.name}</td><td>{percent(value.cpu)}</td><td>{bytes(value.rss)}</td></tr>)}</tbody></table></div>
+    <div className="monitor-table-scroll monitor-process-table ui-scroll-area" role="region" aria-label="进程列表" tabIndex={0}><table className="monitor-table"><thead><tr><th scope="col" className="monitor-number">PID</th><th scope="col">进程名</th><th scope="col" className="monitor-number">区间 CPU</th><th scope="col" className="monitor-number">RSS</th></tr></thead>
+      <tbody>{processes.map(value => <tr key={value.pid}><td className="monitor-number">{value.pid}</td><td className="monitor-path">{value.name}</td><td className="monitor-number">{percent(value.cpu)}</td><td className="monitor-number">{bytes(value.rss)}</td></tr>)}</tbody></table></div>
   </section>;
   return <Dialog open={open} onOpenChange={changeOpen} title="Linux 主机监控" modal={false} draggable size="wide"
     description="独立 SSH 连接，每 5 秒采样。关闭此窗口会停止监控。">
     <div className="linux-monitor">
-      <div className="monitor-controls">
-        <SelectField label="监控主机" value={hostId} onValueChange={value => { manager.clear(); setHostId(value); setError(""); }}
-          options={[{ value: "", label: "选择已有主机", disabled: true }, ...hosts.map(host => ({ value: host.id, label: host.name }))]} />
-        <Button onClick={start} disabled={!selected || active || !isDesktop()}>{state.status === "stopped" || state.status === "failed" ? "重试监控" : "开始监控"}</Button>
-        <Button variant="secondary" onClick={() => manager.stop()} disabled={!active || state.status === "stopping"}>停止监控</Button>
+      <div className="monitor-summary">
+        <div className="monitor-controls">
+          <SelectField label="监控主机" value={hostId} onValueChange={value => { manager.clear(); setHostId(value); setError(""); }}
+            options={[{ value: "", label: "选择已有主机", disabled: true }, ...hosts.map(host => ({ value: host.id, label: host.name }))]} />
+          <Button onClick={start} disabled={!selected || active || !isDesktop()}>{state.status === "stopped" || state.status === "failed" ? "重试监控" : "开始监控"}</Button>
+          <Button variant="secondary" onClick={() => manager.stop()} disabled={!active || state.status === "stopping"}>停止监控</Button>
+        </div>
+        {!isDesktop() && <Notice tone="warning">请使用 SuTerm Windows 桌面应用运行主机监控。</Notice>}
+        {error && <Notice tone="danger">{error}</Notice>}
+        <div className="monitor-status" role="status"><Badge tone={state.status === "running" ? "positive" : state.status === "stale" ? "accent" : state.status === "failed" ? "danger" : "neutral"}>{statusText[state.status]}</Badge>
+          <span>{state.host?.name}{sample ? ` · 最后采样 ${time(sample.receivedAt)}` : ""}</span></div>
+        {state.message && <p className="ssh-hint">{state.message}</p>}
       </div>
-      {!isDesktop() && <Notice tone="warning">请使用 SuTerm Windows 桌面应用运行主机监控。</Notice>}
-      {error && <Notice tone="danger">{error}</Notice>}
-      <div className="monitor-status" role="status"><Badge tone={state.status === "running" ? "positive" : state.status === "stale" ? "accent" : state.status === "failed" ? "danger" : "neutral"}>{statusText[state.status]}</Badge>
-        <span>{state.host?.name}{sample ? ` · 最后采样 ${time(sample.receivedAt)}` : ""}</span></div>
-      {state.message && <p className="ssh-hint">{state.message}</p>}
       <Tabs label="主机监控内容" value={tab} onValueChange={setTab} items={[{ value: "overview", label: "概览", content: overview }, { value: "processes", label: "进程", content: processView }]} />
       {(state.diagnostic || state.protocolError) && <details className="monitor-diagnostics"><summary>采样诊断</summary>
-        {state.protocolError && <p>{state.protocolError}</p>}<pre>{state.diagnostic}</pre></details>}
+        {state.protocolError && <p>{state.protocolError}</p>}<pre className="ui-scroll-area" role="region" aria-label="采样诊断输出" tabIndex={0}>{state.diagnostic}</pre></details>}
     </div>
   </Dialog>;
 }

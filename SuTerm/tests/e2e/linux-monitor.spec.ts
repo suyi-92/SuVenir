@@ -5,6 +5,11 @@ const host = { id: "monitor-host", name: "监控测试主机", address: "192.0.2
   user: "tester", group: "测试", note: "" };
 const other = { ...host, id: "monitor-other", name: "另一监控主机" };
 
+test.use({ launchOptions: {
+  ignoreDefaultArgs: ["--hide-scrollbars"],
+  args: ["--disable-features=OverlayScrollbar,OverlayScrollbars,FluentOverlayScrollbar"],
+} });
+
 async function seed(page: Page) {
   await installSshMock(page);
   await page.goto("/");
@@ -22,6 +27,13 @@ async function start(page: Page, name = host.name) {
 }
 function frame(id: string, sequence: number, seconds: number) {
   return `BEGIN\t1\t${id}\tmain\t${sequence}\t${seconds}\tboot\nCPU\t${100 + sequence * 10}\t0\t0\t${100 + sequence * 10}\t0\t0\t0\t0\nMEM\t2048\t1024\nNET\teth0\t1\t${sequence * 1024}\t${sequence * 2048}\nPROC\t42\t1\t${sequence * 500}\t0\t1024\tfixture-cpu\nMETA\t100\t1\t0\t0\nEND\t${id}\tmain\t${sequence}\n`;
+}
+function populatedFrame(id: string, sequence: number, seconds: number) {
+  const interfaces = Array.from({ length: 18 }, (_, index) =>
+    `NET\tethernet-${index}\t${index + 1}\t${sequence * (index + 1) * 1024}\t${sequence * (index + 1) * 2048}\n`).join("");
+  const processes = Array.from({ length: 40 }, (_, index) =>
+    `PROC\t${1000 + index}\t1\t${sequence * (index + 1) * 10}\t0\t${(index + 1) * 1024}\tfixture-process-${index}\n`).join("");
+  return `BEGIN\t1\t${id}\tmain\t${sequence}\t${seconds}\tboot\nCPU\t${sequence * 100}\t0\t0\t${sequence * 200}\t0\t0\t0\t0\nMEM\t8388608\t4194304\n${interfaces}${processes}META\t100\t40\t0\t0\nEND\t${id}\tmain\t${sequence}\n`;
 }
 async function output(page: Page, id: string, value: string, sequence: number) {
   await emitSsh(page, id, { type: "output", stream: "stdout", sequence, data: Array.from(new TextEncoder().encode(value)) });
@@ -188,4 +200,133 @@ test("shared authentication queues monitor and check prompts and closing checks 
   await output(page, monitor, frame(monitor, 1, 10), 1);
   await expect(dialog(page).getByText("采样中", { exact: true })).toBeVisible();
   expect((await sshCalls(page, "tool_respond"))[0].args).toEqual({ jobId: monitor, promptId: "monitor-prompt", response: "monitor-only" });
+});
+
+test.describe("monitor layout and native scroll areas", () => {
+  for (const theme of ["dark", "light"]) {
+    test(`populated monitor aligns and scrolls in ${theme} appearance`, async ({ page }) => {
+      await page.addInitScript(value => localStorage.setItem("mono-theme", value), theme);
+      await seed(page);
+      const id = await start(page);
+      await output(page, id, populatedFrame(id, 1, 10), 1);
+      await output(page, id, populatedFrame(id, 2, 15), 2);
+      const filesystems = Array.from({ length: 15 }, (_, index) =>
+        `FS\text4\t8388608\t4194304\t4194304\t50\t${index === 0 ? "/data/a mount with spaces/" + "long-directory/".repeat(8) : `/data/volume-${index}`}\n`).join("");
+      await output(page, id, `BEGIN\t1\t${id}\tdisk\t1\t15\tboot\nSTATUS\tok\n${filesystems}END\t${id}\tdisk\t1\n`, 3);
+      await emitSsh(page, id, { type: "output", stream: "stderr", sequence: 4,
+        data: Array.from(new TextEncoder().encode("Synthetic collector diagnostic\n".repeat(20))) });
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+
+      for (const viewport of [{ width: 1280, height: 880 }, { width: 920, height: 620 }, { width: 560, height: 720 }]) {
+        await page.setViewportSize(viewport);
+        await dialog(page).getByRole("tab", { name: "概览", exact: true }).click();
+        const network = dialog(page).getByRole("region", { name: "网络接口列表", exact: true });
+        const files = dialog(page).getByRole("region", { name: "文件系统列表", exact: true });
+        for (const area of [network, files]) {
+          await expect(area).toHaveAttribute("tabindex", "0");
+          await expect(area).toHaveClass(/ui-scroll-area/u);
+          const metrics = await area.evaluate(element => {
+            const numeric = [...element.querySelectorAll<HTMLElement>("thead .monitor-number")];
+            const row = element.querySelector("tbody tr")!;
+            const textRight = (node: Element) => {
+              const range = document.createRange();
+              range.selectNodeContents(node);
+              return range.getBoundingClientRect().right;
+            };
+            return {
+              scrolls: element.scrollHeight > element.clientHeight,
+              firstEdge: element.querySelector("th")!.getBoundingClientRect().left - element.getBoundingClientRect().left,
+              aligned: numeric.every(header => {
+                const cell = row.children[(header as HTMLTableCellElement).cellIndex];
+                return getComputedStyle(cell).textAlign === "right" && Math.abs(textRight(header) - textRight(cell)) < 1;
+              }),
+            };
+          });
+          expect(metrics).toEqual({ scrolls: true, firstEdge: 0, aligned: true });
+        }
+        const overviewLayout = await dialog(page).evaluate(element => {
+          const controls = element.querySelector(".monitor-controls")!;
+          const host = controls.querySelector("[role=combobox]")!.getBoundingClientRect();
+          const buttons = [...controls.querySelectorAll("button:not([role=combobox])")].map(node => node.getBoundingClientRect());
+          const body = element.querySelector(".ui-dialog-body")!;
+          return { overflow: body.scrollWidth - body.clientWidth,
+            left: controls.getBoundingClientRect().left - element.querySelector(".monitor-overview")!.getBoundingClientRect().left,
+            bottoms: buttons.map(rect => Math.abs(rect.bottom - host.bottom)),
+            stacked: buttons.every(rect => rect.top >= host.bottom),
+            buttonBottoms: Math.abs(buttons[0].bottom - buttons[1].bottom) };
+        });
+        expect(overviewLayout.overflow).toBeLessThanOrEqual(1);
+        expect(Math.abs(overviewLayout.left)).toBeLessThanOrEqual(1);
+        expect(overviewLayout.buttonBottoms).toBeLessThanOrEqual(1);
+        if (viewport.width > 600) expect(Math.max(...overviewLayout.bottoms)).toBeLessThanOrEqual(1);
+        else expect(overviewLayout.stacked).toBe(true);
+
+        await dialog(page).getByRole("tab", { name: "进程", exact: true }).click();
+        const processes = dialog(page).getByRole("region", { name: "进程列表", exact: true });
+        await expect(processes.locator("tbody tr")).toHaveCount(20);
+        await expect(processes).toHaveAttribute("tabindex", "0");
+        const processLayout = await dialog(page).evaluate(element => {
+          const count = element.querySelector(".monitor-process-count")!.getBoundingClientRect();
+          const sort = element.querySelector(".monitor-process-heading [role=combobox]")!.getBoundingClientRect();
+          const body = element.querySelector(".ui-dialog-body")!;
+          return { overflow: body.scrollWidth - body.clientWidth,
+            centers: Math.abs(count.top + count.height / 2 - sort.top - sort.height / 2),
+            stacked: count.bottom <= sort.top,
+            left: count.left - element.querySelector(".monitor-controls")!.getBoundingClientRect().left };
+        });
+        expect(processLayout.overflow).toBeLessThanOrEqual(1);
+        expect(Math.abs(processLayout.left)).toBeLessThanOrEqual(1);
+        if (viewport.width > 600) expect(processLayout.centers).toBeLessThanOrEqual(1);
+        else expect(processLayout.stacked).toBe(true);
+      }
+
+      await page.setViewportSize({ width: 1280, height: 880 });
+      await dialog(page).getByRole("tab", { name: "概览", exact: true }).click();
+      const network = dialog(page).getByRole("region", { name: "网络接口列表", exact: true });
+      await network.scrollIntoViewIfNeeded();
+      await page.mouse.move(0, 0);
+      const thumbColor = () => network.evaluate(element => getComputedStyle(element, "::-webkit-scrollbar-thumb").backgroundColor);
+      await expect.poll(thumbColor).toBe("rgba(0, 0, 0, 0)");
+      expect(await network.evaluate(element => ({ track: element.offsetWidth - element.clientWidth,
+        arrows: getComputedStyle(element, "::-webkit-scrollbar-button").display,
+        radius: getComputedStyle(element, "::-webkit-scrollbar-thumb").borderRadius })))
+        .toEqual({ track: 10, arrows: "none", radius: "6px" });
+      await network.hover({ position: { x: 30, y: 60 } });
+      await page.mouse.wheel(0, 180);
+      await expect.poll(() => network.evaluate(element => element.scrollTop)).toBeGreaterThan(100);
+      await expect.poll(thumbColor).not.toBe("rgba(0, 0, 0, 0)");
+      const thumb = await network.evaluate(element => {
+        const bounds = element.getBoundingClientRect();
+        return { x: bounds.right - 5,
+          y: bounds.top + (element.scrollTop + element.clientHeight / 2) * element.clientHeight / element.scrollHeight,
+          before: element.scrollTop };
+      });
+      await page.mouse.move(thumb.x, thumb.y);
+      await expect(network).toHaveAttribute("data-scrollbar-hover", "true");
+      await page.mouse.down();
+      await expect(network).toHaveAttribute("data-scrollbar-dragging", "true");
+      await page.mouse.move(thumb.x, thumb.y + 50, { steps: 10 });
+      await page.mouse.up();
+      await expect.poll(() => network.evaluate(element => element.scrollTop)).toBeGreaterThan(thumb.before);
+      expect(await network.evaluate(element => Math.abs(element.querySelector("th")!.getBoundingClientRect().top - element.getBoundingClientRect().top))).toBeLessThanOrEqual(1);
+      await network.focus();
+      const scroll = await network.evaluate(element => element.scrollTop);
+      await output(page, id, populatedFrame(id, 3, 20), 5);
+      await expect(network).toBeFocused();
+      expect(await network.evaluate(element => element.scrollTop)).toBe(scroll);
+      await network.press("Home");
+      await expect.poll(() => network.evaluate(element => element.scrollTop)).toBe(0);
+      await page.mouse.move(0, 0);
+      await expect(network).not.toHaveAttribute("data-scrollbar-hover");
+      await expect(network).not.toHaveAttribute("data-scrollbar-dragging");
+      await expect(network).not.toHaveAttribute("data-scrolling");
+      await expect.poll(thumbColor).toBe("rgba(0, 0, 0, 0)");
+      await dialog(page).getByText("采样诊断", { exact: true }).click();
+      const diagnostics = dialog(page).getByRole("region", { name: "采样诊断输出", exact: true });
+      await diagnostics.focus();
+      await expect(diagnostics).toBeFocused();
+      await expect(diagnostics).toHaveClass(/ui-scroll-area/u);
+      expect(await diagnostics.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
+    });
+  }
 });
