@@ -47,12 +47,23 @@ async function paneLayout(pane: Locator) {
     const headingBounds = heading.getBoundingClientRect();
     const emulatorBounds = emulator.getBoundingClientRect();
     const rowBounds = row.getBoundingClientRect();
+    const paneBounds = element.getBoundingClientRect();
+    const paddingTop = Number.parseFloat(getComputedStyle(element).paddingTop);
     const terminal = (window as PolishWindow).__polishTerminals[emulator.dataset.sessionId!];
     return {
       headingHeight: headingBounds.height,
       controlHeight: Number.parseFloat(getComputedStyle(heading).getPropertyValue("--ui-control-sm")),
       headingMarginBottom: getComputedStyle(heading).marginBottom,
-      firstRowOffset: rowBounds.top - element.getBoundingClientRect().top,
+      paddingTop,
+      headingTopOffset: headingBounds.top - paneBounds.top,
+      headingContained: headingBounds.top >= paneBounds.top && headingBounds.bottom <= paneBounds.bottom,
+      controlsContained: Array.from(heading.querySelectorAll("button, .terminal-connection-status strong, .connection-dot"))
+        .every(control => {
+          const bounds = control.getBoundingClientRect();
+          return bounds.top >= headingBounds.top - 0.5 && bounds.bottom <= headingBounds.bottom + 0.5
+            && bounds.left >= paneBounds.left && bounds.right <= paneBounds.right;
+        }),
+      firstRowOffset: rowBounds.top - paneBounds.top,
       terminalGap: emulatorBounds.top - headingBounds.bottom,
       terminalBottomGap: element.getBoundingClientRect().bottom - emulatorBounds.bottom,
       controlsClear: Array.from(heading.querySelectorAll("button"))
@@ -107,6 +118,26 @@ for (const theme of ["dark", "light"] as const) {
     const source = [panes.first(), panes.last()];
     const handles = source.map(pane => pane.locator(".pane-drag-handle button"));
     const grips = source.map(pane => pane.locator(".pane-drag-handle"));
+    await expect.poll(async () => {
+      const toolbar = (await page.locator(".workspace-topbar").boundingBox())!;
+      const separator = (await page.getByRole("separator", { name: "上下分屏比例", exact: true }).boundingBox())!;
+      const upper = (await handles[0].boundingBox())!;
+      const lower = (await handles[1].boundingBox())!;
+      return {
+        upper: upper.y - toolbar.y - toolbar.height,
+        lower: lower.y - separator.y - separator.height / 2,
+      };
+    }).toEqual({ upper: 3, lower: 3 });
+    for (const [index, pane] of source.entries()) {
+      const layout = await paneLayout(pane);
+      expect(layout.paddingTop).toBe(index === 0 ? 3 : 0);
+      expect(layout.headingTopOffset).toBe(layout.paddingTop);
+      expect(layout.headingContained).toBe(true);
+      expect(layout.controlsContained).toBe(true);
+      expect(layout.headingMarginBottom).toBe("0px");
+      expect(layout.terminalGap).toBe(0);
+      expect(layout.firstRowOffset).toBe(layout.controlHeight + layout.paddingTop);
+    }
     const reference: Record<string, Awaited<ReturnType<typeof paneHandleAppearance>>> = {};
     for (const index of [0, 1]) {
       const pane = source[index];
@@ -306,8 +337,12 @@ for (const theme of ["dark", "light"] as const) {
       const heading = pane.locator(".pane-heading");
       const compact = await paneLayout(pane);
       expect(compact.headingHeight).toBe(compact.controlHeight);
+      expect(compact.paddingTop).toBe(3);
+      expect(compact.headingTopOffset).toBe(compact.paddingTop);
+      expect(compact.headingContained).toBe(true);
+      expect(compact.controlsContained).toBe(true);
       expect(compact.headingMarginBottom).toBe("0px");
-      expect(compact.firstRowOffset).toBeLessThanOrEqual(compact.controlHeight);
+      expect(compact.firstRowOffset).toBeLessThanOrEqual(compact.controlHeight + compact.paddingTop);
       expect(compact.terminalGap).toBe(0);
       expect(compact.controlsClear).toBe(true);
       await expect(heading.locator(".terminal-connection-status strong")).toHaveText("已连接");

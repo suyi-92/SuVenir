@@ -1365,6 +1365,7 @@ function Workbench() {
                               top: position.y,
                               width: position.width,
                               height: position.height,
+                              paddingTop: isSplit && position.y === 0 ? SPLIT_GAP / 2 : undefined,
                             } : undefined}
                             key={session.id}
                             aria-label={`${session.host.name} 终端面板`}
