@@ -35,12 +35,11 @@ export function ToolConnectionCheck({
   hosts: readonly Host[];
   manager: ToolJobManager;
 }) {
-  const jobs = useSyncExternalStore(manager.subscribe, manager.getSnapshot);
+  const allJobs = useSyncExternalStore(manager.subscribe, manager.getSnapshot);
+  const jobs = allJobs.filter(job => job.owner === "check");
   const [hostId, setHostId] = useState("");
   const [error, setError] = useState("");
   const selected = hosts.find((host) => host.id === hostId);
-  const promptJob = jobs.find((job) => job.prompts.length > 0);
-  const prompt = promptJob?.prompts[0];
 
   function start() {
     if (!selected) return;
@@ -57,7 +56,7 @@ export function ToolConnectionCheck({
     }
   }
   function changeOpen(value: boolean) {
-    if (!value) manager.cancelAll();
+    if (!value) manager.cancelAll("check");
     onOpenChange(value);
   }
 
@@ -146,16 +145,16 @@ export function ToolConnectionCheck({
         </div>
         <p className="ssh-hint">取消完成表示本地连接资源已清理。</p>
       </Dialog>
-      {open && promptJob && prompt && (
-        <ToolAuthentication
-          key={prompt.id}
-          job={promptJob}
-          prompt={prompt}
-          manager={manager}
-        />
-      )}
     </>
   );
+}
+
+export function ToolAuthenticationQueue({ manager }: { manager: ToolJobManager }) {
+  const jobs = useSyncExternalStore(manager.subscribe, manager.getSnapshot);
+  const next = jobs.flatMap(job => job.prompts.map(prompt => ({ job, prompt })))
+    .sort((left, right) => left.prompt.order - right.prompt.order)[0];
+  return next ? <ToolAuthentication key={`${next.job.id}:${next.prompt.id}`}
+    job={next.job} prompt={next.prompt} manager={manager} /> : null;
 }
 
 function ToolAuthentication({

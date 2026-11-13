@@ -27,13 +27,14 @@ export interface ToolOutput {
 }
 export interface ToolSnapshot {
   id: string;
+  owner: "check" | "monitor";
   host: Host;
   status: "starting" | "running" | "cancelling" | "finished";
   output: readonly ToolOutput[];
   retainedBytes: number;
   truncated: boolean;
   markerFound: boolean;
-  prompts: ReadonlyArray<{ id: string; text: string }>;
+  prompts: ReadonlyArray<{ id: string; text: string; order: number }>;
   result: Extract<ToolEvent, { type: "finished" }> | null;
   error: string;
 }
@@ -43,6 +44,7 @@ interface Attempt {
   started: Promise<void>;
   closed: boolean;
   stdoutTail: string;
+  onEvent?: (event: ToolEvent) => void;
 }
 
 export function retainToolOutput(
@@ -82,6 +84,7 @@ export class ToolJobManager {
   private readonly listeners = new Set<() => void>();
   private snapshots: readonly ToolSnapshot[] = [];
   private disposed = false;
+  private promptOrder = 0;
   getSnapshot = (): readonly ToolSnapshot[] => this.snapshots;
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -89,21 +92,31 @@ export class ToolJobManager {
   };
 
   start(host: Host, commonKeyPath: string | null): void {
+    this.startExec(host, commonKeyPath, {
+      id: crypto.randomUUID(), owner: "check", command: toolCheckCommand, timeoutMs: 60_000,
+    });
+  }
+
+  startExec(host: Host, commonKeyPath: string | null, options: {
+    id: string; owner: "check" | "monitor"; command: string; timeoutMs: number | null;
+    onEvent?: (event: ToolEvent) => void;
+  }): void {
     if (this.disposed) return;
     if (!isDesktop()) throw new Error(desktopRequiredMessage);
     const active = [...this.jobs.values()].filter(
-      (job) => job.snapshot.status !== "finished",
+      (job) => job.snapshot.owner === options.owner && job.snapshot.status !== "finished",
     );
-    if (active.length >= 4)
+    if (options.owner === "check" && active.length >= 4)
       throw new Error("最多同时运行 4 项工具检查，请等待完成或取消已有作业。");
     for (const [id, job] of this.jobs) {
       if (this.jobs.size < 8) break;
       if (job.snapshot.status === "finished") this.jobs.delete(id);
     }
-    const id = crypto.randomUUID();
+    const id = options.id;
     const job: Attempt = {
       snapshot: {
         id,
+        owner: options.owner,
         host: { ...host },
         status: "starting",
         output: [],
@@ -118,6 +131,7 @@ export class ToolJobManager {
       started: Promise.resolve(),
       closed: false,
       stdoutTail: "",
+      onEvent: options.onEvent,
     };
     this.jobs.set(id, job);
     const channel = new Channel<ToolEvent>();
@@ -127,8 +141,8 @@ export class ToolJobManager {
         jobId: id,
         host: { ...host },
         commonKeyPath,
-        command: toolCheckCommand,
-        timeoutMs: 60_000,
+        command: options.command,
+        timeoutMs: options.timeoutMs,
         outputBudget: toolOutputBudget,
       },
       onEvent: channel,
@@ -140,15 +154,11 @@ export class ToolJobManager {
       })
       .catch((error: unknown) => {
         if (job.snapshot.status === "finished") return;
-        this.update(job, {
-          status: "finished",
-          prompts: [],
-          result: {
+        this.receive(job, {
             type: "finished",
             reason: "failed",
             exitCode: null,
             message: String(error),
-          },
         });
       });
     this.publish();
@@ -166,8 +176,10 @@ export class ToolJobManager {
       .then(() => invoke("tool_cancel", { jobId: id }))
       .catch(() => undefined);
   }
-  cancelAll(): void {
-    for (const id of this.jobs.keys()) this.cancel(id);
+  cancelAll(owner?: ToolSnapshot["owner"]): void {
+    for (const [id, job] of this.jobs) {
+      if (!owner || job.snapshot.owner === owner) this.cancel(id);
+    }
   }
   async respond(id: string, promptId: string, response: string): Promise<void> {
     const job = this.jobs.get(id);
@@ -201,13 +213,13 @@ export class ToolJobManager {
           new Uint8Array(event.data),
           { stream: true },
         );
-        if (event.stream === "stdout") {
+        if (event.stream === "stdout" && job.snapshot.owner === "check") {
           const combined = job.stdoutTail + text;
           job.stdoutTail = combined.slice(-13);
           if (combined.includes("SUTERM_TOOL_OK"))
             this.update(job, { markerFound: true });
         }
-        this.update(
+        if (event.stream === "stderr" || job.snapshot.owner === "check") this.update(
           job,
           retainToolOutput(job.snapshot, {
             stream: event.stream,
@@ -215,6 +227,7 @@ export class ToolJobManager {
             bytes: event.data.length,
           }),
         );
+        this.consume(job, event);
         void invoke("tool_ack", {
           jobId: job.snapshot.id,
           sequence: event.sequence,
@@ -229,7 +242,7 @@ export class ToolJobManager {
           this.update(job, {
             prompts: [
               ...job.snapshot.prompts,
-              { id: event.id, text: event.text },
+              { id: event.id, text: event.text, order: ++this.promptOrder },
             ],
           });
         break;
@@ -251,6 +264,16 @@ export class ToolJobManager {
         }
         this.update(job, { status: "finished", prompts: [], result: event });
         break;
+    }
+    if (event.type !== "output") this.consume(job, event);
+  }
+  private consume(job: Attempt, event: ToolEvent): void {
+    if (!job.closed || event.type === "finished") {
+      try { job.onEvent?.(event); }
+      catch (error) {
+        this.update(job, { error: String(error) });
+        this.cancel(job.snapshot.id);
+      }
     }
   }
   private update(job: Attempt, update: Partial<ToolSnapshot>): void {

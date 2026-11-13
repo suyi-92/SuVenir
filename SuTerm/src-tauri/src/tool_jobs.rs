@@ -59,7 +59,7 @@ pub struct ToolRequest {
     pub host: SshHost,
     pub common_key_path: Option<String>,
     pub command: String,
-    pub timeout_ms: u64,
+    pub timeout_ms: Option<u64>,
     pub output_budget: usize,
 }
 
@@ -102,7 +102,7 @@ struct Reply {
 
 struct Job {
     sink: EventSink,
-    deadline: Instant,
+    deadline: Option<Instant>,
     stopped: AtomicBool,
     reason: Mutex<Option<(EndReason, String)>>,
     credit: Mutex<Credit>,
@@ -228,7 +228,9 @@ impl ToolJobs {
         {
             return Err("远程命令为空或超过支持范围".into());
         }
-        if !(100..=24 * 60 * 60 * 1000).contains(&request.timeout_ms)
+        if request
+            .timeout_ms
+            .is_some_and(|timeout| !(100..=24 * 60 * 60 * 1000).contains(&timeout))
             || !(4096..=1024 * 1024).contains(&request.output_budget)
         {
             return Err("工具超时或输出预算无效".into());
@@ -245,7 +247,9 @@ impl ToolJobs {
         }
         let job = Arc::new(Job {
             sink,
-            deadline: Instant::now() + Duration::from_millis(request.timeout_ms),
+            deadline: request
+                .timeout_ms
+                .map(|timeout| Instant::now() + Duration::from_millis(timeout)),
             stopped: AtomicBool::new(false),
             reason: Mutex::new(None),
             credit: Mutex::new(Credit::default()),
@@ -610,7 +614,10 @@ fn run_job(
     if job.cancelled() {
         return Ok(None);
     }
-    if Instant::now() >= job.deadline {
+    if job
+        .deadline
+        .is_some_and(|deadline| Instant::now() >= deadline)
+    {
         job.cancel(EndReason::TimedOut, "工具作业已超时");
         return Ok(None);
     }
@@ -676,7 +683,10 @@ fn run_job(
                 }
             }
         }
-        if Instant::now() >= job.deadline {
+        if job
+            .deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
             job.cancel(EndReason::TimedOut, "工具作业已超时");
         }
         if job.cancelled() {

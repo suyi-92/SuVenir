@@ -1,0 +1,134 @@
+import { useState, useSyncExternalStore } from "react";
+import { Badge, Button, Dialog, Notice, Progress, SelectField, Tabs } from "@mono-ui/core";
+import type { Host } from "./hosts";
+import { isDesktop } from "./ssh";
+import type { MonitorHistoryPoint } from "./linux-monitor";
+import { LinuxMonitorManager } from "./linux-monitor-runtime";
+import "./linux-host-monitor.css";
+
+const statusText = { idle: "未开始", starting: "连接中", running: "采样中", stale: "采样停更",
+  stopping: "正在停止", stopped: "已停止", failed: "连接结束" };
+
+function bytes(value: number | null | undefined): string {
+  if (value === null || value === undefined) return "不可用";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
+  const unit = Math.min(Math.floor(Math.log2(Math.max(1, value)) / 10), units.length - 1);
+  return `${(value / 1024 ** unit).toLocaleString("zh-CN", { maximumFractionDigits: 1 })} ${units[unit]}`;
+}
+function percent(value: number | null): string { return value === null ? "等待 / 不可用" : `${value.toFixed(1)}%`; }
+function time(value: number): string { return new Date(value).toLocaleTimeString("zh-CN", { hour12: false }); }
+
+function Trend({ history }: { history: readonly MonitorHistoryPoint[] }) {
+  const last = history.at(-1)?.time ?? 0;
+  function path(key: "cpu" | "memory") {
+    let connected = false;
+    return history.map(point => {
+      if (point[key] === null) { connected = false; return ""; }
+      const x = 600 - (last - point.time) / 300_000 * 600;
+      const y = 100 - Math.max(0, Math.min(100, point[key]!));
+      const command = connected ? "L" : "M";
+      connected = true;
+      return `${command}${x.toFixed(2)},${y.toFixed(2)}`;
+    }).join(" ");
+  }
+  return <section className="monitor-trend" aria-label="最近五分钟使用率趋势">
+    <div className="monitor-section-heading"><h3>最近 5 分钟</h3>
+      <span className="monitor-trend-legend"><span>CPU</span><span>内存</span></span></div>
+    <svg viewBox="0 0 600 105" role="img" aria-label="CPU 与内存使用率，范围 0 至 100%" preserveAspectRatio="none">
+      <path className="monitor-grid" d="M0 0H600 M0 50H600 M0 100H600" />
+      <path className="monitor-cpu-line" d={path("cpu")} />
+      <path className="monitor-memory-line" d={path("memory")} />
+    </svg>
+    <div className="monitor-trend-axis"><span>0–100%</span><span>{last ? time(last) : "等待采样"}</span></div>
+  </section>;
+}
+
+export function LinuxHostMonitor({ open, onOpenChange, hosts, manager }: {
+  open: boolean; onOpenChange: (open: boolean) => void; hosts: readonly Host[]; manager: LinuxMonitorManager;
+}) {
+  const state = useSyncExternalStore(manager.subscribe, manager.getSnapshot);
+  const [hostId, setHostId] = useState("");
+  const [tab, setTab] = useState<string | null>("overview");
+  const [sort, setSort] = useState("cpu");
+  const [error, setError] = useState("");
+  const selected = hosts.find(host => host.id === hostId);
+  const active = ["starting", "running", "stale", "stopping"].includes(state.status);
+  const sample = state.sample;
+  const memoryPercent = sample?.memory?.available === null || !sample?.memory ? null
+    : (sample.memory.total - sample.memory.available) / sample.memory.total * 100;
+  const processes = [...sample?.processes ?? []].sort((left, right) => {
+    const a = sort === "cpu" ? left.cpu : left.rss;
+    const b = sort === "cpu" ? right.cpu : right.rss;
+    if (a === null && b !== null) return 1;
+    if (b === null && a !== null) return -1;
+    return (b ?? 0) - (a ?? 0) || Number(left.pid) - Number(right.pid);
+  }).slice(0, 20);
+  function start() {
+    if (!selected) return;
+    setError("");
+    try {
+      const key = selected.auth === "common" ? localStorage.getItem("suterm.ssh.common-key.v1")?.trim() || null : null;
+      if (selected.auth === "common" && !key) throw new Error("请先在 SSH 设置中保存通用私钥路径。");
+      manager.start(selected, key);
+    } catch (error) { setError(String(error)); }
+  }
+  function changeOpen(value: boolean) {
+    if (!value) manager.stop();
+    onOpenChange(value);
+  }
+  const overview = <div className="monitor-overview">
+    <div className="monitor-resources">
+      <Progress label="CPU 使用率" value={sample?.cpu} description={sample && sample.cpu !== null
+        ? "整机 0–100% · 包含 steal" : "等待有效区间样本 · 整机 0–100% · 包含 steal"} />
+      <Progress label="内存使用率" value={memoryPercent} description={sample?.memory
+        ? `已用 ${bytes(sample.memory.available === null ? null : sample.memory.total - sample.memory.available)} · 可用 ${bytes(sample.memory.available)} · 总量 ${bytes(sample.memory.total)}`
+        : "等待 / 不可用"} />
+    </div>
+    <Trend history={state.history} />
+    <section aria-label="网络接口速率">
+      <div className="monitor-section-heading"><h3>网络接口</h3><span>按远端采样间隔计算</span></div>
+      <div className="monitor-table-scroll"><table className="monitor-table"><thead><tr><th>接口</th><th>接收</th><th>发送</th></tr></thead>
+        <tbody>{sample?.interfaces.map(value => <tr key={value.name}><td>{value.name}</td>
+          <td>{value.rx === null ? "等待区间样本" : `${bytes(value.rx)}/s`}</td><td>{value.tx === null ? "等待区间样本" : `${bytes(value.tx)}/s`}</td></tr>)}</tbody></table>
+        {!sample?.interfaces.length && <p className="ssh-hint">网络接口等待 / 不可用</p>}</div>
+    </section>
+    <section aria-label="文件系统容量">
+      <div className="monitor-section-heading"><h3>本地文件系统</h3><span>{state.disk ? `采样于 ${time(state.disk.sampledAt)}` : "等待采样"}</span></div>
+      {state.disk?.frame.status === "error" && <Notice tone="warning">文件系统采集失败或超过 3 秒，主指标继续采样。</Notice>}
+      {state.disk?.frame.status === "unavailable" && <Notice tone="warning">GNU df、timeout 或临时目录能力不可用。</Notice>}
+      {state.disk && sample && sample.seconds - state.disk.sampledSeconds > 15 && <Notice tone="warning">文件系统数据已过期。</Notice>}
+      <div className="monitor-table-scroll"><table className="monitor-table"><thead><tr><th>挂载点</th><th>类型</th><th>已用 / 总量</th><th>可用</th><th>使用率</th></tr></thead>
+        <tbody>{state.disk?.frame.filesystems.map(value => <tr key={`${value.type}:${value.mount}`}><td className="monitor-path">{value.mount}</td><td>{value.type}</td>
+          <td>{bytes(value.used)} / {bytes(value.total)}</td><td>{bytes(value.available)}</td><td>{value.percent}%</td></tr>)}</tbody></table></div>
+    </section>
+  </div>;
+  const processView = <section className="monitor-processes">
+    <div className="monitor-section-heading"><p>{sample ? `已采到 ${sample.processes.length} 项 · 显示前 20 项` : "等待进程样本"}</p>
+      <SelectField label="进程排序" value={sort} onValueChange={setSort} options={[{ value: "cpu", label: "CPU 从高到低" }, { value: "memory", label: "内存从高到低" }]} /></div>
+    <p className="ssh-hint">CPU 以单核 100% 计算，多核进程可超过 100%。RSS 为驻留内存。</p>
+    {sample && !sample.ticksAvailable && <Notice tone="warning">CLK_TCK 不可用，进程 CPU 无法计算。</Notice>}
+    {sample && (sample.unreadable > 0 || sample.limited) && <Notice tone="warning">
+      {sample.unreadable} 项读取失败或已退出。{sample.limited && "已达到 2048 项采集上限。"}仅展示当前可见范围。</Notice>}
+    <div className="monitor-table-scroll monitor-process-table"><table className="monitor-table"><thead><tr><th>PID</th><th>进程名</th><th>区间 CPU</th><th>RSS</th></tr></thead>
+      <tbody>{processes.map(value => <tr key={value.pid}><td>{value.pid}</td><td className="monitor-path">{value.name}</td><td>{percent(value.cpu)}</td><td>{bytes(value.rss)}</td></tr>)}</tbody></table></div>
+  </section>;
+  return <Dialog open={open} onOpenChange={changeOpen} title="Linux 主机监控" modal={false} draggable size="wide"
+    description="独立 SSH 连接，每 5 秒采样。关闭此窗口会停止监控。">
+    <div className="linux-monitor">
+      <div className="monitor-controls">
+        <SelectField label="监控主机" value={hostId} onValueChange={value => { manager.clear(); setHostId(value); setError(""); }}
+          options={[{ value: "", label: "选择已有主机", disabled: true }, ...hosts.map(host => ({ value: host.id, label: host.name }))]} />
+        <Button onClick={start} disabled={!selected || active || !isDesktop()}>{state.status === "stopped" || state.status === "failed" ? "重试监控" : "开始监控"}</Button>
+        <Button variant="secondary" onClick={() => manager.stop()} disabled={!active || state.status === "stopping"}>停止监控</Button>
+      </div>
+      {!isDesktop() && <Notice tone="warning">请使用 SuTerm Windows 桌面应用运行主机监控。</Notice>}
+      {error && <Notice tone="danger">{error}</Notice>}
+      <div className="monitor-status" role="status"><Badge tone={state.status === "running" ? "positive" : state.status === "stale" ? "accent" : state.status === "failed" ? "danger" : "neutral"}>{statusText[state.status]}</Badge>
+        <span>{state.host?.name}{sample ? ` · 最后采样 ${time(sample.receivedAt)}` : ""}</span></div>
+      {state.message && <p className="ssh-hint">{state.message}</p>}
+      <Tabs label="主机监控内容" value={tab} onValueChange={setTab} items={[{ value: "overview", label: "概览", content: overview }, { value: "processes", label: "进程", content: processView }]} />
+      {(state.diagnostic || state.protocolError) && <details className="monitor-diagnostics"><summary>采样诊断</summary>
+        {state.protocolError && <p>{state.protocolError}</p>}<pre>{state.diagnostic}</pre></details>}
+    </div>
+  </Dialog>;
+}

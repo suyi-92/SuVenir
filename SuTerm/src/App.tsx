@@ -33,7 +33,9 @@ import { SplitSeparators } from "./SplitSeparators";
 import { WindowTheme } from "./WindowTheme";
 import { SessionManager, type SessionSnapshot } from "./session-runtime";
 import { ToolJobManager } from "./tool-runtime";
-import { ToolConnectionCheck } from "./ToolConnectionCheck";
+import { ToolConnectionCheck, ToolAuthenticationQueue } from "./ToolConnectionCheck";
+import { LinuxMonitorManager } from "./linux-monitor-runtime";
+import { LinuxHostMonitor } from "./LinuxHostMonitor";
 import { resolveTerminalColorScheme, terminalThemes } from "./terminal-theme";
 import { createWorkspaceDocument, isTerminalSettings, MAX_RECENT_HOSTS, readWorkspaceStorage, type WorkspaceStorageSnapshot } from "./workspace-storage";
 import { useWorkspaceStorage } from "./use-workspace-storage";
@@ -135,6 +137,8 @@ function Workbench() {
   const [initialWorkspaceStorage] = useState(() => readWorkspaceStorage());
   const [sessionManager] = useState(() => new SessionManager(theme));
   const [toolManager] = useState(() => new ToolJobManager());
+  const [monitorManager] = useState(() => new LinuxMonitorManager(toolManager));
+  const [monitorOpen, setMonitorOpen] = useState(false);
   const [toolCheckOpen, setToolCheckOpen] = useState(false);
   const sessionSnapshots = useSyncExternalStore(sessionManager.subscribe, sessionManager.getSnapshot);
   const [workspace, setWorkspace] = useState(createWorkspace);
@@ -435,6 +439,7 @@ function Workbench() {
     const dispose = () => {
       cancelAnimationFrame(pendingFocus.current);
       sessionManager.dispose();
+      monitorManager.dispose();
       toolManager.dispose();
     };
     const onPageHide = (event: PageTransitionEvent) => {
@@ -449,7 +454,7 @@ function Workbench() {
         if (lifecycleGeneration.current === generation) dispose();
       });
     };
-  }, [sessionManager, toolManager]);
+  }, [sessionManager, toolManager, monitorManager]);
 
   useEffect(() => {
     const refresh = () => setHostStorage(readHostStorage());
@@ -1220,6 +1225,7 @@ function Workbench() {
               { id: "terminal", label: "终端设置", icon: "sliders", onSelect: openTerminalSettings },
               { id: "ssh", label: "SSH 设置", icon: "link", onSelect: openSshSettings },
               { id: "tools", label: "工具连接检查", icon: "link", onSelect: () => setToolCheckOpen(true) },
+              { id: "linux-monitor", label: "Linux 主机监控", icon: "monitor", onSelect: () => setMonitorOpen(true) },
               { id: "help", label: "使用帮助", icon: "info", onSelect: () => setHelpOpen(true) },
             ]}
           />
@@ -1486,6 +1492,8 @@ function Workbench() {
         {pasteDraft && pasteDraft.text.length > 12000 && <p className="ssh-hint">预览前 12000 个字符；确认后将粘贴全部 {pasteDraft.text.length} 个字符。</p>}
       </Dialog>
       <ToolConnectionCheck open={toolCheckOpen} onOpenChange={setToolCheckOpen} hosts={hosts} manager={toolManager} />
+      <LinuxHostMonitor open={monitorOpen} onOpenChange={setMonitorOpen} hosts={hosts} manager={monitorManager} />
+      <ToolAuthenticationQueue manager={toolManager} />
       <PaneDockingPreview
         preview={paneDocking.preview}
         accent={terminalThemes[terminalColorScheme].cursor}

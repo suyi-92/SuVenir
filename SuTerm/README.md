@@ -50,7 +50,19 @@ Windows 首次导航先显示本地深色启动引导，再打开内置工作台
 
 stdout 与 stderr 按原始字节分流，界面分别增量解码 UTF-8，无效字节以替换字符呈现。stderr 可能包含远端错误与 OpenSSH 本地诊断。结果保留客户端退出码，255 的来源可能是远端命令或客户端失败，界面结合原始输出提示失败原因待确定。本地取消回收客户端、ProxyJump 与认证助手，远端派生进程由远端系统及程序处理。
 
-`src-tauri/src/tool_jobs.rs` 管理工具作业、提示、背压及结果，`tool_process.rs` 在 Windows 进程恢复运行前将其加入专属 Job Object，并通过显式句柄列表隔离各作业的标准管道。认证使用当前 SuTerm EXE 的临时副本，在 Tauri 初始化前进入受控助手模式，通过本地回环 IPC 返回响应。助手存放在作业临时目录的专用子目录，文件名采用 ASCII，仅将该子目录前置到所属 SSH 的 PATH，供外部 ProxyCommand 客户端查找。应用工作目录沿用原值，助手支持含空格及中文的安装路径。助手启动失败或提示失效时直接结束。`src/tool-runtime.ts` 与 `ToolConnectionCheck.tsx` 维护应用级工具状态和检查界面。
+`src-tauri/src/tool_jobs.rs` 管理工具作业、提示、背压及结果，`tool_process.rs` 在 Windows 进程恢复运行前将其加入专属 Job Object，并通过显式句柄列表隔离各作业的标准管道。认证使用当前 SuTerm EXE 的临时副本，在 Tauri 初始化前进入受控助手模式，通过本地回环 IPC 返回响应。助手存放在作业临时目录的专用子目录，文件名采用 ASCII，仅将该子目录前置到所属 SSH 的 PATH，供外部 ProxyCommand 客户端查找。应用工作目录沿用原值，助手支持含空格及中文的安装路径。助手启动失败或提示失效时直接结束。`src/tool-runtime.ts` 与 `ToolConnectionCheck.tsx` 维护应用级工具状态、共享认证队列和检查界面。
+
+### Linux 主机监控
+
+“应用设置 → Linux 主机监控”打开可拖动的非模态宽版窗口。同一窗口选择一台已有主机，手动开始、停止或重试。监控使用一次独立 SSH exec，每 5 秒采样，关闭终端后继续运行。停止、关闭监控、刷新或退出会回收对应本地连接。停止与断线保留最后数据和更新时间，切目标清空数据并等待手动开始。重试建立新基线，历史曲线在中断处断开。
+
+概览展示整机 CPU、内存、最近 5 分钟趋势、每接口收发速率和本地文件系统容量。进程页按 CPU 或 RSS 排序显示前 20 项。指标属于该 SSH 会话可见的 `/proc` 和挂载命名空间。整机 CPU 为 0–100%，包含 steal，idle 与 iowait 计入空闲。内存使用率为 `MemTotal-MemAvailable`。网络和进程 CPU 使用远端单调时间的区间差分，进程 CPU 以单核 100% 计算，可超过 100%。第一帧、计数回退、接口重建和 PID 重用重新等待基线。缺失数据明确标为不可用。
+
+完整采集面向普通 GNU Linux，需要 `/proc`、sh、awk、sleep 等基础命令。进程 CPU 依赖 `getconf CLK_TCK`，缺失时保留进程名与 RSS。文件系统使用 GNU df 的本地挂载分类，保留 overlay，过滤 tmpfs/devtmpfs，并用 timeout、mktemp、mv、rm 管理独立采集与临时结果。磁盘采集时限 3 秒，失败时主指标继续刷新。BusyBox、受限权限及裁剪环境按实际能力降级。
+
+首帧等待最多 60 秒，包含认证和提示排队。进入采样后，主指标 15 秒未更新显示停更，30 秒未更新停止连接并提供手动重试。认证与连接检查共用按提示到达顺序排列的队列，每次响应绑定所属作业。监控计入后台 16 项全局工具配额，检查继续遵循原有有限总期限。
+
+采样采用独立主指标帧与磁盘帧，原始块被有界解析器消费后确认背压额度，完整帧通过校验后更新所属数据。累计计数按整数差分，历史最多 60 点，进程最多扫描 2048 项并显示范围，stderr 诊断有界留存。实现入口为 `src/linux-monitor-collector.ts`、`src/linux-monitor.ts`、`src/linux-monitor-runtime.ts` 和 `src/LinuxHostMonitor.tsx`。
 
 ### SSH 环境与密钥
 

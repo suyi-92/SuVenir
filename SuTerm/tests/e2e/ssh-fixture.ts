@@ -13,7 +13,7 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
     const callbacks = new Map<number, (value: unknown) => void>();
     const channels = new Map<string, { id: number; index: number; sequence: number }>();
     const calls: Array<{ command: string; args: Record<string, unknown> }> = [];
-    const controls = { failAck: false, holdConnect: false, holdWrite: false, configHosts, configComplete: true };
+    const controls = { failAck: false, holdConnect: false, holdWrite: false, holdToolCancel: false, configHosts, configComplete: true };
     const pendingConnects = new Map<string, () => void>();
     const pendingWrites = new Map<string, () => void>();
     let nextCallback = 1;
@@ -74,7 +74,7 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
             channels.set(args.request.jobId, { id: onEvent.id, index: 0, sequence: 0 });
             emit(args.request.jobId, { type: "started", pid: 12345 });
           }
-          if (command === "tool_cancel") {
+          if (command === "tool_cancel" && !controls.holdToolCancel) {
             emit(args.jobId, { type: "finished", reason: "cancelled", exitCode: 1, message: "工具作业已取消" });
           }
           if (command === "tool_respond") {
