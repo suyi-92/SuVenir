@@ -17,3 +17,13 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "=2.12.4", features = [] }
 tempfile = "3"
+bytes = "=1.12.1"
+openssh-sftp-client-lowlevel = "=0.7.4"
+openssh-sftp-protocol = { version = "=0.26.0", features = ["bytes"] }
+ssh_format = "=0.14.1"
+tokio = { version = "=1.54.1", features = ["io-util", "rt", "sync", "time", "fs"] }
+rfd = { version = "=0.15.4", default-features = false }
+
+[patch.crates-io]
+openssh-sftp-protocol = { path = "../vendor/openssh-sftp-protocol" }
+ssh_format = { path = "../vendor/ssh_format" }

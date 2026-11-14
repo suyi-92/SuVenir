@@ -386,18 +386,19 @@ diff --git a/ssh.c b/ssh.c
  
  #include <netinet/in.h>
  #include <arpa/inet.h>
-@@ -136,6 +139,10 @@
+@@ -136,6 +139,11 @@
  static int need_controlpersist_detach = 0;
  
  /* Copies of flags for ControlPersist foreground mux-client */
-+/* Private SuTerm forwarding control is consumed before any user config can spawn. */
++/* Private SuTerm tool modes are consumed before any user config can spawn. */
 +static char *suterm_forward_nonce;
 +static int suterm_transport_only;
++static int suterm_sftp_mode;
 +static struct Forward *suterm_saved_forward;
  static int ostdin_null_flag, osession_type, otty_flag, orequest_tty;
  static int ofork_after_authentication;
  
-@@ -703,6 +710,22 @@
+@@ -703,6 +711,35 @@
  #endif /* WINDOWS */
  	struct ssh_conn_info *cinfo = NULL;
  
@@ -416,11 +417,24 @@ diff --git a/ssh.c b/ssh.c
 +		    strspn(suterm_forward_nonce, "0123456789abcdef") != 64)
 +			fatal("Invalid SuTerm forwarding authority");
 +	}
++	/* Root-only subsystem mode is not authority for Match exec or proxy children. */
++	if ((p = getenv("SUTERM_SFTP_MODE")) != NULL) {
++		suterm_sftp_mode = strcmp(p, "1") == 0;
++#ifdef WINDOWS
++		if (setenv("SUTERM_SFTP_MODE", "", 1) != 0 ||
++		    !SetEnvironmentVariableW(L"SUTERM_SFTP_MODE", NULL))
++#else
++		if (unsetenv("SUTERM_SFTP_MODE") != 0)
++#endif
++			fatal("Cannot clear SuTerm subsystem mode");
++		if (!suterm_sftp_mode || suterm_forward_nonce != NULL)
++			fatal("Invalid SuTerm subsystem mode");
++	}
 +
  	/* Ensure that fds 0, 1 and 2 are open or directed to /dev/null */
  	sanitise_stdfd();
  
-@@ -769,8 +792,11 @@
+@@ -769,8 +806,11 @@
  
   again:
  	while ((opt = getopt(ac, av, "1246ab:c:e:fgi:kl:m:no:p:qstvx"
@@ -433,11 +447,11 @@ diff --git a/ssh.c b/ssh.c
  		case '1':
  			fatal("SSH protocol v.1 is no longer supported");
  			break;
-@@ -1172,6 +1198,32 @@
+@@ -1172,6 +1212,39 @@
  		ac--, av++;
  	}
  
-+	if (suterm_forward_nonce != NULL || suterm_transport_only) {
++	if (suterm_forward_nonce != NULL || suterm_transport_only || suterm_sftp_mode) {
 +		if (suterm_forward_nonce != NULL) {
 +			if (options.num_local_forwards != 1 || options.num_remote_forwards != 0 ||
 +			    options.local_forwards[0].listen_host == NULL ||
@@ -451,8 +465,14 @@ diff --git a/ssh.c b/ssh.c
 +			options.local_forwards = NULL;
 +			options.num_local_forwards = 0;
 +		}
++		if (suterm_sftp_mode && (suterm_transport_only || muxclient_command != 0 ||
++		    options.stdio_forward_host != NULL || ac != 1 || strcmp(av[0], "sftp") != 0))
++			fatal("SuTerm requires the sftp subsystem and no transport or control command");
 +		options.clear_forwardings = 1;
-+		options.session_type = SESSION_TYPE_NONE;
++		options.tun_open = SSH_TUNMODE_NO;
++		options.session_type = suterm_sftp_mode ? SESSION_TYPE_SUBSYSTEM : SESSION_TYPE_NONE;
++		if (suterm_sftp_mode)
++			options.stdin_null = 0;
 +		options.request_tty = REQUEST_TTY_NO;
 +		options.fork_after_authentication = 0;
 +		options.permit_local_command = 0;
@@ -461,12 +481,13 @@ diff --git a/ssh.c b/ssh.c
 +		options.control_persist = 0;
 +		free(options.control_path); options.control_path = xstrdup("none");
 +		free(options.remote_command); options.remote_command = xstrdup("none");
++		free(options.local_command); options.local_command = xstrdup("none");
 +	}
 +
  	/* Check that we got a host name. */
  	if (!host)
  		usage();
-@@ -1318,6 +1370,11 @@
+@@ -1318,6 +1391,11 @@
  	if (fill_default_options(&options) != 0)
  		cleanup_exit(255);
  
@@ -478,7 +499,7 @@ diff --git a/ssh.c b/ssh.c
  	if (options.user == NULL)
  		options.user = xstrdup(pw->pw_name);
  
-@@ -1356,11 +1413,12 @@
+@@ -1356,11 +1434,12 @@
  		snprintf(port_s, sizeof(port_s), "%d", options.jump_port);
  		xasprintf(&options.proxy_command,
  #ifdef WINDOWS
@@ -489,11 +510,11 @@ diff --git a/ssh.c b/ssh.c
 +		    "%s%s%s%s%s%s%s%s%s%s%s%.*s -W '[%%h]:%%p' %s",
  #endif
  		    sshbin,
-+		    (suterm_forward_nonce != NULL || suterm_transport_only) ? " -Z " : "",
++		    (suterm_forward_nonce != NULL || suterm_transport_only || suterm_sftp_mode) ? " -Z " : "",
  		    /* Optional "-l user" argument if jump_user set */
  		    options.jump_user == NULL ? "" : " -l ",
  		    options.jump_user == NULL ? "" : options.jump_user,
-@@ -2291,6 +2349,13 @@
+@@ -2291,6 +2370,13 @@
  		ssh_init_stdio_forwarding(ssh);
  
  	ssh_init_forwarding(ssh, &tun_fwd_ifname);

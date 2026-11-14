@@ -248,6 +248,27 @@ impl NativeProcess {
         arguments: &[OsString],
         environment: &[(OsString, OsString)],
     ) -> io::Result<(Self, File, File)> {
+        let (child, input, stdout, stderr) = Self::spawn_pipes(binary, arguments, environment, false)?;
+        drop(input);
+        Ok((child, stdout, stderr))
+    }
+
+    /// Raw bidirectional pipes for a subsystem; never a terminal byte decoder.
+    pub fn spawn_duplex(
+        binary: &Path,
+        arguments: &[OsString],
+        environment: &[(OsString, OsString)],
+    ) -> io::Result<(Self, File, File, File)> {
+        let (child, input, stdout, stderr) = Self::spawn_pipes(binary, arguments, environment, true)?;
+        Ok((child, input.expect("duplex input"), stdout, stderr))
+    }
+
+    fn spawn_pipes(
+        binary: &Path,
+        arguments: &[OsString],
+        environment: &[(OsString, OsString)],
+        duplex: bool,
+    ) -> io::Result<(Self, Option<File>, File, File)> {
         unsafe {
             let raw_job = CreateJobObjectW(null(), null());
             if raw_job.is_null() {
@@ -270,8 +291,14 @@ impl NativeProcess {
             let (stdout, output_write) = pipe()?;
             let (stderr, error_write) = pipe()?;
             let (input, input_write) = pipe()?;
-            drop(input_write);
             checked(SetHandleInformation(input.as_raw_handle(), 1, 1))?;
+            let input_writer = if duplex {
+                checked(SetHandleInformation(input_write.as_raw_handle(), 1, 0))?;
+                Some(File::from(input_write))
+            } else {
+                drop(input_write);
+                None
+            };
             let mut command = quoted(binary.as_os_str());
             for argument in arguments {
                 command.push(32);
@@ -339,6 +366,7 @@ impl NativeProcess {
                     job,
                     pid: info.pid,
                 },
+                input_writer,
                 stdout,
                 stderr,
             ))

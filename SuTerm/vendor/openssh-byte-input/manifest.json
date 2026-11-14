@@ -6,7 +6,7 @@
     "version": "OpenSSH_for_Windows_10.0p2",
     "release": "10.0.0.0p2-Preview"
   },
-  "modification": "SuTerm opt-in console byte decoder in tncon.c and authentication unescaping in misc.c through the added suterm_input.h header. Client defaults in readconf.c retain Windows OpenSSH 8.6 legacy algorithm compatibility. Opt-in local TCP forwarding preserves an explicit rule across config clearing, isolates automatic ProxyJump transports, reports nonce-bound readiness, and binds exclusively on IPv4 loopback.",
+  "modification": "SuTerm opt-in console byte decoder in tncon.c and authentication unescaping in misc.c through the added suterm_input.h header. Client defaults in readconf.c retain Windows OpenSSH 8.6 legacy algorithm compatibility. Opt-in local TCP forwarding preserves an explicit rule across config clearing, isolates automatic ProxyJump transports, reports nonce-bound readiness, and binds exclusively on IPv4 loopback. Root-only SFTP subsystem isolation consumes a private mode before config and recursively isolates automatic ProxyJump transports.",
   "protocol": {
     "version": 1,
     "encoding": "UTF-8 private-use Unicode pairs",
@@ -23,6 +23,15 @@
     "transportOption": "-Z (automatic ProxyJump only; no rule or nonce inheritance)",
     "ready": "stdout: SUTERM_FORWARD_READY<TAB>1<TAB>nonce<TAB>127.0.0.1<TAB>localPort<TAB>target<TAB>targetPort<LF>",
     "listener": "AF_INET / 127.0.0.1 / SO_EXCLUSIVEADDRUSE / runtime TCP port reservation with a separate unbound owner"
+  },
+  "sftpProtocol": {
+    "version": 1,
+    "environment": "SUTERM_SFTP_MODE=1 (root only, consumed from CRT and Win32 before config)",
+    "subsystem": "sftp / SessionType=subsystem / StdinNull=no / RequestTTY=no",
+    "isolation": "clear all config forwarding, Tunnel=no, no LocalCommand/RemoteCommand, no agent/X11 forwarding, no control multiplexing or background fork",
+    "transportOption": "-Z (recursive automatic ProxyJump children; no root mode or forward nonce inheritance)",
+    "authentication": "Job-owned ASKPASS endpoint/token remain inheritable for proxy authentication",
+    "scope": "Match exec and external ProxyCommand retain user config semantics; arbitrary external programs are not controlled by the private mode"
   },
   "build": {
     "architecture": "x64",
@@ -41,39 +50,39 @@
     ],
     "recipe": "tools/build-openssh.ps1",
     "patch": "patches/openssh-byte-input.patch",
-    "patchSha256": "7f49e1c5da66c3ecfa6fdd1df20fc552fe335956ed811d7bed0e2e8a27d47fed"
+    "patchSha256": "ab63a47fd6a20651e3c618033a44ffb92db0b190fcfd8cccd5d12b3bd88049c3"
   },
   "dependencies": [
     {
-      "sha256": "45f316a54fdc0d81a2f8e503ecf78958e0ffc953936a022efc8405b7f14dae0d",
-      "url": "https://codeload.github.com/PowerShell/openssh-portable/tar.gz/b8c08ef9da9450a94a9c5ef717d96a7bd83f3332",
       "name": "OpenSSH source",
-      "file": "openssh-source.tar.gz"
+      "file": "openssh-source.tar.gz",
+      "url": "https://codeload.github.com/PowerShell/openssh-portable/tar.gz/b8c08ef9da9450a94a9c5ef717d96a7bd83f3332",
+      "sha256": "45f316a54fdc0d81a2f8e503ecf78958e0ffc953936a022efc8405b7f14dae0d"
     },
     {
-      "sha256": "23f50f3458c4c5d0b12217c6a5ddfde0137210a30fa870e98b29827f7b43aba5",
-      "url": "https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.0.0.0p2-Preview/OpenSSH-Win64.zip",
       "name": "Official Win64 runtime",
-      "file": "OpenSSH-Win64.zip"
+      "file": "OpenSSH-Win64.zip",
+      "url": "https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.0.0.0p2-Preview/OpenSSH-Win64.zip",
+      "sha256": "23f50f3458c4c5d0b12217c6a5ddfde0137210a30fa870e98b29827f7b43aba5"
     },
     {
-      "sha256": "0f7dba44d7cb8df8d53f2cfbf1955254bc128e0089595f1aba2facfaee8408b2",
-      "url": "https://ftp.openbsd.org/pub/OpenBSD/LibreSSL/libressl-4.2.0.tar.gz",
       "name": "LibreSSL 4.2.0 headers",
-      "file": "libressl-4.2.0.tar.gz"
+      "file": "libressl-4.2.0.tar.gz",
+      "url": "https://ftp.openbsd.org/pub/OpenBSD/LibreSSL/libressl-4.2.0.tar.gz",
+      "sha256": "0f7dba44d7cb8df8d53f2cfbf1955254bc128e0089595f1aba2facfaee8408b2"
     },
     {
-      "sha256": "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23",
-      "url": "https://zlib.net/fossils/zlib-1.3.1.tar.gz",
       "name": "Zlib 1.3.1",
-      "file": "zlib-1.3.1.tar.gz"
+      "file": "zlib-1.3.1.tar.gz",
+      "url": "https://zlib.net/fossils/zlib-1.3.1.tar.gz",
+      "sha256": "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"
     }
   ],
   "files": [
     {
       "name": "ssh.exe",
-      "bytes": 1358848,
-      "sha256": "742757214667572ea01398639726ddd0ce5e2192f772b605be2351e5fb3ec12c"
+      "bytes": 1359360,
+      "sha256": "fdf25e62e88f3d6ec4bf5aff6ea09779e129c50a7d467894b70a7df0fac49bd7"
     },
     {
       "name": "libcrypto.dll",
@@ -88,7 +97,7 @@
     {
       "name": "ssh-pkcs11-helper.exe",
       "bytes": 525312,
-      "sha256": "22b1202376478b8499b339148432539e25e9e7e5487bd832022026529a3f8be5"
+      "sha256": "d262c71c2ee6e2bbe2784deb92c50ef92b7d37b8aaa42e54309c6f7ad5a0c36b"
     },
     {
       "name": "LICENSE.txt",

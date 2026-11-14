@@ -740,7 +740,8 @@ fn ssh_command(host: &SshHost, key: Option<&Path>, log: &Path) -> Result<Command
     // Prompts belong to this PTY, including private-key passphrases.
     command.env_remove("SSH_ASKPASS");
     command.env_remove("SSH_ASKPASS_REQUIRE");
-    // Forwarding control belongs only to explicit tool launches.
+    // Private tool modes belong only to explicit tool launches.
+    command.env_remove("SUTERM_SFTP_MODE");
     for (name, _) in std::env::vars_os() {
         if name
             .to_string_lossy()

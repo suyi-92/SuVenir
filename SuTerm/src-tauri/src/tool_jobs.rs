@@ -14,6 +14,9 @@ use tauri::{ipc::Channel, State};
 #[path = "tool_process.rs"]
 mod process;
 
+#[cfg(windows)]
+pub(crate) fn new_capability() -> std::io::Result<String> { process::capability() }
+
 const OUTPUT_WINDOW: usize = 256 * 1024;
 const MAX_SEQUENCE: u64 = 9_007_199_254_740_991;
 pub type EventSink = Arc<dyn Fn(ToolEvent) -> bool + Send + Sync>;
@@ -30,6 +33,7 @@ pub enum EndReason {
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ToolEvent {
+    Sftp { event: crate::sftp_files::Event, sequence: u64 },
     Started {
         pid: u32,
     },
@@ -66,11 +70,14 @@ pub struct ToolRequest {
     pub command: String,
     pub timeout_ms: Option<u64>,
     pub output_budget: usize,
+    #[serde(default)]
+    pub sftp: bool,
 }
 
 #[derive(Default)]
 struct Registry {
     jobs: HashMap<String, Arc<Job>>,
+    sftp_completed: VecDeque<(String, Arc<crate::sftp_files::Control>)>,
     in_flight: usize,
     shutting_down: bool,
 }
@@ -81,11 +88,11 @@ pub struct ToolJobs {
     completion: Arc<Condvar>,
 }
 
-struct ConnectionFiles {
-    config: std::path::PathBuf,
-    known_hosts: Option<std::path::PathBuf>,
+pub(crate) struct ConnectionFiles {
+    pub(crate) config: std::path::PathBuf,
+    pub(crate) known_hosts: Option<std::path::PathBuf>,
     #[cfg(test)]
-    fail_after_spawn: bool,
+    pub(crate) fail_after_spawn: bool,
 }
 
 #[derive(Default)]
@@ -105,7 +112,7 @@ struct Reply {
     submitted: AtomicBool,
 }
 
-struct Job {
+pub(crate) struct Job {
     sink: EventSink,
     deadline: Mutex<Option<Instant>>,
     local_port: Option<u16>,
@@ -116,9 +123,32 @@ struct Job {
     output_ready: Condvar,
     emission: Mutex<()>,
     prompts: Mutex<HashMap<String, Arc<Reply>>>,
+    pub(crate) sftp: Option<Arc<crate::sftp_files::Control>>,
 }
 
 impl Job {
+    #[cfg(test)]
+    pub(crate) fn sftp_for_test(control: Arc<crate::sftp_files::Control>) -> Arc<Self> {
+        Arc::new(Self { sink:Arc::new(|_|true),deadline:Mutex::new(None),local_port:None,ready:AtomicBool::new(false),stopped:AtomicBool::new(false),reason:Mutex::new(None),credit:Mutex::new(Credit::default()),output_ready:Condvar::new(),emission:Mutex::new(()),prompts:Mutex::new(HashMap::new()),sftp:Some(control) })
+    }
+    pub(crate) fn sftp_event(&self, event: crate::sftp_files::Event) {
+        let Ok(cost) = serde_json::to_vec(&event).map(|v| v.len() + 128) else { return; };
+        if cost > 192 * 1024 { self.cancel(EndReason::Failed, "SFTP 元数据事件超过预算"); return; }
+        let Ok(_emission) = self.emission.lock() else { return; };
+        let Ok(mut credit) = self.credit.lock() else { return; };
+        // Waiting for the consumer is not a stalled remote protocol request.
+        self.request_deadline(false);
+        while !self.cancelled() && !credit.draining && credit.bytes + cost > OUTPUT_WINDOW {
+            #[cfg(test)] { credit.waiting_bytes = Some(cost); }
+            let Ok(next) = self.output_ready.wait(credit) else { return; }; credit = next;
+        }
+        #[cfg(test)] { credit.waiting_bytes = None; }
+        if self.cancelled() || credit.draining { return; }
+        if credit.sequence == MAX_SEQUENCE { drop(credit); self.cancel(EndReason::Failed, "工具输出序号达到上限"); return; }
+        credit.sequence += 1; let sequence = credit.sequence;
+        credit.bytes += cost; credit.pending.push_back((sequence, cost)); drop(credit);
+        self.emit(ToolEvent::Sftp { event, sequence });
+    }
     fn expired(&self) -> bool {
         self.deadline.lock().map_or(true, |deadline| {
             deadline.is_some_and(|at| Instant::now() >= at)
@@ -146,7 +176,7 @@ impl Job {
             self.emit(ToolEvent::Ready {});
         }
     }
-    fn emit(&self, event: ToolEvent) -> bool {
+    pub(crate) fn emit(&self, event: ToolEvent) -> bool {
         let sent = (self.sink)(event);
         if !sent {
             self.cancel(EndReason::Cancelled, "工具页面已关闭");
@@ -154,7 +184,8 @@ impl Job {
         sent
     }
 
-    fn cancel(&self, reason: EndReason, message: &str) {
+    pub(crate) fn cancel(&self, reason: EndReason, message: &str) {
+        if let Some(control) = &self.sftp { control.invalidate(); }
         if let Ok(mut current) = self.reason.lock() {
             if current.is_none() && !self.stopped.load(Ordering::Acquire) {
                 *current = Some((reason, message.to_owned()));
@@ -172,9 +203,15 @@ impl Job {
         }
     }
 
-    fn cancelled(&self) -> bool {
+    pub(crate) fn cancelled(&self) -> bool {
         self.stopped.load(Ordering::Acquire)
             || self.reason.lock().map_or(true, |reason| reason.is_some())
+    }
+
+    pub(crate) fn request_deadline(&self, active: bool) {
+        if let Ok(mut deadline) = self.deadline.lock() {
+            *deadline = active.then(|| Instant::now() + Duration::from_secs(30));
+        }
     }
 
     fn output(&self, stream: &str, data: &[u8]) {
@@ -235,6 +272,10 @@ impl Drop for Reservation {
                 .is_some_and(|job| Arc::ptr_eq(job, &self.job))
             {
                 registry.jobs.remove(&self.id);
+                if let Some(control) = &self.job.sftp {
+                    registry.sftp_completed.push_back((self.id.clone(), control.clone()));
+                    while registry.sftp_completed.len() > 16 { registry.sftp_completed.pop_front(); }
+                }
             }
             registry.in_flight -= 1;
             self.owner.completion.notify_all();
@@ -247,7 +288,7 @@ impl ToolJobs {
         self.start_internal(request, sink, None)
     }
 
-    fn start_internal(
+    pub(crate) fn start_internal(
         &self,
         request: ToolRequest,
         sink: EventSink,
@@ -262,7 +303,10 @@ impl ToolJobs {
                 return Err("转发模式不能包含远程命令".into());
             }
         }
-        if request.forward.is_none()
+        if request.sftp && (request.forward.is_some() || !request.command.is_empty()) {
+            return Err("SFTP 子系统不能包含命令或转发".into());
+        }
+        if request.forward.is_none() && !request.sftp
             && (request.command.is_empty()
                 || request.command.len() > 64 * 1024
                 || request.command.contains('\0'))
@@ -297,7 +341,7 @@ impl ToolJobs {
         }
         let job = Arc::new(Job {
             sink,
-            deadline: Mutex::new(if local_port.is_some() {
+            deadline: Mutex::new(if local_port.is_some() || request.sftp {
                 Some(Instant::now() + Duration::from_secs(60))
             } else {
                 request
@@ -312,6 +356,7 @@ impl ToolJobs {
             output_ready: Condvar::new(),
             emission: Mutex::new(()),
             prompts: Mutex::new(HashMap::new()),
+            sftp: request.sftp.then(|| Arc::new(crate::sftp_files::Control::default())),
         });
         registry.jobs.insert(request.job_id.clone(), job.clone());
         registry.in_flight += 1;
@@ -338,6 +383,7 @@ impl ToolJobs {
                     .ok()
                     .and_then(|mut reason| reason.take())
                     .unwrap_or_else(|| match &result {
+                        Ok(_) if request.sftp => (EndReason::Failed, "SFTP 连接已断开".to_owned()),
                         Ok(_) if request.forward.is_some() => {
                             (EndReason::Failed, "SSH 转发连接已断开".to_owned())
                         }
@@ -363,6 +409,19 @@ impl ToolJobs {
             }
         }
     }
+
+    pub(crate) fn sftp_control(&self, id: &str) -> Result<Arc<crate::sftp_files::Control>, String> {
+        let registry = self.registry.lock().map_err(|_| "工具状态不可用")?;
+        let job = registry.jobs.get(id).filter(|job| !job.cancelled()).ok_or("SFTP 连接已结束")?;
+        job.sftp.clone().ok_or_else(|| "此作业不是 SFTP 连接".into())
+    }
+    pub(crate) fn sftp_snapshot(&self, id: &str, cursor: usize) -> Result<crate::sftp_files::TaskPage, String> {
+        let registry = self.registry.lock().map_err(|_| "工具状态不可用")?;
+        let control = registry.jobs.get(id).and_then(|j| j.sftp.clone()).or_else(|| registry.sftp_completed.iter().rev().find(|(key,_)| key == id).map(|(_,c)| c.clone())).ok_or("此连接的任务快照已释放")?;
+        Ok(control.page(cursor))
+    }
+    #[cfg(test)]
+    pub(crate) fn sftp_credit(&self,id:&str)->Option<(usize,bool)> { let registry=self.registry.lock().ok()?; let job=registry.jobs.get(id)?; let credit=job.credit.lock().ok()?; Some((credit.bytes,credit.waiting_bytes.is_some())) }
 
     pub fn respond(&self, id: &str, prompt_id: &str, response: String) -> Result<(), String> {
         if response.len() > 1023 || response.contains(['\0', '\r', '\n']) {
@@ -541,6 +600,9 @@ struct RunningTool {
 #[cfg(windows)]
 impl RunningTool {
     fn cleanup(&mut self) -> Result<(), String> {
+        // An idle SFTP actor may be waiting for commands rather than reading
+        // stdout. Signal stopping before joining it on natural SSH exit too.
+        if self.job.sftp.is_some() && !self.job.cancelled() { self.job.cancel(EndReason::Failed, "SFTP 连接已断开；未自动重连或重传"); }
         let tree = self
             .child
             .wait_tree()
@@ -645,11 +707,18 @@ fn run_job(
             .unwrap();
         arguments[index] = "SessionType=none".into();
     }
+    if request.sftp {
+        let index = arguments.iter().position(|value| value == "SessionType=default").unwrap();
+        arguments[index] = "SessionType=subsystem".into();
+        arguments.extend(["-o".into(), "StdinNull=no".into()]);
+    }
     arguments.extend(ssh::connection_arguments(
         &request.host,
         identity.as_deref(),
     )?);
-    if request.forward.is_none() {
+    if request.sftp {
+        arguments.push("sftp".into());
+    } else if request.forward.is_none() {
         arguments.push(request.command.clone().into());
     }
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|error| error.to_string())?;
@@ -685,6 +754,7 @@ fn run_job(
                 && !name.eq_ignore_ascii_case("PATH")
                 && !name.to_ascii_uppercase().starts_with("SUTERM_ASKPASS_")
                 && !name.to_ascii_uppercase().starts_with("SUTERM_FORWARD_")
+                && !name.eq_ignore_ascii_case("SUTERM_SFTP_MODE")
         })
         .collect();
     let inherited_path = std::env::var_os("PATH").unwrap_or_default();
@@ -706,6 +776,7 @@ fn run_job(
     if request.forward.is_some() {
         environment.push(("SUTERM_FORWARD_NONCE".into(), forward_nonce.clone().into()));
     }
+    if request.sftp { environment.push(("SUTERM_SFTP_MODE".into(), "1".into())); }
     environment.sort_by_key(|(name, _)| name.to_string_lossy().to_uppercase());
     if job.cancelled() {
         return Ok(None);
@@ -714,8 +785,15 @@ fn run_job(
         job.cancel(EndReason::TimedOut, "工具作业已超时");
         return Ok(None);
     }
-    let (child, stdout, stderr) = process::NativeProcess::spawn(&binary, &arguments, &environment)
-        .map_err(|error| format!("无法启动工具 OpenSSH：{error}"))?;
+    let (child, input, stdout, stderr) = if request.sftp {
+        let (child, input, stdout, stderr) = process::NativeProcess::spawn_duplex(&binary, &arguments, &environment)
+            .map_err(|error| format!("无法启动 SFTP OpenSSH：{error}"))?;
+        (child, Some(input), stdout, stderr)
+    } else {
+        let (child, stdout, stderr) = process::NativeProcess::spawn(&binary, &arguments, &environment)
+            .map_err(|error| format!("无法启动工具 OpenSSH：{error}"))?;
+        (child, None, stdout, stderr)
+    };
     let mut running = RunningTool {
         child,
         readers: Vec::new(),
@@ -729,7 +807,16 @@ fn run_job(
     if fail_after_spawn {
         return Err("合成故障发生于受管进程启动后".into());
     }
-    for (name, mut reader) in [("stdout", stdout), ("stderr", stderr)] {
+    let mut pipes = vec![("stderr", stderr)];
+    if let Some(input) = input {
+        let worker_job = job.clone();
+        running.readers.push(thread::Builder::new().name("suterm-sftp".into()).spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::sftp_files::run(&worker_job, stdout, input)));
+            let message = match result { Ok(Ok(())) => "SFTP 连接已结束".into(), Ok(Err(message)) => message, Err(_) => "SFTP 后台任务意外结束".into() };
+            if !worker_job.cancelled() { worker_job.cancel(EndReason::Failed, &message); }
+        }).map_err(|error| error.to_string())?);
+    } else { pipes.push(("stdout", stdout)); }
+    for (name, mut reader) in pipes {
         let output_job = job.clone();
         let mut ready_parser = request
             .forward
@@ -860,6 +947,45 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
 
+    fn metadata_job(sink: EventSink) -> Arc<Job> {
+        Arc::new(Job { sink, deadline:Mutex::new(None),local_port:None,ready:AtomicBool::new(false),stopped:AtomicBool::new(false),reason:Mutex::new(None),credit:Mutex::new(Credit::default()),output_ready:Condvar::new(),emission:Mutex::new(()),prompts:Mutex::new(HashMap::new()),sftp:Some(Arc::new(crate::sftp_files::Control::default())) })
+    }
+    #[test]
+    fn sftp_metadata_credit_stays_bounded_and_draining_unblocks_worker() {
+        let (sender,receiver)=mpsc::channel(); let job=metadata_job(Arc::new(move |event|sender.send(event).is_ok()));
+        let worker_job=job.clone(); let worker=thread::spawn(move || {
+            for _ in 0..200 { worker_job.sftp_event(crate::sftp_files::Event::Error { message:"x".repeat(4096) }); }
+        });
+        let began=Instant::now();
+        loop {
+            let mut credit=job.credit.lock().unwrap();
+            assert!(credit.bytes<=OUTPUT_WINDOW);
+            if credit.waiting_bytes.is_some() { credit.draining=true; job.output_ready.notify_all(); break; }
+            drop(credit); assert!(began.elapsed()<Duration::from_secs(3)); thread::sleep(Duration::from_millis(5));
+        }
+        worker.join().unwrap();
+        let emitted=receiver.try_iter().count(); assert!(emitted>0 && emitted<200);
+        assert!(job.credit.lock().unwrap().bytes<=OUTPUT_WINDOW);
+    }
+    #[test]
+    fn sftp_metadata_ack_resumes_and_finished_snapshots_outlive_slot() {
+        let (sender,receiver)=mpsc::channel(); let job=metadata_job(Arc::new(move |event|sender.send(event).is_ok()));
+        let jobs=ToolJobs::default(); { let mut registry=jobs.registry.lock().unwrap(); registry.jobs.insert("sftp".into(),job.clone()); registry.in_flight=1; }
+        let worker_job=job.clone(); let worker=thread::spawn(move || { for _ in 0..100 { worker_job.sftp_event(crate::sftp_files::Event::Error { message:"x".repeat(4096) }); } });
+        for _ in 0..100 { let ToolEvent::Sftp { sequence,.. }=receiver.recv_timeout(Duration::from_secs(3)).unwrap() else { panic!("wrong event") }; jobs.ack("sftp",sequence).unwrap(); }
+        worker.join().unwrap(); assert_eq!(job.credit.lock().unwrap().bytes,0);
+        drop(Reservation { owner:jobs.clone(),id:"sftp".into(),job });
+        assert!(jobs.registry.lock().unwrap().jobs.is_empty()); assert!(jobs.sftp_snapshot("sftp",0).is_ok());
+    }
+    #[test]
+    fn sftp_uses_the_same_sixteen_registered_slots() {
+        let jobs=ToolJobs::default(); let job=metadata_job(Arc::new(|_|true));
+        { let mut registry=jobs.registry.lock().unwrap(); for index in 0..16 { registry.jobs.insert(format!("held-{index}"),job.clone()); } }
+        let host=serde_json::from_value(serde_json::json!({"address":"127.0.0.1","port":22,"user":"fixture","auth":"default"})).unwrap();
+        let request=ToolRequest{job_id:"seventeenth".into(),host,common_key_path:None,forward:None,command:String::new(),timeout_ms:None,output_budget:4096,sftp:true};
+        assert_eq!(jobs.start(request,Arc::new(|_|true)).unwrap_err(),"工具作业数量已达到上限");
+    }
+
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct NativeCase {
@@ -948,6 +1074,7 @@ mod tests {
                 command: case.request.command.clone(),
                 timeout_ms: case.request.timeout_ms,
                 output_budget: case.request.output_budget,
+                sftp: false,
             };
             let start_result = jobs.start_internal(
                 request,

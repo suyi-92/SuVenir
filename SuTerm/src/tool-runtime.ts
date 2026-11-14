@@ -1,11 +1,13 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { Host } from "./hosts";
 import { desktopRequiredMessage, isDesktop } from "./ssh";
+import type { SftpEvent } from "./sftp-files";
 
 export const toolCheckCommand = "echo SUTERM_TOOL_OK";
 export const toolOutputBudget = 64 * 1024;
 export interface ForwardSpec { localPort: number; target: string; targetPort: number }
 export type ToolEvent =
+  | { type: "sftp"; sequence: number; event: SftpEvent }
   | { type: "ready" }
   | { type: "started"; pid: number }
   | {
@@ -29,7 +31,7 @@ export interface ToolOutput {
 }
 export interface ToolSnapshot {
   id: string;
-  owner: "check" | "monitor" | "forward";
+  owner: "check" | "monitor" | "forward" | "sftp";
   host: Host;
   label?: string;
   status: "starting" | "running" | "cancelling" | "finished";
@@ -104,8 +106,12 @@ export class ToolJobManager {
     this.startExec(host, commonKeyPath, { ...options, owner: "forward", command: "", timeoutMs: null });
   }
 
+  startSftp(host: Host, commonKeyPath: string | null, options: { id: string; onEvent: (event: ToolEvent) => void }): void {
+    this.startExec(host, commonKeyPath, { ...options, owner: "sftp", label: "SFTP 文件管理", command: "", timeoutMs: null });
+  }
+
   startExec(host: Host, commonKeyPath: string | null, options: {
-    id: string; owner: "check" | "monitor" | "forward"; command: string; timeoutMs: number | null;
+    id: string; owner: ToolSnapshot["owner"]; command: string; timeoutMs: number | null;
     onEvent?: (event: ToolEvent) => void;
     forward?: ForwardSpec; label?: string;
   }): void {
@@ -151,7 +157,8 @@ export class ToolJobManager {
         host: { ...host },
         commonKeyPath,
         command: options.command,
-        forward: options.forward,
+        forward: options.forward ?? null,
+        ...(options.owner === "sftp" ? { sftp: true } : {}),
         timeoutMs: options.timeoutMs,
         outputBudget: toolOutputBudget,
       },
@@ -216,12 +223,18 @@ export class ToolJobManager {
       return;
     switch (event.type) {
       case "started":
-        if (!job.closed && job.snapshot.owner !== "forward") this.update(job, { status: "running" });
+        if (!job.closed && job.snapshot.owner !== "forward" && job.snapshot.owner !== "sftp") this.update(job, { status: "running" });
         break;
       case "ready":
         if (!job.closed && job.snapshot.owner === "forward") this.update(job, { status: "running" });
         break;
       case "output": {
+        if (job.snapshot.owner === "sftp" && event.stream === "stdout") {
+          this.update(job, { error: "SFTP 协议数据进入了文本通道，连接已停止。" });
+          this.ack(job, event.sequence);
+          this.cancel(job.snapshot.id);
+          break;
+        }
         const text = job.decoders[event.stream].decode(
           new Uint8Array(event.data),
           { stream: true },
@@ -241,15 +254,14 @@ export class ToolJobManager {
           }),
         );
         this.consume(job, event);
-        void invoke("tool_ack", {
-          jobId: job.snapshot.id,
-          sequence: event.sequence,
-        }).catch((error) => {
-          this.update(job, { error: String(error) });
-          this.cancel(job.snapshot.id);
-        });
+        this.ack(job, event.sequence);
         break;
       }
+      case "sftp":
+        if (!job.closed && job.snapshot.owner === "sftp" && event.event.type === "ready") this.update(job, { status: "running" });
+        this.consume(job, event);
+        this.ack(job, event.sequence);
+        break;
       case "prompt":
         if (!job.closed)
           this.update(job, {
@@ -268,6 +280,7 @@ export class ToolJobManager {
         break;
       case "finished":
         for (const stream of ["stdout", "stderr"] as const) {
+          if (job.snapshot.owner === "sftp" && stream === "stdout") continue;
           const text = job.decoders[stream].decode();
           if (text)
             this.update(
@@ -278,7 +291,13 @@ export class ToolJobManager {
         this.update(job, { status: "finished", prompts: [], result: event });
         break;
     }
-    if (event.type !== "output") this.consume(job, event);
+    if (event.type !== "output" && event.type !== "sftp") this.consume(job, event);
+  }
+  private ack(job: Attempt, sequence: number): void {
+    void invoke("tool_ack", { jobId: job.snapshot.id, sequence }).catch((error) => {
+      this.update(job, { error: String(error) });
+      this.cancel(job.snapshot.id);
+    });
   }
   private consume(job: Attempt, event: ToolEvent): void {
     if (!job.closed || event.type === "finished") {

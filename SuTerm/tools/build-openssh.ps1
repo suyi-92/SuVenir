@@ -22,25 +22,25 @@ $DestinationDirectory = [System.IO.Path]::GetFullPath($DestinationDirectory)
 
 $sourceCommit = 'b8c08ef9da9450a94a9c5ef717d96a7bd83f3332'
 $dependencies = @(
-    @{
+    [ordered]@{
         name = 'OpenSSH source'
         file = 'openssh-source.tar.gz'
         url = "https://codeload.github.com/PowerShell/openssh-portable/tar.gz/$sourceCommit"
         sha256 = '45f316a54fdc0d81a2f8e503ecf78958e0ffc953936a022efc8405b7f14dae0d'
     },
-    @{
+    [ordered]@{
         name = 'Official Win64 runtime'
         file = 'OpenSSH-Win64.zip'
         url = 'https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.0.0.0p2-Preview/OpenSSH-Win64.zip'
         sha256 = '23f50f3458c4c5d0b12217c6a5ddfde0137210a30fa870e98b29827f7b43aba5'
     },
-    @{
+    [ordered]@{
         name = 'LibreSSL 4.2.0 headers'
         file = 'libressl-4.2.0.tar.gz'
         url = 'https://ftp.openbsd.org/pub/OpenBSD/LibreSSL/libressl-4.2.0.tar.gz'
         sha256 = '0f7dba44d7cb8df8d53f2cfbf1955254bc128e0089595f1aba2facfaee8408b2'
     },
-    @{
+    [ordered]@{
         name = 'Zlib 1.3.1'
         file = 'zlib-1.3.1.tar.gz'
         url = 'https://zlib.net/fossils/zlib-1.3.1.tar.gz'
@@ -184,7 +184,7 @@ $manifest = [ordered]@{
         version = 'OpenSSH_for_Windows_10.0p2'
         release = '10.0.0.0p2-Preview'
     }
-    modification = 'SuTerm opt-in console byte decoder in tncon.c and authentication unescaping in misc.c through the added suterm_input.h header. Client defaults in readconf.c retain Windows OpenSSH 8.6 legacy algorithm compatibility. Opt-in local TCP forwarding preserves an explicit rule across config clearing, isolates automatic ProxyJump transports, reports nonce-bound readiness, and binds exclusively on IPv4 loopback.'
+    modification = 'SuTerm opt-in console byte decoder in tncon.c and authentication unescaping in misc.c through the added suterm_input.h header. Client defaults in readconf.c retain Windows OpenSSH 8.6 legacy algorithm compatibility. Opt-in local TCP forwarding preserves an explicit rule across config clearing, isolates automatic ProxyJump transports, reports nonce-bound readiness, and binds exclusively on IPv4 loopback. Root-only SFTP subsystem isolation consumes a private mode before config and recursively isolates automatic ProxyJump transports.'
     protocol = [ordered]@{
         version = 1
         encoding = 'UTF-8 private-use Unicode pairs'
@@ -201,6 +201,15 @@ $manifest = [ordered]@{
         transportOption = '-Z (automatic ProxyJump only; no rule or nonce inheritance)'
         ready = 'stdout: SUTERM_FORWARD_READY<TAB>1<TAB>nonce<TAB>127.0.0.1<TAB>localPort<TAB>target<TAB>targetPort<LF>'
         listener = 'AF_INET / 127.0.0.1 / SO_EXCLUSIVEADDRUSE / runtime TCP port reservation with a separate unbound owner'
+    }
+    sftpProtocol = [ordered]@{
+        version = 1
+        environment = 'SUTERM_SFTP_MODE=1 (root only, consumed from CRT and Win32 before config)'
+        subsystem = 'sftp / SessionType=subsystem / StdinNull=no / RequestTTY=no'
+        isolation = 'clear all config forwarding, Tunnel=no, no LocalCommand/RemoteCommand, no agent/X11 forwarding, no control multiplexing or background fork'
+        transportOption = '-Z (recursive automatic ProxyJump children; no root mode or forward nonce inheritance)'
+        authentication = 'Job-owned ASKPASS endpoint/token remain inheritable for proxy authentication'
+        scope = 'Match exec and external ProxyCommand retain user config semantics; arbitrary external programs are not controlled by the private mode'
     }
     build = [ordered]@{
         architecture = 'x64'

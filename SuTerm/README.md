@@ -34,7 +34,7 @@ Ctrl++ / Ctrl+- 调整字号，Ctrl+0 重置；Ctrl+Shift+E 左右分屏，Ctrl+
 
 ## 当前范围
 
-桌面端使用 xterm.js 显示 OpenSSH 的实际输入输出，支持 Shell、交互程序、终端尺寸同步、密码认证与加密私钥口令输入。Windows 的“运行中”表示 SSH 进程已启动，登录认证与远端 Shell 状态通过终端提示确认。SSH 进程退出后反馈认证或网络错误。关闭会话与退出应用会结束对应 SSH 进程。SFTP 文件面板与远端任务恢复仍待实现。
+桌面端使用 xterm.js 显示 OpenSSH 的实际输入输出，支持 Shell、交互程序、终端尺寸同步、密码认证与加密私钥口令输入。Windows 的“运行中”表示 SSH 进程已启动，登录认证与远端 Shell 状态通过终端提示确认。SSH 进程退出后反馈认证或网络错误。关闭会话与退出应用会结束对应 SSH 进程。SFTP 文件管理使用独立连接；远端任务恢复仍待实现。
 
 Windows 首次导航先显示本地深色启动引导，再打开内置工作台页面。关闭窗口会在后台清理 SSH 进程，清理完成后请求正常退出，框架退出超过宽限时结束本应用进程。主机存档与界面设置按工作台页面来源持久化，启动引导和工作台在同一窗口切换。
 
@@ -75,6 +75,18 @@ stdout 与 stderr 按原始字节分流，界面分别增量解码 UTF-8，无�
 内置客户端私有协议保护显式 `-L`，让 OpenSSH 正常解析 Include、Match 及跳板配置，再清除其他附带转发和 Tunnel。自动多跳 ProxyJump 的内置客户端也禁用附带转发和会话副作用；外部 ProxyCommand 保留用户配置语义。主客户端极早消费并移除 ready nonce，真实 bind/listen 后通过 stdout 发送一次绑定规则与 nonce 的控制报文。Windows 私有监听固定 AF_INET，并将独立未绑定 owner socket 获取的运行期端口保留关联到 SO_EXCLUSIVEADDRUSE 监听 socket，阻止 IPv4 通配及双栈 SO_REUSEADDR 竞争；任一步失败即拒绝启动，关闭监听时释放保留。该机制无需管理员权限，普通终端及 exec 保持原行为。
 
 `src/port-forward-rules.ts`、`port-forward-storage.ts`、`port-forwarding.ts` 和 `PortForwarding.tsx` 管理规则、独立存档、应用级状态与界面；`src-tauri/src/port_forward.rs` 校验请求及有界控制协议。规则存档损坏、较新版本、读取失败或跨窗口冲突时暂停保存并保留原文，写入失败保留草稿。浏览器可管理规则，真实转发需要 Windows 桌面应用。首版不含 `-R`、`-D`、UDP、Unix socket、局域网监听、自动启动或重连。
+
+### SFTP 文件管理
+
+“应用设置 → SFTP 文件管理”打开应用内可拖动窗口，选择已有主机后手动连接。文件连接与终端独立，多主机切换只切换视图，隐藏窗口后传输继续；断开当前主机、页面刷新和退出应用回收所属进程。连接从启动、认证到空闲、清理均与监控、检查和转发共用 16 项后台配额。仅在 SFTP v3 协商及初始目录解析成功后显示已连接，沿用 config、Include/Match、ProxyJump、Agent 与共享认证提示队列。
+
+支持目录分页、隐藏项、已加载范围排序、新建目录、重命名、删除文件/链接及空目录，以及单个和多个普通文件上传/下载。传输不跟随符号链接，进入链接须明确选择并显示解析后的路径。远端路径保留 UTF-8 POSIX 字符串语义，控制字符只在显示时转义；无效 UTF-8 或非法目录条目明确失败。Windows 非法名称与目标冲突逐项反馈，可改名、另存为、跳过或显式重试。首版不含递归传输、递归删除、远端编辑、权限修改、同步或断点续传。
+
+本地文件只能通过系统选择/保存对话框授权，文件内容在 Rust 中按 32 KiB 分块流式传输，不进入 WebView。每连接串行执行至多 64 个排队文件，文件块之间调度浏览请求；正常单项取消排空已发响应后关闭句柄并清理本次临时文件。目录、元数据、任务历史及事件信用均有上限，进度和操作终态通过有界合并快照拉取，断开后保留最近连接的最终快照。
+
+默认拒绝覆盖。上传先写目标同目录的随机独占临时文件，新文件仅以协商的 `hardlink@openssh.com` v1 发布，缺失或拒绝时不降级；明确覆盖仅用 `posix-rename@openssh.com`，不先删除原文件。下载先写目标同目录临时文件，flush 并关闭后才发布或执行已确认的替换。发布已成功而临时链接清理失败显示完成及残留路径；修改请求已发但失去回执显示“结果未确定”，需人工刷新核实，不凭同名/大小自动判断或重试。连接失败后未开始任务暂停，重连需要重新选择文件，不自动重传。不承诺远端目录锁、并发源文件快照、原子比较后覆盖或断电持久性；普通重命名依赖服务端的拒绝覆盖契约。
+
+实现入口为 `src/sftp-files.ts`、`src/SftpFiles.tsx`、`src-tauri/src/sftp_files.rs` 和 `sftp_protocol.rs`。精确固定的成熟 lowlevel 协议库使用本地 `vendor/openssh-sftp-protocol` 与 `vendor/ssh_format` 最小分配边界修补，来源与范围见 `vendor/SFTP-PATCHES.md`；内置 OpenSSH 补丁增加受控 SFTP 子系统及自动多跳隔离，不启动远端 Shell。
 
 ### SSH 环境与密钥
 
@@ -143,6 +155,8 @@ npm run desktop:build
 工具原生回归在构建当前桌面 EXE 后运行 `npm run test:native:tools`。脚本通过 Cargo 的隔离原生夹具调用实际 Rust 工具启动、提示和清理入口，使用当前 release EXE 作为认证助手。合成 config、known_hosts、私钥、Agent 与回环 SSH 服务覆盖独立认证、Include/ProxyJump、原始 exec、双流大量输出、退出结果、取消、超时、刷新和应用退出清理，输出位于 `.local/openssh-tools/`。`python tests/native/tools-exec.py --probe --helper "<EXE路径>"` 可单独检查认证助手，包括带空格与中文的路径。
 
 `npm run test:native:forward` 使用实际 Rust 作业框架、内置客户端和回环 direct-tcpip 服务验证转发。夹具记录管理员状态，覆盖自动多跳隔离、普通/复用/IPv4 通配/双栈端口占用与逆向抢占、并发二进制及 half-close、持续超过 60 秒、启动认证超时、目标策略拒绝、终态后立即重启和 exec/forward 共享 16 作业配额。输出位于 `.local/port-forwarding/native-*/`，桌面正常入口验收另行记录。
+
+`npm run test:native:sftp` 默认运行生产 Rust 作业框架的 SFTP 检查点，使用已有 release EXE 提供认证助手及独立回环服务，不接触用户主机。可追加 `-- --scenario large --scenario cancel-close --scenario timeout-mkdir-ack` 选择 64 MiB、取消或回执丢失等场景；完整场景列表见 `tests/native/sftp-files.py`。夹具覆盖二进制句柄、特殊名称、分页、认证/多跳、扩展能力、流式字节一致性、恶意协议、超时、背压及进程清理，原始证据位于 `.local/sftp-files/native-*/`。`--engine-probe` 仅检查引擎管道，不代表产品验收；正式 EXE 正常入口、系统选择器和真实 Linux SFTP 验收另行记录。
 
 分屏回归使用合成 SSH IPC 验证双向嵌套、每标签独立比例、拖动与键盘调整、面板跨标签移动、拆分与关闭归并，并检查终端 DOM、xterm 实例、连接身份、持续输出、输入归属和 ACK。最小窗口检查覆盖新增限制与已有面板的滚动访问。
 

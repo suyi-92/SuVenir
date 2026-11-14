@@ -38,6 +38,8 @@ import { LinuxMonitorManager } from "./linux-monitor-runtime";
 import { LinuxHostMonitor } from "./LinuxHostMonitor";
 import { PortForwardManager, forwardActive } from "./port-forwarding";
 import { PortForwarding } from "./PortForwarding";
+import { SftpFilesManager, sftpActive } from "./sftp-files";
+import { SftpFiles } from "./SftpFiles";
 import { resolveTerminalColorScheme, terminalThemes } from "./terminal-theme";
 import { createWorkspaceDocument, isTerminalSettings, MAX_RECENT_HOSTS, readWorkspaceStorage, type WorkspaceStorageSnapshot } from "./workspace-storage";
 import { useWorkspaceStorage } from "./use-workspace-storage";
@@ -145,6 +147,10 @@ function Workbench() {
   const [forwardOpen, setForwardOpen] = useState(false);
   const forwardAttempts = useSyncExternalStore(forwardManager.subscribe, forwardManager.getSnapshot);
   const activeForwardCount = forwardAttempts.filter(forwardActive).length;
+  const [sftpManager] = useState(() => new SftpFilesManager(toolManager));
+  const [sftpOpen, setSftpOpen] = useState(false);
+  const sftpConnections = useSyncExternalStore(sftpManager.subscribe, sftpManager.getSnapshot);
+  const activeSftpCount = sftpConnections.filter(sftpActive).length;
   const [toolCheckOpen, setToolCheckOpen] = useState(false);
   const sessionSnapshots = useSyncExternalStore(sessionManager.subscribe, sessionManager.getSnapshot);
   const [workspace, setWorkspace] = useState(createWorkspace);
@@ -447,6 +453,7 @@ function Workbench() {
       sessionManager.dispose();
       monitorManager.dispose();
       forwardManager.dispose();
+      sftpManager.dispose();
       toolManager.dispose();
     };
     const onPageHide = (event: PageTransitionEvent) => {
@@ -461,7 +468,7 @@ function Workbench() {
         if (lifecycleGeneration.current === generation) dispose();
       });
     };
-  }, [sessionManager, toolManager, monitorManager, forwardManager]);
+  }, [sessionManager, toolManager, monitorManager, forwardManager, sftpManager]);
 
   useEffect(() => {
     const refresh = () => setHostStorage(readHostStorage());
@@ -1233,6 +1240,7 @@ function Workbench() {
               { id: "ssh", label: "SSH 设置", icon: "link", onSelect: openSshSettings },
               { id: "tools", label: "工具连接检查", icon: "link", onSelect: () => setToolCheckOpen(true) },
               { id: "port-forward", label: `端口转发${activeForwardCount ? ` · ${activeForwardCount}` : ""}`, icon: "link", onSelect: () => setForwardOpen(true) },
+              { id: "sftp-files", label: `SFTP 文件管理${activeSftpCount ? ` · ${activeSftpCount}` : ""}`, icon: "folder", onSelect: () => setSftpOpen(true) },
               { id: "linux-monitor", label: "Linux 主机监控", icon: "monitor", onSelect: () => setMonitorOpen(true) },
               { id: "help", label: "使用帮助", icon: "info", onSelect: () => setHelpOpen(true) },
             ]}
@@ -1501,6 +1509,7 @@ function Workbench() {
       </Dialog>
       <ToolConnectionCheck open={toolCheckOpen} onOpenChange={setToolCheckOpen} hosts={hosts} manager={toolManager} />
       <LinuxHostMonitor open={monitorOpen} onOpenChange={setMonitorOpen} hosts={hosts} manager={monitorManager} />
+      <SftpFiles open={sftpOpen} onOpenChange={setSftpOpen} hosts={hosts} manager={sftpManager} />
       <PortForwarding open={forwardOpen} onOpenChange={setForwardOpen} hosts={hosts} manager={forwardManager}
         hostMessage={id => {
           if (!hosts.some(host => host.id === id) && id.startsWith("ssh-config:")
