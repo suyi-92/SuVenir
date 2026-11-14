@@ -2,10 +2,10 @@ import { useEffect, useState, useSyncExternalStore, type FormEvent } from "react
 import { Badge, Button, Checkbox, Dialog, Notice, Progress, SelectField, TextField } from "@mono-ui/core";
 import type { Host } from "./hosts";
 import { isDesktop } from "./ssh";
-import { displayRemote, remoteJoin, remoteParent, sftpActive, sftpConnected, sftpTaskActive, SftpFilesManager, type SftpConnection, type SftpEntry, type SftpTask } from "./sftp-files";
+import { displayRemote, remoteJoin, remoteParent, sftpActive, sftpBatchActive, sftpBatchUnverified, sftpBatchUsesSlot, sftpConnected, sftpTaskActive, SftpFilesManager, type SftpBatch, type SftpConnection, type SftpEntry, type SftpTask } from "./sftp-files";
 import "./sftp-files.css";
 
-const taskStates: Record<string, string> = { queued: "排队", transferring: "传输中", completing: "正在完成", completed: "已完成", cancelled: "已取消", failed: "失败", uncertain: "结果未确定", paused: "已暂停" };
+const taskStates: Record<string, string> = { scanning: "正在扫描", queued: "排队", transferring: "传输中", completing: "正在完成", completed: "已完成", partial: "部分失败", skipped: "已跳过", cancelled: "已取消", failed: "失败", uncertain: "结果未确定", paused: "已暂停" };
 const kinds: Record<string, string> = { file: "文件", directory: "目录", symlink: "符号链接", unknown: "未知" };
 type Confirmation = { kind: "mkdir" | "rename" | "delete" | "link" | "disconnect" | "retry-name" | "overwrite"; jobId: string; host: Host; path: string; names: string[]; task?: SftpTask };
 function bytes(value: number | null): string {
@@ -51,6 +51,10 @@ export function SftpFiles({ open, onOpenChange, hosts, manager }: {
   const busyHere = busy === connection?.jobId;
   const currentTasks = connection?.tasks ?? [];
   const working = currentTasks.filter(sftpTaskActive);
+  const batchWorking = !!connection?.batchStarting || sftpBatchActive(connection?.batch);
+  const batchSlotsFull = connections.filter(sftpBatchUsesSlot).length >= 16;
+  const batchBlocked = batchSlotsFull || connection?.batchStarting || batchWorking || sftpBatchUnverified(connection?.batch) || sftpBatchUnverified(connection?.previousBatch);
+  const treeSelection = chosen.some(entry => entry.kind === "directory");
   useEffect(() => { setPathDraft(connection?.path ?? ""); }, [hostId, connection?.path]);
   useEffect(() => { setSelected(new Set()); }, [hostId, connection?.requestId]);
 
@@ -123,6 +127,42 @@ export function SftpFiles({ open, onOpenChange, hosts, manager }: {
       </div>
     </li>;
   }
+  function batchSummary(batch: SftpBatch, archived = false) {
+    const activeBatch = !archived && sftpBatchActive(batch);
+    const details = !archived && connection?.batchCursor !== null;
+    const page = connection?.batchPage;
+    return <section className="sftp-batch" aria-label={archived ? "上次连接目录批次" : "当前目录批次"}>
+      <div className="sftp-task-heading"><h3>{archived ? "上次连接目录批次" : "目录传输批次"} · {batch.direction === "upload" ? "↑ 上传" : "↓ 下载"} {displayRemote(batch.name)}</h3>
+        <Badge tone={batch.state === "completed" ? "positive" : ["failed", "partial", "uncertain"].includes(batch.state) ? "danger" : "neutral"}>{taskStates[batch.state]}{batch.verified ? " · 已人工核实" : ""}</Badge></div>
+      <p>总计 {batch.totalItems} 项 · 完成 {batch.completed} · 跳过 {batch.skipped} · 失败 {batch.failed} · 未完成 {Math.max(0, batch.totalItems - batch.completed - batch.skipped - batch.failed)} 项</p>
+      <p>{bytes(batch.bytes)} / {bytes(batch.totalBytes)}</p>
+      {activeBatch && <Progress label="目录批次传输进度" value={batch.state === "scanning" || !batch.totalBytes ? null : Math.min(99, batch.bytes / batch.totalBytes * 100)} description={batch.state === "scanning" ? "正在扫描目录，扫描完成后开始传输。" : undefined} />}
+      {batch.currentPath && <p className="sftp-path">当前项：{displayRemote(batch.currentPath)}</p>}
+      {batch.message && <p role="status">{batch.message}</p>}
+      {batch.state === "uncertain" && <Notice tone="warning">目录批次结果未确定，请人工核实：<span className="sftp-path">{batch.uncertainPath ? displayRemote(batch.uncertainPath) : "精确路径未返回，请核实整个批次。"}</span>{batch.verified ? " 已标记人工核实，原结果记录继续保留。" : " 核实并标记前不能开始新的目录批次。"}</Notice>}
+      {batch.residual && <Notice tone="warning">临时文件可能残留，请核实后清理：<span className="sftp-path">{displayRemote(batch.residual)}</span></Notice>}
+      {(archived || batch.state === "paused" || batch.state === "cancelled") && <p className="ssh-hint">已完成文件及已创建目录保留；重新连接不会自动恢复。需要重新选择目录开始新批次。</p>}
+      <div className="sftp-actions">
+        {activeBatch && <Button size="sm" variant="secondary" disabled={!connected || busyHere} onClick={() => void perform(connection!.jobId, () => manager.cancelBatch(connection!.jobId, batch.id))}>取消整批</Button>}
+        {sftpBatchUnverified(batch) && <Button size="sm" variant="secondary" disabled={busyHere || connection?.finalizing} onClick={() => void perform(connection!.jobId, () => manager.acknowledgeBatch(connection!.jobId, archived))}>已人工核实此批次结果</Button>}
+        {!archived && <Button size="sm" variant="ghost" disabled={connection?.finalizing} onClick={() => { try { manager.showBatchEntries(connection!.jobId, details ? null : 0); } catch (message) { fail(message); } }}>{details ? "隐藏批次明细" : "查看批次明细"}</Button>}
+      </div>
+      {details && <div className="sftp-batch-details">
+        <p className="ssh-hint">传输期间明细会持续更新，完成后可查看最终结果。每页最多显示 64 项。</p>
+        {connection?.batchPageError && <Notice tone="warning">{connection.batchPageError}</Notice>}
+        <div className="sftp-batch-scroll ui-scroll-area" role="region" aria-label="目录批次当前页明细" tabIndex={0} aria-busy={connection?.batchPageLoading}><ul>{page?.entries.map(entry => <li key={entry.index} className="sftp-batch-entry" aria-label={`${displayRemote(entry.path)} ${taskStates[entry.state] ?? entry.state}`}>
+          <div className="sftp-task-heading"><strong className="sftp-path">{entry.index + 1}. {displayRemote(entry.path)}</strong><Badge tone={entry.state === "completed" ? "positive" : ["failed", "uncertain"].includes(entry.state) ? "danger" : "neutral"}>{taskStates[entry.state] ?? entry.state}</Badge></div>
+          <p>{kinds[entry.kind] ?? entry.kind} · {bytes(entry.bytes)} / {bytes(entry.total)}</p>{entry.message && <p>{entry.message}</p>}{entry.residual && <p className="sftp-path">可能残留：{displayRemote(entry.residual)}</p>}
+        </li>)}</ul>{!page?.entries.length && <p className="ssh-hint">{connection?.batchPageLoading ? "正在读取批次明细…" : "当前页没有条目。"}</p>}</div>
+        <div className="sftp-actions">
+          <Button size="sm" variant="secondary" disabled={connection?.batchPageLoading || (connection?.batchPageHistory.length ?? 0) < 2 || connection?.finalizing} onClick={() => manager.showBatchEntries(connection!.jobId, connection!.batchPageHistory.at(-2)!)}>上一页明细</Button>
+          <span>{page?.entries.length ? `第 ${(connection?.batchCursor ?? 0) + 1}–${(connection?.batchCursor ?? 0) + page.entries.length} 项 · 当前 ${page.entries.length} 项` : "当前页没有条目"}</span>
+          <Button size="sm" variant="secondary" disabled={connection?.batchPageLoading || page?.next == null || connection?.finalizing} onClick={() => manager.showBatchEntries(connection!.jobId, page!.next)}>下一页明细</Button>
+          <Button size="sm" variant="ghost" disabled={connection?.batchPageLoading || connection?.finalizing} onClick={() => manager.showBatchEntries(connection!.jobId, connection!.batchCursor)}>刷新本页明细</Button>
+        </div>
+      </div>}
+    </section>;
+  }
   const title = confirmation ? ({ mkdir: "新建远端目录", rename: "重命名远端条目", delete: "确认删除远端条目", link: "进入符号链接", disconnect: "断开文件连接", "retry-name": "改名后重试", overwrite: "确认覆盖目标文件" })[confirmation.kind] : "文件操作";
   const target = confirmation?.task?.direction === "download" ? confirmation.task.destinationLabel : confirmation?.task?.path;
   return <>
@@ -132,11 +172,13 @@ export function SftpFiles({ open, onOpenChange, hosts, manager }: {
         <div className="sftp-toolbar">
           <SelectField label="文件主机" value={hostId} onValueChange={value => { setHostId(value); setError(null); }} options={[{ value: "", label: "选择已有主机", disabled: true }, ...hosts.map(value => ({ value: value.id, label: value.name })), ...connections.filter(value => !hosts.some(host => host.id === value.host.id)).map(value => ({ value: value.host.id, label: `${value.host.name}（连接快照）` }))]} />
           <Button disabled={!host || active || !isDesktop()} onClick={start}>{connection ? "重新连接" : "连接文件服务"}</Button>
-          <Button variant="secondary" disabled={!active || connection?.finalizing || connection?.job?.status === "cancelling"} onClick={() => working.length ? ask("disconnect", working.map(task => task.name)) : manager.disconnect(connection!.jobId)}>断开当前主机</Button>
+          <Button variant="secondary" disabled={!active || connection?.finalizing || connection?.job?.status === "cancelling"} onClick={() => working.length || batchWorking ? ask("disconnect", [...working.map(task => task.name), ...(batchWorking ? [`目录批次：${connection!.batch?.name ?? "正在选择或启动"}`] : [])]) : manager.disconnect(connection!.jobId)}>断开当前主机</Button>
           <Badge tone={connected ? "positive" : "neutral"}>{status(connection)}</Badge>
         </div>
         {!isDesktop() && <Notice tone="warning">请使用 Windows 桌面应用连接文件服务。</Notice>}
         <p className="ssh-hint">{connections.filter(sftpActive).length} 项活动文件连接 · 共用 16 项后台工具配额。每次重连读取最新主机设置。</p>
+        {batchSlotsFull && <Notice tone="warning">已有 16 项活动、待启动或结果未核实的目录批次，请先结束或人工核实已有批次；普通文件传输和目录浏览仍可使用。</Notice>}
+        {connection?.batchStarting && <p role="status">正在等待系统目录选择器或读取新批次摘要…</p>}
         {connection && <p className="sftp-path">{connection.host.name} · {connection.host.user}@{connection.host.address}:{connection.host.port}</p>}
         {connection?.ready && (!connection.hardlink || !connection.posixRename) && <Notice tone="warning">{!connection.hardlink ? "服务器未提供 hardlink v1，新文件上传无法安全发布。" : ""}{!connection.posixRename ? "服务器未提供原子替换，远端覆盖不可用。" : ""}</Notice>}
         {error?.hostId === hostId && <Notice tone="danger">{error.message}</Notice>}
@@ -154,12 +196,14 @@ export function SftpFiles({ open, onOpenChange, hosts, manager }: {
           <Checkbox label="显示隐藏文件" checked={hidden} onCheckedChange={value => setHidden(value === true)} />
           <SelectField label="目录排序" value={sort} onValueChange={setSort} options={[{ value: "name-asc", label: "名称升序" }, { value: "name-desc", label: "名称降序" }, { value: "size-asc", label: "大小升序" }, { value: "size-desc", label: "大小降序" }, { value: "modified-asc", label: "修改时间升序" }, { value: "modified-desc", label: "修改时间降序" }]} />
           <Button size="sm" disabled={!readyDirectory || busyHere} onClick={() => void perform(connection!.jobId, () => manager.upload(connection!.jobId, connection!.path))}>上传文件</Button>
-          <Button size="sm" variant="secondary" disabled={!readyDirectory || !chosen.length || chosen.length > 64 || chosen.some(entry => entry.kind !== "file") || busyHere} onClick={() => void perform(connection!.jobId, () => manager.download(connection!.jobId, chosen.map(entry => remoteJoin(connection!.path, entry.name))))}>下载所选文件</Button>
+          <Button size="sm" disabled={!readyDirectory || busyHere || batchBlocked} onClick={() => void perform(connection!.jobId, () => manager.uploadDirectories(connection!.jobId, connection!.path))}>上传目录</Button>
+          <Button size="sm" variant="secondary" disabled={!readyDirectory || !chosen.length || chosen.length > 64 || chosen.some(entry => !["file", "directory"].includes(entry.kind)) || busyHere || treeSelection && batchBlocked} onClick={() => void perform(connection!.jobId, () => treeSelection ? manager.downloadTree(connection!.jobId, chosen.map(entry => remoteJoin(connection!.path, entry.name))) : manager.download(connection!.jobId, chosen.map(entry => remoteJoin(connection!.path, entry.name))))}>{treeSelection ? "下载所选文件及目录" : "下载所选文件"}</Button>
           <Button size="sm" variant="secondary" disabled={!readyDirectory || busyHere} onClick={() => ask("mkdir")}>新建目录</Button>
           <Button size="sm" variant="ghost" disabled={!readyDirectory || chosen.length !== 1 || busyHere} onClick={() => ask("rename", [chosen[0].name])}>重命名</Button>
           <Button size="sm" variant="ghost" disabled={!readyDirectory || !chosen.length || busyHere} onClick={() => ask("delete", chosen.map(entry => entry.name))}>删除所选条目</Button>
         </div>
-        <p className="ssh-hint">已加载 {connection?.entries.length ?? 0} 项，显示 {entries.length} 项，已选 {chosen.length} 项。{!connection?.directoryValid ? "目录尚未完整读取。" : connection.more ? "还有未加载条目；排序仅覆盖已加载范围。" : "排序覆盖已加载的完整目录。"} 名称中的控制字符以转义形式显示；普通文件传输不跟随链接。</p>
+        <p className="ssh-hint">已加载 {connection?.entries.length ?? 0} 项，显示 {entries.length} 项，已选 {chosen.length} 项。{!connection?.directoryValid ? "目录尚未完整读取。" : connection.more ? "还有未加载条目；排序仅覆盖已加载范围。" : "排序覆盖已加载的完整目录。"} 名称中的控制字符以转义形式显示。</p>
+        <p className="ssh-hint">目录传输保留根目录名、空目录和隐藏项，跳过链接；合并同名真实目录，同名文件跳过。普通错误记录后继续，安全问题及结果未确定时停止；每批最多 20,000 项，相对深度最多 64。</p>
         <div className="sftp-directory ui-scroll-area" role="region" aria-label="远端目录" tabIndex={0} aria-busy={connection?.listing ?? false}>
           <table className="sftp-table"><colgroup><col /><col /><col /><col /><col /><col /></colgroup><thead><tr><th scope="col">选择</th><th scope="col">名称</th><th scope="col">类型</th><th scope="col">大小</th><th scope="col">修改时间</th><th scope="col">权限</th></tr></thead>
             <tbody>{entries.map(entry => <tr key={entry.name}><td><Checkbox label={`选择 ${displayRemote(entry.name)}`} hideLabel checked={selected.has(entry.name)} disabled={!readyDirectory} onCheckedChange={value => setSelected(current => { const next = new Set(current); if (value) next.add(entry.name); else next.delete(entry.name); return next; })} /></td>
@@ -169,6 +213,9 @@ export function SftpFiles({ open, onOpenChange, hosts, manager }: {
           {!entries.length && <p className="ssh-hint">{connection?.listing ? "正在读取目录…" : !connection?.directoryValid ? "连接后读取目录，失败时可修改路径或刷新。" : "当前显示范围没有条目。"}</p>}
         </div>
         {connection?.more && <Button variant="secondary" disabled={!connected || connection.listing} onClick={() => { try { manager.list(connection.jobId, connection.path, true, connection.requestId); } catch (message) { fail(message); } }}>加载更多条目</Button>}
+        {connection?.batchPollingError && <Notice tone="warning">{connection.batchPollingError}</Notice>}
+        {connection?.batch && batchSummary(connection.batch)}
+        {connection?.previousBatch && batchSummary(connection.previousBatch, true)}
         <section aria-label="文件传输队列" className="sftp-queue"><h3>传输队列 · {working.length} 项待完成</h3>
           {connection?.pollingError && <Notice tone="warning">{connection.pollingError}</Notice>}
           <div className="sftp-task-scroll ui-scroll-area" role="region" aria-label="当前连接传输任务" tabIndex={0}><ul>{currentTasks.map(task => taskRow(task))}</ul></div>

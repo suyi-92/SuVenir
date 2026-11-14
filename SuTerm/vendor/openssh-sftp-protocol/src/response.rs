@@ -222,13 +222,21 @@ impl_visitor!(
                 let mut entries = Vec::<NameEntry>::new();
 
                 for _ in 0..len {
-                    let filename: Box<Path> = iter.get_next()?;
+                    // SFTP names are byte strings. Keep invalid UTF-8 as entry
+                    // metadata so a caller can reject one name without losing
+                    // valid siblings. The sentinel is never an operable path.
+                    let raw_filename: &[u8] = iter.get_next()?;
+                    let (filename, invalid_filename): (Box<Path>, Option<Box<[u8]>>) = match from_utf8(raw_filename) {
+                        Ok(name) => (Path::new(name).into(), None),
+                        Err(_) => (Path::new("\0").into(), Some(raw_filename.into())),
+                    };
                     let longname: &[u8] = iter.get_next()?;
                     let attrs: FileAttrs = iter.get_next()?;
 
                     entries.try_reserve(1).map_err(|_| Error::custom("SFTP NAME allocation failed"))?;
                     entries.push(NameEntry {
                         filename,
+                        invalid_filename,
                         longname: longname.into(),
                         attrs,
                     });
@@ -297,6 +305,10 @@ impl<'de> Deserialize<'de> for StatusCode {
 #[derive(Debug, Deserialize, Clone)]
 pub struct NameEntry {
     pub filename: Box<Path>,
+    /// Non-UTF-8 bytes rejected by the host path representation. `filename`
+    /// contains an unusable NUL sentinel when this field is present.
+    #[serde(skip)]
+    pub invalid_filename: Option<Box<[u8]>>,
     pub longname: Box<[u8]>,
     pub attrs: FileAttrs,
 }

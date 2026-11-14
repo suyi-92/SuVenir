@@ -1,3 +1,5 @@
+#[path = "sftp_tree.rs"]
+pub(crate) mod tree;
 use crate::{
     sftp_protocol::{self as protocol, Entry, Handle, Protocol},
     tool_jobs::{Job, ToolEvent, ToolJobs},
@@ -129,6 +131,7 @@ pub enum Action {
     },
 }
 enum Command {
+    Batch(tree::Batch),
     Action(Action),
     Files(Vec<Task>),
     DownloadDestination {
@@ -149,6 +152,9 @@ pub struct Control {
     operations: Mutex<VecDeque<OperationView>>,
     poll: Mutex<PollSnapshot>,
     submission: Mutex<()>,
+    batch: Mutex<Option<Arc<Mutex<tree::Snapshot>>>>,
+    batch_busy: AtomicBool,
+    batch_cancelled: AtomicBool,
 }
 impl Default for Control {
     fn default() -> Self {
@@ -165,6 +171,9 @@ impl Default for Control {
             operations: Mutex::new(VecDeque::new()),
             poll: Mutex::new(PollSnapshot::default()),
             submission: Mutex::new(()),
+            batch: Mutex::new(None),
+            batch_busy: AtomicBool::new(false),
+            batch_cancelled: AtomicBool::new(false),
         }
     }
 }
@@ -360,11 +369,23 @@ enum Local {
     Upload(File),
     Download(PathBuf),
     Invalid(String),
+    TreeUpload {
+        grant: Arc<crate::sftp_local::Grant>,
+        relative: String,
+        stamp: crate::sftp_local::Stamp,
+    },
+    TreeDownload {
+        grant: Arc<crate::sftp_local::Grant>,
+        relative: String,
+        size: Option<u64>,
+        modified: Option<u32>,
+    },
 }
 struct Task {
     view: TaskView,
     local: Local,
     overwrite: bool,
+    batch: Option<usize>,
 }
 impl Task {
     fn new(path: String, direction: &str, local: Local, total: Option<u64>) -> Self {
@@ -388,10 +409,11 @@ impl Task {
             },
             local,
             overwrite: false,
+            batch: None,
         }
     }
 }
-fn unique() -> String {
+pub(crate) fn unique() -> String {
     #[cfg(windows)]
     {
         crate::tool_jobs::new_capability()
@@ -443,6 +465,12 @@ fn emit(job: &Job, mut event: Event) {
     job.sftp_event(event);
 }
 fn update(job: &Job, task: &Task) {
+    if let Some(index) = task.batch {
+        if let Some(control) = &job.sftp {
+            tree::progress(control, index, &task.view);
+        }
+        return;
+    }
     emit(
         job,
         Event::Transfer {
@@ -483,12 +511,14 @@ struct Listing {
     pending: VecDeque<Entry>,
     seen: usize,
     eof: bool,
+    idle: usize,
 }
 struct Active {
     task: Task,
     remote: Option<Handle>,
     file: Option<File>,
     temporary: Option<tempfile::TempPath>,
+    anchored_temporary: Option<crate::sftp_local::Temporary>,
     part: Option<String>,
     publishing: bool,
     started: Instant,
@@ -502,9 +532,16 @@ struct Actor<'a> {
     queue: VecDeque<Task>,
     history: VecDeque<Task>,
     active: Option<Active>,
+    tree: Option<tree::Batch>,
 }
 impl Actor<'_> {
     fn keep(&mut self, task: Task) {
+        if task.batch.is_some() {
+            if let Some(batch) = &mut self.tree {
+                batch.finish(task);
+            }
+            return;
+        }
         self.control.count.fetch_sub(1, Ordering::AcqRel);
         update(self.job, &task);
         self.history.push_back(task);
@@ -529,6 +566,7 @@ impl Actor<'_> {
                 pending: VecDeque::new(),
                 seen: 0,
                 eof: false,
+                idle: 0,
             });
         }
         let listing = self.listing.as_mut().ok_or("目录已失效，请刷新")?;
@@ -553,8 +591,17 @@ impl Actor<'_> {
             } else if listing.eof {
                 break;
             } else {
-                listing.pending = self.protocol.readdir(&listing.handle)?;
-                listing.eof = listing.pending.is_empty();
+                let page = self.protocol.readdir_page(&listing.handle)?;
+                listing.eof = page.eof;
+                listing.pending = page.entries.into_iter().collect::<Result<_, _>>()?;
+                if listing.pending.is_empty() && !listing.eof {
+                    listing.idle += 1;
+                    if listing.idle >= 16 {
+                        return Err("目录连续16页无进展，请刷新或缩小范围".into());
+                    }
+                } else {
+                    listing.idle = 0;
+                }
             }
         }
         let more_entries = !listing.eof || !listing.pending.is_empty();
@@ -586,7 +633,9 @@ impl Actor<'_> {
                     .path
                     .starts_with(&format!("{}/", path.trim_end_matches('/')))
         };
-        self.active.as_ref().is_some_and(|a| touches(&a.task)) || self.queue.iter().any(touches)
+        self.active.as_ref().is_some_and(|a| touches(&a.task))
+            || self.queue.iter().any(touches)
+            || self.tree.as_ref().is_some_and(|batch| batch.protects(path))
     }
     fn action(&mut self, action: Action) -> Result<(), String> {
         match action {
@@ -619,6 +668,21 @@ impl Actor<'_> {
                 if let Some(index) = self.history.iter().position(|t| {
                     t.view.id == task_id && ["failed", "cancelled"].contains(&t.view.state.as_str())
                 }) {
+                    let retry_path = name
+                        .as_ref()
+                        .filter(|_| self.history[index].view.direction == "upload")
+                        .map(|name| {
+                            protocol::join(protocol::parent(&self.history[index].view.path), name)
+                        })
+                        .transpose()?
+                        .unwrap_or_else(|| self.history[index].view.path.clone());
+                    if self
+                        .tree
+                        .as_ref()
+                        .is_some_and(|batch| batch.protects(&retry_path))
+                    {
+                        return Err("此路径属于活动目录批次，请先取消批次".into());
+                    }
                     if let Some(name) = &name {
                         if self.history[index].view.direction == "upload" {
                             protocol::name(name)?;
@@ -749,7 +813,7 @@ impl Actor<'_> {
         let result = (|| -> Result<_, String> {
             protocol::path(&task.view.path)?;
             let upload = task.view.direction == "upload";
-            let (remote, file, temporary, part) = if upload {
+            let (remote, file, temporary, anchored_temporary, part) = if upload {
                 if task.overwrite
                     && !self
                         .protocol
@@ -779,6 +843,11 @@ impl Actor<'_> {
                 }
                 let mut file = match &task.local {
                     Local::Upload(file) => file.try_clone().map_err(|e| e.to_string())?,
+                    Local::TreeUpload {
+                        grant,
+                        relative,
+                        stamp,
+                    } => grant.file(relative, stamp).map_err(|e| e.to_string())?,
                     Local::Invalid(message) => return Err(message.clone()),
                     _ => return Err("本地源文件不可用".into()),
                 };
@@ -792,46 +861,87 @@ impl Actor<'_> {
                     protocol::parent(&task.view.path),
                     &format!(".suterm-upload-{suffix}.part"),
                 )?;
-                let handle = self.protocol.open(&part, true)?;
-                (handle, file, None, Some(part))
+                task.view.residual = Some(part.clone());
+                let handle = match self.protocol.open(&part, true) {
+                    Ok(handle) => handle,
+                    Err(error) => {
+                        if !self.protocol.broken {
+                            task.view.residual = None;
+                        }
+                        return Err(error);
+                    }
+                };
+                task.view.residual = None;
+                (handle, file, None, None, Some(part))
             } else {
                 let attrs = self.protocol.lstat(&task.view.path)?;
                 if protocol::kind(&attrs) != "file" {
                     return Err("只传输普通文件，不跟随链接或目录".into());
                 }
                 task.view.total = attrs.get_size();
-                let destination = match &task.local {
-                    Local::Download(path) => path,
+                let (file, mut temporary, mut anchored) = match &task.local {
+                    Local::TreeDownload {
+                        grant,
+                        relative,
+                        size,
+                        modified,
+                    } => {
+                        if *size != attrs.get_size()
+                            || *modified != attrs.get_time().map(|(_, m)| m.into_raw())
+                        {
+                            return Err("远端源文件在扫描后已改变".into());
+                        }
+                        let (file, temporary) =
+                            grant.temporary(relative).map_err(|e| e.to_string())?;
+                        (file, None, Some(temporary))
+                    }
+                    Local::Download(destination) => {
+                        windows_name(
+                            destination
+                                .file_name()
+                                .and_then(|v| v.to_str())
+                                .ok_or("本地名称不支持")?,
+                        )?;
+                        if let Ok(meta) = destination.symlink_metadata() {
+                            if !task.overwrite {
+                                return Err("本地目标已存在；可明确选择覆盖或另存为".into());
+                            }
+                            if !meta.is_file() || meta.file_type().is_symlink() {
+                                return Err("不覆盖本地目录或链接".into());
+                            }
+                        }
+                        let temporary = tempfile::NamedTempFile::new_in(
+                            destination.parent().ok_or("本地目标目录不可用")?,
+                        )
+                        .map_err(|e| e.to_string())?;
+                        let file = temporary.reopen().map_err(|e| e.to_string())?;
+                        (file, Some(temporary.into_temp_path()), None)
+                    }
                     Local::Invalid(message) => return Err(message.clone()),
                     _ => return Err("本地目标不可用".into()),
                 };
-                windows_name(
-                    destination
-                        .file_name()
-                        .and_then(|v| v.to_str())
-                        .ok_or("本地名称不支持")?,
-                )?;
-                if let Ok(meta) = destination.symlink_metadata() {
-                    if !task.overwrite {
-                        return Err("本地目标已存在；可明确选择覆盖或另存为".into());
+                let handle = match self.protocol.open(&task.view.path, false) {
+                    Ok(handle) => handle,
+                    Err(error) => {
+                        drop(file);
+                        if let Some(pending) = anchored.as_mut() {
+                            task.view.residual = pending.cleanup();
+                        }
+                        if let Some(pending) = temporary.take() {
+                            let label = pending.display().to_string();
+                            if pending.close().is_err() {
+                                task.view.residual = Some(label);
+                            }
+                        }
+                        return Err(error);
                     }
-                    if !meta.is_file() || meta.file_type().is_symlink() {
-                        return Err("不覆盖本地目录或链接".into());
-                    }
-                }
-                let temporary = tempfile::NamedTempFile::new_in(
-                    destination.parent().ok_or("本地目标目录不可用")?,
-                )
-                .map_err(|e| e.to_string())?;
-                let file = temporary.reopen().map_err(|e| e.to_string())?;
-                let temporary = temporary.into_temp_path();
-                let handle = self.protocol.open(&task.view.path, false)?;
-                (handle, file, Some(temporary), None)
+                };
+                (handle, file, temporary, anchored, None)
             };
-            Ok((remote, file, temporary, part))
+            Ok((remote, file, temporary, anchored_temporary, part))
         })();
         match result {
-            Ok((remote, file, temporary, part)) => {
+            Ok((remote, file, temporary, anchored_temporary, part)) => {
                 task.view.state = "transferring".into();
                 update(self.job, &task);
                 Ok(Active {
@@ -839,6 +949,7 @@ impl Actor<'_> {
                     remote: Some(remote),
                     file: Some(file),
                     temporary,
+                    anchored_temporary,
                     part,
                     publishing: false,
                     started: Instant::now(),
@@ -849,18 +960,28 @@ impl Actor<'_> {
         }
     }
     fn cleanup(&mut self, active: &mut Active) {
+        active.file.take();
+        if let Some(mut temporary) = active.anchored_temporary.take() {
+            if let Some(residual) = temporary.cleanup() {
+                active.task.view.residual = Some(residual);
+            }
+        }
         if !self.protocol.broken && !self.job.cancelled() {
             if let Some(handle) = active.remote.take() {
-                let _ = self.protocol.close(handle);
+                if active.task.batch.is_some() {
+                    let _ = tree::close_handle(&mut self.protocol, handle);
+                } else {
+                    let _ = self.protocol.close(handle);
+                }
             }
             if let Some(part) = &active.part {
-                if self.protocol.remove(part, false).is_ok() {
+                if !self.protocol.broken && self.protocol.remove(part, false).is_ok() {
                     active.task.view.residual = None;
                 } else {
                     active.task.view.residual = Some(part.clone());
                 }
             }
-        } else {
+        } else if active.part.is_some() {
             active.task.view.residual = active.part.clone();
         }
     }
@@ -886,7 +1007,9 @@ impl Actor<'_> {
             }
         }
         let mut active = self.active.take().unwrap();
-        if self.control.is_cancelled(&active.task.view.id) {
+        if self.control.is_cancelled(&active.task.view.id)
+            || active.task.batch.is_some() && self.control.batch_cancelled.load(Ordering::Acquire)
+        {
             active.task.view.state = "cancelled".into();
             self.cleanup(&mut active);
             self.keep(active.task);
@@ -942,12 +1065,42 @@ impl Actor<'_> {
                         .into(),
                 );
             }
+            if let Local::TreeUpload {
+                grant,
+                relative,
+                stamp,
+            } = &active.task.local
+            {
+                grant
+                    .file_unchanged(relative, stamp)
+                    .map_err(|e| e.to_string())?;
+                tree::remote_parents(&mut self.protocol, &active.task.view.path)?;
+            }
+            if let Local::TreeDownload { size, modified, .. } = &active.task.local {
+                let attrs = self.protocol.lstat(&active.task.view.path)?;
+                if protocol::kind(&attrs) != "file"
+                    || *size != attrs.get_size()
+                    || *modified != attrs.get_time().map(|(_, m)| m.into_raw())
+                {
+                    return Err("远端源文件在读取期间已改变，未发布本地目标".into());
+                }
+                tree::remote_parents(&mut self.protocol, &active.task.view.path)?;
+            }
             active.task.view.state = "completing".into();
             update(self.job, &active.task);
-            self.protocol.close(active.remote.take().unwrap())?;
+            let handle = active.remote.take().unwrap();
+            if active.task.batch.is_some() {
+                tree::close_handle(&mut self.protocol, handle)?;
+            } else {
+                self.protocol.close(handle)?;
+            }
             // Cancellation may arrive during the final READ/CLOSE roundtrip.
             // No final path has been changed yet, so stop before publication.
-            if self.control.is_cancelled(&active.task.view.id) || self.job.cancelled() {
+            if self.control.is_cancelled(&active.task.view.id)
+                || self.job.cancelled()
+                || active.task.batch.is_some()
+                    && self.control.batch_cancelled.load(Ordering::Acquire)
+            {
                 active.task.view.state = "cancelled".into();
                 self.cleanup(&mut active);
                 return Ok(true);
@@ -972,22 +1125,33 @@ impl Actor<'_> {
                     .unwrap()
                     .flush()
                     .map_err(|e| e.to_string())?;
-                active.file.take(); // close the writer before Windows publication
-                if self.control.is_cancelled(&active.task.view.id) || self.job.cancelled() {
+                if self.control.is_cancelled(&active.task.view.id)
+                    || self.job.cancelled()
+                    || active.task.batch.is_some()
+                        && self.control.batch_cancelled.load(Ordering::Acquire)
+                {
                     active.task.view.state = "cancelled".into();
+                    self.cleanup(&mut active);
                     return Ok(true);
                 }
-                let destination = match &active.task.local {
-                    Local::Download(path) => path,
-                    _ => unreachable!(),
-                };
-                let temporary = active.temporary.take().unwrap();
-                let published = if active.task.overwrite {
-                    temporary.persist(destination)
+                if let Some(temporary) = active.anchored_temporary.as_mut() {
+                    temporary.publish().map_err(|e| e.to_string())?;
+                    active.file.take();
+                    active.anchored_temporary.take();
                 } else {
-                    temporary.persist_noclobber(destination)
-                };
-                published.map_err(|e| e.to_string())?;
+                    active.file.take();
+                    let destination = match &active.task.local {
+                        Local::Download(path) => path,
+                        _ => unreachable!(),
+                    };
+                    let temporary = active.temporary.take().unwrap();
+                    let published = if active.task.overwrite {
+                        temporary.persist(destination)
+                    } else {
+                        temporary.persist_noclobber(destination)
+                    };
+                    published.map_err(|e| e.to_string())?;
+                }
                 active.task.view.state = "completed".into();
             }
             Ok(true)
@@ -1025,7 +1189,16 @@ impl Drop for Accepted<'_> {
             control.invalidate();
         }
         while let Ok(command) = self.receiver.try_recv() {
-            if let Command::Files(tasks) = command {
+            if let Command::Batch(mut batch) = command {
+                batch.stop(
+                    "paused",
+                    "连接已停止，扫描或传输未开始；请重新选择目录".into(),
+                    None,
+                );
+                if let Some(control) = &self.job.sftp {
+                    control.release_batch(&batch.shared);
+                }
+            } else if let Command::Files(tasks) = command {
                 for mut task in tasks {
                     task.view.state = "paused".into();
                     task.view.message = "连接已停止，未开始；请重新连接并重新选择文件".into();
@@ -1056,6 +1229,7 @@ pub(crate) fn run(job: &Arc<Job>, input: File, output: File) -> Result<(), Strin
         queue: VecDeque::new(),
         history: VecDeque::new(),
         active: None,
+        tree: None,
     };
     job.request_deadline(true);
     let path = actor.protocol.realpath(".")?;
@@ -1076,7 +1250,7 @@ pub(crate) fn run(job: &Arc<Job>, input: File, output: File) -> Result<(), Strin
     );
     job.emit(ToolEvent::Ready {});
     while !job.cancelled() && !actor.protocol.broken {
-        let command = if actor.active.is_some() || !actor.queue.is_empty() {
+        let command = if actor.active.is_some() || !actor.queue.is_empty() || actor.tree.is_some() {
             receiver.try_recv().ok()
         } else {
             receiver.recv_timeout(Duration::from_millis(25)).ok()
@@ -1084,6 +1258,26 @@ pub(crate) fn run(job: &Arc<Job>, input: File, output: File) -> Result<(), Strin
         job.request_deadline(true);
         if let Some(command) = command {
             match command {
+                Command::Batch(mut batch) => {
+                    if actor
+                        .active
+                        .as_ref()
+                        .is_some_and(|file| batch.conflicts(&file.task.view.path))
+                        || actor
+                            .queue
+                            .iter()
+                            .any(|task| batch.conflicts(&task.view.path))
+                    {
+                        batch.stop(
+                            "failed",
+                            "此路径有活动或排队文件，请完成或取消后重新选择目录".into(),
+                            None,
+                        );
+                        actor.control.release_batch(&batch.shared);
+                    } else {
+                        actor.tree = Some(batch);
+                    }
+                }
                 Command::Action(action) => {
                     if let Err(message) = actor.action(action) {
                         emit(job, Event::Error { message });
@@ -1091,8 +1285,19 @@ pub(crate) fn run(job: &Arc<Job>, input: File, output: File) -> Result<(), Strin
                 }
                 Command::Files(tasks) => {
                     for task in tasks {
-                        update(job, &task);
-                        actor.queue.push_back(task);
+                        if actor
+                            .tree
+                            .as_ref()
+                            .is_some_and(|batch| batch.protects(&task.view.path))
+                        {
+                            let mut task = task;
+                            task.view.state = "failed".into();
+                            task.view.message = "此路径属于活动目录批次，请先取消批次".into();
+                            actor.keep(task);
+                        } else {
+                            update(job, &task);
+                            actor.queue.push_back(task);
+                        }
                     }
                 }
                 Command::DownloadDestination {
@@ -1128,6 +1333,7 @@ pub(crate) fn run(job: &Arc<Job>, input: File, output: File) -> Result<(), Strin
             }
         }
         if !actor.protocol.broken && !job.cancelled() {
+            actor.tree_step();
             actor.step();
         }
         job.request_deadline(false);
@@ -1139,6 +1345,7 @@ pub(crate) fn run(job: &Arc<Job>, input: File, output: File) -> Result<(), Strin
         actor.cleanup(&mut active);
         actor.keep(active.task);
     }
+    actor.stop_tree();
     for mut task in actor.queue.drain(..) {
         task.view.state = "paused".into();
         task.view.message = "连接已停止，未开始；请重新连接并显式选择/重试".into();
@@ -2199,6 +2406,407 @@ mod tests {
                     std::fs::read(case.local_directory.join("renamed.bin")).unwrap(),
                     std::fs::read(&case.expected_payload_file).unwrap()
                 );
+            }
+        }
+    }
+    #[test]
+    #[ignore]
+    #[cfg(windows)]
+    fn native_tree_fixture() {
+        use crate::tool_jobs::{ConnectionFiles, ToolRequest};
+        let plan: NativePlan = serde_json::from_slice(
+            &std::fs::read(std::env::var_os("SUTERM_SFTP_PLAN").expect("SUTERM_SFTP_PLAN"))
+                .unwrap(),
+        )
+        .unwrap();
+        let mut output = std::io::BufWriter::new(File::create(&plan.output).unwrap());
+        for case in plan.cases {
+            let jobs = ToolJobs::default();
+            let (sender, receiver) = mpsc::channel();
+            jobs.start_internal(
+                ToolRequest {
+                    job_id: case.job_id.clone(),
+                    host: case.host,
+                    common_key_path: case.common_key_path,
+                    forward: None,
+                    command: String::new(),
+                    timeout_ms: None,
+                    output_budget: 1024 * 1024,
+                    sftp: true,
+                },
+                Arc::new(move |event| sender.send(event).is_ok()),
+                Some(ConnectionFiles {
+                    config: plan.config.clone(),
+                    known_hosts: Some(plan.known_hosts.clone()),
+                    fail_after_spawn: false,
+                }),
+            )
+            .unwrap();
+            let began = Instant::now();
+            let mut ready = false;
+            let mut phase = 0;
+            let mut cancelled = false;
+            let mut done = false;
+            let mut last_version = 0;
+            let mut answer = 0;
+            let mut protections = HashSet::new();
+            let mut listed = false;
+            let mut final_state = None;
+            while began.elapsed() < Duration::from_secs(120) && !done {
+                if let Ok(event) = receiver.recv_timeout(Duration::from_millis(10)) {
+                    serde_json::to_writer(
+                        &mut output,
+                        &serde_json::json!({"jobId":case.job_id,"event":event}),
+                    )
+                    .unwrap();
+                    writeln!(output).unwrap();
+                    output.flush().unwrap();
+                    match event {
+                        ToolEvent::Prompt { id, .. } => {
+                            jobs.respond(
+                                &case.job_id,
+                                &id,
+                                case.answers
+                                    .get(answer)
+                                    .expect("unexpected tree auth")
+                                    .clone(),
+                            )
+                            .unwrap();
+                            answer += 1;
+                        }
+                        ToolEvent::Output {
+                            sequence, stream, ..
+                        } => {
+                            assert_eq!(stream, "stderr");
+                            jobs.ack(&case.job_id, sequence).unwrap();
+                        }
+                        ToolEvent::Sftp { sequence, event } => {
+                            if sequence > 0 {
+                                jobs.ack(&case.job_id, sequence).unwrap();
+                            }
+                            match event {
+                                Event::Ready { .. } => ready = true,
+                                Event::Directory { .. } => listed = true,
+                                _ => {}
+                            }
+                        }
+                        ToolEvent::Finished { .. } => {}
+                        _ => {}
+                    }
+                }
+                if !ready {
+                    continue;
+                }
+                let control = jobs.sftp_batch_control(&case.job_id).unwrap();
+                if phase == 0 {
+                    let upload = matches!(
+                        case.scenario.as_str(),
+                        "tree-roundtrip"
+                            | "tree-cancel-write"
+                            | "tree-cancel-close"
+                            | "tree-uncertain"
+                            | "tree-open-ack-lost"
+                            | "tree-close-denied"
+                    );
+                    let batch = if upload {
+                        let mut roots = vec![case.local_directory.join("sourceA")];
+                        if case.scenario == "tree-roundtrip" {
+                            roots.push(case.local_directory.join("sourceB"));
+                        }
+                        tree::Batch::upload(roots, "/checkpoint".into()).unwrap()
+                    } else {
+                        tree::Batch::download(
+                            vec!["/checkpoint/treeA".into(), "/checkpoint/mixed.txt".into()],
+                            case.local_directory.join("download"),
+                        )
+                        .unwrap()
+                    };
+                    control.submit_batch(batch).unwrap();
+                    phase = 1;
+                    let root = if upload {
+                        "/checkpoint/sourceA"
+                    } else {
+                        "/checkpoint/treeA"
+                    };
+                    if case.scenario != "tree-cancel-scan" {
+                        control
+                            .action(Action::List {
+                                request_id: "tree-browse".into(),
+                                path: "/checkpoint".into(),
+                                more: false,
+                            })
+                            .unwrap();
+                        for action in [
+                            Action::Mkdir {
+                                request_id: "protected-child".into(),
+                                path: format!("{root}/blocked"),
+                            },
+                            Action::Rename {
+                                request_id: "protected-root".into(),
+                                path: root.into(),
+                                target: "/checkpoint/moved-by-mistake".into(),
+                            },
+                            Action::Remove {
+                                request_id: "protected-parent".into(),
+                                path: "/checkpoint".into(),
+                            },
+                            Action::Mkdir {
+                                request_id: "allowed-sibling".into(),
+                                path: "/checkpoint/independent".into(),
+                            },
+                        ] {
+                            control.action(action).unwrap();
+                        }
+                    }
+                    if case.scenario == "tree-cancel-scan" {
+                        control
+                            .cancel_batch(&tree::status(&control).unwrap().id)
+                            .unwrap();
+                        cancelled = true;
+                    }
+                }
+                let Some(view) = tree::status(&control) else {
+                    continue;
+                };
+                let details = tree::page(&control, &view.id, 0).unwrap();
+                if view.version != last_version {
+                    serde_json::to_writer(
+                        &mut output,
+                        &serde_json::json!({"jobId":case.job_id,"phase":phase,"batch":view}),
+                    )
+                    .unwrap();
+                    writeln!(output).unwrap();
+                    output.flush().unwrap();
+                    last_version = view.version;
+                }
+                for operation in &control.page(0).operations {
+                    if operation.request_id.starts_with("protected-") {
+                        assert_eq!(operation.outcome, "failed");
+                        assert!(
+                            operation.message.contains("活动")
+                                || operation.message.contains("排队")
+                        );
+                        protections.insert(operation.request_id.clone());
+                    }
+                    if operation.request_id == "allowed-sibling" {
+                        assert_eq!(operation.outcome, "completed");
+                        protections.insert(operation.request_id.clone());
+                    }
+                }
+                if !cancelled
+                    && case.scenario == "tree-cancel-write"
+                    && view.bytes >= case.cancel_after_bytes.unwrap_or(32768)
+                {
+                    control
+                        .cancel_batch(&tree::status(&control).unwrap().id)
+                        .unwrap();
+                    cancelled = true;
+                }
+                if !cancelled
+                    && case.scenario == "tree-cancel-close"
+                    && details
+                        .entries
+                        .iter()
+                        .any(|entry| entry.state == "completing")
+                {
+                    control
+                        .cancel_batch(&tree::status(&control).unwrap().id)
+                        .unwrap();
+                    cancelled = true;
+                }
+                if !cancelled
+                    && case.scenario == "tree-local-cleanup-residual"
+                    && view.bytes >= 65536
+                {
+                    fn readonly_part(root: &std::path::Path) -> Option<PathBuf> {
+                        for entry in std::fs::read_dir(root).ok()? {
+                            let entry = entry.ok()?;
+                            let path = entry.path();
+                            if path.is_dir() {
+                                if let Some(part) = readonly_part(&path) {
+                                    return Some(part);
+                                }
+                            } else if entry.file_name().to_str().is_some_and(|name| {
+                                name.starts_with(".suterm-download-") && name.ends_with(".part")
+                            }) {
+                                let mut permissions = std::fs::metadata(&path).ok()?.permissions();
+                                permissions.set_readonly(true);
+                                if std::fs::set_permissions(&path, permissions).is_ok() {
+                                    return Some(path);
+                                }
+                            }
+                        }
+                        None
+                    }
+                    if let Some(part) = readonly_part(&case.local_directory.join("download")) {
+                        serde_json::to_writer(
+                            &mut output,
+                            &serde_json::json!({"jobId":case.job_id,"readonlyPart":part}),
+                        )
+                        .unwrap();
+                        writeln!(output).unwrap();
+                        output.flush().unwrap();
+                        jobs.cancel(&case.job_id);
+                        cancelled = true;
+                    }
+                }
+                if tree::active(&view.state) {
+                    continue;
+                }
+                // Summary polling can observe a fast terminal batch before
+                // this test consumes its already-issued browse/operation events.
+                // Drain those receipts instead of assuming one event per poll.
+                if !matches!(
+                    case.scenario.as_str(),
+                    "tree-uncertain" | "tree-cancel-scan"
+                ) {
+                    let receipts = Instant::now();
+                    while receipts.elapsed() < Duration::from_secs(3) {
+                        let operations = control.page(0).operations;
+                        let count = operations
+                            .iter()
+                            .filter(|operation| {
+                                operation.request_id.starts_with("protected-")
+                                    || operation.request_id == "allowed-sibling"
+                            })
+                            .count();
+                        if listed && count == 4 {
+                            break;
+                        }
+                        if let Ok(event) = receiver.recv_timeout(Duration::from_millis(10)) {
+                            serde_json::to_writer(
+                                &mut output,
+                                &serde_json::json!({"jobId":case.job_id,"event":event}),
+                            )
+                            .unwrap();
+                            writeln!(output).unwrap();
+                            if let ToolEvent::Sftp { sequence, event } = event {
+                                if sequence > 0 {
+                                    jobs.ack(&case.job_id, sequence).unwrap();
+                                }
+                                if matches!(event, Event::Directory { .. }) {
+                                    listed = true;
+                                }
+                            }
+                        }
+                    }
+                    for operation in control.page(0).operations {
+                        if operation.request_id.starts_with("protected-") {
+                            assert_eq!(operation.outcome, "failed");
+                            protections.insert(operation.request_id);
+                        } else if operation.request_id == "allowed-sibling" {
+                            assert_eq!(operation.outcome, "completed");
+                            protections.insert(operation.request_id);
+                        }
+                    }
+                }
+                let mut cursor = 0;
+                loop {
+                    let page = tree::page(&control, &view.id, cursor).unwrap();
+                    let next = page.next;
+                    serde_json::to_writer(
+                        &mut output,
+                        &serde_json::json!({"jobId":case.job_id,"phase":phase,"page":page}),
+                    )
+                    .unwrap();
+                    writeln!(output).unwrap();
+                    if let Some(next) = next {
+                        cursor = next;
+                    } else {
+                        break;
+                    }
+                }
+                output.flush().unwrap();
+                if case.scenario == "tree-roundtrip" && phase == 1 {
+                    assert_eq!(view.state, "completed");
+                    assert!(view.completed > 64);
+                    control
+                        .submit_batch(
+                            tree::Batch::download(
+                                vec!["/checkpoint/treeA".into(), "/checkpoint/mixed.txt".into()],
+                                case.local_directory.join("download"),
+                            )
+                            .unwrap(),
+                        )
+                        .unwrap();
+                    phase = 2;
+                    last_version = 0;
+                    continue;
+                }
+                let expected = match case.scenario.as_str() {
+                    "tree-empty-pages" | "tree-repeat" | "tree-invalid-name" | "tree-depth" => {
+                        "failed"
+                    }
+                    "tree-conflicts" | "tree-invalid-utf8" | "tree-permission"
+                    | "tree-source-change" => "partial",
+                    "tree-cancel-scan" | "tree-cancel-write" | "tree-cancel-close" => "cancelled",
+                    "tree-uncertain" => "uncertain",
+                    "tree-open-ack-lost" | "tree-local-cleanup-residual" | "tree-close-denied" => {
+                        "paused"
+                    }
+                    _ => "completed",
+                };
+                assert_eq!(view.state, expected, "{}: {}", case.scenario, view.message);
+                if expected == "cancelled" {
+                    assert!(cancelled);
+                }
+                if case.scenario == "tree-local-cleanup-residual" {
+                    assert!(cancelled);
+                    assert!(view
+                        .residual
+                        .as_ref()
+                        .is_some_and(|path| std::path::Path::new(path).is_file()));
+                }
+                if case.scenario == "tree-open-ack-lost" || case.scenario == "tree-close-denied" {
+                    assert!(view.residual.as_deref().is_some_and(|path| path
+                        .starts_with("/checkpoint/sourceA/.suterm-upload-")
+                        && path.ends_with(".part")));
+                }
+                if expected == "uncertain" {
+                    assert!(view
+                        .uncertain_path
+                        .as_deref()
+                        .is_some_and(|path| path.starts_with("/checkpoint/sourceA/")));
+                    assert!(control
+                        .submit_batch(
+                            tree::Batch::upload(
+                                vec![case.local_directory.join("sourceA")],
+                                "/checkpoint".into()
+                            )
+                            .unwrap()
+                        )
+                        .is_err());
+                }
+                assert!(
+                    control.page(0).tasks.is_empty(),
+                    "tree leaked child tasks into legacy snapshots"
+                );
+                final_state = Some(view);
+                done = true;
+            }
+            assert!(
+                done,
+                "tree native case did not reach final state: {}",
+                case.scenario
+            );
+            jobs.cancel(&case.job_id);
+            assert!(
+                jobs.shutdown_and_wait(Duration::from_secs(10)),
+                "tree process cleanup failed"
+            );
+            let control = jobs.sftp_batch_control(&case.job_id).unwrap();
+            let view = tree::status(&control).unwrap();
+            assert_eq!(view.state, final_state.unwrap().state);
+            if view.state == "uncertain" {
+                tree::acknowledge(&control, &view.id).unwrap();
+                assert!(tree::status(&control).unwrap().verified);
+            }
+            if !matches!(
+                case.scenario.as_str(),
+                "tree-uncertain" | "tree-cancel-scan"
+            ) {
+                assert_eq!(protections.len(), 4, "protection requests omitted");
+                assert!(listed, "browse did not interleave with batch");
             }
         }
     }

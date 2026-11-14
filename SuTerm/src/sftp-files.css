@@ -27,6 +27,13 @@
 .sftp-task { display: grid; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--ui-border); border-radius: 8px; }
 .sftp-task-heading { justify-content: space-between; }
 .sftp-task-heading strong { min-width: 0; overflow-wrap: anywhere; }
+.sftp-batch { display: grid; gap: 10px; min-width: 0; padding: 12px; border: 1px solid var(--ui-border); border-radius: 8px; }
+.sftp-batch h3 { margin: 0; font-size: 14px; min-width: 0; overflow-wrap: anywhere; }
+.sftp-batch-details { display: grid; gap: 8px; min-width: 0; }
+.sftp-batch-scroll { max-height: 30vh; overflow: auto; min-width: 0; }
+.sftp-batch-scroll ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.sftp-batch-entry { display: grid; gap: 6px; min-width: 0; padding: 8px; border-bottom: 1px solid var(--ui-border); }
+.sftp-batch-entry .sftp-path { font-family: Consolas, "Cascadia Mono", "Microsoft YaHei UI", monospace; font-weight: 400; }
 .sftp-confirm { display: grid; gap: 12px; min-width: 0; }
 .sftp-confirm p { margin: 0; }
 .sftp-confirm-items { max-height: 25vh; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }

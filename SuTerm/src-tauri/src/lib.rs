@@ -3,6 +3,7 @@ mod ssh;
 mod startup;
 mod sftp_protocol;
 mod sftp_files;
+mod sftp_local;
 mod tool_jobs;
 pub use tool_jobs::askpass_mode as tool_askpass_mode;
 
@@ -84,6 +85,12 @@ pub fn run() {
             sftp_files::sftp_upload,
             sftp_files::sftp_download,
             sftp_files::sftp_download_retry,
+            sftp_files::tree::sftp_upload_directories,
+            sftp_files::tree::sftp_download_tree,
+            sftp_files::tree::sftp_batch_status,
+            sftp_files::tree::sftp_batch_entries,
+            sftp_files::tree::sftp_cancel_batch,
+            sftp_files::tree::sftp_acknowledge_batch,
         ])
         .build(tauri::generate_context!())
         .expect("Failed to build SuTerm");

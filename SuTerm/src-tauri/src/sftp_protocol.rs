@@ -13,7 +13,10 @@ use std::{
     num::NonZeroUsize,
     path::Path,
     pin::Pin,
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     task::{Context, Poll},
 };
 use tokio::io::{AsyncRead, ReadBuf};
@@ -101,12 +104,14 @@ pub fn validate_frame(frame: &[u8]) -> io::Result<()> {
 pub struct Frames<R> {
     input: R,
     current: io::Cursor<Vec<u8>>,
+    eof: Arc<AtomicBool>,
 }
 impl<R> Frames<R> {
     pub fn new(input: R) -> Self {
         Self {
             input,
             current: io::Cursor::new(Vec::new()),
+            eof: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -132,6 +137,12 @@ impl<R: Read + Unpin> AsyncRead for Frames<R> {
             let mut frame = vec![0; size];
             self.input.read_exact(&mut frame)?;
             validate_frame(&frame)?;
+            // The lowlevel API maps both NAME(count=0) and STATUS(EOF) to an
+            // empty vector. Preserve this protocol distinction before decoding.
+            self.eof.store(
+                frame[0] == 101 && frame.get(5..9) == Some(&1u32.to_be_bytes()),
+                Ordering::Release,
+            );
             let mut complete = Vec::with_capacity(size + 4);
             complete.extend_from_slice(&header);
             complete.extend(frame);
@@ -154,9 +165,14 @@ pub struct Protocol<R, W> {
     deadline: std::sync::Arc<crate::tool_jobs::Job>,
     pub extensions: low::Extensions,
     pub broken: bool,
+    read_eof: Arc<AtomicBool>,
 }
 pub type Handle = low::HandleOwned;
 pub type Attrs = low::FileAttrs;
+pub struct DirectoryPage {
+    pub entries: VecDeque<Result<Entry, String>>,
+    pub eof: bool,
+}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -238,11 +254,9 @@ impl<R: Read + Unpin, W: Write> Protocol<R, W> {
         deadline: std::sync::Arc<crate::tool_jobs::Job>,
     ) -> Result<Self, String> {
         let tx = low::connect::<Vec<u8>, _, _>(Queue::default(), ()).map_err(error)?;
-        let rx = low::ReadEnd::new(
-            Frames::new(input),
-            NonZeroUsize::new(4096).unwrap(),
-            (*tx).clone(),
-        );
+        let frames = Frames::new(input);
+        let read_eof = frames.eof.clone();
+        let rx = low::ReadEnd::new(frames, NonZeroUsize::new(4096).unwrap(), (*tx).clone());
         let mut this = Self {
             tx,
             rx,
@@ -250,6 +264,7 @@ impl<R: Read + Unpin, W: Write> Protocol<R, W> {
             deadline,
             extensions: low::Extensions::empty(),
             broken: false,
+            read_eof,
         };
         this.flush()?;
         this.extensions =
@@ -333,7 +348,7 @@ impl<R: Read + Unpin, W: Write> Protocol<R, W> {
             .map(|(_, handle)| handle)
             .map_err(|e| self.response_error(e))
     }
-    pub fn readdir(&mut self, handle: &Handle) -> Result<VecDeque<Entry>, String> {
+    pub fn readdir_page(&mut self, handle: &Handle) -> Result<DirectoryPage, String> {
         let id = self.tx.create_response_id();
         let pending = self
             .tx
@@ -342,23 +357,37 @@ impl<R: Read + Unpin, W: Write> Protocol<R, W> {
         self.receive()?;
         let (_, entries) =
             tauri::async_runtime::block_on(pending.wait()).map_err(|e| self.response_error(e))?;
-        entries
+        let eof = self.read_eof.load(Ordering::Acquire);
+        let entries = entries
             .into_vec()
             .into_iter()
             .filter_map(|e| {
+                if let Some(raw) = e.invalid_filename {
+                    return Some(Err(format!(
+                        "非 UTF-8 名称（原始字节前64个）：{:02x?}",
+                        &raw[..raw.len().min(64)]
+                    )));
+                }
                 let text = match e.filename.to_str() {
                     Some(v) => v.to_owned(),
-                    None => return Some(Err("目录包含不支持的非 UTF-8 名称".into())),
+                    None => {
+                        return Some(Err(format!(
+                            "非 UTF-8 名称（原始字节前64个）：{:02x?}",
+                            &e.filename.as_os_str().as_encoded_bytes()
+                                [..e.filename.as_os_str().as_encoded_bytes().len().min(64)]
+                        )))
+                    }
                 };
                 if text == "." || text == ".." {
                     return None;
                 }
                 if !safe_entry(&text) {
-                    return Some(Err("服务器返回非法目录名称，已停止列表".into()));
+                    return Some(Err("安全阻断：服务器返回非法目录名称，已停止列表".into()));
                 }
                 Some(Ok(entry(text, e.attrs)))
             })
-            .collect()
+            .collect();
+        Ok(DirectoryPage { entries, eof })
     }
     pub fn read(&mut self, handle: &Handle, offset: u64) -> Result<Vec<u8>, String> {
         let id = self.tx.create_response_id();
@@ -509,6 +538,31 @@ mod tests {
             frame.resize(20, 0);
             assert!(validate_frame(&frame).is_err());
         }
+    }
+    #[test]
+    fn name_codec_preserves_invalid_bytes_without_an_operable_placeholder() {
+        let mut frame = vec![104, 0, 0, 0, 1, 0, 0, 0, 2];
+        for name in [b"bad-\xff".as_slice(), b"good.txt".as_slice()] {
+            frame.extend((name.len() as u32).to_be_bytes());
+            frame.extend(name);
+            frame.extend(0u32.to_be_bytes()); // longname
+            frame.extend(0u32.to_be_bytes()); // ATTRS flags
+        }
+        validate_frame(&frame).unwrap();
+        let (response, rest) =
+            ssh_format::from_bytes::<openssh_sftp_protocol::response::Response>(&frame).unwrap();
+        assert!(rest.is_empty());
+        let openssh_sftp_protocol::response::ResponseInner::Name(entries) = response.response_inner
+        else {
+            panic!("not NAME");
+        };
+        assert_eq!(
+            entries[0].invalid_filename.as_deref(),
+            Some(b"bad-\xff".as_slice())
+        );
+        assert!(path(entries[0].filename.to_str().unwrap()).is_err());
+        assert_eq!(entries[1].filename.to_str(), Some("good.txt"));
+        assert!(entries[1].invalid_filename.is_none());
     }
     #[test]
     fn frames_preserve_fragmented_and_coalesced_boundaries() {

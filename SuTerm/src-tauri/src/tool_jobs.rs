@@ -420,6 +420,12 @@ impl ToolJobs {
         let control = registry.jobs.get(id).and_then(|j| j.sftp.clone()).or_else(|| registry.sftp_completed.iter().rev().find(|(key,_)| key == id).map(|(_,c)| c.clone())).ok_or("此连接的任务快照已释放")?;
         Ok(control.page(cursor))
     }
+    pub(crate) fn sftp_batch_control(&self, id: &str) -> Result<Arc<crate::sftp_files::Control>, String> {
+        let registry = self.registry.lock().map_err(|_| "工具状态不可用")?;
+        registry.jobs.get(id).and_then(|j| j.sftp.clone())
+            .or_else(|| registry.sftp_completed.iter().rev().find(|(key,_)| key == id).map(|(_,c)| c.clone()))
+            .ok_or_else(|| "SFTP_BATCH_RELEASED: 此连接的目录批次快照已释放".into())
+    }
     #[cfg(test)]
     pub(crate) fn sftp_credit(&self,id:&str)->Option<(usize,bool)> { let registry=self.registry.lock().ok()?; let job=registry.jobs.get(id)?; let credit=job.credit.lock().ok()?; Some((credit.bytes,credit.waiting_bytes.is_some())) }
 

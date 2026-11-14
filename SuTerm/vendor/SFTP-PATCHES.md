@@ -6,7 +6,11 @@ manifest and source identity). Cargo patches these exact versions locally.
 
 * `openssh-sftp-protocol/src/response.rs`: NAME counts are capped at 4096;
   entries reserve fallibly after successful parsing instead of trusting a
-  remote count for initial allocation.
+  remote count for initial allocation. NAME filenames decode as bounded raw
+  byte strings before UTF-8 conversion; invalid names retain their bytes in
+  `invalid_filename` and receive an unusable NUL path sentinel. Directory scans
+  can report one incompatible name while retaining valid siblings. REALPATH
+  cannot accept the sentinel as a POSIX absolute path.
 * `ssh_format/src/de.rs`: a split byte/string value grows fallibly only by
   bytes actually present. A small truncated input cannot allocate its declared
   multi-gigabyte length before reporting EOF. Borrowed contiguous values and
