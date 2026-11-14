@@ -1,4 +1,5 @@
-import {createContext,useCallback,useContext,useLayoutEffect,useMemo,useRef,useState} from 'react';
+import {createContext,useCallback,useContext,useLayoutEffect,useMemo,useRef,useState,type RefObject} from 'react';
+import {ModalScopeContext,modalSelector,openModalSelector} from './modal-scope.js';
 
 interface PresentationScope {active:boolean;owners:readonly Set<HTMLElement>[]}
 export const PresentationScopeContext=createContext<PresentationScope>({active:true,owners:[]});
@@ -29,11 +30,31 @@ export function useOwnedPortal(){
 /** A hidden ancestor invalidates temporary interaction, not ordinary child state.
  * Request controlled closure once, and suppress a refused/stale `true` until a
  * new explicit opening or an accepted false. Re-expansion never revives it. */
-export function useOwnedOpen(requested:boolean,onOpenChange:(open:boolean)=>void){
+export function useOwnedOpen(requested:boolean,onOpenChange:(open:boolean)=>void,transient=false,owner?:RefObject<HTMLElement|null>){
  const {active}=useContext(PresentationScopeContext);
+ const modalOwner=useContext(ModalScopeContext),modalNotified=useRef(false);
  const [suppressed,setSuppressed]=useState(false);
  const notified=useRef(false),latest=useRef(onOpenChange);latest.current=onOpenChange;
  const live=useRef(active);live.current=active;
+ const blockedByModal=useCallback(()=>{
+  if(!transient)return false;
+  const dialogs=document.querySelectorAll<HTMLElement>(openModalSelector),top=dialogs.item(dialogs.length-1);
+  return !!top&&top!==modalOwner?.current&&!(owner?.current&&ownsPresentationFocus(owner.current,top));
+ },[transient,modalOwner,owner]);
+ useLayoutEffect(()=>{
+  if(!requested){modalNotified.current=false;return;}
+  if(!transient)return;
+  const check=()=>{
+   const surface=owner?.current;
+   // Keep an owning Popover below its own modal through the modal's real exit.
+   // Only this surface is marked; no other branch's DOM or inline style changes.
+   if(surface)surface.toggleAttribute('data-ui-owned-modal',Array.from(document.querySelectorAll<HTMLElement>(modalSelector)).some(modal=>ownsPresentationFocus(surface,modal)));
+   if(blockedByModal()&&!modalNotified.current){modalNotified.current=true;setSuppressed(true);latest.current(false);}
+  };
+  check();const observer=new MutationObserver(check);
+  observer.observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['aria-modal','data-state']});
+  return()=>observer.disconnect();
+ },[requested,transient,blockedByModal,owner]);
  useLayoutEffect(()=>{
   if(!active){
    if(requested){setSuppressed(true);if(!notified.current){notified.current=true;latest.current(false);}}
@@ -41,10 +62,10 @@ export function useOwnedOpen(requested:boolean,onOpenChange:(open:boolean)=>void
   if(!requested)setSuppressed(false);
  },[active,requested]);
  const changeOpen=useCallback((next:boolean)=>{
-  if(next&&!live.current)return;
-  if(next)setSuppressed(false);
+  if(next&&(!live.current||blockedByModal()))return;
+  if(next){modalNotified.current=false;setSuppressed(false);}
   latest.current(next);
- },[]);
+ },[blockedByModal]);
  const isActive=useCallback(()=>live.current,[]);
  return {open:requested&&active&&!suppressed,active,isActive,changeOpen};
 }

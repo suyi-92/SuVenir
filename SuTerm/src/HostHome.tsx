@@ -3,6 +3,7 @@ import { ActionButton, EmptyState, SearchField, SelectField } from "@mono-ui/cor
 import { HostCard } from "./HostCard";
 import type { Host } from "./hosts";
 import "./HostHome.css";
+import type {OpenHostTool} from './HostToolMenu';
 
 interface HostHomeProps {
   hosts: readonly Host[];
@@ -17,6 +18,7 @@ interface HostHomeProps {
   onConnect: (host: Host) => void;
   onEdit: (host: Host) => void;
   onCreate: () => void;
+  onOpenTool:OpenHostTool;
 }
 
 export function HostHome({
@@ -32,6 +34,7 @@ export function HostHome({
   onConnect,
   onEdit,
   onCreate,
+  onOpenTool,
 }: HostHomeProps) {
   const groups = Array.from(new Set(hosts.map(host => host.group)));
   const missingGroup = groupFilter !== null && !groups.includes(groupFilter);
@@ -87,6 +90,7 @@ export function HostHome({
                 opened={openedHostIds.has(host.id)}
                 onConnect={() => onConnect(host)}
                 onEdit={() => onEdit(host)}
+                onOpenTool={onOpenTool}
               />
             </li>
           ))}

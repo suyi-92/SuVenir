@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent } from "react";
+import { useCallback,useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent } from "react";
 import {
   ActionButton,
   Badge,
@@ -15,6 +15,7 @@ import {
   TooltipProvider,
   useToast,
   useTheme,
+  type DialogHandle,
 } from "@mono-ui/core";
 import {
   Command,
@@ -36,10 +37,12 @@ import { ToolJobManager } from "./tool-runtime";
 import { ToolConnectionCheck, ToolAuthenticationQueue } from "./ToolConnectionCheck";
 import { LinuxMonitorManager } from "./linux-monitor-runtime";
 import { LinuxHostMonitor } from "./LinuxHostMonitor";
-import { PortForwardManager, forwardActive } from "./port-forwarding";
+import { PortForwardManager } from "./port-forwarding";
 import { PortForwarding } from "./PortForwarding";
-import { SftpFilesManager, sftpActive } from "./sftp-files";
+import { SftpFilesManager } from "./sftp-files";
 import { SftpFiles } from "./SftpFiles";
+import {ToolHub} from './ToolHub';
+import {toolNames,toolRecords,type ToolKind,type ToolRecord,type ToolRequest,type ToolTarget} from './tool-workflow';
 import { resolveTerminalColorScheme, terminalThemes } from "./terminal-theme";
 import { createWorkspaceDocument, isTerminalSettings, MAX_RECENT_HOSTS, readWorkspaceStorage, type WorkspaceStorageSnapshot } from "./workspace-storage";
 import { useWorkspaceStorage } from "./use-workspace-storage";
@@ -146,12 +149,41 @@ function Workbench() {
   const [forwardManager] = useState(() => new PortForwardManager(toolManager));
   const [forwardOpen, setForwardOpen] = useState(false);
   const forwardAttempts = useSyncExternalStore(forwardManager.subscribe, forwardManager.getSnapshot);
-  const activeForwardCount = forwardAttempts.filter(forwardActive).length;
   const [sftpManager] = useState(() => new SftpFilesManager(toolManager));
   const [sftpOpen, setSftpOpen] = useState(false);
   const sftpConnections = useSyncExternalStore(sftpManager.subscribe, sftpManager.getSnapshot);
-  const activeSftpCount = sftpConnections.filter(sftpActive).length;
   const [toolCheckOpen, setToolCheckOpen] = useState(false);
+  const allToolJobs=useSyncExternalStore(toolManager.subscribe,toolManager.getSnapshot);
+  const monitorState=useSyncExternalStore(monitorManager.subscribe,monitorManager.getSnapshot);
+  const records=toolRecords(allToolJobs,sftpConnections,forwardAttempts,monitorState);
+  const [hubOpen,setHubOpen]=useState(false),[hubError,setHubError]=useState('');
+  const hubTrigger=useRef<HTMLButtonElement>(null),hubDialog=useRef<DialogHandle>(null),requestSerial=useRef(0);
+  const bindHub=useCallback((handle:DialogHandle|null)=>{hubDialog.current=handle;if(handle)handle.activate({returnFocus:hubTrigger.current,fallbackFocus:hubTrigger.current});},[]);
+  const [toolRequests,setToolRequests]=useState<Partial<Record<ToolKind,ToolRequest>>>({});
+  const [fileConfirmationOpen,setFileConfirmationOpen]=useState(false);
+  const modalToolBlocked=fileConfirmationOpen||allToolJobs.some(job=>job.prompts.length>0);
+  const terminalToolsTrigger=useRef<HTMLButtonElement>(null);
+  function openTool(kind:ToolKind,target:ToolTarget={},entry:HTMLElement|null=hubTrigger.current,fromHub=false){
+    const reject=(message:string)=>{setHubError(message);if(!fromHub)toast(message);};
+    if(modalToolBlocked){reject('请先完成工具认证或文件确认，再重新打开工具。');return;}
+    const liveRecords=toolRecords(toolManager.getSnapshot(),sftpManager.getSnapshot(),forwardManager.getSnapshot(),monitorManager.getSnapshot());
+    if(target.jobId){
+      if(!liveRecords.some(record=>record.kind===kind&&record.jobId===target.jobId&&record.hostId===target.hostId&&record.ruleId===target.ruleId)){reject('此工具记录已释放或被替换，请查看最新记录。');return;}
+    }else if(target.hostId&&!hosts.some(host=>host.id===target.hostId)){
+      // Ended monitor snapshots can be inspected even after their host is removed.
+      if(!(fromHub&&kind==='monitor'&&monitorState.host?.id===target.hostId)){reject('此主机已失效，请重新选择主机。');return;}
+    }
+    setHubError('');
+    setToolRequests(current=>({...current,[kind]:{...target,serial:++requestSerial.current,fromHub,returnFocus:entry,fallbackFocus:hubTrigger.current}}));
+    ({sftp:setSftpOpen,monitor:setMonitorOpen,forward:setForwardOpen,check:setToolCheckOpen})[kind](true);
+  }
+  function toolPresented(request:ToolRequest,error?:string){
+    if(error){setHubError(error);if(!request.fromHub)toast(error);else hubDialog.current?.activate({returnFocus:hubTrigger.current,fallbackFocus:hubTrigger.current});return;}
+    if(request.fromHub)setHubOpen(false);
+  }
+  function openHostTool(kind:ToolKind,hostId:string,entry:HTMLElement|null){openTool(kind,{hostId},entry);}
+  function openHubRecord(kind:ToolKind,record?:ToolRecord){openTool(kind,record?{hostId:record.hostId,jobId:record.jobId,ruleId:record.ruleId}:{},hubTrigger.current,true);}
+  useEffect(()=>{if(modalToolBlocked)setHubOpen(false);},[modalToolBlocked]);
   const sessionSnapshots = useSyncExternalStore(sessionManager.subscribe, sessionManager.getSnapshot);
   const [workspace, setWorkspace] = useState(createWorkspace);
   const [recentHostIds, setRecentHostIds] = useState(initialWorkspaceStorage.document.recentHostIds);
@@ -1181,7 +1213,7 @@ function Workbench() {
               setTerminalMenuOpen(open);
               if (open) terminalMenuAction.current = null;
             }}
-            trigger={<IconButton icon="more" label="更多终端操作" size="sm" disabled={!active}
+            trigger={<IconButton ref={terminalToolsTrigger} icon="more" label="更多终端操作" size="sm" disabled={!active}
               onFocus={() => {
                 const action = terminalMenuAction.current;
                 terminalMenuAction.current = null;
@@ -1203,6 +1235,7 @@ function Workbench() {
               { id: "font-decrease", label: "减小终端字号", disabled: !active || active.fontSize <= 10, onSelect: () => runTerminalAction("font-decrease", activeId) },
               { id: "font-reset", label: "重置终端字号", onSelect: () => runTerminalAction("font-reset", activeId) },
               { id: "connection-separator", type: "separator" },
+              ...(['sftp','monitor','forward'] as ToolKind[]).map(kind=>({id:`host-tool-${kind}`,label:toolNames[kind],onSelect:()=>{if(active)openHostTool(kind,active.host.id,terminalToolsTrigger.current);}})),
               { id: "details", label: "连接信息", icon: "info", onSelect: () => setDetailsOpen(true) },
               { id: "copy-command", label: "复制 SSH 命令", action: "copy", onSelect: copyConnection },
               ...(terminalMenuOpen && activeTab ? sessions.filter(session => !visiblePanes.some(pane => pane.sessionId === session.id))
@@ -1229,6 +1262,8 @@ function Workbench() {
           />
         </div>
         <div className="workspace-topbar-actions">
+          <Tooltip content={`工具与后台 · ${records.filter(record=>record.active).length} 项活动工具 · ${records.filter(record=>record.attention).length} 项需关注工具`} side="bottom"><Button ref={hubTrigger} size="sm" icon="folder" disabled={modalToolBlocked} aria-label="工具与后台" aria-describedby="tool-background-description" aria-expanded={hubOpen} onClick={()=>{setHubError('');if(hubOpen)hubDialog.current?.activate({returnFocus:hubTrigger.current,fallbackFocus:hubTrigger.current});else setHubOpen(true);}}>工具与后台{records.some(record=>record.active||record.attention)?` · ${records.filter(record=>record.active).length}/${records.filter(record=>record.attention).length}`:''}</Button></Tooltip>
+          <span id="tool-background-description" className="tool-workflow-description">{records.filter(record=>record.active).length} 项活动工具，{records.filter(record=>record.attention).length} 项需关注工具。{modalToolBlocked?'请先完成工具认证或文件确认。':''}</span>
           <Tooltip content={theme === "dark" ? "切换浅色模式" : "切换深色模式"} side="bottom">
             <IconButton icon={theme === "dark" ? "sun" : "moon"} label={theme === "dark" ? "切换浅色模式" : "切换深色模式"}
               size="sm" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} />
@@ -1238,10 +1273,6 @@ function Workbench() {
             items={[
               { id: "terminal", label: "终端设置", icon: "sliders", onSelect: openTerminalSettings },
               { id: "ssh", label: "SSH 设置", icon: "link", onSelect: openSshSettings },
-              { id: "tools", label: "工具连接检查", icon: "link", onSelect: () => setToolCheckOpen(true) },
-              { id: "port-forward", label: `端口转发${activeForwardCount ? ` · ${activeForwardCount}` : ""}`, icon: "link", onSelect: () => setForwardOpen(true) },
-              { id: "sftp-files", label: `SFTP 文件管理${activeSftpCount ? ` · ${activeSftpCount}` : ""}`, icon: "folder", onSelect: () => setSftpOpen(true) },
-              { id: "linux-monitor", label: "Linux 主机监控", icon: "monitor", onSelect: () => setMonitorOpen(true) },
               { id: "help", label: "使用帮助", icon: "info", onSelect: () => setHelpOpen(true) },
             ]}
           />
@@ -1272,6 +1303,7 @@ function Workbench() {
           onConnect={connect}
           onEdit={openHost}
           onCreate={() => openHost()}
+          onOpenTool={openHostTool}
         />}
         <div className="workspace-content">
           {workspaceStorage.message && (
@@ -1325,6 +1357,7 @@ function Workbench() {
                 onConnect={connect}
                 onEdit={openHost}
                 onCreate={() => openHost()}
+                onOpenTool={openHostTool}
               />
             )}
             <section
@@ -1507,10 +1540,12 @@ function Workbench() {
         <pre className="paste-preview">{pasteDraft?.text.slice(0, 12000)}</pre>
         {pasteDraft && pasteDraft.text.length > 12000 && <p className="ssh-hint">预览前 12000 个字符；确认后将粘贴全部 {pasteDraft.text.length} 个字符。</p>}
       </Dialog>
-      <ToolConnectionCheck open={toolCheckOpen} onOpenChange={setToolCheckOpen} hosts={hosts} manager={toolManager} />
-      <LinuxHostMonitor open={monitorOpen} onOpenChange={setMonitorOpen} hosts={hosts} manager={monitorManager} />
-      <SftpFiles open={sftpOpen} onOpenChange={setSftpOpen} hosts={hosts} manager={sftpManager} />
+      <ToolHub open={hubOpen} onOpenChange={setHubOpen} dialogRef={bindHub} records={records} error={hubError} onOpen={openHubRecord}/>
+      <ToolConnectionCheck open={toolCheckOpen} onOpenChange={setToolCheckOpen} hosts={hosts} manager={toolManager} request={toolRequests.check} blocked={modalToolBlocked} onPresented={toolPresented}/>
+      <LinuxHostMonitor open={monitorOpen} onOpenChange={setMonitorOpen} hosts={hosts} manager={monitorManager} request={toolRequests.monitor} blocked={modalToolBlocked} onPresented={toolPresented}/>
+      <SftpFiles open={sftpOpen} onOpenChange={setSftpOpen} hosts={hosts} manager={sftpManager} request={toolRequests.sftp} blocked={modalToolBlocked} onPresented={toolPresented} onModalChange={setFileConfirmationOpen}/>
       <PortForwarding open={forwardOpen} onOpenChange={setForwardOpen} hosts={hosts} manager={forwardManager}
+        request={toolRequests.forward} blocked={modalToolBlocked} onPresented={toolPresented}
         hostMessage={id => {
           if (!hosts.some(host => host.id === id) && id.startsWith("ssh-config:")
             && (!configReady || sshScanning || sshError || sshEnvironment?.configComplete !== true))

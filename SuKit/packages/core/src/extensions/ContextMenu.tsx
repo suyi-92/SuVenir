@@ -18,7 +18,7 @@ const nativeEditing='input,textarea,select,[contenteditable]:not([contenteditabl
 /** One real trigger element (including a table row); never wraps it in another DOM node. */
 export function ContextMenu({trigger,label,items,disabled=false,onOpenChange}:ContextMenuProps){
  const [requestedOpen,setOpen]=useState(false);
- const {open,active,isActive,changeOpen}=useOwnedOpen(requestedOpen,next=>{setOpen(next);onOpenChange?.(next);}),ownedPortal=useOwnedPortal();
+ const {open,active,isActive,changeOpen}=useOwnedOpen(requestedOpen,next=>{setOpen(next);onOpenChange?.(next);},true),ownedPortal=useOwnedPortal();
  const triggerRef=useRef<HTMLElement>(null);
  const scrollRef=useScrollArea<HTMLDivElement>();
  const bindContent=useCallback((node:HTMLDivElement|null)=>{scrollRef(node);ownedPortal(node);registerMenuTrigger(node,triggerRef.current);},[scrollRef,ownedPortal]);

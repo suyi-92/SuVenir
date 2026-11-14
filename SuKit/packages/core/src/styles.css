@@ -370,6 +370,12 @@ p,h1,h2,h3,pre { margin:0; }
 .ui-dialog-overlay[data-placement=side] { background:var(--ui-side-overlay); }
 .ui-dialog { position:fixed; top:50%; left:50%; transform:translate(-50%,-50%); z-index:var(--ui-layer-dialog); display:flex; flex-direction:column; width:480px; max-width:calc(100vw - 40px); max-height:calc(100dvh - 40px); border:1px solid var(--ui-border-strong); border-radius:var(--ui-radius-lg); padding:0; background:var(--ui-surface); color:var(--ui-text); box-shadow:var(--ui-dialog-shadow); overflow:hidden; }
 .ui-dialog[data-placement=center][data-size=wide] { width:800px; }
+.ui-dialog[data-ui-dialog-front="true"] { z-index:calc(var(--ui-layer-dialog) + 1); }
+.ui-dialog[aria-modal="true"],.ui-dialog-overlay { z-index:calc(var(--ui-layer-dialog) + 2); }
+.ui-popover[data-ui-owned-modal] { z-index:calc(var(--ui-layer-dialog) + 1); }
+/* Radix caches the content's original z-index on its positioning wrapper. The
+   owning branch must move together; removing the mark restores both levels. */
+div:has(> .ui-popover[data-ui-owned-modal]) { z-index:calc(var(--ui-layer-dialog) + 1)!important; }
 .ui-dialog:focus { outline:none; }
 .ui-dialog[data-draggable] { translate:var(--ui-dialog-drag-x,0px) var(--ui-dialog-drag-y,0px); }
 .ui-dialog[data-draggable] .ui-dialog-header { cursor:default; touch-action:none; user-select:none; }

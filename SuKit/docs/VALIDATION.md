@@ -1,6 +1,23 @@
-﻿# 当前验证状态
+# 当前验证状态
 
-## 2026-11-13 · 公共拖动把手图标（最新实际执行）
+## 2026-11-15 · 工具窗口激活与 SuTerm 接入（最新实际执行）
+
+0.4.21 兼容新增 Dialog 公开激活 ref 与稳定返回入口，统一非模态工具的视觉前置、键盘焦点和 Escape；真实模态优先，保留所属父 Popover 并撤销其他分支临时浮层。SuTerm 使用一个“工具与后台”入口、主机上下文预选和有界作业总览，保留原有独立连接及关闭/隐藏规则。
+
+- 正式 `ui:release` 退出 0：严格 UI 归属、类型检查、Node **152/152**、组件构建及 **29** 个包内规范链接通过。新归档 SHA-256 为 `6713074b4a85b4b1704ec426b197854062f1490a10c814b9ace42b02ea1f73ed`；旧 0.4.20 归档摘要保持不变，未覆盖旧发布物。
+- 共享最终 CI 全量执行 **1027** 项，**1019** 通过、**8** 项在 context/trace 的 After Hooks 清理超时，测试主体没有产品断言失败；随后对三个受影响文件以单 worker、trace off 保留全部断言复验，**50/50** 退出 0。不能将首轮写成 1027/1027 通过。窗口专项另覆盖键盘/点击前置、子 Tooltip 首层 Escape、拒绝请求不重放、同 DOM/草稿/位置、模态分支和父 Popover 两周期恢复；重叠区域实际命中子模态、真实取消及模态内 Select 均有正式回归。
+- 全量发现旧 Lab 图标断言仍为 28；核对本轮未改的 HEAD 图标实现和展示数组本就已有 31 个，最小同步为严格 31 并断言 columns/rows/grip，不修改产品图标或放宽到范围判断。
+- SuTerm 安装正式固定包后，`verify` 的 **97/97** 逻辑测试、类型检查和生产构建通过；R11 返修前完整浏览器 **273/273** 退出 0（CI 独占、单 worker、trace off，独立输出目录）。涵盖主机入口零启动、监控明确停切等待实际清理、按原 job/path 保留系统选择器、跨窗转发配置更新后的原作业快照、主区搜索 Escape、精确返回及 920×620 明暗布局。
+- 后续正常 EXE 原生检查发现 R11：920×620 时满高 SFTP 遮住顶部全局入口。应用仅调整右侧自有顶栏区域的定位与层级，固定组件归档不变。新增明暗回归先在未修版本复现实际命中失败，修后验证满高/长路径/20 项队列下的普通点击、精确返回、键盘激活、原 DOM/路径/滚动保留，认证与文件确认时入口禁用且实际命中遮罩。返修后 `verify` **97/97**、类型检查和生产构建通过；工具与相邻分屏/标签拖放的七文件回归 **93/93** 退出 0（`r11-verify.log`、`r11-regression.log`）。新测试首轮在 End 平滑滚动完成前采样，改为等待真实滚到底后保留严格滚动位置断言，修正仅在该新检查。
+- 正式 0.4.21 的 `test:package` 完整公开 API 消费通过（25 条执行记录，明暗主题，受保护文件未变）；`test:template` 三类工程生成/首次真实安装/verify/浏览器通过（23 条记录）；真实 **0.4.20 → 0.4.21 → 0.4.20** 升级回退退出 0。SuTerm 的 manifest、lock、vendor、ui-system、实际安装及 runtime uiVersion 均为正式 0.4.21，归档摘要一致。
+- 先前无参数合成消费在安装阶段因环境阻塞手动中止，**未通过**，保留原日志；由上述正式归档实际消费、模板及历史升级回退验证补足交付检查。正式消费首两轮分别暴露测试时钟暂停后未推进 Radix 卸载回焦定时，以及连续受控选择/原生重置的同步读取竞态。使用同一真实消费包的暂停/推进 1ms 对照确认自动回焦，检查脚本推进时钟并等待已提交的实际值后保留原严格焦点/input/FormData 断言；修正只在测试工具，正式归档未重打。
+- 主窗已完成两工程正式 `desktop:build`，均退出 0，SuKit 同时生成 NSIS；已有 chunk、STATIC_VCRUNTIME/bundle-type 及 ssh_format 警告保留。SuKit [正式 EXE](../apps/ui-lab/src-tauri/target/release/sukit.exe) SHA-256 为 `b799e73327e25ccc568e56c83033ba5c518d079aab685f371f77895fa4ea8665`；[NSIS 安装包](../apps/ui-lab/src-tauri/target/release/bundle/nsis/SuKit_0.1.0_x64-setup.exe) 为 `f9b1eb68bdc9d369470fe2ca4eabd1898119b9211799d38bd32c5cf7ca01554e`。安装包已生成，未执行安装卸载验收。
+- R11 返修后的 SuTerm [正式 EXE](../../SuTerm/src-tauri/target/release/suterm.exe) 于 **2026-11-15 03:02:18 SGT** 更新，**15,306,752 bytes**，SHA-256 为 `08061fc2862e767210392f446921f9654dd1275ac1c34106a85e65aaf9412ebe`；构建日志为 `SuTerm/.local/tool-workflow/desktop-build-r11.log`。本次末尾文档补全不改运行时代码、依赖或固定包输入，无需重建。
+- 主窗在隔离数据目录以该正常发布 EXE 完成第 4 轮原生流程验收：**11 项成功、0 项错误、应用退出码 0、观察到的所属子进程残留 0**。覆盖真实 OpenSSH 与 WSL Linux SFTP 目录、原生文件选择器授权的 **64 MiB** 上传、隐藏后进度、精确返回及取消清理未发布 part，转发真实本地监听和显式停止，加密私钥 askpass 与旧 Select 撤销、认证焦点，以及监控显式停切。监控指标是经真实 SSH 传输的合成帧，未据此声称真实 Linux `/proc` 采集已验。Windows 实测 **DPI 144（150%）**、原生客户区 **1380×930** 对应实际 **920×620 CSS**，明暗外观与键盘返回通过。原始证据为 `SuTerm/.local/tool-workflow/output/native-ui-20261115-030558/workflow-report.json` 和同目录 `report.json`；本轮未执行真实 IME、完整 SSH/SFTP 协议矩阵、安装卸载或签名验收。
+
+日志位于两工程 `.local/tool-workflow/`。固定包结果为 `.local/package-consumer-4c6TVV/output/package-result.json`，模板为 `.local/template-consumer-5GtXvK/output/template-result.json`，历史升级回退为 `.local/release-upgrade-YQqpBQ/output/release-upgrade-result.json`。源码验证记录不随固定包分发；生成内部固定归档不等于公开注册表发布、推送或视觉批准。
+
+## 2026-11-13 · 公共拖动把手图标（历史实际执行）
 
 0.4.20 新增 `grip` 六点图标，供拖动入口通过 IconButton 使用共享方形尺寸和居中图形。Lab 的当前版本说明、创建与升级命令从 `uiVersion` 读取归档版本。
 

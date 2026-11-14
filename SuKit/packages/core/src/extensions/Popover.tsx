@@ -4,7 +4,7 @@ import {IconButton,type ButtonProps} from '../components.js';
 import {cancelPendingEscape} from '../escape-cancellation.js';
 import {captureReturnFocus,focusEnteredAnotherDialog,registerPopoverTrigger,restoreReturnFocus} from '../menu-focus.js';
 import {useScrollArea} from '../scroll-area.js';
-import {PresentationScopeContext,useOwnedOpen,useOwnedPortal,usePresentationScope} from '../presentation-scope.js';
+import {PresentationScopeContext,useOwnedOpen,useOwnedPortal,usePresentationScope,ownsPresentationFocus} from '../presentation-scope.js';
 
 export interface PopoverProps {
   trigger:React.ReactElement;
@@ -18,8 +18,8 @@ export interface PopoverProps {
 }
 /** A controlled, non-modal editor. Values and persistence belong to the caller. */
 export function Popover({trigger,open:requestedOpen,onOpenChange,title,description,children,side='bottom',align='end'}:PopoverProps){
- const {open,active,isActive,changeOpen}=useOwnedOpen(requestedOpen,onOpenChange),{scope,bindOwner}=usePresentationScope(open),ownedPortal=useOwnedPortal();
  const triggerRef=useRef<HTMLButtonElement>(null),contentRef=useRef<HTMLDivElement>(null);
+ const {open,active,isActive,changeOpen}=useOwnedOpen(requestedOpen,onOpenChange,true,contentRef),{scope,bindOwner}=usePresentationScope(open),ownedPortal=useOwnedPortal();
  const scrollRef=useScrollArea(contentRef);
  const bindContent=useCallback((node:HTMLDivElement|null)=>{scrollRef(node);ownedPortal(node);bindOwner(node);registerPopoverTrigger(node,triggerRef.current);},[scrollRef,ownedPortal,bindOwner]);
  const outside=useRef(false),returnFocus=useRef<ReturnType<typeof captureReturnFocus>>({target:null,scope:null});
@@ -47,11 +47,13 @@ export function Popover({trigger,open:requestedOpen,onOpenChange,title,descripti
     }
    }}
    onInteractOutside={event=>{
+    if(contentRef.current&&event.target instanceof Element&&ownsPresentationFocus(contentRef.current,event.target)){event.preventDefault();return;}
     // Preserve Radix's trigger-click and pointer/focus coordination. A rejected
     // close does not turn this into a modal: outside controls remain usable.
     if(!event.defaultPrevented&&!triggerRef.current?.contains(event.target as Node))outside.current=true;
    }}
    onFocusOutside={event=>{
+    if(contentRef.current&&event.target instanceof Element&&ownsPresentationFocus(contentRef.current,event.target)){event.preventDefault();return;}
     // Radix remembers an outside pointer until unmount. If a controlled caller
     // refused that close, a later independent focus exit must still request it.
     // Own this one request so the primitive cannot suppress it or emit it twice.

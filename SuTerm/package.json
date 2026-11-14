@@ -23,7 +23,7 @@
     "desktop:bundle": "tauri build"
   },
   "dependencies": {
-    "@mono-ui/core": "file:vendor/mono-ui-core-0.4.20.tgz",
+    "@mono-ui/core": "file:vendor/mono-ui-core-0.4.21.tgz",
     "@tauri-apps/api": "2.12.4",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/addon-search": "0.16.0",

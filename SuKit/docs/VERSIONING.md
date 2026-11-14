@@ -9,7 +9,11 @@ SuVenir 总根可以容纳多个应用和库，它们分别管理自己的版本
 
 已有可用归档时，创建应用直接使用该归档，无需先发布新版本。第九轮目标为内部固定 `releases/mono-ui-core-0.4.0.tgz` 及对应元数据，生成器核对文件名、版本与 SHA-256；旧 `0.2.0`、`0.3.0` 归档及元数据保留。是否已完成正式归档和验收以源码 VALIDATION 记录为准，不以版本标记或界面文案推定。创建步骤见下文“创建独立应用”。
 
-## 当前维护版本 0.4.20
+## 当前维护版本 0.4.21
+
+0.4.21 兼容新增 DialogHandle 激活与稳定回焦，统一工具点击/键盘前置及模态交接。旧归档保留；消费项目显式升级。正式新归档输入审定后，依次执行 `test:package -- ./releases/mono-ui-core-0.4.21.tgz`、`test:template -- ./releases/mono-ui-core-0.4.21.tgz`、`test:release-upgrade -- ./releases/mono-ui-core-0.4.21.tgz --from ./releases/mono-ui-core-0.4.20.tgz`；这些命令是否通过以本轮日志为准。
+
+## 0.4.20
 
 0.4.20 新增 `grip` 六点拖动把手图标，通过 IconButton 使用共享方形尺寸与居中布局。
 

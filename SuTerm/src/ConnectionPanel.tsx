@@ -14,6 +14,7 @@ import type { Host } from "./hosts";
 import { isDesktop, type SshEnvironment } from "./ssh";
 import "./ConnectionPanel.css";
 import "./scrollbars.css";
+import type {OpenHostTool} from './HostToolMenu';
 
 interface ConnectionPanelProps {
   open: boolean;
@@ -39,6 +40,7 @@ interface ConnectionPanelProps {
   onConnect: (host: Host) => void;
   onEdit: (host: Host) => void;
   onCreate: () => void;
+  onOpenTool:OpenHostTool;
 }
 
 export function ConnectionPanel({
@@ -65,6 +67,7 @@ export function ConnectionPanel({
   onConnect,
   onEdit,
   onCreate,
+  onOpenTool,
 }: ConnectionPanelProps) {
   const [groupOpen, setGroupOpen] = useState(false);
   const groups = Array.from(new Set(hosts.map(host => host.group)));
@@ -154,6 +157,7 @@ export function ConnectionPanel({
               opened={openedHostIds.has(host.id)}
               onConnect={() => onConnect(host)}
               onEdit={() => onEdit(host)}
+              onOpenTool={onOpenTool}
             />
             <span className="connection-host-source">
               {savedIds.has(host.id) ? "本机保存" : "来自 config"}

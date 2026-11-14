@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore, type FormEvent } from "react";
+import { useEffect,useRef,useState, useSyncExternalStore, type FormEvent } from "react";
 import {
   Badge,
   Button,
@@ -16,6 +16,8 @@ import {
   type ToolSnapshot,
 } from "./tool-runtime";
 import "./tool-connection-check.css";
+import {useToolPresentation} from './use-tool-presentation';
+import type {ToolRequest} from './tool-workflow';
 
 const statusText = {
   starting: "正在启动",
@@ -29,17 +31,27 @@ export function ToolConnectionCheck({
   onOpenChange,
   hosts,
   manager,
+  request,blocked=false,onPresented=()=>{},
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   hosts: readonly Host[];
   manager: ToolJobManager;
+  request?:ToolRequest;blocked?:boolean;onPresented?:(request:ToolRequest,error?:string)=>void;
 }) {
   const allJobs = useSyncExternalStore(manager.subscribe, manager.getSnapshot);
   const jobs = allJobs.filter(job => job.owner === "check");
   const [hostId, setHostId] = useState("");
   const [error, setError] = useState("");
   const selected = hosts.find((host) => host.id === hostId);
+  const [locatedJob,setLocatedJob]=useState(''),jobSections=useRef(new Map<string,HTMLElement>());
+  const dialogRef=useToolPresentation(open,request,blocked,value=>{
+    if(!value.hostId&&!value.jobId)return;
+    if(value.jobId&&!jobs.some(job=>job.id===value.jobId))return '此检查记录已释放，请查看当前记录。';
+    if(value.hostId){if(!hosts.some(host=>host.id===value.hostId)&&!value.jobId)return '此主机已失效，请重新选择主机。';setHostId(value.hostId);}
+    setLocatedJob(value.jobId??'');
+  },onPresented,value=>value.jobId&&!manager.getSnapshot().some(job=>job.id===value.jobId&&job.owner==='check')?'此检查记录已释放，请查看当前记录。':value.hostId&&!value.jobId&&!hosts.some(host=>host.id===value.hostId)?'此主机已失效，请重新选择主机。':undefined);
+  useEffect(()=>{if(open&&locatedJob&&request?.jobId===locatedJob)jobSections.current.get(locatedJob)?.scrollIntoView({block:'nearest'});},[open,locatedJob,request?.serial]);
 
   function start() {
     if (!selected) return;
@@ -63,6 +75,7 @@ export function ToolConnectionCheck({
   return (
     <>
       <Dialog
+        ref={dialogRef}
         open={open}
         modal={false}
         onOpenChange={changeOpen}
@@ -101,10 +114,12 @@ export function ToolConnectionCheck({
           {jobs.map((job) => (
             <section
               key={job.id}
+              ref={node=>{if(node)jobSections.current.set(job.id,node);else jobSections.current.delete(job.id);}}
               className="tool-check-job"
               aria-label={`${job.host.name} 工具检查`}
             >
               <div className="tool-check-heading">
+                {locatedJob===job.id&&<span role="status">已定位此检查作业</span>}
                 <strong>{job.host.name}</strong>
                 <Badge>{statusText[job.status]}</Badge>
                 {job.status !== "finished" && (

@@ -145,6 +145,16 @@ test("switching targets resets baselines and late output cannot overwrite the ne
   await seed(page);
   const first = await start(page);
   await output(page, first, frame(first, 1, 10), 1);
+  await dialog(page).getByRole('combobox',{name:'监控主机',exact:true}).click();
+  await page.getByRole('option',{name:other.name,exact:true}).click();
+  await expect(dialog(page).getByRole('button',{name:'停止并切换',exact:true})).toBeVisible();
+  expect(await sshCalls(page,'tool_cancel')).toHaveLength(0);
+  await page.evaluate(()=>(window as any).__sshTest.controls.holdToolCancel=true);
+  await dialog(page).getByRole('button',{name:'停止并切换',exact:true}).click();
+  await expect(dialog(page).getByRole('combobox',{name:'监控主机',exact:true})).toContainText(host.name);
+  await emitSsh(page,first,{type:'finished',reason:'cancelled',exitCode:1,message:'本地资源已清理'});
+  await expect(dialog(page).getByRole('combobox',{name:'监控主机',exact:true})).toContainText(other.name);
+  await page.evaluate(()=>(window as any).__sshTest.controls.holdToolCancel=false);
   const second = await start(page, other.name);
   expect((await sshCalls(page, "tool_cancel")).some(call => call.args.jobId === first)).toBeTruthy();
   await output(page, first, frame(first, 2, 15), 2);

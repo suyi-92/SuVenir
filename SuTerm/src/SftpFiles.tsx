@@ -4,6 +4,8 @@ import type { Host } from "./hosts";
 import { isDesktop } from "./ssh";
 import { displayRemote, remoteJoin, remoteParent, sftpActive, sftpBatchActive, sftpBatchUnverified, sftpBatchUsesSlot, sftpConnected, sftpTaskActive, SftpFilesManager, type SftpBatch, type SftpConnection, type SftpEntry, type SftpTask } from "./sftp-files";
 import "./sftp-files.css";
+import {useToolPresentation} from './use-tool-presentation';
+import type {ToolRequest} from './tool-workflow';
 
 const taskStates: Record<string, string> = { scanning: "正在扫描", queued: "排队", transferring: "传输中", completing: "正在完成", completed: "已完成", partial: "部分失败", skipped: "已跳过", cancelled: "已取消", failed: "失败", uncertain: "结果未确定", paused: "已暂停" };
 const kinds: Record<string, string> = { file: "文件", directory: "目录", symlink: "符号链接", unknown: "未知" };
@@ -22,8 +24,9 @@ function status(connection?: SftpConnection): string {
   return sftpConnected(connection) ? "已连接" : "正在连接";
 }
 
-export function SftpFiles({ open, onOpenChange, hosts, manager }: {
+export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=false,onPresented=()=>{},onModalChange }: {
   open: boolean; onOpenChange: (open: boolean) => void; hosts: readonly Host[]; manager: SftpFilesManager;
+  request?:ToolRequest;blocked?:boolean;onPresented?:(request:ToolRequest,error?:string)=>void;onModalChange?:(open:boolean)=>void;
 }) {
   const connections = useSyncExternalStore(manager.subscribe, manager.getSnapshot);
   const [hostId, setHostId] = useState("");
@@ -57,6 +60,14 @@ export function SftpFiles({ open, onOpenChange, hosts, manager }: {
   const batchSlotsFull = connections.filter(sftpBatchUsesSlot).length >= 16;
   const batchBlocked = batchSlotsFull || connection?.batchStarting || batchWorking || sftpBatchUnverified(connection?.batch) || sftpBatchUnverified(connection?.previousBatch);
   const treeSelection = chosen.some(entry => entry.kind === "directory");
+  useEffect(()=>{onModalChange?.(confirmation!==null);},[confirmation,onModalChange]);
+  const dialogRef=useToolPresentation(open,request,blocked||confirmation!==null,value=>{
+    if(value.jobId&&!connections.some(connection=>connection.jobId===value.jobId&&connection.host.id===value.hostId))return '此文件连接记录已释放或被重连替换，请重新查看后台记录。';
+    if(value.hostId){
+      if(!hosts.some(host=>host.id===value.hostId)&&!connections.some(connection=>connection.host.id===value.hostId))return '此主机已失效，请重新选择主机。';
+      setHostId(value.hostId);setError(null);
+    }
+  },onPresented,value=>value.jobId&&!manager.getSnapshot().some(connection=>connection.jobId===value.jobId&&connection.host.id===value.hostId)?'此文件连接记录已释放或被重连替换，请重新查看后台记录。':value.hostId&&!hosts.some(host=>host.id===value.hostId)&&!manager.getSnapshot().some(connection=>connection.host.id===value.hostId)?'此主机已失效，请重新选择主机。':undefined);
   useEffect(() => { setPathDraft(connection?.path ?? ""); }, [hostId, connection?.path]);
   useEffect(() => { setSelected(new Set()); }, [hostId, connection?.requestId]);
 
@@ -175,7 +186,7 @@ export function SftpFiles({ open, onOpenChange, hosts, manager }: {
   const title = confirmation ? ({ mkdir: "新建远端目录", rename: "重命名远端条目", delete: "确认删除远端条目", link: "进入符号链接", disconnect: "断开文件连接", "retry-name": "改名后重试", overwrite: "确认覆盖目标文件" })[confirmation.kind] : "文件操作";
   const target = confirmation?.task?.direction === "download" ? confirmation.task.destinationLabel : confirmation?.task?.path;
   return <>
-    <Dialog open={open} onOpenChange={value => { if (!value) setConfirmation(null); onOpenChange(value); }} title="SFTP 文件管理" description="独立文件连接 · 隐藏窗口后传输继续" modal={false} draggable size="wide"
+    <Dialog ref={dialogRef} open={open} onOpenChange={value => { if (!value) setConfirmation(null); onOpenChange(value); }} title="SFTP 文件管理" description="独立文件连接 · 隐藏窗口后传输继续" modal={false} draggable size="wide"
       footer={<Button variant="secondary" onClick={() => onOpenChange(false)}>隐藏文件窗口</Button>}>
       <div className="sftp-files" data-sftp-files>
         <div className="sftp-toolbar sftp-connection-bar">

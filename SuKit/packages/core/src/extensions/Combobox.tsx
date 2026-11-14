@@ -45,7 +45,7 @@ export function Combobox({value,onValueChange,options,size='md',disabled=false,n
  const bindList=useCallback((node:HTMLDivElement|null)=>{scrollRef(node);ownedPortal(node);setListNode(node);},[scrollRef,ownedPortal]);
  const composing=useRef(false),cancelComposition=useRef(false),resetVersion=useRef(0),initial=useRef(value);
  const generated=useId(),listId=`${generated}-list`;
- const {open,active:present}=useOwnedOpen(requestedOpen,next=>{if(!next)close();});
+ const {open,active:present}=useOwnedOpen(requestedOpen,next=>{if(!next)close();},true);
  const expanded=open&&!disabled;
  const filtered=valid.filter(option=>query===null||option.label.toLowerCase().includes(query.trim().toLowerCase()));
  const enabled=filtered.filter(option=>!option.disabled);

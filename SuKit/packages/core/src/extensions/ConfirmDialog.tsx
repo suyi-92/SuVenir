@@ -44,7 +44,7 @@ export function ConfirmDialog({open:requestedOpen,onOpenChange,title,description
  return <AlertDialogPrimitive.Root open={open} onOpenChange={requestOpen}><ModalScopeContext.Provider value={content}><PresentationScopeContext.Provider value={scope}>{active&&<AlertDialogPrimitive.Portal>
   <AlertDialogPrimitive.Overlay className="ui-dialog-overlay" data-placement="center" onPointerDown={event=>{if(event.target===event.currentTarget)event.preventDefault();}}/>
   <AlertDialogPrimitive.Content ref={bindContent} className="ui-dialog ui-confirm-dialog" data-placement="center" data-draggable={shown.draggable||undefined} aria-modal="true" aria-busy={shown.busy||undefined} inert={!open} onClickCapture={blockClosed} onSubmitCapture={blockClosed}
-   {...focus}
+   onOpenAutoFocus={focus.onOpenAutoFocus} onCloseAutoFocus={focus.onCloseAutoFocus}
    onEscapeKeyDown={event=>{cancelPendingEscape(event);if(busy)event.preventDefault();}}
    >
    <header className="ui-dialog-header" onPointerDown={drag.onPointerDown} onDoubleClick={drag.onDoubleClick}><div title={shown.draggable?'拖动标题移动弹窗，双击标题居中':undefined}><AlertDialogPrimitive.Title>{shown.title}</AlertDialogPrimitive.Title><AlertDialogPrimitive.Description>{shown.description}</AlertDialogPrimitive.Description></div></header>

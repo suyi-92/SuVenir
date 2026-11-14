@@ -134,6 +134,11 @@ export async function setConnectionPanelOpen(page: Page, open: boolean) {
 }
 
 export async function chooseApplicationAction(page: Page, name: string) {
+  if(['SFTP 文件管理','Linux 主机监控','端口转发','工具连接检查'].some(tool=>name===tool||name.startsWith(`${tool} · `))){
+    await page.getByRole('button',{name:'工具与后台',exact:true}).click();
+    await page.getByRole('dialog',{name:'工具与后台',exact:true}).getByRole('button',{name:name.replace(/ · \d+$/u,''),exact:true}).click();
+    return;
+  }
   await page.getByRole("button", { name: "应用设置", exact: true }).click();
   await page.getByRole("menuitem", { name, exact: true }).click();
 }

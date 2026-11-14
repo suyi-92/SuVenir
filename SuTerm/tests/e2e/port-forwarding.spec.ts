@@ -87,6 +87,16 @@ test("shared authentication names the rule and cancelling it preserves the queue
   expect((await sshCalls(page, "tool_respond")).at(-1)!.args).toEqual({ jobId: checkId, promptId: "check-prompt", response: "check-response" });
 });
 
+test('returning to a finished job preserves its route separately from an externally changed rule',async({page})=>{
+  await seed(page);const forward=page.getByRole('dialog',{name:'端口转发',exact:true});await forward.getByRole('button',{name:'启动转发',exact:true}).click();const id=(await sshCalls(page,'tool_start')).at(-1)!.args.request.jobId;
+  await emitSsh(page,id,{type:'finished',reason:'failed',exitCode:255,message:'原作业结束证据'});
+  const revised={...rule,name:'新配置规则',target:'new.example.test',targetPort:3306};
+  await page.evaluate(rule=>{const key='suterm.port-forwards.v1',oldValue=localStorage.getItem(key),newValue=JSON.stringify({version:1,rules:[rule]});localStorage.setItem(key,newValue);window.dispatchEvent(new StorageEvent('storage',{key,oldValue,newValue}));},revised);
+  await forward.getByRole('button',{name:'隐藏转发窗口'}).click();await page.getByRole('button',{name:'工具与后台',exact:true}).click();const hub=page.getByRole('dialog',{name:'工具与后台',exact:true});await hub.getByRole('button',{name:'打开并管理 端口转发 · 数据库',exact:true}).click();
+  const row=forward.getByRole('region',{name:'新配置规则 转发规则',exact:true}),old=row.getByRole('region',{name:'数据库 原转发作业',exact:true});await expect(row).toContainText('new.example.test:3306');await expect(row).toContainText('未启动');
+  await expect(old).toContainText('::1:5432');await expect(old).toContainText(host.name);await expect(old).toContainText(id);await expect(old).toContainText('原作业结束证据');await expect(old).not.toContainText('new.example.test');expect(await sshCalls(page,'tool_start')).toHaveLength(1);expect(await sshCalls(page,'tool_cancel')).toHaveLength(0);
+});
+
 test("old attempt events cannot change a retried rule and all-stop ends the current attempt", async ({ page }) => {
   await seed(page);
   const row = page.getByRole("region", { name: "数据库 转发规则", exact: true });

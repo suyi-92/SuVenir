@@ -39,7 +39,7 @@ export function DropdownMenu({trigger,items,tooltip,side='bottom',align='end',op
   if(defer){closeTimer.current=setTimeout(()=>{closeTimer.current=undefined;setInternalOpen(false);latestOnOpenChange.current?.(false);},0);}
   else{setInternalOpen(next);onOpenChange?.(next);}
  };
- const {open,active,isActive,changeOpen}=useOwnedOpen(controlledOpen??internalOpen,requestOpen);
+ const {open,active,isActive,changeOpen}=useOwnedOpen(controlledOpen??internalOpen,requestOpen,true);
  const returnFocus=useRef<ReturnType<typeof captureReturnFocus>>({target:null,scope:null});
  useLayoutEffect(()=>{
   if(open)returnFocus.current=captureReturnFocus(triggerRef.current);

@@ -24,7 +24,7 @@ export interface TooltipProps {
 /** One ref/event-forwarding trigger (Button or IconButton); no extra DOM button. */
 export function Tooltip({children,content,side='top',align='center',delayDuration,disabled=false}:TooltipProps){
  const [requestedOpen,setOpen]=useState(false);
- const {open,active,changeOpen}=useOwnedOpen(requestedOpen,setOpen),ownedPortal=useOwnedPortal();
+ const {open,active,changeOpen}=useOwnedOpen(requestedOpen,setOpen,true),ownedPortal=useOwnedPortal();
  const triggerProps=children.props as {disabled?:boolean;loading?:boolean};
  const unavailable=disabled||!!triggerProps.disabled||!!triggerProps.loading;
  useEffect(()=>{if(unavailable)setOpen(false);},[unavailable]);

@@ -87,3 +87,4 @@
   margin-top: auto;
   padding-top: 20px;
 }
+.host-tool-actions { display:flex; align-items:center; gap:6px; }

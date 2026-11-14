@@ -3,6 +3,7 @@ import {captureReturnFocus,isUsableFocusTarget,restoreReturnFocus} from './menu-
 import {ownsPresentationFocus} from './presentation-scope.js';
 import {openModalSelector} from './modal-scope.js';
 import {isPointerInteraction,retainInputModality} from './input-modality.js';
+import type {DialogActivationOptions} from './dialog-activation.js';
 
 type AutoFocusEvent=Event;
 const candidates='button:not(:disabled),input:not(:disabled):not([type="hidden"]),textarea:not(:disabled),select:not(:disabled),a[href],[tabindex]:not([tabindex="-1"])';
@@ -13,9 +14,14 @@ export function useModalFocus(open:boolean,content:RefObject<HTMLDivElement|null
  useLayoutEffect(()=>retainInputModality(content.current?.ownerDocument??document),[content]);
  const saved=useRef<ReturnType<typeof captureReturnFocus>|null>(null);
  if(saved.current===null)saved.current=captureReturnFocus(document.activeElement instanceof HTMLElement?document.activeElement:null);
- const current=useRef({open,preferred,active,preferPanelForPointer});current.current={open,preferred,active,preferPanelForPointer};
+ const pinnedReturn=useRef(false);
+ const current=useRef({open,preferred,active,preferPanelForPointer});
+ if(open&&!current.current.open)pinnedReturn.current=false;
+ current.current={open,preferred,active,preferPanelForPointer};
  const openingEntry=useRef<HTMLElement|null>(null);
+ const fallback=useRef<HTMLElement|null>(null);
  const remember=useCallback(()=>{
+  if(pinnedReturn.current)return;
   const panel=content.current,doc=panel?.ownerDocument??document,active=doc.activeElement;
   if(active instanceof HTMLElement&&isUsableFocusTarget(active)&&(!panel||!ownsPresentationFocus(panel,active)))saved.current=captureReturnFocus(active);
  },[content]);
@@ -76,7 +82,16 @@ export function useModalFocus(open:boolean,content:RefObject<HTMLDivElement|null
   if(current.current.open){repair();return;}
   const panel=event.target instanceof HTMLElement?event.target:content.current,doc=panel?.ownerDocument??document,active=doc.activeElement;
   if(active instanceof HTMLElement&&isUsableFocusTarget(active)&&(!panel||!ownsPresentationFocus(panel,active)))return;
+  if(!isUsableFocusTarget(saved.current?.target)&&isUsableFocusTarget(fallback.current)&&!doc.querySelector(openModalSelector)){fallback.current.focus({preventScroll:true});return;}
   if(saved.current)restoreReturnFocus(saved.current,doc);
  },[content,repair]);
- return {onOpenAutoFocus,onCloseAutoFocus};
+ const activate=useCallback((options?:DialogActivationOptions,preferredTarget?:HTMLElement|null)=>{
+  const panel=content.current;if(!current.current.open||!panel)return;
+  const active=panel.ownerDocument.activeElement;
+  if(options?.returnFocus!==undefined){saved.current=captureReturnFocus(options.returnFocus);pinnedReturn.current=true;}else{pinnedReturn.current=false;remember();}
+  if(options?.fallbackFocus!==undefined)fallback.current=options.fallbackFocus;
+  if(active&&ownsPresentationFocus(panel,active))return;
+  if(isUsableFocusTarget(preferredTarget)&&ownsPresentationFocus(panel,preferredTarget))preferredTarget.focus({preventScroll:true});else focusContent();
+ },[content,remember,focusContent]);
+ return {onOpenAutoFocus,onCloseAutoFocus,activate};
 }

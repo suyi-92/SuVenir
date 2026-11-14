@@ -27,6 +27,15 @@ const hash=async file=>crypto.createHash('sha256').update(await fs.readFile(file
 const json=async file=>JSON.parse(await fs.readFile(file,'utf8'));
 const write=async(file,value)=>{await fs.mkdir(path.dirname(file),{recursive:true});await fs.writeFile(file,typeof value==='string'?value:JSON.stringify(value,null,2)+'\n');};
 const records=[];let preview,browser;
+// Controlled React commits may follow a timer without advancing the deliberately
+// paused page clock. Poll the observable value from Node before strict checks.
+async function waitText(locator,expected){
+ const deadline=Date.now()+5000;
+ while(await locator.innerText()!==expected){
+  if(Date.now()>=deadline){assert.equal(await locator.innerText(),expected);return;}
+  await new Promise(resolve=>setTimeout(resolve,20));
+ }
+}
 function run(label,command,args,cwd=root){
  console.log(`START ${label}`);
  const result=spawnSync(command,args,{cwd,encoding:'utf8',windowsHide:true,maxBuffer:12*1024*1024});
@@ -63,7 +72,7 @@ try{
   await write(archive+'.json',meta);archives.push({archive,meta});
  }
  }
- const {capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities=false,logToolbarCapabilities=false,stablePathBusyCapabilities=false,panelFillCapabilities=false,workbenchSizingCapabilities=false,modelessDialogCapabilities=false,inlineCheckboxCapabilities=false,logToneCapabilities=false,inputModalityCapabilities=false,formFocusCapabilities=false,defaultDialogDragCapabilities=false}=packageCapabilities({suppliedArchive,version:versions[0]});
+ const {capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities=false,logToolbarCapabilities=false,stablePathBusyCapabilities=false,panelFillCapabilities=false,workbenchSizingCapabilities=false,modelessDialogCapabilities=false,inlineCheckboxCapabilities=false,logToneCapabilities=false,inputModalityCapabilities=false,formFocusCapabilities=false,defaultDialogDragCapabilities=false,dialogActivationCapabilities=false}=packageCapabilities({suppliedArchive,version:versions[0]});
  console.log(`Consumer capability scope: ${capabilityScope}`);
  await fs.mkdir(path.join(consumer,'src'),{recursive:true});await fs.mkdir(path.join(consumer,'vendor'),{recursive:true});
  // Current source and exact fixed 0.4.1 share this contract; older archives do not.
@@ -82,6 +91,7 @@ try{
  await write(path.join(consumer,'src/round9.tsx'),round9Capabilities
   ?(await fs.readFile(path.join(root,'tests/package-consumer/round9.tsx'),'utf8')).replace('/* COMPACT_LOG_PROPS */',compactLogCapabilities?"density: 'compact',":'').replace('/* LOG_TOOLBAR_PROPS */',logToolbarCapabilities?"followControl: 'icon', actions: <IconButton icon=\"download\" label=\"请求包内日志导出\" size=\"sm\" onClick={() => setActionRequests(count => count + 1)}/>,":'')
   :'// Fixed 0.3.0 predates TaskList and LogView; the complete Rounds 1–6 suite stays active.\nexport function Round9Sample(){return null;}\n');
+ await write(path.join(consumer,'src/dialog-activation.tsx'),dialogActivationCapabilities?await fs.readFile(path.join(root,'tests/package-consumer/dialog-activation.tsx'),'utf8'):'export function DialogActivationSample(){return null;}\n');
  const first=archives[0];for(const suffix of ['', '.json'])await fs.copyFile(first.archive+suffix,path.join(consumer,'vendor',path.basename(first.archive)+suffix));
  await write(path.join(consumer,'package.json'),{
   name:'mono-isolated-consumer',version:'0.0.0',private:true,type:'module',
@@ -100,6 +110,7 @@ import {Round8Sample} from './round8';
 import {Round9Sample} from './round9';
 import {ConsistencySample} from './consistency';
 import {InputFocusSample} from './input-focus';
+import {DialogActivationSample} from './dialog-activation';
 const options:SelectFieldProps['options']=[{value:'desktop',label:'桌面应用'},{value:'tools',label:'效率工具'}];
 const choices:RadioGroupProps['options']=[{value:'summary',label:'包内摘要',description:'纵向单选说明'},{value:'locked',label:'包内禁用单选',disabled:true},{value:'detail',label:'包内完整说明'}];
 const checkboxLabel:CheckboxProps['label']='包内复选框';const tipSide:TooltipProps['side']='right';
@@ -202,6 +213,7 @@ return <Page narrow><Panel title="隔离真实包消费测试（非完整应用�
 <Round9Sample/>
 <ConsistencySample/>
 <InputFocusSample formFocus={${formFocusCapabilities}}/>
+<DialogActivationSample/>
 <Dialog open={open} onOpenChange={setOpen} title="消费包 Portal" footer={<ActionButton action="cancel" onClick={()=>setOpen(false)}/>}><Stack gap={4}><TextField label="包内弹窗名称" autoFocus/><SelectField label="包内弹窗类型" value={kind} onValueChange={setKind} options={options}/><PopoverSample prefix="包内弹窗浮层"/><ComboboxSample prefix="包内弹窗搜索"/>{Array.from({length:40},(_,index)=><Text key={index}>包内弹窗长内容 {index+1}</Text>)}</Stack></Dialog>
 </Stack></Panel><Stack gap={5}>{Array.from({length:60},(_,index)=><Text key={index}>包内独立 Page 长内容 {index+1}</Text>)}<Text>消费 Page 末尾</Text></Stack></Page>;}
 createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><TooltipProvider><ToastProvider duration={duration}><Consumer/></ToastProvider></TooltipProvider></ThemeProvider></StrictMode>);\n`);
@@ -294,7 +306,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
    const clear=page.getByRole('button',{name:'清除'+prefix+'项目选择',exact:true});await clear.click();assert.equal(await value.innerText(),'duplicate-b');assert.deepEqual(await formData(),[['project','duplicate-b']]);assert.equal(JSON.parse(await requests.innerText()).at(-1),null);
    await page.getByRole('checkbox',{name:prefix+'拒绝更新',exact:true}).click();await clear.click();assert.equal(await value.innerText(),'null');assert.equal(await input.inputValue(),'');assert.deepEqual(await formData(),[['project','']]);
    await form.evaluate(element=>element.requestSubmit());assert.equal(await submits.innerText(),'1');await focused(input);await submit.click();assert.equal(await submits.innerText(),'1');await focused(input);
-   await input.fill('Pin');await list.getByRole('option',{name:'Pin 工作台',exact:true}).click();await closed();await page.getByRole('button',{name:'原生重置'+prefix,exact:true}).click();await page.clock.runFor(1);assert.equal(await value.innerText(),'desktop');assert.equal(await input.inputValue(),'桌面应用');assert.deepEqual(await formData(),[['project','desktop']]);
+   await input.fill('Pin');await list.getByRole('option',{name:'Pin 工作台',exact:true}).click();await closed();await waitText(value,'pin');await page.getByRole('button',{name:'原生重置'+prefix,exact:true}).click();await page.clock.runFor(1);await waitText(value,'desktop');assert.equal(await value.innerText(),'desktop');assert.equal(await input.inputValue(),'桌面应用');assert.deepEqual(await formData(),[['project','desktop']]);
    await page.getByRole('button',{name:'移除'+prefix+'当前项',exact:true}).click();assert.equal(await value.innerText(),'desktop');assert.equal(await input.inputValue(),'当前选项不可用');assert.deepEqual(await formData(),[['project','']]);await form.evaluate(element=>element.requestSubmit());assert.equal(await submits.innerText(),'1');await focused(input);
    await page.getByRole('checkbox',{name:prefix+'整组禁用',exact:true}).click();assert.equal(await input.isDisabled(),true);assert.deepEqual(await formData(),[]);await submit.click();assert.equal(await submits.innerText(),'2');assert.deepEqual(JSON.parse(await result.innerText()),[]);
    await page.getByRole('button',{name:'重置'+prefix,exact:true}).click();await closed();assert.equal(await requests.innerText(),'[]');assert.equal(await input.inputValue(),'桌面应用');if(insideDialog)assert.equal(await page.locator('.ui-dialog[data-state="open"]').count(),1);
@@ -512,6 +524,19 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
     await checkbox.check();assert.equal(await checkbox.isChecked(),true);
     records.push({label:`browser-${label}-${theme}-inline-checkbox`,status:'passed'});
    }
+   if(dialogActivationCapabilities){
+    const entry=page.getByRole('button',{name:'包内激活 A',exact:true});await entry.focus();await entry.press('Enter');
+    const a=page.getByRole('dialog',{name:'包内工具 A',exact:true}),input=a.getByRole('textbox',{name:'包内 A 草稿'});await input.fill('fixed package draft');
+    await input.evaluate(node=>{window.__packageActivationNode=node;});
+    const bEntry=page.getByRole('button',{name:'包内打开 B',exact:true});await bEntry.focus();await bEntry.press('Enter');
+    const b=page.getByRole('dialog',{name:'包内工具 B',exact:true});await b.waitFor({state:'visible'});await entry.focus();await entry.press('Enter');
+    assert.equal(await a.getAttribute('data-ui-dialog-front'),'true');assert.equal(await input.inputValue(),'fixed package draft');assert.equal(await input.evaluate(node=>node===window.__packageActivationNode),true);
+    // This phase deliberately paused JS time above. Radix schedules unmount
+    // autofocus with a zero-delay timer; advance it before asserting real focus.
+    await page.keyboard.press('Escape');await a.waitFor({state:'detached'});await page.clock.runFor(1);assert.equal(await entry.evaluate(node=>node===document.activeElement),true);
+    await b.getByRole('textbox',{name:'包内 B 草稿'}).focus();await page.keyboard.press('Escape');await b.waitFor({state:'detached'});await page.clock.runFor(1);
+    records.push({label:`browser-${label}-${theme}-dialog-activation`,status:'passed'});
+   }
    if(modelessDialogCapabilities){
     await page.getByRole('button',{name:'打开包内参数工具',exact:true}).click();
     const tool=page.getByRole('dialog',{name:'包内参数工具',exact:true,includeHidden:true});
@@ -590,7 +615,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
   const templateResult=await checkTemplateConsumer({archive:archives[0].archive,npmCli,expectedLibraryBrand:'SuKit'});
   records.push({label:'full-template-consumer',status:templateResult.status,result:path.join(templateResult.base,'output/template-result.json'),version:templateResult.version});
  }
-  await write(path.join(out,'package-result.json'),{status:'passed',mode:suppliedArchive?'supplied-archive':'synthetic-a-b',capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities,logToolbarCapabilities,stablePathBusyCapabilities,panelFillCapabilities,workbenchSizingCapabilities,modelessDialogCapabilities,inlineCheckboxCapabilities,logToneCapabilities,inputModalityCapabilities,formFocusCapabilities,defaultDialogDragCapabilities,base,consumer,archives,records,protectedFilesUnchanged:true,note:suppliedArchive
+  await write(path.join(out,'package-result.json'),{status:'passed',mode:suppliedArchive?'supplied-archive':'synthetic-a-b',capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities,logToolbarCapabilities,stablePathBusyCapabilities,panelFillCapabilities,workbenchSizingCapabilities,modelessDialogCapabilities,inlineCheckboxCapabilities,logToneCapabilities,inputModalityCapabilities,formFocusCapabilities,defaultDialogDragCapabilities,dialogActivationCapabilities,base,consumer,archives,records,protectedFilesUnchanged:true,note:suppliedArchive
   ?`Final supplied archive ${path.basename(suppliedArchive)} (${versions[0]}, SHA-256 ${archives[0].meta.sha256}) installed without source alias; ${round9Capabilities?'TaskList/LogView/TreeView/PathField/ResizablePanels and all prior public API fixtures':'fixed 0.3.0 Tabs/ConfirmDialog and all prior public API fixtures; PathField/ResizablePanels/TreeView/TaskList/LogView explicitly outside this archive scope'}${consistencyCapabilities?'; 0.4.1 shared consistency fixture compiled and checked in both themes':''}, runtime uiVersion, exact vendor dependency, lockfile resolved/integrity and SHA-256 checked. Full template and historical release rollback are separate checks.`
   :'Two isolated test versions of the current source through Round 9, shared consistency, TaskList/LogView/TreeView/PathField/ResizablePanels and all prior public API fixtures, and full template generation/install/browser check; no official release or historical rollback claim.'});
  console.log(`PASS ${suppliedArchive?'supplied tgz public API consumption':'real tgz install → upgrade → rollback'}; results: ${path.join(out,'package-result.json')}`);

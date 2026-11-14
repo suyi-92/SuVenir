@@ -1,0 +1,10 @@
+.tool-hub { display:grid; gap:12px; min-width:0; }
+.tool-hub p { margin:0; overflow-wrap:anywhere; }
+.tool-hub-shortcuts { display:flex; flex-wrap:wrap; gap:8px; }
+.tool-hub-records { max-height: min(38vh,320px); overflow:auto; min-width:0; }
+.tool-hub-records ul { display:grid; gap:12px; list-style:none; margin:0; padding:0; }
+.tool-hub-record { display:grid; gap:8px; padding:12px; border:1px solid var(--ui-border); border-radius:8px; min-width:0; }
+.tool-hub-heading { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.tool-hub-heading strong { overflow-wrap:anywhere; }
+.tool-hub-target { font-size:12px; user-select:text; }
+.tool-workflow-description { position:absolute; width:1px; height:1px; padding:0; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }

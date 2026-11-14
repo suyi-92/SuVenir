@@ -1,10 +1,12 @@
-import { useState, useSyncExternalStore } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { Badge, Button, Dialog, Notice, Progress, SelectField, Tabs } from "@mono-ui/core";
 import type { Host } from "./hosts";
 import { isDesktop } from "./ssh";
 import type { MonitorHistoryPoint } from "./linux-monitor";
 import { LinuxMonitorManager } from "./linux-monitor-runtime";
 import "./linux-host-monitor.css";
+import {useToolPresentation} from './use-tool-presentation';
+import type {ToolRequest} from './tool-workflow';
 
 const statusText = { idle: "未开始", starting: "连接中", running: "采样中", stale: "采样停更",
   stopping: "正在停止", stopped: "已停止", failed: "连接结束" };
@@ -43,8 +45,9 @@ function Trend({ history }: { history: readonly MonitorHistoryPoint[] }) {
   </section>;
 }
 
-export function LinuxHostMonitor({ open, onOpenChange, hosts, manager }: {
+export function LinuxHostMonitor({ open, onOpenChange, hosts, manager,request,blocked=false,onPresented=()=>{} }: {
   open: boolean; onOpenChange: (open: boolean) => void; hosts: readonly Host[]; manager: LinuxMonitorManager;
+  request?:ToolRequest;blocked?:boolean;onPresented?:(request:ToolRequest,error?:string)=>void;
 }) {
   const state = useSyncExternalStore(manager.subscribe, manager.getSnapshot);
   const [hostId, setHostId] = useState("");
@@ -53,6 +56,25 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager }: {
   const [error, setError] = useState("");
   const selected = hosts.find(host => host.id === hostId);
   const active = ["starting", "running", "stale", "stopping"].includes(state.status);
+  const [pendingHostId,setPendingHostId]=useState(''),[switching,setSwitching]=useState(false);
+  function chooseTarget(id:string){
+    if(active&&state.host?.id!==id){if(pendingHostId!==id){setPendingHostId(id);setSwitching(false);}return;}
+    if(hostId!==id){manager.clear();setHostId(id);}setError('');setPendingHostId('');
+  }
+  const dialogRef=useToolPresentation(open,request,blocked,value=>{
+    if(value.jobId&&value.jobId!==state.attemptId)return '此监控作业已结束或已被替换，请查看当前监控。';
+    if(value.hostId){
+      if(value.jobId&&state.host?.id===value.hostId)return;
+      if(!hosts.some(host=>host.id===value.hostId))return '此主机已失效，请重新选择主机。';
+      chooseTarget(value.hostId);
+    }
+  },onPresented,value=>value.jobId&&value.jobId!==manager.getSnapshot().attemptId?'此监控作业已结束或已被替换，请查看当前监控。':value.hostId&&!value.jobId&&!hosts.some(host=>host.id===value.hostId)?'此主机已失效，请重新选择主机。':undefined);
+  useEffect(()=>{
+    if(!switching||active)return;
+    setSwitching(false);
+    if(!hosts.some(host=>host.id===pendingHostId)){setError('待切换主机已失效，请重新选择。');setPendingHostId('');return;}
+    manager.clear();setHostId(pendingHostId);setPendingHostId('');
+  },[active,pendingHostId,hosts,manager,switching]);
   const sample = state.sample;
   const memoryPercent = sample?.memory?.available === null || !sample?.memory ? null
     : (sample.memory.total - sample.memory.available) / sample.memory.total * 100;
@@ -112,12 +134,12 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager }: {
     <div className="monitor-table-scroll monitor-process-table ui-scroll-area" role="region" aria-label="进程列表" tabIndex={0}><table className="monitor-table"><thead><tr><th scope="col" className="monitor-number">PID</th><th scope="col">进程名</th><th scope="col" className="monitor-number">区间 CPU</th><th scope="col" className="monitor-number">RSS</th></tr></thead>
       <tbody>{processes.map(value => <tr key={value.pid}><td className="monitor-number">{value.pid}</td><td className="monitor-path">{value.name}</td><td className="monitor-number">{percent(value.cpu)}</td><td className="monitor-number">{bytes(value.rss)}</td></tr>)}</tbody></table></div>
   </section>;
-  return <Dialog open={open} onOpenChange={changeOpen} title="Linux 主机监控" modal={false} draggable size="wide"
+  return <Dialog ref={dialogRef} open={open} onOpenChange={changeOpen} title="Linux 主机监控" modal={false} draggable size="wide"
     description="独立 SSH 连接，每 5 秒采样。关闭此窗口会停止监控。">
     <div className="linux-monitor">
       <div className="monitor-summary">
         <div className="monitor-controls">
-          <SelectField label="监控主机" value={hostId} onValueChange={value => { manager.clear(); setHostId(value); setError(""); }}
+          <SelectField label="监控主机" value={hostId} onValueChange={chooseTarget}
             options={[{ value: "", label: "选择已有主机", disabled: true }, ...hosts.map(host => ({ value: host.id, label: host.name }))]} />
           <Button onClick={start} disabled={!selected || active || !isDesktop()}>{state.status === "stopped" || state.status === "failed" ? "重试监控" : "开始监控"}</Button>
           <Button variant="secondary" onClick={() => manager.stop()} disabled={!active || state.status === "stopping"}>停止监控</Button>
@@ -128,6 +150,9 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager }: {
           <span>{state.host?.name}{sample ? ` · 最后采样 ${time(sample.receivedAt)}` : ""}</span></div>
         {state.message && <p className="ssh-hint">{state.message}</p>}
       </div>
+      {pendingHostId&&<Notice tone="warning">当前仍在监控 {state.host?.name}。待切换：{hosts.find(host=>host.id===pendingHostId)?.name??'已移除主机'}。停止并清理后仅预选目标，仍需手动开始。
+        <Button size="sm" disabled={state.status==='stopping'} onClick={()=>{setSwitching(true);manager.stop();}}>停止并切换</Button>
+        <Button size="sm" variant="ghost" disabled={switching} onClick={()=>setPendingHostId('')}>保留当前监控</Button></Notice>}
       <Tabs label="主机监控内容" value={tab} onValueChange={setTab} items={[{ value: "overview", label: "概览", content: overview }, { value: "processes", label: "进程", content: processView }]} />
       {(state.diagnostic || state.protocolError) && <details className="monitor-diagnostics"><summary>采样诊断</summary>
         {state.protocolError && <p>{state.protocolError}</p>}<pre className="ui-scroll-area" role="region" aria-label="采样诊断输出" tabIndex={0}>{state.diagnostic}</pre></details>}

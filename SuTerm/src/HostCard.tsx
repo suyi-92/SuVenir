@@ -3,6 +3,7 @@ import { Badge, Button, IconButton } from "@mono-ui/core";
 import { Server } from "lucide-react";
 import type { Host } from "./hosts";
 import "./HostCard.css";
+import {HostToolMenu,type OpenHostTool} from './HostToolMenu';
 
 interface HostCardProps {
   host: Host;
@@ -10,9 +11,10 @@ interface HostCardProps {
   discovered?: boolean;
   onConnect: () => void;
   onEdit: () => void;
+  onOpenTool:OpenHostTool;
 }
 
-export function HostCard({ host, opened, discovered, onConnect, onEdit }: HostCardProps) {
+export function HostCard({ host, opened, discovered, onConnect, onEdit,onOpenTool }: HostCardProps) {
   const titleId = useId();
   const address = `${host.user}@${host.address}:${host.port}`;
 
@@ -53,12 +55,12 @@ export function HostCard({ host, opened, discovered, onConnect, onEdit }: HostCa
         >
           打开终端
         </Button>
-        <IconButton
+        <div className="host-tool-actions"><HostToolMenu hostId={host.id} hostName={host.name} onOpenTool={onOpenTool}/><IconButton
           icon="sliders"
           size="sm"
           label={discovered ? `保存 ${host.name} 到本机` : `编辑 ${host.name}`}
           onClick={onEdit}
-        />
+        /></div>
       </footer>
     </article>
   );

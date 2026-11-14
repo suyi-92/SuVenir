@@ -7,6 +7,7 @@ import { ToolJobManager, type ToolEvent } from "./tool-runtime";
 export interface LinuxMonitorSnapshot {
   host: Host | null;
   jobId: string | null;
+  attemptId:string|null;
   status: "idle" | "starting" | "running" | "stale" | "stopping" | "stopped" | "failed";
   sample: MonitorSample | null;
   disk: { frame: DiskFrame; receivedAt: number; sampledAt: number; sampledSeconds: number } | null;
@@ -16,7 +17,7 @@ export interface LinuxMonitorSnapshot {
   protocolError: string;
 }
 function emptySnapshot(): LinuxMonitorSnapshot {
-  return { host: null, jobId: null, status: "idle", sample: null, disk: null,
+  return { host: null, jobId: null,attemptId:null, status: "idle", sample: null, disk: null,
     history: [], message: "", diagnostic: "", protocolError: "" };
 }
 
@@ -51,7 +52,7 @@ export class LinuxMonitorManager {
     const startedAt = performance.now();
     this.stopReason = "";
     const stderr = new TextDecoder();
-    this.publish({ ...emptySnapshot(), host: { ...host }, jobId: id, status: "starting",
+    this.publish({ ...emptySnapshot(), host: { ...host }, jobId: id,attemptId:id, status: "starting",
       history: sameHost ? this.snapshot.history : [], message: "正在连接并等待首帧，包含认证等待，最多 60 秒。" });
     const parser = new MonitorFrameParser(id, frame => {
       if (generation !== this.generation || ["stopping", "stopped", "failed"].includes(this.snapshot.status)) return;
