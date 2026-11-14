@@ -36,6 +36,8 @@ import { ToolJobManager } from "./tool-runtime";
 import { ToolConnectionCheck, ToolAuthenticationQueue } from "./ToolConnectionCheck";
 import { LinuxMonitorManager } from "./linux-monitor-runtime";
 import { LinuxHostMonitor } from "./LinuxHostMonitor";
+import { PortForwardManager, forwardActive } from "./port-forwarding";
+import { PortForwarding } from "./PortForwarding";
 import { resolveTerminalColorScheme, terminalThemes } from "./terminal-theme";
 import { createWorkspaceDocument, isTerminalSettings, MAX_RECENT_HOSTS, readWorkspaceStorage, type WorkspaceStorageSnapshot } from "./workspace-storage";
 import { useWorkspaceStorage } from "./use-workspace-storage";
@@ -139,6 +141,10 @@ function Workbench() {
   const [toolManager] = useState(() => new ToolJobManager());
   const [monitorManager] = useState(() => new LinuxMonitorManager(toolManager));
   const [monitorOpen, setMonitorOpen] = useState(false);
+  const [forwardManager] = useState(() => new PortForwardManager(toolManager));
+  const [forwardOpen, setForwardOpen] = useState(false);
+  const forwardAttempts = useSyncExternalStore(forwardManager.subscribe, forwardManager.getSnapshot);
+  const activeForwardCount = forwardAttempts.filter(forwardActive).length;
   const [toolCheckOpen, setToolCheckOpen] = useState(false);
   const sessionSnapshots = useSyncExternalStore(sessionManager.subscribe, sessionManager.getSnapshot);
   const [workspace, setWorkspace] = useState(createWorkspace);
@@ -440,6 +446,7 @@ function Workbench() {
       cancelAnimationFrame(pendingFocus.current);
       sessionManager.dispose();
       monitorManager.dispose();
+      forwardManager.dispose();
       toolManager.dispose();
     };
     const onPageHide = (event: PageTransitionEvent) => {
@@ -454,7 +461,7 @@ function Workbench() {
         if (lifecycleGeneration.current === generation) dispose();
       });
     };
-  }, [sessionManager, toolManager, monitorManager]);
+  }, [sessionManager, toolManager, monitorManager, forwardManager]);
 
   useEffect(() => {
     const refresh = () => setHostStorage(readHostStorage());
@@ -1225,6 +1232,7 @@ function Workbench() {
               { id: "terminal", label: "终端设置", icon: "sliders", onSelect: openTerminalSettings },
               { id: "ssh", label: "SSH 设置", icon: "link", onSelect: openSshSettings },
               { id: "tools", label: "工具连接检查", icon: "link", onSelect: () => setToolCheckOpen(true) },
+              { id: "port-forward", label: `端口转发${activeForwardCount ? ` · ${activeForwardCount}` : ""}`, icon: "link", onSelect: () => setForwardOpen(true) },
               { id: "linux-monitor", label: "Linux 主机监控", icon: "monitor", onSelect: () => setMonitorOpen(true) },
               { id: "help", label: "使用帮助", icon: "info", onSelect: () => setHelpOpen(true) },
             ]}
@@ -1493,6 +1501,13 @@ function Workbench() {
       </Dialog>
       <ToolConnectionCheck open={toolCheckOpen} onOpenChange={setToolCheckOpen} hosts={hosts} manager={toolManager} />
       <LinuxHostMonitor open={monitorOpen} onOpenChange={setMonitorOpen} hosts={hosts} manager={monitorManager} />
+      <PortForwarding open={forwardOpen} onOpenChange={setForwardOpen} hosts={hosts} manager={forwardManager}
+        hostMessage={id => {
+          if (!hosts.some(host => host.id === id) && id.startsWith("ssh-config:")
+            && (!configReady || sshScanning || sshError || sshEnvironment?.configComplete !== true))
+            return "SSH config 尚未完整核实，请重新检测或编辑规则选择主机。";
+          return missingHostMessage(id);
+        }} onScan={() => void scanSshEnvironment()} />
       <ToolAuthenticationQueue manager={toolManager} />
       <PaneDockingPreview
         preview={paneDocking.preview}

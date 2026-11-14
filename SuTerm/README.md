@@ -64,6 +64,18 @@ stdout 与 stderr 按原始字节分流，界面分别增量解码 UTF-8，无�
 
 采样采用独立主指标帧与磁盘帧，原始块被有界解析器消费后确认背压额度，完整帧通过校验后更新所属数据。累计计数按整数差分，历史最多 60 点，进程最多扫描 2048 项并显示范围，stderr 诊断有界留存。实现入口为 `src/linux-monitor-collector.ts`、`src/linux-monitor.ts`、`src/linux-monitor-runtime.ts` 和 `src/LinuxHostMonitor.tsx`。
 
+### 本地端口转发
+
+“应用设置 → 端口转发”管理本地 TCP 转发规则：名称、已有 SSH 主机、本地端口、目标地址和目标端口。监听固定为 `127.0.0.1`，目标支持 DNS 名称、IPv4 和 IPv6，由 SSH 服务端所在网络解析及连接。例如本机 `127.0.0.1:15432` 经 SSH 主机转到该主机可访问的 `127.0.0.1:5432`。保存规则与启动连接分开，应用重开不会自动启动，断线后手动重试。
+
+每条规则使用一个独立的前台 OpenSSH `-N` 连接，与检查及监控共用 16 项后台工具配额。启动、监听及停止阶段均占用名额和本地端口，清理完成后释放。关闭终端或隐藏管理窗口后继续转发，重新打开可查看状态；“停止转发”“全部停止转发”、页面刷新和应用退出会清理相应本地进程树。活动规则在本窗口中先停后改；其他窗口移除规则或更改主机不会改变启动快照，原连接保留停止入口。密码、密钥口令和运行状态不保存。
+
+“启动中”包含独立认证和共享提示排队，后端最多等待 60 秒；“监听中”仅表示真实本地独占监听成功，不保证目标服务可达。目标拒绝或 sshd 的转发策略可能在实际访问时才产生错误，诊断有界保留。监听后没有一分钟运行期限，沿用 30 秒 × 3 次 SSH 保活。首次主机信任、密码、Agent、加密私钥以及通用/专用密钥沿用工具认证能力，提示包含规则名称和本地端口。
+
+内置客户端私有协议保护显式 `-L`，让 OpenSSH 正常解析 Include、Match 及跳板配置，再清除其他附带转发和 Tunnel。自动多跳 ProxyJump 的内置客户端也禁用附带转发和会话副作用；外部 ProxyCommand 保留用户配置语义。主客户端极早消费并移除 ready nonce，真实 bind/listen 后通过 stdout 发送一次绑定规则与 nonce 的控制报文。Windows 私有监听固定 AF_INET，并将独立未绑定 owner socket 获取的运行期端口保留关联到 SO_EXCLUSIVEADDRUSE 监听 socket，阻止 IPv4 通配及双栈 SO_REUSEADDR 竞争；任一步失败即拒绝启动，关闭监听时释放保留。该机制无需管理员权限，普通终端及 exec 保持原行为。
+
+`src/port-forward-rules.ts`、`port-forward-storage.ts`、`port-forwarding.ts` 和 `PortForwarding.tsx` 管理规则、独立存档、应用级状态与界面；`src-tauri/src/port_forward.rs` 校验请求及有界控制协议。规则存档损坏、较新版本、读取失败或跨窗口冲突时暂停保存并保留原文，写入失败保留草稿。浏览器可管理规则，真实转发需要 Windows 桌面应用。首版不含 `-R`、`-D`、UDP、Unix socket、局域网监听、自动启动或重连。
+
 ### SSH 环境与密钥
 
 启动时自动检测当前用户的 `.ssh` 文件夹，Windows 默认位置为 `%USERPROFILE%\.ssh`。检测器识别 OpenSSH / PEM 私钥文件头并返回文件名与路径，同时从 `config` 的显式 `Host` 别名和 `Include` 文件中识别主机。列表提供地址、用户名、端口与私钥的静态预览，复杂 `Match` 条件会显示预览提示，连接时由 OpenSSH 解析完整规则。SSH 设置和连接面板可以重新检测，也可手动填写私钥的绝对路径或 `~/.ssh/...`。
@@ -129,6 +141,8 @@ npm run desktop:build
 原生 SSH 回归在 Windows 执行。先在测试 Python 环境安装 `tests/native/requirements.txt` 中的依赖，再运行 `npm run test:native`。测试使用内置 OpenSSH、真实 ConPTY、回环 SSH 服务和显式指定的合成配置与信任文件，覆盖认证、Unicode、原始鼠标字节与尺寸同步，输出位于 `.local/native-results/`。
 
 工具原生回归在构建当前桌面 EXE 后运行 `npm run test:native:tools`。脚本通过 Cargo 的隔离原生夹具调用实际 Rust 工具启动、提示和清理入口，使用当前 release EXE 作为认证助手。合成 config、known_hosts、私钥、Agent 与回环 SSH 服务覆盖独立认证、Include/ProxyJump、原始 exec、双流大量输出、退出结果、取消、超时、刷新和应用退出清理，输出位于 `.local/openssh-tools/`。`python tests/native/tools-exec.py --probe --helper "<EXE路径>"` 可单独检查认证助手，包括带空格与中文的路径。
+
+`npm run test:native:forward` 使用实际 Rust 作业框架、内置客户端和回环 direct-tcpip 服务验证转发。夹具记录管理员状态，覆盖自动多跳隔离、普通/复用/IPv4 通配/双栈端口占用与逆向抢占、并发二进制及 half-close、持续超过 60 秒、启动认证超时、目标策略拒绝、终态后立即重启和 exec/forward 共享 16 作业配额。输出位于 `.local/port-forwarding/native-*/`，桌面正常入口验收另行记录。
 
 分屏回归使用合成 SSH IPC 验证双向嵌套、每标签独立比例、拖动与键盘调整、面板跨标签移动、拆分与关闭归并，并检查终端 DOM、xterm 实例、连接身份、持续输出、输入归属和 ACK。最小窗口检查覆盖新增限制与已有面板的滚动访问。
 

@@ -6,7 +6,7 @@
     "version": "OpenSSH_for_Windows_10.0p2",
     "release": "10.0.0.0p2-Preview"
   },
-  "modification": "SuTerm opt-in console byte decoder in tncon.c and authentication unescaping in misc.c through the added suterm_input.h header. Client defaults in readconf.c retain Windows OpenSSH 8.6 legacy algorithm compatibility.",
+  "modification": "SuTerm opt-in console byte decoder in tncon.c and authentication unescaping in misc.c through the added suterm_input.h header. Client defaults in readconf.c retain Windows OpenSSH 8.6 legacy algorithm compatibility. Opt-in local TCP forwarding preserves an explicit rule across config clearing, isolates automatic ProxyJump transports, reports nonce-bound readiness, and binds exclusively on IPv4 loopback.",
   "protocol": {
     "version": 1,
     "encoding": "UTF-8 private-use Unicode pairs",
@@ -16,6 +16,13 @@
     "byteBase": "U+E000",
     "byteRange": "U+E100 followed by U+E000 through U+E0FF",
     "invalidPair": "Preserve both Unicode characters"
+  },
+  "forwardingProtocol": {
+    "version": 1,
+    "environment": "SUTERM_FORWARD_NONCE (64 lowercase hex characters, consumed before config)",
+    "transportOption": "-Z (automatic ProxyJump only; no rule or nonce inheritance)",
+    "ready": "stdout: SUTERM_FORWARD_READY<TAB>1<TAB>nonce<TAB>127.0.0.1<TAB>localPort<TAB>target<TAB>targetPort<LF>",
+    "listener": "AF_INET / 127.0.0.1 / SO_EXCLUSIVEADDRUSE / runtime TCP port reservation with a separate unbound owner"
   },
   "build": {
     "architecture": "x64",
@@ -34,39 +41,39 @@
     ],
     "recipe": "tools/build-openssh.ps1",
     "patch": "patches/openssh-byte-input.patch",
-    "patchSha256": "8733525c402564368bba14f4ef19afe799a04492eabdb28d88cd968e5c812899"
+    "patchSha256": "7f49e1c5da66c3ecfa6fdd1df20fc552fe335956ed811d7bed0e2e8a27d47fed"
   },
   "dependencies": [
     {
+      "sha256": "45f316a54fdc0d81a2f8e503ecf78958e0ffc953936a022efc8405b7f14dae0d",
       "url": "https://codeload.github.com/PowerShell/openssh-portable/tar.gz/b8c08ef9da9450a94a9c5ef717d96a7bd83f3332",
       "name": "OpenSSH source",
-      "file": "openssh-source.tar.gz",
-      "sha256": "45f316a54fdc0d81a2f8e503ecf78958e0ffc953936a022efc8405b7f14dae0d"
+      "file": "openssh-source.tar.gz"
     },
     {
+      "sha256": "23f50f3458c4c5d0b12217c6a5ddfde0137210a30fa870e98b29827f7b43aba5",
       "url": "https://github.com/PowerShell/Win32-OpenSSH/releases/download/10.0.0.0p2-Preview/OpenSSH-Win64.zip",
       "name": "Official Win64 runtime",
-      "file": "OpenSSH-Win64.zip",
-      "sha256": "23f50f3458c4c5d0b12217c6a5ddfde0137210a30fa870e98b29827f7b43aba5"
+      "file": "OpenSSH-Win64.zip"
     },
     {
+      "sha256": "0f7dba44d7cb8df8d53f2cfbf1955254bc128e0089595f1aba2facfaee8408b2",
       "url": "https://ftp.openbsd.org/pub/OpenBSD/LibreSSL/libressl-4.2.0.tar.gz",
       "name": "LibreSSL 4.2.0 headers",
-      "file": "libressl-4.2.0.tar.gz",
-      "sha256": "0f7dba44d7cb8df8d53f2cfbf1955254bc128e0089595f1aba2facfaee8408b2"
+      "file": "libressl-4.2.0.tar.gz"
     },
     {
+      "sha256": "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23",
       "url": "https://zlib.net/fossils/zlib-1.3.1.tar.gz",
       "name": "Zlib 1.3.1",
-      "file": "zlib-1.3.1.tar.gz",
-      "sha256": "9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23"
+      "file": "zlib-1.3.1.tar.gz"
     }
   ],
   "files": [
     {
       "name": "ssh.exe",
-      "bytes": 1356288,
-      "sha256": "24a8b8ce1a7adf6af2771ce61a65354a0dedc0d0554773774f8cd33ef15f9b04"
+      "bytes": 1358848,
+      "sha256": "742757214667572ea01398639726ddd0ce5e2192f772b605be2351e5fb3ec12c"
     },
     {
       "name": "libcrypto.dll",
@@ -81,7 +88,7 @@
     {
       "name": "ssh-pkcs11-helper.exe",
       "bytes": 525312,
-      "sha256": "1b96476873a99c44f3c987f4ada27a55f6aa6a7d9aed96103114809e2a5d2b6a"
+      "sha256": "22b1202376478b8499b339148432539e25e9e7e5487bd832022026529a3f8be5"
     },
     {
       "name": "LICENSE.txt",

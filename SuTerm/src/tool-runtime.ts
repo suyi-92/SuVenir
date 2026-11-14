@@ -4,7 +4,9 @@ import { desktopRequiredMessage, isDesktop } from "./ssh";
 
 export const toolCheckCommand = "echo SUTERM_TOOL_OK";
 export const toolOutputBudget = 64 * 1024;
+export interface ForwardSpec { localPort: number; target: string; targetPort: number }
 export type ToolEvent =
+  | { type: "ready" }
   | { type: "started"; pid: number }
   | {
       type: "output";
@@ -27,8 +29,9 @@ export interface ToolOutput {
 }
 export interface ToolSnapshot {
   id: string;
-  owner: "check" | "monitor";
+  owner: "check" | "monitor" | "forward";
   host: Host;
+  label?: string;
   status: "starting" | "running" | "cancelling" | "finished";
   output: readonly ToolOutput[];
   retainedBytes: number;
@@ -97,9 +100,14 @@ export class ToolJobManager {
     });
   }
 
+  startForward(host: Host, commonKeyPath: string | null, options: { id: string; label: string; forward: ForwardSpec }): void {
+    this.startExec(host, commonKeyPath, { ...options, owner: "forward", command: "", timeoutMs: null });
+  }
+
   startExec(host: Host, commonKeyPath: string | null, options: {
-    id: string; owner: "check" | "monitor"; command: string; timeoutMs: number | null;
+    id: string; owner: "check" | "monitor" | "forward"; command: string; timeoutMs: number | null;
     onEvent?: (event: ToolEvent) => void;
+    forward?: ForwardSpec; label?: string;
   }): void {
     if (this.disposed) return;
     if (!isDesktop()) throw new Error(desktopRequiredMessage);
@@ -117,6 +125,7 @@ export class ToolJobManager {
       snapshot: {
         id,
         owner: options.owner,
+        label: options.label,
         host: { ...host },
         status: "starting",
         output: [],
@@ -142,6 +151,7 @@ export class ToolJobManager {
         host: { ...host },
         commonKeyPath,
         command: options.command,
+        forward: options.forward,
         timeoutMs: options.timeoutMs,
         outputBudget: toolOutputBudget,
       },
@@ -206,7 +216,10 @@ export class ToolJobManager {
       return;
     switch (event.type) {
       case "started":
-        if (!job.closed) this.update(job, { status: "running" });
+        if (!job.closed && job.snapshot.owner !== "forward") this.update(job, { status: "running" });
+        break;
+      case "ready":
+        if (!job.closed && job.snapshot.owner === "forward") this.update(job, { status: "running" });
         break;
       case "output": {
         const text = job.decoders[event.stream].decode(

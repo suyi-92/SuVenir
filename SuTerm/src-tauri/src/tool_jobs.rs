@@ -1,3 +1,4 @@
+use crate::port_forward::{ForwardSpec, ReadyParser};
 use crate::ssh::{self, SshHost};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -32,6 +33,7 @@ pub enum ToolEvent {
     Started {
         pid: u32,
     },
+    Ready {},
     Output {
         stream: String,
         data: Vec<u8>,
@@ -52,12 +54,15 @@ pub enum ToolEvent {
     },
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolRequest {
     pub job_id: String,
     pub host: SshHost,
     pub common_key_path: Option<String>,
+    #[serde(default)]
+    pub forward: Option<ForwardSpec>,
+    #[serde(default)]
     pub command: String,
     pub timeout_ms: Option<u64>,
     pub output_budget: usize,
@@ -102,7 +107,9 @@ struct Reply {
 
 struct Job {
     sink: EventSink,
-    deadline: Option<Instant>,
+    deadline: Mutex<Option<Instant>>,
+    local_port: Option<u16>,
+    ready: AtomicBool,
     stopped: AtomicBool,
     reason: Mutex<Option<(EndReason, String)>>,
     credit: Mutex<Credit>,
@@ -112,6 +119,33 @@ struct Job {
 }
 
 impl Job {
+    fn expired(&self) -> bool {
+        self.deadline.lock().map_or(true, |deadline| {
+            deadline.is_some_and(|at| Instant::now() >= at)
+        })
+    }
+    fn forward_ready(&self) {
+        if self.cancelled() {
+            return;
+        }
+        if let Ok(mut deadline) = self.deadline.lock() {
+            if deadline.is_none_or(|at| Instant::now() >= at) {
+                drop(deadline);
+                self.cancel(
+                    EndReason::TimedOut,
+                    "等待本地监听已超时（含认证等待，最多 60 秒）",
+                );
+                return;
+            }
+            *deadline = None;
+        } else {
+            self.cancel(EndReason::Failed, "转发状态不可用");
+            return;
+        }
+        if !self.cancelled() && !self.ready.swap(true, Ordering::AcqRel) {
+            self.emit(ToolEvent::Ready {});
+        }
+    }
     fn emit(&self, event: ToolEvent) -> bool {
         let sent = (self.sink)(event);
         if !sent {
@@ -222,9 +256,16 @@ impl ToolJobs {
         if request.job_id.is_empty() || request.job_id.len() > 200 {
             return Err("工具作业标识无效".into());
         }
-        if request.command.is_empty()
-            || request.command.len() > 64 * 1024
-            || request.command.contains('\0')
+        if let Some(spec) = &request.forward {
+            spec.validate()?;
+            if !request.command.is_empty() {
+                return Err("转发模式不能包含远程命令".into());
+            }
+        }
+        if request.forward.is_none()
+            && (request.command.is_empty()
+                || request.command.len() > 64 * 1024
+                || request.command.contains('\0'))
         {
             return Err("远程命令为空或超过支持范围".into());
         }
@@ -245,11 +286,26 @@ impl ToolJobs {
         if registry.jobs.len() >= 16 {
             return Err("工具作业数量已达到上限".into());
         }
+        let local_port = request.forward.as_ref().map(|spec| spec.local_port);
+        if local_port.is_some()
+            && registry
+                .jobs
+                .values()
+                .any(|job| job.local_port == local_port)
+        {
+            return Err("此本地端口已有启动中、监听中或停止中的转发".into());
+        }
         let job = Arc::new(Job {
             sink,
-            deadline: request
-                .timeout_ms
-                .map(|timeout| Instant::now() + Duration::from_millis(timeout)),
+            deadline: Mutex::new(if local_port.is_some() {
+                Some(Instant::now() + Duration::from_secs(60))
+            } else {
+                request
+                    .timeout_ms
+                    .map(|timeout| Instant::now() + Duration::from_millis(timeout))
+            }),
+            local_port,
+            ready: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             reason: Mutex::new(None),
             credit: Mutex::new(Credit::default()),
@@ -282,15 +338,19 @@ impl ToolJobs {
                     .ok()
                     .and_then(|mut reason| reason.take())
                     .unwrap_or_else(|| match &result {
+                        Ok(_) if request.forward.is_some() => {
+                            (EndReason::Failed, "SSH 转发连接已断开".to_owned())
+                        }
                         Ok(_) => (EndReason::Completed, "远程命令已结束".to_owned()),
                         Err(message) => (EndReason::Failed, message.clone()),
                     });
+                // Native cleanup has completed. Release reservations before the visible terminal event.
+                drop(reservation);
                 job.emit(ToolEvent::Finished {
                     reason,
                     exit_code: result.ok().flatten(),
                     message,
                 });
-                drop(reservation);
             })
             .map_err(|error| format!("无法启动工具作业：{error}"))?;
         Ok(())
@@ -556,11 +616,42 @@ fn run_job(
             ]);
         }
     }
+    if let Some(spec) = &request.forward {
+        arguments.extend([
+            "-N".into(),
+            "-o".into(),
+            "SessionType=none".into(),
+            "-L".into(),
+            spec.argument().into(),
+            "-o".into(),
+            "ExitOnForwardFailure=yes".into(),
+            "-o".into(),
+            "PermitLocalCommand=no".into(),
+            "-o".into(),
+            "ControlMaster=no".into(),
+            "-o".into(),
+            "ControlPath=none".into(),
+            "-o".into(),
+            "ControlPersist=no".into(),
+            "-o".into(),
+            "ForwardAgent=no".into(),
+            "-o".into(),
+            "ForwardX11=no".into(),
+        ]);
+        // The exec-only SessionType=default above must not win OpenSSH's first-value rule.
+        let index = arguments
+            .iter()
+            .position(|value| value == "SessionType=default")
+            .unwrap();
+        arguments[index] = "SessionType=none".into();
+    }
     arguments.extend(ssh::connection_arguments(
         &request.host,
         identity.as_deref(),
     )?);
-    arguments.push(request.command.clone().into());
+    if request.forward.is_none() {
+        arguments.push(request.command.clone().into());
+    }
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|error| error.to_string())?;
     listener
         .set_nonblocking(true)
@@ -592,7 +683,8 @@ fn run_job(
                 && !name.eq_ignore_ascii_case("SSH_ASKPASS_PROMPT")
                 && !name.eq_ignore_ascii_case("SUTERM_BYTE_INPUT")
                 && !name.eq_ignore_ascii_case("PATH")
-                && !name.starts_with("SUTERM_ASKPASS_")
+                && !name.to_ascii_uppercase().starts_with("SUTERM_ASKPASS_")
+                && !name.to_ascii_uppercase().starts_with("SUTERM_FORWARD_")
         })
         .collect();
     let inherited_path = std::env::var_os("PATH").unwrap_or_default();
@@ -610,14 +702,15 @@ fn run_job(
         ("SUTERM_ASKPASS_ENDPOINT".into(), endpoint.into()),
         ("SUTERM_ASKPASS_TOKEN".into(), token.clone().into()),
     ]);
+    let forward_nonce = process::capability().map_err(|error| error.to_string())?;
+    if request.forward.is_some() {
+        environment.push(("SUTERM_FORWARD_NONCE".into(), forward_nonce.clone().into()));
+    }
     environment.sort_by_key(|(name, _)| name.to_string_lossy().to_uppercase());
     if job.cancelled() {
         return Ok(None);
     }
-    if job
-        .deadline
-        .is_some_and(|deadline| Instant::now() >= deadline)
-    {
+    if job.expired() {
         job.cancel(EndReason::TimedOut, "工具作业已超时");
         return Ok(None);
     }
@@ -638,6 +731,11 @@ fn run_job(
     }
     for (name, mut reader) in [("stdout", stdout), ("stderr", stderr)] {
         let output_job = job.clone();
+        let mut ready_parser = request
+            .forward
+            .as_ref()
+            .filter(|_| name == "stdout")
+            .map(|spec| ReadyParser::new(spec, &forward_nonce));
         running.readers.push(
             thread::Builder::new()
                 .name(format!("suterm-tool-{name}"))
@@ -645,9 +743,26 @@ fn run_job(
                     let mut buffer = [0; 16384];
                     loop {
                         match reader.read(&mut buffer) {
-                            Ok(0) => break,
+                            Ok(0) => {
+                                if let Some(parser) = &ready_parser {
+                                    if let Err(message) = parser.finish() {
+                                        output_job.cancel(EndReason::Failed, &message);
+                                    }
+                                }
+                                break;
+                            }
                             Ok(length) => {
-                                output_job.output(name, &buffer[..length]);
+                                if let Some(parser) = &mut ready_parser {
+                                    match parser.feed(&buffer[..length]) {
+                                        Ok(true) => output_job.forward_ready(),
+                                        Ok(false) => {}
+                                        Err(message) => {
+                                            output_job.cancel(EndReason::Failed, &message)
+                                        }
+                                    }
+                                } else {
+                                    output_job.output(name, &buffer[..length]);
+                                }
                             }
                             Err(error) => {
                                 output_job.cancel(
@@ -683,10 +798,7 @@ fn run_job(
                 }
             }
         }
-        if job
-            .deadline
-            .is_some_and(|deadline| Instant::now() >= deadline)
-        {
+        if job.expired() {
             job.cancel(EndReason::TimedOut, "工具作业已超时");
         }
         if job.cancelled() {
@@ -766,6 +878,12 @@ mod tests {
         #[serde(default)]
         cancel_after_stdout_bytes: Option<usize>,
         #[serde(default)]
+        cancel_after_ready_ms: Option<u64>,
+        #[serde(default)]
+        restart_on_finish: bool,
+        #[serde(default)]
+        expected_start_error: bool,
+        #[serde(default)]
         cancel_when_backpressured: bool,
         #[serde(default)]
         ack_delay_ms: u64,
@@ -811,6 +929,8 @@ mod tests {
         let jobs = ToolJobs::default();
         let mut cases = HashMap::new();
         let mut native_pids = HashMap::new();
+        let mut ready_times: HashMap<String, Instant> = HashMap::new();
+        let mut restarted = std::collections::HashSet::new();
         let mut blocked_since = HashMap::new();
         let mut stdout_bytes = HashMap::new();
         let mut events = std::io::BufWriter::new(std::fs::File::create(plan.output).unwrap());
@@ -824,11 +944,12 @@ mod tests {
                 job_id: id.clone(),
                 host: case.request.host.clone(),
                 common_key_path: case.request.common_key_path.clone(),
+                forward: case.request.forward.clone(),
                 command: case.request.command.clone(),
                 timeout_ms: case.request.timeout_ms,
                 output_budget: case.request.output_budget,
             };
-            jobs.start_internal(
+            let start_result = jobs.start_internal(
                 request,
                 Arc::new(move |event| sink_sender.send((sink_id.clone(), event)).is_ok()),
                 Some(ConnectionFiles {
@@ -836,8 +957,22 @@ mod tests {
                     known_hosts: case.known_hosts.clone(),
                     fail_after_spawn: case.fail_after_spawn,
                 }),
-            )
-            .unwrap();
+            );
+            if case.expected_start_error {
+                let message = start_result.expect_err("expected native start rejection");
+                sender
+                    .send((
+                        id.clone(),
+                        ToolEvent::Finished {
+                            reason: EndReason::Failed,
+                            exit_code: None,
+                            message,
+                        },
+                    ))
+                    .unwrap();
+            } else {
+                start_result.unwrap();
+            }
             if immediate {
                 jobs.cancel(&id);
             }
@@ -846,6 +981,15 @@ mod tests {
         let mut finished = 0;
         while finished < cases.len() && started.elapsed() < Duration::from_secs(90) {
             for (id, (case, _, cancelled)) in &mut cases {
+                if !*cancelled
+                    && ready_times.get(id).is_some_and(|at| {
+                        case.cancel_after_ready_ms
+                            .is_some_and(|ms| at.elapsed() >= Duration::from_millis(ms))
+                    })
+                {
+                    jobs.cancel(id);
+                    *cancelled = true;
+                }
                 let mut backpressured = false;
                 if case.cancel_when_backpressured && !*cancelled {
                     let job = jobs.registry.lock().unwrap().jobs.get(id).cloned();
@@ -907,6 +1051,9 @@ mod tests {
             events.flush().unwrap();
             let (case, answer_index, cancelled) = cases.get_mut(&id).unwrap();
             match event {
+                ToolEvent::Ready {} => {
+                    ready_times.insert(id.clone(), Instant::now());
+                }
                 ToolEvent::Started { pid } => {
                     native_pids.insert(id.clone(), pid);
                 }
@@ -951,7 +1098,29 @@ mod tests {
                         }
                     }
                 }
-                ToolEvent::Finished { .. } => finished += 1,
+                ToolEvent::Finished { .. } => {
+                    if case.restart_on_finish && restarted.insert(id.clone()) {
+                        let sink_sender = sender.clone();
+                        let sink_id = id.clone();
+                        ready_times.remove(&id);
+                        *cancelled = false;
+                        *answer_index = 0;
+                        jobs.start_internal(
+                            case.request.clone(),
+                            Arc::new(move |event| {
+                                sink_sender.send((sink_id.clone(), event)).is_ok()
+                            }),
+                            Some(ConnectionFiles {
+                                config: plan.config.clone(),
+                                known_hosts: case.known_hosts.clone(),
+                                fail_after_spawn: false,
+                            }),
+                        )
+                        .unwrap();
+                    } else {
+                        finished += 1;
+                    }
+                }
                 _ => {}
             }
         }

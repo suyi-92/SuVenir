@@ -373,3 +373,272 @@ index 3605a50..028cec8 100644
  	def_sig = match_filter_allowlist(SSH_ALLOWED_CA_SIGALGS, all_sig);
  #define ASSEMBLE(what, defaults, all) \
  	do { \
+diff --git a/ssh.c b/ssh.c
+--- a/ssh.c
++++ b/ssh.c
+@@ -72,6 +72,9 @@
+ #include <unistd.h>
+ #include <limits.h>
+ #include <locale.h>
++#ifdef WINDOWS
++#include <windows.h>
++#endif
+ 
+ #include <netinet/in.h>
+ #include <arpa/inet.h>
+@@ -136,6 +139,10 @@
+ static int need_controlpersist_detach = 0;
+ 
+ /* Copies of flags for ControlPersist foreground mux-client */
++/* Private SuTerm forwarding control is consumed before any user config can spawn. */
++static char *suterm_forward_nonce;
++static int suterm_transport_only;
++static struct Forward *suterm_saved_forward;
+ static int ostdin_null_flag, osession_type, otty_flag, orequest_tty;
+ static int ofork_after_authentication;
+ 
+@@ -703,6 +710,22 @@
+ #endif /* WINDOWS */
+ 	struct ssh_conn_info *cinfo = NULL;
+ 
++	/* Never let Match exec, ProxyJump or external ProxyCommand inherit readiness authority. */
++	if ((p = getenv("SUTERM_FORWARD_NONCE")) != NULL) {
++		suterm_forward_nonce = xstrdup(p);
++#ifdef WINDOWS
++		/* unsetenv only edits _environ here. Clear CRT and Win32 inheritance. */
++		if (setenv("SUTERM_FORWARD_NONCE", "", 1) != 0 ||
++		    !SetEnvironmentVariableW(L"SUTERM_FORWARD_NONCE", NULL))
++#else
++		if (unsetenv("SUTERM_FORWARD_NONCE") != 0)
++#endif
++			fatal("Cannot clear SuTerm forwarding authority");
++		if (strlen(suterm_forward_nonce) != 64 ||
++		    strspn(suterm_forward_nonce, "0123456789abcdef") != 64)
++			fatal("Invalid SuTerm forwarding authority");
++	}
++
+ 	/* Ensure that fds 0, 1 and 2 are open or directed to /dev/null */
+ 	sanitise_stdfd();
+ 
+@@ -769,8 +792,11 @@
+ 
+  again:
+ 	while ((opt = getopt(ac, av, "1246ab:c:e:fgi:kl:m:no:p:qstvx"
+-	    "AB:CD:E:F:GI:J:KL:MNO:P:Q:R:S:TVw:W:XYy")) != -1) { /* HUZdhjruz */
++	    "AB:CD:E:F:GI:J:KL:MNO:P:Q:R:S:TVw:W:XYyZ")) != -1) { /* HUZdhjruz */
+ 		switch (opt) {
++		case 'Z': /* Internal automatic ProxyJump transport, never a root rule. */
++			suterm_transport_only = 1;
++			break;
+ 		case '1':
+ 			fatal("SSH protocol v.1 is no longer supported");
+ 			break;
+@@ -1172,6 +1198,32 @@
+ 		ac--, av++;
+ 	}
+ 
++	if (suterm_forward_nonce != NULL || suterm_transport_only) {
++		if (suterm_forward_nonce != NULL) {
++			if (options.num_local_forwards != 1 || options.num_remote_forwards != 0 ||
++			    options.local_forwards[0].listen_host == NULL ||
++			    strcmp(options.local_forwards[0].listen_host, "127.0.0.1") != 0 ||
++			    options.local_forwards[0].listen_port <= 0 ||
++			    options.local_forwards[0].connect_port <= 0 ||
++			    options.local_forwards[0].connect_host == NULL || ac != 0)
++				fatal("SuTerm requires one explicit loopback TCP forward and no command");
++			/* Detach CLI -L before config parsing; ClearAllForwardings also clears CLI. */
++			suterm_saved_forward = options.local_forwards;
++			options.local_forwards = NULL;
++			options.num_local_forwards = 0;
++		}
++		options.clear_forwardings = 1;
++		options.session_type = SESSION_TYPE_NONE;
++		options.request_tty = REQUEST_TTY_NO;
++		options.fork_after_authentication = 0;
++		options.permit_local_command = 0;
++		options.forward_agent = options.forward_x11 = 0;
++		options.control_master = SSHCTL_MASTER_NO;
++		options.control_persist = 0;
++		free(options.control_path); options.control_path = xstrdup("none");
++		free(options.remote_command); options.remote_command = xstrdup("none");
++	}
++
+ 	/* Check that we got a host name. */
+ 	if (!host)
+ 		usage();
+@@ -1318,6 +1370,11 @@
+ 	if (fill_default_options(&options) != 0)
+ 		cleanup_exit(255);
+ 
++	if (suterm_saved_forward != NULL) {
++		options.local_forwards = suterm_saved_forward;
++		options.num_local_forwards = 1;
++		suterm_forward_exclusive = 1;
++	}
+ 	if (options.user == NULL)
+ 		options.user = xstrdup(pw->pw_name);
+ 
+@@ -1356,11 +1413,12 @@
+ 		snprintf(port_s, sizeof(port_s), "%d", options.jump_port);
+ 		xasprintf(&options.proxy_command,
+ #ifdef WINDOWS
+-		    "\"%s\" %s%s%s%s%s%s%s%s%s%.*s -W \"[%%h]:%%p\" %s",
++		    "\"%s\" %s%s%s%s%s%s%s%s%s%s%.*s -W \"[%%h]:%%p\" %s",
+ #else
+-		    "%s%s%s%s%s%s%s%s%s%s%.*s -W '[%%h]:%%p' %s",
++		    "%s%s%s%s%s%s%s%s%s%s%s%.*s -W '[%%h]:%%p' %s",
+ #endif
+ 		    sshbin,
++		    (suterm_forward_nonce != NULL || suterm_transport_only) ? " -Z " : "",
+ 		    /* Optional "-l user" argument if jump_user set */
+ 		    options.jump_user == NULL ? "" : " -l ",
+ 		    options.jump_user == NULL ? "" : options.jump_user,
+@@ -2291,6 +2349,13 @@
+ 		ssh_init_stdio_forwarding(ssh);
+ 
+ 	ssh_init_forwarding(ssh, &tun_fwd_ifname);
++	if (suterm_forward_nonce != NULL) {
++		struct Forward *f = &options.local_forwards[0];
++		if (fprintf(stdout, "SUTERM_FORWARD_READY\t1\t%s\t127.0.0.1\t%d\t%s\t%d\n",
++		    suterm_forward_nonce, f->listen_port, f->connect_host, f->connect_port) < 0 ||
++		    fflush(stdout) != 0)
++			fatal("Cannot report SuTerm local listener readiness");
++	}
+ 
+ 	if (options.local_command != NULL) {
+ 		debug3("expanding LocalCommand: %s", options.local_command);
+diff --git a/channels.c b/channels.c
+--- a/channels.c
++++ b/channels.c
+@@ -3798,6 +3798,8 @@
+ 	return addr;
+ }
+ 
++int suterm_forward_exclusive = 0;
++
+ static int
+ channel_setup_fwd_listener_tcpip(struct ssh *ssh, int type,
+     struct Forward *fwd, int *allocated_listen_port,
+@@ -3838,7 +3840,7 @@
+ 	 * set to NULL and hints.ai_flags is not AI_PASSIVE
+ 	 */
+ 	memset(&hints, 0, sizeof(hints));
+-	hints.ai_family = ssh->chanctxt->IPv4or6;
++	hints.ai_family = (is_client && suterm_forward_exclusive) ? AF_INET : ssh->chanctxt->IPv4or6;
+ 	hints.ai_flags = wildcard ? AI_PASSIVE : 0;
+ 	hints.ai_socktype = SOCK_STREAM;
+ 	snprintf(strport, sizeof strport, "%d", fwd->listen_port);
+@@ -3892,7 +3894,21 @@
+ 			continue;
+ 		}
+ 
+-		set_reuseaddr(sock);
++#ifdef WINDOWS
++		if (is_client && suterm_forward_exclusive) {
++			int exclusive = 1;
++			unsigned short reserved_port = fwd->listen_port;
++			if (setsockopt(sock, SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
++			    &exclusive, sizeof(exclusive)) == -1 ||
++			    setsockopt(sock, SOL_SOCKET, SUTERM_SO_PORT_RESERVATION,
++			    &reserved_port, sizeof(reserved_port)) == -1) {
++				error("Cannot make SuTerm listener exclusive: %s", strerror(errno));
++				close(sock);
++				continue;
++			}
++		} else
++#endif
++			set_reuseaddr(sock);
+ 		if (ai->ai_family == AF_INET6)
+ 			sock_set_v6only(sock);
+ 
+diff --git a/channels.h b/channels.h
+--- a/channels.h
++++ b/channels.h
+@@ -348,6 +348,8 @@
+ 
+ /* tcp forwarding */
+ struct Forward;
++/* Opt-in only for SuTerm root -L. Other clients and servers retain defaults. */
++extern int suterm_forward_exclusive;
+ struct ForwardOptions;
+ void	 channel_set_af(struct ssh *, int af);
+ void     channel_permit_all(struct ssh *, int);
+diff --git a/contrib/win32/win32compat/socketio.c b/contrib/win32/win32compat/socketio.c
+--- a/contrib/win32/win32compat/socketio.c
++++ b/contrib/win32/win32compat/socketio.c
+@@ -31,6 +31,7 @@
+ #include <winsock2.h>
+ #include <ws2tcpip.h>
+ #include <mswsock.h>
++#include <mstcpip.h>
+ #include <errno.h>
+ #include <VersionHelpers.h>
+ #include <stddef.h>
+@@ -253,11 +254,43 @@
+     return ret;								\
+ } while (0) 
+ 
++/* A separate unbound owner is essential: binding the acquisition socket would
++ * allow a later wildcard SO_REUSEADDR bind. Neither handle is inherited. */
++#define SUTERM_SO_PORT_RESERVATION 0x5375
++static SOCKET suterm_reservation_owner = INVALID_SOCKET;
++static SOCKET suterm_reserved_listener = INVALID_SOCKET;
++
+ /* implements setsockopt() */
+ int
+ socketio_setsockopt(struct w32_io* pio, int level, int optname, const char* optval, int optlen)
+ {
++	if (level == SOL_SOCKET && optname == SUTERM_SO_PORT_RESERVATION) {
++		INET_PORT_RANGE range;
++		INET_PORT_RESERVATION_INSTANCE reservation;
++		DWORD returned = 0;
++		SOCKET owner;
++		int error;
++		if (optlen != sizeof(unsigned short) || optval == NULL ||
++		    suterm_reservation_owner != INVALID_SOCKET) { errno = EINVAL; return -1; }
++		memset(&range, 0, sizeof(range));
++		memset(&reservation, 0, sizeof(reservation));
++		range.StartPort = htons(*(const unsigned short *)optval);
++		range.NumberOfPorts = 1;
++		owner = WSASocketW(AF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_NO_HANDLE_INHERIT);
++		if (owner == INVALID_SOCKET) { errno = errno_from_WSALastError(); return -1; }
++		if (WSAIoctl(owner, SIO_ACQUIRE_PORT_RESERVATION, &range, sizeof(range),
++		    &reservation, sizeof(reservation), &returned, NULL, NULL) == SOCKET_ERROR ||
++		    WSAIoctl(pio->sock, SIO_ASSOCIATE_PORT_RESERVATION, &reservation.Token,
++		    sizeof(reservation.Token), NULL, 0, &returned, NULL, NULL) == SOCKET_ERROR) {
++			error = WSAGetLastError(); closesocket(owner);
++			errno = errno_from_WSAError(error); return -1;
++		}
++		suterm_reservation_owner = owner;
++		suterm_reserved_listener = pio->sock;
++		return 0;
++	}
+ 	if ((optname == SO_KEEPALIVE) || (optname == SO_REUSEADDR) ||
++	    (optname == SO_EXCLUSIVEADDRUSE) ||
+ 	    (optname == TCP_NODELAY) || (optname == IPV6_V6ONLY))
+ 		SET_ERRNO_ON_ERROR(setsockopt(pio->sock, level, optname, optval, optlen));
+ 	else {
+@@ -632,6 +665,10 @@
+ {
+ 	debug4("close - io:%p", pio);
+ 	closesocket(pio->sock);
++	if (pio->sock == suterm_reserved_listener) {
++		closesocket(suterm_reservation_owner);
++		suterm_reserved_listener = suterm_reservation_owner = INVALID_SOCKET;
++	}
+ 	/* wait for pending io to abort */
+ 	SleepEx(0, TRUE);
+ 	if ((pio->internal.state == SOCK_READY) &&
+diff --git a/contrib/win32/win32compat/inc/sys/socket.h b/contrib/win32/win32compat/inc/sys/socket.h
+--- a/contrib/win32/win32compat/inc/sys/socket.h
++++ b/contrib/win32/win32compat/inc/sys/socket.h
+@@ -18,6 +18,9 @@
+ #define MAXHOSTNAMELEN	64
+ 
+ #define EPFNOSUPPORT	        WSAEPFNOSUPPORT
++
++/* Private SuTerm option: unsigned short host-order TCP port, loopback root only. */
++#define SUTERM_SO_PORT_RESERVATION 0x5375
+ 
+ /*network i/o*/
+ int w32_socket(int domain, int type, int protocol);

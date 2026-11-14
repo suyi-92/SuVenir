@@ -184,7 +184,7 @@ $manifest = [ordered]@{
         version = 'OpenSSH_for_Windows_10.0p2'
         release = '10.0.0.0p2-Preview'
     }
-    modification = 'SuTerm opt-in console byte decoder in tncon.c and authentication unescaping in misc.c through the added suterm_input.h header. Client defaults in readconf.c retain Windows OpenSSH 8.6 legacy algorithm compatibility.'
+    modification = 'SuTerm opt-in console byte decoder in tncon.c and authentication unescaping in misc.c through the added suterm_input.h header. Client defaults in readconf.c retain Windows OpenSSH 8.6 legacy algorithm compatibility. Opt-in local TCP forwarding preserves an explicit rule across config clearing, isolates automatic ProxyJump transports, reports nonce-bound readiness, and binds exclusively on IPv4 loopback.'
     protocol = [ordered]@{
         version = 1
         encoding = 'UTF-8 private-use Unicode pairs'
@@ -194,6 +194,13 @@ $manifest = [ordered]@{
         byteBase = 'U+E000'
         byteRange = 'U+E100 followed by U+E000 through U+E0FF'
         invalidPair = 'Preserve both Unicode characters'
+    }
+    forwardingProtocol = [ordered]@{
+        version = 1
+        environment = 'SUTERM_FORWARD_NONCE (64 lowercase hex characters, consumed before config)'
+        transportOption = '-Z (automatic ProxyJump only; no rule or nonce inheritance)'
+        ready = 'stdout: SUTERM_FORWARD_READY<TAB>1<TAB>nonce<TAB>127.0.0.1<TAB>localPort<TAB>target<TAB>targetPort<LF>'
+        listener = 'AF_INET / 127.0.0.1 / SO_EXCLUSIVEADDRUSE / runtime TCP port reservation with a separate unbound owner'
     }
     build = [ordered]@{
         architecture = 'x64'

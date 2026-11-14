@@ -1,0 +1,171 @@
+import { expect, test, type Page } from "@playwright/test";
+import { chooseApplicationAction, emitSsh, installSshMock, sshCalls } from "./ssh-fixture";
+
+const host = { id: "forward-host", name: "转发主机", address: "192.0.2.12", port: 22, user: "tester", group: "测试", note: "" };
+const rule = { id: "database", name: "数据库", hostId: host.id, localPort: 15432, target: "::1", targetPort: 5432 };
+async function seed(page: Page) {
+  await installSshMock(page); await page.goto("/");
+  await page.evaluate(({ host, rule }) => {
+    localStorage.setItem("suterm.hosts.v1", JSON.stringify([host]));
+    localStorage.setItem("suterm.port-forwards.v1", JSON.stringify({ version: 1, rules: [rule] }));
+  }, { host, rule }); await page.reload(); await chooseApplicationAction(page, "端口转发");
+}
+test("normal entry saves rules separately, waits for ready, hides persistently and stops explicitly", async ({ page }) => {
+  await seed(page);
+  const dialog = page.getByRole("dialog", { name: "端口转发", exact: true });
+  const row = dialog.getByRole("region", { name: "数据库 转发规则", exact: true });
+  await row.getByRole("button", { name: "启动转发", exact: true }).click();
+  const request = (await sshCalls(page, "tool_start")).at(-1)!.args.request;
+  expect(request.forward).toEqual({ localPort: 15432, target: "::1", targetPort: 5432 });
+  expect(request.command).toBe(""); expect(request.timeoutMs).toBeNull();
+  await expect(row.getByText("启动中", { exact: true })).toBeVisible();
+  await expect(row.getByRole("button", { name: "编辑规则" })).toBeDisabled();
+  await emitSsh(page, request.jobId, { type: "ready" });
+  await expect(row.getByText("监听中", { exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: "隐藏转发窗口" }).click();
+  expect(await sshCalls(page, "tool_cancel")).toHaveLength(0);
+  await chooseApplicationAction(page, "端口转发 · 1");
+  await expect(row.getByText("监听中", { exact: true })).toBeVisible();
+  await row.getByRole("button", { name: "停止转发", exact: true }).click();
+  await expect(row.getByText("已停止", { exact: true })).toBeVisible();
+  await page.reload(); await chooseApplicationAction(page, "端口转发");
+  await expect(row.getByText("未启动", { exact: true })).toBeVisible();
+  expect(await sshCalls(page, "tool_start")).toHaveLength(0);
+});
+test("external rule deletion leaves the active snapshot and a working stop action", async ({ page }) => {
+  await seed(page);
+  const row = page.getByRole("region", { name: "数据库 转发规则", exact: true });
+  await row.getByRole("button", { name: "启动转发", exact: true }).click();
+  const id = (await sshCalls(page, "tool_start")).at(-1)!.args.request.jobId;
+  await emitSsh(page, id, { type: "ready" });
+  await page.evaluate(() => {
+    const key = "suterm.port-forwards.v1"; const oldValue = localStorage.getItem(key); const newValue = JSON.stringify({ version: 1, rules: [] });
+    localStorage.setItem(key, newValue); window.dispatchEvent(new StorageEvent("storage", { key, oldValue, newValue }));
+  });
+  await expect(row).toContainText("规则已从存档移除");
+  await row.getByRole("button", { name: "停止转发", exact: true }).click();
+  await expect(row).toHaveCount(0);
+});
+test("new rule form persists without connecting and malformed stores stay protected", async ({ page }) => {
+  await seed(page);
+  await page.getByRole("button", { name: "新增转发规则" }).click();
+  const form = page.getByRole("form", { name: "转发规则表单" });
+  await form.getByRole("textbox", { name: "规则名称", exact: true }).fill("网页");
+  await form.getByRole("combobox", { name: "SSH 主机", exact: true }).click();
+  await page.getByRole("option", { name: host.name, exact: true }).click();
+  await form.getByRole("textbox", { name: "本地端口", exact: true }).fill("18080");
+  await form.getByRole("textbox", { name: "目标端口", exact: true }).fill("8080");
+  await form.getByRole("button", { name: "保存转发规则" }).click();
+  await expect(page.getByRole("region", { name: "网页 转发规则", exact: true })).toBeVisible();
+  expect(await sshCalls(page, "tool_start")).toHaveLength(0);
+  await page.evaluate(() => localStorage.setItem("suterm.port-forwards.v1", "future-or-broken"));
+  await page.reload(); await chooseApplicationAction(page, "端口转发");
+  await expect(page.getByRole("button", { name: "新增转发规则" })).toBeDisabled();
+  expect(await page.evaluate(() => localStorage.getItem("suterm.port-forwards.v1"))).toBe("future-or-broken");
+});
+
+test("shared authentication names the rule and cancelling it preserves the queued check", async ({ page }) => {
+  await seed(page);
+  const row = page.getByRole("region", { name: "数据库 转发规则", exact: true });
+  await row.getByRole("button", { name: "启动转发", exact: true }).click();
+  const forwardId = (await sshCalls(page, "tool_start")).at(-1)!.args.request.jobId;
+  await chooseApplicationAction(page, "工具连接检查");
+  const check = page.getByRole("dialog", { name: "工具连接检查", exact: true });
+  await check.getByRole("combobox", { name: "检查主机", exact: true }).click();
+  await page.getByRole("option", { name: host.name, exact: true }).click();
+  await check.getByRole("button", { name: "开始检查", exact: true }).click();
+  const checkId = (await sshCalls(page, "tool_start")).at(-1)!.args.request.jobId;
+  await emitSsh(page, forwardId, { type: "prompt", id: "forward-prompt", text: "Forward password" });
+  await emitSsh(page, checkId, { type: "prompt", id: "check-prompt", text: "Check password" });
+  const authentication = page.getByRole("dialog", { name: "工具 SSH 认证", exact: true });
+  await expect(authentication).toContainText("数据库 · 127.0.0.1:15432");
+  await authentication.getByRole("button", { name: "取消此工具作业", exact: true }).click();
+  await expect(authentication).toContainText("Check password");
+  expect([...new Set((await sshCalls(page, "tool_cancel")).map(call => call.args.jobId))]).toEqual([forwardId]);
+  await authentication.getByLabel("认证响应", { exact: true }).fill("check-response");
+  await authentication.getByRole("button", { name: "提交响应", exact: true }).click();
+  expect((await sshCalls(page, "tool_respond")).at(-1)!.args).toEqual({ jobId: checkId, promptId: "check-prompt", response: "check-response" });
+});
+
+test("old attempt events cannot change a retried rule and all-stop ends the current attempt", async ({ page }) => {
+  await seed(page);
+  const row = page.getByRole("region", { name: "数据库 转发规则", exact: true });
+  await row.getByRole("button", { name: "启动转发", exact: true }).click();
+  const oldId = (await sshCalls(page, "tool_start")).at(-1)!.args.request.jobId;
+  await row.getByRole("button", { name: "停止转发", exact: true }).click();
+  await row.getByRole("button", { name: "重试转发", exact: true }).click();
+  const newId = (await sshCalls(page, "tool_start")).at(-1)!.args.request.jobId;
+  expect(newId).not.toBe(oldId);
+  await emitSsh(page, oldId, { type: "ready" });
+  await emitSsh(page, oldId, { type: "finished", reason: "failed", message: "Old failure", exitCode: 255 });
+  await expect(row.getByText("启动中", { exact: true })).toBeVisible();
+  await expect(row).not.toContainText("Old failure");
+  await emitSsh(page, newId, { type: "ready" });
+  await page.getByRole("button", { name: "全部停止转发", exact: true }).click();
+  await expect(row.getByText("已停止", { exact: true })).toBeVisible();
+  expect([...new Set((await sshCalls(page, "tool_cancel")).map(call => call.args.jobId))]).toEqual([oldId, newId]);
+});
+
+test("write failure retains the draft and cross-window conflict refuses overwrite", async ({ page }) => {
+  await seed(page);
+  await page.getByRole("button", { name: "编辑规则", exact: true }).click();
+  const form = page.getByRole("form", { name: "转发规则表单" });
+  await form.getByRole("textbox", { name: "规则名称", exact: true }).fill("本窗口草稿");
+  await page.evaluate(() => {
+    const original = Storage.prototype.setItem;
+    Object.assign(window, { __restoreForwardWrites: () => { Storage.prototype.setItem = original; } });
+    Storage.prototype.setItem = function (key, value) { if (key === "suterm.port-forwards.v1") throw new Error("quota"); return original.call(this, key, value); };
+  });
+  await form.getByRole("button", { name: "保存转发规则" }).click();
+  await expect(page.getByText("规则保存失败", { exact: false })).toBeVisible();
+  await expect(form.getByRole("textbox", { name: "规则名称", exact: true })).toHaveValue("本窗口草稿");
+  await page.evaluate(rule => {
+    (window as any).__restoreForwardWrites();
+    localStorage.setItem("suterm.port-forwards.v1", JSON.stringify({ version: 1, rules: [{ ...rule, name: "其他窗口" }] }));
+  }, rule);
+  await form.getByRole("button", { name: "保存转发规则" }).click();
+  await expect(page.getByText("规则已在其他窗口改变", { exact: false })).toBeVisible();
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("suterm.port-forwards.v1")!).rules[0].name)).toBe("其他窗口");
+  await expect(form.getByRole("textbox", { name: "规则名称", exact: true })).toHaveValue("本窗口草稿");
+});
+
+test("stopping ignores late ready and holds editing until cleanup while external changes preserve the snapshot", async ({ page }) => {
+  await seed(page);
+  const row = page.getByRole("region", { name: "数据库 转发规则", exact: true });
+  await row.getByRole("button", { name: "启动转发", exact: true }).click();
+  const id = (await sshCalls(page, "tool_start")).at(-1)!.args.request.jobId;
+  await emitSsh(page, id, { type: "ready" });
+  await page.evaluate(rule => {
+    const update = (key: string, newValue: string) => {
+      const oldValue = localStorage.getItem(key); localStorage.setItem(key, newValue);
+      window.dispatchEvent(new StorageEvent("storage", { key, oldValue, newValue }));
+    };
+    update("suterm.port-forwards.v1", JSON.stringify({ version: 1, rules: [{ ...rule, name: "外部新规则名", targetPort: 9999 }] }));
+    update("suterm.hosts.v1", "[]");
+    (window as any).__sshTest.controls.holdToolCancel = true;
+  }, rule);
+  await expect(row).toContainText("转发主机"); await expect(row).toContainText("[::1]:5432");
+  await expect(row).not.toContainText("9999");
+  await row.getByRole("button", { name: "停止转发", exact: true }).click();
+  await emitSsh(page, id, { type: "ready" });
+  await expect(row.getByText("正在停止", { exact: true })).toBeVisible();
+  await expect(row.getByRole("button", { name: "编辑规则", exact: true })).toBeDisabled();
+  await expect(row.getByRole("button", { name: "停止转发", exact: true })).toBeDisabled();
+  await emitSsh(page, id, { type: "finished", reason: "cancelled", message: "本地资源已清理", exitCode: 1 });
+  await expect(page.getByRole("region", { name: "外部新规则名 转发规则", exact: true })).toContainText("9999");
+});
+
+test("incomplete config discovery preserves unresolved alias rules and offers rescan", async ({ page }) => {
+  await seed(page);
+  await page.evaluate(rule => {
+    (window as any).__sshTest.controls.configComplete = false;
+    const key = "suterm.port-forwards.v1", oldValue = localStorage.getItem(key);
+    const newValue = JSON.stringify({ version: 1, rules: [{ ...rule, hostId: "ssh-config:pending" }] });
+    localStorage.setItem(key, newValue); window.dispatchEvent(new StorageEvent("storage", { key, oldValue, newValue }));
+  }, rule);
+  await page.getByRole("button", { name: "重新检测 SSH", exact: true }).click();
+  const row = page.getByRole("region", { name: "数据库 转发规则", exact: true });
+  await expect(row).toContainText("SSH config 尚未完整核实");
+  await expect(row.getByRole("button", { name: "启动转发", exact: true })).toBeDisabled();
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("suterm.port-forwards.v1")!).rules[0].hostId)).toBe("ssh-config:pending");
+});

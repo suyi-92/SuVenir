@@ -64,7 +64,16 @@ def record(event):
         fixture_events.append(event)
         temporary = OUTPUT / 'fixture-events.tmp'
         temporary.write_text(json.dumps(fixture_events, indent=2), encoding='utf-8')
-        temporary.replace(OUTPUT / 'fixture-events.json')
+        # Windows readers can briefly deny delete-sharing while checking events.
+        # Do not terminate the SSH fixture during that read/replace race.
+        for attempt in range(100):
+            try:
+                temporary.replace(OUTPUT / 'fixture-events.json')
+                break
+            except PermissionError:
+                if attempt == 99:
+                    raise
+                time.sleep(0.01)
 
 
 class FixtureAuth(paramiko.ServerInterface):

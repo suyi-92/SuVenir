@@ -14,6 +14,7 @@
     "test:preview": "npm run build && playwright test --config tests/preview/playwright.config.ts",
     "test:native": "python tests/native/openssh-input.py",
     "test:native:tools": "python tests/native/tools-exec.py",
+    "test:native:forward": "python tests/native/port-forwarding.py",
     "verify": "npm run test && npm run build",
     "preview": "vite preview --host 127.0.0.1 --port 4180 --strictPort",
     "desktop:dev": "tauri dev",

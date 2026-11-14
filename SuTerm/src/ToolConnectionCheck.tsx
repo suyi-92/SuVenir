@@ -197,7 +197,7 @@ function ToolAuthentication({
         if (!open) manager.cancel(job.id);
       }}
       title="工具 SSH 认证"
-      description={`${job.host.name} · ${job.host.user}@${job.host.address}`}
+      description={`${job.label ? `${job.label} · ` : ""}${job.host.name} · ${job.host.user}@${job.host.address}`}
       footer={
         <>
           <Button variant="secondary" onClick={() => manager.cancel(job.id)}>
