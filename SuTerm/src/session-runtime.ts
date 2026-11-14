@@ -349,7 +349,7 @@ export class SessionRuntime {
     const bounds = this.element.getBoundingClientRect();
     if (bounds.width <= 0 || bounds.height <= 0) return;
     const { cols, rows } = this.terminal;
-    this.fitAddon.fit();
+    this.fitPreservingSelection();
     // xterm clears selection on vertical resize. A surviving selection already
     // identifies the current match, so searching again would advance it.
     if (this.activeSearch && !this.terminal.hasSelection()
@@ -357,6 +357,43 @@ export class SessionRuntime {
       this.searchAddon.findNext(this.activeSearch.query, { ...this.activeSearch.options, incremental: true });
     }
     if (this.connection) this.resize(this.connection);
+  }
+
+  private fitPreservingSelection(): void {
+    const terminal = this.terminal;
+    const { cols, rows } = terminal;
+    const dimensions = this.fitAddon.proposeDimensions();
+    const buffer = terminal.buffer.active;
+    const range = terminal.getSelectionPosition();
+    const text = terminal.getSelection();
+    const lastRow = range ? range.end.y - (range.end.x === 0 ? 1 : 0) : -1;
+    if (!range || !text || this.activeSearch || this.columnSelection || this.selecting
+      || buffer.type !== "normal" || dimensions?.cols !== cols || dimensions.rows === rows
+      || range.start.y < 0 || lastRow >= buffer.length || lastRow < range.start.y) {
+      this.fitAddon.fit();
+      return;
+    }
+
+    // Capture only at the synchronous fit, after the output barrier. Markers
+    // distinguish the original rows from identical text left behind by a trim.
+    const cursorRow = buffer.baseY + buffer.cursorY;
+    const start = terminal.registerMarker(range.start.y - cursorRow);
+    const end = terminal.registerMarker(lastRow - cursorRow);
+    const requestVersion = this.fitRequestVersion;
+    try {
+      this.fitAddon.fit();
+      if (!start || !end || start.isDisposed || end.isDisposed
+        || start.line !== range.start.y || end.line !== lastRow
+        || this.disposed || requestVersion !== this.fitRequestVersion
+        || terminal.buffer.active !== buffer || terminal.cols !== cols || terminal.rows === rows
+        || lastRow >= buffer.length || terminal.hasSelection()) return;
+      terminal.select(range.start.x, range.start.y,
+        (range.end.y - range.start.y) * cols + range.end.x - range.start.x);
+      if (terminal.getSelection() !== text) terminal.clearSelection();
+    } finally {
+      start?.dispose();
+      end?.dispose();
+    }
   }
 
   setResizing(resizing: boolean): void {

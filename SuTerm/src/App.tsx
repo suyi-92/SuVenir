@@ -439,12 +439,12 @@ function Workbench() {
     observer.observe(viewport);
     measure();
     return () => observer.disconnect();
-  }, [terminalSearchId, active === null]);
+  }, [active === null]);
 
   useLayoutEffect(() => {
     // Fit every visible pane after workspace size and split layout changes.
     for (const pane of visiblePanes) sessionManager.get(pane.sessionId)?.fitToContainer();
-  }, [terminalSearchId, stageSize, activeTab?.root, sessionManager]);
+  }, [stageSize, activeTab?.root, sessionManager]);
 
   useEffect(() => {
     const generation = ++lifecycleGeneration.current;

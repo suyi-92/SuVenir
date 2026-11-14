@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { Terminal } from "@xterm/xterm";
+import type { SessionRuntime } from "../../src/session-runtime";
 import { activeBackendId, emitSsh, installSshMock, outputSsh, setConnectionPanelOpen, sshCalls, terminalShortcut } from "./ssh-fixture";
 
 const host = {
@@ -9,6 +10,7 @@ const host = {
 
 type OperationsWindow = Window & {
   __operationsTerminals: Record<string, Terminal>;
+  __operationsRuntimes: Record<string, SessionRuntime>;
   __operationsClipboard: {
     text: string;
     writes: string[];
@@ -48,7 +50,7 @@ async function openTerminal(page: Page) {
     const open = "terminal.open(element);";
     expect(source).toContain(open);
     await route.fulfill({ response, body: source.replace(open,
-      `${open}\n(globalThis.__operationsTerminals ??= {})[element.dataset.sessionId] = terminal;`) });
+      `${open}\n(globalThis.__operationsTerminals ??= {})[element.dataset.sessionId] = terminal;\n(globalThis.__operationsRuntimes ??= {})[element.dataset.sessionId] = this;`) });
   });
   await page.goto("/");
   await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
@@ -87,6 +89,48 @@ async function selectText(pane: Locator, text: string) {
     }
     throw new Error(`Missing selection fixture: ${text}`);
   }, text);
+  await expect.poll(() => selection(pane)).toBe(text);
+}
+
+async function terminalSize(pane: Locator) {
+  return pane.evaluate(element => {
+    const terminal = (window as OperationsWindow).__operationsTerminals[element.getAttribute("data-session-id")!];
+    return { cols: terminal.cols, rows: terminal.rows };
+  });
+}
+
+async function shrinkTerminal(pane: Locator, narrow = false) {
+  const before = await pane.evaluate((element, narrow) => {
+    const terminal = (window as OperationsWindow).__operationsTerminals[element.getAttribute("data-session-id")!];
+    const size = { cols: terminal.cols, rows: terminal.rows };
+    const bounds = element.getBoundingClientRect();
+    (element as HTMLElement).style.maxHeight = `${bounds.height - 60}px`;
+    if (narrow) (element as HTMLElement).style.maxWidth = `${bounds.width - 100}px`;
+    return size;
+  }, narrow);
+  await expect.poll(async () => (await terminalSize(pane)).rows).toBeLessThan(before.rows);
+  return before;
+}
+
+async function mouseSelectText(page: Page, pane: Locator, text: string, column = false) {
+  const points = await pane.evaluate((element, text) => {
+    const terminal = (window as OperationsWindow).__operationsTerminals[element.getAttribute("data-session-id")!];
+    const bounds = element.querySelector(".xterm-screen")!.getBoundingClientRect();
+    for (let row = terminal.buffer.active.viewportY; row < terminal.buffer.active.length; row++) {
+      const x = terminal.buffer.active.getLine(row)!.translateToString(true).indexOf(text);
+      if (x < 0) continue;
+      const cellWidth = bounds.width / terminal.cols;
+      return { start: bounds.x + (x + 0.1) * cellWidth, end: bounds.x + (x + text.length + 0.1) * cellWidth,
+        y: bounds.y + (row - terminal.buffer.active.viewportY + 0.5) * bounds.height / terminal.rows };
+    }
+    throw new Error(`Missing mouse selection fixture: ${text}`);
+  }, text);
+  if (column) await page.keyboard.down("Alt");
+  await page.mouse.move(points.start, points.y);
+  await page.mouse.down();
+  await page.mouse.move(points.end, points.y, { steps: 4 });
+  await page.mouse.up();
+  if (column) await page.keyboard.up("Alt");
   await expect.poll(() => selection(pane)).toBe(text);
 }
 
@@ -474,6 +518,129 @@ test("disconnected history remains searchable, selectable and copyable without c
     .toBe("DISCONNECTED_HISTORY");
   await pane.locator("textarea").press("x");
   expect(await writes(page, backendId)).toBe("");
+});
+
+test("height fits keep a mouse selection copyable when the disconnect footer appears", async ({ page }) => {
+  const { pane, backendId } = await openTerminal(page);
+  await outputSsh(page, backendId, "\r\nMOUSE_SELECTED_HISTORY\r\n");
+  await expect.poll(() => bufferText(pane)).toContain("MOUSE_SELECTED_HISTORY");
+  await mouseSelectText(page, pane, "MOUSE_SELECTED_HISTORY");
+  const before = await terminalSize(pane);
+  await emitSsh(page, backendId, { type: "status", status: "error", message: "Synthetic selection disconnect" });
+  await expect.poll(async () => (await terminalSize(pane)).rows).toBeLessThan(before.rows);
+  expect((await terminalSize(pane)).cols).toBe(before.cols);
+  await expect.poll(() => selection(pane)).toBe("MOUSE_SELECTED_HISTORY");
+  await pane.locator("textarea").press("Control+c");
+  await expect.poll(() => page.evaluate(() => (window as OperationsWindow).__operationsClipboard.writes))
+    .toEqual(["MOUSE_SELECTED_HISTORY"]);
+  expect(await writes(page, backendId)).toBe("");
+});
+
+test("height fits preserve multiline wide-character selections without advancing search", async ({ page }) => {
+  const { pane, backendId } = await openTerminal(page);
+  await outputSsh(page, backendId, "\r\n首行中文Wide\r\n第二行Text\r\nFIRST_NEEDLE\r\nSECOND_NEEDLE\r\n");
+  await expect.poll(() => bufferText(pane)).toContain("SECOND_NEEDLE");
+  const selected = await pane.evaluate(element => {
+    const terminal = (window as OperationsWindow).__operationsTerminals[element.getAttribute("data-session-id")!];
+    const buffer = terminal.buffer.active;
+    const start = Array.from({ length: buffer.length }, (_, row) => row)
+      .find(row => buffer.getLine(row)!.translateToString(true) === "首行中文Wide")!;
+    terminal.select(0, start, terminal.cols + 10);
+    return terminal.getSelection();
+  });
+  expect(selected.replace(/\r\n/gu, "\n")).toBe("首行中文Wide\n第二行Text");
+  const before = await shrinkTerminal(pane);
+  expect((await terminalSize(pane)).cols).toBe(before.cols);
+  expect(await selection(pane)).toBe(selected);
+
+  await terminalShortcut(page, "Control+Shift+f");
+  const search = page.getByRole("textbox", { name: "搜索终端", exact: true });
+  await search.fill("NEEDLE");
+  await expect.poll(() => selection(pane)).toBe("NEEDLE");
+  const selectedRow = () => pane.evaluate(element =>
+    (window as OperationsWindow).__operationsTerminals[element.getAttribute("data-session-id")!].getSelectionPosition()?.start.y);
+  const row = await selectedRow();
+  await shrinkTerminal(pane);
+  expect(await selection(pane)).toBe("NEEDLE");
+  expect(await selectedRow()).toBe(row);
+  await search.press("Escape");
+  await expect(pane.locator("textarea")).toBeFocused();
+  expect(await selection(pane)).toBe("");
+});
+
+test("height fits never convert rectangular selections into linear selections", async ({ page }) => {
+  const { pane, backendId } = await openTerminal(page);
+  await outputSsh(page, backendId, "\r\nRECTANGLE_HISTORY\r\n");
+  await expect.poll(() => bufferText(pane)).toContain("RECTANGLE_HISTORY");
+  await mouseSelectText(page, pane, "RECTANGLE_HISTORY", true);
+  await shrinkTerminal(pane);
+  expect(await selection(pane)).toBe("");
+});
+
+test("height fits never restore a trimmed row using duplicate text at its old coordinates", async ({ page }) => {
+  const { pane } = await openTerminal(page);
+  // Identical text at the old coordinates must not stand in for a trimmed row.
+  await pane.evaluate(async element => {
+    const terminal = (window as OperationsWindow).__operationsTerminals[element.getAttribute("data-session-id")!];
+    terminal.options.scrollback = 100;
+    await new Promise<void>(resolve => terminal.write("\r\n" + "DUPLICATE_HISTORY\r\n".repeat(200), resolve));
+    terminal.select(0, 1, "DUPLICATE_HISTORY".length);
+  });
+  expect(await selection(pane)).toBe("DUPLICATE_HISTORY");
+  await shrinkTerminal(pane);
+  expect(await selection(pane)).toBe("");
+});
+
+test("height fits do not restore alternate-screen selections using normal-buffer markers", async ({ page }) => {
+  const { pane, backendId } = await openTerminal(page);
+  await outputSsh(page, backendId, "\u001b[?1049h\u001b[HALTERNATE_HISTORY");
+  await expect.poll(() => bufferText(pane)).toContain("ALTERNATE_HISTORY");
+  await selectText(pane, "ALTERNATE_HISTORY");
+  await shrinkTerminal(pane);
+  expect(await selection(pane)).toBe("");
+});
+
+test("pending height fits never revive invalidated selections", async ({ page }) => {
+  const { pane, backendId } = await openTerminal(page);
+  await outputSsh(page, backendId, "\r\nSTALE_SELECTION\r\n");
+  await expect.poll(() => bufferText(pane)).toContain("STALE_SELECTION");
+  for (const invalidate of ["clear", "input", "hide", "reconnect", "buffer"] as const) {
+    await selectText(pane, "STALE_SELECTION");
+    const before = await pane.evaluate(async (element, invalidate) => {
+      const terminal = (window as OperationsWindow).__operationsTerminals[element.getAttribute("data-session-id")!];
+      const runtime = (window as OperationsWindow).__operationsRuntimes[element.getAttribute("data-session-id")!];
+      const rows = terminal.rows;
+      (element as HTMLElement).style.maxHeight = `${element.getBoundingClientRect().height - 60}px`;
+      if (invalidate === "clear") terminal.clearSelection();
+      else if (invalidate === "input") terminal.input("x");
+      else if (invalidate === "hide") { runtime.setVisible(false); runtime.setVisible(true); }
+      else if (invalidate === "reconnect") runtime.reconnect(runtime.getSnapshot().host, runtime.getSnapshot().commonKeyPath);
+      else await new Promise<void>(resolve => terminal.write("\u001b[?1049hSTALE_SELECTION", resolve));
+      return rows;
+    }, invalidate);
+    await expect.poll(async () => (await terminalSize(pane)).rows).toBeLessThan(before);
+    expect(await selection(pane)).toBe("");
+  }
+  expect(await writes(page, backendId)).toBe("x");
+});
+
+test("fits that reflow columns do not reapply old selection coordinates", async ({ page }) => {
+  const { pane, backendId } = await openTerminal(page);
+  const cols = (await terminalSize(pane)).cols;
+  const longLine = "WIDTH_CHANGED_HISTORY" + "x".repeat(cols * 2 - 24);
+  await outputSsh(page, backendId, `\r\n${longLine}\r\n`);
+  await expect.poll(() => bufferText(pane)).toContain("WIDTH_CHANGED_HISTORY");
+  const wrappedLines = () => pane.evaluate(element => {
+    const buffer = (window as OperationsWindow).__operationsTerminals[element.getAttribute("data-session-id")!].buffer.active;
+    return Array.from({ length: buffer.length }, (_, row) => buffer.getLine(row)!.isWrapped).filter(Boolean).length;
+  });
+  const wrappedBefore = await wrappedLines();
+  expect(wrappedBefore).toBeGreaterThan(0);
+  await selectText(pane, "WIDTH_CHANGED_HISTORY");
+  const before = await shrinkTerminal(pane, true);
+  expect((await terminalSize(pane)).cols).toBeLessThan(before.cols);
+  expect(await wrappedLines()).toBeGreaterThan(wrappedBefore);
+  expect(await selection(pane)).toBe("");
 });
 
 test("font shortcuts apply only to their split terminal, clamp limits and reset without reconnecting", async ({ page }) => {
