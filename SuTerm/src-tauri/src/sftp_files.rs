@@ -155,6 +155,7 @@ pub struct Control {
     batch: Mutex<Option<Arc<Mutex<tree::Snapshot>>>>,
     batch_busy: AtomicBool,
     batch_cancelled: AtomicBool,
+    journal: Mutex<Option<Result<crate::sftp_journal::Context, String>>>,
 }
 impl Default for Control {
     fn default() -> Self {
@@ -174,6 +175,23 @@ impl Default for Control {
             batch: Mutex::new(None),
             batch_busy: AtomicBool::new(false),
             batch_cancelled: AtomicBool::new(false),
+            journal: Mutex::new(Some({
+                #[cfg(test)]
+                {
+                    crate::sftp_journal::Context::new(
+                        crate::sftp_journal::Store::isolated(),
+                        "test-job".into(),
+                        crate::sftp_journal::Target {
+                            port: 22,
+                            ..Default::default()
+                        },
+                    )
+                }
+                #[cfg(not(test))]
+                {
+                    Err("SFTP 可靠记录尚未初始化".into())
+                }
+            })),
         }
     }
 }
@@ -267,6 +285,21 @@ impl Control {
     pub(crate) fn invalidate(&self) {
         let _submission = self.submission.lock().unwrap_or_else(|e| e.into_inner());
         self.alive.store(false, Ordering::Release);
+        self.journal
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+    }
+    pub(crate) fn configure_journal(&self, context: Result<crate::sftp_journal::Context, String>) {
+        *self.journal.lock().unwrap() = Some(context);
+    }
+    fn journal(&self) -> Result<crate::sftp_journal::Context, String> {
+        self.journal
+            .lock()
+            .map_err(|_| "可靠记录状态不可用")?
+            .as_ref()
+            .ok_or("连接已结束")?
+            .clone()
     }
     fn check(&self) -> Result<(), String> {
         if self.alive.load(Ordering::Acquire) {
@@ -333,7 +366,7 @@ impl Control {
         }
         self.send(Command::Action(action))
     }
-    fn files(&self, files: Vec<Task>) -> Result<(), String> {
+    fn files(&self, mut files: Vec<Task>) -> Result<(), String> {
         let count = files.len();
         if count == 0 {
             return Ok(());
@@ -343,12 +376,40 @@ impl Control {
                 (n + count <= QUEUE_LIMIT).then_some(n + count)
             })
             .map_err(|_| "每条连接最多排队64个文件，请等待完成后再选择")?;
+        let prepare = (|| {
+            self.check()?;
+            let context = self.journal()?;
+            for task in &mut files {
+                task.start_journal(&context)?;
+            }
+            Ok::<_, String>(())
+        })();
+        if let Err(error) = prepare {
+            self.count.fetch_sub(count, Ordering::AcqRel);
+            for task in &mut files {
+                if let Some(ticket) = task.journal.as_mut() {
+                    let _ = ticket.finish("failed", "任务未提交，目标未修改", None);
+                }
+            }
+            self.invalidate();
+            return Err(error);
+        }
+        let mut tickets: Vec<_> = files.iter().filter_map(|t| t.journal.clone()).collect();
         let ids: Vec<_> = files.iter().map(|t| t.view.id.clone()).collect();
         self.known.lock().unwrap().extend(ids.iter().cloned());
         for task in &files {
             self.record(task.view.clone());
         }
         if let Err(error) = self.send(Command::Files(files)) {
+            let mut final_failed = false;
+            for ticket in &mut tickets {
+                final_failed |= ticket
+                    .finish("failed", "任务未提交，目标未修改", None)
+                    .is_err();
+            }
+            if final_failed {
+                self.invalidate();
+            }
             self.count.fetch_sub(count, Ordering::AcqRel);
             for id in &ids {
                 self.known.lock().unwrap().remove(id);
@@ -386,6 +447,9 @@ struct Task {
     local: Local,
     overwrite: bool,
     batch: Option<usize>,
+    batch_id: Option<String>,
+    source_label: Option<String>,
+    journal: Option<crate::sftp_journal::Ticket>,
 }
 impl Task {
     fn new(path: String, direction: &str, local: Local, total: Option<u64>) -> Self {
@@ -410,7 +474,47 @@ impl Task {
             local,
             overwrite: false,
             batch: None,
+            batch_id: None,
+            source_label: None,
+            journal: None,
         }
+    }
+    fn start_journal(&mut self, context: &crate::sftp_journal::Context) -> Result<(), String> {
+        let upload = self.view.direction == "upload";
+        let local = match &self.local {
+            Local::Download(p) => Some(p.display().to_string()),
+            Local::TreeUpload {
+                grant, relative, ..
+            }
+            | Local::TreeDownload {
+                grant, relative, ..
+            } => Some(grant.label.join(relative).display().to_string()),
+            _ => self.source_label.clone(),
+        };
+        self.journal = Some(context.begin_full(
+            &self.view.direction,
+            Some(&self.view.id),
+            self.batch_id.as_deref(),
+            if upload {
+                local.clone()
+            } else {
+                Some(self.view.path.clone())
+            },
+            if upload {
+                Some(self.view.path.clone())
+            } else {
+                local
+            },
+            self.overwrite,
+            Vec::new(),
+        )?);
+        Ok(())
+    }
+    fn phase(&mut self, phase: &str, temporary: Option<String>) -> Result<(), String> {
+        self.journal
+            .as_mut()
+            .ok_or("可靠记录缺失")?
+            .phase(phase, temporary)
     }
 }
 pub(crate) fn unique() -> String {
@@ -421,7 +525,16 @@ pub(crate) fn unique() -> String {
     }
     #[cfg(not(windows))]
     {
-        format!("{}-{:?}", std::process::id(), Instant::now())
+        static NEXT: AtomicUsize = AtomicUsize::new(1);
+        format!(
+            "{}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        )
     }
 }
 fn bounded_message(value: &mut String) {
@@ -477,6 +590,28 @@ fn update(job: &Job, task: &Task) {
             task: task.view.clone(),
         },
     );
+}
+fn finish_task_record(job: &Job, task: &mut Task) {
+    if let Some(ticket) = task.journal.as_mut() {
+        if let Err(error) = ticket.finish(
+            &task.view.state,
+            &task.view.message,
+            task.view.residual.clone(),
+        ) {
+            if task.view.state == "completed" {
+                task.view.state = "uncertain".into();
+            }
+            task.view.message = format!("{}；{error}", task.view.message);
+            job.cancel(crate::tool_jobs::EndReason::Failed, &error);
+        }
+    }
+}
+fn ensure_modification_allowed(job: &Job, control: &Control) -> Result<(), String> {
+    if job.cancelled() || !control.alive.load(Ordering::Acquire) {
+        Err("连接已停止，未执行新的目标修改".into())
+    } else {
+        Ok(())
+    }
 }
 
 pub fn windows_name(value: &str) -> Result<(), String> {
@@ -535,12 +670,26 @@ struct Actor<'a> {
     tree: Option<tree::Batch>,
 }
 impl Actor<'_> {
-    fn keep(&mut self, task: Task) {
+    fn cancel_requested(&self, task: &Task) -> bool {
+        self.job.cancelled()
+            || !self.control.alive.load(Ordering::Acquire)
+            || self.control.is_cancelled(&task.view.id)
+            || task.batch.is_some() && self.control.batch_cancelled.load(Ordering::Acquire)
+    }
+    fn keep(&mut self, mut task: Task) {
         if task.batch.is_some() {
             if let Some(batch) = &mut self.tree {
                 batch.finish(task);
+                if let Some(error) = batch.journal_failure() {
+                    self.job.cancel(crate::tool_jobs::EndReason::Failed, &error);
+                }
             }
             return;
+        }
+        finish_task_record(self.job, &mut task);
+        if task.view.message.contains("可靠记录") {
+            self.job
+                .cancel(crate::tool_jobs::EndReason::Failed, &task.view.message);
         }
         self.control.count.fetch_sub(1, Ordering::AcqRel);
         update(self.job, &task);
@@ -700,27 +849,53 @@ impl Actor<'_> {
                         })
                         .map_err(|_| "文件队列已满")?;
                     let mut task = self.history.remove(index).unwrap();
-                    if let Some(name) = name {
-                        if task.view.direction == "upload" {
-                            task.view.path =
-                                protocol::join(protocol::parent(&task.view.path), &name)?;
-                            task.view.name = name;
-                        } else {
-                            windows_name(&name)?;
-                            match &mut task.local {
-                                Local::Download(path) => {
-                                    *path = path.parent().ok_or("本地目录不可用")?.join(name);
-                                    task.view.destination_label = Some(path.display().to_string());
+                    let old_view = task.view.clone();
+                    let old_overwrite = task.overwrite;
+                    let old_journal = task.journal.clone();
+                    let old_destination = match &task.local {
+                        Local::Download(p) => Some(p.clone()),
+                        _ => None,
+                    };
+                    let prepared = (|| -> Result<(), String> {
+                        if let Some(name) = name {
+                            if task.view.direction == "upload" {
+                                task.view.path =
+                                    protocol::join(protocol::parent(&task.view.path), &name)?;
+                                task.view.name = name;
+                            } else {
+                                windows_name(&name)?;
+                                match &mut task.local {
+                                    Local::Download(path) => {
+                                        *path = path.parent().ok_or("本地目录不可用")?.join(name);
+                                        task.view.destination_label =
+                                            Some(path.display().to_string());
+                                    }
+                                    _ => return Err("请使用系统另存为选择新的本地目标".into()),
                                 }
-                                _ => return Err("请使用系统另存为选择新的本地目标".into()),
                             }
                         }
+                        task.overwrite = overwrite;
+                        task.view.state = "queued".into();
+                        task.view.bytes = 0;
+                        task.view.message.clear();
+                        task.view.residual = None;
+                        task.start_journal(&self.control.journal()?)?;
+                        Ok(())
+                    })();
+                    if let Err(error) = prepared {
+                        task.view = old_view;
+                        task.overwrite = old_overwrite;
+                        task.journal = old_journal;
+                        if let Some(path) = old_destination {
+                            task.local = Local::Download(path);
+                        }
+                        self.control.count.fetch_sub(1, Ordering::AcqRel);
+                        self.history.insert(index, task);
+                        if error.contains("可靠记录") {
+                            self.job.cancel(crate::tool_jobs::EndReason::Failed, &error);
+                        }
+                        return Err(error);
                     }
-                    task.overwrite = overwrite;
-                    task.view.state = "queued".into();
-                    task.view.bytes = 0;
-                    task.view.message.clear();
-                    task.view.residual = None;
                     self.control.cancelled.lock().unwrap().remove(&task.view.id);
                     update(self.job, &task);
                     self.queue.push_back(task);
@@ -780,6 +955,53 @@ impl Actor<'_> {
                         return Ok(());
                     }
                 };
+                let prepared = (|| {
+                    let mut ticket = self.control.journal()?.begin(
+                        if operation == "remove" && directory {
+                            "rmdir"
+                        } else {
+                            operation
+                        },
+                        None,
+                        None,
+                        Some(path.clone()),
+                        target.clone(),
+                    )?;
+                    if let Err(error) = ticket.phase("mutationIntent", None) {
+                        if ticket
+                            .finish("failed", "操作未派发，目标未修改", None)
+                            .is_err()
+                        {
+                            self.job.cancel(crate::tool_jobs::EndReason::Failed, &error);
+                        }
+                        return Err(error);
+                    }
+                    if let Err(error) = ensure_modification_allowed(self.job, &self.control) {
+                        let _ = ticket.finish("cancelled", &error, None);
+                        return Err(error);
+                    }
+                    Ok::<_, String>(ticket)
+                })();
+                let mut ticket = match prepared {
+                    Ok(ticket) => ticket,
+                    Err(message) => {
+                        let record_failure = message.contains("可靠记录");
+                        emit(
+                            self.job,
+                            Event::Operation {
+                                request_id,
+                                path,
+                                outcome: "failed".into(),
+                                message: message.clone(),
+                            },
+                        );
+                        if record_failure {
+                            self.job
+                                .cancel(crate::tool_jobs::EndReason::Failed, &message);
+                        }
+                        return Ok(());
+                    }
+                };
                 let result = if operation == "mkdir" {
                     self.protocol.mkdir(&path)
                 } else if let Some(target) = target {
@@ -787,21 +1009,35 @@ impl Actor<'_> {
                 } else {
                     self.protocol.remove(&path, directory)
                 };
-                let outcome = if result.is_ok() {
+                let mut outcome = if result.is_ok() {
                     "completed"
                 } else if self.protocol.broken {
                     "uncertain"
                 } else {
                     "failed"
                 };
+                let mut journal_error = None;
+                if let Err(error) = ticket.finish(
+                    outcome,
+                    result
+                        .as_ref()
+                        .err()
+                        .map(String::as_str)
+                        .unwrap_or("操作完成"),
+                    None,
+                ) {
+                    outcome = "uncertain";
+                    self.job.cancel(crate::tool_jobs::EndReason::Failed, &error);
+                    journal_error = Some(error);
+                }
                 emit(
                     self.job,
                     Event::Operation {
                         request_id,
                         path,
                         outcome: outcome.into(),
-                        message: result
-                            .err()
+                        message: journal_error
+                            .or_else(|| result.err())
                             .unwrap_or_else(|| "操作完成，请刷新目录".into()),
                     },
                 );
@@ -862,6 +1098,7 @@ impl Actor<'_> {
                     &format!(".suterm-upload-{suffix}.part"),
                 )?;
                 task.view.residual = Some(part.clone());
+                task.phase("temporaryIntent", Some(part.clone()))?;
                 let handle = match self.protocol.open(&part, true) {
                     Ok(handle) => handle,
                     Err(error) => {
@@ -891,8 +1128,14 @@ impl Actor<'_> {
                         {
                             return Err("远端源文件在扫描后已改变".into());
                         }
-                        let (file, temporary) =
-                            grant.temporary(relative).map_err(|e| e.to_string())?;
+                        let grant = grant.clone();
+                        let relative = relative.clone();
+                        let (file, temporary) = grant
+                            .temporary_recorded(&relative, |candidate| {
+                                task.phase("temporaryIntent", Some(candidate.into()))
+                                    .map_err(std::io::Error::other)
+                            })
+                            .map_err(|e| e.to_string())?;
                         (file, None, Some(temporary))
                     }
                     Local::Download(destination) => {
@@ -910,12 +1153,20 @@ impl Actor<'_> {
                                 return Err("不覆盖本地目录或链接".into());
                             }
                         }
-                        let temporary = tempfile::NamedTempFile::new_in(
-                            destination.parent().ok_or("本地目标目录不可用")?,
-                        )
-                        .map_err(|e| e.to_string())?;
-                        let file = temporary.reopen().map_err(|e| e.to_string())?;
-                        (file, Some(temporary.into_temp_path()), None)
+                        let candidate = destination
+                            .parent()
+                            .ok_or("本地目标目录不可用")?
+                            .join(format!(".suterm-download-{}.part", unique()));
+                        task.phase("temporaryIntent", Some(candidate.display().to_string()))?;
+                        let file = std::fs::OpenOptions::new()
+                            .read(true)
+                            .write(true)
+                            .create_new(true)
+                            .open(&candidate)
+                            .map_err(|e| e.to_string())?;
+                        let temporary = tempfile::TempPath::try_from_path(candidate)
+                            .map_err(|e| e.to_string())?;
+                        (file, Some(temporary), None)
                     }
                     Local::Invalid(message) => return Err(message.clone()),
                     _ => return Err("本地目标不可用".into()),
@@ -961,6 +1212,12 @@ impl Actor<'_> {
     }
     fn cleanup(&mut self, active: &mut Active) {
         active.file.take();
+        if let Some(pending) = active.temporary.take() {
+            let path = pending.display().to_string();
+            if pending.close().is_err() {
+                active.task.view.residual = Some(path);
+            }
+        }
         if let Some(mut temporary) = active.anchored_temporary.take() {
             if let Some(residual) = temporary.cleanup() {
                 active.task.view.residual = Some(residual);
@@ -986,6 +1243,9 @@ impl Actor<'_> {
         }
     }
     fn step(&mut self) {
+        if self.job.cancelled() || !self.control.alive.load(Ordering::Acquire) {
+            return;
+        }
         if self.active.is_none() {
             if let Some(mut task) = self.queue.pop_front() {
                 if self.control.is_cancelled(&task.view.id) {
@@ -1096,23 +1356,35 @@ impl Actor<'_> {
             }
             // Cancellation may arrive during the final READ/CLOSE roundtrip.
             // No final path has been changed yet, so stop before publication.
-            if self.control.is_cancelled(&active.task.view.id)
-                || self.job.cancelled()
-                || active.task.batch.is_some()
-                    && self.control.batch_cancelled.load(Ordering::Acquire)
-            {
+            if self.cancel_requested(&active.task) {
                 active.task.view.state = "cancelled".into();
                 self.cleanup(&mut active);
                 return Ok(true);
             }
             if upload {
+                active.task.phase("publishIntent", None)?;
+                if self.cancel_requested(&active.task) {
+                    active.task.view.state = "cancelled".into();
+                    self.cleanup(&mut active);
+                    return Ok(true);
+                }
                 let part = active.part.as_ref().unwrap();
                 active.publishing = true;
                 self.protocol
                     .rename(part, &active.task.view.path, active.task.overwrite, true)?;
-                active.publishing = false;
                 // Publication has succeeded. A cleanup failure cannot undo success.
                 active.task.view.state = "completed".into();
+                active
+                    .task
+                    .journal
+                    .as_mut()
+                    .ok_or("可靠记录缺失")?
+                    .published(if active.task.overwrite {
+                        None
+                    } else {
+                        Some(part.clone())
+                    })?;
+                active.publishing = false;
                 if !active.task.overwrite && self.protocol.remove(part, false).is_err() {
                     active.task.view.residual = Some(part.clone());
                     active.task.view.message = "文件已发布，但临时链接清理失败".into();
@@ -1125,15 +1397,18 @@ impl Actor<'_> {
                     .unwrap()
                     .flush()
                     .map_err(|e| e.to_string())?;
-                if self.control.is_cancelled(&active.task.view.id)
-                    || self.job.cancelled()
-                    || active.task.batch.is_some()
-                        && self.control.batch_cancelled.load(Ordering::Acquire)
-                {
+                if self.cancel_requested(&active.task) {
                     active.task.view.state = "cancelled".into();
                     self.cleanup(&mut active);
                     return Ok(true);
                 }
+                active.task.phase("publishIntent", None)?;
+                if self.cancel_requested(&active.task) {
+                    active.task.view.state = "cancelled".into();
+                    self.cleanup(&mut active);
+                    return Ok(true);
+                }
+                active.publishing = true;
                 if let Some(temporary) = active.anchored_temporary.as_mut() {
                     temporary.publish().map_err(|e| e.to_string())?;
                     active.file.take();
@@ -1150,9 +1425,24 @@ impl Actor<'_> {
                     } else {
                         temporary.persist_noclobber(destination)
                     };
-                    published.map_err(|e| e.to_string())?;
+                    if let Err(error) = published {
+                        let message = error.to_string();
+                        let pending = error.path;
+                        let label = pending.display().to_string();
+                        if pending.close().is_err() {
+                            active.task.view.residual = Some(label);
+                        }
+                        return Err(message);
+                    }
                 }
                 active.task.view.state = "completed".into();
+                active
+                    .task
+                    .journal
+                    .as_mut()
+                    .ok_or("可靠记录缺失")?
+                    .published(None)?;
+                active.publishing = false;
             }
             Ok(true)
         })();
@@ -1160,14 +1450,15 @@ impl Actor<'_> {
             Ok(false) => self.active = Some(active),
             Ok(true) => self.keep(active.task),
             Err(message) => {
-                let publishing = active.publishing;
-                active.task.view.state = if self.protocol.broken && publishing {
-                    "uncertain"
-                } else {
-                    "failed"
+                if message.contains("可靠记录") {
+                    self.job
+                        .cancel(crate::tool_jobs::EndReason::Failed, &message);
                 }
-                .into();
-                active.task.view.message = if self.protocol.broken && publishing {
+                let publishing = active.publishing;
+                let uncertain =
+                    publishing && (self.protocol.broken || message.contains("可靠记录"));
+                active.task.view.state = if uncertain { "uncertain" } else { "failed" }.into();
+                active.task.view.message = if uncertain {
                     format!("发布结果未确定，请刷新并人工核实：{message}")
                 } else {
                     message
@@ -1202,6 +1493,7 @@ impl Drop for Accepted<'_> {
                 for mut task in tasks {
                     task.view.state = "paused".into();
                     task.view.message = "连接已停止，未开始；请重新连接并重新选择文件".into();
+                    finish_task_record(self.job, &mut task);
                     update(self.job, &task);
                 }
             }
@@ -1249,7 +1541,8 @@ pub(crate) fn run(job: &Arc<Job>, input: File, output: File) -> Result<(), Strin
         },
     );
     job.emit(ToolEvent::Ready {});
-    while !job.cancelled() && !actor.protocol.broken {
+    while !job.cancelled() && !actor.protocol.broken && actor.control.alive.load(Ordering::Acquire)
+    {
         let command = if actor.active.is_some() || !actor.queue.is_empty() || actor.tree.is_some() {
             receiver.try_recv().ok()
         } else {
@@ -1349,6 +1642,7 @@ pub(crate) fn run(job: &Arc<Job>, input: File, output: File) -> Result<(), Strin
     for mut task in actor.queue.drain(..) {
         task.view.state = "paused".into();
         task.view.message = "连接已停止，未开始；请重新连接并显式选择/重试".into();
+        finish_task_record(job, &mut task);
         update(job, &task);
     }
     // Files accepted while a request was blocked still receive a visible final
@@ -1424,7 +1718,9 @@ pub async fn sftp_upload(
                 }
                 Err(e) => (Local::Invalid(e.to_string()), None),
             };
-            tasks.push(Task::new(remote, "upload", local, size));
+            let mut task = Task::new(remote, "upload", local, size);
+            task.source_label = Some(path.display().to_string());
+            tasks.push(task);
         }
         selection.0.files(tasks)
     })
@@ -1513,6 +1809,121 @@ pub async fn sftp_download_retry(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stopped_actor_never_begins_an_ordinary_queued_file() {
+        let c = Arc::new(Control::default());
+        let j = Job::sftp_for_test(c.clone());
+        let mut a = idle_actor(&j, c);
+        a.queue.push_back(Task::new(
+            "/must-not-create".into(),
+            "upload",
+            Local::Invalid("fixture".into()),
+            None,
+        ));
+        j.cancel(crate::tool_jobs::EndReason::Failed, "可靠记录失败");
+        a.step();
+        assert_eq!(a.queue.len(), 1);
+        assert!(a.active.is_none());
+    }
+    fn idle_actor<'a>(job: &'a Arc<Job>, control: Arc<Control>) -> Actor<'a> {
+        let mut input = tempfile::tempfile().unwrap();
+        input.write_all(&[0, 0, 0, 5, 2, 0, 0, 0, 3]).unwrap();
+        input.seek(SeekFrom::Start(0)).unwrap();
+        let protocol = Protocol::new(input, tempfile::tempfile().unwrap(), job.clone()).unwrap();
+        Actor {
+            job,
+            control,
+            protocol,
+            listing: None,
+            queue: VecDeque::new(),
+            history: VecDeque::new(),
+            active: None,
+            tree: None,
+        }
+    }
+    #[test]
+    fn retry_record_failure_rolls_back_queue_and_original_residual() {
+        let control = Arc::new(Control::default());
+        let context = control.journal().unwrap();
+        let job = Job::sftp_for_test(control.clone());
+        let mut actor = idle_actor(&job, control.clone());
+        let mut task = Task::new(
+            "/original".into(),
+            "upload",
+            Local::Invalid("fixture".into()),
+            None,
+        );
+        task.view.state = "failed".into();
+        task.view.residual = Some("/old-part".into());
+        task.start_journal(&context).unwrap();
+        task.journal
+            .as_mut()
+            .unwrap()
+            .finish("failed", "cleanup denied", task.view.residual.clone())
+            .unwrap();
+        let id = task.view.id.clone();
+        actor.history.push_back(task);
+        let mut queued = Task::new(
+            "/queued-after-retry".into(),
+            "upload",
+            Local::Invalid("fixture".into()),
+            None,
+        );
+        queued.start_journal(&context).unwrap();
+        actor.queue.push_back(queued);
+        control.count.fetch_add(1, Ordering::AcqRel);
+        context.store.inject_failure("accepted");
+        assert!(actor
+            .action(Action::Retry {
+                task_id: id.clone(),
+                name: Some("renamed".into()),
+                overwrite: true
+            })
+            .is_err());
+        assert_eq!(control.count.load(Ordering::Acquire), 1);
+        assert_eq!(actor.queue.len(), 1);
+        assert!(job.cancelled());
+        actor.step();
+        assert_eq!(actor.queue.len(), 1);
+        assert_eq!(actor.history[0].view.path, "/original");
+        assert_eq!(actor.history[0].view.residual.as_deref(), Some("/old-part"));
+        let records = context.store.page(0, false).unwrap().records;
+        assert_eq!(records.len(), 2);
+        assert!(records
+            .iter()
+            .any(|r| r.residual.as_deref() == Some("/old-part")));
+        assert!(!actor.history[0].overwrite);
+    }
+    #[test]
+    fn metadata_record_rejection_has_immediate_request_outcome() {
+        let control = Arc::new(Control::default());
+        let context = control.journal().unwrap();
+        let job = Job::sftp_for_test(control.clone());
+        let mut actor = idle_actor(&job, control.clone());
+        let mut queued = Task::new(
+            "/queued-after-metadata".into(),
+            "upload",
+            Local::Invalid("fixture".into()),
+            None,
+        );
+        queued.start_journal(&context).unwrap();
+        actor.queue.push_back(queued);
+        context.store.inject_failure("accepted");
+        actor
+            .action(Action::Mkdir {
+                request_id: "no-dispatch".into(),
+                path: "/unmodified".into(),
+            })
+            .unwrap();
+        assert!(control
+            .page(0)
+            .operations
+            .iter()
+            .any(|r| r.request_id == "no-dispatch" && r.outcome == "failed"));
+        assert!(job.cancelled());
+        actor.step();
+        assert_eq!(actor.queue.len(), 1);
+    }
     #[test]
     fn local_names_never_become_drive_ads_or_devices() {
         for name in [
@@ -1778,6 +2189,7 @@ mod tests {
                 timeout_ms: None,
                 output_budget: 1024 * 1024,
                 sftp: true,
+                sftp_target: None,
             };
             jobs.start_internal(
                 request,
@@ -1829,6 +2241,8 @@ mod tests {
             let mut stale_rejected = false;
             let mut observed_backpressure = false;
             let mut retried_download = false;
+            let mut download_cleanup_cancelled = false;
+            let mut download_guard: Option<File> = None;
             while began.elapsed() < Duration::from_secs(150) && !finished {
                 if let Some((bytes, waiting)) = jobs.sftp_credit(&case.job_id) {
                     assert!(bytes <= 256 * 1024);
@@ -1919,6 +2333,12 @@ mod tests {
                         ready = true;
                         assert_eq!(path, case.remote_directory);
                         let control = jobs.sftp_control(&case.job_id).unwrap();
+                        if case.scenario == "journal-publish-failure" {
+                            jobs.journal().unwrap().inject_failure("cleanupIntent");
+                        }
+                        if case.scenario == "journal-intent-failure" {
+                            jobs.journal().unwrap().inject_failure("temporaryIntent");
+                        }
                         if case.scenario == "idle-eof" {
                             continue;
                         }
@@ -2001,8 +2421,12 @@ mod tests {
                             let download_fault = case.scenario == "malformed-data-length"
                                 || case.scenario == "trailing-attrs"
                                 || case.scenario.starts_with("malformed-attrs-")
-                                || ["truncated-download", "download-retry"]
-                                    .contains(&case.scenario.as_str());
+                                || [
+                                    "truncated-download",
+                                    "download-retry",
+                                    "download-cleanup-residual",
+                                ]
+                                .contains(&case.scenario.as_str());
                             if case.scenario != "no-posix"
                                 && !case.scenario.starts_with("lstat-")
                                 && !download_fault
@@ -2014,6 +2438,17 @@ mod tests {
                                     Local::Upload(File::open(&case.expected_payload_file).unwrap()),
                                     false,
                                 );
+                                if case.scenario.starts_with("journal-") {
+                                    add(
+                                        "not-started",
+                                        "/checkpoint/not-started.bin",
+                                        "upload",
+                                        Local::Upload(
+                                            File::open(&case.expected_payload_file).unwrap(),
+                                        ),
+                                        false,
+                                    );
+                                }
                             }
                             if normal
                                 || case.scenario == "no-posix"
@@ -2044,7 +2479,23 @@ mod tests {
                                     replace,
                                 );
                             }
-                            control.files(tasks).unwrap();
+                            if let Err(error) = control.files(tasks) {
+                                assert!(
+                                    (case.scenario.starts_with("malformed-")
+                                        || case.scenario.starts_with("trailing-")
+                                        || [
+                                            "wrong-id",
+                                            "server-eof",
+                                            "oversize-frame",
+                                            "short-frame",
+                                            "no-response"
+                                        ]
+                                        .contains(&case.scenario.as_str()))
+                                        && error.contains("连接已结束"),
+                                    "unexpected submission failure in {}: {error}",
+                                    case.scenario
+                                );
+                            }
                             if normal {
                                 control
                                     .action(Action::Mkdir {
@@ -2184,6 +2635,37 @@ mod tests {
                         event: Event::Transfer { task },
                         ..
                     } => {
+                        if case.scenario == "download-cleanup-residual"
+                            && task.direction == "download"
+                            && task.bytes >= 65536
+                            && !download_cleanup_cancelled
+                        {
+                            for entry in std::fs::read_dir(&case.local_directory).unwrap() {
+                                let path = entry.unwrap().path();
+                                if path
+                                    .file_name()
+                                    .and_then(|v| v.to_str())
+                                    .is_some_and(|v| v.starts_with(".suterm-download-"))
+                                {
+                                    use std::os::windows::fs::OpenOptionsExt;
+                                    download_guard = Some(
+                                        std::fs::OpenOptions::new()
+                                            .read(true)
+                                            .share_mode(3)
+                                            .open(&path)
+                                            .unwrap(),
+                                    );
+                                    jobs.sftp_control(&case.job_id)
+                                        .unwrap()
+                                        .action(Action::Cancel {
+                                            task_id: task.id.clone(),
+                                        })
+                                        .unwrap();
+                                    download_cleanup_cancelled = true;
+                                    break;
+                                }
+                            }
+                        }
                         if case.scenario == "download-retry"
                             && task.state == "failed"
                             && !retried_download
@@ -2233,12 +2715,16 @@ mod tests {
                             && task.direction == "upload"
                             && !cancelled_task
                         {
-                            jobs.sftp_control(&case.job_id)
-                                .unwrap()
-                                .action(Action::Cancel {
-                                    task_id: task.id.clone(),
-                                })
-                                .unwrap();
+                            let control = jobs.sftp_control(&case.job_id).unwrap();
+                            if case.scenario == "invalidate-close" {
+                                control.invalidate();
+                            } else {
+                                control
+                                    .action(Action::Cancel {
+                                        task_id: task.id.clone(),
+                                    })
+                                    .unwrap();
+                            }
                             cancelled_task = true;
                         }
                         if ["completed", "cancelled", "failed", "uncertain", "paused"]
@@ -2313,8 +2799,13 @@ mod tests {
                     && final_tasks.len() == ids.len()
                 {
                     let expected = match case.scenario.as_str() {
-                        "lost-link-ack" | "drop-before-link" => "uncertain",
-                        "cancel-write" | "cancel-close" => "cancelled",
+                        "lost-link-ack" | "drop-before-link" | "journal-publish-failure" => {
+                            "uncertain"
+                        }
+                        "cancel-write"
+                        | "cancel-close"
+                        | "invalidate-close"
+                        | "download-cleanup-residual" => "cancelled",
                         "download-retry" => "completed",
                         _ => "failed",
                     };
@@ -2332,6 +2823,33 @@ mod tests {
                 "owned SFTP process/thread did not clean up"
             );
             assert!(finished, "{} did not finish", case.scenario);
+            if case.scenario == "download-cleanup-residual" {
+                assert!(download_cleanup_cancelled);
+                assert!(download_guard.is_some());
+                let residual = final_tasks
+                    .values()
+                    .find_map(|t| t.residual.as_ref())
+                    .expect("ordinary download cleanup failure lost its path");
+                assert!(PathBuf::from(residual).is_file());
+                assert!(!case.local_directory.join("payload.bin").exists());
+                assert!(jobs
+                    .journal()
+                    .unwrap()
+                    .page(0, false)
+                    .unwrap()
+                    .records
+                    .iter()
+                    .any(|r| r.residual.as_deref() == Some(residual.as_str())
+                        && r.state == "cancelled"));
+            }
+            if case.scenario.starts_with("journal-") {
+                let records = jobs.journal().unwrap().page(0, false).unwrap().records;
+                assert!(records.iter().all(|r| !r.active));
+                assert!(records.iter().any(|r| r.destination.as_deref()
+                    == Some("/checkpoint/not-started.bin")
+                    && r.state == "paused"));
+                assert!(final_tasks.values().any(|t| t.message.contains("可靠记录")));
+            }
             if mutation || case.scenario == "lost-link-ack" {
                 let mut cursor = 0;
                 let mut retained = false;
@@ -2433,6 +2951,7 @@ mod tests {
                     timeout_ms: None,
                     output_budget: 1024 * 1024,
                     sftp: true,
+                    sftp_target: None,
                 },
                 Arc::new(move |event| sender.send(event).is_ok()),
                 Some(ConnectionFiles {
@@ -2499,6 +3018,12 @@ mod tests {
                 }
                 let control = jobs.sftp_batch_control(&case.job_id).unwrap();
                 if phase == 0 {
+                    if case.scenario == "tree-journal-intent-failure" {
+                        jobs.journal().unwrap().inject_failure("temporaryIntent");
+                    }
+                    if case.scenario == "tree-journal-publish-failure" {
+                        jobs.journal().unwrap().inject_failure("cleanupIntent");
+                    }
                     let upload = matches!(
                         case.scenario.as_str(),
                         "tree-roundtrip"
@@ -2507,6 +3032,8 @@ mod tests {
                             | "tree-uncertain"
                             | "tree-open-ack-lost"
                             | "tree-close-denied"
+                            | "tree-journal-intent-failure"
+                            | "tree-journal-publish-failure"
                     );
                     let batch = if upload {
                         let mut roots = vec![case.local_directory.join("sourceA")];
@@ -2740,13 +3267,32 @@ mod tests {
                     "tree-conflicts" | "tree-invalid-utf8" | "tree-permission"
                     | "tree-source-change" => "partial",
                     "tree-cancel-scan" | "tree-cancel-write" | "tree-cancel-close" => "cancelled",
-                    "tree-uncertain" => "uncertain",
-                    "tree-open-ack-lost" | "tree-local-cleanup-residual" | "tree-close-denied" => {
-                        "paused"
-                    }
+                    "tree-uncertain" | "tree-journal-publish-failure" => "uncertain",
+                    "tree-open-ack-lost"
+                    | "tree-local-cleanup-residual"
+                    | "tree-close-denied"
+                    | "tree-journal-intent-failure" => "paused",
                     _ => "completed",
                 };
                 assert_eq!(view.state, expected, "{}: {}", case.scenario, view.message);
+                if case.scenario == "tree-permission" && view.direction == "download" {
+                    let store = jobs.journal().unwrap();
+                    let mut cursor = 0;
+                    let mut found = false;
+                    loop {
+                        let page = store.page(cursor, false).unwrap();
+                        found |= page.records.iter().any(|r| {
+                            r.source.as_deref() == Some("/checkpoint/treeA/scan-denied")
+                                && r.state == "failed"
+                        });
+                        if let Some(next) = page.next {
+                            cursor = next;
+                        } else {
+                            break;
+                        }
+                    }
+                    assert!(found, "scan permission failure lost its exact durable path");
+                }
                 if expected == "cancelled" {
                     assert!(cancelled);
                 }

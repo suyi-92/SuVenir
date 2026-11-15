@@ -175,6 +175,13 @@ impl Grant {
         parent.dir.symlink_metadata(name)
     }
     pub fn create_directory(&self, relative: &str) -> io::Result<()> {
+        self.create_directory_recorded(relative, |_| Ok(()))
+    }
+    pub fn create_directory_recorded(
+        &self,
+        relative: &str,
+        record: impl FnOnce(&str) -> io::Result<()>,
+    ) -> io::Result<()> {
         let (parent, name) = self.parent(relative)?;
         match parent.dir.symlink_metadata(&name) {
             Ok(meta) if linked(&meta) => return Err(denied("目标父链包含链接或重解析点")),
@@ -185,7 +192,10 @@ impl Grant {
                 ))
             }
             Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => parent.dir.create_dir(&name)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                record(&self.label.join(relative).display().to_string())?;
+                parent.dir.create_dir(&name)?;
+            }
             Err(e) => return Err(e),
         }
         self.directory(relative)?;
@@ -212,7 +222,15 @@ impl Grant {
         drop(file);
         Ok(())
     }
+    #[cfg(test)]
     pub fn temporary(&self, relative: &str) -> io::Result<(File, Temporary)> {
+        self.temporary_recorded(relative, |_| Ok(()))
+    }
+    pub fn temporary_recorded(
+        &self,
+        relative: &str,
+        mut record: impl FnMut(&str) -> io::Result<()>,
+    ) -> io::Result<(File, Temporary)> {
         let (parent, name) = self.parent(relative)?;
         match parent.dir.symlink_metadata(&name) {
             Ok(meta) if linked(&meta) => return Err(denied("目标包含链接或重解析点")),
@@ -227,6 +245,15 @@ impl Grant {
         }
         for _ in 0..8 {
             let part = format!(".suterm-download-{}.part", super::sftp_files::unique());
+            #[cfg(windows)]
+            let candidate = {
+                use std::os::windows::ffi::OsStringExt;
+                let dir = parent.dir.try_clone()?.into_std_file();
+                PathBuf::from(std::ffi::OsString::from_wide(&final_path(&dir)?)).join(&part)
+            };
+            #[cfg(not(windows))]
+            let candidate = self.label.join(relative).parent().unwrap().join(&part);
+            record(&candidate.display().to_string())?;
             let mut options = OpenOptions::new();
             options
                 .read(true)

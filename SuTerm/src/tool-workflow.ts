@@ -8,7 +8,7 @@ import type {LinuxMonitorSnapshot} from './linux-monitor-runtime';
 
 export type ToolKind='sftp'|'monitor'|'forward'|'check';
 export const toolNames:Record<ToolKind,string>={sftp:'SFTP 文件管理',monitor:'Linux 主机监控',forward:'端口转发',check:'工具连接检查'};
-export interface ToolTarget {hostId?:string;jobId?:string;ruleId?:string;}
+export interface ToolTarget {hostId?:string;jobId?:string;ruleId?:string;history?:boolean;}
 export interface ToolRequest extends ToolTarget,DialogActivationOptions {serial:number;fromHub:boolean;}
 export interface ToolRecord {id:string;kind:ToolKind;hostId:string;jobId?:string;ruleId?:string;title:string;target:string;status:string;summary:string;active:boolean;attention:boolean;}
 const jobStates={starting:'连接中',running:'运行中',cancelling:'正在清理',finished:'已结束'};

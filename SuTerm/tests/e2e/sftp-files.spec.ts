@@ -100,7 +100,7 @@ async function setBatch(page: Page, jobId: string, value: any, entries: any[] = 
 
 test("SFTP waits for negotiation, passes raw special paths and keeps polling while hidden", async ({ page }) => {
   await seed(page); const id = await connect(page);
-  expect((await sshCalls(page, "tool_start")).at(-1)!.args.request).toMatchObject({ sftp: true, command: "", forward: null, timeoutMs: null });
+  expect((await sshCalls(page, "tool_start")).at(-1)!.args.request).toMatchObject({ sftp: true, sftpTarget: { hostId: first.id, label: first.name }, command: "", forward: null, timeoutMs: null });
   await expect(dialog(page).getByText("正在连接", { exact: true })).toBeVisible();
   await expect(dialog(page).getByRole("button", { name: "上传文件", exact: true })).toBeDisabled();
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);

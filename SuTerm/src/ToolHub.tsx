@@ -3,7 +3,7 @@ import {Badge,Button,Dialog,Notice,type DialogHandle} from '@mono-ui/core';
 import {toolNames,type ToolKind,type ToolRecord} from './tool-workflow';
 import './tool-hub.css';
 
-export function ToolHub({open,onOpenChange,dialogRef,records,error,onOpen}:{open:boolean;onOpenChange:(open:boolean)=>void;dialogRef:Ref<DialogHandle>;records:readonly ToolRecord[];error:string;onOpen:(kind:ToolKind,record?:ToolRecord)=>void}){
+export function ToolHub({open,onOpenChange,dialogRef,records,error,onOpen,onSftpHistory}:{open:boolean;onOpenChange:(open:boolean)=>void;dialogRef:Ref<DialogHandle>;records:readonly ToolRecord[];error:string;onOpen:(kind:ToolKind,record?:ToolRecord)=>void;onSftpHistory:()=>void}){
  const [history,setHistory]=useState(false);
  const active=records.filter(record=>record.active).length,attention=records.filter(record=>record.attention).length;
  const visible=records.filter(record=>history||record.active||record.attention);
@@ -12,6 +12,7 @@ export function ToolHub({open,onOpenChange,dialogRef,records,error,onOpen}:{open
    <div className="tool-hub-shortcuts" role="group" aria-label="打开工具">{(Object.keys(toolNames) as ToolKind[]).map(kind=><Button key={kind} onClick={()=>onOpen(kind)}>{toolNames[kind]}</Button>)}</div>
    <p role="status">{active} 项活动工具 · {attention} 项需关注工具</p>
    <p className="ssh-hint">每个工具连接或作业计一次，两项计数可重叠。文件排队和目录批次另列；此处数量不代表后台配额占用。</p>
+   <div className="tool-hub-shortcuts"><Button size="sm" variant="secondary" onClick={onSftpHistory}>查看 SFTP 持久历史</Button></div>
    {error&&<Notice tone="warning">{error}</Notice>}
    <Button size="sm" variant="ghost" aria-expanded={history} onClick={()=>setHistory(value=>!value)}>{history?'收起已保留的结束记录':'查看已保留的结束记录'}</Button>
    <div className="tool-hub-records ui-scroll-area" role="region" aria-label="后台工具记录" tabIndex={0}>

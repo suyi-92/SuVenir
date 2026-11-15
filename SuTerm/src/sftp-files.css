@@ -46,6 +46,15 @@
 .sftp-confirm p { margin: 0; }
 .sftp-confirm-items { max-height: 25vh; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 .sftp-diagnostic { max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+.sftp-history { display: grid; gap: 10px; min-width: 0; }
+.sftp-history h3 { margin: 0; font-size: 14px; }
+.sftp-history-scroll { max-height: min(48vh, max(120px, calc(100dvh - 420px))); overflow: auto; min-width: 0; }
+.sftp-history-scroll > ul { display: grid; gap: 10px; padding: 0; margin: 0; list-style: none; }
+.sftp-history-path { display: grid; gap: 4px; min-width: 0; }
+.sftp-history-path-value { max-height: 72px; overflow: auto; min-width: 0; }
+.sftp-history-path-value p { margin: 0; }
+.sftp-history-error, .sftp-history-issues { display: grid; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.sftp-history-issues ul { margin: 0; padding-inline-start: 20px; }
 @media (max-width: 640px) {
   .sftp-table th, .sftp-table td { padding: 6px 4px; }
   .sftp-table col:nth-child(1) { width: 34px; }

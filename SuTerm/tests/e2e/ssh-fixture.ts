@@ -74,6 +74,7 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
             channels.set(args.request.jobId, { id: onEvent.id, index: 0, sequence: 0 });
             emit(args.request.jobId, { type: "started", pid: 12345 });
           }
+          if (command === "sftp_history") return { records: [], next: null, issues: [] };
           if (command === "tool_cancel" && !controls.holdToolCancel) {
             emit(args.jobId, { type: "finished", reason: "cancelled", exitCode: 1, message: "工具作业已取消" });
           }

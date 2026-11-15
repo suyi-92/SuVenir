@@ -16,6 +16,27 @@ test('one global entry keeps first use unselected and contextual opens capture o
  await page.getByRole('button',{name:'应用设置',exact:true}).click();await expect(page.getByRole('menuitem',{name:'SFTP 文件管理',exact:true})).toHaveCount(0);await page.keyboard.press('Escape');
 });
 
+test('the fixed SFTP history entry opens durable evidence with zero activity and ordinary shortcuts preserve the last view',async({page})=>{
+ await seed(page);await page.getByRole('button',{name:'工具与后台',exact:true}).click();const hub=tool(page,'工具与后台');
+ await expect(hub).toContainText('0 项活动工具 · 0 项需关注工具');
+ await expect(hub.getByRole('group',{name:'打开工具',exact:true}).getByRole('button')).toHaveCount(4);
+ await hub.getByRole('button',{name:'查看 SFTP 持久历史',exact:true}).click();const files=tool(page,'SFTP 文件管理');
+ await expect(hub).toHaveCount(0);await expect(files.getByRole('region',{name:'SFTP 持久历史',exact:true})).toBeVisible();
+ await expect(files.getByRole('region',{name:'持久历史当前页',exact:true})).toHaveAttribute('aria-busy','false');
+ await expect(files).toContainText('第 1 页');await expect(files.getByRole('combobox',{name:'文件主机',exact:true})).toContainText('选择已有主机');
+ expect((await sshCalls(page,'sftp_history')).at(-1)!.args).toEqual({cursor:0,attentionOnly:false});
+ expect(await sshCalls(page,'tool_start')).toHaveLength(0);expect(await sshCalls(page,'sftp_action')).toHaveLength(0);
+ await files.getByRole('checkbox',{name:'仅看需关注历史',exact:true}).check();
+ await files.getByRole('button',{name:'隐藏文件窗口',exact:true}).click();await chooseApplicationAction(page,'SFTP 文件管理');
+ await expect(files.getByRole('region',{name:'SFTP 持久历史',exact:true})).toBeVisible();
+ await expect(files.getByRole('checkbox',{name:'仅看需关注历史',exact:true})).toBeChecked();
+ await files.getByRole('button',{name:'返回文件操作',exact:true}).click();await files.getByRole('button',{name:'隐藏文件窗口',exact:true}).click();
+ await chooseApplicationAction(page,'SFTP 文件管理');await expect(files.getByRole('region',{name:'SFTP 持久历史',exact:true})).toHaveCount(0);
+ await files.getByRole('button',{name:'隐藏文件窗口',exact:true}).click();await page.getByRole('button',{name:'工具与后台',exact:true}).click();
+ await expect(hub).toContainText('0 项活动工具 · 0 项需关注工具');await hub.getByRole('button',{name:'查看 SFTP 持久历史',exact:true}).click();
+ await expect(files.getByRole('region',{name:'SFTP 持久历史',exact:true})).toBeVisible();await expect(files.getByRole('checkbox',{name:'仅看需关注历史',exact:true})).not.toBeChecked();expect(await sshCalls(page,'tool_start')).toHaveLength(0);
+});
+
 test('global return activates existing windows without remounting or losing forward drafts',async({page})=>{
  await seed(page);await hostTool(page,one,'端口转发');const forward=tool(page,'端口转发');await forward.getByRole('button',{name:'新增转发规则'}).click();
  const name=forward.getByRole('textbox',{name:'规则名称',exact:true});await name.fill('未保存的精确草稿');await name.evaluate(node=>(window as any).__draftNode=node);

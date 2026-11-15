@@ -107,13 +107,13 @@ export class ToolJobManager {
   }
 
   startSftp(host: Host, commonKeyPath: string | null, options: { id: string; onEvent: (event: ToolEvent) => void }): void {
-    this.startExec(host, commonKeyPath, { ...options, owner: "sftp", label: "SFTP 文件管理", command: "", timeoutMs: null });
+    this.startExec(host, commonKeyPath, { ...options, owner: "sftp", label: "SFTP 文件管理", sftpTarget: { hostId: host.id, label: host.name }, command: "", timeoutMs: null });
   }
 
   startExec(host: Host, commonKeyPath: string | null, options: {
     id: string; owner: ToolSnapshot["owner"]; command: string; timeoutMs: number | null;
     onEvent?: (event: ToolEvent) => void;
-    forward?: ForwardSpec; label?: string;
+    forward?: ForwardSpec; label?: string; sftpTarget?: { hostId: string; label: string };
   }): void {
     if (this.disposed) return;
     if (!isDesktop()) throw new Error(desktopRequiredMessage);
@@ -158,7 +158,7 @@ export class ToolJobManager {
         commonKeyPath,
         command: options.command,
         forward: options.forward ?? null,
-        ...(options.owner === "sftp" ? { sftp: true } : {}),
+        ...(options.owner === "sftp" ? { sftp: true, sftpTarget: options.sftpTarget } : {}),
         timeoutMs: options.timeoutMs,
         outputBudget: toolOutputBudget,
       },

@@ -587,15 +587,15 @@ fn detect_environment() -> SshEnvironment {
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SshHost {
-    address: String,
-    port: u16,
-    user: String,
+    pub(crate) address: String,
+    pub(crate) port: u16,
+    pub(crate) user: String,
     #[serde(default)]
     auth: Option<String>,
     #[serde(default)]
     key_path: Option<String>,
     #[serde(default)]
-    ssh_alias: Option<String>,
+    pub(crate) ssh_alias: Option<String>,
 }
 
 fn validate_host(host: &SshHost) -> Result<(), String> {

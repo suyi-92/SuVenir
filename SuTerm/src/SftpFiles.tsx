@@ -1,13 +1,16 @@
 import { useEffect, useState, useSyncExternalStore, type FormEvent } from "react";
 import { Badge, Button, Checkbox, Collapsible, Dialog, Notice, Progress, SelectField, TextField } from "@mono-ui/core";
+import { invoke } from "@tauri-apps/api/core";
 import type { Host } from "./hosts";
 import { isDesktop } from "./ssh";
 import { displayRemote, remoteJoin, remoteParent, sftpActive, sftpBatchActive, sftpBatchUnverified, sftpBatchUsesSlot, sftpConnected, sftpTaskActive, SftpFilesManager, type SftpBatch, type SftpConnection, type SftpEntry, type SftpTask } from "./sftp-files";
 import "./sftp-files.css";
 import {useToolPresentation} from './use-tool-presentation';
 import type {ToolRequest} from './tool-workflow';
+import { parseSftpHistoryPage, sftpHistoryConnection, sftpHistoryKinds, sftpHistoryNeedsAttention, sftpHistoryRemotePath, sftpHistoryTargetText, type SftpHistoryPage, type SftpHistoryPathField, type SftpHistoryRecord } from "./sftp-history";
 
-const taskStates: Record<string, string> = { scanning: "正在扫描", queued: "排队", transferring: "传输中", completing: "正在完成", completed: "已完成", partial: "部分失败", skipped: "已跳过", cancelled: "已取消", failed: "失败", uncertain: "结果未确定", paused: "已暂停" };
+const taskStates: Record<string, string> = { scanning: "正在扫描", queued: "排队", transferring: "传输中", completing: "正在完成", completed: "已完成", partial: "部分失败", skipped: "已跳过", cancelled: "已取消", failed: "失败", uncertain: "结果未确定", interrupted: "已中断", paused: "已暂停" };
+const historyPhases: Record<string, string> = { accepted: "已接受", temporaryIntent: "准备创建临时文件", transferring: "传输中", publishIntent: "准备发布目标", mutationIntent: "准备执行文件操作", cleanupIntent: "准备清理临时文件", terminal: "已记录最终结果" };
 const kinds: Record<string, string> = { file: "文件", directory: "目录", symlink: "符号链接", unknown: "未知" };
 type Confirmation = { kind: "mkdir" | "rename" | "delete" | "link" | "disconnect" | "retry-name" | "overwrite"; jobId: string; host: Host; path: string; names: string[]; task?: SftpTask };
 function bytes(value: number | null): string {
@@ -38,6 +41,16 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
   const [name, setName] = useState("");
   const [busyJobs, setBusyJobs] = useState<ReadonlySet<string>>(() => new Set());
   const [error, setError] = useState<{ hostId: string; message: string } | null>(null);
+  const [historyVisible, setHistoryVisible] = useState(false);
+  const [historyQuery, setHistoryQuery] = useState({ cursors: [0], attentionOnly: false, revision: 0 });
+  const [historyPage, setHistoryPage] = useState<SftpHistoryPage | null>(null);
+  const [historyIssues, setHistoryIssues] = useState<string[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState("");
+  const [historyFeedback, setHistoryFeedback] = useState("");
+  const [historyConfirmation, setHistoryConfirmation] = useState<SftpHistoryRecord | null>(null);
+  const [historyAcknowledging, setHistoryAcknowledging] = useState(false);
+  const [historyLocation, setHistoryLocation] = useState<{ jobId: string; path: string } | null>(null);
   const connection = connections.find(value => value.host.id === hostId);
   const host = hosts.find(value => value.id === hostId);
   const hostChanged = !!connection && (!host || (["name", "address", "port", "user", "sshAlias", "keyPath"] as const).some(key => (host[key] ?? "") !== (connection.host[key] ?? "")) || (host.auth ?? "default") !== (connection.host.auth ?? "default"));
@@ -60,16 +73,68 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
   const batchSlotsFull = connections.filter(sftpBatchUsesSlot).length >= 16;
   const batchBlocked = batchSlotsFull || connection?.batchStarting || batchWorking || sftpBatchUnverified(connection?.batch) || sftpBatchUnverified(connection?.previousBatch);
   const treeSelection = chosen.some(entry => entry.kind === "directory");
-  useEffect(()=>{onModalChange?.(confirmation!==null);},[confirmation,onModalChange]);
-  const dialogRef=useToolPresentation(open,request,blocked||confirmation!==null,value=>{
+  useEffect(()=>{onModalChange?.(confirmation!==null||historyConfirmation!==null);},[confirmation,historyConfirmation,onModalChange]);
+  const dialogRef=useToolPresentation(open,request,blocked||confirmation!==null||historyConfirmation!==null,value=>{
+    if(value.history){setHistoryVisible(true);setHistoryPage(null);setHistoryQuery(query=>({cursors:[0],attentionOnly:false,revision:query.revision+1}));return;}
     if(value.jobId&&!connections.some(connection=>connection.jobId===value.jobId&&connection.host.id===value.hostId))return '此文件连接记录已释放或被重连替换，请重新查看后台记录。';
     if(value.hostId){
       if(!hosts.some(host=>host.id===value.hostId)&&!connections.some(connection=>connection.host.id===value.hostId))return '此主机已失效，请重新选择主机。';
-      setHostId(value.hostId);setError(null);
+      setHostId(value.hostId);setError(null);setHistoryVisible(false);
     }
   },onPresented,value=>value.jobId&&!manager.getSnapshot().some(connection=>connection.jobId===value.jobId&&connection.host.id===value.hostId)?'此文件连接记录已释放或被重连替换，请重新查看后台记录。':value.hostId&&!hosts.some(host=>host.id===value.hostId)&&!manager.getSnapshot().some(connection=>connection.host.id===value.hostId)?'此主机已失效，请重新选择主机。':undefined);
   useEffect(() => { setPathDraft(connection?.path ?? ""); }, [hostId, connection?.path]);
   useEffect(() => { setSelected(new Set()); }, [hostId, connection?.requestId]);
+  useEffect(() => {
+    if (!open) {
+      // A later page belongs to the snapshot opened at cursor 0. Reopening
+      // starts a new read instead of resuming that frozen snapshot.
+      if (historyQuery.cursors.length > 1) {
+        setHistoryPage(null);
+        setHistoryQuery(query => ({ ...query, cursors: [0], revision: query.revision + 1 }));
+      }
+      return;
+    }
+    if (!isDesktop()) return;
+    let current = true;
+    setHistoryLoading(true); setHistoryError("");
+    const cursor = historyQuery.cursors.at(-1)!;
+    void invoke("sftp_history", { cursor, attentionOnly: historyQuery.attentionOnly }).then(value => {
+      const page = parseSftpHistoryPage(value);
+      if (page.next !== null && historyQuery.cursors.includes(page.next)) throw new Error("持久历史分页游标重复，请刷新历史。");
+      if (current) { setHistoryPage(page); setHistoryIssues(page.issues); }
+    }).catch(message => { if (current) setHistoryError(`持久历史读取失败：${String(message)}`); })
+      .finally(() => { if (current) setHistoryLoading(false); });
+    return () => { current = false; };
+  }, [open, historyQuery]);
+
+  function refreshHistory() { setHistoryPage(null); setHistoryQuery(value => ({ ...value, cursors: [0], revision: value.revision + 1 })); }
+  async function copyHistory(label: string, value: string) {
+    setHistoryFeedback("");
+    try { await navigator.clipboard.writeText(value); setHistoryFeedback(`已复制${label}，保留原始字符。`); }
+    catch (message) { setHistoryFeedback(`复制失败，请从记录中核对原始值：${String(message)}`); }
+  }
+  async function acknowledgeHistory() {
+    if (!historyConfirmation || historyAcknowledging) return;
+    const id = historyConfirmation.id;
+    setHistoryAcknowledging(true); setHistoryFeedback("");
+    try {
+      await invoke("sftp_history_acknowledge", { id });
+      setHistoryPage(value => value ? { ...value, records: value.records.map(record => record.id === id ? { ...record, acknowledged: true } : record) } : value);
+      setHistoryConfirmation(null); setHistoryFeedback("已标记人工核实/处理，原结果记录继续保留。"); refreshHistory();
+    } catch (message) { setHistoryFeedback(`人工核实标记失败：${String(message)}`); }
+    finally { setHistoryAcknowledging(false); }
+  }
+  function locateHistory(record: SftpHistoryRecord, field: SftpHistoryPathField) {
+    const path = sftpHistoryRemotePath(record, field);
+    const match = sftpHistoryConnection(record.target, manager.getSnapshot(), hosts);
+    if (!path || !match.connection) { setHistoryFeedback(match.reason || "此路径不能作为精确远端路径定位，请复制后人工核实。"); return; }
+    try {
+      const parent = remoteParent(path);
+      manager.list(match.connection.jobId, parent);
+      setHostId(match.connection.host.id); setHistoryVisible(false); setHidden(true); setSelected(new Set()); setError(null);
+      setHistoryLocation({ jobId: match.connection.jobId, path: parent });
+    } catch (message) { setHistoryFeedback(`定位失败：${String(message)}`); }
+  }
 
   function fail(message: unknown) { setError({ hostId, message: String(message) }); }
   function start() {
@@ -183,10 +248,43 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
       </div>}
     </section>;
   }
+  function historyPaths(record: SftpHistoryRecord, copy = true) {
+    const match = sftpHistoryConnection(record.target, connections, hosts);
+    return ([['来源路径', 'source'], ['目标路径', 'destination'], ['临时路径', 'temporary'], ['可能残留路径', 'residual']] as const)
+      .filter(([, field]) => record[field] !== null).map(([label, field]) => {
+        const remote = sftpHistoryRemotePath(record, field);
+        return <div key={label} className="sftp-history-path">
+          <div className="sftp-actions" role="group" aria-label={`${label}操作`}><span>{label}</span>{copy && <>
+            <Button size="sm" variant="ghost" onClick={() => void copyHistory(label, record[field]!)}>复制{label}</Button>
+            {remote && <Button size="sm" variant="secondary" disabled={!match.connection} onClick={() => locateHistory(record, field)}>定位远端目录</Button>}
+          </>}</div>
+          <div className="sftp-history-path-value ui-scroll-area" role="region" aria-label={label} tabIndex={0}><p className="sftp-path">{displayRemote(record[field]!)}</p></div>
+          {copy && (!remote || match.reason) && <p className="ssh-hint">{remote ? match.reason : record.kind.startsWith("batch") && ["source", "destination"].includes(field) ? "此路径是目录批次摘要，不能推断单项路径；请复制后人工核实。" : "此路径仅供复制核实，不用于远端定位。"}</p>}
+        </div>;
+      });
+  }
+  function historyRow(record: SftpHistoryRecord) {
+    const attention = sftpHistoryNeedsAttention(record);
+    return <li className="sftp-task sftp-history-record" key={record.id} aria-label={`${sftpHistoryKinds[record.kind]} · ${displayRemote(record.target.label)} · ${taskStates[record.state] ?? record.state}`}>
+      <div className="sftp-task-heading"><strong>{sftpHistoryKinds[record.kind]} · {displayRemote(record.target.label)}</strong>
+        <Badge tone={record.state === "completed" ? "positive" : attention ? "danger" : "neutral"}>{taskStates[record.state] ?? record.state}{record.acknowledged ? " · 已人工核实/处理" : ""}</Badge></div>
+      <p className="sftp-path">原目标：{displayRemote(record.target.user)}@{displayRemote(record.target.address)}:{record.target.port}{record.target.sshAlias ? ` · SSH config 别名：${displayRemote(record.target.sshAlias)}` : ""}</p>
+      <div className="sftp-actions"><Button size="sm" variant="ghost" onClick={() => void copyHistory("原目标", sftpHistoryTargetText(record.target))}>复制原目标</Button>
+        {attention && !record.active && <Button size="sm" variant="secondary" onClick={() => { setHistoryFeedback(""); setHistoryConfirmation(record); }}>标记已人工核实/处理</Button>}</div>
+      <p>{new Date(record.updatedAt).toLocaleString("zh-CN", { hour12: false })} · {historyPhases[record.phase] ?? record.phase}{record.active ? " · 当前仍在执行，刷新查看进展" : ""}</p>
+      {record.message && <p className="sftp-path">{record.message}</p>}
+      {record.state === "uncertain" && <Notice tone="warning">此记录不能证明操作已完成。请在原目标人工核实精确路径及实际结果。</Notice>}
+      {record.state === "interrupted" && <Notice tone="warning">应用或连接结束时尚未记录最终结果；请人工核实，重新连接不会恢复本次操作。</Notice>}
+      {record.residual && <Notice tone="warning">存在可能残留的临时路径；请核实后通过现有文件操作处理。</Notice>}
+      {record.total !== null && <p>总计 {record.total} 项 · 完成 {record.completed} · 失败 {record.failed} · 跳过 {record.skipped}</p>}
+      {historyPaths(record)}
+      <details><summary>查看本次尝试标识</summary><p className="sftp-path">记录：{displayRemote(record.id)}{`\n`}作业：{displayRemote(record.jobId)}{`\n`}尝试：{displayRemote(record.attemptId)}{record.taskId ? `\n任务：${displayRemote(record.taskId)}` : ""}{record.batchId ? `\n批次：${displayRemote(record.batchId)}` : ""}</p></details>
+    </li>;
+  }
   const title = confirmation ? ({ mkdir: "新建远端目录", rename: "重命名远端条目", delete: "确认删除远端条目", link: "进入符号链接", disconnect: "断开文件连接", "retry-name": "改名后重试", overwrite: "确认覆盖目标文件" })[confirmation.kind] : "文件操作";
   const target = confirmation?.task?.direction === "download" ? confirmation.task.destinationLabel : confirmation?.task?.path;
   return <>
-    <Dialog ref={dialogRef} open={open} onOpenChange={value => { if (!value) setConfirmation(null); onOpenChange(value); }} title="SFTP 文件管理" description="独立文件连接 · 隐藏窗口后传输继续" modal={false} draggable size="wide"
+    <Dialog ref={dialogRef} open={open} onOpenChange={value => { if (!value) { setConfirmation(null); if (!historyAcknowledging) setHistoryConfirmation(null); } onOpenChange(value); }} title="SFTP 文件管理" description="独立文件连接 · 隐藏窗口后传输继续" modal={false} draggable size="wide"
       footer={<Button variant="secondary" onClick={() => onOpenChange(false)}>隐藏文件窗口</Button>}>
       <div className="sftp-files" data-sftp-files>
         <div className="sftp-toolbar sftp-connection-bar">
@@ -194,7 +292,29 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
           <Button disabled={!host || active || !isDesktop()} onClick={start}>{connection ? "重新连接" : "连接文件服务"}</Button>
           <Button variant="secondary" disabled={!active || connection?.finalizing || connection?.job?.status === "cancelling"} onClick={() => working.length || batchWorking ? ask("disconnect", [...working.map(task => task.name), ...(batchWorking ? [`目录批次：${connection!.batch?.name ?? "正在选择或启动"}`] : [])]) : manager.disconnect(connection!.jobId)}>断开当前主机</Button>
           <Badge tone={connected ? "positive" : "neutral"}>{status(connection)}</Badge>
+          <Button variant="ghost" aria-expanded={historyVisible} aria-controls="sftp-durable-history" onClick={() => { if (!historyVisible) refreshHistory(); setHistoryVisible(value => !value); }}>{historyVisible ? "返回文件操作" : "持久历史"}</Button>
         </div>
+        {historyError && <Notice tone="danger"><div className="sftp-history-error"><span>{historyError}</span><Button size="sm" variant="secondary" disabled={historyLoading} onClick={refreshHistory}>重读持久历史</Button></div></Notice>}
+        {!!historyIssues.length && <Notice tone="danger"><div className="sftp-history-issues"><strong>持久历史存在读取或保存问题，记录可能不完整，请人工核实。</strong><ul>{historyIssues.map((issue, index) => <li className="sftp-path" key={index}>{issue}</li>)}</ul></div></Notice>}
+        {historyVisible && <section id="sftp-durable-history" className="sftp-history" aria-label="SFTP 持久历史">
+          <h3>持久历史 · 按操作发起时的原目标记录</h3>
+          <p className="ssh-hint">历史不占活动连接。重启后只查看记录；需要访问文件时，请自行选择当前主机并重新连接、认证及选择文件。人工标记保留原结果。</p>
+          <div className="sftp-actions"><Checkbox label="仅看需关注历史" checked={historyQuery.attentionOnly} disabled={historyLoading} onCheckedChange={value => { setHistoryPage(null); setHistoryQuery(query => ({ cursors: [0], attentionOnly: value === true, revision: query.revision + 1 })); }} />
+            <Button size="sm" variant="secondary" disabled={!isDesktop() || historyLoading} onClick={refreshHistory}>刷新持久历史</Button><span role="status">{historyLoading ? "正在读取历史…" : `本页 ${historyPage?.records.length ?? 0} 条 · 每页最多 32 条`}</span></div>
+          {!isDesktop() && <Notice tone="warning">请使用 Windows 桌面应用读取本地持久历史。</Notice>}
+          {historyFeedback && <p role="status" className="sftp-path">{historyFeedback}</p>}
+          <div className="sftp-history-scroll ui-scroll-area" role="region" aria-label="持久历史当前页" tabIndex={0} aria-busy={historyLoading}>
+            <ul>{historyPage?.records.map(historyRow)}</ul>{!historyPage?.records.length && !historyLoading && !historyError && <p className="ssh-hint">{historyQuery.attentionOnly ? "当前没有需关注的历史记录。" : "当前没有持久历史记录。"}</p>}
+          </div>
+          <div className="sftp-actions" role="group" aria-label="持久历史分页">
+            <Button size="sm" variant="secondary" disabled={historyLoading || historyQuery.cursors.length < 2} onClick={() => { setHistoryPage(null); setHistoryQuery(query => ({ ...query, cursors: query.cursors.slice(0, -1) })); }}>上一页历史</Button>
+            <span>第 {historyQuery.cursors.length} 页</span>
+            <Button size="sm" variant="secondary" disabled={historyLoading || historyPage?.next == null} onClick={() => { const next = historyPage?.next; if (next == null) return; setHistoryPage(null); setHistoryQuery(query => ({ ...query, cursors: [...query.cursors, next] })); }}>下一页历史</Button>
+            <Button size="sm" variant="ghost" disabled={historyLoading || historyQuery.cursors.length < 2} onClick={() => { setHistoryPage(null); setHistoryQuery(query => ({ ...query, cursors: [0] })); }}>回到历史首页</Button>
+          </div>
+        </section>}
+        {!historyVisible && <>
+        {historyLocation && historyLocation.jobId === connection?.jobId && <p className="ssh-hint" role="status">已通过手动连接定位历史原目标目录：<span className="sftp-path">{displayRemote(historyLocation.path)}</span>。已显示隐藏项，请核实条目后使用现有文件操作。</p>}
         {hostChanged && <Notice tone="warning">此连接仍使用原主机快照：<span className="sftp-path">{connection!.host.name} · {connection!.host.user}@{connection!.host.address}:{connection!.host.port}</span>。{host ? "主机设置已更改，重新连接后生效。" : "主机已从列表移除。"}</Notice>}
         {!isDesktop() && <Notice tone="warning">请使用 Windows 桌面应用连接文件服务。</Notice>}
         {batchSlotsFull && <Notice tone="warning">已有 16 项活动、待启动或结果未核实的目录批次，请先结束或人工核实已有批次；普通文件传输和目录浏览仍可使用。</Notice>}
@@ -257,6 +377,7 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
           </div>
         </Collapsible>
         {!!connection?.job?.output.length && <details><summary>连接诊断{connection.job.truncated ? "（较早内容已截断）" : ""}</summary><pre className="sftp-diagnostic ui-scroll-area" tabIndex={0}>{connection.job.output.map(value => value.text).join("")}</pre></details>}
+        </>}
       </div>
     </Dialog>
     <Dialog open={confirmation !== null} onOpenChange={value => { if (!value && !busyConfirmation) setConfirmation(null); }} title={title}
@@ -272,6 +393,17 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
         {confirmation.kind === "rename" && <p className="ssh-hint">拒绝覆盖已有条目；重命名链接作用于链接本身。</p>}
         {error?.hostId === confirmation.host.id && <Notice tone="danger">{error.message}</Notice>}
       </form>}
+    </Dialog>
+    <Dialog open={historyConfirmation !== null} onOpenChange={value => { if (!value && !historyAcknowledging) setHistoryConfirmation(null); }} title="确认人工核实/处理历史"
+      footer={<><Button variant="secondary" disabled={historyAcknowledging} onClick={() => setHistoryConfirmation(null)}>取消</Button><Button disabled={historyAcknowledging} onClick={() => void acknowledgeHistory()}>确认已人工核实/处理</Button></>}>
+      {historyConfirmation && <div className="sftp-confirm">
+        <p className="sftp-path">原目标：{displayRemote(historyConfirmation.target.label)}{`\n`}{displayRemote(historyConfirmation.target.user)}@{displayRemote(historyConfirmation.target.address)}:{historyConfirmation.target.port}{historyConfirmation.target.sshAlias ? `\nSSH config 别名：${displayRemote(historyConfirmation.target.sshAlias)}` : ""}{historyConfirmation.target.hostId ? `\n原主机 ID：${displayRemote(historyConfirmation.target.hostId)}` : ""}</p>
+        <p>原结果：{taskStates[historyConfirmation.state] ?? historyConfirmation.state} · {historyPhases[historyConfirmation.phase] ?? historyConfirmation.phase}</p>
+        {historyConfirmation.message && <p className="sftp-path">{historyConfirmation.message}</p>}
+        <Notice tone="warning">请先人工核实原目标及这些精确路径。此确认只记录您已核实或处理，保留原结果；不会连接、重试、覆盖或清理文件。</Notice>
+        {historyPaths(historyConfirmation, false)}
+        {historyFeedback && <Notice tone="danger">{historyFeedback}</Notice>}
+      </div>}
     </Dialog>
   </>;
 }

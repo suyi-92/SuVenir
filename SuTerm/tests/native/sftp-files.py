@@ -38,11 +38,12 @@ PAYLOAD = bytes(range(256)) * 256
 SPECIAL_NAMES = ["中文 😀.txt", "space 'double\".txt", "back\\slash*?.txt", "line\nfeed.txt", "-leading.txt"]
 ENGINE_PROBE_SCENARIOS = ["checkpoint", "twohop", "external-proxy", "fragmented", "large"]
 SCENARIOS = [
+    "journal-intent-failure", "journal-publish-failure", "download-cleanup-residual",
     "idle-eof", "metadata-eof", "timeout-mkdir-ack", "truncated-download", "download-retry",
     "checkpoint", "twohop", "twohop-password", "external-proxy", "password", "encrypted-key", "no-hardlink",
     "reject-hardlink", "no-posix", "cleanup-failure", "lost-link-ack",
     "lost-mkdir-ack", "lost-rename-ack", "lost-remove-ack", "lost-rmdir-ack",
-    "drop-before-link", "cancel-write", "cancel-close", "slow-list", "invalid-utf8", "malformed-name-count",
+    "drop-before-link", "cancel-write", "cancel-close", "invalidate-close", "slow-list", "invalid-utf8", "malformed-name-count",
     "invalid-name-entry", "malformed-name-string", "malformed-longname-string",
     "malformed-handle-string", "malformed-status-string", "malformed-status-language",
     "malformed-attrs-extension-count", "malformed-attrs-extension-name", "malformed-attrs-extension-data",
@@ -106,6 +107,8 @@ class MemoryFS:
             self.nodes["/checkpoint/" + name] = Node(name.encode("utf-8"))
         for index in range(300):
             self.nodes[f"/checkpoint/page-{index:03}.txt"] = Node(str(index).encode())
+        if scenario == "download-cleanup-residual":
+            self.nodes["/checkpoint/payload.bin"] = Node(PAYLOAD * 64)
         if scenario in ["large", "cancel-write"]:
             self.nodes["/checkpoint/payload.bin"] = Node(bytes(range(256)) * (256 * 1024))
 
@@ -135,6 +138,8 @@ class FileHandle(SFTPHandle):
         self.fs, self.path, self.node = fs, path, fs.lookup(path)
 
     def read(self, offset, length):
+        if self.fs.scenario == "download-cleanup-residual":
+            time.sleep(0.05)
         if self.fs.scenario == "truncated-download" and offset >= 32768:
             record("truncated-eof", scenario=self.fs.scenario, offset=offset)
             return b""
@@ -158,7 +163,7 @@ class FileHandle(SFTPHandle):
         return self.node.attributes()
 
     def close(self):
-        if self.fs.scenario == "cancel-close" and posixpath.basename(self.path).startswith(".suterm-upload-"):
+        if self.fs.scenario in ["cancel-close", "invalidate-close"] and posixpath.basename(self.path).startswith(".suterm-upload-"):
             record("close-ack-delayed", scenario=self.fs.scenario, path=self.path, delayMs=800)
             # The product emits completing before sending CLOSE. Its native
             # runner cancels that task while the remote CLOSE ACK is pending.
@@ -668,6 +673,19 @@ def events(path):
 
 
 def assert_scenario_outcomes(scenarios, output):
+    for scenario in ["journal-intent-failure", "journal-publish-failure"]:
+        if scenario not in scenarios:
+            continue
+        own = [item for item in RECORDS if item.get("scenario") == scenario]
+        fs = FILESYSTEMS[scenario]
+        assert "/checkpoint/not-started.bin" not in fs.nodes, "journal failure allowed a subsequent mutation"
+        if scenario == "journal-intent-failure":
+            assert not [item for item in own if item["kind"] in ["open", "write", "hardlink", "rename"]], "failed intent was dispatched"
+        else:
+            assert "/checkpoint/published.bin" in fs.nodes, "failure was not injected after publication ACK"
+            assert any(item["kind"] == "hardlink" for item in own)
+            assert not [item for item in own if item["kind"] == "remove"], "failed durable confirmation proceeded to cleanup"
+        record("journal-failure-verified", scenario=scenario, noSubsequentMutation=True)
     product_events = events(output)
     for scenario in scenarios:
         assert any(item["kind"] == "version" and item.get("scenario") == scenario for item in RECORDS), f"Scenario {scenario} never reached the actual SFTP server; check Host User alias configuration"
@@ -679,20 +697,22 @@ def assert_scenario_outcomes(scenarios, output):
         assert not [item for item in own if item["kind"] in ["open", "write", "rename", "hardlink"]], f"{scenario} changed files after indeterminate LSTAT"
         assert bytes(FILESYSTEMS[scenario].nodes["/checkpoint/existing.bin"].data) == b"ORIGINAL-UNCHANGED", f"{scenario} altered the original file"
         record("lstat-fault-verified", scenario=scenario, originalPreserved=True, noFileMutation=True)
-    if "cancel-close" in scenarios:
-        fs = FILESYSTEMS["cancel-close"]
-        own = [item for item in RECORDS if item.get("scenario") == "cancel-close"]
+    for close_scenario in ["cancel-close", "invalidate-close"]:
+        if close_scenario not in scenarios:
+            continue
+        fs = FILESYSTEMS[close_scenario]
+        own = [item for item in RECORDS if item.get("scenario") == close_scenario]
         assert any(item["kind"] == "close-ack-delayed" for item in own), "cancel-close never reached the delayed CLOSE ACK"
         assert "/checkpoint/published.bin" not in fs.nodes, "CLOSE cancellation still published the final path"
         assert not [path for path in fs.nodes if posixpath.basename(path).startswith(".suterm-upload-")], "CLOSE cancellation did not clean its owned part file"
         assert bytes(fs.nodes["/checkpoint/existing.bin"].data) == b"ORIGINAL-UNCHANGED", "CLOSE cancellation altered an existing file"
         transfers = [item["event"]["event"]["task"] for item in product_events
-                     if item.get("jobId") == "cancel-close" and item.get("event", {}).get("type") == "sftp"
+                     if item.get("jobId") == close_scenario and item.get("event", {}).get("type") == "sftp"
                      and item["event"]["event"].get("type") == "transfer"]
         states = [task["state"] for task in transfers if task["direction"] == "upload"]
         assert "completing" in states and "cancelled" in states, f"CLOSE cancellation states were {states}"
         assert not any(state in ["completed", "uncertain"] for state in states), "CLOSE cancellation reported publication"
-        record("cancel-close-verified", noPublication=True, partCleaned=True, states=states)
+        record("cancel-close-verified", scenario=close_scenario, noPublication=True, partCleaned=True, states=states)
     if "slow-list" in scenarios:
         own = [item for item in RECORDS if item.get("scenario") == "slow-list"]
         began = [item["monotonic"] for item in own if item["kind"] == "readdir"]
@@ -756,6 +776,7 @@ def main():
     global HOST_KEY, CLIENT_KEY
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--helper", type=Path, default=ROOT / "src-tauri/target/release/suterm.exe")
+    parser.add_argument("--evidence-root", type=Path, default=ROOT / ".local/sftp-files")
     parser.add_argument("--runner", type=Path, help="Prebuilt Rust unit-test executable (avoids another Cargo build)")
     parser.add_argument("--scenario", action="append", choices=SCENARIOS, help="Repeat to restrict scenarios; default checkpoint")
     parser.add_argument("--engine-probe", action="store_true", help="Engine transport check only, not product acceptance")
@@ -763,7 +784,7 @@ def main():
     scenarios = args.scenario or ["checkpoint"]
     if args.engine_probe and any(scenario not in ENGINE_PROBE_SCENARIOS for scenario in scenarios):
         parser.error("--engine-probe supports only " + ", ".join(ENGINE_PROBE_SCENARIOS) + "; use the product runner for fault/cancellation scenarios")
-    run = ROOT / ".local/sftp-files" / ("native-" + time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}")
+    run = args.evidence_root.resolve() / ("native-" + time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}")
     run.mkdir(parents=True)
     HOST_KEY, CLIENT_KEY = paramiko.RSAKey.generate(2048), paramiko.RSAKey.generate(2048)
     identity, encrypted, known = run / "plain key", run / "encrypted key", run / "known_hosts"
@@ -834,7 +855,7 @@ def main():
         case["expectedPayloadFile"] = str(expected_payload)
         if scenario == "cancel-write":
             case["cancelAfterBytes"] = 65536
-        if scenario == "cancel-close":
+        if scenario in ["cancel-close", "invalidate-close"]:
             case["cancelAtState"] = "completing"
         cases.append(case)
     output, plan = run / "events.jsonl", run / "plan.json"

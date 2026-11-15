@@ -27,13 +27,14 @@ base = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(base)
 ROOT = base.ROOT
 SCENARIOS = [
+    "tree-journal-intent-failure", "tree-journal-publish-failure",
     "tree-roundtrip", "tree-conflicts", "tree-dot-pages", "tree-empty-pages",
     "tree-repeat", "tree-invalid-name", "tree-invalid-utf8", "tree-depth",
     "tree-permission", "tree-source-change", "tree-cancel-scan",
     "tree-cancel-write", "tree-cancel-close", "tree-uncertain",
     "tree-open-ack-lost", "tree-local-cleanup-residual", "tree-close-denied",
 ]
-UPLOAD_ONLY = {"tree-cancel-write", "tree-cancel-close", "tree-uncertain", "tree-open-ack-lost", "tree-close-denied"}
+UPLOAD_ONLY = {"tree-cancel-write", "tree-cancel-close", "tree-uncertain", "tree-open-ack-lost", "tree-close-denied", "tree-journal-intent-failure", "tree-journal-publish-failure"}
 SCAN_FAILURE = {"tree-empty-pages", "tree-repeat", "tree-invalid-name", "tree-depth", "tree-cancel-scan"}
 ORIGINAL = b"LOCAL-ORIGINAL-MUST-NOT-BE-OVERWRITTEN"
 MIXED = b"independent mixed file\x00\xff\n"
@@ -84,6 +85,7 @@ class MemoryFS(base.MemoryFS):
             for name in ["Case.bin", "case.bin", "bad?.bin", "CON"]:
                 self.nodes["/checkpoint/treeA/" + name] = base.Node(name.encode())
         if scenario == "tree-permission":
+            self.nodes["/checkpoint/treeA/scan-denied"] = base.Node(mode=stat.S_IFDIR | 0o755)
             self.nodes["/checkpoint/treeA/blocked.bin"] = base.Node(b"lstat-denied")
             self.nodes["/checkpoint/treeA/open-denied.bin"] = base.Node(b"open-denied")
         if scenario == "tree-source-change":
@@ -111,6 +113,9 @@ class FileHandle(base.FileHandle):
 
 class Files(base.Files):
     def list_folder(self, path):
+        if self.scenario == "tree-permission" and self.fs.path(path).endswith("/scan-denied"):
+            base.record("tree-permission-denied", scenario=self.scenario, path=self.fs.path(path), operation="opendir")
+            return paramiko.SFTP_PERMISSION_DENIED
         entries = super().list_folder(path)
         if isinstance(entries, list) and self.fs.path(path) == "/checkpoint/treeA":
             if self.scenario == "tree-invalid-name":
@@ -300,6 +305,7 @@ def assert_download(fs, directory, scenario):
         assert not (target / "treeA/link-outside").exists(), "remote symlink was followed"
         return
     if scenario == "tree-permission":
+        expected["directories"].remove("scan-denied")
         for name in ["blocked.bin", "open-denied.bin"]:
             expected["files"].pop(name)
     if scenario == "tree-source-change":
@@ -322,7 +328,7 @@ def assert_outcomes(scenarios, directories, uploads, output):
         terminal = [item["batch"] for item in product_events if item.get("jobId") == scenario and isinstance(item.get("batch"), dict)
                     and item["batch"].get("state") not in ["scanning", "queued", "transferring"]]
         assert terminal, f"{scenario} emitted no final batch summary"
-        expected_state = ("uncertain" if scenario == "tree-uncertain" else "paused" if scenario in ["tree-open-ack-lost", "tree-local-cleanup-residual", "tree-close-denied"] else "cancelled" if scenario.startswith("tree-cancel-") else
+        expected_state = ("uncertain" if scenario in ["tree-uncertain", "tree-journal-publish-failure"] else "paused" if scenario in ["tree-open-ack-lost", "tree-local-cleanup-residual", "tree-close-denied", "tree-journal-intent-failure"] else "cancelled" if scenario.startswith("tree-cancel-") else
                           "failed" if scenario in SCAN_FAILURE else "partial" if scenario in ["tree-conflicts", "tree-invalid-utf8", "tree-permission", "tree-source-change"] else "completed")
         assert all(value["state"] == expected_state for value in terminal), f"{scenario} terminal states were {[value['state'] for value in terminal]}"
         assert bytes(fs.nodes["/outside-guard.bin"].data) == OUTSIDE, "remote outside guard changed"
@@ -343,7 +349,17 @@ def assert_outcomes(scenarios, directories, uploads, output):
             base.record("tree-scan-zero-write-verified", scenario=scenario, readdirRequests=len(reads))
         elif scenario in UPLOAD_ONLY:
             publications = [item for item in own if item["kind"] == "hardlink"]
-            if scenario == "tree-uncertain":
+            if scenario.startswith("tree-journal-"):
+                opens = [item for item in own if item["kind"] == "open"]
+                if scenario == "tree-journal-intent-failure":
+                    assert not opens and not publications, "failed tree intent still created a file"
+                else:
+                    assert len(opens) == 1 and len(publications) == 1, "tree durable-confirmation failure continued to later files"
+                    assert not [item for item in own if item["kind"] == "remove"], "failed tree durable confirmation performed cleanup"
+                    assert terminal[-1]["uncertainPath"] == publications[0]["target"]
+                    assert terminal[-1]["residual"] == publications[0]["source"]
+                base.record("tree-journal-failure-verified", scenario=scenario, noLaterFileCreation=True)
+            elif scenario == "tree-uncertain":
                 dropped = [item for item in own if item["kind"] == "tree-hardlink-ack-dropped"]
                 assert len(dropped) == 1 and len(publications) == 1, "uncertainty did not follow exactly one actual publication"
                 published = dropped[0]
@@ -416,7 +432,7 @@ def assert_outcomes(scenarios, directories, uploads, output):
             assert any(item["kind"] == "tree-dot-only-page" for item in own), "dot-only NAME page was not exercised"
             assert max(item["page"] for item in own if item["kind"] == "tree-readdir") > 1, "dot-only page was mistaken for EOF"
         if scenario == "tree-permission":
-            assert {item["operation"] for item in own if item["kind"] == "tree-permission-denied"} == {"lstat", "open"}
+            assert {item["operation"] for item in own if item["kind"] == "tree-permission-denied"} == {"lstat", "open", "opendir"}
         if scenario == "tree-source-change":
             assert any(item["kind"] == "tree-source-changed" for item in own), "source change was not injected during revalidation"
         base.record("tree-scenario-verified", scenario=scenario, localDownload=local_manifest(directory / "download"))
@@ -425,12 +441,13 @@ def assert_outcomes(scenarios, directories, uploads, output):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--helper", type=Path, default=ROOT / "src-tauri/target/release/suterm.exe")
+    parser.add_argument("--evidence-root", type=Path, default=ROOT / ".local/selection-recursive-sftp")
     parser.add_argument("--runner", type=Path, help="Prebuilt Rust test executable; otherwise Cargo runs native_tree_fixture")
     parser.add_argument("--scenario", action="append", choices=SCENARIOS, help="Repeat to restrict scenarios; default tree-roundtrip")
     args = parser.parse_args()
     scenarios = args.scenario or ["tree-roundtrip"]
     assert args.helper.is_file(), "Supply an existing product EXE for the production ASKPASS helper"
-    run = ROOT / ".local/selection-recursive-sftp" / ("native-tree-" + time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}")
+    run = args.evidence_root.resolve() / ("native-tree-" + time.strftime("%Y%m%d-%H%M%S") + f"-{os.getpid()}")
     run.mkdir(parents=True)
     base.MemoryFS, base.Files, base.Protocol = MemoryFS, Files, Protocol
     base.HOST_KEY, base.CLIENT_KEY = paramiko.RSAKey.generate(2048), paramiko.RSAKey.generate(2048)

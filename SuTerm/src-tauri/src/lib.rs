@@ -4,6 +4,7 @@ mod startup;
 mod sftp_protocol;
 mod sftp_files;
 mod sftp_local;
+mod sftp_journal;
 mod tool_jobs;
 pub use tool_jobs::askpass_mode as tool_askpass_mode;
 
@@ -66,6 +67,9 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            let root = std::env::var_os("SUTERM_SFTP_JOURNAL_DIR").map(std::path::PathBuf::from)
+                .map(Ok).unwrap_or_else(|| app.path().app_data_dir().map(|p|p.join("sftp-history-v1")).map_err(|e|e.to_string()));
+            app.state::<tool_jobs::ToolJobs>().configure_journal(root.and_then(sftp_journal::Store::open));
             startup::create_main_window(app.handle())?;
             Ok(())
         })
@@ -82,6 +86,8 @@ pub fn run() {
             tool_jobs::tool_ack,
             sftp_files::sftp_action,
             sftp_files::sftp_tasks,
+            sftp_journal::sftp_history,
+            sftp_journal::sftp_history_acknowledge,
             sftp_files::sftp_upload,
             sftp_files::sftp_download,
             sftp_files::sftp_download_retry,

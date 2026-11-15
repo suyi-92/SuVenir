@@ -1540,7 +1540,7 @@ function Workbench() {
         <pre className="paste-preview">{pasteDraft?.text.slice(0, 12000)}</pre>
         {pasteDraft && pasteDraft.text.length > 12000 && <p className="ssh-hint">预览前 12000 个字符；确认后将粘贴全部 {pasteDraft.text.length} 个字符。</p>}
       </Dialog>
-      <ToolHub open={hubOpen} onOpenChange={setHubOpen} dialogRef={bindHub} records={records} error={hubError} onOpen={openHubRecord}/>
+      <ToolHub open={hubOpen} onOpenChange={setHubOpen} dialogRef={bindHub} records={records} error={hubError} onOpen={openHubRecord} onSftpHistory={()=>openTool('sftp',{history:true},hubTrigger.current,true)}/>
       <ToolConnectionCheck open={toolCheckOpen} onOpenChange={setToolCheckOpen} hosts={hosts} manager={toolManager} request={toolRequests.check} blocked={modalToolBlocked} onPresented={toolPresented}/>
       <LinuxHostMonitor open={monitorOpen} onOpenChange={setMonitorOpen} hosts={hosts} manager={monitorManager} request={toolRequests.monitor} blocked={modalToolBlocked} onPresented={toolPresented}/>
       <SftpFiles open={sftpOpen} onOpenChange={setSftpOpen} hosts={hosts} manager={sftpManager} request={toolRequests.sftp} blocked={modalToolBlocked} onPresented={toolPresented} onModalChange={setFileConfirmationOpen}/>

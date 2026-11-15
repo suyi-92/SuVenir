@@ -143,6 +143,9 @@ pub(super) struct Batch {
     waiting: Option<usize>,
     local_names: HashSet<String>,
     upload: bool,
+    journal: Option<crate::sftp_journal::Ticket>,
+    context: Option<crate::sftp_journal::Context>,
+    journal_error: Option<String>,
 }
 fn brief(mut value: String) -> String {
     if value.len() > 512 {
@@ -200,6 +203,9 @@ impl Batch {
             waiting: None,
             local_names: HashSet::new(),
             upload,
+            journal: None,
+            context: None,
+            journal_error: None,
         }
     }
     pub fn upload(paths: Vec<PathBuf>, directory: String) -> Result<Self, String> {
@@ -257,6 +263,9 @@ impl Batch {
         self.shared.lock().unwrap().view.state.clone()
     }
     pub(super) fn stop(&mut self, state: &str, message: String, path: Option<String>) {
+        if message.contains("可靠记录") {
+            self.journal_error = Some(message.clone());
+        }
         let mut snapshot = self.shared.lock().unwrap();
         snapshot.view.state = state.into();
         snapshot.view.message = brief(message);
@@ -278,6 +287,117 @@ impl Batch {
             }
         }
         snapshot.view.version += 1;
+        drop(snapshot);
+        self.sync_journal();
+    }
+    fn sync_journal(&mut self) {
+        let v = self.shared.lock().unwrap().view.clone();
+        if let Some(ticket) = self.journal.as_mut() {
+            if let Err(e) = ticket.summary(
+                &v.state,
+                v.completed,
+                v.failed,
+                v.skipped,
+                v.total_items,
+                &v.message,
+                v.residual.clone(),
+            ) {
+                self.journal_error = Some(e);
+            }
+        }
+    }
+    pub(super) fn journal_failure(&self) -> Option<String> {
+        self.journal_error.clone()
+    }
+    fn start_journal(&mut self, context: crate::sftp_journal::Context) -> Result<(), String> {
+        let id = self.shared.lock().unwrap().view.id.clone();
+        let local = self
+            .roots
+            .iter()
+            .map(|r| r.grant.label.join(&r.relative).display().to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let remote = self
+            .roots
+            .iter()
+            .map(|r| r.remote.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let roots = self
+            .roots
+            .iter()
+            .map(|r| {
+                let local = r.grant.label.join(&r.relative).display().to_string();
+                crate::sftp_journal::RootPair {
+                    source: if self.upload {
+                        local.clone()
+                    } else {
+                        r.remote.clone()
+                    },
+                    destination: if self.upload { r.remote.clone() } else { local },
+                }
+            })
+            .collect();
+        let ticket = context.begin_full(
+            if self.upload {
+                "batchUpload"
+            } else {
+                "batchDownload"
+            },
+            None,
+            Some(&id),
+            Some(if self.upload {
+                local.clone()
+            } else {
+                remote.clone()
+            }),
+            Some(if self.upload { remote } else { local }),
+            false,
+            roots,
+        )?;
+        self.journal = Some(ticket);
+        self.context = Some(context);
+        Ok(())
+    }
+    fn record_detail(
+        &mut self,
+        index: usize,
+        state: &str,
+        message: &str,
+        residual: Option<String>,
+    ) {
+        if matches!(state, "failed" | "uncertain") && self.nodes.get(index).is_some() {
+            if let Some(context) = &self.context {
+                let node = &self.nodes[index];
+                let local = self.roots[node.root]
+                    .grant
+                    .label
+                    .join(&node.relative)
+                    .display()
+                    .to_string();
+                let id = self.shared.lock().unwrap().view.id.clone();
+                let result = context
+                    .begin(
+                        if self.upload { "upload" } else { "download" },
+                        None,
+                        Some(&id),
+                        Some(if self.upload {
+                            local.clone()
+                        } else {
+                            node.remote.clone()
+                        }),
+                        Some(if self.upload {
+                            node.remote.clone()
+                        } else {
+                            local
+                        }),
+                    )
+                    .and_then(|mut t| t.finish(state, message, residual));
+                if let Err(e) = result {
+                    self.journal_error = Some(e);
+                }
+            }
+        }
     }
     pub fn protects(&self, path: &str) -> bool {
         active(&self.state()) && self.roots.iter().any(|root| overlaps(path, &root.remote))
@@ -371,6 +491,11 @@ impl Batch {
                 .and_then(|n| total.and_then(|t| n.checked_add(t)));
         }
         snapshot.view.version += 1;
+        let detail_message = snapshot.entries[index].message.clone();
+        drop(snapshot);
+        if state == "failed" {
+            self.record_detail(index, state, &detail_message, None);
+        }
         Ok(())
     }
     fn classify(
@@ -483,6 +608,7 @@ impl Batch {
                         {
                             return Err(message);
                         }
+                        self.record_detail(index, "failed", &message, None);
                         self.result(index, "failed", message, 0, None);
                     }
                     return Ok(());
@@ -521,6 +647,7 @@ impl Batch {
                     if protocol.broken || security(&message) {
                         return Err(message);
                     }
+                    self.record_detail(index, "failed", &message, None);
                     self.result(index, "failed", message, 0, None);
                 }
             }
@@ -660,6 +787,9 @@ impl Batch {
         bytes: u64,
         residual: Option<String>,
     ) {
+        if message.contains("可靠记录") {
+            self.journal_error = Some(message.clone());
+        }
         let mut snapshot = self.shared.lock().unwrap();
         let old = snapshot.entries[index].state.clone();
         let old_bytes = snapshot.entries[index].bytes;
@@ -687,10 +817,14 @@ impl Batch {
             snapshot.view.residual = residual;
         }
         snapshot.view.version += 1;
+        drop(snapshot);
+        self.sync_journal();
     }
     fn execution_step(
         &mut self,
         protocol: &mut Protocol<File, File>,
+        job: &Job,
+        control: &Control,
     ) -> Result<Option<Task>, String> {
         if self.waiting.is_some() {
             return Ok(None);
@@ -706,6 +840,8 @@ impl Batch {
             snapshot.view.current_path = None;
             snapshot.view.message = "批次结束；已完成项目及目录予以保留".into();
             snapshot.view.version += 1;
+            drop(snapshot);
+            self.sync_journal();
             return Ok(None);
         }
         let index = self.next;
@@ -735,6 +871,7 @@ impl Batch {
             s.view.version += 1;
         }
         let mut mutation_sent = false;
+        let mut directory_ticket = None;
         let result = (|| -> Result<Option<Task>, String> {
             remote_parents(protocol, &node.remote)?;
             if node.kind == "directory" {
@@ -756,6 +893,19 @@ impl Batch {
                         }
                         Some(_) => return Err("类型冲突：目录目标已被文件占用".into()),
                         None => {
+                            let mut t = self.context.as_ref().ok_or("可靠记录缺失")?.begin(
+                                "mkdir",
+                                None,
+                                Some(&self.shared.lock().unwrap().view.id),
+                                Some(node.remote.clone()),
+                                None,
+                            )?;
+                            t.phase("mutationIntent", None)?;
+                            directory_ticket = Some(t);
+                            ensure_modification_allowed(job, control)?;
+                            if control.batch_cancelled.load(Ordering::Acquire) {
+                                return Err("批次已取消，目录未修改".into());
+                            }
                             mutation_sent = true;
                             protocol.mkdir(&node.remote)?;
                         }
@@ -767,7 +917,29 @@ impl Batch {
                     }
                     self.roots[node.root]
                         .grant
-                        .create_directory(&node.relative)
+                        .create_directory_recorded(&node.relative, |candidate| {
+                            let mut t = self
+                                .context
+                                .as_ref()
+                                .ok_or_else(|| std::io::Error::other("可靠记录缺失"))?
+                                .begin(
+                                    "mkdir",
+                                    None,
+                                    Some(&self.shared.lock().unwrap().view.id),
+                                    Some(node.remote.clone()),
+                                    Some(candidate.into()),
+                                )
+                                .map_err(std::io::Error::other)?;
+                            t.phase("mutationIntent", None)
+                                .map_err(std::io::Error::other)?;
+                            directory_ticket = Some(t);
+                            ensure_modification_allowed(job, control)
+                                .map_err(std::io::Error::other)?;
+                            if control.batch_cancelled.load(Ordering::Acquire) {
+                                return Err(std::io::Error::other("批次已取消，目录未修改"));
+                            }
+                            Ok(())
+                        })
                         .map_err(|e| e.to_string())?;
                 }
                 return Ok(None);
@@ -822,8 +994,30 @@ impl Batch {
                 total,
             );
             task.batch = Some(index);
+            task.batch_id = Some(self.shared.lock().unwrap().view.id.clone());
+            task.start_journal(self.context.as_ref().ok_or("可靠记录缺失")?)?;
             Ok(Some(task))
         })();
+        if let Some(mut ticket) = directory_ticket {
+            let state = if result.is_ok() {
+                "completed"
+            } else if protocol.broken && mutation_sent {
+                "uncertain"
+            } else {
+                "failed"
+            };
+            if let Err(e) = ticket.finish(
+                state,
+                result
+                    .as_ref()
+                    .err()
+                    .map(String::as_str)
+                    .unwrap_or("目录已创建"),
+                None,
+            ) {
+                self.journal_error = Some(e);
+            }
+        }
         match result {
             Ok(Some(task)) => {
                 self.waiting = Some(index);
@@ -862,11 +1056,25 @@ impl Batch {
                     "failed"
                 };
                 self.result(index, state, message, 0, None);
+                let message = self.shared.lock().unwrap().entries[index].message.clone();
+                self.record_detail(index, state, &message, None);
                 Ok(None)
             }
         }
     }
-    pub fn finish(&mut self, task: Task) {
+    pub fn finish(&mut self, mut task: Task) {
+        if task.view.message.contains("可靠记录") {
+            self.journal_error = Some(task.view.message.clone());
+        }
+        if let Some(ticket) = task.journal.as_mut() {
+            if let Err(e) = ticket.finish(
+                &task.view.state,
+                &task.view.message,
+                task.view.residual.clone(),
+            ) {
+                self.journal_error = Some(e);
+            }
+        }
         let index = task.batch.unwrap();
         self.waiting = None;
         self.result(
@@ -966,7 +1174,7 @@ impl Actor<'_> {
             let result = if state == "scanning" {
                 batch.scan_step(&mut self.protocol).map(|_| None)
             } else if self.active.is_none() && self.queue.is_empty() {
-                batch.execution_step(&mut self.protocol)
+                batch.execution_step(&mut self.protocol, self.job, &self.control)
             } else {
                 Ok(None)
             };
@@ -985,6 +1193,10 @@ impl Actor<'_> {
                     batch.stop("failed", message, None);
                 }
             }
+        }
+        if let Some(error) = batch.journal_error.clone() {
+            self.job.cancel(crate::tool_jobs::EndReason::Failed, &error);
+            batch.stop("paused", error, None);
         }
         if self.protocol.broken && active(&batch.state()) {
             batch.close_scan(&mut self.protocol);
@@ -1063,22 +1275,37 @@ impl Control {
         self.batch_cancelled.store(true, Ordering::Release);
         Ok(())
     }
-    pub(super) fn submit_batch(&self, batch: Batch) -> Result<(), String> {
+    pub(super) fn submit_batch(&self, mut batch: Batch) -> Result<(), String> {
         let _lock = self.submission.lock().map_err(|_| "批次提交状态不可用")?;
         self.check()?;
-        if self.batch_busy.load(Ordering::Acquire) {
+        if self.batch_busy.load(Ordering::Acquire)
+            && status(self).is_none_or(|batch| active(&batch.state))
+        {
             return Err("当前连接已有目录批次，请等待完成或取消".into());
         }
         if status(self).is_some_and(|b| b.state == "uncertain" && !b.verified) {
             return Err("请先人工核实上个目录批次的结果并明确标记已核实".into());
         }
+        batch.start_journal(self.journal()?)?;
         self.batch_busy.store(true, Ordering::Release);
         self.batch_cancelled.store(false, Ordering::Release);
         let shared = batch.shared.clone();
         let previous = self.batch.lock().unwrap().replace(shared);
-        if self.sender.try_send(Command::Batch(batch)).is_err() {
+        if let Err(error) = self.sender.try_send(Command::Batch(batch)) {
+            let mut journal_failed = false;
+            let rejected = match error {
+                mpsc::TrySendError::Full(v) | mpsc::TrySendError::Disconnected(v) => v,
+            };
+            if let Command::Batch(mut rejected) = rejected {
+                rejected.stop("failed", "目录批次未提交，目标未修改".into(), None);
+                journal_failed = rejected.journal_error.is_some();
+            }
             *self.batch.lock().unwrap() = previous;
             self.batch_busy.store(false, Ordering::Release);
+            if journal_failed {
+                drop(_lock);
+                self.invalidate();
+            }
             return Err("目录请求队列已满或连接已结束".into());
         }
         Ok(())
@@ -1189,6 +1416,39 @@ pub fn sftp_acknowledge_batch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn record_failure_is_fatal_even_when_terminal_retry_succeeds() {
+        let mut b = Batch::new(Vec::new(), true);
+        item(&mut b, "/file", 0, false).unwrap();
+        let mut task = Task::new(
+            "/file".into(),
+            "upload",
+            Local::Invalid("fixture".into()),
+            None,
+        );
+        task.batch = Some(0);
+        task.view.state = "failed".into();
+        task.view.message = "SFTP 可靠记录不可用：注入失败".into();
+        b.finish(task);
+        assert!(b.journal_failure().is_some());
+    }
+    #[test]
+    fn completed_batch_accepts_replacement_before_late_slot_release() {
+        let c = Control::default();
+        let old = Batch::new(Vec::new(), true);
+        let old_shared = old.shared.clone();
+        c.submit_batch(old).unwrap();
+        old_shared.lock().unwrap().view.state = "completed".into();
+        let new = Batch::new(Vec::new(), true);
+        let new_shared = new.shared.clone();
+        c.submit_batch(new).unwrap();
+        c.release_batch(&old_shared);
+        assert!(c.batch_busy.load(Ordering::Acquire));
+        assert!(Arc::ptr_eq(
+            c.batch.lock().unwrap().as_ref().unwrap(),
+            &new_shared
+        ));
+    }
     fn item(batch: &mut Batch, path: &str, depth: usize, error: bool) -> Result<(), String> {
         batch.add(
             0,

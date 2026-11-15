@@ -72,7 +72,13 @@ pub struct ToolRequest {
     pub output_budget: usize,
     #[serde(default)]
     pub sftp: bool,
+    #[serde(default)]
+    pub sftp_target: Option<SftpTarget>,
 }
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all="camelCase")]
+pub struct SftpTarget { pub host_id: String, pub label: String }
 
 #[derive(Default)]
 struct Registry {
@@ -82,10 +88,17 @@ struct Registry {
     shutting_down: bool,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct ToolJobs {
     registry: Arc<Mutex<Registry>>,
     completion: Arc<Condvar>,
+    journal: Arc<Mutex<Result<Arc<crate::sftp_journal::Store>,String>>>,
+}
+impl Default for ToolJobs {
+    fn default()->Self { Self { registry:Default::default(),completion:Default::default(),journal:Arc::new(Mutex::new({
+        #[cfg(test)] { Ok(crate::sftp_journal::Store::isolated()) }
+        #[cfg(not(test))] { Err("SFTP 可靠记录尚未初始化".into()) }
+    })) } }
 }
 
 pub(crate) struct ConnectionFiles {
@@ -284,6 +297,8 @@ impl Drop for Reservation {
 }
 
 impl ToolJobs {
+    pub(crate) fn configure_journal(&self, store:Result<Arc<crate::sftp_journal::Store>,String>) { *self.journal.lock().unwrap()=store; }
+    pub(crate) fn journal(&self)->Result<Arc<crate::sftp_journal::Store>,String>{self.journal.lock().map_err(|_|"可靠记录状态不可用")?.clone()}
     pub fn start(&self, request: ToolRequest, sink: EventSink) -> Result<(), String> {
         self.start_internal(request, sink, None)
     }
@@ -358,6 +373,10 @@ impl ToolJobs {
             prompts: Mutex::new(HashMap::new()),
             sftp: request.sftp.then(|| Arc::new(crate::sftp_files::Control::default())),
         });
+        if let Some(control)=&job.sftp {
+            let target=crate::sftp_journal::Target{host_id:request.sftp_target.as_ref().map(|t|t.host_id.clone()),label:request.sftp_target.as_ref().map(|t|t.label.clone()).unwrap_or_else(||request.host.ssh_alias.clone().unwrap_or_else(||request.host.address.clone())),address:request.host.address.clone(),port:request.host.port,user:request.host.user.clone(),ssh_alias:request.host.ssh_alias.clone()};
+            control.configure_journal(self.journal().and_then(|store|crate::sftp_journal::Context::new(store,request.job_id.clone(),target)));
+        }
         registry.jobs.insert(request.job_id.clone(), job.clone());
         registry.in_flight += 1;
         let reservation = Reservation {
@@ -988,7 +1007,7 @@ mod tests {
         let jobs=ToolJobs::default(); let job=metadata_job(Arc::new(|_|true));
         { let mut registry=jobs.registry.lock().unwrap(); for index in 0..16 { registry.jobs.insert(format!("held-{index}"),job.clone()); } }
         let host=serde_json::from_value(serde_json::json!({"address":"127.0.0.1","port":22,"user":"fixture","auth":"default"})).unwrap();
-        let request=ToolRequest{job_id:"seventeenth".into(),host,common_key_path:None,forward:None,command:String::new(),timeout_ms:None,output_budget:4096,sftp:true};
+        let request=ToolRequest{job_id:"seventeenth".into(),host,common_key_path:None,forward:None,command:String::new(),timeout_ms:None,output_budget:4096,sftp:true,sftp_target:None};
         assert_eq!(jobs.start(request,Arc::new(|_|true)).unwrap_err(),"工具作业数量已达到上限");
     }
 
@@ -1080,7 +1099,7 @@ mod tests {
                 command: case.request.command.clone(),
                 timeout_ms: case.request.timeout_ms,
                 output_budget: case.request.output_budget,
-                sftp: false,
+                sftp: false, sftp_target: None,
             };
             let start_result = jobs.start_internal(
                 request,
