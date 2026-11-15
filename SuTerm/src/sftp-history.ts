@@ -105,3 +105,56 @@ export function sftpHistoryConnection<T extends HistoryConnection>(target: SftpH
     sameTarget.length && !unchanged.length ? "原主机名称或配置已更改、或主机已删除，不能使用此连接定位。" :
     "请先手动连接与原目标一致的已有主机；历史不会发起连接。" };
 }
+
+/** Recovery authority comes from the separate checkpoint store, never audit history. */
+export interface SftpRecoveryRecord {
+  id: string; rootId: string; parentId: string | null; retired: boolean; jobId: string; taskId: string; direction: "upload" | "download";
+  target: SftpHistoryTarget; source: string | null; destination: string | null; temporary: string | null;
+  total: number | null; sha256: string | null; offset: number; prefixSha256: string | null;
+  state: string; phase: string; message: string; updatedAt: number; active: boolean;
+}
+export interface SftpRecoveryPage { records: SftpRecoveryRecord[]; next: number | null; issues: string[] }
+const recoveryStates = ["active", "preparing", "transferring", "paused", "interrupted", "failed", "uncertain", "completed", "abandoned", "superseded"];
+export function parseSftpRecoveryPage(value: unknown): SftpRecoveryPage {
+  if (!object(value) || !Array.isArray(value.records) || value.records.length > 32 || !Array.isArray(value.issues) || value.issues.some(issue => typeof issue !== "string") ||
+    value.next !== null && (!counter(value.next) || value.next === 0)) throw new Error("可恢复传输响应无效或超过每页 32 条上限。");
+  const ids = new Set<string>();
+  for (const record of value.records) {
+    if (!object(record) || !["id", "rootId", "jobId", "taskId", "phase", "message"].every(key => typeof record[key] === "string") || !record.id || !record.rootId || ids.has(String(record.id)) ||
+      !["upload", "download"].includes(String(record.direction)) || !recoveryStates.includes(String(record.state)) ||
+      !["parentId", "source", "destination", "temporary"].every(key => nullableString(record[key])) ||
+      !["sha256", "prefixSha256"].every(key => record[key] === null || typeof record[key] === "string" && /^[a-fA-F0-9]{64}$/u.test(record[key] as string)) ||
+      !counter(record.offset) || !counter(record.updatedAt) || record.total !== null && (!counter(record.total) || Number(record.offset) > record.total) || typeof record.active !== "boolean" || typeof record.retired !== "boolean" ||
+      !object(record.target) || !nullableString(record.target.hostId) || !nullableString(record.target.sshAlias) ||
+      !["label", "address", "user"].every(key => typeof (record.target as Record<string, unknown>)[key] === "string") ||
+      !counter(record.target.port) || record.target.port < 1 || record.target.port > 65_535) throw new Error("可恢复传输条目无效，请核实本地恢复资料。");
+    ids.add(record.id as string);
+  }
+  return value as unknown as SftpRecoveryPage;
+}
+export function sftpRecoveryAvailable(record: SftpRecoveryRecord): boolean {
+  return !record.active && !record.retired && !["active", "preparing", "transferring", "completed", "abandoned", "superseded"].includes(record.state);
+}
+export function sftpRecoveryCanContinue(record: SftpRecoveryRecord): boolean {
+  return sftpRecoveryAvailable(record) && record.state !== "uncertain" && record.offset > 0 && !!record.sha256 && !!record.prefixSha256 && !!record.temporary;
+}
+export function sftpRecoveryTargetMatches(target: SftpHistoryTarget, host: Host): boolean {
+  return target.hostId === host.id && target.address === host.address && target.port === host.port && target.user === host.user && target.sshAlias === (host.sshAlias ?? null);
+}
+export function sftpRecoveryConnectionEligible(target: SftpHistoryTarget, connection: HistoryConnection, hosts: readonly Host[]): boolean {
+  const current = hosts.find(host => host.id === connection.host.id);
+  return !!current && connection.ready && !connection.finalizing && connection.job?.status === "running" && sftpRecoveryTargetMatches(target, connection.host) &&
+    (["address", "port", "user", "sshAlias", "keyPath"] as const).every(key => (current[key] ?? "") === (connection.host[key] ?? "")) &&
+    (current.auth ?? "default") === (connection.host.auth ?? "default");
+}
+
+/** A conflict path is display/confirmation data; the native picker grants access again. */
+export function sftpRecoveryConflictTarget(error: unknown): string | null {
+  const message = error instanceof Error ? error.message : String(error);
+  const prefix = "SFTP_RECOVERY_CONFLICT:";
+  if (!message.startsWith(prefix)) return null;
+  try {
+    const value: unknown = JSON.parse(message.slice(prefix.length));
+    return object(value) && typeof value.path === "string" && !!value.path && value.path.length <= 16_384 && !value.path.includes("\0") ? value.path : null;
+  } catch { return null; }
+}

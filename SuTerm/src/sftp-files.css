@@ -1,4 +1,4 @@
-.sftp-files { display: grid; gap: 10px; min-width: 0; }
+.sftp-files { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; }
 .sftp-toolbar, .sftp-actions, .sftp-task-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .sftp-toolbar { align-items: flex-end; }
 .sftp-toolbar > :first-child { min-width: 0; }

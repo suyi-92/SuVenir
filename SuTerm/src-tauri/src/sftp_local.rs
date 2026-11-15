@@ -294,6 +294,115 @@ pub struct Temporary {
     label: String,
     owned: File,
 }
+/// The save picker authorizes this ordinary destination. Unlike a recursive
+/// grant this supports the ordinary UNC/network-path scope. The resolved parent
+/// is pinned, and the new file is published/removed through its owned handle.
+pub struct OrdinaryTemporary {
+    parent: Dir,
+    owned: File,
+    part: PathBuf,
+    name: String,
+    published: bool,
+}
+impl OrdinaryTemporary {
+    pub fn create(
+        destination: &Path,
+        record: impl FnOnce(&str) -> io::Result<()>,
+    ) -> io::Result<(File, Self)> {
+        let path = destination
+            .parent()
+            .ok_or_else(|| denied("本地父目录不可用"))?;
+        #[cfg(windows)]
+        let parent = {
+            use std::os::windows::fs::OpenOptionsExt;
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(3)
+                .custom_flags(0x02000000)
+                .open(path)?;
+            if !file.metadata()?.is_dir() {
+                return Err(denied("本地父目录不是目录"));
+            }
+            Dir::from_std_file(file)
+        };
+        #[cfg(not(windows))]
+        let parent = Dir::open_ambient_dir(path, cap_std::ambient_authority())?;
+        let name = destination
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| denied("本地文件名无效"))?
+            .to_owned();
+        let leaf = format!(".suterm-download-{}.part", super::sftp_files::unique());
+        #[cfg(windows)]
+        let part = {
+            use std::os::windows::ffi::OsStringExt;
+            PathBuf::from(std::ffi::OsString::from_wide(&final_path(
+                &parent.try_clone()?.into_std_file(),
+            )?))
+            .join(&leaf)
+        };
+        #[cfg(not(windows))]
+        let part = destination.parent().unwrap().join(&leaf);
+        record(&part.display().to_string())?;
+        let mut options = OpenOptions::new();
+        options
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .follow(FollowSymlinks::No);
+        #[cfg(windows)]
+        {
+            use cap_std::fs::OpenOptionsExt;
+            options.share_mode(1).access_mode(0xC0010000);
+        }
+        let file = parent.open_with(&leaf, &options)?.into_std();
+        let owned = file.try_clone()?;
+        Ok((
+            file,
+            Self {
+                parent,
+                owned,
+                part,
+                name,
+                published: false,
+            },
+        ))
+    }
+    pub fn publish(&mut self, overwrite: bool) -> io::Result<()> {
+        #[cfg(windows)]
+        rename_owned_replace(&self.owned, &self.parent, &self.name, overwrite)?;
+        #[cfg(not(windows))]
+        {
+            if overwrite {
+                std::fs::rename(&self.part, self.part.parent().unwrap().join(&self.name))?;
+            } else {
+                self.parent
+                    .hard_link(self.part.file_name().unwrap(), &self.parent, &self.name)?;
+                self.parent.remove_file(self.part.file_name().unwrap())?;
+            }
+        }
+        self.published = true;
+        Ok(())
+    }
+    pub fn cleanup(&mut self) -> Option<String> {
+        if self.published {
+            return None;
+        }
+        #[cfg(windows)]
+        let result = delete_owned(&self.owned);
+        #[cfg(not(windows))]
+        let result = self.parent.remove_file(self.part.file_name().unwrap());
+        if result.is_ok() {
+            self.published = true;
+            None
+        } else {
+            Some(self.residual())
+        }
+    }
+    pub fn residual(&self) -> String {
+        self.part.display().to_string()
+    }
+}
 impl Temporary {
     pub fn publish(&mut self) -> io::Result<()> {
         #[cfg(windows)]
@@ -388,6 +497,10 @@ fn final_path(file: &File) -> io::Result<Vec<u16>> {
 }
 #[cfg(windows)]
 fn rename_owned(file: &File, parent: &Dir, name: &str) -> io::Result<()> {
+    rename_owned_replace(file, parent, name, false)
+}
+#[cfg(windows)]
+fn rename_owned_replace(file: &File, parent: &Dir, name: &str, replace: bool) -> io::Result<()> {
     use std::os::windows::{ffi::OsStrExt, io::AsRawHandle};
     #[repr(C)]
     struct Rename {
@@ -413,6 +526,7 @@ fn rename_owned(file: &File, parent: &Dir, name: &str) -> io::Result<()> {
     // requires a full target path (RootDirectory is reserved); obtain it from
     // the held parent handle, never the UI label or an ambient source path.
     unsafe {
+        (*pointer).replace = u8::from(replace);
         (*pointer).length = length_bytes as u32;
         std::ptr::copy_nonoverlapping(
             path.as_ptr(),
@@ -444,6 +558,56 @@ fn delete_owned(file: &File) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::io::Write;
+    #[test]
+    #[cfg(windows)]
+    fn ordinary_temp_is_owned_across_verification_and_explicit_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("final.bin");
+        std::fs::write(&target, b"ORIGINAL").unwrap();
+        let mut label = String::new();
+        let (mut writer, mut pending) = OrdinaryTemporary::create(&target, |path| {
+            label = path.into();
+            Ok(())
+        })
+        .unwrap();
+        writer.write_all(b"VERIFIED").unwrap();
+        writer.sync_all().unwrap();
+        assert_eq!(std::fs::read(&label).unwrap(), b"VERIFIED");
+        assert!(std::fs::OpenOptions::new()
+            .write(true)
+            .open(&label)
+            .is_err());
+        assert!(std::fs::rename(&label, dir.path().join("replaced.part")).is_err());
+        assert!(std::fs::remove_file(&label).is_err());
+        assert!(pending.publish(false).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"ORIGINAL");
+        pending.publish(true).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"VERIFIED");
+        assert!(pending.cleanup().is_none());
+        drop(writer);
+        drop(pending);
+        assert!(std::fs::OpenOptions::new().write(true).open(target).is_ok());
+    }
+    #[test]
+    #[cfg(windows)]
+    fn ordinary_temp_preserves_by_default_and_only_owned_cleanup_deletes() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("final.bin");
+        let (mut writer, pending) = OrdinaryTemporary::create(&target, |_| Ok(())).unwrap();
+        writer.write_all(b"partial").unwrap();
+        let label = pending.residual();
+        drop(writer);
+        drop(pending);
+        assert_eq!(std::fs::read(&label).unwrap(), b"partial");
+        assert!(!target.exists());
+        let (writer, mut pending) = OrdinaryTemporary::create(&target, |_| Ok(())).unwrap();
+        let owned = pending.residual();
+        assert!(pending.cleanup().is_none());
+        drop(writer);
+        drop(pending);
+        assert!(!std::path::Path::new(&owned).exists());
+        assert!(std::path::Path::new(&label).exists());
+    }
     #[test]
     fn anchored_publication_never_clobbers_and_rejects_components() {
         let temp = tempfile::tempdir().unwrap();

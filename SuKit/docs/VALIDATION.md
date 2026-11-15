@@ -1,6 +1,19 @@
 # 当前验证状态
 
-## 2026-11-15 · 工具窗口激活与 SuTerm 接入（最新实际执行）
+## 2026-11-15 · Select 完整长值与固定包 0.4.22（最新实际执行）
+
+SelectField 仅在共享样式中把候选换行规则限制到菜单上下文。Radix 复制到 Value 的完整文字继承既有单行省略，保留箭头、固定高度和原始值；公共 TypeScript API 与组件实现不变。包内 `dist/components.d.ts` 与正式 0.4.21 字节相同。
+
+- 新严格回归先在未修样式真实复现明暗已选值 **19 行**；修后新增合同覆盖中文、带空格英文、无空格英文、路径及前后空白/换行，直接测文字行框、控件内垂直包含和箭头空间，保留完整 `textContent`、候选可访问名称和原始 FormData。明暗 **920×620 / 1280×880** 共 4 个新增场景在最终回归通过，截图已亲看。[原始红证据](../.local/select-sftp-resume/red.log)、[最终相关回归](../.local/select-sftp-resume/regression.log)。
+- `verify` 的 Node **152/152**、类型检查和 Vite 生产构建通过；Select/表单所属/生命周期/指针/键盘/排版/浮层/滚动/分页等 13 文件 **173/173** 浏览器检查退出 0（CI、2 workers、trace off）。本轮按影响验证，没有重跑上一轮全量 1027 项；上一轮 8 项清理超时事实保留在下方历史记录，不能改写成全部通过。
+- 正式 `ui:release` 内置严格归属、类型、152 项 Node 与组件构建通过，仅生成一次新归档 `mono-ui-core-0.4.22.tgz`，SHA-256 **71cb20c2caa4d1e754442c92f85c81160b88b809b233e9bb1dbe1b86e98dc349**，213,171 bytes。独审核包前冻结；发布后及正式消费/桌面构建后 **184 项**输入 hash 一致，原 **48** 份归档/元数据字节保持。证据：[发布完整性](../.local/select-sftp-resume/release-integrity.json)、[冻结输入](../.local/select-sftp-resume/input-freeze.json)。
+- 最终正式包物理安装后的公开接口、类型/CSS、明暗新长值合同及既有 API 消费 **27 条记录**通过；三类完整模板生成/首次真实安装/verify/归属/浏览器 **23 条记录**通过；真实 **0.4.21 → 0.4.22 → 0.4.21** 升级和回退 **17 条记录**通过。分别见 [包消费](../.local/package-consumer-oAjFpl/output/package-result.json)、[模板](../.local/template-consumer-yJX9i8/output/template-result.json)、[历史转换](../.local/release-upgrade-8W1Jph/output/release-upgrade-result.json)，没有用源码 alias 或临时预览包冒充正式消费。
+- 正常 `desktop:build` 退出 0，产出 [EXE](../apps/ui-lab/src-tauri/target/release/sukit.exe)（9,102,336 bytes，SHA-256 `fadd1cc56fab235bb86c805a0565cbfdebc13e4f113b8b2be21e1b1368eac656`）及 NSIS 安装包（SHA-256 `81d2ddb62f5a2ac9e119120e1b628aa6dfedaf470321705971bfb57167964685`）；保留既有 chunk、STATIC_VCRUNTIME、bundle-type 提示。本项只证明正常构建，未执行本轮 SuKit EXE 原生操作或安装卸载验收。
+- SuTerm 通过 `app:upgrade --apply` 显式升级并真实安装正式 0.4.22，manifest、lock 的 file/resolved/SHA-512、vendor 元数据/SHA-256、ui-system、物理安装与运行版本一致，旧 0.4.21 vendor 和 `.ui-history` 回退备份保留。[安装证据](../../SuTerm/.local/select-sftp-resume/installed-package.json)。正常应用页面使用该物理安装包的明暗 **920×620 / 1280×880** 长主机回归 **4/4** 通过，覆盖完整标签/候选、已选单行省略/箭头、键盘回焦、原主机身份及零隐式连接；64 项前端/实际安装包/测试输入运行前后 hash 一致。此处使用合成后端，不替代 SuTerm 最终正常 EXE 的原生验收。[最终日志](../../SuTerm/.local/select-sftp-resume/host-final.log)、[输入核对](../../SuTerm/.local/select-sftp-resume/host-final-integrity.json)。
+- 首轮 SuTerm 集成确实失败：虽然控件单行断言通过，nowrap 的固有宽度经 SFTP 自有网格的隐式 auto 轨道把 750px 容器扩出 5692px 列，造成 Dialog body 横溢出。受控反例确认恢复候选全局换行并只覆盖 Value 仍会发生，而应用自有网格的显式 `minmax(0,1fr)` 轨约束可消除；主窗补此布局约束后，移除诊断注入，在全新正常上下文保留原严格 4 项全部通过。没有覆盖 `.ui-*` 内部样式或重打正式归档。[失败/反例](../../SuTerm/.local/select-sftp-resume/host-variants-v2.log) 保留，不把该本轮集成问题称为既有故障。
+- 新测试工具初轮依次发现 Radix 打开菜单后背景被 aria-hidden、纵排夹具菜单实际遮挡相邻按钮、退出时双菜单严格查询，以及初始焦点定时未完成的测试问题。修正仅在新夹具/定位/等待，完整保留单行、原文、值和焦点断言，失败 raw 保留；`verify` 首轮还发现新能力仅加到固定版本映射、漏同步 synthetic current，补齐后 `verify-v2` 152/152。包前移除消费工具新加的多余暂停时钟，保持原有继续运行语义。正式包没有更改或重打。
+
+## 2026-11-15 · 工具窗口激活与 SuTerm 接入（历史实际执行）
 
 0.4.21 兼容新增 Dialog 公开激活 ref 与稳定返回入口，统一非模态工具的视觉前置、键盘焦点和 Escape；真实模态优先，保留所属父 Popover 并撤销其他分支临时浮层。SuTerm 使用一个“工具与后台”入口、主机上下文预选和有界作业总览，保留原有独立连接及关闭/隐藏规则。
 

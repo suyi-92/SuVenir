@@ -320,8 +320,16 @@ impl<R: Read + Unpin, W: Write> Protocol<R, W> {
         }
     }
     pub fn open(&mut self, value: &str, write: bool) -> Result<Handle, String> {
+        self.open_mode(value, write, false)
+    }
+    pub fn open_verified_part(&mut self, value: &str) -> Result<Handle, String> {
+        self.open_mode(value, true, true)
+    }
+    fn open_mode(&mut self, value: &str, write: bool, read_write: bool) -> Result<Handle, String> {
         let id = self.tx.create_response_id();
-        let options = low::OpenOptions::new().read(!write).write(write);
+        let options = low::OpenOptions::new()
+            .read(!write || read_write)
+            .write(write);
         let params = if write {
             options.create(
                 Cow::Borrowed(path(value)?),
@@ -426,6 +434,49 @@ impl<R: Read + Unpin, W: Write> Protocol<R, W> {
         let pending = self
             .tx
             .send_close_request(id, Cow::Owned(handle))
+            .map_err(error)?;
+        self.receive()?;
+        tauri::async_runtime::block_on(pending.wait())
+            .map(|_| ())
+            .map_err(|e| self.response_error(e))
+    }
+    pub fn fstat(&mut self, handle: &Handle) -> Result<Attrs, String> {
+        let id = self.tx.create_response_id();
+        let pending = self
+            .tx
+            .send_fstat_request(id, Cow::Borrowed(handle))
+            .map_err(error)?;
+        self.receive()?;
+        tauri::async_runtime::block_on(pending.wait())
+            .map(|(_, v)| v)
+            .map_err(|e| self.response_error(e))
+    }
+    pub fn copy_data(
+        &mut self,
+        source: &Handle,
+        destination: &Handle,
+        offset: u64,
+        count: u64,
+    ) -> Result<(), String> {
+        if !self.extensions.contains(low::Extensions::COPY_DATA) {
+            return Err(
+                "服务器不支持 copy-data；请明确选择从头重新传输，不会续写旧临时文件".into(),
+            );
+        }
+        if count == 0 || count > CHUNK as u64 {
+            return Err("复制范围超过预算".into());
+        }
+        let id = self.tx.create_response_id();
+        let pending = self
+            .tx
+            .send_copy_data_request(
+                id,
+                Cow::Borrowed(source),
+                offset,
+                count,
+                Cow::Borrowed(destination),
+                offset,
+            )
             .map_err(error)?;
         self.receive()?;
         tauri::async_runtime::block_on(pending.wait())

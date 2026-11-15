@@ -1,3 +1,6 @@
+#[cfg(test)]
+#[path = "sftp_resume_native.rs"]
+mod resume_native;
 #[path = "sftp_tree.rs"]
 pub(crate) mod tree;
 use crate::{
@@ -5,6 +8,7 @@ use crate::{
     tool_jobs::{Job, ToolEvent, ToolJobs},
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::{HashSet, VecDeque},
     fs::File,
@@ -24,6 +28,9 @@ const HISTORY_LIMIT: usize = 128;
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Event {
+    Queue {
+        state: String,
+    },
     Ready {
         path: String,
         hardlink: bool,
@@ -72,6 +79,8 @@ pub struct TaskPage {
     pub tasks: Vec<TaskView>,
     pub operations: Vec<OperationView>,
     pub next: Option<usize>,
+    #[serde(rename = "pauseState")]
+    pub pause_state: String,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -139,6 +148,13 @@ enum Command {
         destination: PathBuf,
         overwrite: bool,
     },
+    UploadSource {
+        task_id: String,
+        source: File,
+        label: String,
+        name: Option<String>,
+        overwrite: bool,
+    },
 }
 pub struct Control {
     sender: SyncSender<Command>,
@@ -156,6 +172,9 @@ pub struct Control {
     batch_busy: AtomicBool,
     batch_cancelled: AtomicBool,
     journal: Mutex<Option<Result<crate::sftp_journal::Context, String>>>,
+    pause: AtomicUsize,
+    copy_data: AtomicBool,
+    publishing: AtomicBool,
 }
 impl Default for Control {
     fn default() -> Self {
@@ -175,6 +194,9 @@ impl Default for Control {
             batch: Mutex::new(None),
             batch_busy: AtomicBool::new(false),
             batch_cancelled: AtomicBool::new(false),
+            pause: AtomicUsize::new(0),
+            copy_data: AtomicBool::new(false),
+            publishing: AtomicBool::new(false),
             journal: Mutex::new(Some({
                 #[cfg(test)]
                 {
@@ -250,6 +272,7 @@ impl Control {
                 tasks,
                 operations,
                 next: None,
+                pause_state: self.pause_state().into(),
             };
         }
         let start = if cursor == 0 { 0 } else { cursor % 1024 };
@@ -280,6 +303,7 @@ impl Control {
             tasks,
             operations,
             next,
+            pause_state: self.pause_state().into(),
         }
     }
     pub(crate) fn invalidate(&self) {
@@ -308,6 +332,30 @@ impl Control {
             Err("连接已结束，请重新连接并选择文件；未开始的任务不会自动恢复".into())
         }
     }
+    fn pause_state(&self) -> &'static str {
+        match self.pause.load(Ordering::Acquire) {
+            1 => "pausing",
+            2 => "paused",
+            _ => "running",
+        }
+    }
+    fn set_pause(&self, paused: bool) -> Result<(), String> {
+        let _guard = self.submission.lock().map_err(|_| "文件状态不可用")?;
+        self.check()?;
+        if paused
+            && (self.batch_busy.load(Ordering::Acquire) || self.selecting.load(Ordering::Acquire))
+        {
+            return Err(
+                "目录批次或系统选择器正在使用此连接，请先完成或取消后暂停普通文件队列".into(),
+            );
+        }
+        if paused && self.publishing.load(Ordering::Acquire) {
+            return Err("目标正在发布，不能回退到暂停；请等待确定结果".into());
+        }
+        self.pause
+            .store(if paused { 1 } else { 0 }, Ordering::Release);
+        Ok(())
+    }
     fn send(&self, command: Command) -> Result<(), String> {
         let _submission = self.submission.lock().map_err(|_| "文件请求状态不可用")?;
         self.check()?;
@@ -317,6 +365,17 @@ impl Control {
     }
     pub(crate) fn action(&self, action: Action) -> Result<(), String> {
         self.check()?;
+        if self.pause.load(Ordering::Acquire) != 0
+            && matches!(
+                &action,
+                Action::Mkdir { .. }
+                    | Action::Rename { .. }
+                    | Action::Remove { .. }
+                    | Action::Retry { .. }
+            )
+        {
+            return Err("普通文件队列已暂停，请先继续或取消任务再修改文件".into());
+        }
         let id = |value: &str| {
             if value.is_empty() || value.len() > 200 || value.contains('\0') {
                 Err("请求或任务标识无效")
@@ -450,6 +509,11 @@ struct Task {
     batch_id: Option<String>,
     source_label: Option<String>,
     journal: Option<crate::sftp_journal::Ticket>,
+    recovery: Option<crate::sftp_resume::Session>,
+    seed: Option<crate::sftp_resume::Session>,
+    seed_file: Option<File>,
+    restart: bool,
+    recovery_id: Option<String>,
 }
 impl Task {
     fn new(path: String, direction: &str, local: Local, total: Option<u64>) -> Self {
@@ -477,6 +541,11 @@ impl Task {
             batch_id: None,
             source_label: None,
             journal: None,
+            recovery: None,
+            seed: None,
+            seed_file: None,
+            restart: false,
+            recovery_id: None,
         }
     }
     fn start_journal(&mut self, context: &crate::sftp_journal::Context) -> Result<(), String> {
@@ -503,14 +572,67 @@ impl Task {
             if upload {
                 Some(self.view.path.clone())
             } else {
-                local
+                local.clone()
             },
             self.overwrite,
             Vec::new(),
         )?);
+        if self.batch.is_none() {
+            let (source, destination) = if upload {
+                (local.clone(), Some(self.view.path.clone()))
+            } else {
+                (Some(self.view.path.clone()), local.clone())
+            };
+            if self.seed.is_none()
+                && self.recovery.is_none()
+                && [&source, &destination]
+                    .iter()
+                    .any(|p| p.as_ref().is_some_and(|p| p.len() > 16384))
+            {
+                self.view.message =
+                    "路径超出恢复资料预算；沿用普通从头传输，本任务没有恢复资格".into();
+                return Ok(());
+            }
+            let retry = self.recovery.is_some();
+            let mut session = context.store.recovery()?.create(
+                context,
+                &self.view.id,
+                &self.view.direction,
+                source,
+                destination,
+                self.recovery.as_ref().or(self.seed.as_ref()),
+            )?;
+            if self.restart || retry {
+                session.change(|r| {
+                    r.sha256 = None;
+                    r.total = None;
+                    r.offset = 0;
+                    r.prefix_sha256 = None;
+                    r.temporary = None;
+                    r.seed = None;
+                })?;
+            }
+            self.recovery = Some(session);
+            self.recovery_id = self.recovery.as_ref().map(|r| r.record.id.clone());
+        }
         Ok(())
     }
     fn phase(&mut self, phase: &str, temporary: Option<String>) -> Result<(), String> {
+        if let Some(recovery) = self.recovery.as_mut() {
+            recovery.change(|r| {
+                if let Some(p) = temporary.as_ref() {
+                    r.temporary = Some(p.clone());
+                    r.offset = 0;
+                    r.prefix_sha256 = Some(crate::sftp_resume::hex(&Sha256::new()));
+                }
+                r.phase = if phase == "publishIntent" {
+                    "publishing"
+                } else {
+                    phase
+                }
+                .into();
+            })?;
+        }
         self.journal
             .as_mut()
             .ok_or("可靠记录缺失")?
@@ -592,6 +714,22 @@ fn update(job: &Job, task: &Task) {
     );
 }
 fn finish_task_record(job: &Job, task: &mut Task) {
+    if let Some(recovery) = task.recovery.as_mut() {
+        let state = match task.view.state.as_str() {
+            "completed" => "completed",
+            "uncertain" => "uncertain",
+            "cancelled" => "abandoned",
+            "paused" | "interrupted" => "interrupted",
+            _ => "failed",
+        };
+        if let Err(error) = recovery.state(state, &task.view.message) {
+            if task.view.state == "completed" {
+                task.view.state = "uncertain".into();
+            }
+            task.view.message = format!("{}；{error}", task.view.message);
+            job.cancel(crate::tool_jobs::EndReason::Failed, &error);
+        }
+    }
     if let Some(ticket) = task.journal.as_mut() {
         if let Err(error) = ticket.finish(
             &task.view.state,
@@ -654,10 +792,54 @@ struct Active {
     file: Option<File>,
     temporary: Option<tempfile::TempPath>,
     anchored_temporary: Option<crate::sftp_local::Temporary>,
+    owned_temporary: Option<crate::sftp_local::OrdinaryTemporary>,
     part: Option<String>,
     publishing: bool,
     started: Instant,
     progress: Instant,
+    flow: Option<Flow>,
+}
+#[derive(PartialEq)]
+enum Stage {
+    Baseline,
+    Seed,
+    Transfer,
+    Verify,
+}
+struct Flow {
+    stage: Stage,
+    hash: Sha256,
+    position: u64,
+    total: u64,
+    baseline: Option<String>,
+    expected: Option<(u64, String)>,
+    seed: Option<crate::sftp_resume::Seed>,
+    seed_file: Option<File>,
+    seed_remote: Option<Handle>,
+    last_checkpoint: u64,
+}
+impl Flow {
+    fn new(task: &mut Task) -> Self {
+        let record = task.recovery.as_ref().map(|s| &s.record);
+        let expected = record.and_then(|r| Some((r.total?, r.sha256.clone()?)));
+        let seed = if task.restart {
+            None
+        } else {
+            record.and_then(|r| r.seed())
+        };
+        Self {
+            stage: Stage::Baseline,
+            hash: Sha256::new(),
+            position: 0,
+            total: 0,
+            baseline: None,
+            expected,
+            seed,
+            seed_file: task.seed_file.take(),
+            seed_remote: None,
+            last_checkpoint: 0,
+        }
+    }
 }
 struct Actor<'a> {
     job: &'a Arc<Job>,
@@ -670,11 +852,359 @@ struct Actor<'a> {
     tree: Option<tree::Batch>,
 }
 impl Actor<'_> {
+    fn ordinary_advance(&mut self, active: &mut Active) -> Result<bool, String> {
+        let mut flow = active.flow.take().ok_or("恢复阶段状态缺失")?;
+        let result = (|| -> Result<bool, String> {
+            let upload = active.task.view.direction == "upload";
+            let handle = active.remote.as_ref().ok_or("远端句柄不可用")?;
+            if flow.stage == Stage::Seed {
+                let seed = flow.seed.as_ref().ok_or("恢复前缀资料缺失")?;
+                if flow.position < seed.offset {
+                    let count = (seed.offset - flow.position).min(protocol::CHUNK as u64) as usize;
+                    let bytes = if upload {
+                        if flow.seed_remote.is_none() {
+                            let attrs = self.protocol.lstat(&seed.temporary)?;
+                            if protocol::kind(&attrs) != "file" {
+                                return Err("旧临时对象已不是普通文件；未修改旧对象".into());
+                            }
+                            flow.seed_remote = Some(self.protocol.open(&seed.temporary, false)?);
+                            let attrs = self.protocol.fstat(flow.seed_remote.as_ref().unwrap())?;
+                            if protocol::kind(&attrs) != "file"
+                                || attrs.get_size().is_none_or(|n| n < seed.offset)
+                            {
+                                return Err("旧临时对象大小/类型不符合可信前缀".into());
+                            }
+                        }
+                        ensure_modification_allowed(self.job, &self.control)?;
+                        self.protocol.copy_data(
+                            flow.seed_remote.as_ref().unwrap(),
+                            handle,
+                            flow.position,
+                            count as u64,
+                        )?;
+                        ensure_modification_allowed(self.job, &self.control)?;
+                        let bytes = self.protocol.read(handle, flow.position)?;
+                        if bytes.len() != count {
+                            return Err("新临时对象复制范围不完整，未发布".into());
+                        }
+                        bytes
+                    } else {
+                        let source = flow.seed_file.as_mut().ok_or("请重新选择旧本地临时文件")?;
+                        let mut bytes = vec![0; count];
+                        source
+                            .read_exact(&mut bytes)
+                            .map_err(|e| format!("旧本地前缀不完整：{e}"))?;
+                        ensure_modification_allowed(self.job, &self.control)?;
+                        active
+                            .file
+                            .as_mut()
+                            .unwrap()
+                            .write_all(&bytes)
+                            .map_err(|e| e.to_string())?;
+                        bytes
+                    };
+                    flow.hash.update(&bytes);
+                    flow.position += bytes.len() as u64;
+                    return Ok(false);
+                }
+                if crate::sftp_resume::hex(&flow.hash) != seed.prefix_sha256 {
+                    return Err("旧临时文件完整前缀 SHA-256 不一致；未写入或删除旧对象".into());
+                }
+                if let Some(handle) = flow.seed_remote.take() {
+                    if let Err(error) = self.protocol.close(handle) {
+                        self.job.cancel(crate::tool_jobs::EndReason::Failed, &error);
+                        return Err(error);
+                    }
+                }
+                flow.seed_file.take();
+                if upload {
+                    active
+                        .file
+                        .as_mut()
+                        .unwrap()
+                        .seek(SeekFrom::Start(seed.offset))
+                        .map_err(|e| e.to_string())?;
+                } else {
+                    active
+                        .file
+                        .as_mut()
+                        .unwrap()
+                        .sync_data()
+                        .map_err(|e| e.to_string())?;
+                }
+                active.task.view.bytes = seed.offset;
+                active
+                    .task
+                    .recovery
+                    .as_mut()
+                    .unwrap()
+                    .checkpoint(seed.offset, &flow.hash)?;
+                active
+                    .task
+                    .recovery
+                    .as_mut()
+                    .unwrap()
+                    .change(|r| r.seed = None)?;
+                active.task.seed.take();
+                flow.last_checkpoint = seed.offset;
+                flow.stage = Stage::Transfer;
+                active.task.view.state = "transferring".into();
+                active.task.view.message =
+                    "可信前缀已复制到新的独占临时文件；旧临时文件保留".into();
+                update(self.job, &active.task);
+                return Ok(false);
+            }
+            let source = flow.stage == Stage::Baseline || flow.stage == Stage::Transfer;
+            let bytes = if source && !upload || !source && upload {
+                self.protocol.read(handle, flow.position)?
+            } else {
+                let mut bytes = vec![0; protocol::CHUNK];
+                let n = active
+                    .file
+                    .as_mut()
+                    .unwrap()
+                    .read(&mut bytes)
+                    .map_err(|e| e.to_string())?;
+                bytes.truncate(n);
+                bytes
+            };
+            if !bytes.is_empty() {
+                if flow
+                    .position
+                    .checked_add(bytes.len() as u64)
+                    .is_none_or(|n| n > flow.total)
+                {
+                    return Err("源或临时文件超出已确认大小，未发布目标".into());
+                }
+                if flow.stage == Stage::Transfer {
+                    ensure_modification_allowed(self.job, &self.control)?;
+                    if upload {
+                        self.protocol.write(handle, flow.position, &bytes)?;
+                    } else {
+                        active
+                            .file
+                            .as_mut()
+                            .unwrap()
+                            .write_all(&bytes)
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
+                flow.hash.update(&bytes);
+                flow.position += bytes.len() as u64;
+                if flow.stage == Stage::Transfer {
+                    active.task.view.bytes = flow.position;
+                    active.task.view.speed = (flow.position as f64
+                        / active.started.elapsed().as_secs_f64().max(0.001))
+                        as u64;
+                    if flow.position - flow.last_checkpoint >= 1024 * 1024 {
+                        if !upload {
+                            active
+                                .file
+                                .as_mut()
+                                .unwrap()
+                                .sync_data()
+                                .map_err(|e| e.to_string())?;
+                        }
+                        active
+                            .task
+                            .recovery
+                            .as_mut()
+                            .unwrap()
+                            .checkpoint(flow.position, &flow.hash)?;
+                        flow.last_checkpoint = flow.position;
+                    }
+                }
+                if active.progress.elapsed() >= Duration::from_millis(100) {
+                    update(self.job, &active.task);
+                    active.progress = Instant::now();
+                }
+                return Ok(false);
+            }
+            if flow.position != flow.total {
+                return Err("源或临时文件提前结束，未发布目标".into());
+            }
+            let digest = crate::sftp_resume::hex(&flow.hash);
+            match flow.stage {
+                Stage::Baseline => {
+                    if flow
+                        .expected
+                        .as_ref()
+                        .is_some_and(|(n, hash)| *n != flow.total || hash != &digest)
+                    {
+                        return Err("重新选择的完整源内容 SHA-256 与原基线不一致；不能续传，请核实后从头开始新传输".into());
+                    }
+                    if !upload {
+                        let attrs = self.protocol.fstat(handle)?;
+                        if protocol::kind(&attrs) != "file" || attrs.get_size() != Some(flow.total)
+                        {
+                            return Err("远端源句柄在完整校验时改变".into());
+                        }
+                    }
+                    active.task.recovery.as_mut().unwrap().change(|r| {
+                        r.sha256 = Some(digest.clone());
+                        r.total = Some(flow.total);
+                        r.phase = "baseline".into();
+                    })?;
+                    flow.baseline = Some(digest);
+                    flow.position = 0;
+                    flow.hash = Sha256::new();
+                    active
+                        .file
+                        .as_mut()
+                        .unwrap()
+                        .seek(SeekFrom::Start(0))
+                        .map_err(|e| e.to_string())?;
+                    flow.stage = if flow.seed.is_some() {
+                        Stage::Seed
+                    } else {
+                        Stage::Transfer
+                    };
+                    active.task.view.state = if flow.stage == Stage::Seed {
+                        "verifying"
+                    } else {
+                        "transferring"
+                    }
+                    .into();
+                    active.task.view.message = if flow.stage == Stage::Seed {
+                        "正在只读复用旧前缀并校验新的独占临时文件"
+                    } else {
+                        "完整源 SHA-256 基线已建立"
+                    }
+                    .into();
+                    update(self.job, &active.task);
+                    Ok(false)
+                }
+                Stage::Transfer => {
+                    if flow.baseline.as_deref() != Some(&digest) {
+                        return Err("传输内容与完整源 SHA-256 基线不一致；未发布".into());
+                    }
+                    if !upload {
+                        active
+                            .file
+                            .as_mut()
+                            .unwrap()
+                            .sync_data()
+                            .map_err(|e| e.to_string())?;
+                    }
+                    active
+                        .task
+                        .recovery
+                        .as_mut()
+                        .unwrap()
+                        .checkpoint(flow.position, &flow.hash)?;
+                    flow.last_checkpoint = flow.position;
+                    flow.stage = Stage::Verify;
+                    flow.position = 0;
+                    flow.hash = Sha256::new();
+                    if !upload {
+                        active
+                            .file
+                            .as_mut()
+                            .unwrap()
+                            .seek(SeekFrom::Start(0))
+                            .map_err(|e| e.to_string())?;
+                    }
+                    active.task.view.state = "verifying".into();
+                    active.task.view.message =
+                        "正在完整回读临时文件校验 SHA-256；校验成功后才发布目标".into();
+                    update(self.job, &active.task);
+                    Ok(false)
+                }
+                Stage::Verify => {
+                    if flow.baseline.as_deref() != Some(&digest) {
+                        return Err("临时文件完整 SHA-256 不一致；未发布目标".into());
+                    }
+                    Ok(true)
+                }
+                Stage::Seed => unreachable!(),
+            }
+        })();
+        active.flow = Some(flow);
+        result
+    }
+    fn checkpoint_active(&mut self, active: &mut Active) -> Result<(), String> {
+        if let Some(flow) = active.flow.as_mut() {
+            if active.task.view.direction == "download" {
+                active
+                    .file
+                    .as_mut()
+                    .unwrap()
+                    .sync_data()
+                    .map_err(|e| e.to_string())?;
+            }
+            if flow.stage == Stage::Transfer {
+                active
+                    .task
+                    .recovery
+                    .as_mut()
+                    .unwrap()
+                    .checkpoint(flow.position, &flow.hash)?;
+                flow.last_checkpoint = flow.position;
+            }
+        }
+        Ok(())
+    }
+    fn preserve(&mut self, active: &mut Active, state: &str, message: &str) -> Result<(), String> {
+        // Releasing a connection never grants permission to delete a partial.
+        if let Some(path) = active.temporary.take() {
+            let label = path.display().to_string();
+            let _ = path.keep().map_err(|e| format!("保留临时文件失败：{e}"))?;
+            active.task.view.residual = Some(label);
+        }
+        if let Some(owned) = active.owned_temporary.take() {
+            active.task.view.residual = Some(owned.residual());
+        }
+        if let Some(part) = active.part.as_ref() {
+            active.task.view.residual = Some(part.clone());
+        }
+        active.file.take();
+        if let Some(handle) = active.remote.take() {
+            if !self.protocol.broken && !self.job.cancelled() {
+                if let Err(error) = self.protocol.close(handle) {
+                    self.job.cancel(crate::tool_jobs::EndReason::Failed, &error);
+                }
+            }
+        }
+        if let Some(flow) = active.flow.as_mut() {
+            if let Some(handle) = flow.seed_remote.take() {
+                if !self.protocol.broken && !self.job.cancelled() {
+                    if let Err(error) = self.protocol.close(handle) {
+                        self.job.cancel(crate::tool_jobs::EndReason::Failed, &error);
+                    }
+                }
+            }
+            flow.seed_file.take();
+        }
+        if let Some(recovery) = active.task.recovery.as_mut() {
+            recovery.state(state, message)?;
+        }
+        active.task.view.state = state.into();
+        active.task.view.message = message.into();
+        Ok(())
+    }
     fn cancel_requested(&self, task: &Task) -> bool {
         self.job.cancelled()
             || !self.control.alive.load(Ordering::Acquire)
             || self.control.is_cancelled(&task.view.id)
             || task.batch.is_some() && self.control.batch_cancelled.load(Ordering::Acquire)
+    }
+    fn stop_before_publish(&mut self, active: &mut Active) {
+        let explicit = self.control.is_cancelled(&active.task.view.id)
+            || active.task.batch.is_some() && self.control.batch_cancelled.load(Ordering::Acquire);
+        if active.task.batch.is_none() && !explicit {
+            let _ = self.checkpoint_active(active);
+            let message = if active.flow.is_some() {
+                "连接已停止，未发布目标；请手动重连并重新授权后恢复"
+            } else {
+                "连接已停止，未发布目标；普通文件临时对象保留，此任务没有安全恢复资格"
+            };
+            if let Err(error) = self.preserve(active, "interrupted", message) {
+                active.task.view.message = error;
+            }
+        } else {
+            active.task.view.state = "cancelled".into();
+            self.cleanup(active);
+        }
     }
     fn keep(&mut self, mut task: Task) {
         if task.batch.is_some() {
@@ -687,6 +1217,12 @@ impl Actor<'_> {
             return;
         }
         finish_task_record(self.job, &mut task);
+        if matches!(&task.local, Local::Upload(_)) {
+            task.local = Local::Invalid("请重新选择源文件授权后重试".into());
+        }
+        task.seed.take();
+        task.seed_file.take();
+        task.recovery.take();
         if task.view.message.contains("可靠记录") {
             self.job
                 .cancel(crate::tool_jobs::EndReason::Failed, &task.view.message);
@@ -857,6 +1393,17 @@ impl Actor<'_> {
                         _ => None,
                     };
                     let prepared = (|| -> Result<(), String> {
+                        if task.recovery.is_none()
+                            && task.seed.is_none()
+                            && old_view.state == "failed"
+                        {
+                            if let Some(id) = task.recovery_id.as_ref() {
+                                task.seed = Some(
+                                    self.control.journal()?.store.recovery()?.claim(id, false)?,
+                                );
+                            }
+                        }
+                        task.restart = true;
                         if let Some(name) = name {
                             if task.view.direction == "upload" {
                                 task.view.path =
@@ -890,6 +1437,11 @@ impl Actor<'_> {
                             task.local = Local::Download(path);
                         }
                         self.control.count.fetch_sub(1, Ordering::AcqRel);
+                        if matches!(&task.local, Local::Upload(_)) {
+                            task.local = Local::Invalid("请重新选择源文件授权后重试".into());
+                        }
+                        task.seed.take();
+                        task.recovery.take();
                         self.history.insert(index, task);
                         if error.contains("可靠记录") {
                             self.job.cancel(crate::tool_jobs::EndReason::Failed, &error);
@@ -1046,10 +1598,12 @@ impl Actor<'_> {
         Ok(())
     }
     fn begin(&mut self, mut task: Task) -> Result<Active, (Task, String)> {
+        let mut flow =
+            (task.batch.is_none() && task.recovery.is_some()).then(|| Flow::new(&mut task));
         let result = (|| -> Result<_, String> {
             protocol::path(&task.view.path)?;
             let upload = task.view.direction == "upload";
-            let (remote, file, temporary, anchored_temporary, part) = if upload {
+            let (remote, file, temporary, anchored_temporary, owned_temporary, part) = if upload {
                 if task.overwrite
                     && !self
                         .protocol
@@ -1099,24 +1653,37 @@ impl Actor<'_> {
                 )?;
                 task.view.residual = Some(part.clone());
                 task.phase("temporaryIntent", Some(part.clone()))?;
-                let handle = match self.protocol.open(&part, true) {
+                ensure_modification_allowed(self.job, &self.control)?;
+                let handle = match if flow.is_some() {
+                    self.protocol.open_verified_part(&part)
+                } else {
+                    self.protocol.open(&part, true)
+                } {
                     Ok(handle) => handle,
                     Err(error) => {
                         if !self.protocol.broken {
                             task.view.residual = None;
                         }
+                        if flow.is_some() && !self.protocol.broken {
+                            return Err(format!("无法创建可读写的独占临时文件；普通安全上传需要临时对象读写权限，以完成 SHA-256 回读校验：{error}"));
+                        }
                         return Err(error);
                     }
                 };
                 task.view.residual = None;
-                (handle, file, None, None, Some(part))
+                (handle, file, None, None, None, Some(part))
             } else {
                 let attrs = self.protocol.lstat(&task.view.path)?;
                 if protocol::kind(&attrs) != "file" {
                     return Err("只传输普通文件，不跟随链接或目录".into());
                 }
                 task.view.total = attrs.get_size();
-                let (file, mut temporary, mut anchored) = match &task.local {
+                let (file, mut temporary, mut anchored, owned): (
+                    File,
+                    Option<tempfile::TempPath>,
+                    Option<crate::sftp_local::Temporary>,
+                    Option<crate::sftp_local::OrdinaryTemporary>,
+                ) = match &task.local {
                     Local::TreeDownload {
                         grant,
                         relative,
@@ -1136,7 +1703,7 @@ impl Actor<'_> {
                                     .map_err(std::io::Error::other)
                             })
                             .map_err(|e| e.to_string())?;
-                        (file, None, Some(temporary))
+                        (file, None, Some(temporary), None)
                     }
                     Local::Download(destination) => {
                         windows_name(
@@ -1153,20 +1720,19 @@ impl Actor<'_> {
                                 return Err("不覆盖本地目录或链接".into());
                             }
                         }
-                        let candidate = destination
-                            .parent()
-                            .ok_or("本地目标目录不可用")?
-                            .join(format!(".suterm-download-{}.part", unique()));
-                        task.phase("temporaryIntent", Some(candidate.display().to_string()))?;
-                        let file = std::fs::OpenOptions::new()
-                            .read(true)
-                            .write(true)
-                            .create_new(true)
-                            .open(&candidate)
-                            .map_err(|e| e.to_string())?;
-                        let temporary = tempfile::TempPath::try_from_path(candidate)
-                            .map_err(|e| e.to_string())?;
-                        (file, Some(temporary), None)
+                        let destination = destination.clone();
+                        let (file, temporary) = crate::sftp_local::OrdinaryTemporary::create(
+                            &destination,
+                            |candidate| {
+                                task.phase("temporaryIntent", Some(candidate.into()))
+                                    .and_then(|_| {
+                                        ensure_modification_allowed(self.job, &self.control)
+                                    })
+                                    .map_err(std::io::Error::other)
+                            },
+                        )
+                        .map_err(|e| e.to_string())?;
+                        (file, None, None, Some(temporary))
                     }
                     Local::Invalid(message) => return Err(message.clone()),
                     _ => return Err("本地目标不可用".into()),
@@ -1175,6 +1741,9 @@ impl Actor<'_> {
                     Ok(handle) => handle,
                     Err(error) => {
                         drop(file);
+                        if let Some(pending) = owned.as_ref() {
+                            task.view.residual = Some(pending.residual());
+                        }
                         if let Some(pending) = anchored.as_mut() {
                             task.view.residual = pending.cleanup();
                         }
@@ -1187,31 +1756,160 @@ impl Actor<'_> {
                         return Err(error);
                     }
                 };
-                (handle, file, temporary, anchored, None)
+                (handle, file, temporary, anchored, owned, None)
             };
-            Ok((remote, file, temporary, anchored_temporary, part))
+            Ok((
+                remote,
+                file,
+                temporary,
+                anchored_temporary,
+                owned_temporary,
+                part,
+            ))
         })();
         match result {
-            Ok((remote, file, temporary, anchored_temporary, part)) => {
-                task.view.state = "transferring".into();
+            Ok((remote, file, temporary, anchored_temporary, owned_temporary, part)) => {
+                let mut preparation_error = None;
+                if let Some(flow) = flow.as_mut() {
+                    let size = if task.view.direction == "upload" {
+                        file.metadata()
+                            .map(|m| Some(m.len()))
+                            .map_err(|e| e.to_string())
+                    } else {
+                        self.protocol.fstat(&remote).and_then(|a| {
+                            if protocol::kind(&a) == "file" {
+                                Ok(a.get_size())
+                            } else {
+                                Err("远端源句柄不是普通文件".into())
+                            }
+                        })
+                    };
+                    match size {
+                        Ok(Some(n)) if n <= 9_007_199_254_740_991 => {
+                            flow.total = n;
+                            task.view.total = Some(n);
+                        }
+                        Ok(None) if task.seed.is_none() => {
+                            preparation_error = Some((
+                                true,
+                                "远端未提供大小；沿用普通从头传输，本任务不具备安全恢复资格".into(),
+                            ));
+                        }
+                        Ok(_) => {
+                            preparation_error = Some((false, "文件大小不适用于安全恢复".into()))
+                        }
+                        Err(e) => preparation_error = Some((false, e)),
+                    }
+                }
+                if preparation_error
+                    .as_ref()
+                    .is_some_and(|(fallback, _)| *fallback)
+                {
+                    let message = preparation_error.take().unwrap().1;
+                    if let Err(error) = task.recovery.as_mut().unwrap().change(|r| {
+                        r.retired = true;
+                        r.state = "abandoned".into();
+                        r.phase = "terminal".into();
+                        r.message = message.clone();
+                    }) {
+                        preparation_error = Some((false, error));
+                    } else {
+                        flow = None;
+                        task.recovery.take();
+                        task.recovery_id = None;
+                        task.view.message = message;
+                    }
+                }
+                task.view.state = if flow.is_some() {
+                    "verifying"
+                } else {
+                    "transferring"
+                }
+                .into();
+                if flow.is_some() {
+                    task.view.message =
+                        "正在完整读取源文件建立 SHA-256 基线；这会额外读取全部源数据".into();
+                }
                 update(self.job, &task);
-                Ok(Active {
+                let mut active = Active {
                     task,
                     remote: Some(remote),
                     file: Some(file),
                     temporary,
                     anchored_temporary,
+                    owned_temporary,
                     part,
                     publishing: false,
                     started: Instant::now(),
                     progress: Instant::now(),
-                })
+                    flow,
+                };
+                if let Some((_, error)) = preparation_error {
+                    if let Some(handle) = active.remote.take() {
+                        if !self.protocol.broken && !self.job.cancelled() {
+                            if let Err(error) = self.protocol.close(handle) {
+                                self.job.cancel(crate::tool_jobs::EndReason::Failed, &error);
+                            }
+                        }
+                    }
+                    let _ = self.preserve(&mut active, "failed", &error);
+                    return Err((active.task, error));
+                }
+                Ok(active)
             }
             Err(error) => Err((task, error)),
         }
     }
     fn cleanup(&mut self, active: &mut Active) {
+        if active.task.batch.is_none()
+            && active.flow.is_none()
+            && (self.job.cancelled() || !self.control.alive.load(Ordering::Acquire))
+            && !self.control.is_cancelled(&active.task.view.id)
+        {
+            let message = if active.task.view.message.is_empty() {
+                "连接已停止，普通文件临时对象保留；此任务没有安全恢复资格".into()
+            } else {
+                active.task.view.message.clone()
+            };
+            if let Err(error) = self.preserve(active, "interrupted", &message) {
+                active.task.view.message = error;
+            }
+            return;
+        }
+        if active.flow.is_some() {
+            if active.task.view.state != "cancelled" {
+                let state = active.task.view.state.clone();
+                let message = active.task.view.message.clone();
+                if let Err(e) = self.preserve(active, &state, &message) {
+                    active.task.view.message.push_str(&e);
+                    self.job.cancel(crate::tool_jobs::EndReason::Failed, &e);
+                }
+                return;
+            }
+            if let Err(error) = active.task.recovery.as_mut().unwrap().state(
+                "abandoned",
+                "用户显式取消本次传输；先放弃恢复资格，再清理本次拥有的临时对象",
+            ) {
+                let _ = self.preserve(active, "failed", &error);
+                active.task.view.state = "failed".into();
+                self.job.cancel(crate::tool_jobs::EndReason::Failed, &error);
+                return;
+            }
+        }
+        if let Some(flow) = active.flow.as_mut() {
+            flow.seed_file.take();
+            if let Some(handle) = flow.seed_remote.take() {
+                if !self.protocol.broken && !self.job.cancelled() {
+                    if let Err(error) = self.protocol.close(handle) {
+                        self.job.cancel(crate::tool_jobs::EndReason::Failed, &error);
+                    }
+                }
+            }
+        }
         active.file.take();
+        if let Some(mut temporary) = active.owned_temporary.take() {
+            active.task.view.residual = temporary.cleanup();
+        }
         if let Some(pending) = active.temporary.take() {
             let path = pending.display().to_string();
             if pending.close().is_err() {
@@ -1228,11 +1926,17 @@ impl Actor<'_> {
                 if active.task.batch.is_some() {
                     let _ = tree::close_handle(&mut self.protocol, handle);
                 } else {
-                    let _ = self.protocol.close(handle);
+                    if let Err(error) = self.protocol.close(handle) {
+                        self.job.cancel(crate::tool_jobs::EndReason::Failed, &error);
+                    }
                 }
             }
             if let Some(part) = &active.part {
-                if !self.protocol.broken && self.protocol.remove(part, false).is_ok() {
+                if !self.protocol.broken
+                    && !self.job.cancelled()
+                    && self.control.alive.load(Ordering::Acquire)
+                    && self.protocol.remove(part, false).is_ok()
+                {
                     active.task.view.residual = None;
                 } else {
                     active.task.view.residual = Some(part.clone());
@@ -1245,6 +1949,76 @@ impl Actor<'_> {
     fn step(&mut self) {
         if self.job.cancelled() || !self.control.alive.load(Ordering::Acquire) {
             return;
+        }
+        if self.control.pause.load(Ordering::Acquire) != 0 {
+            let mut retained = VecDeque::new();
+            while let Some(mut task) = self.queue.pop_front() {
+                if self.control.is_cancelled(&task.view.id) {
+                    task.view.state = "cancelled".into();
+                    self.keep(task);
+                } else {
+                    retained.push_back(task);
+                }
+            }
+            self.queue = retained;
+            let mut failed = None;
+            if let Some(mut active) = self.active.take() {
+                if active.task.batch.is_some() {
+                    self.active = Some(active);
+                    return;
+                }
+                if self.control.is_cancelled(&active.task.view.id) {
+                    active.task.view.state = "cancelled".into();
+                    self.cleanup(&mut active);
+                    self.keep(active.task);
+                } else {
+                    if self.control.pause.load(Ordering::Acquire) == 1 {
+                        if let Err(error) = self.checkpoint_active(&mut active).and_then(|_| {
+                            active.task.recovery.as_mut().map_or(Ok(()), |r| {
+                                r.state("paused", "普通文件队列已安全暂停，连接和句柄保留")
+                            })
+                        }) {
+                            failed = Some(error);
+                        } else {
+                            active.task.view.state = "paused".into();
+                            update(self.job, &active.task);
+                        }
+                    }
+                    self.active = Some(active);
+                }
+            }
+            if let Some(error) = failed {
+                self.job.cancel(crate::tool_jobs::EndReason::Failed, &error);
+                return;
+            }
+            if self
+                .control
+                .pause
+                .compare_exchange(1, 2, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                emit(
+                    self.job,
+                    Event::Queue {
+                        state: "paused".into(),
+                    },
+                );
+            }
+            return;
+        }
+        if let Some(active) = self.active.as_mut() {
+            if active.task.view.state == "paused" {
+                active.task.view.state = if active
+                    .flow
+                    .as_ref()
+                    .is_some_and(|f| f.stage != Stage::Transfer)
+                {
+                    "verifying"
+                } else {
+                    "transferring"
+                }
+                .into();
+            }
         }
         if self.active.is_none() {
             if let Some(mut task) = self.queue.pop_front() {
@@ -1276,9 +2050,14 @@ impl Actor<'_> {
             return;
         }
         let result = (|| -> Result<bool, String> {
+            if active.flow.is_some() && !self.ordinary_advance(&mut active)? {
+                return Ok(false);
+            }
             let handle = active.remote.as_ref().ok_or("远端文件句柄不可用")?;
             let upload = active.task.view.direction == "upload";
-            let bytes = if upload {
+            let bytes = if active.flow.is_some() {
+                Vec::new()
+            } else if upload {
                 let mut bytes = vec![0; protocol::CHUNK];
                 let count = active
                     .file
@@ -1292,6 +2071,7 @@ impl Actor<'_> {
                 self.protocol.read(handle, active.task.view.bytes)?
             };
             if !bytes.is_empty() {
+                ensure_modification_allowed(self.job, &self.control)?;
                 if upload {
                     self.protocol
                         .write(handle, active.task.view.bytes, &bytes)?;
@@ -1347,25 +2127,37 @@ impl Actor<'_> {
                 tree::remote_parents(&mut self.protocol, &active.task.view.path)?;
             }
             active.task.view.state = "completing".into();
+            if active.task.batch.is_none() {
+                let _guard = self
+                    .control
+                    .submission
+                    .lock()
+                    .map_err(|_| "发布状态不可用")?;
+                if self.control.pause.load(Ordering::Acquire) != 0 {
+                    return Ok(false);
+                }
+                self.control.publishing.store(true, Ordering::Release);
+            }
             update(self.job, &active.task);
             let handle = active.remote.take().unwrap();
             if active.task.batch.is_some() {
                 tree::close_handle(&mut self.protocol, handle)?;
             } else {
-                self.protocol.close(handle)?;
+                if let Err(error) = self.protocol.close(handle) {
+                    self.job.cancel(crate::tool_jobs::EndReason::Failed, &error);
+                    return Err(error);
+                }
             }
             // Cancellation may arrive during the final READ/CLOSE roundtrip.
             // No final path has been changed yet, so stop before publication.
             if self.cancel_requested(&active.task) {
-                active.task.view.state = "cancelled".into();
-                self.cleanup(&mut active);
+                self.stop_before_publish(&mut active);
                 return Ok(true);
             }
             if upload {
                 active.task.phase("publishIntent", None)?;
                 if self.cancel_requested(&active.task) {
-                    active.task.view.state = "cancelled".into();
-                    self.cleanup(&mut active);
+                    self.stop_before_publish(&mut active);
                     return Ok(true);
                 }
                 let part = active.part.as_ref().unwrap();
@@ -1374,6 +2166,9 @@ impl Actor<'_> {
                     .rename(part, &active.task.view.path, active.task.overwrite, true)?;
                 // Publication has succeeded. A cleanup failure cannot undo success.
                 active.task.view.state = "completed".into();
+                if let Some(recovery) = active.task.recovery.as_mut() {
+                    recovery.state("completed", "目标发布已获得确认")?;
+                }
                 active
                     .task
                     .journal
@@ -1398,18 +2193,22 @@ impl Actor<'_> {
                     .flush()
                     .map_err(|e| e.to_string())?;
                 if self.cancel_requested(&active.task) {
-                    active.task.view.state = "cancelled".into();
-                    self.cleanup(&mut active);
+                    self.stop_before_publish(&mut active);
                     return Ok(true);
                 }
                 active.task.phase("publishIntent", None)?;
                 if self.cancel_requested(&active.task) {
-                    active.task.view.state = "cancelled".into();
-                    self.cleanup(&mut active);
+                    self.stop_before_publish(&mut active);
                     return Ok(true);
                 }
                 active.publishing = true;
-                if let Some(temporary) = active.anchored_temporary.as_mut() {
+                if let Some(temporary) = active.owned_temporary.as_mut() {
+                    temporary
+                        .publish(active.task.overwrite)
+                        .map_err(|e| e.to_string())?;
+                    active.file.take();
+                    active.owned_temporary.take();
+                } else if let Some(temporary) = active.anchored_temporary.as_mut() {
                     temporary.publish().map_err(|e| e.to_string())?;
                     active.file.take();
                     active.anchored_temporary.take();
@@ -1436,6 +2235,9 @@ impl Actor<'_> {
                     }
                 }
                 active.task.view.state = "completed".into();
+                if let Some(recovery) = active.task.recovery.as_mut() {
+                    recovery.state("completed", "目标发布已获得确认")?;
+                }
                 active
                     .task
                     .journal
@@ -1446,9 +2248,15 @@ impl Actor<'_> {
             }
             Ok(true)
         })();
+        if active.task.batch.is_none() {
+            self.control.publishing.store(false, Ordering::Release);
+        }
         match result {
             Ok(false) => self.active = Some(active),
-            Ok(true) => self.keep(active.task),
+            Ok(true) => {
+                active.file.take();
+                self.keep(active.task)
+            }
             Err(message) => {
                 if message.contains("可靠记录") {
                     self.job
@@ -1491,7 +2299,17 @@ impl Drop for Accepted<'_> {
                 }
             } else if let Command::Files(tasks) = command {
                 for mut task in tasks {
-                    task.view.state = "paused".into();
+                    task.view.state = if self
+                        .job
+                        .sftp
+                        .as_ref()
+                        .is_some_and(|c| c.is_cancelled(&task.view.id))
+                    {
+                        "cancelled"
+                    } else {
+                        "paused"
+                    }
+                    .into();
                     task.view.message = "连接已停止，未开始；请重新连接并重新选择文件".into();
                     finish_task_record(self.job, &mut task);
                     update(self.job, &task);
@@ -1541,6 +2359,14 @@ pub(crate) fn run(job: &Arc<Job>, input: File, output: File) -> Result<(), Strin
         },
     );
     job.emit(ToolEvent::Ready {});
+    actor.control.copy_data.store(
+        actor
+            .protocol
+            .extensions
+            .contains(openssh_sftp_client_lowlevel::Extensions::COPY_DATA),
+        Ordering::Release,
+    );
+    let mut last_pause = usize::MAX;
     while !job.cancelled() && !actor.protocol.broken && actor.control.alive.load(Ordering::Acquire)
     {
         let command = if actor.active.is_some() || !actor.queue.is_empty() || actor.tree.is_some() {
@@ -1551,6 +2377,36 @@ pub(crate) fn run(job: &Arc<Job>, input: File, output: File) -> Result<(), Strin
         job.request_deadline(true);
         if let Some(command) = command {
             match command {
+                Command::UploadSource {
+                    task_id,
+                    source,
+                    label,
+                    name,
+                    overwrite,
+                } => {
+                    if let Some(task) = actor.history.iter_mut().find(|t| {
+                        t.view.id == task_id
+                            && t.view.direction == "upload"
+                            && ["failed", "cancelled"].contains(&t.view.state.as_str())
+                    }) {
+                        task.local = Local::Upload(source);
+                        task.source_label = Some(label);
+                        if let Err(message) = actor.action(Action::Retry {
+                            task_id,
+                            name,
+                            overwrite,
+                        }) {
+                            emit(job, Event::Error { message });
+                        }
+                    } else {
+                        emit(
+                            job,
+                            Event::Error {
+                                message: "此上传任务已改变，请重新选择文件".into(),
+                            },
+                        );
+                    }
+                }
                 Command::Batch(mut batch) => {
                     if actor
                         .active
@@ -1625,6 +2481,16 @@ pub(crate) fn run(job: &Arc<Job>, input: File, output: File) -> Result<(), Strin
                 }
             }
         }
+        let pause = actor.control.pause.load(Ordering::Acquire);
+        if last_pause != pause {
+            emit(
+                job,
+                Event::Queue {
+                    state: actor.control.pause_state().into(),
+                },
+            );
+            last_pause = pause;
+        }
         if !actor.protocol.broken && !job.cancelled() {
             actor.tree_step();
             actor.step();
@@ -1633,14 +2499,34 @@ pub(crate) fn run(job: &Arc<Job>, input: File, output: File) -> Result<(), Strin
     }
     actor.control.invalidate();
     if let Some(mut active) = actor.active.take() {
-        active.task.view.state = "cancelled".into();
-        active.task.view.message = "连接已停止，部分文件未发布".into();
-        actor.cleanup(&mut active);
+        if active.task.batch.is_none() && !actor.control.is_cancelled(&active.task.view.id) {
+            let checkpoint = actor.checkpoint_active(&mut active);
+            let message = checkpoint.err().unwrap_or_else(|| {
+                if active.flow.is_some() {
+                    "连接已停止，普通文件已保留；请手动连接并重新授权后校验恢复".into()
+                } else {
+                    "连接已停止，普通文件临时对象已保留；此任务没有安全恢复资格，需重新选择从头传输"
+                        .into()
+                }
+            });
+            if let Err(error) = actor.preserve(&mut active, "interrupted", &message) {
+                active.task.view.message = error;
+            }
+        } else {
+            active.task.view.state = "cancelled".into();
+            active.task.view.message = "连接已停止，部分文件未发布".into();
+            actor.cleanup(&mut active);
+        }
         actor.keep(active.task);
     }
     actor.stop_tree();
     for mut task in actor.queue.drain(..) {
-        task.view.state = "paused".into();
+        task.view.state = if actor.control.is_cancelled(&task.view.id) {
+            "cancelled"
+        } else {
+            "paused"
+        }
+        .into();
         task.view.message = "连接已停止，未开始；请重新连接并显式选择/重试".into();
         finish_task_record(job, &mut task);
         update(job, &task);
@@ -1659,6 +2545,182 @@ pub fn sftp_action(
     state.sftp_control(&job_id)?.action(action)
 }
 #[tauri::command]
+pub fn sftp_pause(state: State<'_, ToolJobs>, job_id: String, paused: bool) -> Result<(), String> {
+    state.sftp_control(&job_id)?.set_pause(paused)
+}
+
+#[tauri::command]
+pub async fn sftp_upload_retry(
+    state: State<'_, ToolJobs>,
+    job_id: String,
+    task_id: String,
+    name: Option<String>,
+    overwrite: Option<bool>,
+) -> Result<(), String> {
+    if task_id.is_empty() || task_id.len() > 200 {
+        return Err("任务标识无效".into());
+    }
+    if let Some(n) = name.as_ref() {
+        protocol::name(n)?;
+    }
+    let selection = Selecting::new(state.sftp_control(&job_id)?)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title("重新选择上传源文件授权后重试")
+            .pick_file()
+        else {
+            return Ok(());
+        };
+        let source = selected_readonly(&path)?;
+        selection.0.send(Command::UploadSource {
+            task_id,
+            source,
+            label: path.display().to_string(),
+            name,
+            overwrite: overwrite.unwrap_or(false),
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn selected_readonly(path: &std::path::Path) -> Result<File, String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1).custom_flags(0x00200000);
+    }
+    let file = options.open(path).map_err(|e| e.to_string())?;
+    let meta = file.metadata().map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err("请选择真实普通文件，不跟随链接或重解析点".into());
+        }
+    }
+    if !meta.is_file() {
+        return Err("请选择普通文件".into());
+    }
+    Ok(file)
+}
+fn approve_download_destination(
+    path: &std::path::Path,
+    overwrite: bool,
+    confirmed: Option<&str>,
+) -> Result<bool, String> {
+    let approved = overwrite && path.to_str().is_some_and(|p| confirmed == Some(p));
+    match std::fs::symlink_metadata(path) {
+        Ok(_) if !approved => {
+            return Err(format!(
+                "SFTP_RECOVERY_CONFLICT:{}",
+                serde_json::json!({"path":path.display().to_string()})
+            ))
+        }
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+        _ => {}
+    }
+    Ok(approved)
+}
+#[tauri::command]
+pub async fn sftp_recover(
+    state: State<'_, ToolJobs>,
+    job_id: String,
+    recovery_id: String,
+    restart: bool,
+    overwrite: Option<bool>,
+    overwrite_target: Option<String>,
+) -> Result<(), String> {
+    let control = state.sftp_control(&job_id)?;
+    let selection = Selecting::new(control.clone())?;
+    let context = control.journal()?;
+    let seed = context.store.recovery()?.claim(&recovery_id, false)?;
+    if !seed.record.same_target(&context.target) {
+        return Err("当前连接与恢复资料的原主机身份不匹配，请手动连接原目标".into());
+    }
+    if seed.record.direction == "upload"
+        && !restart
+        && seed.record.seed().is_some()
+        && !control.copy_data.load(Ordering::Acquire)
+    {
+        return Err("服务器不支持 copy-data，不能安全复用旧远端前缀；请明确选择从头重新传输，旧临时对象保留".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let upload = seed.record.direction == "upload";
+        let mut candidate = None;
+        let local = if upload {
+            let Some(path) = rfd::FileDialog::new()
+                .set_title("重新授权原上传源文件（完整 SHA-256 校验）")
+                .pick_file()
+            else {
+                return Ok(());
+            };
+            let file = selected_readonly(&path)?;
+            (
+                Local::Upload(file),
+                Some(path.display().to_string()),
+                seed.record
+                    .destination
+                    .clone()
+                    .ok_or("恢复资料缺少远端目标")?,
+                overwrite.unwrap_or(false),
+            )
+        } else {
+            if !restart && seed.record.seed().is_some() {
+                let Some(path) = rfd::FileDialog::new()
+                    .set_title("重新授权旧下载临时文件（只读，不会修改或删除）")
+                    .pick_file()
+                else {
+                    return Ok(());
+                };
+                candidate = Some(selected_readonly(&path)?);
+            }
+            let filename = seed
+                .record
+                .destination
+                .as_deref()
+                .and_then(|p| std::path::Path::new(p).file_name())
+                .and_then(|s| s.to_str())
+                .unwrap_or("download");
+            let Some(path) = rfd::FileDialog::new()
+                .set_title("重新授权下载最终目标（默认拒绝覆盖）")
+                .set_file_name(filename)
+                .save_file()
+            else {
+                return Ok(());
+            };
+            let approved = approve_download_destination(
+                &path,
+                overwrite.unwrap_or(false),
+                overwrite_target.as_deref(),
+            )?;
+            (
+                Local::Download(path),
+                None,
+                seed.record.source.clone().ok_or("恢复资料缺少远端源")?,
+                approved,
+            )
+        };
+        selection.0.check()?;
+        let mut task = Task::new(
+            local.2,
+            if upload { "upload" } else { "download" },
+            local.0,
+            seed.record.total,
+        );
+        task.source_label = local.1;
+        task.overwrite = local.3;
+        task.seed = Some(seed);
+        task.seed_file = candidate;
+        task.restart = restart;
+        selection.0.files(vec![task])
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
 pub fn sftp_tasks(
     state: State<'_, ToolJobs>,
     job_id: String,
@@ -1670,11 +2732,19 @@ pub fn sftp_tasks(
 struct Selecting(Arc<Control>);
 impl Selecting {
     fn new(control: Arc<Control>) -> Result<Self, String> {
+        let guard = control
+            .submission
+            .lock()
+            .map_err(|_| "文件选择器状态不可用")?;
         control.check()?;
+        if control.pause.load(Ordering::Acquire) != 0 {
+            return Err("普通文件队列已暂停，请先继续后再选择文件或启动目录批次".into());
+        }
         control
             .selecting
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .map_err(|_| "此连接已有文件选择器打开")?;
+        drop(guard);
         Ok(Self(control))
     }
 }
@@ -1704,13 +2774,7 @@ pub async fn sftp_upload(
                 .and_then(|n| n.to_str())
                 .ok_or("上传文件名不是有效 UTF-8")?;
             let remote = protocol::join(&directory, name)?;
-            let file = File::open(&path).and_then(|file| {
-                if file.metadata()?.is_file() {
-                    Ok(file)
-                } else {
-                    Err(std::io::Error::other("仅支持普通文件"))
-                }
-            });
+            let file = selected_readonly(&path);
             let (local, size) = match file {
                 Ok(file) => {
                     let size = file.metadata().ok().map(|m| m.len());
@@ -1809,6 +2873,234 @@ pub async fn sftp_download_retry(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unrepresentable_recovery_label_keeps_audited_ordinary_transfer_available() {
+        let control = Arc::new(Control::default());
+        let context = control.journal().unwrap();
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(b"source").unwrap();
+        let mut task = Task::new(
+            "/destination".into(),
+            "upload",
+            Local::Upload(file),
+            Some(6),
+        );
+        let label = "x".repeat(17000);
+        task.source_label = Some(label.clone());
+        task.start_journal(&context).unwrap();
+        assert!(task.recovery.is_none());
+        assert!(task.view.message.contains("没有恢复资格"));
+        let records = context.store.page(0, false).unwrap().records;
+        assert_eq!(records[0].source.as_deref(), Some(label.as_str()));
+        assert!(context
+            .store
+            .recovery()
+            .unwrap()
+            .page(0)
+            .unwrap()
+            .records
+            .is_empty());
+    }
+    #[test]
+    fn recovery_overwrite_requires_confirmation_of_the_actual_picker_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("original");
+        let other = dir.path().join("other");
+        std::fs::write(&original, b"ORIGINAL").unwrap();
+        std::fs::write(&other, b"OTHER").unwrap();
+        assert!(approve_download_destination(&original, false, None)
+            .unwrap_err()
+            .starts_with("SFTP_RECOVERY_CONFLICT:"));
+        assert!(approve_download_destination(&other, true, original.to_str()).is_err());
+        assert!(approve_download_destination(&other, true, other.to_str()).unwrap());
+        assert!(!approve_download_destination(&dir.path().join("new"), false, None).unwrap());
+        assert_eq!(std::fs::read(original).unwrap(), b"ORIGINAL");
+        assert_eq!(std::fs::read(other).unwrap(), b"OTHER");
+    }
+    #[test]
+    #[cfg(windows)]
+    fn terminal_upload_releases_source_while_history_remains() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source");
+        std::fs::write(&path, b"source").unwrap();
+        let control = Arc::new(Control::default());
+        let job = Job::sftp_for_test(control.clone());
+        let mut actor = idle_actor(&job, control.clone());
+        let mut task = Task::new(
+            "/target".into(),
+            "upload",
+            Local::Upload(selected_readonly(&path).unwrap()),
+            Some(6),
+        );
+        task.start_journal(&control.journal().unwrap()).unwrap();
+        task.view.state = "completed".into();
+        control.count.store(1, Ordering::Release);
+        actor.keep(task);
+        assert_eq!(actor.history.len(), 1);
+        assert!(std::fs::OpenOptions::new().write(true).open(&path).is_ok());
+        assert!(std::fs::remove_file(path).is_ok());
+    }
+    #[test]
+    fn pause_picker_and_directory_submission_are_mutually_exclusive() {
+        let control = Arc::new(Control::default());
+        let picker = Selecting::new(control.clone()).unwrap();
+        assert!(control.set_pause(true).is_err());
+        drop(picker);
+        control.set_pause(true).unwrap();
+        assert_eq!(control.pause_state(), "pausing");
+        assert!(Selecting::new(control.clone()).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let batch =
+            tree::Batch::download(vec!["/source".into()], dir.path().to_path_buf()).unwrap();
+        assert!(control.submit_batch(batch).is_err());
+        control.set_pause(false).unwrap();
+        control.batch_busy.store(true, Ordering::Release);
+        assert!(control.set_pause(true).is_err());
+        control.batch_busy.store(false, Ordering::Release);
+        control.publishing.store(true, Ordering::Release);
+        assert!(control.set_pause(true).is_err());
+        assert_eq!(control.pause_state(), "running");
+    }
+    #[test]
+    fn paused_queued_cancel_is_durable_even_if_connection_immediately_stops() {
+        let control = Arc::new(Control::default());
+        let context = control.journal().unwrap();
+        let job = Job::sftp_for_test(control.clone());
+        let task = Task::new(
+            "/queued".into(),
+            "upload",
+            Local::Invalid("fixture".into()),
+            None,
+        );
+        let id = task.view.id.clone();
+        control.files(vec![task]).unwrap();
+        let tasks = match control
+            .receiver
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .try_recv()
+            .unwrap()
+        {
+            Command::Files(tasks) => tasks,
+            _ => panic!("files"),
+        };
+        let mut actor = idle_actor(&job, control.clone());
+        actor.queue.extend(tasks);
+        control.set_pause(true).unwrap();
+        control.action(Action::Cancel { task_id: id }).unwrap();
+        actor.step();
+        assert!(actor.queue.is_empty());
+        job.cancel(crate::tool_jobs::EndReason::Cancelled, "exit");
+        drop(actor);
+        let page = context.store.recovery().unwrap().page(0).unwrap();
+        assert_eq!(page.records[0].state, "abandoned");
+        assert!(page.records[0].retired || page.records[0].phase == "terminal");
+    }
+    #[test]
+    fn accepted_cancel_before_shutdown_cannot_return_as_resumable() {
+        let control = Arc::new(Control::default());
+        let context = control.journal().unwrap();
+        let job = Job::sftp_for_test(control.clone());
+        let task = Task::new(
+            "/accepted-cancel".into(),
+            "download",
+            Local::Invalid("fixture".into()),
+            None,
+        );
+        let id = task.view.id.clone();
+        control.files(vec![task]).unwrap();
+        control.action(Action::Cancel { task_id: id }).unwrap();
+        let receiver = control.receiver.lock().unwrap().take().unwrap();
+        drop(Accepted {
+            job: &job,
+            receiver: &receiver,
+        });
+        let records = context.store.recovery().unwrap().page(0).unwrap().records;
+        assert_eq!(records[0].state, "abandoned");
+    }
+    #[test]
+    fn pause_persists_confirmed_prefix_without_releasing_owned_local_partial() {
+        let control = Arc::new(Control::default());
+        let context = control.journal().unwrap();
+        let job = Job::sftp_for_test(control.clone());
+        let mut actor = idle_actor(&job, control.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".partial");
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(b"prefix").unwrap();
+        let mut task = Task::new(
+            "/source".into(),
+            "download",
+            Local::Download(dir.path().join("destination")),
+            Some(6),
+        );
+        task.start_journal(&context).unwrap();
+        let mut hash = Sha256::new();
+        hash.update(b"prefix");
+        task.recovery
+            .as_mut()
+            .unwrap()
+            .change(|r| {
+                r.total = Some(6);
+                r.sha256 = Some(crate::sftp_resume::hex(&hash));
+                r.temporary = Some(path.display().to_string());
+            })
+            .unwrap();
+        let mut flow = Flow::new(&mut task);
+        flow.stage = Stage::Transfer;
+        flow.total = 6;
+        flow.position = 6;
+        flow.hash = hash;
+        task.view.bytes = 6;
+        actor.active = Some(Active {
+            task,
+            remote: None,
+            file: Some(file),
+            temporary: Some(tempfile::TempPath::try_from_path(path.clone()).unwrap()),
+            anchored_temporary: None,
+            owned_temporary: None,
+            part: None,
+            publishing: false,
+            started: Instant::now(),
+            progress: Instant::now(),
+            flow: Some(flow),
+        });
+        control.set_pause(true).unwrap();
+        actor.step();
+        assert_eq!(control.pause_state(), "paused");
+        let active = actor.active.as_ref().unwrap();
+        assert!(active.file.is_some());
+        assert_eq!(active.task.view.state, "paused");
+        assert_eq!(active.task.recovery.as_ref().unwrap().record.offset, 6);
+        assert_eq!(std::fs::read(&path).unwrap(), b"prefix");
+        let mut active = actor.active.take().unwrap();
+        job.cancel(crate::tool_jobs::EndReason::Cancelled, "exit");
+        actor.stop_before_publish(&mut active);
+        assert!(path.exists());
+        assert_eq!(active.task.view.state, "interrupted");
+        assert_ne!(
+            active.task.recovery.as_ref().unwrap().record.state,
+            "abandoned"
+        );
+    }
+    #[test]
+    #[cfg(windows)]
+    fn ordinary_source_authorization_rejects_concurrent_writers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source");
+        std::fs::write(&path, b"baseline").unwrap();
+        let owned = selected_readonly(&path).unwrap();
+        assert!(std::fs::OpenOptions::new().write(true).open(&path).is_err());
+        drop(owned);
+        assert!(std::fs::OpenOptions::new().write(true).open(path).is_ok());
+    }
     #[test]
     fn stopped_actor_never_begins_an_ordinary_queued_file() {
         let c = Arc::new(Control::default());
@@ -2647,14 +3939,16 @@ mod tests {
                                     .and_then(|v| v.to_str())
                                     .is_some_and(|v| v.starts_with(".suterm-download-"))
                                 {
-                                    use std::os::windows::fs::OpenOptionsExt;
-                                    download_guard = Some(
-                                        std::fs::OpenOptions::new()
-                                            .read(true)
-                                            .share_mode(3)
-                                            .open(&path)
-                                            .unwrap(),
-                                    );
+                                    // The owned DELETE handle now prevents a
+                                    // late observer from denying delete-share.
+                                    // A real read-only attribute still makes
+                                    // FileDisposition fail and exercises the
+                                    // production residual/journal path.
+                                    let mut permissions =
+                                        std::fs::metadata(&path).unwrap().permissions();
+                                    permissions.set_readonly(true);
+                                    std::fs::set_permissions(&path, permissions).unwrap();
+                                    download_guard = Some(File::open(&path).unwrap());
                                     jobs.sftp_control(&case.job_id)
                                         .unwrap()
                                         .action(Action::Cancel {
@@ -2727,8 +4021,15 @@ mod tests {
                             }
                             cancelled_task = true;
                         }
-                        if ["completed", "cancelled", "failed", "uncertain", "paused"]
-                            .contains(&task.state.as_str())
+                        if [
+                            "completed",
+                            "cancelled",
+                            "failed",
+                            "uncertain",
+                            "paused",
+                            "interrupted",
+                        ]
+                        .contains(&task.state.as_str())
                         {
                             final_tasks.insert(task.id.clone(), task);
                         }
@@ -2802,10 +4103,10 @@ mod tests {
                         "lost-link-ack" | "drop-before-link" | "journal-publish-failure" => {
                             "uncertain"
                         }
-                        "cancel-write"
-                        | "cancel-close"
-                        | "invalidate-close"
-                        | "download-cleanup-residual" => "cancelled",
+                        "cancel-write" | "cancel-close" | "download-cleanup-residual" => {
+                            "cancelled"
+                        }
+                        "invalidate-close" => "interrupted",
                         "download-retry" => "completed",
                         _ => "failed",
                     };

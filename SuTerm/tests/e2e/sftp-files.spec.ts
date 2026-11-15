@@ -29,7 +29,7 @@ async function seed(page: Page) {
           if (args.cursor !== 0 && state.cursorTokens.length && cursor === 0) throw new Error("Unknown opaque cursor");
           const end = Math.min(items.length, cursor + state.pageSize);
           const page = items.slice(cursor, end);
-          return { tasks: page.filter(item => item.task).map(item => item.task), operations: page.filter(item => item.operation).map(item => item.operation), next: end < items.length ? state.cursorTokens.length ? state.cursorTokens[end - 1] : 10_000 + end : null };
+          return { tasks: page.filter(item => item.task).map(item => item.task), operations: page.filter(item => item.operation).map(item => item.operation), pauseState: "running", next: end < items.length ? state.cursorTokens.length ? state.cursorTokens[end - 1] : 10_000 + end : null };
         } finally { state.inflight--; }
       }
       if (command === "sftp_batch_status") {
@@ -255,7 +255,7 @@ test("paged task snapshots stay serial and final uncertain tasks cannot retry", 
   await emitSsh(page, id, { type: "finished", reason: "failed", exitCode: 255, message: "合成断线" });
   await expect(dialog(page).getByRole("listitem", { name: "final.bin 已暂停", exact: true })).toBeVisible();
   const newId = await connect(page); expect(newId).not.toBe(id);
-  await expect(dialog(page).getByText("上次连接的任务记录（需要重新选择文件）", { exact: true })).toBeVisible();
+  await expect(dialog(page).getByText("上次连接的任务记录", { exact: true })).toBeVisible();
   expect(await sshCalls(page, "sftp_upload")).toHaveLength(0); expect(await sshCalls(page, "sftp_download")).toHaveLength(0);
 });
 
@@ -293,6 +293,44 @@ test("download retries confirm the native target and never accept arbitrary loca
   expect((await sshCalls(page, "sftp_action")).at(-1)!.args.action).toEqual({ type: "retry", taskId: "download", name: "new-name.bin", overwrite: false });
   await row.getByRole("button", { name: "另存为", exact: true }).click();
   expect((await sshCalls(page, "sftp_download_retry")).at(-1)!.args).toEqual({ jobId: id, taskId: "download", overwrite: false });
+});
+
+test("upload retries reopen the native source picker after terminal handles are released", async ({ page }) => {
+  await seed(page); const id = await connect(page); await ready(page, id); await directory(page, id, []);
+  await tasks(page, id, [task("upload-retry", "failed")]);
+  const row = dialog(page).getByRole("listitem", { name: "upload-retry.bin 失败", exact: true });
+  await expect(row).toBeVisible();
+  await page.evaluate(() => {
+    const runtime = (window as any).__TAURI_INTERNALS__, previous = runtime.invoke;
+    (window as any).__uploadRetryPickers = [];
+    runtime.invoke = async (command: string, args: any) => {
+      const result = await previous(command, args);
+      if (command === "sftp_upload_retry") await new Promise(resolve => (window as any).__uploadRetryPickers.push(resolve));
+      return result;
+    };
+  });
+  await row.getByRole("button", { name: "重试", exact: true }).click();
+  await expect(row.getByRole("button", { name: "重试", exact: true })).toBeDisabled();
+  expect((await sshCalls(page, "sftp_upload_retry")).at(-1)!.args).toEqual({ jobId: id, taskId: "upload-retry", name: null, overwrite: false });
+  await page.evaluate(() => (window as any).__uploadRetryPickers.shift()());
+  await expect(row.getByRole("button", { name: "改名后重试", exact: true })).toBeEnabled();
+  await row.getByRole("button", { name: "改名后重试", exact: true }).click();
+  const rename = page.getByRole("dialog", { name: "改名后重试", exact: true });
+  await rename.getByRole("textbox", { name: "新的远端名称", exact: true }).fill("renamed.bin");
+  await rename.getByRole("button", { name: "确认", exact: true }).click();
+  await expect.poll(async () => (await sshCalls(page, "sftp_upload_retry")).length).toBe(2);
+  expect((await sshCalls(page, "sftp_upload_retry")).at(-1)!.args).toEqual({ jobId: id, taskId: "upload-retry", name: "renamed.bin", overwrite: false });
+  await page.evaluate(() => (window as any).__uploadRetryPickers.shift()());
+  await expect(rename).toHaveCount(0);
+  await row.getByRole("button", { name: "覆盖后重试", exact: true }).click();
+  const overwrite = page.getByRole("dialog", { name: "确认覆盖目标文件", exact: true });
+  await expect(overwrite).toContainText("/home/remote/upload-retry.bin");
+  await overwrite.getByRole("button", { name: "确认覆盖", exact: true }).click();
+  await expect.poll(async () => (await sshCalls(page, "sftp_upload_retry")).length).toBe(3);
+  expect((await sshCalls(page, "sftp_upload_retry")).at(-1)!.args).toEqual({ jobId: id, taskId: "upload-retry", name: null, overwrite: true });
+  await page.evaluate(() => (window as any).__uploadRetryPickers.shift()());
+  await expect(overwrite).toHaveCount(0);
+  expect((await sshCalls(page, "sftp_action")).filter(call => call.args.action.type === "retry")).toHaveLength(0);
 });
 
 test("raw protocol output is never decoded and active disconnect names affected tasks", async ({ page }) => {
@@ -401,7 +439,7 @@ test("reconnect waits for the delayed final snapshot and preserves exact termina
   for (const [name, state] of [["last-completed", "已完成"], ["last-uncertain", "结果未确定"], ["last-paused", "已暂停"]]) await expect(dialog(page).getByRole("listitem", { name: `${name}.bin ${state}`, exact: true })).toBeVisible();
   await expect(dialog(page)).toContainText("结果未确定：/exact/final-mutation：最终回执未确定");
   const replacement = await connect(page); expect(replacement).not.toBe(id);
-  await dialog(page).getByText("上次连接的任务记录（需要重新选择文件）", { exact: true }).click();
+  await dialog(page).getByText("上次连接的任务记录", { exact: true }).click();
   for (const [name, state] of [["last-completed", "已完成"], ["last-uncertain", "结果未确定"], ["last-paused", "已暂停"]]) await expect(dialog(page).getByRole("listitem", { name: `${name}.bin ${state}`, exact: true })).toBeVisible();
   await expect(dialog(page)).toContainText("结果未确定：/exact/final-mutation：最终回执未确定");
 });

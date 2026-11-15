@@ -704,15 +704,19 @@ def assert_scenario_outcomes(scenarios, output):
         own = [item for item in RECORDS if item.get("scenario") == close_scenario]
         assert any(item["kind"] == "close-ack-delayed" for item in own), "cancel-close never reached the delayed CLOSE ACK"
         assert "/checkpoint/published.bin" not in fs.nodes, "CLOSE cancellation still published the final path"
-        assert not [path for path in fs.nodes if posixpath.basename(path).startswith(".suterm-upload-")], "CLOSE cancellation did not clean its owned part file"
+        parts = [path for path in fs.nodes if posixpath.basename(path).startswith(".suterm-upload-")]
+        if close_scenario == "cancel-close":
+            assert not parts, "Explicit CLOSE cancellation did not clean its owned part file"
+        else:
+            assert len(parts) == 1 and bytes(fs.nodes[parts[0]].data) == PAYLOAD, "Connection stop did not preserve its exact verified partial"
         assert bytes(fs.nodes["/checkpoint/existing.bin"].data) == b"ORIGINAL-UNCHANGED", "CLOSE cancellation altered an existing file"
         transfers = [item["event"]["event"]["task"] for item in product_events
                      if item.get("jobId") == close_scenario and item.get("event", {}).get("type") == "sftp"
                      and item["event"]["event"].get("type") == "transfer"]
         states = [task["state"] for task in transfers if task["direction"] == "upload"]
-        assert "completing" in states and "cancelled" in states, f"CLOSE cancellation states were {states}"
+        assert "completing" in states and ("cancelled" if close_scenario == "cancel-close" else "interrupted") in states, f"CLOSE cancellation states were {states}"
         assert not any(state in ["completed", "uncertain"] for state in states), "CLOSE cancellation reported publication"
-        record("cancel-close-verified", scenario=close_scenario, noPublication=True, partCleaned=True, states=states)
+        record("cancel-close-verified", scenario=close_scenario, noPublication=True, partCleaned=close_scenario == "cancel-close", partPreserved=close_scenario == "invalidate-close", states=states)
     if "slow-list" in scenarios:
         own = [item for item in RECORDS if item.get("scenario") == "slow-list"]
         began = [item["monotonic"] for item in own if item["kind"] == "readdir"]

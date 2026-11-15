@@ -3281,6 +3281,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "sha2",
  "ssh_format",
  "tauri",
  "tauri-build",

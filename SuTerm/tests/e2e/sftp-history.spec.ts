@@ -21,7 +21,7 @@ async function seed(page: Page, records: SftpHistoryRecord[] = [original], issue
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (value: string) => { state.copies.push(value); } } });
     runtime.invoke = async (command: string, args: any = {}) => {
       const result = await previous(command, args);
-      if (command === "sftp_tasks") return { tasks: [], operations: [], next: null };
+      if (command === "sftp_tasks") return { tasks: [], operations: [], pauseState: "running", next: null };
       if (command === "sftp_batch_status") return { batch: null };
       if (command === "sftp_history") {
         if (state.failRead) throw new Error("合成历史读取失败");

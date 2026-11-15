@@ -6,7 +6,7 @@ SuVenir 总根下的内部共享 UI 工程，包含 React / TypeScript 组件包
 
 上层组织见 [SuVenir README](../README.md)，开发约定见 [AGENTS.md](AGENTS.md)。当前阶段看 [START_HERE.md](START_HERE.md)；能力边界与接入责任见 [docs/LIMITATIONS.md](docs/LIMITATIONS.md)，实际执行过的检查及未覆盖范围在 [docs/VALIDATION.md](docs/VALIDATION.md) 维护，不在本页重复列通过状态。
 
-当前维护版本为 **0.4.21**。Dialog 新增公开激活 ref，非模态工具的前置、焦点与 Escape 一致，支持稳定返回入口；真实模态优先并撤销旧分支临时浮层。公共图标新增 `grip` 六点拖动把手，与 `columns`、`rows` 分屏图标通过 IconButton 使用。弹窗标题区在悬停与移动时使用普通箭头。居中 Dialog 与 ConfirmDialog 默认可拖动标题区，双击居中，需要固定位置时传 `draggable={false}`。SelectField 的原生校验聚焦可见入口，重置尊重取消、受控值及实际表单节点。DropdownMenu 在入口消失后恢复到存活控件，菜单打开非模态工具窗后保留工具窗焦点。固定包消费按精确版本检查这些行为，独立应用须显式升级。归档及实际验证见 `releases/` 和 [验证记录](docs/VALIDATION.md)。
+当前维护版本为 **0.4.22**。SelectField 已选长标签保持单行省略，候选完整换行，完整标签、可访问名称及提交原值保留；公共 API 不变。Dialog 的公开激活 ref，非模态工具的前置、焦点与 Escape 一致，支持稳定返回入口；真实模态优先并撤销旧分支临时浮层。公共图标新增 `grip` 六点拖动把手，与 `columns`、`rows` 分屏图标通过 IconButton 使用。弹窗标题区在悬停与移动时使用普通箭头。居中 Dialog 与 ConfirmDialog 默认可拖动标题区，双击居中，需要固定位置时传 `draggable={false}`。SelectField 的原生校验聚焦可见入口，重置尊重取消、受控值及实际表单节点。DropdownMenu 在入口消失后恢复到存活控件，菜单打开非模态工具窗后保留工具窗焦点。固定包消费按精确版本检查这些行为，独立应用须显式升级。归档及实际验证见 `releases/` 和 [验证记录](docs/VALIDATION.md)。
 
 0.4.17 一并纳入此前的菜单工具窗焦点交接与外部表单生命周期修复。SelectField 在同 ID 外部表单被替换后响应新表单重置，并保留重置事件捕获或冒泡期间设置的新受控值。详见 [变更记录](packages/core/CHANGELOG.md)。
 

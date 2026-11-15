@@ -1278,6 +1278,7 @@ impl Control {
     pub(super) fn submit_batch(&self, mut batch: Batch) -> Result<(), String> {
         let _lock = self.submission.lock().map_err(|_| "批次提交状态不可用")?;
         self.check()?;
+        if self.pause.load(Ordering::Acquire)!=0 {return Err("普通文件队列已暂停，请先继续后再启动目录批次".into());}
         if self.batch_busy.load(Ordering::Acquire)
             && status(self).is_none_or(|batch| active(&batch.state))
         {

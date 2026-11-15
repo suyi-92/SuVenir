@@ -5,6 +5,7 @@ mod sftp_protocol;
 mod sftp_files;
 mod sftp_local;
 mod sftp_journal;
+mod sftp_resume;
 mod tool_jobs;
 pub use tool_jobs::askpass_mode as tool_askpass_mode;
 
@@ -88,6 +89,11 @@ pub fn run() {
             sftp_files::sftp_tasks,
             sftp_journal::sftp_history,
             sftp_journal::sftp_history_acknowledge,
+            sftp_files::sftp_pause,
+            sftp_files::sftp_upload_retry,
+            sftp_files::sftp_recover,
+            sftp_resume::sftp_recoveries,
+            sftp_resume::sftp_recovery_abandon,
             sftp_files::sftp_upload,
             sftp_files::sftp_download,
             sftp_files::sftp_download_retry,

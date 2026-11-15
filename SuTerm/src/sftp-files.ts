@@ -5,6 +5,7 @@ import type { ToolEvent, ToolJobManager, ToolSnapshot } from "./tool-runtime";
 export interface SftpEntry { name: string; kind: string; size: number | null; modified: number | null; permissions: number | null }
 export type SftpEvent =
   | { type: "ready"; path: string; hardlink: boolean; posixRename: boolean }
+  | { type: "queue"; state: SftpPauseState }
   | { type: "directory"; requestId: string; path: string; entries: SftpEntry[]; more: boolean; append: boolean }
   | ({ type: "operation" } & SftpOperation)
   | { type: "error"; message: string };
@@ -22,17 +23,19 @@ export interface SftpConnection {
   jobId: string; host: Host; job: ToolSnapshot | null; ready: boolean; finalizing: boolean; error: string;
   path: string; entries: readonly SftpEntry[]; more: boolean; listing: boolean; directoryValid: boolean; requestId: string;
   hardlink: boolean; posixRename: boolean; tasks: readonly SftpTask[]; previousTasks: readonly SftpTask[];
+  pauseState: SftpPauseState;
   notices: ReadonlyArray<{ message: string; uncertain: boolean; positive?: boolean }>; pollingError: string;
   batch: SftpBatch | null; previousBatch: SftpBatch | null; previousBatchJobId: string | null; batchPollingError: string; batchStarting: boolean;
   batchCursor: number | null; batchPage: SftpBatchPage | null; batchPageLoading: boolean; batchPageError: string; batchPageHistory: readonly number[];
 }
-interface Attempt { view: SftpConnection; timer?: ReturnType<typeof setTimeout>; polling: boolean; finalPoll: boolean; complete: boolean; finalRetries: number; operations: Set<string>; listingRequests: Set<string>; pageGeneration: number; pageRequest?: { key: string; promise: Promise<void> }; batchRequestPending: boolean }
+export type SftpPauseState = "running" | "pausing" | "paused";
+interface Attempt { view: SftpConnection; timer?: ReturnType<typeof setTimeout>; polling: boolean; finalPoll: boolean; complete: boolean; finalRetries: number; operations: Set<string>; listingRequests: Set<string>; pageGeneration: number; queueGeneration: number; pageRequest?: { key: string; promise: Promise<void> }; batchRequestPending: boolean }
 interface Pending { attempt: Attempt; path: string; resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
 type Mutation = { type: "mkdir" | "remove"; path: string } | { type: "rename"; path: string; target: string };
 
 export function sftpActive(value?: SftpConnection): boolean { return !!value && (value.finalizing || (value.job ? value.job.status !== "finished" : !value.error)); }
 export function sftpConnected(value?: SftpConnection): boolean { return !!value?.ready && value.job?.status === "running"; }
-export function sftpTaskActive(task: SftpTask): boolean { return ["queued", "transferring", "completing"].includes(task.state); }
+export function sftpTaskActive(task: SftpTask): boolean { return ["queued", "verifying", "transferring", "completing", "paused"].includes(task.state); }
 export function sftpBatchActive(batch?: SftpBatch | null): boolean { return !!batch && ["scanning", "queued", "transferring"].includes(batch.state); }
 export function sftpBatchUnverified(batch?: SftpBatch | null): boolean { return batch?.state === "uncertain" && !batch.verified; }
 export function sftpBatchUsesSlot(connection: SftpConnection): boolean { return connection.batchStarting || sftpBatchActive(connection.batch) || sftpBatchUnverified(connection.batch) || sftpBatchUnverified(connection.previousBatch); }
@@ -74,9 +77,10 @@ export class SftpFilesManager {
     const preservePrevious = sftpBatchUnverified(previous?.view.previousBatch);
     const previousBatch = preservePrevious ? previous!.view.previousBatch : previous?.view.batch ?? previous?.view.previousBatch ?? null;
     const previousBatchJobId = preservePrevious ? previous!.view.previousBatchJobId : previous?.view.batch ? previous.view.jobId : previous?.view.previousBatchJobId ?? null;
-    const attempt: Attempt = { polling: false, finalPoll: false, complete: false, finalRetries: 0, operations: new Set(), listingRequests: new Set(), pageGeneration: 0, batchRequestPending: false, view: {
+    const attempt: Attempt = { polling: false, finalPoll: false, complete: false, finalRetries: 0, operations: new Set(), listingRequests: new Set(), pageGeneration: 0, queueGeneration: 0, batchRequestPending: false, view: {
       jobId, host: { ...host }, job: null, ready: false, finalizing: false, error: "", path: "", entries: [], more: false, listing: false,
       directoryValid: false, requestId: "", hardlink: false, posixRename: false, tasks: [], pollingError: "", notices: [],
+      pauseState: "running",
       previousTasks: [...previous?.view.previousTasks ?? [], ...previous?.view.tasks ?? []].slice(-128),
       batch: null, previousBatch, previousBatchJobId, batchPollingError: "", batchStarting: false, batchCursor: null, batchPage: null, batchPageLoading: false, batchPageError: "", batchPageHistory: [],
     } };
@@ -116,6 +120,19 @@ export class SftpFilesManager {
   }
   async upload(jobId: string, directory: string): Promise<void> { this.connected(jobId); await invoke("sftp_upload", { jobId, directory }); }
   async download(jobId: string, paths: string[]): Promise<void> { this.connected(jobId); await invoke("sftp_download", { jobId, paths }); }
+  async pause(jobId: string, paused: boolean): Promise<void> {
+    const attempt = this.connected(jobId);
+    if (paused && (attempt.view.batchStarting || sftpBatchActive(attempt.view.batch))) throw new Error("目录批次正在选择、启动或执行，不能暂停普通文件队列。");
+    if (attempt.view.pauseState === "pausing") throw new Error("正在等待传输回执及保存恢复检查点，请稍候。");
+    const previous = attempt.view.pauseState;
+    const generation = ++attempt.queueGeneration;
+    if (paused) this.patch(attempt, { pauseState: "pausing" });
+    try { await invoke("sftp_pause", { jobId, paused }); }
+    catch (error) { if (attempt.queueGeneration === generation) this.patch(attempt, { pauseState: previous }); throw error; }
+  }
+  async recover(jobId: string, recoveryId: string, restart: boolean, overwrite = false, overwriteTarget: string | null = null): Promise<void> {
+    this.connected(jobId); await invoke("sftp_recover", { jobId, recoveryId, restart, overwrite, overwriteTarget });
+  }
   async uploadDirectories(jobId: string, directory: string): Promise<void> {
     await this.startBatch(jobId, () => invoke("sftp_upload_directories", { jobId, directory }));
   }
@@ -156,7 +173,8 @@ export class SftpFilesManager {
   async retry(jobId: string, taskId: string, name: string | null = null, overwrite = false): Promise<void> {
     const attempt = this.connected(jobId); const task = attempt.view.tasks.find(value => value.id === taskId);
     if (!task || !["failed", "cancelled"].includes(task.state)) throw new Error("此任务不能重试；结果未确定时请先人工核实。");
-    await invoke("sftp_action", { jobId, action: { type: "retry", taskId, name, overwrite } });
+    if (task.direction === "upload") await invoke("sftp_upload_retry", { jobId, taskId, name, overwrite });
+    else await invoke("sftp_action", { jobId, action: { type: "retry", taskId, name, overwrite } });
   }
   async saveAs(jobId: string, taskId: string): Promise<void> { this.connected(jobId); await invoke("sftp_download_retry", { jobId, taskId, overwrite: false }); }
   dispose(): void {
@@ -178,6 +196,10 @@ export class SftpFilesManager {
     if (value.type === "ready") {
       this.patch(attempt, { ready: true, path: value.path, hardlink: value.hardlink, posixRename: value.posixRename });
       this.list(attempt.view.jobId, value.path); void this.poll(attempt);
+    } else if (value.type === "queue") {
+      if (!["running", "pausing", "paused"].includes(value.state)) throw new Error("普通文件队列状态无效。");
+      ++attempt.queueGeneration;
+      this.patch(attempt, { pauseState: value.state });
     } else if (value.type === "directory" && value.requestId === attempt.view.requestId) {
       if (value.entries.some(entry => !entry.name || entry.name === "." || entry.name === ".." || /[\0/]/u.test(entry.name))) throw new Error("目录包含无效条目，请刷新并核实服务端编码。");
       const entries = value.append ? [...attempt.view.entries, ...value.entries] : value.entries;
@@ -203,14 +225,16 @@ export class SftpFilesManager {
   }
   private async poll(attempt: Attempt): Promise<void> {
     if (!this.current(attempt) || attempt.polling || attempt.complete) return;
-    attempt.polling = true; const final = attempt.finalPoll; attempt.finalPoll = false;
+    attempt.polling = true; const final = attempt.finalPoll; const queueGeneration = attempt.queueGeneration; attempt.finalPoll = false;
     let stale = false;
     try {
       const tasks = new Map<string, SftpTask>(); let cursor: number | null = 0; let pages = 0; const cursors = new Set<number>([0]);
       do {
-        const page: { tasks: SftpTask[]; operations?: SftpOperation[]; next: number | null } = await invoke("sftp_tasks", { jobId: attempt.view.jobId, cursor });
+        const page: { tasks: SftpTask[]; operations?: SftpOperation[]; next: number | null; pauseState: SftpPauseState } = await invoke("sftp_tasks", { jobId: attempt.view.jobId, cursor });
         if (!this.current(attempt)) return;
         if (!page || !Array.isArray(page.tasks) || page.tasks.length + (page.operations?.length ?? 0) > 16 || ++pages > 321) throw new Error("任务快照无效或超过分页上限。");
+        if (!["running", "pausing", "paused"].includes(page.pauseState)) throw new Error("普通文件队列状态无效。");
+        if (attempt.queueGeneration === queueGeneration) this.patch(attempt, { pauseState: page.pauseState });
         if (cursor !== 0 && !page.tasks.length && !page.operations?.length && page.next === null) { stale = true; throw new Error("任务快照已更新，正在重新读取。"); }
         for (const task of page.tasks) tasks.set(task.id, task);
         for (const operation of page.operations ?? []) this.operation(attempt, operation, true);
@@ -301,6 +325,7 @@ export class SftpFilesManager {
   }
   private batchReady(jobId: string): Attempt {
     const attempt = this.connected(jobId);
+    if (attempt.view.pauseState !== "running") throw new Error("普通文件队列正在暂停或已暂停，请继续队列后再开始目录批次。");
     if (sftpBatchUnverified(attempt.view.batch) || sftpBatchUnverified(attempt.view.previousBatch)) throw new Error("目录批次结果未确定，请先人工核实精确路径，并标记已核实后再开始新目录批次。");
     if (attempt.view.batchStarting || sftpBatchActive(attempt.view.batch)) throw new Error("已有目录批次正在运行或等待系统选择器，请等待结束或取消整批。");
     if ([...this.attempts.values()].filter(value => sftpBatchUsesSlot(value.view)).length >= 16) throw new Error("已有 16 项活动、待启动或结果未核实的目录批次，请先结束或人工核实已有批次；普通文件传输和目录浏览仍可使用。");
