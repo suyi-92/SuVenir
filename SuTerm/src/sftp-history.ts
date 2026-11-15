@@ -1,4 +1,15 @@
 import type { Host } from "./hosts";
+import type { SftpConnection } from "./sftp-files";
+import { sftpBatchActive, sftpTaskActive } from "./sftp-files";
+
+export function sftpRecoveryOwnedHere(record: SftpRecoveryRecord, connections: readonly SftpConnection[]): boolean {
+  return record.active && connections.some(connection => connection.jobId === record.jobId && connection.job?.status !== "finished" &&
+    connection.tasks.some(task => task.id === record.taskId && sftpTaskActive(task)));
+}
+export function sftpTreeRecoveryOwnedHere(record: SftpTreeRecoveryRecord, connections: readonly SftpConnection[]): boolean {
+  return record.active && connections.some(connection => connection.jobId === record.jobId && connection.job?.status !== "finished" &&
+    connection.batch?.recoveryId === record.id && sftpBatchActive(connection.batch));
+}
 
 /** Durable audit records are evidence only; they never authorize a new connection. */
 export interface SftpHistoryTarget {

@@ -722,8 +722,10 @@ fn live_pause_retains_owned_current_handles_and_stops_the_actor() {
     let (_directory, mut batch, active, control, job) = owned_download();
     let path = active.anchored_temporary.as_ref().unwrap().residual();
     let mut actor = idle(&job, control.clone(), active);
+    batch.shared.lock().unwrap().view.phase_progress = Some(PhaseProgress::new("saving", "metadata", None, 0, None));
     control.batch_pause.store(1, Ordering::Release);
     batch.pause_live(&mut actor).unwrap();
+    assert!(batch.shared.lock().unwrap().view.phase_progress.is_none(), "a completed save must not become a frozen paused stage");
     control.batch_pause.store(2, Ordering::Release);
     assert!(actor.active.as_ref().unwrap().file.is_some());
     assert!(actor.active.as_ref().unwrap().anchored_temporary.is_some());

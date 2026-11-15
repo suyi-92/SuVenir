@@ -26,6 +26,65 @@ fn recovery_error(error: impl std::fmt::Display) -> String {
     format!("SFTP 可靠记录不可用（目录恢复）：{error}")
 }
 impl Batch {
+    fn verification_progress(&mut self, verification: &Verification, force: bool) {
+        if !force && self.progress_clock.elapsed() < Duration::from_millis(100) {
+            return;
+        }
+        let stage = if self.shared.lock().unwrap().view.phase == "preflight" {
+            "preflight"
+        } else {
+            "baseline"
+        };
+        let role = match verification.check.target {
+            CheckTarget::Source => "source",
+            CheckTarget::Destination => "completedTarget",
+            CheckTarget::Seed => "oldPrefix",
+        };
+        let path = if let Some((grant, relative, _)) = &verification.local {
+            Some(grant.label.join(relative).display().to_string())
+        } else if matches!(verification.check.target, CheckTarget::Seed) {
+            self.session.as_ref().and_then(|s| {
+                s.lock()
+                    .ok()?
+                    .checkpoint
+                    .as_ref()?
+                    .seed()
+                    .map(|seed| seed.temporary)
+            })
+        } else {
+            Some(self.nodes[verification.check.index].remote.clone())
+        };
+        let mut progress = PhaseProgress::new(
+            stage,
+            role,
+            path,
+            verification.position,
+            Some(verification.total),
+        );
+        if stage == "preflight" {
+            progress.checks_done = Some(self.checks_done);
+            progress.checks_total = Some(self.checks_total);
+        }
+        let mut snapshot = self.shared.lock().unwrap();
+        snapshot.view.phase_progress = Some(progress);
+        snapshot.view.version += 1;
+        self.progress_clock = Instant::now();
+    }
+    fn verification_wait(&mut self) {
+        let mut snapshot = self.shared.lock().unwrap();
+        snapshot.view.phase_progress =
+            Some(PhaseProgress::new("saving", "metadata", None, 0, None));
+        snapshot.view.version += 1;
+    }
+    fn metadata_checked(&mut self, path: String) {
+        self.checks_done += 1;
+        let mut progress = PhaseProgress::new("preflight", "metadata", Some(path), 0, None);
+        progress.checks_done = Some(self.checks_done);
+        progress.checks_total = Some(self.checks_total);
+        let mut snapshot = self.shared.lock().unwrap();
+        snapshot.view.phase_progress = Some(progress);
+        snapshot.view.version += 1;
+    }
     pub(super) fn pending_intent_target(&self) -> Option<String> {
         let session = self.session.as_ref()?.lock().ok()?;
         if !matches!(session.record.phase.as_str(), "publishing" | "mkdirIntent") {
@@ -436,6 +495,7 @@ impl Batch {
         })();
         match result {
             Ok(false) => {
+                self.verification_progress(&verification, false);
                 self.verification = Some(verification);
                 Ok(None)
             }
@@ -446,6 +506,10 @@ impl Batch {
                     }
                 }
                 verification.file.take();
+                if self.shared.lock().unwrap().view.phase == "preflight" {
+                    self.checks_done += 1;
+                }
+                self.verification_progress(&verification, true);
                 result?;
                 Ok(Some((
                     verification.check,
@@ -526,7 +590,10 @@ impl Batch {
                 },
                 true,
             ) {
-                Ok(verification) => self.verification = Some(verification),
+                Ok(verification) => {
+                    self.verification_progress(&verification, true);
+                    self.verification = Some(verification);
+                }
                 Err(error) => {
                     if protocol.broken || security(&error) {
                         return Err(error);
@@ -544,6 +611,7 @@ impl Batch {
             return Ok(());
         }
         let plan = self.plan(true)?;
+        self.verification_wait();
         {
             let mut session = self
                 .session
@@ -576,6 +644,7 @@ impl Batch {
         snapshot.view.recovery_id = Some(recovery_id);
         snapshot.view.sealed = true;
         snapshot.view.phase = "transferring".into();
+        snapshot.view.phase_progress = None;
         snapshot.view.state = "queued".into();
         snapshot.view.current_path = None;
         snapshot.view.message = "原清单全部可执行源 SHA-256 已可靠封存，开始按原计划传输".into();
@@ -586,12 +655,17 @@ impl Batch {
     }
     pub(super) fn pause_live(&mut self, actor: &mut Actor<'_>) -> Result<(), String> {
         self.resume_phase = self.shared.lock().unwrap().view.phase.clone();
+        let mut retained_progress = self.shared.lock().unwrap().view.phase_progress.clone();
+        self.verification_wait();
         if let Some(mut active) = actor.active.take() {
             if active.task.batch.is_some() {
                 // Even a checkpoint failure must leave the owned Active available
                 // for the connection-stop preservation path, never its Drop cleanup.
                 let result = actor.checkpoint_active(&mut active);
                 if result.is_ok() {
+                    // The last shared observation may still be a completed save.
+                    // Freeze the actor's current stage, rather than that stale wait.
+                    retained_progress = active.task.view.phase_progress.clone();
                     active.task.view.state = "paused".into();
                     update(actor.job, &active.task);
                 }
@@ -619,6 +693,7 @@ impl Batch {
         let mut snapshot = self.shared.lock().unwrap();
         snapshot.view.pause_state = "paused".into();
         snapshot.view.state = "paused".into();
+        snapshot.view.phase_progress = retained_progress;
         snapshot.view.message = message.into();
         snapshot.view.version += 1;
         drop(snapshot);
@@ -660,6 +735,8 @@ impl Batch {
     }
     fn start_preflight(&mut self) -> Result<(), String> {
         self.checks.clear();
+        self.checks_done = 0;
+        self.checks_total = 0;
         self.differences.clear();
         for index in 0..self.nodes.len() {
             if self.sha256[index].is_some() {
@@ -690,11 +767,30 @@ impl Batch {
                     });
                 }
             }
+            self.checks_total = session
+                .plan
+                .nodes
+                .iter()
+                .enumerate()
+                .filter(|(_, node)| {
+                    node.kind == "directory"
+                        && !matches!(
+                            node.initial.state.as_str(),
+                            "failed" | "skipped" | "cancelled"
+                        )
+                })
+                .map(|(index, _)| 1 + usize::from(session.progress[index].state == "completed"))
+                .sum();
         }
+        self.checks_total += self.checks.len();
         self.baseline_next = 0;
         let mut snapshot = self.shared.lock().unwrap();
         snapshot.view.state = "queued".into();
         snapshot.view.phase = "preflight".into();
+        let mut progress = PhaseProgress::new("preflight", "metadata", None, 0, None);
+        progress.checks_done = Some(0);
+        progress.checks_total = Some(self.checks_total);
+        snapshot.view.phase_progress = Some(progress);
         snapshot.view.pause_state = "running".into();
         snapshot.view.message =
             "正在只读核实全部原源、完成目标及旧前缀；全部通过前不创建目录或临时文件".into();
@@ -802,12 +898,25 @@ impl Batch {
                             }
                         })
                 };
+                let source_path = if self.upload {
+                    Some(
+                        self.roots[node.root]
+                            .grant
+                            .label
+                            .join(&node.relative)
+                            .display()
+                            .to_string(),
+                    )
+                } else {
+                    Some(node.remote.clone())
+                };
                 if let Err(error) = source {
                     if protocol.broken {
                         return Err(error);
                     }
                     self.difference(index, CheckTarget::Source, error)?;
                 }
+                self.metadata_checked(source_path.unwrap());
                 if progress.state == "completed" {
                     let node = &self.nodes[index];
                     let target = if self.upload {
@@ -832,6 +941,7 @@ impl Batch {
                         }
                         self.difference(index, CheckTarget::Destination, error)?;
                     }
+                    self.metadata_checked(self.target_path(index));
                 }
             }
             return Ok(());
@@ -841,16 +951,21 @@ impl Batch {
             self.shared.lock().unwrap().view.current_path = Some(self.nodes[index].remote.clone());
             let target = check.target;
             match self.start_verification(protocol, check, false) {
-                Ok(verification) => self.verification = Some(verification),
+                Ok(verification) => {
+                    self.verification_progress(&verification, true);
+                    self.verification = Some(verification);
+                }
                 Err(error) => {
                     if protocol.broken {
                         return Err(error);
                     }
                     self.difference(index, target, error)?;
+                    self.metadata_checked(self.nodes[index].remote.clone());
                 }
             }
             return Ok(());
         }
+        self.verification_wait();
         let session = self.session.as_ref().ok_or("目录恢复资料缺失")?.clone();
         let mut session = session.lock().map_err(recovery_error)?;
         session.set_differences(self.differences.clone())?;
@@ -868,6 +983,7 @@ impl Batch {
             }
             .into();
             snapshot.view.phase = "blocked".into();
+            snapshot.view.phase_progress = None;
             snapshot.view.pause_state = if self.reconnecting {
                 "running"
             } else {
@@ -895,6 +1011,7 @@ impl Batch {
         snapshot.view.recovery_id = Some(session.record.id.clone());
         snapshot.view.state = "queued".into();
         snapshot.view.phase = "transferring".into();
+        snapshot.view.phase_progress = None;
         snapshot.view.pause_state = "running".into();
         snapshot.view.current_path = None;
         snapshot.view.message =
@@ -1067,8 +1184,9 @@ impl Control {
 pub fn sftp_tree_recoveries(
     state: State<'_, ToolJobs>,
     cursor: Option<usize>,
-) -> Result<saved::Page, String> {
-    state.journal()?.tree_recovery()?.page(cursor.unwrap_or(0))
+) -> Result<saved::Page, crate::sftp_recovery_read::RecoveryReadError> {
+    (|| state.journal()?.tree_recovery()?.page(cursor.unwrap_or(0)))()
+        .map_err(crate::sftp_recovery_read::read_error)
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1083,6 +1201,15 @@ pub fn sftp_tree_recovery_entries(
     recovery_id: String,
     cursor: usize,
     differences: bool,
+) -> Result<RecoveryPage, crate::sftp_recovery_read::RecoveryReadError> {
+    recovery_entries(&state, recovery_id, cursor, differences)
+        .map_err(crate::sftp_recovery_read::read_error)
+}
+fn recovery_entries(
+    state: &ToolJobs,
+    recovery_id: String,
+    cursor: usize,
+    differences: bool,
 ) -> Result<RecoveryPage, String> {
     let snapshot = state.journal()?.tree_recovery()?.read(&recovery_id)?;
     let total = if differences {
@@ -1091,7 +1218,7 @@ pub fn sftp_tree_recovery_entries(
         snapshot.plan.nodes.len()
     };
     if cursor > total {
-        return Err("目录恢复明细分页已变化，请刷新".into());
+        return Err(crate::sftp_recovery_read::READ_RECORD_CHANGED.into());
     }
     let mut entries = Vec::new();
     let mut bytes = 0;

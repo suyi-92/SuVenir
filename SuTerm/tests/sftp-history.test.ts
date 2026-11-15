@@ -1,6 +1,21 @@
 import assert from "node:assert/strict";
+import { register } from "node:module";
 import test from "node:test";
-import { parseSftpHistoryPage, sftpHistoryConnection, sftpHistoryNeedsAttention, sftpHistoryRemotePath, sftpHistoryTargetText, type SftpHistoryRecord } from "../src/sftp-history.ts";
+import type { SftpHistoryRecord } from "../src/sftp-history.ts";
+
+// History ownership uses the real manager activity predicates under Bundler resolution.
+register(`data:text/javascript,${encodeURIComponent(`import { readFile } from "node:fs/promises";
+import ts from "${new URL("../node_modules/typescript/lib/typescript.js", import.meta.url).href}";
+export async function resolve(specifier, context, nextResolve) {
+  if (specifier.startsWith("./") && context.parentURL?.includes("/src/") && !/\\.[a-z]+$/u.test(specifier)) return nextResolve(specifier + ".ts", context);
+  return nextResolve(specifier, context);
+}
+export async function load(url, context, nextLoad) {
+  if (url.endsWith(".ts") && url.includes("/src/")) return { format: "module", shortCircuit: true,
+    source: ts.transpileModule(await readFile(new URL(url), "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText };
+  return nextLoad(url, context);
+}`)}`);
+const { parseSftpHistoryPage, sftpHistoryConnection, sftpHistoryNeedsAttention, sftpHistoryRemotePath, sftpHistoryTargetText } = await import("../src/sftp-history.ts");
 
 const record: SftpHistoryRecord = {
   id: "record-original", owner: "sftp", jobId: "job-old", taskId: "task-a", attemptId: "attempt-a", batchId: null,

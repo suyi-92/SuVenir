@@ -1,6 +1,9 @@
 //! Recovery metadata is separate from audit history. A saved path never grants
 //! access: recovery always claims a record and asks the native picker again.
 use crate::sftp_journal::{Context, Target};
+use crate::sftp_recovery_read::{
+    read_error, RecoveryReadError, READ_RECORD_CHANGED, READ_STORE_BUSY,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -189,6 +192,12 @@ impl Store {
         Ok(Arc::new(Self { root }))
     }
     fn lock(&self) -> Result<File, String> {
+        self.lock_with_busy(&fail("恢复资料正在更新或被占用，请稍后重试"))
+    }
+    fn read_lock(&self) -> Result<File, String> {
+        self.lock_with_busy(READ_STORE_BUSY)
+    }
+    fn lock_with_busy(&self, busy: &str) -> Result<File, String> {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -205,7 +214,7 @@ impl Store {
                 Err(e) => return Err(fail(e)),
             }
         }
-        Err(fail("另一窗口正在使用恢复资料，请稍后重试"))
+        Err(busy.into())
     }
     fn claim_file(&self, id: &str) -> Result<File, String> {
         let file = OpenOptions::new()
@@ -215,8 +224,13 @@ impl Store {
             .truncate(false)
             .open(self.root.join("claims").join(format!("{id}.lock")))
             .map_err(fail)?;
-        file.try_lock()
-            .map_err(|_| fail("此传输正在执行或已被另一个窗口认领"))?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(fail("此传输有活动任务或已被认领"));
+            }
+            Err(error) => return Err(fail(error)),
+        }
         Ok(file)
     }
     fn active_claim(&self, id: &str) -> Result<bool, String> {
@@ -257,9 +271,13 @@ impl Store {
                     .write(true)
                     .open(&path)
                     .map_err(fail)?;
-                if file.try_lock().is_ok() {
-                    drop(file);
-                    fs::remove_file(path).map_err(fail)?;
+                match file.try_lock() {
+                    Ok(()) => {
+                        drop(file);
+                        fs::remove_file(path).map_err(fail)?;
+                    }
+                    Err(std::fs::TryLockError::WouldBlock) => {}
+                    Err(error) => return Err(fail(error)),
                 }
             }
         }
@@ -474,11 +492,11 @@ impl Store {
         })
     }
     pub fn page(&self, cursor: usize) -> Result<Page, String> {
-        let _lock = self.lock()?;
+        let _lock = self.read_lock()?;
         let (mut records, issues) = self.scan();
         records.sort_by_key(|(r, _)| (std::cmp::Reverse(r.updated_at), r.id.clone()));
         if cursor > records.len() {
-            return Err("恢复资料分页已变化，请刷新".into());
+            return Err(READ_RECORD_CHANGED.into());
         }
         let mut page = Vec::new();
         let mut cost = 0;
@@ -544,8 +562,8 @@ impl Session {
 pub fn sftp_recoveries(
     state: tauri::State<'_, crate::tool_jobs::ToolJobs>,
     cursor: Option<usize>,
-) -> Result<Page, String> {
-    state.journal()?.recovery()?.page(cursor.unwrap_or(0))
+) -> Result<Page, RecoveryReadError> {
+    (|| state.journal()?.recovery()?.page(cursor.unwrap_or(0)))().map_err(read_error)
 }
 #[tauri::command]
 pub fn sftp_recovery_abandon(
@@ -581,6 +599,33 @@ mod tests {
         )
         .unwrap();
         (dir, store, context)
+    }
+    #[test]
+    fn read_contract_busy_changed_and_real_lock_failure_are_distinct() {
+        let (_dir, store, _context) = fixture();
+        let held = store.lock().unwrap();
+        let error = store.page(0).err().unwrap();
+        assert_eq!(read_error(error).code, "storeBusy");
+        drop(held);
+        assert!(store.page(0).is_ok());
+        assert_eq!(
+            read_error(store.page(1).err().unwrap()).code,
+            "recordChanged"
+        );
+
+        fs::remove_file(store.root.join(".lock")).unwrap();
+        fs::create_dir(store.root.join(".lock")).unwrap();
+        let error = read_error(store.page(0).err().unwrap());
+        assert_eq!(error.code, "unavailable");
+        assert!(!error.message.contains("被占用"));
+    }
+    #[test]
+    fn read_contract_claim_filesystem_failure_is_not_activity() {
+        let (_dir, store, _context) = fixture();
+        fs::create_dir(store.root.join("claims/bad.lock")).unwrap();
+        let error = store.claim_file("bad").err().unwrap();
+        assert!(!error.contains("有活动任务"));
+        assert!(store.active_claim("bad").is_err());
     }
     fn transfer(store: &Arc<Store>, context: &Context) -> Session {
         store

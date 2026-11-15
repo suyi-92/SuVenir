@@ -4,9 +4,72 @@ import { chooseApplicationAction, emitSsh, installSshMock, sshCalls } from "./ss
 const first = { id: "files-one", name: "文件主机一", address: "192.0.2.12", port: 22, user: "tester", group: "测试", note: "" };
 const second = { ...first, id: "files-two", name: "文件主机二", address: "192.0.2.13" };
 const entry = (name: string, kind = "file") => ({ name, kind, size: 123, modified: 1_700_000_000, permissions: 0o100644 });
-const task = (id: string, state: string, overrides = {}) => ({ id, state, name: `${id}.bin`, path: `/home/remote/${id}.bin`, direction: "upload", bytes: 64, total: 128, speed: 32, message: "", residual: null, destinationLabel: null, ...overrides });
-const batch = (id: string, state = "transferring", overrides = {}) => ({ id, state, name: `${id}-tree`, direction: "upload", version: 1, totalItems: 130, completed: 3, skipped: 2, failed: 1, bytes: 384, totalBytes: 16_384, currentPath: "/root/.hidden/file.bin", message: "合成目录批次", uncertainPath: null, residual: null, verified: false, recoverable: true, pauseState: "running", phase: "transferring", sealed: true, recoveryId: "recovery-" + id, ...overrides });
+const task = (id: string, state: string, overrides = {}) => ({ id, state, name: `${id}.bin`, path: `/home/remote/${id}.bin`, direction: "upload", bytes: 64, total: 128, speed: 32, message: "", residual: null, destinationLabel: null, phaseProgress: null, ...overrides });
+const batch = (id: string, state = "transferring", overrides = {}) => ({ id, state, name: `${id}-tree`, direction: "upload", version: 1, totalItems: 130, completed: 3, skipped: 2, failed: 1, bytes: 384, totalBytes: 16_384, currentPath: "/root/.hidden/file.bin", message: "合成目录批次", uncertainPath: null, residual: null, verified: false, recoverable: true, pauseState: "running", phase: "transferring", sealed: true, recoveryId: "recovery-" + id, phaseProgress: null, ...overrides });
 const batchEntry = (index: number, state = "completed", prefix = "tree") => ({ index, path: `/root/${prefix}/file-${index}.bin`, kind: "file", state, bytes: 128, total: 128, message: "", residual: null });
+
+for (const direction of ["upload", "download"]) test(`${direction}: phase-only updates reach file, directory and background views without inflating transfer bytes`, async ({ page }) => {
+  await seed(page); const id = await connect(page); await ready(page, id);
+  const initial = { stage: "baseline", role: "source", path: "/phase-source", done: 512, total: 2048, checksDone: 2, checksTotal: 5 };
+  await page.evaluate(({ id, task, batch }) => { const state = (window as any).__sftpTest; state.tasks[id] = [task]; state.batches[id] = batch; }, {
+    id, task: task("phase", "verifying", { direction, phaseProgress: initial }), batch: batch("phase-tree", "queued", { direction, phase: "preflight", phaseProgress: initial }),
+  });
+  const row = dialog(page).getByRole("listitem", { name: "phase.bin 正在完整校验", exact: true });
+  const tree = dialog(page).getByRole("region", { name: "当前目录批次", exact: true });
+  for (const scope of [row, tree]) {
+    await expect(scope.getByRole("group", { name: "当前阶段进度", exact: true })).toContainText("512 B / 2 KiB");
+    await expect(scope).toContainText("已检查 2 / 5 项");
+  }
+  // Keep state, transfer bytes, message and directory version identical.
+  await page.evaluate(id => { const state = (window as any).__sftpTest; state.tasks[id][0].phaseProgress.done = 1024; state.batches[id].phaseProgress.done = 1024; }, id);
+  for (const scope of [row, tree]) await expect(scope.getByRole("group", { name: "当前阶段进度", exact: true })).toContainText("1 KiB / 2 KiB");
+  await expect(row).toContainText("传输量：64 B / 128 B"); await expect(tree).toContainText("传输量：384 B / 16 KiB");
+  const phases = [
+    ["preflight", "source", "完整校验源文件"], ["preflight", "completedTarget", "完整校验已完成目标"], ["preflight", "oldPrefix", "校验可信旧前缀"],
+    ["prefixCopy", "oldPrefix", "复制并核实旧前缀"], ["verify", "temporary", "完整回读新临时文件"], ["sourceRecheck", "source", "发布前重新核实源文件"],
+    ["saving", "metadata", "保存恢复资料"], ["publishing", "metadata", "确认发布结果"],
+  ];
+  for (const [stage, role, text] of phases) {
+    await page.evaluate(({ id, stage, role }) => {
+      const state = (window as any).__sftpTest, phase = { stage, role, path: "/phase-current", done: 1024, total: stage === "saving" || stage === "publishing" ? null : 2048, checksDone: null, checksTotal: null };
+      state.tasks[id][0].phaseProgress = phase; state.batches[id].phaseProgress = phase;
+    }, { id, stage, role });
+    for (const scope of [row, tree]) await expect(scope.getByRole("group", { name: "当前阶段进度", exact: true })).toContainText(`正在${text}`);
+  }
+  for (const scope of [row, tree]) {
+    await expect(scope.getByRole("group", { name: "当前阶段进度", exact: true })).toContainText("等待结果");
+    await expect(scope.getByRole("group", { name: "当前阶段进度", exact: true })).not.toContainText("本阶段已处理");
+  }
+  await dialog(page).getByRole("button", { name: "隐藏文件窗口", exact: true }).click();
+  await page.getByRole("button", { name: "工具与后台", exact: true }).click();
+  const hub = page.getByRole("dialog", { name: "工具与后台", exact: true });
+  await expect(hub).toContainText("正在确认发布结果 · 等待结果");
+  await hub.getByRole("button", { name: `打开并管理 SFTP · ${first.name}`, exact: true }).click();
+  await page.evaluate(id => { const state = (window as any).__sftpTest; state.tasks[id][0].state = "paused"; state.batches[id].state = "paused"; state.batches[id].pauseState = "paused"; }, id);
+  const pausedRow = dialog(page).getByRole("listitem", { name: "phase.bin 已暂停", exact: true });
+  for (const scope of [pausedRow, tree]) {
+    await expect(scope.getByRole("group", { name: "当前阶段进度", exact: true })).toContainText("已暂停 · 阶段：确认发布结果");
+    await expect(scope.getByRole("group", { name: "当前阶段进度", exact: true })).not.toContainText("正在");
+  }
+  await page.evaluate(id => { const state = (window as any).__sftpTest; state.tasks[id][0].state = "failed"; state.tasks[id][0].phaseProgress = null; state.batches[id].state = "failed"; state.batches[id].phaseProgress = null; }, id);
+  await expect(dialog(page).getByRole("group", { name: "当前阶段进度", exact: true })).toHaveCount(0);
+});
+
+test("malformed native phase progress preserves the last valid view and reports a polling fault", async ({ page }) => {
+  await seed(page); const id = await connect(page); await ready(page, id);
+  const phaseProgress = { stage: "verify", role: "temporary", path: "/part", done: 512, total: 2048, checksDone: null, checksTotal: null };
+  await page.evaluate(({ id, task, batch }) => { const state = (window as any).__sftpTest; state.tasks[id] = [task]; state.batches[id] = batch; }, {
+    id, task: task("valid-phase", "verifying", { phaseProgress }), batch: batch("valid-tree", "queued", { phaseProgress }),
+  });
+  const row = dialog(page).getByRole("listitem", { name: "valid-phase.bin 正在完整校验", exact: true });
+  await expect(row).toContainText("512 B / 2 KiB");
+  await page.evaluate(id => { const state = (window as any).__sftpTest; state.tasks[id][0].phaseProgress.done = -1; state.batches[id].phaseProgress.stage = "invented"; }, id);
+  await expect(dialog(page)).toContainText("任务阶段进度无效"); await expect(dialog(page)).toContainText("目录批次摘要无效");
+  await expect(row).toContainText("512 B / 2 KiB");
+  await page.evaluate(id => { const state = (window as any).__sftpTest; state.tasks[id][0].phaseProgress.done = 1024; state.batches[id].phaseProgress.stage = "verify"; }, id);
+  await expect(row).toContainText("1 KiB / 2 KiB");
+  await expect(dialog(page)).not.toContainText("任务阶段进度无效"); await expect(dialog(page)).not.toContainText("目录批次摘要无效");
+});
 
 async function seed(page: Page) {
   await installSshMock(page);
@@ -29,7 +92,7 @@ async function seed(page: Page) {
           if (args.cursor !== 0 && state.cursorTokens.length && cursor === 0) throw new Error("Unknown opaque cursor");
           const end = Math.min(items.length, cursor + state.pageSize);
           const page = items.slice(cursor, end);
-          return { tasks: page.filter(item => item.task).map(item => item.task), operations: page.filter(item => item.operation).map(item => item.operation), pauseState: "running", next: end < items.length ? state.cursorTokens.length ? state.cursorTokens[end - 1] : 10_000 + end : null };
+          return structuredClone({ tasks: page.filter(item => item.task).map(item => item.task), operations: page.filter(item => item.operation).map(item => item.operation), pauseState: "running", next: end < items.length ? state.cursorTokens.length ? state.cursorTokens[end - 1] : 10_000 + end : null });
         } finally { state.inflight--; }
       }
       if (command === "sftp_batch_status") {

@@ -28,7 +28,7 @@ const connection = (overrides: Partial<SftpConnection> = {}): SftpConnection => 
 const summary = (value: SftpConnection) => toolRecords([], [value], [], { host: null } as LinuxMonitorSnapshot)[0];
 
 test("background overview counts verification as active work and describes content checking", () => {
-  const value = summary(connection({ tasks: [{ id: "task", name: "source.bin", path: "/source.bin", direction: "upload", state: "verifying", bytes: 0, total: 2048, speed: 0, message: "", residual: null }] }));
+  const value = summary(connection({ tasks: [{ id: "task", name: "source.bin", path: "/source.bin", direction: "upload", state: "verifying", bytes: 0, total: 2048, speed: 0, message: "", residual: null, phaseProgress: null }] }));
   assert.equal(value.active, true);
   assert.match(value.summary, /执行中 1/u);
   assert.match(value.summary, /source\.bin：正在校验内容/u);
@@ -36,7 +36,7 @@ test("background overview counts verification as active work and describes conte
 
 test("background overview retains the connection quota and distinguishes pausing from durable pause", () => {
   for (const [pauseState, text] of [["pausing", "普通文件队列正在暂停"], ["paused", "普通文件队列已暂停"]] as const) {
-    const value = summary(connection({ pauseState, tasks: [{ id: "task", name: "paused.bin", path: "/paused.bin", direction: "upload", state: "paused", bytes: 1024, total: 2048, speed: 0, message: "", residual: null }] }));
+    const value = summary(connection({ pauseState, tasks: [{ id: "task", name: "paused.bin", path: "/paused.bin", direction: "upload", state: "paused", bytes: 1024, total: 2048, speed: 0, message: "", residual: null, phaseProgress: null }] }));
     assert.equal(value.active, true);
     assert.match(value.summary, new RegExp(text, "u"));
     assert.match(value.summary, /执行中 0/u);
@@ -48,7 +48,7 @@ test("background overview retains the connection quota and distinguishes pausing
 const batch = (overrides: Partial<SftpBatch> = {}): SftpBatch => ({
   id: "tree", name: "tree", direction: "upload", state: "queued", version: 1, totalItems: 5, completed: 1, skipped: 0, failed: 0,
   bytes: 256, totalBytes: 4096, currentPath: null, message: "", uncertainPath: null, residual: null, verified: false,
-  recoverable: true, pauseState: "running", phase: "transferring", sealed: true, recoveryId: "tree-recovery", ...overrides,
+  recoverable: true, pauseState: "running", phase: "transferring", sealed: true, recoveryId: "tree-recovery", phaseProgress: null, ...overrides,
 });
 test("background directory summaries use baseline and preflight phases while retaining wire state compatibility", () => {
   for (const [state, phase, text] of [["scanning", "baseline", "正在建立完整基线"], ["queued", "preflight", "正在整批校验"],
@@ -82,4 +82,13 @@ test("terminal directory errors never report an old hash phase as ongoing work",
   const blocked = summary(connection({ batch: batch({ state: "paused", pauseState: "paused", phase: "blocked" }) }));
   assert.equal(blocked.attention, true);
   assert.match(blocked.summary, /整批校验存在差异/u);
+});
+test("background summaries keep processed phase bytes and transfer bytes distinct and freeze paused phases", () => {
+  const phaseProgress = { stage: "preflight", role: "completedTarget", path: "/completed", done: 2048, total: 4096, checksDone: 2, checksTotal: 5 } as const;
+  const task = { id: "t", name: "file.bin", path: "/file", direction: "download", state: "verifying", bytes: 256, total: 4096, speed: 0, message: "", residual: null, phaseProgress } as const;
+  const active = summary(connection({ tasks: [task], batch: batch({ phaseProgress }) }));
+  assert.match(active.summary, /完整校验已完成目标 · 2,048 \/ 4,096 字节 · 已检查 2 \/ 5 项/u);
+  assert.match(active.summary, /传输量 256 \/ 4,096 字节/u);
+  const paused = summary(connection({ tasks: [{ ...task, state: "paused" }], batch: batch({ state: "paused", pauseState: "paused", phaseProgress }) }));
+  assert.match(paused.summary, /已暂停 · 阶段：完整校验已完成目标/u); assert.doesNotMatch(paused.summary, /正在完整校验已完成目标/u);
 });

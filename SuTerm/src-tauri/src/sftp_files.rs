@@ -73,6 +73,32 @@ pub struct TaskView {
     pub message: String,
     pub residual: Option<String>,
     pub destination_label: Option<String>,
+    pub phase_progress: Option<PhaseProgress>,
+}
+/// Live observation only; never part of recovery authority or a checkpoint.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PhaseProgress {
+    pub stage: String,
+    pub role: String,
+    pub path: Option<String>,
+    pub done: u64,
+    pub total: Option<u64>,
+    pub checks_done: Option<usize>,
+    pub checks_total: Option<usize>,
+}
+impl PhaseProgress {
+    fn new(stage: &str, role: &str, path: Option<String>, done: u64, total: Option<u64>) -> Self {
+        Self {
+            stage: stage.into(),
+            role: role.into(),
+            path,
+            done,
+            total,
+            checks_done: None,
+            checks_total: None,
+        }
+    }
 }
 #[derive(Serialize)]
 pub struct TaskPage {
@@ -545,6 +571,7 @@ impl Task {
                 message: String::new(),
                 residual: None,
                 destination_label,
+                phase_progress: None,
             },
             local,
             overwrite: false,
@@ -833,7 +860,12 @@ fn update(job: &Job, task: &Task) {
         },
     );
 }
+fn wait_progress(job: &Job, task: &mut Task, stage: &str) {
+    task.view.phase_progress = Some(PhaseProgress::new(stage, "metadata", None, 0, None));
+    update(job, task);
+}
 fn finish_task_record(job: &Job, task: &mut Task) {
+    task.view.phase_progress = None;
     if let Some(recovery) = task.recovery.as_mut() {
         let state = match task.view.state.as_str() {
             "completed" => "completed",
@@ -940,6 +972,46 @@ struct Flow {
     last_checkpoint: u64,
 }
 impl Flow {
+    fn phase_progress(&self, task: &Task) -> Option<PhaseProgress> {
+        let (stage, role, total) = match self.stage {
+            Stage::Baseline => ("baseline", "source", self.total),
+            Stage::Seed => ("prefixCopy", "oldPrefix", self.seed.as_ref()?.offset),
+            Stage::Verify => ("verify", "temporary", self.total),
+            Stage::SourceCheck => ("sourceRecheck", "source", self.total),
+            Stage::Transfer => return None,
+        };
+        let path = match self.stage {
+            Stage::Seed => self.seed.as_ref().map(|seed| seed.temporary.clone()),
+            Stage::Verify => task
+                .recovery
+                .as_ref()
+                .and_then(|s| s.record.temporary.clone())
+                .or_else(|| {
+                    task.tree_recovery
+                        .as_ref()?
+                        .lock()
+                        .ok()?
+                        .checkpoint
+                        .as_ref()?
+                        .temporary
+                        .clone()
+                }),
+            _ if task.view.direction == "upload" => match &task.local {
+                Local::TreeUpload {
+                    grant, relative, ..
+                } => Some(grant.label.join(relative).display().to_string()),
+                _ => task.source_label.clone(),
+            },
+            _ => Some(task.view.path.clone()),
+        };
+        Some(PhaseProgress::new(
+            stage,
+            role,
+            path,
+            self.position,
+            Some(total),
+        ))
+    }
     fn new(task: &mut Task) -> Self {
         let record = task.recovery.as_ref().map(|s| &s.record);
         let tree = task
@@ -987,6 +1059,7 @@ struct Actor<'a> {
 impl Actor<'_> {
     fn ordinary_advance(&mut self, active: &mut Active) -> Result<bool, String> {
         let mut flow = active.flow.take().ok_or("恢复阶段状态缺失")?;
+        active.task.view.phase_progress = flow.phase_progress(&active.task);
         let result = (|| -> Result<bool, String> {
             let upload = active.task.view.direction == "upload";
             let handle = active.remote.as_ref().ok_or("远端句柄不可用")?;
@@ -1038,6 +1111,11 @@ impl Actor<'_> {
                     };
                     flow.hash.update(&bytes);
                     flow.position += bytes.len() as u64;
+                    active.task.view.phase_progress = flow.phase_progress(&active.task);
+                    if active.progress.elapsed() >= Duration::from_millis(100) {
+                        update(self.job, &active.task);
+                        active.progress = Instant::now();
+                    }
                     return Ok(false);
                 }
                 if crate::sftp_resume::hex(&flow.hash) != seed.prefix_sha256 {
@@ -1050,6 +1128,7 @@ impl Actor<'_> {
                     }
                 }
                 flow.seed_file.take();
+                wait_progress(self.job, &mut active.task, "saving");
                 if upload {
                     active
                         .file
@@ -1073,6 +1152,7 @@ impl Actor<'_> {
                 active.task.seed.take();
                 flow.last_checkpoint = seed.offset;
                 flow.stage = Stage::Transfer;
+                active.task.view.phase_progress = None;
                 active.task.view.state = "transferring".into();
                 active.task.view.message =
                     "可信前缀已复制到新的独占临时文件；旧临时文件保留".into();
@@ -1125,6 +1205,7 @@ impl Actor<'_> {
                         / active.started.elapsed().as_secs_f64().max(0.001))
                         as u64;
                     if flow.position - flow.last_checkpoint >= 1024 * 1024 {
+                        wait_progress(self.job, &mut active.task, "saving");
                         if !upload {
                             active
                                 .file
@@ -1135,9 +1216,11 @@ impl Actor<'_> {
                         }
                         active.task.flow_checkpoint(flow.position, &flow.hash)?;
                         flow.last_checkpoint = flow.position;
+                        active.task.view.phase_progress = flow.phase_progress(&active.task);
                     }
                 }
                 if active.progress.elapsed() >= Duration::from_millis(100) {
+                    active.task.view.phase_progress = flow.phase_progress(&active.task);
                     update(self.job, &active.task);
                     active.progress = Instant::now();
                 }
@@ -1163,6 +1246,7 @@ impl Actor<'_> {
                             return Err("远端源句柄在完整校验时改变".into());
                         }
                     }
+                    wait_progress(self.job, &mut active.task, "saving");
                     active.task.flow_baseline(flow.total, digest.clone())?;
                     flow.baseline = Some(digest);
                     flow.position = 0;
@@ -1190,6 +1274,7 @@ impl Actor<'_> {
                         "完整源 SHA-256 基线已建立"
                     }
                     .into();
+                    active.task.view.phase_progress = flow.phase_progress(&active.task);
                     update(self.job, &active.task);
                     Ok(false)
                 }
@@ -1197,6 +1282,7 @@ impl Actor<'_> {
                     if flow.baseline.as_deref() != Some(&digest) {
                         return Err("传输内容与完整源 SHA-256 基线不一致；未发布".into());
                     }
+                    wait_progress(self.job, &mut active.task, "saving");
                     if !upload {
                         active
                             .file
@@ -1221,6 +1307,7 @@ impl Actor<'_> {
                     active.task.view.state = "verifying".into();
                     active.task.view.message =
                         "正在完整回读临时文件校验 SHA-256；校验成功后才发布目标".into();
+                    active.task.view.phase_progress = flow.phase_progress(&active.task);
                     update(self.job, &active.task);
                     Ok(false)
                 }
@@ -1246,6 +1333,7 @@ impl Actor<'_> {
                         flow.hash = Sha256::new();
                         active.task.view.message =
                             "发布前正在再次完整读取原远端源路径核实 SHA-256".into();
+                        active.task.view.phase_progress = flow.phase_progress(&active.task);
                         update(self.job, &active.task);
                         Ok(false)
                     } else {
@@ -1266,6 +1354,7 @@ impl Actor<'_> {
     }
     fn checkpoint_active(&mut self, active: &mut Active) -> Result<(), String> {
         if let Some(flow) = active.flow.as_mut() {
+            wait_progress(self.job, &mut active.task, "saving");
             if active.task.view.direction == "download" {
                 active
                     .file
@@ -1278,6 +1367,7 @@ impl Actor<'_> {
                 active.task.flow_checkpoint(flow.position, &flow.hash)?;
                 flow.last_checkpoint = flow.position;
             }
+            active.task.view.phase_progress = flow.phase_progress(&active.task);
         }
         Ok(())
     }
@@ -1350,6 +1440,7 @@ impl Actor<'_> {
         }
     }
     fn keep(&mut self, mut task: Task) {
+        task.view.phase_progress = None;
         if task.batch.is_some() {
             if let Some(batch) = &mut self.tree {
                 batch.finish(task);
@@ -1976,6 +2067,8 @@ impl Actor<'_> {
                     task.view.message =
                         "正在完整读取源文件建立 SHA-256 基线；这会额外读取全部源数据".into();
                 }
+                task.view.phase_progress =
+                    flow.as_ref().and_then(|flow| flow.phase_progress(&task));
                 update(self.job, &task);
                 let mut active = Active {
                     task,
@@ -2283,6 +2376,20 @@ impl Actor<'_> {
                 tree::remote_parents(&mut self.protocol, &active.task.view.path)?;
             }
             active.task.view.state = "completing".into();
+            let target = match &active.task.local {
+                Local::Download(path) => Some(path.display().to_string()),
+                Local::TreeDownload {
+                    grant, relative, ..
+                } => Some(grant.label.join(relative).display().to_string()),
+                _ => Some(active.task.view.path.clone()),
+            };
+            active.task.view.phase_progress = Some(PhaseProgress::new(
+                "publishing",
+                "metadata",
+                target,
+                0,
+                None,
+            ));
             if active.task.batch.is_none() {
                 let _guard = self
                     .control

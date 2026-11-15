@@ -2,6 +2,9 @@
 //! filesystem authority. Immutable plans, paged ACKs and the active checkpoint
 //! have separate atomic commits; byte checkpoints never serialize the manifest.
 use crate::sftp_journal::{Context, Target};
+use crate::sftp_recovery_read::{
+    read_message, READ_RECORD_CHANGED, READ_SNAPSHOT_UPDATING, READ_STORE_BUSY,
+};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -542,6 +545,14 @@ struct Head {
     integrity: String,
 }
 impl Head {
+    fn references(&self, blob: &Blob) -> bool {
+        self.plan.file == blob.file
+            || self.pages.values().any(|value| value.file == blob.file)
+            || self
+                .differences
+                .as_ref()
+                .is_some_and(|value| value.file == blob.file)
+    }
     fn digest(&self) -> Result<String, String> {
         Ok(hash(
             &serde_json::to_vec(&(
@@ -558,7 +569,7 @@ impl Head {
         ))
     }
 }
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 struct CheckpointEnvelope {
     version: u32,
     root_id: String,
@@ -590,6 +601,8 @@ pub struct Store {
     #[cfg(test)]
     create_pause: Mutex<Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>>,
     #[cfg(test)]
+    read_pause: Mutex<Option<(Arc<std::sync::Barrier>, Arc<std::sync::Barrier>)>>,
+    #[cfg(test)]
     writer_blocked: Mutex<Option<Arc<std::sync::Barrier>>>,
 }
 pub struct Session {
@@ -617,6 +630,29 @@ struct Fingerprint {
     created: Option<SystemTime>,
 }
 
+// Only a NotFound from an exact immutable reference can be explained by a
+// committed replacement. Invalid bytes and all other I/O remain real faults.
+struct SnapshotLoadError {
+    message: String,
+    missing: Option<Blob>,
+}
+impl From<String> for SnapshotLoadError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            missing: None,
+        }
+    }
+}
+impl SnapshotLoadError {
+    fn io(error: std::io::Error, blob: &Blob) -> Self {
+        Self {
+            missing: (error.kind() == std::io::ErrorKind::NotFound).then(|| blob.clone()),
+            message: fail(error),
+        }
+    }
+}
+
 impl Store {
     pub fn open(root: PathBuf) -> Result<Arc<Self>, String> {
         if !root.is_absolute() {
@@ -639,10 +675,18 @@ impl Store {
             #[cfg(test)]
             create_pause: Mutex::new(None),
             #[cfg(test)]
+            read_pause: Mutex::new(None),
+            #[cfg(test)]
             writer_blocked: Mutex::new(None),
         }))
     }
     fn lock(&self) -> Result<File, String> {
+        self.lock_with_busy(&fail("目录恢复资料正在更新或被占用，请稍后重试"))
+    }
+    fn read_lock(&self) -> Result<File, String> {
+        self.lock_with_busy(READ_STORE_BUSY)
+    }
+    fn lock_with_busy(&self, busy: &str) -> Result<File, String> {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -659,7 +703,7 @@ impl Store {
                 Err(e) => return Err(fail(e)),
             }
         }
-        Err(fail("另一窗口正在使用目录恢复资料，请稍后重试"))
+        Err(busy.into())
     }
     fn directory(&self, root_id: &str) -> PathBuf {
         self.root.join(format!("{root_id}.tree"))
@@ -706,7 +750,7 @@ impl Store {
                         attempts += 1;
                         if attempts >= 100 {
                             return Err(format!(
-                                "{WRITER_BUSY}：另一窗口正在使用目录恢复资料，请稍后重试"
+                                "{WRITER_BUSY}：目录恢复资料正在更新或被占用，请稍后重试"
                             ));
                         }
                     }
@@ -717,6 +761,10 @@ impl Store {
         }
     }
     fn claim_file(&self, root_id: &str) -> Result<File, String> {
+        self.try_claim_file(root_id)?
+            .ok_or_else(|| fail("此目录批次有活动任务或已被认领"))
+    }
+    fn try_claim_file(&self, root_id: &str) -> Result<Option<File>, String> {
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -724,9 +772,11 @@ impl Store {
             .truncate(false)
             .open(self.root.join("claims").join(format!("{root_id}.lock")))
             .map_err(fail)?;
-        file.try_lock()
-            .map_err(|_| fail("此目录批次正在执行或被另一窗口认领"))?;
-        Ok(file)
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(error) => Err(fail(error)),
+        }
     }
     fn active(&self, root_id: &str) -> Result<bool, String> {
         let file = match OpenOptions::new()
@@ -768,29 +818,30 @@ impl Store {
             ))
         })
     }
-    fn read_blob<T: DeserializeOwned>(
+    fn read_snapshot_blob<T: DeserializeOwned>(
         &self,
         dir: &Path,
         blob: &Blob,
         limit: u64,
-    ) -> Result<T, String> {
+    ) -> Result<T, SnapshotLoadError> {
         let path = dir.join(&blob.file);
-        let meta = fs::symlink_metadata(&path).map_err(fail)?;
+        let meta =
+            fs::symlink_metadata(&path).map_err(|error| SnapshotLoadError::io(error, blob))?;
         if !meta.is_file()
             || meta.file_type().is_symlink()
             || meta.len() != blob.bytes
             || meta.len() > limit
         {
-            return Err(fail("资料文件大小或类型变化，已保留原文"));
+            return Err(fail("资料文件大小或类型变化，已保留原文").into());
         }
         let mut raw = Vec::new();
         File::open(&path)
-            .map_err(fail)?
+            .map_err(|error| SnapshotLoadError::io(error, blob))?
             .take(limit + 1)
             .read_to_end(&mut raw)
             .map_err(fail)?;
         if raw.len() as u64 != blob.bytes || hash(&raw) != blob.sha256 {
-            return Err(fail("资料摘要不匹配，已保留原文"));
+            return Err(fail("资料摘要不匹配，已保留原文").into());
         }
         self.checked
             .lock()
@@ -803,7 +854,7 @@ impl Store {
                     created: meta.created().ok(),
                 },
             );
-        serde_json::from_slice(&raw).map_err(|_| fail("资料损坏，已保留原文"))
+        serde_json::from_slice(&raw).map_err(|_| fail("资料损坏，已保留原文").into())
     }
     fn verify_blob(&self, dir: &Path, blob: &Blob) -> Result<(), String> {
         let path = dir.join(&blob.file);
@@ -1105,24 +1156,41 @@ impl Store {
         let _ = fs::remove_file(path);
     }
     fn load(&self, head: Head, owned_claim: bool) -> Result<Snapshot, String> {
+        self.load_with_checkpoint(head, owned_claim, |head| self.checkpoint_for(head))
+            .map_err(|error| error.message)
+    }
+    fn load_fixed(
+        &self,
+        head: Head,
+        owned_claim: bool,
+        checkpoint: Option<CheckpointEnvelope>,
+    ) -> Result<Snapshot, SnapshotLoadError> {
+        self.load_with_checkpoint(head, owned_claim, |_| Ok(checkpoint))
+    }
+    fn load_with_checkpoint(
+        &self,
+        head: Head,
+        owned_claim: bool,
+        checkpoint: impl FnOnce(&Head) -> Result<Option<CheckpointEnvelope>, String>,
+    ) -> Result<Snapshot, SnapshotLoadError> {
         let dir = self.directory(&head.record.root_id);
-        let plan: Plan = self.read_blob(&dir, &head.plan, PLAN_BYTES)?;
+        let plan: Plan = self.read_snapshot_blob(&dir, &head.plan, PLAN_BYTES)?;
         if !plan.valid(head.record.sealed)
             || plan.nodes.len() != head.record.total_items
             || plan.upload != (head.record.direction == "upload")
             || serde_json::to_vec(&plan.roots).map_err(fail)?
                 != serde_json::to_vec(&head.record.roots).map_err(fail)?
         {
-            return Err(fail("封存计划与批次摘要不匹配，已保留原文"));
+            return Err(fail("封存计划与批次摘要不匹配，已保留原文").into());
         }
         let mut progress: Vec<Progress> = plan.nodes.iter().map(|n| n.initial.clone()).collect();
         let mut progress_bytes = 0u64;
         for (page, blob) in &head.pages {
             progress_bytes += blob.bytes;
             if progress_bytes > PROGRESS_BYTES {
-                return Err(fail("目录进度总量超限"));
+                return Err(fail("目录进度总量超限").into());
             }
-            let data: ProgressPage = self.read_blob(&dir, blob, PAGE_BYTES)?;
+            let data: ProgressPage = self.read_snapshot_blob(&dir, blob, PAGE_BYTES)?;
             let start = page * PAGE_ITEMS;
             let end = (start + PAGE_ITEMS).min(progress.len());
             if data.version != VERSION
@@ -1137,35 +1205,35 @@ impl Store {
                             && p.identity.is_none()
                 })
             {
-                return Err(fail("目录进度页损坏或版本不支持，已保留原文"));
+                return Err(fail("目录进度页损坏或版本不支持，已保留原文").into());
             }
             progress[start..end].clone_from_slice(&data.progress);
         }
         let differences: Vec<Difference> = match &head.differences {
-            Some(blob) => self.read_blob(&dir, blob, DIFFERENCE_BYTES)?,
+            Some(blob) => self.read_snapshot_blob(&dir, blob, DIFFERENCE_BYTES)?,
             None => Vec::new(),
         };
         if !differences_valid(&differences, plan.nodes.len())
             || differences.len() != head.record.differences
         {
-            return Err(fail("目录差异资料无效，已保留原文"));
+            return Err(fail("目录差异资料无效，已保留原文").into());
         }
-        let mut cp = self.checkpoint_for(&head)?;
+        let mut cp = checkpoint(&head)?;
         if cp
             .as_ref()
             .is_some_and(|cp| !head.record.sealed || !cp.checkpoint.valid(&plan))
         {
-            return Err(fail("活动检查点不属于封存计划，已保留原文"));
+            return Err(fail("活动检查点不属于封存计划，已保留原文").into());
         }
         if let Some(index) = head.rejected_checkpoint {
             if plan.nodes[index].kind != "directory" || progress[index].state != "failed" {
-                return Err(fail("明确目录拒绝ACK与项目结果不匹配，已保留原文"));
+                return Err(fail("明确目录拒绝ACK与项目结果不匹配，已保留原文").into());
             }
             if cp.as_ref().is_some_and(|cp| cp.checkpoint.index == index) {
                 if head.resolved_checkpoint != Some(index)
                     || cp.as_ref().unwrap().checkpoint.phase != "mkdirIntent"
                 {
-                    return Err(fail("明确目录拒绝ACK与活动意图不匹配，已保留原文"));
+                    return Err(fail("明确目录拒绝ACK与活动意图不匹配，已保留原文").into());
                 }
                 cp = None;
             }
@@ -1179,7 +1247,7 @@ impl Store {
             || record.bytes != expected.bytes
             || record.total_bytes != expected.total_bytes
         {
-            return Err(fail("目录进度统计与ACK不匹配，已保留原文"));
+            return Err(fail("目录进度统计与ACK不匹配，已保留原文").into());
         }
         record.active = !owned_claim && !record.terminal() && self.active(&record.root_id)?;
         let checkpoint = cp.map(|cp| {
@@ -1206,13 +1274,9 @@ impl Store {
             let pin = if self.active(root_id)? {
                 None
             } else {
-                match self.claim_file(root_id) {
-                    Ok(pin) => Some(pin),
-                    // A list/detail reader may pin a root without the global
-                    // lock. Treat that genuine owner as active as well.
-                    Err(_) if self.active(root_id)? => None,
-                    Err(error) => return Err(error),
-                }
+                // Another list/detail reader can acquire the root lease
+                // without the global lock. Only WouldBlock proves that race.
+                self.try_claim_file(root_id)?
             };
             (head, pin)
         };
@@ -1356,8 +1420,8 @@ impl Store {
         if !id_ok(id) {
             return Err(fail("目录恢复标识无效"));
         }
-        let (head, claim) = {
-            let _lock = self.lock()?;
+        let (head, checkpoint, claim) = {
+            let _lock = self.read_lock()?;
             let inventory = self.scan();
             if !inventory.issues.is_empty() {
                 return Err(inventory.issues.join("；"));
@@ -1366,27 +1430,55 @@ impl Store {
                 .heads
                 .into_iter()
                 .find(|h| h.record.id == id)
-                .ok_or("目录恢复资料已变化，请刷新")?;
+                .ok_or(READ_RECORD_CHANGED)?;
             let claim = if self.active(&head.record.root_id)? {
                 None
             } else {
-                Some(self.claim_file(&head.record.root_id)?)
+                self.try_claim_file(&head.record.root_id)?
             };
-            (head, claim)
+            let checkpoint = self.checkpoint_for(&head)?;
+            (head, checkpoint, claim)
         };
         if claim.is_some() {
-            return self.load(head, true);
+            #[cfg(test)]
+            self.pause_read_snapshot();
+            return self
+                .load_fixed(head, true, checkpoint)
+                .map_err(|error| error.message);
         }
-        // A live owner can replace/remove an ACK page between two reads. Retry
-        // a fresh atomic head instead of reporting that harmless race as damage.
+        // A live owner may remove an old immutable reference after its new head
+        // commits. Only that exact, proven NotFound race permits another read.
         let mut head = head;
+        let mut checkpoint = checkpoint;
         for _ in 0..3 {
-            match self.load(head.clone(), false) {
+            #[cfg(test)]
+            self.pause_read_snapshot();
+            match self.load_fixed(head.clone(), false, checkpoint) {
                 Ok(snapshot) => return Ok(snapshot),
-                Err(_) => head = self.read_head(&head.record.root_id)?,
+                Err(error) => {
+                    let Some(missing) = error.missing else {
+                        return Err(error.message);
+                    };
+                    let (current, current_checkpoint) = self.fixed_read_head(&head)?;
+                    // An unrelated message/counter/head update cannot explain
+                    // the missing file. Retain the original filesystem fault.
+                    if current.references(&missing) {
+                        return Err(error.message);
+                    }
+                    head = current;
+                    checkpoint = current_checkpoint;
+                }
             }
         }
-        Err("目录批次正在更新，请刷新明细".into())
+        Err(READ_SNAPSHOT_UPDATING.into())
+    }
+    #[cfg(test)]
+    fn pause_read_snapshot(&self) {
+        let pause = self.read_pause.lock().unwrap().take();
+        if let Some((entered, release)) = pause {
+            entered.wait();
+            release.wait();
+        }
     }
     pub fn claim(self: &Arc<Self>, id: &str, allow_uncertain: bool) -> Result<Session, String> {
         if !id_ok(id) {
@@ -1426,16 +1518,50 @@ impl Store {
             cancellation: None,
         })
     }
+    fn fixed_read_head(
+        &self,
+        expected: &Head,
+    ) -> Result<(Head, Option<CheckpointEnvelope>), String> {
+        let _lock = self.read_lock()?;
+        let head = self.read_head(&expected.record.root_id)?;
+        if head.record.id != expected.record.id {
+            return Err(READ_RECORD_CHANGED.into());
+        }
+        let checkpoint = self.checkpoint_for(&head)?;
+        if checkpoint
+            .as_ref()
+            .is_some_and(|cp| cp.checkpoint.index >= head.record.total_items)
+        {
+            return Err(fail("活动检查点索引超出封存清单，保留原文"));
+        }
+        Ok((head, checkpoint))
+    }
+    fn active_read_record(&self, expected: &Head) -> Result<Record, String> {
+        let (current, checkpoint) = self.fixed_read_head(expected)?;
+        let mut record = current.record.clone();
+        record.active = !record.terminal();
+        if let Some(cp) = checkpoint {
+            if current.resolved_checkpoint != Some(cp.checkpoint.index) {
+                let acknowledged = current
+                    .checkpoint_progress
+                    .filter(|(i, _)| *i == cp.checkpoint.index)
+                    .map_or(cp.progress_bytes, |(_, bytes)| bytes);
+                display_checkpoint(&mut record, &cp.checkpoint, acknowledged, cp.path);
+                record.updated_at = record.updated_at.max(cp.updated_at);
+            }
+        }
+        Ok(record)
+    }
     pub fn page(&self, cursor: usize) -> Result<Page, String> {
         let inventory = {
-            let _lock = self.lock()?;
+            let _lock = self.read_lock()?;
             self.scan()
         };
-        let mut issues = inventory.issues;
+        let mut issues: Vec<_> = inventory.issues.into_iter().map(read_message).collect();
         let mut heads = inventory.heads;
         heads.sort_by_key(|h| (std::cmp::Reverse(h.record.updated_at), h.record.id.clone()));
         if cursor > heads.len() {
-            return Err("目录恢复分页已变化，请刷新".into());
+            return Err(READ_RECORD_CHANGED.into());
         }
         let mut page = Vec::new();
         let mut bytes = 0;
@@ -1447,28 +1573,15 @@ impl Store {
             }
             visited += 1;
             bytes += size;
-            let active = self.active(&head.record.root_id)?;
-            if active {
-                let _lock = self.lock()?;
-                let current = self.read_head(&head.record.root_id)?;
-                let mut record = current.record.clone();
-                record.active = !record.terminal();
-                if let Some(cp) = self.checkpoint_for(&current)? {
-                    if current.resolved_checkpoint != Some(cp.checkpoint.index) {
-                        let acknowledged = current
-                            .checkpoint_progress
-                            .filter(|(i, _)| *i == cp.checkpoint.index)
-                            .map_or(cp.progress_bytes, |(_, bytes)| bytes);
-                        display_checkpoint(&mut record, &cp.checkpoint, acknowledged, cp.path);
-                        record.updated_at = record.updated_at.max(cp.updated_at);
-                    }
-                }
-                page.push(record);
+            if self.active(&head.record.root_id)? {
+                page.push(self.active_read_record(head)?);
             } else {
-                // Pin the root, without the global lock, while validating this
-                // page's inactive candidates. A concurrent claim is just busy.
-                match self.claim_file(&head.record.root_id) {
-                    Ok(_claim) => {
+                // A root lease pins the dynamic references while expensive
+                // validation runs outside the global lock. Only WouldBlock
+                // means another task/reader owns it; other failures stay faults.
+                match self.try_claim_file(&head.record.root_id)? {
+                    Some(_claim) => {
+                        let (current, checkpoint) = self.fixed_read_head(head)?;
                         #[cfg(test)]
                         {
                             let pause = self.page_pause.lock().unwrap().clone();
@@ -1477,23 +1590,16 @@ impl Store {
                                 release.wait();
                             }
                         }
-                        match self
-                            .read_head(&head.record.root_id)
-                            .and_then(|head| self.load(head, true))
-                        {
+                        match self.load_fixed(current, true, checkpoint) {
                             Ok(snapshot) => page.push(snapshot.record),
-                            Err(e) => {
+                            Err(error) => {
                                 if issues.len() < 16 {
-                                    issues.push(e);
+                                    issues.push(read_message(error.message));
                                 }
                             }
                         }
                     }
-                    Err(_) => {
-                        let mut record = head.record.clone();
-                        record.active = true;
-                        page.push(record);
-                    }
+                    None => page.push(self.active_read_record(head)?),
                 }
             }
         }
@@ -2183,6 +2289,317 @@ mod tests {
             phase: phase.into(),
             seed: None,
         }
+    }
+    fn paused_read(
+        store: &Arc<Store>,
+        id: &str,
+    ) -> (
+        Arc<std::sync::Barrier>,
+        std::thread::JoinHandle<Result<Snapshot, String>>,
+    ) {
+        let entered = Arc::new(std::sync::Barrier::new(2));
+        let release = Arc::new(std::sync::Barrier::new(2));
+        *store.read_pause.lock().unwrap() = Some((entered.clone(), release.clone()));
+        let browser = store.clone();
+        let id = id.to_owned();
+        let worker = std::thread::spawn(move || browser.read(&id));
+        entered.wait();
+        (release, worker)
+    }
+    fn read_failure(
+        result: Result<Snapshot, String>,
+    ) -> crate::sftp_recovery_read::RecoveryReadError {
+        crate::sftp_recovery_read::read_error(result.err().expect("expected read failure"))
+    }
+    #[test]
+    fn read_contract_busy_changed_and_real_lock_failure_are_distinct() {
+        let (_dir, store, _context) = fixture();
+        let held = store.lock().unwrap();
+        assert_eq!(
+            crate::sftp_recovery_read::read_error(store.page(0).err().unwrap()).code,
+            "storeBusy"
+        );
+        drop(held);
+        assert!(store.page(0).is_ok());
+        assert_eq!(
+            crate::sftp_recovery_read::read_error(store.page(1).err().unwrap()).code,
+            "recordChanged"
+        );
+        fs::remove_file(store.root.join(".lock")).unwrap();
+        fs::create_dir(store.root.join(".lock")).unwrap();
+        let error = crate::sftp_recovery_read::read_error(store.page(0).err().unwrap());
+        assert_eq!(error.code, "unavailable");
+        assert!(!error.message.contains("被占用"));
+    }
+    #[test]
+    fn read_contract_claim_filesystem_failure_is_not_activity() {
+        let (_dir, store, _context) = fixture();
+        fs::create_dir(store.root.join("claims/bad.lock")).unwrap();
+        let error = store.claim_file("bad").err().unwrap();
+        assert!(!error.contains("有活动任务"));
+        assert!(store.try_claim_file("bad").is_err());
+        assert!(store.active("bad").is_err());
+    }
+    #[test]
+    fn read_contract_active_corrupt_blob_is_unavailable() {
+        let (_dir, store, context) = fixture();
+        let owner = sealed(&store, &context);
+        let path = store
+            .directory(&owner.record.root_id)
+            .join(&owner.head.plan.file);
+        let mut raw = fs::read(&path).unwrap();
+        raw[0] ^= 1;
+        fs::write(path, raw).unwrap();
+        let error = read_failure(store.read(&owner.record.id));
+        assert_eq!(error.code, "unavailable");
+        assert!(error.message.contains("摘要不匹配"));
+        assert!(!error.message.contains("停止新的文件修改"));
+    }
+    #[test]
+    fn read_contract_invalid_ack_json_version_length_and_type_are_unavailable() {
+        for (fault, expected) in [
+            ("json", "资料损坏"),
+            ("version", "目录进度页损坏或版本不支持"),
+            ("length", "资料文件大小或类型变化"),
+            ("type", "恢复资料包含非法条目"),
+        ] {
+            let (_dir, store, context) = fixture();
+            let mut owner = sealed(&store, &context);
+            owner.node(0, progress("transferring", 10)).unwrap();
+            let mut head = store.read_head(&owner.record.root_id).unwrap();
+            let blob = head.pages.get_mut(&0).unwrap();
+            let directory = store.directory(&owner.record.root_id);
+            let path = directory.join(&blob.file);
+            match fault {
+                "json" | "version" => {
+                    let raw = if fault == "json" {
+                        b"{".to_vec()
+                    } else {
+                        let mut page: ProgressPage = store.read_json(&path, PAGE_BYTES).unwrap();
+                        page.version += 1;
+                        serde_json::to_vec(&page).unwrap()
+                    };
+                    // Even a structurally valid authoritative head cannot
+                    // make malformed or future-version ACK contents transient.
+                    blob.bytes = raw.len() as u64;
+                    blob.sha256 = hash(&raw);
+                    fs::write(&path, raw).unwrap();
+                    head.integrity = head.digest().unwrap();
+                    fs::write(
+                        directory.join("head.json"),
+                        serde_json::to_vec(&head).unwrap(),
+                    )
+                    .unwrap();
+                }
+                "length" => {
+                    let mut raw = fs::read(&path).unwrap();
+                    raw.push(b' ');
+                    fs::write(path, raw).unwrap();
+                }
+                "type" => {
+                    fs::remove_file(&path).unwrap();
+                    fs::create_dir(path).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let error = read_failure(store.read(&owner.record.id));
+            assert_eq!(error.code, "unavailable", "{fault}");
+            assert!(
+                error.message.contains(expected),
+                "{fault}: {}",
+                error.message
+            );
+        }
+    }
+    #[test]
+    fn read_contract_unrelated_head_update_cannot_explain_missing_ack() {
+        let (_dir, store, context) = fixture();
+        let mut owner = sealed(&store, &context);
+        owner.node(0, progress("transferring", 10)).unwrap();
+        let old = owner.head.pages[&0].clone();
+        let (release, worker) = paused_read(&store, &owner.record.id);
+        owner
+            .state("queued", "sealed", "an unrelated message")
+            .unwrap();
+        fs::remove_file(store.directory(&owner.record.root_id).join(old.file)).unwrap();
+        release.wait();
+        assert_eq!(read_failure(worker.join().unwrap()).code, "unavailable");
+    }
+    #[test]
+    fn read_contract_changed_digest_cannot_replace_a_still_referenced_missing_path() {
+        let (_dir, store, context) = fixture();
+        let mut owner = sealed(&store, &context);
+        owner.node(0, progress("transferring", 10)).unwrap();
+        let old = owner.head.pages[&0].clone();
+        let (release, worker) = paused_read(&store, &owner.record.id);
+        let mut changed = owner.head.clone();
+        changed.pages.get_mut(&0).unwrap().sha256 = hash(b"new descriptor, same missing path");
+        assert!(changed.references(&old));
+        changed.integrity = changed.digest().unwrap();
+        let directory = store.directory(&owner.record.root_id);
+        fs::write(
+            directory.join("head.json"),
+            serde_json::to_vec(&changed).unwrap(),
+        )
+        .unwrap();
+        fs::remove_file(directory.join(old.file)).unwrap();
+        release.wait();
+        assert_eq!(read_failure(worker.join().unwrap()).code, "unavailable");
+    }
+    #[test]
+    fn read_contract_replaced_ack_and_same_attempt_terminal_snapshot_are_readable() {
+        let (_dir, store, context) = fixture();
+        let mut owner = sealed(&store, &context);
+        owner.node(0, progress("transferring", 10)).unwrap();
+        let old = owner.head.pages[&0].clone();
+        let id = owner.record.id.clone();
+        let (release, worker) = paused_read(&store, &id);
+        owner.node(0, progress("completed", 100)).unwrap();
+        owner.state("completed", "terminal", "done").unwrap();
+        assert!(!store
+            .directory(&owner.record.root_id)
+            .join(old.file)
+            .exists());
+        release.wait();
+        let snapshot = worker.join().unwrap().unwrap();
+        assert_eq!(snapshot.record.id, id);
+        assert_eq!(snapshot.record.state, "completed");
+        assert_eq!(snapshot.record.completed, 1);
+        assert_eq!(snapshot.progress[0].bytes, 100);
+    }
+    #[test]
+    fn read_contract_three_proven_ack_replacements_report_snapshot_updating() {
+        let (_dir, store, context) = fixture();
+        let mut owner = sealed(&store, &context);
+        owner.node(0, progress("transferring", 10)).unwrap();
+        let (mut release, worker) = paused_read(&store, &owner.record.id);
+        for step in 0..3 {
+            let next = (step < 2).then(|| {
+                let entered = Arc::new(std::sync::Barrier::new(2));
+                let next_release = Arc::new(std::sync::Barrier::new(2));
+                *store.read_pause.lock().unwrap() = Some((entered.clone(), next_release.clone()));
+                (entered, next_release)
+            });
+            owner
+                .node(0, progress("transferring", 20 + step * 10))
+                .unwrap();
+            release.wait();
+            if let Some((entered, next_release)) = next {
+                entered.wait();
+                release = next_release;
+            }
+        }
+        assert_eq!(
+            read_failure(worker.join().unwrap()).code,
+            "snapshotUpdating"
+        );
+        assert_eq!(store.read(&owner.record.id).unwrap().progress[0].bytes, 40);
+    }
+    #[test]
+    fn read_contract_corrupt_authoritative_head_is_not_snapshot_updating() {
+        let (_dir, store, context) = fixture();
+        let mut owner = sealed(&store, &context);
+        owner.node(0, progress("transferring", 10)).unwrap();
+        let (release, worker) = paused_read(&store, &owner.record.id);
+        owner.node(0, progress("completed", 100)).unwrap();
+        fs::write(
+            store.directory(&owner.record.root_id).join("head.json"),
+            b"{",
+        )
+        .unwrap();
+        release.wait();
+        let error = read_failure(worker.join().unwrap());
+        assert_eq!(error.code, "unavailable");
+        assert!(error.message.contains("损坏"));
+    }
+    #[test]
+    fn read_contract_retry_never_follows_a_new_attempt() {
+        let (_dir, store, context) = fixture();
+        let mut owner = sealed(&store, &context);
+        owner.node(0, progress("transferring", 10)).unwrap();
+        let id = owner.record.id.clone();
+        let (release, worker) = paused_read(&store, &id);
+        owner.adopt("another-job").unwrap();
+        owner.node(0, progress("completed", 100)).unwrap();
+        release.wait();
+        assert_eq!(read_failure(worker.join().unwrap()).code, "recordChanged");
+        assert_eq!(read_failure(store.read(&id)).code, "recordChanged");
+        assert_eq!(
+            store.read(&owner.record.id).unwrap().record.id,
+            owner.record.id
+        );
+    }
+    #[test]
+    fn read_contract_checkpoint_changes_independently_of_fixed_head() {
+        let (_dir, store, context) = fixture();
+        let mut owner = sealed(&store, &context);
+        owner
+            .checkpoint(checkpoint(&owner, "transferring"))
+            .unwrap();
+        let head = fs::read(store.directory(&owner.record.root_id).join("head.json")).unwrap();
+        let (release, worker) = paused_read(&store, &owner.record.id);
+        let mut next = checkpoint(&owner, "transferring");
+        next.offset = 80;
+        owner.checkpoint(next).unwrap();
+        assert_eq!(
+            fs::read(store.directory(&owner.record.root_id).join("head.json")).unwrap(),
+            head
+        );
+        release.wait();
+        assert_eq!(
+            worker.join().unwrap().unwrap().checkpoint.unwrap().offset,
+            40
+        );
+        assert_eq!(
+            store
+                .read(&owner.record.id)
+                .unwrap()
+                .checkpoint
+                .unwrap()
+                .offset,
+            80
+        );
+    }
+    #[test]
+    fn read_contract_bad_checkpoint_digest_and_version_are_unavailable() {
+        for future_version in [false, true] {
+            let (_dir, store, context) = fixture();
+            let mut owner = sealed(&store, &context);
+            owner
+                .checkpoint(checkpoint(&owner, "transferring"))
+                .unwrap();
+            let path = store
+                .directory(&owner.record.root_id)
+                .join("checkpoint.json");
+            let mut cp: CheckpointEnvelope = store.read_json(&path, CHECKPOINT_BYTES).unwrap();
+            if future_version {
+                cp.version += 1;
+            } else {
+                cp.sha256 = hash(b"wrong digest");
+            }
+            fs::write(path, serde_json::to_vec(&cp).unwrap()).unwrap();
+            let error = read_failure(store.read(&owner.record.id));
+            assert_eq!(error.code, "unavailable");
+            assert!(error.message.contains("活动检查点版本或清单不匹配"));
+        }
+    }
+    #[cfg(windows)]
+    #[test]
+    fn read_contract_sharing_violation_is_not_activity_or_snapshot_updating() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (_dir, store, context) = fixture();
+        let owner = sealed(&store, &context);
+        let path = store
+            .directory(&owner.record.root_id)
+            .join(&owner.head.plan.file);
+        let _exclusive = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path)
+            .unwrap();
+        let error = read_failure(store.read(&owner.record.id));
+        assert_eq!(error.code, "unavailable");
+        assert!(!error.message.contains("被占用"));
     }
     #[test]
     fn batch_claim_is_exclusive_across_stores_and_released_by_drop() {

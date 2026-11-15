@@ -36,6 +36,7 @@ pub struct View {
     pub phase: String,
     pub sealed: bool,
     pub recovery_id: Option<String>,
+    pub phase_progress: Option<PhaseProgress>,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -173,6 +174,9 @@ pub(super) struct Batch {
     ack_failure: Option<String>,
     cancel_token: Arc<AtomicBool>,
     writer_cancellation: Option<saved::Cancellation>,
+    progress_clock: Instant,
+    checks_done: usize,
+    checks_total: usize,
 }
 fn brief(mut value: String) -> String {
     if value.len() > 512 {
@@ -231,6 +235,7 @@ impl Batch {
                     phase: "scanning".into(),
                     sealed: false,
                     recovery_id: None,
+                    phase_progress: None,
                 },
                 entries: Vec::new(),
             })),
@@ -260,6 +265,9 @@ impl Batch {
             ack_failure: None,
             cancel_token: Arc::new(AtomicBool::new(false)),
             writer_cancellation: None,
+            progress_clock: Instant::now(),
+            checks_done: 0,
+            checks_total: 0,
         }
     }
     pub fn upload(paths: Vec<PathBuf>, directory: String) -> Result<Self, String> {
@@ -331,6 +339,7 @@ impl Batch {
             snapshot.view.message = brief(message);
         }
         snapshot.view.current_path = None;
+        snapshot.view.phase_progress = None;
         if state == "uncertain" {
             snapshot.view.uncertain_path = snapshot.view.uncertain_path.clone().or(path);
         }
@@ -991,6 +1000,7 @@ impl Batch {
             .into();
             snapshot.view.current_path = None;
             snapshot.view.phase = "terminal".into();
+            snapshot.view.phase_progress = None;
             snapshot.view.message = "批次结束；已完成项目及目录予以保留".into();
             snapshot.view.version += 1;
             drop(snapshot);
@@ -1265,6 +1275,8 @@ impl Batch {
         }
     }
     pub fn finish(&mut self, mut task: Task) {
+        task.view.phase_progress = None;
+        self.shared.lock().unwrap().view.phase_progress = None;
         if task.view.message.contains("可靠记录") {
             self.journal_error = Some(task.view.message.clone());
         }
@@ -1557,6 +1569,7 @@ pub(super) fn progress(control: &Control, index: usize, task: &TaskView) {
     let old = s.entries[index].bytes;
     s.view.bytes = s.view.bytes.saturating_sub(old).saturating_add(task.bytes);
     s.view.current_path = Some(task.path.clone());
+    s.view.phase_progress = task.phase_progress.clone();
     let e = &mut s.entries[index];
     e.state = task.state.clone();
     e.bytes = task.bytes;

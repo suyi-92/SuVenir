@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Host } from "./hosts";
 import type { ToolEvent, ToolJobManager, ToolSnapshot } from "./tool-runtime";
+import { sameSftpPhaseProgress, validSftpPhaseProgress, type SftpPhaseProgress } from "./sftp-phase-progress";
 
 export interface SftpEntry { name: string; kind: string; size: number | null; modified: number | null; permissions: number | null }
 export type SftpEvent =
@@ -9,7 +10,7 @@ export type SftpEvent =
   | { type: "directory"; requestId: string; path: string; entries: SftpEntry[]; more: boolean; append: boolean }
   | ({ type: "operation" } & SftpOperation)
   | { type: "error"; message: string };
-export interface SftpTask { id: string; name: string; path: string; direction: "upload" | "download"; state: string; bytes: number; total: number | null; speed: number; message: string; residual: string | null; destinationLabel?: string | null }
+export interface SftpTask { id: string; name: string; path: string; direction: "upload" | "download"; state: string; bytes: number; total: number | null; speed: number; message: string; residual: string | null; destinationLabel?: string | null; phaseProgress: SftpPhaseProgress | null }
 export interface SftpOperation { requestId: string; path: string; outcome: string; message: string }
 export interface SftpBatch {
   id: string; name: string; direction: "upload" | "download";
@@ -17,6 +18,7 @@ export interface SftpBatch {
   version: number; totalItems: number; completed: number; skipped: number; failed: number; bytes: number; totalBytes: number | null;
   currentPath: string | null; message: string; uncertainPath: string | null; residual: string | null; verified: boolean;
   recoverable: boolean; pauseState: SftpPauseState; phase: string; sealed: boolean; recoveryId: string | null;
+  phaseProgress: SftpPhaseProgress | null;
 }
 export interface SftpBatchEntry { index: number; path: string; kind: string; state: string; bytes: number; total: number | null; message: string; residual: string | null }
 export interface SftpBatchPage { batchId: string; version: number; entries: readonly SftpBatchEntry[]; next: number | null }
@@ -248,7 +250,10 @@ export class SftpFilesManager {
         if (!["running", "pausing", "paused"].includes(page.pauseState)) throw new Error("普通文件队列状态无效。");
         if (attempt.queueGeneration === queueGeneration) this.patch(attempt, { pauseState: page.pauseState });
         if (cursor !== 0 && !page.tasks.length && !page.operations?.length && page.next === null) { stale = true; throw new Error("任务快照已更新，正在重新读取。"); }
-        for (const task of page.tasks) tasks.set(task.id, task);
+        for (const task of page.tasks) {
+          if (!task || !validSftpPhaseProgress(task.phaseProgress)) throw new Error("任务阶段进度无效，请核实最新状态。");
+          tasks.set(task.id, task);
+        }
         for (const operation of page.operations ?? []) this.operation(attempt, operation, true);
         if (tasks.size > 193 || page.next !== null && (!Number.isInteger(page.next) || cursors.has(page.next))) throw new Error("任务快照超过有界范围。");
         if (page.next !== null) cursors.add(page.next);
@@ -256,7 +261,7 @@ export class SftpFilesManager {
       } while (cursor !== null);
       const next = [...tasks.values()];
       const keys: Array<keyof SftpTask> = ["id", "state", "bytes", "total", "speed", "message", "residual", "name", "path", "direction", "destinationLabel"];
-      if (attempt.view.pollingError || next.length !== attempt.view.tasks.length || next.some((task, index) => keys.some(key => task[key] !== attempt.view.tasks[index][key]))) this.patch(attempt, { tasks: next, pollingError: "" });
+      if (attempt.view.pollingError || next.length !== attempt.view.tasks.length || next.some((task, index) => keys.some(key => task[key] !== attempt.view.tasks[index][key]) || !sameSftpPhaseProgress(task.phaseProgress, attempt.view.tasks[index].phaseProgress))) this.patch(attempt, { tasks: next, pollingError: "" });
     } catch (error) {
       if (final && stale && attempt.finalRetries++ < 2) attempt.finalPoll = true;
       if (this.current(attempt) && attempt.view.ready) this.patch(attempt, { pollingError: `任务状态读取失败：${String(error)}` });
@@ -286,6 +291,7 @@ export class SftpFilesManager {
           !["scanning", "baselining", "preflighting", "queued", "transferring", "completed", "partial", "cancelled", "paused", "interrupted", "failed", "uncertain"].includes(batch.state) ||
           typeof batch.recoverable !== "boolean" || !["running", "pausing", "paused"].includes(batch.pauseState) || typeof batch.phase !== "string" || typeof batch.sealed !== "boolean" ||
           batch.recoveryId !== null && typeof batch.recoveryId !== "string" ||
+          !validSftpPhaseProgress(batch.phaseProgress) ||
           counters.some(value => !Number.isSafeInteger(value) || value < 0) || batch.totalItems > 20_000 ||
           batch.totalBytes !== null && (!Number.isSafeInteger(batch.totalBytes) || batch.totalBytes < 0) || typeof batch.message !== "string" ||
           [batch.currentPath, batch.uncertainPath, batch.residual].some(value => value !== null && typeof value !== "string")) throw new Error("目录批次摘要无效或超过有界范围。");

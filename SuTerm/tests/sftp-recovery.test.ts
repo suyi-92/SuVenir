@@ -1,6 +1,22 @@
 import assert from "node:assert/strict";
+import { register } from "node:module";
 import test from "node:test";
-import { parseSftpRecoveryPage, sftpRecoveryAvailable, sftpRecoveryCanContinue, sftpRecoveryConnectionEligible, sftpRecoveryConflictTarget, parseSftpTreeRecoveryPage, parseSftpTreeRecoveryEntries, sftpTreeRecoveryAvailable, sftpTreeRecoveryCanContinue, type SftpTreeRecoveryRecord, type SftpRecoveryRecord } from "../src/sftp-history.ts";
+import type { SftpTreeRecoveryRecord, SftpRecoveryRecord } from "../src/sftp-history.ts";
+import type { SftpConnection } from "../src/sftp-files.ts";
+
+// Exercise the actual manager activity predicates with the application's Bundler resolution.
+register(`data:text/javascript,${encodeURIComponent(`import { readFile } from "node:fs/promises";
+import ts from "${new URL("../node_modules/typescript/lib/typescript.js", import.meta.url).href}";
+export async function resolve(specifier, context, nextResolve) {
+  if (specifier.startsWith("./") && context.parentURL?.includes("/src/") && !/\\.[a-z]+$/u.test(specifier)) return nextResolve(specifier + ".ts", context);
+  return nextResolve(specifier, context);
+}
+export async function load(url, context, nextLoad) {
+  if (url.endsWith(".ts") && url.includes("/src/")) return { format: "module", shortCircuit: true,
+    source: ts.transpileModule(await readFile(new URL(url), "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText };
+  return nextLoad(url, context);
+}`)}`);
+const { parseSftpRecoveryPage, sftpRecoveryAvailable, sftpRecoveryCanContinue, sftpRecoveryConnectionEligible, sftpRecoveryConflictTarget, parseSftpTreeRecoveryPage, parseSftpTreeRecoveryEntries, sftpTreeRecoveryAvailable, sftpTreeRecoveryCanContinue, sftpRecoveryOwnedHere, sftpTreeRecoveryOwnedHere } = await import("../src/sftp-history.ts");
 
 const host = { id: "original", name: "Original", address: "192.0.2.1", port: 2222, user: "user", sshAlias: "original-alias", group: "", note: "", auth: "dedicated" as const, keyPath: "C:\\keys\\key" };
 const record: SftpRecoveryRecord = {
@@ -107,4 +123,25 @@ test("directory differences support the complete 40,064-row bound independently 
   assert.throws(() => parseSftpTreeRecoveryEntries(page, treeRecord.id, 40_000, false));
   assert.throws(() => parseSftpTreeRecoveryEntries({ ...page, next: 40_064 }, treeRecord.id, 40_000, true));
   assert.throws(() => parseSftpTreeRecoveryEntries({ ...page, entries: [{ ...entries[0], index: 40_064 }] }, treeRecord.id, 40_064, true));
+});
+test("active claims only describe current ownership when exact current manager jobs and task/batch match", () => {
+  const connection = { jobId: record.jobId, job: { status: "running" }, tasks: [{ id: record.taskId, state: "verifying" }], batch: { recoveryId: treeRecord.id, state: "transferring", recoverable: true } } as SftpConnection;
+  assert.equal(sftpRecoveryOwnedHere({ ...record, active: true }, [connection]), true);
+  assert.equal(sftpTreeRecoveryOwnedHere({ ...treeRecord, active: true }, [connection]), true);
+  for (const snapshot of [[], [{ ...connection, jobId: "other-instance-job" }], [{ ...connection, job: { status: "finished" } }]]) {
+    assert.equal(sftpRecoveryOwnedHere({ ...record, active: true }, snapshot as SftpConnection[]), false);
+    assert.equal(sftpTreeRecoveryOwnedHere({ ...treeRecord, active: true }, snapshot as SftpConnection[]), false);
+  }
+  assert.equal(sftpRecoveryOwnedHere({ ...record, active: true }, [{ ...connection, tasks: [{ id: "different-task" }] } as SftpConnection]), false);
+  assert.equal(sftpTreeRecoveryOwnedHere({ ...treeRecord, active: true }, [{ ...connection, batch: { recoveryId: "new-attempt" } } as SftpConnection]), false);
+  // A foreign picker claim has not adopted the record yet, so its old job/task IDs still match.
+  for (const state of ["failed", "interrupted", "completed", "cancelled", "uncertain"]) {
+    assert.equal(sftpRecoveryOwnedHere({ ...record, active: true }, [{ ...connection, tasks: [{ id: record.taskId, state }] } as SftpConnection]), false, state);
+  }
+  for (const state of ["failed", "interrupted", "partial", "completed", "cancelled", "uncertain"]) {
+    assert.equal(sftpTreeRecoveryOwnedHere({ ...treeRecord, active: true }, [{ ...connection, batch: { recoveryId: treeRecord.id, state, recoverable: true } } as SftpConnection]), false, state);
+  }
+  assert.equal(sftpTreeRecoveryOwnedHere({ ...treeRecord, active: true }, [{ ...connection, batch: { recoveryId: treeRecord.id, state: "paused", recoverable: false } } as SftpConnection]), false);
+  assert.equal(sftpTreeRecoveryOwnedHere({ ...treeRecord, active: true }, [{ ...connection, batch: { recoveryId: treeRecord.id, state: "paused", recoverable: true } } as SftpConnection]), true);
+  assert.equal(sftpRecoveryOwnedHere({ ...record, active: true }, [{ ...connection, tasks: [{ id: record.taskId, state: "paused" }] } as SftpConnection]), true);
 });

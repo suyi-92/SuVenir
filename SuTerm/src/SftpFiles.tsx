@@ -8,6 +8,36 @@ import "./sftp-files.css";
 import {useToolPresentation} from './use-tool-presentation';
 import type {ToolRequest} from './tool-workflow';
 import { parseSftpHistoryPage, parseSftpRecoveryPage, parseSftpTreeRecoveryPage, parseSftpTreeRecoveryEntries, sftpTreeRecoveryAvailable, sftpTreeRecoveryCanContinue, type SftpTreeRecoveryRecord, type SftpTreeRecoveryPage, type SftpTreeRecoveryEntriesPage, sftpHistoryConnection, sftpHistoryKinds, sftpHistoryNeedsAttention, sftpHistoryRemotePath, sftpHistoryTargetText, sftpRecoveryAvailable, sftpRecoveryCanContinue, sftpRecoveryConnectionEligible, sftpRecoveryConflictTarget, type SftpHistoryPage, type SftpHistoryPathField, type SftpHistoryRecord, type SftpRecoveryPage, type SftpRecoveryRecord } from "./sftp-history";
+import { emptyRecoveryRead, recoveryReadForQuery, recoveryReadMessage, RecoveryReadChannel, type RecoveryReadState } from "./sftp-recovery-read";
+import { sftpPhaseLabel, type SftpPhaseProgress } from "./sftp-phase-progress";
+import { sftpRecoveryOwnedHere, sftpTreeRecoveryOwnedHere } from "./sftp-history";
+
+// Application-owned slots survive closing, reopening and remounting the dialog.
+const recoveryReads = new RecoveryReadChannel<SftpRecoveryPage>();
+const treeRecoveryReads = new RecoveryReadChannel<SftpTreeRecoveryPage>();
+const treeEntryReads = new RecoveryReadChannel<SftpTreeRecoveryEntriesPage>();
+const reading = (value: RecoveryReadState<unknown>) => value.status === "loading" || value.status === "waiting";
+function RecoveryReadStatus({ label, state }: { label: string; state: RecoveryReadState<unknown> }) {
+  const waiting = state.status === "waiting", exhausted = state.status === "exhausted";
+  return <div className="sftp-read-status" role="status" aria-label={`${label}读取状态`}>
+    <Badge tone={state.fresh ? "positive" : "neutral"}>{state.fresh ? "已更新" : "尚未更新"}</Badge>
+    <span>{state.readAt === null ? "尚无成功读取结果" : <>上次读取：<time dateTime={new Date(state.readAt).toISOString()}>{new Date(state.readAt).toLocaleString("zh-CN", { hour12: false })}</time></>}</span>
+    {state.status === "loading" && <span>正在读取{label}…</span>}
+    {waiting && <span>恢复资料正在更新或被占用，正在等待更新。</span>}
+    {exhausted && <span>暂未读到最新资料，自动等待已结束，请稍后刷新。</span>}
+    {!state.fresh && state.data !== null && <span>显示上次成功内容；更新前不能恢复、从头传输或放弃资格。</span>}
+    {(state.status === "error" || exhausted) && <span>此页尚未更新。</span>}
+  </div>;
+}
+function PhaseProgress({ progress, paused = false }: { progress: SftpPhaseProgress; paused?: boolean }) {
+  const waiting = progress.stage === "saving" || progress.stage === "publishing";
+  return <div className="sftp-phase-progress" role="group" aria-label="当前阶段进度">
+    <p role="status">{paused ? "已暂停 · 阶段：" : "正在"}{sftpPhaseLabel(progress)}{waiting ? "，等待结果" : ""}</p>
+    {progress.path !== null && <div className="sftp-current-path ui-scroll-area" role="region" aria-label="阶段当前路径" tabIndex={0}><p className="sftp-path">{displayRemote(progress.path)}</p></div>}
+    {!waiting && <p>本阶段已处理 {bytes(progress.done)} / {bytes(progress.total)}{progress.checksDone !== null ? ` · 已检查 ${progress.checksDone} / ${progress.checksTotal ?? "未知"} 项（含差异或无法核实项）` : ""}</p>}
+    <Progress label={`${paused ? "已暂停：" : ""}${sftpPhaseLabel(progress)}`} value={waiting || progress.total === null || progress.total === 0 ? null : progress.done / progress.total * 100} description="仅表示本阶段处理量，阶段结束不代表任务已完成；传输量单独统计。" />
+  </div>;
+}
 
 const taskStates: Record<string, string> = { active: "活动中", preparing: "准备中", blocked: "预检存在差异", baselining: "正在建立基线", preflighting: "正在整批预检", scanning: "正在扫描", queued: "排队", verifying: "正在完整校验", transferring: "传输中", completing: "正在完成", completed: "已完成", partial: "部分失败", skipped: "已跳过", cancelled: "已取消", failed: "失败", uncertain: "结果未确定", interrupted: "已中断", paused: "已暂停", abandoned: "已放弃恢复", superseded: "已创建后续尝试" };
 const historyPhases: Record<string, string> = { accepted: "已接受", temporaryIntent: "准备创建临时文件", transferring: "传输中", publishIntent: "准备发布目标", mutationIntent: "准备执行文件操作", cleanupIntent: "准备清理临时文件", terminal: "已记录最终结果" };
@@ -55,9 +85,7 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
   const [historyLocation, setHistoryLocation] = useState<{ jobId: string; path: string } | null>(null);
   const [recoveriesVisible, setRecoveriesVisible] = useState(false);
   const [recoveryQuery, setRecoveryQuery] = useState({ cursors: [0], revision: 0 });
-  const [recoveryPage, setRecoveryPage] = useState<SftpRecoveryPage | null>(null);
-  const [recoveryLoading, setRecoveryLoading] = useState(false);
-  const [recoveryError, setRecoveryError] = useState("");
+  const [recoveryRead, setRecoveryRead] = useState(emptyRecoveryRead<SftpRecoveryPage>);
   const [recoveryAction, setRecoveryAction] = useState<{ record: SftpRecoveryRecord; kind: "resume" | "restart" | "abandon" } | null>(null);
   const [recoveryJobId, setRecoveryJobId] = useState("");
   const [recoveryOverwrite, setRecoveryOverwrite] = useState(false);
@@ -66,18 +94,29 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
   const [recoveryBusy, setRecoveryBusy] = useState(false);
   const [recoveryFeedback, setRecoveryFeedback] = useState("");
   const [treeRecoveryQuery, setTreeRecoveryQuery] = useState({ cursors: [0], revision: 0 });
-  const [treeRecoveryPage, setTreeRecoveryPage] = useState<SftpTreeRecoveryPage | null>(null);
-  const [treeRecoveryLoading, setTreeRecoveryLoading] = useState(false);
-  const [treeRecoveryError, setTreeRecoveryError] = useState("");
+  const [treeRecoveryRead, setTreeRecoveryRead] = useState(emptyRecoveryRead<SftpTreeRecoveryPage>);
   const [treeEntriesQuery, setTreeEntriesQuery] = useState<{ id: string; cursors: number[]; differences: boolean; revision: number } | null>(null);
-  const [treeEntriesPage, setTreeEntriesPage] = useState<SftpTreeRecoveryEntriesPage | null>(null);
-  const [treeEntriesLoading, setTreeEntriesLoading] = useState(false);
-  const [treeEntriesError, setTreeEntriesError] = useState("");
+  const [treeEntriesRead, setTreeEntriesRead] = useState(emptyRecoveryRead<SftpTreeRecoveryEntriesPage>);
   const [treeRecoveryAction, setTreeRecoveryAction] = useState<{ record: SftpTreeRecoveryRecord; abandon: boolean } | null>(null);
   const [treeRecoveryJobId, setTreeRecoveryJobId] = useState("");
   const [treeRecoveryAcknowledged, setTreeRecoveryAcknowledged] = useState(false);
   const [treeRecoveryBusy, setTreeRecoveryBusy] = useState(false);
   const [treeRecoveryFeedback, setTreeRecoveryFeedback] = useState("");
+  const recoveryKey = `file:${recoveryQuery.cursors.at(-1)!}`;
+  const treeRecoveryKey = `tree:${treeRecoveryQuery.cursors.at(-1)!}`;
+  const treeEntriesKey = treeEntriesQuery ? JSON.stringify(["entries", treeEntriesQuery.id, treeEntriesQuery.cursors.at(-1)!, treeEntriesQuery.differences]) : "";
+  const recoveryState = recoveryReadForQuery(recoveryRead, recoveryKey, recoveryQuery.revision);
+  const treeRecoveryState = recoveryReadForQuery(treeRecoveryRead, treeRecoveryKey, treeRecoveryQuery.revision);
+  const treeEntriesState = recoveryReadForQuery(treeEntriesRead, treeEntriesKey, treeEntriesQuery?.revision ?? -1);
+  const recoveryPage = recoveryState.data, treeRecoveryPage = treeRecoveryState.data, treeEntriesPage = treeEntriesState.data;
+  const treeEntriesVisible = !!treeEntriesQuery && !!treeRecoveryPage?.records.some(record => record.id === treeEntriesQuery.id);
+  const recoveryLoading = reading(recoveryState), treeRecoveryLoading = reading(treeRecoveryState), treeEntriesLoading = reading(treeEntriesState);
+  const recoveryFresh = open && recoveriesVisible && recoveryState.fresh, treeRecoveryFresh = open && recoveriesVisible && treeRecoveryState.fresh;
+  const recoveryActionFresh = recoveryFresh && !!recoveryAction && recoveryPage?.records.includes(recoveryAction.record);
+  const treeRecoveryActionFresh = treeRecoveryFresh && !!treeRecoveryAction && treeRecoveryPage?.records.includes(treeRecoveryAction.record);
+  const recoveryError = recoveryState.status === "error" ? `恢复资料读取失败：${recoveryState.message}` : "";
+  const treeRecoveryError = treeRecoveryState.status === "error" ? `目录恢复资料读取失败：${treeRecoveryState.message}` : "";
+  const treeEntriesError = treeEntriesState.status === "error" ? `目录恢复明细读取失败：${treeEntriesState.message}` : "";
   const connection = connections.find(value => value.host.id === hostId);
   const host = hosts.find(value => value.id === hostId);
   const hostChanged = !!connection && (!host || (["name", "address", "port", "user", "sshAlias", "keyPath"] as const).some(key => (host[key] ?? "") !== (connection.host[key] ?? "")) || (host.auth ?? "default") !== (connection.host.auth ?? "default"));
@@ -138,59 +177,50 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
 
   useEffect(() => {
     if (!open) {
-      if (recoveryQuery.cursors.length > 1) { setRecoveryPage(null); setRecoveryQuery(query => ({ cursors: [0], revision: query.revision + 1 })); }
+      if (recoveryQuery.cursors.length > 1) setRecoveryQuery(query => ({ cursors: [0], revision: query.revision + 1 }));
       return;
     }
     if (!recoveriesVisible || !isDesktop()) return;
-    let current = true;
-    setRecoveryLoading(true); setRecoveryError("");
-    void invoke("sftp_recoveries", { cursor: recoveryQuery.cursors.at(-1)! }).then(value => {
+    return recoveryReads.start(recoveryKey, async () => {
+      const value = await invoke("sftp_recoveries", { cursor: recoveryQuery.cursors.at(-1)! });
       const page = parseSftpRecoveryPage(value);
       if (page.next !== null && recoveryQuery.cursors.includes(page.next)) throw new Error("可恢复传输分页游标重复，请刷新。");
-      if (current) setRecoveryPage(page);
-    }).catch(message => { if (current) setRecoveryError(`恢复资料读取失败：${String(message)}`); })
-      .finally(() => { if (current) setRecoveryLoading(false); });
-    return () => { current = false; };
-  }, [open, recoveriesVisible, recoveryQuery]);
+      return page;
+    }, setRecoveryRead, recoveryQuery.revision);
+  }, [open, recoveriesVisible, recoveryQuery, recoveryKey]);
 
   useEffect(() => {
     if (!open) {
-      if (treeRecoveryQuery.cursors.length > 1) { setTreeRecoveryPage(null); setTreeRecoveryQuery(query => ({ cursors: [0], revision: query.revision + 1 })); }
+      if (treeRecoveryQuery.cursors.length > 1) setTreeRecoveryQuery(query => ({ cursors: [0], revision: query.revision + 1 }));
       return;
     }
     if (!recoveriesVisible || !isDesktop()) return;
-    let current = true;
-    setTreeRecoveryLoading(true); setTreeRecoveryError("");
-    void invoke("sftp_tree_recoveries", { cursor: treeRecoveryQuery.cursors.at(-1)! }).then(value => {
+    return treeRecoveryReads.start(treeRecoveryKey, async () => {
+      const value = await invoke("sftp_tree_recoveries", { cursor: treeRecoveryQuery.cursors.at(-1)! });
       const page = parseSftpTreeRecoveryPage(value);
       if (page.next !== null && treeRecoveryQuery.cursors.includes(page.next)) throw new Error("目录恢复分页游标重复，请刷新。");
-      if (current) setTreeRecoveryPage(page);
-    }).catch(message => { if (current) setTreeRecoveryError(`目录恢复资料读取失败：${String(message)}`); })
-      .finally(() => { if (current) setTreeRecoveryLoading(false); });
-    return () => { current = false; };
-  }, [open, recoveriesVisible, treeRecoveryQuery]);
+      return page;
+    }, setTreeRecoveryRead, treeRecoveryQuery.revision);
+  }, [open, recoveriesVisible, treeRecoveryQuery, treeRecoveryKey]);
   useEffect(() => {
-    if (!open || !recoveriesVisible || !treeEntriesQuery || !isDesktop()) return;
-    let current = true;
+    if (!open || !recoveriesVisible || !treeEntriesVisible || !treeEntriesQuery || !isDesktop()) return;
     const query = treeEntriesQuery, cursor = query.cursors.at(-1)!;
-    setTreeEntriesLoading(true); setTreeEntriesError("");
-    void invoke("sftp_tree_recovery_entries", { recoveryId: query.id, cursor, differences: query.differences }).then(value => {
+    return treeEntryReads.start(treeEntriesKey, async () => {
+      const value = await invoke("sftp_tree_recovery_entries", { recoveryId: query.id, cursor, differences: query.differences });
       const page = parseSftpTreeRecoveryEntries(value, query.id, cursor, query.differences);
       if (page.next !== null && query.cursors.includes(page.next)) throw new Error("目录恢复明细游标重复，请刷新。");
-      if (current) setTreeEntriesPage(page);
-    }).catch(message => { if (current) setTreeEntriesError(`目录恢复明细读取失败：${String(message)}`); })
-      .finally(() => { if (current) setTreeEntriesLoading(false); });
-    return () => { current = false; };
-  }, [open, recoveriesVisible, treeEntriesQuery]);
+      return page;
+    }, setTreeEntriesRead, query.revision);
+  }, [open, recoveriesVisible, treeEntriesVisible, treeEntriesQuery, treeEntriesKey]);
   function showTreeEntries(id: string, differences: boolean) {
-    setTreeEntriesPage(null); setTreeEntriesError("");
     setTreeEntriesQuery(value => ({ id, differences, cursors: [0], revision: (value?.revision ?? 0) + 1 }));
   }
   function askTreeRecovery(record: SftpTreeRecoveryRecord, abandon: boolean) {
+    if (!treeRecoveryFresh || !treeRecoveryPage?.records.includes(record)) return;
     setTreeRecoveryAction({ record, abandon }); setTreeRecoveryJobId(""); setTreeRecoveryAcknowledged(false); setTreeRecoveryFeedback("");
   }
   async function confirmTreeRecovery() {
-    if (!treeRecoveryAction || treeRecoveryBusy || !treeRecoveryAcknowledged) return;
+    if (!treeRecoveryAction || !treeRecoveryActionFresh || treeRecoveryBusy || !treeRecoveryAcknowledged) return;
     const action = treeRecoveryAction;
     setTreeRecoveryBusy(true); setTreeRecoveryFeedback("");
     try {
@@ -203,20 +233,21 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
         showTreeEntries(action.record.id, true);
       }
       setTreeRecoveryAction(null);
-    } catch (message) { setTreeRecoveryAction(null); setTreeRecoveryFeedback(String(message)); }
+    } catch (message) { setTreeRecoveryAction(null); setTreeRecoveryFeedback(recoveryReadMessage(message)); }
     finally { setTreeRecoveryBusy(false); refreshRecoveries(); refreshHistory(); }
   }
   function refreshHistory() { setHistoryPage(null); setHistoryQuery(value => ({ ...value, cursors: [0], revision: value.revision + 1 })); }
   function refreshRecoveries() {
-    setRecoveryPage(null); setRecoveryQuery(value => ({ cursors: [0], revision: value.revision + 1 }));
-    setTreeRecoveryPage(null); setTreeRecoveryQuery(value => ({ cursors: [0], revision: value.revision + 1 }));
-    setTreeEntriesPage(null); setTreeEntriesQuery(value => value ? { ...value, cursors: [0], revision: value.revision + 1 } : null);
+    setRecoveryQuery(value => ({ ...value, revision: value.revision + 1 }));
+    setTreeRecoveryQuery(value => ({ ...value, revision: value.revision + 1 }));
+    setTreeEntriesQuery(value => value ? { ...value, revision: value.revision + 1 } : null);
   }
   function askRecovery(record: SftpRecoveryRecord, kind: "resume" | "restart" | "abandon") {
+    if (!recoveryFresh || !recoveryPage?.records.includes(record)) return;
     setRecoveryAction({ record, kind }); setRecoveryJobId(""); setRecoveryOverwrite(false); setRecoveryOverwriteTarget(null); setRecoveryAcknowledged(false); setRecoveryFeedback("");
   }
   async function confirmRecovery() {
-    if (!recoveryAction || recoveryBusy || !recoveryAcknowledged) return;
+    if (!recoveryAction || !recoveryActionFresh || recoveryBusy || !recoveryAcknowledged) return;
     const action = recoveryAction;
     setRecoveryBusy(true); setRecoveryFeedback("");
     try {
@@ -231,7 +262,10 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
     } catch (message) {
       const conflict = action.record.direction === "download" ? sftpRecoveryConflictTarget(message) : null;
       if (conflict) { setRecoveryOverwriteTarget(conflict); setRecoveryOverwrite(false); setRecoveryAcknowledged(false); setRecoveryFeedback(""); }
-      else setRecoveryFeedback(String(message));
+      else {
+        setRecoveryFeedback(recoveryReadMessage(message));
+        if (message && typeof message === "object" && "code" in message && (message.code === "recordChanged" || message.code === "unavailable")) setRecoveryRead(value => ({ ...value, fresh: false, status: "idle" }));
+      }
     }
     finally { setRecoveryBusy(false); }
   }
@@ -323,8 +357,9 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
         <Badge tone={task.state === "completed" ? "positive" : ["failed", "uncertain"].includes(task.state) ? "danger" : "neutral"}>{taskStates[task.state] ?? task.state}{archived ? " · 上次连接" : ""}</Badge></div>
       <p className="sftp-path">远端：{displayRemote(task.path)}</p>
       {task.destinationLabel && <p className="sftp-path">本地目标：{task.destinationLabel}</p>}
-      <p>{bytes(task.bytes)} / {bytes(task.total)}{activeTask && task.state === "transferring" && connection?.pauseState === "running" ? ` · ${bytes(task.speed)}/s` : ""}</p>
-      {activeTask && <Progress label={`${displayRemote(task.name)} 传输进度`} value={task.state === "verifying" ? null : task.total ? Math.min(99, task.bytes / task.total * 100) : null} description={task.state === "completing" ? "正在关闭文件并确认发布，尚未完成" : task.state === "verifying" ? "正在校验文件内容，可能需要完整读取源文件；请等待校验结果" : undefined} />}
+      <p>传输量：{bytes(task.bytes)} / {bytes(task.total)}{activeTask && task.state === "transferring" && connection?.pauseState === "running" ? ` · ${bytes(task.speed)}/s` : ""}</p>
+      {activeTask && task.phaseProgress && <PhaseProgress progress={task.phaseProgress} paused={task.state === "paused"} />}
+      {activeTask && !task.phaseProgress && <Progress label={`${displayRemote(task.name)} 传输进度`} value={task.state === "verifying" ? null : task.total ? Math.min(99, task.bytes / task.total * 100) : null} description={task.state === "paused" ? "已暂停，等待手动继续。" : task.state === "completing" ? "正在关闭文件并确认发布，尚未完成" : task.state === "verifying" ? "正在校验文件内容，可能需要完整读取源文件；请等待校验结果" : undefined} />}
       {task.message && <p role="status">{task.message}</p>}
       {task.residual && <Notice tone="warning">临时文件可能残留，请核实后清理：<span className="sftp-path">{displayRemote(task.residual)}</span></Notice>}
       {task.state === "uncertain" && <Notice tone="warning">请刷新并人工核实实际结果；同名或同大小不能证明本次传输已完成。</Notice>}
@@ -357,8 +392,9 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
         {!archived && <Button size="sm" variant="ghost" disabled={connection?.finalizing} onClick={() => { try { manager.showBatchEntries(connection!.jobId, details ? null : 0); } catch (message) { fail(message); } }}>{details ? "隐藏批次明细" : "查看批次明细"}</Button>}
       </div>
       <p>总计 {batch.totalItems} 项 · 完成 {batch.completed} · 跳过 {batch.skipped} · 失败 {batch.failed} · 未完成 {Math.max(0, batch.totalItems - batch.completed - batch.skipped - batch.failed)} 项</p>
-      <p>{bytes(batch.bytes)} / {bytes(batch.totalBytes)}</p>
-      {activeBatch && <Progress label="目录批次传输进度" value={batch.state === "scanning" || !batch.totalBytes ? null : Math.min(99, batch.bytes / batch.totalBytes * 100)} description={batch.recoverable && !batch.sealed ? "扫描后完整读取可执行源文件并封存基线，完成前目标保持零写入。" : batch.phase === "preflight" ? "正在完整复核原清单源、已完成目标和旧临时前缀，全部通过后才允许继续写入。" : undefined} />}
+      <p>传输量：{bytes(batch.bytes)} / {bytes(batch.totalBytes)}</p>
+      {activeBatch && batch.phaseProgress && <PhaseProgress progress={batch.phaseProgress} paused={batch.state === "paused" || batch.pauseState === "paused"} />}
+      {activeBatch && !batch.phaseProgress && <Progress label="目录批次传输进度" value={batch.state === "scanning" || batch.phase === "preflight" || batch.phase === "baseline" || !batch.totalBytes ? null : Math.min(99, batch.bytes / batch.totalBytes * 100)} description={batch.state === "paused" ? "已暂停，等待手动校验并继续。" : batch.recoverable && !batch.sealed ? "扫描后完整读取可执行源文件并封存基线，完成前目标保持零写入。" : batch.phase === "preflight" ? "正在完整复核原清单源、已完成目标和旧临时前缀，全部通过后才允许继续写入。" : undefined} />}
       {batch.currentPath && <div className="sftp-current-path ui-scroll-area" role="region" aria-label="目录批次当前项" tabIndex={0}><p className="sftp-path">当前项：{displayRemote(batch.currentPath)}</p></div>}
       {batch.message && <p role="status">{batch.message}</p>}
       {batch.state === "uncertain" && <Notice tone="warning">目录批次结果未确定，请人工核实：<span className="sftp-path">{batch.uncertainPath ? displayRemote(batch.uncertainPath) : "精确路径未返回，请核实整个批次。"}</span>{batch.verified ? " 已标记人工核实，原结果记录继续保留。" : " 核实并标记前不能开始新的目录批次。"}</Notice>}
@@ -426,11 +462,11 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
       {([ ["源路径", record.source], ["最终目标", record.destination], ["旧临时文件", record.temporary] ] as const).map(([label, value]) => value && <div className="sftp-history-path" key={label}><strong>{label}</strong><div className="sftp-history-path-value ui-scroll-area" role="region" aria-label={label} tabIndex={0}><p className="sftp-path">{displayRemote(value)}</p></div></div>)}
       <p>已确认检查点 {bytes(record.offset)} / {bytes(record.total)} · {new Date(record.updatedAt).toLocaleString("zh-CN", { hour12: false })}</p>
       {record.message && <p className="sftp-path" role="status">{record.message}</p>}
-      {record.active && <p className="ssh-hint">当前连接仍拥有此传输。请在文件操作中管理队列，断开后刷新恢复资料。</p>}
+      {record.active && <p className="ssh-hint">{sftpRecoveryOwnedHere(record, connections) ? "当前连接仍拥有此传输。请在文件操作中管理队列，断开后刷新恢复资料。" : "此记录有活动任务或已被认领；请核实活动任务，稍后刷新恢复资料。"}</p>}
       {available && <div className="sftp-actions">
-        {record.state !== "uncertain" && <><Button size="sm" variant="secondary" disabled={!sftpRecoveryCanContinue(record)} onClick={() => askRecovery(record, "resume")}>校验并续传</Button>
-        <Button size="sm" variant="ghost" onClick={() => askRecovery(record, "restart")}>从头重新传输</Button></>}
-        <Button size="sm" variant="ghost" onClick={() => askRecovery(record, "abandon")}>放弃恢复资格</Button>
+        {record.state !== "uncertain" && <><Button size="sm" variant="secondary" disabled={!recoveryFresh || !sftpRecoveryCanContinue(record)} onClick={() => askRecovery(record, "resume")}>校验并续传</Button>
+        <Button size="sm" variant="ghost" disabled={!recoveryFresh} onClick={() => askRecovery(record, "restart")}>从头重新传输</Button></>}
+        <Button size="sm" variant="ghost" disabled={!recoveryFresh} onClick={() => askRecovery(record, "abandon")}>放弃恢复资格</Button>
       </div>}
       {available && !sftpRecoveryCanContinue(record) && <p className="ssh-hint">{record.state === "uncertain" ? "原发布结果未确定，请先人工核实精确目标。此记录禁止续传或从头恢复；如仍需传输，请返回文件操作手动发起全新任务。" : "完整校验或临时文件检查点不足，可明确选择从头开始新传输。"}</p>}
       <details><summary>查看恢复标识</summary><p className="sftp-path">{displayRemote(record.id)}{`\n`}根尝试：{displayRemote(record.rootId)}{record.parentId ? `\n来源：${displayRemote(record.parentId)}` : ""}</p></details>
@@ -451,24 +487,26 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
       {record.message && <p className="sftp-path" role="status">{record.message}</p>}
       {record.uncertainPath && <Notice tone="warning">结果未确定路径：<span className="sftp-path">{displayRemote(record.uncertainPath)}</span></Notice>}
       {record.residual && <p className="sftp-path">保留的临时对象：{displayRemote(record.residual)}</p>}
-      {record.active && <p className="ssh-hint">当前连接仍拥有此批次，请在文件操作中暂停、继续或取消；暂停仍保留配额和路径保护。</p>}
+      {record.active && <p className="ssh-hint">{sftpTreeRecoveryOwnedHere(record, connections) ? "当前连接仍拥有此批次，请在文件操作中暂停、继续或取消；暂停仍保留配额和路径保护。" : "此目录记录有活动任务或已被认领；请核实活动批次，稍后刷新恢复资料。"}</p>}
       {record.state === "uncertain" && <Notice tone="warning">原链结果未确定，禁止校验恢复或重放。人工核实不能恢复原链资格；可以查看或放弃，需传输时请明确新建批次。</Notice>}
       {record.state === "blocked" && <Notice tone="warning">只读预检发现差异或无法核实的范围，整批未开始新的目标修改。请查看差异；处理后可重试完整预检，不会自动接受新的内容基线。</Notice>}
       <div className="sftp-actions">
-        {sftpTreeRecoveryCanContinue(record) && <Button size="sm" variant="secondary" onClick={() => askTreeRecovery(record, false)}>{record.sealed ? "校验并恢复目录批次" : "重新扫描并建立基线"}</Button>}
-        {available && <Button size="sm" variant="ghost" onClick={() => askTreeRecovery(record, true)}>放弃目录恢复资格</Button>}
+        {sftpTreeRecoveryCanContinue(record) && <Button size="sm" variant="secondary" disabled={!treeRecoveryFresh} onClick={() => askTreeRecovery(record, false)}>{record.sealed ? "校验并恢复目录批次" : "重新扫描并建立基线"}</Button>}
+        {available && <Button size="sm" variant="ghost" disabled={!treeRecoveryFresh} onClick={() => askTreeRecovery(record, true)}>放弃目录恢复资格</Button>}
         <Button size="sm" variant="ghost" onClick={() => showTreeEntries(record.id, false)}>查看目录恢复明细</Button>
         <Button size="sm" variant="ghost" onClick={() => showTreeEntries(record.id, true)}>查看恢复差异（{record.differences}）</Button>
-        {details && <Button size="sm" variant="ghost" onClick={() => { setTreeEntriesQuery(null); setTreeEntriesPage(null); }}>隐藏目录恢复明细</Button>}
+        {details && <Button size="sm" variant="ghost" onClick={() => setTreeEntriesQuery(null)}>隐藏目录恢复明细</Button>}
       </div>
       {query && <div className="sftp-batch-details">
         <p className="ssh-hint">{query.differences ? "只读预检差异及无法核实范围" : "原目录计划明细"} · 每页最多 64 项，仅保留当前页。</p>
+        <RecoveryReadStatus label="目录明细" state={treeEntriesState} />
         {treeEntriesError && <Notice tone="danger">{treeEntriesError}</Notice>}
-        <div className="sftp-batch-scroll ui-scroll-area" role="region" aria-label={query.differences ? "目录恢复差异当前页" : "目录恢复明细当前页"} tabIndex={0} aria-busy={treeEntriesLoading}><ul>{treeEntriesPage?.entries.map(entry => <li key={entry.index} className="sftp-batch-entry"><strong className="sftp-path">{displayRemote(entry.path)}</strong><p>{query.differences ? "差异" : kinds[entry.kind] ?? entry.kind} · {taskStates[entry.state] ?? entry.state} · {bytes(entry.bytes)} / {bytes(entry.total)}</p>{entry.message && <p className="sftp-path">{entry.message}</p>}{entry.residual && <p className="sftp-path">保留的临时对象：{displayRemote(entry.residual)}</p>}</li>)}</ul>{!treeEntriesPage?.entries.length && <p className="ssh-hint">{treeEntriesLoading ? "正在读取…" : "当前页没有条目；空差异页不代表已通过完整预检，请核对记录状态。"}</p>}</div>
+        <div className="sftp-batch-scroll ui-scroll-area" role="region" aria-label={query.differences ? "目录恢复差异当前页" : "目录恢复明细当前页"} tabIndex={0} aria-busy={treeEntriesLoading}><ul>{treeEntriesPage?.entries.map(entry => <li key={entry.index} className="sftp-batch-entry"><strong className="sftp-path">{displayRemote(entry.path)}</strong><p>{query.differences ? "差异" : kinds[entry.kind] ?? entry.kind} · {taskStates[entry.state] ?? entry.state} · {bytes(entry.bytes)} / {bytes(entry.total)}</p>{entry.message && <p className="sftp-path">{entry.message}</p>}{entry.residual && <p className="sftp-path">保留的临时对象：{displayRemote(entry.residual)}</p>}</li>)}</ul>{treeEntriesState.fresh && !treeEntriesPage?.entries.length && <p className="ssh-hint">当前页没有条目；空差异页不代表已通过完整预检，请核对记录状态。</p>}</div>
         <div className="sftp-actions" role="group" aria-label="目录恢复明细分页">
-          <Button size="sm" variant="secondary" disabled={treeEntriesLoading || query.cursors.length < 2} onClick={() => { setTreeEntriesPage(null); setTreeEntriesQuery({ ...query, cursors: query.cursors.slice(0, -1) }); }}>上一页目录明细</Button><span>第 {query.cursors.length} 页 · 当前 {treeEntriesPage?.entries.length ?? 0} 项</span>
-          <Button size="sm" variant="secondary" disabled={treeEntriesLoading || treeEntriesPage?.next == null} onClick={() => { const next = treeEntriesPage?.next; if (next == null) return; setTreeEntriesPage(null); setTreeEntriesQuery({ ...query, cursors: [...query.cursors, next] }); }}>下一页目录明细</Button>
-          <Button size="sm" variant="ghost" disabled={treeEntriesLoading} onClick={() => { setTreeEntriesPage(null); setTreeEntriesQuery({ ...query, revision: query.revision + 1 }); }}>刷新目录明细</Button>
+          <Button size="sm" variant="secondary" disabled={query.cursors.length < 2} onClick={() => setTreeEntriesQuery({ ...query, cursors: query.cursors.slice(0, -1), revision: query.revision + 1 })}>上一页目录明细</Button><span>第 {query.cursors.length} 页 · 当前 {treeEntriesPage?.entries.length ?? 0} 项</span>
+          <Button size="sm" variant="secondary" disabled={!treeEntriesState.fresh || treeEntriesPage?.next == null} onClick={() => { const next = treeEntriesPage?.next; if (next == null) return; setTreeEntriesQuery({ ...query, cursors: [...query.cursors, next], revision: query.revision + 1 }); }}>下一页目录明细</Button>
+          <Button size="sm" variant="ghost" onClick={() => setTreeEntriesQuery({ ...query, revision: query.revision + 1 })}>刷新目录明细</Button>
+          <Button size="sm" variant="ghost" disabled={query.cursors.length < 2} onClick={() => setTreeEntriesQuery({ ...query, cursors: [0], revision: query.revision + 1 })}>回到目录明细首页并刷新</Button>
         </div>
       </div>}
       <details><summary>查看目录恢复标识</summary><p className="sftp-path">{displayRemote(record.id)}{`\n`}根尝试：{displayRemote(record.rootId)}{record.parentId ? `\n来源：${displayRemote(record.parentId)}` : ""}</p></details>
@@ -510,24 +548,28 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
         {recoveriesVisible && <section id="sftp-recoveries" className="sftp-history" aria-label="SFTP 可恢复传输">
           <h3>可恢复传输 · 普通文件检查点与目录批次计划</h3>
           <p className="ssh-hint">重启或断线后不会自动连接或传输。请先手动连接原目标并重新认证，再选择当前连接和文件或原目录。历史人工核实及历史裁剪不影响这些恢复资料；旧版历史没有续传资格。</p>
-          <div className="sftp-actions"><Button size="sm" variant="secondary" disabled={!isDesktop() || recoveryLoading || treeRecoveryLoading} onClick={refreshRecoveries}>刷新恢复资料</Button><span role="status">{recoveryLoading ? "正在读取恢复资料…" : `本页 ${recoveryPage?.records.length ?? 0} 条 · 每页最多 32 条`}</span></div>
+          <div className="sftp-actions"><Button size="sm" variant="secondary" disabled={!isDesktop()} onClick={refreshRecoveries}>刷新恢复资料</Button><span>普通文件本页 {recoveryPage?.records.length ?? 0} 条 · 每页最多 32 条</span></div>
           {!isDesktop() && <Notice tone="warning">请使用 Windows 桌面应用读取本地恢复资料。</Notice>}
+          <RecoveryReadStatus label="普通文件恢复资料" state={recoveryState} />
           {recoveryError && <Notice tone="danger">{recoveryError}</Notice>}
           {!!recoveryPage?.issues.length && <Notice tone="danger"><div className="sftp-history-issues"><strong>恢复资料存在读取或保存问题，请核实后再操作。</strong><ul>{recoveryPage.issues.map((issue, index) => <li className="sftp-path" key={index}>{issue}</li>)}</ul></div></Notice>}
-          <div className="sftp-history-scroll ui-scroll-area" role="region" aria-label="可恢复传输当前页" tabIndex={0} aria-busy={recoveryLoading}><ul>{recoveryPage?.records.map(recoveryRow)}</ul>{!recoveryPage?.records.length && !recoveryLoading && !recoveryError && <p className="ssh-hint">当前没有普通文件恢复资料。</p>}</div>
+          <div className="sftp-history-scroll ui-scroll-area" role="region" aria-label="可恢复传输当前页" tabIndex={0} aria-busy={recoveryLoading}><ul>{recoveryPage?.records.map(recoveryRow)}</ul>{recoveryState.fresh && !recoveryPage?.records.length && <p className="ssh-hint">当前没有普通文件恢复资料。</p>}</div>
           <div className="sftp-actions" role="group" aria-label="恢复资料分页">
-            <Button size="sm" variant="secondary" disabled={recoveryLoading || recoveryQuery.cursors.length < 2} onClick={() => { setRecoveryPage(null); setRecoveryQuery(query => ({ ...query, cursors: query.cursors.slice(0, -1) })); }}>上一页恢复资料</Button><span>第 {recoveryQuery.cursors.length} 页</span>
-            <Button size="sm" variant="secondary" disabled={recoveryLoading || recoveryPage?.next == null} onClick={() => { const next = recoveryPage?.next; if (next == null) return; setRecoveryPage(null); setRecoveryQuery(query => ({ ...query, cursors: [...query.cursors, next] })); }}>下一页恢复资料</Button>
+            <Button size="sm" variant="secondary" disabled={recoveryQuery.cursors.length < 2} onClick={() => setRecoveryQuery(query => ({ ...query, cursors: query.cursors.slice(0, -1), revision: query.revision + 1 }))}>上一页恢复资料</Button><span>第 {recoveryQuery.cursors.length} 页</span>
+            <Button size="sm" variant="secondary" disabled={!recoveryFresh || recoveryPage?.next == null} onClick={() => { const next = recoveryPage?.next; if (next == null) return; setRecoveryQuery(query => ({ ...query, cursors: [...query.cursors, next], revision: query.revision + 1 })); }}>下一页恢复资料</Button>
+            <Button size="sm" variant="ghost" disabled={recoveryQuery.cursors.length < 2} onClick={() => setRecoveryQuery(query => ({ cursors: [0], revision: query.revision + 1 }))}>回到恢复资料首页并刷新</Button>
           </div>
           <h3>目录批次恢复资料</h3>
           <p className="ssh-hint">初次安全传输会完整读取所有可执行源文件再封存计划。每次恢复及同连接继续均完整读取原清单源和已完成目标，并核实旧临时前缀；会额外消耗本地及远端读取，不能保证减少总网络流量。新增项不自动纳入，原失败或跳过项不自动重试。</p>
+          <RecoveryReadStatus label="目录恢复资料" state={treeRecoveryState} />
           {treeRecoveryError && <Notice tone="danger">{treeRecoveryError}</Notice>}
           {treeRecoveryFeedback && <Notice tone="warning">{treeRecoveryFeedback}</Notice>}
           {!!treeRecoveryPage?.issues.length && <Notice tone="danger"><ul>{treeRecoveryPage.issues.map((issue, index) => <li className="sftp-path" key={index}>{issue}</li>)}</ul></Notice>}
-          <div className="sftp-history-scroll ui-scroll-area" role="region" aria-label="目录恢复资料当前页" tabIndex={0} aria-busy={treeRecoveryLoading}><ul>{treeRecoveryPage?.records.map(treeRecoveryRow)}</ul>{!treeRecoveryPage?.records.length && !treeRecoveryLoading && !treeRecoveryError && <p className="ssh-hint">当前没有目录批次恢复资料；旧历史不能补造恢复资格。</p>}</div>
+          <div className="sftp-history-scroll ui-scroll-area" role="region" aria-label="目录恢复资料当前页" tabIndex={0} aria-busy={treeRecoveryLoading}><ul>{treeRecoveryPage?.records.map(treeRecoveryRow)}</ul>{treeRecoveryState.fresh && !treeRecoveryPage?.records.length && <p className="ssh-hint">当前没有目录批次恢复资料；旧历史不能补造恢复资格。</p>}</div>
           <div className="sftp-actions" role="group" aria-label="目录恢复资料分页">
-            <Button size="sm" variant="secondary" disabled={treeRecoveryLoading || treeRecoveryQuery.cursors.length < 2} onClick={() => { setTreeRecoveryPage(null); setTreeRecoveryQuery(query => ({ ...query, cursors: query.cursors.slice(0, -1) })); }}>上一页目录恢复资料</Button><span>第 {treeRecoveryQuery.cursors.length} 页 · 当前 {treeRecoveryPage?.records.length ?? 0} 条</span>
-            <Button size="sm" variant="secondary" disabled={treeRecoveryLoading || treeRecoveryPage?.next == null} onClick={() => { const next = treeRecoveryPage?.next; if (next == null) return; setTreeRecoveryPage(null); setTreeRecoveryQuery(query => ({ ...query, cursors: [...query.cursors, next] })); }}>下一页目录恢复资料</Button>
+            <Button size="sm" variant="secondary" disabled={treeRecoveryQuery.cursors.length < 2} onClick={() => setTreeRecoveryQuery(query => ({ ...query, cursors: query.cursors.slice(0, -1), revision: query.revision + 1 }))}>上一页目录恢复资料</Button><span>第 {treeRecoveryQuery.cursors.length} 页 · 当前 {treeRecoveryPage?.records.length ?? 0} 条</span>
+            <Button size="sm" variant="secondary" disabled={!treeRecoveryFresh || treeRecoveryPage?.next == null} onClick={() => { const next = treeRecoveryPage?.next; if (next == null) return; setTreeRecoveryQuery(query => ({ ...query, cursors: [...query.cursors, next], revision: query.revision + 1 })); }}>下一页目录恢复资料</Button>
+            <Button size="sm" variant="ghost" disabled={treeRecoveryQuery.cursors.length < 2} onClick={() => setTreeRecoveryQuery(query => ({ cursors: [0], revision: query.revision + 1 }))}>回到目录恢复首页并刷新</Button>
           </div>
         </section>}
         {!historyVisible && !recoveriesVisible && <>
@@ -633,8 +675,9 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
       </div>}
     </Dialog>
     <Dialog open={treeRecoveryAction !== null} onOpenChange={value => { if (!value && !treeRecoveryBusy) setTreeRecoveryAction(null); }} title={treeRecoveryAction?.abandon ? "确认放弃目录恢复资格" : treeRecoveryAction?.record.sealed ? "确认校验并恢复目录批次" : "确认重新扫描并建立基线"}
-      footer={<><Button variant="secondary" disabled={treeRecoveryBusy} onClick={() => setTreeRecoveryAction(null)}>取消</Button><Button disabled={treeRecoveryBusy || !treeRecoveryAcknowledged || !treeRecoveryAction?.abandon && !treeRecoveryConnections.some(value => value.jobId === treeRecoveryJobId)} onClick={() => void confirmTreeRecovery()}>{treeRecoveryBusy ? "正在选择目录或校验…" : treeRecoveryAction?.abandon ? "确认放弃目录恢复资格" : treeRecoveryAction?.record.sealed ? "选择原目录并校验恢复" : "选择原目录并重新扫描"}</Button></>}>
+      footer={<><Button variant="secondary" disabled={treeRecoveryBusy} onClick={() => setTreeRecoveryAction(null)}>取消</Button><Button disabled={!treeRecoveryActionFresh || treeRecoveryBusy || !treeRecoveryAcknowledged || !treeRecoveryAction?.abandon && !treeRecoveryConnections.some(value => value.jobId === treeRecoveryJobId)} onClick={() => void confirmTreeRecovery()}>{treeRecoveryBusy ? "正在选择目录或校验…" : treeRecoveryAction?.abandon ? "确认放弃目录恢复资格" : treeRecoveryAction?.record.sealed ? "选择原目录并校验恢复" : "选择原目录并重新扫描"}</Button></>}>
       {treeRecoveryAction && <div className="sftp-confirm">
+        {!treeRecoveryActionFresh && !treeRecoveryBusy && <Notice tone="warning">本次确认引用的目录恢复资料尚未更新或已被刷新。请取消并从最新页面重新选择操作。</Notice>}
         <p className="sftp-path">原目标：{displayRemote(treeRecoveryAction.record.target.label)} · {displayRemote(treeRecoveryAction.record.target.user)}@{displayRemote(treeRecoveryAction.record.target.address)}:{treeRecoveryAction.record.target.port}</p>
         <p className="sftp-path">目录批次：{displayRemote(treeRecoveryAction.record.name)}</p>
         {treeRecoveryAction.abandon ? <>
@@ -650,8 +693,9 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
       </div>}
     </Dialog>
     <Dialog open={recoveryAction !== null} onOpenChange={value => { if (!value && !recoveryBusy) setRecoveryAction(null); }} title={recoveryAction?.kind === "abandon" ? "确认放弃恢复资格" : recoveryAction?.kind === "restart" ? "确认从头重新传输" : "确认校验并续传"}
-      footer={<><Button variant="secondary" disabled={recoveryBusy} onClick={() => setRecoveryAction(null)}>取消</Button><Button disabled={recoveryBusy || !recoveryAcknowledged || recoveryAction?.kind !== "abandon" && !recoveryConnections.some(value => value.jobId === recoveryJobId)} onClick={() => void confirmRecovery()}>{recoveryBusy ? "正在选择文件或校验…" : recoveryAction?.kind === "abandon" ? "确认放弃恢复资格" : recoveryAction?.kind === "restart" ? recoveryOverwrite ? "确认覆盖并从头传输" : "选择文件并从头传输" : recoveryOverwrite ? "确认覆盖并校验续传" : "选择文件并校验续传"}</Button></>}>
+      footer={<><Button variant="secondary" disabled={recoveryBusy} onClick={() => setRecoveryAction(null)}>取消</Button><Button disabled={!recoveryActionFresh || recoveryBusy || !recoveryAcknowledged || recoveryAction?.kind !== "abandon" && !recoveryConnections.some(value => value.jobId === recoveryJobId)} onClick={() => void confirmRecovery()}>{recoveryBusy ? "正在选择文件或校验…" : recoveryAction?.kind === "abandon" ? "确认放弃恢复资格" : recoveryAction?.kind === "restart" ? recoveryOverwrite ? "确认覆盖并从头传输" : "选择文件并从头传输" : recoveryOverwrite ? "确认覆盖并校验续传" : "选择文件并校验续传"}</Button></>}>
       {recoveryAction && <div className="sftp-confirm">
+        {!recoveryActionFresh && !recoveryBusy && <Notice tone="warning">本次确认引用的恢复资料尚未更新或已被刷新。请取消并从最新页面重新选择操作。</Notice>}
         <p className="sftp-path">原目标：{displayRemote(recoveryAction.record.target.label)}{`\n`}{displayRemote(recoveryAction.record.target.user)}@{displayRemote(recoveryAction.record.target.address)}:{recoveryAction.record.target.port}{recoveryAction.record.target.sshAlias ? `\nSSH config 别名：${displayRemote(recoveryAction.record.target.sshAlias)}` : ""}</p>
         <p className="sftp-path">原最终目标：{recoveryAction.record.destination ? displayRemote(recoveryAction.record.destination) : "未记录"}{`\n`}旧临时文件：{recoveryAction.record.temporary ? displayRemote(recoveryAction.record.temporary) : "未记录"}</p>
         {recoveryAction.kind === "abandon" ? <>

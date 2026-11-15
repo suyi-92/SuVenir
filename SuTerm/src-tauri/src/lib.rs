@@ -5,6 +5,7 @@ mod sftp_protocol;
 mod sftp_files;
 mod sftp_local;
 mod sftp_journal;
+mod sftp_recovery_read;
 mod sftp_resume;
 mod sftp_tree_resume;
 mod tool_jobs;
