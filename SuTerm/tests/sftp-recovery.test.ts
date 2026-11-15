@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseSftpRecoveryPage, sftpRecoveryAvailable, sftpRecoveryCanContinue, sftpRecoveryConnectionEligible, sftpRecoveryConflictTarget, type SftpRecoveryRecord } from "../src/sftp-history.ts";
+import { parseSftpRecoveryPage, sftpRecoveryAvailable, sftpRecoveryCanContinue, sftpRecoveryConnectionEligible, sftpRecoveryConflictTarget, parseSftpTreeRecoveryPage, parseSftpTreeRecoveryEntries, sftpTreeRecoveryAvailable, sftpTreeRecoveryCanContinue, type SftpTreeRecoveryRecord, type SftpRecoveryRecord } from "../src/sftp-history.ts";
 
 const host = { id: "original", name: "Original", address: "192.0.2.1", port: 2222, user: "user", sshAlias: "original-alias", group: "", note: "", auth: "dedicated" as const, keyPath: "C:\\keys\\key" };
 const record: SftpRecoveryRecord = {
@@ -61,4 +61,50 @@ test("download overwrite conflicts retain only a structured exact path for fresh
   for (const error of ["ordinary error C:\\guess.bin", "prefix " + conflict, "SFTP_RECOVERY_CONFLICT:{", "SFTP_RECOVERY_CONFLICT:{}",
     "SFTP_RECOVERY_CONFLICT:" + JSON.stringify({ path: "" }), "SFTP_RECOVERY_CONFLICT:" + JSON.stringify({ path: "bad\0path" }),
     "SFTP_RECOVERY_CONFLICT:" + JSON.stringify({ path: 4 })]) assert.equal(sftpRecoveryConflictTarget(error), null);
+});
+
+const treeRecord: SftpTreeRecoveryRecord = {
+  id: "tree", rootId: "tree", parentId: null, jobId: "old-job", name: "literal\nroot", direction: "upload", target: record.target,
+  state: "interrupted", phase: "transferring", message: "", updatedAt: 1, active: false, retired: false, sealed: true,
+  totalItems: 20_000, completed: 2, skipped: 1, failed: 1, bytes: 128, totalBytes: 256, currentPath: "/tree/current", uncertainPath: null, residual: "/tree/.old.part", differences: 0,
+  roots: [{ id: "stable-root", local: "C:\\literal\nroot", remote: "/literal\nroot", relative: "literal\nroot", identity: [1, 18_446_744_073_709_551_615] }],
+};
+const treePage = (records: unknown[] = [treeRecord], next: number | null = null) => ({ records, next, issues: [] });
+test("directory recovery retains bounded plans, exact root labels and native-only large identities", () => {
+  const parsed = parseSftpTreeRecoveryPage(treePage([treeRecord], 91_032));
+  assert.deepEqual(parsed.records[0], treeRecord);
+  assert.equal(parsed.next, 91_032);
+  for (const change of [{ totalItems: 20_001 }, { totalItems: 3 }, { completed: -1 }, { sealed: undefined }, { retired: undefined },
+    { roots: [...treeRecord.roots, ...treeRecord.roots] }, { roots: [{ ...treeRecord.roots[0], identity: [1, Infinity] }] },
+    { roots: Array.from({ length: 65 }, (_, index) => ({ ...treeRecord.roots[0], id: String(index) })) }, { state: "invented" }]) {
+    assert.throws(() => parseSftpTreeRecoveryPage(treePage([{ ...treeRecord, ...change }])));
+  }
+  assert.throws(() => parseSftpTreeRecoveryPage(treePage([treeRecord, treeRecord])));
+  assert.throws(() => parseSftpTreeRecoveryPage(treePage(Array.from({ length: 33 }, (_, index) => ({ ...treeRecord, id: String(index) })))));
+});
+test("blocked and unsealed directory plans can recheck; uncertain and retired chains never replay", () => {
+  for (const change of [{}, { state: "blocked" }, { sealed: false }, { state: "paused" }]) assert.equal(sftpTreeRecoveryCanContinue({ ...treeRecord, ...change }), true);
+  for (const change of [{ active: true }, { retired: true }, { state: "uncertain" }, { state: "completed" }, { state: "cancelled" }, { state: "abandoned" }, { state: "superseded" }, { state: "preflighting" }]) {
+    assert.equal(sftpTreeRecoveryCanContinue({ ...treeRecord, ...change }), false);
+  }
+  assert.equal(sftpTreeRecoveryAvailable({ ...treeRecord, state: "uncertain" }), true, "uncertain chains allow abandonment only");
+});
+test("directory recovery entries and differences retain only valid single pages of at most 64 items", () => {
+  const entry = (index: number) => ({ index, path: `/tree/file-${index}`, kind: "file", state: "queued", bytes: 0, total: 1024, message: "", residual: null });
+  const value = { recoveryId: treeRecord.id, entries: Array.from({ length: 64 }, (_, index) => entry(index + 64)), next: 128 };
+  assert.deepEqual(parseSftpTreeRecoveryEntries(value, treeRecord.id, 64, false), value);
+  const differences = { recoveryId: treeRecord.id, entries: [{ ...entry(19_999), kind: "difference", state: "failed", message: "无法核实原子树" }], next: 1 };
+  assert.deepEqual(parseSftpTreeRecoveryEntries(differences, treeRecord.id, 0, true), differences);
+  for (const invalid of [{ ...value, recoveryId: "other" }, { ...value, next: 64 }, { ...value, next: 129 }, { ...value, entries: Array.from({ length: 65 }, (_, index) => entry(index + 64)) },
+    { ...value, entries: [entry(63)] }, { ...value, entries: [{ ...entry(64), bytes: -1 }] }]) assert.throws(() => parseSftpTreeRecoveryEntries(invalid, treeRecord.id, 64, false));
+  assert.throws(() => parseSftpTreeRecoveryEntries({ ...differences, entries: [entry(0)] }, treeRecord.id, 0, true));
+});
+
+test("directory differences support the complete 40,064-row bound independently of node pages", () => {
+  const entries = Array.from({ length: 64 }, (_, offset) => ({ index: 40_000 + offset, path: `/unverified/${offset}`, kind: "difference", state: "failed", bytes: 0, total: null, message: "", residual: null }));
+  const page = { recoveryId: treeRecord.id, entries, next: null };
+  assert.equal(parseSftpTreeRecoveryEntries(page, treeRecord.id, 40_000, true).entries.length, 64);
+  assert.throws(() => parseSftpTreeRecoveryEntries(page, treeRecord.id, 40_000, false));
+  assert.throws(() => parseSftpTreeRecoveryEntries({ ...page, next: 40_064 }, treeRecord.id, 40_000, true));
+  assert.throws(() => parseSftpTreeRecoveryEntries({ ...page, entries: [{ ...entries[0], index: 40_064 }] }, treeRecord.id, 40_064, true));
 });

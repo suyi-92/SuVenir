@@ -158,3 +158,54 @@ export function sftpRecoveryConflictTarget(error: unknown): string | null {
     return object(value) && typeof value.path === "string" && !!value.path && value.path.length <= 16_384 && !value.path.includes("\0") ? value.path : null;
   } catch { return null; }
 }
+
+/** Directory plans have their own bounded store and never inherit audit authority. */
+export interface SftpTreeRecoveryRoot { id: string; local: string; remote: string; relative: string; identity: [number, number] }
+export interface SftpTreeRecoveryRecord {
+  id: string; rootId: string; parentId: string | null; jobId: string; name: string; direction: "upload" | "download";
+  target: SftpHistoryTarget; state: string; phase: string; message: string; updatedAt: number; active: boolean; retired: boolean; sealed: boolean;
+  totalItems: number; completed: number; skipped: number; failed: number; bytes: number; totalBytes: number | null;
+  currentPath: string | null; uncertainPath: string | null; residual: string | null; differences: number; roots: SftpTreeRecoveryRoot[];
+}
+export interface SftpTreeRecoveryPage { records: SftpTreeRecoveryRecord[]; next: number | null; issues: string[] }
+export interface SftpTreeRecoveryEntry { index: number; path: string; kind: string; state: string; bytes: number; total: number | null; message: string; residual: string | null }
+export interface SftpTreeRecoveryEntriesPage { recoveryId: string; entries: SftpTreeRecoveryEntry[]; next: number | null }
+const treeRecoveryStates = ["active", "preparing", "scanning", "baselining", "preflighting", "queued", "transferring", "paused", "interrupted", "blocked", "failed", "partial", "uncertain", "completed", "cancelled", "abandoned", "superseded"];
+function treeTargetValid(value: unknown): boolean {
+  return object(value) && nullableString(value.hostId) && nullableString(value.sshAlias) &&
+    ["label", "address", "user"].every(key => typeof value[key] === "string") && counter(value.port) && value.port >= 1 && value.port <= 65_535;
+}
+export function parseSftpTreeRecoveryPage(value: unknown): SftpTreeRecoveryPage {
+  if (!object(value) || !Array.isArray(value.records) || value.records.length > 32 || !Array.isArray(value.issues) || value.issues.some(issue => typeof issue !== "string") ||
+    value.next !== null && (!counter(value.next) || value.next === 0)) throw new Error("目录恢复资料响应无效或超过每页 32 条上限。");
+  const ids = new Set<string>();
+  for (const record of value.records) {
+    if (!object(record) || !["id", "rootId", "jobId", "name", "phase", "message"].every(key => typeof record[key] === "string") || !record.id || !record.rootId || ids.has(String(record.id)) ||
+      !["upload", "download"].includes(String(record.direction)) || !treeRecoveryStates.includes(String(record.state)) ||
+      !["parentId", "currentPath", "uncertainPath", "residual"].every(key => nullableString(record[key])) ||
+      !["active", "retired", "sealed"].every(key => typeof record[key] === "boolean") ||
+      !["updatedAt", "totalItems", "completed", "skipped", "failed", "bytes", "differences"].every(key => counter(record[key])) || Number(record.totalItems) > 20_000 ||
+      Number(record.completed) + Number(record.skipped) + Number(record.failed) > Number(record.totalItems) || record.totalBytes !== null && !counter(record.totalBytes) || !treeTargetValid(record.target) ||
+      !Array.isArray(record.roots) || record.roots.length > 64 || new Set(record.roots.map(root => object(root) ? root.id : null)).size !== record.roots.length ||
+      record.roots.some(root => !object(root) || !["id", "local", "remote", "relative"].every(key => typeof root[key] === "string") || !root.id ||
+        !Array.isArray(root.identity) || root.identity.length !== 2 || root.identity.some(part => !Number.isInteger(part) || part < 0))) throw new Error("目录恢复条目无效，请核实本地恢复资料。");
+    ids.add(String(record.id));
+  }
+  return value as unknown as SftpTreeRecoveryPage;
+}
+export function parseSftpTreeRecoveryEntries(value: unknown, recoveryId: string, cursor: number, differences: boolean): SftpTreeRecoveryEntriesPage {
+  const limit = differences ? 40_064 : 20_000;
+  if (!object(value) || value.recoveryId !== recoveryId || !counter(cursor) || cursor > limit || !Array.isArray(value.entries) || value.entries.length > 64 ||
+    cursor + value.entries.length > limit ||
+    value.entries.some((entry, offset) => !object(entry) || !counter(entry.index) || entry.index >= limit || !differences && entry.index !== cursor + offset ||
+      !["path", "kind", "state", "message"].every(key => typeof entry[key] === "string") || !counter(entry.bytes) ||
+      entry.total !== null && !counter(entry.total) || !nullableString(entry.residual) || differences && (entry.kind !== "difference" || entry.state !== "failed")) ||
+    value.next !== null && (!counter(value.next) || value.next !== cursor + value.entries.length || value.next <= cursor || value.next >= limit)) throw new Error("目录恢复明细无效或超过单页 64 项上限。");
+  return value as unknown as SftpTreeRecoveryEntriesPage;
+}
+export function sftpTreeRecoveryAvailable(record: SftpTreeRecoveryRecord): boolean {
+  return !record.active && !record.retired && !["active", "preparing", "scanning", "baselining", "preflighting", "queued", "transferring", "completed", "cancelled", "abandoned", "superseded"].includes(record.state);
+}
+export function sftpTreeRecoveryCanContinue(record: SftpTreeRecoveryRecord): boolean {
+  return sftpTreeRecoveryAvailable(record) && record.state !== "uncertain";
+}

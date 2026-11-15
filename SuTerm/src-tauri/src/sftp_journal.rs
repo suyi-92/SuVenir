@@ -200,6 +200,9 @@ impl Store {
     pub(crate) fn recovery(&self) -> Result<std::sync::Arc<crate::sftp_resume::Store>, String> {
         crate::sftp_resume::Store::open(self.root.join("recovery-v1"))
     }
+    pub(crate) fn tree_recovery(&self) -> Result<std::sync::Arc<crate::sftp_tree_resume::Store>, String> {
+        crate::sftp_tree_resume::Store::open(self.root.join("tree-recovery-v1"))
+    }
     #[cfg(test)]
     pub(crate) fn inject_failure(&self, phase: &str) {
         *self.fail_phase.lock().unwrap() = Some(phase.into());

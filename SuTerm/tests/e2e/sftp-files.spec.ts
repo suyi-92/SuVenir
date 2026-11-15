@@ -5,7 +5,7 @@ const first = { id: "files-one", name: "文件主机一", address: "192.0.2.12",
 const second = { ...first, id: "files-two", name: "文件主机二", address: "192.0.2.13" };
 const entry = (name: string, kind = "file") => ({ name, kind, size: 123, modified: 1_700_000_000, permissions: 0o100644 });
 const task = (id: string, state: string, overrides = {}) => ({ id, state, name: `${id}.bin`, path: `/home/remote/${id}.bin`, direction: "upload", bytes: 64, total: 128, speed: 32, message: "", residual: null, destinationLabel: null, ...overrides });
-const batch = (id: string, state = "transferring", overrides = {}) => ({ id, state, name: `${id}-tree`, direction: "upload", version: 1, totalItems: 130, completed: 3, skipped: 2, failed: 1, bytes: 384, totalBytes: 16_384, currentPath: "/root/.hidden/file.bin", message: "合成目录批次", uncertainPath: null, residual: null, verified: false, ...overrides });
+const batch = (id: string, state = "transferring", overrides = {}) => ({ id, state, name: `${id}-tree`, direction: "upload", version: 1, totalItems: 130, completed: 3, skipped: 2, failed: 1, bytes: 384, totalBytes: 16_384, currentPath: "/root/.hidden/file.bin", message: "合成目录批次", uncertainPath: null, residual: null, verified: false, recoverable: true, pauseState: "running", phase: "transferring", sealed: true, recoveryId: "recovery-" + id, ...overrides });
 const batchEntry = (index: number, state = "completed", prefix = "tree") => ({ index, path: `/root/${prefix}/file-${index}.bin`, kind: "file", state, bytes: 128, total: 128, message: "", residual: null });
 
 async function seed(page: Page) {
@@ -16,7 +16,7 @@ async function seed(page: Page) {
     const state = { tasks: {} as Record<string, any[]>, operations: {} as Record<string, any[]>, hold: false, pending: [] as Array<() => void>, inflight: 0, maximum: 0, sequence: 0, pageSize: 16, cursorTokens: [] as number[],
       batches: {} as Record<string, any>, batchEntries: {} as Record<string, any[]>, holdStatus: false, pendingStatus: [] as Array<() => void>, statusInflight: 0, failStatus: false,
       holdPages: false, pendingPages: [] as Array<() => void>, pageInflight: 0, failPages: false,
-      holdBatchStart: false, pendingBatchStart: [] as Array<() => void>, releasedJobs: [] as string[], failAcknowledge: false };
+      failBatchStart: false, holdBatchStart: false, pendingBatchStart: [] as Array<() => void>, releasedJobs: [] as string[], failAcknowledge: false };
     (window as any).__sftpTest = state;
     runtime.invoke = async (command: string, args: any = {}) => {
       const result = await previous(command, args);
@@ -65,6 +65,7 @@ async function seed(page: Page) {
         if (!current || current.id !== args.batchId) throw new Error("待核实目录批次已变化");
         current.verified = true; current.version++;
       }
+      if (["sftp_upload_directories", "sftp_download_tree"].includes(command) && state.failBatchStart) throw new Error("服务器能力不足，目录批次未开始");
       if (["sftp_upload_directories", "sftp_download_tree"].includes(command) && state.holdBatchStart) await new Promise<void>(resolve => state.pendingBatchStart.push(resolve));
       if (command === "sftp_action" && ["mkdir", "rename", "remove"].includes(args.action.type)) {
         (window as any).__sshTest.emit(args.jobId, { type: "sftp", sequence: ++state.sequence, event: { type: "operation", requestId: args.action.requestId, path: args.action.path, outcome: "completed", message: "操作完成" } });
@@ -447,13 +448,13 @@ test("reconnect waits for the delayed final snapshot and preserves exact termina
 test("directory upload and mixed downloads use batch commands while plain files retain native save behavior", async ({ page }) => {
   await seed(page); const id = await connect(page); await ready(page, id); await directory(page, id, [entry("file '中文.bin"), entry("folder", "directory"), entry("link", "symlink")]);
   await dialog(page).getByRole("button", { name: "上传目录", exact: true }).click();
-  expect((await sshCalls(page, "sftp_upload_directories")).at(-1)!.args).toEqual({ jobId: id, directory: "/home/remote" });
+  expect((await sshCalls(page, "sftp_upload_directories")).at(-1)!.args).toEqual({ jobId: id, directory: "/home/remote", recoverable: true });
   await dialog(page).getByRole("checkbox", { name: "选择 file '中文.bin", exact: true }).click();
   await dialog(page).getByRole("button", { name: "下载所选文件", exact: true }).click();
   expect((await sshCalls(page, "sftp_download")).at(-1)!.args).toEqual({ jobId: id, paths: ["/home/remote/file '中文.bin"] });
   await dialog(page).getByRole("checkbox", { name: "选择 folder", exact: true }).click();
   await dialog(page).getByRole("button", { name: "下载所选文件及目录", exact: true }).click();
-  expect((await sshCalls(page, "sftp_download_tree")).at(-1)!.args).toEqual({ jobId: id, paths: ["/home/remote/file '中文.bin", "/home/remote/folder"] });
+  expect((await sshCalls(page, "sftp_download_tree")).at(-1)!.args).toEqual({ jobId: id, paths: ["/home/remote/file '中文.bin", "/home/remote/folder"], recoverable: true });
   await dialog(page).getByRole("checkbox", { name: "选择 link", exact: true }).click();
   await expect(dialog(page).getByRole("button", { name: "下载所选文件及目录", exact: true })).toBeDisabled();
   expect(await sshCalls(page, "sftp_download")).toHaveLength(1); expect(await sshCalls(page, "sftp_download_tree")).toHaveLength(1);
@@ -541,7 +542,7 @@ test("reconnection waits for final task, batch summary and the open detail page"
   const details = dialog(page).getByRole("region", { name: "目录批次当前页明细", exact: true });
   await expect(details.getByRole("listitem")).toHaveCount(1);
   await page.evaluate(id => { const state = (window as any).__sftpTest; state.hold = true; state.holdStatus = true; state.holdPages = true;
-    state.tasks[id] = state.tasks[id].map((value: any) => ({ ...value, state: "completed" })); state.batches[id] = { ...state.batches[id], state: "paused", version: 2 }; state.batchEntries[id][0].state = "paused";
+    state.tasks[id] = state.tasks[id].map((value: any) => ({ ...value, state: "completed" })); state.batches[id] = { ...state.batches[id], state: "interrupted", version: 2 }; state.batchEntries[id][0].state = "paused";
   }, id);
   await emitSsh(page, id, { type: "finished", reason: "failed", exitCode: 255, message: "合成断线" });
   const reconnect = dialog(page).getByRole("button", { name: "重新连接", exact: true });
@@ -785,4 +786,38 @@ for (const theme of ["dark", "light"]) test(`file layout wraps full names, align
     await expect.poll(async () => queue.evaluate(value => value.scrollTop)).toBeGreaterThan(0);
     await dialog(page).screenshot({ path: `.local/sftp-files/frontend-${theme}-${viewport.width}.png`, animations: "disabled" });
   }
+});
+
+test("directory transfer mode is explicit, survives errors and never alters ordinary file commands", async ({ page }) => {
+  await seed(page); const id = await connect(page); await ready(page, id); await directory(page, id, [entry("plain.bin"), entry("folder", "directory")]);
+  const mode = dialog(page).getByRole("combobox", { name: "新目录批次传输模式", exact: true });
+  await expect(mode).toContainText("安全可恢复（默认）");
+  await page.evaluate(() => { (window as any).__sftpTest.failBatchStart = true; });
+  await dialog(page).getByRole("button", { name: "上传目录", exact: true }).click();
+  await expect(dialog(page)).toContainText("服务器能力不足，目录批次未开始");
+  await expect(mode).toContainText("安全可恢复（默认）");
+  expect((await sshCalls(page, "sftp_upload_directories")).at(-1)!.args.recoverable).toBe(true);
+  await mode.click(); await page.getByRole("option", { name: "仅本次传输，不支持恢复", exact: true }).click();
+  await dialog(page).getByRole("button", { name: "上传目录", exact: true }).click();
+  await expect(dialog(page)).toContainText("服务器能力不足，目录批次未开始"); await expect(mode).toContainText("仅本次传输，不支持恢复");
+  await page.evaluate(() => { (window as any).__sftpTest.failBatchStart = false; });
+  await dialog(page).getByRole("button", { name: "上传目录", exact: true }).click();
+  expect((await sshCalls(page, "sftp_upload_directories")).at(-1)!.args).toEqual({ jobId: id, directory: "/home/remote", recoverable: false });
+  await dialog(page).getByRole("checkbox", { name: "选择 plain.bin", exact: true }).check();
+  await dialog(page).getByRole("button", { name: "下载所选文件", exact: true }).click();
+  expect((await sshCalls(page, "sftp_download")).at(-1)!.args).toEqual({ jobId: id, paths: ["/home/remote/plain.bin"] });
+  await dialog(page).getByRole("checkbox", { name: "选择 folder", exact: true }).check();
+  await dialog(page).getByRole("button", { name: "下载所选文件及目录", exact: true }).click();
+  expect((await sshCalls(page, "sftp_download_tree")).at(-1)!.args).toEqual({ jobId: id, paths: ["/home/remote/folder", "/home/remote/plain.bin"], recoverable: false });
+});
+
+test("one-time directory batches explain why safe pause is unavailable", async ({ page }) => {
+  await seed(page); const id = await connect(page); await ready(page, id); await directory(page, id, []);
+  await setBatch(page, id, batch("write-only", "transferring", { recoverable: false, sealed: false, recoveryId: null }));
+  const summary = dialog(page).getByRole("region", { name: "当前目录批次", exact: true });
+  await expect(summary).toContainText("仅本次传输，不支持恢复");
+  await expect(summary).toContainText("没有完整内容基线及目录恢复资料，不支持安全暂停或恢复");
+  await expect(summary.getByRole("button", { name: "暂停目录批次", exact: true })).toBeDisabled();
+  await expect(summary.getByRole("button", { name: "取消整批", exact: true })).toBeEnabled();
+  expect(await sshCalls(page, "sftp_pause_batch")).toHaveLength(0);
 });

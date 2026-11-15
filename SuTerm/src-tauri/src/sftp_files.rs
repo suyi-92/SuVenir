@@ -159,7 +159,7 @@ enum Command {
 pub struct Control {
     sender: SyncSender<Command>,
     receiver: Mutex<Option<Receiver<Command>>>,
-    alive: AtomicBool,
+    alive: Arc<AtomicBool>,
     selecting: AtomicBool,
     count: AtomicUsize,
     cancelled: Mutex<HashSet<String>>,
@@ -171,6 +171,10 @@ pub struct Control {
     batch: Mutex<Option<Arc<Mutex<tree::Snapshot>>>>,
     batch_busy: AtomicBool,
     batch_cancelled: AtomicBool,
+    batch_write_cancel: Mutex<Arc<AtomicBool>>,
+    batch_pause: AtomicUsize,
+    #[cfg(test)]
+    tree_continue_gap: AtomicUsize,
     journal: Mutex<Option<Result<crate::sftp_journal::Context, String>>>,
     pause: AtomicUsize,
     copy_data: AtomicBool,
@@ -182,7 +186,7 @@ impl Default for Control {
         Self {
             sender,
             receiver: Mutex::new(Some(receiver)),
-            alive: AtomicBool::new(true),
+            alive: Arc::new(AtomicBool::new(true)),
             selecting: AtomicBool::new(false),
             count: AtomicUsize::new(0),
             cancelled: Mutex::new(HashSet::new()),
@@ -194,6 +198,10 @@ impl Default for Control {
             batch: Mutex::new(None),
             batch_busy: AtomicBool::new(false),
             batch_cancelled: AtomicBool::new(false),
+            batch_write_cancel: Mutex::new(Arc::new(AtomicBool::new(false))),
+            batch_pause: AtomicUsize::new(0),
+            #[cfg(test)]
+            tree_continue_gap: AtomicUsize::new(0),
             pause: AtomicUsize::new(0),
             copy_data: AtomicBool::new(false),
             publishing: AtomicBool::new(false),
@@ -307,8 +315,10 @@ impl Control {
         }
     }
     pub(crate) fn invalidate(&self) {
-        let _submission = self.submission.lock().unwrap_or_else(|e| e.into_inner());
+        // Store writers may be waiting while holding submission. Publish the
+        // stop signal before acquiring that mutex so they can leave the wait.
         self.alive.store(false, Ordering::Release);
+        let _submission = self.submission.lock().unwrap_or_else(|e| e.into_inner());
         self.journal
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -514,6 +524,7 @@ struct Task {
     seed_file: Option<File>,
     restart: bool,
     recovery_id: Option<String>,
+    tree_recovery: Option<Arc<Mutex<crate::sftp_tree_resume::Session>>>,
 }
 impl Task {
     fn new(path: String, direction: &str, local: Local, total: Option<u64>) -> Self {
@@ -546,6 +557,7 @@ impl Task {
             seed_file: None,
             restart: false,
             recovery_id: None,
+            tree_recovery: None,
         }
     }
     fn start_journal(&mut self, context: &crate::sftp_journal::Context) -> Result<(), String> {
@@ -617,7 +629,115 @@ impl Task {
         }
         Ok(())
     }
+    fn has_flow(&self) -> bool {
+        self.recovery.is_some() || self.tree_recovery.is_some()
+    }
+    fn flow_checkpoint(&mut self, offset: u64, hash: &Sha256) -> Result<(), String> {
+        if let Some(session) = &self.tree_recovery {
+            let mut session = session
+                .lock()
+                .map_err(|_| "directory recovery state unavailable")?;
+            let mut checkpoint = session
+                .checkpoint
+                .clone()
+                .ok_or("directory checkpoint missing")?;
+            checkpoint.offset = offset;
+            checkpoint.prefix_sha256 = Some(crate::sftp_resume::hex(hash));
+            checkpoint.seed = None;
+            checkpoint.phase = "transferring".into();
+            session.checkpoint(checkpoint)
+        } else {
+            self.recovery
+                .as_mut()
+                .ok_or("recovery missing")?
+                .checkpoint(offset, hash)
+        }
+    }
+    fn flow_baseline(&mut self, total: u64, digest: String) -> Result<(), String> {
+        if let Some(session) = &self.tree_recovery {
+            let mut session = session
+                .lock()
+                .map_err(|_| "directory recovery state unavailable")?;
+            let mut checkpoint = session
+                .checkpoint
+                .clone()
+                .ok_or("directory checkpoint missing")?;
+            checkpoint.total = Some(total);
+            checkpoint.sha256 = Some(digest);
+            checkpoint.phase = "baseline".into();
+            session.checkpoint(checkpoint)
+        } else {
+            self.recovery
+                .as_mut()
+                .ok_or("recovery missing")?
+                .change(|r| {
+                    r.total = Some(total);
+                    r.sha256 = Some(digest);
+                    r.phase = "baseline".into();
+                })
+        }
+    }
+    fn flow_state(&mut self, state: &str, message: &str) -> Result<(), String> {
+        if let Some(session) = &self.tree_recovery {
+            let mut session = session
+                .lock()
+                .map_err(|_| "directory recovery state unavailable")?;
+            if state == "completed" || session.record.terminal() {
+                Ok(())
+            } else if state == "abandoned" {
+                session.abandon()
+            } else if state == "uncertain" {
+                session.node(
+                    self.batch.ok_or("directory node missing")?,
+                    crate::sftp_tree_resume::Progress {
+                        state: "uncertain".into(),
+                        bytes: self.view.bytes,
+                        message: message.into(),
+                        residual: self.view.residual.clone(),
+                        identity: None,
+                    },
+                )?;
+                session.state(state, "publishing", message)
+            } else {
+                session.state(
+                    state,
+                    if state == "uncertain" {
+                        "publishing"
+                    } else {
+                        "transferring"
+                    },
+                    message,
+                )
+            }
+        } else {
+            self.recovery
+                .as_mut()
+                .map_or(Ok(()), |r| r.state(state, message))
+        }
+    }
     fn phase(&mut self, phase: &str, temporary: Option<String>) -> Result<(), String> {
+        if let Some(session) = &self.tree_recovery {
+            let mut session = session
+                .lock()
+                .map_err(|_| "directory recovery state unavailable")?;
+            let mut checkpoint = session
+                .checkpoint
+                .clone()
+                .ok_or("directory checkpoint missing")?;
+            if let Some(path) = &temporary {
+                checkpoint.seed = checkpoint.seed();
+                checkpoint.temporary = Some(path.clone());
+                checkpoint.offset = 0;
+                checkpoint.prefix_sha256 = Some(crate::sftp_resume::hex(&Sha256::new()));
+            }
+            checkpoint.phase = if phase == "publishIntent" {
+                "publishing"
+            } else {
+                phase
+            }
+            .into();
+            session.checkpoint(checkpoint)?;
+        }
         if let Some(recovery) = self.recovery.as_mut() {
             recovery.change(|r| {
                 if let Some(p) = temporary.as_ref() {
@@ -805,6 +925,7 @@ enum Stage {
     Seed,
     Transfer,
     Verify,
+    SourceCheck,
 }
 struct Flow {
     stage: Stage,
@@ -821,11 +942,23 @@ struct Flow {
 impl Flow {
     fn new(task: &mut Task) -> Self {
         let record = task.recovery.as_ref().map(|s| &s.record);
-        let expected = record.and_then(|r| Some((r.total?, r.sha256.clone()?)));
+        let tree = task
+            .tree_recovery
+            .as_ref()
+            .map(|session| session.lock().unwrap());
+        let expected = tree
+            .as_ref()
+            .and_then(|s| {
+                let node = s.plan.nodes.get(task.batch?)?;
+                Some((node.size?, node.sha256.clone()?))
+            })
+            .or_else(|| record.and_then(|r| Some((r.total?, r.sha256.clone()?))));
         let seed = if task.restart {
             None
         } else {
-            record.and_then(|r| r.seed())
+            tree.as_ref()
+                .and_then(|s| s.checkpoint.as_ref()?.seed())
+                .or_else(|| record.and_then(|r| r.seed()))
         };
         Self {
             stage: Stage::Baseline,
@@ -933,18 +1066,10 @@ impl Actor<'_> {
                         .map_err(|e| e.to_string())?;
                 }
                 active.task.view.bytes = seed.offset;
-                active
-                    .task
-                    .recovery
-                    .as_mut()
-                    .unwrap()
-                    .checkpoint(seed.offset, &flow.hash)?;
-                active
-                    .task
-                    .recovery
-                    .as_mut()
-                    .unwrap()
-                    .change(|r| r.seed = None)?;
+                active.task.flow_checkpoint(seed.offset, &flow.hash)?;
+                if let Some(recovery) = active.task.recovery.as_mut() {
+                    recovery.change(|r| r.seed = None)?;
+                }
                 active.task.seed.take();
                 flow.last_checkpoint = seed.offset;
                 flow.stage = Stage::Transfer;
@@ -954,7 +1079,10 @@ impl Actor<'_> {
                 update(self.job, &active.task);
                 return Ok(false);
             }
-            let source = flow.stage == Stage::Baseline || flow.stage == Stage::Transfer;
+            let source = matches!(
+                flow.stage,
+                Stage::Baseline | Stage::Transfer | Stage::SourceCheck
+            );
             let bytes = if source && !upload || !source && upload {
                 self.protocol.read(handle, flow.position)?
             } else {
@@ -1005,12 +1133,7 @@ impl Actor<'_> {
                                 .sync_data()
                                 .map_err(|e| e.to_string())?;
                         }
-                        active
-                            .task
-                            .recovery
-                            .as_mut()
-                            .unwrap()
-                            .checkpoint(flow.position, &flow.hash)?;
+                        active.task.flow_checkpoint(flow.position, &flow.hash)?;
                         flow.last_checkpoint = flow.position;
                     }
                 }
@@ -1040,11 +1163,7 @@ impl Actor<'_> {
                             return Err("远端源句柄在完整校验时改变".into());
                         }
                     }
-                    active.task.recovery.as_mut().unwrap().change(|r| {
-                        r.sha256 = Some(digest.clone());
-                        r.total = Some(flow.total);
-                        r.phase = "baseline".into();
-                    })?;
+                    active.task.flow_baseline(flow.total, digest.clone())?;
                     flow.baseline = Some(digest);
                     flow.position = 0;
                     flow.hash = Sha256::new();
@@ -1086,12 +1205,7 @@ impl Actor<'_> {
                             .sync_data()
                             .map_err(|e| e.to_string())?;
                     }
-                    active
-                        .task
-                        .recovery
-                        .as_mut()
-                        .unwrap()
-                        .checkpoint(flow.position, &flow.hash)?;
+                    active.task.flow_checkpoint(flow.position, &flow.hash)?;
                     flow.last_checkpoint = flow.position;
                     flow.stage = Stage::Verify;
                     flow.position = 0;
@@ -1114,6 +1228,34 @@ impl Actor<'_> {
                     if flow.baseline.as_deref() != Some(&digest) {
                         return Err("临时文件完整 SHA-256 不一致；未发布目标".into());
                     }
+                    if active.task.tree_recovery.is_some() && !upload {
+                        let old = active.remote.take().ok_or("remote source handle missing")?;
+                        tree::close_handle(&mut self.protocol, old)?;
+                        tree::remote_parents(&mut self.protocol, &active.task.view.path)?;
+                        if protocol::kind(&self.protocol.lstat(&active.task.view.path)?) != "file" {
+                            return Err("安全阻断：原远端源路径不再是普通文件".into());
+                        }
+                        active.remote = Some(self.protocol.open(&active.task.view.path, false)?);
+                        let attrs = self.protocol.fstat(active.remote.as_ref().unwrap())?;
+                        if protocol::kind(&attrs) != "file" || attrs.get_size() != Some(flow.total)
+                        {
+                            return Err("原远端源路径大小或类型改变".into());
+                        }
+                        flow.stage = Stage::SourceCheck;
+                        flow.position = 0;
+                        flow.hash = Sha256::new();
+                        active.task.view.message =
+                            "发布前正在再次完整读取原远端源路径核实 SHA-256".into();
+                        update(self.job, &active.task);
+                        Ok(false)
+                    } else {
+                        Ok(true)
+                    }
+                }
+                Stage::SourceCheck => {
+                    if flow.baseline.as_deref() != Some(&digest) {
+                        return Err("原远端源路径在传输期间内容 SHA-256 已改变，未发布".into());
+                    }
                     Ok(true)
                 }
                 Stage::Seed => unreachable!(),
@@ -1133,12 +1275,7 @@ impl Actor<'_> {
                     .map_err(|e| e.to_string())?;
             }
             if flow.stage == Stage::Transfer {
-                active
-                    .task
-                    .recovery
-                    .as_mut()
-                    .unwrap()
-                    .checkpoint(flow.position, &flow.hash)?;
+                active.task.flow_checkpoint(flow.position, &flow.hash)?;
                 flow.last_checkpoint = flow.position;
             }
         }
@@ -1151,6 +1288,9 @@ impl Actor<'_> {
             let _ = path.keep().map_err(|e| format!("保留临时文件失败：{e}"))?;
             active.task.view.residual = Some(label);
         }
+        if let Some(temporary) = active.anchored_temporary.take() {
+            active.task.view.residual = Some(temporary.keep());
+        }
         if let Some(owned) = active.owned_temporary.take() {
             active.task.view.residual = Some(owned.residual());
         }
@@ -1160,7 +1300,12 @@ impl Actor<'_> {
         active.file.take();
         if let Some(handle) = active.remote.take() {
             if !self.protocol.broken && !self.job.cancelled() {
-                if let Err(error) = self.protocol.close(handle) {
+                let result = if active.task.batch.is_some() {
+                    tree::close_handle(&mut self.protocol, handle)
+                } else {
+                    self.protocol.close(handle)
+                };
+                if let Err(error) = result {
                     self.job.cancel(crate::tool_jobs::EndReason::Failed, &error);
                 }
             }
@@ -1175,9 +1320,7 @@ impl Actor<'_> {
             }
             flow.seed_file.take();
         }
-        if let Some(recovery) = active.task.recovery.as_mut() {
-            recovery.state(state, message)?;
-        }
+        active.task.flow_state(state, message)?;
         active.task.view.state = state.into();
         active.task.view.message = message.into();
         Ok(())
@@ -1191,7 +1334,7 @@ impl Actor<'_> {
     fn stop_before_publish(&mut self, active: &mut Active) {
         let explicit = self.control.is_cancelled(&active.task.view.id)
             || active.task.batch.is_some() && self.control.batch_cancelled.load(Ordering::Acquire);
-        if active.task.batch.is_none() && !explicit {
+        if (active.task.batch.is_none() || active.task.tree_recovery.is_some()) && !explicit {
             let _ = self.checkpoint_active(active);
             let message = if active.flow.is_some() {
                 "连接已停止，未发布目标；请手动重连并重新授权后恢复"
@@ -1598,8 +1741,7 @@ impl Actor<'_> {
         Ok(())
     }
     fn begin(&mut self, mut task: Task) -> Result<Active, (Task, String)> {
-        let mut flow =
-            (task.batch.is_none() && task.recovery.is_some()).then(|| Flow::new(&mut task));
+        let mut flow = task.has_flow().then(|| Flow::new(&mut task));
         let result = (|| -> Result<_, String> {
             protocol::path(&task.view.path)?;
             let upload = task.view.direction == "upload";
@@ -1744,8 +1886,12 @@ impl Actor<'_> {
                         if let Some(pending) = owned.as_ref() {
                             task.view.residual = Some(pending.residual());
                         }
-                        if let Some(pending) = anchored.as_mut() {
-                            task.view.residual = pending.cleanup();
+                        if let Some(mut pending) = anchored.take() {
+                            task.view.residual = if task.tree_recovery.is_some() {
+                                Some(pending.keep())
+                            } else {
+                                pending.cleanup()
+                            };
                         }
                         if let Some(pending) = temporary.take() {
                             let label = pending.display().to_string();
@@ -1789,7 +1935,7 @@ impl Actor<'_> {
                             flow.total = n;
                             task.view.total = Some(n);
                         }
-                        Ok(None) if task.seed.is_none() => {
+                        Ok(None) if task.seed.is_none() && task.tree_recovery.is_none() => {
                             preparation_error = Some((
                                 true,
                                 "远端未提供大小；沿用普通从头传输，本任务不具备安全恢复资格".into(),
@@ -1886,7 +2032,7 @@ impl Actor<'_> {
                 }
                 return;
             }
-            if let Err(error) = active.task.recovery.as_mut().unwrap().state(
+            if let Err(error) = active.task.flow_state(
                 "abandoned",
                 "用户显式取消本次传输；先放弃恢复资格，再清理本次拥有的临时对象",
             ) {
@@ -1948,6 +2094,16 @@ impl Actor<'_> {
     }
     fn step(&mut self) {
         if self.job.cancelled() || !self.control.alive.load(Ordering::Acquire) {
+            return;
+        }
+        if self.active.as_ref().is_some_and(|active| {
+            active.task.batch.is_some()
+                && (self.control.batch_pause.load(Ordering::Acquire) != 0
+                    || active.task.view.state == "paused")
+        }) {
+            // Continue can clear the control flag between tree_step and step.
+            // A retained paused file must first be preserved and closed by
+            // continue_live before any further transfer or read-only preflight.
             return;
         }
         if self.control.pause.load(Ordering::Acquire) != 0 {
@@ -2166,9 +2322,7 @@ impl Actor<'_> {
                     .rename(part, &active.task.view.path, active.task.overwrite, true)?;
                 // Publication has succeeded. A cleanup failure cannot undo success.
                 active.task.view.state = "completed".into();
-                if let Some(recovery) = active.task.recovery.as_mut() {
-                    recovery.state("completed", "目标发布已获得确认")?;
-                }
+                active.task.flow_state("completed", "目标发布已获得确认")?;
                 active
                     .task
                     .journal
@@ -2235,9 +2389,7 @@ impl Actor<'_> {
                     }
                 }
                 active.task.view.state = "completed".into();
-                if let Some(recovery) = active.task.recovery.as_mut() {
-                    recovery.state("completed", "目标发布已获得确认")?;
-                }
+                active.task.flow_state("completed", "目标发布已获得确认")?;
                 active
                     .task
                     .journal
@@ -2258,6 +2410,16 @@ impl Actor<'_> {
                 self.keep(active.task)
             }
             Err(message) => {
+                if active.task.tree_recovery.is_some()
+                    && crate::sftp_tree_resume::wait_cancelled(&message)
+                    && self.control.batch_cancelled.load(Ordering::Acquire)
+                    && self.control.alive.load(Ordering::Acquire)
+                {
+                    // The next tree step retires the authority before cleaning
+                    // the still-owned current part. No Drop is allowed here.
+                    self.active = Some(active);
+                    return;
+                }
                 if message.contains("可靠记录") {
                     self.job
                         .cancel(crate::tool_jobs::EndReason::Failed, &message);
@@ -2265,7 +2427,14 @@ impl Actor<'_> {
                 let publishing = active.publishing;
                 let uncertain =
                     publishing && (self.protocol.broken || message.contains("可靠记录"));
-                active.task.view.state = if uncertain { "uncertain" } else { "failed" }.into();
+                active.task.view.state = if uncertain {
+                    "uncertain"
+                } else if active.task.tree_recovery.is_some() {
+                    "interrupted"
+                } else {
+                    "failed"
+                }
+                .into();
                 active.task.view.message = if uncertain {
                     format!("发布结果未确定，请刷新并人工核实：{message}")
                 } else {
@@ -2374,7 +2543,6 @@ pub(crate) fn run(job: &Arc<Job>, input: File, output: File) -> Result<(), Strin
         } else {
             receiver.recv_timeout(Duration::from_millis(25)).ok()
         };
-        job.request_deadline(true);
         if let Some(command) = command {
             match command {
                 Command::UploadSource {
@@ -2493,13 +2661,19 @@ pub(crate) fn run(job: &Arc<Job>, input: File, output: File) -> Result<(), Strin
         }
         if !actor.protocol.broken && !job.cancelled() {
             actor.tree_step();
+            #[cfg(test)]
+            actor.control.continue_tree_between_steps();
             actor.step();
         }
         job.request_deadline(false);
     }
     actor.control.invalidate();
     if let Some(mut active) = actor.active.take() {
-        if active.task.batch.is_none() && !actor.control.is_cancelled(&active.task.view.id) {
+        if (active.task.batch.is_none() || active.task.tree_recovery.is_some())
+            && !actor.control.is_cancelled(&active.task.view.id)
+            && !(active.task.batch.is_some()
+                && actor.control.batch_cancelled.load(Ordering::Acquire))
+        {
             let checkpoint = actor.checkpoint_active(&mut active);
             let message = checkpoint.err().unwrap_or_else(|| {
                 if active.flow.is_some() {
@@ -3089,6 +3263,58 @@ mod tests {
             active.task.recovery.as_ref().unwrap().record.state,
             "abandoned"
         );
+    }
+    #[test]
+    fn tree_continue_gap_does_not_advance_the_retained_paused_file() {
+        let control = Arc::new(Control::default());
+        let job = Job::sftp_for_test(control.clone());
+        let mut actor = idle_actor(&job, control.clone());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".partial");
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(b"prefix").unwrap();
+        let mut task = Task::new(
+            "/source".into(),
+            "download",
+            Local::Download(dir.path().join("destination")),
+            Some(12),
+        );
+        task.batch = Some(0);
+        task.view.bytes = 6;
+        let id = task.view.id.clone();
+        actor.active = Some(Active {
+            task,
+            remote: None,
+            file: Some(file),
+            temporary: Some(tempfile::TempPath::try_from_path(path.clone()).unwrap()),
+            anchored_temporary: None,
+            owned_temporary: None,
+            part: None,
+            publishing: false,
+            started: Instant::now(),
+            progress: Instant::now(),
+            flow: None,
+        });
+        actor.tree =
+            Some(tree::Batch::download(vec!["/source".into()], dir.path().into()).unwrap());
+        control.batch_pause.store(1, Ordering::Release);
+        actor.tree_step();
+        assert_eq!(control.batch_pause.load(Ordering::Acquire), 2);
+        assert_eq!(actor.active.as_ref().unwrap().task.view.state, "paused");
+        control.batch_pause.store(0, Ordering::Release);
+        actor.step();
+        let active = actor.active.as_mut().unwrap();
+        assert_eq!(active.task.view.id, id);
+        assert_eq!(active.task.view.state, "paused");
+        assert_eq!(active.task.view.bytes, 6);
+        assert_eq!(active.file.as_mut().unwrap().stream_position().unwrap(), 6);
+        assert_eq!(std::fs::read(&path).unwrap(), b"prefix");
+        assert!(!job.cancelled() && !actor.protocol.broken);
     }
     #[test]
     #[cfg(windows)]

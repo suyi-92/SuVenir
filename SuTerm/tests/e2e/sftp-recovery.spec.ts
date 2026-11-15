@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { chooseApplicationAction, emitSsh, installSshMock, sshCalls } from "./ssh-fixture";
-import type { SftpRecoveryRecord } from "../../src/sftp-history";
+import type { SftpRecoveryRecord, SftpTreeRecoveryRecord } from "../../src/sftp-history";
 
 const host = { id: "recovery-host", name: "恢复目标", address: "192.0.2.12", port: 2222, user: "original", group: "测试", note: "" };
 const original: SftpRecoveryRecord = {
@@ -9,15 +9,21 @@ const original: SftpRecoveryRecord = {
   source: "C:\\local\\literal\nsource.bin", destination: "/remote/literal\nfinal.bin", temporary: "/remote/.literal\n.part",
   total: 1024, offset: 512, sha256: "a".repeat(64), prefixSha256: "b".repeat(64), state: "interrupted", phase: "checkpoint", message: "保存了独立恢复检查点", updatedAt: 1_700_000_001_000, active: false,
 };
+const treeOriginal: SftpTreeRecoveryRecord = {
+  id: "tree-recovery", rootId: "tree-recovery", parentId: null, jobId: "old-tree-job", name: "original-tree", direction: "upload", target: original.target,
+  state: "interrupted", phase: "transferring", message: "目录确认前缀已保存", updatedAt: 1_700_000_001_000, active: false, retired: false, sealed: true,
+  totalItems: 130, completed: 3, skipped: 1, failed: 1, bytes: 512, totalBytes: 4096, currentPath: "/remote/tree/current.bin", uncertainPath: null, residual: "/remote/tree/.old.part", differences: 0,
+  roots: [{ id: "stable-root", local: "C:\\local\\tree", remote: "/remote/tree", relative: "tree", identity: [1, 2] }],
+};
 const files = (page: Page) => page.getByRole("dialog", { name: "SFTP 文件管理", exact: true });
 const recoveries = (page: Page) => page.getByRole("region", { name: "可恢复传输当前页", exact: true });
 
-async function seed(page: Page, records = [original]) {
+async function seed(page: Page, records = [original], treeRecords: SftpTreeRecoveryRecord[] = []) {
   await installSshMock(page);
-  await page.addInitScript(({ host, records }) => {
+  await page.addInitScript(({ host, records, treeRecords }) => {
     localStorage.setItem("suterm.hosts.v1", JSON.stringify([host]));
     const runtime = (window as any).__TAURI_INTERNALS__, previous = runtime.invoke;
-    const state = { records, pauseState: "running", tasks: [] as any[], sequence: 30, failRecover: false, issues: [] as string[], failRead: false,
+    const state = { records, treeRecords, treeEntries: [] as any[], treeDifferences: [] as any[], treeMode: "accept", acceptedTreeAttempts: 0, treeWrites: 0, failTreeEntries: false, pauseState: "running", tasks: [] as any[], sequence: 30, failRecover: false, issues: [] as string[], failRead: false,
       holdTask: false, pendingTasks: [] as Array<() => void>, failPause: false, batch: null as any,
       downloadPicks: [] as Array<{ path: string; exists: boolean } | null>, acceptedTargets: [] as string[], acceptedAttempts: 0 };
     (window as any).__recoveryTest = state;
@@ -34,6 +40,24 @@ async function seed(page: Page, records = [original]) {
         state.pauseState = args.paused ? "pausing" : "running";
         (window as any).__sshTest.emit(args.jobId, { type: "sftp", sequence: ++state.sequence, event: { type: "queue", state: state.pauseState } });
       }
+      if (command === "sftp_tree_recoveries") {
+        const start = args.cursor === 0 ? 0 : args.cursor - 92_000, end = Math.min(start + 32, state.treeRecords.length);
+        return structuredClone({ records: state.treeRecords.slice(start, end), next: end < state.treeRecords.length ? 92_000 + end : null, issues: [] });
+      }
+      if (command === "sftp_tree_recovery_entries") {
+        if (state.failTreeEntries) throw new Error("合成目录明细读取失败");
+        const entries = args.differences ? state.treeDifferences : state.treeEntries;
+        const end = Math.min(args.cursor + 64, entries.length);
+        return structuredClone({ recoveryId: args.recoveryId, entries: entries.slice(args.cursor, end), next: end < entries.length ? end : null });
+      }
+      if (command === "sftp_recover_batch") {
+        if (state.treeMode === "cancel") return result;
+        const record = state.treeRecords.find(record => record.id === args.recoveryId)!;
+        if (state.treeMode === "block") { record.state = "blocked"; record.phase = "preflight"; record.differences = state.treeDifferences.length; return result; }
+        state.acceptedTreeAttempts++; record.retired = true; record.state = "superseded";
+      }
+      if (command === "sftp_tree_recovery_abandon") state.treeRecords.find(record => record.id === args.recoveryId)!.retired = true;
+      if (command === "sftp_pause_batch") { state.batch.pauseState = args.paused ? "pausing" : "running"; if (!args.paused) { state.batch.state = "scanning"; state.batch.phase = "preflight"; } state.batch.version++; }
       if (command === "sftp_recoveries") {
         if (state.failRead) throw new Error("合成恢复资料读取失败");
         const start = args.cursor === 0 ? 0 : args.cursor - 91_000, end = Math.min(start + 32, state.records.length);
@@ -54,7 +78,7 @@ async function seed(page: Page, records = [original]) {
       if (command === "sftp_recovery_abandon") state.records.find(record => record.id === args.recoveryId)!.retired = true;
       return result;
     };
-  }, { host, records });
+  }, { host, records, treeRecords });
   await page.goto("/"); await chooseApplicationAction(page, "SFTP 文件管理");
 }
 async function connect(page: Page) {
@@ -168,7 +192,7 @@ test("failed checkpoint pause remains running and active directory batches disab
   await expect(files(page)).toContainText("合成暂停失败，检查点保存未成功");
   await expect(files(page)).toContainText("普通文件队列运行中");
   await expect(files(page)).not.toContainText("普通文件队列已暂停");
-  await page.evaluate(() => { (window as any).__recoveryTest.batch = { id: "batch", name: "directory", direction: "upload", state: "transferring", version: 1, totalItems: 1, completed: 0, skipped: 0, failed: 0, bytes: 0, totalBytes: 1024, currentPath: "/remote/tree/file", message: "", uncertainPath: null, residual: null, verified: false }; });
+  await page.evaluate(() => { (window as any).__recoveryTest.batch = { id: "batch", name: "directory", direction: "upload", state: "transferring", version: 1, totalItems: 1, completed: 0, skipped: 0, failed: 0, bytes: 0, totalBytes: 1024, currentPath: "/remote/tree/file", message: "", uncertainPath: null, residual: null, verified: false, recoverable: true, pauseState: "running", phase: "transferring", sealed: true, recoveryId: "tree-live" }; });
   await expect(files(page).getByRole("button", { name: "暂停普通文件队列", exact: true })).toBeDisabled();
   await expect(files(page)).toContainText("目录批次正在选择、启动或执行，普通文件队列暂不可暂停");
 });
@@ -255,4 +279,84 @@ for (const theme of ["dark", "light"]) test(`recovery pages keep long paths keyb
   await expect(files(page)).toContainText("第 7 条恢复资料损坏");
   await files(page).screenshot({ path: `.local/sftp-files/recovery-${theme}-920.png`, animations: "disabled" });
   expect(await sshCalls(page, "tool_start")).toHaveLength(0); expect(await sshCalls(page, "sftp_recover")).toHaveLength(0);
+});
+
+const treeRecoveries = (page: Page) => page.getByRole("region", { name: "目录恢复资料当前页", exact: true });
+async function selectTreeCurrent(page: Page, modal: ReturnType<Page["getByRole"]>) {
+  await modal.getByRole("combobox", { name: "选择目录恢复的当前原目标连接", exact: true }).click();
+  await page.getByRole("option", { name: `${host.name} · ${host.user}@${host.address}:${host.port}`, exact: true }).click();
+}
+test("directory recovery only reads stored plans until a manually authenticated original connection is chosen", async ({ page }) => {
+  await seed(page, [], [treeOriginal]); await openRecoveries(page);
+  await expect(treeRecoveries(page)).toContainText("计划已封存");
+  await expect(files(page)).toContainText("每次恢复及同连接继续均完整读取原清单源和已完成目标");
+  await treeRecoveries(page).getByRole("button", { name: "校验并恢复目录批次", exact: true }).click();
+  const modal = page.getByRole("dialog", { name: "确认校验并恢复目录批次", exact: true });
+  await expect(modal).toContainText("没有可用的原目标连接");
+  await modal.getByRole("checkbox", { name: "我确认重新授权原目录并完成整批只读预检后恢复", exact: true }).check();
+  await expect(modal.getByRole("button", { name: "选择原目录并校验恢复", exact: true })).toBeDisabled();
+  expect(await sshCalls(page, "tool_start")).toHaveLength(0); expect(await sshCalls(page, "sftp_recover_batch")).toHaveLength(0);
+});
+test("directory recovery preflight differences block new attempts and stay bounded and retryable", async ({ page }) => {
+  await seed(page, [], [treeOriginal]); const id = await connect(page);
+  await page.evaluate(() => {
+    const state = (window as any).__recoveryTest; state.treeMode = "block";
+    state.treeDifferences = Array.from({ length: 130 }, (_, index) => ({ index, path: `/remote/tree/changed-${index}`, kind: "difference", state: "failed", bytes: 0, total: null, message: "源内容改变或范围无法核实", residual: null }));
+  });
+  await openRecoveries(page); await treeRecoveries(page).getByRole("button", { name: "校验并恢复目录批次", exact: true }).click();
+  const modal = page.getByRole("dialog", { name: "确认校验并恢复目录批次", exact: true });
+  await selectTreeCurrent(page, modal); await modal.getByRole("checkbox", { name: "我确认重新授权原目录并完成整批只读预检后恢复", exact: true }).check();
+  await modal.getByRole("button", { name: "选择原目录并校验恢复", exact: true }).click();
+  await expect(modal).toHaveCount(0); await expect(treeRecoveries(page)).toContainText("预检存在差异");
+  const differences = page.getByRole("region", { name: "目录恢复差异当前页", exact: true });
+  await expect(differences.getByRole("listitem")).toHaveCount(64); await expect(differences).toContainText("/remote/tree/changed-0");
+  await treeRecoveries(page).getByRole("button", { name: "下一页目录明细", exact: true }).click();
+  await expect(differences.getByRole("listitem")).toHaveCount(64); await expect(differences).toContainText("/remote/tree/changed-64"); await expect(differences).not.toContainText("/remote/tree/changed-0");
+  await expect(treeRecoveries(page).getByRole("button", { name: "校验并恢复目录批次", exact: true })).toBeEnabled();
+  expect((await sshCalls(page, "sftp_recover_batch")).at(-1)!.args).toEqual({ jobId: id, recoveryId: treeOriginal.id });
+  expect(await page.evaluate(() => { const state = (window as any).__recoveryTest; return [state.acceptedTreeAttempts, state.treeWrites, state.treeRecords[0].retired]; })).toEqual([0, 0, false]);
+});
+test("unsealed directory plans explicitly rescan and picker cancellation leaves the original chain", async ({ page }) => {
+  await seed(page, [], [{ ...treeOriginal, sealed: false, phase: "baseline" }]); await connect(page);
+  await page.evaluate(() => { (window as any).__recoveryTest.treeMode = "cancel"; });
+  await openRecoveries(page); await treeRecoveries(page).getByRole("button", { name: "重新扫描并建立基线", exact: true }).click();
+  const modal = page.getByRole("dialog", { name: "确认重新扫描并建立基线", exact: true });
+  await expect(modal).toContainText("不能延续旧目录扫描游标"); await selectTreeCurrent(page, modal);
+  await modal.getByRole("checkbox", { name: "我确认重新扫描原目录并建立新的完整基线", exact: true }).check();
+  await modal.getByRole("button", { name: "选择原目录并重新扫描", exact: true }).click();
+  await expect(modal).toHaveCount(0); await expect(treeRecoveries(page).getByRole("button", { name: "重新扫描并建立基线", exact: true })).toBeEnabled();
+  expect(await page.evaluate(() => { const state = (window as any).__recoveryTest; return [state.acceptedTreeAttempts, state.treeRecords[0].retired]; })).toEqual([0, false]);
+});
+test("uncertain directory chains only allow read or abandonment and preserve old objects", async ({ page }) => {
+  await seed(page, [], [{ ...treeOriginal, state: "uncertain", phase: "publishIntent", uncertainPath: "/remote/tree/final" }]); await openRecoveries(page);
+  await expect(treeRecoveries(page).getByRole("button", { name: "校验并恢复目录批次", exact: true })).toHaveCount(0);
+  await expect(treeRecoveries(page)).toContainText("人工核实不能恢复原链资格");
+  await treeRecoveries(page).getByRole("button", { name: "放弃目录恢复资格", exact: true }).click();
+  const modal = page.getByRole("dialog", { name: "确认放弃目录恢复资格", exact: true });
+  await expect(modal).toContainText("保留旧临时文件、已发布文件及已创建目录");
+  await modal.getByRole("checkbox", { name: "我确认放弃目录恢复资格并保留旧对象", exact: true }).check();
+  await modal.getByRole("button", { name: "确认放弃目录恢复资格", exact: true }).click();
+  await expect(modal).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__recoveryTest.treeRecords[0])).toMatchObject({ state: "uncertain", phase: "publishIntent", retired: true, residual: treeOriginal.residual });
+  expect(await sshCalls(page, "tool_start")).toHaveLength(0); expect(await sshCalls(page, "sftp_recover_batch")).toHaveLength(0);
+});
+test("live directory pause retains its slot, disables ordinary queue pause, and continues through preflight", async ({ page }) => {
+  await seed(page); const id = await connect(page);
+  await page.evaluate(() => { (window as any).__recoveryTest.batch = { id: "live-tree", name: "tree", direction: "upload", state: "transferring", version: 1, totalItems: 2, completed: 0, skipped: 0, failed: 0, bytes: 512, totalBytes: 4096, currentPath: "/remote/tree/file", message: "", uncertainPath: null, residual: null, verified: false, recoverable: true, pauseState: "running", phase: "transferring", sealed: true, recoveryId: "tree-recovery" }; });
+  await files(page).getByRole("button", { name: "暂停目录批次", exact: true }).click();
+  await expect(files(page).getByRole("button", { name: "目录批次正在暂停", exact: true })).toBeDisabled();
+  await page.evaluate(() => { const batch = (window as any).__recoveryTest.batch; batch.state = "paused"; batch.pauseState = "paused"; batch.version++; });
+  await expect(files(page)).toContainText("目录批次已安全暂停");
+  await expect(files(page).getByRole("button", { name: "上传目录", exact: true })).toBeDisabled();
+  await expect(files(page).getByRole("button", { name: "暂停普通文件队列", exact: true })).toBeDisabled();
+  const slot = await page.evaluate(async () => {
+    const modulePath = "/src/sftp-files.ts", { sftpBatchActive, sftpBatchUsesSlot } = await import(modulePath);
+    const batch = (window as any).__recoveryTest.batch;
+    return [sftpBatchActive(batch), sftpBatchUsesSlot({ batchStarting: false, batch, previousBatch: null }), sftpBatchActive({ ...batch, state: "interrupted" }), sftpBatchActive({ ...batch, recoverable: false })];
+  });
+  expect(slot).toEqual([true, true, false, false]);
+  await files(page).getByRole("button", { name: "校验并继续目录批次", exact: true }).click();
+  await expect(files(page)).toContainText("整批只读预检");
+  expect((await sshCalls(page, "sftp_pause_batch")).map(call => call.args)).toEqual([{ jobId: id, batchId: "live-tree", paused: true }, { jobId: id, batchId: "live-tree", paused: false }]);
+  expect(await sshCalls(page, "sftp_pause")).toHaveLength(0);
 });

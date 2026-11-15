@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
-import type { SftpConnection } from "../src/sftp-files.ts";
+import type { SftpBatch, SftpConnection } from "../src/sftp-files.ts";
 import type { LinuxMonitorSnapshot } from "../src/linux-monitor-runtime.ts";
 
 // The application uses Bundler resolution. Resolve its extensionless relative
@@ -43,4 +43,43 @@ test("background overview retains the connection quota and distinguishes pausing
     assert.equal(value.status, "已连接");
   }
   assert.doesNotMatch(summary(connection()).summary, /正在暂停|已暂停/u);
+});
+
+const batch = (overrides: Partial<SftpBatch> = {}): SftpBatch => ({
+  id: "tree", name: "tree", direction: "upload", state: "queued", version: 1, totalItems: 5, completed: 1, skipped: 0, failed: 0,
+  bytes: 256, totalBytes: 4096, currentPath: null, message: "", uncertainPath: null, residual: null, verified: false,
+  recoverable: true, pauseState: "running", phase: "transferring", sealed: true, recoveryId: "tree-recovery", ...overrides,
+});
+test("background directory summaries use baseline and preflight phases while retaining wire state compatibility", () => {
+  for (const [state, phase, text] of [["scanning", "baseline", "正在建立完整基线"], ["queued", "preflight", "正在整批校验"],
+    ["baselining", "", "正在建立完整基线"], ["preflighting", "", "正在整批校验"]] as const) {
+    const value = summary(connection({ batch: batch({ state, phase }) }));
+    assert.equal(value.active, true);
+    assert.match(value.summary, new RegExp(`目录批次${text}`, "u"));
+    assert.doesNotMatch(value.summary, /undefined|目录批次排队/u);
+  }
+});
+test("background directory summaries distinguish retained safe pause, pausing and interrupted recovery", () => {
+  const paused = summary(connection({ batch: batch({ state: "paused", pauseState: "paused", phase: "preflight" }) }));
+  assert.equal(paused.active, true);
+  assert.match(paused.summary, /已安全暂停（仍占批次槽） · 阶段：整批校验/u);
+  const pausing = summary(connection({ batch: batch({ pauseState: "pausing", phase: "baseline" }) }));
+  assert.match(pausing.summary, /目录批次正在暂停 · 阶段：建立完整基线/u);
+  assert.doesNotMatch(pausing.summary, /已安全暂停/u);
+  const stopped = connection({ batch: batch({ state: "interrupted", phase: "preflight" }) });
+  stopped.job = { ...stopped.job!, status: "finished" };
+  const interrupted = summary(stopped);
+  assert.equal(interrupted.active, false);
+  assert.equal(interrupted.attention, true);
+  assert.match(interrupted.summary, /目录批次已中断/u);
+  assert.doesNotMatch(interrupted.summary, /正在整批校验/u);
+  assert.match(summary(connection({ batch: batch({ state: "paused", recoverable: false }) })).summary, /目录批次已中断/u);
+});
+test("terminal directory errors never report an old hash phase as ongoing work", () => {
+  const failed = summary(connection({ batch: batch({ state: "failed", phase: "baseline" }) }));
+  assert.match(failed.summary, /目录批次失败/u);
+  assert.doesNotMatch(failed.summary, /正在建立/u);
+  const blocked = summary(connection({ batch: batch({ state: "paused", pauseState: "paused", phase: "blocked" }) }));
+  assert.equal(blocked.attention, true);
+  assert.match(blocked.summary, /整批校验存在差异/u);
 });

@@ -13,9 +13,10 @@ export interface SftpTask { id: string; name: string; path: string; direction: "
 export interface SftpOperation { requestId: string; path: string; outcome: string; message: string }
 export interface SftpBatch {
   id: string; name: string; direction: "upload" | "download";
-  state: "scanning" | "queued" | "transferring" | "completed" | "partial" | "cancelled" | "paused" | "failed" | "uncertain";
+  state: "scanning" | "baselining" | "preflighting" | "queued" | "transferring" | "completed" | "partial" | "cancelled" | "paused" | "interrupted" | "failed" | "uncertain";
   version: number; totalItems: number; completed: number; skipped: number; failed: number; bytes: number; totalBytes: number | null;
   currentPath: string | null; message: string; uncertainPath: string | null; residual: string | null; verified: boolean;
+  recoverable: boolean; pauseState: SftpPauseState; phase: string; sealed: boolean; recoveryId: string | null;
 }
 export interface SftpBatchEntry { index: number; path: string; kind: string; state: string; bytes: number; total: number | null; message: string; residual: string | null }
 export interface SftpBatchPage { batchId: string; version: number; entries: readonly SftpBatchEntry[]; next: number | null }
@@ -36,7 +37,7 @@ type Mutation = { type: "mkdir" | "remove"; path: string } | { type: "rename"; p
 export function sftpActive(value?: SftpConnection): boolean { return !!value && (value.finalizing || (value.job ? value.job.status !== "finished" : !value.error)); }
 export function sftpConnected(value?: SftpConnection): boolean { return !!value?.ready && value.job?.status === "running"; }
 export function sftpTaskActive(task: SftpTask): boolean { return ["queued", "verifying", "transferring", "completing", "paused"].includes(task.state); }
-export function sftpBatchActive(batch?: SftpBatch | null): boolean { return !!batch && ["scanning", "queued", "transferring"].includes(batch.state); }
+export function sftpBatchActive(batch?: SftpBatch | null): boolean { return !!batch && (["scanning", "baselining", "preflighting", "queued", "transferring"].includes(batch.state) || batch.state === "paused" && batch.recoverable); }
 export function sftpBatchUnverified(batch?: SftpBatch | null): boolean { return batch?.state === "uncertain" && !batch.verified; }
 export function sftpBatchUsesSlot(connection: SftpConnection): boolean { return connection.batchStarting || sftpBatchActive(connection.batch) || sftpBatchUnverified(connection.batch) || sftpBatchUnverified(connection.previousBatch); }
 export function remoteJoin(directory: string, name: string): string {
@@ -133,11 +134,22 @@ export class SftpFilesManager {
   async recover(jobId: string, recoveryId: string, restart: boolean, overwrite = false, overwriteTarget: string | null = null): Promise<void> {
     this.connected(jobId); await invoke("sftp_recover", { jobId, recoveryId, restart, overwrite, overwriteTarget });
   }
-  async uploadDirectories(jobId: string, directory: string): Promise<void> {
-    await this.startBatch(jobId, () => invoke("sftp_upload_directories", { jobId, directory }));
+  async uploadDirectories(jobId: string, directory: string, recoverable = true): Promise<void> {
+    await this.startBatch(jobId, () => invoke("sftp_upload_directories", { jobId, directory, recoverable }));
   }
-  async downloadTree(jobId: string, paths: string[]): Promise<void> {
-    await this.startBatch(jobId, () => invoke("sftp_download_tree", { jobId, paths }));
+  async downloadTree(jobId: string, paths: string[], recoverable = true): Promise<void> {
+    await this.startBatch(jobId, () => invoke("sftp_download_tree", { jobId, paths, recoverable }));
+  }
+  async recoverBatch(jobId: string, recoveryId: string): Promise<void> {
+    await this.startBatch(jobId, () => invoke("sftp_recover_batch", { jobId, recoveryId }));
+  }
+  async pauseBatch(jobId: string, batchId: string, paused: boolean): Promise<void> {
+    const attempt = this.connected(jobId);
+    if (attempt.view.batch?.id !== batchId || !sftpBatchActive(attempt.view.batch)) throw new Error("目录批次已变化或已结束，请核实最新状态。");
+    if (!attempt.view.batch.recoverable) throw new Error("此目录批次仅支持本次传输，不支持安全暂停及恢复。");
+    if (attempt.view.batch.pauseState === "pausing") throw new Error("目录批次正在等待回执及保存检查点，请稍候。");
+    await invoke("sftp_pause_batch", { jobId, batchId, paused });
+    await this.pullBatch(attempt, false);
   }
   async cancelBatch(jobId: string, batchId: string): Promise<void> {
     const attempt = this.connected(jobId);
@@ -271,7 +283,9 @@ export class SftpFilesManager {
       if (batch) {
         const counters = [batch.version, batch.totalItems, batch.completed, batch.skipped, batch.failed, batch.bytes];
         if (!batch.id || typeof batch.name !== "string" || !["upload", "download"].includes(batch.direction) ||
-          !["scanning", "queued", "transferring", "completed", "partial", "cancelled", "paused", "failed", "uncertain"].includes(batch.state) ||
+          !["scanning", "baselining", "preflighting", "queued", "transferring", "completed", "partial", "cancelled", "paused", "interrupted", "failed", "uncertain"].includes(batch.state) ||
+          typeof batch.recoverable !== "boolean" || !["running", "pausing", "paused"].includes(batch.pauseState) || typeof batch.phase !== "string" || typeof batch.sealed !== "boolean" ||
+          batch.recoveryId !== null && typeof batch.recoveryId !== "string" ||
           counters.some(value => !Number.isSafeInteger(value) || value < 0) || batch.totalItems > 20_000 ||
           batch.totalBytes !== null && (!Number.isSafeInteger(batch.totalBytes) || batch.totalBytes < 0) || typeof batch.message !== "string" ||
           [batch.currentPath, batch.uncertainPath, batch.residual].some(value => value !== null && typeof value !== "string")) throw new Error("目录批次摘要无效或超过有界范围。");

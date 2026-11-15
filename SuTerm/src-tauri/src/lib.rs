@@ -6,6 +6,7 @@ mod sftp_files;
 mod sftp_local;
 mod sftp_journal;
 mod sftp_resume;
+mod sftp_tree_resume;
 mod tool_jobs;
 pub use tool_jobs::askpass_mode as tool_askpass_mode;
 
@@ -103,6 +104,11 @@ pub fn run() {
             sftp_files::tree::sftp_batch_entries,
             sftp_files::tree::sftp_cancel_batch,
             sftp_files::tree::sftp_acknowledge_batch,
+            sftp_files::tree::recovery::sftp_pause_batch,
+            sftp_files::tree::recovery::sftp_tree_recoveries,
+            sftp_files::tree::recovery::sftp_tree_recovery_entries,
+            sftp_files::tree::recovery::sftp_tree_recovery_abandon,
+            sftp_files::tree::recovery::sftp_recover_batch,
         ])
         .build(tauri::generate_context!())
         .expect("Failed to build SuTerm");

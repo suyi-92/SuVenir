@@ -25,7 +25,7 @@ pub fn linked(meta: &Metadata) -> bool {
     }
     meta.file_type().is_symlink()
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Stamp {
     id: (u64, u64),
     size: u64,
@@ -42,6 +42,9 @@ impl Stamp {
     pub fn size(&self) -> u64 {
         self.size
     }
+    pub fn identity(&self) -> (u64, u64) {
+        self.id
+    }
     pub fn matches(&self, meta: &Metadata) -> bool {
         !linked(meta) && self == &Self::of(meta)
     }
@@ -56,6 +59,23 @@ pub struct Parent {
     _ancestors: Vec<Dir>,
 }
 impl Grant {
+    pub fn identity(&self) -> io::Result<(u64, u64)> {
+        let meta = self.root.dir_metadata()?;
+        Ok((MetadataExt::dev(&meta), MetadataExt::ino(&meta)))
+    }
+    pub fn verify_directory(&self, relative: &str, expected: Option<(u64, u64)>) -> io::Result<()> {
+        let parent = self.directory(relative)?;
+        let meta = parent.dir.dir_metadata()?;
+        let id = (MetadataExt::dev(&meta), MetadataExt::ino(&meta));
+        if expected.is_some_and(|value| value != id) {
+            return Err(denied("目录父链身份已改变，请核实原目录"));
+        }
+        self.identities
+            .lock()
+            .map_err(|_| denied("目录授权失效"))?
+            .insert(relative.into(), id);
+        Ok(())
+    }
     pub fn open(path: PathBuf) -> io::Result<Self> {
         #[cfg(windows)]
         let (root, label) = {
@@ -182,23 +202,35 @@ impl Grant {
         relative: &str,
         record: impl FnOnce(&str) -> io::Result<()>,
     ) -> io::Result<()> {
-        let (parent, name) = self.parent(relative)?;
+        self.create_directory_recorded_status(relative, record)
+            .map_err(|(error, _)| error)
+    }
+    /// The boolean is evidence that this call did not create a directory.
+    pub fn create_directory_recorded_status(
+        &self,
+        relative: &str,
+        record: impl FnOnce(&str) -> io::Result<()>,
+    ) -> Result<(), (io::Error, bool)> {
+        let (parent, name) = self.parent(relative).map_err(|e| (e, true))?;
         match parent.dir.symlink_metadata(&name) {
-            Ok(meta) if linked(&meta) => return Err(denied("目标父链包含链接或重解析点")),
+            Ok(meta) if linked(&meta) => return Err((denied("目标父链包含链接或重解析点"), true)),
             Ok(meta) if !meta.is_dir() => {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    "目录目标已被其他类型占用",
+                return Err((
+                    io::Error::new(io::ErrorKind::AlreadyExists, "目录目标已被其他类型占用"),
+                    true,
                 ))
             }
-            Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                record(&self.label.join(relative).display().to_string())?;
-                parent.dir.create_dir(&name)?;
+            Ok(_) => {
+                self.directory(relative).map_err(|e| (e, true))?;
+                return Ok(());
             }
-            Err(e) => return Err(e),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                record(&self.label.join(relative).display().to_string()).map_err(|e| (e, true))?;
+                parent.dir.create_dir(&name).map_err(|e| (e, true))?;
+            }
+            Err(e) => return Err((e, true)),
         }
-        self.directory(relative)?;
+        self.directory(relative).map_err(|e| (e, false))?;
         Ok(())
     }
     pub fn file(&self, relative: &str, expected: &Stamp) -> io::Result<File> {
@@ -404,6 +436,12 @@ impl OrdinaryTemporary {
     }
 }
 impl Temporary {
+    /// Release handles without deleting the object. Saved labels grant no access.
+    pub fn keep(mut self) -> String {
+        let residual = self.residual();
+        self.part = None;
+        residual
+    }
     pub fn publish(&mut self) -> io::Result<()> {
         #[cfg(windows)]
         rename_owned(&self.owned, &self.parent.dir, &self.name)?;

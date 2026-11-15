@@ -3,6 +3,9 @@
 use super::*;
 use crate::sftp_local::{self as local, Grant, Stamp};
 use serde::Serialize;
+#[path = "sftp_tree_recovery.rs"]
+pub(crate) mod recovery;
+use crate::sftp_tree_resume as saved;
 
 pub(super) const ITEM_LIMIT: usize = 20_000;
 const DEPTH_LIMIT: usize = 64;
@@ -28,6 +31,11 @@ pub struct View {
     pub message: String,
     pub uncertain_path: Option<String>,
     pub residual: Option<String>,
+    pub recoverable: bool,
+    pub pause_state: String,
+    pub phase: String,
+    pub sealed: bool,
+    pub recovery_id: Option<String>,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,6 +63,9 @@ pub struct Page {
 }
 pub(super) fn active(state: &str) -> bool {
     matches!(state, "scanning" | "queued" | "transferring")
+}
+pub(super) fn retained(view: &View) -> bool {
+    active(&view.state) || view.recoverable && view.state == "paused"
 }
 pub(super) fn status(control: &Control) -> Option<View> {
     control
@@ -95,6 +106,7 @@ pub(super) fn page(control: &Control, id: &str, cursor: usize) -> Result<Page, S
 #[derive(Clone)]
 enum Source {
     Local(Stamp),
+    LocalDirectory(Stamp),
     Remote {
         size: Option<u64>,
         modified: Option<u32>,
@@ -103,6 +115,7 @@ enum Source {
     Other,
 }
 struct Root {
+    id: String,
     grant: Arc<Grant>,
     remote: String,
     relative: String,
@@ -115,6 +128,7 @@ struct Node {
     parent: Option<usize>,
     depth: usize,
     source: Source,
+    local_stamp: Option<Stamp>,
 }
 enum Scanning {
     Local {
@@ -146,6 +160,19 @@ pub(super) struct Batch {
     journal: Option<crate::sftp_journal::Ticket>,
     context: Option<crate::sftp_journal::Context>,
     journal_error: Option<String>,
+    recoverable: bool,
+    session: Option<Arc<Mutex<saved::Session>>>,
+    sha256: Vec<Option<String>>,
+    verification: Option<recovery::Verification>,
+    checks: VecDeque<recovery::Check>,
+    baseline_next: usize,
+    resume_phase: String,
+    reconnecting: bool,
+    differences: Vec<saved::Difference>,
+    #[cfg(test)]
+    ack_failure: Option<String>,
+    cancel_token: Arc<AtomicBool>,
+    writer_cancellation: Option<saved::Cancellation>,
 }
 fn brief(mut value: String) -> String {
     if value.len() > 512 {
@@ -162,6 +189,15 @@ fn security(message: &str) -> bool {
         || message.contains("重解析")
         || message.contains("授权")
         || message.contains("安全阻断")
+        || message.contains("可靠记录")
+        || message.contains("目录恢复资料")
+}
+fn recovery_security(message: &str) -> bool {
+    security(message)
+        || message.contains("安全恢复")
+        || message.contains("SHA-256")
+            && (message.contains("不一致") || message.contains("改变") || message.contains("变化"))
+        || message.contains("源文件") && message.contains("改变")
 }
 impl Batch {
     fn new(roots: Vec<Root>, upload: bool) -> Self {
@@ -190,6 +226,11 @@ impl Batch {
                     message: "正在扫描；扫描完成前不写入目标".into(),
                     uncertain_path: None,
                     residual: None,
+                    recoverable: false,
+                    pause_state: "running".into(),
+                    phase: "scanning".into(),
+                    sealed: false,
+                    recovery_id: None,
                 },
                 entries: Vec::new(),
             })),
@@ -206,6 +247,19 @@ impl Batch {
             journal: None,
             context: None,
             journal_error: None,
+            recoverable: false,
+            session: None,
+            sha256: Vec::new(),
+            verification: None,
+            checks: VecDeque::new(),
+            baseline_next: 0,
+            resume_phase: "scanning".into(),
+            reconnecting: false,
+            differences: Vec::new(),
+            #[cfg(test)]
+            ack_failure: None,
+            cancel_token: Arc::new(AtomicBool::new(false)),
+            writer_cancellation: None,
         }
     }
     pub fn upload(paths: Vec<PathBuf>, directory: String) -> Result<Self, String> {
@@ -224,6 +278,7 @@ impl Batch {
                 return Err("所选根目录同名，请分批传输".into());
             }
             roots.push(Root {
+                id: unique(),
                 grant: Arc::new(Grant::open(path).map_err(|e| e.to_string())?),
                 remote,
                 relative: String::new(),
@@ -252,6 +307,7 @@ impl Batch {
                 return Err("不能重复选择同一条目".into());
             }
             roots.push(Root {
+                id: unique(),
                 grant: grant.clone(),
                 remote,
                 relative,
@@ -263,15 +319,20 @@ impl Batch {
         self.shared.lock().unwrap().view.state.clone()
     }
     pub(super) fn stop(&mut self, state: &str, message: String, path: Option<String>) {
-        if message.contains("可靠记录") {
+        if message.contains("可靠记录") && !saved::wait_cancelled(&message) {
             self.journal_error = Some(message.clone());
         }
         let mut snapshot = self.shared.lock().unwrap();
-        snapshot.view.state = state.into();
-        snapshot.view.message = brief(message);
+        let sticky_uncertain = snapshot.view.state == "uncertain" && state != "uncertain";
+        if sticky_uncertain {
+            snapshot.view.message = brief(format!("{}；{}", snapshot.view.message, message));
+        } else {
+            snapshot.view.state = state.into();
+            snapshot.view.message = brief(message);
+        }
         snapshot.view.current_path = None;
         if state == "uncertain" {
-            snapshot.view.uncertain_path = path;
+            snapshot.view.uncertain_path = snapshot.view.uncertain_path.clone().or(path);
         }
         for entry in &mut snapshot.entries {
             if matches!(
@@ -291,6 +352,7 @@ impl Batch {
         self.sync_journal();
     }
     fn sync_journal(&mut self) {
+        self.save_state();
         let v = self.shared.lock().unwrap().view.clone();
         if let Some(ticket) = self.journal.as_mut() {
             if let Err(e) = ticket.summary(
@@ -356,6 +418,7 @@ impl Batch {
             roots,
         )?;
         self.journal = Some(ticket);
+        self.initialize_recovery(&context)?;
         self.context = Some(context);
         Ok(())
     }
@@ -400,7 +463,8 @@ impl Batch {
         }
     }
     pub fn protects(&self, path: &str) -> bool {
-        active(&self.state()) && self.roots.iter().any(|root| overlaps(path, &root.remote))
+        retained(&self.shared.lock().unwrap().view)
+            && self.roots.iter().any(|root| overlaps(path, &root.remote))
     }
     pub(super) fn conflicts(&self, path: &str) -> bool {
         self.roots.iter().any(|root| overlaps(path, &root.remote))
@@ -458,6 +522,11 @@ impl Batch {
             Source::Remote { size, .. } => *size,
             _ => None,
         };
+        let local_stamp = match &source {
+            Source::Local(stamp) | Source::LocalDirectory(stamp) => Some(stamp.clone()),
+            _ => None,
+        };
+        self.sha256.push(None);
         self.nodes.push(Node {
             root,
             remote: remote.clone(),
@@ -466,6 +535,7 @@ impl Batch {
             parent,
             depth,
             source,
+            local_stamp,
         });
         if state == "scanned" && kind == "directory" {
             self.directories.push_back(index);
@@ -518,7 +588,7 @@ impl Batch {
                             (parent.is_none()).then(|| "所选根是链接，已拒绝".into()),
                         )
                     } else if meta.is_dir() {
-                        ("directory", Source::Directory, None)
+                        ("directory", Source::LocalDirectory(Stamp::of(&meta)), None)
                     } else if meta.is_file() {
                         ("file", Source::Local(Stamp::of(&meta)), None)
                     } else {
@@ -654,7 +724,18 @@ impl Batch {
         } else {
             let mut s = self.shared.lock().unwrap();
             s.view.state = "queued".into();
-            s.view.message = "扫描完成；同名目录合并，同名文件跳过".into();
+            s.view.phase = if self.recoverable {
+                "baseline"
+            } else {
+                "transferring"
+            }
+            .into();
+            s.view.message = if self.recoverable {
+                "扫描完成；正在为原清单全部可执行源建立完整 SHA-256 基线，封存前不写目标"
+            } else {
+                "扫描完成；同名目录合并，同名文件跳过；本批次不支持恢复"
+            }
+            .into();
             s.view.version += 1;
         }
         Ok(())
@@ -787,8 +868,74 @@ impl Batch {
         bytes: u64,
         residual: Option<String>,
     ) {
-        if message.contains("可靠记录") {
+        let mut state = state.to_string();
+        let mut message = brief(message);
+        if message.contains("可靠记录") && !saved::wait_cancelled(&message) {
             self.journal_error = Some(message.clone());
+        }
+        let sealed = self.shared.lock().unwrap().view.sealed;
+        if let Some(session) = self.session.as_ref().filter(|_| sealed) {
+            let identity =
+                if state == "completed" && !self.upload && self.nodes[index].kind == "directory" {
+                    self.roots[self.nodes[index].root]
+                        .grant
+                        .metadata(&self.nodes[index].relative)
+                        .and_then(|meta| {
+                            if meta.is_dir() && !local::linked(&meta) {
+                                Ok(Stamp::of(&meta).identity())
+                            } else {
+                                Err(std::io::Error::other(
+                                    "completed target directory identity unavailable",
+                                ))
+                            }
+                        })
+                        .map(Some)
+                        .map_err(|e| e.to_string())
+                } else {
+                    Ok(None)
+                };
+            #[cfg(test)]
+            if state == "completed"
+                && self.ack_failure.as_deref() == Some(self.nodes[index].kind.as_str())
+            {
+                session.lock().unwrap().inject_failure("head");
+                self.ack_failure = None;
+            }
+            let persisted = session
+                .lock()
+                .map_err(|_| "directory recovery state unavailable".to_string())
+                .and_then(|mut session| {
+                    if session.record.terminal() || session.record.state == "uncertain" {
+                        return Ok(());
+                    }
+                    session.node(
+                        index,
+                        saved::Progress {
+                            state: state.clone(),
+                            bytes,
+                            message: message.clone(),
+                            residual: residual.clone(),
+                            identity: identity?,
+                        },
+                    )
+                });
+            if let Err(error) = persisted {
+                if !saved::wait_cancelled(&error) {
+                    self.journal_error = Some(error.clone());
+                }
+                let pending_intent = session.lock().ok().is_some_and(|s| {
+                    s.checkpoint.as_ref().is_some_and(|cp| {
+                        cp.index == index
+                            && matches!(cp.phase.as_str(), "publishing" | "mkdirIntent")
+                    })
+                });
+                if state == "completed" || pending_intent {
+                    state = "uncertain".into();
+                    message = brief(format!(
+                        "目标操作完成确认未能可靠保存，原链待人工核实：{error}"
+                    ));
+                }
+            }
         }
         let mut snapshot = self.shared.lock().unwrap();
         let old = snapshot.entries[index].state.clone();
@@ -809,12 +956,17 @@ impl Batch {
             .saturating_sub(old_bytes)
             .saturating_add(bytes);
         let entry = &mut snapshot.entries[index];
-        entry.state = state.into();
-        entry.message = brief(message);
+        entry.state = state.clone();
+        entry.message = message.clone();
         entry.bytes = bytes;
         entry.residual = residual.clone();
         if residual.is_some() {
             snapshot.view.residual = residual;
+        }
+        if state == "uncertain" {
+            snapshot.view.state = "uncertain".into();
+            snapshot.view.uncertain_path = Some(self.target_path(index));
+            snapshot.view.message = message;
         }
         snapshot.view.version += 1;
         drop(snapshot);
@@ -838,6 +990,7 @@ impl Batch {
             }
             .into();
             snapshot.view.current_path = None;
+            snapshot.view.phase = "terminal".into();
             snapshot.view.message = "批次结束；已完成项目及目录予以保留".into();
             snapshot.view.version += 1;
             drop(snapshot);
@@ -871,6 +1024,7 @@ impl Batch {
             s.view.version += 1;
         }
         let mut mutation_sent = false;
+        let mut mkdir_rejected = false;
         let mut directory_ticket = None;
         let result = (|| -> Result<Option<Task>, String> {
             remote_parents(protocol, &node.remote)?;
@@ -906,8 +1060,16 @@ impl Batch {
                             if control.batch_cancelled.load(Ordering::Acquire) {
                                 return Err("批次已取消，目录未修改".into());
                             }
+                            self.directory_intent(index)?;
+                            ensure_modification_allowed(job, control)?;
+                            if control.batch_cancelled.load(Ordering::Acquire) {
+                                return Err(saved::WAIT_CANCELLED.into());
+                            }
                             mutation_sent = true;
-                            protocol.mkdir(&node.remote)?;
+                            if let Err(error) = protocol.mkdir(&node.remote) {
+                                mkdir_rejected = !protocol.broken;
+                                return Err(error);
+                            }
                         }
                     }
                 } else {
@@ -915,9 +1077,10 @@ impl Batch {
                     if protocol::kind(&attrs) != "directory" {
                         return Err("安全阻断：源目录类型已改变".into());
                     }
-                    self.roots[node.root]
+                    let mut local_intent = false;
+                    let local_result = self.roots[node.root]
                         .grant
-                        .create_directory_recorded(&node.relative, |candidate| {
+                        .create_directory_recorded_status(&node.relative, |candidate| {
                             let mut t = self
                                 .context
                                 .as_ref()
@@ -938,9 +1101,20 @@ impl Batch {
                             if control.batch_cancelled.load(Ordering::Acquire) {
                                 return Err(std::io::Error::other("批次已取消，目录未修改"));
                             }
+                            self.directory_intent(index)
+                                .map_err(std::io::Error::other)?;
+                            local_intent = true;
+                            ensure_modification_allowed(job, control)
+                                .map_err(std::io::Error::other)?;
+                            if control.batch_cancelled.load(Ordering::Acquire) {
+                                return Err(std::io::Error::other(saved::WAIT_CANCELLED));
+                            }
                             Ok(())
-                        })
-                        .map_err(|e| e.to_string())?;
+                        });
+                    if let Err((error, no_creation)) = local_result {
+                        mkdir_rejected = local_intent && no_creation;
+                        return Err(error.to_string());
+                    }
                 }
                 return Ok(None);
             }
@@ -995,6 +1169,8 @@ impl Batch {
             );
             task.batch = Some(index);
             task.batch_id = Some(self.shared.lock().unwrap().view.id.clone());
+            self.prepare_task(&mut task, index)
+                .map_err(|e| format!("安全恢复检查点不可用：{e}"))?;
             task.start_journal(self.context.as_ref().ok_or("可靠记录缺失")?)?;
             Ok(Some(task))
         })();
@@ -1032,19 +1208,45 @@ impl Batch {
                     let uncertain = mutation_sent;
                     self.result(
                         index,
-                        if uncertain { "uncertain" } else { "failed" },
+                        if uncertain {
+                            "uncertain"
+                        } else if self.recoverable {
+                            "interrupted"
+                        } else {
+                            "failed"
+                        },
                         message.clone(),
                         0,
                         None,
                     );
                     self.stop(
-                        if uncertain { "uncertain" } else { "paused" },
+                        if uncertain {
+                            "uncertain"
+                        } else if self.recoverable {
+                            "interrupted"
+                        } else {
+                            "paused"
+                        },
                         message,
-                        Some(self.nodes[index].remote.clone()),
+                        Some(self.target_path(index)),
                     );
                     return Ok(None);
                 }
-                if security(&message) {
+                if self.recoverable && (job.cancelled() || !control.alive.load(Ordering::Acquire)) {
+                    return Err(message);
+                }
+                if saved::wait_cancelled(&message) {
+                    return Err(message);
+                }
+                if mkdir_rejected {
+                    if let Some(session) = &self.session {
+                        session
+                            .lock()
+                            .map_err(|_| "directory recovery state unavailable")?
+                            .mkdir_rejected(index, &brief(message.clone()))?;
+                    }
+                }
+                if security(&message) || self.recoverable && recovery_security(&message) {
                     return Err(message);
                 }
                 let state = if message.starts_with("跳过：")
@@ -1085,9 +1287,37 @@ impl Batch {
             task.view.residual.clone(),
         );
         if task.view.state == "uncertain" {
-            self.stop("uncertain", task.view.message, Some(task.view.path));
-        } else if security(&task.view.message) {
-            self.stop("failed", task.view.message, None);
+            self.stop(
+                "uncertain",
+                task.view.message,
+                Some(self.target_path(index)),
+            );
+        } else if task.view.state == "interrupted" {
+            self.stop("interrupted", task.view.message, None);
+        } else if let Some(error) = self.journal_error.clone() {
+            // Publish the compatible stop state immediately: the actor may
+            // observe this result before its next tree_step journal check.
+            self.stop(
+                if self.recoverable {
+                    "interrupted"
+                } else {
+                    "paused"
+                },
+                error,
+                None,
+            );
+        } else if security(&task.view.message)
+            || self.recoverable && recovery_security(&task.view.message)
+        {
+            self.stop(
+                if self.recoverable {
+                    "interrupted"
+                } else {
+                    "failed"
+                },
+                task.view.message,
+                None,
+            );
         }
     }
     fn close_scan(&mut self, protocol: &mut Protocol<File, File>) {
@@ -1149,76 +1379,164 @@ impl Actor<'_> {
         let Some(mut batch) = self.tree.take() else {
             return;
         };
-        let state = batch.state();
-        if !active(&state) {
+        let retained_batch = retained(&batch.shared.lock().unwrap().view);
+        if !retained_batch && !batch.needs_cancel_finish(&self.control) {
             self.control.release_batch(&batch.shared);
             return;
         }
-        if self.control.batch_cancelled.load(Ordering::Acquire) {
-            if let Some(mut file) = self.active.take() {
-                if file.task.batch.is_some() {
-                    file.task.view.state = "cancelled".into();
-                    self.cleanup(&mut file);
-                    batch.finish(file.task);
-                } else {
-                    self.active = Some(file);
+        let result = (|| -> Result<(), String> {
+            if self.control.batch_cancelled.load(Ordering::Acquire) {
+                let mut abandoned_uncertain = None;
+                if let Some(session) = &batch.session {
+                    let mut session = session
+                        .lock()
+                        .map_err(|_| "directory recovery state unavailable")?;
+                    if !session.record.terminal() {
+                        session.abandon()?;
+                    }
+                    if session.record.state == "uncertain" {
+                        abandoned_uncertain = Some(session.record.uncertain_path.clone());
+                    }
                 }
+                if let Some(path) = abandoned_uncertain {
+                    batch.stop(
+                        "uncertain",
+                        "恢复资格已放弃；原操作结果未确定，请人工核实精确目标".into(),
+                        path,
+                    );
+                }
+                if let Some(mut file) = self.active.take() {
+                    if file.task.batch.is_some() {
+                        file.task.view.state = "cancelled".into();
+                        self.cleanup(&mut file);
+                        batch.finish(file.task);
+                    } else {
+                        self.active = Some(file);
+                    }
+                }
+                batch.close_verification(&mut self.protocol)?;
+                batch.close_scan(&mut self.protocol);
+                batch.stop(
+                    "cancelled",
+                    "批次已取消，已完成文件、已创建目录和旧临时文件保留".into(),
+                    None,
+                );
+                return Ok(());
             }
-            batch.close_scan(&mut self.protocol);
-            batch.stop(
-                "cancelled",
-                "批次已取消，已完成文件及已创建目录保留".into(),
-                None,
-            );
-        } else {
-            let result = if state == "scanning" {
-                batch.scan_step(&mut self.protocol).map(|_| None)
+            if self.control.batch_pause.load(Ordering::Acquire) != 0 {
+                if self.control.batch_pause.load(Ordering::Acquire) == 1 {
+                    batch.pause_live(self)?;
+                    self.control.batch_pause.store(2, Ordering::Release);
+                }
+                return Ok(());
+            }
+            if batch.state() == "paused" {
+                batch.continue_live(self)?;
+            }
+            let phase = batch.shared.lock().unwrap().view.phase.clone();
+            let task = if phase == "preflight" {
+                batch.preflight_step(&mut self.protocol)?;
+                None
+            } else if batch.state() == "scanning" {
+                batch.scan_step(&mut self.protocol)?;
+                None
+            } else if phase == "baseline" {
+                batch.baseline_step(&mut self.protocol)?;
+                None
             } else if self.active.is_none() && self.queue.is_empty() {
-                batch.execution_step(&mut self.protocol, self.job, &self.control)
+                batch.execution_step(&mut self.protocol, self.job, &self.control)?
             } else {
-                Ok(None)
+                None
             };
-            match result {
-                Ok(Some(task)) => match self.begin(task) {
+            if let Some(task) = task {
+                match self.begin(task) {
                     Ok(file) => self.active = Some(file),
                     Err((mut task, error)) => {
-                        task.view.state = "failed".into();
-                        task.view.message = error;
+                        task.view.state = if task.tree_recovery.is_some() {
+                            "interrupted"
+                        } else {
+                            "failed"
+                        }
+                        .into();
+                        task.view.message = error.clone();
                         batch.finish(task);
+                        if batch.recoverable {
+                            batch.stop("interrupted", error, None);
+                        }
                     }
-                },
-                Ok(None) => {}
-                Err(message) => {
-                    batch.close_scan(&mut self.protocol);
-                    batch.stop("failed", message, None);
                 }
             }
+            Ok(())
+        })();
+        if batch.state() == "paused" && batch.shared.lock().unwrap().view.phase == "blocked" {
+            self.control.batch_pause.store(2, Ordering::Release);
+        }
+        if let Err(message) = result {
+            if saved::wait_cancelled(&message)
+                && self.control.batch_cancelled.load(Ordering::Acquire)
+                && self.control.alive.load(Ordering::Acquire)
+            {
+                self.tree = Some(batch);
+                return;
+            }
+            let _ = batch.close_verification(&mut self.protocol);
+            batch.close_scan(&mut self.protocol);
+            let intent = batch.pending_intent_target();
+            batch.stop(
+                if intent.is_some() {
+                    "uncertain"
+                } else if batch.recoverable {
+                    "interrupted"
+                } else {
+                    "failed"
+                },
+                message,
+                intent,
+            );
         }
         if let Some(error) = batch.journal_error.clone() {
             self.job.cancel(crate::tool_jobs::EndReason::Failed, &error);
-            batch.stop("paused", error, None);
-        }
-        if self.protocol.broken && active(&batch.state()) {
-            batch.close_scan(&mut self.protocol);
             batch.stop(
-                "paused",
-                "连接已断开；重新选择目录，不会自动恢复".into(),
+                if batch.recoverable {
+                    "interrupted"
+                } else {
+                    "paused"
+                },
+                error,
                 None,
             );
         }
-        if !active(&batch.state()) {
-            self.control.release_batch(&batch.shared);
-        } else {
+        if self.protocol.broken && retained(&batch.shared.lock().unwrap().view) {
+            batch.close_scan(&mut self.protocol);
+            batch.stop(
+                if batch.recoverable {
+                    "interrupted"
+                } else {
+                    "paused"
+                },
+                "连接已断开；请手动重连并重新授权原目录后恢复".into(),
+                None,
+            );
+        }
+        if retained(&batch.shared.lock().unwrap().view) || batch.needs_cancel_finish(&self.control)
+        {
             self.tree = Some(batch);
+        } else {
+            self.control.release_batch(&batch.shared);
         }
     }
     pub(super) fn stop_tree(&mut self) {
         if let Some(mut batch) = self.tree.take() {
+            let _ = batch.close_verification(&mut self.protocol);
             batch.close_scan(&mut self.protocol);
-            if active(&batch.state()) {
+            if retained(&batch.shared.lock().unwrap().view) {
                 batch.stop(
-                    "paused",
-                    "连接已结束；重新选择目录，不会自动恢复".into(),
+                    if batch.recoverable {
+                        "interrupted"
+                    } else {
+                        "paused"
+                    },
+                    "连接已结束；请手动重连并重新授权原目录，不会自动恢复".into(),
                     None,
                 );
             }
@@ -1269,27 +1587,40 @@ impl Control {
             .ok_or("目录批次不存在")?
             .lock()
             .map_err(|_| "批次状态不可用")?;
-        if snapshot.view.id != batch_id || !active(&snapshot.view.state) {
+        if snapshot.view.id != batch_id || !retained(&snapshot.view) {
             return Err("目录批次已变化或结束".into());
         }
         self.batch_cancelled.store(true, Ordering::Release);
+        self.batch_write_cancel
+            .lock()
+            .map_err(|_| "batch cancellation state unavailable")?
+            .store(true, Ordering::Release);
         Ok(())
     }
     pub(super) fn submit_batch(&self, mut batch: Batch) -> Result<(), String> {
         let _lock = self.submission.lock().map_err(|_| "批次提交状态不可用")?;
         self.check()?;
-        if self.pause.load(Ordering::Acquire)!=0 {return Err("普通文件队列已暂停，请先继续后再启动目录批次".into());}
+        if self.pause.load(Ordering::Acquire) != 0 {
+            return Err("普通文件队列已暂停，请先继续后再启动目录批次".into());
+        }
         if self.batch_busy.load(Ordering::Acquire)
-            && status(self).is_none_or(|batch| active(&batch.state))
+            && status(self).is_none_or(|batch| retained(&batch))
         {
             return Err("当前连接已有目录批次，请等待完成或取消".into());
         }
         if status(self).is_some_and(|b| b.state == "uncertain" && !b.verified) {
             return Err("请先人工核实上个目录批次的结果并明确标记已核实".into());
         }
+        self.batch_cancelled.store(false, Ordering::Release);
+        *self
+            .batch_write_cancel
+            .lock()
+            .map_err(|_| "batch cancellation state unavailable")? = batch.cancel_token.clone();
+        batch.bind_control(self)?;
         batch.start_journal(self.journal()?)?;
         self.batch_busy.store(true, Ordering::Release);
         self.batch_cancelled.store(false, Ordering::Release);
+        self.batch_pause.store(0, Ordering::Release);
         let shared = batch.shared.clone();
         let previous = self.batch.lock().unwrap().replace(shared);
         if let Err(error) = self.sender.try_send(Command::Batch(batch)) {
@@ -1318,6 +1649,7 @@ pub async fn sftp_upload_directories(
     state: State<'_, ToolJobs>,
     job_id: String,
     directory: String,
+    recoverable: Option<bool>,
 ) -> Result<(), String> {
     protocol::path(&directory)?;
     let selection = Selecting::new(state.sftp_control(&job_id)?)?;
@@ -1329,7 +1661,9 @@ pub async fn sftp_upload_directories(
             return Ok(());
         };
         selection.0.check()?;
-        selection.0.submit_batch(Batch::upload(paths, directory)?)
+        let mut batch = Batch::upload(paths, directory)?;
+        batch.enable_recovery(recoverable.unwrap_or(true));
+        selection.0.submit_batch(batch)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1339,6 +1673,7 @@ pub async fn sftp_download_tree(
     state: State<'_, ToolJobs>,
     job_id: String,
     paths: Vec<String>,
+    recoverable: Option<bool>,
 ) -> Result<(), String> {
     if paths.is_empty() || paths.len() > 64 {
         return Err("请选择1至64个文件或目录".into());
@@ -1355,9 +1690,9 @@ pub async fn sftp_download_tree(
             return Ok(());
         };
         selection.0.check()?;
-        selection
-            .0
-            .submit_batch(Batch::download(paths, destination)?)
+        let mut batch = Batch::download(paths, destination)?;
+        batch.enable_recovery(recoverable.unwrap_or(true));
+        selection.0.submit_batch(batch)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1418,6 +1753,56 @@ pub fn sftp_acknowledge_batch(
 mod tests {
     use super::*;
     #[test]
+    fn uncertain_view_cannot_be_downgraded_by_generic_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut batch = Batch::download(vec!["/source".into()], dir.path().into()).unwrap();
+        batch.stop(
+            "uncertain",
+            "lost publication ACK".into(),
+            Some("/exact/target".into()),
+        );
+        batch.stop("interrupted", "later storage failure".into(), None);
+        let view = batch.shared.lock().unwrap().view.clone();
+        assert_eq!(view.state, "uncertain");
+        assert_eq!(view.uncertain_path.as_deref(), Some("/exact/target"));
+    }
+    #[test]
+    fn successful_hash_verification_is_not_a_security_failure() {
+        assert!(!security(
+            "正在完整回读临时文件校验 SHA-256；校验成功后才发布目标"
+        ));
+        assert!(!security("完整源 SHA-256 基线已建立"));
+        let changed = "原远端源路径在传输期间内容 SHA-256 已改变，未发布";
+        assert!(!security(changed));
+        assert!(recovery_security(changed));
+        for recoverable in [false, true] {
+            let mut batch = Batch::new(Vec::new(), true);
+            batch.recoverable = recoverable;
+            item(&mut batch, "/file", 0, false).unwrap();
+            let mut task = Task::new(
+                "/file".into(),
+                "download",
+                Local::Invalid("fixture".into()),
+                None,
+            );
+            task.batch = Some(0);
+            task.view.state = "failed".into();
+            task.view.message = changed.into();
+            batch.finish(task);
+            assert_eq!(
+                batch.state(),
+                if recoverable {
+                    "interrupted"
+                } else {
+                    "scanning"
+                }
+            );
+            assert_eq!(batch.shared.lock().unwrap().entries[0].state, "failed");
+        }
+        assert!(recovery_security("完整源 SHA-256 与原清单不一致"));
+        assert!(!security("远端源文件在扫描后已改变"));
+    }
+    #[test]
     fn record_failure_is_fatal_even_when_terminal_retry_succeeds() {
         let mut b = Batch::new(Vec::new(), true);
         item(&mut b, "/file", 0, false).unwrap();
@@ -1432,6 +1817,7 @@ mod tests {
         task.view.message = "SFTP 可靠记录不可用：注入失败".into();
         b.finish(task);
         assert!(b.journal_failure().is_some());
+        assert_eq!(b.state(), "paused");
     }
     #[test]
     fn completed_batch_accepts_replacement_before_late_slot_release() {

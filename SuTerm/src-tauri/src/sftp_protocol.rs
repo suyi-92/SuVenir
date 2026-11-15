@@ -269,6 +269,7 @@ impl<R: Read + Unpin, W: Write> Protocol<R, W> {
         this.flush()?;
         this.extensions =
             tauri::async_runtime::block_on(this.rx.receive_server_hello()).map_err(error)?;
+        this.deadline.request_deadline(false);
         Ok(this)
     }
     fn flush(&mut self) -> Result<(), String> {
@@ -282,6 +283,9 @@ impl<R: Read + Unpin, W: Write> Protocol<R, W> {
         let result = self.flush().and_then(|_| {
             tauri::async_runtime::block_on(self.rx.read_in_one_packet()).map_err(error)
         });
+        // A local hash or durable checkpoint after an acknowledged response is
+        // not a remote request stall. The next receive arms a fresh deadline.
+        self.deadline.request_deadline(false);
         if result.is_err() {
             self.broken = true;
         }
