@@ -12,6 +12,7 @@ import {checkConsistencyConsumer} from './package-consumer-consistency.mjs';
 import {packageCapabilities} from './package-capabilities.mjs';
 import {checkInputFocusConsumer} from './package-consumer-input-focus.mjs';
 import {checkLongSelectConsumer} from './package-consumer-select-long-value.mjs';
+import {checkDialogDismissConsumer} from './package-consumer-dialog-dismiss.mjs';
 const npmCli=process.env.npm_execpath;
 const previewPort=Number(process.env.SUKIT_CONSUMER_PORT??5186);
 if(!Number.isInteger(previewPort)||previewPort<1024||previewPort>65535)throw new Error('SUKIT_CONSUMER_PORT must be an integer from 1024 to 65535.');
@@ -73,7 +74,7 @@ try{
   await write(archive+'.json',meta);archives.push({archive,meta});
  }
  }
- const {capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities=false,logToolbarCapabilities=false,stablePathBusyCapabilities=false,panelFillCapabilities=false,workbenchSizingCapabilities=false,modelessDialogCapabilities=false,inlineCheckboxCapabilities=false,logToneCapabilities=false,inputModalityCapabilities=false,formFocusCapabilities=false,defaultDialogDragCapabilities=false,dialogActivationCapabilities=false,selectLongValueCapabilities=false}=packageCapabilities({suppliedArchive,version:versions[0]});
+ const {capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities=false,logToolbarCapabilities=false,stablePathBusyCapabilities=false,panelFillCapabilities=false,workbenchSizingCapabilities=false,modelessDialogCapabilities=false,inlineCheckboxCapabilities=false,logToneCapabilities=false,inputModalityCapabilities=false,formFocusCapabilities=false,defaultDialogDragCapabilities=false,dialogActivationCapabilities=false,selectLongValueCapabilities=false,dialogDismissCapabilities=false}=packageCapabilities({suppliedArchive,version:versions[0]});
  console.log(`Consumer capability scope: ${capabilityScope}`);
  await fs.mkdir(path.join(consumer,'src'),{recursive:true});await fs.mkdir(path.join(consumer,'vendor'),{recursive:true});
  // Current source and exact fixed 0.4.1 share this contract; older archives do not.
@@ -94,6 +95,7 @@ try{
   :'// Fixed 0.3.0 predates TaskList and LogView; the complete Rounds 1–6 suite stays active.\nexport function Round9Sample(){return null;}\n');
  await write(path.join(consumer,'src/select-long-value.tsx'),selectLongValueCapabilities?await fs.readFile(path.join(root,'tests/package-consumer/select-long-value.tsx'),'utf8'):'export function SelectLongValueSample(){return null;}\n');
  await write(path.join(consumer,'src/dialog-activation.tsx'),dialogActivationCapabilities?await fs.readFile(path.join(root,'tests/package-consumer/dialog-activation.tsx'),'utf8'):'export function DialogActivationSample(){return null;}\n');
+ await write(path.join(consumer,'src/dialog-dismiss.tsx'),dialogDismissCapabilities?await fs.readFile(path.join(root,'tests/package-consumer/dialog-dismiss.tsx'),'utf8'):'export function DialogDismissSample(){return null;}\n');
  const first=archives[0];for(const suffix of ['', '.json'])await fs.copyFile(first.archive+suffix,path.join(consumer,'vendor',path.basename(first.archive)+suffix));
  await write(path.join(consumer,'package.json'),{
   name:'mono-isolated-consumer',version:'0.0.0',private:true,type:'module',
@@ -113,6 +115,7 @@ import {Round9Sample} from './round9';
 import {ConsistencySample} from './consistency';
 import {InputFocusSample} from './input-focus';
 import {DialogActivationSample} from './dialog-activation';
+import {DialogDismissSample} from './dialog-dismiss';
 import {SelectLongValueSample} from './select-long-value';
 const options:SelectFieldProps['options']=[{value:'desktop',label:'桌面应用'},{value:'tools',label:'效率工具'}];
 const choices:RadioGroupProps['options']=[{value:'summary',label:'包内摘要',description:'纵向单选说明'},{value:'locked',label:'包内禁用单选',disabled:true},{value:'detail',label:'包内完整说明'}];
@@ -217,6 +220,7 @@ return <Page narrow><Panel title="隔离真实包消费测试（非完整应用�
 <ConsistencySample/>
 <InputFocusSample formFocus={${formFocusCapabilities}}/>
 <DialogActivationSample/>
+<DialogDismissSample/>
 <SelectLongValueSample/>
 <Dialog open={open} onOpenChange={setOpen} title="消费包 Portal" footer={<ActionButton action="cancel" onClick={()=>setOpen(false)}/>}><Stack gap={4}><TextField label="包内弹窗名称" autoFocus/><SelectField label="包内弹窗类型" value={kind} onValueChange={setKind} options={options}/><PopoverSample prefix="包内弹窗浮层"/><ComboboxSample prefix="包内弹窗搜索"/>{Array.from({length:40},(_,index)=><Text key={index}>包内弹窗长内容 {index+1}</Text>)}</Stack></Dialog>
 </Stack></Panel><Stack gap={5}>{Array.from({length:60},(_,index)=><Text key={index}>包内独立 Page 长内容 {index+1}</Text>)}<Text>消费 Page 末尾</Text></Stack></Page>;}
@@ -415,6 +419,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
    console.log(`START browser-${label}-${theme}-confirm`);
    await checkConfirm();
    if(selectLongValueCapabilities){await page.clock.resume();await page.setViewportSize({width:920,height:620});records.push({label:`browser-${label}-${theme}-select-long-value`,...await checkLongSelectConsumer(page,{screenshot:path.join(out,`select-long-value-${label}-${theme}.png`)})});await page.setViewportSize({width:1120,height:800});}
+   if(dialogDismissCapabilities){await page.clock.resume();console.log(`START browser-${label}-${theme}-dialog-dismiss`);records.push({label:`browser-${label}-${theme}-dialog-dismiss`,...await checkDialogDismissConsumer(page)});}
    if(round7Capabilities){console.log(`START browser-${label}-${theme}-round7`);records.push({label:`browser-${label}-${theme}-round7`,...await checkRound7Consumer(page,{stablePathBusyCapabilities})});}
    if(round8Capabilities){console.log(`START browser-${label}-${theme}-round8`);records.push({label:`browser-${label}-${theme}-round8`,...await checkRound8Consumer(page)});}
    if(round9Capabilities){console.log(`START browser-${label}-${theme}-round9`);records.push({label:`browser-${label}-${theme}-round9`,...await checkRound9Consumer(page,{compactLogCapabilities,logToolbarCapabilities})});}
@@ -620,7 +625,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
   const templateResult=await checkTemplateConsumer({archive:archives[0].archive,npmCli,expectedLibraryBrand:'SuKit'});
   records.push({label:'full-template-consumer',status:templateResult.status,result:path.join(templateResult.base,'output/template-result.json'),version:templateResult.version});
  }
-  await write(path.join(out,'package-result.json'),{status:'passed',mode:suppliedArchive?'supplied-archive':'synthetic-a-b',capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities,logToolbarCapabilities,stablePathBusyCapabilities,panelFillCapabilities,workbenchSizingCapabilities,modelessDialogCapabilities,inlineCheckboxCapabilities,logToneCapabilities,inputModalityCapabilities,formFocusCapabilities,defaultDialogDragCapabilities,dialogActivationCapabilities,selectLongValueCapabilities,base,consumer,archives,records,protectedFilesUnchanged:true,note:suppliedArchive
+  await write(path.join(out,'package-result.json'),{status:'passed',mode:suppliedArchive?'supplied-archive':'synthetic-a-b',capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities,logToolbarCapabilities,stablePathBusyCapabilities,panelFillCapabilities,workbenchSizingCapabilities,modelessDialogCapabilities,inlineCheckboxCapabilities,logToneCapabilities,inputModalityCapabilities,formFocusCapabilities,defaultDialogDragCapabilities,dialogActivationCapabilities,selectLongValueCapabilities,dialogDismissCapabilities,base,consumer,archives,records,protectedFilesUnchanged:true,note:suppliedArchive
   ?`Final supplied archive ${path.basename(suppliedArchive)} (${versions[0]}, SHA-256 ${archives[0].meta.sha256}) installed without source alias; ${round9Capabilities?'TaskList/LogView/TreeView/PathField/ResizablePanels and all prior public API fixtures':'fixed 0.3.0 Tabs/ConfirmDialog and all prior public API fixtures; PathField/ResizablePanels/TreeView/TaskList/LogView explicitly outside this archive scope'}${consistencyCapabilities?'; 0.4.1 shared consistency fixture compiled and checked in both themes':''}, runtime uiVersion, exact vendor dependency, lockfile resolved/integrity and SHA-256 checked. Full template and historical release rollback are separate checks.`
   :'Two isolated test versions of the current source through Round 9, shared consistency, TaskList/LogView/TreeView/PathField/ResizablePanels and all prior public API fixtures, and full template generation/install/browser check; no official release or historical rollback claim.'});
  console.log(`PASS ${suppliedArchive?'supplied tgz public API consumption':'real tgz install → upgrade → rollback'}; results: ${path.join(out,'package-result.json')}`);

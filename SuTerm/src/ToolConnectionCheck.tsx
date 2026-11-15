@@ -164,22 +164,22 @@ export function ToolConnectionCheck({
   );
 }
 
-export function ToolAuthenticationQueue({ manager }: { manager: ToolJobManager }) {
+export function ToolAuthenticationQueue({ manager, delegateSftp = false }: { manager: ToolJobManager; delegateSftp?: boolean }) {
   const jobs = useSyncExternalStore(manager.subscribe, manager.getSnapshot);
   const next = jobs.flatMap(job => job.prompts.map(prompt => ({ job, prompt })))
     .sort((left, right) => left.prompt.order - right.prompt.order)[0];
-  return next ? <ToolAuthentication key={`${next.job.id}:${next.prompt.id}`}
+  return next && !(delegateSftp && next.job.owner === "sftp") ? <ToolAuthentication key={`${next.job.id}:${next.prompt.id}`}
     job={next.job} prompt={next.prompt} manager={manager} /> : null;
 }
 
-function ToolAuthentication({
+export function ToolAuthentication({
   job,
   prompt,
   manager,
 }: {
   job: ToolSnapshot;
   prompt: { id: string; text: string };
-  manager: ToolJobManager;
+  manager: Pick<ToolJobManager, "respond" | "cancel">;
 }) {
   const [response, setResponse] = useState("");
   const [visible, setVisible] = useState(false);
@@ -208,6 +208,7 @@ function ToolAuthentication({
   return (
     <Dialog
       open
+      dismissOnOutsidePointer={false}
       onOpenChange={(open) => {
         if (!open) manager.cancel(job.id);
       }}

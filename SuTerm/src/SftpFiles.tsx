@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore, type FormEvent } from "react";
 import { Badge, Button, Checkbox, Collapsible, Dialog, Notice, Progress, SelectField, TextField } from "@mono-ui/core";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke as invokeNative } from "@tauri-apps/api/core";
 import type { Host } from "./hosts";
 import { isDesktop } from "./ssh";
 import { displayRemote, remoteJoin, remoteParent, sftpActive, sftpBatchActive, sftpBatchUnverified, sftpBatchUsesSlot, sftpConnected, sftpTaskActive, SftpFilesManager, type SftpBatch, type SftpConnection, type SftpEntry, type SftpTask } from "./sftp-files";
@@ -11,6 +11,10 @@ import { parseSftpHistoryPage, parseSftpRecoveryPage, parseSftpTreeRecoveryPage,
 import { emptyRecoveryRead, recoveryReadForQuery, recoveryReadMessage, RecoveryReadChannel, type RecoveryReadState } from "./sftp-recovery-read";
 import { sftpPhaseLabel, type SftpPhaseProgress } from "./sftp-phase-progress";
 import { sftpRecoveryOwnedHere, sftpTreeRecoveryOwnedHere } from "./sftp-history";
+import { NativeSftpSurface } from "./NativeSftpSurface";
+
+export type SftpFilesPort = Omit<Pick<SftpFilesManager, "getSnapshot" | "subscribe" | "start" | "disconnect" | "list" | "mutate" | "upload" | "download" | "pause" | "recover" | "uploadDirectories" | "downloadTree" | "recoverBatch" | "pauseBatch" | "cancelBatch" | "acknowledgeBatch" | "showBatchEntries" | "cancelTask" | "retry" | "saveAs">, "start"> & { start: (host: Host, commonKeyPath: string | null) => string | void };
+export type SftpInvoke = <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
 // Application-owned slots survive closing, reopening and remounting the dialog.
 const recoveryReads = new RecoveryReadChannel<SftpRecoveryPage>();
@@ -58,10 +62,13 @@ function status(connection?: SftpConnection): string {
   return sftpConnected(connection) ? "已连接" : "正在连接";
 }
 
-export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=false,onPresented=()=>{},onModalChange }: {
-  open: boolean; onOpenChange: (open: boolean) => void; hosts: readonly Host[]; manager: SftpFilesManager;
+export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=false,onPresented=()=>{},onModalChange,presentation="dialog",invokePort=invokeNative,externalBusyJobs=[],interactionBlocked=false }: {
+  open: boolean; onOpenChange: (open: boolean) => void; hosts: readonly Host[]; manager: SftpFilesPort;
   request?:ToolRequest;blocked?:boolean;onPresented?:(request:ToolRequest,error?:string)=>void;onModalChange?:(open:boolean)=>void;
+  presentation?: "dialog" | "window"; invokePort?: SftpInvoke; externalBusyJobs?: readonly string[]; interactionBlocked?: boolean;
 }) {
+  const invoke = invokePort;
+  const Surface = presentation === "window" ? NativeSftpSurface : Dialog;
   const connections = useSyncExternalStore(manager.subscribe, manager.getSnapshot);
   const [hostId, setHostId] = useState("");
   const [pathDraft, setPathDraft] = useState("");
@@ -131,8 +138,8 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
     return (typeof a === "string" && typeof b === "string" ? a.localeCompare(b, "zh-CN") : Number(a) - Number(b)) * (direction === "desc" ? -1 : 1);
   });
   const chosen = entries.filter(entry => selected.has(entry.name));
-  const busyHere = !!connection && busyJobs.has(connection.jobId);
-  const busyConfirmation = !!confirmation && busyJobs.has(confirmation.jobId);
+  const busyHere = !!connection && (busyJobs.has(connection.jobId) || externalBusyJobs.includes(connection.jobId));
+  const busyConfirmation = !!confirmation && (busyJobs.has(confirmation.jobId) || externalBusyJobs.includes(confirmation.jobId));
   const currentTasks = connection?.tasks ?? [];
   const working = currentTasks.filter(sftpTaskActive);
   const batchWorking = !!connection?.batchStarting || sftpBatchActive(connection?.batch);
@@ -141,7 +148,16 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
   const treeSelection = chosen.some(entry => entry.kind === "directory");
   const recoveryConnections = recoveryAction ? connections.filter(value => sftpRecoveryConnectionEligible(recoveryAction.record.target, value, hosts)) : [];
   const treeRecoveryConnections = treeRecoveryAction ? connections.filter(value => sftpRecoveryConnectionEligible(treeRecoveryAction.record.target, value, hosts) && !sftpBatchUsesSlot(value) && value.pauseState === "running") : [];
-  useEffect(()=>{onModalChange?.(confirmation!==null||historyConfirmation!==null||recoveryAction!==null||treeRecoveryAction!==null);},[confirmation,historyConfirmation,recoveryAction,treeRecoveryAction,onModalChange]);
+  useEffect(()=>{onModalChange?.(!interactionBlocked&&(confirmation!==null||historyConfirmation!==null||recoveryAction!==null||treeRecoveryAction!==null));},[confirmation,historyConfirmation,recoveryAction,treeRecoveryAction,onModalChange,interactionBlocked]);
+  useEffect(() => {
+    if (!interactionBlocked) return;
+    // A main-window modal revokes idle child confirmations. An operation already
+    // sent remains owned by its original job and can finish while its view waits.
+    if (!busyConfirmation) setConfirmation(null);
+    if (!historyAcknowledging) setHistoryConfirmation(null);
+    if (!recoveryBusy) setRecoveryAction(null);
+    if (!treeRecoveryBusy) setTreeRecoveryAction(null);
+  }, [interactionBlocked, busyConfirmation, historyAcknowledging, recoveryBusy, treeRecoveryBusy]);
   const dialogRef=useToolPresentation(open,request,blocked||confirmation!==null||historyConfirmation!==null||recoveryAction!==null||treeRecoveryAction!==null,value=>{
     if(value.history){setHistoryVisible(true);setRecoveriesVisible(false);setHistoryPage(null);setHistoryQuery(query=>({cursors:[0],attentionOnly:false,revision:query.revision+1}));return;}
     if(value.jobId&&!connections.some(connection=>connection.jobId===value.jobId&&connection.host.id===value.hostId))return '此文件连接记录已释放或被重连替换，请重新查看后台记录。';
@@ -515,7 +531,7 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
   const title = confirmation ? ({ mkdir: "新建远端目录", rename: "重命名远端条目", delete: "确认删除远端条目", link: "进入符号链接", disconnect: "断开文件连接", "retry-name": "改名后重试", overwrite: "确认覆盖目标文件" })[confirmation.kind] : "文件操作";
   const target = confirmation?.task?.direction === "download" ? confirmation.task.destinationLabel : confirmation?.task?.path;
   return <>
-    <Dialog ref={dialogRef} open={open} onOpenChange={value => { if (!value) { setConfirmation(null); if (!historyAcknowledging) setHistoryConfirmation(null); if (!recoveryBusy) setRecoveryAction(null); if (!treeRecoveryBusy) setTreeRecoveryAction(null); } onOpenChange(value); }} title="SFTP 文件管理" description="独立文件连接 · 隐藏窗口后传输继续" modal={false} draggable size="wide"
+    <Surface ref={dialogRef} open={open} onOpenChange={value => { if (!value) { setConfirmation(null); if (!historyAcknowledging) setHistoryConfirmation(null); if (!recoveryBusy) setRecoveryAction(null); if (!treeRecoveryBusy) setTreeRecoveryAction(null); } onOpenChange(value); }} title="SFTP 文件管理" description="独立文件连接 · 隐藏窗口后传输继续" modal={false} draggable size="wide"
       footer={<Button variant="secondary" onClick={() => onOpenChange(false)}>隐藏文件窗口</Button>}>
       <div className="sftp-files" data-sftp-files>
         <div className="sftp-toolbar sftp-connection-bar">
@@ -648,8 +664,8 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
         {!!connection?.job?.output.length && <details><summary>连接诊断{connection.job.truncated ? "（较早内容已截断）" : ""}</summary><pre className="sftp-diagnostic ui-scroll-area" tabIndex={0}>{connection.job.output.map(value => value.text).join("")}</pre></details>}
         </>}
       </div>
-    </Dialog>
-    <Dialog open={confirmation !== null} onOpenChange={value => { if (!value && !busyConfirmation) setConfirmation(null); }} title={title}
+    </Surface>
+    <Dialog open={confirmation !== null && !interactionBlocked} dismissOnOutsidePointer={false} onOpenChange={value => { if (!value && !busyConfirmation) setConfirmation(null); }} title={title}
       footer={<><Button variant="secondary" disabled={busyConfirmation} onClick={() => setConfirmation(null)}>取消</Button><Button type="submit" form="sftp-confirm-form" disabled={busyConfirmation || !!confirmation && !["disconnect"].includes(confirmation.kind) && !connections.some(value => value.jobId === confirmation.jobId && sftpConnected(value))}>确认{confirmation?.kind === "delete" ? "删除" : confirmation?.kind === "overwrite" ? "覆盖" : ""}</Button></>}>
       {confirmation && <form id="sftp-confirm-form" onSubmit={event => void confirm(event)} className="sftp-confirm">
         <p>主机：{confirmation.host.name} · {confirmation.host.address}:{confirmation.host.port}</p><p className="sftp-path">路径：{displayRemote(confirmation.path)}</p>
@@ -663,7 +679,7 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
         {error?.hostId === confirmation.host.id && <Notice tone="danger">{error.message}</Notice>}
       </form>}
     </Dialog>
-    <Dialog open={historyConfirmation !== null} onOpenChange={value => { if (!value && !historyAcknowledging) setHistoryConfirmation(null); }} title="确认人工核实/处理历史"
+    <Dialog open={historyConfirmation !== null && !interactionBlocked} dismissOnOutsidePointer={false} onOpenChange={value => { if (!value && !historyAcknowledging) setHistoryConfirmation(null); }} title="确认人工核实/处理历史"
       footer={<><Button variant="secondary" disabled={historyAcknowledging} onClick={() => setHistoryConfirmation(null)}>取消</Button><Button disabled={historyAcknowledging} onClick={() => void acknowledgeHistory()}>确认已人工核实/处理</Button></>}>
       {historyConfirmation && <div className="sftp-confirm">
         <p className="sftp-path">原目标：{displayRemote(historyConfirmation.target.label)}{`\n`}{displayRemote(historyConfirmation.target.user)}@{displayRemote(historyConfirmation.target.address)}:{historyConfirmation.target.port}{historyConfirmation.target.sshAlias ? `\nSSH config 别名：${displayRemote(historyConfirmation.target.sshAlias)}` : ""}{historyConfirmation.target.hostId ? `\n原主机 ID：${displayRemote(historyConfirmation.target.hostId)}` : ""}</p>
@@ -674,7 +690,7 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
         {historyFeedback && <Notice tone="danger">{historyFeedback}</Notice>}
       </div>}
     </Dialog>
-    <Dialog open={treeRecoveryAction !== null} onOpenChange={value => { if (!value && !treeRecoveryBusy) setTreeRecoveryAction(null); }} title={treeRecoveryAction?.abandon ? "确认放弃目录恢复资格" : treeRecoveryAction?.record.sealed ? "确认校验并恢复目录批次" : "确认重新扫描并建立基线"}
+    <Dialog open={treeRecoveryAction !== null && !interactionBlocked} dismissOnOutsidePointer={false} onOpenChange={value => { if (!value && !treeRecoveryBusy) setTreeRecoveryAction(null); }} title={treeRecoveryAction?.abandon ? "确认放弃目录恢复资格" : treeRecoveryAction?.record.sealed ? "确认校验并恢复目录批次" : "确认重新扫描并建立基线"}
       footer={<><Button variant="secondary" disabled={treeRecoveryBusy} onClick={() => setTreeRecoveryAction(null)}>取消</Button><Button disabled={!treeRecoveryActionFresh || treeRecoveryBusy || !treeRecoveryAcknowledged || !treeRecoveryAction?.abandon && !treeRecoveryConnections.some(value => value.jobId === treeRecoveryJobId)} onClick={() => void confirmTreeRecovery()}>{treeRecoveryBusy ? "正在选择目录或校验…" : treeRecoveryAction?.abandon ? "确认放弃目录恢复资格" : treeRecoveryAction?.record.sealed ? "选择原目录并校验恢复" : "选择原目录并重新扫描"}</Button></>}>
       {treeRecoveryAction && <div className="sftp-confirm">
         {!treeRecoveryActionFresh && !treeRecoveryBusy && <Notice tone="warning">本次确认引用的目录恢复资料尚未更新或已被刷新。请取消并从最新页面重新选择操作。</Notice>}
@@ -692,7 +708,7 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
         </>}
       </div>}
     </Dialog>
-    <Dialog open={recoveryAction !== null} onOpenChange={value => { if (!value && !recoveryBusy) setRecoveryAction(null); }} title={recoveryAction?.kind === "abandon" ? "确认放弃恢复资格" : recoveryAction?.kind === "restart" ? "确认从头重新传输" : "确认校验并续传"}
+    <Dialog open={recoveryAction !== null && !interactionBlocked} dismissOnOutsidePointer={false} onOpenChange={value => { if (!value && !recoveryBusy) setRecoveryAction(null); }} title={recoveryAction?.kind === "abandon" ? "确认放弃恢复资格" : recoveryAction?.kind === "restart" ? "确认从头重新传输" : "确认校验并续传"}
       footer={<><Button variant="secondary" disabled={recoveryBusy} onClick={() => setRecoveryAction(null)}>取消</Button><Button disabled={!recoveryActionFresh || recoveryBusy || !recoveryAcknowledged || recoveryAction?.kind !== "abandon" && !recoveryConnections.some(value => value.jobId === recoveryJobId)} onClick={() => void confirmRecovery()}>{recoveryBusy ? "正在选择文件或校验…" : recoveryAction?.kind === "abandon" ? "确认放弃恢复资格" : recoveryAction?.kind === "restart" ? recoveryOverwrite ? "确认覆盖并从头传输" : "选择文件并从头传输" : recoveryOverwrite ? "确认覆盖并校验续传" : "选择文件并校验续传"}</Button></>}>
       {recoveryAction && <div className="sftp-confirm">
         {!recoveryActionFresh && !recoveryBusy && <Notice tone="warning">本次确认引用的恢复资料尚未更新或已被刷新。请取消并从最新页面重新选择操作。</Notice>}

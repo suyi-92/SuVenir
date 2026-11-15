@@ -9,7 +9,7 @@ export interface DialogHandle {
  /** Activate an already open top-level non-modal dialog. False means no change. */
  activate:(options?:DialogActivationOptions)=>boolean;
 }
-interface Entry {node:HTMLDivElement;close:()=>void;}
+interface Entry {node:HTMLDivElement;close:()=>void;isComposing:(event:KeyboardEvent)=>boolean;}
 const stacks=new WeakMap<Document,Entry[]>();
 const listeners=new WeakMap<Document,(event:KeyboardEvent)=>void>();
 function update(doc:Document){
@@ -21,14 +21,14 @@ function update(doc:Document){
   if(event.key!=='Escape'||event.isComposing||event.keyCode===229||doc.querySelector(openModalSelector)||doc.querySelector('.ui-select-menu[data-state="open"],[data-ui-menu-content][data-state="open"],[data-ui-popover-content][data-state="open"],.ui-combobox-list[data-state="open"],.ui-tooltip[data-state="instant-open"],.ui-tooltip[data-state="delayed-open"]'))return;
   cancelPendingEscape(event);if(event.defaultPrevented)return;
   const top=(stacks.get(doc)??[]).at(-1),active=doc.activeElement;
-  if(!top||!active||!ownsPresentationFocus(top.node,active))return;
+  if(!top||top.isComposing(event)||!active||!ownsPresentationFocus(top.node,active))return;
   event.preventDefault();event.stopImmediatePropagation();
   top.close();
  };
  listeners.set(doc,listener);doc.addEventListener('keydown',listener,true);
 }
-export function useDialogActivation(open:boolean,modal:boolean,content:RefObject<HTMLDivElement|null>,handle:Ref<DialogHandle>|undefined,close:()=>void,focus:(options?:DialogActivationOptions,preferred?:HTMLElement|null)=>void){
- const latest=useRef({open,modal,close,focus});latest.current={open,modal,close,focus};
+export function useDialogActivation(open:boolean,modal:boolean,content:RefObject<HTMLDivElement|null>,handle:Ref<DialogHandle>|undefined,close:()=>void,focus:(options?:DialogActivationOptions,preferred?:HTMLElement|null)=>void,isComposing:(event:KeyboardEvent)=>boolean){
+ const latest=useRef({open,modal,close,focus,isComposing});latest.current={open,modal,close,focus,isComposing};
  const [panel,setPanel]=useState<HTMLDivElement|null>(null);
  const entry=useRef<Entry|null>(null),lastFocus=useRef<HTMLElement|null>(null);
  const remove=useCallback(()=>{const item=entry.current;if(!item)return;const doc=item.node.ownerDocument;stacks.set(doc,(stacks.get(doc)??[]).filter(value=>value!==item));delete item.node.dataset.uiDialogFront;entry.current=null;update(doc);},[]);
@@ -36,7 +36,7 @@ export function useDialogActivation(open:boolean,modal:boolean,content:RefObject
   const node=content.current;setPanel(current=>current===node?current:node);
   if(!latest.current.open||latest.current.modal||!node){remove();return;}
   if(entry.current?.node===node)return;
-  remove();const item={node,close:()=>latest.current.close()};entry.current=item;
+  remove();const item={node,close:()=>latest.current.close(),isComposing:(event:KeyboardEvent)=>latest.current.isComposing(event)};entry.current=item;
   stacks.set(node.ownerDocument,[...(stacks.get(node.ownerDocument)??[]),item]);update(node.ownerDocument);
  },[content,remove]);
  const front=useCallback(()=>{
@@ -56,7 +56,7 @@ export function useDialogActivation(open:boolean,modal:boolean,content:RefObject
   onFocusCapture:()=>{const node=content.current,active=node?.ownerDocument.activeElement;if(node&&active instanceof HTMLElement&&ownsPresentationFocus(node,active)){front();lastFocus.current=active;}},
   onEscapeKeyDown:(event:KeyboardEvent)=>{
    if(latest.current.modal)return;
-   if(event.isComposing||event.keyCode===229){event.preventDefault();return;}
+   if(latest.current.isComposing(event)){event.preventDefault();return;}
    // Radix's last mounted layer delegates to our last activated surface. Child
    // menus/selects retain their own top-layer Escape handling before this path.
    if(event.defaultPrevented)return;

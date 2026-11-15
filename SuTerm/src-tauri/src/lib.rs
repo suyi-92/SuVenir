@@ -9,6 +9,7 @@ mod sftp_recovery_read;
 mod sftp_resume;
 mod sftp_tree_resume;
 mod tool_jobs;
+mod native_sftp_window;
 pub use tool_jobs::askpass_mode as tool_askpass_mode;
 
 use std::sync::{
@@ -61,10 +62,12 @@ pub fn run() {
     let app = tauri::Builder::default()
         .manage(ssh::SshSessions::default())
         .manage(tool_jobs::ToolJobs::default())
+        .manage(native_sftp_window::Broker::default())
         .on_page_load(|webview, payload| {
             if webview.label() == "main"
                 && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
             {
+                native_sftp_window::reset_owner(webview.app_handle());
                 webview.state::<ssh::SshSessions>().reset_page();
                 webview.state::<tool_jobs::ToolJobs>().reset_page();
             }
@@ -76,7 +79,24 @@ pub fn run() {
             startup::create_main_window(app.handle())?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(|invoke: tauri::ipc::Invoke<tauri::Wry>| {
+            if invoke.message.webview_ref().label() != "main"
+                && !native_sftp_window::child_command_allowed(invoke.message.command())
+            {
+                invoke.resolver.reject("此窗口不能直接访问主窗口运行时。");
+                return true;
+            }
+            let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+            native_sftp_window::native_sftp_owner_register,
+            native_sftp_window::native_sftp_owner_status,
+            native_sftp_window::native_sftp_attach,
+            native_sftp_window::native_sftp_client_ready,
+            native_sftp_window::native_sftp_request,
+            native_sftp_window::native_sftp_owner_claim,
+            native_sftp_window::native_sftp_owner_respond,
+            native_sftp_window::native_sftp_owner_publish,
+            native_sftp_window::native_sftp_show,
+            native_sftp_window::native_sftp_hide,
             ssh::ssh_environment,
             ssh::ssh_connect,
             ssh::ssh_write,
@@ -110,12 +130,21 @@ pub fn run() {
             sftp_files::tree::recovery::sftp_tree_recovery_entries,
             sftp_files::tree::recovery::sftp_tree_recovery_abandon,
             sftp_files::tree::recovery::sftp_recover_batch,
-        ])
+        ];
+            handler(invoke)
+        })
         .build(tauri::generate_context!())
         .expect("Failed to build SuTerm");
     let shutdown_started = Arc::new(AtomicBool::new(false));
     let shutdown_complete = Arc::new(AtomicBool::new(false));
     app.run(move |app, event| {
+        if let tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::CloseRequested { api, .. }, .. } = &event {
+            if label == "sftp" {
+                api.prevent_close();
+                if let Some(window) = app.get_webview_window("sftp") { let _ = window.hide(); }
+                native_sftp_window::child_hidden(app);
+            }
+        }
         if matches!(
             &event,
             tauri::RunEvent::WindowEvent {

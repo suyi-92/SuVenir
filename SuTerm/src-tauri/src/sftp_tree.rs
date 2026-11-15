@@ -1659,6 +1659,7 @@ impl Control {
 
 #[tauri::command]
 pub async fn sftp_upload_directories(
+    app: tauri::AppHandle,
     state: State<'_, ToolJobs>,
     job_id: String,
     directory: String,
@@ -1666,8 +1667,9 @@ pub async fn sftp_upload_directories(
 ) -> Result<(), String> {
     protocol::path(&directory)?;
     let selection = Selecting::new(state.sftp_control(&job_id)?)?;
+    let dialog = crate::native_sftp_window::file_dialog(&app);
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(paths) = rfd::FileDialog::new()
+        let Some(paths) = dialog.clone()
             .set_title("选择上传目录（支持多选）")
             .pick_folders()
         else {
@@ -1683,6 +1685,7 @@ pub async fn sftp_upload_directories(
 }
 #[tauri::command]
 pub async fn sftp_download_tree(
+    app: tauri::AppHandle,
     state: State<'_, ToolJobs>,
     job_id: String,
     paths: Vec<String>,
@@ -1695,8 +1698,9 @@ pub async fn sftp_download_tree(
         protocol::path(path)?;
     }
     let selection = Selecting::new(state.sftp_control(&job_id)?)?;
+    let dialog = crate::native_sftp_window::file_dialog(&app);
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(destination) = rfd::FileDialog::new()
+        let Some(destination) = dialog.clone()
             .set_title("选择目录批次下载的本地父目录")
             .pick_folder()
         else {

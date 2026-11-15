@@ -5,7 +5,7 @@ SuKit 的内部共享 React UI 组件、语义操作、桌面布局模式。工�
 API 见 docs/API.md；构建后的版本规范快照在 dist/guidelines。
 此包 private=true；通过内部 .tgz 使用，不向公共注册表发布。
 
-当前版本 **0.4.22** 修复 SelectField 已选长标签的多行溢出：入口保持单行省略，候选完整换行，标签、可访问名称与提交原值不截短。0.4.21 的 Dialog 公开激活 ref 继续支持已有非模态工具无损前置和稳定回焦；真实模态优先、拒绝不迟到重放。继续提供 `grip` 六点拖动把手，以及 `columns` 与 `rows` 公共分屏图标，可由 IconButton 以统一方形尺寸和居中图形显示。居中 Dialog 与 ConfirmDialog 默认开启标题拖动，悬停及移动标题时使用普通箭头，双击标题区居中，需要固定位置时传 `draggable={false}`。拖动限制在当前视口内，重新打开时复位。
+当前版本 **0.4.23** 为 Dialog 增加 `dismissOnOutsidePointer`（默认 true），显式 false 保护需要确认结束的模态输入，保留子浮层、显式关闭和非模态背景交互；输入法组合 Escape 不关闭弹窗。0.4.22 的 SelectField 已选长标签继续保持单行省略，候选完整换行，标签、可访问名称与提交原值不截短。0.4.21 的 Dialog 公开激活 ref 继续支持已有非模态工具无损前置和稳定回焦；真实模态优先、拒绝不迟到重放。继续提供 `grip` 六点拖动把手，以及 `columns` 与 `rows` 公共分屏图标，可由 IconButton 以统一方形尺寸和居中图形显示。居中 Dialog 与 ConfirmDialog 默认开启标题拖动，悬停及移动标题时使用普通箭头，双击标题区居中，需要固定位置时传 `draggable={false}`。拖动限制在当前视口内，重新打开时复位。
 
 0.4.17 同时纳入非模态 Dialog 菜单焦点交接及 SelectField 外部表单替换、重置事件期间受控值更新的修复。见 CHANGELOG 的 0.4.17 条目。
 

@@ -84,6 +84,41 @@ test('an open modeless tool leaves terminal search Escape working in the main ar
  await expect(search).toHaveCount(0);await expect(tool(page,'SFTP 文件管理')).toBeVisible();
 });
 
+test('a modeless tool leaves main-area shortcuts available while tool controls retain their own keys',async({page})=>{
+ await seed(page);await page.getByRole('button',{name:`打开 ${one.name} 终端`,exact:true}).click();
+ await chooseApplicationAction(page,'SFTP 文件管理');const files=tool(page,'SFTP 文件管理');
+ const settings=page.getByRole('button',{name:'应用设置',exact:true});await settings.focus();
+ await page.keyboard.press('Control+Shift+f');
+ const search=page.getByRole('textbox',{name:'搜索终端',exact:true});await expect(search).toBeFocused();
+ await search.fill('main-area search');await page.keyboard.press('Escape');await expect(search).toHaveCount(0);await expect(files).toBeVisible();
+ const hide=files.getByRole('button',{name:'隐藏文件窗口',exact:true});await hide.focus();await page.keyboard.press('Control+Shift+w');
+ await expect(hide).toBeFocused();expect(await sshCalls(page,'ssh_disconnect')).toHaveLength(0);
+ await files.getByRole('combobox',{name:'目录排序',exact:true}).click();await page.keyboard.press('ArrowDown');await page.keyboard.press('Control+Shift+w');
+ expect(await sshCalls(page,'ssh_disconnect')).toHaveLength(0);await expect(page.getByRole('listbox')).toBeVisible();
+ await page.keyboard.press('Escape');await expect(files).toBeVisible();
+ const tab=page.locator('.session-tab-trigger[aria-pressed="true"]');await tab.focus();await page.keyboard.press('Control+Shift+w');
+ await expect(page.locator('.terminal-emulator')).toHaveCount(0);await expect(files).toBeVisible();
+ const disconnected=await sshCalls(page,'ssh_disconnect');expect(disconnected.length).toBeGreaterThan(0);
+ expect([...new Set(disconnected.map(call=>call.args.sessionId))]).toEqual([(await sshCalls(page,'ssh_connect')).at(-1)!.args.sessionId]);
+});
+
+for(const theme of ['dark','light'])test(`authentication ignores background pointer attempts and keeps explicit cancellation in ${theme}`,async({page})=>{
+ await page.setViewportSize({width:920,height:620});await page.addInitScript(value=>localStorage.setItem('mono-theme',value),theme);await seed(page);
+ await hostTool(page,one,'工具连接检查');const check=tool(page,'工具连接检查');await check.getByRole('button',{name:'开始检查',exact:true}).click();
+ const id=(await sshCalls(page,'tool_start')).at(-1)!.args.request.jobId;
+ await check.getByRole('button',{name:'开始检查',exact:true}).click();const secondId=(await sshCalls(page,'tool_start')).at(-1)!.args.request.jobId;
+ await emitSsh(page,id,{type:'prompt',id:'outside-auth',text:'Password: fixture-only'});await emitSsh(page,secondId,{type:'prompt',id:'queued-auth',text:'Password: queued fixture'});
+ const auth=tool(page,'工具 SSH 认证');const response=auth.getByLabel('认证响应',{exact:true});await response.fill('preserved draft');
+ expect(await page.evaluate(()=>!!document.elementFromPoint(8,8)?.closest('.ui-dialog-overlay'))).toBe(true);
+ await page.mouse.click(8,8);await expect(auth).toHaveAttribute('data-state','open');await expect(response).toHaveValue('preserved draft');expect(await sshCalls(page,'tool_cancel')).toHaveLength(0);
+ await page.keyboard.press('Tab');expect(await page.evaluate(()=>!!document.activeElement?.closest('[role="dialog"][aria-modal="true"]'))).toBe(true);
+ await auth.getByRole('button',{name:'取消此工具作业',exact:true}).click();await expect(auth).toHaveAttribute('data-state','open');
+ await expect(auth).toContainText('Password: queued fixture');await expect(auth.getByLabel('认证响应',{exact:true})).toHaveValue('');
+ expect([...new Set((await sshCalls(page,'tool_cancel')).map(call=>call.args.jobId))]).toEqual([id]);
+ await page.keyboard.press('Escape');await expect(auth).toHaveCount(0);
+ expect([...new Set((await sshCalls(page,'tool_cancel')).map(call=>call.args.jobId))]).toEqual([id,secondId]);expect(await sshCalls(page,'tool_start')).toHaveLength(2);await expect(check).toBeVisible();
+});
+
 for(const theme of ['dark','light'])test(`global shortcuts and bounded records remain reachable at 920 by 620 in ${theme}`,async({page})=>{
  await page.setViewportSize({width:920,height:620});await page.addInitScript(theme=>localStorage.setItem('mono-theme',theme),theme);await seed(page);await page.getByRole('button',{name:'工具与后台',exact:true}).click();const hub=tool(page,'工具与后台');
  await expect(hub.getByRole('button',{name:'SFTP 文件管理',exact:true})).toBeVisible();const bounds=await hub.boundingBox();expect(bounds!.x).toBeGreaterThanOrEqual(0);expect(bounds!.y).toBeGreaterThanOrEqual(0);expect(bounds!.x+bounds!.width).toBeLessThanOrEqual(921);expect(bounds!.y+bounds!.height).toBeLessThanOrEqual(621);

@@ -1,6 +1,8 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { Button } from "@mono-ui/core";
+import { isTauri } from "@tauri-apps/api/core";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import "@mono-ui/core/styles.css";
 import "./app.css";
 
@@ -12,7 +14,7 @@ function StartupFailure({ error }: { error: unknown }) {
   return (
     <main className="startup-failure" role="alert">
       <h1>SuTerm 界面加载失败</h1>
-      <p>可以重新加载窗口。重新加载会结束当前窗口的 SSH 会话。</p>
+      <p>{isSftpWindow ? "可以重新加载文件视图，后台连接和传输继续运行。" : "可以重新加载窗口。重新加载会结束当前窗口的 SSH 会话。"}</p>
       <pre>{message}</pre>
       <Button onClick={() => window.location.reload()}>重新加载窗口</Button>
     </main>
@@ -42,14 +44,13 @@ try {
 }
 
 const appRoot = createRoot(root);
-void import("./App")
-  .then(({ App }) => {
+const isSftpWindow = isTauri() && getCurrentWindow().label === "sftp";
+void (isSftpWindow ? import("./NativeSftpWindow").then(module => module.NativeSftpWindow) : import("./App").then(module => module.App))
+  .then((Entry) => {
     appRoot.render(
-      <React.StrictMode>
         <StartupBoundary>
-          <App />
+          {isSftpWindow ? <Entry /> : <React.StrictMode><Entry /></React.StrictMode>}
         </StartupBoundary>
-      </React.StrictMode>,
     );
   })
   .catch((error: unknown) => appRoot.render(<StartupFailure error={error} />));

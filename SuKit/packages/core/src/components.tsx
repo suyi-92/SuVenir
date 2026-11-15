@@ -218,8 +218,8 @@ export function TabBar<T extends string>({label,items,value,onValueChange}:{labe
  return <nav className="ui-tabs" aria-label={label}>{items.map(item=><Button key={item.value} variant="ghost" aria-pressed={value===item.value} onClick={()=>onValueChange(item.value)}><span>{item.label}</span>{item.count!==undefined&&<span className="ui-tab-count">{item.count}</span>}</Button>)}</nav>;
 }
 
-export interface DialogProps {open:boolean;onOpenChange:(v:boolean)=>void;title:string;description?:string;children:React.ReactNode;footer?:React.ReactNode;placement?:'center'|'side';draggable?:boolean;size?:'default'|'wide';modal?:boolean;ref?:React.Ref<DialogHandle>;}
-export function Dialog({open:requestedOpen,onOpenChange,title,description,children,footer,placement='center',draggable=true,size='default',modal:requestedModal=true,ref:handle}:DialogProps) {
+export interface DialogProps {open:boolean;onOpenChange:(v:boolean)=>void;title:string;description?:string;children:React.ReactNode;footer?:React.ReactNode;placement?:'center'|'side';draggable?:boolean;size?:'default'|'wide';modal?:boolean;dismissOnOutsidePointer?:boolean;ref?:React.Ref<DialogHandle>;}
+export function Dialog({open:requestedOpen,onOpenChange,title,description,children,footer,placement='center',draggable=true,size='default',modal:requestedModal=true,dismissOnOutsidePointer=true,ref:handle}:DialogProps) {
  const parentModal=useContext(ModalScopeContext);
  // A non-modal tool must not release an enclosing real modal's interaction boundary.
  const modal=requestedModal||parentModal!==null;
@@ -228,19 +228,31 @@ export function Dialog({open:requestedOpen,onOpenChange,title,description,childr
  const drag=useDialogDrag(open,shown.draggable&&shown.placement==='center'),bindDrag=drag.bind;
  const bodyScroll=useScrollArea<HTMLDivElement>();
  const ref=useRef<HTMLDivElement>(null),focus=useModalFocus(open,ref,undefined,active,true);
- const activation=useDialogActivation(open,modal,ref,handle,()=>changeOpen(false),focus.activate),bindActivation=activation.bind;
+ // Some IMEs omit the key's composing flag. Keep its real editor identity so
+ // an ended/removed child composition cannot suppress another field's Escape.
+ const composing=useRef<EventTarget|null>(null);
+ const isComposing=useCallback((event:KeyboardEvent)=>event.isComposing||event.keyCode===229||composing.current===event.target,[]);
+ useLayoutEffect(()=>{composing.current=null;},[open]);
+ const activation=useDialogActivation(open,modal,ref,handle,()=>changeOpen(false),focus.activate,isComposing),bindActivation=activation.bind;
  const bindContent=useCallback((node:HTMLDivElement|null)=>{ref.current=node;bindDrag(node);bindOwner(node);ownedPortal(node);bindActivation();if(!node)release();},[release,bindOwner,ownedPortal,bindDrag,bindActivation]);
  const popoverBackdrop=useRef<Event|null>(null);
  return <DialogPrimitive.Root open={open} modal={shown.modal} onOpenChange={changeOpen}><ModalScopeContext.Provider value={shown.modal?ref:parentModal}><PresentationScopeContext.Provider value={scope}>{active&&<DialogPrimitive.Portal>
   {shown.modal&&<DialogPrimitive.Overlay className="ui-dialog-overlay" data-placement={shown.placement} onPointerDown={event=>{
+   if(!open)return;
    // Remember the physical press through Radix's deferred outside callback. It
    // belongs to the child Popover even if that child has begun exiting by then.
    const doc=event.currentTarget.ownerDocument;
    if(doc.querySelector('[data-ui-popover-content][data-state="open"],.ui-combobox-list[data-state="open"]'))popoverBackdrop.current=event.nativeEvent;
-   if(event.target===event.currentTarget&&event.button===0&&!event.ctrlKey&&!doc.querySelector('.ui-select-menu[data-state="open"],[data-ui-menu-content][data-state="open"],[data-ui-popover-content][data-state="open"],.ui-combobox-list[data-state="open"]'))changeOpen(false);
+   // Preserve the editor's focus as well as the open state; Field also observes
+   // the original pointer default when deciding whether blank space should blur.
+   if(!dismissOnOutsidePointer)event.preventDefault();
+   if(dismissOnOutsidePointer&&event.target===event.currentTarget&&event.button===0&&!event.ctrlKey&&!doc.querySelector('.ui-select-menu[data-state="open"],[data-ui-menu-content][data-state="open"],[data-ui-popover-content][data-state="open"],.ui-combobox-list[data-state="open"]'))changeOpen(false);
   }}/>}
   <DialogPrimitive.Content ref={bindContent} className="ui-dialog" data-placement={shown.placement} data-size={shown.size} data-draggable={shown.draggable&&shown.placement==='center'||undefined} aria-modal={shown.modal} inert={!open} onClickCapture={blockClosed} onSubmitCapture={blockClosed} onPointerDownCapture={activation.onPointerDownCapture} onFocusCapture={activation.onFocusCapture}
+   onCompositionStartCapture={event=>{composing.current=event.target;}} onCompositionEndCapture={event=>{if(composing.current===event.target)composing.current=null;}}
+   onBlurCapture={event=>{if(composing.current===event.target)composing.current=null;}}
    onEscapeKeyDown={event=>{
+    if(!open||isComposing(event)){event.preventDefault();return;}
     cancelPendingEscape(event);
     if(event.defaultPrevented)return;
     if(!shown.modal){activation.onEscapeKeyDown(event);return;}
@@ -248,7 +260,11 @@ export function Dialog({open:requestedOpen,onOpenChange,title,description,childr
     if(!shown.modal&&panel&&!ownsPresentationFocus(panel,panel.ownerDocument.activeElement??panel.ownerDocument.body))event.preventDefault();
    }}
    onInteractOutside={event=>{if(!shown.modal)event.preventDefault();}}
-   onPointerDownOutside={event=>{if(event.detail.originalEvent===popoverBackdrop.current||ref.current?.ownerDocument.querySelector('[data-ui-popover-content][data-state="open"],.ui-combobox-list[data-state="open"]'))event.preventDefault();}}
+   onPointerDownOutside={event=>{
+    if(!open){event.preventDefault();return;}
+    if(shown.modal&&!dismissOnOutsidePointer){event.detail.originalEvent.preventDefault();event.preventDefault();}
+    if(event.detail.originalEvent===popoverBackdrop.current||ref.current?.ownerDocument.querySelector('[data-ui-popover-content][data-state="open"],.ui-combobox-list[data-state="open"]'))event.preventDefault();
+   }}
    onOpenAutoFocus={focus.onOpenAutoFocus} onCloseAutoFocus={focus.onCloseAutoFocus}>
    <header className="ui-dialog-header" onPointerDown={drag.onPointerDown} onDoubleClick={drag.onDoubleClick}><div title={shown.draggable&&shown.placement==='center'?'拖动标题移动弹窗，双击标题居中':undefined}><DialogPrimitive.Title>{shown.title}</DialogPrimitive.Title>{shown.description&&<DialogPrimitive.Description>{shown.description}</DialogPrimitive.Description>}</div><IconButton icon="close" label="关闭弹窗" onClick={()=>{if(open)changeOpen(false);}}/></header>
    <div ref={bodyScroll} className="ui-dialog-body">{shown.children}</div>{shown.footer&&<footer className="ui-dialog-footer">{shown.footer}</footer>}

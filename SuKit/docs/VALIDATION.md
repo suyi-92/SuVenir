@@ -1,6 +1,16 @@
 # 当前验证状态
 
-## 2026-11-15 · Select 完整长值与固定包 0.4.22（最新实际执行）
+## 2026-11-15 · Dialog 显式关闭、输入法与固定包 0.4.23（最新实际执行）
+
+Dialog 兼容新增 `dismissOnOutsidePointer?: boolean`，默认 true；显式 false 同时保护模态 Overlay 与 Content 外部指针关闭路径，并保留当前编辑焦点。子 Popover/Select/Menu 继续先消费外部按下，关闭叉、普通 Escape、取消及受控关闭保持。顶层非模态工具不取消背景原始指针默认，原生动作和焦点继续可用。输入法组合通过具体编辑目标、isComposing 和 keyCode 229 识别；组合结束、同目标失焦及新的打开会话清理标记，退出期旧遮罩不再重复请求关闭。
+
+- 修前严格反例 **6/6** 失败，覆盖 protected Overlay、绕过 Overlay 的独立 Content 路径、退出旧遮罩和三类模态 IME Escape；失焦未送 compositionend 的模态/非模态反例另 **2/2** 失败。修后新增明暗专项 **40/40** 通过，包含默认省略/显式 true、false 模态/非模态、全部显式关闭、合法子 Portal 点击/编辑/选项、两周期目标替换及退出重开后的指针尾事件、拖动草稿/焦点和 IME 清理。[修前反例](../.local/real-use-regression/dialog-dismiss-before.log)、[IME 失焦反例](../.local/real-use-regression/ime-blur-before.log)、[最终专项](../.local/real-use-regression/dialog-dismiss-after.log)。
+- 既有 activation/modeless-dialog/dialog-drag/focus-return/popover/overlays/confirm-dialog 七套定向浏览器回归 **120/120**，最终 `verify` 的 UI 归属、类型、Node **152/152**、组件与 Lab 生产构建通过。本轮按影响验证，没有重跑历史 1027 项全量。[相邻回归](../.local/real-use-regression/shared-regression.log)、[最终 verify](../.local/real-use-regression/verify-final.log)。
+- 独审核准冻结后，`ui:release` 仅生成一次正式 `mono-ui-core-0.4.23.tgz`，**214,059 bytes**，SHA-256 **e3d333c999e7cef8c76e071c488be932a9ff0a498bb514574c0ee9de85b89092**；元数据自身 SHA-256 为 `0c36e83f7069fae3cfafbecff974187c4e15e402b03529d3a1fd92ef11d80128`。归档的 **126** 个发运文件与获审输入逐字节一致；发布及全部消费后 **227** 项输入 hash 一致、原 **50** 份归档/元数据保持，没有覆包。[冻结输入](../.local/real-use-regression/input-freeze.json)、[发布日志](../.local/real-use-regression/release.log)、[最终完整性](../.local/real-use-regression/release-integrity-final.json)。
+- 正式包真实安装后的公开类型/CSS/API、明暗新合同及既有消费 **29 条记录**，三类完整模板生成/首次安装/verify/归属/浏览器 **23 条记录**，真实 **0.4.22 → 0.4.23 → 0.4.22** 升级和回退 **17 条记录**全部通过。无源码 alias 或临时包替代正式包；manifest、lock、vendor、运行版本、SHA 及受保护输入保持均已核对。[正式包消费](../.local/package-consumer-Onxf3J/output/package-result.json)、[完整模板](../.local/template-consumer-C2DHzu/output/template-result.json)、[历史转换](../.local/release-upgrade-sBYrsI/output/release-upgrade-result.json)。
+- 新 consumer 路由对旧正式 **0.4.22** 另跑物理消费 **27 条记录**通过，新 API 能力开关保持 false，旧包不编译或调用新增 props。[旧包兼容](../.local/package-consumer-yTez5x/output/package-result.json)。本节共享浏览器与包消费证据不替代 SuTerm 正常 EXE 的原生验收；SuTerm 接入与原生窗口结果由其应用流程另行记录。
+
+## 2026-11-15 · Select 完整长值与固定包 0.4.22（历史实际执行）
 
 SelectField 仅在共享样式中把候选换行规则限制到菜单上下文。Radix 复制到 Value 的完整文字继承既有单行省略，保留箭头、固定高度和原始值；公共 TypeScript API 与组件实现不变。包内 `dist/components.d.ts` 与正式 0.4.21 字节相同。
 

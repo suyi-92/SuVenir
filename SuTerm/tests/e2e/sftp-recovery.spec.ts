@@ -109,6 +109,25 @@ async function selectCurrent(page: Page, modal: ReturnType<Page["getByRole"]>) {
   await page.getByRole("option", { name: `${host.name} · ${host.user}@${host.address}:${host.port}`, exact: true }).click();
 }
 
+test("file and directory recovery confirmations require an explicit close without background dismissal", async ({ page }) => {
+  await seed(page, [original], [treeOriginal]); await openRecoveries(page);
+  const tree = files(page).getByRole("region", { name: "目录恢复资料当前页", exact: true });
+  for (const action of [
+    { scope: recoveries(page), button: "校验并续传", title: "确认校验并续传" },
+    { scope: recoveries(page), button: "从头重新传输", title: "确认从头重新传输" },
+    { scope: recoveries(page), button: "放弃恢复资格", title: "确认放弃恢复资格" },
+    { scope: tree, button: "校验并恢复目录批次", title: "确认校验并恢复目录批次" },
+    { scope: tree, button: "放弃目录恢复资格", title: "确认放弃目录恢复资格" },
+  ]) {
+    await action.scope.getByRole("button", { name: action.button, exact: true }).click();
+    const modal = page.getByRole("dialog", { name: action.title, exact: true });
+    await expect(modal).toHaveAttribute("data-state", "open");
+    await page.mouse.click(8, 8); await expect(modal).toHaveAttribute("data-state", "open");
+    await modal.getByRole("button", { name: "取消", exact: true }).click(); await expect(modal).toHaveCount(0);
+  }
+  for (const command of ["sftp_recover", "sftp_recovery_abandon", "sftp_recover_batch", "sftp_tree_recovery_abandon", "tool_start", "tool_cancel"]) expect(await sshCalls(page, command)).toHaveLength(0);
+});
+
 test("pause waits for checkpoint acknowledgement, keeps the connection and excludes directory batches", async ({ page }) => {
   await seed(page); const id = await connect(page);
   await page.evaluate(() => { const state = (window as any).__recoveryTest; state.tasks = [{ id: "live", name: "live.bin", path: "/remote/live.bin", direction: "upload", state: "transferring", bytes: 512, total: 1024, speed: 64, message: "", residual: null, phaseProgress: null }]; state.holdTask = true; });

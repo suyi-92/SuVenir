@@ -2832,6 +2832,7 @@ pub fn sftp_pause(state: State<'_, ToolJobs>, job_id: String, paused: bool) -> R
 
 #[tauri::command]
 pub async fn sftp_upload_retry(
+    app: tauri::AppHandle,
     state: State<'_, ToolJobs>,
     job_id: String,
     task_id: String,
@@ -2845,8 +2846,9 @@ pub async fn sftp_upload_retry(
         protocol::name(n)?;
     }
     let selection = Selecting::new(state.sftp_control(&job_id)?)?;
+    let dialog = crate::native_sftp_window::file_dialog(&app);
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(path) = rfd::FileDialog::new()
+        let Some(path) = dialog.clone()
             .set_title("重新选择上传源文件授权后重试")
             .pick_file()
         else {
@@ -2907,6 +2909,7 @@ fn approve_download_destination(
 }
 #[tauri::command]
 pub async fn sftp_recover(
+    app: tauri::AppHandle,
     state: State<'_, ToolJobs>,
     job_id: String,
     recovery_id: String,
@@ -2928,11 +2931,12 @@ pub async fn sftp_recover(
     {
         return Err("服务器不支持 copy-data，不能安全复用旧远端前缀；请明确选择从头重新传输，旧临时对象保留".into());
     }
+    let dialog = crate::native_sftp_window::file_dialog(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let upload = seed.record.direction == "upload";
         let mut candidate = None;
         let local = if upload {
-            let Some(path) = rfd::FileDialog::new()
+            let Some(path) = dialog.clone()
                 .set_title("重新授权原上传源文件（完整 SHA-256 校验）")
                 .pick_file()
             else {
@@ -2950,7 +2954,7 @@ pub async fn sftp_recover(
             )
         } else {
             if !restart && seed.record.seed().is_some() {
-                let Some(path) = rfd::FileDialog::new()
+                let Some(path) = dialog.clone()
                     .set_title("重新授权旧下载临时文件（只读，不会修改或删除）")
                     .pick_file()
                 else {
@@ -2965,7 +2969,7 @@ pub async fn sftp_recover(
                 .and_then(|p| std::path::Path::new(p).file_name())
                 .and_then(|s| s.to_str())
                 .unwrap_or("download");
-            let Some(path) = rfd::FileDialog::new()
+            let Some(path) = dialog.clone()
                 .set_title("重新授权下载最终目标（默认拒绝覆盖）")
                 .set_file_name(filename)
                 .save_file()
@@ -3037,14 +3041,16 @@ impl Drop for Selecting {
 
 #[tauri::command]
 pub async fn sftp_upload(
+    app: tauri::AppHandle,
     state: State<'_, ToolJobs>,
     job_id: String,
     directory: String,
 ) -> Result<(), String> {
     protocol::path(&directory)?;
     let selection = Selecting::new(state.sftp_control(&job_id)?)?;
+    let dialog = crate::native_sftp_window::file_dialog(&app);
     tauri::async_runtime::spawn_blocking(move || {
-        let paths = rfd::FileDialog::new()
+        let paths = dialog.clone()
             .set_title("选择上传文件（支持多选）")
             .pick_files();
         selection.0.check()?;
@@ -3075,6 +3081,7 @@ pub async fn sftp_upload(
 
 #[tauri::command]
 pub async fn sftp_download(
+    app: tauri::AppHandle,
     state: State<'_, ToolJobs>,
     job_id: String,
     paths: Vec<String>,
@@ -3087,15 +3094,16 @@ pub async fn sftp_download(
         protocol::name(protocol::filename(path))?;
     }
     let selection = Selecting::new(state.sftp_control(&job_id)?)?;
+    let dialog = crate::native_sftp_window::file_dialog(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let single = paths.len() == 1;
         let destination = if single {
-            rfd::FileDialog::new()
+            dialog.clone()
                 .set_title("保存下载文件")
                 .set_file_name(protocol::filename(&paths[0]))
                 .save_file()
         } else {
-            rfd::FileDialog::new()
+            dialog.clone()
                 .set_title("选择下载目标目录")
                 .pick_folder()
         };
@@ -3126,6 +3134,7 @@ pub async fn sftp_download(
 
 #[tauri::command]
 pub async fn sftp_download_retry(
+    app: tauri::AppHandle,
     state: State<'_, ToolJobs>,
     job_id: String,
     task_id: String,
@@ -3135,8 +3144,9 @@ pub async fn sftp_download_retry(
         return Err("任务标识无效".into());
     }
     let selection = Selecting::new(state.sftp_control(&job_id)?)?;
+    let dialog = crate::native_sftp_window::file_dialog(&app);
     tauri::async_runtime::spawn_blocking(move || {
-        let destination = rfd::FileDialog::new().set_title("下载另存为").save_file();
+        let destination = dialog.clone().set_title("下载另存为").save_file();
         selection.0.check()?;
         if let Some(destination) = destination {
             selection.0.send(Command::DownloadDestination {

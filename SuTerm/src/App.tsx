@@ -41,6 +41,7 @@ import { PortForwardManager } from "./port-forwarding";
 import { PortForwarding } from "./PortForwarding";
 import { SftpFilesManager } from "./sftp-files";
 import { SftpFiles } from "./SftpFiles";
+import { createNativeSftpOwner, type NativeSftpOwner } from "./native-sftp-window";
 import {ToolHub} from './ToolHub';
 import {toolNames,toolRecords,type ToolKind,type ToolRecord,type ToolRequest,type ToolTarget} from './tool-workflow';
 import { resolveTerminalColorScheme, terminalThemes } from "./terminal-theme";
@@ -151,9 +152,14 @@ function Workbench() {
   const forwardAttempts = useSyncExternalStore(forwardManager.subscribe, forwardManager.getSnapshot);
   const [sftpManager] = useState(() => new SftpFilesManager(toolManager));
   const [sftpOpen, setSftpOpen] = useState(false);
+  const nativeSftpOwner = useRef<NativeSftpOwner | null>(null);
+  const [nativeSftpReady, setNativeSftpReady] = useState(false);
+  const [nativeSftpError, setNativeSftpError] = useState("");
   const sftpConnections = useSyncExternalStore(sftpManager.subscribe, sftpManager.getSnapshot);
   const [toolCheckOpen, setToolCheckOpen] = useState(false);
   const allToolJobs=useSyncExternalStore(toolManager.subscribe,toolManager.getSnapshot);
+  const authenticationHead=allToolJobs.flatMap(job=>job.prompts.map(prompt=>({job,prompt}))).sort((a,b)=>a.prompt.order-b.prompt.order)[0];
+  const delegatedSftpAuthentication=nativeSftpReady&&authenticationHead?.job.owner==='sftp';
   const monitorState=useSyncExternalStore(monitorManager.subscribe,monitorManager.getSnapshot);
   const records=toolRecords(allToolJobs,sftpConnections,forwardAttempts,monitorState);
   const [hubOpen,setHubOpen]=useState(false),[hubError,setHubError]=useState('');
@@ -261,6 +267,40 @@ function Workbench() {
   const configHosts = sshEnvironment?.hosts ?? [];
   const discoveredHosts = mergeConfigHosts([], configHosts);
   const hosts = mergeConfigHosts(hostStorage.hosts, configHosts);
+  const nativeSftpContext = useRef({ hosts, request: toolRequests.sftp, theme });
+  nativeSftpContext.current = { hosts, request: toolRequests.sftp, theme };
+  const nativeSftpPresented = useRef(toolPresented); nativeSftpPresented.current = toolPresented;
+  useEffect(() => {
+    if (!isDesktop()) return;
+    let current = true;
+    // StrictMode's first mount can end before ownership is claimed. Only an
+    // accepted mount registers the one main-window broker.
+    const launch = setTimeout(() => {
+      void createNativeSftpOwner({ manager: sftpManager, tools: toolManager,
+        getContext: () => {
+          let commonKeyPath: string | null = null;
+          try { commonKeyPath = localStorage.getItem(commonKeyStorageKey)?.trim() || null; } catch { /* Existing key validation reports an unavailable key. */ }
+          const authHead = toolManager.getSnapshot().flatMap(job => job.prompts.map(prompt => ({ job, prompt }))).sort((a, b) => a.prompt.order - b.prompt.order)[0] ?? null;
+          return { ...nativeSftpContext.current, commonKeyPath, authHead,
+            blocked: !!document.querySelector('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]') };
+        },
+        onPresented: (request, error) => nativeSftpPresented.current(request, error), onModalChange: setFileConfirmationOpen,
+      }).then(owner => {
+        if (!current) { owner?.dispose(); return; }
+        if (!owner) return;
+        nativeSftpOwner.current = owner; setNativeSftpReady(true); setNativeSftpError("");
+      }).catch(error => { if (current) setNativeSftpError(`独立文件窗口暂不可用，当前使用主窗口文件界面：${String(error)}`); });
+    }, 0);
+    const observer = new MutationObserver(() => nativeSftpOwner.current?.publish());
+    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["role", "aria-modal", "data-state"] });
+    return () => { current = false; clearTimeout(launch); observer.disconnect(); nativeSftpOwner.current?.dispose(); nativeSftpOwner.current = null; };
+  }, [sftpManager, toolManager]);
+  useEffect(() => { nativeSftpOwner.current?.publish(); }, [hosts, toolRequests.sftp, allToolJobs, theme]);
+  useEffect(() => {
+    if (!sftpOpen || !nativeSftpReady) return;
+    nativeSftpOwner.current?.publish();
+    void nativeSftpOwner.current?.show().catch(error => { const message = `无法显示文件窗口，请从工具入口重试：${String(error)}`; setHubError(message); toast(message); });
+  }, [sftpOpen, nativeSftpReady, toolRequests.sftp?.serial]);
   const savedIds = new Set(hostStorage.hosts.map(host => host.id));
   const panes = workspacePanes(workspace);
   const sessions: Session[] = panes.flatMap(pane => {
@@ -441,10 +481,10 @@ function Workbench() {
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
       const target = event.target;
-      // xterm delegates through its runtime. Form controls and their portaled
-      // option lists retain their keyboard behavior while they own focus.
-      if (event.defaultPrevented || document.querySelector('[role="dialog"]') || !(target instanceof Element)
-        || target.closest('.terminal-emulator, input, textarea, select, [contenteditable="true"], [role="combobox"], [role="listbox"], [role="option"], [role="menu"], [role="menuitem"]')) return;
+      // A modeless tool leaves main-area shortcuts available. Its controls and
+      // portaled popups still own their keys; a real modal blocks the whole page.
+      if (event.defaultPrevented || document.querySelector('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]') || !(target instanceof Element)
+        || target.closest('.terminal-emulator, [role="dialog"], [role="alertdialog"], [data-ui-popover-content], input, textarea, select, [contenteditable="true"], [role="combobox"], [role="listbox"], [role="option"], [role="menu"], [role="menuitem"]')) return;
       const action = resolveTerminalShortcut(event);
       if (!action) return;
       event.preventDefault();
@@ -1262,8 +1302,8 @@ function Workbench() {
           />
         </div>
         <div className="workspace-topbar-actions">
-          <Tooltip content={`工具与后台 · ${records.filter(record=>record.active).length} 项活动工具 · ${records.filter(record=>record.attention).length} 项需关注工具`} side="bottom"><Button ref={hubTrigger} size="sm" icon="folder" disabled={modalToolBlocked} aria-label="工具与后台" aria-describedby="tool-background-description" aria-expanded={hubOpen} onClick={()=>{setHubError('');if(hubOpen)hubDialog.current?.activate({returnFocus:hubTrigger.current,fallbackFocus:hubTrigger.current});else setHubOpen(true);}}>工具与后台{records.some(record=>record.active||record.attention)?` · ${records.filter(record=>record.active).length}/${records.filter(record=>record.attention).length}`:''}</Button></Tooltip>
-          <span id="tool-background-description" className="tool-workflow-description">{records.filter(record=>record.active).length} 项活动工具，{records.filter(record=>record.attention).length} 项需关注工具。{modalToolBlocked?'请先完成工具认证或文件确认。':''}</span>
+          <Tooltip content={delegatedSftpAuthentication?'SFTP 等待认证 · 打开原文件窗口处理':`工具与后台 · ${records.filter(record=>record.active).length} 项活动工具 · ${records.filter(record=>record.attention).length} 项需关注工具`} side="bottom"><Button ref={hubTrigger} size="sm" icon="folder" disabled={modalToolBlocked&&!delegatedSftpAuthentication} aria-label="工具与后台" aria-describedby="tool-background-description" aria-expanded={hubOpen} onClick={()=>{setHubError('');if(delegatedSftpAuthentication){void nativeSftpOwner.current?.show().catch(error=>toast(`无法显示原文件认证窗口：${String(error)}`));return;}if(hubOpen)hubDialog.current?.activate({returnFocus:hubTrigger.current,fallbackFocus:hubTrigger.current});else setHubOpen(true);}}>工具与后台{delegatedSftpAuthentication?' · 待认证':records.some(record=>record.active||record.attention)?` · ${records.filter(record=>record.active).length}/${records.filter(record=>record.attention).length}`:''}</Button></Tooltip>
+          <span id="tool-background-description" className="tool-workflow-description">{records.filter(record=>record.active).length} 项活动工具，{records.filter(record=>record.attention).length} 项需关注工具。{delegatedSftpAuthentication?'SFTP 正在原文件窗口等待认证；此入口只找回该窗口。':modalToolBlocked?'请先完成工具认证或文件确认。':''}</span>
           <Tooltip content={theme === "dark" ? "切换浅色模式" : "切换深色模式"} side="bottom">
             <IconButton icon={theme === "dark" ? "sun" : "moon"} label={theme === "dark" ? "切换浅色模式" : "切换深色模式"}
               size="sm" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} />
@@ -1543,7 +1583,8 @@ function Workbench() {
       <ToolHub open={hubOpen} onOpenChange={setHubOpen} dialogRef={bindHub} records={records} error={hubError} onOpen={openHubRecord} onSftpHistory={()=>openTool('sftp',{history:true},hubTrigger.current,true)}/>
       <ToolConnectionCheck open={toolCheckOpen} onOpenChange={setToolCheckOpen} hosts={hosts} manager={toolManager} request={toolRequests.check} blocked={modalToolBlocked} onPresented={toolPresented}/>
       <LinuxHostMonitor open={monitorOpen} onOpenChange={setMonitorOpen} hosts={hosts} manager={monitorManager} request={toolRequests.monitor} blocked={modalToolBlocked} onPresented={toolPresented}/>
-      <SftpFiles open={sftpOpen} onOpenChange={setSftpOpen} hosts={hosts} manager={sftpManager} request={toolRequests.sftp} blocked={modalToolBlocked} onPresented={toolPresented} onModalChange={setFileConfirmationOpen}/>
+      {nativeSftpError && sftpOpen && <Notice tone="warning">{nativeSftpError}</Notice>}
+      {!nativeSftpReady && <SftpFiles open={sftpOpen} onOpenChange={setSftpOpen} hosts={hosts} manager={sftpManager} request={toolRequests.sftp} blocked={modalToolBlocked} onPresented={toolPresented} onModalChange={setFileConfirmationOpen}/>}
       <PortForwarding open={forwardOpen} onOpenChange={setForwardOpen} hosts={hosts} manager={forwardManager}
         request={toolRequests.forward} blocked={modalToolBlocked} onPresented={toolPresented}
         hostMessage={id => {
@@ -1552,7 +1593,7 @@ function Workbench() {
             return "SSH config 尚未完整核实，请重新检测或编辑规则选择主机。";
           return missingHostMessage(id);
         }} onScan={() => void scanSshEnvironment()} />
-      <ToolAuthenticationQueue manager={toolManager} />
+      <ToolAuthenticationQueue manager={toolManager} delegateSftp={nativeSftpReady} />
       <PaneDockingPreview
         preview={paneDocking.preview}
         accent={terminalThemes[terminalColorScheme].cursor}

@@ -1,0 +1,4 @@
+.sftp-native-window { display: flex; flex-direction: column; height: 100dvh; min-height: 0; overflow: hidden; }
+.sftp-native-window > :not(.sftp-native-window-view) { flex-shrink: 0; }
+.sftp-native-window-view { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
+.sftp-native-window-view > .sftp-native-surface { height: 100%; flex: 1; min-height: 0; }

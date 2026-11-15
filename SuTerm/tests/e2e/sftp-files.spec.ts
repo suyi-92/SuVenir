@@ -162,6 +162,20 @@ async function setBatch(page: Page, jobId: string, value: any, entries: any[] = 
   await page.evaluate(({ jobId, value, entries }) => { const state = (window as any).__sftpTest; state.batches[jobId] = value; state.batchEntries[jobId] = entries; }, { jobId, value, entries });
 }
 
+test("file confirmation ignores background clicks while explicit cancellation sends no mutation", async ({ page }) => {
+  await seed(page); const id = await connect(page); await ready(page, id); await directory(page, id, [entry("保留文件.txt")]);
+  const files = dialog(page); await files.getByRole("checkbox", { name: "选择 保留文件.txt", exact: true }).check();
+  await files.getByRole("button", { name: "删除所选条目", exact: true }).click();
+  const modal = page.getByRole("dialog", { name: "确认删除远端条目", exact: true }); await expect(modal).toBeVisible();
+  expect(await page.evaluate(() => !!document.elementFromPoint(8, 8)?.closest(".ui-dialog-overlay"))).toBe(true);
+  await page.mouse.click(8, 8); await expect(modal).toHaveAttribute("data-state", "open");
+  expect((await sshCalls(page, "sftp_action")).filter(call => call.args.action.type === "remove")).toHaveLength(0);
+  await modal.getByRole("button", { name: "取消", exact: true }).click(); await expect(modal).toHaveCount(0);
+  await expect(files.getByRole("checkbox", { name: "选择 保留文件.txt", exact: true })).toBeChecked();
+  expect((await sshCalls(page, "sftp_action")).filter(call => call.args.action.type === "remove")).toHaveLength(0);
+  expect(await sshCalls(page, "tool_cancel")).toHaveLength(0);
+});
+
 test("SFTP waits for negotiation, passes raw special paths and keeps polling while hidden", async ({ page }) => {
   await seed(page); const id = await connect(page);
   expect((await sshCalls(page, "tool_start")).at(-1)!.args.request).toMatchObject({ sftp: true, sftpTarget: { hostId: first.id, label: first.name }, command: "", forward: null, timeoutMs: null });

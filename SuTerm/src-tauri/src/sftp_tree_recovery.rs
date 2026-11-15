@@ -1287,6 +1287,7 @@ pub fn sftp_tree_recovery_abandon(
 }
 #[tauri::command]
 pub async fn sftp_recover_batch(
+    app: tauri::AppHandle,
     state: State<'_, ToolJobs>,
     job_id: String,
     recovery_id: String,
@@ -1296,10 +1297,11 @@ pub async fn sftp_recover_batch(
     let context = control.journal()?;
     let session = context.store.tree_recovery()?.claim(&recovery_id, false)?;
     validate_recovery_connection(&control, &context, &session)?;
+    let dialog = crate::native_sftp_window::file_dialog(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let mut grants = Vec::new();
         if session.plan.upload {
-            let Some(paths) = rfd::FileDialog::new()
+            let Some(paths) = dialog.clone()
                 .set_title("重新授权原上传根目录（支持多选）")
                 .pick_folders()
             else {
@@ -1312,7 +1314,7 @@ pub async fn sftp_recover_batch(
                 return Err("请重新选择原批次全部上传根目录；选择顺序可以不同".into());
             }
         } else {
-            let Some(path) = rfd::FileDialog::new()
+            let Some(path) = dialog.clone()
                 .set_title("重新授权原下载目标父目录")
                 .pick_folder()
             else {
