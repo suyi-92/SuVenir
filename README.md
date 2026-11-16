@@ -1,5 +1,7 @@
 ﻿# SuVenir
 
+<p><img src="docs/assets/suvenir.png" alt="SuVenir 图标" width="96" height="96"></p>
+
 SuVenir 是项目与共享库的总根目录。当前包含 SuKit 共享组件工程、SuTerm SSH 桌面工作台和 awesome-design-md 设计参考子模块，后续业务应用和其他库可以作为同级目录加入。各工程分别承担自己的业务、接口、依赖、构建与测试；总根负责导航和跨工程约定。
 
 开发行为见 [AGENTS.md](AGENTS.md)。本文路径相对 SuVenir 总根；工程内部命令以对应工程 README 为准。
