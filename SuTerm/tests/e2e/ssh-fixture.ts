@@ -163,6 +163,10 @@ export async function readWorkspaceAfterConflict(page: Page, raw: string) {
   await page.evaluate(raw => localStorage.setItem("suterm.workspace.v1", raw), raw);
   await fontSize.fill(nextFontSize);
   await settings.getByRole("button", { name: "保存终端设置", exact: true }).click();
+  await expect(settings).toBeVisible();
+  await expect(fontSize).toHaveValue(nextFontSize);
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("suterm.workspace.v1"))).toBe(raw);
+  await settings.getByRole("button", { name: "取消", exact: true }).click();
   await page.getByRole("button", { name: "重新读取工作区", exact: true }).click();
   const confirmation = page.getByRole("dialog", { name: "重新读取工作区", exact: true });
   await confirmation.getByRole("button", { name: "重新读取", exact: true }).click();

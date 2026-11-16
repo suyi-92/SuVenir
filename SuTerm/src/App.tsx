@@ -1,4 +1,5 @@
 import { useCallback,useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent } from "react";
+import { flushSync } from "react-dom";
 import {
   ActionButton,
   Badge,
@@ -195,6 +196,10 @@ function Workbench() {
   const [recentHostIds, setRecentHostIds] = useState(initialWorkspaceStorage.document.recentHostIds);
   const [terminalSettings, setTerminalSettings] = useState(initialWorkspaceStorage.document.terminalSettings);
   const [terminalSettingsOpen, setTerminalSettingsOpen] = useState(false);
+  const [terminalSaving, setTerminalSaving] = useState(false);
+  const terminalSavingRef = useRef(false);
+  const terminalSettingsBase = useRef("");
+  const terminalSettingsOpening = useRef(0);
   const [terminalSettingsDraft, setTerminalSettingsDraft] = useState({ fontSize: "14", lineHeight: "1.55", scrollback: "3000", colorScheme: "follow" });
   const [terminalSettingsError, setTerminalSettingsError] = useState("");
   const [reloadWorkspaceOpen, setReloadWorkspaceOpen] = useState(false);
@@ -231,6 +236,9 @@ function Workbench() {
   const [sshError, setSshError] = useState("");
   const [configReady, setConfigReady] = useState(false);
   const [sshSettingsOpen, setSshSettingsOpen] = useState(false);
+  const [sshSaving, setSshSaving] = useState(false);
+  const sshSavingRef = useRef(false);
+  const sshSettingsBase = useRef<string | null | undefined>(undefined);
   const [commonKeyDraft, setCommonKeyDraft] = useState("");
   const [settingsError, setSettingsError] = useState("");
   const scanGeneration = useRef(0);
@@ -263,6 +271,12 @@ function Workbench() {
   const [terminalSearchFocus, setTerminalSearchFocus] = useState(0);
   const pasteGeneration = useRef(0);
   const [pasteDraft, setPasteDraft] = useState<{ sessionId: string; attempt: number; text: string } | null>(null);
+  useEffect(() => {
+    if (hostDialog || sshSettingsOpen || detailsOpen || helpOpen || reloadWorkspaceOpen || replacementId || repairDraft || pasteDraft) {
+      terminalSettingsOpening.current++;
+    }
+  }, [hostDialog, sshSettingsOpen, detailsOpen, helpOpen, reloadWorkspaceOpen, replacementId, repairDraft, pasteDraft]);
+  useEffect(() => () => { terminalSettingsOpening.current++; }, []);
   const shortcutHandler = useRef<(action: TerminalAction) => void>(() => undefined);
   const configHosts = sshEnvironment?.hosts ?? [];
   const discoveredHosts = mergeConfigHosts([], configHosts);
@@ -433,22 +447,51 @@ function Workbench() {
     setReloadWorkspaceOpen(false);
   }
 
-  function openTerminalSettings() {
-    setTerminalSettingsDraft({ fontSize: String(terminalSettings.fontSize), lineHeight: String(terminalSettings.lineHeight), scrollback: String(terminalSettings.scrollback), colorScheme: terminalSettings.colorScheme ?? "follow" });
-    setTerminalSettingsError("");
+  async function openTerminalSettings() {
+    const request = ++terminalSettingsOpening.current;
+    const flushed = await workspaceStorage.flush();
+    if (request !== terminalSettingsOpening.current
+      || document.querySelector('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]')) return;
+    const snapshot = readWorkspaceStorage();
+    const settings = snapshot.status === "ready" || snapshot.status === "missing" ? snapshot.document.terminalSettings : terminalSettings;
+    terminalSettingsBase.current = JSON.stringify(settings);
+    setTerminalSettingsDraft({ fontSize: String(settings.fontSize), lineHeight: String(settings.lineHeight), scrollback: String(settings.scrollback), colorScheme: settings.colorScheme ?? "follow" });
+    setTerminalSettingsError(flushed.ok ? snapshot.message : flushed.message);
     setTerminalSettingsOpen(true);
   }
 
-  function saveTerminalSettings(event: FormEvent) {
+  async function saveTerminalSettings(event: FormEvent) {
     event.preventDefault();
+    if (terminalSavingRef.current) return;
     const settings = { fontSize: Number(terminalSettingsDraft.fontSize), lineHeight: Number(terminalSettingsDraft.lineHeight), scrollback: Number(terminalSettingsDraft.scrollback), colorScheme: terminalSettingsDraft.colorScheme };
     if (!isTerminalSettings(settings)) {
       setTerminalSettingsError("字号请输入 10–24 的整数，行距 1–2，回滚行数 100–100000 的整数。");
       return;
     }
-    setTerminalSettings(settings);
-    sessionManager.applySettings(settings, settings.fontSize === terminalSettings.fontSize);
-    setTerminalSettingsOpen(false);
+    const latest = readWorkspaceStorage();
+    if (JSON.stringify(latest.document.terminalSettings) !== terminalSettingsBase.current || latest.status === "invalid" || latest.status === "unavailable") {
+      setTerminalSettingsError("工作区设置已在其他窗口更新或不可读。草稿已保留，请取消后重新读取最新设置。");
+      return;
+    }
+    terminalSavingRef.current = true;
+    setTerminalSaving(true);
+    setTerminalSettingsError("");
+    try {
+      const preserveFonts = settings.fontSize === terminalSettings.fontSize;
+      const candidate = { ...workspaceDocument, terminalSettings: settings,
+        sessions: workspaceDocument.sessions.map(session => preserveFonts ? session : { ...session, fontSize: settings.fontSize }) };
+      const result = await workspaceStorage.commit(candidate, () => flushSync(() => {
+        setTerminalSettings(settings);
+        sessionManager.applySettings(settings, preserveFonts);
+        setTerminalSettingsOpen(false);
+      }));
+      if (!result.ok || !result.applied) setTerminalSettingsError(result.message || "终端设置未保存，草稿已保留。");
+    } catch (error) {
+      setTerminalSettingsError(String(error));
+    } finally {
+      terminalSavingRef.current = false;
+      setTerminalSaving(false);
+    }
   }
 
   function replaceHost() {
@@ -583,27 +626,51 @@ function Workbench() {
 
   function openSshSettings() {
     try {
-      setCommonKeyDraft(localStorage.getItem(commonKeyStorageKey) ?? "");
+      sshSettingsBase.current = localStorage.getItem(commonKeyStorageKey);
+      setCommonKeyDraft(sshSettingsBase.current ?? "");
       setSettingsError("");
     } catch {
+      sshSettingsBase.current = undefined;
+      setCommonKeyDraft("");
       setSettingsError("无法读取通用密钥设置，请检查本地存储权限后重试。");
     }
     setSshSettingsOpen(true);
     void scanSshEnvironment();
   }
 
-  function saveSshSettings(event: FormEvent) {
+  async function saveSshSettings(event: FormEvent) {
     event.preventDefault();
+    if (sshSavingRef.current) return;
     const path = commonKeyDraft.trim();
     if (/[\u0000-\u001f\u007f]/u.test(path)) {
       setSettingsError("私钥路径不能包含控制字符。");
       return;
     }
-    try {
-      localStorage.setItem(commonKeyStorageKey, path);
-    } catch {
-      setSettingsError("通用密钥设置保存失败，草稿已保留，请检查本地存储后重试。");
+    if (sshSettingsBase.current === undefined) {
+      setSettingsError("尚未读取到通用密钥原始设置，草稿已保留。请取消后重新打开 SSH 设置。");
       return;
+    }
+    if (!navigator.locks?.request) {
+      setSettingsError("当前环境不支持 SSH 设置安全保存，草稿已保留。请使用支持 Web Locks 的桌面或浏览器环境。");
+      return;
+    }
+    const source = sshSettingsBase.current;
+    sshSavingRef.current = true;
+    setSshSaving(true);
+    try {
+      await navigator.locks.request(`${commonKeyStorageKey}:write`, () => {
+        if (localStorage.getItem(commonKeyStorageKey) !== source) {
+          throw new Error("SSH 设置已在其他窗口更新。请取消后重新载入最新设置。");
+        }
+        localStorage.setItem(commonKeyStorageKey, path);
+        sshSettingsBase.current = path;
+      });
+    } catch (error) {
+      setSettingsError(`通用密钥设置保存失败，草稿已保留。${String(error)}`);
+      return;
+    } finally {
+      sshSavingRef.current = false;
+      setSshSaving(false);
     }
     setSettingsError("");
     setSshSettingsOpen(false);
@@ -1916,12 +1983,13 @@ function Workbench() {
 
       <Dialog
         open={terminalSettingsOpen}
-        onOpenChange={setTerminalSettingsOpen}
+        onOpenChange={open => { if (!terminalSavingRef.current) setTerminalSettingsOpen(open); }}
         title="终端设置"
         description="应用到全部终端并保存；单个面板的字号调整也会随布局保留。"
-        footer={<><ActionButton action="cancel" onClick={() => setTerminalSettingsOpen(false)} /><ActionButton action="save" label="保存终端设置" type="submit" form="terminal-settings-form" /></>}
+        footer={<><ActionButton action="cancel" disabled={terminalSaving} onClick={() => { if (!terminalSavingRef.current) setTerminalSettingsOpen(false); }} /><ActionButton action="save" loading={terminalSaving} label="保存终端设置" type="submit" form="terminal-settings-form" /></>}
       >
         <form id="terminal-settings-form" className="host-form" onSubmit={saveTerminalSettings}>
+          <fieldset className="host-form-fields" disabled={terminalSaving}>
           {terminalSettingsError && <Notice tone="danger">{terminalSettingsError}</Notice>}
           <SelectField
             label="终端配色"
@@ -1937,7 +2005,8 @@ function Workbench() {
           <TextField label="行距" type="number" min={1} max={2} step={0.05} required value={terminalSettingsDraft.lineHeight} onChange={event => setTerminalSettingsDraft(current => ({ ...current, lineHeight: event.target.value }))} />
           <TextField label="回滚行数" type="number" min={100} max={100000} step={1} required value={terminalSettingsDraft.scrollback} onChange={event => setTerminalSettingsDraft(current => ({ ...current, scrollback: event.target.value }))} />
           <p className="ssh-hint">减少回滚行数会移除超出上限的历史输出。工作区不保存终端输出或远端任务，重新启动后需主动连接。</p>
-          {workspaceStorage.message && <Notice tone="warning">工作区保存已暂停，设置暂时只在本次运行中生效。请处理工作区提示后重试保存。</Notice>}
+          {workspaceStorage.message && <Notice tone="warning">工作区保存已暂停，本次设置草稿尚未应用。请处理工作区存储或冲突提示后重试保存。</Notice>}
+          </fieldset>
         </form>
       </Dialog>
 
@@ -1962,17 +2031,18 @@ function Workbench() {
 
       <Dialog
         open={sshSettingsOpen}
-        onOpenChange={setSshSettingsOpen}
+        onOpenChange={open => { if (!sshSavingRef.current) setSshSettingsOpen(open); }}
         title="SSH 设置"
         description="默认检测当前用户的 .ssh 文件夹，通用密钥可供多台主机复用。"
         footer={
           <>
-            <ActionButton action="cancel" onClick={() => setSshSettingsOpen(false)} />
-            <ActionButton action="save" label="保存设置" type="submit" form="ssh-settings-form" />
+            <ActionButton action="cancel" disabled={sshSaving} onClick={() => { if (!sshSavingRef.current) setSshSettingsOpen(false); }} />
+            <ActionButton action="save" loading={sshSaving} label="保存设置" type="submit" form="ssh-settings-form" />
           </>
         }
       >
         <form id="ssh-settings-form" className="host-form" onSubmit={saveSshSettings}>
+          <fieldset className="host-form-fields" disabled={sshSaving}>
           {(settingsError || sshError) && <Notice tone="danger">{settingsError || sshError}</Notice>}
           <div className="ssh-environment">
             <strong>{sshScanning ? "正在检测 SSH 环境…" : sshEnvironment?.available ? "OpenSSH 已就绪" : "SSH 环境待就绪"}</strong>
@@ -2001,6 +2071,7 @@ function Workbench() {
           />
           <p className="ssh-hint">选择“通用密钥”的主机使用此路径，留空可清除设置。专用密钥在各主机的连接配置中设置。修改设置后，新会话与重连会使用最新配置。</p>
           <p className="ssh-hint">主机配置仅保存私钥路径。密码与私钥口令在 SSH 终端提示时输入。</p>
+          </fieldset>
         </form>
       </Dialog>
 
