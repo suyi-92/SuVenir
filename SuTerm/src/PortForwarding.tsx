@@ -1,5 +1,7 @@
+import { NativeDownload } from "./native-view-protocol";
+import { NativeDialog as Dialog } from "./native-windows";
 import { useEffect,useRef, useState, useSyncExternalStore, type FormEvent } from "react";
-import { Badge, Button, Dialog, Notice, SelectField, TextField } from "@mono-ui/core";
+import { Badge, Button, Notice, SelectField, TextField } from "@mono-ui/core";
 import type { Host } from "./hosts";
 import { isDesktop } from "./ssh";
 import { forwardActive, isForwardRule, PortForwardManager, type ForwardRule } from "./port-forwarding";
@@ -69,7 +71,7 @@ export function PortForwarding({ open, onOpenChange, hosts, manager, hostMessage
       setError("请填写名称和主机，端口为 1–65535，目标使用 DNS 名称、IPv4 或 IPv6（不含方括号）。"); return;
     }
     if (forwardActive(attempts.find(attempt => attempt.rule.id === rule.id))) { setError("请先停止此规则并等待清理完成。"); return; }
-    void commit([...storage.rules.filter(item => item.id !== rule.id), rule], sourceRaw);
+    return commit([...storage.rules.filter(item => item.id !== rule.id), rule], sourceRaw);
   }
   function start(rule: ForwardRule) {
     setError("");
@@ -89,7 +91,7 @@ export function PortForwarding({ open, onOpenChange, hosts, manager, hostMessage
     const url = URL.createObjectURL(new Blob([storage.raw], { type: "application/json;charset=utf-8" }));
     const anchor = document.createElement("a"); anchor.href = url; anchor.download = "suterm-port-forwards-original.json"; anchor.click(); URL.revokeObjectURL(url);
   }
-  return <Dialog ref={dialogRef} open={open} onOpenChange={onOpenChange} title="端口转发" description="本地 TCP 转发 · 关闭窗口后继续运行" modal={false} draggable size="wide"
+  return <Dialog nativeKind="forward" ref={dialogRef} open={open} onOpenChange={onOpenChange} title="端口转发" description="本地 TCP 转发 · 关闭窗口后继续运行" modal={false} draggable size="wide"
     footer={<><Button variant="secondary" onClick={() => manager.stopAll()} disabled={!activeCount}>全部停止转发</Button><Button variant="secondary" onClick={() => onOpenChange(false)}>隐藏转发窗口</Button></>}>
     <div className="port-forwarding" data-port-forwarding>
       <div className="forward-toolbar"><p role="status">{activeCount} 项活动转发 · 共用 16 项工具配额</p><div>
@@ -99,7 +101,7 @@ export function PortForwarding({ open, onOpenChange, hosts, manager, hostMessage
       </div></div>
       {!isDesktop() && <Notice tone="warning">浏览器可保存规则；请使用 Windows 桌面应用启动转发。</Notice>}
       {hostScope&&<p className="ssh-hint">当前主机：{hosts.find(host=>host.id===hostScope)?.name??attempts.find(attempt=>attempt.host.id===hostScope)?.host.name??'已移除主机'} <Button size="sm" variant="ghost" onClick={()=>{setHostScope('');setFocusedRule('');}}>查看全部主机规则</Button></p>}
-      {storage.message && <Notice tone="warning">{storage.message}{storage.raw !== null && <Button size="sm" variant="ghost" onClick={exportOriginal}>导出规则存档原文</Button>}</Notice>}
+      {storage.message && <Notice tone="warning">{storage.message}{storage.raw !== null && <NativeDownload label="导出规则存档原文" fileName="suterm-port-forwards-original.json" text={storage.raw} />}</Notice>}
       {changed && <Notice tone="warning">规则已在其他窗口改变，当前草稿已保留。重新读取会放弃当前草稿。</Notice>}
       {error && <Notice tone="danger">{error}</Notice>}
       {draft && <form className="forward-form" aria-label="转发规则表单" onSubmit={save}>
@@ -127,7 +129,7 @@ export function PortForwarding({ open, onOpenChange, hosts, manager, hostMessage
           const currentAttempt=!!attempt&&(['id','name','hostId','localPort','target','targetPort'] as const).every(key=>rule[key]===attempt.rule[key])&&!!currentHost&&(['name','address','port','user','sshAlias','auth','keyPath'] as const).every(key=>(currentHost[key]??'')===(attempt.host[key]??''));
           const failed = !!attempt?.error || job?.result?.reason === "failed" || job?.result?.reason === "timedOut";
           const status = !active&&attempt&&!currentAttempt?'未启动':failed ? "连接结束" : job ? states[job.status] : active ? "启动中" : "未启动";
-          return <section key={rule.id} ref={node=>{if(node)ruleSections.current.set(rule.id,node);else ruleSections.current.delete(rule.id);}} className="forward-rule" aria-label={`${shown.name} 转发规则`} data-forward-rule={rule.id} data-located={focusedRule===rule.id||undefined}>
+          return <section key={JSON.stringify([rule,host])} data-native-located={focusedRule === rule.id || undefined} data-native-location-token={focusedRule === rule.id ? request?.serial : undefined} ref={node=>{if(node)ruleSections.current.set(rule.id,node);else ruleSections.current.delete(rule.id);}} className="forward-rule" aria-label={`${shown.name} 转发规则`} data-forward-rule={rule.id} data-located={focusedRule===rule.id||undefined}>
             {focusedRule===rule.id&&<p role="status">已定位此转发规则</p>}
             <div className="forward-rule-heading"><strong>{shown.name}</strong><Badge>{status}</Badge></div>
             <div className="forward-route"><span className="forward-endpoint">127.0.0.1:{shown.localPort}</span><span aria-hidden>→</span><span>{host?.name ?? "主机待核实 / 已移除"}</span><span aria-hidden>→</span><span className="forward-endpoint">{shown.target.includes(":") ? `[${shown.target}]` : shown.target}:{shown.targetPort}</span></div>
@@ -147,7 +149,7 @@ export function PortForwarding({ open, onOpenChange, hosts, manager, hostMessage
               ? <Button size="sm" variant="secondary" disabled={job?.status === "cancelling"} onClick={() => manager.stop(rule.id)}>停止转发</Button>
               : <Button size="sm" disabled={!isDesktop() || !!missing} onClick={() => start(rule)}>{attempt&&currentAttempt ? "重试转发" : "启动转发"}</Button>}
               <Button size="sm" variant="ghost" disabled={active || saving || storage.status !== "ready"} onClick={() => edit(rule)}>编辑规则</Button>
-              <Button size="sm" variant="ghost" disabled={active || saving || storage.status !== "ready"} onClick={() => void commit(storage.rules.filter(item => item.id !== rule.id), storage.raw)}>删除规则</Button>
+              <Button size="sm" variant="ghost" disabled={active || saving || storage.status !== "ready"} onClick={() => commit(storage.rules.filter(item => item.id !== rule.id), storage.raw)}>删除规则</Button>
             </div>
           </section>;
         })}

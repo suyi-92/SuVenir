@@ -1,10 +1,10 @@
-import { useCallback,useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent } from "react";
+import { NativeClipboardCopy } from "./native-view-protocol";
 import { flushSync } from "react-dom";
+import { useCallback,useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent } from "react";
 import {
   ActionButton,
   Badge,
   Button,
-  Dialog,
   DropdownMenu,
   IconButton,
   Notice,
@@ -42,7 +42,8 @@ import { PortForwardManager } from "./port-forwarding";
 import { PortForwarding } from "./PortForwarding";
 import { SftpFilesManager } from "./sftp-files";
 import { SftpFiles } from "./SftpFiles";
-import { createNativeSftpOwner, type NativeSftpOwner } from "./native-sftp-window";
+import { NativeDialog as Dialog, NativeWindowsProvider, useNativeWindows } from "./native-windows";
+import { invoke } from "@tauri-apps/api/core";
 import {ToolHub} from './ToolHub';
 import {toolNames,toolRecords,type ToolKind,type ToolRecord,type ToolRequest,type ToolTarget} from './tool-workflow';
 import { resolveTerminalColorScheme, terminalThemes } from "./terminal-theme";
@@ -133,7 +134,7 @@ export function App() {
       <TooltipProvider>
         <ToastProvider duration={3200}>
           <WindowTheme />
-          <Workbench />
+          <NativeWindowsProvider><Workbench /></NativeWindowsProvider>
         </ToastProvider>
       </TooltipProvider>
     </ThemeProvider>
@@ -142,6 +143,7 @@ export function App() {
 
 function Workbench() {
   const { resolved: theme, setMode: setTheme } = useTheme();
+  const nativeWindows = useNativeWindows();
   const [hostStorage, setHostStorage] = useState(() => readHostStorage());
   const [initialWorkspaceStorage] = useState(() => readWorkspaceStorage());
   const [sessionManager] = useState(() => new SessionManager(theme));
@@ -153,14 +155,11 @@ function Workbench() {
   const forwardAttempts = useSyncExternalStore(forwardManager.subscribe, forwardManager.getSnapshot);
   const [sftpManager] = useState(() => new SftpFilesManager(toolManager));
   const [sftpOpen, setSftpOpen] = useState(false);
-  const nativeSftpOwner = useRef<NativeSftpOwner | null>(null);
-  const [nativeSftpReady, setNativeSftpReady] = useState(false);
-  const [nativeSftpError, setNativeSftpError] = useState("");
   const sftpConnections = useSyncExternalStore(sftpManager.subscribe, sftpManager.getSnapshot);
   const [toolCheckOpen, setToolCheckOpen] = useState(false);
   const allToolJobs=useSyncExternalStore(toolManager.subscribe,toolManager.getSnapshot);
   const authenticationHead=allToolJobs.flatMap(job=>job.prompts.map(prompt=>({job,prompt}))).sort((a,b)=>a.prompt.order-b.prompt.order)[0];
-  const delegatedSftpAuthentication=nativeSftpReady&&authenticationHead?.job.owner==='sftp';
+  const delegatedSftpAuthentication=nativeWindows.desktop&&authenticationHead?.job.owner==='sftp';
   const monitorState=useSyncExternalStore(monitorManager.subscribe,monitorManager.getSnapshot);
   const records=toolRecords(allToolJobs,sftpConnections,forwardAttempts,monitorState);
   const [hubOpen,setHubOpen]=useState(false),[hubError,setHubError]=useState('');
@@ -168,7 +167,7 @@ function Workbench() {
   const bindHub=useCallback((handle:DialogHandle|null)=>{hubDialog.current=handle;if(handle)handle.activate({returnFocus:hubTrigger.current,fallbackFocus:hubTrigger.current});},[]);
   const [toolRequests,setToolRequests]=useState<Partial<Record<ToolKind,ToolRequest>>>({});
   const [fileConfirmationOpen,setFileConfirmationOpen]=useState(false);
-  const modalToolBlocked=fileConfirmationOpen||allToolJobs.some(job=>job.prompts.length>0);
+  const modalToolBlocked=nativeWindows.toolsBlocked||fileConfirmationOpen||allToolJobs.some(job=>job.prompts.length>0);
   const terminalToolsTrigger=useRef<HTMLButtonElement>(null);
   function openTool(kind:ToolKind,target:ToolTarget={},entry:HTMLElement|null=hubTrigger.current,fromHub=false){
     const reject=(message:string)=>{setHubError(message);if(!fromHub)toast(message);};
@@ -217,6 +216,7 @@ function Workbench() {
   const [terminalMenuOpen, setTerminalMenuOpen] = useState(false);
   const commandPanel = useRef<HTMLElement>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [detailsSessionId, setDetailsSessionId] = useState<string | null>(null);
   const [recentOnly, setRecentOnly] = useState(false);
   const [openedOnly, setOpenedOnly] = useState(false);
   const [hostDialog, setHostDialog] = useState(false);
@@ -270,51 +270,20 @@ function Workbench() {
   const [terminalSearchId, setTerminalSearchId] = useState<string | null>(null);
   const [terminalSearchFocus, setTerminalSearchFocus] = useState(0);
   const pasteGeneration = useRef(0);
-  const [pasteDraft, setPasteDraft] = useState<{ sessionId: string; attempt: number; text: string } | null>(null);
-  useEffect(() => {
-    if (hostDialog || sshSettingsOpen || detailsOpen || helpOpen || reloadWorkspaceOpen || replacementId || repairDraft || pasteDraft) {
+  const [pasteDraft, setPasteDraft] = useState<{ sessionId: string; attempt: number; text: string; intent: string } | null>(null);
+  const authenticationPromptKey = authenticationHead ? `${authenticationHead.job.id}:${authenticationHead.prompt.id}` : "";
+  useLayoutEffect(() => {
+    if (hostDialog || sshSettingsOpen || detailsOpen || helpOpen || reloadWorkspaceOpen || replacementId || repairDraft || pasteDraft
+      || authenticationPromptKey || fileConfirmationOpen || nativeWindows.mainModal || nativeWindows.fileModal || nativeWindows.authOwner) {
       terminalSettingsOpening.current++;
     }
-  }, [hostDialog, sshSettingsOpen, detailsOpen, helpOpen, reloadWorkspaceOpen, replacementId, repairDraft, pasteDraft]);
+  }, [hostDialog, sshSettingsOpen, detailsOpen, helpOpen, reloadWorkspaceOpen, replacementId, repairDraft, pasteDraft,
+    authenticationPromptKey, fileConfirmationOpen, nativeWindows.mainModal, nativeWindows.fileModal, nativeWindows.authOwner]);
   useEffect(() => () => { terminalSettingsOpening.current++; }, []);
   const shortcutHandler = useRef<(action: TerminalAction) => void>(() => undefined);
   const configHosts = sshEnvironment?.hosts ?? [];
   const discoveredHosts = mergeConfigHosts([], configHosts);
   const hosts = mergeConfigHosts(hostStorage.hosts, configHosts);
-  const nativeSftpContext = useRef({ hosts, request: toolRequests.sftp, theme });
-  nativeSftpContext.current = { hosts, request: toolRequests.sftp, theme };
-  const nativeSftpPresented = useRef(toolPresented); nativeSftpPresented.current = toolPresented;
-  useEffect(() => {
-    if (!isDesktop()) return;
-    let current = true;
-    // StrictMode's first mount can end before ownership is claimed. Only an
-    // accepted mount registers the one main-window broker.
-    const launch = setTimeout(() => {
-      void createNativeSftpOwner({ manager: sftpManager, tools: toolManager,
-        getContext: () => {
-          let commonKeyPath: string | null = null;
-          try { commonKeyPath = localStorage.getItem(commonKeyStorageKey)?.trim() || null; } catch { /* Existing key validation reports an unavailable key. */ }
-          const authHead = toolManager.getSnapshot().flatMap(job => job.prompts.map(prompt => ({ job, prompt }))).sort((a, b) => a.prompt.order - b.prompt.order)[0] ?? null;
-          return { ...nativeSftpContext.current, commonKeyPath, authHead,
-            blocked: !!document.querySelector('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]') };
-        },
-        onPresented: (request, error) => nativeSftpPresented.current(request, error), onModalChange: setFileConfirmationOpen,
-      }).then(owner => {
-        if (!current) { owner?.dispose(); return; }
-        if (!owner) return;
-        nativeSftpOwner.current = owner; setNativeSftpReady(true); setNativeSftpError("");
-      }).catch(error => { if (current) setNativeSftpError(`独立文件窗口暂不可用，当前使用主窗口文件界面：${String(error)}`); });
-    }, 0);
-    const observer = new MutationObserver(() => nativeSftpOwner.current?.publish());
-    observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["role", "aria-modal", "data-state"] });
-    return () => { current = false; clearTimeout(launch); observer.disconnect(); nativeSftpOwner.current?.dispose(); nativeSftpOwner.current = null; };
-  }, [sftpManager, toolManager]);
-  useEffect(() => { nativeSftpOwner.current?.publish(); }, [hosts, toolRequests.sftp, allToolJobs, theme]);
-  useEffect(() => {
-    if (!sftpOpen || !nativeSftpReady) return;
-    nativeSftpOwner.current?.publish();
-    void nativeSftpOwner.current?.show().catch(error => { const message = `无法显示文件窗口，请从工具入口重试：${String(error)}`; setHubError(message); toast(message); });
-  }, [sftpOpen, nativeSftpReady, toolRequests.sftp?.serial]);
   const savedIds = new Set(hostStorage.hosts.map(host => host.id));
   const panes = workspacePanes(workspace);
   const sessions: Session[] = panes.flatMap(pane => {
@@ -450,8 +419,7 @@ function Workbench() {
   async function openTerminalSettings() {
     const request = ++terminalSettingsOpening.current;
     const flushed = await workspaceStorage.flush();
-    if (request !== terminalSettingsOpening.current
-      || document.querySelector('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]')) return;
+    if (request !== terminalSettingsOpening.current || nativeWindows.isBlocked("terminal-settings")) return;
     const snapshot = readWorkspaceStorage();
     const settings = snapshot.status === "ready" || snapshot.status === "missing" ? snapshot.document.terminalSettings : terminalSettings;
     terminalSettingsBase.current = JSON.stringify(settings);
@@ -465,8 +433,7 @@ function Workbench() {
     if (terminalSavingRef.current) return;
     const settings = { fontSize: Number(terminalSettingsDraft.fontSize), lineHeight: Number(terminalSettingsDraft.lineHeight), scrollback: Number(terminalSettingsDraft.scrollback), colorScheme: terminalSettingsDraft.colorScheme };
     if (!isTerminalSettings(settings)) {
-      setTerminalSettingsError("字号请输入 10–24 的整数，行距 1–2，回滚行数 100–100000 的整数。");
-      return;
+      setTerminalSettingsError("字号请输入 10–24 的整数，行距 1–2，回滚行数 100–100000 的整数。"); return;
     }
     const latest = readWorkspaceStorage();
     if (JSON.stringify(latest.document.terminalSettings) !== terminalSettingsBase.current || latest.status === "invalid" || latest.status === "unavailable") {
@@ -520,13 +487,27 @@ function Workbench() {
     }];
   });
 
-  shortcutHandler.current = action => runTerminalAction(action, activeId);
+  shortcutHandler.current = action => { if (!nativeWindows.mainBlocked) runTerminalAction(action, activeId); };
+  useEffect(() => {
+    const shell = document.querySelector<HTMLElement>(".workbench");
+    if (shell) shell.inert = nativeWindows.desktop && nativeWindows.mainBlocked;
+    return () => { if (shell) shell.inert = false; };
+  }, [nativeWindows.desktop, nativeWindows.mainBlocked]);
+  useEffect(() => {
+    if (!nativeWindows.desktop || !nativeWindows.mainBlocked) return;
+    const block = (event: Event) => {
+      if (event.target instanceof Element && event.target.closest('.native-window-recall, .native-window-owner-error')) return;
+      event.preventDefault(); event.stopImmediatePropagation();
+    };
+    for (const name of ["pointerdown", "click", "keydown", "submit"]) document.addEventListener(name, block, true);
+    return () => { for (const name of ["pointerdown", "click", "keydown", "submit"]) document.removeEventListener(name, block, true); };
+  }, [nativeWindows.desktop, nativeWindows.mainBlocked]);
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
       const target = event.target;
       // A modeless tool leaves main-area shortcuts available. Its controls and
       // portaled popups still own their keys; a real modal blocks the whole page.
-      if (event.defaultPrevented || document.querySelector('[role="dialog"][aria-modal="true"], [role="alertdialog"][aria-modal="true"]') || !(target instanceof Element)
+      if (event.defaultPrevented || nativeWindows.mainBlocked || !(target instanceof Element)
         || target.closest('.terminal-emulator, [role="dialog"], [role="alertdialog"], [data-ui-popover-content], input, textarea, select, [contenteditable="true"], [role="combobox"], [role="listbox"], [role="option"], [role="menu"], [role="menuitem"]')) return;
       const action = resolveTerminalShortcut(event);
       if (!action) return;
@@ -535,7 +516,7 @@ function Workbench() {
     };
     window.addEventListener("keydown", handle);
     return () => window.removeEventListener("keydown", handle);
-  }, []);
+  }, [nativeWindows.mainBlocked]);
 
   useEffect(() => {
     if (terminalSearchId && !visiblePanes.some(pane => pane.sessionId === terminalSearchId)) {
@@ -1078,16 +1059,30 @@ function Workbench() {
   async function readRepairFile(event: ChangeEvent<HTMLInputElement>) {
     const file = event.currentTarget.files?.[0];
     event.currentTarget.value = "";
-    if (repairingRef.current) return;
-    const requestId = ++repairReadId.current;
-    setRepairDraft(null);
-    setRepairReading("");
-    if (!file || hostStorage.status !== "invalid" || hostStorage.raw === null) return;
+    if (file) await prepareRepairFile(file.name, () => file.text());
+  }
+
+  async function pickRepairFile() {
+    if (!nativeWindows.desktop) { repairInput.current?.click(); return; }
+    if (repairingRef.current || hostStorage.status !== "invalid" || hostStorage.raw === null) return;
     const sourceRaw = hostStorage.raw;
-    setRepairError("");
-    setRepairReading(file.name);
+    const request = ++repairReadId.current;
     try {
-      const raw = await file.text();
+      const picked = await invoke<{fileName: string; raw: string} | null>("native_windows_pick_repair");
+      if (!picked || request !== repairReadId.current) return;
+      if (nativeWindows.isBlocked("repair")) { setRepairError("当前有认证或确认，请处理后重新导入修复存档。"); return; }
+      await prepareRepairFile(picked.fileName, async () => picked.raw, sourceRaw);
+    } catch (error) { setRepairError(`无法选择修复文件：${String(error)}`); }
+  }
+
+  async function prepareRepairFile(fileName: string, read: () => Promise<string>, sourceRaw = hostStorage.raw) {
+    if (repairingRef.current || sourceRaw === null) return;
+    const requestId = ++repairReadId.current;
+    setRepairDraft(null); setRepairReading(""); setRepairError("");
+    setRepairError("");
+    setRepairReading(fileName);
+    try {
+      const raw = await read();
       if (requestId !== repairReadId.current) return;
       const candidate = parseHostStorage(raw);
       if (candidate.status !== "ready") {
@@ -1097,7 +1092,7 @@ function Workbench() {
       setRepairDraft({
         raw,
         sourceRaw,
-        fileName: file.name,
+        fileName,
         count: candidate.hosts.length,
         preview: candidate.hosts.slice(0, 3),
       });
@@ -1134,6 +1129,14 @@ function Workbench() {
     setRepairError("");
     setConnectionError("");
     toast("主机配置已恢复，原始存档已备份", { tone: "positive" });
+  }
+
+  const detailsSession = sessions.find(session => session.id === detailsSessionId);
+  function detailsConnect() {
+    const source = detailsSession;
+    if (!source || sessionManager.get(source.id)?.getSnapshot().attempt !== source.attempt) return;
+    if (isSessionActive(source.status)) sessionManager.disconnect(source.id);
+    else reconnect(source, false);
   }
 
   async function copyConnection() {
@@ -1196,6 +1199,7 @@ function Workbench() {
   }
 
   async function requestPaste(sessionId: string, suppliedText?: string) {
+    if (pasteDraft) { toast("请先处理原粘贴确认。"); void nativeWindows.show("paste"); return; }
     const runtime = sessionManager.get(sessionId);
     const snapshot = runtime?.getSnapshot();
     if (!runtime || !snapshot?.enabled || snapshot.status === "error" || snapshot.status === "disconnected") return;
@@ -1208,8 +1212,9 @@ function Workbench() {
     if (pasteGeneration.current !== generation || sessionManager.get(sessionId) !== runtime
       || current.attempt !== attempt || current.status === "disconnected" || current.status === "error") return;
     if (!text) return;
+    if (nativeWindows.isBlocked("paste")) { toast("当前有认证或确认，本次粘贴已取消，请处理后重新粘贴。"); return; }
     if (pasteNeedsConfirmation(text)) {
-      setPasteDraft({ sessionId, attempt, text });
+      setPasteDraft({ sessionId, attempt, text, intent: crypto.randomUUID() });
     } else if (runtime.pasteText(text, attempt)) {
       selectSession(sessionId);
     }
@@ -1227,6 +1232,7 @@ function Workbench() {
   }
 
   function runTerminalAction(action: TerminalAction, sessionId: string | null) {
+    if (nativeWindows.mainBlocked) return;
     if (action === "new-session") { chooseHost(); return; }
     if (action === "next-tab" || action === "previous-tab") {
       if (!workspaceTabs.length) return;
@@ -1343,7 +1349,7 @@ function Workbench() {
               { id: "font-reset", label: "重置终端字号", onSelect: () => runTerminalAction("font-reset", activeId) },
               { id: "connection-separator", type: "separator" },
               ...(['sftp','monitor','forward'] as ToolKind[]).map(kind=>({id:`host-tool-${kind}`,label:toolNames[kind],onSelect:()=>{if(active)openHostTool(kind,active.host.id,terminalToolsTrigger.current);}})),
-              { id: "details", label: "连接信息", icon: "info", onSelect: () => setDetailsOpen(true) },
+              { id: "details", label: "连接信息", icon: "info", onSelect: () => { setDetailsSessionId(active?.id ?? null); setDetailsOpen(true); } },
               { id: "copy-command", label: "复制 SSH 命令", action: "copy", onSelect: copyConnection },
               ...(terminalMenuOpen && activeTab ? sessions.filter(session => !visiblePanes.some(pane => pane.sessionId === session.id))
                 .flatMap(target => paneDropPositions.map(({ side, label }) => ({
@@ -1369,8 +1375,8 @@ function Workbench() {
           />
         </div>
         <div className="workspace-topbar-actions">
-          <Tooltip content={delegatedSftpAuthentication?'SFTP 等待认证 · 打开原文件窗口处理':`工具与后台 · ${records.filter(record=>record.active).length} 项活动工具 · ${records.filter(record=>record.attention).length} 项需关注工具`} side="bottom"><Button ref={hubTrigger} size="sm" icon="folder" disabled={modalToolBlocked&&!delegatedSftpAuthentication} aria-label="工具与后台" aria-describedby="tool-background-description" aria-expanded={hubOpen} onClick={()=>{setHubError('');if(delegatedSftpAuthentication){void nativeSftpOwner.current?.show().catch(error=>toast(`无法显示原文件认证窗口：${String(error)}`));return;}if(hubOpen)hubDialog.current?.activate({returnFocus:hubTrigger.current,fallbackFocus:hubTrigger.current});else setHubOpen(true);}}>工具与后台{delegatedSftpAuthentication?' · 待认证':records.some(record=>record.active||record.attention)?` · ${records.filter(record=>record.active).length}/${records.filter(record=>record.attention).length}`:''}</Button></Tooltip>
-          <span id="tool-background-description" className="tool-workflow-description">{records.filter(record=>record.active).length} 项活动工具，{records.filter(record=>record.attention).length} 项需关注工具。{delegatedSftpAuthentication?'SFTP 正在原文件窗口等待认证；此入口只找回该窗口。':modalToolBlocked?'请先完成工具认证或文件确认。':''}</span>
+          <Tooltip content={delegatedSftpAuthentication?'SFTP 等待认证 · 打开独立认证窗口':`工具与后台 · ${records.filter(record=>record.active).length} 项活动工具 · ${records.filter(record=>record.attention).length} 项需关注工具`} side="bottom"><Button ref={hubTrigger} size="sm" icon="folder" disabled={modalToolBlocked&&!delegatedSftpAuthentication} aria-label="工具与后台" aria-describedby="tool-background-description" aria-expanded={hubOpen} onClick={()=>{setHubError('');if(delegatedSftpAuthentication){void nativeWindows.show('auth');return;}if(hubOpen)hubDialog.current?.activate({returnFocus:hubTrigger.current,fallbackFocus:hubTrigger.current});else setHubOpen(true);}}>工具与后台{delegatedSftpAuthentication?' · 待认证':records.some(record=>record.active||record.attention)?` · ${records.filter(record=>record.active).length}/${records.filter(record=>record.attention).length}`:''}</Button></Tooltip>
+          <span id="tool-background-description" className="tool-workflow-description">{records.filter(record=>record.active).length} 项活动工具，{records.filter(record=>record.attention).length} 项需关注工具。{delegatedSftpAuthentication?'SFTP 正在独立认证窗口等待响应；此入口找回该认证窗口。':modalToolBlocked?'请先完成工具认证或文件确认。':''}</span>
           <Tooltip content={theme === "dark" ? "切换浅色模式" : "切换深色模式"} side="bottom">
             <IconButton icon={theme === "dark" ? "sun" : "moon"} label={theme === "dark" ? "切换浅色模式" : "切换深色模式"}
               size="sm" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} />
@@ -1437,7 +1443,7 @@ function Workbench() {
                     <Button size="sm" onClick={exportOriginal}>导出原始存档</Button>
                   )}
                   {hostStorage.status === "invalid" && (
-                    <Button size="sm" disabled={repairing} onClick={() => repairInput.current?.click()}>导入修复存档</Button>
+                    <Button size="sm" disabled={repairing} onClick={() => void pickRepairFile()}>导入修复存档</Button>
                   )}
                   {repairReading && <Button size="sm" onClick={cancelRepair}>取消读取</Button>}
                 </div>
@@ -1640,7 +1646,7 @@ function Workbench() {
           </main>
         </div>
       </div>
-      <Dialog open={pasteDraft !== null} onOpenChange={open => { if (!open) cancelPaste(); }}
+      <Dialog nativeKind="paste" nativeSource={pasteDraft ? `${pasteDraft.sessionId}:${pasteDraft.attempt}:${pasteDraft.intent}` : ""} open={pasteDraft !== null} onOpenChange={open => { if (!open) cancelPaste(); }}
         title="确认多行粘贴" description={`目标：${pasteSession?.host.name ?? "已关闭的终端"}。多行文本可能立即执行命令，请核对内容。`}
         footer={<><Button variant="secondary" onClick={cancelPaste}>取消</Button><Button disabled={!pasteAvailable} onClick={confirmPaste}>粘贴</Button></>}>
         {!pasteAvailable && <Notice tone="warning">连接已变化，本次粘贴已失效。请取消后重新粘贴。</Notice>}
@@ -1650,8 +1656,7 @@ function Workbench() {
       <ToolHub open={hubOpen} onOpenChange={setHubOpen} dialogRef={bindHub} records={records} error={hubError} onOpen={openHubRecord} onSftpHistory={()=>openTool('sftp',{history:true},hubTrigger.current,true)}/>
       <ToolConnectionCheck open={toolCheckOpen} onOpenChange={setToolCheckOpen} hosts={hosts} manager={toolManager} request={toolRequests.check} blocked={modalToolBlocked} onPresented={toolPresented}/>
       <LinuxHostMonitor open={monitorOpen} onOpenChange={setMonitorOpen} hosts={hosts} manager={monitorManager} request={toolRequests.monitor} blocked={modalToolBlocked} onPresented={toolPresented}/>
-      {nativeSftpError && sftpOpen && <Notice tone="warning">{nativeSftpError}</Notice>}
-      {!nativeSftpReady && <SftpFiles open={sftpOpen} onOpenChange={setSftpOpen} hosts={hosts} manager={sftpManager} request={toolRequests.sftp} blocked={modalToolBlocked} onPresented={toolPresented} onModalChange={setFileConfirmationOpen}/>}
+      {<SftpFiles open={sftpOpen} onOpenChange={setSftpOpen} hosts={hosts} manager={sftpManager} request={toolRequests.sftp} blocked={modalToolBlocked} onPresented={toolPresented} onModalChange={setFileConfirmationOpen} interactionBlocked={nativeWindows.fileInterrupted}/> }
       <PortForwarding open={forwardOpen} onOpenChange={setForwardOpen} hosts={hosts} manager={forwardManager}
         request={toolRequests.forward} blocked={modalToolBlocked} onPresented={toolPresented}
         hostMessage={id => {
@@ -1660,7 +1665,7 @@ function Workbench() {
             return "SSH config 尚未完整核实，请重新检测或编辑规则选择主机。";
           return missingHostMessage(id);
         }} onScan={() => void scanSshEnvironment()} />
-      <ToolAuthenticationQueue manager={toolManager} delegateSftp={nativeSftpReady} />
+      <ToolAuthenticationQueue manager={toolManager} />
       <PaneDockingPreview
         preview={paneDocking.preview}
         accent={terminalThemes[terminalColorScheme].cursor}
@@ -1676,7 +1681,7 @@ function Workbench() {
         onChange={readRepairFile}
       />
       <Dialog
-        open={repairDraft !== null}
+        nativeKind="repair" nativeSource={repairDraft?.sourceRaw} nativeBusy={repairing} open={repairDraft !== null}
         onOpenChange={(open) => {
           if (!open) cancelRepair();
         }}
@@ -1715,11 +1720,11 @@ function Workbench() {
         {repairError && <Notice tone="danger" title="恢复未完成">{repairError}</Notice>}
       </Dialog>
       <Dialog
-        open={detailsOpen}
+        nativeKind="details" nativeSource={`${detailsSessionId ?? ""}:${detailsSession?.attempt ?? ""}`} open={detailsOpen}
         onOpenChange={setDetailsOpen}
         title="连接信息"
         description={
-          active ? `${active.host.user}@${active.host.address}` : "当前会话资料"
+          detailsSession ? `${detailsSession.host.user}@${detailsSession.host.address}` : "当前会话资料"
         }
         placement="side"
         footer={
@@ -1729,76 +1734,72 @@ function Workbench() {
               label="关闭"
               onClick={() => setDetailsOpen(false)}
             />
-            {active && (
+            {detailsSession && (
               <Button
-                icon={canDisconnectActive ? "pause" : "refresh"}
-                onClick={() => setConnected(!canDisconnectActive)}
+                icon={isSessionActive(detailsSession?.status ?? "disconnected") ? "pause" : "refresh"}
+                onClick={detailsConnect}
               >
-                {canDisconnectActive ? "断开连接" : "重新连接"}
+                {isSessionActive(detailsSession?.status ?? "disconnected") ? "断开连接" : "重新连接"}
               </Button>
             )}
           </>
         }
       >
-        {active && (
+        {detailsSession && (
           <div className="connection-panel">
             <div className="connection-summary">
               <span className="server-symbol">
                 <Server size={23} aria-hidden="true" />
               </span>
               <div>
-                <h2>{active.host.name}</h2>
-                <p>{active.host.note || "自定义主机"}</p>
+                <h2>{detailsSession.host.name}</h2>
+                <p>{detailsSession.host.note || "自定义主机"}</p>
               </div>
-              <Badge tone={isSessionActive(active.status) ? "positive" : "neutral"}>
-                {statusLabels[active.status]}
+              <Badge tone={isSessionActive(detailsSession.status) ? "positive" : "neutral"}>
+                {statusLabels[detailsSession.status]}
               </Badge>
             </div>
             <dl className="connection-details">
-              {active.host.sshAlias && (active.host.auth ?? "default") === "default" && (
+              {detailsSession.host.sshAlias && (detailsSession.host.auth ?? "default") === "default" && (
                 <div>
                   <dt>config 别名</dt>
-                  <dd>{active.host.sshAlias}</dd>
+                  <dd>{detailsSession.host.sshAlias}</dd>
                 </div>
               )}
               <div>
                 <dt>主机地址</dt>
-                <dd>{active.host.address}</dd>
+                <dd>{detailsSession.host.address}</dd>
               </div>
               <div>
                 <dt>端口</dt>
-                <dd>{active.host.port}</dd>
+                <dd>{detailsSession.host.port}</dd>
               </div>
               <div>
                 <dt>用户名</dt>
-                <dd>{active.host.user}</dd>
+                <dd>{detailsSession.host.user}</dd>
               </div>
               <div>
                 <dt>分组</dt>
-                <dd>{active.host.group}</dd>
+                <dd>{detailsSession.host.group}</dd>
               </div>
               <div>
                 <dt>认证方式</dt>
-                <dd>{active.host.auth === "dedicated" ? "专用密钥" : active.host.auth === "common" ? "通用密钥" : "自动检测 .ssh"}</dd>
+                <dd>{detailsSession.host.auth === "dedicated" ? "专用密钥" : detailsSession.host.auth === "common" ? "通用密钥" : "自动检测 .ssh"}</dd>
               </div>
             </dl>
             <div className="connection-command">
               <span>SSH 命令 · PowerShell</span>
-              <code>{sshCommand(active.host, active.commonKeyPath)}</code>
+              <code>{sshCommand(detailsSession.host, detailsSession.commonKeyPath)}</code>
             </div>
             <div className="connection-buttons">
-              <ActionButton
-                action="copy"
-                label="复制 SSH 命令"
-                onClick={copyConnection}
-              />
+              <NativeClipboardCopy label="复制 SSH 命令" text={sshCommand(detailsSession.host, detailsSession.commonKeyPath)} />
               <Button
                 icon="sliders"
                 onClick={() => {
                   setDetailsOpen(false);
                   openHost(
-                    hosts.find((host) => host.id === active.host.id) ??
-                      active.host,
+                    hosts.find((host) => host.id === detailsSession.host.id) ??
+                      detailsSession.host,
                   );
                 }}
               >
@@ -1810,7 +1811,7 @@ function Workbench() {
       </Dialog>
 
       <Dialog
-        open={hostDialog}
+        nativeKind="host" nativeSource={`${draft.id}:${draftSource.current.sourceRaw ?? ""}`} nativeBusy={saving} open={hostDialog}
         onOpenChange={(open) => { if (!savingRef.current) setHostDialog(open); }}
         title={draft.id && draftSource.current.base === null ? "保存 config 主机" : draft.id ? "编辑连接" : "新建连接"}
         description={draftConfigAlias ? "将主机资料保存到本机，可选择遵循 config 或使用表单中的连接参数。" : "保存主机与认证配置，在桌面应用中建立 SSH 连接。"}
@@ -1982,7 +1983,7 @@ function Workbench() {
       </Dialog>
 
       <Dialog
-        open={terminalSettingsOpen}
+        nativeKind="terminal-settings" nativeBusy={terminalSaving} open={terminalSettingsOpen}
         onOpenChange={open => { if (!terminalSavingRef.current) setTerminalSettingsOpen(open); }}
         title="终端设置"
         description="应用到全部终端并保存；单个面板的字号调整也会随布局保留。"
@@ -2011,7 +2012,7 @@ function Workbench() {
       </Dialog>
 
       <Dialog
-        open={replacementId !== null}
+        nativeKind="replacement" nativeSource={replacementId ?? ""} open={replacementId !== null}
         onOpenChange={open => { if (!open) setReplacementId(null); }}
         title="更换主机"
         description="保留面板位置，更换连接引用。应用后仍需点击重新连接。"
@@ -2022,7 +2023,7 @@ function Workbench() {
       </Dialog>
 
       <Dialog
-        open={reloadWorkspaceOpen}
+        nativeKind="reload-workspace" open={reloadWorkspaceOpen}
         onOpenChange={setReloadWorkspaceOpen}
         title="重新读取工作区"
         description="这会关闭本窗口的会话并读取已保存的布局。新布局保持断开，未保存的布局调整将放弃。存档仍异常时保留当前会话。"
@@ -2030,7 +2031,7 @@ function Workbench() {
       ><p>请确认已保存需要保留的终端内容。</p></Dialog>
 
       <Dialog
-        open={sshSettingsOpen}
+        nativeKind="ssh-settings" nativeBusy={sshSaving} open={sshSettingsOpen}
         onOpenChange={open => { if (!sshSavingRef.current) setSshSettingsOpen(open); }}
         title="SSH 设置"
         description="默认检测当前用户的 .ssh 文件夹，通用密钥可供多台主机复用。"
@@ -2076,7 +2077,7 @@ function Workbench() {
       </Dialog>
 
       <Dialog
-        open={helpOpen}
+        nativeKind="help" open={helpOpen}
         onOpenChange={setHelpOpen}
         title="SuTerm 使用帮助"
         description="通过系统 OpenSSH 连接远端主机。"

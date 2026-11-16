@@ -1,5 +1,6 @@
+import { NativeDialog as Dialog } from "./native-windows";
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { Badge, Button, Dialog, Notice, Progress, SelectField, Tabs } from "@mono-ui/core";
+import { Badge, Button, Notice, Progress, SelectField, Tabs } from "@mono-ui/core";
 import type { Host } from "./hosts";
 import { isDesktop } from "./ssh";
 import type { MonitorHistoryPoint } from "./linux-monitor";
@@ -106,7 +107,7 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager,request,bl
         ? `已用 ${bytes(sample.memory.available === null ? null : sample.memory.total - sample.memory.available)} · 可用 ${bytes(sample.memory.available)} · 总量 ${bytes(sample.memory.total)}`
         : "等待 / 不可用"} />
     </div>
-    <Trend history={state.history} />
+    {Trend({history: state.history})}
     <section aria-label="网络接口速率">
       <div className="monitor-section-heading"><h3>网络接口</h3><span>按远端采样间隔计算</span></div>
       <div className="monitor-table-scroll ui-scroll-area" role="region" aria-label="网络接口列表" tabIndex={0}><table className="monitor-table"><thead><tr><th scope="col">接口</th><th scope="col" className="monitor-number">接收</th><th scope="col" className="monitor-number">发送</th></tr></thead>
@@ -134,14 +135,14 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager,request,bl
     <div className="monitor-table-scroll monitor-process-table ui-scroll-area" role="region" aria-label="进程列表" tabIndex={0}><table className="monitor-table"><thead><tr><th scope="col" className="monitor-number">PID</th><th scope="col">进程名</th><th scope="col" className="monitor-number">区间 CPU</th><th scope="col" className="monitor-number">RSS</th></tr></thead>
       <tbody>{processes.map(value => <tr key={value.pid}><td className="monitor-number">{value.pid}</td><td className="monitor-path">{value.name}</td><td className="monitor-number">{percent(value.cpu)}</td><td className="monitor-number">{bytes(value.rss)}</td></tr>)}</tbody></table></div>
   </section>;
-  return <Dialog ref={dialogRef} open={open} onOpenChange={changeOpen} title="Linux 主机监控" modal={false} draggable size="wide"
+  return <Dialog nativeKind="monitor" ref={dialogRef} open={open} onOpenChange={changeOpen} title="Linux 主机监控" modal={false} draggable size="wide"
     description="独立 SSH 连接，每 5 秒采样。关闭此窗口会停止监控。">
     <div className="linux-monitor">
       <div className="monitor-summary">
         <div className="monitor-controls">
           <SelectField label="监控主机" value={hostId} onValueChange={chooseTarget}
             options={[{ value: "", label: "选择已有主机", disabled: true }, ...hosts.map(host => ({ value: host.id, label: host.name }))]} />
-          <Button onClick={start} disabled={!selected || active || !isDesktop()}>{state.status === "stopped" || state.status === "failed" ? "重试监控" : "开始监控"}</Button>
+          <Button key={JSON.stringify(selected)} onClick={start} disabled={!selected || active || !isDesktop()}>{state.status === "stopped" || state.status === "failed" ? "重试监控" : "开始监控"}</Button>
           <Button variant="secondary" onClick={() => manager.stop()} disabled={!active || state.status === "stopping"}>停止监控</Button>
         </div>
         {!isDesktop() && <Notice tone="warning">请使用 SuTerm Windows 桌面应用运行主机监控。</Notice>}

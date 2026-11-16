@@ -117,6 +117,19 @@ Page 公开 `PageProps`，0.4.10 可选 `fill?: boolean` 默认 false；启用�
 Chrome/WebView2 的普通、悬停、按下和拖动状态使用相同灰度，避免系统交互态自动压黑；其他引擎保留标准滚动条颜色实现。
 PatternCard 是模板入口的结构缩略图，不是产品截图。CodeBlock/SwatchGrid 用于调试展示。
 
+## 局部减少动态效果
+
+0.4.24 起，导入公开 `@mono-ui/core/styles.css` 后，可在应用拥有的容器添加 `ui-reduced-motion`，为该元素、实际 DOM 后代及其 `::before` / `::after` 使用共享的减少动态效果规则。范围内的 transition 关闭，animation-duration 缩短为 `.001ms`，scroll-behavior 为 auto。Spinner、不确定 Progress、Toast 和 Skeleton 停止动画。静态颜色、尺寸、状态、焦点与交互合同继续由共享组件提供。
+
+```tsx
+<section className="ui-reduced-motion">
+  <Checkbox label="选择记录" checked={selected} onCheckedChange={value => setSelected(value === true)} />
+  <Button disabled={busy} onClick={submit}>处理所选记录</Button>
+</section>
+```
+
+调用方根据交互与控件数量选择标记，使用公开 CSS 入口和应用拥有的容器。系统 `prefers-reduced-motion` 与兄弟区域的动效规则继续生效。主题切换期间该范围立即更新颜色。标记作用于实际 DOM 范围，Portal 内容可在所属宿主显式添加标记。应用负责业务状态、操作计时和接受取消策略。
+
 ## 相同功能，唯一实现
 保存入口 → ActionButton action="save"；删除入口 → action="delete"；新建 → action="create"。
 动作菜单中的语义项 → MenuItem.action → 同一 actionRegistry；menuitem 使用 Radix Item，不在其中嵌套按钮。DropdownMenu / ContextMenu 各自负责普通触发 / 右键触发，页面生成一次动作配置供二者使用。

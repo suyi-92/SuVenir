@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.24 — 局部减少动态效果（2026-11-17）
+
+- 公开 CSS utility `ui-reduced-motion`，应用可在自己拥有的容器上启用，覆盖容器自身、实际 DOM 后代与伪元素。复用系统减少动态效果的 transition、animation-duration、scroll-behavior 规则，并停止 Spinner、不确定 Progress、Toast 与 Skeleton 动画。
+- 标记范围在主题颜色过渡期间也直接更新。Portal 按实际 DOM 归属应用作用域。
+
 ## 0.4.23 — 显式关闭与输入法保护（2026-11-15）
 
 - Dialog 新增可选 `dismissOnOutsidePointer`，默认 true；false 保护模态认证或确认输入，遮罩与内容外指针按下均不请求关闭，保留关闭叉、普通 Escape、取消及受控关闭。子浮层仍优先消费外部按下，非模态背景操作与焦点沿用原合同。

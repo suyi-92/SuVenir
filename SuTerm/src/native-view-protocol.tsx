@@ -1,0 +1,334 @@
+import { Fragment, isValidElement, useState, type ReactNode } from "react";
+import {
+  ActionButton, Badge, Button, Checkbox, Collapsible, DropdownMenu, IconButton,
+  Notice, Progress, SelectField, TextField, Tabs, Tooltip,
+} from "@mono-ui/core";
+import { Command, Server, Terminal } from "lucide-react";
+import { SftpDirectoryTable } from "./SftpDirectoryTable";
+
+/** The wire vocabulary contains shared UI and registered pure display
+ * components. Their operations use opaque capabilities and closed argument data. */
+export const nativeViewComponents = {
+  ActionButton, Badge, Button, Checkbox, Collapsible, DropdownMenu, IconButton,
+  Notice, Progress, SelectField, TextField, Tabs, Tooltip, Command, Server, Terminal,
+  NativeClipboardCopy, NativeDownload,
+  SftpDirectoryTable,
+};
+
+export interface NativeClipboardCopyProps { text: string; label?: string }
+export interface NativeDownloadProps { text: string; fileName: string; label?: string }
+
+function NativeLocalAction({ label, action }: { label: string; action(): void | Promise<void> }) {
+  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [pending, setPending] = useState(false);
+  return <div className="native-local-action"><Button type="button" disabled={pending} onClick={() => {
+    setPending(true); setFeedback(null);
+    try {
+      const result = action();
+      void Promise.resolve(result).then(() => setFeedback({ ok: true, text: "已完成" }), error => setFeedback({ ok: false, text: String(error) })).finally(() => setPending(false));
+    } catch (error) { setFeedback({ ok: false, text: String(error) }); setPending(false); }
+  }}>{label}</Button>{feedback && <Notice tone={feedback.ok ? "positive" : "danger"}>{feedback.text}</Notice>}</div>;
+}
+
+/** User-activated browser capabilities must run in the window receiving the
+ * click, rather than in the unfocused owner runtime. Text is display data only. */
+export function NativeClipboardCopy({ text, label = "复制" }: NativeClipboardCopyProps) {
+  return <NativeLocalAction label={label} action={async () => {
+    if (typeof text !== "string") throw new Error("复制内容无效。");
+    if (!navigator.clipboard?.writeText) throw new Error("当前窗口不能访问剪贴板，请选中内容后复制。");
+    await navigator.clipboard.writeText(text);
+  }} />;
+}
+
+export function NativeDownload({ text, fileName, label = "导出原始存档" }: NativeDownloadProps) {
+  return <NativeLocalAction label={label} action={() => {
+    if (typeof text !== "string" || typeof fileName !== "string" || !fileName || /[\\/\0\r\n]/u.test(fileName)) throw new Error("导出内容或文件名无效。");
+    const url = URL.createObjectURL(new Blob([text], { type: "application/json;charset=utf-8" }));
+    const anchor = document.createElement("a");
+    try { anchor.href = url; anchor.download = fileName; document.body.appendChild(anchor); anchor.click(); }
+    finally { anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
+  }} />;
+}
+
+export interface NativeAuthenticationProps {
+  promptId: string;
+  promptText: string;
+  onRespond(response: string): unknown;
+  onCancel(): unknown;
+  submitting?: boolean;
+  error?: string;
+}
+
+/** A protocol marker. Its response field exists only in the native client. */
+export function NativeAuthentication(_props: NativeAuthenticationProps) { return null; }
+
+export type NativeWireValue = null | boolean | number | string | NativeWireValue[] | { [key: string]: NativeWireValue };
+export interface NativeWireElement {
+  $native: "element";
+  type: string;
+  key: string | null;
+  props: { [key: string]: NativeWireValue };
+}
+export interface NativeWireHandler { $native: "handler"; id: string; event: string }
+export type NativeEventHandler = (...values: unknown[]) => unknown;
+export interface NativeViewNodes { tree?: ReactNode; footer?: ReactNode; description?: ReactNode }
+export interface NativeEncodedView {
+  tree: NativeWireValue;
+  footer: NativeWireValue;
+  description: NativeWireValue;
+  handlers: Map<string, NativeEventHandler>;
+}
+
+const components = new Map<unknown, string>([
+  ...Object.entries(nativeViewComponents).map(([name, component]) => [component, name] as const),
+  [Fragment, "Fragment"], [NativeAuthentication, "NativeAuthentication"],
+]);
+const htmlTags = new Set(("a abbr address article aside b blockquote br button caption circle code col colgroup dd defs details div dl dt em fieldset figcaption figure footer form g h1 h2 h3 h4 h5 h6 header hr i img input label legend li line main mark nav ol optgroup option p path polygon polyline pre progress rect section select small span strong sub summary sup svg table tbody td text textarea th thead time tr u ul").split(" "));
+const eventNames = new Set(["onClick", "onSubmit", "onChange", "onValueChange", "onCheckedChange", "onKeyDown", "onKeyUp", "onBlur", "onFocus", "onToggle", "onSelect", "onOpenChange", "onPointerDown", "onPointerUp", "onRespond", "onCancel"]);
+const directoryEvents = new Set(["onToggleEntry", "onEnterEntry"]);
+const directoryProps = new Set(["entries", "selectedNames", "disabled", "onToggleEntry", "onEnterEntry"]);
+const directoryEntryFields = new Set(["name", "kind", "size", "modified", "permissions"]);
+const plainObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+const forbiddenKeys = new Set(["__proto__", "prototype", "constructor", "dangerouslySetInnerHTML"]);
+const displayProps = new Set(("children id name title description label content footer className style role tabIndex hidden inert disabled required readOnly autoFocus autoComplete placeholder value defaultValue checked defaultChecked type form action icon variant size tone treatment emphasis loading fullWidth hideLabel trailing error options items trigger tooltip side align open delayDuration min max step maxLength minLength inputMode pattern multiple accept rows cols scope colSpan rowSpan wrap spellCheck htmlFor dateTime href target rel download src alt width height viewBox preserveAspectRatio d x y x1 x2 y1 y2 cx cy r rx ry points fill fillRule stroke strokeWidth strokeLinecap strokeLinejoin strokeDasharray strokeDashoffset opacity focusable promptId promptText submitting text fileName").split(" "));
+const recordProps = new Set(("id value label content description disabled icon action danger type onSelect items children name").split(" "));
+const styleProps = new Set(("display gridTemplateColumns gridTemplateRows gap rowGap columnGap flex flexDirection alignItems justifyContent width height minWidth minHeight maxWidth maxHeight overflow overflowX overflowY whiteSpace fontSize fontFamily lineHeight color background backgroundColor borderColor padding paddingInline paddingBlock paddingTop paddingBottom paddingLeft paddingRight margin marginInline marginBlock marginTop marginBottom marginLeft marginRight opacity transform position top left right bottom zIndex pointerEvents userSelect flexBasis flexShrink flexGrow fontWeight textAlign wordBreak overflowWrap").split(" "));
+function allowedDisplayProp(key: string) { return displayProps.has(key) || eventNames.has(key) || /^(aria|data)-[a-z0-9-]+$/.test(key); }
+
+function validateHandlerArgs(event: string, values: unknown[], component?: string, inputType?: string) {
+  const invalid = () => { throw new Error(`窗口事件参数不符合 ${event} 的约定。`); };
+  const single = () => { if (values.length !== 1) invalid(); return values[0]; };
+  const narrowEvent = (value: unknown) => plainObject(value) && value.$native === "event" && plainObject(value.target) && typeof value.preventDefault === "function";
+  if (component === "SftpDirectoryTable" && event === "onToggleEntry") {
+    if (values.length !== 2 || typeof values[0] !== "string" || typeof values[1] !== "boolean") invalid();
+    return;
+  }
+  if (component === "SftpDirectoryTable" && event === "onEnterEntry") {
+    if (values.length !== 1 || typeof values[0] !== "string") invalid();
+    return;
+  }
+  if (event === "onValueChange") {
+    const value = single(); if (typeof value !== "string" && !(component === "Tabs" && value === null)) invalid(); return;
+  }
+  if (event === "onCheckedChange") { const value = single(); if (typeof value !== "boolean" && value !== "indeterminate") invalid(); return; }
+  if (event === "onOpenChange") { if (typeof single() !== "boolean") invalid(); return; }
+  if (event === "onRespond") {
+    const value = single();
+    if (typeof value !== "string" || new TextEncoder().encode(value).length > 1023 || /[\0\r\n]/u.test(value)) invalid();
+    return;
+  }
+  if (event === "onCancel") { if (values.length) invalid(); return; }
+  if (event === "onChange") {
+    const value = single(); if (!narrowEvent(value)) invalid();
+    const target = (value as { target: Record<string, unknown> }).target;
+    if (component === "TextField" || component === "textarea" || component === "select" || component === "input" && inputType !== "checkbox" && inputType !== "radio") {
+      if (typeof target.value !== "string") invalid();
+    } else if (component === "input" && (inputType === "checkbox" || inputType === "radio")) {
+      if (typeof target.checked !== "boolean") invalid();
+    } else if (typeof target.value !== "string" && typeof target.checked !== "boolean") invalid();
+    return;
+  }
+  if (event === "onClick" || event === "onSubmit" || event === "onSelect") { if (values.length > 1 || values.length === 1 && !narrowEvent(values[0])) invalid(); return; }
+  const value = single();
+  if (!narrowEvent(value)) invalid();
+  if ((event === "onKeyDown" || event === "onKeyUp") && typeof (value as { key?: unknown }).key !== "string") invalid();
+}
+
+function visibleLabel(value: unknown, depth = 0): string {
+  if (depth > 8 || value == null || typeof value === "boolean") return "";
+  if (typeof value === "string" || typeof value === "number") return String(value);
+  if (Array.isArray(value)) return value.map(item => visibleLabel(item, depth + 1)).join("|");
+  if (isValidElement<Record<string, unknown>>(value)) return visibleLabel(value.props.children, depth + 1);
+  return "";
+}
+
+/** Retained per logical source lease. Handler ids are opaque capabilities. A
+ * semantic/path change retires the old capability rather than retargeting it. */
+export class NativeViewEncoder {
+  readonly handlers = new Map<string, NativeEventHandler>();
+  private ids = new Map<string, string>();
+  private active = new Set<string>();
+  private disabledForms = new Set<string>();
+
+  reset() { this.ids.clear(); this.handlers.clear(); this.active.clear(); }
+
+  encodeView(nodes: NativeViewNodes): NativeEncodedView {
+    this.active.clear();
+    const submits = new Map<string, boolean>();
+    const scan = (value: unknown, formId = "", disabled = false): void => {
+      if (Array.isArray(value)) { value.forEach(item => scan(item, formId, disabled)); return; }
+      if (!isValidElement<Record<string, unknown>>(value)) return;
+      const props = value.props;
+      const blocked = disabled || props.disabled === true || props.inert === true || props.loading === true;
+      const currentForm = value.type === "form" && typeof props.id === "string" ? props.id : formId;
+      if (props.type === "submit") {
+        const targetForm = typeof props.form === "string" ? props.form : currentForm;
+        if (targetForm) submits.set(targetForm, (submits.get(targetForm) ?? true) && blocked);
+      }
+      scan(props.children, currentForm, blocked);
+    };
+    scan(nodes.tree); scan(nodes.footer);
+    this.disabledForms = new Set([...submits].filter(([, disabled]) => disabled).map(([id]) => id));
+    const result = {
+      tree: this.encode(nodes.tree, "tree"),
+      footer: this.encode(nodes.footer, "footer"),
+      description: this.encode(nodes.description, "description"),
+      handlers: this.handlers,
+    };
+    for (const [path, id] of this.ids) if (!this.active.has(path)) { this.ids.delete(path); this.handlers.delete(id); }
+    return result;
+  }
+
+  private encodeDirectoryTable(element: { key: string | null; props: Record<string, unknown> }, path: string, depth: number, blocked: boolean): NativeWireValue {
+    const p = element.props;
+    if (Object.keys(p).some(key => !directoryProps.has(key))) throw new Error("原生目录表含未登记属性。");
+    if (!Array.isArray(p.entries) || !Array.isArray(p.selectedNames) || p.selectedNames.some(name => typeof name !== "string")) throw new Error("原生目录表资料无效。");
+    if (p.disabled !== undefined && typeof p.disabled !== "boolean" || typeof p.onToggleEntry !== "function" || typeof p.onEnterEntry !== "function") throw new Error("原生目录表操作无效。");
+    const entries = p.entries.map(entry => {
+      if (!plainObject(entry) || Object.keys(entry).some(key => !directoryEntryFields.has(key)) || typeof entry.name !== "string" || typeof entry.kind !== "string") throw new Error("原生目录条目无效。");
+      for (const key of ["size", "modified", "permissions"]) {
+        if (entry[key] !== null && (typeof entry[key] !== "number" || !Number.isFinite(entry[key]))) throw new Error("原生目录条目数字无效。");
+      }
+      return { name: entry.name, kind: entry.kind, size: entry.size as number | null, modified: entry.modified as number | null, permissions: entry.permissions as number | null };
+    });
+    const disabled = blocked || p.disabled === true;
+    // Directory identity is the React key. Selection and progress updates keep
+    // these two opaque capabilities while their callbacks are replaced below.
+    const identity = `${path}/${JSON.stringify(["SftpDirectoryTable", element.key])}`;
+    return {
+      $native: "element", type: "SftpDirectoryTable", key: element.key,
+      props: {
+        entries,
+        selectedNames: [...p.selectedNames] as string[],
+        disabled,
+        onToggleEntry: this.encode(p.onToggleEntry, `${identity}/onToggleEntry`, "onToggleEntry", depth + 1, disabled, "SftpDirectoryTable"),
+        onEnterEntry: this.encode(p.onEnterEntry, `${identity}/onEnterEntry`, "onEnterEntry", depth + 1, disabled, "SftpDirectoryTable"),
+      },
+    };
+  }
+
+  private encode(value: unknown, path: string, event?: string, depth = 0, blocked = false, component?: string, inputType?: string): NativeWireValue {
+    if (depth > 96) throw new Error("原生窗口内容嵌套过深。");
+    if (value == null || typeof value === "boolean") return value ?? null;
+    if (typeof value === "string") return value;
+    if (typeof value === "number") { if (!Number.isFinite(value)) throw new Error("原生窗口内容含无效数字。"); return value; }
+    if (typeof value === "function") {
+      if (!event || !eventNames.has(event) && !(component === "SftpDirectoryTable" && directoryEvents.has(event))) throw new Error(`原生窗口不支持函数属性：${event ?? path}`);
+      if (blocked) return null;
+      this.active.add(path);
+      let id = this.ids.get(path);
+      if (!id) { id = globalThis.crypto.randomUUID(); this.ids.set(path, id); }
+      this.handlers.set(id, (...values) => { validateHandlerArgs(event, values, component, inputType); return (value as NativeEventHandler)(...values); });
+      return { $native: "handler", id, event };
+    }
+    if (Array.isArray(value)) return value.map((entry, index) => {
+      const part = isValidElement(entry) && entry.key != null ? `key:${entry.key}` : String(index);
+      return this.encode(entry, `${path}/${part}`, event, depth + 1, blocked, component, inputType);
+    });
+    if (isValidElement<Record<string, unknown>>(value)) {
+      const type = typeof value.type === "string" && htmlTags.has(value.type) ? value.type : components.get(value.type);
+      if (!type) throw new Error(`原生窗口含未登记的组件：${typeof value.type === "function" ? value.type.name : String(value.type)}`);
+      if (type === "SftpDirectoryTable") return this.encodeDirectoryTable(value, path, depth, blocked);
+      const p = value.props;
+      const identity = JSON.stringify([type, value.key, p.id, p.name, p.label, p.action, p.form, p.type, p.promptId, p["aria-label"], /^(Button|ActionButton|IconButton|button|a|summary)$/.test(type) ? visibleLabel(p.children) : ""]);
+      const disabled = blocked || p.disabled === true || p.inert === true || p.loading === true || p["aria-disabled"] === true || p["aria-disabled"] === "true";
+      const props: Record<string, NativeWireValue> = {};
+      for (const [key, item] of Object.entries(p)) {
+        if (key === "ref" || item === undefined) continue;
+        if (forbiddenKeys.has(key)) throw new Error(`原生窗口不支持属性：${key}`);
+        if (!allowedDisplayProp(key)) throw new Error(`原生窗口含未登记属性：${key}`);
+        const disabledSubmit = key === "onSubmit" && type === "form" && typeof p.id === "string" && this.disabledForms.has(p.id);
+        const responding = type === "NativeAuthentication" && key === "onRespond" && p.submitting === true;
+        props[key] = this.encode(item, `${path}/${identity}/${key}`, key, depth + 1, disabled || disabledSubmit || responding, type, typeof p.type === "string" ? p.type : undefined);
+      }
+      return { $native: "element", type, key: value.key == null ? null : String(value.key), props };
+    }
+    if (plainObject(value)) {
+      const result: Record<string, NativeWireValue> = {};
+      const identity = JSON.stringify([value.id, value.value, value.label, value.name]);
+      const disabled = blocked || value.disabled === true || value.inert === true;
+      for (const [key, item] of Object.entries(value)) {
+        if (item === undefined) continue;
+        if (forbiddenKeys.has(key)) throw new Error(`原生窗口不支持属性：${key}`);
+        if (event === "style" ? !styleProps.has(key) && !/^--[a-zA-Z0-9-]+$/.test(key) : !recordProps.has(key)) throw new Error(`原生窗口含未登记资料属性：${key}`);
+        result[key] = this.encode(item, `${path}/${identity}/${key}`, key, depth + 1, disabled, component, inputType);
+      }
+      return result;
+    }
+    throw new Error(`原生窗口内容不可序列化：${path}`);
+  }
+}
+
+export function createViewEncoder() { return new NativeViewEncoder(); }
+
+export function nativeElementType(name: string): unknown {
+  if (name === "Fragment") return Fragment;
+  if (htmlTags.has(name)) return name;
+  if (Object.hasOwn(nativeViewComponents, name)) return nativeViewComponents[name as keyof typeof nativeViewComponents];
+  throw new Error(`原生窗口收到未登记组件：${name}`);
+}
+
+/** DOM events are reduced to data; DOM nodes, browser globals and credentials
+ * from unrelated fields never enter this transport. */
+export function encodeNativeEventArgs(values: readonly unknown[]): NativeWireValue[] {
+  function encode(value: unknown, depth = 0): NativeWireValue {
+    if (depth > 12) throw new Error("窗口事件参数嵌套过深。");
+    if (value == null) return null;
+    if (typeof value === "string" || typeof value === "boolean") return value;
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (typeof value === "object" && "preventDefault" in value && typeof value.preventDefault === "function") {
+      const event = value as { target?: unknown; currentTarget?: unknown; key?: unknown; code?: unknown; keyCode?: unknown; ctrlKey?: unknown; altKey?: unknown; metaKey?: unknown; shiftKey?: unknown; nativeEvent?: { isComposing?: unknown } };
+      const target = (event.target ?? event.currentTarget) as { value?: unknown; checked?: unknown; selectionStart?: unknown; selectionEnd?: unknown } | undefined;
+      const result: Record<string, NativeWireValue> = { $native: "event", target: {} };
+      const targetData = result.target as Record<string, NativeWireValue>;
+      for (const key of ["value", "checked", "selectionStart", "selectionEnd"] as const) if (target && ["string", "boolean", "number"].includes(typeof target[key])) targetData[key] = encode(target[key], depth + 1);
+      for (const key of ["key", "code", "keyCode", "ctrlKey", "altKey", "metaKey", "shiftKey"] as const) if (event[key] !== undefined) result[key] = encode(event[key], depth + 1);
+      result.isComposing = event.nativeEvent?.isComposing === true;
+      return result;
+    }
+    if (Array.isArray(value)) return value.map(entry => encode(entry, depth + 1));
+    if (plainObject(value)) {
+      const result: Record<string, NativeWireValue> = {};
+      for (const [key, item] of Object.entries(value)) {
+        if (forbiddenKeys.has(key)) throw new Error("窗口事件参数无效。");
+        if (item !== undefined) result[key] = encode(item, depth + 1);
+      }
+      return result;
+    }
+    throw new Error("窗口事件含不可传递的参数。");
+  }
+  return values.map(value => encode(value));
+}
+
+export function decodeNativeEventArgs(values: unknown): unknown[] {
+  if (!Array.isArray(values) || values.length > 16) throw new Error("窗口事件参数无效。");
+  function decode(value: unknown, depth = 0): unknown {
+    if (depth > 12) throw new Error("窗口事件参数嵌套过深。");
+    if (value == null || typeof value === "string" || typeof value === "boolean") return value;
+    if (typeof value === "number" && Number.isFinite(value)) return value;
+    if (Array.isArray(value)) return value.map(item => decode(item, depth + 1));
+    if (!plainObject(value)) throw new Error("窗口事件参数无效。");
+    if (value.$native === "event") {
+      if (!plainObject(value.target)) throw new Error("窗口事件目标无效。");
+      const allowedEvent = new Set(["$native", "target", "key", "code", "keyCode", "ctrlKey", "altKey", "metaKey", "shiftKey", "isComposing"]);
+      if (Object.keys(value).some(key => !allowedEvent.has(key))) throw new Error("窗口事件参数无效。");
+      const allowedTarget = new Set(["value", "checked", "selectionStart", "selectionEnd"]);
+      if (Object.keys(value.target).some(key => !allowedTarget.has(key))) throw new Error("窗口事件目标无效。");
+      if (value.target.value !== undefined && typeof value.target.value !== "string" || value.target.checked !== undefined && typeof value.target.checked !== "boolean") throw new Error("窗口事件目标无效。");
+      for (const key of ["selectionStart", "selectionEnd"]) if (value.target[key] !== undefined && value.target[key] !== null && (!Number.isSafeInteger(value.target[key]) || Number(value.target[key]) < 0)) throw new Error("窗口事件目标无效。");
+      for (const key of ["key", "code"]) if (value[key] !== undefined && (typeof value[key] !== "string" || value[key].length > 256)) throw new Error("窗口事件参数无效。");
+      for (const key of ["ctrlKey", "altKey", "metaKey", "shiftKey", "isComposing"]) if (value[key] !== undefined && typeof value[key] !== "boolean") throw new Error("窗口事件参数无效。");
+      if (value.keyCode !== undefined && (!Number.isSafeInteger(value.keyCode) || Number(value.keyCode) < 0 || Number(value.keyCode) > 65535)) throw new Error("窗口事件参数无效。");
+      const target = decode(value.target, depth + 1);
+      let prevented = false;
+      return { ...value, target, currentTarget: target, nativeEvent: { isComposing: value.isComposing === true }, preventDefault() { prevented = true; }, stopPropagation() {}, get defaultPrevented() { return prevented; } };
+    }
+    const result: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value)) {
+      if (forbiddenKeys.has(key) || key === "$native") throw new Error("窗口事件参数无效。");
+      result[key] = decode(item, depth + 1);
+    }
+    return result;
+  }
+  return values.map(value => decode(value));
+}

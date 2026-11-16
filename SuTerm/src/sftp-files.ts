@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Host } from "./hosts";
 import type { ToolEvent, ToolJobManager, ToolSnapshot } from "./tool-runtime";
 import { sameSftpPhaseProgress, validSftpPhaseProgress, type SftpPhaseProgress } from "./sftp-phase-progress";
+import { displayRemote } from "./sftp-display";
+export { displayRemote } from "./sftp-display";
 
 export interface SftpEntry { name: string; kind: string; size: number | null; modified: number | null; permissions: number | null }
 export type SftpEvent =
@@ -47,10 +49,6 @@ export function remoteJoin(directory: string, name: string): string {
   return `${directory === "/" ? "" : directory.replace(/\/$/u, "")}/${name}`;
 }
 export function remoteParent(path: string): string { const trimmed = path.replace(/\/+$/u, ""); return trimmed.slice(0, trimmed.lastIndexOf("/")) || "/"; }
-export function displayRemote(text: string): string {
-  return text.replace(/[\\\u0000-\u001f\u007f-\u009f]/gu, value => value === "\\" ? "\\\\" : value === "\n" ? "\\n" : value === "\r" ? "\\r" : value === "\t" ? "\\t" : `\\u{${value.codePointAt(0)!.toString(16)}}`);
-}
-
 /** Application-owned: hiding a window or closing a terminal never stops polling. */
 export class SftpFilesManager {
   private readonly attempts = new Map<string, Attempt>();

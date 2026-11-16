@@ -1,4 +1,4 @@
-/** Preserve UTF-16 pairs while keeping every JSON IPC packet below 512KiB. */
+/** Preserve UTF-16 pairs. The default 64 Ki limit keeps JSON IPC packets below 512 KiB. */
 export function nativeSftpChunks(serialized: string, limit = 64 * 1024): string[] {
   const chunks: string[] = [];
   for (let start = 0; start < serialized.length;) {

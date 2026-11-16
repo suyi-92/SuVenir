@@ -1,6 +1,17 @@
 # 当前验证状态
 
-## 2026-11-15 · Dialog 显式关闭、输入法与固定包 0.4.23（最新实际执行）
+## 2026-11-17 · 局部减少动态效果与固定包 0.4.24（最新实际执行）
+
+公开 CSS 标记 `ui-reduced-motion` 在应用自有容器、实际 DOM 后代和伪元素上提供局部减少动态效果。SuTerm 在目录达到 1000 项时显式启用，用于大量控件同步更新。
+
+- Core 定向浏览器 **6/6** 通过，覆盖自身、后代、伪元素、特殊动画、主题颜色过渡、键盘与禁用状态，以及明暗 UI Lab 弹窗组合。[完整回归](../.local/reduced-motion-20261117/core-final-e2e.log)。
+- 正式 `ui:release` 的严格 UI 归属、类型、Node **152/152**、组件构建和 **29** 个包内规范链接检查通过。首次运行在打包前由精确版本白名单拒绝 0.4.24，增加该明确版本并继续拒绝未知 0.4.25 后重跑通过。[首次日志](../.local/reduced-motion-20261117/ui-release.log)、[成功日志](../.local/reduced-motion-20261117/ui-release-retry.log)。
+- 固定归档 `mono-ui-core-0.4.24.tgz` 共 **126** 个文件，SHA-256 为 `eda54189ced7f0e4fa2ad5f8d8878742edfc40f4a91cb146c7f2d7860e74624a`。SuTerm 已经由升级计划、应用和安装流程显式消费，归档、vendor、安装 CSS/API、版本与锁文件校验一致。SuTerm 表格 **8/8**、模型 **224/224**、类型与生产构建通过。[消费核对](../../SuTerm/.local/window-completion-20261116/core-024-consumption.log)、[表格回归](../../SuTerm/.local/window-completion-20261116/directory-reduced-motion-full-e2e.log)。
+- 本轮正式 `npm.cmd run desktop:build` 退出 0，release 用时 **27.21s**，生成 `apps/ui-lab/src-tauri/target/release/sukit.exe` 和 `apps/ui-lab/src-tauri/target/release/bundle/nsis/SuKit_0.1.0_x64-setup.exe`。EXE SHA-256 为 `b94d32b158eeade2833021fe54ea0e82277921ee910e516cf084922b0ebd8e3f`，安装包为 `dedaeedb3ada4f64dcca4155d5baefe31a90198126c92fe6c93203c000ebf220`。构建报告了 `__TAURI_BUNDLE_TYPE` 标记写入警告，Windows 原生 UI Lab 交互、安装、自动更新与签名流程尚待实测。[桌面构建日志](../.local/reduced-motion-20261117/desktop-build.log)。
+
+SuTerm 新 EXE 的完整原生窗口、传输与生命周期验收由其当前任务流程记录。
+
+## 2026-11-15 · Dialog 显式关闭、输入法与固定包 0.4.23（历史实际执行）
 
 Dialog 兼容新增 `dismissOnOutsidePointer?: boolean`，默认 true；显式 false 同时保护模态 Overlay 与 Content 外部指针关闭路径，并保留当前编辑焦点。子 Popover/Select/Menu 继续先消费外部按下，关闭叉、普通 Escape、取消及受控关闭保持。顶层非模态工具不取消背景原始指针默认，原生动作和焦点继续可用。输入法组合通过具体编辑目标、isComposing 和 keyCode 229 识别；组合结束、同目标失焦及新的打开会话清理标记，退出期旧遮罩不再重复请求关闭。
 

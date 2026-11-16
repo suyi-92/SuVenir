@@ -1,5 +1,6 @@
+import { NativeDialog as Dialog } from "./native-windows";
 import {useState,type Ref} from 'react';
-import {Badge,Button,Dialog,Notice,type DialogHandle} from '@mono-ui/core';
+import {Badge,Button,Notice,type DialogHandle} from '@mono-ui/core';
 import {toolNames,type ToolKind,type ToolRecord} from './tool-workflow';
 import './tool-hub.css';
 
@@ -7,7 +8,7 @@ export function ToolHub({open,onOpenChange,dialogRef,records,error,onOpen,onSftp
  const [history,setHistory]=useState(false);
  const active=records.filter(record=>record.active).length,attention=records.filter(record=>record.attention).length;
  const visible=records.filter(record=>history||record.active||record.attention);
- return <Dialog ref={dialogRef} open={open} onOpenChange={onOpenChange} title="工具与后台" modal={false} size="wide" description="工具使用独立 SSH 连接；打开工具后手动连接。关闭此总览不停止作业。">
+ return <Dialog nativeKind="hub" ref={dialogRef} open={open} onOpenChange={onOpenChange} title="工具与后台" modal={false} size="wide" description="工具使用独立 SSH 连接；打开工具后手动连接。关闭此总览不停止作业。">
   <div className="tool-hub">
    <div className="tool-hub-shortcuts" role="group" aria-label="打开工具">{(Object.keys(toolNames) as ToolKind[]).map(kind=><Button key={kind} onClick={()=>onOpen(kind)}>{toolNames[kind]}</Button>)}</div>
    <p role="status">{active} 项活动工具 · {attention} 项需关注工具</p>

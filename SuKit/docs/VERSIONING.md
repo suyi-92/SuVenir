@@ -9,7 +9,13 @@ SuVenir 总根可以容纳多个应用和库，它们分别管理自己的版本
 
 已有可用归档时，创建应用直接使用该归档，无需先发布新版本。第九轮目标为内部固定 `releases/mono-ui-core-0.4.0.tgz` 及对应元数据，生成器核对文件名、版本与 SHA-256；旧 `0.2.0`、`0.3.0` 归档及元数据保留。是否已完成正式归档和验收以源码 VALIDATION 记录为准，不以版本标记或界面文案推定。创建步骤见下文“创建独立应用”。
 
-## 当前维护版本 0.4.21
+## 当前维护版本 0.4.24
+
+0.4.24 兼容新增公开 CSS utility `ui-reduced-motion`。通过已有 styles.css 入口使用。正式输入与定向回归完成后执行 `npm.cmd run ui:release`，产生新的 `releases/mono-ui-core-0.4.24.tgz` 及元数据。
+
+已有应用先执行 `npm.cmd run app:upgrade -- ../SuTerm ./releases/mono-ui-core-0.4.24.tgz` 检查计划，再加 `--apply` 写入固定依赖，随后在 SuTerm 安装并验证真实消费。当前 CSS 变化按受影响的局部范围、主题、系统偏好、交互及消费页面验证，以下历轮矩阵描述各自当时的发布范围。
+
+## 0.4.21
 
 0.4.21 兼容新增 DialogHandle 激活与稳定回焦，统一工具点击/键盘前置及模态交接。旧归档保留；消费项目显式升级。正式新归档输入审定后，依次执行 `test:package -- ./releases/mono-ui-core-0.4.21.tgz`、`test:template -- ./releases/mono-ui-core-0.4.21.tgz`、`test:release-upgrade -- ./releases/mono-ui-core-0.4.21.tgz --from ./releases/mono-ui-core-0.4.20.tgz`；这些命令是否通过以本轮日志为准。
 

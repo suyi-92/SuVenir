@@ -19,6 +19,7 @@
 .sftp-filters > p { flex: 1 1 auto; }
 .sftp-help { display: grid; gap: 10px; min-width: 0; }
 .sftp-directory { max-height: 34vh; overflow: auto; min-width: 0; border: 1px solid var(--ui-border); border-radius: 8px; }
+.sftp-directory-controls { width: 100%; min-width: 0; min-inline-size: 0; margin: 0; padding: 0; border: 0; }
 .sftp-table { width: 100%; table-layout: fixed; border-collapse: collapse; font-size: 12px; }
 .sftp-table col:nth-child(1) { width: 44px; }
 .sftp-table col:nth-child(3) { width: 64px; }

@@ -1,0 +1,464 @@
+import { createContext, useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Button, Dialog as EmbeddedDialog, Notice, useTheme, type DialogProps, type DialogHandle } from "@mono-ui/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { emitTo, listen } from "@tauri-apps/api/event";
+import { createPortal, flushSync } from "react-dom";
+import { createViewEncoder, decodeNativeEventArgs } from "./native-view-protocol";
+import { mainModalKinds, nativeModalState, nativeWindowBlocked, type NativeModalState, type NativeWindowKind } from "./native-window-registry";
+import { nativeSftpChunks } from "./native-sftp-transport";
+import { encodeNativeWindowPayload } from "./native-window-payload";
+import "./native-window.css";
+
+type Session = { ownerEpoch: number; clientEpoch: number; windowId: string };
+interface PublishedView {
+  session: Session;
+  lease: string;
+  revision: number;
+}
+interface PendingDisplay extends PublishedView { acknowledged: boolean }
+interface Descriptor { kind: NativeWindowKind; mountToken: string; title: string; description?: ReactNode; children?: ReactNode; footer?: ReactNode; open: boolean; busy?: boolean; sourceKey?: string; authOwner?: string; onOpenChange(open: boolean): void; modal?: boolean; size?: string; }
+interface SurfaceRecord {
+  descriptor: Descriptor;
+  encoder: ReturnType<typeof createViewEncoder>;
+  handlers: Map<string, (...values: unknown[]) => unknown>;
+  view: Record<string, unknown>;
+  lease: string;
+  nativeLease?: string;
+  revision: number;
+  fingerprint: string;
+  sourceKey?: string;
+  error: string;
+  shown: boolean;
+  publishing: boolean;
+  dirty: boolean;
+  lastPublished: PublishedView | null;
+  pendingDisplay: PendingDisplay | null;
+  dispatched: Set<string>;
+  returnFocus: HTMLElement | null;
+}
+const emptyModal = nativeModalState([]);
+const nextCommit = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+/** A single owner for view leases. It contains no SSH or storage implementation. */
+export class NativeWindowsOwner {
+  readonly records = new Map<NativeWindowKind, SurfaceRecord>();
+  private listeners = new Set<() => void>();
+  private state: NativeModalState = emptyModal;
+  private theme: "dark" | "light" = "dark";
+  private ownerEpoch = 0;
+  private listeningReady = false;
+  private starting: Promise<void> | null = null;
+  private cleanup: (() => void)[] = [];
+  private disposed = false;
+  private opening = new Map<NativeWindowKind, {lease: string; promise: Promise<void>}>();
+  private nativeOperations = new Map<NativeWindowKind, Promise<void>>();
+  private nativeLeases = new Map<NativeWindowKind, string>();
+  // Native clients retain their session and revision after a source unmounts.
+  private revisions = new Map<NativeWindowKind, number>();
+  getSnapshot = () => this.state;
+  subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
+  private notify() { this.state = { ...this.state }; for (const listener of this.listeners) listener(); }
+  setTheme(theme: "dark" | "light") { if (this.theme === theme) return; this.theme = theme; for (const kind of this.records.keys()) this.schedule(kind); }
+  private scopes() {
+    const next = nativeModalState([...this.records.values()].filter(record => record.descriptor.open).map(record => record.descriptor));
+    if (JSON.stringify(next) === JSON.stringify(this.state)) return;
+    for (const [kind, record] of this.records) {
+      if (!nativeWindowBlocked(kind, this.state) && nativeWindowBlocked(kind, next)) record.encoder.reset();
+    }
+    this.state = next; this.notify();
+    for (const kind of this.records.keys()) this.schedule(kind);
+  }
+  async start(): Promise<void> {
+    if (this.starting) return this.starting;
+    this.starting = (async () => {
+      this.ownerEpoch = await invoke<number>("native_windows_owner_register");
+      if (this.disposed) return;
+      if (!this.ownerEpoch) throw new Error("桌面窗口服务没有完成初始化。");
+      this.cleanup.push(await listen<{ windowId: string; id: number }>("native-window-request", event => { void this.dispatch(event.payload).catch(error => this.failById(event.payload.windowId, error)); }));
+      this.cleanup.push(await listen<string>("native-window-client", event => { const kind = this.kindById(event.payload); if (kind) void this.clientChanged(kind); }));
+      this.cleanup.push(await listen<PublishedView>("native-window-displayed", event => this.displayed(event.payload)));
+      this.cleanup.push(await listen<{kind: string; lease?: string}>("native-window-close", event => {
+        const kind = this.kindById(event.payload.kind); const record = kind && this.records.get(kind);
+        if (record && record.lease === event.payload.lease) {
+          if (kind === "sftp" || kind === "forward") void emitTo(`app-${kind}`, "native-window-close-intent", { lease: event.payload.lease });
+          else void this.close(kind!);
+        } else if (kind) this.schedule(kind);
+      }));
+      this.listeningReady = true;
+      for (const record of this.records.values()) if (record.descriptor.open) void this.show(record.descriptor.kind);
+    })().catch(error => { this.starting = null; this.listeningReady = false; this.ownerEpoch = 0; for (const cleanup of this.cleanup.splice(0)) cleanup(); for (const record of this.records.values()) { record.error = errorText(error); } this.notify(); throw error; });
+    return this.starting;
+  }
+  private kindById(id: string) { return [...this.records.keys()].find(kind => id === kind || id === `app-${kind}`); }
+  private failById(id: string, error: unknown) { const kind = this.kindById(id); if (kind) this.fail(kind, error); }
+  private fail(kind: NativeWindowKind, error: unknown) { const record = this.records.get(kind); if (record && record.error !== errorText(error)) { record.error = errorText(error); this.notify(); } }
+  private async clientChanged(kind: NativeWindowKind) {
+    const record = this.records.get(kind);
+    if (!record) return;
+    record.dirty = true;
+    const pending = record.pendingDisplay;
+    if (pending) {
+      let session: Session;
+      try {
+        session = await invoke<Session>("native_windows_owner_status", { ownerEpoch: this.ownerEpoch, kind });
+      } catch (error) {
+        if (!this.disposed && this.records.get(kind) === record && record.pendingDisplay === pending) this.fail(kind, error);
+        return;
+      }
+      if (this.records.get(kind) !== record || this.disposed) return;
+      if (record.pendingDisplay === pending && (pending.session.ownerEpoch !== session.ownerEpoch
+        || pending.session.clientEpoch !== session.clientEpoch || pending.session.windowId !== session.windowId)) {
+        record.pendingDisplay = null;
+      }
+    }
+    this.schedule(kind);
+  }
+  private displayed(notice: PublishedView) {
+    if (!notice || !notice.session) return;
+    const kind = this.kindById(notice.session.windowId);
+    const record = kind && this.records.get(kind);
+    const pending = record?.pendingDisplay;
+    if (!record || !pending || pending.lease !== notice.lease || pending.revision !== notice.revision
+      || pending.session.ownerEpoch !== notice.session.ownerEpoch || pending.session.clientEpoch !== notice.session.clientEpoch
+      || pending.session.windowId !== notice.session.windowId) return;
+    pending.acknowledged = true;
+    if (!record.publishing) {
+      record.pendingDisplay = null;
+      if (record.dirty) this.schedule(kind!);
+    }
+  }
+  update(descriptor: Descriptor) {
+    let record = this.records.get(descriptor.kind);
+    if (!record) {
+      record = {
+        descriptor,
+        encoder: createViewEncoder(),
+        handlers: new Map(),
+        view: {},
+        lease: crypto.randomUUID(),
+        revision: this.revisions.get(descriptor.kind) ?? 0,
+        fingerprint: "",
+        sourceKey: descriptor.sourceKey,
+        error: "",
+        shown: false,
+        publishing: false,
+        dirty: false,
+        lastPublished: null,
+        pendingDisplay: null,
+        dispatched: new Set(),
+        returnFocus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+      };
+      this.records.set(descriptor.kind, record);
+    }
+    const wasOpen = record.descriptor.open;
+    const titleChanged = record.descriptor.title !== descriptor.title;
+    const sourceChanged = record.sourceKey !== descriptor.sourceKey || record.descriptor.mountToken !== descriptor.mountToken;
+    const ownerChanged = record.descriptor.authOwner !== descriptor.authOwner;
+    if (sourceChanged || !wasOpen && descriptor.open) { record.encoder.reset(); record.lease = crypto.randomUUID(); record.sourceKey = descriptor.sourceKey; record.dispatched.clear(); record.pendingDisplay = null; }
+    record.descriptor = descriptor;
+    this.scopes();
+    if (!descriptor.open) { record.pendingDisplay = null; if (record.shown) void this.hide(descriptor.kind, record); return; }
+    if (!wasOpen) record.returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!record.shown && !record.error && this.ownerEpoch) void this.show(descriptor.kind);
+    else if (descriptor.kind === "auth" && (sourceChanged || ownerChanged) && this.ownerEpoch) void this.show(descriptor.kind);
+    else if ((titleChanged || sourceChanged || ownerChanged) && this.nativeLeases.has(descriptor.kind)) this.syncMetadata(descriptor.kind, record);
+    this.schedule(descriptor.kind);
+  }
+  remove(kind: NativeWindowKind, mountToken: string) { const record = this.records.get(kind); if (!record || record.descriptor.mountToken !== mountToken) return; if (kind === "auth") this.clearAuthentication(record.lease); record.pendingDisplay = null; record.descriptor = {...record.descriptor,open:false}; record.encoder.reset(); if (record.shown) void this.hide(kind, record); this.records.delete(kind); this.scopes(); }
+  private clearAuthentication(lease: string) { void emitTo("app-auth", "native-window-auth-clear", {lease}).catch(() => undefined); }
+  private encode(record: SurfaceRecord) {
+    const d = record.descriptor;
+    const encoded = record.encoder.encodeView({ tree: d.children, footer: d.footer, description: d.description });
+    record.handlers = encoded.handlers;
+    const view = { kind: d.kind, lease: record.lease, title: d.title, description: encoded.description, tree: encoded.tree, footer: encoded.footer,
+      modal: d.modal !== false, blocked: nativeWindowBlocked(d.kind, this.state), busy: !!d.busy, theme: this.theme };
+    const fingerprint = JSON.stringify(view);
+    if (fingerprint !== record.fingerprint) { record.fingerprint = fingerprint; record.revision++; this.revisions.set(d.kind, record.revision); }
+    record.view = view;
+  }
+  private schedule(kind: NativeWindowKind) {
+    const record = this.records.get(kind);
+    if (!record) return;
+    record.dirty = true;
+    // Theme and modal updates can schedule a retained record without show().
+    // Its first display ACK must already have a listener before any frame sends.
+    if (record.publishing || record.pendingDisplay || !this.ownerEpoch || !this.listeningReady || !record.descriptor.open) return;
+    record.publishing = true;
+    queueMicrotask(() => { void (async () => {
+      let publication: PendingDisplay | null = null;
+      let publishingLease = record.lease;
+      try {
+        while (record.dirty && !record.pendingDisplay && record.descriptor.open && !this.disposed) {
+          publication = null;
+          record.dirty = false;
+          await this.nativeSettled(kind);
+          if (this.records.get(kind) !== record || !record.descriptor.open || this.disposed) break;
+          this.encode(record);
+          const publishedLease = record.lease;
+          publishingLease = publishedLease;
+          let expected = await invoke<Session>("native_windows_owner_status", { ownerEpoch: this.ownerEpoch, kind });
+          if (this.records.get(kind) !== record || !record.descriptor.open || this.disposed) break;
+          if (record.lease !== publishedLease) {
+            record.dirty = true;
+            continue;
+          }
+          const publishedRevision = record.revision;
+          const publishedView = record.view;
+          const previous = record.lastPublished;
+          const alreadyPublished = previous !== null
+            && previous.session.ownerEpoch === expected.ownerEpoch
+            && previous.session.clientEpoch === expected.clientEpoch
+            && previous.session.windowId === expected.windowId
+            && previous.lease === publishedLease
+            && previous.revision === publishedRevision;
+          if (!alreadyPublished) {
+            const serialized = JSON.stringify(publishedView);
+            if (serialized.length <= 64 * 1024) {
+              publication = { session: expected, lease: publishedLease, revision: publishedRevision, acknowledged: false };
+              record.pendingDisplay = publication;
+              await invoke("native_windows_owner_publish", {
+                expected,
+                frame: { type: "view", revision: publishedRevision, view: publishedView },
+              });
+            } else {
+              const payload = await encodeNativeWindowPayload(serialized);
+              await this.nativeSettled(kind);
+              if (this.records.get(kind) !== record || !record.descriptor.open || this.disposed) break;
+              if (record.lease !== publishedLease) {
+                record.dirty = true;
+                continue;
+              }
+              // Compression can outlive an attach. Re-read the current session
+              // so its first publication always starts with this payload's part 0.
+              expected = await invoke<Session>("native_windows_owner_status", { ownerEpoch: this.ownerEpoch, kind });
+              if (this.records.get(kind) !== record || !record.descriptor.open || this.disposed) break;
+              if (record.lease !== publishedLease) {
+                record.dirty = true;
+                continue;
+              }
+              // The generic broker accepts 16 MiB frames. A 1 Mi UTF-16 chunk
+              // needs at most 6 MiB of JSON data plus the fixed frame metadata.
+              const chunks = nativeSftpChunks(payload.data, 1024 * 1024);
+              publication = { session: expected, lease: publishedLease, revision: publishedRevision, acknowledged: false };
+              record.pendingDisplay = publication;
+              for (let part = 0; part < chunks.length; part++) {
+                await invoke("native_windows_owner_publish", {
+                  expected,
+                  frame: {
+                    type: "data",
+                    revision: publishedRevision,
+                    part,
+                    total: chunks.length,
+                    data: chunks[part],
+                    encoding: payload.encoding,
+                  },
+                });
+              }
+              await invoke("native_windows_owner_publish", {
+                expected,
+                frame: { type: "commit", revision: publishedRevision, encoding: payload.encoding },
+              });
+            }
+            // A partial or stale publication must not suppress the next full view.
+            if (this.records.get(kind) !== record || record.lease !== publishedLease) continue;
+            record.lastPublished = { session: expected, lease: publishedLease, revision: publishedRevision };
+            if (record.pendingDisplay === publication && publication?.acknowledged) record.pendingDisplay = null;
+          }
+          if (record.error) { record.error = ""; this.notify(); }
+        }
+      } catch (error) {
+        const currentPublication = record.pendingDisplay === publication;
+        if (currentPublication) record.pendingDisplay = null;
+        if (this.records.get(kind) === record && record.lease === publishingLease && (publication === null || currentPublication)) this.fail(kind, error);
+      } finally {
+        record.publishing = false;
+        if (this.records.get(kind) === record && record.dirty && !record.pendingDisplay && record.descriptor.open && !this.disposed) {
+          this.schedule(kind);
+        }
+      }
+    })(); });
+  }
+  private nativeOperation(kind: NativeWindowKind, operation: () => Promise<void>) {
+    const next = (this.nativeOperations.get(kind) ?? Promise.resolve()).catch(() => undefined).then(operation);
+    this.nativeOperations.set(kind, next); return next;
+  }
+  private async nativeSettled(kind: NativeWindowKind) {
+    for (;;) {
+      const opening = this.opening.get(kind)?.promise, operation = this.nativeOperations.get(kind);
+      if (opening) await opening;
+      if (operation) await operation;
+      if (this.opening.get(kind)?.promise === opening && this.nativeOperations.get(kind) === operation) return;
+    }
+  }
+  private ownerKind(kind: NativeWindowKind, descriptor: Descriptor) {
+    return kind === "auth" ? (["sftp","check","monitor","forward"].includes(descriptor.authOwner ?? "") ? descriptor.authOwner : "main") : kind.startsWith("sftp-") ? "sftp" : mainModalKinds.includes(kind) ? "main" : null;
+  }
+  private syncMetadata(kind: NativeWindowKind, record: SurfaceRecord) {
+    const lease = record.lease, descriptor = record.descriptor;
+    const ownerEpoch = this.ownerEpoch;
+    void this.nativeOperation(kind, async () => {
+      if (this.disposed || this.records.get(kind) !== record || record.lease !== lease) return;
+      await invoke("native_windows_update", {kind,lease,ownerEpoch,title:descriptor.title,ownerKind:this.ownerKind(kind,descriptor)});
+      this.nativeLeases.set(kind, lease);
+    }).catch(error => { if (this.records.get(kind) === record && record.lease === lease) this.fail(kind,error); });
+  }
+  show(kind: NativeWindowKind): Promise<void> {
+    const record = this.records.get(kind); if (!record?.descriptor.open) return Promise.resolve();
+    const lease = record.lease;
+    const existing = this.opening.get(kind);
+    if (existing) return existing.lease === lease ? existing.promise : existing.promise.then(() => this.show(kind));
+    const operation = this.showWindow(kind, record, lease).finally(() => {
+      this.opening.delete(kind);
+      const current = this.records.get(kind);
+      if (current?.descriptor.open && current.lease !== lease) void this.show(kind);
+    });
+    this.opening.set(kind, {lease,promise:operation}); return operation;
+  }
+  private async showWindow(kind: NativeWindowKind, record: SurfaceRecord, lease: string): Promise<void> {
+    try {
+      record.shown = true;
+      await this.start();
+      if (this.disposed || this.records.get(kind) !== record || record.lease !== lease || !record.descriptor.open) return;
+      const d = record.descriptor;
+      const ownerEpoch = this.ownerEpoch;
+      await this.nativeOperation(kind, async () => {
+        if (this.disposed || this.records.get(kind) !== record || record.lease !== lease || !record.descriptor.open) return;
+        await invoke("native_windows_show", { kind, lease, ownerEpoch, title: d.title, ownerKind:this.ownerKind(kind,d),
+          width: d.size === "wide" || kind === "sftp" ? 1200 : 760, height: kind === "sftp" ? 820 : 720 });
+        this.nativeLeases.set(kind,lease);
+      });
+      if (this.records.get(kind) !== record || record.lease !== lease || !record.descriptor.open) return;
+      record.shown = true; record.error = ""; this.notify(); this.schedule(kind);
+    } catch (error) { if (this.records.get(kind) === record && record.lease === lease) { record.shown = false; this.fail(kind, error); } }
+  }
+  private async hide(kind: NativeWindowKind, record: SurfaceRecord, lease = record.lease) {
+    record.shown = false;
+    const ownerEpoch = this.ownerEpoch;
+    try { await this.nativeOperation(kind, async () => {
+      const current = this.records.get(kind);
+      if (current && (current !== record || current.lease !== lease)) return;
+      const nativeLease = this.nativeLeases.get(kind); if (!nativeLease) return;
+      await invoke("native_windows_hide", {kind,lease:nativeLease,ownerEpoch});
+    }); }
+    catch (error) { if (this.records.get(kind) === record && record.lease === lease) this.fail(kind, error); }
+  }
+  async close(kind: NativeWindowKind) {
+    const record = this.records.get(kind); if (!record?.descriptor.open) return;
+    const lease = record.lease;
+    if (record.descriptor.busy) { this.schedule(kind); return; }
+    if (kind === "auth") this.clearAuthentication(lease);
+    record.descriptor.onOpenChange(false);
+    await nextCommit();
+    if (this.records.get(kind) !== record || record.lease !== lease || record.descriptor.open) return;
+    await this.hide(kind, record, lease);
+    if (this.records.get(kind) !== record || record.lease !== lease) return;
+    const focus = record.returnFocus;
+    if (focus?.isConnected) focus.focus({ preventScroll: true });
+    const auth = this.records.get("auth"); if (auth?.descriptor.open) void this.show("auth");
+  }
+  private async dispatch(payload: { windowId: string; id: number }) {
+    const claim = await invoke<{ session: Session; command: { operation: string; args: Record<string, unknown> } } | null>("native_windows_owner_claim", { ownerEpoch: this.ownerEpoch, ...payload });
+    if (!claim || this.disposed) return;
+    let value: unknown = null, error: unknown = null;
+    const kind = this.kindById(payload.windowId);
+    try {
+      const record = kind && this.records.get(kind);
+      if (!record || !record.descriptor.open) throw new Error("原窗口已关闭，请重新打开后操作。");
+      const args = claim.command.args;
+      if (args.lease !== record.lease) throw new Error("本次操作的目标已变化，请重新打开。");
+      if (claim.command.operation === "close") await this.close(kind!);
+      else if (claim.command.operation === "event") {
+        const handlerId = typeof args.handlerId === "string" ? args.handlerId : "";
+        this.encode(record);
+        const handler = record.handlers.get(handlerId);
+        if (!handler) {
+          error = { notAccepted: { code: "staleCapability", message: "界面已更新，刚才的操作未执行；后续排队输入或保存已取消，请核对最新内容后重新操作。", lease: record.lease, revision: record.revision } };
+          this.schedule(kind!);
+        } else {
+          if (nativeWindowBlocked(kind!, this.state)) throw new Error("请先处理当前确认或认证，再重新操作。");
+          if (record.descriptor.busy) throw new Error("原操作正在执行，请等待结果，勿重复提交。");
+          const eventKey = `${claim.session.clientEpoch}:${String(args.eventId ?? payload.id)}`;
+          if (record.dispatched.has(eventKey)) throw new Error("此操作已受理，请查看原操作结果。");
+          record.dispatched.add(eventKey);
+          while (record.dispatched.size > 256) record.dispatched.delete(record.dispatched.values().next().value!);
+          const picker = kind === "sftp" || kind!.startsWith("sftp-");
+          const pickerLease = crypto.randomUUID();
+          if (picker) await invoke("native_windows_picker_owner", { kind, lease: pickerLease, ownerEpoch:this.ownerEpoch });
+          try {
+            let result: unknown;
+            flushSync(() => { result = handler(...decodeNativeEventArgs(args.values)); });
+            await result;
+          }
+          finally { if (picker) await invoke("native_windows_picker_owner", { kind: null, lease: pickerLease, ownerEpoch:this.ownerEpoch }); }
+          await nextCommit();
+          if (record.lease !== args.lease) value = { superseded: true };
+          else if (record.descriptor.open) { this.encode(record); this.schedule(kind!); value = { revision: record.revision }; }
+          else value = { closed: true };
+        }
+      } else throw new Error("不支持的窗口操作。");
+    } catch (cause) { error = errorText(cause); }
+    await invoke("native_windows_owner_respond", { expected: claim.session, id: payload.id, value, error });
+  }
+  dispose() { this.disposed = true; this.listeningReady = false; for (const record of this.records.values()) record.pendingDisplay = null; for (const cleanup of this.cleanup) cleanup(); this.listeners.clear(); }
+}
+
+const NativeWindowsContext = createContext<NativeWindowsOwner | null>(null);
+export function NativeWindowsProvider({ children }: { children: ReactNode }) {
+  // A browser preview may mock the SSH API. It is still an embedded preview,
+  // whereas the actual Tauri host has a native origin or injected IPC bridge.
+  const [owner] = useState(() => isTauri() && (location.hostname === "tauri.localhost" || location.protocol === "tauri:" || "ipc" in window) ? new NativeWindowsOwner() : null);
+  const { resolved } = useTheme();
+  useEffect(() => {
+    if (!owner) return;
+    let live = true;
+    const timer = setTimeout(() => { if (live) void owner.start().catch(() => undefined); }, 0);
+    const pagehide = (event: PageTransitionEvent) => { if (!event.persisted) owner.dispose(); };
+    window.addEventListener("pagehide", pagehide);
+    return () => { live = false; clearTimeout(timer); window.removeEventListener("pagehide", pagehide); };
+  }, [owner]);
+  useEffect(() => { owner?.setTheme(resolved); }, [owner, resolved]);
+  return <NativeWindowsContext.Provider value={owner}>{children}{owner && <NativeModalRecall owner={owner} />}</NativeWindowsContext.Provider>;
+}
+function NativeModalRecall({owner}: {owner: NativeWindowsOwner}) {
+  const state = useSyncExternalStore(owner.subscribe, owner.getSnapshot);
+  const target: NativeWindowKind | null = state.authOwner ? "auth" : state.mainModal ?? state.fileModal;
+  if (!target) return null;
+  return createPortal(<div className="native-window-recall"><Button onClick={() => void owner.show(target)}>找回{target === "auth" ? "工具认证" : "当前窗口"}</Button></div>, document.body);
+}
+export function useNativeWindows() {
+  const owner = useContext(NativeWindowsContext);
+  const state = useSyncExternalStore(owner?.subscribe ?? (() => () => undefined), owner?.getSnapshot ?? (() => emptyModal));
+  return { ...state, desktop: !!owner, isBlocked: (kind: NativeWindowKind) => owner ? nativeWindowBlocked(kind,owner.getSnapshot()) : false, show: (kind: NativeWindowKind) => owner?.show(kind) ?? Promise.resolve() };
+}
+type NativeDialogProps = DialogProps & { nativeKind: NativeWindowKind; nativeSource?: string; nativeBusy?: boolean; nativeAuthOwner?: string };
+export function NativeDialog(properties: NativeDialogProps) {
+  const owner = useContext(NativeWindowsContext);
+  const {nativeKind, nativeSource, nativeBusy, nativeAuthOwner, ...props} = properties;
+  if (!owner) return <EmbeddedDialog {...props} />;
+  return <OwnedNativeDialog {...properties} />;
+}
+function OwnedNativeDialog({ nativeKind, nativeSource, nativeBusy, nativeAuthOwner, ...props }: NativeDialogProps) {
+  const owner = useContext(NativeWindowsContext);
+  const mountToken = useRef(crypto.randomUUID());
+  const latest = useRef(props); latest.current = props;
+  const active = useRef(false);
+  useSyncExternalStore(owner?.subscribe ?? (() => () => undefined), owner?.getSnapshot ?? (() => emptyModal));
+  useImperativeHandle(props.ref, () => ({ activate(options) {
+    if (!owner) return false;
+    if (nativeWindowBlocked(nativeKind, owner.getSnapshot())) return false;
+    const record = owner.records.get(nativeKind);
+    if (record && options?.returnFocus instanceof HTMLElement) record.returnFocus = options.returnFocus;
+    void owner.show(nativeKind); return true;
+  } }), [owner, nativeKind]);
+  useLayoutEffect(() => {
+    if (!owner) return;
+    active.current = true;
+    owner.update({ kind: nativeKind, mountToken: mountToken.current, title: String(props.title), description: props.description, children: props.children, footer: props.footer,
+      open: props.open, modal: props.modal, size: props.size, busy: nativeBusy, sourceKey: nativeSource, authOwner: nativeAuthOwner, onOpenChange: props.onOpenChange });
+  });
+  useEffect(() => () => { if (active.current) owner?.remove(nativeKind, mountToken.current); }, [owner, nativeKind]);
+  if (!owner) return null;
+  const error = owner.records.get(nativeKind)?.error;
+  return props.open && error ? createPortal(<div className="native-window-owner-error"><Notice tone="danger" title={`${props.title}独立窗口未就绪`}><span role="alert">{error}</span><Button onClick={() => void owner.show(nativeKind)}>重试打开窗口</Button><Button variant="secondary" onClick={() => void owner.close(nativeKind)}>取消</Button></Notice></div>, document.body) : null;
+}

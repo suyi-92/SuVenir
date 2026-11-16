@@ -10,6 +10,7 @@ mod sftp_resume;
 mod sftp_tree_resume;
 mod tool_jobs;
 mod native_sftp_window;
+mod native_windows;
 pub use tool_jobs::askpass_mode as tool_askpass_mode;
 
 use std::sync::{
@@ -38,6 +39,7 @@ fn begin_shutdown(app: &tauri::AppHandle, started: &AtomicBool, complete: &Arc<A
     if started.swap(true, Ordering::AcqRel) {
         return;
     }
+    native_windows::shutdown(app);
     let sessions = app.state::<ssh::SshSessions>().inner().clone();
     let tools = app.state::<tool_jobs::ToolJobs>().inner().clone();
     let handle = app.clone();
@@ -63,13 +65,17 @@ pub fn run() {
         .manage(ssh::SshSessions::default())
         .manage(tool_jobs::ToolJobs::default())
         .manage(native_sftp_window::Broker::default())
+        .manage(native_windows::Broker::default())
         .on_page_load(|webview, payload| {
             if webview.label() == "main"
                 && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
             {
                 native_sftp_window::reset_owner(webview.app_handle());
+                native_windows::reset_owner(webview.app_handle());
                 webview.state::<ssh::SshSessions>().reset_page();
                 webview.state::<tool_jobs::ToolJobs>().reset_page();
+            } else if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                native_windows::child_reloading(webview.app_handle(), webview.label());
             }
         })
         .setup(|app| {
@@ -81,12 +87,28 @@ pub fn run() {
         })
         .invoke_handler(|invoke: tauri::ipc::Invoke<tauri::Wry>| {
             if invoke.message.webview_ref().label() != "main"
-                && !native_sftp_window::child_command_allowed(invoke.message.command())
+                && !(invoke.message.webview_ref().label() == "sftp" && native_sftp_window::child_command_allowed(invoke.message.command()))
+                && !native_windows::child_command_allowed(invoke.message.webview_ref().label(), invoke.message.command())
             {
                 invoke.resolver.reject("此窗口不能直接访问主窗口运行时。");
                 return true;
             }
             let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+            native_windows::native_windows_owner_register,
+            native_windows::native_windows_owner_status,
+            native_windows::native_windows_show,
+            native_windows::native_windows_update,
+            native_windows::native_windows_hide,
+            native_windows::native_windows_owner_claim,
+            native_windows::native_windows_owner_respond,
+            native_windows::native_windows_owner_publish,
+            native_windows::native_windows_picker_owner,
+            native_windows::native_windows_pick_repair,
+            native_windows::native_window_attach,
+            native_windows::native_window_client_ready,
+            native_windows::native_window_request,
+            native_windows::native_window_close,
+            native_windows::native_window_status,
             native_sftp_window::native_sftp_owner_register,
             native_sftp_window::native_sftp_owner_status,
             native_sftp_window::native_sftp_attach,
@@ -139,6 +161,10 @@ pub fn run() {
     let shutdown_complete = Arc::new(AtomicBool::new(false));
     app.run(move |app, event| {
         if let tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::CloseRequested { api, .. }, .. } = &event {
+            if label.starts_with("app-") {
+                api.prevent_close();
+                native_windows::request_close(app, label);
+            }
             if label == "sftp" {
                 api.prevent_close();
                 if let Some(window) = app.get_webview_window("sftp") { let _ = window.hide(); }

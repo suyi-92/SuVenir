@@ -737,6 +737,16 @@ div:has(> .ui-popover[data-ui-owned-modal]) { z-index:calc(var(--ui-layer-dialog
 }
 @media(prefers-reduced-motion:reduce) { *,*::before,*::after { animation-duration:.001ms!important; transition:none!important; scroll-behavior:auto!important; } .ui-spinner,.ui-progress-indicator[data-state=indeterminate],.ui-toast[data-state] { animation:none; } }
 
+/* Public opt-in equivalent of reduced motion for an owned DOM subtree. */
+.ui-reduced-motion,.ui-reduced-motion::before,.ui-reduced-motion::after,
+.ui-reduced-motion *,.ui-reduced-motion *::before,.ui-reduced-motion *::after {
+  animation-duration:.001ms!important;
+  transition:none!important;
+  scroll-behavior:auto!important;
+}
+.ui-reduced-motion:is(.ui-skeleton,.ui-spinner,.ui-progress-indicator[data-state=indeterminate],.ui-toast[data-state]),
+.ui-reduced-motion :is(.ui-skeleton,.ui-spinner,.ui-progress-indicator[data-state=indeterminate],.ui-toast[data-state]) { animation:none; }
+
 /* PathField composes TextField and two shared IconButtons; literal text scrolls
    inside its native input while every action remains visible in narrow panels. */
 .ui-path-field { min-width:0; display:flex; flex-direction:column; gap:7px; }

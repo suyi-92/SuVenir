@@ -242,9 +242,7 @@ pub fn child_command_allowed(command: &str) -> bool {
 
 /// Resolve ownership before moving the rfd builder to its blocking picker thread.
 pub fn file_dialog(app: &tauri::AppHandle) -> rfd::FileDialog {
-    let parent = app.get_webview_window("sftp").or_else(|| app.get_webview_window("main"));
-    let dialog = rfd::FileDialog::new();
-    if let Some(parent) = parent { dialog.set_parent(&parent) } else { dialog }
+    crate::native_windows::file_dialog(app)
 }
 
 #[cfg(test)]
