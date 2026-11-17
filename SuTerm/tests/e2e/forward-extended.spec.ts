@@ -1,0 +1,32 @@
+import {expect,test} from "@playwright/test";
+import {chooseApplicationAction,emitSsh,installSshMock,sshCalls} from "./ssh-fixture";
+const host={id:"forward-extended",name:"Extended",address:"192.0.2.13",port:22,user:"tester",group:"test",note:""};
+const remote={id:"remote",name:"Remote",hostId:host.id,kind:"remote",localPort:0,target:"127.0.0.1",targetPort:8080,autoStart:false,autoReconnect:false};
+const dynamic={id:"dynamic",name:"Socks",hostId:host.id,kind:"dynamic",localPort:1080,target:"",targetPort:0,autoStart:false,autoReconnect:false};
+test("remote allocated endpoint and SOCKS are typed and shown through the normal window",async({page})=>{
+  await installSshMock(page);await page.goto("/");
+  await page.evaluate(({host,remote,dynamic})=>{localStorage.setItem("suterm.hosts.v1",JSON.stringify([host]));localStorage.setItem("suterm.port-forwards.v1",JSON.stringify({version:2,rules:[remote,dynamic]}));},{host,remote,dynamic});
+  await page.reload();await chooseApplicationAction(page,"端口转发");
+  const row=page.getByRole("region",{name:"Remote 转发规则",exact:true});
+  await row.getByRole("button",{name:"启动转发",exact:true}).click();
+  const request=(await sshCalls(page,"tool_start")).at(-1)!.args.request;
+  expect(request.forward).toEqual({kind:"remote",localPort:0,target:"127.0.0.1",targetPort:8080});
+  await expect(row.getByText("启动中",{exact:true})).toBeVisible();
+  await emitSsh(page,request.jobId,{type:"ready",kind:"remote",listenHost:"127.0.0.1",listenPort:40123,target:"127.0.0.1",targetPort:8080});
+  await expect(row).toContainText("远端 127.0.0.1:40123 → 本机侧 127.0.0.1:8080");
+  const socks=page.getByRole("region",{name:"Socks 转发规则",exact:true});await socks.getByRole("button",{name:"启动转发",exact:true}).click();
+  expect((await sshCalls(page,"tool_start")).at(-1)!.args.request.forward).toEqual({kind:"dynamic",localPort:1080,target:"",targetPort:0});
+  await expect(socks).toContainText("SOCKS4/5 CONNECT");
+});
+test("explicit automatic startup retries after cleanup and stop invalidates pending retry",async({page})=>{
+  await installSshMock(page);await page.goto("/");
+  await page.evaluate(({host,remote})=>{localStorage.setItem("suterm.hosts.v1",JSON.stringify([host]));localStorage.setItem("suterm.port-forwards.v1",JSON.stringify({version:2,rules:[{...remote,autoStart:true,autoReconnect:true}]}));},{host,remote});
+  await page.reload();await expect.poll(async()=>(await sshCalls(page,"tool_start")).length).toBe(1);
+  await chooseApplicationAction(page,"端口转发");const row=page.getByRole("region",{name:"Remote 转发规则",exact:true});
+  const first=(await sshCalls(page,"tool_start"))[0].args.request.jobId;
+  await emitSsh(page,first,{type:"finished",reason:"failed",exitCode:255,message:"synthetic network loss"});
+  await expect(row).toContainText("等待自动重连");await row.getByRole("button",{name:"停止转发",exact:true}).click();
+  await page.waitForTimeout(1250);expect(await sshCalls(page,"tool_start")).toHaveLength(1);
+  await row.getByRole("button",{name:"重试转发",exact:true}).click();
+  expect(await sshCalls(page,"tool_start")).toHaveLength(2);
+});

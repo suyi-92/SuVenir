@@ -5,18 +5,36 @@ import {
 } from "@mono-ui/core";
 import { Command, Server, Terminal } from "lucide-react";
 import { SftpDirectoryTable } from "./SftpDirectoryTable";
+import { SftpTextEditor } from "./SftpTextEditor";
 
 /** The wire vocabulary contains shared UI and registered pure display
  * components. Their operations use opaque capabilities and closed argument data. */
 export const nativeViewComponents = {
   ActionButton, Badge, Button, Checkbox, Collapsible, DropdownMenu, IconButton,
   Notice, Progress, SelectField, TextField, Tabs, Tooltip, Command, Server, Terminal,
-  NativeClipboardCopy, NativeDownload,
-  SftpDirectoryTable,
+  NativeClipboardCopy, NativeDownload, NativeSftpMaintenanceCancel, NativeSftpMaintenanceAction,
+  SftpDirectoryTable, SftpTextEditor,
 };
 
 export interface NativeClipboardCopyProps { text: string; label?: string }
 export interface NativeDownloadProps { text: string; fileName: string; label?: string }
+
+export function NativeSftpMaintenanceCancel({ onCancel }: { onCancel(): unknown }) {
+  return <Button type="button" variant="secondary" onClick={() => onCancel()}>取消后续维护操作</Button>;
+}
+
+export interface NativeSftpMaintenanceActionProps {
+  action: "planMirror" | "execute";
+  jobId: string;
+  planId?: string;
+  disabled: boolean;
+  onExecute(): Promise<void>;
+}
+
+export function NativeSftpMaintenanceAction({ action, disabled, onExecute }: NativeSftpMaintenanceActionProps) {
+  return <Button type="button" size={action === "planMirror" ? "sm" : undefined} variant={action === "planMirror" ? "secondary" : undefined}
+    disabled={disabled} onClick={() => onExecute()}>{action === "planMirror" ? "选择本地根并预览镜像" : "确认执行已预览计划"}</Button>;
+}
 
 function NativeLocalAction({ label, action }: { label: string; action(): void | Promise<void> }) {
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
@@ -88,17 +106,34 @@ const eventNames = new Set(["onClick", "onSubmit", "onChange", "onValueChange", 
 const directoryEvents = new Set(["onToggleEntry", "onEnterEntry"]);
 const directoryProps = new Set(["entries", "selectedNames", "disabled", "onToggleEntry", "onEnterEntry"]);
 const directoryEntryFields = new Set(["name", "kind", "size", "modified", "permissions"]);
+const editorEvents = new Set(["onRequestDocument", "onPatch", "onSave", "onClose"]);
+const editorMetadataFields = new Set(["docId", "jobId", "version", "hostLabel", "path", "encoding", "bom", "newlines", "dirty", "saving", "restored", "error", "uncertainPath", "permissions"]);
 const plainObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
 const forbiddenKeys = new Set(["__proto__", "prototype", "constructor", "dangerouslySetInnerHTML"]);
 const displayProps = new Set(("children id name title description label content footer className style role tabIndex hidden inert disabled required readOnly autoFocus autoComplete placeholder value defaultValue checked defaultChecked type form action icon variant size tone treatment emphasis loading fullWidth hideLabel trailing error options items trigger tooltip side align open delayDuration min max step maxLength minLength inputMode pattern multiple accept rows cols scope colSpan rowSpan wrap spellCheck htmlFor dateTime href target rel download src alt width height viewBox preserveAspectRatio d x y x1 x2 y1 y2 cx cy r rx ry points fill fillRule stroke strokeWidth strokeLinecap strokeLinejoin strokeDasharray strokeDashoffset opacity focusable promptId promptText submitting text fileName").split(" "));
 const recordProps = new Set(("id value label content description disabled icon action danger type onSelect items children name").split(" "));
 const styleProps = new Set(("display gridTemplateColumns gridTemplateRows gap rowGap columnGap flex flexDirection alignItems justifyContent width height minWidth minHeight maxWidth maxHeight overflow overflowX overflowY whiteSpace fontSize fontFamily lineHeight color background backgroundColor borderColor padding paddingInline paddingBlock paddingTop paddingBottom paddingLeft paddingRight margin marginInline marginBlock marginTop marginBottom marginLeft marginRight opacity transform position top left right bottom zIndex pointerEvents userSelect flexBasis flexShrink flexGrow fontWeight textAlign wordBreak overflowWrap").split(" "));
-function allowedDisplayProp(key: string) { return displayProps.has(key) || eventNames.has(key) || /^(aria|data)-[a-z0-9-]+$/.test(key); }
+function allowedDisplayProp(key: string) { return key === "start" || displayProps.has(key) || eventNames.has(key) || /^(aria|data)-[a-z0-9-]+$/.test(key); }
 
 function validateHandlerArgs(event: string, values: unknown[], component?: string, inputType?: string) {
   const invalid = () => { throw new Error(`窗口事件参数不符合 ${event} 的约定。`); };
   const single = () => { if (values.length !== 1) invalid(); return values[0]; };
   const narrowEvent = (value: unknown) => plainObject(value) && value.$native === "event" && plainObject(value.target) && typeof value.preventDefault === "function";
+  if (component === "NativeSftpMaintenanceAction" && event === "onExecute") { if (values.length) invalid(); return; }
+  if (component === "SftpTextEditor") {
+    if (event === "onRequestDocument") { if (values.length) invalid(); return; }
+    if (event === "onSave" || event === "onClose") {
+      if (values.length !== 2 || typeof values[0] !== "string" || !Number.isSafeInteger(values[1]) || Number(values[1]) < 0) invalid();
+      return;
+    }
+    const patch = single();
+    if (!plainObject(patch) || Object.keys(patch).some(key => !["docId", "baseVersion", "sequence", "start", "deleteCount", "text", "undoOf", "redoOf"].includes(key))
+      || typeof patch.docId !== "string" || typeof patch.text !== "string" || patch.text.length > 2 * 1024 * 1024
+      || ["baseVersion", "sequence", "start", "deleteCount"].some(key => !Number.isSafeInteger(patch[key]) || Number(patch[key]) < 0)) invalid();
+    if (plainObject(patch) && (patch.undoOf !== undefined && patch.redoOf !== undefined
+      || ["undoOf", "redoOf"].some(key => patch[key] !== undefined && (!Number.isSafeInteger(patch[key]) || Number(patch[key]) <= 0)))) invalid();
+    return;
+  }
   if (component === "SftpDirectoryTable" && event === "onToggleEntry") {
     if (values.length !== 2 || typeof values[0] !== "string" || typeof values[1] !== "boolean") invalid();
     return;
@@ -146,13 +181,19 @@ function visibleLabel(value: unknown, depth = 0): string {
  * semantic/path change retires the old capability rather than retargeting it. */
 export class NativeViewEncoder {
   readonly handlers = new Map<string, NativeEventHandler>();
+  readonly documentHandlers = new Set<string>();
+  readonly cancelHandlers = new Set<string>();
+  readonly maintenanceActionHandlers = new Set<string>();
   private ids = new Map<string, string>();
   private active = new Set<string>();
   private disabledForms = new Set<string>();
 
-  reset() { this.ids.clear(); this.handlers.clear(); this.active.clear(); }
+  reset() { this.ids.clear(); this.handlers.clear(); this.active.clear(); this.documentHandlers.clear(); this.cancelHandlers.clear(); this.maintenanceActionHandlers.clear(); }
 
   encodeView(nodes: NativeViewNodes): NativeEncodedView {
+    this.documentHandlers.clear();
+    this.cancelHandlers.clear();
+    this.maintenanceActionHandlers.clear();
     this.active.clear();
     const submits = new Map<string, boolean>();
     const scan = (value: unknown, formId = "", disabled = false): void => {
@@ -213,12 +254,15 @@ export class NativeViewEncoder {
     if (typeof value === "string") return value;
     if (typeof value === "number") { if (!Number.isFinite(value)) throw new Error("原生窗口内容含无效数字。"); return value; }
     if (typeof value === "function") {
-      if (!event || !eventNames.has(event) && !(component === "SftpDirectoryTable" && directoryEvents.has(event))) throw new Error(`原生窗口不支持函数属性：${event ?? path}`);
+      if (!event || !eventNames.has(event) && !(component === "SftpDirectoryTable" && directoryEvents.has(event)) && !(component === "SftpTextEditor" && editorEvents.has(event)) && !(component === "NativeSftpMaintenanceAction" && event === "onExecute")) throw new Error(`原生窗口不支持函数属性：${event ?? path}`);
       if (blocked) return null;
       this.active.add(path);
       let id = this.ids.get(path);
       if (!id) { id = globalThis.crypto.randomUUID(); this.ids.set(path, id); }
       this.handlers.set(id, (...values) => { validateHandlerArgs(event, values, component, inputType); return (value as NativeEventHandler)(...values); });
+      if (component === "SftpTextEditor" && (event === "onRequestDocument" || event === "onPatch")) this.documentHandlers.add(id);
+      if (component === "NativeSftpMaintenanceCancel" && event === "onCancel") this.cancelHandlers.add(id);
+      if (component === "NativeSftpMaintenanceAction" && event === "onExecute") this.maintenanceActionHandlers.add(id);
       return { $native: "handler", id, event };
     }
     if (Array.isArray(value)) return value.map((entry, index) => {
@@ -229,6 +273,42 @@ export class NativeViewEncoder {
       const type = typeof value.type === "string" && htmlTags.has(value.type) ? value.type : components.get(value.type);
       if (!type) throw new Error(`原生窗口含未登记的组件：${typeof value.type === "function" ? value.type.name : String(value.type)}`);
       if (type === "SftpDirectoryTable") return this.encodeDirectoryTable(value, path, depth, blocked);
+      if (type === "NativeSftpMaintenanceCancel") {
+        const p = value.props;
+        if (Object.keys(p).some(key => key !== "onCancel") || typeof p.onCancel !== "function") throw new Error("维护取消操作无效。");
+        return { $native: "element", type, key: value.key == null ? null : String(value.key), props: {
+          onCancel: this.encode(p.onCancel, `${path}/maintenance-cancel/${value.key ?? ""}`, "onCancel", depth + 1, blocked, type),
+        } };
+      }
+      if (type === "NativeSftpMaintenanceAction") {
+        const p = value.props;
+        if (Object.keys(p).some(key => !["action", "jobId", "planId", "disabled", "onExecute"].includes(key))
+          || !["planMirror", "execute"].includes(String(p.action)) || typeof p.jobId !== "string" || !p.disabled && !p.jobId || p.jobId.length > 256
+          || typeof p.disabled !== "boolean" || typeof p.onExecute !== "function"
+          || (p.action === "execute" ? typeof p.planId !== "string" || !p.planId || p.planId.length > 256 : p.planId !== undefined)) throw new Error("维护执行操作无效。");
+        const identity = JSON.stringify([value.key, p.action, p.jobId, p.planId]);
+        return { $native: "element", type, key: value.key == null ? null : String(value.key), props: {
+          action: p.action as string, jobId: p.jobId, ...(p.planId === undefined ? {} : { planId: p.planId as string }), disabled: blocked || p.disabled,
+          onExecute: this.encode(p.onExecute, `${path}/maintenance-action/${identity}`, "onExecute", depth + 1, blocked || p.disabled, type),
+        } };
+      }
+      if (type === "SftpTextEditor") {
+        const p = value.props;
+        if (typeof p.docId !== "string" || !Number.isSafeInteger(p.version) || !plainObject(p.metadata)
+          || Object.keys(p).some(key => !["docId", "version", "metadata", "disabled", ...editorEvents].includes(key))) throw new Error("编辑文档窗口资料无效。");
+        const metadata: Record<string, NativeWireValue> = {};
+        for (const [key, item] of Object.entries(p.metadata)) {
+          if (!editorMetadataFields.has(key) || item !== null && !["string", "boolean", "number"].includes(typeof item)) throw new Error("编辑文档元数据无效。");
+          metadata[key] = item as NativeWireValue;
+        }
+        const props: Record<string, NativeWireValue> = { docId: p.docId, version: p.version as number, metadata, disabled: blocked || p.disabled === true };
+        for (const event of editorEvents) {
+          if (typeof p[event] !== "function") throw new Error("编辑文档操作缺失。");
+          const synchronization = event === "onRequestDocument" || event === "onPatch";
+          props[event] = this.encode(p[event], `${path}/editor/${p.docId}/${event}`, event, depth + 1, !synchronization && (blocked || p.disabled === true), "SftpTextEditor");
+        }
+        return { $native: "element", type, key: value.key == null ? null : String(value.key), props };
+      }
       const p = value.props;
       const identity = JSON.stringify([type, value.key, p.id, p.name, p.label, p.action, p.form, p.type, p.promptId, p["aria-label"], /^(Button|ActionButton|IconButton|button|a|summary)$/.test(type) ? visibleLabel(p.children) : ""]);
       const disabled = blocked || p.disabled === true || p.inert === true || p.loading === true || p["aria-disabled"] === true || p["aria-disabled"] === "true";
@@ -237,6 +317,7 @@ export class NativeViewEncoder {
         if (key === "ref" || item === undefined) continue;
         if (forbiddenKeys.has(key)) throw new Error(`原生窗口不支持属性：${key}`);
         if (!allowedDisplayProp(key)) throw new Error(`原生窗口含未登记属性：${key}`);
+        if (key === "start" && (type !== "ol" || !Number.isSafeInteger(item))) throw new Error("原生有序列表起始序号无效。");
         const disabledSubmit = key === "onSubmit" && type === "form" && typeof p.id === "string" && this.disabledForms.has(p.id);
         const responding = type === "NativeAuthentication" && key === "onRespond" && p.submitting === true;
         props[key] = this.encode(item, `${path}/${identity}/${key}`, key, depth + 1, disabled || disabledSubmit || responding, type, typeof p.type === "string" ? p.type : undefined);

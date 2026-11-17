@@ -13,7 +13,7 @@ const project=resolve(dirname(fileURLToPath(import.meta.url)),"..");
 const outputRoot=join(project,".local","native-windows-owner-tests");
 await mkdir(outputRoot,{recursive:true});
 const output=await mkdtemp(join(outputRoot,"run-"));
-const bundle=await build({entryPoints:[join(project,"src","native-windows.tsx")],bundle:true,platform:"node",format:"esm",write:false,loader:{".css":"empty"},external:["react","react-dom","react-dom/*","@mono-ui/core","@tauri-apps/api","@tauri-apps/api/*"]});
+const bundle=await build({stdin:{resolveDir:project,sourcefile:"native-owner-test-entry.tsx",loader:"tsx",contents:"export {NativeWindowsOwner} from './src/native-windows'; export {NativeSftpMaintenanceCancel,NativeSftpMaintenanceAction,nativeViewComponents} from './src/native-view-protocol';"},bundle:true,platform:"node",format:"esm",write:false,loader:{".css":"empty"},external:["react","react-dom","react-dom/*","@mono-ui/core","@tauri-apps/api","@tauri-apps/api/*"]});
 const modulePath=join(output,"owner.mjs");await writeFile(modulePath,bundle.outputFiles[0].text);
 const clientBundle=await build({entryPoints:[join(project,"src","native-window-client.tsx")],bundle:true,platform:"node",format:"esm",write:false,loader:{".css":"empty"},external:["react","react-dom","react-dom/*","@mono-ui/core","@tauri-apps/api","@tauri-apps/api/*"]});
 const clientModulePath=join(output,"client.mjs");await writeFile(clientModulePath,clientBundle.outputFiles[0].text);
@@ -41,7 +41,7 @@ const callbacks=new Map<number,(event:unknown)=>void>();
   },
   __TAURI_EVENT_PLUGIN_INTERNALS__:{unregisterListener:()=>undefined},
 };
-const {NativeWindowsOwner}=await import(pathToFileURL(modulePath).href);
+const {NativeWindowsOwner,NativeSftpMaintenanceCancel,NativeSftpMaintenanceAction,nativeViewComponents}=await import(pathToFileURL(modulePath).href);
 const {NativeWindowBridge}=await import(pathToFileURL(clientModulePath).href);
 after(()=>{(globalThis as any).window=oldWindow;(globalThis as any).document=oldDocument;(globalThis as any).HTMLElement=oldHTMLElement;});
 
@@ -81,6 +81,9 @@ class NativeCommands {
   }
   displayed(notice: { session: any; lease: string; revision: number }) {
     for(const [id,subscription] of this.subscriptions)if(subscription.event==="native-window-displayed")callbacks.get(subscription.handler)?.({event:subscription.event,id,payload:structuredClone(notice)});
+  }
+  flushed(notice: { session: any; lease: string; nonce: string }) {
+    for(const [id,subscription] of this.subscriptions)if(subscription.event==="native-window-flushed")callbacks.get(subscription.handler)?.({event:subscription.event,id,payload:structuredClone(notice)});
   }
   nativeClose(kind: string, lease: string) {
     for(const [id,subscription] of this.subscriptions)if(subscription.event==="native-window-close")callbacks.get(subscription.handler)?.({event:subscription.event,id,payload:{kind,lease}});
@@ -183,6 +186,30 @@ async function withOwner(name:string,action:(owner:any,model:NativeCommands)=>Pr
   catch(error){failure=String((error as Error).stack??error);throw error;}
   finally{model.releaseAll();owner.dispose();(globalThis as any).CompressionStream=originalCompressionStream;await tick();await writeFile(join(output,`${name}.json`),JSON.stringify({scope:"Actual main owner class and optional actual client bridge with native-command model; not native IPC, Windows focus or minimization evidence",failure,calls:model.calls,publications:model.publications,packets:model.packets,windows:Object.fromEntries(model.windows),modelFailures:model.failures},null,2));}
 }
+
+test("editor flush accepts reordered session fields and rejects stale identities", async () => {
+  await withOwner("editor-flush-session-fields", async (owner, model) => {
+    owner.update(descriptor("sftp-editor", "editor-mount", "doc-a", () => {}, { modal: false }));
+    await until(() => model.publications.some(item => item.kind === "sftp-editor"), "editor view was not published");
+    let completed = false;
+    const flushing = owner.flushInputs().then(() => { completed = true; });
+    await until(() => model.calls.some(call => call.command === "plugin:event|emit_to" && call.args.event === "native-window-flush"), "editor flush request was not emitted");
+    const request = model.calls.find(call => call.command === "plugin:event|emit_to" && call.args.event === "native-window-flush")!.args.payload;
+    for (const change of [{ ownerEpoch: 6 }, { clientEpoch: 0 }, { windowId: "app-sftp" }]) {
+      model.flushed({ ...request, session: { ...request.session, ...change } });
+      await tick();
+      assert.equal(completed, false);
+    }
+    model.flushed({ ...request, lease: "old-lease" });
+    model.flushed({ ...request, nonce: "old-nonce" });
+    await tick();
+    assert.equal(completed, false);
+    const { clientEpoch, ownerEpoch, windowId } = request.session;
+    model.flushed({ ...request, session: { clientEpoch, ownerEpoch, windowId } });
+    await flushing;
+    assert.equal(completed, true);
+  });
+});
 
 test("old auth close cannot hide a synchronously replaced prompt or restore its old focus",async()=>{
   await withOwner("auth-close-replaced",async(owner,model)=>{
@@ -941,6 +968,209 @@ test("an unclaimed old field event stays unexecuted after a coalesced authentica
     } finally {
       claimGate.release.resolve();
     }
+  });
+});
+
+test("maintenance cancellation reaches a held native operation without releasing its picker owner", { timeout: 20_000 }, async () => {
+  for (const kind of ["sftp", "sftp-maintenance"]) {
+    await withOwner(`maintenance-cancel-held-${kind}`, async (owner, model) => {
+      let busy = false, jobId = "job-a", finished = false, ordinaryCalls = 0;
+      const entered = deferred(), release = deferred();
+      const cancelled: string[] = [];
+      const render = () => descriptor(kind, "maintenance-mount", jobId, undefined, {
+        busy, modal: kind !== "sftp",
+        children: createElement("div", null,
+          createElement(Button, { onClick: async () => {
+            busy = true;
+            owner.update(render());
+            entered.resolve();
+            await release.promise;
+            finished = true;
+            busy = false;
+            owner.update(render());
+          } }, "执行镜像"),
+          createElement(Button, { onClick: () => { ordinaryCalls++; } }, "普通操作"),
+          busy && createElement(NativeSftpMaintenanceCancel, { key: jobId, onCancel: ((target: string) => () => { cancelled.push(target); })(jobId) })),
+      });
+      owner.update(render());
+      const record = owner.records.get(kind);
+      await until(() => record.lastPublished !== null && !record.publishing, "maintenance view did not settle");
+      const bridge = new NativeWindowBridge(model.clientTransport(kind));
+      const cancelId = (view: any): string | undefined => {
+        const children = view?.tree?.props.children;
+        return Array.isArray(children) ? children.find(item => item?.type === "NativeSftpMaintenanceCancel")?.props.onCancel?.id : undefined;
+      };
+      try {
+        await bridge.connect();
+        await until(() => bridge.getSnapshot().view !== null, "maintenance client did not attach");
+        await bridge.ackDisplayed(bridge.getSnapshot().view.lease, bridge.getSnapshot().revision);
+        const operation = bridge.event(capability(bridge.getSnapshot().view, "执行镜像")!, []);
+        await entered.promise;
+        await until(() => !!cancelId(bridge.getSnapshot().view), "busy cancellation was not published");
+        await bridge.ackDisplayed(bridge.getSnapshot().view.lease, bridge.getSnapshot().revision);
+        const current = bridge.getSnapshot(), oldLease = current.view.lease, oldCancelId = cancelId(current.view)!;
+        const ordinary = await model.invoke("native_window_request", {
+          expected: record.lastPublished.session, requestId: 20,
+          command: { operation: "event", args: { lease: oldLease, revision: current.revision, handlerId: capability(current.view, "普通操作"), values: [] } },
+        });
+        assert.match(ordinary.error, /原操作正在执行/);
+        await bridge.event(oldCancelId, [], { urgent: true, lease: oldLease });
+        assert.deepEqual(cancelled, ["job-a"]);
+        assert.equal(finished, false);
+        assert.equal(ordinaryCalls, 0);
+        const heldPickers = model.calls.filter(call => call.command === "native_windows_picker_owner");
+        assert.deepEqual(heldPickers.map(call => call.args.kind), [kind]);
+        release.resolve();
+        await until(() => bridge.getSnapshot().view?.busy === false, "completed operation view did not arrive");
+        await bridge.ackDisplayed(bridge.getSnapshot().view.lease, bridge.getSnapshot().revision);
+        await operation;
+        assert.equal(finished, true);
+        assert.deepEqual(model.calls.filter(call => call.command === "native_windows_picker_owner").map(call => call.args.kind), [kind, null]);
+        jobId = "job-b";
+        busy = true;
+        owner.update(render());
+        await until(() => record.lastPublished?.lease !== oldLease && !!cancelId(record.view), "next job cancellation did not publish");
+        const latest = record.lastPublished;
+        const staleLease = await model.invoke("native_window_request", {
+          expected: latest.session, requestId: 21,
+          command: { operation: "event", args: { lease: oldLease, revision: latest.revision, handlerId: cancelId(record.view), values: [] } },
+        });
+        assert.match(staleLease.error, /目标已变化/);
+        const staleJob = await model.invoke("native_window_request", {
+          expected: latest.session, requestId: 22,
+          command: { operation: "event", args: { lease: latest.lease, revision: latest.revision, handlerId: oldCancelId, values: [] } },
+        });
+        assert.equal(staleJob.error.notAccepted.code, "staleCapability");
+        assert.deepEqual(cancelled, ["job-a"]);
+      } finally {
+        release.resolve();
+        bridge.dispose();
+      }
+    });
+  }
+});
+
+test("typed maintenance acknowledges acceptance while holding its picker until completion", { timeout: 20_000 }, async () => {
+  await withOwner("maintenance-early-acceptance", async (owner, model) => {
+    let busy = false, jobId = "job-a", phase = "等待", fail = false, ordinaryCalls = 0;
+    let release = deferred();
+    const cancelled: string[] = [];
+    const render = () => descriptor("sftp-maintenance", "maintenance-mount", jobId, undefined, {
+      busy, children: createElement("div", null,
+        createElement(NativeSftpMaintenanceAction, { key: jobId, action: "execute", jobId, planId: "plan-a", disabled: busy, onExecute: async () => {
+          busy = true; phase = "执行中"; owner.update(render());
+          try { await release.promise; if (fail) throw new Error("SYNTHETIC_MAINTENANCE_FAILURE" + "x".repeat(3000)); phase = "已完成"; }
+          finally { busy = false; owner.update(render()); }
+        } }),
+        createElement(Button, { onClick: () => { ordinaryCalls++; } }, "普通操作"),
+        createElement("span", null, phase),
+        busy && createElement(NativeSftpMaintenanceCancel, { key: jobId, onCancel: ((target: string) => () => { cancelled.push(target); })(jobId) })),
+    });
+    const marker = (view: any, type: string) => view.tree.props.children.find(item => item?.type === type);
+    owner.update(render());
+    const record = owner.records.get("sftp-maintenance");
+    await until(() => record.lastPublished !== null && !record.publishing, "maintenance view did not settle");
+    const bridge = new NativeWindowBridge(model.clientTransport("sftp-maintenance"));
+    const start = async () => {
+      await until(() => !!bridge.getSnapshot().view && !bridge.getSnapshot().view.busy, "idle maintenance view did not arrive");
+      let state = bridge.getSnapshot();
+      await bridge.ackDisplayed(state.view.lease, state.revision);
+      const accepted = bridge.event(marker(state.view, "NativeSftpMaintenanceAction").props.onExecute.id, []);
+      await until(() => bridge.getSnapshot().view?.busy === true, "accepted busy view did not arrive");
+      state = bridge.getSnapshot();
+      await bridge.ackDisplayed(state.view.lease, state.revision);
+      assert.equal((await accepted).accepted, true);
+      assert.equal(record.lastPublished.lease, state.view.lease);
+      assert.ok(record.lastPublished.revision >= state.revision);
+      return state;
+    };
+    try {
+      await bridge.connect();
+      const active = await start();
+      assert.equal(phase, "执行中");
+      assert.deepEqual(model.calls.filter(call => call.command === "native_windows_picker_owner").map(call => call.args.kind), ["sftp-maintenance"]);
+      const ordinary = await model.invoke("native_window_request", {
+        expected: record.lastPublished.session, requestId: 30,
+        command: { operation: "event", args: { lease: active.view.lease, revision: active.revision, handlerId: capability(active.view, "普通操作"), values: [] } },
+      });
+      assert.match(ordinary.error, /原操作正在执行/);
+      await bridge.event(marker(active.view, "NativeSftpMaintenanceCancel").props.onCancel.id, [], { urgent: true, lease: active.view.lease });
+      assert.deepEqual(cancelled, ["job-a"]);
+      assert.equal(ordinaryCalls, 0);
+      assert.equal(phase, "执行中");
+      assert.equal(model.calls.filter(call => call.command === "native_windows_picker_owner").length, 1);
+      release.resolve();
+      await until(() => bridge.getSnapshot().view?.busy === false && marker(bridge.getSnapshot().view, "NativeSftpMaintenanceAction").props.disabled === false, "terminal maintenance view did not arrive");
+      await bridge.ackDisplayed(bridge.getSnapshot().view.lease, bridge.getSnapshot().revision);
+      assert.equal(phase, "已完成");
+      assert.deepEqual(model.calls.filter(call => call.command === "native_windows_picker_owner").map(call => call.args.kind), ["sftp-maintenance", null]);
+      jobId = "job-b"; phase = "等待"; fail = true; release = deferred();
+      owner.update(render());
+      await until(() => bridge.getSnapshot().view?.lease !== active.view.lease, "next maintenance source did not arrive");
+      await start();
+      release.resolve();
+      await until(() => bridge.getSnapshot().view?.error?.startsWith("SYNTHETIC_MAINTENANCE_FAILURE"), "asynchronous maintenance failure was not published");
+      const failure = bridge.getSnapshot();
+      assert.ok(failure.view.error.length <= 2048);
+      assert.equal(failure.view.busy, false);
+      await bridge.ackDisplayed(failure.view.lease, failure.revision);
+      assert.equal(owner.maintenanceActions.size, 0);
+    } finally { release.resolve(); bridge.dispose(); }
+  });
+});
+
+test("a stale maintenance completion cannot publish to a replacement source or release a new owner picker", async () => {
+  for (const replaceOwner of [false, true]) {
+    await withOwner(`maintenance-stale-completion-${replaceOwner}`, async (owner, model) => {
+      const release = deferred();
+      owner.update(descriptor("sftp", "maintenance-mount", "job-a", undefined, {
+        children: createElement(NativeSftpMaintenanceAction, { key: "job-a", action: "planMirror", jobId: "job-a", disabled: false, onExecute: async () => { await release.promise; throw new Error("OLD_SOURCE_FAILURE"); } }),
+      }));
+      const record = owner.records.get("sftp");
+      await until(() => record.lastPublished !== null && !record.publishing, "initial maintenance action did not publish");
+      const first = record.lastPublished;
+      const result = await model.invoke("native_window_request", {
+        expected: first.session, requestId: 31,
+        command: { operation: "event", args: { lease: first.lease, revision: first.revision, handlerId: record.view.tree.props.onExecute.id, values: [] } },
+      });
+      assert.equal(result.value.accepted, true);
+      const action = owner.maintenanceActions.get("sftp");
+      if (replaceOwner) owner.dispose();
+      else {
+        owner.update(descriptor("sftp", "maintenance-mount", "job-b", undefined, { children: "NEW_SOURCE" }));
+        await until(() => record.lastPublished?.lease !== first.lease, "replacement source did not publish");
+      }
+      const publications = model.publications.length;
+      release.resolve();
+      await action.completion;
+      assert.equal(model.publications.length, publications);
+      assert.equal(record.maintenanceError, "");
+      assert.equal(model.calls.filter(call => call.command === "native_windows_picker_owner" && call.args.kind === null).length, replaceOwner ? 0 : 1);
+    });
+  }
+});
+
+test("editor save continues to await its full handler acknowledgement", async () => {
+  await withOwner("editor-save-terminal-ack", async (owner, model) => {
+    const release = deferred();
+    let entered = false, acknowledged = false;
+    owner.update(descriptor("sftp-editor", "editor-mount", "doc-a", undefined, { modal: false,
+      children: createElement(nativeViewComponents.SftpTextEditor, { docId: "doc-a", version: 0, metadata: {}, disabled: false,
+        onRequestDocument() {}, onPatch() {}, onClose() {}, onSave: async () => { entered = true; await release.promise; } }),
+    }));
+    const record = owner.records.get("sftp-editor");
+    await until(() => record.lastPublished !== null && !record.publishing, "editor view did not publish");
+    const first = record.lastPublished;
+    const pending = model.invoke("native_window_request", {
+      expected: first.session, requestId: 32,
+      command: { operation: "event", args: { lease: first.lease, revision: first.revision, handlerId: record.view.tree.props.onSave.id, values: ["doc-a", 0] } },
+    }).then(value => { acknowledged = true; return value; });
+    await until(() => entered, "editor save did not start");
+    await tick();
+    assert.equal(acknowledged, false);
+    release.resolve();
+    assert.equal((await pending).ok, true);
+    assert.equal(acknowledged, true);
   });
 });
 

@@ -6,7 +6,7 @@
     "version": "OpenSSH_for_Windows_10.0p2",
     "release": "10.0.0.0p2-Preview"
   },
-  "modification": "SuTerm opt-in console byte decoder in tncon.c and authentication unescaping in misc.c through the added suterm_input.h header. Client defaults in readconf.c retain Windows OpenSSH 8.6 legacy algorithm compatibility. Opt-in local TCP forwarding preserves an explicit rule across config clearing, isolates automatic ProxyJump transports, reports nonce-bound readiness, and binds exclusively on IPv4 loopback. Root-only SFTP subsystem isolation consumes a private mode before config and recursively isolates automatic ProxyJump transports.",
+  "modification": "Root-only versioned capability/attempt/sequence status and effective-config reports use a non-inheritable private pipe; auth and accepted session requests are separate. Remote/dynamic forwarding uses v2 readiness with confirmed allocated remote ports. Windows ControlMaster is explicitly rejected. SuTerm opt-in console byte decoder in tncon.c and authentication unescaping in misc.c through the added suterm_input.h header. Client defaults in readconf.c retain Windows OpenSSH 8.6 legacy algorithm compatibility. Opt-in local TCP forwarding preserves an explicit rule across config clearing, isolates automatic ProxyJump transports, reports nonce-bound readiness, and binds exclusively on IPv4 loopback. Root-only SFTP subsystem isolation consumes a private mode before config and recursively isolates automatic ProxyJump transports.",
   "protocol": {
     "version": 1,
     "encoding": "UTF-8 private-use Unicode pairs",
@@ -17,11 +17,19 @@
     "byteRange": "U+E100 followed by U+E000 through U+E0FF",
     "invalidPair": "Preserve both Unicode characters"
   },
-  "forwardingProtocol": {
+  "statusProtocol": {
     "version": 1,
+    "endpoint": "SUTERM_REPORT_PIPE / private non-inheritable Windows named pipe, root PID verified",
+    "authority": "SUTERM_REPORT_CAP + SUTERM_REPORT_ATTEMPT consumed from CRT and Win32 before user config",
+    "records": "version/auth/ready/end/config/config-end with strictly increasing sequence and hex UTF-8 payload",
+    "ready": "SSH channel success for shell/exec/subsystem; SessionType none reports authenticated transport readiness",
+    "multiplexing": "Windows upstream unsupported; explicit config and connection capability feedback"
+  },
+  "forwardingProtocol": {
+    "version": 2,
     "environment": "SUTERM_FORWARD_NONCE (64 lowercase hex characters, consumed before config)",
     "transportOption": "-Z (automatic ProxyJump only; no rule or nonce inheritance)",
-    "ready": "stdout: SUTERM_FORWARD_READY<TAB>1<TAB>nonce<TAB>127.0.0.1<TAB>localPort<TAB>target<TAB>targetPort<LF>",
+    "ready": "stdout: SUTERM_FORWARD_READY<TAB>2<TAB>nonce<TAB>local|remote|dynamic<TAB>127.0.0.1<TAB>actualListenPort<TAB>target-or--<TAB>targetPort-or-0<LF>; remote waits for server confirmation",
     "listener": "AF_INET / 127.0.0.1 / SO_EXCLUSIVEADDRUSE / runtime TCP port reservation with a separate unbound owner"
   },
   "sftpProtocol": {
@@ -50,7 +58,7 @@
     ],
     "recipe": "tools/build-openssh.ps1",
     "patch": "patches/openssh-byte-input.patch",
-    "patchSha256": "ab63a47fd6a20651e3c618033a44ffb92db0b190fcfd8cccd5d12b3bd88049c3"
+    "patchSha256": "1c13b9e77c49408bd40aaf9b2fa77189722fd0b7efd52f10daab8cd19a90fae6"
   },
   "dependencies": [
     {
@@ -81,8 +89,8 @@
   "files": [
     {
       "name": "ssh.exe",
-      "bytes": 1359360,
-      "sha256": "fdf25e62e88f3d6ec4bf5aff6ea09779e129c50a7d467894b70a7df0fac49bd7"
+      "bytes": 1365504,
+      "sha256": "91cfc27373e96cfe8fe616bc370e99795d5f7060b30417174591691900bf81e6"
     },
     {
       "name": "libcrypto.dll",
@@ -97,7 +105,7 @@
     {
       "name": "ssh-pkcs11-helper.exe",
       "bytes": 525312,
-      "sha256": "d262c71c2ee6e2bbe2784deb92c50ef92b7d37b8aaa42e54309c6f7ad5a0c36b"
+      "sha256": "77cba90cb6c6e3a379a12302e9ce9256c1dfbe56bd8ad94c680a918e258e871b"
     },
     {
       "name": "LICENSE.txt",

@@ -1,5 +1,4 @@
 diff --git a/contrib/win32/win32compat/misc.c b/contrib/win32/win32compat/misc.c
-index 861ee2d..4322529 100644
 --- a/contrib/win32/win32compat/misc.c
 +++ b/contrib/win32/win32compat/misc.c
 @@ -38,6 +38,7 @@
@@ -10,7 +9,7 @@ index 861ee2d..4322529 100644
  #include <LM.h>
  #include <Sddl.h>
  #include <Aclapi.h>
-@@ -1199,6 +1200,56 @@ w32_strerror(int errnum)
+@@ -1199,6 +1200,56 @@
  	return errorBuf;
  }
  
@@ -67,7 +66,7 @@ index 861ee2d..4322529 100644
  char *
  readpassphrase(const char *prompt, char *outBuf, size_t outBufLen, int flags)
  {
-@@ -1207,33 +1258,50 @@ readpassphrase(const char *prompt, char *outBuf, size_t outBufLen, int flags)
+@@ -1207,33 +1258,50 @@
  	char utf8_char[4];
  	wchar_t ch;
  	wchar_t* wtmp = NULL;
@@ -124,7 +123,7 @@ index 861ee2d..4322529 100644
  
  				/* overwrite last character - remove any utf8 extended chars */
  				while (current_index > 0 && (outBuf[current_index - 1] & 0xC0) == 0x80)
-@@ -1244,6 +1312,7 @@ readpassphrase(const char *prompt, char *outBuf, size_t outBufLen, int flags)
+@@ -1244,6 +1312,7 @@
  					current_index--;
  			}
  		} else if (ch == L'\003') { /* exit on Ctrl+C */
@@ -132,7 +131,7 @@ index 861ee2d..4322529 100644
  			fatal("");
  		} else {
  			if (flags & RPP_SEVENBIT)
-@@ -1256,21 +1325,40 @@ readpassphrase(const char *prompt, char *outBuf, size_t outBufLen, int flags)
+@@ -1256,21 +1325,40 @@
  					ch = towupper(ch);
  			}
  
@@ -167,20 +166,22 @@ index 861ee2d..4322529 100644
  
 -			if(flags & RPP_ECHO_ON)
 -				wprintf_s(L"%c", ch);
+-		}
+-	}
+-
 +			if(flags & RPP_ECHO_ON) {
 +				if (byte_input) _cputws(unicode);
 +				else wprintf_s(L"%c", ch);
 +			}
- 		}
- 	}
- 
++		}
++	}
++
 +	if (byte_input) SetConsoleMode(input.handle, input.saved_mode);
  	outBuf[current_index] = '\0';
  	_cputs("\n");
  
 diff --git a/contrib/win32/win32compat/suterm_input.h b/contrib/win32/win32compat/suterm_input.h
 new file mode 100644
-index 0000000..d0c6ebf
 --- /dev/null
 +++ b/contrib/win32/win32compat/suterm_input.h
 @@ -0,0 +1,57 @@
@@ -242,7 +243,6 @@ index 0000000..d0c6ebf
 +
 +#endif
 diff --git a/contrib/win32/win32compat/tncon.c b/contrib/win32/win32compat/tncon.c
-index cbf0099..bcdfbca 100644
 --- a/contrib/win32/win32compat/tncon.c
 +++ b/contrib/win32/win32compat/tncon.c
 @@ -40,6 +40,7 @@
@@ -253,7 +253,7 @@ index cbf0099..bcdfbca 100644
  
  extern bool gbVTAppMode;
  extern BOOL isAnsiParsingRequired;
-@@ -131,18 +132,25 @@ ReadConsoleForTermEmulModern(HANDLE hInput, char *destin, int destinlen)
+@@ -131,16 +132,23 @@
  	// If the previous input ended on a lead (high) surrogate,
  	// we stash it here to combine it with the next input.
  	static wchar_t s_previous_lead;
@@ -270,16 +270,14 @@ index cbf0099..bcdfbca 100644
  	// If we'll restore the previous lead surrogate, we can only read
  	// ARRAYSIZE(records)-1 records before the storage overflows.
  	if (s_previous_lead) {
- 		records_cap--;
- 	}
-+	// Reserve one unit for a prefix carried over from an earlier read.
-+	if (byte_input && s_decoder.pending_prefix) {
 +		records_cap--;
 +	}
++	// Reserve one unit for a prefix carried over from an earlier read.
++	if (byte_input && s_decoder.pending_prefix) {
+ 		records_cap--;
+ 	}
  
- 	// As this application heavily relies on APCs, it's important that we call
- 	// DataAvailable(), because it calls WaitForSingleObjectEx with bAlertable=TRUE.
-@@ -174,8 +182,29 @@ ReadConsoleForTermEmulModern(HANDLE hInput, char *destin, int destinlen)
+@@ -174,8 +182,29 @@
  				// a KEY_EVENT with UnicodeChar=0 despite ENABLE_VIRTUAL_TERMINAL_INPUT being enabled.
  				// They can be identified by the fact that their UnicodeChar value is zero,
  				// but they still have a non-zero wVirtualScanCode.
@@ -311,7 +309,7 @@ index cbf0099..bcdfbca 100644
  			break;
  		}
  		default:
-@@ -184,15 +213,17 @@ ReadConsoleForTermEmulModern(HANDLE hInput, char *destin, int destinlen)
+@@ -184,15 +213,17 @@
  	}
  
  	// Pop any lone lead surrogate from the input for later.
@@ -335,10 +333,17 @@ index cbf0099..bcdfbca 100644
  
  int
 diff --git a/readconf.c b/readconf.c
-index 3605a50..028cec8 100644
 --- a/readconf.c
 +++ b/readconf.c
-@@ -337,6 +337,13 @@ static struct {
+@@ -72,6 +72,7 @@
+ #include "myproposal.h"
+ #include "digest.h"
+ #include "version.h"
++#include "digest.h"
+ 
+ /* Format of the configuration file:
+ 
+@@ -337,6 +338,13 @@
  	{ NULL, oBadOption }
  };
  
@@ -352,7 +357,7 @@ index 3605a50..028cec8 100644
  static const char *lookup_opcode_name(OpCodes code);
  
  const char *
-@@ -349,7 +356,7 @@ kex_default_pk_alg(void)
+@@ -349,7 +357,7 @@
  
  		all_key = sshkey_alg_list(0, 0, 1, ',');
  		if (NULL == all_key) return NULL; // fix CodeQL SM02311
@@ -361,7 +366,52 @@ index 3605a50..028cec8 100644
  		free(all_key);
  	}
  	return pkalgs;
-@@ -3006,9 +3013,9 @@ fill_default_options(Options * options)
+@@ -2569,6 +2577,36 @@
+ 	    remote_command, options, flags, &active, want_final_pass, 0);
+ }
+ 
++
++extern int suterm_report_config_sources(void);
++extern void suterm_report(const char *, const char *);
++static void
++suterm_report_source(FILE *file, const char *filename)
++{
++	static size_t total;
++	static unsigned int files;
++	struct ssh_digest_ctx *digest;
++	u_char buffer[4096], hash[32];
++	char hex[65], *detail;
++	size_t count, i;
++	if (!suterm_report_config_sources()) return;
++	if (++files > 128 || (digest = ssh_digest_start(SSH_DIGEST_SHA256)) == NULL)
++		fatal("SuTerm config source budget exceeded");
++	while ((count = fread(buffer, 1, sizeof(buffer), file)) > 0) {
++		total += count;
++		if (total > 2 * 1024 * 1024 || ssh_digest_update(digest, buffer, count) != 0)
++			fatal("SuTerm config source budget exceeded");
++	}
++	if (ferror(file) || ssh_digest_final(digest, hash, sizeof(hash)) != 0)
++		fatal("Cannot fingerprint SuTerm config source");
++	ssh_digest_free(digest);
++	for (i = 0; i < sizeof(hash); i++) snprintf(hex + 2 * i, 3, "%02x", hash[i]);
++	xasprintf(&detail, "%s\t%s", hex, filename);
++	suterm_report("source", detail);
++	free(detail);
++	rewind(file);
++}
++
+ #define READCONF_MAX_DEPTH	16
+ static int
+ read_config_file_depth(const char *filename, struct passwd *pw,
+@@ -2608,6 +2646,7 @@
+ 	}
+ 
+ 
++	suterm_report_source(f, filename);
+ 	debug("Reading configuration data %.200s", filename);
+ 
+ 	/*
+@@ -3006,9 +3045,9 @@
  	}
  	/* remove unsupported algos from default lists */
  	def_cipher = match_filter_allowlist(KEX_CLIENT_ENCRYPT, all_cipher);
@@ -373,6 +423,32 @@ index 3605a50..028cec8 100644
  	def_sig = match_filter_allowlist(SSH_ALLOWED_CA_SIGALGS, all_sig);
  #define ASSEMBLE(what, defaults, all) \
  	do { \
+@@ -3550,6 +3589,25 @@
+ 			return(keywords[i].name);
+ 	return "UNKNOWN";
+ }
++
++int (*suterm_config_writer)(const char *);
++static int
++suterm_config_printf(const char *format, ...)
++{
++	char text[15000];
++	va_list args;
++	int result;
++	va_start(args, format);
++	if (suterm_config_writer == NULL) result = vprintf(format, args);
++	else {
++		result = vsnprintf(text, sizeof(text), format, args);
++		if (result < 0 || result >= sizeof(text)) fatal("SuTerm config record too large");
++		suterm_config_writer(text);
++	}
++	va_end(args);
++	return result;
++}
++#define printf suterm_config_printf
+ 
+ static void
+ dump_cfg_int(OpCodes code, int val)
 diff --git a/ssh.c b/ssh.c
 --- a/ssh.c
 +++ b/ssh.c
@@ -386,7 +462,7 @@ diff --git a/ssh.c b/ssh.c
  
  #include <netinet/in.h>
  #include <arpa/inet.h>
-@@ -136,6 +139,11 @@
+@@ -136,6 +139,99 @@
  static int need_controlpersist_detach = 0;
  
  /* Copies of flags for ControlPersist foreground mux-client */
@@ -395,13 +471,103 @@ diff --git a/ssh.c b/ssh.c
 +static int suterm_transport_only;
 +static int suterm_sftp_mode;
 +static struct Forward *suterm_saved_forward;
++static int suterm_forward_remote;
++
++/* Root-only status authority. Child config/proxy processes receive no endpoint or token. */
++#ifdef WINDOWS
++static HANDLE suterm_report_handle = INVALID_HANDLE_VALUE;
++#endif
++static char *suterm_report_cap, *suterm_report_attempt;
++static unsigned long suterm_report_sequence;
++static int suterm_config_sources;
++int suterm_report_config_sources(void) { return suterm_config_sources; }
++
++
++int
++suterm_report_enabled(void)
++{
++	return suterm_report_cap != NULL;
++}
++
++void
++suterm_report(const char *kind, const char *detail)
++{
++#ifdef WINDOWS
++	char frame[32768];
++	const unsigned char *p = (const unsigned char *)(detail == NULL ? "" : detail);
++	DWORD written;
++	int len;
++	if (suterm_report_handle == INVALID_HANDLE_VALUE)
++		return;
++	len = snprintf(frame, sizeof(frame), "1\t%s\t%s\t%lu\t%s\t",
++	    suterm_report_cap, suterm_report_attempt, ++suterm_report_sequence, kind);
++	for (; *p != '\0'; p++) {
++		if (len + 3 >= sizeof(frame)) fatal("SuTerm report record too large");
++		len += snprintf(frame + len, sizeof(frame) - len, "%02x", *p);
++	}
++	frame[len++] = '\n';
++	if (!WriteFile(suterm_report_handle, frame, len, &written, NULL) || written != len)
++		fatal("Cannot write SuTerm private report");
++#endif
++}
++
++extern int (*suterm_config_writer)(const char *);
++static int
++suterm_config_write(const char *text)
++{
++	suterm_report("config", text);
++	return strlen(text);
++}
++
++static char *
++suterm_consume(const char *name)
++{
++	char *p = getenv(name), *result = p == NULL ? NULL : xstrdup(p);
++#ifdef WINDOWS
++	wchar_t wide[80];
++	if (MultiByteToWideChar(CP_UTF8, 0, name, -1, wide, 80) == 0 ||
++	    setenv(name, "", 1) != 0 || !SetEnvironmentVariableW(wide, NULL))
++#else
++	if (unsetenv(name) != 0)
++#endif
++		fatal("Cannot clear SuTerm report authority");
++	return result;
++}
++
++static void
++suterm_report_init(void)
++{
++	char *endpoint = suterm_consume("SUTERM_REPORT_PIPE");
++	suterm_report_cap = suterm_consume("SUTERM_REPORT_CAP");
++	suterm_report_attempt = suterm_consume("SUTERM_REPORT_ATTEMPT");
++	if (endpoint == NULL && suterm_report_cap == NULL && suterm_report_attempt == NULL) return;
++	if (endpoint == NULL || suterm_report_cap == NULL || suterm_report_attempt == NULL ||
++	    strncmp(endpoint, "\\\\.\\pipe\\suterm-root-", 21) != 0 ||
++	    strlen(suterm_report_cap) != 64 || strspn(suterm_report_cap, "0123456789abcdef") != 64 ||
++	    strlen(suterm_report_attempt) != 64 || strspn(suterm_report_attempt, "0123456789abcdef") != 64)
++		fatal("Invalid SuTerm report authority");
++#ifdef WINDOWS
++	wchar_t path[256];
++	if (MultiByteToWideChar(CP_UTF8, 0, endpoint, -1, path, 256) == 0)
++		fatal("Invalid SuTerm report endpoint");
++	suterm_report_handle = CreateFileW(path, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
++	if (suterm_report_handle == INVALID_HANDLE_VALUE ||
++	    !SetHandleInformation(suterm_report_handle, HANDLE_FLAG_INHERIT, 0))
++		fatal("Cannot open SuTerm report endpoint");
++#endif
++	free(endpoint);
++	suterm_report("version", SSH_RELEASE "+suterm-report-v1");
++}
++
  static int ostdin_null_flag, osession_type, otty_flag, orequest_tty;
  static int ofork_after_authentication;
  
-@@ -703,6 +711,35 @@
+@@ -703,6 +799,37 @@
  #endif /* WINDOWS */
  	struct ssh_conn_info *cinfo = NULL;
  
++	suterm_report_init();
++
 +	/* Never let Match exec, ProxyJump or external ProxyCommand inherit readiness authority. */
 +	if ((p = getenv("SUTERM_FORWARD_NONCE")) != NULL) {
 +		suterm_forward_nonce = xstrdup(p);
@@ -434,7 +600,7 @@ diff --git a/ssh.c b/ssh.c
  	/* Ensure that fds 0, 1 and 2 are open or directed to /dev/null */
  	sanitise_stdfd();
  
-@@ -769,8 +806,11 @@
+@@ -769,8 +896,11 @@
  
   again:
  	while ((opt = getopt(ac, av, "1246ab:c:e:fgi:kl:m:no:p:qstvx"
@@ -447,23 +613,26 @@ diff --git a/ssh.c b/ssh.c
  		case '1':
  			fatal("SSH protocol v.1 is no longer supported");
  			break;
-@@ -1172,6 +1212,39 @@
+@@ -1172,6 +1302,42 @@
  		ac--, av++;
  	}
  
 +	if (suterm_forward_nonce != NULL || suterm_transport_only || suterm_sftp_mode) {
 +		if (suterm_forward_nonce != NULL) {
-+			if (options.num_local_forwards != 1 || options.num_remote_forwards != 0 ||
-+			    options.local_forwards[0].listen_host == NULL ||
-+			    strcmp(options.local_forwards[0].listen_host, "127.0.0.1") != 0 ||
-+			    options.local_forwards[0].listen_port <= 0 ||
-+			    options.local_forwards[0].connect_port <= 0 ||
-+			    options.local_forwards[0].connect_host == NULL || ac != 0)
-+				fatal("SuTerm requires one explicit loopback TCP forward and no command");
-+			/* Detach CLI -L before config parsing; ClearAllForwardings also clears CLI. */
-+			suterm_saved_forward = options.local_forwards;
-+			options.local_forwards = NULL;
-+			options.num_local_forwards = 0;
++			struct Forward *f;
++			if (options.num_local_forwards + options.num_remote_forwards != 1 || ac != 0)
++				fatal("SuTerm requires one explicit forward and no command");
++			suterm_forward_remote = options.num_remote_forwards == 1;
++			f = suterm_forward_remote ? options.remote_forwards : options.local_forwards;
++			if (f->listen_host == NULL || strcmp(f->listen_host, "127.0.0.1") != 0 ||
++			    f->listen_path != NULL || f->connect_path != NULL ||
++			    f->listen_port < (suterm_forward_remote ? 0 : 1) ||
++			    f->connect_host == NULL ||
++			    (f->connect_port <= 0 && (suterm_forward_remote || strcmp(f->connect_host, "socks") != 0)))
++				fatal("SuTerm requires explicit loopback TCP or SOCKS forwarding");
++			suterm_saved_forward = f;
++			options.local_forwards = options.remote_forwards = NULL;
++			options.num_local_forwards = options.num_remote_forwards = 0;
 +		}
 +		if (suterm_sftp_mode && (suterm_transport_only || muxclient_command != 0 ||
 +		    options.stdio_forward_host != NULL || ac != 1 || strcmp(av[0], "sftp") != 0))
@@ -487,19 +656,32 @@ diff --git a/ssh.c b/ssh.c
  	/* Check that we got a host name. */
  	if (!host)
  		usage();
-@@ -1318,6 +1391,11 @@
+@@ -1234,6 +1400,7 @@
+ 	debug3("Started with: %s", args);
+ 	free(args);
+ 
++	suterm_config_sources = config_test && suterm_report_enabled();
+ 	/* Parse the configuration files */
+ 	process_config_files(options.host_arg, pw, 0, &want_final_pass);
+ 	if (want_final_pass)
+@@ -1318,6 +1485,16 @@
  	if (fill_default_options(&options) != 0)
  		cleanup_exit(255);
  
 +	if (suterm_saved_forward != NULL) {
-+		options.local_forwards = suterm_saved_forward;
-+		options.num_local_forwards = 1;
-+		suterm_forward_exclusive = 1;
++		if (suterm_forward_remote) {
++			options.remote_forwards = suterm_saved_forward;
++			options.num_remote_forwards = 1;
++		} else {
++			options.local_forwards = suterm_saved_forward;
++			options.num_local_forwards = 1;
++			suterm_forward_exclusive = 1;
++		}
 +	}
  	if (options.user == NULL)
  		options.user = xstrdup(pw->pw_name);
  
-@@ -1356,11 +1434,12 @@
+@@ -1356,11 +1533,12 @@
  		snprintf(port_s, sizeof(port_s), "%d", options.jump_port);
  		xasprintf(&options.proxy_command,
  #ifdef WINDOWS
@@ -514,20 +696,99 @@ diff --git a/ssh.c b/ssh.c
  		    /* Optional "-l user" argument if jump_user set */
  		    options.jump_user == NULL ? "" : " -l ",
  		    options.jump_user == NULL ? "" : options.jump_user,
-@@ -2291,6 +2370,13 @@
+@@ -1651,9 +1829,20 @@
+ 	}
+ 
+ 	if (config_test) {
++		if (suterm_report_enabled()) suterm_config_writer = suterm_config_write;
+ 		dump_client_config(&options, host);
++		suterm_report("config-end", "complete");
+ 		exit(0);
+ 	}
++
++#ifdef WINDOWS
++	/* The pinned Windows port has no multiplex transport. Reject required reuse
++	 * explicitly instead of treating its upstream no-op as an authenticated socket. */
++	if (suterm_report_enabled() &&
++	    (options.control_master != SSHCTL_MASTER_NO || options.control_persist ||
++	    (options.control_path != NULL && strcmp(options.control_path, "none") != 0)))
++		fatal("SuTerm: this Windows OpenSSH client does not support ControlMaster/ControlPersist reuse; change the host configuration before connecting");
++#endif
+ 
+ 	/* Expand SecurityKeyProvider if it refers to an environment variable */
+ 	if (options.sk_provider != NULL && *options.sk_provider == '$' &&
+@@ -1839,6 +2028,7 @@
+ 	/* Log into the remote system.  Never returns if the login fails. */
+ 	ssh_login(ssh, &sensitive_data, host, (struct sockaddr *)&hostaddr,
+ 	    options.port, pw, timeout_ms, cinfo);
++	suterm_report("auth", "authenticated");
+ 
+ 	/* We no longer need the private host keys.  Clear them now. */
+ 	if (sensitive_data.nkeys != 0) {
+@@ -1870,6 +2060,7 @@
+ #endif
+ 
+  skip_connect:
++	if (ssh_packet_get_mux(ssh)) suterm_report("auth", "control-master");
+ 	exit_status = ssh_session2(ssh, cinfo);
+ 	ssh_conn_info_free(cinfo);
+ 	ssh_packet_close(ssh);
+@@ -1880,6 +2071,7 @@
+ 	/* Kill ProxyCommand if it is running. */
+ 	ssh_kill_proxy_command();
+ 
++	suterm_report("end", "session-ended");
+ 	return exit_status;
+ }
+ 
+@@ -2013,6 +2205,13 @@
+ 				    "for listen port %d", rfwd->listen_port);
+ 		}
+ 	}
++	if (suterm_forward_nonce != NULL && suterm_forward_remote && type == SSH2_MSG_REQUEST_SUCCESS) {
++		int accepted_port = rfwd->listen_port == 0 ? rfwd->allocated_port : rfwd->listen_port;
++		if (accepted_port <= 0 || fprintf(stdout,
++		    "SUTERM_FORWARD_READY\t2\t%s\tremote\t127.0.0.1\t%d\t%s\t%d\n",
++		    suterm_forward_nonce, accepted_port, rfwd->connect_host, rfwd->connect_port) < 0 || fflush(stdout) != 0)
++			fatal("Cannot report SuTerm remote listener readiness");
++	}
+ 	forwarding_success();
+ }
+ 
+@@ -2291,6 +2490,14 @@
  		ssh_init_stdio_forwarding(ssh);
  
  	ssh_init_forwarding(ssh, &tun_fwd_ifname);
-+	if (suterm_forward_nonce != NULL) {
++	if (suterm_forward_nonce != NULL && !suterm_forward_remote) {
 +		struct Forward *f = &options.local_forwards[0];
-+		if (fprintf(stdout, "SUTERM_FORWARD_READY\t1\t%s\t127.0.0.1\t%d\t%s\t%d\n",
-+		    suterm_forward_nonce, f->listen_port, f->connect_host, f->connect_port) < 0 ||
-+		    fflush(stdout) != 0)
-+			fatal("Cannot report SuTerm local listener readiness");
++		int dynamic = f->connect_port == 0;
++		if (fprintf(stdout, "SUTERM_FORWARD_READY\t2\t%s\t%s\t127.0.0.1\t%d\t%s\t%d\n",
++		    suterm_forward_nonce, dynamic ? "dynamic" : "local", f->listen_port,
++		    dynamic ? "-" : f->connect_host, f->connect_port) < 0 || fflush(stdout) != 0)
++			fatal("Cannot report SuTerm listener readiness");
 +	}
  
  	if (options.local_command != NULL) {
  		debug3("expanding LocalCommand: %s", options.local_command);
+@@ -2340,6 +2547,7 @@
+ 	if (options.session_type != SESSION_TYPE_NONE)
+ 		id = ssh_session2_open(ssh);
+ 	else {
++		suterm_report("ready", "none");
+ 		interactive = options.control_master == SSHCTL_MASTER_NO;
+ 		/* ControlPersist may have clobbered ControlMaster, so check */
+ 		if (need_controlpersist_detach)
+@@ -2372,7 +2579,9 @@
+ 	 * as it may want to write to stdout.
+ 	 */
+-	if (!need_controlpersist_detach && stdfd_devnull(0, 1, 0) == -1)
++	/* A private -N root keeps stdout for asynchronous forwarding replies. */
++	if (!need_controlpersist_detach && suterm_forward_nonce == NULL &&
++	    stdfd_devnull(0, 1, 0) == -1)
+ 		error_f("stdfd_devnull failed");
+ 
+ 	/*
+ 	 * If requested and we are not interested in replies to remote
 diff --git a/channels.c b/channels.c
 --- a/channels.c
 +++ b/channels.c
@@ -663,3 +924,43 @@ diff --git a/contrib/win32/win32compat/inc/sys/socket.h b/contrib/win32/win32com
  
  /*network i/o*/
  int w32_socket(int domain, int type, int protocol);
+diff --git a/clientloop.c b/clientloop.c
+--- a/clientloop.c
++++ b/clientloop.c
+@@ -819,6 +819,8 @@
+ 	quit_message("Read from remote host %s: %s", host, ssh_err(r));
+ }
+ 
++extern void suterm_report(const char *, const char *);
++
+ static void
+ client_status_confirm(struct ssh *ssh, int type, Channel *c, void *ctx)
+ {
+@@ -840,6 +842,10 @@
+ 	    c->ctl_chan != -1 && c->extended_usage == CHAN_EXTENDED_WRITE;
+ 
+ 	if (type == SSH2_MSG_CHANNEL_SUCCESS) {
++		if (c->self == session_ident &&
++		    (strcmp(cr->request_type, "shell") == 0 || strcmp(cr->request_type, "exec") == 0 ||
++		    strcmp(cr->request_type, "subsystem") == 0))
++			suterm_report("ready", cr->request_type);
+ 		debug2("%s request accepted on channel %d",
+ 		    cr->request_type, c->self);
+ 	} else if (type == SSH2_MSG_CHANNEL_FAILURE) {
+diff --git a/contrib/win32/win32compat/no-ops.c b/contrib/win32/win32compat/no-ops.c
+--- a/contrib/win32/win32compat/no-ops.c
++++ b/contrib/win32/win32compat/no-ops.c
+@@ -78,10 +78,11 @@
+ 	return;
+ }
+ 
+-void
++int
+ muxclient(const char *path)
+ {
+-	return;
++	/* Windows does not implement descriptor-passing multiplexing. */
++	return -1;
+ }
+ 
+ int

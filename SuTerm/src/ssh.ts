@@ -1,5 +1,6 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import type { Host, SshConfigHost } from "./hosts";
+import type { ManagedSession } from "./session-recovery";
 
 export type SshStatus = "connecting" | "running" | "connected" | "disconnected" | "error";
 
@@ -16,11 +17,12 @@ export interface SshEnvironment {
   hosts: SshConfigHost[];
   configMessage: string;
   configComplete?: boolean;
+  configRevision?: string;
 }
 
 export type SshEvent =
   | { type: "data"; data: number[]; sequence?: number }
-  | { type: "status"; status: SshStatus; message?: string; windowsPty?: { backend: "conpty"; buildNumber?: number } };
+  | { type: "status"; status: SshStatus; phase?: "process" | "authenticated" | "session-ready"; message?: string; windowsPty?: { backend: "conpty"; buildNumber?: number } };
 
 export const desktopRequiredMessage = "真实 SSH 连接需要使用 SuTerm 桌面应用。";
 
@@ -42,6 +44,8 @@ export async function connectSsh(options: {
   sessionId: string;
   host: Host;
   commonKeyPath: string | null;
+  managedSession?: ManagedSession;
+  expectedConfigRevision?: string;
   cols: number;
   rows: number;
   onEvent: (event: SshEvent) => void;
@@ -68,4 +72,31 @@ export function resizeSsh(sessionId: string, cols: number, rows: number): Promis
 export function disconnectSsh(sessionId: string): Promise<void> {
   if (!isDesktop()) return Promise.resolve();
   return invoke("ssh_disconnect", { sessionId });
+}
+
+export interface SshConfigPreviewResult {
+  requestId: string;
+  input: string;
+  arguments: string[];
+  source: "managed-openssh-effective-config";
+  clientVersion: string;
+  resolvedAt: number;
+  values: Record<string, string[]>;
+  sources: Array<{path: string; sha256: string}>;
+  warnings: string[];
+}
+
+export async function resolveSshConfig(requestId: string, host: Host, commonKeyPath: string | null): Promise<SshConfigPreviewResult> {
+  if (!isDesktop()) throw new Error(desktopRequiredMessage);
+  return invoke("ssh_resolve_config", { requestId, host, commonKeyPath });
+}
+
+export function cancelSshConfigPreview(requestId: string): Promise<void> {
+  if (!isDesktop()) return Promise.resolve();
+  return invoke("ssh_cancel_config_preview", { requestId });
+}
+
+export function sshConfigPreviewCurrent(requestId: string): Promise<boolean> {
+  if (!isDesktop()) return Promise.resolve(false);
+  return invoke("ssh_config_preview_current", { requestId });
 }

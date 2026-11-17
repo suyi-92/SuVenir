@@ -28,6 +28,7 @@ interface SurfaceRecord {
   fingerprint: string;
   sourceKey?: string;
   error: string;
+  maintenanceError: string;
   shown: boolean;
   publishing: boolean;
   dirty: boolean;
@@ -36,9 +37,20 @@ interface SurfaceRecord {
   dispatched: Set<string>;
   returnFocus: HTMLElement | null;
 }
+interface MaintenanceAction {
+  record: SurfaceRecord;
+  lease: string;
+  completion: Promise<void>;
+}
 const emptyModal = nativeModalState([]);
 const nextCommit = () => new Promise<void>(resolve => setTimeout(resolve, 0));
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
+async function flushEmbeddedInputs(): Promise<void> {
+  const pending: Promise<unknown>[] = [];
+  window.dispatchEvent(new CustomEvent("native-editor-freeze", { detail: true }));
+  window.dispatchEvent(new CustomEvent("native-editor-flush", { detail: { waitUntil: (work: Promise<unknown>) => pending.push(work) } }));
+  await Promise.all(pending);
+}
 
 /** A single owner for view leases. It contains no SSH or storage implementation. */
 export class NativeWindowsOwner {
@@ -54,6 +66,8 @@ export class NativeWindowsOwner {
   private opening = new Map<NativeWindowKind, {lease: string; promise: Promise<void>}>();
   private nativeOperations = new Map<NativeWindowKind, Promise<void>>();
   private nativeLeases = new Map<NativeWindowKind, string>();
+  private flushes = new Map<string, { lease: string; session: Session; resolve(): void; reject(error: Error): void }>();
+  private maintenanceActions = new Map<NativeWindowKind, MaintenanceAction>();
   // Native clients retain their session and revision after a source unmounts.
   private revisions = new Map<NativeWindowKind, number>();
   getSnapshot = () => this.state;
@@ -64,7 +78,7 @@ export class NativeWindowsOwner {
     const next = nativeModalState([...this.records.values()].filter(record => record.descriptor.open).map(record => record.descriptor));
     if (JSON.stringify(next) === JSON.stringify(this.state)) return;
     for (const [kind, record] of this.records) {
-      if (!nativeWindowBlocked(kind, this.state) && nativeWindowBlocked(kind, next)) record.encoder.reset();
+      if (kind !== "sftp-editor" && !nativeWindowBlocked(kind, this.state) && nativeWindowBlocked(kind, next)) record.encoder.reset();
     }
     this.state = next; this.notify();
     for (const kind of this.records.keys()) this.schedule(kind);
@@ -78,10 +92,21 @@ export class NativeWindowsOwner {
       this.cleanup.push(await listen<{ windowId: string; id: number }>("native-window-request", event => { void this.dispatch(event.payload).catch(error => this.failById(event.payload.windowId, error)); }));
       this.cleanup.push(await listen<string>("native-window-client", event => { const kind = this.kindById(event.payload); if (kind) void this.clientChanged(kind); }));
       this.cleanup.push(await listen<PublishedView>("native-window-displayed", event => this.displayed(event.payload)));
+      this.cleanup.push(await listen<{ nonce: string; lease: string; session: Session; error?: string }>("native-window-flushed", event => {
+        const pending = this.flushes.get(event.payload.nonce);
+        const session = event.payload.session;
+        if (!pending || pending.lease !== event.payload.lease || !session
+          || pending.session.ownerEpoch !== session.ownerEpoch
+          || pending.session.clientEpoch !== session.clientEpoch
+          || pending.session.windowId !== session.windowId) return;
+        this.flushes.delete(event.payload.nonce);
+        if (event.payload.error) pending.reject(new Error(event.payload.error));
+        else pending.resolve();
+      }));
       this.cleanup.push(await listen<{kind: string; lease?: string}>("native-window-close", event => {
         const kind = this.kindById(event.payload.kind); const record = kind && this.records.get(kind);
         if (record && record.lease === event.payload.lease) {
-          if (kind === "sftp" || kind === "forward") void emitTo(`app-${kind}`, "native-window-close-intent", { lease: event.payload.lease });
+          if (["sftp", "forward", "sftp-editor", "sftp-maintenance"].includes(kind!)) void emitTo(`app-${kind}`, "native-window-close-intent", { lease: event.payload.lease });
           else void this.close(kind!);
         } else if (kind) this.schedule(kind);
       }));
@@ -141,6 +166,7 @@ export class NativeWindowsOwner {
         fingerprint: "",
         sourceKey: descriptor.sourceKey,
         error: "",
+        maintenanceError: "",
         shown: false,
         publishing: false,
         dirty: false,
@@ -155,7 +181,7 @@ export class NativeWindowsOwner {
     const titleChanged = record.descriptor.title !== descriptor.title;
     const sourceChanged = record.sourceKey !== descriptor.sourceKey || record.descriptor.mountToken !== descriptor.mountToken;
     const ownerChanged = record.descriptor.authOwner !== descriptor.authOwner;
-    if (sourceChanged || !wasOpen && descriptor.open) { record.encoder.reset(); record.lease = crypto.randomUUID(); record.sourceKey = descriptor.sourceKey; record.dispatched.clear(); record.pendingDisplay = null; }
+    if (sourceChanged || !wasOpen && descriptor.open) { record.encoder.reset(); record.lease = crypto.randomUUID(); record.sourceKey = descriptor.sourceKey; record.dispatched.clear(); record.pendingDisplay = null; record.maintenanceError = ""; }
     record.descriptor = descriptor;
     this.scopes();
     if (!descriptor.open) { record.pendingDisplay = null; if (record.shown) void this.hide(descriptor.kind, record); return; }
@@ -172,7 +198,8 @@ export class NativeWindowsOwner {
     const encoded = record.encoder.encodeView({ tree: d.children, footer: d.footer, description: d.description });
     record.handlers = encoded.handlers;
     const view = { kind: d.kind, lease: record.lease, title: d.title, description: encoded.description, tree: encoded.tree, footer: encoded.footer,
-      modal: d.modal !== false, blocked: nativeWindowBlocked(d.kind, this.state), busy: !!d.busy, theme: this.theme };
+      modal: d.modal !== false, blocked: nativeWindowBlocked(d.kind, this.state), busy: !!d.busy || this.maintenanceActions.get(d.kind)?.record === record && this.maintenanceActions.get(d.kind)?.lease === record.lease,
+      theme: this.theme, ...(record.maintenanceError ? { error: record.maintenanceError } : {}) };
     const fingerprint = JSON.stringify(view);
     if (fingerprint !== record.fingerprint) { record.fingerprint = fingerprint; record.revision++; this.revisions.set(d.kind, record.revision); }
     record.view = view;
@@ -292,7 +319,10 @@ export class NativeWindowsOwner {
     }
   }
   private ownerKind(kind: NativeWindowKind, descriptor: Descriptor) {
-    return kind === "auth" ? (["sftp","check","monitor","forward"].includes(descriptor.authOwner ?? "") ? descriptor.authOwner : "main") : kind.startsWith("sftp-") ? "sftp" : mainModalKinds.includes(kind) ? "main" : null;
+    if (kind === "auth") return ["sftp","check","monitor","forward"].includes(descriptor.authOwner ?? "") ? descriptor.authOwner : "main";
+    if (kind === "sftp-editor-close") return "sftp-editor";
+    if (kind.startsWith("sftp-")) return "sftp";
+    return mainModalKinds.includes(kind) ? "main" : null;
   }
   private syncMetadata(kind: NativeWindowKind, record: SurfaceRecord) {
     const lease = record.lease, descriptor = record.descriptor;
@@ -346,7 +376,7 @@ export class NativeWindowsOwner {
   async close(kind: NativeWindowKind) {
     const record = this.records.get(kind); if (!record?.descriptor.open) return;
     const lease = record.lease;
-    if (record.descriptor.busy) { this.schedule(kind); return; }
+    if (record.descriptor.busy || this.maintenanceActions.has(kind)) { this.schedule(kind); return; }
     if (kind === "auth") this.clearAuthentication(lease);
     record.descriptor.onOpenChange(false);
     await nextCommit();
@@ -356,6 +386,59 @@ export class NativeWindowsOwner {
     const focus = record.returnFocus;
     if (focus?.isConnected) focus.focus({ preventScroll: true });
     const auth = this.records.get("auth"); if (auth?.descriptor.open) void this.show("auth");
+  }
+  async flushInputs(): Promise<void> {
+    await Promise.all([...this.records.values()].filter(record => record.descriptor.kind === "sftp-editor" && record.descriptor.open && record.lastPublished).map(async record => {
+      const published = record.lastPublished!;
+      const nonce = crypto.randomUUID();
+      let timer: ReturnType<typeof setTimeout>;
+      const completed = new Promise<void>((resolve, reject) => {
+        this.flushes.set(nonce, { lease: record.lease, session: published.session, resolve, reject });
+        timer = setTimeout(() => { this.flushes.delete(nonce); reject(new Error("窗口输入同步超时，请回到编辑窗口检查草稿后重试。")); }, 15_000);
+      });
+      try {
+        await emitTo(`app-${record.descriptor.kind}`, "native-window-flush", { nonce, lease: record.lease, session: published.session });
+        await completed;
+      } finally { clearTimeout(timer!); this.flushes.delete(nonce); }
+    }));
+  }
+  resumeInputs(): void {
+    const record = this.records.get("sftp-editor");
+    if (record?.descriptor.open) void emitTo("app-sftp-editor", "native-window-resume-inputs", { lease: record.lease });
+  }
+  private startMaintenanceAction(kind: NativeWindowKind, record: SurfaceRecord, lease: string, ownerEpoch: number, pickerLease: string, result: Promise<unknown>): void {
+    const action: MaintenanceAction = { record, lease, completion: Promise.resolve() };
+    this.maintenanceActions.set(kind, action);
+    let operationError = "";
+    action.completion = Promise.resolve(result).catch(error => {
+      operationError = errorText(error).slice(0, 2048) || "维护操作未完成，请核实计划及逐项结果。";
+    }).then(async () => {
+      if (!this.disposed && this.ownerEpoch === ownerEpoch) {
+        try { await invoke("native_windows_picker_owner", { kind: null, lease: pickerLease, ownerEpoch }); }
+        catch (error) { operationError ||= errorText(error).slice(0, 2048); }
+      }
+      if (this.maintenanceActions.get(kind) !== action) return;
+      this.maintenanceActions.delete(kind);
+      await nextCommit();
+      if (this.disposed || this.ownerEpoch !== ownerEpoch || this.records.get(kind) !== record || record.lease !== lease || !record.descriptor.open) return;
+      record.maintenanceError = operationError;
+      try { this.encode(record); this.schedule(kind); }
+      catch (error) { this.fail(kind, error); }
+    });
+  }
+  private async maintenanceAccepted(kind: NativeWindowKind, record: SurfaceRecord, lease: string, ownerEpoch: number): Promise<Record<string, unknown>> {
+    await nextCommit();
+    if (this.disposed || this.ownerEpoch !== ownerEpoch || this.records.get(kind) !== record || record.lease !== lease || !record.descriptor.open) return { accepted: true, superseded: true };
+    this.encode(record);
+    this.schedule(kind);
+    const revision = record.revision;
+    const deadline = Date.now() + 10_000;
+    while (record.lastPublished?.lease !== lease || record.lastPublished.revision < revision) {
+      if (this.disposed || this.ownerEpoch !== ownerEpoch || this.records.get(kind) !== record || record.lease !== lease || !record.descriptor.open) return { accepted: true, superseded: true };
+      if (Date.now() >= deadline) throw new Error("维护操作已受理，但状态视图尚未送达。请重新打开窗口核实，勿重复执行。");
+      await nextCommit();
+    }
+    return { accepted: true, revision };
   }
   private async dispatch(payload: { windowId: string; id: number }) {
     const claim = await invoke<{ session: Session; command: { operation: string; args: Record<string, unknown> } } | null>("native_windows_owner_claim", { ownerEpoch: this.ownerEpoch, ...payload });
@@ -367,7 +450,10 @@ export class NativeWindowsOwner {
       if (!record || !record.descriptor.open) throw new Error("原窗口已关闭，请重新打开后操作。");
       const args = claim.command.args;
       if (args.lease !== record.lease) throw new Error("本次操作的目标已变化，请重新打开。");
-      if (claim.command.operation === "close") await this.close(kind!);
+      if (claim.command.operation === "close") {
+        await this.close(kind!);
+        if (record.descriptor.open) { this.encode(record); this.schedule(kind!); value = { revision: record.revision }; }
+      }
       else if (claim.command.operation === "event") {
         const handlerId = typeof args.handlerId === "string" ? args.handlerId : "";
         this.encode(record);
@@ -376,31 +462,47 @@ export class NativeWindowsOwner {
           error = { notAccepted: { code: "staleCapability", message: "界面已更新，刚才的操作未执行；后续排队输入或保存已取消，请核对最新内容后重新操作。", lease: record.lease, revision: record.revision } };
           this.schedule(kind!);
         } else {
-          if (nativeWindowBlocked(kind!, this.state)) throw new Error("请先处理当前确认或认证，再重新操作。");
-          if (record.descriptor.busy) throw new Error("原操作正在执行，请等待结果，勿重复提交。");
+          const documentSynchronization = kind === "sftp-editor" && record.encoder.documentHandlers.has(handlerId);
+          const maintenanceCancellation = (kind === "sftp" || kind === "sftp-maintenance") && record.encoder.cancelHandlers.has(handlerId);
+          const maintenanceAction = (kind === "sftp" || kind === "sftp-maintenance") && record.encoder.maintenanceActionHandlers.has(handlerId);
+          if (!documentSynchronization && nativeWindowBlocked(kind!, this.state)) throw new Error("请先处理当前确认或认证，再重新操作。");
+          if (!documentSynchronization && !maintenanceCancellation && (record.descriptor.busy || this.maintenanceActions.has(kind!))) throw new Error("原操作正在执行，请等待结果，勿重复提交。");
           const eventKey = `${claim.session.clientEpoch}:${String(args.eventId ?? payload.id)}`;
           if (record.dispatched.has(eventKey)) throw new Error("此操作已受理，请查看原操作结果。");
           record.dispatched.add(eventKey);
           while (record.dispatched.size > 256) record.dispatched.delete(record.dispatched.values().next().value!);
-          const picker = kind === "sftp" || kind!.startsWith("sftp-");
+          const picker = !maintenanceCancellation && (kind === "sftp" || kind !== "sftp-editor" && kind!.startsWith("sftp-"));
           const pickerLease = crypto.randomUUID();
-          if (picker) await invoke("native_windows_picker_owner", { kind, lease: pickerLease, ownerEpoch:this.ownerEpoch });
+          const ownerEpoch = this.ownerEpoch;
+          let detached = false;
+          if (picker) await invoke("native_windows_picker_owner", { kind, lease: pickerLease, ownerEpoch });
           try {
             let result: unknown;
             flushSync(() => { result = handler(...decodeNativeEventArgs(args.values)); });
-            await result;
+            if (maintenanceAction) {
+              if (!(result instanceof Promise)) throw new Error("维护操作未返回受管结果，请核实当前计划。");
+              record.maintenanceError = "";
+              this.startMaintenanceAction(kind!, record, String(args.lease), ownerEpoch, pickerLease, result);
+              detached = true;
+              value = await this.maintenanceAccepted(kind!, record, String(args.lease), ownerEpoch);
+            } else {
+              const resultValue = await result;
+              if (resultValue !== undefined) value = { result: resultValue };
+            }
           }
-          finally { if (picker) await invoke("native_windows_picker_owner", { kind: null, lease: pickerLease, ownerEpoch:this.ownerEpoch }); }
-          await nextCommit();
-          if (record.lease !== args.lease) value = { superseded: true };
-          else if (record.descriptor.open) { this.encode(record); this.schedule(kind!); value = { revision: record.revision }; }
-          else value = { closed: true };
+          finally { if (picker && !detached) await invoke("native_windows_picker_owner", { kind: null, lease: pickerLease, ownerEpoch }); }
+          if (!detached) {
+            await nextCommit();
+            if (record.lease !== args.lease) value = { superseded: true };
+            else if (record.descriptor.open) { this.encode(record); this.schedule(kind!); value = { ...(value as object ?? {}), revision: record.revision }; }
+            else value = { closed: true };
+          }
         }
       } else throw new Error("不支持的窗口操作。");
     } catch (cause) { error = errorText(cause); }
     await invoke("native_windows_owner_respond", { expected: claim.session, id: payload.id, value, error });
   }
-  dispose() { this.disposed = true; this.listeningReady = false; for (const record of this.records.values()) record.pendingDisplay = null; for (const cleanup of this.cleanup) cleanup(); this.listeners.clear(); }
+  dispose() { this.disposed = true; this.listeningReady = false; this.maintenanceActions.clear(); for (const pending of this.flushes.values()) pending.reject(new Error("主窗口已关闭。")); this.flushes.clear(); for (const record of this.records.values()) record.pendingDisplay = null; for (const cleanup of this.cleanup) cleanup(); this.listeners.clear(); }
 }
 
 const NativeWindowsContext = createContext<NativeWindowsOwner | null>(null);
@@ -429,7 +531,7 @@ function NativeModalRecall({owner}: {owner: NativeWindowsOwner}) {
 export function useNativeWindows() {
   const owner = useContext(NativeWindowsContext);
   const state = useSyncExternalStore(owner?.subscribe ?? (() => () => undefined), owner?.getSnapshot ?? (() => emptyModal));
-  return { ...state, desktop: !!owner, isBlocked: (kind: NativeWindowKind) => owner ? nativeWindowBlocked(kind,owner.getSnapshot()) : false, show: (kind: NativeWindowKind) => owner?.show(kind) ?? Promise.resolve() };
+  return { ...state, desktop: !!owner, flushInputs: () => owner ? owner.flushInputs() : flushEmbeddedInputs(), resumeInputs: () => owner ? owner.resumeInputs() : window.dispatchEvent(new CustomEvent("native-editor-freeze", { detail: false })), isBlocked: (kind: NativeWindowKind) => owner ? nativeWindowBlocked(kind,owner.getSnapshot()) : false, show: (kind: NativeWindowKind) => owner?.show(kind) ?? Promise.resolve() };
 }
 type NativeDialogProps = DialogProps & { nativeKind: NativeWindowKind; nativeSource?: string; nativeBusy?: boolean; nativeAuthOwner?: string };
 export function NativeDialog(properties: NativeDialogProps) {

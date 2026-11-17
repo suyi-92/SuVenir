@@ -39,6 +39,43 @@ async function output(page: Page, id: string, value: string, sequence: number) {
   await emitSsh(page, id, { type: "output", stream: "stdout", sequence, data: Array.from(new TextEncoder().encode(value)) });
 }
 
+test("monitor start binds its history identity and request to the reviewed configuration revision", async ({ page }) => {
+  await installSshMock(page);
+  await page.goto("/");
+  const result = await page.evaluate(async host => {
+    const moduleUrl = "/src/linux-monitor-runtime.ts";
+    const { LinuxMonitorManager } = await import(moduleUrl);
+    const starts: any[] = [];
+    const cancelled: string[] = [];
+    const manager = new LinuxMonitorManager({
+      startExec: (_host: unknown, _key: unknown, options: unknown) => starts.push(options),
+      cancel: (id: string) => cancelled.push(id),
+    } as any);
+    manager.configureHosts([host], null, "reviewed-revision");
+    manager.start(host, null);
+    const originalIdentity = manager.getSnapshot().identity;
+    manager.configureHosts([host], null, "new-revision");
+    const status = manager.getSnapshot().status;
+    const dedicated = { ...host, id: "dedicated", auth: "dedicated", keyPath: "fixture-key" };
+    manager.start(dedicated, null);
+    const result = {
+      originalIdentity,
+      expectedRevision: starts[0].expectedConfigRevision,
+      dedicatedRevision: starts[1].expectedConfigRevision,
+      cancelled,
+      originalId: starts[0].id,
+      status,
+    };
+    manager.dispose();
+    return result;
+  }, host);
+  expect(result.originalIdentity).toContain("reviewed-revision");
+  expect(result.expectedRevision).toBe("reviewed-revision");
+  expect(result.dedicatedRevision).toBeUndefined();
+  expect(result.cancelled).toContain(result.originalId);
+  expect(result.status).toBe("stopping");
+});
+
 test("normal monitor entry uses one long exec and computes complete frames while preserving focus", async ({ page }) => {
   await seed(page);
   const id = await start(page);
@@ -141,33 +178,46 @@ test("disk frames preserve their own sample time and expire independently of rec
   await expect(dialog(page).getByText("文件系统数据已过期。", { exact: true })).toBeVisible();
 });
 
-test("switching targets resets baselines and late output cannot overwrite the new monitor", async ({ page }) => {
+test("multiple monitor targets keep independent jobs, parsers and retry baselines", async ({ page }) => {
   await seed(page);
   const first = await start(page);
   await output(page, first, frame(first, 1, 10), 1);
-  await dialog(page).getByRole('combobox',{name:'监控主机',exact:true}).click();
-  await page.getByRole('option',{name:other.name,exact:true}).click();
-  await expect(dialog(page).getByRole('button',{name:'停止并切换',exact:true})).toBeVisible();
-  expect(await sshCalls(page,'tool_cancel')).toHaveLength(0);
-  await page.evaluate(()=>(window as any).__sshTest.controls.holdToolCancel=true);
-  await dialog(page).getByRole('button',{name:'停止并切换',exact:true}).click();
-  await expect(dialog(page).getByRole('combobox',{name:'监控主机',exact:true})).toContainText(host.name);
-  await emitSsh(page,first,{type:'finished',reason:'cancelled',exitCode:1,message:'本地资源已清理'});
-  await expect(dialog(page).getByRole('combobox',{name:'监控主机',exact:true})).toContainText(other.name);
-  await page.evaluate(()=>(window as any).__sshTest.controls.holdToolCancel=false);
   const second = await start(page, other.name);
-  expect((await sshCalls(page, "tool_cancel")).some(call => call.args.jobId === first)).toBeTruthy();
-  await output(page, first, frame(first, 2, 15), 2);
-  await expect(dialog(page).getByText("采样中", { exact: true })).toHaveCount(0);
-  await output(page, second, frame(second, 1, 10), 1);
+  expect(await sshCalls(page, "tool_cancel")).toHaveLength(0);
+  await output(page, first, frame(first, 2, 15).replace("fixture-cpu", "first-host-process"), 2);
+  await output(page, second, frame(second, 1, 10).replace("fixture-cpu", "second-host-process"), 1);
   await dialog(page).getByRole("tab", { name: "进程", exact: true }).click();
+  await expect(dialog(page).getByText("second-host-process", { exact: true })).toBeVisible();
   await expect(dialog(page).getByText("等待 / 不可用", { exact: true })).toBeVisible();
+  await dialog(page).getByRole("button", { name: `查看 ${host.name} 监控`, exact: true }).click();
+  await expect(dialog(page).getByText("first-host-process", { exact: true })).toBeVisible();
+  await expect(dialog(page).getByText("100.0%", { exact: true })).toBeVisible();
   await dialog(page).getByRole("button", { name: "停止监控", exact: true }).click();
+  expect((await sshCalls(page, "tool_cancel")).some(call=>call.args.jobId===first)).toBeTruthy();
+  expect((await sshCalls(page, "tool_cancel")).some(call=>call.args.jobId===second)).toBeFalsy();
   await dialog(page).getByRole("button", { name: "重试监控", exact: true }).click();
   const retry = (await sshCalls(page, "tool_start")).at(-1)!.args.request.jobId;
-  expect(retry).not.toBe(second);
-  await output(page, retry, frame(retry, 1, 20), 1);
+  expect(retry).not.toBe(first);
+  await output(page, first, frame(first, 3, 20), 3);
+  await output(page, retry, frame(retry, 1, 20).replace("fixture-cpu", "retry-host-process"), 1);
+  await expect(dialog(page).getByText("retry-host-process", { exact: true })).toBeVisible();
   await expect(dialog(page).getByText("等待 / 不可用", { exact: true })).toBeVisible();
+  await dialog(page).getByRole("button", { name: "停止全部监控", exact: true }).click();
+  expect((await sshCalls(page, "tool_cancel")).some(call=>call.args.jobId===second)).toBeTruthy();
+});
+
+test("hiding monitor keeps background sampling and reopening shows the latest frame", async ({ page }) => {
+  await seed(page);
+  const id=await start(page);
+  await dialog(page).press("Escape");
+  await expect(dialog(page)).toHaveCount(0);
+  expect(await sshCalls(page,"tool_cancel")).toHaveLength(0);
+  await output(page,id,frame(id,1,10),1);
+  await output(page,id,frame(id,2,15).replace("fixture-cpu","hidden-sample"),2);
+  await chooseApplicationAction(page,"Linux 主机监控");
+  await dialog(page).getByRole("tab",{name:"进程",exact:true}).click();
+  await expect(dialog(page).getByText("hidden-sample",{exact:true})).toBeVisible();
+  expect(await sshCalls(page,"tool_start")).toHaveLength(1);
 });
 
 test("missing frames become stale and stop with a manual retry while checks keep finite deadlines", async ({ page }) => {
@@ -273,7 +323,7 @@ test.describe("monitor layout and native scroll areas", () => {
 
         await dialog(page).getByRole("tab", { name: "进程", exact: true }).click();
         const processes = dialog(page).getByRole("region", { name: "进程列表", exact: true });
-        await expect(processes.locator("tbody tr")).toHaveCount(20);
+        await expect(processes.locator("tbody tr")).toHaveCount(40);
         await expect(processes).toHaveAttribute("tabindex", "0");
         const processLayout = await dialog(page).evaluate(element => {
           const count = element.querySelector(".monitor-process-count")!.getBoundingClientRect();

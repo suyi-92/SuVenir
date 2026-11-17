@@ -51,6 +51,9 @@ pub fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<WebviewWindow
                 std::thread::spawn(move || handle.exit(0));
                 return false;
             }
+            if let Some(lifecycle) = navigation_handle.try_state::<crate::lifecycle::Lifecycle>() {
+                if !lifecycle.navigation(&navigation_handle) { return false; }
+            }
             if url.as_str() == "about:blank" && navigation_intercepted.load(Ordering::Acquire) {
                 navigation_blank.store(true, Ordering::Release);
             }

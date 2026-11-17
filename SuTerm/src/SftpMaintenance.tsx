@@ -1,0 +1,186 @@
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Badge, Button, Checkbox, Notice, SelectField, TextField } from "@mono-ui/core";
+import { NativeDialog as Dialog, useNativeWindows } from "./native-windows";
+import { NativeSftpMaintenanceAction, NativeSftpMaintenanceCancel } from "./native-view-protocol";
+import { SftpTextEditor } from "./SftpTextEditor";
+import { displayRemote, remoteJoin, sftpConnected, type SftpConnection, type SftpEntry } from "./sftp-files";
+import type { SftpFilesPort } from "./SftpFiles";
+import type { SftpEditorMetadata } from "./sftp-editor-model";
+import { sftpMaintenanceActions, sftpMaintenanceStates, sftpMode, sftpModeBits, sftpModeText, type SftpMaintenancePage, type SftpMaintenanceSummary, type SftpModeResult } from "./sftp-maintenance";
+
+const emptyDocuments: readonly SftpEditorMetadata[] = [];
+const emptySnapshot = () => emptyDocuments;
+const emptySubscribe = () => () => {};
+interface Options { manager: SftpFilesPort; connection?: SftpConnection; chosen: readonly SftpEntry[]; ready: boolean; blocked: boolean; refresh(): void }
+
+/** The owning SFTP component renders these nodes inside its existing surfaces. */
+export function useSftpMaintenance({ manager, connection, chosen, ready, blocked, refresh }: Options): { actions: ReactNode; dialogs: ReactNode; modal: boolean } {
+  const documents = manager.editorDocuments;
+  const windows = useNativeWindows();
+  const drafts = useSyncExternalStore(documents?.subscribe ?? emptySubscribe, documents?.getSnapshot ?? emptySnapshot);
+  const [docId, setDocId] = useState<string | null>(null);
+  const [closeDocId, setCloseDocId] = useState<string | null>(null);
+  const [panel, setPanel] = useState<"permissions" | "plan" | "forget" | null>(null);
+  const [mode, setMode] = useState("0644");
+  const [selection, setSelection] = useState<Array<{ path: string; kind: string }>>([]);
+  const [plan, setPlan] = useState<SftpMaintenanceSummary | null>(null);
+  const [page, setPage] = useState<SftpMaintenancePage | null>(null);
+  const [cursors, setCursors] = useState([0]);
+  const [plans, setPlans] = useState<SftpMaintenanceSummary[]>([]);
+  const [plansRead, setPlansRead] = useState(false);
+  const [planCursors, setPlanCursors] = useState([0]);
+  const [plansNext, setPlansNext] = useState<number | null>(null);
+  const [direction, setDirection] = useState("upload");
+  const [acceptCleanup, setAcceptCleanup] = useState(false);
+  const [accepted, setAccepted] = useState(false);
+  const [extrasOnly, setExtrasOnly] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [operationJobId, setOperationJobId] = useState("");
+  const operation = useRef<string | null>(null);
+  const [error, setError] = useState("");
+  const [modeResults, setModeResults] = useState<SftpModeResult[]>([]);
+  const [boundJobId, setBoundJobId] = useState("");
+  const activeDoc = drafts.find(document => document.docId === docId);
+  const closingDoc = drafts.find(document => document.docId === closeDocId);
+  const available = ready && !blocked && !busy && !!manager.maintenance;
+  const modeValue = sftpMode(mode);
+  const currentJobId = connection?.jobId ?? "";
+  const targetMatches = !plan || panel === "permissions" || !!connection && plan.target.hostId === connection.host.id && plan.target.address === connection.host.address && plan.target.port === connection.host.port && plan.target.user === connection.host.user && (plan.target.sshAlias ?? "") === (connection.host.sshAlias ?? "") && (plan.target.configRevision ?? null) === (connection.configRevision ?? null);
+  const freshness = !!connection && sftpConnected(connection) && boundJobId === currentJobId && targetMatches;
+  useEffect(() => {
+    if (!busy) { setPanel(null); setPlan(null); setPage(null); setPlans([]); setError(""); setBoundJobId(""); }
+  }, [currentJobId]);
+
+  async function run(action: () => Promise<void>, jobId = currentJobId): Promise<void> {
+    if (operation.current !== null) return;
+    operation.current = jobId;
+    setOperationJobId(jobId); setBusy(true); setError("");
+    try { await action(); } catch (reason) { setError(String(reason)); }
+    finally { operation.current = null; setBusy(false); setOperationJobId(""); }
+  }
+  async function request<T>(requestValue: Record<string, unknown>, jobId = currentJobId): Promise<T> {
+    if (!jobId || !manager.maintenance) throw new Error("当前文件连接不可执行维护操作。");
+    return await manager.maintenance<T>(jobId, requestValue);
+  }
+  async function showPlan(summary: SftpMaintenanceSummary, jobId = currentJobId): Promise<void> {
+    setBoundJobId(jobId); setPlan(summary); setPage(null); setPanel("plan"); setCursors([0]); setAcceptCleanup(false); setAccepted(false); setExtrasOnly(false);
+    const next = await readPage(summary.id, 0, jobId, false);
+    setPage(next); setPlan(next.plan);
+  }
+  async function readPage(planId: string, cursor: number, jobId = boundJobId, filter = extrasOnly): Promise<SftpMaintenancePage> {
+    return manager.maintenancePlanPage ? await manager.maintenancePlanPage(planId, cursor, filter) : await request<SftpMaintenancePage>({ type: "page", planId, cursor }, jobId);
+  }
+  async function readPlans(cursor = 0, back = false): Promise<void> {
+    if (!manager.maintenancePlans) throw new Error("本地计划入口不可用。");
+    const result = await manager.maintenancePlans(cursor);
+    setPlans(result.plans); setPlansNext(result.next); setPlansRead(true);
+    setPlanCursors(previous => back ? previous.slice(0, -1) : cursor === 0 ? [0] : [...previous, cursor]);
+    if (result.issues.length) setError(result.issues.join("\n"));
+  }
+  async function movePage(cursor: number, back: boolean): Promise<void> {
+    if (!plan) return;
+    await run(async () => {
+      const next = await readPage(plan.id, cursor);
+      setPage(next); setPlan(next.plan); setCursors(old => back ? old.slice(0, -1) : [...old, cursor]);
+    }, "");
+  }
+  function permissions(): void {
+    if (!connection) return;
+    setSelection(chosen.map(entry => ({ path: remoteJoin(connection.path, entry.name), kind: entry.kind })));
+    setMode(chosen.length === 1 && chosen[0].permissions !== null ? sftpModeText(chosen[0].permissions) : "0644");
+    setBoundJobId(connection.jobId); setModeResults([]); setPanel("permissions"); setError("");
+  }
+  async function askClose(id: string): Promise<void> {
+    const document = documents?.getSnapshot().find(value => value.docId === id);
+    if (!document) return;
+    if (document.saving) throw new Error("保存正在进行，请等待回执后关闭。");
+    if (document.dirty || document.uncertainPath) setCloseDocId(id);
+    else { await documents!.discard(id); setDocId(null); }
+  }
+  async function selectDoc(id: string): Promise<void> {
+    if (docId && docId !== id) await windows.flushInputs();
+    setDocId(id);
+    windows.resumeInputs();
+  }
+  async function finishClose(decision: "save" | "discard"): Promise<void> {
+    if (!closeDocId || !documents) return;
+    await run(async () => { if (await documents.close(closeDocId, decision)) { setCloseDocId(null); setDocId(null); } }, closingDoc?.jobId);
+  }
+  const actions = <section className="sftp-maintenance-actions" aria-label="SFTP文件维护">
+    <div className="sftp-actions">
+      <Button size="sm" variant="secondary" disabled={!available || chosen.length !== 1 || chosen[0]?.kind !== "file" || !manager.openEditor} onClick={() => void run(async () => { await selectDoc(await manager.openEditor!(currentJobId, remoteJoin(connection!.path, chosen[0].name))); })}>内置文本编辑</Button>
+      <Button size="sm" variant="secondary" disabled={!available || !chosen.length || chosen.some(entry => !["file", "directory"].includes(entry.kind))} onClick={permissions}>修改POSIX权限</Button>
+      <Button size="sm" variant="secondary" disabled={!available || !chosen.length} onClick={() => void run(async () => {
+        const jobId = currentJobId;
+        const summary = await request<SftpMaintenanceSummary>({ type: "planDelete", paths: chosen.map(entry => remoteJoin(connection!.path, entry.name)) }, jobId);
+        await showPlan(summary, jobId);
+      })}>预览递归删除</Button>
+      <SelectField label="单向镜像方向" value={direction} disabled={!available} onValueChange={setDirection} options={[{ value: "upload", label: "本地到远端" }, { value: "download", label: "远端到本地" }]} />
+      <NativeSftpMaintenanceAction key={`planMirror:${currentJobId}`} action="planMirror" jobId={currentJobId} disabled={!available} onExecute={() => run(async () => {
+        const jobId = currentJobId;
+        const summary = await request<SftpMaintenanceSummary>({ type: "planMirror", direction, remote: connection!.path }, jobId);
+        await showPlan(summary, jobId);
+      })} />
+      <Button size="sm" variant="ghost" disabled={busy || blocked || !manager.maintenancePlans} onClick={() => void run(() => readPlans(), "")}>本地维护计划</Button>
+      {busy && operationJobId && <NativeSftpMaintenanceCancel key={operationJobId} onCancel={() => manager.cancelMaintenance?.(operationJobId).catch(reason => setError(String(reason)))} />}
+    </div>
+    {busy && <p role="status" className="ssh-hint">正在扫描、校验或执行维护。取消后等待已派发请求回执。</p>}
+    {error && !panel && !closeDocId && <Notice tone="danger">{error}</Notice>}
+    {!!drafts.length && <div className="sftp-actions" aria-label="编辑稿列表">{drafts.map(document => <Button key={document.docId} size="sm" variant="ghost" onClick={() => void run(() => selectDoc(document.docId))}>{displayRemote(document.path)}{document.dirty ? " · 未保存" : ""}{document.restored ? " · 已恢复" : ""}</Button>)}</div>}
+    {plansRead && !plans.length && <p className="ssh-hint" role="status">当前页没有可读取的本地维护计划。</p>}
+    {plansRead && (!!plans.length || plansNext !== null || planCursors.length > 1) && <><ul className="sftp-maintenance-plans">{plans.map(summary => <li key={summary.id}><Button size="sm" variant="ghost" disabled={busy || blocked} onClick={() => void run(() => showPlan(summary), "")}>{summary.target.label} · {summary.kind === "delete" ? "递归删除" : summary.kind === "mirrorupload" ? "本地到远端镜像" : "远端到本地镜像"} · {summary.total}项 · {sftpMaintenanceStates[summary.state] ?? summary.state} · {summary.id}</Button></li>)}</ul><div className="sftp-actions"><Button size="sm" variant="secondary" disabled={busy || planCursors.length < 2} onClick={() => void run(() => readPlans(planCursors[planCursors.length - 2], true), "")}>本地计划上一页</Button><span>本地计划第{planCursors.length}页</span><Button size="sm" variant="secondary" disabled={busy || plansNext === null} onClick={() => void run(() => readPlans(plansNext!), "")}>本地计划下一页</Button></div></>}
+  </section>;
+  const displayMetadata = activeDoc ? (({ target: _target, ...metadata }) => metadata)(activeDoc) : null;
+  const editor = activeDoc && documents ? documents.bindDocument(activeDoc.docId) : null;
+  const dialogs = <>
+    <Dialog nativeKind="sftp-maintenance" nativeSource={panel ? JSON.stringify([panel, boundJobId, plan?.id, selection]) : ""} nativeBusy={busy} open={panel !== null && !blocked} dismissOnOutsidePointer={false} onOpenChange={open => { if (!open && !busy) setPanel(null); }} title={panel === "forget" ? "移除本地维护计划" : panel === "permissions" ? "修改所选项目POSIX权限" : plan?.kind === "delete" ? "递归删除完整计划" : "单向镜像完整计划"}>
+      {panel === "permissions" && <div className="sftp-confirm">
+        <p>仅修改所选普通文件或真实目录本身的POSIX mode。</p>
+        <div className="sftp-confirm-items ui-scroll-area" role="region" aria-label="权限修改范围" tabIndex={0}><ul>{selection.map(item => <li key={item.path} className="sftp-path">{displayRemote(item.path)} · {item.kind}</li>)}</ul></div>
+        <TextField label="八进制权限（0000–7777）" value={mode} disabled={busy} onChange={event => setMode(event.target.value)} inputMode="numeric" maxLength={4} />
+        <div className="sftp-mode-grid">{sftpModeBits.map(({ label, bit }) => <Checkbox key={bit} label={label} disabled={busy} checked={modeValue !== null && (modeValue & bit) !== 0} onCheckedChange={checked => setMode(sftpModeText(checked ? (modeValue ?? 0) | bit : (modeValue ?? 0) & ~bit))} />)}</div>
+        <Notice tone="warning">符号链接及选择后类型变化会停止该项。只发送权限字段，逐项回读服务端实际值。SFTP v3路径检查与修改之间仍存在外部并发窗口。</Notice>
+        <Button disabled={!freshness || busy || modeValue === null} onClick={() => void run(async () => { const result = await request<{ results: SftpModeResult[] }>({ type: "chmod", entries: selection, mode: modeValue }, boundJobId); setModeResults(result.results); refresh(); })}>确认修改所列项目权限</Button>
+        {!!modeResults.length && <ul>{modeResults.map(item => <li key={item.path} className="sftp-path">{displayRemote(item.path)} · {sftpMaintenanceStates[item.result.state] ?? item.result.state}{item.result.permissions !== undefined ? ` · 实际 ${item.result.permissions === null ? "未知" : sftpModeText(item.result.permissions)}` : ""}{item.result.message ? ` · ${item.result.message}` : ""}</li>)}</ul>}
+      </div>}
+      {panel === "plan" && plan && <div className="sftp-confirm">
+        <p>{plan.kind === "delete" ? "递归删除" : plan.kind === "mirrorupload" ? "本地到远端镜像" : "远端到本地镜像"} · {plan.total}项 · 已完成{plan.completed}项 · {sftpMaintenanceStates[plan.state] ?? plan.state}</p>
+        <p className="sftp-path">计划 {plan.id}{"\n"}{plan.localLabel ? `本地根 ${plan.localLabel}\n` : ""}{plan.remote ? `远端根 ${displayRemote(plan.remote)}` : plan.roots.map(displayRemote).join("\n")}</p>
+        <p className="sftp-path">原目标 {displayRemote(plan.target.label)} · {displayRemote(plan.target.user)}@{displayRemote(plan.target.address)}:{plan.target.port}{plan.target.sshAlias ? ` · ${displayRemote(plan.target.sshAlias)}` : ""}</p>
+        {(plan.rootCount ?? plan.roots.length) > plan.roots.length && <p className="ssh-hint">原选择{plan.rootCount}个根，摘要列出前{plan.roots.length}个，完整路径见分页清单。</p>}
+        <p>{Object.entries(plan.counts).map(([key, count]) => `${sftpMaintenanceActions[key] ?? key} ${count}项`).join(" · ")}</p>
+        {plan.issues.map((issue, index) => <Notice tone="danger" key={index}>{issue}</Notice>)}
+        {!!plan.counts.extra && <div className="sftp-actions"><Button size="sm" variant={extrasOnly ? "primary" : "secondary"} disabled={busy || !manager.maintenancePlanPage} onClick={() => void run(async () => { const next = await readPage(plan.id, 0, boundJobId, true); setExtrasOnly(true); setCursors([0]); setPage(next); }, "")}>单独查看目标多余项清单</Button><Button size="sm" variant="secondary" disabled={busy || !extrasOnly} onClick={() => void run(async () => { const next = await readPage(plan.id, 0, boundJobId, false); setExtrasOnly(false); setCursors([0]); setPage(next); }, "")}>完整计划清单</Button></div>}
+        <div className="sftp-maintenance-preview ui-scroll-area" role="region" aria-label={extrasOnly ? "目标多余项独立分页清单" : "维护计划精确分页清单"} tabIndex={0}><ol start={(page?.cursor ?? 0) + 1}>{page?.entries.map(item => <li key={item.index}><span className="sftp-path">{displayRemote(item.path || "根目录本身")}</span><span>{sftpMaintenanceActions[item.action] ?? item.action} · {item.source?.kind ?? item.destination?.kind} · {sftpMaintenanceStates[item.result.state] ?? item.result.state}</span>{item.result.message && <p>{item.result.message}</p>}{item.result.temporary && <p className="sftp-path">临时对象 {displayRemote(item.result.temporary)}</p>}</li>)}</ol></div>
+        <div className="sftp-actions"><Button size="sm" variant="secondary" disabled={busy || cursors.length < 2} onClick={() => void movePage(cursors[cursors.length - 2], true)}>上一页</Button><span>第{cursors.length}页 · 每页最多128项</span><Button size="sm" variant="secondary" disabled={busy || page?.next == null} onClick={() => void movePage(page!.next!, false)}>下一页</Button></div>
+        <Notice tone="warning">执行前完成整批只读预检。新出现条目需要新的计划。取消停止后续派发，已派发项目以逐项回执为准。回执不明时保留证据并停止，该项目须人工核实。SFTP v3路径检查与修改之间存在外部并发窗口。</Notice>
+        {plan.kind !== "delete" && <p className="ssh-hint">镜像只处理目录结构与文件内容。全部相关复制及发布确认完成后才清理目标多余项，任何扫描、复制或核实错误均停止清理。恢复执行重新选择原本地根，完整核对源、已完成目标与待操作目标。</p>}
+        {!!plan.counts.extra && <Checkbox label={`明确接受本计划所列 ${plan.counts.extra} 项目标多余项删除`} checked={acceptCleanup} disabled={busy} onCheckedChange={value => setAcceptCleanup(value === true)} />}
+        <Checkbox label="确认本次完整计划及精确范围" checked={accepted} disabled={busy || !page || plan.cleanupPending} onCheckedChange={value => setAccepted(value === true)} />
+        {!freshness && <p className="ssh-hint">执行需要手动连接并选择原目标与原配置代际。本地材料可在此查看和移除。</p>}
+        <NativeSftpMaintenanceAction key={`execute:${boundJobId}:${plan.id}`} action="execute" jobId={boundJobId} planId={plan.id} disabled={busy || !freshness || !accepted || !page || !!plan.counts.extra && !acceptCleanup || !!plan.counts.conflict || !!plan.counts.unknown || !!plan.issues.length || plan.uncertain || plan.cleanupPending || plan.state === "preparing" || plan.state === "completed"} onExecute={() => run(async () => {
+          const result = await request<SftpMaintenanceSummary | { plan: SftpMaintenanceSummary; message: string }>({ type: "execute", planId: plan.id, acceptCleanup }, boundJobId);
+          const summary = "plan" in result ? result.plan : result;
+          setPlan(summary); const next = await readPage(plan.id, page?.cursor ?? 0); setPage(next); if ("message" in result) setError(result.message); refresh();
+        })} />
+        <Button variant="secondary" disabled={busy || !plan.removable || !manager.forgetMaintenance} onClick={() => { setError(""); setPanel("forget"); }}>移除本地计划材料并释放容量</Button>
+        {!plan.removable && <p className="ssh-hint">含执行中、部分结果、待核实结果或残余的材料需要保留核实，可从持久历史查看精确路径。</p>}
+      </div>}
+      {panel === "forget" && plan && <div className="sftp-confirm"><p className="sftp-path">计划 {plan.id}{"\n"}原目标 {displayRemote(plan.target.label)} · {displayRemote(plan.target.user)}@{displayRemote(plan.target.address)}:{plan.target.port}</p><p>移除该计划的本地计划文件、逐项结果和日志，并释放容量。独立操作历史可从持久历史入口查看。</p><div className="sftp-actions"><Button disabled={busy || !manager.forgetMaintenance || !plan.removable} onClick={() => void run(async () => { await manager.forgetMaintenance!(plan.id); setPanel(null); setPlan(null); setPage(null); await readPlans(); }, "")}>确认移除本地计划材料</Button><Button variant="secondary" disabled={busy} onClick={() => setPanel("plan")}>取消</Button></div></div>}
+      {error && <Notice tone="danger">{error}</Notice>}
+      {busy && operationJobId && <NativeSftpMaintenanceCancel key={operationJobId} onCancel={() => manager.cancelMaintenance?.(operationJobId).catch(reason => setError(String(reason)))} />}
+    </Dialog>
+    <Dialog nativeKind="sftp-editor" nativeSource={activeDoc ? JSON.stringify([activeDoc.docId,activeDoc.jobId,activeDoc.target]) : ""} nativeBusy={activeDoc?.saving} open={!!activeDoc} onOpenChange={open => { if (!open && activeDoc) void askClose(activeDoc.docId).catch(reason => setError(String(reason))); }} title="内置文本编辑" size="wide" dismissOnOutsidePointer={false}>
+      {activeDoc && displayMetadata && documents && <>
+        {activeDoc.restored && <div><Notice tone="warning">本地恢复稿需要重新绑定原主机连接，保存前仍核对完整SHA。</Notice><Button disabled={!connection || !sftpConnected(connection) || !manager.rebindEditor} onClick={() => void run(async () => { await manager.rebindEditor!(activeDoc.docId, currentJobId); })}>绑定当前原目标连接</Button></div>}
+        {editor && <SftpTextEditor docId={activeDoc.docId} version={activeDoc.version} metadata={displayMetadata} disabled={blocked} onRequestDocument={async () => editor.read()} onPatch={async patch => editor.patch(patch)} onSave={async (id, sequence) => { await editor.save(id, sequence); refresh(); }} onClose={async (id, sequence) => { editor.assert(id); if (editor.read().sequence !== sequence) throw new Error("最后输入尚未同步，请等待确认。"); await askClose(id); }} />}
+      </>}
+    </Dialog>
+    <Dialog nativeKind="sftp-editor-close" nativeSource={closeDocId ?? ""} nativeBusy={busy || closingDoc?.saving} open={!!closingDoc && !blocked} dismissOnOutsidePointer={false} onOpenChange={open => { if (!open && !busy && !closingDoc?.saving) { setCloseDocId(null); windows.resumeInputs(); } }} title="关闭未保存编辑稿">
+      <p className="sftp-path">{closingDoc?.hostLabel}{"\n"}{closingDoc?.path}</p><p>此编辑稿含未保存内容。保存成功后关闭，保存失败时保留编辑稿。</p>
+      {error && <Notice tone="danger">{error}</Notice>}
+      <div className="sftp-actions"><Button disabled={busy || closingDoc?.saving || !!closingDoc?.uncertainPath} onClick={() => void finishClose("save")}>保存并关闭</Button><Button variant="secondary" disabled={busy || closingDoc?.saving} onClick={() => void finishClose("discard")}>丢弃编辑稿并关闭</Button><Button variant="secondary" disabled={busy || closingDoc?.saving} onClick={() => { setCloseDocId(null); windows.resumeInputs(); }}>取消关闭</Button></div>
+    </Dialog>
+  </>;
+  return { actions, dialogs, modal: panel !== null || closeDocId !== null };
+}

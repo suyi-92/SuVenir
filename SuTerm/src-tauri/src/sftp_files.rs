@@ -3,6 +3,8 @@
 mod resume_native;
 #[path = "sftp_tree.rs"]
 pub(crate) mod tree;
+#[path = "sftp_maintenance.rs"]
+pub(crate) mod maintenance;
 use crate::{
     sftp_protocol::{self as protocol, Entry, Handle, Protocol},
     tool_jobs::{Job, ToolEvent, ToolJobs},
@@ -166,6 +168,7 @@ pub enum Action {
     },
 }
 enum Command {
+    Maintenance(maintenance::Envelope),
     Batch(tree::Batch),
     Action(Action),
     Files(Vec<Task>),
@@ -183,6 +186,8 @@ enum Command {
     },
 }
 pub struct Control {
+    maintenance_cancelled: AtomicBool,
+    maintenance_busy: AtomicBool,
     sender: SyncSender<Command>,
     receiver: Mutex<Option<Receiver<Command>>>,
     alive: Arc<AtomicBool>,
@@ -210,6 +215,8 @@ impl Default for Control {
     fn default() -> Self {
         let (sender, receiver) = mpsc::sync_channel(32);
         Self {
+            maintenance_cancelled: AtomicBool::new(false),
+            maintenance_busy: AtomicBool::new(false),
             sender,
             receiver: Mutex::new(Some(receiver)),
             alive: Arc::new(AtomicBool::new(true)),
@@ -2634,7 +2641,7 @@ pub(crate) fn run(job: &Arc<Job>, input: File, output: File) -> Result<(), Strin
                 .contains(openssh_sftp_client_lowlevel::Extensions::POSIX_RENAME),
         },
     );
-    job.emit(ToolEvent::Ready {});
+    job.emit(ToolEvent::Ready { forward: None });
     actor.control.copy_data.store(
         actor
             .protocol
@@ -2652,6 +2659,7 @@ pub(crate) fn run(job: &Arc<Job>, input: File, output: File) -> Result<(), Strin
         };
         if let Some(command) = command {
             match command {
+                Command::Maintenance(envelope) => actor.maintenance(envelope),
                 Command::UploadSource {
                     task_id,
                     source,
@@ -3816,6 +3824,7 @@ mod tests {
             let jobs = ToolJobs::default();
             let (sender, receiver) = mpsc::channel();
             let request = ToolRequest {
+            expected_config_revision: None,
                 job_id: case.job_id.clone(),
                 host: case.host,
                 common_key_path: case.common_key_path,
@@ -4587,6 +4596,7 @@ mod tests {
             let (sender, receiver) = mpsc::channel();
             jobs.start_internal(
                 ToolRequest {
+            expected_config_revision: None,
                     job_id: case.job_id.clone(),
                     host: case.host,
                     common_key_path: case.common_key_path,

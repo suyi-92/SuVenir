@@ -72,6 +72,7 @@ fn start(plan: &Plan, case: &Case, suffix: &str, output: &mut BufWriter<File>) -
     let job_id = format!("{}-{suffix}", case.scenario);
     jobs.start_internal(
         ToolRequest {
+            expected_config_revision: None,
             job_id: job_id.clone(),
             host: case.host.clone(),
             common_key_path: None,

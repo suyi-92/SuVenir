@@ -13,6 +13,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import select
 import socket
 import socketserver
@@ -166,6 +167,7 @@ class FixtureConnection(socketserver.BaseRequestHandler):
             channel.settimeout(0.2)
             channel.sendall(f'SYNTHETIC-SHELL-{number}\r\nsynthetic{number}$ '.encode())
             command = ''
+            silent_input = False
             decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
             while not stop.is_set() and transport.is_active() and not channel.closed:
                 try:
@@ -183,16 +185,23 @@ class FixtureConnection(socketserver.BaseRequestHandler):
                                 break
                             if command == 'ENABLE_MOUSE':
                                 channel.sendall(b'\x1b[?1000h\r\nMOUSE-READY\r\n')
+                            if command == 'QUERY_CURSOR':
+                                silent_input = True
+                                channel.sendall(b'\x1b[6n')
+                            if command == 'SILENT_INPUT':
+                                silent_input = True
                             command = ''
                         elif character in '\x7f\x08':
                             command = command[:-1]
                         elif character == '\x03':
                             command = ''
+                            silent_input = False
                             decoder.reset()
                             channel.sendall(f'\x1b[?1000l^C\r\nsynthetic{number}$ '.encode())
                         else:
                             command += character
-                            channel.sendall(character.encode())
+                            if not silent_input:
+                                channel.sendall(character.encode())
                 except socket.timeout:
                     pass
         except (paramiko.SSHException, OSError, EOFError) as error:
@@ -445,6 +454,7 @@ class ConsoleSession:
     def __init__(self, alias, strict_host_key_checking='yes'):
         self.alias = alias
         self.output = bytearray()
+        self.cursor_queries = 0
         self.write_lock = threading.Lock()
         input_read, self.input_write = create_pipe()
         self.output_read, output_write = create_pipe()
@@ -508,7 +518,11 @@ class ConsoleSession:
             assert sent.value == len(data)
 
     def text(self, text):
-        self.write(text.replace('\ue100', '\ue100\ue100').encode('utf-8'))
+        cursor_report = re.fullmatch(r'\x1b\[[0-9]+;[0-9]+R', text)
+        text = text.replace('\ue100', '\ue100\ue100')
+        if not cursor_report:
+            text = text.replace('\x1b', '\ue100\ue01b')
+        self.write(text.encode('utf-8'))
 
     def binary(self, data, fragment=16384):
         encoded = ''.join('\ue100' + chr(0xe000 + value) for value in data).encode('utf-8')
@@ -522,8 +536,10 @@ class ConsoleSession:
         while kernel.ReadFile(self.output_read, buffer, len(buffer), ctypes.byref(received), None) and received.value:
             self.output.extend(buffer.raw[:received.value])
             queries = bytes(self.output).count(b'\x1b[6n')
+            self.cursor_queries = queries
             if queries > answered_queries:
-                self.write(b'\x1b[1;1R' * (queries - answered_queries))
+                for _ in range(queries - answered_queries):
+                    self.text('\x1b[1;1R')
                 answered_queries = queries
 
     def wait_output(self, marker, timeout=20):
@@ -570,6 +586,23 @@ def current_shell(role, after):
     return next((event['number'] for event in reversed(fixture_events) if event['event'] == 'shell' and event['role'] == role and event['number'] > after), None)
 
 
+def query_remote_cursor(session, number, cols, rows):
+    before = len(remote_bytes(number))
+    frontend_queries = session.cursor_queries
+    session.text('QUERY_CURSOR\r')
+    reply = await_value(lambda: re.fullmatch(rb'QUERY_CURSOR\r\x1b\[([0-9]+);([0-9]+)R',
+                                           remote_bytes(number)[before:]),
+                        'remote cursor query receives exactly one complete CPR', timeout=5)
+    time.sleep(0.05)
+    assert remote_bytes(number)[before:] == reply.group(0)
+    assert 1 <= int(reply.group(1)) <= rows and 1 <= int(reply.group(2)) <= cols
+    assert session.cursor_queries == frontend_queries
+    session.text('\x03')
+    await_value(lambda: remote_bytes(number).endswith(b'\x03'), 'cursor query input reset')
+    return {'frontendQueriesBefore': frontend_queries, 'frontendQueriesAfter': session.cursor_queries,
+            'cols': cols, 'rows': rows, 'remoteReplyHex': reply.group(0).removeprefix(b'QUERY_CURSOR\r').hex()}
+
+
 result = {'scope': 'Pinned OpenSSH engine through native ConPTY with -F synthetic config, isolated namedpipe agent and loopback-only fixtures', 'cases': [], 'sessions': []}
 result['engineSha256'] = hashlib.sha256(ENGINE.read_bytes()).hexdigest()
 sessions = []
@@ -580,11 +613,34 @@ try:
     first.text(PASSWORD + '\ue100\b😀\bX\b\r')
     number = await_value(lambda: current_shell('password', 0), 'password authentication containing PUA/Chinese/emoji')
     first.wait_output(f'SYNTHETIC-SHELL-{number}'.encode())
+    assert first.cursor_queries == 1
+    result['startupCursorQueries'] = first.cursor_queries
     result['cases'].append('Password authentication preserves U+E100, Chinese and emoji and removes whole characters with Backspace')
     text = 'TEXT_中文_😀_\ue000_\ue0ff_\ue100_\ue100\ue100_END'
     first.text(text + '\r')
     await_value(lambda: any(event['event'] == 'command' and event['number'] == number and event['command'] == text for event in fixture_events), 'original Unicode and PUA text')
     result['cases'].append('Chinese/emoji/PUA original text reaches the remote shell unchanged')
+    reports = '\x1b[?1;2c\x1b[>0;10;1c\x1b]10;rgb:ffff/ffff/ffff\x1b\\'
+    first.text('SILENT_INPUT\r')
+    await_value(lambda: remote_bytes(number).endswith(b'SILENT_INPUT\r'), 'silent terminal report capture')
+    before_reports = len(remote_bytes(number))
+    first.text(reports)
+    await_value(lambda: remote_bytes(number)[before_reports:] == reports.encode('utf-8'),
+                'text terminal reports retain every escape byte', timeout=5)
+    first.text('\x03')
+    await_value(lambda: remote_bytes(number).endswith(b'\x03'), 'report test input reset')
+    result['cases'].append('DA and OSC text replies reach the remote PTY byte-for-byte without ConPTY key parsing')
+    terminal_keys = '\x1b\x1b[A\x1b[D\x1b[200~PASTE_中文_😀\ue100\x1b[201~'
+    first.text('SILENT_INPUT\r')
+    await_value(lambda: remote_bytes(number).endswith(b'SILENT_INPUT\r'), 'silent terminal key capture')
+    before_keys = len(remote_bytes(number))
+    first.text(terminal_keys)
+    await_value(lambda: remote_bytes(number)[before_keys:] == terminal_keys.encode('utf-8'),
+                'arrow keys and bracketed paste retain every escape byte', timeout=5)
+    first.text('\x03')
+    await_value(lambda: remote_bytes(number).endswith(b'\x03'), 'key test input reset')
+    result['remoteCursorReports'] = [query_remote_cursor(first, number, 160, 40)]
+    result['cases'].append('Arrow keys, bracketed paste, Unicode and remote DSR/CPR preserve their protocol bytes after startup')
     first.binary(bytes.fromhex('1b5b4d2089241b5b4d238924'), fragment=1)
     await_value(lambda: bytes.fromhex('1b5b4d2089241b5b4d238924') in remote_bytes(number), 'high coordinate legacy mouse bytes')
     first.binary(bytes(range(256)))
@@ -593,6 +649,7 @@ try:
     result['cases'].append('High-coordinate legacy mouse reports and every raw byte 0..255 survive ConPTY including one-byte transport fragmentation')
     first.resize(91, 33)
     await_value(lambda: any(event['event'] == 'resize' and event['number'] == number and event['width'] == 91 and event['height'] == 33 for event in fixture_events), 'real remote window_change')
+    result['remoteCursorReports'].append(query_remote_cursor(first, number, 91, 33))
     result['cases'].append('Native ConPTY resize produces a real remote window_change with 91x33 dimensions')
     result['sessions'].append(first.close())
     sessions.remove(first)

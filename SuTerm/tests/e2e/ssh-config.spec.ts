@@ -6,6 +6,52 @@ const configHost = {
   user: "config-user", identityFile: "~/.ssh/mesh-key",
 };
 
+test("a concrete alias outside static discovery can be saved, reloaded and connected", async ({ page }) => {
+  await installSshMock(page, true, []);
+  await page.goto("/");
+  await page.getByRole("button", { name: "新建连接", exact: true }).click();
+  const form = page.getByRole("dialog", { name: "新建连接", exact: true });
+  await form.getByLabel("连接名称", { exact: true }).fill("Dynamic worker");
+  await form.getByLabel("SSH config 别名（可选）", { exact: true }).fill("worker-17");
+  await form.getByRole("button", { name: "保存连接", exact: true }).click();
+  await expect(form).not.toBeVisible();
+  await page.reload();
+  await page.getByRole("button", { name: "打开 Dynamic worker 终端", exact: true }).click();
+  await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(1);
+  expect((await sshCalls(page, "ssh_connect"))[0].args.host).toMatchObject({ sshAlias: "worker-17", address: "worker-17", auth: "default" });
+  expect(await sshCalls(page, "ssh_resolve_config")).toHaveLength(0);
+});
+
+test("effective configuration runs on explicit action and becomes invalid after target or source changes", async ({ page }) => {
+  await installSshMock(page, true, [configHost]);
+  await page.addInitScript(() => {
+    const runtime = (window as any).__TAURI_INTERNALS__;
+    const previous = runtime.invoke;
+    (window as any).__configurationPreview = { count: 0, current: true };
+    runtime.invoke = async (command: string, args: any) => {
+      const state = (window as any).__configurationPreview;
+      if (command === "ssh_config_preview_current") return state.current;
+      if (command === "ssh_resolve_config") {
+        state.count++;
+        return { requestId: args.requestId, input: args.host.sshAlias || args.host.address, arguments: [], source: "managed-openssh-effective-config", clientVersion: "OpenSSH fixture", resolvedAt: Date.now(),
+          values: { hostname: [args.host.address], identityfile: ["key one", "key two"] }, sources: [], warnings: [] };
+      }
+      return previous(command, args);
+    };
+  });
+  await page.goto("/");
+  await chooseApplicationAction(page, "SSH 有效配置");
+  const preview = page.getByRole("dialog", { name: "SSH 有效配置", exact: true });
+  await expect(preview).toContainText("Match exec");
+  expect(await page.evaluate(() => (window as any).__configurationPreview.count)).toBe(0);
+  await preview.getByRole("button", { name: "执行配置解析", exact: true }).click();
+  await expect(preview.getByRole("region", { name: "OpenSSH 有效配置结果", exact: true })).toContainText("identityfile key two");
+  await page.evaluate(() => { (window as any).__configurationPreview.current = false; });
+  await expect(preview).toContainText("SSH 配置来源已变化", { timeout: 5000 });
+  await expect(preview.getByRole("region", { name: "OpenSSH 有效配置结果", exact: true })).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__configurationPreview.count)).toBe(1);
+});
+
 test("config hosts appear automatically and connect by alias without writing host storage", async ({ page }) => {
   await installSshMock(page, true, [configHost]);
   await page.goto("/");

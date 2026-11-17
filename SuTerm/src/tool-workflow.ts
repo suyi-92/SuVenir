@@ -4,7 +4,7 @@ import {toolResultText} from './tool-runtime';
 import type {SftpBatch,SftpConnection} from './sftp-files';
 import {sftpActive,sftpBatchActive,sftpBatchUnverified} from './sftp-files';
 import {sftpPhaseSummary} from './sftp-phase-progress';
-import {forwardActive,type ForwardAttempt} from './port-forwarding';
+import {forwardActive,forwardRoute,type ForwardAttempt} from './port-forwarding';
 import type {LinuxMonitorSnapshot} from './linux-monitor-runtime';
 
 export type ToolKind='sftp'|'monitor'|'forward'|'check';
@@ -27,7 +27,8 @@ function batchStatus(batch:SftpBatch):string{
  }
  return batchStates[batch.state]??batch.state;
 }
-export function toolRecords(jobs:readonly ToolSnapshot[],files:readonly SftpConnection[],forwards:readonly ForwardAttempt[],monitor:LinuxMonitorSnapshot):ToolRecord[]{
+export function toolRecords(jobs:readonly ToolSnapshot[],files:readonly SftpConnection[],forwards:readonly ForwardAttempt[],monitors:LinuxMonitorSnapshot|readonly LinuxMonitorSnapshot[]):ToolRecord[]{
+ const monitorList:readonly LinuxMonitorSnapshot[]=Array.isArray(monitors)?monitors as readonly LinuxMonitorSnapshot[]:[monitors as LinuxMonitorSnapshot];
  const records:ToolRecord[]=jobs.filter(job=>job.owner==='check').map(job=>({id:`check:${job.id}`,kind:'check',hostId:job.host.id,jobId:job.id,title:`工具连接检查 · ${job.host.name}`,target:target(job.host),status:job.prompts.length?'等待认证':jobStates[job.status],summary:job.error||toolResultText(job.result,job.markerFound)||'独立 SSH 连接检查',active:job.status!=='finished',attention:attention(job)||job.result?.reason==='completed'&&(job.result.exitCode!==0||!job.markerFound)}));
  for(const file of files){
   const workingStates=['verifying','transferring','completing'];
@@ -39,7 +40,7 @@ export function toolRecords(jobs:readonly ToolSnapshot[],files:readonly SftpConn
    status:file.finalizing?'正在收集最终结果':file.job?.prompts.length?'等待认证':file.job?.status==='cancelling'?'正在断开':file.job?.status==='finished'||file.error&&!file.job?'已断开':file.ready?'已连接':'连接中',
    summary:`普通文件排队 ${queued} · 执行中 ${working}${pauseSummary}${file.tasks.filter(task=>workingStates.includes(task.state)||task.state==='paused'&&task.phaseProgress).map(task=>` · ${task.name}：${task.phaseProgress?sftpPhaseSummary(task.phaseProgress,task.state==='paused'):(task.state==='verifying'?'正在校验内容 · ':'')+progress(task.bytes,task.total)} · 传输量 ${progress(task.bytes,task.total)}`).join('')}${file.batchStarting?' · 等待目录选择器或批次摘要':''}${batch?` · 目录批次${batchStatus(batch)}，完成 ${batch.completed}/${batch.totalItems} 项${sftpBatchActive(batch)&&batch.phaseProgress?` · ${sftpPhaseSummary(batch.phaseProgress,batch.state==='paused'||batch.pauseState==='paused')}`:''} · 传输量 ${progress(batch.bytes,batch.totalBytes)}`:''}${unverified?' · 有目录批次待人工核实':''}${needs?' · 请打开查看需关注结果':''}`});
  }
- for(const attempt of forwards){const job=attempt.job;records.push({id:`forward:${attempt.jobId}`,kind:'forward',hostId:attempt.host.id,jobId:attempt.jobId,ruleId:attempt.rule.id,title:`端口转发 · ${attempt.rule.name}`,target:`${attempt.host.name} · ${target(attempt.host)}`,status:job?.prompts.length?'等待认证':attempt.error?'启动失败':job?.status==='running'?'监听中':job?jobStates[job.status]:'启动中',summary:`127.0.0.1:${attempt.rule.localPort} → ${attempt.rule.target}:${attempt.rule.targetPort}${attempt.error?` · ${attempt.error}`:''}`,active:forwardActive(attempt),attention:!!attempt.error||attention(job)});}
- if(monitor.host){const job=jobs.find(job=>job.id===monitor.attemptId);const states={idle:'未开始',starting:'连接中',running:'采样中',stale:'采样停更',stopping:'正在停止',stopped:'已停止',failed:'连接结束'};records.push({id:`monitor:${monitor.attemptId}`,kind:'monitor',hostId:monitor.host.id,jobId:monitor.attemptId??undefined,title:`Linux 监控 · ${monitor.host.name}`,target:target(monitor.host),status:job?.prompts.length?'等待认证':states[monitor.status],summary:monitor.message,active:['starting','running','stale','stopping'].includes(monitor.status),attention:attention(job)||monitor.status==='failed'||monitor.status==='stale'||!!monitor.protocolError});}
+ for(const attempt of forwards){const job=attempt.job;records.push({id:`forward:${attempt.jobId}`,kind:'forward',hostId:attempt.host.id,jobId:attempt.jobId,ruleId:attempt.rule.id,title:`端口转发 · ${attempt.rule.name}`,target:`${attempt.host.name} · ${target(attempt.host)}`,status:attempt.retryAt?'等待自动重连':job?.prompts.length?'等待认证':attempt.error?'启动失败':job?.status==='running'?'监听中':job?jobStates[job.status]:'启动中',summary:`${forwardRoute(attempt.rule,job?.forwardReady?.listenPort)}${attempt.error?` · ${attempt.error}`:''}`,active:forwardActive(attempt),attention:!!attempt.error||attention(job)});}
+ for(const monitor of monitorList){if(monitor.host){const job=jobs.find(job=>job.id===monitor.attemptId);const states={idle:'未开始',starting:'连接中',running:'采样中',stale:'采样停更',stopping:'正在停止',stopped:'已停止',failed:'连接结束'};records.push({id:`monitor:${monitor.attemptId}`,kind:'monitor',hostId:monitor.host.id,jobId:monitor.attemptId??undefined,title:`Linux 监控 · ${monitor.host.name}`,target:target(monitor.host),status:job?.prompts.length?'等待认证':states[monitor.status],summary:monitor.message,active:['starting','running','stale','stopping'].includes(monitor.status),attention:attention(job)||monitor.status==='failed'||monitor.status==='stale'||!!monitor.protocolError||!!monitor.historyError});}}
  return records.sort((a,b)=>Number(b.attention)-Number(a.attention)||Number(b.active)-Number(a.active));
 }

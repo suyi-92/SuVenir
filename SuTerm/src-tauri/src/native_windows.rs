@@ -22,8 +22,15 @@ pub enum Kind {
     Hub, Sftp, Monitor, Forward, Check, Paste, Repair, Details, Host,
     TerminalSettings, Replacement, ReloadWorkspace, SshSettings, Help, Auth,
     SftpConfirm, SftpHistory, SftpTreeRecovery, SftpRecovery,
+    SftpEditor, SftpMaintenance, SessionRecovery, SshConfigPreview, AppExit, SftpEditorClose,
 }
 impl Kind {
+    fn command_bytes(self) -> usize {
+        if self == Self::SftpEditor { 16 * 1024 * 1024 } else { COMMAND_BYTES }
+    }
+    fn pending_limit(self) -> usize {
+        if self == Self::SftpEditor { 4 } else { MAX_PENDING }
+    }
     fn name(self) -> &'static str {
         match self {
             Self::Hub => "hub", Self::Sftp => "sftp", Self::Monitor => "monitor",
@@ -34,6 +41,10 @@ impl Kind {
             Self::Help => "help", Self::Auth => "auth", Self::SftpConfirm => "sftp-confirm",
             Self::SftpHistory => "sftp-history", Self::SftpTreeRecovery => "sftp-tree-recovery",
             Self::SftpRecovery => "sftp-recovery",
+            Self::SftpEditor => "sftp-editor", Self::SftpMaintenance => "sftp-maintenance",
+            Self::SessionRecovery => "session-recovery",
+            Self::SshConfigPreview => "ssh-config-preview", Self::AppExit => "app-exit",
+            Self::SftpEditorClose => "sftp-editor-close",
         }
     }
     fn label(self) -> String { format!("app-{}", self.name()) }
@@ -43,7 +54,7 @@ impl Kind {
     }
     fn default_size(self) -> (f64, f64) {
         match self {
-            Self::Sftp | Self::Monitor | Self::Forward => (1200., 820.),
+            Self::Sftp | Self::Monitor | Self::Forward | Self::SftpEditor | Self::SftpMaintenance => (1200., 820.),
             Self::Hub | Self::Check => (960., 740.),
             Self::Help => (820., 760.),
             Self::Host | Self::SshSettings | Self::TerminalSettings | Self::Details => (760., 740.),
@@ -96,13 +107,15 @@ struct Client {
     highest_request: u64,
     pending: HashMap<u64, Pending>,
     outcomes: VecDeque<Outcome>,
+    navigation_allowed: bool,
 }
 impl Client {
     fn new(kind: Kind) -> Self {
         Self { kind, client_epoch: 0, ready: false, displayed_lease: None, desired_lease: None, sequence: 0, highest_request: 0,
-            pending: HashMap::new(), outcomes: VecDeque::new() }
+            pending: HashMap::new(), outcomes: VecDeque::new(), navigation_allowed: false }
     }
     fn invalidate(&mut self) {
+        self.navigation_allowed = false;
         self.ready = false;
         self.displayed_lease = None;
         self.sequence = 0;
@@ -164,7 +177,7 @@ impl Client {
         if request_id <= self.highest_request {
             return Err("窗口请求编号已使用，操作不会重放；请核实原操作结果。".into());
         }
-        if self.pending.len() >= MAX_PENDING { return Err("窗口请求繁忙，请等待当前操作完成。".into()); }
+        if self.pending.len() >= self.kind.pending_limit() { return Err("窗口请求繁忙，请等待当前操作完成。".into()); }
         self.highest_request = request_id;
         self.record(Outcome { id, request_id, client_epoch: expected.client_epoch, status: "pending" });
         self.pending.insert(id, Pending { session: expected, command: Some(command), claimed: false, reply });
@@ -400,7 +413,8 @@ pub async fn native_window_request(window: WebviewWindow, state: State<'_, Broke
     if request_id == 0 || request_id > 9_007_199_254_740_991 {
         return Err("窗口请求编号无效。".into());
     }
-    if serde_json::to_vec(&command).map_err(|e|e.to_string())?.len() > COMMAND_BYTES {
+    let command_bytes = Kind::from_label(window.label()).map(Kind::command_bytes).unwrap_or(COMMAND_BYTES);
+    if serde_json::to_vec(&command).map_err(|e|e.to_string())?.len() > command_bytes {
         return Err("窗口请求过大，请缩小选择范围。".into());
     }
     let (sender, receiver) = oneshot::channel();
@@ -506,6 +520,42 @@ pub fn native_windows_owner_publish(window: WebviewWindow, state: State<'_, Brok
     // A refresh after this snapshot was taken makes its session stale; clients
     // reject that packet without keeping a broker lock across WebView eval.
     window.app_handle().emit_to(&expected.window_id, "native-window-snapshot", serde_json::json!({"session":expected,"sequence":sequence,"frame":frame})).map_err(|e|e.to_string())
+}
+
+#[tauri::command]
+pub fn native_window_prepare_reload(window: WebviewWindow, state: State<'_, Broker>, expected: Session, lease: String) -> Result<(), String> {
+    let mut inner = state.0.lock().unwrap();
+    caller_session(&inner, &window, &expected)?;
+    let client = inner.windows.get_mut(window.label()).ok_or(STALE)?;
+    if client.kind != Kind::SftpEditor || client.desired_lease.as_deref() != Some(&lease) { return Err(STALE.into()); }
+    client.navigation_allowed = true;
+    Ok(())
+}
+
+fn allow_editor_navigation(app: &tauri::AppHandle, label: &str) -> bool {
+    let broker = app.state::<Broker>();
+    let mut inner = broker.0.lock().unwrap();
+    if !inner.owner_ready { return true; }
+    let Some(client) = inner.windows.get_mut(label) else { return true; };
+    if client.kind != Kind::SftpEditor || client.client_epoch == 0 || client.desired_lease.is_none() { return true; }
+    if std::mem::take(&mut client.navigation_allowed) { return true; }
+    let notice = serde_json::json!({"session":session(&inner,inner.windows.get(label).unwrap()),"lease":inner.windows.get(label).unwrap().desired_lease});
+    drop(inner);
+    let _ = app.emit_to(label,"native-window-reload-intent",notice);
+    false
+}
+
+#[tauri::command]
+pub fn native_window_flush_ack(window: WebviewWindow, state: State<'_, Broker>, expected: Session, nonce: String, lease: String, error: Option<String>) -> Result<(), String> {
+    let inner = state.0.lock().unwrap();
+    caller_session(&inner, &window, &expected)?;
+    let client = client_session(&inner, &expected)?;
+    if client.kind != Kind::SftpEditor || client.desired_lease.as_deref() != Some(&lease)
+        || !valid_lease(&nonce) || error.as_ref().is_some_and(|message| message.len() > 8192) {
+        return Err("编辑窗口输入确认已失效。".into());
+    }
+    drop(inner);
+    window.app_handle().emit_to("main", "native-window-flushed", serde_json::json!({"session":expected,"nonce":nonce,"lease":lease,"error":error})).map_err(|error|error.to_string())
 }
 
 #[tauri::command]
@@ -771,7 +821,10 @@ pub async fn native_windows_show(window: WebviewWindow, state: State<'_, Broker>
             w = w.min((f64::from(monitor.work_area().size.width)-32.)/monitor.scale_factor());
             h = h.min((f64::from(monitor.work_area().size.height)-64.)/monitor.scale_factor());
         }
+        let navigation_app = app.clone();
+        let navigation_label = label.clone();
         let builder = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App(format!("index.html?appWindow={}",kind.name()).into()))
+            .on_navigation(move |_| allow_editor_navigation(&navigation_app,&navigation_label))
             .title(&title).inner_size(w.max(240.),h.max(180.)).min_inner_size(320.,220.)
             .decorations(true).resizable(true).visible(false);
         // An async command avoids the Windows WebView creation deadlock.
@@ -862,18 +915,47 @@ pub async fn native_windows_pick_repair(window: WebviewWindow, state: State<'_, 
 
 pub fn child_command_allowed(label: &str, command: &str) -> bool {
     Kind::from_label(label).is_some() && matches!(command,
-        "native_window_attach" | "native_window_client_ready" | "native_window_request" | "native_window_status")
+        "native_window_attach" | "native_window_client_ready" | "native_window_request" | "native_window_status" | "native_window_flush_ack" | "native_window_prepare_reload")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
+    fn editor_command_budget_accepts_the_worst_case_escaped_text_with_a_bounded_queue() {
+        for character in ['\n','\u{1}'] {
+            let command = Command { operation:Operation::Event,args:serde_json::json!({"handlerId":"document-patch","lease":"editor-lease","revision":1,"values":[{"docId":"document","baseVersion":0,"sequence":1,"start":0,"deleteCount":0,"text":character.to_string().repeat(2*1024*1024)}]}) };
+            let bytes = serde_json::to_vec(&command).unwrap().len();
+            assert!(bytes > Kind::Sftp.command_bytes());
+            assert!(bytes <= Kind::SftpEditor.command_bytes());
+        }
+        assert_eq!(Kind::Sftp.command_bytes(),4*1024*1024);
+        let mut client = Client::new(Kind::SftpEditor);
+        client.ready = true;
+        let expected = Session { owner_epoch:1,client_epoch:0,window_id:client.kind.label() };
+        for id in 1..=4 {
+            let (reply,_received) = oneshot::channel();
+            client.reserve(id,id,expected.clone(),Command { operation:Operation::Event,args:Value::Null },reply).unwrap();
+        }
+        let (reply,_received) = oneshot::channel();
+        assert!(client.reserve(5,5,expected,Command { operation:Operation::Event,args:Value::Null },reply).is_err());
+        assert_eq!(client.pending.len(),4);
+        assert_eq!(client.highest_request,4);
+    }
+    #[test]
+    fn editor_navigation_permission_is_retired_with_the_client_session() {
+        let mut client = Client::new(Kind::SftpEditor);
+        client.navigation_allowed = true;
+        client.invalidate();
+        assert!(!client.navigation_allowed);
+    }
+    #[test]
     fn inventory_and_command_guard_are_closed() {
         let kinds = [Kind::Hub,Kind::Sftp,Kind::Monitor,Kind::Forward,Kind::Check,Kind::Paste,Kind::Repair,Kind::Details,Kind::Host,
             Kind::TerminalSettings,Kind::Replacement,Kind::ReloadWorkspace,Kind::SshSettings,Kind::Help,Kind::Auth,
-            Kind::SftpConfirm,Kind::SftpHistory,Kind::SftpTreeRecovery,Kind::SftpRecovery];
-        assert_eq!(kinds.len(),19);
+            Kind::SftpConfirm,Kind::SftpHistory,Kind::SftpTreeRecovery,Kind::SftpRecovery,
+            Kind::SftpEditor,Kind::SftpMaintenance,Kind::SessionRecovery,Kind::SshConfigPreview,Kind::AppExit,Kind::SftpEditorClose];
+        assert_eq!(kinds.len(),25);
         for kind in kinds { assert_eq!(Kind::from_label(&kind.label()),Some(kind)); }
         for label in ["main","sftp","app-unknown","app-auth-extra",""] { assert!(!child_command_allowed(label,"native_window_request")); }
         for command in ["ssh_connect","tool_start","sftp_action","native_windows_show","native_windows_update","native_windows_owner_claim","native_windows_picker_owner","native_windows_pick_repair","native_sftp_request","native_window_close"] {

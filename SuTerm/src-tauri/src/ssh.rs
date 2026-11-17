@@ -13,14 +13,19 @@ use tauri::State;
 
 #[path = "ssh_config.rs"]
 mod config;
+#[path = "ssh_config_preview.rs"]
+pub(crate) mod config_preview;
 #[cfg(windows)]
 #[path = "ssh_engine.rs"]
 pub(crate) mod engine;
+#[path = "ssh_status.rs"]
+mod trusted_status;
 
 #[derive(Clone, Default)]
 pub struct SshSessions {
     registry: Arc<Mutex<SessionRegistry>>,
     completion: Arc<Condvar>,
+    previews: config_preview::Previews,
 }
 
 #[derive(Default)]
@@ -292,6 +297,7 @@ impl SshSessions {
     }
 
     fn cancel_all(&self, shutdown: bool) {
+        self.previews.cancel_all();
         let sessions = if let Ok(mut registry) = self.registry.lock() {
             registry.shutting_down |= shutdown;
             registry.generation = registry.generation.wrapping_add(1);
@@ -384,6 +390,8 @@ pub enum SshEvent {
     Status {
         status: String,
         message: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        phase: Option<String>,
         #[serde(rename = "windowsPty", skip_serializing_if = "Option::is_none")]
         windows_pty: Option<WindowsPty>,
     },
@@ -438,6 +446,19 @@ fn status(channel: &Channel<SshEvent>, state: &str, message: impl Into<String>) 
         .send(SshEvent::Status {
             status: state.to_owned(),
             message: message.into(),
+            phase: None,
+            windows_pty: None,
+        })
+        .is_ok()
+}
+
+#[cfg(windows)]
+fn trusted_progress(channel: &Channel<SshEvent>, state: &str, phase: &str, message: &str) -> bool {
+    channel
+        .send(SshEvent::Status {
+            status: state.into(),
+            phase: Some(phase.into()),
+            message: message.into(),
             windows_pty: None,
         })
         .is_ok()
@@ -465,6 +486,7 @@ pub struct SshEnvironment {
     hosts: Vec<config::ConfigHost>,
     config_message: String,
     config_complete: bool,
+    config_revision: String,
 }
 
 #[derive(Serialize)]
@@ -581,7 +603,25 @@ fn detect_environment() -> SshEnvironment {
         hosts: config.hosts,
         config_message: config.message,
         config_complete: config.complete,
+        config_revision: config.revision,
     }
+}
+
+/// Static, bounded revision checks never execute Match commands or contact a host.
+pub(crate) fn config_current_revision() -> Result<String, String> {
+    let home = home_directory().ok_or("无法确定 SSH config 用户目录")?;
+    Ok(config::discover(Some(&home)).revision)
+}
+
+pub(crate) fn check_config_revision(expected: Option<&str>) -> Result<(), String> {
+    if let Some(expected) = expected {
+        if expected != config_current_revision()? {
+            return Err(
+                "[SUTERM_CONFIG_CHANGED] SSH config 已变化，请重新检测配置后开始此连接。".into(),
+            );
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Deserialize)]
@@ -721,7 +761,17 @@ pub(crate) fn connection_arguments(
     Ok(arguments)
 }
 
+#[cfg(test)]
 fn ssh_command(host: &SshHost, key: Option<&Path>, log: &Path) -> Result<CommandBuilder, String> {
+    ssh_command_with_session(host, key, log, None)
+}
+
+fn ssh_command_with_session(
+    host: &SshHost,
+    key: Option<&Path>,
+    log: &Path,
+    managed: Option<&crate::session_recovery::ManagedSession>,
+) -> Result<CommandBuilder, String> {
     let arguments = connection_arguments(host, key)?;
     #[cfg(windows)]
     let binary = engine::prepare(
@@ -733,7 +783,14 @@ fn ssh_command(host: &SshHost, key: Option<&Path>, log: &Path) -> Result<Command
     let mut command = CommandBuilder::new(binary);
     command.args(["-tt", "-v", "-E"]);
     command.arg(log);
-    command.args(arguments);
+    if let Some(managed) = managed {
+        let remote_command = crate::session_recovery::managed_command(managed)?;
+        command.args(["-o", "RemoteCommand=none", "-o", "SessionType=default"]);
+        command.args(arguments);
+        command.arg(remote_command);
+    } else {
+        command.args(arguments);
+    }
     command.env("TERM", "xterm-256color");
     #[cfg(windows)]
     command.env("SUTERM_BYTE_INPUT", "1");
@@ -742,6 +799,13 @@ fn ssh_command(host: &SshHost, key: Option<&Path>, log: &Path) -> Result<Command
     command.env_remove("SSH_ASKPASS_REQUIRE");
     // Private tool modes belong only to explicit tool launches.
     command.env_remove("SUTERM_SFTP_MODE");
+    for name in [
+        "SUTERM_REPORT_PIPE",
+        "SUTERM_REPORT_CAP",
+        "SUTERM_REPORT_ATTEMPT",
+    ] {
+        command.env_remove(name);
+    }
     for (name, _) in std::env::vars_os() {
         if name
             .to_string_lossy()
@@ -824,6 +888,8 @@ pub async fn ssh_connect(
     session_id: String,
     host: SshHost,
     common_key_path: Option<String>,
+    managed_session: Option<crate::session_recovery::ManagedSession>,
+    expected_config_revision: Option<String>,
     cols: u16,
     rows: u16,
     on_event: Channel<SshEvent>,
@@ -841,6 +907,8 @@ pub async fn ssh_connect(
             session_id,
             host,
             common_key_path,
+            managed_session,
+            expected_config_revision,
             cols,
             rows,
             on_event,
@@ -856,6 +924,8 @@ fn start_session(
     session_id: String,
     host: SshHost,
     common_key_path: Option<String>,
+    managed_session: Option<crate::session_recovery::ManagedSession>,
+    expected_config_revision: Option<String>,
     cols: u16,
     rows: u16,
     on_event: Channel<SshEvent>,
@@ -871,7 +941,14 @@ fn start_session(
         .tempdir()
         .map_err(|error| format!("无法创建 SSH 临时诊断目录：{error}"))?;
     let log = logs.path().join("connection.log");
-    let command = ssh_command(&host, identity.as_deref(), &log)?;
+    let mut command =
+        ssh_command_with_session(&host, identity.as_deref(), &log, managed_session.as_ref())?;
+    #[cfg(windows)]
+    let report = trusted_status::Pipe::new()?;
+    #[cfg(windows)]
+    for (name, value) in report.environment() {
+        command.env(name, value);
+    }
     launch.check_current()?;
     // Native console/process creation can take seconds on Windows. The pending
     // reservation protects identity and cancellation without holding the map.
@@ -887,10 +964,17 @@ fn start_session(
         .take_writer()
         .map_err(|error| error.to_string())?;
     launch.check_current()?;
+    if identity.is_none() {
+        check_config_revision(expected_config_revision.as_deref())?;
+    }
     let child = pair
         .slave
         .spawn_command(command)
         .map_err(|error| format!("无法启动 OpenSSH：{error}"))?;
+    #[cfg(windows)]
+    let root_pid = child
+        .process_id()
+        .ok_or_else(|| "SSH 根进程标识不可用".to_owned())?;
     drop(pair.slave);
     let session = Arc::new(SshSession {
         writer: Mutex::new(Some(writer)),
@@ -914,6 +998,7 @@ fn start_session(
             .send(SshEvent::Status {
                 status: started_status.to_owned(),
                 message: started_message.to_owned(),
+                phase: Some("process".into()),
                 windows_pty: windows_pty(),
             })
             .is_err();
@@ -933,7 +1018,18 @@ fn start_session(
     // while CreateProcess was running. No newly created SSH child is detached.
     thread::Builder::new()
         .name("suterm-ssh-session".to_owned())
-        .spawn(move || watch_session(running, logs, log, on_event))
+        .spawn(move || {
+            watch_session(
+                running,
+                logs,
+                log,
+                on_event,
+                #[cfg(windows)]
+                report,
+                #[cfg(windows)]
+                root_pid,
+            )
+        })
         .map_err(|error| format!("无法启动 SSH 会话监控：{error}"))?;
     if must_stop {
         session.stop();
@@ -987,10 +1083,14 @@ fn watch_session(
     logs: tempfile::TempDir,
     log: PathBuf,
     on_event: Channel<SshEvent>,
+    #[cfg(windows)] mut report: trusted_status::Pipe,
+    #[cfg(windows)] root_pid: u32,
 ) {
     let mut diagnostics = Diagnostics::new();
     #[cfg(not(windows))]
     let mut authenticated = false;
+    #[cfg(windows)]
+    let mut report_error = None;
     let result = loop {
         // Windows OpenSSH holds an exclusive handle to -E while running.
         // Read its trusted diagnostics after exit and represent the live
@@ -1004,6 +1104,49 @@ fn watch_session(
             {
                 authenticated = true;
                 if !status(&on_event, "connected", "SSH 认证成功") {
+                    running.session.stop();
+                }
+            }
+        }
+        #[cfg(windows)]
+        if !running.session.cancelled.load(Ordering::Acquire) {
+            match report.poll(root_pid) {
+                Ok(records) => {
+                    for record in records {
+                        if running.session.cancelled.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let sent = match record.kind.as_str() {
+                            "auth" => trusted_progress(
+                                &on_event,
+                                "running",
+                                "authenticated",
+                                if record.detail == "control-master" {
+                                    "SSH 已复用认证连接，等待主会话请求确认"
+                                } else {
+                                    "SSH 认证成功，等待主会话请求确认"
+                                },
+                            ),
+                            "ready" => trusted_progress(
+                                &on_event,
+                                "connected",
+                                "session-ready",
+                                match record.detail.as_str() {
+                                    "none" => "SSH 认证成功，SessionType none 已就绪",
+                                    "exec" => "SSH 认证成功，远端命令请求已获准",
+                                    "subsystem" => "SSH 认证成功，子系统请求已获准",
+                                    _ => "SSH 认证成功，远端 Shell 请求已获准",
+                                },
+                            ),
+                            _ => true,
+                        };
+                        if !sent {
+                            running.session.stop();
+                        }
+                    }
+                }
+                Err(error) => {
+                    report_error = Some(error);
                     running.session.stop();
                 }
             }
@@ -1022,7 +1165,11 @@ fn watch_session(
     diagnostics.read(&log);
     running.close_output();
     let cancelled = running.session.cancelled.load(Ordering::Acquire);
-    let (state, message) = if cancelled {
+    #[cfg(not(windows))]
+    let report_error: Option<String> = None;
+    let (state, message) = if let Some(error) = report_error {
+        ("error", error)
+    } else if cancelled {
         ("disconnected", "SSH 会话已断开".to_owned())
     } else {
         match result {
@@ -1190,6 +1337,7 @@ mod tests {
         let event = SshEvent::Status {
             status: "running".to_owned(),
             message: String::new(),
+            phase: None,
             windows_pty: pty,
         };
         let tauri::ipc::InvokeResponseBody::Json(json) =

@@ -11,6 +11,9 @@ mod sftp_tree_resume;
 mod tool_jobs;
 mod native_sftp_window;
 mod native_windows;
+mod lifecycle;
+mod session_recovery;
+mod monitor_history;
 pub use tool_jobs::askpass_mode as tool_askpass_mode;
 
 use std::sync::{
@@ -66,10 +69,13 @@ pub fn run() {
         .manage(tool_jobs::ToolJobs::default())
         .manage(native_sftp_window::Broker::default())
         .manage(native_windows::Broker::default())
+        .manage(lifecycle::Lifecycle::default())
+        .manage(monitor_history::MonitorHistory::default())
         .on_page_load(|webview, payload| {
             if webview.label() == "main"
                 && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
             {
+                webview.state::<lifecycle::Lifecycle>().reset();
                 native_sftp_window::reset_owner(webview.app_handle());
                 native_windows::reset_owner(webview.app_handle());
                 webview.state::<ssh::SshSessions>().reset_page();
@@ -82,6 +88,9 @@ pub fn run() {
             let root = std::env::var_os("SUTERM_SFTP_JOURNAL_DIR").map(std::path::PathBuf::from)
                 .map(Ok).unwrap_or_else(|| app.path().app_data_dir().map(|p|p.join("sftp-history-v1")).map_err(|e|e.to_string()));
             app.state::<tool_jobs::ToolJobs>().configure_journal(root.and_then(sftp_journal::Store::open));
+            let monitor_path = std::env::var_os("SUTERM_MONITOR_HISTORY_PATH").map(std::path::PathBuf::from)
+                .map(Ok).unwrap_or_else(|| app.path().app_data_dir().map(|p| p.join("monitor-history-v1.sqlite3")).map_err(|e| e.to_string()));
+            app.state::<monitor_history::MonitorHistory>().configure(monitor_path);
             startup::create_main_window(app.handle())?;
             Ok(())
         })
@@ -95,6 +104,10 @@ pub fn run() {
             }
             let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             native_windows::native_windows_owner_register,
+            lifecycle::lifecycle_register,
+            lifecycle::lifecycle_request,
+            lifecycle::lifecycle_cancel,
+            lifecycle::lifecycle_confirm,
             native_windows::native_windows_owner_status,
             native_windows::native_windows_show,
             native_windows::native_windows_update,
@@ -109,6 +122,8 @@ pub fn run() {
             native_windows::native_window_request,
             native_windows::native_window_close,
             native_windows::native_window_status,
+            native_windows::native_window_flush_ack,
+            native_windows::native_window_prepare_reload,
             native_sftp_window::native_sftp_owner_register,
             native_sftp_window::native_sftp_owner_status,
             native_sftp_window::native_sftp_attach,
@@ -120,6 +135,9 @@ pub fn run() {
             native_sftp_window::native_sftp_show,
             native_sftp_window::native_sftp_hide,
             ssh::ssh_environment,
+            ssh::config_preview::ssh_resolve_config,
+            ssh::config_preview::ssh_cancel_config_preview,
+            ssh::config_preview::ssh_config_preview_current,
             ssh::ssh_connect,
             ssh::ssh_write,
             ssh::ssh_resize,
@@ -130,6 +148,14 @@ pub fn run() {
             tool_jobs::tool_respond,
             tool_jobs::tool_ack,
             sftp_files::sftp_action,
+            sftp_files::maintenance::sftp_maintenance_request,
+            sftp_files::maintenance::sftp_maintenance_cancel,
+            sftp_files::maintenance::sftp_maintenance_plans,
+            sftp_files::maintenance::sftp_maintenance_forget,
+            monitor_history::monitor_history_write,
+            monitor_history::monitor_history_query,
+            monitor_history::monitor_history_targets,
+            monitor_history::monitor_history_retry,
             sftp_files::sftp_tasks,
             sftp_journal::sftp_history,
             sftp_journal::sftp_history_acknowledge,
@@ -161,6 +187,11 @@ pub fn run() {
     let shutdown_complete = Arc::new(AtomicBool::new(false));
     app.run(move |app, event| {
         if let tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::CloseRequested { api, .. }, .. } = &event {
+            if label == "main" {
+                api.prevent_close();
+                let lifecycle = app.state::<lifecycle::Lifecycle>();
+                if !lifecycle.request(app, "close") { begin_shutdown(app, &shutdown_started, &shutdown_complete); }
+            }
             if label.starts_with("app-") {
                 api.prevent_close();
                 native_windows::request_close(app, label);
@@ -171,20 +202,13 @@ pub fn run() {
                 native_sftp_window::child_hidden(app);
             }
         }
-        if matches!(
-            &event,
-            tauri::RunEvent::WindowEvent {
-                label,
-                event: tauri::WindowEvent::CloseRequested { .. },
-                ..
-            } if label == "main"
-        ) {
-            begin_shutdown(app, &shutdown_started, &shutdown_complete);
-        }
         if let tauri::RunEvent::ExitRequested { api, .. } = event {
             if !shutdown_complete.load(Ordering::Acquire) {
                 api.prevent_exit();
-                begin_shutdown(app, &shutdown_started, &shutdown_complete);
+                let lifecycle = app.state::<lifecycle::Lifecycle>();
+                if lifecycle.exit_allowed() || !lifecycle.request(app, "close") {
+                    begin_shutdown(app, &shutdown_started, &shutdown_complete);
+                }
             }
         }
     });

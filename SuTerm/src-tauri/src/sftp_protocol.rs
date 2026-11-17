@@ -455,6 +455,23 @@ impl<R: Read + Unpin, W: Write> Protocol<R, W> {
             .map(|(_, v)| v)
             .map_err(|e| self.response_error(e))
     }
+    /// Mode-only attributes omit size, ownership and timestamps.
+    pub fn chmod(&mut self, value: &str, mode: u32) -> Result<(), String> {
+        let mut attrs = Attrs::new();
+        attrs.set_permissions(low::Permissions::from_bits_truncate(mode & 0o7777));
+        let id = self.tx.create_response_id();
+        let pending = self.tx.send_setstat_request(id, Cow::Borrowed(path(value)?), attrs).map_err(error)?;
+        self.receive()?;
+        tauri::async_runtime::block_on(pending.wait()).map(|_| ()).map_err(|e| self.response_error(e))
+    }
+    pub fn fchmod(&mut self, handle: &Handle, mode: u32) -> Result<(), String> {
+        let mut attrs = Attrs::new();
+        attrs.set_permissions(low::Permissions::from_bits_truncate(mode & 0o7777));
+        let id = self.tx.create_response_id();
+        let pending = self.tx.send_fsetstat_request(id, Cow::Borrowed(handle), attrs).map_err(error)?;
+        self.receive()?;
+        tauri::async_runtime::block_on(pending.wait()).map(|_| ()).map_err(|e| self.response_error(e))
+    }
     pub fn copy_data(
         &mut self,
         source: &Handle,

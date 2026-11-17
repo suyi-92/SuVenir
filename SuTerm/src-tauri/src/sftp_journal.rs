@@ -43,6 +43,8 @@ pub struct Target {
     pub port: u16,
     pub user: String,
     pub ssh_alias: Option<String>,
+    #[serde(default)]
+    pub config_revision: Option<String>,
 }
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,6 +112,11 @@ impl Record {
                     | "rename"
                     | "remove"
                     | "rmdir"
+                    | "edit"
+                    | "chmod"
+                    | "recursiveDelete"
+                    | "mirrorUpload"
+                    | "mirrorDownload"
             )
             && matches!(
                 self.state.as_str(),
@@ -197,6 +204,11 @@ pub struct Ticket {
 }
 
 impl Store {
+    pub(crate) fn maintenance_directory(&self) -> Result<PathBuf, String> {
+        let directory = self.root.join("maintenance-v1");
+        fs::create_dir_all(&directory).map_err(failure)?;
+        Ok(directory)
+    }
     pub(crate) fn recovery(&self) -> Result<std::sync::Arc<crate::sftp_resume::Store>, String> {
         crate::sftp_resume::Store::open(self.root.join("recovery-v1"))
     }

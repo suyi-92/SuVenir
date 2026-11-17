@@ -3,6 +3,8 @@ import type { Host } from "./hosts";
 import type { ToolEvent, ToolJobManager, ToolSnapshot } from "./tool-runtime";
 import { sameSftpPhaseProgress, validSftpPhaseProgress, type SftpPhaseProgress } from "./sftp-phase-progress";
 import { displayRemote } from "./sftp-display";
+import { SftpEditorDocuments } from "./sftp-editor-model";
+import type { SftpMaintenancePage, SftpMaintenancePlansPage } from "./sftp-maintenance";
 export { displayRemote } from "./sftp-display";
 
 export interface SftpEntry { name: string; kind: string; size: number | null; modified: number | null; permissions: number | null }
@@ -25,6 +27,8 @@ export interface SftpBatch {
 export interface SftpBatchEntry { index: number; path: string; kind: string; state: string; bytes: number; total: number | null; message: string; residual: string | null }
 export interface SftpBatchPage { batchId: string; version: number; entries: readonly SftpBatchEntry[]; next: number | null }
 export interface SftpConnection {
+  commonKeyPath?: string | null;
+  configRevision?: string;
   jobId: string; host: Host; job: ToolSnapshot | null; ready: boolean; finalizing: boolean; error: string;
   path: string; entries: readonly SftpEntry[]; more: boolean; listing: boolean; directoryValid: boolean; requestId: string;
   hardlink: boolean; posixRename: boolean; tasks: readonly SftpTask[]; previousTasks: readonly SftpTask[];
@@ -51,6 +55,9 @@ export function remoteJoin(directory: string, name: string): string {
 export function remoteParent(path: string): string { const trimmed = path.replace(/\/+$/u, ""); return trimmed.slice(0, trimmed.lastIndexOf("/")) || "/"; }
 /** Application-owned: hiding a window or closing a terminal never stops polling. */
 export class SftpFilesManager {
+  private configRevision: string | undefined;
+  configureConfigRevision(revision: string | undefined): void { this.configRevision = revision; }
+  readonly editorDocuments = new SftpEditorDocuments(<T>(jobId: string, request: Record<string, unknown>) => this.maintenance<T>(jobId, request));
   private readonly attempts = new Map<string, Attempt>();
   private readonly listeners = new Set<() => void>();
   private readonly pending = new Map<string, Pending>();
@@ -75,11 +82,12 @@ export class SftpFilesManager {
     if (sftpActive(previous?.view)) throw new Error("请先断开此主机并等待清理完成。");
     if (previous?.timer) clearTimeout(previous.timer);
     const jobId = crypto.randomUUID();
+    const configRevision = (host.auth ?? "default") === "default" ? this.configRevision : undefined;
     const preservePrevious = sftpBatchUnverified(previous?.view.previousBatch);
     const previousBatch = preservePrevious ? previous!.view.previousBatch : previous?.view.batch ?? previous?.view.previousBatch ?? null;
     const previousBatchJobId = preservePrevious ? previous!.view.previousBatchJobId : previous?.view.batch ? previous.view.jobId : previous?.view.previousBatchJobId ?? null;
     const attempt: Attempt = { polling: false, finalPoll: false, complete: false, finalRetries: 0, operations: new Set(), listingRequests: new Set(), pageGeneration: 0, queueGeneration: 0, batchRequestPending: false, view: {
-      jobId, host: { ...host }, job: null, ready: false, finalizing: false, error: "", path: "", entries: [], more: false, listing: false,
+      jobId, host: { ...host }, commonKeyPath, configRevision, job: null, ready: false, finalizing: false, error: "", path: "", entries: [], more: false, listing: false,
       directoryValid: false, requestId: "", hardlink: false, posixRename: false, tasks: [], pollingError: "", notices: [],
       pauseState: "running",
       previousTasks: [...previous?.view.previousTasks ?? [], ...previous?.view.tasks ?? []].slice(-128),
@@ -90,7 +98,7 @@ export class SftpFilesManager {
     if (previous?.view.batchPollingError) attempt.view.notices = [...attempt.view.notices, { message: `上次连接的目录批次最终状态未读取，请人工核实：${previous.view.batchPollingError}`, uncertain: true }].slice(-128);
     if (previous?.view.batchPageError) attempt.view.notices = [...attempt.view.notices, { message: `上次连接的目录批次明细未读取，请人工核实：${previous.view.batchPageError}`, uncertain: true }].slice(-128);
     this.attempts.set(host.id, attempt);
-    try { this.tools.startSftp(host, commonKeyPath, { id: jobId, onEvent: event => this.receive(attempt, event) }); }
+    try { this.tools.startSftp(host, commonKeyPath, { id: jobId, expectedConfigRevision: configRevision, onEvent: event => this.receive(attempt, event) }); }
     catch (error) { this.patch(attempt, { error: String(error) }); }
     this.pruneFinished(host.id);
     this.publish(); return jobId;
@@ -121,6 +129,23 @@ export class SftpFilesManager {
   }
   async upload(jobId: string, directory: string): Promise<void> { this.connected(jobId); await invoke("sftp_upload", { jobId, directory }); }
   async download(jobId: string, paths: string[]): Promise<void> { this.connected(jobId); await invoke("sftp_download", { jobId, paths }); }
+  async maintenance<T = unknown>(jobId: string, request: Record<string, unknown>): Promise<T> {
+    this.connected(jobId);
+    return await invoke<T>("sftp_maintenance_request", { jobId, request });
+  }
+  async cancelMaintenance(jobId: string): Promise<void> { this.connected(jobId); await invoke("sftp_maintenance_cancel", { jobId }); }
+  async maintenancePlans(cursor = 0): Promise<SftpMaintenancePlansPage> { return await invoke("sftp_maintenance_plans", { planId: null, cursor }); }
+  async maintenancePlanPage(planId: string, cursor: number, extrasOnly = false): Promise<SftpMaintenancePage> { return await invoke("sftp_maintenance_plans", { planId, cursor, extrasOnly }); }
+  async forgetMaintenance(planId: string): Promise<void> { await invoke("sftp_maintenance_forget", { planId }); }
+  async openEditor(jobId: string, path: string): Promise<string> {
+    const attempt = this.connected(jobId);
+    const host = attempt.view.host;
+    return await this.editorDocuments.open(jobId, path, `${host.name} · ${host.user}@${host.address}:${host.port}${host.sshAlias ? ` · ${host.sshAlias}` : ""}`, { hostId: host.id, address: host.address, port: host.port, user: host.user, sshAlias: host.sshAlias ?? "", auth: host.auth ?? "default", keyPath: host.keyPath ?? "", commonKeyPath: attempt.view.commonKeyPath ?? "", configRevision: attempt.view.configRevision ?? null });
+  }
+  async rebindEditor(docId: string, jobId: string): Promise<void> {
+    const attempt = this.connected(jobId), host = attempt.view.host;
+    this.editorDocuments.rebind(docId, jobId, { hostId: host.id, address: host.address, port: host.port, user: host.user, sshAlias: host.sshAlias ?? "", auth: host.auth ?? "default", keyPath: host.keyPath ?? "", commonKeyPath: attempt.view.commonKeyPath ?? "", configRevision: attempt.view.configRevision ?? null });
+  }
   async pause(jobId: string, paused: boolean): Promise<void> {
     const attempt = this.connected(jobId);
     if (paused && (attempt.view.batchStarting || sftpBatchActive(attempt.view.batch))) throw new Error("目录批次正在选择、启动或执行，不能暂停普通文件队列。");

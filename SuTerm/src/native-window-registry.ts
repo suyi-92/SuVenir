@@ -1,9 +1,9 @@
 /** The complete application-window inventory. Popovers and embedded panels are not windows. */
-export const nativeWindowKinds = ["hub", "sftp", "monitor", "forward", "check", "paste", "repair", "details", "host", "terminal-settings", "replacement", "reload-workspace", "ssh-settings", "help", "auth", "sftp-confirm", "sftp-history", "sftp-tree-recovery", "sftp-recovery"] as const;
+export const nativeWindowKinds = ["hub", "sftp", "monitor", "forward", "check", "paste", "repair", "details", "host", "terminal-settings", "replacement", "reload-workspace", "ssh-settings", "help", "auth", "sftp-confirm", "sftp-history", "sftp-tree-recovery", "sftp-recovery", "sftp-editor", "sftp-maintenance", "session-recovery", "ssh-config-preview", "app-exit", "sftp-editor-close"] as const;
 export type NativeWindowKind = typeof nativeWindowKinds[number];
-export const toolWindowKinds: readonly NativeWindowKind[] = ["hub", "sftp", "monitor", "forward", "check"];
-export const mainModalKinds: readonly NativeWindowKind[] = ["paste", "repair", "details", "host", "terminal-settings", "replacement", "reload-workspace", "ssh-settings", "help"];
-export const fileModalKinds: readonly NativeWindowKind[] = ["sftp-confirm", "sftp-history", "sftp-tree-recovery", "sftp-recovery"];
+export const toolWindowKinds: readonly NativeWindowKind[] = ["hub", "sftp", "monitor", "forward", "check", "sftp-editor", "session-recovery", "ssh-config-preview"];
+export const mainModalKinds: readonly NativeWindowKind[] = ["paste", "repair", "details", "host", "terminal-settings", "replacement", "reload-workspace", "ssh-settings", "help", "app-exit"];
+export const fileModalKinds: readonly NativeWindowKind[] = ["sftp-confirm", "sftp-history", "sftp-tree-recovery", "sftp-recovery", "sftp-maintenance", "sftp-editor-close"];
 export interface NativeModalState { mainBlocked: boolean; toolsBlocked: boolean; fileInterrupted: boolean; authOwner: string | null; mainModal: NativeWindowKind | null; fileModal: NativeWindowKind | null; }
 export function nativeModalState(open: readonly { kind: NativeWindowKind; authOwner?: string }[]): NativeModalState {
   const mainModal = [...open].reverse().find(record => mainModalKinds.includes(record.kind))?.kind ?? null;

@@ -28,7 +28,7 @@ export interface SftpHistoryRecord {
   taskId: string | null;
   attemptId: string;
   batchId: string | null;
-  kind: "upload" | "download" | "batchUpload" | "batchDownload" | "mkdir" | "rename" | "remove" | "rmdir";
+  kind: "upload" | "download" | "batchUpload" | "batchDownload" | "mkdir" | "rename" | "remove" | "rmdir" | "edit" | "chmod" | "recursiveDelete" | "mirrorUpload" | "mirrorDownload";
   target: SftpHistoryTarget;
   source: string | null;
   destination: string | null;
@@ -52,6 +52,7 @@ export interface SftpHistoryPage { records: SftpHistoryRecord[]; next: number | 
 export const sftpHistoryKinds: Record<SftpHistoryRecord["kind"], string> = {
   upload: "上传文件", download: "下载文件", batchUpload: "上传目录", batchDownload: "下载目录",
   mkdir: "新建目录", rename: "重命名", remove: "删除条目", rmdir: "删除空目录",
+  edit: "内置编辑保存", chmod: "修改POSIX权限", recursiveDelete: "递归删除项目", mirrorUpload: "本地到远端镜像项目", mirrorDownload: "远端到本地镜像项目",
 };
 
 const object = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
@@ -92,9 +93,9 @@ export type SftpHistoryPathField = "source" | "destination" | "temporary" | "res
 export function sftpHistoryRemotePath(record: SftpHistoryRecord, field: SftpHistoryPathField): string | null {
   const path = record[field];
   if (!path?.startsWith("/") || path.includes("\0")) return null;
-  if (field === "source") return ["download", "mkdir", "rename", "remove", "rmdir"].includes(record.kind) ? path : null;
-  if (field === "destination") return record.kind === "upload" || record.kind === "rename" && !!record.source?.startsWith("/") ? path : null;
-  return ["upload", "batchUpload"].includes(record.kind) ? path : null;
+  if (field === "source") return ["download", "mkdir", "rename", "remove", "rmdir", "edit", "chmod", "recursiveDelete", "mirrorDownload"].includes(record.kind) ? path : null;
+  if (field === "destination") return ["upload", "edit", "mirrorUpload"].includes(record.kind) || record.kind === "rename" && !!record.source?.startsWith("/") ? path : null;
+  return ["upload", "batchUpload", "edit", "mirrorUpload"].includes(record.kind) ? path : null;
 }
 
 interface HistoryConnection {

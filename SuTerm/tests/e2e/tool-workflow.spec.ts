@@ -49,15 +49,16 @@ test('global return activates existing windows without remounting or losing forw
  expect(await sshCalls(page,'tool_start')).toHaveLength(0);expect(await sshCalls(page,'tool_cancel')).toHaveLength(0);
 });
 
-test('monitor context changes wait for explicit stop and real cleanup before preselecting the next host',async({page})=>{
+test('monitor context changes select an independent host and stop only its current job',async({page})=>{
  await seed(page);await hostTool(page,one,'Linux 主机监控');const monitor=tool(page,'Linux 主机监控');await monitor.getByRole('button',{name:'开始监控',exact:true}).click();
  const first=(await sshCalls(page,'tool_start')).at(-1)!.args.request.jobId;
  await page.evaluate(()=>(window as any).__sshTest.controls.holdToolCancel=true);await hostTool(page,two,'Linux 主机监控');
- await expect(monitor).toContainText(`待切换：${two.name}`);expect(await sshCalls(page,'tool_cancel')).toHaveLength(0);expect(await sshCalls(page,'tool_start')).toHaveLength(1);
- await monitor.getByRole('button',{name:'停止并切换',exact:true}).click();await expect(monitor.getByRole('combobox',{name:'监控主机',exact:true})).toContainText(one.name);
- await expect(monitor.getByRole('button',{name:'开始监控',exact:true})).toBeDisabled();expect(await sshCalls(page,'tool_start')).toHaveLength(1);
- await emitSsh(page,first,{type:'finished',reason:'cancelled',exitCode:1,message:'已清理'});await expect(monitor.getByRole('combobox',{name:'监控主机',exact:true})).toContainText(two.name);expect(await sshCalls(page,'tool_start')).toHaveLength(1);
- await monitor.getByRole('button',{name:'开始监控',exact:true}).click();expect((await sshCalls(page,'tool_start')).at(-1)!.args.request.host.id).toBe(two.id);
+ await expect(monitor.getByRole('combobox',{name:'监控主机',exact:true})).toContainText(two.name);expect(await sshCalls(page,'tool_cancel')).toHaveLength(0);expect(await sshCalls(page,'tool_start')).toHaveLength(1);
+ await monitor.getByRole('button',{name:'开始监控',exact:true}).click();const second=(await sshCalls(page,'tool_start')).at(-1)!.args.request;expect(second.host.id).toBe(two.id);
+ await monitor.getByRole('button',{name:'停止监控',exact:true}).click();expect([...new Set((await sshCalls(page,'tool_cancel')).map(call=>call.args.jobId))]).toEqual([second.jobId]);
+ await emitSsh(page,second.jobId,{type:'finished',reason:'cancelled',exitCode:1,message:'已清理'});
+ await hostTool(page,one,'Linux 主机监控');await expect(monitor.getByRole('combobox',{name:'监控主机',exact:true})).toContainText(one.name);
+ await expect(monitor.getByRole('button',{name:'开始监控',exact:true})).toBeDisabled();expect(await sshCalls(page,'tool_start')).toHaveLength(2);expect(first).not.toBe(second.jobId);
 });
 
 test('check failures stay attention-worthy and opening a retained result never restarts it',async({page})=>{
@@ -66,10 +67,10 @@ test('check failures stay attention-worthy and opening a retained result never r
  await expect(hub).toContainText('0 项活动工具 · 1 项需关注工具');await expect(hub).toContainText('客户端退出码 0 · 未收到检查标记');
  await hub.getByRole('button',{name:`打开并管理 工具连接检查 · ${one.name}`,exact:true}).click();await expect(hub).toHaveCount(0);await expect(check).toBeVisible();expect(await sshCalls(page,'tool_start')).toHaveLength(1);
 });
-test('a previously stopped monitor can explicitly switch its pending target without another native event',async({page})=>{
+test('a stopped monitor leaves another target ready for a separate manual start',async({page})=>{
  await seed(page);await hostTool(page,one,'Linux 主机监控');const monitor=tool(page,'Linux 主机监控');await monitor.getByRole('button',{name:'开始监控',exact:true}).click();const id=(await sshCalls(page,'tool_start')).at(-1)!.args.request.jobId;
- await hostTool(page,two,'Linux 主机监控');await monitor.getByRole('button',{name:'停止监控',exact:true}).click();await expect(monitor.getByText('已停止',{exact:true})).toBeVisible();
- await monitor.getByRole('button',{name:'停止并切换',exact:true}).click();await expect(monitor.getByRole('combobox',{name:'监控主机',exact:true})).toContainText(two.name);await expect(monitor.getByRole('button',{name:'开始监控',exact:true})).toBeEnabled();
+ await monitor.getByRole('button',{name:'停止监控',exact:true}).click();await expect.poll(async()=>(await sshCalls(page,'tool_cancel')).length).toBeGreaterThan(0);
+ await hostTool(page,two,'Linux 主机监控');await expect(monitor.getByRole('combobox',{name:'监控主机',exact:true})).toContainText(two.name);await expect(monitor.getByRole('button',{name:'开始监控',exact:true})).toBeEnabled();
  expect(await sshCalls(page,'tool_start')).toHaveLength(1);expect((await sshCalls(page,'tool_cancel')).every(call=>call.args.jobId===id)).toBe(true);
 });
 

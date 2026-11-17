@@ -51,6 +51,17 @@
 .sftp-batch-entry .sftp-path { font-weight: 400; }
 .sftp-confirm { display: grid; gap: 12px; min-width: 0; }
 .sftp-confirm p { margin: 0; }
+.sftp-maintenance-actions { display: grid; gap: 8px; min-width: 0; }
+.sftp-maintenance-plans { margin: 0; padding-inline-start: 20px; max-height: 160px; overflow: auto; }
+.sftp-mode-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.sftp-maintenance-preview { max-height: 42vh; overflow: auto; min-width: 0; }
+.sftp-maintenance-preview ol { display: grid; gap: 8px; margin: 0; padding-inline-start: 28px; }
+.sftp-maintenance-preview li { padding: 8px; border-bottom: 1px solid var(--ui-border); overflow-wrap: anywhere; }
+.sftp-maintenance-preview li > span { display: block; }
+.sftp-editor { display: grid; gap: 10px; min-width: 0; }
+.sftp-editor-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.sftp-editor-search { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px; }
+.sftp-editor-content textarea { min-height: 42vh; max-height: 62vh; resize: vertical; font-family: var(--terminal-font-family, Consolas, monospace); white-space: pre; overflow: auto; }
 .sftp-confirm-items { max-height: 25vh; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
 .sftp-diagnostic { max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 .sftp-history { display: grid; gap: 10px; min-width: 0; }

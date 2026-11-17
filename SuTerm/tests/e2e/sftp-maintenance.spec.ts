@@ -1,0 +1,180 @@
+import { expect, test, type Page } from "@playwright/test";
+import { chooseApplicationAction, emitSsh, installSshMock, sshCalls } from "./ssh-fixture";
+
+const host = { id: "maintenance-host", name: "维护测试主机", address: "192.0.2.44", port: 22, user: "tester", group: "测试", note: "" };
+async function open(page: Page, raw: string) {
+  await installSshMock(page);
+  await page.addInitScript(({ raw }) => {
+    const runtime = (window as any).__TAURI_INTERNALS__;
+    const previous = runtime.invoke;
+    const state = { raw, saves: [] as any[], saveState: "completed", requests: [] as any[] };
+    (window as any).__maintenance = state;
+    runtime.invoke = async (command: string, args: any = {}) => {
+      if (command === "sftp_tasks") return { tasks: [], operations: [], next: null, pauseState: "running" };
+      if (command === "sftp_batch_status") return { batch: null };
+      if (command === "sftp_maintenance_request") {
+        const request = args.request;
+        state.requests.push(structuredClone(request));
+        if (request.type === "open") return { path: request.path, text: state.raw, encoding: "utf8", bom: false, sha: "a".repeat(64), permissions: 0o6751, bytes: new TextEncoder().encode(state.raw).length };
+        if (request.type === "save") { state.saves.push(structuredClone(request)); return { state: state.saveState, sha: state.saveState === "completed" ? "b".repeat(64) : undefined, message: state.saveState === "completed" ? "" : "合成保存失败，草稿保留", path: request.path, temporary: "/remote/.suterm-edit-exact.part" }; }
+        if (request.type === "plans") return { plans: [], issues: [] };
+      }
+      return await previous(command, args);
+    };
+  }, { raw });
+  await page.goto("/");
+  await page.evaluate(host => localStorage.setItem("suterm.hosts.v1", JSON.stringify([host])), host);
+  await page.reload();
+  await chooseApplicationAction(page, "SFTP 文件管理");
+  const files = page.getByRole("dialog", { name: "SFTP 文件管理", exact: true });
+  await files.getByRole("combobox", { name: "文件主机", exact: true }).click();
+  await page.getByRole("option", { name: host.name, exact: true }).click();
+  await files.getByRole("button", { name: "连接文件服务", exact: true }).click();
+  const jobId = (await sshCalls(page, "tool_start")).at(-1)!.args.request.jobId;
+  await emitSsh(page, jobId, { type: "sftp", sequence: 10, event: { type: "ready", path: "/remote", hardlink: true, posixRename: true } });
+  await expect.poll(async () => (await sshCalls(page, "sftp_action")).filter(call => call.args.action.type === "list").length).toBeGreaterThan(0);
+  const action = (await sshCalls(page, "sftp_action")).filter(call => call.args.action.type === "list").at(-1)!.args.action;
+  await emitSsh(page, jobId, { type: "sftp", sequence: 11, event: { type: "directory", requestId: action.requestId, path: "/remote", entries: [{ name: "编辑.txt", kind: "file", size: raw.length, modified: 1_700_000_000, permissions: 0o6751 }], more: false, append: false } });
+  await files.getByRole("checkbox", { name: "选择 编辑.txt", exact: true }).check();
+  await files.getByRole("button", { name: "内置文本编辑", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "内置文本编辑", exact: true });
+  await expect(editor.getByRole("textbox", { name: "文件内容", exact: true })).toBeEnabled();
+  return editor;
+}
+
+for (const [label, raw] of [["CRLF", "a\r\nb"], ["CR", "a\rb"], ["mixed", "中\r\n文\r😀\nlast"]]) {
+  test(`editor ${label} DOM last input is included before save-and-close with original line endings`, async ({ page }) => {
+    const editor = await open(page, raw);
+    const content = editor.getByRole("textbox", { name: "文件内容", exact: true });
+    await content.focus(); await content.press("Control+End"); await content.pressSequentially("末尾X");
+    await editor.getByRole("button", { name: "关闭编辑稿", exact: true }).click();
+    const close = page.getByRole("dialog", { name: "关闭未保存编辑稿", exact: true });
+    await close.getByRole("button", { name: "保存并关闭", exact: true }).click();
+    await expect(editor).toHaveCount(0);
+    expect(await page.evaluate(() => (window as any).__maintenance.saves.at(-1).text)).toBe(raw + "末尾X");
+  });
+}
+test("2MiB input, final tail, undo/redo and immediate close remain bounded and save the whole document", async ({ page }) => {
+  const editor = await open(page, "");
+  const content = editor.getByRole("textbox", { name: "文件内容", exact: true });
+  const input = "x".repeat(2 * 1024 * 1024 - 64);
+  const began = Date.now();
+  await content.fill(input); await content.press("Control+End"); await content.pressSequentially("TAIL");
+  await content.press("Control+z"); await content.press("Control+y");
+  await editor.getByRole("button", { name: "关闭编辑稿", exact: true }).click();
+  await page.getByRole("dialog", { name: "关闭未保存编辑稿", exact: true }).getByRole("button", { name: "保存并关闭", exact: true }).click();
+  await expect(editor).toHaveCount(0);
+  const saved = await page.evaluate(() => { const text = (window as any).__maintenance.saves.at(-1).text; return { length: text.length, tail: text.slice(-4) }; });
+  expect(saved).toEqual({ length: input.length + 4, tail: "TAIL" });
+  expect(Date.now() - began).toBeLessThan(10_000);
+});
+test("failed save retains dirty text and close cancellation returns to editing", async ({ page }) => {
+  const editor = await open(page, "original\r\ntext");
+  const content = editor.getByRole("textbox", { name: "文件内容", exact: true });
+  await content.focus(); await content.press("Control+End"); await content.pressSequentially("!");
+  await editor.getByRole("button", { name: "关闭编辑稿", exact: true }).click();
+  const close = page.getByRole("dialog", { name: "关闭未保存编辑稿", exact: true });
+  await close.getByRole("button", { name: "取消关闭", exact: true }).click();
+  await expect(content).toBeEnabled(); await expect(content).toHaveValue("original\ntext!");
+  await page.evaluate(() => { (window as any).__maintenance.saveState = "failed"; });
+  await editor.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(editor).toContainText("合成保存失败，草稿保留");
+  await expect(content).toHaveValue("original\ntext!");
+});
+test("local plan cleanup works offline and retries persisted cleanup intent after refresh", async ({ page }) => {
+  await installSshMock(page);
+  await page.addInitScript(() => {
+    const previous = (window as any).__TAURI_INTERNALS__.invoke;
+    const target = { hostId: "deleted-host", label: "已移除原主机", address: "192.0.2.90", port: 22, user: "tester", sshAlias: null, configRevision: "old-config" };
+    const pending = localStorage.getItem("test.cleanupPending") === "true";
+    const summary = { id: "offline-plan", kind: "delete", target, remote: "", roots: ["/original/file"], rootCount: 1, localLabel: null, total: 1, counts: { delete: 1 }, issues: [], state: pending ? "cleanupPending" : "preview", completed: 0, uncertain: false, removable: true, cleanupPending: pending };
+    (window as any).__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
+      if (command === "sftp_maintenance_plans") {
+        if (args.planId) return { plan: summary, cursor: 0, entries: pending ? [] : [{ index: 0, path: "/original/file", action: "delete", source: null, destination: { kind: "file" }, result: { state: "pending", message: "", temporary: null } }], next: null };
+        return { plans: localStorage.getItem("test.cleanupRemoved") === "true" ? [] : [summary], issues: [], cursor: 0, next: null };
+      }
+      if (command === "sftp_maintenance_forget") {
+        if (!pending) { localStorage.setItem("test.cleanupPending", "true"); throw new Error("合成本地清理中断，容量仍保留"); }
+        localStorage.setItem("test.cleanupRemoved", "true"); return { id: args.planId, removed: true };
+      }
+      return await previous(command, args);
+    };
+  });
+  await page.goto("/");
+  for (const attempt of [0, 1]) {
+    if (attempt) await page.reload();
+    await chooseApplicationAction(page, "SFTP 文件管理");
+    const files = page.getByRole("dialog", { name: "SFTP 文件管理", exact: true });
+    await files.getByRole("button", { name: "本地维护计划", exact: true }).click();
+    await files.getByRole("button", { name: /已移除原主机.*offline-plan/u }).click();
+    const plan = page.getByRole("dialog", { name: "递归删除完整计划", exact: true });
+    await expect(plan).toContainText("已移除原主机");
+    await expect(plan.getByRole("button", { name: "确认执行已预览计划", exact: true })).toBeDisabled();
+    await plan.getByRole("button", { name: "移除本地计划材料并释放容量", exact: true }).click();
+    const confirmation = page.getByRole("dialog", { name: "移除本地维护计划", exact: true });
+    await confirmation.getByRole("button", { name: "确认移除本地计划材料", exact: true }).click();
+    if (!attempt) await expect(confirmation).toContainText("合成本地清理中断，容量仍保留");
+    else { await expect(confirmation).toHaveCount(0); await expect(files).toContainText("当前页没有可读取的本地维护计划。"); }
+    expect(await sshCalls(page, "tool_start")).toHaveLength(0);
+    expect(await sshCalls(page, "sftp_action")).toHaveLength(0);
+  }
+});
+test("mirror target extras have a separate exact preview without a connection", async ({ page }) => {
+  await installSshMock(page);
+  await page.addInitScript(() => {
+    const previous = (window as any).__TAURI_INTERNALS__.invoke;
+    const plan = { id: "mirror-plan", kind: "mirrorupload", target: { hostId: "original-host", label: "原目标", address: "192.0.2.70", port: 22, user: "tester", sshAlias: null }, remote: "/mirror", roots: [], rootCount: 0, localLabel: "E:/synthetic/source", total: 3, counts: { new: 1, extra: 2 }, issues: [], state: "preview", completed: 0, uncertain: false, removable: true, cleanupPending: false };
+    const entries = ["new.txt", "extra/file.txt", "extra"].map((path, index) => ({ index, path, action: index ? "extra" : "new", source: index ? null : { kind: "file" }, destination: index ? { kind: index === 2 ? "directory" : "file" } : null, result: { state: "pending", message: "", temporary: null } }));
+    (window as any).__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
+      if (command === "sftp_maintenance_plans") return args.planId ? { plan, cursor: 0, entries: args.extrasOnly ? entries.filter(entry => entry.action === "extra") : entries, next: null } : { plans: [plan], issues: [], cursor: 0, next: null };
+      return await previous(command, args);
+    };
+  });
+  await page.goto("/"); await chooseApplicationAction(page, "SFTP 文件管理");
+  const files = page.getByRole("dialog", { name: "SFTP 文件管理", exact: true });
+  await files.getByRole("button", { name: "本地维护计划", exact: true }).click();
+  await files.getByRole("button", { name: /mirror-plan/u }).click();
+  const plan = page.getByRole("dialog", { name: "单向镜像完整计划", exact: true });
+  await plan.getByRole("button", { name: "单独查看目标多余项清单", exact: true }).click();
+  const extras = plan.getByRole("region", { name: "目标多余项独立分页清单", exact: true });
+  await expect(extras.getByRole("listitem")).toHaveCount(2); await expect(extras).toContainText("extra/file.txt"); await expect(extras).not.toContainText("new.txt");
+  await expect(plan.getByRole("checkbox", { name: "确认本次完整计划及精确范围", exact: true })).toBeEnabled();
+  expect(await sshCalls(page, "tool_start")).toHaveLength(0);
+});
+
+test("undo and redo restore the original mixed line-ending bytes", async ({ page }) => {
+  const raw = "a\r\nb\rc";
+  const editor = await open(page, raw);
+  const content = editor.getByRole("textbox", { name: "文件内容", exact: true });
+  await content.focus();
+  await content.press("Control+Home");
+  await content.press("ArrowDown");
+  await content.press("End");
+  await content.press("Delete");
+  await expect(content).toHaveValue("a\nbc");
+  await editor.getByRole("button", { name: "撤销", exact: true }).click();
+  await expect(content).toHaveValue("a\nb\nc");
+  await editor.getByRole("button", { name: "重做", exact: true }).click();
+  await editor.getByRole("button", { name: "撤销", exact: true }).click();
+  await editor.getByRole("button", { name: "保存", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__maintenance.saves.length)).toBe(1);
+  expect(await page.evaluate(() => (window as any).__maintenance.saves[0].text)).toBe(raw);
+});
+
+test("composition replacement uses the complete DOM edit when its selection is at the composition end", async ({ page }) => {
+  const editor = await open(page, "start 你好 end");
+  const content = editor.getByRole("textbox", { name: "文件内容", exact: true });
+  await content.evaluate(element => {
+    const input = element as HTMLTextAreaElement;
+    input.focus(); input.setSelectionRange(8, 8);
+    input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    input.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, inputType: "insertCompositionText", data: "世界", isComposing: true }));
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "start 世界 end");
+    input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertCompositionText", data: "世界", isComposing: true }));
+    input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "世界" }));
+  });
+  await expect(content).toHaveValue("start 世界 end");
+  await editor.getByRole("button", { name: "保存", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__maintenance.saves.length)).toBe(1);
+  expect(await page.evaluate(() => (window as any).__maintenance.saves[0].text)).toBe("start 世界 end");
+});

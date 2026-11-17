@@ -472,7 +472,7 @@ test("reloading the workspace invalidates a save waiting for its storage lock", 
   await expect.poll(async () => (await storedWorkspace(page))?.sessions[0].fontSize).toBe(15);
 });
 
-test("reconnect validates fresh storage when a direct host has become an invalid config alias", async ({ page }) => {
+test("reconnect reads a newly saved concrete config alias and lets OpenSSH resolve it", async ({ page }) => {
   await seed(page);
   await openHost(page);
   await expect.poll(async () => (await storedWorkspace(page))?.sessions.length).toBe(1);
@@ -489,9 +489,9 @@ test("reconnect validates fresh storage when a direct host has become an invalid
     { ...host, auth: "default", sshAlias: "removed-config-alias" }, otherHost,
   ]);
   await reconnect.click();
-  await expect(page.locator(".disconnected-overlay")).toContainText("SSH config 别名已失效");
-  await expect(reconnect).toBeDisabled();
-  expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
+  await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(1);
+  expect((await sshCalls(page, "ssh_connect"))[0].args.host.sshAlias).toBe("removed-config-alias");
+  await expect(page.locator(".disconnected-overlay")).toHaveCount(0);
 });
 
 test("explicitly reread status fits a minimum-width split and replacement follows its active-pane menu", async ({ page }) => {

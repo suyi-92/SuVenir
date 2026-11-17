@@ -159,6 +159,8 @@ foreach ($project in @('config', 'libssh', 'openbsd_compat', 'win32iocompat', 's
     if ($LASTEXITCODE -ne 0) { throw "OpenSSH compilation failed. See $log" }
 }
 
+$runtimeDestination = $DestinationDirectory
+$DestinationDirectory = Join-Path $BuildDirectory 'runtime-next'
 New-Item -ItemType Directory -Path $DestinationDirectory -Force | Out-Null
 foreach ($file in @('ssh.exe', 'ssh-pkcs11-helper.exe')) {
     Copy-Item -LiteralPath (Join-Path $source "bin/x64/Release/$file") -Destination $DestinationDirectory -Force
@@ -184,7 +186,7 @@ $manifest = [ordered]@{
         version = 'OpenSSH_for_Windows_10.0p2'
         release = '10.0.0.0p2-Preview'
     }
-    modification = 'SuTerm opt-in console byte decoder in tncon.c and authentication unescaping in misc.c through the added suterm_input.h header. Client defaults in readconf.c retain Windows OpenSSH 8.6 legacy algorithm compatibility. Opt-in local TCP forwarding preserves an explicit rule across config clearing, isolates automatic ProxyJump transports, reports nonce-bound readiness, and binds exclusively on IPv4 loopback. Root-only SFTP subsystem isolation consumes a private mode before config and recursively isolates automatic ProxyJump transports.'
+    modification = 'Root-only versioned capability/attempt/sequence status and effective-config reports use a non-inheritable private pipe; auth and accepted session requests are separate. Remote/dynamic forwarding uses v2 readiness with confirmed allocated remote ports. Windows ControlMaster is explicitly rejected. SuTerm opt-in console byte decoder in tncon.c and authentication unescaping in misc.c through the added suterm_input.h header. Client defaults in readconf.c retain Windows OpenSSH 8.6 legacy algorithm compatibility. Opt-in local TCP forwarding preserves an explicit rule across config clearing, isolates automatic ProxyJump transports, reports nonce-bound readiness, and binds exclusively on IPv4 loopback. Root-only SFTP subsystem isolation consumes a private mode before config and recursively isolates automatic ProxyJump transports.'
     protocol = [ordered]@{
         version = 1
         encoding = 'UTF-8 private-use Unicode pairs'
@@ -195,11 +197,19 @@ $manifest = [ordered]@{
         byteRange = 'U+E100 followed by U+E000 through U+E0FF'
         invalidPair = 'Preserve both Unicode characters'
     }
-    forwardingProtocol = [ordered]@{
+    statusProtocol = [ordered]@{
         version = 1
+        endpoint = 'SUTERM_REPORT_PIPE / private non-inheritable Windows named pipe, root PID verified'
+        authority = 'SUTERM_REPORT_CAP + SUTERM_REPORT_ATTEMPT consumed from CRT and Win32 before user config'
+        records = 'version/auth/ready/end/config/config-end with strictly increasing sequence and hex UTF-8 payload'
+        ready = 'SSH channel success for shell/exec/subsystem; SessionType none reports authenticated transport readiness'
+        multiplexing = 'Windows upstream unsupported; explicit config and connection capability feedback'
+    }
+    forwardingProtocol = [ordered]@{
+        version = 2
         environment = 'SUTERM_FORWARD_NONCE (64 lowercase hex characters, consumed before config)'
         transportOption = '-Z (automatic ProxyJump only; no rule or nonce inheritance)'
-        ready = 'stdout: SUTERM_FORWARD_READY<TAB>1<TAB>nonce<TAB>127.0.0.1<TAB>localPort<TAB>target<TAB>targetPort<LF>'
+        ready = 'stdout: SUTERM_FORWARD_READY<TAB>2<TAB>nonce<TAB>local|remote|dynamic<TAB>127.0.0.1<TAB>actualListenPort<TAB>target-or--<TAB>targetPort-or-0<LF>; remote waits for server confirmation'
         listener = 'AF_INET / 127.0.0.1 / SO_EXCLUSIVEADDRUSE / runtime TCP port reservation with a separate unbound owner'
     }
     sftpProtocol = [ordered]@{
@@ -231,4 +241,12 @@ $manifest = [ordered]@{
 [System.IO.File]::WriteAllText((Join-Path $DestinationDirectory 'manifest.json'), ($manifest | ConvertTo-Json -Depth 8) + "`n", [System.Text.UTF8Encoding]::new($false))
 & (Join-Path $DestinationDirectory 'ssh.exe') -V
 if ($LASTEXITCODE -ne 0) { throw 'The built OpenSSH executable failed its version check.' }
-Write-Host "Built SuTerm OpenSSH byte-input runtime in $DestinationDirectory"
+New-Item -ItemType Directory -Path $runtimeDestination -Force | Out-Null
+foreach ($file in $files) {
+    Copy-Item -LiteralPath (Join-Path $DestinationDirectory $file.name) -Destination $runtimeDestination -Force
+    if ((Get-FileHash -LiteralPath (Join-Path $runtimeDestination $file.name) -Algorithm SHA256).Hash.ToLowerInvariant() -ne $file.sha256) {
+        throw "Pinned runtime publication hash mismatch for $($file.name)"
+    }
+}
+Copy-Item -LiteralPath (Join-Path $DestinationDirectory 'manifest.json') -Destination $runtimeDestination -Force
+Write-Host "Built SuTerm OpenSSH byte-input runtime in $runtimeDestination"

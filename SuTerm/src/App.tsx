@@ -1,4 +1,9 @@
 import { NativeClipboardCopy } from "./native-view-protocol";
+import { ApplicationLifecycle } from "./ApplicationLifecycle";
+import { SshConfigPreview } from "./SshConfigPreview";
+import { SessionRecovery } from "./SessionRecovery";
+import { managedSessionFor, readRecoveryStorage, saveRecoveryRecords, targetMatchesRecord,
+  type ManagedSession, type RecoveryLayout, type RecoveryRecord } from "./session-recovery";
 import { flushSync } from "react-dom";
 import { useCallback,useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent } from "react";
 import {
@@ -40,6 +45,7 @@ import { LinuxMonitorManager } from "./linux-monitor-runtime";
 import { LinuxHostMonitor } from "./LinuxHostMonitor";
 import { PortForwardManager } from "./port-forwarding";
 import { PortForwarding } from "./PortForwarding";
+import { forwardStorageKey, readForwardStorage } from "./port-forward-storage";
 import { SftpFilesManager } from "./sftp-files";
 import { SftpFiles } from "./SftpFiles";
 import { NativeDialog as Dialog, NativeWindowsProvider, useNativeWindows } from "./native-windows";
@@ -122,6 +128,9 @@ const statusLabels: Record<SshStatus, string> = {
   disconnected: "已断开",
   error: "连接失败",
 };
+function sessionStatusLabel(session: SessionSnapshot): string {
+  return session.status === "running" && session.phase === "authenticated" ? "已认证，等待会话" : statusLabels[session.status];
+}
 const snippets = [
   { name: "查看目录", command: "ls -la", description: "列出当前目录文件" },
   { name: "系统信息", command: "uname -a", description: "查看系统与内核" },
@@ -151,17 +160,22 @@ function Workbench() {
   const [monitorManager] = useState(() => new LinuxMonitorManager(toolManager));
   const [monitorOpen, setMonitorOpen] = useState(false);
   const [forwardManager] = useState(() => new PortForwardManager(toolManager));
+  const forwardConfigured = useRef(false);
   const [forwardOpen, setForwardOpen] = useState(false);
   const forwardAttempts = useSyncExternalStore(forwardManager.subscribe, forwardManager.getSnapshot);
   const [sftpManager] = useState(() => new SftpFilesManager(toolManager));
   const [sftpOpen, setSftpOpen] = useState(false);
+  const [recoveryOpen, setRecoveryOpen] = useState(false);
+  const [configPreviewOpen, setConfigPreviewOpen] = useState(false);
+  const [configPreviewHost, setConfigPreviewHost] = useState<Host | null>(null);
+  const [configPreviewFromDraft, setConfigPreviewFromDraft] = useState(false);
   const sftpConnections = useSyncExternalStore(sftpManager.subscribe, sftpManager.getSnapshot);
   const [toolCheckOpen, setToolCheckOpen] = useState(false);
   const allToolJobs=useSyncExternalStore(toolManager.subscribe,toolManager.getSnapshot);
   const authenticationHead=allToolJobs.flatMap(job=>job.prompts.map(prompt=>({job,prompt}))).sort((a,b)=>a.prompt.order-b.prompt.order)[0];
   const delegatedSftpAuthentication=nativeWindows.desktop&&authenticationHead?.job.owner==='sftp';
-  const monitorState=useSyncExternalStore(monitorManager.subscribe,monitorManager.getSnapshot);
-  const records=toolRecords(allToolJobs,sftpConnections,forwardAttempts,monitorState);
+  const monitorStates=useSyncExternalStore(monitorManager.subscribe,monitorManager.getAllSnapshot);
+  const records=toolRecords(allToolJobs,sftpConnections,forwardAttempts,monitorStates);
   const [hubOpen,setHubOpen]=useState(false),[hubError,setHubError]=useState('');
   const hubTrigger=useRef<HTMLButtonElement>(null),hubDialog=useRef<DialogHandle>(null),requestSerial=useRef(0);
   const bindHub=useCallback((handle:DialogHandle|null)=>{hubDialog.current=handle;if(handle)handle.activate({returnFocus:hubTrigger.current,fallbackFocus:hubTrigger.current});},[]);
@@ -172,12 +186,12 @@ function Workbench() {
   function openTool(kind:ToolKind,target:ToolTarget={},entry:HTMLElement|null=hubTrigger.current,fromHub=false){
     const reject=(message:string)=>{setHubError(message);if(!fromHub)toast(message);};
     if(modalToolBlocked){reject('请先完成工具认证或文件确认，再重新打开工具。');return;}
-    const liveRecords=toolRecords(toolManager.getSnapshot(),sftpManager.getSnapshot(),forwardManager.getSnapshot(),monitorManager.getSnapshot());
+    const liveRecords=toolRecords(toolManager.getSnapshot(),sftpManager.getSnapshot(),forwardManager.getSnapshot(),monitorManager.getAllSnapshot());
     if(target.jobId){
       if(!liveRecords.some(record=>record.kind===kind&&record.jobId===target.jobId&&record.hostId===target.hostId&&record.ruleId===target.ruleId)){reject('此工具记录已释放或被替换，请查看最新记录。');return;}
     }else if(target.hostId&&!hosts.some(host=>host.id===target.hostId)){
       // Ended monitor snapshots can be inspected even after their host is removed.
-      if(!(fromHub&&kind==='monitor'&&monitorState.host?.id===target.hostId)){reject('此主机已失效，请重新选择主机。');return;}
+      if(!(fromHub&&kind==='monitor'&&monitorStates.some(state=>state.host?.id===target.hostId))){reject('此主机已失效，请重新选择主机。');return;}
     }
     setHubError('');
     setToolRequests(current=>({...current,[kind]:{...target,serial:++requestSerial.current,fromHub,returnFocus:entry,fallbackFocus:hubTrigger.current}}));
@@ -284,6 +298,27 @@ function Workbench() {
   const configHosts = sshEnvironment?.hosts ?? [];
   const discoveredHosts = mergeConfigHosts([], configHosts);
   const hosts = mergeConfigHosts(hostStorage.hosts, configHosts);
+  const hostConfiguration = JSON.stringify(hosts);
+  useEffect(() => {
+    const configure = () => {
+      let commonKeyPath: string | null = null;
+      try { commonKeyPath = localStorage.getItem(commonKeyStorageKey)?.trim() || null; } catch { /* Managers report unavailable keys at their action entry. */ }
+      monitorManager.configureHosts(hosts, commonKeyPath, sshEnvironment?.configRevision ?? sshEnvironment?.configPath ?? "");
+      sftpManager.configureConfigRevision(sshEnvironment?.configRevision);
+      if (!configReady || sshScanning) return;
+      const stored = readForwardStorage();
+      if (stored.status !== "ready") {
+        if (forwardConfigured.current) forwardManager.configure({ rules: [], hosts, commonKeyPath, hostMessage: id => missingHostMessage(id), enabled: false });
+        return;
+      }
+      forwardManager.configure({ rules: stored.rules, hosts, commonKeyPath, hostMessage: id => missingHostMessage(id), configRevision: sshEnvironment?.configRevision, enabled: isDesktop() });
+      forwardConfigured.current = true;
+    };
+    configure();
+    const storage = (event: StorageEvent) => { if (event.key === null || event.key === forwardStorageKey || event.key === commonKeyStorageKey) configure(); };
+    window.addEventListener("storage", storage);
+    return () => window.removeEventListener("storage", storage);
+  }, [hostConfiguration, configReady, sshScanning, sshError, sshSaving, sshEnvironment, monitorManager, forwardManager]);
   const savedIds = new Set(hostStorage.hosts.map(host => host.id));
   const panes = workspacePanes(workspace);
   const sessions: Session[] = panes.flatMap(pane => {
@@ -300,6 +335,20 @@ function Workbench() {
   const active = sessions.find((session) => session.id === activeId) ?? null;
   const terminalColorScheme = resolveTerminalColorScheme(terminalSettings.colorScheme, theme);
   const workspaceDocument = createWorkspaceDocument(workspace, sessionSnapshots, recentHostIds, terminalSettings, { connectionsOpen, commandsOpen });
+  const recoveryLayout: RecoveryLayout = { workspace, sessions: workspaceDocument.sessions,
+    managed: sessionSnapshots.filter(session => session.recoveryRecordId).map(session => ({ sessionId: session.sessionId, recordId: session.recoveryRecordId! })) };
+  const recoveryLayoutKey = JSON.stringify(recoveryLayout);
+  useEffect(() => {
+    if (!recoveryLayout.managed?.length) return;
+    const timer = setTimeout(() => {
+      const stored = readRecoveryStorage();
+      if (stored.status !== "ready") return;
+      const recordIds = new Set(recoveryLayout.managed!.map(item => item.recordId));
+      const records = stored.records.map(record => recordIds.has(record.id) ? { ...record, layout: recoveryLayout } : record);
+      if (JSON.stringify(records) !== JSON.stringify(stored.records)) void saveRecoveryRecords(records, stored.raw).then(result => { if (!result.ok) setConnectionError(result.message); });
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [recoveryLayoutKey]);
   const workspaceStorage = useWorkspaceStorage(initialWorkspaceStorage, workspaceDocument, true);
   const pasteSession = sessions.find(session => session.id === pasteDraft?.sessionId);
   const pasteAvailable = Boolean(pasteDraft && pasteSession?.attempt === pasteDraft.attempt && pasteSession.enabled
@@ -360,11 +409,16 @@ function Workbench() {
 
   function restoreWorkspaceSessions(snapshot: WorkspaceStorageSnapshot) {
     const currentHosts = mergeConfigHosts(readHostStorage().hosts, configHosts);
+    const recoveryRecords = readRecoveryStorage().records;
     for (const saved of snapshot.document.sessions) {
       const host = currentHosts.find(item => item.id === saved.hostId) ?? {
         id: saved.hostId, name: saved.hostName, address: "", user: "", port: 22, group: "待恢复", note: "",
       };
-      sessionManager.restore(saved.sessionId, host, { ...snapshot.document.terminalSettings, fontSize: saved.fontSize }, snapshot.document.terminalSettings.fontSize);
+      const mapping = recoveryRecords.flatMap(record => record.layout?.managed ?? []).find(item => item.sessionId === saved.sessionId);
+      const record = mapping && recoveryRecords.find(item => item.id === mapping.recordId);
+      const recovery = mapping ? { managedSession: { action: "attach" as const, sessionId: record?.sessionId ?? "missing-record",
+        ...(record?.tmuxIdentity ? { identity: record.tmuxIdentity } : {}) }, recordId: mapping.recordId, expectedConfigRevision: record?.target.configRevision } : undefined;
+      sessionManager.restore(saved.sessionId, host, { ...snapshot.document.terminalSettings, fontSize: saved.fontSize }, snapshot.document.terminalSettings.fontSize, recovery);
     }
   }
 
@@ -378,7 +432,6 @@ function Workbench() {
     if (host.sshAlias && (host.auth ?? "default") === "default" && isDesktop()) {
       if (!configReady || sshScanning) return "正在检测 SSH config…";
       if (sshError) return "无法检测 SSH config，请重新检测或更换主机。";
-      if (sshEnvironment?.configComplete === true && !configHosts.some(item => item.alias === host.sshAlias)) return "SSH config 别名已失效，请更换主机或修复 config。";
     }
     return "";
   }
@@ -483,7 +536,7 @@ function Workbench() {
       count: tabPanes.length,
       status: current.status,
       restored: current.attempt < 0,
-      statusLabel: current.attempt < 0 ? "等待连接" : statusLabels[current.status],
+      statusLabel: current.attempt < 0 ? "等待连接" : sessionStatusLabel(current),
     }];
   });
 
@@ -718,7 +771,7 @@ function Workbench() {
     return number;
   }
 
-  function openSession(host: Host, key: string | null): string | null {
+  function openSession(host: Host, key: string | null, recovery?: { managedSession: ManagedSession; recordId: string; expectedConfigRevision?: string }): string | null {
     const sessionId = crypto.randomUUID();
     const pane = {
       id: crypto.randomUUID(),
@@ -731,10 +784,67 @@ function Workbench() {
       setConnectionError(workspaceCapacityMessage);
       return null;
     }
-    sessionManager.open(sessionId, host, key, terminalSettings);
+    sessionManager.open(sessionId, host, key, terminalSettings, terminalSettings.fontSize, recovery);
     recordRecent(host.id);
     setWorkspace(next);
     return sessionId;
+  }
+
+  function attachRecovery(record: RecoveryRecord, action: ManagedSession["action"]) {
+    const host = latestHost(record.target.hostId);
+    if (!host || !targetMatchesRecord(record, host, sshEnvironment?.configRevision)) throw new Error("恢复记录的原主机、地址、账户、端口或别名已变化，请先核实原目标。");
+    const key = connectionKey(host);
+    if (key === undefined) throw new Error("请先配置此主机的认证方式。");
+    const recovery = { managedSession: managedSessionFor(record, action), recordId: record.id, expectedConfigRevision: record.target.configRevision };
+    const existing = sessionManager.getSnapshot().find(session => session.recoveryRecordId === record.id);
+    if (existing) {
+      const runtime = sessionManager.get(existing.sessionId)!;
+      if (!isSessionActive(existing.status) && existing.status !== "connecting") {
+        runtime.configureRecovery({ ...recovery.managedSession, action: "attach" }, record.id, record.target.configRevision);
+        runtime.reconnect(host, key);
+      }
+      selectSession(existing.sessionId);
+      return;
+    }
+    if (!workspace.tabs.length && record.layout?.managed?.some(item => item.recordId === record.id)) {
+      const layout = record.layout;
+      const stored = readRecoveryStorage();
+      const ids = new Map(layout.sessions.map(saved => [saved.sessionId, crypto.randomUUID()]));
+      const paneIds = new Map(workspacePanes(layout.workspace).map(pane => [pane.id, crypto.randomUUID()]));
+      const tabIds = new Map(layout.workspace.tabs.map(tab => [tab.id, crypto.randomUUID()]));
+      const remap = (node: Workspace["tabs"][number]["root"]): Workspace["tabs"][number]["root"] => node.type === "pane"
+        ? { type: "pane", pane: { ...node.pane, id: paneIds.get(node.pane.id)!, sessionId: ids.get(node.pane.sessionId)! } }
+        : { ...node, id: crypto.randomUUID(), children: [remap(node.children[0]), remap(node.children[1])] };
+      const tabs = layout.workspace.tabs.map(tab => ({ ...tab, id: tabIds.get(tab.id)!, root: remap(tab.root), activePaneId: paneIds.get(tab.activePaneId)! }));
+      let selectedId: string | null = null;
+      for (const saved of layout.sessions) {
+        const sessionId = ids.get(saved.sessionId)!;
+        const mapping = layout.managed?.find(item => item.sessionId === saved.sessionId);
+        const savedRecord = mapping && stored.records.find(item => item.id === mapping.recordId);
+        const savedRecovery = mapping ? { managedSession: {
+          action: "attach" as const, sessionId: savedRecord?.sessionId ?? "missing-record",
+          ...(savedRecord?.tmuxIdentity ? { identity: savedRecord.tmuxIdentity } : {}),
+        }, recordId: mapping.recordId, expectedConfigRevision: savedRecord?.target.configRevision } : undefined;
+        const savedHost = hosts.find(item => item.id === saved.hostId);
+        if (!savedHost) {
+          const fallback = { ...host, id: saved.hostId, name: saved.hostName };
+          sessionManager.restore(sessionId, fallback, { ...terminalSettings, fontSize: saved.fontSize }, terminalSettings.fontSize, savedRecovery);
+          continue;
+        }
+        if (savedRecord?.id === record.id && savedRecovery && !selectedId) {
+          sessionManager.open(sessionId, host, key, { ...terminalSettings, fontSize: saved.fontSize }, terminalSettings.fontSize, recovery);
+          selectedId = sessionId;
+        } else sessionManager.restore(sessionId, savedHost, { ...terminalSettings, fontSize: saved.fontSize }, terminalSettings.fontSize, savedRecovery);
+      }
+      const first = tabs[0];
+      let next: Workspace = { tabs, activeTabId: tabIds.get(layout.workspace.activeTabId ?? "") ?? first?.id ?? null };
+      if (selectedId) next = selectWorkspaceSession(next, selectedId);
+      setWorkspace(next);
+      if (selectedId) { recordRecent(host.id); focusSession(selectedId); return; }
+    }
+    const id = openSession(host, key, recovery);
+    if (!id) throw new Error(workspaceCapacityMessage);
+    focusSession(id);
   }
 
   function focusSession(id: string) {
@@ -970,7 +1080,9 @@ function Workbench() {
     event.preventDefault();
     if (savingRef.current) return;
     const port = Number(draft.port);
-    if (!draft.name.trim() || !draft.address.trim() || !draft.user.trim()) {
+    const usesConfig = draft.auth === "default" && Boolean(draft.sshAlias?.trim());
+    const address = draft.address.trim() || (usesConfig ? draft.sshAlias!.trim() : "");
+    if (!draft.name.trim() || !address || !draft.user.trim()) {
       setFormError("请填写名称、主机地址和用户名。");
       return;
     }
@@ -983,7 +1095,6 @@ function Workbench() {
       setFormError("端口请输入 1 到 65535 之间的整数。");
       return;
     }
-    const usesConfig = draft.auth === "default" && Boolean(draft.sshAlias);
     if (!usesConfig && (
       /\s|[\u0000-\u001f\u007f]/u.test(draft.address + draft.user) ||
       draft.address.startsWith("-") ||
@@ -1004,7 +1115,7 @@ function Workbench() {
       ...draft,
       id: draft.id || crypto.randomUUID(),
       name: draft.name.trim(),
-      address: draft.address.trim(),
+      address,
       user: draft.user.trim(),
       note: draft.note.trim(),
       keyPath: draft.auth === "dedicated" ? draft.keyPath.trim() : undefined,
@@ -1163,6 +1274,13 @@ function Workbench() {
     if (!host) return;
     const key = connectionKey(host);
     if (key === undefined) return;
+    if (session.recoveryRecordId) {
+      const stored = readRecoveryStorage();
+      const record = stored.records.find(item => item.id === session.recoveryRecordId);
+      if (!record || !targetMatchesRecord(record, host, sshEnvironment?.configRevision)) { setConnectionError("此恢复记录的原目标已变化，请从终端恢复入口核实后重新附着。"); return; }
+      try { sessionManager.get(session.id)?.configureRecovery(managedSessionFor(record), record.id, record.target.configRevision); }
+      catch (error) { setConnectionError(String(error)); return; }
+    }
     sessionManager.reconnect(session.id, host, key);
     recordRecent(host.id);
     if (focusTerminal) selectSession(session.id);
@@ -1375,6 +1493,7 @@ function Workbench() {
           />
         </div>
         <div className="workspace-topbar-actions">
+          <Button size="sm" onClick={() => setRecoveryOpen(true)} disabled={modalToolBlocked}>终端恢复</Button>
           <Tooltip content={delegatedSftpAuthentication?'SFTP 等待认证 · 打开独立认证窗口':`工具与后台 · ${records.filter(record=>record.active).length} 项活动工具 · ${records.filter(record=>record.attention).length} 项需关注工具`} side="bottom"><Button ref={hubTrigger} size="sm" icon="folder" disabled={modalToolBlocked&&!delegatedSftpAuthentication} aria-label="工具与后台" aria-describedby="tool-background-description" aria-expanded={hubOpen} onClick={()=>{setHubError('');if(delegatedSftpAuthentication){void nativeWindows.show('auth');return;}if(hubOpen)hubDialog.current?.activate({returnFocus:hubTrigger.current,fallbackFocus:hubTrigger.current});else setHubOpen(true);}}>工具与后台{delegatedSftpAuthentication?' · 待认证':records.some(record=>record.active||record.attention)?` · ${records.filter(record=>record.active).length}/${records.filter(record=>record.attention).length}`:''}</Button></Tooltip>
           <span id="tool-background-description" className="tool-workflow-description">{records.filter(record=>record.active).length} 项活动工具，{records.filter(record=>record.attention).length} 项需关注工具。{delegatedSftpAuthentication?'SFTP 正在独立认证窗口等待响应；此入口找回该认证窗口。':modalToolBlocked?'请先完成工具认证或文件确认。':''}</span>
           <Tooltip content={theme === "dark" ? "切换浅色模式" : "切换深色模式"} side="bottom">
@@ -1386,6 +1505,8 @@ function Workbench() {
             items={[
               { id: "terminal", label: "终端设置", icon: "sliders", onSelect: openTerminalSettings },
               { id: "ssh", label: "SSH 设置", icon: "link", onSelect: openSshSettings },
+              { id: "config-preview", label: "SSH 有效配置", onSelect: () => { setConfigPreviewFromDraft(false); setConfigPreviewHost(active?.host ?? hosts[0] ?? null); setConfigPreviewOpen(true); } },
+              { id: "session-recovery", label: "终端现场恢复", onSelect: () => setRecoveryOpen(true) },
               { id: "help", label: "使用帮助", icon: "info", onSelect: () => setHelpOpen(true) },
             ]}
           />
@@ -1501,7 +1622,7 @@ function Workbench() {
                         const visible = Boolean(position);
                         const disconnected = session.status === "disconnected" || session.status === "error";
                         const restored = session.attempt < 0;
-                        const connectionStatus = restored ? "等待连接" : statusLabels[session.status];
+                        const connectionStatus = restored ? "等待连接" : sessionStatusLabel(session);
                         const connectionDescription = disconnected
                           ? missingHostMessage(session.host.id) || (restored ? "工作区已恢复" : session.message || "输出已保留")
                           : `${session.host.user}@${session.host.address}:${session.host.port}`;
@@ -1666,6 +1787,17 @@ function Workbench() {
           return missingHostMessage(id);
         }} onScan={() => void scanSshEnvironment()} />
       <ToolAuthenticationQueue manager={toolManager} />
+      <ApplicationLifecycle documents={sftpManager.editorDocuments} flushHistory={async () => { monitorManager.stopAll(); await monitorManager.flushHistory(); }} />
+      <SessionRecovery open={recoveryOpen} onOpenChange={setRecoveryOpen} hosts={hosts} tools={toolManager}
+        hostMessage={id => missingHostMessage(id)} onAttach={attachRecovery}
+        activeSessionIds={sessionSnapshots.filter(session => (isSessionActive(session.status) || session.status === "connecting") && session.managedSession).map(session => session.managedSession!.sessionId)}
+        activeRecordIds={sessionSnapshots.filter(session => (isSessionActive(session.status) || session.status === "connecting") && session.recoveryRecordId).map(session => session.recoveryRecordId!)}
+        onDetach={record => { for (const session of sessionManager.getSnapshot()) if (session.recoveryRecordId === record.id) sessionManager.disconnect(session.sessionId); }}
+        captureLayout={() => recoveryLayout} blocked={modalToolBlocked} configRevision={sshEnvironment?.configRevision} />
+      <SshConfigPreview open={configPreviewOpen} onOpenChange={open => { setConfigPreviewOpen(open); if (!open && configPreviewFromDraft) setHostDialog(true); }} host={configPreviewFromDraft ? {
+        ...draft, id: draft.id || "draft-preview", port: Number(draft.port), name: draft.name || draft.sshAlias || draft.address,
+      } : configPreviewHost} commonKeyPath={(() => { try { return localStorage.getItem(commonKeyStorageKey)?.trim() || null; } catch { return null; } })()}
+        hosts={configPreviewFromDraft ? undefined : hosts} onSelectHost={id => setConfigPreviewHost(hosts.find(host => host.id === id) ?? null)} />
       <PaneDockingPreview
         preview={paneDocking.preview}
         accent={terminalThemes[terminalColorScheme].cursor}
@@ -1756,10 +1888,11 @@ function Workbench() {
                 <p>{detailsSession.host.note || "自定义主机"}</p>
               </div>
               <Badge tone={isSessionActive(detailsSession.status) ? "positive" : "neutral"}>
-                {statusLabels[detailsSession.status]}
+                {sessionStatusLabel(detailsSession)}
               </Badge>
             </div>
             <dl className="connection-details">
+              <div><dt>终端模式</dt><dd>{detailsSession.managedSession ? `tmux 托管 · ${detailsSession.managedSession.sessionId}` : "普通 SSH 终端"}</dd></div>
               {detailsSession.host.sshAlias && (detailsSession.host.auth ?? "default") === "default" && (
                 <div>
                   <dt>config 别名</dt>
@@ -1878,6 +2011,11 @@ function Workbench() {
                 setDraft({ ...draft, name: event.target.value })
               }
             />
+            {draft.auth === "default" && <TextField label="SSH config 别名（可选）" value={draft.sshAlias ?? ""}
+              placeholder="输入实际连接名称，例如 worker-17" maxLength={253}
+              onChange={event => setDraft({ ...draft, sshAlias: event.target.value || undefined,
+                address: !draft.address || draft.address === draft.sshAlias ? event.target.value : draft.address })} />}
+            <Button variant="secondary" onClick={() => { setConfigPreviewFromDraft(true); setHostDialog(false); setConfigPreviewOpen(true); }}>解析当前连接的有效配置</Button>
             <div className="host-form-address">
               <TextField
                 label="主机地址"

@@ -1,4 +1,4 @@
-use crate::port_forward::{ForwardSpec, ReadyParser};
+use crate::port_forward::{ForwardReady, ForwardSpec, ReadyParser};
 use crate::ssh::{self, SshHost};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
@@ -12,7 +12,7 @@ use tauri::{ipc::Channel, State};
 
 #[cfg(windows)]
 #[path = "tool_process.rs"]
-mod process;
+pub(crate) mod process;
 
 #[cfg(windows)]
 pub(crate) fn new_capability() -> std::io::Result<String> { process::capability() }
@@ -37,7 +37,7 @@ pub enum ToolEvent {
     Started {
         pid: u32,
     },
-    Ready {},
+    Ready { #[serde(flatten)] forward: Option<ForwardReady> },
     Output {
         stream: String,
         data: Vec<u8>,
@@ -65,6 +65,8 @@ pub struct ToolRequest {
     pub host: SshHost,
     pub common_key_path: Option<String>,
     #[serde(default)]
+    pub expected_config_revision: Option<String>,
+    #[serde(default)]
     pub forward: Option<ForwardSpec>,
     #[serde(default)]
     pub command: String,
@@ -85,6 +87,7 @@ struct Registry {
     jobs: HashMap<String, Arc<Job>>,
     sftp_completed: VecDeque<(String, Arc<crate::sftp_files::Control>)>,
     in_flight: usize,
+    external_count: usize,
     shutting_down: bool,
 }
 
@@ -93,6 +96,16 @@ pub struct ToolJobs {
     registry: Arc<Mutex<Registry>>,
     completion: Arc<Condvar>,
     journal: Arc<Mutex<Result<Arc<crate::sftp_journal::Store>,String>>>,
+}
+pub(crate) struct AuxiliaryReservation { owner: ToolJobs }
+impl Drop for AuxiliaryReservation {
+    fn drop(&mut self) {
+        if let Ok(mut registry) = self.owner.registry.lock() {
+            registry.external_count = registry.external_count.saturating_sub(1);
+            registry.in_flight = registry.in_flight.saturating_sub(1);
+            self.owner.completion.notify_all();
+        }
+    }
 }
 impl Default for ToolJobs {
     fn default()->Self { Self { registry:Default::default(),completion:Default::default(),journal:Arc::new(Mutex::new({
@@ -167,7 +180,7 @@ impl Job {
             deadline.is_some_and(|at| Instant::now() >= at)
         })
     }
-    fn forward_ready(&self) {
+    fn forward_ready(&self, forward: ForwardReady) {
         if self.cancelled() {
             return;
         }
@@ -176,7 +189,7 @@ impl Job {
                 drop(deadline);
                 self.cancel(
                     EndReason::TimedOut,
-                    "等待本地监听已超时（含认证等待，最多 60 秒）",
+                    "等待转发就绪已超时（含认证等待，最多 60 秒）",
                 );
                 return;
             }
@@ -186,7 +199,7 @@ impl Job {
             return;
         }
         if !self.cancelled() && !self.ready.swap(true, Ordering::AcqRel) {
-            self.emit(ToolEvent::Ready {});
+            self.emit(ToolEvent::Ready { forward: Some(forward) });
         }
     }
     pub(crate) fn emit(&self, event: ToolEvent) -> bool {
@@ -302,6 +315,14 @@ impl ToolJobs {
     pub fn start(&self, request: ToolRequest, sink: EventSink) -> Result<(), String> {
         self.start_internal(request, sink, None)
     }
+    pub(crate) fn reserve_auxiliary(&self) -> Result<AuxiliaryReservation, String> {
+        let mut registry = self.registry.lock().map_err(|_| "工具状态不可用")?;
+        if registry.shutting_down { return Err("SuTerm 正在退出".into()); }
+        if registry.jobs.len() + registry.external_count >= 16 { return Err("工具作业数量已达到上限".into()); }
+        registry.external_count += 1;
+        registry.in_flight += 1;
+        Ok(AuxiliaryReservation { owner: self.clone() })
+    }
 
     pub(crate) fn start_internal(
         &self,
@@ -342,10 +363,10 @@ impl ToolJobs {
         if registry.jobs.contains_key(&request.job_id) {
             return Err("工具作业标识已在使用".into());
         }
-        if registry.jobs.len() >= 16 {
+        if registry.jobs.len() + registry.external_count >= 16 {
             return Err("工具作业数量已达到上限".into());
         }
-        let local_port = request.forward.as_ref().map(|spec| spec.local_port);
+        let local_port = request.forward.as_ref().and_then(ForwardSpec::reserves_local_port);
         if local_port.is_some()
             && registry
                 .jobs
@@ -356,7 +377,7 @@ impl ToolJobs {
         }
         let job = Arc::new(Job {
             sink,
-            deadline: Mutex::new(if local_port.is_some() || request.sftp {
+            deadline: Mutex::new(if request.forward.is_some() || request.sftp {
                 Some(Instant::now() + Duration::from_secs(60))
             } else {
                 request
@@ -374,7 +395,7 @@ impl ToolJobs {
             sftp: request.sftp.then(|| Arc::new(crate::sftp_files::Control::default())),
         });
         if let Some(control)=&job.sftp {
-            let target=crate::sftp_journal::Target{host_id:request.sftp_target.as_ref().map(|t|t.host_id.clone()),label:request.sftp_target.as_ref().map(|t|t.label.clone()).unwrap_or_else(||request.host.ssh_alias.clone().unwrap_or_else(||request.host.address.clone())),address:request.host.address.clone(),port:request.host.port,user:request.host.user.clone(),ssh_alias:request.host.ssh_alias.clone()};
+            let target=crate::sftp_journal::Target{host_id:request.sftp_target.as_ref().map(|t|t.host_id.clone()),config_revision:request.expected_config_revision.clone(),label:request.sftp_target.as_ref().map(|t|t.label.clone()).unwrap_or_else(||request.host.ssh_alias.clone().unwrap_or_else(||request.host.address.clone())),address:request.host.address.clone(),port:request.host.port,user:request.host.user.clone(),ssh_alias:request.host.ssh_alias.clone()};
             control.configure_journal(self.journal().and_then(|store|crate::sftp_journal::Context::new(store,request.job_id.clone(),target)));
         }
         registry.jobs.insert(request.job_id.clone(), job.clone());
@@ -708,7 +729,7 @@ fn run_job(
             "-N".into(),
             "-o".into(),
             "SessionType=none".into(),
-            "-L".into(),
+            spec.kind.flag().into(),
             spec.argument().into(),
             "-o".into(),
             "ExitOnForwardFailure=yes".into(),
@@ -779,6 +800,7 @@ fn run_job(
                 && !name.eq_ignore_ascii_case("PATH")
                 && !name.to_ascii_uppercase().starts_with("SUTERM_ASKPASS_")
                 && !name.to_ascii_uppercase().starts_with("SUTERM_FORWARD_")
+                && !name.to_ascii_uppercase().starts_with("SUTERM_REPORT_")
                 && !name.eq_ignore_ascii_case("SUTERM_SFTP_MODE")
         })
         .collect();
@@ -810,6 +832,7 @@ fn run_job(
         job.cancel(EndReason::TimedOut, "工具作业已超时");
         return Ok(None);
     }
+    if identity.is_none() { ssh::check_config_revision(request.expected_config_revision.as_deref())?; }
     let (child, input, stdout, stderr) = if request.sftp {
         let (child, input, stdout, stderr) = process::NativeProcess::spawn_duplex(&binary, &arguments, &environment)
             .map_err(|error| format!("无法启动 SFTP OpenSSH：{error}"))?;
@@ -866,8 +889,8 @@ fn run_job(
                             Ok(length) => {
                                 if let Some(parser) = &mut ready_parser {
                                     match parser.feed(&buffer[..length]) {
-                                        Ok(true) => output_job.forward_ready(),
-                                        Ok(false) => {}
+                                        Ok(Some(ready)) => output_job.forward_ready(ready),
+                                        Ok(None) => {}
                                         Err(message) => {
                                             output_job.cancel(EndReason::Failed, &message)
                                         }
@@ -1007,7 +1030,7 @@ mod tests {
         let jobs=ToolJobs::default(); let job=metadata_job(Arc::new(|_|true));
         { let mut registry=jobs.registry.lock().unwrap(); for index in 0..16 { registry.jobs.insert(format!("held-{index}"),job.clone()); } }
         let host=serde_json::from_value(serde_json::json!({"address":"127.0.0.1","port":22,"user":"fixture","auth":"default"})).unwrap();
-        let request=ToolRequest{job_id:"seventeenth".into(),host,common_key_path:None,forward:None,command:String::new(),timeout_ms:None,output_budget:4096,sftp:true,sftp_target:None};
+        let request=ToolRequest{job_id:"seventeenth".into(),host,common_key_path:None,forward:None,command:String::new(),timeout_ms:None,output_budget:4096,sftp:true,sftp_target:None,expected_config_revision:None};
         assert_eq!(jobs.start(request,Arc::new(|_|true)).unwrap_err(),"工具作业数量已达到上限");
     }
 
@@ -1095,6 +1118,7 @@ mod tests {
                 job_id: id.clone(),
                 host: case.request.host.clone(),
                 common_key_path: case.request.common_key_path.clone(),
+                expected_config_revision: case.request.expected_config_revision.clone(),
                 forward: case.request.forward.clone(),
                 command: case.request.command.clone(),
                 timeout_ms: case.request.timeout_ms,
@@ -1203,7 +1227,7 @@ mod tests {
             events.flush().unwrap();
             let (case, answer_index, cancelled) = cases.get_mut(&id).unwrap();
             match event {
-                ToolEvent::Ready {} => {
+                ToolEvent::Ready { .. } => {
                     ready_times.insert(id.clone(), Instant::now());
                 }
                 ToolEvent::Started { pid } => {

@@ -41,10 +41,19 @@ const object = (value: unknown): value is Record<string, unknown> => !!value && 
 function clearLocalAuthentication(lease: string | undefined) {
   if (typeof window !== "undefined" && typeof lease === "string") window.dispatchEvent(new CustomEvent("native-auth-clear", { detail: { lease } }));
 }
+async function flushLocalEditors(): Promise<void> {
+  if (typeof window === "undefined") return;
+  const pending: Promise<unknown>[] = [];
+  window.dispatchEvent(new CustomEvent("native-editor-flush", { detail: { waitUntil: (work: Promise<unknown>) => pending.push(work) } }));
+  await Promise.all(pending);
+}
+function freezeLocalEditors(frozen: boolean): void {
+  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("native-editor-freeze", { detail: frozen }));
+}
 
 interface ClosingFocus { target: HTMLElement; surface: Element }
 function releaseClosingFocus(view: NativeWindowView | null, lease: string | undefined): ClosingFocus | null {
-  if (!view || !["sftp", "forward"].includes(view.kind) || view.busy || view.lease !== lease
+  if (!view || !["sftp", "forward", "sftp-editor", "sftp-maintenance"].includes(view.kind) || view.busy || view.lease !== lease
     || typeof document === "undefined" || typeof HTMLElement === "undefined") return null;
   const target = document.activeElement;
   if (!(target instanceof HTMLElement)) return null;
@@ -83,6 +92,7 @@ export class NativeWindowBridge {
   private displayed: DisplayedView | null = null;
   private displayEpoch = 0;
   private viewEpoch = 0;
+  private reloading: Promise<void> | null = null;
   private chunk: { revision: number; total: number; next: number; parts: string[]; size: number; encoding?: NativeWindowPayloadEncoding } | null = null;
   getSnapshot = () => this.state;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
@@ -120,6 +130,21 @@ export class NativeWindowBridge {
     this.cleanup.push(await this.transport.listen("native-window-revoked", () => this.failed("主窗口或当前窗口已重新连接，请重新取得最新内容。已开始的操作不会自动重放。")));
     this.cleanup.push(await this.transport.listen<{ lease: string }>("native-window-close-intent", event => {
       if (typeof event.payload?.lease === "string") void this.close(event.payload.lease).catch(() => undefined);
+    }));
+    this.cleanup.push(await this.transport.listen<{ nonce: string; lease: string; session: NativeWindowSession }>("native-window-flush", event => {
+      const request = event.payload;
+      if (!sameSession(this.session, request.session) || request.lease !== this.state.view?.lease) return;
+      freezeLocalEditors(true);
+      void flushLocalEditors().then(() => this.sending).then(() => {
+        const error = this.state.error || this.state.bridgeError;
+        return this.transport.invoke("native_window_flush_ack", { expected: request.session, nonce: request.nonce, lease: request.lease, error: error || null });
+      }, error => this.transport.invoke("native_window_flush_ack", { expected: request.session, nonce: request.nonce, lease: request.lease, error: String(error) })).catch(() => undefined);
+    }));
+    this.cleanup.push(await this.transport.listen<{ lease: string }>("native-window-resume-inputs", event => {
+      if (event.payload.lease === this.state.view?.lease) freezeLocalEditors(false);
+    }));
+    this.cleanup.push(await this.transport.listen<{ session: NativeWindowSession; lease: string }>("native-window-reload-intent", event => {
+      if (sameSession(this.session,event.payload.session) && event.payload.lease === this.state.view?.lease) void this.reload().catch(() => undefined);
     }));
     this.cleanup.push(await this.transport.listen<{ lease: string }>("native-window-auth-clear", event => {
       if (typeof event.payload?.lease === "string") clearLocalAuthentication(event.payload.lease);
@@ -302,7 +327,7 @@ export class NativeWindowBridge {
         }
         throw new Error(typeof reply?.error === "string" ? reply.error : "窗口操作未完成。");
       }
-      if (operation === "event" && sameSession(this.session, expected) && object(reply.value) && Number.isSafeInteger(reply.value.revision)) await this.waitRevision(Number(reply.value.revision), expected);
+      if (sameSession(this.session, expected) && object(reply.value) && Number.isSafeInteger(reply.value.revision)) await this.waitRevision(Number(reply.value.revision), expected);
       return reply.value;
     };
     const scheduled = urgent ? Promise.resolve().then(execute) : this.sending.catch(() => undefined).then(execute);
@@ -325,7 +350,28 @@ export class NativeWindowBridge {
     catch (error) { this.failed(error); return Promise.reject(error); }
     return this.enqueue("event", { handlerId, values: encoded }, options?.urgent, options?.lease);
   };
-  close = (lease?: string) => { this.clearAuthentication(lease); return this.enqueue("close", {}, !["sftp", "forward"].includes(this.state.view?.kind ?? ""), lease); };
+  close = async (lease?: string) => {
+    this.clearAuthentication(lease);
+    freezeLocalEditors(true);
+    try {
+      await flushLocalEditors();
+      return await this.enqueue("close", {}, !["sftp", "forward", "sftp-editor", "sftp-maintenance"].includes(this.state.view?.kind ?? ""), lease);
+    } finally { freezeLocalEditors(false); }
+  };
+  reload = (): Promise<void> => {
+    if (this.reloading) return this.reloading;
+    const expected = this.session, lease = this.state.view?.lease;
+    if (!expected || !lease || this.state.view?.kind !== "sftp-editor") return Promise.reject(new Error("编辑窗口尚未完成连接，请稍后刷新。"));
+    freezeLocalEditors(true);
+    this.reloading = (async () => {
+      await flushLocalEditors();
+      await this.sending;
+      if (!sameSession(this.session,expected) || this.state.view?.lease !== lease || !this.state.ready || this.state.error) throw new Error("编辑输入尚未同步，请保留当前内容并重新核实窗口。");
+      await this.transport.invoke("native_window_prepare_reload", { expected, lease });
+      location.reload();
+    })().catch(error => { freezeLocalEditors(false); this.update({ bridgeError: String(error) }); throw error; }).finally(() => { this.reloading = null; });
+    return this.reloading;
+  };
   clearError = () => this.update({ bridgeError: "" });
   dispose() { this.clearAuthentication(); this.invalidateDisplay(); this.disposed = true; for (const cleanup of this.cleanup) cleanup(); this.listeners.clear(); this.session = null; this.desiredLease = null; this.requiredDisplay = null; this.chunk = null; }
 }
@@ -353,7 +399,7 @@ function makeElement(node: NativeWireElement, context: RenderContext, path: stri
   const type = nativeElementType(node.type) as ElementType;
   const sourceLocal = transientTypes.has(node.type) || ["NativeClipboardCopy","NativeDownload"].includes(node.type);
   const key = `${sourceLocal ? `${context.lease}:` : ""}${node.key ?? path}${transientTypes.has(node.type) ? `:interactive:${context.interactive}` : ""}`;
-  if (["SelectField", "Tooltip", "SftpDirectoryTable"].includes(node.type)) props.disabled = props.disabled === true || !context.interactive;
+  if (["SelectField", "Tooltip", "SftpDirectoryTable", "SftpTextEditor"].includes(node.type)) props.disabled = props.disabled === true || !context.interactive;
   if (node.type === "DropdownMenu" && !context.interactive) props.open = false;
   return type === Fragment ? createElement(Fragment, {key}, props.children as ReactNode) : createElement(type, {...props,key});
 }
@@ -374,7 +420,7 @@ function decode(value: NativeWireValue | undefined, context: RenderContext, path
     for (const arg of args) if (object(arg) && typeof arg.preventDefault === "function" && (value.event === "onSubmit" || value.event === "onClick")) (arg.preventDefault as () => void)();
     const result = context.send(value.id, args, { urgent: value.event === "onCancel", lease: context.lease });
     void result.catch(() => undefined);
-    return result;
+    return result.then(reply => object(reply) && Object.hasOwn(reply, "result") ? reply.result : reply);
   };
   if ("$native" in value) throw new Error("窗口内容标记无效。");
   return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, decode(entry, context, `${path}/${key}`)]));
@@ -539,6 +585,15 @@ function NativeClientView() {
   const state = useSyncExternalStore(bridge.subscribe, bridge.getSnapshot);
   const { setMode } = useTheme();
   useEffect(() => { void bridge.connect(); return () => bridge.dispose(); }, [bridge]);
+  useEffect(() => {
+    const reload = (event: KeyboardEvent) => {
+      if (bridge.getSnapshot().view?.kind !== "sftp-editor" || event.key !== "F5" && !((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "r")) return;
+      event.preventDefault();
+      void bridge.reload().catch(() => undefined);
+    };
+    window.addEventListener("keydown",reload,true);
+    return () => window.removeEventListener("keydown",reload,true);
+  }, [bridge]);
   useEffect(() => { if (state.view?.theme) setMode(state.view.theme); }, [state.view?.theme, setMode]);
   const close = (lease: string) => { void bridge.close(lease).catch(() => undefined); };
   return <div className="native-window-client">

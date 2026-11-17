@@ -26,6 +26,7 @@ rfd = { version = "=0.15.4", default-features = false }
 cap-std = "=3.4.5"
 cap-fs-ext = "=3.4.5"
 sha2 = "=0.10.9"
+rusqlite = { version = "=0.37.0", features = ["bundled"] }
 
 [patch.crates-io]
 openssh-sftp-protocol = { path = "../vendor/openssh-sftp-protocol" }

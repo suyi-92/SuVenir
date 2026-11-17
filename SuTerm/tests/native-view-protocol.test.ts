@@ -284,6 +284,18 @@ test("nested menu callbacks are scoped to item identity and disabled items have 
   assert.equal(encoder.handlers.has(old), false);
 });
 
+test("native maintenance preview preserves paginated ordered-list numbering", () => {
+  const encoder = createViewEncoder();
+  const view = encoder.encodeView({ tree: h("ol", { start: 65 }, h("li", null, "精确路径")) });
+  const list = view.tree as { type: string; props: { start: number } };
+  assert.equal(list.type, "ol");
+  assert.equal(list.props.start, 65);
+  for (const start of ["65", 1.5, Number.NaN, {}, () => 65]) {
+    assert.throws(() => encoder.encodeView({ tree: h("ol", { start } as any) }), /起始序号无效/);
+  }
+  assert.throws(() => encoder.encodeView({ tree: h("div", { start: 65 }) }), /起始序号无效/);
+});
+
 test("unknown components and executable props fail closed without invoking component functions", () => {
   const encoder = createViewEncoder(); let invoked = false;
   function Unknown() { invoked = true; return h("div", null, "hidden"); }
@@ -324,6 +336,46 @@ test("authentication snapshot carries only prompt and submit capabilities, and r
   assert.equal((pending.tree as { props: Record<string, unknown> }).props.onCancel.$native, "handler");
 });
 
+test("maintenance cancellation is a zero-argument capability retired with its job", () => {
+  const encoder = createViewEncoder();
+  const marker = protocol.nativeViewComponents.NativeSftpMaintenanceCancel;
+  let cancelled = "";
+  const first = encoder.encodeView({ tree: h(marker, { key: "job-a", onCancel: () => { cancelled = "job-a"; } }) });
+  const oldId = ids(first.tree)[0];
+  assert.equal(encoder.cancelHandlers.has(oldId), true);
+  assert.throws(() => encoder.handlers.get(oldId)("job-b"), /不符合/);
+  encoder.handlers.get(oldId)();
+  assert.equal(cancelled, "job-a");
+  const next = encoder.encodeView({ tree: h(marker, { key: "job-b", onCancel: () => { cancelled = "job-b"; } }) });
+  assert.equal(encoder.handlers.has(oldId), false);
+  assert.equal(encoder.cancelHandlers.has(oldId), false);
+  assert.equal(encoder.cancelHandlers.has(ids(next.tree)[0]), true);
+  assert.throws(() => encoder.encodeView({ tree: h(marker, { onCancel() {}, onClick() {} } as any) }), /取消操作无效/);
+  const blocked = encoder.encodeView({ tree: h("div", { inert: true }, h(marker, { key: "job-b", onCancel() {} })) });
+  assert.equal(ids(blocked.tree).length, 0);
+  assert.equal(encoder.cancelHandlers.size, 0);
+});
+
+test("typed maintenance actions expose only their captured zero-argument operation", () => {
+  const encoder = createViewEncoder();
+  const marker = protocol.nativeViewComponents.NativeSftpMaintenanceAction;
+  const action = { action: "execute", jobId: "job-a", planId: "plan-a", disabled: false, onExecute: async () => {} };
+  const first = encoder.encodeView({ tree: h(marker, action) });
+  const id = ids(first.tree)[0];
+  assert.equal(encoder.maintenanceActionHandlers.has(id), true);
+  assert.throws(() => encoder.handlers.get(id)({ jobId: "job-b" }), /不符合/);
+  encoder.encodeView({ tree: h(marker, { ...action, planId: "plan-b" }) });
+  assert.equal(encoder.handlers.has(id), false);
+  assert.equal(encoder.maintenanceActionHandlers.has(id), false);
+  for (const changed of [{ action: "save" }, { jobId: "" }, { planId: undefined }, { disabled: "no" }, { onClick() {} }]) {
+    assert.throws(() => encoder.encodeView({ tree: h(marker, { ...action, ...changed }) }), /维护执行操作无效/);
+  }
+  assert.throws(() => encoder.encodeView({ tree: h(marker, { ...action, action: "planMirror" }) }), /维护执行操作无效/);
+  const disabled = encoder.encodeView({ tree: h(marker, { action: "planMirror", jobId: "", disabled: true, onExecute: async () => {} }) });
+  assert.equal(ids(disabled.tree).length, 0);
+  assert.equal(encoder.maintenanceActionHandlers.size, 0);
+});
+
 test("valid capabilities still reject payloads outside their specific event schema before calling main", () => {
   const encoder = createViewEncoder(); let calls = 0;
   const view = encoder.encodeView({ tree: h("div", null,
@@ -362,7 +414,7 @@ await writeFile(join(output, "client.mjs"), ts.transpileModule(clientSource, { c
 const { NativeWindowBridge, NativeWindowSurface } = await import(pathToFileURL(join(output, "client.mjs")).href);
 
 test("all native window surfaces omit a duplicate content-header close control", () => {
-  assert.equal(nativeWindowKinds.length, 19);
+  assert.equal(nativeWindowKinds.length, 25);
   for (const kind of nativeWindowKinds) {
     const markup = renderToStaticMarkup(h(NativeWindowSurface, {
       view: { kind, lease: `surface-${kind}`, title: `${kind} title`, description: "Window description", tree: "Window body", footer: null, modal: true, blocked: false },
@@ -372,6 +424,42 @@ test("all native window surfaces omit a duplicate content-header close control",
     assert.ok(header, `${kind} keeps its content title`);
     assert.match(header, /Window description/u);
     assert.doesNotMatch(header, /<button\b|关闭窗口/u, `${kind} uses the native title-bar close control`);
+  }
+});
+
+test("the native maintenance buttons dispatch closed start and urgent cancel capabilities", { timeout: 30_000 }, async () => {
+  const { chromium } = await import("@playwright/test");
+  const bundle = await build({
+    stdin: { resolveDir: project, sourcefile: "maintenance-cancel-fixture.tsx", loader: "tsx", contents: `
+      import React from 'react';
+      import {createRoot} from 'react-dom/client';
+      import {NativeWindowSurface} from './src/native-window-client';
+      import {createViewEncoder, NativeSftpMaintenanceCancel, NativeSftpMaintenanceAction} from './src/native-view-protocol';
+      window.__maintenanceCancels=[];
+      const encoded=createViewEncoder().encodeView({tree:<div><NativeSftpMaintenanceCancel key="job-a" onCancel={()=>{}}/><NativeSftpMaintenanceAction action="execute" jobId="job-a" planId="plan-a" disabled={false} onExecute={async()=>{}}/></div>});
+      createRoot(document.getElementById('root')).render(<NativeWindowSurface
+        view={{kind:'sftp-maintenance',lease:'job-a-lease',title:'Maintenance cancel',tree:encoded.tree,footer:null,modal:true,blocked:false,busy:true}}
+        revision={1} send={async(id,args,options)=>{window.__maintenanceCancels.push({id,args,options});return {};}} onClose={()=>{}}/>);
+    ` },
+    bundle: true, platform: "browser", format: "esm", write: false, loader: { ".css": "empty" }, define: { "process.env.NODE_ENV": '"development"' },
+  });
+  const browser = await chromium.launch({ headless: true });
+  const page = await browser.newPage();
+  try {
+    await page.route("http://localhost/**", route => route.fulfill(route.request().url().endsWith("fixture.js")
+      ? { contentType: "text/javascript", body: bundle.outputFiles[0].text }
+      : { contentType: "text/html", body: '<!doctype html><html><body><div id="root"></div><script type="module" src="/fixture.js"></script></body></html>' }));
+    await page.goto("http://localhost/maintenance-cancel/");
+    await page.getByRole("button", { name: "取消后续维护操作", exact: true }).click();
+    await page.getByRole("button", { name: "确认执行已预览计划", exact: true }).click();
+    const calls = await page.evaluate(() => (window as any).__maintenanceCancels);
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[0].args, []);
+    assert.deepEqual(calls[0].options, { urgent: true, lease: "job-a-lease" });
+    assert.deepEqual(calls[1].args, []);
+    assert.deepEqual(calls[1].options, { urgent: false, lease: "job-a-lease" });
+  } finally {
+    await browser.close();
   }
 });
 const tick = async () => { for (let index = 0; index < 4; index++) await new Promise(resolve => setImmediate(resolve)); };
@@ -387,6 +475,7 @@ const clientFixture = async (kind = "host") => {
   let session = { ownerEpoch: 1, clientEpoch: 0, windowId: `app-${kind}` }, sequence = 0, attachCount = 0;
   const requests: { args: any; resolve(value: unknown): void; reject(error: unknown): void }[] = [];
   const readyCalls: any[] = [];
+  const notifications: { target: string; event: string; payload: any }[] = [];
   let readyGate: Promise<void> | null = null;
   const bridge = new NativeWindowBridge({
     async listen(name: string, callback: (value: { payload: unknown }) => void) { listeners.set(name, callback); return () => listeners.delete(name); },
@@ -394,6 +483,8 @@ const clientFixture = async (kind = "host") => {
       if (name === "native_window_attach") { attachCount++; session = { ...session, clientEpoch: session.clientEpoch + 1 }; sequence = 0; return { ...session }; }
       if (name === "native_window_client_ready") { readyCalls.push(args); if (readyGate) await readyGate; return undefined; }
       if (name === "native_window_request") return await new Promise((resolve, reject) => requests.push({ args, resolve, reject }));
+      if (name === "native_window_flush_ack") { notifications.push({ target: "main", event: "native-window-flushed", payload: { session: (args as any).expected, nonce: (args as any).nonce, lease: (args as any).lease, ...((args as any).error ? { error: (args as any).error } : {}) } }); return; }
+      if (name === "native_window_prepare_reload") { notifications.push({ target: "native", event: "reload-prepared", payload: args }); return; }
       throw new Error(`Unexpected contract command ${name}`);
     },
   });
@@ -404,8 +495,104 @@ const clientFixture = async (kind = "host") => {
     if (display && state.view && ["view", "commit"].includes((value as { type: string }).type)) { await bridge.ackDisplayed(state.view.lease, state.revision); await tick(); }
   };
   await bridge.connect(); await publish(frame(1));
-  return { bridge, requests, readyCalls, publish, frame, async prepare(lease: string, expectedSession = session) { listeners.get("native-window-preparing")?.({ payload: { session: { ...expectedSession }, lease } }); await tick(); }, holdReady() { let release!: () => void; readyGate = new Promise<void>(resolve => { release = resolve; }); return () => { readyGate = null; release(); }; }, closeIntent(lease: string) { listeners.get("native-window-close-intent")?.({ payload: { lease } }); }, get attachCount() { return attachCount; }, get session() { return { ...session }; } };
+  return { bridge, requests, readyCalls, notifications, publish, frame, async prepare(lease: string, expectedSession = session) { listeners.get("native-window-preparing")?.({ payload: { session: { ...expectedSession }, lease } }); await tick(); }, holdReady() { let release!: () => void; readyGate = new Promise<void>(resolve => { release = resolve; }); return () => { readyGate = null; release(); }; }, closeIntent(lease: string) { listeners.get("native-window-close-intent")?.({ payload: { lease } }); }, flushIntent(lease: string, expectedSession = session) { listeners.get("native-window-flush")?.({ payload: { nonce: "flush-test", lease, session: expectedSession } }); }, get attachCount() { return attachCount; }, get session() { return { ...session }; } };
 };
+
+test("editor snapshots contain metadata and document capabilities while text is returned on demand", () => {
+  const encoder = createViewEncoder();
+  const Editor = protocol.nativeViewComponents.SftpTextEditor;
+  const metadata = { docId: "doc-a", jobId: "job-a", version: 0, hostLabel: "host", path: "/a", encoding: "utf8", bom: false, newlines: "LF", permissions: 420, dirty: false, saving: false, restored: false, error: "", uncertainPath: null };
+  const text = "x".repeat(2 * 1024 * 1024);
+  let patched = 0;
+  const tree = (disabled: boolean) => h(Editor, { docId: "doc-a", version: 0, metadata, disabled,
+    onRequestDocument: () => ({ docId: "doc-a", version: 0, sequence: 0, text }),
+    onPatch: () => { patched++; }, onSave() {}, onClose() {} });
+  const first = encoder.encodeView({ tree: tree(false) }).tree;
+  assert.ok(JSON.stringify(first).length < 2000);
+  const readId = first.props.onRequestDocument.id;
+  const patchId = first.props.onPatch.id;
+  assert.equal(encoder.handlers.get(readId)().text.length, text.length);
+  const blocked = encoder.encodeView({ tree: tree(true) }).tree;
+  assert.equal(blocked.props.onRequestDocument.id, readId);
+  assert.equal(blocked.props.onPatch.id, patchId);
+  assert.equal(blocked.props.onSave, null);
+  assert.equal(blocked.props.onClose, null);
+  const patch = { docId: "doc-a", baseVersion: 0, sequence: 1, start: 0, deleteCount: 0, text: "尾字", undoOf: 1 };
+  encoder.handlers.get(patchId)(patch);
+  assert.equal(patched, 1);
+  assert.throws(() => encoder.handlers.get(patchId)({ ...patch, redoOf: 1 }));
+  assert.equal(patched, 1);
+});
+
+test("native editor close freezes input and drains the component tail before submitting close", async () => {
+  const previousWindow = (globalThis as any).window;
+  const events = new EventTarget();
+  const frozen: boolean[] = [];
+  let finishLocal!: () => void;
+  const local = new Promise<void>(resolve => { finishLocal = resolve; });
+  events.addEventListener("native-editor-freeze", event => frozen.push((event as CustomEvent).detail));
+  events.addEventListener("native-editor-flush", event => (event as CustomEvent).detail.waitUntil(local));
+  (globalThis as any).window = events;
+  const fixture = await clientFixture("sftp-editor");
+  try {
+    const closing = fixture.bridge.close("lease-1");
+    await tick();
+    assert.deepEqual(frozen, [true]);
+    assert.equal(fixture.requests.length, 0);
+    const patch = fixture.bridge.event("last-character", []);
+    await until(() => fixture.requests.length === 1, "last input was not submitted");
+    fixture.requests[0].resolve({ ok: true, value: { revision: 1 } });
+    await patch;
+    finishLocal();
+    await until(() => fixture.requests.length === 2, "close was not submitted after input");
+    assert.equal(fixture.requests[1].args.command.operation, "close");
+    fixture.requests[1].resolve({ ok: true, value: { revision: 1 } });
+    await closing;
+    assert.deepEqual(frozen, [true, false]);
+  } finally { finishLocal(); fixture.bridge.dispose(); (globalThis as any).window = previousWindow; }
+});
+
+test("application input flush ignores an old client and acknowledges the current editor tail", async () => {
+  const previousWindow = (globalThis as any).window;
+  const events = new EventTarget();
+  let finishLocal!: () => void;
+  const local = new Promise<void>(resolve => { finishLocal = resolve; });
+  events.addEventListener("native-editor-flush", event => (event as CustomEvent).detail.waitUntil(local));
+  (globalThis as any).window = events;
+  const fixture = await clientFixture("sftp-editor");
+  try {
+    fixture.flushIntent("lease-1", { ...fixture.session, clientEpoch: fixture.session.clientEpoch - 1 });
+    await tick();
+    assert.equal(fixture.notifications.length, 0);
+    fixture.flushIntent("lease-1");
+    await tick();
+    assert.equal(fixture.notifications.length, 0);
+    finishLocal();
+    await until(() => fixture.notifications.length === 1, "flush acknowledgement was not emitted");
+    assert.deepEqual(fixture.notifications[0], { target: "main", event: "native-window-flushed", payload: { nonce: "flush-test", lease: "lease-1", session: fixture.session } });
+  } finally { finishLocal(); fixture.bridge.dispose(); (globalThis as any).window = previousWindow; }
+});
+
+test("editor reload waits for local edits and native navigation authorization", async () => {
+  const previousWindow = (globalThis as any).window, previousLocation = (globalThis as any).location;
+  const events = new EventTarget();
+  let finishLocal!: () => void, reloads = 0;
+  const local = new Promise<void>(resolve => { finishLocal = resolve; });
+  events.addEventListener("native-editor-flush", event => (event as CustomEvent).detail.waitUntil(local));
+  (globalThis as any).window = events;
+  (globalThis as any).location = { reload() { reloads++; } };
+  const fixture = await clientFixture("sftp-editor");
+  try {
+    const reloading = fixture.bridge.reload();
+    await tick();
+    assert.equal(reloads, 0);
+    assert.equal(fixture.notifications.length, 0);
+    finishLocal();
+    await reloading;
+    assert.equal(reloads, 1);
+    assert.deepEqual(fixture.notifications[0], { target: "native", event: "reload-prepared", payload: { expected: fixture.session, lease: "lease-1" } });
+  } finally { finishLocal(); fixture.bridge.dispose(); (globalThis as any).window = previousWindow; (globalThis as any).location = previousLocation; }
+});
 
 test("client retains the first snapshot packet received before the attach response", async () => {
   const listeners = new Map<string, (value: { payload: unknown }) => void>();
@@ -910,7 +1097,7 @@ test("default native transport binds every listener through the actual current W
   try {
     await bridge.connect();
     const subscriptions = calls.filter(call => call.command === "plugin:event|listen");
-    assert.deepEqual(subscriptions.map(call => call.args.event).sort(), ["native-window-snapshot", "native-window-preparing", "native-window-ready", "native-window-revoked", "native-window-close-intent", "native-window-auth-clear"].sort());
+    assert.deepEqual(subscriptions.map(call => call.args.event).sort(), ["native-window-snapshot", "native-window-preparing", "native-window-ready", "native-window-reload-intent", "native-window-resume-inputs", "native-window-revoked", "native-window-close-intent", "native-window-flush", "native-window-auth-clear"].sort());
     for (const subscription of subscriptions) assert.deepEqual(subscription.args.target, { kind: "WebviewWindow", label: "app-hub" }, `${subscription.args.event} must not listen to other windows through target Any`);
   } finally { bridge.dispose(); await tick(); (globalThis as any).window = previousWindow; }
 });

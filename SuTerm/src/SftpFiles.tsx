@@ -15,8 +15,9 @@ import { sftpRecoveryOwnedHere, sftpTreeRecoveryOwnedHere } from "./sftp-history
 import { NativeSftpSurface } from "./NativeSftpSurface";
 import { SftpDirectoryTable } from "./SftpDirectoryTable";
 import { sftpBytes as bytes, sftpEntryKinds as kinds } from "./sftp-display";
+import { useSftpMaintenance } from "./SftpMaintenance";
 
-export type SftpFilesPort = Omit<Pick<SftpFilesManager, "getSnapshot" | "subscribe" | "start" | "disconnect" | "list" | "mutate" | "upload" | "download" | "pause" | "recover" | "uploadDirectories" | "downloadTree" | "recoverBatch" | "pauseBatch" | "cancelBatch" | "acknowledgeBatch" | "showBatchEntries" | "cancelTask" | "retry" | "saveAs">, "start"> & { start: (host: Host, commonKeyPath: string | null) => string | void };
+export type SftpFilesPort = Omit<Pick<SftpFilesManager, "getSnapshot" | "subscribe" | "start" | "disconnect" | "list" | "mutate" | "upload" | "download" | "pause" | "recover" | "uploadDirectories" | "downloadTree" | "recoverBatch" | "pauseBatch" | "cancelBatch" | "acknowledgeBatch" | "showBatchEntries" | "cancelTask" | "retry" | "saveAs">, "start"> & { start: (host: Host, commonKeyPath: string | null) => string | void } & Partial<Pick<SftpFilesManager, "maintenance" | "cancelMaintenance" | "maintenancePlans" | "maintenancePlanPage" | "forgetMaintenance" | "openEditor" | "rebindEditor" | "editorDocuments">>;
 export type SftpInvoke = <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
 // Application-owned slots survive closing, reopening and remounting the dialog.
@@ -144,7 +145,8 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
   const treeSelection = chosen.some(entry => entry.kind === "directory");
   const recoveryConnections = recoveryAction ? connections.filter(value => sftpRecoveryConnectionEligible(recoveryAction.record.target, value, hosts)) : [];
   const treeRecoveryConnections = treeRecoveryAction ? connections.filter(value => sftpRecoveryConnectionEligible(treeRecoveryAction.record.target, value, hosts) && !sftpBatchUsesSlot(value) && value.pauseState === "running") : [];
-  useEffect(()=>{onModalChange?.(!interactionBlocked&&(confirmation!==null||historyConfirmation!==null||recoveryAction!==null||treeRecoveryAction!==null));},[confirmation,historyConfirmation,recoveryAction,treeRecoveryAction,onModalChange,interactionBlocked]);
+  const maintenance = useSftpMaintenance({ manager, connection, chosen, ready: readyDirectory && !busyHere && !batchWorking, blocked: interactionBlocked, refresh: () => { if (connection && sftpConnected(connection)) manager.list(connection.jobId, connection.path); } });
+  useEffect(()=>{onModalChange?.(!interactionBlocked&&(confirmation!==null||historyConfirmation!==null||recoveryAction!==null||treeRecoveryAction!==null||maintenance.modal));},[confirmation,historyConfirmation,recoveryAction,treeRecoveryAction,maintenance.modal,onModalChange,interactionBlocked]);
   useEffect(() => {
     if (!interactionBlocked) return;
     // A main-window modal revokes idle child confirmations. An operation already
@@ -651,6 +653,7 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
           {!entries.length && <p className="ssh-hint">{connection?.listing ? "正在读取目录…" : !connection?.directoryValid ? "连接后读取目录，失败时可修改路径或刷新。" : "当前显示范围没有条目。"}</p>}
         </div>
         {connection?.more && <Button variant="secondary" disabled={!connected || connection.listing} onClick={() => { try { manager.list(connection.jobId, connection.path, true, connection.requestId); } catch (message) { fail(message); } }}>加载更多条目</Button>}
+        {maintenance.actions}
         <p className="ssh-hint">{treeRecoverable ? "新目录批次先完整读取源文件建立基线，再开始写入；恢复还需完整读取源及已完成目标。服务器需支持必要的回读及安全复制能力，能力不足时停止，请自行选择模式。" : "仅影响接下来发起的新目录批次。适用于仅写权限等场景；不保存目录恢复资格，断开后需明确新建批次。"}</p>
         {connection?.batchPollingError && <Notice tone="warning">{connection.batchPollingError}</Notice>}
         {connection?.batch && batchSummary(connection.batch)}
@@ -747,5 +750,6 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
         {recoveryFeedback && <Notice tone="danger">{recoveryFeedback}</Notice>}
       </div>}
     </Dialog>
+    {maintenance.dialogs}
   </>;
 }

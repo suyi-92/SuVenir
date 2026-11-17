@@ -2,13 +2,14 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import type { Host } from "./hosts";
 import { desktopRequiredMessage, isDesktop } from "./ssh";
 import type { SftpEvent } from "./sftp-files";
+import type { ForwardKind, ForwardSpec } from "./port-forward-rules";
+export type { ForwardSpec } from "./port-forward-rules";
 
 export const toolCheckCommand = "echo SUTERM_TOOL_OK";
 export const toolOutputBudget = 64 * 1024;
-export interface ForwardSpec { localPort: number; target: string; targetPort: number }
 export type ToolEvent =
   | { type: "sftp"; sequence: number; event: SftpEvent }
-  | { type: "ready" }
+  | { type: "ready"; kind: ForwardKind; listenHost: string; listenPort: number; target: string; targetPort: number }
   | { type: "started"; pid: number }
   | {
       type: "output";
@@ -42,6 +43,7 @@ export interface ToolSnapshot {
   prompts: ReadonlyArray<{ id: string; text: string; order: number }>;
   result: Extract<ToolEvent, { type: "finished" }> | null;
   error: string;
+  forwardReady?: Extract<ToolEvent, { type: "ready" }>;
 }
 interface Attempt {
   snapshot: ToolSnapshot;
@@ -102,17 +104,18 @@ export class ToolJobManager {
     });
   }
 
-  startForward(host: Host, commonKeyPath: string | null, options: { id: string; label: string; forward: ForwardSpec }): void {
+  startForward(host: Host, commonKeyPath: string | null, options: { id: string; label: string; forward: ForwardSpec; expectedConfigRevision?: string }): void {
     this.startExec(host, commonKeyPath, { ...options, owner: "forward", command: "", timeoutMs: null });
   }
 
-  startSftp(host: Host, commonKeyPath: string | null, options: { id: string; onEvent: (event: ToolEvent) => void }): void {
+  startSftp(host: Host, commonKeyPath: string | null, options: { id: string; onEvent: (event: ToolEvent) => void; expectedConfigRevision?: string }): void {
     this.startExec(host, commonKeyPath, { ...options, owner: "sftp", label: "SFTP 文件管理", sftpTarget: { hostId: host.id, label: host.name }, command: "", timeoutMs: null });
   }
 
   startExec(host: Host, commonKeyPath: string | null, options: {
     id: string; owner: ToolSnapshot["owner"]; command: string; timeoutMs: number | null;
     onEvent?: (event: ToolEvent) => void;
+    expectedConfigRevision?: string;
     forward?: ForwardSpec; label?: string; sftpTarget?: { hostId: string; label: string };
   }): void {
     if (this.disposed) return;
@@ -156,6 +159,7 @@ export class ToolJobManager {
         jobId: id,
         host: { ...host },
         commonKeyPath,
+        expectedConfigRevision: options.expectedConfigRevision,
         command: options.command,
         forward: options.forward ?? null,
         ...(options.owner === "sftp" ? { sftp: true, sftpTarget: options.sftpTarget } : {}),
@@ -226,7 +230,7 @@ export class ToolJobManager {
         if (!job.closed && job.snapshot.owner !== "forward" && job.snapshot.owner !== "sftp") this.update(job, { status: "running" });
         break;
       case "ready":
-        if (!job.closed && job.snapshot.owner === "forward") this.update(job, { status: "running" });
+        if (!job.closed && job.snapshot.owner === "forward") this.update(job, { status: "running", forwardReady: event });
         break;
       case "output": {
         if (job.snapshot.owner === "sftp" && event.stream === "stdout") {

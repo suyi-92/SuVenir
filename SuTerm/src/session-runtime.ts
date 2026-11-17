@@ -7,6 +7,7 @@ import { normalizeTerminalPaste, resolveTerminalShortcut, type TerminalAction } 
 import { defaultTerminalSettings, type TerminalSettings } from "./workspace-storage";
 import { resolveTerminalColorScheme, terminalThemes, type TerminalColorPreference, type TerminalColorScheme } from "./terminal-theme";
 import { createTerminalScrollbarVisibility } from "./terminal-scrollbar";
+import type { ManagedSession } from "./session-recovery";
 
 export interface SessionSnapshot {
   sessionId: string;
@@ -20,6 +21,10 @@ export interface SessionSnapshot {
   lineHeight: number;
   scrollback: number;
   colorScheme: TerminalColorPreference;
+  phase?: "process" | "authenticated" | "session-ready";
+  managedSession?: ManagedSession;
+  recoveryRecordId?: string;
+  recoveryConfigRevision?: string;
 }
 
 export interface TerminalSearchOptions {
@@ -93,6 +98,7 @@ export class SessionRuntime {
     settings: TerminalSettings = defaultTerminalSettings,
     defaultFontSize = settings.fontSize,
     interfaceTheme: TerminalColorScheme = "dark",
+    recovery?: { managedSession: ManagedSession; recordId: string; expectedConfigRevision?: string },
   ) {
     this.defaultFontSize = defaultFontSize;
     this.interfaceTheme = interfaceTheme;
@@ -106,6 +112,9 @@ export class SessionRuntime {
       attempt: -1,
       ...settings,
       colorScheme: settings.colorScheme ?? "follow",
+      managedSession: recovery?.managedSession,
+      recoveryRecordId: recovery?.recordId,
+      recoveryConfigRevision: recovery?.expectedConfigRevision,
     };
     this.element.className = "terminal-emulator";
     this.element.dataset.sessionId = sessionId;
@@ -420,6 +429,7 @@ export class SessionRuntime {
   reconnect(host: Host, commonKeyPath: string | null): void {
     if (this.disposed) return;
     this.cancelConnection();
+    const managedSession = this.snapshot.managedSession;
     const connection: ConnectionAttempt = {
       backendId: `${this.sessionId}-${crypto.randomUUID()}`,
       decoder: new TextDecoder(),
@@ -442,6 +452,8 @@ export class SessionRuntime {
       message: "",
       enabled: true,
       attempt: this.snapshot.attempt + 1,
+      phase: undefined,
+      managedSession: managedSession ? { ...managedSession, action: "attach" } : undefined,
     });
     this.updateLabel();
     this.terminal.clearSelection();
@@ -464,6 +476,8 @@ export class SessionRuntime {
       sessionId: connection.backendId,
       host: { ...host },
       commonKeyPath,
+      managedSession,
+      expectedConfigRevision: this.snapshot.recoveryConfigRevision,
       cols: this.terminal.cols,
       rows: this.terminal.rows,
       onEvent: (event) => {
@@ -479,6 +493,7 @@ export class SessionRuntime {
             });
           });
         } else {
+          if (event.phase) this.update({ phase: event.phase });
           if (event.windowsPty) this.terminal.options.windowsPty = { ...event.windowsPty };
           if (event.status === "error" || event.status === "disconnected") {
             const tail = connection.decoder.decode();
@@ -504,6 +519,9 @@ export class SessionRuntime {
       message: "",
     });
     this.fit();
+  }
+  configureRecovery(managedSession: ManagedSession, recordId: string, expectedConfigRevision?: string): void {
+    this.update({ managedSession: { ...managedSession }, recoveryRecordId: recordId, recoveryConfigRevision: expectedConfigRevision });
   }
 
   dispose(): void {
@@ -731,10 +749,11 @@ export class SessionManager {
     commonKeyPath: string | null,
     settings: TerminalSettings = defaultTerminalSettings,
     defaultFontSize = settings.fontSize,
+    recovery?: { managedSession: ManagedSession; recordId: string; expectedConfigRevision?: string },
   ): SessionRuntime {
     const existing = this.runtimes.get(sessionId);
     if (existing) return existing;
-    const runtime = new SessionRuntime(sessionId, host, commonKeyPath, settings, defaultFontSize, this.interfaceTheme);
+    const runtime = new SessionRuntime(sessionId, host, commonKeyPath, settings, defaultFontSize, this.interfaceTheme, recovery);
     runtime.setResizing(this.resizing);
     this.runtimes.set(sessionId, runtime);
     this.unsubscribers.set(sessionId, runtime.subscribe(this.publish));
@@ -747,10 +766,11 @@ export class SessionManager {
     host: Host,
     settings: TerminalSettings = defaultTerminalSettings,
     defaultFontSize = settings.fontSize,
+    recovery?: { managedSession: ManagedSession; recordId: string; expectedConfigRevision?: string },
   ): SessionRuntime {
     const existing = this.runtimes.get(sessionId);
     if (existing) return existing;
-    const runtime = new SessionRuntime(sessionId, host, null, settings, defaultFontSize, this.interfaceTheme);
+    const runtime = new SessionRuntime(sessionId, host, null, settings, defaultFontSize, this.interfaceTheme, recovery);
     runtime.setResizing(this.resizing);
     this.runtimes.set(sessionId, runtime);
     this.unsubscribers.set(sessionId, runtime.subscribe(this.publish));
