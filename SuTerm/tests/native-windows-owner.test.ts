@@ -82,6 +82,9 @@ class NativeCommands {
   displayed(notice: { session: any; lease: string; revision: number }) {
     for(const [id,subscription] of this.subscriptions)if(subscription.event==="native-window-displayed")callbacks.get(subscription.handler)?.({event:subscription.event,id,payload:structuredClone(notice)});
   }
+  nativeClose(kind: string, lease: string) {
+    for(const [id,subscription] of this.subscriptions)if(subscription.event==="native-window-close")callbacks.get(subscription.handler)?.({event:subscription.event,id,payload:{kind,lease}});
+  }
   attachClient(kind:string){
     const epoch=(this.clientEpochs.get(kind)??1)+1;this.clientEpochs.set(kind,epoch);
     this.sequences.set(kind,0);
@@ -199,6 +202,33 @@ test("old auth close cannot hide a synchronously replaced prompt or restore its 
     const clears=model.calls.filter(call=>call.command==="plugin:event|emit_to"&&call.args.event==="native-window-auth-clear");
     assert.ok(clears.length>0);assert.ok(clears.every(call=>call.args.payload.lease===oldLease));
     const shows=model.calls.filter(call=>call.command==="native_windows_show");assert.equal(shows[0].args.ownerKind,"check");assert.equal(shows.at(-1)?.args.ownerKind,"forward");
+  });
+});
+
+test("native title-bar close preserves busy protection and closes the current modal after it becomes idle",async()=>{
+  await withOwner("native-close-busy-protection",async(owner,model)=>{
+    const changes:boolean[]=[];
+    const returnFocus=new FocusTarget("host-trigger");
+    (globalThis as any).document.activeElement=returnFocus;
+    let busy=true;
+    const update=(open=true)=>owner.update(descriptor("host","host-mount","host-source",next=>{changes.push(next);update(next);},{open,busy}));
+    update();
+    await until(()=>model.publications.some(item=>item.kind==="host"),"busy host view never published");
+    const lease=owner.records.get("host").lease;
+    model.nativeClose("host",lease);
+    await tick();
+    assert.deepEqual(changes,[]);
+    assert.equal(returnFocus.focuses,0);
+    assert.equal(model.windows.get("host")?.visible,true);
+    assert.equal(model.calls.some(call=>call.command==="native_windows_hide"),false);
+    busy=false;update();
+    model.nativeClose("host",lease);
+    // onOpenChange can enqueue an initial hide. The close handler restores the
+    // trigger only after its own commit and final hide have both completed.
+    await until(()=>returnFocus.focuses===1,"idle native title-bar close did not finish restoring its trigger");
+    assert.equal(model.windows.get("host")?.visible,false);
+    assert.deepEqual(changes,[false]);
+    assert.equal(owner.records.get("host").descriptor.open,false);
   });
 });
 

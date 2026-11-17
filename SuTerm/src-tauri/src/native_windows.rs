@@ -623,6 +623,57 @@ fn visible_rect(position: (i32, i32), size: (u32, u32), work: (i32, i32, u32, u3
     overlap_x >= 80 && overlap_y >= 24
 }
 
+fn centered_position(owner: (i32, i32, u32, u32), size: (u32, u32), work: (i32, i32, u32, u32)) -> (i32, i32) {
+    let axis = |origin: i32, extent: u32, child: u32, work_origin: i32, work_extent: u32| {
+        let center = i64::from(origin) + (i64::from(extent) - i64::from(child)) / 2;
+        let start = i64::from(work_origin);
+        let end = start + i64::from(work_extent.saturating_sub(child));
+        center.clamp(start, end).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+    };
+    (axis(owner.0, owner.2, size.0, work.0, work.2), axis(owner.1, owner.3, size.1, work.1, work.3))
+}
+
+fn fit_to_work_area(window: &WebviewWindow, monitor: &tauri::Monitor) -> Result<(), String> {
+    let area = monitor.work_area();
+    let max_w = area.size.width.saturating_sub(24).max(240);
+    let max_h = area.size.height.saturating_sub(24).max(180);
+    let size = window.outer_size().map_err(|e|e.to_string())?;
+    let inner = window.inner_size().map_err(|e|e.to_string())?;
+    let chrome_w = size.width.saturating_sub(inner.width);
+    let chrome_h = size.height.saturating_sub(inner.height);
+    window.set_min_size(Some(tauri::PhysicalSize::new(
+        ((320. * monitor.scale_factor()) as u32).min(max_w.saturating_sub(chrome_w)),
+        ((220. * monitor.scale_factor()) as u32).min(max_h.saturating_sub(chrome_h)),
+    ))).map_err(|e|e.to_string())?;
+    // Accommodate a smaller replacement monitor and different DPI without
+    // repeatedly resetting a user's normal window dimensions or position.
+    if size.width > max_w || size.height > max_h {
+        window.set_size(tauri::PhysicalSize::new(size.width.min(max_w).saturating_sub(chrome_w),size.height.min(max_h).saturating_sub(chrome_h))).map_err(|e|e.to_string())?;
+    }
+    Ok(())
+}
+
+fn center_on_owner(window: &WebviewWindow, owner: &WebviewWindow) -> Result<(), String> {
+    let origin = owner.outer_position().map_err(|e|e.to_string())?;
+    let owner_size = owner.outer_size().map_err(|e|e.to_string())?;
+    let monitor = owner.current_monitor().map_err(|e|e.to_string())?
+        .or(owner.primary_monitor().map_err(|e|e.to_string())?);
+    let Some(monitor) = monitor else { return ensure_reachable(window); };
+    let area = monitor.work_area();
+    let work = (area.position.x, area.position.y, area.size.width, area.size.height);
+    let owner_rect = (origin.x, origin.y, owner_size.width, owner_size.height);
+    let place = |size: tauri::PhysicalSize<u32>| {
+        let (x, y) = centered_position(owner_rect, (size.width, size.height), work);
+        window.set_position(tauri::PhysicalPosition::new(x, y)).map_err(|e|e.to_string())
+    };
+    // Move the hidden window onto its source monitor first. Windows can change
+    // its DPI and frame dimensions during this move, so fit and center using
+    // the actual outer size read back afterward, never the requested inner size.
+    place(window.outer_size().map_err(|e|e.to_string())?)?;
+    fit_to_work_area(window, &monitor)?;
+    place(window.outer_size().map_err(|e|e.to_string())?)
+}
+
 fn ensure_reachable(window: &WebviewWindow) -> Result<(), String> {
     let monitors = window.available_monitors().map_err(|e|e.to_string())?;
     let pos = window.outer_position().map_err(|e|e.to_string())?;
@@ -635,20 +686,7 @@ fn ensure_reachable(window: &WebviewWindow) -> Result<(), String> {
         .or(window.primary_monitor().map_err(|e|e.to_string())?);
     if let Some(monitor) = monitor {
         let area = monitor.work_area();
-        let max_w = area.size.width.saturating_sub(24).max(240);
-        let max_h = area.size.height.saturating_sub(24).max(180);
-        let inner = window.inner_size().map_err(|e|e.to_string())?;
-        let chrome_w = size.width.saturating_sub(inner.width);
-        let chrome_h = size.height.saturating_sub(inner.height);
-        window.set_min_size(Some(tauri::PhysicalSize::new(
-            ((320. * monitor.scale_factor()) as u32).min(max_w.saturating_sub(chrome_w)),
-            ((220. * monitor.scale_factor()) as u32).min(max_h.saturating_sub(chrome_h)),
-        ))).map_err(|e|e.to_string())?;
-        // Accommodate a smaller replacement monitor and different DPI without
-        // repeatedly resetting a user's normal window dimensions or position.
-        if size.width > max_w || size.height > max_h {
-            window.set_size(tauri::PhysicalSize::new(size.width.min(max_w).saturating_sub(chrome_w),size.height.min(max_h).saturating_sub(chrome_h))).map_err(|e|e.to_string())?;
-        }
+        fit_to_work_area(window, &monitor)?;
         if !reachable {
             window.set_position(tauri::PhysicalPosition::new(area.position.x+12,area.position.y+12)).map_err(|e|e.to_string())?;
         }
@@ -723,12 +761,13 @@ pub async fn native_windows_show(window: WebviewWindow, state: State<'_, Broker>
         inner.windows.entry(label.clone()).or_insert_with(||Client::new(kind)).desire_view(lease.clone())?;
     }
     let owner = resolve_owner(&window,kind,owner_kind.as_deref())?;
-    let child = if let Some(child) = app.get_webview_window(&label) { child } else {
+    let reference = owner.as_ref().unwrap_or(&window);
+    let (child, created) = if let Some(child) = app.get_webview_window(&label) { (child, false) } else {
         let (default_w,default_h) = kind.default_size();
         let valid = |value: Option<f64>, fallback: f64| value.filter(|value|value.is_finite()).unwrap_or(fallback).clamp(320.,2000.);
         let mut w = valid(width,default_w);
         let mut h = valid(height,default_h);
-        if let Some(monitor) = window.current_monitor().map_err(|e|e.to_string())? {
+        if let Some(monitor) = reference.current_monitor().map_err(|e|e.to_string())? {
             w = w.min((f64::from(monitor.work_area().size.width)-32.)/monitor.scale_factor());
             h = h.min((f64::from(monitor.work_area().size.height)-64.)/monitor.scale_factor());
         }
@@ -736,7 +775,7 @@ pub async fn native_windows_show(window: WebviewWindow, state: State<'_, Broker>
             .title(&title).inner_size(w.max(240.),h.max(180.)).min_inner_size(320.,220.)
             .decorations(true).resizable(true).visible(false);
         // An async command avoids the Windows WebView creation deadlock.
-        builder.build().map_err(|e|e.to_string())?
+        (builder.build().map_err(|e|e.to_string())?, true)
     };
     let preparing = {
         let inner = state.0.lock().unwrap();
@@ -750,7 +789,8 @@ pub async fn native_windows_show(window: WebviewWindow, state: State<'_, Broker>
     set_owner(&child,owner.as_ref(),owner_epoch)?;
     child.set_title(&title).map_err(|e|e.to_string())?;
     child.unminimize().map_err(|e|e.to_string())?;
-    ensure_reachable(&child)?;
+    if created { center_on_owner(&child, reference)?; }
+    else { ensure_reachable(&child)?; }
     show_with_visibility_readback(
         ||child.is_visible().map_err(|error|error.to_string()),
         ||child.hide().map_err(|error|error.to_string()),
@@ -1169,6 +1209,24 @@ mod tests {
         assert!(client.acknowledge_displayed_view(Some(lease.into()), None).unwrap().is_none());
         assert!(client.ready);
         assert_eq!(client.displayed_lease.as_deref(), Some(lease));
+    }
+    #[test]
+    fn first_window_position_centers_on_the_owner_outer_rect_in_physical_pixels() {
+        assert_eq!(centered_position((420, 180, 1200, 900), (760, 740), (0, 0, 2560, 1400)), (640, 260));
+        // A 150%-DPI frame already includes its physical title bar and borders.
+        assert_eq!(centered_position((-2100, 160, 1800, 1200), (1140, 1158), (-2560, 0, 2560, 1440)), (-1770, 181));
+        // A source tool can be on a different display from the main window.
+        assert_eq!(centered_position((2750, -800, 1200, 900), (720, 580), (2560, -1080, 1920, 1080)), (2990, -640));
+    }
+    #[test]
+    fn first_window_position_clamps_to_the_source_work_area_and_keeps_oversized_frames_reachable() {
+        let work = (-1920, 40, 1920, 1000);
+        assert_eq!(centered_position((-2200, -200, 900, 700), (760, 740), work), (-1920, 40));
+        assert_eq!(centered_position((-500, 700, 900, 700), (760, 740), work), (-760, 300));
+        let oversized = centered_position((-1700, 100, 900, 700), (2400, 1600), work);
+        assert_eq!(oversized, (-1920, 40));
+        assert!(visible_rect(oversized, (2400, 1600), work));
+        assert_eq!(centered_position((i32::MAX - 10, 0, u32::MAX, 700), (760, 580), (i32::MAX - 1000, 0, 1000, 1000)), (i32::MAX - 760, 60));
     }
     #[test]
     fn invalid_display_revisions_do_not_change_readiness_or_grant_credit() {

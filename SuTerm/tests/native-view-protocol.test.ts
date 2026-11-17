@@ -4,7 +4,9 @@ import { readFile, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { resolve, dirname, join } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { createElement as h, Fragment } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { Button, TextField } from "@mono-ui/core";
+import { nativeWindowKinds } from "../src/native-window-registry.ts";
 import ts from "typescript";
 import { build } from "esbuild";
 
@@ -357,7 +359,21 @@ const clientSource = (await readFile(join(project, "src", "native-window-client.
   .replace('from "./native-view-protocol"', 'from "./protocol.mjs"')
   .replace('from "./native-window-payload"', 'from "./native-window-payload.mjs"');
 await writeFile(join(output, "client.mjs"), ts.transpileModule(clientSource, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.ReactJSX } }).outputText);
-const { NativeWindowBridge } = await import(pathToFileURL(join(output, "client.mjs")).href);
+const { NativeWindowBridge, NativeWindowSurface } = await import(pathToFileURL(join(output, "client.mjs")).href);
+
+test("all native window surfaces omit a duplicate content-header close control", () => {
+  assert.equal(nativeWindowKinds.length, 19);
+  for (const kind of nativeWindowKinds) {
+    const markup = renderToStaticMarkup(h(NativeWindowSurface, {
+      view: { kind, lease: `surface-${kind}`, title: `${kind} title`, description: "Window description", tree: "Window body", footer: null, modal: true, blocked: false },
+      revision: 1, send: async () => undefined, onClose() {},
+    }));
+    const header = markup.match(/<header\b[^>]*>(.*?)<\/header>/u)?.[1];
+    assert.ok(header, `${kind} keeps its content title`);
+    assert.match(header, /Window description/u);
+    assert.doesNotMatch(header, /<button\b|关闭窗口/u, `${kind} uses the native title-bar close control`);
+  }
+});
 const tick = async () => { for (let index = 0; index < 4; index++) await new Promise(resolve => setImmediate(resolve)); };
 async function until(predicate: () => boolean, message: string) {
   const started = Date.now();
@@ -1230,7 +1246,7 @@ test("real React fields retain typing focus and restore Auth, mkdir and details 
       const mode=new URL(location.href).searchParams.get('mode')??'typing';
       const kind=mode==='auth'?'auth':mode==='mkdir'?'sftp-confirm':mode==='details'?'details':mode==='sftp'||mode==='forward'?mode:'host';
       const session={ownerEpoch:1,clientEpoch:1,windowId:'app-'+kind};
-      let sequence=0, revision=0, value='', focusouts=0,lease=mode+'-source-1',leaseNumber=1,connected=false,operations=0,holdReady=false;
+      let sequence=0, revision=0, value='', focusouts=0,lease=mode+'-source-1',leaseNumber=1,connected=false,operations=0,holdReady=false,busy=false;
       const readyResolvers=[],wireSnapshots=[],closeSnapshots=[];
       let rejectClose=false;
       document.addEventListener('focusout',event=>{if(event.target instanceof HTMLInputElement)focusouts++;});
@@ -1246,7 +1262,7 @@ test("real React fields retain typing focus and restore Auth, mkdir and details 
         </div>;
         const tree=mode==='auth'?<NativeAuthentication promptId="shared-auth-prompt" promptText="Synthetic password prompt" onRespond={()=>{}} onCancel={()=>{}}/>:mode==='details'?<Button onClick={()=>{operations++;connected=!connected;newLease();}}>{connected?'断开连接':'重新连接'}</Button>:kind==='sftp'||kind==='forward'?retainedScrollTree:field;
         const encoded=encoder.encodeView({tree});
-        const frame={type:'view',revision:++revision,view:{kind,lease,title:'隔离焦点检查',tree:encoded.tree,description:null,footer:null,modal:true,blocked:false}};
+        const frame={type:'view',revision:++revision,view:{kind,lease,title:'隔离焦点检查',tree:encoded.tree,description:null,footer:null,modal:true,blocked:false,busy}};
         wireSnapshots.push(JSON.stringify(frame));
         if(revision%2===0){const data=JSON.stringify(frame),mid=Math.floor(data.length/2);emit({type:'data',revision,part:0,total:2,data:data.slice(0,mid)});setTimeout(()=>{emit({type:'data',revision:frame.revision,part:1,total:2,data:data.slice(mid)});emit({type:'commit',revision:frame.revision});},2);}
         else emit(frame);
@@ -1272,7 +1288,7 @@ test("real React fields retain typing focus and restore Auth, mkdir and details 
         }
       });
       function Host(){const state=useSyncExternalStore(bridge.subscribe,bridge.getSnapshot);useEffect(()=>{bridge.connect().then(publish);return()=>bridge.dispose();},[]);return state.view?<NativeWindowSurface view={state.view} revision={state.revision} send={bridge.event} onClose={lease=>{void bridge.close(lease).catch(()=>{});}} onDisplayed={bridge.ackDisplayed} disabled={!state.ready}/>:null;}
-      window.__nativeFocus={bridge,echo:publish,newLease,rejectNextClose(){rejectClose=true;},get closeSnapshots(){return closeSnapshots;},clear(targetLease=lease){listeners.get('native-window-auth-clear')?.({payload:{lease:targetLease}});},revoke(){listeners.get('native-window-revoked')?.({payload:null});},fault(){emit({type:'fault',message:'Synthetic transport failure'});},holdNextAck(){holdReady=true;},releaseAcks(){holdReady=false;for(const resolve of readyResolvers.splice(0))resolve();},get lease(){return lease;},get wireSnapshots(){return wireSnapshots;},get pendingAcks(){return readyResolvers.length;},get value(){return value;},get focusouts(){return focusouts;},get operations(){return operations;}};
+      window.__nativeFocus={bridge,echo:publish,newLease,setBusy(value){busy=value;publish();},closeIntent(){listeners.get('native-window-close-intent')?.({payload:{lease}});},rejectNextClose(){rejectClose=true;},get closeSnapshots(){return closeSnapshots;},clear(targetLease=lease){listeners.get('native-window-auth-clear')?.({payload:{lease:targetLease}});},revoke(){listeners.get('native-window-revoked')?.({payload:null});},fault(){emit({type:'fault',message:'Synthetic transport failure'});},holdNextAck(){holdReady=true;},releaseAcks(){holdReady=false;for(const resolve of readyResolvers.splice(0))resolve();},get lease(){return lease;},get wireSnapshots(){return wireSnapshots;},get pendingAcks(){return readyResolvers.length;},get value(){return value;},get focusouts(){return focusouts;},get operations(){return operations;}};
       createRoot(document.getElementById('root')).render(<Host/>);
     ` },
     bundle: true, platform: "browser", format: "esm", write: false,
@@ -1312,22 +1328,30 @@ test("real React fields retain typing focus and restore Auth, mkdir and details 
     assert.equal(authFocused, true, "Auth must focus its local secret only after the initial inert body is unlocked");
     await page.keyboard.type("synthetic-secret");
     assert.equal(await auth.inputValue(), "synthetic-secret");
-    await page.evaluate(() => { const fixture=(window as any).__nativeFocus; fixture.holdNextAck(); fixture.newLease(); });
+    await page.evaluate(() => { const fixture=(window as any).__nativeFocus; fixture.holdNextAck(); fixture.echo(); });
     await page.waitForFunction(() => (window as any).__nativeFocus.pendingAcks > 0);
-    const headerClose=page.getByRole("button",{name:"关闭窗口",exact:true});
-    await headerClose.focus();
+    assert.equal(await page.getByRole("button",{name:"关闭窗口",exact:true}).count(),0);
+    const revealInput=page.getByRole("button",{name:"显示输入",exact:true});
+    await revealInput.focus();
     await page.evaluate(() => (window as any).__nativeFocus.releaseAcks()); await waitReady();
-    const lateAckRespectedHeaderFocus=await headerClose.evaluate(element=>document.activeElement===element);
-    assert.equal(lateAckRespectedHeaderFocus,true,"A delayed acknowledgement must preserve the user's valid focus choice in that lease");
+    const lateAckRespectedActionFocus=await revealInput.evaluate(element=>document.activeElement===element);
+    assert.equal(lateAckRespectedActionFocus,true,"A delayed acknowledgement must preserve the user's valid focus choice in that lease");
     await page.evaluate(() => (window as any).__nativeFocus.newLease()); await waitReady();
-    assert.equal(await auth.evaluate(element=>document.activeElement===element),true,"A previous prompt's header focus must not override the next prompt's explicit secret autofocus");
-    const authLocalClears={header:false,escape:false,external:false,revoked:false,fault:false,reconnect:false,oldLeaseIgnored:false,wireFree:false};
+    assert.equal(await auth.evaluate(element=>document.activeElement===element),true,"A previous prompt's action focus must not override the next prompt's explicit secret autofocus");
+    const authLocalClears={nativeCloseIntent:false,escape:false,external:false,revoked:false,fault:false,reconnect:false,oldLeaseIgnored:false,wireFree:false};
     const syntheticSecret="unsubmitted-local-only-synthetic-value";
     await auth.fill(syntheticSecret);await page.getByRole("button",{name:"显示输入",exact:true}).click();
-    await headerClose.click();
-    await page.waitForFunction(()=>{const input=document.querySelector('.native-authentication input') as HTMLInputElement;return input?.value.length===0&&input.type==='password';});authLocalClears.header=true;
+    await page.evaluate(()=>(window as any).__nativeFocus.closeIntent());
+    await page.waitForFunction(()=>{const input=document.querySelector('.native-authentication input') as HTMLInputElement;return input?.value.length===0&&input.type==='password';});authLocalClears.nativeCloseIntent=true;
     await auth.fill(syntheticSecret);await auth.focus();await page.keyboard.press("Escape");
     await page.waitForFunction(()=>((document.querySelector('.native-authentication input') as HTMLInputElement)?.value.length)===0);authLocalClears.escape=true;
+    await auth.fill(syntheticSecret);
+    await page.evaluate(()=>(window as any).__nativeFocus.setBusy(true));await waitReady();
+    const closesBeforeBusyEscape=await page.evaluate(()=>(window as any).__nativeFocus.closeSnapshots.length);
+    await auth.focus();await page.keyboard.press("Escape");
+    assert.equal(await auth.inputValue(),syntheticSecret,"Busy Escape retains the unsubmitted authentication response");
+    assert.equal(await page.evaluate(()=>(window as any).__nativeFocus.closeSnapshots.length),closesBeforeBusyEscape,"Busy Escape must not request close");
+    await page.evaluate(()=>(window as any).__nativeFocus.setBusy(false));await waitReady();
     await auth.fill(syntheticSecret);const oldLease=await page.evaluate(()=>(window as any).__nativeFocus.lease);
     await page.evaluate(()=>(window as any).__nativeFocus.newLease());await waitReady();
     await page.waitForFunction(()=>((document.querySelector('.native-authentication input') as HTMLInputElement)?.value.length)===0);
@@ -1429,6 +1453,6 @@ test("real React fields retain typing focus and restore Auth, mkdir and details 
       closeFocusReopens.push({ kind, closing, reopened, rejectedCloseRestoredFocus: true });
     }
     assert.deepEqual(errors, []);
-    await writeFile(join(output, "react-focus-result.json"), JSON.stringify({ scope: "Isolated Chromium with real React rendering, protocol and NativeWindowBridge; transport fixture, not native IPC or OS IME. Background hasFocus=false is an explicit guard contract, not OS activation evidence.", typed: first, selected, authFocused, authLocalClears, lateAckRespectedHeaderFocus, mkdirFocused, detailsFocused, backgroundHasFocusGuardContract: true, detailsKeyboardOperations: 2, closeFocusReopens, errors }, null, 2));
+    await writeFile(join(output, "react-focus-result.json"), JSON.stringify({ scope: "Isolated Chromium with real React rendering, protocol and NativeWindowBridge; transport fixture, not native IPC or OS IME. Background hasFocus=false is an explicit guard contract, not OS activation evidence.", typed: first, selected, authFocused, authLocalClears, busyEscapeProtected: true, lateAckRespectedActionFocus, mkdirFocused, detailsFocused, backgroundHasFocusGuardContract: true, detailsKeyboardOperations: 2, closeFocusReopens, errors }, null, 2));
   } finally { await browser.close(); }
 });

@@ -1,5 +1,5 @@
 import { Component, Fragment, createElement, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ElementType, type ReactNode } from "react";
-import { Button, IconButton, Notice, TextField, ThemeProvider, ToastProvider, TooltipProvider, useTheme } from "@mono-ui/core";
+import { Button, Notice, TextField, ThemeProvider, ToastProvider, TooltipProvider, useTheme } from "@mono-ui/core";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { WindowTheme } from "./WindowTheme";
@@ -520,7 +520,7 @@ export function NativeWindowSurface({ view, revision, send, onClose, onDisplayed
       if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || composing.current === event.target || document.querySelector('.ui-select-menu[data-state="open"], [data-ui-menu-content][data-state="open"], [data-ui-popover-content][data-state="open"], .ui-combobox-list[data-state="open"], .ui-tooltip[data-state="instant-open"], .ui-tooltip[data-state="delayed-open"]')) return;
       event.preventDefault(); if (!view.busy) onClose(view.lease);
     }}>
-    <header className="native-window-header"><div><h1>{view.title}</h1>{view.description && <div className="native-window-description">{decode(view.description, context, "description") as ReactNode}</div>}</div><IconButton icon="close" label="关闭窗口" disabled={view.busy} onClick={() => onClose(view.lease)} /></header>
+    <header className="native-window-header"><div><h1>{view.title}</h1>{view.description && <div className="native-window-description">{decode(view.description, context, "description") as ReactNode}</div>}</div></header>
     {view.error && <Notice tone="danger">{view.error}</Notice>}
     {view.blocked && <Notice tone="info">请先处理当前确认或认证。此窗口内容保留，已开始的任务继续由主窗口管理。</Notice>}
     <div className="native-window-body ui-scroll-area" inert={disabled || view.blocked} aria-disabled={disabled || view.blocked || undefined}>{decode(view.tree, context, "tree") as ReactNode}</div>
