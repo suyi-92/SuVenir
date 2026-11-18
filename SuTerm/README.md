@@ -263,6 +263,8 @@ npm run desktop:build
 
 `desktop:dev` 启动桌面开发窗口。`desktop:build` 生成 `src-tauri/target/release/suterm.exe`，仅生成 EXE。需要 NSIS 安装包时另执行 `npm run desktop:bundle`。
 
+NSIS 安装包位于 `src-tauri/target/release/bundle/nsis/`，默认安装到当前 Windows 用户。升级前先正常退出 SuTerm。向导识别到同一应用的较低版本和现有安装位置时默认选中就地升级，沿用原安装目录。就地升级继续使用同一账户的主机、偏好、命令和运行历史数据。
+
 隔离桌面验收可为专用进程指定 `SUTERM_SSH_CONFIG`、`SUTERM_SSH_KNOWN_HOSTS`、`SUTERM_SFTP_JOURNAL_DIR`、`SUTERM_MONITOR_HISTORY_PATH`、`SUTERM_RECORDING_PATH` 与 `SUTERM_TERMINAL_TRANSFER_DIR`，分别限定 SSH 配置、信任和各功能持久目录。专用 WebView profile 与这些路径共同隔离测试数据。
 
 原生 SSH 回归在 Windows 执行。先在测试 Python 环境安装 `tests/native/requirements.txt` 中的依赖，再运行 `npm run test:native`。测试使用内置 OpenSSH、真实 ConPTY、回环 SSH 服务和显式指定的合成配置与信任文件，覆盖认证、Unicode、原始鼠标字节与尺寸同步，输出位于 `.local/native-results/`。
