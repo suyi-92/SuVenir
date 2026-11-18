@@ -193,9 +193,7 @@
 }
 .host-row .session-dot[data-status="idle"] { border-color: var(--app-muted); opacity: .45; }
 .host-row .session-dot[data-status="disconnected"] { border-color: var(--app-muted); }
-.host-row > button { opacity: 0; }
-.host-row:is(:hover, :focus-within) > button, .host-row > button[aria-expanded="true"] { opacity: 1; }
-@media (hover: none), (pointer: coarse) { .host-row > button { opacity: 1; } }
+.host-row-tooltip { display: block; }
 @media (forced-colors: active) {
   .host-row[aria-current="true"] { border-inline-start-color: Highlight; }
 }

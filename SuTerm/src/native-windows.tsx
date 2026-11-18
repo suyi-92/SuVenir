@@ -364,7 +364,12 @@ export class NativeWindowsOwner {
   }
   private ownerKind(kind: NativeWindowKind, descriptor: Descriptor) {
     if (kind === "help" && descriptor.sourceKey === "terminal-settings") return "terminal-settings";
-    if (kind === "auth") return descriptor.authOwner === "check" ? "check" : "main";
+    if (kind === "ssh-config-preview" && descriptor.sourceKey === "check") return "check";
+    if (kind === "auth") {
+      if (descriptor.authOwner === "tmux-verification") return this.records.get("shared-recovery")?.descriptor.open ? "shared-recovery" : "main";
+      if (descriptor.authOwner === "recovery") return this.records.get("session-recovery")?.descriptor.open ? "session-recovery" : "main";
+      return descriptor.authOwner === "check" ? "check" : "main";
+    }
     if (kind === "sftp-editor-close") return "sftp-editor";
     if (kind.startsWith("sftp-")) return "main";
     return mainModalKinds.includes(kind) ? "main" : null;

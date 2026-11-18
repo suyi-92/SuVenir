@@ -73,7 +73,7 @@ export class PortForwardManager {
       const host = rule && configuration.hosts.find(host => host.id === rule.hostId);
       const key = host?.auth === "common" ? configuration.commonKeyPath : null;
       if (!configuration.enabled || !rule || !host || configuration.hostMessage(host.id)
-        || JSON.stringify(rule) !== JSON.stringify(intent.rule) || hostIdentity(host) !== hostIdentity(intent.host) || key !== intent.key || configuration.configRevision !== intent.configRevision) {
+        || JSON.stringify(rule) !== JSON.stringify(intent.rule) || hostIdentity(host) !== hostIdentity(intent.host) || key !== intent.key || ((host.auth ?? "default") === "default" ? host.targetRevision ?? configuration.configRevision : undefined) !== intent.configRevision) {
         this.intents.delete(id);
         const attempt=this.attempts.get(id);
         if(attempt)this.attempts.set(id,{...attempt,retryAt:undefined});
@@ -85,7 +85,7 @@ export class PortForwardManager {
         if (!host || configuration.hostMessage(rule.hostId) || !isForwardRule(rule)) continue;
         const key = host.auth === "common" ? configuration.commonKeyPath : null;
         if (host.auth === "common" && !key) continue;
-        this.intents.set(rule.id, { rule: { ...rule }, host: { ...host }, key, failures: 0, due: Date.now(), configRevision: configuration.configRevision });
+        this.intents.set(rule.id, { rule: { ...rule }, host: { ...host }, key, failures: 0, due: Date.now(), configRevision: (host.auth ?? "default") === "default" ? host.targetRevision ?? configuration.configRevision : undefined });
       }
     }
     this.publish();
@@ -96,7 +96,7 @@ export class PortForwardManager {
     if (this.disposed) throw new Error("转发管理器已关闭。");
     if (forwardActive(this.attempts.get(rule.id))) throw new Error("请先停止当前转发并等待清理完成。");
     if (!isForwardRule(rule)) throw new Error("转发规则无效，请检查端口与目标地址。");
-    this.intents.set(rule.id, { rule: { ...rule }, host: { ...host }, key: commonKeyPath, failures: 0, due: null, configRevision: this.configuration?.configRevision });
+    this.intents.set(rule.id, { rule: { ...rule }, host: { ...host }, key: commonKeyPath, failures: 0, due: null, configRevision: (host.auth ?? "default") === "default" ? host.targetRevision ?? this.configuration?.configRevision : undefined });
     this.launch(rule.id);
   }
   stop(ruleId: string): void {

@@ -156,7 +156,7 @@ async function previewPaneEdge(page: Page, number: number, side: "left" | "right
 test("dragging a split tab reorders its whole tree in both directions and docks it without replacing terminals", async ({ page }) => {
   await seed(page, 4);
   await tabButton(page, 1).click();
-  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await chooseTerminalAction(page, "左右分屏");
   await expect(page.locator(".terminal-emulator")).toHaveCount(5);
   const divider = page.getByRole("separator", { name: "左右分屏比例", exact: true });
   await divider.focus();
@@ -253,7 +253,7 @@ test("tab clicks and small movements select normally while cancelled drags keep 
 test("a split tab docks through the central layout without replacing its terminals or internal ratio", async ({ page }) => {
   await seed(page, 2);
   await tabButton(page, 1).click();
-  await page.getByRole("button", { name: "上下分屏", exact: true }).click();
+  await chooseTerminalAction(page, "上下分屏");
   await expect(page.locator(".terminal-emulator")).toHaveCount(3);
   const innerDivider = page.getByRole("separator", { name: "上下分屏比例", exact: true });
   await innerDivider.focus();
@@ -402,7 +402,7 @@ test("closing a source tab during a drag cleans up capture and preserves the rem
     .toEqual([[connections[1].args.sessionId, "TAB_SURVIVOR_INPUT"]]);
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(3);
 
-  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await chooseTerminalAction(page, "左右分屏");
   await expect(pane(page, 4)).toBeVisible();
   const second = tabButton(page, 2);
   const bounds = (await second.boundingBox())!;
@@ -425,7 +425,7 @@ test("an oversized tab group is rejected without losing its tree and the keyboar
   await page.setViewportSize({ width: 920, height: 620 });
   await seed(page, 2);
   await tabButton(page, 1).click();
-  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await chooseTerminalAction(page, "左右分屏");
   await expect(page.locator(".terminal-emulator")).toHaveCount(3);
   await setConnectionPanelOpen(page, true);
   const before = await savedWorkspace(page);
@@ -441,9 +441,8 @@ test("an oversized tab group is rejected without losing its tree and the keyboar
   await expect(tabButton(page, 1)).toBeFocused();
   expect(await savedWorkspace(page)).toEqual(before);
   const label = `将当前标签放到 ${host.name} 会话 2 右侧`;
-  await page.getByRole("button", { name: "更多终端操作", exact: true }).click();
-  await page.getByRole("menuitem", { name: "字号与布局", exact: true }).click();
-  await expect(page.getByRole("menuitem", { name: label, exact: true })).toBeDisabled();
+  await page.locator('.session-tab-trigger[aria-pressed="true"]').press("Alt+F10");
+  await expect(page.getByRole("option", { name: label, exact: true })).toBeDisabled();
   await page.keyboard.press("Escape");
   await page.setViewportSize({ width: 1280, height: 880 });
   await setConnectionPanelOpen(page, false);

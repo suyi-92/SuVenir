@@ -26,13 +26,14 @@ export function validTmuxIdentity(value: unknown): value is string {
   return typeof value === "string" && /^\d{1,20}:\d{1,20}:\$\d{1,20}$/u.test(value);
 }
 export function targetForHost(host: Host, configRevision?: string): RecoveryTarget {
+  configRevision = host.targetRevision ?? configRevision;
   return { hostId: host.id, address: host.address, port: host.port, user: host.user, ...(host.sshAlias ? { sshAlias: host.sshAlias } : {}),
     ...((host.auth ?? "default") === "default" && configRevision ? { configRevision } : {}) };
 }
 export function targetMatchesRecord(record: RecoveryRecord, host: Host, configRevision?: string): boolean {
   const target = record.target;
   return target.hostId === host.id && target.address === host.address && target.port === host.port && target.user === host.user && (target.sshAlias ?? "") === (host.sshAlias ?? "")
-    && (target.configRevision === undefined || configRevision === undefined || target.configRevision === configRevision);
+    && (target.configRevision === undefined || configRevision === undefined || target.configRevision === configRevision || target.configRevision === host.targetRevision);
 }
 export function managedSessionFor(record: RecoveryRecord, action: ManagedSession["action"] = "attach"): ManagedSession {
   if (!validTmuxSessionId(record.sessionId)) throw new Error("tmux 会话名称无效。");

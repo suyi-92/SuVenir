@@ -712,7 +712,7 @@ fn idle<'a>(job: &'a Arc<Job>, control: Arc<Control>, active: Active) -> Actor<'
         job,
         control,
         protocol: Protocol::new(input, tempfile::tempfile().unwrap(), job.clone()).unwrap(),
-        listing: None,
+        listings: VecDeque::new(),
         queue: VecDeque::new(),
         history: VecDeque::new(),
         active: Some(active),

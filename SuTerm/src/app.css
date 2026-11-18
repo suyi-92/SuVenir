@@ -134,6 +134,7 @@ input {
   position: relative;
   z-index: 1;
   flex: 0 0 1px;
+  background: var(--app-border);
   cursor: col-resize;
   touch-action: none;
   outline: none;
@@ -143,12 +144,8 @@ input {
   position: absolute;
   inset: 0 -5px 0 -1px;
 }
-.sidebar-resizer:is(:hover, :focus-visible)::before, [data-sidebar-resizing] > .sidebar-resizer::before {
-  content: "";
-  position: absolute;
-  inset: 0 -1px 0 -1px;
-  background: var(--app-accent);
-}
+.sidebar-resizer:hover { background: var(--app-muted); }
+.sidebar-resizer:focus-visible, [data-sidebar-resizing] > .sidebar-resizer { background: var(--app-accent); }
 .workbench-body[data-sidebar-resizing] { cursor: col-resize; user-select: none; }
 .connection-dot {
   display: inline-block;
@@ -186,14 +183,6 @@ input {
   align-items: center;
   gap: 4px;
   min-width: 0;
-}
-.workspace-terminal-actions {
-  display: flex;
-  align-items: center;
-  flex: none;
-  gap: 3px;
-  padding-left: 8px;
-  border-left: 1px solid var(--app-border);
 }
 .activity-bar {
   position: relative;
@@ -241,7 +230,6 @@ input {
 }
 @media (max-width: 1000px) {
   .workspace-topbar { gap: 5px; padding-inline: 6px; }
-  .workspace-terminal-actions { gap: 2px; padding-left: 4px; }
 }
 .workspace-main {
   display: flex;
@@ -827,3 +815,8 @@ input {
 .terminal-tool-pages [data-ui-tabs-panel] > section > button { justify-self: start; }
 .terminal-tool-pages p { margin-block: 0; }
 .terminal-rule-editor { border-top: 1px solid var(--ui-border); padding-top: 12px; }
+
+.terminal-command-picker { display: grid; gap: 8px; min-width: 0; }
+.terminal-command-results { display: grid; max-height: min(52vh, 340px); overflow-y: auto; }
+.terminal-command-results button { justify-content: flex-start; text-align: start; }
+.terminal-command-results [aria-selected="true"] { background: var(--app-selected); }

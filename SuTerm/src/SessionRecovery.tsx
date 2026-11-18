@@ -5,6 +5,8 @@ import { NativeDownload } from "./native-view-protocol";
 import type { Host } from "./hosts";
 import { isDesktop } from "./ssh";
 import type { ToolJobManager } from "./tool-runtime";
+import { useToolPresentation } from "./use-tool-presentation";
+import type { ToolRequest } from "./tool-workflow";
 import { createRecoveryRecord, endTmuxCommand, listTmuxCommand, managedSessionFor, parseTmuxSessions, readRecoveryStorage,
   recoveryStorageKey, saveRecoveryRecords, targetMatchesRecord, validTmuxIdentity, type ManagedSession, type RecoveryLayout, type RecoveryRecord, type TmuxSession } from "./session-recovery";
 import "./port-forwarding.css";
@@ -19,19 +21,19 @@ export interface SessionRecoveryProps {
   activeSessionIds?: readonly string[];
   activeRecordIds?: readonly string[];
   captureLayout?: () => RecoveryLayout | null;
+  request?: ToolRequest;
+  onPresented?: (request: ToolRequest, error?: string) => void;
   blocked?: boolean;
   configRevision?: string;
 }
 const stateNames = {unverified:"待核实",available:"已核实存在",missing:"会话缺失或身份变化",ended:"已明确结束"};
 
-export function SessionRecovery({open,onOpenChange,hosts,tools,hostMessage,onAttach,onDetach,onRecoverableChange,activeSessionIds=[],activeRecordIds,captureLayout=()=>null,blocked=false,configRevision}:SessionRecoveryProps) {
+export function SessionRecovery({open,onOpenChange,hosts,tools,hostMessage,onAttach,onDetach,onRecoverableChange,activeSessionIds=[],activeRecordIds,captureLayout=()=>null,request,onPresented=()=>{},blocked=false,configRevision}:SessionRecoveryProps) {
   const jobs = useSyncExternalStore(tools.subscribe,tools.getSnapshot);
   const [storage,setStorage] = useState(readRecoveryStorage);
   useEffect(() => {
-    onRecoverableChange?.(storage.records.some(record =>
-      record.state !== "ended" && record.state !== "missing"
-      && hosts.some(host => targetMatchesRecord(record, host, configRevision))));
-  }, [storage, hosts, configRevision, onRecoverableChange]);
+    onRecoverableChange?.(storage.records.some(record => record.state !== "ended"));
+  }, [storage, onRecoverableChange]);
   const [hostId,setHostId] = useState("");
   const [name,setName] = useState("");
   const [sessions,setSessions] = useState<{host:Host;items:TmuxSession[];configRevision?:string}|null>(null);
@@ -45,7 +47,16 @@ export function SessionRecovery({open,onOpenChange,hosts,tools,hostMessage,onAtt
   const host = hosts.find(host=>host.id===hostId);
   const job = jobs.find(job=>job.id===operation?.id);
   const busy = saving || !!operation;
-  useEffect(() => setSessions(null), [configRevision]);
+  const [locatedJobId,setLocatedJobId] = useState("");
+  const locatedJob = jobs.find(item => item.id === locatedJobId && item.owner === "recovery");
+  const dialogRef = useToolPresentation(open, request, blocked, target => {
+    if (target.jobId && !jobs.some(item => item.id === target.jobId && item.owner === "recovery" && item.host.id === target.hostId)) return "此恢复作业已释放。";
+    setLocatedJobId(target.jobId ?? "");
+    setError("");
+    if (target.hostId && !busy) { setHostId(target.hostId); setSessions(null); }
+  }, onPresented);
+  const selectedRevision = host?.targetRevision ?? configRevision;
+  useEffect(() => setSessions(null), [selectedRevision]);
   useEffect(()=>{
     const update = (event:Event) => {
       if (event instanceof StorageEvent && event.key !== recoveryStorageKey && event.key !== null) return;
@@ -66,13 +77,19 @@ export function SessionRecovery({open,onOpenChange,hosts,tools,hostMessage,onAtt
     if (!operation || job?.status !== "finished" || processed.current === operation.id) return;
     processed.current = operation.id;
     const completed = operation;
+    function fail(message: string) {
+      setError(message);
+      tools.reportRecoveryFailure(completed.id, message);
+    }
     setOperation(null); guard.current=false;
-    if ((completed.host.auth ?? "default") === "default" && completed.configRevision !== configRevision) {
-      setError("SSH 配置代际已变化，本次远端结果已停止写回，请重新检测原目标。");
+    if ((completed.host.auth ?? "default") === "default" && completed.configRevision !== (hosts.find(item => item.id === completed.host.id)?.targetRevision ?? configRevision)) {
+      fail("SSH 配置代际已变化，本次远端结果已停止写回，请重新检测原目标。");
       return;
     }
     if (job.result?.reason !== "completed" || job.result.exitCode !== 0 || job.truncated) {
-      setError([job.result?.message,job.error,job.output.map(item=>item.text).join("")].filter(Boolean).join("\n") || "远端操作失败，请查看工具连接诊断。");
+      const message = [job.result?.message,job.error,job.output.map(item=>item.text).join("")].filter(Boolean).join("\n") || "远端操作失败，请查看主机诊断。";
+      if (job.result?.reason === "cancelled") setError(message);
+      else fail(message);
       return;
     }
     const output=job.output.filter(item=>item.stream==="stdout").map(item=>item.text).join("");
@@ -89,14 +106,14 @@ export function SessionRecovery({open,onOpenChange,hosts,tools,hostMessage,onAtt
             ...(found?{sessionId:found.sessionId,requiresVerification:false}:{})};
         });
         void persist(records,latest.raw);
-      } catch(error) {setError(String(error));}
+      } catch(error) {fail(String(error));}
     } else if (completed.record && output.split(/\r?\n/u).includes("SUTERM_TMUX_ENDED_V1")) {
       const latest=readRecoveryStorage();
       if (latest.status!=="ready") {setStorage(latest);return;}
       void persist(latest.records.map(record=>record.id===completed.record!.id?{...record,state:"ended",lastVerifiedAt:Date.now()}:record),latest.raw);
       setEnding(null);setConfirmation("");
       onDetach?.(completed.record);
-    } else setError("结束操作缺少成功回执，请重新核实远端会话。");
+    } else fail("结束操作缺少成功回执，请重新核实远端会话。");
   },[job,operation]);
   function run(kind:Operation["kind"],targetHost:Host,record?:RecoveryRecord) {
     if (guard.current || busy || blocked) return;
@@ -107,9 +124,9 @@ export function SessionRecovery({open,onOpenChange,hosts,tools,hostMessage,onAtt
     if(targetHost.auth==="common"&&!key){setError("请先在 SSH 设置中保存通用私钥路径。");return;}
     const id=crypto.randomUUID();
     try {
-      const expectedConfigRevision = (targetHost.auth ?? "default") === "default" ? record?.target.configRevision ?? configRevision : undefined;
-      guard.current=true;setError("");setOperation({id,kind,host:{...targetHost},record,configRevision:expectedConfigRevision});
-      tools.startExec(targetHost,key,{id,owner:"check",label:kind==="list"?"核实 tmux 恢复会话":`结束 tmux 会话 · ${record!.name}`,command:kind==="list"?listTmuxCommand:endTmuxCommand(record!),timeoutMs:60_000,expectedConfigRevision});
+      const expectedConfigRevision = (targetHost.auth ?? "default") === "default" ? record?.target.configRevision ?? targetHost.targetRevision ?? configRevision : undefined;
+      guard.current=true;setLocatedJobId("");setError("");setOperation({id,kind,host:{...targetHost},record,configRevision:targetHost.targetRevision ?? configRevision});
+      tools.startExec(targetHost,key,{id,owner:"recovery",label:kind==="list"?"核实 tmux 恢复会话":`结束 tmux 会话 · ${record!.name}`,command:kind==="list"?listTmuxCommand:endTmuxCommand(record!),timeoutMs:60_000,expectedConfigRevision});
     }catch(error){guard.current=false;setOperation(null);setError(String(error));}
   }
   async function attach(record:RecoveryRecord,action:ManagedSession["action"]="attach") {
@@ -126,14 +143,14 @@ export function SessionRecovery({open,onOpenChange,hosts,tools,hostMessage,onAtt
   async function add(session?:TmuxSession) {
     if(!host||guard.current||busy||blocked)return;
     if(!session&&!name.trim()){setError("请填写可恢复终端名称。");return;}
-    if (session && (host.auth ?? "default") === "default" && sessions?.configRevision !== configRevision) { setError("远端列表的 SSH 配置代际已变化，请重新读取并核实目标。"); return; }
+    if (session && (host.auth ?? "default") === "default" && sessions?.configRevision !== selectedRevision) { setError("远端列表的 SSH 配置代际已变化，请重新读取并核实目标。"); return; }
     if(session&&(!sessions||!targetMatchesRecord({target:{hostId:sessions.host.id,address:sessions.host.address,port:sessions.host.port,user:sessions.host.user,sshAlias:sessions.host.sshAlias}} as RecoveryRecord,host))){setError("主机配置已改变，请重新读取远端会话列表。");return;}
     const existing=session&&storage.records.find(record=>targetMatchesRecord(record,host,configRevision)&&record.tmuxIdentity===session.identity&&record.state!=="ended"&&!record.requiresVerification);
     if(existing){await attach(existing);return;}
     const record=createRecoveryRecord(host,session?session.sessionId:name,session,captureLayout(),configRevision);
     if(await persist([...storage.records,record])) {setName("");await attach(record,session?"attach":"create");}
   }
-  return <Dialog nativeKind="session-recovery" open={open} onOpenChange={onOpenChange} title="终端现场恢复" description="tmux 托管远端终端 · 手动创建与恢复" modal={false} draggable size="wide"
+  return <Dialog ref={dialogRef} nativeKind="session-recovery" open={open} onOpenChange={onOpenChange} title="终端现场恢复" description="tmux 托管远端终端 · 手动创建与恢复" modal={false} draggable size="wide"
     footer={<><Button variant="secondary" disabled={!operation} onClick={()=>operation&&tools.cancel(operation.id)}>取消远端操作</Button><Button variant="secondary" onClick={()=>onOpenChange(false)}>隐藏恢复窗口</Button></>}>
     <div className="port-forwarding">
       <p>可恢复终端由远端 tmux 保持运行。关闭面板、断线或退出 SuTerm 会断开附着，后续可从此处恢复。tmux 进程或远端主机重启后，原现场结束。已有普通终端可新建 tmux 托管终端。</p>
@@ -147,6 +164,10 @@ export function SessionRecovery({open,onOpenChange,hosts,tools,hostMessage,onAtt
         <Button variant="secondary" disabled={!isDesktop()||!host||busy||blocked} onClick={()=>host&&run("list",host)}>读取远端 tmux 会话</Button>
         <Button variant="ghost" disabled={busy} onClick={()=>{setStorage(readRecoveryStorage());setError("");}}>重新读取恢复记录</Button></div>
       </div>
+      {locatedJob && <section aria-label="已定位的恢复作业" data-native-located data-native-location-token={request?.serial}>
+        <strong>{locatedJob.label} · {locatedJob.host.name}</strong>
+        <p role="status">{locatedJob.error || locatedJob.result?.message || "正在执行"}</p>
+      </section>}
       {operation&&<p role="status">{operation.host.name} · {operation.kind==="list"?"正在核实远端会话":"正在结束远端会话"} · 认证由工具认证队列处理</p>}
       {sessions&&<section className="forward-rule" aria-label="远端 tmux 会话列表"><strong>{sessions.host.name} 的远端会话</strong>
         {!sessions.items.length&&<p>当前账户没有可见的 tmux 会话。</p>}

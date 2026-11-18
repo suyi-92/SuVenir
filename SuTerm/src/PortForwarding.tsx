@@ -29,17 +29,9 @@ export function PortForwarding({ open, onOpenChange, hosts, manager, hostMessage
   const [saving, setSaving] = useState(false);
   const [changed, setChanged] = useState(false);
   const [hostScope,setHostScope]=useState(''),[focusedRule,setFocusedRule]=useState('');
-  const [choosingReconnect, setChoosingReconnect] = useState(false);
   const ruleSections=useRef(new Map<string,HTMLElement>());
   useEffect(()=>{if(open&&focusedRule&&request?.ruleId===focusedRule)ruleSections.current.get(focusedRule)?.scrollIntoView({block:'nearest'});},[open,focusedRule,request?.serial]);
   const dialogRef=useToolPresentation(open,request,blocked,value=>{
-    setChoosingReconnect(value.reconnectRules === true);
-    if (value.reconnectRules) {
-      setHostScope("");
-      setFocusedRule("");
-      if (draft) setError("请先保存或取消当前草稿，再选择转发规则。");
-      return;
-    }
     if(!value.hostId&&!value.ruleId&&!value.jobId)return;
     if(value.jobId&&!attempts.some(attempt=>attempt.jobId===value.jobId&&attempt.rule.id===value.ruleId))return '此转发记录已释放或已被重试替换，请重新查看后台记录。';
     if(value.hostId){
@@ -114,21 +106,6 @@ export function PortForwarding({ open, onOpenChange, hosts, manager, hostMessage
       {storage.message && <Notice tone="warning">{storage.message}{storage.raw !== null && <NativeDownload label="导出规则存档原文" fileName="suterm-port-forwards-original.json" text={storage.raw} />}</Notice>}
       {changed && <Notice tone="warning">规则已在其他窗口改变，当前草稿已保留。重新读取会放弃当前草稿。</Notice>}
       {error && <Notice tone="danger">{error}</Notice>}
-      {choosingReconnect && <section aria-label="选择转发重连规则">
-        <SelectField label="选择转发规则" value={focusedRule} disabled={!!draft || saving}
-          options={[{ value: "", label: "选择要设置自动重连的规则", disabled: true }, ...storage.rules.map(rule => ({
-            value: rule.id, label: `${rule.name} · ${hostOptions.find(option => option.value === rule.hostId)?.label ?? rule.hostId} · ${forwardRoute(rule)}`
-          }))]}
-          onValueChange={id => {
-            const rule = storage.rules.find(item => item.id === id);
-            if (!rule || draft || saving) return;
-            setFocusedRule(rule.id);
-            if (forwardActive(attempts.find(item => item.rule.id === id))) {
-              setError("此规则正在转发。请先停止，再编辑并保存自动重连设置。");
-            } else { edit(rule); }
-          }} />
-        {!storage.rules.length && <p className="ssh-hint">尚无已保存的转发规则，可通过“新增转发规则”创建。</p>}
-      </section>}
       {draft && <form className="forward-form" aria-label="转发规则表单" onSubmit={save}>
         <TextField label="规则名称" value={draft.name} maxLength={256} onChange={event => setDraft({ ...draft, name: event.target.value })} autoFocus />
         <SelectField label="SSH 主机" value={draft.hostId} onValueChange={hostId => setDraft({ ...draft, hostId })}

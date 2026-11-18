@@ -6,8 +6,8 @@ for(const theme of ['light','dark'])for(const width of [920,1280])test(`the fixe
  const host={id:'long-select-host',name,address:'192.0.2.17',port:22,user:'tester',group:'测试',note:''};
  await page.setViewportSize({width,height:width===920?620:880});await installSshMock(page);await page.goto('/');
  await page.evaluate(({host,theme})=>{localStorage.setItem('suterm.hosts.v1',JSON.stringify([host]));localStorage.setItem('mono-theme',theme);},{host,theme});
- await page.reload();await chooseApplicationAction(page,'SFTP 文件管理');
- const dialog=page.getByRole('complementary',{name:'SFTP 文件管理',exact:true}),trigger=dialog.getByRole('combobox',{name:'文件主机',exact:true});
+ await page.reload();await chooseApplicationAction(page,'文件');
+ const dialog=page.getByRole('complementary',{name:'文件',exact:true}),trigger=dialog.getByRole('combobox',{name:'文件主机',exact:true});
  await trigger.click();const option=page.getByRole('option',{name,exact:true});await expect(option).toHaveAccessibleName(name);expect(await option.textContent()).toBe(name);
  const candidate=await option.evaluate(element=>{
   const text=element.querySelector('.ui-select-item-text')!,range=document.createRange();range.selectNodeContents(text);
@@ -27,7 +27,7 @@ for(const theme of ['light','dark'])for(const width of [920,1280])test(`the fixe
  expect(bodyOverflow).toBeLessThanOrEqual(1);
  expect(await sshCalls(page,'tool_start')).toHaveLength(0);expect(await sshCalls(page,'ssh_connect')).toHaveLength(0);
  await trigger.focus();await page.keyboard.press('Space');await expect(option).toBeFocused();await page.keyboard.press('Escape');await expect(page.locator('.ui-select-menu')).toHaveCount(0);await expect(trigger).toBeFocused();
- await dialog.getByRole('button',{name:'连接文件服务',exact:true}).click();
+ await dialog.getByRole('button',{name:'连接',exact:true}).click();
  const request=(await sshCalls(page,'tool_start')).at(-1)!.args.request;expect(request).toMatchObject({sftp:true,sftpTarget:{hostId:host.id,label:name}});
  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('suterm.hosts.v1')!)[0].name)).toBe(name);
 });

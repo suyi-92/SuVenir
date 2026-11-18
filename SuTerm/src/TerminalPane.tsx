@@ -8,7 +8,7 @@ interface TerminalPaneProps {
   visible: boolean;
   onFocus: () => void;
   onAction: (action: TerminalAction) => void;
-  onPaste: (text: string) => void;
+  onPaste: (text: string, paneId?: string) => void;
   inputRequest?: { id: string; text: string };
 }
 
@@ -29,7 +29,7 @@ export function TerminalPane({ runtime, visible, onFocus, onAction, onPaste, inp
   useEffect(() => runtime.setVisible(visible), [runtime, visible]);
 
   useEffect(() => runtime.setActionHandler(action => actionCallback.current(action)), [runtime]);
-  useEffect(() => runtime.setPasteHandler(text => pasteCallback.current(text)), [runtime]);
+  useEffect(() => runtime.setPasteHandler((text, paneId) => pasteCallback.current(text, paneId)), [runtime]);
 
   useEffect(() => {
     if (inputRequest) runtime.sendSnippet(inputRequest.id, inputRequest.text);

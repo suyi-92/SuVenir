@@ -4,7 +4,8 @@ import { NativeDialog as Dialog } from "./native-windows";
 import type { Host } from "./hosts";
 import { cancelSshConfigPreview, resolveSshConfig, sshConfigPreviewCurrent, type SshConfigPreviewResult } from "./ssh";
 
-export function SshConfigPreview({ open, onOpenChange, host, commonKeyPath, hosts, onSelectHost }: {
+export function SshConfigPreview({ origin, open, onOpenChange, host, commonKeyPath, hosts, onSelectHost }: {
+  origin: "draft" | "check" | "session";
   open: boolean;
   onOpenChange: (open: boolean) => void;
   host: Host | null;
@@ -73,7 +74,7 @@ export function SshConfigPreview({ open, onOpenChange, host, commonKeyPath, host
     }
   }
 
-  return <Dialog open={open} onOpenChange={onOpenChange} nativeKind="ssh-config-preview" title="SSH 有效配置" description={host?.name ?? "请选择主机后主动解析"}>
+  return <Dialog open={open} onOpenChange={onOpenChange} nativeKind="ssh-config-preview" nativeSource={origin} title="SSH 有效配置" description={host?.name ?? "请选择主机后主动解析"}>
     {hosts && onSelectHost && <SelectField label="解析主机" value={host?.id ?? ""} onValueChange={onSelectHost} options={[{value: "", label: "选择主机", disabled: true}, ...hosts.map(item => ({value: item.id, label: item.name}))]} />}
     <p>解析使用内置 OpenSSH 和此主机的连接参数。配置中的 Match exec 会执行本地命令，解析也可能查询 DNS。运行限时 15 秒，输出总量限 512 KiB。</p>
     <p>自动发现只列出可枚举的显式别名。通配或动态规则可以通过填写具体别名后解析。</p>

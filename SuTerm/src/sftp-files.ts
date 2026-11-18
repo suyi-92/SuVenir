@@ -26,12 +26,19 @@ export interface SftpBatch {
 }
 export interface SftpBatchEntry { index: number; path: string; kind: string; state: string; bytes: number; total: number | null; message: string; residual: string | null }
 export interface SftpBatchPage { batchId: string; version: number; entries: readonly SftpBatchEntry[]; next: number | null }
-export interface SftpConnection {
+export interface SftpDirectory {
+  path: string; entries: readonly SftpEntry[]; more: boolean; listing: boolean; directoryValid: boolean; requestId: string; error?: string;
+}
+export function directoryAt(connection: SftpConnection, path: string): SftpDirectory | undefined {
+  return connection.path === path ? connection : connection.directories?.find(directory => directory.path === path);
+}
+export interface SftpConnection extends SftpDirectory {
+  directories?: readonly SftpDirectory[];
   recoveryStopped?: boolean;
   commonKeyPath?: string | null;
   configRevision?: string;
+  legacyConfigRevision?: string;
   jobId: string; host: Host; job: ToolSnapshot | null; ready: boolean; finalizing: boolean; error: string;
-  path: string; entries: readonly SftpEntry[]; more: boolean; listing: boolean; directoryValid: boolean; requestId: string;
   hardlink: boolean; posixRename: boolean; tasks: readonly SftpTask[]; previousTasks: readonly SftpTask[];
   pauseState: SftpPauseState;
   notices: ReadonlyArray<{ message: string; uncertain: boolean; positive?: boolean }>; pollingError: string;
@@ -39,7 +46,7 @@ export interface SftpConnection {
   batchCursor: number | null; batchPage: SftpBatchPage | null; batchPageLoading: boolean; batchPageError: string; batchPageHistory: readonly number[];
 }
 export type SftpPauseState = "running" | "pausing" | "paused";
-interface Attempt { view: SftpConnection; timer?: ReturnType<typeof setTimeout>; polling: boolean; finalPoll: boolean; complete: boolean; finalRetries: number; operations: Set<string>; listingRequests: Set<string>; pageGeneration: number; queueGeneration: number; pageRequest?: { key: string; promise: Promise<void> }; batchRequestPending: boolean }
+interface Attempt { view: SftpConnection; timer?: ReturnType<typeof setTimeout>; polling: boolean; finalPoll: boolean; complete: boolean; finalRetries: number; operations: Set<string>; listingRequests: Set<string>; pageGeneration: number; queueGeneration: number; pageRequest?: { key: string; promise: Promise<void> }; batchRequestPending: boolean; uploadBatchRefresh?: { directory: string; previousId?: string } }
 interface Pending { attempt: Attempt; path: string; resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
 type Mutation = { type: "mkdir" | "remove"; path: string } | { type: "rename"; path: string; target: string };
 
@@ -94,12 +101,12 @@ export class SftpFilesManager {
     if (sftpActive(previous?.view)) throw new Error("请先断开此主机并等待清理完成。");
     if (previous?.timer) clearTimeout(previous.timer);
     const jobId = crypto.randomUUID();
-    const configRevision = (host.auth ?? "default") === "default" ? this.configRevision : undefined;
+    const configRevision = (host.auth ?? "default") === "default" ? host.targetRevision ?? this.configRevision : undefined;
     const preservePrevious = sftpBatchUnverified(previous?.view.previousBatch);
     const previousBatch = preservePrevious ? previous!.view.previousBatch : previous?.view.batch ?? previous?.view.previousBatch ?? null;
     const previousBatchJobId = preservePrevious ? previous!.view.previousBatchJobId : previous?.view.batch ? previous.view.jobId : previous?.view.previousBatchJobId ?? null;
     const attempt: Attempt = { polling: false, finalPoll: false, complete: false, finalRetries: 0, operations: new Set(), listingRequests: new Set(), pageGeneration: 0, queueGeneration: 0, batchRequestPending: false, view: {
-      recoveryStopped: false, jobId, host: { ...host }, commonKeyPath, configRevision, job: null, ready: false, finalizing: false, error: "", path: "", entries: [], more: false, listing: false,
+      recoveryStopped: false, jobId, host: { ...host }, commonKeyPath, configRevision, legacyConfigRevision:this.configRevision, job: null, ready: false, finalizing: false, error: "", path: "", entries: [], more: false, listing: false,
       directoryValid: false, requestId: "", hardlink: false, posixRename: false, tasks: [], pollingError: "", notices: [],
       pauseState: "running",
       previousTasks: [...previous?.view.previousTasks ?? [], ...previous?.view.tasks ?? []].slice(-128),
@@ -116,17 +123,45 @@ export class SftpFilesManager {
     this.publish(); return jobId;
   }
   disconnect(jobId: string): void { const attempt = this.find(jobId); this.patch(attempt, { recoveryStopped: true }); this.tools.cancel(attempt.view.jobId); }
-  list(jobId: string, path: string, more = false, expectedRequestId?: string): void {
+  list(jobId: string, path: string, more = false, expectedRequestId?: string, branch = false): void {
     const attempt = this.connected(jobId);
-    if (more && (attempt.view.listing || !attempt.view.more || path !== attempt.view.path || expectedRequestId !== attempt.view.requestId)) return;
+    const current = directoryAt(attempt.view, path);
+    if (more && (!current || current.listing || !current.more || expectedRequestId !== current.requestId)) return;
     if (!path || path.includes("\0")) throw new Error("请输入有效的远端 POSIX 路径。");
-    const requestId = more ? attempt.view.requestId : crypto.randomUUID();
+    const requestId = more ? current!.requestId : crypto.randomUUID();
     attempt.listingRequests.add(requestId);
     while (attempt.listingRequests.size > 128) attempt.listingRequests.delete(attempt.listingRequests.values().next().value!);
-    this.patch(attempt, { requestId, listing: true, ...(more ? {} : { entries: [], more: false, directoryValid: false }) });
+    if (branch && path !== attempt.view.path) {
+      const others = (attempt.view.directories ?? []).filter(directory => directory.path !== path);
+      const next: SftpDirectory = { path, entries: more ? current!.entries : [], more: more && !!current?.more,
+        listing: true, directoryValid: more, requestId };
+      // Bound retained metadata independently of server handles.
+      if (others.length >= 128) {
+        const oldest = others.findIndex(directory => !directory.listing);
+        if (oldest < 0) throw new Error("目录读取繁忙，请稍后重试。");
+        others.splice(oldest, 1);
+      }
+      this.patch(attempt, { directories: [...others, next] });
+    } else {
+      this.patch(attempt, { requestId, listing: true, error: "", ...(more ? {} : { path, entries: [], more: false, directoryValid: false, ...(path !== attempt.view.path ? { directories: [] } : {}) }) });
+    }
     void invoke("sftp_action", { jobId, action: { type: "list", requestId, path, more } }).catch(error => {
-      if (this.current(attempt) && attempt.view.requestId === requestId) this.patch(attempt, { listing: false, error: String(error), directoryValid: false });
+      if (this.current(attempt)) this.finishDirectory(attempt, requestId, { listing: false, error: String(error), directoryValid: false });
     });
+  }
+  private finishDirectory(attempt: Attempt, requestId: string, change: Partial<SftpDirectory>) {
+    if (attempt.view.requestId === requestId) {
+      this.patch(attempt, change);
+    } else if (attempt.view.directories?.some(directory => directory.requestId === requestId)) {
+      const updated = attempt.view.directories.map(directory => directory.requestId === requestId ? { ...directory, ...change } : directory);
+      let total = updated.reduce((count, directory) => count + directory.entries.length, 0);
+      const directories = updated.filter(directory => {
+        if (total <= 60_000 || directory.requestId === requestId || directory.listing) return true;
+        total -= directory.entries.length;
+        return false;
+      });
+      this.patch(attempt, { directories });
+    }
   }
   async mutate(jobId: string, action: Mutation): Promise<void> {
     const attempt = this.connected(jobId); const requestId = crypto.randomUUID();
@@ -138,6 +173,13 @@ export class SftpFilesManager {
         if (pending) { clearTimeout(pending.timer); this.pending.delete(requestId); reject(new Error(String(error))); }
       });
     });
+    if (action.type === "remove" || action.type === "rename") this.patch(attempt, {
+      directories: attempt.view.directories?.filter(directory => directory.path !== action.path && !directory.path.startsWith(action.path + "/"))
+    });
+  }
+  private refreshUploaded(attempt: Attempt, path: string) {
+    const dir = directoryAt(attempt.view, path);
+    if (sftpConnected(attempt.view) && dir?.directoryValid && !dir.listing) this.list(attempt.view.jobId, path, false, undefined, path !== attempt.view.path);
   }
   async upload(jobId: string, directory: string): Promise<void> { this.connected(jobId); await invoke("sftp_upload", { jobId, directory }); }
   async download(jobId: string, paths: string[]): Promise<void> { this.connected(jobId); await invoke("sftp_download", { jobId, paths }); }
@@ -173,7 +215,10 @@ export class SftpFilesManager {
     this.connected(jobId); await invoke("sftp_recover", { jobId, recoveryId, restart, overwrite, overwriteTarget });
   }
   async uploadDirectories(jobId: string, directory: string, recoverable = true): Promise<void> {
-    await this.startBatch(jobId, () => invoke("sftp_upload_directories", { jobId, directory, recoverable }));
+    const attempt = this.batchReady(jobId);
+    attempt.uploadBatchRefresh = { directory, previousId: attempt.view.batch?.id };
+    try { await this.startBatch(jobId, () => invoke("sftp_upload_directories", { jobId, directory, recoverable })); }
+    catch (reason) { attempt.uploadBatchRefresh = undefined; throw reason; }
   }
   async downloadTree(jobId: string, paths: string[], recoverable = true): Promise<void> {
     await this.startBatch(jobId, () => invoke("sftp_download_tree", { jobId, paths, recoverable }));
@@ -250,16 +295,26 @@ export class SftpFilesManager {
       if (!["running", "pausing", "paused"].includes(value.state)) throw new Error("普通文件队列状态无效。");
       ++attempt.queueGeneration;
       this.patch(attempt, { pauseState: value.state });
-    } else if (value.type === "directory" && value.requestId === attempt.view.requestId) {
+    } else if (value.type === "directory") {
+      const current = attempt.view.requestId === value.requestId ? attempt.view : attempt.view.directories?.find(directory => directory.requestId === value.requestId);
+      if (!current || !current.listing) return;
       if (value.entries.some(entry => !entry.name || entry.name === "." || entry.name === ".." || /[\0/]/u.test(entry.name))) throw new Error("目录包含无效条目，请刷新并核实服务端编码。");
-      const entries = value.append ? [...attempt.view.entries, ...value.entries] : value.entries;
+      if (current !== attempt.view && current.path !== value.path) {
+        this.finishDirectory(attempt, value.requestId, { listing: false, directoryValid: false, error: "此目录已变为链接，刷新父目录后确认目标。" });
+        return;
+      }
+      const entries = value.append ? [...current.entries, ...value.entries] : value.entries;
       if (entries.length > 20_000) throw new Error("目录条目超过显示上限。");
-      this.patch(attempt, { path: value.path, entries, more: value.more, listing: false, directoryValid: true, error: "" });
+      this.finishDirectory(attempt, value.requestId, { path: value.path, entries, more: value.more, listing: false, directoryValid: true, error: "" });
     } else if (value.type === "operation") {
       this.operation(attempt, value);
     } else if (value.type === "error") this.notice(attempt, value.message, false);
   }
   private operation(attempt: Attempt, value: SftpOperation, recovered = false): void {
+    if (attempt.listingRequests.has(value.requestId) || attempt.view.directories?.some(directory => directory.requestId === value.requestId)) {
+      if (value.outcome !== "completed") this.finishDirectory(attempt, value.requestId, { listing: false, error: value.message, directoryValid: false });
+      return;
+    }
     if (attempt.operations.has(value.requestId)) return;
     attempt.operations.add(value.requestId);
     while (attempt.operations.size > 128) attempt.operations.delete(attempt.operations.values().next().value!);
@@ -298,6 +353,9 @@ export class SftpFilesManager {
         cursor = page.next;
       } while (cursor !== null);
       const next = [...tasks.values()];
+      const refreshed = new Set(next.filter(task => task.direction === "upload" && task.state === "completed"
+        && !attempt.view.tasks.some(old => old.id === task.id && old.state === "completed")).map(task => remoteParent(task.path)));
+      for (const path of refreshed) this.refreshUploaded(attempt, path);
       const keys: Array<keyof SftpTask> = ["id", "state", "bytes", "total", "speed", "message", "residual", "name", "path", "direction", "destinationLabel"];
       if (attempt.view.pollingError || next.length !== attempt.view.tasks.length || next.some((task, index) => keys.some(key => task[key] !== attempt.view.tasks[index][key]) || !sameSftpPhaseProgress(task.phaseProgress, attempt.view.tasks[index].phaseProgress))) this.patch(attempt, { tasks: next, pollingError: "" });
     } catch (error) {
@@ -343,6 +401,9 @@ export class SftpFilesManager {
       } else {
         if (previous) throw new Error("目录批次摘要丢失，请人工核实原批次结果。");
         if (attempt.view.batchPollingError) this.patch(attempt, { batchPollingError: "" });
+      }
+      if (attempt.uploadBatchRefresh && attempt.view.batch?.direction === "upload" && attempt.view.batch.id !== attempt.uploadBatchRefresh.previousId && !sftpBatchActive(attempt.view.batch)) {
+        this.refreshUploaded(attempt, attempt.uploadBatchRefresh.directory); attempt.uploadBatchRefresh = undefined;
       }
       if (final && sftpBatchActive(attempt.view.batch)) throw new Error("连接已结束，但目录批次尚未返回最终状态，请人工核实。");
       if (submittedStart) this.patch(attempt, { batchStarting: false });

@@ -10,7 +10,6 @@ import {
   TabBar,
 } from "@mono-ui/core";
 import { HostRow, type HostRowSession } from "./HostRow";
-import type { OpenHostTool } from "./HostToolMenu";
 import { hostRowQualifiers, type Host } from "./hosts";
 import { isDesktop, type SshEnvironment } from "./ssh";
 import "./ConnectionPanel.css";
@@ -43,9 +42,8 @@ interface ConnectionPanelProps {
   sessionCount: number;
   activeSessionCount: number;
   onConnect: (host: Host) => void;
-  onEdit: (host: Host, entry: HTMLElement | null, details?: boolean) => void;
+  onEdit: (host: Host, entry: HTMLElement | null, intent?: "remove") => void;
   onCreate: () => void;
-  onOpenTool: OpenHostTool;
 }
 
 export function ConnectionPanel({
@@ -77,7 +75,6 @@ export function ConnectionPanel({
   onConnect,
   onEdit,
   onCreate,
-  onOpenTool,
 }: ConnectionPanelProps) {
   const [groupOpen, setGroupOpen] = useState(false);
   const qualifiers = useMemo(() => hostRowQualifiers(hosts, disambiguators), [hosts, disambiguators]);
@@ -167,14 +164,12 @@ export function ConnectionPanel({
                 <HostRow
                   host={host}
                   current={host.id === currentHostId}
-                  discovered={!savedIds.has(host.id)}
                   session={hostSessions.get(host.id)}
                   identityLabel={disambiguators.get(host.id)}
                   qualifier={qualifiers.get(host.id)}
                   onOpen={onConnect}
                   onSelectSession={onSelectSession}
                   onEdit={onEdit}
-                  onOpenTool={onOpenTool}
                 />
               </li>
             ))}

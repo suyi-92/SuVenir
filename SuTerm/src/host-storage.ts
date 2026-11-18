@@ -72,6 +72,8 @@ function sameHost(left: Host, right: Host): boolean {
   return hostFields.every(field => left[field] === right[field])
     && (left.auth ?? "default") === (right.auth ?? "default")
     && (left.keyPath ?? "") === (right.keyPath ?? "")
+    && Boolean(left.removed) === Boolean(right.removed)
+    && Boolean(left.configLinked) === Boolean(right.configLinked)
     && (left.sshAlias ?? "") === (right.sshAlias ?? "");
 }
 
@@ -113,6 +115,21 @@ export async function commitHost(
   };
 
   return withHostStorageLock(commit, access);
+}
+
+export async function removeHost(base: Host, access: HostStorageAccess = {}): Promise<HostCommitResult> {
+  return withHostStorageLock(() => {
+    const snapshot = readHostStorage(access);
+    if (snapshot.status === "invalid" || snapshot.status === "unavailable") return {ok:false,reason:snapshot.status,snapshot,message:snapshot.message};
+    const current = snapshot.hosts.find(host => host.id === base.id);
+    if (!current) return {ok:true,snapshot};
+    if (!sameHost(current, base)) return {ok:false, reason:"conflict", snapshot, message:"此本机记录已更改，请核对后再移除。"};
+    const hosts = snapshot.hosts.filter(host => host.id !== base.id);
+    const raw = JSON.stringify(hosts);
+    try { storageFor(access).setItem(hostStorageKey, raw); }
+    catch { return {ok:false,reason:"write",snapshot,message:"本机记录移除失败，请重试。"}; }
+    return {ok:true,snapshot:{status:"ready",hosts,raw,message:""}};
+  },access);
 }
 
 export async function repairHostStorage(

@@ -13,6 +13,7 @@ use tauri::State;
 
 #[path = "ssh_config.rs"]
 mod config;
+pub(crate) use config::selected_file as selected_config_file;
 #[path = "ssh_config_preview.rs"]
 pub(crate) mod config_preview;
 #[cfg(windows)]
@@ -508,10 +509,13 @@ pub struct SshEnvironment {
     keys: Vec<SshKey>,
     message: String,
     config_path: Option<String>,
+    explicit_config_path: Option<String>,
     hosts: Vec<config::ConfigHost>,
     config_message: String,
     config_complete: bool,
     config_revision: String,
+    config_target_revisions: std::collections::HashMap<String,String>,
+    config_source_digests:std::collections::BTreeMap<String,String>,
 }
 
 #[derive(Serialize)]
@@ -580,13 +584,13 @@ fn discover_keys(directory: &Path) -> Result<Vec<SshKey>, std::io::Error> {
 }
 
 #[tauri::command]
-pub async fn ssh_environment() -> Result<SshEnvironment, String> {
-    tauri::async_runtime::spawn_blocking(detect_environment)
+pub async fn ssh_environment(targets: Option<Vec<String>>) -> Result<SshEnvironment, String> {
+    tauri::async_runtime::spawn_blocking(move ||detect_environment(targets.as_deref().unwrap_or_default()))
         .await
         .map_err(|error| format!("SSH 环境检测失败：{error}"))
 }
 
-fn detect_environment() -> SshEnvironment {
+fn detect_environment(targets:&[String]) -> SshEnvironment {
     let available = cfg!(windows) || ssh_binary().is_some();
     let home = home_directory();
     let directory = home.as_ref().map(|home| home.join(".ssh"));
@@ -618,35 +622,94 @@ fn detect_environment() -> SshEnvironment {
             Vec::new()
         }
     };
-    let config = config::discover(home.as_deref());
+    let config = config::discover_targets(home.as_deref(),targets);
     SshEnvironment {
         available,
         ssh_directory: directory.map(|path| path.to_string_lossy().into_owned()),
         keys,
         message,
         config_path: config.path,
+        explicit_config_path:selected_config_file().ok().flatten().map(|path|path.display().to_string()),
         hosts: config.hosts,
         config_message: config.message,
         config_complete: config.complete,
         config_revision: config.revision,
+        config_target_revisions:config.target_revisions,
+        config_source_digests:config.source_digests,
     }
 }
 
-/// Static, bounded revision checks never execute Match commands or contact a host.
-pub(crate) fn config_current_revision() -> Result<String, String> {
+#[tauri::command]
+pub async fn ssh_config_snapshot(targets: Option<Vec<String>>) -> Result<config::ConfigDiscovery, String> {
+    tauri::async_runtime::spawn_blocking(move || config::discover_targets(home_directory().as_deref(),targets.as_deref().unwrap_or_default()))
+        .await.map_err(|e|e.to_string())
+}
+
+#[tauri::command]
+pub async fn ssh_config_write(edit: config::edit::Mutation) -> Result<config::ConfigDiscovery, String> {
+    tauri::async_runtime::spawn_blocking(move || config::edit::apply(edit)).await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
+pub async fn ssh_config_prepare(edit: config::edit::Mutation) -> Result<config::edit::OverridePreview,String> {
+    tauri::async_runtime::spawn_blocking(move || config::edit::preview(edit)).await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
+pub async fn ssh_config_open_source(alias: Option<String>, source: String) -> Result<(),String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let config = config::discover(home_directory().as_deref());
+        let allowed = config.path.as_ref() == Some(&source) || config.hosts.iter().any(|host|
+            Some(&host.alias) == alias.as_ref() && host.source_paths.contains(&source));
+        if !allowed { return Err("配置来源已变化，请重新检测。".into()); }
+        #[cfg(windows)]
+        { std::process::Command::new(std::env::var_os("SystemRoot").map(PathBuf::from).ok_or("无法确定 Windows 目录")?.join("System32/notepad.exe"))
+            .arg(source.strip_prefix(r"\\?\").unwrap_or(&source)).spawn().map(|_|()).map_err(|e|e.to_string()) }
+        #[cfg(not(windows))]
+        { Err(format!("请在文本编辑器打开 {source}")) }
+    }).await.map_err(|e|e.to_string())?
+}
+
+#[tauri::command]
+pub async fn ssh_pick_identity(window: tauri::WebviewWindow) -> Result<Option<String>,String> {
+    let picker = rfd::FileDialog::new().set_parent(&window).set_title("选择 SSH 私钥");
+    tauri::async_runtime::spawn_blocking(move || picker.pick_file().map(|p|p.to_string_lossy().into_owned())).await.map_err(|e|e.to_string())
+}
+
+/// Static checks at the launch boundary also accept 0.1.5 whole-chain recovery tokens.
+fn config_for_host(host: &SshHost) -> Result<(String,String),String> {
     let home = home_directory().ok_or("无法确定 SSH config 用户目录")?;
-    Ok(config::discover(Some(&home)).revision)
+    let target = host.ssh_alias.as_ref().unwrap_or(&host.address);
+    let config = config::discover_targets(Some(&home),std::slice::from_ref(target));
+    let current = host.ssh_alias.as_ref().and_then(|alias|config.hosts.iter().find(|entry|&entry.alias == alias).map(|entry|entry.target_revision.clone()))
+        .or_else(||config.target_revisions.get(target).cloned()).unwrap_or_else(||config.revision.clone());
+    Ok((current,config.revision))
 }
 
-pub(crate) fn check_config_revision(expected: Option<&str>) -> Result<(), String> {
-    if let Some(expected) = expected {
-        if expected != config_current_revision()? {
-            return Err(
-                "[SUTERM_CONFIG_CHANGED] SSH config 已变化，请重新检测配置后开始此连接。".into(),
-            );
-        }
+// Old SFTP checkpoints captured the whole config chain. Accept this representation
+// only when both the legacy chain and this live host token match the same current read.
+pub(crate) fn checkpoint_revision_matches(saved: &str, live: Option<&str>, target: &crate::sftp_journal::Target) -> bool {
+    if live == Some(saved) {return true;}
+    let Some(live)=live.filter(|revision|revision.starts_with("host-")) else {return false;};
+    if saved.len()!=64 || !saved.bytes().all(|b|b.is_ascii_hexdigit()) {return false;}
+    let Some(home)=home_directory() else {return false;};
+    let name=target.ssh_alias.as_ref().unwrap_or(&target.address);
+    let current=config::discover_targets(Some(&home),std::slice::from_ref(name));
+    checkpoint_revisions_current(saved,live,&current,target.ssh_alias.as_deref(),name)
+}
+
+fn checkpoint_revisions_current(saved:&str,live:&str,config:&config::ConfigDiscovery,alias:Option<&str>,name:&str) -> bool {
+    let scoped=alias.and_then(|alias|config.hosts.iter().find(|entry|entry.alias==alias).map(|entry|entry.target_revision.as_str()))
+        .or_else(||config.target_revisions.get(name).map(String::as_str));
+    saved == config.revision && scoped == Some(live)
+}
+
+pub(crate) fn checked_config_revision(host: &SshHost, expected: Option<&str>) -> Result<String, String> {
+    let (current,legacy) = config_for_host(host)?;
+    if expected.is_some_and(|expected| expected != current && expected != legacy) {
+        return Err("[SUTERM_CONFIG_CHANGED] SSH config 已变化，请重新检测配置后开始此连接。".into());
     }
-    Ok(())
+    Ok(current)
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -801,7 +864,8 @@ fn ssh_command_with_session(
     log: &Path,
     managed: Option<&crate::session_recovery::ManagedSession>,
 ) -> Result<CommandBuilder, String> {
-    let arguments = connection_arguments(host, key)?;
+    let mut arguments = connection_arguments(host, key)?;
+    if key.is_none() {if let Some(path)=selected_config_file()? {arguments.splice(0..0,["-F".into(),path.into_os_string()]);}}
     #[cfg(windows)]
     let binary = engine::prepare(
         log.parent()
@@ -998,7 +1062,7 @@ fn start_session(
         .map_err(|error| error.to_string())?;
     launch.check_current()?;
     if identity.is_none() {
-        check_config_revision(expected_config_revision.as_deref())?;
+        checked_config_revision(&host, expected_config_revision.as_deref())?;
     }
     let child = pair
         .slave

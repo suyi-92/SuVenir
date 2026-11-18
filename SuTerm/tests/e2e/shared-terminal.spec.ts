@@ -16,7 +16,7 @@ async function open(page: Page, template = "printf first\nprintf second", secret
   return activeBackendId(page);
 }
 async function selectCommand(page: Page) {
-  await page.getByRole("button", { name: "命令片段", exact: true }).click();
+  await chooseTerminalAction(page, "命令片段");
   const dialog = page.getByRole("dialog", { name: "Shell 与命令", exact: true });
   await dialog.getByRole("button", { name: "合成命令", exact: true }).click();
   return dialog;

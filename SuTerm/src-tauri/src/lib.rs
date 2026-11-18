@@ -18,8 +18,11 @@ mod ssh_shared;
 mod terminal_transfer;
 mod terminal_recording;
 mod terminal_actions;
+mod terminal_clipboard;
 #[cfg(windows)]
 mod terminal_ime;
+#[cfg(windows)]
+mod context_menu;
 pub use tool_jobs::askpass_mode as tool_askpass_mode;
 
 use std::sync::{
@@ -112,6 +115,8 @@ pub fn run() {
             app.state::<terminal_recording::TerminalRecordings>().configure(recording_path);
             let _main = startup::create_main_window(app.handle())?;
             #[cfg(windows)]
+            context_menu::install(&_main);
+            #[cfg(windows)]
             if let Err(error) = terminal_ime::install(&_main) {
                 eprintln!("无法读取终端输入法窗口状态：{error}");
             }
@@ -127,6 +132,7 @@ pub fn run() {
             }
             let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             startup::workbench_caption,
+            terminal_clipboard::terminal_read_clipboard,
             native_windows::native_windows_owner_register,
             lifecycle::lifecycle_register,
             lifecycle::lifecycle_request,
@@ -159,6 +165,11 @@ pub fn run() {
             native_sftp_window::native_sftp_show,
             native_sftp_window::native_sftp_hide,
             ssh::ssh_environment,
+            ssh::ssh_config_snapshot,
+            ssh::ssh_config_write,
+            ssh::ssh_config_prepare,
+            ssh::ssh_config_open_source,
+            ssh::ssh_pick_identity,
             ssh::config_preview::ssh_resolve_config,
             ssh::config_preview::ssh_cancel_config_preview,
             ssh::config_preview::ssh_config_preview_current,

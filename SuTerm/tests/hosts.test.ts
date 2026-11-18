@@ -104,3 +104,16 @@ test("saved config aliases use fresh previews and local overrides suppress dupli
   const override: Host = { ...host, id: "ssh-config:mesh-dev" };
   assert.deepEqual(mergeConfigHosts([override], [config]), [override]);
 });
+
+test("an alias reused after multiple renames or deletion never claims an old tool identity", () => {
+  const config = (alias:string) => ({alias,address:"test.example",user:"user",port:22});
+  const first = mergeConfigHosts([], [config("x")])[0];
+  const rename = (host:typeof first, alias:string) => ({...host,sshAlias:alias,configLinked:true});
+  const saved = [rename(first,"y")];
+  const second = mergeConfigHosts(saved,[config("y"),config("x")]).find(host=>host.sshAlias==="x")!;
+  saved.push(rename(second,"z"));
+  const third = mergeConfigHosts(saved,[config("x"),config("z"),config("y")]).find(host=>host.sshAlias==="x")!;
+  const deleted = {...third,removed:true,configLinked:true};
+  const fourth = mergeConfigHosts([...saved,deleted],[config("x"),config("z"),config("y")]).find(host=>host.sshAlias==="x")!;
+  assert.equal(new Set([first,second,third,fourth].map(h=>h.id)).size,4);
+});

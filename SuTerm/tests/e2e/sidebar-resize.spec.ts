@@ -14,8 +14,8 @@ test("the shared sidebar edge drags, remembers its width and leaves room for the
   await page.mouse.move(rect.x + 182, rect.y + 120, { steps: 10 });
   await page.mouse.up();
   await expect.poll(width).toBe(initial + 180);
-  await page.getByRole("button", { name: "后台", exact: true }).click();
-  await expect(edge).toHaveAttribute("aria-controls", "background-panel");
+  await page.getByRole("button", { name: "文件", exact: true }).click();
+  await expect(edge).toHaveAttribute("aria-controls", "sftp-panel");
   await expect.poll(width).toBe(initial + 180);
   await page.reload();
   await expect.poll(width).toBe(initial + 180);
@@ -33,7 +33,7 @@ test("the shared sidebar edge drags, remembers its width and leaves room for the
   await page.setViewportSize({ width: 920, height: 620 });
   await expect.poll(() => page.locator(".workspace-content").evaluate(el => el.clientWidth)).toBeGreaterThanOrEqual(320);
   await edge.dblclick({ force: true });
-  await page.getByRole("button", { name: "主机", exact: true }).click();
+  await expect(edge).toHaveAttribute("aria-controls", "connection-panel");
   await expect.poll(width).toBe(180);
   await expect(page.getByRole("region", { name: "主机首页" })).toBeVisible();
 });

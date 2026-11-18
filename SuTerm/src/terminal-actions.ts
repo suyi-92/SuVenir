@@ -1,5 +1,6 @@
 export type TerminalAction =
   | "copy"
+  | "copy-and-clear"
   | "paste"
   | "search"
   | "focus-actions"
@@ -60,6 +61,7 @@ export function resolveTerminalShortcut(
   if (key === "-") return "font-decrease";
   if (key === "0") return "font-reset";
   if (key === "c" && hasSelection) return "copy";
+  if (key === "v") return "paste";
   return null;
 }
 

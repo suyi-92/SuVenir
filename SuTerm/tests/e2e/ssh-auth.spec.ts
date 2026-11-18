@@ -72,12 +72,11 @@ test("common authentication requires a saved identity and passes it to SSH", asy
 
 test("dedicated authentication persists the selected private-key path and uses it for this host", async ({ page }) => {
   await seed(page);
-  await chooseHostRowAction(page, host.name, "编辑连接");
-  const dialog = page.getByRole("dialog", { name: "编辑连接", exact: true });
+  await chooseHostRowAction(page, host.name, "编辑主机");
+  const dialog = page.getByRole("dialog", { name: "编辑主机", exact: true });
   await dialog.getByRole("combobox", { name: "认证方式", exact: true }).click();
   await page.getByRole("option", { name: "专用密钥", exact: true }).click();
-  await dialog.getByRole("combobox", { name: "检测到的私钥", exact: true }).click();
-  await page.getByRole("option", { name: "server-specific", exact: true }).click();
+  await dialog.getByRole("button", {name:"选择私钥文件",exact:true}).click();
   await expect(dialog.getByLabel("专用私钥路径", { exact: true })).toHaveValue(dedicatedKey);
   await dialog.getByRole("button", { name: "保存连接", exact: true }).click();
   await expect(dialog).not.toBeVisible();

@@ -1,4 +1,5 @@
 import type {DialogActivationOptions} from '@mono-ui/core';
+import type {SharedRecoveryEntry} from './shared-recovery';
 import type {ToolSnapshot} from './tool-runtime';
 import {toolResultText} from './tool-runtime';
 import type {SftpBatch,SftpConnection} from './sftp-files';
@@ -7,11 +8,11 @@ import {sftpPhaseSummary} from './sftp-phase-progress';
 import {forwardActive,forwardRoute,type ForwardAttempt} from './port-forwarding';
 import type {LinuxMonitorSnapshot} from './linux-monitor-runtime';
 
-export type ToolKind='sftp'|'monitor'|'forward'|'check';
-export const toolNames:Record<ToolKind,string>={sftp:'SFTP 文件管理',monitor:'Linux 主机监控',forward:'端口转发',check:'工具连接检查'};
-export interface ToolTarget {hostId?:string;jobId?:string;ruleId?:string;history?:boolean;reconnectRules?:boolean;}
+export type ToolKind='sftp'|'monitor'|'forward'|'check'|'recovery';
+export const toolNames:Record<ToolKind,string>={sftp:'文件',monitor:'Linux 主机监控',forward:'端口转发',check:'主机诊断',recovery:'终端现场恢复'};
+export interface ToolTarget {hostId?:string;jobId?:string;ruleId?:string;history?:boolean;consumerId?:string;}
 export interface ToolRequest extends ToolTarget,DialogActivationOptions {serial:number;fromHub:boolean;}
-export interface ToolRecord {id:string;kind:ToolKind;hostId:string;jobId?:string;ruleId?:string;title:string;target:string;status:string;summary:string;active:boolean;attention:boolean;}
+export interface ToolRecord {id:string;kind:ToolKind;hostId:string;jobId?:string;ruleId?:string;consumerId?:string;title:string;target:string;status:string;summary:string;active:boolean;attention:boolean;}
 const jobStates={starting:'连接中',running:'运行中',cancelling:'正在清理',finished:'已结束'};
 function attention(job:ToolSnapshot|null|undefined){return !!job&&(!!job.prompts.length||!!job.error||job.result?.reason==='failed'||job.result?.reason==='timedOut'||job.result?.reason==='completed'&&job.result.exitCode!==0);}
 function target(host:{user:string;address:string;port:number}){return `${host.user}@${host.address}:${host.port}`;}
@@ -27,9 +28,26 @@ function batchStatus(batch:SftpBatch):string{
  }
  return batchStates[batch.state]??batch.state;
 }
+/** Shared tmux verification belongs to its original recovery intent, including while waiting or after failure. */
+export function tmuxRecoveryRecords(entries: readonly SharedRecoveryEntry[]): ToolRecord[] {
+ const labels = { suspect: "探测中", waiting: "等待恢复", recovering: "恢复中", needsAction: "待核实" };
+ return entries.flatMap(entry => {
+  const state = entry.state;
+  if (entry.kind !== "tmux" || !(state === "suspect" || state === "waiting" || state === "recovering" || state === "needsAction")) return [];
+  return [{ id: `tmux:${entry.intentId}`, kind: "recovery", consumerId: entry.id, jobId: entry.intentId,
+   hostId: entry.hostId, title: `终端恢复 · ${entry.label}`, target: entry.target, summary: entry.message,
+   status: labels[state], active: state !== "needsAction", attention: state === "needsAction" }];
+ });
+}
 export function toolRecords(jobs:readonly ToolSnapshot[],files:readonly SftpConnection[],forwards:readonly ForwardAttempt[],monitors:LinuxMonitorSnapshot|readonly LinuxMonitorSnapshot[]):ToolRecord[]{
  const monitorList:readonly LinuxMonitorSnapshot[]=Array.isArray(monitors)?monitors as readonly LinuxMonitorSnapshot[]:[monitors as LinuxMonitorSnapshot];
  const records:ToolRecord[]=jobs.filter(job=>job.owner==='check').map(job=>({id:`check:${job.id}`,kind:'check',hostId:job.host.id,jobId:job.id,title:`工具连接检查 · ${job.host.name}`,target:target(job.host),status:job.prompts.length?'等待认证':jobStates[job.status],summary:job.error||toolResultText(job.result,job.markerFound)||'独立 SSH 连接检查',active:job.status!=='finished',attention:attention(job)||job.result?.reason==='completed'&&(job.result.exitCode!==0||!job.markerFound)}));
+ for(const job of jobs.filter(job=>job.owner==='recovery')){
+  const failed=attention(job)||!!job.truncated;
+  records.push({id:`recovery:${job.id}`,kind:'recovery',hostId:job.host.id,jobId:job.id,title:`${job.label} · ${job.host.name}`,
+   target:target(job.host),status:job.prompts.length?'等待认证':failed?'需核实':jobStates[job.status],
+   summary:job.error||job.result?.message||job.label||'终端现场恢复',active:job.status!=='finished',attention:failed});
+ }
  for(const file of files){
   const workingStates=['verifying','transferring','completing'];
   const queued=file.tasks.filter(task=>task.state==='queued').length,working=file.tasks.filter(task=>workingStates.includes(task.state)).length;

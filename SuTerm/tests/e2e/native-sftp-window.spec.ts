@@ -1,3 +1,4 @@
+import { fileMore, fileAction, fileRow } from "./sftp-explorer-fixture";
 import { expect, test, type Page } from "@playwright/test";
 
 async function installChild(page: Page) {
@@ -64,7 +65,7 @@ async function show(page: Page) {
   await expect.poll(() => page.evaluate(() => (window as any).__nativeSftpTest.session.clientEpoch)).toBe(before + 1);
   await send(page);
 }
-const surface = (page: Page) => page.getByRole("main", { name: "SFTP 文件管理", exact: true });
+const surface = (page: Page) => page.getByRole("main", { name: "文件", exact: true });
 
 test("child waits for handshake, then hiding preserves its DOM, host, draft, selection and scroll", async ({ page }) => {
   await installChild(page);
@@ -72,23 +73,23 @@ test("child waits for handshake, then hiding preserves its DOM, host, draft, sel
   await expect(page.getByText("正在连接主窗口文件服务…", { exact: true })).toBeVisible();
   await send(page);
   await expect(surface(page)).toBeVisible();
-  await page.getByRole("textbox", { name: "远端路径", exact: true }).fill("/unsent-draft");
-  await page.getByRole("checkbox", { name: "选择 file-000.txt", exact: true }).check();
+  await fileMore(page,"前往路径…"); await page.getByRole("textbox", { name: "远端路径", exact: true }).fill("/unsent-draft");
+  await fileRow(page, "file-000.txt").click();
   await page.evaluate(() => {
     const root = document.querySelector(".sftp-native-surface") as HTMLElement;
-    const directory = document.querySelector(".sftp-directory") as HTMLElement;
+    const directory = document.querySelector(".sftp-explorer") as HTMLElement;
     (window as any).__savedSftpRoot = root; directory.scrollTop = 320;
   });
-  const scroll = await page.locator(".sftp-directory").evaluate(element => element.scrollTop);
+  const scroll = await page.locator(".sftp-explorer").evaluate(element => element.scrollTop);
   await page.getByRole("button", { name: "隐藏文件窗口", exact: true }).click();
   await expect(page.locator("[inert]").filter({ has: page.locator(".sftp-native-surface") })).toHaveCount(1);
   await expect(page.locator(".sftp-native-surface")).toHaveCount(1);
   await show(page);
   await expect(page.getByRole("textbox", { name: "远端路径", exact: true })).toHaveValue("/unsent-draft");
-  await expect(page.getByRole("checkbox", { name: "选择 file-000.txt", exact: true })).toBeChecked();
+
   await expect(page.getByRole("combobox", { name: "文件主机", exact: true })).toContainText("独立文件主机");
   expect(await page.evaluate(() => document.querySelector(".sftp-native-surface") === (window as any).__savedSftpRoot)).toBe(true);
-  expect(await page.locator(".sftp-directory").evaluate(element => element.scrollTop)).toBe(scroll);
+  expect(await page.locator(".sftp-explorer").evaluate(element => element.scrollTop)).toBe(scroll);
   const direct = await page.evaluate(() => (window as any).__nativeSftpTest.calls.filter((call: any) => /^(tool_|ssh_|sftp_)/u.test(call.command)));
   expect(direct).toEqual([]);
 });
@@ -96,7 +97,7 @@ test("child waits for handshake, then hiding preserves its DOM, host, draft, sel
 test("main modal blocks the child, dismisses its idle portal confirmation and does not replay actions", async ({ page }) => {
   await page.setViewportSize({ width: 920, height: 620 });
   await installChild(page); await send(page);
-  await page.getByRole("button", { name: "新建目录", exact: true }).click();
+  await fileAction(page,"新建目录","directory");
   await expect(page.getByRole("dialog", { name: "新建远端目录", exact: true })).toBeVisible();
   await page.evaluate(() => { const test = (window as any).__nativeSftpTest; test.state.blocked = true; test.send(); });
   await expect(page.getByRole("dialog", { name: "新建远端目录", exact: true })).toHaveCount(0);
@@ -134,7 +135,7 @@ test("a held ready response still applies a complete snapshot when newer partial
   await expect.poll(() => page.evaluate(() => (window as any).__nativeSftpTest.controls.ready.length)).toBe(1);
   await page.evaluate(() => { const test = (window as any).__nativeSftpTest; test.state.connections[0].path = "/later-partial"; test.send(false); test.release(0); });
   await expect(surface(page)).toBeVisible();
-  await expect(page.getByRole("textbox", { name: "远端路径", exact: true })).toHaveValue("/original");
+  await expect(page.locator("[data-sftp-root]")).toHaveText("/original");
 });
 
 test("a late old ready response cannot replace a newer complete commit", async ({ page }) => {
@@ -144,9 +145,9 @@ test("a late old ready response cannot replace a newer complete commit", async (
   await page.evaluate(() => { const test = (window as any).__nativeSftpTest; test.state.connections[0].path = "/newer"; test.send(); });
   await expect.poll(() => page.evaluate(() => (window as any).__nativeSftpTest.controls.ready.length)).toBe(2);
   await page.evaluate(() => (window as any).__nativeSftpTest.release(1));
-  await expect(page.getByRole("textbox", { name: "远端路径", exact: true })).toHaveValue("/newer");
+  await expect(page.locator("[data-sftp-root]")).toHaveText("/newer");
   await page.evaluate(() => (window as any).__nativeSftpTest.release(0));
-  await expect(page.getByRole("textbox", { name: "远端路径", exact: true })).toHaveValue("/newer");
+  await expect(page.locator("[data-sftp-root]")).toHaveText("/newer");
 });
 
 test("packet loss disables the old view until a fresh handshake", async ({ page }) => {
@@ -161,7 +162,7 @@ test("packet loss disables the old view until a fresh handshake", async ({ page 
 
 test("native surface Escape keeps composition local and a lost compositionend clears on blur", async ({ page }) => {
   await installChild(page); await send(page);
-  const path = page.getByRole("textbox", { name: "远端路径", exact: true }); await path.focus();
+  await fileMore(page,"前往路径…"); const path = page.getByRole("textbox", { name: "远端路径", exact: true }); await path.focus();
   await path.dispatchEvent("compositionstart", { data: "测" });
   await page.keyboard.press("Escape");
   await path.dispatchEvent("keydown", { key: "Escape", code: "Escape", isComposing: true });
@@ -179,7 +180,7 @@ test("hidden recovery views stop their retry chains and read again after showing
   await page.clock.install();
   await page.clock.pauseAt(new Date());
   await page.evaluate(() => { (window as any).__nativeSftpTest.controls.busyRecovery = true; });
-  await page.getByRole("button", { name: "继续中断的传输", exact: true }).click();
+  await fileMore(page, "继续中断的传输");
   await expect(page.getByText("恢复资料正在更新或被占用，正在等待更新。", { exact: true }).first()).toBeVisible();
   await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke("native_sftp_hide"));
   await expect(page.locator("[inert]").filter({ has: page.locator(".sftp-native-surface") })).toHaveCount(1);

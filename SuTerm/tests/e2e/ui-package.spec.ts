@@ -140,11 +140,11 @@ for (const theme of ["dark", "light"]) {
     await createDialog.getByRole("button", { name: "取消", exact: true }).click();
     await expectReleased(page);
 
-    const edit = page.getByRole("button", { name: `${host.name} 操作`, exact: true });
+    const edit = page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true });
     await expectInViewport(edit, page);
-    await edit.click();
-    await page.getByRole("menuitem", { name: "编辑连接", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "编辑连接", exact: true });
+    await edit.press("Shift+F10");
+    await page.getByRole("menuitem", { name: "编辑主机", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "编辑主机", exact: true });
     await expectInViewport(dialog, page);
     const name = dialog.getByLabel("连接名称", { exact: true });
     const close = dialog.getByRole("button", { name: "关闭弹窗", exact: true });
@@ -170,8 +170,8 @@ for (const theme of ["dark", "light"]) {
     await page.waitForTimeout(650);
     await expect(page.getByRole("tooltip")).toHaveCount(0);
 
-    await edit.click();
-    await page.getByRole("menuitem", { name: "编辑连接", exact: true }).click();
+    await edit.press("Shift+F10");
+    await page.getByRole("menuitem", { name: "编辑主机", exact: true }).click();
     await expect(group).toHaveText(host.group);
     await group.focus();
     await group.press("Enter");
@@ -186,8 +186,8 @@ for (const theme of ["dark", "light"]) {
     await expectReleased(page);
     expect(await page.evaluate(() => JSON.parse(localStorage.getItem("suterm.hosts.v1")!)[0].group)).toBe("其他");
     await page.reload();
-    await edit.click();
-    await page.getByRole("menuitem", { name: "编辑连接", exact: true }).click();
+    await edit.press("Shift+F10");
+    await page.getByRole("menuitem", { name: "编辑主机", exact: true }).click();
     await expect(group).toHaveText("其他");
     await cancel.click();
 

@@ -1,4 +1,5 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import { readHostStorage } from "./host-storage";
 import type { Host, SshConfigHost } from "./hosts";
 import type { ManagedSession } from "./session-recovery";
 
@@ -14,10 +15,29 @@ export interface SshEnvironment {
   keys: Array<{ name: string; path: string }>;
   message: string;
   configPath: string | null;
+  explicitConfigPath?: string | null;
   hosts: SshConfigHost[];
   configMessage: string;
   configComplete?: boolean;
   configRevision?: string;
+  configTargetRevisions?: Record<string,string>;
+  configSourceDigests?: Record<string,string>;
+}
+
+export interface ConfigSnapshot {
+  path: string | null;
+  hosts: SshConfigHost[];
+  message: string;
+  complete: boolean;
+  revision: string;
+  writable: boolean;
+  targetRevisions?: Record<string,string>;
+  sourceDigests?: Record<string,string>;
+}
+
+export function configEnvironment(previous: SshEnvironment, config: ConfigSnapshot): SshEnvironment {
+  return {...previous, configPath: config.path, hosts: config.hosts, configMessage: config.message,
+    configComplete: config.complete, configRevision: config.revision,configTargetRevisions: config.targetRevisions,configSourceDigests:config.sourceDigests};
 }
 
 export type SshEvent =
@@ -53,6 +73,10 @@ export function isDesktop(): boolean {
   return isTauri();
 }
 
+export function configTargets(): string[] {
+  return [...new Set(readHostStorage().hosts.filter(host=>!host.removed && (host.auth ?? "default") === "default").map(host=>host.sshAlias ?? host.address))].sort();
+}
+
 export async function getSshEnvironment(): Promise<SshEnvironment> {
   if (!isDesktop()) {
     return {
@@ -60,7 +84,7 @@ export async function getSshEnvironment(): Promise<SshEnvironment> {
       configPath: null, hosts: [], configMessage: "", configComplete: false,
     };
   }
-  return invoke<SshEnvironment>("ssh_environment");
+  return invoke<SshEnvironment>("ssh_environment",{targets:configTargets()});
 }
 
 export async function connectSsh(options: {

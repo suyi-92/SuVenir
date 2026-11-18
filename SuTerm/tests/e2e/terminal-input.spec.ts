@@ -237,8 +237,8 @@ for (const earlyAttach of [true, false]) {
         }
         let lines: string[] = [];
         if (control.startsWith("display-message -p '#{session_id}")) lines = ["$1\tfixture-managed"];
-        else if (control.startsWith("list-windows")) lines = ["@1\t0\t1\tabcd,80x24,0,0,3\tfixture-window"];
-        else if (control.startsWith("list-panes")) lines = ["%3\t@1\t80\t24\t0\t0\t1\tfixture-pane"];
+        else if (control.startsWith("list-windows")) lines = ["@1\t0\t1\tabcd,80x24,0,0{39x24,0,0,3,40x24,40,0,4}\tfixture-window"];
+        else if (control.startsWith("list-panes")) lines = ["%3\t@1\t39\t24\t0\t0\t1\tfixture-pane", "%4\t@1\t40\t24\t40\t0\t0\tother-pane"];
         else if (control.startsWith("display-message -p -t")) lines = ["6,0,0,1,0,0,0,0,0,0,0,0,,0,1,,0,23,-1,-1"];
         else if (control.startsWith("capture-pane")) lines = ["pane$ "];
         const id = response++;
@@ -329,6 +329,23 @@ for (const earlyAttach of [true, false]) {
     await expect.poll(async () => (await controlWrites()).some(control => control.startsWith("send-keys -H -t %3"))).toBe(true);
     expect((await sshCalls(page, "ssh_write")).filter(call => call.args.sessionId === backend && !call.args.localCommandOnly).every(call => !("localCommandOnly" in call.args))).toBe(true);
     await expect(pane.locator('.tmux-control-window-tabs')).toContainText('fixture-window');
+    if (!earlyAttach) {
+      const sentKeys = async () => (await controlWrites()).filter(line => line.startsWith("send-keys -H -t ")).map(line => {
+        const [,target,hex] = /^send-keys -H -t (%\d+) (.+)$/u.exec(line.trim())!;
+        return {target, text:Buffer.from(hex.replaceAll(" ",""),"hex").toString("utf8")};
+      });
+      await expect.poll(async () => (await sentKeys()).map(it => it.text).join("")).toBe("echo managed\r");
+      const count = (await sentKeys()).length;
+      await page.context().grantPermissions(["clipboard-read","clipboard-write"]);
+      await page.evaluate(() => navigator.clipboard.writeText("pane-four\nsecond line"));
+      await pane.locator('[data-tmux-pane-id="%4"] .xterm-screen').click({button:"right",position:{x:14,y:18}});
+      const confirm = page.getByRole("dialog",{name:"确认多行粘贴"});
+      await expect(confirm).toContainText("pane-four");
+      expect((await sentKeys()).slice(count)).toEqual([]);
+      await confirm.getByRole("button",{name:"粘贴",exact:true}).click();
+      await expect.poll(async () => (await sentKeys()).slice(count)).toEqual([{target:"%4",text:"pane-four\rsecond line"}]);
+    }
+
   });
 }
 
@@ -607,7 +624,7 @@ test("a trusted LocalCommand accepts keyboard input while SSH readiness and comm
   await input.focus();
   await page.keyboard.insertText("pending-auth-input");
   await expect.poll(() => writes(page, backendId)).toBe("pending-auth-input");
-  await page.getByRole("button", { name: "命令片段", exact: true }).click();
+  await chooseTerminalAction(page, "命令片段");
   const commands = page.getByRole("dialog", {
     name: "Shell 与命令",
     exact: true,
@@ -907,7 +924,7 @@ test("paste and a later command snippet keep their order while the reconnect par
   const { replacementId } = await pasteDuringReconnect(page, pane, [
     "PASTE_BEFORE_SNIPPET",
   ]);
-  await page.getByRole("button", { name: "命令片段", exact: true }).click();
+  await chooseTerminalAction(page, "命令片段");
   await fillSavedCommand(page);
   expect(await writes(page, replacementId)).toBe("");
   await page.evaluate(() => (window as TestWindow).__releaseInputParser!());
@@ -1058,7 +1075,7 @@ test("window resize and splitting send current terminal dimensions to the correc
       rows: (await terminalBuffer(pane)).rows,
     });
   const singleCols = (await terminalBuffer(pane)).cols;
-  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await chooseTerminalAction(page, "左右分屏");
   await expect
     .poll(async () => (await terminalBuffer(pane)).cols)
     .toBeLessThan(singleCols);
@@ -1080,7 +1097,7 @@ test("resizing two live panes preserves native ConPTY output and commits dimensi
     cellHeight,
   } = await openNativeTerminal(page);
 
-  await page.getByRole("button", { name: "上下分屏", exact: true }).click();
+  await chooseTerminalAction(page, "上下分屏");
   const lower = page.locator(
     '.session-pane[data-pane-number="2"] .terminal-emulator',
   );
@@ -1294,7 +1311,7 @@ test("adjacent ConPTY split gestures settle into one final character-grid resize
   page,
 }) => {
   const { pane, backendId, cellHeight } = await openNativeTerminal(page);
-  await page.getByRole("button", { name: "上下分屏", exact: true }).click();
+  await chooseTerminalAction(page, "上下分屏");
   const initialRows = await pane.evaluate(
     (element, height) => Math.floor(element.clientHeight / height),
     cellHeight,
@@ -1798,8 +1815,8 @@ test("StrictMode, view remounts, hiding and layout switches preserve terminal in
   await page.evaluate(() => {
     (window as any).__terminalMountVersion = 1;
   });
-  await page.getByRole("button", { name: "命令片段", exact: true }).click();
-  await page.getByRole("button", { name: "命令片段", exact: true }).click();
+  await chooseTerminalAction(page, "命令片段");
+  await page.getByRole("dialog", { name: "Shell 与命令" }).getByRole("button", { name: "关闭命令窗口" }).click();
   await expect(pane.locator("textarea")).toBeVisible();
   expect(
     await pane.evaluate(
@@ -1812,11 +1829,11 @@ test("StrictMode, view remounts, hiding and layout switches preserve terminal in
     await setConnectionPanelOpen(page, true);
     await outputSsh(page, backendId, `\r\nPANEL_TOGGLE_OUTPUT_${index}\r\n`);
     await setConnectionPanelOpen(page, false);
-    await page.getByRole("button", { name: "命令片段", exact: true }).click();
-    await page.getByRole("button", { name: "命令片段", exact: true }).click();
+    await chooseTerminalAction(page, "命令片段");
+    await page.getByRole("dialog", { name: "Shell 与命令" }).getByRole("button", { name: "关闭命令窗口" }).click();
   }
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
-  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await chooseTerminalAction(page, "左右分屏");
   await expect
     .poll(async () => (await sshCalls(page, "ssh_connect")).length)
     .toBe(2);
@@ -1828,7 +1845,7 @@ test("StrictMode, view remounts, hiding and layout switches preserve terminal in
   await page
     .getByRole("button", { name: `切换到 ${host.name} 会话 1`, exact: true })
     .click();
-  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await chooseTerminalAction(page, "左右分屏");
   await chooseTerminalAction(page, "退出分屏");
 
   await expect

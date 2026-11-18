@@ -9,8 +9,6 @@
   border-inline-end: 1px solid var(--app-border);
 }
 .background-panel[hidden] { display: none; }
-.background-shortcuts { display: grid; gap: 2px; padding: 0 6px 8px; }
-.background-shortcuts > button { justify-content: start; }
 .background-counts {
   margin: 0;
   padding: 9px 10px;
@@ -29,4 +27,3 @@
   overflow-wrap: anywhere;
 }
 .background-records summary { cursor: pointer; }
-.background-records .background-empty { margin: 20px 6px; }

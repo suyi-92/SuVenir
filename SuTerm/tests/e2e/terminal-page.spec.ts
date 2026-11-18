@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { chooseHostScope, fillSavedCommand, activeBackendId, emitSsh, expectTabInsideStrip, installSshMock, outputSsh, readWorkspaceAfterConflict, setConnectionPanelOpen, sshCalls, chooseTerminalAction, terminalShortcut } from "./ssh-fixture";
+import { chooseHostRowAction, chooseHostScope, fillSavedCommand, activeBackendId, emitSsh, expectTabInsideStrip, installSshMock, outputSsh, readWorkspaceAfterConflict, setConnectionPanelOpen, sshCalls, chooseTerminalAction, terminalShortcut } from "./ssh-fixture";
 
 const host = {
   id: "page-host",
@@ -44,14 +44,9 @@ for (const theme of ["dark", "light"]) {
       const header = page.locator(".workspace-topbar");
       const headerBox = (await header.boundingBox())!;
       expect(headerBox.height).toBeLessThanOrEqual(52);
-      for (const name of ["命令片段", "左右分屏", "上下分屏", "更多终端操作"]) {
-        const button = header.getByRole("button", { name, exact: true });
-        await expectInViewport(button, page);
-        const bounds = (await button.boundingBox())!;
-        expect(bounds.y).toBeGreaterThanOrEqual(headerBox.y);
-        expect(bounds.y + bounds.height).toBeLessThanOrEqual(headerBox.y + headerBox.height);
-      }
-
+      for (const name of ["命令片段", "左右分屏", "上下分屏", "更多终端操作"])
+        await expect(header.getByRole("button", { name, exact: true })).toHaveCount(0);
+      await expectInViewport(header.getByRole("button", { name: "选择主机打开 SSH 会话" }), page);
       await expectInViewport(page.getByRole("navigation", { name: "活动栏" }).getByRole("button", { name: "应用设置" }), page);
       const workspace = page.locator(".terminal-workspace");
       const before = (await workspace.boundingBox())!;
@@ -183,14 +178,10 @@ test("a disconnected session remains opened in the host filter and card", async 
 test("keyboard terminal-menu creation focuses the new connection and routes input to it", async ({ page }) => {
   await seed(page, [host]);
   const originalBackend = await activeBackendId(page);
-  const more = page.getByRole("button", { name: "更多终端操作", exact: true });
-  await more.focus();
-  await more.press("Enter");
-  const connections = page.getByRole("menuitem", { name: "会话与连接", exact: true });
-  await expect(connections).toBeFocused();
-  await connections.press("Enter");
-  const create = page.getByRole("menuitem", { name: "打开新的 SSH 会话", exact: true });
-  await expect(create).toBeFocused();
+  const tab = page.locator('.session-tab-trigger[aria-pressed="true"]');
+  await tab.press("Shift+F10");
+  const create = page.getByRole("menuitem", { name: "另开会话", exact: true });
+  await create.focus();
   await create.press("Enter");
   await expect(page.locator(".session-tab")).toHaveCount(2);
   const input = page.locator('.session-pane[data-primary="true"] textarea.xterm-helper-textarea');
@@ -267,9 +258,8 @@ test("host search and editing retain focus while terminal output arrives", async
   await expect(page.getByRole("article", { name: otherHost.name, exact: true })).toBeVisible();
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
 
-  await page.getByRole("button", { name: `${otherHost.name} 操作`, exact: true }).click();
-  await page.getByRole("menuitem", { name: "编辑连接", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "编辑连接", exact: true });
+  await chooseHostRowAction(page, otherHost.name, "编辑主机");
+  const dialog = page.getByRole("dialog", { name: "编辑主机", exact: true });
   const address = dialog.getByLabel("主机地址", { exact: true });
   await address.fill("198.51.100.99");
   await outputSsh(page, backendId, "\r\nOUTPUT_DURING_HOST_EDIT\r\n");
@@ -308,7 +298,7 @@ test("reconnecting from connection details keeps dialog controls focused through
 
 test("collapsing the connection panel retains the terminal DOM, output and split ownership", async ({ page }) => {
   await seed(page);
-  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await chooseTerminalAction(page, "左右分屏");
   await expect(page.locator(".session-tab")).toHaveCount(1);
   const panes = page.locator(".session-pane:visible");
   await expect(panes).toHaveCount(2);
@@ -345,9 +335,9 @@ test("new-tab host selection clears filters without starting a connection", asyn
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
 });
 
-test("closing a split tab closes both owned sessions and focuses the home browse action", async ({ page }) => {
+test("closing a split tab closes both owned sessions and focuses the host sidebar control", async ({ page }) => {
   await seed(page);
-  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await chooseTerminalAction(page, "左右分屏");
   await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(2);
   await expect(page.locator(".session-tab")).toHaveCount(1);
   const connections = await sshCalls(page, "ssh_connect");
@@ -356,7 +346,7 @@ test("closing a split tab closes both owned sessions and focuses the home browse
   await close.press("Enter");
   await expect(page.locator(".terminal-emulator")).toHaveCount(0);
   await expect(page.getByRole("region", { name: "主机首页", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "浏览全部主机", exact: true })).toBeFocused();
+  await expect(page.getByRole("button", { name: "主机", exact: true })).toBeFocused();
   await expect.poll(async () => new Set((await sshCalls(page, "ssh_disconnect"))
     .map(call => call.args.sessionId)).size).toBe(2);
   expect([...new Set((await sshCalls(page, "ssh_disconnect")).map(call => call.args.sessionId))].sort())
@@ -383,83 +373,25 @@ test("closing a background tab preserves the selected tab and focuses its contro
 });
 
 for (const theme of ["dark", "light"]) {
-  test(`terminal tool icons stay centered and shared tooltips dismiss cleanly in ${theme} mode`, async ({ page }) => {
+  test(`terminal tab menus and activity tooltips stay reachable in ${theme} mode`, async ({ page }) => {
     await seed(page, [host], theme);
     const topbar = page.locator(".workspace-topbar");
-    const terminalExplanations: Record<string, string> = {
-      "命令片段": "命令片段",
-      "左右分屏": "左右分屏 · Ctrl+Shift+E",
-      "上下分屏": "上下分屏 · Ctrl+Shift+O",
-      "更多终端操作": "更多终端操作 · Alt+F10",
-    };
     await expect(topbar.locator("[title]")).toHaveCount(0);
-    await expect(page.locator(".connection-browser [title]")).toHaveCount(0);
-    const dimensions = [];
-    for (const label of ["命令片段", "左右分屏", "上下分屏"]) {
-      const button = topbar.getByRole("button", { name: label, exact: true });
-      const geometry = await button.evaluate(element => {
-        const bounds = element.getBoundingClientRect();
-        const svg = element.querySelector("svg")!;
-        const icon = svg.getBoundingClientRect();
-        const drawing = svg.getBBox();
-        const center = new DOMPoint(drawing.x + drawing.width / 2, drawing.y + drawing.height / 2)
-          .matrixTransform(svg.getScreenCTM()!);
-        return {
-          width: bounds.width, height: bounds.height,
-          iconX: icon.x + icon.width / 2 - bounds.x - bounds.width / 2,
-          iconY: icon.y + icon.height / 2 - bounds.y - bounds.height / 2,
-          drawingX: center.x - bounds.x - bounds.width / 2,
-          drawingY: center.y - bounds.y - bounds.height / 2,
-        };
-      });
-      dimensions.push({ width: geometry.width, height: geometry.height });
-      expect(geometry.width).toBe(geometry.height);
-      for (const offset of [geometry.iconX, geometry.iconY, geometry.drawingX, geometry.drawingY]) {
-        expect(Math.abs(offset)).toBeLessThan(0.5);
-      }
-    }
-    expect(dimensions).toEqual(dimensions.map(() => dimensions[0]));
-
     const themeLabel = theme === "light" ? "切换深色模式" : "切换浅色模式";
-    for (const [label, explanation] of Object.entries({ ...terminalExplanations, [themeLabel]: themeLabel })) {
-      const owner = label === themeLabel ? page.getByRole("navigation", { name: "活动栏" }) : topbar;
-      const button = owner.getByRole("button", { name: label, exact: true });
-      await button.hover();
-      await expect(page.getByRole("tooltip")).toHaveText(explanation);
-      await expect(page.locator(".ui-tooltip")).toBeVisible();
-      await expect(page.locator(".ui-tooltip")).toHaveAttribute("data-side", label === themeLabel ? "right" : "bottom");
-      await page.mouse.move(500, 120, { steps: 8 });
-      await expect(page.getByRole("tooltip")).toHaveCount(0);
-    }
-
-    const commands = topbar.getByRole("button", { name: "命令片段", exact: true });
-    await topbar.getByRole("button", { name: "选择主机打开 SSH 会话", exact: true }).focus();
-    await page.keyboard.press("Tab");
-    await expect(commands).toBeFocused();
-    await expect(page.getByRole("tooltip")).toHaveText("命令片段");
+    const toggle = page.getByRole("navigation", { name: "活动栏" }).getByRole("button", { name: themeLabel });
+    await toggle.hover();
+    await expect(page.getByRole("tooltip")).toHaveText(themeLabel);
+    await page.mouse.move(500, 120, { steps: 8 });
+    await expect(page.getByRole("tooltip")).toHaveCount(0);
+    const tab = topbar.locator('.session-tab-trigger[aria-pressed="true"]');
+    await tab.press("Shift+F10");
+    await expect(page.getByRole("menuitem", { name: "左右分屏" })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "上下分屏" })).toBeVisible();
     await page.keyboard.press("Escape");
-    await expect(page.getByRole("tooltip")).toHaveCount(0);
-
-    const more = topbar.getByRole("button", { name: "更多终端操作", exact: true });
-    await more.hover();
-    await expect(page.getByRole("tooltip")).toHaveText(terminalExplanations["更多终端操作"]);
-    await more.click();
-    await expect(page.getByRole("menu")).toBeVisible();
-    await expect(page.getByRole("tooltip")).toHaveCount(0);
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("menu")).toHaveCount(0);
-    await expect(page.getByRole("tooltip")).toHaveCount(0);
-
-    await commands.hover();
-    await expect(page.getByRole("tooltip")).toHaveText("命令片段");
-    await commands.click();
-    await expect(page.getByRole("dialog", { name: "Shell 与命令", exact: true })).toBeVisible();
-    await expect(page.getByRole("tooltip")).toHaveCount(0);
-    await page.mouse.move(500, 4, { steps: 8 });
-    await commands.hover();
-    await page.waitForTimeout(650);
-    await expect(page.getByRole("tooltip")).toHaveCount(0);
-    await commands.click();
+    await chooseTerminalAction(page, "命令片段");
+    const commands = page.getByRole("dialog", { name: "Shell 与命令", exact: true });
+    await expect(commands).toBeVisible();
+    await commands.getByRole("button", { name: "关闭命令窗口" }).click();
 
     await page.getByRole("button", { name: `关闭 ${host.name} 面板 1`, exact: true }).click();
     await expect(topbar).toHaveCount(0);
@@ -666,12 +598,12 @@ for (const theme of ["dark", "light"]) {
   test(`resizing an open command panel keeps the focused terminal visible in ${theme} mode`, async ({ page }) => {
     await seed(page, [host], theme);
     await showTerminal(page);
-    await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+    await chooseTerminalAction(page, "左右分屏");
     const rightPane = page.locator(".session-pane").nth(1);
     const input = rightPane.locator("textarea.xterm-helper-textarea");
     await input.focus();
     await expect(rightPane).toHaveAttribute("data-primary", "true");
-    await page.getByRole("button", { name: "命令片段", exact: true }).click();
+    await chooseTerminalAction(page, "命令片段");
     const panel = page.getByRole("dialog", { name: "Shell 与命令", exact: true });
     await fillSavedCommand(page);
     await expect(input).toBeFocused();
@@ -702,11 +634,11 @@ for (const theme of ["dark", "light"]) {
   test(`resizing preserves command-panel focus until keyboard focus returns to the terminal in ${theme} mode`, async ({ page }) => {
     await seed(page, [host], theme);
     await showTerminal(page);
-    await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+    await chooseTerminalAction(page, "左右分屏");
     const rightPane = page.locator(".session-pane").nth(1);
     const input = rightPane.locator("textarea.xterm-helper-textarea");
     await input.focus();
-    await page.getByRole("button", { name: "命令片段", exact: true }).click();
+    await chooseTerminalAction(page, "命令片段");
     const panel = page.getByRole("dialog", { name: "Shell 与命令", exact: true });
     const close = panel.getByRole("button", { name: "关闭命令窗口", exact: true });
     await close.focus();
@@ -715,29 +647,26 @@ for (const theme of ["dark", "light"]) {
     await expect(close).toBeFocused();
     await close.press("Enter");
     await expect(panel).not.toBeVisible();
-    await expect(page.getByRole("button", { name: "命令片段", exact: true })).toBeFocused();
+    await expect(input).toBeFocused();
     await input.focus();
     await expect(input).toBeFocused();
   });
 
   for (const width of [920, 1280]) {
     for (const activation of ["Enter", "Space", "click"]) {
-      test(`manually closing command snippets with ${activation} restores trigger focus at ${width}px in ${theme} mode`, async ({ page }) => {
+      test(`manually closing command snippets with ${activation} restores terminal focus at ${width}px in ${theme} mode`, async ({ page }) => {
         await page.setViewportSize({ width, height: 620 });
         await seed(page, [host], theme);
         await showTerminal(page);
-        await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+        await chooseTerminalAction(page, "左右分屏");
         const rightPane = page.locator(".session-pane").nth(1);
         const input = rightPane.locator("textarea.xterm-helper-textarea");
         await input.focus();
         await page.keyboard.insertText("echo retained-draft");
-        const commands = page.getByRole("button", { name: "命令片段", exact: true });
-        await commands.focus();
-        await page.keyboard.press("Enter");
+        await chooseTerminalAction(page, "命令片段");
         const panel = page.getByRole("dialog", { name: "Shell 与命令", exact: true });
         const close = panel.getByRole("button", { name: "关闭命令窗口", exact: true });
         await expect(panel).toBeVisible();
-        await expect(commands).toHaveAttribute("aria-expanded", "true");
         if (activation === "click") {
           await close.click();
         } else {
@@ -746,12 +675,8 @@ for (const theme of ["dark", "light"]) {
         }
 
         await expect(panel).toHaveCount(0);
-        await expect(commands).toBeFocused();
-        await expect(commands).toHaveAttribute("aria-expanded", "false");
-        await page.keyboard.press("Tab");
-        await expect(page.getByRole("button", { name: width === 920 ? "上下分屏" : "左右分屏", exact: true })).toBeFocused();
-        await page.keyboard.press("Shift+Tab");
-        await page.keyboard.press("Enter");
+        await expect(input).toBeFocused();
+        await chooseTerminalAction(page, "命令片段");
         await expect(panel).toBeVisible();
         await input.focus();
         await expect(input).toBeFocused();
@@ -766,12 +691,12 @@ for (const theme of ["dark", "light"]) {
       await page.setViewportSize({ width, height: 620 });
       await seed(page, [host], theme);
       await showTerminal(page);
-      await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+      await chooseTerminalAction(page, "左右分屏");
       const rightPane = page.locator(".session-pane").nth(1);
       const input = rightPane.locator("textarea.xterm-helper-textarea");
       await input.focus();
       await expect(rightPane).toHaveAttribute("data-primary", "true");
-      await page.getByRole("button", { name: "命令片段", exact: true }).click();
+      await chooseTerminalAction(page, "命令片段");
       const panel = page.getByRole("dialog", { name: "Shell 与命令", exact: true });
       await expect(panel).toBeVisible();
       await fillSavedCommand(page);
@@ -811,14 +736,11 @@ for (const theme of ["dark", "light"]) {
         ellipsis: getComputedStyle(element).textOverflow === "ellipsis",
       }))).toEqual({ clipped: true, ellipsis: true });
 
-      const commands = page.getByRole("button", { name: "命令片段", exact: true });
-      const split = page.getByRole("button", { name: "左右分屏", exact: true });
-      const info = page.getByRole("button", { name: "更多终端操作", exact: true });
-      for (const control of [commands, split, info]) await expectInViewport(control, page);
-      await commands.click();
+      await expectInViewport(tab, page);
+      await chooseTerminalAction(page, "命令片段");
       await expect(page.getByRole("dialog", { name: "Shell 与命令", exact: true })).toBeVisible();
       await page.getByRole("dialog", { name: "Shell 与命令", exact: true }).getByRole("button", { name: "关闭弹窗", exact: true }).click();
-      await split.click();
+      await chooseTerminalAction(page, "左右分屏");
       await expect(page.locator(".pane-heading")).toHaveCount(2);
       for (const heading of await page.locator(".pane-heading").all()) {
         await expectInViewport(heading, page);
@@ -829,11 +751,7 @@ for (const theme of ["dark", "light"]) {
         await expectInViewport(heading.getByRole("button", { name: /^拖动 / }), page);
         await expectInViewport(heading.getByRole("button", { name: /^关闭 .* 面板 / }), page);
       }
-      await info.click();
-      await page.getByRole("menuitem", { name: "字号与布局", exact: true }).click();
-      const separate = page.getByRole("menuitem", { name: "退出分屏", exact: true });
-      await expectInViewport(separate, page);
-      await separate.click();
+      await chooseTerminalAction(page, "退出分屏");
       await page.getByRole("button", { name: `切换到 ${longHost.name} 会话 2`, exact: true }).hover();
       const closeSecond = page.getByRole("button", { name: `关闭 ${longHost.name} 会话 2`, exact: true });
       await expectInViewport(closeSecond, page);

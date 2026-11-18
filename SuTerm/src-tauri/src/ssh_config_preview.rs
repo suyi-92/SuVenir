@@ -259,6 +259,7 @@ fn resolve(
     use std::thread;
     let identity = identity_path(&host, common_key_path.as_deref())?;
     let mut arguments: Vec<OsString> = vec!["-G".into(), "-tt".into()];
+    if identity.is_none() { if let Some(path)=super::selected_config_file()? {arguments.extend(["-F".into(),path.into_os_string()]);} }
     arguments.extend(connection_arguments(&host, identity.as_deref())?);
     let directory = tempfile::Builder::new()
         .prefix("suterm-config-")

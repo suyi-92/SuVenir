@@ -4,7 +4,7 @@ import type { Host, SshConfigHost } from "../../src/hosts";
 import { terminalThemes, type TerminalColorScheme } from "../../src/terminal-theme";
 import { createWorkspaceDocument, defaultTerminalSettings } from "../../src/workspace-storage";
 import { createWorkspace } from "../../src/workspace";
-import { activeBackendId, chooseApplicationAction, installSshMock, outputSsh, sshCalls, terminalShortcut } from "./ssh-fixture";
+import { chooseTerminalAction, activeBackendId, chooseApplicationAction, installSshMock, outputSsh, sshCalls, terminalShortcut } from "./ssh-fixture";
 
 const workspaceKey = "suterm.workspace.v1";
 const host: Host = {
@@ -146,11 +146,12 @@ test("an empty welcome workspace remembers an explicit sidebar choice across lau
   await expect.poll(storedSidebar).toBe("closed");
   await page.reload();
   await expect(hosts).toHaveAttribute("aria-expanded", "false");
-  const background = page.getByRole("button", { name: "后台", exact: true });
-  await background.click();
-  await expect.poll(storedSidebar).toBe("background");
+  await expect(page.getByRole("button", { name: "任务", exact: true })).toHaveCount(0);
+  await page.evaluate(() => localStorage.setItem("suterm.sidebar.v1", "background"));
   await page.reload();
-  await expect(background).toHaveAttribute("aria-expanded", "true");
+  await expect(hosts).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByRole("button", { name: "浏览全部主机", exact: true })).toHaveCount(0);
+  await hosts.click();
   await page.getByRole("button", { name: "浏览全部主机", exact: true }).click();
   await expect.poll(storedSidebar).toBe("hosts");
   await expect(page.getByRole("region", { name: "主机首页" })).toBeVisible();
@@ -188,7 +189,7 @@ for (const theme of ["dark", "light"] as const) {
     await openHost(page);
     await selectColorScheme(page, next === "light" ? "浅色" : "深色");
     await expectTerminalTheme(page, next);
-    await page.getByRole("button", { name: "命令片段", exact: true }).click();
+    await chooseTerminalAction(page, "命令片段");
     const panel = page.getByRole("dialog", { name: "Shell 与命令", exact: true });
     await expect(panel).toBeVisible();
     await expectCommandPanelTheme(panel, theme);
@@ -232,7 +233,7 @@ test("terminal personalization updates visible and background sessions while pre
   await openHost(page, otherHost.name);
   const secondBackend = await activeBackendId(page);
   await outputSsh(page, secondBackend, "\r\nSECOND_COLOR_OUTPUT\r\n");
-  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await chooseTerminalAction(page, "左右分屏");
   await terminalShortcut(page, "Control+Equal");
   await terminalShortcut(page, "Control+Equal");
   await expect.poll(() => fontSizes(page)).toEqual([15, 14, 16]);
@@ -336,7 +337,7 @@ for (const theme of ["dark", "light"] as const) {
       await expect(page.locator('.session-pane[data-primary="true"] textarea.xterm-helper-textarea')).toBeFocused();
       expect((await sshCalls(page, "ssh_connect"))[0].args.host.sshAlias).toBe(config.alias);
       await page.getByRole("button", { name: `关闭 ${config.alias} 会话 1`, exact: true }).press("Enter");
-      await expect(browse).toBeFocused();
+      await expect(page.getByRole("button", { name: "主机", exact: true })).toBeFocused();
       await expect(recent.first()).toHaveAccessibleName(/^继续连接 home-config/u);
       await recent.first().press("Enter");
       await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(2);

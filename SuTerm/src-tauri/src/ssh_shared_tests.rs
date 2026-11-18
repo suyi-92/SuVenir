@@ -534,7 +534,7 @@ fn shared_native_proxyjump_sources_gate_reuse_and_channel_open() {
         assert_ne!(second.channel.security_context(), third.channel.security_context());
         first.input.as_mut().unwrap().write_all(b"original-transport-alive\n").unwrap();
         assert_eq!(read_bytes(first.output.as_ref().unwrap(), 25, &first.channel), b"original-transport-alive\n");
-        let identical = spawn_transport(&host, None, &ConnectionSources::resolve(Some(&files))).unwrap();
+        let identical = spawn_transport(&host, None, &ConnectionSources::resolve(Some(&files)).unwrap(), None).unwrap();
         let _identical_cleanup = TransportStartup(Some(identical.clone()));
         let deadline = Instant::now() + Duration::from_secs(25);
         while !identical.authenticated.load(Ordering::Acquire) {
@@ -545,7 +545,7 @@ fn shared_native_proxyjump_sources_gate_reuse_and_channel_open() {
         assert_eq!(third.channel.security_context(), identical.security_context(), "equivalent generations must survive new process IDs");
         for marker in [&root_marker, &jump_marker] {
             std::fs::write(marker, b"enabled").unwrap();
-            let dynamic = spawn_transport(&host, None, &ConnectionSources::resolve(Some(&files))).unwrap();
+            let dynamic = spawn_transport(&host, None, &ConnectionSources::resolve(Some(&files)).unwrap(), None).unwrap();
             let _dynamic_cleanup = TransportStartup(Some(dynamic.clone()));
             let deadline = Instant::now() + Duration::from_secs(25);
             while !dynamic.authenticated.load(Ordering::Acquire) {
@@ -611,7 +611,7 @@ fn shared_native_environment_paths_share_without_real_home_sources() {
     std::env::set_var("SUTERM_SSH_CONFIG", &config);
     std::env::set_var("SUTERM_SSH_KNOWN_HOSTS", &known);
     let explicit = crate::tool_jobs::ConnectionFiles { config: directory.path().join("explicit-priority"), known_hosts: None, fail_after_spawn: false };
-    let resolved = ConnectionSources::resolve(Some(&explicit));
+    let resolved = ConnectionSources::resolve(Some(&explicit)).unwrap();
     assert_eq!(resolved.config, Some(explicit.config.clone()));
     assert_eq!(resolved.known_hosts, None);
     let mut host = plan["host"].clone();

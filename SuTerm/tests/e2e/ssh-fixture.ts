@@ -14,6 +14,18 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
     const channels = new Map<string, { id: number; index: number; sequence: number }>();
     const calls: Array<{ command: string; args: Record<string, unknown> }> = [];
     const controls = { failAck: false, holdConnect: false, holdWrite: false, holdToolCancel: false, configHosts, configComplete: true };
+    const fixturePath = "C:\\fixture-user\\.ssh\\config";
+    const fixtureKey = "mock.openssh." + JSON.stringify(configHosts);
+    const saved = sessionStorage.getItem(fixtureKey);
+    if (saved) controls.configHosts = JSON.parse(saved);
+    function configSnapshot() {
+      const hosts = controls.configHosts.map(host => ({editable:true,sourcePaths:[fixturePath],
+        localIdentities:host.identityFile ? [host.identityFile] : [], ...host}));
+      const raw = JSON.stringify(hosts);
+      let digest = 0;
+      for (const char of raw) digest = Math.imul(digest + char.charCodeAt(0), 31);
+      return {path:fixturePath,hosts,message:`从 config 检测到 ${hosts.length} 台主机`,complete:controls.configComplete,revision:String(digest),writable:true,sourceDigests:{[fixturePath]:String(digest)}};
+    }
     const pendingConnects = new Map<string, () => void>();
     const pendingWrites = new Map<string, () => void>();
     let nextCallback = 1;
@@ -43,7 +55,33 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
           calls.push({ command, args: JSON.parse(JSON.stringify(record)) });
           if (command === "ssh_shared_new_generation") return "mock-generation";
           if (command === "terminal_action_epoch") return 1;
+          if (command === "terminal_read_clipboard") return navigator.clipboard.readText();
           if (["ssh_shared_auth_state", "ssh_shared_transport_state", "terminal_recording_list"].includes(command)) return [];
+          if (command === "ssh_pick_identity") return "C:\\fixture-user\\.ssh\\server-specific";
+          if (command === "ssh_config_snapshot") return configSnapshot();
+          if (command === "ssh_config_write" || command === "ssh_config_prepare") {
+            const original=controls.configHosts.slice();
+            const edit = args.edit;
+            const config = configSnapshot();
+            if (config.revision !== edit.expectedRevision) throw new Error("SSH 配置已在外部更改");
+            if (edit.originalAlias !== edit.alias && controls.configHosts.some(item => item.alias === edit.alias)) throw new Error("SSH 别名已经存在");
+            const index = controls.configHosts.findIndex(host => host.alias === edit.originalAlias);
+            if (edit.remove) controls.configHosts.splice(index,1);
+            else {
+              const previous = config.hosts[index];
+              const keys = previous?.localIdentities.slice() ?? [];
+              if (edit.identity !== null) keys.splice(edit.identityIndex ?? keys.length, edit.identityIndex === null ? 0 : 1, ...(edit.identity ? [edit.identity] : []));
+              const next = {...previous,alias:edit.alias,address:edit.address,port:edit.port,user:edit.user,localIdentities:keys,identityFile:keys[0]};
+              if (index >= 0) controls.configHosts[index] = next; else controls.configHosts.push(next);
+            }
+            if (command === "ssh_config_prepare") {
+              const digest=configSnapshot().revision;
+              controls.configHosts=original;
+              return {path:fixturePath,diff:"fixture candidate",digest};
+            }
+            sessionStorage.setItem(fixtureKey, JSON.stringify(controls.configHosts));
+            return configSnapshot();
+          }
           if (command === "ssh_environment") {
             return {
               available: true,
@@ -54,7 +92,9 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
               ],
               message: "已检测到 OpenSSH 和 2 个私钥文件",
               configPath: "C:\\fixture-user\\.ssh\\config",
-              hosts: controls.configHosts,
+              hosts: configSnapshot().hosts,
+              configRevision: configSnapshot().revision,
+              configSourceDigests:configSnapshot().sourceDigests,
               configMessage: `从 config 检测到 ${controls.configHosts.length} 台主机`,
               configComplete: controls.configComplete,
             };
@@ -144,25 +184,29 @@ export async function chooseHostScope(page: Page, name: "全部" | "已打开" |
 
 export async function chooseHostRowAction(page: Page, host: string, name: string) {
   await setConnectionPanelOpen(page, true);
-  await page.getByRole("button", { name: `${host} 操作`, exact: true }).click();
+  await page.getByRole("article", { name: host, exact: true }).getByRole("button").click({ button: "right" });
   await page.getByRole("menuitem", { name, exact: true }).click();
 }
 
-export async function openBackground(page: Page) {
-  const toggle = page.getByRole("button", { name: "后台", exact: true });
+export async function openTasks(page: Page) {
+  const toggle = page.getByRole("button", { name: "任务", exact: true });
   if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
-  return page.getByRole("complementary", { name: "后台", exact: true });
+  return page.getByRole("complementary", { name: "任务", exact: true });
 }
+
+export const openBackground = openTasks;
 
 export async function chooseApplicationAction(page: Page, name: string) {
   const tool = name.replace(/ · \d+$/u, "");
-  if (["SFTP 文件管理", "Linux 主机监控", "端口转发"].includes(tool)) {
+  if (["文件", "Linux 主机监控", "端口转发"].includes(tool)) {
     await page.getByRole("navigation", { name: "活动栏" }).getByRole("button", { name: tool, exact: true }).click();
     return;
   }
-  if (tool === "工具连接检查") {
-    const panel = await openBackground(page);
-    await panel.getByRole("button", { name: tool, exact: true }).click();
+  if (tool === "主机诊断") {
+    await setConnectionPanelOpen(page, true);
+    await page.getByRole("article").first().getByRole("button").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "编辑主机", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "主机诊断", exact: true }).click();
     return;
   }
   const center = page.getByRole("dialog", { name: "应用设置", exact: true });
@@ -173,13 +217,16 @@ export async function chooseApplicationAction(page: Page, name: string) {
 }
 
 export async function chooseTerminalAction(page: Page, name: string) {
-  await page.getByRole("button", { name: "更多终端操作", exact: true }).click();
-  const group = /^(增大|减小|重置终端字号|退出分屏|将当前标签)/u.test(name) ? "字号与布局"
-    : ["当前终端编码", "广播输入", "输出触发规则", "发送 SSH INT 信号", "发送 SSH break"].includes(name) ? "输入与自动化"
-    : ["命令输出", "终端文件传输", "终端录制与回放"].includes(name) ? "输出、传输与录制"
-    : ["SFTP 文件管理", "端口转发", "Linux 主机监控"].includes(name) ? "当前主机工具" : "会话与连接";
-  await page.getByRole("menuitem", { name: group, exact: true }).click();
-  await page.getByRole("menuitem", { name, exact: true }).click();
+  const tab = page.locator('.session-tab-trigger[aria-pressed="true"]');
+  if (["另开会话", "左右分屏", "上下分屏", "重连", "关闭标签"].includes(name)) {
+    await tab.click({ button: "right" });
+    await page.getByRole("menuitem", { name, exact: true }).click();
+    return;
+  }
+  await tab.press("Alt+F10");
+  const palette = page.getByRole("dialog", { name: "终端命令", exact: true });
+  await palette.getByRole("combobox", { name: "搜索终端命令" }).fill(name);
+  await palette.getByRole("option", { name, exact: true }).click();
 }
 
 export async function terminalShortcut(page: Page, key: string) {

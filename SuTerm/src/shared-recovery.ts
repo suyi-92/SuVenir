@@ -86,7 +86,7 @@ const activeJob = (job: ToolSnapshot | null | undefined) => !!job && job.status 
 const terminalLive = (session: SessionSnapshot) => ["connecting", "running", "connected"].includes(session.status);
 function connectionIdentity(host: Host, context: Context): string {
   return JSON.stringify([host.id, host.address, host.port, host.user, host.auth ?? "default", host.keyPath ?? "", host.sshAlias ?? "",
-    host.auth === "common" ? context.commonKeyPath : null, (host.auth ?? "default") === "default" ? context.configRevision : ""]);
+    host.auth === "common" ? context.commonKeyPath : null, (host.auth ?? "default") === "default" ? host.targetRevision ?? context.configRevision : ""]);
 }
 function sideEffects(config?: Record<string, string[]>): boolean {
   const values = (key: string) => config?.[key] ?? [];
@@ -350,7 +350,7 @@ export class SharedRecoveryCoordinator {
         const record = readRecoveryStorage().records.find(record => record.id === entry.binding.session?.recoveryRecordId);
         if (!record || !record.tmuxIdentity || !validTmuxIdentity(record.tmuxIdentity) || record.requiresVerification || record.state === "ended"
           || !targetMatchesRecord(record, host, this.context.configRevision)) throw new Error("恢复记录需要重新核实原目标与不可变 tmux 会话身份。");
-        if ((host.auth ?? "default") === "default" && record.target.configRevision && record.target.configRevision !== this.context.configRevision) throw new Error("恢复记录的 SSH 配置代际已变化。");
+        if ((host.auth ?? "default") === "default" && record.target.configRevision && record.target.configRevision !== this.context.configRevision && record.target.configRevision !== host.targetRevision) throw new Error("恢复记录的 SSH 配置代际已变化。");
         await this.verifyTmux(host, key, record.sessionId, record.tmuxIdentity, manual ? undefined : entry.securityContext, abort.signal);
         if (abort.signal.aborted || generation !== entry.generation || this.disposed) return;
         const runtime = this.dependencies.sessions.get(entry.binding.session!.sessionId);
@@ -413,8 +413,8 @@ export class SharedRecoveryCoordinator {
           } catch (error) { reject(error); }
         }
       };
-      try { this.dependencies.tools.startExec(host, key, { id, owner: "check", label: "恢复前核实 tmux 身份", command: listTmuxCommand,
-        timeoutMs: 60_000, expectedConfigRevision: (host.auth ?? "default") === "default" ? this.context.configRevision : undefined, expectedSecurityContext: securityContext, onEvent: receive }); }
+      try { this.dependencies.tools.startExec(host, key, { id, owner: "tmux-verification", label: "恢复前核实 tmux 身份", command: listTmuxCommand,
+        timeoutMs: 60_000, expectedConfigRevision: (host.auth ?? "default") === "default" ? host.targetRevision ?? this.context.configRevision : undefined, expectedSecurityContext: securityContext, onEvent: receive }); }
       catch (error) { signal.removeEventListener("abort", cancel); reject(error); }
     });
   }

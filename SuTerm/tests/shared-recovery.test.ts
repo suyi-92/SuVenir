@@ -153,7 +153,7 @@ test("tmux verified identity precedes new asynchronous channel failures, backoff
   const current = () => coordinator.getSnapshot().entries.find(entry => entry.kind === "tmux")!;
   const status = (status: string) => { state.sessions = [{ ...state.sessions[0], status, phase: status === "error" ? "transport-lost" : undefined }]; emit(); };
   state.onVerify = options => {
-    verified++; assert.match(options.command, /SUTERM_TMUX_LIST_V3/);
+    verified++; assert.equal(options.owner,"tmux-verification"); assert.match(options.command, /SUTERM_TMUX_LIST_V3/);
     options.onEvent({ type: "output", stream: "stdout", data: [...new TextEncoder().encode(`SUTERM_TMUX_LIST_V3\n${tmux.sessionId}|${tmux.identity}|0|1\nSUTERM_TMUX_LIST_END\n`)] });
     options.onEvent({ type: "finished", reason: "completed", exitCode: 0, message: "verified fixture identity" });
   };

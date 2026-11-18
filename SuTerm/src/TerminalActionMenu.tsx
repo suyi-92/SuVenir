@@ -1,42 +1,60 @@
-import { useLayoutEffect, useRef, useState, type ReactElement, type RefObject } from "react";
-import { DropdownMenu, type DropdownMenuItem } from "@mono-ui/core";
+import { useLayoutEffect, useState } from "react";
+import { Button, Dialog, TextField } from "@mono-ui/core";
 
-interface ActionGroup { label: string; items: DropdownMenuItem[] }
+export interface TerminalCommand {
+  id: string;
+  label: string;
+  disabled?: boolean;
+  onSelect(): void;
+}
 
-export function TerminalActionMenu({ trigger, triggerRef, groups, emergencyStop, onOpenChange }: {
-  trigger: ReactElement;
-  triggerRef: RefObject<HTMLButtonElement | null>;
-  groups: ActionGroup[];
-  emergencyStop?: () => void;
-  onOpenChange(open: boolean): void;
+export function TerminalActionMenu({ groups, onClose, onCancel }: {
+  groups: { label: string; items: TerminalCommand[] }[];
+  onClose(): void;
+  onCancel(): void;
 }) {
-  const [open, setOpen] = useState(false);
-  const [groupLabel, setGroupLabel] = useState("");
-  const moving = useRef(false);
-  const group = groups.find(item => item.label === groupLabel);
-  function navigate(label: string) {
-    moving.current = true;
-    setGroupLabel(label);
-  }
+  const [query, setQuery] = useState("");
+  const [index, setIndex] = useState(0);
+  const [root, setRoot] = useState<HTMLDivElement | null>(null);
+  const entries = groups.flatMap(group => group.items.filter(item =>
+    `${group.label} ${item.label}`.toLowerCase().includes(query.trim().toLowerCase())));
+  const enabled = entries.filter(item => !item.disabled);
+  const current = enabled[Math.min(index, enabled.length - 1)];
   useLayoutEffect(() => {
-    if (!open || !moving.current) return;
-    const frame = requestAnimationFrame(() => {
-      moving.current = false;
-      const id = triggerRef.current?.getAttribute("aria-controls");
-      const menu = id && document.getElementById(id);
-      if (menu) menu.querySelector<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])')?.focus();
-    });
+    if (!root) return;
+    // The modal first focuses its panel. Move to the search after the portal mounts.
+    const frame = requestAnimationFrame(() => root.querySelector("input")?.focus());
     return () => cancelAnimationFrame(frame);
-  }, [groupLabel, open, triggerRef]);
-  const items: DropdownMenuItem[] = group
-    ? [...group.items, { id: "back-separator", type: "separator" }, { id: "back", label: "返回更多终端操作", onSelect: () => navigate("") }]
-    : [...groups.map(item => ({ id: item.label, label: item.label, onSelect: () => navigate(item.label) })),
-      ...(emergencyStop ? [{ id: "emergency-stop", label: "紧急停止广播与触发动作", onSelect: emergencyStop }] : [])];
-  return <DropdownMenu trigger={trigger} tooltip="更多终端操作 · Alt+F10" open={open} items={items}
-    onOpenChange={next => {
-      if (!next && moving.current) return;
-      setOpen(next);
-      setGroupLabel("");
-      onOpenChange(next);
-    }} />;
+  }, [root]);
+  useLayoutEffect(() => {
+    root?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  }, [current?.id, root]);
+  function execute(command?: TerminalCommand) {
+    if (!command || command.disabled) return;
+    onClose();
+    command.onSelect();
+  }
+  return <Dialog title="终端命令" open onOpenChange={open => { if (!open) onCancel(); }}>
+    <div className="terminal-command-picker" ref={setRoot} onKeyDown={event => {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        if (enabled.length) setIndex((enabled.indexOf(current) + enabled.length + (event.key === "ArrowDown" ? 1 : -1)) % enabled.length);
+      } else if (event.key === "Enter" && event.target instanceof HTMLInputElement) {
+        event.preventDefault();
+        execute(current);
+      }
+    }}>
+      <TextField label="搜索终端命令" hideLabel placeholder="搜索终端命令" value={query} autoFocus
+        role="combobox" aria-expanded aria-controls="terminal-command-results" aria-autocomplete="list"
+        aria-activedescendant={current ? `terminal-command-${current.id}` : undefined}
+        onChange={event => { setQuery(event.target.value); setIndex(0); }} />
+      <div className="terminal-command-results ui-scroll-area" role="listbox" id="terminal-command-results" aria-label="终端命令">
+        {entries.map(item => <Button key={item.id} id={`terminal-command-${item.id}`} role="option"
+          aria-selected={current?.id === item.id} disabled={item.disabled} tabIndex={-1}
+          variant="ghost" size="sm" fullWidth onClick={() => execute(item)}>{item.label}</Button>)}
+      </div>
+      {!entries.length && <p role="status">没有匹配的命令</p>}
+    </div>
+  </Dialog>;
 }

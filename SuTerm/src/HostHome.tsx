@@ -10,13 +10,14 @@ interface HostHomeProps {
   disambiguators: ReadonlyMap<string, string>;
   browseRef: Ref<HTMLButtonElement>;
   onConnect: (host: Host) => void;
+  sidebarOpen: boolean;
   browseBlocked: boolean;
   onBrowse: () => void;
   onCreate: () => void;
   onRecover?: () => void;
 }
 
-export function HostHome({ hosts, recentIds, disambiguators, browseRef, browseBlocked, onConnect, onBrowse, onCreate, onRecover }: HostHomeProps) {
+export function HostHome({ hosts, recentIds, disambiguators, browseRef, sidebarOpen, browseBlocked, onConnect, onBrowse, onCreate, onRecover }: HostHomeProps) {
   const byId = new Map(hosts.map(host => [host.id, host]));
   const recent = recentIds.map(id => byId.get(id)).filter((host): host is Host => !!host).slice(0, 4);
 
@@ -31,14 +32,13 @@ export function HostHome({ hosts, recentIds, disambiguators, browseRef, browseBl
           <h2 id="home-start-title">开始与管理</h2>
           <div className="host-home-actions">
             <Button variant="primary" size="sm" icon="plus" onClick={onCreate}>新建连接</Button>
-            <Button ref={browseRef} disabled={browseBlocked} variant="secondary" size="sm" icon="folder" onClick={onBrowse}>浏览全部主机</Button>
+            {!sidebarOpen && <Button ref={browseRef} disabled={browseBlocked} variant="secondary" size="sm" icon="folder" onClick={onBrowse}>浏览全部主机</Button>}
             {onRecover && <Button variant="secondary" size="sm" icon="clock" onClick={onRecover}>终端恢复</Button>}
           </div>
         </section>
         <section aria-labelledby="home-recent-title">
           <div className="host-home-section-title">
             <h2 id="home-recent-title">继续工作</h2>
-            <span aria-label="主机数量">{hosts.length} 台主机</span>
           </div>
           {recent.length ? (
             <ul className="home-recent-list" aria-label="最近连接">

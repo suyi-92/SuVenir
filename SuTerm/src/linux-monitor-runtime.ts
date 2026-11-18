@@ -64,12 +64,12 @@ export class LinuxMonitorManager {
     this.notify();
   }
   find(hostId: string): LinuxMonitorSnapshot | undefined { return this.entries.get(hostId)?.snapshot; }
-  identityFor(host: Host, commonKeyPath: string | null): string { return monitorIdentity(host, commonKeyPath, this.configGeneration); }
+  identityFor(host: Host, commonKeyPath: string | null): string { return monitorIdentity(host, commonKeyPath, host.targetRevision ?? this.configGeneration); }
   configureHosts(hosts: readonly Host[], commonKeyPath: string | null, configGeneration = ""): void {
     this.configGeneration = configGeneration;
     for (const [id, entry] of this.entries) {
       const host = hosts.find(host => host.id === id);
-      if (!host || monitorIdentity(host, commonKeyPath, configGeneration) !== entry.snapshot.identity) {
+      if (!host || monitorIdentity(host, commonKeyPath, host.targetRevision ?? configGeneration) !== entry.snapshot.identity) {
         this.stop(host ? "主机连接参数或 SSH 配置代际已变化，请以当前配置重新开始。" : "主机已删除，原目标监控已停止。", id, "configuration");
       } else if (JSON.stringify(host) !== JSON.stringify(entry.snapshot.host)) {
         this.publish(entry, { ...entry.snapshot, host: { ...host } });
@@ -87,8 +87,8 @@ export class LinuxMonitorManager {
       if (oldest) this.entries.delete(oldest[0]);
     }
     const id = crypto.randomUUID();
-    const configGeneration = this.configGeneration;
-    const identity = monitorIdentity(host, commonKeyPath, configGeneration);
+    const configGeneration = host.targetRevision ?? this.configGeneration;
+    const identity = monitorIdentity(host, commonKeyPath, host.targetRevision ?? configGeneration);
     const sameTarget = existing?.snapshot.identity === identity;
     const entry: MonitorEntry = { timer: null, stopReason: "", snapshot: {
       ...emptySnapshot(), host: { ...host }, jobId: id, attemptId: id, identity, status: "starting",

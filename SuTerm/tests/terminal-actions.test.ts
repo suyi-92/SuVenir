@@ -35,7 +35,8 @@ test("application shortcuts resolve independently of button and keyboard callers
 test("copy uses selection while ordinary shell controls and navigation remain available", () => {
   assert.equal(resolveTerminalShortcut(key("c"), true), "copy");
   assert.equal(resolveTerminalShortcut(key("c")), null);
-  for (const letter of ["f", "w", "r", "t", "e", "o", "a", "d", "z", "v"]) {
+  assert.equal(resolveTerminalShortcut(key("v")), "paste");
+  for (const letter of ["f", "w", "r", "t", "e", "o", "a", "d", "z"]) {
     assert.equal(resolveTerminalShortcut(key(letter), true), null, `Ctrl+${letter}`);
   }
   for (const value of ["ArrowUp", "Enter", "Escape", "Insert"]) {

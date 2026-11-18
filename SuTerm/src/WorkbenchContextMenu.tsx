@@ -1,0 +1,42 @@
+import { cloneElement, useRef, type HTMLAttributes, type KeyboardEvent, type ReactElement } from "react";
+import { ContextMenu, type ContextMenuItem } from "@mono-ui/core";
+
+/** WebView2 and browser previews both open the same application menu for Menu / Shift+F10. */
+function openKeyboardContextMenu(event: KeyboardEvent<HTMLElement>) {
+  if (event.key !== "ContextMenu" && !(event.key === "F10" && event.shiftKey)) return false;
+  event.preventDefault();
+  event.stopPropagation();
+  const trigger = event.currentTarget;
+  const rect = trigger.getBoundingClientRect();
+  trigger.dispatchEvent(new MouseEvent("contextmenu", {
+    bubbles: true, cancelable: true, button: 2, clientX: rect.left + 8, clientY: rect.bottom,
+  }));
+  return true;
+}
+
+export function WorkbenchContextMenu({ trigger, items, label, onOpenChange }: {
+  trigger: ReactElement<HTMLAttributes<HTMLElement>>;
+  items: ContextMenuItem[];
+  label: string;
+  onOpenChange?(open: boolean): void;
+}) {
+  const pending = useRef<(() => void) | null>(null);
+  return <ContextMenu label={label} onOpenChange={open => {
+    if (open) pending.current = null;
+    onOpenChange?.(open);
+  }} items={items.map(item => item.type === "separator" ? item : {
+    ...item, onSelect: () => { pending.current = item.onSelect; },
+  })} trigger={cloneElement(trigger, {
+    onKeyDown(event) {
+      if (!openKeyboardContextMenu(event)) trigger.props.onKeyDown?.(event);
+    },
+    onFocus(event) {
+      trigger.props.onFocus?.(event);
+      // The menu restores its trigger after exit. Only then may an action move
+      // focus into another tab, pane or dialog, without the menu taking it back.
+      const action = pending.current;
+      pending.current = null;
+      if (action) queueMicrotask(action);
+    },
+  })} />;
+}

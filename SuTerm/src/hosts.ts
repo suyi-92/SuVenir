@@ -9,6 +9,10 @@ export interface Host {
   auth?: 'default' | 'common' | 'dedicated';
   keyPath?: string;
   sshAlias?: string;
+  configLinked?: boolean;
+  removed?: boolean;
+  // A runtime-only fingerprint of the applicable OpenSSH rules.
+  targetRevision?: string;
 }
 
 export interface SshConfigHost {
@@ -17,6 +21,14 @@ export interface SshConfigHost {
   port: number;
   user: string;
   identityFile?: string;
+  editable?: boolean;
+  canOverride?: boolean;
+  isOverride?: boolean;
+  sourcePaths?: string[];
+  editReason?: string;
+  localIdentities?: string[];
+  identityFiles?: {path: string; source: string}[];
+  targetRevision?: string;
 }
 
 export const hostStorageKey = 'suterm.hosts.v1';
@@ -98,18 +110,27 @@ export function isHost(value: unknown): value is Host {
     && (host.auth !== 'dedicated' || typeof host.keyPath === 'string' && host.keyPath.trim().length > 0);
 }
 
-export function mergeConfigHosts(saved: readonly Host[], config: readonly SshConfigHost[]): Host[] {
+export function mergeConfigHosts(saved: readonly Host[], config: readonly SshConfigHost[], revisions?: Readonly<Record<string,string>>): Host[] {
   const byAlias = new Map(config.map(host => [host.alias, host]));
   const savedIds = new Set(saved.map(host => host.id));
-  const savedAliases = new Set(saved.flatMap(host => host.sshAlias ? [host.sshAlias] : []));
-  const local = saved.map(host => {
+  const savedAliases = new Set(saved.flatMap(host => !host.removed && host.sshAlias ? [host.sshAlias] : []));
+  const local = saved.filter(host => !host.removed && (!host.configLinked || !!host.sshAlias && byAlias.has(host.sshAlias))).map(host => {
     const current = host.sshAlias && (host.auth ?? 'default') === 'default'
       ? byAlias.get(host.sshAlias) : undefined;
-    return current ? { ...host, address: current.address, port: current.port, user: current.user } : host;
+    return current ? { ...host, address: current.address, port: current.port, user: current.user,
+      ...(current.targetRevision ? { targetRevision: current.targetRevision } : {}) } : revisions?.[host.sshAlias ?? host.address] && (host.auth ?? "default") === "default" ? {...host,targetRevision:revisions[host.sshAlias ?? host.address]} : host;
   });
+  const canonical = new Set(config.map(host => `ssh-config:${host.alias}`));
   const discovered = config.filter(host => !savedAliases.has(host.alias)
-    && !savedIds.has(`ssh-config:${host.alias}`)).map(host => ({
-      id: `ssh-config:${host.alias}`,
+    && !saved.some(local => local.id === `ssh-config:${host.alias}` && !local.configLinked && !local.removed)).map(host => {
+    let id = `ssh-config:${host.alias}`;
+    if (savedIds.has(id)) {
+      do {id = `ssh-config:alias:${id}`;} while (savedIds.has(id) || canonical.has(id));
+    }
+    savedIds.add(id);
+    return {
+      id,
+      ...(host.targetRevision ? {targetRevision: host.targetRevision} : {}),
       name: host.alias,
       address: host.address,
       port: host.port,
@@ -118,7 +139,8 @@ export function mergeConfigHosts(saved: readonly Host[], config: readonly SshCon
       note: host.identityFile ? `config 私钥 · ${host.identityFile}` : '来自 .ssh/config',
       auth: 'default' as const,
       sshAlias: host.alias,
-    }));
+    };
+  });
   return [...local, ...discovered];
 }
 
@@ -127,10 +149,11 @@ function quotePowerShell(value: string): string {
   return `'${value.replace(/['\u2018\u2019]/gu, "$&$&")}'`;
 }
 
-export function sshCommand(host: Host, commonKeyPath?: string | null): string {
+export function sshCommand(host: Host, commonKeyPath?: string | null, configFile?: string | null): string {
   const args = ['ssh', '-tt', '-o', 'StrictHostKeyChecking=ask', '-o', 'ConnectTimeout=20',
     '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3'];
   const auth = host.auth ?? 'default';
+  if (auth === 'default' && configFile) args.push('-F',quotePowerShell(configFile));
   if (auth === 'default' && host.sshAlias) {
     args.push('--', quotePowerShell(host.sshAlias));
     return args.join(' ');

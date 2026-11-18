@@ -9,6 +9,14 @@ import "./app.css";
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing root element");
 
+// Object menus handle the event at their trigger. Blank chrome has no browser commands.
+document.addEventListener("contextmenu", event => {
+  const target = event.target;
+  if (!(target instanceof Element) || !target.closest('input, textarea, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]')) {
+    event.preventDefault();
+  }
+});
+
 function StartupFailure({ error }: { error: unknown }) {
   const message = error instanceof Error ? error.message : String(error);
   return (

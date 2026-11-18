@@ -1,4 +1,5 @@
-import { openBackground, setConnectionPanelOpen } from "./ssh-fixture";
+import { fileMore, fileAction, fileTree, fileRow, fileTransfers, fileBrowse, fileActionAvailable } from "./sftp-explorer-fixture";
+import { openTasks, setConnectionPanelOpen } from "./ssh-fixture";
 import { expect, test, type Page } from "@playwright/test";
 import { chooseApplicationAction, emitSsh, installSshMock, sshCalls } from "./ssh-fixture";
 
@@ -16,6 +17,7 @@ for (const direction of ["upload", "download"]) test(`${direction}: phase-only u
     id, task: task("phase", "verifying", { direction, phaseProgress: initial }), batch: batch("phase-tree", "queued", { direction, phase: "preflight", phaseProgress: initial }),
   });
   const row = dialog(page).getByRole("listitem", { name: "phase.bin 正在完整校验", exact: true });
+  await fileTransfers(page);
   const tree = dialog(page).getByRole("region", { name: "当前目录批次", exact: true });
   for (const scope of [row, tree]) {
     await expect(scope.getByRole("group", { name: "当前阶段进度", exact: true })).toContainText("512 B / 2 KiB");
@@ -41,9 +43,9 @@ for (const direction of ["upload", "download"]) test(`${direction}: phase-only u
     await expect(scope.getByRole("group", { name: "当前阶段进度", exact: true })).toContainText("等待结果");
     await expect(scope.getByRole("group", { name: "当前阶段进度", exact: true })).not.toContainText("本阶段已处理");
   }
-  await dialog(page).getByRole("button", { name: "收起SFTP 文件管理侧栏", exact: true }).click();
-  await openBackground(page);
-  const hub = page.getByRole("complementary", { name: "后台", exact: true });
+  await dialog(page).getByRole("button", { name: "收起文件侧栏", exact: true }).click();
+  await openTasks(page);
+  const hub = page.getByRole("complementary", { name: "任务", exact: true });
   await expect(hub).toContainText("正在确认发布结果 · 等待结果");
   await hub.getByRole("button", { name: `打开并管理 SFTP · ${first.name}`, exact: true }).click();
   await page.evaluate(id => { const state = (window as any).__sftpTest; state.tasks[id][0].state = "paused"; state.batches[id].state = "paused"; state.batches[id].pauseState = "paused"; }, id);
@@ -62,6 +64,7 @@ test("malformed native phase progress preserves the last valid view and reports 
   await page.evaluate(({ id, task, batch }) => { const state = (window as any).__sftpTest; state.tasks[id] = [task]; state.batches[id] = batch; }, {
     id, task: task("valid-phase", "verifying", { phaseProgress }), batch: batch("valid-tree", "queued", { phaseProgress }),
   });
+  await fileTransfers(page);
   const row = dialog(page).getByRole("listitem", { name: "valid-phase.bin 正在完整校验", exact: true });
   await expect(row).toContainText("512 B / 2 KiB");
   await page.evaluate(id => { const state = (window as any).__sftpTest; state.tasks[id][0].phaseProgress.done = -1; state.batches[id].phaseProgress.stage = "invented"; }, id);
@@ -139,12 +142,12 @@ async function seed(page: Page) {
   });
   await page.goto("/");
   await page.evaluate(hosts => localStorage.setItem("suterm.hosts.v1", JSON.stringify(hosts)), [first, second]);
-  await page.reload(); await chooseApplicationAction(page, "SFTP 文件管理");
+  await page.reload(); await chooseApplicationAction(page, "文件");
 }
-const dialog = (page: Page) => page.getByRole("complementary", { name: "SFTP 文件管理", exact: true });
+const dialog = (page: Page) => page.getByRole("complementary", { name: "文件", exact: true });
 async function select(page: Page, name: string) { await dialog(page).getByRole("combobox", { name: "文件主机", exact: true }).click(); await page.getByRole("option", { name, exact: true }).click(); }
 async function connect(page: Page, name = first.name) {
-  await select(page, name); await dialog(page).getByRole("button", { name: /^(连接文件服务|重新连接)$/u }).click();
+  await select(page, name); await dialog(page).getByRole("button", { name: "连接", exact: true }).click();
   return (await sshCalls(page, "tool_start")).at(-1)!.args.request.jobId as string;
 }
 async function metadata(page: Page, jobId: string, event: object, sequence = 10) { await emitSsh(page, jobId, { type: "sftp", sequence, event }); }
@@ -158,15 +161,16 @@ async function directory(page: Page, jobId: string, entries: any[], more = false
   await metadata(page, jobId, { type: "directory", requestId: action.requestId, path, entries, more, append: action.more }, 11);
   return action.requestId;
 }
-async function tasks(page: Page, jobId: string, values: any[]) { await page.evaluate(({ jobId, values }) => { (window as any).__sftpTest.tasks[jobId] = values; }, { jobId, values }); }
+async function tasks(page: Page, jobId: string, values: any[]) { if(await dialog(page).isVisible()) await fileTransfers(page); await page.evaluate(({ jobId, values }) => { (window as any).__sftpTest.tasks[jobId] = values; }, { jobId, values }); }
 async function setBatch(page: Page, jobId: string, value: any, entries: any[] = []) {
+  if(await dialog(page).isVisible()) await fileTransfers(page);
   await page.evaluate(({ jobId, value, entries }) => { const state = (window as any).__sftpTest; state.batches[jobId] = value; state.batchEntries[jobId] = entries; }, { jobId, value, entries });
 }
 
 test("file confirmation ignores background clicks while explicit cancellation sends no mutation", async ({ page }) => {
   await seed(page); const id = await connect(page); await ready(page, id); await directory(page, id, [entry("保留文件.txt")]);
-  const files = dialog(page); await files.getByRole("checkbox", { name: "选择 保留文件.txt", exact: true }).check();
-  await files.getByRole("button", { name: "删除所选条目", exact: true }).click();
+  const files = dialog(page); await fileRow(page,"保留文件.txt").click({modifiers:["Control"]});
+  await fileAction(page,"删除所选条目");
   const modal = page.getByRole("dialog", { name: "确认删除远端条目", exact: true }); await expect(modal).toBeVisible();
   const browse = page.getByText("浏览全部主机", { exact: true });
   await expect(browse).toBeDisabled();
@@ -179,7 +183,7 @@ test("file confirmation ignores background clicks while explicit cancellation se
   await page.mouse.click(8, 8); await expect(modal).toHaveAttribute("data-state", "open");
   expect((await sshCalls(page, "sftp_action")).filter(call => call.args.action.type === "remove")).toHaveLength(0);
   await modal.getByRole("button", { name: "取消", exact: true }).click(); await expect(modal).toHaveCount(0);
-  await expect(files.getByRole("checkbox", { name: "选择 保留文件.txt", exact: true })).toBeChecked();
+  await expect(fileRow(page,"保留文件.txt")).toHaveAttribute("aria-selected","true");
   expect((await sshCalls(page, "sftp_action")).filter(call => call.args.action.type === "remove")).toHaveLength(0);
   expect(await sshCalls(page, "tool_cancel")).toHaveLength(0);
 });
@@ -188,51 +192,43 @@ test("SFTP waits for negotiation, passes raw special paths and keeps polling whi
   await seed(page); const id = await connect(page);
   expect((await sshCalls(page, "tool_start")).at(-1)!.args.request).toMatchObject({ sftp: true, sftpTarget: { hostId: first.id, label: first.name }, command: "", forward: null, timeoutMs: null });
   await expect(dialog(page).getByText("正在连接", { exact: true })).toBeVisible();
-  await expect(dialog(page).getByRole("button", { name: "上传文件", exact: true })).toBeDisabled();
+  await expect(fileTree(page)).toHaveCount(0);
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
   await ready(page, id); const special = "中文 'double\" back\\slash\n.bin";
   await directory(page, id, [entry(special), entry(".hidden"), entry("child", "directory")]);
   await expect(dialog(page).getByText("中文 'double\" back\\\\slash\\n.bin", { exact: true })).toBeVisible();
   await expect(dialog(page).getByText(".hidden", { exact: true })).toHaveCount(0);
-  await dialog(page).getByRole("checkbox", { name: "显示隐藏文件", exact: true }).click();
+  await fileMore(page,"显示隐藏文件");
   await expect(dialog(page).getByText(".hidden", { exact: true })).toBeVisible();
-  await dialog(page).getByRole("checkbox", { name: "选择 中文 'double\" back\\\\slash\\n.bin", exact: true }).click();
-  await dialog(page).getByRole("button", { name: "下载所选文件", exact: true }).click();
+  await fileRow(page,"中文 'double\" back\\\\slash\\n.bin").click({modifiers:["Control"]});
+  await fileAction(page,"下载所选文件");
   expect((await sshCalls(page, "sftp_download")).at(-1)!.args).toEqual({ jobId: id, paths: [`/home/remote/${special}`] });
-  await dialog(page).getByRole("button", { name: "上传文件", exact: true }).click();
+  await fileAction(page,"上传文件","directory");
   expect((await sshCalls(page, "sftp_upload")).at(-1)!.args).toEqual({ jobId: id, directory: "/home/remote" });
   const before = (await sshCalls(page, "sftp_tasks")).length;
-  await dialog(page).getByRole("button", { name: "收起SFTP 文件管理侧栏" }).click();
+  await dialog(page).getByRole("button", { name: "收起文件侧栏" }).click();
   await tasks(page, id, [task("hidden-transfer", "transferring")]);
   await expect.poll(async () => (await sshCalls(page, "sftp_tasks")).length).toBeGreaterThan(before);
   expect(await sshCalls(page, "tool_cancel")).toHaveLength(0);
-  await chooseApplicationAction(page, "SFTP 文件管理 · 1");
+  await chooseApplicationAction(page, "文件 · 1"); await fileTransfers(page);
   await expect(dialog(page).getByText("↑ 上传 hidden-transfer.bin", { exact: true })).toBeVisible();
   await dialog(page).screenshot({ path: ".local/sftp-files/frontend-window.png" });
   expect((await sshCalls(page, "tool_ack")).map(call => call.args.sequence)).toEqual(expect.arrayContaining([10, 11]));
 });
 
 test("hiding files clears only selections that become invisible", async ({ page }) => {
-  await seed(page); const id = await connect(page); await ready(page, id);
-  await directory(page, id, [entry("visible.bin"), entry(".hidden-one"), entry(".hidden-two")]);
-  const files = dialog(page);
-  await files.getByRole("checkbox", { name: "显示隐藏文件", exact: true }).click();
-  for (const name of ["visible.bin", ".hidden-one", ".hidden-two"]) await files.getByRole("checkbox", { name: `选择 ${name}`, exact: true }).check();
-  await expect(files).toContainText("已选 3 项");
-  await files.getByRole("checkbox", { name: "显示隐藏文件", exact: true }).click();
-  await expect(files.getByRole("checkbox", { name: "选择 visible.bin", exact: true })).toBeChecked();
-  await expect(files).toContainText("显示 1 项，已选 1 项");
-  await files.getByRole("button", { name: "删除所选条目", exact: true }).click();
-  const confirmation = page.getByRole("dialog", { name: "确认删除远端条目", exact: true });
-  await expect(confirmation.getByRole("region", { name: "待确认项目", exact: true }).getByRole("listitem")).toHaveText(["visible.bin"]);
-  await confirmation.getByRole("button", { name: "取消", exact: true }).click();
-  await files.getByRole("checkbox", { name: "显示隐藏文件", exact: true }).click();
-  for (const name of [".hidden-one", ".hidden-two"]) await expect(files.getByRole("checkbox", { name: `选择 ${name}`, exact: true })).not.toBeChecked();
-  await files.getByRole("button", { name: "清除选择", exact: true }).click();
-  await expect(files).toContainText("已选 0 项");
-  await expect(files.getByRole("button", { name: "下载所选文件", exact: true })).toBeDisabled();
-  await expect(files.getByRole("button", { name: "删除所选条目", exact: true })).toBeDisabled();
-  expect((await sshCalls(page, "sftp_action")).filter(call => call.args.action.type === "remove")).toHaveLength(0);
+  await seed(page); const id = await connect(page); await ready(page,id);
+  await directory(page,id,[entry("visible.bin"), entry(".hidden-one"), entry(".hidden-two")]);
+  await fileMore(page,"显示隐藏文件");
+  for (const name of ["visible.bin",".hidden-one",".hidden-two"]) await fileRow(page,name).click({ modifiers:["Control"] });
+  await fileMore(page,"隐藏以点开头的文件");
+  await expect(fileRow(page,"visible.bin")).toHaveAttribute("aria-selected","true");
+  await fileAction(page,"删除所选条目");
+  const modal = page.getByRole("dialog",{name:"确认删除远端条目"});
+  await expect(modal.getByRole("listitem")).toHaveText(["/home/remote/visible.bin"]);
+  await modal.getByRole("button",{name:"取消"}).click();
+  await fileMore(page,"显示隐藏文件");
+  for (const name of [".hidden-one",".hidden-two"]) await expect(fileRow(page,name)).toHaveAttribute("aria-selected","false");
 });
 
 test("pending native pickers keep busy state with their own connection", async ({ page }) => {
@@ -243,31 +239,31 @@ test("pending native pickers keep busy state with their own connection", async (
     runtime.invoke = (command: string, args: any) => command === "sftp_upload"
       ? new Promise(resolve => (window as any).__uiHolds.push({ jobId: args.jobId, resolve })) : previous(command, args);
   });
-  const upload = dialog(page).getByRole("button", { name: "上传文件", exact: true });
-  await upload.click(); await expect(upload).toBeDisabled();
+  const upload = () => fileAction(page,"上传文件","directory");
+  await upload(); await fileActionAvailable(page,"上传文件",false,"directory");
   const two = await connect(page, second.name); await ready(page, two); await directory(page, two, []);
-  await upload.click(); await expect(upload).toBeDisabled();
-  await select(page, first.name); await expect(upload).toBeDisabled();
+  await upload(); await fileActionAvailable(page,"上传文件",false,"directory");
+  await select(page, first.name); await fileActionAvailable(page,"上传文件",false,"directory");
   await page.evaluate(id => (window as any).__uiHolds.find((value: any) => value.jobId === id).resolve(), one);
-  await expect(upload).toBeEnabled();
-  await select(page, second.name); await expect(upload).toBeDisabled();
+  await fileActionAvailable(page,"上传文件",true,"directory");
+  await select(page, second.name); await fileActionAvailable(page,"上传文件",false,"directory");
   await expect(dialog(page).getByRole("button", { name: "刷新目录", exact: true })).toBeEnabled();
   await dialog(page).getByRole("button", { name: "刷新目录", exact: true }).click(); await directory(page, two, []);
-  await expect(upload).toBeDisabled();
+  await fileActionAvailable(page,"上传文件",false,"directory");
   await page.evaluate(id => (window as any).__uiHolds.find((value: any) => value.jobId === id).resolve(), two);
-  await expect(upload).toBeEnabled();
+  await fileActionAvailable(page,"上传文件",true,"directory");
 });
 
 test('context and overview switches preserve a pending picker with its original job and directory',async({page})=>{
   await seed(page);const one=await connect(page);await ready(page,one);await directory(page,one,[]);
   await page.evaluate(()=>{const runtime=(window as any).__TAURI_INTERNALS__,previous=runtime.invoke;(window as any).__contextPickers=[];runtime.invoke=(command:string,args:any)=>command==='sftp_upload'?new Promise(resolve=>(window as any).__contextPickers.push({...args,resolve})):previous(command,args);});
-  await dialog(page).getByRole('button',{name:'上传文件',exact:true}).click();await dialog(page).getByRole('button',{name:'收起SFTP 文件管理侧栏'}).click();
-  await setConnectionPanelOpen(page, true);await page.getByRole('button',{name:`${second.name} 操作`,exact:true}).click();await page.getByRole('menuitem',{name:'SFTP 文件管理',exact:true}).click();
-  const two=await connect(page,second.name);await ready(page,two);await directory(page,two,[]);await expect(dialog(page).getByRole('button',{name:'上传文件',exact:true})).toBeEnabled();
-  await openBackground(page);const hub=page.getByRole("complementary", { name: "后台", exact: true });await hub.getByRole('button',{name:`打开并管理 SFTP · ${first.name}`,exact:true}).click();
-  await expect(dialog(page).getByRole('combobox',{name:'文件主机',exact:true})).toContainText(first.name);await expect(dialog(page).getByRole('button',{name:'上传文件',exact:true})).toBeDisabled();
+  await fileAction(page,"上传文件","directory");await dialog(page).getByRole('button',{name:'收起文件侧栏'}).click();
+  await chooseApplicationAction(page,"文件");
+  const two=await connect(page,second.name);await ready(page,two);await directory(page,two,[]);await fileActionAvailable(page,"上传文件",true,"directory");
+  await openTasks(page);const hub=page.getByRole("complementary", { name: "任务", exact: true });await hub.getByRole('button',{name:`打开并管理 SFTP · ${first.name}`,exact:true}).click();
+  await expect(dialog(page).getByRole('combobox',{name:'文件主机',exact:true})).toContainText(first.name);await fileBrowse(page); await fileActionAvailable(page,"上传文件",false,"directory");
   const request=await page.evaluate(()=>(window as any).__contextPickers.map(({jobId,directory}:any)=>({jobId,directory})));expect(request).toEqual([{jobId:one,directory:'/home/remote'}]);
-  await page.evaluate(()=>(window as any).__contextPickers[0].resolve());await expect(dialog(page).getByRole('button',{name:'上传文件',exact:true})).toBeEnabled();expect(await sshCalls(page,'tool_cancel')).toHaveLength(0);
+  await page.evaluate(()=>(window as any).__contextPickers[0].resolve());await fileActionAvailable(page,"上传文件",true,"directory");expect(await sshCalls(page,'tool_cancel')).toHaveLength(0);
 });
 
 test("editing a saved host leaves the active connection identity visible", async ({ page }) => {
@@ -280,18 +276,18 @@ test("editing a saved host leaves the active connection identity visible", async
   await expect(notice).toContainText(`${first.name} · ${first.user}@${first.address}:${first.port}`);
   await expect(notice).toContainText("主机设置已更改，重新连接后生效");
   await expect(dialog(page).getByRole("combobox", { name: "文件主机", exact: true })).toContainText("已改名主机");
-  await dialog(page).getByRole("button", { name: "上传文件", exact: true }).click();
+  await fileAction(page,"上传文件","directory");
   expect((await sshCalls(page, "sftp_upload")).at(-1)!.args.jobId).toBe(id);
 });
 
 test("metadata generations and multiple hosts preserve exact target ownership", async ({ page }) => {
   await seed(page); const one = await connect(page); await ready(page, one);
   const oldRequest = await directory(page, one, [entry("old.bin")], true);
-  await dialog(page).getByRole("button", { name: "加载更多条目", exact: true }).click();
+  await fileTree(page).focus(); await fileTree(page).press("End"); await fileRow(page,"加载更多条目").click();
   expect((await sshCalls(page, "sftp_action")).at(-1)!.args.action.requestId).toBe(oldRequest);
   await directory(page, one, [entry("page-two.bin")]);
-  await dialog(page).getByRole("textbox", { name: "远端路径", exact: true }).fill("/new");
-  await expect(dialog(page)).toContainText("尚未前往输入路径；当前路径：/home/remote");
+  await fileMore(page,"前往路径…"); await dialog(page).getByRole("textbox", { name: "远端路径", exact: true }).fill("/new");
+  await expect(page.locator("[data-sftp-root]")).toHaveText("/home/remote");
   await dialog(page).getByRole("button", { name: "前往", exact: true }).click();
   await directory(page, one, [entry("new.bin")], false, "/new");
   await expect(dialog(page)).not.toContainText("尚未前往输入路径");
@@ -300,15 +296,15 @@ test("metadata generations and multiple hosts preserve exact target ownership", 
   const two = await connect(page, second.name); await ready(page, two, "/second"); await directory(page, two, [entry("second.bin")], false, "/second");
   await expect(dialog(page).getByText("new.bin", { exact: true })).toHaveCount(0);
   await select(page, first.name); await expect(dialog(page).getByText("new.bin", { exact: true })).toBeVisible();
-  await dialog(page).getByRole("button", { name: "上传文件", exact: true }).click();
+  await fileAction(page,"上传文件","directory");
   expect((await sshCalls(page, "sftp_upload")).at(-1)!.args).toEqual({ jobId: one, directory: "/new" });
   expect(await sshCalls(page, "tool_cancel")).toHaveLength(0);
 });
 
 test("mutations confirm host and raw path, while links require explicit entry", async ({ page }) => {
   await seed(page); const id = await connect(page); await ready(page, id); await directory(page, id, [entry("quote'\n.bin"), entry("link", "symlink")]);
-  await dialog(page).getByRole("checkbox", { name: "选择 quote'\\n.bin", exact: true }).click();
-  await dialog(page).getByRole("button", { name: "删除所选条目", exact: true }).click();
+  await fileRow(page,"quote'\\n.bin").click({modifiers:["Control"]});
+  await fileAction(page,"删除所选条目");
   const confirmation = page.getByRole("dialog", { name: "确认删除远端条目", exact: true });
   await expect(confirmation).toContainText(first.address); await expect(confirmation).toContainText("/home/remote");
   expect((await sshCalls(page, "sftp_action")).filter(call => call.args.action.type === "remove")).toHaveLength(0);
@@ -316,15 +312,13 @@ test("mutations confirm host and raw path, while links require explicit entry", 
   await expect(confirmation).not.toBeVisible();
   expect((await sshCalls(page, "sftp_action")).find(call => call.args.action.type === "remove")!.args.action.path).toBe("/home/remote/quote'\n.bin");
   await directory(page, id, [entry("link", "symlink")]);
-  await dialog(page).getByRole("button", { name: "link ↗", exact: true }).click();
+  await fileRow(page,"link").dblclick();
   const link = page.getByRole("dialog", { name: "进入符号链接", exact: true });
   await expect(link).toContainText("解析后将显示");
   await link.getByRole("button", { name: "确认", exact: true }).click();
   expect((await sshCalls(page, "sftp_action")).at(-1)!.args.action.path).toBe("/home/remote/link");
   await directory(page, id, [], false, "/resolved/actual");
-  await expect(dialog(page).getByRole("textbox", { name: "远端路径", exact: true })).toHaveValue("/resolved/actual");
-  await dialog(page).getByRole("button", { name: "连接信息与传输说明", exact: true }).click();
-  await expect(dialog(page).getByText("当前路径：/resolved/actual", { exact: true })).toBeVisible();
+  await expect(page.locator("[data-sftp-root]")).toHaveText("/resolved/actual");
 });
 
 test("paged task snapshots stay serial and final uncertain tasks cannot retry", async ({ page }) => {
@@ -358,7 +352,7 @@ test("bounded snapshots accept 321 single-item pages and preserve opaque cursors
   const initialLists = (await sshCalls(page, "sftp_action")).filter(call => call.args.jobId === id && call.args.action.type === "list");
   expect(initialLists).toHaveLength(1);
   expect(initialLists[0].args.action).toMatchObject({ type: "list", path: "/home/remote", more: false });
-  await directory(page, id, []);
+  await directory(page, id, []); await fileTransfers(page);
   await expect(dialog(page).getByRole("region", { name: "当前连接传输任务", exact: true }).getByRole("listitem")).toHaveCount(193);
   await expect(dialog(page)).toContainText("结果未确定：/exact/bounded-operation-127：分页结果");
   await expect(dialog(page)).not.toContainText("任务状态读取失败");
@@ -427,11 +421,11 @@ test("raw protocol output is never decoded and active disconnect names affected 
   await seed(page); let id = await connect(page); await ready(page, id); await directory(page, id, []);
   await tasks(page, id, [task("active", "completing")]);
   await expect(dialog(page).getByText("正在完成", { exact: true })).toBeVisible();
-  await dialog(page).getByRole("button", { name: "断开当前主机", exact: true }).click();
+  await fileMore(page, "断开当前主机");
   const stop = page.getByRole("dialog", { name: "断开文件连接", exact: true });
   await expect(stop).toContainText("active.bin"); expect(await sshCalls(page, "tool_cancel")).toHaveLength(0);
   await stop.getByRole("button", { name: "确认", exact: true }).click();
-  await expect(dialog(page).getByText("已断开", { exact: true })).toBeVisible();
+  await expect(dialog(page).getByRole("button",{name:"连接",exact:true})).toBeVisible();
   id = await connect(page); await ready(page, id); await directory(page, id, []);
   await emitSsh(page, id, { type: "output", stream: "stdout", sequence: 99, data: Array.from(new TextEncoder().encode("FILE_CONTENT_MUST_NOT_RENDER")) });
   await expect(dialog(page)).toContainText("SFTP 协议数据进入了文本通道");
@@ -442,10 +436,11 @@ test("raw protocol output is never decoded and active disconnect names affected 
 test("the final pull recovers a lost uncertain mutation and repeated cache pages do not duplicate it", async ({ page }) => {
   await seed(page); const id = await connect(page); await ready(page, id);
   const oldList = await directory(page, id, []);
-  await dialog(page).getByRole("textbox", { name: "远端路径", exact: true }).fill("/new");
+  await fileMore(page,"前往路径…"); await dialog(page).getByRole("textbox", { name: "远端路径", exact: true }).fill("/new");
   await dialog(page).getByRole("button", { name: "前往", exact: true }).click(); await directory(page, id, [], false, "/new");
   await metadata(page, id, { type: "operation", requestId: oldList, path: "/home/remote", outcome: "failed", message: "STALE_LIST_MUST_NOT_APPEAR" });
   await expect(dialog(page)).not.toContainText("STALE_LIST_MUST_NOT_APPEAR");
+  await fileTransfers(page);
   const operation = { requestId: "lost-mutation", path: "/exact/中文\nname", outcome: "uncertain", message: "服务端回执丢失，请人工核实" };
   await page.evaluate(({ id, operation }) => { (window as any).__sftpTest.operations[id] = [operation]; }, { id, operation });
   await emitSsh(page, id, { type: "finished", reason: "timedOut", exitCode: 255, message: "请求超时，连接已清理" });
@@ -457,6 +452,7 @@ test("the final pull recovers a lost uncertain mutation and repeated cache pages
 
 test("final metadata distinguishes acknowledged completion, failure and uncertainty", async ({ page }) => {
   await seed(page); const id = await connect(page); await ready(page, id); await directory(page, id, []);
+  await fileTransfers(page);
   const operations = [
     { requestId: "finished-complete", path: "/exact/completed", outcome: "completed", message: "服务端已确认" },
     { requestId: "finished-failed", path: "/exact/failed", outcome: "failed", message: "权限拒绝" },
@@ -473,7 +469,7 @@ test("closing the last terminal preserves file work and pagehide disposes its co
   await seed(page);
   await setConnectionPanelOpen(page, true);
   await page.getByRole("button", { name: `打开 ${first.name} 终端`, exact: true }).click();
-  await chooseApplicationAction(page, "SFTP 文件管理");
+  await chooseApplicationAction(page, "文件");
   const id = await connect(page); await ready(page, id); await directory(page, id, []);
   await page.locator(".session-tab-close button").click();
   expect((await sshCalls(page, "tool_cancel")).filter(call => call.args.jobId === id)).toHaveLength(0);
@@ -485,8 +481,8 @@ test("closing the last terminal preserves file work and pagehide disposes its co
 
 test("SFTP authentication uses the shared queue and answering never implies subsystem readiness", async ({ page }) => {
   await seed(page); const id = await connect(page);
-  await chooseApplicationAction(page, "工具连接检查");
-  const check = page.getByRole("dialog", { name: "工具连接检查", exact: true });
+  await chooseApplicationAction(page, "主机诊断");
+  const check = page.getByRole("dialog", { name: "主机诊断", exact: true });
   await check.getByRole("combobox", { name: "检查主机", exact: true }).click();
   await page.getByRole("option", { name: second.name, exact: true }).click();
   await check.getByRole("button", { name: "开始检查", exact: true }).click();
@@ -494,18 +490,18 @@ test("SFTP authentication uses the shared queue and answering never implies subs
   await emitSsh(page, id, { type: "prompt", id: "sftp-password", text: "SFTP password" });
   await emitSsh(page, checkId, { type: "prompt", id: "check-password", text: "Check password" });
   const authentication = page.getByRole("dialog", { name: "工具 SSH 认证", exact: true });
-  await expect(authentication).toContainText("SFTP 文件管理");
+  await expect(authentication).toContainText("文件");
   await authentication.getByLabel("认证响应", { exact: true }).fill("files-only");
   await authentication.getByRole("button", { name: "提交响应", exact: true }).click();
   await expect(authentication).toContainText("Check password");
   await expect(authentication.getByLabel("认证响应", { exact: true })).toHaveValue("");
   const backgroundFiles = page.locator("#sftp-panel");
   await expect(backgroundFiles.getByText("正在连接", { exact: true })).toHaveText("正在连接");
-  await expect(backgroundFiles.locator("button").filter({ hasText: /^上传文件$/u })).toBeDisabled();
+  await expect(backgroundFiles.locator("[data-sftp-tree]")).toHaveCount(0);
   await authentication.getByRole("button", { name: "取消此工具作业", exact: true }).click();
   await expect(authentication).not.toBeVisible();
   await check.getByRole("button", { name: "关闭工具检查", exact: true }).click();
-  await chooseApplicationAction(page, "SFTP 文件管理");
+  await chooseApplicationAction(page, "文件");
   await expect(dialog(page).getByText("正在连接", { exact: true })).toBeVisible();
   expect((await sshCalls(page, "tool_cancel")).some(call => call.args.jobId === id)).toBeFalsy();
   expect((await sshCalls(page, "tool_respond")).at(-1)!.args).toEqual({ jobId: id, promptId: "sftp-password", response: "files-only" });
@@ -524,9 +520,8 @@ test("reconnect waits for the delayed final snapshot and preserves exact termina
   }, id);
   await emitSsh(page, id, { type: "finished", reason: "failed", exitCode: 255, message: "连接已结束" });
   await expect(dialog(page).getByText("正在收集最终结果", { exact: true })).toBeVisible();
-  const reconnect = dialog(page).getByRole("button", { name: "重新连接", exact: true });
-  await expect(reconnect).toBeDisabled();
-  await reconnect.dispatchEvent("click");
+  const reconnect = dialog(page).getByRole("button", { name: "连接", exact: true });
+  await expect(reconnect).toHaveCount(0);
   expect(await sshCalls(page, "tool_start")).toHaveLength(1);
   await page.evaluate(() => { const state = (window as any).__sftpTest; state.hold = false; for (const release of state.pending.splice(0)) release(); });
   await expect(reconnect).toBeEnabled();
@@ -540,16 +535,16 @@ test("reconnect waits for the delayed final snapshot and preserves exact termina
 
 test("directory upload and mixed downloads use batch commands while plain files retain native save behavior", async ({ page }) => {
   await seed(page); const id = await connect(page); await ready(page, id); await directory(page, id, [entry("file '中文.bin"), entry("folder", "directory"), entry("link", "symlink")]);
-  await dialog(page).getByRole("button", { name: "上传目录", exact: true }).click();
+  await fileAction(page,"上传目录","directory"); await dialog(page).getByRole("button",{name:"选择本地目录"}).click();
   expect((await sshCalls(page, "sftp_upload_directories")).at(-1)!.args).toEqual({ jobId: id, directory: "/home/remote", recoverable: true });
-  await dialog(page).getByRole("checkbox", { name: "选择 file '中文.bin", exact: true }).click();
-  await dialog(page).getByRole("button", { name: "下载所选文件", exact: true }).click();
+  await fileRow(page,"file '中文.bin").click({modifiers:["Control"]});
+  await fileAction(page,"下载所选文件");
   expect((await sshCalls(page, "sftp_download")).at(-1)!.args).toEqual({ jobId: id, paths: ["/home/remote/file '中文.bin"] });
-  await dialog(page).getByRole("checkbox", { name: "选择 folder", exact: true }).click();
-  await dialog(page).getByRole("button", { name: "下载所选文件及目录", exact: true }).click();
-  expect((await sshCalls(page, "sftp_download_tree")).at(-1)!.args).toEqual({ jobId: id, paths: ["/home/remote/file '中文.bin", "/home/remote/folder"], recoverable: true });
-  await dialog(page).getByRole("checkbox", { name: "选择 link", exact: true }).click();
-  await expect(dialog(page).getByRole("button", { name: "下载所选文件及目录", exact: true })).toBeDisabled();
+  await fileRow(page,"folder").click({modifiers:["Control"]});
+  await fileAction(page,"下载所选文件及目录"); await dialog(page).getByRole("button",{name:"选择本地目录"}).click();
+  expect((await sshCalls(page, "sftp_download_tree")).at(-1)!.args).toEqual({ jobId: id, paths: ["/home/remote/folder", "/home/remote/file '中文.bin"], recoverable: true });
+  await fileRow(page,"link").click({modifiers:["Control"]});
+  await fileActionAvailable(page,"下载所选文件及目录",false);
   expect(await sshCalls(page, "sftp_download")).toHaveLength(1); expect(await sshCalls(page, "sftp_download_tree")).toHaveLength(1);
 });
 
@@ -559,8 +554,8 @@ test("large directory batches retain only one 64-item page and cancel or disconn
   const summary = dialog(page).getByRole("region", { name: "当前目录批次", exact: true });
   await expect(summary).toContainText("总计 130 项 · 完成 3 · 跳过 2 · 失败 1");
   expect(await sshCalls(page, "sftp_batch_entries")).toHaveLength(0);
-  await expect(dialog(page).getByRole("button", { name: "上传目录", exact: true })).toBeDisabled();
-  await expect(dialog(page).getByRole("button", { name: "上传文件", exact: true })).toBeEnabled();
+  await fileActionAvailable(page,"上传目录",false,"directory");
+  await fileActionAvailable(page,"上传文件",true,"directory");
   await summary.getByRole("button", { name: "查看批次明细", exact: true }).click();
   const details = summary.getByRole("region", { name: "目录批次当前页明细", exact: true });
   await expect(details.getByRole("listitem")).toHaveCount(64);
@@ -576,7 +571,7 @@ test("large directory batches retain only one 64-item page and cancel or disconn
   expect(cursors).toEqual(expect.arrayContaining([0, 64, 128])); expect((await sshCalls(page, "sftp_tasks")).every(call => call.args.cursor === 0)).toBeTruthy();
   await summary.getByRole("button", { name: "取消整批", exact: true }).click();
   expect((await sshCalls(page, "sftp_cancel_batch")).at(-1)!.args).toEqual({ jobId: id, batchId: "large" });
-  await dialog(page).getByRole("button", { name: "断开当前主机", exact: true }).click();
+  await fileMore(page, "断开当前主机");
   const confirmation = page.getByRole("dialog", { name: "断开文件连接", exact: true });
   await expect(confirmation).toContainText("目录批次：large-tree"); expect(await sshCalls(page, "tool_cancel")).toHaveLength(0);
 });
@@ -617,7 +612,7 @@ test("late batch pages remain owned by their host and are discarded when a new b
   await page.evaluate(() => { (window as any).__sftpTest.holdPages = true; });
   await dialog(page).getByRole("button", { name: "刷新本页明细", exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__sftpTest.pageInflight)).toBeGreaterThan(0);
-  await dialog(page).getByRole("button", { name: "上传目录", exact: true }).click();
+  await fileAction(page,"上传目录","directory"); await dialog(page).getByRole("button",{name:"选择本地目录"}).click();
   await setBatch(page, one, batch("replacement", "completed", { version: 2 }), [batchEntry(0, "completed", "NEW_PAGE")]);
   await page.evaluate(() => { const state = (window as any).__sftpTest; state.holdPages = false; for (const release of state.pendingPages.splice(0)) release(); });
   await expect(dialog(page).getByRole("region", { name: "当前目录批次", exact: true })).toContainText("replacement-tree");
@@ -638,12 +633,12 @@ test("reconnection waits for final task, batch summary and the open detail page"
     state.tasks[id] = state.tasks[id].map((value: any) => ({ ...value, state: "completed" })); state.batches[id] = { ...state.batches[id], state: "interrupted", version: 2 }; state.batchEntries[id][0].state = "paused";
   }, id);
   await emitSsh(page, id, { type: "finished", reason: "failed", exitCode: 255, message: "合成断线" });
-  const reconnect = dialog(page).getByRole("button", { name: "重新连接", exact: true });
-  await expect(reconnect).toBeDisabled(); await expect(dialog(page)).toContainText("正在收集最终结果");
+  const reconnect = dialog(page).getByRole("button", { name: "连接", exact: true });
+  await expect(reconnect).toHaveCount(0); await expect(dialog(page)).toContainText("正在收集最终结果");
   await page.evaluate(() => { const state = (window as any).__sftpTest; state.hold = false; for (const release of state.pending.splice(0)) release(); });
-  await expect.poll(() => page.evaluate(() => (window as any).__sftpTest.statusInflight)).toBeGreaterThan(0); await expect(reconnect).toBeDisabled();
+  await expect.poll(() => page.evaluate(() => (window as any).__sftpTest.statusInflight)).toBeGreaterThan(0); await expect(reconnect).toHaveCount(0);
   await page.evaluate(() => { const state = (window as any).__sftpTest; state.holdStatus = false; for (const release of state.pendingStatus.splice(0)) release(); });
-  await expect.poll(() => page.evaluate(() => (window as any).__sftpTest.pageInflight)).toBeGreaterThan(0); await expect(reconnect).toBeDisabled();
+  await expect.poll(() => page.evaluate(() => (window as any).__sftpTest.pageInflight)).toBeGreaterThan(0); await expect(reconnect).toHaveCount(0);
   await page.evaluate(() => { const state = (window as any).__sftpTest; state.holdPages = false; for (const release of state.pendingPages.splice(0)) release(); });
   await expect(reconnect).toBeEnabled(); await expect(details.getByRole("listitem", { name: "/root/tree/file-0.bin 已暂停", exact: true })).toBeVisible();
   await expect(dialog(page).getByRole("listitem", { name: "final-file.bin 已完成", exact: true })).toBeVisible();
@@ -658,18 +653,18 @@ test("unverified exact batch paths survive empty reconnections and acknowledge t
   const secondId = await connect(page); await ready(page, secondId); await directory(page, secondId, [entry("plain.bin"), entry("folder", "directory")]);
   const previous = dialog(page).getByRole("region", { name: "上次连接目录批次", exact: true });
   await expect(previous).toContainText("/exact/中文\\nuncertain.bin"); await expect(previous).toContainText("/exact/.temp-residual");
-  await expect(dialog(page).getByRole("button", { name: "上传目录", exact: true })).toBeDisabled();
-  await dialog(page).getByRole("checkbox", { name: "选择 plain.bin", exact: true }).click();
-  await dialog(page).getByRole("button", { name: "下载所选文件", exact: true }).click();
+  await fileActionAvailable(page,"上传目录",false,"directory");
+  await fileBrowse(page); await fileRow(page,"plain.bin").click({modifiers:["Control"]});
+  await fileAction(page,"下载所选文件");
   expect((await sshCalls(page, "sftp_download")).at(-1)!.args.jobId).toBe(secondId);
-  await dialog(page).getByRole("checkbox", { name: "选择 folder", exact: true }).click();
-  await expect(dialog(page).getByRole("button", { name: "下载所选文件及目录", exact: true })).toBeDisabled();
+  await fileRow(page,"folder").click({modifiers:["Control"]});
+  await fileActionAvailable(page,"下载所选文件及目录",false);
   await emitSsh(page, secondId, { type: "finished", reason: "cancelled", exitCode: 0, message: "空连接结束" });
   const thirdId = await connect(page); await ready(page, thirdId); await directory(page, thirdId, []);
-  await expect(previous).toContainText("/exact/中文\\nuncertain.bin");
+  await fileTransfers(page); await expect(previous).toContainText("/exact/中文\\nuncertain.bin");
   await previous.getByRole("button", { name: "已人工核实此批次结果", exact: true }).click();
   expect((await sshCalls(page, "sftp_acknowledge_batch")).at(-1)!.args).toEqual({ jobId: original, batchId: "uncertain" });
-  await expect(previous).toContainText("已人工核实"); await expect(dialog(page).getByRole("button", { name: "上传目录", exact: true })).toBeEnabled();
+  await expect(previous).toContainText("已人工核实"); await fileActionAvailable(page,"上传目录",true,"directory");
   await expect(previous).toContainText("结果未确定");
   expect(await sshCalls(page, "sftp_upload_directories")).toHaveLength(0); expect(await sshCalls(page, "sftp_download_tree")).toHaveLength(0);
 });
@@ -694,13 +689,13 @@ test("released archived snapshots can be explicitly verified while other acknowl
   const previous = dialog(page).getByRole("region", { name: "上次连接目录批次", exact: true });
   await page.evaluate(() => { (window as any).__sftpTest.failAcknowledge = true; });
   await previous.getByRole("button", { name: "已人工核实此批次结果", exact: true }).click();
-  await expect(dialog(page)).toContainText("合成核实请求失败"); await expect(dialog(page).getByRole("button", { name: "上传目录", exact: true })).toBeDisabled();
+  await expect(dialog(page)).toContainText("合成核实请求失败"); await fileActionAvailable(page,"上传目录",false,"directory");
   await expect(previous.getByRole("button", { name: "已人工核实此批次结果", exact: true })).toBeVisible();
   await page.evaluate(id => { const state = (window as any).__sftpTest; state.failAcknowledge = false; state.releasedJobs.push(id); }, id);
   await previous.getByRole("button", { name: "已人工核实此批次结果", exact: true }).click();
   await expect(previous).toContainText("已人工核实"); await expect(previous).toContainText("/exact/released-result");
   await expect(dialog(page)).toContainText("原目录批次快照已释放；已按您的人工核实标记记录结果");
-  await expect(dialog(page).getByRole("button", { name: "上传目录", exact: true })).toBeEnabled();
+  await fileActionAvailable(page,"上传目录",true,"directory");
 });
 
 test("directory slots include pending pickers and retain uncertain hosts beyond ordinary history pruning", async ({ page }) => {
@@ -785,8 +780,8 @@ for (const theme of ["dark", "light"]) test(`full-height SFTP leaves the global 
   const path = "/root/" + Array.from({ length: 6 }, (_, index) => `${index}-${"很长的目录名称".repeat(12)}`).join("/");
   await ready(page, id, path);
   await directory(page, id, [entry("notes.txt"), ...Array.from({ length: 12 }, (_, index) => entry(`directory-${index}`, "directory"))], false, path);
-  await tasks(page, id, Array.from({ length: 20 }, (_, index) => task(`queue-${index}`, "completed", { path: `${path}/queue-${index}.bin` })));
-  const files = dialog(page); const globalEntry = page.locator('button[aria-label="后台"]');
+  await tasks(page, id, Array.from({ length: 20 }, (_, index) => task(`queue-${index}`, "completed", { direction: "download", path: `${path}/queue-${index}.bin` })));
+  const files = dialog(page); const globalEntry = page.locator('button[aria-label="任务"]');
   const queue = files.getByRole("region", { name: "当前连接传输任务", exact: true });
   await expect(queue.getByRole("listitem")).toHaveCount(20);
   await files.evaluate(element => (window as any).__fullHeightFiles = element);
@@ -797,19 +792,19 @@ for (const theme of ["dark", "light"]) test(`full-height SFTP leaves the global 
   });
   const geometry = await files.evaluate(element => {
     const bounds = element.getBoundingClientRect();
-    const trigger = document.querySelector('button[aria-label="后台"]')!.getBoundingClientRect();
+    const trigger = document.querySelector('button[aria-label="任务"]')!.getBoundingClientRect();
     const rail = document.querySelector(".activity-bar")!.getBoundingClientRect();
     return { top: bounds.top - rail.top, height: bounds.height - rail.height, overlapsEntry: trigger.y + trigger.height / 2 >= bounds.top && trigger.y + trigger.height / 2 <= bounds.bottom && trigger.x + trigger.width / 2 >= bounds.left && trigger.x + trigger.width / 2 <= bounds.right };
   });
   expect(geometry.top).toBeCloseTo(0, 0); expect(geometry.height).toBeCloseTo(0, 0); expect(geometry.overlapsEntry).toBe(false);
   await expect.poll(hit).toEqual({ entry: true, overlay: false });
   await globalEntry.click();
-  const hub = page.getByRole("complementary", { name: "后台", exact: true });
+  const hub = page.getByRole("complementary", { name: "任务", exact: true });
   await expect(hub).toBeVisible();
   await hub.getByRole("button", { name: `打开并管理 SFTP · ${first.name}`, exact: true }).click();
   await expect(hub).toBeHidden();
   expect(await files.evaluate(element => element === (window as any).__fullHeightFiles)).toBe(true);
-  await expect(files.getByRole("textbox", { name: "远端路径", exact: true })).toHaveValue(path);
+
   await queue.focus(); await queue.press("End");
   await expect.poll(() => queue.evaluate(element => Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop))).toBeLessThanOrEqual(1);
   const scrollTop = await queue.evaluate(element => element.scrollTop);
@@ -817,8 +812,8 @@ for (const theme of ["dark", "light"]) test(`full-height SFTP leaves the global 
   const manage = hub.getByRole("button", { name: `打开并管理 SFTP · ${first.name}`, exact: true });
   await manage.focus(); await manage.press("Enter"); await expect(hub).toBeHidden();
   expect(await queue.evaluate(element => element.scrollTop)).toBe(scrollTop);
-  await files.getByRole("checkbox", { name: "选择 notes.txt", exact: true }).check();
-  await files.getByRole("button", { name: "删除所选条目", exact: true }).click();
+  await fileBrowse(page); await fileRow(page,"notes.txt").click({modifiers:["Control"]});
+  await fileAction(page,"删除所选条目");
   const confirmation = page.getByRole("dialog", { name: "确认删除远端条目", exact: true });
   await expect(confirmation).toBeVisible(); await expect(globalEntry).toBeDisabled();
   await expect.poll(hit).toEqual({ entry: false, overlay: true });
@@ -841,92 +836,38 @@ for (const theme of ["dark", "light"]) test(`full-height SFTP leaves the global 
   expect((await sshCalls(page, "sftp_action")).filter(call => call.args.action.type === "remove")).toHaveLength(0);
 });
 
-for (const theme of ["dark", "light"]) test(`file layout wraps full names, aligns fields and keyboard-scrolls queues in ${theme}`, async ({ page }) => {
-  await page.addInitScript(value => localStorage.setItem("mono-theme", value), theme);
-  await page.setViewportSize({ width: 920, height: 620 });
-  await seed(page); const id = await connect(page); await ready(page, id);
-  await directory(page, id, [entry("archive", "directory"), entry("notes.txt"), entry("report.csv")]);
-  await expect(dialog(page).getByRole("checkbox", { name: "选择 notes.txt", exact: true })).toBeVisible();
-  const normalLayout = await dialog(page).evaluate(element => {
-    const body = element.querySelector(".tool-sidebar-body")!; body.scrollTop = 0;
-    const visible = body.getBoundingClientRect();
-    return [...element.querySelectorAll('.sftp-table thead, .sftp-table tbody [role="checkbox"]')].map(item => {
-      const rect = item.getBoundingClientRect(); return Math.max(visible.top - rect.top, rect.bottom - visible.bottom);
-    });
-  });
-  expect(normalLayout).toHaveLength(4); expect(Math.max(...normalLayout)).toBeLessThanOrEqual(0);
-  await dialog(page).screenshot({ path: `.local/sftp-files/frontend-normal-${theme}-920.png`, animations: "disabled" });
-  await directory(page, id, [entry("long-directory-" + "x".repeat(220), "directory"), entry("plain-file-" + "y".repeat(220))]);
-  await tasks(page, id, Array.from({ length: 20 }, (_, index) => task(`queue-${index}`, "completed")));
-  const queue = dialog(page).getByRole("region", { name: "当前连接传输任务", exact: true });
-  await expect(queue.getByRole("listitem")).toHaveCount(20);
-  for (const viewport of [{ width: 1280, height: 880 }, { width: 920, height: 620 }, { width: 560, height: 720 }]) {
-    await page.setViewportSize(viewport);
-    const layout = await dialog(page).evaluate(element => {
-      const body = element.querySelector(".tool-sidebar-body")!;
-      body.scrollTop = 0;
-      const directory = element.querySelector(".sftp-directory")!;
-      const table = element.querySelector(".sftp-table")!;
-      const toolbar = element.querySelector(".sftp-toolbar")!;
-      const select = toolbar.querySelector('[role="combobox"]')!;
-      const button = [...toolbar.querySelectorAll("button")].find(value => value.textContent === "重新连接")!;
-      const label = element.querySelector(".sftp-entry-label")!;
-      return { bodyOverflow: body.scrollWidth - body.clientWidth, tableOverflow: table.getBoundingClientRect().width - directory.clientWidth,
-        stacked: button.getBoundingClientRect().top >= select.getBoundingClientRect().bottom,
-        compact: element.clientWidth <= 590, baseline: Math.abs(button.getBoundingClientRect().bottom - select.getBoundingClientRect().bottom), labelOverflow: label.scrollWidth - label.clientWidth, labelHeight: label.getBoundingClientRect().height };
-    });
-    expect(layout.bodyOverflow).toBeLessThanOrEqual(1); expect(layout.tableOverflow).toBeLessThanOrEqual(1);
-    if (layout.compact) expect(layout.stacked).toBe(true); else expect(layout.baseline).toBeLessThanOrEqual(1); expect(layout.labelOverflow).toBeLessThanOrEqual(1); expect(layout.labelHeight).toBeGreaterThan(22);
-    await expect(queue).toHaveAttribute("tabindex", "0"); await expect(queue).toHaveClass(/ui-scroll-area/u);
-    await queue.focus(); await queue.press("End");
-    await expect.poll(async () => queue.evaluate(value => value.scrollTop)).toBeGreaterThan(0);
-    await dialog(page).screenshot({ path: `.local/sftp-files/frontend-${theme}-${viewport.width}.png`, animations: "disabled" });
-  }
+for (const theme of ["dark", "light"]) test("compact tree and file properties at minimum width in " + theme, async ({page}) => {
+  await page.setViewportSize({width:920,height:620});
+  await page.addInitScript(theme => {localStorage.setItem("mono-theme",theme);localStorage.setItem("suterm.sidebar-width.v1","220");},theme);
+  await seed(page); const id=await connect(page); await ready(page,id);
+  const name="binary with a long readable name.dat";
+  await directory(page,id,[entry(name)]);
+  await fileRow(page,name).click(); await fileAction(page,"属性");
+  const details = dialog(page).getByRole("region",{name:"文件属性"});
+  await expect(details).toContainText(name); await expect(details).toContainText("0644");
+  await expect(details).toContainText("2023");
+  expect(await fileTree(page).evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  await dialog(page).screenshot({path:".local/sftp-explorer/" + theme + "-920.png"});
 });
-
-test("compact file rows keep timestamps and permissions inside their own cells at minimum sidebar width", async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem("suterm.sidebar-width.v1", "180"));
-  await seed(page);
-  const id = await connect(page);
-  await ready(page, id);
-  await directory(page, id, [entry("binary with a long readable name.dat")]);
-  const cells = dialog(page).locator(".sftp-table tbody tr").first().locator("td");
-  await expect(cells).toHaveCount(6);
-  const date = cells.nth(4), mode = cells.nth(5);
-  await expect(date).toContainText("2023");
-  await expect(mode).toHaveText("0644");
-  const metrics = await date.evaluate(cell => {
-    const date = document.createRange();
-    date.selectNodeContents(cell);
-    const edge = cell.nextElementSibling!.getBoundingClientRect().left;
-    return { wrap: getComputedStyle(cell).whiteSpace, overflow: cell.scrollWidth - cell.clientWidth,
-      overlaps: [...date.getClientRects()].some(rect => rect.right > edge + 1) };
-  });
-  expect(metrics.wrap).toBe("normal");
-  expect(metrics.overflow).toBeLessThanOrEqual(1);
-  expect(metrics.overlaps).toBe(false);
-});
-
 test("directory transfer mode is explicit, survives errors and never alters ordinary file commands", async ({ page }) => {
   await seed(page); const id = await connect(page); await ready(page, id); await directory(page, id, [entry("plain.bin"), entry("folder", "directory")]);
-  const mode = dialog(page).getByRole("combobox", { name: "新目录批次传输模式", exact: true });
+  await fileAction(page,"上传目录","directory");
+  const mode = dialog(page).getByRole("combobox",{name:"新目录批次传输模式"});
+  const choose = dialog(page).getByRole("button",{name:"选择本地目录"});
   await expect(mode).toContainText("安全可恢复（默认）");
   await page.evaluate(() => { (window as any).__sftpTest.failBatchStart = true; });
-  await dialog(page).getByRole("button", { name: "上传目录", exact: true }).click();
-  await expect(dialog(page)).toContainText("服务器能力不足，目录批次未开始");
-  await expect(mode).toContainText("安全可恢复（默认）");
-  expect((await sshCalls(page, "sftp_upload_directories")).at(-1)!.args.recoverable).toBe(true);
-  await mode.click(); await page.getByRole("option", { name: "仅本次传输，不支持恢复", exact: true }).click();
-  await dialog(page).getByRole("button", { name: "上传目录", exact: true }).click();
-  await expect(dialog(page)).toContainText("服务器能力不足，目录批次未开始"); await expect(mode).toContainText("仅本次传输，不支持恢复");
+  await choose.click(); await expect(dialog(page)).toContainText("服务器能力不足，目录批次未开始");
+  expect((await sshCalls(page,"sftp_upload_directories")).at(-1)!.args.recoverable).toBe(true);
+  await fileAction(page,"上传目录","directory"); await mode.click(); await page.getByRole("option",{name:"仅本次传输，不支持恢复"}).click();
+  await choose.click(); await expect(dialog(page)).toContainText("服务器能力不足，目录批次未开始");
   await page.evaluate(() => { (window as any).__sftpTest.failBatchStart = false; });
-  await dialog(page).getByRole("button", { name: "上传目录", exact: true }).click();
-  expect((await sshCalls(page, "sftp_upload_directories")).at(-1)!.args).toEqual({ jobId: id, directory: "/home/remote", recoverable: false });
-  await dialog(page).getByRole("checkbox", { name: "选择 plain.bin", exact: true }).check();
-  await dialog(page).getByRole("button", { name: "下载所选文件", exact: true }).click();
+  await fileAction(page,"上传目录","directory"); await expect(mode).toContainText("仅本次传输，不支持恢复"); await choose.click();
+  expect((await sshCalls(page,"sftp_upload_directories")).at(-1)!.args).toEqual({jobId:id,directory:"/home/remote",recoverable:false});
+  await fileBrowse(page); await fileRow(page,"plain.bin").click({modifiers:["Control"]});
+  await fileAction(page,"下载所选文件");
   expect((await sshCalls(page, "sftp_download")).at(-1)!.args).toEqual({ jobId: id, paths: ["/home/remote/plain.bin"] });
-  await dialog(page).getByRole("checkbox", { name: "选择 folder", exact: true }).check();
-  await dialog(page).getByRole("button", { name: "下载所选文件及目录", exact: true }).click();
+  await fileRow(page,"folder").click({modifiers:["Control"]});
+  await fileAction(page,"下载所选文件及目录"); await dialog(page).getByRole("button",{name:"选择本地目录"}).click();
   expect((await sshCalls(page, "sftp_download_tree")).at(-1)!.args).toEqual({ jobId: id, paths: ["/home/remote/folder", "/home/remote/plain.bin"], recoverable: false });
 });
 
@@ -939,4 +880,68 @@ test("one-time directory batches explain why safe pause is unavailable", async (
   await expect(summary.getByRole("button", { name: "暂停目录批次", exact: true })).toBeDisabled();
   await expect(summary.getByRole("button", { name: "取消整批", exact: true })).toBeEnabled();
   expect(await sshCalls(page, "sftp_pause_batch")).toHaveLength(0);
+});
+
+
+test("two expanded branches retain independent pages, failures, identities and keyboard actions", async ({page}) => {
+  await seed(page); const job = await connect(page); await ready(page,job,"/work");
+  await directory(page,job,[entry("A","directory"),entry("B","directory"),entry("link","symlink")],false,"/work");
+  const calls = async () => (await sshCalls(page,"sftp_action")).filter(call => call.args.jobId === job && call.args.action.type === "list");
+  async function pageFor(path: string, names: string[], more: boolean) {
+    const request=(await calls()).filter(call=>call.args.action.path===path).at(-1)!.args.action;
+    await metadata(page,job,{type:"directory",requestId:request.requestId,path,entries:names.map(name=>entry(name)),more,append:request.more});
+    return request.requestId;
+  }
+  expect(await calls()).toHaveLength(1);
+  await fileRow(page,"A").click(); await fileTree(page).press("ArrowRight"); const firstPage=["same",...Array.from({length:255},(_,n)=>"aux-"+n)]; const a=await pageFor("/work/A",firstPage,true);
+  await fileTree(page).focus(); await fileTree(page).press("End"); await page.getByRole("button",{name:"展开 B",exact:true}).click();
+  const b=await pageFor("/work/B",firstPage,true);
+  await fileTree(page).evaluate(node => {node.scrollTop=256*26;}); await fileRow(page,"加载更多条目").first().click(); expect((await calls()).at(-1)!.args.action).toMatchObject({requestId:a,path:"/work/A",more:true});
+  await pageFor("/work/A",["A2"],false);
+  await fileTree(page).focus(); await fileTree(page).press("End"); await fileRow(page,"加载更多条目").click(); expect((await calls()).at(-1)!.args.action).toMatchObject({requestId:b,path:"/work/B",more:true});
+  await metadata(page,job,{type:"operation",requestId:b,path:"/work/B",outcome:"failed",message:"权限拒绝"});
+  await fileTree(page).getByRole("treeitem",{name:/重试.*权限拒绝/}).click();
+  await pageFor("/work/B",["same","B2"],false);
+  await fileTree(page).focus(); await fileTree(page).press("End"); await fileRow(page,"same").last().click(); await fileTree(page).press("Shift+F10");
+  await page.getByRole("menuitem",{name:"下载所选文件",exact:true}).click();
+  expect((await sshCalls(page,"sftp_download")).at(-1)!.args).toEqual({jobId:job,paths:["/work/B/same"]});
+  await fileTree(page).evaluate(node => {node.scrollTop=253*26;}); await fileRow(page,"same").first().click(); await fileAction(page,"重命名");
+  const confirm=page.getByRole("dialog",{name:"重命名远端条目"});
+  await confirm.getByRole("textbox",{name:"新的远端名称"}).fill("renamed"); await confirm.getByRole("button",{name:"确认",exact:true}).click();
+  expect((await sshCalls(page,"sftp_action")).find(call=>call.args.action.type==="rename")!.args.action).toMatchObject({path:"/work/A/same",target:"/work/A/renamed"});
+  await pageFor("/work/A",["renamed"],false); await expect(fileRow(page,"B2")).toBeVisible();
+  expect((await calls()).filter(call => call.args.action.path==="/work")).toHaveLength(1);
+  await fileRow(page,"link").dblclick(); await expect(page.getByRole("dialog",{name:"进入符号链接"})).toBeVisible();
+  expect((await calls()).some(call=>call.args.action.path==="/work/link")).toBe(false);
+});
+
+test("20,000 remote entries keep keyboard navigation and a bounded rendered list", async ({page}) => {
+  await seed(page); const job=await connect(page); await ready(page,job);
+  const entries=Array.from({length:20_000},(_,n)=>entry("item-"+String(n).padStart(5,"0")));
+  await directory(page,job,entries);
+  await fileTree(page).focus(); await fileTree(page).press("End");
+  await expect(fileRow(page,"item-19999")).toHaveAttribute("aria-selected","true");
+  expect(await fileTree(page).getByRole("treeitem").count()).toBeLessThan(100);
+  await fileTree(page).press("Shift+F10"); await page.getByRole("menuitem",{name:"属性"}).click();
+  await expect(dialog(page).getByRole("region",{name:"文件属性"})).toContainText("/home/remote/item-19999");
+});
+
+for (const theme of ["dark","light"]) test("file explorer keeps a single column at desktop and narrow sizes in " + theme, async ({page}) => {
+  await page.addInitScript(value => localStorage.setItem("mono-theme",value),theme);
+  await seed(page); const job = await connect(page);
+  await ready(page,job,"/srv/project");
+  await directory(page,job,[entry("assets","directory"),entry("reports","directory"),entry("README.md"),entry("settings.json"),entry("current","symlink")],false,"/srv/project");
+  await page.getByRole("button",{name:"展开 reports",exact:true}).click();
+  await directory(page,job,[entry("summary.csv"),entry("notes.txt")],false,"/srv/project/reports");
+  await fileRow(page,"notes.txt").click();
+  for (const size of [{width:920,height:620},{width:1280,height:880}]) {
+    await page.setViewportSize(size);
+    for (const zoom of [1,1.5]) {
+      await page.evaluate(value=>{ document.documentElement.style.zoom=String(value); },zoom);
+      await expect(fileRow(page,"notes.txt")).toHaveAttribute("aria-selected","true");
+      await expect(fileTree(page).getByRole("treeitem")).toHaveCount(7);
+      expect(await fileTree(page).evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+      await dialog(page).screenshot({path:".local/sftp-explorer/tree-"+theme+"-"+size.width+"-"+zoom+".png"});
+    }
+  }
 });

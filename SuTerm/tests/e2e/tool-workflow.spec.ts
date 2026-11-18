@@ -1,39 +1,44 @@
-import { openBackground, setConnectionPanelOpen } from "./ssh-fixture";
+import { openTasks, setConnectionPanelOpen } from "./ssh-fixture";
 import {expect,test,type Page} from '@playwright/test';
 import {chooseApplicationAction,chooseTerminalAction,emitSsh,installSshMock,outputSsh,sshCalls,terminalShortcut} from './ssh-fixture';
 const one={id:'workflow-one',name:'流程主机一',address:'192.0.2.61',port:22,user:'tester',group:'测试',note:''};
 const two={...one,id:'workflow-two',name:'流程主机二',address:'192.0.2.62'};
-const tool=(page:Page,name:string)=>page.getByRole(['SFTP 文件管理','Linux 主机监控','端口转发'].includes(name)?'complementary':'dialog',{name,exact:true});
+const tool=(page:Page,name:string)=>page.getByRole(['文件','Linux 主机监控','端口转发'].includes(name)?'complementary':'dialog',{name,exact:true});
 async function seed(page:Page){await installSshMock(page);await page.goto('/');await page.evaluate(hosts=>localStorage.setItem('suterm.hosts.v1',JSON.stringify(hosts)),[one,two]);await page.reload();}
-async function hostTool(page:Page,host:typeof one,name:string){await setConnectionPanelOpen(page,true);const trigger=page.getByRole('button',{name:`${host.name} 操作`,exact:true});await trigger.focus();await trigger.press('Enter');await page.getByRole('menuitem',{name,exact:true}).click();}
-
-test("reconnect search selects the actual SFTP connection and leaves the other host untouched", async ({ page }) => {
-  await seed(page);
-  const files = tool(page, "SFTP 文件管理");
-  for (const host of [one, two]) {
-    await hostTool(page, host, "SFTP 文件管理");
-    await files.getByRole("button", { name: "连接文件服务", exact: true }).click();
-    await expect(files.getByRole("checkbox", { name: `${host.name} · SFTP断线后自动重连（仅本次运行）` })).not.toBeChecked();
-    await files.getByRole("button", { name: "收起SFTP 文件管理侧栏" }).click();
+async function hostTool(page: Page, host: typeof one, name: string) {
+  await setConnectionPanelOpen(page,true);
+  const row = page.getByRole("article", {name:host.name, exact:true}).getByRole("button");
+  if (name === "主机诊断") {
+    await row.press("Shift+F10");
+    await page.getByRole("menuitem",{name:"编辑主机"}).click();
+    await page.getByRole("dialog").getByRole("button",{name:"主机诊断",exact:true}).click();
+    return;
   }
-  await page.getByRole("button", { name: "应用设置", exact: true }).click();
-  const settings = tool(page, "应用设置");
-  await settings.getByRole("textbox", { name: "搜索设置" }).fill("重连");
-  const results = settings.locator(".settings-results button");
-  await expect(results).toHaveCount(3);
-  await results.filter({ hasText: "SFTP" }).click();
-  await settings.getByRole("button", { name: "SFTP 本次运行自动重连", exact: true }).click();
-  const recovery = tool(page, "连接状态与恢复");
-  await expect(recovery.getByRole("checkbox")).toHaveCount(0);
-  await recovery.getByRole("combobox", { name: "选择 SFTP 连接" }).click();
-  await page.getByRole("option", { name: new RegExp(two.name) }).click();
-  await recovery.getByRole("checkbox", { name: `${two.name} · SFTP断线后自动重连（仅本次运行）` }).check();
-  await recovery.getByRole("button", { name: "关闭弹窗" }).click();
-  await hostTool(page, one, "SFTP 文件管理");
-  await expect(files.getByRole("checkbox", { name: new RegExp(one.name) })).not.toBeChecked();
-  await hostTool(page, two, "SFTP 文件管理");
-  await expect(files.getByRole("checkbox", { name: new RegExp(two.name) })).toBeChecked();
-  expect(await sshCalls(page, "tool_start")).toHaveLength(2);
+  await row.click();
+  await chooseApplicationAction(page, name);
+}
+
+async function fileOption(page: Page, name: string) {
+  await tool(page,"文件").getByRole("button",{name:"更多文件操作"}).click();
+  await page.getByRole("menuitem",{name,exact:true}).click();
+}
+
+test("file connection options change the selected host's reconnect preference", async ({page}) => {
+  await seed(page);
+  const files = tool(page,"文件");
+  for (const host of [one,two]) {
+    await hostTool(page,host,"文件");
+    await files.getByRole("button",{name:"连接",exact:true}).click();
+    await fileOption(page,"连接选项");
+    const reconnect = files.getByRole("checkbox",{name:new RegExp(host.name)});
+    await expect(reconnect).not.toBeChecked();
+    if (host.id === two.id) await reconnect.check();
+    await files.getByRole("button",{name:"收起文件侧栏"}).click();
+  }
+  await hostTool(page,one,"文件");
+  await fileOption(page,"连接选项");
+  await expect(files.getByRole("checkbox",{name:new RegExp(one.name)})).not.toBeChecked();
+  expect(await sshCalls(page,"tool_start")).toHaveLength(2);
 });
 
 test("global tool pickers identify hosts with the same name before performing any operation", async ({ page }) => {
@@ -41,14 +46,14 @@ test("global tool pickers identify hosts with the same name before performing an
   const hosts = [one, { ...two, name: one.name }];
   await page.evaluate(values => localStorage.setItem("suterm.hosts.v1", JSON.stringify(values)), hosts);
   await page.reload();
-  for (const [name, field] of [["SFTP 文件管理", "文件主机"], ["Linux 主机监控", "监控主机"], ["工具连接检查", "检查主机"], ["端口转发", "SSH 主机"]]) {
+  for (const [name, field] of [["文件", "文件主机"], ["Linux 主机监控", "监控主机"], ["主机诊断", "检查主机"], ["端口转发", "SSH 主机"]]) {
     await chooseApplicationAction(page, name);
     const dialog = tool(page, name);
     if (name === "端口转发") await dialog.getByRole("button", { name: "新增转发规则" }).click();
     await dialog.getByRole("combobox", { name: field, exact: true }).click();
     for (const host of hosts) await expect(page.getByRole("option", { name: `${host.name} · ${host.user}@${host.address}:${host.port}`, exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
-    await dialog.getByRole("button", { name: name === "工具连接检查" ? "关闭弹窗" : `收起${name}侧栏`, exact: true }).click();
+    await dialog.getByRole("button", { name: name === "主机诊断" ? "关闭弹窗" : `收起${name}侧栏`, exact: true }).click();
   }
   expect(await sshCalls(page, "tool_start")).toHaveLength(0);
 });
@@ -72,7 +77,7 @@ test("terminal task pages keep draft editing separate from the current encoding 
   await expect(terminal.getByRole("textbox", { name: "规则名称" })).toHaveValue("未保存规则");
 });
 
-for (const entry of ["terminal menu", "broadcast controls"] as const) {
+for (const entry of ["terminal toolbar", "broadcast controls"] as const) {
   test(`keyboard emergency stop from ${entry} ends broadcasting and preserves saved triggers`, async ({ page }) => {
     await seed(page);
     const rule = { id: "fixture-marker", name: "标记采样就绪", pattern: "READY_MARKER", regex: false, hostId: "", enabled: true,
@@ -106,17 +111,12 @@ for (const entry of ["terminal menu", "broadcast controls"] as const) {
     await expect.poll(() => recipients(rule.value)).toEqual([firstId]);
 
     const stopLabel = "紧急停止广播与触发动作";
-    if (entry === "terminal menu") {
+    if (entry === "terminal toolbar") {
       const writeCount = (await sshCalls(page, "ssh_write")).length;
       await expect(input).toBeFocused();
-      await page.keyboard.press("Alt+F10");
-      await expect(page.getByRole("button", { name: "更多终端操作" })).toBeFocused();
-      await page.keyboard.press("Enter");
-      await page.keyboard.press("End");
-      await expect(page.getByRole("menuitem", { name: stopLabel })).toBeFocused();
-      await page.keyboard.press("Enter");
-      await expect(page.getByRole("menu")).toHaveCount(0);
-      await expect(page.getByRole("button", { name: "更多终端操作" })).toBeFocused();
+      const stop = page.getByRole("button", {name:"停止广播与触发动作",exact:true});
+      await stop.press("Enter");
+      await expect(stop).toHaveCount(0);
       expect(await sshCalls(page, "ssh_write")).toHaveLength(writeCount);
     } else {
       await chooseTerminalAction(page, "广播输入");
@@ -146,7 +146,7 @@ for (const entry of ["terminal menu", "broadcast controls"] as const) {
   });
 }
 
-test("reconnect search opens one saved forwarding rule and saving its policy leaves the other rule and runtime untouched", async ({ page }) => {
+test("editing a saved forwarding rule and saving its policy leaves the other rule and runtime untouched", async ({ page }) => {
   await seed(page);
   await page.evaluate(([a,b]) => {
     const rules = [a,b].map((host, index) => ({ id: host.id, hostId: host.id, name: `规则 ${index + 1}`, kind: "local",
@@ -154,14 +154,9 @@ test("reconnect search opens one saved forwarding rule and saving its policy lea
     localStorage.setItem("suterm.port-forwards.v1", JSON.stringify({ version: 2, rules }));
   }, [one,two]);
   await page.reload();
-  await page.getByRole("button", { name: "应用设置", exact: true }).click();
-  const settings = tool(page, "应用设置");
-  await settings.getByRole("textbox", { name: "搜索设置" }).fill("重连");
-  await settings.locator(".settings-results button").filter({ hasText: "转发规则" }).click();
-  await settings.getByRole("button", { name: "转发规则自动重连", exact: true }).click();
+  await chooseApplicationAction(page,"端口转发");
   const forward = tool(page, "端口转发");
-  await forward.getByRole("combobox", { name: "选择转发规则" }).click();
-  await page.getByRole("option", { name: /规则 2/ }).click();
+  await forward.getByRole("region",{name:"规则 2 转发规则"}).getByRole("button",{name:"编辑规则"}).click();
   await expect(forward.getByRole("textbox", { name: "规则名称" })).toHaveValue("规则 2");
   await forward.getByRole("checkbox", { name: "意外断线后自动重连" }).check();
   await forward.getByRole("button", { name: "保存转发规则" }).click();
@@ -170,48 +165,46 @@ test("reconnect search opens one saved forwarding rule and saving its policy lea
 });
 
 test('one global entry keeps first use unselected and contextual opens capture only their host',async({page})=>{
- await seed(page);await chooseApplicationAction(page,'SFTP 文件管理');const files=tool(page,'SFTP 文件管理');
- await expect(files.getByRole('combobox',{name:'文件主机',exact:true})).toContainText('选择已有主机');expect(await sshCalls(page,'tool_start')).toHaveLength(0);
- await files.getByRole('button',{name:'收起SFTP 文件管理侧栏'}).click();await hostTool(page,one,'SFTP 文件管理');await expect(files.getByRole('combobox',{name:'文件主机',exact:true})).toContainText(one.name);
- await hostTool(page,two,'SFTP 文件管理');await expect(files.getByRole('combobox',{name:'文件主机',exact:true})).toContainText(two.name);
- await files.getByRole('button',{name:'收起SFTP 文件管理侧栏'}).click();await chooseApplicationAction(page,'SFTP 文件管理');await expect(files.getByRole('combobox',{name:'文件主机',exact:true})).toContainText(two.name);
- expect(await sshCalls(page,'tool_start')).toHaveLength(0);await files.getByRole('button',{name:'收起SFTP 文件管理侧栏'}).click();
+ await seed(page);await chooseApplicationAction(page,'文件');const files=tool(page,'文件');
+ await expect(files.getByRole('combobox',{name:'文件主机',exact:true})).toContainText('选择主机');expect(await sshCalls(page,'tool_start')).toHaveLength(0);
+ await files.getByRole('button',{name:'收起文件侧栏'}).click();await hostTool(page,one,'文件');await expect(files.getByRole('combobox',{name:'文件主机',exact:true})).toContainText(one.name);
+ await hostTool(page,two,'文件');await expect(files.getByRole('combobox',{name:'文件主机',exact:true})).toContainText(two.name);
+ await files.getByRole('button',{name:'收起文件侧栏'}).click();await chooseApplicationAction(page,'文件');await expect(files.getByRole('combobox',{name:'文件主机',exact:true})).toContainText(two.name);
+ expect(await sshCalls(page,'tool_start')).toHaveLength(0);await files.getByRole('button',{name:'收起文件侧栏'}).click();
  await page.getByRole('button',{name:'应用设置',exact:true}).click();
  const settings=page.getByRole('dialog',{name:'应用设置',exact:true});
  await expect(settings.getByRole('navigation',{name:'设置分类'})).toBeVisible();
- await expect(settings.getByRole('button',{name:'连接文件服务',exact:true})).toHaveCount(0);
+ await expect(settings.getByRole('button',{name:'连接',exact:true})).toHaveCount(0);
  await page.keyboard.press('Escape');
 });
 
-test('the fixed SFTP history entry opens durable evidence with zero activity and ordinary shortcuts preserve the last view',async({page})=>{
- await seed(page);await openBackground(page);const hub=page.getByRole("complementary", { name: "后台", exact: true });
- await expect(hub).toContainText('0 项活动工具 · 0 项需关注工具');
- await expect(hub.getByRole('button',{name:'工具连接检查',exact:true})).toBeVisible();
- await hub.getByRole('button',{name:'SFTP 操作历史',exact:true}).click();const files=tool(page,'SFTP 文件管理');
- await expect(hub).toBeHidden();await expect(files.getByRole('region',{name:'SFTP 操作历史',exact:true})).toBeVisible();
- await expect(files.getByRole('region',{name:'持久历史当前页',exact:true})).toHaveAttribute('aria-busy','false');
- await expect(files).toContainText('第 1 页');await expect(files.getByRole('combobox',{name:'文件主机',exact:true})).toContainText('选择已有主机');
- expect((await sshCalls(page,'sftp_history')).at(-1)!.args).toEqual({cursor:0,attentionOnly:false});
- expect(await sshCalls(page,'tool_start')).toHaveLength(0);expect(await sshCalls(page,'sftp_action')).toHaveLength(0);
- await files.getByRole('checkbox',{name:'仅看需关注历史',exact:true}).check();
- await files.getByRole('button',{name:'收起SFTP 文件管理侧栏',exact:true}).click();await chooseApplicationAction(page,'SFTP 文件管理');
- await expect(files.getByRole('region',{name:'SFTP 操作历史',exact:true})).toBeVisible();
- await expect(files.getByRole('checkbox',{name:'仅看需关注历史',exact:true})).toBeChecked();
- await files.getByRole('button',{name:'浏览文件',exact:true}).click();await files.getByRole('button',{name:'收起SFTP 文件管理侧栏',exact:true}).click();
- await chooseApplicationAction(page,'SFTP 文件管理');await expect(files.getByRole('region',{name:'SFTP 操作历史',exact:true})).toHaveCount(0);
- await files.getByRole('button',{name:'收起SFTP 文件管理侧栏',exact:true}).click();await openBackground(page);
- await expect(hub).toContainText('0 项活动工具 · 0 项需关注工具');await hub.getByRole('button',{name:'SFTP 操作历史',exact:true}).click();
- await expect(files.getByRole('region',{name:'SFTP 操作历史',exact:true})).toBeVisible();await expect(files.getByRole('checkbox',{name:'仅看需关注历史',exact:true})).not.toBeChecked();expect(await sshCalls(page,'tool_start')).toHaveLength(0);
+test('offline file history remains accessible without a running job',async({page})=>{
+ await seed(page);
+ await expect(page.getByRole("button",{name:"任务",exact:true})).toHaveCount(0);
+ await chooseApplicationAction(page,"文件");
+ const files=tool(page,"文件");
+ await fileOption(page,"操作历史");
+ await expect(files.getByRole("region",{name:"SFTP 操作历史"})).toBeVisible();
+ await expect(files.getByRole("region",{name:"持久历史当前页"})).toHaveAttribute("aria-busy","false");
+ expect((await sshCalls(page,"sftp_history")).at(-1)!.args).toEqual({cursor:0,attentionOnly:false});
+ await files.getByRole("checkbox",{name:"仅看需关注历史"}).check();
+ await files.getByRole("button",{name:"收起文件侧栏"}).click();
+ await chooseApplicationAction(page,"文件");
+ await expect(files.getByRole("checkbox",{name:"仅看需关注历史"})).toBeChecked();
+ await files.getByRole("button",{name:"返回文件"}).click();
+ await expect(files.getByRole("region",{name:"SFTP 操作历史"})).toHaveCount(0);
+ expect(await sshCalls(page,"tool_start")).toHaveLength(0);
+ expect(await sshCalls(page,"sftp_action")).toHaveLength(0);
 });
 
 test('switching sidebar tools preserves the forwarding form, host and draft',async({page})=>{
  await seed(page);await hostTool(page,one,'端口转发');const forward=tool(page,'端口转发');await forward.getByRole('button',{name:'新增转发规则'}).click();
  const name=forward.getByRole('textbox',{name:'规则名称',exact:true});await name.fill('未保存的精确草稿');await name.evaluate(node=>(window as any).__draftNode=node);
- await chooseApplicationAction(page,'SFTP 文件管理');await expect(page.getByRole("complementary", { name: "后台", exact: true })).toHaveCount(0);
+ await chooseApplicationAction(page,'文件');await expect(page.getByRole("complementary", { name: "任务", exact: true })).toHaveCount(0);
  await chooseApplicationAction(page,'端口转发');await expect(name).toHaveValue('未保存的精确草稿');expect(await name.evaluate(node=>node===(window as any).__draftNode)).toBe(true);
  await expect(forward.getByRole('combobox',{name:'SSH 主机',exact:true})).toContainText(one.name);
  await hostTool(page,two,'端口转发');await expect(forward).toContainText('未保存的规则草稿已保留');await expect(name).toHaveValue('未保存的精确草稿');await expect(forward.getByRole('combobox',{name:'SSH 主机',exact:true})).toContainText(one.name);
- await chooseApplicationAction(page,'SFTP 文件管理');await chooseApplicationAction(page,'端口转发');
+ await chooseApplicationAction(page,'文件');await chooseApplicationAction(page,'端口转发');
  await forward.getByRole('button',{name:'收起端口转发侧栏'}).click();await expect(forward).toHaveCount(0);await expect(page.getByRole('button',{name:'端口转发',exact:true})).toBeFocused();
  expect(await sshCalls(page,'tool_start')).toHaveLength(0);expect(await sshCalls(page,'tool_cancel')).toHaveLength(0);
 });
@@ -231,8 +224,8 @@ test('monitor context changes select an independent host and stop only its curre
 });
 
 test('check failures stay attention-worthy and opening a retained result never restarts it',async({page})=>{
- await seed(page);await hostTool(page,one,'工具连接检查');const check=tool(page,'工具连接检查');await check.getByRole('button',{name:'开始检查'}).click();const id=(await sshCalls(page,'tool_start')).at(-1)!.args.request.jobId;
- await emitSsh(page,id,{type:'finished',reason:'completed',exitCode:0,message:'未收到标记'});await openBackground(page);const hub=page.getByRole("complementary", { name: "后台", exact: true });
+ await seed(page);await hostTool(page,one,'主机诊断');const check=tool(page,'主机诊断');await check.getByRole('button',{name:'开始检查'}).click();const id=(await sshCalls(page,'tool_start')).at(-1)!.args.request.jobId;
+ await emitSsh(page,id,{type:'finished',reason:'completed',exitCode:0,message:'未收到标记'});await openTasks(page);const hub=page.getByRole("complementary", { name: "任务", exact: true });
  await expect(hub).toContainText('0 项活动工具 · 1 项需关注工具');await expect(hub).toContainText('客户端退出码 0 · 未收到检查标记');
  await hub.getByRole('button',{name:`打开并管理 工具连接检查 · ${one.name}`,exact:true}).click();await expect(hub).toBeVisible();await expect(check).toBeVisible();expect(await sshCalls(page,'tool_start')).toHaveLength(1);
 });
@@ -244,26 +237,26 @@ test('a stopped monitor leaves another target ready for a separate manual start'
 });
 
 test('authentication blocks background actions and leaves the chosen sidebar available afterwards',async({page})=>{
- await seed(page);await hostTool(page,one,'工具连接检查');const check=tool(page,'工具连接检查');await check.getByRole('button',{name:'开始检查'}).click();const id=(await sshCalls(page,'tool_start')).at(-1)!.args.request.jobId;
- await openBackground(page);await emitSsh(page,id,{type:'prompt',id:'auth',text:'Password'});const auth=tool(page,'工具 SSH 认证');await expect(auth).toBeFocused();
- await expect(page.locator('button[aria-label="后台"]')).toBeDisabled();await auth.getByRole('button',{name:'取消此工具作业'}).click();await expect(auth).toHaveCount(0);await expect(page.getByRole("complementary", { name: "后台", exact: true })).toBeVisible();
+ await seed(page);await hostTool(page,one,'主机诊断');const check=tool(page,'主机诊断');await check.getByRole('button',{name:'开始检查'}).click();const id=(await sshCalls(page,'tool_start')).at(-1)!.args.request.jobId;
+ await openTasks(page);await emitSsh(page,id,{type:'prompt',id:'auth',text:'Password'});const auth=tool(page,'工具 SSH 认证');await expect(auth).toBeFocused();
+ await expect(page.locator('button[aria-label="任务"]')).toBeDisabled();await auth.getByRole('button',{name:'取消此工具作业'}).click();await expect(auth).toHaveCount(0);await expect(page.getByRole('button',{name:'任务',exact:true})).toHaveCount(0);
 });
 test('an open modeless tool leaves terminal search Escape working in the main area',async({page})=>{
- await seed(page);await page.getByRole('button',{name:`打开 ${one.name} 终端`,exact:true}).click();await chooseApplicationAction(page,'SFTP 文件管理');
+ await seed(page);await page.getByRole('button',{name:`打开 ${one.name} 终端`,exact:true}).click();await chooseApplicationAction(page,'文件');
  await terminalShortcut(page,'Control+Shift+F');const search=page.getByRole('textbox',{name:'搜索终端',exact:true});await expect(search).toBeFocused();await search.fill('main search');await page.keyboard.press('Escape');
- await expect(search).toHaveCount(0);await expect(tool(page,'SFTP 文件管理')).toBeVisible();
+ await expect(search).toHaveCount(0);await expect(tool(page,'文件')).toBeVisible();
 });
 
 test('a modeless tool leaves main-area shortcuts available while tool controls retain their own keys',async({page})=>{
  await seed(page);await page.getByRole('button',{name:`打开 ${one.name} 终端`,exact:true}).click();
- await chooseApplicationAction(page,'SFTP 文件管理');const files=tool(page,'SFTP 文件管理');
+ await chooseApplicationAction(page,'文件');const files=tool(page,'文件');
  const settings=page.getByRole('button',{name:'应用设置',exact:true});await settings.focus();
  await page.keyboard.press('Control+Shift+f');
  const search=page.getByRole('textbox',{name:'搜索终端',exact:true});await expect(search).toBeFocused();
  await search.fill('main-area search');await page.keyboard.press('Escape');await expect(search).toHaveCount(0);await expect(files).toBeVisible();
- const hide=files.getByRole('button',{name:'收起SFTP 文件管理侧栏',exact:true});await hide.focus();await page.keyboard.press('Control+Shift+w');
+ const hide=files.getByRole('button',{name:'收起文件侧栏',exact:true});await hide.focus();await page.keyboard.press('Control+Shift+w');
  await expect(hide).toBeFocused();expect(await sshCalls(page,'ssh_disconnect')).toHaveLength(0);
- await files.getByRole('combobox',{name:'目录排序',exact:true}).click();await page.keyboard.press('ArrowDown');await page.keyboard.press('Control+Shift+w');
+ await files.getByRole('combobox',{name:'文件主机',exact:true}).click();await page.keyboard.press('ArrowDown');await page.keyboard.press('Control+Shift+w');
  expect(await sshCalls(page,'ssh_disconnect')).toHaveLength(0);await expect(page.getByRole('listbox')).toBeVisible();
  await page.keyboard.press('Escape');await expect(files).toBeVisible();
  const tab=page.locator('.session-tab-trigger[aria-pressed="true"]');await tab.focus();await page.keyboard.press('Control+Shift+w');
@@ -274,7 +267,7 @@ test('a modeless tool leaves main-area shortcuts available while tool controls r
 
 for(const theme of ['dark','light'])test(`authentication ignores background pointer attempts and keeps explicit cancellation in ${theme}`,async({page})=>{
  await page.setViewportSize({width:920,height:620});await page.addInitScript(value=>localStorage.setItem('mono-theme',value),theme);await seed(page);
- await hostTool(page,one,'工具连接检查');const check=tool(page,'工具连接检查');await check.getByRole('button',{name:'开始检查',exact:true}).click();
+ await hostTool(page,one,'主机诊断');const check=tool(page,'主机诊断');await check.getByRole('button',{name:'开始检查',exact:true}).click();
  const id=(await sshCalls(page,'tool_start')).at(-1)!.args.request.jobId;
  await check.getByRole('button',{name:'开始检查',exact:true}).click();const secondId=(await sshCalls(page,'tool_start')).at(-1)!.args.request.jobId;
  await emitSsh(page,id,{type:'prompt',id:'outside-auth',text:'Password: fixture-only'});await emitSsh(page,secondId,{type:'prompt',id:'queued-auth',text:'Password: queued fixture'});
@@ -290,8 +283,8 @@ for(const theme of ['dark','light'])test(`authentication ignores background poin
 });
 
 for(const theme of ['dark','light'])test(`global shortcuts and bounded records remain reachable at 920 by 620 in ${theme}`,async({page})=>{
- await page.setViewportSize({width:920,height:620});await page.addInitScript(theme=>localStorage.setItem('mono-theme',theme),theme);await seed(page);await openBackground(page);const hub=page.getByRole("complementary", { name: "后台", exact: true });
- await expect(page.getByRole('navigation',{name:'活动栏'}).getByRole('button',{name:'SFTP 文件管理',exact:true})).toBeVisible();const bounds=await hub.boundingBox();expect(bounds!.x).toBeGreaterThanOrEqual(0);expect(bounds!.y).toBeGreaterThanOrEqual(0);expect(bounds!.x+bounds!.width).toBeLessThanOrEqual(921);expect(bounds!.y+bounds!.height).toBeLessThanOrEqual(621);
+ await page.setViewportSize({width:920,height:620});await page.addInitScript(theme=>localStorage.setItem('mono-theme',theme),theme);await seed(page);await hostTool(page,one,'主机诊断');await tool(page,'主机诊断').getByRole('button',{name:'开始检查'}).click();await openTasks(page);const hub=page.getByRole("complementary", { name: "任务", exact: true });
+ await expect(page.getByRole('navigation',{name:'活动栏'}).getByRole('button',{name:'文件',exact:true})).toBeVisible();const bounds=await hub.boundingBox();expect(bounds!.x).toBeGreaterThanOrEqual(0);expect(bounds!.y).toBeGreaterThanOrEqual(0);expect(bounds!.x+bounds!.width).toBeLessThanOrEqual(921);expect(bounds!.y+bounds!.height).toBeLessThanOrEqual(621);
  await page.getByRole('navigation',{name:'活动栏'}).getByRole('button',{name:'Linux 主机监控',exact:true}).focus();await page.keyboard.press('Enter');await expect(tool(page,'Linux 主机监控')).toBeVisible();await expect(hub).toBeHidden();
 });
 

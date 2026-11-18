@@ -52,7 +52,6 @@
 
 .host-home-actions { flex-wrap: wrap; margin-top: 10px; }
 .host-home-section-title { justify-content: space-between; }
-.host-home-section-title > span { color: var(--app-muted); font-size: 12px; }
 .home-empty-recent { margin-top: 12px; }
 .home-recent-list { display: grid; margin: 8px 0 0; padding: 0; list-style: none; }
 .home-recent-list > li { min-width: 0; }

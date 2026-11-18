@@ -32,12 +32,14 @@ export function ToolConnectionCheck({
   onOpenChange,
   hosts,
   manager,
+  onPreview,
   request,blocked=false,onPresented=()=>{},
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   hosts: readonly Host[];
   manager: ToolJobManager;
+  onPreview: (host: Host) => void;
   request?:ToolRequest;blocked?:boolean;onPresented?:(request:ToolRequest,error?:string)=>void;
 }) {
   const allJobs = useSyncExternalStore(manager.subscribe, manager.getSnapshot);
@@ -80,7 +82,7 @@ export function ToolConnectionCheck({
         open={open}
         modal={false}
         onOpenChange={changeOpen}
-        title="工具连接检查"
+        title="主机诊断"
         description="工具通过共享 SSH 连接的独立通道执行检查，必要时显示统一认证窗口。关闭此面板会取消检查。"
         footer={
           <Button variant="secondary" onClick={() => changeOpen(false)}>
@@ -101,6 +103,7 @@ export function ToolConnectionCheck({
           <Button key={JSON.stringify(selected)} onClick={start} disabled={!selected || !isDesktop()}>
             开始检查
           </Button>
+          <Button variant="secondary" disabled={!selected} onClick={() => selected && onPreview(selected)}>SSH 有效配置</Button>
         </div>
         <p className="ssh-hint">
           执行 <code>{toolCheckCommand}</code>，总超时 60 秒，包含认证等待。
@@ -112,7 +115,7 @@ export function ToolConnectionCheck({
         )}
         {error && <Notice tone="danger">{error}</Notice>}
         <div className="tool-check-jobs" aria-label="工具检查作业">
-          {jobs.map((job) => (
+          {jobs.filter(job => job.host.id === hostId).map((job) => (
             <section
               key={job.id}
               ref={node=>{if(node)jobSections.current.set(job.id,node);else jobSections.current.delete(job.id);}}

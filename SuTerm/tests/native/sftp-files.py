@@ -107,6 +107,11 @@ class MemoryFS:
             self.nodes["/checkpoint/" + name] = Node(name.encode("utf-8"))
         for index in range(300):
             self.nodes[f"/checkpoint/page-{index:03}.txt"] = Node(str(index).encode())
+        if scenario == "checkpoint":
+            for branch in ("left", "right"):
+                self.nodes[f"/checkpoint/{branch}"] = Node(mode=stat.S_IFDIR | 0o755)
+                for index in range(270):
+                    self.nodes[f"/checkpoint/{branch}/same-{index:03}"] = Node()
         if scenario == "download-cleanup-residual":
             self.nodes["/checkpoint/payload.bin"] = Node(PAYLOAD * 64)
         if scenario in ["large", "cancel-write"]:

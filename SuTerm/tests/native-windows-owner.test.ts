@@ -416,6 +416,26 @@ test("a real flush deadline keeps its original release handle available after ti
   });
 });
 
+test("diagnosis preview and tmux authentication use their originating native window", async () => {
+  await withOwner("diagnosis-and-recovery-parents", async (owner,model) => {
+    owner.update(descriptor("check","diagnostic","host-a",undefined,{modal:false}));
+    await until(() => model.windows.get("check")?.visible === true,"diagnosis did not open");
+    owner.update(descriptor("ssh-config-preview","preview","check",undefined,{modal:false}));
+    await until(() => model.windows.get("ssh-config-preview")?.visible === true,"preview did not open");
+    assert.equal(model.windows.get("ssh-config-preview")?.ownerKind,"check");
+
+    owner.update(descriptor("session-recovery","recovery","host-b",undefined,{modal:false}));
+    await until(() => model.windows.get("session-recovery")?.visible === true,"recovery did not open");
+    owner.update(descriptor("auth","auth","prompt-1",undefined,{authOwner:"recovery"}));
+    await until(() => model.windows.get("auth")?.visible === true,"authentication did not open");
+    assert.equal(model.windows.get("auth")?.ownerKind,"session-recovery");
+
+    owner.update(descriptor("session-recovery","recovery","host-b",undefined,{open:false,modal:false}));
+    owner.update(descriptor("auth","auth","prompt-2",undefined,{authOwner:"recovery"}));
+    await until(() => model.windows.get("auth")?.ownerKind === "main","hidden recovery did not fall back to main");
+  });
+});
+
 test("old auth close cannot hide a synchronously replaced prompt or restore its old focus",async()=>{
   await withOwner("auth-close-replaced",async(owner,model)=>{
     const oldFocus=new FocusTarget("old-trigger"),newFocus=new FocusTarget("new-trigger");(globalThis as any).document.activeElement=oldFocus;

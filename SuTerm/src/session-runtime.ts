@@ -34,6 +34,7 @@ import type { ManagedSession } from "./session-recovery";
 import {
   TerminalInputAdapter,
   TerminalCommandFolding,
+  isTerminalCompositionPress,
   type TerminalCommandBlock,
   type TerminalInputOrigin,
 } from "./terminal-adapter";
@@ -216,11 +217,12 @@ export class SessionRuntime {
   private selecting = false;
   private columnSelection = false;
   private composing = false;
+  private skipRightClick = false;
   private focusCallback: (() => void) | null = null;
   private attachment: object | null = null;
   private lastSnippetId: string | null = null;
   private actionHandler: ((action: TerminalAction) => void) | null = null;
-  private pasteHandler: ((text: string) => void) | null = null;
+  private pasteHandler: ((text: string, paneId?: string) => void) | null = null;
   private activeSearch: {
     query: string;
     options: TerminalSearchOptions;
@@ -228,7 +230,6 @@ export class SessionRuntime {
   private defaultFontSize: number;
   private interfaceTheme: TerminalColorScheme;
   private readonly paneShells = new Map<string, PaneShellContext>();
-  private pendingPastePane: string | null = null;
   private shellHookInstalled = false;
   private readonly transferPickers = new Map<
     string,
@@ -351,7 +352,11 @@ export class SessionRuntime {
     this.element.addEventListener("compositionstart", this.beginComposition);
     this.element.addEventListener("compositionend", this.endComposition);
     this.element.addEventListener("focusout", this.endComposition);
+    this.element.addEventListener("pointerdown", this.beginRightClick, true);
     this.element.addEventListener("mousedown", this.beginSelection, true);
+    for (const event of ["mousedown", "mouseup", "mousemove", "auxclick"] as const)
+      this.element.addEventListener(event, this.blockRemoteRightButton, true);
+    this.element.addEventListener("contextmenu", this.rightClickClipboard, true);
     this.element.addEventListener("paste", this.onPaste, true);
     this.element.ownerDocument.addEventListener("mouseup", this.endSelection);
     this.element.ownerDocument.addEventListener(
@@ -377,7 +382,7 @@ export class SessionRuntime {
     };
   }
 
-  setPasteHandler(handler: (text: string) => void): () => void {
+  setPasteHandler(handler: (text: string, paneId?: string) => void): () => void {
     this.pasteHandler = handler;
     return () => {
       if (this.pasteHandler === handler) this.pasteHandler = null;
@@ -392,14 +397,18 @@ export class SessionRuntime {
     return this.disposed ? "" : this.displayedTerminal().getSelection();
   }
 
-  async copySelected(): Promise<boolean> {
-    const text = this.getSelection();
+  async copySelected(clearAfterCopy = false): Promise<boolean> {
+    if (this.disposed) return false;
+    const terminal = this.displayedTerminal();
+    const text = terminal.getSelection();
     if (!text) return false;
     await navigator.clipboard.writeText(text);
+    if (clearAfterCopy && !this.disposed && this.displayedTerminal() === terminal && terminal.getSelection() === text)
+      terminal.clearSelection();
     return true;
   }
 
-  pasteText(text: string, expectedAttempt = this.snapshot.attempt): boolean {
+  pasteText(text: string, expectedAttempt = this.snapshot.attempt, paneId = this.tmux?.getSnapshot().activePaneId ?? null): boolean {
     const connection = this.connection;
     if (
       !connection ||
@@ -411,10 +420,7 @@ export class SessionRuntime {
       return false;
     if (connection.raw && connection.controlMode && !connection.tmux && this.snapshot.status === "connected") return false;
     if (connection.tmux) {
-      const pane =
-        this.pendingPastePane ?? connection.tmux.getSnapshot().activePaneId;
-      this.pendingPastePane = null;
-      return connection.tmux.paste(text, pane);
+      return paneId !== null && connection.tmux.paste(text, paneId);
     }
     if (!connection.inputReady) {
       connection.pendingInputs.push(() =>
@@ -942,7 +948,11 @@ export class SessionRuntime {
     this.element.removeEventListener("compositionstart", this.beginComposition);
     this.element.removeEventListener("compositionend", this.endComposition);
     this.element.removeEventListener("focusout", this.endComposition);
+    this.element.removeEventListener("pointerdown", this.beginRightClick, true);
     this.element.removeEventListener("mousedown", this.beginSelection, true);
+    for (const event of ["mousedown", "mouseup", "mousemove", "auxclick"] as const)
+      this.element.removeEventListener(event, this.blockRemoteRightButton, true);
+    this.element.removeEventListener("contextmenu", this.rightClickClipboard, true);
     this.element.removeEventListener("paste", this.onPaste, true);
     this.element.ownerDocument.removeEventListener(
       "mouseup",
@@ -1064,7 +1074,6 @@ export class SessionRuntime {
     this.vtIssue = undefined;
     connection?.tmux?.dispose();
     if (this.terminal.element) this.terminal.element.style.visibility = "";
-    this.pendingPastePane = null;
     this.transferPickers.clear();
     this.terminal.options.disableStdin = true;
     if (!connection) return;
@@ -1585,15 +1594,10 @@ export class SessionRuntime {
             listener({ data, origin, attempt, paneId });
         }
       },
-      onAction: (action) => {
-        if (action === "paste")
-          this.pendingPastePane = tmux.getSnapshot().activePaneId;
-        this.actionHandler?.(action);
-      },
+      onAction: (action) => this.actionHandler?.(action),
       onPaste: (text, paneId) => {
         if (!this.isCurrent(connection)) return;
-        this.pendingPastePane = paneId;
-        this.pasteHandler?.(text);
+        this.pasteHandler?.(text, paneId);
       },
       onPaneText: (paneId, text, replay) => {
         const context = this.paneShells.get(paneId);
@@ -1881,7 +1885,36 @@ export class SessionRuntime {
     this.composing = false;
   };
 
+  private beginRightClick = (event: PointerEvent): void => {
+    if (event.button !== 2 || !(event.target instanceof Element) || !event.target.closest(".xterm")) return;
+    this.skipRightClick = isTerminalCompositionPress(event) || this.composing;
+    if (this.skipRightClick) event.preventDefault();
+  };
+
+  private blockRemoteRightButton = (event: MouseEvent): void => {
+    if (event.button !== 2 && !(event.buttons & 2)) return;
+    if (!(event.target instanceof Element) || !event.target.closest(".xterm")) return;
+    // xterm's mouse reporting uses these DOM events even when the contextmenu is cancelled.
+    event.stopImmediatePropagation();
+  };
+
+  private rightClickClipboard = (event: MouseEvent): void => {
+    if (!(event.target instanceof Element) || !event.target.closest(".xterm")) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    const skip = this.skipRightClick;
+    this.skipRightClick = false;
+    if (event.button !== 2 || skip || this.composing || this.disposed || this.element.closest("[inert]")) return;
+    const paneId = event.target.closest<HTMLElement>("[data-tmux-pane-id]")?.dataset.tmuxPaneId;
+    const tmux = this.tmux;
+    if (paneId && tmux && tmux.getSnapshot().activePaneId !== paneId) tmux.selectPane(paneId);
+    const terminal = this.displayedTerminal();
+    terminal.focus();
+    this.actionHandler?.(terminal.hasSelection() ? "copy-and-clear" : "paste");
+  };
+
   private onPaste = (event: ClipboardEvent): void => {
+    if (event.target instanceof Element && event.target.closest(".tmux-control-pane")) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     const connection = this.connection;

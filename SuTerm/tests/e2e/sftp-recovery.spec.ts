@@ -1,4 +1,5 @@
-import { openBackground } from "./ssh-fixture";
+import { fileMore, fileTransfers, fileBrowse, fileActionAvailable } from "./sftp-explorer-fixture";
+import { openTasks } from "./ssh-fixture";
 import { expect, test, type Page } from "@playwright/test";
 import { chooseApplicationAction, emitSsh, installSshMock, sshCalls } from "./ssh-fixture";
 import type { SftpRecoveryRecord, SftpTreeRecoveryRecord } from "../../src/sftp-history";
@@ -16,7 +17,7 @@ const treeOriginal: SftpTreeRecoveryRecord = {
   totalItems: 130, completed: 3, skipped: 1, failed: 1, bytes: 512, totalBytes: 4096, currentPath: "/remote/tree/current.bin", uncertainPath: null, residual: "/remote/tree/.old.part", differences: 0,
   roots: [{ id: "stable-root", local: "C:\\local\\tree", remote: "/remote/tree", relative: "tree", identity: [1, 2] }],
 };
-const files = (page: Page) => page.getByRole("complementary", { name: "SFTP 文件管理", exact: true });
+const files = (page: Page) => page.getByRole("complementary", { name: "文件", exact: true });
 const recoveries = (page: Page) => page.getByRole("region", { name: "可恢复传输当前页", exact: true });
 
 async function seed(page: Page, records = [original], treeRecords: SftpTreeRecoveryRecord[] = []) {
@@ -91,12 +92,12 @@ async function seed(page: Page, records = [original], treeRecords: SftpTreeRecov
       return result;
     };
   }, { host, records, treeRecords });
-  await page.goto("/"); await chooseApplicationAction(page, "SFTP 文件管理");
+  await page.goto("/"); await chooseApplicationAction(page, "文件");
 }
 async function connect(page: Page) {
   await files(page).getByRole("combobox", { name: "文件主机", exact: true }).click();
   await page.getByRole("option", { name: host.name, exact: true }).click();
-  await files(page).getByRole("button", { name: "连接文件服务", exact: true }).click();
+  await files(page).getByRole("button", { name: "连接", exact: true }).click();
   const id = (await sshCalls(page, "tool_start")).at(-1)!.args.request.jobId as string;
   await emitSsh(page, id, { type: "sftp", sequence: 10, event: { type: "ready", path: "/remote", hardlink: true, posixRename: true } });
   await expect.poll(async () => (await sshCalls(page, "sftp_action")).filter(call => call.args.action.type === "list").length).toBeGreaterThan(0);
@@ -104,7 +105,7 @@ async function connect(page: Page) {
   await emitSsh(page, id, { type: "sftp", sequence: 11, event: { type: "directory", requestId: request.requestId, path: "/remote", entries: [], more: false, append: false } });
   return id;
 }
-async function openRecoveries(page: Page) { await files(page).getByRole("button", { name: "继续中断的传输", exact: true }).click(); }
+async function openRecoveries(page: Page) { await fileMore(page, "继续中断的传输"); }
 async function selectCurrent(page: Page, modal: ReturnType<Page["getByRole"]>) {
   await modal.getByRole("combobox", { name: "选择当前已连接的原目标", exact: true }).click();
   await page.getByRole("option", { name: `${host.name} · ${host.user}@${host.address}:${host.port}`, exact: true }).click();
@@ -133,11 +134,10 @@ test("pause waits for checkpoint acknowledgement, keeps the connection and exclu
   await seed(page); const id = await connect(page);
   await page.evaluate(() => { const state = (window as any).__recoveryTest; state.tasks = [{ id: "live", name: "live.bin", path: "/remote/live.bin", direction: "upload", state: "transferring", bytes: 512, total: 1024, speed: 64, message: "", residual: null, phaseProgress: null }]; state.holdTask = true; });
   await expect.poll(() => page.evaluate(() => (window as any).__recoveryTest.pendingTasks.length)).toBeGreaterThan(0);
-  await files(page).getByRole("button", { name: "传输队列", exact: true }).click();
+  await fileTransfers(page);
   await files(page).getByRole("button", { name: "暂停普通文件队列", exact: true }).click();
   await expect(files(page)).toContainText("普通文件队列正在暂停");
-  await files(page).getByRole("button", { name: "浏览文件", exact: true }).click();
-  await expect(files(page).getByRole("button", { name: "上传目录", exact: true })).toBeDisabled();
+  await expect(files(page).getByRole("button", { name: "上传目录", exact: true })).toHaveCount(0);
   await expect(files(page).getByRole("button", { name: "暂停普通文件队列", exact: true })).toBeDisabled();
   await page.evaluate(() => { const state = (window as any).__recoveryTest; state.holdTask = false; state.pendingTasks.splice(0).forEach((resolve: () => void) => resolve()); });
   await expect(files(page)).toContainText("普通文件队列正在暂停");
@@ -147,15 +147,15 @@ test("pause waits for checkpoint acknowledgement, keeps the connection and exclu
   await expect(files(page)).toContainText("普通文件队列已暂停；连接及文件句柄仍保留，请手动继续普通文件队列。");
   await expect(files(page)).not.toContainText("已保存恢复检查点");
   expect(await sshCalls(page, "tool_cancel")).toHaveLength(0);
-  await files(page).getByRole("button", { name: "收起SFTP 文件管理侧栏", exact: true }).click();
-  await openBackground(page);
-  const hub = page.getByRole("complementary", { name: "后台", exact: true });
+  await files(page).getByRole("button", { name: "收起文件侧栏", exact: true }).click();
+  await openTasks(page);
+  const hub = page.getByRole("complementary", { name: "任务", exact: true });
   await expect(hub).toContainText("普通文件队列已暂停");
   await expect(hub).toContainText("1 项活动工具");
   await hub.getByRole("button", { name: `打开并管理 SFTP · ${host.name}`, exact: true }).click();
   await files(page).getByRole("button", { name: "继续普通文件队列", exact: true }).click();
   await expect(files(page)).toContainText("普通文件队列运行中");
-  await expect(files(page).getByRole("button", { name: "上传目录", exact: true })).toBeEnabled();
+  await fileBrowse(page); await fileActionAvailable(page, "上传目录", true, "directory");
   expect((await sshCalls(page, "sftp_pause")).map(call => call.args)).toEqual([{ jobId: id, paused: true }, { jobId: id, paused: false }]);
 });
 
@@ -168,7 +168,7 @@ test("local recovery reads never connect, and copy-data failure never silently r
   let modal = page.getByRole("dialog", { name: "确认校验并续传", exact: true });
   await expect(modal).toContainText("没有与原目标一致的已就绪连接");
   await modal.getByRole("button", { name: "取消", exact: true }).click();
-  await files(page).getByRole("button", { name: "浏览文件", exact: true }).click(); const id = await connect(page);
+  await files(page).getByRole("button", { name: "返回文件", exact: true }).click(); const id = await connect(page);
   await openRecoveries(page); await recoveries(page).getByRole("button", { name: "校验并续传", exact: true }).click();
   modal = page.getByRole("dialog", { name: "确认校验并续传", exact: true });
   await expect(modal.getByRole("combobox", { name: "选择当前已连接的原目标", exact: true })).toContainText("请手动选择当前连接");
@@ -221,7 +221,7 @@ test("edited or deleted current host invalidates a previously selected recovery 
 test("failed checkpoint pause remains running and active directory batches disable pause", async ({ page }) => {
   await seed(page); await connect(page);
   await page.evaluate(() => { (window as any).__recoveryTest.failPause = true; });
-  await files(page).getByRole("button", { name: "传输队列", exact: true }).click();
+  await fileTransfers(page);
   await files(page).getByRole("button", { name: "暂停普通文件队列", exact: true }).click();
   await expect(files(page)).toContainText("合成暂停失败，检查点保存未成功");
   await expect(files(page)).toContainText("普通文件队列运行中");
@@ -377,11 +377,11 @@ test("uncertain directory chains only allow read or abandonment and preserve old
 test("live directory pause retains its slot, disables ordinary queue pause, and continues through preflight", async ({ page }) => {
   await seed(page); const id = await connect(page);
   await page.evaluate(() => { (window as any).__recoveryTest.batch = { id: "live-tree", name: "tree", direction: "upload", state: "transferring", version: 1, totalItems: 2, completed: 0, skipped: 0, failed: 0, bytes: 512, totalBytes: 4096, currentPath: "/remote/tree/file", message: "", uncertainPath: null, residual: null, verified: false, recoverable: true, pauseState: "running", phase: "transferring", sealed: true, recoveryId: "tree-recovery", phaseProgress: null }; });
-  await files(page).getByRole("button", { name: "暂停目录批次", exact: true }).click();
+  await fileTransfers(page); await files(page).getByRole("button", { name: "暂停目录批次", exact: true }).click();
   await expect(files(page).getByRole("button", { name: "目录批次正在暂停", exact: true })).toBeDisabled();
   await page.evaluate(() => { const batch = (window as any).__recoveryTest.batch; batch.state = "paused"; batch.pauseState = "paused"; batch.version++; });
   await expect(files(page)).toContainText("目录批次已安全暂停");
-  await expect(files(page).getByRole("button", { name: "上传目录", exact: true })).toBeDisabled();
+  await fileActionAvailable(page,"上传目录",false,"directory");
   await expect(files(page).getByRole("button", { name: "暂停普通文件队列", exact: true })).toBeDisabled();
   const slot = await page.evaluate(async () => {
     const modulePath = "/src/sftp-files.ts", { sftpBatchActive, sftpBatchUsesSlot } = await import(modulePath);
@@ -441,8 +441,8 @@ test("first read busy is not an empty list, failed reads stay independent, and c
   await expect(status).toContainText("尚无成功读取结果"); await expect(files(page)).not.toContainText("当前没有普通文件恢复资料");
   await expect(treeRecoveries(page).getByRole("listitem")).toHaveCount(1);
   await files(page).getByRole("button", { name: "刷新恢复资料", exact: true }).click();
-  await files(page).getByRole("button", { name: "收起SFTP 文件管理侧栏", exact: true }).click();
-  await chooseApplicationAction(page, "SFTP 文件管理");
+  await files(page).getByRole("button", { name: "收起文件侧栏", exact: true }).click();
+  await chooseApplicationAction(page, "文件");
   await files(page).getByRole("button", { name: "刷新恢复资料", exact: true }).click();
   expect((await sshCalls(page, "sftp_recoveries")).length).toBe(1);
   await page.evaluate(() => { const control = (window as any).__recoveryTest.reads.sftp_recoveries; control.hold = false; control.busy = 0; control.pending.splice(0).forEach((release: () => void) => release()); });
@@ -466,7 +466,7 @@ test("old confirmation authority cannot revive after a refresh or new record ver
     const confirm = modal.getByRole("button", { name: tree ? "确认放弃目录恢复资格" : "确认放弃恢复资格", exact: true });
     await expect(confirm).toBeEnabled();
     // Exercise an external refresh while the confirmation dialog owns input.
-    await page.getByRole("complementary", { name: "SFTP 文件管理", exact: true, includeHidden: true }).getByRole("button", { name: "刷新恢复资料", exact: true, includeHidden: true }).evaluate((button: HTMLButtonElement) => button.click());
+    await page.getByRole("complementary", { name: "文件", exact: true, includeHidden: true }).getByRole("button", { name: "刷新恢复资料", exact: true, includeHidden: true }).evaluate((button: HTMLButtonElement) => button.click());
     await expect(confirm).toBeDisabled(); await expect(modal).toContainText("从最新页面重新选择操作");
     await modal.getByRole("button", { name: "取消", exact: true }).click();
   }
@@ -564,6 +564,7 @@ for (const [taskState, batchState, taskText, batchText] of [["failed", "failed",
         message: "原批次已结束，另一个实例正在原目录选择器中认领", uncertainPath: null, residual: null, verified: false,
         recoverable: true, pauseState: "running", phase: "transferring", sealed: true, recoveryId: state.treeRecords[0].id, phaseProgress: null };
     }, { jobId, taskState, batchState });
+    await fileTransfers(page);
     await expect(files(page).getByRole("listitem", { name: `retained.bin ${taskText}`, exact: true })).toBeVisible();
     await expect(files(page).getByRole("region", { name: "当前目录批次", exact: true })).toContainText(batchText);
     await openRecoveries(page);

@@ -112,7 +112,7 @@ for (const theme of ["dark", "light"] as const) {
     await seed(page, theme);
     await page.getByRole("button", { name: `打开 ${hosts[0].name} 终端`, exact: true }).click();
     await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
-    await page.getByRole("button", { name: "上下分屏", exact: true }).click();
+    await chooseTerminalAction(page, "上下分屏");
     const panes = page.locator(".session-pane:visible");
     await expect(panes).toHaveCount(2);
     const source = [panes.first(), panes.last()];
@@ -299,7 +299,7 @@ for (const theme of ["dark", "light"] as const) {
     await expect(terminal).not.toHaveAttribute("data-scrollbar-pointer");
     await expect(scrollbar).toHaveCSS("opacity", "0");
 
-    await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+    await chooseTerminalAction(page, "左右分屏");
     const panes = page.locator(".session-pane:visible");
     await expect(panes).toHaveCount(2);
     const first = panes.first();

@@ -2,26 +2,20 @@ import { Children, useLayoutEffect, useRef, useState, type ReactNode } from "rea
 import { Button, TextField } from "@mono-ui/core";
 import "./settings-center.css";
 
-const categories = ["终端外观", "SSH 与主机", "终端录制", "工具与恢复", "帮助"] as const;
+const categories = ["终端外观", "SSH 与主机", "终端录制", "帮助"] as const;
 const catalog = [
+  ["终端外观", "界面主题", "应用 外观 深色 浅色", "theme"],
   ["终端外观", "终端配色", "配色 主题 跟随界面 深色 浅色", "scheme"],
   ["终端外观", "默认字号", "字体 大小 px", "font"],
   ["终端外观", "行距", "行高 排版", "height"],
   ["终端外观", "回滚行数", "输出 历史 缓冲", "scrollback"],
   ["SSH 与主机", "通用私钥路径", "通用密钥 认证 OpenSSH", "keypath"],
-  ["SSH 与主机", "主机默认编码", "连接 UTF-8 GB18030 GBK Big5 Shift-JIS EUC-JP EUC-KR Windows-1252", "encoding"],
-  ["SSH 与主机", "主机命令历史", "持久保存 Shell", "history"],
-  ["SSH 与主机", "编辑此主机的专用密钥", "SSH 主机配置 身份认证 单独私钥", "dedicated-key"],
-  ["SSH 与主机", "SSH 有效配置", "预览 解析", "preview"],
   ["终端录制", "单条录制限额", "容量 MiB", "file-cap"],
   ["终端录制", "全局录制限额", "容量 MiB", "total-cap"],
   ["终端录制", "录制轮转", "容量 分段", "rotate"],
   ["终端录制", "自动保留策略", "自动清理 录制", "prune"],
   ["终端录制", "保留天数", "清理 录制", "days"],
   ["终端录制", "保留数量", "清理 录制", "count"],
-  ["工具与恢复", "SFTP 本次运行自动重连", "文件连接 恢复", "sftp"],
-  ["工具与恢复", "监控本次运行自动重连", "监控连接 自动恢复", "monitor"],
-  ["工具与恢复", "转发规则自动重连", "端口 转发规则 持久重试", "forward"],
   ["帮助", "使用帮助", "快捷键 说明 关于", "help"],
 ] as const;
 
@@ -32,6 +26,7 @@ export function SettingsCenter({ children, value }: { children?: ReactNode; valu
   const [target, setTarget] = useState("");
   const [selected, setSelected] = useState(0);
   const panel = useRef<HTMLDivElement>(null);
+  const searchBox = useRef<HTMLDivElement>(null);
   const categoriesRef = useRef<HTMLElement>(null);
   const content = Children.toArray(children);
   const term = query.trim().toLowerCase();
@@ -48,11 +43,24 @@ export function SettingsCenter({ children, value }: { children?: ReactNode; valu
     (control ?? row)?.focus();
     row?.scrollIntoView({ block: "nearest" });
   }, [category, target, query]);
+  useLayoutEffect(() => {
+    if (!term) return;
+    const window = searchBox.current?.ownerDocument.defaultView;
+    function clearSearch(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229
+        || !(event.target instanceof Node) || !searchBox.current?.contains(event.target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setQuery("");
+    }
+    // The dialog handles Escape during document capture. The search gets the first Escape.
+    window?.addEventListener("keydown", clearSearch, true);
+    return () => window?.removeEventListener("keydown", clearSearch, true);
+  }, [term]);
   return <div className="settings-center">
     <aside className="settings-index">
-      <div className="settings-search" onKeyDown={event => {
+      <div className="settings-search" ref={searchBox} onKeyDown={event => {
         if (event.nativeEvent.isComposing || !term) return;
-        if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setQuery(""); return; }
         if (!results.length) return;
         if (event.key === "Enter" && event.target instanceof HTMLInputElement) { event.preventDefault(); jump(selected); }
         if (event.key === "ArrowDown" || event.key === "ArrowUp") {

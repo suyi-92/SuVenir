@@ -365,7 +365,7 @@ fn same_target(a: &Target, b: &Target) -> bool {
         && a.port == b.port
         && a.user == b.user
         && a.ssh_alias == b.ssh_alias
-        && a.config_revision == b.config_revision
+        && (a.config_revision == b.config_revision || a.config_revision.as_deref().is_some_and(|revision|crate::ssh::checkpoint_revision_matches(revision,b.config_revision.as_deref(),b)))
 }
 fn stable_remote_attrs(a: &protocol::Attrs, b: &protocol::Attrs) -> bool {
     protocol::kind(a) == protocol::kind(b)

@@ -104,6 +104,7 @@ struct Client {
     client_epoch: u64,
     ready: bool,
     displayed_lease: Option<String>,
+    startup_close_lease: Option<String>,
     desired_lease: Option<String>,
     sequence: u64,
     highest_request: u64,
@@ -113,7 +114,7 @@ struct Client {
 }
 impl Client {
     fn new(kind: Kind) -> Self {
-        Self { kind, client_epoch: 0, ready: false, displayed_lease: None, desired_lease: None, sequence: 0, highest_request: 0,
+        Self { kind, client_epoch: 0, ready: false, displayed_lease: None, startup_close_lease: None, desired_lease: None, sequence: 0, highest_request: 0,
             pending: HashMap::new(), outcomes: VecDeque::new(), navigation_allowed: false }
     }
     fn invalidate(&mut self) {
@@ -140,6 +141,7 @@ impl Client {
         // A previous React commit may acknowledge after main prepared a new
         // source. It must not re-enable or relabel the old visible prompt.
         if lease != self.desired_lease { return Ok(()); }
+        self.startup_close_lease = None;
         self.displayed_lease = lease;
         self.ready = true;
         Ok(())
@@ -157,11 +159,18 @@ impl Client {
         }
     }
     fn close_notice(&self) -> CloseNotice {
-        CloseNotice { kind: self.kind, lease: self.displayed_lease.clone() }
+        let startup = self.startup_close_lease.as_ref().filter(|lease| self.desired_lease.as_ref() == Some(*lease));
+        CloseNotice { kind: self.kind, lease: self.displayed_lease.as_ref().or(startup).cloned() }
     }
     fn desire_view(&mut self, lease: String) -> Result<(), String> {
         if !valid_lease(&lease) { return Err("窗口目标标识无效。".into()); }
-        if self.desired_lease.as_ref() != Some(&lease) { self.ready = false; }
+        if self.desired_lease.as_ref() != Some(&lease) {
+            self.ready = false;
+            // The recording library can be dismissed while WebView2 still shows its
+            // startup page. Bind that gesture to the first opening only.
+            self.startup_close_lease = (self.kind == Kind::TerminalRecordings
+                && self.desired_lease.is_none() && self.needs_initial_attach()).then(|| lease.clone());
+        }
         self.desired_lease = Some(lease);
         Ok(())
     }
@@ -320,8 +329,8 @@ pub fn request_close(app: &tauri::AppHandle, label: &str) {
         if inner.shutting_down { None } else { inner.windows.get(label).map(Client::close_notice) }
     };
     if let Some(notice) = notice {
-        // The OS gesture belongs to the acknowledged view. Emitting after the
-        // lock is dropped also permits immediate reentrant owner IPC.
+        // The captured lease keeps a later source change from retargeting the gesture.
+        // Drop the lock before emission to permit reentrant owner IPC.
         let _ = app.emit_to("main", "native-window-close", notice);
     }
 }
@@ -926,7 +935,10 @@ pub async fn native_windows_show(window: WebviewWindow, state: State<'_, Broker>
             .title(&title).inner_size(w.max(240.),h.max(180.)).min_inner_size(320.,220.)
             .decorations(true).resizable(true).visible(false);
         // An async command avoids the Windows WebView creation deadlock.
-        (builder.build().map_err(|e|e.to_string())?, true)
+        let child = builder.build().map_err(|e|e.to_string())?;
+        #[cfg(windows)]
+        crate::context_menu::install(&child);
+        (child, true)
     };
     let preparing = {
         let inner = state.0.lock().unwrap();
@@ -1196,6 +1208,30 @@ mod tests {
         client.acknowledge_view(None).unwrap();
         assert!(!client.ready);
         assert!(client.close_notice().lease.is_none());
+    }
+    #[test]
+    fn recording_window_can_close_during_its_first_webview_startup() {
+        let first = "b452f643-3edf-4cea-bfc2-cd433e08ed19";
+        let next = "48047a1e-f870-425d-bbf3-a3597cc056eb";
+        let mut client = Client::new(Kind::TerminalRecordings);
+        client.desire_view(first.into()).unwrap();
+        let gesture = client.close_notice();
+        assert_eq!(gesture.lease.as_deref(), Some(first));
+        // Initial client attachment precedes its React display acknowledgement.
+        client.invalidate();
+        client.client_epoch += 1;
+        assert_eq!(client.close_notice().lease.as_deref(), Some(first));
+        client.desire_view(next.into()).unwrap();
+        assert!(client.close_notice().lease.is_none());
+        assert!(!client.permits_hide(gesture.lease.as_deref().unwrap()));
+        client.acknowledge_view(Some(next.into())).unwrap();
+        assert_eq!(client.close_notice().lease.as_deref(), Some(next));
+        client.invalidate();
+        assert!(client.close_notice().lease.is_none());
+
+        let mut auth = Client::new(Kind::Auth);
+        auth.desire_view(first.into()).unwrap();
+        assert!(auth.close_notice().lease.is_none());
     }
     #[test]
     fn displayed_view_lease_ack_rejects_malformed_or_unbounded_values() {

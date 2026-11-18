@@ -44,7 +44,7 @@ function terminalNumber(page: Page, number: number) {
 }
 
 async function split(page: Page, direction: "左右" | "上下", count: number) {
-  await page.getByRole("button", { name: `${direction}分屏`, exact: true }).click();
+  await chooseTerminalAction(page, `${direction}分屏`);
   await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(count);
   await expect(page.locator(".terminal-emulator")).toHaveCount(count);
 }
@@ -482,7 +482,9 @@ test("minimum windows limit new splits and retain usable existing panes after sh
     expect(bounds.height).toBeGreaterThanOrEqual(140);
   }
   await terminalNumber(page, 3).locator("textarea").focus();
-  await expect(page.getByRole("button", { name: "左右分屏", exact: true })).toBeDisabled();
+  await page.locator('.session-tab-trigger[aria-pressed="true"]').press("Shift+F10");
+  await expect(page.getByRole("menuitem", { name: "左右分屏", exact: true })).toBeDisabled();
+  await page.keyboard.press("Escape");
   const connections = await sshCalls(page, "ssh_connect");
   await outputSsh(page, connections[2].args.sessionId, "\r\nNARROW_OUTPUT\r\n");
   await expect.poll(() => bufferText(terminalNumber(page, 3))).toContain("NARROW_OUTPUT");

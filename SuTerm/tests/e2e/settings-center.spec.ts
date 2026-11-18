@@ -43,7 +43,7 @@ test("recording settings can be saved offline, compare the read revision and kee
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
 });
 
-test("settings search reaches an offline host without changing other hosts or unsaved global preferences", async ({ page }) => {
+test("global search keeps global preferences and host-specific settings are edited on their host", async ({ page }) => {
   await installSshMock(page);
   await page.addInitScript(hosts => {
     localStorage.setItem("suterm.hosts.v1", JSON.stringify(hosts));
@@ -55,24 +55,15 @@ test("settings search reaches an offline host without changing other hosts or un
   const nav = center.getByRole("navigation", { name: "设置分类" });
   await center.getByLabel("默认字号", { exact: true }).fill("17");
   await search.fill("GBK");
-  await search.press("Enter");
-  const picker = center.getByRole("combobox", { name: "选择主机" });
-  const encoding = center.getByRole("combobox", { name: "主机默认编码" });
-  await expect(encoding).toBeDisabled();
-  await picker.click();
-  await page.getByRole("option", { name: /192\.0\.2\.11/ }).click();
-  await encoding.click();
-  await page.getByRole("option", { name: "GBK", exact: true }).click();
-  await center.getByRole("button", { name: "保存主机默认编码" }).click();
-  await expect(center.getByRole("status", { name: "" }).filter({ hasText: "主机默认编码已保存" })).toBeVisible();
-  expect(await page.evaluate(() => [localStorage.getItem("suterm.encoding.left"), localStorage.getItem("suterm.encoding.right")])).toEqual([null, "gbk"]);
+  await expect(center.getByText("没有匹配设置")).toBeVisible();
+  await expect(center.getByRole("combobox", { name: "选择主机" })).toHaveCount(0);
   await search.fill("录制");
   await search.press("ArrowDown"); await search.press("Enter");
   await expect(center.getByRole("spinbutton", { name: "全局录制限额，MiB" })).toBeFocused();
   await search.fill("重连");
-  await center.getByRole("button", { name: /转发规则自动重连.*工具与恢复/ }).click();
-  await expect(center.getByRole("button", { name: "转发规则自动重连", exact: true })).toBeFocused();
-  await nav.getByRole("button", { name: "工具与恢复" }).focus(); await page.keyboard.press("Home");
+  await expect(center.getByText("没有匹配设置")).toBeVisible();
+  await search.press("Escape");
+  await nav.getByRole("button", { name: "终端录制" }).press("Home");
   await expect(center.getByLabel("默认字号", { exact: true })).toHaveValue("17");
   expect((await sshCalls(page, "ssh_connect")).length).toBe(0);
   await nav.getByRole("button", { name: "帮助", exact: true }).click();
@@ -87,4 +78,15 @@ test("settings search reaches an offline host without changing other hosts or un
   await expect(center).toBeHidden();
   await page.getByRole("button", { name: "应用设置", exact: true }).click();
   await expect(center.getByLabel("默认字号", { exact: true })).toHaveValue("14");
+  await center.getByRole("button", { name: "关闭", exact: true }).click();
+  const row = page.getByRole("article", { name: "dev-api" }).filter({ hasText: "192.0.2.11" });
+  await row.getByRole("button").press("Shift+F10");
+  await page.getByRole("menuitem", { name: "编辑主机" }).click();
+  const editor = page.getByRole("dialog");
+  await editor.getByText("主机编码与命令历史",{exact:true}).click();
+  await editor.getByRole("combobox", { name: "主机默认编码" }).click();
+  await page.getByRole("option", { name: "GBK", exact: true }).click();
+  await editor.getByRole("button", { name: "保存主机默认编码" }).click();
+  await expect.poll(() => page.evaluate(() => [localStorage.getItem("suterm.encoding.left"), localStorage.getItem("suterm.encoding.right")])).toEqual([null, "gbk"]);
+
 });

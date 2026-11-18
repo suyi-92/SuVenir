@@ -34,6 +34,7 @@ interface XtermCore {
 interface XtermCompositionHelper {
   isComposing: boolean;
   _isSendingComposition: boolean;
+  _dataAlreadySent: string;
   compositionstart(): void;
   _finalizeComposition(waitForPropagation: boolean): void;
 }
@@ -50,6 +51,61 @@ function nativeCompositionFocus(): number | undefined {
   } catch {
     return undefined;
   }
+}
+
+const composingInputs = new WeakSet<Element>();
+const pressesDuringComposition = new WeakSet<Element>();
+const interruptedPresses = new WeakSet<PointerEvent>();
+
+// Windows can send a synthetic end for preedit before Blink delivers the press
+// that ended it. Hold only this ambiguous text. All confirmed edits use xterm's
+// ordinary path. The next input settles the hold before processing newer text.
+function deferCompositionEnd(textarea: HTMLTextAreaElement, editedAtSource: boolean, commit: () => void): AbortController {
+  const doc = textarea.ownerDocument;
+  const controller = new AbortController();
+  const options = { capture: true, signal: controller.signal };
+  let sourceFocused = true;
+  let focusMovedToControl = false;
+  const settle = (release: boolean, leavingWindow = false) => {
+    if (controller.signal.aborted) return;
+    controller.abort();
+    if (!release || !textarea.isConnected) return;
+    if (leavingWindow ? !focusMovedToControl : sourceFocused && doc.activeElement === textarea) commit();
+  };
+  doc.addEventListener("pointerdown", event => {
+    const target = event.target;
+    const terminal = target instanceof Element ? target.closest(".xterm") : null;
+    if (event.button === 2 && terminal) interruptedPresses.add(event);
+    settle(event.button !== 2 && terminal !== null && terminal.contains(textarea));
+  }, options);
+  doc.addEventListener("keydown", event => settle(event.target === textarea && !event.altKey && !event.ctrlKey && !event.metaKey), options);
+  for (const name of ["compositionstart", "paste"])
+    doc.addEventListener(name, event => settle(event.target === textarea), options);
+  doc.addEventListener("beforeinput", event => {
+    if (!event.isComposing && event.inputType !== "insertFromComposition") settle(event.target === textarea);
+  }, options);
+  // Blink can also blur the source before delivering the press. Keep its
+  // one-shot pointer guard, but revoke any delivery to a refocused textarea.
+  doc.addEventListener("focusout", event => {
+    if (event.target !== textarea) return;
+    sourceFocused = false;
+    if (event.relatedTarget) focusMovedToControl = true;
+  }, options);
+  doc.defaultView?.addEventListener("blur", () => settle(editedAtSource, true), { signal: controller.signal });
+  const expiry = setTimeout(() => settle(true), 250);
+  controller.signal.addEventListener("abort", () => clearTimeout(expiry), { once: true });
+  return controller;
+}
+
+export function isTerminalCompositionPress(event: PointerEvent): boolean {
+  const target = event.target;
+  if (!(target instanceof Element)) return false;
+  const source = target.ownerDocument.activeElement;
+  if (source && composingInputs.has(source)) {
+    pressesDuringComposition.add(source);
+    return true;
+  }
+  return interruptedPresses.has(event);
 }
 
 /** Kept against the pinned xterm 6 implementation. Its public data event drops
@@ -104,17 +160,22 @@ export class TerminalInputAdapter implements IDisposable {
     const finalize = helper._finalizeComposition;
     let sourceFocus: number | undefined;
     let compositionStart = 0;
+    let trustedPreedit = false;
+    let pendingEnd: AbortController | undefined;
     let confirmationRequested = false;
     let confirmationText: string | null = null;
+    let localEditText: string | null = null;
     let confirmationExpiry: ReturnType<typeof setTimeout> | undefined;
     let cancelled = false;
     const clearConfirmationText = () => {
       clearTimeout(confirmationExpiry);
       confirmationExpiry = undefined;
       confirmationText = null;
+      localEditText = null;
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.target !== textarea || !event.isTrusted || !helper.isComposing) return;
+      pressesDuringComposition.delete(textarea);
       clearConfirmationText();
       confirmationRequested =
         (event.isComposing || event.keyCode === 229) &&
@@ -123,17 +184,24 @@ export class TerminalInputAdapter implements IDisposable {
         sourceFocus !== undefined && sourceFocus >= 0 && nativeCompositionFocus() === sourceFocus;
     };
     const onInput = (event: Event) => {
-      if (event.target !== textarea || !event.isTrusted || !confirmationRequested) return;
+      if (event.target !== textarea || !event.isTrusted) return;
+      const requested = confirmationRequested;
       confirmationRequested = false;
       const input = event as InputEvent;
-      if (!input.data || (input.inputType !== "insertCompositionText" && input.inputType !== "insertFromComposition")) return;
-      confirmationText = input.data;
+      if (!helper.isComposing || !input.data || (input.inputType !== "insertCompositionText" && input.inputType !== "insertFromComposition")) return;
+      clearConfirmationText();
+      if (requested) confirmationText = input.data;
+      // IME candidate clicks also deliver a final edit, without a keydown.
+      // Only recognize it within the source activation and the same edit task.
+      if (sourceFocus !== undefined && sourceFocus >= 0) localEditText = input.data;
       // Blink delivers the final edit with compositionend in the same task.
       // A provisional edit must not authorize a later, unrelated end event.
       confirmationExpiry = setTimeout(clearConfirmationText, 0);
     };
     const discard = () => {
       cancelled = true;
+      composingInputs.delete(textarea);
+      pressesDuringComposition.delete(textarea);
       confirmationRequested = false;
       clearConfirmationText();
       this.suppressComposition = true;
@@ -145,15 +213,37 @@ export class TerminalInputAdapter implements IDisposable {
         this.suppressComposition = false;
       }
     };
+    const onStart = (event: CompositionEvent) => { trustedPreedit = event.isTrusted; };
+    const onEnd = (event: CompositionEvent) => {
+      if (event.target !== textarea || event.isTrusted || !trustedPreedit || !helper.isComposing
+        || sourceFocus === undefined || sourceFocus < 0 || nativeCompositionFocus() !== sourceFocus
+        || confirmationText !== null && confirmationText === event.data && textarea.value.slice(compositionStart) === event.data) return;
+      const activation = sourceFocus;
+      const editedAtSource = localEditText !== null && localEditText === event.data && textarea.value.slice(compositionStart) === event.data;
+      // Match xterm's deferred slice, including bytes it already sent for a
+      // preceding keyboard edit. A later callback must never read a new draft.
+      const text = event.data ? textarea.value.slice(compositionStart + helper._dataAlreadySent.length) : "";
+      const pressAlreadySeen = pressesDuringComposition.has(textarea);
+      pendingEnd?.abort();
+      discard();
+      if (!pressAlreadySeen) pendingEnd = deferCompositionEnd(textarea, editedAtSource, () => {
+        if (text && (editedAtSource || nativeCompositionFocus() === activation)) this.core.coreService.triggerDataEvent(text, true);
+      });
+    };
     helper.compositionstart = () => {
       cancelled = false;
       sourceFocus = nativeCompositionFocus();
+      pendingEnd?.abort();
+      composingInputs.add(textarea);
+      pressesDuringComposition.delete(textarea);
       compositionStart = textarea.value.length;
       confirmationRequested = false;
       clearConfirmationText();
       start.call(helper);
     };
     helper._finalizeComposition = (waitForPropagation) => {
+      composingInputs.delete(textarea);
+      pressesDuringComposition.delete(textarea);
       if (cancelled) return;
       if (helper.isComposing && sourceFocus !== undefined && sourceFocus >= 0) {
         const sourceFocusAtStart = sourceFocus;
@@ -175,6 +265,9 @@ export class TerminalInputAdapter implements IDisposable {
       finalize.call(helper, waitForPropagation);
     };
     this.discardComposition = () => {
+      pendingEnd?.abort();
+      composingInputs.delete(textarea);
+      pressesDuringComposition.delete(textarea);
       sourceFocus = undefined;
       confirmationRequested = false;
       clearConfirmationText();
@@ -182,10 +275,14 @@ export class TerminalInputAdapter implements IDisposable {
     };
     element.addEventListener("keydown", onKey, true);
     element.addEventListener("input", onInput, true);
+    element.addEventListener("compositionstart", onStart, true);
+    element.addEventListener("compositionend", onEnd, true);
     this.restoreComposition = () => {
       this.discardComposition?.();
       element.removeEventListener("keydown", onKey, true);
       element.removeEventListener("input", onInput, true);
+      element.removeEventListener("compositionstart", onStart, true);
+      element.removeEventListener("compositionend", onEnd, true);
       helper.compositionstart = start;
       helper._finalizeComposition = finalize;
     };

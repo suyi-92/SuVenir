@@ -1,3 +1,4 @@
+import { fileMore, fileRow } from "./sftp-explorer-fixture";
 import { expect, test, type Page } from "@playwright/test";
 import { chooseApplicationAction, emitSsh, installSshMock, sshCalls } from "./ssh-fixture";
 
@@ -33,11 +34,11 @@ async function open(page: Page, raw: string, autoRecover = false, securityContex
   await page.evaluate(host => localStorage.setItem("suterm.hosts.v1", JSON.stringify([host])), host);
   await page.reload();
   if (autoRecover) await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
-  await chooseApplicationAction(page, "SFTP 文件管理");
-  const files = page.getByRole("complementary", { name: "SFTP 文件管理", exact: true });
+  await chooseApplicationAction(page, "文件");
+  const files = page.getByRole("complementary", { name: "文件", exact: true });
   await files.getByRole("combobox", { name: "文件主机", exact: true }).click();
   await page.getByRole("option", { name: host.name, exact: true }).click();
-  await files.getByRole("button", { name: "连接文件服务", exact: true }).click();
+  await files.getByRole("button", { name: "连接", exact: true }).click();
   const jobId = (await sshCalls(page, "tool_start")).at(-1)!.args.request.jobId;
   if (securityContext) await emitSsh(page, jobId, { type: "transport", transportId: "editor-transport-a", epoch: "editor-epoch-a", channelId: 1, pid: 12345, securityContext, effectiveConfig: { hostname: ["192.0.2.44"], user: ["tester"], port: ["22"] } });
   await emitSsh(page, jobId, { type: "sftp", sequence: 10, event: { type: "ready", path: "/remote", hardlink: true, posixRename: true } });
@@ -45,10 +46,10 @@ async function open(page: Page, raw: string, autoRecover = false, securityContex
   const action = (await sshCalls(page, "sftp_action")).filter(call => call.args.action.type === "list").at(-1)!.args.action;
   await emitSsh(page, jobId, { type: "sftp", sequence: 11, event: { type: "directory", requestId: action.requestId, path: "/remote", entries: [{ name: "编辑.txt", kind: "file", size: raw.length, modified: 1_700_000_000, permissions: 0o6751 }], more: false, append: false } });
   if (autoRecover) {
+    await fileMore(page,"连接选项");
     await files.getByRole("checkbox", { name: `${host.name} · SFTP断线后自动重连（仅本次运行）`, exact: true }).check();
   }
-  await files.getByRole("checkbox", { name: "选择 编辑.txt", exact: true }).check();
-  await files.getByRole("button", { name: "内置文本编辑", exact: true }).click();
+  await fileRow(page,"编辑.txt").dblclick();
   const editor = page.getByRole("dialog", { name: "内置文本编辑", exact: true });
   await expect(editor.getByRole("textbox", { name: "文件内容", exact: true })).toBeEnabled();
   return editor;
@@ -184,9 +185,9 @@ test("local plan cleanup works offline and retries persisted cleanup intent afte
   await page.goto("/");
   for (const attempt of [0, 1]) {
     if (attempt) await page.reload();
-    await chooseApplicationAction(page, "SFTP 文件管理");
-    const files = page.getByRole("complementary", { name: "SFTP 文件管理", exact: true });
-    await files.getByRole("button", { name: "本地维护计划", exact: true }).click();
+    await chooseApplicationAction(page, "文件");
+    const files = page.getByRole("complementary", { name: "文件", exact: true });
+    await fileMore(page, "本地维护计划");
     await files.getByRole("button", { name: /已移除原主机.*offline-plan/u }).click();
     const plan = page.getByRole("dialog", { name: "递归删除完整计划", exact: true });
     await expect(plan).toContainText("已移除原主机");
@@ -211,9 +212,9 @@ test("mirror target extras have a separate exact preview without a connection", 
       return await previous(command, args);
     };
   });
-  await page.goto("/"); await chooseApplicationAction(page, "SFTP 文件管理");
-  const files = page.getByRole("complementary", { name: "SFTP 文件管理", exact: true });
-  await files.getByRole("button", { name: "本地维护计划", exact: true }).click();
+  await page.goto("/"); await chooseApplicationAction(page, "文件");
+  const files = page.getByRole("complementary", { name: "文件", exact: true });
+  await fileMore(page, "本地维护计划");
   await files.getByRole("button", { name: /mirror-plan/u }).click();
   const plan = page.getByRole("dialog", { name: "单向镜像完整计划", exact: true });
   await plan.getByRole("button", { name: "单独查看目标多余项清单", exact: true }).click();

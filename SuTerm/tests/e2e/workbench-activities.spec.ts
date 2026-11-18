@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { chooseApplicationAction, chooseHostRowAction, chooseTerminalAction, installSshMock, openBackground, outputSsh, setConnectionPanelOpen, sshCalls } from "./ssh-fixture";
+import { chooseApplicationAction, chooseTerminalAction, installSshMock, openTasks, outputSsh, setConnectionPanelOpen, sshCalls } from "./ssh-fixture";
 
 test("a host row menu accepts pointer clicks beside a wide tool at minimum size", async ({ page }) => {
   await page.setViewportSize({ width: 920, height: 620 });
@@ -7,13 +7,20 @@ test("a host row menu accepts pointer clicks beside a wide tool at minimum size"
   await page.goto("/");
   const rail = page.getByRole("navigation", { name: "活动栏" });
   await setConnectionPanelOpen(page, false);
-  await rail.getByRole("button", { name: "SFTP 文件管理" }).click();
-  const files = page.getByRole("complementary", { name: "SFTP 文件管理" });
+  await rail.getByRole("button", { name: "文件" }).click();
+  const files = page.getByRole("complementary", { name: "文件" });
   await expect(files).toBeVisible();
   await setConnectionPanelOpen(page, true);
   const row = page.getByRole("complementary", { name: "连接面板" }).getByRole("article", { name: "row-target" });
-  await row.getByRole("button", { name: "row-target 操作" }).click();
-  await page.getByRole("menuitem", { name: "SFTP 文件管理" }).click();
+  const button = row.getByRole("button");
+  await button.click({button:"right"});
+  await expect(page.getByRole("menuitem")).toHaveText(["编辑主机","移除主机"]);
+  await page.keyboard.press("Escape");
+  await button.press("Enter");
+  await button.press("Shift+F10");
+  await expect(page.getByRole("menuitem", {name:"另开会话"})).toBeVisible();
+  await page.keyboard.press("Escape");
+  await rail.getByRole("button",{name:"文件",exact:true}).click();
   await expect(files.getByRole("combobox", { name: "文件主机" })).toContainText("row-target");
   expect(await sshCalls(page, "tool_start")).toHaveLength(0);
 });
@@ -42,7 +49,7 @@ test("forty hosts share a keyboard-accessible sidebar with background jobs and k
   await expect(duplicates.last()).toContainText("198.51.100.2");
   await duplicates.last().getByRole("button", { name: "打开 同名节点 终端" }).press("Enter");
   expect((await sshCalls(page, "ssh_connect"))[0].args.host.id).toBe("saved-1");
-  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await chooseTerminalAction(page,"左右分屏");
   const panes = page.locator(".session-pane:visible");
   await expect(panes).toHaveCount(2);
   const paneIds = () => panes.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-pane-session-id")));
@@ -54,39 +61,22 @@ test("forty hosts share a keyboard-accessible sidebar with background jobs and k
   await expect(currentPane).toHaveAttribute("data-pane-session-id", primaryId!);
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(2);
 
-  await openBackground(page);
+  await expect(rail.getByRole("button", {name:"任务",exact:true})).toHaveCount(0);
+  await rail.getByRole("button",{name:"文件",exact:true}).click();
   await expect(hosts).toBeHidden();
-  await outputSsh(page, calls[0].args.sessionId, "\r\nSTILL_RUNNING\r\n");
+  await outputSsh(page,calls[0].args.sessionId,"\r\nSTILL_RUNNING\r\n");
   await expect(panes.first().locator(".xterm-rows")).toContainText("STILL_RUNNING");
-  await rail.getByRole("button", { name: "后台", exact: true }).press("Enter");
-  await expect(page.locator("#background-panel")).toBeHidden();
-  await rail.getByRole("button", { name: "主机", exact: true }).click();
+  await setConnectionPanelOpen(page,true);
   expect(await paneIds()).toEqual(original);
-  expect(await sshCalls(page, "ssh_disconnect")).toHaveLength(0);
-
-  const config = hosts.getByRole("article", { name: "config-0", exact: true });
-  const menu = config.getByRole("button", { name: "config-0 操作", exact: true });
-  await menu.press("Enter");
-  await page.getByRole("menuitem", { name: "主机详情" }).press("Enter");
-  const details = page.getByRole("dialog", { name: "主机详情" });
-  await expect(details).toContainText("C:/demo/key");
-  await details.press("Escape");
-  await expect(menu).toBeFocused();
-  await menu.press("Enter");
-  await page.getByRole("menuitem", { name: "保存到本机" }).press("Enter");
-  const edit = page.getByRole("dialog", { name: "保存 config 主机" });
-  await edit.getByLabel("连接名称").fill("保存的节点");
-  await edit.getByRole("button", { name: "保存连接" }).click();
-  await expect(hosts.getByRole("article")).toHaveCount(40);
-  await expect(hosts.getByRole("article", { name: "保存的节点" })).toBeVisible();
-  await duplicates.first().getByRole("button", { name: "同名节点 操作" }).press("Enter");
-  await page.getByRole("menuitem", { name: "工具连接检查" }).press("Enter");
-  const check = page.getByRole("dialog", { name: "工具连接检查", exact: true });
-  await check.getByRole("button", { name: "开始检查", exact: true }).click();
-  const jobs = await sshCalls(page, "tool_start");
-  expect(jobs).toHaveLength(1);
-  expect(jobs[0].args.request.host.id).toBe("saved-0");
-  const background = await openBackground(page);
+  expect(await sshCalls(page,"ssh_disconnect")).toHaveLength(0);
+  const entry = duplicates.first().getByRole("button");
+  await entry.press("Shift+F10");
+  await page.getByRole("menuitem",{name:"编辑主机"}).press("Enter");
+  await page.getByRole("dialog").getByRole("button",{name:"主机诊断",exact:true}).click();
+  const check=page.getByRole("dialog",{name:"主机诊断",exact:true});
+  await check.getByRole("button",{name:"开始检查"}).click();
+  expect((await sshCalls(page,"tool_start"))[0].args.request.host.id).toBe("saved-0");
+  const background = await openTasks(page);
   await background.getByRole("button", { name: "打开并管理 工具连接检查 · 同名节点" }).press("Enter");
   expect(await sshCalls(page, "tool_start")).toHaveLength(1);
   expect(await sshCalls(page, "tool_cancel")).toHaveLength(0);
@@ -111,7 +101,9 @@ test("matching host names expose different accounts and groups on row actions", 
     await expect(page.getByRole("tooltip", { name: `网关 · ${label}`, exact: true })).toBeVisible();
     await page.mouse.move(500, 120, { steps: 8 });
     await expect(page.getByRole("tooltip")).toHaveCount(0);
-    await expect(rows.nth(index).getByRole("button", { name: `网关 操作 · ${label}`, exact: true })).toHaveCount(1);
+    await open.press("Shift+F10");
+    await expect(page.getByRole("menu", {name:"网关 操作"})).toBeVisible();
+    await page.keyboard.press("Escape");
   }
   await rows.nth(1).getByRole("button", { name: `打开 网关 终端 · ${labels[1]}`, exact: true }).press("Enter");
   expect((await sshCalls(page, "ssh_connect"))[0].args.host.id).toBe("same-endpoint-1");
@@ -171,13 +163,17 @@ test("a new workbench run keeps a saved forwarding policy and resets the SFTP co
   }, host);
   await page.reload();
 
-  const files = page.getByRole("complementary", { name: "SFTP 文件管理", exact: true });
+  const files = page.getByRole("complementary", { name: "文件", exact: true });
   const reconnectFile = files.getByRole("checkbox", { name: `${host.name} · SFTP断线后自动重连（仅本次运行）`, exact: true });
-  await chooseHostRowAction(page, host.name, "SFTP 文件管理");
-  await files.getByRole("button", { name: "连接文件服务", exact: true }).click();
+  await setConnectionPanelOpen(page,true);
+  await page.getByRole("article",{name:host.name}).getByRole("button").click();
+  await chooseApplicationAction(page,"文件");
+  await files.getByRole("button", { name: "连接", exact: true }).click();
+  await files.getByRole("button",{name:"更多文件操作"}).click();
+  await page.getByRole("menuitem",{name:"连接选项"}).click();
   await reconnectFile.check();
   await expect(reconnectFile).toBeChecked();
-  await files.getByRole("button", { name: "收起SFTP 文件管理侧栏" }).click();
+  await files.getByRole("button", { name: "收起文件侧栏" }).click();
 
   const forward = page.getByRole("complementary", { name: "端口转发", exact: true });
   const rule = forward.getByRole("region", { name: "服务端口 转发规则", exact: true });
@@ -193,11 +189,15 @@ test("a new workbench run keeps a saved forwarding policy and resets the SFTP co
   await rule.getByRole("button", { name: "编辑规则" }).click();
   await expect(reconnectForward).toBeChecked();
   await forward.getByRole("button", { name: "收起端口转发侧栏" }).click();
-  await chooseHostRowAction(page, host.name, "SFTP 文件管理");
-  const connect = files.getByRole("button", { name: "连接文件服务", exact: true });
+  await setConnectionPanelOpen(page,true);
+  await page.getByRole("article",{name:host.name}).getByRole("button").click();
+  await chooseApplicationAction(page,"文件");
+  const connect = files.getByRole("button", { name: "连接", exact: true });
   await expect(connect).toBeEnabled();
   expect(await sshCalls(page, "tool_start")).toHaveLength(0);
   await connect.click();
+  await files.getByRole("button",{name:"更多文件操作"}).click();
+  await page.getByRole("menuitem",{name:"连接选项"}).click();
   await expect(reconnectFile).toBeVisible();
   await expect(reconnectFile).not.toBeChecked();
   const jobs = await sshCalls(page, "tool_start");
@@ -226,31 +226,35 @@ test("split panes and two background SFTP jobs retain their targets across match
     await outputSsh(page, session.args.sessionId, `\r\nHOST-${hosts[index].address}\r\n`);
   }
 
-  const files = page.getByRole("complementary", { name: "SFTP 文件管理", exact: true });
+  const files = page.getByRole("complementary", { name: "文件", exact: true });
   const target = files.getByRole("combobox", { name: "文件主机", exact: true });
   const reconnect = files.getByRole("checkbox", { name: /SFTP断线后自动重连/ });
   for (const [index, host] of hosts.entries()) {
     const pane = panes.filter({ hasText: `HOST-${host.address}` });
     await pane.locator("textarea.xterm-helper-textarea").focus();
-    await chooseTerminalAction(page, "SFTP 文件管理");
+    await chooseTerminalAction(page, "文件");
     await expect(target).toContainText(host.address);
-    await files.getByRole("button", { name: "连接文件服务", exact: true }).click();
+    await files.getByRole("button", { name: "连接", exact: true }).click();
+    await files.getByRole("button",{name:"更多文件操作"}).click();
+    await page.getByRole("menuitem",{name:"连接选项"}).click();
     if (index === 0) await reconnect.check();
-    await files.getByRole("button", { name: "收起SFTP 文件管理侧栏" }).click();
+    await files.getByRole("button", { name: "收起文件侧栏" }).click();
   }
 
   const jobs = await sshCalls(page, "tool_start");
   expect(jobs.map(call => call.args.request.host.id)).toEqual(hosts.map(host => host.id));
   expect(jobs[0].args.request.jobId).not.toBe(jobs[1].args.request.jobId);
-  const background = await openBackground(page);
+  const background = await openTasks(page);
   await expect(background).toContainText("2 项活动工具");
   const records = background.getByRole("listitem", { name: "SFTP · 生产网关", exact: true });
   await expect(records).toHaveCount(2);
   for (const [index, host] of hosts.entries()) {
     await records.filter({ hasText: host.address }).getByRole("button", { name: "打开并管理 SFTP · 生产网关" }).press("Enter");
     await expect(target).toContainText(host.address);
+    await files.getByRole("button",{name:"更多文件操作"}).click();
+    await page.getByRole("menuitem",{name:"连接选项"}).click();
     await expect(reconnect).toBeChecked({ checked: index === 0 });
-    await files.getByRole("button", { name: "收起SFTP 文件管理侧栏" }).click();
+    await files.getByRole("button", { name: "收起文件侧栏" }).click();
     const sessionId = sessions[index].args.sessionId;
     await outputSsh(page, sessionId, `\r\nOUTPUT-${index}\r\n`);
     await expect(panes.filter({ hasText: `HOST-${host.address}` }).locator(".xterm-rows")).toContainText(`OUTPUT-${index}`);
@@ -266,7 +270,7 @@ test("each activity toggles its complete tool in the same sidebar and returns fo
   await page.reload();
   const rail = page.getByRole("navigation", { name: "活动栏" });
   const targets = [
-    { title: "SFTP 文件管理", action: "传输队列" },
+    { title: "文件", action: "更多文件操作" },
     { title: "Linux 主机监控", action: "开始监控" },
     { title: "端口转发", action: "新增转发规则" },
   ];
@@ -299,4 +303,70 @@ test("each activity toggles its complete tool in the same sidebar and returns fo
   }
   expect(await sshCalls(page, "tool_start")).toHaveLength(0);
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
+});
+
+for (const scale of [1, 1.5]) {
+  test.describe(`workbench menu access at ${scale * 100}%`, () => {
+    test.use({ deviceScaleFactor: scale });
+    for (const theme of ["dark", "light"]) test(`inactive tab keyboard menu, commands and idle homepage in ${theme}`, async ({page}, testInfo) => {
+      await page.setViewportSize(scale === 1.5 ? {width:920,height:620} : {width:1280,height:880});
+      await installSshMock(page,true,["build-01","build-02"].map((alias,i) => ({alias,address:`192.0.2.${i+1}`,port:22,user:"fixture"})));
+      await page.addInitScript(theme => {
+        localStorage.setItem("suterm.design.v3","1");
+        localStorage.setItem("mono-theme",theme);
+        localStorage.setItem("suterm.sidebar.v1","background");
+      },theme);
+      await page.goto("/");
+      const home=page.getByRole("region",{name:"主机首页"});
+      await expect(home.getByRole("button",{name:"浏览全部主机"})).toHaveCount(0);
+      await expect(home.getByLabel("主机数量")).toHaveCount(0);
+      await expect(page.getByRole("button",{name:"任务",exact:true})).toHaveCount(0);
+      const firstHost=page.getByRole("article",{name:"build-01"}).getByRole("button");
+      await page.screenshot({path:testInfo.outputPath("idle.png")});
+      await firstHost.press("Shift+F10");
+      await expect(page.getByRole("menuitem")).toHaveText(["编辑主机","移除主机"]);
+      await page.screenshot({path:testInfo.outputPath("host-menu.png")});
+      await page.keyboard.press("Escape");
+      await firstHost.press("Enter");
+      await page.getByRole("article",{name:"build-02"}).getByRole("button").click();
+      const firstTab=page.getByRole("button",{name:"切换到 build-01 会话 1",exact:true});
+      await expect(firstTab).toHaveAttribute("aria-pressed","false");
+      const top = page.locator(".workspace-topbar");
+      await expect(top.getByRole("button",{name:/命令片段|上下分屏|左右分屏|更多终端操作/})).toHaveCount(0);
+      await page.screenshot({path:testInfo.outputPath("terminal-tabs.png")});
+      await firstTab.press("Shift+F10");
+      await expect(page.getByRole("menuitem")).toHaveText(["另开会话","左右分屏","上下分屏","重连","终端命令","关闭标签"]);
+      await page.getByRole("menuitem",{name:"终端命令"}).press("Enter");
+      const search=page.getByRole("combobox",{name:"搜索终端命令"});
+      await expect(search).toBeFocused();
+      await search.fill("字号");
+      await expect(page.getByRole("option",{name:"增大终端字号"})).toBeVisible();
+      await search.fill("连接信息");
+      await search.press("Enter");
+      await expect(page.getByRole("dialog",{name:"连接信息"})).toContainText("build-01");
+    });
+  });
+}
+
+test("Ctrl+Shift+T selects a host without duplicating a connection, and host encoding opens the selected editor", async ({page}) => {
+  const hosts = ["one","two"].map((id,i) => ({id,name:id,address:`192.0.2.${i+10}`,user:"qa",port:22,group:"test",note:""}));
+  await installSshMock(page);
+  await page.addInitScript(hosts => localStorage.setItem("suterm.hosts.v1",JSON.stringify(hosts)), hosts);
+  await page.goto("/");
+  await page.getByRole("article",{name:"one"}).getByRole("button").click();
+  await setConnectionPanelOpen(page,false);
+  const input = page.locator('.session-pane[data-primary="true"] textarea.xterm-helper-textarea');
+  await input.press("Control+Shift+t");
+  const search = page.getByRole("searchbox",{name:"搜索主机"});
+  await expect(search).toBeFocused();
+  expect(await sshCalls(page,"ssh_connect")).toHaveLength(1);
+  await search.fill("two");
+  await page.getByRole("article",{name:"two"}).getByRole("button").press("Enter");
+  expect((await sshCalls(page,"ssh_connect")).map(call => call.args.host.id)).toEqual(["one","two"]);
+  await chooseTerminalAction(page,"当前终端编码");
+  const workflow = page.getByRole("dialog",{name:"终端工具"});
+  await workflow.getByRole("button",{name:"设置此主机的默认编码"}).click();
+  const editor = page.getByRole("dialog",{name:"编辑主机"});
+  await expect(editor.getByRole("combobox",{name:"主机默认编码"})).toBeVisible();
+  await expect(editor.getByRole("textbox",{name:"连接名称"})).toHaveValue("two");
 });

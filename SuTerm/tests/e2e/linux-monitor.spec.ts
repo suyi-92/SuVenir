@@ -280,8 +280,8 @@ test("missing frames become stale and stop with a manual retry while checks keep
 test("shared authentication queues monitor and check prompts and closing checks preserves the monitor", async ({ page }) => {
   await seed(page);
   const monitor = await start(page);
-  await chooseApplicationAction(page, "工具连接检查");
-  const checkDialog = page.getByRole("dialog", { name: "工具连接检查", exact: true });
+  await chooseApplicationAction(page, "主机诊断");
+  const checkDialog = page.getByRole("dialog", { name: "主机诊断", exact: true });
   await checkDialog.getByRole("combobox", { name: "检查主机", exact: true }).click();
   await page.getByRole("option", { name: other.name, exact: true }).click();
   await checkDialog.getByRole("button", { name: "开始检查", exact: true }).click();

@@ -89,14 +89,14 @@ struct SecuritySource { path: std::path::PathBuf, digest: String, config: bool }
 #[derive(Debug)]
 struct ConnectionSources { config: Option<std::path::PathBuf>, known_hosts: Option<std::path::PathBuf> }
 impl ConnectionSources {
-    fn resolve(files: Option<&crate::tool_jobs::ConnectionFiles>) -> Self {
+    fn resolve(files: Option<&crate::tool_jobs::ConnectionFiles>) -> Result<Self,String> {
         if let Some(files) = files {
-            return Self { config: Some(files.config.clone()), known_hosts: files.known_hosts.clone() };
+            return Ok(Self { config: Some(files.config.clone()), known_hosts: files.known_hosts.clone() });
         }
-        Self {
-            config: std::env::var_os("SUTERM_SSH_CONFIG").filter(|path| !path.is_empty()).map(Into::into),
+        Ok(Self {
+            config: ssh::selected_config_file()?,
             known_hosts: std::env::var_os("SUTERM_SSH_KNOWN_HOSTS").filter(|path| !path.is_empty()).map(Into::into),
-        }
+        })
     }
 }
 struct Prompt { id: String, text: String, response: Option<String> }
@@ -125,6 +125,8 @@ struct Transport {
     next_channel: AtomicU32,
     diagnostics: Mutex<Vec<u8>>,
     security_sources: Mutex<Vec<SecuritySource>>,
+    // Populated only for a statically understood default configuration.
+    scoped_revision: Option<String>,
     effective_config: Mutex<std::collections::BTreeMap<String, Vec<String>>>,
     proxy_configs: Mutex<Vec<String>>,
     _directory: tempfile::TempDir,
@@ -208,7 +210,10 @@ impl Transport {
         let Ok(proxies) = self.proxy_configs.lock() else { return String::new(); };
         let mut proxies: Vec<_> = proxies.iter().collect();
         proxies.sort();
-        let mut values: Vec<_> = sources.iter().map(|s| format!("{}|{}|{}", s.path.display(), s.digest, s.config)).collect();
+        let mut values: Vec<_> = sources.iter().map(|s| {
+            let version = if s.config { self.scoped_revision.as_ref().unwrap_or(&s.digest) } else { &s.digest };
+            format!("{}|{}|{}", s.path.display(), version, s.config)
+        }).collect();
         values.sort();
         let mut hash = Sha256::new();
         hash.update(b"broker-v3\0");
@@ -429,10 +434,9 @@ fn source_digest(path: &std::path::Path, config: bool) -> Result<String, String>
 fn acquire(host: &SshHost, common_key: Option<&str>, revision: Option<&str>, files: Option<&crate::tool_jobs::ConnectionFiles>) -> Result<Arc<Transport>, String> {
     use sha2::{Digest, Sha256};
     let identity = ssh::identity_path(host, common_key)?;
-    if identity.is_none() { ssh::check_config_revision(revision)?; }
-    let config_revision = ssh::config_current_revision()?;
+    let config_revision = if identity.is_some() { String::from("explicit-key") } else { ssh::checked_config_revision(host, revision)? };
     let key_meta = identity.as_ref().map(|path| source_digest(path, false)).transpose()?;
-    let sources = ConnectionSources::resolve(files);
+    let sources = ConnectionSources::resolve(files)?;
     let generation = GENERATIONS.get_or_init(Default::default).lock().map_err(|_| "SSH 连接代际状态不可用")?
         .get(host.id.as_deref().unwrap_or_default()).cloned();
     let raw_key = format!("broker-v3|{}|{:?}|{:?}|{}|{:?}|{:?}|{:?}|{:?}", serde_json::to_string(host).map_err(|e| e.to_string())?, identity, key_meta, config_revision, generation, std::env::var_os("SSH_AUTH_SOCK"), std::env::var_os("SSH_AGENT_PID"), sources);
@@ -449,12 +453,13 @@ fn acquire(host: &SshHost, common_key: Option<&str>, revision: Option<&str>, fil
         }
     }
     if pool.len() >= MAX_TRANSPORTS { return Err("已达到 16 条 SSH 物理连接上限".into()); }
-    let transport = spawn_transport(host, identity.as_deref(), &sources)?;
+    let transport = spawn_transport(host, identity.as_deref(), &sources,
+        (sources.config.is_none() && config_revision.starts_with("host-")).then_some(config_revision))?;
     pool.insert(format!("{key}-{}", transport.epoch), Arc::downgrade(&transport));
     Ok(transport)
 }
 
-fn spawn_transport(host: &SshHost, identity: Option<&std::path::Path>, connection_sources: &ConnectionSources) -> Result<Arc<Transport>, String> {
+fn spawn_transport(host: &SshHost, identity: Option<&std::path::Path>, connection_sources: &ConnectionSources, scoped_revision: Option<String>) -> Result<Arc<Transport>, String> {
     let directory = tempfile::Builder::new().prefix("suterm-transport-").tempdir().map_err(|e| e.to_string())?;
     let binary = ssh::engine::prepare(directory.path())?;
     let epoch = crate::tool_jobs::process::capability().map_err(|e| e.to_string())?;
@@ -498,7 +503,7 @@ fn spawn_transport(host: &SshHost, identity: Option<&std::path::Path>, connectio
     let transport = Arc::new(Transport {
         id: epoch[..24].into(), epoch, capability, source_capability, source_state: Mutex::new(SourceState::default()), target: host.ssh_alias.clone().unwrap_or_else(|| format!("{}@{}:{}", host.user, host.address, host.port)), endpoint,
         process: Mutex::new(Some(process)), pid, controller: Mutex::new(Controller { writer: Some(controller.reader().map_err(|e| e.to_string())?), sequence: 0 }),
-        users: Mutex::new(HashMap::new()), prompt: Mutex::new(None), prompt_ready: Condvar::new(), alive: AtomicBool::new(true), closing: AtomicBool::new(false), connected: AtomicBool::new(false), authenticated: AtomicBool::new(false), suspect_since: Mutex::new(None), next_channel: AtomicU32::new(1), diagnostics: Mutex::new(Vec::new()), effective_config: Mutex::new(Default::default()), proxy_configs: Mutex::new(Vec::new()), security_sources: Mutex::new(Vec::new()), _directory: directory,
+        users: Mutex::new(HashMap::new()), prompt: Mutex::new(None), prompt_ready: Condvar::new(), alive: AtomicBool::new(true), closing: AtomicBool::new(false), connected: AtomicBool::new(false), authenticated: AtomicBool::new(false), suspect_since: Mutex::new(None), next_channel: AtomicU32::new(1), diagnostics: Mutex::new(Vec::new()), effective_config: Mutex::new(Default::default()), proxy_configs: Mutex::new(Vec::new()), security_sources: Mutex::new(Vec::new()), scoped_revision, _directory: directory,
     });
     let mut startup = TransportStartup(Some(transport.clone()));
     let reader_transport = transport.clone();

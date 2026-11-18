@@ -40,7 +40,7 @@ export function readSidebarPreference(read = () => localStorage.getItem(sidebarP
   try {
     const value = read();
     if (value === "closed") return null;
-    if (value === "hosts" || value === "background") return value;
+    if (value === "hosts" || value === "background") return "hosts";
   } catch { /* Storage can be unavailable during startup. */ }
   return undefined;
 }

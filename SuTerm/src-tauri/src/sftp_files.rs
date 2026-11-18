@@ -1057,7 +1057,7 @@ struct Actor<'a> {
     job: &'a Arc<Job>,
     control: Arc<Control>,
     protocol: Protocol<File, File>,
-    listing: Option<Listing>,
+    listings: VecDeque<Listing>,
     queue: VecDeque<Task>,
     history: VecDeque<Task>,
     active: Option<Active>,
@@ -1480,12 +1480,17 @@ impl Actor<'_> {
     }
     fn listing(&mut self, request_id: String, value: String, more: bool) -> Result<(), String> {
         if !more {
-            if let Some(old) = self.listing.take() {
-                self.protocol.close(old.handle)?;
-            }
             let path = self.protocol.realpath(&value)?;
+            if let Some(index) = self.listings.iter().position(|entry| entry.path == path) {
+                self.protocol.close(self.listings.remove(index).unwrap().handle)?;
+            }
+            // An inactive, partially read directory can be reopened explicitly
+            // after eviction. Never continue it with another directory's cursor.
+            if self.listings.len() >= 32 {
+                self.protocol.close(self.listings.pop_front().unwrap().handle)?;
+            }
             let handle = self.protocol.opendir(&path)?;
-            self.listing = Some(Listing {
+            self.listings.push_back(Listing {
                 handle,
                 path,
                 request_id: request_id.clone(),
@@ -1495,13 +1500,26 @@ impl Actor<'_> {
                 idle: 0,
             });
         }
-        let listing = self.listing.as_mut().ok_or("目录已失效，请刷新")?;
-        if more && value != listing.path {
+        let index = self.listings.iter().position(|entry| entry.request_id == request_id)
+            .ok_or("此目录分页已过期，请刷新此目录")?;
+        if more && self.listings[index].path != value {
             return Err("目录分页路径已改变，请刷新".into());
         }
-        if more && request_id != listing.request_id {
-            return Err("此目录分页已过期，请使用最新目录请求".into());
+        let mut listing = self.listings.remove(index).unwrap();
+        match self.read_listing_page(&mut listing, request_id, more) {
+            Ok(true) => {
+                self.listings.push_back(listing);
+                Ok(())
+            }
+            Ok(false) => self.protocol.close(listing.handle),
+            Err(error) => {
+                let _ = self.protocol.close(listing.handle);
+                Err(error)
+            }
         }
+    }
+
+    fn read_listing_page(&mut self, listing: &mut Listing, request_id: String, more: bool) -> Result<bool, String> {
         let mut entries = Vec::new();
         let mut entry_bytes = 0;
         while entries.len() < 256 && listing.seen < protocol::ENTRY_LIMIT {
@@ -1549,7 +1567,7 @@ impl Actor<'_> {
                 append: more,
             },
         );
-        Ok(())
+        Ok(more_entries && listing.seen < protocol::ENTRY_LIMIT)
     }
     fn protects(&self, path: &str) -> bool {
         let touches = |task: &Task| {
@@ -2618,7 +2636,7 @@ pub(crate) fn run(job: &Arc<Job>, input: File, output: File) -> Result<(), Strin
         job,
         control,
         protocol,
-        listing: None,
+        listings: VecDeque::new(),
         queue: VecDeque::new(),
         history: VecDeque::new(),
         active: None,
@@ -3477,7 +3495,7 @@ mod tests {
             job,
             control,
             protocol,
-            listing: None,
+            listings: VecDeque::new(),
             queue: VecDeque::new(),
             history: VecDeque::new(),
             active: None,
@@ -3884,6 +3902,7 @@ mod tests {
             let mut list_failed = false;
             let mut refreshing = false;
             let mut stale_rejected = false;
+            let mut branch_counts = [0; 2];
             let mut observed_backpressure = false;
             let mut retried_download = false;
             let mut download_cleanup_cancelled = false;
@@ -4177,6 +4196,18 @@ mod tests {
                                 }
                             }
                         }
+                        if case.scenario == "checkpoint" && matches!(request_id.as_str(), "left" | "right") {
+                            let index = usize::from(request_id == "right");
+                            assert_eq!(path, format!("/checkpoint/{request_id}"));
+                            assert!(entries.iter().all(|entry| entry.name.starts_with("same-")));
+                            branch_counts[index] += entries.len();
+                            if more {
+                                jobs.sftp_control(&case.job_id).unwrap().action(Action::List {
+                                    request_id, path, more: true,
+                                }).unwrap();
+                            }
+                            continue;
+                        }
                         for entry in entries {
                             assert_ne!(entry.name, ".");
                             assert_ne!(entry.name, "..");
@@ -4190,6 +4221,11 @@ mod tests {
                         {
                             let control = jobs.sftp_control(&case.job_id).unwrap();
                             refreshing = true;
+                            for branch in ["left", "right"] {
+                                control.action(Action::List {
+                                    request_id: branch.into(), path: format!("/checkpoint/{branch}"), more: false,
+                                }).unwrap();
+                            }
                             control
                                 .action(Action::List {
                                     request_id: "refresh".into(),
@@ -4543,6 +4579,7 @@ mod tests {
                     stale_rejected,
                     "same-path stale pagination consumed a refreshed listing"
                 );
+                assert_eq!(branch_counts, [270, 270], "independent directory pages");
             }
             if mutation {
                 assert!(

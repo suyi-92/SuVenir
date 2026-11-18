@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
-import { IconButton } from "@mono-ui/core";
+import { IconButton, type ContextMenuItem } from "@mono-ui/core";
+import { WorkbenchContextMenu } from "./WorkbenchContextMenu";
 import { isSessionActive, type SshStatus } from "./ssh";
 
 interface Tab {
@@ -19,6 +20,8 @@ interface WorkspaceTabsProps {
   buttons: RefObject<Map<string, HTMLButtonElement>>;
   onSelect: (sessionId: string) => void;
   onClose: (tabId: string) => void;
+  onMenuTarget: (sessionId: string) => void;
+  menuItems: (tab: Tab) => ContextMenuItem[];
   draggedTabId: string | null;
   onDragStart: (event: PointerEvent<HTMLButtonElement>, tabId: string, onTap: () => void) => void;
   onReorder: (sourceId: string, targetId: string, placement: "before" | "after") => void;
@@ -26,7 +29,7 @@ interface WorkspaceTabsProps {
   newSessionAction?: ReactNode;
 }
 
-export function WorkspaceTabs({ tabs, activeTabId, buttons, onSelect, onClose, draggedTabId, onDragStart, onReorder, onFocusTab, newSessionAction }: WorkspaceTabsProps) {
+export function WorkspaceTabs({ tabs, activeTabId, buttons, onSelect, onClose, onMenuTarget, menuItems, draggedTabId, onDragStart, onReorder, onFocusTab, newSessionAction }: WorkspaceTabsProps) {
   const [hoveredCloseId, setHoveredCloseId] = useState<string | null>(null);
   const latest = useRef({ tabs, onSelect });
   latest.current = { tabs, onSelect };
@@ -71,13 +74,14 @@ export function WorkspaceTabs({ tabs, activeTabId, buttons, onSelect, onClose, d
           return (
             <div className="session-tab" data-active={tab.id === activeTabId || undefined} data-dock-tab-id={tab.id}
               data-tab-dragging={tab.id === draggedTabId || undefined} key={tab.id}>
-              <button
+              <WorkbenchContextMenu label={`${tab.name} 标签操作`} items={menuItems(tab)}
+                onOpenChange={open => { if (open) onMenuTarget(tab.sessionId); }} trigger={<button
                 className="session-tab-trigger"
                 type="button"
                 aria-pressed={tab.id === activeTabId}
                 aria-label={`切换到 ${tab.name} 会话 ${tab.number}`}
                 aria-description={`${statusLabel}${tab.count > 1 ? `，${tab.count} 个分屏面板` : ""}`}
-                aria-keyshortcuts="Control+Shift+ArrowLeft Control+Shift+ArrowRight"
+                aria-keyshortcuts="Control+Shift+ArrowLeft Control+Shift+ArrowRight Shift+F10 Alt+F10"
                 ref={node => {
                   if (node) buttons.current.set(tab.id, node);
                   else buttons.current.delete(tab.id);
@@ -93,7 +97,7 @@ export function WorkspaceTabs({ tabs, activeTabId, buttons, onSelect, onClose, d
                   {tab.number > 1 && <small className="session-number">· {tab.number}</small>}
                   {tab.count > 1 && <small className="session-number">+{tab.count - 1}</small>}
                 </span>
-              </button>
+              </button>} />
               <span
                 className="session-tab-close"
                 onMouseEnter={() => setHoveredCloseId(tab.id)}

@@ -39,7 +39,7 @@ export interface ToolSnapshot {
   effectiveConfig?: Record<string, string[]>;
   securityContext?: string;
   id: string;
-  owner: "check" | "monitor" | "forward" | "sftp";
+  owner: "check" | "tmux-verification" | "recovery" | "monitor" | "forward" | "sftp";
   host: Host;
   label?: string;
   status: "starting" | "running" | "cancelling" | "finished";
@@ -194,6 +194,11 @@ export class ToolJobManager {
     this.publish();
   }
 
+  reportRecoveryFailure(id: string, message: string) {
+    const job = this.jobs.get(id);
+    if (job?.snapshot.owner === "recovery") this.update(job, { error: message });
+  }
+
   cancel(id: string): void {
     const job = this.jobs.get(id);
     if (!job || job.snapshot.status === "finished" || job.closed) return;
@@ -261,7 +266,7 @@ export class ToolJobManager {
           if (combined.includes("SUTERM_TOOL_OK"))
             this.update(job, { markerFound: true });
         }
-        if (event.stream === "stderr" || job.snapshot.owner === "check") this.update(
+        if (event.stream === "stderr" || job.snapshot.owner === "check" || job.snapshot.owner === "recovery") this.update(
           job,
           retainToolOutput(job.snapshot, {
             stream: event.stream,

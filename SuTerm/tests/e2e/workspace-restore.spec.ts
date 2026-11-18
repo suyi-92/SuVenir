@@ -42,8 +42,7 @@ async function openHost(page: Page, name = host.name) {
 }
 
 async function openAdditionalSession(page: Page, name: string) {
-  await page.getByRole("button", { name: `${name} 操作`, exact: true }).press("Enter");
-  await page.getByRole("menuitem", { name: "另开终端会话", exact: true }).click();
+  await chooseHostRowAction(page, name, "另开会话");
 }
 
 async function storedWorkspace(page: Page) {
@@ -126,7 +125,8 @@ test("startup stays on the host page when clearing the old layout cannot be save
   const home = page.getByRole("region", { name: "主机首页", exact: true });
   await expect(home).toBeVisible();
   await expect(page.getByRole("button", { name: "主机", exact: true })).toHaveAttribute("aria-expanded", "false");
-  await expect(home.getByLabel("主机数量", { exact: true })).toHaveText("2 台主机");
+  await expect(home.getByLabel("主机数量", { exact: true })).toHaveCount(0);
+  await expect(home.getByRole("button", { name: "浏览全部主机", exact: true })).toBeVisible();
   await expect(home.getByRole("list", { name: "最近连接" }).getByRole("button")).toHaveAccessibleName(`继续连接 ${host.name}，${host.user}@${host.address}:${host.port}`);
   await expect(page.getByText("工作区保存已暂停", { exact: true })).toBeVisible();
   expect(await page.evaluate(key => localStorage.getItem(key), workspaceKey)).toBe(before);
@@ -144,12 +144,12 @@ test("explicit archive reread restores nested layout, ratio, active pane and per
   const firstBackend = (await sshCalls(page, "ssh_connect"))[0].args.sessionId;
   await outputSsh(page, firstBackend, "\r\nOUTPUT_NOT_PERSISTED\r\n");
   await setConnectionPanelOpen(page, false);
-  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await chooseTerminalAction(page, "左右分屏");
   const horizontal = page.getByRole("separator", { name: "左右分屏比例", exact: true });
   await horizontal.focus();
   await horizontal.press("ArrowRight");
   await expect(horizontal).toHaveAttribute("aria-valuenow", "55");
-  await page.getByRole("button", { name: "上下分屏", exact: true }).click();
+  await chooseTerminalAction(page, "上下分屏");
   await expect(page.locator(".terminal-emulator")).toHaveCount(3);
   await terminalShortcut(page, "Control+Equal");
   await terminalShortcut(page, "Control+Equal");
@@ -203,9 +203,8 @@ test("an explicitly reread archive retains a deleted host pane until replacement
   await expect.poll(async () => (await storedWorkspace(page))?.sessions.length).toBe(0);
   await readWorkspaceAfterConflict(page, JSON.stringify(archive));
   await expect(page.locator(".terminal-emulator")).toHaveCount(1);
-  await page.getByRole("button", { name: "更多终端操作", exact: true }).click();
-  await page.getByRole("menuitem", { name: "会话与连接", exact: true }).click();
-  await expect(page.getByRole("menuitem", { name: "更换主机", exact: true })).toBeEnabled();
+  await page.locator('.session-tab-trigger[aria-pressed="true"]').press("Alt+F10");
+  await expect(page.getByRole("option", { name: "更换主机", exact: true })).toBeEnabled();
   await page.keyboard.press("Escape");
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
   await chooseTerminalAction(page, "更换主机");
@@ -227,8 +226,8 @@ test(`a ${saved ? "locally saved" : "discovered"} config alias absent during exp
   await installSshMock(page, true, [config]);
   await page.goto("/");
   if (saved) {
-    await chooseHostRowAction(page, config.alias, "保存到本机");
-    const dialog = page.getByRole("dialog", { name: "保存 config 主机", exact: true });
+    await chooseHostRowAction(page, config.alias, "编辑主机");
+    const dialog = page.getByRole("dialog", { name: "编辑主机", exact: true });
     await dialog.getByRole("button", { name: "保存连接", exact: true }).click();
     await expect(dialog).not.toBeVisible();
   }
@@ -242,9 +241,8 @@ test(`a ${saved ? "locally saved" : "discovered"} config alias absent during exp
   await expect.poll(async () => (await storedWorkspace(next))?.sessions.length).toBe(0);
   await readWorkspaceAfterConflict(next, archive);
   await expect(next.locator(".terminal-emulator")).toHaveCount(1);
-  await next.getByRole("button", { name: "更多终端操作", exact: true }).click();
-  await next.getByRole("menuitem", { name: "会话与连接", exact: true }).click();
-  await expect(next.getByRole("menuitem", { name: "更换主机", exact: true })).toBeEnabled();
+  await next.locator('.session-tab-trigger[aria-pressed="true"]').press("Alt+F10");
+  await expect(next.getByRole("option", { name: "更换主机", exact: true })).toBeEnabled();
   await next.keyboard.press("Escape");
   expect(await sshCalls(next, "ssh_connect")).toHaveLength(0);
   await next.close();
@@ -354,7 +352,7 @@ test("a rejected workspace lock can retry the latest running layout without reco
   expect(await page.evaluate(key => localStorage.getItem(key), workspaceKey)).toBe(before);
 
   await setConnectionPanelOpen(page, false);
-  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await chooseTerminalAction(page, "左右分屏");
   await terminalShortcut(page, "Control+Equal");
   await expect(page.locator(".terminal-emulator")).toHaveCount(2);
   expect(await page.evaluate(key => localStorage.getItem(key), workspaceKey)).toBe(before);
@@ -405,7 +403,7 @@ test("a stale window preserves the newer archive and confirms before replacing i
   await expect(other.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
 
   await setConnectionPanelOpen(page, false);
-  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await chooseTerminalAction(page, "左右分屏");
   await expect.poll(async () => (await storedWorkspace(page))?.sessions.length).toBe(2);
   const newer = await page.evaluate(key => localStorage.getItem(key), workspaceKey);
   await terminalShortcut(other, "Control+Equal");
@@ -508,7 +506,7 @@ test("explicitly reread status fits a minimum-width split and replacement follow
   await seed(page);
   await openHost(page);
   await setConnectionPanelOpen(page, false);
-  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await chooseTerminalAction(page, "左右分屏");
   const divider = page.getByRole("separator", { name: "左右分屏比例", exact: true });
   await divider.focus();
   await divider.press("Home");
@@ -540,9 +538,8 @@ test("explicitly reread status fits a minimum-width split and replacement follow
     expect(reconnectBox.y + reconnectBox.height).toBeLessThanOrEqual(bounds.y + bounds.height + 1);
     await pane.locator("textarea.xterm-helper-textarea").focus();
     await expect(pane).toHaveAttribute("data-primary", "true");
-    await page.getByRole("button", { name: "更多终端操作", exact: true }).click();
-    await page.getByRole("menuitem", { name: "会话与连接", exact: true }).click();
-    await expect(page.getByRole("menuitem", { name: "更换主机", exact: true })).toBeEnabled();
+    await page.locator('.session-tab-trigger[aria-pressed="true"]').press("Alt+F10");
+    await expect(page.getByRole("option", { name: "更换主机", exact: true })).toBeEnabled();
     await page.keyboard.press("Escape");
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -616,7 +613,7 @@ test("explicitly reread maximum session numbers allow new tabs and splits to rem
   await openAdditionalSession(page, host.name);
   await expect.poll(async () => (await storedWorkspace(page))?.workspace.tabs.length).toBe(2);
   await setConnectionPanelOpen(page, false);
-  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await chooseTerminalAction(page, "左右分屏");
   await expect.poll(async () => (await storedWorkspace(page))?.sessions.length).toBe(3);
   const saved = await storedWorkspace(page);
   const split = saved.workspace.tabs[1].root;
