@@ -3349,6 +3349,8 @@ dependencies = [
  "tauri-build",
  "tempfile",
  "tokio",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]

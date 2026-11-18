@@ -316,6 +316,102 @@ test("IME composition keeps terminal shortcuts inactive and commits its text onc
   await expect(search).toBeFocused();
 });
 
+test("reconnecting during IME composition restores terminal shortcuts without an end event", async ({ page }) => {
+  const { pane, backendId } = await openTerminal(page);
+  const input = pane.locator("textarea");
+  await input.focus();
+  await input.dispatchEvent("compositionstart", { bubbles: true });
+  await pane.evaluate(element => {
+    const runtime = (window as OperationsWindow).__operationsRuntimes[element.getAttribute("data-session-id")!];
+    const snapshot = runtime.getSnapshot();
+    runtime.reconnect(snapshot.host, snapshot.commonKeyPath);
+  });
+  await expect.poll(() => activeBackendId(page)).not.toBe(backendId);
+  await expect(input).toBeFocused();
+  await input.press("Control+Shift+f");
+  await expect(page.getByRole("textbox", { name: "搜索终端", exact: true })).toBeFocused();
+});
+
+for (const scenario of [
+  "stale preedit", "unconfirmed update", "stale edit after confirming gesture",
+  "confirmed edit after switch", "confirmed edit before switch",
+] as const) {
+  test(`native terminal IME activation handles ${scenario}`, async ({ page }) => {
+    await page.addInitScript(() => {
+      const host = window as unknown as {
+        activation: number;
+        terminalFocusSnapshots: number[];
+        chrome: { webview?: unknown };
+      };
+      host.activation = 0;
+      host.terminalFocusSnapshots = [];
+      const webview = {
+        hostObjects: { sync: { sutermTerminalFocus: { Snapshot: () => {
+          host.terminalFocusSnapshots.push(host.activation);
+          return host.activation;
+        } } } },
+      };
+      Object.defineProperty(host, "chrome", { configurable: true, value: { ...host.chrome, webview } });
+    });
+    const { pane, backendId } = await openTerminal(page);
+    const input = pane.locator("textarea");
+    await input.focus();
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Input.imeSetComposition", { text: "zhong", selectionStart: 5, selectionEnd: 5 });
+    expect(await page.evaluate(() => (window as unknown as { terminalFocusSnapshots: number[] }).terminalFocusSnapshots)).toEqual([0]);
+
+    const confirmed = scenario.startsWith("confirmed");
+    if (scenario === "confirmed edit before switch") {
+      await page.evaluate(() => {
+        const host = window as unknown as { activation: number };
+        document.addEventListener("compositionend", () => {
+          host.activation = -1;
+        }, { once: true });
+      });
+      await cdp.send("Input.insertText", { text: "中文" });
+    } else if (scenario === "confirmed edit after switch") {
+      await cdp.send("Input.dispatchKeyEvent", {
+        type: "rawKeyDown", key: "Process", code: "Space", windowsVirtualKeyCode: 229, nativeVirtualKeyCode: 32,
+      });
+      await page.evaluate(() => { (window as unknown as { activation: number }).activation = -1; });
+      await cdp.send("Input.insertText", { text: "中文" });
+    } else {
+      if (scenario === "unconfirmed update") {
+        await page.evaluate(() => { (window as unknown as { activation: number }).activation = -1; });
+        await cdp.send("Input.imeSetComposition", { text: "zhongwen", selectionStart: 8, selectionEnd: 8 });
+      } else if (scenario === "stale edit after confirming gesture") {
+        await cdp.send("Input.dispatchKeyEvent", {
+          type: "rawKeyDown", key: "Process", code: "Space", windowsVirtualKeyCode: 229, nativeVirtualKeyCode: 32,
+        });
+        await cdp.send("Input.imeSetComposition", { text: "zhongwen", selectionStart: 8, selectionEnd: 8 });
+        // Drain the browser task queued by the provisional edit before losing the window.
+        await page.evaluate(() => new Promise<void>(resolve => setTimeout(resolve, 0)));
+      }
+      await input.evaluate(element => {
+        const host = window as unknown as { activation: number };
+        // Ending a cancelled native composition can leave its old value visible
+        // through xterm's deferred read. Keep it until the next protocol step.
+        host.activation = 1;
+        element.dispatchEvent(new CompositionEvent("compositionend", { data: element.value, bubbles: true }));
+      });
+      await cdp.send("Input.imeSetComposition", { text: "", selectionStart: 0, selectionEnd: 0 });
+    }
+
+    await expect.poll(async () => {
+      const value = await writes(page, backendId);
+      return value ?? "";
+    }).toBe(confirmed ? "中文" : "");
+    await page.evaluate(() => {
+      const host = window as unknown as { activation: number };
+      host.activation = 1;
+    });
+    await cdp.send("Input.imeSetComposition", { text: "su", selectionStart: 2, selectionEnd: 2 });
+    await cdp.send("Input.insertText", { text: "苏" });
+    await input.press("Enter");
+    await expect.poll(() => writes(page, backendId)).toBe(confirmed ? "中文苏\r" : "苏\r");
+  });
+}
+
 test("IME confirmation and cancellation keys leave terminal search open and focused", async ({ page }) => {
   const { pane, backendId } = await openTerminal(page);
   await outputSsh(page, backendId, "\r\nFIRST_NEEDLE\r\nSECOND_NEEDLE\r\n");

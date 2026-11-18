@@ -547,6 +547,7 @@ export class SessionRuntime {
       const terminal = this.terminal;
       const element = this.element;
       terminal.open(element);
+      this.inputAdapter.bindComposition();
       this.graphics = installTerminalGraphics(terminal, {
         sendRaw: (bytes) => {
           this.send(bytes, "protocol", !!(this.connection?.raw && this.connection.controlMode));
@@ -1050,6 +1051,8 @@ export class SessionRuntime {
     this.fitDeferred = false;
     const connection = this.connection;
     this.connection = null;
+    this.inputAdapter.cancelComposition();
+    this.composing = false;
     this.shellDetach?.();
     this.shellDetach = undefined;
     this.shellSession?.dispose();

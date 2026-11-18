@@ -334,6 +334,7 @@ export class TmuxManagedTerminal {
     const search = new SearchAddon();
     terminal.loadAddon(search);
     terminal.open(element);
+    input.bindComposition();
     let surface: Surface;
     const graphics = installTerminalGraphics(terminal, {
       sendRaw: (bytes) => this.queuePane(surface, bytes),

@@ -18,6 +18,8 @@ mod ssh_shared;
 mod terminal_transfer;
 mod terminal_recording;
 mod terminal_actions;
+#[cfg(windows)]
+mod terminal_ime;
 pub use tool_jobs::askpass_mode as tool_askpass_mode;
 
 use std::sync::{
@@ -108,7 +110,11 @@ pub fn run() {
             let recording_path = std::env::var_os("SUTERM_RECORDING_PATH").map(std::path::PathBuf::from)
                 .map(Ok).unwrap_or_else(|| app.path().app_data_dir().map(|p|p.join("terminal-recordings-v1.sqlite3")).map_err(|e|e.to_string()));
             app.state::<terminal_recording::TerminalRecordings>().configure(recording_path);
-            startup::create_main_window(app.handle())?;
+            let _main = startup::create_main_window(app.handle())?;
+            #[cfg(windows)]
+            if let Err(error) = terminal_ime::install(&_main) {
+                eprintln!("无法读取终端输入法窗口状态：{error}");
+            }
             Ok(())
         })
         .invoke_handler(|invoke: tauri::ipc::Invoke<tauri::Wry>| {

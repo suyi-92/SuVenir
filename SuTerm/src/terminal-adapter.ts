@@ -28,6 +28,28 @@ interface XtermCore {
     triggerBinaryEvent(data: string): void;
   };
   coreMouseService: { triggerMouseEvent(event: unknown): boolean };
+  _compositionHelper?: XtermCompositionHelper;
+}
+
+interface XtermCompositionHelper {
+  isComposing: boolean;
+  _isSendingComposition: boolean;
+  compositionstart(): void;
+  _finalizeComposition(waitForPropagation: boolean): void;
+}
+
+function nativeCompositionFocus(): number | undefined {
+  const webview = (window as Window & {
+    chrome?: {
+      webview?: { hostObjects?: { sync?: { sutermTerminalFocus?: { Snapshot(): number } } } };
+    };
+  }).chrome?.webview;
+  try {
+    const value = webview?.hostObjects?.sync?.sutermTerminalFocus?.Snapshot();
+    return typeof value === "number" && Number.isInteger(value) ? value : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Kept against the pinned xterm 6 implementation. Its public data event drops
@@ -39,6 +61,9 @@ export class TerminalInputAdapter implements IDisposable {
   private readonly mouse: XtermCore["coreMouseService"]["triggerMouseEvent"];
   private current: TerminalInputOrigin | null = null;
   private captured: string[] | null = null;
+  private discardComposition: (() => void) | undefined;
+  private restoreComposition: (() => void) | undefined;
+  private suppressComposition = false;
 
   constructor(private readonly terminal: Terminal) {
     const core = (terminal as unknown as { _core?: XtermCore })._core;
@@ -53,6 +78,7 @@ export class TerminalInputAdapter implements IDisposable {
     this.binary = core.coreService.triggerBinaryEvent;
     this.mouse = core.coreMouseService.triggerMouseEvent;
     core.coreService.triggerDataEvent = (data, userInput) => {
+      if (this.suppressComposition) return;
       if (this.captured) {
         this.captured.push(data);
         return;
@@ -67,6 +93,106 @@ export class TerminalInputAdapter implements IDisposable {
       );
     core.coreMouseService.triggerMouseEvent = (event) =>
       this.run("mouse", () => this.mouse.call(core.coreMouseService, event));
+  }
+
+  bindComposition(): void {
+    const helper = this.core._compositionHelper;
+    const element = this.terminal.element;
+    const textarea = this.terminal.textarea;
+    if (!helper || !element || !textarea || this.restoreComposition) return;
+    const start = helper.compositionstart;
+    const finalize = helper._finalizeComposition;
+    let sourceFocus: number | undefined;
+    let compositionStart = 0;
+    let confirmationRequested = false;
+    let confirmationText: string | null = null;
+    let confirmationExpiry: ReturnType<typeof setTimeout> | undefined;
+    let cancelled = false;
+    const clearConfirmationText = () => {
+      clearTimeout(confirmationExpiry);
+      confirmationExpiry = undefined;
+      confirmationText = null;
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.target !== textarea || !event.isTrusted || !helper.isComposing) return;
+      clearConfirmationText();
+      confirmationRequested =
+        (event.isComposing || event.keyCode === 229) &&
+        !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey &&
+        /^(Space|Enter|NumpadEnter|Digit[0-9])$/u.test(event.code) &&
+        sourceFocus !== undefined && sourceFocus >= 0 && nativeCompositionFocus() === sourceFocus;
+    };
+    const onInput = (event: Event) => {
+      if (event.target !== textarea || !event.isTrusted || !confirmationRequested) return;
+      confirmationRequested = false;
+      const input = event as InputEvent;
+      if (!input.data || (input.inputType !== "insertCompositionText" && input.inputType !== "insertFromComposition")) return;
+      confirmationText = input.data;
+      // Blink delivers the final edit with compositionend in the same task.
+      // A provisional edit must not authorize a later, unrelated end event.
+      confirmationExpiry = setTimeout(clearConfirmationText, 0);
+    };
+    const discard = () => {
+      cancelled = true;
+      confirmationRequested = false;
+      clearConfirmationText();
+      this.suppressComposition = true;
+      try {
+        // The synchronous path performs xterm's cleanup without leaving a
+        // delayed callback that could read a later textarea value.
+        finalize.call(helper, false);
+      } finally {
+        this.suppressComposition = false;
+      }
+    };
+    helper.compositionstart = () => {
+      cancelled = false;
+      sourceFocus = nativeCompositionFocus();
+      compositionStart = textarea.value.length;
+      confirmationRequested = false;
+      clearConfirmationText();
+      start.call(helper);
+    };
+    helper._finalizeComposition = (waitForPropagation) => {
+      if (cancelled) return;
+      if (helper.isComposing && sourceFocus !== undefined && sourceFocus >= 0) {
+        const sourceFocusAtStart = sourceFocus;
+        const focus = nativeCompositionFocus();
+        sourceFocus = undefined;
+        if (focus !== undefined && focus !== sourceFocusAtStart) {
+          // WebView2 can deliver the final edit after the next window is active.
+          // Preserve the exact confirmed edit when the gesture belonged to the source.
+          const confirmed = confirmationText && textarea.value.slice(compositionStart) === confirmationText
+            ? confirmationText
+            : null;
+          discard();
+          if (confirmed) this.core.coreService.triggerDataEvent(confirmed, true);
+          return;
+        }
+      }
+      confirmationRequested = false;
+      clearConfirmationText();
+      finalize.call(helper, waitForPropagation);
+    };
+    this.discardComposition = () => {
+      sourceFocus = undefined;
+      confirmationRequested = false;
+      clearConfirmationText();
+      if (helper.isComposing || helper._isSendingComposition) discard();
+    };
+    element.addEventListener("keydown", onKey, true);
+    element.addEventListener("input", onInput, true);
+    this.restoreComposition = () => {
+      this.discardComposition?.();
+      element.removeEventListener("keydown", onKey, true);
+      element.removeEventListener("input", onInput, true);
+      helper.compositionstart = start;
+      helper._finalizeComposition = finalize;
+    };
+  }
+
+  cancelComposition(): void {
+    this.discardComposition?.();
   }
 
   get origin(): TerminalInputOrigin {
@@ -103,6 +229,9 @@ export class TerminalInputAdapter implements IDisposable {
   }
 
   dispose(): void {
+    this.restoreComposition?.();
+    this.restoreComposition = undefined;
+    this.discardComposition = undefined;
     this.core.coreService.triggerDataEvent = this.data;
     this.core.coreService.triggerBinaryEvent = this.binary;
     this.core.coreMouseService.triggerMouseEvent = this.mouse;
@@ -317,6 +446,7 @@ export class TerminalCommandFolding implements IDisposable {
       });
       this.projection.open(this.projectionHost);
       this.projectionInput = new TerminalInputAdapter(this.projection);
+      this.projectionInput.bindComposition();
       this.projectionEvents.push(
         this.projection.onData((data) => {
           const origin = this.projectionInput!.origin;
