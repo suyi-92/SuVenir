@@ -3,6 +3,7 @@ mod ssh;
 mod startup;
 mod sftp_protocol;
 mod sftp_files;
+mod sftp_drop;
 mod sftp_local;
 mod sftp_journal;
 mod sftp_recovery_read;
@@ -80,6 +81,10 @@ pub fn run() {
     let app = tauri::Builder::default()
         .manage(ssh::SshSessions::default())
         .manage(tool_jobs::ToolJobs::default())
+        .manage(sftp_drop::Drops::default())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::DragDrop(event) = event { sftp_drop::event(window, event); }
+        })
         .manage(native_sftp_window::Broker::default())
         .manage(native_windows::Broker::default())
         .manage(lifecycle::Lifecycle::default())
@@ -92,6 +97,7 @@ pub fn run() {
                 && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
             {
                 webview.state::<lifecycle::Lifecycle>().reset();
+                webview.state::<sftp_drop::Drops>().reset();
                 native_sftp_window::reset_owner(webview.app_handle());
                 native_windows::reset_owner(webview.app_handle());
                 webview.state::<ssh::SshSessions>().reset_page();
@@ -174,6 +180,7 @@ pub fn run() {
             ssh::config_preview::ssh_cancel_config_preview,
             ssh::config_preview::ssh_config_preview_current,
             ssh::ssh_connect,
+            ssh::local_powershell_connect,
             ssh::ssh_write,
             ssh::ssh_resize,
             ssh::ssh_signal,
@@ -233,6 +240,7 @@ pub fn run() {
             sftp_resume::sftp_recoveries,
             sftp_resume::sftp_recovery_abandon,
             sftp_files::sftp_upload,
+            sftp_drop::sftp_claim_drop,
             sftp_files::sftp_download,
             sftp_files::sftp_download_retry,
             sftp_files::tree::sftp_upload_directories,

@@ -4,6 +4,7 @@ import { NativeDialog as Dialog, useNativeWindows } from "./native-windows";
 import { NativeAsyncAction, NativeSftpMaintenanceAction, NativeSftpMaintenanceCancel } from "./native-view-protocol";
 import { SftpTextEditor } from "./SftpTextEditor";
 import { displayRemote, remoteParent, sftpConnected, sftpEditorTarget, type SftpConnection } from "./sftp-files";
+import { sftpEndpointMatches } from "./sftp-target";
 import type { SftpFilesPort } from "./SftpFiles";
 import type { SftpEditorMetadata } from "./sftp-editor-model";
 import { sftpMaintenanceActions, sftpMaintenanceStates, sftpMode, sftpModeBits, sftpModeText, type SftpMaintenancePage, type SftpMaintenanceSummary, type SftpModeResult } from "./sftp-maintenance";
@@ -54,7 +55,7 @@ export function useSftpMaintenance({ manager, connection, ready, blocked, refres
   ]) : "";
   const rebindContextChanged = !!activeDoc && activeDoc.target.securityContext !== currentEditorTarget?.securityContext;
   const rebindContextApproved = rebindApproval === rebindContextKey;
-  const targetMatches = !plan || panel === "permissions" || !!connection && plan.target.hostId === connection.host.id && plan.target.address === connection.host.address && plan.target.port === connection.host.port && plan.target.user === connection.host.user && (plan.target.sshAlias ?? "") === (connection.host.sshAlias ?? "") && ((plan.target.configRevision ?? null) === (connection.configRevision ?? null) || !!plan.target.configRevision && plan.target.configRevision === connection.legacyConfigRevision);
+  const targetMatches = !plan || panel === "permissions" || !!connection && plan.target.hostId === connection.host.id && sftpEndpointMatches(plan.target, connection.host, connection.job?.effectiveConfig) && ((plan.target.configRevision ?? null) === (connection.configRevision ?? null) || !!plan.target.configRevision && plan.target.configRevision === connection.legacyConfigRevision);
   const freshness = !!connection && sftpConnected(connection) && boundJobId === currentJobId && targetMatches;
   useEffect(() => {
     setMirrorPath("");

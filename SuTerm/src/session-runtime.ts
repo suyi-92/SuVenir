@@ -3,9 +3,11 @@ import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import type { Host } from "./hosts";
+import type { SessionSource } from "./session-source";
 import {
   ackSsh,
   connectSsh,
+  startLocalPowerShell,
   disconnectSsh,
   resizeSsh,
   sendSshSignal,
@@ -84,6 +86,7 @@ export type TerminalTransferPicker = <T>(
 
 export interface SessionSnapshot {
   sessionId: string;
+  source: SessionSource;
   host: Host;
   status: SshStatus;
   message: string;
@@ -106,6 +109,7 @@ export interface SessionSnapshot {
   channelId?: string;
   encoding: TerminalEncoding;
   shellKind?: ShellKind;
+  shellVersion?: string;
   shellHookInstalled?: boolean;
   shellIntegration?: ShellIntegrationSnapshot;
   commandBlocks: TerminalCommandBlock[];
@@ -255,18 +259,20 @@ export class SessionRuntime {
       expectedConfigRevision?: string;
     },
     private readonly history?: CommandHistoryStore,
+    source: SessionSource = "saved-ssh",
   ) {
     this.defaultFontSize = defaultFontSize;
     this.interfaceTheme = interfaceTheme;
     this.snapshot = {
       sessionId,
+      source,
       host: { ...host },
       commonKeyPath,
       status: "disconnected",
       message: "工作区已恢复，点击重新连接。",
       enabled: false,
       attempt: -1,
-      encoding: this.readEncoding(host.id),
+      encoding: source === "saved-ssh" ? this.readEncoding(host.id) : "utf-8",
       commandBlocks: [],
       ...settings,
       colorScheme: settings.colorScheme ?? "follow",
@@ -537,10 +543,18 @@ export class SessionRuntime {
   }
 
   updateRestoredHost(host: Host): void {
-    if (this.disposed || this.snapshot.enabled || this.snapshot.attempt >= 0)
+    if (this.disposed || this.snapshot.source !== "saved-ssh" || this.snapshot.enabled || this.snapshot.attempt >= 0)
       return;
     if (JSON.stringify(this.snapshot.host) === JSON.stringify(host)) return;
     this.update({ host: { ...host } });
+    this.updateLabel();
+  }
+
+  adoptSavedHost(host: Host): void {
+    if (this.snapshot.source !== "temporary-ssh" || this.snapshot.host.id !== host.id) return;
+    // Authentication and transport details describe the running attempt. Only
+    // adopt the saved display metadata until an explicit reconnect loads it.
+    this.update({ source: "saved-ssh", host: { ...this.snapshot.host, name: host.name, group: host.group, note: host.note } });
     this.updateLabel();
   }
 
@@ -783,7 +797,8 @@ export class SessionRuntime {
       epoch: undefined,
       channelId: undefined,
       shellIntegration: undefined,
-      shellKind: undefined,
+      shellKind: this.snapshot.source === "local-powershell" ? "powershell" : undefined,
+      shellVersion: undefined,
       terminalIssue: undefined,
       tmux: undefined,
       managedSession: managedSession
@@ -812,10 +827,12 @@ export class SessionRuntime {
       },
     );
     const separator = this.snapshot.attempt === 0 ? "" : "\r\n";
-    this.terminal.writeln(
-      `${separator}[正在连接 ${messageText(host.user)}@${messageText(host.address)}:${host.port}]`,
-    );
-    connection.started = connectSsh({
+    const local = this.snapshot.source === "local-powershell";
+    const address = host.address.includes(":") ? `[${messageText(host.address)}]` : messageText(host.address);
+    const destination = `${host.user && !host.useConfigUser ? messageText(host.user) + "@" : ""}${address}${host.useConfigPort ? "" : ":" + host.port}`;
+    this.terminal.writeln(local ? `${separator}[正在启动本地 PowerShell]` : `${separator}[正在连接 ${destination}]`);
+    const start = local ? startLocalPowerShell : connectSsh;
+    connection.started = start({
       sessionId: connection.backendId,
       host: { ...host },
       commonKeyPath,
@@ -826,7 +843,9 @@ export class SessionRuntime {
       rows: this.terminal.rows,
       onEvent: (event) => {
         if (!this.isCurrent(connection)) return;
-        if (event.type === "transport") {
+        if (event.type === "localShellInfo") {
+          if (local) this.update({ shellVersion: event.shellVersion });
+        } else if (event.type === "transport") {
           connection.raw = true;
           this.terminal.options.windowsPty = undefined;
           this.update({
@@ -989,7 +1008,7 @@ export class SessionRuntime {
   }
 
   private updateLabel(): void {
-    const label = `${this.snapshot.host.name} SSH 终端`;
+    const label = this.snapshot.source === "local-powershell" ? "本地 PowerShell 终端" : `${this.snapshot.host.name} SSH 终端`;
     this.element.setAttribute("aria-label", label);
     this.terminal.textarea?.setAttribute("aria-label", label);
   }
@@ -1292,7 +1311,7 @@ export class SessionRuntime {
     this.connection?.pipeline?.setEncoding(encoding);
     this.connection?.tmux?.setEncoding(encoding);
     this.update({ encoding });
-    if (persist) {
+    if (persist && this.snapshot.source === "saved-ssh") {
       void saveHostEncoding(this.snapshot.host.id, encoding).catch(error => {
         this.update({
           terminalIssue: `编码设置保存失败。${messageText(error)}`,
@@ -2035,6 +2054,7 @@ export class SessionManager {
       recordId: string;
       expectedConfigRevision?: string;
     },
+    source: SessionSource = "saved-ssh",
   ): SessionRuntime {
     const existing = this.runtimes.get(sessionId);
     if (existing) return existing;
@@ -2047,6 +2067,7 @@ export class SessionManager {
       this.interfaceTheme,
       recovery,
       this.history,
+      source,
     );
     runtime.setDefaultTransferPicker(this.defaultTransferPicker);
     runtime.setResizing(this.resizeSources.size > 0);
@@ -2066,6 +2087,7 @@ export class SessionManager {
       recordId: string;
       expectedConfigRevision?: string;
     },
+    source: SessionSource = "saved-ssh",
   ): SessionRuntime {
     const existing = this.runtimes.get(sessionId);
     if (existing) return existing;
@@ -2078,6 +2100,7 @@ export class SessionManager {
       this.interfaceTheme,
       recovery,
       this.history,
+      source,
     );
     runtime.setDefaultTransferPicker(this.defaultTransferPicker);
     runtime.setResizing(this.resizeSources.size > 0);

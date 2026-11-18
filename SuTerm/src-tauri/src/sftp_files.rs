@@ -3071,14 +3071,17 @@ pub async fn sftp_upload(
     state: State<'_, ToolJobs>,
     job_id: String,
     directory: String,
+    drop_id: Option<u64>,
 ) -> Result<(), String> {
+    use tauri::Manager;
     protocol::path(&directory)?;
     let selection = Selecting::new(state.sftp_control(&job_id)?)?;
+    let dropped = drop_id.map(|id| app.state::<crate::sftp_drop::Drops>().paths(id, &job_id, &directory, false)).transpose()?;
     let dialog = crate::native_sftp_window::file_dialog(&app);
     tauri::async_runtime::spawn_blocking(move || {
-        let paths = dialog.clone()
+        let paths = dropped.or_else(|| dialog.clone()
             .set_title("选择上传文件（支持多选）")
-            .pick_files();
+            .pick_files());
         selection.0.check()?;
         let mut tasks = Vec::new();
         for path in paths.unwrap_or_default().into_iter().take(QUEUE_LIMIT + 1) {

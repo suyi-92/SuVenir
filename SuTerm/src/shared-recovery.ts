@@ -85,7 +85,7 @@ class VerificationCancelled extends Error {}
 const activeJob = (job: ToolSnapshot | null | undefined) => !!job && job.status !== "finished";
 const terminalLive = (session: SessionSnapshot) => ["connecting", "running", "connected"].includes(session.status);
 function connectionIdentity(host: Host, context: Context): string {
-  return JSON.stringify([host.id, host.address, host.port, host.user, host.auth ?? "default", host.keyPath ?? "", host.sshAlias ?? "",
+  return JSON.stringify([host.id, host.address, host.useConfigPort ? "config" : host.port, host.useConfigUser ? null : host.user, host.auth ?? "default", host.keyPath ?? "", host.sshAlias ?? "",
     host.auth === "common" ? context.commonKeyPath : null, (host.auth ?? "default") === "default" ? host.targetRevision ?? context.configRevision : ""]);
 }
 function sideEffects(config?: Record<string, string[]>): boolean {
@@ -182,7 +182,7 @@ export class SharedRecoveryCoordinator {
     const { sessions, tools, monitors, sftp, forwards } = this.dependencies;
     const jobs = tools.getSnapshot();
     const bindings: Binding[] = [];
-    for (const session of sessions.getSnapshot().filter(session => session.attempt >= 0)) {
+    for (const session of sessions.getSnapshot().filter(session => session.attempt >= 0 && session.source !== "local-powershell")) {
       bindings.push({ id: `terminal:${session.sessionId}`, kind: session.managedSession ? "tmux" : "pty", host: session.host,
         label: `${session.host.name} · ${session.managedSession ? "tmux" : "终端"}`, attempt: String(session.attempt),
         live: terminalLive(session), ready: session.status === "connected", stopped: !!session.recoveryStopped,

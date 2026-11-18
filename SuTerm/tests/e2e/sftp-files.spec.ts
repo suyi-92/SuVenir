@@ -87,6 +87,7 @@ async function seed(page: Page) {
     (window as any).__sftpTest = state;
     runtime.invoke = async (command: string, args: any = {}) => {
       const result = await previous(command, args);
+      if (command === "sftp_claim_drop") return { files: 1, folders: 1 };
       if (command === "sftp_tasks") {
         state.inflight++; state.maximum = Math.max(state.maximum, state.inflight);
         try {
@@ -162,6 +163,43 @@ async function directory(page: Page, jobId: string, entries: any[], more = false
   return action.requestId;
 }
 async function tasks(page: Page, jobId: string, values: any[]) { if(await dialog(page).isVisible()) await fileTransfers(page); await page.evaluate(({ jobId, values }) => { (window as any).__sftpTest.tasks[jobId] = values; }, { jobId, values }); }
+
+test("file drops bind the highlighted remote directory and report both halves of mixed selections", async ({page}) => {
+  await seed(page);
+  const jobId = await connect(page); await ready(page, jobId);
+  await directory(page, jobId, [entry("child", "directory"), entry("note.txt")]);
+  const folder = fileRow(page, "child");
+  const send = async (phase: string, id: number, target: typeof folder) => {
+    await target.evaluate((node, input) => {
+      const box = node.getBoundingClientRect();
+      const mock = (window as any).__sshTest;
+      const sub = mock.calls.findLast((call: any) => call.command === "plugin:event|listen" && call.args.event === "sftp-native-drag");
+      mock.dispatchEvent(sub.args.handler, { ...input, x: (box.x + box.width / 2) * devicePixelRatio, y: (box.y + box.height / 2) * devicePixelRatio });
+    }, {phase, id});
+  };
+  await send("enter", 1, folder);
+  await expect(folder).toHaveAttribute("data-drop-active", "true");
+  await send("drop", 1, folder);
+  await expect(dialog(page)).toContainText("1 个文件已入队；1 个目录已提交");
+  expect((await sshCalls(page, "sftp_upload")).at(-1)?.args).toMatchObject({jobId, directory:"/home/remote/child", dropId:1});
+  expect((await sshCalls(page, "sftp_upload_directories")).at(-1)?.args).toMatchObject({jobId, directory:"/home/remote/child", dropId:1});
+  await send("enter", 2, fileRow(page, "note.txt"));
+  await expect(page.locator("[data-sftp-root]")).toHaveAttribute("data-drop-active", "true");
+  await send("leave", 2, folder);
+  await send("drop", 2, folder);
+  await page.evaluate(() => { (window as any).__sftpTest.failBatchStart = true; });
+  const note = fileRow(page, "note.txt");
+  await send("enter", 4, note);
+  await send("drop", 4, note);
+  await expect(dialog(page)).toContainText("1 个文件已入队；1 个目录未提交");
+  expect((await sshCalls(page, "sftp_upload")).at(-1)?.args).toMatchObject({jobId, directory:"/home/remote", dropId:4});
+  await send("enter", 3, folder);
+  await dialog(page).getByRole("button", {name:"收起文件侧栏"}).click();
+  await chooseApplicationAction(page, "文件");
+  await select(page, second.name);
+  await send("drop", 3, dialog(page).getByRole("combobox", { name: "文件主机" }));
+  expect(await sshCalls(page, "sftp_claim_drop")).toHaveLength(2);
+});
 async function setBatch(page: Page, jobId: string, value: any, entries: any[] = []) {
   if(await dialog(page).isVisible()) await fileTransfers(page);
   await page.evaluate(({ jobId, value, entries }) => { const state = (window as any).__sftpTest; state.batches[jobId] = value; state.batchEntries[jobId] = entries; }, { jobId, value, entries });

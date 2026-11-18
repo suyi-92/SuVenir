@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Fo
 import { Badge, Button, Checkbox, ContextMenu, DropdownMenu, IconButton, type ContextMenuItem, Notice, Progress, SelectField, TextField } from "@mono-ui/core";
 import { invoke as invokeNative } from "@tauri-apps/api/core";
 import { hostPickerOptions, type Host } from "./hosts";
+import { sameSftpHostConfig, sftpEndpointText } from "./sftp-target";
 import { isDesktop } from "./ssh";
 import { directoryAt, displayRemote, remoteJoin, remoteParent, sftpActive, sftpBatchActive, sftpBatchUnverified, sftpBatchUsesSlot, sftpConnected, sftpTaskActive, SftpFilesManager, type SftpBatch, type SftpConnection,  type SftpTask } from "./sftp-files";
 import "./sftp-files.css";
@@ -18,8 +19,9 @@ import { SftpExplorer, type ExplorerEntry, type ExplorerPosition } from "./SftpE
 import { sftpBytes as bytes, sftpEntryKinds as kinds } from "./sftp-display";
 import { shellDirectoryBinding, validShellDirectory, type ShellDirectorySource } from "./shell-cwd";
 import { useSftpMaintenance } from "./SftpMaintenance";
+import { useSftpDrop, type DropTarget } from "./use-sftp-drop";
 
-export type SftpFilesPort = Omit<Pick<SftpFilesManager, "getSnapshot" | "subscribe" | "start" | "disconnect" | "list" | "mutate" | "upload" | "download" | "pause" | "recover" | "uploadDirectories" | "downloadTree" | "recoverBatch" | "pauseBatch" | "cancelBatch" | "acknowledgeBatch" | "showBatchEntries" | "cancelTask" | "retry" | "saveAs">, "start"> & { start: (host: Host, commonKeyPath: string | null) => string | void } & Partial<Pick<SftpFilesManager, "maintenance" | "cancelMaintenance" | "maintenancePlans" | "maintenancePlanPage" | "forgetMaintenance" | "openEditor" | "rebindEditor" | "editorDocuments">>;
+export type SftpFilesPort = Omit<Pick<SftpFilesManager, "getSnapshot" | "subscribe" | "start" | "disconnect" | "list" | "mutate" | "upload" | "download" | "pause" | "recover" | "uploadDirectories" | "downloadTree" | "recoverBatch" | "pauseBatch" | "cancelBatch" | "acknowledgeBatch" | "showBatchEntries" | "cancelTask" | "retry" | "saveAs">, "start"> & { start: (host: Host, commonKeyPath: string | null) => string | void } & Partial<Pick<SftpFilesManager, "dropUpload" | "maintenance" | "cancelMaintenance" | "maintenancePlans" | "maintenancePlanPage" | "forgetMaintenance" | "openEditor" | "rebindEditor" | "editorDocuments">>;
 export type SftpInvoke = <T = unknown>(command: string, args?: Record<string, unknown>) => Promise<T>;
 
 // Application-owned slots survive closing, reopening and remounting the dialog.
@@ -52,7 +54,7 @@ function PhaseProgress({ progress, paused = false }: { progress: SftpPhaseProgre
 const taskStates: Record<string, string> = { active: "活动中", preparing: "准备中", blocked: "预检存在差异", baselining: "正在建立基线", preflighting: "正在整批预检", scanning: "正在扫描", queued: "排队", verifying: "正在完整校验", transferring: "传输中", completing: "正在完成", completed: "已完成", partial: "部分失败", skipped: "已跳过", cancelled: "已取消", failed: "失败", uncertain: "结果未确定", interrupted: "已中断", paused: "已暂停", abandoned: "已放弃恢复", superseded: "已创建后续尝试" };
 const historyPhases: Record<string, string> = { accepted: "已接受", temporaryIntent: "准备创建临时文件", transferring: "传输中", publishIntent: "准备发布目标", mutationIntent: "准备执行文件操作", cleanupIntent: "准备清理临时文件", terminal: "已记录最终结果" };
 const treePhases: Record<string, string> = { scanning: "扫描目录", baseline: "完整读取并建立源基线", baselining: "完整读取并建立源基线", preflight: "整批只读预检", preflighting: "整批只读预检", transferring: "传输中", publishing: "确认发布结果", blocked: "整批预检存在差异", publishIntent: "等待发布结果", mkdirIntent: "等待目录创建结果", terminal: "已保存最终状态" };
-type Confirmation = { kind: "mkdir" | "rename" | "delete" | "link" | "disconnect" | "retry-name" | "overwrite"; jobId: string; host: Host; path: string; names: string[]; entries?: ExplorerEntry[]; task?: SftpTask };
+type Confirmation = { kind: "mkdir" | "rename" | "delete" | "link" | "disconnect" | "retry-name" | "overwrite"; jobId: string; host: Host; endpoint: string; path: string; names: string[]; entries?: ExplorerEntry[]; task?: SftpTask };
 function status(connection?: SftpConnection): string {
   if (!connection) return "未连接";
   if (connection.finalizing) return "正在收集最终结果";
@@ -61,10 +63,11 @@ function status(connection?: SftpConnection): string {
   return sftpConnected(connection) ? "已连接" : "正在连接";
 }
 
-export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=false,onPresented=()=>{},onModalChange,presentation="sidebar",invokePort=invokeNative,externalBusyJobs=[],interactionBlocked=false,terminalDirectory,reconnectControl }: {
+export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=false,onPresented=()=>{},onModalChange,presentation="sidebar",invokePort=invokeNative,externalBusyJobs=[],interactionBlocked=false,terminalDirectory,reconnectControl,activeSessionId }: {
   open: boolean; onOpenChange: (open: boolean) => void; hosts: readonly Host[]; manager: SftpFilesPort;
   request?:ToolRequest;blocked?:boolean;onPresented?:(request:ToolRequest,error?:string)=>void;onModalChange?:(open:boolean)=>void;
   terminalDirectory?: ShellDirectorySource;
+  activeSessionId?: string;
   reconnectControl?: import("./SharedRecovery").ToolReconnectControl;
   presentation?: "sidebar" | "window"; invokePort?: SftpInvoke; externalBusyJobs?: readonly string[]; interactionBlocked?: boolean;
 }) {
@@ -74,6 +77,7 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
   const connections = useSyncExternalStore(manager.subscribe, manager.getSnapshot);
   const [hostId, setHostId] = useState("");
   const [view, setView] = useState<"files" | "queue" | "history" | "recoveries">("files");
+  const [dropResult, setDropResult] = useState<{ job: string; message: string } | null>(null);
   const queueOnly = view === "queue";
   const [pathDraft, setPathDraft] = useState("");
   const [followShell, setFollowShell] = useState<string | null>(null);
@@ -141,7 +145,7 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
     if (positions.current.size > 48) positions.current.delete(positions.current.keys().next().value!);
   }, [explorationKey]);
   const host = hosts.find(value => value.id === hostId);
-  const hostChanged = !!connection && (!host || (["name", "address", "port", "user", "sshAlias", "keyPath"] as const).some(key => (host[key] ?? "") !== (connection.host[key] ?? "")) || (host.auth ?? "default") !== (connection.host.auth ?? "default"));
+  const hostChanged = !!connection && (!host || host.name !== connection.host.name || !sameSftpHostConfig(host, connection.host));
   const connected = sftpConnected(connection);
   const active = sftpActive(connection);
   const busyHere = !!connection && (busyJobs.has(connection.jobId) || externalBusyJobs.includes(connection.jobId));
@@ -175,6 +179,19 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
   const recoveryConnections = recoveryAction ? connections.filter(value => sftpRecoveryConnectionEligible(recoveryAction.record.target, value, hosts)) : [];
   const treeRecoveryConnections = treeRecoveryAction ? connections.filter(value => sftpRecoveryConnectionEligible(treeRecoveryAction.record.target, value, hosts) && !sftpBatchUsesSlot(value) && value.pauseState === "running") : [];
   const maintenance = useSftpMaintenance({ manager, connection, ready: connected && !busyHere && !batchWorking, blocked: interactionBlocked, refresh: (job, parents) => { for (const path of new Set(parents)) refreshParent(job, path); } });
+  const dropScope = open && presentation === "sidebar" && view === "files" && connected && connection
+    && !hostChanged && !blocked && !interactionBlocked && !busyHere && !confirmation && !maintenance.modal && !batchChoice
+    ? JSON.stringify([connection.jobId, connection.path, activeSessionId]) : null;
+  const dropDirectory = useSftpDrop(presentation === "sidebar", dropScope, resolveDrop, (id, directory) => {
+    const upload = manager.dropUpload?.bind(manager);
+    if (!connection || !upload) return;
+    const job = connection.jobId;
+    setDropResult(null);
+    void perform(job, async () => {
+      const message = await upload(job, directory, id, treeRecoverable);
+      setDropResult({ job, message });
+    });
+  }, fail);
   useEffect(()=>{onModalChange?.(!interactionBlocked&&(confirmation!==null||historyConfirmation!==null||recoveryAction!==null||treeRecoveryAction!==null||maintenance.modal));},[confirmation,historyConfirmation,recoveryAction,treeRecoveryAction,maintenance.modal,onModalChange,interactionBlocked]);
   useEffect(() => {
     if (!interactionBlocked) return;
@@ -354,7 +371,7 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
   function ask(kind: Confirmation["kind"], names: string[] = [], task?: SftpTask, path = connection?.path ?? "", entries?: ExplorerEntry[]) {
     if (!connection) return;
     setName(kind === "rename" ? names[0] : kind === "retry-name" ? task?.name ?? "" : "");
-    setError(null); setConfirmation({ kind, jobId: connection.jobId, host: connection.host, path, names, task, entries });
+    setError(null); setConfirmation({ kind, jobId: connection.jobId, host: connection.host, endpoint: sftpEndpointText(connection.host, connection.job?.effectiveConfig), path, names, task, entries });
   }
   function markBusy(jobId: string, value: boolean) {
     setBusyJobs(current => { const next = new Set(current); if (value) next.add(jobId); else next.delete(jobId); return next; });
@@ -411,6 +428,30 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
     if (!currentEntries([entry])) return fail("目录已变化，请重新选择项目。");
     if (entry.kind === "file") maintenance.editText(entry.path);
     if (entry.kind === "symlink") ask("link", [entry.name], undefined, entry.parent, [entry]);
+  }
+  function resolveDrop(element: Element): DropTarget | null {
+    if (!element.closest("#sftp-panel") || !connection) return null;
+    const latest = manager.getSnapshot().find(value => value.jobId === connection.jobId);
+    if (!latest || !sftpConnected(latest) || latest.path !== connection.path || !latest.directoryValid || latest.listing) return null;
+    if (element.closest("[data-sftp-root]")) return { directory: latest.path, revision: latest.requestId };
+    const row = element.closest<HTMLElement>("[data-sftp-tree] [data-row-index]");
+    if (!row) return null;
+    const { dropParent, dropName, dropKind, dropRevision, emptyDir } = row.dataset;
+    if (emptyDir) {
+      const dir = directoryAt(latest, emptyDir);
+      if (emptyDir !== latest.path) {
+        const parent = remoteParent(emptyDir);
+        const listed = directoryAt(latest, parent);
+        const child = listed?.entries.find(item => item.kind === "directory" && remoteJoin(parent, item.name) === emptyDir);
+        if (!listed || !child || !currentEntries([{ ...child, parent, path: emptyDir, jobId: latest.jobId, requestId: listed.requestId }])) return null;
+      }
+      return dir?.directoryValid && !dir.listing ? { directory: emptyDir, revision: dir.requestId } : null;
+    }
+    if (!dropParent || !dropName || !dropKind || !dropRevision) return null;
+    const entry = directoryAt(latest, dropParent)?.entries.find(item => item.name === dropName && item.kind === dropKind);
+    const path = remoteJoin(dropParent, dropName);
+    if (!entry || !currentEntries([{ ...entry, path, parent: dropParent, jobId: latest.jobId, requestId: dropRevision }])) return null;
+    return { directory: dropKind === "directory" ? path : dropParent, revision: dropRevision };
   }
   function entryMenu(items: ExplorerEntry[], directory: string): ContextMenuItem[] {
     const actions: ContextMenuItem[] = [];
@@ -659,7 +700,7 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
         {options === "sort" && <SelectField label="目录排序" value={sort} onValueChange={value => { setSort(value); setOptions(null); }} options={[{ value: "name-asc", label: "名称升序" }, { value: "name-desc", label: "名称降序" }, { value: "size-asc", label: "大小升序" }, { value: "size-desc", label: "大小降序" }, { value: "modified-asc", label: "修改时间升序" }, { value: "modified-desc", label: "修改时间降序" }]} />}
         {options === "connection" && connection && <section className="sftp-connection-options" aria-label="连接选项">
           <div className="sftp-task-heading"><strong>{status(connection)}</strong><IconButton size="sm" icon="close" label="关闭连接选项" onClick={() => setOptions(null)} /></div>
-          <span>{connection.host.user}@{connection.host.address}:{connection.host.port}</span>{reconnectControl?.("sftp", hostId, connection.jobId)}
+          <span>{sftpEndpointText(connection.host, connection.job?.effectiveConfig)}</span>{reconnectControl?.("sftp", hostId, connection.jobId)}
           {!!connection.job?.output.length && <details><summary>连接诊断</summary><pre className="sftp-diagnostic ui-scroll-area">{connection.job.output.map(item => item.text).join("")}</pre></details>}
         </section>}
         {view !== "files" && <div className="sftp-actions" role="group" aria-label="传输视图">
@@ -717,12 +758,13 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
         </section>}
         {!historyVisible && !recoveriesVisible && <>
         {historyLocation && historyLocation.jobId === connection?.jobId && <p className="ssh-hint" role="status">已通过手动连接定位历史原目标目录：<span className="sftp-path">{displayRemote(historyLocation.path)}</span>。已显示隐藏项，请核实条目后使用现有文件操作。</p>}
-        {hostChanged && <Notice tone="warning">此连接仍使用原主机快照：<span className="sftp-path">{connection!.host.name} · {connection!.host.user}@{connection!.host.address}:{connection!.host.port}</span>。{host ? "主机设置已更改，重新连接后生效。" : "主机已从列表移除。"}</Notice>}
+        {hostChanged && <Notice tone="warning">此连接仍使用原主机快照：<span className="sftp-path">{connection!.host.name} · {sftpEndpointText(connection!.host, connection!.job?.effectiveConfig)}</span>。{host ? "主机设置已更改，重新连接后生效。" : "主机已从列表移除。"}</Notice>}
         {!isDesktop() && <Notice tone="warning">请使用 Windows 桌面应用连接文件服务。</Notice>}
         {batchSlotsFull && <Notice tone="warning">已有 16 项活动、待启动或结果未核实的目录批次，请先结束或人工核实已有批次；普通文件传输和目录浏览仍可使用。</Notice>}
         {connection?.batchStarting && <p role="status">正在等待系统目录选择器或读取新批次摘要…</p>}
         {connection?.ready && (!connection.hardlink || !connection.posixRename) && <Notice tone="warning">{!connection.hardlink ? "服务器未提供 hardlink v1，新文件上传无法安全发布。" : ""}{!connection.posixRename ? "服务器未提供原子替换，远端覆盖不可用。" : ""}</Notice>}
         {error?.hostId === hostId && <Notice tone="danger">{error.message}</Notice>}
+        {dropResult && dropResult.job === connection?.jobId && !error && <span role="status" className="ssh-hint">{dropResult.message}</span>}
         {(connection?.error || connection?.job?.error) && <Notice tone="danger">{connection.error || connection.job?.error}</Notice>}
         {connection?.job?.result && <Notice tone="warning">{connection.job.result.message}</Notice>}
         {queueOnly && !!connection?.notices.length && <section className="sftp-operation-history"><h3>远端操作结果 · {connection.notices.filter(value => value.uncertain).length} 项结果未确定（保留最近 128 项）</h3><div className="sftp-operation-notices ui-scroll-area" role="region" aria-label="远端操作结果" tabIndex={0}>{connection.notices.map((notice, index) => <Notice key={index} tone={notice.uncertain ? "warning" : notice.positive ? "positive" : "danger"}>{notice.uncertain ? "结果未确定：" : ""}{notice.message}</Notice>)}</div></section>}
@@ -744,8 +786,8 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
             }}>选择本地目录</Button><Button size="sm" variant="ghost" onClick={() => setBatchChoice(null)}>取消</Button></div>
           </section>}
           {maintenance.actions}
-          {connected && connection?.path && <ContextMenu label="目录操作" items={entryMenu([], connection.path)} trigger={<div className="sftp-root-path" data-sftp-root title={displayRemote(connection.path)}>{displayRemote(connection.path)}</div>} />}
-          {connected && connection?.path && <SftpExplorer key={explorationKey} position={positions.current.get(explorationKey)} remember={rememberPosition} connection={connection} hidden={hidden} sort={sort} list={listDirectory} open={openEntry} menu={entryMenu} />}
+          {connected && connection?.path && <ContextMenu label="目录操作" items={entryMenu([], connection.path)} trigger={<div className="sftp-root-path" data-sftp-root data-drop-active={dropDirectory === connection.path || undefined} title={displayRemote(connection.path)}>{dropDirectory ? "上传到 " + displayRemote(dropDirectory) : displayRemote(connection.path)}</div>} />}
+          {connected && connection?.path && <SftpExplorer key={explorationKey} position={positions.current.get(explorationKey)} remember={rememberPosition} connection={connection} hidden={hidden} sort={sort} list={listDirectory} open={openEntry} menu={entryMenu} dropDirectory={dropDirectory} />}
         </>}
         {queueOnly && <>
         {connection?.batchPollingError && <Notice tone="warning">{connection.batchPollingError}</Notice>}
@@ -770,7 +812,7 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
     <Dialog nativeKind="sftp-confirm" nativeSource={confirmation ? JSON.stringify([confirmation.kind,confirmation.jobId,confirmation.path,confirmation.names,confirmation.task?.id]) : ""} nativeBusy={busyConfirmation} open={confirmation !== null && !interactionBlocked} dismissOnOutsidePointer={false} onOpenChange={value => { if (!value && !busyConfirmation) setConfirmation(null); }} title={title}
       footer={<><Button variant="secondary" disabled={busyConfirmation} onClick={() => setConfirmation(null)}>取消</Button><Button type="submit" form="sftp-confirm-form" disabled={busyConfirmation || !!confirmation && !["disconnect"].includes(confirmation.kind) && !connections.some(value => value.jobId === confirmation.jobId && sftpConnected(value))}>确认{confirmation?.kind === "delete" ? "删除" : confirmation?.kind === "overwrite" ? "覆盖" : ""}</Button></>}>
       {confirmation && <form id="sftp-confirm-form" onSubmit={event => confirm(event)} className="sftp-confirm">
-        <p>主机：{confirmation.host.name} · {confirmation.host.address}:{confirmation.host.port}</p><p className="sftp-path">路径：{displayRemote(confirmation.path)}</p>
+        <p>主机：{confirmation.host.name} · {confirmation.endpoint}</p><p className="sftp-path">路径：{displayRemote(confirmation.path)}</p>
         {!!confirmation.names.length && <div className="sftp-confirm-items ui-scroll-area" role="region" aria-label="待确认项目" tabIndex={0}><ul>{confirmation.names.map(value => <li key={value}>{displayRemote(value)}</li>)}</ul></div>}
         {confirmation.kind === "delete" && <Notice tone="warning">将删除所选文件、链接本身或空目录。非空目录会报错，不会递归删除。</Notice>}
         {confirmation.kind === "disconnect" && <Notice tone="warning">这些活动及排队任务将停止。普通文件保留可用恢复资料，重新连接后需手动选择连接及文件；临时文件可能残留，请按任务结果核实。安全模式目录批次保留可用计划及确认前缀；未封存计划只能重新扫描建立基线。</Notice>}
@@ -802,7 +844,7 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
           <Notice tone="warning">仅放弃原链恢复资格，保留旧临时文件、已发布文件及已创建目录，不连接或删除对象。人工核实不能恢复该资格。</Notice>
           <Checkbox label="我确认放弃目录恢复资格并保留旧对象" checked={treeRecoveryAcknowledged} disabled={treeRecoveryBusy} onCheckedChange={value => setTreeRecoveryAcknowledged(value === true)} />
         </> : <>
-          <SelectField label="选择目录恢复的当前原目标连接" value={treeRecoveryJobId} onValueChange={setTreeRecoveryJobId} disabled={treeRecoveryBusy} options={[{ value: "", label: "请手动选择当前连接", disabled: true }, ...treeRecoveryConnections.map(value => ({ value: value.jobId, label: `${value.host.name} · ${value.host.user}@${value.host.address}:${value.host.port}` }))]} />
+          <SelectField label="选择目录恢复的当前原目标连接" value={treeRecoveryJobId} onValueChange={setTreeRecoveryJobId} disabled={treeRecoveryBusy} options={[{ value: "", label: "请手动选择当前连接", disabled: true }, ...treeRecoveryConnections.map(value => ({ value: value.jobId, label: `${value.host.name} · ${sftpEndpointText(value.host, value.job?.effectiveConfig)}` }))]} />
           {!treeRecoveryConnections.length && <Notice tone="warning">没有可用的原目标连接。请先手动连接并重新认证原主机；连接不能有活动目录批次，普通文件队列须处于运行状态。</Notice>}
           <p className="ssh-hint">系统目录选择器将重新授权原本地根；根身份和映射必须一致，不能迁移目标或通过任意路径恢复。取消选择不创建新尝试。</p>
           <Notice tone="warning">{treeRecoveryAction.record.sealed ? "将对原清单所有可执行源、已完成目标及旧临时前缀做完整只读预检。任何内容差异或无法核实均阻止整批新写入，并刷新分页差异；处理后可重试。检查通过才创建新的执行尝试，旧临时对象保留，当前文件仅使用持久确认前缀。上传前缀复制需要 copy-data，不支持时停止。" : "原计划尚未封存，不能延续旧目录扫描游标。将重新扫描并完整读取所有可执行源文件建立新的内容基线；封存完成前目标保持零写入。"} 完整读取可能耗时并增加本地及远端流量。</Notice>
@@ -820,7 +862,7 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
           <Notice tone="warning">仅放弃此记录的恢复资格，不连接服务器，不删除旧临时文件、源文件或最终目标。此操作不能恢复资格。</Notice>
           <Checkbox label="我确认放弃此记录的恢复资格，保留文件供人工处理" checked={recoveryAcknowledged} onCheckedChange={value => setRecoveryAcknowledged(value === true)} />
         </> : <>
-          <SelectField label="选择当前已连接的原目标" value={recoveryJobId} onValueChange={setRecoveryJobId} disabled={recoveryBusy} options={[{ value: "", label: "请手动选择当前连接", disabled: true }, ...recoveryConnections.map(value => ({ value: value.jobId, label: `${value.host.name} · ${value.host.user}@${value.host.address}:${value.host.port}` }))]} />
+          <SelectField label="选择当前已连接的原目标" value={recoveryJobId} onValueChange={setRecoveryJobId} disabled={recoveryBusy} options={[{ value: "", label: "请手动选择当前连接", disabled: true }, ...recoveryConnections.map(value => ({ value: value.jobId, label: `${value.host.name} · ${sftpEndpointText(value.host, value.job?.effectiveConfig)}` }))]} />
           {!recoveryConnections.length && <Notice tone="warning">没有与原目标一致的已就绪连接。请取消后自行连接原主机并重新认证，再打开此操作。</Notice>}
           <p className="ssh-hint">{recoveryAction.record.direction === "upload" ? "系统选择器将要求重新选择本地源文件。" : recoveryAction.kind === "resume" ? "系统选择器将先要求选择旧本地临时文件，再选择最终保存位置；旧文件只读。默认拒绝覆盖已存在目标；冲突后需重新核实并确认实际保存路径。" : "系统选择器将要求选择新的最终保存位置。默认拒绝覆盖已存在目标；冲突后需重新核实并确认实际保存路径。"}</p>
           {recoveryAction.kind === "resume" ? <Notice tone="warning">将重新读取完整源文件并校验 SHA-256，同时核实检查点前缀；下载校验会额外读取完整远端源文件。旧临时文件只读复制到本次新临时文件，始终保留。上传续传需要服务器支持 copy-data；不支持或校验失败时停留在此，不会自动从头传输。</Notice> : <Notice tone="warning">将从 0 开始新的传输尝试，旧临时文件保留。{recoveryAction.record.state === "uncertain" ? "原发布结果未确定，请先人工核实精确最终目标；新尝试不会重放原发布。" : "请明确确认后再选择文件。"}</Notice>}

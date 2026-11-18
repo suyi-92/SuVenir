@@ -156,11 +156,9 @@ for (const theme of ["dark", "light"]) {
     await close.press("Tab");
     await expect(name).toBeFocused();
     const group = dialog.getByRole("combobox", { name: "分组", exact: true });
-    await group.click();
-    const option = page.getByRole("option", { name: "计算节点", exact: true });
-    await expectInViewport(option, page);
-    await option.click();
-    await expect(group).toHaveText("计算节点");
+    await expect(dialog.locator("#host-group-options option[value='计算节点']")).toHaveCount(1);
+    await group.fill("计算节点");
+    await expect(group).toHaveValue("计算节点");
     const cancel = dialog.getByRole("button", { name: "取消", exact: true });
     await expectInViewport(cancel, page);
     await cancel.click();
@@ -172,23 +170,20 @@ for (const theme of ["dark", "light"]) {
 
     await edit.press("Shift+F10");
     await page.getByRole("menuitem", { name: "编辑主机", exact: true }).click();
-    await expect(group).toHaveText(host.group);
-    await group.focus();
-    await group.press("Enter");
-    await expect(page.getByRole("option", { name: host.group, exact: true })).toBeFocused();
-    await page.keyboard.press("End");
-    await expect(page.getByRole("option", { name: "其他", exact: true })).toBeFocused();
-    await page.keyboard.press("Enter");
-    await expect(group).toHaveText("其他");
+    await expect(group).toHaveValue(host.group);
+    await group.fill("部署项目");
+    await group.press("Tab");
+    await expect(group).toHaveValue("部署项目");
     const save = dialog.getByRole("button", { name: "保存连接", exact: true });
     await expectInViewport(save, page);
     await save.click();
     await expectReleased(page);
-    expect(await page.evaluate(() => JSON.parse(localStorage.getItem("suterm.hosts.v1")!)[0].group)).toBe("其他");
+    expect(await page.evaluate(() => JSON.parse(localStorage.getItem("suterm.hosts.v1")!)[0].group)).toBe("部署项目");
     await page.reload();
     await edit.press("Shift+F10");
     await page.getByRole("menuitem", { name: "编辑主机", exact: true }).click();
-    await expect(group).toHaveText("其他");
+    await expect(group).toHaveValue("部署项目");
+    await expect(dialog.locator("#host-group-options option[value='部署项目']")).toHaveCount(1);
     await cancel.click();
 
     await chooseApplicationAction(page, "使用帮助");

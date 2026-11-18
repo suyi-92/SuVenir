@@ -1,6 +1,7 @@
 import type { Host } from "./hosts";
 import type { SftpConnection } from "./sftp-files";
 import { sftpBatchActive, sftpTaskActive } from "./sftp-files";
+import { isQuickSftpHost, sameSftpHostConfig, sftpEndpointMatches } from "./sftp-target";
 
 export function sftpRecoveryOwnedHere(record: SftpRecoveryRecord, connections: readonly SftpConnection[]): boolean {
   return record.active && connections.some(connection => connection.jobId === record.jobId && connection.job?.status !== "finished" &&
@@ -99,17 +100,15 @@ export function sftpHistoryRemotePath(record: SftpHistoryRecord, field: SftpHist
 }
 
 interface HistoryConnection {
-  jobId: string; host: Host; ready: boolean; finalizing: boolean; job: { status: string } | null;
+  jobId: string; host: Host; ready: boolean; finalizing: boolean; job: { status: string; effectiveConfig?: Record<string, string[]> } | null;
 }
 export function sftpHistoryConnection<T extends HistoryConnection>(target: SftpHistoryTarget, connections: readonly T[], hosts: readonly Host[]): { connection: T | null; reason: string } {
   const sameTarget = connections.filter(connection => (!target.hostId || target.hostId === connection.host.id) &&
-    connection.host.address === target.address && connection.host.port === target.port && connection.host.user === target.user &&
-    (connection.host.sshAlias ?? null) === target.sshAlias);
+    sftpEndpointMatches(target, connection.host, connection.job?.effectiveConfig));
   const unchanged = sameTarget.filter(connection => {
     const current = hosts.find(host => host.id === connection.host.id);
-    return !!current && connection.host.name === target.label &&
-      (["name", "address", "port", "user", "sshAlias", "keyPath"] as const).every(key => (current[key] ?? "") === (connection.host[key] ?? "")) &&
-      (current.auth ?? "default") === (connection.host.auth ?? "default");
+    return !!current && sameSftpHostConfig(current, connection.host) &&
+      (isQuickSftpHost(current) && target.hostId === current.id || current.name === connection.host.name && current.name === target.label);
   });
   const connected = unchanged.filter(connection => connection.ready && !connection.finalizing && connection.job?.status === "running");
   if (connected.length === 1) return { connection: connected[0], reason: "" };
@@ -150,14 +149,13 @@ export function sftpRecoveryAvailable(record: SftpRecoveryRecord): boolean {
 export function sftpRecoveryCanContinue(record: SftpRecoveryRecord): boolean {
   return sftpRecoveryAvailable(record) && record.state !== "uncertain" && record.offset > 0 && !!record.sha256 && !!record.prefixSha256 && !!record.temporary;
 }
-export function sftpRecoveryTargetMatches(target: SftpHistoryTarget, host: Host): boolean {
-  return target.hostId === host.id && target.address === host.address && target.port === host.port && target.user === host.user && target.sshAlias === (host.sshAlias ?? null);
+export function sftpRecoveryTargetMatches(target: SftpHistoryTarget, host: Host, effective?: Record<string, string[]>): boolean {
+  return target.hostId === host.id && sftpEndpointMatches(target, host, effective);
 }
 export function sftpRecoveryConnectionEligible(target: SftpHistoryTarget, connection: HistoryConnection, hosts: readonly Host[]): boolean {
   const current = hosts.find(host => host.id === connection.host.id);
-  return !!current && connection.ready && !connection.finalizing && connection.job?.status === "running" && sftpRecoveryTargetMatches(target, connection.host) &&
-    (["address", "port", "user", "sshAlias", "keyPath"] as const).every(key => (current[key] ?? "") === (connection.host[key] ?? "")) &&
-    (current.auth ?? "default") === (connection.host.auth ?? "default");
+  return !!current && connection.ready && !connection.finalizing && connection.job?.status === "running" &&
+    sftpRecoveryTargetMatches(target, connection.host, connection.job.effectiveConfig) && sameSftpHostConfig(current, connection.host);
 }
 
 /** A conflict path is display/confirmation data; the native picker grants access again. */

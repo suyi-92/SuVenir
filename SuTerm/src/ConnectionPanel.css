@@ -50,6 +50,18 @@
   min-width: 0;
 }
 
+.quick-connection-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quick-connection-message {
+  margin: 4px 0;
+  color: var(--app-muted);
+  font-size: 12px;
+}
+
 .connection-active-group {
   display: flex;
   align-items: center;

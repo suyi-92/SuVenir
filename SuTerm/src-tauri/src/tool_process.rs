@@ -1,4 +1,4 @@
-//! Suspended launch puts the entire OpenSSH tree in our Job before it can run.
+//! Suspended launch puts the child process tree in our Job before it can run.
 use std::ffi::{c_void, OsStr, OsString};
 use std::fs::File;
 use std::io;
@@ -213,6 +213,10 @@ pub struct NativeProcess {
 struct AttributeList(Vec<usize>);
 impl AttributeList {
     fn handles(handles: &[Handle]) -> io::Result<Self> {
+        Self::with_attribute(0x20002, handles.as_ptr().cast(), std::mem::size_of_val(handles))
+    }
+
+    fn with_attribute(attribute: usize, value: *const c_void, size: usize) -> io::Result<Self> {
         unsafe {
             let mut bytes = 0;
             InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut bytes);
@@ -227,9 +231,9 @@ impl AttributeList {
             checked(UpdateProcThreadAttribute(
                 list.0.as_mut_ptr() as _,
                 0,
-                0x20002,
-                handles.as_ptr() as _,
-                std::mem::size_of_val(handles),
+                attribute,
+                value,
+                size,
                 null_mut(),
                 null_mut(),
             ))?;
@@ -246,6 +250,58 @@ impl Drop for AttributeList {
 }
 
 impl NativeProcess {
+    fn launch(
+        binary: &Path,
+        arguments: &[OsString],
+        startup: &StartupInfoEx,
+        inherit: bool,
+        block: Option<&[u16]>,
+        directory: Option<&Path>,
+        flags: u32,
+    ) -> io::Result<Self> {
+        unsafe {
+            let raw_job = CreateJobObjectW(null(), null());
+            if raw_job.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let job = OwnedHandle::from_raw_handle(raw_job);
+            let limits = ExtendedLimits {
+                basic: BasicLimits { flags: 0x2000, ..Default::default() },
+                ..Default::default()
+            };
+            checked(SetInformationJobObject(job.as_raw_handle(), 9, &limits as *const _ as _, size_of::<ExtendedLimits>() as u32))?;
+            let mut command = quoted(binary.as_os_str());
+            for argument in arguments {
+                command.push(32);
+                command.extend(quoted(argument));
+            }
+            command.push(0);
+            let directory = directory.map(|path| wide(path.as_os_str()));
+            let mut info: ProcessInformation = std::mem::zeroed();
+            checked(CreateProcessW(
+                wide(binary.as_os_str()).as_ptr(), command.as_mut_ptr(), null_mut(), null_mut(),
+                i32::from(inherit), flags | 0x80000 | 0x400 | 0x4,
+                block.map_or(null(), |block| block.as_ptr().cast()),
+                directory.as_ref().map_or(null(), |path| path.as_ptr()),
+                &startup.startup, &mut info,
+            ))?;
+            let process = OwnedHandle::from_raw_handle(info.process);
+            let thread = OwnedHandle::from_raw_handle(info.thread);
+            if let Err(error) = checked(AssignProcessToJobObject(job.as_raw_handle(), process.as_raw_handle())) {
+                TerminateProcess(process.as_raw_handle(), 1);
+                WaitForSingleObject(process.as_raw_handle(), u32::MAX);
+                return Err(error);
+            }
+            if ResumeThread(thread.as_raw_handle()) == u32::MAX {
+                let error = io::Error::last_os_error();
+                TerminateJobObject(job.as_raw_handle(), 1);
+                WaitForSingleObject(process.as_raw_handle(), u32::MAX);
+                return Err(error);
+            }
+            Ok(Self { process, job, pid: info.pid })
+        }
+    }
+
     pub fn spawn(
         binary: &Path,
         arguments: &[OsString],
@@ -273,24 +329,6 @@ impl NativeProcess {
         duplex: bool,
     ) -> io::Result<(Self, Option<File>, File, File)> {
         unsafe {
-            let raw_job = CreateJobObjectW(null(), null());
-            if raw_job.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let job = OwnedHandle::from_raw_handle(raw_job);
-            let limits = ExtendedLimits {
-                basic: BasicLimits {
-                    flags: 0x2000,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            checked(SetInformationJobObject(
-                job.as_raw_handle(),
-                9,
-                &limits as *const _ as _,
-                size_of::<ExtendedLimits>() as u32,
-            ))?;
             let (stdout, output_write) = pipe()?;
             let (stderr, error_write) = pipe()?;
             let (input, input_write) = pipe()?;
@@ -302,12 +340,6 @@ impl NativeProcess {
                 drop(input_write);
                 None
             };
-            let mut command = quoted(binary.as_os_str());
-            for argument in arguments {
-                command.push(32);
-                command.extend(quoted(argument));
-            }
-            command.push(0);
             let mut block = Vec::new();
             for (name, value) in environment {
                 block.extend(name.encode_wide());
@@ -333,46 +365,8 @@ impl NativeProcess {
                 },
                 attributes: attributes.0.as_mut_ptr() as _,
             };
-            let mut info: ProcessInformation = std::mem::zeroed();
-            checked(CreateProcessW(
-                wide(binary.as_os_str()).as_ptr(),
-                command.as_mut_ptr(),
-                null_mut(),
-                null_mut(),
-                1,
-                0x08000000 | 0x80000 | 0x400 | 0x4,
-                block.as_ptr() as _,
-                null(),
-                &startup.startup,
-                &mut info,
-            ))?;
-            let process = OwnedHandle::from_raw_handle(info.process);
-            let thread = OwnedHandle::from_raw_handle(info.thread);
-            // A failed assignment must never resume an unmanaged OpenSSH process.
-            if let Err(error) = checked(AssignProcessToJobObject(
-                job.as_raw_handle(),
-                process.as_raw_handle(),
-            )) {
-                TerminateProcess(process.as_raw_handle(), 1);
-                WaitForSingleObject(process.as_raw_handle(), u32::MAX);
-                return Err(error);
-            }
-            if ResumeThread(thread.as_raw_handle()) == u32::MAX {
-                let error = io::Error::last_os_error();
-                TerminateJobObject(job.as_raw_handle(), 1);
-                WaitForSingleObject(process.as_raw_handle(), u32::MAX);
-                return Err(error);
-            }
-            Ok((
-                Self {
-                    process,
-                    job,
-                    pid: info.pid,
-                },
-                input_writer,
-                stdout,
-                stderr,
-            ))
+            let child = Self::launch(binary, arguments, &startup, true, Some(&block), None, 0x08000000)?;
+            Ok((child, input_writer, stdout, stderr))
         }
     }
 
@@ -430,6 +424,9 @@ impl NativeProcess {
         }
     }
 }
+
+#[path = "local_console.rs"]
+pub(crate) mod local_console;
 
 impl Drop for NativeProcess {
     fn drop(&mut self) {

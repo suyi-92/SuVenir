@@ -32,6 +32,7 @@ export interface ConfigSnapshot {
   revision: string;
   writable: boolean;
   targetRevisions?: Record<string,string>;
+  originalNameTargets?: string[];
   sourceDigests?: Record<string,string>;
 }
 
@@ -41,7 +42,8 @@ export function configEnvironment(previous: SshEnvironment, config: ConfigSnapsh
 }
 
 export type SshEvent =
-  | { type: "data"; data: number[]; sequence?: number; origin?: "remote" | "localCommand" }
+  | { type: "localShellInfo"; shellVersion: string }
+  | { type: "data"; data: number[]; sequence?: number; origin?: "remote" | "localCommand" | "localShell" }
   | { type: "transport"; transportId: string; epoch: string; channelId: number; pid: number; backend: "raw"; securityContext?: string; effectiveConfig?: Record<string, string[]> }
   | { type: "status"; status: SshStatus; phase?: "process" | "authenticated" | "session-ready" | "shared-channel" | "transport-lost" | "local-command"; message?: string; windowsPty?: { backend: "conpty"; buildNumber?: number } };
 
@@ -103,6 +105,15 @@ export async function connectSsh(options: {
   onEvent.onmessage = options.onEvent;
   const { onEvent: _callback, ...connection } = options;
   return invoke("ssh_connect", { ...connection, onEvent });
+}
+
+export async function startLocalPowerShell(options: {
+  sessionId: string; cols: number; rows: number; onEvent: (event: SshEvent) => void;
+}): Promise<void> {
+  if (!isDesktop()) throw new Error("本地 PowerShell 需要使用 Windows 桌面应用。");
+  const onEvent = new Channel<SshEvent>();
+  onEvent.onmessage = options.onEvent;
+  return invoke("local_powershell_connect", { sessionId: options.sessionId, cols: options.cols, rows: options.rows, onEvent });
 }
 
 export function writeSsh(sessionId: string, data: string | Uint8Array, localCommandOnly = false): Promise<void> {

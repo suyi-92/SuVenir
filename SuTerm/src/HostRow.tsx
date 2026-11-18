@@ -16,21 +16,22 @@ interface HostRowProps {
   current: boolean;
   identityLabel?: string;
   qualifier?: string;
+  choosingSplitHost?: boolean;
   onOpen(host: Host): void;
   onSelectSession(id: string): void;
   onEdit(host: Host, entry: HTMLElement | null, intent?: "remove"): void;
 }
 
-export function HostRow({ host, session, current, identityLabel, qualifier, onOpen, onSelectSession, onEdit }: HostRowProps) {
+export function HostRow({ host, session, current, identityLabel, qualifier, choosingSplitHost, onOpen, onSelectSession, onEdit }: HostRowProps) {
   const entry = useRef<HTMLButtonElement>(null);
   const status = session?.label ?? "无会话";
   const address = host.port === 22 ? host.address : `${host.address}:${host.port}`;
-  const actionName = session ? `切换到 ${host.name} 终端` : `打开 ${host.name} 终端`;
+  const actionName = choosingSplitHost ? `在右侧打开 ${host.name} 终端` : session ? `切换到 ${host.name} 终端` : `打开 ${host.name} 终端`;
   const openButton = (
     <Button ref={entry} aria-keyshortcuts="Shift+F10" size="sm" variant="ghost" fullWidth
       aria-label={identityLabel ? `${actionName} · ${identityLabel}` : actionName}
       aria-description={`${status}，${host.user}@${address}`}
-      onClick={() => session ? onSelectSession(session.id) : onOpen(host)}>
+      onClick={() => session && !choosingSplitHost ? onSelectSession(session.id) : onOpen(host)}>
       <span className="host-row-content">
         <span className="session-dot" data-status={session?.status ?? "idle"} aria-hidden="true" />
         <span className="host-row-name">{host.name}</span>

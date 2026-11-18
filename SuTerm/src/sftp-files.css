@@ -101,6 +101,7 @@
 .sftp-tree-row > span:last-child { overflow: hidden; white-space: pre; text-overflow: ellipsis; }
 .sftp-tree-row:hover { background: var(--ui-hover); }
 .sftp-tree-row[aria-selected="true"] { background: var(--ui-selected); }
+.sftp-tree-row[data-drop-active], .sftp-root-path[data-drop-active] { background: var(--ui-selected); outline: 1px solid var(--ui-focus); outline-offset: -1px; }
 .sftp-explorer:focus-visible .sftp-tree-row[data-current] { outline: 1px solid var(--ui-focus); outline-offset: -1px; }
 .sftp-disclosure { width: 18px; height: 24px; display: inline-grid; place-items: center; flex: none; margin: 0; padding: 0; border: 0; background: transparent; color: inherit; }
 .sftp-tree-status { color: var(--ui-muted); }

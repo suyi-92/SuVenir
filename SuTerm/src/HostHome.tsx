@@ -14,10 +14,12 @@ interface HostHomeProps {
   browseBlocked: boolean;
   onBrowse: () => void;
   onCreate: () => void;
+  onQuickConnect: () => void;
+  onLocalPowerShell: () => void;
   onRecover?: () => void;
 }
 
-export function HostHome({ hosts, recentIds, disambiguators, browseRef, sidebarOpen, browseBlocked, onConnect, onBrowse, onCreate, onRecover }: HostHomeProps) {
+export function HostHome({ hosts, recentIds, disambiguators, browseRef, sidebarOpen, browseBlocked, onConnect, onBrowse, onCreate, onQuickConnect, onLocalPowerShell, onRecover }: HostHomeProps) {
   const byId = new Map(hosts.map(host => [host.id, host]));
   const recent = recentIds.map(id => byId.get(id)).filter((host): host is Host => !!host).slice(0, 4);
 
@@ -26,12 +28,14 @@ export function HostHome({ hosts, recentIds, disambiguators, browseRef, sidebarO
       <div className="host-home-content">
         <header className="host-home-brand">
           <img src="./icon.png" width="48" height="48" alt="" />
-          <div><h1>SuTerm</h1><p>SSH 终端工作台</p></div>
+          <div><h1>SuTerm</h1><p>SSH 与本地终端工作台</p></div>
         </header>
         <section aria-labelledby="home-start-title">
           <h2 id="home-start-title">开始与管理</h2>
           <div className="host-home-actions">
             <Button variant="primary" size="sm" icon="plus" onClick={onCreate}>新建连接</Button>
+            <Button variant="secondary" size="sm" disabled={browseBlocked} onClick={onQuickConnect}>快速连接 SSH</Button>
+            <Button variant="secondary" size="sm" disabled={browseBlocked} onClick={onLocalPowerShell}>本地 PowerShell</Button>
             {!sidebarOpen && <Button ref={browseRef} disabled={browseBlocked} variant="secondary" size="sm" icon="folder" onClick={onBrowse}>浏览全部主机</Button>}
             {onRecover && <Button variant="secondary" size="sm" icon="clock" onClick={onRecover}>终端恢复</Button>}
           </div>

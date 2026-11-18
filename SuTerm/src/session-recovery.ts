@@ -53,7 +53,7 @@ function validLayout(layout: unknown): layout is RecoveryLayout | null {
   if (!layout || typeof layout !== "object") return false;
   const candidate = layout as RecoveryLayout;
   if (candidate.managed !== undefined && (!Array.isArray(candidate.managed) || candidate.managed.length > MAX_WORKSPACE_PANES
-    || !candidate.managed.every(item=>item && text(item.sessionId,256) && text(item.recordId,256) && Array.isArray(candidate.sessions) && candidate.sessions.some(session=>session.sessionId===item.sessionId))
+    || !candidate.managed.every(item=>item && text(item.sessionId,256) && text(item.recordId,256) && Array.isArray(candidate.sessions) && candidate.sessions.some(session=>session.sessionId===item.sessionId && session.kind !== "local-powershell"))
     || new Set(candidate.managed.map(item=>item.sessionId)).size !== candidate.managed.length)) return false;
   return parseWorkspaceStorage(JSON.stringify({ version: 1, workspace: candidate.workspace, sessions: candidate.sessions,
     recentHostIds: [], terminalSettings: defaultTerminalSettings, preferences: {connectionsOpen:true,commandsOpen:false} })).status === "ready";

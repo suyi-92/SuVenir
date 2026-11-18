@@ -6,6 +6,37 @@ const configHost = {
   user: "config-user", identityFile: "~/.ssh/mesh-key",
 };
 
+test("custom groups can organize discovered SSH aliases without rewriting OpenSSH", async ({page}) => {
+  const other = { ...configHost, alias: "second-mesh", editable: true };
+  await installSshMock(page, true, [{ ...configHost, editable: true }, other]);
+  await page.goto("/");
+  const form = page.getByRole("dialog", { name: "编辑主机" });
+  for (const alias of [configHost.alias, other.alias]) {
+    await chooseHostRowAction(page, alias, "编辑主机");
+    if (alias === other.alias) await expect(form.locator('#host-group-options option[value="生产环境"]')).toHaveCount(1);
+    await form.getByLabel("分组", {exact:true}).fill(" 生产环境 ");
+    await form.getByRole("button", {name:"保存连接"}).click();
+    await expect(form).toBeHidden();
+  }
+  expect(await sshCalls(page, "ssh_config_prepare")).toHaveLength(0);
+  expect(await sshCalls(page, "ssh_config_write")).toHaveLength(0);
+  await page.reload();
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("suterm.hosts.v1")!).map((h: { group:string }) => h.group))).toEqual(["生产环境","生产环境"]);
+  await expect(page.locator(".host-row")).toHaveCount(2);
+  await chooseHostRowAction(page, other.alias, "编辑主机");
+  await form.getByLabel("分组", {exact:true}).fill("预发布");
+  await form.getByRole("button", {name:"保存连接"}).click();
+  await expect(form).toBeHidden();
+  for (const [group, alias] of [["生产环境", configHost.alias], ["预发布", other.alias]]) {
+    await page.getByRole("button", {name:"筛选主机",exact:true}).click();
+    await page.getByRole("combobox", {name:"主机分组"}).click();
+    await page.getByRole("option", {name:group, exact:true}).click();
+    await expect(page.locator(".host-row")).toHaveCount(1);
+    await expect(page.getByRole("article", {name:alias, exact:true})).toBeVisible();
+  }
+  expect(await sshCalls(page, "ssh_config_write")).toHaveLength(0);
+});
+
 test("a concrete alias outside static discovery can be saved, reloaded and connected", async ({ page }) => {
   await installSshMock(page, true, []);
   await page.goto("/");

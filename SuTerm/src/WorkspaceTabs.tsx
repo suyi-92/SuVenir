@@ -1,7 +1,28 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
-import { IconButton, type ContextMenuItem } from "@mono-ui/core";
-import { WorkbenchContextMenu } from "./WorkbenchContextMenu";
+import { DropdownMenu, IconButton } from "@mono-ui/core";
+import { WorkbenchContextMenu, type WorkbenchMenuItem } from "./WorkbenchContextMenu";
 import { isSessionActive, type SshStatus } from "./ssh";
+
+export function NewSessionMenu({ disabled, onChooseHost, onLocalPowerShell }: {
+  disabled: boolean;
+  onChooseHost: () => void;
+  onLocalPowerShell: () => void;
+}) {
+  const pending = useRef<(() => void) | null>(null);
+  return <DropdownMenu align="start"
+    onOpenChange={open => { if (open) pending.current = null; }}
+    trigger={<IconButton icon="plus" size="sm" label="新建终端" disabled={disabled}
+      onFocus={() => {
+        const action = pending.current;
+        pending.current = null;
+        if (action) queueMicrotask(action);
+      }} />}
+    items={[
+      { id: "ssh", label: "选择主机打开 SSH 会话", onSelect: () => { pending.current = onChooseHost; } },
+      { id: "powershell", label: "本地 PowerShell", onSelect: () => { pending.current = onLocalPowerShell; } },
+    ]}
+  />;
+}
 
 interface Tab {
   id: string;
@@ -21,7 +42,7 @@ interface WorkspaceTabsProps {
   onSelect: (sessionId: string) => void;
   onClose: (tabId: string) => void;
   onMenuTarget: (sessionId: string) => void;
-  menuItems: (tab: Tab) => ContextMenuItem[];
+  menuItems: (tab: Tab) => WorkbenchMenuItem[];
   draggedTabId: string | null;
   onDragStart: (event: PointerEvent<HTMLButtonElement>, tabId: string, onTap: () => void) => void;
   onReorder: (sourceId: string, targetId: string, placement: "before" | "after") => void;
@@ -70,7 +91,6 @@ export function WorkspaceTabs({ tabs, activeTabId, buttons, onSelect, onClose, o
       <nav className="session-tabs" aria-label="切换终端会话">
         {tabs.map((tab, index) => {
           const status = tab.restored ? "waiting" : tab.status;
-          const statusLabel = tab.restored ? "等待连接" : tab.statusLabel;
           return (
             <div className="session-tab" data-active={tab.id === activeTabId || undefined} data-dock-tab-id={tab.id}
               data-tab-dragging={tab.id === draggedTabId || undefined} key={tab.id}>
@@ -80,7 +100,7 @@ export function WorkspaceTabs({ tabs, activeTabId, buttons, onSelect, onClose, o
                 type="button"
                 aria-pressed={tab.id === activeTabId}
                 aria-label={`切换到 ${tab.name} 会话 ${tab.number}`}
-                aria-description={`${statusLabel}${tab.count > 1 ? `，${tab.count} 个分屏面板` : ""}`}
+                aria-description={`${tab.statusLabel}${tab.count > 1 ? `，${tab.count} 个分屏面板` : ""}`}
                 aria-keyshortcuts="Control+Shift+ArrowLeft Control+Shift+ArrowRight Shift+F10 Alt+F10"
                 ref={node => {
                   if (node) buttons.current.set(tab.id, node);

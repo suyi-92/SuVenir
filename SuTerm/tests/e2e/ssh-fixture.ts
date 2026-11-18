@@ -13,18 +13,22 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
     const callbacks = new Map<number, (value: unknown) => void>();
     const channels = new Map<string, { id: number; index: number; sequence: number }>();
     const calls: Array<{ command: string; args: Record<string, unknown> }> = [];
-    const controls = { failAck: false, holdConnect: false, holdWrite: false, holdToolCancel: false, configHosts, configComplete: true };
+    const controls = { failAck: false, holdConnect: false, holdWrite: false, holdToolCancel: false,
+      configHosts, configComplete: true, targetRevisions: {} as Record<string, string> };
     const fixturePath = "C:\\fixture-user\\.ssh\\config";
     const fixtureKey = "mock.openssh." + JSON.stringify(configHosts);
     const saved = sessionStorage.getItem(fixtureKey);
     if (saved) controls.configHosts = JSON.parse(saved);
-    function configSnapshot() {
+    function configSnapshot(targets: readonly string[] = []) {
       const hosts = controls.configHosts.map(host => ({editable:true,sourcePaths:[fixturePath],
         localIdentities:host.identityFile ? [host.identityFile] : [], ...host}));
       const raw = JSON.stringify(hosts);
       let digest = 0;
       for (const char of raw) digest = Math.imul(digest + char.charCodeAt(0), 31);
-      return {path:fixturePath,hosts,message:`从 config 检测到 ${hosts.length} 台主机`,complete:controls.configComplete,revision:String(digest),writable:true,sourceDigests:{[fixturePath]:String(digest)}};
+      const targetRevisions = Object.fromEntries(targets.map(target => [
+        target, controls.targetRevisions[target] ?? `host-${"a".repeat(64)}`,
+      ]));
+      return {path:fixturePath,hosts,message:`从 config 检测到 ${hosts.length} 台主机`,complete:controls.configComplete,revision:String(digest),writable:true,sourceDigests:{[fixturePath]:String(digest)},targetRevisions};
     }
     const pendingConnects = new Map<string, () => void>();
     const pendingWrites = new Map<string, () => void>();
@@ -58,7 +62,7 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
           if (command === "terminal_read_clipboard") return navigator.clipboard.readText();
           if (["ssh_shared_auth_state", "ssh_shared_transport_state", "terminal_recording_list"].includes(command)) return [];
           if (command === "ssh_pick_identity") return "C:\\fixture-user\\.ssh\\server-specific";
-          if (command === "ssh_config_snapshot") return configSnapshot();
+          if (command === "ssh_config_snapshot") return configSnapshot(args.targets ?? []);
           if (command === "ssh_config_write" || command === "ssh_config_prepare") {
             const original=controls.configHosts.slice();
             const edit = args.edit;
@@ -99,7 +103,8 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
               configComplete: controls.configComplete,
             };
           }
-          if (command === "ssh_connect") {
+          if (command === "ssh_connect" || command === "local_powershell_connect") {
+            const local = command === "local_powershell_connect";
             channels.set(args.sessionId, { id: onEvent.id, index: 0, sequence: 0 });
             emit(args.sessionId, { type: "status", status: "connecting" });
             if (controls.holdConnect) {
@@ -108,8 +113,10 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
             }
             if (autoConnect) {
               setTimeout(() => {
-                emit(args.sessionId, { type: "status", status: "connected" });
-                output(args.sessionId, "fixture-remote$ ");
+                emit(args.sessionId, { type: "status", status: "connected",
+                  ...(local ? { phase: "process", message: "本地终端已启动", windowsPty: { backend: "conpty", buildNumber: 22621 } } : {}) });
+                if (local) emit(args.sessionId, { type: "localShellInfo", shellVersion: "7.6.9" });
+                output(args.sessionId, local ? "fixture-local PS> " : "fixture-remote$ ");
               }, 0);
             }
           }
@@ -142,6 +149,7 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
       },
       __sshTest: {
         calls, emit, output, controls,
+        dispatchEvent: (handler: number, payload: unknown) => callbacks.get(handler)?.({ payload }),
         releaseConnect: (sessionId: string) => pendingConnects.get(sessionId)?.(),
         releaseWrite: (sessionId: string) => pendingWrites.get(sessionId)?.(),
       },

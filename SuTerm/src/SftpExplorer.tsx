@@ -11,6 +11,7 @@ export interface ExplorerPosition {
 type Props = {
   position?: ExplorerPosition; remember(position: ExplorerPosition): void;
   connection: SftpConnection; hidden: boolean; sort: string;
+  dropDirectory?: string | null;
   list(path: string, more?: boolean): void;
   menu(items: ExplorerEntry[], directory: string): ContextMenuItem[];
   open(entry: ExplorerEntry): void;
@@ -29,7 +30,7 @@ function ordered(entries: readonly SftpEntry[], hidden: boolean, sort: string) {
   });
 }
 
-export function SftpExplorer({ connection, hidden, sort, list, menu, open, position, remember }: Props) {
+export function SftpExplorer({ connection, hidden, sort, list, menu, open, position, remember, dropDirectory }: Props) {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => position?.expanded ?? new Set());
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => position?.selected ?? new Set());
   const [cursor, setCursor] = useState(position?.cursor ?? "");
@@ -162,6 +163,9 @@ export function SftpExplorer({ connection, hidden, sort, list, menu, open, posit
         const folder = row.entry?.kind === "directory";
         const Glyph = folder ? expanded.has(row.path) ? FolderOpen : Folder : row.entry?.kind === "symlink" ? Link2 : File;
         return <div key={key(row)} id={"sftp-item-" + connection.jobId + "-" + n} data-row-index={n} role="treeitem"
+          data-drop-parent={row.entry?.parent} data-drop-name={row.entry?.name} data-drop-kind={row.entry?.kind}
+          data-drop-revision={row.entry?.requestId} data-empty-dir={row.kind === "empty" ? row.path : undefined}
+          data-drop-active={folder && row.path === dropDirectory || undefined}
           aria-label={row.entry ? displayRemote(row.entry.name) : row.message} aria-level={row.depth} aria-expanded={folder ? expanded.has(row.path) : undefined}
           aria-selected={row.entry ? selected.has(row.path) : undefined} data-current={n === index || undefined}
           className={"sftp-tree-row " + (!row.entry ? "sftp-tree-status" : "")} style={{ top: n * rowHeight, paddingInlineStart: 4 + (row.depth - 1) * 14 }}

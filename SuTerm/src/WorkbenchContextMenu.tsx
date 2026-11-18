@@ -1,5 +1,8 @@
 import { cloneElement, useRef, type HTMLAttributes, type KeyboardEvent, type ReactElement } from "react";
 import { ContextMenu, type ContextMenuItem } from "@mono-ui/core";
+import { flushSync } from "react-dom";
+
+export type WorkbenchMenuItem = ContextMenuItem & { onFocusAfterSelect?: () => void };
 
 /** WebView2 and browser previews both open the same application menu for Menu / Shift+F10. */
 function openKeyboardContextMenu(event: KeyboardEvent<HTMLElement>) {
@@ -16,7 +19,7 @@ function openKeyboardContextMenu(event: KeyboardEvent<HTMLElement>) {
 
 export function WorkbenchContextMenu({ trigger, items, label, onOpenChange }: {
   trigger: ReactElement<HTMLAttributes<HTMLElement>>;
-  items: ContextMenuItem[];
+  items: WorkbenchMenuItem[];
   label: string;
   onOpenChange?(open: boolean): void;
 }) {
@@ -25,7 +28,13 @@ export function WorkbenchContextMenu({ trigger, items, label, onOpenChange }: {
     if (open) pending.current = null;
     onOpenChange?.(open);
   }} items={items.map(item => item.type === "separator" ? item : {
-    ...item, onSelect: () => { pending.current = item.onSelect; },
+    ...item, onSelect: () => {
+      if (item.onFocusAfterSelect) {
+        // The selection changes the layout now. Only focus waits for the menu's exit.
+        pending.current = item.onFocusAfterSelect;
+        flushSync(item.onSelect);
+      } else pending.current = item.onSelect;
+    },
   })} trigger={cloneElement(trigger, {
     onKeyDown(event) {
       if (!openKeyboardContextMenu(event)) trigger.props.onKeyDown?.(event);

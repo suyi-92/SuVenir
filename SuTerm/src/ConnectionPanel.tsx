@@ -11,6 +11,7 @@ import {
 } from "@mono-ui/core";
 import { HostRow, type HostRowSession } from "./HostRow";
 import { hostRowQualifiers, type Host } from "./hosts";
+import { formatQuickTarget, resolveQuickConnection, type QuickSshTarget } from "./quick-connection";
 import { isDesktop, type SshEnvironment } from "./ssh";
 import "./ConnectionPanel.css";
 import "./scrollbars.css";
@@ -32,6 +33,7 @@ interface ConnectionPanelProps {
   groupFilter: string | null;
   onGroupChange: (value: string | null) => void;
   recentOnly: boolean;
+  recentIds: readonly string[];
   onRecentChange: (value: boolean) => void;
   openedOnly: boolean;
   onOpenedChange: (value: boolean) => void;
@@ -42,6 +44,9 @@ interface ConnectionPanelProps {
   sessionCount: number;
   activeSessionCount: number;
   onConnect: (host: Host) => void;
+  onTemporaryConnect: (target: QuickSshTarget) => void;
+  choosingSplitHost?: boolean;
+  onCancelSplitHost: () => void;
   onEdit: (host: Host, entry: HTMLElement | null, intent?: "remove") => void;
   onCreate: () => void;
 }
@@ -63,6 +68,7 @@ export function ConnectionPanel({
   groupFilter,
   onGroupChange,
   recentOnly,
+  recentIds,
   onRecentChange,
   openedOnly,
   onOpenedChange,
@@ -73,10 +79,19 @@ export function ConnectionPanel({
   sessionCount,
   activeSessionCount,
   onConnect,
+  onTemporaryConnect,
+  choosingSplitHost = false,
+  onCancelSplitHost,
   onEdit,
   onCreate,
 }: ConnectionPanelProps) {
   const [groupOpen, setGroupOpen] = useState(false);
+  const [submittedQuery, setSubmittedQuery] = useState<string | null>(null);
+  const quick = useMemo(() => resolveQuickConnection(search, hosts), [search, hosts]);
+  const exactHosts = quick.kind === "ambiguous" ? quick.hosts : quick.kind === "existing" ? [quick.host] : [];
+  const exactInScope = exactHosts.filter(host => (groupFilter === null || groupFilter === host.group)
+    && (!openedOnly || hostSessions.has(host.id)) && (!recentOnly || recentIds.includes(host.id)));
+  const listedHosts = searchOpen && exactInScope.length && !visibleHosts.length ? exactInScope : visibleHosts;
   const qualifiers = useMemo(() => hostRowQualifiers(hosts, disambiguators), [hosts, disambiguators]);
   const groups = Array.from(new Set(hosts.map(host => host.group)));
   const discoveredCount = hosts.filter(host => !savedIds.has(host.id)).length;
@@ -87,6 +102,16 @@ export function ConnectionPanel({
     ...(missingGroup ? [{ value: `group:${groupFilter}`, label: `${groupFilter}（已不存在）`, disabled: true }] : []),
   ];
   const filtering = search.trim() !== "" || groupFilter !== null || recentOnly || openedOnly;
+
+  function connectQuick() {
+    if (quick.kind === "temporary") onTemporaryConnect(quick.target);
+    if (quick.kind === "existing" && exactInScope.length) {
+      const opened = hostSessions.get(quick.host.id);
+      if (opened && !choosingSplitHost) onSelectSession(opened.id);
+      else onConnect(quick.host);
+    }
+    setSubmittedQuery(search);
+  }
 
   useEffect(() => {
     if (!open) setGroupOpen(false);
@@ -102,7 +127,7 @@ export function ConnectionPanel({
       <header className="connection-browser-heading">
         <h1>主机</h1>
         <span className="connection-host-count" aria-label="主机数量">
-          {filtering ? `${visibleHosts.length} / ${hosts.length}` : hosts.length}
+          {filtering ? `${listedHosts.length} / ${hosts.length}` : hosts.length}
         </span>
         <IconButton icon="search" size="sm" label="搜索主机" aria-expanded={searchOpen} aria-controls={searchOpen ? "connection-search" : undefined} onClick={onSearchToggle} />
         <Popover
@@ -140,10 +165,26 @@ export function ConnectionPanel({
         </Popover>
         <IconButton icon="plus" size="sm" label="添加主机连接" onClick={onCreate} />
       </header>
-      {(searchOpen || groupFilter !== null || recentOnly || openedOnly) && <div className="connection-browser-filters">
+      {(searchOpen || choosingSplitHost || groupFilter !== null || recentOnly || openedOnly) && <div className="connection-browser-filters">
+        {choosingSplitHost && <div className="connection-active-group">
+          <span>选择右侧 SSH 面板</span>
+          <IconButton icon="close" size="sm" label="取消选择右侧 SSH 面板" onClick={onCancelSplitHost} />
+        </div>}
         {searchOpen && (
-          <div id="connection-search" className="host-search" ref={searchRef}>
-            <SearchField label="搜索主机" placeholder="名称、地址、用户名或备注" value={search} onValueChange={onSearchChange} />
+          <div id="connection-search" className="host-search" ref={searchRef} onKeyDown={event => {
+            if (event.key !== "Enter" || !(event.target instanceof HTMLInputElement)
+              || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.repeat) return;
+            event.preventDefault();
+            connectQuick();
+          }}>
+            <SearchField label="搜索主机" placeholder="搜索主机或输入 user@host" value={search}
+              onValueChange={value => { setSubmittedQuery(null); onSearchChange(value); }} />
+            {quick.kind === "temporary" && <Button size="sm" variant="secondary" fullWidth onClick={connectQuick}>
+              <span className="quick-connection-label">临时连接 {formatQuickTarget(quick.target)}</span>
+            </Button>}
+            {quick.kind === "ambiguous" && exactInScope.length > 0 && <p className="quick-connection-message" role="status">有多个相符的主机，请从列表中选择。</p>}
+            {exactHosts.length > 0 && !exactInScope.length && submittedQuery === search && <p className="quick-connection-message" role="status">匹配的主机在当前筛选范围外。</p>}
+            {quick.kind === "invalid" && submittedQuery === search && <p className="quick-connection-message" role="status">{quick.message}</p>}
           </div>
         )}
         {(groupFilter !== null || recentOnly || openedOnly) && (
@@ -154,12 +195,12 @@ export function ConnectionPanel({
         )}
       </div>}
       <div className="connection-browser-results" role="status" aria-label="匹配主机数量">
-        匹配 {visibleHosts.length} 台主机，共 {hosts.length} 台
+        匹配 {listedHosts.length} 台主机，共 {hosts.length} 台
       </div>
       <div className="connection-browser-list ui-scroll-area">
-        {visibleHosts.length ? (
+        {listedHosts.length ? (
           <ul className="connection-host-list" aria-label="主机列表">
-            {visibleHosts.map(host => (
+            {listedHosts.map(host => (
               <li key={host.id}>
                 <HostRow
                   host={host}
@@ -168,13 +209,14 @@ export function ConnectionPanel({
                   identityLabel={disambiguators.get(host.id)}
                   qualifier={qualifiers.get(host.id)}
                   onOpen={onConnect}
+                  choosingSplitHost={choosingSplitHost}
                   onSelectSession={onSelectSession}
                   onEdit={onEdit}
                 />
               </li>
             ))}
           </ul>
-        ) : (
+        ) : searchOpen && quick.kind === "temporary" ? null : (
           <EmptyState
             title={hosts.length ? "没有匹配的主机" : "添加第一台主机"}
             description={hosts.length ? "试试其他关键词或分组。" : "保存连接配置后即可打开终端。"}

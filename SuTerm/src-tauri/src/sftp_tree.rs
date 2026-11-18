@@ -1664,14 +1664,17 @@ pub async fn sftp_upload_directories(
     job_id: String,
     directory: String,
     recoverable: Option<bool>,
+    drop_id: Option<u64>,
 ) -> Result<(), String> {
+    use tauri::Manager;
     protocol::path(&directory)?;
     let selection = Selecting::new(state.sftp_control(&job_id)?)?;
+    let dropped = drop_id.map(|id| app.state::<crate::sftp_drop::Drops>().paths(id, &job_id, &directory, true)).transpose()?;
     let dialog = crate::native_sftp_window::file_dialog(&app);
     tauri::async_runtime::spawn_blocking(move || {
-        let Some(paths) = dialog.clone()
+        let Some(paths) = dropped.or_else(|| dialog.clone()
             .set_title("选择上传目录（支持多选）")
-            .pick_folders()
+            .pick_folders())
         else {
             return Ok(());
         };

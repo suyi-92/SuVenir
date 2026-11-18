@@ -342,7 +342,7 @@ test("dragging to overflowing tab-strip edges scrolls through the hidden tabs in
   await page.mouse.up();
   await expect.poll(() => tabNumbers(page)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
   await expectDragFinished(page);
-  await expect(page.getByRole("button", { name: "选择主机打开 SSH 会话", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "新建终端", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "应用设置", exact: true })).toBeVisible();
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(8);
   expect(await sshCalls(page, "ssh_disconnect")).toHaveLength(0);

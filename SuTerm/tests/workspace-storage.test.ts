@@ -43,6 +43,22 @@ function memory(initial: string | null = null) {
   return { values, storage, access, writes: () => writes };
 }
 
+test("temporary panes disappear from archives while a local shell keeps its layout identity", () => {
+  let workspace = openWorkspaceTab(createWorkspace(), "tab", { id: "local", sessionId: "local-id", number: 1 });
+  workspace = splitWorkspacePane(workspace, "local-id", { id: "temporary", sessionId: "secret-id", number: 1 }, "branch", "horizontal");
+  const archived = createWorkspaceDocument(workspace, [
+    { sessionId: "local-id", source: "local-powershell", host: { id: "local:powershell", name: "PowerShell" }, fontSize: 16 },
+    { sessionId: "secret-id", source: "temporary-ssh", host: { id: "secret-target", name: "user@private.example" }, fontSize: 15 },
+  ], ["secret-target", "local:powershell", "saved"], defaultTerminalSettings, { connectionsOpen: true, commandsOpen: false });
+  assert.deepEqual(archived.sessions, [{ kind: "local-powershell", sessionId: "local-id", fontSize: 16 }]);
+  assert.deepEqual(archived.workspace.tabs[0].root, { type: "pane", pane: { id: "local", sessionId: "local-id", number: 1 } });
+  assert.equal(archived.workspace.tabs[0].activePaneId, "local");
+  assert.deepEqual(archived.recentHostIds, ["saved"]);
+  const raw = JSON.stringify(archived);
+  assert.doesNotMatch(raw, /secret|private\.example/);
+  assert.equal(parseWorkspaceStorage(raw).status, "ready");
+});
+
 test("a sidebar choice is independent of the original workspace preferences schema", () => {
   assert.equal(readSidebarPreference(() => null), undefined);
   assert.equal(readSidebarPreference(() => "closed"), null);

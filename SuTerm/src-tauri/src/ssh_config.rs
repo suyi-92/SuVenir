@@ -60,6 +60,8 @@ pub(crate) struct ConfigDiscovery {
     pub revision: String,
     pub writable: bool,
     pub target_revisions: std::collections::HashMap<String, String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub original_name_targets: Vec<String>,
     pub source_digests: std::collections::BTreeMap<String, String>,
     #[serde(skip)]
     declarations: Vec<(String, Declaration)>,
@@ -636,6 +638,7 @@ fn include_paths(
 
 #[derive(Default)]
 struct HostValues {
+    uses_original_name: bool,
     address: Option<String>,
     user: Option<String>,
     port: Option<u16>,
@@ -696,6 +699,8 @@ fn evaluate(
                 }
             }
             Directive::Value(keyword, value) if active => {
+                // OpenSSH expands these tokens using the name on the command line.
+                values.uses_original_name |= value.contains("%n") || value.contains("%k");
                 values
                     .fingerprint
                     .update((keyword.len() as u64).to_le_bytes());
@@ -836,6 +841,7 @@ fn read_candidate(
     let chain_revision = format!("{:x}", reader.revision.finalize());
     let mut hosts = Vec::new();
     let mut dependencies = std::collections::HashMap::new();
+    let mut original_name_targets = Vec::new();
     let mut extra_aliases: Vec<_> = extra
         .iter()
         .filter(|alias| {
@@ -849,6 +855,9 @@ fn read_candidate(
         let mut values = HostValues::default();
         for file in &files {
             evaluate(file, alias, &mut values, true, default_user);
+        }
+        if values.uses_original_name && extra.contains(alias) {
+            original_name_targets.push(alias.clone());
         }
         if !values.declared {
             dependencies.insert(
@@ -964,6 +973,7 @@ fn read_candidate(
         writable,
         source_digests: reader.source_digests,
         target_revisions,
+        original_name_targets,
         declarations: reader.declarations,
     }
 }
@@ -1008,6 +1018,7 @@ pub(super) fn discover_targets(home: Option<&Path>, targets: &[String]) -> Confi
         writable: false,
         source_digests: Default::default(),
         target_revisions: Default::default(),
+        original_name_targets: Vec::new(),
         declarations: Vec::new(),
         message,
         complete: false,
@@ -1057,6 +1068,14 @@ mod tests {
         fs::create_dir(home.path().join(".ssh")).unwrap();
         fs::write(home.path().join(".ssh/config"), config).unwrap();
         home
+    }
+
+    #[test]
+    fn config_snapshot_identifies_alias_sensitive_target_rules() {
+        let home = fixture("Host alpha\n IdentityFile ~/.ssh/key-%n\nHost beta\n Port 2222\n");
+        let targets = vec![String::from("alpha"), String::from("beta")];
+        let config = read_candidate(home.path(), "local", None, None, None, &targets);
+        assert_eq!(config.original_name_targets, ["alpha"]);
     }
 
     #[test]

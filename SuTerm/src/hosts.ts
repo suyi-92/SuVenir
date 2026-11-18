@@ -3,6 +3,11 @@ export interface Host {
   name: string;
   address: string;
   port: number;
+  /** A quick target without an explicit port leaves it to OpenSSH. */
+  useConfigPort?: true;
+  useConfigUser?: true;
+  /** Local favorite that invokes an original OpenSSH target with explicit overrides. */
+  configTarget?: string;
   user: string;
   group: string;
   note: string;
@@ -102,6 +107,10 @@ export function isHost(value: unknown): value is Host {
     && ['id', 'name', 'address', 'user', 'group'].every(key => (host[key] as string).trim().length > 0)
     && Number.isInteger(host.port) && Number(host.port) > 0 && Number(host.port) <= 65535
     && (host.auth === undefined || host.auth === 'default' || host.auth === 'common' || host.auth === 'dedicated')
+    && (host.configTarget === undefined || typeof host.configTarget === 'string' && host.configTarget === host.address
+      && !host.sshAlias && !host.configLinked && !/^[!-]|[\s\u0000-\u001f\u007f*?\\/@]/u.test(host.configTarget))
+    && (host.useConfigUser === undefined || host.useConfigUser === true && !!host.configTarget)
+    && (host.useConfigPort === undefined || host.useConfigPort === true && !!host.configTarget)
     && (host.keyPath === undefined || typeof host.keyPath === 'string' && !/[\u0000-\u001f\u007f]/u.test(host.keyPath))
     && (host.sshAlias === undefined || typeof host.sshAlias === 'string'
       && host.sshAlias.length > 0 && !host.sshAlias.startsWith('-')
@@ -115,6 +124,12 @@ export function mergeConfigHosts(saved: readonly Host[], config: readonly SshCon
   const savedIds = new Set(saved.map(host => host.id));
   const savedAliases = new Set(saved.flatMap(host => !host.removed && host.sshAlias ? [host.sshAlias] : []));
   const local = saved.filter(host => !host.removed && (!host.configLinked || !!host.sshAlias && byAlias.has(host.sshAlias))).map(host => {
+    if (host.configTarget) {
+      const original = byAlias.get(host.configTarget);
+      const revision = original?.targetRevision ?? revisions?.[host.configTarget];
+      return { ...host, ...(original && host.useConfigPort && { port: original.port }),
+        ...(original && host.useConfigUser && { user: original.user }), ...(revision && { targetRevision: revision }) };
+    }
     const current = host.sshAlias && (host.auth ?? 'default') === 'default'
       ? byAlias.get(host.sshAlias) : undefined;
     return current ? { ...host, address: current.address, port: current.port, user: current.user,
@@ -167,6 +182,8 @@ export function sshCommand(host: Host, commonKeyPath?: string | null, configFile
       '-o', 'PreferredAuthentications=publickey', '-o', 'PasswordAuthentication=no',
       '-o', 'KbdInteractiveAuthentication=no', '-o', quotePowerShell(`IdentityFile="${identity}"`));
   }
-  args.push('-p', String(host.port), '-l', quotePowerShell(host.user), '--', quotePowerShell(host.address));
+  if (!host.useConfigPort) args.push('-p', String(host.port));
+  if (host.user && !host.useConfigUser) args.push('-l', quotePowerShell(host.user));
+  args.push('--', quotePowerShell(host.address));
   return args.join(' ');
 }

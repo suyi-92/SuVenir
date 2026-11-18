@@ -500,8 +500,15 @@ fn spawn_transport(host: &SshHost, identity: Option<&std::path::Path>, connectio
     arguments.extend(ssh::connection_arguments(host, identity)?);
     let (process, stdout, stderr) = NativeProcess::spawn(&binary, &arguments, &environment).map_err(|e| format!("无法启动共享 OpenSSH：{e}"))?;
     let pid = process.pid;
+    let target = host.ssh_alias.clone().unwrap_or_else(|| {
+        let mut target = String::new();
+        if !host.user.is_empty() { target.push_str(&host.user); target.push('@'); }
+        if host.address.contains(':') { target.push_str(&format!("[{}]", host.address)); } else { target.push_str(&host.address); }
+        if host.use_config_port != Some(true) { target.push_str(&format!(":{}", host.port)); }
+        target
+    });
     let transport = Arc::new(Transport {
-        id: epoch[..24].into(), epoch, capability, source_capability, source_state: Mutex::new(SourceState::default()), target: host.ssh_alias.clone().unwrap_or_else(|| format!("{}@{}:{}", host.user, host.address, host.port)), endpoint,
+        id: epoch[..24].into(), epoch, capability, source_capability, source_state: Mutex::new(SourceState::default()), target, endpoint,
         process: Mutex::new(Some(process)), pid, controller: Mutex::new(Controller { writer: Some(controller.reader().map_err(|e| e.to_string())?), sequence: 0 }),
         users: Mutex::new(HashMap::new()), prompt: Mutex::new(None), prompt_ready: Condvar::new(), alive: AtomicBool::new(true), closing: AtomicBool::new(false), connected: AtomicBool::new(false), authenticated: AtomicBool::new(false), suspect_since: Mutex::new(None), next_channel: AtomicU32::new(1), diagnostics: Mutex::new(Vec::new()), effective_config: Mutex::new(Default::default()), proxy_configs: Mutex::new(Vec::new()), security_sources: Mutex::new(Vec::new()), scoped_revision, _directory: directory,
     });

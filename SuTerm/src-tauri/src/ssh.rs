@@ -21,6 +21,14 @@ pub(crate) mod config_preview;
 pub(crate) mod engine;
 #[path = "ssh_status.rs"]
 mod trusted_status;
+#[cfg(windows)]
+#[path = "local_powershell.rs"]
+mod local_powershell;
+
+#[cfg(windows)]
+type SessionPty = crate::tool_jobs::process::local_console::PseudoConsole;
+#[cfg(not(windows))]
+type SessionPty = Box<dyn MasterPty + Send>;
 
 #[derive(Clone, Default)]
 pub struct SshSessions {
@@ -121,7 +129,7 @@ impl SessionRegistry {
 
 struct SshSession {
     writer: Mutex<Option<Box<dyn Write + Send>>>,
-    master: Mutex<Option<Box<dyn MasterPty + Send>>>,
+    master: Mutex<Option<SessionPty>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     #[cfg(windows)]
     shared: Option<Arc<crate::ssh_shared::SharedChannel>>,
@@ -399,6 +407,10 @@ impl SshSessions {
 #[derive(Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum SshEvent {
+    LocalShellInfo {
+        #[serde(rename = "shellVersion")]
+        shell_version: String,
+    },
     Transport {
         #[serde(rename = "transportId")] transport_id: String,
         epoch: String,
@@ -721,6 +733,10 @@ pub struct SshHost {
     pub(crate) connection_generation: Option<String>,
     pub(crate) address: String,
     pub(crate) port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) use_config_port: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) use_config_user: Option<bool>,
     pub(crate) user: String,
     #[serde(default)]
     auth: Option<String>,
@@ -728,6 +744,14 @@ pub struct SshHost {
     key_path: Option<String>,
     #[serde(default)]
     pub(crate) ssh_alias: Option<String>,
+}
+
+impl SshHost {
+    pub(crate) fn quick_endpoint(&self) -> bool {
+        self.id.as_deref().is_some_and(|id| id.starts_with("quick-ssh:"))
+            && self.auth.as_deref().unwrap_or("default") == "default"
+            && self.ssh_alias.is_none()
+    }
 }
 
 fn validate_host(host: &SshHost) -> Result<(), String> {
@@ -748,7 +772,8 @@ fn validate_host(host: &SshHost) -> Result<(), String> {
     if host.port == 0 {
         return Err("SSH 端口应为 1–65535".to_owned());
     }
-    for value in [&host.address, &host.user] {
+    let use_default_user = host.user.is_empty() && host.quick_endpoint();
+    for value in std::iter::once(&host.address).chain((!use_default_user).then_some(&host.user)) {
         if value.is_empty()
             || value.starts_with('-')
             || value
@@ -842,13 +867,13 @@ pub(crate) fn connection_arguments(
     if host.auth.as_deref().unwrap_or("default") == "default" && host.ssh_alias.is_some() {
         arguments.push(host.ssh_alias.as_ref().unwrap().into());
     } else {
-        arguments.extend([
-            "-p".into(),
-            host.port.to_string().into(),
-            "-l".into(),
-            host.user.clone().into(),
-            host.address.clone().into(),
-        ]);
+        if host.use_config_port != Some(true) {
+            arguments.extend(["-p".into(), host.port.to_string().into()]);
+        }
+        if !host.user.is_empty() && !(host.quick_endpoint() && host.use_config_user == Some(true)) {
+            arguments.extend(["-l".into(), host.user.clone().into()]);
+        }
+        arguments.push(host.address.clone().into());
     }
     Ok(arguments)
 }
@@ -972,6 +997,26 @@ impl Diagnostics {
                 }
             }
         }
+    }
+}
+
+#[tauri::command]
+pub async fn local_powershell_connect(
+    state: State<'_, SshSessions>, session_id: String, cols: u16, rows: u16, on_event: Channel<SshEvent>,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        if session_id.is_empty() || session_id.len() > 200 { return Err("终端会话标识无效".into()); }
+        let size = terminal_size(cols, rows)?;
+        let generation = state.registry.lock().map_err(|_| "终端会话状态不可用")?.generation;
+        let launch = state.reserve(&session_id, generation)?;
+        tauri::async_runtime::spawn_blocking(move || local_powershell::start(launch, size, on_event))
+            .await.map_err(|error| format!("本机 PowerShell 启动任务失败：{error}"))?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (state, session_id, cols, rows, on_event);
+        Err("本机 PowerShell 需要 Windows 桌面应用。".into())
     }
 }
 
@@ -1433,12 +1478,6 @@ impl SshInput {
     }
 
     fn into_terminal_bytes(self) -> Vec<u8> {
-        #[cfg(windows)]
-        match self {
-            Self::Text(text) => engine::encode_text(text),
-            Self::Bytes(bytes) => engine::encode_binary(bytes),
-        }
-        #[cfg(not(windows))]
         match self {
             Self::Text(text) => text.into_bytes(),
             Self::Bytes(bytes) => bytes,
@@ -1457,9 +1496,6 @@ pub async fn ssh_write(
         return Err("单次终端输入超过 1 MiB，请分批粘贴".to_owned());
     }
     let session = state.get(&session_id)?;
-    #[cfg(windows)]
-    let data = if session.shared.is_some() { match data { SshInput::Text(text) => text.into_bytes(), SshInput::Bytes(bytes) => bytes } } else { data.into_terminal_bytes() };
-    #[cfg(not(windows))]
     let data = data.into_terminal_bytes();
     tauri::async_runtime::spawn_blocking(move || {
         if local_command_only.unwrap_or(false) { session.write_local_command_input(&data) }
@@ -1485,11 +1521,12 @@ pub async fn ssh_resize(
             .master
             .lock()
             .map_err(|_| "SSH 终端状态不可用".to_owned())?;
-        master
-            .as_ref()
-            .ok_or_else(|| "SSH 会话已关闭".to_owned())?
-            .resize(size)
-            .map_err(|error| format!("终端尺寸更新失败：{error}"))
+        let master = master.as_ref().ok_or_else(|| "终端会话已关闭".to_owned())?;
+        #[cfg(windows)]
+        let result = master.resize(size.cols, size.rows);
+        #[cfg(not(windows))]
+        let result = master.resize(size);
+        result.map_err(|error| format!("终端尺寸更新失败：{error}"))
     })
     .await
     .map_err(|error| error.to_string())?
@@ -1558,6 +1595,8 @@ mod tests {
             connection_generation: None,
             address: "example.test".into(),
             port: 22,
+            use_config_port: None,
+            use_config_user: None,
             user: "test".into(),
             auth: None,
             key_path: None,
@@ -1606,6 +1645,40 @@ mod tests {
         if cfg!(windows) {
             assert!(json.contains("\"buildNumber\""));
         }
+    }
+
+    #[test]
+    fn quick_ssh_can_defer_login_user_to_openssh_for_shell_and_sftp() {
+        let mut host = host();
+        host.user.clear();
+        assert!(connection_arguments(&host, None).is_err());
+        host.id = Some("quick-ssh:fixture".into());
+        host.port = 2244;
+        let args = connection_arguments(&host, None).unwrap();
+        assert!(!args.iter().any(|arg| arg == "-l"));
+        assert!(args.ends_with(&["-p".into(), "2244".into(), "example.test".into()]));
+        host.use_config_port = Some(true);
+        let args = connection_arguments(&host, None).unwrap();
+        assert!(!args.iter().any(|arg| arg == "-p" || arg == "-l"));
+        assert_eq!(args.last().unwrap(), "example.test");
+        host.user = "chosen".into();
+        let args = connection_arguments(&host, None).unwrap();
+        assert!(!args.iter().any(|arg| arg == "-p"));
+        assert!(args.ends_with(&["-l".into(), "chosen".into(), "example.test".into()]));
+        host.use_config_user = Some(true);
+        let args = connection_arguments(&host, None).unwrap();
+        assert!(!args.iter().any(|arg| arg == "-l"));
+        host.id = Some("regular-host".into());
+        assert!(connection_arguments(&host, None).unwrap().iter().any(|arg| arg == "-l"));
+        host.id = Some("quick-ssh:fixture".into());
+        host.use_config_user = None;
+        host.port = 22;
+        host.use_config_port = None;
+        let args = connection_arguments(&host, None).unwrap();
+        assert!(args.ends_with(&["-p".into(), "22".into(), "-l".into(), "chosen".into(), "example.test".into()]));
+        host.user.clear();
+        host.auth = Some("dedicated".into());
+        assert!(connection_arguments(&host, None).is_err());
     }
 
     #[test]

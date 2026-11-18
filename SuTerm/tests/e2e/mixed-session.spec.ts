@@ -1,0 +1,260 @@
+import { expect, test, type Page } from "@playwright/test";
+import { chooseHostRowAction, chooseTerminalAction, emitSsh, installSshMock, outputSsh, readWorkspaceAfterConflict, sshCalls, terminalShortcut } from "./ssh-fixture";
+
+const panes = (page: Page) => page.locator(".session-pane:visible");
+const primary = (page: Page) => page.locator('.session-pane[data-primary="true"]:visible');
+const localConnect = "local_powershell_connect";
+
+test("new-terminal menu and both right splits preserve SSH and local PowerShell ownership", async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 950 });
+  await installSshMock(page, true, [{ alias: "project", address: "192.0.2.81", user: "ops", port: 22 }]);
+  await page.goto("/");
+  await page.getByRole("button", { name: "打开 project 终端", exact: true }).click();
+  await expect(primary(page)).toContainText("fixture-remote");
+  await page.getByRole("button", { name: "新建终端", exact: true }).click();
+  await page.getByRole("menuitem", { name: "本地 PowerShell", exact: true }).click();
+  await expect(primary(page)).toContainText("fixture-local");
+  await expect(page.locator(".session-tab-name").filter({ hasText: "PowerShell 7.6.9" })).toBeVisible();
+  await expect(page.locator(".session-tab")).toHaveCount(2);
+  const firstLocal = (await sshCalls(page, localConnect))[0].args;
+  expect(Object.keys(firstLocal).sort()).toEqual(["cols", "rows", "sessionId"]);
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
+
+  await chooseTerminalAction(page, "在右侧打开 SSH 会话…");
+  await expect(page.getByText("选择右侧 SSH 面板", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "在右侧打开 project 终端", exact: true }).click();
+  await expect(panes(page)).toHaveCount(2);
+  await expect(primary(page)).toContainText("fixture-remote");
+  await expect(page.locator(".session-tab")).toHaveCount(2);
+  const ssh = await sshCalls(page, "ssh_connect");
+  expect(ssh).toHaveLength(2);
+  expect(ssh[1].args.host).toMatchObject({ sshAlias: "project", address: "192.0.2.81" });
+  await outputSsh(page, firstLocal.sessionId, "OLD-LOCAL-PANE");
+  await expect(panes(page).filter({ hasText: "OLD-LOCAL-PANE" })).toHaveCount(1);
+
+  await chooseTerminalAction(page, "在右侧打开本地 PowerShell");
+  await expect(primary(page)).toContainText("fixture-local");
+  await expect(panes(page)).toHaveCount(3);
+  await terminalShortcut(page, "Control+Shift+O");
+  await expect(panes(page)).toHaveCount(4);
+  await expect(primary(page)).toContainText("fixture-local");
+  const local = await sshCalls(page, localConnect);
+  expect(local).toHaveLength(3);
+  const id = local[2].args.sessionId;
+  await emitSsh(page, id, { type: "localShellInfo", shellVersion: "5.1.22621.4111" });
+  await expect(primary(page).getByText("Windows PowerShell 5.1.22621.4111", { exact: true })).toBeVisible();
+  await primary(page).locator("textarea.xterm-helper-textarea").press("A");
+  await expect.poll(async () => (await sshCalls(page, "ssh_write")).filter(call => call.args.sessionId === id)).not.toEqual([]);
+  await terminalShortcut(page, "Control+Shift+W");
+  await expect(panes(page)).toHaveCount(3);
+  const disconnected = (await sshCalls(page, "ssh_disconnect")).map(call => call.args.sessionId);
+  expect(new Set(disconnected)).toEqual(new Set([id]));
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(2);
+});
+
+test("temporary split opens SFTP on its own host and saves once without replacing either backend", async ({ page }) => {
+  await installSshMock(page, true, [{ alias: "other", address: "192.0.2.9", user: "other", port: 22 }]);
+  await page.goto("/");
+  await page.getByRole("button", { name: "快速连接 SSH", exact: true }).click();
+  const search = page.getByRole("searchbox", { name: "搜索主机", exact: true });
+  await search.fill("ssh -p 2222 dev@203.0.113.55");
+  await search.press("Enter");
+  await expect(primary(page)).toContainText("fixture-remote");
+  await terminalShortcut(page, "Control+Shift+E");
+  await expect(panes(page)).toHaveCount(2);
+  await expect(primary(page)).toContainText("fixture-remote");
+  const calls = await sshCalls(page, "ssh_connect");
+  expect(calls).toHaveLength(2);
+  const host = calls[0].args.host;
+  expect(host).toMatchObject({ address: "203.0.113.55", user: "dev", port: 2222 });
+  expect(calls[1].args.host).toEqual(host);
+  expect(calls[1].args.sessionId).not.toBe(calls[0].args.sessionId);
+  for (const [index, call] of calls.entries()) await outputSsh(page, call.args.sessionId, `PRESERVED-PANE-${index}`);
+  const before = await page.evaluate(() => [localStorage.getItem("suterm.hosts.v1"), localStorage.getItem("suterm.workspace.v1")].join(" "));
+  expect(before).not.toContain(host.id);
+  expect(before).not.toContain(host.address);
+  expect(await sshCalls(page, "ssh_config_prepare")).toHaveLength(0);
+  expect(await sshCalls(page, "ssh_config_write")).toHaveLength(0);
+
+  await chooseTerminalAction(page, "文件");
+  const files = page.getByRole("complementary", { name: "文件", exact: true });
+  await expect(files.getByRole("combobox", { name: "文件主机", exact: true })).toContainText(host.address);
+  await files.getByRole("button", { name: "连接", exact: true }).click();
+  await expect.poll(async () => (await sshCalls(page, "tool_start")).at(-1)?.args.request.host)
+    .toMatchObject({ id: host.id, address: host.address, port: host.port, user: host.user });
+  await files.getByRole("button", { name: "收起文件侧栏", exact: true }).click();
+
+  await chooseTerminalAction(page, "保存为主机");
+  const dialog = page.getByRole("dialog", { name: "保存为主机", exact: true });
+  await dialog.getByLabel("连接名称", { exact: true }).fill("已保存的临时节点");
+  const alias = dialog.getByLabel("SSH 别名", { exact: true });
+  await expect(alias).not.toHaveValue("");
+  await alias.fill("saved-sftp");
+  await dialog.getByRole("button", { name: "保存连接", exact: true }).click();
+  await expect(dialog).not.toBeVisible();
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("suterm.hosts.v1")!));
+  expect(saved).toEqual([expect.objectContaining({
+    address: host.address, name: "已保存的临时节点", sshAlias: "saved-sftp", configLinked: true,
+  })]);
+  for (const [index, call] of calls.entries()) {
+    const pane = panes(page).filter({ hasText: `PRESERVED-PANE-${index}` });
+    await outputSsh(page, call.args.sessionId, `STILL-LIVE-${index}`);
+    await expect(pane).toContainText(`STILL-LIVE-${index}`);
+  }
+  expect(await sshCalls(page, "ssh_connect")).toEqual(calls);
+  expect(await sshCalls(page, "ssh_disconnect")).toHaveLength(0);
+  expect(await sshCalls(page, "ssh_config_prepare")).toHaveLength(1);
+  expect(await sshCalls(page, "ssh_config_write")).toHaveLength(1);
+  const comparisons = (await sshCalls(page, "ssh_config_snapshot")).filter(call =>
+    call.args.targets?.includes(host.address) && call.args.targets.includes("saved-sftp"));
+  expect(comparisons).toHaveLength(1);
+
+  await page.reload();
+  await expect(panes(page)).toHaveCount(0);
+  await page.getByRole("button", { name: /继续连接 已保存的临时节点/ }).click();
+  await expect(primary(page)).toContainText("fixture-remote");
+  const reopened = await sshCalls(page, "ssh_connect");
+  expect(reopened).toHaveLength(1);
+  expect(reopened[0].args.host).toMatchObject({ id: saved[0].id, sshAlias: "saved-sftp", address: host.address });
+});
+
+test("explicit layout restore waits for a manual local launch and omits the temporary sibling", async ({ page }) => {
+  await installSshMock(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "本地 PowerShell", exact: true }).click();
+  await expect(primary(page)).toContainText("fixture-local");
+  await chooseTerminalAction(page, "在右侧打开 SSH 会话…");
+  const search = page.getByRole("searchbox", { name: "搜索主机", exact: true });
+  await search.fill("dev@198.51.100.7");
+  await search.press("Enter");
+  await expect(panes(page)).toHaveCount(2);
+  await expect(primary(page)).toContainText("fixture-remote");
+  const archive = () => page.evaluate(() => localStorage.getItem("suterm.workspace.v1") ?? "{}");
+  await expect.poll(async () => JSON.parse(await archive()).sessions).toEqual([
+    expect.objectContaining({ kind: "local-powershell" }),
+  ]);
+  const raw = await archive();
+  expect(raw).not.toContain("198.51.100.7");
+  expect(JSON.parse(raw).recentHostIds).toEqual([]);
+  await page.reload();
+  await expect(panes(page)).toHaveCount(0);
+  await readWorkspaceAfterConflict(page, raw);
+  await expect(panes(page)).toHaveCount(1);
+  await expect(page.locator(".session-tab-trigger")).toHaveAttribute("aria-description", "等待启动");
+  expect(await sshCalls(page, localConnect)).toHaveLength(0);
+  await primary(page).getByRole("button", { name: "启动 PowerShell", exact: true }).click();
+  await expect(primary(page)).toContainText("fixture-local");
+  expect(await sshCalls(page, localConnect)).toHaveLength(1);
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
+});
+
+const jumpHost = { alias: "through_jump", address: "192.0.2.37", user: "primary", port: 2200 };
+
+test("editing an inherited SSH profile overrides only the changed login or port and leaves its source alias intact", async ({ page }) => {
+  const profile = { id: "saved-override", name: "分组跳板", address: jumpHost.alias, configTarget: jumpHost.alias,
+    user: "former-user", port: 2020, useConfigUser: true, useConfigPort: true, group: "测试", note: "", auth: "default" };
+  await installSshMock(page, true, [jumpHost]);
+  await page.goto("/");
+  await page.evaluate(host => localStorage.setItem("suterm.hosts.v1", JSON.stringify([host])), profile);
+  await page.reload();
+  await expect(page.getByRole("article", { name: jumpHost.alias, exact: true })).toBeVisible();
+  const savedProfile = () => page.evaluate(() => JSON.parse(localStorage.getItem("suterm.hosts.v1")!)[0]);
+  const editor = page.getByRole("dialog", { name: "编辑主机", exact: true });
+  const user = editor.getByLabel("用户名", { exact: true });
+  const port = editor.getByLabel("端口", { exact: true });
+  await chooseHostRowAction(page, profile.name, "编辑主机");
+  await expect(user).toHaveValue(jumpHost.user);
+  await expect(port).toHaveValue(String(jumpHost.port));
+  await user.fill("new-operator");
+  await editor.getByRole("button", { name: "保存连接", exact: true }).click();
+  await expect(editor).not.toBeVisible();
+  let record = await savedProfile();
+  expect(record).toMatchObject({ configTarget: jumpHost.alias, user: "new-operator", useConfigPort: true });
+  expect(record.useConfigUser).toBeUndefined();
+
+  await chooseHostRowAction(page, profile.name, "编辑主机");
+  await expect(user).toHaveValue("new-operator");
+  await port.fill("2233");
+  await editor.getByRole("button", { name: "保存连接", exact: true }).click();
+  await expect(editor).not.toBeVisible();
+  record = await savedProfile();
+  const explicit = { id: profile.id, configTarget: jumpHost.alias, address: jumpHost.alias, user: "new-operator", port: 2233 };
+  expect(record).toMatchObject(explicit);
+  expect(record.useConfigUser).toBeUndefined();
+  expect(record.useConfigPort).toBeUndefined();
+  expect(record.sshAlias).toBeUndefined();
+  expect(await sshCalls(page, "ssh_config_prepare")).toHaveLength(0);
+  expect(await sshCalls(page, "ssh_config_write")).toHaveLength(0);
+
+  await page.reload();
+  await page.getByRole("button", { name: `打开 ${profile.name} 终端`, exact: true }).click();
+  await expect(primary(page)).toContainText("fixture-remote");
+  await page.getByRole("button", { name: `打开 ${jumpHost.alias} 终端`, exact: true }).click();
+  await expect(page.locator(".session-tab")).toHaveCount(2);
+  await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(2);
+  const opened = (await sshCalls(page, "ssh_connect")).map(call => call.args.host);
+  expect(opened[0]).toMatchObject(explicit);
+  expect(opened[0].useConfigUser).toBeUndefined();
+  expect(opened[0].useConfigPort).toBeUndefined();
+  expect(opened[1]).toMatchObject({ sshAlias: jumpHost.alias, user: jumpHost.user, address: jumpHost.address, port: jumpHost.port });
+});
+
+test("saving SSH alias overrides reuses its original config and keeps explicit connection arguments after restart", async ({ page }) => {
+  await installSshMock(page, true, [jumpHost]);
+  await page.goto("/");
+  await page.getByRole("button", { name: "快速连接 SSH", exact: true }).click();
+  const search = page.getByRole("searchbox", { name: "搜索主机", exact: true });
+  await search.fill("ssh -p 2222 other@through_jump");
+  await search.press("Enter");
+  await expect(primary(page)).toContainText("fixture-remote");
+  const opened = await sshCalls(page, "ssh_connect");
+  expect(opened).toHaveLength(1);
+  const endpoint = { address: "through_jump", user: "other", port: 2222 };
+  expect(opened[0].args.host).toMatchObject(endpoint);
+  expect(opened[0].args.host.sshAlias).toBeUndefined();
+
+  await chooseTerminalAction(page, "保存为主机");
+  const editor = page.getByRole("dialog", { name: "保存为主机", exact: true });
+  await expect(editor).toContainText("沿用原 SSH 配置");
+  await editor.getByLabel("连接名称", { exact: true }).fill("跳板备用账户");
+  await editor.getByRole("button", { name: "保存连接", exact: true }).click();
+  await expect(editor).not.toBeVisible();
+  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("suterm.hosts.v1")!));
+  expect(saved).toEqual([expect.objectContaining({ ...endpoint, name: "跳板备用账户", configTarget: "through_jump" })]);
+  expect(saved[0].sshAlias).toBeUndefined();
+  expect(await sshCalls(page, "ssh_config_prepare")).toHaveLength(0);
+  expect(await sshCalls(page, "ssh_config_write")).toHaveLength(0);
+  expect(await sshCalls(page, "ssh_connect")).toEqual(opened);
+  await page.reload();
+  await expect(panes(page)).toHaveCount(0);
+  await page.getByRole("button", { name: /继续连接 跳板备用账户/ }).click();
+  await expect(primary(page)).toContainText("fixture-remote");
+  const reopened = await sshCalls(page, "ssh_connect");
+  expect(reopened).toHaveLength(1);
+  expect(reopened[0].args.host).toMatchObject({ ...endpoint, id: saved[0].id, configTarget: "through_jump" });
+  expect(reopened[0].args.host.sshAlias).toBeUndefined();
+  expect(reopened[0].args.host.useConfigPort).toBeUndefined();
+  await expect(page.getByRole("article", { name: "through_jump", exact: true })).toBeVisible();
+});
+
+test("implicit config port and explicit port 22 have distinct temporary host identities", async ({ page }) => {
+  await installSshMock(page, true, [jumpHost]);
+  await page.goto("/");
+  await page.getByRole("button", { name: "快速连接 SSH", exact: true }).click();
+  const search = page.getByRole("searchbox", { name: "搜索主机", exact: true });
+  for (const input of ["ssh other@through_jump", "ssh -p 22 other@through_jump"]) {
+    await search.fill(input);
+    await search.press("Enter");
+    await expect(primary(page)).toContainText("fixture-remote");
+  }
+  await expect(page.locator(".session-tab")).toHaveCount(2);
+  const hosts = (await sshCalls(page, "ssh_connect")).map(call => call.args.host);
+  expect(hosts).toHaveLength(2);
+  for (const host of hosts) {
+    expect(host).toMatchObject({ user: "other", address: "through_jump", port: 22 });
+    expect(host.sshAlias).toBeUndefined();
+  }
+  expect(hosts[0].useConfigPort).toBe(true);
+  expect(hosts[1].useConfigPort).toBeUndefined();
+  expect(hosts[1].id).not.toBe(hosts[0].id);
+});

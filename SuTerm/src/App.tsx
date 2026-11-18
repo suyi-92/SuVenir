@@ -51,7 +51,9 @@ import { createShellExecutor } from "./shell-execution";
 import { pasteNeedsConfirmation, resolveTerminalShortcut, type TerminalAction } from "./terminal-actions";
 import { ConnectionPanel } from "./ConnectionPanel";
 import { HostHome } from "./HostHome";
-import { WorkspaceTabs } from "./WorkspaceTabs";
+import { NewSessionMenu, WorkspaceTabs } from "./WorkspaceTabs";
+import { formatQuickTarget, type QuickSshTarget } from "./quick-connection";
+import { availableSshAlias, localPowerShellDisplay, sameQuickTarget, temporarySaveTarget, terminalEndpoint, type SessionSource } from "./session-source";
 import { paneDropPositions, PaneDockingGuide, PaneDockingPreview, PaneDragHandle, TabReorderIndicator } from "./PaneDocking";
 import { usePaneDocking } from "./use-pane-docking";
 import { SplitSeparators } from "./SplitSeparators";
@@ -65,7 +67,7 @@ import { LinuxHostMonitor } from "./LinuxHostMonitor";
 import { PortForwardManager } from "./port-forwarding";
 import { PortForwarding } from "./PortForwarding";
 import { forwardStorageKey, readForwardStorage } from "./port-forward-storage";
-import { SftpFilesManager } from "./sftp-files";
+import { sftpActive, SftpFilesManager } from "./sftp-files";
 import { SftpFiles } from "./SftpFiles";
 import { NativeDialog as Dialog, NativeWindowsProvider, useNativeWindows } from "./native-windows";
 import { invoke } from "@tauri-apps/api/core";
@@ -101,7 +103,7 @@ import {
   type PaneDropSide,
   type Workspace,
 } from "./workspace";
-import { newSharedConnectionGeneration, getSshEnvironment, configEnvironment, configTargets, type ConfigSnapshot, isDesktop, isSessionActive, type SshEnvironment, type SshStatus } from "./ssh";
+import { newSharedConnectionGeneration, getSshEnvironment, configEnvironment, configTargets, resolveSshConfig, type ConfigSnapshot, isDesktop, isSessionActive, type SshEnvironment, type SshStatus } from "./ssh";
 import { pendingHostKey, readPendingHost, stagePendingHost, finishPendingHost, type PendingConfigHost } from "./host-config-pending";
 import { hostDisambiguators, hostStorageKey, mergeConfigHosts, sshCommand, type Host, type SshConfigHost } from "./hosts";
 import {
@@ -151,6 +153,9 @@ const statusLabels: Record<SshStatus, string> = {
   error: "连接失败",
 };
 function sessionStatusLabel(session: SessionSnapshot): string {
+  if (session.source === "local-powershell") return {
+    connecting: "启动中", running: "运行中", connected: "运行中", disconnected: "已退出", error: "启动失败",
+  }[session.status];
   return session.status === "running" && session.phase === "authenticated" ? "已认证，等待会话" : statusLabels[session.status];
 }
 
@@ -234,7 +239,7 @@ function Workbench() {
       if (!liveRecords.some(record => record.kind === kind && record.jobId === target.jobId && record.hostId === target.hostId && record.ruleId === target.ruleId && record.consumerId === target.consumerId)) {
         reject("此工具记录已释放或被替换，请查看最新记录。"); return;
       }
-    } else if (target.hostId && !hosts.some(host => host.id === target.hostId)) {
+    } else if (target.hostId && !(kind === "sftp" ? sftpHosts : hosts).some(host => host.id === target.hostId)) {
       if (!(fromBackground && kind === "monitor" && monitorStates.some(state => state.host?.id === target.hostId))) {
         reject("此主机已失效，请重新选择主机。"); return;
       }
@@ -306,6 +311,7 @@ function Workbench() {
     return preferred === undefined ? "hosts" : preferred;
   });
   const [hostSearchOpen, setHostSearchOpen] = useState(false);
+  const [splitHostSource, setSplitHostSource] = useState<string | null>(null);
   const hasTasks = activeToolCount > 0 || attentionToolCount > 0;
   useEffect(() => {
     if (!hasTasks && sidebar === "background") setSidebar("hosts");
@@ -351,6 +357,9 @@ function Workbench() {
   const hostDialogRef = useRef<DialogHandle>(null);
   const hostDialogEntry = useRef<HTMLElement | null>(null);
   const [draft, setDraft] = useState<HostDraft>(blankHost);
+  const [savingTemporary, setSavingTemporary] = useState<Host | null>(null);
+  const [keepOriginalConfig, setKeepOriginalConfig] = useState(false);
+  const saveTargetGeneration = useRef(0);
   const [formError, setFormError] = useState("");
   const [saveConflict, setSaveConflict] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -410,8 +419,21 @@ function Workbench() {
   const configHosts = sshEnvironment?.hosts ?? [];
   const hosts = useMemo(() => mergeConfigHosts(hostStorage.hosts, sshEnvironment?.hosts ?? [],sshEnvironment?.configTargetRevisions), [hostStorage.hosts, sshEnvironment?.hosts,sshEnvironment?.configTargetRevisions]);
   const hostLabels = useMemo(() => hostDisambiguators(hosts), [hosts]);
+  const sftpHosts = useMemo(() => {
+    const targets = new Map(hosts.map(host => [host.id, host]));
+    for (const session of sessionSnapshots) {
+      if (session.source === "temporary-ssh" && !targets.has(session.host.id)) targets.set(session.host.id, session.host);
+    }
+    for (const connection of sftpConnections) {
+      if (connection.host.id.startsWith("quick-ssh:") && sftpActive(connection) && !targets.has(connection.host.id)) {
+        targets.set(connection.host.id, connection.host);
+      }
+    }
+    return [...targets.values()];
+  }, [hosts, sessionSnapshots, sftpConnections]);
 
   const editingHost = hosts.find(host => host.id === draft.id) ?? null;
+  const originalConfigTarget = keepOriginalConfig ? (savingTemporary?.address ?? editingHost?.configTarget) : undefined;
   const historyPreferences = useSyncExternalStore(sessionManager.history.subscribe, sessionManager.history.getSnapshot);
   function hostStillExists(id: string) {
     const snapshot = readHostStorage();
@@ -434,12 +456,12 @@ function Workbench() {
     terminalSettingsOpening.current++;
     setTerminalSettingsOpen(false);
   }
-  const hostConfiguration = JSON.stringify(hosts);
+  const hostConfiguration = JSON.stringify(sftpHosts);
   useEffect(() => {
     const configure = () => {
       let commonKeyPath: string | null = null;
       try { commonKeyPath = localStorage.getItem(commonKeyStorageKey)?.trim() || null; } catch { /* Managers report unavailable keys at their action entry. */ }
-      sharedRecovery.configureContext(hosts, commonKeyPath, sshEnvironment?.configRevision ?? "");
+      sharedRecovery.configureContext(sftpHosts, commonKeyPath, sshEnvironment?.configRevision ?? "");
       monitorManager.configureHosts(hosts, commonKeyPath, sshEnvironment?.configRevision ?? sshEnvironment?.configPath ?? "");
       sftpManager.configureConfigRevision(sshEnvironment?.configRevision);
       if (!configReady || sshScanning) return;
@@ -470,6 +492,9 @@ function Workbench() {
     ? layoutWorkspaceNode(activeTab.root, stageSize.width, stageSize.height) : null;
   const activePaneLayout = layout?.panes.find(item => item.pane.sessionId === activeId);
   const active = sessions.find((session) => session.id === activeId) ?? null;
+  useEffect(() => {
+    if (splitHostSource && (splitHostSource !== activeId || sidebar !== "hosts")) setSplitHostSource(null);
+  }, [activeId, splitHostSource, sidebar]);
   // The state indicator and row activation refer to the same pane.
   const hostSessions = new Map<string, HostRowSession>();
   const visibleIds = new Set(visiblePanes.map(pane => pane.sessionId));
@@ -544,6 +569,7 @@ function Workbench() {
     },
     onIntegration: async (action, shell, options) => {
       if (!active) throw new Error("请选择一个已连接终端。");
+      if (active.source === "local-powershell") throw new Error("此操作适用于远端 SSH Shell。");
       const runtime = sessionManager.get(active.id);
       const isCurrent = () => runtime === sessionManager.get(active.id) && runtime?.getSnapshot().attempt === active.attempt
         && runtime.getSnapshot().status === "connected";
@@ -566,7 +592,7 @@ function Workbench() {
   const workspaceDocument = createWorkspaceDocument(workspace, sessionSnapshots, recentHostIds, terminalSettings, {
     connectionsOpen, commandsOpen,
   });
-  const recoveryLayout: RecoveryLayout = { workspace, sessions: workspaceDocument.sessions,
+  const recoveryLayout: RecoveryLayout = { workspace: workspaceDocument.workspace, sessions: workspaceDocument.sessions,
     managed: sessionSnapshots.filter(session => session.recoveryRecordId).map(session => ({ sessionId: session.sessionId, recordId: session.recoveryRecordId! })) };
   const recoveryLayoutKey = JSON.stringify(recoveryLayout);
   useEffect(() => {
@@ -642,6 +668,11 @@ function Workbench() {
     const currentHosts = mergeConfigHosts(readHostStorage().hosts, configHosts,sshEnvironment?.configTargetRevisions);
     const recoveryRecords = readRecoveryStorage().records;
     for (const saved of snapshot.document.sessions) {
+      if (saved.kind === "local-powershell") {
+        sessionManager.restore(saved.sessionId, localPowerShellDisplay, { ...snapshot.document.terminalSettings, fontSize: saved.fontSize },
+          snapshot.document.terminalSettings.fontSize, undefined, "local-powershell");
+        continue;
+      }
       const host = currentHosts.find(item => item.id === saved.hostId) ?? {
         id: saved.hostId, name: saved.hostName, address: "", user: "", port: 22, group: "待恢复", note: "",
       };
@@ -780,12 +811,12 @@ function Workbench() {
     return [{
       id: tab.id,
       sessionId: current.id,
-      name: first.host.name,
+      name: first.source === "local-powershell" && first.shellVersion ? `PowerShell ${first.shellVersion}` : first.host.name,
       number: first.number,
       count: tabPanes.length,
       status: current.status,
       restored: current.attempt < 0,
-      statusLabel: current.attempt < 0 ? "等待连接" : sessionStatusLabel(current),
+      statusLabel: current.attempt < 0 ? (current.source === "local-powershell" ? "等待启动" : "等待连接") : sessionStatusLabel(current),
     }];
   });
 
@@ -1021,8 +1052,27 @@ function Workbench() {
     if (!latest) return;
     const key = connectionKey(latest);
     if (key === undefined) return;
-    const sessionId = openSession(latest, key);
+    const sessionId = openSession(latest, key, undefined, "saved-ssh", splitHostSource
+      ? { sourceId: splitHostSource, direction: "horizontal" } : undefined);
     if (sessionId) focusSession(sessionId);
+  }
+
+  function openTemporary(target: QuickSshTarget) {
+    if (!isDesktop()) { setConnectionError("请在 SuTerm 桌面应用中建立临时 SSH 连接。"); return; }
+    const existing = sftpHosts.find(host => host.id.startsWith("quick-ssh:") && !savedIds.has(host.id) && sameQuickTarget(host, target));
+    const host: Host = existing ?? { ...target, id: `quick-ssh:${crypto.randomUUID()}`,
+      name: formatQuickTarget(target),
+      auth: "default", group: "临时连接", note: "" };
+    const id = openSession(host, null, undefined, "temporary-ssh", splitHostSource
+      ? { sourceId: splitHostSource, direction: "horizontal" } : undefined);
+    if (id) focusSession(id);
+  }
+
+  function openLocalPowerShell(sourceId?: string) {
+    if (!isDesktop()) { setConnectionError("本地 PowerShell 需要使用 Windows 桌面应用。"); return; }
+    const id = openSession(localPowerShellDisplay, null, undefined, "local-powershell",
+      sourceId ? { sourceId, direction: "horizontal" } : undefined);
+    if (id) focusSession(id);
   }
 
   function nextSessionNumber(hostId: string): number {
@@ -1034,21 +1084,30 @@ function Workbench() {
     return number;
   }
 
-  function openSession(host: Host, key: string | null, recovery?: { managedSession: ManagedSession; recordId: string; expectedConfigRevision?: string }): string | null {
+  function openSession(host: Host, key: string | null,
+    recovery?: { managedSession: ManagedSession; recordId: string; expectedConfigRevision?: string },
+    source: SessionSource = "saved-ssh", split?: { sourceId: string; direction: SplitDirection }): string | null {
+    if (split && !canSplit(split.direction, split.sourceId)) {
+      setConnectionError("目标面板已关闭或空间不足，请重新选择分屏。");
+      setSplitHostSource(null);
+      return null;
+    }
     const sessionId = crypto.randomUUID();
     const pane = {
       id: crypto.randomUUID(),
       sessionId,
       number: nextSessionNumber(host.id),
     };
-    const tabId = crypto.randomUUID();
-    const next = openWorkspaceTab(workspace, tabId, pane);
+    const next = split ? splitWorkspacePane(workspace, split.sourceId, pane, crypto.randomUUID(), split.direction)
+      : openWorkspaceTab(workspace, crypto.randomUUID(), pane);
     if (next === workspace) {
       setConnectionError(workspaceCapacityMessage);
       return null;
     }
-    sessionManager.open(sessionId, host, key, terminalSettings, terminalSettings.fontSize, recovery);
-    recordRecent(host.id);
+    sessionManager.open(sessionId, host, key, terminalSettings, terminalSettings.fontSize, recovery, source);
+    if (source === "saved-ssh") recordRecent(host.id);
+    setSplitHostSource(null);
+    setConnectionError("");
     setWorkspace(next);
     return sessionId;
   }
@@ -1082,6 +1141,11 @@ function Workbench() {
       let selectedId: string | null = null;
       for (const saved of layout.sessions) {
         const sessionId = ids.get(saved.sessionId)!;
+        if (saved.kind === "local-powershell") {
+          sessionManager.restore(sessionId, localPowerShellDisplay, { ...terminalSettings, fontSize: saved.fontSize },
+            terminalSettings.fontSize, undefined, "local-powershell");
+          continue;
+        }
         const mapping = layout.managed?.find(item => item.sessionId === saved.sessionId);
         const savedRecord = mapping && stored.records.find(item => item.id === mapping.recordId);
         const savedRecovery = mapping ? { managedSession: {
@@ -1132,6 +1196,11 @@ function Workbench() {
     scheduleFocus(() => tabButtons.current.get(id)?.focus());
   }
 
+  function focusCurrentPane() {
+    const pane = stageViewport.current?.querySelector<HTMLElement>('.session-pane[data-primary="true"]');
+    if (pane?.dataset.paneSessionId) focusSession(pane.dataset.paneSessionId);
+  }
+
   function reorderTab(sourceId: string, targetId: string, placement: "before" | "after") {
     setWorkspace(current => reorderWorkspaceTab(current, sourceId, targetId, placement));
   }
@@ -1151,8 +1220,10 @@ function Workbench() {
     });
   }
 
-  function chooseHost() {
+  function chooseHost(sourceId?: string) {
     if (!chooseSidebar("hosts")) return;
+    setSplitHostSource(sourceId ?? null);
+    if (sourceId) setWorkspace(current => selectWorkspaceSession(current, sourceId));
     setHostSearchOpen(true);
     setGroupFilter(null);
     setSearch("");
@@ -1188,24 +1259,16 @@ function Workbench() {
   function splitSession(direction: SplitDirection, id = activeId) {
     const source = sessions.find(session => session.id === id);
     if (!source || !canSplit(direction, id)) return;
-    const latest = latestHost(source.host.id);
+    duplicateSession(source, direction);
+  }
+
+  function duplicateSession(source: Session, direction?: SplitDirection) {
+    const latest = source.source === "saved-ssh" ? latestHost(source.host.id) : source.host;
     if (!latest) return;
-    const key = connectionKey(latest);
+    const key = source.source === "local-powershell" ? null : connectionKey(latest);
     if (key === undefined) return;
-    const sessionId = crypto.randomUUID();
-    const pane = {
-      id: crypto.randomUUID(),
-      sessionId,
-      number: nextSessionNumber(latest.id),
-    };
-    const next = splitWorkspacePane(workspace, source.id, pane, crypto.randomUUID(), direction);
-    if (next === workspace) {
-      setConnectionError(workspaceCapacityMessage);
-      return;
-    }
-    sessionManager.open(sessionId, latest, key, terminalSettings);
-    recordRecent(latest.id);
-    setWorkspace(next);
+    const sessionId = openSession(latest, key, undefined, source.source, direction ? { sourceId: source.id, direction } : undefined);
+    if (!sessionId) return;
     setCommandsOpen(false);
     focusSession(sessionId);
   }
@@ -1333,6 +1396,8 @@ function Workbench() {
   const externalChange = writeConfig && !writtenHost && !fileRemoved && configBase.revision !== sshEnvironment?.configRevision;
   const latestSource = configHosts.find(item => item.alias === sourceHost?.alias);
   function openHost(host?: Host, entry: HTMLElement | null = null, action?: "remove" | "preferences") {
+    saveTargetGeneration.current++;
+    setSavingTemporary(null);
     setShowHostPreferences(action === "preferences");
     hostDialogEntry.current = entry;
     const snapshot = readHostStorage();
@@ -1344,6 +1409,7 @@ function Workbench() {
       return;
     }
     const source = latest?.sshAlias ? configHosts.find(item => item.alias === latest.sshAlias) : undefined;
+    setKeepOriginalConfig(!!latest?.configTarget);
     const config = isDesktop() && (!host || !!source);
     const keys = source?.localIdentities ?? [];
     draftSource.current = { base: local ? {...local} : null, sourceRaw: snapshot.raw };
@@ -1358,7 +1424,37 @@ function Workbench() {
     setWrittenHost(null); setFileRemoved(false); setFormError(""); setSaveConflict(false); setConnectionError(""); setHostDialog(true);
   }
 
+  async function saveTemporaryAsHost(session: Session) {
+    if (session.source !== "temporary-ssh") return;
+    const generation = ++saveTargetGeneration.current;
+    const original = session.host;
+    const entry = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    let target = temporarySaveTarget(original, session.effectiveConfig);
+    if (!target) {
+      try {
+        const config = await resolveSshConfig(crypto.randomUUID(), original, null);
+        target = temporarySaveTarget(original, config?.values);
+      } catch (error) {
+        if (generation === saveTargetGeneration.current) setConnectionError(`无法核实 OpenSSH 的实际账户或端口：${error}`);
+        return;
+      }
+      const current = sessionManager.get(session.id)?.getSnapshot();
+      if (generation !== saveTargetGeneration.current || current?.source !== "temporary-ssh" || current.attempt !== session.attempt) return;
+      if (!target) { setConnectionError("未取得 OpenSSH 的实际账户或端口，请在会话就绪后重试。"); return; }
+    }
+    openHost(undefined, entry);
+    setSavingTemporary(original);
+    const alias = availableSshAlias(original.address, [...configHosts.map(host => host.alias), ...hosts.map(host => host.sshAlias ?? host.name)]);
+    const preserve = configHosts.some(host => host.alias.toLowerCase() === original.address.toLowerCase())
+      || (alias !== original.address && sshEnvironment?.configComplete !== true);
+    setKeepOriginalConfig(preserve);
+    setWriteConfig(!preserve);
+    setDraft({ ...blankHost, ...target, id: original.id, name: original.name, sshAlias: preserve ? undefined : alias, port: String(target.port) });
+  }
+
   async function restorePendingHost(pending:PendingConfigHost) {
+    setSavingTemporary(null);
+    setKeepOriginalConfig(false);
     try {
       const config=await invoke<ConfigSnapshot>("ssh_config_snapshot",{targets:configTargets()});
       if (config.sourceDigests?.[pending.file] !== pending.digest) {
@@ -1405,6 +1501,10 @@ function Workbench() {
     const port = Number(draft.port);
     const alias = (draft.sshAlias || draft.name).trim();
     const address = draft.address.trim() || (writeConfig || draft.sshAlias ? alias : "");
+    const group = draft.group.trim();
+    if (!removingHost && (!group || /[\u0000-\u001f\u007f]/u.test(group))) {
+      setFormError("请输入有效的主机分组名称。"); return;
+    }
     if (!removingHost && (!address || !draft.user.trim() || !(draft.name.trim() || alias))) {
       setFormError("请填写名称、主机地址和用户名。"); return;
     }
@@ -1416,17 +1516,42 @@ function Workbench() {
     }
     if (!removingHost && draft.auth === "dedicated" && !draft.keyPath.trim() && !writeConfig) { setFormError("请选择或填写此主机的专用私钥路径。"); return; }
     const host: Host = writtenHost ?? {
-      id: draft.id || crypto.randomUUID(), name: draft.name.trim() || alias, address, port, user: draft.user.trim(),
-      group:draft.group, note:draft.note.trim(), auth:writeConfig ? "default" : draft.auth,
+      id: draft.id || crypto.randomUUID(), name: draft.name.trim() || alias, address: originalConfigTarget ?? address, port, user: draft.user.trim(),
+      group, note:draft.note.trim(), auth:writeConfig ? "default" : draft.auth,
       keyPath:!writeConfig && draft.auth === "dedicated" ? draft.keyPath.trim() : undefined,
       sshAlias:writeConfig ? alias : draft.auth === "default" ? draft.sshAlias : undefined,
       ...(writeConfig ? {configLinked:true} : {}),
+      ...(originalConfigTarget ? {
+        configTarget: originalConfigTarget,
+        ...((savingTemporary ? !savingTemporary.user : editingHost?.useConfigUser && draft.user.trim() === editingHost.user) && { useConfigUser: true as const }),
+        ...((savingTemporary ? savingTemporary.useConfigPort : editingHost?.useConfigPort && port === editingHost.port) && { useConfigPort: true as const }),
+      } : {}),
     };
     savingRef.current = true;
     setSaving(true);
     let fileDone = !!writtenHost || fileRemoved;
     try {
-      if (writeConfig && !fileDone && (!configLocked || removingHost)) {
+      if (savingTemporary && writeConfig && !fileDone && alias !== savingTemporary.address) {
+        // The existing static reader fingerprints every matching directive and jump.
+        // A full-chain/dynamic token cannot establish equivalence for a new Host name.
+        const targets = [...new Set([...configTargets(), savingTemporary.address, alias])];
+        const config = await invoke<ConfigSnapshot>("ssh_config_snapshot", { targets });
+        if (config.revision !== configBase.revision) throw new Error("SSH 配置已在外部更改，请重新打开保存窗口。");
+        const original = config.targetRevisions?.[savingTemporary.address];
+        if (!original?.startsWith("host-") || original !== config.targetRevisions?.[alias] || !config.complete
+          || config.originalNameTargets?.includes(savingTemporary.address)) {
+          setKeepOriginalConfig(true);
+          setWriteConfig(false);
+          setDraft(current => ({ ...current, sshAlias: undefined, keyPath: "" }));
+          setFormError("新别名可能使用不同的 SSH 配置。已保留原目标和连接参数，请确认保存本机收藏。");
+          return;
+        }
+      }
+      const initialIdentity = identityIndex === null ? "" : sourceHost?.localIdentities?.[identityIndex] ?? "";
+      const configFieldsChanged = removingHost || creatingOverride || !sourceHost || alias !== sourceHost.alias
+        || address !== sourceHost.address || port !== sourceHost.port || host.user !== sourceHost.user
+        || draft.keyPath.trim() !== initialIdentity;
+      if (writeConfig && !fileDone && configFieldsChanged && (!configLocked || removingHost)) {
         if (externalChange) throw new Error("SSH 配置已在外部更改，当前草稿已保留。");
         if (!await writeSshConfig(removingHost,host)) return;
         fileDone = true;
@@ -1454,6 +1579,16 @@ function Workbench() {
       }
       if (pendingOwner.current) {
         await finishPendingHost(pendingOwner.current);pendingOwner.current="";setPendingHost(null);
+      }
+      if (!removingHost) {
+        let promoted = false;
+        for (const snapshot of sessionManager.getSnapshot()) {
+          if (snapshot.source === "temporary-ssh" && snapshot.host.id === host.id) {
+            sessionManager.get(snapshot.sessionId)?.adoptSavedHost(host);
+            promoted = true;
+          }
+        }
+        if (promoted) recordRecent(host.id);
       }
       setHostDialog(false);
       toast(removingHost ? "主机已移除" : "连接配置已保存", {tone:"positive"});
@@ -1571,6 +1706,7 @@ function Workbench() {
   }
 
   const detailsSession = sessions.find(session => session.id === detailsSessionId);
+  const detailsTarget = detailsSession && terminalEndpoint(detailsSession.host, detailsSession.effectiveConfig);
   function detailsConnect() {
     const source = detailsSession;
     if (!source || sessionManager.get(source.id)?.getSnapshot().attempt !== source.attempt) return;
@@ -1598,9 +1734,9 @@ function Workbench() {
   }
 
   function reconnect(session: Session, focusTerminal = true) {
-    const host = latestHost(session.host.id);
+    const host = session.source === "saved-ssh" ? latestHost(session.host.id) : session.host;
     if (!host) return;
-    const key = connectionKey(host);
+    const key = session.source === "local-powershell" ? null : connectionKey(host);
     if (key === undefined) return;
     if (session.recoveryRecordId) {
       const stored = readRecoveryStorage();
@@ -1610,7 +1746,7 @@ function Workbench() {
       catch (error) { setConnectionError(String(error)); return; }
     }
     sessionManager.reconnect(session.id, host, key);
-    recordRecent(host.id);
+    if (session.source === "saved-ssh") recordRecent(host.id);
     if (focusTerminal) selectSession(session.id);
   }
 
@@ -1712,6 +1848,17 @@ function Workbench() {
     }
   }
 
+  function additionalSessionActions(id: string) {
+    const session = sessions.find(item => item.id === id);
+    if (!session) return [];
+    const local = session.source === "local-powershell";
+    return [
+      { id: "split-other", label: local ? "在右侧打开 SSH 会话…" : "在右侧打开本地 PowerShell",
+        disabled: !canSplit("horizontal", id) || modalToolBlocked, onSelect: () => local ? chooseHost(id) : openLocalPowerShell(id) },
+      ...(session.source === "temporary-ssh" ? [{ id: "save-host", label: "保存为主机", onSelect: () => saveTemporaryAsHost(session) }] : []),
+    ];
+  }
+
   return (
     <div className="workbench" data-sidebar={sidebar ?? undefined}>
       <a className="skip-link" href="#workspace-main">
@@ -1740,7 +1887,8 @@ function Workbench() {
               <Tooltip key={kind} content={toolNames[kind]} side="right">
                 <IconButton icon={({ sftp: "folder", monitor: "monitor", forward: "link" } as const)[kind]} label={toolNames[kind]}
                   aria-controls={`${kind}-panel`} aria-expanded={sidebar === kind} aria-pressed={sidebar === kind}
-                  disabled={modalToolBlocked} onClick={event => sidebar === kind ? chooseSidebar(null) : openTool(kind, { hostId: active?.host.id }, event.currentTarget)} />
+                  disabled={modalToolBlocked || (sidebar !== kind && !!active && (active.source === "local-powershell" || active.source === "temporary-ssh" && kind !== "sftp"))}
+                  onClick={event => sidebar === kind ? chooseSidebar(null) : openTool(kind, { hostId: active?.host.id }, event.currentTarget)} />
               </Tooltip>
             ))}
           </div>
@@ -1778,6 +1926,7 @@ function Workbench() {
           groupFilter={groupFilter}
           onGroupChange={setGroupFilter}
           recentOnly={recentOnly}
+          recentIds={recentHostIds}
           onRecentChange={setRecentOnly}
           openedOnly={openedOnly}
           onOpenedChange={setOpenedOnly}
@@ -1788,16 +1937,19 @@ function Workbench() {
           sessionCount={sessions.length}
           activeSessionCount={activeSessionCount}
           onConnect={connect}
+          onTemporaryConnect={openTemporary}
+          choosingSplitHost={!!splitHostSource}
+          onCancelSplitHost={() => setSplitHostSource(null)}
           onEdit={openHost}
           onCreate={() => openHost()}
         />
         <BackgroundPanel open={sidebar === "background"} error={backgroundError} records={records} blocked={modalToolBlocked}
           onOpen={openBackgroundTool} />
         <LinuxHostMonitor reconnectControl={toolReconnectControl} open={sidebar === "monitor"} onOpenChange={() => closeToolSidebar("monitor")} hosts={hosts} manager={monitorManager} request={toolRequests.monitor} blocked={modalToolBlocked} onPresented={toolPresented}/>
-        <SftpFiles reconnectControl={toolReconnectControl} terminalDirectory={active?.status === "connected" && active.shellIntegration?.ready && active.channelId && active.transportId && active.epoch ? {
+        <SftpFiles activeSessionId={active?.id} reconnectControl={toolReconnectControl} terminalDirectory={active?.status === "connected" && active.shellIntegration?.ready && active.channelId && active.transportId && active.epoch ? {
           sessionId: active.sessionId, hostId: active.host.id, attempt: active.attempt, channelId: active.shellIntegration.binding.channelId, generation: active.shellIntegration.binding.generation,
           transportId: active.transportId, epoch: active.epoch, cwd: active.shellIntegration.cwd,
-        } : undefined} open={sidebar === "sftp"} onOpenChange={() => closeToolSidebar("sftp")} hosts={hosts} manager={sftpManager} request={toolRequests.sftp} blocked={modalToolBlocked} onPresented={toolPresented} onModalChange={setFileConfirmationOpen} interactionBlocked={nativeWindows.fileInterrupted} />
+        } : undefined} open={sidebar === "sftp"} onOpenChange={() => closeToolSidebar("sftp")} hosts={sftpHosts} manager={sftpManager} request={toolRequests.sftp} blocked={modalToolBlocked} onPresented={toolPresented} onModalChange={setFileConfirmationOpen} interactionBlocked={nativeWindows.fileInterrupted} />
         <PortForwarding open={sidebar === "forward"} onOpenChange={() => closeToolSidebar("forward")} hosts={hosts} manager={forwardManager}
           request={toolRequests.forward} blocked={modalToolBlocked} onPresented={toolPresented}
           hostMessage={id => {
@@ -1821,11 +1973,12 @@ function Workbench() {
                 menuItems={tab => [
                   { id: "duplicate", label: "另开会话", onSelect: () => {
                     const session = sessions.find(item => item.id === tab.sessionId);
-                    if (session) connect(session.host);
+                    if (session) duplicateSession(session);
                   } },
-                  { id: "horizontal", label: "左右分屏", disabled: !canSplit("horizontal", tab.sessionId), onSelect: () => splitSession("horizontal", tab.sessionId) },
-                  { id: "vertical", label: "上下分屏", disabled: !canSplit("vertical", tab.sessionId), onSelect: () => splitSession("vertical", tab.sessionId) },
-                  { id: "reconnect", label: "重连", onSelect: () => runTerminalAction("reconnect", tab.sessionId) },
+                  { id: "horizontal", label: "左右分屏", disabled: !canSplit("horizontal", tab.sessionId), onSelect: () => splitSession("horizontal", tab.sessionId), onFocusAfterSelect: focusCurrentPane },
+                  { id: "vertical", label: "上下分屏", disabled: !canSplit("vertical", tab.sessionId), onSelect: () => splitSession("vertical", tab.sessionId), onFocusAfterSelect: focusCurrentPane },
+                  ...additionalSessionActions(tab.sessionId),
+                  { id: "reconnect", label: sessionManager.get(tab.sessionId)?.getSnapshot().source === "local-powershell" ? "重新启动" : "重连", onSelect: () => runTerminalAction("reconnect", tab.sessionId) },
                   { id: "commands", label: "终端命令", onSelect: openTerminalCommands },
                   { id: "close", label: "关闭标签", onSelect: () => closeTab(tab.id) },
                 ]}
@@ -1833,16 +1986,7 @@ function Workbench() {
                 onDragStart={paneDocking.startTab}
                 onReorder={reorderTab}
                 onFocusTab={focusTabControl}
-                newSessionAction={
-                  <IconButton
-                    icon="plus"
-                    label="选择主机打开 SSH 会话"
-                    size="sm"
-                    disabled={modalToolBlocked}
-                    aria-keyshortcuts="Control+Shift+T"
-                    onClick={() => runTerminalAction("new-session", null)}
-                  />
-                }
+                newSessionAction={<NewSessionMenu disabled={modalToolBlocked} onChooseHost={() => chooseHost()} onLocalPowerShell={() => openLocalPowerShell()} />}
               />
             </div>}
             {automationRunning &&
@@ -1851,17 +1995,16 @@ function Workbench() {
                 onClose={closeTerminalCommands} onCancel={closeTerminalCommands}
                 groups={[{ label: "会话与连接", items: [
                   { id: "snippets", label: "命令片段", onSelect: () => setCommandsOpen(true) },
-                  { id: "session-recovery", label: "终端现场恢复", onSelect: () => openTool("recovery", { hostId: active?.host.id }, commandSource.current) },
-                  { id: "new", label: "打开新的 SSH 会话", onSelect: () => { if (active) connect(active.host); } },
-                  { id: "new-transport", label: "新建物理 SSH 连接", disabled: !active, onSelect: () => {
-                    const host = active?.host;
-                    if (!host) return;
-                    void newSharedConnectionGeneration(host.id).then(() => connect(host)).catch(error => toast(String(error)));
+                  { id: "session-recovery", label: "终端现场恢复", disabled: active.source !== "saved-ssh", onSelect: () => openTool("recovery", { hostId: active.host.id }, commandSource.current) },
+                  { id: "new", label: active.source === "local-powershell" ? "打开新的本地 PowerShell" : "打开新的 SSH 会话", onSelect: () => duplicateSession(active) },
+                  ...additionalSessionActions(active.id),
+                  { id: "new-transport", label: "新建物理 SSH 连接", disabled: active.source === "local-powershell", onSelect: () => {
+                    void newSharedConnectionGeneration(active.host.id).then(() => duplicateSession(active)).catch(error => toast(String(error)));
                   } },
-                  { id: "details", label: "连接信息", onSelect: () => { setDetailsSessionId(active?.id ?? null); setDetailsOpen(true); } },
-                  { id: "copy-command", label: "复制 SSH 命令", onSelect: copyConnection },
-                  { id: "shared-recovery", label: "连接状态与恢复", onSelect: () => openReconnectSettings("all", active ? `terminal:${active.id}` : "") },
-                  { id: "replace", label: "更换主机", disabled: !active || active.attempt >= 0, onSelect: () => {
+                  { id: "details", label: "连接信息", disabled: active.source === "local-powershell", onSelect: () => { setDetailsSessionId(active.id); setDetailsOpen(true); } },
+                  { id: "copy-command", label: "复制 SSH 命令", disabled: active.source === "local-powershell", onSelect: copyConnection },
+                  { id: "shared-recovery", label: "连接状态与恢复", disabled: active.source === "local-powershell", onSelect: () => openReconnectSettings("all", `terminal:${active.id}`) },
+                  { id: "replace", label: "更换主机", disabled: active.source !== "saved-ssh" || active.attempt >= 0, onSelect: () => {
                     if (active) { setReplacementId(active.id); setReplacementHostId(""); }
                   } },
                 ] }, { label: "字号与布局", items: [
@@ -1880,20 +2023,21 @@ function Workbench() {
                     }))) : []),
                 ] }, { label: "输入与自动化", items: [
                   { id: "broadcast", label: "广播输入", onSelect: () => openWorkflowSettings("broadcast") },
-                  { id: "encoding", label: "当前终端编码", onSelect: () => openWorkflowSettings("encoding") },
+                  { id: "encoding", label: "当前终端编码", disabled: active.source === "local-powershell", onSelect: () => openWorkflowSettings("encoding") },
                   { id: "triggers", label: "输出触发规则", onSelect: () => openWorkflowSettings("triggers") },
-                  { id: "ssh-signal", label: "发送 SSH INT 信号", disabled: active?.status !== "connected", onSelect: () => {
+                  { id: "ssh-signal", label: "发送 SSH INT 信号", disabled: active.source === "local-powershell" || active.status !== "connected", onSelect: () => {
                     if (active) void sessionManager.get(active.id)?.sendSignal("INT").catch(error => toast(String(error)));
                   } },
-                  { id: "ssh-break", label: "发送 SSH break", disabled: active?.status !== "connected", onSelect: () => {
+                  { id: "ssh-break", label: "发送 SSH break", disabled: active.source === "local-powershell" || active.status !== "connected", onSelect: () => {
                     if (active) void sessionManager.get(active.id)?.sendBreak().catch(error => toast(String(error)));
                   } },
                 ] }, { label: "输出、传输与录制", items: [
                   { id: "commands", label: "命令输出", onSelect: () => openWorkflowSettings("commands") },
-                  { id: "transfer", label: "终端文件传输", onSelect: () => openWorkflowSettings("transfer") },
+                  { id: "transfer", label: "终端文件传输", disabled: active.source === "local-powershell", onSelect: () => openWorkflowSettings("transfer") },
                   { id: "terminal-recordings", label: "终端录制与回放", onSelect: () => { setRecordingSession(active?.id ?? null); setRecordingsOpen(true); } },
                 ] }, { label: "当前主机工具", items: (["sftp", "monitor", "forward"] as const).map(kind => ({
-                  id: `host-tool-${kind}`, label: toolNames[kind], onSelect: () => { if (active) openHostTool(kind, active.host.id, tabButtons.current.get(workspace.activeTabId ?? "") ?? null); }
+                  id: `host-tool-${kind}`, label: toolNames[kind], disabled: active.source === "local-powershell" || active.source === "temporary-ssh" && kind !== "sftp",
+                  onSelect: () => openHostTool(kind, active.host.id, tabButtons.current.get(workspace.activeTabId ?? "") ?? null)
                 })) }]}
               />}
           </header>}
@@ -1950,7 +2094,9 @@ function Workbench() {
                 browseRef={browseHostsButton}
                 sidebarOpen={connectionsOpen}
                 browseBlocked={modalToolBlocked}
-                onBrowse={chooseHost}
+                onBrowse={() => chooseHost()}
+                onQuickConnect={() => chooseHost()}
+                onLocalPowerShell={() => openLocalPowerShell()}
                 onConnect={host => { const existing = hostSessions.get(host.id); if (existing) selectSession(existing.id); else connect(host); }}
                 onCreate={() => openHost()}
                 onRecover={hasRecoverableSession ? () => setRecoveryOpen(true) : undefined}
@@ -1984,10 +2130,13 @@ function Workbench() {
                         const visible = Boolean(position);
                         const disconnected = session.status === "disconnected" || session.status === "error";
                         const restored = session.attempt < 0;
-                        const connectionStatus = restored ? "等待连接" : sessionStatusLabel(session);
+                        const local = session.source === "local-powershell";
+                        const hostIssue = session.source === "saved-ssh" && disconnected ? missingHostMessage(session.host.id) : "";
+                        const connectionStatus = restored ? (local ? "等待启动" : "等待连接") : sessionStatusLabel(session);
                         const connectionDescription = disconnected
-                          ? missingHostMessage(session.host.id) || (restored ? "工作区已恢复" : session.message || "输出已保留")
-                          : `${session.host.user}@${session.host.address}:${session.host.port}`;
+                          ? hostIssue || (restored ? "工作区已恢复" : session.message || "输出已保留")
+                          : local ? (session.shellVersion ? `${session.shellVersion.startsWith("5.") ? "Windows PowerShell" : "PowerShell"} ${session.shellVersion}` : session.message)
+                            : terminalEndpoint(session.host, session.effectiveConfig).label;
                         const connectionStatusView = (
                           <div
                             className={`terminal-connection-status${disconnected ? " disconnected-overlay" : ""}`}
@@ -2001,10 +2150,10 @@ function Workbench() {
                                 <Button
                                   size="sm"
                                   icon="refresh"
-                                  disabled={Boolean(missingHostMessage(session.host.id))}
+                                  disabled={Boolean(hostIssue)}
                                   onClick={() => runTerminalAction("reconnect", session.id)}
                                 >
-                                  重新连接
+                                  {local ? (restored ? "启动 PowerShell" : "重新启动") : "重新连接"}
                                 </Button>
                               </div>
                             )}
@@ -2031,6 +2180,7 @@ function Workbench() {
                               <div className="pane-heading">
                                 <PaneDragHandle
                                   session={session}
+                                  actions={additionalSessionActions(session.id)}
                                   sessions={sessions}
                                   dragging={paneDocking.preview?.kind === "pane" && paneDocking.preview.sourceId === session.id}
                                   detachError={detachError(session.id)}
@@ -2177,7 +2327,7 @@ function Workbench() {
         onOpenChange={setDetailsOpen}
         title="连接信息"
         description={
-          detailsSession ? `${detailsSession.host.user}@${detailsSession.host.address}` : "当前会话资料"
+          detailsTarget?.label ?? "当前会话资料"
         }
         placement="side"
         footer={
@@ -2222,15 +2372,15 @@ function Workbench() {
               )}
               <div>
                 <dt>主机地址</dt>
-                <dd>{detailsSession.host.address}</dd>
+                <dd>{detailsTarget?.address}</dd>
               </div>
               <div>
                 <dt>端口</dt>
-                <dd>{detailsSession.host.port}</dd>
+                <dd>{detailsTarget?.port ?? "由 SSH 配置决定"}</dd>
               </div>
               <div>
                 <dt>用户名</dt>
-                <dd>{detailsSession.host.user}</dd>
+                <dd>{detailsTarget?.user ?? "由 SSH 配置决定"}</dd>
               </div>
               <div>
                 <dt>分组</dt>
@@ -2258,13 +2408,14 @@ function Workbench() {
                 icon="sliders"
                 onClick={() => {
                   setDetailsOpen(false);
+                  if (detailsSession.source === "temporary-ssh") { saveTemporaryAsHost(detailsSession); return; }
                   openHost(
                     hosts.find((host) => host.id === detailsSession.host.id) ??
                       detailsSession.host,
                   );
                 }}
               >
-                编辑配置
+                {detailsSession.source === "temporary-ssh" ? "保存为主机" : "编辑配置"}
               </Button>
             </div>
           </div>
@@ -2274,8 +2425,9 @@ function Workbench() {
       <Dialog
         ref={hostDialogRef} nativeKind="host" nativeSource={`${draft.id}:${draftSource.current.sourceRaw ?? ""}`} nativeBusy={saving} open={hostDialog}
         onOpenChange={(open) => { if (!savingRef.current) setHostDialog(open); }}
-        title={removingHost ? "移除主机" : draft.id ? "编辑主机" : "新建连接"}
-        description={removingHost ? (writeConfig ? "核对别名和来源文件后删除此 Host 块。" : "移除此主机的本机记录。SSH 配置中存在的别名仍会显示。") : undefined}
+        title={removingHost ? "移除主机" : savingTemporary ? "保存为主机" : draft.id ? "编辑主机" : "新建连接"}
+        description={removingHost ? (writeConfig ? "核对别名和来源文件后删除此 Host 块。" : "移除此主机的本机记录。SSH 配置中存在的别名仍会显示。") :
+          originalConfigTarget ? `沿用原 SSH 配置 ${originalConfigTarget} 的密钥、跳板和主机信任。本机收藏保留本次指定的账户和端口。` : undefined}
         footer={<>
           <ActionButton action="cancel" disabled={saving} onClick={() => setHostDialog(false)} />
           {(!removingHost || !configLocked) && <ActionButton action={removingHost ? "delete" : "save"}
@@ -2310,7 +2462,7 @@ function Workbench() {
               onChange={event => setDraft({...draft, name:event.target.value})} />
             {writeConfig && <TextField label="SSH 别名" placeholder={draft.name || "mesh-dev"} value={draft.sshAlias ?? ""}
               disabled={configLocked || creatingOverride || sourceHost?.isOverride} maxLength={253} onChange={event => setDraft({...draft,sshAlias:event.target.value})} />}
-            {!writeConfig && isDesktop() && draft.id && <Button type="button" variant="secondary" onClick={() => {
+            {!originalConfigTarget && !savingTemporary && !writeConfig && isDesktop() && draft.id && <Button type="button" variant="secondary" onClick={() => {
               let key = draft.keyPath;
               if (draft.auth === "common") {
                 try { key = localStorage.getItem(commonKeyStorageKey) ?? ""; } catch(error) { setFormError(String(error)); return; }
@@ -2319,21 +2471,26 @@ function Workbench() {
               setWriteConfig(true); setConfigBase({revision:sshEnvironment?.configRevision}); setIdentityIndex(null);
               setDraft({...draft,sshAlias:draft.sshAlias ?? draft.name,auth:"default",keyPath:key});
             }}>写入 SSH 配置</Button>}
-            {!writeConfig && draft.auth === "default" && <TextField label="SSH config 别名（可选）" value={draft.sshAlias ?? ""}
+            {!originalConfigTarget && !savingTemporary && !writeConfig && draft.auth === "default" && <TextField label="SSH config 别名（可选）" value={draft.sshAlias ?? ""}
               maxLength={253} onChange={event => setDraft({...draft,sshAlias:event.target.value || undefined})} />}
             <div className="host-form-address">
-              <TextField label="主机地址" placeholder="IP 地址或主机名" value={draft.address} disabled={configLocked}
+              <TextField label="主机地址" placeholder="IP 地址或主机名" value={draft.address} disabled={configLocked || !!savingTemporary || !!originalConfigTarget}
                 maxLength={253} onChange={event => setDraft({...draft,address:event.target.value})} />
-              <TextField label="端口" inputMode="numeric" value={draft.port} disabled={configLocked} maxLength={5} required
+              <TextField label="端口" inputMode="numeric" value={draft.port} disabled={configLocked || !!savingTemporary} maxLength={5} required
                 onChange={event => setDraft({...draft,port:event.target.value})} />
             </div>
             <div className="form-columns">
-              <TextField label="用户名" value={draft.user} disabled={configLocked} maxLength={64} required
+              <TextField label="用户名" value={draft.user} disabled={configLocked || !!savingTemporary} maxLength={64} required
                 onChange={event => setDraft({...draft,user:event.target.value})} />
-              <SelectField label="分组" value={draft.group} onValueChange={group => setDraft({...draft,group})}
-                options={[...new Set(["开发环境","计算节点","其他",draft.group])].map(group => ({value:group,label:group}))} />
+              <div>
+                <TextField label="分组" list="host-group-options" value={draft.group} required maxLength={100}
+                  placeholder="输入或选择分组" onChange={event => setDraft({...draft,group:event.target.value})} />
+                <datalist id="host-group-options">
+                  {[...new Set(["开发环境", "计算节点", "其他", ...hosts.map(host => host.group)])].map(group => <option key={group} value={group} />)}
+                </datalist>
+              </div>
             </div>
-            {!writeConfig && <SelectField label="认证方式" value={draft.auth}
+            {!originalConfigTarget && !savingTemporary && !writeConfig && <SelectField label="认证方式" value={draft.auth}
               onValueChange={auth => setDraft({...draft,auth:auth as HostDraft["auth"],sshAlias:auth === "default" ? draft.sshAlias : undefined})}
               options={[{value:"default",label:"自动检测 .ssh"},{value:"common",label:"通用密钥"},{value:"dedicated",label:"专用密钥"}]} />}
             {(writeConfig || draft.auth === "dedicated") && <>

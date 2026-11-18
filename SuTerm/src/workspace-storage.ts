@@ -1,4 +1,5 @@
 import {
+  closeWorkspaceSession,
   createWorkspace,
   MAX_WORKSPACE_DEPTH,
   MAX_WORKSPACE_PANES,
@@ -8,6 +9,7 @@ import {
   type Workspace,
 } from "./workspace.ts";
 import { isTerminalColorPreference, type TerminalColorPreference } from "./terminal-theme.ts";
+import type { SessionSource } from "./session-source";
 
 export const workspaceStorageKey = "suterm.workspace.v1";
 export const MAX_RECENT_HOSTS = 20;
@@ -45,12 +47,13 @@ export function readSidebarPreference(read = () => localStorage.getItem(sidebarP
   return undefined;
 }
 
-export interface SavedWorkspaceSession {
+export type SavedWorkspaceSession = {
   sessionId: string;
+  kind?: undefined;
   hostId: string;
   hostName: string;
   fontSize: number;
-}
+} | { kind: "local-powershell"; sessionId: string; fontSize: number };
 
 export interface WorkspaceDocument {
   version: 1;
@@ -181,9 +184,12 @@ function isWorkspaceDocument(value: unknown): value is WorkspaceDocument {
   if (value.sessions.length !== sessionIds.size) return false;
   const references = new Set<string>();
   for (const session of value.sessions) {
-    if (!record(session) || !keys(session, ["sessionId", "hostId", "hostName", "fontSize"])
-      || !text(session.sessionId, 128) || !sessionIds.has(session.sessionId) || references.has(session.sessionId)
-      || !hostReference(session.hostId) || !text(session.hostName, 256) || !fontSize(session.fontSize)) return false;
+    if (!record(session) || !text(session.sessionId, 128) || !sessionIds.has(session.sessionId)
+      || references.has(session.sessionId) || !fontSize(session.fontSize)) return false;
+    if (session.kind === "local-powershell") {
+      if (!keys(session, ["kind", "sessionId", "fontSize"])) return false;
+    } else if (!keys(session, ["sessionId", "hostId", "hostName", "fontSize"])
+      || !hostReference(session.hostId) || !text(session.hostName, 256)) return false;
     references.add(session.sessionId);
   }
   return true;
@@ -235,24 +241,29 @@ function copyNode(node: SplitNode): SplitNode {
 /** Select only layout, host references and settings; never persist connection snapshots. */
 export function createWorkspaceDocument(
   workspace: Workspace,
-  sessions: readonly { sessionId: string; host: { id: string; name: string }; fontSize: number }[],
+  sessions: readonly { sessionId: string; host: { id: string; name: string }; source?: SessionSource; fontSize: number }[],
   recentHostIds: readonly string[],
   terminalSettings: TerminalSettings,
   preferences: WorkspacePreferences,
 ): WorkspaceDocument {
+  const transient = sessions.filter(session => session.source === "temporary-ssh");
+  const layout = transient.reduce((current, session) => closeWorkspaceSession(current, session.sessionId), workspace);
+  const excludedRecent = new Set(sessions.filter(session => session.source && session.source !== "saved-ssh").map(session => session.host.id));
   return {
     version: 1,
     workspace: {
-      tabs: workspace.tabs.map(tab => ({ id: tab.id, root: copyNode(tab.root), activePaneId: tab.activePaneId })),
-      activeTabId: workspace.activeTabId,
+      tabs: layout.tabs.map(tab => ({ id: tab.id, root: copyNode(tab.root), activePaneId: tab.activePaneId })),
+      activeTabId: layout.activeTabId,
     },
-    sessions: sessions.map(session => ({
-      sessionId: session.sessionId,
-      hostId: session.host.id,
-      hostName: session.host.name.replace(/[\u0000-\u001f\u007f-\u009f]/gu, " ").slice(0, 256).trim() || "未命名主机",
-      fontSize: session.fontSize,
-    })),
-    recentHostIds: [...new Set(recentHostIds)].slice(0, MAX_RECENT_HOSTS),
+    sessions: sessions.filter(session => session.source !== "temporary-ssh").map(session => {
+      if (session.source === "local-powershell") return { kind: "local-powershell", sessionId: session.sessionId, fontSize: session.fontSize };
+      return {
+        sessionId: session.sessionId, hostId: session.host.id,
+        hostName: session.host.name.replace(/[\u0000-\u001f\u007f-\u009f]/gu, " ").slice(0, 256).trim() || "未命名主机",
+        fontSize: session.fontSize,
+      };
+    }),
+    recentHostIds: [...new Set(recentHostIds)].filter(id => !excludedRecent.has(id)).slice(0, MAX_RECENT_HOSTS),
     terminalSettings: {
       fontSize: terminalSettings.fontSize,
       lineHeight: terminalSettings.lineHeight,

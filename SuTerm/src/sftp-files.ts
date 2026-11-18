@@ -3,6 +3,7 @@ import type { Host } from "./hosts";
 import type { ToolEvent, ToolJobManager, ToolSnapshot } from "./tool-runtime";
 import { sameSftpPhaseProgress, validSftpPhaseProgress, type SftpPhaseProgress } from "./sftp-phase-progress";
 import { displayRemote } from "./sftp-display";
+import { isQuickSftpHost, sftpEndpoint, sftpEndpointText } from "./sftp-target";
 import { SftpEditorDocuments, type SftpEditorTarget } from "./sftp-editor-model";
 import type { SftpMaintenancePage, SftpMaintenancePlansPage } from "./sftp-maintenance";
 export { displayRemote } from "./sftp-display";
@@ -64,12 +65,14 @@ export function remoteParent(path: string): string { const trimmed = path.replac
 export function sftpEditorTarget(connection: SftpConnection): SftpEditorTarget {
   const { host, job } = connection;
   const effective = job?.effectiveConfig;
+  const endpoint = sftpEndpoint(host, effective);
   return {
-    hostId: host.id, address: host.address, port: host.port, user: host.user,
-    sshAlias: host.sshAlias ?? "", auth: host.auth ?? "default", keyPath: host.keyPath ?? "",
+    hostId: host.id, address: endpoint?.address ?? host.address, port: endpoint?.port ?? host.port, user: endpoint?.user ?? host.user,
+    sshAlias: endpoint?.sshAlias ?? host.sshAlias ?? "", auth: host.auth ?? "default", keyPath: host.keyPath ?? "",
     commonKeyPath: connection.commonKeyPath ?? "", configRevision: connection.configRevision ?? null,
     securityContext: job?.securityContext,
-    effectiveTarget: `${effective?.user?.[0] ?? host.user}@${effective?.hostname?.[0] ?? host.address}:${effective?.port?.[0] ?? host.port}`,
+    effectiveTarget: isQuickSftpHost(host) ? sftpEndpointText(host, effective) :
+      `${effective?.user?.[0] ?? host.user}@${effective?.hostname?.[0] ?? host.address}:${effective?.port?.[0] ?? host.port}`,
   };
 }
 /** Application-owned: hiding a window or closing a terminal never stops polling. */
@@ -181,7 +184,27 @@ export class SftpFilesManager {
     const dir = directoryAt(attempt.view, path);
     if (sftpConnected(attempt.view) && dir?.directoryValid && !dir.listing) this.list(attempt.view.jobId, path, false, undefined, path !== attempt.view.path);
   }
-  async upload(jobId: string, directory: string): Promise<void> { this.connected(jobId); await invoke("sftp_upload", { jobId, directory }); }
+  async upload(jobId: string, directory: string, dropId?: number): Promise<void> {
+    this.connected(jobId);
+    await invoke("sftp_upload", { jobId, directory, dropId });
+  }
+  async dropUpload(jobId: string, directory: string, id: number, recoverable: boolean): Promise<string> {
+    this.connected(jobId);
+    const { files, folders } = await invoke<{ files: number; folders: number }>("sftp_claim_drop", { id, jobId, directory });
+    const results: string[] = [];
+    let rejected = false;
+    if (files) {
+      try { await this.upload(jobId, directory, id); results.push(`${files} 个文件已入队`); }
+      catch (reason) { rejected = true; results.push(`${files} 个文件未入队：${String(reason)}`); }
+    }
+    if (folders) {
+      try { await this.uploadDirectories(jobId, directory, recoverable, id); results.push(`${folders} 个目录已提交`); }
+      catch (reason) { rejected = true; results.push(`${folders} 个目录未提交：${String(reason)}`); }
+    }
+    const message = results.join("；");
+    if (rejected) throw new Error(message);
+    return message;
+  }
   async download(jobId: string, paths: string[]): Promise<void> { this.connected(jobId); await invoke("sftp_download", { jobId, paths }); }
   async maintenance<T = unknown>(jobId: string, request: Record<string, unknown>): Promise<T> {
     this.connected(jobId);
@@ -194,7 +217,8 @@ export class SftpFilesManager {
   async openEditor(jobId: string, path: string): Promise<string> {
     const attempt = this.connected(jobId);
     const host = attempt.view.host;
-    return await this.editorDocuments.open(jobId, path, `${host.name} · ${host.user}@${host.address}:${host.port}${host.sshAlias ? ` · ${host.sshAlias}` : ""}`, sftpEditorTarget(attempt.view));
+    if (!sftpEndpoint(host, attempt.view.job?.effectiveConfig)) throw new Error("尚未取得此 SFTP 连接的实际目标。");
+    return await this.editorDocuments.open(jobId, path, `${host.name} · ${sftpEndpointText(host, attempt.view.job?.effectiveConfig)}${host.sshAlias ? ` · ${host.sshAlias}` : ""}`, sftpEditorTarget(attempt.view));
   }
   async rebindEditor(docId: string, jobId: string, approvedSecurityContext?: string): Promise<void> {
     const attempt = this.connected(jobId);
@@ -214,10 +238,10 @@ export class SftpFilesManager {
   async recover(jobId: string, recoveryId: string, restart: boolean, overwrite = false, overwriteTarget: string | null = null): Promise<void> {
     this.connected(jobId); await invoke("sftp_recover", { jobId, recoveryId, restart, overwrite, overwriteTarget });
   }
-  async uploadDirectories(jobId: string, directory: string, recoverable = true): Promise<void> {
+  async uploadDirectories(jobId: string, directory: string, recoverable = true, dropId?: number): Promise<void> {
     const attempt = this.batchReady(jobId);
     attempt.uploadBatchRefresh = { directory, previousId: attempt.view.batch?.id };
-    try { await this.startBatch(jobId, () => invoke("sftp_upload_directories", { jobId, directory, recoverable })); }
+    try { await this.startBatch(jobId, () => invoke("sftp_upload_directories", { jobId, directory, recoverable, dropId })); }
     catch (reason) { attempt.uploadBatchRefresh = undefined; throw reason; }
   }
   async downloadTree(jobId: string, paths: string[], recoverable = true): Promise<void> {

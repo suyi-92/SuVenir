@@ -46,7 +46,7 @@ for (const theme of ["dark", "light"]) {
       expect(headerBox.height).toBeLessThanOrEqual(52);
       for (const name of ["命令片段", "左右分屏", "上下分屏", "更多终端操作"])
         await expect(header.getByRole("button", { name, exact: true })).toHaveCount(0);
-      await expectInViewport(header.getByRole("button", { name: "选择主机打开 SSH 会话" }), page);
+      await expectInViewport(header.getByRole("button", { name: "新建终端", exact: true }), page);
       await expectInViewport(page.getByRole("navigation", { name: "活动栏" }).getByRole("button", { name: "应用设置" }), page);
       const workspace = page.locator(".terminal-workspace");
       const before = (await workspace.boundingBox())!;
@@ -93,7 +93,7 @@ for (const theme of ["dark", "light"]) {
       await expectInViewport(panel.getByRole("button", { name: "添加主机连接", exact: true }), page);
       await panel.getByRole("button", { name: "搜索主机", exact: true }).click();
       const search = panel.getByRole("searchbox", { name: "搜索主机", exact: true });
-      await expect(search).toHaveAttribute("placeholder", "名称、地址、用户名或备注");
+      await expect(search).toHaveAttribute("placeholder", "搜索主机或输入 user@host");
       const count = panel.locator('[aria-label="主机数量"]');
       const matches = panel.getByRole("status", { name: "匹配主机数量", exact: true });
       await expect(count).toHaveText("2");
@@ -327,7 +327,9 @@ test("new-tab host selection clears filters without starting a connection", asyn
   await page.getByRole("searchbox", { name: "搜索主机", exact: true }).fill("missing-host");
   await chooseHostScope(page, "已打开");
   await setConnectionPanelOpen(page, false);
-  await page.getByRole("button", { name: "选择主机打开 SSH 会话", exact: true }).click();
+  await page.getByRole("button", { name: "新建终端", exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: "本地 PowerShell", exact: true })).toBeVisible();
+  await page.getByRole("menuitem", { name: "选择主机打开 SSH 会话", exact: true }).click();
   const search = page.getByRole("searchbox", { name: "搜索主机", exact: true });
   await expect(search).toBeFocused();
   await expect(search).toHaveValue("");
@@ -413,7 +415,7 @@ for (const theme of ["dark", "light"]) {
     await expect(close).not.toBeVisible();
     const before = await tab.boundingBox();
     const selectedBefore = await selected.boundingBox();
-    const create = page.getByRole("button", { name: "选择主机打开 SSH 会话", exact: true });
+    const create = page.getByRole("button", { name: "新建终端", exact: true });
     const createBefore = await create.boundingBox();
     const background = await tab.evaluate(element => getComputedStyle(element).backgroundColor);
 
@@ -500,7 +502,7 @@ test("overflowing tabs keep the active terminal and new-connection controls reac
   await page.setViewportSize({ width: 920, height: 620 });
   await seed(page, [host]);
   await showTerminal(page);
-  const create = page.getByRole("button", { name: "选择主机打开 SSH 会话", exact: true });
+  const create = page.getByRole("button", { name: "新建终端", exact: true });
   const firstTabBox = (await page.locator(".session-tab").boundingBox())!;
   const createBox = (await create.boundingBox())!;
   expect(createBox.x - firstTabBox.x - firstTabBox.width).toBeGreaterThanOrEqual(0);

@@ -433,6 +433,8 @@ mod tests {
             connection_generation: None,
             address: "127.0.0.1".into(),
             port: 2222,
+            use_config_port: None,
+            use_config_user: None,
             user: "synthetic".into(),
             auth: Some("dedicated".into()),
             key_path: Some(key.to_string_lossy().into_owned()),

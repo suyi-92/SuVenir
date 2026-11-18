@@ -404,10 +404,6 @@ impl ToolJobs {
             prompts: Mutex::new(HashMap::new()),
             sftp: request.sftp.then(|| Arc::new(crate::sftp_files::Control::default())),
         });
-        if let Some(control)=&job.sftp {
-            let target=crate::sftp_journal::Target{host_id:request.sftp_target.as_ref().map(|t|t.host_id.clone()),config_revision:request.expected_config_revision.clone(),label:request.sftp_target.as_ref().map(|t|t.label.clone()).unwrap_or_else(||request.host.ssh_alias.clone().unwrap_or_else(||request.host.address.clone())),address:request.host.address.clone(),port:request.host.port,user:request.host.user.clone(),ssh_alias:request.host.ssh_alias.clone()};
-            control.configure_journal(self.journal().and_then(|store|crate::sftp_journal::Context::new(store,request.job_id.clone(),target)));
-        }
         registry.jobs.insert(request.job_id.clone(), job.clone());
         registry.in_flight += 1;
         let reservation = Reservation {
@@ -416,11 +412,12 @@ impl ToolJobs {
             job: job.clone(),
         };
         drop(registry);
+        let owner = self.clone();
         thread::Builder::new()
             .name("suterm-tool-job".into())
             .spawn(move || {
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run_job(&job, &request, files)
+                    run_job(&owner, &job, &request, files)
                 }));
                 let result = match outcome {
                     Ok(result) => result,
@@ -608,8 +605,8 @@ fn askpass() -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn run_job(job: &Arc<Job>, request: &ToolRequest, files: Option<ConnectionFiles>) -> Result<Option<u32>, String> {
-    match run_shared_job(job, request, files) {
+fn run_job(owner: &ToolJobs, job: &Arc<Job>, request: &ToolRequest, files: Option<ConnectionFiles>) -> Result<Option<u32>, String> {
+    match run_shared_job(owner, job, request, files) {
         Err(error) if error.starts_with("[SUTERM_CONSUMER_CANCELLED]") => { job.cancel(EndReason::Cancelled, "共享 SSH 认证或连接请求已取消"); Ok(None) },
         result => result,
     }
@@ -632,7 +629,38 @@ impl Drop for SharedTool {
 }
 
 #[cfg(windows)]
-fn run_shared_job(job: &Arc<Job>, request: &ToolRequest, files: Option<ConnectionFiles>) -> Result<Option<u32>, String> {
+fn sftp_journal_target(
+    request: &ToolRequest,
+    effective: &std::collections::BTreeMap<String, Vec<String>>,
+) -> Result<crate::sftp_journal::Target, String> {
+    let host = &request.host;
+    let mut target = crate::sftp_journal::Target {
+        host_id: request.sftp_target.as_ref().map(|t| t.host_id.clone()),
+        config_revision: request.expected_config_revision.clone(),
+        label: request.sftp_target.as_ref().map(|t| t.label.clone())
+            .unwrap_or_else(|| host.ssh_alias.as_ref().unwrap_or(&host.address).clone()),
+        address: host.address.clone(), port: host.port, user: host.user.clone(), ssh_alias: host.ssh_alias.clone(),
+    };
+    if host.quick_endpoint() {
+        // The same authenticated master supplies this snapshot before any SFTP
+        // operation is accepted. No second config evaluation can change the identity.
+        let value = |key: &str| effective.get(key).and_then(|values| values.first()).map(String::as_str)
+            .filter(|value| !value.is_empty() && value.len() <= 4096 && !value.chars().any(char::is_control))
+            .ok_or_else(|| format!("SFTP 连接未返回有效的 {key}，无法核实操作目标。"));
+        let address = value("hostname")?;
+        let port = value("port")?.parse::<u16>().ok().filter(|port| *port != 0)
+            .ok_or("SFTP 连接未返回有效的端口，无法核实操作目标。")?;
+        target.host_id = host.id.clone();
+        target.user = value("user")?.to_owned();
+        target.port = port;
+        target.ssh_alias = (address != host.address).then(|| host.address.clone());
+        target.address = address.to_owned();
+    }
+    Ok(target)
+}
+
+#[cfg(windows)]
+fn run_shared_job(owner: &ToolJobs, job: &Arc<Job>, request: &ToolRequest, files: Option<ConnectionFiles>) -> Result<Option<u32>, String> {
     let (kind, text, argument) = if let Some(forward) = &request.forward {
         let kind = match forward.kind { crate::port_forward::ForwardKind::Local => 5, crate::port_forward::ForwardKind::Remote => 6, crate::port_forward::ForwardKind::Dynamic => 7 };
         (kind, format!("{}\t{}", forward.target, forward.target_port), forward.local_port as u32)
@@ -644,9 +672,16 @@ fn run_shared_job(job: &Arc<Job>, request: &ToolRequest, files: Option<Connectio
         &label,
         kind, &text, kind, argument, request.expected_security_context.as_deref(), || { if job.expired() { job.cancel(EndReason::TimedOut, "工具作业已超时"); } job.cancelled() })?;
     let mut running = SharedTool { channel: opened.channel, readers: Vec::new(), job: job.clone() };
+    let effective = running.channel.effective_config();
+    if let Some(control) = &job.sftp {
+        let context = sftp_journal_target(request, &effective).and_then(|target| {
+            crate::sftp_journal::Context::new(owner.journal()?, request.job_id.clone(), target)
+        });
+        control.configure_journal(context);
+    }
     job.emit(ToolEvent::Transport {
         transport_id: running.channel.transport_id().into(), epoch: running.channel.epoch().into(),
-        channel_id: running.channel.consumer, pid: running.channel.pid(), security_context: running.channel.security_context(), effective_config: running.channel.effective_config(),
+        channel_id: running.channel.consumer, pid: running.channel.pid(), security_context: running.channel.security_context(), effective_config: effective,
     });
     job.emit(ToolEvent::Started { pid: running.channel.pid() });
     #[cfg(test)]
@@ -706,6 +741,7 @@ fn run_shared_job(job: &Arc<Job>, request: &ToolRequest, files: Option<Connectio
 
 #[cfg(not(windows))]
 fn run_job(
+    _: &ToolJobs,
     _: &Arc<Job>,
     _: &ToolRequest,
     _: Option<ConnectionFiles>,
@@ -773,6 +809,31 @@ mod tests {
         worker.join().unwrap(); assert_eq!(job.credit.lock().unwrap().bytes,0);
         drop(Reservation { owner:jobs.clone(),id:"sftp".into(),job });
         assert!(jobs.registry.lock().unwrap().jobs.is_empty()); assert!(jobs.sftp_snapshot("sftp",0).is_ok());
+    }
+    #[test]
+    #[cfg(windows)]
+    fn quick_sftp_journal_uses_authenticated_target_before_accepting_operations() {
+        let mut request: ToolRequest = serde_json::from_value(serde_json::json!({
+            "jobId":"quick-transfer","outputBudget":4096,"sftp":true,
+            "host":{"id":"quick-ssh:test","address":"dynamic-alias","port":22,"user":"","useConfigPort":true},
+            "sftpTarget":{"hostId":"quick-ssh:test","label":"临时主机"}
+        })).unwrap();
+        let mut effective = std::collections::BTreeMap::from([
+            ("hostname".into(), vec!["files.example.test".into()]),
+            ("port".into(), vec!["2227".into()]), ("user".into(), vec!["account".into()]),
+        ]);
+        let target = sftp_journal_target(&request, &effective).unwrap();
+        assert_eq!(target.address, "files.example.test");
+        assert_eq!(target.user, "account");
+        assert_eq!(target.port, 2227);
+        assert_eq!(target.ssh_alias.as_deref(), Some("dynamic-alias"));
+        assert_eq!(target.host_id, request.host.id);
+        effective.remove("user");
+        assert!(sftp_journal_target(&request, &effective).is_err());
+        request.host.id = Some("existing-host".into());
+        request.host.user = "saved-account".into();
+        let old = sftp_journal_target(&request, &effective).unwrap();
+        assert_eq!((old.user.as_str(), old.address.as_str(), old.port), ("saved-account", "dynamic-alias", 22));
     }
     #[test]
     fn sftp_uses_the_same_sixteen_registered_slots() {

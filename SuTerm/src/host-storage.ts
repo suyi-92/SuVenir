@@ -74,6 +74,7 @@ function sameHost(left: Host, right: Host): boolean {
     && (left.keyPath ?? "") === (right.keyPath ?? "")
     && Boolean(left.removed) === Boolean(right.removed)
     && Boolean(left.configLinked) === Boolean(right.configLinked)
+    && left.configTarget === right.configTarget && left.useConfigPort === right.useConfigPort && left.useConfigUser === right.useConfigUser
     && (left.sshAlias ?? "") === (right.sshAlias ?? "");
 }
 
