@@ -54,7 +54,7 @@ input {
   overflow-wrap: anywhere;
 }
 .workbench {
-  --sidebar-width: clamp(198px, calc(27vw - 53px), 248px);
+  --sidebar-width: clamp(180px, calc(16vw - 44px), 226px);
   --app-canvas: #f4f5f7;
   --app-sidebar: #fafbfd;
   --app-panel: #ffffff;
@@ -162,7 +162,7 @@ input {
   gap: 4px;
   min-width: 0;
 }
-.workspace-terminal-actions, .workspace-topbar-actions {
+.workspace-terminal-actions {
   display: flex;
   align-items: center;
   flex: none;
@@ -214,17 +214,9 @@ input {
   padding: 0 3px;
   pointer-events: none;
 }
-.empty-terminal {
-  display: grid;
-  place-items: center;
-  flex: 1;
-  color: var(--app-muted);
-  font-size: 14px;
-}
 @media (max-width: 1000px) {
   .workspace-topbar { gap: 5px; padding-inline: 6px; }
-  .workspace-terminal-actions, .workspace-topbar-actions { gap: 2px; padding-left: 4px; }
-  .workspace-action-label { display: none; }
+  .workspace-terminal-actions { gap: 2px; padding-left: 4px; }
 }
 .workspace-main {
   display: flex;
@@ -799,3 +791,14 @@ input {
   position: relative;
   z-index: calc(var(--ui-layer-dialog) + 2);
 }
+.terminal-tool-pages, .terminal-tool-pages [data-ui-tabs-panel] > section, .terminal-rule-editor {
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  min-width: 0;
+}
+.terminal-tool-pages > button { justify-self: start; }
+.terminal-tool-pages [data-ui-tabs-panel] { padding-block: 12px; }
+.terminal-tool-pages [data-ui-tabs-panel] > section > button { justify-self: start; }
+.terminal-tool-pages p { margin-block: 0; }
+.terminal-rule-editor { border-top: 1px solid var(--ui-border); padding-top: 12px; }

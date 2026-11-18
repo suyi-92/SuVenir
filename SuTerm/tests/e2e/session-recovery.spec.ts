@@ -1,7 +1,14 @@
 import {expect,test,type Page} from "@playwright/test";
 import {emitSsh,installSshMock,sshCalls} from "./ssh-fixture";
 const host={id:"tmux-host",name:"Tmux",address:"192.0.2.14",port:22,user:"tester",group:"test",note:""};
-async function seed(page:Page){await installSshMock(page);await page.goto("/");await page.evaluate(host=>localStorage.setItem("suterm.hosts.v1",JSON.stringify([host])),host);await page.reload();await page.getByRole("button",{name:"终端恢复",exact:true}).click();}
+async function seed(page:Page){
+  await installSshMock(page);
+  await page.goto("/");
+  await page.evaluate(host=>localStorage.setItem("suterm.hosts.v1",JSON.stringify([host])),host);
+  await page.reload();
+  await page.getByRole("button",{name:"后台",exact:true}).click();
+  await page.getByRole("button",{name:"终端现场恢复",exact:true}).click();
+}
 async function selectHost(page:Page){await page.getByRole("combobox",{name:"恢复主机",exact:true}).click();await page.getByRole("option",{name:host.name,exact:true}).click();}
 test("create saves an independent record, duplicate clicks reuse it, reconnect and startup use attach",async({page})=>{
   await seed(page);await selectHost(page);const dialog=page.getByRole("dialog",{name:"终端现场恢复",exact:true});

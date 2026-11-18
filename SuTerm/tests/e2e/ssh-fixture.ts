@@ -137,6 +137,16 @@ export async function setConnectionPanelOpen(page: Page, open: boolean) {
   await expect(toggle).toHaveAttribute("aria-expanded", String(open));
 }
 
+export async function chooseHostScope(page: Page, name: "全部" | "已打开" | "最近") {
+  await page.getByRole("button", { name: "筛选主机", exact: true }).click();
+  await page.getByRole("navigation", { name: "主机范围" }).getByRole("button", { name, exact: true }).click();
+}
+
+export async function chooseHostRowAction(page: Page, host: string, name: string) {
+  await page.getByRole("button", { name: `${host} 操作`, exact: true }).click();
+  await page.getByRole("menuitem", { name, exact: true }).click();
+}
+
 export async function openBackground(page: Page) {
   const toggle = page.getByRole("button", { name: "后台", exact: true });
   if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
@@ -154,12 +164,20 @@ export async function chooseApplicationAction(page: Page, name: string) {
     await panel.getByRole("button", { name: tool, exact: true }).click();
     return;
   }
-  await page.getByRole("button", { name: "应用设置", exact: true }).click();
-  await page.getByRole("menuitem", { name, exact: true }).click();
+  const center = page.getByRole("dialog", { name: "应用设置", exact: true });
+  if (!await center.isVisible()) await page.getByRole("button", { name: "应用设置", exact: true }).click();
+  const section = name === "SSH 设置" ? "SSH 与主机" : name === "使用帮助" ? "帮助" : "终端外观";
+  await center.getByRole("navigation", { name: "设置分类" }).getByRole("button", { name: section, exact: true }).click();
+  if (name === "使用帮助") await center.getByRole("button", { name, exact: true }).click();
 }
 
 export async function chooseTerminalAction(page: Page, name: string) {
   await page.getByRole("button", { name: "更多终端操作", exact: true }).click();
+  const group = /^(增大|减小|重置终端字号|退出分屏|将当前标签)/u.test(name) ? "字号与布局"
+    : ["当前终端编码", "广播输入", "输出触发规则", "发送 SSH INT 信号", "发送 SSH break"].includes(name) ? "输入与自动化"
+    : ["命令输出", "终端文件传输", "终端录制与回放"].includes(name) ? "输出、传输与录制"
+    : ["SFTP 文件管理", "端口转发", "Linux 主机监控"].includes(name) ? "当前主机工具" : "会话与连接";
+  await page.getByRole("menuitem", { name: group, exact: true }).click();
   await page.getByRole("menuitem", { name, exact: true }).click();
 }
 
@@ -171,7 +189,7 @@ export async function terminalShortcut(page: Page, key: string) {
 
 export async function readWorkspaceAfterConflict(page: Page, raw: string) {
   await chooseApplicationAction(page, "终端设置");
-  const settings = page.getByRole("dialog", { name: "终端设置", exact: true });
+  const settings = page.getByRole("dialog", { name: "应用设置", exact: true });
   const fontSize = settings.getByLabel("默认字号", { exact: true });
   const nextFontSize = await fontSize.inputValue() === "14" ? "15" : "14";
   await page.evaluate(raw => localStorage.setItem("suterm.workspace.v1", raw), raw);
@@ -180,7 +198,7 @@ export async function readWorkspaceAfterConflict(page: Page, raw: string) {
   await expect(settings).toBeVisible();
   await expect(fontSize).toHaveValue(nextFontSize);
   await expect.poll(() => page.evaluate(() => localStorage.getItem("suterm.workspace.v1"))).toBe(raw);
-  await settings.getByRole("button", { name: "取消", exact: true }).click();
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
   await page.getByRole("button", { name: "重新读取工作区", exact: true }).click();
   const confirmation = page.getByRole("dialog", { name: "重新读取工作区", exact: true });
   await confirmation.getByRole("button", { name: "重新读取", exact: true }).click();

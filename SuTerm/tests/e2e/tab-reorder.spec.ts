@@ -442,6 +442,7 @@ test("an oversized tab group is rejected without losing its tree and the keyboar
   expect(await savedWorkspace(page)).toEqual(before);
   const label = `将当前标签放到 ${host.name} 会话 2 右侧`;
   await page.getByRole("button", { name: "更多终端操作", exact: true }).click();
+  await page.getByRole("menuitem", { name: "字号与布局", exact: true }).click();
   await expect(page.getByRole("menuitem", { name: label, exact: true })).toBeDisabled();
   await page.keyboard.press("Escape");
   await page.setViewportSize({ width: 1280, height: 880 });

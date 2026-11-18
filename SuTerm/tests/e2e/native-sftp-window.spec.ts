@@ -179,7 +179,7 @@ test("hidden recovery views stop their retry chains and read again after showing
   await page.clock.install();
   await page.clock.pauseAt(new Date());
   await page.evaluate(() => { (window as any).__nativeSftpTest.controls.busyRecovery = true; });
-  await page.getByRole("button", { name: "可恢复传输", exact: true }).click();
+  await page.getByRole("button", { name: "继续中断的传输", exact: true }).click();
   await expect(page.getByText("恢复资料正在更新或被占用，正在等待更新。", { exact: true }).first()).toBeVisible();
   await page.evaluate(() => (window as any).__TAURI_INTERNALS__.invoke("native_sftp_hide"));
   await expect(page.locator("[inert]").filter({ has: page.locator(".sftp-native-surface") })).toHaveCount(1);
@@ -190,6 +190,6 @@ test("hidden recovery views stop their retry chains and read again after showing
   await page.evaluate(() => { (window as any).__nativeSftpTest.controls.busyRecovery = false; });
   await show(page);
   await expect.poll(reads).toBeGreaterThan(before);
-  await expect(page.getByRole("region", { name: "SFTP 可恢复传输", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "SFTP 中断传输", exact: true })).toBeVisible();
   await expect(page.getByText("当前没有普通文件恢复资料。", { exact: true })).toBeVisible();
 });

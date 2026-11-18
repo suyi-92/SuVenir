@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { chooseApplicationAction, chooseTerminalAction, emitSsh, installSshMock, sshCalls } from "./ssh-fixture";
+import { chooseApplicationAction, emitSsh, installSshMock, sshCalls } from "./ssh-fixture";
 
 const host = { id: "maintenance-host", name: "维护测试主机", address: "192.0.2.44", port: 22, user: "tester", group: "测试", note: "" };
 async function open(page: Page, raw: string, autoRecover = false, securityContext?: string, lifecycleTest = false) {
@@ -45,11 +45,7 @@ async function open(page: Page, raw: string, autoRecover = false, securityContex
   const action = (await sshCalls(page, "sftp_action")).filter(call => call.args.action.type === "list").at(-1)!.args.action;
   await emitSsh(page, jobId, { type: "sftp", sequence: 11, event: { type: "directory", requestId: action.requestId, path: "/remote", entries: [{ name: "编辑.txt", kind: "file", size: raw.length, modified: 1_700_000_000, permissions: 0o6751 }], more: false, append: false } });
   if (autoRecover) {
-    await chooseTerminalAction(page, "共享连接与统一恢复");
-    const recovery = page.getByRole("dialog", { name: "共享连接与统一恢复", exact: true });
-    await recovery.getByRole("region", { name: `${host.name} · SFTP 共享恢复`, exact: true }).getByRole("checkbox", { name: "为此消费者启用本次运行自动恢复", exact: true }).check();
-    await recovery.getByRole("button", { name: "关闭弹窗", exact: true }).click();
-    await expect(recovery).not.toBeVisible();
+    await files.getByRole("checkbox", { name: `${host.name} · SFTP断线后自动重连（仅本次运行）`, exact: true }).check();
   }
   await files.getByRole("checkbox", { name: "选择 编辑.txt", exact: true }).check();
   await files.getByRole("button", { name: "内置文本编辑", exact: true }).click();

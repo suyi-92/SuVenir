@@ -60,7 +60,12 @@ async function openTerminal(page: Page) {
   await expect.poll(() => pane.evaluate(element => {
     const bounds = element.getBoundingClientRect();
     const screen = element.querySelector(".xterm-screen")!.getBoundingClientRect();
-    return Math.abs(bounds.width - screen.width) < 20 && Math.abs(bounds.height - screen.height) < 30;
+    const terminal = (window as OperationsWindow).__operationsTerminals[element.getAttribute("data-session-id")!];
+    const gutter = element.querySelector(".scrollbar.vertical")?.getBoundingClientRect().width ?? 0;
+    const remainingWidth = bounds.width - gutter - screen.width;
+    const remainingHeight = bounds.height - screen.height;
+    return remainingWidth >= -1 && remainingWidth <= screen.width / terminal.cols + 1
+      && remainingHeight >= -1 && remainingHeight <= screen.height / terminal.rows + 1;
   })).toBe(true);
   const id = await pane.getAttribute("data-session-id");
   return { pane: page.locator(`.terminal-emulator[data-session-id="${id}"]`), backendId: await activeBackendId(page) };
@@ -155,7 +160,7 @@ test("host group combobox and its portaled options retain terminal shortcuts", a
   const { pane, backendId } = await openTerminal(page);
   await setClipboard(page, "GROUP_CLIPBOARD_TEXT");
   await setConnectionPanelOpen(page, true);
-  const groupFilter = page.getByRole("button", { name: "筛选主机分组", exact: true });
+  const groupFilter = page.getByRole("button", { name: "筛选主机", exact: true });
   await groupFilter.click();
   const group = page.getByRole("combobox", { name: "主机分组", exact: true });
   await group.focus();

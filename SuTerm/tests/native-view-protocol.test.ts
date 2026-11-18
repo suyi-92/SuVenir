@@ -47,6 +47,23 @@ test("stable field capabilities call the latest callback, while keyed targets an
   encoder.reset(); assert.equal(encoder.handlers.size, 0);
 });
 
+test("settings layout keeps local navigation on the client and retires actions owned by the previous host", () => {
+  const { SettingsCenter, SettingRow } = protocol.nativeViewComponents;
+  const encoder = createViewEncoder();
+  const saved: string[] = [];
+  const view = (id: string) => encoder.encodeView({ tree: h(SettingsCenter, { value: "SSH 与主机" },
+    h("div", { key: id }, h(SettingRow, { label: "主机默认编码" },
+      h(Button, { onClick: () => saved.push(id) }, "保存主机默认编码")))) });
+  const first = view("left");
+  assert.equal(first.tree.type, "SettingsCenter");
+  assert.equal(ids(first.tree).length, 1);
+  const oldAction = ids(first.tree)[0];
+  const second = view("right");
+  assert.equal(encoder.handlers.has(oldAction), false);
+  encoder.handlers.get(ids(second.tree)[0])();
+  assert.deepEqual(saved, ["right"]);
+});
+
 test("a compact directory marker carries 20,000 primitive entries and exactly two capabilities", () => {
   const encoder = createViewEncoder();
   const entries = Array.from({ length: 20_000 }, (_, index) => ({ name: `${String(index).padStart(5, "0")}-${"x".repeat(232)}.bin`, kind: "file", size: index, modified: null, permissions: 420 }));

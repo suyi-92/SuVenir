@@ -145,10 +145,15 @@ test("closing the last terminal preserves sampling and pagehide stops the monito
   await seed(page);
   await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
   const id = await start(page);
-  await page.locator(".session-tab-close button").click();
+  await dialog(page).press("Escape");
+  await expect(dialog(page)).toHaveCount(0);
+  await page.getByRole("button", { name: `关闭 ${host.name} 会话 1`, exact: true }).click();
+  await expect(page.getByRole("region", { name: "主机首页", exact: true })).toBeVisible();
   expect((await sshCalls(page, "tool_cancel")).filter(call => call.args.jobId === id)).toHaveLength(0);
   await output(page, id, frame(id, 1, 10), 1);
+  await chooseApplicationAction(page, "Linux 主机监控");
   await expect(dialog(page).getByText("采样中", { exact: true })).toBeVisible();
+  expect(await sshCalls(page, "tool_start")).toHaveLength(1);
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: false })));
   expect((await sshCalls(page, "tool_cancel")).some(call => call.args.jobId === id)).toBeTruthy();
 });

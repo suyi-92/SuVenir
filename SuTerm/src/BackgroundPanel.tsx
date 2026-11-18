@@ -10,19 +10,22 @@ interface BackgroundPanelProps {
   error: string;
   onOpen: (kind: ToolKind, entry: HTMLElement, record?: ToolRecord) => void;
   onHistory: (entry: HTMLElement) => void;
+  onRecoverTerminal: () => void;
 }
 
-export function BackgroundPanel({ open, records, blocked, error, onOpen, onHistory }: BackgroundPanelProps) {
+export function BackgroundPanel({ open, records, blocked, error, onOpen, onHistory, onRecoverTerminal }: BackgroundPanelProps) {
   const [includeEnded, setIncludeEnded] = useState(false);
   const visible = records.filter(record => includeEnded || record.active || record.attention);
   return (
     <aside id="background-panel" aria-label="后台" hidden={!open} className="background-panel">
       <header className="connection-browser-heading"><h1>后台</h1></header>
       <div className="background-shortcuts">
+        <Button icon="clock" size="sm" variant="ghost" disabled={blocked}
+          onClick={onRecoverTerminal}>终端现场恢复</Button>
         <Button icon="link" size="sm" variant="ghost" disabled={blocked}
           onClick={e => onOpen("check", e.currentTarget)}>{toolNames.check}</Button>
         <Button icon="clock" size="sm" variant="ghost" disabled={blocked}
-          onClick={e => onHistory(e.currentTarget)}>查看 SFTP 持久历史</Button>
+          onClick={e => onHistory(e.currentTarget)}>SFTP 操作历史</Button>
       </div>
       <p className="background-counts" role="status">
         {records.filter(r => r.active).length} 项活动工具 · {records.filter(r => r.attention).length} 项需关注工具

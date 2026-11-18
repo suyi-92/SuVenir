@@ -97,6 +97,15 @@ export class TerminalRecordingManager {
     const next = { ...this.snapshot, active: { ...this.snapshot.active, ...change } };
     if (notify) this.update(next); else this.snapshot = next;
   }
+  async refreshPolicy() {
+    try {
+      const policy = await this.backend.settings();
+      validateRecordingSettings(policy.settings);
+      this.update({ policy });
+    } catch (error) {
+      this.update({ policy: { ...this.snapshot.policy, status: "invalid", message: `无法读取录制策略。${String(error)}` } });
+    }
+  }
   async refresh() {
     this.update({ loading: true, message: "" });
     try { const [recordings, policy] = await Promise.all([this.backend.list(), this.backend.settings()]); validateRecordingSettings(policy.settings); this.update({ recordings, policy }); }

@@ -20,6 +20,7 @@ export interface SharedTransportHealth {
 export type RecoveryKind = "pty" | "tmux" | "monitor" | "sftp" | "forward" | "exec";
 export interface SharedRecoveryEntry {
   id: string;
+  attempt: string;
   intentId: string;
   target: string;
   kind: RecoveryKind;
@@ -229,7 +230,7 @@ export class SharedRecoveryCoordinator {
       for (const binding of bindings) {
         let entry = this.entries.get(binding.id);
         if (!entry) {
-          entry = { view: { id: binding.id, intentId: crypto.randomUUID(), target: `${binding.host.user}@${binding.host.address}:${binding.host.port}`, kind: binding.kind, hostId: binding.host.id, label: binding.label, state: "connecting", enabled: false,
+          entry = { view: { id: binding.id, attempt: binding.attempt, intentId: crypto.randomUUID(), target: `${binding.host.user}@${binding.host.address}:${binding.host.port}`, kind: binding.kind, hostId: binding.host.id, label: binding.label, state: "connecting", enabled: false,
             message: "", failures: 0 }, binding, identity: connectionIdentity(binding.host, this.context), securityContext: binding.securityContext,
             attempt: binding.attempt, stopObserved: "", generation: 0, busy: false, manualApproval: false, blocked: false, actionContext: "" };
           this.entries.set(binding.id, entry);
@@ -238,7 +239,7 @@ export class SharedRecoveryCoordinator {
           if (entry.recoveryAttempt !== binding.attempt) entry.recoveryAttempt = undefined;
           if (!entry.view.enabled && entry.view.state !== "recovering") { entry.blocked = false; entry.identity = connectionIdentity(binding.host, this.context); entry.securityContext = undefined; }
           entry.attempt = binding.attempt;
-          entry.view = { ...entry.view, nextRetryAt: undefined };
+          entry.view = { ...entry.view, attempt: binding.attempt, nextRetryAt: undefined };
         }
         entry.binding = binding;
         const actionHost = this.context.hosts.find(host => host.id === binding.host.id);

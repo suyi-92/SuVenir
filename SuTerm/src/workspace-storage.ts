@@ -32,6 +32,19 @@ export interface WorkspacePreferences {
   commandsOpen: boolean;
 }
 
+export type WorkbenchSidebar = "hosts" | "background" | null;
+export const sidebarPreferenceKey = "suterm.sidebar.v1";
+
+// Standalone appearance preference; older versions can still read the workspace archive.
+export function readSidebarPreference(read = () => localStorage.getItem(sidebarPreferenceKey)): WorkbenchSidebar | undefined {
+  try {
+    const value = read();
+    if (value === "closed") return null;
+    if (value === "hosts" || value === "background") return value;
+  } catch { /* Storage can be unavailable during startup. */ }
+  return undefined;
+}
+
 export interface SavedWorkspaceSession {
   sessionId: string;
   hostId: string;

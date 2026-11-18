@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
-import { activeBackendId, installSshMock, outputSsh, setConnectionPanelOpen, sshCalls, chooseTerminalAction } from "./ssh-fixture";
+import { chooseHostRowAction, activeBackendId, installSshMock, outputSsh, setConnectionPanelOpen, sshCalls, chooseTerminalAction } from "./ssh-fixture";
 
 const storageKey = "suterm.hosts.v1";
 const host = {
@@ -83,13 +83,7 @@ async function recoveryCopies(page: Page) {
 }
 
 async function editHost(page: Page, name = host.name) {
-  const menu = page.getByRole("button", { name: `${name} 操作`, exact: true });
-  if (await menu.isVisible()) {
-    await menu.click();
-    await page.getByRole("menuitem", { name: "编辑连接", exact: true }).click();
-  } else {
-    await page.getByRole("button", { name: `编辑 ${name}`, exact: true }).click();
-  }
+  await chooseHostRowAction(page, name, "编辑连接");
   return page.getByRole("dialog", { name: "编辑连接", exact: true });
 }
 
@@ -286,7 +280,7 @@ test("a failed write keeps the draft, reports no success, and can be retried", a
   await expect(page.getByText("连接配置已保存", { exact: true })).toBeVisible();
   expect(JSON.parse((await savedRaw(page))!)[0].address).toBe("192.0.2.77");
   await page.reload();
-  await expect(page.getByRole("article", { name: host.name, exact: true })).toContainText("192.0.2.77");
+  await expect(page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true })).toHaveAccessibleDescription(/192\.0\.2\.77/u);
 });
 
 test("an older tab edits by identity without dropping a host added by another tab", async ({ page, context }) => {
@@ -301,7 +295,7 @@ test("an older tab edits by identity without dropping a host added by another ta
   await newDialog.getByLabel("主机地址", { exact: true }).fill("198.51.100.45");
   await save(newDialog);
   await save(oldDialog);
-  await expect(other.getByRole("article", { name: host.name, exact: true })).toContainText("192.0.2.77");
+  await expect(other.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true })).toHaveAccessibleDescription(/192\.0\.2\.77/u);
   await expect(page.getByRole("article", { name: "added-in-other-tab", exact: true })).toBeVisible();
   const saved = JSON.parse((await savedRaw(page))!);
   expect(saved).toHaveLength(2);

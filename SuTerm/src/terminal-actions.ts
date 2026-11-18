@@ -2,6 +2,7 @@ export type TerminalAction =
   | "copy"
   | "paste"
   | "search"
+  | "focus-actions"
   | "font-increase"
   | "font-decrease"
   | "font-reset"
@@ -40,9 +41,12 @@ export function resolveTerminalShortcut(
   event: TerminalShortcutEvent,
   hasSelection = false,
 ): TerminalAction | null {
-  if (event.isComposing || event.keyCode === 229 || event.altKey || event.getModifierState?.("AltGraph")
+  if (event.isComposing || event.keyCode === 229 || event.getModifierState?.("AltGraph")
     || event.key === "Process" || event.key === "Dead") return null;
   const key = event.key.toLowerCase();
+  if (event.altKey) {
+    return key === "f10" && !event.ctrlKey && !event.metaKey && !event.shiftKey ? "focus-actions" : null;
+  }
   if (!event.ctrlKey && !event.metaKey) {
     return event.shiftKey && key === "insert" ? "paste" : null;
   }

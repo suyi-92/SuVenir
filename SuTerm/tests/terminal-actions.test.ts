@@ -24,6 +24,12 @@ test("application shortcuts resolve independently of button and keyboard callers
   assert.equal(resolveTerminalShortcut(key("Insert", { ctrlKey: false, shiftKey: true })), "paste");
   assert.equal(resolveTerminalShortcut(key("Tab")), "next-tab");
   assert.equal(resolveTerminalShortcut(key("Tab", { shiftKey: true })), "previous-tab");
+  const toolbar = { ctrlKey: false, altKey: true };
+  assert.equal(resolveTerminalShortcut(key("F10", toolbar)), "focus-actions");
+  for (const extra of [{ ctrlKey: true }, { shiftKey: true }, { metaKey: true }, { isComposing: true },
+    { keyCode: 229 }, { getModifierState: (name: string) => name === "AltGraph" }]) {
+    assert.equal(resolveTerminalShortcut(key("F10", { ...toolbar, ...extra })), null);
+  }
 });
 
 test("copy uses selection while ordinary shell controls and navigation remain available", () => {

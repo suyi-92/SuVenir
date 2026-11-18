@@ -3,7 +3,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import type { Terminal } from "@xterm/xterm";
 import { createWorkspaceDocument, defaultTerminalSettings } from "../../src/workspace-storage";
 import { createWorkspace, MAX_WORKSPACE_PANE_NUMBER, MAX_WORKSPACE_TABS, openWorkspaceTab, splitWorkspacePane, workspacePanes } from "../../src/workspace";
-import { installSshMock, outputSsh, readWorkspaceAfterConflict, setConnectionPanelOpen, sshCalls, chooseApplicationAction, chooseTerminalAction, terminalShortcut } from "./ssh-fixture";
+import { chooseHostScope, chooseHostRowAction, installSshMock, outputSsh, readWorkspaceAfterConflict, setConnectionPanelOpen, sshCalls, chooseApplicationAction, chooseTerminalAction, terminalShortcut } from "./ssh-fixture";
 
 const workspaceKey = "suterm.workspace.v1";
 const host = {
@@ -101,7 +101,7 @@ test("startup clears saved tabs and nested splits while retaining hosts, recent 
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
   expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
   await openHost(page);
-  await page.getByRole("navigation", { name: "筛选主机", exact: true }).getByRole("button", { name: "最近", exact: true }).click();
+  await chooseHostScope(page, "最近");
   await expect(page.getByRole("article")).toHaveCount(2);
   await expect.poll(() => currentOptions(page)).toEqual(settings);
 });
@@ -123,8 +123,11 @@ test("startup stays on the host page when clearing the old layout cannot be save
   }, workspaceKey);
   await page.reload();
   await expect(page.locator(".session-tab, .terminal-emulator")).toHaveCount(0);
-  await expect(page.getByRole("region", { name: "主机首页", exact: true })).toBeVisible();
-  await expect(page.getByRole("article")).toHaveCount(2);
+  const home = page.getByRole("region", { name: "主机首页", exact: true });
+  await expect(home).toBeVisible();
+  await expect(page.getByRole("button", { name: "主机", exact: true })).toHaveAttribute("aria-expanded", "false");
+  await expect(home.getByLabel("主机数量", { exact: true })).toHaveText("2 台主机");
+  await expect(home.getByRole("list", { name: "最近连接" }).getByRole("button")).toHaveAccessibleName(`继续连接 ${host.name}，${host.user}@${host.address}:${host.port}`);
   await expect(page.getByText("工作区保存已暂停", { exact: true })).toBeVisible();
   expect(await page.evaluate(key => localStorage.getItem(key), workspaceKey)).toBe(before);
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
@@ -201,6 +204,7 @@ test("an explicitly reread archive retains a deleted host pane until replacement
   await readWorkspaceAfterConflict(page, JSON.stringify(archive));
   await expect(page.locator(".terminal-emulator")).toHaveCount(1);
   await page.getByRole("button", { name: "更多终端操作", exact: true }).click();
+  await page.getByRole("menuitem", { name: "会话与连接", exact: true }).click();
   await expect(page.getByRole("menuitem", { name: "更换主机", exact: true })).toBeEnabled();
   await page.keyboard.press("Escape");
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
@@ -223,7 +227,7 @@ test(`a ${saved ? "locally saved" : "discovered"} config alias absent during exp
   await installSshMock(page, true, [config]);
   await page.goto("/");
   if (saved) {
-    await page.getByRole("button", { name: `保存 ${config.alias} 到本机`, exact: true }).click();
+    await chooseHostRowAction(page, config.alias, "保存到本机");
     const dialog = page.getByRole("dialog", { name: "保存 config 主机", exact: true });
     await dialog.getByRole("button", { name: "保存连接", exact: true }).click();
     await expect(dialog).not.toBeVisible();
@@ -239,6 +243,7 @@ test(`a ${saved ? "locally saved" : "discovered"} config alias absent during exp
   await readWorkspaceAfterConflict(next, archive);
   await expect(next.locator(".terminal-emulator")).toHaveCount(1);
   await next.getByRole("button", { name: "更多终端操作", exact: true }).click();
+  await next.getByRole("menuitem", { name: "会话与连接", exact: true }).click();
   await expect(next.getByRole("menuitem", { name: "更换主机", exact: true })).toBeEnabled();
   await next.keyboard.press("Escape");
   expect(await sshCalls(next, "ssh_connect")).toHaveLength(0);
@@ -259,12 +264,11 @@ test("recent connections survive closing all tabs and remain separate from the o
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
   expect((await storedWorkspace(page)).recentHostIds).toEqual([host.id]);
   await openHost(page, otherHost.name);
-  const filter = page.getByRole("navigation", { name: "筛选主机", exact: true });
-  await filter.getByRole("button", { name: "最近", exact: true }).click();
+  await chooseHostScope(page, "最近");
   await expect(page.getByRole("article", { name: host.name, exact: true })).toBeVisible();
   await expect(page.getByRole("article", { name: host.name, exact: true })).not.toHaveAttribute("data-opened", "true");
   await expect(page.getByRole("article", { name: otherHost.name, exact: true })).toBeVisible();
-  await filter.getByRole("button", { name: "已打开", exact: true }).click();
+  await chooseHostScope(page, "已打开");
   await expect(page.getByRole("article", { name: host.name, exact: true })).toHaveCount(0);
   await expect(page.getByRole("article", { name: otherHost.name, exact: true })).toHaveAttribute("data-opened", "true");
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
@@ -274,13 +278,13 @@ test("terminal settings apply without reconnecting and survive restart as the re
   await seed(page);
   await openHost(page);
   await chooseApplicationAction(page, "终端设置");
-  const dialog = page.getByRole("dialog", { name: "终端设置", exact: true });
+  const dialog = page.getByRole("dialog", { name: "应用设置", exact: true });
   await dialog.getByLabel("默认字号", { exact: true }).fill("18");
   await dialog.getByLabel("行距", { exact: true }).fill("1.8");
   await dialog.getByLabel("回滚行数", { exact: true }).fill("5000");
   await dialog.getByRole("button", { name: "保存终端设置", exact: true }).click();
-  await expect(dialog).not.toBeVisible();
   await expect.poll(() => currentOptions(page)).toEqual({ fontSize: 18, lineHeight: 1.8, scrollback: 5000 });
+  await dialog.getByRole("button", { name: "关闭弹窗", exact: true }).click();
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
   await terminalShortcut(page, "Control+Equal");
   await expect.poll(async () => (await currentOptions(page)).fontSize).toBe(19);
@@ -537,6 +541,7 @@ test("explicitly reread status fits a minimum-width split and replacement follow
     await pane.locator("textarea.xterm-helper-textarea").focus();
     await expect(pane).toHaveAttribute("data-primary", "true");
     await page.getByRole("button", { name: "更多终端操作", exact: true }).click();
+    await page.getByRole("menuitem", { name: "会话与连接", exact: true }).click();
     await expect(page.getByRole("menuitem", { name: "更换主机", exact: true })).toBeEnabled();
     await page.keyboard.press("Escape");
   }

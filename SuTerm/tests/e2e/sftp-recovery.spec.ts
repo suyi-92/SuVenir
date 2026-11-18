@@ -104,7 +104,7 @@ async function connect(page: Page) {
   await emitSsh(page, id, { type: "sftp", sequence: 11, event: { type: "directory", requestId: request.requestId, path: "/remote", entries: [], more: false, append: false } });
   return id;
 }
-async function openRecoveries(page: Page) { await files(page).getByRole("button", { name: "可恢复传输", exact: true }).click(); }
+async function openRecoveries(page: Page) { await files(page).getByRole("button", { name: "继续中断的传输", exact: true }).click(); }
 async function selectCurrent(page: Page, modal: ReturnType<Page["getByRole"]>) {
   await modal.getByRole("combobox", { name: "选择当前已连接的原目标", exact: true }).click();
   await page.getByRole("option", { name: `${host.name} · ${host.user}@${host.address}:${host.port}`, exact: true }).click();
@@ -133,8 +133,10 @@ test("pause waits for checkpoint acknowledgement, keeps the connection and exclu
   await seed(page); const id = await connect(page);
   await page.evaluate(() => { const state = (window as any).__recoveryTest; state.tasks = [{ id: "live", name: "live.bin", path: "/remote/live.bin", direction: "upload", state: "transferring", bytes: 512, total: 1024, speed: 64, message: "", residual: null, phaseProgress: null }]; state.holdTask = true; });
   await expect.poll(() => page.evaluate(() => (window as any).__recoveryTest.pendingTasks.length)).toBeGreaterThan(0);
+  await files(page).getByRole("button", { name: "传输队列", exact: true }).click();
   await files(page).getByRole("button", { name: "暂停普通文件队列", exact: true }).click();
   await expect(files(page)).toContainText("普通文件队列正在暂停");
+  await files(page).getByRole("button", { name: "浏览文件", exact: true }).click();
   await expect(files(page).getByRole("button", { name: "上传目录", exact: true })).toBeDisabled();
   await expect(files(page).getByRole("button", { name: "暂停普通文件队列", exact: true })).toBeDisabled();
   await page.evaluate(() => { const state = (window as any).__recoveryTest; state.holdTask = false; state.pendingTasks.splice(0).forEach((resolve: () => void) => resolve()); });
@@ -166,7 +168,7 @@ test("local recovery reads never connect, and copy-data failure never silently r
   let modal = page.getByRole("dialog", { name: "确认校验并续传", exact: true });
   await expect(modal).toContainText("没有与原目标一致的已就绪连接");
   await modal.getByRole("button", { name: "取消", exact: true }).click();
-  await files(page).getByRole("button", { name: "返回传输队列", exact: true }).click(); const id = await connect(page);
+  await files(page).getByRole("button", { name: "浏览文件", exact: true }).click(); const id = await connect(page);
   await openRecoveries(page); await recoveries(page).getByRole("button", { name: "校验并续传", exact: true }).click();
   modal = page.getByRole("dialog", { name: "确认校验并续传", exact: true });
   await expect(modal.getByRole("combobox", { name: "选择当前已连接的原目标", exact: true })).toContainText("请手动选择当前连接");
@@ -219,6 +221,7 @@ test("edited or deleted current host invalidates a previously selected recovery 
 test("failed checkpoint pause remains running and active directory batches disable pause", async ({ page }) => {
   await seed(page); await connect(page);
   await page.evaluate(() => { (window as any).__recoveryTest.failPause = true; });
+  await files(page).getByRole("button", { name: "传输队列", exact: true }).click();
   await files(page).getByRole("button", { name: "暂停普通文件队列", exact: true }).click();
   await expect(files(page)).toContainText("合成暂停失败，检查点保存未成功");
   await expect(files(page)).toContainText("普通文件队列运行中");

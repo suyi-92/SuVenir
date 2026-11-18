@@ -284,7 +284,9 @@ export class SftpFilesManager {
         if (!this.current(attempt)) return;
         if (!page || !Array.isArray(page.tasks) || page.tasks.length + (page.operations?.length ?? 0) > 16 || ++pages > 321) throw new Error("任务快照无效或超过分页上限。");
         if (!["running", "pausing", "paused"].includes(page.pauseState)) throw new Error("普通文件队列状态无效。");
-        if (attempt.queueGeneration === queueGeneration) this.patch(attempt, { pauseState: page.pauseState });
+        if (attempt.queueGeneration === queueGeneration && attempt.view.pauseState !== page.pauseState) {
+          this.patch(attempt, { pauseState: page.pauseState });
+        }
         if (cursor !== 0 && !page.tasks.length && !page.operations?.length && page.next === null) { stale = true; throw new Error("任务快照已更新，正在重新读取。"); }
         for (const task of page.tasks) {
           if (!task || !validSftpPhaseProgress(task.phaseProgress)) throw new Error("任务阶段进度无效，请核实最新状态。");

@@ -255,7 +255,7 @@ test('context and overview switches preserve a pending picker with its original 
   await seed(page);const one=await connect(page);await ready(page,one);await directory(page,one,[]);
   await page.evaluate(()=>{const runtime=(window as any).__TAURI_INTERNALS__,previous=runtime.invoke;(window as any).__contextPickers=[];runtime.invoke=(command:string,args:any)=>command==='sftp_upload'?new Promise(resolve=>(window as any).__contextPickers.push({...args,resolve})):previous(command,args);});
   await dialog(page).getByRole('button',{name:'上传文件',exact:true}).click();await dialog(page).getByRole('button',{name:'隐藏文件窗口'}).click();
-  await page.getByRole('button',{name:`${second.name} 工具`,exact:true}).click();await page.getByRole('menuitem',{name:'SFTP 文件管理',exact:true}).click();
+  await page.getByRole('button',{name:`${second.name} 操作`,exact:true}).click();await page.getByRole('menuitem',{name:'SFTP 文件管理',exact:true}).click();
   const two=await connect(page,second.name);await ready(page,two);await directory(page,two,[]);await expect(dialog(page).getByRole('button',{name:'上传文件',exact:true})).toBeEnabled();
   await openBackground(page);const hub=page.getByRole("complementary", { name: "后台", exact: true });await hub.getByRole('button',{name:`打开并管理 SFTP · ${first.name}`,exact:true}).click();
   await expect(dialog(page).getByRole('combobox',{name:'文件主机',exact:true})).toContainText(first.name);await expect(dialog(page).getByRole('button',{name:'上传文件',exact:true})).toBeDisabled();
@@ -839,10 +839,10 @@ for (const theme of ["dark", "light"]) test(`file layout wraps full names, align
     const body = element.querySelector(".ui-dialog-body")!; body.scrollTop = 0;
     const visible = body.getBoundingClientRect();
     return [...element.querySelectorAll('.sftp-table thead, .sftp-table tbody [role="checkbox"]')].map(item => {
-      const rect = item.getBoundingClientRect(); return rect.top >= visible.top && rect.bottom <= visible.bottom;
+      const rect = item.getBoundingClientRect(); return Math.max(visible.top - rect.top, rect.bottom - visible.bottom);
     });
   });
-  expect(normalLayout).toHaveLength(4); expect(normalLayout.every(Boolean)).toBeTruthy();
+  expect(normalLayout).toHaveLength(4); expect(Math.max(...normalLayout)).toBeLessThanOrEqual(0);
   await dialog(page).screenshot({ path: `.local/sftp-files/frontend-normal-${theme}-920.png`, animations: "disabled" });
   await directory(page, id, [entry("long-directory-" + "x".repeat(220), "directory"), entry("plain-file-" + "y".repeat(220))]);
   await tasks(page, id, Array.from({ length: 20 }, (_, index) => task(`queue-${index}`, "completed")));

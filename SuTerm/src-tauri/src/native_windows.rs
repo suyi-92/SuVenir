@@ -58,7 +58,8 @@ impl Kind {
             Self::Sftp | Self::Monitor | Self::Forward | Self::SftpEditor | Self::SftpMaintenance => (1200., 820.),
             Self::Hub | Self::Check => (960., 740.),
             Self::Help => (820., 760.),
-            Self::Host | Self::SshSettings | Self::TerminalSettings | Self::Details => (760., 740.),
+            Self::TerminalSettings => (960., 740.),
+            Self::Host | Self::SshSettings | Self::Details => (760., 740.),
             _ => (720., 580.),
         }
     }
@@ -569,20 +570,116 @@ pub fn native_window_close(window: WebviewWindow, state: State<'_, Broker>) -> R
 }
 
 #[tauri::command]
-pub async fn native_windows_hide(window: WebviewWindow, state: State<'_, Broker>, owner_epoch: u64, kind: Kind, lease: String) -> Result<(), String> {
+pub async fn native_windows_hide(window: WebviewWindow, owner_epoch: u64, kind: Kind, lease: String) -> Result<(), String> {
     main_only(&window)?;
     if !valid_lease(&lease) { return Err("窗口目标标识无效。".into()); }
     // Show and compare-and-hide share one visibility critical section. Doing
     // this in an async command keeps a contended creation lock off the UI thread.
     let _creation = CREATION.lock().map_err(|_| "窗口创建状态不可用。")?;
+    #[cfg(windows)]
     {
+        // Wry queues hide() from a worker. Complete both the foreground handoff
+        // and the actual hide on the window thread before a new show can start.
+        let (done, reply) = std::sync::mpsc::sync_channel(1);
+        let app = window.app_handle().clone();
+        app.run_on_main_thread(move || {
+            let _ = done.send(hide_current_window(&window, owner_epoch, kind, &lease));
+        }).map_err(|e|e.to_string())?;
+        reply.recv().map_err(|_| "窗口关闭操作已中断。")?
+    }
+    #[cfg(not(windows))]
+    { hide_current_window(&window, owner_epoch, kind, &lease) }
+}
+
+fn hide_current_window(window: &WebviewWindow, owner_epoch: u64, kind: Kind, lease: &str) -> Result<(), String> {
+    {
+        let state = window.state::<Broker>();
         let inner = state.0.lock().unwrap();
         active_owner(&inner,owner_epoch)?;
-        if !inner.windows.get(&kind.label()).is_some_and(|client|client.permits_hide(&lease)) { return Ok(()); }
+        if !inner.windows.get(&kind.label()).is_some_and(|client|client.permits_hide(lease)) { return Ok(()); }
     }
-    if let Some(child) = window.app_handle().get_webview_window(&kind.label()) { child.hide().map_err(|e|e.to_string())?; }
+    if let Some(child) = window.app_handle().get_webview_window(&kind.label()) {
+        #[cfg(windows)]
+        hide_with_foreground_return(&child, window)?;
+        #[cfg(not(windows))]
+        child.hide().map_err(|e|e.to_string())?;
+    }
     // Hiding keeps the view lease and draft. It is main's close policy that
     // cancels the relevant unsubmitted operation, not a transport disconnect.
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+struct ForegroundReturn {
+    child: isize,
+    target: isize,
+    last_input: Option<u32>,
+}
+
+#[cfg(any(windows, test))]
+impl ForegroundReturn {
+    fn from_active_child(child: isize, target: isize, foreground: isize, last_input: Option<u32>) -> Option<Self> {
+        (foreground == child && target != child).then_some(Self { child, target, last_input })
+    }
+
+    fn should_restore(&self, foreground: isize, in_app: bool, last_input: Option<u32>) -> bool {
+        foreground != self.target && (foreground == self.child || !in_app)
+            && self.last_input.is_some() && self.last_input == last_input
+    }
+}
+
+#[cfg(windows)]
+fn hide_with_foreground_return(child: &WebviewWindow, main: &WebviewWindow) -> Result<(), String> {
+    #[repr(C)]
+    struct LastInputInfo { size: u32, tick: u32 }
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetForegroundWindow() -> isize;
+        fn GetWindow(window: isize, command: u32) -> isize;
+        fn GetWindowThreadProcessId(window: isize, process_id: *mut u32) -> u32;
+        fn GetLastInputInfo(info: *mut LastInputInfo) -> i32;
+        fn IsWindowVisible(window: isize) -> i32;
+        fn IsWindowEnabled(window: isize) -> i32;
+        fn IsIconic(window: isize) -> i32;
+        fn SetActiveWindow(window: isize) -> isize;
+        fn SetForegroundWindow(window: isize) -> i32;
+    }
+    let in_app = |window: isize| {
+        let mut pid = 0;
+        unsafe { window != 0 && GetWindowThreadProcessId(window, &mut pid) != 0 && pid == std::process::id() }
+    };
+    let available = |window: isize| unsafe {
+        in_app(window) && IsWindowVisible(window) != 0 && IsWindowEnabled(window) != 0 && IsIconic(window) == 0
+    };
+    let last_input = || {
+        let mut info = LastInputInfo { size: std::mem::size_of::<LastInputInfo>() as u32, tick: 0 };
+        (unsafe { GetLastInputInfo(&mut info) } != 0).then_some(info.tick)
+    };
+    let handoff = child.hwnd().ok().and_then(|hwnd| unsafe {
+        let child = hwnd.0 as isize;
+        if GetForegroundWindow() != child { return None; }
+        const GW_OWNER: u32 = 4;
+        let owner = GetWindow(child, GW_OWNER);
+        let target = if owner == 0 { main.hwnd().ok()?.0 as isize } else { owner };
+        let last_input = last_input();
+        if !available(target) { return None; }
+        let handoff = ForegroundReturn::from_active_child(child, target, GetForegroundWindow(), last_input)?;
+        SetActiveWindow(target);
+        if GetForegroundWindow() == child { SetForegroundWindow(target); }
+        Some(handoff)
+    });
+    child.hide().map_err(|e|e.to_string())?;
+    if let Some(handoff) = handoff {
+        // SW_HIDE can select another application. Only correct this immediate
+        // transition when no new input or activation of a sibling intervened.
+        unsafe {
+            let foreground = GetForegroundWindow();
+            if available(handoff.target) && handoff.should_restore(foreground, in_app(foreground), last_input())
+                && GetForegroundWindow() == foreground {
+                SetForegroundWindow(handoff.target);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -950,6 +1047,30 @@ pub fn child_command_allowed(label: &str, command: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn background_child_close_cannot_start_a_foreground_handoff() {
+        let (child, owner, other) = (11, 12, 13);
+        for foreground in [owner, other, 0] {
+            assert!(ForegroundReturn::from_active_child(child, owner, foreground, Some(100)).is_none());
+        }
+        assert!(ForegroundReturn::from_active_child(child, child, child, Some(100)).is_none());
+    }
+
+    #[test]
+    fn foreground_close_restores_only_an_uninterrupted_shell_transition() {
+        let (child, owner, sibling, external) = (11, 12, 13, 14);
+        let handoff = ForegroundReturn::from_active_child(child, owner, child, Some(100)).unwrap();
+        for (foreground, in_app) in [(external, false), (0, false), (child, true)] {
+            assert!(handoff.should_restore(foreground, in_app, Some(100)));
+            assert!(!handoff.should_restore(foreground, in_app, Some(101)));
+            assert!(!handoff.should_restore(foreground, in_app, None));
+        }
+        assert!(!handoff.should_restore(owner, true, Some(100)));
+        assert!(!handoff.should_restore(sibling, true, Some(100)));
+        let unknown = ForegroundReturn::from_active_child(child, owner, child, None).unwrap();
+        assert!(!unknown.should_restore(external, false, None));
+    }
+
     #[test]
     fn editor_command_budget_accepts_the_worst_case_escaped_text_with_a_bounded_queue() {
         for character in ['\n','\u{1}'] {

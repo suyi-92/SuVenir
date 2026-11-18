@@ -387,18 +387,15 @@ async function openNativeTerminal(page: Page) {
     return {
       cellWidth: screen.width / terminal.cols,
       cellHeight: screen.height / terminal.rows,
-      width: element.getBoundingClientRect().width,
+      gutter: element.querySelector(".scrollbar.vertical")?.getBoundingClientRect().width ?? 0,
       height: element.getBoundingClientRect().height,
-      cols: terminal.cols,
       stageHeight: element.closest(".terminal-stage")!.getBoundingClientRect()
         .height,
     };
   });
   // Hold columns at the real native capture's width while the actual split
   // control changes heights. This keeps every recorded cursor position valid.
-  const width =
-    metrics.width +
-    (conptyResize.initial.cols - metrics.cols) * metrics.cellWidth;
+  const width = Math.ceil(metrics.gutter + (conptyResize.initial.cols + 0.5) * metrics.cellWidth);
   await page.addStyleTag({
     content: `.terminal-emulator { width: ${width}px !important; min-width: ${width}px !important; max-width: ${width}px !important; }`,
   });

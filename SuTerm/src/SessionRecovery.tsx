@@ -15,6 +15,7 @@ export interface SessionRecoveryProps {
   hostMessage: (id:string) => string;
   onAttach: (record:RecoveryRecord, action:ManagedSession["action"]) => void | Promise<void>;
   onDetach?: (record:RecoveryRecord) => void;
+  onRecoverableChange?: (available: boolean) => void;
   activeSessionIds?: readonly string[];
   activeRecordIds?: readonly string[];
   captureLayout?: () => RecoveryLayout | null;
@@ -23,9 +24,14 @@ export interface SessionRecoveryProps {
 }
 const stateNames = {unverified:"待核实",available:"已核实存在",missing:"会话缺失或身份变化",ended:"已明确结束"};
 
-export function SessionRecovery({open,onOpenChange,hosts,tools,hostMessage,onAttach,onDetach,activeSessionIds=[],activeRecordIds,captureLayout=()=>null,blocked=false,configRevision}:SessionRecoveryProps) {
+export function SessionRecovery({open,onOpenChange,hosts,tools,hostMessage,onAttach,onDetach,onRecoverableChange,activeSessionIds=[],activeRecordIds,captureLayout=()=>null,blocked=false,configRevision}:SessionRecoveryProps) {
   const jobs = useSyncExternalStore(tools.subscribe,tools.getSnapshot);
   const [storage,setStorage] = useState(readRecoveryStorage);
+  useEffect(() => {
+    onRecoverableChange?.(storage.records.some(record =>
+      record.state !== "ended" && record.state !== "missing"
+      && hosts.some(host => targetMatchesRecord(record, host, configRevision))));
+  }, [storage, hosts, configRevision, onRecoverableChange]);
   const [hostId,setHostId] = useState("");
   const [name,setName] = useState("");
   const [sessions,setSessions] = useState<{host:Host;items:TmuxSession[];configRevision?:string}|null>(null);

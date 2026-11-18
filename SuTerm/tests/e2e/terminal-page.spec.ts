@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fillSavedCommand, activeBackendId, emitSsh, expectTabInsideStrip, installSshMock, outputSsh, readWorkspaceAfterConflict, setConnectionPanelOpen, sshCalls, chooseTerminalAction, terminalShortcut } from "./ssh-fixture";
+import { chooseHostScope, fillSavedCommand, activeBackendId, emitSsh, expectTabInsideStrip, installSshMock, outputSsh, readWorkspaceAfterConflict, setConnectionPanelOpen, sshCalls, chooseTerminalAction, terminalShortcut } from "./ssh-fixture";
 
 const host = {
   id: "page-host",
@@ -95,7 +95,8 @@ for (const theme of ["dark", "light"]) {
       const listBox = (await panel.locator(".connection-browser-list").boundingBox())!;
       expect(listBox.y - panelBox.y).toBeLessThanOrEqual(150);
       await expect(panel.getByRole("heading", { name: "主机", exact: true })).toBeVisible();
-      await expectInViewport(panel.getByRole("button", { name: "新建连接", exact: true }), page);
+      await expectInViewport(panel.getByRole("button", { name: "添加主机连接", exact: true }), page);
+      await panel.getByRole("button", { name: "搜索主机", exact: true }).click();
       const search = panel.getByRole("searchbox", { name: "搜索主机", exact: true });
       await expect(search).toHaveAttribute("placeholder", "名称、地址、用户名或备注");
       const count = panel.locator('[aria-label="主机数量"]');
@@ -104,7 +105,7 @@ for (const theme of ["dark", "light"]) {
       await expect(matches).toHaveText("匹配 2 台主机，共 2 台");
       await expect(page.getByRole("combobox", { name: "主机分组", exact: true })).toHaveCount(0);
 
-      const groupFilter = panel.getByRole("button", { name: "筛选主机分组", exact: true });
+      const groupFilter = panel.getByRole("button", { name: "筛选主机", exact: true });
       await groupFilter.click();
       await expect(page.getByText("2 台本机 · 0 台 config", { exact: true })).toBeVisible();
       await page.getByRole("combobox", { name: "主机分组", exact: true }).click();
@@ -115,18 +116,17 @@ for (const theme of ["dark", "light"]) {
       await expect(panel.getByRole("article", { name: host.name, exact: true })).toBeVisible();
       await expect(panel.getByRole("article", { name: otherHost.name, exact: true })).toHaveCount(0);
       await expect(page.getByRole("combobox", { name: "主机分组", exact: true })).toHaveCount(0);
-      await panel.getByRole("button", { name: "清除主机分组筛选", exact: true }).click();
+      await panel.getByRole("button", { name: "清除主机筛选", exact: true }).click();
       await expect(groupFilter).toHaveAttribute("aria-pressed", "false");
       await expect(count).toHaveText("2");
 
-      const scope = panel.getByRole("navigation", { name: "筛选主机", exact: true });
-      for (const name of ["已打开", "最近"]) {
-        await scope.getByRole("button", { name, exact: true }).click();
-        await expect(scope.getByRole("button", { name, exact: true })).toHaveAttribute("aria-pressed", "true");
+      for (const name of ["已打开", "最近"] as const) {
+        await chooseHostScope(page, name);
+        await expect(panel.locator(".connection-active-group")).toContainText(name);
         await expect(count).toHaveText("1 / 2");
         await expect(panel.getByRole("article", { name: otherHost.name, exact: true })).toHaveCount(0);
       }
-      await scope.getByRole("button", { name: "全部", exact: true }).click();
+      await chooseHostScope(page, "全部");
       await expect(count).toHaveText("2");
       await search.fill("no matching host");
       await expect(count).toHaveText("0 / 2");
@@ -169,8 +169,7 @@ test("a disconnected session remains opened in the host filter and card", async 
     .toHaveAttribute("data-connected", "false");
 
   await setConnectionPanelOpen(page, true);
-  await page.getByRole("navigation", { name: "筛选主机", exact: true })
-    .getByRole("button", { name: "已打开", exact: true }).click();
+  await chooseHostScope(page, "已打开");
   const card = page.getByRole("article", { name: host.name, exact: true });
   await expect(card).toHaveAttribute("data-opened", "true");
   await expect(card.getByRole("button", { name: `切换到 ${host.name} 终端` })).toHaveAttribute("aria-description", /^已断开/u);
@@ -187,6 +186,9 @@ test("keyboard terminal-menu creation focuses the new connection and routes inpu
   const more = page.getByRole("button", { name: "更多终端操作", exact: true });
   await more.focus();
   await more.press("Enter");
+  const connections = page.getByRole("menuitem", { name: "会话与连接", exact: true });
+  await expect(connections).toBeFocused();
+  await connections.press("Enter");
   const create = page.getByRole("menuitem", { name: "打开新的 SSH 会话", exact: true });
   await expect(create).toBeFocused();
   await create.press("Enter");
@@ -202,7 +204,7 @@ test("keyboard terminal-menu creation focuses the new connection and routes inpu
   expect((await sshCalls(page, "ssh_write")).filter(call => call.args.sessionId === originalBackend)).toHaveLength(0);
 });
 
-test("keyboard closing a session focuses the next tab and then the host-home search", async ({ page }) => {
+test("keyboard closing a session focuses the next tab and then the home browse action", async ({ page }) => {
   await seed(page);
   await showTerminal(page);
   await chooseTerminalAction(page, "打开新的 SSH 会话");
@@ -216,7 +218,7 @@ test("keyboard closing a session focuses the next tab and then the host-home sea
   await closeLast.press("Enter");
   await expect(page.getByRole("region", { name: "主机首页", exact: true })).toBeVisible();
   await expect(page.locator(".session-tab")).toHaveCount(0);
-  await expect(page.getByRole("searchbox", { name: "搜索主机", exact: true })).toBeFocused();
+  await expect(page.getByRole("button", { name: "浏览全部主机", exact: true })).toBeFocused();
 });
 
 test("opening and switching tabs focuses their own terminal and preserves each connection", async ({ page }) => {
@@ -256,6 +258,7 @@ test("opening and switching tabs focuses their own terminal and preserves each c
 test("host search and editing retain focus while terminal output arrives", async ({ page }) => {
   await seed(page);
   const backendId = await activeBackendId(page);
+  await page.getByRole("button", { name: "搜索主机", exact: true }).click();
   const search = page.getByRole("searchbox", { name: "搜索主机", exact: true });
   await search.fill(otherHost.name);
   await outputSsh(page, backendId, "\r\nOUTPUT_DURING_HOST_SEARCH\r\n");
@@ -330,9 +333,9 @@ test("collapsing the connection panel retains the terminal DOM, output and split
 
 test("new-tab host selection clears filters without starting a connection", async ({ page }) => {
   await seed(page);
+  await page.getByRole("button", { name: "搜索主机", exact: true }).click();
   await page.getByRole("searchbox", { name: "搜索主机", exact: true }).fill("missing-host");
-  await page.getByRole("navigation", { name: "筛选主机", exact: true })
-    .getByRole("button", { name: "已打开", exact: true }).click();
+  await chooseHostScope(page, "已打开");
   await setConnectionPanelOpen(page, false);
   await page.getByRole("button", { name: "选择主机打开 SSH 会话", exact: true }).click();
   const search = page.getByRole("searchbox", { name: "搜索主机", exact: true });
@@ -342,7 +345,7 @@ test("new-tab host selection clears filters without starting a connection", asyn
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
 });
 
-test("closing a split tab closes both owned sessions and focuses the host-home search", async ({ page }) => {
+test("closing a split tab closes both owned sessions and focuses the home browse action", async ({ page }) => {
   await seed(page);
   await page.getByRole("button", { name: "左右分屏", exact: true }).click();
   await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(2);
@@ -353,7 +356,7 @@ test("closing a split tab closes both owned sessions and focuses the host-home s
   await close.press("Enter");
   await expect(page.locator(".terminal-emulator")).toHaveCount(0);
   await expect(page.getByRole("region", { name: "主机首页", exact: true })).toBeVisible();
-  await expect(page.getByRole("searchbox", { name: "搜索主机", exact: true })).toBeFocused();
+  await expect(page.getByRole("button", { name: "浏览全部主机", exact: true })).toBeFocused();
   await expect.poll(async () => new Set((await sshCalls(page, "ssh_disconnect"))
     .map(call => call.args.sessionId)).size).toBe(2);
   expect([...new Set((await sshCalls(page, "ssh_disconnect")).map(call => call.args.sessionId))].sort())
@@ -387,7 +390,7 @@ for (const theme of ["dark", "light"]) {
       "命令片段": "命令片段",
       "左右分屏": "左右分屏 · Ctrl+Shift+E",
       "上下分屏": "上下分屏 · Ctrl+Shift+O",
-      "更多终端操作": "更多终端操作",
+      "更多终端操作": "更多终端操作 · Alt+F10",
     };
     await expect(topbar.locator("[title]")).toHaveCount(0);
     await expect(page.locator(".connection-browser [title]")).toHaveCount(0);
@@ -439,7 +442,7 @@ for (const theme of ["dark", "light"]) {
 
     const more = topbar.getByRole("button", { name: "更多终端操作", exact: true });
     await more.hover();
-    await expect(page.getByRole("tooltip")).toHaveText("更多终端操作");
+    await expect(page.getByRole("tooltip")).toHaveText(terminalExplanations["更多终端操作"]);
     await more.click();
     await expect(page.getByRole("menu")).toBeVisible();
     await expect(page.getByRole("tooltip")).toHaveCount(0);
@@ -459,12 +462,8 @@ for (const theme of ["dark", "light"]) {
     await commands.click();
 
     await page.getByRole("button", { name: `关闭 ${host.name} 面板 1`, exact: true }).click();
-    for (const label of Object.keys(terminalExplanations)) {
-      const button = topbar.getByRole("button", { name: label, exact: true });
-      await expect(button).toBeDisabled();
-      await button.hover({ force: true });
-    }
-    await page.waitForTimeout(650);
+    await expect(topbar).toHaveCount(0);
+    await expect(page.getByRole("region", { name: "主机首页" })).toBeVisible();
     await expect(page.getByRole("tooltip")).toHaveCount(0);
     await expect(page.getByRole("navigation", { name: "活动栏" }).getByRole("button", { name: themeLabel, exact: true })).toBeEnabled();
     expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
@@ -634,17 +633,17 @@ test("arrow and boundary keys navigate tab controls before Enter selects a termi
   test("the empty-session new SSH entry clears filters and opens a selected host", async ({ page }) => {
     await seed(page);
     await setConnectionPanelOpen(page, true);
-    await page.getByRole("button", { name: "筛选主机分组", exact: true }).click();
+    await page.getByRole("button", { name: "筛选主机", exact: true }).click();
     await page.getByRole("combobox", { name: "主机分组", exact: true }).click();
     await page.getByRole("option", { name: "开发环境", exact: true }).click();
+    await page.getByRole("button", { name: "搜索主机", exact: true }).click();
     await page.getByRole("searchbox", { name: "搜索主机", exact: true }).fill("no matching host");
-    await page.getByRole("navigation", { name: "筛选主机", exact: true })
-      .getByRole("button", { name: "已打开", exact: true }).click();
+    await chooseHostScope(page, "已打开");
     await showTerminal(page);
     const closeLast = page.getByRole("button", { name: `关闭 ${host.name} 会话 1`, exact: true });
     await closeLast.focus();
     await closeLast.press("Enter");
-    const choose = page.getByRole("button", { name: "选择主机打开 SSH 会话", exact: true });
+    const choose = page.getByRole("button", { name: "浏览全部主机", exact: true });
     await choose.focus();
     await choose.press("Enter");
 
@@ -652,7 +651,7 @@ test("arrow and boundary keys navigate tab controls before Enter selects a termi
     await expect(search).toBeFocused();
     await expect(search).toHaveValue("");
     await expect(page.getByRole("region", { name: "主机首页", exact: true })).toBeVisible();
-    await expect(page.getByRole("combobox", { name: "主机分组", exact: true })).toHaveText("全部分组");
+    await expect(page.getByRole("button", { name: "筛选主机", exact: true })).toHaveAttribute("aria-pressed", "false");
     await expect(page.getByRole("article", { name: host.name, exact: true })).toBeVisible();
     await expect(page.getByRole("article", { name: otherHost.name, exact: true })).toBeVisible();
     await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -831,6 +830,7 @@ for (const theme of ["dark", "light"]) {
         await expectInViewport(heading.getByRole("button", { name: /^关闭 .* 面板 / }), page);
       }
       await info.click();
+      await page.getByRole("menuitem", { name: "字号与布局", exact: true }).click();
       const separate = page.getByRole("menuitem", { name: "退出分屏", exact: true });
       await expectInViewport(separate, page);
       await separate.click();

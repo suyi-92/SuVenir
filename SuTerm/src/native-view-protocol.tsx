@@ -1,11 +1,12 @@
 import { Fragment, isValidElement, useState, type ReactNode } from "react";
 import {
   ActionButton, Badge, Button, Checkbox, Collapsible, DropdownMenu, IconButton,
-  Notice, Progress, SelectField, TextField, TextArea, Tabs, Tooltip,
+  Notice, Progress, SelectField, SettingRow, TextField, TextArea, Tabs, Tooltip,
 } from "@mono-ui/core";
 import { Command, Server, Terminal } from "lucide-react";
 import { TerminalRecordingPlayer } from "./TerminalRecordingPlayer";
 import { NativeSecretField } from "./NativeSecretField";
+import { SettingsCenter } from "./SettingsCenter";
 import { SftpDirectoryTable } from "./SftpDirectoryTable";
 import { SftpTextEditor } from "./SftpTextEditor";
 
@@ -13,8 +14,8 @@ import { SftpTextEditor } from "./SftpTextEditor";
  * components. Their operations use opaque capabilities and closed argument data. */
 export const nativeViewComponents = {
   ActionButton, Badge, Button, Checkbox, Collapsible, DropdownMenu, IconButton,
-  Notice, Progress, SelectField, TextField, TextArea, Tabs, Tooltip, Command, Server, Terminal,
-  TerminalRecordingPlayer, NativeSecretField, NativeAsyncAction, NativeClipboardCopy, NativeDownload, NativeSftpMaintenanceCancel, NativeSftpMaintenanceAction,
+  Notice, Progress, SelectField, SettingRow, TextField, TextArea, Tabs, Tooltip, Command, Server, Terminal,
+  TerminalRecordingPlayer, NativeSecretField, SettingsCenter, NativeAsyncAction, NativeClipboardCopy, NativeDownload, NativeSftpMaintenanceCancel, NativeSftpMaintenanceAction,
   SftpDirectoryTable, SftpTextEditor,
 };
 

@@ -3,8 +3,8 @@ import { chooseApplicationAction, installSshMock, outputSsh, activeBackendId } f
 
 const workspaceKey = "suterm.workspace.v1";
 const commonKey = "suterm.ssh.common-key.v1";
-const terminalSettings = (page: Page) => page.getByRole("dialog", { name: "终端设置", exact: true });
-const sshSettings = (page: Page) => page.getByRole("dialog", { name: "SSH 设置", exact: true });
+const terminalSettings = (page: Page) => page.getByRole("dialog", { name: "应用设置", exact: true });
+const sshSettings = (page: Page) => page.getByRole("dialog", { name: "应用设置", exact: true });
 
 async function start(page: Page, terminal = false) {
   await installSshMock(page);
@@ -56,6 +56,7 @@ test("the initial autosave settles before a settings draft and successful save r
   const dialog = terminalSettings(page);
   await dialog.getByLabel("默认字号", { exact: true }).fill("17");
   await dialog.getByRole("button", { name: "保存终端设置", exact: true }).click();
+  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await expect.poll(() => page.evaluate(key => JSON.parse(localStorage.getItem(key)!).terminalSettings.fontSize, workspaceKey)).toBe(17);
   await chooseApplicationAction(page, "终端设置");
@@ -67,6 +68,7 @@ test("an external layout-only change keeps its exact archive and the unsaved ter
   await chooseApplicationAction(page, "终端设置");
   const dialog = terminalSettings(page);
   await dialog.getByRole("button", { name: "保存终端设置", exact: true }).click();
+  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await chooseApplicationAction(page, "终端设置");
   await expect(dialog).toBeVisible();
@@ -118,6 +120,7 @@ test("failed terminal persistence preserves runtime options, scrollback and draf
   }, workspaceKey)).toEqual(before);
   await page.evaluate(() => (window as any).__restoreSettingsWrite());
   await dialog.getByRole("button", { name: "保存终端设置", exact: true }).click();
+  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await expect.poll(() => page.evaluate(key => JSON.parse(localStorage.getItem(key)!).terminalSettings, workspaceKey))
     .toMatchObject({ fontSize: 19, scrollback: 100 });
@@ -125,22 +128,18 @@ test("failed terminal persistence preserves runtime options, scrollback and draf
     scrollback: (window as any).__settingsTerminal.options.scrollback }))).toEqual({ fontSize: 19, scrollback: 100 });
 });
 
-test("a terminal settings open waiting for autosave yields to a newer SSH settings intent", async ({ page }) => {
+test("SSH preferences stay available while workspace autosave is pending", async ({ page }) => {
   await start(page, true);
   await expect.poll(() => page.evaluate(key => JSON.parse(localStorage.getItem(key)!).sessions.length, workspaceKey)).toBe(1);
   await holdLock(page, workspaceKey);
   await page.getByRole("button", { name: "主机", exact: true }).click();
   await page.waitForFunction(async key => (await navigator.locks.query()).pending?.some(lock => lock.name === key), workspaceKey);
-  await chooseApplicationAction(page, "终端设置");
-  await expect(terminalSettings(page)).toHaveCount(0);
   await chooseApplicationAction(page, "SSH 设置");
-  await expect(sshSettings(page)).toBeVisible();
+  const center = sshSettings(page);
+  await expect(center.getByLabel("通用私钥路径", { exact: true })).toBeEnabled();
   await releaseLock(page);
-  await expect.poll(() => page.evaluate(async key => (await navigator.locks.query()).pending?.filter(lock => lock.name === key).length ?? 0, workspaceKey)).toBe(0);
-  await expect(sshSettings(page)).toBeVisible();
-  await expect(terminalSettings(page)).toHaveCount(0);
-  await sshSettings(page).getByRole("button", { name: "取消", exact: true }).click();
-  await expect(terminalSettings(page)).toHaveCount(0);
+  await center.getByRole("navigation", { name: "设置分类" }).getByRole("button", { name: "终端外观" }).click();
+  await expect(center.getByLabel("默认字号", { exact: true })).toBeEnabled();
 });
 
 test("a held SSH lock protects busy close and compares the original value before saving", async ({ page }) => {
@@ -154,7 +153,7 @@ test("a held SSH lock protects busy close and compares the original value before
   await dialog.getByRole("button", { name: "保存设置", exact: true }).click();
   await page.waitForFunction(async key => (await navigator.locks.query()).pending?.some(lock => lock.name === key), `${commonKey}:write`);
   await expect(path).toBeDisabled();
-  await expect(dialog.getByRole("button", { name: "取消", exact: true })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "关闭", exact: true })).toBeDisabled();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeVisible();
   await page.evaluate(key => localStorage.setItem(key, "external-key"), commonKey);
@@ -163,11 +162,13 @@ test("a held SSH lock protects busy close and compares the original value before
   await expect(path).toHaveValue("draft-key");
   await expect(path).toBeEnabled();
   expect(await page.evaluate(key => localStorage.getItem(key), commonKey)).toBe("external-key");
-  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(dialog).toBeHidden();
   await chooseApplicationAction(page, "SSH 设置");
   await expect(path).toHaveValue("external-key");
   await path.fill(" accepted-key ");
   await dialog.getByRole("button", { name: "保存设置", exact: true }).click();
+  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
   await expect(dialog).toHaveCount(0);
   expect(await page.evaluate(key => localStorage.getItem(key), commonKey)).toBe("accepted-key");
 });
@@ -202,7 +203,8 @@ for (const failure of ["write", "lock"] as const) {
     expect(await page.evaluate(key => localStorage.getItem(key), commonKey)).toBe("original-key");
     await page.evaluate(() => (window as any).__restoreSshWrite());
     await dialog.getByRole("button", { name: "保存设置", exact: true }).click();
-    await expect(dialog).toHaveCount(0);
+    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
     expect(await page.evaluate(key => localStorage.getItem(key), commonKey)).toBe("retry-key");
   });
 }
@@ -224,7 +226,8 @@ test("a failed SSH settings read invalidates the earlier baseline and refuses sa
   await start(page);
   await page.evaluate(key => localStorage.setItem(key, "original-key"), commonKey);
   await chooseApplicationAction(page, "SSH 设置");
-  await sshSettings(page).getByRole("button", { name: "取消", exact: true }).click();
+  await sshSettings(page).getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(sshSettings(page)).toBeHidden();
   await page.evaluate(key => {
     const original = Storage.prototype.getItem;
     (window as any).__restoreSshRead = () => { Storage.prototype.getItem = original; };

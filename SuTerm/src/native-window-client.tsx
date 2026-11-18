@@ -428,7 +428,7 @@ function decodedProps(node: NativeWireElement, context: RenderContext, path: str
 }
 function makeElement(node: NativeWireElement, context: RenderContext, path: string, props: Record<string, unknown>) {
   const type = nativeElementType(node.type) as ElementType;
-  const sourceLocal = transientTypes.has(node.type) || ["NativeClipboardCopy","NativeDownload"].includes(node.type);
+  const sourceLocal = transientTypes.has(node.type) || ["NativeClipboardCopy","NativeDownload","SettingsCenter"].includes(node.type);
   const key = `${sourceLocal ? `${context.lease}:` : ""}${node.key ?? path}${transientTypes.has(node.type) ? `:interactive:${context.interactive}` : ""}`;
   if (["SelectField", "Tooltip", "SftpDirectoryTable", "SftpTextEditor"].includes(node.type)) props.disabled = props.disabled === true || !context.interactive;
   if (node.type === "DropdownMenu" && !context.interactive) props.open = false;

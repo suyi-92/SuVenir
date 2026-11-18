@@ -21,6 +21,68 @@ export interface SshConfigHost {
 
 export const hostStorageKey = 'suterm.hosts.v1';
 
+export function hostDisambiguators(hosts: readonly Host[]): Map<string, string> {
+  const counts = new Map<string, number>();
+  const identities = hosts.map(host => {
+    const login = `${host.user}@${host.address}:${host.port}`;
+    const parts = [host.name, login, host.group, host.sshAlias ?? ""];
+    const keys = parts.map((_, index) => JSON.stringify(parts.slice(0, index + 1)));
+    for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
+    return { host, login, keys };
+  });
+  const labels = new Map<string, string>();
+  for (const { host, login, keys: [name, endpoint, group, alias] } of identities) {
+    if (counts.get(name) === 1) continue;
+    let detail = login;
+    if (counts.get(endpoint) !== 1) {
+      const qualifier = counts.get(group) === 1 ? host.group
+        : counts.get(alias) === 1 ? `${host.sshAlias || "本机"} · ${host.group}` : host.id;
+      detail = `${qualifier} · ${login}`;
+    }
+    labels.set(host.id, detail);
+  }
+  return labels;
+}
+
+/** Pick a short, visibly distinct fact for each same-name entry in the host list. */
+export function hostRowQualifiers(hosts: readonly Host[], details: ReadonlyMap<string, string>): Map<string, string> {
+  const counts = new Map<string, Map<string, number>>();
+  const choices = new Map<string, string[]>();
+  for (const host of hosts) {
+    const full = details.get(host.id);
+    if (!full) continue;
+    const values = [`端口 ${host.port}`, `账号 ${host.user}`, host.address];
+    if (host.group) values.push(`分组 ${host.group}`);
+    if (host.sshAlias) values.push(`别名 ${host.sshAlias}`);
+    if (host.group) values.push(`${host.group} · ${host.user}`);
+    values.push(full);
+    choices.set(host.id, values);
+    const seen = counts.get(host.name) ?? new Map<string, number>();
+    counts.set(host.name, seen);
+    for (const value of new Set(values)) seen.set(value, (seen.get(value) ?? 0) + 1);
+  }
+  const labels = new Map<string, string>();
+  for (const host of hosts) {
+    const values = choices.get(host.id);
+    const seen = counts.get(host.name);
+    if (values && seen) labels.set(host.id, values.find(value => seen.get(value) === 1) ?? host.id);
+  }
+  return labels;
+}
+
+export function hostPickerOptions(hosts: readonly Host[], snapshots: readonly Host[] = []) {
+  const current = new Set(hosts.map(host => host.id));
+  const available = new Map(hosts.map(host => [host.id, host]));
+  for (const host of snapshots) if (!available.has(host.id)) available.set(host.id, host);
+  const choices = [...available.values()];
+  const details = hostDisambiguators(choices);
+  return choices.map(host => {
+    const detail = details.get(host.id);
+    const label = detail ? `${host.name} · ${detail}` : host.name;
+    return { value: host.id, label: current.has(host.id) ? label : `${label}（连接快照）` };
+  });
+}
+
 export function isHost(value: unknown): value is Host {
   if (!value || typeof value !== 'object') return false;
   const host = value as Record<string, unknown>;

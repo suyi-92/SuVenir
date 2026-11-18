@@ -302,6 +302,24 @@ test("a failed flush retains a releasable handle without releasing another opera
   });
 });
 
+test("help belongs to the open settings window and closing it resumes the original settings lease", async () => {
+  await withOwner("settings-help-owner", async (owner, model) => {
+    owner.update(descriptor("terminal-settings", "settings", "center"));
+    await until(() => model.windows.get("terminal-settings")?.visible === true, "settings did not open");
+    const settingsLease = model.windows.get("terminal-settings")?.lease;
+    const renderHelp = (open: boolean) => owner.update(descriptor("help", "help", "terminal-settings", renderHelp, {open}));
+    renderHelp(true);
+    await until(() => model.windows.get("help")?.visible === true, "help did not open");
+    assert.equal(model.windows.get("help")?.ownerKind, "terminal-settings");
+    assert.equal(owner.getSnapshot().mainModal, "help");
+    await owner.close("help");
+    await until(() => model.windows.get("help")?.visible === false, "help did not close");
+    assert.equal(model.windows.get("terminal-settings")?.visible, true);
+    assert.equal(model.windows.get("terminal-settings")?.lease, settingsLease);
+    assert.equal(owner.getSnapshot().mainModal, "terminal-settings");
+  });
+});
+
 test("closing and normally reopening an editor does not retain the released old operation token", async () => {
   await withOwner("input-token-hidden-release-reopen", async (owner, model) => {
     model.autoDisplayAck = false;

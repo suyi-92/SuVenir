@@ -50,7 +50,7 @@ async function seed(page: Page, records: SftpHistoryRecord[] = [original], issue
 const files = (page: Page) => page.getByRole("dialog", { name: "SFTP 文件管理", exact: true });
 const history = (page: Page) => files(page).getByRole("region", { name: "持久历史当前页", exact: true });
 async function openHistory(page: Page) {
-  await files(page).getByRole("button", { name: "持久历史", exact: true }).click();
+  await files(page).getByRole("button", { name: "操作历史", exact: true }).click();
   await expect(history(page)).toHaveAttribute("aria-busy", "false");
 }
 async function expectNoRemoteActions(page: Page) {
@@ -167,7 +167,7 @@ test("restart history keeps the original target and each attempt, copies exact e
   expect((await sshCalls(page, "sftp_history_acknowledge")).at(-1)!.args).toEqual({ id: original.id });
   expect(await page.evaluate(() => (window as any).__historyTest.records[0])).toMatchObject({ state: "uncertain", phase: "publishIntent", residual: original.residual, acknowledged: true });
   await expectNoRemoteActions(page);
-  await files(page).getByRole("button", { name: "返回文件操作", exact: true }).click();
+  await files(page).getByRole("button", { name: "浏览文件", exact: true }).click();
   await expect(files(page).getByRole("combobox", { name: "文件主机", exact: true })).toContainText("选择已有主机");
   await files(page).getByRole("button", { name: "隐藏文件窗口", exact: true }).click();
   await openBackground(page);
@@ -189,7 +189,7 @@ test("history integrity and acknowledgment errors stay visible without any conne
   await page.evaluate(() => { (window as any).__historyTest.failRead = true; });
   await files(page).getByRole("button", { name: "刷新持久历史", exact: true }).click();
   await expect(files(page)).toContainText("持久历史读取失败");
-  await files(page).getByRole("button", { name: "返回文件操作", exact: true }).click();
+  await files(page).getByRole("button", { name: "浏览文件", exact: true }).click();
   await expect(files(page)).toContainText("合成历史读取失败");
   await expect(files(page)).toContainText("第 7 行损坏");
   await expectNoRemoteActions(page);

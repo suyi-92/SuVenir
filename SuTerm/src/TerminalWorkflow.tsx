@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { Button, Checkbox, Notice, SelectField, TextArea, TextField } from "@mono-ui/core";
+import { Button, Checkbox, Notice, SelectField, Tabs, TextArea, TextField } from "@mono-ui/core";
 import type { SessionRuntime, SessionSnapshot } from "./session-runtime";
 import { TerminalWorkflow, type TriggerRule } from "./terminal-workflow";
 import { terminalEncodings, type TerminalEncoding } from "./terminal-protocols";
@@ -7,12 +7,14 @@ import { NativeSecretField } from "./NativeSecretField";
 import { prepareCommand, type CommandRepositoryStore } from "./command-storage";
 const noTransfer = () => () => undefined;
 const emptyTransfer = () => null;
+export type WorkflowPage = "broadcast" | "encoding" | "triggers" | "commands" | "transfer";
 const newRule = (): TriggerRule => ({ id: crypto.randomUUID(), name: "", pattern: "", regex: false, hostId: "", enabled: false,
   action: "notice", value: "", arguments: [], cooldown: 5000, maxHits: 10 });
 
 /** Runs in the owner and returns expanded shared components for native views. */
-export function useTerminalWorkflowView({ workflow, sessions, runtime, repository, onTransferCommand }: {
+export function useTerminalWorkflowView({ workflow, sessions, runtime, repository, page, onPage, onHostEncoding, onTransferCommand }: {
   workflow: TerminalWorkflow; sessions: readonly SessionSnapshot[]; runtime?: SessionRuntime; repository: CommandRepositoryStore;
+  page: WorkflowPage; onPage(value: WorkflowPage): void; onHostEncoding(hostId: string): void;
   onTransferCommand(runtime: SessionRuntime, command: string): void;
 }) {
   const state = useSyncExternalStore(workflow.subscribe, workflow.getSnapshot);
@@ -20,6 +22,7 @@ export function useTerminalWorkflowView({ workflow, sessions, runtime, repositor
   const transfer = runtime?.transfer;
   const progress = useSyncExternalStore(transfer?.subscribe ?? noTransfer, transfer?.getSnapshot ?? emptyTransfer);
   const [draft, setDraft] = useState<TriggerRule>(newRule);
+  const [editing, setEditing] = useState(false);
   const [argumentsText, setArgumentsText] = useState("[]");
   const [testText, setTestText] = useState("");
   const [result, setResult] = useState("");
@@ -39,36 +42,29 @@ export function useTerminalWorkflowView({ workflow, sessions, runtime, repositor
   }
   useEffect(() => { setSecrets({}); }, [runtime?.sessionId, snapshot?.attempt, snapshot?.status, snapshot?.tmux?.activePaneId, draft.id, draft.value, JSON.stringify(selectedCommand)]);
   const ready = snapshot?.status === "connected";
-  return <div style={{ display: "grid", gap: "16px" }}>
-    {error && <Notice tone="danger">{error}</Notice>}
-    {snapshot?.terminalIssue && <Notice tone="warning">{snapshot.terminalIssue}</Notice>}
-    <Button variant="danger" onClick={() => workflow.emergencyStop()}>紧急停止广播与触发动作</Button>
-    <section aria-label="广播输入">
-      <h2>广播输入</h2>
+  const broadcast = <section aria-label="广播输入">
       <TextField label="广播组名称" value={state.groupName} maxLength={80} onChange={event => workflow.setGroupName(event.target.value)} />
       <div>{broadcastChoices.map(({ session, paneId, label }) => <Checkbox key={`${session.sessionId}-${paneId ?? "main"}`} label={label}
         checked={state.targets.some(target => target.sessionId === session.sessionId && target.attempt === session.attempt && target.paneId === paneId)}
         disabled={session.status !== "connected"} onCheckedChange={checked => { void run(() => workflow.selectTarget(session.sessionId, checked === true, paneId)); }} />)}</div>
       <Checkbox label="启用所选终端的键盘与粘贴广播" checked={state.broadcast} onCheckedChange={value => { void run(() => workflow.setBroadcast(value === true)); }} />
       <p>断线、重连或文件传输会移除该目标，重新加入需再次选择。</p>
-    </section>
-    <section aria-label="终端编码">
-      <h2>当前终端编码</h2>
+    </section>;
+  const encoding = <section aria-label="终端编码">
       <SelectField label="双向编码" value={snapshot?.encoding ?? "utf-8"} disabled={!runtime}
         options={terminalEncodings.map(value => ({ value, label: value }))} onValueChange={value => runtime?.setEncoding(value as TerminalEncoding)} />
-      <Button variant="secondary" disabled={!runtime} onClick={() => runtime?.setEncoding(snapshot!.encoding, true)}>保存为此连接默认编码</Button>
-    </section>
-    <section aria-label="命令块">
-      <h2>命令输出</h2>
+      <p>更改立即应用到这个终端。</p>
+      <Button variant="secondary" disabled={!snapshot} onClick={() => { if (snapshot) onHostEncoding(snapshot.host.id); }}>设置此主机的默认编码</Button>
+    </section>;
+  const commandOutput = <section aria-label="命令输出">
       {!snapshot?.shellIntegration?.ready && <p>启用 Shell 集成后显示命令导航与输出折叠。</p>}
       {snapshot?.commandBlocks.slice(-100).reverse().map(block => <div key={block.id}>
         <code>{block.command}</code><span> · {block.exitCode === undefined ? "运行中" : `退出 ${block.exitCode}`}</span>
         <Button size="sm" variant="secondary" onClick={() => runtime?.navigateCommandBlock(block.id)}>定位</Button>
         <Button size="sm" variant="secondary" disabled={block.exitCode === undefined || block.rows < 1} onClick={() => runtime?.toggleCommandBlock(block.id)}>{block.folded ? "展开输出" : "折叠输出"}</Button>
       </div>)}
-    </section>
-    <section aria-label="终端文件协议">
-      <h2>终端文件传输</h2>
+    </section>;
+  const fileTransfer = <section aria-label="终端文件协议">
       <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
         <Button disabled={!ready || !transfer || transfer.isTransferring()} onClick={() => runtime && onTransferCommand(runtime, "trz\r")}>trzsz 上传文件</Button>
         <Button disabled={!ready || !transfer || transfer.isTransferring()} onClick={() => runtime && onTransferCommand(runtime, "trz -d\r")}>trzsz 上传目录</Button>
@@ -81,17 +77,16 @@ export function useTerminalWorkflowView({ workflow, sessions, runtime, repositor
       <p>远端运行 tsz 或 sz 下载。每次传输通过系统选择器授权本地文件或目录。</p>
       {progress && <p role="status">{progress.message} {progress.fileName} · {progress.bytes} / {progress.size} 字节</p>}
       {progress?.evidence.map((item, index) => <p key={`${index}-${item.name}`}>{item.name} · {item.status} · {item.bytes} 字节{item.residual ? ` · 待核实 ${item.residual}` : ""}</p>)}
-    </section>
-    <section aria-label="输出触发器">
-      <h2>输出触发器</h2>
+    </section>;
+  const triggers = <section aria-label="输出触发器">
       {state.storageError && <Notice tone="danger">{state.storageError}</Notice>}
       <Checkbox label="启用本次运行的已保存触发规则" checked={state.triggersEnabled} onCheckedChange={value => workflow.setTriggersEnabled(value === true)} />
-      <p>每条规则按连接尝试限次，冷却至少1秒。匹配去除ANSI控制，使用最多8192字符滑动窗口。正则匹配在可终止线程中执行。本地程序限时15秒，输出每流64KiB。</p>
       <div>{state.rules.map(rule => <div key={rule.id}><strong>{rule.name}</strong> · {rule.enabled ? "已启用" : "停用"} · 命中 {state.hits[rule.id] ?? 0}
-        <Button size="sm" variant="secondary" onClick={() => { setDraft({ ...rule }); setSecrets({}); setArgumentsText(JSON.stringify(rule.arguments)); }}>编辑规则</Button>
+        <Button size="sm" variant="secondary" onClick={() => { setEditing(true); setResult(""); setDraft({ ...rule }); setSecrets({}); setArgumentsText(JSON.stringify(rule.arguments)); }}>编辑规则</Button>
         <Button size="sm" variant="secondary" onClick={() => { void run(() => workflow.removeRule(rule.id)); }}>移除规则</Button>
       </div>)}</div>
-      <Button variant="secondary" onClick={() => { setDraft(newRule()); setSecrets({}); setArgumentsText("[]"); }}>新建规则</Button>
+      <Button variant="secondary" onClick={() => { setEditing(true); setResult(""); setDraft(newRule()); setSecrets({}); setArgumentsText("[]"); }}>新建规则</Button>
+      {editing && <div className="terminal-rule-editor">
       <TextField label="规则名称" value={draft.name} onChange={event => update({ name: event.target.value })} />
       <TextField label="匹配文本或正则" value={draft.pattern} maxLength={256} onChange={event => update({ pattern: event.target.value })} />
       <Checkbox label="使用正则表达式" checked={draft.regex} onCheckedChange={regex => update({ regex: regex === true })} />
@@ -116,19 +111,33 @@ export function useTerminalWorkflowView({ workflow, sessions, runtime, repositor
       {draft.action === "program" && <TextArea label="程序参数JSON数组" rows={3} value={argumentsText} onChange={event => setArgumentsText(event.target.value)} />}
       <TextField label="冷却毫秒" type="number" min={1000} max={86400000} value={String(draft.cooldown)} onChange={event => update({ cooldown: Number(event.target.value) })} />
       <TextField label="每连接尝试最大动作次数" type="number" min={1} max={100} value={String(draft.maxHits)} onChange={event => update({ maxHits: Number(event.target.value) })} />
-      <Checkbox label="保存并允许此规则自动执行" checked={draft.enabled} onCheckedChange={enabled => update({ enabled: enabled === true })} />
+      <Checkbox label="允许本规则在触发开关打开时执行" checked={draft.enabled} onCheckedChange={enabled => update({ enabled: enabled === true })} />
       <Button onClick={() => { void run(async () => { if (draft.action === "command" && commandError) throw new Error(commandError);
         const values = Object.fromEntries(Object.entries(draft.parameterValues ?? {}).filter(([name]) => selectedCommand?.parameters.some(parameter => parameter.name === name && parameter.kind !== "secret")));
         await workflow.saveRule({ ...draft, parameterValues: values, arguments: JSON.parse(argumentsText) });
         if (runtime && snapshot) workflow.setRuleSecrets(draft.id, runtime.sessionId, snapshot.attempt, secrets, JSON.stringify(selectedCommand), runtime.getActivePaneId());
-        setResult("规则已保存"); }); }}>保存规则</Button>
+        setResult("规则已保存"); setEditing(false); setSecrets({}); }); }}>保存规则</Button>
+      <Button variant="secondary" onClick={() => { setEditing(false); setSecrets({}); setResult(""); }}>取消编辑</Button>
       <TextArea label="匹配测试文本" value={testText} rows={3} onChange={event => setTestText(event.target.value)} />
       <Button variant="secondary" onClick={() => { void run(async () => setResult(await workflow.test(draft, testText))); }}>仅测试匹配</Button>
+      </div>}
       {result && <p role="status">{result}</p>}
-    </section>
-    <section aria-label="自动动作记录"><h2>动作记录</h2><p>运行中的本地动作 {state.running}</p>
+      <details><summary>动作记录 · {state.notices.length} 条</summary><p>运行中的本地动作 {state.running}</p>
       <Button variant="secondary" onClick={() => workflow.clearNotices()}>清空提示</Button>
       {state.notices.slice(-30).reverse().map((notice, index) => <p key={index}>{notice}</p>)}
-    </section>
+      </details>
+    </section>;
+  return <div className="terminal-tool-pages">
+    {error && <Notice tone="danger">{error}</Notice>}
+    {snapshot?.terminalIssue && <Notice tone="warning">{snapshot.terminalIssue}</Notice>}
+    {(page === "broadcast" || page === "triggers" || state.broadcast || state.triggersEnabled || state.running > 0) &&
+      <Button size="sm" variant="danger" onClick={() => workflow.emergencyStop()}>紧急停止广播与触发动作</Button>}
+    <Tabs label="终端工具" value={page} onValueChange={value => { if (value) onPage(value as WorkflowPage); }} items={[
+      { value: "broadcast", label: "广播输入", content: broadcast },
+      { value: "encoding", label: "当前编码", content: encoding },
+      { value: "triggers", label: "触发规则", content: triggers },
+      { value: "commands", label: "命令输出", content: commandOutput },
+      { value: "transfer", label: "文件传输", content: fileTransfer },
+    ]} />
   </div>;
 }

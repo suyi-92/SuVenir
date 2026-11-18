@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Badge, Button, Checkbox, Notice, TextField } from "@mono-ui/core";
+import { Badge, Button, Checkbox, SettingRow, Notice, TextField } from "@mono-ui/core";
 import { isDesktop } from "./ssh";
 import { NativeAsyncAction, NativeDownload } from "./native-view-protocol";
 import { TerminalRecordingPlayer } from "./TerminalRecordingPlayer";
@@ -7,7 +7,7 @@ import type { RecordingSource, TerminalRecordingManager } from "./terminal-recor
 import type { RecordingSettings } from "./terminal-recording-model";
 import "./terminal-recording.css";
 
-export function useTerminalRecordingView({ manager, source, open }: { manager: TerminalRecordingManager; source: RecordingSource | null; open: boolean }): ReactNode {
+export function useTerminalRecordingView({ manager, source, open, onOpenPolicy }: { manager: TerminalRecordingManager; source: RecordingSource | null; open: boolean; onOpenPolicy(): void }): ReactNode {
   const snapshot = useSyncExternalStore(manager.subscribe, manager.getSnapshot);
   const [title, setTitle] = useState("");
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -15,11 +15,7 @@ export function useTerminalRecordingView({ manager, source, open }: { manager: T
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [protectedId, setProtectedId] = useState<number | null>(null);
-  const [policy, setPolicy] = useState<RecordingSettings>(() => ({ ...snapshot.policy.settings }));
-  const [policyRaw, setPolicyRaw] = useState(snapshot.policy.raw);
-  const [policyDirty, setPolicyDirty] = useState(false);
   useEffect(() => { if (open && isDesktop()) void manager.refresh(); }, [open, manager]);
-  useEffect(() => { if (!policyDirty) { setPolicy({ ...snapshot.policy.settings }); setPolicyRaw(snapshot.policy.raw); } }, [snapshot.policy.raw, policyDirty]);
   useEffect(() => {
     if (!open || selectedId === null) { setProtectedId(null); return; }
     let live = true, release: (() => Promise<void>) | undefined;
@@ -35,7 +31,6 @@ export function useTerminalRecordingView({ manager, source, open }: { manager: T
     setBusy(true); setError("");
     try { await action(); } catch (error) { setError(String(error)); } finally { setBusy(false); }
   }
-  function editPolicy(change: Partial<RecordingSettings>) { if (!policyDirty) setPolicyRaw(snapshot.policy.raw); setPolicyDirty(true); setPolicy(current => ({ ...current, ...change })); }
   return <div className="terminal-recordings" data-terminal-recordings>
     {!isDesktop() && <Notice tone="warning">真实终端录制和本地文件导入导出需要 SuTerm 桌面应用。</Notice>}
     {snapshot.message && <Notice tone="warning">{snapshot.message}</Notice>}
@@ -52,18 +47,7 @@ export function useTerminalRecordingView({ manager, source, open }: { manager: T
     </section>}
     <p>默认录制输出与尺寸变化。暂停区间从录制时间线扣除。当前单条限额 {snapshot.policy.settings.fileBytes / 1024 / 1024} MiB，全局限额 {snapshot.policy.settings.totalBytes / 1024 / 1024} MiB。{snapshot.policy.settings.rotate ? "单条达到限额时轮转并继续。" : "达到容量后停止并保留已保存的可读记录。"}</p>
     <p>输出可能包含远端回显的秘密。回放和跳转仅更新播放器画面。</p>
-    <details><summary>录制容量、轮转与保留策略</summary><div className="recording-policy">
-      {snapshot.policy.message && <Notice tone="warning">{snapshot.policy.message}{snapshot.policy.raw !== null && snapshot.policy.status === "invalid" && <NativeDownload text={snapshot.policy.raw} fileName="suterm-recording-policy-original.json" label="导出策略原文" />}</Notice>}
-      {policyDirty && policyRaw !== snapshot.policy.raw && <Notice tone="warning">录制策略已在其他窗口改变，当前编辑稿已保留。保存将报告冲突，请核对最新策略。</Notice>}
-      <TextField label="单条录制限额，MiB" type="number" min={1} max={256} step={1} value={String(policy.fileBytes / 1024 / 1024)} onChange={event => editPolicy({ fileBytes: Number(event.target.value) * 1024 * 1024 })} />
-      <TextField label="全局录制限额，MiB" type="number" min={1} max={1024} step={1} value={String(policy.totalBytes / 1024 / 1024)} onChange={event => editPolicy({ totalBytes: Number(event.target.value) * 1024 * 1024 })} />
-      <Checkbox label="单条录制达到限额时自动轮转" checked={policy.rotate} onCheckedChange={value => editPolicy({ rotate: value === true })} />
-      <Checkbox label="启用自动保留策略，允许清理已结束录制" checked={policy.autoPrune} onCheckedChange={value => editPolicy({ autoPrune: value === true })} />
-      <TextField label="保留天数" type="number" min={1} max={3650} step={1} value={String(policy.retentionDays)} onChange={event => editPolicy({ retentionDays: Number(event.target.value) })} />
-      <TextField label="保留数量" type="number" min={1} max={1000} step={1} value={String(policy.retentionCount)} onChange={event => editPolicy({ retentionCount: Number(event.target.value) })} />
-      <p>自动清理默认关闭。启用后按天数、数量及全局容量清理较早的已结束记录，正在录制、播放或导出的记录保留。</p>
-      <div className="recording-toolbar"><Button disabled={busy || !policyDirty || snapshot.policy.status !== "ready"} onClick={() => void run(async () => { await manager.saveSettings(policy, policyRaw); setPolicyDirty(false); })}>保存录制策略</Button><Button variant="secondary" disabled={busy} onClick={() => { setPolicyDirty(false); void manager.refresh(); }}>重新读取策略</Button></div>
-    </div></details>
+    <Button variant="secondary" onClick={onOpenPolicy}>设置录制容量与保留策略</Button>
     <div className="recording-list">{snapshot.recordings.map(recording => <section key={recording.id} className="recording-item"><strong>{recording.title || "终端录制"}</strong>
       <p>{new Date(recording.created * 1000).toLocaleString()} · {(recording.bytes / 1024 / 1024).toFixed(2)} MiB · {recording.frames} 帧 · {recording.stopped ? "已结束" : "尚未结束"}</p>
       <div className="recording-toolbar"><Button size="sm" variant="secondary" disabled={busy || !recording.stopped} onClick={() => setSelectedId(recording.id)}>打开回放</Button>
@@ -76,4 +60,37 @@ export function useTerminalRecordingView({ manager, source, open }: { manager: T
       ? <TerminalRecordingPlayer key={selected.id} recordingId={selected.id} cols={selected.cols} rows={selected.rows} frameCount={selected.frames} title={selected.title} onRequestPage={after => manager.page(selected.id, after)} />
       : <p role="status">正在取得播放引用。</p>}</>}
   </div>;
+}
+
+export function useRecordingPolicyView(manager: TerminalRecordingManager, open: boolean) {
+  const snapshot = useSyncExternalStore(manager.subscribe, manager.getSnapshot);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [feedback, setFeedback] = useState("");
+  const [policy, setPolicy] = useState<RecordingSettings>(() => ({ ...snapshot.policy.settings }));
+  const [policyRaw, setPolicyRaw] = useState(snapshot.policy.raw);
+  const [policyDirty, setPolicyDirty] = useState(false);
+  useEffect(() => { if (open && isDesktop()) void manager.refreshPolicy(); else if (!open) { setPolicyDirty(false); setError(""); setFeedback(""); } }, [open, manager]);
+  useEffect(() => { if (!policyDirty) { setPolicy({ ...snapshot.policy.settings }); setPolicyRaw(snapshot.policy.raw); } }, [snapshot.policy.raw, policyDirty]);
+  function editPolicy(change: Partial<RecordingSettings>) { setFeedback(""); if (!policyDirty) setPolicyRaw(snapshot.policy.raw); setPolicyDirty(true); setPolicy(current => ({ ...current, ...change })); }
+  async function run(action: () => Promise<unknown>) {
+    if (busy) return;
+    setBusy(true); setError("");
+    try { await action(); } catch (error) { setError(String(error)); } finally { setBusy(false); }
+  }
+  const view = <fieldset disabled={busy} className="recording-policy">
+      {error && <Notice tone="danger">{error}</Notice>}
+      {feedback && <p role="status">{feedback}</p>}
+      {snapshot.policy.message && <Notice tone="warning">{snapshot.policy.message}{snapshot.policy.raw !== null && snapshot.policy.status === "invalid" && <NativeDownload text={snapshot.policy.raw} fileName="suterm-recording-policy-original.json" label="导出策略原文" />}</Notice>}
+      {policyDirty && policyRaw !== snapshot.policy.raw && <Notice tone="warning">录制策略已在其他窗口改变，当前编辑稿已保留。保存将报告冲突，请核对最新策略。</Notice>}
+      <div data-setting-item="file-cap" tabIndex={-1}><SettingRow label="单条录制限额，MiB"><div className="settings-control"><TextField hideLabel label="单条录制限额，MiB" type="number" min={1} max={256} step={1} value={String(policy.fileBytes / 1024 / 1024)} onChange={event => editPolicy({ fileBytes: Number(event.target.value) * 1024 * 1024 })} /></div></SettingRow></div>
+      <div data-setting-item="total-cap" tabIndex={-1}><SettingRow label="全局录制限额，MiB"><div className="settings-control"><TextField hideLabel label="全局录制限额，MiB" type="number" min={1} max={1024} step={1} value={String(policy.totalBytes / 1024 / 1024)} onChange={event => editPolicy({ totalBytes: Number(event.target.value) * 1024 * 1024 })} /></div></SettingRow></div>
+      <div data-setting-item="rotate" tabIndex={-1}><SettingRow label="单条录制达到限额时自动轮转"><div className="settings-control"><Checkbox hideLabel label="单条录制达到限额时自动轮转" checked={policy.rotate} onCheckedChange={value => editPolicy({ rotate: value === true })} /></div></SettingRow></div>
+      <div data-setting-item="prune" tabIndex={-1}><SettingRow label="启用自动保留策略，允许清理已结束录制"><div className="settings-control"><Checkbox hideLabel label="启用自动保留策略，允许清理已结束录制" checked={policy.autoPrune} onCheckedChange={value => editPolicy({ autoPrune: value === true })} /></div></SettingRow></div>
+      <div data-setting-item="days" tabIndex={-1}><SettingRow label="保留天数"><div className="settings-control"><TextField hideLabel label="保留天数" type="number" min={1} max={3650} step={1} value={String(policy.retentionDays)} onChange={event => editPolicy({ retentionDays: Number(event.target.value) })} /></div></SettingRow></div>
+      <div data-setting-item="count" tabIndex={-1}><SettingRow label="保留数量"><div className="settings-control"><TextField hideLabel label="保留数量" type="number" min={1} max={1000} step={1} value={String(policy.retentionCount)} onChange={event => editPolicy({ retentionCount: Number(event.target.value) })} /></div></SettingRow></div>
+      <p>自动清理默认关闭。启用后按天数、数量及全局容量清理较早的已结束记录，正在录制、播放或导出的记录保留。</p>
+      <div className="recording-toolbar"><Button disabled={!isDesktop() || busy || snapshot.loading || !policyDirty || snapshot.policy.status !== "ready"} onClick={() => void run(async () => { await manager.saveSettings(policy, policyRaw); setPolicyDirty(false); setFeedback("录制策略已保存"); })}>保存录制策略</Button><Button variant="secondary" disabled={busy} onClick={() => void run(async () => { await manager.refreshPolicy(); setPolicyDirty(false); setFeedback(""); })}>重新读取策略</Button></div>
+    </fieldset>;
+  return { busy, view };
 }

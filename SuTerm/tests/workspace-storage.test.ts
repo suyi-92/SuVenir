@@ -6,6 +6,7 @@ import {
   isTerminalSettings,
   MAX_RECENT_HOSTS,
   parseWorkspaceStorage,
+  readSidebarPreference,
   readWorkspaceStorage,
   workspaceStorageKey,
   writeWorkspaceStorage,
@@ -41,6 +42,16 @@ function memory(initial: string | null = null) {
   const access: WorkspaceStorageAccess = { getStorage: () => storage, withLock: async action => action() };
   return { values, storage, access, writes: () => writes };
 }
+
+test("a sidebar choice is independent of the original workspace preferences schema", () => {
+  assert.equal(readSidebarPreference(() => null), undefined);
+  assert.equal(readSidebarPreference(() => "closed"), null);
+  assert.equal(readSidebarPreference(() => "background"), "background");
+  assert.equal(readSidebarPreference(() => "hosts"), "hosts");
+  assert.equal(readSidebarPreference(() => "unknown"), undefined);
+  assert.equal(readSidebarPreference(() => { throw new Error("unavailable"); }), undefined);
+  assert.deepEqual(Object.keys(document().preferences).sort(), ["commandsOpen", "connectionsOpen"]);
+});
 
 test("empty storage has safe defaults and reading does not write", () => {
   const fixture = memory();

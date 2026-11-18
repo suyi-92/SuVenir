@@ -216,9 +216,8 @@ test("closing a terminal preserves a running tool and pagehide cancels it", asyn
   page,
 }) => {
   await seed(page);
-  // Close the idle tool, open a terminal, then start an independent tool job.
   await page.getByRole("button", { name: "关闭工具检查", exact: true }).click();
-  // Start another tool after opening a terminal, then close that terminal through its normal action.
+  await page.getByRole("button", { name: "浏览全部主机", exact: true }).click();
   await page
     .getByRole("button", { name: `打开 ${host.name} 终端`, exact: true })
     .click();

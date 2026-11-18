@@ -1,7 +1,7 @@
 import { NativeDialog as Dialog } from "./native-windows";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Badge, Button, Notice, Progress, SelectField, Tabs } from "@mono-ui/core";
-import type { Host } from "./hosts";
+import { hostPickerOptions, type Host } from "./hosts";
 import { isDesktop } from "./ssh";
 import type { MonitorHistoryPoint } from "./linux-monitor";
 import { LinuxMonitorManager, monitorActive } from "./linux-monitor-runtime";
@@ -47,9 +47,10 @@ function Trend({ history }: { history: readonly MonitorHistoryPoint[] }) {
   </section>;
 }
 
-export function LinuxHostMonitor({ open, onOpenChange, hosts, manager,request,blocked=false,onPresented=()=>{} }: {
+export function LinuxHostMonitor({ open, onOpenChange, hosts, manager,request,blocked=false,onPresented=()=>{}, reconnectControl }: {
   open: boolean; onOpenChange: (open: boolean) => void; hosts: readonly Host[]; manager: LinuxMonitorManager;
   request?:ToolRequest;blocked?:boolean;onPresented?:(request:ToolRequest,error?:string)=>void;
+  reconnectControl?: import("./SharedRecovery").ToolReconnectControl;
 }) {
   const state = useSyncExternalStore(manager.subscribe, manager.getSnapshot);
   const allStates = useSyncExternalStore(manager.subscribe, manager.getAllSnapshot);
@@ -142,7 +143,7 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager,request,bl
       <div className="monitor-summary">
         <div className="monitor-controls">
           <SelectField label="监控主机" value={hostId} onValueChange={chooseTarget}
-            options={[{ value: "", label: "选择已有主机", disabled: true }, ...hosts.map(host => ({ value: host.id, label: host.name })), ...allStates.filter(item=>item.host&&!hosts.some(host=>host.id===item.host!.id)).map(item=>({value:item.host!.id,label:`${item.host!.name}（已移除）`}))]} />
+            options={[{ value: "", label: "选择已有主机", disabled: true }, ...hostPickerOptions(hosts, allStates.flatMap(item => item.host ? [item.host] : []))]} />
           <Button key={JSON.stringify(selected)} onClick={start} disabled={!selected || active || !isDesktop()}>{state.status === "stopped" || state.status === "failed" ? "重试监控" : "开始监控"}</Button>
           <Button variant="secondary" onClick={() => manager.stop()} disabled={!active || state.status === "stopping"}>停止监控</Button>
         </div>
@@ -153,6 +154,7 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager,request,bl
         {state.message && <p className="ssh-hint">{state.message}</p>}
         {state.historyError && <Notice tone="warning">{state.historyError}<Button size="sm" onClick={()=>void manager.retryHistory().catch(error=>setError(String(error)))}>重试历史存储</Button></Notice>}
       </div>
+      {state.host?.id === hostId && state.attemptId && reconnectControl?.("monitor", hostId, state.attemptId)}
       {allStates.length>0&&<section aria-label="后台监控总览"><div className="monitor-section-heading"><h3>后台监控</h3><Button size="sm" variant="secondary" onClick={()=>manager.stopAll()} disabled={!allStates.some(monitorActive)}>停止全部监控</Button></div>
         <div className="monitor-table-scroll ui-scroll-area" role="region" aria-label="后台监控列表" tabIndex={0}><table className="monitor-table"><thead><tr><th>主机与状态</th><th>最后采样</th><th>操作</th></tr></thead><tbody>{allStates.map(item=><tr key={item.host!.id}><td>{item.host!.name} · {statusText[item.status]}{item.historyError?' · 历史写入异常':''}</td><td>{item.sample?time(item.sample.receivedAt):'等待采样'}</td><td><Button size="sm" variant="ghost" onClick={()=>chooseTarget(item.host!.id)} aria-label={`查看 ${item.host!.name} 监控`}>查看</Button><Button size="sm" variant="ghost" onClick={()=>manager.stop('',item.host!.id)} disabled={!monitorActive(item)||item.status==='stopping'} aria-label={`停止 ${item.host!.name} 监控`}>停止</Button></td></tr>)}</tbody></table></div></section>}
       <Tabs label="主机监控内容" value={tab} onValueChange={setTab} items={[{ value: "overview", label: "概览", content: overview }, { value: "processes", label: "进程", content: processView }, {value:"history",label:"历史",content:historyContent}]} />

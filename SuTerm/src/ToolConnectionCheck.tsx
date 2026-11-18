@@ -8,7 +8,7 @@ import {
   SelectField,
   TextField,
 } from "@mono-ui/core";
-import type { Host } from "./hosts";
+import { hostPickerOptions, type Host } from "./hosts";
 import { isDesktop } from "./ssh";
 import {
   ToolJobManager,
@@ -95,7 +95,7 @@ export function ToolConnectionCheck({
             onValueChange={setHostId}
             options={[
               { value: "", label: "选择已有主机", disabled: true },
-              ...hosts.map((host) => ({ value: host.id, label: host.name })),
+              ...hostPickerOptions(hosts),
             ]}
           />
           <Button key={JSON.stringify(selected)} onClick={start} disabled={!selected || !isDesktop()}>

@@ -42,6 +42,7 @@ import {
   type TerminalEncoding,
 } from "./terminal-protocols";
 import { TerminalVtPrefix } from "./terminal-protocols-vt-prefix";
+import { readHostEncoding, saveHostEncoding } from "./host-encoding";
 import { installTerminalGraphics } from "./terminal-graphics";
 import {
   TerminalTransferController,
@@ -1247,21 +1248,7 @@ export class SessionRuntime {
 
   private readEncoding(hostId: string): TerminalEncoding {
     try {
-      const value = localStorage.getItem(`suterm.encoding.${hostId}`);
-      return (
-        (
-          [
-            "utf-8",
-            "gb18030",
-            "gbk",
-            "big5",
-            "shift-jis",
-            "euc-jp",
-            "euc-kr",
-            "windows-1252",
-          ] as const
-        ).find((encoding) => encoding === value) ?? "utf-8"
-      );
+      return readHostEncoding(hostId).value;
     } catch {
       return "utf-8";
     }
@@ -1297,16 +1284,11 @@ export class SessionRuntime {
     this.connection?.tmux?.setEncoding(encoding);
     this.update({ encoding });
     if (persist) {
-      try {
-        localStorage.setItem(
-          `suterm.encoding.${this.snapshot.host.id}`,
-          encoding,
-        );
-      } catch (error) {
+      void saveHostEncoding(this.snapshot.host.id, encoding).catch(error => {
         this.update({
           terminalIssue: `编码设置保存失败。${messageText(error)}`,
         });
-      }
+      });
     }
   }
 
