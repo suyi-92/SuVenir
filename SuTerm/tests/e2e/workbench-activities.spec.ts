@@ -8,7 +8,7 @@ test("a host row menu accepts pointer clicks beside a wide tool at minimum size"
   const rail = page.getByRole("navigation", { name: "活动栏" });
   await setConnectionPanelOpen(page, false);
   await rail.getByRole("button", { name: "SFTP 文件管理" }).click();
-  const files = page.getByRole("dialog", { name: "SFTP 文件管理" });
+  const files = page.getByRole("complementary", { name: "SFTP 文件管理" });
   await expect(files).toBeVisible();
   await setConnectionPanelOpen(page, true);
   const row = page.getByRole("complementary", { name: "连接面板" }).getByRole("article", { name: "row-target" });
@@ -171,15 +171,15 @@ test("a new workbench run keeps a saved forwarding policy and resets the SFTP co
   }, host);
   await page.reload();
 
-  const files = page.getByRole("dialog", { name: "SFTP 文件管理", exact: true });
+  const files = page.getByRole("complementary", { name: "SFTP 文件管理", exact: true });
   const reconnectFile = files.getByRole("checkbox", { name: `${host.name} · SFTP断线后自动重连（仅本次运行）`, exact: true });
   await chooseHostRowAction(page, host.name, "SFTP 文件管理");
   await files.getByRole("button", { name: "连接文件服务", exact: true }).click();
   await reconnectFile.check();
   await expect(reconnectFile).toBeChecked();
-  await files.getByRole("button", { name: "隐藏文件窗口" }).click();
+  await files.getByRole("button", { name: "收起SFTP 文件管理侧栏" }).click();
 
-  const forward = page.getByRole("dialog", { name: "端口转发", exact: true });
+  const forward = page.getByRole("complementary", { name: "端口转发", exact: true });
   const rule = forward.getByRole("region", { name: "服务端口 转发规则", exact: true });
   const reconnectForward = forward.getByRole("checkbox", { name: "意外断线后自动重连", exact: true });
   await chooseApplicationAction(page, "端口转发");
@@ -192,7 +192,7 @@ test("a new workbench run keeps a saved forwarding policy and resets the SFTP co
   await chooseApplicationAction(page, "端口转发");
   await rule.getByRole("button", { name: "编辑规则" }).click();
   await expect(reconnectForward).toBeChecked();
-  await forward.getByRole("button", { name: "隐藏转发窗口" }).click();
+  await forward.getByRole("button", { name: "收起端口转发侧栏" }).click();
   await chooseHostRowAction(page, host.name, "SFTP 文件管理");
   const connect = files.getByRole("button", { name: "连接文件服务", exact: true });
   await expect(connect).toBeEnabled();
@@ -226,7 +226,7 @@ test("split panes and two background SFTP jobs retain their targets across match
     await outputSsh(page, session.args.sessionId, `\r\nHOST-${hosts[index].address}\r\n`);
   }
 
-  const files = page.getByRole("dialog", { name: "SFTP 文件管理", exact: true });
+  const files = page.getByRole("complementary", { name: "SFTP 文件管理", exact: true });
   const target = files.getByRole("combobox", { name: "文件主机", exact: true });
   const reconnect = files.getByRole("checkbox", { name: /SFTP断线后自动重连/ });
   for (const [index, host] of hosts.entries()) {
@@ -236,7 +236,7 @@ test("split panes and two background SFTP jobs retain their targets across match
     await expect(target).toContainText(host.address);
     await files.getByRole("button", { name: "连接文件服务", exact: true }).click();
     if (index === 0) await reconnect.check();
-    await files.getByRole("button", { name: "隐藏文件窗口" }).click();
+    await files.getByRole("button", { name: "收起SFTP 文件管理侧栏" }).click();
   }
 
   const jobs = await sshCalls(page, "tool_start");
@@ -250,7 +250,7 @@ test("split panes and two background SFTP jobs retain their targets across match
     await records.filter({ hasText: host.address }).getByRole("button", { name: "打开并管理 SFTP · 生产网关" }).press("Enter");
     await expect(target).toContainText(host.address);
     await expect(reconnect).toBeChecked({ checked: index === 0 });
-    await files.getByRole("button", { name: "隐藏文件窗口" }).click();
+    await files.getByRole("button", { name: "收起SFTP 文件管理侧栏" }).click();
     const sessionId = sessions[index].args.sessionId;
     await outputSsh(page, sessionId, `\r\nOUTPUT-${index}\r\n`);
     await expect(panes.filter({ hasText: `HOST-${host.address}` }).locator(".xterm-rows")).toContainText(`OUTPUT-${index}`);
@@ -258,4 +258,45 @@ test("split panes and two background SFTP jobs retain their targets across match
   expect(await sshCalls(page, "tool_start")).toEqual(jobs);
   expect(await sshCalls(page, "tool_cancel")).toHaveLength(0);
   expect(await sshCalls(page, "ssh_disconnect")).toHaveLength(0);
+});
+test("each activity toggles its complete tool in the same sidebar and returns focus without starting a job", async ({ page }) => {
+  await installSshMock(page);
+  await page.goto("/");
+  await page.evaluate(() => localStorage.setItem("suterm.sidebar-width.v1", "180"));
+  await page.reload();
+  const rail = page.getByRole("navigation", { name: "活动栏" });
+  const targets = [
+    { title: "SFTP 文件管理", action: "传输队列" },
+    { title: "Linux 主机监控", action: "开始监控" },
+    { title: "端口转发", action: "新增转发规则" },
+  ];
+  for (const { title, action } of targets) {
+    const entry = rail.getByRole("button", { name: title, exact: true });
+    await entry.press("Enter");
+    const panel = page.getByRole("complementary", { name: title, exact: true });
+    await expect(panel).toBeFocused();
+    await expect(entry).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("dialog", { name: title })).toHaveCount(0);
+    await expect(panel.getByRole("button", { name: action, exact: true })).toBeVisible();
+    await expect(page.locator(".workbench-body > aside:visible")).toHaveCount(1);
+    const bounds = await panel.evaluate(node => {
+      const pane = node.getBoundingClientRect();
+      const rail = document.querySelector(".activity-bar")!.getBoundingClientRect();
+      const workspace = document.querySelector(".workspace-content")!.getBoundingClientRect();
+      const body = node.querySelector(".tool-sidebar-body")!;
+      return { width: pane.width, start: pane.left - rail.right, gap: workspace.left - pane.right, overflow: body.scrollWidth - body.clientWidth };
+    });
+    expect(bounds.width).toBe(180);
+    expect(bounds.start).toBeCloseTo(0, 0);
+    expect(bounds.gap).toBeGreaterThanOrEqual(0);
+    expect(bounds.overflow).toBeLessThanOrEqual(1);
+    await panel.press("Escape");
+    await expect(panel).toBeHidden();
+    await expect(entry).toBeFocused();
+    await entry.press("Enter");
+    await entry.press("Enter");
+    await expect(entry).toHaveAttribute("aria-expanded", "false");
+  }
+  expect(await sshCalls(page, "tool_start")).toHaveLength(0);
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
 });

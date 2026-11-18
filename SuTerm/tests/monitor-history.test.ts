@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readFile } from "node:fs/promises";
-import ts from "typescript";
-import { MonitorHistoryWriter, monitorIdentity, type MonitorHistoryRecord } from "../src/monitor-history.ts";
+import { MonitorHistoryWriter, monitorIdentity, monitorHistoryTargets, queryMonitorHistory, type MonitorHistoryRecord } from "../src/monitor-history.ts";
 
 const host = { id: "host", name: "主机", address: "127.0.0.1", port: 22, user: "tester", group: "测试", note: "" };
 const clock = Date.now();
@@ -19,19 +17,31 @@ test("monitor generations exclude display-only metadata and include connection i
   assert.notEqual(identity, monitorIdentity(host, null, "config-2"));
   assert.notEqual(monitorIdentity({ ...host, auth: "common" }, "key-a"), monitorIdentity({ ...host, auth: "common" }, "key-b"));
 });
-test("the native monitor projection contains registered display components", async () => {
-  const source = await readFile(new URL("../src/LinuxHostMonitor.tsx", import.meta.url), "utf8");
-  const file = ts.createSourceFile("LinuxHostMonitor.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  const registered = new Set(["Dialog", "Badge", "Button", "Notice", "Progress", "SelectField", "Tabs"]);
-  function inspect(node: ts.Node) {
-    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
-      const tag = node.tagName.getText(file);
-      if (/^[A-Z]/u.test(tag)) assert.ok(registered.has(tag), `Unregistered monitor projection component ${tag}`);
-    }
-    ts.forEachChild(node, inspect);
-  }
-  inspect(file);
-  assert.match(source, /const historyContent = useMonitorHistoryView\(/u);
+test("history reads list archived targets and send bounded queries for the selected target or current identity", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const calls: Array<[string, unknown]> = [];
+  const targets = [{ key: "archive-key", hostId: host.id, name: host.name, endpoint: "tester@127.0.0.1:22", firstTime: clock, lastTime: clock }];
+  const samples = { points: [], firstTime: null, lastTime: null, stepMs: 5_000, databaseBytes: 4096, budgetBytes: 8192 };
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { __TAURI_INTERNALS__: {
+    async invoke(command: string, args: unknown) {
+      calls.push([command, args]);
+      return command === "monitor_history_targets" ? targets : samples;
+    },
+  } } });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "window", previous);
+    else Reflect.deleteProperty(globalThis, "window");
+  });
+  const range = { from: clock - 60_000, to: clock, stepMs: 5_000 };
+  const identity = monitorIdentity(host, null, "config-1");
+  assert.deepEqual(await monitorHistoryTargets(), targets);
+  assert.deepEqual(await queryMonitorHistory({ identity, ...range }), samples);
+  assert.deepEqual(await queryMonitorHistory({ targetKey: targets[0].key, ...range }), samples);
+  assert.deepEqual(calls, [
+    ["monitor_history_targets", {}],
+    ["monitor_history_query", { query: { maxPoints: 600, identity, ...range } }],
+    ["monitor_history_query", { query: { maxPoints: 600, targetKey: targets[0].key, ...range } }],
+  ]);
 });
 test("history flush drains bounded batches without including process frames", async () => {
   const batches: MonitorHistoryRecord[][] = [];

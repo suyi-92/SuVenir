@@ -127,7 +127,7 @@ export function useSftpMaintenance({ manager, connection, chosen, ready, blocked
       <SelectField label="单向镜像方向" value={direction} disabled={!available} onValueChange={setDirection} options={[{ value: "upload", label: "本地到远端" }, { value: "download", label: "远端到本地" }]} />
       <NativeSftpMaintenanceAction key={`planMirror:${currentJobId}`} action="planMirror" jobId={currentJobId} disabled={!available} onExecute={() => run(async () => {
         const jobId = currentJobId;
-        const summary = await request<SftpMaintenanceSummary>({ type: "planMirror", direction, remote: connection!.path }, jobId);
+        const summary = await windows.withPicker(undefined, () => request<SftpMaintenanceSummary>({ type: "planMirror", direction, remote: connection!.path }, jobId));
         await showPlan(summary, jobId);
       })} />
       <Button size="sm" variant="ghost" disabled={busy || blocked || !manager.maintenancePlans} onClick={() => void run(() => readPlans(), "")}>本地维护计划</Button>

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { chooseApplicationAction, emitSsh, installSshMock, sshCalls } from "./ssh-fixture";
+import { chooseApplicationAction, emitSsh, installSshMock, setConnectionPanelOpen, sshCalls } from "./ssh-fixture";
 
 const host = { id: "monitor-host", name: "监控测试主机", address: "192.0.2.50", port: 22,
   user: "tester", group: "测试", note: "" };
@@ -17,7 +17,7 @@ async function seed(page: Page) {
   await page.reload();
   await chooseApplicationAction(page, "Linux 主机监控");
 }
-function dialog(page: Page) { return page.getByRole("dialog", { name: "Linux 主机监控", exact: true }); }
+function dialog(page: Page) { return page.getByRole("complementary", { name: "Linux 主机监控", exact: true }); }
 async function start(page: Page, name = host.name) {
   await dialog(page).getByRole("combobox", { name: "监控主机", exact: true }).click();
   await page.getByRole("option", { name, exact: true }).click();
@@ -84,7 +84,7 @@ test("normal monitor entry uses one long exec and computes complete frames while
   expect(request.command).toContain("sh -c");
   expect(request.command).toContain("interval=5");
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
-  await expect(dialog(page)).toHaveAttribute("data-draggable", "true");
+  await expect(dialog(page)).toHaveAttribute("id", "monitor-panel");
   const value = frame(id, 1, 10);
   await output(page, id, value.slice(0, 100), 1);
   await expect(dialog(page).getByText("采样中", { exact: true })).toHaveCount(0);
@@ -104,6 +104,41 @@ test("normal monitor entry uses one long exec and computes complete frames while
   await expect(dialog(page).getByText("fixture-cpu", { exact: true })).toBeVisible();
 });
 
+test("the monitor sidebar keeps its live trend and reads archived history without creating another job", async ({ page }) => {
+  await seed(page);
+  const id = await start(page);
+  await output(page, id, frame(id, 1, 10), 1);
+  await output(page, id, frame(id, 2, 15), 2);
+  const panel = dialog(page);
+  const chart = panel.getByRole("img", { name: "CPU 与内存使用率，范围 0 至 100%" });
+  await expect(chart).toBeVisible();
+  await expect(chart.locator(".monitor-cpu-line")).toHaveAttribute("d", /M[\d.]+,[\d.]+/u);
+  await expect(chart.locator(".monitor-memory-line")).toHaveAttribute("d", /M[\d.]+,[\d.]+ L[\d.]+,[\d.]+/u);
+
+  await page.evaluate(() => {
+    const native = (window as any).__TAURI_INTERNALS__, invoke = native.invoke;
+    const time = Date.now() - 30_000;
+    native.invoke = (command: string, args: {query: {targetKey: string}}) => {
+      if (command === "monitor_history_targets") return Promise.resolve([{ key: "old-config", hostId: "archived", name: "历史节点", endpoint: "ops@archive.test:22", firstTime: time, lastTime: time }]);
+      if (command === "monitor_history_query" && args.query.targetKey === "old-config") return Promise.resolve({
+        firstTime: time, lastTime: time, stepMs: 60_000, databaseBytes: 4096, budgetBytes: 8192,
+        points: [{ time, cpu: 37.5, memory: 25, networkRx: 120, networkTx: 80, diskUsed: 512, diskTotal: 1024, gap: true }],
+      });
+      return invoke(command, args);
+    };
+  });
+  await panel.getByRole("tab", { name: "历史", exact: true }).click();
+  const history = panel.getByRole("region", { name: "持久监控历史" });
+  await history.getByRole("combobox", { name: "历史目标" }).click();
+  await page.getByRole("option", { name: /历史节点.*ops@archive\.test/u }).click();
+  await history.getByRole("button", { name: "查询历史" }).click();
+  const samples = history.getByRole("region", { name: "监控历史样本" });
+  await expect(samples.getByRole("cell", { name: "37.5%", exact: true })).toBeVisible();
+  await expect(samples.getByRole("cell", { name: "连接、重启或采样缺口" })).toBeVisible();
+  await panel.getByRole("tab", { name: "概览", exact: true }).click();
+  await expect(chart).toBeVisible();
+  expect(await sshCalls(page, "tool_start")).toHaveLength(1);
+});
 test("the actual tool transport consumes each bounded packet before acknowledging it", async ({ page }) => {
   await seed(page);
   await page.evaluate(async () => {
@@ -143,7 +178,9 @@ test("the actual tool transport consumes each bounded packet before acknowledgin
 
 test("closing the last terminal preserves sampling and pagehide stops the monitor", async ({ page }) => {
   await seed(page);
+  await setConnectionPanelOpen(page, true);
   await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
+  await chooseApplicationAction(page, "Linux 主机监控");
   const id = await start(page);
   await dialog(page).press("Escape");
   await expect(dialog(page)).toHaveCount(0);
@@ -263,6 +300,7 @@ test("shared authentication queues monitor and check prompts and closing checks 
   await checkDialog.getByRole("button", { name: "关闭工具检查", exact: true }).click();
   expect((await sshCalls(page, "tool_cancel")).filter(call => call.args.jobId === monitor)).toHaveLength(0);
   await output(page, monitor, frame(monitor, 1, 10), 1);
+  await chooseApplicationAction(page, "Linux 主机监控");
   await expect(dialog(page).getByText("采样中", { exact: true })).toBeVisible();
   expect((await sshCalls(page, "tool_respond"))[0].args).toEqual({ jobId: monitor, promptId: "monitor-prompt", response: "monitor-only" });
 });
@@ -313,17 +351,19 @@ test.describe("monitor layout and native scroll areas", () => {
           const controls = element.querySelector(".monitor-controls")!;
           const host = controls.querySelector("[role=combobox]")!.getBoundingClientRect();
           const buttons = [...controls.querySelectorAll("button:not([role=combobox])")].map(node => node.getBoundingClientRect());
-          const body = element.querySelector(".ui-dialog-body")!;
-          return { overflow: body.scrollWidth - body.clientWidth,
+          const body = element.querySelector(".tool-sidebar-body")!;
+          return { singleColumn: element.querySelector(".linux-monitor")!.clientWidth <= 260, wide: element.querySelector(".linux-monitor")!.clientWidth > 520, overflow: body.scrollWidth - body.clientWidth,
             left: controls.getBoundingClientRect().left - element.querySelector(".monitor-overview")!.getBoundingClientRect().left,
             bottoms: buttons.map(rect => Math.abs(rect.bottom - host.bottom)),
             stacked: buttons.every(rect => rect.top >= host.bottom),
+            buttonsStacked: buttons[1].top >= buttons[0].bottom,
             buttonBottoms: Math.abs(buttons[0].bottom - buttons[1].bottom) };
         });
         expect(overviewLayout.overflow).toBeLessThanOrEqual(1);
         expect(Math.abs(overviewLayout.left)).toBeLessThanOrEqual(1);
-        expect(overviewLayout.buttonBottoms).toBeLessThanOrEqual(1);
-        if (viewport.width > 600) expect(Math.max(...overviewLayout.bottoms)).toBeLessThanOrEqual(1);
+        if (overviewLayout.singleColumn) expect(overviewLayout.buttonsStacked).toBe(true);
+        else expect(overviewLayout.buttonBottoms).toBeLessThanOrEqual(1);
+        if (overviewLayout.wide) expect(Math.max(...overviewLayout.bottoms)).toBeLessThanOrEqual(1);
         else expect(overviewLayout.stacked).toBe(true);
 
         await dialog(page).getByRole("tab", { name: "进程", exact: true }).click();
@@ -333,15 +373,15 @@ test.describe("monitor layout and native scroll areas", () => {
         const processLayout = await dialog(page).evaluate(element => {
           const count = element.querySelector(".monitor-process-count")!.getBoundingClientRect();
           const sort = element.querySelector(".monitor-process-heading [role=combobox]")!.getBoundingClientRect();
-          const body = element.querySelector(".ui-dialog-body")!;
-          return { overflow: body.scrollWidth - body.clientWidth,
+          const body = element.querySelector(".tool-sidebar-body")!;
+          return { wide: element.querySelector(".linux-monitor")!.clientWidth > 520, overflow: body.scrollWidth - body.clientWidth,
             centers: Math.abs(count.top + count.height / 2 - sort.top - sort.height / 2),
             stacked: count.bottom <= sort.top,
             left: count.left - element.querySelector(".monitor-controls")!.getBoundingClientRect().left };
         });
         expect(processLayout.overflow).toBeLessThanOrEqual(1);
         expect(Math.abs(processLayout.left)).toBeLessThanOrEqual(1);
-        if (viewport.width > 600) expect(processLayout.centers).toBeLessThanOrEqual(1);
+        if (processLayout.wide) expect(processLayout.centers).toBeLessThanOrEqual(1);
         else expect(processLayout.stacked).toBe(true);
       }
 

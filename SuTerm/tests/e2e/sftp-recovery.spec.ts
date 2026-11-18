@@ -16,7 +16,7 @@ const treeOriginal: SftpTreeRecoveryRecord = {
   totalItems: 130, completed: 3, skipped: 1, failed: 1, bytes: 512, totalBytes: 4096, currentPath: "/remote/tree/current.bin", uncertainPath: null, residual: "/remote/tree/.old.part", differences: 0,
   roots: [{ id: "stable-root", local: "C:\\local\\tree", remote: "/remote/tree", relative: "tree", identity: [1, 2] }],
 };
-const files = (page: Page) => page.getByRole("dialog", { name: "SFTP 文件管理", exact: true });
+const files = (page: Page) => page.getByRole("complementary", { name: "SFTP 文件管理", exact: true });
 const recoveries = (page: Page) => page.getByRole("region", { name: "可恢复传输当前页", exact: true });
 
 async function seed(page: Page, records = [original], treeRecords: SftpTreeRecoveryRecord[] = []) {
@@ -147,7 +147,7 @@ test("pause waits for checkpoint acknowledgement, keeps the connection and exclu
   await expect(files(page)).toContainText("普通文件队列已暂停；连接及文件句柄仍保留，请手动继续普通文件队列。");
   await expect(files(page)).not.toContainText("已保存恢复检查点");
   expect(await sshCalls(page, "tool_cancel")).toHaveLength(0);
-  await files(page).getByRole("button", { name: "隐藏文件窗口", exact: true }).click();
+  await files(page).getByRole("button", { name: "收起SFTP 文件管理侧栏", exact: true }).click();
   await openBackground(page);
   const hub = page.getByRole("complementary", { name: "后台", exact: true });
   await expect(hub).toContainText("普通文件队列已暂停");
@@ -304,7 +304,7 @@ for (const theme of ["dark", "light"]) test(`recovery pages keep long paths keyb
   const path = recoveries(page).getByRole("listitem").first().getByRole("region", { name: "最终目标", exact: true });
   await path.focus(); await path.press("End"); await expect.poll(() => path.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
   await expect(path).toContainText("literal\\nlast.bin");
-  expect(await files(page).evaluate(element => { const body = element.querySelector(".ui-dialog-body")!; return body.scrollWidth - body.clientWidth; })).toBeLessThanOrEqual(1);
+  expect(await files(page).evaluate(element => { const body = element.querySelector(".tool-sidebar-body")!; return body.scrollWidth - body.clientWidth; })).toBeLessThanOrEqual(1);
   await files(page).getByRole("button", { name: "下一页恢复资料", exact: true }).click();
   await expect(recoveries(page).getByRole("listitem")).toHaveCount(3);
   expect((await sshCalls(page, "sftp_recoveries")).at(-1)!.args).toEqual({ cursor: 91_032 });
@@ -441,7 +441,7 @@ test("first read busy is not an empty list, failed reads stay independent, and c
   await expect(status).toContainText("尚无成功读取结果"); await expect(files(page)).not.toContainText("当前没有普通文件恢复资料");
   await expect(treeRecoveries(page).getByRole("listitem")).toHaveCount(1);
   await files(page).getByRole("button", { name: "刷新恢复资料", exact: true }).click();
-  await files(page).getByRole("button", { name: "隐藏文件窗口", exact: true }).click();
+  await files(page).getByRole("button", { name: "收起SFTP 文件管理侧栏", exact: true }).click();
   await chooseApplicationAction(page, "SFTP 文件管理");
   await files(page).getByRole("button", { name: "刷新恢复资料", exact: true }).click();
   expect((await sshCalls(page, "sftp_recoveries")).length).toBe(1);
@@ -466,7 +466,7 @@ test("old confirmation authority cannot revive after a refresh or new record ver
     const confirm = modal.getByRole("button", { name: tree ? "确认放弃目录恢复资格" : "确认放弃恢复资格", exact: true });
     await expect(confirm).toBeEnabled();
     // Exercise an external refresh while the confirmation dialog owns input.
-    await page.getByRole("dialog", { name: "SFTP 文件管理", exact: true, includeHidden: true }).getByRole("button", { name: "刷新恢复资料", exact: true, includeHidden: true }).evaluate((button: HTMLButtonElement) => button.click());
+    await page.getByRole("complementary", { name: "SFTP 文件管理", exact: true, includeHidden: true }).getByRole("button", { name: "刷新恢复资料", exact: true, includeHidden: true }).evaluate((button: HTMLButtonElement) => button.click());
     await expect(confirm).toBeDisabled(); await expect(modal).toContainText("从最新页面重新选择操作");
     await modal.getByRole("button", { name: "取消", exact: true }).click();
   }

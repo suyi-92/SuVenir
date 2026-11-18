@@ -433,7 +433,7 @@ test("old auth close cannot hide a synchronously replaced prompt or restore its 
     assert.equal(oldFocus.focuses,0);assert.equal(newFocus.focuses,0);assert.equal((globalThis as any).document.activeElement,newFocus);
     const clears=model.calls.filter(call=>call.command==="plugin:event|emit_to"&&call.args.event==="native-window-auth-clear");
     assert.ok(clears.length>0);assert.ok(clears.every(call=>call.args.payload.lease===oldLease));
-    const shows=model.calls.filter(call=>call.command==="native_windows_show");assert.equal(shows[0].args.ownerKind,"check");assert.equal(shows.at(-1)?.args.ownerKind,"forward");
+    const shows=model.calls.filter(call=>call.command==="native_windows_show");assert.equal(shows[0].args.ownerKind,"check");assert.equal(shows.at(-1)?.args.ownerKind,"main");
   });
 });
 
@@ -512,7 +512,7 @@ test("a delayed old show cannot publish or install the old generation over a new
     await tick();assert.equal(model.publications.length,0);
     gate.release.resolve();await until(()=>model.publications.some(item=>item.lease===newLease),"latest source did not publish after the old show settled");
     const current=owner.records.get("auth");assert.equal(current.lease,newLease);assert.equal(current.descriptor.sourceKey,"new-source");assert.equal(current.descriptor.mountToken,"new-mount");assert.equal(current.error,"");
-    assert.equal(model.windows.get("auth")?.lease,newLease);assert.equal(model.windows.get("auth")?.ownerKind,"monitor");
+    assert.equal(model.windows.get("auth")?.lease,newLease);assert.equal(model.windows.get("auth")?.ownerKind,"main");
     assert.equal(model.publications.some(item=>item.lease===oldLease),false);
   });
 });

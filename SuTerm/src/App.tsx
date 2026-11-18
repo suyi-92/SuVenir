@@ -55,6 +55,7 @@ import { WorkspaceTabs } from "./WorkspaceTabs";
 import { paneDropPositions, PaneDockingGuide, PaneDockingPreview, PaneDragHandle, TabReorderIndicator } from "./PaneDocking";
 import { usePaneDocking } from "./use-pane-docking";
 import { SplitSeparators } from "./SplitSeparators";
+import { SidebarResizeHandle } from "./SidebarResizeHandle";
 import { WindowTheme } from "./WindowTheme";
 import { SessionManager, type SessionSnapshot } from "./session-runtime";
 import { ToolJobManager } from "./tool-runtime";
@@ -165,6 +166,8 @@ export function App() {
   );
 }
 
+type SidebarView = WorkbenchSidebar | Exclude<ToolKind, "check">;
+
 function Workbench() {
   const { resolved: theme, setMode: setTheme } = useTheme();
   const nativeWindows = useNativeWindows();
@@ -186,10 +189,8 @@ function Workbench() {
   const [recordingsOpen, setRecordingsOpen] = useState(false);
   const [shellCapabilities, setShellCapabilities] = useState<readonly ShellCapability[]>([]);
   const [monitorManager] = useState(() => new LinuxMonitorManager(toolManager));
-  const [monitorOpen, setMonitorOpen] = useState(false);
   const [forwardManager] = useState(() => new PortForwardManager(toolManager));
   const forwardConfigured = useRef(false);
-  const [forwardOpen, setForwardOpen] = useState(false);
   const forwardAttempts = useSyncExternalStore(forwardManager.subscribe, forwardManager.getSnapshot);
   const [sftpManager] = useState(() => new SftpFilesManager(toolManager));
   const [sharedRecovery] = useState(() => new SharedRecoveryCoordinator({ sessions: sessionManager, tools: toolManager,
@@ -198,7 +199,6 @@ function Workbench() {
   const [reconnectTarget, setReconnectTarget] = useState("");
   const { view: sharedRecoveryView, toolControl: toolReconnectControl } = useSharedRecoveryView(sharedRecovery, reconnectScope, reconnectTarget, setReconnectTarget);
   const [sharedRecoveryOpen, setSharedRecoveryOpen] = useState(false);
-  const [sftpOpen, setSftpOpen] = useState(false);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   const [hasRecoverableSession, setHasRecoverableSession] = useState(false);
   const [configPreviewOpen, setConfigPreviewOpen] = useState(false);
@@ -240,12 +240,24 @@ function Workbench() {
     const fallbackFocus = fromBackground ? backgroundTrigger.current : target.hostId ? connectionsTrigger.current : entry;
     const request: ToolRequest = { ...target, serial: ++requestSerial.current, fromHub: fromBackground, returnFocus: entry, fallbackFocus };
     setToolRequests(current => ({ ...current, [kind]: request }));
-    ({ sftp: setSftpOpen, monitor: setMonitorOpen, forward: setForwardOpen, check: setToolCheckOpen })[kind](true);
+    if (kind === "check") setToolCheckOpen(true);
+    else chooseSidebar(kind);
+  }
+  function closeToolSidebar(kind: Exclude<ToolKind, "check">) {
+    if (modalToolBlocked || sidebar !== kind) return;
+    const request = toolRequests[kind];
+    const source = request?.fromHub ? "background" : request?.returnFocus?.closest("#connection-panel") ? "hosts" : null;
+    chooseSidebar(source);
+    scheduleFocus(() => {
+      const targets = [request?.returnFocus, request?.fallbackFocus, document.querySelector<HTMLElement>(`button[aria-controls="${kind}-panel"]`)];
+      targets.find(target => target?.isConnected && target.getClientRects().length && !target.closest("[inert]"))?.focus({ preventScroll: true });
+    });
   }
   function toolPresented(request: ToolRequest, error?: string) {
     if (!error) return;
     setBackgroundError(error);
-    if (!request.fromHub) toast(error);
+    if (request.fromHub) chooseSidebar("background");
+    else toast(error);
   }
   function openHostTool(kind: ToolKind, hostId: string, entry: HTMLElement | null) {
     openTool(kind, { hostId }, entry);
@@ -270,6 +282,7 @@ function Workbench() {
   const [settingsTipSuppressed, setSettingsTipSuppressed] = useState(false);
   const [terminalInitializing, setTerminalInitializing] = useState(false);
   const [settingsSuspended, setSettingsSuspended] = useState(false);
+  const [settingsReconnect, setSettingsReconnect] = useState<"sftp" | "monitor" | "forward" | null>(null);
   const [settingsJump, setSettingsJump] = useState(0);
   const [terminalFeedback, setTerminalFeedback] = useState("");
   const [sshFeedback, setSshFeedback] = useState("");
@@ -286,7 +299,7 @@ function Workbench() {
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
   const lifecycleGeneration = useRef(0);
   const [search, setSearch] = useState("");
-  const [sidebar, setSidebar] = useState<WorkbenchSidebar>(() => {
+  const [sidebar, setSidebar] = useState<SidebarView>(() => {
     const preferred = readSidebarPreference();
     return preferred === undefined ? "hosts" : preferred;
   });
@@ -396,6 +409,15 @@ function Workbench() {
     setTerminalSettingsOpen(false);
     requestAnimationFrame(action);
   }
+  useEffect(() => {
+    if (!settingsReconnect || nativeWindows.mainModal === "terminal-settings" && !terminalSettingsOpen) return;
+    setSettingsReconnect(null);
+    if (terminalSettingsOpen || modalToolBlocked) {
+      toast("请先完成当前确认或认证，再打开重连设置。");
+      return;
+    }
+    openReconnectSettings(settingsReconnect);
+  }, [settingsReconnect, terminalSettingsOpen, nativeWindows.mainModal, modalToolBlocked]);
   const hostConfiguration = JSON.stringify(hosts);
   useEffect(() => {
     const configure = () => {
@@ -774,7 +796,7 @@ function Workbench() {
       // A modeless tool leaves main-area shortcuts available. Its controls and
       // portaled popups still own their keys; a real modal blocks the whole page.
       if (event.defaultPrevented || nativeWindows.mainBlocked || !(target instanceof Element)
-        || target.closest('.terminal-emulator, [role="dialog"], [role="alertdialog"], [data-ui-popover-content], input, textarea, select, [contenteditable="true"], [role="combobox"], [role="listbox"], [role="option"], [role="menu"], [role="menuitem"]')) return;
+        || target.closest('.tool-sidebar, .terminal-emulator, [role="dialog"], [role="alertdialog"], [data-ui-popover-content], input, textarea, select, [contenteditable="true"], [role="combobox"], [role="listbox"], [role="option"], [role="menu"], [role="menuitem"]')) return;
       const action = resolveTerminalShortcut(event);
       if (!action) return;
       event.preventDefault();
@@ -1094,7 +1116,7 @@ function Workbench() {
   }
 
   function chooseHost() {
-    chooseSidebar("hosts");
+    if (!chooseSidebar("hosts")) return;
     setHostSearchOpen(true);
     setGroupFilter(null);
     setSearch("");
@@ -1109,10 +1131,14 @@ function Workbench() {
     chooseSidebar(sidebar === view ? null : view);
   }
 
-  function chooseSidebar(view: WorkbenchSidebar) {
+  function chooseSidebar(view: SidebarView): boolean {
+    if (modalToolBlocked) return false;
     setSidebar(view);
+    // Tool views belong to the current run. Keep the existing startup preference.
+    if (view === "sftp" || view === "monitor" || view === "forward") return true;
     try { localStorage.setItem(sidebarPreferenceKey, view ?? "closed"); }
     catch { toast("侧栏已切换，无法保存下次启动时的侧栏偏好。"); }
+    return true;
   }
 
   function canSplit(direction: SplitDirection, id = activeId): boolean {
@@ -1581,7 +1607,7 @@ function Workbench() {
   }
 
   return (
-    <div className="workbench">
+    <div className="workbench" data-sidebar={sidebar ?? undefined}>
       <a className="skip-link" href="#workspace-main">
         跳到工作区
       </a>
@@ -1590,7 +1616,7 @@ function Workbench() {
           <div className="activity-group">
             <Tooltip content="主机" side="right">
               <IconButton ref={connectionsTrigger} icon="layout" label="主机" aria-controls="connection-panel"
-                aria-expanded={connectionsOpen} aria-pressed={connectionsOpen} onClick={() => toggleSidebar("hosts")} />
+                aria-expanded={connectionsOpen} aria-pressed={connectionsOpen} disabled={modalToolBlocked} onClick={() => toggleSidebar("hosts")} />
             </Tooltip>
             <div className="activity-background">
               <Tooltip content={delegatedSftpAuthentication ? "找回 SFTP 认证窗口" : "后台"} side="right">
@@ -1608,8 +1634,8 @@ function Workbench() {
             {(["sftp", "monitor", "forward"] as const).map(kind => (
               <Tooltip key={kind} content={toolNames[kind]} side="right">
                 <IconButton icon={({ sftp: "folder", monitor: "monitor", forward: "link" } as const)[kind]} label={toolNames[kind]}
-                  aria-haspopup="dialog" aria-expanded={({ sftp: sftpOpen, monitor: monitorOpen, forward: forwardOpen })[kind]}
-                  disabled={modalToolBlocked} onClick={event => openTool(kind, {}, event.currentTarget)} />
+                  aria-controls={`${kind}-panel`} aria-expanded={sidebar === kind} aria-pressed={sidebar === kind}
+                  disabled={modalToolBlocked} onClick={event => sidebar === kind ? chooseSidebar(null) : openTool(kind, {}, event.currentTarget)} />
               </Tooltip>
             ))}
           </div>
@@ -1664,6 +1690,21 @@ function Workbench() {
         <BackgroundPanel open={sidebar === "background"} error={backgroundError} records={records} blocked={modalToolBlocked}
           onOpen={openBackgroundTool} onHistory={entry => openTool("sftp", { history: true }, entry, true)}
           onRecoverTerminal={() => setRecoveryOpen(true)} />
+        <LinuxHostMonitor reconnectControl={toolReconnectControl} open={sidebar === "monitor"} onOpenChange={() => closeToolSidebar("monitor")} hosts={hosts} manager={monitorManager} request={toolRequests.monitor} blocked={modalToolBlocked} onPresented={toolPresented}/>
+        <SftpFiles reconnectControl={toolReconnectControl} terminalDirectory={active?.status === "connected" && active.shellIntegration?.ready && active.channelId && active.transportId && active.epoch ? {
+          sessionId: active.sessionId, hostId: active.host.id, attempt: active.attempt, channelId: active.shellIntegration.binding.channelId, generation: active.shellIntegration.binding.generation,
+          transportId: active.transportId, epoch: active.epoch, cwd: active.shellIntegration.cwd,
+        } : undefined} open={sidebar === "sftp"} onOpenChange={() => closeToolSidebar("sftp")} hosts={hosts} manager={sftpManager} request={toolRequests.sftp} blocked={modalToolBlocked} onPresented={toolPresented} onModalChange={setFileConfirmationOpen} interactionBlocked={nativeWindows.fileInterrupted} />
+        <PortForwarding open={sidebar === "forward"} onOpenChange={() => closeToolSidebar("forward")} hosts={hosts} manager={forwardManager}
+          request={toolRequests.forward} blocked={modalToolBlocked} onPresented={toolPresented}
+          hostMessage={id => {
+            if (!hosts.some(host => host.id === id) && id.startsWith("ssh-config:")
+              && (!configReady || sshScanning || sshError || sshEnvironment?.configComplete !== true))
+              return "SSH config 尚未完整核实，请重新检测或编辑规则选择主机。";
+            return missingHostMessage(id);
+          }} onScan={() => void scanSshEnvironment()} />
+        {sidebar && <SidebarResizeHandle key={sidebar} panelId={sidebar === "hosts" ? "connection-panel" : sidebar + "-panel"}
+          onResizingChange={resizing => sessionManager.setResizing(resizing, "sidebar")} />}
         <div className="workspace-content">
           {active && <header className="workspace-topbar">
             <div className="workspace-navigation" role="group" aria-label="主机与会话">
@@ -1682,6 +1723,7 @@ function Workbench() {
                     icon="plus"
                     label="选择主机打开 SSH 会话"
                     size="sm"
+                    disabled={modalToolBlocked}
                     aria-keyshortcuts="Control+Shift+T"
                     onClick={() => runTerminalAction("new-session", null)}
                   />
@@ -1823,6 +1865,7 @@ function Workbench() {
                 recentIds={recentHostIds}
                 disambiguators={hostLabels}
                 browseRef={browseHostsButton}
+                browseBlocked={modalToolBlocked}
                 onBrowse={chooseHost}
                 onConnect={connect}
                 onCreate={() => openHost()}
@@ -1978,19 +2021,6 @@ function Workbench() {
         {terminalRecordingView}
       </Dialog>
       <ToolConnectionCheck open={toolCheckOpen} onOpenChange={setToolCheckOpen} hosts={hosts} manager={toolManager} request={toolRequests.check} blocked={modalToolBlocked} onPresented={toolPresented}/>
-      <LinuxHostMonitor reconnectControl={toolReconnectControl} open={monitorOpen} onOpenChange={setMonitorOpen} hosts={hosts} manager={monitorManager} request={toolRequests.monitor} blocked={modalToolBlocked} onPresented={toolPresented}/>
-      {<SftpFiles reconnectControl={toolReconnectControl} terminalDirectory={active?.status === "connected" && active.shellIntegration?.ready && active.channelId && active.transportId && active.epoch ? {
-        sessionId: active.sessionId, hostId: active.host.id, attempt: active.attempt, channelId: active.shellIntegration.binding.channelId, generation: active.shellIntegration.binding.generation,
-        transportId: active.transportId, epoch: active.epoch, cwd: active.shellIntegration.cwd,
-      } : undefined} open={sftpOpen} onOpenChange={setSftpOpen} hosts={hosts} manager={sftpManager} request={toolRequests.sftp} blocked={modalToolBlocked} onPresented={toolPresented} onModalChange={setFileConfirmationOpen} interactionBlocked={nativeWindows.fileInterrupted}/> }
-      <PortForwarding open={forwardOpen} onOpenChange={setForwardOpen} hosts={hosts} manager={forwardManager}
-        request={toolRequests.forward} blocked={modalToolBlocked} onPresented={toolPresented}
-        hostMessage={id => {
-          if (!hosts.some(host => host.id === id) && id.startsWith("ssh-config:")
-            && (!configReady || sshScanning || sshError || sshEnvironment?.configComplete !== true))
-            return "SSH config 尚未完整核实，请重新检测或编辑规则选择主机。";
-          return missingHostMessage(id);
-        }} onScan={() => void scanSshEnvironment()} />
       <SharedAuthentication prompt={sharedAuthentication[0]} />
       {!sharedAuthentication.length && <ToolAuthenticationQueue manager={toolManager} />}
       <ApplicationLifecycle documents={sftpManager.editorDocuments} flushHistory={async () => { await recordingManager.stop(); monitorManager.stopAll(); await monitorManager.flushHistory(); await sessionManager.history.flush(); }} />
@@ -2425,9 +2455,9 @@ function Workbench() {
           </div>
           <div><p className="settings-scope">应用到全部录制</p>{recordingPolicy.view}</div>
           <div>
-            <div data-setting-item="sftp" tabIndex={-1}><Button variant="secondary" onClick={() => leaveSettings(() => openReconnectSettings("sftp"))}>SFTP 本次运行自动重连</Button><p className="ssh-hint">在文件连接中选择本次运行需要恢复的对象。</p></div>
-            <div data-setting-item="monitor" tabIndex={-1}><Button variant="secondary" onClick={() => leaveSettings(() => openReconnectSettings("monitor"))}>监控本次运行自动重连</Button><p className="ssh-hint">选择本次运行的监控连接。</p></div>
-            <div data-setting-item="forward" tabIndex={-1}><Button variant="secondary" onClick={() => leaveSettings(() => openReconnectSettings("forward"))}>转发规则自动重连</Button><p className="ssh-hint">选择具体转发规则，编辑随规则保存的重连偏好。</p></div>
+            <div data-setting-item="sftp" tabIndex={-1}><Button variant="secondary" onClick={() => leaveSettings(() => setSettingsReconnect("sftp"))}>SFTP 本次运行自动重连</Button><p className="ssh-hint">在文件连接中选择本次运行需要恢复的对象。</p></div>
+            <div data-setting-item="monitor" tabIndex={-1}><Button variant="secondary" onClick={() => leaveSettings(() => setSettingsReconnect("monitor"))}>监控本次运行自动重连</Button><p className="ssh-hint">选择本次运行的监控连接。</p></div>
+            <div data-setting-item="forward" tabIndex={-1}><Button variant="secondary" onClick={() => leaveSettings(() => setSettingsReconnect("forward"))}>转发规则自动重连</Button><p className="ssh-hint">选择具体转发规则，编辑随规则保存的重连偏好。</p></div>
           </div>
           <div data-setting-item="help" tabIndex={-1}><Button variant="secondary" onClick={() => setHelpOpen(true)}>使用帮助</Button></div>
         </SettingsCenter>

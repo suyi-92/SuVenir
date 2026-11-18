@@ -92,6 +92,34 @@ pub fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<WebviewWindow
         .build()
 }
 
+/// Keep the system caption and its controls while matching the webview palette.
+#[tauri::command]
+pub fn workbench_caption(window: tauri::WebviewWindow, background: Option<u32>, foreground: Option<u32>) -> Result<(), String> {
+    if window.label() != "main" { return Err("只能调整工作台标题栏。".into()); }
+    #[cfg(windows)]
+    {
+        #[link(name = "dwmapi")]
+        extern "system" {
+            fn DwmSetWindowAttribute(hwnd: isize, attribute: u32, value: *const u32, size: u32) -> i32;
+        }
+        let hwnd = window.hwnd().map_err(|error| error.to_string())?.0 as isize;
+        const CAPTION_COLOR: u32 = 35;
+        const TEXT_COLOR: u32 = 36;
+        for (attribute, rgb) in [(CAPTION_COLOR, background), (TEXT_COLOR, foreground)] {
+            // Windows COLORREF is 0x00BBGGRR. The default restores system contrast colors.
+            let value = rgb.map_or(u32::MAX, |color| color.swap_bytes() >> 8);
+            let result = unsafe { DwmSetWindowAttribute(hwnd, attribute, &value, 4) };
+            // Earlier Windows builds support the native light/dark theme only.
+            if result < 0 && result != 0x80070057u32 as i32 {
+                return Err(format!("设置标题栏颜色失败 ({result:#x})"));
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (background, foreground);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

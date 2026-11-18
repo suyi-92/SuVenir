@@ -34,7 +34,7 @@ async function open(page: Page, raw: string, autoRecover = false, securityContex
   await page.reload();
   if (autoRecover) await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
   await chooseApplicationAction(page, "SFTP 文件管理");
-  const files = page.getByRole("dialog", { name: "SFTP 文件管理", exact: true });
+  const files = page.getByRole("complementary", { name: "SFTP 文件管理", exact: true });
   await files.getByRole("combobox", { name: "文件主机", exact: true }).click();
   await page.getByRole("option", { name: host.name, exact: true }).click();
   await files.getByRole("button", { name: "连接文件服务", exact: true }).click();
@@ -185,7 +185,7 @@ test("local plan cleanup works offline and retries persisted cleanup intent afte
   for (const attempt of [0, 1]) {
     if (attempt) await page.reload();
     await chooseApplicationAction(page, "SFTP 文件管理");
-    const files = page.getByRole("dialog", { name: "SFTP 文件管理", exact: true });
+    const files = page.getByRole("complementary", { name: "SFTP 文件管理", exact: true });
     await files.getByRole("button", { name: "本地维护计划", exact: true }).click();
     await files.getByRole("button", { name: /已移除原主机.*offline-plan/u }).click();
     const plan = page.getByRole("dialog", { name: "递归删除完整计划", exact: true });
@@ -212,7 +212,7 @@ test("mirror target extras have a separate exact preview without a connection", 
     };
   });
   await page.goto("/"); await chooseApplicationAction(page, "SFTP 文件管理");
-  const files = page.getByRole("dialog", { name: "SFTP 文件管理", exact: true });
+  const files = page.getByRole("complementary", { name: "SFTP 文件管理", exact: true });
   await files.getByRole("button", { name: "本地维护计划", exact: true }).click();
   await files.getByRole("button", { name: /mirror-plan/u }).click();
   const plan = page.getByRole("dialog", { name: "单向镜像完整计划", exact: true });

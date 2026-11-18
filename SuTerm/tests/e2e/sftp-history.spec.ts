@@ -47,7 +47,7 @@ async function seed(page: Page, records: SftpHistoryRecord[] = [original], issue
   await chooseApplicationAction(page, "SFTP 文件管理");
 }
 
-const files = (page: Page) => page.getByRole("dialog", { name: "SFTP 文件管理", exact: true });
+const files = (page: Page) => page.getByRole("complementary", { name: "SFTP 文件管理", exact: true });
 const history = (page: Page) => files(page).getByRole("region", { name: "持久历史当前页", exact: true });
 async function openHistory(page: Page) {
   await files(page).getByRole("button", { name: "操作历史", exact: true }).click();
@@ -169,7 +169,7 @@ test("restart history keeps the original target and each attempt, copies exact e
   await expectNoRemoteActions(page);
   await files(page).getByRole("button", { name: "浏览文件", exact: true }).click();
   await expect(files(page).getByRole("combobox", { name: "文件主机", exact: true })).toContainText("选择已有主机");
-  await files(page).getByRole("button", { name: "隐藏文件窗口", exact: true }).click();
+  await files(page).getByRole("button", { name: "收起SFTP 文件管理侧栏", exact: true }).click();
   await openBackground(page);
   await expect(page.getByRole("complementary", { name: "后台", exact: true })).toContainText("0 项活动工具");
 });
@@ -209,7 +209,7 @@ for (const theme of ["dark", "light"]) test(`durable history paginates opaque cu
   await target.focus(); await target.press("End");
   await expect.poll(() => target.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
   await expect(target).toContainText("literal\\nlast.bin");
-  expect(await files(page).evaluate(element => { const body = element.querySelector(".ui-dialog-body")!; return body.scrollWidth - body.clientWidth; })).toBeLessThanOrEqual(1);
+  expect(await files(page).evaluate(element => { const body = element.querySelector(".tool-sidebar-body")!; return body.scrollWidth - body.clientWidth; })).toBeLessThanOrEqual(1);
   await history(page).focus(); await history(page).press("End");
   await expect.poll(() => history(page).evaluate(element => element.scrollTop)).toBeGreaterThan(0);
   await files(page).getByRole("button", { name: "下一页历史", exact: true }).click();
@@ -225,10 +225,10 @@ for (const theme of ["dark", "light"]) test(`durable history paginates opaque cu
   await expect(history(page).getByRole("listitem")).toHaveCount(1);
   await expect(files(page)).toContainText("第 1 页");
   expect((await sshCalls(page, "sftp_history")).at(-1)!.args).toEqual({ cursor: 0, attentionOnly: true });
-  await files(page).evaluate(element => { element.querySelector(".ui-dialog-body")!.scrollTop = 0; });
+  await files(page).evaluate(element => { element.querySelector(".tool-sidebar-body")!.scrollTop = 0; });
   const pagination = files(page).getByRole("group", { name: "持久历史分页", exact: true });
   expect(await pagination.evaluate(element => {
-    const bounds = element.getBoundingClientRect(), body = element.closest(".ui-dialog-body")!.getBoundingClientRect();
+    const bounds = element.getBoundingClientRect(), body = element.closest(".tool-sidebar-body")!.getBoundingClientRect();
     return bounds.top >= body.top && bounds.bottom <= body.bottom;
   })).toBe(true);
   await files(page).screenshot({ path: `.local/sftp-files/history-${theme}-920.png`, animations: "disabled" });
@@ -272,7 +272,7 @@ test("refresh, acknowledgment and reopening from page two start a new snapshot a
   await files(page).getByRole("button", { name: "下一页历史", exact: true }).click();
   await expect(history(page).getByRole("listitem").first()).toContainText("结果未确定 · 已人工核实/处理");
 
-  await files(page).getByRole("button", { name: "隐藏文件窗口", exact: true }).click();
+  await files(page).getByRole("button", { name: "收起SFTP 文件管理侧栏", exact: true }).click();
   await page.evaluate(() => { const record = (window as any).__historyTest.records[0]; record.state = "interrupted"; record.message = "隐藏后重新读取的新证据"; });
   await chooseApplicationAction(page, "SFTP 文件管理");
   await expect(history(page).getByRole("listitem")).toHaveCount(32);
@@ -287,7 +287,7 @@ test("a history response from before hiding cannot replace a newer read after re
   await page.evaluate(() => { (window as any).__historyTest.hold = true; });
   await files(page).getByRole("button", { name: "刷新持久历史", exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__historyTest.pending.length)).toBe(1);
-  await files(page).getByRole("button", { name: "隐藏文件窗口", exact: true }).click();
+  await files(page).getByRole("button", { name: "收起SFTP 文件管理侧栏", exact: true }).click();
   await page.evaluate(() => { (window as any).__historyTest.records[0].message = "重新打开后读取的新记录"; });
   await chooseApplicationAction(page, "SFTP 文件管理");
   await expect.poll(() => page.evaluate(() => (window as any).__historyTest.pending.length)).toBe(2);

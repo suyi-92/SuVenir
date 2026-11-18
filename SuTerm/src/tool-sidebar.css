@@ -1,0 +1,45 @@
+.tool-sidebar {
+  width: var(--sidebar-width);
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  container-type: inline-size;
+  min-width: 0;
+  min-height: 0;
+  background: var(--app-sidebar);
+  color: var(--ui-text);
+}
+.tool-sidebar[hidden] { display: none; }
+.tool-sidebar-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--ui-border); }
+.tool-sidebar-heading h1 { margin: 0; font-size: 14px; }
+.tool-sidebar-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 12px; }
+.tool-sidebar :is(.sftp-actions, .sftp-action-group) { flex-wrap: wrap; min-width: 0; }
+.tool-sidebar :is(.sftp-files, .port-forwarding, .linux-monitor) { overflow-wrap: anywhere; }
+.tool-sidebar .sftp-table { min-width: 560px; }
+.tool-sidebar .forward-list { max-height: none; }
+.tool-sidebar-body > .ui-button { margin-top: 12px; }
+@container (max-width: 590px) {
+  .tool-sidebar .sftp-path-form { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .tool-sidebar .sftp-path-form > :nth-child(2) { grid-column: 1 / -1; grid-row: 1; }
+  .tool-sidebar .forward-form { grid-template-columns: minmax(0, 1fr); }
+  .tool-sidebar .sftp-connection-bar > :first-child { flex-basis: 100%; }
+
+  .tool-sidebar .sftp-table { min-width: 0; display: block; }
+  .tool-sidebar .sftp-table :is(colgroup, thead) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .tool-sidebar .sftp-table tbody { display: block; }
+  .tool-sidebar .sftp-table tr { display: grid; grid-template-columns: 30px minmax(0, 1fr) minmax(0, 1fr); align-items: center; padding: 5px; border-bottom: 1px solid var(--ui-border); }
+  .tool-sidebar .sftp-table td { padding: 1px 3px; min-width: 0; border: 0; white-space: normal; overflow-wrap: anywhere; }
+  .tool-sidebar .sftp-table td:not(.sftp-name) { white-space: normal; }
+  .tool-sidebar .sftp-table td:first-child { grid-row: 1 / 4; }
+  .tool-sidebar .sftp-table .sftp-name { grid-column: 2 / -1; }
+  .tool-sidebar .sftp-table td:nth-child(n+3) { color: var(--ui-muted); font-size: 11px; }
+  .tool-sidebar .sftp-table td:nth-child(6)::before { content: "权限 "; }
+}
+.tool-sidebar .linux-monitor,
+.tool-sidebar .monitor-summary,
+.tool-sidebar .monitor-overview { grid-template-columns: minmax(0, 1fr); }
+.tool-sidebar .linux-monitor > * { min-width: 0; }
+@container (max-width: 260px) {
+  .tool-sidebar .monitor-controls, .tool-sidebar .monitor-history-controls, .tool-sidebar .sftp-path-form { grid-template-columns: minmax(0, 1fr); }
+  .tool-sidebar .sftp-actions > *, .tool-sidebar .sftp-action-group > * { max-width: 100%; }
+}

@@ -10,12 +10,13 @@ interface HostHomeProps {
   disambiguators: ReadonlyMap<string, string>;
   browseRef: Ref<HTMLButtonElement>;
   onConnect: (host: Host) => void;
+  browseBlocked: boolean;
   onBrowse: () => void;
   onCreate: () => void;
   onRecover?: () => void;
 }
 
-export function HostHome({ hosts, recentIds, disambiguators, browseRef, onConnect, onBrowse, onCreate, onRecover }: HostHomeProps) {
+export function HostHome({ hosts, recentIds, disambiguators, browseRef, browseBlocked, onConnect, onBrowse, onCreate, onRecover }: HostHomeProps) {
   const byId = new Map(hosts.map(host => [host.id, host]));
   const recent = recentIds.map(id => byId.get(id)).filter((host): host is Host => !!host).slice(0, 4);
 
@@ -30,7 +31,7 @@ export function HostHome({ hosts, recentIds, disambiguators, browseRef, onConnec
           <h2 id="home-start-title">开始与管理</h2>
           <div className="host-home-actions">
             <Button variant="primary" size="sm" icon="plus" onClick={onCreate}>新建连接</Button>
-            <Button ref={browseRef} variant="secondary" size="sm" icon="folder" onClick={onBrowse}>浏览全部主机</Button>
+            <Button ref={browseRef} disabled={browseBlocked} variant="secondary" size="sm" icon="folder" onClick={onBrowse}>浏览全部主机</Button>
             {onRecover && <Button variant="secondary" size="sm" icon="clock" onClick={onRecover}>终端恢复</Button>}
           </div>
         </section>

@@ -1967,7 +1967,7 @@ export class SessionManager {
   private readonly listeners = new Set<() => void>();
   private snapshots: readonly SessionSnapshot[] = [];
   private interfaceTheme: TerminalColorScheme;
-  private resizing = false;
+  private resizeSources = new Set<"split" | "sidebar">();
   private defaultTransferPicker: TerminalTransferPicker = (operation) =>
     operation();
 
@@ -2016,7 +2016,7 @@ export class SessionManager {
       this.history,
     );
     runtime.setDefaultTransferPicker(this.defaultTransferPicker);
-    runtime.setResizing(this.resizing);
+    runtime.setResizing(this.resizeSources.size > 0);
     this.runtimes.set(sessionId, runtime);
     this.unsubscribers.set(sessionId, runtime.subscribe(this.publish));
     runtime.reconnect(host, commonKeyPath);
@@ -2047,7 +2047,7 @@ export class SessionManager {
       this.history,
     );
     runtime.setDefaultTransferPicker(this.defaultTransferPicker);
-    runtime.setResizing(this.resizing);
+    runtime.setResizing(this.resizeSources.size > 0);
     this.runtimes.set(sessionId, runtime);
     this.unsubscribers.set(sessionId, runtime.subscribe(this.publish));
     this.publish();
@@ -2065,10 +2065,14 @@ export class SessionManager {
       runtime.setInterfaceTheme(theme);
   }
 
-  setResizing(resizing: boolean): void {
-    if (this.resizing === resizing) return;
-    this.resizing = resizing;
-    for (const runtime of this.runtimes.values()) runtime.setResizing(resizing);
+  setResizing(resizing: boolean, source: "split" | "sidebar" = "split"): void {
+    const wasResizing = this.resizeSources.size > 0;
+    if (resizing) this.resizeSources.add(source);
+    else this.resizeSources.delete(source);
+    const isResizing = this.resizeSources.size > 0;
+    if (wasResizing !== isResizing) {
+      for (const runtime of this.runtimes.values()) runtime.setResizing(isResizing);
+    }
   }
 
   reconnect(sessionId: string, host: Host, commonKeyPath: string | null): void {

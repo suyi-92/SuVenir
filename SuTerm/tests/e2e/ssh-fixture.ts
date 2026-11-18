@@ -143,6 +143,7 @@ export async function chooseHostScope(page: Page, name: "全部" | "已打开" |
 }
 
 export async function chooseHostRowAction(page: Page, host: string, name: string) {
+  await setConnectionPanelOpen(page, true);
   await page.getByRole("button", { name: `${host} 操作`, exact: true }).click();
   await page.getByRole("menuitem", { name, exact: true }).click();
 }

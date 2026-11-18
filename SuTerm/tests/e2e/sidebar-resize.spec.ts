@@ -1,0 +1,63 @@
+import { expect, test } from "@playwright/test";
+import { activeBackendId, installSshMock, outputSsh, sshCalls } from "./ssh-fixture";
+
+test("the shared sidebar edge drags, remembers its width and leaves room for the terminal", async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await page.goto("/");
+  const edge = page.getByRole("separator", { name: "调整侧栏宽度" });
+  const width = () => edge.evaluate(el => Number(el.getAttribute("aria-valuenow")));
+  await expect(edge).toHaveAttribute("aria-controls", "connection-panel");
+  const initial = await width();
+  const rect = (await edge.boundingBox())!;
+  await page.mouse.move(rect.x + 2, rect.y + 120);
+  await page.mouse.down();
+  await page.mouse.move(rect.x + 182, rect.y + 120, { steps: 10 });
+  await page.mouse.up();
+  await expect.poll(width).toBe(initial + 180);
+  await page.getByRole("button", { name: "后台", exact: true }).click();
+  await expect(edge).toHaveAttribute("aria-controls", "background-panel");
+  await expect.poll(width).toBe(initial + 180);
+  await page.reload();
+  await expect.poll(width).toBe(initial + 180);
+  await edge.press("ArrowRight");
+  await expect.poll(width).toBe(initial + 196);
+  const beforeCancel = await width();
+  const moved = (await edge.boundingBox())!;
+  await page.mouse.move(moved.x + 2, moved.y + 120);
+  await page.mouse.down();
+  await page.mouse.move(moved.x + 90, moved.y + 120);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await expect.poll(width).toBe(beforeCancel);
+  await edge.press("End");
+  await page.setViewportSize({ width: 920, height: 620 });
+  await expect.poll(() => page.locator(".workspace-content").evaluate(el => el.clientWidth)).toBeGreaterThanOrEqual(320);
+  await edge.dblclick({ force: true });
+  await page.getByRole("button", { name: "主机", exact: true }).click();
+  await expect.poll(width).toBe(180);
+  await expect(page.getByRole("region", { name: "主机首页" })).toBeVisible();
+});
+
+test("dragging the sidebar beside a live terminal fits the PTY only at the end", async ({ page }) => {
+  await installSshMock(page, true, [{alias: "resize-host", address: "192.0.2.8", user: "demo", port: 22}]);
+  await page.goto("/");
+  await page.getByRole("button", { name: "打开 resize-host 终端", exact: true }).click();
+  const session = await activeBackendId(page);
+  const edge = page.getByRole("separator", { name: "调整侧栏宽度" });
+  const rect = (await edge.boundingBox())!;
+  const screen = page.locator(".session-pane:visible .xterm-screen");
+  // Wait for a fitted terminal grid, including the layout after connecting.
+  await expect.poll(() => screen.evaluate(el => el.clientWidth)).toBeGreaterThan(320);
+  await page.evaluate(() => document.fonts.ready);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await page.mouse.move(rect.x + 2, rect.y + 43);
+  await page.mouse.down();
+  const baseline = (await sshCalls(page, "ssh_resize")).length;
+  await page.mouse.move(rect.x + 130, rect.y + 43, { steps: 12 });
+  await outputSsh(page, session, "\r\nLIVE-SIDEBAR-RESIZE\r\n");
+  await expect(page.locator(".session-pane:visible .xterm-rows")).toContainText("LIVE-SIDEBAR-RESIZE");
+  expect(await sshCalls(page, "ssh_resize")).toHaveLength(baseline);
+  await page.mouse.up();
+  await expect.poll(async () => (await sshCalls(page, "ssh_resize")).length).toBe(baseline + 1);
+  expect(await sshCalls(page, "ssh_disconnect")).toHaveLength(0);
+});

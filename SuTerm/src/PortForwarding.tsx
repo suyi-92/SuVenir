@@ -1,5 +1,5 @@
 import { NativeDownload } from "./native-view-protocol";
-import { NativeDialog as Dialog } from "./native-windows";
+import { ToolSidebar } from "./ToolSidebar";
 import { useEffect,useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { Badge, Button, Checkbox, Notice, SelectField, TextField } from "@mono-ui/core";
 import { hostPickerOptions, type Host } from "./hosts";
@@ -101,8 +101,8 @@ export function PortForwarding({ open, onOpenChange, hosts, manager, hostMessage
     const url = URL.createObjectURL(new Blob([storage.raw], { type: "application/json;charset=utf-8" }));
     const anchor = document.createElement("a"); anchor.href = url; anchor.download = "suterm-port-forwards-original.json"; anchor.click(); URL.revokeObjectURL(url);
   }
-  return <Dialog nativeKind="forward" ref={dialogRef} open={open} onOpenChange={onOpenChange} title="端口转发" description="本地、远端与 SOCKS 转发 · 关闭窗口后继续运行" modal={false} draggable size="wide"
-    footer={<><Button variant="secondary" onClick={() => manager.stopAll()} disabled={!activeCount && !attempts.some(attempt => attempt.retryAt)}>全部停止转发</Button><Button variant="secondary" onClick={() => onOpenChange(false)}>隐藏转发窗口</Button></>}>
+  return <ToolSidebar panelId="forward-panel" ref={dialogRef} open={open} blocked={blocked} onOpenChange={onOpenChange} title="端口转发"
+    footer={<Button variant="secondary" onClick={() => manager.stopAll()} disabled={!activeCount && !attempts.some(attempt => attempt.retryAt)}>全部停止转发</Button>}>
     <div className="port-forwarding" data-port-forwarding>
       <div className="forward-toolbar"><p role="status">{activeCount} 项活动转发 · 共用 16 项工具配额</p><div>
         <Button size="sm" variant="ghost" onClick={onScan}>重新检测 SSH</Button>
@@ -187,5 +187,5 @@ export function PortForwarding({ open, onOpenChange, hosts, manager, hostMessage
       </div>
       <p className="ssh-hint">“监听中”表示监听已就绪，远端转发已收到服务端接受确认，目标服务以实际访问为准。启动等待含认证排队，最多 60 秒。自动重连按 1–60 秒退避并等待旧作业清理，手动停止和认证取消会取消重试。刷新页面或退出应用会停止本次转发。</p>
     </div>
-  </Dialog>;
+  </ToolSidebar>;
 }

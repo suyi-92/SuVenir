@@ -1,11 +1,11 @@
-import { openBackground } from "./ssh-fixture";
+import { openBackground, setConnectionPanelOpen } from "./ssh-fixture";
 import {expect,test,type Page} from '@playwright/test';
 import {chooseApplicationAction,chooseTerminalAction,emitSsh,installSshMock,outputSsh,sshCalls,terminalShortcut} from './ssh-fixture';
 const one={id:'workflow-one',name:'流程主机一',address:'192.0.2.61',port:22,user:'tester',group:'测试',note:''};
 const two={...one,id:'workflow-two',name:'流程主机二',address:'192.0.2.62'};
-const tool=(page:Page,name:string)=>page.getByRole('dialog',{name,exact:true});
+const tool=(page:Page,name:string)=>page.getByRole(['SFTP 文件管理','Linux 主机监控','端口转发'].includes(name)?'complementary':'dialog',{name,exact:true});
 async function seed(page:Page){await installSshMock(page);await page.goto('/');await page.evaluate(hosts=>localStorage.setItem('suterm.hosts.v1',JSON.stringify(hosts)),[one,two]);await page.reload();}
-async function hostTool(page:Page,host:typeof one,name:string){const trigger=page.getByRole('button',{name:`${host.name} 操作`,exact:true});await trigger.focus();await trigger.press('Enter');await page.getByRole('menuitem',{name,exact:true}).click();}
+async function hostTool(page:Page,host:typeof one,name:string){await setConnectionPanelOpen(page,true);const trigger=page.getByRole('button',{name:`${host.name} 操作`,exact:true});await trigger.focus();await trigger.press('Enter');await page.getByRole('menuitem',{name,exact:true}).click();}
 
 test("reconnect search selects the actual SFTP connection and leaves the other host untouched", async ({ page }) => {
   await seed(page);
@@ -14,7 +14,7 @@ test("reconnect search selects the actual SFTP connection and leaves the other h
     await hostTool(page, host, "SFTP 文件管理");
     await files.getByRole("button", { name: "连接文件服务", exact: true }).click();
     await expect(files.getByRole("checkbox", { name: `${host.name} · SFTP断线后自动重连（仅本次运行）` })).not.toBeChecked();
-    await files.getByRole("button", { name: "隐藏文件窗口" }).click();
+    await files.getByRole("button", { name: "收起SFTP 文件管理侧栏" }).click();
   }
   await page.getByRole("button", { name: "应用设置", exact: true }).click();
   const settings = tool(page, "应用设置");
@@ -48,7 +48,7 @@ test("global tool pickers identify hosts with the same name before performing an
     await dialog.getByRole("combobox", { name: field, exact: true }).click();
     for (const host of hosts) await expect(page.getByRole("option", { name: `${host.name} · ${host.user}@${host.address}:${host.port}`, exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
-    await dialog.getByRole("button", { name: "关闭弹窗", exact: true }).click();
+    await dialog.getByRole("button", { name: name === "工具连接检查" ? "关闭弹窗" : `收起${name}侧栏`, exact: true }).click();
   }
   expect(await sshCalls(page, "tool_start")).toHaveLength(0);
 });
@@ -172,10 +172,10 @@ test("reconnect search opens one saved forwarding rule and saving its policy lea
 test('one global entry keeps first use unselected and contextual opens capture only their host',async({page})=>{
  await seed(page);await chooseApplicationAction(page,'SFTP 文件管理');const files=tool(page,'SFTP 文件管理');
  await expect(files.getByRole('combobox',{name:'文件主机',exact:true})).toContainText('选择已有主机');expect(await sshCalls(page,'tool_start')).toHaveLength(0);
- await files.getByRole('button',{name:'隐藏文件窗口'}).click();await hostTool(page,one,'SFTP 文件管理');await expect(files.getByRole('combobox',{name:'文件主机',exact:true})).toContainText(one.name);
+ await files.getByRole('button',{name:'收起SFTP 文件管理侧栏'}).click();await hostTool(page,one,'SFTP 文件管理');await expect(files.getByRole('combobox',{name:'文件主机',exact:true})).toContainText(one.name);
  await hostTool(page,two,'SFTP 文件管理');await expect(files.getByRole('combobox',{name:'文件主机',exact:true})).toContainText(two.name);
- await files.getByRole('button',{name:'隐藏文件窗口'}).click();await chooseApplicationAction(page,'SFTP 文件管理');await expect(files.getByRole('combobox',{name:'文件主机',exact:true})).toContainText(two.name);
- expect(await sshCalls(page,'tool_start')).toHaveLength(0);await files.getByRole('button',{name:'隐藏文件窗口'}).click();
+ await files.getByRole('button',{name:'收起SFTP 文件管理侧栏'}).click();await chooseApplicationAction(page,'SFTP 文件管理');await expect(files.getByRole('combobox',{name:'文件主机',exact:true})).toContainText(two.name);
+ expect(await sshCalls(page,'tool_start')).toHaveLength(0);await files.getByRole('button',{name:'收起SFTP 文件管理侧栏'}).click();
  await page.getByRole('button',{name:'应用设置',exact:true}).click();
  const settings=page.getByRole('dialog',{name:'应用设置',exact:true});
  await expect(settings.getByRole('navigation',{name:'设置分类'})).toBeVisible();
@@ -188,31 +188,31 @@ test('the fixed SFTP history entry opens durable evidence with zero activity and
  await expect(hub).toContainText('0 项活动工具 · 0 项需关注工具');
  await expect(hub.getByRole('button',{name:'工具连接检查',exact:true})).toBeVisible();
  await hub.getByRole('button',{name:'SFTP 操作历史',exact:true}).click();const files=tool(page,'SFTP 文件管理');
- await expect(hub).toBeVisible();await expect(files.getByRole('region',{name:'SFTP 操作历史',exact:true})).toBeVisible();
+ await expect(hub).toBeHidden();await expect(files.getByRole('region',{name:'SFTP 操作历史',exact:true})).toBeVisible();
  await expect(files.getByRole('region',{name:'持久历史当前页',exact:true})).toHaveAttribute('aria-busy','false');
  await expect(files).toContainText('第 1 页');await expect(files.getByRole('combobox',{name:'文件主机',exact:true})).toContainText('选择已有主机');
  expect((await sshCalls(page,'sftp_history')).at(-1)!.args).toEqual({cursor:0,attentionOnly:false});
  expect(await sshCalls(page,'tool_start')).toHaveLength(0);expect(await sshCalls(page,'sftp_action')).toHaveLength(0);
  await files.getByRole('checkbox',{name:'仅看需关注历史',exact:true}).check();
- await files.getByRole('button',{name:'隐藏文件窗口',exact:true}).click();await chooseApplicationAction(page,'SFTP 文件管理');
+ await files.getByRole('button',{name:'收起SFTP 文件管理侧栏',exact:true}).click();await chooseApplicationAction(page,'SFTP 文件管理');
  await expect(files.getByRole('region',{name:'SFTP 操作历史',exact:true})).toBeVisible();
  await expect(files.getByRole('checkbox',{name:'仅看需关注历史',exact:true})).toBeChecked();
- await files.getByRole('button',{name:'浏览文件',exact:true}).click();await files.getByRole('button',{name:'隐藏文件窗口',exact:true}).click();
+ await files.getByRole('button',{name:'浏览文件',exact:true}).click();await files.getByRole('button',{name:'收起SFTP 文件管理侧栏',exact:true}).click();
  await chooseApplicationAction(page,'SFTP 文件管理');await expect(files.getByRole('region',{name:'SFTP 操作历史',exact:true})).toHaveCount(0);
- await files.getByRole('button',{name:'隐藏文件窗口',exact:true}).click();await openBackground(page);
+ await files.getByRole('button',{name:'收起SFTP 文件管理侧栏',exact:true}).click();await openBackground(page);
  await expect(hub).toContainText('0 项活动工具 · 0 项需关注工具');await hub.getByRole('button',{name:'SFTP 操作历史',exact:true}).click();
  await expect(files.getByRole('region',{name:'SFTP 操作历史',exact:true})).toBeVisible();await expect(files.getByRole('checkbox',{name:'仅看需关注历史',exact:true})).not.toBeChecked();expect(await sshCalls(page,'tool_start')).toHaveLength(0);
 });
 
-test('global return activates existing windows without remounting or losing forward drafts',async({page})=>{
+test('switching sidebar tools preserves the forwarding form, host and draft',async({page})=>{
  await seed(page);await hostTool(page,one,'端口转发');const forward=tool(page,'端口转发');await forward.getByRole('button',{name:'新增转发规则'}).click();
  const name=forward.getByRole('textbox',{name:'规则名称',exact:true});await name.fill('未保存的精确草稿');await name.evaluate(node=>(window as any).__draftNode=node);
  await chooseApplicationAction(page,'SFTP 文件管理');await expect(page.getByRole("complementary", { name: "后台", exact: true })).toHaveCount(0);
  await chooseApplicationAction(page,'端口转发');await expect(name).toHaveValue('未保存的精确草稿');expect(await name.evaluate(node=>node===(window as any).__draftNode)).toBe(true);
  await expect(forward.getByRole('combobox',{name:'SSH 主机',exact:true})).toContainText(one.name);
  await hostTool(page,two,'端口转发');await expect(forward).toContainText('未保存的规则草稿已保留');await expect(name).toHaveValue('未保存的精确草稿');await expect(forward.getByRole('combobox',{name:'SSH 主机',exact:true})).toContainText(one.name);
- await chooseApplicationAction(page,'端口转发');
- await forward.getByRole('button',{name:'隐藏转发窗口'}).click();await expect(forward).toHaveCount(0);await expect(page.getByRole('button',{name:'端口转发',exact:true})).toBeFocused();
+ await chooseApplicationAction(page,'SFTP 文件管理');await chooseApplicationAction(page,'端口转发');
+ await forward.getByRole('button',{name:'收起端口转发侧栏'}).click();await expect(forward).toHaveCount(0);await expect(page.getByRole('button',{name:'端口转发',exact:true})).toBeFocused();
  expect(await sshCalls(page,'tool_start')).toHaveLength(0);expect(await sshCalls(page,'tool_cancel')).toHaveLength(0);
 });
 
@@ -261,7 +261,7 @@ test('a modeless tool leaves main-area shortcuts available while tool controls r
  await page.keyboard.press('Control+Shift+f');
  const search=page.getByRole('textbox',{name:'搜索终端',exact:true});await expect(search).toBeFocused();
  await search.fill('main-area search');await page.keyboard.press('Escape');await expect(search).toHaveCount(0);await expect(files).toBeVisible();
- const hide=files.getByRole('button',{name:'隐藏文件窗口',exact:true});await hide.focus();await page.keyboard.press('Control+Shift+w');
+ const hide=files.getByRole('button',{name:'收起SFTP 文件管理侧栏',exact:true});await hide.focus();await page.keyboard.press('Control+Shift+w');
  await expect(hide).toBeFocused();expect(await sshCalls(page,'ssh_disconnect')).toHaveLength(0);
  await files.getByRole('combobox',{name:'目录排序',exact:true}).click();await page.keyboard.press('ArrowDown');await page.keyboard.press('Control+Shift+w');
  expect(await sshCalls(page,'ssh_disconnect')).toHaveLength(0);await expect(page.getByRole('listbox')).toBeVisible();
@@ -292,7 +292,7 @@ for(const theme of ['dark','light'])test(`authentication ignores background poin
 for(const theme of ['dark','light'])test(`global shortcuts and bounded records remain reachable at 920 by 620 in ${theme}`,async({page})=>{
  await page.setViewportSize({width:920,height:620});await page.addInitScript(theme=>localStorage.setItem('mono-theme',theme),theme);await seed(page);await openBackground(page);const hub=page.getByRole("complementary", { name: "后台", exact: true });
  await expect(page.getByRole('navigation',{name:'活动栏'}).getByRole('button',{name:'SFTP 文件管理',exact:true})).toBeVisible();const bounds=await hub.boundingBox();expect(bounds!.x).toBeGreaterThanOrEqual(0);expect(bounds!.y).toBeGreaterThanOrEqual(0);expect(bounds!.x+bounds!.width).toBeLessThanOrEqual(921);expect(bounds!.y+bounds!.height).toBeLessThanOrEqual(621);
- await page.getByRole('navigation',{name:'活动栏'}).getByRole('button',{name:'Linux 主机监控',exact:true}).focus();await page.keyboard.press('Enter');await expect(tool(page,'Linux 主机监控')).toBeVisible();await expect(hub).toBeVisible();
+ await page.getByRole('navigation',{name:'活动栏'}).getByRole('button',{name:'Linux 主机监控',exact:true}).focus();await page.keyboard.press('Enter');await expect(tool(page,'Linux 主机监控')).toBeVisible();await expect(hub).toBeHidden();
 });
 
 test('summary retains precise uncertain and residual semantics without duplicate parent rows',async({page})=>{

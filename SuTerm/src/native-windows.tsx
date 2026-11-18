@@ -364,9 +364,9 @@ export class NativeWindowsOwner {
   }
   private ownerKind(kind: NativeWindowKind, descriptor: Descriptor) {
     if (kind === "help" && descriptor.sourceKey === "terminal-settings") return "terminal-settings";
-    if (kind === "auth") return ["sftp","check","monitor","forward"].includes(descriptor.authOwner ?? "") ? descriptor.authOwner : "main";
+    if (kind === "auth") return descriptor.authOwner === "check" ? "check" : "main";
     if (kind === "sftp-editor-close") return "sftp-editor";
-    if (kind.startsWith("sftp-")) return "sftp";
+    if (kind.startsWith("sftp-")) return "main";
     return mainModalKinds.includes(kind) ? "main" : null;
   }
   private syncMetadata(kind: NativeWindowKind, record: SurfaceRecord) {

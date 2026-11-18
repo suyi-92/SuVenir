@@ -126,6 +126,7 @@ pub fn run() {
                 return true;
             }
             let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+            startup::workbench_caption,
             native_windows::native_windows_owner_register,
             lifecycle::lifecycle_register,
             lifecycle::lifecycle_request,

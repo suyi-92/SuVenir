@@ -1,4 +1,4 @@
-import { NativeDialog as Dialog } from "./native-windows";
+import { ToolSidebar } from "./ToolSidebar";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Badge, Button, Notice, Progress, SelectField, Tabs } from "@mono-ui/core";
 import { hostPickerOptions, type Host } from "./hosts";
@@ -95,9 +95,6 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager,request,bl
       manager.start(selected, key);
     } catch (error) { setError(String(error)); }
   }
-  function changeOpen(value: boolean) {
-    onOpenChange(value);
-  }
   const overview = <div className="monitor-overview">
     <div className="monitor-resources">
       <Progress label="CPU 使用率" value={sample?.cpu} description={sample && sample.cpu !== null
@@ -137,8 +134,7 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager,request,bl
       <span>第 {shownProcessPage + 1} / {processPages} 页</span>
       <Button size="sm" variant="secondary" disabled={shownProcessPage + 1 >= processPages} onClick={() => setProcessPage(shownProcessPage + 1)}>下一页进程</Button></div>
   </section>;
-  return <Dialog nativeKind="monitor" ref={dialogRef} open={open} onOpenChange={changeOpen} title="Linux 主机监控" modal={false} draggable size="wide"
-    description="每台主机使用独立 SSH exec 通道，每 5 秒采样。关闭窗口后继续采样，完全退出 SuTerm 时结束。">
+  return <ToolSidebar panelId="monitor-panel" ref={dialogRef} open={open} blocked={blocked} onOpenChange={onOpenChange} title="Linux 主机监控">
     <div className="linux-monitor">
       <div className="monitor-summary">
         <div className="monitor-controls">
@@ -161,7 +157,7 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager,request,bl
       {(state.diagnostic || state.protocolError) && <details className="monitor-diagnostics"><summary>采样诊断</summary>
         {state.protocolError && <p>{state.protocolError}</p>}<pre className="ui-scroll-area" role="region" aria-label="采样诊断输出" tabIndex={0}>{state.diagnostic}</pre></details>}
     </div>
-  </Dialog>;
+  </ToolSidebar>;
 }
 
 function useMonitorHistoryView({open,host,manager}:{open:boolean;host:Host|null|undefined;manager:LinuxMonitorManager}) {

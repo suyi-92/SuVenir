@@ -7,7 +7,7 @@ for(const theme of ['light','dark'])for(const width of [920,1280])test(`the fixe
  await page.setViewportSize({width,height:width===920?620:880});await installSshMock(page);await page.goto('/');
  await page.evaluate(({host,theme})=>{localStorage.setItem('suterm.hosts.v1',JSON.stringify([host]));localStorage.setItem('mono-theme',theme);},{host,theme});
  await page.reload();await chooseApplicationAction(page,'SFTP 文件管理');
- const dialog=page.getByRole('dialog',{name:'SFTP 文件管理',exact:true}),trigger=dialog.getByRole('combobox',{name:'文件主机',exact:true});
+ const dialog=page.getByRole('complementary',{name:'SFTP 文件管理',exact:true}),trigger=dialog.getByRole('combobox',{name:'文件主机',exact:true});
  await trigger.click();const option=page.getByRole('option',{name,exact:true});await expect(option).toHaveAccessibleName(name);expect(await option.textContent()).toBe(name);
  const candidate=await option.evaluate(element=>{
   const text=element.querySelector('.ui-select-item-text')!,range=document.createRange();range.selectNodeContents(text);
@@ -22,7 +22,7 @@ for(const theme of ['light','dark'])for(const width of [920,1280])test(`the fixe
    contained:ink.top>=control.top&&ink.bottom<=control.bottom,arrowVisible:arrow.left>=box.right-1&&arrow.right<=control.right,overflow:element.scrollWidth-element.clientWidth};
  });
  expect(layout).toMatchObject({lines:1,ellipsis:'ellipsis',clipped:true,contained:true,arrowVisible:true});expect(layout.overflow).toBeLessThanOrEqual(1);
- const bodyOverflow=await dialog.evaluate(element=>{const body=element.querySelector('.ui-dialog-body')!;return body.scrollWidth-body.clientWidth;});
+ const bodyOverflow=await dialog.evaluate(element=>{const body=element.querySelector('.tool-sidebar-body')!;return body.scrollWidth-body.clientWidth;});
  await dialog.screenshot({path:`.local/select-sftp-resume/fixed-host-${theme}-${width}.png`,animations:'disabled'});
  expect(bodyOverflow).toBeLessThanOrEqual(1);
  expect(await sshCalls(page,'tool_start')).toHaveLength(0);expect(await sshCalls(page,'ssh_connect')).toHaveLength(0);
