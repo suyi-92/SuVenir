@@ -145,7 +145,7 @@ input {
 .workspace-topbar {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   height: 42px;
   flex-shrink: 0;
   min-width: 0;
@@ -153,18 +153,52 @@ input {
   border-bottom: 1px solid var(--app-border);
   background: var(--app-sidebar);
 }
+.workspace-navigation {
+  display: flex;
+  flex: 1;
+  align-self: stretch;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
 .workspace-terminal-actions,
-.workspace-topbar-actions {
+.workspace-topbar-actions,
+.workspace-preference-actions {
   display: flex;
   align-items: center;
   flex-shrink: 0;
   gap: 3px;
-}
-.workspace-topbar-actions {
-  position: relative;
-  z-index: calc(var(--ui-layer-dialog) + 2);
   padding-left: 8px;
   border-left: 1px solid var(--app-border);
+}
+.workspace-topbar-actions,
+.workspace-preference-actions {
+  position: relative;
+  z-index: calc(var(--ui-layer-dialog) + 2);
+}
+.workspace-tool-status {
+  margin-inline-start: 6px;
+  color: var(--app-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+@media (max-width: 1000px) {
+  .workspace-topbar {
+    gap: 5px;
+    padding-inline: 8px;
+  }
+  .workspace-terminal-actions,
+  .workspace-topbar-actions,
+  .workspace-preference-actions {
+    gap: 2px;
+    padding-left: 5px;
+  }
+  .workspace-action-label {
+    display: none;
+  }
+  .workspace-tool-status {
+    margin-inline-start: 0;
+  }
 }
 .workspace-main {
   display: flex;

@@ -1,7 +1,7 @@
 .connection-browser {
   display: flex;
   flex-direction: column;
-  width: 300px;
+  width: clamp(242px, 20vw, 272px);
   min-width: 0;
   min-height: 0;
   flex-shrink: 0;
@@ -17,7 +17,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 12px 4px;
+  padding: 4px 8px 2px;
 }
 
 .connection-browser-heading h1 {
@@ -38,14 +38,14 @@
 .connection-browser-filters {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 0 12px 8px;
+  gap: 2px;
+  padding: 0 8px 5px;
 }
 
 .connection-browser-search {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
 }
 
 .connection-browser .host-search {
@@ -92,66 +92,21 @@
 .connection-browser-list {
   flex: 1;
   min-height: 0;
-  padding: 0 10px 10px;
+  padding: 0 8px 4px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
-.connection-host {
-  position: relative;
-  margin-bottom: 8px;
+.connection-host-list {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-.connection-browser .host-card {
-  min-height: 0;
-  padding: 12px;
-  border-radius: 7px;
-}
-
-.connection-browser .host-card-heading {
-  justify-content: flex-end;
-  min-height: 22px;
-}
-
-.connection-browser .host-card-icon {
-  display: none;
-}
-
-.connection-host-source {
-  position: absolute;
-  top: 17px;
-  left: 13px;
-  max-width: 100px;
-  overflow: hidden;
-  color: var(--app-muted);
-  font-size: 11px;
-  line-height: 16px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.connection-browser .host-card-copy {
-  margin-top: 5px;
-}
-
-.connection-browser .host-card-copy h2 {
-  font-size: 14px;
-  line-height: 22px;
-}
-
-.connection-browser .host-card-address {
-  margin-top: 2px;
-  font-size: 11px;
-  line-height: 18px;
-}
-
-.connection-browser .host-card-note {
-  margin-top: 3px;
-  font-size: 12px;
-  line-height: 18px;
-}
-
-.connection-browser .host-card-actions {
-  padding-top: 10px;
+.connection-host-list > li {
+  min-width: 0;
 }
 
 .connection-config {
@@ -164,7 +119,7 @@
 }
 
 .connection-config summary {
-  padding: 10px 14px;
+  padding: 6px 10px;
   cursor: pointer;
 }
 
@@ -174,7 +129,7 @@
 }
 
 .connection-config > div {
-  padding: 0 14px 12px;
+  padding: 0 10px 8px;
 }
 
 .connection-config p {
@@ -188,7 +143,7 @@
   flex-shrink: 0;
   align-items: center;
   margin: 0;
-  padding: 10px 14px;
+  padding: 7px 10px;
   border-top: 1px solid var(--app-border);
   color: var(--app-muted);
   font-size: 11px;
@@ -201,7 +156,15 @@
 }
 
 @media (max-width: 1000px) {
-  .connection-browser {
-    width: 280px;
+  .connection-host-list {
+    gap: 2px;
+  }
+
+  .connection-config summary {
+    padding-block: 5px;
+  }
+
+  .connection-browser .hosts-page-footer {
+    padding-block: 6px;
   }
 }

@@ -55,6 +55,7 @@ export function useShellCommandsView({ target, repository, history, integration,
   const [fullCommandCapture, setFullCommandCapture] = useState(false);
   useEffect(() => { setValues({}); setSecretSerial(value => value + 1); setClearHistory(false); setShell(target?.shell ?? "bash"); }, [target?.channelId, target?.attempt, target?.shell, selectedId]);
   const selected = saved.commands.find(command => command.id === selectedId);
+  const visibleCommands = tab === "commands" ? searchCommands(saved.commands, query, group) : [];
   const applicable = !target || !selected || commandApplies(selected, target);
   let preview = "", preparationError = "";
   try { if (selected) preview = prepareCommand(selected, values, shell).redactedText; }
@@ -106,13 +107,17 @@ export function useShellCommandsView({ target, repository, history, integration,
     {message && <Notice tone="warning">{message}</Notice>}
     {tab === "commands" && <>
       {saved.message && <Notice tone="warning">{saved.message}{saved.raw !== null && <NativeDownload text={saved.raw} fileName="suterm-commands-original.json" label="导出仓库原文" />}</Notice>}
-      <div className="shell-command-toolbar">
-        <TextField label="搜索命令" value={query} onChange={event => setQuery(event.target.value)} />
-        <SelectField label="命令分组" value={group} onValueChange={setGroup} options={[{ value: "", label: "全部分组" }, ...[...new Set(saved.commands.map(command => command.group).filter(Boolean))].map(value => ({ value, label: value }))]} />
-        <Button size="sm" disabled={busy || saved.status !== "ready"} onClick={() => edit()}>新建命令</Button>
-        <Button size="sm" variant="secondary" disabled={busy || !!draft} onClick={() => repository.reload()}>重新读取</Button>
-        <Button size="sm" variant="ghost" disabled={busy} onClick={() => setShowImport(value => !value)}>导入</Button>
-        <NativeDownload text={exportCommands(saved.commands)} fileName="suterm-commands.json" label="导出命令" />
+      <div className="shell-command-library-bar">
+        <div className="shell-command-filters">
+          <TextField label="搜索命令" value={query} onChange={event => setQuery(event.target.value)} />
+          <SelectField label="命令分组" value={group} onValueChange={setGroup} options={[{ value: "", label: "全部分组" }, ...[...new Set(saved.commands.map(command => command.group).filter(Boolean))].map(value => ({ value, label: value }))]} />
+        </div>
+        <div className="shell-command-toolbar" role="group" aria-label="命令仓库操作">
+          <Button size="sm" disabled={busy || saved.status !== "ready"} onClick={() => edit()}>新建命令</Button>
+          <Button size="sm" variant="secondary" disabled={busy || !!draft} onClick={() => repository.reload()}>重新读取</Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => setShowImport(value => !value)}>导入</Button>
+          <NativeDownload text={exportCommands(saved.commands)} fileName="suterm-commands.json" label="导出命令" />
+        </div>
       </div>
       {showImport && <section aria-label="导入命令">
         <TextArea label="粘贴版本化命令 JSON" value={importRaw} maxLength={8 * 1024 * 1024} rows={6} onChange={event => setImportRaw(event.target.value)} />
@@ -150,29 +155,34 @@ export function useShellCommandsView({ target, repository, history, integration,
         <div className="shell-command-toolbar"><Button type="button" size="sm" variant="secondary" disabled={draft.parameters.length >= 64} onClick={() => setDraft({ ...draft, parameters: [...draft.parameters, { name: `arg${draft.parameters.length + 1}`, label: "参数", kind: "text", required: true }] })}>添加参数</Button>
           <Button type="submit" disabled={busy}>保存命令</Button><Button type="button" variant="secondary" disabled={busy} onClick={() => setDraft(null)}>取消编辑</Button></div>
       </form>}
-      <div className="shell-command-list" aria-label="已保存命令">
-        {searchCommands(saved.commands, query, group).map(command => <section key={command.id} className="shell-command-item">
-          <div className="shell-command-toolbar"><Button size="sm" variant={selectedId === command.id ? "secondary" : "ghost"} onClick={() => setSelectedId(command.id)}>{command.name}</Button>{command.pinned && <Badge>置顶</Badge>}{command.group && <span>{command.group}</span>}{target && !commandApplies(command, target) && <Badge>范围外</Badge>}</div>
-          {command.description && <p>{command.description}</p>}<pre>{command.template}</pre>
-          <div className="shell-command-toolbar"><Button size="sm" variant="ghost" disabled={busy || saved.status !== "ready"} onClick={() => edit(command)}>编辑</Button>
-            <Button size="sm" variant="ghost" disabled={busy || !!draft || saved.status !== "ready"} onClick={() => void run(() => commit(saved.commands.map(item => item.id === command.id ? { ...item, pinned: !item.pinned } : item), saved.raw))}>{command.pinned ? "取消置顶" : "置顶"}</Button>
-            <Button size="sm" variant="ghost" disabled={busy || !!draft || saved.status !== "ready"} onClick={() => void run(async () => { await commit(saved.commands.filter(item => item.id !== command.id), saved.raw); if (selectedId === command.id) setSelectedId(""); })}>删除</Button></div>
-        </section>)}
+      <div className="shell-command-workspace">
+        <div className="shell-command-list" aria-label="已保存命令">
+          {visibleCommands.length === 0 && <p className="shell-command-empty" role="status">没有匹配的命令。</p>}
+          {visibleCommands.map(command => <section key={command.id} className="shell-command-item" data-selected={selectedId === command.id}>
+            <div className="shell-command-toolbar shell-command-item-heading"><Button size="sm" variant={selectedId === command.id ? "secondary" : "ghost"} aria-pressed={selectedId === command.id} onClick={() => setSelectedId(command.id)}><span className="shell-command-title">{command.name}</span></Button>{command.pinned && <Badge>置顶</Badge>}{command.group && <span>{command.group}</span>}{target && !commandApplies(command, target) && <Badge>范围外</Badge>}</div>
+            {command.description && <p>{command.description}</p>}<pre className="shell-command-summary">{command.template}</pre>
+            <div className="shell-command-toolbar"><Button size="sm" variant="ghost" disabled={busy || saved.status !== "ready"} onClick={() => edit(command)}>编辑</Button>
+              <Button size="sm" variant="ghost" disabled={busy || !!draft || saved.status !== "ready"} onClick={() => void run(() => commit(saved.commands.map(item => item.id === command.id ? { ...item, pinned: !item.pinned } : item), saved.raw))}>{command.pinned ? "取消置顶" : "置顶"}</Button>
+              <Button size="sm" variant="ghost" disabled={busy || !!draft || saved.status !== "ready"} onClick={() => void run(async () => { await commit(saved.commands.filter(item => item.id !== command.id), saved.raw); if (selectedId === command.id) setSelectedId(""); })}>删除</Button></div>
+          </section>)}
+        </div>
+        {selected ? <section className="shell-command-send" aria-label="参数与命令预览">
+          <h3>{selected.name}</h3>
+          {selected.description && <p>{selected.description}</p>}
+          <SelectField label="目标 Shell" value={shell} onValueChange={value => { setShell(value as ShellKind); setValues({}); setSecretSerial(serial => serial + 1); }} options={shellKinds.map(value => ({ value, label: shellNames[value] }))} />
+          {selected.parameters.map(parameter => parameter.kind === "choice" ? <SelectField key={parameter.name} label={parameter.label} value={values[parameter.name] ?? parameter.defaultValue ?? ""} onValueChange={value => setValues(current => ({ ...current, [parameter.name]: value }))}
+            options={[{ value: "", label: "请选择", disabled: true }, ...parameter.choices!.map(value => ({ value, label: value }))]} />
+            : parameter.kind === "secret" ? <NativeSecretField key={parameter.name} label={parameter.label} name={`${target?.channelId}-${target?.attempt}-${selected.id}-${secretSerial}-${parameter.name}`} disabled={busy} onValueChange={value => setValues(current => ({ ...current, [parameter.name]: value }))} />
+              : <TextField key={parameter.name} label={parameter.label} value={values[parameter.name] ?? parameter.defaultValue ?? ""} maxLength={16_384} onChange={event => setValues(current => ({ ...current, [parameter.name]: event.target.value }))} />)}
+          <Checkbox label={`发送至 ${broadcastLabel}（${broadcastTargets.length} 个目标）`} checked={toBroadcast} disabled={!broadcastTargets.length}
+            onCheckedChange={value => setToBroadcast(value === true)} />
+          {broadcastPreviews.map(item => <div key={item.label}><strong>{item.label}</strong><pre>{item.text}</pre></div>)}
+          {preparationError ? <Notice tone="warning">{preparationError}</Notice> : <pre aria-label="脱敏命令预览">{preview}</pre>}
+          {!applicable && <Notice tone="warning">当前主机在此命令的适用范围之外。</Notice>}
+          <div className="shell-command-toolbar"><Button key={`fill-${sendIdentity}`} disabled={!canSend} onClick={() => void run(() => send(false))}>填入终端</Button><Button key={`execute-${sendIdentity}`} variant="secondary" disabled={!canSend} onClick={() => void run(() => send(true))}>执行命令</Button></div>
+          {selected.parameters.some(parameter => parameter.kind === "secret") && <p>Secret 仅临时驻留，应用命令历史使用占位符。远端回显、录制输出与 Shell 自身历史可能包含原值。</p>}
+        </section> : visibleCommands.length > 0 && <p className="shell-command-empty">选择命令以查看参数和预览。</p>}
       </div>
-      {selected && <section className="shell-command-send" aria-label="参数与命令预览">
-        <h3>{selected.name}</h3>
-        <Checkbox label={`发送至 ${broadcastLabel}（${broadcastTargets.length} 个目标）`} checked={toBroadcast} disabled={!broadcastTargets.length}
-          onCheckedChange={value => setToBroadcast(value === true)} /><SelectField label="目标 Shell" value={shell} onValueChange={value => { setShell(value as ShellKind); setValues({}); setSecretSerial(serial => serial + 1); }} options={shellKinds.map(value => ({ value, label: shellNames[value] }))} />
-        {selected.parameters.map(parameter => parameter.kind === "choice" ? <SelectField key={parameter.name} label={parameter.label} value={values[parameter.name] ?? parameter.defaultValue ?? ""} onValueChange={value => setValues(current => ({ ...current, [parameter.name]: value }))}
-          options={[{ value: "", label: "请选择", disabled: true }, ...parameter.choices!.map(value => ({ value, label: value }))]} />
-          : parameter.kind === "secret" ? <NativeSecretField key={parameter.name} label={parameter.label} name={`${target?.channelId}-${target?.attempt}-${selected.id}-${secretSerial}-${parameter.name}`} disabled={busy} onValueChange={value => setValues(current => ({ ...current, [parameter.name]: value }))} />
-            : <TextField key={parameter.name} label={parameter.label} value={values[parameter.name] ?? parameter.defaultValue ?? ""} maxLength={16_384} onChange={event => setValues(current => ({ ...current, [parameter.name]: event.target.value }))} />)}
-        {broadcastPreviews.map(item => <div key={item.label}><strong>{item.label}</strong><pre>{item.text}</pre></div>)}
-        {preparationError ? <Notice tone="warning">{preparationError}</Notice> : <pre aria-label="脱敏命令预览">{preview}</pre>}
-        {!applicable && <Notice tone="warning">当前主机在此命令的适用范围之外。</Notice>}
-        <div className="shell-command-toolbar"><Button key={`fill-${sendIdentity}`} disabled={!canSend} onClick={() => void run(() => send(false))}>填入终端</Button><Button key={`execute-${sendIdentity}`} variant="secondary" disabled={!canSend} onClick={() => void run(() => send(true))}>执行命令</Button></div>
-        {selected.parameters.some(parameter => parameter.kind === "secret") && <p>Secret 仅临时驻留，应用命令历史使用占位符。远端回显、录制输出与 Shell 自身历史可能包含原值。</p>}
-      </section>}
     </>}
     {tab === "history" && <>
       {!target && <Notice tone="warning">请选择终端连接后查看对应执行历史。</Notice>}

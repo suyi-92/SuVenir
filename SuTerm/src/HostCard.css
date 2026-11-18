@@ -2,10 +2,10 @@
   display: flex;
   flex-direction: column;
   min-width: 0;
-  min-height: 238px;
-  padding: 22px;
+  min-height: 176px;
+  padding: 14px 16px;
   border: 1px solid var(--app-border, var(--ui-border));
-  border-radius: 12px;
+  border-radius: 10px;
   background: var(--app-panel, var(--ui-surface));
   color: var(--app-text, var(--ui-text));
 }
@@ -19,20 +19,23 @@
 }
 
 .host-card-heading {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas:
+    "icon status"
+    "name name";
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
 }
 
 .host-card-icon {
   display: grid;
-  flex-shrink: 0;
-  width: 36px;
-  height: 36px;
+  grid-area: icon;
+  width: 32px;
+  height: 32px;
   place-items: center;
   border: 1px solid var(--app-border, var(--ui-border));
-  border-radius: 9px;
+  border-radius: 7px;
   background: var(--app-soft, var(--ui-subtle));
   color: var(--app-muted, var(--ui-secondary));
 }
@@ -41,40 +44,42 @@
   color: var(--app-accent, var(--ui-accent));
 }
 
-.host-card-copy {
-  min-width: 0;
-  margin-top: 15px;
+.host-card-status {
+  grid-area: status;
+  justify-self: end;
+  flex-shrink: 0;
 }
 
-.host-card-copy h2 {
+.host-card-heading h2 {
+  grid-area: name;
+  min-width: 0;
   overflow: hidden;
   margin: 0;
   color: var(--app-text, var(--ui-text));
-  font-size: 18px;
-  font-weight: 550;
-  line-height: 25px;
-  letter-spacing: -0.2px;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 23px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .host-card-address {
   overflow: hidden;
-  margin: 5px 0 0;
+  margin: 3px 0 0;
   color: var(--app-muted, var(--ui-secondary));
   font-family: var(--ui-mono);
   font-size: 12px;
-  line-height: 20px;
+  line-height: 18px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .host-card-note {
   overflow: hidden;
-  margin: 8px 0 0;
+  margin: 4px 0 0;
   color: var(--app-muted, var(--ui-secondary));
   font-size: 13px;
-  line-height: 20px;
+  line-height: 18px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -83,8 +88,79 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: 6px;
   margin-top: auto;
-  padding-top: 20px;
+  padding-top: 12px;
 }
-.host-tool-actions { display:flex; align-items:center; gap:6px; }
+
+.host-card-buttons,
+.host-tool-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.host-card-buttons {
+  flex: 1;
+  justify-content: space-between;
+}
+
+.host-card-compact {
+  min-height: 0;
+  padding: 3px 7px;
+  border-radius: 7px;
+}
+
+.host-card-compact[aria-current="true"] {
+  border-color: var(--app-accent);
+  background: var(--app-selected);
+}
+
+.host-card-compact .host-card-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.host-card-compact .host-card-heading h2 {
+  font-size: 14px;
+  line-height: 18px;
+}
+
+.host-card-compact .host-card-address,
+.host-card-compact .host-card-note,
+.host-card-source {
+  margin: 0;
+  color: var(--app-muted);
+  font-size: 11px;
+  line-height: 15px;
+}
+
+.host-card-source {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.host-card-compact .host-card-actions {
+  padding-top: 0;
+}
+
+.host-card-compact .host-card-buttons,
+.host-card-compact .host-tool-actions {
+  flex: none;
+  gap: 1px;
+}
+
+@media (max-width: 1000px) {
+  .host-card-compact {
+    padding-block: 2px;
+  }
+}
+
+@media (forced-colors: active) {
+  .host-card-compact[aria-current="true"] {
+    border-color: Highlight;
+  }
+}

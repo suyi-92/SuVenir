@@ -10,11 +10,11 @@ import {
   TabBar,
 } from "@mono-ui/core";
 import { HostCard } from "./HostCard";
+import type { OpenHostTool } from "./HostToolMenu";
 import type { Host } from "./hosts";
 import { isDesktop, type SshEnvironment } from "./ssh";
 import "./ConnectionPanel.css";
 import "./scrollbars.css";
-import type {OpenHostTool} from './HostToolMenu';
 
 interface ConnectionPanelProps {
   open: boolean;
@@ -22,6 +22,7 @@ interface ConnectionPanelProps {
   visibleHosts: readonly Host[];
   savedIds: ReadonlySet<string>;
   openedHostIds: ReadonlySet<string>;
+  currentHostId: string;
   search: string;
   onSearchChange: (value: string) => void;
   searchRef?: Ref<HTMLDivElement>;
@@ -40,7 +41,7 @@ interface ConnectionPanelProps {
   onConnect: (host: Host) => void;
   onEdit: (host: Host) => void;
   onCreate: () => void;
-  onOpenTool:OpenHostTool;
+  onOpenTool: OpenHostTool;
 }
 
 export function ConnectionPanel({
@@ -49,6 +50,7 @@ export function ConnectionPanel({
   visibleHosts,
   savedIds,
   openedHostIds,
+  currentHostId,
   search,
   onSearchChange,
   searchRef,
@@ -149,22 +151,24 @@ export function ConnectionPanel({
         匹配 {visibleHosts.length} 台主机，共 {hosts.length} 台
       </div>
       <div className="connection-browser-list ui-scroll-area">
-        {visibleHosts.map(host => (
-          <div className="connection-host" key={host.id}>
-            <HostCard
-              host={host}
-              discovered={!savedIds.has(host.id)}
-              opened={openedHostIds.has(host.id)}
-              onConnect={() => onConnect(host)}
-              onEdit={() => onEdit(host)}
-              onOpenTool={onOpenTool}
-            />
-            <span className="connection-host-source">
-              {savedIds.has(host.id) ? "本机保存" : "来自 config"}
-            </span>
-          </div>
-        ))}
-        {!visibleHosts.length && (
+        {visibleHosts.length ? (
+          <ul className="connection-host-list" aria-label="主机列表">
+            {visibleHosts.map(host => (
+              <li key={host.id}>
+                <HostCard
+                  compact
+                  host={host}
+                  current={host.id === currentHostId}
+                  discovered={!savedIds.has(host.id)}
+                  opened={openedHostIds.has(host.id)}
+                  onConnect={() => onConnect(host)}
+                  onEdit={() => onEdit(host)}
+                  onOpenTool={onOpenTool}
+                />
+              </li>
+            ))}
+          </ul>
+        ) : (
           <EmptyState
             title={hosts.length ? "没有匹配的主机" : "添加第一台主机"}
             description={hosts.length ? "试试其他关键词或分组。" : "保存连接配置后即可打开终端。"}

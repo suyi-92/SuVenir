@@ -198,6 +198,10 @@ function Workbench() {
   const delegatedSftpAuthentication=nativeWindows.desktop&&authenticationHead?.job.owner==='sftp';
   const monitorStates=useSyncExternalStore(monitorManager.subscribe,monitorManager.getAllSnapshot);
   const records=toolRecords(allToolJobs,sftpConnections,forwardAttempts,monitorStates);
+  const activeToolCount = records.filter(record => record.active).length;
+  const attentionToolCount = records.filter(record => record.attention).length;
+  const toolStatus = delegatedSftpAuthentication ? "待认证"
+    : activeToolCount || attentionToolCount ? `${activeToolCount}/${attentionToolCount}` : "";
   const [hubOpen,setHubOpen]=useState(false),[hubError,setHubError]=useState('');
   const hubTrigger=useRef<HTMLButtonElement>(null),hubDialog=useRef<DialogHandle>(null),requestSerial=useRef(0);
   const bindHub=useCallback((handle:DialogHandle|null)=>{hubDialog.current=handle;if(handle)handle.activate({returnFocus:hubTrigger.current,fallbackFocus:hubTrigger.current});},[]);
@@ -1453,29 +1457,37 @@ function Workbench() {
         跳到工作区
       </a>
       <header className="workspace-topbar">
-        <IconButton
-          ref={connectionsTrigger}
-          icon="layout"
-          label={active ? (connectionsOpen ? "收起连接面板" : "展开连接面板") : "主机首页"}
-          aria-controls={active ? "connection-panel" : "host-home"}
-          aria-expanded={active ? connectionsOpen : undefined}
-          size="sm"
-          onClick={active ? toggleConnections : chooseHost}
-        />
-        <WorkspaceTabs
-          tabs={workspaceTabs}
-          activeTabId={workspace.activeTabId}
-          buttons={tabButtons}
-          onSelect={selectSession}
-          onClose={closeTab}
-          draggedTabId={paneDocking.draggedTabId}
-          onDragStart={paneDocking.startTab}
-          onReorder={reorderTab}
-          onFocusTab={focusTabControl}
-          newSessionAction={
-            <IconButton icon="plus" label="选择主机打开 SSH 会话" size="sm" onClick={() => runTerminalAction("new-session", null)} />
-          }
-        />
+        <div className="workspace-navigation" role="group" aria-label="主机与会话">
+          <IconButton
+            ref={connectionsTrigger}
+            icon="layout"
+            label={active ? (connectionsOpen ? "收起连接面板" : "展开连接面板") : "主机首页"}
+            aria-controls={active ? "connection-panel" : "host-home"}
+            aria-expanded={active ? connectionsOpen : undefined}
+            size="sm"
+            onClick={active ? toggleConnections : chooseHost}
+          />
+          <WorkspaceTabs
+            tabs={workspaceTabs}
+            activeTabId={workspace.activeTabId}
+            buttons={tabButtons}
+            onSelect={selectSession}
+            onClose={closeTab}
+            draggedTabId={paneDocking.draggedTabId}
+            onDragStart={paneDocking.startTab}
+            onReorder={reorderTab}
+            onFocusTab={focusTabControl}
+            newSessionAction={
+              <IconButton
+                icon="plus"
+                label="选择主机打开 SSH 会话"
+                size="sm"
+                aria-keyshortcuts="Control+Shift+T"
+                onClick={() => runTerminalAction("new-session", null)}
+              />
+            }
+          />
+        </div>
         <div className="workspace-terminal-actions" role="group" aria-label="当前终端操作">
           <Tooltip content="命令片段" side="bottom" disabled={commandsOpen}>
             <IconButton
@@ -1567,10 +1579,43 @@ function Workbench() {
             ]}
           />
         </div>
-        <div className="workspace-topbar-actions">
-          <Button size="sm" onClick={() => setRecoveryOpen(true)} disabled={modalToolBlocked}>终端恢复</Button>
-          <Tooltip content={delegatedSftpAuthentication?'SFTP 等待认证 · 打开独立认证窗口':`工具与后台 · ${records.filter(record=>record.active).length} 项活动工具 · ${records.filter(record=>record.attention).length} 项需关注工具`} side="bottom"><Button ref={hubTrigger} size="sm" icon="folder" disabled={modalToolBlocked&&!delegatedSftpAuthentication} aria-label="工具与后台" aria-describedby="tool-background-description" aria-expanded={hubOpen} onClick={()=>{setHubError('');if(delegatedSftpAuthentication){void nativeWindows.show('auth');return;}if(hubOpen)hubDialog.current?.activate({returnFocus:hubTrigger.current,fallbackFocus:hubTrigger.current});else setHubOpen(true);}}>工具与后台{delegatedSftpAuthentication?' · 待认证':records.some(record=>record.active||record.attention)?` · ${records.filter(record=>record.active).length}/${records.filter(record=>record.attention).length}`:''}</Button></Tooltip>
-          <span id="tool-background-description" className="tool-workflow-description">{records.filter(record=>record.active).length} 项活动工具，{records.filter(record=>record.attention).length} 项需关注工具。{delegatedSftpAuthentication?'SFTP 正在独立认证窗口等待响应；此入口找回该认证窗口。':modalToolBlocked?'请先完成工具认证或文件确认。':''}</span>
+        <div className="workspace-topbar-actions" role="group" aria-label="应用工具">
+          <Tooltip content="终端恢复" side="bottom">
+            <Button size="sm" icon="clock" aria-label="终端恢复" onClick={() => setRecoveryOpen(true)} disabled={modalToolBlocked}>
+              <span className="workspace-action-label">终端恢复</span>
+            </Button>
+          </Tooltip>
+          <Tooltip content={delegatedSftpAuthentication ? "SFTP 等待认证 · 打开独立认证窗口"
+            : `工具与后台 · ${activeToolCount} 项活动工具 · ${attentionToolCount} 项需关注工具`} side="bottom">
+            <Button
+              ref={hubTrigger}
+              size="sm"
+              icon="folder"
+              disabled={modalToolBlocked && !delegatedSftpAuthentication}
+              aria-label="工具与后台"
+              aria-describedby="tool-background-description"
+              aria-expanded={hubOpen}
+              onClick={() => {
+                setHubError("");
+                if (delegatedSftpAuthentication) {
+                  void nativeWindows.show("auth");
+                  return;
+                }
+                if (hubOpen) hubDialog.current?.activate({ returnFocus: hubTrigger.current, fallbackFocus: hubTrigger.current });
+                else setHubOpen(true);
+              }}
+            >
+              <span className="workspace-action-label">工具与后台</span>
+              {toolStatus && <span className="workspace-tool-status" aria-hidden="true">{toolStatus}</span>}
+            </Button>
+          </Tooltip>
+          <span id="tool-background-description" className="tool-workflow-description">
+            {activeToolCount} 项活动工具，{attentionToolCount} 项需关注工具。
+            {delegatedSftpAuthentication ? "SFTP 正在独立认证窗口等待响应；此入口找回该认证窗口。"
+              : modalToolBlocked ? "请先完成工具认证或文件确认。" : ""}
+          </span>
+        </div>
+        <div className="workspace-preference-actions" role="group" aria-label="外观与设置">
           <Tooltip content={theme === "dark" ? "切换浅色模式" : "切换深色模式"} side="bottom">
             <IconButton icon={theme === "dark" ? "sun" : "moon"} label={theme === "dark" ? "切换浅色模式" : "切换深色模式"}
               size="sm" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} />
@@ -1594,6 +1639,7 @@ function Workbench() {
           visibleHosts={visibleHosts}
           savedIds={savedIds}
           openedHostIds={new Set(sessions.map(session => session.host.id))}
+          currentHostId={active.host.id}
           search={search}
           onSearchChange={setSearch}
           searchRef={hostSearch}

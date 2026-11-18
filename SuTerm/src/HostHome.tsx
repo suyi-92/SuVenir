@@ -1,9 +1,9 @@
 import type { Ref } from "react";
 import { ActionButton, EmptyState, SearchField, SelectField } from "@mono-ui/core";
 import { HostCard } from "./HostCard";
+import type { OpenHostTool } from "./HostToolMenu";
 import type { Host } from "./hosts";
 import "./HostHome.css";
-import type {OpenHostTool} from './HostToolMenu';
 
 interface HostHomeProps {
   hosts: readonly Host[];
@@ -18,7 +18,7 @@ interface HostHomeProps {
   onConnect: (host: Host) => void;
   onEdit: (host: Host) => void;
   onCreate: () => void;
-  onOpenTool:OpenHostTool;
+  onOpenTool: OpenHostTool;
 }
 
 export function HostHome({
@@ -49,19 +49,15 @@ export function HostHome({
             {filtering ? `${visibleHosts.length} / ${hosts.length}` : hosts.length}
           </span>
         </div>
-        <ActionButton action="create" size="sm" label="新建连接" onClick={onCreate} />
-      </header>
-
-      <div className="host-home-filters">
-        <div className="host-home-search" ref={searchRef}>
-          <SearchField
-            label="搜索主机"
-            placeholder="名称、地址、用户名或备注"
-            value={search}
-            onValueChange={onSearchChange}
-          />
-        </div>
-        <div className="host-home-group">
+        <div className="host-home-filters">
+          <div className="host-home-search" ref={searchRef}>
+            <SearchField
+              label="搜索主机"
+              placeholder="名称、地址、用户名或备注"
+              value={search}
+              onValueChange={onSearchChange}
+            />
+          </div>
           <SelectField
             label="主机分组"
             hideLabel
@@ -73,8 +69,9 @@ export function HostHome({
               ...(missingGroup ? [{ value: `group:${groupFilter}`, label: `${groupFilter}（已不存在）`, disabled: true }] : []),
             ]}
           />
+          <ActionButton action="create" label="新建连接" onClick={onCreate} />
         </div>
-      </div>
+      </header>
 
       <div className="host-home-results" role="status" aria-label="匹配主机数量">
         匹配 {visibleHosts.length} 台主机，共 {hosts.length} 台

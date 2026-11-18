@@ -11,6 +11,7 @@ import "./linux-host-monitor.css";
 import "./port-forwarding.css";
 import "./tool-connection-check.css";
 import "./tool-hub.css";
+import "./shell-commands.css";
 
 export interface NativeWindowSession { ownerEpoch: number; clientEpoch: number; windowId: string }
 export interface NativeWindowView {
