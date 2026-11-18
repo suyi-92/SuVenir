@@ -122,11 +122,15 @@ struct SshSession {
     writer: Mutex<Option<Box<dyn Write + Send>>>,
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
+    #[cfg(windows)]
+    shared: Option<Arc<crate::ssh_shared::SharedChannel>>,
     cancelled: AtomicBool,
     output: Mutex<OutputWindow>,
+    emission: Mutex<()>,
     output_ready: Condvar,
 }
 
+#[cfg(not(windows))]
 struct RunningSession {
     child: Option<Box<dyn Child + Send + Sync>>,
     session: Arc<SshSession>,
@@ -134,6 +138,7 @@ struct RunningSession {
     launch: LaunchReservation,
 }
 
+#[cfg(not(windows))]
 impl RunningSession {
     fn close_output(&mut self) {
         self.session.drain_output();
@@ -144,6 +149,7 @@ impl RunningSession {
     }
 }
 
+#[cfg(not(windows))]
 impl Drop for RunningSession {
     fn drop(&mut self) {
         // This guard also owns cleanup if a watcher thread cannot be created
@@ -189,6 +195,15 @@ impl OutputWindow {
 }
 
 impl SshSession {
+    fn write_local_command_input(&self, data: &[u8]) -> Result<(), String> {
+        let writer = self.writer.lock().map_err(|_| "SSH 输入状态不可用".to_owned())?;
+        if self.cancelled.load(Ordering::Acquire) || writer.is_none() { return Err("SSH 会话已关闭".into()); }
+        #[cfg(windows)]
+        if let Some(shared) = &self.shared { return shared.local_command_input(data); }
+        let _ = data;
+        Ok(())
+    }
+
     fn write_input(&self, data: &[u8]) -> Result<(), String> {
         let mut writer = self
             .writer
@@ -383,9 +398,19 @@ impl SshSessions {
 #[derive(Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum SshEvent {
+    Transport {
+        #[serde(rename = "transportId")] transport_id: String,
+        epoch: String,
+        #[serde(rename = "channelId")] channel_id: u32,
+        pid: u32,
+        backend: &'static str,
+        #[serde(rename = "securityContext")] security_context: String,
+        #[serde(rename = "effectiveConfig")] effective_config: std::collections::BTreeMap<String, Vec<String>>,
+    },
     Data {
         data: Vec<u8>,
         sequence: u64,
+        origin: &'static str,
     },
     Status {
         status: String,
@@ -624,9 +649,13 @@ pub(crate) fn check_config_revision(expected: Option<&str>) -> Result<(), String
     Ok(())
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SshHost {
+    #[serde(default)]
+    pub(crate) id: Option<String>,
+    #[serde(default)]
+    pub(crate) connection_generation: Option<String>,
     pub(crate) address: String,
     pub(crate) port: u16,
     pub(crate) user: String,
@@ -890,6 +919,7 @@ pub async fn ssh_connect(
     common_key_path: Option<String>,
     managed_session: Option<crate::session_recovery::ManagedSession>,
     expected_config_revision: Option<String>,
+    expected_security_context: Option<String>,
     cols: u16,
     rows: u16,
     on_event: Channel<SshEvent>,
@@ -909,6 +939,7 @@ pub async fn ssh_connect(
             common_key_path,
             managed_session,
             expected_config_revision,
+            expected_security_context,
             cols,
             rows,
             on_event,
@@ -918,6 +949,7 @@ pub async fn ssh_connect(
     .map_err(|error| format!("SSH 启动任务失败：{error}"))?
 }
 
+#[cfg(not(windows))]
 fn start_session(
     sessions: SshSessions,
     generation: u64,
@@ -926,6 +958,7 @@ fn start_session(
     common_key_path: Option<String>,
     managed_session: Option<crate::session_recovery::ManagedSession>,
     expected_config_revision: Option<String>,
+    _expected_security_context: Option<String>,
     cols: u16,
     rows: u16,
     on_event: Channel<SshEvent>,
@@ -980,8 +1013,11 @@ fn start_session(
         writer: Mutex::new(Some(writer)),
         master: Mutex::new(Some(pair.master)),
         killer: Mutex::new(child.clone_killer()),
+        #[cfg(windows)]
+        shared: None,
         cancelled: AtomicBool::new(false),
         output: Mutex::new(OutputWindow::default()),
+        emission: Mutex::new(()),
         output_ready: Condvar::new(),
     });
     let mut running = RunningSession {
@@ -1037,10 +1073,119 @@ fn start_session(
     registration
 }
 
+#[cfg(windows)]
+struct SharedKiller(Arc<crate::ssh_shared::SharedChannel>);
+#[cfg(windows)]
+impl std::fmt::Debug for SharedKiller {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.debug_tuple("SharedKiller").field(&self.0.consumer).finish() }
+}
+#[cfg(windows)]
+impl ChildKiller for SharedKiller {
+    fn kill(&mut self) -> std::io::Result<()> { self.0.close(); Ok(()) }
+    fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> { Box::new(Self(self.0.clone())) }
+}
+
+#[cfg(windows)]
+struct SharedRunning {
+    session: Arc<SshSession>,
+    output: Vec<thread::JoinHandle<()>>,
+    launch: LaunchReservation,
+}
+#[cfg(windows)]
+impl Drop for SharedRunning {
+    fn drop(&mut self) {
+        self.session.drain_output();
+        self.session.stop();
+        for output in self.output.drain(..) { let _ = output.join(); }
+        self.launch.state.remove_active(&self.launch.id, &self.session);
+    }
+}
+
+
+#[cfg(windows)]
+fn start_session(
+    sessions: SshSessions, generation: u64, session_id: String, host: SshHost,
+    common_key_path: Option<String>, managed_session: Option<crate::session_recovery::ManagedSession>,
+    expected_config_revision: Option<String>, expected_security_context: Option<String>, cols: u16, rows: u16, on_event: Channel<SshEvent>,
+) -> Result<(), String> {
+    start_session_internal(sessions, generation, session_id, host, common_key_path, managed_session,
+        expected_config_revision, expected_security_context, cols, rows, on_event, None)
+}
+
+#[cfg(windows)]
+fn start_session_internal(
+    sessions: SshSessions, generation: u64, session_id: String, host: SshHost,
+    common_key_path: Option<String>, managed_session: Option<crate::session_recovery::ManagedSession>,
+    expected_config_revision: Option<String>, expected_security_context: Option<String>, cols: u16, rows: u16, on_event: Channel<SshEvent>, files: Option<crate::tool_jobs::ConnectionFiles>,
+) -> Result<(), String> {
+    if session_id.is_empty() || session_id.len() > 200 { return Err("SSH 会话标识无效".into()); }
+    let launch = sessions.reserve(&session_id, generation)?;
+    terminal_size(cols, rows)?;
+    let remote_command = managed_session.as_ref().map(crate::session_recovery::managed_command).transpose()?.unwrap_or_default();
+    let opened = crate::ssh_shared::open_checked(&host, common_key_path.as_deref(), expected_config_revision.as_deref(), files.as_ref(),
+        &format!("终端 {}", host.ssh_alias.as_deref().unwrap_or(&host.address)),
+        1, &remote_command, 1, ((cols as u32) << 16) | rows as u32, expected_security_context.as_deref(), || launch.check_current().is_err())?;
+    let shared = opened.channel;
+    let session = Arc::new(SshSession {
+        writer: Mutex::new(opened.input.map(|writer| Box::new(writer) as Box<dyn Write + Send>)),
+        master: Mutex::new(None), killer: Mutex::new(Box::new(SharedKiller(shared.clone()))), shared: Some(shared.clone()),
+        cancelled: AtomicBool::new(false), output: Mutex::new(OutputWindow::default()), emission: Mutex::new(()), output_ready: Condvar::new(),
+    });
+    let mut running = SharedRunning { session: session.clone(), output: Vec::new(), launch };
+    running.launch.register(&session)?;
+    let _ = on_event.send(SshEvent::Transport { transport_id: shared.transport_id().into(), epoch: shared.epoch().into(), channel_id: shared.consumer, pid: shared.pid(), backend: "raw", security_context: shared.security_context(), effective_config: shared.effective_config() });
+    trusted_progress(&on_event, "running", "shared-channel", "已加入共享 SSH transport，等待远端会话确认");
+    for (stream, reader) in [opened.output, opened.error].into_iter().enumerate().filter_map(|(stream, reader)| reader.map(|reader| (stream, reader))) {
+        let output_session = session.clone(); let output_channel = on_event.clone();
+        let output_shared = shared.clone();
+        running.output.push(thread::Builder::new().name("suterm-raw-output".into()).spawn(move || {
+            forward_output_with_sources(Box::new(reader), output_session, output_channel, |length| output_shared.output_sources(stream, length));
+        }).map_err(|e| e.to_string())?);
+    }
+    thread::Builder::new().name("suterm-shared-terminal".into()).spawn(move || {
+        let mut final_state = "disconnected";
+        let mut message = "SSH channel 已关闭".to_owned();
+        loop {
+            if running.session.cancelled.load(Ordering::Acquire) { message = "SSH channel 已停止".into(); break; }
+            match shared.event() {
+                Ok(Some(event)) => match event.op {
+                    114 => { trusted_progress(&on_event, "running", "local-command", "正在执行本终端的 LocalCommand"); },
+                    112 => { if event.value != 0 { status(&on_event, "running", format!("LocalCommand 退出码 {}，继续远端会话", event.value)); } },
+                    102 => { if !trusted_progress(&on_event, "connected", "session-ready", "共享 SSH 会话已就绪") { running.session.stop(); } },
+                    103 => { if event.value != 0 && event.value != u32::MAX { message = format!("SSH channel 已结束，退出码 {}", event.value); } break; },
+                    105 => { final_state = "error"; message = format!("远端拒绝 SSH channel 请求：{}", event.text); break; },
+                    _ => {},
+                },
+                Ok(None) => thread::sleep(Duration::from_millis(10)),
+                Err(error) => {
+                    final_state = if error.starts_with("[SUTERM_CONSUMER_CANCELLED]") { "disconnected" } else { "error" };
+                    if final_state == "error" { trusted_progress(&on_event, "error", "transport-lost", &error); }
+                    message = error; break;
+                },
+            }
+        }
+        running.session.drain_output();
+        if final_state == "error" || running.session.cancelled.load(Ordering::Acquire) { shared.close(); }
+        for output in running.output.drain(..) { let _ = output.join(); }
+        drop(running);
+        status(&on_event, final_state, message);
+    }).map_err(|e| format!("无法启动共享 SSH channel 监控：{e}"))?;
+    Ok(())
+}
+
 fn forward_output(
+    reader: Box<dyn Read + Send>,
+    session: Arc<SshSession>,
+    channel: Channel<SshEvent>,
+) {
+    forward_output_with_sources(reader, session, channel, |length| Ok(vec![(length, "remote")]));
+}
+
+fn forward_output_with_sources(
     mut reader: Box<dyn Read + Send>,
     session: Arc<SshSession>,
     channel: Channel<SshEvent>,
+    mut sources: impl FnMut(usize) -> Result<Vec<(usize, &'static str)>, String>,
 ) {
     let mut buffer = [0; 16384];
     loop {
@@ -1054,30 +1199,45 @@ fn forward_output(
                 break;
             }
             Ok(length) => {
-                let sequence = match session.reserve_output(length) {
-                    Ok(Some(sequence)) => sequence,
-                    // Keep draining after cancellation so ConPTY can close.
-                    Ok(None) => continue,
+                let parts = match sources(length) {
+                    Ok(parts) => parts,
                     Err(error) => {
-                        status(&channel, "error", error);
-                        session.stop();
-                        continue;
+                        if !session.cancelled.load(Ordering::Acquire) { status(&channel, "error", error); session.stop(); }
+                        break;
                     }
                 };
-                if channel
-                    .send(SshEvent::Data {
-                        data: buffer[..length].to_vec(),
-                        sequence,
-                    })
-                    .is_err()
-                {
-                    session.stop();
+                let Ok(_emission) = session.emission.lock() else { session.stop(); break; };
+                let mut offset = 0;
+                for (length, origin) in parts {
+                    let data = &buffer[offset..offset + length];
+                    offset += length;
+                    let sequence = match session.reserve_output(length) {
+                        Ok(Some(sequence)) => sequence,
+                        // Keep draining after cancellation so ConPTY can close.
+                        Ok(None) => continue,
+                        Err(error) => {
+                            status(&channel, "error", error);
+                            session.stop();
+                            continue;
+                        }
+                    };
+                    if channel
+                        .send(SshEvent::Data {
+                            data: data.to_vec(),
+                            sequence,
+                            origin,
+                        })
+                        .is_err()
+                    {
+                        session.stop();
+                    }
                 }
             }
         }
     }
 }
 
+#[cfg(not(windows))]
 fn watch_session(
     mut running: RunningSession,
     logs: tempfile::TempDir,
@@ -1227,13 +1387,20 @@ pub async fn ssh_write(
     state: State<'_, SshSessions>,
     session_id: String,
     data: SshInput,
+    local_command_only: Option<bool>,
 ) -> Result<(), String> {
     if data.byte_len() > 1024 * 1024 {
         return Err("单次终端输入超过 1 MiB，请分批粘贴".to_owned());
     }
-    let data = data.into_terminal_bytes();
     let session = state.get(&session_id)?;
-    tauri::async_runtime::spawn_blocking(move || session.write_input(&data))
+    #[cfg(windows)]
+    let data = if session.shared.is_some() { match data { SshInput::Text(text) => text.into_bytes(), SshInput::Bytes(bytes) => bytes } } else { data.into_terminal_bytes() };
+    #[cfg(not(windows))]
+    let data = data.into_terminal_bytes();
+    tauri::async_runtime::spawn_blocking(move || {
+        if local_command_only.unwrap_or(false) { session.write_local_command_input(&data) }
+        else { session.write_input(&data) }
+    })
         .await
         .map_err(|error| error.to_string())?
 }
@@ -1248,6 +1415,8 @@ pub async fn ssh_resize(
     let size = terminal_size(cols, rows)?;
     let session = state.get(&session_id)?;
     tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        if let Some(shared) = &session.shared { return shared.resize(cols, rows); }
         let master = session
             .master
             .lock()
@@ -1260,6 +1429,27 @@ pub async fn ssh_resize(
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn ssh_signal(state: State<'_, SshSessions>, session_id: String, signal: String) -> Result<(), String> {
+    let session = state.get(&session_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        if let Some(channel) = &session.shared { return channel.signal(&signal); }
+        let _ = (session, signal);
+        Err("此终端引擎没有提供 SSH channel signal 能力".into())
+    }).await.map_err(|error| error.to_string())?
+}
+#[tauri::command]
+pub async fn ssh_break(state: State<'_, SshSessions>, session_id: String, duration_ms: u32) -> Result<(), String> {
+    let session = state.get(&session_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        if let Some(channel) = &session.shared { return channel.send_break(duration_ms); }
+        let _ = (session, duration_ms);
+        Err("此终端引擎没有提供 SSH channel break 能力".into())
+    }).await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -1300,6 +1490,8 @@ mod tests {
 
     fn host() -> SshHost {
         SshHost {
+            id: None,
+            connection_generation: None,
             address: "example.test".into(),
             port: 22,
             user: "test".into(),
@@ -1579,13 +1771,27 @@ mod tests {
         assert_eq!(*received.lock().unwrap(), report);
     }
 
+    #[test]
+    fn local_only_input_without_local_route_never_uses_raw_writer() {
+        let session = full_output_session();
+        let received = Arc::new(Mutex::new(Vec::new()));
+        *session.writer.lock().unwrap() = Some(Box::new(CapturedInput(received.clone())));
+        session.write_local_command_input(b"\x1b[12;34R\0\xff").unwrap();
+        assert!(received.lock().unwrap().is_empty());
+        session.stop();
+        assert!(session.write_local_command_input(b"obsolete").is_err());
+    }
+
     fn full_output_session() -> Arc<SshSession> {
         let session = Arc::new(SshSession {
             writer: Mutex::new(None),
             master: Mutex::new(None),
             killer: Mutex::new(Box::new(TestKiller)),
+            #[cfg(windows)]
+            shared: None,
             cancelled: AtomicBool::new(false),
             output: Mutex::new(OutputWindow::default()),
+            emission: Mutex::new(()),
             output_ready: Condvar::new(),
         });
         assert_eq!(
@@ -1813,4 +2019,125 @@ mod tests {
                     key.to_string_lossy().replace('%', "%%")
                 )));
     }
+    #[test]
+    fn concurrent_raw_readers_emit_monotonic_sequences() {
+        let session = full_output_session();
+        *session.output.lock().unwrap() = OutputWindow::default();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let channel = Channel::new(move |body| { sender.send(body.deserialize::<serde_json::Value>().unwrap()).unwrap(); Ok(()) });
+        let mut workers = Vec::new();
+        for byte in [b'a', b'b'] {
+            let session = session.clone(); let channel = channel.clone();
+            workers.push(thread::spawn(move || forward_output(Box::new(std::io::Cursor::new(vec![byte; 1024 * 1024])), session, channel)));
+        }
+        let mut count = [0usize; 2];
+        for sequence in 1..=128 {
+            let event = receiver.recv_timeout(Duration::from_secs(3)).unwrap();
+            assert_eq!(event["sequence"].as_u64(), Some(sequence));
+            assert_eq!(event["origin"], "remote");
+            let data: Vec<u8> = serde_json::from_value(event["data"].clone()).unwrap();
+            for byte in data { count[usize::from(byte == b'b')] += 1; }
+            session.output.lock().unwrap().acknowledge(sequence).unwrap();
+            session.output_ready.notify_all();
+        }
+        for worker in workers { worker.join().unwrap(); }
+        assert_eq!(count, [1024 * 1024, 1024 * 1024]);
+    }
+
+    #[test]
+    fn trusted_output_source_segments_keep_ipc_bytes_and_sequence() {
+        let session = full_output_session();
+        *session.output.lock().unwrap() = OutputWindow::default();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let channel = Channel::new(move |body| { sender.send(body.deserialize::<serde_json::Value>().unwrap()).unwrap(); Ok(()) });
+        let bytes = b"\x1bP1000p\x1bP1000pLOCAL_TAIL".to_vec();
+        let expected = bytes.clone();
+        forward_output_with_sources(Box::new(std::io::Cursor::new(bytes)), session, channel, |length| {
+            assert_eq!(length, expected.len());
+            Ok(vec![(7, "localCommand"), (7, "remote"), (length - 14, "localCommand")])
+        });
+        let mut actual = Vec::new();
+        for (sequence, origin) in [(1, "localCommand"), (2, "remote"), (3, "localCommand")] {
+            let event = receiver.recv_timeout(Duration::from_secs(1)).unwrap();
+            assert_eq!(event["sequence"].as_u64(), Some(sequence));
+            assert_eq!(event["origin"], origin);
+            actual.extend(serde_json::from_value::<Vec<u8>>(event["data"].clone()).unwrap());
+        }
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    #[ignore = "Requires the task-owned shared fixture"]
+    #[cfg(windows)]
+    fn shared_native_production_ipc_drains_large_tail() {
+        use crate::tool_jobs::{ToolJobs, ToolRequest};
+        let path = std::env::var_os("SUTERM_SHARED_FIXTURE_READY").expect("SUTERM_SHARED_FIXTURE_READY");
+        let plan: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let home = std::path::PathBuf::from(plan["environment"]["USERPROFILE"].as_str().unwrap());
+        let config_path = home.join(".ssh/config");
+        let original = std::fs::read(&config_path).unwrap();
+        struct Restore(std::path::PathBuf, Vec<u8>);
+        impl Drop for Restore { fn drop(&mut self) { let _ = std::fs::write(&self.0, &self.1); } }
+        let _restore = Restore(config_path.clone(), original.clone());
+        let command = "python3 -u -c 'import tty,os;tty.setraw(0);os.write(1,bytes(range(256))*8192+b\"SSH_FINAL_TAIL\");os._exit(0)'";
+        let known = home.join(".ssh/known_hosts").to_string_lossy().replace('\\', "/");
+        let key = plan["identity"].as_str().unwrap().replace('\\', "/");
+        let block = format!("\nHost shared-production-tail\n HostName 127.0.0.1\n Port {}\n User {}\n IdentityFile \"{key}\"\n IdentitiesOnly yes\n UserKnownHostsFile \"{known}\"\n RemoteCommand {command}\n", plan["host"]["port"].as_u64().unwrap(), plan["host"]["user"].as_str().unwrap());
+        let mut bytes = original; bytes.extend_from_slice(block.as_bytes()); std::fs::write(&config_path, bytes).unwrap();
+        let mut host_json = plan["host"].clone();
+        host_json["id"] = "shared-production-tail".into(); host_json["auth"] = "default".into();
+        host_json["keyPath"] = serde_json::Value::Null; host_json["sshAlias"] = "shared-production-tail".into();
+        let host: SshHost = serde_json::from_value(host_json).unwrap();
+        let files = || crate::tool_jobs::ConnectionFiles { config: config_path.clone(), known_hosts: Some(home.join(".ssh/known_hosts")), fail_after_spawn: false };
+        let held = crate::ssh_shared::open_checked(&host, None, None, Some(&files()), "tail-holder", 2, "sleep 60", 2, 0, None, || false).unwrap();
+        let sessions = SshSessions::default();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let ssh_sender = sender.clone();
+        let channel = Channel::new(move |body| { ssh_sender.send((true, body.deserialize::<serde_json::Value>().unwrap())).unwrap(); Ok(()) });
+        start_session_internal(sessions.clone(), 0, "production-tail".into(), host.clone(), None, None, None, None, 80, 24, channel, Some(files())).unwrap();
+        let tools = ToolJobs::default();
+        let tool_command = "python3 -u -c 'import os,threading;p=bytes(range(256))*4096;q=bytes(reversed(range(256)))*4096;a=threading.Thread(target=os.write,args=(1,p+b\"STDOUT_FINAL\"));b=threading.Thread(target=os.write,args=(2,q+b\"STDERR_FINAL\"));a.start();b.start();a.join();b.join()'";
+        tools.start_internal(ToolRequest { job_id: "production-tool-tail".into(), host, common_key_path: None, expected_config_revision: None, expected_security_context: None,
+            forward: None, command: tool_command.into(), timeout_ms: Some(60_000), output_budget: 1024 * 1024, sftp: false, sftp_target: None },
+            Arc::new(move |event| sender.send((false, serde_json::to_value(event).unwrap())).is_ok()), Some(files())).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let (mut ssh_bytes, mut stdout, mut stderr) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut ssh_sequence, mut tool_sequence) = (0, 0);
+        let (mut ssh_done, mut tool_done) = (false, false);
+        let mut paused = false;
+        while !ssh_done || !tool_done {
+            assert!(std::time::Instant::now() < deadline, "production IPC tail timed out");
+            let (ssh_event, event) = receiver.recv_timeout(Duration::from_secs(3)).unwrap();
+            if event["type"] == "transport" { assert_eq!(event["pid"].as_u64(), Some(held.channel.pid() as u64)); }
+            if event["type"] == "data" || event["type"] == "output" {
+                if !paused { paused = true; thread::sleep(Duration::from_millis(250)); }
+                let sequence = event["sequence"].as_u64().unwrap();
+                let expected = if ssh_event { &mut ssh_sequence } else { &mut tool_sequence };
+                *expected += 1; assert_eq!(sequence, *expected);
+                let data: Vec<u8> = serde_json::from_value(event["data"].clone()).unwrap();
+                if ssh_event {
+                    assert_eq!(event["origin"], "remote");
+                    ssh_bytes.extend_from_slice(&data);
+                    if let Ok(session) = sessions.get("production-tail") { session.output.lock().unwrap().acknowledge(sequence).unwrap(); session.output_ready.notify_all(); }
+                } else {
+                    if event["stream"] == "stdout" { stdout.extend_from_slice(&data); } else { stderr.extend_from_slice(&data); }
+                    tools.ack("production-tool-tail", sequence).unwrap();
+                }
+            }
+            if ssh_event && event["type"] == "status" {
+                assert_ne!(event["status"], "error", "{event}");
+                if event["status"] == "disconnected" { ssh_done = true; }
+            }
+            if !ssh_event && event["type"] == "finished" { assert_eq!(event["reason"], "completed"); assert_eq!(event["exitCode"], 0); tool_done = true; }
+        }
+        let pattern: Vec<u8> = (0..=255).collect();
+        let mut expected_ssh = pattern.repeat(8192); expected_ssh.extend_from_slice(b"SSH_FINAL_TAIL");
+        let mut expected_out = pattern.repeat(4096); expected_out.extend_from_slice(b"STDOUT_FINAL");
+        let mut expected_err = pattern.into_iter().rev().collect::<Vec<_>>().repeat(4096); expected_err.extend_from_slice(b"STDERR_FINAL");
+        assert_eq!(ssh_bytes, expected_ssh); assert_eq!(stdout, expected_out); assert_eq!(stderr, expected_err);
+        assert!(sessions.shutdown_and_wait(Duration::from_secs(5))); assert!(tools.shutdown_and_wait(Duration::from_secs(5)));
+        drop(held);
+        println!("production ssh_connect/tool_start IPC preserved 4 MiB plus final tails with delayed ACK and monotonic per-channel sequences");
+    }
+
 }

@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { activeBackendId, emitSsh, expectTabInsideStrip, installSshMock, outputSsh, readWorkspaceAfterConflict, setConnectionPanelOpen, sshCalls, chooseTerminalAction, terminalShortcut } from "./ssh-fixture";
+import { fillSavedCommand, activeBackendId, emitSsh, expectTabInsideStrip, installSshMock, outputSsh, readWorkspaceAfterConflict, setConnectionPanelOpen, sshCalls, chooseTerminalAction, terminalShortcut } from "./ssh-fixture";
 
 const host = {
   id: "page-host",
@@ -447,7 +447,7 @@ for (const theme of ["dark", "light"]) {
     await commands.hover();
     await expect(page.getByRole("tooltip")).toHaveText("命令片段");
     await commands.click();
-    await expect(page.getByRole("complementary", { name: "命令片段", exact: true })).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "Shell 与命令", exact: true })).toBeVisible();
     await expect(page.getByRole("tooltip")).toHaveCount(0);
     await page.mouse.move(20, 120, { steps: 8 });
     await commands.hover();
@@ -670,15 +670,15 @@ for (const theme of ["dark", "light"]) {
     await input.focus();
     await expect(rightPane).toHaveAttribute("data-primary", "true");
     await page.getByRole("button", { name: "命令片段", exact: true }).click();
-    const panel = page.getByRole("complementary", { name: "命令片段", exact: true });
-    await panel.getByRole("button", { name: "填入命令 ls -la", exact: true }).click();
+    const panel = page.getByRole("dialog", { name: "Shell 与命令", exact: true });
+    await fillSavedCommand(page);
     await expect(input).toBeFocused();
     await page.keyboard.press("Enter");
     await expect.poll(async () => (await rightPane.locator(".xterm-rows").innerText()).replaceAll("\n", ""))
       .toContain("ls -la");
 
     await page.setViewportSize({ width: 1200, height: 760 });
-    await expect(panel).toBeVisible();
+    await expect(panel).not.toBeVisible();
     await expect(input).toBeFocused();
     await page.setViewportSize({ width: 920, height: 620 });
     await expect(panel).not.toBeVisible();
@@ -705,17 +705,17 @@ for (const theme of ["dark", "light"]) {
     const input = rightPane.locator("textarea.xterm-helper-textarea");
     await input.focus();
     await page.getByRole("button", { name: "命令片段", exact: true }).click();
-    const panel = page.getByRole("complementary", { name: "命令片段", exact: true });
-    const close = panel.getByRole("button", { name: "关闭命令面板", exact: true });
+    const panel = page.getByRole("dialog", { name: "Shell 与命令", exact: true });
+    const close = panel.getByRole("button", { name: "关闭命令窗口", exact: true });
     await close.focus();
     await page.setViewportSize({ width: 920, height: 620 });
     await expect(panel).toBeVisible();
     await expect(close).toBeFocused();
-    await page.keyboard.press("Shift+Tab");
-    await expect(page.getByRole("separator", { name: "左右分屏比例", exact: true })).toBeFocused();
-    await page.keyboard.press("Shift+Tab");
-    await expect(input).toBeFocused();
+    await close.press("Enter");
     await expect(panel).not.toBeVisible();
+    await expect(page.getByRole("button", { name: "命令片段", exact: true })).toBeFocused();
+    await input.focus();
+    await expect(input).toBeFocused();
   });
 
   for (const width of [920, 1280]) {
@@ -732,8 +732,8 @@ for (const theme of ["dark", "light"]) {
         const commands = page.getByRole("button", { name: "命令片段", exact: true });
         await commands.focus();
         await page.keyboard.press("Enter");
-        const panel = page.getByRole("complementary", { name: "命令片段", exact: true });
-        const close = panel.getByRole("button", { name: "关闭命令面板", exact: true });
+        const panel = page.getByRole("dialog", { name: "Shell 与命令", exact: true });
+        const close = panel.getByRole("button", { name: "关闭命令窗口", exact: true });
         await expect(panel).toBeVisible();
         await expect(commands).toHaveAttribute("aria-expanded", "true");
         if (activation === "click") {
@@ -770,12 +770,11 @@ for (const theme of ["dark", "light"]) {
       await input.focus();
       await expect(rightPane).toHaveAttribute("data-primary", "true");
       await page.getByRole("button", { name: "命令片段", exact: true }).click();
-      const panel = page.getByRole("complementary", { name: "命令片段", exact: true });
+      const panel = page.getByRole("dialog", { name: "Shell 与命令", exact: true });
       await expect(panel).toBeVisible();
-      await panel.getByRole("button", { name: "填入命令 ls -la", exact: true }).click();
+      await fillSavedCommand(page);
       await expect(input).toBeFocused();
-      if (width === 920) await expect(panel).not.toBeVisible();
-      else await expect(panel).toBeVisible();
+      await expect(panel).not.toBeVisible();
       await page.keyboard.press("Enter");
       await expect.poll(async () => (await rightPane.locator(".xterm-rows").innerText()).replaceAll("\n", ""))
         .toContain("ls -la");
@@ -815,8 +814,8 @@ for (const theme of ["dark", "light"]) {
       const info = page.getByRole("button", { name: "更多终端操作", exact: true });
       for (const control of [commands, split, info]) await expectInViewport(control, page);
       await commands.click();
-      await expect(page.getByRole("complementary", { name: "命令片段", exact: true })).toBeVisible();
-      await commands.click();
+      await expect(page.getByRole("dialog", { name: "Shell 与命令", exact: true })).toBeVisible();
+      await page.getByRole("dialog", { name: "Shell 与命令", exact: true }).getByRole("button", { name: "关闭弹窗", exact: true }).click();
       await split.click();
       await expect(page.locator(".pane-heading")).toHaveCount(2);
       for (const heading of await page.locator(".pane-heading").all()) {

@@ -137,7 +137,7 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager,request,bl
       <Button size="sm" variant="secondary" disabled={shownProcessPage + 1 >= processPages} onClick={() => setProcessPage(shownProcessPage + 1)}>下一页进程</Button></div>
   </section>;
   return <Dialog nativeKind="monitor" ref={dialogRef} open={open} onOpenChange={changeOpen} title="Linux 主机监控" modal={false} draggable size="wide"
-    description="每台主机使用独立 SSH 连接，每 5 秒采样。关闭窗口后继续采样，完全退出 SuTerm 时结束。">
+    description="每台主机使用独立 SSH exec 通道，每 5 秒采样。关闭窗口后继续采样，完全退出 SuTerm 时结束。">
     <div className="linux-monitor">
       <div className="monitor-summary">
         <div className="monitor-controls">

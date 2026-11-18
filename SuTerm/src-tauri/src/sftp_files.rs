@@ -3825,6 +3825,7 @@ mod tests {
             let (sender, receiver) = mpsc::channel();
             let request = ToolRequest {
             expected_config_revision: None,
+            expected_security_context: None,
                 job_id: case.job_id.clone(),
                 host: case.host,
                 common_key_path: case.common_key_path,
@@ -4597,6 +4598,7 @@ mod tests {
             jobs.start_internal(
                 ToolRequest {
             expected_config_revision: None,
+            expected_security_context: None,
                     job_id: case.job_id.clone(),
                     host: case.host,
                     common_key_path: case.common_key_path,

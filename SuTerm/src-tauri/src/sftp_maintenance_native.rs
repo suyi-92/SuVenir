@@ -70,6 +70,7 @@ fn start(fixture: &Fixture, case: &Case, suffix: &str, output: &mut BufWriter<Fi
                 label: case.scenario.clone(),
             }),
             expected_config_revision: None,
+            expected_security_context: None,
         },
         Arc::new(move |event| sender.send(event).is_ok()),
         Some(ConnectionFiles {

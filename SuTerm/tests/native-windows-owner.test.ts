@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 import { createElement } from "react";
-import { Button, TextField } from "@mono-ui/core";
+import { Button, Checkbox, TextField } from "@mono-ui/core";
 import { nativeSftpChunks } from "../src/native-sftp-transport.ts";
 import { decodeNativeWindowPayload } from "../src/native-window-payload.ts";
 
@@ -13,7 +13,7 @@ const project=resolve(dirname(fileURLToPath(import.meta.url)),"..");
 const outputRoot=join(project,".local","native-windows-owner-tests");
 await mkdir(outputRoot,{recursive:true});
 const output=await mkdtemp(join(outputRoot,"run-"));
-const bundle=await build({stdin:{resolveDir:project,sourcefile:"native-owner-test-entry.tsx",loader:"tsx",contents:"export {NativeWindowsOwner} from './src/native-windows'; export {NativeSftpMaintenanceCancel,NativeSftpMaintenanceAction,nativeViewComponents} from './src/native-view-protocol';"},bundle:true,platform:"node",format:"esm",write:false,loader:{".css":"empty"},external:["react","react-dom","react-dom/*","@mono-ui/core","@tauri-apps/api","@tauri-apps/api/*"]});
+const bundle=await build({stdin:{resolveDir:project,sourcefile:"native-owner-test-entry.tsx",loader:"tsx",contents:"export {NativeWindowsOwner} from './src/native-windows'; export {NativeAsyncAction,NativeSftpMaintenanceCancel,NativeSftpMaintenanceAction,nativeViewComponents} from './src/native-view-protocol';"},bundle:true,platform:"node",format:"esm",write:false,loader:{".css":"empty"},external:["react","react-dom","react-dom/*","@mono-ui/core","@tauri-apps/api","@tauri-apps/api/*"]});
 const modulePath=join(output,"owner.mjs");await writeFile(modulePath,bundle.outputFiles[0].text);
 const clientBundle=await build({entryPoints:[join(project,"src","native-window-client.tsx")],bundle:true,platform:"node",format:"esm",write:false,loader:{".css":"empty"},external:["react","react-dom","react-dom/*","@mono-ui/core","@tauri-apps/api","@tauri-apps/api/*"]});
 const clientModulePath=join(output,"client.mjs");await writeFile(clientModulePath,clientBundle.outputFiles[0].text);
@@ -41,7 +41,7 @@ const callbacks=new Map<number,(event:unknown)=>void>();
   },
   __TAURI_EVENT_PLUGIN_INTERNALS__:{unregisterListener:()=>undefined},
 };
-const {NativeWindowsOwner,NativeSftpMaintenanceCancel,NativeSftpMaintenanceAction,nativeViewComponents}=await import(pathToFileURL(modulePath).href);
+const {NativeWindowsOwner,NativeAsyncAction,NativeSftpMaintenanceCancel,NativeSftpMaintenanceAction,nativeViewComponents}=await import(pathToFileURL(modulePath).href);
 const {NativeWindowBridge}=await import(pathToFileURL(clientModulePath).href);
 after(()=>{(globalThis as any).window=oldWindow;(globalThis as any).document=oldDocument;(globalThis as any).HTMLElement=oldHTMLElement;});
 
@@ -50,6 +50,7 @@ interface Call {command:string;args:Record<string,any>;started:number;finished?:
 interface NativeWindow {lease:string;title:string;ownerKind:string|null;visible:boolean;minimized:boolean;focuses:number}
 class NativeCommands {
   autoDisplayAck = true;
+  requestOwnerEpoch = 7;
   readonly calls:Call[]=[];
   readonly windows=new Map<string,NativeWindow>();
   readonly publications:{kind:string;lease:string;title:string;clientEpoch:number;at:number}[]=[];
@@ -82,7 +83,7 @@ class NativeCommands {
   displayed(notice: { session: any; lease: string; revision: number }) {
     for(const [id,subscription] of this.subscriptions)if(subscription.event==="native-window-displayed")callbacks.get(subscription.handler)?.({event:subscription.event,id,payload:structuredClone(notice)});
   }
-  flushed(notice: { session: any; lease: string; nonce: string }) {
+  flushed(notice: { session: any; lease: string; nonce: string; error?: string | null }) {
     for(const [id,subscription] of this.subscriptions)if(subscription.event==="native-window-flushed")callbacks.get(subscription.handler)?.({event:subscription.event,id,payload:structuredClone(notice)});
   }
   nativeClose(kind: string, lease: string) {
@@ -105,6 +106,12 @@ class NativeCommands {
     const packet={session:{ownerEpoch:7,clientEpoch:this.clientEpochs.get(kind)??1,windowId:`app-${kind}`},sequence,frame:structuredClone(frame)};this.packets.push(packet);
     for(const handler of this.clientListeners.get(`${kind}:native-window-snapshot`)??[])handler({payload:packet});
   }
+  deliverPreparation(kind: string, preparation: unknown) {
+    this.deliverClientEvent(kind, "native-window-preparing", preparation);
+  }
+  deliverClientEvent(kind: string, event: string, payload: unknown) {
+    for (const handler of this.clientListeners.get(`${kind}:${event}`) ?? []) handler({ payload: structuredClone(payload) });
+  }
   async invoke(command:string,args:Record<string,any>={}){
     const call:Call={command,args:structuredClone(args),started:this.calls.length};this.calls.push(call);
     try{
@@ -114,7 +121,17 @@ class NativeCommands {
       if(command==="native_windows_owner_register")return 7;
       if(command==="plugin:event|listen"){const id=++this.listenerSerial;this.subscriptions.set(id,{event:args.event,handler:args.handler});return id;}
       if(command==="plugin:event|unlisten"){this.subscriptions.delete(args.eventId);return;}
-      if(command==="plugin:event|emit_to")return;
+      if(command==="plugin:event|emit_to"){
+        if(["native-window-flush", "native-window-close-intent", "native-window-resume-inputs"].includes(args.event)){
+          const kind=String(args.target?.label??"").replace(/^app-/,"");
+          for(const handler of this.clientListeners.get(`${kind}:${args.event}`)??[])handler({payload:structuredClone(args.payload)});
+        }
+        return;
+      }
+      if(command==="native_window_flush_ack"){
+        assert.equal(args.expected.ownerEpoch,7);assert.equal(args.expected.clientEpoch,this.clientEpochs.get(kind)??1);
+        this.flushed({session:args.expected,lease:args.lease,nonce:args.nonce,error:args.error});return;
+      }
       if(command==="native_window_attach"){assert.ok(this.windows.has(kind),"client attach requires a registered native window");return{ownerEpoch:7,clientEpoch:this.attachClient(kind),windowId:`app-${kind}`};}
       if(command==="native_window_client_ready"){
         assert.equal(args.expected.ownerEpoch,7);assert.equal(args.expected.clientEpoch,this.clientEpochs.get(kind)??1);assert.equal(args.expected.windowId,`app-${kind}`);assert.equal(args.lease,this.windows.get(kind)?.lease);
@@ -122,7 +139,7 @@ class NativeCommands {
         return;
       }
       if(command==="native_window_request"){
-        assert.equal(args.expected.ownerEpoch,7);assert.equal(args.expected.clientEpoch,this.clientEpochs.get(kind)??1);
+        if(args.expected.ownerEpoch!==this.requestOwnerEpoch||args.expected.clientEpoch!==(this.clientEpochs.get(kind)??1))throw new Error("NATIVE_WINDOW_STALE_SESSION");
         const id=++this.requestSerial,reply=deferred<any>();this.pending.set(id,{session:args.expected,command:args.command,reply});
         for(const [eventId,subscription]of this.subscriptions)if(subscription.event==="native-window-request")callbacks.get(subscription.handler)?.({event:subscription.event,id:eventId,payload:{windowId:args.expected.windowId,id}});
         return await reply.promise;
@@ -134,11 +151,15 @@ class NativeCommands {
       if(command==="native_windows_show"){
         assert.equal(args.ownerEpoch,7);assert.equal(typeof args.lease,"string");
         const old=this.windows.get(args.kind);
-        this.windows.set(args.kind,{lease:args.lease,title:args.title,ownerKind:args.ownerKind??null,visible:true,minimized:false,focuses:(old?.focuses??0)+1});return;
+        this.windows.set(args.kind,{lease:args.lease,title:args.title,ownerKind:args.ownerKind??null,visible:true,minimized:false,focuses:(old?.focuses??0)+1});
+        this.deliverPreparation(args.kind, { session: { ownerEpoch: 7, clientEpoch: this.clientEpochs.get(args.kind) ?? 1, windowId: `app-${args.kind}` }, lease: args.lease });
+        return;
       }
       if(command==="native_windows_update"){
         assert.equal(args.ownerEpoch,7);const old=this.windows.get(args.kind);assert.ok(old,"metadata update requires an existing native window");
-        this.windows.set(args.kind,{...old,lease:args.lease,title:args.title,ownerKind:args.ownerKind??null});return;
+        this.windows.set(args.kind,{...old,lease:args.lease,title:args.title,ownerKind:args.ownerKind??null});
+        this.deliverPreparation(args.kind, { session: { ownerEpoch: 7, clientEpoch: this.clientEpochs.get(args.kind) ?? 1, windowId: `app-${args.kind}` }, lease: args.lease });
+        return;
       }
       if(command==="native_windows_hide"){
         assert.equal(args.ownerEpoch,7);const current=this.windows.get(args.kind);assert.ok(current);assert.equal(args.lease,current.lease,"a stale hide must never hide a newer native lease");current.visible=false;return;
@@ -164,12 +185,12 @@ async function until(predicate:()=>boolean,message:string){const start=Date.now(
 function descriptor(kind:string,mountToken:string,sourceKey:string,onOpenChange:(open:boolean)=>void=()=>undefined,extra:Record<string,unknown>={}){
   return{kind,mountToken,sourceKey,title:`${kind}:${sourceKey}`,children:sourceKey,open:true,modal:kind!=="sftp",onOpenChange,...extra};
 }
-function capability(view:any,label:string):string|undefined{
+function capability(view:any,label:string,event="onClick"):string|undefined{
   let found:string|undefined;
   const walk=(value:any)=>{
     if(Array.isArray(value)){for(const child of value)walk(child);}
     else if(value&&typeof value==="object"){
-      if(value.$native==="element"&&value.props.children===label)found=value.props.onClick?.id;
+      if(value.$native==="element"&&(value.props.children===label||value.props.label===label))found=value.props[event]?.id;
       for(const child of Object.values(value))if(child&&typeof child==="object")walk(child);
     }
   };
@@ -192,7 +213,8 @@ test("editor flush accepts reordered session fields and rejects stale identities
     owner.update(descriptor("sftp-editor", "editor-mount", "doc-a", () => {}, { modal: false }));
     await until(() => model.publications.some(item => item.kind === "sftp-editor"), "editor view was not published");
     let completed = false;
-    const flushing = owner.flushInputs().then(() => { completed = true; });
+    const input = owner.flushInputs();
+    const flushing = input.completion.then(() => { completed = true; });
     await until(() => model.calls.some(call => call.command === "plugin:event|emit_to" && call.args.event === "native-window-flush"), "editor flush request was not emitted");
     const request = model.calls.find(call => call.command === "plugin:event|emit_to" && call.args.event === "native-window-flush")!.args.payload;
     for (const change of [{ ownerEpoch: 6 }, { clientEpoch: 0 }, { windowId: "app-sftp" }]) {
@@ -208,6 +230,166 @@ test("editor flush accepts reordered session fields and rejects stale identities
     model.flushed({ ...request, session: { clientEpoch, ownerEpoch, windowId } });
     await flushing;
     assert.equal(completed, true);
+  });
+});
+
+test("input release waits for the new source DOM ACK and carries only its original token and session", async () => {
+  await withOwner("input-token-source-ack", async (owner, model) => {
+    model.autoDisplayAck = false;
+    const events: any[] = [], originalDispatch = (globalThis as any).window.dispatchEvent;
+    (globalThis as any).window.dispatchEvent = (event: CustomEvent) => { if (event.type === "native-editor-freeze") events.push(event.detail); return true; };
+    owner.update(descriptor("sftp-editor", "editor-mount", "source-a", undefined, { modal: false }));
+    await until(() => owner.records.get("sftp-editor").lastPublished !== null, "token editor did not publish");
+    const bridge = new NativeWindowBridge(model.clientTransport("sftp-editor"));
+    try {
+      await bridge.connect(); await until(() => !!bridge.getSnapshot().view, "token editor did not attach");
+      let state = bridge.getSnapshot(); await bridge.ackDisplayed(state.view.lease, state.revision);
+      const first = owner.flushInputs(); await first.completion;
+      const firstRequest = model.calls.filter(call => call.command === "plugin:event|emit_to" && call.args.event === "native-window-flush").at(-1)!.args.payload;
+      owner.update(descriptor("sftp-editor", "editor-mount", "source-b", undefined, { modal: false }));
+      await until(() => bridge.getSnapshot().view?.lease !== state.view.lease, "new token source did not arrive");
+      let released = false; const releasing = first.release().then(() => { released = true; }); await tick();
+      assert.equal(released, false);
+      assert.equal(model.calls.some(call => call.command === "plugin:event|emit_to" && call.args.event === "native-window-resume-inputs"), false);
+      state = bridge.getSnapshot(); await bridge.ackDisplayed(state.view.lease, state.revision); await releasing;
+      const resume = model.calls.find(call => call.command === "plugin:event|emit_to" && call.args.event === "native-window-resume-inputs")!.args.payload;
+      assert.deepEqual(resume, { nonce: firstRequest.nonce, session: firstRequest.session, lease: state.view.lease });
+      assert.ok(events.some(event => event.token === firstRequest.nonce && event.frozen === false));
+      const second = owner.flushInputs(); await second.completion;
+      const secondRequest = model.calls.filter(call => call.command === "plugin:event|emit_to" && call.args.event === "native-window-flush").at(-1)!.args.payload;
+      const before = events.length;
+      for (const change of [{ session: { ...resume.session, ownerEpoch: 6 } }, { session: { ...resume.session, clientEpoch: 0 } }, { lease: firstRequest.lease }]) model.deliverClientEvent("sftp-editor", "native-window-resume-inputs", { ...resume, ...change });
+      assert.equal(events.length, before, "old owner, client and source cannot resume the current view");
+      model.deliverClientEvent("sftp-editor", "native-window-resume-inputs", resume);
+      assert.equal(events.at(-1).token, firstRequest.nonce, "late release must retain its old token rather than taking the newest freeze");
+      assert.equal(events.some(event => event.token === secondRequest.nonce && event.frozen === false), false);
+      await second.release(); await second.release();
+      assert.equal(events.filter(event => event.token === secondRequest.nonce && event.frozen === false).length, 1);
+      const third = owner.flushInputs(); await third.completion;
+      const resumes = model.calls.filter(call => call.command === "plugin:event|emit_to" && call.args.event === "native-window-resume-inputs").length;
+      model.attachClient("sftp-editor"); await third.release();
+      assert.equal(model.calls.filter(call => call.command === "plugin:event|emit_to" && call.args.event === "native-window-resume-inputs").length, resumes, "a replaced client does not receive the old operation's release");
+    } finally { (globalThis as any).window.dispatchEvent = originalDispatch; bridge.dispose(); }
+  });
+});
+
+test("a failed flush retains a releasable handle without releasing another operation's freeze", async () => {
+  await withOwner("input-token-partial-failure", async (owner, model) => {
+    model.autoDisplayAck = false;
+    const events: any[] = [], originalDispatch = (globalThis as any).window.dispatchEvent;
+    let fail = false;
+    (globalThis as any).window.dispatchEvent = (event: CustomEvent) => { if (event.type === "native-editor-freeze") events.push(event.detail); if (fail && event.type === "native-editor-flush") event.detail.waitUntil(Promise.reject(new Error("SYNTHETIC_INPUT_FLUSH_FAILURE"))); return true; };
+    owner.update(descriptor("sftp-editor", "editor-mount", "source", undefined, { modal: false }));
+    await until(() => owner.records.get("sftp-editor").lastPublished !== null, "partial flush fixture did not publish");
+    const bridge = new NativeWindowBridge(model.clientTransport("sftp-editor"));
+    try {
+      await bridge.connect(); await until(() => !!bridge.getSnapshot().view, "partial flush fixture did not attach");
+      const state = bridge.getSnapshot(); await bridge.ackDisplayed(state.view.lease, state.revision);
+      const first = owner.flushInputs(); await first.completion;
+      fail = true; const failed = owner.flushInputs(); await assert.rejects(failed.completion, /SYNTHETIC_INPUT_FLUSH_FAILURE/);
+      const requests = model.calls.filter(call => call.command === "plugin:event|emit_to" && call.args.event === "native-window-flush").map(call => call.args.payload);
+      await failed.release();
+      assert.ok(events.some(event => event.token === requests[1].nonce && event.frozen === false));
+      assert.equal(events.some(event => event.token === requests[0].nonce && event.frozen === false), false);
+      await first.release();
+      assert.equal(events.filter(event => event.token === requests[0].nonce && event.frozen === false).length, 1);
+    } finally { (globalThis as any).window.dispatchEvent = originalDispatch; bridge.dispose(); }
+  });
+});
+
+test("closing and normally reopening an editor does not retain the released old operation token", async () => {
+  await withOwner("input-token-hidden-release-reopen", async (owner, model) => {
+    model.autoDisplayAck = false;
+    const events: any[] = [], originalDispatch = (globalThis as any).window.dispatchEvent;
+    (globalThis as any).window.dispatchEvent = (event: CustomEvent) => { if (event.type === "native-editor-freeze") events.push(event.detail); return true; };
+    let open = true;
+    const render = () => descriptor("sftp-editor", "editor-mount", "source", next => { open = next; owner.update(render()); }, { open, modal: false });
+    owner.update(render()); await until(() => owner.records.get("sftp-editor").lastPublished !== null, "hidden token editor did not publish");
+    const bridge = new NativeWindowBridge(model.clientTransport("sftp-editor"));
+    try {
+      await bridge.connect(); await until(() => !!bridge.getSnapshot().view, "hidden token editor did not attach");
+      let state = bridge.getSnapshot(); const oldLease = state.view.lease; await bridge.ackDisplayed(oldLease, state.revision);
+      const first = owner.flushInputs(), second = owner.flushInputs(); await Promise.all([first.completion, second.completion]);
+      const requests = model.calls.filter(call => call.command === "plugin:event|emit_to" && call.args.event === "native-window-flush").map(call => call.args.payload);
+      await owner.close("sftp-editor"); assert.equal(model.windows.get("sftp-editor")?.visible, false);
+      await first.release();
+      assert.ok(events.some(event => event.token === requests[0].nonce && !event.frozen));
+      assert.equal(events.some(event => event.token === requests[1].nonce && !event.frozen), false);
+      open = true; owner.update(render());
+      await until(() => bridge.getSnapshot().view?.lease !== oldLease, "normal reopen did not display a new lease");
+      state = bridge.getSnapshot(); await bridge.ackDisplayed(state.view.lease, state.revision); await second.release();
+      assert.equal(events.filter(event => event.token === requests[0].nonce && !event.frozen).length, 1);
+      assert.equal(events.filter(event => event.token === requests[1].nonce && !event.frozen).length, 1);
+      assert.equal(bridge.getSnapshot().ready, true);
+    } finally { (globalThis as any).window.dispatchEvent = originalDispatch; bridge.dispose(); }
+  });
+});
+
+for (const ending of ["disposed", "timed-out"]) test(`a delayed status result cannot resume an input token after it is ${ending}`, async t => {
+  await withOwner(`input-token-${ending}-status`, async (owner, model) => {
+    owner.update(descriptor("sftp-editor", "editor-mount", "source", undefined, { modal: false }));
+    await until(() => owner.records.get("sftp-editor").lastPublished !== null, "disposed status fixture did not publish");
+    const input = owner.flushInputs();
+    await until(() => model.calls.some(call => call.command === "plugin:event|emit_to" && call.args.event === "native-window-flush"), "disposed status flush did not send");
+    const notice = model.calls.find(call => call.command === "plugin:event|emit_to" && call.args.event === "native-window-flush")!.args.payload;
+    model.flushed(notice); await input.completion;
+    const gate = model.hold("native_windows_owner_status", "sftp-editor");
+    if (ending === "timed-out") t.mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const releasing = input.release(); await gate.entered.promise;
+      if (ending === "disposed") { owner.dispose(); await releasing; }
+      else { const rejected = assert.rejects(releasing, /编辑窗口尚未确认新来源/); t.mock.timers.tick(15_000); await rejected; }
+      gate.release.resolve(); await tick(); await tick();
+      assert.equal(model.calls.some(call => call.command === "plugin:event|emit_to" && call.args.event === "native-window-resume-inputs"), false);
+    } finally { if (ending === "timed-out") t.mock.timers.reset(); }
+  });
+});
+
+test("a rejected real patch can release only its own freeze after the bridge becomes failed", async () => {
+  await withOwner("input-token-failed-patch-release", async (owner, model) => {
+    model.autoDisplayAck = false;
+    const entered = deferred(), rejectPatch = deferred(), events: any[] = [], originalDispatch = (globalThis as any).window.dispatchEvent;
+    let editing: Promise<unknown> | undefined, edits = 0;
+    owner.update(descriptor("sftp-editor", "editor-mount", "source", undefined, { modal: false, children: createElement(TextField, { label: "文件内容", value: "accepted", onChange: async () => { edits++; entered.resolve(); await rejectPatch.promise; throw Error("SYNTHETIC_PATCH_REJECTED"); } }) }));
+    await until(() => owner.records.get("sftp-editor").lastPublished !== null, "patch fixture did not publish");
+    const bridge = new NativeWindowBridge(model.clientTransport("sftp-editor"));
+    try {
+      await bridge.connect(); await until(() => !!bridge.getSnapshot().view, "patch fixture did not attach");
+      const state = bridge.getSnapshot(); await bridge.ackDisplayed(state.view.lease, state.revision);
+      (globalThis as any).window.dispatchEvent = (event: CustomEvent) => { if (event.type === "native-editor-freeze") events.push(event.detail); if (event.type === "native-editor-flush") event.detail.waitUntil(editing); return true; };
+      editing = bridge.event(state.view.tree.props.onChange.id, [{ target: { value: "unaccepted tail 😀" }, preventDefault() {} }]);
+      const rejectedEditing = assert.rejects(editing, /SYNTHETIC_PATCH_REJECTED/); await entered.promise;
+      const first = owner.flushInputs(), second = owner.flushInputs();
+      const rejectedFirst = assert.rejects(first.completion, /SYNTHETIC_PATCH_REJECTED/), rejectedSecond = assert.rejects(second.completion, /SYNTHETIC_PATCH_REJECTED/);
+      await until(() => events.filter(event => event.frozen).length === 2, "both operation freezes did not reach the editor");
+      rejectPatch.resolve(); await Promise.all([rejectedEditing, rejectedFirst, rejectedSecond]);
+      assert.equal(bridge.getSnapshot().ready, false); assert.match(bridge.getSnapshot().error, /SYNTHETIC_PATCH_REJECTED/);
+      const requests = model.calls.filter(call => call.command === "plugin:event|emit_to" && call.args.event === "native-window-flush").map(call => call.args.payload);
+      await first.release();
+      assert.ok(events.some(event => event.token === requests[0].nonce && !event.frozen));
+      assert.equal(events.some(event => event.token === requests[1].nonce && !event.frozen), false);
+      assert.equal(bridge.getSnapshot().generation, state.generation); assert.equal(bridge.getSnapshot().ready, false);
+      assert.match(bridge.getSnapshot().error, /SYNTHETIC_PATCH_REJECTED/);
+      await assert.rejects(bridge.event(state.view.tree.props.onChange.id, [{ target: { value: "must not replay" }, preventDefault() {} }]), /窗口来源已变化/);
+      assert.equal(edits, 1); assert.equal(model.calls.filter(call => call.command === "native_window_attach").length, 1);
+      await second.release(); assert.ok(events.some(event => event.token === requests[1].nonce && !event.frozen));
+    } finally { rejectPatch.resolve(); (globalThis as any).window.dispatchEvent = originalDispatch; bridge.dispose(); }
+  });
+});
+
+test("a real flush deadline keeps its original release handle available after timeout", async t => {
+  await withOwner("input-token-timeout-release", async (owner, model) => {
+    owner.update(descriptor("sftp-editor", "editor-mount", "source", undefined, { modal: false }));
+    await until(() => owner.records.get("sftp-editor").lastPublished !== null, "timeout fixture did not publish");
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      const input = owner.flushInputs(), rejected = assert.rejects(input.completion, /窗口输入同步超时/);
+      await until(() => model.calls.some(call => call.command === "plugin:event|emit_to" && call.args.event === "native-window-flush"), "timeout flush did not send");
+      t.mock.timers.tick(15_000); await rejected; await input.release();
+      const flush = model.calls.find(call => call.command === "plugin:event|emit_to" && call.args.event === "native-window-flush")!.args.payload;
+      const resume = model.calls.find(call => call.command === "plugin:event|emit_to" && call.args.event === "native-window-resume-inputs")!.args.payload;
+      assert.equal(resume.nonce, flush.nonce); assert.deepEqual(resume.session, flush.session);
+    } finally { t.mock.timers.reset(); }
   });
 });
 
@@ -389,6 +571,321 @@ test("a retired same-lease capability rejects before invocation and cancels queu
       await tick();await bridge.ackDisplayed(oldView.lease,bridge.getSnapshot().revision);await explicitSave;
       assert.equal(saves,1);assert.equal(more,0);assert.equal(closes,0);assert.equal(model.calls.filter(call=>call.command==="native_window_request").length,2);
     }finally{bridge.dispose();}
+  });
+});
+
+test("normal reopen reattaches an accepted operation's timed-out display without replaying its old queue", { timeout: 20_000 }, async () => {
+  await withOwner("accepted-display-timeout-normal-reopen", async (owner, model) => {
+    model.autoDisplayAck = false;
+    const kind = "shared-recovery";
+    let open = true, executed = 0;
+    const render = () => descriptor(kind, "recovery-mount", "current-host", next => { open = next; owner.update(render()); }, {
+      open, modal: false, children: createElement("div", null,
+        createElement("span", null, executed),
+        createElement(Button, { onClick: () => { executed++; owner.update(render()); } }, "执行一次")),
+    });
+    owner.update(render());
+    const record = owner.records.get(kind);
+    await until(() => record.lastPublished !== null && !record.publishing, "initial recovery view did not settle");
+    const bridge = new NativeWindowBridge(model.clientTransport(kind));
+    try {
+      await bridge.connect();
+      await until(() => bridge.getSnapshot().view !== null, "recovery client did not attach");
+      await bridge.ackDisplayed(bridge.getSnapshot().view.lease, bridge.getSnapshot().revision);
+      const initial = bridge.getSnapshot(), oldLease = initial.view.lease;
+      const oldSession = structuredClone(record.lastPublished.session);
+      const handler = capability(initial.view, "执行一次")!;
+      const accepted = bridge.event(handler, []).catch((error: unknown) => String(error));
+      const queued = bridge.event(handler, []).catch((error: unknown) => String(error));
+      await until(() => model.calls.some(call => call.command === "native_windows_owner_respond" && call.args.value?.revision > initial.revision), "accepted revision did not reach the client");
+      await owner.close(kind);
+      assert.equal(model.windows.get(kind)?.visible, false);
+      assert.match(await accepted, /窗口操作已受理，但最新内容尚未到达/);
+      assert.match(await queued, /窗口来源已变化/);
+      assert.equal(executed, 1);
+      assert.equal(bridge.getSnapshot().ready, false);
+      assert.equal(model.calls.filter(call => call.command === "native_window_request").length, 1);
+      const invalid = [null, {}, { session: null, lease: oldLease },
+        { session: { ...oldSession, ownerEpoch: -1 }, lease: oldLease },
+        { session: { ...oldSession, clientEpoch: oldSession.clientEpoch - 1 }, lease: oldLease },
+        { session: { ...oldSession, windowId: "app-host" }, lease: oldLease }];
+      for (const preparation of invalid) model.deliverPreparation(kind, preparation);
+      await tick();
+      assert.equal(model.calls.filter(call => call.command === "native_window_attach").length, 1);
+      const attaching = model.hold("native_window_attach", kind);
+      open = true; owner.update(render());
+      await attaching.entered.promise;
+      const newLease = record.lease;
+      for (let index = 0; index < 3; index++) model.deliverPreparation(kind, { session: oldSession, lease: newLease });
+      await tick();
+      assert.equal(model.calls.filter(call => call.command === "native_window_attach").length, 2, "duplicate preparing notices must share the active attach");
+      attaching.release.resolve();
+      await until(() => bridge.getSnapshot().view?.lease === newLease && !record.publishing, "normal reopen did not rehydrate the current owner view");
+      await bridge.ackDisplayed(newLease, bridge.getSnapshot().revision);
+      assert.equal(bridge.getSnapshot().ready, true);
+      assert.equal(bridge.getSnapshot().error, "");
+      assert.equal(executed, 1);
+      model.deliverPreparation(kind, { session: oldSession, lease: oldLease });
+      await tick();
+      assert.equal(model.calls.filter(call => call.command === "native_window_attach").length, 2);
+      await assert.rejects(bridge.event(handler, [], { lease: oldLease }), /窗口来源已变化/);
+      assert.equal(model.calls.filter(call => call.command === "native_window_request").length, 1);
+      const restored = bridge.getSnapshot();
+      const explicit = bridge.event(capability(restored.view, "执行一次")!, []);
+      await until(() => executed === 2 && bridge.getSnapshot().revision > restored.revision, "fresh explicit action did not run");
+      await bridge.ackDisplayed(newLease, bridge.getSnapshot().revision);
+      await explicit;
+      assert.equal(executed, 2);
+    } finally { bridge.dispose(); }
+  });
+});
+
+test("same-lease editor failure retains its render generation until an explicit new target is prepared", async () => {
+  await withOwner("failed-editor-preparing-preserves-local-view", async (owner, model) => {
+    model.autoDisplayAck = false;
+    const kind = "sftp-editor";
+    let patches = 0, saves = 0;
+    const render = (source: string) => descriptor(kind, "editor-mount", source, undefined, { modal: false,
+      children: createElement("div", null,
+        createElement(TextField, { label: "文件内容", value: `accepted:${source}`, onChange: () => { patches++; throw Error("EDITOR_PATCH_NOT_ACCEPTED"); } }),
+        createElement(Button, { onClick: () => { saves++; } }, "保存")),
+    });
+    owner.update(render("doc-a"));
+    const record = owner.records.get(kind);
+    await until(() => record.lastPublished !== null && !record.publishing, "editor owner did not settle");
+    const bridge = new NativeWindowBridge(model.clientTransport(kind));
+    try {
+      await bridge.connect();
+      await until(() => bridge.getSnapshot().view !== null, "editor client did not attach");
+      await bridge.ackDisplayed(bridge.getSnapshot().view.lease, bridge.getSnapshot().revision);
+      const initial = bridge.getSnapshot(), oldLease = initial.view.lease;
+      const oldSession = structuredClone(record.lastPublished.session);
+      const change = initial.view.tree.props.children[0].props.onChange.id;
+      const failed = bridge.event(change, [{ target: { value: "local failed tail 最后输入😀" }, preventDefault() {} }]).catch((error: unknown) => String(error));
+      const queuedSave = bridge.event(capability(initial.view, "保存")!, []).catch((error: unknown) => String(error));
+      assert.match(await failed, /EDITOR_PATCH_NOT_ACCEPTED/);
+      await queuedSave;
+      assert.equal(patches, 1); assert.equal(saves, 0);
+      await owner.show(kind);
+      model.deliverPreparation(kind, { session: oldSession, lease: oldLease });
+      await tick();
+      assert.equal(model.calls.filter(call => call.command === "native_window_attach").length, 1);
+      assert.equal(bridge.getSnapshot().generation, initial.generation, "the same editor component must remain mounted with its unsynchronized text");
+      assert.equal(bridge.getSnapshot().view, initial.view);
+      assert.match(bridge.getSnapshot().error, /EDITOR_PATCH_NOT_ACCEPTED/);
+      model.deliverClientEvent(kind, "native-window-ready", null);
+      model.deliverPreparation(kind, { session: { ...oldSession, ownerEpoch: oldSession.ownerEpoch + 1 }, lease: crypto.randomUUID() });
+      await tick();
+      assert.equal(bridge.getSnapshot().generation, initial.generation);
+      assert.equal(bridge.getSnapshot().view, initial.view);
+      assert.equal(model.calls.filter(call => call.command === "native_window_attach").length, 1, "owner replacement cannot discard a failed editor's local tail");
+      model.deliverPreparation(kind, { session: { ...oldSession, ownerEpoch: oldSession.ownerEpoch - 1 }, lease: crypto.randomUUID() });
+      await tick();
+      assert.equal(model.calls.filter(call => call.command === "native_window_attach").length, 1);
+      owner.update(render("doc-b"));
+      await until(() => bridge.getSnapshot().view?.lease !== oldLease && bridge.getSnapshot().view?.title === "sftp-editor:doc-b", "explicit new editor target did not reattach");
+      await bridge.ackDisplayed(bridge.getSnapshot().view.lease, bridge.getSnapshot().revision);
+      assert.equal(bridge.getSnapshot().ready, true);
+      assert.equal(bridge.getSnapshot().generation, initial.generation + 1);
+      assert.equal(patches, 1); assert.equal(saves, 0);
+      assert.equal(model.calls.filter(call => call.command === "native_window_request").length, 1);
+      await assert.rejects(bridge.event(capability(initial.view, "保存")!, [], { lease: oldLease }), /窗口来源已变化/);
+    } finally { bridge.dispose(); }
+  });
+});
+
+test("owner-ready freezes an existing editor before an unaccepted tail and queued save can enter a new owner", async () => {
+  await withOwner("editor-owner-ready-preserves-unaccepted-tail", async (owner, model) => {
+    model.autoDisplayAck = false;
+    let edits = 0, saves = 0;
+    owner.update(descriptor("sftp-editor", "editor-mount", "doc-a", undefined, { modal: false, children: createElement("div", null,
+      createElement(Button, { onClick: () => { edits++; } }, "输入尾字"), createElement(Button, { onClick: () => { saves++; } }, "保存")) }));
+    await until(() => owner.records.get("sftp-editor").lastPublished !== null, "owner-ready editor did not publish");
+    const bridge = new NativeWindowBridge(model.clientTransport("sftp-editor"));
+    try {
+      await bridge.connect(); await until(() => !!bridge.getSnapshot().view, "owner-ready editor did not attach");
+      const initial = bridge.getSnapshot(); await bridge.ackDisplayed(initial.view.lease, initial.revision);
+      const gate = model.hold("native_window_request", "sftp-editor", args => args.command.operation === "event");
+      const editing = bridge.event(capability(initial.view, "输入尾字")!, []).catch((error: unknown) => String(error));
+      const saving = bridge.event(capability(initial.view, "保存")!, []).catch((error: unknown) => String(error));
+      await gate.entered.promise;
+      model.requestOwnerEpoch = 8;
+      model.deliverClientEvent("sftp-editor", "native-window-ready", null);
+      model.deliverPreparation("sftp-editor", { session: { ownerEpoch: 8, clientEpoch: 0, windowId: "app-sftp-editor" }, lease: crypto.randomUUID() });
+      await tick(); gate.release.resolve(); await editing; await saving;
+      assert.equal(bridge.getSnapshot().ready, false);
+      assert.equal(bridge.getSnapshot().generation, initial.generation);
+      assert.equal(bridge.getSnapshot().view, initial.view);
+      assert.match(bridge.getSnapshot().error, /显式重新连接/);
+      assert.equal(edits, 0); assert.equal(saves, 0);
+      assert.equal(model.calls.filter(call => call.command === "native_window_attach").length, 1);
+      assert.equal(model.calls.filter(call => call.command === "native_window_request").length, 1);
+    } finally { bridge.dispose(); }
+  });
+});
+
+test("healthy preparing keeps an accepted in-flight action in its existing client session", async () => {
+  await withOwner("healthy-preparing-retains-inflight", async (owner, model) => {
+    model.autoDisplayAck = false;
+    const entered = deferred(), release = deferred();
+    let started = 0, finished = 0;
+    const render = (source: string) => descriptor("shared-recovery", "recovery-mount", source, undefined, { modal: false,
+      children: createElement(Button, { onClick: async () => { started++; entered.resolve(); await release.promise; finished++; } }, "原操作"),
+    });
+    owner.update(render("old-host"));
+    const record = owner.records.get("shared-recovery");
+    await until(() => record.lastPublished !== null && !record.publishing, "healthy owner did not settle");
+    const bridge = new NativeWindowBridge(model.clientTransport("shared-recovery"));
+    try {
+      await bridge.connect();
+      await until(() => bridge.getSnapshot().view !== null, "healthy client did not attach");
+      await bridge.ackDisplayed(bridge.getSnapshot().view.lease, bridge.getSnapshot().revision);
+      const generation = bridge.getSnapshot().generation;
+      const accepted = bridge.event(capability(bridge.getSnapshot().view, "原操作")!, []);
+      await entered.promise;
+      owner.update(render("new-host"));
+      await until(() => bridge.getSnapshot().view?.title === "shared-recovery:new-host", "new source did not reach the healthy client");
+      assert.equal(model.calls.filter(call => call.command === "native_window_attach").length, 1);
+      assert.equal(bridge.getSnapshot().generation, generation);
+      await bridge.ackDisplayed(bridge.getSnapshot().view.lease, bridge.getSnapshot().revision);
+      release.resolve(); await accepted;
+      assert.equal(started, 1); assert.equal(finished, 1);
+      assert.equal(bridge.getSnapshot().ready, true);
+      assert.equal(model.calls.filter(call => call.command === "native_window_request").length, 1);
+    } finally { release.resolve(); bridge.dispose(); }
+  });
+});
+
+for (const kind of ["shared-recovery", "terminal-workflow"]) {
+  test(`${kind} WM_CLOSE waits for the last immediate checkbox and its displayed revision`, async () => {
+    await withOwner(`${kind}-close-waits-immediate-checkbox`, async (owner, model) => {
+      model.autoDisplayAck = false;
+      let open = true, enabled = false, changes = 0;
+      const render = () => descriptor(kind, "immediate-mount", "current-host", next => { open = next; owner.update(render()); }, {
+        open, modal: false, children: createElement(Checkbox, { label: "即时生效选项", checked: enabled, onCheckedChange: checked => { enabled = checked === true; changes++; owner.update(render()); } }),
+      });
+      owner.update(render());
+      const record = owner.records.get(kind);
+      await until(() => record.lastPublished !== null && !record.publishing, "initial immediate settings did not settle");
+      const bridge = new NativeWindowBridge(model.clientTransport(kind));
+      try {
+        await bridge.connect(); await until(() => !!bridge.getSnapshot().view, "immediate settings did not reach the bridge");
+        const initial = bridge.getSnapshot(), lease = initial.view.lease;
+        await bridge.ackDisplayed(lease, initial.revision);
+        const gate = model.hold("native_window_request", kind, args => args.command.operation === "event");
+        const pending = bridge.event(capability(initial.view, "即时生效选项", "onCheckedChange")!, [true]);
+        await gate.entered.promise;
+        model.nativeClose(kind, lease);
+        await until(() => model.calls.some(call => call.command === "plugin:event|emit_to" && call.args.event === "native-window-close-intent"), "WM_CLOSE did not reach the client close contract");
+        await tick();
+        assert.equal(model.windows.get(kind)?.visible, true);
+        assert.equal(enabled, false);
+        assert.equal(model.calls.some(call => call.command === "native_window_request" && call.args.command.operation === "close"), false);
+        gate.release.resolve();
+        await until(() => enabled && bridge.getSnapshot().revision > initial.revision, "the queued setting did not execute");
+        assert.equal(model.windows.get(kind)?.visible, true, "close must also wait for the accepted setting's DOM ACK");
+        await bridge.ackDisplayed(lease, bridge.getSnapshot().revision);
+        await pending;
+        await until(() => model.windows.get(kind)?.visible === false, "close never completed after the displayed setting");
+        await until(() => model.calls.filter(call => call.command === "native_window_request").every(call => call.finished !== undefined), "close response did not finish");
+        assert.equal(changes, 1);
+        const requests = model.calls.filter(call => call.command === "native_window_request");
+        assert.deepEqual(requests.map(call => call.args.command.operation), ["event", "close"]);
+        open = true; owner.update(render());
+        await until(() => bridge.getSnapshot().view?.lease !== lease && !record.publishing, "reopened settings did not receive the committed value");
+        await bridge.ackDisplayed(bridge.getSnapshot().view.lease, bridge.getSnapshot().revision);
+        assert.equal(bridge.getSnapshot().view.tree.props.checked, true);
+        assert.equal(changes, 1, "reopen cannot replay the original setting");
+      } finally { bridge.dispose(); }
+    });
+  });
+
+  test(`${kind} failed view can close its current lease without reconnecting or accepting business events`, async () => {
+    await withOwner(`${kind}-failed-view-close-only`, async (owner, model) => {
+      model.autoDisplayAck = false;
+      let open = true, actions = 0;
+      const render = () => descriptor(kind, "failed-mount", "current-host", next => { open = next; owner.update(render()); }, {
+        open, modal: false, children: createElement(Button, { onClick: () => { actions++; } }, "业务动作"),
+      });
+      owner.update(render());
+      await until(() => owner.records.get(kind).lastPublished !== null, "initial failed-view fixture did not publish");
+      const bridge = new NativeWindowBridge(model.clientTransport(kind));
+      try {
+        await bridge.connect(); await until(() => !!bridge.getSnapshot().view, "failed-view fixture did not attach");
+        const initial = bridge.getSnapshot(); await bridge.ackDisplayed(initial.view.lease, initial.revision);
+        model.deliverFrame(kind, { type: "fault", message: "SYNTHETIC_VIEW_FAILURE" });
+        await until(() => bridge.getSnapshot().error.includes("SYNTHETIC_VIEW_FAILURE"), "fault did not invalidate the client session");
+        const before = model.calls.filter(call => call.command === "native_window_request").length;
+        await assert.rejects(bridge.event(capability(initial.view, "业务动作")!, []), /窗口来源已变化/);
+        model.nativeClose(kind, "retired-lease"); await tick();
+        assert.equal(model.windows.get(kind)?.visible, true);
+        assert.equal(model.calls.filter(call => call.command === "native_window_request").length, before);
+        model.nativeClose(kind, initial.view.lease);
+        await until(() => model.windows.get(kind)?.visible === false, "failed current view could not close through WM_CLOSE");
+        await until(() => model.calls.filter(call => call.command === "native_window_request").every(call => call.finished !== undefined), "failed-view close response did not finish");
+        assert.equal(actions, 0);
+        assert.equal(model.calls.filter(call => call.command === "native_window_attach").length, 1, "close cannot reconnect the failed view");
+        assert.deepEqual(model.calls.filter(call => call.command === "native_window_request").map(call => call.args.command.operation), ["close"]);
+      } finally { bridge.dispose(); }
+    });
+  });
+
+  test(`${kind} failed close retains broker checks for a replaced owner, client and lease`, async () => {
+    for (const replacement of ["owner", "client", "lease"]) {
+      await withOwner(`${kind}-failed-close-replaced-${replacement}`, async (owner, model) => {
+        model.autoDisplayAck = false;
+        let closes = 0;
+        owner.update(descriptor(kind, "old-mount", "old-target", () => { closes++; }, { modal: false }));
+        const record = owner.records.get(kind);
+        await until(() => record.lastPublished !== null && !record.publishing, "replaced-close fixture did not publish");
+        const bridge = new NativeWindowBridge(model.clientTransport(kind));
+        try {
+          await bridge.connect(); await until(() => !!bridge.getSnapshot().view, "replaced-close fixture did not attach");
+          const initial = bridge.getSnapshot(); await bridge.ackDisplayed(initial.view.lease, initial.revision);
+          model.deliverFrame(kind, { type: "fault", message: "SYNTHETIC_VIEW_FAILURE" });
+          await until(() => bridge.getSnapshot().error.includes("SYNTHETIC_VIEW_FAILURE"), "replacement fault did not invalidate the client");
+          if (replacement === "owner") model.requestOwnerEpoch++;
+          else if (replacement === "client") model.attachClient(kind);
+          else owner.update(descriptor(kind, "new-mount", "new-target", () => { closes++; }, { modal: false }));
+          await assert.rejects(bridge.close(initial.view.lease));
+          assert.equal(closes, 0);
+          assert.equal(model.windows.get(kind)?.visible, true);
+          assert.equal(model.calls.filter(call => call.command === "native_window_request" && call.args.command.operation === "event").length, 0);
+        } finally { bridge.dispose(); }
+      });
+    }
+  });
+}
+
+test("terminal-workflow close reaches managed acceptance without waiting for the long action result", async () => {
+  await withOwner("terminal-workflow-close-managed-acceptance", async (owner, model) => {
+    model.autoDisplayAck = false;
+    const release = deferred(); let open = true, started = 0, completed = false;
+    const render = () => descriptor("terminal-workflow", "workflow-mount", "current-host", next => { open = next; owner.update(render()); }, {
+      open, modal: false, children: createElement(NativeAsyncAction, { actionId: "long-transfer", label: "开始传输", disabled: false, onExecute: async () => { started++; await release.promise; completed = true; } }),
+    });
+    owner.update(render());
+    await until(() => owner.records.get("terminal-workflow").lastPublished !== null, "workflow action did not publish");
+    const bridge = new NativeWindowBridge(model.clientTransport("terminal-workflow"));
+    try {
+      await bridge.connect(); await until(() => !!bridge.getSnapshot().view, "workflow action did not attach");
+      let state = bridge.getSnapshot(); await bridge.ackDisplayed(state.view.lease, state.revision);
+      const action = bridge.event(state.view.tree.props.onExecute.id, []);
+      await until(() => bridge.getSnapshot().view?.busy === true, "managed acceptance view did not arrive");
+      state = bridge.getSnapshot(); await bridge.ackDisplayed(state.view.lease, state.revision);
+      assert.equal((await action).accepted, true);
+      model.nativeClose("terminal-workflow", state.view.lease);
+      await until(() => model.calls.some(call => call.command === "native_window_request" && call.args.command.operation === "close"), "close waited for the entire long operation instead of its acceptance");
+      assert.equal(started, 1); assert.equal(completed, false);
+      assert.equal(model.windows.get("terminal-workflow")?.visible, true, "the owner still protects an active managed action");
+      release.resolve();
+      await until(() => bridge.getSnapshot().view?.busy === false, "managed result did not settle");
+      state = bridge.getSnapshot(); await bridge.ackDisplayed(state.view.lease, state.revision);
+      model.nativeClose("terminal-workflow", state.view.lease);
+      await until(() => model.windows.get("terminal-workflow")?.visible === false, "workflow could not close after the managed result");
+      await until(() => model.calls.filter(call => call.command === "native_window_request").every(call => call.finished !== undefined), "managed close response did not finish");
+      assert.equal(started, 1);
+    } finally { release.resolve(); bridge.dispose(); }
   });
 });
 
@@ -1148,6 +1645,100 @@ test("a stale maintenance completion cannot publish to a replacement source or r
       assert.equal(model.calls.filter(call => call.command === "native_windows_picker_owner" && call.args.kind === null).length, replaceOwner ? 0 : 1);
     });
   }
+});
+
+test("editor rebind accepts before its own flush and preserves the final patch without touching a picker", { timeout: 10_000 }, async () => {
+  await withOwner("editor-rebind-detached-flush", async (owner, model) => {
+    let source = "attempt-a", text = "before", version = 0, patchCalls = 0, rebindCalls = 0;
+    let reboundText = "", sendingReleased = false;
+    const flushed = deferred(), completeRebind = deferred();
+    const displayErrors: string[] = [];
+    const onPatch = async (patch: { docId: string; baseVersion: number; sequence: number; start: number; deleteCount: number; text: string }) => {
+      assert.equal(owner.maintenanceActions.has("sftp-editor"), true, "document synchronization must remain available during rebind");
+      assert.equal(patch.docId, "doc-a"); assert.equal(patch.baseVersion, version);
+      patchCalls++; text = text.slice(0, patch.start) + patch.text + text.slice(patch.start + patch.deleteCount); version++;
+      owner.update(render());
+      return { docId: "doc-a", version, sequence: patch.sequence };
+    };
+    const onExecute = async () => {
+      rebindCalls++;
+      const input = owner.flushInputs();
+      try {
+        await input.completion;
+        flushed.resolve();
+        await completeRebind.promise;
+        reboundText = text; source = "attempt-b"; owner.update(render());
+      } finally { await input.release(); }
+    };
+    const render = () => descriptor("sftp-editor", "editor-mount", source, undefined, { modal: false,
+      children: createElement("div", null,
+        createElement(nativeViewComponents.SftpTextEditor, { docId: "doc-a", version, metadata: {}, disabled: false,
+          onRequestDocument: async () => ({ docId: "doc-a", version, text }), onPatch, onSave() {}, onClose() {} }),
+        createElement(NativeAsyncAction, { actionId: "rebind-" + source, label: "恢复并重新绑定", disabled: false, onExecute })),
+    });
+    owner.update(render());
+    const record = owner.records.get("sftp-editor");
+    await until(() => record.lastPublished !== null && !record.publishing, "editor rebind view did not publish");
+    const bridge = new NativeWindowBridge(model.clientTransport("sftp-editor"));
+    const originalDispatch = (globalThis as any).window.dispatchEvent;
+    let lastDisplay = "", patchPromise: Promise<unknown> | undefined;
+    const removeDisplay = bridge.subscribe(() => {
+      const state = bridge.getSnapshot(); if (!state.view) return;
+      const key = `${state.view.lease}:${state.revision}`; if (key === lastDisplay) return;
+      lastDisplay = key;
+      void bridge.ackDisplayed(state.view.lease, state.revision).catch((error: unknown) => displayErrors.push(String(error)));
+    });
+    try {
+      await bridge.connect();
+      await until(() => bridge.getSnapshot().ready, "editor bridge did not display its current view");
+      const initial = bridge.getSnapshot(), editor = initial.view.tree.props.children[0], action = initial.view.tree.props.children[1];
+      const oldPatch = editor.props.onPatch.id, oldAction = action.props.onExecute.id;
+      assert.equal(record.encoder.documentHandlers.has(oldPatch), true);
+      await model.invoke("native_windows_picker_owner", { kind: "sftp", lease: "other-picker-lease", ownerEpoch: 7 });
+      const pickerCalls = model.calls.filter(call => call.command === "native_windows_picker_owner").length;
+      (globalThis as any).window.dispatchEvent = (event: CustomEvent) => {
+        if (event.type === "native-editor-flush") {
+          patchPromise = bridge.event(oldPatch, [{ docId: "doc-a", baseVersion: 0, sequence: 1, start: 0, deleteCount: 6, text: "最后输入 · 中文" }]);
+          event.detail.waitUntil(patchPromise);
+          void patchPromise.catch(() => undefined);
+        }
+        return true;
+      };
+      const accepted = bridge.event(oldAction, []);
+      void accepted.catch(() => undefined);
+      const sending = (bridge as any).sending as Promise<unknown>;
+      void sending.then(() => { sendingReleased = true; }, () => undefined);
+      const result = await accepted;
+      assert.equal(result.accepted, true);
+      await until(() => model.calls.some(call => call.command === "native_window_flush_ack"), "accepted rebind did not drain its final patch and flush acknowledgement");
+      await flushed.promise;
+      await patchPromise;
+      assert.equal(sendingReleased, true);
+      assert.equal(patchCalls, 1); assert.equal(rebindCalls, 1); assert.equal(text, "最后输入 · 中文");
+      assert.equal(reboundText, "", "accepted action must still await the final rebind phase");
+      const acceptance = model.calls.find(call => call.command === "native_windows_owner_respond" && call.args.value?.accepted === true)!;
+      const patchRequest = model.calls.find(call => call.command === "native_window_request" && call.args.command?.args.handlerId === oldPatch)!;
+      const flushAck = model.calls.find(call => call.command === "native_window_flush_ack")!;
+      assert.ok(acceptance && patchRequest && flushAck);
+      assert.ok(acceptance.started < patchRequest.started && patchRequest.started < flushAck.started);
+      assert.equal(flushAck.args.error, null);
+      const duplicate = await model.invoke("native_window_request", { expected: record.lastPublished.session, requestId: 90,
+        command: { operation: "event", args: { lease: initial.view.lease, handlerId: oldAction, values: [] } } });
+      assert.match(duplicate.error, /原操作正在执行/); assert.equal(rebindCalls, 1);
+      completeRebind.resolve();
+      await until(() => bridge.getSnapshot().view?.lease !== initial.view.lease && owner.maintenanceActions.size === 0, "rebind did not publish its new source");
+      assert.equal(reboundText, "最后输入 · 中文"); assert.equal(record.descriptor.sourceKey, "attempt-b");
+      const current = bridge.getSnapshot();
+      const stale = await model.invoke("native_window_request", { expected: record.lastPublished.session, requestId: 91,
+        command: { operation: "event", args: { lease: current.view.lease, handlerId: oldPatch, values: [{ docId: "doc-a", baseVersion: 1, sequence: 2, start: 0, deleteCount: 0, text: "STALE" }] } } });
+      assert.equal(stale.error.notAccepted.code, "staleCapability");
+      assert.equal(text, "最后输入 · 中文"); assert.equal(patchCalls, 1);
+      assert.equal(model.calls.filter(call => call.command === "native_windows_picker_owner").length, pickerCalls);
+      assert.deepEqual(displayErrors, []);
+    } finally {
+      completeRebind.resolve(); (globalThis as any).window.dispatchEvent = originalDispatch; removeDisplay(); bridge.dispose();
+    }
+  });
 });
 
 test("editor save continues to await its full handler acknowledgement", async () => {

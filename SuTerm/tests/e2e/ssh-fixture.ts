@@ -41,6 +41,9 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
         async invoke(command: string, args: Record<string, any> = {}) {
           const { onEvent, ...record } = args;
           calls.push({ command, args: JSON.parse(JSON.stringify(record)) });
+          if (command === "ssh_shared_new_generation") return "mock-generation";
+          if (command === "terminal_action_epoch") return 1;
+          if (["ssh_shared_auth_state", "ssh_shared_transport_state", "terminal_recording_list"].includes(command)) return [];
           if (command === "ssh_environment") {
             return {
               available: true,
@@ -193,4 +196,10 @@ export async function expectTabInsideStrip(page: Page, button: Locator) {
       closeHit: close.contains(document.elementFromPoint(closeBox.left + closeBox.width / 2, closeBox.top + closeBox.height / 2)),
     };
   })).toEqual({ tabInside: true, closeInside: true, closeHit: true });
+}
+
+export async function fillSavedCommand(page: Page, name = "查看目录") {
+  const dialog = page.getByRole("dialog", { name: "Shell 与命令", exact: true });
+  await dialog.getByRole("button", { name, exact: true }).click();
+  await dialog.getByRole("button", { name: "填入终端", exact: true }).click();
 }

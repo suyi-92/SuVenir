@@ -24,6 +24,7 @@ export function SftpTextEditor({ docId, metadata, onRequestDocument, onPatch, on
   const [busy, setBusy] = useState(false);
   const [frozen, setFrozen] = useState(false);
   const frozenInput = useRef(false);
+  const freezeTokens = useRef(new Set<string>());
   const [find, setFind] = useState("");
   const [replace, setReplace] = useState("");
   const [searchMessage, setSearchMessage] = useState("");
@@ -76,9 +77,11 @@ export function SftpTextEditor({ docId, metadata, onRequestDocument, onPatch, on
     };
     window.addEventListener("native-editor-flush", listener);
     const freeze = (event: Event) => {
-      const detail = (event as CustomEvent<boolean | { frozen: boolean }>).detail;
+      const detail = (event as CustomEvent<boolean | { frozen: boolean; token?: string }>).detail;
       const value = typeof detail === "boolean" ? detail : detail?.frozen === true;
-      frozenInput.current = value; setFrozen(value);
+      const token = typeof detail === "object" && typeof detail?.token === "string" && detail.token ? detail.token : "legacy";
+      if (value) freezeTokens.current.add(token); else freezeTokens.current.delete(token);
+      frozenInput.current = freezeTokens.current.size > 0; setFrozen(frozenInput.current);
     };
     window.addEventListener("native-editor-freeze", freeze);
     return () => { window.removeEventListener("native-editor-flush", listener); window.removeEventListener("native-editor-freeze", freeze); };

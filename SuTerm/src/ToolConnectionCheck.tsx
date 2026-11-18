@@ -81,7 +81,7 @@ export function ToolConnectionCheck({
         modal={false}
         onOpenChange={changeOpen}
         title="工具连接检查"
-        description="工具建立独立 SSH 连接，必要时单独认证。关闭此面板会取消检查。"
+        description="工具通过共享 SSH 连接的独立通道执行检查，必要时显示统一认证窗口。关闭此面板会取消检查。"
         footer={
           <Button variant="secondary" onClick={() => changeOpen(false)}>
             关闭工具检查

@@ -1,40 +1,56 @@
 import { expect, test, type Page } from "@playwright/test";
-import { chooseApplicationAction, emitSsh, installSshMock, sshCalls } from "./ssh-fixture";
+import { chooseApplicationAction, chooseTerminalAction, emitSsh, installSshMock, sshCalls } from "./ssh-fixture";
 
 const host = { id: "maintenance-host", name: "维护测试主机", address: "192.0.2.44", port: 22, user: "tester", group: "测试", note: "" };
-async function open(page: Page, raw: string) {
+async function open(page: Page, raw: string, autoRecover = false, securityContext?: string, lifecycleTest = false) {
   await installSshMock(page);
-  await page.addInitScript(({ raw }) => {
+  await page.addInitScript(({ raw, lifecycleTest }) => {
     const runtime = (window as any).__TAURI_INTERNALS__;
     const previous = runtime.invoke;
-    const state = { raw, saves: [] as any[], saveState: "completed", requests: [] as any[] };
+    const state = { raw, saves: [] as any[], saveJobs: [] as string[], saveState: "completed", requests: [] as any[] };
     (window as any).__maintenance = state;
+    const lifecycleCallbacks = new Map<number, (event: unknown) => void>(); let lifecycleHandler = 0;
+    if (lifecycleTest) {
+      const transform = runtime.transformCallback;
+      runtime.transformCallback = (...args: any[]) => { const id = transform(...args); lifecycleCallbacks.set(id, args[0]); return id; };
+      (state as any).requestLifecycle = () => { const callback = lifecycleCallbacks.get(lifecycleHandler); if (!callback) throw Error("Lifecycle listener was not registered"); callback({ payload: { id: 101, action: "close" } }); };
+    }
     runtime.invoke = async (command: string, args: any = {}) => {
+      if (lifecycleTest && command === "plugin:event|listen" && args.event === "app-lifecycle-request") { lifecycleHandler = args.handler; return args.handler; }
       if (command === "sftp_tasks") return { tasks: [], operations: [], next: null, pauseState: "running" };
       if (command === "sftp_batch_status") return { batch: null };
       if (command === "sftp_maintenance_request") {
         const request = args.request;
         state.requests.push(structuredClone(request));
         if (request.type === "open") return { path: request.path, text: state.raw, encoding: "utf8", bom: false, sha: "a".repeat(64), permissions: 0o6751, bytes: new TextEncoder().encode(state.raw).length };
-        if (request.type === "save") { state.saves.push(structuredClone(request)); return { state: state.saveState, sha: state.saveState === "completed" ? "b".repeat(64) : undefined, message: state.saveState === "completed" ? "" : "合成保存失败，草稿保留", path: request.path, temporary: "/remote/.suterm-edit-exact.part" }; }
+        if (request.type === "save") { state.saves.push(structuredClone(request)); state.saveJobs.push(args.jobId); return { state: state.saveState, sha: state.saveState === "completed" ? "b".repeat(64) : undefined, message: state.saveState === "completed" ? "" : "合成保存失败，草稿保留", path: request.path, temporary: "/remote/.suterm-edit-exact.part" }; }
         if (request.type === "plans") return { plans: [], issues: [] };
       }
       return await previous(command, args);
     };
-  }, { raw });
+  }, { raw, lifecycleTest });
   await page.goto("/");
   await page.evaluate(host => localStorage.setItem("suterm.hosts.v1", JSON.stringify([host])), host);
   await page.reload();
+  if (autoRecover) await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
   await chooseApplicationAction(page, "SFTP 文件管理");
   const files = page.getByRole("dialog", { name: "SFTP 文件管理", exact: true });
   await files.getByRole("combobox", { name: "文件主机", exact: true }).click();
   await page.getByRole("option", { name: host.name, exact: true }).click();
   await files.getByRole("button", { name: "连接文件服务", exact: true }).click();
   const jobId = (await sshCalls(page, "tool_start")).at(-1)!.args.request.jobId;
+  if (securityContext) await emitSsh(page, jobId, { type: "transport", transportId: "editor-transport-a", epoch: "editor-epoch-a", channelId: 1, pid: 12345, securityContext, effectiveConfig: { hostname: ["192.0.2.44"], user: ["tester"], port: ["22"] } });
   await emitSsh(page, jobId, { type: "sftp", sequence: 10, event: { type: "ready", path: "/remote", hardlink: true, posixRename: true } });
   await expect.poll(async () => (await sshCalls(page, "sftp_action")).filter(call => call.args.action.type === "list").length).toBeGreaterThan(0);
   const action = (await sshCalls(page, "sftp_action")).filter(call => call.args.action.type === "list").at(-1)!.args.action;
   await emitSsh(page, jobId, { type: "sftp", sequence: 11, event: { type: "directory", requestId: action.requestId, path: "/remote", entries: [{ name: "编辑.txt", kind: "file", size: raw.length, modified: 1_700_000_000, permissions: 0o6751 }], more: false, append: false } });
+  if (autoRecover) {
+    await chooseTerminalAction(page, "共享连接与统一恢复");
+    const recovery = page.getByRole("dialog", { name: "共享连接与统一恢复", exact: true });
+    await recovery.getByRole("region", { name: `${host.name} · SFTP 共享恢复`, exact: true }).getByRole("checkbox", { name: "为此消费者启用本次运行自动恢复", exact: true }).check();
+    await recovery.getByRole("button", { name: "关闭弹窗", exact: true }).click();
+    await expect(recovery).not.toBeVisible();
+  }
   await files.getByRole("checkbox", { name: "选择 编辑.txt", exact: true }).check();
   await files.getByRole("button", { name: "内置文本编辑", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "内置文本编辑", exact: true });
@@ -81,6 +97,75 @@ test("failed save retains dirty text and close cancellation returns to editing",
   await expect(editor).toContainText("合成保存失败，草稿保留");
   await expect(content).toHaveValue("original\ntext!");
 });
+test("same-run SFTP same-context reconnection explicitly rebinds the latest draft and preserves the original SHA", async ({ page }) => {
+  const editor = await open(page, "original\r\ntext", true, "context-a");
+  const content = editor.getByRole("textbox", { name: "文件内容", exact: true });
+  await content.fill("local\nedit");
+  const originalJob = (await sshCalls(page, "tool_start")).at(-1)!.args.request.jobId;
+  await emitSsh(page, originalJob, { type: "finished", reason: "failed", exitCode: null, message: "合成断线" });
+  await expect.poll(async () => (await sshCalls(page, "tool_start")).length).toBe(2);
+  const nextJob = (await sshCalls(page, "tool_start")).at(-1)!.args.request.jobId;
+  expect(nextJob).not.toBe(originalJob);
+  await emitSsh(page, nextJob, { type: "transport", transportId: "editor-transport-b", epoch: "editor-epoch-b", channelId: 1, pid: 12346, securityContext: "context-a", effectiveConfig: { hostname: ["192.0.2.44"], user: ["tester"], port: ["22"] } });
+  await emitSsh(page, nextJob, { type: "sftp", sequence: 10, event: { type: "ready", path: "/remote", hardlink: true, posixRename: true } });
+  const rebind = editor.getByRole("button", { name: "绑定当前原目标连接", exact: true });
+  await expect(editor).toContainText("当前实际目标 tester@192.0.2.44:22");
+  await expect(rebind).toBeEnabled();
+  await editor.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(editor).toContainText("请先绑定当前原目标连接再保存");
+  expect(await page.evaluate(() => (window as any).__maintenance.saves.length)).toBe(0);
+  await content.press("Control+End"); await content.pressSequentially("最后输入");
+  await page.evaluate(() => { window.addEventListener("native-editor-flush", event => { (event as CustomEvent).detail.waitUntil(Promise.reject(new Error("SYNTHETIC_REBIND_FLUSH_FAILURE"))); }, { once: true }); });
+  await rebind.click();
+  await expect(editor).toContainText("SYNTHETIC_REBIND_FLUSH_FAILURE"); await expect(content).toBeEnabled();
+  await expect(content).toHaveValue("local\nedit最后输入"); await expect(rebind).toBeEnabled();
+  await rebind.click();
+  await expect(rebind).toHaveCount(0);
+  await expect(content).toHaveValue("local\nedit最后输入");
+  await expect(content).toBeEnabled();
+  await content.press("Control+End"); await content.pressSequentially("重绑后尾字");
+  await page.evaluate(() => { (window as any).__maintenance.saveState = "conflict"; });
+  await editor.getByRole("button", { name: "保存", exact: true }).click();
+  await expect(editor).toContainText("合成保存失败，草稿保留");
+  await expect(content).toHaveValue("local\nedit最后输入重绑后尾字");
+  const result = await page.evaluate(() => ({ request: (window as any).__maintenance.saves.at(-1), job: (window as any).__maintenance.saveJobs.at(-1) }));
+  expect(result.job).toBe(nextJob);
+  expect(result.request.baselineSha).toBe("a".repeat(64));
+  expect(result.request.text).toBe("local\r\nedit最后输入重绑后尾字");
+});
+
+test("editor freeze tokens survive older releases and legacy thaw until every owning operation releases", async ({ page }) => {
+  const editor = await open(page, "retained draft"), content = editor.getByRole("textbox", { name: "文件内容", exact: true });
+  const freeze = async (detail: boolean | { token: string; frozen: boolean }) => page.evaluate(detail => window.dispatchEvent(new CustomEvent("native-editor-freeze", { detail })), detail);
+  await freeze({ token: "operation-a", frozen: true }); await freeze({ token: "operation-b", frozen: true });
+  await expect(content).toBeDisabled();
+  await freeze({ token: "operation-a", frozen: false }); await freeze(false); await freeze({ token: "unrelated", frozen: false });
+  await expect(content).toBeDisabled(); await expect(content).toHaveValue("retained draft");
+  await freeze({ token: "operation-b", frozen: false }); await expect(content).toBeEnabled();
+  await freeze(true); await freeze({ token: "operation-c", frozen: true }); await freeze(false);
+  await expect(content).toBeDisabled();
+  await freeze({ token: "operation-c", frozen: false }); await expect(content).toBeEnabled();
+  await content.press("Control+End"); await content.pressSequentially(" intact"); await expect(content).toHaveValue("retained draft intact");
+});
+
+test("cancelling exit after a partial input flush failure releases only the lifecycle handle", async ({ page }) => {
+  const editor = await open(page, "original", false, undefined, true), content = editor.getByRole("textbox", { name: "文件内容", exact: true });
+  await content.fill("dirty final tail 😀");
+  await page.evaluate(() => {
+    window.addEventListener("native-editor-flush", event => { (event as CustomEvent).detail.waitUntil(Promise.reject(new Error("SYNTHETIC_EXIT_FLUSH_FAILURE"))); }, { once: true });
+    (window as any).__maintenance.requestLifecycle();
+  });
+  const exit = page.getByRole("dialog", { name: "退出 SuTerm", exact: true });
+  await expect(exit).toBeVisible(); await expect(exit).toContainText("SYNTHETIC_EXIT_FLUSH_FAILURE");
+  await expect(page.locator(".sftp-editor textarea")).toBeDisabled();
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("native-editor-freeze", { detail: { token: "other-operation", frozen: true } })));
+  await exit.getByRole("button", { name: "取消", exact: true }).click(); await expect(exit).not.toBeVisible();
+  await expect(content).toBeDisabled();
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent("native-editor-freeze", { detail: { token: "other-operation", frozen: false } })));
+  await expect(content).toBeEnabled(); await expect(content).toHaveValue("dirty final tail 😀");
+  await content.press("Control+End"); await content.pressSequentially(" continued"); await expect(content).toHaveValue("dirty final tail 😀 continued");
+});
+
 test("local plan cleanup works offline and retries persisted cleanup intent after refresh", async ({ page }) => {
   await installSshMock(page);
   await page.addInitScript(() => {

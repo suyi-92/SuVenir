@@ -7,6 +7,7 @@ import { MonitorHistoryWriter, monitorIdentity, type MonitorHistoryRecord } from
 
 export interface LinuxMonitorSnapshot {
   host: Host | null;
+  recoveryStopReason?: "manual" | "watchdog" | "configuration" | "dispose";
   jobId: string | null;
   attemptId: string | null;
   identity: string;
@@ -40,6 +41,8 @@ export class LinuxMonitorManager {
   private readonly listeners = new Set<() => void>();
   private disposed = false;
   private configGeneration = "";
+  private readonly transportProbes = new Map<string, "connected" | "suspect" | "closed">();
+  setTransportProbe(hostId: string, state: "connected" | "suspect" | "closed"): void { this.transportProbes.set(hostId, state); }
   private historyError = "";
   private readonly writer: MonitorHistoryWriter;
   constructor(private readonly tools: ToolJobManager) {
@@ -67,14 +70,14 @@ export class LinuxMonitorManager {
     for (const [id, entry] of this.entries) {
       const host = hosts.find(host => host.id === id);
       if (!host || monitorIdentity(host, commonKeyPath, configGeneration) !== entry.snapshot.identity) {
-        this.stop(host ? "主机连接参数或 SSH 配置代际已变化，请以当前配置重新开始。" : "主机已删除，原目标监控已停止。", id);
+        this.stop(host ? "主机连接参数或 SSH 配置代际已变化，请以当前配置重新开始。" : "主机已删除，原目标监控已停止。", id, "configuration");
       } else if (JSON.stringify(host) !== JSON.stringify(entry.snapshot.host)) {
         this.publish(entry, { ...entry.snapshot, host: { ...host } });
       }
     }
   }
   clear(): void { this.select(""); }
-  start(host: Host, commonKeyPath: string | null): void {
+  start(host: Host, commonKeyPath: string | null, recovery?: { expectedSecurityContext?: string }): void {
     if (this.disposed) return;
     const existing = this.entries.get(host.id);
     if (existing && monitorActive(existing.snapshot)) { this.select(host.id); return; }
@@ -167,9 +170,9 @@ export class LinuxMonitorManager {
       if (!current()) return;
       const elapsed = performance.now() - (lastFrameAt ?? startedAt);
       if (lastFrameAt === null && elapsed >= 60_000) {
-        this.stop("等待首帧已超时，请检查认证或远端采样能力后重试。", host.id);
-      } else if (lastFrameAt !== null && elapsed >= 30_000) {
-        this.stop("主指标已停更 30 秒，可手动重试。", host.id);
+        this.stop("等待首帧已超时，请检查认证或远端采样能力后重试。", host.id, "watchdog");
+      } else if (lastFrameAt !== null && elapsed >= 30_000 && this.transportProbes.get(host.id) !== "suspect") {
+        this.stop("主指标已停更 30 秒，可手动重试。", host.id, "watchdog");
       } else if (lastFrameAt !== null && elapsed >= 15_000 && entry.snapshot.status !== "stale") {
         previous = null;
         gap = true;
@@ -178,26 +181,26 @@ export class LinuxMonitorManager {
     }, 1_000);
     try {
       this.tools.startExec(host, commonKeyPath, { id, owner: "monitor", command: buildLinuxMonitorCommand(id),
-        timeoutMs: null, onEvent: receive,
+        timeoutMs: null, onEvent: receive, expectedSecurityContext: recovery?.expectedSecurityContext,
         expectedConfigRevision: (host.auth ?? "default") === "default" ? configGeneration || undefined : undefined });
     } catch (error) {
       this.clearTimer(entry);
       this.publish(entry, { ...entry.snapshot, status: "failed", jobId: null, message: String(error) });
     }
   }
-  stop(message = "", hostId = this.selectedId): void {
+  stop(message = "", hostId = this.selectedId, recoveryStopReason: LinuxMonitorSnapshot["recoveryStopReason"] = "manual"): void {
     const entry = this.entries.get(hostId);
     if (!entry || !entry.snapshot.jobId || entry.snapshot.status === "stopping") return;
     this.clearTimer(entry);
     entry.stopReason = message;
-    this.publish(entry, { ...entry.snapshot, status: "stopping", message: `${message ? `${message} ` : ""}正在停止监控并清理连接资源。` });
+    this.publish(entry, { ...entry.snapshot, status: "stopping", recoveryStopReason, message: `${message ? `${message} ` : ""}正在停止监控并清理连接资源。` });
     this.tools.cancel(entry.snapshot.jobId!);
   }
-  stopAll(): void { for (const id of this.entries.keys()) this.stop("", id); }
+  stopAll(reason: LinuxMonitorSnapshot["recoveryStopReason"] = "manual"): void { for (const id of this.entries.keys()) this.stop("", id, reason); }
   retryHistory(): Promise<void> { return this.writer.retry(); }
   flushHistory(): Promise<void> { return this.writer.flush(); }
   dispose(): void {
-    this.stopAll();
+    this.stopAll("dispose");
     this.writer.dispose();
     this.disposed = true;
     for (const entry of this.entries.values()) this.clearTimer(entry);

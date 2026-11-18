@@ -16,16 +16,6 @@ const otherHost: Host = {
 };
 const backgroundColors = { light: "rgb(255, 255, 255)", dark: "rgb(23, 25, 29)" };
 const cursorColors = { light: "rgb(54, 95, 157)", dark: "rgb(145, 180, 250)" };
-const commandPanelColors = {
-  light: {
-    background: "rgb(255, 255, 255)", text: "rgb(37, 43, 53)", muted: "rgb(103, 113, 127)",
-    buttonBackground: "rgb(255, 255, 255)", buttonText: "rgb(37, 37, 37)",
-  },
-  dark: {
-    background: "rgb(27, 31, 37)", text: "rgb(237, 240, 245)", muted: "rgb(163, 173, 188)",
-    buttonBackground: "rgb(27, 27, 27)", buttonText: "rgb(237, 237, 237)",
-  },
-};
 type ThemeWindow = Window & {
   __personalizationTerminals: Record<string, Terminal>;
   __personalizationBefore: Record<string, { terminal: Terminal; node: Element }>;
@@ -89,17 +79,24 @@ async function expectTerminalTheme(page: Page, scheme: TerminalColorScheme, coun
   }
 }
 
-async function expectCommandPanelTheme(panel: Locator, scheme: TerminalColorScheme) {
-  const colors = commandPanelColors[scheme];
+async function expectCommandPanelTheme(panel: Locator, _scheme: TerminalColorScheme) {
+  const colors = await panel.evaluate(() => {
+    const probe = document.createElement("span");
+    probe.style.backgroundColor = "var(--ui-surface)";
+    probe.style.color = "var(--ui-text)";
+    document.body.append(probe);
+    const style = getComputedStyle(probe);
+    const result = { background: style.backgroundColor, text: style.color, secondary: "" };
+    probe.style.color = "var(--ui-secondary)";
+    result.secondary = getComputedStyle(probe).color;
+    probe.remove();
+    return result;
+  });
   await expect(panel).toHaveCSS("background-color", colors.background);
-  await expect(panel.locator("header > span")).toHaveCSS("color", colors.text);
-  for (const description of await panel.locator(":scope > p, .command-item p").all()) {
-    await expect(description).toHaveCSS("color", colors.muted);
-  }
-  const command = panel.getByRole("button", { name: "填入命令 ls -la", exact: true });
+  await expect(panel.locator(".ui-dialog-header h2")).toHaveCSS("color", colors.text);
+  const command = panel.getByRole("button", { name: "查看目录", exact: true });
   await expect(command).toBeEnabled();
-  await expect(command).toHaveCSS("background-color", colors.buttonBackground);
-  await expect(command).toHaveCSS("color", colors.buttonText);
+  await expect(command).toHaveCSS("color", colors.secondary);
 }
 
 async function fontSizes(page: Page) {
@@ -170,7 +167,7 @@ for (const theme of ["dark", "light"] as const) {
     await selectColorScheme(page, next === "light" ? "浅色" : "深色");
     await expectTerminalTheme(page, next);
     await topbar.getByRole("button", { name: "命令片段", exact: true }).click();
-    const panel = page.getByRole("complementary", { name: "命令片段", exact: true });
+    const panel = page.getByRole("dialog", { name: "Shell 与命令", exact: true });
     await expect(panel).toBeVisible();
     await expectCommandPanelTheme(panel, theme);
     await topbar.getByRole("button", { name: switchLabel, exact: true }).click();

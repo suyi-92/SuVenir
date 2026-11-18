@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Button, Notice } from "@mono-ui/core";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { NativeDialog as Dialog, useNativeWindows } from "./native-windows";
+import { NativeDialog as Dialog, useNativeWindows, type NativeInputFlushHandle } from "./native-windows";
 import { isDesktop } from "./ssh";
 import type { SftpEditorDocuments } from "./sftp-editor-model";
 
@@ -21,6 +21,7 @@ export function ApplicationLifecycle({ documents, flushHistory }: {
   const current = useRef<LifecycleRequest | null>(null);
   const processing = useRef(false);
   const flushFailed = useRef(false);
+  const inputFlush = useRef<NativeInputFlushHandle | null>(null);
   const latest = useRef({ windows, flushHistory });
   latest.current = { windows, flushHistory };
 
@@ -40,13 +41,15 @@ export function ApplicationLifecycle({ documents, flushHistory }: {
       const value = event.payload;
       if (!live || !Number.isSafeInteger(value?.id) || !["close", "reload"].includes(value.action)) return;
       if (current.current?.id === value.id) return;
+      void inputFlush.current?.release().catch(() => undefined);
       current.current = value;
       flushFailed.current = false;
       setError("");
       setPersistenceCleanupFailed(false);
       setBusy(true);
-      void latest.current.windows.flushInputs().then(async () => {
-        if (current.current?.id !== value.id) return;
+      const input = latest.current.windows.flushInputs(); inputFlush.current = input;
+      void input.completion.then(async () => {
+        if (current.current?.id !== value.id) { await input.release(); return; }
         if (!documents.hasDirty()) await finish(value);
         else setRequest(value);
       }).catch(cause => { if (current.current?.id === value.id) { flushFailed.current = true; setError(String(cause)); setRequest(value); } }).finally(() => { if (live && current.current?.id === value.id) setBusy(false); });
@@ -61,7 +64,7 @@ export function ApplicationLifecycle({ documents, flushHistory }: {
       void invoke("lifecycle_request", { action: "reload" });
     };
     window.addEventListener("keydown", reload, true);
-    return () => { live = false; cleanup?.(); window.removeEventListener("keydown", reload, true); };
+    return () => { live = false; cleanup?.(); window.removeEventListener("keydown", reload, true); void inputFlush.current?.release().catch(() => undefined); inputFlush.current = null; };
   }, [documents]);
 
   useEffect(() => {
@@ -89,7 +92,8 @@ export function ApplicationLifecycle({ documents, flushHistory }: {
   function cancel() {
     if (busy || !current.current) return;
     void invoke("lifecycle_cancel", { id: current.current.id });
-    latest.current.windows.resumeInputs();
+    const input = inputFlush.current; inputFlush.current = null;
+    void input?.release().catch(cause => setError(String(cause)));
     current.current = null; setRequest(null); setError("");
   }
 

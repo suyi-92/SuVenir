@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Badge, Button, Checkbox, Notice, SelectField, TextField } from "@mono-ui/core";
 import { NativeDialog as Dialog, useNativeWindows } from "./native-windows";
-import { NativeSftpMaintenanceAction, NativeSftpMaintenanceCancel } from "./native-view-protocol";
+import { NativeAsyncAction, NativeSftpMaintenanceAction, NativeSftpMaintenanceCancel } from "./native-view-protocol";
 import { SftpTextEditor } from "./SftpTextEditor";
-import { displayRemote, remoteJoin, sftpConnected, type SftpConnection, type SftpEntry } from "./sftp-files";
+import { displayRemote, remoteJoin, sftpConnected, sftpEditorTarget, type SftpConnection, type SftpEntry } from "./sftp-files";
 import type { SftpFilesPort } from "./SftpFiles";
 import type { SftpEditorMetadata } from "./sftp-editor-model";
 import { sftpMaintenanceActions, sftpMaintenanceStates, sftpMode, sftpModeBits, sftpModeText, type SftpMaintenancePage, type SftpMaintenanceSummary, type SftpModeResult } from "./sftp-maintenance";
@@ -40,11 +40,20 @@ export function useSftpMaintenance({ manager, connection, chosen, ready, blocked
   const [error, setError] = useState("");
   const [modeResults, setModeResults] = useState<SftpModeResult[]>([]);
   const [boundJobId, setBoundJobId] = useState("");
+  const [rebindApproval, setRebindApproval] = useState("");
   const activeDoc = drafts.find(document => document.docId === docId);
   const closingDoc = drafts.find(document => document.docId === closeDocId);
   const available = ready && !blocked && !busy && !!manager.maintenance;
   const modeValue = sftpMode(mode);
   const currentJobId = connection?.jobId ?? "";
+  const editorNeedsRebind = !!activeDoc && (activeDoc.restored || activeDoc.jobId !== currentJobId);
+  const currentEditorTarget = connection ? sftpEditorTarget(connection) : undefined;
+  const rebindContextKey = activeDoc ? JSON.stringify([
+    activeDoc.docId, activeDoc.jobId, currentJobId,
+    activeDoc.target.securityContext, currentEditorTarget?.securityContext,
+  ]) : "";
+  const rebindContextChanged = !!activeDoc && activeDoc.target.securityContext !== currentEditorTarget?.securityContext;
+  const rebindContextApproved = rebindApproval === rebindContextKey;
   const targetMatches = !plan || panel === "permissions" || !!connection && plan.target.hostId === connection.host.id && plan.target.address === connection.host.address && plan.target.port === connection.host.port && plan.target.user === connection.host.user && (plan.target.sshAlias ?? "") === (connection.host.sshAlias ?? "") && (plan.target.configRevision ?? null) === (connection.configRevision ?? null);
   const freshness = !!connection && sftpConnected(connection) && boundJobId === currentJobId && targetMatches;
   useEffect(() => {
@@ -98,9 +107,9 @@ export function useSftpMaintenance({ manager, connection, chosen, ready, blocked
     else { await documents!.discard(id); setDocId(null); }
   }
   async function selectDoc(id: string): Promise<void> {
-    if (docId && docId !== id) await windows.flushInputs();
-    setDocId(id);
-    windows.resumeInputs();
+    const input = docId && docId !== id ? windows.flushInputs() : null;
+    try { await input?.completion; setDocId(id); }
+    finally { await input?.release(); }
   }
   async function finishClose(decision: "save" | "discard"): Promise<void> {
     if (!closeDocId || !documents) return;
@@ -172,14 +181,37 @@ export function useSftpMaintenance({ manager, connection, chosen, ready, blocked
     </Dialog>
     <Dialog nativeKind="sftp-editor" nativeSource={activeDoc ? JSON.stringify([activeDoc.docId,activeDoc.jobId,activeDoc.target]) : ""} nativeBusy={activeDoc?.saving} open={!!activeDoc} onOpenChange={open => { if (!open && activeDoc) void askClose(activeDoc.docId).catch(reason => setError(String(reason))); }} title="内置文本编辑" size="wide" dismissOnOutsidePointer={false}>
       {activeDoc && displayMetadata && documents && <>
-        {activeDoc.restored && <div><Notice tone="warning">本地恢复稿需要重新绑定原主机连接，保存前仍核对完整SHA。</Notice><Button disabled={!connection || !sftpConnected(connection) || !manager.rebindEditor} onClick={() => void run(async () => { await manager.rebindEditor!(activeDoc.docId, currentJobId); })}>绑定当前原目标连接</Button></div>}
-        {editor && <SftpTextEditor docId={activeDoc.docId} version={activeDoc.version} metadata={displayMetadata} disabled={blocked} onRequestDocument={async () => editor.read()} onPatch={async patch => editor.patch(patch)} onSave={async (id, sequence) => { await editor.save(id, sequence); refresh(); }} onClose={async (id, sequence) => { editor.assert(id); if (editor.read().sequence !== sequence) throw new Error("最后输入尚未同步，请等待确认。"); await askClose(id); }} />}
+        {editorNeedsRebind && <div>
+          <Notice tone="warning">文件连接已变化或此稿来自本地恢复，请明确绑定当前原目标连接。保存前仍核对原完整 SHA。</Notice>
+          <p className="sftp-path">原实际目标 {displayRemote(activeDoc.target.effectiveTarget ?? `${activeDoc.target.user}@${activeDoc.target.address}:${activeDoc.target.port}`)} · 安全代际 {activeDoc.target.securityContext?.slice(0, 16) ?? "旧稿未记录"}</p>
+          <p className="sftp-path">当前实际目标 {currentEditorTarget ? displayRemote(currentEditorTarget.effectiveTarget!) : "等待连接"} · 安全代际 {currentEditorTarget?.securityContext?.slice(0, 16) ?? "尚未取得"}</p>
+          {rebindContextChanged && currentEditorTarget?.securityContext && <Checkbox
+            label="我已核对上述实际目标与安全代际，允许将此编辑稿绑定当前连接"
+            checked={rebindContextApproved}
+            onCheckedChange={checked => setRebindApproval(checked === true ? rebindContextKey : "")}
+          />}
+          <NativeAsyncAction
+            actionId={JSON.stringify(["editor-rebind", rebindContextKey, rebindContextApproved])}
+            label="绑定当前原目标连接"
+            disabled={busy || activeDoc.saving || !connection || !sftpConnected(connection) || !manager.rebindEditor
+              || rebindContextChanged && (!currentEditorTarget?.securityContext || !rebindContextApproved)}
+            onExecute={() => run(async () => {
+              const input = windows.flushInputs();
+              try {
+                await input.completion;
+                await manager.rebindEditor!(activeDoc.docId, currentJobId, rebindContextApproved ? currentEditorTarget?.securityContext : undefined);
+              } finally { await input.release(); }
+            })}
+          />
+        </div>}
+        {error && <Notice tone="danger">{error}</Notice>}
+        {editor && <SftpTextEditor docId={activeDoc.docId} version={activeDoc.version} metadata={displayMetadata} disabled={blocked} onRequestDocument={async () => editor.read()} onPatch={async patch => editor.patch(patch)} onSave={async (id, sequence) => { if (editorNeedsRebind) throw new Error("请先绑定当前原目标连接再保存。"); await editor.save(id, sequence); refresh(); }} onClose={async (id, sequence) => { editor.assert(id); if (editor.read().sequence !== sequence) throw new Error("最后输入尚未同步，请等待确认。"); await askClose(id); }} />}
       </>}
     </Dialog>
-    <Dialog nativeKind="sftp-editor-close" nativeSource={closeDocId ?? ""} nativeBusy={busy || closingDoc?.saving} open={!!closingDoc && !blocked} dismissOnOutsidePointer={false} onOpenChange={open => { if (!open && !busy && !closingDoc?.saving) { setCloseDocId(null); windows.resumeInputs(); } }} title="关闭未保存编辑稿">
+    <Dialog nativeKind="sftp-editor-close" nativeSource={closeDocId ?? ""} nativeBusy={busy || closingDoc?.saving} open={!!closingDoc && !blocked} dismissOnOutsidePointer={false} onOpenChange={open => { if (!open && !busy && !closingDoc?.saving) setCloseDocId(null); }} title="关闭未保存编辑稿">
       <p className="sftp-path">{closingDoc?.hostLabel}{"\n"}{closingDoc?.path}</p><p>此编辑稿含未保存内容。保存成功后关闭，保存失败时保留编辑稿。</p>
       {error && <Notice tone="danger">{error}</Notice>}
-      <div className="sftp-actions"><Button disabled={busy || closingDoc?.saving || !!closingDoc?.uncertainPath} onClick={() => void finishClose("save")}>保存并关闭</Button><Button variant="secondary" disabled={busy || closingDoc?.saving} onClick={() => void finishClose("discard")}>丢弃编辑稿并关闭</Button><Button variant="secondary" disabled={busy || closingDoc?.saving} onClick={() => { setCloseDocId(null); windows.resumeInputs(); }}>取消关闭</Button></div>
+      <div className="sftp-actions"><Button disabled={busy || closingDoc?.saving || !!closingDoc?.uncertainPath} onClick={() => void finishClose("save")}>保存并关闭</Button><Button variant="secondary" disabled={busy || closingDoc?.saving} onClick={() => void finishClose("discard")}>丢弃编辑稿并关闭</Button><Button variant="secondary" disabled={busy || closingDoc?.saving} onClick={() => setCloseDocId(null)}>取消关闭</Button></div>
     </Dialog>
   </>;
   return { actions, dialogs, modal: panel !== null || closeDocId !== null };

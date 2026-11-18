@@ -6,7 +6,7 @@
     "version": "OpenSSH_for_Windows_10.0p2",
     "release": "10.0.0.0p2-Preview"
   },
-  "modification": "Root-only versioned capability/attempt/sequence status and effective-config reports use a non-inheritable private pipe; auth and accepted session requests are separate. Remote/dynamic forwarding uses v2 readiness with confirmed allocated remote ports. Windows ControlMaster is explicitly rejected. SuTerm opt-in console byte decoder in tncon.c and authentication unescaping in misc.c through the added suterm_input.h header. Client defaults in readconf.c retain Windows OpenSSH 8.6 legacy algorithm compatibility. Opt-in local TCP forwarding preserves an explicit rule across config clearing, isolates automatic ProxyJump transports, reports nonce-bound readiness, and binds exclusively on IPv4 loopback. Root-only SFTP subsystem isolation consumes a private mode before config and recursively isolates automatic ProxyJump transports.",
+  "modification": "Root-only versioned capability/attempt/sequence status and effective-config reports use a non-inheritable private pipe; auth and accepted session requests are separate. Remote/dynamic forwarding uses v2 readiness with confirmed allocated remote ports. Application-private broker v3 shares one authenticated transport with raw per-channel pipes, security-context generations, trusted keepalive health and independently owned asynchronous terminal LocalCommand. Standard external Windows mux retains its upstream support boundary. SuTerm opt-in console byte decoder in tncon.c and authentication unescaping in misc.c through the added suterm_input.h header. Client defaults in readconf.c retain Windows OpenSSH 8.6 legacy algorithm compatibility. Opt-in local TCP forwarding preserves an explicit rule across config clearing, isolates automatic ProxyJump transports, reports nonce-bound readiness, and binds exclusively on IPv4 loopback. Root-only SFTP subsystem isolation consumes a private mode before config and recursively isolates automatic ProxyJump transports.",
   "protocol": {
     "version": 1,
     "encoding": "UTF-8 private-use Unicode pairs",
@@ -23,7 +23,7 @@
     "authority": "SUTERM_REPORT_CAP + SUTERM_REPORT_ATTEMPT consumed from CRT and Win32 before user config",
     "records": "version/auth/ready/end/config/config-end with strictly increasing sequence and hex UTF-8 payload",
     "ready": "SSH channel success for shell/exec/subsystem; SessionType none reports authenticated transport readiness",
-    "multiplexing": "Windows upstream unsupported; explicit config and connection capability feedback"
+    "multiplexing": "Application-private shared broker v3 with OpenSSH connection configuration snapshots; standard external mux follows Windows upstream support"
   },
   "forwardingProtocol": {
     "version": 2,
@@ -58,7 +58,7 @@
     ],
     "recipe": "tools/build-openssh.ps1",
     "patch": "patches/openssh-byte-input.patch",
-    "patchSha256": "1c13b9e77c49408bd40aaf9b2fa77189722fd0b7efd52f10daab8cd19a90fae6"
+    "patchSha256": "7a01deacf69cfe2dad7b24188cce337eca155131a84b878d4aba9c0e6a84cba5"
   },
   "dependencies": [
     {
@@ -89,8 +89,8 @@
   "files": [
     {
       "name": "ssh.exe",
-      "bytes": 1365504,
-      "sha256": "91cfc27373e96cfe8fe616bc370e99795d5f7060b30417174591691900bf81e6"
+      "bytes": 1395200,
+      "sha256": "909d12334bd828ab4d10feae3a0aff2c51c0a2e9aeef110a87b4c7168d3a344c"
     },
     {
       "name": "libcrypto.dll",
@@ -127,5 +127,53 @@
       "bytes": 5317,
       "sha256": "d106dcdb2a0b3087cb3a2380b9f00a0bbadc7eb835cd80408f94a2d78d69727d"
     }
-  ]
+  ],
+  "brokerProtocol": {
+    "version": 3,
+    "transport": "Separate private command/event named pipes with process/capability/epoch/sequence verification",
+    "data": "Independent raw stdin/stdout/stderr named pipes attached to per-channel OpenSSH descriptors",
+    "security": "Actual OpenSSH config, identity, certificate, revocation and known-host sources fingerprinted before channel acquisition",
+    "operations": "terminal/exec/subsystem/direct-tcpip/local/remote/dynamic/resize/eof/close/keepalive/LocalCommand/signal/break/local-input",
+    "localCommand": "One nested Job per terminal attempt with asynchronous bounded stdio and exact remote-window credit accounting",
+    "budget": {
+      "channels": 128,
+      "frameBytes": 65536,
+      "pipeBytes": 262144,
+      "forwardStreamsPerOwner": 32,
+      "forwardStreamsTotal": 256,
+      "localStreamMarks": 256
+    },
+    "proxySources": {
+      "version": 1,
+      "transport": "Separate message-mode source pipe connected by root PID, inherited only across automatic ProxyJump spawn",
+      "authority": "Independent source capability and epoch, per-sender PID/image/Job membership and increasing sequence",
+      "records": "config/identity/certificate/revocation/known-host sources, actual per-jump effective configuration, recursive child PID, authentication source seal and external ProxyCommand scope",
+      "readiness": "Root authentication and every recursively announced automatic jump source seal precede consumer channel open",
+      "budget": {
+        "processes": 64,
+        "metadataBytes": 8388608,
+        "sourceFiles": 128,
+        "sourceFileBytes": 16777216
+      }
+    },
+    "outputSources": {
+      "version": 1,
+      "records": "Private op119 reports independent stdout/stderr continuous absolute start/end offsets and remote/LocalCommand origin after actual raw writes",
+      "validation": "Root PID, capability, epoch, channel and sequence verified before bounded source attribution",
+      "budget": {
+        "terminalBytesPerStream": 4194304,
+        "terminalSpansPerStream": 1024,
+        "waitMilliseconds": 30000
+      }
+    },
+    "localInput": {
+      "version": 1,
+      "request": "Private op8 hex payload preserves raw NUL bytes and binds replies to one consumer LocalCommand input",
+      "lifetime": "Active parent and local input handle verified before enqueue and each credited write; expired replies discarded without remote fallback",
+      "budget": {
+        "queuedBytesPerConsumer": 4096,
+        "writeBytes": 1024
+      }
+    }
+  }
 }

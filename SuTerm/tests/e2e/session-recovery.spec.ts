@@ -26,7 +26,7 @@ test("tmux absence reports the actual failure and binding preserves verified ser
   await emitSsh(page,job.jobId,{type:"output",stream:"stdout",sequence:1,data:Array.from(new TextEncoder().encode("SUTERM_TMUX_LIST_V3\neditor|123:456:$7|0|1\nSUTERM_TMUX_LIST_END\n"))});
   await emitSsh(page,job.jobId,{type:"finished",reason:"completed",exitCode:0,message:"remote command ended"});
   await dialog.getByRole("button",{name:"绑定并附着 editor",exact:true}).click();
-  await expect.poll(async()=>(await sshCalls(page,"ssh_connect")).length).toBe(1);expect((await sshCalls(page,"ssh_connect"))[0].args.managedSession).toEqual({action:"attach",sessionId:"editor",identity:"123:456:$7"});
+  await expect.poll(async()=>(await sshCalls(page,"ssh_connect")).length).toBe(1);expect((await sshCalls(page,"ssh_connect"))[0].args.managedSession).toEqual({action:"attach",sessionId:"editor",identity:"123:456:$7",controlMode:true});
   const row=dialog.getByRole("region",{name:"editor 恢复记录",exact:true});await row.getByRole("button",{name:"结束远端会话",exact:true}).click();
   await expect(row.getByRole("button",{name:"确认结束远端会话",exact:true})).toBeDisabled();await row.getByRole("textbox",{name:"确认结束的 tmux 会话名称",exact:true}).fill("editor");
   await row.getByRole("button",{name:"确认结束远端会话",exact:true}).click();job=(await sshCalls(page,"tool_start")).at(-1)!.args.request;expect(job.command).toContain("kill-session -t '$7'");expect(job.command).toContain("123:456:$7");

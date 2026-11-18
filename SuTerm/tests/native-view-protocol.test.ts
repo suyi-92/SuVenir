@@ -17,7 +17,7 @@ const outputRoot = join(project, ".local", "native-view-protocol-tests");
 await mkdir(outputRoot, { recursive: true });
 const output = await mkdtemp(join(outputRoot, "run-"));
 const modulePath = join(output, "protocol.mjs");
-const protocolBundle = await build({ entryPoints: [join(project, "src", "native-view-protocol.tsx")], bundle: true, platform: "node", format: "esm", write: false, external: ["react", "react/*", "@mono-ui/core", "lucide-react"] });
+const protocolBundle = await build({ entryPoints: [join(project, "src", "native-view-protocol.tsx")], bundle: true, platform: "node", format: "esm", write: false, loader: { ".css": "empty" }, external: ["react", "react/*", "@mono-ui/core", "lucide-react"] });
 await writeFile(modulePath, protocolBundle.outputFiles[0].text);
 const protocol = await import(pathToFileURL(modulePath).href);
 const { createViewEncoder, NativeAuthentication, encodeNativeEventArgs, decodeNativeEventArgs } = protocol;
@@ -414,7 +414,7 @@ await writeFile(join(output, "client.mjs"), ts.transpileModule(clientSource, { c
 const { NativeWindowBridge, NativeWindowSurface } = await import(pathToFileURL(join(output, "client.mjs")).href);
 
 test("all native window surfaces omit a duplicate content-header close control", () => {
-  assert.equal(nativeWindowKinds.length, 25);
+  assert.equal(nativeWindowKinds.length, 29);
   for (const kind of nativeWindowKinds) {
     const markup = renderToStaticMarkup(h(NativeWindowSurface, {
       view: { kind, lease: `surface-${kind}`, title: `${kind} title`, description: "Window description", tree: "Window body", footer: null, modal: true, blocked: false },
@@ -527,7 +527,7 @@ test("editor snapshots contain metadata and document capabilities while text is 
 test("native editor close freezes input and drains the component tail before submitting close", async () => {
   const previousWindow = (globalThis as any).window;
   const events = new EventTarget();
-  const frozen: boolean[] = [];
+  const frozen: Array<{ token: string; frozen: boolean }> = [];
   let finishLocal!: () => void;
   const local = new Promise<void>(resolve => { finishLocal = resolve; });
   events.addEventListener("native-editor-freeze", event => frozen.push((event as CustomEvent).detail));
@@ -537,7 +537,11 @@ test("native editor close freezes input and drains the component tail before sub
   try {
     const closing = fixture.bridge.close("lease-1");
     await tick();
-    assert.deepEqual(frozen, [true]);
+    assert.equal(frozen.length, 1);
+    const token = frozen[0].token;
+    assert.equal(typeof token, "string");
+    assert.ok(token.length > 0);
+    assert.deepEqual(frozen, [{ token, frozen: true }]);
     assert.equal(fixture.requests.length, 0);
     const patch = fixture.bridge.event("last-character", []);
     await until(() => fixture.requests.length === 1, "last input was not submitted");
@@ -548,7 +552,7 @@ test("native editor close freezes input and drains the component tail before sub
     assert.equal(fixture.requests[1].args.command.operation, "close");
     fixture.requests[1].resolve({ ok: true, value: { revision: 1 } });
     await closing;
-    assert.deepEqual(frozen, [true, false]);
+    assert.deepEqual(frozen, [{ token, frozen: true }, { token, frozen: false }]);
   } finally { finishLocal(); fixture.bridge.dispose(); (globalThis as any).window = previousWindow; }
 });
 

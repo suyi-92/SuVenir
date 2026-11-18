@@ -88,9 +88,9 @@ foreach ($dependency in $dependencies) {
 $source = Join-Path $BuildDirectory 'openssh-source'
 $official = Join-Path $BuildDirectory 'official'
 New-Item -ItemType Directory -Path $source -Force | Out-Null
-$generatedHeader = Join-Path $source 'contrib/win32/win32compat/suterm_input.h'
-if (Test-Path -LiteralPath $generatedHeader) {
-    Remove-Item -LiteralPath $generatedHeader
+foreach ($header in @('contrib/win32/win32compat/suterm_input.h', 'suterm_broker.h')) {
+    $generatedHeader = Join-Path $source $header
+    if (Test-Path -LiteralPath $generatedHeader) { Remove-Item -LiteralPath $generatedHeader }
 }
 & tar.exe -xzf (Join-Path $downloads 'openssh-source.tar.gz') -C $source --strip-components=1
 if ($LASTEXITCODE -ne 0) { throw 'OpenSSH source extraction failed.' }
@@ -186,7 +186,7 @@ $manifest = [ordered]@{
         version = 'OpenSSH_for_Windows_10.0p2'
         release = '10.0.0.0p2-Preview'
     }
-    modification = 'Root-only versioned capability/attempt/sequence status and effective-config reports use a non-inheritable private pipe; auth and accepted session requests are separate. Remote/dynamic forwarding uses v2 readiness with confirmed allocated remote ports. Windows ControlMaster is explicitly rejected. SuTerm opt-in console byte decoder in tncon.c and authentication unescaping in misc.c through the added suterm_input.h header. Client defaults in readconf.c retain Windows OpenSSH 8.6 legacy algorithm compatibility. Opt-in local TCP forwarding preserves an explicit rule across config clearing, isolates automatic ProxyJump transports, reports nonce-bound readiness, and binds exclusively on IPv4 loopback. Root-only SFTP subsystem isolation consumes a private mode before config and recursively isolates automatic ProxyJump transports.'
+    modification = 'Root-only versioned capability/attempt/sequence status and effective-config reports use a non-inheritable private pipe; auth and accepted session requests are separate. Remote/dynamic forwarding uses v2 readiness with confirmed allocated remote ports. Application-private shared transport broker preserves raw per-channel bytes with PID/capability/epoch/sequence verification; standard Windows mux is separately unsupported. SuTerm opt-in console byte decoder in tncon.c and authentication unescaping in misc.c through the added suterm_input.h header. Client defaults in readconf.c retain Windows OpenSSH 8.6 legacy algorithm compatibility. Opt-in local TCP forwarding preserves an explicit rule across config clearing, isolates automatic ProxyJump transports, reports nonce-bound readiness, and binds exclusively on IPv4 loopback. Root-only SFTP subsystem isolation consumes a private mode before config and recursively isolates automatic ProxyJump transports.'
     protocol = [ordered]@{
         version = 1
         encoding = 'UTF-8 private-use Unicode pairs'
@@ -203,7 +203,36 @@ $manifest = [ordered]@{
         authority = 'SUTERM_REPORT_CAP + SUTERM_REPORT_ATTEMPT consumed from CRT and Win32 before user config'
         records = 'version/auth/ready/end/config/config-end with strictly increasing sequence and hex UTF-8 payload'
         ready = 'SSH channel success for shell/exec/subsystem; SessionType none reports authenticated transport readiness'
-        multiplexing = 'Windows upstream unsupported; explicit config and connection capability feedback'
+        multiplexing = 'Application-private shared transport broker; standard external Windows mux remains upstream unsupported'
+    }
+    brokerProtocol = [ordered]@{
+        version = 3
+        transport = 'Separate private command/event named pipes with owner/client PID and capability/epoch/sequence verification'
+        data = 'Independent raw stdin/stdout/stderr named pipes attached directly to OpenSSH channel descriptors'
+        security = 'Actual OpenSSH config/identity/certificate/revocation/known-host source generations verified before channel acquisition'
+        localCommand = 'One asynchronous nested Job and bounded stdio per terminal attempt'
+        localInput = [ordered]@{
+            version = 1
+            request = 'Private op8 hex payload preserves raw NUL bytes and binds replies to one consumer LocalCommand input'
+            lifetime = 'Active parent and local input handle verified before enqueue and each credited write; expired replies discarded without remote fallback'
+            budget = [ordered]@{ queuedBytesPerConsumer = 4096; writeBytes = 1024 }
+        }
+        outputSources = [ordered]@{
+            version = 1
+            records = 'Private op119 reports independent stdout/stderr continuous absolute start/end offsets and remote/LocalCommand origin after actual raw writes'
+            validation = 'Root PID, capability, epoch, channel and sequence verified before bounded source attribution'
+            budget = [ordered]@{ terminalBytesPerStream = 4194304; terminalSpansPerStream = 1024; waitMilliseconds = 30000 }
+        }
+        proxySources = [ordered]@{
+            version = 1
+            transport = 'Separate message-mode source pipe connected by root PID, inherited only across automatic ProxyJump spawn'
+            authority = 'Independent source capability and epoch, per-sender PID/image/Job membership and increasing sequence'
+            records = 'config/identity/certificate/revocation/known-host sources, actual per-jump effective configuration, recursive child PID, authentication source seal and external ProxyCommand scope'
+            readiness = 'Root authentication and every recursively announced automatic jump source seal precede consumer channel open'
+            budget = [ordered]@{ processes = 64; metadataBytes = 8388608; sourceFiles = 128; sourceFileBytes = 16777216 }
+        }
+        operations = 'terminal/exec/subsystem/direct-tcpip/local/remote/dynamic/resize/eof/close/keepalive/LocalCommand/signal/break/local-input'
+        budget = [ordered]@{ channels = 128; frameBytes = 65536; pipeBytes = 262144 }
     }
     forwardingProtocol = [ordered]@{
         version = 2

@@ -1,0 +1,8 @@
+.terminal-recordings, .terminal-recording-player, .recording-list { display: grid; gap: .75rem; min-width: 0; }
+.recording-policy { display: grid; gap: .75rem; margin-top: .75rem; }
+.recording-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.recording-toolbar > .ui-field { flex: 1 1 10rem; }
+.recording-active, .recording-item { display: grid; gap: .5rem; padding-block: .75rem; border-bottom: 1px solid var(--border-subtle, var(--border)); }
+.recording-active p, .recording-item p, .terminal-recording-player p { margin: 0; }
+.recording-screen { height: 380px; max-width: 100%; overflow: auto; background: var(--surface-strong); }
+.recording-terminal { min-width: max-content; min-height: 100%; }

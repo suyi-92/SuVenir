@@ -122,6 +122,9 @@ extern "system" {
     fn TerminateProcess(process: Handle, code: u32) -> i32;
     fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
     fn GetExitCodeProcess(process: Handle, code: *mut u32) -> i32;
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+    fn IsProcessInJob(process: Handle, job: Handle, result: *mut i32) -> i32;
+    fn QueryFullProcessImageNameW(process: Handle, flags: u32, name: *mut u16, length: *mut u32) -> i32;
     fn InitializeProcThreadAttributeList(
         list: *mut c_void,
         count: u32,
@@ -373,6 +376,22 @@ impl NativeProcess {
         }
     }
 
+
+    pub fn verifies_member_image(&self, pid: u32, expected: &Path) -> io::Result<bool> {
+        let raw = unsafe { OpenProcess(0x1000, 0, pid) };
+        if raw.is_null() { return Err(io::Error::last_os_error()); }
+        let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let mut member = 0;
+        let mut units = vec![0u16; 32768];
+        let mut length = units.len() as u32;
+        unsafe {
+            checked(IsProcessInJob(process.as_raw_handle(), self.job.as_raw_handle(), &mut member))?;
+            checked(QueryFullProcessImageNameW(process.as_raw_handle(), 0, units.as_mut_ptr(), &mut length))?;
+        }
+        let image = String::from_utf16_lossy(&units[..length as usize]);
+        let expected = expected.to_string_lossy();
+        Ok(member != 0 && image.trim_start_matches(r"\\?\").eq_ignore_ascii_case(expected.trim_start_matches(r"\\?\")))
+    }
     pub fn try_wait(&self) -> io::Result<Option<u32>> {
         match unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) } {
             0 => {

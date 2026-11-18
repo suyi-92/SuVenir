@@ -14,6 +14,10 @@ mod native_windows;
 mod lifecycle;
 mod session_recovery;
 mod monitor_history;
+mod ssh_shared;
+mod terminal_transfer;
+mod terminal_recording;
+mod terminal_actions;
 pub use tool_jobs::askpass_mode as tool_askpass_mode;
 
 use std::sync::{
@@ -51,6 +55,10 @@ fn begin_shutdown(app: &tauri::AppHandle, started: &AtomicBool, complete: &Arc<A
         // Pending native launches must be reaped before the process can exit.
         sessions.shutdown();
         tools.shutdown();
+        handle.state::<terminal_transfer::TerminalTransfers>().shutdown();
+        handle.state::<terminal_recording::TerminalRecordings>().shutdown();
+        handle.state::<terminal_actions::TerminalActions>().shutdown();
+        while !handle.state::<terminal_actions::TerminalActions>().is_idle() { std::thread::sleep(Duration::from_millis(20)); }
         while !sessions.shutdown_and_wait(Duration::from_secs(1)) {}
         while !tools.shutdown_and_wait(Duration::from_secs(1)) {}
         complete.store(true, Ordering::Release);
@@ -71,6 +79,9 @@ pub fn run() {
         .manage(native_windows::Broker::default())
         .manage(lifecycle::Lifecycle::default())
         .manage(monitor_history::MonitorHistory::default())
+        .manage(terminal_transfer::TerminalTransfers::default())
+        .manage(terminal_recording::TerminalRecordings::default())
+        .manage(terminal_actions::TerminalActions::default())
         .on_page_load(|webview, payload| {
             if webview.label() == "main"
                 && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
@@ -80,6 +91,9 @@ pub fn run() {
                 native_windows::reset_owner(webview.app_handle());
                 webview.state::<ssh::SshSessions>().reset_page();
                 webview.state::<tool_jobs::ToolJobs>().reset_page();
+                webview.state::<terminal_transfer::TerminalTransfers>().shutdown();
+                webview.state::<terminal_recording::TerminalRecordings>().shutdown();
+                webview.state::<terminal_actions::TerminalActions>().reset_page();
             } else if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                 native_windows::child_reloading(webview.app_handle(), webview.label());
             }
@@ -91,6 +105,9 @@ pub fn run() {
             let monitor_path = std::env::var_os("SUTERM_MONITOR_HISTORY_PATH").map(std::path::PathBuf::from)
                 .map(Ok).unwrap_or_else(|| app.path().app_data_dir().map(|p| p.join("monitor-history-v1.sqlite3")).map_err(|e| e.to_string()));
             app.state::<monitor_history::MonitorHistory>().configure(monitor_path);
+            let recording_path = std::env::var_os("SUTERM_RECORDING_PATH").map(std::path::PathBuf::from)
+                .map(Ok).unwrap_or_else(|| app.path().app_data_dir().map(|p|p.join("terminal-recordings-v1.sqlite3")).map_err(|e|e.to_string()));
+            app.state::<terminal_recording::TerminalRecordings>().configure(recording_path);
             startup::create_main_window(app.handle())?;
             Ok(())
         })
@@ -141,8 +158,41 @@ pub fn run() {
             ssh::ssh_connect,
             ssh::ssh_write,
             ssh::ssh_resize,
+            ssh::ssh_signal,
+            ssh::ssh_break,
             ssh::ssh_disconnect,
             ssh::ssh_ack,
+            ssh_shared::ssh_shared_auth_state,
+            ssh_shared::ssh_shared_transport_state,
+            ssh_shared::ssh_shared_new_generation,
+            ssh_shared::ssh_shared_transport_expire,
+            ssh_shared::ssh_shared_auth_respond,
+            ssh_shared::ssh_shared_auth_cancel,
+            ssh_shared::ssh_shared_auth_cancel_consumer,
+            terminal_transfer::terminal_transfer_begin,
+            terminal_transfer::terminal_transfer_pick_upload,
+            terminal_transfer::terminal_transfer_pick_download,
+            terminal_transfer::terminal_transfer_read,
+            terminal_transfer::terminal_transfer_create,
+            terminal_transfer::terminal_transfer_write,
+            terminal_transfer::terminal_transfer_finish,
+            terminal_transfer::terminal_transfer_upload_finish,
+            terminal_transfer::terminal_transfer_upload_started,
+            terminal_recording::terminal_recording_begin,
+            terminal_recording::terminal_recording_append,
+            terminal_recording::terminal_recording_stop,
+            terminal_recording::terminal_recording_list,
+            terminal_recording::terminal_recording_page,
+            terminal_recording::terminal_recording_remove,
+            terminal_recording::terminal_recording_import,
+            terminal_recording::terminal_recording_export,
+            terminal_recording::terminal_recording_settings,
+            terminal_recording::terminal_recording_settings_save,
+            terminal_recording::terminal_recording_lease,
+            terminal_actions::terminal_action_epoch,
+            terminal_actions::terminal_action_run,
+            terminal_actions::terminal_action_cancel,
+            terminal_transfer::terminal_transfer_end,
             tool_jobs::tool_start,
             tool_jobs::tool_cancel,
             tool_jobs::tool_respond,

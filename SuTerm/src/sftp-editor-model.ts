@@ -16,6 +16,8 @@ export interface SftpEditorInitial extends SftpEditorAck { text: string }
 export interface SftpEditorTarget {
   hostId: string; address: string; port: number; user: string; sshAlias: string; auth: string; keyPath: string; commonKeyPath: string;
   configRevision: string | null;
+  securityContext?: string;
+  effectiveTarget?: string;
 }
 export interface SftpEditorMetadata {
   docId: string;
@@ -206,7 +208,10 @@ export class SftpEditorDocuments {
         if (editorEncodedBytes(document.text, document.metadata.encoding, document.metadata.bom) > SFTP_EDITOR_FILE_LIMIT) continue;
         if (this.draftBytes() + editorEncodedBytes(document.text, document.metadata.encoding, document.metadata.bom) > SFTP_EDITOR_DRAFT_LIMIT) continue;
         if (this.documents.has(document.metadata.docId)) continue;
-        this.documents.set(document.metadata.docId, { ...document, history: new Map(), historyOrder: [], redoOrder: [], historyBytes: 0, bytes: editorEncodedBytes(serializeSftpEditorText(document.text, document.endings), document.metadata.encoding, document.metadata.bom), lastPatch: null, persistedVersion: document.metadata.version, metadata: { ...document.metadata, saving: false, restored: true, dirty: document.text !== document.original || document.endings.some((ending, index) => ending.value !== document.originalEndings[index]), error: "已恢复本地编辑稿。请手动连接原主机并重新绑定后保存。" } });
+        const target = { ...document.metadata.target };
+        if (typeof target.securityContext !== "string" || !target.securityContext || target.securityContext.length > 256) delete target.securityContext;
+        if (typeof target.effectiveTarget !== "string" || !target.effectiveTarget || target.effectiveTarget.length > 4096) delete target.effectiveTarget;
+        this.documents.set(document.metadata.docId, { ...document, history: new Map(), historyOrder: [], redoOrder: [], historyBytes: 0, bytes: editorEncodedBytes(serializeSftpEditorText(document.text, document.endings), document.metadata.encoding, document.metadata.bom), lastPatch: null, persistedVersion: document.metadata.version, metadata: { ...document.metadata, target, saving: false, restored: true, dirty: document.text !== document.original || document.endings.some((ending, index) => ending.value !== document.originalEndings[index]), error: "已恢复本地编辑稿。请手动连接原主机并重新绑定后保存。" } });
       }
       this.publish();
     } catch {
@@ -348,10 +353,15 @@ export class SftpEditorDocuments {
     }
   }
   /** Rebinding carries the original target identity from the connection owner. */
-  rebind(docId: string, jobId: string, target: SftpEditorTarget): void {
+  rebind(docId: string, jobId: string, target: SftpEditorTarget, approvedSecurityContext?: string): void {
     const document = this.find(docId);
-    if (JSON.stringify(document.metadata.target) !== JSON.stringify(target)) throw new Error("恢复稿的原主机、账户或认证配置与所选连接不匹配。");
-    this.update(document, { jobId, restored: false, error: "已重新绑定连接，保存仍须完整SHA预检。" });
+    if (document.metadata.saving) throw new Error("保存正在进行，请等待回执后重新绑定连接。");
+    const { securityContext: originalContext, effectiveTarget: _originalTarget, ...originalIdentity } = document.metadata.target;
+    const { securityContext: currentContext, effectiveTarget: _currentTarget, ...currentIdentity } = target;
+    if (JSON.stringify(originalIdentity) !== JSON.stringify(currentIdentity)) throw new Error("恢复稿的原主机、账户或认证配置与所选连接不匹配。");
+    if (originalContext !== currentContext && (!currentContext || approvedSecurityContext !== currentContext)) throw new Error("实际 SSH 目标或安全代际已变化，请核对当前连接并明确允许此编辑稿采用该代际。");
+    this.update(document, { jobId, target: { ...target }, restored: false, error: "已重新绑定连接，保存仍须完整SHA预检。" });
+    this.schedulePersist(document);
   }
   async discard(docId: string): Promise<void> {
     const document = this.find(docId);

@@ -462,13 +462,21 @@ diff --git a/ssh.c b/ssh.c
  
  #include <netinet/in.h>
  #include <arpa/inet.h>
-@@ -136,6 +139,99 @@
+@@ -136,6 +139,108 @@
  static int need_controlpersist_detach = 0;
  
  /* Copies of flags for ControlPersist foreground mux-client */
 +/* Private SuTerm tool modes are consumed before any user config can spawn. */
 +static char *suterm_forward_nonce;
 +static int suterm_transport_only;
++int suterm_broker_enabled(void);
++void suterm_broker_init(void);
++void suterm_broker_poll(struct ssh *);
++void suterm_broker_sources(void);
++void suterm_broker_authenticated(struct ssh *);
++void suterm_broker_source(const char *);
++void suterm_source_init(void);
++int suterm_source_enabled(void);
 +static int suterm_sftp_mode;
 +static struct Forward *suterm_saved_forward;
 +static int suterm_forward_remote;
@@ -497,6 +505,7 @@ diff --git a/ssh.c b/ssh.c
 +	const unsigned char *p = (const unsigned char *)(detail == NULL ? "" : detail);
 +	DWORD written;
 +	int len;
++	if ((suterm_broker_enabled() || suterm_source_enabled()) && strcmp(kind, "source") == 0) suterm_broker_source(detail);
 +	if (suterm_report_handle == INVALID_HANDLE_VALUE)
 +		return;
 +	len = snprintf(frame, sizeof(frame), "1\t%s\t%s\t%lu\t%s\t",
@@ -562,11 +571,13 @@ diff --git a/ssh.c b/ssh.c
  static int ostdin_null_flag, osession_type, otty_flag, orequest_tty;
  static int ofork_after_authentication;
  
-@@ -703,6 +799,37 @@
+@@ -703,6 +808,39 @@
  #endif /* WINDOWS */
  	struct ssh_conn_info *cinfo = NULL;
  
 +	suterm_report_init();
++	suterm_broker_init();
++	suterm_source_init();
 +
 +	/* Never let Match exec, ProxyJump or external ProxyCommand inherit readiness authority. */
 +	if ((p = getenv("SUTERM_FORWARD_NONCE")) != NULL) {
@@ -600,7 +611,7 @@ diff --git a/ssh.c b/ssh.c
  	/* Ensure that fds 0, 1 and 2 are open or directed to /dev/null */
  	sanitise_stdfd();
  
-@@ -769,8 +896,11 @@
+@@ -769,8 +907,11 @@
  
   again:
  	while ((opt = getopt(ac, av, "1246ab:c:e:fgi:kl:m:no:p:qstvx"
@@ -613,7 +624,7 @@ diff --git a/ssh.c b/ssh.c
  		case '1':
  			fatal("SSH protocol v.1 is no longer supported");
  			break;
-@@ -1172,6 +1302,42 @@
+@@ -1172,6 +1313,42 @@
  		ac--, av++;
  	}
  
@@ -656,15 +667,15 @@ diff --git a/ssh.c b/ssh.c
  	/* Check that we got a host name. */
  	if (!host)
  		usage();
-@@ -1234,6 +1400,7 @@
+@@ -1234,6 +1411,7 @@
  	debug3("Started with: %s", args);
  	free(args);
  
-+	suterm_config_sources = config_test && suterm_report_enabled();
++	suterm_config_sources = (config_test && suterm_report_enabled()) || suterm_broker_enabled() || suterm_source_enabled();
  	/* Parse the configuration files */
  	process_config_files(options.host_arg, pw, 0, &want_final_pass);
  	if (want_final_pass)
-@@ -1318,6 +1485,16 @@
+@@ -1318,6 +1496,16 @@
  	if (fill_default_options(&options) != 0)
  		cleanup_exit(255);
  
@@ -681,7 +692,7 @@ diff --git a/ssh.c b/ssh.c
  	if (options.user == NULL)
  		options.user = xstrdup(pw->pw_name);
  
-@@ -1356,11 +1533,12 @@
+@@ -1356,11 +1544,12 @@
  		snprintf(port_s, sizeof(port_s), "%d", options.jump_port);
  		xasprintf(&options.proxy_command,
  #ifdef WINDOWS
@@ -692,11 +703,11 @@ diff --git a/ssh.c b/ssh.c
 +		    "%s%s%s%s%s%s%s%s%s%s%s%.*s -W '[%%h]:%%p' %s",
  #endif
  		    sshbin,
-+		    (suterm_forward_nonce != NULL || suterm_transport_only || suterm_sftp_mode) ? " -Z " : "",
++		    (suterm_forward_nonce != NULL || suterm_transport_only || suterm_sftp_mode || suterm_broker_enabled() || suterm_source_enabled()) ? " -Z " : "",
  		    /* Optional "-l user" argument if jump_user set */
  		    options.jump_user == NULL ? "" : " -l ",
  		    options.jump_user == NULL ? "" : options.jump_user,
-@@ -1651,9 +1829,20 @@
+@@ -1651,9 +1840,20 @@
  	}
  
  	if (config_test) {
@@ -717,15 +728,20 @@ diff --git a/ssh.c b/ssh.c
  
  	/* Expand SecurityKeyProvider if it refers to an environment variable */
  	if (options.sk_provider != NULL && *options.sk_provider == '$' &&
-@@ -1839,6 +2028,7 @@
+@@ -1836,9 +2036,12 @@
+ 
+ 	ssh_signal(SIGCHLD, main_sigchld_handler);
+ 
++	suterm_broker_sources();
  	/* Log into the remote system.  Never returns if the login fails. */
  	ssh_login(ssh, &sensitive_data, host, (struct sockaddr *)&hostaddr,
  	    options.port, pw, timeout_ms, cinfo);
 +	suterm_report("auth", "authenticated");
++	suterm_broker_authenticated(ssh);
  
  	/* We no longer need the private host keys.  Clear them now. */
  	if (sensitive_data.nkeys != 0) {
-@@ -1870,6 +2060,7 @@
+@@ -1870,6 +2073,7 @@
  #endif
  
   skip_connect:
@@ -733,7 +749,7 @@ diff --git a/ssh.c b/ssh.c
  	exit_status = ssh_session2(ssh, cinfo);
  	ssh_conn_info_free(cinfo);
  	ssh_packet_close(ssh);
-@@ -1880,6 +2071,7 @@
+@@ -1880,6 +2084,7 @@
  	/* Kill ProxyCommand if it is running. */
  	ssh_kill_proxy_command();
  
@@ -741,7 +757,7 @@ diff --git a/ssh.c b/ssh.c
  	return exit_status;
  }
  
-@@ -2013,6 +2205,13 @@
+@@ -2013,6 +2218,13 @@
  				    "for listen port %d", rfwd->listen_port);
  		}
  	}
@@ -755,10 +771,25 @@ diff --git a/ssh.c b/ssh.c
  	forwarding_success();
  }
  
-@@ -2291,6 +2490,14 @@
+@@ -2280,17 +2492,28 @@
+ 	return c->self;
+ }
+ 
++#include "suterm_broker.h"
++
+ static int
+ ssh_session2(struct ssh *ssh, const struct ssh_conn_info *cinfo)
+ {
+ 	int r, interactive, id = -1;
+ 	char *cp, *tun_fwd_ifname = NULL;
++
+ 
+ 	/* XXX should be pre-session */
+ 	if (!options.control_persist)
  		ssh_init_stdio_forwarding(ssh);
  
- 	ssh_init_forwarding(ssh, &tun_fwd_ifname);
+-	ssh_init_forwarding(ssh, &tun_fwd_ifname);
++	if (!suterm_broker_enabled()) ssh_init_forwarding(ssh, &tun_fwd_ifname);
 +	if (suterm_forward_nonce != NULL && !suterm_forward_remote) {
 +		struct Forward *f = &options.local_forwards[0];
 +		int dynamic = f->connect_port == 0;
@@ -770,15 +801,38 @@ diff --git a/ssh.c b/ssh.c
  
  	if (options.local_command != NULL) {
  		debug3("expanding LocalCommand: %s", options.local_command);
-@@ -2340,6 +2547,7 @@
- 	if (options.session_type != SESSION_TYPE_NONE)
+@@ -2337,9 +2560,10 @@
+ 	if (options.control_persist && muxserver_sock == -1)
+ 		ssh_init_stdio_forwarding(ssh);
+ 
+-	if (options.session_type != SESSION_TYPE_NONE)
++	if (!suterm_broker_enabled() && options.session_type != SESSION_TYPE_NONE)
  		id = ssh_session2_open(ssh);
  	else {
 +		suterm_report("ready", "none");
  		interactive = options.control_master == SSHCTL_MASTER_NO;
  		/* ControlPersist may have clobbered ControlMaster, so check */
  		if (need_controlpersist_detach)
-@@ -2372,7 +2579,9 @@
+@@ -2349,7 +2573,7 @@
+ 	}
+ 
+ 	/* If we don't expect to open a new session, then disallow it */
+-	if (options.control_master == SSHCTL_MASTER_NO &&
++	if (!suterm_broker_enabled() && options.control_master == SSHCTL_MASTER_NO &&
+ 	    (ssh->compat & SSH_NEW_OPENSSH)) {
+ 		debug("Requesting no-more-sessions@openssh.com");
+ 		if ((r = sshpkt_start(ssh, SSH2_MSG_GLOBAL_REQUEST)) != 0 ||
+@@ -2361,7 +2585,7 @@
+ 	}
+ 
+ 	/* Execute a local command */
+-	if (options.local_command != NULL &&
++	if (!suterm_broker_enabled() && options.local_command != NULL &&
+ 	    options.permit_local_command)
+ 		ssh_local_cmd(options.local_command);
+ 
+@@ -2371,7 +2595,9 @@
+ 	 * NB. this can only happen after LocalCommand has completed,
  	 * as it may want to write to stdout.
  	 */
 -	if (!need_controlpersist_detach && stdfd_devnull(0, 1, 0) == -1)
@@ -788,11 +842,174 @@ diff --git a/ssh.c b/ssh.c
  		error_f("stdfd_devnull failed");
  
  	/*
- 	 * If requested and we are not interested in replies to remote
 diff --git a/channels.c b/channels.c
 --- a/channels.c
 +++ b/channels.c
-@@ -3798,6 +3798,8 @@
+@@ -483,6 +483,95 @@
+ /*
+  * Allocate a new channel object and set its type and socket.
+  */
++struct suterm_local_mark { uint64_t start, end; struct suterm_local_mark *next; };
++size_t
++suterm_channel_local_room(Channel *c, int stream)
++{
++ struct sshbuf *buffer = stream ? c->extended : c->output;
++ struct suterm_local_mark *tail = c->suterm_marks_tail[stream];
++ size_t length = sshbuf_len(buffer);
++ if (length >= 256 * 1024 || (c->suterm_mark_count[stream] >= 256 &&
++     (!tail || tail->end != c->suterm_written[stream] + length))) return 0;
++ return 256 * 1024 - length;
++}
++void
++suterm_channel_append_local(Channel *c, int stream, const u_char *bytes, size_t length)
++{
++ struct sshbuf *buffer = stream ? c->extended : c->output;
++ struct suterm_local_mark *tail = c->suterm_marks_tail[stream];
++ uint64_t start = c->suterm_written[stream] + sshbuf_len(buffer);
++ if (tail && tail->end == start) tail->end += length;
++ else {
++  struct suterm_local_mark *mark = xcalloc(1, sizeof(*mark));
++  mark->start = start; mark->end = start + length;
++  if (tail) tail->next = mark; else c->suterm_marks[stream] = mark;
++  c->suterm_marks_tail[stream] = mark; c->suterm_mark_count[stream]++;
++ }
++ if (sshbuf_put(buffer, bytes, length)) fatal("local output allocation");
++}
++static size_t
++suterm_remote_credit(Channel *c, int stream, size_t consumed)
++{
++ uint64_t start = c->suterm_written[stream], end = start + consumed;
++ uint64_t cursor = start;
++ size_t local = 0;
++ struct suterm_local_mark *mark;
++ while ((mark = c->suterm_marks[stream]) != NULL && mark->start < end) {
++  uint64_t overlap_start = mark->start > start ? mark->start : start;
++  uint64_t overlap_end = mark->end < end ? mark->end : end;
++  if (c->suterm_output_source && overlap_start > cursor)
++   c->suterm_output_source(c, stream, cursor, overlap_start, 0);
++  if (c->suterm_output_source && overlap_end > overlap_start)
++   c->suterm_output_source(c, stream, overlap_start, overlap_end, 1);
++  if (overlap_end > cursor) cursor = overlap_end;
++  if (overlap_end > overlap_start) local += overlap_end - overlap_start;
++  if (mark->end > end) { mark->start = end; break; }
++  c->suterm_marks[stream] = mark->next;
++  if (!mark->next) c->suterm_marks_tail[stream] = NULL;
++  c->suterm_mark_count[stream]--; free(mark);
++ }
++ if (c->suterm_output_source && end > cursor)
++  c->suterm_output_source(c, stream, cursor, end, 0);
++ c->suterm_written[stream] = end;
++ return consumed - local;
++}
++
++u_int suterm_forward_owner;
++int
++suterm_channel_owner_available(struct ssh *ssh, u_int owner)
++{
++ u_int i, total = 0, owned = 0; Channel *c;
++ for (i = 0; i < ssh->chanctxt->channels_alloc; i++) {
++  c = ssh->chanctxt->channels[i];
++  if (!c || !c->suterm_owner) continue;
++  total++; if (c->suterm_owner == owner) owned++;
++ }
++ return total < 256 && owned < 33;
++}
++void
++suterm_channel_cancel(struct ssh *ssh, Channel *c)
++{
++ c->suterm_cancelled = 1;
++ if (!c->have_remote_id) {
++  if (c->type != SSH_CHANNEL_OPENING) chan_mark_dead(ssh, c);
++  return;
++ }
++ sshbuf_reset(c->input); sshbuf_reset(c->output); sshbuf_reset(c->extended);
++ if (c->istate == CHAN_INPUT_OPEN) chan_read_failed(ssh, c);
++ if (c->istate == CHAN_INPUT_WAIT_DRAIN) chan_ibuf_empty(ssh, c);
++ if (c->ostate != CHAN_OUTPUT_CLOSED) chan_write_failed(ssh, c);
++ chan_is_dead(ssh, c, 1);
++}
++void
++suterm_channel_stop_owned(struct ssh *ssh, u_int owner)
++{
++ u_int i; Channel *c;
++ for (i = 0; i < ssh->chanctxt->channels_alloc; i++) {
++  c = ssh->chanctxt->channels[i];
++  if (c && c->suterm_owner == owner) suterm_channel_cancel(ssh, c);
++ }
++}
++
+ Channel *
+ channel_new(struct ssh *ssh, char *ctype, int type, int rfd, int wfd, int efd,
+     u_int window, u_int maxpack, int extusage, const char *remote_name,
+@@ -527,6 +616,7 @@
+ 	c->istate = CHAN_INPUT_OPEN;
+ 	channel_register_fds(ssh, c, rfd, wfd, efd, extusage, nonblock, 0);
+ 	c->self = found;
++	c->suterm_owner = suterm_forward_owner;
+ 	c->type = type;
+ 	c->ctype = ctype;
+ 	c->local_window = window;
+@@ -740,6 +830,7 @@
+ 	u_int i, n;
+ 	Channel *other;
+ 	struct channel_confirm *cc;
++	struct suterm_local_mark *local_mark;
+ 
+ 	for (n = 0, i = 0; i < sc->channels_alloc; i++) {
+ 		if ((other = sc->channels[i]) == NULL)
+@@ -774,6 +865,12 @@
+ 	}
+ 
+ 	channel_close_fds(ssh, c);
++	for (i = 0; i < 2; i++) {
++		while ((local_mark = c->suterm_marks[i]) != NULL) {
++			c->suterm_marks[i] = local_mark->next;
++			free(local_mark);
++		}
++	}
+ 	sshbuf_free(c->input);
+ 	sshbuf_free(c->output);
+ 	sshbuf_free(c->extended);
+@@ -1995,10 +2092,12 @@
+ 			c->notbefore = monotime() + 1;
+ 		return;
+ 	}
++	if (c->suterm_owner && !suterm_channel_owner_available(ssh, c->suterm_owner)) { close(newsock); return; }
+ 	if (c->host_port != PORT_STREAMLOCAL)
+ 		set_nodelay(newsock);
+ 	nc = channel_new(ssh, rtype, nextstate, newsock, newsock, -1,
+ 	    c->local_window_max, c->local_maxpacket, 0, rtype, 1);
++	nc->suterm_owner = c->suterm_owner;
+ 	nc->listening_port = c->listening_port;
+ 	nc->host_port = c->host_port;
+ 	if (c->path != NULL)
+@@ -2283,7 +2382,7 @@
+ 	if ((r = sshbuf_consume(c->output, len)) != 0)
+ 		fatal_fr(r, "channel %i: consume", c->self);
+  out:
+-	c->local_consumed += olen - sshbuf_len(c->output);
++	c->local_consumed += suterm_remote_credit(c, 0, olen - sshbuf_len(c->output));
+ 
+ 	return 1;
+ }
+@@ -2311,7 +2410,7 @@
+ 	} else {
+ 		if ((r = sshbuf_consume(c->extended, len)) != 0)
+ 			fatal_fr(r, "channel %i: consume", c->self);
+-		c->local_consumed += len;
++		c->local_consumed += suterm_remote_credit(c, 1, len);
+ 		channel_set_used_time(ssh, c);
+ 	}
+ 	return 1;
+@@ -3603,6 +3702,7 @@
+ 		c->open_confirm(ssh, c->self, 1, c->open_confirm_ctx);
+ 		debug2_f("channel %d: callback done", c->self);
+ 	}
++	if (c->suterm_cancelled) suterm_channel_cancel(ssh, c);
+ 	channel_set_used_time(ssh, c);
+ 	debug2("channel %d: open confirm rwindow %u rmax %u", c->self,
+ 	    c->remote_window, c->remote_maxpacket);
+@@ -3798,6 +3898,8 @@
  	return addr;
  }
  
@@ -801,7 +1018,7 @@ diff --git a/channels.c b/channels.c
  static int
  channel_setup_fwd_listener_tcpip(struct ssh *ssh, int type,
      struct Forward *fwd, int *allocated_listen_port,
-@@ -3838,7 +3840,7 @@
+@@ -3838,7 +3940,7 @@
  	 * set to NULL and hints.ai_flags is not AI_PASSIVE
  	 */
  	memset(&hints, 0, sizeof(hints));
@@ -810,7 +1027,7 @@ diff --git a/channels.c b/channels.c
  	hints.ai_flags = wildcard ? AI_PASSIVE : 0;
  	hints.ai_socktype = SOCK_STREAM;
  	snprintf(strport, sizeof strport, "%d", fwd->listen_port);
-@@ -3892,7 +3894,21 @@
+@@ -3892,7 +3994,21 @@
  			continue;
  		}
  
@@ -836,7 +1053,29 @@ diff --git a/channels.c b/channels.c
 diff --git a/channels.h b/channels.h
 --- a/channels.h
 +++ b/channels.h
-@@ -348,6 +348,8 @@
+@@ -121,7 +121,21 @@
+  * a dedicated "have_remote_id" flag to indicate their validity.
+  */
+ 
++extern u_int suterm_forward_owner;
++int suterm_channel_owner_available(struct ssh *, u_int);
++void suterm_channel_cancel(struct ssh *, struct Channel *);
++void suterm_channel_stop_owned(struct ssh *, u_int);
++size_t suterm_channel_local_room(struct Channel *, int);
++void suterm_channel_append_local(struct Channel *, int, const u_char *, size_t);
++
++struct suterm_local_mark;
+ struct Channel {
++ void (*suterm_output_source)(struct Channel *, int, uint64_t, uint64_t, int);
++ uint64_t suterm_written[2];
++ struct suterm_local_mark *suterm_marks[2], *suterm_marks_tail[2];
++ u_int suterm_mark_count[2];
++ u_int suterm_owner;
++ int suterm_cancelled;
+ 	int     type;		/* channel type/state */
+ 
+ 	int     self;		/* my own channel identifier */
+@@ -348,6 +362,8 @@
  
  /* tcp forwarding */
  struct Forward;
@@ -856,15 +1095,14 @@ diff --git a/contrib/win32/win32compat/socketio.c b/contrib/win32/win32compat/so
  #include <errno.h>
  #include <VersionHelpers.h>
  #include <stddef.h>
-@@ -253,11 +254,43 @@
+@@ -253,11 +254,44 @@
      return ret;								\
  } while (0) 
  
 +/* A separate unbound owner is essential: binding the acquisition socket would
 + * allow a later wildcard SO_REUSEADDR bind. Neither handle is inherited. */
 +#define SUTERM_SO_PORT_RESERVATION 0x5375
-+static SOCKET suterm_reservation_owner = INVALID_SOCKET;
-+static SOCKET suterm_reserved_listener = INVALID_SOCKET;
++static struct { SOCKET owner, listener; int used; } suterm_reservations[128];
 +
  /* implements setsockopt() */
  int
@@ -875,9 +1113,10 @@ diff --git a/contrib/win32/win32compat/socketio.c b/contrib/win32/win32compat/so
 +		INET_PORT_RESERVATION_INSTANCE reservation;
 +		DWORD returned = 0;
 +		SOCKET owner;
-+		int error;
-+		if (optlen != sizeof(unsigned short) || optval == NULL ||
-+		    suterm_reservation_owner != INVALID_SOCKET) { errno = EINVAL; return -1; }
++		int error, slot;
++		if (optlen != sizeof(unsigned short) || optval == NULL) { errno = EINVAL; return -1; }
++		for (slot = 0; slot < 128 && suterm_reservations[slot].used; slot++);
++		if (slot == 128) { errno = EMFILE; return -1; }
 +		memset(&range, 0, sizeof(range));
 +		memset(&reservation, 0, sizeof(reservation));
 +		range.StartPort = htons(*(const unsigned short *)optval);
@@ -891,8 +1130,9 @@ diff --git a/contrib/win32/win32compat/socketio.c b/contrib/win32/win32compat/so
 +			error = WSAGetLastError(); closesocket(owner);
 +			errno = errno_from_WSAError(error); return -1;
 +		}
-+		suterm_reservation_owner = owner;
-+		suterm_reserved_listener = pio->sock;
++		suterm_reservations[slot].owner = owner;
++		suterm_reservations[slot].listener = pio->sock;
++		suterm_reservations[slot].used = 1;
 +		return 0;
 +	}
  	if ((optname == SO_KEEPALIVE) || (optname == SO_REUSEADDR) ||
@@ -900,13 +1140,15 @@ diff --git a/contrib/win32/win32compat/socketio.c b/contrib/win32/win32compat/so
  	    (optname == TCP_NODELAY) || (optname == IPV6_V6ONLY))
  		SET_ERRNO_ON_ERROR(setsockopt(pio->sock, level, optname, optval, optlen));
  	else {
-@@ -632,6 +665,10 @@
+@@ -632,6 +666,12 @@
  {
  	debug4("close - io:%p", pio);
  	closesocket(pio->sock);
-+	if (pio->sock == suterm_reserved_listener) {
-+		closesocket(suterm_reservation_owner);
-+		suterm_reserved_listener = suterm_reservation_owner = INVALID_SOCKET;
++	for (int slot = 0; slot < 128; slot++) {
++		if (suterm_reservations[slot].used && suterm_reservations[slot].listener == pio->sock) {
++			closesocket(suterm_reservations[slot].owner);
++			suterm_reservations[slot].used = 0;
++		}
 +	}
  	/* wait for pending io to abort */
  	SleepEx(0, TRUE);
@@ -927,7 +1169,28 @@ diff --git a/contrib/win32/win32compat/inc/sys/socket.h b/contrib/win32/win32com
 diff --git a/clientloop.c b/clientloop.c
 --- a/clientloop.c
 +++ b/clientloop.c
-@@ -819,6 +819,8 @@
+@@ -123,6 +123,12 @@
+ 
+ /* import options */
+ extern Options options;
++extern int suterm_broker_enabled(void);
++extern void suterm_broker_poll(struct ssh *);
++extern void suterm_broker_status(int, int, const char *);
++extern int suterm_broker_exit(int, u_int);
++extern u_int suterm_broker_forward_owner(u_int);
++extern u_int suterm_broker_terminal_forward_owner(void);
+ 
+ /* Control socket */
+ extern int muxserver_sock; /* XXX use mux_client_cleanup() instead */
+@@ -701,6 +707,7 @@
+ 
+ 	/* Prepare channel poll. First two pollfd entries are reserved */
+ 	ptimeout_init(&timeout);
++	if (suterm_broker_enabled()) ptimeout_deadline_ms(&timeout, 20);
+ 	channel_prepare_poll(ssh, pfdp, npfd_allocp, npfd_activep, 2, &timeout);
+ 	if (*npfd_activep < 2)
+ 		fatal_f("bad npfd %u", *npfd_activep); /* shouldn't happen */
+@@ -819,6 +826,8 @@
  	quit_message("Read from remote host %s: %s", host, ssh_err(r));
  }
  
@@ -936,9 +1199,11 @@ diff --git a/clientloop.c b/clientloop.c
  static void
  client_status_confirm(struct ssh *ssh, int type, Channel *c, void *ctx)
  {
-@@ -840,6 +842,10 @@
+@@ -839,7 +848,12 @@
+ 	tochan = options.log_level >= SYSLOG_LEVEL_ERROR &&
  	    c->ctl_chan != -1 && c->extended_usage == CHAN_EXTENDED_WRITE;
  
++	suterm_broker_status(c->self, type == SSH2_MSG_CHANNEL_SUCCESS, cr->request_type);
  	if (type == SSH2_MSG_CHANNEL_SUCCESS) {
 +		if (c->self == session_ident &&
 +		    (strcmp(cr->request_type, "shell") == 0 || strcmp(cr->request_type, "exec") == 0 ||
@@ -947,6 +1212,73 @@ diff --git a/clientloop.c b/clientloop.c
  		debug2("%s request accepted on channel %d",
  		    cr->request_type, c->self);
  	} else if (type == SSH2_MSG_CHANNEL_FAILURE) {
+@@ -1550,6 +1564,7 @@
+ 	/* Main loop of the client for the interactive session mode. */
+ 	while (!quit_pending) {
+ 		channel_did_enqueue = 0;
++		suterm_broker_poll(ssh);
+ 
+ 		/* Process buffered packets sent by the server. */
+ 		client_process_buffered_input_packets(ssh);
+@@ -1718,9 +1733,10 @@
+ 	else if (originator_port > 0xffff)
+ 		error_f("invalid originator port");
+ 	else {
+-		c = channel_connect_by_listen_address(ssh,
+-		    listen_address, listen_port, "forwarded-tcpip",
+-		    originator_address);
++		suterm_forward_owner = suterm_broker_forward_owner(listen_port);
++		if (!suterm_broker_enabled() || (suterm_forward_owner && suterm_channel_owner_available(ssh, suterm_forward_owner)))
++			c = channel_connect_by_listen_address(ssh, listen_address, listen_port, "forwarded-tcpip", originator_address);
++		suterm_forward_owner = 0;
+ 	}
+ 
+ 	if (c != NULL && c->type == SSH_CHANNEL_MUX_CLIENT) {
+@@ -1782,7 +1798,7 @@
+ 	u_int originator_port;
+ 	int r, sock;
+ 
+-	if (!options.forward_x11) {
++	if (!options.forward_x11 || (suterm_broker_enabled() && !suterm_broker_terminal_forward_owner())) {
+ 		error("Warning: ssh server tried X11 forwarding.");
+ 		error("Warning: this is probably a break-in attempt by a "
+ 		    "malicious server.");
+@@ -1808,6 +1824,7 @@
+ 	c = channel_new(ssh, "x11-connection",
+ 	    SSH_CHANNEL_X11_OPEN, sock, sock, -1,
+ 	    CHAN_TCP_WINDOW_DEFAULT, CHAN_X11_PACKET_DEFAULT, 0, "x11", 1);
++	c->suterm_owner = suterm_broker_terminal_forward_owner();
+ 	c->force_drain = 1;
+ 	return c;
+ }
+@@ -1818,7 +1835,7 @@
+ 	Channel *c = NULL;
+ 	int r, sock;
+ 
+-	if (!options.forward_agent) {
++	if (!options.forward_agent || (suterm_broker_enabled() && !suterm_broker_terminal_forward_owner())) {
+ 		error("Warning: ssh server tried agent forwarding.");
+ 		error("Warning: this is probably a break-in attempt by a "
+ 		    "malicious server.");
+@@ -1844,6 +1861,7 @@
+ 	    SSH_CHANNEL_OPEN, sock, sock, -1,
+ 	    CHAN_X11_WINDOW_DEFAULT, CHAN_TCP_PACKET_DEFAULT, 0,
+ 	    "authentication agent connection", 1);
++	c->suterm_owner = suterm_broker_terminal_forward_owner();
+ 	c->force_drain = 1;
+ 	return c;
+ }
+@@ -1989,7 +2007,9 @@
+ 	} else if (strcmp(rtype, "exit-status") == 0) {
+ 		if ((r = sshpkt_get_u32(ssh, &exitval)) != 0)
+ 			goto out;
+-		if (c->ctl_chan != -1) {
++		if (suterm_broker_exit(c->self, exitval)) {
++			success = 1;
++		} else if (c->ctl_chan != -1) {
+ 			mux_exit_message(ssh, c, exitval);
+ 			success = 1;
+ 		} else if ((int)id == session_ident) {
 diff --git a/contrib/win32/win32compat/no-ops.c b/contrib/win32/win32compat/no-ops.c
 --- a/contrib/win32/win32compat/no-ops.c
 +++ b/contrib/win32/win32compat/no-ops.c
@@ -964,3 +1296,913 @@ diff --git a/contrib/win32/win32compat/no-ops.c b/contrib/win32/win32compat/no-o
  }
  
  int
+diff --git a/sshconnect.c b/sshconnect.c
+--- a/sshconnect.c
++++ b/sshconnect.c
+@@ -83,6 +83,10 @@
+ /* import */
+ extern int debug_flag;
+ extern Options options;
++extern void suterm_broker_sources(void);
++extern void suterm_source_before_proxy(void);
++extern void suterm_source_after_proxy(int);
++extern void suterm_source_external_proxy(void);
+ extern char *__progname;
+ 
+ static int show_other_keys(struct hostkeys *, struct sshkey *);
+@@ -233,6 +237,8 @@
+ 		fcntl(pin[1], F_SETFD, FD_CLOEXEC);
+ 		fcntl(pout[0], F_SETFD, FD_CLOEXEC);
+ 
++		if (options.jump_host != NULL) suterm_source_before_proxy();
++		else suterm_source_external_proxy();
+ 		if (posix_spawn_file_actions_init(&actions) != 0 ||
+ 			posix_spawn_file_actions_adddup2(&actions, pin[0], STDIN_FILENO) != 0 ||
+ 			posix_spawn_file_actions_adddup2(&actions, pout[1], STDOUT_FILENO) != 0)
+@@ -240,6 +246,7 @@
+ 		else if (posix_spawnp(&pid, spawn_argv[0], &actions, NULL, spawn_argv, NULL) != 0)
+ 			fatal("posix_spawnp: %s", strerror(errno));
+ 
++		if (options.jump_host != NULL) suterm_source_after_proxy(pid);
+ 		posix_spawn_file_actions_destroy(&actions);
+ 	}
+ #else 
+@@ -1477,6 +1484,7 @@
+ 		free_hostkeys(host_hostkeys);
+ 	if (ip_hostkeys != NULL)
+ 		free_hostkeys(ip_hostkeys);
++	suterm_broker_sources();
+ 	return 0;
+ 
+ fail:
+diff --git a/packet.c b/packet.c
+--- a/packet.c
++++ b/packet.c
+@@ -2871,3 +2871,5 @@
+ 	ssh->state->extra_pad = pad;
+ 	return 0;
+ }
++
++int ssh_packet_get_alive_timeouts(struct ssh *ssh) { return ssh->state->keep_alive_timeouts; }
+diff --git a/packet.h b/packet.h
+--- a/packet.h
++++ b/packet.h
+@@ -154,6 +154,7 @@
+ 
+ void	 ssh_packet_set_alive_timeouts(struct ssh *, int);
+ int	 ssh_packet_inc_alive_timeouts(struct ssh *);
++int ssh_packet_get_alive_timeouts(struct ssh *);
+ int	 ssh_packet_set_maxsize(struct ssh *, u_int);
+ u_int	 ssh_packet_get_maxsize(struct ssh *);
+ 
+diff --git a/suterm_broker.h b/suterm_broker.h
+new file mode 100644
+--- /dev/null
++++ b/suterm_broker.h
+@@ -0,0 +1,846 @@
++/* SuTerm private in-process channel broker. All SSH state stays on the client loop. */
++#ifdef WINDOWS
++#include <sys/un.h>
++extern HANDLE w32_fd_to_handle(int);
++#define SUTERM_BROKER_MAX 128
++struct suterm_config_group;
++struct suterm_channel {
++ u_int consumer, kind, cols, rows, exitcode;
++ int id, alive, exited, permission, ready, rawfd, outfd, errfd, pending, cancelled;
++ struct suterm_config_group *group;
++ HANDLE local_process, local_job, local_input, local_output, local_error;
++ int local_started, open_reported, raw_detached;
++ u_int local_reply_request, local_reply_length, local_reply_offset;
++ u_char local_reply[4096];
++ char *text;
++ struct Forward forward;
++};
++static HANDLE suterm_broker_pipe = INVALID_HANDLE_VALUE;
++static HANDLE suterm_broker_events = INVALID_HANDLE_VALUE;
++static HANDLE suterm_source_pipe = INVALID_HANDLE_VALUE, suterm_source_child = INVALID_HANDLE_VALUE;
++static char *suterm_source_cap, *suterm_source_epoch;
++static DWORD suterm_source_owner;
++static u_int suterm_source_sequence;
++static void suterm_broker_event(u_int, u_int, u_int, const char *);
++static char *suterm_broker_endpoint, *suterm_broker_cap, *suterm_broker_epoch;
++static DWORD suterm_broker_owner;
++static u_int suterm_broker_inseq, suterm_broker_outseq;
++static struct suterm_channel suterm_channels[SUTERM_BROKER_MAX];
++struct suterm_config_group {
++ int references, pending, failed, tunnel_id, cleaned;
++ u_int owner;
++ struct Forward *local, *remote;
++ int num_local, num_remote;
++};
++struct suterm_config_remote { struct suterm_config_group *group; int index; };
++static struct suterm_config_group *suterm_config_current;
++static void suterm_config_release(struct ssh *, struct suterm_config_group *);
++static struct suterm_config_group *suterm_config_acquire(struct ssh *, u_int);
++static void suterm_config_ready(struct ssh *, struct suterm_config_group *);
++static void suterm_local_cleanup(struct suterm_channel *);
++static int suterm_local_start(struct suterm_channel *, Channel *);
++static void suterm_local_poll(struct ssh *);
++
++int suterm_broker_enabled(void) { return suterm_broker_pipe != INVALID_HANDLE_VALUE; }
++
++static void
++suterm_broker_event(u_int op, u_int consumer, u_int value, const char *text)
++{
++ struct sshbuf *b = sshbuf_new();
++ u_char header[4]; DWORD written; size_t len;
++ if (!suterm_broker_enabled()) { sshbuf_free(b); return; }
++ if (sshbuf_put(b, suterm_broker_cap, 64) || sshbuf_put(b, suterm_broker_epoch, 64) ||
++     sshbuf_put_u32(b, ++suterm_broker_outseq) || sshbuf_put_u32(b, op) ||
++     sshbuf_put_u32(b, consumer) || sshbuf_put_u32(b, value) ||
++     sshbuf_put_cstring(b, text == NULL ? "" : text)) fatal("broker frame allocation");
++ len = sshbuf_len(b); POKE_U32(header, len);
++ if (!WriteFile(suterm_broker_events, header, 4, &written, NULL) || written != 4 ||
++     !WriteFile(suterm_broker_events, sshbuf_ptr(b), len, &written, NULL) || written != len)
++  fatal("broker controller disconnected");
++ sshbuf_free(b);
++}
++
++int suterm_source_enabled(void) { return suterm_source_pipe != INVALID_HANDLE_VALUE; }
++static void
++suterm_source_report(u_int op, u_int value, const char *text)
++{
++ if (suterm_broker_enabled()) { suterm_broker_event(op, 0, value, text); return; }
++ if (!suterm_source_enabled()) return;
++ struct sshbuf *body = sshbuf_new(), *frame = sshbuf_new(); DWORD written;
++ if (sshbuf_put(body, suterm_source_cap, 64) || sshbuf_put(body, suterm_source_epoch, 64) ||
++     sshbuf_put_u32(body, GetCurrentProcessId()) || sshbuf_put_u32(body, ++suterm_source_sequence) ||
++     sshbuf_put_u32(body, op) || sshbuf_put_u32(body, value) || sshbuf_put_cstring(body, text ? text : "") ||
++     sshbuf_put_u32(frame, sshbuf_len(body)) || sshbuf_putb(frame, body)) fatal("proxy source frame allocation");
++ if (sshbuf_len(frame) > 65536 || !WriteFile(suterm_source_pipe, sshbuf_ptr(frame), sshbuf_len(frame), &written, NULL) || written != sshbuf_len(frame))
++  fatal("proxy source controller disconnected");
++ sshbuf_free(frame); sshbuf_free(body);
++}
++void
++suterm_source_init(void)
++{
++ char *endpoint = suterm_consume("SUTERM_BROKER_SOURCE_PIPE");
++ char *root_cap = suterm_consume("SUTERM_BROKER_SOURCE_CAP");
++ char *inherited = suterm_consume("SUTERM_SOURCE_HANDLE");
++ char *cap = suterm_consume("SUTERM_SOURCE_CAP");
++ char *epoch = suterm_consume("SUTERM_SOURCE_EPOCH");
++ char *owner = suterm_consume("SUTERM_SOURCE_OWNER");
++ DWORD pid = 0;
++ if (!endpoint && !root_cap && !inherited && !cap && !epoch && !owner) return;
++ if (endpoint) {
++  if (!suterm_broker_enabled() || !root_cap || inherited || cap || epoch || owner ||
++      strncmp(endpoint, "\\\\.\\pipe\\suterm-broker-", 23)) fatal("invalid root source endpoint");
++  wchar_t *wide = utf8_to_utf16(endpoint);
++  suterm_source_pipe = CreateFileW(wide, GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
++      SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL); free(wide);
++  suterm_source_cap = root_cap; suterm_source_epoch = xstrdup(suterm_broker_epoch); suterm_source_owner = suterm_broker_owner;
++ } else {
++  if (root_cap || !inherited || !cap || !epoch || !owner) fatal("invalid inherited proxy source authority");
++  suterm_source_pipe = (HANDLE)(uintptr_t)strtoull(inherited, NULL, 10);
++  suterm_source_cap = cap; suterm_source_epoch = epoch; suterm_source_owner = strtoul(owner, NULL, 10);
++ }
++ if (strlen(suterm_source_cap) != 64 || strspn(suterm_source_cap, "0123456789abcdef") != 64 ||
++     strlen(suterm_source_epoch) != 64 || strspn(suterm_source_epoch, "0123456789abcdef") != 64 ||
++     !suterm_source_owner || suterm_source_pipe == INVALID_HANDLE_VALUE ||
++     !GetNamedPipeServerProcessId(suterm_source_pipe, &pid) || pid != suterm_source_owner ||
++     !SetHandleInformation(suterm_source_pipe, HANDLE_FLAG_INHERIT, 0)) fatal("invalid proxy source controller identity");
++ free(endpoint); free(inherited); free(owner);
++}
++static void
++suterm_source_environment(const char *name, const char *value)
++{
++ if (setenv(name, value, 1) || !SetEnvironmentVariableA(name, value)) fatal("cannot prepare proxy source environment");
++}
++void
++suterm_source_before_proxy(void)
++{
++ char value[32];
++ if (!suterm_source_enabled()) return;
++ if (!DuplicateHandle(GetCurrentProcess(), suterm_source_pipe, GetCurrentProcess(), &suterm_source_child, 0, TRUE, DUPLICATE_SAME_ACCESS))
++  fatal("cannot inherit proxy source endpoint");
++ snprintf(value, sizeof(value), "%llu", (unsigned long long)(uintptr_t)suterm_source_child);
++ suterm_source_environment("SUTERM_SOURCE_HANDLE", value);
++ suterm_source_environment("SUTERM_SOURCE_CAP", suterm_source_cap);
++ suterm_source_environment("SUTERM_SOURCE_EPOCH", suterm_source_epoch);
++ snprintf(value, sizeof(value), "%lu", suterm_source_owner);
++ suterm_source_environment("SUTERM_SOURCE_OWNER", value);
++}
++void
++suterm_source_after_proxy(int pid)
++{
++ if (suterm_source_child == INVALID_HANDLE_VALUE) return;
++ CloseHandle(suterm_source_child); suterm_source_child = INVALID_HANDLE_VALUE;
++ free(suterm_consume("SUTERM_SOURCE_HANDLE")); free(suterm_consume("SUTERM_SOURCE_CAP"));
++ free(suterm_consume("SUTERM_SOURCE_EPOCH")); free(suterm_consume("SUTERM_SOURCE_OWNER"));
++ if (pid > 0) suterm_source_report(117, pid, "automatic ProxyJump child");
++}
++void suterm_source_external_proxy(void) { suterm_source_report(118, 0, "External ProxyCommand program state is evaluated by the configured program; its files are outside the managed source report"); }
++
++static int
++suterm_broker_config_write(const char *text)
++{
++ suterm_broker_event(107, 0, 0, text);
++ return strlen(text);
++}
++
++static int
++suterm_source_config_write(const char *text)
++{
++ suterm_source_report(119, 0, text);
++ return strlen(text);
++}
++
++void suterm_broker_source(const char *detail) { suterm_source_report(109, 0, detail); }
++void
++suterm_broker_sources(void)
++{
++ int i;
++ if (!suterm_broker_enabled() && !suterm_source_enabled()) return;
++ for (i = 0; i < options.num_user_hostfiles; i++) if (options.user_hostfiles[i]) suterm_source_report(108, 1, options.user_hostfiles[i]);
++ for (i = 0; i < options.num_system_hostfiles; i++) if (options.system_hostfiles[i]) suterm_source_report(108, 1, options.system_hostfiles[i]);
++ for (i = 0; i < options.num_identity_files; i++) if (options.identity_files[i]) suterm_source_report(108, 2, options.identity_files[i]);
++ for (i = 0; i < options.num_certificate_files; i++) if (options.certificate_files[i]) suterm_source_report(108, 2, options.certificate_files[i]);
++ if (options.revoked_host_keys) suterm_source_report(108, 1, options.revoked_host_keys);
++}
++void
++suterm_broker_authenticated(struct ssh *ssh)
++{
++ if (!suterm_broker_enabled()) {
++  if (suterm_source_enabled()) {
++   int (*saved_writer)(const char *) = suterm_config_writer;
++   suterm_broker_sources();
++   suterm_config_writer = suterm_source_config_write;
++   dump_client_config(&options, host);
++   suterm_config_writer = saved_writer;
++   suterm_source_report(116, GetCurrentProcessId(), "source-sealed");
++  }
++  return;
++ }
++ int (*saved_writer)(const char *) = suterm_config_writer;
++ suterm_broker_sources();
++ suterm_config_writer = suterm_broker_config_write;
++ dump_client_config(&options, host);
++ suterm_config_writer = saved_writer;
++ suterm_broker_event(100, 0, options.port, host);
++}
++
++void
++suterm_broker_init(void)
++{
++ char *owner = suterm_consume("SUTERM_BROKER_OWNER");
++ suterm_broker_endpoint = suterm_consume("SUTERM_BROKER_PIPE");
++ suterm_broker_cap = suterm_consume("SUTERM_BROKER_CAP");
++ suterm_broker_epoch = suterm_consume("SUTERM_BROKER_EPOCH");
++ if (suterm_broker_endpoint == NULL && suterm_broker_cap == NULL &&
++     suterm_broker_epoch == NULL && owner == NULL) return;
++ if (!suterm_broker_endpoint || !suterm_broker_cap || !suterm_broker_epoch || !owner ||
++     strncmp(suterm_broker_endpoint, "\\\\.\\pipe\\suterm-broker-", 23) ||
++     strlen(suterm_broker_cap) != 64 || strspn(suterm_broker_cap, "0123456789abcdef") != 64 ||
++     strlen(suterm_broker_epoch) != 64 || strspn(suterm_broker_epoch, "0123456789abcdef") != 64)
++  fatal("invalid broker identity");
++ suterm_broker_owner = strtoul(owner, NULL, 10); free(owner);
++ wchar_t *path = utf8_to_utf16(suterm_broker_endpoint);
++ suterm_broker_pipe = CreateFileW(path, GENERIC_READ, 0, NULL, OPEN_EXISTING,
++     SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL);
++ free(path);
++ DWORD pid = 0;
++ if (!suterm_broker_owner || suterm_broker_pipe == INVALID_HANDLE_VALUE ||
++     !GetNamedPipeServerProcessId(suterm_broker_pipe, &pid) || pid != suterm_broker_owner ||
++     !SetHandleInformation(suterm_broker_pipe, HANDLE_FLAG_INHERIT, 0))
++  fatal("invalid broker controller process");
++ char *events;
++ xasprintf(&events, "%s-events", suterm_broker_endpoint);
++ path = utf8_to_utf16(events); free(events);
++ suterm_broker_events = CreateFileW(path, GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
++     SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, NULL); free(path);
++ if (suterm_broker_events == INVALID_HANDLE_VALUE ||
++     !GetNamedPipeServerProcessId(suterm_broker_events, &pid) || pid != suterm_broker_owner ||
++     !SetHandleInformation(suterm_broker_events, HANDLE_FLAG_INHERIT, 0))
++  fatal("invalid broker event controller process");
++}
++
++static struct suterm_channel *
++suterm_broker_find(int id)
++{
++ u_int i;
++ for (i = 0; i < SUTERM_BROKER_MAX; i++)
++  if (suterm_channels[i].alive && suterm_channels[i].id == id) return &suterm_channels[i];
++ return NULL;
++}
++
++static void
++suterm_broker_output_source(Channel *c, int stream, uint64_t start, uint64_t end, int local)
++{
++ struct suterm_channel *sc = suterm_broker_find(c->self);
++ char detail[64];
++ if (!sc) return;
++ snprintf(detail, sizeof(detail), "%llu\t%llu\t%d",
++     (unsigned long long)start, (unsigned long long)end, local);
++ suterm_broker_event(119, sc->consumer, stream, detail);
++}
++
++int
++suterm_broker_exit(int id, u_int value)
++{
++ struct suterm_channel *sc = suterm_broker_find(id);
++ if (!sc) return 0;
++ sc->exited = 1; sc->exitcode = value;
++ if (sc->local_job) TerminateJobObject(sc->local_job, 1);
++ suterm_broker_event(104, sc->consumer, value, "exit-status");
++ return 1;
++}
++
++void
++suterm_broker_status(int id, int success, const char *request)
++{
++ struct suterm_channel *sc = suterm_broker_find(id);
++ if (!sc) return;
++ if (sc->cancelled) return;
++ if (!success) suterm_broker_event(105, sc->consumer, 0, request);
++ else if (!strcmp(request, "shell") || !strcmp(request, "exec") || !strcmp(request, "subsystem"))
++ {
++  sc->ready = 1;
++  if (!sc->group || sc->group->pending == 0) {
++   if (sc->group && sc->group->failed && options.exit_on_forward_failure)
++    suterm_broker_event(105, sc->consumer, 0, "configured-forwarding");
++   else suterm_broker_event(102, sc->consumer, id, request);
++  }
++ }
++}
++
++static void
++suterm_broker_closed(struct ssh *ssh, int id, int force, void *arg)
++{
++ struct suterm_channel *sc = suterm_broker_find(id);
++ if (!sc) return;
++ if (sc->local_job) {
++  JOBOBJECT_BASIC_ACCOUNTING_INFORMATION accounting;
++  TerminateJobObject(sc->local_job, 1);
++  if (QueryInformationJobObject(sc->local_job, JobObjectBasicAccountingInformation, &accounting, sizeof(accounting), NULL) && accounting.ActiveProcesses)
++   return;
++ }
++ channel_cancel_cleanup(ssh, id);
++ suterm_local_cleanup(sc);
++ if (sc->raw_detached) { close(sc->rawfd); sc->raw_detached = 0; }
++ suterm_broker_event(103, sc->consumer, sc->exited ? sc->exitcode : 0xffffffff, "channel-closed");
++ sc->alive = 0;
++ if (sc->group) { suterm_config_release(ssh, sc->group); sc->group = NULL; }
++ free(sc->text); sc->text = NULL;
++}
++
++static int
++suterm_broker_data(u_int consumer, const char *suffix)
++{
++ struct sockaddr_un addr; DWORD pid = 0; int fd;
++ memset(&addr, 0, sizeof(addr)); addr.sun_family = AF_UNIX;
++ if (snprintf(addr.sun_path, sizeof(addr.sun_path), "%s-%u-%s",
++     suterm_broker_endpoint, consumer, suffix) >= sizeof(addr.sun_path)) return -1;
++ if ((fd = socket(AF_UNIX, SOCK_STREAM, 0)) == -1) return -1;
++ if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == -1 ||
++     !GetNamedPipeServerProcessId(w32_fd_to_handle(fd), &pid) || pid != suterm_broker_owner) {
++  close(fd); return -1;
++ }
++ fcntl(fd, F_SETFD, FD_CLOEXEC);
++ return fd;
++}
++
++static void
++suterm_broker_open_confirm(struct ssh *ssh, int id, int success, void *arg)
++{
++ extern char **environ;
++ struct suterm_channel *sc = arg;
++ Channel *c = channel_lookup(ssh, id); struct sshbuf *cmd; int r;
++ if (!success) { suterm_broker_event(105, sc->consumer, 0, "channel-open"); return; }
++ if (sc->cancelled) { suterm_channel_cancel(ssh, c); return; }
++ if (!sc->open_reported) { sc->open_reported = 1; suterm_broker_event(101, sc->consumer, id, "channel-open"); }
++ if (sc->kind == 4) { suterm_broker_event(102, sc->consumer, id, "direct-tcpip"); return; }
++ if (sc->kind == 1) {
++  if (!sc->local_started) {
++   sc->local_started = 1;
++   if (options.local_command && options.permit_local_command && suterm_local_start(sc, c)) return;
++  }
++  /* Explicit RFC4254 dimensions and term modes never traverse a Windows console. */
++  static const u_char modes[] = { 1,0,0,0,3, 2,0,0,0,28, 3,0,0,0,127,
++      4,0,0,0,21, 5,0,0,0,4, 34,0,0,0,1, 50,0,0,0,1, 51,0,0,0,1,
++      53,0,0,0,1, 70,0,0,0,1, 72,0,0,0,1, 128,0,1,194,0, 129,0,1,194,0, 0 };
++  channel_request_start(ssh, id, "pty-req", 1);
++  client_expect_confirm(ssh, id, "PTY allocation", CONFIRM_CLOSE);
++  if (sshpkt_put_cstring(ssh, "xterm-256color") || sshpkt_put_u32(ssh, sc->cols) ||
++      sshpkt_put_u32(ssh, sc->rows) || sshpkt_put_u32(ssh, 0) || sshpkt_put_u32(ssh, 0) ||
++      sshpkt_put_string(ssh, modes, sizeof(modes)) || sshpkt_send(ssh)) fatal("broker pty request");
++  c->client_tty = 1;
++  struct sshbuf *saved_command = command;
++  int saved_type = options.session_type;
++  int saved_agent = options.forward_agent;
++  if (*sc->text) {
++   command = sshbuf_new();
++   if (sshbuf_put(command, sc->text, strlen(sc->text))) fatal("broker terminal command");
++   options.session_type = SESSION_TYPE_DEFAULT;
++  }
++  ssh_session2_setup(ssh, id, 1, NULL);
++  if (command != saved_command) sshbuf_free(command);
++  command = saved_command; options.session_type = saved_type; options.forward_agent = saved_agent;
++  return;
++ }
++ cmd = sshbuf_new();
++ if ((r = sshbuf_put(cmd, sc->text, strlen(sc->text))) != 0) fatal_fr(r, "broker command");
++ client_session2_setup(ssh, id, 0, sc->kind == 3, "xterm-256color", NULL, -1, cmd,
++     sc->kind == 1 ? environ : NULL);
++ sshbuf_free(cmd);
++}
++
++static void
++suterm_local_cleanup(struct suterm_channel *sc)
++{
++ sc->local_reply_request = sc->local_reply_length = sc->local_reply_offset = 0;
++ if (sc->local_job) { TerminateJobObject(sc->local_job, 1); CloseHandle(sc->local_job); sc->local_job = NULL; }
++ HANDLE *handles[] = { &sc->local_process, &sc->local_input, &sc->local_output, &sc->local_error };
++ for (int i = 0; i < 4; i++) if (*handles[i]) { CloseHandle(*handles[i]); *handles[i] = NULL; }
++}
++static int
++suterm_local_start(struct suterm_channel *sc, Channel *c)
++{
++ SECURITY_ATTRIBUTES security = { sizeof(security), NULL, TRUE };
++ HANDLE input = NULL, output = NULL, error = NULL, inherited[3];
++ STARTUPINFOEXW startup; PROCESS_INFORMATION process; JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits;
++ wchar_t shell[32768], *argument = NULL, *line = NULL; SIZE_T size = 0;
++ int started = 0, attributes_ready = 0;
++ DWORD input_mode = PIPE_NOWAIT;
++ memset(&startup, 0, sizeof(startup)); memset(&process, 0, sizeof(process)); memset(&limits, 0, sizeof(limits));
++ startup.StartupInfo.cb = sizeof(startup); startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
++ if (!CreatePipe(&input, &sc->local_input, &security, 4096) ||
++     !CreatePipe(&sc->local_output, &output, &security, 16384) ||
++     !CreatePipe(&sc->local_error, &error, &security, 16384)) goto done;
++ if (!SetNamedPipeHandleState(sc->local_input, &input_mode, NULL, NULL) ||
++     !SetHandleInformation(sc->local_input, HANDLE_FLAG_INHERIT, 0) ||
++     !SetHandleInformation(sc->local_output, HANDLE_FLAG_INHERIT, 0) ||
++     !SetHandleInformation(sc->local_error, HANDLE_FLAG_INHERIT, 0)) goto done;
++ inherited[0] = input; inherited[1] = output; inherited[2] = error;
++ InitializeProcThreadAttributeList(NULL, 1, 0, &size);
++ startup.lpAttributeList = xmalloc(size);
++ if (!InitializeProcThreadAttributeList(startup.lpAttributeList, 1, 0, &size)) goto done;
++ attributes_ready = 1;
++ if (!UpdateProcThreadAttribute(startup.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
++       inherited, sizeof(inherited), NULL, NULL)) goto done;
++ startup.StartupInfo.hStdInput = input; startup.StartupInfo.hStdOutput = output; startup.StartupInfo.hStdError = error;
++ DWORD shell_length = GetEnvironmentVariableW(L"COMSPEC", shell, 32768);
++ if (shell_length == 0 || shell_length >= 32768) {
++  if (!GetSystemDirectoryW(shell, 32750)) goto done;
++  wcscat_s(shell, 32768, L"\\cmd.exe");
++ }
++ argument = utf8_to_utf16(options.local_command);
++ if (!argument) goto done;
++ size_t units = wcslen(shell) + wcslen(argument) + 16;
++ line = xcalloc(units, sizeof(wchar_t));
++ if (_snwprintf_s(line, units, _TRUNCATE, L"\"%ls\" /c %ls", shell, argument) < 0) goto done;
++ sc->local_job = CreateJobObjectW(NULL, NULL);
++ limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
++ if (!sc->local_job || !SetInformationJobObject(sc->local_job, JobObjectExtendedLimitInformation, &limits, sizeof(limits))) goto done;
++ if (!CreateProcessW(shell, line, NULL, NULL, TRUE,
++     CREATE_SUSPENDED | CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
++     NULL, NULL, &startup.StartupInfo, &process)) goto done;
++ if (!AssignProcessToJobObject(sc->local_job, process.hProcess) || ResumeThread(process.hThread) == (DWORD)-1) {
++  TerminateProcess(process.hProcess, 1); CloseHandle(process.hProcess); CloseHandle(process.hThread); goto done;
++ }
++ sc->local_process = process.hProcess; CloseHandle(process.hThread);
++ if (c->rfd >= 0) { c->rfd = -1; sc->raw_detached = 1; }
++ suterm_broker_event(114, sc->consumer, 0, "LocalCommand");
++ started = 1;
++done:
++ if (startup.lpAttributeList) { if (attributes_ready) DeleteProcThreadAttributeList(startup.lpAttributeList); free(startup.lpAttributeList); }
++ if (input) CloseHandle(input); if (output) CloseHandle(output); if (error) CloseHandle(error);
++ free(argument); free(line);
++ if (!started) { suterm_local_cleanup(sc); suterm_broker_event(112, sc->consumer, 0xffffffff, "LocalCommand-start-failed"); }
++ return started;
++}
++static void
++suterm_local_output(HANDLE handle, Channel *c, int stream)
++{
++ DWORD available, received; u_char bytes[16384]; size_t credit;
++ credit = suterm_channel_local_room(c, stream);
++ if (!handle || !credit) return;
++ if (!PeekNamedPipe(handle, NULL, 0, NULL, &available, NULL) || !available) return;
++ if (available > sizeof(bytes)) available = sizeof(bytes);
++ if (available > credit) available = credit;
++ if (ReadFile(handle, bytes, available, &received, NULL) && received) suterm_channel_append_local(c, stream, bytes, received);
++}
++static void
++suterm_local_reply_finish(struct suterm_channel *sc, const char *detail)
++{
++ u_int request = sc->local_reply_request;
++ sc->local_reply_request = sc->local_reply_length = sc->local_reply_offset = 0;
++ if (request) suterm_broker_event(115, sc->consumer, request, detail);
++}
++static int
++suterm_local_input_active(struct suterm_channel *sc)
++{
++ return !sc->cancelled && sc->local_input && sc->local_process &&
++     WaitForSingleObject(sc->local_process, 0) == WAIT_TIMEOUT;
++}
++static void
++suterm_local_reply(struct suterm_channel *sc)
++{
++ DWORD length, written;
++ if (!sc->local_reply_length) return;
++ if (!suterm_local_input_active(sc)) {
++  suterm_local_reply_finish(sc, "accepted\tLocalCommand-input-expired"); return;
++ }
++ length = sc->local_reply_length - sc->local_reply_offset;
++ if (length > 1024) length = 1024;
++ /* PIPE_NOWAIT reports actual credit through a bounded partial or zero write. */
++ if (!suterm_local_input_active(sc)) {
++  suterm_local_reply_finish(sc, "accepted\tLocalCommand-input-expired"); return;
++ }
++ if (!WriteFile(sc->local_input, sc->local_reply + sc->local_reply_offset, length, &written, NULL)) {
++  suterm_local_reply_finish(sc, "accepted\tLocalCommand-input-closed"); return;
++ }
++ sc->local_reply_offset += written;
++ if (sc->local_reply_offset == sc->local_reply_length)
++  suterm_local_reply_finish(sc, "accepted\tLocalCommand-input");
++}
++static void
++suterm_local_input(struct suterm_channel *sc)
++{
++ DWORD available, received; u_char bytes[1024]; OVERLAPPED operation;
++ int discard = sc->kind == 8 && !sc->local_process;
++ if (!discard && (!suterm_local_input_active(sc) || sc->local_reply_length)) return;
++ if (!PeekNamedPipe(w32_fd_to_handle(sc->rawfd), NULL, 0, NULL, &available, NULL) || !available) return;
++ if (available > sizeof(bytes)) available = sizeof(bytes);
++ memset(&operation, 0, sizeof(operation)); operation.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
++ BOOL ok = ReadFile(w32_fd_to_handle(sc->rawfd), bytes, available, &received, &operation);
++ if (!ok && GetLastError() == ERROR_IO_PENDING) ok = GetOverlappedResult(w32_fd_to_handle(sc->rawfd), &operation, &received, TRUE);
++ CloseHandle(operation.hEvent);
++ if (!discard && ok && received && suterm_local_input_active(sc)) {
++  memcpy(sc->local_reply, bytes, received);
++  sc->local_reply_request = 0; sc->local_reply_length = received; sc->local_reply_offset = 0;
++  suterm_local_reply(sc);
++ }
++}
++static void
++suterm_local_poll(struct ssh *ssh)
++{
++ u_int i; DWORD code;
++ for (i = 0; i < SUTERM_BROKER_MAX; i++) {
++  struct suterm_channel *sc = &suterm_channels[i];
++  if (!sc->alive || !sc->local_started || sc->id < 0) continue;
++  Channel *c = channel_lookup(ssh, sc->id);
++  if (!c) continue;
++  suterm_local_reply(sc);
++  suterm_local_output(sc->local_output, c, 0);
++  suterm_local_output(sc->local_error, c, 1);
++  suterm_local_input(sc);
++  if (!sc->local_process || WaitForSingleObject(sc->local_process, 0) != WAIT_OBJECT_0) continue;
++  code = 1; GetExitCodeProcess(sc->local_process, &code); CloseHandle(sc->local_process); sc->local_process = NULL;
++  if (sc->local_input) { CloseHandle(sc->local_input); sc->local_input = NULL; }
++  suterm_broker_event(112, sc->consumer, code, "LocalCommand-completed");
++  if (sc->cancelled) continue;
++  if (sc->kind == 8) suterm_config_ready(ssh, sc->group);
++  else {
++   c->rfd = sc->rawfd; sc->raw_detached = 0;
++   suterm_broker_open_confirm(ssh, sc->id, 1, sc);
++  }
++ }
++}
++
++static void
++suterm_config_ready(struct ssh *ssh, struct suterm_config_group *g)
++{
++ u_int i;
++ if (!g || g->pending) return;
++ for (i = 0; i < SUTERM_BROKER_MAX; i++) {
++  struct suterm_channel *sc = &suterm_channels[i];
++  if (!sc->alive || sc->group != g || !sc->ready || sc->local_process) continue;
++  if (g->failed && options.exit_on_forward_failure)
++   suterm_broker_event(105, sc->consumer, 0, "configured-forwarding");
++  else suterm_broker_event(102, sc->consumer, sc->id, sc->kind == 8 ? "none" : "terminal");
++  sc->ready = 0;
++ }
++}
++static void
++suterm_config_destroy(struct ssh *ssh, struct suterm_config_group *g)
++{
++ int i;
++ if (g->references || g->pending) return;
++ suterm_channel_stop_owned(ssh, g->owner);
++ for (i = 0; i < g->num_local; i++)
++  channel_cancel_lport_listener(ssh, &g->local[i], CHANNEL_CANCEL_PORT_STATIC, &options.fwd_opts);
++ for (i = 0; i < g->num_remote; i++) {
++  if (g->remote[i].listen_port == 0) g->remote[i].listen_port = g->remote[i].allocated_port;
++  channel_request_rforward_cancel(ssh, &g->remote[i]);
++ }
++ if (g->tunnel_id >= 0) {
++  Channel *c = channel_lookup(ssh, g->tunnel_id);
++  if (c) suterm_channel_cancel(ssh, c);
++ }
++ free(g->local); free(g->remote); free(g);
++}
++static void
++suterm_config_release(struct ssh *ssh, struct suterm_config_group *g)
++{
++ if (!g || --g->references > 0) return;
++ if (suterm_config_current == g) suterm_config_current = NULL;
++ suterm_config_destroy(ssh, g);
++}
++static void
++suterm_config_remote_confirm(struct ssh *ssh, int type, u_int32_t seq, void *arg)
++{
++ struct suterm_config_remote *ctx = arg;
++ struct suterm_config_group *g = ctx->group;
++ struct Forward *f = &g->remote[ctx->index]; u_int port = f->listen_port;
++ if (type == SSH2_MSG_REQUEST_SUCCESS) {
++  if (port == 0 && sshpkt_get_u32(ssh, &port)) fatal("invalid configured remote forwarding reply");
++  f->allocated_port = port; channel_update_permission(ssh, f->handle, port);
++ } else { g->failed = 1; channel_update_permission(ssh, f->handle, -1); }
++ g->pending--; free(ctx); suterm_config_ready(ssh, g); suterm_config_destroy(ssh, g);
++}
++static void
++suterm_config_tunnel_confirm(struct ssh *ssh, int id, int success, void *arg)
++{
++ struct suterm_config_group *g = arg;
++ if (success) g->tunnel_id = id; else g->failed = 1;
++ g->pending--; suterm_config_ready(ssh, g); suterm_config_destroy(ssh, g);
++}
++static struct suterm_config_group *
++suterm_config_acquire(struct ssh *ssh, u_int owner)
++{
++ int i; char *ifname;
++ struct suterm_config_group *g = suterm_config_current;
++ if (g) { g->references++; return g; }
++ g = xcalloc(1, sizeof(*g)); g->references = 1; g->tunnel_id = -1; g->owner = owner;
++ g->num_local = options.num_local_forwards; g->num_remote = options.num_remote_forwards;
++ g->local = xcalloc(g->num_local ? g->num_local : 1, sizeof(*g->local));
++ g->remote = xcalloc(g->num_remote ? g->num_remote : 1, sizeof(*g->remote));
++ if (g->num_local) memcpy(g->local, options.local_forwards, sizeof(*g->local) * g->num_local);
++ if (g->num_remote) memcpy(g->remote, options.remote_forwards, sizeof(*g->remote) * g->num_remote);
++ suterm_config_current = g;
++ ssh_init_forward_permissions(ssh, "permitremoteopen", options.permitted_remote_opens, options.num_permitted_remote_opens);
++ suterm_forward_owner = g->owner;
++ for (i = 0; i < g->num_local; i++)
++  if (!channel_setup_local_fwd_listener(ssh, &g->local[i], &options.fwd_opts)) g->failed = 1;
++ suterm_forward_owner = 0;
++ for (i = 0; i < g->num_remote; i++) {
++  struct suterm_config_remote *ctx;
++  g->remote[i].handle = channel_request_remote_forwarding(ssh, &g->remote[i]);
++  if (g->remote[i].handle < 0) { g->failed = 1; continue; }
++  ctx = xcalloc(1, sizeof(*ctx)); ctx->group = g; ctx->index = i; g->pending++;
++  client_register_global_confirm(suterm_config_remote_confirm, ctx);
++ }
++ if (options.tun_open != SSH_TUNMODE_NO) {
++  g->pending++;
++  ifname = client_request_tun_fwd(ssh, options.tun_open, options.tun_local, options.tun_remote,
++      suterm_config_tunnel_confirm, g);
++  if (!ifname) { g->pending--; g->failed = 1; } else free(ifname);
++ }
++ return g;
++}
++
++static void
++suterm_broker_remote_confirm(struct ssh *ssh, int type, u_int32_t seq, void *arg)
++{
++ struct suterm_channel *sc = arg; u_int port = sc->forward.listen_port;
++ if (type == SSH2_MSG_REQUEST_SUCCESS) {
++  if (port == 0 && sshpkt_get_u32(ssh, &port)) fatal("invalid remote forwarding reply");
++  sc->forward.allocated_port = port;
++  channel_update_permission(ssh, sc->permission, port);
++  if (sc->cancelled) {
++   sc->forward.listen_port = port;
++   channel_request_rforward_cancel(ssh, &sc->forward);
++  } else suterm_broker_event(106, sc->consumer, port, "remote");
++ } else {
++  channel_update_permission(ssh, sc->permission, -1);
++  if (!sc->cancelled) suterm_broker_event(105, sc->consumer, 0, "remote-forward");
++ }
++ sc->pending = 0;
++ if (sc->cancelled) { sc->alive = 0; free(sc->forward.listen_host); free(sc->forward.connect_host); free(sc->text); sc->text = NULL; }
++}
++
++u_int suterm_broker_terminal_forward_owner(void) {
++ for (u_int i = 0; i < SUTERM_BROKER_MAX; i++)
++  if (suterm_channels[i].alive && !suterm_channels[i].cancelled && suterm_channels[i].kind == 1 && suterm_channels[i].group)
++   return suterm_channels[i].group->owner;
++ return 0;
++}
++
++u_int
++suterm_broker_forward_owner(u_int port)
++{
++ u_int i; int j;
++ for (i = 0; i < SUTERM_BROKER_MAX; i++) {
++  struct suterm_channel *sc = &suterm_channels[i];
++  if (!sc->alive || sc->cancelled) continue;
++  if (sc->kind == 6 && (sc->forward.listen_port == port || sc->forward.allocated_port == port)) return sc->consumer;
++  if (!sc->group) continue;
++  for (j = 0; j < sc->group->num_remote; j++) {
++   struct Forward *f = &sc->group->remote[j];
++   if (f->listen_port == port || f->allocated_port == port) return sc->group->owner;
++  }
++ }
++ return 0;
++}
++
++struct suterm_channel_action { u_int consumer, request; char *name; };
++static void
++suterm_action_reply(struct ssh *ssh, int type, Channel *c, void *arg)
++{
++ struct suterm_channel_action *action = arg;
++ char *detail;
++ xasprintf(&detail, "%s\t%s", type == SSH2_MSG_CHANNEL_SUCCESS ? "accepted" : "rejected", action->name);
++ suterm_broker_event(115, action->consumer, action->request, detail);
++ free(detail); free(action->name); free(action);
++}
++static void
++suterm_action_abandon(struct ssh *ssh, Channel *c, void *arg)
++{
++ struct suterm_channel_action *action = arg; char *detail;
++ xasprintf(&detail, "closed\t%s", action->name);
++ suterm_broker_event(115, action->consumer, action->request, detail);
++ free(detail); free(action->name); free(action);
++}
++
++void
++suterm_broker_poll(struct ssh *ssh)
++{
++ DWORD available, got; u_char header[4], *payload; u_int len, seq, op, consumer, a, b;
++ struct sshbuf *frame; struct suterm_channel *sc = NULL; Channel *c; u_int i;
++ char cap[64], epoch[64], *text = NULL;
++ if (!suterm_broker_enabled()) return;
++ suterm_local_poll(ssh);
++ static time_t last_health;
++ time_t now = monotime();
++ if (now != last_health) { last_health = now; suterm_broker_event(111, 0, ssh_packet_get_alive_timeouts(ssh), "keepalive"); }
++ if (!PeekNamedPipe(suterm_broker_pipe, header, 4, &got, &available, NULL))
++  fatal("broker controller disconnected");
++ if (got < 4) return;
++ len = PEEK_U32(header);
++ if (len < 140 || len > 65536) fatal("invalid broker frame length");
++ if (available < len + 4) return;
++ payload = xmalloc(len);
++ if (!ReadFile(suterm_broker_pipe, header, 4, &got, NULL) || got != 4 ||
++     !ReadFile(suterm_broker_pipe, payload, len, &got, NULL) || got != len)
++  fatal("truncated broker frame");
++ frame = sshbuf_from(payload, len);
++ if (sshbuf_get(frame, cap, 64) || sshbuf_get(frame, epoch, 64) ||
++     timingsafe_bcmp(cap, suterm_broker_cap, 64) || timingsafe_bcmp(epoch, suterm_broker_epoch, 64) ||
++     sshbuf_get_u32(frame, &seq) || seq != ++suterm_broker_inseq ||
++     sshbuf_get_u32(frame, &op) || sshbuf_get_u32(frame, &consumer) ||
++     sshbuf_get_u32(frame, &a) || sshbuf_get_u32(frame, &b) ||
++     sshbuf_get_cstring(frame, &text, NULL) || sshbuf_len(frame)) fatal("invalid broker frame");
++ sshbuf_free(frame); free(payload);
++ for (i = 0; i < SUTERM_BROKER_MAX; i++)
++  if (suterm_channels[i].alive && suterm_channels[i].consumer == consumer) sc = &suterm_channels[i];
++ if (op == 1 || op == 5) {
++  if (sc) goto invalid;
++  for (i = 0; i < SUTERM_BROKER_MAX && suterm_channels[i].alive; i++);
++  if (i == SUTERM_BROKER_MAX) goto invalid;
++  sc = &suterm_channels[i]; memset(sc, 0, sizeof(*sc));
++  sc->consumer = consumer; sc->alive = 1; sc->id = -1; sc->text = text; text = NULL;
++  sc->kind = a; sc->cols = b >> 16; sc->rows = b & 65535;
++  if (op == 5) {
++   char *split = strrchr(sc->text, '\t');
++   if (!split || a < 5 || a > 7) goto invalid;
++   *split++ = 0;
++   sc->forward.listen_host = xstrdup("127.0.0.1"); sc->forward.listen_port = b;
++   sc->forward.connect_host = xstrdup(a == 7 ? "socks" : sc->text);
++   sc->forward.connect_port = a == 7 ? 0 : atoi(split);
++   if (a == 6) {
++    sc->permission = channel_request_remote_forwarding(ssh, &sc->forward);
++    if (sc->permission < 0) goto invalid;
++    sc->pending = 1;
++    client_register_global_confirm(suterm_broker_remote_confirm, sc);
++   } else {
++    suterm_forward_exclusive = 1;
++    suterm_forward_owner = consumer;
++    int listening = channel_setup_local_fwd_listener(ssh, &sc->forward, &options.fwd_opts);
++    suterm_forward_owner = 0;
++    if (!listening) goto invalid;
++    suterm_broker_event(106, consumer, b, a == 7 ? "dynamic" : "local");
++   }
++  } else {
++   int fd = suterm_broker_data(consumer, "data");
++   int out = suterm_broker_data(consumer, "out");
++   int err = suterm_broker_data(consumer, "err");
++   if (fd == -1 || out == -1 || err == -1) { if (fd >= 0) close(fd); if (out >= 0) close(out); if (err >= 0) close(err); goto invalid; }
++   if (a < 1 || a > 4) { close(fd); close(out); close(err); goto invalid; }
++   sc->rawfd = fd; sc->outfd = out; sc->errfd = err;
++   if (a == 1) {
++    sc->group = suterm_config_acquire(ssh, consumer);
++    if (options.session_type == SESSION_TYPE_NONE && !*sc->text) {
++     sc->kind = 8; sc->ready = 1; sc->raw_detached = 1;
++     c = channel_new(ssh, "suterm-transport-consumer", SSH_CHANNEL_OPEN, -1, out, err,
++         CHAN_SES_WINDOW_DEFAULT, CHAN_SES_PACKET_DEFAULT, CHAN_EXTENDED_WRITE,
++         "suterm-transport-only", CHANNEL_NONBLOCK_STDIO);
++     c->flags |= CHAN_LOCAL; sc->id = c->self;
++     c->suterm_output_source = suterm_broker_output_source;
++     channel_register_cleanup(ssh, c->self, suterm_broker_closed, 0);
++     suterm_broker_event(101, consumer, c->self, "session-type-none");
++     sc->local_started = 1;
++     if (!options.local_command || !options.permit_local_command || !suterm_local_start(sc, c)) suterm_config_ready(ssh, sc->group);
++     free(text); return;
++    }
++   }
++   c = channel_new(ssh, "session", SSH_CHANNEL_OPENING, fd, out, err,
++       CHAN_SES_WINDOW_DEFAULT, CHAN_SES_PACKET_DEFAULT, CHAN_EXTENDED_WRITE,
++       "suterm-shared-session", CHANNEL_NONBLOCK_STDIO);
++   if (a == 4) {
++    char *split = strrchr(sc->text, '\t');
++    if (!split) { chan_mark_dead(ssh, c); goto invalid; }
++    *split++ = 0;
++    if (sshpkt_start(ssh, SSH2_MSG_CHANNEL_OPEN) || sshpkt_put_cstring(ssh, "direct-tcpip") ||
++        sshpkt_put_u32(ssh, c->self) || sshpkt_put_u32(ssh, c->local_window) ||
++        sshpkt_put_u32(ssh, c->local_maxpacket) || sshpkt_put_cstring(ssh, sc->text) ||
++        sshpkt_put_u32(ssh, atoi(split)) || sshpkt_put_cstring(ssh, "127.0.0.1") ||
++        sshpkt_put_u32(ssh, 0) || sshpkt_send(ssh)) fatal("broker direct open");
++   } else channel_send_open(ssh, c->self);
++   sc->id = c->self;
++   c->suterm_output_source = suterm_broker_output_source;
++   channel_register_open_confirm(ssh, c->self, suterm_broker_open_confirm, sc);
++   channel_register_cleanup(ssh, c->self, suterm_broker_closed, 0);
++  }
++ } else if (op == 2 && sc && sc->kind == 8) {
++  /* This consumer has no remote PTY. */
++ } else if (op == 2 && sc && sc->id >= 0) {
++  sc->cols = a; sc->rows = b;
++  c = channel_lookup(ssh, sc->id);
++  if (sc->kind == 1 && c && !c->client_tty) { free(text); return; }
++  channel_request_start(ssh, sc->id, "window-change", 0);
++  if (sshpkt_put_u32(ssh, a) || sshpkt_put_u32(ssh, b) || sshpkt_put_u32(ssh, 0) ||
++      sshpkt_put_u32(ssh, 0) || sshpkt_send(ssh)) fatal("broker resize");
++ } else if (op == 2 && sc && sc->kind == 8) {
++  /* Transport-only terminal has no remote PTY. */
++ } else if (op == 3 && sc) {
++  if (sc->id >= 0) {
++   c = channel_lookup(ssh, sc->id);
++   sc->cancelled = 1;
++   if (sc->local_job) TerminateJobObject(sc->local_job, 1);
++   if (c) suterm_channel_cancel(ssh, c);
++  } else if (sc->kind == 8) {
++   close(sc->rawfd); close(sc->outfd); close(sc->errfd);
++   suterm_broker_event(103, consumer, 0, "session-type-none-closed"); sc->alive = 0;
++   suterm_config_release(ssh, sc->group); sc->group = NULL; free(sc->text); sc->text = NULL;
++  } else {
++   suterm_channel_stop_owned(ssh, consumer);
++   if (sc->kind == 6 && sc->pending) {
++    sc->cancelled = 1; suterm_broker_event(103, consumer, 0, "pending-forward-cancelled"); free(text); return;
++   }
++   if (sc->kind == 6) {
++    if (!sc->forward.listen_port) sc->forward.listen_port = sc->forward.allocated_port;
++    channel_request_rforward_cancel(ssh, &sc->forward);
++   }
++   else channel_cancel_lport_listener(ssh, &sc->forward, CHANNEL_CANCEL_PORT_STATIC, &options.fwd_opts);
++   suterm_broker_event(103, consumer, 0, "forward-closed");
++   sc->alive = 0;
++   free(sc->forward.listen_host); free(sc->forward.connect_host); free(sc->text); sc->text = NULL;
++  }
++
++ } else if (op == 8 && sc && (sc->kind == 1 || sc->kind == 8)) {
++  const char *digits = "0123456789abcdef";
++  size_t length = strlen(text);
++  if (!a || length % 2 || length > sizeof(sc->local_reply) * 2 || strspn(text, digits) != length) {
++   suterm_broker_event(115, consumer, a, "rejected\tLocalCommand-input-invalid");
++  } else if (!length || !suterm_local_input_active(sc)) {
++   suterm_broker_event(115, consumer, a, "accepted\tLocalCommand-input-expired");
++  } else if (sc->local_reply_length) {
++   suterm_broker_event(115, consumer, a, "rejected\tLocalCommand-input-busy");
++  } else {
++   sc->local_reply_request = a; sc->local_reply_length = length / 2; sc->local_reply_offset = 0;
++   for (i = 0; i < sc->local_reply_length; i++)
++    sc->local_reply[i] = ((strchr(digits, text[i * 2]) - digits) << 4) | (strchr(digits, text[i * 2 + 1]) - digits);
++   suterm_local_reply(sc);
++  }
++ } else if ((op == 6 || op == 7) && sc && sc->id >= 0 && sc->kind != 8) {
++  struct suterm_channel_action *action;
++  c = channel_lookup(ssh, sc->id);
++  if (!c || !c->have_remote_id || sc->cancelled) goto invalid;
++  if (op == 6 && (strlen(text) < 2 || strlen(text) > 6 || strspn(text, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != strlen(text))) goto invalid;
++  if (op == 7 && b > 60000) goto invalid;
++  action = xcalloc(1, sizeof(*action)); action->consumer = consumer; action->request = a;
++  action->name = xstrdup(op == 6 ? text : "break");
++  channel_request_start(ssh, sc->id, op == 6 ? "signal" : "break", 1);
++  channel_register_status_confirm(ssh, sc->id, suterm_action_reply, suterm_action_abandon, action);
++  if ((op == 6 ? sshpkt_put_cstring(ssh, text) : sshpkt_put_u32(ssh, b)) || sshpkt_send(ssh)) fatal("broker channel action");
++ } else if (op == 4 && sc && sc->id >= 0) {
++  c = channel_lookup(ssh, sc->id);
++  if (c) chan_read_failed(ssh, c);
++ } else goto invalid;
++ free(text); return;
++invalid:
++ suterm_broker_event(105, consumer, 0, "broker-request-rejected");
++ if (sc && sc->id == -1) { sc->alive = 0; free(sc->text); sc->text = NULL; }
++ free(text);
++}
++#else
++u_int suterm_broker_forward_owner(u_int port) { return 0; }
++u_int suterm_broker_terminal_forward_owner(void) { return 0; }
++int suterm_broker_enabled(void) { return 0; }
++void suterm_broker_init(void) {}
++int suterm_source_enabled(void) { return 0; }
++void suterm_source_init(void) {}
++void suterm_source_before_proxy(void) {}
++void suterm_source_after_proxy(int pid) {}
++void suterm_source_external_proxy(void) {}
++void suterm_broker_sources(void) {}
++void suterm_broker_authenticated(struct ssh *ssh) {}
++void suterm_broker_source(const char *detail) {}
++void suterm_broker_poll(struct ssh *ssh) {}
++int suterm_broker_exit(int id, u_int value) { return 0; }
++void suterm_broker_status(int id, int success, const char *request) {}
++#endif

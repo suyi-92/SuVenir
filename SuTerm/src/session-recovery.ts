@@ -2,7 +2,7 @@ import type { Host } from "./hosts.ts";
 import { defaultTerminalSettings, parseWorkspaceStorage, type SavedWorkspaceSession } from "./workspace-storage.ts";
 import { MAX_WORKSPACE_PANES, type Workspace } from "./workspace.ts";
 
-export interface ManagedSession { action: "create" | "attach"; sessionId: string; identity?: string }
+export interface ManagedSession { action: "create" | "attach"; sessionId: string; identity?: string; controlMode?: boolean }
 export interface RecoveryTarget { hostId: string; address: string; port: number; user: string; sshAlias?: string; configRevision?: string }
 export interface RecoveryLayout { workspace: Workspace; sessions: SavedWorkspaceSession[]; managed?: {sessionId:string;recordId:string}[] }
 export interface RecoveryRecord {

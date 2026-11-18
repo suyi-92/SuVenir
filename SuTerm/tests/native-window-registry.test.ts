@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { nativeModalState, nativeWindowBlocked, nativeWindowKinds } from "../src/native-window-registry.ts";
 
 test("complete window inventory is finite and unique", () => {
-  assert.equal(nativeWindowKinds.length, 25);
-  assert.equal(new Set(nativeWindowKinds).size, 25);
+  assert.equal(nativeWindowKinds.length, 29);
+  assert.equal(new Set(nativeWindowKinds).size, 29);
 });
 test("SFTP authentication blocks tools while preserving main terminal interaction", () => {
   const state = nativeModalState([{kind:"sftp"}, {kind:"auth", authOwner:"sftp"}]);

@@ -3,7 +3,7 @@ import type { Host } from "./hosts";
 import type { ToolEvent, ToolJobManager, ToolSnapshot } from "./tool-runtime";
 import { sameSftpPhaseProgress, validSftpPhaseProgress, type SftpPhaseProgress } from "./sftp-phase-progress";
 import { displayRemote } from "./sftp-display";
-import { SftpEditorDocuments } from "./sftp-editor-model";
+import { SftpEditorDocuments, type SftpEditorTarget } from "./sftp-editor-model";
 import type { SftpMaintenancePage, SftpMaintenancePlansPage } from "./sftp-maintenance";
 export { displayRemote } from "./sftp-display";
 
@@ -27,6 +27,7 @@ export interface SftpBatch {
 export interface SftpBatchEntry { index: number; path: string; kind: string; state: string; bytes: number; total: number | null; message: string; residual: string | null }
 export interface SftpBatchPage { batchId: string; version: number; entries: readonly SftpBatchEntry[]; next: number | null }
 export interface SftpConnection {
+  recoveryStopped?: boolean;
   commonKeyPath?: string | null;
   configRevision?: string;
   jobId: string; host: Host; job: ToolSnapshot | null; ready: boolean; finalizing: boolean; error: string;
@@ -53,6 +54,17 @@ export function remoteJoin(directory: string, name: string): string {
   return `${directory === "/" ? "" : directory.replace(/\/$/u, "")}/${name}`;
 }
 export function remoteParent(path: string): string { const trimmed = path.replace(/\/+$/u, ""); return trimmed.slice(0, trimmed.lastIndexOf("/")) || "/"; }
+export function sftpEditorTarget(connection: SftpConnection): SftpEditorTarget {
+  const { host, job } = connection;
+  const effective = job?.effectiveConfig;
+  return {
+    hostId: host.id, address: host.address, port: host.port, user: host.user,
+    sshAlias: host.sshAlias ?? "", auth: host.auth ?? "default", keyPath: host.keyPath ?? "",
+    commonKeyPath: connection.commonKeyPath ?? "", configRevision: connection.configRevision ?? null,
+    securityContext: job?.securityContext,
+    effectiveTarget: `${effective?.user?.[0] ?? host.user}@${effective?.hostname?.[0] ?? host.address}:${effective?.port?.[0] ?? host.port}`,
+  };
+}
 /** Application-owned: hiding a window or closing a terminal never stops polling. */
 export class SftpFilesManager {
   private configRevision: string | undefined;
@@ -76,7 +88,7 @@ export class SftpFilesManager {
   }
   getSnapshot = (): readonly SftpConnection[] => this.snapshot;
   subscribe = (listener: () => void): (() => void) => { this.listeners.add(listener); return () => this.listeners.delete(listener); };
-  start(host: Host, commonKeyPath: string | null): string {
+  start(host: Host, commonKeyPath: string | null, recovery?: { expectedSecurityContext?: string }): string {
     if (this.disposed) throw new Error("文件服务已结束，请重新打开应用。");
     const previous = this.attempts.get(host.id);
     if (sftpActive(previous?.view)) throw new Error("请先断开此主机并等待清理完成。");
@@ -87,7 +99,7 @@ export class SftpFilesManager {
     const previousBatch = preservePrevious ? previous!.view.previousBatch : previous?.view.batch ?? previous?.view.previousBatch ?? null;
     const previousBatchJobId = preservePrevious ? previous!.view.previousBatchJobId : previous?.view.batch ? previous.view.jobId : previous?.view.previousBatchJobId ?? null;
     const attempt: Attempt = { polling: false, finalPoll: false, complete: false, finalRetries: 0, operations: new Set(), listingRequests: new Set(), pageGeneration: 0, queueGeneration: 0, batchRequestPending: false, view: {
-      jobId, host: { ...host }, commonKeyPath, configRevision, job: null, ready: false, finalizing: false, error: "", path: "", entries: [], more: false, listing: false,
+      recoveryStopped: false, jobId, host: { ...host }, commonKeyPath, configRevision, job: null, ready: false, finalizing: false, error: "", path: "", entries: [], more: false, listing: false,
       directoryValid: false, requestId: "", hardlink: false, posixRename: false, tasks: [], pollingError: "", notices: [],
       pauseState: "running",
       previousTasks: [...previous?.view.previousTasks ?? [], ...previous?.view.tasks ?? []].slice(-128),
@@ -98,12 +110,12 @@ export class SftpFilesManager {
     if (previous?.view.batchPollingError) attempt.view.notices = [...attempt.view.notices, { message: `上次连接的目录批次最终状态未读取，请人工核实：${previous.view.batchPollingError}`, uncertain: true }].slice(-128);
     if (previous?.view.batchPageError) attempt.view.notices = [...attempt.view.notices, { message: `上次连接的目录批次明细未读取，请人工核实：${previous.view.batchPageError}`, uncertain: true }].slice(-128);
     this.attempts.set(host.id, attempt);
-    try { this.tools.startSftp(host, commonKeyPath, { id: jobId, expectedConfigRevision: configRevision, onEvent: event => this.receive(attempt, event) }); }
+    try { this.tools.startSftp(host, commonKeyPath, { id: jobId, expectedConfigRevision: configRevision, expectedSecurityContext: recovery?.expectedSecurityContext, onEvent: event => this.receive(attempt, event) }); }
     catch (error) { this.patch(attempt, { error: String(error) }); }
     this.pruneFinished(host.id);
     this.publish(); return jobId;
   }
-  disconnect(jobId: string): void { const attempt = this.find(jobId); this.tools.cancel(attempt.view.jobId); }
+  disconnect(jobId: string): void { const attempt = this.find(jobId); this.patch(attempt, { recoveryStopped: true }); this.tools.cancel(attempt.view.jobId); }
   list(jobId: string, path: string, more = false, expectedRequestId?: string): void {
     const attempt = this.connected(jobId);
     if (more && (attempt.view.listing || !attempt.view.more || path !== attempt.view.path || expectedRequestId !== attempt.view.requestId)) return;
@@ -140,11 +152,12 @@ export class SftpFilesManager {
   async openEditor(jobId: string, path: string): Promise<string> {
     const attempt = this.connected(jobId);
     const host = attempt.view.host;
-    return await this.editorDocuments.open(jobId, path, `${host.name} · ${host.user}@${host.address}:${host.port}${host.sshAlias ? ` · ${host.sshAlias}` : ""}`, { hostId: host.id, address: host.address, port: host.port, user: host.user, sshAlias: host.sshAlias ?? "", auth: host.auth ?? "default", keyPath: host.keyPath ?? "", commonKeyPath: attempt.view.commonKeyPath ?? "", configRevision: attempt.view.configRevision ?? null });
+    return await this.editorDocuments.open(jobId, path, `${host.name} · ${host.user}@${host.address}:${host.port}${host.sshAlias ? ` · ${host.sshAlias}` : ""}`, sftpEditorTarget(attempt.view));
   }
-  async rebindEditor(docId: string, jobId: string): Promise<void> {
-    const attempt = this.connected(jobId), host = attempt.view.host;
-    this.editorDocuments.rebind(docId, jobId, { hostId: host.id, address: host.address, port: host.port, user: host.user, sshAlias: host.sshAlias ?? "", auth: host.auth ?? "default", keyPath: host.keyPath ?? "", commonKeyPath: attempt.view.commonKeyPath ?? "", configRevision: attempt.view.configRevision ?? null });
+  async rebindEditor(docId: string, jobId: string, approvedSecurityContext?: string): Promise<void> {
+    const attempt = this.connected(jobId);
+    this.editorDocuments.rebind(docId, jobId, sftpEditorTarget(attempt.view), approvedSecurityContext);
+    await this.editorDocuments.persist(docId);
   }
   async pause(jobId: string, paused: boolean): Promise<void> {
     const attempt = this.connected(jobId);

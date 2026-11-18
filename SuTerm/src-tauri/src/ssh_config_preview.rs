@@ -47,6 +47,8 @@ pub struct ConfigPreview {
     values: BTreeMap<String, Vec<String>>,
     sources: Vec<ConfigSource>,
     warnings: Vec<String>,
+    overrides: BTreeMap<String, String>,
+    override_reason: String,
     #[serde(skip)]
     static_revision: Option<String>,
 }
@@ -376,7 +378,7 @@ fn resolve(
             .get("controlpersist")
             .is_some_and(|v| v.iter().any(|s| s != "0" && s != "no"))
     {
-        warnings.push("内置 Windows OpenSSH 未提供 ControlMaster/ControlPersist 复用传输。此配置的受管终端连接会明确拒绝，请调整配置后连接。".into());
+        warnings.push("SuTerm 使用内部共享连接代理，本次覆盖标准 ControlMaster/ControlPath/ControlPersist。外部命令行互通留待后续。".into());
     }
     Ok(ConfigPreview {
         request_id,
@@ -398,6 +400,8 @@ fn resolve(
         values,
         sources,
         warnings,
+        overrides: BTreeMap::from([("controlmaster".into(), "no".into()), ("controlpath".into(), "none".into()), ("controlpersist".into(), "no".into())]),
+        override_reason: "SuTerm 内部终端与工具通过受管 OpenSSH broker 共享连接".into(),
         static_revision: identity
             .is_none()
             .then(|| super::config::discover(super::home_directory().as_deref()).revision),
@@ -424,6 +428,8 @@ mod tests {
         let key = directory.path().join("synthetic-key");
         std::fs::write(&key, "-----BEGIN OPENSSH PRIVATE KEY-----\nsynthetic\n").unwrap();
         let host = SshHost {
+            id: None,
+            connection_generation: None,
             address: "127.0.0.1".into(),
             port: 2222,
             user: "synthetic".into(),

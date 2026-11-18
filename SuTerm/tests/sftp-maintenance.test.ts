@@ -123,6 +123,42 @@ test("refresh restores owner text and requires exact original target reauthoriza
   assert.equal((saves.at(-1) as Record<string, unknown>).text, "a\r\nb!");
   await restored.discardAll(); await documents.discardAll();
 });
+test("editor rebinding requires the actual SSH context or an exact explicit adoption", async () => {
+  const { documents, drafts, calls, state } = fixture("original\r\ntext");
+  const original = { ...target, securityContext: "context-a", effectiveTarget: "tester@192.0.2.10:22" };
+  const changed = { ...target, securityContext: "context-b", effectiveTarget: "tester@192.0.2.11:22" };
+  const id = await documents.open("old-job", "/root/file", "host", original);
+  documents.patch({ docId: id, baseVersion: 0, sequence: 1, start: 13, deleteCount: 0, text: "最后输入" });
+  assert.throws(() => documents.rebind(id, "next-job", changed), /实际 SSH 目标或安全代际/);
+  assert.throws(() => documents.rebind(id, "next-job", changed, "context-a"), /实际 SSH 目标或安全代际/);
+  assert.throws(() => documents.rebind(id, "next-job", target, "context-b"), /实际 SSH 目标或安全代际/);
+  documents.rebind(id, "same-context-job", { ...original, effectiveTarget: "display refresh" });
+  documents.rebind(id, "next-job", changed, "context-b");
+  await documents.persist(id);
+  assert.equal(drafts.values.get(id)!.document.metadata.target.securityContext, "context-b");
+  assert.equal(documents.read(id).text, "original\ntext最后输入");
+  state("conflict");
+  await assert.rejects(() => documents.save(id, 1), /synthetic/);
+  assert.equal(calls.at(-1)!.baselineSha, "a".repeat(64));
+  assert.equal(calls.at(-1)!.text, "original\r\ntext最后输入");
+  const legacy = await documents.open("legacy-job", "/root/file", "host", target);
+  assert.throws(() => documents.rebind(legacy, "next-job", changed), /实际 SSH 目标或安全代际/);
+  documents.rebind(legacy, "next-job", changed, "context-b");
+  assert.equal(documents.getSnapshot().find(value => value.docId === legacy)!.target.securityContext, "context-b");
+  assert.throws(() => documents.rebind(legacy, "later-job", { ...changed, securityContext: "context-c" }, "context-b"), /实际 SSH 目标或安全代际/);
+  Object.assign(drafts.values.get(id)!.document.metadata.target, { securityContext: 123, effectiveTarget: { damaged: true } });
+  const restored = new SftpEditorDocuments(async <T>() => ({ state: "completed", sha: "c".repeat(64) }) as T, drafts);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const restoredTarget = restored.getSnapshot().find(value => value.docId === id)!.target;
+  assert.equal(restoredTarget.securityContext, undefined);
+  assert.equal(restoredTarget.effectiveTarget, undefined);
+  assert.equal(restored.read(id).text, "original\ntext最后输入");
+  assert.throws(() => restored.rebind(id, "current-job", changed), /实际 SSH 目标或安全代际/);
+  restored.rebind(id, "current-job", changed, "context-b");
+  await restored.discardAll();
+  await documents.discardAll();
+});
+
 test("a document capability cannot patch, save or close a different draft", async () => {
   const { documents, calls } = fixture("original");
   const first = await documents.open("job-a", "/root/file", "host", target);
@@ -135,6 +171,9 @@ test("a document capability cannot patch, save or close a different draft", asyn
   assert.equal(documents.read(second).text, "original"); assert.equal(calls.length, count);
   documents.rebind(first, "job-c", target);
   assert.throws(() => capability.read(), /连接归属/);
+  const saving = documents.save(first);
+  assert.throws(() => documents.rebind(first, "job-d", target), /保存正在进行/);
+  await saving;
   await documents.discardAll();
 });
 test("explicit persistence-failure discard reports exact drafts and clears memory", async () => {

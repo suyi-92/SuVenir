@@ -21,8 +21,31 @@ export interface SshEnvironment {
 }
 
 export type SshEvent =
-  | { type: "data"; data: number[]; sequence?: number }
-  | { type: "status"; status: SshStatus; phase?: "process" | "authenticated" | "session-ready"; message?: string; windowsPty?: { backend: "conpty"; buildNumber?: number } };
+  | { type: "data"; data: number[]; sequence?: number; origin?: "remote" | "localCommand" }
+  | { type: "transport"; transportId: string; epoch: string; channelId: number; pid: number; backend: "raw"; securityContext?: string; effectiveConfig?: Record<string, string[]> }
+  | { type: "status"; status: SshStatus; phase?: "process" | "authenticated" | "session-ready" | "shared-channel" | "transport-lost" | "local-command"; message?: string; windowsPty?: { backend: "conpty"; buildNumber?: number } };
+
+export interface SharedAuthPrompt {
+  transportId: string;
+  epoch: string;
+  promptId: string;
+  text: string;
+  target: string;
+  waitingConsumers: string[];
+  consumerLabels: Record<string, string>;
+}
+
+export function newSharedConnectionGeneration(hostId: string): Promise<string> { return invoke("ssh_shared_new_generation", { hostId }); }
+
+export function sharedAuthState(): Promise<SharedAuthPrompt[]> { return invoke("ssh_shared_auth_state"); }
+export function sharedAuthRespond(transportId: string, promptId: string, response: string): Promise<void> {
+  return invoke("ssh_shared_auth_respond", { transportId, promptId, response });
+}
+export function sharedAuthCancel(transportId: string): Promise<void> { return invoke("ssh_shared_auth_cancel", { transportId }); }
+
+export function sharedAuthCancelConsumer(transportId: string, consumerId: string): Promise<SharedAuthPrompt[]> {
+  return invoke("ssh_shared_auth_cancel_consumer", { transportId, consumerId });
+}
 
 export const desktopRequiredMessage = "真实 SSH 连接需要使用 SuTerm 桌面应用。";
 
@@ -46,6 +69,7 @@ export async function connectSsh(options: {
   commonKeyPath: string | null;
   managedSession?: ManagedSession;
   expectedConfigRevision?: string;
+  expectedSecurityContext?: string;
   cols: number;
   rows: number;
   onEvent: (event: SshEvent) => void;
@@ -57,8 +81,8 @@ export async function connectSsh(options: {
   return invoke("ssh_connect", { ...connection, onEvent });
 }
 
-export function writeSsh(sessionId: string, data: string | Uint8Array): Promise<void> {
-  return invoke("ssh_write", { sessionId, data: typeof data === "string" ? data : Array.from(data) });
+export function writeSsh(sessionId: string, data: string | Uint8Array, localCommandOnly = false): Promise<void> {
+  return invoke("ssh_write", { sessionId, data: typeof data === "string" ? data : Array.from(data), ...(localCommandOnly ? { localCommandOnly: true } : {}) });
 }
 
 export function ackSsh(sessionId: string, sequence: number): Promise<void> {
@@ -67,6 +91,14 @@ export function ackSsh(sessionId: string, sequence: number): Promise<void> {
 
 export function resizeSsh(sessionId: string, cols: number, rows: number): Promise<void> {
   return invoke("ssh_resize", { sessionId, cols, rows });
+}
+
+export function sendSshSignal(sessionId: string, signal: string): Promise<void> {
+  return invoke("ssh_signal", { sessionId, signal });
+}
+
+export function sendSshBreak(sessionId: string, durationMs = 500): Promise<void> {
+  return invoke("ssh_break", { sessionId, durationMs });
 }
 
 export function disconnectSsh(sessionId: string): Promise<void> {
@@ -84,6 +116,8 @@ export interface SshConfigPreviewResult {
   values: Record<string, string[]>;
   sources: Array<{path: string; sha256: string}>;
   warnings: string[];
+  overrides?: Record<string, string>;
+  overrideReason?: string;
 }
 
 export async function resolveSshConfig(requestId: string, host: Host, commonKeyPath: string | null): Promise<SshConfigPreviewResult> {

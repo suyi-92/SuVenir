@@ -1,13 +1,84 @@
 import { Terminal, type IDisposable } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
+import { SerializeAddon } from "@xterm/addon-serialize";
 import type { Host } from "./hosts";
-import { ackSsh, connectSsh, disconnectSsh, resizeSsh, writeSsh, type SshStatus } from "./ssh";
-import { normalizeTerminalPaste, resolveTerminalShortcut, type TerminalAction } from "./terminal-actions";
-import { defaultTerminalSettings, type TerminalSettings } from "./workspace-storage";
-import { resolveTerminalColorScheme, terminalThemes, type TerminalColorPreference, type TerminalColorScheme } from "./terminal-theme";
+import {
+  ackSsh,
+  connectSsh,
+  disconnectSsh,
+  resizeSsh,
+  sendSshSignal,
+  sendSshBreak,
+  writeSsh,
+  type SshStatus,
+} from "./ssh";
+import {
+  normalizeTerminalPaste,
+  resolveTerminalShortcut,
+  type TerminalAction,
+} from "./terminal-actions";
+import {
+  defaultTerminalSettings,
+  type TerminalSettings,
+} from "./workspace-storage";
+import {
+  resolveTerminalColorScheme,
+  terminalThemes,
+  type TerminalColorPreference,
+  type TerminalColorScheme,
+} from "./terminal-theme";
 import { createTerminalScrollbarVisibility } from "./terminal-scrollbar";
 import type { ManagedSession } from "./session-recovery";
+
+import {
+  TerminalInputAdapter,
+  TerminalCommandFolding,
+  type TerminalCommandBlock,
+  type TerminalInputOrigin,
+} from "./terminal-adapter";
+import {
+  TerminalBytePipeline,
+  type TerminalEncoding,
+} from "./terminal-protocols";
+import { TerminalVtPrefix } from "./terminal-protocols-vt-prefix";
+import { installTerminalGraphics } from "./terminal-graphics";
+import {
+  TerminalTransferController,
+  NativeTransferFiles,
+} from "./terminal-transfer";
+import {
+  ShellIntegrationSession,
+  createShellBinding,
+  buildSessionInjection,
+  buildSessionDisable,
+  type ShellKind,
+  type ShellIntegrationSnapshot,
+} from "./shell-integration";
+import { loadShellIntegrationScript } from "./shell-scripts";
+import { CommandHistoryStore } from "./command-history";
+import type { PreparedCommand } from "./command-storage";
+import {
+  TmuxManagedTerminal,
+  type TmuxManagedSnapshot,
+} from "./tmux-control-runtime";
+import { TmuxControlPrelude } from "./tmux-control";
+
+export interface TerminalInputEvent {
+  data: string | Uint8Array;
+  origin: TerminalInputOrigin;
+  attempt: number;
+  paneId?: string;
+  localCommandOnly?: boolean;
+}
+export interface TerminalOutputEvent {
+  text: string;
+  attempt: number;
+  paneId?: string;
+}
+export type TerminalTransferPicker = <T>(
+  operation: () => Promise<T>,
+) => Promise<T>;
 
 export interface SessionSnapshot {
   sessionId: string;
@@ -21,10 +92,30 @@ export interface SessionSnapshot {
   lineHeight: number;
   scrollback: number;
   colorScheme: TerminalColorPreference;
-  phase?: "process" | "authenticated" | "session-ready";
+  phase?:
+    | "process"
+    | "authenticated"
+    | "session-ready"
+    | "shared-channel"
+    | "transport-lost"
+    | "local-command";
+  transportId?: string;
+  epoch?: string;
+  channelId?: string;
+  encoding: TerminalEncoding;
+  shellKind?: ShellKind;
+  shellHookInstalled?: boolean;
+  shellIntegration?: ShellIntegrationSnapshot;
+  commandBlocks: TerminalCommandBlock[];
+  terminalIssue?: string;
+  tmux?: TmuxManagedSnapshot;
+  recoveryStopped?: boolean;
+  effectiveConfig?: Record<string, string[]>;
+  securityContext?: string;
   managedSession?: ManagedSession;
   recoveryRecordId?: string;
   recoveryConfigRevision?: string;
+  recoverySecurityContext?: string;
 }
 
 export interface TerminalSearchOptions {
@@ -40,6 +131,14 @@ export interface TerminalSearchResult {
 interface ConnectionAttempt {
   backendId: string;
   decoder: TextDecoder;
+  raw: boolean;
+  controlMode: boolean;
+  outputQueue: Promise<void>;
+  pipeline?: TerminalBytePipeline;
+  transfer?: TerminalTransferController;
+  tmux?: TmuxManagedTerminal;
+  tmuxPrelude?: TmuxControlPrelude;
+  pendingInputBytes: number;
   started: Promise<void>;
   writeQueue: Promise<void>;
   resizing: boolean;
@@ -50,6 +149,17 @@ interface ConnectionAttempt {
   inputReady: boolean;
   pendingInputs: Array<() => void>;
 }
+interface PaneShellContext {
+  terminal: Terminal;
+  folding: TerminalCommandFolding;
+  vtPrefix: TerminalVtPrefix;
+  vtIssue?: string;
+  session?: ShellIntegrationSession;
+  detach?: () => void;
+  commandId?: string;
+  kind?: ShellKind;
+  hookInstalled?: boolean;
+}
 
 function messageText(value: unknown): string {
   const text = value instanceof Error ? value.message : String(value);
@@ -59,9 +169,32 @@ function messageText(value: unknown): string {
 /** Owns one logical terminal independently of the React layout that displays it. */
 export class SessionRuntime {
   private readonly terminal: Terminal;
+  private readonly inputAdapter: TerminalInputAdapter;
+  private readonly vtPrefix = new TerminalVtPrefix();
+  private vtIssue: string | undefined;
+  private readonly folding: TerminalCommandFolding;
+  private graphics: ReturnType<typeof installTerminalGraphics> | undefined;
+  private shellSession: ShellIntegrationSession | undefined;
+  private shellDetach: (() => void) | undefined;
+  private shellCommandId: string | undefined;
+  private readonly outputListeners = new Set<
+    (event: TerminalOutputEvent) => void
+  >();
+  private readonly inputListeners = new Set<
+    (event: TerminalInputEvent) => void
+  >();
+  private readonly resizeListeners = new Set<
+    (size: { cols: number; rows: number; paneId?: string }) => void
+  >();
+  private readonly recordingSerializers = new WeakMap<
+    Terminal,
+    SerializeAddon
+  >();
   private readonly fitAddon = new FitAddon();
   private readonly searchAddon = new SearchAddon();
-  private readonly scrollbarVisibility: ReturnType<typeof createTerminalScrollbarVisibility>;
+  private readonly scrollbarVisibility: ReturnType<
+    typeof createTerminalScrollbarVisibility
+  >;
   private readonly element = document.createElement("div");
   private readonly observer: ResizeObserver;
   private readonly input: IDisposable;
@@ -87,9 +220,25 @@ export class SessionRuntime {
   private lastSnippetId: string | null = null;
   private actionHandler: ((action: TerminalAction) => void) | null = null;
   private pasteHandler: ((text: string) => void) | null = null;
-  private activeSearch: { query: string; options: TerminalSearchOptions } | null = null;
+  private activeSearch: {
+    query: string;
+    options: TerminalSearchOptions;
+  } | null = null;
   private defaultFontSize: number;
   private interfaceTheme: TerminalColorScheme;
+  private readonly paneShells = new Map<string, PaneShellContext>();
+  private pendingPastePane: string | null = null;
+  private shellHookInstalled = false;
+  private readonly transferPickers = new Map<
+    string,
+    {
+      picker: TerminalTransferPicker;
+      expires: number;
+      commandAccepted: boolean;
+    }
+  >();
+  private defaultTransferPicker: TerminalTransferPicker = (operation) =>
+    operation();
 
   constructor(
     readonly sessionId: string,
@@ -98,7 +247,12 @@ export class SessionRuntime {
     settings: TerminalSettings = defaultTerminalSettings,
     defaultFontSize = settings.fontSize,
     interfaceTheme: TerminalColorScheme = "dark",
-    recovery?: { managedSession: ManagedSession; recordId: string; expectedConfigRevision?: string },
+    recovery?: {
+      managedSession: ManagedSession;
+      recordId: string;
+      expectedConfigRevision?: string;
+    },
+    private readonly history?: CommandHistoryStore,
   ) {
     this.defaultFontSize = defaultFontSize;
     this.interfaceTheme = interfaceTheme;
@@ -110,6 +264,8 @@ export class SessionRuntime {
       message: "工作区已恢复，点击重新连接。",
       enabled: false,
       attempt: -1,
+      encoding: this.readEncoding(host.id),
+      commandBlocks: [],
       ...settings,
       colorScheme: settings.colorScheme ?? "follow",
       managedSession: recovery?.managedSession,
@@ -136,14 +292,42 @@ export class SessionRuntime {
       cursorStyle: "bar",
       cursorInactiveStyle: "none",
       disableStdin: true,
-      theme: { ...terminalThemes[resolveTerminalColorScheme(settings.colorScheme, interfaceTheme)] },
+      theme: {
+        ...terminalThemes[
+          resolveTerminalColorScheme(settings.colorScheme, interfaceTheme)
+        ],
+      },
     });
+    this.inputAdapter = new TerminalInputAdapter(this.terminal);
+    this.folding = new TerminalCommandFolding(
+      this.terminal,
+      this.element,
+      (data, origin) => {
+        this.send(data, origin, !!(this.connection?.raw && this.connection.controlMode));
+      },
+      () => this.update({ commandBlocks: this.folding.getSnapshot() }),
+      {
+        onAction: (action) => this.actionHandler?.(action),
+        onProjectionChange: (projection) =>
+          this.graphics?.setProjection(projection),
+      },
+    );
+    this.terminal.parser.registerOscHandler(
+      777,
+      (payload) => this.shellSession?.acceptOsc(payload) ?? false,
+    );
     this.terminal.loadAddon(this.fitAddon);
     this.terminal.loadAddon(this.searchAddon);
-    this.scrollbarVisibility = createTerminalScrollbarVisibility(this.element, this.terminal);
+    this.scrollbarVisibility = createTerminalScrollbarVisibility(
+      this.element,
+      this.terminal,
+    );
     this.terminal.attachCustomKeyEventHandler((event) => {
       if (this.composing) return true;
-      const action = resolveTerminalShortcut(event, this.terminal.hasSelection());
+      const action = resolveTerminalShortcut(
+        event,
+        this.folding.displayed.hasSelection(),
+      );
       if (!action) return true;
       event.preventDefault();
       // xterm calls the handler for keydown, keypress and keyup. Only the first
@@ -153,10 +337,14 @@ export class SessionRuntime {
     });
     this.input = this.terminal.onData((data) => {
       this.terminal.clearSelection();
-      this.send(data);
+      this.send(data, this.inputAdapter.origin, !!(this.connection?.raw && this.connection.controlMode));
     });
     this.binaryInput = this.terminal.onBinary((data) => {
-      this.send(Uint8Array.from(data, character => character.charCodeAt(0)));
+      this.send(
+        Uint8Array.from(data, (character) => character.charCodeAt(0)),
+        this.inputAdapter.origin,
+        !!(this.connection?.raw && this.connection.controlMode),
+      );
     });
     this.element.addEventListener("focusin", this.onFocus);
     this.element.addEventListener("compositionstart", this.beginComposition);
@@ -165,7 +353,11 @@ export class SessionRuntime {
     this.element.addEventListener("mousedown", this.beginSelection, true);
     this.element.addEventListener("paste", this.onPaste, true);
     this.element.ownerDocument.addEventListener("mouseup", this.endSelection);
-    this.element.ownerDocument.addEventListener("pointerdown", this.clearOutsideSelection, true);
+    this.element.ownerDocument.addEventListener(
+      "pointerdown",
+      this.clearOutsideSelection,
+      true,
+    );
     this.observer = new ResizeObserver(this.fit);
     this.observer.observe(this.element);
   }
@@ -192,11 +384,11 @@ export class SessionRuntime {
   }
 
   hasSelection(): boolean {
-    return !this.disposed && this.terminal.hasSelection();
+    return !this.disposed && this.displayedTerminal().hasSelection();
   }
 
   getSelection(): string {
-    return this.disposed ? "" : this.terminal.getSelection();
+    return this.disposed ? "" : this.displayedTerminal().getSelection();
   }
 
   async copySelected(): Promise<boolean> {
@@ -208,31 +400,61 @@ export class SessionRuntime {
 
   pasteText(text: string, expectedAttempt = this.snapshot.attempt): boolean {
     const connection = this.connection;
-    if (!connection || !this.isCurrent(connection) || expectedAttempt !== this.snapshot.attempt) return false;
+    if (
+      !connection ||
+      !this.isCurrent(connection) ||
+      expectedAttempt !== this.snapshot.attempt ||
+      (this.snapshot.status !== "connected" &&
+        this.snapshot.phase !== "local-command")
+    )
+      return false;
+    if (connection.raw && connection.controlMode && !connection.tmux && this.snapshot.status === "connected") return false;
+    if (connection.tmux) {
+      const pane =
+        this.pendingPastePane ?? connection.tmux.getSnapshot().activePaneId;
+      this.pendingPastePane = null;
+      return connection.tmux.paste(text, pane);
+    }
     if (!connection.inputReady) {
-      connection.pendingInputs.push(() => this.terminal.paste(normalizeTerminalPaste(text)));
+      connection.pendingInputs.push(() =>
+        this.inputAdapter.run("paste", () =>
+          this.terminal.paste(normalizeTerminalPaste(text)),
+        ),
+      );
       return true;
     }
     // xterm owns newline normalization and bracketed-paste framing. The onData
     // path then uses the same ordered, cancellable queue as raw keyboard input.
-    this.terminal.paste(normalizeTerminalPaste(text));
+    this.inputAdapter.run("paste", () =>
+      this.terminal.paste(normalizeTerminalPaste(text)),
+    );
     return true;
   }
 
-  search(query: string, options: TerminalSearchOptions = {}, direction: "next" | "previous" = "next"): TerminalSearchResult {
+  search(
+    query: string,
+    options: TerminalSearchOptions = {},
+    direction: "next" | "previous" = "next",
+  ): TerminalSearchResult {
     if (this.disposed || !this.opened) return { found: false, error: null };
     if (!query) {
       this.clearSearch();
       return { found: false, error: null };
     }
+    if (this.connection?.tmux) {
+      this.activePaneShell()?.folding.revealAll();
+      return this.connection.tmux.search(query, options, direction);
+    }
     try {
+      this.folding.revealAll();
       // Validate before the addon uses the expression so malformed patterns do
       // not escape the action and leave the search UI in a stale success state.
       if (options.regex) new RegExp(query, options.caseSensitive ? "g" : "gi");
       this.activeSearch = { query, options: { ...options } };
-      const found = direction === "previous"
-        ? this.searchAddon.findPrevious(query, options)
-        : this.searchAddon.findNext(query, options);
+      const found =
+        direction === "previous"
+          ? this.searchAddon.findPrevious(query, options)
+          : this.searchAddon.findNext(query, options);
       return { found, error: null };
     } catch (error) {
       this.clearSearch();
@@ -243,15 +465,20 @@ export class SessionRuntime {
   clearSearch(): void {
     if (this.disposed) return;
     this.activeSearch = null;
+    this.connection?.tmux?.clearSearch();
     this.searchAddon.clearDecorations();
     this.terminal.clearSelection();
   }
 
   adjustFontSize(delta: number): number {
     if (this.disposed || !Number.isFinite(delta)) return this.snapshot.fontSize;
-    const fontSize = Math.min(24, Math.max(10, Math.round(this.snapshot.fontSize + delta)));
+    const fontSize = Math.min(
+      24,
+      Math.max(10, Math.round(this.snapshot.fontSize + delta)),
+    );
     if (fontSize !== this.snapshot.fontSize) {
       this.terminal.options.fontSize = fontSize;
+      this.connection?.tmux?.setTerminalOptions({ fontSize });
       this.update({ fontSize });
       this.fit();
     }
@@ -265,11 +492,22 @@ export class SessionRuntime {
   applySettings(settings: TerminalSettings, preserveFontSize = false): void {
     if (this.disposed) return;
     this.defaultFontSize = settings.fontSize;
-    const fontSize = preserveFontSize ? this.snapshot.fontSize : settings.fontSize;
+    const fontSize = preserveFontSize
+      ? this.snapshot.fontSize
+      : settings.fontSize;
     this.terminal.options.fontSize = fontSize;
     this.terminal.options.lineHeight = settings.lineHeight;
     this.terminal.options.scrollback = settings.scrollback;
-    this.update({ ...settings, fontSize, colorScheme: settings.colorScheme ?? "follow" });
+    this.connection?.tmux?.setTerminalOptions({
+      fontSize,
+      lineHeight: settings.lineHeight,
+      scrollback: settings.scrollback,
+    });
+    this.update({
+      ...settings,
+      fontSize,
+      colorScheme: settings.colorScheme ?? "follow",
+    });
     this.applyTheme();
     this.fit();
   }
@@ -281,12 +519,19 @@ export class SessionRuntime {
   }
 
   private applyTheme(): void {
-    const colorScheme = resolveTerminalColorScheme(this.snapshot.colorScheme, this.interfaceTheme);
+    const colorScheme = resolveTerminalColorScheme(
+      this.snapshot.colorScheme,
+      this.interfaceTheme,
+    );
     this.terminal.options.theme = { ...terminalThemes[colorScheme] };
+    this.connection?.tmux?.setTerminalOptions({
+      theme: { ...terminalThemes[colorScheme] },
+    });
   }
 
   updateRestoredHost(host: Host): void {
-    if (this.disposed || this.snapshot.enabled || this.snapshot.attempt >= 0) return;
+    if (this.disposed || this.snapshot.enabled || this.snapshot.attempt >= 0)
+      return;
     if (JSON.stringify(this.snapshot.host) === JSON.stringify(host)) return;
     this.update({ host: { ...host } });
     this.updateLabel();
@@ -302,6 +547,12 @@ export class SessionRuntime {
       const terminal = this.terminal;
       const element = this.element;
       terminal.open(element);
+      this.graphics = installTerminalGraphics(terminal, {
+        sendRaw: (bytes) => {
+          this.send(bytes, "protocol", !!(this.connection?.raw && this.connection.controlMode));
+        },
+        onError: (message) => this.update({ terminalIssue: message }),
+      });
       this.opened = true;
     }
     this.updateLabel();
@@ -325,7 +576,13 @@ export class SessionRuntime {
 
   fitToContainer(): void {
     this.cancelFit();
-    if (this.disposed || this.resizeSuspended || !this.opened || !this.element.isConnected) return;
+    if (
+      this.disposed ||
+      this.resizeSuspended ||
+      !this.opened ||
+      !this.element.isConnected
+    )
+      return;
     // Coalesce initial layout and adjacent gestures, including fits requested
     // before the backend's ConPTY metadata arrives. Its repaint is asynchronous.
     this.fitTimer = setTimeout(() => {
@@ -335,22 +592,43 @@ export class SessionRuntime {
   }
 
   private flushAndFit(requestVersion = this.fitRequestVersion): void {
-    if (this.disposed || this.resizeSuspended || this.fitPendingVersion === requestVersion) return;
+    if (
+      this.disposed ||
+      this.resizeSuspended ||
+      this.fitPendingVersion === requestVersion
+    )
+      return;
     this.fitPendingVersion = requestVersion;
     const outputVersion = this.outputVersion;
     // xterm 6 writes asynchronously. Parse all previously received VT at its
     // existing dimensions before fitting, including output received in flight.
     this.terminal.write("", () => {
-      if (this.fitPendingVersion === requestVersion) this.fitPendingVersion = undefined;
-      if (this.disposed || this.resizeSuspended || requestVersion !== this.fitRequestVersion) return;
-      if (outputVersion !== this.outputVersion) this.flushAndFit(requestVersion);
+      if (this.fitPendingVersion === requestVersion)
+        this.fitPendingVersion = undefined;
+      if (
+        this.disposed ||
+        this.resizeSuspended ||
+        requestVersion !== this.fitRequestVersion
+      )
+        return;
+      if (outputVersion !== this.outputVersion)
+        this.flushAndFit(requestVersion);
       else this.applyFit();
     });
   }
 
   private applyFit(): void {
-    if (this.disposed || this.resizeSuspended || !this.opened || !this.element.isConnected) return;
-    if (this.terminal.options.windowsPty?.backend === "conpty" && this.connection?.resizing) {
+    if (
+      this.disposed ||
+      this.resizeSuspended ||
+      !this.opened ||
+      !this.element.isConnected
+    )
+      return;
+    if (
+      this.terminal.options.windowsPty?.backend === "conpty" &&
+      this.connection?.resizing
+    ) {
       this.fitDeferred = true;
       return;
     }
@@ -361,10 +639,19 @@ export class SessionRuntime {
     this.fitPreservingSelection();
     // xterm clears selection on vertical resize. A surviving selection already
     // identifies the current match, so searching again would advance it.
-    if (this.activeSearch && !this.terminal.hasSelection()
-      && (cols !== this.terminal.cols || rows !== this.terminal.rows)) {
-      this.searchAddon.findNext(this.activeSearch.query, { ...this.activeSearch.options, incremental: true });
+    if (
+      this.activeSearch &&
+      !this.terminal.hasSelection() &&
+      (cols !== this.terminal.cols || rows !== this.terminal.rows)
+    ) {
+      this.searchAddon.findNext(this.activeSearch.query, {
+        ...this.activeSearch.options,
+        incremental: true,
+      });
     }
+    this.folding.update();
+    for (const listener of this.resizeListeners)
+      listener({ cols: this.terminal.cols, rows: this.terminal.rows });
     if (this.connection) this.resize(this.connection);
   }
 
@@ -376,9 +663,19 @@ export class SessionRuntime {
     const range = terminal.getSelectionPosition();
     const text = terminal.getSelection();
     const lastRow = range ? range.end.y - (range.end.x === 0 ? 1 : 0) : -1;
-    if (!range || !text || this.activeSearch || this.columnSelection || this.selecting
-      || buffer.type !== "normal" || dimensions?.cols !== cols || dimensions.rows === rows
-      || range.start.y < 0 || lastRow >= buffer.length || lastRow < range.start.y) {
+    if (
+      !range ||
+      !text ||
+      this.activeSearch ||
+      this.columnSelection ||
+      this.selecting ||
+      buffer.type !== "normal" ||
+      dimensions?.cols !== cols ||
+      dimensions.rows === rows ||
+      range.start.y < 0 ||
+      lastRow >= buffer.length ||
+      lastRow < range.start.y
+    ) {
       this.fitAddon.fit();
       return;
     }
@@ -391,13 +688,27 @@ export class SessionRuntime {
     const requestVersion = this.fitRequestVersion;
     try {
       this.fitAddon.fit();
-      if (!start || !end || start.isDisposed || end.isDisposed
-        || start.line !== range.start.y || end.line !== lastRow
-        || this.disposed || requestVersion !== this.fitRequestVersion
-        || terminal.buffer.active !== buffer || terminal.cols !== cols || terminal.rows === rows
-        || lastRow >= buffer.length || terminal.hasSelection()) return;
-      terminal.select(range.start.x, range.start.y,
-        (range.end.y - range.start.y) * cols + range.end.x - range.start.x);
+      if (
+        !start ||
+        !end ||
+        start.isDisposed ||
+        end.isDisposed ||
+        start.line !== range.start.y ||
+        end.line !== lastRow ||
+        this.disposed ||
+        requestVersion !== this.fitRequestVersion ||
+        terminal.buffer.active !== buffer ||
+        terminal.cols !== cols ||
+        terminal.rows === rows ||
+        lastRow >= buffer.length ||
+        terminal.hasSelection()
+      )
+        return;
+      terminal.select(
+        range.start.x,
+        range.start.y,
+        (range.end.y - range.start.y) * cols + range.end.x - range.start.x,
+      );
       if (terminal.getSelection() !== text) terminal.clearSelection();
     } finally {
       start?.dispose();
@@ -415,26 +726,32 @@ export class SessionRuntime {
   focus(): void {
     if (this.disposed || !this.opened || !this.element.isConnected) return;
     const bounds = this.element.getBoundingClientRect();
-    if (bounds.width > 0 && bounds.height > 0) this.terminal.focus();
+    if (bounds.width > 0 && bounds.height > 0) this.displayedTerminal().focus();
   }
 
   sendSnippet(requestId: string, text: string): void {
     if (this.disposed || requestId === this.lastSnippetId) return;
     this.lastSnippetId = requestId;
     // A remounted view can replay its effect, but each user request is sent once.
-    this.send(text.replace(/[\r\n\u0000-\u001f\u007f]/gu, ""));
+    this.send(text.replace(/[\r\n\u0000-\u001f\u007f]/gu, ""), "command");
     this.focus();
   }
 
   reconnect(host: Host, commonKeyPath: string | null): void {
     if (this.disposed) return;
     this.cancelConnection();
-    const managedSession = this.snapshot.managedSession;
+    const managedSession = this.snapshot.managedSession
+      ? { ...this.snapshot.managedSession, controlMode: true }
+      : undefined;
     const connection: ConnectionAttempt = {
       backendId: `${this.sessionId}-${crypto.randomUUID()}`,
       decoder: new TextDecoder(),
+      raw: false,
+      controlMode: !!managedSession?.controlMode,
+      outputQueue: Promise.resolve(),
       started: Promise.resolve(),
       writeQueue: Promise.resolve(),
+      pendingInputBytes: 0,
       resizing: false,
       pendingResize: null,
       // ssh_connect already creates the PTY with these dimensions.
@@ -451,9 +768,19 @@ export class SessionRuntime {
       status: "connecting",
       message: "",
       enabled: true,
+      recoveryStopped: false,
       attempt: this.snapshot.attempt + 1,
       phase: undefined,
-      managedSession: managedSession ? { ...managedSession, action: "attach" } : undefined,
+      transportId: undefined,
+      epoch: undefined,
+      channelId: undefined,
+      shellIntegration: undefined,
+      shellKind: undefined,
+      terminalIssue: undefined,
+      tmux: undefined,
+      managedSession: managedSession
+        ? { ...managedSession, action: "attach" }
+        : undefined,
     });
     this.updateLabel();
     this.terminal.clearSelection();
@@ -462,51 +789,119 @@ export class SessionRuntime {
     // has parsed. Its asynchronous terminal-query replies must never reach the
     // replacement backend. New output is queued after this reset barrier.
     // DECSC protects a normal-screen cursor from 1049l's unconditional restore.
-    this.terminal.write("\u0018\u001b7\u001b[?1049l\u001b[?1000;1002;1003;1004;1005;1006;1015;1016l\u001b[!p", () => {
-      if (!this.isCurrent(connection)) return;
-      connection.inputReady = true;
-      this.terminal.options.disableStdin = false;
-      // Drain accepted inputs synchronously before parsing replacement output
-      // can yield to newer keyboard, paste or snippet actions.
-      for (const input of connection.pendingInputs.splice(0)) input();
-    });
+    this.terminal.write(
+      "\u0018\u001b7\u001b[?1049l\u001b[?1000;1002;1003;1004;1005;1006;1015;1016l\u001b[!p",
+      () => {
+        if (!this.isCurrent(connection)) return;
+        connection.inputReady = true;
+        this.terminal.options.disableStdin =
+          this.snapshot.status !== "connected" &&
+          this.snapshot.phase !== "local-command";
+        connection.tmux?.setInputEnabled(this.snapshot.status === "connected");
+        // Drain accepted inputs synchronously before parsing replacement output
+        // can yield to newer keyboard, paste or snippet actions.
+        for (const input of connection.pendingInputs.splice(0)) input();
+      },
+    );
     const separator = this.snapshot.attempt === 0 ? "" : "\r\n";
-    this.terminal.writeln(`${separator}[正在连接 ${messageText(host.user)}@${messageText(host.address)}:${host.port}]`);
+    this.terminal.writeln(
+      `${separator}[正在连接 ${messageText(host.user)}@${messageText(host.address)}:${host.port}]`,
+    );
     connection.started = connectSsh({
       sessionId: connection.backendId,
       host: { ...host },
       commonKeyPath,
       managedSession,
       expectedConfigRevision: this.snapshot.recoveryConfigRevision,
+      expectedSecurityContext: this.snapshot.recoverySecurityContext,
       cols: this.terminal.cols,
       rows: this.terminal.rows,
       onEvent: (event) => {
         if (!this.isCurrent(connection)) return;
-        if (event.type === "data") {
-          this.outputVersion++;
-          const text = connection.decoder.decode(new Uint8Array(event.data), { stream: true });
-          this.terminal.write(text, () => {
-            if (!this.isCurrent(connection) || event.sequence === undefined) return;
-            // Release output credit only after parsing, including split UTF-8.
-            void ackSsh(connection.backendId, event.sequence).catch((error: unknown) => {
-              this.fail(connection, error);
-            });
+        if (event.type === "transport") {
+          connection.raw = true;
+          this.terminal.options.windowsPty = undefined;
+          this.update({
+            transportId: event.transportId,
+            epoch: event.epoch,
+            channelId: String(event.channelId),
+            effectiveConfig: event.effectiveConfig,
+            securityContext:
+              "securityContext" in event &&
+              typeof event.securityContext === "string"
+                ? event.securityContext
+                : undefined,
           });
+          this.setupPipeline(connection);
+          if (managedSession?.controlMode)
+            connection.tmuxPrelude = new TmuxControlPrelude();
+        } else if (event.type === "data") {
+          this.outputVersion++;
+          // Legacy ConPTY delivery is committed to xterm synchronously, so a
+          // reconnect reset stays behind already accepted VT and its queries.
+          const legacyParsed = !connection.raw
+            ? this.writeOutput(
+                connection.decoder.decode(new Uint8Array(event.data), {
+                  stream: true,
+                }),
+              )
+            : undefined;
+          connection.outputQueue = connection.outputQueue
+            .then(async () => {
+              if (!this.isCurrent(connection)) return;
+              if (connection.raw && event.origin === "localCommand")
+                await connection.pipeline?.feedDisplay(new Uint8Array(event.data));
+              else if (connection.tmux)
+                await connection.tmux.feed(new Uint8Array(event.data));
+              else if (connection.tmuxPrelude)
+                connection.tmuxPrelude.append(new Uint8Array(event.data));
+              else if (connection.pipeline)
+                await connection.pipeline.feed(new Uint8Array(event.data));
+              else if (legacyParsed) await legacyParsed;
+              await new Promise<void>((resolve) =>
+                this.terminal.write("", resolve),
+              );
+              this.folding.update();
+              if (this.isCurrent(connection) && event.sequence !== undefined)
+                await ackSsh(connection.backendId, event.sequence);
+            })
+            .catch((error) => this.fail(connection, error));
         } else {
           if (event.phase) this.update({ phase: event.phase });
-          if (event.windowsPty) this.terminal.options.windowsPty = { ...event.windowsPty };
-          if (event.status === "error" || event.status === "disconnected") {
-            const tail = connection.decoder.decode();
-            if (tail) this.terminal.write(tail);
+          if (event.windowsPty)
+            this.terminal.options.windowsPty = { ...event.windowsPty };
+          if (event.status !== "error" && event.status !== "disconnected") {
+            this.update({ status: event.status, message: event.message ?? "" });
+            this.terminal.options.disableStdin =
+              !connection.inputReady ||
+              (connection.raw && connection.controlMode && event.status === "connected") ||
+              (event.status !== "connected" &&
+                this.snapshot.phase !== "local-command");
           }
-          this.report(connection, event.status, event.message);
+          connection.outputQueue = connection.outputQueue
+            .then(async () => {
+              if (!this.isCurrent(connection)) return;
+              if (event.status === "error" || event.status === "disconnected") {
+                if (connection.pipeline) connection.pipeline.reset();
+                else this.writeOutput(connection.decoder.decode());
+              }
+              this.report(connection, event.status, event.message);
+              if (connection.tmux && connection.tmuxPrelude) {
+                const bytes = connection.tmuxPrelude.take();
+                connection.tmuxPrelude = undefined;
+                if (bytes.length) await connection.tmux.feed(bytes);
+              }
+            })
+            .catch((error) => this.fail(connection, error));
         }
       },
     });
-    void connection.started.then(() => {
-      if (connection.disposed) return disconnectSsh(connection.backendId);
-      this.resize(connection);
-    }).catch((error: unknown) => this.fail(connection, error));
+    void connection.started
+      .then(() => {
+        if (connection.disposed) return disconnectSsh(connection.backendId);
+        this.resize(connection);
+      })
+      .catch((error: unknown) => this.fail(connection, error));
     this.fit();
   }
 
@@ -515,13 +910,24 @@ export class SessionRuntime {
     this.cancelConnection();
     this.update({
       enabled: false,
+      recoveryStopped: true,
       status: "disconnected",
       message: "",
     });
     this.fit();
   }
-  configureRecovery(managedSession: ManagedSession, recordId: string, expectedConfigRevision?: string): void {
-    this.update({ managedSession: { ...managedSession }, recoveryRecordId: recordId, recoveryConfigRevision: expectedConfigRevision });
+  configureRecovery(
+    managedSession: ManagedSession,
+    recordId: string,
+    expectedConfigRevision?: string,
+    expectedSecurityContext?: string,
+  ): void {
+    this.update({
+      managedSession: { ...managedSession },
+      recoveryRecordId: recordId,
+      recoveryConfigRevision: expectedConfigRevision,
+      recoverySecurityContext: expectedSecurityContext,
+    });
   }
 
   dispose(): void {
@@ -536,8 +942,23 @@ export class SessionRuntime {
     this.element.removeEventListener("focusout", this.endComposition);
     this.element.removeEventListener("mousedown", this.beginSelection, true);
     this.element.removeEventListener("paste", this.onPaste, true);
-    this.element.ownerDocument.removeEventListener("mouseup", this.endSelection);
-    this.element.ownerDocument.removeEventListener("pointerdown", this.clearOutsideSelection, true);
+    this.element.ownerDocument.removeEventListener(
+      "mouseup",
+      this.endSelection,
+    );
+    this.element.ownerDocument.removeEventListener(
+      "pointerdown",
+      this.clearOutsideSelection,
+      true,
+    );
+    this.shellDetach?.();
+    this.shellSession?.dispose();
+    this.graphics?.dispose();
+    this.folding.dispose();
+    this.inputAdapter.dispose();
+    this.outputListeners.clear();
+    this.inputListeners.clear();
+    this.resizeListeners.clear();
     this.input.dispose();
     this.binaryInput.dispose();
     this.scrollbarVisibility.dispose();
@@ -562,16 +983,60 @@ export class SessionRuntime {
   }
 
   private isCurrent(connection: ConnectionAttempt): boolean {
-    return !this.disposed && this.connection === connection && !connection.disposed && !connection.ended;
+    return (
+      !this.disposed &&
+      this.connection === connection &&
+      !connection.disposed &&
+      !connection.ended
+    );
   }
 
-  private report(connection: ConnectionAttempt, status: SshStatus, message = ""): void {
+  private report(
+    connection: ConnectionAttempt,
+    status: SshStatus,
+    message = "",
+  ): void {
     if (!this.isCurrent(connection)) return;
+    if (message.includes("[SUTERM_CONSUMER_CANCELLED]"))
+      this.update({ recoveryStopped: true });
     connection.ended = status === "disconnected" || status === "error";
-    if (connection.ended) connection.pendingInputs.length = 0;
-    this.terminal.options.disableStdin = connection.ended || !connection.inputReady;
+    if (connection.ended) {
+      connection.pendingInputs.length = 0;
+      connection.tmuxPrelude?.clear();
+      connection.tmuxPrelude = undefined;
+      connection.pipeline?.dispose();
+      connection.tmux?.stop();
+      for (const context of this.paneShells.values()) {
+        context.detach?.();
+        context.detach = undefined;
+        context.session?.dispose();
+        context.session = undefined;
+      }
+      this.shellDetach?.();
+      this.shellDetach = undefined;
+      this.shellSession?.dispose();
+      this.shellSession = undefined;
+      this.graphics?.reset();
+      this.update({ shellIntegration: undefined });
+    }
+    this.terminal.options.disableStdin =
+      connection.ended ||
+      !connection.inputReady ||
+      (connection.raw && connection.controlMode && status === "connected") ||
+      (status !== "connected" && this.snapshot.phase !== "local-command");
+    connection.tmux?.setInputEnabled(
+      !connection.ended && connection.inputReady && status === "connected",
+    );
     this.update({ status, message });
-    if (message && connection.ended) this.terminal.writeln(`\r\n[${messageText(message)}]`);
+    if (
+      status === "connected" &&
+      connection.raw &&
+      connection.controlMode &&
+      !connection.tmux
+    )
+      this.setupTmux(connection);
+    if (message && connection.ended)
+      this.terminal.writeln(`\r\n[${messageText(message)}]`);
   }
 
   private fail(connection: ConnectionAttempt, error: unknown): void {
@@ -585,41 +1050,802 @@ export class SessionRuntime {
     this.fitDeferred = false;
     const connection = this.connection;
     this.connection = null;
+    this.shellDetach?.();
+    this.shellDetach = undefined;
+    this.shellSession?.dispose();
+    this.shellSession = undefined;
+    this.graphics?.reset();
+    this.folding.revealAll();
+    this.vtPrefix.reset();
+    this.vtIssue = undefined;
+    connection?.tmux?.dispose();
+    if (this.terminal.element) this.terminal.element.style.visibility = "";
+    this.pendingPastePane = null;
+    this.transferPickers.clear();
     this.terminal.options.disableStdin = true;
     if (!connection) return;
     connection.disposed = true;
+    connection.tmuxPrelude?.clear();
+    connection.tmuxPrelude = undefined;
+    connection.pipeline?.dispose();
     connection.pendingInputs.length = 0;
     void disconnectSsh(connection.backendId).catch(() => undefined);
     // An invocation still starting may create its process after the first close.
-    void connection.started.then(() => disconnectSsh(connection.backendId)).catch(() => undefined);
+    void connection.started
+      .then(() => disconnectSsh(connection.backendId))
+      .catch(() => undefined);
   }
 
-  private send(data: string | Uint8Array): void {
+  sendInput(
+    data: string | Uint8Array,
+    origin: TerminalInputOrigin,
+    expectedAttempt = this.snapshot.attempt,
+    paneId?: string,
+  ): boolean {
+    if (
+      expectedAttempt !== this.snapshot.attempt ||
+      !this.connection ||
+      !this.isCurrent(this.connection) ||
+      this.snapshot.status !== "connected" ||
+      (this.connection.raw && this.connection.controlMode && !this.connection.tmux) ||
+      (paneId
+        ? this.connection.tmux?.getPaneTransfer(paneId)
+        : this.transfer
+      )?.isTransferring()
+    )
+      return false;
+    if (paneId)
+      return this.connection.tmux?.sendPane(paneId, data, origin) ?? false;
+    return this.send(data, origin);
+  }
+
+  onInput(listener: (event: TerminalInputEvent) => void): () => void {
+    this.inputListeners.add(listener);
+    return () => {
+      this.inputListeners.delete(listener);
+    };
+  }
+
+  async sendSignal(signal: string): Promise<void> {
     const connection = this.connection;
-    if (!connection || !this.isCurrent(connection)) return;
-    if (!connection.inputReady) {
-      connection.pendingInputs.push(() => this.send(data));
+    const attempt = this.snapshot.attempt;
+    if (
+      !connection ||
+      !this.isCurrent(connection) ||
+      !connection.raw ||
+      this.snapshot.status !== "connected"
+    ) {
+      throw new Error("请先连接支持原始通道的SSH终端。");
+    }
+    await sendSshSignal(connection.backendId, signal);
+    if (!this.isCurrent(connection) || attempt !== this.snapshot.attempt)
+      throw new Error("信号所属连接已变化，请核对当前终端。");
+  }
+
+  async sendBreak(durationMs = 500): Promise<void> {
+    const connection = this.connection;
+    const attempt = this.snapshot.attempt;
+    if (
+      !connection ||
+      !this.isCurrent(connection) ||
+      !connection.raw ||
+      this.snapshot.status !== "connected"
+    ) {
+      throw new Error("请先连接支持原始通道的SSH终端。");
+    }
+    await sendSshBreak(connection.backendId, durationMs);
+    if (!this.isCurrent(connection) || attempt !== this.snapshot.attempt)
+      throw new Error("Break所属连接已变化，请核对当前终端。");
+  }
+  onOutput(listener: (event: TerminalOutputEvent) => void): () => void {
+    this.outputListeners.add(listener);
+    return () => {
+      this.outputListeners.delete(listener);
+    };
+  }
+  onResize(
+    listener: (size: { cols: number; rows: number; paneId?: string }) => void,
+  ): () => void {
+    this.resizeListeners.add(listener);
+    return () => {
+      this.resizeListeners.delete(listener);
+    };
+  }
+  get dimensions() {
+    const terminal =
+      this.connection?.tmux?.getActiveTerminal() ?? this.terminal;
+    return { cols: terminal.cols, rows: terminal.rows };
+  }
+  getActivePaneId(): string | undefined {
+    return this.connection?.tmux?.getSnapshot().activePaneId ?? undefined;
+  }
+  hasPane(paneId: string): boolean {
+    return !!this.connection?.tmux?.getPaneTerminal(paneId);
+  }
+  paneDimensions(paneId?: string): { cols: number; rows: number } {
+    const terminal = paneId
+      ? this.connection?.tmux?.getPaneTerminal(paneId)
+      : (this.connection?.tmux?.getActiveTerminal() ?? this.terminal);
+    if (!terminal) throw new Error("原tmux面板已结束");
+    return { cols: terminal.cols, rows: terminal.rows };
+  }
+  get transfer() {
+    return this.connection?.tmux?.getTransfer() ?? this.connection?.transfer;
+  }
+  get tmux() {
+    return this.connection?.tmux;
+  }
+  setTransferPicker(picker: TerminalTransferPicker): void {
+    this.transferPickers.set(
+      this.connection?.tmux?.getSnapshot().activePaneId ?? "main",
+      { picker, expires: Date.now() + 60000, commandAccepted: false },
+    );
+  }
+  setDefaultTransferPicker(picker: TerminalTransferPicker): void {
+    this.defaultTransferPicker = picker;
+  }
+  private takeTransferPicker(paneId = "main"): TerminalTransferPicker {
+    const intent = this.transferPickers.get(paneId);
+    this.transferPickers.delete(paneId);
+    return intent && intent.commandAccepted && intent.expires >= Date.now()
+      ? intent.picker
+      : this.defaultTransferPicker;
+  }
+  private observeTransferIntent(
+    origin: TerminalInputOrigin,
+    paneId = "main",
+  ): void {
+    const intent = this.transferPickers.get(paneId);
+    if (!intent) return;
+    if (
+      origin === "command" &&
+      !intent.commandAccepted &&
+      intent.expires >= Date.now()
+    ) {
+      intent.commandAccepted = true;
       return;
     }
-    connection.writeQueue = connection.writeQueue.then(async () => {
-      await connection.started;
-      let offset = 0;
-      while (offset < data.length && this.isCurrent(connection)) {
-        let end = Math.min(offset + 16384, data.length);
-        if (typeof data === "string") {
-          const lastUnit = data.charCodeAt(end - 1);
-          if (end < data.length && lastUnit >= 0xd800 && lastUnit <= 0xdbff) end--;
-        }
-        await writeSsh(connection.backendId, data.slice(offset, end));
-        offset = end;
+    if (
+      ["input", "paste", "mouse", "command", "broadcast", "trigger"].includes(
+        origin,
+      )
+    )
+      this.transferPickers.delete(paneId);
+  }
+  getShellBinding(paneId?: string) {
+    return (
+      (paneId ? this.paneShells.get(paneId) : this.activePaneShell())?.session
+        ?.binding ?? (paneId ? undefined : this.shellSession?.binding)
+    );
+  }
+  getPaneShellKind(paneId?: string): ShellKind | undefined {
+    return (
+      (paneId ? this.paneShells.get(paneId) : this.activePaneShell())?.kind ??
+      (paneId ? undefined : this.snapshot.shellKind)
+    );
+  }
+  toggleCommandBlock(id: string) {
+    (this.activePaneShell()?.folding ?? this.folding).toggle(id);
+  }
+  navigateCommandBlock(id: string) {
+    (this.activePaneShell()?.folding ?? this.folding).navigate(id);
+  }
+  private activePaneShell(): PaneShellContext | undefined {
+    const id = this.connection?.tmux?.getSnapshot().activePaneId;
+    return id ? this.paneShells.get(id) : undefined;
+  }
+  private displayedTerminal(): Terminal {
+    return (
+      this.activePaneShell()?.folding.displayed ??
+      this.connection?.tmux?.getActiveTerminal() ??
+      this.folding.displayed
+    );
+  }
+
+  private readEncoding(hostId: string): TerminalEncoding {
+    try {
+      const value = localStorage.getItem(`suterm.encoding.${hostId}`);
+      return (
+        (
+          [
+            "utf-8",
+            "gb18030",
+            "gbk",
+            "big5",
+            "shift-jis",
+            "euc-jp",
+            "euc-kr",
+            "windows-1252",
+          ] as const
+        ).find((encoding) => encoding === value) ?? "utf-8"
+      );
+    } catch {
+      return "utf-8";
+    }
+  }
+
+  setEncoding(encoding: TerminalEncoding, persist = false): void {
+    if (encoding !== this.snapshot.encoding) {
+      this.shellDetach?.();
+      this.shellDetach = undefined;
+      this.shellSession?.dispose();
+      this.shellSession = undefined;
+      for (const context of this.paneShells.values()) {
+        context.detach?.();
+        context.detach = undefined;
+        context.session?.dispose();
+        context.session = undefined;
+        context.commandId = undefined;
       }
-    }).catch((error: unknown) => this.fail(connection, error));
+      if (
+        this.shellHookInstalled ||
+        Array.from(this.paneShells.values()).some(
+          (context) => context.hookInstalled,
+        )
+      ) {
+        this.update({
+          shellIntegration: undefined,
+          terminalIssue:
+            "编码已变化，请在Shell提示符重新开启集成或明确停用远端hook。",
+        });
+      }
+    }
+    this.connection?.pipeline?.setEncoding(encoding);
+    this.connection?.tmux?.setEncoding(encoding);
+    this.update({ encoding });
+    if (persist) {
+      try {
+        localStorage.setItem(
+          `suterm.encoding.${this.snapshot.host.id}`,
+          encoding,
+        );
+      } catch (error) {
+        this.update({
+          terminalIssue: `编码设置保存失败。${messageText(error)}`,
+        });
+      }
+    }
+  }
+
+  async enableShell(
+    shell: ShellKind,
+    options: { fullCommandCapture?: boolean } = {},
+  ): Promise<void> {
+    const connection = this.connection;
+    if (
+      !connection ||
+      !this.isCurrent(connection) ||
+      this.snapshot.status !== "connected"
+    )
+      throw new Error("请先连接终端。");
+    const attempt = this.snapshot.attempt;
+    if (connection.raw && connection.controlMode && !this.activePaneShell())
+      throw new Error("正在读取tmux布局，请等面板就绪后开启Shell集成。");
+    const script = await loadShellIntegrationScript(shell);
+    if (!this.isCurrent(connection) || attempt !== this.snapshot.attempt)
+      throw new Error("连接已经变化，请重新开启 Shell 集成。");
+    const paneContext = this.activePaneShell();
+    if (connection.raw && connection.controlMode && !paneContext)
+      throw new Error("原tmux面板已结束，请重新选择面板。");
+    if (paneContext) {
+      this.enablePaneShell(connection, paneContext, shell, script, options);
+      return;
+    }
+    const binding = createShellBinding({
+      hostId: this.snapshot.host.id,
+      channelId: this.snapshot.channelId ?? connection.backendId,
+      attempt: String(attempt),
+    });
+    const injection = buildSessionInjection(shell, binding, script, {
+      ...options,
+      metadataEncoding: this.snapshot.encoding,
+    });
+    const input = shell === "nushell"
+      ? this.inputAdapter.prepareCommand(injection.slice(0, -1), true)
+      : injection;
+    this.disableShell();
+    const session = new ShellIntegrationSession(binding);
+    this.shellSession = session;
+    this.shellHookInstalled = true;
+    const detachHistory = this.history?.attach(this.snapshot.host.id, session);
+    const detachEvent = session.onEvent((event) => {
+      if (event.kind === "command" || event.kind === "command-unavailable") {
+        this.shellCommandId = `${binding.generation}-${event.sequence}`;
+        const safe =
+          this.history?.redact(binding, event.text).text ?? event.text;
+        this.folding.start(
+          this.shellCommandId,
+          event.kind === "command" ? safe : "命令文本不可用",
+        );
+      } else if (event.kind === "finished" && this.shellCommandId) {
+        this.folding.finish(this.shellCommandId, event.exitCode ?? -1);
+        this.shellCommandId = undefined;
+      }
+    });
+    const detachSnapshot = session.subscribe(() =>
+      this.update({ shellIntegration: session.getSnapshot() }),
+    );
+    this.shellDetach = () => {
+      detachHistory?.();
+      detachEvent();
+      detachSnapshot();
+    };
+    this.update({
+      shellKind: shell,
+      shellIntegration: session.getSnapshot(),
+      shellHookInstalled: true,
+    });
+    if (!this.send(input, "protocol"))
+      throw new Error("Shell集成注入未受理，请核对连接与输入排队状态。");
+  }
+
+  disableShell(): void {
+    const context = this.activePaneShell();
+    if (context) {
+      if (context.hookInstalled && context.kind)
+        this.send(buildSessionDisable(context.kind), "protocol");
+      context.detach?.();
+      context.detach = undefined;
+      context.session?.dispose();
+      context.session = undefined;
+      context.commandId = undefined;
+      context.hookInstalled = false;
+      this.update({ shellIntegration: undefined, shellHookInstalled: false });
+      return;
+    }
+    if (this.shellHookInstalled && this.snapshot.shellKind)
+      this.send(buildSessionDisable(this.snapshot.shellKind), "protocol");
+    this.shellDetach?.();
+    this.shellDetach = undefined;
+    this.shellSession?.dispose();
+    this.shellSession = undefined;
+    this.shellCommandId = undefined;
+    this.shellHookInstalled = false;
+    this.update({ shellIntegration: undefined, shellHookInstalled: false });
+  }
+
+  sendPrepared(
+    prepared: PreparedCommand,
+    execute: boolean,
+    paneId?: string,
+  ): void {
+    const connection = this.connection;
+    const attempt = this.snapshot.attempt;
+    const targetPane = paneId ?? connection?.tmux?.getSnapshot().activePaneId ?? undefined;
+    if (!connection || !this.isCurrent(connection) || this.snapshot.status !== "connected")
+      throw new Error("原终端或面板已经失效，请重新选择已连接的终端。");
+    if (connection.raw && connection.controlMode && !connection.tmux)
+      throw new Error("正在读取tmux布局，请等面板就绪后填入命令。");
+    const input = connection.tmux
+      ? connection.tmux.prepareCommand(targetPane!, prepared.text, execute)
+      : this.inputAdapter.prepareCommand(prepared.text, execute);
+    const session =
+      (targetPane ? this.paneShells.get(targetPane) : this.activePaneShell())
+        ?.session ?? this.shellSession;
+    if (session)
+      this.history?.registerPreparedCommand(session.binding, prepared);
+    if (
+      !this.sendInput(
+        input,
+        "command",
+        attempt,
+        targetPane,
+      )
+    )
+      throw new Error(
+        "原终端或面板已失效、文件协议正在运行，或输入排队已满，请核对后重试。",
+      );
+  }
+
+  recordingCheckpoint(paneId?: string): string {
+    const targetPane = paneId ?? this.connection?.tmux?.getSnapshot().activePaneId ?? undefined;
+    const terminal = paneId
+      ? this.connection?.tmux?.getPaneTerminal(paneId)
+      : (this.connection?.tmux?.getActiveTerminal() ?? this.terminal);
+    if (!terminal) throw new Error("录制所属tmux面板已经结束。");
+    const context = targetPane ? this.paneShells.get(targetPane) : undefined;
+    const vtIssue = context?.vtIssue ?? this.vtIssue;
+    if (vtIssue) throw new Error(vtIssue);
+    let serializer = this.recordingSerializers.get(terminal);
+    if (!serializer) {
+      serializer = new SerializeAddon();
+      terminal.loadAddon(serializer);
+      this.recordingSerializers.set(terminal, serializer);
+    }
+    const graphics = paneId
+      ? this.connection?.tmux?.getPaneGraphics(paneId)
+      : this.connection?.tmux
+        ? this.connection.tmux.getPaneGraphics(this.getActivePaneId()!)
+        : this.graphics;
+    return (
+      "\x18\x1bc" +
+      serializer.serialize({ scrollback: 0 }) +
+      (graphics?.checkpoint() ?? "") +
+      (context?.vtPrefix ?? this.vtPrefix).prefix
+    );
+  }
+  async flushRecordingOutput(paneId?: string): Promise<void> {
+    const connection = this.connection;
+    if (!connection || !this.isCurrent(connection))
+      throw new Error("录制所属连接已结束。");
+    for (;;) {
+      const version = this.outputVersion;
+      const queue = connection.outputQueue;
+      await queue;
+      if (!this.isCurrent(connection) || (paneId && !this.hasPane(paneId)))
+        throw new Error("录制所属连接或tmux面板已经变化。");
+      if (version === this.outputVersion && queue === connection.outputQueue)
+        return;
+    }
+  }
+
+  private writeOutput(text: string): Promise<void> {
+    if (!text) return Promise.resolve();
+    try {
+      this.vtPrefix.feed(text);
+    } catch (error) {
+      this.vtIssue = messageText(error);
+      this.update({ terminalIssue: this.vtIssue });
+    }
+    for (const listener of this.outputListeners)
+      listener({ text, attempt: this.snapshot.attempt });
+    return new Promise((resolve) =>
+      this.terminal.write(text, () => {
+        this.graphics?.enforceBudget();
+        resolve();
+      }),
+    );
+  }
+
+  private setupPipeline(connection: ConnectionAttempt): void {
+    const attempt = this.snapshot.attempt;
+    const pipeline = new TerminalBytePipeline({
+      encoding: this.snapshot.encoding,
+      onText: (text) =>
+        this.isCurrent(connection) ? this.writeOutput(text) : Promise.resolve(),
+      onIssue: (issue) => {
+        if (this.isCurrent(connection))
+          this.update({ terminalIssue: issue.message });
+      },
+      onError: (message) => {
+        if (this.isCurrent(connection)) this.update({ terminalIssue: message });
+      },
+      onKitty: async (payload) => {
+        if (!this.isCurrent(connection)) return;
+        const text =
+          "\x1b_G" + new TextDecoder("ascii").decode(payload) + "\x1b\\";
+        for (const listener of this.outputListeners)
+          listener({ text, attempt: this.snapshot.attempt });
+        await this.graphics?.handle(payload);
+      },
+      transfer: {
+        feed: (bytes) => connection.transfer!.feed(bytes),
+        dispose: () => connection.transfer?.dispose(),
+      },
+    });
+    connection.pipeline = pipeline;
+    connection.transfer = new TerminalTransferController({
+      sendRaw: async (bytes) => {
+        if (!this.isCurrent(connection) || !this.send(bytes, "transfer"))
+          throw new Error("文件通道已失效或输入队列已满");
+        await connection.writeQueue;
+      },
+      onTerminalBytes: (bytes) => pipeline.feedDisplay(bytes),
+      onDisplayText: (text) =>
+        this.isCurrent(connection) ? this.writeOutput(text) : undefined,
+      createFiles: () => {
+        if (!this.isCurrent(connection)) throw new Error("文件通道已失效");
+        return new NativeTransferFiles(
+          this.sessionId,
+          attempt,
+          this.takeTransferPicker(),
+        );
+      },
+      onChange: () => {
+        if (this.connection === connection && !connection.disposed)
+          this.update({});
+      },
+      onError: (message) => {
+        if (this.isCurrent(connection)) this.update({ terminalIssue: message });
+      },
+      columns: this.terminal.cols,
+    });
+  }
+
+  private setupTmux(connection: ConnectionAttempt): void {
+    if (connection.tmux) return;
+    const attempt = this.snapshot.attempt;
+    this.folding.revealAll();
+    this.element.style.position = "relative";
+    if (this.terminal.element)
+      this.terminal.element.style.visibility = "hidden";
+    const tmux = new TmuxManagedTerminal({
+      sessionId: this.sessionId,
+      attempt,
+      encoding: this.snapshot.encoding,
+      terminalOptions: { ...this.terminal.options, disableStdin: false },
+      sendRaw: async (bytes) => {
+        if (!this.isCurrent(connection) || !this.send(bytes, "tmux"))
+          throw new Error("tmux控制通道已失效或队列已满");
+        await connection.writeQueue;
+      },
+      createFiles: (paneId) => {
+        if (!this.isCurrent(connection)) throw new Error("tmux文件通道已失效");
+        return new NativeTransferFiles(
+          this.sessionId,
+          attempt,
+          this.takeTransferPicker(paneId),
+        );
+      },
+      onChange: (snapshot) => {
+        if (this.connection !== connection || connection.disposed) return;
+        const context = snapshot.activePaneId
+          ? this.paneShells.get(snapshot.activePaneId)
+          : undefined;
+        this.update({
+          tmux: snapshot,
+          shellIntegration: context?.session?.getSnapshot(),
+          shellKind: context?.kind,
+          shellHookInstalled: context?.hookInstalled,
+          commandBlocks: context?.folding.getSnapshot() ?? [],
+        });
+      },
+      onError: (message) => {
+        if (this.isCurrent(connection)) this.update({ terminalIssue: message });
+      },
+      onInput: (data, origin, paneId) => {
+        if (this.isCurrent(connection)) {
+          this.observeTransferIntent(origin, paneId);
+          for (const listener of this.inputListeners)
+            listener({ data, origin, attempt, paneId });
+        }
+      },
+      onAction: (action) => {
+        if (action === "paste")
+          this.pendingPastePane = tmux.getSnapshot().activePaneId;
+        this.actionHandler?.(action);
+      },
+      onPaste: (text, paneId) => {
+        if (!this.isCurrent(connection)) return;
+        this.pendingPastePane = paneId;
+        this.pasteHandler?.(text);
+      },
+      onPaneText: (paneId, text, replay) => {
+        const context = this.paneShells.get(paneId);
+        if (context) {
+          try {
+            context.vtPrefix.feed(text);
+          } catch (error) {
+            context.vtIssue = messageText(error);
+            this.update({ terminalIssue: context.vtIssue });
+          }
+        }
+        if (!replay && this.isCurrent(connection))
+          for (const listener of this.outputListeners)
+            listener({ text, attempt, paneId });
+      },
+      onPaneReset: (paneId) => {
+        const context = this.paneShells.get(paneId);
+        context?.vtPrefix.reset();
+        if (context) context.vtIssue = undefined;
+      },
+      onPaneKitty: (paneId, payload, replay) => {
+        if (!replay && this.isCurrent(connection)) {
+          const text =
+            "\x1b_G" + new TextDecoder("ascii").decode(payload) + "\x1b\\";
+          for (const listener of this.outputListeners)
+            listener({ text, attempt, paneId });
+        }
+      },
+      configurePane: (paneId, terminal) => {
+        const context: PaneShellContext = {
+          terminal,
+          vtPrefix: new TerminalVtPrefix(),
+          folding: new TerminalCommandFolding(
+            terminal,
+            terminal.element!.parentElement!,
+            (data, origin) => {
+              tmux.sendPane(paneId, data, origin);
+            },
+            () => {
+              if (tmux.getSnapshot().activePaneId === paneId)
+                this.update({ commandBlocks: context.folding.getSnapshot() });
+            },
+            {
+              onAction: (action) => this.actionHandler?.(action),
+              onProjectionChange: (projection) =>
+                tmux.getPaneGraphics(paneId)?.setProjection(projection),
+            },
+          ),
+        };
+        this.paneShells.set(paneId, context);
+        const osc = terminal.parser.registerOscHandler(
+          777,
+          (payload) => context.session?.acceptOsc(payload) ?? false,
+        );
+        const parsed = terminal.onWriteParsed(() => context.folding.update());
+        const resized = terminal.onResize(({ cols, rows }) => {
+          context.folding.update();
+          for (const listener of this.resizeListeners)
+            listener({ cols, rows, paneId });
+        });
+        return {
+          dispose: () => {
+            osc.dispose();
+            parsed.dispose();
+            resized.dispose();
+            context.detach?.();
+            context.session?.dispose();
+            context.folding.dispose();
+            this.paneShells.delete(paneId);
+          },
+        };
+      },
+    });
+    connection.tmux = tmux;
+    // LocalCommand may retain inherited stdout after the remote exec starts.
+    // Its trusted-origin bytes keep the ordinary terminal's display parser.
+    tmux.attach(this.element);
+    tmux.setInputEnabled(
+      connection.inputReady && this.snapshot.status === "connected",
+    );
+    if (this.terminal.element)
+      this.terminal.element.style.visibility = "hidden";
+  }
+
+  private enablePaneShell(
+    connection: ConnectionAttempt,
+    context: PaneShellContext,
+    shell: ShellKind,
+    script: string,
+    options: { fullCommandCapture?: boolean },
+  ): void {
+    const paneId = connection.tmux!.getSnapshot().activePaneId!;
+    const binding = createShellBinding({
+      hostId: this.snapshot.host.id,
+      channelId: `${this.snapshot.channelId ?? connection.backendId}/${paneId}`,
+      attempt: String(this.snapshot.attempt),
+    });
+    const injection = buildSessionInjection(shell, binding, script, {
+      ...options,
+      metadataEncoding: this.snapshot.encoding,
+    });
+    const input = shell === "nushell"
+      ? connection.tmux!.prepareCommand(paneId, injection.slice(0, -1), true)
+      : injection;
+    context.detach?.();
+    context.session?.dispose();
+    const session = new ShellIntegrationSession(binding);
+    context.session = session;
+    context.kind = shell;
+    context.hookInstalled = true;
+    const history = this.history?.attach(this.snapshot.host.id, session);
+    const events = session.onEvent((event) => {
+      if (event.kind === "command" || event.kind === "command-unavailable") {
+        context.commandId = `${binding.generation}-${event.sequence}`;
+        context.folding.start(
+          context.commandId,
+          event.kind === "command"
+            ? (this.history?.redact(binding, event.text).text ?? event.text)
+            : "命令文本不可用",
+        );
+      } else if (event.kind === "finished" && context.commandId) {
+        context.folding.finish(context.commandId, event.exitCode ?? -1);
+        context.commandId = undefined;
+      }
+    });
+    const snapshot = session.subscribe(() => {
+      if (
+        this.isCurrent(connection) &&
+        connection.tmux?.getSnapshot().activePaneId === paneId
+      )
+        this.update({
+          shellIntegration: session.getSnapshot(),
+          shellKind: shell,
+          commandBlocks: context.folding.getSnapshot(),
+        });
+    });
+    context.detach = () => {
+      history?.();
+      events();
+      snapshot();
+    };
+    this.update({
+      shellKind: shell,
+      shellIntegration: session.getSnapshot(),
+      shellHookInstalled: true,
+    });
+    if (!connection.tmux!.sendPane(paneId, input, "protocol"))
+      throw new Error("Shell集成注入未受理，请核对连接与输入排队状态。");
+  }
+
+  private send(
+    data: string | Uint8Array,
+    origin: TerminalInputOrigin = "protocol",
+    localCommandOnly = false,
+  ): boolean {
+    const connection = this.connection;
+    if (!connection || !this.isCurrent(connection)) return false;
+    const localTarget = localCommandOnly || (connection.raw && this.snapshot.status !== "connected" && this.snapshot.phase === "local-command" && ["input", "paste", "mouse"].includes(origin));
+    if (
+      !["protocol", "transfer", "tmux"].includes(origin) &&
+      this.snapshot.status !== "connected" &&
+      !(
+        this.snapshot.phase === "local-command" &&
+        ["input", "paste", "mouse"].includes(origin)
+      )
+    )
+      return false;
+    if (connection.raw && connection.controlMode && !connection.tmux && !localTarget && origin !== "tmux") {
+      this.update({ terminalIssue: "正在读取tmux布局，请等面板就绪后输入。" });
+      return false;
+    }
+    if (!localTarget && connection.tmux && origin !== "tmux")
+      return connection.tmux.send(data, origin);
+    if (connection.transfer?.isTransferring() && origin !== "transfer") {
+      if (data === "\x03" && (origin === "input" || origin === "command"))
+        void connection.transfer.cancel();
+      return false;
+    }
+    const original = data;
+    if (typeof data === "string" && connection.raw && connection.pipeline) {
+      try {
+        data = connection.pipeline!.codec.encode(data);
+      } catch (error) {
+        this.update({ terminalIssue: messageText(error) });
+        return false;
+      }
+    }
+    const byteLength =
+      typeof data === "string"
+        ? new TextEncoder().encode(data).length
+        : data.byteLength;
+    if (connection.pendingInputBytes + byteLength > 256 * 1024) {
+      this.update({
+        terminalIssue: "当前终端输入排队超过256KiB，请等待发送后重试。",
+      });
+      return false;
+    }
+    connection.pendingInputBytes += byteLength;
+    const enqueue = () => {
+      if (!this.isCurrent(connection)) {
+        connection.pendingInputBytes -= byteLength;
+        return;
+      }
+      if (!localTarget) this.observeTransferIntent(origin);
+      for (const listener of this.inputListeners)
+        listener({ data: original, origin, attempt: this.snapshot.attempt, ...(localTarget ? { localCommandOnly: true } : {}) });
+      connection.writeQueue = connection.writeQueue
+      .then(async () => {
+        await connection.started;
+        let offset = 0;
+        while (offset < data.length && this.isCurrent(connection)) {
+          let end = Math.min(offset + (localTarget ? 4096 : 16384), data.length);
+          if (typeof data === "string") {
+            const lastUnit = data.charCodeAt(end - 1);
+            if (end < data.length && lastUnit >= 0xd800 && lastUnit <= 0xdbff)
+              end--;
+          }
+          await writeSsh(connection.backendId, data.slice(offset, end), localTarget);
+          offset = end;
+        }
+      })
+      .catch((error: unknown) => this.fail(connection, error))
+      .finally(() => {
+        connection.pendingInputBytes -= byteLength;
+      });
+    };
+    if (connection.inputReady) enqueue();
+    else connection.pendingInputs.push(enqueue);
+    return true;
   }
 
   private async resize(connection: ConnectionAttempt): Promise<void> {
     const { cols, rows } = this.terminal;
     // A slow IPC call needs only the latest size after the in-flight resize.
     connection.pendingResize = { cols, rows };
+    connection.transfer?.resize(cols);
+    connection.tmux?.resize(cols, rows);
     if (connection.resizing) return;
     connection.resizing = true;
     try {
@@ -627,7 +1853,11 @@ export class SessionRuntime {
       while (this.isCurrent(connection) && connection.pendingResize) {
         const size = connection.pendingResize;
         connection.pendingResize = null;
-        if (size.cols === connection.lastResize.cols && size.rows === connection.lastResize.rows) continue;
+        if (
+          size.cols === connection.lastResize.cols &&
+          size.rows === connection.lastResize.rows
+        )
+          continue;
         await resizeSsh(connection.backendId, size.cols, size.rows);
         connection.lastResize = size;
       }
@@ -658,9 +1888,13 @@ export class SessionRuntime {
 
   private onFocus = (): void => this.focusCallback?.();
 
-  private beginComposition = (): void => { this.composing = true; };
+  private beginComposition = (): void => {
+    this.composing = true;
+  };
 
-  private endComposition = (): void => { this.composing = false; };
+  private endComposition = (): void => {
+    this.composing = false;
+  };
 
   private onPaste = (event: ClipboardEvent): void => {
     event.preventDefault();
@@ -685,15 +1919,26 @@ export class SessionRuntime {
   };
 
   private clearOutsideSelection = (event: PointerEvent): void => {
-    if (event.target instanceof Element && event.target.closest('[data-terminal-action="copy"], [data-terminal-search]')) return;
-    if (event.button === 0 && event.target instanceof Node && !this.element.contains(event.target)) {
+    if (
+      event.target instanceof Element &&
+      event.target.closest(
+        '[data-terminal-action="copy"], [data-terminal-search]',
+      )
+    )
+      return;
+    if (
+      event.button === 0 &&
+      event.target instanceof Node &&
+      !this.element.contains(event.target)
+    ) {
       this.terminal.clearSelection();
     }
   };
 
   private trimSelection = (): void => {
-    const terminal = this.terminal;
-    if (this.disposed || !terminal.hasSelection() || this.columnSelection) return;
+    const terminal = this.folding.displayed;
+    if (this.disposed || !terminal.hasSelection() || this.columnSelection)
+      return;
     const range = terminal.getSelectionPosition();
     if (!range) return;
     const buffer = terminal.buffer.active;
@@ -711,22 +1956,35 @@ export class SessionRuntime {
       if (endColumn) break;
       lastRow--;
     }
-    if (range.start.y > lastRow || (range.start.y === lastRow && range.start.x >= endColumn)) {
+    if (
+      range.start.y > lastRow ||
+      (range.start.y === lastRow && range.start.x >= endColumn)
+    ) {
       terminal.clearSelection();
-    } else if (range.end.y > lastRow || (range.end.y === lastRow && range.end.x > endColumn)) {
-      terminal.select(range.start.x, range.start.y, (lastRow - range.start.y) * terminal.cols + endColumn - range.start.x);
+    } else if (
+      range.end.y > lastRow ||
+      (range.end.y === lastRow && range.end.x > endColumn)
+    ) {
+      terminal.select(
+        range.start.x,
+        range.start.y,
+        (lastRow - range.start.y) * terminal.cols + endColumn - range.start.x,
+      );
     }
   };
 }
 
 /** Created once by the application. Only explicit actions change ownership. */
 export class SessionManager {
+  readonly history = new CommandHistoryStore();
   private readonly runtimes = new Map<string, SessionRuntime>();
   private readonly unsubscribers = new Map<string, () => void>();
   private readonly listeners = new Set<() => void>();
   private snapshots: readonly SessionSnapshot[] = [];
   private interfaceTheme: TerminalColorScheme;
   private resizing = false;
+  private defaultTransferPicker: TerminalTransferPicker = (operation) =>
+    operation();
 
   constructor(interfaceTheme: TerminalColorScheme = "dark") {
     this.interfaceTheme = interfaceTheme;
@@ -742,6 +2000,11 @@ export class SessionManager {
   get(sessionId: string): SessionRuntime | undefined {
     return this.runtimes.get(sessionId);
   }
+  setDefaultTransferPicker(picker: TerminalTransferPicker): void {
+    this.defaultTransferPicker = picker;
+    for (const runtime of this.runtimes.values())
+      runtime.setDefaultTransferPicker(picker);
+  }
 
   open(
     sessionId: string,
@@ -749,11 +2012,25 @@ export class SessionManager {
     commonKeyPath: string | null,
     settings: TerminalSettings = defaultTerminalSettings,
     defaultFontSize = settings.fontSize,
-    recovery?: { managedSession: ManagedSession; recordId: string; expectedConfigRevision?: string },
+    recovery?: {
+      managedSession: ManagedSession;
+      recordId: string;
+      expectedConfigRevision?: string;
+    },
   ): SessionRuntime {
     const existing = this.runtimes.get(sessionId);
     if (existing) return existing;
-    const runtime = new SessionRuntime(sessionId, host, commonKeyPath, settings, defaultFontSize, this.interfaceTheme, recovery);
+    const runtime = new SessionRuntime(
+      sessionId,
+      host,
+      commonKeyPath,
+      settings,
+      defaultFontSize,
+      this.interfaceTheme,
+      recovery,
+      this.history,
+    );
+    runtime.setDefaultTransferPicker(this.defaultTransferPicker);
     runtime.setResizing(this.resizing);
     this.runtimes.set(sessionId, runtime);
     this.unsubscribers.set(sessionId, runtime.subscribe(this.publish));
@@ -766,11 +2043,25 @@ export class SessionManager {
     host: Host,
     settings: TerminalSettings = defaultTerminalSettings,
     defaultFontSize = settings.fontSize,
-    recovery?: { managedSession: ManagedSession; recordId: string; expectedConfigRevision?: string },
+    recovery?: {
+      managedSession: ManagedSession;
+      recordId: string;
+      expectedConfigRevision?: string;
+    },
   ): SessionRuntime {
     const existing = this.runtimes.get(sessionId);
     if (existing) return existing;
-    const runtime = new SessionRuntime(sessionId, host, null, settings, defaultFontSize, this.interfaceTheme, recovery);
+    const runtime = new SessionRuntime(
+      sessionId,
+      host,
+      null,
+      settings,
+      defaultFontSize,
+      this.interfaceTheme,
+      recovery,
+      this.history,
+    );
+    runtime.setDefaultTransferPicker(this.defaultTransferPicker);
     runtime.setResizing(this.resizing);
     this.runtimes.set(sessionId, runtime);
     this.unsubscribers.set(sessionId, runtime.subscribe(this.publish));
@@ -779,12 +2070,14 @@ export class SessionManager {
   }
 
   applySettings(settings: TerminalSettings, preserveFontSize = false): void {
-    for (const runtime of this.runtimes.values()) runtime.applySettings(settings, preserveFontSize);
+    for (const runtime of this.runtimes.values())
+      runtime.applySettings(settings, preserveFontSize);
   }
 
   setInterfaceTheme(theme: TerminalColorScheme): void {
     this.interfaceTheme = theme;
-    for (const runtime of this.runtimes.values()) runtime.setInterfaceTheme(theme);
+    for (const runtime of this.runtimes.values())
+      runtime.setInterfaceTheme(theme);
   }
 
   setResizing(resizing: boolean): void {
@@ -820,12 +2113,15 @@ export class SessionManager {
     this.unsubscribers.clear();
     for (const runtime of this.runtimes.values()) runtime.dispose();
     this.runtimes.clear();
+    this.history.dispose();
     this.publish();
     this.listeners.clear();
   }
 
   private publish = (): void => {
-    this.snapshots = Array.from(this.runtimes.values(), (runtime) => runtime.getSnapshot());
+    this.snapshots = Array.from(this.runtimes.values(), (runtime) =>
+      runtime.getSnapshot(),
+    );
     for (const listener of this.listeners) listener();
   };
 }

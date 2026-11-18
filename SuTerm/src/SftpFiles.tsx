@@ -1,5 +1,5 @@
 import { NativeDialog as Dialog } from "./native-windows";
-import { useEffect, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { Badge, Button, Checkbox, Collapsible, Notice, Progress, SelectField, TextField } from "@mono-ui/core";
 import { invoke as invokeNative } from "@tauri-apps/api/core";
 import type { Host } from "./hosts";
@@ -15,6 +15,7 @@ import { sftpRecoveryOwnedHere, sftpTreeRecoveryOwnedHere } from "./sftp-history
 import { NativeSftpSurface } from "./NativeSftpSurface";
 import { SftpDirectoryTable } from "./SftpDirectoryTable";
 import { sftpBytes as bytes, sftpEntryKinds as kinds } from "./sftp-display";
+import { shellDirectoryBinding, validShellDirectory, type ShellDirectorySource } from "./shell-cwd";
 import { useSftpMaintenance } from "./SftpMaintenance";
 
 export type SftpFilesPort = Omit<Pick<SftpFilesManager, "getSnapshot" | "subscribe" | "start" | "disconnect" | "list" | "mutate" | "upload" | "download" | "pause" | "recover" | "uploadDirectories" | "downloadTree" | "recoverBatch" | "pauseBatch" | "cancelBatch" | "acknowledgeBatch" | "showBatchEntries" | "cancelTask" | "retry" | "saveAs">, "start"> & { start: (host: Host, commonKeyPath: string | null) => string | void } & Partial<Pick<SftpFilesManager, "maintenance" | "cancelMaintenance" | "maintenancePlans" | "maintenancePlanPage" | "forgetMaintenance" | "openEditor" | "rebindEditor" | "editorDocuments">>;
@@ -59,9 +60,10 @@ function status(connection?: SftpConnection): string {
   return sftpConnected(connection) ? "已连接" : "正在连接";
 }
 
-export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=false,onPresented=()=>{},onModalChange,presentation="dialog",invokePort=invokeNative,externalBusyJobs=[],interactionBlocked=false }: {
+export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=false,onPresented=()=>{},onModalChange,presentation="dialog",invokePort=invokeNative,externalBusyJobs=[],interactionBlocked=false,terminalDirectory }: {
   open: boolean; onOpenChange: (open: boolean) => void; hosts: readonly Host[]; manager: SftpFilesPort;
   request?:ToolRequest;blocked?:boolean;onPresented?:(request:ToolRequest,error?:string)=>void;onModalChange?:(open:boolean)=>void;
+  terminalDirectory?: ShellDirectorySource;
   presentation?: "dialog" | "window"; invokePort?: SftpInvoke; externalBusyJobs?: readonly string[]; interactionBlocked?: boolean;
 }) {
   const invoke = invokePort;
@@ -69,6 +71,8 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
   const connections = useSyncExternalStore(manager.subscribe, manager.getSnapshot);
   const [hostId, setHostId] = useState("");
   const [pathDraft, setPathDraft] = useState("");
+  const [followShell, setFollowShell] = useState<string | null>(null);
+  const lastFollowPath = useRef("");
   const [hidden, setHidden] = useState(false);
   const [treeRecoverable, setTreeRecoverable] = useState(true);
   const [sort, setSort] = useState("name-asc");
@@ -136,6 +140,24 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
   });
   const chosen = entries.filter(entry => selected.has(entry.name));
   const busyHere = !!connection && (busyJobs.has(connection.jobId) || externalBusyJobs.includes(connection.jobId));
+  const directorySourceKey = terminalDirectory ? shellDirectoryBinding(terminalDirectory) : "";
+  const canUseShellDirectory = !!terminalDirectory && validShellDirectory(terminalDirectory.cwd) && connected
+    && !hostChanged && connection?.host.id === terminalDirectory.hostId
+    && connection.job?.transportId === terminalDirectory.transportId && connection.job?.epoch === terminalDirectory.epoch;
+  useEffect(() => {
+    if (followShell && (followShell !== `${directorySourceKey}:${connection?.jobId}` || !canUseShellDirectory)) {
+      setFollowShell(null); lastFollowPath.current = "";
+    }
+  }, [followShell, directorySourceKey, connection?.jobId, canUseShellDirectory]);
+  useEffect(() => {
+    if (!followShell || !canUseShellDirectory || !terminalDirectory || !connection || connection.listing || busyHere || interactionBlocked || confirmation) return;
+    const requestKey = `${followShell}:${terminalDirectory.cwd}`;
+    if (lastFollowPath.current === requestKey) return;
+    lastFollowPath.current = requestKey;
+    if (connection.path === terminalDirectory.cwd) return;
+    try { manager.list(connection.jobId, terminalDirectory.cwd); }
+    catch (reason) { setFollowShell(null); fail(reason); }
+  }, [followShell, canUseShellDirectory, terminalDirectory?.cwd, connection?.listing, connection?.jobId, busyHere, interactionBlocked, confirmation]);
   const busyConfirmation = !!confirmation && (busyJobs.has(confirmation.jobId) || externalBusyJobs.includes(confirmation.jobId));
   const currentTasks = connection?.tasks ?? [];
   const working = currentTasks.filter(sftpTaskActive);
@@ -619,6 +641,13 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
         {(connection?.error || connection?.job?.error) && <Notice tone="danger">{connection.error || connection.job?.error}</Notice>}
         {connection?.job?.result && <Notice tone="warning">{connection.job.result.message}</Notice>}
         {!!connection?.notices.length && <section className="sftp-operation-history"><h3>远端操作结果 · {connection.notices.filter(value => value.uncertain).length} 项结果未确定（保留最近 128 项）</h3><div className="sftp-operation-notices ui-scroll-area" role="region" aria-label="远端操作结果" tabIndex={0}>{connection.notices.map((notice, index) => <Notice key={index} tone={notice.uncertain ? "warning" : notice.positive ? "positive" : "danger"}>{notice.uncertain ? "结果未确定：" : ""}{notice.message}</Notice>)}</div></section>}
+        {terminalDirectory && <div role="group" aria-label="Shell目录联动">
+          <Button variant="secondary" disabled={!canUseShellDirectory || connection?.listing || busyHere} onClick={() => { if (canUseShellDirectory && terminalDirectory) navigate(terminalDirectory.cwd); }}>前往当前终端目录</Button>
+          <Checkbox label="跟随当前终端目录，只读取目录" checked={!!followShell} disabled={!canUseShellDirectory} onCheckedChange={value => {
+            lastFollowPath.current = ""; setFollowShell(value === true && canUseShellDirectory ? `${directorySourceKey}:${connection!.jobId}` : null);
+          }} />
+          {canUseShellDirectory && <span>{displayRemote(terminalDirectory!.cwd)}</span>}
+        </div>}
         <form className="sftp-path-form" onSubmit={event => { event.preventDefault(); navigate(pathDraft); }}>
           <Button variant="secondary" disabled={!connected || connection?.listing || !connection?.path || connection.path === "/"} onClick={() => navigate(remoteParent(connection!.path))}>父目录</Button>
           <TextField label="远端路径" hideLabel placeholder="输入远端绝对路径" value={pathDraft} onChange={event => setPathDraft(event.target.value)} disabled={!connected} />

@@ -8,7 +8,7 @@ export interface ForwardAttempt {
   retryAt?: number; retryCount?: number;
   reconnectEnabled?: boolean;
 }
-interface Intent { rule: ForwardRule; host: Host; key: string | null; failures: number; due: number | null; configRevision?: string }
+interface Intent { rule: ForwardRule; host: Host; key: string | null; failures: number; due: number | null; configRevision?: string; securityContext?: string }
 export interface ForwardConfiguration {
   rules: readonly ForwardRule[]; hosts: readonly Host[]; commonKeyPath: string | null;
   hostMessage: (id: string) => string; enabled: boolean;
@@ -45,9 +45,10 @@ export class PortForwardManager {
         this.attempts.set(id, next);
         const intent = this.intents.get(id);
         if (!intent) continue;
+        intent.securityContext ??= job.securityContext;
         if (job.status === "running") intent.failures = 0;
         if (job.status === "finished" && attempt.job?.status !== "finished") {
-          const configurationChanged=[job.result?.message,job.error].some(message=>message?.includes("[SUTERM_CONFIG_CHANGED]"));
+          const configurationChanged=[job.result?.message,job.error].some(message=>message?.includes("[SUTERM_CONFIG_CHANGED]") || message?.includes("[SUTERM_SECURITY_CONTEXT_CHANGED]"));
           if (job.result?.reason === "cancelled" || !intent.rule.autoReconnect || configurationChanged) {
             this.intents.delete(id);
             if(configurationChanged)this.attempts.set(id,{...next,retryAt:undefined,error:"SSH 配置已改变，自动重连已停止。请重新检测并核实目标后手动启动。"});
@@ -133,11 +134,11 @@ export class PortForwardManager {
     try {
       const label=rule.kind === "local" ? `${rule.name} · 127.0.0.1:${rule.localPort}` : `${rule.name} · ${forwardRoute(rule)}`;
       this.tools.startForward(host, key, { id: jobId, label, forward: { kind, localPort, target, targetPort } as ForwardSpec,
-        expectedConfigRevision: (host.auth ?? "default") === "default" ? intent.configRevision : undefined });
+        expectedConfigRevision: (host.auth ?? "default") === "default" ? intent.configRevision : undefined, expectedSecurityContext: intent.securityContext });
     } catch (error) {
       const failed = { ...attempt, error: String(error) };
       this.attempts.set(id, failed);
-      if (rule.autoReconnect && !failed.error.includes("[SUTERM_CONFIG_CHANGED]")) this.retry(id, intent, failed);
+      if (rule.autoReconnect && !failed.error.includes("[SUTERM_CONFIG_CHANGED]") && !failed.error.includes("[SUTERM_SECURITY_CONTEXT_CHANGED]")) this.retry(id, intent, failed);
       else this.intents.delete(id);
     }
     this.publish();

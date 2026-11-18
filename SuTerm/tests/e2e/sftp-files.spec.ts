@@ -346,7 +346,11 @@ test("bounded snapshots accept 321 single-item pages and preserve opaque cursors
     state.cursorTokens = Array.from({ length: 320 }, (_, index) => 3_000_000 - index * 7919);
     state.operations[id] = Array.from({ length: 128 }, (_, index) => ({ requestId: `bounded-operation-${index}`, path: `/exact/bounded-operation-${index}`, outcome: index === 127 ? "uncertain" : "completed", message: "分页结果" }));
   }, id);
-  await ready(page, id); await directory(page, id, []);
+  await metadata(page, id, { type: "ready", path: "/home/remote", hardlink: true, posixRename: true });
+  const initialLists = (await sshCalls(page, "sftp_action")).filter(call => call.args.jobId === id && call.args.action.type === "list");
+  expect(initialLists).toHaveLength(1);
+  expect(initialLists[0].args.action).toMatchObject({ type: "list", path: "/home/remote", more: false });
+  await directory(page, id, []);
   await expect(dialog(page).getByRole("region", { name: "当前连接传输任务", exact: true }).getByRole("listitem")).toHaveCount(193);
   await expect(dialog(page)).toContainText("结果未确定：/exact/bounded-operation-127：分页结果");
   await expect(dialog(page)).not.toContainText("任务状态读取失败");

@@ -1,0 +1,826 @@
+use super::*;
+use std::{io::{Read, Write}, sync::mpsc, time::{Duration, Instant}};
+
+#[test]
+fn output_sources_preserve_stream_offsets_and_interleaved_local_tails() {
+    let mut sources = OutputSources::default();
+    sources.record("0\t6\t1", true).unwrap();
+    sources.record("6\t9\t1", true).unwrap();
+    assert_eq!(sources.spans.len(), 1);
+    assert!(sources.take(10).unwrap().is_none());
+    assert_eq!(sources.consumed, 0);
+    sources.record("9\t17\t0", true).unwrap();
+    sources.record("17\t23\t1", true).unwrap();
+    assert_eq!(sources.take(12).unwrap().unwrap(), [(9, "localCommand"), (3, "remote")]);
+    assert_eq!(sources.take(11).unwrap().unwrap(), [(5, "remote"), (6, "localCommand")]);
+    assert!(sources.spans.is_empty());
+    assert_eq!(sources.watermark, sources.consumed);
+    for invalid in ["0\t24\t0", "23\t23\t0", "23\t24\t2", "23\t24\t0\textra"] {
+        assert!(sources.record(invalid, true).is_err(), "{invalid}");
+        assert_eq!(sources.watermark, 23);
+    }
+}
+
+#[test]
+fn output_source_budgets_are_bounded_and_remote_tools_keep_no_queue() {
+    let mut sources = OutputSources::default();
+    assert!(sources.record("0\t4194305\t0", true).is_err());
+    assert_eq!(sources.watermark, 0);
+    for offset in 0..1024 {
+        sources.record(&format!("{offset}\t{}\t{}", offset + 1, offset % 2), true).unwrap();
+    }
+    assert!(sources.record("1024\t1025\t0", true).is_err());
+    assert_eq!(sources.watermark, 1024);
+    assert_eq!(sources.take(1024).unwrap().unwrap().len(), 1024);
+    assert!(sources.spans.is_empty());
+    let mut tools = OutputSources::default();
+    for offset in 0..2000u64 {
+        let start = offset * 16384;
+        tools.record(&format!("{start}\t{}\t0", start + 16384), false).unwrap();
+    }
+    assert!(tools.spans.is_empty());
+    assert_eq!(tools.watermark, 2000 * 16384);
+}
+
+#[test]
+fn output_source_failure_precedes_exit_and_normal_eof_keeps_pending_events() {
+    let exit = || BrokerEvent { op: 103, value: 0, text: "channel-closed".into() };
+    let mut failed = ChannelState {
+        output_source_error: Some("SSH 输出来源水位不连续".into()), closed: true,
+        events: VecDeque::from([exit()]), ..Default::default()
+    };
+    assert!(failed.next_event().unwrap_err().contains("水位不连续"));
+    assert!(failed.check_output_source().is_err());
+    assert_eq!(failed.events.len(), 1);
+    let mut sibling = ChannelState { events: VecDeque::from([exit()]), error: Some("transport closed".into()), closed: true, ..Default::default() };
+    assert!(sibling.check_output_source().is_ok());
+    assert_eq!(sibling.next_event().unwrap().unwrap().op, 103);
+    assert_eq!(sibling.next_event().unwrap_err(), "transport closed");
+}
+
+fn event(channel: &Arc<SharedChannel>, wanted: u32) -> BrokerEvent {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(event) = channel.event().unwrap() {
+            assert_ne!(event.op, 105, "channel request rejected: {}", event.text);
+            if event.op == wanted { return event; }
+        }
+        assert!(Instant::now() < deadline, "channel event {wanted} timed out");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+#[track_caller]
+fn read_bytes(file: &File, length: usize, channel: &Arc<SharedChannel>) -> Vec<u8> {
+    let mut reader = file.try_clone().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let mut bytes = vec![0; length];
+        let result = reader.read_exact(&mut bytes);
+        if let Err(error) = &result { eprintln!("raw read {length} failed with {error}, initial bytes {:?}", &bytes[..bytes.len().min(64)]); }
+        let result = result.map(|_| bytes);
+        let _ = sender.send(result);
+    });
+    let result = receiver.recv_timeout(Duration::from_secs(10));
+    if result.is_err() {
+        let state = channel.state.lock().unwrap();
+        eprintln!("raw timeout channel {}, output watermarks {:?}, events {:?}, source error {:?}", channel.consumer,
+            state.output_sources.each_ref().map(|source| source.watermark), state.events, state.output_source_error);
+        drop(state);
+        channel.close();
+    }
+    worker.join().unwrap();
+    result.expect("raw channel read timed out").unwrap()
+}
+
+#[test]
+#[ignore = "Requires the task-owned real Windows OpenSSH/sshd fixture and Python"]
+fn shared_native_output_sources_cover_local_lookalike_backpressure_and_tmux_header() {
+    let ready = std::env::var_os("SUTERM_SHARED_FIXTURE_READY").expect("SUTERM_SHARED_FIXTURE_READY");
+    let plan: serde_json::Value = serde_json::from_slice(&std::fs::read(ready).unwrap()).unwrap();
+    let run = std::path::PathBuf::from(plan["run"].as_str().unwrap()).join("output-source-regression");
+    std::fs::create_dir_all(&run).unwrap();
+    let script = run.join("local-command.py");
+    std::fs::write(&script, r#"import os, subprocess, sys, time
+if len(sys.argv) > 1:
+    time.sleep(2)
+    os.write(1, b'LOCAL_LATE_OUT')
+    os.write(2, b'LOCAL_LATE_ERR')
+else:
+    sys.stdout.buffer.write(b'\x1bP1000p%begin 1 1 1\nLOCAL_LOOKALIKE\x1b\\' + bytes(range(256)) * 4096 + b'LOCAL_PARENT_END')
+    sys.stdout.buffer.flush()
+    sys.stderr.buffer.write(bytes(reversed(range(256))) * 2048 + b'LOCAL_PARENT_ERR')
+    sys.stderr.buffer.flush()
+    subprocess.Popen([sys.executable, __file__, 'child'], stdin=sys.stdin, stdout=sys.stdout, stderr=sys.stderr, close_fds=False, creationflags=subprocess.CREATE_NO_WINDOW)
+"#).unwrap();
+    let config = run.join("config");
+    let identity = plan["identity"].as_str().unwrap().replace('\\', "/");
+    let local_command = format!("python.exe \"{}\"", script.to_string_lossy().replace('\\', "/"));
+    std::fs::write(&config, format!("Host output-source-regression\n HostName 127.0.0.1\n Port {}\n User {}\n IdentityFile \"{identity}\"\n IdentitiesOnly yes\n PermitLocalCommand yes\n LocalCommand {local_command}\n", plan["host"]["port"].as_u64().unwrap(), plan["host"]["user"].as_str().unwrap())).unwrap();
+    let mut host = plan["host"].clone();
+    host["id"] = "output-source-regression".into();
+    host["auth"] = "default".into();
+    host["keyPath"] = serde_json::Value::Null;
+    host["sshAlias"] = "output-source-regression".into();
+    let host: SshHost = serde_json::from_value(host).unwrap();
+    let files = crate::tool_jobs::ConnectionFiles {
+        config, known_hosts: Some(std::path::PathBuf::from(plan["environment"]["SUTERM_SSH_KNOWN_HOSTS"].as_str().unwrap())), fail_after_spawn: false,
+    };
+    let sibling = open(&host, None, None, Some(&files), "output-source-sibling", 2,
+        "python3 -u -c 'import os;exec(\"while True:\\n d=os.read(0,65536)\\n if not d:break\\n os.write(1,d)\")'", 2, 0, || false).unwrap();
+    event(&sibling.channel, 102);
+    let socket = format!("suterm-origin-{}", std::process::id());
+    let mut terminal = open(&host, None, None, Some(&files), "output-source-terminal", 1,
+        &format!("exec tmux -L {socket} -u -CC new-session -s origin 'sleep 30'"), 1, (80 << 16) | 24, || false).unwrap();
+    assert_eq!(terminal.channel.pid(), sibling.channel.pid());
+    event(&terminal.channel, 114);
+    thread::sleep(Duration::from_millis(500));
+    let started = Instant::now();
+    sibling.input.as_ref().unwrap().write_all(b"sibling-during-backpressure").unwrap();
+    assert_eq!(read_bytes(sibling.output.as_ref().unwrap(), 27, &sibling.channel), b"sibling-during-backpressure");
+    assert!(started.elapsed() < Duration::from_secs(2));
+    let (sender, receiver) = mpsc::channel();
+    let mut workers = Vec::new();
+    for (stream, file) in [terminal.output.take(), terminal.error.take()].into_iter().enumerate() {
+        let mut file = file.unwrap();
+        let channel = terminal.channel.clone();
+        let sender = sender.clone();
+        workers.push(thread::spawn(move || {
+            let result = (|| -> Result<(), String> {
+                let mut buffer = [0; 16384];
+                loop {
+                    let length = file.read(&mut buffer).map_err(|error| error.to_string())?;
+                    if length == 0 { return Ok(()); }
+                    let mut offset = 0;
+                    for (length, origin) in channel.output_sources(stream, length)? {
+                        sender.send((stream, origin, buffer[offset..offset + length].to_vec())).unwrap();
+                        offset += length;
+                    }
+                }
+            })();
+            result
+        }));
+    }
+    drop(sender);
+    event(&terminal.channel, 102);
+    let mut local = [Vec::new(), Vec::new()];
+    let mut remote = Vec::new();
+    let mut remote_before_late = false;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        assert!(Instant::now() < deadline, "local/remote source stream timed out");
+        let (stream, origin, bytes) = receiver.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|error| {
+            let state = terminal.channel.state.lock().unwrap();
+            panic!("source stream {error:?}, local lengths {:?}, local stderr {:?}, remote {:?}, watermarks {:?}, consumed {:?}, error {:?}",
+                local.each_ref().map(|bytes| bytes.len()), String::from_utf8_lossy(&local[1][..local[1].len().min(512)]),
+                String::from_utf8_lossy(&remote[..remote.len().min(512)]), state.output_sources.each_ref().map(|source| source.watermark),
+                state.output_sources.each_ref().map(|source| source.consumed), state.error);
+        });
+        if origin == "localCommand" {
+            local[stream].extend_from_slice(&bytes);
+            if stream == 0 && local[0].ends_with(b"LOCAL_LATE_OUT") { remote_before_late = !remote.is_empty(); }
+        } else {
+            assert_eq!(origin, "remote");
+            assert_eq!(stream, 0);
+            remote.extend_from_slice(&bytes);
+        }
+        if local[0].ends_with(b"LOCAL_LATE_OUT") && local[1].ends_with(b"LOCAL_LATE_ERR") && remote.windows(7).any(|part| part == b"%begin ") { break; }
+    }
+    assert!(remote.starts_with(b"\x1bP1000p"), "actual tmux initial DCS header must remain remote");
+    assert!(remote_before_late, "inherited LocalCommand tail must physically follow remote output");
+    let mut expected = b"\x1bP1000p%begin 1 1 1\nLOCAL_LOOKALIKE\x1b\\".to_vec();
+    expected.extend((0..=255).cycle().take(256 * 4096));
+    expected.extend_from_slice(b"LOCAL_PARENT_ENDLOCAL_LATE_OUT");
+    assert_eq!(local[0], expected);
+    let mut expected = (0..=255).rev().cycle().take(256 * 2048).collect::<Vec<u8>>();
+    expected.extend_from_slice(b"LOCAL_PARENT_ERRLOCAL_LATE_ERR");
+    assert_eq!(local[1], expected);
+    terminal.input.as_mut().unwrap().write_all(b"kill-server\n").unwrap();
+    event(&terminal.channel, 103);
+    for worker in workers { worker.join().unwrap().unwrap(); }
+    {
+        let state = terminal.channel.state.lock().unwrap();
+        for source in &state.output_sources { assert!(source.spans.is_empty()); assert_eq!(source.watermark, source.consumed); }
+    }
+    terminal.channel.close();
+    let cancelled = open(&host, None, None, Some(&files), "output-source-cancelled", 1,
+        "sleep 30", 1, (80 << 16) | 24, || false).unwrap();
+    event(&cancelled.channel, 114);
+    thread::sleep(Duration::from_millis(500));
+    cancelled.channel.transport.send(3, cancelled.channel.consumer, 0, 0, "").unwrap();
+    // Match SharedChannel::close while retaining the event registration to observe broker cleanup.
+    for pipe in [&cancelled.channel.data, &cancelled.channel.output, &cancelled.channel.error].into_iter().flatten() { pipe.close(); }
+    event(&cancelled.channel, 103);
+    cancelled.channel.close();
+    sibling.input.as_ref().unwrap().write_all(b"sibling-after-origin-eof").unwrap();
+    assert_eq!(read_bytes(sibling.output.as_ref().unwrap(), 24, &sibling.channel), b"sibling-after-origin-eof");
+    println!("trusted output sources preserved LocalCommand DCS lookalike, 1.5 MiB backpressure, late inherited stdout/stderr, actual tmux initial header, EOF, backpressured cancellation and sibling channel");
+}
+
+#[test]
+#[ignore = "Requires the task-owned real Windows OpenSSH/sshd fixture"]
+fn shared_native_local_only_input_preserves_nul_and_expires_before_remote_handoff() {
+    let ready = std::env::var_os("SUTERM_SHARED_FIXTURE_READY").expect("SUTERM_SHARED_FIXTURE_READY");
+    let plan: serde_json::Value = serde_json::from_slice(&std::fs::read(ready).unwrap()).unwrap();
+    let run = std::path::PathBuf::from(plan["run"].as_str().unwrap()).join("local-only-input-regression");
+    std::fs::create_dir_all(&run).unwrap();
+    let response = b"\x1b[12;34R\0\xff";
+    let legacy_input = b"RAW\0\xff";
+    let local_result = run.join("local-received.bin");
+    let script = run.join("local-command.py");
+    let source = format!(r#"import os, sys, time
+os.write(1, b'\x1b[6nLOCAL_QUERY')
+data = b''
+while len(data) < {length}:
+    data += sys.stdin.buffer.read({length} - len(data))
+open({result:?}, 'wb').write(data)
+os.write(1, b'LOCAL_RECEIVED' + data)
+legacy = b''
+while len(legacy) < {legacy_length}:
+    legacy += sys.stdin.buffer.read({legacy_length} - len(legacy))
+os.write(1, b'LOCAL_RAW_RECEIVED' + legacy)
+time.sleep(1)
+"#, length = response.len(), legacy_length = legacy_input.len(), result = local_result.to_string_lossy().replace('\\', "/"));
+    std::fs::write(&script, source).unwrap();
+    let identity = plan["identity"].as_str().unwrap().replace('\\', "/");
+    let config = run.join("config");
+    std::fs::write(&config, format!("Host local-only-input-regression\n HostName 127.0.0.1\n Port {}\n User {}\n IdentityFile \"{identity}\"\n IdentitiesOnly yes\n PermitLocalCommand yes\n LocalCommand python.exe \"{}\"\n", plan["host"]["port"].as_u64().unwrap(), plan["host"]["user"].as_str().unwrap(), script.to_string_lossy().replace('\\', "/"))).unwrap();
+    let mut host = plan["host"].clone();
+    host["id"] = "local-only-input-regression".into(); host["auth"] = "default".into();
+    host["keyPath"] = serde_json::Value::Null; host["sshAlias"] = "local-only-input-regression".into();
+    let host: SshHost = serde_json::from_value(host).unwrap();
+    let files = crate::tool_jobs::ConnectionFiles {
+        config, known_hosts: Some(std::path::PathBuf::from(plan["environment"]["SUTERM_SSH_KNOWN_HOSTS"].as_str().unwrap())), fail_after_spawn: false,
+    };
+    let mut sibling = open(&host, None, None, Some(&files), "local-only-sibling", 2,
+        "python3 -u -c 'import os;exec(\"while True:\\n d=os.read(0,65536)\\n if not d:break\\n os.write(1,d)\")'", 2, 0, || false).unwrap();
+    event(&sibling.channel, 102);
+    let gate = format!("{}/local-input-gate-{}", plan["linux"]["files"].as_str().unwrap(), std::process::id());
+    let normal = b"list-windows\n";
+    let remote = format!("python3 -u -c 'import os,tty,time;tty.setraw(0);exec(\"while not os.path.exists(\\\"{gate}\\\"):\\n time.sleep(.01)\");os.unlink(\"{gate}\");os.write(1,b\"REMOTE_FIRST\");data=b\"\";exec(\"while len(data)<{}:\\n data+=os.read(0,{}-len(data))\");os.write(1,b\"REMOTE_RECEIVED\"+data)'", normal.len(), normal.len());
+    let mut terminal = open(&host, None, None, Some(&files), "local-only-terminal", 1, &remote, 1, (80 << 16) | 24, || false).unwrap();
+    let mut diagnostics = terminal.error.take().unwrap();
+    let diagnostic_worker = thread::spawn(move || {
+        let mut bytes = [0; 4096];
+        while let Ok(length) = diagnostics.read(&mut bytes) {
+            if length == 0 { break; }
+            eprintln!("local-only native diagnostic: {}", String::from_utf8_lossy(&bytes[..length]));
+        }
+    });
+    event(&terminal.channel, 114);
+    assert_eq!(read_bytes(terminal.output.as_ref().unwrap(), 15, &terminal.channel), b"\x1b[6nLOCAL_QUERY");
+    terminal.channel.local_command_input(response).unwrap();
+    let mut expected_local = b"LOCAL_RECEIVED".to_vec(); expected_local.extend_from_slice(response);
+    assert_eq!(read_bytes(terminal.output.as_ref().unwrap(), expected_local.len(), &terminal.channel), expected_local);
+    assert_eq!(std::fs::read(local_result).unwrap(), response);
+    terminal.input.as_mut().unwrap().write_all(legacy_input).unwrap();
+    let mut expected_legacy = b"LOCAL_RAW_RECEIVED".to_vec(); expected_legacy.extend_from_slice(legacy_input);
+    assert_eq!(read_bytes(terminal.output.as_ref().unwrap(), expected_legacy.len(), &terminal.channel), expected_legacy);
+    let channel = terminal.channel.clone();
+    let pending = thread::spawn(move || {
+        let started = Instant::now();
+        channel.local_command_input(&vec![0; 8192]).unwrap();
+        started.elapsed()
+    });
+    thread::sleep(Duration::from_millis(100));
+    let started = Instant::now();
+    sibling.input.as_mut().unwrap().write_all(b"sibling-during-local-credit").unwrap();
+    assert_eq!(read_bytes(sibling.output.as_ref().unwrap(), 27, &sibling.channel), b"sibling-during-local-credit");
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(pending.join().unwrap() >= Duration::from_millis(500), "second local-only chunk must wait for exhausted credit and expire with the parent");
+    event(&terminal.channel, 112);
+    event(&terminal.channel, 102);
+    terminal.channel.local_command_input(b"\x1b[3;4R\0STALE_SILENT").unwrap();
+    let gate_channel = open(&host, None, None, Some(&files), "local-only-gate", 2, &format!("touch '{gate}'"), 2, 0, || false).unwrap();
+    event(&gate_channel.channel, 103);
+    assert_eq!(read_bytes(terminal.output.as_ref().unwrap(), 12, &terminal.channel), b"REMOTE_FIRST");
+    terminal.channel.local_command_input(b"\x1b_Gi=7;OK\x1b\\\0STALE_REMOTE_FIRST").unwrap();
+    terminal.input.as_mut().unwrap().write_all(normal).unwrap();
+    let mut expected_remote = b"REMOTE_RECEIVED".to_vec(); expected_remote.extend_from_slice(normal);
+    assert_eq!(read_bytes(terminal.output.as_ref().unwrap(), expected_remote.len(), &terminal.channel), expected_remote);
+    event(&terminal.channel, 103);
+    diagnostic_worker.join().unwrap();
+    sibling.input.as_mut().unwrap().write_all(b"sibling-after-local-expiry").unwrap();
+    assert_eq!(read_bytes(sibling.output.as_ref().unwrap(), 26, &sibling.channel), b"sibling-after-local-expiry");
+    println!("local-only CPR/NUL and legacy raw bytes reached the live LocalCommand, credited queued bytes expired with its parent, stale silent/remote-first replies never entered the exact remote first command and sibling channel remained responsive");
+}
+
+#[test]
+#[ignore = "Requires the task-owned real Windows OpenSSH/sshd fixture"]
+fn shared_native_fixture_preserves_raw_bytes_and_one_authentication() {
+    let ready = std::env::var_os("SUTERM_SHARED_FIXTURE_READY").expect("SUTERM_SHARED_FIXTURE_READY");
+    let plan: serde_json::Value = serde_json::from_slice(&std::fs::read(ready).unwrap()).unwrap();
+    let mut host = plan["host"].clone();
+    host["id"] = "shared-native-fixture".into();
+    let host: SshHost = serde_json::from_value(host).unwrap();
+    let run = std::path::PathBuf::from(plan["run"].as_str().unwrap());
+    let config = run.join("profile/.ssh/config");
+    let known_hosts = run.join("profile/.ssh/known_hosts");
+    let files = crate::tool_jobs::ConnectionFiles { config, known_hosts: Some(known_hosts), fail_after_spawn: false };
+    let auth_before = std::fs::read_to_string(run.join("sshd.log")).unwrap().matches("Accepted publickey").count();
+    let command = "python3 -u -c 'import tty,os;tty.setraw(0);os.write(1,bytes(range(256)));exec(\"while True:\\n d=os.read(0,65536)\\n if not d:break\\n os.write(1,d)\")'";
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let open_terminal = || open(&host, None, None, Some(&files), "native-terminal", 1, command, 1, (80 << 16) | 24, || Instant::now() > deadline).unwrap();
+    let mut first = open_terminal();
+    let mut second = open_terminal();
+    assert_eq!(first.channel.transport_id(), second.channel.transport_id());
+    assert_eq!(first.channel.pid(), second.channel.pid());
+    assert_ne!(first.channel.consumer, second.channel.consumer);
+    let expected: Vec<u8> = (0..=255).collect();
+    for terminal in [&mut first, &mut second] {
+        event(&terminal.channel, 102);
+        assert_eq!(read_bytes(terminal.output.as_ref().unwrap(), 256, &terminal.channel), expected);
+        terminal.input.as_mut().unwrap().write_all(&expected).unwrap();
+        assert_eq!(read_bytes(terminal.output.as_ref().unwrap(), 256, &terminal.channel), expected);
+    }
+    let mut sftp = open(&host, None, None, Some(&files), "native-sftp", 3, "sftp", 3, 0, || false).unwrap();
+    event(&sftp.channel, 102);
+    assert_eq!(sftp.channel.pid(), first.channel.pid());
+    sftp.input.as_mut().unwrap().write_all(&[0, 0, 0, 5, 1, 0, 0, 0, 3]).unwrap();
+    let length = read_bytes(sftp.output.as_ref().unwrap(), 4, &sftp.channel);
+    let length = u32::from_be_bytes(length.try_into().unwrap()) as usize;
+    assert!(length <= 65536);
+    let version = read_bytes(sftp.output.as_ref().unwrap(), length, &sftp.channel);
+    assert_eq!(&version[..5], &[2, 0, 0, 0, 3]);
+    let exec = open(&host, None, None, Some(&files), "native-exec", 2, "printf shared-exec; printf shared-stderr >&2; exit 37", 2, 0, || false).unwrap();
+    event(&exec.channel, 102);
+    assert_eq!(exec.channel.pid(), first.channel.pid());
+    assert_eq!(read_bytes(exec.output.as_ref().unwrap(), 11, &exec.channel), b"shared-exec");
+    assert_eq!(read_bytes(exec.error.as_ref().unwrap(), 13, &exec.channel), b"shared-stderr");
+    assert_eq!(event(&exec.channel, 104).value, 37);
+    first.channel.close();
+    second.input.as_mut().unwrap().write_all(b"after-close\0\xff").unwrap();
+    assert_eq!(read_bytes(second.output.as_ref().unwrap(), 13, &second.channel), b"after-close\0\xff");
+    let auth_after = std::fs::read_to_string(run.join("sshd.log")).unwrap().matches("Accepted publickey").count();
+    assert_eq!(auth_after - auth_before, 1);
+    let snapshot = second.channel.effective_config();
+    assert_eq!(snapshot.get("hostname").unwrap(), &[host.address.clone()]);
+    assert_eq!(snapshot.get("user").unwrap(), &[host.user.clone()]);
+
+    let trust_path = files.known_hosts.as_ref().unwrap();
+    let original_trust = std::fs::read(trust_path).unwrap();
+    let mut changed_trust = original_trust.clone();
+    changed_trust.extend_from_slice(b"\n# shared-native-generation-check\n");
+    std::fs::write(trust_path, changed_trust).unwrap();
+    let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = reservation.local_addr().unwrap().port();
+    drop(reservation);
+    let denied = open_checked(&host, None, None, Some(&files), "native-forward-generation", 5, "127.0.0.1\t22", 5, port as u32,
+        Some(&second.channel.security_context()), || false);
+    std::fs::write(trust_path, original_trust).unwrap();
+    assert!(matches!(denied, Err(ref message) if message.contains("[SUTERM_SECURITY_CONTEXT_CHANGED]")));
+    let unused = std::net::TcpListener::bind(("127.0.0.1", port)).expect("generation-rejected forward must never bind its listener");
+    drop(unused);
+    second.input.as_mut().unwrap().write_all(b"old-lease-still-alive").unwrap();
+    assert_eq!(read_bytes(second.output.as_ref().unwrap(), 21, &second.channel), b"old-lease-still-alive");
+    println!("shared raw Windows fixture passed with one authentication, two PTYs, SFTP v3, exec exit 37 and independent close");
+}
+
+#[test]
+#[ignore = "Requires the task-owned fixture and SUTERM_NATIVE_HELPER executable"]
+fn shared_native_auth_cancel_is_per_consumer_and_ends_user_cancelled_transport() {
+    let ready = std::env::var_os("SUTERM_SHARED_FIXTURE_READY").expect("SUTERM_SHARED_FIXTURE_READY");
+    let plan: serde_json::Value = serde_json::from_slice(&std::fs::read(ready).unwrap()).unwrap();
+    assert!(std::env::var_os("SUTERM_NATIVE_HELPER").is_some(), "SUTERM_NATIVE_HELPER must be the app executable with ASKPASS entry");
+    let mut host = plan["host"].clone();
+    host["id"] = "shared-native-password".into();
+    host["auth"] = "default".into();
+    host["keyPath"] = serde_json::Value::Null;
+    let host: SshHost = serde_json::from_value(host).unwrap();
+    let run = std::path::PathBuf::from(plan["run"].as_str().unwrap());
+    let directory = tempfile::Builder::new().prefix("suterm-auth-test-").tempdir().unwrap();
+    let config = directory.path().join("ssh_config");
+    std::fs::write(&config, "Host *\n  PreferredAuthentications password\n  PubkeyAuthentication no\n  PasswordAuthentication yes\n").unwrap();
+    let known = run.join("profile/.ssh/known_hosts");
+    let spawn = |label: &'static str| {
+        let host = host.clone(); let config = config.clone(); let known = known.clone();
+        thread::spawn(move || {
+            let files = crate::tool_jobs::ConnectionFiles { config, known_hosts: Some(known), fail_after_spawn: false };
+            let deadline = Instant::now() + Duration::from_secs(20);
+            open(&host, None, None, Some(&files), label, 2, "sleep 60", 2, 0, || Instant::now() > deadline)
+        })
+    };
+    let first = spawn("auth-first");
+    let second = spawn("auth-second");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let prompt = loop {
+        if let Some(prompt) = auth_state().into_iter().find(|prompt| prompt.consumer_labels.values().any(|label| label == "auth-first") && prompt.waiting_consumers.len() == 2) { break prompt; }
+        assert!(Instant::now() < deadline, "shared password prompt did not include both consumers");
+        thread::sleep(Duration::from_millis(20));
+    };
+    let first_id = prompt.consumer_labels.iter().find(|(_, label)| *label == "auth-first").unwrap().0.clone();
+    auth_cancel_consumer(&prompt.transport_id, &first_id);
+    let cancelled = first.join().unwrap();
+    assert!(matches!(cancelled, Err(ref message) if message.contains("[SUTERM_CONSUMER_CANCELLED]")));
+    let remaining = auth_state().into_iter().find(|item| item.transport_id == prompt.transport_id).unwrap();
+    assert_eq!(remaining.waiting_consumers.len(), 1);
+    auth_respond(&prompt.transport_id, &prompt.prompt_id, plan["linux"]["password"].as_str().unwrap().into()).unwrap();
+    let opened = second.join().unwrap().unwrap();
+    event(&opened.channel, 102);
+    let transport_id = opened.channel.transport_id().to_owned();
+    auth_cancel(&transport_id);
+    assert!(opened.channel.event().unwrap_err().contains("[SUTERM_CONSUMER_CANCELLED]"));
+    drop(opened);
+    thread::sleep(Duration::from_millis(1200));
+    assert!(auth_state().iter().all(|prompt| prompt.transport_id != transport_id));
+    assert!(transport_state().iter().all(|state| state.transport_id != transport_id || state.state == "closed"));
+    println!("shared authentication cancelled one waiter independently and user cancellation ended the transport without a new prompt");
+}
+
+#[test]
+#[ignore = "Requires the task-owned real Windows OpenSSH/sshd fixture"]
+fn shared_native_proxyjump_sources_gate_reuse_and_channel_open() {
+    let ready = std::env::var_os("SUTERM_SHARED_FIXTURE_READY").expect("SUTERM_SHARED_FIXTURE_READY");
+    let plan: serde_json::Value = serde_json::from_slice(&std::fs::read(ready).unwrap()).unwrap();
+    let run = std::path::PathBuf::from(plan["run"].as_str().unwrap());
+    let fixture_key = std::path::PathBuf::from(plan["identity"].as_str().unwrap());
+    let mut original_trust = std::fs::read(run.join("profile/.ssh/known_hosts")).unwrap();
+    let host_key = String::from_utf8(original_trust.clone()).unwrap().lines().next().unwrap()
+        .split_once(' ').unwrap().1.to_owned();
+    original_trust.extend_from_slice(format!("127.0.0.1 {host_key}\n").as_bytes());
+    let account = std::process::Command::new("whoami.exe").output().unwrap();
+    assert!(account.status.success());
+    let account = String::from_utf8(account.stdout).unwrap();
+    for hops in [1, 2] {
+        let directory = tempfile::Builder::new().prefix("suterm-proxy-sources-").tempdir().unwrap();
+        let config = directory.path().join("config");
+        let root_marker = directory.path().join("root-match");
+        let jump_marker = directory.path().join("jump-match");
+        let mut config_text = format!(
+            "Match originalhost source-target exec \"cmd.exe /c if exist {} (exit /b 0) else (exit /b 1)\"\n  HostName localhost\nMatch originalhost source-jump-1 exec \"cmd.exe /c if exist {} (exit /b 0) else (exit /b 1)\"\n  HostName localhost\n",
+            root_marker.display().to_string().replace('\\', "/"), jump_marker.display().to_string().replace('\\', "/"),
+        );
+        let mut keys = Vec::new();
+        let mut trusts = Vec::new();
+        for index in 0..=hops {
+            let alias = if index == 0 { "source-target".into() } else { format!("source-jump-{index}") };
+            let key = directory.path().join(format!("identity-{index}"));
+            let trust = directory.path().join(format!("known-hosts-{index}"));
+            std::fs::copy(&fixture_key, &key).unwrap();
+            let permissions = std::process::Command::new("icacls.exe").arg(&key)
+                .args(["/inheritance:r", "/grant:r"]).arg(format!("{}:(F)", account.trim())).output().unwrap();
+            assert!(permissions.status.success(), "{}", String::from_utf8_lossy(&permissions.stderr));
+            std::fs::write(&trust, &original_trust).unwrap();
+            config_text.push_str(&format!(
+                "Host {alias}\n  HostName {}\n  AddressFamily inet\n  HostKeyAlias 127.0.0.1\n  Port {}\n  User {}\n  IdentitiesOnly yes\n  BatchMode yes\n  StrictHostKeyChecking yes\n  IdentityFile \"{}\"\n  UserKnownHostsFile \"{}\"\n  GlobalKnownHostsFile NUL\n",
+                plan["host"]["address"].as_str().unwrap(), plan["host"]["port"],
+                plan["host"]["user"].as_str().unwrap(), key.display().to_string().replace('\\', "/"),
+                trust.display().to_string().replace('\\', "/"),
+            ));
+            if index == 0 {
+                let route: Vec<_> = (1..=hops).map(|hop| format!("source-jump-{hop}")).collect();
+                config_text.push_str(&format!("  ProxyJump {}\n", route.join(",")));
+            }
+            keys.push(key);
+            trusts.push(trust);
+        }
+        std::fs::write(&config, config_text).unwrap();
+        let files = crate::tool_jobs::ConnectionFiles { config, known_hosts: None, fail_after_spawn: false };
+        let mut host = plan["host"].clone();
+        host["id"] = format!("shared-source-{hops}").into();
+        host["auth"] = "default".into();
+        host["keyPath"] = serde_json::Value::Null;
+        host["sshAlias"] = "source-target".into();
+        let host: SshHost = serde_json::from_value(host).unwrap();
+        let auth_before = std::fs::read_to_string(run.join("sshd.log")).unwrap().matches("Accepted publickey").count();
+        let open_echo = || {
+            let deadline = Instant::now() + Duration::from_secs(25);
+            open(&host, None, None, Some(&files), "proxy-source-echo", 2, "cat", 2, 0, || Instant::now() > deadline).unwrap()
+        };
+        let mut first = open_echo();
+        event(&first.channel, 102);
+        {
+            let state = first.channel.transport.source_state.lock().unwrap();
+            assert_eq!(state.expected.len(), hops);
+            assert_eq!(state.sealed.len(), hops);
+            assert!(state.expected.is_subset(&state.sealed));
+            let sources = first.channel.transport.security_sources.lock().unwrap();
+            for path in keys.iter().chain(&trusts) {
+                assert!(sources.iter().any(|source| source.path == *path), "missing {}", path.display());
+            }
+        }
+        let context = first.channel.security_context();
+        assert_eq!(first.channel.transport.proxy_configs.lock().unwrap().len(), hops);
+        let original_hostname = first.channel.transport.effective_config.lock().unwrap()
+            .insert("hostname".into(), vec!["different-effective-target.invalid".into()]);
+        assert_ne!(context, first.channel.security_context(), "effective target must bind the recovery context");
+        first.channel.transport.effective_config.lock().unwrap().insert("hostname".into(), original_hostname.unwrap());
+        assert_eq!(context, first.channel.security_context());
+        let original_proxy = first.channel.transport.proxy_configs.lock().unwrap()[0].clone();
+        first.channel.transport.proxy_configs.lock().unwrap()[0].push_str("hostname different-jump.invalid\n");
+        assert_ne!(context, first.channel.security_context(), "effective jump target must bind the recovery context");
+        first.channel.transport.proxy_configs.lock().unwrap()[0] = original_proxy;
+        assert_eq!(context, first.channel.security_context());
+        let mut changed_key = std::fs::read(&keys[hops]).unwrap();
+        changed_key.extend_from_slice(b"\n");
+        std::fs::write(&keys[hops], changed_key).unwrap();
+        let second = open_echo();
+        event(&second.channel, 102);
+        assert_ne!(first.channel.pid(), second.channel.pid());
+        assert_ne!(context, second.channel.security_context());
+        let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = reservation.local_addr().unwrap().port();
+        drop(reservation);
+        let deadline = Instant::now() + Duration::from_secs(25);
+        let denied = open_checked(&host, None, None, Some(&files), "proxy-source-old-intent", 5,
+            "127.0.0.1\t22", 5, port as u32, Some(&context), || Instant::now() > deadline);
+        assert!(matches!(denied, Err(ref error) if error.contains("[SUTERM_SECURITY_CONTEXT_CHANGED]")));
+        drop(std::net::TcpListener::bind(("127.0.0.1", port)).expect("stale security context must reject before forwarding bind"));
+        let mut changed_trust = original_trust.clone();
+        changed_trust.extend_from_slice(b"\n# proxy-source-generation\n");
+        std::fs::write(&trusts[hops], changed_trust).unwrap();
+        let third = open_echo();
+        event(&third.channel, 102);
+        assert_ne!(second.channel.pid(), third.channel.pid());
+        assert_ne!(second.channel.security_context(), third.channel.security_context());
+        first.input.as_mut().unwrap().write_all(b"original-transport-alive\n").unwrap();
+        assert_eq!(read_bytes(first.output.as_ref().unwrap(), 25, &first.channel), b"original-transport-alive\n");
+        let identical = spawn_transport(&host, None, &ConnectionSources::resolve(Some(&files))).unwrap();
+        let _identical_cleanup = TransportStartup(Some(identical.clone()));
+        let deadline = Instant::now() + Duration::from_secs(25);
+        while !identical.authenticated.load(Ordering::Acquire) {
+            assert!(identical.alive.load(Ordering::Acquire), "{}", identical.failure());
+            assert!(Instant::now() < deadline, "identical generation authentication timed out");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(third.channel.security_context(), identical.security_context(), "equivalent generations must survive new process IDs");
+        for marker in [&root_marker, &jump_marker] {
+            std::fs::write(marker, b"enabled").unwrap();
+            let dynamic = spawn_transport(&host, None, &ConnectionSources::resolve(Some(&files))).unwrap();
+            let _dynamic_cleanup = TransportStartup(Some(dynamic.clone()));
+            let deadline = Instant::now() + Duration::from_secs(25);
+            while !dynamic.authenticated.load(Ordering::Acquire) {
+                assert!(dynamic.alive.load(Ordering::Acquire), "{}", dynamic.failure());
+                assert!(Instant::now() < deadline, "dynamic Match authentication timed out");
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert_ne!(third.channel.security_context(), dynamic.security_context(), "dynamic root or jump Match result must change the context while config bytes stay identical");
+            if marker == &root_marker {
+                assert_eq!(dynamic.effective_config.lock().unwrap().get("hostname").unwrap(), &["localhost"]);
+            } else {
+                assert!(dynamic.proxy_configs.lock().unwrap().iter().any(|snapshot| snapshot.lines().any(|line| line == "hostname localhost")));
+            }
+            std::fs::remove_file(marker).unwrap();
+        }
+        new_generation(host.id.as_deref().unwrap()).unwrap();
+        let mut new_generation_terminal = open_echo();
+        event(&new_generation_terminal.channel, 102);
+        assert_ne!(new_generation_terminal.channel.pid(), third.channel.pid());
+        let future_tool = open(&host, None, None, Some(&files), "new-generation-future-tool", 2, "printf new-generation", 2, 0, || false).unwrap();
+        event(&future_tool.channel, 102);
+        assert_eq!(future_tool.channel.pid(), new_generation_terminal.channel.pid());
+        assert_eq!(read_bytes(future_tool.output.as_ref().unwrap(), 14, &future_tool.channel), b"new-generation");
+        first.input.as_mut().unwrap().write_all(b"old-generation-still-alive\n").unwrap();
+        assert_eq!(read_bytes(first.output.as_ref().unwrap(), 27, &first.channel), b"old-generation-still-alive\n");
+        new_generation_terminal.input.as_mut().unwrap().write_all(b"new-generation-alive\n").unwrap();
+        assert_eq!(read_bytes(new_generation_terminal.output.as_ref().unwrap(), 21, &new_generation_terminal.channel), b"new-generation-alive\n");
+        let auth_after = std::fs::read_to_string(run.join("sshd.log")).unwrap().matches("Accepted publickey").count();
+        assert_eq!(auth_after - auth_before, 7 * (hops + 1));
+        println!("{hops}-hop ProxyJump collected every source and changed transport for jump identity/trust generations");
+    }
+}
+
+fn matrix_plan() -> serde_json::Value {
+    let path = std::env::var_os("SUTERM_SHARED_MATRIX_READY").expect("SUTERM_SHARED_MATRIX_READY");
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+#[test]
+#[ignore = "Requires the task-owned real sshd and process-environment override isolation"]
+fn shared_native_environment_paths_share_without_real_home_sources() {
+    struct RestoreEnvironment(Vec<(&'static str, Option<std::ffi::OsString>)>);
+    impl Drop for RestoreEnvironment {
+        fn drop(&mut self) {
+            for (name, value) in &self.0 {
+                match value { Some(value) => std::env::set_var(name, value), None => std::env::remove_var(name) }
+            }
+        }
+    }
+    let ready = std::env::var_os("SUTERM_SHARED_FIXTURE_READY").expect("SUTERM_SHARED_FIXTURE_READY");
+    let plan: serde_json::Value = serde_json::from_slice(&std::fs::read(ready).unwrap()).unwrap();
+    let run = std::path::PathBuf::from(plan["run"].as_str().unwrap());
+    let directory = tempfile::Builder::new().prefix("suterm-env-sources-").tempdir().unwrap();
+    let config = directory.path().join("config");
+    let known = directory.path().join("known_hosts");
+    std::fs::copy(run.join("profile/.ssh/known_hosts"), &known).unwrap();
+    std::fs::write(&config, format!(
+        "Host *\n  IdentityFile \"{}\"\n  IdentityAgent none\n  IdentitiesOnly yes\n  BatchMode yes\n  UserKnownHostsFile deliberate-unused-known-hosts\n",
+        plan["identity"].as_str().unwrap().replace('\\', "/"),
+    )).unwrap();
+    let _restore = RestoreEnvironment(["SUTERM_SSH_CONFIG", "SUTERM_SSH_KNOWN_HOSTS"].into_iter()
+        .map(|name| (name, std::env::var_os(name))).collect());
+    std::env::set_var("SUTERM_SSH_CONFIG", &config);
+    std::env::set_var("SUTERM_SSH_KNOWN_HOSTS", &known);
+    let explicit = crate::tool_jobs::ConnectionFiles { config: directory.path().join("explicit-priority"), known_hosts: None, fail_after_spawn: false };
+    let resolved = ConnectionSources::resolve(Some(&explicit));
+    assert_eq!(resolved.config, Some(explicit.config.clone()));
+    assert_eq!(resolved.known_hosts, None);
+    let mut host = plan["host"].clone();
+    host["id"] = "shared-native-environment-paths".into();
+    host["auth"] = "default".into();
+    host["keyPath"] = serde_json::Value::Null;
+    let host: SshHost = serde_json::from_value(host).unwrap();
+    let before = std::fs::read_to_string(run.join("sshd.log")).unwrap().matches("Accepted publickey").count();
+    let deadline = Instant::now() + Duration::from_secs(25);
+    let command = "python3 -u -c 'import tty,os;tty.setraw(0);os.write(1,bytes(range(256)));exec(\"while True:\\n d=os.read(0,65536)\\n if not d:break\\n os.write(1,d)\")'";
+    let mut first = open(&host, None, None, None, "environment-terminal-1", 1, command, 1, (80 << 16) | 24, || Instant::now() > deadline).unwrap();
+    let second = open(&host, None, None, None, "environment-terminal-2", 1, command, 1, (80 << 16) | 24, || Instant::now() > deadline).unwrap();
+    for terminal in [&first, &second] {
+        event(&terminal.channel, 102);
+        assert_eq!(read_bytes(terminal.output.as_ref().unwrap(), 256, &terminal.channel), (0..=255).collect::<Vec<u8>>());
+    }
+    let tool = open(&host, None, None, None, "environment-tool", 2, "printf environment-tool", 2, 0, || Instant::now() > deadline).unwrap();
+    event(&tool.channel, 102);
+    assert_eq!(read_bytes(tool.output.as_ref().unwrap(), 16, &tool.channel), b"environment-tool");
+    assert_eq!(first.channel.pid(), second.channel.pid());
+    assert_eq!(first.channel.pid(), tool.channel.pid());
+    let sources = first.channel.transport.security_sources.lock().unwrap();
+    assert!(sources.iter().any(|source| source.path == config && source.config));
+    assert!(sources.iter().any(|source| source.path == known && !source.config));
+    for source in sources.iter() {
+        assert!(source.path.starts_with(directory.path()) || source.path.starts_with(&run) || source.path == std::path::Path::new("NUL"),
+            "unexpected source outside the explicitly isolated paths: {}", source.path.display());
+    }
+    drop(sources);
+    first.input.as_mut().unwrap().write_all(b"isolated-source-alive\n").unwrap();
+    assert_eq!(read_bytes(first.output.as_ref().unwrap(), 22, &first.channel), b"isolated-source-alive\n");
+    let after = std::fs::read_to_string(run.join("sshd.log")).unwrap().matches("Accepted publickey").count();
+    assert_eq!(after - before, 1);
+    let mut dedicated_host = plan["host"].clone();
+    dedicated_host["id"] = "shared-native-environment-dedicated".into();
+    let dedicated_host: SshHost = serde_json::from_value(dedicated_host).unwrap();
+    let dedicated = open(&dedicated_host, None, None, None, "environment-dedicated", 2, "printf dedicated", 2, 0, || Instant::now() > deadline).unwrap();
+    event(&dedicated.channel, 102);
+    assert_eq!(read_bytes(dedicated.output.as_ref().unwrap(), 9, &dedicated.channel), b"dedicated");
+    let dedicated_sources = dedicated.channel.transport.security_sources.lock().unwrap();
+    assert!(!dedicated_sources.iter().any(|source| source.path == config), "dedicated identity must retain -F none configuration isolation");
+    assert!(dedicated_sources.iter().any(|source| source.path == known));
+    println!("normal shared open used process-only config/trust overrides for two PTYs and tool exec with one authentication, source reports stayed inside fixture paths, and dedicated -F none isolation was preserved");
+}
+
+fn matrix_files(case: &serde_json::Value) -> crate::tool_jobs::ConnectionFiles {
+    crate::tool_jobs::ConnectionFiles {
+        config: case["config"].as_str().unwrap().into(),
+        known_hosts: Some(case["knownHosts"].as_str().unwrap().into()),
+        fail_after_spawn: false,
+    }
+}
+
+#[test]
+#[ignore = "Requires isolated shared-matrix.py sshd variants"]
+fn shared_matrix_two_factor_and_host_certificate() {
+    let plan = matrix_plan();
+    let base: serde_json::Value = serde_json::from_slice(&std::fs::read(plan["base"].as_str().unwrap()).unwrap()).unwrap();
+    let case = &plan["cases"]["mfa"];
+    let host: SshHost = serde_json::from_value(case["host"].clone()).unwrap();
+    let files = matrix_files(case);
+    let worker = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(25);
+        open(&host, None, None, Some(&files), "matrix-mfa", 2, "cat", 2, 0, || Instant::now() > deadline).unwrap()
+    });
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let prompt = loop {
+        if let Some(prompt) = auth_state().into_iter().find(|p| p.consumer_labels.values().any(|label| label == "matrix-mfa")) { break prompt; }
+        assert!(Instant::now() < deadline, "two-factor password prompt timed out");
+        thread::sleep(Duration::from_millis(20));
+    };
+    auth_respond(&prompt.transport_id, &prompt.prompt_id, base["linux"]["password"].as_str().unwrap().into()).unwrap();
+    let mut mfa = worker.join().unwrap();
+    event(&mfa.channel, 102);
+    mfa.input.as_mut().unwrap().write_all(b"two-factor-ok\n").unwrap();
+    assert_eq!(read_bytes(mfa.output.as_ref().unwrap(), 14, &mfa.channel), b"two-factor-ok\n");
+    let case = &plan["cases"]["certificate"];
+    let host: SshHost = serde_json::from_value(case["host"].clone()).unwrap();
+    let files = matrix_files(case);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut certificate = open(&host, None, None, Some(&files), "matrix-host-certificate", 2, "cat", 2, 0, || Instant::now() > deadline).unwrap();
+    event(&certificate.channel, 102);
+    certificate.input.as_mut().unwrap().write_all(b"certificate-ok\n").unwrap();
+    assert_eq!(read_bytes(certificate.output.as_ref().unwrap(), 15, &certificate.channel), b"certificate-ok\n");
+    assert_eq!(certificate.channel.effective_config().get("hostkeyalgorithms").unwrap(), &["ssh-ed25519-cert-v01@openssh.com"]);
+    println!("real sshd publickey/password two-factor authentication and CA host-certificate trust succeeded");
+}
+
+#[test]
+#[ignore = "Requires isolated shared-matrix.py sshd variants"]
+fn shared_matrix_channel_refusals_preserve_siblings() {
+    let plan = matrix_plan();
+    for name in ["maxsessions", "subsystem"] {
+        let case = &plan["cases"][name];
+        let host: SshHost = serde_json::from_value(case["host"].clone()).unwrap();
+        let files = matrix_files(case);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut first = open(&host, None, None, Some(&files), "matrix-refusal-sibling", 2, "cat", 2, 0, || Instant::now() > deadline).unwrap();
+        event(&first.channel, 102);
+        let (kind, command) = if name == "subsystem" { (3, "sftp") } else { (2, "cat") };
+        let refused = open(&host, None, None, Some(&files), "matrix-refused", kind, command, kind, 0, || Instant::now() > deadline).unwrap();
+        assert_eq!(refused.channel.pid(), first.channel.pid());
+        loop {
+            if let Some(report) = refused.channel.event().unwrap() {
+                assert_ne!(report.op, 102, "refused channel must never become ready");
+                if report.op == 105 { break; }
+            }
+            assert!(Instant::now() < deadline, "server refusal report timed out");
+            thread::sleep(Duration::from_millis(10));
+        }
+        first.input.as_mut().unwrap().write_all(b"sibling-alive\n").unwrap();
+        assert_eq!(read_bytes(first.output.as_ref().unwrap(), 14, &first.channel), b"sibling-alive\n");
+        let pid = first.channel.pid();
+        first.channel.close();
+        thread::sleep(Duration::from_millis(100));
+        let retry = open(&host, None, None, Some(&files), "matrix-after-refusal", 2, "printf retry-ok", 2, 0, || Instant::now() > deadline).unwrap();
+        event(&retry.channel, 102);
+        assert_eq!(retry.channel.pid(), pid);
+        assert_eq!(read_bytes(retry.output.as_ref().unwrap(), 8, &retry.channel), b"retry-ok");
+        println!("{name} refusal stayed on its channel, sibling continued, and a later channel reused the transport");
+    }
+}
+
+#[test]
+#[ignore = "Requires isolated shared-matrix.py agent and X11 endpoints"]
+fn shared_matrix_agent_and_x11_data_channels() {
+    let plan = matrix_plan();
+    let case = &plan["cases"]["features"];
+    let host: SshHost = serde_json::from_value(case["host"].clone()).unwrap();
+    let files = matrix_files(case);
+    let deadline = Instant::now() + Duration::from_secs(25);
+    let mut terminal = open(&host, None, None, Some(&files), "matrix-agent-x11", 1, case["command"].as_str().unwrap(), 1,
+        (80 << 16) | 24, || Instant::now() > deadline).unwrap();
+    event(&terminal.channel, 102);
+    let expected = case["expected"].as_str().unwrap().as_bytes();
+    let output = terminal.output.as_ref().unwrap().try_clone().unwrap();
+    let marker = b"MATRIX-FEATURE-BEGIN\n";
+    let mut prefix = Vec::new();
+    while !prefix.ends_with(marker) {
+        assert!(prefix.len() < 8192, "terminal preamble exceeded fixture budget");
+        prefix.extend(read_bytes(&output, 1, &terminal.channel));
+    }
+    assert_eq!(read_bytes(terminal.output.as_ref().unwrap(), expected.len(), &terminal.channel), expected);
+    let tool = open(&host, None, None, Some(&files), "matrix-feature-tool", 2, "printf tool-independent", 2, 0, || Instant::now() > deadline).unwrap();
+    event(&tool.channel, 102);
+    assert_eq!(tool.channel.pid(), terminal.channel.pid());
+    assert_eq!(read_bytes(tool.output.as_ref().unwrap(), 16, &tool.channel), b"tool-independent");
+    terminal.input.as_mut().unwrap().write_all(b"feature-terminal-alive\n").unwrap();
+    assert_eq!(read_bytes(terminal.output.as_ref().unwrap(), 23, &terminal.channel), b"feature-terminal-alive\n");
+    println!("real sshd Agent identities and authenticated X11 setup traversed independent forwarded channels beside tool exec");
+}
+
+#[test]
+#[ignore = "Requires isolated shared-matrix.py controllable TCP proxy"]
+fn shared_matrix_network_pause_reset_restart_and_master_cleanup() {
+    let plan = matrix_plan();
+    let case = &plan["cases"]["network"];
+    let host: SshHost = serde_json::from_value(case["host"].clone()).unwrap();
+    let files = matrix_files(case);
+    let control = |action: &str| {
+        let mut stream = std::net::TcpStream::connect(plan["proxyControl"].as_str().unwrap()).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+        stream.write_all(format!("{action}\n").as_bytes()).unwrap();
+        let mut response = [0; 3]; stream.read_exact(&mut response).unwrap();
+        assert_eq!(&response, b"ok\n");
+    };
+    let open_echo = |expected| {
+        let deadline = Instant::now() + Duration::from_secs(25);
+        open_checked(&host, None, None, Some(&files), "matrix-network", 2, "cat", 2, 0, expected, || Instant::now() > deadline).unwrap()
+    };
+    let mut first = open_echo(None);
+    event(&first.channel, 102);
+    let pid = first.channel.pid();
+    let context = first.channel.security_context();
+    control("pause");
+    thread::sleep(Duration::from_secs(32));
+    assert!(first.channel.transport.alive.load(Ordering::Acquire));
+    assert_eq!(first.channel.pid(), pid);
+    assert!(first.channel.transport.suspect_since.lock().unwrap().is_some(), "missed real keepalive should enter suspect grace");
+    control("resume");
+    first.input.as_mut().unwrap().write_all(b"same-transport-resumed\n").unwrap();
+    assert_eq!(read_bytes(first.output.as_ref().unwrap(), 23, &first.channel), b"same-transport-resumed\n");
+    control("cut");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while first.channel.transport.alive.load(Ordering::Acquire) {
+        assert!(Instant::now() < deadline, "hard reset did not invalidate old epoch");
+        thread::sleep(Duration::from_millis(20));
+    }
+    first.channel.transport.wait_for_cleanup();
+    let mut second = open_echo(Some(&context));
+    event(&second.channel, 102);
+    assert_ne!(second.channel.pid(), pid);
+    assert_ne!(first.channel.epoch(), second.channel.epoch());
+    second.input.as_mut().unwrap().write_all(b"after-reset\n").unwrap();
+    assert_eq!(read_bytes(second.output.as_ref().unwrap(), 12, &second.channel), b"after-reset\n");
+    control("restart");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while second.channel.transport.alive.load(Ordering::Acquire) {
+        assert!(Instant::now() < deadline, "server restart did not invalidate epoch");
+        thread::sleep(Duration::from_millis(20));
+    }
+    let third = open_echo(Some(&context));
+    event(&third.channel, 102);
+    let epoch = third.channel.epoch().to_owned();
+    expire_transport(third.channel.transport_id(), &epoch);
+    third.channel.transport.wait_for_cleanup();
+    assert!(!third.channel.transport.alive.load(Ordering::Acquire));
+    let fourth = open_echo(Some(&context));
+    event(&fourth.channel, 102);
+    assert_ne!(fourth.channel.epoch(), epoch);
+    println!("32s packet pause retained the original channel through suspect grace, reset/server restart/master termination each cleaned the old epoch before a matching-context reopen");
+}

@@ -73,6 +73,7 @@ fn start(plan: &Plan, case: &Case, suffix: &str, output: &mut BufWriter<File>) -
     jobs.start_internal(
         ToolRequest {
             expected_config_revision: None,
+            expected_security_context: None,
             job_id: id.clone(),
             host: case.host.clone(),
             common_key_path: None,

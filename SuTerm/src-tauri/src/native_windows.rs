@@ -22,7 +22,7 @@ pub enum Kind {
     Hub, Sftp, Monitor, Forward, Check, Paste, Repair, Details, Host,
     TerminalSettings, Replacement, ReloadWorkspace, SshSettings, Help, Auth,
     SftpConfirm, SftpHistory, SftpTreeRecovery, SftpRecovery,
-    SftpEditor, SftpMaintenance, SessionRecovery, SshConfigPreview, AppExit, SftpEditorClose,
+    SftpEditor, SftpMaintenance, SessionRecovery, SshConfigPreview, AppExit, SftpEditorClose, ShellCommands, TerminalWorkflow, TerminalRecordings, SharedRecovery,
 }
 impl Kind {
     fn command_bytes(self) -> usize {
@@ -45,6 +45,7 @@ impl Kind {
             Self::SessionRecovery => "session-recovery",
             Self::SshConfigPreview => "ssh-config-preview", Self::AppExit => "app-exit",
             Self::SftpEditorClose => "sftp-editor-close",
+            Self::ShellCommands => "shell-commands", Self::TerminalWorkflow => "terminal-workflow", Self::TerminalRecordings => "terminal-recordings", Self::SharedRecovery => "shared-recovery",
         }
     }
     fn label(self) -> String { format!("app-{}", self.name()) }
@@ -212,7 +213,7 @@ struct Inner {
     shutting_down: bool,
     next_request: u64,
     windows: HashMap<String, Client>,
-    picker_owner: Option<(u64, Kind, String)>,
+    picker_owner: Option<(u64, Option<Kind>, String)>,
 }
 #[derive(Default)]
 pub struct Broker(Mutex<Inner>);
@@ -223,12 +224,12 @@ fn set_picker_owner(inner: &mut Inner, kind: Option<Kind>, lease: String) -> Res
     if let Some(kind) = kind {
         if !inner.windows.contains_key(&kind.label()) { return Err("选择器来源尚未登记。".into()); }
         if let Some((epoch, active_kind, active_lease)) = &inner.picker_owner {
-            if *epoch != inner.owner_epoch || *active_kind != kind || active_lease != &lease {
+            if *epoch != inner.owner_epoch || *active_kind != Some(kind) || active_lease != &lease {
                 return Err("已有文件选择操作正在等待结果，请先完成原操作。".into());
             }
             return Ok(());
         }
-        inner.picker_owner = Some((inner.owner_epoch, kind, lease));
+        inner.picker_owner = Some((inner.owner_epoch, Some(kind), lease));
     } else if let Some((epoch, _, active_lease)) = &inner.picker_owner {
         if *epoch != inner.owner_epoch || active_lease != &lease {
             return Err("此操作不能清除其他文件选择操作的来源。".into());
@@ -241,7 +242,7 @@ fn set_picker_owner(inner: &mut Inner, kind: Option<Kind>, lease: String) -> Res
 fn picker_owner_label(inner: &Inner) -> Option<String> {
     inner.picker_owner.as_ref()
         .filter(|(epoch, _, _)| *epoch == inner.owner_epoch && inner.owner_ready && !inner.shutting_down)
-        .map(|(_, kind, _)| kind.label())
+        .map(|(_, kind, _)| kind.map(|kind| kind.label()).unwrap_or_else(|| "main".into()))
 }
 
 fn main_only(window: &WebviewWindow) -> Result<(), String> {
@@ -869,10 +870,17 @@ pub async fn native_windows_show(window: WebviewWindow, state: State<'_, Broker>
 /// A main-owned operation lease stays in place for the complete picker promise.
 /// A second operation cannot overwrite it or clear another operation's owner.
 #[tauri::command]
-pub fn native_windows_picker_owner(window: WebviewWindow, state: State<'_, Broker>, owner_epoch: u64, kind: Option<Kind>, lease: String) -> Result<(), String> {
+pub fn native_windows_picker_owner(window: WebviewWindow, state: State<'_, Broker>, owner_epoch: u64, kind: Option<Kind>, lease: String, main: Option<bool>) -> Result<(), String> {
     main_only(&window)?;
     let mut inner = state.0.lock().unwrap();
     active_owner(&inner,owner_epoch)?;
+    if main == Some(true) {
+        if !valid_lease(&lease) { return Err("选择器操作标识无效".into()); }
+        if let Some((epoch, active_kind, active_lease)) = &inner.picker_owner {
+            if *epoch != inner.owner_epoch || active_kind.is_some() || active_lease != &lease { return Err("已有文件选择操作正在等待结果，请先完成原操作。".into()); }
+        } else { inner.picker_owner = Some((owner_epoch, None, lease)); }
+        return Ok(());
+    }
     set_picker_owner(&mut inner,kind,lease)
 }
 
@@ -954,8 +962,8 @@ mod tests {
         let kinds = [Kind::Hub,Kind::Sftp,Kind::Monitor,Kind::Forward,Kind::Check,Kind::Paste,Kind::Repair,Kind::Details,Kind::Host,
             Kind::TerminalSettings,Kind::Replacement,Kind::ReloadWorkspace,Kind::SshSettings,Kind::Help,Kind::Auth,
             Kind::SftpConfirm,Kind::SftpHistory,Kind::SftpTreeRecovery,Kind::SftpRecovery,
-            Kind::SftpEditor,Kind::SftpMaintenance,Kind::SessionRecovery,Kind::SshConfigPreview,Kind::AppExit,Kind::SftpEditorClose];
-        assert_eq!(kinds.len(),25);
+            Kind::SftpEditor,Kind::SftpMaintenance,Kind::SessionRecovery,Kind::SshConfigPreview,Kind::AppExit,Kind::SftpEditorClose,Kind::ShellCommands,Kind::TerminalWorkflow,Kind::TerminalRecordings,Kind::SharedRecovery];
+        assert_eq!(kinds.len(),29);
         for kind in kinds { assert_eq!(Kind::from_label(&kind.label()),Some(kind)); }
         for label in ["main","sftp","app-unknown","app-auth-extra",""] { assert!(!child_command_allowed(label,"native_window_request")); }
         for command in ["ssh_connect","tool_start","sftp_action","native_windows_show","native_windows_update","native_windows_owner_claim","native_windows_picker_owner","native_windows_pick_repair","native_sftp_request","native_window_close"] {

@@ -47,8 +47,8 @@ async function flushLocalEditors(): Promise<void> {
   window.dispatchEvent(new CustomEvent("native-editor-flush", { detail: { waitUntil: (work: Promise<unknown>) => pending.push(work) } }));
   await Promise.all(pending);
 }
-function freezeLocalEditors(frozen: boolean): void {
-  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("native-editor-freeze", { detail: frozen }));
+function freezeLocalEditors(frozen: boolean, token: string): void {
+  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("native-editor-freeze", { detail: { token, frozen } }));
 }
 
 interface ClosingFocus { target: HTMLElement; surface: Element }
@@ -78,6 +78,7 @@ export class NativeWindowBridge {
   constructor(transport: NativeWindowTransport = { invoke, listen: (event, handler) => getCurrentWebviewWindow().listen(event, handler) }) { this.transport = transport; }
   private state: ClientSnapshot = { view: null, revision: 0, ready: false, updating: false, error: "正在连接主窗口…", bridgeError: "", generation: 0 };
   private session: NativeWindowSession | null = null;
+  private lastSession: NativeWindowSession | null = null;
   private desiredLease: string | null = null;
   private requiredDisplay: { lease: string; revision: number } | null = null;
   private sequence = 0;
@@ -126,22 +127,27 @@ export class NativeWindowBridge {
       const preparing = this.prepare(event.payload).catch(error => { if (event.payload && sameSession(this.session, event.payload.session)) this.failed(error); });
       this.receiving = this.receiving.then(() => preparing);
     }));
-    this.cleanup.push(await this.transport.listen("native-window-ready", () => { void this.reconnect(); }));
+    this.cleanup.push(await this.transport.listen("native-window-ready", () => {
+      if (this.state.view?.kind === "sftp-editor") { this.failed("主窗口已重新连接，请保留当前编辑稿并显式重新连接窗口核实。未同步输入不会自动重放。"); return; }
+      void this.reconnect();
+    }));
     this.cleanup.push(await this.transport.listen("native-window-revoked", () => this.failed("主窗口或当前窗口已重新连接，请重新取得最新内容。已开始的操作不会自动重放。")));
     this.cleanup.push(await this.transport.listen<{ lease: string }>("native-window-close-intent", event => {
       if (typeof event.payload?.lease === "string") void this.close(event.payload.lease).catch(() => undefined);
     }));
     this.cleanup.push(await this.transport.listen<{ nonce: string; lease: string; session: NativeWindowSession }>("native-window-flush", event => {
       const request = event.payload;
-      if (!sameSession(this.session, request.session) || request.lease !== this.state.view?.lease) return;
-      freezeLocalEditors(true);
+      if (!sameSession(this.session, request.session) || request.lease !== this.state.view?.lease || typeof request.nonce !== "string" || !request.nonce) return;
+      freezeLocalEditors(true, request.nonce);
       void flushLocalEditors().then(() => this.sending).then(() => {
         const error = this.state.error || this.state.bridgeError;
         return this.transport.invoke("native_window_flush_ack", { expected: request.session, nonce: request.nonce, lease: request.lease, error: error || null });
       }, error => this.transport.invoke("native_window_flush_ack", { expected: request.session, nonce: request.nonce, lease: request.lease, error: String(error) })).catch(() => undefined);
     }));
-    this.cleanup.push(await this.transport.listen<{ lease: string }>("native-window-resume-inputs", event => {
-      if (event.payload.lease === this.state.view?.lease) freezeLocalEditors(false);
+    this.cleanup.push(await this.transport.listen<{ nonce: string; session: NativeWindowSession; lease: string }>("native-window-resume-inputs", event => {
+      // A rejected patch can invalidate the business session while its own
+      // freeze still needs releasing. This only removes the named token.
+      if (sameSession(this.session ?? this.lastSession, event.payload?.session) && event.payload.lease === this.state.view?.lease && typeof event.payload.nonce === "string" && event.payload.nonce) freezeLocalEditors(false, event.payload.nonce);
     }));
     this.cleanup.push(await this.transport.listen<{ session: NativeWindowSession; lease: string }>("native-window-reload-intent", event => {
       if (sameSession(this.session,event.payload.session) && event.payload.lease === this.state.view?.lease) void this.reload().catch(() => undefined);
@@ -161,13 +167,30 @@ export class NativeWindowBridge {
     this.attaching = this.transport.invoke<NativeWindowSession>("native_window_attach").then(session => {
       if (!object(session) || typeof session.windowId !== "string" || !Number.isSafeInteger(session.ownerEpoch) || !Number.isSafeInteger(session.clientEpoch)) throw new Error("窗口服务返回了无效会话。");
       this.session = session;
+      this.lastSession = session;
     }).catch(error => this.failed(error)).finally(() => { this.attaching = null; });
     return this.attaching;
   };
 
   private async prepare(preparation: Preparation) {
-    if (this.attaching) await this.attaching;
-    if (this.disposed || !preparation || !sameSession(this.session, preparation.session)) return;
+    const attaching = this.attaching;
+    if (attaching) await attaching;
+    if (this.disposed || !object(preparation) || !object(preparation.session)) return;
+    const target = preparation.session;
+    if (typeof target.windowId !== "string" || !target.windowId || !Number.isSafeInteger(target.ownerEpoch) || target.ownerEpoch < 1
+      || !Number.isSafeInteger(target.clientEpoch) || target.clientEpoch < 0) return;
+    if (!this.session) {
+      if (attaching || typeof preparation.lease !== "string" || !preparation.lease) return;
+      const previous = this.lastSession;
+      if (previous && (target.windowId !== previous.windowId || target.ownerEpoch < previous.ownerEpoch
+        || target.ownerEpoch === previous.ownerEpoch && target.clientEpoch < previous.clientEpoch)) return;
+      // A failed editor still owns local text that its owner may never have received.
+      if (this.state.view?.kind === "sftp-editor" && (this.state.view.lease === preparation.lease || previous && target.ownerEpoch !== previous.ownerEpoch)) return;
+      // Reopen only reattaches the view. Previously accepted or queued actions stay in their old session.
+      await this.reconnect();
+      return;
+    }
+    if (!sameSession(this.session, target)) return;
     if (typeof preparation.lease !== "string" || !preparation.lease) throw new Error("窗口目标标识无效。");
     if (this.desiredLease === preparation.lease) return;
     this.desiredLease = preparation.lease;
@@ -285,18 +308,23 @@ export class NativeWindowBridge {
   }
 
   private enqueue(operation: "event" | "close", args: Record<string, unknown>, urgent = false, displayedLease?: string): Promise<unknown> {
-    const queuedSession = this.session;
     const lease = displayedLease ?? this.state.view?.lease;
+    // These immediate settings can still close after a failed view, but only
+    // against its last authenticated session and the currently shown lease.
+    // The broker and owner recheck both identities; no business event uses it.
+    const failedViewClose = operation === "close" && ["shared-recovery", "terminal-workflow"].includes(this.state.view?.kind ?? "") && lease === this.state.view?.lease;
+    const queuedSession = this.session ?? (failedViewClose ? this.lastSession : null);
     const sendingGeneration = this.sendingGeneration;
     let notAccepted = false;
     let releasedFocus: ClosingFocus | null = null;
     const execute = async () => {
       const expected = queuedSession;
-      if (!expected || !sameSession(this.session, expected)) throw new Error("窗口来源已变化，请核对最新内容后重新操作。原请求不会自动重放。");
-      if (sendingGeneration !== this.sendingGeneration) { notAccepted = true; throw new Error("后续排队输入或保存已取消，请核对最新内容后重新操作。"); }
+      const currentSession = this.session ?? (failedViewClose && lease === this.state.view?.lease ? this.lastSession : null);
+      if (!expected || !sameSession(currentSession, expected)) throw new Error("窗口来源已变化，请核对最新内容后重新操作。原请求不会自动重放。");
+      if (!failedViewClose && sendingGeneration !== this.sendingGeneration) { notAccepted = true; throw new Error("后续排队输入或保存已取消，请核对最新内容后重新操作。"); }
       if (this.desiredLease !== null && lease !== this.desiredLease) throw new Error("窗口来源已变化，请核对最新内容后重新操作。原请求不会自动重放。");
       const requiredRevision = operation === "event" ? await this.waitStable(expected, lease) : 0;
-      if (sendingGeneration !== this.sendingGeneration) { notAccepted = true; throw new Error("后续排队输入或保存已取消，请核对最新内容后重新操作。"); }
+      if (!failedViewClose && sendingGeneration !== this.sendingGeneration) { notAccepted = true; throw new Error("后续排队输入或保存已取消，请核对最新内容后重新操作。"); }
       if (operation === "event" && (!this.state.ready || !this.hasDisplayed(expected, lease, requiredRevision))) throw new Error("窗口来源已变化，请核对最新内容后重新操作。原请求不会自动重放。");
       const requestId = ++this.requestId;
       if (operation === "close" && this.state.ready) releasedFocus = releaseClosingFocus(this.state.view, lease);
@@ -352,28 +380,30 @@ export class NativeWindowBridge {
   };
   close = async (lease?: string) => {
     this.clearAuthentication(lease);
-    freezeLocalEditors(true);
+    const token = crypto.randomUUID();
+    freezeLocalEditors(true, token);
     try {
       await flushLocalEditors();
-      return await this.enqueue("close", {}, !["sftp", "forward", "sftp-editor", "sftp-maintenance"].includes(this.state.view?.kind ?? ""), lease);
-    } finally { freezeLocalEditors(false); }
+      return await this.enqueue("close", {}, !["sftp", "forward", "sftp-editor", "sftp-maintenance", "shared-recovery", "terminal-workflow"].includes(this.state.view?.kind ?? ""), lease);
+    } finally { freezeLocalEditors(false, token); }
   };
   reload = (): Promise<void> => {
     if (this.reloading) return this.reloading;
     const expected = this.session, lease = this.state.view?.lease;
     if (!expected || !lease || this.state.view?.kind !== "sftp-editor") return Promise.reject(new Error("编辑窗口尚未完成连接，请稍后刷新。"));
-    freezeLocalEditors(true);
+    const token = crypto.randomUUID();
+    freezeLocalEditors(true, token);
     this.reloading = (async () => {
       await flushLocalEditors();
       await this.sending;
       if (!sameSession(this.session,expected) || this.state.view?.lease !== lease || !this.state.ready || this.state.error) throw new Error("编辑输入尚未同步，请保留当前内容并重新核实窗口。");
       await this.transport.invoke("native_window_prepare_reload", { expected, lease });
       location.reload();
-    })().catch(error => { freezeLocalEditors(false); this.update({ bridgeError: String(error) }); throw error; }).finally(() => { this.reloading = null; });
+    })().catch(error => { freezeLocalEditors(false, token); this.update({ bridgeError: String(error) }); throw error; }).finally(() => { this.reloading = null; });
     return this.reloading;
   };
   clearError = () => this.update({ bridgeError: "" });
-  dispose() { this.clearAuthentication(); this.invalidateDisplay(); this.disposed = true; for (const cleanup of this.cleanup) cleanup(); this.listeners.clear(); this.session = null; this.desiredLease = null; this.requiredDisplay = null; this.chunk = null; }
+  dispose() { this.clearAuthentication(); this.invalidateDisplay(); this.disposed = true; for (const cleanup of this.cleanup) cleanup(); this.listeners.clear(); this.session = null; this.lastSession = null; this.desiredLease = null; this.requiredDisplay = null; this.chunk = null; }
 }
 
 function isWireElement(value: unknown): value is NativeWireElement { return object(value) && value.$native === "element"; }

@@ -88,6 +88,7 @@ export function SshConfigPreview({ open, onOpenChange, host, commonKeyPath, host
     {result && <section aria-label="OpenSSH 有效配置结果">
       <p>输入 {result.input} · {result.clientVersion} · {new Date(result.resolvedAt).toLocaleString()}</p>
       <p>来源为本次受管客户端的有效配置报告。IdentityFile 等可重复字段逐项列出。</p>
+      {result.overrides && <Notice tone="info">{result.overrideReason}。{Object.entries(result.overrides).map(([key, value]) => `${key}=${value}`).join("，")}</Notice>}
       {result.warnings.map(warning => <Notice key={warning} tone="warning">{warning}</Notice>)}
       {result.sources.length > 0 && <details><summary>配置来源与内容版本</summary><ul>{result.sources.map(source => <li key={`${source.path}:${source.sha256}`}>{source.path}<br /><code>{source.sha256}</code></li>)}</ul></details>}
       <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "45vh", overflow: "auto" }}>{Object.entries(result.values).flatMap(([name, values]) => values.map(value => `${name} ${value}`)).join("\n")}</pre>

@@ -1,3 +1,9 @@
 # Preserve the exact checksummed vendor and upstream patch bytes.
 vendor/openssh-byte-input/** -text -whitespace
 patches/openssh-byte-input.patch -text -whitespace
+
+# Keep the bundled third-party license notices verbatim.
+src/terminal-third-party-notices.txt -text -whitespace
+
+# The remote shell hooks are embedded as source and require Unix line endings.
+src/shell-scripts/* text eol=lf

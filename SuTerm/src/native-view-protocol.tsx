@@ -1,9 +1,11 @@
 import { Fragment, isValidElement, useState, type ReactNode } from "react";
 import {
   ActionButton, Badge, Button, Checkbox, Collapsible, DropdownMenu, IconButton,
-  Notice, Progress, SelectField, TextField, Tabs, Tooltip,
+  Notice, Progress, SelectField, TextField, TextArea, Tabs, Tooltip,
 } from "@mono-ui/core";
 import { Command, Server, Terminal } from "lucide-react";
+import { TerminalRecordingPlayer } from "./TerminalRecordingPlayer";
+import { NativeSecretField } from "./NativeSecretField";
 import { SftpDirectoryTable } from "./SftpDirectoryTable";
 import { SftpTextEditor } from "./SftpTextEditor";
 
@@ -11,10 +13,16 @@ import { SftpTextEditor } from "./SftpTextEditor";
  * components. Their operations use opaque capabilities and closed argument data. */
 export const nativeViewComponents = {
   ActionButton, Badge, Button, Checkbox, Collapsible, DropdownMenu, IconButton,
-  Notice, Progress, SelectField, TextField, Tabs, Tooltip, Command, Server, Terminal,
-  NativeClipboardCopy, NativeDownload, NativeSftpMaintenanceCancel, NativeSftpMaintenanceAction,
+  Notice, Progress, SelectField, TextField, TextArea, Tabs, Tooltip, Command, Server, Terminal,
+  TerminalRecordingPlayer, NativeSecretField, NativeAsyncAction, NativeClipboardCopy, NativeDownload, NativeSftpMaintenanceCancel, NativeSftpMaintenanceAction,
   SftpDirectoryTable, SftpTextEditor,
 };
+
+export function NativeAsyncAction({ actionId: _id, label, disabled, onExecute }: {
+  actionId: string; label: string; disabled?: boolean; onExecute(): Promise<unknown>;
+}) {
+  return <Button disabled={disabled} onClick={() => onExecute()}>{label}</Button>;
+}
 
 export interface NativeClipboardCopyProps { text: string; label?: string }
 export interface NativeDownloadProps { text: string; fileName: string; label?: string }
@@ -112,14 +120,19 @@ const plainObject = (value: unknown): value is Record<string, unknown> => !!valu
 const forbiddenKeys = new Set(["__proto__", "prototype", "constructor", "dangerouslySetInnerHTML"]);
 const displayProps = new Set(("children id name title description label content footer className style role tabIndex hidden inert disabled required readOnly autoFocus autoComplete placeholder value defaultValue checked defaultChecked type form action icon variant size tone treatment emphasis loading fullWidth hideLabel trailing error options items trigger tooltip side align open delayDuration min max step maxLength minLength inputMode pattern multiple accept rows cols scope colSpan rowSpan wrap spellCheck htmlFor dateTime href target rel download src alt width height viewBox preserveAspectRatio d x y x1 x2 y1 y2 cx cy r rx ry points fill fillRule stroke strokeWidth strokeLinecap strokeLinejoin strokeDasharray strokeDashoffset opacity focusable promptId promptText submitting text fileName").split(" "));
 const recordProps = new Set(("id value label content description disabled icon action danger type onSelect items children name").split(" "));
-const styleProps = new Set(("display gridTemplateColumns gridTemplateRows gap rowGap columnGap flex flexDirection alignItems justifyContent width height minWidth minHeight maxWidth maxHeight overflow overflowX overflowY whiteSpace fontSize fontFamily lineHeight color background backgroundColor borderColor padding paddingInline paddingBlock paddingTop paddingBottom paddingLeft paddingRight margin marginInline marginBlock marginTop marginBottom marginLeft marginRight opacity transform position top left right bottom zIndex pointerEvents userSelect flexBasis flexShrink flexGrow fontWeight textAlign wordBreak overflowWrap").split(" "));
+const styleProps = new Set(("display gridTemplateColumns gridTemplateRows gap rowGap columnGap flex flexDirection flexWrap alignItems justifyContent width height minWidth minHeight maxWidth maxHeight overflow overflowX overflowY whiteSpace fontSize fontFamily lineHeight color background backgroundColor borderColor padding paddingInline paddingBlock paddingTop paddingBottom paddingLeft paddingRight margin marginInline marginBlock marginTop marginBottom marginLeft marginRight opacity transform position top left right bottom zIndex pointerEvents userSelect flexBasis flexShrink flexGrow fontWeight textAlign wordBreak overflowWrap").split(" "));
 function allowedDisplayProp(key: string) { return key === "start" || displayProps.has(key) || eventNames.has(key) || /^(aria|data)-[a-z0-9-]+$/.test(key); }
 
 function validateHandlerArgs(event: string, values: unknown[], component?: string, inputType?: string) {
   const invalid = () => { throw new Error(`窗口事件参数不符合 ${event} 的约定。`); };
   const single = () => { if (values.length !== 1) invalid(); return values[0]; };
   const narrowEvent = (value: unknown) => plainObject(value) && value.$native === "event" && plainObject(value.target) && typeof value.preventDefault === "function";
-  if (component === "NativeSftpMaintenanceAction" && event === "onExecute") { if (values.length) invalid(); return; }
+  if (component === "TerminalRecordingPlayer" && event === "onRequestPage") {
+    const after = single();
+    if (!Number.isSafeInteger(after) || (after as number) < 0) invalid();
+    return;
+  }
+  if ((component === "NativeSftpMaintenanceAction" || component === "NativeAsyncAction") && event === "onExecute") { if (values.length) invalid(); return; }
   if (component === "SftpTextEditor") {
     if (event === "onRequestDocument") { if (values.length) invalid(); return; }
     if (event === "onSave" || event === "onClose") {
@@ -254,7 +267,7 @@ export class NativeViewEncoder {
     if (typeof value === "string") return value;
     if (typeof value === "number") { if (!Number.isFinite(value)) throw new Error("原生窗口内容含无效数字。"); return value; }
     if (typeof value === "function") {
-      if (!event || !eventNames.has(event) && !(component === "SftpDirectoryTable" && directoryEvents.has(event)) && !(component === "SftpTextEditor" && editorEvents.has(event)) && !(component === "NativeSftpMaintenanceAction" && event === "onExecute")) throw new Error(`原生窗口不支持函数属性：${event ?? path}`);
+      if (!event || !eventNames.has(event) && !(component === "SftpDirectoryTable" && directoryEvents.has(event)) && !(component === "SftpTextEditor" && editorEvents.has(event)) && !(component === "TerminalRecordingPlayer" && event === "onRequestPage") && !((component === "NativeSftpMaintenanceAction" || component === "NativeAsyncAction") && event === "onExecute")) throw new Error(`原生窗口不支持函数属性：${event ?? path}`);
       if (blocked) return null;
       this.active.add(path);
       let id = this.ids.get(path);
@@ -262,7 +275,7 @@ export class NativeViewEncoder {
       this.handlers.set(id, (...values) => { validateHandlerArgs(event, values, component, inputType); return (value as NativeEventHandler)(...values); });
       if (component === "SftpTextEditor" && (event === "onRequestDocument" || event === "onPatch")) this.documentHandlers.add(id);
       if (component === "NativeSftpMaintenanceCancel" && event === "onCancel") this.cancelHandlers.add(id);
-      if (component === "NativeSftpMaintenanceAction" && event === "onExecute") this.maintenanceActionHandlers.add(id);
+      if ((component === "NativeSftpMaintenanceAction" || component === "NativeAsyncAction") && event === "onExecute") this.maintenanceActionHandlers.add(id);
       return { $native: "handler", id, event };
     }
     if (Array.isArray(value)) return value.map((entry, index) => {
@@ -273,6 +286,28 @@ export class NativeViewEncoder {
       const type = typeof value.type === "string" && htmlTags.has(value.type) ? value.type : components.get(value.type);
       if (!type) throw new Error(`原生窗口含未登记的组件：${typeof value.type === "function" ? value.type.name : String(value.type)}`);
       if (type === "SftpDirectoryTable") return this.encodeDirectoryTable(value, path, depth, blocked);
+      if (type === "TerminalRecordingPlayer") {
+        const p = value.props;
+        if (Object.keys(p).some(key => !["recordingId", "cols", "rows", "frameCount", "title", "onRequestPage"].includes(key))
+          || !Number.isSafeInteger(p.recordingId) || Number(p.recordingId) <= 0
+          || !Number.isSafeInteger(p.cols) || Number(p.cols) < 2 || Number(p.cols) > 1000
+          || !Number.isSafeInteger(p.rows) || Number(p.rows) < 1 || Number(p.rows) > 1000
+          || !Number.isSafeInteger(p.frameCount) || Number(p.frameCount) < 0 || Number(p.frameCount) > 1000000
+          || typeof p.title !== "string" || typeof p.onRequestPage !== "function") throw new Error("录制播放器资料无效。");
+        return { $native: "element", type, key: value.key == null ? null : String(value.key), props: {
+          recordingId: Number(p.recordingId), cols: Number(p.cols), rows: Number(p.rows), frameCount: Number(p.frameCount), title: p.title,
+          onRequestPage: this.encode(p.onRequestPage, `${path}/recording/${p.recordingId}/page`, "onRequestPage", depth + 1, blocked, type),
+        } };
+      }
+      if (type === "NativeAsyncAction") {
+        const p = value.props;
+        if (Object.keys(p).some(key => !["actionId", "label", "disabled", "onExecute"].includes(key))
+          || typeof p.actionId !== "string" || !p.actionId || p.actionId.length > 4096 || typeof p.label !== "string"
+          || typeof p.onExecute !== "function") throw new Error("长操作参数无效。");
+        return { $native: "element", type, key: value.key == null ? null : String(value.key),
+          props: { label: p.label, disabled: !!p.disabled || blocked,
+            onExecute: this.encode(p.onExecute, `${path}/async/${p.actionId}`, "onExecute", depth + 1, blocked || !!p.disabled, type) } };
+      }
       if (type === "NativeSftpMaintenanceCancel") {
         const p = value.props;
         if (Object.keys(p).some(key => key !== "onCancel") || typeof p.onCancel !== "function") throw new Error("维护取消操作无效。");
