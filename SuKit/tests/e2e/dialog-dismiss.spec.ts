@@ -5,7 +5,7 @@ import {checkDialogDismissConsumer} from '../../scripts/package-consumer-dialog-
 const fixture=`/@fs/${path.resolve('tests/visual-fixtures/dialog-dismiss.html').replaceAll('\\','/')}`;
 const dialog=(page:Page,generation=1)=>page.getByRole('dialog',{name:`认证提示 ${generation}`,exact:true});
 async function open(page:Page,query='protected'){
- await page.goto(`${fixture}?${query}`);await page.getByRole('button',{name:'打开弹窗',exact:true}).click();await expect(dialog(page).getByLabel('凭据')).toBeFocused();
+ await page.goto(`${fixture}?${query}`);await page.getByRole('button',{name:'打开弹窗',exact:true}).click();await expect(dialog(page)).toBeFocused();
 }
 async function settle(panel:Locator){await panel.evaluate(async node=>{await Promise.all(node.getAnimations().map(animation=>animation.finished.catch(()=>{})));});}
 async function outside(page:Page){await page.locator('.ui-dialog-overlay[data-state="open"]').click({position:{x:8,y:8}});}
@@ -35,7 +35,7 @@ for(const theme of ['light','dark'])test.describe(theme,()=>{
    else if(method==='cancel')await dialog(page).getByRole('button',{name:'取消',exact:true}).click();
    else await page.evaluate(()=>(window as any).__setDismissDialog(false));
    await expect(dialog(page)).toHaveCount(0);await expect(page.getByRole('button',{name:'打开弹窗',exact:true})).toBeFocused();
-   if(method!=='controlled'){await page.getByRole('button',{name:'打开弹窗',exact:true}).click();await expect(dialog(page).getByLabel('凭据')).toBeFocused();}
+   if(method!=='controlled'){await page.getByRole('button',{name:'打开弹窗',exact:true}).click();await expect(dialog(page)).toBeFocused();}
   }
   await expect(page.getByLabel('关闭请求')).toHaveText('2');
  });
@@ -65,7 +65,7 @@ for(const theme of ['light','dark'])test.describe(theme,()=>{
     await expect(dialog(page,generation)).toBeVisible();
     if(cycle===1){await page.evaluate(()=>(window as any).__setDismissDialog(false));await expect(page.locator('.ui-dialog-overlay')).toHaveAttribute('data-state','closed');}
     await page.evaluate(()=>(window as any).__replaceDismissDialog());generation++;
-    await expect(dialog(page,generation).getByLabel('凭据')).toBeFocused();await dialog(page,generation).getByLabel('凭据').fill(`新凭据 ${generation}`);
+    await expect(dialog(page,generation)).toBeFocused();await dialog(page,generation).getByLabel('凭据').fill(`新凭据 ${generation}`);
    }finally{await page.mouse.up();}
    await expect(dialog(page,generation)).toBeVisible();await expect(dialog(page,generation).getByLabel('凭据')).toHaveValue(`新凭据 ${generation}`);await expect(page.getByLabel('关闭请求')).toHaveText('0');
   }
@@ -74,7 +74,7 @@ for(const theme of ['light','dark'])test.describe(theme,()=>{
   await open(page,'');await settle(dialog(page));const old=await page.locator('.ui-dialog-overlay').elementHandle();
   await page.evaluate(()=>(window as any).__setDismissDialog(false));await expect(page.locator('.ui-dialog-overlay')).toHaveAttribute('data-state','closed');
   await old!.dispatchEvent('pointerdown',{pointerType:'mouse',isPrimary:true,button:0,bubbles:true});await expect(page.getByLabel('关闭请求')).toHaveText('0');
-  await page.evaluate(()=>(window as any).__replaceDismissDialog());await expect(dialog(page,2)).toBeVisible();await page.mouse.up();await expect(dialog(page,2).getByLabel('凭据')).toBeFocused();
+  await page.evaluate(()=>(window as any).__replaceDismissDialog());await expect(dialog(page,2)).toBeVisible();await page.mouse.up();await expect(dialog(page,2)).toBeFocused();
  });
  test('title dragging keeps focused draft and held drag tails away from the next opening',async({page})=>{
   await open(page);const panel=dialog(page),input=panel.getByLabel('凭据');await input.fill('拖动草稿');await settle(panel);
@@ -86,7 +86,7 @@ for(const theme of ['light','dark'])test.describe(theme,()=>{
    await page.keyboard.press('Escape');await expect(panel).toHaveCount(0);await page.keyboard.press('Enter');await expect(panel).toBeVisible();await settle(panel);
    await page.mouse.move(x+220,y+120,{steps:6});await expect.poll(async()=>Math.abs((await panel.boundingBox())!.x-before.x)).toBeLessThanOrEqual(1);
   }finally{await page.mouse.up();}
-  await expect(input).toBeFocused();await expect(input).toHaveValue('拖动草稿');
+  await expect(panel).toBeFocused();await expect(input).toHaveValue('拖动草稿');
  });
  for(const modeless of [false,true])for(const mode of ['isComposing','229','composition'])test(`IME ${mode} Escape leaves the ${modeless?'modeless tool':'modal'} and its draft intact`,async({page})=>{
   await open(page,modeless?'protected&modeless':'protected');const panel=dialog(page),input=panel.getByLabel('凭据');await input.fill('组合中的凭据');
@@ -98,7 +98,7 @@ for(const theme of ['light','dark'])test.describe(theme,()=>{
  });
  for(const modeless of [false,true])test(`a lost compositionend cannot retain Escape after the ${modeless?'modeless tool':'modal'} editor blurs`,async({page})=>{
   await open(page,modeless?'protected&modeless':'protected');const panel=dialog(page),input=panel.getByLabel('凭据');
-  await input.dispatchEvent('compositionstart',{data:''});await panel.getByRole('button',{name:'取消',exact:true}).focus();await input.focus();
+  await input.focus();await input.dispatchEvent('compositionstart',{data:''});await panel.getByRole('button',{name:'取消',exact:true}).focus();await input.focus();
   await page.keyboard.press('Escape');await expect(panel).toHaveCount(0);await expect(page.getByLabel('关闭请求')).toHaveText('1');
  });
  test('the package consumer fixture exercises the new public policy and existing close paths',async({page})=>{

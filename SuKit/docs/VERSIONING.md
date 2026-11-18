@@ -9,7 +9,11 @@ SuVenir 总根可以容纳多个应用和库，它们分别管理自己的版本
 
 已有可用归档时，创建应用直接使用该归档，无需先发布新版本。第九轮目标为内部固定 `releases/mono-ui-core-0.4.0.tgz` 及对应元数据，生成器核对文件名、版本与 SHA-256；旧 `0.2.0`、`0.3.0` 归档及元数据保留。是否已完成正式归档和验收以源码 VALIDATION 记录为准，不以版本标记或界面文案推定。创建步骤见下文“创建独立应用”。
 
-## 当前维护版本 0.4.24
+## 当前维护版本 0.4.27
+
+Dialog 和 ConfirmDialog 统一从具名面板开始键盘导航。SuTerm 的原生 WebView2 窗口单独实现同一行为。用 `npm.cmd run ui:release` 生成 `releases/mono-ui-core-0.4.27.tgz` 与校验元数据。通过 `npm.cmd run app:upgrade -- ../SuTerm ./releases/mono-ui-core-0.4.27.tgz` 查看计划，再加 `--apply` 更新消费项目并安装依赖。
+
+## 0.4.24
 
 0.4.24 兼容新增公开 CSS utility `ui-reduced-motion`。通过已有 styles.css 入口使用。正式输入与定向回归完成后执行 `npm.cmd run ui:release`，产生新的 `releases/mono-ui-core-0.4.24.tgz` 及元数据。
 

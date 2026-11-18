@@ -47,8 +47,8 @@ for(const theme of ['light','dark'] as const){
    await page.getByRole('navigation',{name:'主导航'}).getByRole('button',{name:'组件实验室'}).click();
    await page.getByRole('navigation',{name:'组件分类'}).getByRole('button',{name:'提示与浮层',exact:true}).click();const trigger=page.getByLabel('右键操作示例区域',{exact:true});
    await trigger.click({button:'right',position:{x:15,y:15}});await expect(page.getByRole('menu',{name:'实验室右键操作'})).toBeVisible();await expect(page.getByRole('menuitem',{name:'暂不可用的操作（禁用项）'})).toHaveAttribute('aria-disabled','true');
-   await page.getByRole('menuitem',{name:'打开示例弹窗'}).click();const parent=page.getByRole('dialog',{name:'操作弹窗',exact:true});await expect(parent.getByRole('textbox',{name:'示例名称'})).toBeFocused();
-   const inner=page.getByLabel('弹窗内右键区域',{exact:true});await inner.focus();await page.keyboard.press('Shift+F10');await page.getByRole('menuitem',{name:'打开内层详情'}).click();const child=page.getByRole('dialog',{name:'右键菜单详情',exact:true});await expect(child.getByRole('textbox')).toBeFocused();
+   await page.getByRole('menuitem',{name:'打开示例弹窗'}).click();const parent=page.getByRole('dialog',{name:'操作弹窗',exact:true});await expect(parent).toBeFocused();
+   const inner=page.getByLabel('弹窗内右键区域',{exact:true});await inner.focus();await page.keyboard.press('Shift+F10');await page.getByRole('menuitem',{name:'打开内层详情'}).click();const child=page.getByRole('dialog',{name:'右键菜单详情',exact:true});await expect(child).toBeFocused();
    await page.keyboard.press('Escape');await expect(inner).toBeFocused();await expect(parent).toBeVisible();await page.keyboard.press('ContextMenu');await page.keyboard.press('Escape');await expect(parent).toBeVisible();await expect(inner).toBeFocused();
    await page.keyboard.press('Escape');await expect(parent).toHaveCount(0);await expect(trigger).toBeFocused();
    await page.getByRole('checkbox',{name:'禁用右键区域'}).click();await trigger.click({button:'right',position:{x:15,y:15}});await page.keyboard.press('Escape');await expect(page.getByRole('menu')).toHaveCount(0);

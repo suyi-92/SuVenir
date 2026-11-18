@@ -24,6 +24,7 @@ interface SurfaceRecord {
   handlers: Map<string, (...values: unknown[]) => unknown>;
   view: Record<string, unknown>;
   lease: string;
+  opening: string;
   nativeLease?: string;
   revision: number;
   fingerprint: string;
@@ -38,6 +39,9 @@ interface SurfaceRecord {
   pendingDisplay: PendingDisplay | null;
   dispatched: Set<string>;
   returnFocus: HTMLElement | null;
+  fallbackFocus: HTMLElement | null;
+  entryFocus: Element | null;
+  hiding?: Promise<void>;
 }
 interface MaintenanceAction {
   record: SurfaceRecord;
@@ -46,6 +50,11 @@ interface MaintenanceAction {
 }
 const emptyModal = nativeModalState([]);
 const nextCommit = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+function availableReturnTarget(target: Element | null): target is HTMLElement {
+  return target instanceof HTMLElement && target.isConnected && target !== document.body && target !== document.documentElement
+    && !target.matches(':disabled, [aria-disabled="true"]') && !target.closest('[inert], [hidden], [aria-hidden="true"]')
+    && target.getClientRects().length > 0 && getComputedStyle(target).visibility === "visible";
+}
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 function flushEmbeddedInputs(): NativeInputFlushHandle {
   const token = crypto.randomUUID();
@@ -185,6 +194,7 @@ export class NativeWindowsOwner {
         handlers: new Map(),
         view: {},
         lease: crypto.randomUUID(),
+        opening: crypto.randomUUID(),
         revision: this.revisions.get(descriptor.kind) ?? 0,
         fingerprint: "",
         sourceKey: descriptor.sourceKey,
@@ -198,6 +208,7 @@ export class NativeWindowsOwner {
         pendingDisplay: null,
         dispatched: new Set(),
         returnFocus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+        fallbackFocus: null, entryFocus: document.activeElement,
       };
       this.records.set(descriptor.kind, record);
     }
@@ -205,12 +216,20 @@ export class NativeWindowsOwner {
     const titleChanged = record.descriptor.title !== descriptor.title;
     const sourceChanged = record.sourceKey !== descriptor.sourceKey || record.descriptor.mountToken !== descriptor.mountToken;
     const ownerChanged = record.descriptor.authOwner !== descriptor.authOwner;
+    if (descriptor.open && (!wasOpen || descriptor.mountToken !== record.descriptor.mountToken || descriptor.kind === "auth" && sourceChanged)) {
+      record.opening = crypto.randomUUID();
+      record.hiding = undefined;
+    }
     if (sourceChanged || !wasOpen && descriptor.open) { record.encoder.reset(); record.lease = crypto.randomUUID(); record.sourceKey = descriptor.sourceKey; record.dispatched.clear(); record.pendingDisplay = null; record.maintenanceError = ""; }
     record.descriptor = descriptor;
     this.inputsChanged();
     this.scopes();
     if (!descriptor.open) { record.pendingDisplay = null; if (record.shown) void this.hide(descriptor.kind, record); return; }
-    if (!wasOpen) record.returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (!wasOpen) {
+      record.entryFocus = document.activeElement;
+      record.returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      record.fallbackFocus = null;
+    }
     if (!record.shown && !record.error && this.ownerEpoch) void this.show(descriptor.kind);
     else if (descriptor.kind === "auth" && (sourceChanged || ownerChanged) && this.ownerEpoch) void this.show(descriptor.kind);
     else if ((titleChanged || sourceChanged || ownerChanged) && this.nativeLeases.has(descriptor.kind)) this.syncMetadata(descriptor.kind, record);
@@ -222,7 +241,7 @@ export class NativeWindowsOwner {
     const d = record.descriptor;
     const encoded = record.encoder.encodeView({ tree: d.children, footer: d.footer, description: d.description });
     record.handlers = encoded.handlers;
-    const view = { kind: d.kind, lease: record.lease, title: d.title, description: encoded.description, tree: encoded.tree, footer: encoded.footer,
+    const view = { kind: d.kind, lease: record.lease, opening: record.opening, title: d.title, description: encoded.description, tree: encoded.tree, footer: encoded.footer,
       modal: d.modal !== false, blocked: nativeWindowBlocked(d.kind, this.state), busy: !!d.busy || this.maintenanceActions.get(d.kind)?.record === record && this.maintenanceActions.get(d.kind)?.lease === record.lease,
       theme: this.theme, ...(record.maintenanceError ? { error: record.maintenanceError } : {}) };
     const fingerprint = JSON.stringify(view);
@@ -379,7 +398,7 @@ export class NativeWindowsOwner {
       const ownerEpoch = this.ownerEpoch;
       await this.nativeOperation(kind, async () => {
         if (this.disposed || this.records.get(kind) !== record || record.lease !== lease || !record.descriptor.open) return;
-        await invoke("native_windows_show", { kind, lease, ownerEpoch, title: d.title, ownerKind:this.ownerKind(kind,d),
+        await invoke("native_windows_show", { kind, lease, opening: record.opening, ownerEpoch, title: d.title, ownerKind:this.ownerKind(kind,d),
           width: d.size === "wide" || kind === "sftp" ? 1200 : 760, height: kind === "sftp" ? 820 : 720 });
         this.nativeLeases.set(kind,lease);
       });
@@ -387,7 +406,10 @@ export class NativeWindowsOwner {
       record.shown = true; record.error = ""; this.notify(); this.schedule(kind);
     } catch (error) { if (this.records.get(kind) === record && record.lease === lease) { record.shown = false; this.fail(kind, error); } }
   }
-  private async hide(kind: NativeWindowKind, record: SurfaceRecord, lease = record.lease) {
+  private hide(kind: NativeWindowKind, record: SurfaceRecord, lease = record.lease) {
+    return record.hiding ??= this.hideAndReturn(kind, record, lease);
+  }
+  private async hideAndReturn(kind: NativeWindowKind, record: SurfaceRecord, lease: string) {
     record.shown = false;
     const ownerEpoch = this.ownerEpoch;
     try { await this.nativeOperation(kind, async () => {
@@ -395,6 +417,14 @@ export class NativeWindowsOwner {
       if (current && (current !== record || current.lease !== lease)) return;
       const nativeLease = this.nativeLeases.get(kind); if (!nativeLease) return;
       await invoke("native_windows_hide", {kind,lease:nativeLease,ownerEpoch});
+      const latest = this.records.get(kind);
+      if (latest && (latest !== record || latest.lease !== lease || latest.descriptor.open)) return;
+      const owner = this.ownerKind(kind,record.descriptor);
+      if (owner && owner !== "main") return; // The native parent restores its own child control on unblock.
+      const active = document.activeElement;
+      if (active !== record.entryFocus && active !== record.returnFocus && availableReturnTarget(active)) return;
+      const target = availableReturnTarget(record.returnFocus) ? record.returnFocus : record.fallbackFocus;
+      if (availableReturnTarget(target)) target.focus({preventScroll:true});
     }); }
     catch (error) { if (this.records.get(kind) === record && record.lease === lease) this.fail(kind, error); }
   }
@@ -408,8 +438,6 @@ export class NativeWindowsOwner {
     if (this.records.get(kind) !== record || record.lease !== lease || record.descriptor.open) return;
     await this.hide(kind, record, lease);
     if (this.records.get(kind) !== record || record.lease !== lease) return;
-    const focus = record.returnFocus;
-    if (focus?.isConnected) focus.focus({ preventScroll: true });
     const auth = this.records.get("auth"); if (auth?.descriptor.open) void this.show("auth");
   }
   flushInputs(): NativeInputFlushHandle {
@@ -619,7 +647,11 @@ function OwnedNativeDialog({ nativeKind, nativeSource, nativeBusy, nativeAuthOwn
     if (!owner) return false;
     if (nativeWindowBlocked(nativeKind, owner.getSnapshot())) return false;
     const record = owner.records.get(nativeKind);
-    if (record && options?.returnFocus instanceof HTMLElement) record.returnFocus = options.returnFocus;
+    if (record) {
+      record.entryFocus = document.activeElement;
+      if (options?.returnFocus !== undefined) record.returnFocus = options.returnFocus;
+      if (options?.fallbackFocus !== undefined) record.fallbackFocus = options.fallbackFocus;
+    }
     void owner.show(nativeKind); return true;
   } }), [owner, nativeKind]);
   useLayoutEffect(() => {

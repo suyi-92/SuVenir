@@ -21,10 +21,15 @@ const clientModulePath=join(output,"client.mjs");await writeFile(clientModulePat
 // This is an owner-controller contract environment, not native IPC or a DOM
 // renderer. Actual React/SuKit/Tauri modules remain external and unchanged;
 // their invoke/transformCallback boundary reaches this closed command model.
+const oldComputedStyle=globalThis.getComputedStyle;
+(globalThis as any).getComputedStyle=()=>({visibility:"visible"});
 const oldWindow=(globalThis as any).window,oldDocument=(globalThis as any).document,oldHTMLElement=(globalThis as any).HTMLElement;
 let activeModel: NativeCommands;
 class FocusTarget {
-  isConnected=true;focuses=0;
+  isConnected=true;focuses=0;disabled=false;hidden=false;
+  matches(){return this.disabled;}
+  closest(){return this.hidden ? this : null;}
+  getClientRects(){return [1];}
   readonly name:string;
   constructor(name:string){this.name=name;}
   focus(){this.focuses++;(globalThis as any).document.activeElement=this;}
@@ -43,7 +48,7 @@ const callbacks=new Map<number,(event:unknown)=>void>();
 };
 const {NativeWindowsOwner,NativeAsyncAction,NativeSftpMaintenanceCancel,NativeSftpMaintenanceAction,nativeViewComponents}=await import(pathToFileURL(modulePath).href);
 const {NativeWindowBridge}=await import(pathToFileURL(clientModulePath).href);
-after(()=>{(globalThis as any).window=oldWindow;(globalThis as any).document=oldDocument;(globalThis as any).HTMLElement=oldHTMLElement;});
+after(()=>{(globalThis as any).window=oldWindow;(globalThis as any).document=oldDocument;(globalThis as any).HTMLElement=oldHTMLElement;(globalThis as any).getComputedStyle=oldComputedStyle;});
 
 function deferred<T=void>(){let resolve!:(value:T)=>void,reject!:(error:unknown)=>void;const promise=new Promise<T>((yes,no)=>{resolve=yes;reject=no;});return{promise,resolve,reject};}
 interface Call {command:string;args:Record<string,any>;started:number;finished?:number;error?:string}
@@ -439,6 +444,30 @@ test("native title-bar close preserves busy protection and closes the current mo
     assert.deepEqual(changes,[false]);
     assert.equal(owner.records.get("host").descriptor.open,false);
   });
+});
+
+test("accepted tool closure returns to its live entry or fallback and preserves a newer focus choice",async()=>{
+  for(const state of ["available","disabled","hidden","removed","new-focus"]){
+    await withOwner(`focus-return-${state}`,async(owner,model)=>{
+      const entry=new FocusTarget("row"),fallback=new FocusTarget("activities"),other=new FocusTarget("other");
+      (globalThis as any).document.activeElement=entry;
+      const update=(open:boolean,source:string)=>owner.update(descriptor("forward","mount",source,()=>{}, {open,modal:false}));
+      update(true,"a");
+      await until(()=>model.publications.some(item=>item.kind==="forward"),"open did not publish");
+      const record=owner.records.get("forward"),opening=record.opening;
+      record.fallbackFocus=fallback;
+      update(true,"b");
+      assert.equal(record.opening,opening,"refresh keeps the window's opening");
+      entry.disabled=state==="disabled";entry.hidden=state==="hidden";entry.isConnected=state!=="removed";
+      if(state==="new-focus")(globalThis as any).document.activeElement=other;
+      update(false,"b");await record.hiding;
+      assert.equal(entry.focuses,state==="available"?1:0);
+      assert.equal(fallback.focuses,["disabled","hidden","removed"].includes(state)?1:0);
+      if(state==="new-focus")assert.equal((globalThis as any).document.activeElement,other);
+      update(true,"b");
+      assert.notEqual(record.opening,opening,"an accepted close and reopen gets a fresh opening");
+    });
+  }
 });
 
 test("background SFTP source updates register metadata before publication without activating or restoring",async()=>{

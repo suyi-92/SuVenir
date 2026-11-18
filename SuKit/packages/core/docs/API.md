@@ -27,13 +27,13 @@
   单行字段使用字体的自然行盒，让原生输入区域与 Select 文字保持相同基线；SearchField、NumberField、Combobox、PathField 共用此规则。TextArea 保留多行阅读行高，不加文字位置偏移。
   共用 description/error/required/hideLabel/id，说明与错误同时关联；TextField/TextArea 支持 disabled/readOnly。
   标签文字保留原生聚焦；未取消的主要指针普通左键点击非交互空白时退出当前字段焦点，不清空内容。按钮、链接、标签、其他字段、可编辑或可聚焦元素及 Portal 交互保留原生行为；调用方 onPointerDown.preventDefault() 可以保留输入焦点和选区。右键、修饰操作不触发主动失焦。键盘焦点、输入和尾部操作保持可用。
-  TextField/TextArea 的 autoFocus 同步保留 autofocus 属性；在 Dialog 初次打开与重新打开时均可作为初始焦点。
+  TextField/TextArea 的 autoFocus 保留原生属性。在 Dialog 内打开时，面板接收初始焦点。
   SelectField 保留 value/onValueChange/options 调用方式，支持 disabled、placeholder、option.disabled、name/form/autoFocus；空字符串可表示占位或 options 中的真实空值，提交值保留原字符串。
   已选长标签在入口内单行省略，展开候选显示可换行的完整文本。省略只影响绘制，不截短 `option.label`、候选可访问名称或原始提交值；触发器仍由字段标签命名，`hideLabel` 只隐藏可见标签。父组件设 `value=""` 时，按真实空值候选是否存在显示该候选或占位。
   鼠标/触控选项确认后仍将焦点返回触发器，但关闭状态恢复普通外观；键盘确认、Esc、Tab 返回保留可见焦点环。菜单打开时仍显示展开状态，错误边框与高对比模式保留；此规则在共享 SelectField 中统一实现。
   SelectField 的界面 / 内部 / 提交关系：没有空值选项且 value="" 时显示占位、内部值为空、FormData 提交原始空串；options 含 value="" 时它是已选中的真实选项，内部编码为 JSON 字符串，提交仍为空串。其他值内部同样编码，对外 value/onValueChange 和有 name 的提交均是原始字符串，不重复提交编码值。
   required 表示必须有选项：占位不通过原生表单校验，真实空值选项视为有效选择（如“全部类型”），保持现有调用语义。如果业务还要求非空内容，由业务层校验或不提供空值选项。disabled 字段不参与 FormData 和必填校验；option.disabled 不可正常选择。
-  name 指定提交字段，form 支持表单外关联；无 name 不提交，但 required 仍参与关联表单的原生校验。提交校验按原生顺序选择首个无效字段，Select 获得校验焦点时转到可见触发器；单独 checkValidity() 不移焦。form.reset() 在事件完成且未被 preventDefault() 取消后，经 onValueChange 请求挂载时的值，调用方应更新受控 value；取消不发重置请求，调用方拒绝更新时显示和提交继续由 value 决定。卸载或更新值/禁用状态使待处理的旧重置失效。0.4.17 起按实际关联表单节点处理重置。同 ID 表单替换后响应新节点，旧节点及替换前待处理的重置均失效。事件捕获或冒泡阶段同步更新受控值后，同一次 reset 保留原始事件身份与版本。autoFocus 支持页面和 Dialog 初次/再次打开时的初始聚焦。
+  name 指定提交字段，form 支持表单外关联；无 name 不提交，但 required 仍参与关联表单的原生校验。提交校验按原生顺序选择首个无效字段，Select 获得校验焦点时转到可见触发器；单独 checkValidity() 不移焦。form.reset() 在事件完成且未被 preventDefault() 取消后，经 onValueChange 请求挂载时的值，调用方应更新受控 value；取消不发重置请求，调用方拒绝更新时显示和提交继续由 value 决定。卸载或更新值/禁用状态使待处理的旧重置失效。0.4.17 起按实际关联表单节点处理重置。同 ID 表单替换后响应新节点，旧节点及替换前待处理的重置均失效。事件捕获或冒泡阶段同步更新受控值后，同一次 reset 保留原始事件身份与版本。页面上的 autoFocus 继续生效。Dialog 初次和再次打开均聚焦面板。
 - [Combobox](components/Combobox.md)：本地可搜索单选，公开 Combobox/ComboboxProps/ComboboxOption；受控 `value:string|null/onValueChange/options`，null 表示未选择。复用 Field 标准属性，支持 `size/disabled/name/form/placeholder/autoFocus/clearable`，无 readOnly 或任意样式覆盖。打开显示完整候选，输入后按中文/大小写不敏感子串过滤并保留顺序；query、活动候选与已选值分开，方向键只高亮，Enter/点击才请求既有可用 ID。同值不重复回调，清空搜索不清选择，明确清除才请求 null；拒绝后显示和提交仍读取 props，Esc/Tab/失焦取消查询。
   非空唯一 value 是身份，label 可重复；空/缺失/重复 value 的歧义项全部排除并显示诊断。options 重排校正活动 ID，普通 rerender/相同内容新数组保留查询。当前项缺失不回写，显示“当前选项不可用”，有 name 提交一个空串，required 阻止提交；已选项 disabled 仍表示/提交原值，但不能新选。整组 disabled 不提交/不校验；无 name 仍校验，query 不进入 FormData。required 在可见输入校验有效已选项，form 外部关联与挂载初值 reset 支持拒绝、preventDefault、晚更新和卸载。输入保留焦点，listbox/活动后代语义，列表行不进入 Tab；IME Enter/方向键/Esc 与 Dialog 分层取消复用共享机制。详见组件文档；纳入 0.3.0 交付范围，旧固定 0.2.0 不包含。
 - SearchField：TextField 的受控组合，value/onValueChange；可选 label（默认“搜索项目”）、placeholder、shortcut。清除后回到输入框，点击外侧空白退出焦点。
@@ -65,13 +65,13 @@
   公开 `DialogProps`；0.4.10 可选 `size='default'|'wide'`，默认居中宽度 480px，wide 为 800px，均受视口减 40px 限制；仅居中形态生效，不改变 side 的 384px。0.4.17 起可选 `draggable` 默认 true，仅 `placement="center"` 生效，需要固定位置时显式传 `draggable={false}`。按住标题/说明区域可拖动，双击标题区回到中央。抓手限于标题区的非交互内容。0.4.18 起标题区在悬停和拖动时使用普通箭头。位置仅保留本次打开，关闭时保持原位退场，再打开居中；窗口和内容尺寸变化会重新限制到可见边界。拖动保留原字段焦点、选区、草稿及模态键盘操作；指针释放/取消、丢失 capture、窗口失焦、关闭或卸载会结束操作。所有表单和关闭动作仍可直接通过键盘完成。0.4.1 至 0.4.16 的该参数默认 false，固定 0.4.0 不支持。
   0.4.12 新增 `modal?: boolean`，默认 true。顶层 `modal=false` 为非模态工具：无遮罩、不锁背景/滚动、不困住焦点，点击外部保持打开；只有工具仍拥有焦点时 Escape 请求关闭，关闭按钮始终按受控回调请求，关闭不抢已经进入主区的新焦点。可组合 size/draggable，仍局限当前 Web 视口，不负责原生跨窗口。嵌在实际模态祖先内时继续按模态呈现，以保留父级边界；需要自由操作主区的工具应挂在顶层。
   0.4.23 新增可选 `dismissOnOutsidePointer?: boolean` 默认 true，保留模态遮罩/内容外指针按下请求关闭；false 时，模态外部指针不请求关闭，适用于必须显式结束的认证或确认输入。子 Popover/Select/Menu 仍先处理外部按下；关闭叉、普通 Escape、取消按钮及父级受控关闭不受此参数影响。顶层非模态工具继续保持外部点击不关闭、背景原生交互与焦点可用。输入法组合期间的 Escape（compositionstart/end、isComposing 或 keyCode 229）留给输入法，组合结束后普通 Escape 按原规则关闭；编辑字段失焦也会结束其组合标记。
-  自 0.4.15 起，鼠标打开正文无可交互控件的普通 Dialog 时，初始焦点落在面板。正文内有可用字段、按钮、链接或其他可聚焦控件时继续选择内部控件。显式 autoFocus 与键盘打开保留既有初始焦点顺序，ConfirmDialog 仍优先取消。只读输入框仍作为可聚焦控件处理。
+  0.4.25 起，鼠标或键盘首次打开及关闭后重开 Dialog、侧层或 ConfirmDialog，初始焦点只进入由标题命名的面板。子控件挂载期间的 autoFocus 让位于面板。Tab 和 Shift+Tab 从模态面板进入首个和末个可用控件，鼠标点击可直接编辑。已打开的非模态窗口再次激活时保留其有效焦点。
   SelectField、Combobox 的候选和 DropdownMenu/Popover 的面板展开时，其实际入口保持选中背景，按钮保留选中边框；受控拒绝关闭不提前清状态，关闭后恢复原变体，错误、禁用与键盘焦点优先。
   两者 portal 到 body，共用浮层层级；菜单 Esc 或确认选项后返回触发器。点击同一页面或弹窗内其他控件，关闭菜单并由该次原生点击正常聚焦、打开另一菜单或执行按钮动作，不合成或重放 click；悬停项不会自动确认为选中值。
   点击空白只关菜单并退出触发器高亮；弹窗遮罩与 Esc 逐层关闭，不穿透到弹窗后页面。取消、关闭或提交按钮直接执行自身动作。菜单退场期间保留点击目标，卸载时释放其内部指针范围，支持 React StrictMode 和连续切换 Select。默认模态 Dialog 仅 body 滚动，保留初始焦点、焦点循环和关闭后焦点返回。
   退场菜单及其定位容器不截获指针；当前页面/弹窗与 Select 实际所在 Popover 的范围计数仍保留到真正卸载，防止退场期间吞掉原生点击。保持 Radix 的键盘异步聚焦与模态遮罩管理。
   Dialog 与 ConfirmDialog 共用退出呈现保留：打开时公共显示输入实时更新，接受关闭后保持最后一次已提交的打开输入直至真实卸载（含 placement、children/footer，确认框另含 busy/error/文案）。父级可同步清空目标或选择；无需延时清理，不延迟业务回调。退出面板 inert，普通 Dialog 额外阻断旧点击/提交，ConfirmDialog 确认回调只在打开且非忙碌时执行；重开立即使用新输入。该快照不冻结后代自己的 state/effect/context/异步响应；业务身份与迟到响应仍归应用，见 ConfirmDialog 说明。菜单、居中弹窗与侧层使用共享进入/退出动效；prefers-reduced-motion 时减少动画，不依赖动画结束来执行业务操作。
-  所属呈现作用域独立读取当前已接受的 open，不随退出快照冻结；父层关闭后，其 Select/Popover/Combobox/菜单及嵌套模态 Portal 立即撤销交互、焦点与自身指针/ARIA/滚动锁，兄弟或独立区域不受影响。父级拒绝关闭不提前撤销。Dialog/ConfirmDialog 共用焦点会话：退出反转复用内容时仍恢复内部有效焦点，确认框优先取消（busy 时面板）；关闭期的 body/退出节点不覆盖真实返回入口。新真实入口取代旧入口，失效入口回到存活父模态/页面可用控件；已进入其他有效浮层或外部控件的焦点优先。
+  所属呈现作用域独立读取当前已接受的 open，不随退出快照冻结；父层关闭后，其 Select/Popover/Combobox/菜单及嵌套模态 Portal 立即撤销交互、焦点与自身指针/ARIA/滚动锁，兄弟或独立区域不受影响。父级拒绝关闭不提前撤销。Dialog/ConfirmDialog 共用焦点会话：退出反转复用内容时也从面板开始；关闭期的 body/退出节点不覆盖真实返回入口。新真实入口取代旧入口，失效入口回到存活父模态/页面可用控件；已进入其他有效浮层或外部控件的焦点优先。
   退出期间通过真实键盘激活入口并被接受重开时，焦点进入当前面板，最终关闭仍回该入口。入口激活身份只覆盖本次打开提交与内部焦点修复；未产生打开或被拒绝时随本次事件派发结束失效，新的有效外部焦点选择立即优先。仅选择外部字段后的程序重开继续保留外部焦点，不用业务延时或页面焦点补丁。
   Tauri CSP 需允许生成的内联样式（Popper 定位及滚动锁）；调试台和 desktop 模板已同步 style-src，script-src 约束不变。
 - [Tooltip / TooltipProvider](components/Tooltip.md)：唯一补充说明提示实现，使用 Radix Tooltip。根部 Provider 统一 500 ms 悬停/300 ms 连续浏览延迟；content 为纯字符串，children 为可透传 ref/事件的单个 Button/IconButton。支持 side/align/delayDuration/disabled，键盘聚焦立即显示，Esc 与避让沿用 Radix。自 0.4.15 起，最后一次真实输入为指针时，程序回焦（含浮层关闭或外部工具窗口返回）保持提示关闭。重新悬停与后续键盘聚焦按正常规则显示。名称仍由触发器 label 提供，必读说明/错误保持可见。
@@ -99,7 +99,7 @@
 
 - [Tabs](components/Tabs.md)：公开 Tabs、TabsProps、TabsItem；必填 `label/value:string|null/onValueChange/items:readonly TabsItem[]`，条目 `{value,label,content,disabled?}`。固定水平、手动激活，左右/Home/End 只移焦，Enter/Space/点击才请求新值；不自动初选或回写，父级拒绝保留原面板。空/重复身份全部排除并诊断，重排按身份处理；无效/null 值无活动内容，disabled 只约束用户导航/激活，有效父值仍显示其面板。
   非活动内容卸载，不提供 keepMounted/forceMount；字段退出 FormData/required，已接受业务值放在调用方。程序切换先卸载取消局部草稿和本库所属 Portal，通过相同呈现归属按旧焦点回新可用标签或有名称局部回退；外部或新内容已获焦点不抢回。纯文字面板可聚焦，标签采用单一 roving Tab 入口与局部横向滚动，TabBar 的导航/筛选用途及换行保持。完整身份、禁用和焦点细节见组件文档。
-- [ConfirmDialog](components/ConfirmDialog.md)：公开 ConfirmDialog/ConfirmDialogProps；受控 `open/onOpenChange/title/description/onConfirm` 必填，可选 `confirmLabel/intent='confirm'|'delete'/busy/error/children/draggable`。0.4.17 新增 `draggable?: boolean`，默认 true，标题/说明区支持拖动及双击居中，显式 false 固定位置，关闭后重新打开复位。复用 Dialog 的拖动与可见边界实现，0.4.18 起标题区在悬停和拖动时使用普通箭头。使用模态 alertdialog 与共享 Dialog 外观、ActionButton；优先聚焦取消，非忙碌取消/Esc 请求关闭，遮罩不关闭，无关闭叉。确认仅调用 onConfirm，不自动关闭、存储或判断成功；父级决定 open，拒绝关闭保持展示。
+- [ConfirmDialog](components/ConfirmDialog.md)：公开 ConfirmDialog/ConfirmDialogProps；受控 `open/onOpenChange/title/description/onConfirm` 必填，可选 `confirmLabel/intent='confirm'|'delete'/busy/error/children/draggable`。0.4.17 新增 `draggable?: boolean`，默认 true，标题/说明区支持拖动及双击居中，显式 false 固定位置，关闭后重新打开复位。复用 Dialog 的拖动与可见边界实现，0.4.18 起标题区在悬停和拖动时使用普通箭头。使用模态 alertdialog 与共享 Dialog 外观、ActionButton；首次和重新打开均聚焦标题所命名的面板，非忙碌取消/Esc 请求关闭，遮罩不关闭，无关闭叉。确认仅调用 onConfirm，不自动关闭、存储或判断成功；父级决定 open，拒绝关闭保持展示。
   调用方开始异步动作前同步占用 busy；busy 阻止重复确认和用户取消/Esc，保留模态焦点，父级仍可关闭/卸载。错误框内持续显示且单次播报，清除、重试、目标身份和迟到结果防护归调用方。菜单入口、存活父 Dialog、Toast 宿主及 Select 模态范围识别 alertdialog；非模态 Popover 保持独立。业务删除及恢复由 App/model 执行，页面持久错误与备份不会因框关闭丢失。
 
 ## 页面模式

@@ -131,16 +131,27 @@ export async function outputSsh(page: Page, sessionId: string, text: string) {
 }
 
 export async function setConnectionPanelOpen(page: Page, open: boolean) {
-  const toggle = page.getByRole("button", { name: /^(展开|收起)连接面板$/u });
+  const toggle = page.getByRole("button", { name: "主机", exact: true });
   await expect(toggle).toBeVisible();
   if (await toggle.getAttribute("aria-expanded") !== String(open)) await toggle.click();
   await expect(toggle).toHaveAttribute("aria-expanded", String(open));
 }
 
+export async function openBackground(page: Page) {
+  const toggle = page.getByRole("button", { name: "后台", exact: true });
+  if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+  return page.getByRole("complementary", { name: "后台", exact: true });
+}
+
 export async function chooseApplicationAction(page: Page, name: string) {
-  if(['SFTP 文件管理','Linux 主机监控','端口转发','工具连接检查'].some(tool=>name===tool||name.startsWith(`${tool} · `))){
-    await page.getByRole('button',{name:'工具与后台',exact:true}).click();
-    await page.getByRole('dialog',{name:'工具与后台',exact:true}).getByRole('button',{name:name.replace(/ · \d+$/u,''),exact:true}).click();
+  const tool = name.replace(/ · \d+$/u, "");
+  if (["SFTP 文件管理", "Linux 主机监控", "端口转发"].includes(tool)) {
+    await page.getByRole("navigation", { name: "活动栏" }).getByRole("button", { name: tool, exact: true }).click();
+    return;
+  }
+  if (tool === "工具连接检查") {
+    const panel = await openBackground(page);
+    await panel.getByRole("button", { name: tool, exact: true }).click();
     return;
   }
   await page.getByRole("button", { name: "应用设置", exact: true }).click();

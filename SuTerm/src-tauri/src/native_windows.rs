@@ -799,9 +799,9 @@ fn show_with_visibility_readback(
 }
 
 #[tauri::command]
-pub async fn native_windows_show(window: WebviewWindow, state: State<'_, Broker>, owner_epoch: u64, kind: Kind, lease: String, title: String, owner_kind: Option<String>, width: Option<f64>, height: Option<f64>) -> Result<String, String> {
+pub async fn native_windows_show(window: WebviewWindow, state: State<'_, Broker>, owner_epoch: u64, kind: Kind, lease: String, opening: String, title: String, owner_kind: Option<String>, width: Option<f64>, height: Option<f64>) -> Result<String, String> {
     main_only(&window)?;
-    if !valid_lease(&lease) { return Err("窗口目标标识无效。".into()); }
+    if !valid_lease(&lease) || !valid_lease(&opening) { return Err("窗口目标标识无效。".into()); }
     if title.len() > 1024 || title.contains('\0') { return Err("窗口标题无效。".into()); }
     let app = window.app_handle().clone();
     let _creation = CREATION.lock().map_err(|_| "窗口创建状态不可用。")?;
@@ -837,6 +837,27 @@ pub async fn native_windows_show(window: WebviewWindow, state: State<'_, Broker>
             .map(|_|PreparingNotice { session:session(&inner,inner.windows.get(&label).unwrap()),lease:lease.clone() })
     };
     let preparing = match preparing { Ok(preparing) => preparing, Err(_) => { let _ = child.hide(); return Err(STALE.into()); } };
+    if !created {
+        // Visibility/focus may synchronously restore WebView2's previous DOM
+        // editor. Wait for the retained document to park it before show or
+        // unminimize; emitting an asynchronous bridge event is insufficient.
+        let opening_json = serde_json::to_string(&opening).map_err(|e|e.to_string())?;
+        let script = format!(r#"(() => {{
+          const opening = {opening_json};
+          const panel = document.querySelector('.native-window-surface');
+          if (panel && panel.dataset.nativeOpening !== opening) {{
+            document.documentElement.dataset.nativeOpening = opening;
+            panel.inert = true;
+            if (panel.contains(document.activeElement)) document.activeElement.blur();
+          }}
+          return true;
+        }})()"#);
+        let (done, reply) = std::sync::mpsc::sync_channel(1);
+        child.eval_with_callback(script, move |value| { let _ = done.send(value); }).map_err(|e|e.to_string())?;
+        if reply.recv_timeout(Duration::from_secs(5)).as_deref() != Ok("true") {
+            return Err("窗口焦点尚未准备完成，请重试打开窗口。".into());
+        }
+    }
     // Emission cannot hold Broker: a WebView may synchronously attach or ack.
     // The child freezes its old content before this window becomes visible.
     child.emit("native-window-preparing",preparing).map_err(|error|error.to_string())?;

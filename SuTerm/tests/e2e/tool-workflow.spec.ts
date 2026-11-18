@@ -1,3 +1,4 @@
+import { openBackground } from "./ssh-fixture";
 import {expect,test,type Page} from '@playwright/test';
 import {chooseApplicationAction,emitSsh,installSshMock,sshCalls,terminalShortcut} from './ssh-fixture';
 const one={id:'workflow-one',name:'流程主机一',address:'192.0.2.61',port:22,user:'tester',group:'测试',note:''};
@@ -17,11 +18,11 @@ test('one global entry keeps first use unselected and contextual opens capture o
 });
 
 test('the fixed SFTP history entry opens durable evidence with zero activity and ordinary shortcuts preserve the last view',async({page})=>{
- await seed(page);await page.getByRole('button',{name:'工具与后台',exact:true}).click();const hub=tool(page,'工具与后台');
+ await seed(page);await openBackground(page);const hub=page.getByRole("complementary", { name: "后台", exact: true });
  await expect(hub).toContainText('0 项活动工具 · 0 项需关注工具');
- await expect(hub.getByRole('group',{name:'打开工具',exact:true}).getByRole('button')).toHaveCount(4);
+ await expect(hub.getByRole('button',{name:'工具连接检查',exact:true})).toBeVisible();
  await hub.getByRole('button',{name:'查看 SFTP 持久历史',exact:true}).click();const files=tool(page,'SFTP 文件管理');
- await expect(hub).toHaveCount(0);await expect(files.getByRole('region',{name:'SFTP 持久历史',exact:true})).toBeVisible();
+ await expect(hub).toBeVisible();await expect(files.getByRole('region',{name:'SFTP 持久历史',exact:true})).toBeVisible();
  await expect(files.getByRole('region',{name:'持久历史当前页',exact:true})).toHaveAttribute('aria-busy','false');
  await expect(files).toContainText('第 1 页');await expect(files.getByRole('combobox',{name:'文件主机',exact:true})).toContainText('选择已有主机');
  expect((await sshCalls(page,'sftp_history')).at(-1)!.args).toEqual({cursor:0,attentionOnly:false});
@@ -32,7 +33,7 @@ test('the fixed SFTP history entry opens durable evidence with zero activity and
  await expect(files.getByRole('checkbox',{name:'仅看需关注历史',exact:true})).toBeChecked();
  await files.getByRole('button',{name:'返回文件操作',exact:true}).click();await files.getByRole('button',{name:'隐藏文件窗口',exact:true}).click();
  await chooseApplicationAction(page,'SFTP 文件管理');await expect(files.getByRole('region',{name:'SFTP 持久历史',exact:true})).toHaveCount(0);
- await files.getByRole('button',{name:'隐藏文件窗口',exact:true}).click();await page.getByRole('button',{name:'工具与后台',exact:true}).click();
+ await files.getByRole('button',{name:'隐藏文件窗口',exact:true}).click();await openBackground(page);
  await expect(hub).toContainText('0 项活动工具 · 0 项需关注工具');await hub.getByRole('button',{name:'查看 SFTP 持久历史',exact:true}).click();
  await expect(files.getByRole('region',{name:'SFTP 持久历史',exact:true})).toBeVisible();await expect(files.getByRole('checkbox',{name:'仅看需关注历史',exact:true})).not.toBeChecked();expect(await sshCalls(page,'tool_start')).toHaveLength(0);
 });
@@ -40,12 +41,12 @@ test('the fixed SFTP history entry opens durable evidence with zero activity and
 test('global return activates existing windows without remounting or losing forward drafts',async({page})=>{
  await seed(page);await hostTool(page,one,'端口转发');const forward=tool(page,'端口转发');await forward.getByRole('button',{name:'新增转发规则'}).click();
  const name=forward.getByRole('textbox',{name:'规则名称',exact:true});await name.fill('未保存的精确草稿');await name.evaluate(node=>(window as any).__draftNode=node);
- await chooseApplicationAction(page,'SFTP 文件管理');await expect(tool(page,'工具与后台')).toHaveCount(0);
+ await chooseApplicationAction(page,'SFTP 文件管理');await expect(page.getByRole("complementary", { name: "后台", exact: true })).toHaveCount(0);
  await chooseApplicationAction(page,'端口转发');await expect(name).toHaveValue('未保存的精确草稿');expect(await name.evaluate(node=>node===(window as any).__draftNode)).toBe(true);
  await expect(forward.getByRole('combobox',{name:'SSH 主机',exact:true})).toContainText(one.name);
  await hostTool(page,two,'端口转发');await expect(forward).toContainText('未保存的规则草稿已保留');await expect(name).toHaveValue('未保存的精确草稿');await expect(forward.getByRole('combobox',{name:'SSH 主机',exact:true})).toContainText(one.name);
  await chooseApplicationAction(page,'端口转发');
- await forward.getByRole('button',{name:'隐藏转发窗口'}).click();await expect(forward).toHaveCount(0);await expect(page.getByRole('button',{name:'工具与后台',exact:true})).toBeFocused();
+ await forward.getByRole('button',{name:'隐藏转发窗口'}).click();await expect(forward).toHaveCount(0);await expect(page.getByRole('button',{name:'端口转发',exact:true})).toBeFocused();
  expect(await sshCalls(page,'tool_start')).toHaveLength(0);expect(await sshCalls(page,'tool_cancel')).toHaveLength(0);
 });
 
@@ -63,9 +64,9 @@ test('monitor context changes select an independent host and stop only its curre
 
 test('check failures stay attention-worthy and opening a retained result never restarts it',async({page})=>{
  await seed(page);await hostTool(page,one,'工具连接检查');const check=tool(page,'工具连接检查');await check.getByRole('button',{name:'开始检查'}).click();const id=(await sshCalls(page,'tool_start')).at(-1)!.args.request.jobId;
- await emitSsh(page,id,{type:'finished',reason:'completed',exitCode:0,message:'未收到标记'});await page.getByRole('button',{name:'工具与后台',exact:true}).click();const hub=tool(page,'工具与后台');
+ await emitSsh(page,id,{type:'finished',reason:'completed',exitCode:0,message:'未收到标记'});await openBackground(page);const hub=page.getByRole("complementary", { name: "后台", exact: true });
  await expect(hub).toContainText('0 项活动工具 · 1 项需关注工具');await expect(hub).toContainText('客户端退出码 0 · 未收到检查标记');
- await hub.getByRole('button',{name:`打开并管理 工具连接检查 · ${one.name}`,exact:true}).click();await expect(hub).toHaveCount(0);await expect(check).toBeVisible();expect(await sshCalls(page,'tool_start')).toHaveLength(1);
+ await hub.getByRole('button',{name:`打开并管理 工具连接检查 · ${one.name}`,exact:true}).click();await expect(hub).toBeVisible();await expect(check).toBeVisible();expect(await sshCalls(page,'tool_start')).toHaveLength(1);
 });
 test('a stopped monitor leaves another target ready for a separate manual start',async({page})=>{
  await seed(page);await hostTool(page,one,'Linux 主机监控');const monitor=tool(page,'Linux 主机监控');await monitor.getByRole('button',{name:'开始监控',exact:true}).click();const id=(await sshCalls(page,'tool_start')).at(-1)!.args.request.jobId;
@@ -74,10 +75,10 @@ test('a stopped monitor leaves another target ready for a separate manual start'
  expect(await sshCalls(page,'tool_start')).toHaveLength(1);expect((await sshCalls(page,'tool_cancel')).every(call=>call.args.jobId===id)).toBe(true);
 });
 
-test('authentication keeps priority and the global surface does not reopen after it finishes',async({page})=>{
+test('authentication blocks background actions and leaves the chosen sidebar available afterwards',async({page})=>{
  await seed(page);await hostTool(page,one,'工具连接检查');const check=tool(page,'工具连接检查');await check.getByRole('button',{name:'开始检查'}).click();const id=(await sshCalls(page,'tool_start')).at(-1)!.args.request.jobId;
- await page.getByRole('button',{name:'工具与后台',exact:true}).click();await emitSsh(page,id,{type:'prompt',id:'auth',text:'Password'});const auth=tool(page,'工具 SSH 认证');await expect(auth.getByLabel('认证响应')).toBeFocused();
- await expect(page.locator('button[aria-label="工具与后台"]')).toBeDisabled();await auth.getByRole('button',{name:'取消此工具作业'}).click();await expect(auth).toHaveCount(0);await expect(tool(page,'工具与后台')).toHaveCount(0);
+ await openBackground(page);await emitSsh(page,id,{type:'prompt',id:'auth',text:'Password'});const auth=tool(page,'工具 SSH 认证');await expect(auth).toBeFocused();
+ await expect(page.locator('button[aria-label="后台"]')).toBeDisabled();await auth.getByRole('button',{name:'取消此工具作业'}).click();await expect(auth).toHaveCount(0);await expect(page.getByRole("complementary", { name: "后台", exact: true })).toBeVisible();
 });
 test('an open modeless tool leaves terminal search Escape working in the main area',async({page})=>{
  await seed(page);await page.getByRole('button',{name:`打开 ${one.name} 终端`,exact:true}).click();await chooseApplicationAction(page,'SFTP 文件管理');
@@ -121,9 +122,9 @@ for(const theme of ['dark','light'])test(`authentication ignores background poin
 });
 
 for(const theme of ['dark','light'])test(`global shortcuts and bounded records remain reachable at 920 by 620 in ${theme}`,async({page})=>{
- await page.setViewportSize({width:920,height:620});await page.addInitScript(theme=>localStorage.setItem('mono-theme',theme),theme);await seed(page);await page.getByRole('button',{name:'工具与后台',exact:true}).click();const hub=tool(page,'工具与后台');
- await expect(hub.getByRole('button',{name:'SFTP 文件管理',exact:true})).toBeVisible();const bounds=await hub.boundingBox();expect(bounds!.x).toBeGreaterThanOrEqual(0);expect(bounds!.y).toBeGreaterThanOrEqual(0);expect(bounds!.x+bounds!.width).toBeLessThanOrEqual(921);expect(bounds!.y+bounds!.height).toBeLessThanOrEqual(621);
- await hub.getByRole('button',{name:'Linux 主机监控',exact:true}).focus();await page.keyboard.press('Enter');await expect(tool(page,'Linux 主机监控')).toBeVisible();await expect(hub).toHaveCount(0);
+ await page.setViewportSize({width:920,height:620});await page.addInitScript(theme=>localStorage.setItem('mono-theme',theme),theme);await seed(page);await openBackground(page);const hub=page.getByRole("complementary", { name: "后台", exact: true });
+ await expect(page.getByRole('navigation',{name:'活动栏'}).getByRole('button',{name:'SFTP 文件管理',exact:true})).toBeVisible();const bounds=await hub.boundingBox();expect(bounds!.x).toBeGreaterThanOrEqual(0);expect(bounds!.y).toBeGreaterThanOrEqual(0);expect(bounds!.x+bounds!.width).toBeLessThanOrEqual(921);expect(bounds!.y+bounds!.height).toBeLessThanOrEqual(621);
+ await page.getByRole('navigation',{name:'活动栏'}).getByRole('button',{name:'Linux 主机监控',exact:true}).focus();await page.keyboard.press('Enter');await expect(tool(page,'Linux 主机监控')).toBeVisible();await expect(hub).toBeVisible();
 });
 
 test('summary retains precise uncertain and residual semantics without duplicate parent rows',async({page})=>{

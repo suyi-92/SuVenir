@@ -94,11 +94,11 @@ test('opening a Dialog while a Toast exits preserves Dialog focus and cleans up 
  await prepare(page);await page.getByRole('button',{name:'发送通知',exact:true}).click();const toast=page.locator('.ui-toast');await finishMotion(page,toast);
  await page.getByRole('button',{name:'通过接口关闭',exact:true}).click();await expect(toast).toHaveAttribute('data-state','closed');
  await page.getByRole('button',{name:'打开通知弹窗',exact:true}).click();const dialog=page.getByRole('dialog',{name:'通知共存弹窗',exact:true});
- await expect(dialog.getByRole('textbox')).toBeFocused();await expect(dialog.locator('.ui-toast[data-state="open"]')).toHaveCount(0);
+ await expect(dialog).toBeFocused();await expect(dialog.locator('.ui-toast[data-state="open"]')).toHaveCount(0);
  // Relocating the host can cancel a closing CSS animation; Presence may already
  // have cleaned it up. Finish any remaining animation and verify both paths.
  await toast.evaluateAll(elements=>elements.forEach(element=>element.getAnimations().forEach(animation=>animation.finish())));await page.clock.runFor(20);
- await expect(toast).toHaveCount(0);await expect(dialog.getByRole('textbox')).toBeFocused();
+ await expect(toast).toHaveCount(0);await expect(dialog).toBeFocused();
  await dialog.getByRole('button',{name:'关闭弹窗',exact:true}).click();await expect(dialog).toHaveCount(0);await page.clock.runFor(20);
  await expect(page.getByRole('button',{name:'打开通知弹窗',exact:true})).toBeFocused();await expect(page.locator('body')).not.toHaveCSS('pointer-events','none');await expect(page.locator('body')).not.toHaveAttribute('data-scroll-locked');
 });

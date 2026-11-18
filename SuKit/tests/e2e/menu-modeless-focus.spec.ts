@@ -20,7 +20,7 @@ for(const theme of ['light','dark'])for(const menu of ['dropdown','context'])for
   // Wait for the menu's exit and Radix's deferred close autofocus before typing.
   await expect(page.locator('[data-ui-menu-content]')).toHaveCount(0);
   await page.waitForTimeout(100);
-  await expect(field).toBeFocused();
+  await expect(dialog).toBeFocused();await field.click();await expect(field).toBeFocused();
   await page.keyboard.type('status');await expect(field).toHaveValue('status');
   await expect(page.locator('body')).not.toHaveCSS('pointer-events','none');
   await expect(page.locator('body')).not.toHaveAttribute('data-scroll-locked');

@@ -1,0 +1,32 @@
+.background-panel {
+  width: var(--sidebar-width);
+  flex: none;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--app-sidebar);
+  border-inline-end: 1px solid var(--app-border);
+}
+.background-panel[hidden] { display: none; }
+.background-shortcuts { display: grid; gap: 2px; padding: 0 6px 8px; }
+.background-shortcuts > button { justify-content: start; }
+.background-counts {
+  margin: 0;
+  padding: 9px 10px;
+  border-block: 1px solid var(--app-border);
+  color: var(--app-muted);
+  font-size: 12px;
+}
+.background-records { padding: 6px; overflow: auto; min-height: 0; flex: 1; }
+.background-records ul { list-style: none; margin: 4px 0; padding: 0; }
+.background-records li { border-top: 1px solid var(--app-border); padding: 10px 3px; }
+.background-record-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px; font-size: 13px; }
+.background-records p, .background-records summary {
+  margin: 4px 0 8px;
+  color: var(--app-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.background-records summary { cursor: pointer; }
+.background-records .background-empty { margin: 20px 6px; }

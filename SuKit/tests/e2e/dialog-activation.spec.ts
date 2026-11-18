@@ -40,7 +40,7 @@ for(const theme of ['light','dark'])test.describe(theme,()=>{
   await page.goto(fixture+'&refuse');await page.getByRole('button',{name:'打开或激活 A'}).click();const a=page.getByRole('dialog',{name:'工具 A',exact:true});
   for(let index=0;index<2;index++){
    await a.getByRole('button',{name:'A 浮层入口'}).click();await expect(page.getByRole('dialog',{name:'A 浮层',exact:true})).toBeVisible();
-   await page.evaluate(()=>(window as any).__openActivationModal());const modal=page.getByRole('dialog',{name:'认证模态',exact:true});await expect(modal.getByLabel('认证值')).toBeFocused();await expect(page.getByRole('dialog',{name:'A 浮层',exact:true})).toHaveCount(0);
+   await page.evaluate(()=>(window as any).__openActivationModal());const modal=page.getByRole('dialog',{name:'认证模态',exact:true});await expect(modal).toBeFocused();await expect(page.getByRole('dialog',{name:'A 浮层',exact:true})).toHaveCount(0);
    await page.keyboard.press('Escape');await expect(modal).toHaveCount(0);
   }
  });
@@ -69,7 +69,7 @@ for(const theme of ['light','dark'])test.describe(theme,()=>{
   await page.getByRole('button',{name:'打开或激活 A'}).click();const a=page.getByRole('dialog',{name:'工具 A',exact:true});
   if(kind==='select')await a.getByRole('combobox',{name:'A 选择'}).click();else await a.getByRole('button',{name:kind==='menu'?'A 菜单':'A 浮层入口',exact:true}).click();
   await page.evaluate(()=>(window as any).__openActivationModal());const modal=page.getByRole('dialog',{name:'认证模态',exact:true});
-  await expect(modal.getByLabel('认证值')).toBeFocused();await expect(page.locator('.ui-select-menu[data-state="open"],[data-ui-menu-content][data-state="open"],[data-ui-popover-content][data-state="open"]')).toHaveCount(0);
+  await expect(modal).toBeFocused();await expect(page.locator('.ui-select-menu[data-state="open"],[data-ui-menu-content][data-state="open"],[data-ui-popover-content][data-state="open"]')).toHaveCount(0);
   await modal.getByRole('combobox',{name:'认证选择'}).click();await expect(page.getByRole('listbox')).toBeVisible();await page.getByRole('option',{name:'Two',exact:true}).click();await expect(modal.getByRole('combobox')).toContainText('Two');
   await page.keyboard.press('Escape');await expect(modal).toHaveCount(0);await expect(a).toBeVisible();
  });

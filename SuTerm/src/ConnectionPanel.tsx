@@ -9,7 +9,7 @@ import {
   SelectField,
   TabBar,
 } from "@mono-ui/core";
-import { HostCard } from "./HostCard";
+import { HostRow, type HostRowSession } from "./HostRow";
 import type { OpenHostTool } from "./HostToolMenu";
 import type { Host } from "./hosts";
 import { isDesktop, type SshEnvironment } from "./ssh";
@@ -21,7 +21,8 @@ interface ConnectionPanelProps {
   hosts: readonly Host[];
   visibleHosts: readonly Host[];
   savedIds: ReadonlySet<string>;
-  openedHostIds: ReadonlySet<string>;
+  hostSessions: ReadonlyMap<string, HostRowSession>;
+  onSelectSession: (id: string) => void;
   currentHostId: string;
   search: string;
   onSearchChange: (value: string) => void;
@@ -39,7 +40,7 @@ interface ConnectionPanelProps {
   sessionCount: number;
   activeSessionCount: number;
   onConnect: (host: Host) => void;
-  onEdit: (host: Host) => void;
+  onEdit: (host: Host, entry: HTMLElement | null, details?: boolean) => void;
   onCreate: () => void;
   onOpenTool: OpenHostTool;
 }
@@ -49,7 +50,8 @@ export function ConnectionPanel({
   hosts,
   visibleHosts,
   savedIds,
-  openedHostIds,
+  hostSessions,
+  onSelectSession,
   currentHostId,
   search,
   onSearchChange,
@@ -74,6 +76,12 @@ export function ConnectionPanel({
   const [groupOpen, setGroupOpen] = useState(false);
   const groups = Array.from(new Set(hosts.map(host => host.group)));
   const discoveredCount = hosts.filter(host => !savedIds.has(host.id)).length;
+  const names = new Set<string>();
+  const duplicateNames = new Set<string>();
+  for (const host of hosts) {
+    if (names.has(host.name)) duplicateNames.add(host.name);
+    names.add(host.name);
+  }
   const missingGroup = groupFilter !== null && !groups.includes(groupFilter);
   const groupOptions = [
     { value: "all", label: "全部分组" },
@@ -155,14 +163,15 @@ export function ConnectionPanel({
           <ul className="connection-host-list" aria-label="主机列表">
             {visibleHosts.map(host => (
               <li key={host.id}>
-                <HostCard
-                  compact
+                <HostRow
                   host={host}
                   current={host.id === currentHostId}
                   discovered={!savedIds.has(host.id)}
-                  opened={openedHostIds.has(host.id)}
-                  onConnect={() => onConnect(host)}
-                  onEdit={() => onEdit(host)}
+                  session={hostSessions.get(host.id)}
+                  showAddress={duplicateNames.has(host.name)}
+                  onOpen={onConnect}
+                  onSelectSession={onSelectSession}
+                  onEdit={onEdit}
                   onOpenTool={onOpenTool}
                 />
               </li>

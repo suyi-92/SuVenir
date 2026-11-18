@@ -1423,7 +1423,7 @@ test("queued tool closes release only their current Surface focus and recover it
   }
 });
 
-test("real React fields retain typing focus and restore Auth, mkdir and details focus after lease commits", { timeout: 30_000 }, async () => {
+test("real React windows start at their named surface and preserve deliberate focus within an opening", { timeout: 30_000 }, async () => {
   const { build } = await import("esbuild");
   const { chromium } = await import("@playwright/test");
   const bundle = await build({
@@ -1438,7 +1438,8 @@ test("real React fields retain typing focus and restore Auth, mkdir and details 
       const kind=mode==='auth'?'auth':mode==='mkdir'?'sftp-confirm':mode==='details'?'details':mode==='sftp'||mode==='forward'?mode:'host';
       const session={ownerEpoch:1,clientEpoch:1,windowId:'app-'+kind};
       let sequence=0, revision=0, value='', focusouts=0,lease=mode+'-source-1',leaseNumber=1,connected=false,operations=0,holdReady=false,busy=false;
-      const readyResolvers=[],wireSnapshots=[],closeSnapshots=[];
+      const readyResolvers=[],wireSnapshots=[],closeSnapshots=[],focusEvents=[];
+      document.addEventListener('focusin',ev=>focusEvents.push(ev.target.matches('.native-window-surface')?'panel':ev.target.tagName),true);
       let rejectClose=false;
       document.addEventListener('focusout',event=>{if(event.target instanceof HTMLInputElement)focusouts++;});
       const emit=frame=>listeners.get('native-window-snapshot')?.({payload:{session,sequence:++sequence,frame}});
@@ -1453,7 +1454,7 @@ test("real React fields retain typing focus and restore Auth, mkdir and details 
         </div>;
         const tree=mode==='auth'?<NativeAuthentication promptId="shared-auth-prompt" promptText="Synthetic password prompt" onRespond={()=>{}} onCancel={()=>{}}/>:mode==='details'?<Button onClick={()=>{operations++;connected=!connected;newLease();}}>{connected?'断开连接':'重新连接'}</Button>:kind==='sftp'||kind==='forward'?retainedScrollTree:field;
         const encoded=encoder.encodeView({tree});
-        const frame={type:'view',revision:++revision,view:{kind,lease,title:'隔离焦点检查',tree:encoded.tree,description:null,footer:null,modal:true,blocked:false,busy}};
+        const frame={type:'view',revision:++revision,view:{kind,lease,opening:mode==='details'?'details-open':lease,title:'隔离焦点检查',tree:encoded.tree,description:null,footer:null,modal:true,blocked:false,busy}};
         wireSnapshots.push(JSON.stringify(frame));
         if(revision%2===0){const data=JSON.stringify(frame),mid=Math.floor(data.length/2);emit({type:'data',revision,part:0,total:2,data:data.slice(0,mid)});setTimeout(()=>{emit({type:'data',revision:frame.revision,part:1,total:2,data:data.slice(mid)});emit({type:'commit',revision:frame.revision});},2);}
         else emit(frame);
@@ -1479,7 +1480,7 @@ test("real React fields retain typing focus and restore Auth, mkdir and details 
         }
       });
       function Host(){const state=useSyncExternalStore(bridge.subscribe,bridge.getSnapshot);useEffect(()=>{bridge.connect().then(publish);return()=>bridge.dispose();},[]);return state.view?<NativeWindowSurface view={state.view} revision={state.revision} send={bridge.event} onClose={lease=>{void bridge.close(lease).catch(()=>{});}} onDisplayed={bridge.ackDisplayed} disabled={!state.ready}/>:null;}
-      window.__nativeFocus={bridge,echo:publish,newLease,setBusy(value){busy=value;publish();},closeIntent(){listeners.get('native-window-close-intent')?.({payload:{lease}});},rejectNextClose(){rejectClose=true;},get closeSnapshots(){return closeSnapshots;},clear(targetLease=lease){listeners.get('native-window-auth-clear')?.({payload:{lease:targetLease}});},revoke(){listeners.get('native-window-revoked')?.({payload:null});},fault(){emit({type:'fault',message:'Synthetic transport failure'});},holdNextAck(){holdReady=true;},releaseAcks(){holdReady=false;for(const resolve of readyResolvers.splice(0))resolve();},get lease(){return lease;},get wireSnapshots(){return wireSnapshots;},get pendingAcks(){return readyResolvers.length;},get value(){return value;},get focusouts(){return focusouts;},get operations(){return operations;}};
+      window.__nativeFocus={bridge,focusEvents,echo:publish,newLease,setBusy(value){busy=value;publish();},closeIntent(){listeners.get('native-window-close-intent')?.({payload:{lease}});},rejectNextClose(){rejectClose=true;},get closeSnapshots(){return closeSnapshots;},clear(targetLease=lease){listeners.get('native-window-auth-clear')?.({payload:{lease:targetLease}});},revoke(){listeners.get('native-window-revoked')?.({payload:null});},fault(){emit({type:'fault',message:'Synthetic transport failure'});},holdNextAck(){holdReady=true;},releaseAcks(){holdReady=false;for(const resolve of readyResolvers.splice(0))resolve();},get lease(){return lease;},get wireSnapshots(){return wireSnapshots;},get pendingAcks(){return readyResolvers.length;},get value(){return value;},get focusouts(){return focusouts;},get operations(){return operations;}};
       createRoot(document.getElementById('root')).render(<Host/>);
     ` },
     bundle: true, platform: "browser", format: "esm", write: false,
@@ -1515,8 +1516,14 @@ test("real React fields retain typing focus and restore Auth, mkdir and details 
     const waitReady = () => page.waitForFunction(() => { const state = (window as any).__nativeFocus?.bridge.getSnapshot(); return state?.ready && !state.updating; });
     await page.goto("http://localhost/__native_focus__/?mode=auth"); await waitReady();
     const auth = page.getByLabel("认证响应", { exact: true });
-    const authFocused = await auth.evaluate(element => document.activeElement === element);
-    assert.equal(authFocused, true, "Auth must focus its local secret only after the initial inert body is unlocked");
+    const panel=page.getByRole("dialog",{name:"隔离焦点检查",exact:true});
+    const authPanelFocused = await panel.evaluate(element => document.activeElement === element);
+    assert.equal(authPanelFocused, true);
+    assert.deepEqual(await page.evaluate(()=>(window as any).__nativeFocus.focusEvents), ["panel"]);
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await page.getByRole("button",{name:"提交响应"}).evaluate(el=>document.activeElement===el),true);
+    await page.keyboard.press("Tab");
+    assert.equal(await auth.evaluate(el=>document.activeElement===el),true);
     await page.keyboard.type("synthetic-secret");
     assert.equal(await auth.inputValue(), "synthetic-secret");
     await page.evaluate(() => { const fixture=(window as any).__nativeFocus; fixture.holdNextAck(); fixture.echo(); });
@@ -1528,7 +1535,7 @@ test("real React fields retain typing focus and restore Auth, mkdir and details 
     const lateAckRespectedActionFocus=await revealInput.evaluate(element=>document.activeElement===element);
     assert.equal(lateAckRespectedActionFocus,true,"A delayed acknowledgement must preserve the user's valid focus choice in that lease");
     await page.evaluate(() => (window as any).__nativeFocus.newLease()); await waitReady();
-    assert.equal(await auth.evaluate(element=>document.activeElement===element),true,"A previous prompt's action focus must not override the next prompt's explicit secret autofocus");
+    assert.equal(await panel.evaluate(element=>document.activeElement===element),true,"A replacement prompt starts at its named container");
     const authLocalClears={nativeCloseIntent:false,escape:false,external:false,revoked:false,fault:false,reconnect:false,oldLeaseIgnored:false,wireFree:false};
     const syntheticSecret="unsubmitted-local-only-synthetic-value";
     await auth.fill(syntheticSecret);await page.getByRole("button",{name:"显示输入",exact:true}).click();
@@ -1568,11 +1575,11 @@ test("real React fields retain typing focus and restore Auth, mkdir and details 
     }
     await page.goto("http://localhost/__native_focus__/?mode=mkdir"); await waitReady();
     const mkdirField = page.getByRole("textbox", { name: "新的远端名称", exact: true });
-    assert.equal(await mkdirField.evaluate(element => document.activeElement === element), true);
+    assert.equal(await panel.evaluate(element => document.activeElement === element), true);
     await mkdirField.fill("existing draft"); await waitReady();
     await page.evaluate(() => (window as any).__nativeFocus.newLease()); await waitReady();
-    const mkdirFocused = await mkdirField.evaluate(element => document.activeElement === element);
-    assert.equal(mkdirFocused, true, "An explicitly autofocus field must regain focus after its new lease commits");
+    const mkdirPanelFocused = await panel.evaluate(element => document.activeElement === element);
+    assert.equal(mkdirPanelFocused, true, "An explicitly autofocus field yields to a new opening");
     // Headless Chromium can report every page focused. Exercise the explicit
     // hasFocus=false guard as a contract, rather than claim desktop activation.
     await page.evaluate(() => {
@@ -1586,7 +1593,7 @@ test("real React fields retain typing focus and restore Auth, mkdir and details 
     await page.evaluate(() => (window as any).__nativeFocus.newLease()); await waitReady();
     assert.equal(await page.evaluate(() => (window as any).__nativeFocus.focusAttempts), 0, "A background lease update must not call focus while document.hasFocus is false");
     await page.evaluate(() => { (window as any).__nativeFocus.restoreFocusEnvironment(); window.dispatchEvent(new Event("focus")); });
-    await page.waitForFunction(() => document.activeElement?.getAttribute("data-native-autofocus") === "true");
+    await page.waitForFunction(() => document.activeElement?.matches("main.native-window-surface"));
     await page.goto("http://localhost/__native_focus__/?mode=details"); await waitReady();
     await page.getByRole("button", { name: "重新连接", exact: true }).focus();
     await page.keyboard.press("Enter"); await waitReady();
@@ -1621,6 +1628,7 @@ test("real React fields retain typing focus and restore Auth, mkdir and details 
       assert.deepEqual(closing, { focusedField: false, outer: 160, inner: 220 });
       await page.evaluate(() => (window as any).__nativeFocus.newLease());
       await waitReady();
+      assert.equal(await panel.evaluate(element=>document.activeElement===element),true);
       const reopened = await field.evaluate(element => ({
         focused: document.activeElement === element,
         value: (element as HTMLInputElement).value,
@@ -1631,7 +1639,8 @@ test("real React fields retain typing focus and restore Auth, mkdir and details 
         selected: (document.querySelector('input[type="checkbox"]') as HTMLInputElement).checked,
         expanded: document.querySelector("details")!.open,
       }));
-      assert.deepEqual(reopened, { focused: true, value: "最后尾字", outer: 160, inner: 220, sameOuter: true, sameInner: true, selected: true, expanded: true });
+      assert.deepEqual(reopened, { focused: false, value: "最后尾字", outer: 160, inner: 220, sameOuter: true, sameInner: true, selected: true, expanded: true });
+      await field.evaluate(element=>(element as HTMLElement).focus({preventScroll:true}));
       const refusal = await page.evaluate(async () => {
         const fixture = (window as any).__nativeFocus;
         fixture.rejectNextClose();
@@ -1644,6 +1653,6 @@ test("real React fields retain typing focus and restore Auth, mkdir and details 
       closeFocusReopens.push({ kind, closing, reopened, rejectedCloseRestoredFocus: true });
     }
     assert.deepEqual(errors, []);
-    await writeFile(join(output, "react-focus-result.json"), JSON.stringify({ scope: "Isolated Chromium with real React rendering, protocol and NativeWindowBridge; transport fixture, not native IPC or OS IME. Background hasFocus=false is an explicit guard contract, not OS activation evidence.", typed: first, selected, authFocused, authLocalClears, busyEscapeProtected: true, lateAckRespectedActionFocus, mkdirFocused, detailsFocused, backgroundHasFocusGuardContract: true, detailsKeyboardOperations: 2, closeFocusReopens, errors }, null, 2));
+    await writeFile(join(output, "react-focus-result.json"), JSON.stringify({ scope: "Isolated Chromium with real React rendering, protocol and NativeWindowBridge; transport fixture, not native IPC or OS IME. Background hasFocus=false is an explicit guard contract, not OS activation evidence.", typed: first, selected, authPanelFocused, authLocalClears, busyEscapeProtected: true, lateAckRespectedActionFocus, mkdirPanelFocused, detailsFocused, backgroundHasFocusGuardContract: true, detailsKeyboardOperations: 2, closeFocusReopens, errors }, null, 2));
   } finally { await browser.close(); }
 });

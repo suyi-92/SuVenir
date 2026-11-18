@@ -55,7 +55,7 @@ for(const theme of ['light','dark'] as const) {
   test('nested Escape and outside clicks dismiss one layer at a time and restore focus',async({page})=>{
    const open=page.getByRole('button',{name:'新建项目',exact:true});await open.click();
    const dialog=page.getByRole('dialog'),trigger=dialog.getByRole('combobox',{name:'项目类型',exact:true});
-   await expect(dialog.getByRole('textbox',{name:'项目名称',exact:true})).toBeFocused();
+   await expect(dialog).toBeFocused();
    await trigger.click();await expect(page.getByRole('listbox')).toBeVisible();
    await page.keyboard.press('Escape');await expect(page.getByRole('listbox')).not.toBeVisible();await expect(dialog).toBeVisible();await expect(trigger).toBeFocused();
    await page.keyboard.press('Escape');await expect(dialog).not.toBeVisible();await expect(open).toBeFocused();
@@ -73,7 +73,7 @@ for(const theme of ['light','dark'] as const) {
    await page.getByRole('navigation',{name:'组件分类'}).getByRole('button',{name:'提示与浮层',exact:true}).click();
    const open=page.getByRole('button',{name:'打开长表单',exact:true});await open.click();
    const dialog=page.getByRole('dialog'),body=dialog.locator('.ui-dialog-body'),header=dialog.locator('.ui-dialog-header'),footer=dialog.locator('.ui-dialog-footer');
-   await expect(dialog.getByRole('textbox',{name:'自动聚焦名称',exact:true})).toBeFocused();
+   await expect(dialog).toBeFocused();
    // Measure the resting layout after the shared opening motion, not a transformed frame.
    await dialog.evaluate(async el=>{await Promise.all(el.getAnimations().map(animation=>animation.finished));});
    const headerBefore=await header.boundingBox(),footerBefore=await footer.boundingBox();

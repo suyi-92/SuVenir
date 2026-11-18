@@ -41,7 +41,7 @@ for(const theme of ['light','dark'] as const){
    const long=menu.getByRole('menuitem',{name:'查看包含较长中文名称与完整补充说明的项目操作示例',exact:true});
    expect(await long.evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);const bounds=(await menu.boundingBox())!,buttonBounds=(await page.getByRole('button',{name:'示例操作菜单',exact:true,includeHidden:true}).boundingBox())!;expect(Math.abs(bounds.x-buttonBounds.x)).toBeLessThanOrEqual(1);
    await long.click();await expect(page.getByText('长中文菜单项已执行。',{exact:true})).toBeVisible();await expect(trigger).toBeFocused();
-   await trigger.click();await page.getByRole('menuitem',{name:'打开示例弹窗'}).click();const dialog=page.getByRole('dialog',{name:'操作弹窗',exact:true});await expect(dialog.getByRole('textbox',{name:'示例名称'})).toBeFocused();
+   await trigger.click();await page.getByRole('menuitem',{name:'打开示例弹窗'}).click();const dialog=page.getByRole('dialog',{name:'操作弹窗',exact:true});await expect(dialog).toBeFocused();
    await dialog.getByRole('button',{name:'弹窗内操作'}).click();await page.keyboard.press('Escape');await expect(dialog).toBeVisible();await expect(dialog.getByRole('button',{name:'弹窗内操作'})).toBeFocused();
    await page.keyboard.press('Escape');await expect(dialog).toHaveCount(0);await expect(trigger).toBeFocused();
    await page.getByRole('checkbox',{name:'禁用菜单触发器'}).click();await expect(trigger).toBeDisabled();await expect(page.getByRole('button',{name:'图标操作菜单示例'})).toBeDisabled();

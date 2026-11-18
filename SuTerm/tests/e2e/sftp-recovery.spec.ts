@@ -1,3 +1,4 @@
+import { openBackground } from "./ssh-fixture";
 import { expect, test, type Page } from "@playwright/test";
 import { chooseApplicationAction, emitSsh, installSshMock, sshCalls } from "./ssh-fixture";
 import type { SftpRecoveryRecord, SftpTreeRecoveryRecord } from "../../src/sftp-history";
@@ -145,8 +146,8 @@ test("pause waits for checkpoint acknowledgement, keeps the connection and exclu
   await expect(files(page)).not.toContainText("已保存恢复检查点");
   expect(await sshCalls(page, "tool_cancel")).toHaveLength(0);
   await files(page).getByRole("button", { name: "隐藏文件窗口", exact: true }).click();
-  await page.getByRole("button", { name: "工具与后台", exact: true }).click();
-  const hub = page.getByRole("dialog", { name: "工具与后台", exact: true });
+  await openBackground(page);
+  const hub = page.getByRole("complementary", { name: "后台", exact: true });
   await expect(hub).toContainText("普通文件队列已暂停");
   await expect(hub).toContainText("1 项活动工具");
   await hub.getByRole("button", { name: `打开并管理 SFTP · ${host.name}`, exact: true }).click();

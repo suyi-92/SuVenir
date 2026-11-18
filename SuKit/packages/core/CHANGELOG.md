@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.27 — 非模态窗口键盘导航（2026-11-18）
+
+- 从非模态面板可用 Tab 或 Shift+Tab 进入控件，再从首末控件返回页面；模态窗口继续在窗内循环。
+
+## 0.4.26 — 确认框焦点说明（2026-11-18）
+
+- 明确确认框解除忙碌后的回焦条件。以忙碌状态打开或原本聚焦面板时，焦点保留在面板。
+
+## 0.4.25 — 弹窗初始焦点（2026-11-18）
+
+- Dialog（含侧层）和 ConfirmDialog 首次打开与关闭后重开时只聚焦具名面板。打开期间子控件的 autoFocus 让位于面板。模态面板支持 Tab 和 Shift+Tab 分别进入首个与末个可用控件。
+
 ## 0.4.24 — 局部减少动态效果（2026-11-17）
 
 - 公开 CSS utility `ui-reduced-motion`，应用可在自己拥有的容器上启用，覆盖容器自身、实际 DOM 后代与伪元素。复用系统减少动态效果的 transition、animation-duration、scroll-behavior 规则，并停止 Spinner、不确定 Progress、Toast 与 Skeleton 动画。

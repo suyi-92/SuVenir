@@ -48,10 +48,10 @@ test('a parent may reject a reset request and remains the source of truth',async
  await expect(page.getByLabel('受控值')).toHaveText('"alpha"');await page.getByRole('button',{name:'锁定受控值'}).click();await page.locator('form').evaluate(form=>(form as HTMLFormElement).reset());
  await expect(page.getByRole('combobox',{name:'表单选择'})).toHaveText('Alpha');expect(await entries(page)).toEqual([['choice','alpha']]);
 });
-test('Select autoFocus works on a page and as the initial focus after a Dialog opens and reopens',async({page})=>{
+test('Select autoFocus works on a page and yields to a Dialog panel when it opens and reopens',async({page})=>{
  await page.goto(fixture('case=form&auto'));await expect(page.getByRole('combobox',{name:'表单选择'})).toBeFocused();
  for(let cycle=0;cycle<2;cycle++){
-  await page.getByRole('button',{name:'打开初始聚焦弹窗'}).click();await expect(page.getByRole('combobox',{name:'初始选择'})).toBeFocused();
+  await page.getByRole('button',{name:'打开初始聚焦弹窗'}).click();await expect(page.getByRole('dialog')).toBeFocused();
   await page.keyboard.press('Escape');await expect(page.locator('.ui-dialog')).toHaveCount(0);await expect(page.getByRole('button',{name:'打开初始聚焦弹窗'})).toBeFocused();
  }
 });

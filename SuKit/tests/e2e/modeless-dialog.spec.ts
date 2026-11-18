@@ -24,13 +24,13 @@ for(const theme of ['light','dark'])test.describe(theme,()=>{
   await page.getByRole('button',{name:'打开参数工具',exact:true}).click();const tool=page.getByRole('dialog',{name:'参数工具',exact:true});
   const select=tool.getByRole('combobox',{name:'输入方式',exact:true});await select.click();await expect(page.getByRole('listbox')).toBeVisible();await page.keyboard.press('Escape');await expect(page.getByRole('listbox')).toHaveCount(0);await expect(tool).toBeVisible();
   await tool.getByRole('button',{name:'参数操作',exact:true}).click();await page.getByRole('menuitem',{name:'参数检查',exact:true}).click();const confirm=page.getByRole('dialog',{name:'参数确认',exact:true});
-  await expect(confirm).toHaveAttribute('aria-modal','true');await expect(confirm.getByRole('textbox')).toBeFocused();await page.keyboard.press('Escape');await expect(confirm).toHaveCount(0);await expect(tool).toBeVisible();
+  await expect(confirm).toHaveAttribute('aria-modal','true');await expect(confirm).toBeFocused();await page.keyboard.press('Escape');await expect(confirm).toHaveCount(0);await expect(tool).toBeVisible();
   await expect(tool.getByRole('button',{name:'参数操作',exact:true})).toBeFocused();
  });
  test('modal parent keeps its boundary when a nested child requests nonmodal mode',async({page})=>{
   await page.getByRole('button',{name:'打开模态父层',exact:true}).click();const parent=page.getByRole('dialog',{name:'模态父层',exact:true});
   await parent.getByRole('button',{name:'打开嵌套工具'}).click();const child=page.getByRole('dialog',{name:'父层内工具',exact:true});await expect(child).toHaveAttribute('aria-modal','true');
-  await expect(child.getByRole('textbox')).toBeFocused();await page.keyboard.press('Tab');expect(await child.evaluate(node=>node.contains(document.activeElement))).toBe(true);
+  await expect(child).toBeFocused();await page.keyboard.press('Tab');expect(await child.evaluate(node=>node.contains(document.activeElement))).toBe(true);
   await page.keyboard.press('Escape');await expect(child).toHaveCount(0);await expect(parent).toBeVisible();await expect(parent.getByRole('button',{name:'打开嵌套工具'})).toBeFocused();
  });
 });

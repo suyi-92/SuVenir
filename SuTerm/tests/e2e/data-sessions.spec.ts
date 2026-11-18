@@ -83,7 +83,13 @@ async function recoveryCopies(page: Page) {
 }
 
 async function editHost(page: Page, name = host.name) {
-  await page.getByRole("button", { name: `编辑 ${name}`, exact: true }).click();
+  const menu = page.getByRole("button", { name: `${name} 操作`, exact: true });
+  if (await menu.isVisible()) {
+    await menu.click();
+    await page.getByRole("menuitem", { name: "编辑连接", exact: true }).click();
+  } else {
+    await page.getByRole("button", { name: `编辑 ${name}`, exact: true }).click();
+  }
   return page.getByRole("dialog", { name: "编辑连接", exact: true });
 }
 

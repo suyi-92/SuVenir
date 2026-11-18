@@ -41,6 +41,11 @@ async function openHost(page: Page, name = host.name) {
   await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
 }
 
+async function openAdditionalSession(page: Page, name: string) {
+  await page.getByRole("button", { name: `${name} 操作`, exact: true }).press("Enter");
+  await page.getByRole("menuitem", { name: "另开终端会话", exact: true }).click();
+}
+
 async function storedWorkspace(page: Page) {
   return page.evaluate(key => {
     const raw = localStorage.getItem(key);
@@ -155,7 +160,7 @@ test("explicit archive reread restores nested layout, ratio, active pane and per
   await expect(horizontal).toHaveAttribute("aria-valuenow", "55");
   await expect(page.getByRole("separator", { name: "上下分屏比例", exact: true })).toBeVisible();
   await expect.poll(async () => (await currentOptions(page)).fontSize).toBe(16);
-  await expect(page.getByRole("button", { name: "展开连接面板", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "主机", exact: true })).toHaveAttribute("aria-expanded", "false");
   expect((await storedWorkspace(page)).workspace).toEqual(before.workspace);
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
   expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
@@ -560,7 +565,7 @@ test("capacity failures preserve explicitly reread layout and create no connecti
   await expect(page.locator(".terminal-emulator")).toHaveCount(MAX_WORKSPACE_TABS + 1);
   const before = await storedWorkspace(page);
 
-  await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
+  await openAdditionalSession(page, host.name);
   await expect(page.getByText("布局已达到工作区存档的容量上限，请关闭部分标签或减少分屏后重试。", { exact: true })).toBeVisible();
   await chooseTerminalAction(page, "退出分屏");
   await page.locator('.session-pane[data-pane-number="1"] .pane-heading').hover();
@@ -587,7 +592,7 @@ test("capacity failures preserve explicitly reread layout and create no connecti
   await page.getByRole("button", { name: `切换到 ${host.name} 会话 ${MAX_WORKSPACE_TABS}`, exact: true }).hover();
   await page.getByRole("button", { name: `关闭 ${host.name} 会话 ${MAX_WORKSPACE_TABS}`, exact: true }).click();
   await expect.poll(async () => (await storedWorkspace(page))?.workspace.tabs.length).toBe(MAX_WORKSPACE_TABS - 1);
-  await openHost(page);
+  await openAdditionalSession(page, host.name);
   await expect.poll(async () => (await storedWorkspace(page))?.workspace.tabs.length).toBe(MAX_WORKSPACE_TABS);
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
   await expect(page.getByText("工作区保存已暂停", { exact: true })).toHaveCount(0);
@@ -603,7 +608,7 @@ test("explicitly reread maximum session numbers allow new tabs and splits to rem
   await seed(page, JSON.stringify(document));
   await expect.poll(async () => (await storedWorkspace(page))?.sessions.length).toBe(0);
   await readWorkspaceAfterConflict(page, JSON.stringify(document));
-  await openHost(page);
+  await openAdditionalSession(page, host.name);
   await expect.poll(async () => (await storedWorkspace(page))?.workspace.tabs.length).toBe(2);
   await setConnectionPanelOpen(page, false);
   await page.getByRole("button", { name: "左右分屏", exact: true }).click();

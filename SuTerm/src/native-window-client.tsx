@@ -10,12 +10,11 @@ import "./sftp-files.css";
 import "./linux-host-monitor.css";
 import "./port-forwarding.css";
 import "./tool-connection-check.css";
-import "./tool-hub.css";
 import "./shell-commands.css";
 
 export interface NativeWindowSession { ownerEpoch: number; clientEpoch: number; windowId: string }
 export interface NativeWindowView {
-  kind: string; lease: string; title: string; description?: NativeWireValue; tree: NativeWireValue;
+  kind: string; lease: string; opening?: string; title: string; description?: NativeWireValue; tree: NativeWireValue;
   footer?: NativeWireValue; modal: boolean; blocked: boolean; busy?: boolean;
   theme?: "dark" | "light"; error?: string;
 }
@@ -31,6 +30,7 @@ interface DisplayedView {
   revision: number;
   epoch: number;
 }
+const connectingMessage = "正在连接主窗口…";
 interface ClientSnapshot { view: NativeWindowView | null; revision: number; ready: boolean; updating: boolean; error: string; bridgeError: string; generation: number }
 type SendEvent = (handlerId: string, values: readonly unknown[], options?: { urgent?: boolean; lease?: string }) => Promise<unknown>;
 export interface NativeWindowTransport {
@@ -61,7 +61,7 @@ function releaseClosingFocus(view: NativeWindowView | null, lease: string | unde
   const surface = target.closest?.(`.native-window-surface.native-window-${view.kind}`);
   if (surface?.getAttribute("data-native-lease") !== lease) return null;
   // Release the retained editor before native hide/show can restore it by
-  // scrolling. The Surface already remembers its equivalent field for reopen.
+  // scrolling. A rejected close can restore it within this same live surface.
   target.blur();
   return { target, surface };
 }
@@ -77,7 +77,7 @@ function restoreClosingFocus(focus: ClosingFocus, lease: string | undefined) {
 export class NativeWindowBridge {
   private readonly transport: NativeWindowTransport;
   constructor(transport: NativeWindowTransport = { invoke, listen: (event, handler) => getCurrentWebviewWindow().listen(event, handler) }) { this.transport = transport; }
-  private state: ClientSnapshot = { view: null, revision: 0, ready: false, updating: false, error: "正在连接主窗口…", bridgeError: "", generation: 0 };
+  private state: ClientSnapshot = { view: null, revision: 0, ready: false, updating: false, error: connectingMessage, bridgeError: "", generation: 0 };
   private session: NativeWindowSession | null = null;
   private lastSession: NativeWindowSession | null = null;
   private desiredLease: string | null = null;
@@ -164,7 +164,7 @@ export class NativeWindowBridge {
     this.clearAuthentication();
     this.invalidateDisplay();
     this.session = null; this.desiredLease = null; this.requiredDisplay = null; this.sequence = 0; this.chunk = null;
-    this.update({ ready: false, updating: false, revision: 0, error: "正在连接主窗口…", bridgeError: "", generation: this.state.generation + 1 });
+    this.update({ ready: false, updating: false, revision: 0, error: connectingMessage, bridgeError: "", generation: this.state.generation + 1 });
     this.attaching = this.transport.invoke<NativeWindowSession>("native_window_attach").then(session => {
       if (!object(session) || typeof session.windowId !== "string" || !Number.isSafeInteger(session.ownerEpoch) || !Number.isSafeInteger(session.clientEpoch)) throw new Error("窗口服务返回了无效会话。");
       this.session = session;
@@ -241,7 +241,7 @@ export class NativeWindowBridge {
       view = assembled.type === "view" ? assembled.view : assembled;
     } else if (frame.type === "view") view = frame.view;
     else throw new Error("窗口更新类型无效。");
-    if (!object(view) || typeof view.title !== "string" || typeof view.kind !== "string" || typeof view.lease !== "string" || !Number.isSafeInteger(frame.revision)) throw new Error("窗口内容格式无效。");
+    if (!object(view) || typeof view.title !== "string" || typeof view.kind !== "string" || typeof view.lease !== "string" || view.opening !== undefined && (typeof view.opening !== "string" || !view.opening) || !Number.isSafeInteger(frame.revision)) throw new Error("窗口内容格式无效。");
     if (this.desiredLease !== null && view.lease !== this.desiredLease) return;
     if (frame.revision < this.state.revision) return;
     if (view.lease !== this.state.view?.lease || frame.revision === this.state.revision) this.invalidateDisplay();
@@ -418,7 +418,7 @@ function wireText(value: NativeWireValue | undefined): string {
 }
 function decodedProps(node: NativeWireElement, context: RenderContext, path: string) {
   const props = decode(node.props, context, path) as Record<string, unknown>;
-  if (props.autoFocus === true) { props["data-native-autofocus"] = "true"; delete props.autoFocus; }
+  delete props.autoFocus;
   if (["Button","ActionButton","IconButton","TextField","Checkbox","button","input","textarea","select","a","summary"].includes(node.type)) {
     let label = wireText(node.props.children) || String(props.label ?? props["aria-label"] ?? "");
     if (context.kind === "details" && ["重新连接","断开连接"].includes(label)) label = "connection-toggle";
@@ -487,7 +487,7 @@ function AuthenticationView({ node, context, path }: { node: NativeWireElement; 
   return <div className="native-authentication">
     <pre className="tool-authentication-prompt">{String(props.promptText ?? "")}</pre>
     <form id="native-tool-authentication" onSubmit={event => void submit(event)}>
-      <TextField label="认证响应" type={visible ? "text" : "password"} value={response} autoComplete="off" data-native-autofocus="true" disabled={submitting || props.submitting === true} onChange={event => setResponse(event.target.value)} />
+      <TextField label="认证响应" type={visible ? "text" : "password"} value={response} autoComplete="off" disabled={submitting || props.submitting === true} onChange={event => setResponse(event.target.value)} />
       <Button type="button" size="sm" variant="ghost" aria-pressed={visible} onClick={() => setVisible(current => !current)}>{visible ? "隐藏输入" : "显示输入"}</Button>
       {!!(error || props.error) && <Notice tone="danger">{error || String(props.error)}</Notice>}
       <div className="native-authentication-actions"><Button variant="secondary" type="button" onClick={() => { setResponse(""); void (props.onCancel as () => Promise<unknown>)().catch(() => undefined); }}>取消此工具作业</Button><Button type="submit" disabled={submitting || props.submitting === true}>提交响应</Button></div>
@@ -543,7 +543,10 @@ export function NativeWindowSurface({ view, revision, send, onClose, onDisplayed
   const locationToken = useRef<string | null>(null);
   const rememberedFocus = useRef<HTMLElement | null>(null);
   const rememberedFocusKey = useRef<string | null>(null);
-  const focusIntentLease = useRef<string | null>(null);
+  const opening = view.opening ?? view.lease;
+  const [entered, setEntered] = useState<string | null>(null);
+  const rememberedOpening = useRef<string | null>(null);
+  const awaitingEntry = entered !== opening;
   const focusPending = useRef(true);
   const focusCurrent = useRef<() => void>(() => undefined);
   const initialLease = useRef(view.lease);
@@ -551,32 +554,36 @@ export function NativeWindowSurface({ view, revision, send, onClose, onDisplayed
   useLayoutEffect(() => { onDisplayed?.(view.lease, revision); }, [view, revision, onDisplayed]);
   focusCurrent.current = () => {
     const surface = root.current;
-    if (!surface || !focusPending.current || disabled || view.blocked || !document.hasFocus()) return;
+    if (!surface) return;
+    const requested = document.documentElement.dataset.nativeOpening;
+    if (requested && requested !== opening) { surface.inert = true; return; }
+    if (requested) delete document.documentElement.dataset.nativeOpening;
+    surface.inert = false;
+    if (!focusPending.current || disabled || view.blocked || !document.hasFocus()) return;
+    if (awaitingEntry) {
+      rememberedFocus.current = null;
+      rememberedFocusKey.current = null;
+      rememberedOpening.current = opening;
+      surface.focus({ preventScroll: true });
+      if (document.activeElement !== surface) return;
+      focusPending.current = false;
+      setEntered(opening);
+      return;
+    }
     const usable = (candidate: Element | null): candidate is HTMLElement => candidate instanceof HTMLElement
       && surface.contains(candidate) && candidate.isConnected && candidate.getClientRects().length > 0
       && !candidate.matches(':disabled, [aria-disabled="true"]') && !candidate.closest('[inert], [hidden], [aria-hidden="true"]')
       && getComputedStyle(candidate).visibility !== "hidden";
-    const first = (selector: string, within: ParentNode = surface) => [...within.querySelectorAll(selector)].find(usable) ?? null;
-    const body = surface.querySelector(".native-window-body"), footer = surface.querySelector(".native-window-footer");
-    const fields = 'input:not([type="hidden"]), textarea, select, [role="combobox"], [contenteditable="true"]';
-    const controls = 'button, a[href], input:not([type="hidden"]), textarea, select, summary, [tabindex]:not([tabindex="-1"])';
-    const intentional = focusIntentLease.current === view.lease && usable(document.activeElement) ? document.activeElement : null;
-    const equivalent = rememberedFocusKey.current ? [...surface.querySelectorAll('[data-native-focus-key]')].find(node=>node.getAttribute('data-native-focus-key')===rememberedFocusKey.current && usable(node)) as HTMLElement|undefined : null;
-    const target = intentional
-      ?? first('[data-native-autofocus="true"]')
-      ?? (usable(rememberedFocus.current) ? rememberedFocus.current : null)
-      ?? equivalent
-      ?? (body ? first(fields, body) : null)
-      ?? (body ? first(controls, body) : null)
-      ?? (footer ? first(controls, footer) : null)
-      ?? first(controls)
-      ?? surface;
     focusPending.current = false;
-    if (document.activeElement !== target) target.focus({ preventScroll: true });
+    if (usable(document.activeElement)) return;
+    const key = rememberedOpening.current === opening ? rememberedFocusKey.current : null;
+    const equivalent = key && [...surface.querySelectorAll('[data-native-focus-key]')].find(node => node.getAttribute('data-native-focus-key') === key && usable(node));
+    const target = (usable(rememberedFocus.current) ? rememberedFocus.current : null) || equivalent || surface;
+    if (target instanceof HTMLElement && document.activeElement !== target) target.focus({ preventScroll: true });
   };
-  // Same-lease publications preserve the browser's active element and IME.
-  // New leases and modal unblocks restore once, only after inert is removed.
-  useLayoutEffect(() => { focusPending.current = true; focusCurrent.current(); }, [disabled, view.blocked, view.lease]);
+  // The source lease can change during a live connection or a directory refresh.
+  // Only a new opening invalidates this window's chosen control and selection.
+  useLayoutEffect(() => { focusPending.current = true; focusCurrent.current(); }, [disabled, view.blocked, view.lease, opening]);
   useEffect(() => {
     const restore = () => focusCurrent.current();
     window.addEventListener("focus", restore);
@@ -590,18 +597,30 @@ export function NativeWindowSurface({ view, revision, send, onClose, onDisplayed
     locationToken.current = token;
   }, [revision]);
   return <main ref={root} role="dialog" aria-label={view.title} className={`native-window-surface native-window-${view.kind}`} tabIndex={-1}
-    data-native-lease={view.lease} data-native-revision={revision}
-    onFocusCapture={event => { if (event.target instanceof HTMLElement && event.target !== root.current) { rememberedFocus.current = event.target; rememberedFocusKey.current=event.target.getAttribute('data-native-focus-key');focusIntentLease.current = view.lease; } }}
+    data-native-opening={opening} data-native-lease={view.lease} data-native-revision={revision}
+    onFocusCapture={event => { if (!awaitingEntry && event.target instanceof HTMLElement && event.target !== root.current) { rememberedFocus.current = event.target; rememberedFocusKey.current=event.target.getAttribute('data-native-focus-key');rememberedOpening.current = opening; } }}
     onCompositionStartCapture={event => { composing.current = event.target; }} onCompositionEndCapture={() => { composing.current = null; }} onBlurCapture={event => { if (composing.current === event.target) composing.current = null; }}
     onKeyDown={event => {
+      if (event.key === "Tab" && !event.defaultPrevented && !event.altKey && !event.ctrlKey && !event.metaKey && root.current?.contains(event.target as Node)) {
+        const surface = root.current;
+        const stops = [...surface.querySelectorAll<HTMLElement>('button,input:not([type="hidden"]),textarea,select,a[href],summary,[tabindex],[contenteditable="true"]')]
+          .filter(node => node.tabIndex >= 0 && !node.matches(':disabled, [aria-disabled="true"]') && !node.closest('[hidden],[inert],[aria-hidden="true"]') && node.getClientRects().length && getComputedStyle(node).visibility === "visible")
+          .sort((a,b) => (a.tabIndex || Infinity) - (b.tabIndex || Infinity));
+        const edge = event.shiftKey ? stops[0] : stops.at(-1);
+        if (event.target === surface || view.modal && event.target === edge) {
+          event.preventDefault();
+          (event.shiftKey ? stops.at(-1) : stops[0])?.focus();
+        }
+        return;
+      }
       if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || composing.current === event.target || document.querySelector('.ui-select-menu[data-state="open"], [data-ui-menu-content][data-state="open"], [data-ui-popover-content][data-state="open"], .ui-combobox-list[data-state="open"], .ui-tooltip[data-state="instant-open"], .ui-tooltip[data-state="delayed-open"]')) return;
       event.preventDefault(); if (!view.busy) onClose(view.lease);
     }}>
     <header className="native-window-header"><div><h1>{view.title}</h1>{view.description && <div className="native-window-description">{decode(view.description, context, "description") as ReactNode}</div>}</div></header>
     {view.error && <Notice tone="danger">{view.error}</Notice>}
     {view.blocked && <Notice tone="info">请先处理当前确认或认证。此窗口内容保留，已开始的任务继续由主窗口管理。</Notice>}
-    <div className="native-window-body ui-scroll-area" inert={disabled || view.blocked} aria-disabled={disabled || view.blocked || undefined}>{decode(view.tree, context, "tree") as ReactNode}</div>
-    {view.footer && <footer className="native-window-footer" inert={disabled || view.blocked}>{decode(view.footer, context, "footer") as ReactNode}</footer>}
+    <div className="native-window-body ui-scroll-area" inert={disabled || view.blocked || awaitingEntry} aria-disabled={disabled || view.blocked || undefined}>{decode(view.tree, context, "tree") as ReactNode}</div>
+    {view.footer && <footer className="native-window-footer" inert={disabled || view.blocked || awaitingEntry}>{decode(view.footer, context, "footer") as ReactNode}</footer>}
   </main>;
 }
 
@@ -628,7 +647,7 @@ function NativeClientView() {
   useEffect(() => { if (state.view?.theme) setMode(state.view.theme); }, [state.view?.theme, setMode]);
   const close = (lease: string) => { void bridge.close(lease).catch(() => undefined); };
   return <div className="native-window-client">
-    {(state.error || state.bridgeError) && <div className="native-window-status"><Notice tone={state.ready ? "danger" : "info"}><span role={state.ready ? "alert" : "status"}>{state.error || state.bridgeError}</span>{state.ready && !state.error ? <Button size="sm" onClick={bridge.clearError}>关闭提示</Button> : <Button size="sm" onClick={() => void bridge.reconnect()}>重新连接窗口</Button>}</Notice></div>}
+    {(state.error || state.bridgeError) && <div className="native-window-status"><Notice tone={state.ready ? "danger" : "info"}><span role={state.ready ? "alert" : "status"}>{state.error || state.bridgeError}</span>{state.ready && !state.error ? <Button size="sm" onClick={bridge.clearError}>关闭提示</Button> : state.error !== connectingMessage && <Button size="sm" onClick={() => void bridge.reconnect()}>重新连接窗口</Button>}</Notice></div>}
     {state.view && <NativeRenderBoundary key={state.generation} retry={() => void bridge.reconnect()}><NativeWindowSurface view={state.view} revision={state.revision} send={bridge.event} onClose={close} onDisplayed={bridge.ackDisplayed} disabled={!state.ready} /></NativeRenderBoundary>}
   </div>;
 }

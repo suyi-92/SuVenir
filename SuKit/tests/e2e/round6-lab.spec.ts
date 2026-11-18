@@ -37,7 +37,7 @@ test('Tabs program switching discards uncommitted NumberField draft and cleans C
 
 test('Confirm Lab synchronously claims rapid confirmation, keeps failure visible and closes only after successful retry',async({page})=>{
  await freeze(page);await enter(page,'提示与浮层');await page.getByRole('button',{name:'打开删除确认示例'}).click();const dialog=confirmation(page),confirm=dialog.getByRole('button',{name:'确认模拟删除',exact:true}),cancel=dialog.getByRole('button',{name:'取消',exact:true});
- await expect(cancel).toBeFocused();await confirm.dblclick();await page.keyboard.press('Enter');await expect(confirm).toBeDisabled();await expect(cancel).toBeDisabled();await expect(dialog.getByRole('status')).toHaveText('处理中…');
+ await expect(dialog).toBeFocused();await confirm.dblclick();await page.keyboard.press('Enter');await expect(confirm).toBeDisabled();await expect(cancel).toBeDisabled();await expect(dialog.getByRole('status')).toHaveText('处理中…');
  await page.keyboard.press('Escape');await page.mouse.click(8,8);await expect(dialog).toBeVisible();await expect(page.getByLabel('确认组合执行次数',{exact:true})).toHaveText('1');
  expect(await dialog.evaluate(el=>el.contains(document.activeElement))).toBe(true);await page.clock.runFor(1300);await expect(dialog.getByRole('alert')).toHaveText('模拟失败：未执行任何真实操作。请重试或取消。');
  await page.clock.runFor(20000);await expect(dialog.getByRole('alert')).toBeVisible();await expect(confirm).toBeEnabled();await expect(cancel).toBeEnabled();
@@ -47,7 +47,7 @@ test('Confirm Lab synchronously claims rapid confirmation, keeps failure visible
 
 test('Confirm Lab respects rejected closure, overlay protection and shortcut suppression',async({page})=>{
  await enter(page,'提示与浮层');await page.getByRole('checkbox',{name:'拒绝下一次模拟确认框关闭请求'}).click();await page.getByRole('button',{name:'打开普通确认示例'}).click();
- const dialog=confirmation(page);await expect(dialog.getByRole('button',{name:'取消',exact:true})).toBeFocused();await page.keyboard.press('Control+k');await expect(dialog).toBeVisible();await expect(page.getByRole('heading',{name:'组件实验室',exact:true,includeHidden:true})).toBeVisible();
+ const dialog=confirmation(page);await expect(dialog).toBeFocused();await page.keyboard.press('Control+k');await expect(dialog).toBeVisible();await expect(page.getByRole('heading',{name:'组件实验室',exact:true,includeHidden:true})).toBeVisible();
  await page.mouse.click(8,8);await expect(dialog).toBeVisible();await dialog.getByRole('button',{name:'取消',exact:true}).click();await expect(dialog).toBeVisible();await expect(page.getByLabel('确认组合关闭请求',{exact:true})).toHaveText('已拒绝：关闭');
  await page.keyboard.press('Escape');await expect(dialog).toHaveCount(0);await expect(page.getByRole('button',{name:'打开普通确认示例'})).toBeFocused();await expect(page.locator('body')).not.toHaveCSS('pointer-events','none');
 });
@@ -83,6 +83,6 @@ for(const theme of ['light','dark'] as const){for(const width of [1280,960]){
   await check('projects');await page.getByRole('button',{name:'Desktop Studio',exact:true}).click();await expect(page.getByRole('dialog',{name:'Desktop Studio',exact:true})).toBeVisible();await check('details');await page.keyboard.press('Escape');
   await nav(page,'设置').click();await check('settings');await nav(page,'所有项目').click();await page.getByRole('button',{name:'新建项目',exact:true}).click();await expect(page.getByRole('dialog',{name:'新建项目',exact:true})).toBeVisible();await check('create');await page.keyboard.press('Escape');
   await nav(page,'组件实验室').click();await category(page,'排列与分组').click();await tabs(page).getByRole('textbox',{name:'标签页标题'}).fill('用于核对较窄窗口的较长中文标题与ContinuousEnglishWordsWithoutAnyBreaksAndWithMoreText');await tab(page,'预览').click();await check('tabs');await tab(page,'说明').click();await check('instructions');
-  await category(page,'提示与浮层').click();await page.getByRole('button',{name:'打开删除确认示例'}).click();await expect(confirmation(page).getByRole('button',{name:'取消',exact:true})).toBeFocused();await check('confirm');expect(await confirmation(page).evaluate(el=>parseFloat(getComputedStyle(el).animationDuration))).toBeLessThan(.01);await page.keyboard.press('Escape');await expect(page.locator('body')).not.toHaveCSS('pointer-events','none');
+  await category(page,'提示与浮层').click();await page.getByRole('button',{name:'打开删除确认示例'}).click();await expect(confirmation(page)).toBeFocused();await check('confirm');expect(await confirmation(page).evaluate(el=>parseFloat(getComputedStyle(el).animationDuration))).toBeLessThan(.01);await page.keyboard.press('Escape');await expect(page.locator('body')).not.toHaveCSS('pointer-events','none');
  });
 }}

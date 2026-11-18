@@ -129,7 +129,7 @@ test("a terminal settings open waiting for autosave yields to a newer SSH settin
   await start(page, true);
   await expect.poll(() => page.evaluate(key => JSON.parse(localStorage.getItem(key)!).sessions.length, workspaceKey)).toBe(1);
   await holdLock(page, workspaceKey);
-  await page.getByRole("button", { name: "收起连接面板", exact: true }).click();
+  await page.getByRole("button", { name: "主机", exact: true }).click();
   await page.waitForFunction(async key => (await navigator.locks.query()).pending?.some(lock => lock.name === key), workspaceKey);
   await chooseApplicationAction(page, "终端设置");
   await expect(terminalSettings(page)).toHaveCount(0);

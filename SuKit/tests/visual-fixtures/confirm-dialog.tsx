@@ -13,7 +13,7 @@ function ConfirmContract(){
  const [parent,setParent]=useState(false),[entry,setEntry]=useState(true),[mounted,setMounted]=useState(true),[value,setValue]=useState('alpha'),[combo,setCombo]=useState<string|null>('alpha'),[popover,setPopover]=useState(false),[render,setRender]=useState(0);
  const run=useRef(0),currentTarget=useRef(target),timers=useRef(new Set<ReturnType<typeof setTimeout>>());currentTarget.current=target;
  const close=()=>{run.current++;setBusy(false);setError('');setOpen(false);};
- const start=()=>{run.current++;setBusy(false);setError('');setOpen(true);};
+ const start=()=>{run.current++;setBusy(params.has('initialBusy'));setError('');setOpen(true);};
  const confirm=()=>{
   if(busy)return;
   setActions(count=>count+1);

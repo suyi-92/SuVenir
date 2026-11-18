@@ -9,7 +9,7 @@ import { SessionRecovery } from "./SessionRecovery";
 import { managedSessionFor, readRecoveryStorage, saveRecoveryRecords, targetMatchesRecord,
   type ManagedSession, type RecoveryLayout, type RecoveryRecord } from "./session-recovery";
 import { flushSync } from "react-dom";
-import { useCallback,useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent } from "react";
 import {
   ActionButton,
   Badge,
@@ -63,7 +63,8 @@ import { SftpFilesManager } from "./sftp-files";
 import { SftpFiles } from "./SftpFiles";
 import { NativeDialog as Dialog, NativeWindowsProvider, useNativeWindows } from "./native-windows";
 import { invoke } from "@tauri-apps/api/core";
-import {ToolHub} from './ToolHub';
+import { BackgroundPanel } from "./BackgroundPanel";
+import type { HostRowSession } from "./HostRow";
 import {toolNames,toolRecords,type ToolKind,type ToolRecord,type ToolRequest,type ToolTarget} from './tool-workflow';
 import { resolveTerminalColorScheme, terminalThemes } from "./terminal-theme";
 import { createWorkspaceDocument, isTerminalSettings, MAX_RECENT_HOSTS, readWorkspaceStorage, type WorkspaceStorageSnapshot } from "./workspace-storage";
@@ -200,36 +201,46 @@ function Workbench() {
   const records=toolRecords(allToolJobs,sftpConnections,forwardAttempts,monitorStates);
   const activeToolCount = records.filter(record => record.active).length;
   const attentionToolCount = records.filter(record => record.attention).length;
-  const toolStatus = delegatedSftpAuthentication ? "待认证"
-    : activeToolCount || attentionToolCount ? `${activeToolCount}/${attentionToolCount}` : "";
-  const [hubOpen,setHubOpen]=useState(false),[hubError,setHubError]=useState('');
-  const hubTrigger=useRef<HTMLButtonElement>(null),hubDialog=useRef<DialogHandle>(null),requestSerial=useRef(0);
-  const bindHub=useCallback((handle:DialogHandle|null)=>{hubDialog.current=handle;if(handle)handle.activate({returnFocus:hubTrigger.current,fallbackFocus:hubTrigger.current});},[]);
+  const [backgroundError, setBackgroundError] = useState("");
+  const backgroundTrigger = useRef<HTMLButtonElement>(null);
+  const requestSerial = useRef(0);
   const [toolRequests,setToolRequests]=useState<Partial<Record<ToolKind,ToolRequest>>>({});
   const [fileConfirmationOpen,setFileConfirmationOpen]=useState(false);
   const modalToolBlocked=nativeWindows.toolsBlocked||fileConfirmationOpen||sharedAuthentication.length > 0||allToolJobs.some(job=>job.prompts.length>0);
   const terminalToolsTrigger=useRef<HTMLButtonElement>(null);
-  function openTool(kind:ToolKind,target:ToolTarget={},entry:HTMLElement|null=hubTrigger.current,fromHub=false){
-    const reject=(message:string)=>{setHubError(message);if(!fromHub)toast(message);};
-    if(modalToolBlocked){reject('请先完成工具认证或文件确认，再重新打开工具。');return;}
-    const liveRecords=toolRecords(toolManager.getSnapshot(),sftpManager.getSnapshot(),forwardManager.getSnapshot(),monitorManager.getAllSnapshot());
-    if(target.jobId){
-      if(!liveRecords.some(record=>record.kind===kind&&record.jobId===target.jobId&&record.hostId===target.hostId&&record.ruleId===target.ruleId)){reject('此工具记录已释放或被替换，请查看最新记录。');return;}
-    }else if(target.hostId&&!hosts.some(host=>host.id===target.hostId)){
-      // Ended monitor snapshots can be inspected even after their host is removed.
-      if(!(fromHub&&kind==='monitor'&&monitorStates.some(state=>state.host?.id===target.hostId))){reject('此主机已失效，请重新选择主机。');return;}
+  function openTool(kind: ToolKind, target: ToolTarget, entry: HTMLElement | null, fromBackground = false) {
+    const reject = (message: string) => {
+      setBackgroundError(message);
+      if (!fromBackground) toast(message);
+    };
+    if (modalToolBlocked) { reject("请先完成工具认证或文件确认，再重新打开工具。"); return; }
+    const liveRecords = toolRecords(toolManager.getSnapshot(), sftpManager.getSnapshot(), forwardManager.getSnapshot(), monitorManager.getAllSnapshot());
+    if (target.jobId) {
+      if (!liveRecords.some(record => record.kind === kind && record.jobId === target.jobId && record.hostId === target.hostId && record.ruleId === target.ruleId)) {
+        reject("此工具记录已释放或被替换，请查看最新记录。"); return;
+      }
+    } else if (target.hostId && !hosts.some(host => host.id === target.hostId)) {
+      if (!(fromBackground && kind === "monitor" && monitorStates.some(state => state.host?.id === target.hostId))) {
+        reject("此主机已失效，请重新选择主机。"); return;
+      }
     }
-    setHubError('');
-    setToolRequests(current=>({...current,[kind]:{...target,serial:++requestSerial.current,fromHub,returnFocus:entry,fallbackFocus:hubTrigger.current}}));
-    ({sftp:setSftpOpen,monitor:setMonitorOpen,forward:setForwardOpen,check:setToolCheckOpen})[kind](true);
+    setBackgroundError("");
+    const fallbackFocus = fromBackground ? backgroundTrigger.current : target.hostId ? connectionsTrigger.current : entry;
+    const request: ToolRequest = { ...target, serial: ++requestSerial.current, fromHub: fromBackground, returnFocus: entry, fallbackFocus };
+    setToolRequests(current => ({ ...current, [kind]: request }));
+    ({ sftp: setSftpOpen, monitor: setMonitorOpen, forward: setForwardOpen, check: setToolCheckOpen })[kind](true);
   }
-  function toolPresented(request:ToolRequest,error?:string){
-    if(error){setHubError(error);if(!request.fromHub)toast(error);else hubDialog.current?.activate({returnFocus:hubTrigger.current,fallbackFocus:hubTrigger.current});return;}
-    if(request.fromHub)setHubOpen(false);
+  function toolPresented(request: ToolRequest, error?: string) {
+    if (!error) return;
+    setBackgroundError(error);
+    if (!request.fromHub) toast(error);
   }
-  function openHostTool(kind:ToolKind,hostId:string,entry:HTMLElement|null){openTool(kind,{hostId},entry);}
-  function openHubRecord(kind:ToolKind,record?:ToolRecord){openTool(kind,record?{hostId:record.hostId,jobId:record.jobId,ruleId:record.ruleId}:{},hubTrigger.current,true);}
-  useEffect(()=>{if(modalToolBlocked)setHubOpen(false);},[modalToolBlocked]);
+  function openHostTool(kind: ToolKind, hostId: string, entry: HTMLElement | null) {
+    openTool(kind, { hostId }, entry);
+  }
+  function openBackgroundTool(kind: ToolKind, entry: HTMLElement, record?: ToolRecord) {
+    openTool(kind, record ? { hostId: record.hostId, jobId: record.jobId, ruleId: record.ruleId } : {}, entry, true);
+  }
   const sessionSnapshots = useSyncExternalStore(sessionManager.subscribe, sessionManager.getSnapshot);
   const [workspace, setWorkspace] = useState(createWorkspace);
   const [recentHostIds, setRecentHostIds] = useState(initialWorkspaceStorage.document.recentHostIds);
@@ -248,7 +259,8 @@ function Workbench() {
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
   const lifecycleGeneration = useRef(0);
   const [search, setSearch] = useState("");
-  const [connectionsOpen, setConnectionsOpen] = useState(true);
+  const [sidebar, setSidebar] = useState<"hosts" | "background" | null>(null);
+  const connectionsOpen = sidebar === "hosts";
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
   const [commandsOpen, setCommandsOpen] = useState(false);
   const commandsTrigger = useRef<HTMLButtonElement>(null);
@@ -259,6 +271,9 @@ function Workbench() {
   const [recentOnly, setRecentOnly] = useState(false);
   const [openedOnly, setOpenedOnly] = useState(false);
   const [hostDialog, setHostDialog] = useState(false);
+  const [showHostDetails, setShowHostDetails] = useState(false);
+  const hostDialogRef = useRef<DialogHandle>(null);
+  const hostDialogEntry = useRef<HTMLElement | null>(null);
   const [draft, setDraft] = useState<HostDraft>(blankHost);
   const [draftConfigAlias, setDraftConfigAlias] = useState<string | null>(null);
   const [formError, setFormError] = useState("");
@@ -299,6 +314,10 @@ function Workbench() {
   const tabButtons = useRef(new Map<string, HTMLButtonElement>());
   const connectionsTrigger = useRef<HTMLButtonElement>(null);
   const pendingFocus = useRef<number>(0);
+  useLayoutEffect(() => {
+    if (hostDialog && hostDialogEntry.current)
+      hostDialogRef.current?.activate({ returnFocus: hostDialogEntry.current, fallbackFocus: connectionsTrigger.current });
+  }, [hostDialog]);
   const hostSearch = useRef<HTMLDivElement>(null);
   const homeSearch = useRef<HTMLDivElement>(null);
   const [terminalSearchId, setTerminalSearchId] = useState<string | null>(null);
@@ -354,6 +373,17 @@ function Workbench() {
     ? layoutWorkspaceNode(activeTab.root, stageSize.width, stageSize.height) : null;
   const activePaneLayout = layout?.panes.find(item => item.pane.sessionId === activeId);
   const active = sessions.find((session) => session.id === activeId) ?? null;
+  // The state indicator and row activation refer to the same pane.
+  const hostSessions = new Map<string, HostRowSession>();
+  const visibleIds = new Set(visiblePanes.map(pane => pane.sessionId));
+  const rankedSessions = [...(active ? [active] : []), ...sessions.filter(session => visibleIds.has(session.id)), ...sessions];
+  for (const session of rankedSessions) {
+    if (!hostSessions.has(session.host.id)) hostSessions.set(session.host.id, {
+      id: session.id,
+      status: session.attempt < 0 ? "waiting" : session.status,
+      label: session.attempt < 0 ? "等待连接" : sessionStatusLabel(session),
+    });
+  }
   const terminalRecordingView = useTerminalRecordingView({ manager: recordingManager,
     source: active ? sessionManager.get(active.id) ?? null : null, open: recordingsOpen });
   const terminalWorkflowView = useTerminalWorkflowView({ workflow: terminalWorkflow, sessions: sessionSnapshots,
@@ -427,7 +457,9 @@ function Workbench() {
     },
   });
   const terminalColorScheme = resolveTerminalColorScheme(terminalSettings.colorScheme, theme);
-  const workspaceDocument = createWorkspaceDocument(workspace, sessionSnapshots, recentHostIds, terminalSettings, { connectionsOpen, commandsOpen });
+  const workspaceDocument = createWorkspaceDocument(workspace, sessionSnapshots, recentHostIds, terminalSettings, {
+    connectionsOpen: !workspace.tabs.length || connectionsOpen, commandsOpen,
+  });
   const recoveryLayout: RecoveryLayout = { workspace, sessions: workspaceDocument.sessions,
     managed: sessionSnapshots.filter(session => session.recoveryRecordId).map(session => ({ sessionId: session.sessionId, recordId: session.recoveryRecordId! })) };
   const recoveryLayoutKey = JSON.stringify(recoveryLayout);
@@ -551,7 +583,7 @@ function Workbench() {
     setWorkspace(snapshot.document.workspace);
     setRecentHostIds(snapshot.document.recentHostIds);
     setTerminalSettings(snapshot.document.terminalSettings);
-    setConnectionsOpen(snapshot.document.preferences.connectionsOpen);
+    setSidebar(snapshot.document.preferences.connectionsOpen && snapshot.document.workspace.tabs.length ? "hosts" : null);
     setCommandsOpen(snapshot.document.preferences.commandsOpen);
     setTerminalSearchId(null);
     setPasteDraft(null);
@@ -871,6 +903,7 @@ function Workbench() {
     }
     sessionManager.open(sessionId, host, key, terminalSettings, terminalSettings.fontSize, recovery);
     recordRecent(host.id);
+    if (!workspace.tabs.length && sidebar === null) setSidebar("hosts");
     setWorkspace(next);
     return sessionId;
   }
@@ -966,7 +999,7 @@ function Workbench() {
     const nextTab = activeWorkspaceTab(next);
     setWorkspace(next);
     for (const pane of closedPanes) sessionManager.close(pane.sessionId);
-    if (!nextTab) setCommandsOpen(false);
+    if (!nextTab) { setCommandsOpen(false); setSidebar(null); }
     scheduleFocus(() => {
       if (nextTab) tabButtons.current.get(nextTab.id)?.focus();
       else homeSearch.current?.querySelector<HTMLInputElement>("input")?.focus();
@@ -974,7 +1007,7 @@ function Workbench() {
   }
 
   function chooseHost() {
-    setConnectionsOpen(true);
+    setSidebar(active ? "hosts" : null);
     setGroupFilter(null);
     setSearch("");
     setRecentOnly(false);
@@ -984,9 +1017,8 @@ function Workbench() {
     });
   }
 
-  function toggleConnections() {
-    setConnectionsOpen(open => !open);
-    scheduleFocus(() => connectionsTrigger.current?.focus());
+  function toggleSidebar(view: "hosts" | "background") {
+    setSidebar(current => current === view ? null : view);
   }
 
   function canSplit(direction: SplitDirection, id = activeId): boolean {
@@ -1063,6 +1095,7 @@ function Workbench() {
     if (nextPane) selectSession(nextPane.sessionId);
     else {
       setCommandsOpen(false);
+      setSidebar(null);
       scheduleFocus(() => homeSearch.current?.querySelector<HTMLInputElement>("input")?.focus());
     }
   }
@@ -1139,7 +1172,9 @@ function Workbench() {
       width: right - left, height: bottom - top };
   }
 
-  function openHost(host?: Host) {
+  function openHost(host?: Host, entry: HTMLElement | null = null, details = false) {
+    hostDialogEntry.current = entry;
+    setShowHostDetails(details);
     const snapshot = readHostStorage();
     setHostStorage(snapshot);
     const local = host ? snapshot.hosts.find((item) => item.id === host.id) : null;
@@ -1456,190 +1491,59 @@ function Workbench() {
       <a className="skip-link" href="#workspace-main">
         跳到工作区
       </a>
-      <header className="workspace-topbar">
-        <div className="workspace-navigation" role="group" aria-label="主机与会话">
-          <IconButton
-            ref={connectionsTrigger}
-            icon="layout"
-            label={active ? (connectionsOpen ? "收起连接面板" : "展开连接面板") : "主机首页"}
-            aria-controls={active ? "connection-panel" : "host-home"}
-            aria-expanded={active ? connectionsOpen : undefined}
-            size="sm"
-            onClick={active ? toggleConnections : chooseHost}
-          />
-          <WorkspaceTabs
-            tabs={workspaceTabs}
-            activeTabId={workspace.activeTabId}
-            buttons={tabButtons}
-            onSelect={selectSession}
-            onClose={closeTab}
-            draggedTabId={paneDocking.draggedTabId}
-            onDragStart={paneDocking.startTab}
-            onReorder={reorderTab}
-            onFocusTab={focusTabControl}
-            newSessionAction={
-              <IconButton
-                icon="plus"
-                label="选择主机打开 SSH 会话"
-                size="sm"
-                aria-keyshortcuts="Control+Shift+T"
-                onClick={() => runTerminalAction("new-session", null)}
-              />
-            }
-          />
-        </div>
-        <div className="workspace-terminal-actions" role="group" aria-label="当前终端操作">
-          <Tooltip content="命令片段" side="bottom" disabled={commandsOpen}>
-            <IconButton
-              ref={commandsTrigger}
-              icon="code"
-              label="命令片段"
-              size="sm"
-              disabled={!active}
-              aria-expanded={commandsOpen}
-              aria-controls="shell-command-window"
-              onClick={() => setCommandsOpen(value => !value)}
-            />
-          </Tooltip>
-          <Tooltip content="左右分屏 · Ctrl+Shift+E" side="bottom">
-            <IconButton icon="columns" label="左右分屏" size="sm" disabled={!canSplit("horizontal")}
-              aria-keyshortcuts="Control+Shift+E" onClick={() => runTerminalAction("split-horizontal", activeId)} />
-          </Tooltip>
-          <Tooltip content="上下分屏 · Ctrl+Shift+O" side="bottom">
-            <IconButton icon="rows" label="上下分屏" size="sm" disabled={!canSplit("vertical")}
-              aria-keyshortcuts="Control+Shift+O" onClick={() => runTerminalAction("split-vertical", activeId)} />
-          </Tooltip>
-          <DropdownMenu
-            tooltip="更多终端操作"
-            onOpenChange={open => {
-              setTerminalMenuOpen(open);
-              if (open) terminalMenuAction.current = null;
-            }}
-            trigger={<IconButton ref={terminalToolsTrigger} icon="more" label="更多终端操作" size="sm" disabled={!active}
-              onFocus={() => {
-                const action = terminalMenuAction.current;
-                terminalMenuAction.current = null;
-                action?.();
-              }} />}
-            items={[
-              // Run workspace navigation after the menu returns focus to its trigger.
-              {
-                id: "new", label: "打开新的 SSH 会话", icon: "plus",
-                onSelect: () => {
-                  terminalMenuAction.current = () => {
-                    if (active) connect(active.host);
-                  };
-                },
-              },
-              { id: "new-transport", label: "新建物理 SSH 连接", disabled: !active, onSelect: () => {
-                const host = active?.host;
-                if (!host) return;
-                terminalMenuAction.current = () => {
-                  void newSharedConnectionGeneration(host.id).then(() => connect(host)).catch(error => toast(String(error)));
-                };
-              } },
-              { id: "unsplit", label: "退出分屏", disabled: !isSplit, onSelect: () => { terminalMenuAction.current = separateSplit; } },
-              { id: "font-separator", type: "separator" },
-              { id: "font-increase", label: "增大终端字号", disabled: !active || active.fontSize >= 24, onSelect: () => runTerminalAction("font-increase", activeId) },
-              { id: "font-decrease", label: "减小终端字号", disabled: !active || active.fontSize <= 10, onSelect: () => runTerminalAction("font-decrease", activeId) },
-              { id: "font-reset", label: "重置终端字号", onSelect: () => runTerminalAction("font-reset", activeId) },
-              { id: "connection-separator", type: "separator" },
-              ...(['sftp','monitor','forward'] as ToolKind[]).map(kind=>({id:`host-tool-${kind}`,label:toolNames[kind],onSelect:()=>{if(active)openHostTool(kind,active.host.id,terminalToolsTrigger.current);}})),
-              { id: "ssh-signal", label: "发送 SSH INT 信号", disabled: active?.status !== "connected", onSelect: () => {
-                if (active) void sessionManager.get(active.id)?.sendSignal("INT").catch(error => toast(String(error)));
-              } },
-              { id: "ssh-break", label: "发送 SSH break", disabled: active?.status !== "connected", onSelect: () => {
-                if (active) void sessionManager.get(active.id)?.sendBreak().catch(error => toast(String(error)));
-              } },
-              { id: "shared-recovery", label: "共享连接与统一恢复", onSelect: () => setSharedRecoveryOpen(true) },
-              { id: "terminal-workflow", label: "广播、触发器与终端增强", onSelect: () => { setWorkflowOpen(true); } },
-              { id: "terminal-recordings", label: "终端录制与回放", onSelect: () => { setRecordingsOpen(true); } },
-              { id: "details", label: "连接信息", icon: "info", onSelect: () => { setDetailsSessionId(active?.id ?? null); setDetailsOpen(true); } },
-              { id: "copy-command", label: "复制 SSH 命令", action: "copy", onSelect: copyConnection },
-              ...(terminalMenuOpen && activeTab ? sessions.filter(session => !visiblePanes.some(pane => pane.sessionId === session.id))
-                .flatMap(target => paneDropPositions.map(({ side, label }) => ({
-                  id: `dock-tab-${target.id}-${side}`,
-                  label: `将当前标签放到 ${target.host.name} 会话 ${target.number} ${label}`,
-                  disabled: typeof planTabMove(activeTab.id, target.id, side) === "string",
-                  onSelect: () => {
-                    terminalMenuAction.current = () => {
-                      const error = moveTab(activeTab.id, target.id, side);
-                      if (error) toast(error);
-                    };
-                  },
-                }))) : []),
-              {
-                id: "replace", label: "更换主机", disabled: !active || active.attempt >= 0,
-                onSelect: () => {
-                  if (!active) return;
-                  setReplacementId(active.id);
-                  setReplacementHostId("");
-                },
-              },
-            ]}
-          />
-        </div>
-        <div className="workspace-topbar-actions" role="group" aria-label="应用工具">
-          <Tooltip content="终端恢复" side="bottom">
-            <Button size="sm" icon="clock" aria-label="终端恢复" onClick={() => setRecoveryOpen(true)} disabled={modalToolBlocked}>
-              <span className="workspace-action-label">终端恢复</span>
-            </Button>
-          </Tooltip>
-          <Tooltip content={delegatedSftpAuthentication ? "SFTP 等待认证 · 打开独立认证窗口"
-            : `工具与后台 · ${activeToolCount} 项活动工具 · ${attentionToolCount} 项需关注工具`} side="bottom">
-            <Button
-              ref={hubTrigger}
-              size="sm"
-              icon="folder"
-              disabled={modalToolBlocked && !delegatedSftpAuthentication}
-              aria-label="工具与后台"
-              aria-describedby="tool-background-description"
-              aria-expanded={hubOpen}
-              onClick={() => {
-                setHubError("");
-                if (delegatedSftpAuthentication) {
-                  void nativeWindows.show("auth");
-                  return;
-                }
-                if (hubOpen) hubDialog.current?.activate({ returnFocus: hubTrigger.current, fallbackFocus: hubTrigger.current });
-                else setHubOpen(true);
-              }}
-            >
-              <span className="workspace-action-label">工具与后台</span>
-              {toolStatus && <span className="workspace-tool-status" aria-hidden="true">{toolStatus}</span>}
-            </Button>
-          </Tooltip>
-          <span id="tool-background-description" className="tool-workflow-description">
-            {activeToolCount} 项活动工具，{attentionToolCount} 项需关注工具。
-            {delegatedSftpAuthentication ? "SFTP 正在独立认证窗口等待响应；此入口找回该认证窗口。"
-              : modalToolBlocked ? "请先完成工具认证或文件确认。" : ""}
-          </span>
-        </div>
-        <div className="workspace-preference-actions" role="group" aria-label="外观与设置">
-          <Tooltip content={theme === "dark" ? "切换浅色模式" : "切换深色模式"} side="bottom">
-            <IconButton icon={theme === "dark" ? "sun" : "moon"} label={theme === "dark" ? "切换浅色模式" : "切换深色模式"}
-              size="sm" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} />
-          </Tooltip>
-          <DropdownMenu
-            trigger={<IconButton icon="settings" label="应用设置" size="sm" />}
-            items={[
-              { id: "terminal", label: "终端设置", icon: "sliders", onSelect: openTerminalSettings },
-              { id: "ssh", label: "SSH 设置", icon: "link", onSelect: openSshSettings },
-              { id: "config-preview", label: "SSH 有效配置", onSelect: () => { setConfigPreviewFromDraft(false); setConfigPreviewHost(active?.host ?? hosts[0] ?? null); setConfigPreviewOpen(true); } },
-              { id: "session-recovery", label: "终端现场恢复", onSelect: () => setRecoveryOpen(true) },
-              { id: "help", label: "使用帮助", icon: "info", onSelect: () => setHelpOpen(true) },
-            ]}
-          />
-        </div>
-      </header>
       <div className="workbench-body">
-        {active && <ConnectionPanel
+        <nav className="activity-bar" aria-label="活动栏">
+          <div className="activity-group">
+            <Tooltip content="主机" side="right">
+              <IconButton ref={connectionsTrigger} icon="layout" label="主机" aria-controls="connection-panel"
+                aria-expanded={connectionsOpen} aria-pressed={connectionsOpen} onClick={() => toggleSidebar("hosts")} />
+            </Tooltip>
+            <div className="activity-background">
+              <Tooltip content={delegatedSftpAuthentication ? "找回 SFTP 认证窗口" : "后台"} side="right">
+                <IconButton ref={backgroundTrigger} icon="layers" label={delegatedSftpAuthentication ? "找回 SFTP 认证窗口" : "后台"}
+                  aria-expanded={sidebar === "background"} aria-pressed={sidebar === "background"} aria-controls="background-panel"
+                  aria-description={`${activeToolCount} 项活动工具，${attentionToolCount} 项需关注工具`}
+                  disabled={modalToolBlocked && !delegatedSftpAuthentication}
+                  onClick={() => delegatedSftpAuthentication ? void nativeWindows.show("auth") : toggleSidebar("background")} />
+              </Tooltip>
+              {(delegatedSftpAuthentication || activeToolCount > 0 || attentionToolCount > 0) &&
+                <span className="activity-count" aria-hidden="true">{delegatedSftpAuthentication ? "!" : attentionToolCount || activeToolCount}</span>}
+            </div>
+          </div>
+          <div className="activity-group activity-tools">
+            {(["sftp", "monitor", "forward"] as const).map(kind => (
+              <Tooltip key={kind} content={toolNames[kind]} side="right">
+                <IconButton icon={({ sftp: "folder", monitor: "monitor", forward: "link" } as const)[kind]} label={toolNames[kind]}
+                  aria-haspopup="dialog" aria-expanded={({ sftp: sftpOpen, monitor: monitorOpen, forward: forwardOpen })[kind]}
+                  disabled={modalToolBlocked} onClick={event => openTool(kind, {}, event.currentTarget)} />
+              </Tooltip>
+            ))}
+          </div>
+          <div className="workspace-preference-actions" role="group" aria-label="外观与设置">
+            <Tooltip content={theme === "dark" ? "切换浅色模式" : "切换深色模式"} side="right">
+              <IconButton icon={theme === "dark" ? "sun" : "moon"} label={theme === "dark" ? "切换浅色模式" : "切换深色模式"}
+                size="sm" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} />
+            </Tooltip>
+            <DropdownMenu side="right" align="end" tooltip="应用设置"
+              trigger={<IconButton icon="settings" label="应用设置" size="sm" />}
+              items={[
+                { id: "terminal", label: "终端设置", icon: "sliders", onSelect: openTerminalSettings },
+                { id: "ssh", label: "SSH 设置", icon: "link", onSelect: openSshSettings },
+                { id: "config-preview", label: "SSH 有效配置", onSelect: () => { setConfigPreviewFromDraft(false); setConfigPreviewHost(active?.host ?? hosts[0] ?? null); setConfigPreviewOpen(true); } },
+                { id: "session-recovery", label: "终端现场恢复", onSelect: () => setRecoveryOpen(true) },
+                { id: "help", label: "使用帮助", icon: "info", onSelect: () => setHelpOpen(true) },
+              ]}
+            />
+          </div>
+        </nav>
+        <ConnectionPanel
           open={connectionsOpen}
           hosts={hosts}
           visibleHosts={visibleHosts}
           savedIds={savedIds}
-          openedHostIds={new Set(sessions.map(session => session.host.id))}
-          currentHostId={active.host.id}
+          hostSessions={hostSessions}
+          onSelectSession={selectSession}
+          currentHostId={active?.host.id ?? ""}
           search={search}
           onSearchChange={setSearch}
           searchRef={hostSearch}
@@ -1659,8 +1563,132 @@ function Workbench() {
           onEdit={openHost}
           onCreate={() => openHost()}
           onOpenTool={openHostTool}
-        />}
+        />
+        <BackgroundPanel open={sidebar === "background"} error={backgroundError} records={records} blocked={modalToolBlocked}
+          onOpen={openBackgroundTool} onHistory={entry => openTool("sftp", { history: true }, entry, true)} />
         <div className="workspace-content">
+          <header className="workspace-topbar">
+            <div className="workspace-navigation" role="group" aria-label="主机与会话">
+              <WorkspaceTabs
+                tabs={workspaceTabs}
+                activeTabId={workspace.activeTabId}
+                buttons={tabButtons}
+                onSelect={selectSession}
+                onClose={closeTab}
+                draggedTabId={paneDocking.draggedTabId}
+                onDragStart={paneDocking.startTab}
+                onReorder={reorderTab}
+                onFocusTab={focusTabControl}
+                newSessionAction={
+                  <IconButton
+                    icon="plus"
+                    label="选择主机打开 SSH 会话"
+                    size="sm"
+                    aria-keyshortcuts="Control+Shift+T"
+                    onClick={() => runTerminalAction("new-session", null)}
+                  />
+                }
+              />
+            </div>
+            <div className="workspace-terminal-actions" role="group" aria-label="当前终端操作">
+              <Tooltip content="命令片段" side="bottom" disabled={commandsOpen}>
+                <IconButton
+                  ref={commandsTrigger}
+                  icon="code"
+                  label="命令片段"
+                  size="sm"
+                  disabled={!active}
+                  aria-expanded={commandsOpen}
+                  aria-controls="shell-command-window"
+                  onClick={() => setCommandsOpen(value => !value)}
+                />
+              </Tooltip>
+              <Tooltip content="左右分屏 · Ctrl+Shift+E" side="bottom">
+                <IconButton icon="columns" label="左右分屏" size="sm" disabled={!canSplit("horizontal")}
+                  aria-keyshortcuts="Control+Shift+E" onClick={() => runTerminalAction("split-horizontal", activeId)} />
+              </Tooltip>
+              <Tooltip content="上下分屏 · Ctrl+Shift+O" side="bottom">
+                <IconButton icon="rows" label="上下分屏" size="sm" disabled={!canSplit("vertical")}
+                  aria-keyshortcuts="Control+Shift+O" onClick={() => runTerminalAction("split-vertical", activeId)} />
+              </Tooltip>
+              <DropdownMenu
+                tooltip="更多终端操作"
+                onOpenChange={open => {
+                  setTerminalMenuOpen(open);
+                  if (open) terminalMenuAction.current = null;
+                }}
+                trigger={<IconButton ref={terminalToolsTrigger} icon="more" label="更多终端操作" size="sm" disabled={!active}
+                  onFocus={() => {
+                    const action = terminalMenuAction.current;
+                    terminalMenuAction.current = null;
+                    action?.();
+                  }} />}
+                items={[
+                  // Run workspace navigation after the menu returns focus to its trigger.
+                  {
+                    id: "new", label: "打开新的 SSH 会话", icon: "plus",
+                    onSelect: () => {
+                      terminalMenuAction.current = () => {
+                        if (active) connect(active.host);
+                      };
+                    },
+                  },
+                  { id: "new-transport", label: "新建物理 SSH 连接", disabled: !active, onSelect: () => {
+                    const host = active?.host;
+                    if (!host) return;
+                    terminalMenuAction.current = () => {
+                      void newSharedConnectionGeneration(host.id).then(() => connect(host)).catch(error => toast(String(error)));
+                    };
+                  } },
+                  { id: "unsplit", label: "退出分屏", disabled: !isSplit, onSelect: () => { terminalMenuAction.current = separateSplit; } },
+                  { id: "font-separator", type: "separator" },
+                  { id: "font-increase", label: "增大终端字号", disabled: !active || active.fontSize >= 24, onSelect: () => runTerminalAction("font-increase", activeId) },
+                  { id: "font-decrease", label: "减小终端字号", disabled: !active || active.fontSize <= 10, onSelect: () => runTerminalAction("font-decrease", activeId) },
+                  { id: "font-reset", label: "重置终端字号", onSelect: () => runTerminalAction("font-reset", activeId) },
+                  { id: "connection-separator", type: "separator" },
+                  ...(['sftp','monitor','forward'] as ToolKind[]).map(kind=>({id:`host-tool-${kind}`,label:toolNames[kind],onSelect:()=>{if(active)openHostTool(kind,active.host.id,terminalToolsTrigger.current);}})),
+                  { id: "ssh-signal", label: "发送 SSH INT 信号", disabled: active?.status !== "connected", onSelect: () => {
+                    if (active) void sessionManager.get(active.id)?.sendSignal("INT").catch(error => toast(String(error)));
+                  } },
+                  { id: "ssh-break", label: "发送 SSH break", disabled: active?.status !== "connected", onSelect: () => {
+                    if (active) void sessionManager.get(active.id)?.sendBreak().catch(error => toast(String(error)));
+                  } },
+                  { id: "shared-recovery", label: "共享连接与统一恢复", onSelect: () => setSharedRecoveryOpen(true) },
+                  { id: "terminal-workflow", label: "广播、触发器与终端增强", onSelect: () => { setWorkflowOpen(true); } },
+                  { id: "terminal-recordings", label: "终端录制与回放", onSelect: () => { setRecordingsOpen(true); } },
+                  { id: "details", label: "连接信息", icon: "info", onSelect: () => { setDetailsSessionId(active?.id ?? null); setDetailsOpen(true); } },
+                  { id: "copy-command", label: "复制 SSH 命令", action: "copy", onSelect: copyConnection },
+                  ...(terminalMenuOpen && activeTab ? sessions.filter(session => !visiblePanes.some(pane => pane.sessionId === session.id))
+                    .flatMap(target => paneDropPositions.map(({ side, label }) => ({
+                      id: `dock-tab-${target.id}-${side}`,
+                      label: `将当前标签放到 ${target.host.name} 会话 ${target.number} ${label}`,
+                      disabled: typeof planTabMove(activeTab.id, target.id, side) === "string",
+                      onSelect: () => {
+                        terminalMenuAction.current = () => {
+                          const error = moveTab(activeTab.id, target.id, side);
+                          if (error) toast(error);
+                        };
+                      },
+                    }))) : []),
+                  {
+                    id: "replace", label: "更换主机", disabled: !active || active.attempt >= 0,
+                    onSelect: () => {
+                      if (!active) return;
+                      setReplacementId(active.id);
+                      setReplacementHostId("");
+                    },
+                  },
+                ]}
+              />
+            </div>
+            <div className="workspace-topbar-actions" role="group" aria-label="应用工具">
+              <Tooltip content="终端恢复" side="bottom">
+                <Button size="sm" icon="clock" aria-label="终端恢复" onClick={() => setRecoveryOpen(true)} disabled={modalToolBlocked}>
+                  <span className="workspace-action-label">终端恢复</span>
+                </Button>
+              </Tooltip>
+            </div>
+          </header>
           {workspaceStorage.message && (
             <div className="storage-notice">
               <Notice tone="warning" title="工作区保存已暂停">
@@ -1698,7 +1726,8 @@ function Workbench() {
             </div>
           )}
           <main className="workspace-main" id="workspace-main" tabIndex={-1}>
-            {!active && (
+            {!active && connectionsOpen && <div className="empty-terminal">从主机列表选择一台主机打开终端</div>}
+            {!active && !connectionsOpen && (
               <HostHome
                 hosts={hosts}
                 visibleHosts={matchingHosts}
@@ -1859,7 +1888,6 @@ function Workbench() {
         title="终端增强" modal={false} dismissOnOutsidePointer={false} description={active ? `${active.host.name} · 当前终端` : "广播与触发规则"} size="wide">
         {terminalWorkflowView}
       </Dialog>
-      <ToolHub open={hubOpen} onOpenChange={setHubOpen} dialogRef={bindHub} records={records} error={hubError} onOpen={openHubRecord} onSftpHistory={()=>openTool('sftp',{history:true},hubTrigger.current,true)}/>
       <Dialog nativeKind="terminal-recordings" nativeSource="recording-library" open={recordingsOpen} onOpenChange={setRecordingsOpen}
         title="终端录制与回放" modal={false} dismissOnOutsidePointer={false} description="输出录制、asciicast 导入导出与独立播放器" draggable size="wide">
         {terminalRecordingView}
@@ -2044,11 +2072,11 @@ function Workbench() {
       </Dialog>
 
       <Dialog
-        nativeKind="host" nativeSource={`${draft.id}:${draftSource.current.sourceRaw ?? ""}`} nativeBusy={saving} open={hostDialog}
+        ref={hostDialogRef} nativeKind="host" nativeSource={`${draft.id}:${draftSource.current.sourceRaw ?? ""}`} nativeBusy={saving} open={hostDialog}
         onOpenChange={(open) => { if (!savingRef.current) setHostDialog(open); }}
-        title={draft.id && draftSource.current.base === null ? "保存 config 主机" : draft.id ? "编辑连接" : "新建连接"}
-        description={draftConfigAlias ? "将主机资料保存到本机，可选择遵循 config 或使用表单中的连接参数。" : "保存主机与认证配置，在桌面应用中建立 SSH 连接。"}
-        footer={
+        title={showHostDetails ? "主机详情" : draft.id && draftSource.current.base === null ? "保存 config 主机" : draft.id ? "编辑连接" : "新建连接"}
+        description={showHostDetails ? draft.name : draftConfigAlias ? "将主机资料保存到本机，可选择遵循 config 或使用表单中的连接参数。" : "保存主机与认证配置，在桌面应用中建立 SSH 连接。"}
+        footer={showHostDetails ? <Button onClick={() => setHostDialog(false)}>关闭</Button> :
           <>
             <ActionButton
               action="cancel"
@@ -2065,6 +2093,16 @@ function Workbench() {
           </>
         }
       >
+        {showHostDetails ? <dl className="host-details">
+          <dt>名称</dt><dd>{draft.name}</dd>
+          <dt>地址</dt><dd>{draft.user}@{draft.address}:{draft.port}</dd>
+          <dt>来源</dt><dd>{draftSource.current.base ? "本机保存" : "SSH config"}</dd>
+          <dt>分组</dt><dd>{draft.group}</dd>
+          {draftConfigAlias && <><dt>config 别名</dt><dd>{draftConfigAlias}</dd></>}
+          {draftConfigAlias && sshEnvironment?.configPath && <><dt>配置路径</dt><dd>{sshEnvironment.configPath}</dd></>}
+          {draft.auth === "dedicated" && <><dt>私钥路径</dt><dd>{draft.keyPath}</dd></>}
+          {draft.note && <><dt>备注</dt><dd>{draft.note}</dd></>}
+        </dl> :
         <form id="host-form" className="host-form" onSubmit={saveHost}>
           {formError && (
             <Notice tone="danger" title="连接尚未保存">
@@ -2217,7 +2255,7 @@ function Workbench() {
               <span>首次连接时在统一认证窗口核对主机指纹，按提示输入密码或私钥口令。</span>
             </div>
           </fieldset>
-        </form>
+        </form>}
       </Dialog>
 
       <Dialog

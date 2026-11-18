@@ -52,7 +52,7 @@ test('DropdownMenu removal and opening a Dialog preserves its initial focus',asy
  const dialog=page.getByRole('dialog',{name:'菜单详情',exact:true});
  await expect(page.getByRole('button',{name:'契约菜单',exact:true})).toHaveCount(0);
  await expect(page.getByRole('menu')).toHaveCount(0);
- await expect(dialog.getByRole('textbox',{name:'菜单详情字段'})).toBeFocused();
+ await expect(dialog).toBeFocused();
  await page.keyboard.press('Tab');expect(await dialog.evaluate(el=>el.contains(document.activeElement))).toBe(true);
  await page.keyboard.press('Escape');await expect(dialog).toHaveCount(0);
  await expect(page.getByRole('button',{name:'提示触发器',exact:true})).toBeFocused();

@@ -88,7 +88,7 @@ test("zero exit without the marker and exit 255 preserve their evidence", async 
     message: "远程命令已结束",
   });
   await expect(
-    page.getByText("客户端退出码 0 · 未收到检查标记", { exact: true }),
+    page.getByRole("dialog", { name: "工具连接检查" }).getByText("客户端退出码 0 · 未收到检查标记", { exact: true }),
   ).toBeVisible();
   id = await start(page, other.name);
   await emitSsh(page, id, {
@@ -98,7 +98,7 @@ test("zero exit without the marker and exit 255 preserve their evidence", async 
     message: "远程命令已结束",
   });
   await expect(
-    page.getByText(/客户端退出码 255 · 失败原因待确定/u),
+    page.getByRole("dialog", { name: "工具连接检查" }).getByText(/客户端退出码 255 · 失败原因待确定/u),
   ).toBeVisible();
 });
 
@@ -124,7 +124,7 @@ test("queued prompts keep their job identity and reset response and visibility",
   });
   await expect(authentication).toContainText(host.name);
   const response = authentication.getByLabel("认证响应", { exact: true });
-  await expect(response).toBeFocused();
+  await expect(authentication).toBeFocused();
   await response.fill("密码-😀");
   await authentication
     .getByRole("button", { name: "显示输入", exact: true })

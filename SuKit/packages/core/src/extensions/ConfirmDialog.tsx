@@ -6,7 +6,7 @@ import {ModalScopeContext} from '../modal-scope.js';
 import {useScrollArea} from '../scroll-area.js';
 import {useExitPresentation} from '../exit-presentation.js';
 import {PresentationScopeContext,useOwnedOpen,useOwnedPortal,usePresentationScope} from '../presentation-scope.js';
-import {useModalFocus} from '../modal-focus.js';
+import {enterDialogTabOrder,useModalFocus} from '../modal-focus.js';
 import {useDialogDrag} from '../dialog-drag.js';
 
 export interface ConfirmDialogProps {
@@ -30,20 +30,25 @@ export function ConfirmDialog({open:requestedOpen,onOpenChange,title,description
  const content=useRef<HTMLDivElement>(null),cancel=useRef<HTMLButtonElement>(null);
  const bindContent=useCallback((node:HTMLDivElement|null)=>{content.current=node;bindDrag(node);bindOwner(node);ownedPortal(node);if(!node)release();},[release,bindOwner,ownedPortal,bindDrag]);
  const bodyScroll=useScrollArea<HTMLDivElement>();
- const focus=useModalFocus(open,content,()=>busy?content.current:cancel.current,active);
+ const focus=useModalFocus(open,content,active);
  const wasBusy=useRef(false);
+ const focusedAction=useRef<HTMLElement|null>(null),restoreCancel=useRef(false);
  useLayoutEffect(()=>{
-  const panel=content.current;if(!open||!panel){wasBusy.current=busy;return;}
+  const panel=content.current;if(!open||!panel){wasBusy.current=busy;focusedAction.current=null;restoreCancel.current=false;return;}
   const active=panel.ownerDocument.activeElement;
+  if(busy&&!wasBusy.current)restoreCancel.current=!!focusedAction.current?.matches(':disabled');
   // Disabling a focused action must keep the modal as the current focus scope.
   if(busy&&(active===panel.ownerDocument.body||active instanceof HTMLElement&&panel.contains(active)&&active.matches(':disabled')))panel.focus({preventScroll:true});
-  else if(!busy&&wasBusy.current&&(active===panel||active===panel.ownerDocument.body))cancel.current?.focus({preventScroll:true});
+  else if(!busy&&wasBusy.current&&restoreCancel.current&&(active===panel||active===panel.ownerDocument.body))cancel.current?.focus({preventScroll:true});
+  if(!busy)restoreCancel.current=false;
   wasBusy.current=busy;
  },[busy,open]);
  const requestOpen=(next:boolean)=>{if(next||open&&!busy)changeOpen(next);};
  return <AlertDialogPrimitive.Root open={open} onOpenChange={requestOpen}><ModalScopeContext.Provider value={content}><PresentationScopeContext.Provider value={scope}>{active&&<AlertDialogPrimitive.Portal>
   <AlertDialogPrimitive.Overlay className="ui-dialog-overlay" data-placement="center" onPointerDown={event=>{if(event.target===event.currentTarget)event.preventDefault();}}/>
-  <AlertDialogPrimitive.Content ref={bindContent} className="ui-dialog ui-confirm-dialog" data-placement="center" data-draggable={shown.draggable||undefined} aria-modal="true" aria-busy={shown.busy||undefined} inert={!open} onClickCapture={blockClosed} onSubmitCapture={blockClosed}
+  <AlertDialogPrimitive.Content ref={bindContent} className="ui-dialog ui-confirm-dialog" data-placement="center" data-draggable={shown.draggable||undefined} aria-modal="true" aria-busy={shown.busy||undefined} tabIndex={-1} inert={focus.inert} onKeyDown={enterDialogTabOrder} onClickCapture={blockClosed} onSubmitCapture={blockClosed}
+   onFocusCapture={event=>{if(!busy)focusedAction.current=event.target instanceof HTMLElement&&event.target.matches('.ui-dialog-footer button')?event.target:null;else if(event.target!==content.current)restoreCancel.current=false;}}
+   onPointerDownCapture={event=>{if(busy&&event.target===content.current)restoreCancel.current=false;}}
    onOpenAutoFocus={focus.onOpenAutoFocus} onCloseAutoFocus={focus.onCloseAutoFocus}
    onEscapeKeyDown={event=>{cancelPendingEscape(event);if(busy)event.preventDefault();}}
    >

@@ -9,7 +9,7 @@ import {ModalScopeContext,modalSelector} from './modal-scope.js';
 import {retainScrollAreas,useScrollArea} from './scroll-area.js';
 import {useExitPresentation} from './exit-presentation.js';
 import {PresentationScopeContext,useOwnedOpen,useOwnedPortal,usePresentationScope,ownsPresentationFocus} from './presentation-scope.js';
-import {useModalFocus} from './modal-focus.js';
+import {enterDialogTabOrder,useModalFocus} from './modal-focus.js';
 import {useDialogDrag} from './dialog-drag.js';
 import {useDialogActivation,type DialogHandle} from './dialog-activation.js';
 export type {DialogHandle,DialogActivationOptions} from './dialog-activation.js';
@@ -58,7 +58,7 @@ export function Panel({title,description,children,footer,surface='card',fill=fal
 }
 
 type InputProps=Omit<React.InputHTMLAttributes<HTMLInputElement>,'className'|'style'|'size'>;
-// Keep the autofocus attribute available to the shared Dialog's opening focus policy.
+// Keep the DOM attribute available to field consumers and Popover.
 function syncAutofocus(node:HTMLInputElement|HTMLTextAreaElement|null,autoFocus?:boolean){if(node)node.autofocus=!!autoFocus;}
 export function TextField({label,description,error,hideLabel,icon,trailing,id,required,'aria-describedby':describedBy,...props}:InputProps&FieldProps&{icon?:IconName;trailing?:React.ReactNode}) {
  return <Field {...{label,description,error,hideLabel,id,required}} aria-describedby={describedBy}>{attributes=><div className="ui-input-wrap">
@@ -227,7 +227,7 @@ export function Dialog({open:requestedOpen,onOpenChange,title,description,childr
  const {shown,release,blockClosed}=useExitPresentation(open,{title,description,children,footer,placement,draggable,size,modal});
  const drag=useDialogDrag(open,shown.draggable&&shown.placement==='center'),bindDrag=drag.bind;
  const bodyScroll=useScrollArea<HTMLDivElement>();
- const ref=useRef<HTMLDivElement>(null),focus=useModalFocus(open,ref,undefined,active,true);
+ const ref=useRef<HTMLDivElement>(null),focus=useModalFocus(open,ref,active);
  // Some IMEs omit the key's composing flag. Keep its real editor identity so
  // an ended/removed child composition cannot suppress another field's Escape.
  const composing=useRef<EventTarget|null>(null);
@@ -248,7 +248,7 @@ export function Dialog({open:requestedOpen,onOpenChange,title,description,childr
    if(!dismissOnOutsidePointer)event.preventDefault();
    if(dismissOnOutsidePointer&&event.target===event.currentTarget&&event.button===0&&!event.ctrlKey&&!doc.querySelector('.ui-select-menu[data-state="open"],[data-ui-menu-content][data-state="open"],[data-ui-popover-content][data-state="open"],.ui-combobox-list[data-state="open"]'))changeOpen(false);
   }}/>}
-  <DialogPrimitive.Content ref={bindContent} className="ui-dialog" data-placement={shown.placement} data-size={shown.size} data-draggable={shown.draggable&&shown.placement==='center'||undefined} aria-modal={shown.modal} inert={!open} onClickCapture={blockClosed} onSubmitCapture={blockClosed} onPointerDownCapture={activation.onPointerDownCapture} onFocusCapture={activation.onFocusCapture}
+  <DialogPrimitive.Content ref={bindContent} className="ui-dialog" data-placement={shown.placement} data-size={shown.size} data-draggable={shown.draggable&&shown.placement==='center'||undefined} aria-modal={shown.modal} tabIndex={-1} inert={focus.inert} onKeyDown={event=>enterDialogTabOrder(event,shown.modal)} onClickCapture={blockClosed} onSubmitCapture={blockClosed} onPointerDownCapture={activation.onPointerDownCapture} onFocusCapture={activation.onFocusCapture}
    onCompositionStartCapture={event=>{composing.current=event.target;}} onCompositionEndCapture={event=>{if(composing.current===event.target)composing.current=null;}}
    onBlurCapture={event=>{if(composing.current===event.target)composing.current=null;}}
    onEscapeKeyDown={event=>{

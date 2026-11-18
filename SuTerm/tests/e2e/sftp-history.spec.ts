@@ -1,3 +1,4 @@
+import { openBackground } from "./ssh-fixture";
 import { expect, test, type Page } from "@playwright/test";
 import { chooseApplicationAction, emitSsh, installSshMock, sshCalls } from "./ssh-fixture";
 import type { SftpHistoryRecord } from "../../src/sftp-history";
@@ -156,7 +157,7 @@ test("restart history keeps the original target and each attempt, copies exact e
   const confirmation = page.getByRole("dialog", { name: "确认人工核实/处理历史", exact: true });
   await expect(confirmation).toContainText("原结果：结果未确定");
   await expect(confirmation).toContainText("不会连接、重试、覆盖或清理文件");
-  await expect(page.locator('button[aria-label="工具与后台"]')).toBeDisabled();
+  await expect(page.locator('button[aria-label="后台"]')).toBeDisabled();
   await confirmation.getByRole("button", { name: "取消", exact: true }).click();
   expect(await sshCalls(page, "sftp_history_acknowledge")).toHaveLength(0);
   await first.getByRole("button", { name: "标记已人工核实/处理", exact: true }).click();
@@ -169,8 +170,8 @@ test("restart history keeps the original target and each attempt, copies exact e
   await files(page).getByRole("button", { name: "返回文件操作", exact: true }).click();
   await expect(files(page).getByRole("combobox", { name: "文件主机", exact: true })).toContainText("选择已有主机");
   await files(page).getByRole("button", { name: "隐藏文件窗口", exact: true }).click();
-  await page.getByRole("button", { name: "工具与后台", exact: true }).click();
-  await expect(page.getByRole("dialog", { name: "工具与后台", exact: true })).toContainText("0 项活动工具");
+  await openBackground(page);
+  await expect(page.getByRole("complementary", { name: "后台", exact: true })).toContainText("0 项活动工具");
 });
 
 test("history integrity and acknowledgment errors stay visible without any connection", async ({ page }) => {
