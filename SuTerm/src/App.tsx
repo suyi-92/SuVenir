@@ -42,13 +42,11 @@ import { useTerminalWorkflowView, type WorkflowPage } from "./TerminalWorkflow";
 import { TerminalActionMenu } from "./TerminalActionMenu";
 import { TerminalRecordingManager } from "./terminal-recording";
 import { SettingsCenter } from "./SettingsCenter";
+import { isTerminalEnhancementAttemptCurrent, isTerminalEnhancementConnectionCurrent, isTerminalEnhancementTargetCurrent,
+  useTerminalEnhancementsView, type TerminalEnhancementTarget } from "./TerminalEnhancements";
 import { useHostDefaultEncoding } from "./HostDefaultEncoding";
 import { useRecordingPolicyView, useTerminalRecordingView } from "./TerminalRecordings";
 import { commandApplies, prepareCommand, CommandRepositoryStore, type SavedCommand } from "./command-storage";
-import { parseShellCapabilities, powerShellCapabilityProbe, shellCapabilityProbe, type ShellCapability } from "./shell-integration";
-import { applyShellInstallation } from "./shell-installation";
-import { loadShellIntegrationScript } from "./shell-scripts";
-import { createShellExecutor } from "./shell-execution";
 import { pasteNeedsConfirmation, resolveTerminalShortcut, type TerminalAction } from "./terminal-actions";
 import { ConnectionPanel } from "./ConnectionPanel";
 import { HostHome } from "./HostHome";
@@ -199,7 +197,6 @@ function Workbench() {
   }, [sessionManager, nativeWindows.desktop]);
   const [recordingManager] = useState(() => new TerminalRecordingManager());
   const [recordingsOpen, setRecordingsOpen] = useState(false);
-  const [shellCapabilities, setShellCapabilities] = useState<readonly ShellCapability[]>([]);
   const [monitorManager] = useState(() => new LinuxMonitorManager(toolManager));
   const [forwardManager] = useState(() => new PortForwardManager(toolManager));
   const forwardConfigured = useRef(false);
@@ -366,7 +363,9 @@ function Workbench() {
   const [sshScanning, setSshScanning] = useState(false);
   const [sshError, setSshError] = useState("");
   const [configReady, setConfigReady] = useState(false);
-  const [initialSettingsPage, setInitialSettingsPage] = useState("终端外观");
+  const [settingsNavigation, setSettingsNavigation] = useState({ page: "终端外观", request: 0 });
+  const [enhancementTarget, setEnhancementTarget] = useState<TerminalEnhancementTarget | null>(null);
+  const enhancementTargetRef = useRef<TerminalEnhancementTarget | null>(null);
   const [hostHistoryMessage, setHostHistoryMessage] = useState<{ id: string; text: string } | null>(null);
   const [sshSaving, setSshSaving] = useState(false);
   const sshSavingRef = useRef(false);
@@ -445,8 +444,11 @@ function Workbench() {
             </div>);
   }
   function closeSettings() {
-    if (terminalSavingRef.current || sshSavingRef.current || recordingPolicy.busy) return;
+    if (terminalSavingRef.current || sshSavingRef.current || recordingPolicy.busy || enhancements.installationPending()) return;
     terminalSettingsOpening.current++;
+    enhancementTargetRef.current?.lifetime.abort();
+    enhancementTargetRef.current = null;
+    setEnhancementTarget(null);
     setTerminalSettingsOpen(false);
   }
   const hostConfiguration = JSON.stringify(sftpHosts);
@@ -486,6 +488,36 @@ function Workbench() {
   const activePaneLayout = layout?.panes.find(item => item.pane.sessionId === activeId);
   const active = sessions.find((session) => session.id === activeId) ?? null;
   const activeRuntime = active && sessionManager.get(active.id);
+  const enhancements = useTerminalEnhancementsView(enhancementTarget, activeRuntime === enhancementTarget?.runtime, sessionManager, toolManager);
+  useLayoutEffect(() => {
+    const target = enhancementTarget;
+    if (!target) return;
+    const invalidateOriginalTarget = () => {
+      if (enhancementTargetRef.current !== target) return;
+      if (target.waiting) {
+        const snapshot = target.runtime.getSnapshot();
+        if (activeRuntime !== target.runtime || !isTerminalEnhancementAttemptCurrent(target, sessionManager)
+          || (snapshot.status !== "connecting" && snapshot.status !== "running" && snapshot.status !== "connected") || snapshot.managedSession?.controlMode
+          || target.runtime.getActivePaneId() !== target.paneId) {
+          target.lifetime.abort();
+        } else if (snapshot.status === "connected") {
+          const connected = { ...target, waiting: false, endpoint: terminalEndpoint(snapshot.host, snapshot.effectiveConfig),
+            securityContext: snapshot.securityContext };
+          enhancementTargetRef.current = connected;
+          setEnhancementTarget(connected);
+        }
+        return;
+      }
+      const writing = enhancements.installationWriting();
+      const originalIsCurrent = writing
+        ? isTerminalEnhancementConnectionCurrent(target, sessionManager)
+        : isTerminalEnhancementTargetCurrent(target, sessionManager);
+      const sourceChanged = activeRuntime !== target.runtime && !writing;
+      if (!originalIsCurrent || sourceChanged) target.lifetime.abort();
+    };
+    invalidateOriginalTarget();
+    return sessionManager.subscribe(invalidateOriginalTarget);
+  }, [enhancementTarget, activeRuntime, sessionManager, enhancements.installationBusy]);
   const quickCommandTarget: QuickCommandTarget | null = active?.status === "connected" && active.source !== "local-powershell" && activeRuntime
     ? { sessionId: active.id, attempt: active.attempt, paneId: activeRuntime.getActivePaneId(), hostId: active.host.id, group: active.host.group }
     : null;
@@ -582,7 +614,8 @@ function Workbench() {
       channelId: active.channelId ?? active.sessionId, attempt: String(active.attempt), connected: active.status === "connected",
       shell: active.shellKind ?? "bash" } : null,
     repository: commandRepository, history: sessionManager.history, integration: active?.shellIntegration,
-    capabilities: shellCapabilities,
+    shellHookInstalled: active?.shellHookInstalled,
+    onOpenEnhancements: active && active.source !== "local-powershell" ? () => { void openTerminalSettings("终端增强"); } : undefined,
     broadcastLabel: terminalWorkflow.getSnapshot().groupName,
     broadcastTargets: terminalWorkflow.getSnapshot().targets.flatMap(target => {
       const snapshot = sessionManager.get(target.sessionId)?.getSnapshot();
@@ -619,26 +652,6 @@ function Workbench() {
       } else await runtime.sendPrepared(command, command.execute);
       setCommandsOpen(false);
       focusSession(active.id);
-    },
-    onIntegration: async (action, shell, options) => {
-      if (!active) throw new Error("请选择一个已连接终端。");
-      if (active.source === "local-powershell") throw new Error("此操作适用于远端 SSH Shell。");
-      const runtime = sessionManager.get(active.id);
-      const isCurrent = () => runtime === sessionManager.get(active.id) && runtime?.getSnapshot().attempt === active.attempt
-        && runtime.getSnapshot().status === "connected";
-      if (!runtime || !isCurrent()) throw new Error("当前连接尝试已变化，请重新打开 Shell 管理。");
-      if (action === "enable") { await runtime.enableShell(shell, options); return "注入请求已发送，等待 Shell 上报就绪。"; }
-      if (action === "disable") { await runtime.disableShell(); return "当前会话 Shell 集成已停用。"; }
-      const execute = createShellExecutor({ tools: toolManager, host: active.host, commonKeyPath: active.commonKeyPath,
-        expectedConfigRevision: active.recoveryConfigRevision ?? active.host.targetRevision ?? sshEnvironment?.configRevision, expectedSecurityContext: active.securityContext, isCurrent, subscribe: runtime.subscribe,
-        powerShellExecutable: shellCapabilities.find(capability => capability.shell === "powershell")?.version.startsWith("5.") ? "powershell" : "pwsh" });
-      if (action === "detect") {
-        const result = await execute(shell === "powershell" ? powerShellCapabilityProbe : shellCapabilityProbe, shell === "powershell" ? "powershell" : "posix");
-        if (result.exitCode !== 0) throw new Error(`Shell 能力检测失败。${result.stderr.slice(0, 2_048)}`);
-        setShellCapabilities(parseShellCapabilities(result.stdout)); return "Shell 能力检测已完成。";
-      }
-      const result = await applyShellInstallation(shell, action, await loadShellIntegrationScript(shell), execute);
-      return `Shell ${action === "install" ? "安装 / 升级" : "卸载"}已完成。远端备份位于 ${result.backup}`;
     },
   });
   const terminalColorScheme = resolveTerminalColorScheme(terminalSettings.colorScheme, theme);
@@ -791,12 +804,36 @@ function Workbench() {
     if (host) openHost(host, commandSource.current, "preferences");
   }
 
-  async function openTerminalSettings(page = "终端外观") {
+  function captureEnhancementTarget() {
+    const snapshot = activeRuntime?.getSnapshot();
+    const paneId = activeRuntime?.getActivePaneId();
+    const previous = enhancementTargetRef.current;
+    const waiting = (snapshot?.status === "connecting" || snapshot?.status === "running") && !snapshot.managedSession;
+    if (previous && previous.runtime === activeRuntime && (isTerminalEnhancementTargetCurrent(previous, sessionManager)
+      || previous.waiting && waiting && isTerminalEnhancementAttemptCurrent(previous, sessionManager))) return;
+    previous?.lifetime.abort();
+    const target: TerminalEnhancementTarget | null = activeRuntime && snapshot && (snapshot.status === "connected" || waiting) && snapshot.source !== "local-powershell"
+      && (!snapshot.managedSession?.controlMode || paneId && activeRuntime.hasPane(paneId))
+      ? { runtime: activeRuntime, attempt: snapshot.attempt, paneId, waiting, intent: crypto.randomUUID(), lifetime: new AbortController(),
+        splitNumber: isSplit ? visiblePanes.findIndex(pane => pane.sessionId === snapshot.sessionId) + 1 : undefined,
+        hostName: snapshot.host.name, endpoint: terminalEndpoint(snapshot.host, snapshot.effectiveConfig), securityContext: snapshot.securityContext,
+        configRevision: snapshot.recoveryConfigRevision ?? snapshot.host.targetRevision ?? sshEnvironment?.configRevision }
+      : null;
+    enhancementTargetRef.current = target;
+    setEnhancementTarget(target);
+  }
+
+  async function openTerminalSettings(page?: string) {
     if (terminalSettingsOpen) {
+      if (page && !enhancements.installationPending()) {
+        if (page === "终端增强") captureEnhancementTarget();
+        setSettingsNavigation(current => ({ page, request: current.request + 1 }));
+      }
       void nativeWindows.show("terminal-settings"); return;
     }
     if (nativeWindows.isBlocked("terminal-settings")) return;
-    setInitialSettingsPage(page);
+    captureEnhancementTarget();
+    setSettingsNavigation(current => ({ page: page ?? "终端外观", request: current.request + 1 }));
     setTerminalSettingsOpen(true);
     setHostHistoryMessage(null); setTerminalFeedback(""); setSshFeedback("");
     loadSshSettings();
@@ -2283,10 +2320,9 @@ function Workbench() {
           </main>
         </div>
       </div>
-      <Dialog nativeKind="shell-commands" nativeSource={quickFill ? quickFill.intent : active ? `${active.id}:${active.attempt}:${active.shellIntegration?.binding.channelId ?? active.channelId ?? ""}:${active.shellIntegration?.binding.generation ?? ""}` : ""}
+      <Dialog nativeKind="shell-commands" nativeSource={quickFill ? quickFill.intent : active ? `${active.id}:${active.attempt}:${activeRuntime?.getActivePaneId() ?? ""}:${active.shellIntegration?.binding.channelId ?? active.channelId ?? ""}:${active.shellIntegration?.binding.generation ?? ""}` : ""}
         open={commandsOpen && !modalToolBlocked} onOpenChange={open => { if (!open) closeCommandWindow(); }}
-        title={quickFill ? "填入常用指令" : "Shell 与命令"} description={quickFill ? "核对指令后填入原 SSH 分屏，由你按回车执行。"
-          : active ? `${active.host.name} · 当前连接的命令、执行历史与 Shell 集成` : "命令仓库"}
+        title={quickFill ? "填入常用指令" : "命令"} description={quickFill ? "核对指令后填入原 SSH 分屏，由你按回车执行。" : active?.host.name}
         modal={false} dismissOnOutsidePointer={false} draggable size="wide" footer={<Button variant="secondary" onClick={closeCommandWindow}>关闭命令窗口</Button>}>
         <div id="shell-command-window">{shellCommandsView}</div>
       </Dialog>
@@ -2579,10 +2615,10 @@ function Workbench() {
         </form>
       </Dialog>
 
-      <Dialog nativeKind="terminal-settings" nativeBusy={terminalSaving || sshSaving || recordingPolicy.busy} open={terminalSettingsOpen}
+      <Dialog nativeKind="terminal-settings" nativeBusy={terminalSaving || sshSaving || recordingPolicy.busy || enhancements.installationBusy} open={terminalSettingsOpen}
         onOpenChange={open => { if (!open) closeSettings(); }}
-        title="应用设置" size="wide" footer={<Button variant="secondary" disabled={terminalSaving || sshSaving || recordingPolicy.busy} onClick={closeSettings}>关闭</Button>}>
-        <SettingsCenter key={initialSettingsPage} value={initialSettingsPage}>
+        title="应用设置" size="wide" footer={<Button variant="secondary" disabled={terminalSaving || sshSaving || recordingPolicy.busy || enhancements.installationBusy} onClick={closeSettings}>关闭</Button>}>
+        <SettingsCenter key={settingsNavigation.request} value={settingsNavigation.page} disabled={enhancements.installationBusy}>
           <div><p className="settings-scope">应用到全部终端</p><form id="terminal-settings-form" className="host-form" onSubmit={saveTerminalSettings}>
           <fieldset className="host-form-fields" disabled={terminalSaving || terminalInitializing}>
           {terminalSettingsError && <Notice tone="danger">{terminalSettingsError}</Notice>}
@@ -2643,6 +2679,7 @@ function Workbench() {
           </fieldset>
         </form>
           </div>
+          {enhancements.view}
           <div><p className="settings-scope">应用到全部录制</p>{recordingPolicy.view}</div>
           <div data-setting-item="help" tabIndex={-1}><Button variant="secondary" onClick={() => setHelpOpen(true)}>使用帮助</Button></div>
         </SettingsCenter>

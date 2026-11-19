@@ -312,7 +312,7 @@ test("IME composition keeps terminal shortcuts inactive and commits its text onc
   // terminal must restore its normal shortcut behavior.
   await input.dispatchEvent("compositionstart", { bubbles: true });
   await chooseTerminalAction(page, "命令片段");
-  await page.getByRole("dialog", { name: "Shell 与命令" }).getByRole("button", { name: "关闭命令窗口" }).click();
+  await page.getByRole("dialog", { name: "命令" }).getByRole("button", { name: "关闭命令窗口" }).click();
   await terminalShortcut(page, "Control+Shift+f");
   const search = page.getByRole("textbox", { name: "搜索终端", exact: true });
   await search.press("Escape");
@@ -634,6 +634,105 @@ test("right-click copies and clears a selection, then pastes once without sendin
   await expect.poll(() => page.evaluate(() => (window as OperationsWindow).__operationsClipboard.writes.length)).toBe(2);
   await click();
   expect(await writes(page, backendId)).toBe("RIGHT_CLICK_TEXTKEY_PASTE");
+});
+
+test("execution history links to terminal enhancements and retains captured commands after disabling", async ({ page }) => {
+  const { pane, backendId } = await openTerminal(page);
+  await chooseTerminalAction(page, "命令片段");
+  const commands = page.getByRole("dialog", { name: "命令", exact: true });
+  await expect(commands.getByRole("tab")).toHaveText(["常用指令", "执行历史"]);
+  await commands.getByRole("tab", { name: "执行历史" }).click();
+  const link = commands.getByRole("button", { name: "开启终端增强" });
+  await expect(link).toHaveCount(1);
+  await expect(commands.getByRole("textbox", { name: "搜索当前连接历史" })).toHaveCount(0);
+  await expect(commands.getByRole("checkbox", { name: "为当前连接持久保存历史" })).toHaveCount(0);
+  await link.click();
+
+  const settings = page.getByRole("dialog", { name: "应用设置" });
+  const section = settings.getByRole("region", { name: "终端增强", exact: true });
+  await expect(section).toBeVisible();
+  await expect(section).toContainText("tester@192.0.2.77:22");
+  const shell = section.getByRole("combobox", { name: "当前会话 Shell" });
+  const enable = section.getByRole("button", { name: "开启当前会话" });
+  const disable = section.getByRole("button", { name: "停用当前会话" });
+  await expect(enable).toBeDisabled();
+  await shell.click();
+  await page.getByRole("option", { name: "Bash", exact: true }).click();
+  expect(await writes(page, backendId)).toBe("");
+  expect(await sshCalls(page, "tool_start")).toHaveLength(0);
+  await page.clock.install();
+
+  await enable.click();
+  await expect(section).toContainText("等待 Shell 响应");
+  await expect(disable).toBeEnabled();
+  await expect.poll(() => writes(page, backendId)).toContain("SUTERM_CAPTURE_ALL='0'");
+  await disable.click();
+  await expect(shell).toBeVisible();
+  await enable.click();
+  await expect(disable).toBeEnabled();
+  const binding = await pane.evaluate(element => {
+    const runtime = (window as OperationsWindow).__operationsRuntimes[element.getAttribute("data-session-id")!];
+    return runtime.getSnapshot().shellIntegration!.binding;
+  });
+  const osc = (sequence: number, kind: string, text: string) =>
+    `\x1b]777;suterm;1;${binding.token};${binding.generation};${sequence};${kind};${Buffer.from(text).toString("base64")}\x07`;
+  await outputSsh(page, backendId, osc(1, "ready", "zsh 5.9"));
+  await expect(section).toContainText("等待 Shell 响应");
+  await page.clock.fastForward(10_001);
+  await expect(section).toContainText("未收到 Shell 响应");
+  await expect(disable).toBeEnabled();
+  await outputSsh(page, backendId, osc(1, "ready", "bash 5.2") + osc(2, "cwd", "/fixture")
+    + osc(3, "command", "printf fixture") + osc(4, "finished", "0"));
+  await expect(section).toContainText("已就绪");
+  await disable.click();
+  await expect(shell).toHaveCount(0);
+  await expect(enable).toBeEnabled();
+
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(commands).toContainText("printf fixture");
+  const search = commands.getByRole("textbox", { name: "搜索当前连接历史" });
+  await search.fill("unmatched");
+  await expect(commands.getByText("printf fixture", { exact: true })).toHaveCount(0);
+  await search.clear();
+  const persistence = commands.getByRole("checkbox", { name: "为当前连接持久保存历史" });
+  await persistence.click();
+  await expect(persistence).toBeChecked();
+  await commands.getByRole("button", { name: "删除此条" }).click();
+  await expect(commands.getByText("printf fixture", { exact: true })).toHaveCount(0);
+});
+
+test("a change of connection while loading the Shell script never sends input to the replacement", async ({ page }) => {
+  const { pane, backendId } = await openTerminal(page);
+  let release = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/src/shell-scripts/zsh.sh?*", async route => {
+    await held;
+    await route.continue();
+  });
+  await page.getByRole("button", { name: "应用设置", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "应用设置" });
+  await dialog.getByRole("navigation", { name: "设置分类" }).getByRole("button", { name: "终端增强" }).click();
+  await dialog.getByRole("combobox", { name: "当前会话 Shell" }).click();
+  await page.getByRole("option", { name: "Zsh", exact: true }).click();
+  try {
+    await Promise.all([
+      page.waitForRequest(url => url.url().includes("/src/shell-scripts/zsh.sh?")),
+      dialog.getByRole("button", { name: "开启当前会话" }).click(),
+    ]);
+    await pane.evaluate(element => {
+      const runtime = (window as OperationsWindow).__operationsRuntimes[element.getAttribute("data-session-id")!];
+      runtime.reconnect(runtime.getSnapshot().host, null);
+    });
+    await expect(dialog).toContainText("原 SSH 终端已变化");
+    await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(2);
+    expect(await activeBackendId(page)).not.toBe(backendId);
+    const loaded = page.waitForResponse(response => response.url().includes("/src/shell-scripts/zsh.sh?"));
+    release();
+    await loaded;
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  } finally { release(); }
+  await expect(dialog.getByRole("button", { name: "开启当前会话" })).toHaveCount(0);
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
 });
 
 test("folded output copies its visible projection selection and pastes once into the underlying terminal", async ({ page }) => {

@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { installSshMock, sshCalls } from "./ssh-fixture";
+import { activeBackendId, emitSsh, installSshMock, sshCalls } from "./ssh-fixture";
 
 const hosts = ["left", "right"].map((id, index) => ({
   id, name: "dev-api", address: `192.0.2.${10 + index}`, port: 22, user: "demo", group: "开发", note: "",
@@ -65,6 +65,14 @@ test("global search keeps global preferences and host-specific settings are edit
   await search.press("Escape");
   await nav.getByRole("button", { name: "终端录制" }).press("Home");
   await expect(center.getByLabel("默认字号", { exact: true })).toHaveValue("17");
+  await search.fill("Shell 集成");
+  await expect(center.getByRole("button", { name: "终端增强", exact: true })).toHaveCount(2);
+  await search.press("Enter");
+  const enhancements = center.getByRole("region", { name: "终端增强", exact: true });
+  await expect(enhancements).toContainText("连接 SSH 终端后可使用终端增强。");
+  await expect(enhancements.getByRole("button", { name: "高级", exact: true })).toHaveCount(0);
+  expect(await sshCalls(page, "tool_start")).toHaveLength(0);
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
   expect((await sshCalls(page, "ssh_connect")).length).toBe(0);
   await nav.getByRole("button", { name: "帮助", exact: true }).click();
   await center.getByRole("button", { name: "使用帮助" }).click();
@@ -89,4 +97,39 @@ test("global search keeps global preferences and host-specific settings are edit
   await editor.getByRole("button", { name: "保存主机默认编码" }).click();
   await expect.poll(() => page.evaluate(() => [localStorage.getItem("suterm.encoding.left"), localStorage.getItem("suterm.encoding.right")])).toEqual([null, "gbk"]);
 
+});
+
+test("terminal enhancements wait for the original connecting SSH attempt", async ({ page }) => {
+  await installSshMock(page, false);
+  await page.addInitScript(host => localStorage.setItem("suterm.hosts.v1", JSON.stringify([host])), hosts[0]);
+  await page.goto("/");
+  await page.getByRole("button", { name: "打开 dev-api 终端", exact: true }).click();
+  const backendId = await activeBackendId(page);
+  await page.getByRole("button", { name: "应用设置", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "应用设置", exact: true });
+  await settings.getByRole("button", { name: "终端增强", exact: true }).click();
+  const section = settings.getByRole("region", { name: "终端增强", exact: true });
+  await expect(section).toContainText("demo@192.0.2.10:22");
+  await expect(section.getByRole("status")).toContainText("正在连接");
+  const enable = section.getByRole("button", { name: "开启当前会话" });
+  await expect(enable).toHaveCount(0);
+  await expect(section.getByRole("button", { name: "高级" })).toHaveCount(0);
+
+  await emitSsh(page, backendId, { type: "status", status: "running", phase: "shared-channel" });
+  await expect(section.getByRole("status")).toContainText("正在连接");
+  await expect(enable).toHaveCount(0);
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
+  await page.getByRole("button", { name: "应用设置", exact: true }).click();
+  await settings.getByRole("button", { name: "终端增强", exact: true }).click();
+  await expect(section.getByRole("status")).toContainText("正在连接");
+
+  await emitSsh(page, backendId, { type: "status", status: "connected" });
+  await expect(section.getByRole("status")).toContainText("未开启");
+  await expect(enable).toBeDisabled();
+  await section.getByRole("combobox", { name: "当前会话 Shell" }).click();
+  await page.getByRole("option", { name: "Bash", exact: true }).click();
+  await expect(enable).toBeEnabled();
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+  expect(await sshCalls(page, "tool_start")).toHaveLength(0);
 });

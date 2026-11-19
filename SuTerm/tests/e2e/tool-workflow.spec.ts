@@ -1,7 +1,7 @@
 import { setConnectionPanelOpen } from "./ssh-fixture";
 import { fileOptionDialog } from "./sftp-explorer-fixture";
 import {expect,test,type Page} from '@playwright/test';
-import {chooseApplicationAction,chooseTerminalAction,emitSsh,installSshMock,outputSsh,sshCalls,terminalShortcut} from './ssh-fixture';
+import {activeBackendId,chooseApplicationAction,chooseTerminalAction,emitSsh,installSshMock,outputSsh,sshCalls,terminalShortcut} from './ssh-fixture';
 const one={id:'workflow-one',name:'流程主机一',address:'192.0.2.61',port:22,user:'tester',group:'测试',note:''};
 const two={...one,id:'workflow-two',name:'流程主机二',address:'192.0.2.62'};
 const tool=(page:Page,name:string)=>page.getByRole(['文件','Linux 主机监控','端口转发'].includes(name)?'complementary':'dialog',{name,exact:true});
@@ -22,6 +22,116 @@ async function hostTool(page: Page, host: typeof one, name: string) {
 async function fileOption(page: Page, name: string) {
   await tool(page,"文件").getByRole("button",{name:"文件设置"}).click();
   await page.getByRole("menuitem",{name,exact:true}).click();
+}
+
+const shellProfileRead = JSON.stringify({ version: 1, files: { ".bashrc": null, ".local/share/suterm/shell-v1/bash.sh": null } });
+
+async function finishShellTool(page: Page, jobId: string, stdout: string) {
+  await emitSsh(page, jobId, { type: "output", stream: "stdout", data: Array.from(Buffer.from(stdout)), sequence: 1 });
+  await emitSsh(page, jobId, { type: "finished", reason: "completed", exitCode: 0 });
+}
+
+test("terminal enhancements scope remote inspection and confirm startup file mutations separately", async ({ page }) => {
+  await seed(page);
+  await page.getByRole("button", { name: `打开 ${one.name} 终端`, exact: true }).click();
+  await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
+  const backendId = await activeBackendId(page);
+  await page.getByRole("button", { name: "应用设置", exact: true }).click();
+  const settings = tool(page, "应用设置");
+  const categories = settings.getByRole("navigation", { name: "设置分类" });
+  await categories.getByRole("button", { name: "终端增强" }).click();
+  const section = settings.getByRole("region", { name: "终端增强", exact: true });
+  const probe = section.getByRole("button", { name: "查看远端可用的 Shell" });
+  await expect(probe).toHaveCount(0);
+  await section.getByRole("button", { name: "高级", exact: true }).click();
+  expect(await sshCalls(page, "tool_start")).toHaveLength(0);
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+
+  async function jobAt(index: number) {
+    await expect.poll(async () => (await sshCalls(page, "tool_start")).length).toBe(index + 1);
+    const { request } = (await sshCalls(page, "tool_start"))[index].args;
+    expect(request.host.id).toBe(one.id);
+    return request.jobId as string;
+  }
+  await probe.click();
+  await finishShellTool(page, await jobAt(0), "SUTERM_SHELL\tbash\tGNU bash 5.2\nSUTERM_SHELL\tzsh\tzsh 5.9\n");
+  await expect(section.getByText("Bash、Zsh", { exact: true })).toBeVisible();
+  await expect(section.getByRole("button", { name: "开启当前会话" })).toBeDisabled();
+  await section.getByRole("combobox", { name: "要配置的远端 Shell" }).click();
+  await page.getByRole("option", { name: "Bash", exact: true }).click();
+  const install = section.getByRole("button", { name: "安装 / 升级", exact: true });
+  const confirmation = section.getByRole("group", { name: "确认修改远端启动文件" });
+  await install.click();
+  await expect(confirmation).toContainText("tester@192.0.2.61:22");
+  expect(await sshCalls(page, "tool_start")).toHaveLength(1);
+  await confirmation.getByRole("button", { name: "取消", exact: true }).click();
+  await install.click();
+  await confirmation.getByRole("button", { name: "确认安装 / 升级", exact: true }).click();
+  const read = await jobAt(1);
+  await expect(settings.getByRole("button", { name: "关闭", exact: true })).toBeDisabled();
+  await expect(categories.getByRole("button", { name: "终端录制", exact: true })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(settings).toBeVisible();
+  await finishShellTool(page, read, shellProfileRead);
+  await finishShellTool(page, await jobAt(2), JSON.stringify({ version: 1, files: [".bashrc"], backup: "/fixture/suterm-backup" }));
+  await expect(section).toContainText("备份位置 /fixture/suterm-backup");
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+
+  await section.getByRole("button", { name: "卸载", exact: true }).click();
+  await confirmation.getByRole("button", { name: "确认卸载", exact: true }).click();
+  await finishShellTool(page, await jobAt(3), shellProfileRead);
+  const apply = await jobAt(4);
+  await emitSsh(page, backendId, { type: "status", status: "disconnected", message: "fixture disconnected" });
+  await expect(section).toContainText("请核对远端启动文件与备份");
+  await expect(probe).toHaveCount(0);
+  await expect.poll(async () => (await sshCalls(page, "tool_cancel")).some(call => call.args.jobId === apply)).toBe(true);
+  await expect(settings.getByRole("button", { name: "关闭", exact: true })).toBeEnabled();
+});
+
+for (const phase of ["before write", "after write"] as const) {
+  test(`terminal enhancement installation keeps the original scope when workspaces switch ${phase}`, async ({ page }) => {
+    await seed(page);
+    await setConnectionPanelOpen(page, true);
+    for (const host of [one, two]) {
+      await page.getByRole("article", { name: host.name, exact: true }).getByRole("button").click();
+      await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
+    }
+    const first = page.locator(".session-tab-trigger").filter({ hasText: one.name });
+    const second = page.locator(".session-tab-trigger").filter({ hasText: two.name });
+    await first.click();
+    await page.getByRole("button", { name: "应用设置", exact: true }).click();
+    const settings = tool(page, "应用设置");
+    await settings.getByRole("button", { name: "终端增强", exact: true }).click();
+    const section = settings.getByRole("region", { name: "终端增强", exact: true });
+    await section.getByRole("button", { name: "高级", exact: true }).click();
+    await section.getByRole("combobox", { name: "要配置的远端 Shell" }).click();
+    await page.getByRole("option", { name: "Bash", exact: true }).click();
+    await section.getByRole("button", { name: "安装 / 升级", exact: true }).click();
+    await section.getByRole("button", { name: "确认安装 / 升级", exact: true }).click();
+
+    const requests = async () => (await sshCalls(page, "tool_start")).map(call => call.args.request);
+    await expect.poll(requests).toHaveLength(1);
+    const read = (await requests())[0];
+    expect(read.host.id).toBe(one.id);
+    if (phase === "after write") {
+      await finishShellTool(page, read.jobId, shellProfileRead);
+      await expect.poll(requests).toHaveLength(2);
+    }
+
+    await second.evaluate(button => (button as HTMLButtonElement).click());
+    await expect(second).toHaveAttribute("aria-pressed", "true");
+    if (phase === "before write") {
+      await expect(section).toContainText("修改请求未提交");
+      await finishShellTool(page, read.jobId, shellProfileRead);
+      expect(await requests()).toHaveLength(1);
+    } else {
+      const write = (await requests())[1];
+      expect(write.host.id).toBe(one.id);
+      await expect(settings.getByRole("button", { name: "关闭", exact: true })).toBeDisabled();
+      await finishShellTool(page, write.jobId, JSON.stringify({ version: 1, files: [".bashrc"], backup: "/fixture/original-backup" }));
+      await expect(section).toContainText("备份位置 /fixture/original-backup");
+    }
+  });
 }
 
 test("file connection options change the selected host's reconnect preference", async ({page}) => {

@@ -190,7 +190,7 @@ for (const theme of ["dark", "light"] as const) {
     await selectColorScheme(page, next === "light" ? "浅色" : "深色");
     await expectTerminalTheme(page, next);
     await chooseTerminalAction(page, "命令片段");
-    const panel = page.getByRole("dialog", { name: "Shell 与命令", exact: true });
+    const panel = page.getByRole("dialog", { name: "命令", exact: true });
     await expect(panel).toBeVisible();
     await expectCommandPanelTheme(panel, theme);
     await preferences.getByRole("button", { name: switchLabel, exact: true }).click();

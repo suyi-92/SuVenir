@@ -391,7 +391,7 @@ for (const theme of ["dark", "light"]) {
     await expect(page.getByRole("menuitem", { name: "上下分屏" })).toBeVisible();
     await page.keyboard.press("Escape");
     await chooseTerminalAction(page, "命令片段");
-    const commands = page.getByRole("dialog", { name: "Shell 与命令", exact: true });
+    const commands = page.getByRole("dialog", { name: "命令", exact: true });
     await expect(commands).toBeVisible();
     await commands.getByRole("button", { name: "关闭命令窗口" }).click();
 
@@ -606,7 +606,7 @@ for (const theme of ["dark", "light"]) {
     await input.focus();
     await expect(rightPane).toHaveAttribute("data-primary", "true");
     await chooseTerminalAction(page, "命令片段");
-    const panel = page.getByRole("dialog", { name: "Shell 与命令", exact: true });
+    const panel = page.getByRole("dialog", { name: "命令", exact: true });
     await fillSavedCommand(page);
     await expect(input).toBeFocused();
     await page.keyboard.press("Enter");
@@ -641,7 +641,7 @@ for (const theme of ["dark", "light"]) {
     const input = rightPane.locator("textarea.xterm-helper-textarea");
     await input.focus();
     await chooseTerminalAction(page, "命令片段");
-    const panel = page.getByRole("dialog", { name: "Shell 与命令", exact: true });
+    const panel = page.getByRole("dialog", { name: "命令", exact: true });
     const close = panel.getByRole("button", { name: "关闭命令窗口", exact: true });
     await close.focus();
     await page.setViewportSize({ width: 920, height: 620 });
@@ -666,7 +666,7 @@ for (const theme of ["dark", "light"]) {
         await input.focus();
         await page.keyboard.insertText("echo retained-draft");
         await chooseTerminalAction(page, "命令片段");
-        const panel = page.getByRole("dialog", { name: "Shell 与命令", exact: true });
+        const panel = page.getByRole("dialog", { name: "命令", exact: true });
         const close = panel.getByRole("button", { name: "关闭命令窗口", exact: true });
         await expect(panel).toBeVisible();
         if (activation === "click") {
@@ -699,7 +699,7 @@ for (const theme of ["dark", "light"]) {
       await input.focus();
       await expect(rightPane).toHaveAttribute("data-primary", "true");
       await chooseTerminalAction(page, "命令片段");
-      const panel = page.getByRole("dialog", { name: "Shell 与命令", exact: true });
+      const panel = page.getByRole("dialog", { name: "命令", exact: true });
       await expect(panel).toBeVisible();
       await fillSavedCommand(page);
       await expect(input).toBeFocused();
@@ -740,8 +740,8 @@ for (const theme of ["dark", "light"]) {
 
       await expectInViewport(tab, page);
       await chooseTerminalAction(page, "命令片段");
-      await expect(page.getByRole("dialog", { name: "Shell 与命令", exact: true })).toBeVisible();
-      await page.getByRole("dialog", { name: "Shell 与命令", exact: true }).getByRole("button", { name: "关闭弹窗", exact: true }).click();
+      await expect(page.getByRole("dialog", { name: "命令", exact: true })).toBeVisible();
+      await page.getByRole("dialog", { name: "命令", exact: true }).getByRole("button", { name: "关闭弹窗", exact: true }).click();
       await chooseTerminalAction(page, "左右分屏");
       await expect(page.locator(".pane-heading")).toHaveCount(2);
       for (const heading of await page.locator(".pane-heading").all()) {

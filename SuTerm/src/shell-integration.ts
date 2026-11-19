@@ -1,5 +1,6 @@
 export const shellKinds = ["bash", "zsh", "fish", "nushell", "powershell"] as const;
 export type ShellKind = typeof shellKinds[number];
+export const shellKindLabels: Record<ShellKind, string> = { bash: "Bash", zsh: "Zsh", fish: "Fish", nushell: "Nushell", powershell: "PowerShell" };
 export const shellMetadataPayloadLimit = 384 * 1024;
 export interface ShellBinding {
   hostId: string;
@@ -20,6 +21,7 @@ export interface ShellIntegrationSnapshot {
   binding: ShellBinding;
   enabled: boolean;
   ready: boolean;
+  timedOut?: boolean;
   shell: string;
   cwd: string;
   sequence: number;
@@ -46,16 +48,27 @@ export class ShellIntegrationSession {
   private listeners = new Set<() => void>();
   private eventListeners = new Set<(event: ShellIntegrationEvent) => void>();
   private active = true;
+  private readyTimer?: ReturnType<typeof setTimeout>;
   private lastKind: ShellIntegrationEvent["kind"] | undefined;
+  private readonly expectedShell?: ShellKind;
   readonly binding: ShellBinding;
-  constructor(binding: ShellBinding) {
+  constructor(binding: ShellBinding, expectedShell?: ShellKind) {
     if (!validBinding(binding)) throw new Error("Shell 会话绑定无效。");
+    this.expectedShell = expectedShell;
     this.binding = { ...binding };
     this.snapshot = { binding: this.binding, enabled: true, ready: false, shell: "", cwd: "", sequence: 0, lastCommand: "" };
   }
   getSnapshot = () => this.snapshot;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   onEvent(listener: (event: ShellIntegrationEvent) => void) { this.eventListeners.add(listener); return () => { this.eventListeners.delete(listener); }; }
+  expectReady() {
+    this.readyTimer = setTimeout(() => {
+      this.readyTimer = undefined;
+      if (!this.active || this.snapshot.ready) return;
+      this.snapshot = { ...this.snapshot, timedOut: true };
+      for (const listener of this.listeners) listener();
+    }, 10_000);
+  }
   acceptOsc(payload: string, now = Date.now()): boolean {
     if (!this.active || payload.length > shellMetadataPayloadLimit) return false;
     const parts = payload.split(";");
@@ -76,13 +89,16 @@ export class ShellIntegrationSession {
       if (text.includes("\0") || text.length > 65_536) return false;
     } catch { return false; }
     const kind = parts[5] as ShellIntegrationEvent["kind"];
+    if (kind === "ready" && this.expectedShell && text !== this.expectedShell && !text.startsWith(`${this.expectedShell} `)) return false;
     if (kind === "cwd" && text.length > 16_384) return false;
     if (kind === "finished" && !/^-?[0-9]{1,10}$/u.test(text)) return false;
     if (kind === "edit" && (!this.snapshot.shell.startsWith("bash ") || text !== "readline-column"
       || this.lastKind !== "prompt" || sequence !== this.snapshot.sequence + 1)) return false;
     this.lastKind = kind;
+    if (kind === "ready") clearTimeout(this.readyTimer);
     this.snapshot = { ...this.snapshot, sequence,
       ready: kind === "ready" || this.snapshot.ready,
+      ...(kind === "ready" && this.snapshot.timedOut ? { timedOut: false } : {}),
       shell: kind === "ready" ? text : this.snapshot.shell,
       cwd: kind === "cwd" ? text : this.snapshot.cwd,
       lastCommand: kind === "command" ? text : this.snapshot.lastCommand };
@@ -94,6 +110,7 @@ export class ShellIntegrationSession {
   }
   dispose() {
     this.active = false;
+    clearTimeout(this.readyTimer);
     this.snapshot = { ...this.snapshot, enabled: false, ready: false };
     for (const listener of this.listeners) listener();
     this.listeners.clear(); this.eventListeners.clear();

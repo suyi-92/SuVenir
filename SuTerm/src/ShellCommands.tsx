@@ -5,7 +5,7 @@ import { NativeSecretField } from "./NativeSecretField";
 import { commandApplies, exportCommands, importCommands, isSavedCommand, newSavedCommand, prepareCommand, searchCommands,
   type CommandParameter, type CommandRepositoryStore, type PreparedCommand, type SavedCommand } from "./command-storage";
 import { searchCommandHistory, type CommandHistoryStore } from "./command-history";
-import { shellKinds, type ShellCapability, type ShellIntegrationSnapshot, type ShellKind } from "./shell-integration";
+import { shellKinds, shellKindLabels, type ShellIntegrationSnapshot, type ShellKind } from "./shell-integration";
 import "./shell-commands.css";
 
 export interface ShellCommandTarget {
@@ -67,21 +67,20 @@ export interface ShellCommandsProps {
   repository: CommandRepositoryStore;
   history: CommandHistoryStore;
   integration?: ShellIntegrationSnapshot;
-  capabilities?: readonly ShellCapability[];
-  onIntegration(action: "detect" | "enable" | "disable" | "install" | "uninstall", shell: ShellKind, options?: { fullCommandCapture?: boolean }): Promise<string | void>;
+  shellHookInstalled?: boolean;
+  onOpenEnhancements?: () => void;
   broadcastTargets?: CommandBroadcastTarget[];
   broadcastLabel?: string;
   quickFill?: { commandId: string; intent: string };
   onSend(command: PreparedCommand & { execute: boolean; sourceCommand?: SavedCommand; parameterValues?: Record<string, string>; broadcastTargets?: CommandBroadcastTarget[] }): Promise<void>;
 }
-const shellNames: Record<ShellKind, string> = { bash: "Bash", zsh: "Zsh", fish: "Fish", nushell: "Nushell", powershell: "PowerShell" };
 const parseScope = (value: string) => [...new Set(value.split(/[\n,]/u).map(part => part.trim()).filter(Boolean))];
 
 /** Execute this hook in the owner. The result contains registered display nodes. */
-export function useShellCommandsView({ target, repository, history, integration, capabilities = [], broadcastTargets = [], broadcastLabel = "广播组", quickFill, onIntegration, onSend }: ShellCommandsProps): ReactNode {
+export function useShellCommandsView({ target, repository, history, integration, shellHookInstalled, onOpenEnhancements, broadcastTargets = [], broadcastLabel = "广播组", quickFill, onSend }: ShellCommandsProps): ReactNode {
   const saved = useSyncExternalStore(repository.subscribe, repository.getSnapshot);
   const historical = useSyncExternalStore(history.subscribe, history.getSnapshot);
-  const [tab, setTab] = useState<"commands" | "history" | "integration">("commands");
+  const [tab, setTab] = useState<"commands" | "history">("commands");
   const [query, setQuery] = useState("");
   const [group, setGroup] = useState("");
   const [selectedId, setSelectedId] = useState("");
@@ -97,7 +96,6 @@ export function useShellCommandsView({ target, repository, history, integration,
   const [showImport, setShowImport] = useState(false);
   const [clearHistory, setClearHistory] = useState(false);
   const [toBroadcast, setToBroadcast] = useState(false);
-  const [fullCommandCapture, setFullCommandCapture] = useState(false);
   const shell = quickFill ? target?.shell ?? "bash" : selectedShell;
   const activeCommandId = quickFill?.commandId ?? selectedId;
   const parameterScope = JSON.stringify([quickFill?.intent, target?.channelId, target?.attempt, shell, activeCommandId]);
@@ -109,6 +107,10 @@ export function useShellCommandsView({ target, repository, history, integration,
   useEffect(() => { setMessage(""); setParameterDraft({scope: "", values: {}}); }, [quickFill?.intent]);
   const selected = saved.commands.find(command => command.id === activeCommandId);
   const visibleCommands = tab === "commands" ? searchCommands(saved.commands, query, group) : [];
+  const historyReady = Boolean(shellHookInstalled && integration?.ready);
+  const showHistory = tab === "history" && !!target && (historyReady || historical.status !== "ready"
+    || historical.records.some(record => record.connectionId === target.connectionId));
+  const matchingHistory = showHistory ? searchCommandHistory(historical.records, target.connectionId, query) : [];
   const applicable = !target || !selected || commandApplies(selected, target);
   let preview = "", preparationError = "";
   try { if (selected) preview = prepareCommand(selected, values, shell).redactedText; }
@@ -118,7 +120,7 @@ export function useShellCommandsView({ target, repository, history, integration,
   const broadcast = !quickFill && toBroadcast;
   if (broadcast && selected) {
     try {
-      if (!broadcastTargets.length) throw new Error("请先在终端增强中选择广播目标。");
+      if (!broadcastTargets.length) throw new Error("请先打开“广播输入”并选择广播目标。");
       broadcastPreviews = broadcastTargets.map(item => {
         if (!commandApplies(selected, item)) throw new Error(`${item.label} 在此命令适用范围之外。`);
         return { label: item.label, text: prepareCommand(selected, values, item.shell).redactedText };
@@ -156,7 +158,7 @@ export function useShellCommandsView({ target, repository, history, integration,
   const sendPreview = selected && <section className="shell-command-send" aria-label="参数与命令预览">
     <h3>{selected.name}</h3>
     {selected.description && <p>{selected.description}</p>}
-    {!quickFill && <SelectField label="目标 Shell" value={shell} onValueChange={value => { setShell(value as ShellKind); setParameterDraft({scope: "", values: {}}); setSecretSerial(serial => serial + 1); }} options={shellKinds.map(value => ({ value, label: shellNames[value] }))} />}
+    {!quickFill && <SelectField label="目标 Shell" value={shell} onValueChange={value => { setShell(value as ShellKind); setParameterDraft({scope: "", values: {}}); setSecretSerial(serial => serial + 1); }} options={shellKinds.map(value => ({ value, label: shellKindLabels[value] }))} />}
     {selected.parameters.map(parameter => parameter.kind === "choice" ? <SelectField key={parameter.name} label={parameter.label} value={values[parameter.name] ?? parameter.defaultValue ?? ""} onValueChange={value => setParameter(parameter.name, value)}
       options={[{ value: "", label: "请选择", disabled: true }, ...parameter.choices!.map(value => ({ value, label: value }))]} />
       : parameter.kind === "secret" ? <NativeSecretField key={parameter.name} label={parameter.label} name={`${parameterScope}-${secretSerial}-${parameter.name}`} disabled={busy} onValueChange={value => setParameter(parameter.name, value)} />
@@ -179,8 +181,8 @@ export function useShellCommandsView({ target, repository, history, integration,
   </div>;
   return <div className="shell-commands" data-shell-commands>
     <div className="shell-command-toolbar" role="tablist" aria-label="命令工具">
-      {(["commands", "history", "integration"] as const).map(value => <Button key={value} size="sm" variant={tab === value ? "secondary" : "ghost"}
-        role="tab" aria-selected={tab === value} onClick={() => { setTab(value); setQuery(""); }}>{value === "commands" ? "命令仓库" : value === "history" ? "执行历史" : "Shell 集成"}</Button>)}
+      {(["commands", "history"] as const).map(value => <Button key={value} size="sm" variant={tab === value ? "secondary" : "ghost"}
+        role="tab" aria-selected={tab === value} onClick={() => { setTab(value); setQuery(""); }}>{value === "commands" ? "常用指令" : "执行历史"}</Button>)}
     </div>
     {message && <Notice tone="warning">{message}</Notice>}
     {tab === "commands" && <>
@@ -250,26 +252,21 @@ export function useShellCommandsView({ target, repository, history, integration,
     {tab === "history" && <>
       {!target && <Notice tone="warning">请选择终端连接后查看对应执行历史。</Notice>}
       {historical.message && <Notice tone="warning">{historical.message}{historical.raw !== null && historical.status === "invalid" && <NativeDownload text={historical.raw} fileName="suterm-command-history-original.json" label="导出历史原文" />}</Notice>}
-      {target && <><Checkbox label="为当前连接持久保存历史" checked={historical.persistentConnections.includes(target.connectionId)} disabled={busy || historical.status !== "ready"} onCheckedChange={value => void run(async () => { if (!await history.setPersistent(target.connectionId, value === true)) throw new Error(history.getSnapshot().message); })} />
-        <p>默认仅保存本次运行。持久历史每连接最多 10,000 条，全局 20 MiB，保留 30 天，容量优先清理。</p>
-        {!integration?.ready && <Notice tone="warning">当前会话尚无 Shell 执行事件。开启集成后可记录真实已执行命令。</Notice>}
+      {target && !historyReady && <Notice tone="info"><div className="shell-command-toolbar">
+        {!target.connected ? "终端未连接，暂时无法记录新命令。"
+          : !onOpenEnhancements ? "命令历史适用于开启终端增强的 SSH 终端。"
+          : !shellHookInstalled ? "开启终端增强后可记录当前 SSH 终端执行的命令。"
+          : !integration || integration.timedOut ? "终端增强未收到 Shell 响应。" : "终端增强正在等待 Shell 响应。"}
+        {onOpenEnhancements && <Button size="sm" variant="secondary" onClick={onOpenEnhancements}>开启终端增强</Button>}
+      </div></Notice>}
+      {target && showHistory && <><Checkbox label="为当前连接持久保存历史" checked={historical.persistentConnections.includes(target.connectionId)} disabled={busy || historical.status !== "ready"} onCheckedChange={value => void run(async () => { if (!await history.setPersistent(target.connectionId, value === true)) throw new Error(history.getSnapshot().message); })} />
         <TextField label="搜索当前连接历史" value={query} onChange={event => setQuery(event.target.value)} />
         <div className="shell-command-toolbar"><Button variant="secondary" disabled={busy} onClick={() => history.reload()}>重新读取历史</Button><Button variant="ghost" disabled={busy} onClick={() => setClearHistory(true)}>清空此连接历史</Button></div>
         {clearHistory && <Notice tone="warning">清空当前连接的应用历史。<Button disabled={busy} onClick={() => void run(async () => { if (!await history.remove(target.connectionId)) throw new Error(history.getSnapshot().message); setClearHistory(false); })}>确认清空</Button><Button variant="secondary" onClick={() => setClearHistory(false)}>取消</Button></Notice>}
-        <div className="shell-command-list">{searchCommandHistory(historical.records, target.connectionId, query).slice(0, 200).map(record => <section className="shell-command-item" key={record.id}><pre>{record.command}</pre><p>{new Date(record.startedAt).toLocaleString()} · {record.cwd} · {record.finishedAt === null ? "尚未取得退出结果" : `退出码 ${record.exitCode ?? "未知"}`}{record.redacted ? " · 已脱敏" : ""}</p>
+        <div className="shell-command-list">{matchingHistory.slice(0, 200).map(record => <section className="shell-command-item" key={record.id}><pre>{record.command}</pre><p>{new Date(record.startedAt).toLocaleString()} · {record.cwd} · {record.finishedAt === null ? "尚未取得退出结果" : `退出码 ${record.exitCode ?? "未知"}`}{record.redacted ? " · 已脱敏" : ""}</p>
           <div className="shell-command-toolbar"><Button size="sm" disabled={busy || !target.connected || record.redacted || record.textAvailable === false} onClick={() => void run(() => onSend({ text: record.command, redactedText: record.command, secretValues: [], execute: false }))}>填入终端</Button><Button size="sm" variant="ghost" disabled={busy} onClick={() => void run(async () => { if (!await history.remove(target.connectionId, record.id)) throw new Error(history.getSnapshot().message); })}>删除此条</Button></div></section>)}</div>
-        {searchCommandHistory(historical.records, target.connectionId, query).length > 200 && <p>已显示最近 200 条，请使用搜索缩小结果。</p>}
+        {matchingHistory.length > 200 && <p>已显示最近 200 条，请使用搜索缩小结果。</p>}
       </>}
-    </>}
-    {tab === "integration" && <>
-      <SelectField label="当前会话 Shell" value={shell} onValueChange={value => setShell(value as ShellKind)} options={shellKinds.map(value => ({ value, label: shellNames[value] }))} />
-      <p role="status">{integration?.ready ? `集成已就绪 · ${integration.shell} · ${integration.cwd}` : "当前会话尚未报告 Shell 集成就绪"}</p>
-      {shell === "bash" && <Checkbox label="完整采集 Bash 命令，当前会话临时启用 Shell 历史并暂停历史过滤" checked={fullCommandCapture} onCheckedChange={value => setFullCommandCapture(value === true)} />}
-      <div className="shell-command-toolbar">{(["detect", "enable", "disable", "install", "uninstall"] as const).map(action => <Button key={action} variant={action === "enable" ? "primary" : "secondary"} disabled={busy || !target?.connected} onClick={() => void run(() => onIntegration(action, shell, { fullCommandCapture: shell === "bash" && fullCommandCapture }))}>{({ detect: "检测能力", enable: "开启当前会话", disable: "停用当前会话", install: "用户级安装 / 升级", uninstall: "用户级卸载" })[action]}</Button>)}</div>
-      {capabilities.map(capability => <p key={capability.shell}>{shellNames[capability.shell]} · {capability.available ? capability.version : capability.reason}</p>)}
-      <p>当前会话显式开启。用户级安装会备份远端原配置，以版本标记保护升级和卸载。Unix 安装需要 Python 3，配置路径限定在当前账户主目录。</p>
-      <p>Bash 默认保留原历史策略，受过滤命令显示文本不可用。勾选完整采集后会临时启用 Shell 历史、暂停 HISTCONTROL / HISTIGNORE 过滤，停用后恢复原设置。原 prompt hooks 继续运行。</p>
-      <p>cwd 和命令事件仅关联原主机、channel 与连接尝试。目录跟随通过 SFTP 的显式开关启用。</p>
     </>}
   </div>;
 }

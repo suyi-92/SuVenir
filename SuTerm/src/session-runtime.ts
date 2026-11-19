@@ -110,6 +110,7 @@ export interface SessionSnapshot {
   channelId?: string;
   encoding: TerminalEncoding;
   shellKind?: ShellKind;
+  knownShellKind?: ShellKind;
   shellVersion?: string;
   shellHookInstalled?: boolean;
   shellIntegration?: ShellIntegrationSnapshot;
@@ -167,6 +168,7 @@ interface PaneShellContext {
   detach?: () => void;
   commandId?: string;
   kind?: ShellKind;
+  knownKind?: ShellKind;
   hookInstalled?: boolean;
 }
 
@@ -811,8 +813,12 @@ export class SessionRuntime {
       transportId: undefined,
       epoch: undefined,
       channelId: undefined,
+      effectiveConfig: undefined,
+      securityContext: undefined,
       shellIntegration: undefined,
+      shellHookInstalled: false,
       shellKind: this.snapshot.source === "local-powershell" ? "powershell" : undefined,
+      knownShellKind: undefined,
       shellVersion: undefined,
       terminalIssue: undefined,
       tmux: undefined,
@@ -957,6 +963,8 @@ export class SessionRuntime {
       recoveryStopped: true,
       status: "disconnected",
       message: "",
+      shellIntegration: undefined,
+      shellHookInstalled: false,
     });
     this.fit();
   }
@@ -1072,7 +1080,8 @@ export class SessionRuntime {
       this.shellSession?.dispose();
       this.shellSession = undefined;
       this.graphics?.reset();
-      this.update({ shellIntegration: undefined });
+      this.shellHookInstalled = false;
+      this.update({ shellIntegration: undefined, shellHookInstalled: false });
     }
     this.terminal.options.disableStdin =
       connection.ended ||
@@ -1113,6 +1122,8 @@ export class SessionRuntime {
     this.shellDetach = undefined;
     this.shellSession?.dispose();
     this.shellSession = undefined;
+    this.shellHookInstalled = false;
+    this.shellCommandId = undefined;
     this.graphics?.reset();
     this.folding.revealAll();
     this.vtPrefix.reset();
@@ -1349,25 +1360,27 @@ export class SessionRuntime {
   async enableShell(
     shell: ShellKind,
     options: { fullCommandCapture?: boolean } = {},
+    isTargetCurrent = () => true,
   ): Promise<void> {
     const connection = this.connection;
     if (
       !connection ||
       !this.isCurrent(connection) ||
-      this.snapshot.status !== "connected"
+      this.snapshot.status !== "connected" ||
+      !isTargetCurrent()
     )
       throw new Error("请先连接终端。");
     const attempt = this.snapshot.attempt;
-    if (connection.raw && connection.controlMode && !this.activePaneShell())
+    const paneId = this.getActivePaneId();
+    const paneContext = this.activePaneShell();
+    if (connection.raw && connection.controlMode && (!paneId || !paneContext))
       throw new Error("正在读取tmux布局，请等面板就绪后开启Shell集成。");
     const script = await loadShellIntegrationScript(shell);
-    if (!this.isCurrent(connection) || attempt !== this.snapshot.attempt)
-      throw new Error("连接已经变化，请重新开启 Shell 集成。");
-    const paneContext = this.activePaneShell();
-    if (connection.raw && connection.controlMode && !paneContext)
-      throw new Error("原tmux面板已结束，请重新选择面板。");
-    if (paneContext) {
-      this.enablePaneShell(connection, paneContext, shell, script, options);
+    if (!this.isCurrent(connection) || attempt !== this.snapshot.attempt ||
+        this.getActivePaneId() !== paneId || this.activePaneShell() !== paneContext || !isTargetCurrent())
+      throw new Error("原终端已变化，请重新选择终端。");
+    if (paneId && paneContext) {
+      this.enablePaneShell(connection, paneId, paneContext, shell, script, options);
       return;
     }
     const binding = createShellBinding({
@@ -1382,8 +1395,10 @@ export class SessionRuntime {
     const input = shell === "nushell"
       ? this.inputAdapter.prepareCommand(injection.slice(0, -1), true)
       : injection;
-    this.disableShell();
-    const session = new ShellIntegrationSession(binding);
+    if (this.shellHookInstalled) this.disableShell();
+    if (!this.send(input, "protocol"))
+      throw new Error("终端未接收开启请求，请检查连接后重试。");
+    const session = new ShellIntegrationSession(binding, shell);
     this.shellSession = session;
     this.shellHookInstalled = true;
     const detachHistory = this.history?.attach(this.snapshot.host.id, session);
@@ -1406,9 +1421,10 @@ export class SessionRuntime {
         this.shellCommandId = undefined;
       }
     });
-    const detachSnapshot = session.subscribe(() =>
-      this.update({ shellIntegration: session.getSnapshot() }),
-    );
+    const detachSnapshot = session.subscribe(() => {
+      const integration = session.getSnapshot();
+      this.update({ shellIntegration: integration, knownShellKind: integration.ready ? shell : this.snapshot.knownShellKind });
+    });
     this.shellDetach = () => {
       detachHistory?.();
       detachEvent();
@@ -1419,34 +1435,36 @@ export class SessionRuntime {
       shellIntegration: session.getSnapshot(),
       shellHookInstalled: true,
     });
-    if (!this.send(input, "protocol"))
-      throw new Error("Shell集成注入未受理，请核对连接与输入排队状态。");
+    session.expectReady();
   }
 
   disableShell(): void {
-    this.readline.reset();
+    const paneId = this.getActivePaneId();
     const context = this.activePaneShell();
     if (context) {
-      if (context.hookInstalled && context.kind)
-        this.send(buildSessionDisable(context.kind), "protocol");
+      if (context.hookInstalled && context.kind && !this.sendInput(buildSessionDisable(context.kind), "protocol", this.snapshot.attempt, paneId))
+        throw new Error("终端未接收停用请求，请检查连接后重试。");
       context.detach?.();
       context.detach = undefined;
+      if (context.hookInstalled && !context.session?.getSnapshot().ready) context.knownKind = undefined;
       context.session?.dispose();
       context.session = undefined;
       context.commandId = undefined;
       context.hookInstalled = false;
-      this.update({ shellIntegration: undefined, shellHookInstalled: false });
+      this.update({ shellIntegration: undefined, shellHookInstalled: false, knownShellKind: context.knownKind });
       return;
     }
-    if (this.shellHookInstalled && this.snapshot.shellKind)
-      this.send(buildSessionDisable(this.snapshot.shellKind), "protocol");
+    if (this.shellHookInstalled && this.snapshot.shellKind && !this.sendInput(buildSessionDisable(this.snapshot.shellKind), "protocol"))
+      throw new Error("终端未接收停用请求，请检查连接后重试。");
+    const knownShellKind = this.shellHookInstalled && !this.shellSession?.getSnapshot().ready ? undefined : this.snapshot.knownShellKind;
+    this.readline.reset();
     this.shellDetach?.();
     this.shellDetach = undefined;
     this.shellSession?.dispose();
     this.shellSession = undefined;
     this.shellCommandId = undefined;
     this.shellHookInstalled = false;
-    this.update({ shellIntegration: undefined, shellHookInstalled: false });
+    this.update({ shellIntegration: undefined, shellHookInstalled: false, knownShellKind });
   }
 
   sendPrepared(
@@ -1633,6 +1651,7 @@ export class SessionRuntime {
           tmux: snapshot,
           shellIntegration: context?.session?.getSnapshot(),
           shellKind: context?.kind,
+          knownShellKind: context?.knownKind,
           shellHookInstalled: context?.hookInstalled,
           commandBlocks: context?.folding.getSnapshot() ?? [],
         });
@@ -1737,12 +1756,12 @@ export class SessionRuntime {
 
   private enablePaneShell(
     connection: ConnectionAttempt,
+    paneId: string,
     context: PaneShellContext,
     shell: ShellKind,
     script: string,
     options: { fullCommandCapture?: boolean },
   ): void {
-    const paneId = connection.tmux!.getSnapshot().activePaneId!;
     const binding = createShellBinding({
       hostId: this.snapshot.host.id,
       channelId: `${this.snapshot.channelId ?? connection.backendId}/${paneId}`,
@@ -1755,9 +1774,12 @@ export class SessionRuntime {
     const input = shell === "nushell"
       ? connection.tmux!.prepareCommand(paneId, injection.slice(0, -1), true)
       : injection;
+    if (!connection.tmux!.sendPane(paneId, input, "protocol"))
+      throw new Error("终端未接收开启请求，请检查连接后重试。");
     context.detach?.();
     context.session?.dispose();
-    const session = new ShellIntegrationSession(binding);
+    context.commandId = undefined;
+    const session = new ShellIntegrationSession(binding, shell);
     context.session = session;
     context.kind = shell;
     context.hookInstalled = true;
@@ -1777,13 +1799,16 @@ export class SessionRuntime {
       }
     });
     const snapshot = session.subscribe(() => {
+      const integration = session.getSnapshot();
+      if (integration.ready) context.knownKind = shell;
       if (
         this.isCurrent(connection) &&
         connection.tmux?.getSnapshot().activePaneId === paneId
       )
         this.update({
-          shellIntegration: session.getSnapshot(),
+          shellIntegration: integration,
           shellKind: shell,
+          knownShellKind: context.knownKind,
           commandBlocks: context.folding.getSnapshot(),
         });
     });
@@ -1797,8 +1822,7 @@ export class SessionRuntime {
       shellIntegration: session.getSnapshot(),
       shellHookInstalled: true,
     });
-    if (!connection.tmux!.sendPane(paneId, input, "protocol"))
-      throw new Error("Shell集成注入未受理，请核对连接与输入排队状态。");
+    session.expectReady();
   }
 
   private send(

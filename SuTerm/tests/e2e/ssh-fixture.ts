@@ -278,7 +278,7 @@ export async function expectTabInsideStrip(page: Page, button: Locator) {
 }
 
 export async function fillSavedCommand(page: Page, name = "查看目录") {
-  const dialog = page.getByRole("dialog", { name: "Shell 与命令", exact: true });
+  const dialog = page.getByRole("dialog", { name: "命令", exact: true });
   await dialog.getByRole("button", { name, exact: true }).click();
   await dialog.getByRole("button", { name: "填入终端", exact: true }).click();
 }

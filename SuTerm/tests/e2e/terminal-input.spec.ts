@@ -626,7 +626,7 @@ test("a trusted LocalCommand accepts keyboard input while SSH readiness and comm
   await expect.poll(() => writes(page, backendId)).toBe("pending-auth-input");
   await chooseTerminalAction(page, "命令片段");
   const commands = page.getByRole("dialog", {
-    name: "Shell 与命令",
+    name: "命令",
     exact: true,
   });
   await commands.getByRole("button", { name: "查看目录", exact: true }).click();
@@ -1816,7 +1816,7 @@ test("StrictMode, view remounts, hiding and layout switches preserve terminal in
     (window as any).__terminalMountVersion = 1;
   });
   await chooseTerminalAction(page, "命令片段");
-  await page.getByRole("dialog", { name: "Shell 与命令" }).getByRole("button", { name: "关闭命令窗口" }).click();
+  await page.getByRole("dialog", { name: "命令" }).getByRole("button", { name: "关闭命令窗口" }).click();
   await expect(pane.locator("textarea")).toBeVisible();
   expect(
     await pane.evaluate(
@@ -1830,7 +1830,7 @@ test("StrictMode, view remounts, hiding and layout switches preserve terminal in
     await outputSsh(page, backendId, `\r\nPANEL_TOGGLE_OUTPUT_${index}\r\n`);
     await setConnectionPanelOpen(page, false);
     await chooseTerminalAction(page, "命令片段");
-    await page.getByRole("dialog", { name: "Shell 与命令" }).getByRole("button", { name: "关闭命令窗口" }).click();
+    await page.getByRole("dialog", { name: "命令" }).getByRole("button", { name: "关闭命令窗口" }).click();
   }
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
   await chooseTerminalAction(page, "左右分屏");

@@ -71,7 +71,7 @@ test("a quick multiline preview fills via bracketed paste without Enter", async 
 });
 async function selectCommand(page: Page) {
   await chooseTerminalAction(page, "命令片段");
-  const dialog = page.getByRole("dialog", { name: "Shell 与命令", exact: true });
+  const dialog = page.getByRole("dialog", { name: "命令", exact: true });
   await dialog.getByRole("button", { name: "合成命令", exact: true }).click();
   return dialog;
 }
