@@ -91,11 +91,21 @@ export async function getSshEnvironment(): Promise<SshEnvironment> {
   return invoke<SshEnvironment>("ssh_environment",{targets:configTargets()});
 }
 
-export async function getLocalSshShells(): Promise<DetectedLocalSshShell[]> {
-  if (!isDesktop()) return [];
-  const options = await invoke<Array<{ id: string; available: boolean }>>("ssh_local_shells");
+export interface LocalSshShellAvailability {
+  id: DetectedLocalSshShell;
+  available: boolean;
+  reason?: string;
+}
+
+export async function getLocalSshShells(): Promise<LocalSshShellAvailability[]> {
+  if (!isDesktop()) return localSshShells.map(id => ({ id, available: false, reason: "需要 Windows 桌面应用" }));
+  const options = await invoke<Array<{ id: string; available: boolean; reason?: string }>>("ssh_local_shells");
   if (!Array.isArray(options)) throw new Error("无法读取本机终端列表");
-  return localSshShells.filter(shell => options.some(option => option?.id === shell && option.available === true));
+  return localSshShells.map(id => {
+    const option = options.find(option => option?.id === id);
+    const available = option?.available === true;
+    return { id, available, ...(!available ? { reason: option?.reason || "未检测到可启动的终端" } : {}) };
+  });
 }
 
 export async function connectSsh(options: {

@@ -65,6 +65,14 @@ test("binary transfer filtering precedes codec and replay bypasses local transfe
   assert.equal(text.join(""), "中A");
 });
 
+test("ordinary ANSI output stays in one display write per frame", async () => {
+  const writes: string[] = [];
+  const input = "\x1b[31mroot\x1b[0m:~# \x1b[7mNov\x1b[27m";
+  const pipeline = new TerminalBytePipeline({ onText: (value) => { writes.push(value); } });
+  await pipeline.feed(new TextEncoder().encode(input));
+  assert.deepEqual(writes, [input]);
+});
+
 test("Kitty APC is chunk safe and its asynchronous work retains channel credit", async () => {
   const text: string[] = [];
   const packets: string[] = [];

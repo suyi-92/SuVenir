@@ -1104,6 +1104,7 @@ pub enum LocalSshShell {
 pub struct LocalSshShellAvailability {
     id: LocalSshShell,
     available: bool,
+    reason: Option<String>,
 }
 
 #[tauri::command]
@@ -1112,10 +1113,10 @@ pub async fn ssh_local_shells() -> Result<Vec<LocalSshShellAvailability>, String
         [LocalSshShell::WindowsPowerShell, LocalSshShell::PowerShell7, LocalSshShell::Cmd, LocalSshShell::GitBash]
             .into_iter().map(|id| {
                 #[cfg(windows)]
-                let available = id.binary().is_ok();
+                let reason = id.binary().err();
                 #[cfg(not(windows))]
-                let available = false;
-                LocalSshShellAvailability { id, available }
+                let reason = Some("需要 Windows 桌面应用".into());
+                LocalSshShellAvailability { id, available: reason.is_none(), reason }
             }).collect()
     }).await.map_err(|error| error.to_string())
 }

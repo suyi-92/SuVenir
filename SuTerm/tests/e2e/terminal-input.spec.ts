@@ -140,7 +140,7 @@ test("normal Bash paste suppresses only its matching reverse-video echo without 
   const backend = await activeBackendId(page);
   await emitSsh(page, backend, { type: "transport", transportId: "paste-echo-test", epoch: "1", pid: 1,
     channelId: 1, backend: "raw", securityContext: "isolated" });
-  await outputSsh(page, backend, "\r\n\x1b[7mprior output\x1b[27m\r\n\x1b[?2004huser@host:~$ ");
+  await outputSsh(page, backend, "\r\n\x1b[7mprior output\x1b[27m\r\n\x1b[?2004hroot@suyelle:~# ");
   const inverse = () => pane.evaluate(element => {
     const buffer = (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!].buffer.active;
     const cells: string[] = [];
@@ -155,16 +155,114 @@ test("normal Bash paste suppresses only its matching reverse-video echo without 
   });
   await expect.poll(inverse).toBe("prior output");
   await expect.poll(async () => (await sshCalls(page, "ssh_ack")).length).toBeGreaterThan(0);
-  const typed = "218.19";
+  const typed = "uptime";
   const accepted = await pane.evaluate((element, text) => (window as TestWindow).__testRuntimes[element.getAttribute("data-session-id")!].pasteText(text), typed);
   expect(accepted).toBe(true);
   const frame = Array.from(new TextEncoder().encode("\x1b[200~" + typed + "\x1b[201~"));
   await expect.poll(async () => (await sshCalls(page, "ssh_write")).map(call => call.args.data)).toEqual([frame]);
-  await outputSsh(page, backend, "\x1b[7m218.");
-  await outputSsh(page, backend, "19\x1b[27m\r\n\x1b[7mnext output\x1b[27m");
-  await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("user@host:~$ 218.19");
+  await outputSsh(page, backend, "\x1b[7mup");
+  await outputSsh(page, backend, "time\x1b[27m");
+  await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("root@suyelle:~# uptime");
+  await expect.poll(inverse).toBe("prior output");
+  expect(await pane.evaluate((element, text) => (window as TestWindow).__testRuntimes[element.getAttribute("data-session-id")!].pasteText(text), typed)).toBe(true);
+  await expect.poll(async () => (await sshCalls(page, "ssh_write")).map(call => call.args.data)).toEqual([frame, frame]);
+  // Actual Readline redisplay when it removes the previous paste's highlight.
+  await outputSsh(page, backend, "\b\b\b\b\b\b\x1b[");
+  await outputSsh(page, backend, "6@uptime\x1b[7mup");
+  await outputSsh(page, backend, "time\x1b[27m\r\n\x1b[7mnext output\x1b[27m");
+  await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("root@suyelle:~# uptimeuptime");
   await expect.poll(inverse).toBe("prior outputnext output");
-  expect((await sshCalls(page, "ssh_write")).map(call => call.args.data)).toEqual([frame]);
+  expect((await sshCalls(page, "ssh_write")).map(call => call.args.data)).toEqual([frame, frame]);
+});
+
+test("same-task Bash paste bursts suppress coalesced echoes before the first acknowledgement", async ({ page }) => {
+  const pane = await openTerminal(page);
+  const backend = await activeBackendId(page);
+  await emitSsh(page, backend, { type: "transport", transportId: "paste-burst-test", epoch: "1", pid: 1,
+    channelId: 1, backend: "raw", securityContext: "isolated" });
+  await outputSsh(page, backend, "\r\n\x1b[?2004hroot@suyelle:~# ");
+  await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("root@suyelle:~# ");
+  const beforeAck = (await sshCalls(page, "ssh_ack")).length;
+  expect(await pane.evaluate(element => {
+    const runtime = (window as TestWindow).__testRuntimes[element.getAttribute("data-session-id")!];
+    return [runtime.pasteText(" Nov"), runtime.pasteText(" Nov"), runtime.pasteText(" Nov")];
+  })).toEqual([true, true, true]);
+  expect((await sshCalls(page, "ssh_ack")).length).toBe(beforeAck);
+  const frame = Array.from(new TextEncoder().encode("\x1b[200~ Nov\x1b[201~"));
+  await expect.poll(async () => (await sshCalls(page, "ssh_write")).map(call => call.args.data)).toEqual([frame, frame, frame]);
+  await outputSsh(page, backend, "\x1b[7m Nov\x1b[27m" + "\b\b\b\b Nov\x1b[7m Nov\x1b[27m".repeat(2)
+    + "\r\n\x1b[7mprogram output\x1b[27m");
+  await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("root@suyelle:~#  Nov Nov Nov");
+  const inverted = await pane.evaluate(element => {
+    const buffer = (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!].buffer.active;
+    let text = "";
+    for (let row = 0; row < buffer.length; row++) {
+      const line = buffer.getLine(row)!;
+      for (let column = 0; column < line.length; column++) {
+        const cell = line.getCell(column);
+        if (cell?.isInverse()) text += cell.getChars();
+      }
+    }
+    return text;
+  });
+  expect(inverted).toBe("program output");
+});
+
+for (const scenario of ["parsed escape", "parsed text", "queued text"] as const) {
+  test(`Bash paste appends after ${scenario} from the first echo`, async ({ page }) => {
+    const pane = await openTerminal(page);
+    const backend = await activeBackendId(page);
+    await emitSsh(page, backend, { type: "transport", transportId: "interleaved-paste", epoch: "1", pid: 1,
+      channelId: 1, backend: "raw", securityContext: "isolated" });
+    await outputSsh(page, backend, "\r\n\x1b[?2004hroot@suyelle:~# ");
+    await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("root@suyelle:~# ");
+    expect(await pane.evaluate(element => (window as TestWindow).__testRuntimes[element.getAttribute("data-session-id")!].pasteText(" Nov"))).toBe(true);
+    const partial = scenario === "parsed escape" ? "\x1b[" : "\x1b[7m N";
+    if (scenario === "queued text") {
+      expect(await pane.evaluate((element, { backend, partial }) => {
+        (window as any).__sshTest.output(backend, partial);
+        return (window as TestWindow).__testRuntimes[element.getAttribute("data-session-id")!].pasteText(" Nov");
+      }, { backend, partial })).toBe(true);
+    } else {
+      const acknowledgements = (await sshCalls(page, "ssh_ack")).length;
+      await outputSsh(page, backend, partial);
+      await expect.poll(async () => (await sshCalls(page, "ssh_ack")).length).toBeGreaterThan(acknowledgements);
+      expect(await pane.evaluate(element => (window as TestWindow).__testRuntimes[element.getAttribute("data-session-id")!].pasteText(" Nov"))).toBe(true);
+    }
+    await outputSsh(page, backend, (scenario === "parsed escape" ? "7m Nov" : "ov") + "\x1b[27m\b\b\b\b Nov\x1b[7m Nov\x1b[27m");
+    await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("root@suyelle:~#  Nov Nov");
+    expect(await pane.evaluate(element => {
+      const buffer = (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!].buffer.active;
+      const line = buffer.getLine(buffer.baseY + buffer.cursorY)!;
+      return Array.from({ length: line.length }, (_, column) => line.getCell(column)?.isInverse()).some(Boolean);
+    })).toBe(false);
+  });
+}
+
+test("reconnect cancels an incomplete buffered paste escape before replacement output", async ({ page }) => {
+  const pane = await openTerminal(page);
+  const backend = await activeBackendId(page);
+  await emitSsh(page, backend, { type: "transport", transportId: "incomplete-paste", epoch: "1", pid: 1,
+    channelId: 1, backend: "raw", securityContext: "isolated" });
+  await outputSsh(page, backend, "\r\n\x1b[?2004hroot@suyelle:~# ");
+  await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("root@suyelle:~# ");
+  await pane.evaluate(element => (window as TestWindow).__testRuntimes[element.getAttribute("data-session-id")!].pasteText(" Nov"));
+  const acknowledgements = (await sshCalls(page, "ssh_ack")).length;
+  await outputSsh(page, backend, "\x1b[");
+  await expect.poll(async () => (await sshCalls(page, "ssh_ack")).length).toBeGreaterThan(acknowledgements);
+  await pane.evaluate(element => {
+    const runtime = (window as TestWindow).__testRuntimes[element.getAttribute("data-session-id")!];
+    const snapshot = runtime.getSnapshot();
+    runtime.reconnect(snapshot.host, snapshot.commonKeyPath);
+  });
+  await expect.poll(() => activeBackendId(page)).not.toBe(backend);
+  const replacement = await activeBackendId(page);
+  await outputSsh(page, replacement, "\r\nREPLACEMENT_INTACT\r\n");
+  await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("REPLACEMENT_INTACT");
+  expect(await pane.evaluate(element => {
+    const terminal = (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!];
+    return { buffer: terminal.buffer.active.type, disabled: terminal.options.disableStdin };
+  })).toEqual({ buffer: "normal", disabled: false });
 });
 
 test("prepared multiline and Tab commands use one bracketed paste followed by an explicit Enter", async ({ page }) => {

@@ -176,7 +176,6 @@ export class TerminalBytePipeline {
         }
       } else if (this.mode === "text") {
         if (byte === 27) {
-          flush();
           this.pending = [27];
           this.mode = "escape";
         } else text.push(byte);
@@ -235,6 +234,7 @@ export class TerminalBytePipeline {
         if (byte === 92 && length >= 2 && this.pending[length - 2] === 27) {
           if (!this.dropping) {
             if (this.pending[2] === 71 && this.options.onKitty) {
+              flush();
               const payload = Uint8Array.from(this.pending.slice(3, -2));
               this.enqueueDisplay(() =>
                 this.options.onKitty?.(payload, replay),

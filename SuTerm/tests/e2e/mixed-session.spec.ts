@@ -83,23 +83,28 @@ test("terminal toolbar connects to the same SSH host through each local terminal
   await expect(page.getByRole("button", { name: "切换到 project 会话 1", exact: true })).toBeVisible();
 });
 
-test("terminal toolbar refreshes installed launchers and hides absent ones", async ({ page }) => {
+test("terminal toolbar keeps unavailable launchers visible with reasons and refreshes availability", async ({ page }) => {
   await installSshMock(page, true, [{ alias: "project", address: "192.0.2.81", user: "ops", port: 22 }]);
   await page.goto("/");
   const setInstalled = (ids: string[]) => page.evaluate(ids => {
     (window as any).__sshTest.controls.localShells = ["windowsPowerShell", "powerShell7", "cmd", "gitBash"]
-      .map(id => ({ id, available: ids.includes(id) }));
+      .map(id => ({ id, available: ids.includes(id), reason: `${id} fixture unavailable` }));
   }, ids);
   await setInstalled(["windowsPowerShell", "cmd"]);
   await page.getByRole("button", { name: "打开 project 终端", exact: true }).click();
   const trigger = page.getByRole("button", { name: "切换终端", exact: true });
   const menu = page.getByRole("menu", { name: "切换终端", exact: true });
   await trigger.click();
-  await expect(menu.getByRole("menuitem")).toHaveText(["SuTerm 内置 SSH（默认 · 当前）", "Windows PowerShell", "CMD"]);
+  await expect(menu.getByRole("menuitem")).toHaveText(["SuTerm 内置 SSH（默认 · 当前）", "Windows PowerShell",
+    "PowerShell 7（不可用：powerShell7 fixture unavailable）", "CMD", "Git Bash（不可用：gitBash fixture unavailable）"]);
+  await expect(menu.getByRole("menuitem", { name: /^PowerShell 7/ })).toBeDisabled();
   await page.keyboard.press("Escape");
   await setInstalled(["cmd", "gitBash"]);
   await trigger.click();
-  await expect(menu.getByRole("menuitem")).toHaveText(["SuTerm 内置 SSH（默认 · 当前）", "CMD", "Git Bash"]);
+  await expect(menu.getByRole("menuitem")).toHaveText(["SuTerm 内置 SSH（默认 · 当前）",
+    "Windows PowerShell（不可用：windowsPowerShell fixture unavailable）", "PowerShell 7（不可用：powerShell7 fixture unavailable）", "CMD", "Git Bash"]);
+  await expect(menu.getByRole("menuitem", { name: /^Windows PowerShell/ })).toBeDisabled();
+  await expect(menu.getByRole("menuitem", { name: "Git Bash", exact: true })).toBeEnabled();
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
 });
 

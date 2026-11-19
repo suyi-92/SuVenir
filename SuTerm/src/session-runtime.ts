@@ -153,6 +153,7 @@ interface ConnectionAttempt {
   tmuxPrelude?: TmuxControlPrelude;
   pendingInputBytes: number;
   pendingOutput: number;
+  transferDisplay?: Promise<void>;
   inputVersion: number;
   toolbarShellInput?: { version: number; shell: ForegroundShell; process: string };
   shellPromptSubmission?: { marker: IMarker; output: number; identity: string };
@@ -925,9 +926,9 @@ export class SessionRuntime {
               else if (connection.pipeline)
                 await connection.pipeline.feed(new Uint8Array(event.data));
               else if (legacyParsed) await legacyParsed;
-              await new Promise<void>((resolve) =>
-                this.terminal.write("", resolve),
-              );
+              // Text and tmux feeds already wait for their xterm parse callbacks.
+              // A transfer status string can bypass the byte pipeline.
+              if (connection.transferDisplay) await connection.transferDisplay;
               this.folding.update();
               if (this.isCurrent(connection) && event.sequence !== undefined)
                 await ackSsh(connection.backendId, event.sequence);
@@ -1712,7 +1713,11 @@ export class SessionRuntime {
           "\x1b_G" + new TextDecoder("ascii").decode(payload) + "\x1b\\";
         for (const listener of this.outputListeners)
           listener({ text, attempt: this.snapshot.attempt });
-        await this.graphics?.handle(payload);
+        if (this.graphics) {
+          await this.graphics.handle(payload);
+          // Kitty placement may queue a cursor movement directly in xterm.
+          await new Promise<void>((resolve) => this.terminal.write("", resolve));
+        }
       },
       transfer: {
         feed: (bytes) => connection.transfer!.feed(bytes),
@@ -1730,7 +1735,7 @@ export class SessionRuntime {
       onDisplayText: (text) => {
         if (!this.isCurrent(connection)) return;
         this.pasteEcho.release();
-        return this.writeOutput(text);
+        connection.transferDisplay = this.writeOutput(text);
       },
       createFiles: () => {
         if (!this.isCurrent(connection)) throw new Error("文件通道已失效");
@@ -2006,9 +2011,8 @@ export class SessionRuntime {
       });
       return false;
     }
-    this.pasteEcho.release();
-    if (!localTarget && typeof original === "string" && (origin === "paste" || origin === "command"))
-      this.watchReadlinePaste(connection, original);
+    if (localTarget || typeof original !== "string" || (origin !== "paste" && origin !== "command")
+      || !this.watchReadlinePaste(connection, original)) this.pasteEcho.release();
     connection.pendingInputBytes += byteLength;
     connection.inputVersion++;
     this.trackShellPromptSubmission(connection, original, origin);
@@ -2046,10 +2050,10 @@ export class SessionRuntime {
     return true;
   }
 
-  private watchReadlinePaste(connection: ConnectionAttempt, frame: string): void {
-    if (!connection.inputReady || connection.pendingInputBytes || connection.pendingOutput || this.vtPrefix.hasPendingSequence || this.shellHookInstalled
+  private watchReadlinePaste(connection: ConnectionAttempt, frame: string): boolean {
+    if (!connection.inputReady || this.shellHookInstalled
       || this.snapshot.source === "local-powershell" || this.snapshot.status !== "connected"
-      || (this.snapshot.knownShellKind && this.snapshot.knownShellKind !== "bash")) return;
+      || (this.snapshot.knownShellKind && this.snapshot.knownShellKind !== "bash")) return false;
     const buffer = this.terminal.buffer.active;
     const cols = this.terminal.cols;
     const column = buffer.cursorX;
@@ -2061,12 +2065,15 @@ export class SessionRuntime {
     if (!paste || buffer.type !== "normal" || !this.terminal.modes.bracketedPasteMode
       || this.terminal.modes.mouseTrackingMode !== "none" || !line || line.isWrapped
       || line.translateToString(true, column) || !prompt || (prompt.shell && prompt.shell !== "bash")
-      || !/[$#] $/u.test(beforeCursor.slice(0, beforeCursor.length - prompt.command.length))) return;
+      || !/[$#] $/u.test(beforeCursor.slice(0, beforeCursor.length - prompt.command.length))) return false;
+    if (this.pasteEcho.hasPending) return this.pasteEcho.append(paste);
+    if (connection.pendingInputBytes || connection.pendingOutput || this.vtPrefix.hasPendingSequence) return false;
     this.pasteEcho.expect(paste, () => {
       const active = this.terminal.buffer.active;
       return this.isCurrent(connection) && this.snapshot.status === "connected" && active.type === "normal"
         && this.terminal.cols === cols && active.cursorX === column && active.baseY + active.cursorY === row;
-    });
+    }, prompt.command, cols - column);
+    return true;
   }
 
   private async resize(connection: ConnectionAttempt): Promise<void> {

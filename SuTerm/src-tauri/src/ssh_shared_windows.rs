@@ -83,7 +83,7 @@ impl OutputSources {
         Ok(Some(parts))
     }
 }
-struct Consumer { label: String, tool_job_id: Option<String>, state: Arc<Mutex<ChannelState>>, cancelled: Arc<AtomicBool>, input: Option<Arc<pipe::Pipe>> }
+struct Consumer { label: String, tool_job_id: Option<String>, state: Arc<Mutex<ChannelState>>, output_source_ready: Arc<Condvar>, cancelled: Arc<AtomicBool>, input: Option<Arc<pipe::Pipe>> }
 #[derive(Clone)]
 struct SecuritySource { path: std::path::PathBuf, digest: String, config: bool }
 #[derive(Debug)]
@@ -136,6 +136,7 @@ pub(crate) struct SharedChannel {
     transport: Arc<Transport>,
     pub consumer: u32,
     state: Arc<Mutex<ChannelState>>,
+    output_source_ready: Arc<Condvar>,
     data: Option<Arc<pipe::Pipe>>,
     output: Option<Arc<pipe::Pipe>>,
     error: Option<Arc<pipe::Pipe>>,
@@ -238,7 +239,7 @@ impl Transport {
         if let Ok(process) = self.process.lock() { if let Some(process) = process.as_ref() { process.terminate(); } }
         self.prompt_ready.notify_all();
         let failure = self.failure();
-        if let Ok(users) = self.users.lock() { for consumer in users.values() { if let Ok(mut state) = consumer.state.lock() { state.error = Some(failure.clone()); state.closed = true; } } }
+        if let Ok(users) = self.users.lock() { for consumer in users.values() { if let Ok(mut state) = consumer.state.lock() { state.error = Some(failure.clone()); state.closed = true; consumer.output_source_ready.notify_all(); } } }
     }
 }
 
@@ -250,17 +251,18 @@ impl SharedChannel {
     pub fn effective_config(&self) -> std::collections::BTreeMap<String, Vec<String>> { self.transport.effective_config.lock().map(|v| v.clone()).unwrap_or_default() }
     pub fn output_sources(&self, stream: usize, length: usize) -> Result<Vec<(usize, &'static str)>, String> {
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let mut state = self.state.lock().map_err(|_| "SSH 输出来源状态不可用")?;
         loop {
-            let mut state = self.state.lock().map_err(|_| "SSH 输出来源状态不可用")?;
             if let Some(parts) = state.output_sources.get_mut(stream).ok_or("SSH 输出流无效")?.take(length)? { return Ok(parts); }
             state.check_output_source()?;
             if let Some(error) = &state.error { return Err(error.clone()); }
             if self.closed.load(Ordering::Acquire) || self.cancelled.load(Ordering::Acquire) || state.closed || !self.transport.alive.load(Ordering::Acquire) {
                 return Err("SSH channel 在输出来源确认前结束".into());
             }
-            if std::time::Instant::now() >= deadline { return Err("SSH 输出来源确认已超时".into()); }
-            drop(state);
-            thread::sleep(Duration::from_millis(5));
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() { return Err("SSH 输出来源确认已超时".into()); }
+            (state, _) = self.output_source_ready.wait_timeout(state, remaining)
+                .map_err(|_| "SSH 输出来源状态不可用")?;
         }
     }
     pub fn event(&self) -> Result<Option<BrokerEvent>, String> {
@@ -323,6 +325,8 @@ impl SharedChannel {
 
     pub fn close(&self) {
         if self.closed.swap(true, Ordering::AcqRel) { return; }
+        // Synchronize with the waiter before it releases the state lock to sleep.
+        if let Ok(_state) = self.state.lock() { self.output_source_ready.notify_all(); }
         if self.request_sent && self.transport.connected.load(Ordering::Acquire) { let _ = self.transport.send(3, self.consumer, 0, 0, ""); }
         if let Some(data) = &self.data { data.close(); }
         if let Some(output) = &self.output { output.close(); }
@@ -357,20 +361,21 @@ pub(crate) fn open_checked(
     cancelled: impl Fn() -> bool,
 ) -> Result<OpenedChannel, String> {
     if cancelled() { return Err("[SUTERM_CONSUMER_CANCELLED] SSH channel 已取消".into()); }
-    let (transport, consumer, state, cancelled_consumer) = loop {
+    let (transport, consumer, state, output_source_ready, cancelled_consumer) = loop {
         let transport = acquire(host, common_key, revision, files)?;
         let state = Arc::new(Mutex::new(ChannelState { track_output_sources: kind == 1, ..Default::default() }));
+        let output_source_ready = Arc::new(Condvar::new());
         let cancelled_consumer = Arc::new(AtomicBool::new(false));
         let mut users = transport.users.lock().map_err(|_| "SSH transport 消费者不可用")?;
         if transport.closing.load(Ordering::Acquire) || !transport.alive.load(Ordering::Acquire) { drop(users); continue; }
         if users.len() >= MAX_CHANNELS { return Err("此 SSH transport 已达到 128 channel 上限".into()); }
         let consumer = transport.next_channel.fetch_add(1, Ordering::AcqRel);
         if consumer == u32::MAX { return Err("SSH channel 标识已耗尽".into()); }
-        users.insert(consumer, Consumer { label: label.into(), tool_job_id: tool_job_id.map(str::to_owned), state: state.clone(), cancelled: cancelled_consumer.clone(), input: None });
+        users.insert(consumer, Consumer { label: label.into(), tool_job_id: tool_job_id.map(str::to_owned), state: state.clone(), output_source_ready: output_source_ready.clone(), cancelled: cancelled_consumer.clone(), input: None });
         drop(users);
-        break (transport, consumer, state, cancelled_consumer);
+        break (transport, consumer, state, output_source_ready, cancelled_consumer);
     };
-    let mut lease = SharedChannel { transport: transport.clone(), consumer, state, data: None, output: None, error: None, closed: AtomicBool::new(false), request_sent: false, next_action: AtomicU32::new(1), cancelled: cancelled_consumer.clone() };
+    let mut lease = SharedChannel { transport: transport.clone(), consumer, state, output_source_ready, data: None, output: None, error: None, closed: AtomicBool::new(false), request_sent: false, next_action: AtomicU32::new(1), cancelled: cancelled_consumer.clone() };
     let forward = (5..=7).contains(&kind);
     if !forward {
         lease.data = Some(Arc::new(pipe::Pipe::create(&format!("{}-{consumer}-data", transport.endpoint))?));
@@ -606,6 +611,7 @@ fn receive(transport: &Arc<Transport>, controller: &pipe::Pipe) -> Result<(), St
                         state.closed = true;
                         if let Some(input) = &user.input { input.close(); }
                     }
+                    user.output_source_ready.notify_all();
                     continue;
                 }
                 if op == 115 {
@@ -617,6 +623,7 @@ fn receive(transport: &Arc<Transport>, controller: &pipe::Pipe) -> Result<(), St
                 if state.events.len() >= 64 { state.error = Some("SSH channel 控制事件超过预算".into()); }
                 else { state.events.push_back(BrokerEvent { op, value, text }); }
                 if op == 103 { state.closed = true; }
+                if state.closed || state.error.is_some() { user.output_source_ready.notify_all(); }
             } }
         }
     }
@@ -732,7 +739,12 @@ pub(super) fn auth_cancel_consumer(id: &str, consumer_id: &str) {
     let Ok(consumer_id) = consumer_id.parse::<u32>() else { return; };
     if let Ok(pool) = pool().lock() {
         for transport in pool.values().filter_map(Weak::upgrade).filter(|t| t.id == id) {
-            if let Ok(users) = transport.users.lock() { if let Some(user) = users.get(&consumer_id) { user.cancelled.store(true, Ordering::Release); } }
+            if let Ok(users) = transport.users.lock() {
+                if let Some(user) = users.get(&consumer_id) {
+                    user.cancelled.store(true, Ordering::Release);
+                    if let Ok(_state) = user.state.lock() { user.output_source_ready.notify_all(); }
+                }
+            }
         }
     }
 }
