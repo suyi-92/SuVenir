@@ -1,15 +1,17 @@
 import { NativeDownload } from "./native-view-protocol";
+import { LinuxListenerDiscovery } from "./LinuxListenerDiscovery";
 import { ToolSidebar } from "./ToolSidebar";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { ActionButton, Badge, Button, Checkbox, Collapsible, Notice, SelectField, TextField } from "@mono-ui/core";
 import { hostPickerOptions, type Host } from "./hosts";
 import { isDesktop } from "./ssh";
-import { forwardActive, forwardRoute, isForwardRule, PortForwardManager, type ForwardAttempt, type ForwardRule } from "./port-forwarding";
+import { discoveredForwardAddress, forwardActive, forwardRoute, isForwardRule, PortForwardManager, type ForwardAttempt, type ForwardRule } from "./port-forwarding";
 import type { ForwardKind } from "./port-forward-rules";
 import { forwardStorageKey, readForwardStorage, saveForwardRules } from "./port-forward-storage";
 import "./port-forwarding.css";
 import {useToolPresentation} from './use-tool-presentation';
 import type {ToolRequest} from './tool-workflow';
+import type { ToolJobManager } from "./tool-runtime";
 
 interface Draft { id: string; name: string; hostId: string; kind: ForwardKind; localPort: string; target: string; targetPort: string; autoStart: boolean; autoReconnect: boolean }
 const blank = (): Draft => ({ id: crypto.randomUUID(), name: "", hostId: "", kind: "local", localPort: "", target: "127.0.0.1", targetPort: "", autoStart: false, autoReconnect: false });
@@ -20,8 +22,9 @@ function forwardFailed(attempt?: ForwardAttempt): boolean {
     || attempt?.job?.result?.reason === "completed" && attempt.job.result.exitCode !== 0);
 }
 
-export function PortForwarding({ open, onOpenChange, hosts, manager, hostMessage, onScan,request,blocked=false,onPresented=()=>{} }: {
+export function PortForwarding({ open, onOpenChange, hosts, manager, tools, configRevision, hostMessage, onScan,request,blocked=false,onPresented=()=>{} }: {
   open: boolean; onOpenChange: (open: boolean) => void; hosts: readonly Host[]; manager: PortForwardManager;
+  tools: ToolJobManager; configRevision?: string;
   hostMessage: (id: string) => string; onScan: () => void;
   request?:ToolRequest;blocked?:boolean;onPresented?:(request:ToolRequest,error?:string)=>void;
 }) {
@@ -31,6 +34,7 @@ export function PortForwarding({ open, onOpenChange, hosts, manager, hostMessage
   const [draft, setDraft] = useState<Draft | null>(null);
   const [sourceRaw, setSourceRaw] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const [copiedJobId, setCopiedJobId] = useState<string>();
   const [saving, setSaving] = useState(false);
   const [changed, setChanged] = useState(false);
   const [hostScope,setHostScope]=useState(''),[focusedRule,setFocusedRule]=useState('');
@@ -75,9 +79,10 @@ export function PortForwarding({ open, onOpenChange, hosts, manager, hostMessage
   }, [draft]);
   useEffect(() => { manager.syncRules(storage.rules); }, [manager, storage.rules]);
   const activeCount = attempts.filter(forwardActive).length;
-  const rules = [...storage.rules, ...attempts.filter(attempt => (forwardActive(attempt) || attempt.retryAt)
+  const rules = [...storage.rules, ...attempts.filter(attempt => (forwardActive(attempt) || attempt.retryAt || attempt.discovery)
     && !storage.rules.some(rule => rule.id === attempt.rule.id)).map(attempt => attempt.rule)];
-  const scopedRules = rules.filter(rule => !hostScope || rule.hostId === hostScope || attempts.some(attempt => attempt.rule.id === rule.id && attempt.host.id === hostScope));
+  const scopedRules = rules.filter(rule => !hostScope || rule.hostId === hostScope || attempts.some(attempt => attempt.rule.id === rule.id
+    && (attempt.host.id === hostScope || !!attempt.discovery && (forwardActive(attempt) || !!attempt.retryAt))));
   const otherFailures = attempts.filter(attempt => (attempt.retryAt || forwardFailed(attempt)) && !scopedRules.some(rule => rule.id === attempt.rule.id));
   const canSave = storage.status === "ready";
   const needsRescan = scopedRules.some(rule => !forwardActive(attempts.find(attempt => attempt.rule.id === rule.id)) && hostMessage(rule.hostId));
@@ -90,6 +95,15 @@ export function PortForwarding({ open, onOpenChange, hosts, manager, hostMessage
     setFocusedRule(attempt.rule.id);
     setExpandedJobId(attempt.jobId);
     focusLocated.current = true;
+  }
+  async function copyAttempt(attempt: ForwardAttempt) {
+    const current = manager.getSnapshot().find(item => item.rule.id === attempt.rule.id && item.jobId === attempt.jobId);
+    const address = discoveredForwardAddress(current);
+    if (!address) { setError("此本地监听已结束，请查看当前转发。"); return; }
+    setError("");
+    setCopiedJobId(undefined);
+    try { await navigator.clipboard.writeText(address); setCopiedJobId(attempt.jobId); }
+    catch { setError("无法复制地址，请选取已显示的本地地址并手动复制。"); }
   }
   function edit(trigger: HTMLButtonElement, rule?: ForwardRule) {
     if(draft){setError('请先保存或取消当前草稿。');return;}
@@ -136,7 +150,11 @@ export function PortForwarding({ open, onOpenChange, hosts, manager, hostMessage
         {attempts.length > 0 && <Button size="sm" onClick={() => manager.stopAll()} disabled={!canStopAll}>全部停止转发</Button>}
       </div>
       {!isDesktop() && <Notice tone="warning">可在浏览器保存规则。启动转发需要 Windows 桌面应用。</Notice>}
-      {hostScope && <div className="forward-scope"><p>当前主机 · {hosts.find(host => host.id === hostScope)?.name ?? attempts.find(attempt => attempt.host.id === hostScope)?.host.name ?? "已移除主机"}</p>
+      {error && <Notice tone="danger">{error}</Notice>}
+      <LinuxListenerDiscovery hosts={hosts} hostOptions={hostOptions} hostScope={hostScope} requestSerial={request?.serial}
+        hostMessage={hostMessage} tools={tools} configRevision={configRevision} manager={manager} attempts={attempts}
+        onLocate={locateAttempt} onCopy={attempt => void copyAttempt(attempt)} copiedJobId={copiedJobId} />
+      {hostScope && <div className="forward-scope"><p>规则筛选 · {hosts.find(host => host.id === hostScope)?.name ?? attempts.find(attempt => attempt.host.id === hostScope)?.host.name ?? "已移除主机"}</p>
         <Button size="sm" variant="ghost" onClick={() => { setHostScope(""); setFocusedRule(""); }}>查看全部主机规则</Button></div>}
       {!!otherFailures.length && <section aria-label="其他主机的转发异常" className="forward-list">
         {otherFailures.map(attempt => <div className="forward-rule" key={attempt.jobId}>
@@ -148,7 +166,6 @@ export function PortForwarding({ open, onOpenChange, hosts, manager, hostMessage
       </section>}
       {!canSave && <><Notice tone="warning">{storage.message}</Notice><div className="forward-toolbar">{reloadRules}{exportRules}</div></>}
       {changed && <><Notice tone="warning">规则已在其他窗口改变，当前草稿已保留。重新读取会放弃当前草稿。</Notice>{reloadRules}</>}
-      {error && <Notice tone="danger">{error}</Notice>}
       {draft && <form className="forward-form" aria-label="转发规则表单" onSubmit={save}>
         <TextField label="规则名称" value={draft.name} maxLength={256} onChange={event => setDraft({ ...draft, name: event.target.value })} autoFocus />
         <SelectField label="SSH 主机" value={draft.hostId} onValueChange={hostId => setDraft({ ...draft, hostId })}
@@ -171,23 +188,30 @@ export function PortForwarding({ open, onOpenChange, hosts, manager, hostMessage
           const active = forwardActive(attempt);
           const shown = active ? attempt!.rule : rule;
           const job = attempt?.job;
-          const removed = !storage.rules.some(item => item.id === rule.id);
+          const discovered = !!attempt?.discovery;
+          const localAddress = discoveredForwardAddress(attempt);
+          const removed = !discovered && !storage.rules.some(item => item.id === rule.id);
           const missing = hostMessage(rule.hostId);
           const host = active ? attempt!.host : hosts.find(host => host.id === rule.hostId);
           const currentHost=hosts.find(host=>host.id===rule.hostId);
           const currentAttempt=!!attempt&&(['id','name','hostId','kind','localPort','target','targetPort','autoStart','autoReconnect'] as const).every(key=>rule[key]===attempt.rule[key])&&!!currentHost&&(['name','address','port','user','sshAlias','auth','keyPath'] as const).every(key=>(currentHost[key]??'')===(attempt.host[key]??''));
           const failed = forwardFailed(attempt);
-          const status = attempt?.retryAt ? "等待自动重连" : !active&&attempt&&!currentAttempt?'未启动':failed ? "连接结束" : job ? states[job.status] : active ? "启动中" : "未启动";
-          const tone = status === "监听中" ? "positive" : status === "连接结束" ? "danger" : status === "启动中" || status === "等待自动重连" ? "accent" : "neutral";
+          const status = attempt?.retryAt ? discovered ? "正在换端口" : "等待自动重连" : !active&&attempt&&!currentAttempt?'未启动'
+            : failed ? "连接结束" : discovered && job?.status === "running" && !localAddress ? "等待监听确认"
+            : job ? states[job.status] : active ? "启动中" : "未启动";
+          const tone = status === "监听中" ? "positive" : status === "连接结束" ? "danger" : active || attempt?.retryAt ? "accent" : "neutral";
           const resultMessage = attempt?.error || job?.error || job?.result?.message;
           const detailsOpen = !!attempt && expandedJobId === attempt.jobId;
           const located = focusedRule === rule.id && detailsOpen;
           return <section key={rule.id} tabIndex={-1} data-native-located={located || undefined} data-native-location-token={located ? request?.serial : undefined} ref={node=>{if(node)ruleSections.current.set(rule.id,node);else ruleSections.current.delete(rule.id);}} className="forward-rule" aria-label={`${shown.name} 转发规则`} data-forward-rule={rule.id} data-located={located || undefined}>
             <div className="forward-rule-heading"><h2>{shown.name}</h2><Badge tone={tone}>{status}</Badge></div>
             <div className="forward-route"><p className="forward-note">{forwardTypes[shown.kind]} · {host?.name ?? "主机待核实 / 已移除"}</p>
-              <p className="forward-endpoint">{forwardRoute(shown, active ? job?.forwardReady?.listenPort : undefined)}</p></div>
+              <p className="forward-endpoint">{discovered && !localAddress
+                ? `远端侧 ${shown.target.includes(":") ? `[${shown.target}]` : shown.target}:${shown.targetPort}`
+                : forwardRoute(shown, active ? job?.forwardReady?.listenPort : undefined)}</p></div>
+            {localAddress && <p className="forward-note">网页服务可在浏览器中输入 http:// 或 https:// 加本地地址。其他服务请使用对应客户端。</p>}
             {active && !currentAttempt && <Notice tone="warning">当前转发使用启动时的主机与规则参数。存档配置已改变，请停止后按最新配置启动。{attempt?.reconnectEnabled ? "自动重连继续绑定原目标。" : "此作业的自动重连已关闭。"}</Notice>}
-            {attempt?.retryAt && <p className="forward-note" role="status">第 {attempt.retryCount} 次重试预计于 {new Date(attempt.retryAt).toLocaleTimeString()}。</p>}
+            {attempt?.retryAt && <p className="forward-note" role="status">{discovered ? "未能启动本地监听，正在尝试其他端口。" : `第 ${attempt.retryCount} 次重试预计于 ${new Date(attempt.retryAt).toLocaleTimeString()}。`}</p>}
             {removed && <p className="forward-note">规则已从存档移除。本次连接仍可在此停止。</p>}
             {!active && missing && <p className="forward-note">{missing}</p>}
             {resultMessage && !detailsOpen && (failed || active) && <p className="forward-result" role="status">{resultMessage}</p>}
@@ -198,15 +222,16 @@ export function PortForwarding({ open, onOpenChange, hosts, manager, hostMessage
                 }
                 manager.stop(rule.id);
               }}>停止转发</Button>
-              : <Button size="sm" disabled={!isDesktop() || !!missing || draft?.id === rule.id} onClick={() => start(rule)}>{attempt&&currentAttempt ? "重试转发" : "启动转发"}</Button>}
-              <Button size="sm" variant="ghost" disabled={active || saving || !canSave || !!draft} onClick={event => edit(event.currentTarget, rule)}>编辑规则</Button>
-              <Button size="sm" variant="ghost" disabled={active || saving || !canSave || !!draft} onClick={() => commit(storage.rules.filter(item => item.id !== rule.id), storage.raw)}>删除规则</Button>
+              : !discovered && <Button size="sm" disabled={!isDesktop() || !!missing || draft?.id === rule.id} onClick={() => start(rule)}>{attempt&&currentAttempt ? "重试转发" : "启动转发"}</Button>}
+              {localAddress && attempt && <Button size="sm" variant="secondary" onClick={() => void copyAttempt(attempt)}>{copiedJobId === attempt.jobId ? "已复制" : "复制本地地址"}</Button>}
+              {!discovered && <><Button size="sm" variant="ghost" disabled={active || saving || !canSave || !!draft} onClick={event => edit(event.currentTarget, rule)}>编辑规则</Button>
+                <Button size="sm" variant="ghost" disabled={active || saving || !canSave || !!draft} onClick={() => commit(storage.rules.filter(item => item.id !== rule.id), storage.raw)}>删除规则</Button></>}
             </div>
             {attempt ? <Collapsible title={active ? "连接诊断" : "原作业详情"} open={detailsOpen}
               onOpenChange={open => setExpandedJobId(open ? attempt.jobId : "")}>
               <section className="forward-result" aria-label={`${attempt.rule.name} ${active ? "当前转发作业" : "原转发作业"}`}>
                 {!active && <><strong>{attempt.rule.name}</strong><p>{attempt.host.name} · {attempt.host.user}@{attempt.host.address}:{attempt.host.port}</p>
-                  <p>{forwardRoute(attempt.rule, job?.forwardReady?.listenPort)}</p>
+                  {(!discovered || job?.forwardReady) && <p>{forwardRoute(attempt.rule, job?.forwardReady?.listenPort)}</p>}
                   {!currentAttempt && <p>此结果属于存档更改前的转发作业。</p>}</>}
                 <p>作业标识 <code>{attempt.jobId}</code></p>
                 {resultMessage && <p role="status">{resultMessage}{job?.result && ` · 客户端退出码 ${job.result.exitCode ?? "未知"}`}</p>}

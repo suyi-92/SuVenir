@@ -299,6 +299,29 @@ impl Batch {
             return Err("请选择1至64个文件或目录".into());
         }
         let grant = Arc::new(Grant::open(destination).map_err(|e| e.to_string())?);
+        Self::download_granted(paths, grant)
+    }
+    pub(super) fn download_in_workspace(
+        paths: Vec<String>,
+        grant: Arc<Grant>,
+        directory: &str,
+        recoverable: bool,
+    ) -> Result<Self, String> {
+        // Recovery must authorize the actual destination, including when it is
+        // a descendant of the root initially selected for browsing.
+        let destination = if directory.is_empty() {
+            grant
+        } else {
+            Arc::new(grant.subdirectory(directory).map_err(|e| e.to_string())?)
+        };
+        let mut batch = Self::download_granted(paths, destination)?;
+        batch.enable_recovery(recoverable);
+        Ok(batch)
+    }
+    fn download_granted(paths: Vec<String>, grant: Arc<Grant>) -> Result<Self, String> {
+        if paths.is_empty() || paths.len() > 64 {
+            return Err("请选择1至64个文件或目录".into());
+        }
         let mut roots = Vec::new();
         let mut seen = HashSet::new();
         for remote in paths {
@@ -309,8 +332,9 @@ impl Batch {
             {
                 return Err("请选择具体远端绝对路径".into());
             }
-            let relative = protocol::filename(&remote).to_string();
-            protocol::name(&relative)?;
+            let name = protocol::filename(&remote);
+            protocol::name(name)?;
+            let relative = name.to_owned();
             if !seen.insert(remote.clone()) {
                 return Err("不能重复选择同一条目".into());
             }
@@ -325,6 +349,12 @@ impl Batch {
     }
     fn state(&self) -> String {
         self.shared.lock().unwrap().view.state.clone()
+    }
+    pub(super) fn preparing_transfer(&self) -> bool {
+        let snapshot = self.shared.lock().unwrap();
+        snapshot.view.pause_state == "running"
+            && (snapshot.view.state == "scanning"
+                || matches!(snapshot.view.phase.as_str(), "baseline" | "preflight"))
     }
     pub(super) fn stop(&mut self, state: &str, message: String, path: Option<String>) {
         if message.contains("可靠记录") && !saved::wait_cancelled(&message) {

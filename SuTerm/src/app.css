@@ -419,6 +419,11 @@ input {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.session-tab-trigger[data-unread-output] .session-tab-name {
+  text-decoration: underline;
+  text-decoration-color: var(--ui-accent);
+  text-underline-offset: 4px;
+}
 .session-number {
   color: var(--app-muted);
   font-size: 11px;
@@ -437,9 +442,12 @@ input {
   border-color: var(--ui-positive);
   background: var(--ui-positive);
 }
-.session-dot[data-status="connecting"],
+.session-dot[data-status="connecting"] {
+  border-color: var(--ui-warning);
+}
 .session-dot[data-status="disconnected"] {
   border-color: var(--ui-warning);
+  border-style: dashed;
 }
 .session-dot[data-status="running"] {
   border-color: var(--ui-warning);
@@ -959,3 +967,18 @@ input {
 .terminal-command-results { display: grid; max-height: min(52vh, 340px); overflow-y: auto; }
 .terminal-command-results button { justify-content: flex-start; text-align: start; }
 .terminal-command-results [aria-selected="true"] { background: var(--app-selected); }
+.terminal-command-section + .terminal-command-section { margin-block-start: 8px; }
+.terminal-command-section > p {
+  margin: 4px 8px;
+  color: var(--app-muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.terminal-command-section small { margin-inline-start: auto; font-weight: normal; }
+.terminal-command-editor { display: grid; gap: 8px; min-width: 0; }
+.terminal-command-editor textarea {
+  font-family: var(--ui-font-mono, monospace);
+  resize: vertical;
+}
+.terminal-command-suggestions { display: flex; flex-wrap: wrap; gap: 4px; }
+.terminal-command-suggestions button { font-family: var(--ui-font-mono, monospace); min-width: 0; }

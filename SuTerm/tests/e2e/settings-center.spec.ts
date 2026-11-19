@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { activeBackendId, emitSsh, installSshMock, sshCalls } from "./ssh-fixture";
+import { activeBackendId, emitSsh, hostRowConnect, installSshMock, sshCalls } from "./ssh-fixture";
 
 const hosts = ["left", "right"].map((id, index) => ({
   id, name: "dev-api", address: `192.0.2.${10 + index}`, port: 22, user: "demo", group: "开发", note: "",
@@ -90,7 +90,7 @@ test("global search keeps global preferences and host-specific settings are edit
   await expect(center.getByLabel("默认字号", { exact: true })).toHaveValue("14");
   await center.getByRole("button", { name: "关闭", exact: true }).click();
   const row = page.getByRole("article", { name: "dev-api" }).filter({ hasText: "192.0.2.11" });
-  await row.getByRole("button").press("Shift+F10");
+  await hostRowConnect(row).press("Shift+F10");
   await page.getByRole("menuitem", { name: "编辑主机" }).click();
   const editor = page.getByRole("dialog", { name: "编辑主机", exact: true });
   const preferencesButton = editor.getByRole("button", { name: "主机编码与命令历史", exact: true });

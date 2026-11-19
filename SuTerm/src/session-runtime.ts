@@ -97,6 +97,7 @@ export interface SessionSnapshot {
   status: SshStatus;
   message: string;
   enabled: boolean;
+  unreadOutput?: boolean;
   attempt: number;
   commonKeyPath: string | null;
   fontSize: number;
@@ -160,6 +161,8 @@ interface ConnectionAttempt {
   shellPromptEdit?: { marker: IMarker; identity: string; length: number; fingerprint: number };
   started: Promise<void>;
   writeQueue: Promise<void>;
+  pendingAck?: number;
+  acknowledging?: Promise<void>;
   resizing: boolean;
   pendingResize: { cols: number; rows: number } | null;
   lastResize: { cols: number; rows: number };
@@ -229,6 +232,7 @@ export class SessionRuntime {
   private connection: ConnectionAttempt | null = null;
   private disposed = false;
   private opened = false;
+  private visible = true;
   private fitFrame = 0;
   private fitTimer: ReturnType<typeof setTimeout> | undefined;
   private fitRequestVersion = 0;
@@ -620,8 +624,12 @@ export class SessionRuntime {
 
   setVisible(visible: boolean): void {
     if (this.disposed) return;
+    this.visible = visible;
     this.scrollbarVisibility.setVisible(visible);
-    if (visible) this.fit();
+    if (visible) {
+      if (this.snapshot.unreadOutput) this.update({ unreadOutput: false });
+      this.fit();
+    }
     else this.terminal.clearSelection();
   }
 
@@ -903,12 +911,13 @@ export class SessionRuntime {
         } else if (event.type === "data") {
           this.outputVersion++;
           connection.pendingOutput++;
+          const bytes = new Uint8Array(event.data);
           if (!connection.raw && event.origin === "localCommand") this.pasteEcho.release();
           // Legacy ConPTY delivery is committed to xterm synchronously, so a
           // reconnect reset stays behind already accepted VT and its queries.
           const legacyParsed = !connection.raw
             ? this.writeOutput(
-                connection.decoder.decode(new Uint8Array(event.data), {
+                connection.decoder.decode(bytes, {
                   stream: true,
                 }),
               )
@@ -918,20 +927,23 @@ export class SessionRuntime {
               if (!this.isCurrent(connection)) return;
               if (connection.raw && event.origin === "localCommand") {
                 this.pasteEcho.release();
-                await connection.pipeline?.feedDisplay(new Uint8Array(event.data));
+                await connection.pipeline?.feedDisplay(bytes);
               } else if (connection.tmux)
-                await connection.tmux.feed(new Uint8Array(event.data));
+                await connection.tmux.feed(bytes);
               else if (connection.tmuxPrelude)
-                connection.tmuxPrelude.append(new Uint8Array(event.data));
+                connection.tmuxPrelude.append(bytes);
               else if (connection.pipeline)
-                await connection.pipeline.feed(new Uint8Array(event.data));
+                await connection.pipeline.feed(bytes);
               else if (legacyParsed) await legacyParsed;
               // Text and tmux feeds already wait for their xterm parse callbacks.
               // A transfer status string can bypass the byte pipeline.
               if (connection.transferDisplay) await connection.transferDisplay;
               this.folding.update();
-              if (this.isCurrent(connection) && event.sequence !== undefined)
-                await ackSsh(connection.backendId, event.sequence);
+              if (this.isCurrent(connection)) {
+                if (!this.visible && !this.snapshot.unreadOutput && bytes.length && !connection.tmuxPrelude)
+                  this.update({ unreadOutput: true });
+                if (event.sequence !== undefined) this.acknowledgeParsedOutput(connection, event.sequence);
+              }
             })
             .catch((error) => this.fail(connection, error))
             .finally(() => { connection.pendingOutput--; });
@@ -951,6 +963,8 @@ export class SessionRuntime {
             .then(async () => {
               if (!this.isCurrent(connection)) return;
               if (event.status === "error" || event.status === "disconnected") {
+                await connection.acknowledging;
+                if (!this.isCurrent(connection)) return;
                 if (connection.pipeline) connection.pipeline.reset();
                 else this.writeOutput(connection.decoder.decode());
               }
@@ -1129,6 +1143,27 @@ export class SessionRuntime {
     void disconnectSsh(connection.backendId).catch(() => undefined);
   }
 
+  private acknowledgeParsedOutput(connection: ConnectionAttempt, sequence: number): void {
+    connection.pendingAck = sequence;
+    connection.acknowledging ??= this.flushOutputAcknowledgements(connection);
+  }
+
+  private async flushOutputAcknowledgements(connection: ConnectionAttempt): Promise<void> {
+    try {
+      // The backend acknowledges a contiguous prefix. Continue parsing while
+      // one acknowledgement is in flight and then release the latest prefix.
+      while (this.isCurrent(connection) && connection.pendingAck !== undefined) {
+        const sequence = connection.pendingAck;
+        connection.pendingAck = undefined;
+        await ackSsh(connection.backendId, sequence);
+      }
+    } catch (error) {
+      this.fail(connection, error);
+    } finally {
+      connection.acknowledging = undefined;
+    }
+  }
+
   private cancelConnection(): void {
     this.cancelFit();
     this.pasteEcho.release();
@@ -1245,6 +1280,34 @@ export class SessionRuntime {
     const terminal =
       this.connection?.tmux?.getActiveTerminal() ?? this.terminal;
     return { cols: terminal.cols, rows: terminal.rows };
+  }
+  readTextLog(): string {
+    const terminal = this.connection?.tmux?.getActiveTerminal() ?? this.terminal;
+    const buffer = terminal.buffer.active;
+    const lines: string[] = [];
+    let size = 0;
+    for (let row = 0; row < buffer.length; row++) {
+      const line = buffer.getLine(row);
+      if (!line) continue;
+      const text = line.translateToString(row + 1 === buffer.length || !buffer.getLine(row + 1)?.isWrapped);
+      if (row && !line.isWrapped) lines.push("\n");
+      lines.push(text);
+      size += text.length + 1;
+      if (size > 8 * 1024 * 1024) throw new Error("当前终端日志超过导出上限。可先在终端选择所需范围进行复制。");
+    }
+    return lines.join("").trimEnd();
+  }
+  readAssistantTail(): string {
+    const terminal = this.connection?.tmux?.getActiveTerminal() ?? this.terminal;
+    const buffer = terminal.buffer.active;
+    const lines: string[] = [];
+    let budget = 8_000;
+    for (let row = buffer.baseY + buffer.cursorY; row >= 0 && budget > 0 && lines.length < 120; row--) {
+      const line = buffer.getLine(row)?.translateToString(true) ?? "";
+      lines.push(line.slice(-budget));
+      budget -= line.length + 1;
+    }
+    return lines.reverse().join("\n").trim();
   }
   getActivePaneId(): string | undefined {
     return this.connection?.tmux?.getSnapshot().activePaneId ?? undefined;

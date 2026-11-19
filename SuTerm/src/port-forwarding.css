@@ -48,3 +48,19 @@
 .forward-diagnostic:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; }
 .forward-settings { display: grid; align-items: start; gap: 8px; font-size: 12px; }
 .forward-settings > p { margin: 0; }
+.forward-discovery {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-surface);
+}
+.forward-discovery-heading, .forward-listener, .forward-listener-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.forward-discovery-heading, .forward-listener { justify-content: space-between; }
+.forward-discovery-heading h2 { margin: 0; font-size: 14px; }
+.forward-listeners { display: grid; max-height: min(340px, 43vh); overflow: auto; margin: 0; padding: 0; list-style: none; }
+.forward-listener { padding: 7px 2px; border-block-start: 1px solid var(--ui-border); }
+.forward-listener-detail { display: grid; justify-items: start; min-width: 0; gap: 2px; overflow-wrap: anywhere; }
+.forward-endpoint { overflow-wrap: anywhere; }

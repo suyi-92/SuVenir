@@ -292,6 +292,215 @@ test("hiding files clears only selections that become invisible", async ({ page 
   for (const name of [".hidden-one",".hidden-two"]) await expect(fileRow(page,name)).toHaveAttribute("aria-selected","false");
 });
 
+test("file sidebar offers the absolute path, hidden-only contents, upload and an empty transfer queue", async ({ page }) => {
+  await page.setViewportSize({ width: 920, height: 620 });
+  await seed(page);
+  const sidebar = dialog(page);
+  const upload = sidebar.getByRole("button", { name: "上传文件", exact: true });
+  const queue = sidebar.getByRole("button", { name: "传输队列", exact: true });
+  await expect(upload).toBeDisabled();
+  await queue.click();
+  await expect(sidebar.getByText("当前没有文件传输。", { exact: true })).toBeVisible();
+  await fileBrowse(page);
+
+  const id = await connect(page); await ready(page, id);
+  await directory(page, id, [entry(".private")]);
+  const tree = fileTree(page);
+  await expect(fileRow(page, "仅有隐藏项 · 显示隐藏文件")).toBeVisible();
+  await expect(fileRow(page, "目录为空")).toHaveCount(0);
+  await tree.press("Enter");
+  await expect(fileRow(page, ".private")).toBeVisible();
+  await upload.click();
+  expect((await sshCalls(page, "sftp_upload")).at(-1)!.args).toEqual({ jobId: id, directory: "/home/remote" });
+
+  const edit = sidebar.getByRole("button", { name: "编辑远端路径", exact: true });
+  const path = sidebar.getByRole("combobox", { name: "编辑远端路径", exact: true });
+  await edit.click();
+  await expect(path).toBeFocused();
+  await expect(path).toHaveValue("/home/remote");
+  await path.fill("/discard");
+  await queue.click();
+  await expect(sidebar.getByText("普通文件队列空闲", { exact: true })).toBeVisible();
+  await fileBrowse(page);
+  await expect(path).toHaveValue("/discard");
+  await path.press("Escape");
+  await expect(edit).toBeFocused();
+  await expect(sidebar).toBeVisible();
+  await expect(sidebar.locator("[data-sftp-root]")).toHaveText("/home/remote");
+
+  await edit.press("Enter");
+  await path.fill("/literal path ");
+  await path.press("Enter");
+  expect((await sshCalls(page, "sftp_action")).at(-1)!.args.action).toMatchObject({ type: "list", path: "/literal path " });
+  await directory(page, id, [], false, "/literal path ");
+  await expect(fileRow(page, "目录为空")).toBeVisible();
+  await sidebar.getByRole("button", { name: "前往父目录", exact: true }).click();
+  expect((await sshCalls(page, "sftp_action")).at(-1)!.args.action).toMatchObject({ type: "list", path: "/" });
+  await directory(page, id, [], false, "/");
+  await expect(sidebar.getByRole("button", { name: "前往父目录", exact: true })).toBeDisabled();
+});
+
+test("path completions use cached directories without listing on keystrokes", async ({ page }) => {
+  await page.setViewportSize({ width: 920, height: 620 });
+  await seed(page); const id = await connect(page); await ready(page, id);
+  await directory(page, id, [entry("config", "directory")]);
+  await fileRow(page, "config").getByRole("button", { name: "展开 config", exact: true }).click();
+  await directory(page, id, [entry("perms", "directory"), entry("pe.txt"), entry(".private", "directory")], false, "/home/remote/config");
+  await expect(fileRow(page, "perms")).toBeVisible();
+
+  const listsBeforeEditing = (await sshCalls(page, "sftp_action")).length;
+  const sidebar = dialog(page);
+  await sidebar.getByRole("button", { name: "编辑远端路径", exact: true }).click();
+  const path = sidebar.getByRole("combobox", { name: "编辑远端路径", exact: true });
+  await path.fill("/home/remote/config/");
+  const candidates = page.getByRole("listbox", { name: "编辑远端路径候选", exact: true });
+  await expect(candidates.getByRole("option")).toHaveText(["/home/remote/config/perms"]);
+  await path.fill("/unread/");
+  await expect(candidates.getByRole("option")).toHaveCount(0);
+  expect(await sshCalls(page, "sftp_action")).toHaveLength(listsBeforeEditing);
+
+  await path.fill("/home/remote/config/pe");
+  await path.press("ArrowDown");
+  await path.press("Enter");
+  await expect(path).toHaveValue("/home/remote/config/perms");
+  expect(await sshCalls(page, "sftp_action")).toHaveLength(listsBeforeEditing);
+  await path.press("Enter");
+  expect((await sshCalls(page, "sftp_action")).at(-1)!.args.action)
+    .toMatchObject({ type: "list", path: "/home/remote/config/perms" });
+});
+
+test("file transfer limit applies to the selected connection and resets on new connections", async ({ page }) => {
+  await seed(page);
+  const one = await connect(page); await ready(page, one); await directory(page, one, []);
+  await page.evaluate(() => {
+    const runtime = (window as any).__TAURI_INTERNALS__, invoke = runtime.invoke;
+    (window as any).__limits = [];
+    runtime.invoke = (command: string, args: unknown) => {
+      if (command !== "sftp_transfer_limit") return invoke(command, args);
+      (window as any).__limits.push(args);
+      return Promise.resolve();
+    };
+  });
+  const options = page.getByRole("dialog", { name: "复制阶段限速", exact: true });
+  const rate = options.getByRole("textbox", { name: "每秒复制上限（MiB）", exact: true });
+  const apply = options.getByRole("button", { name: "应用限速", exact: true });
+  const read = () => page.evaluate(() => (window as any).__limits);
+  await fileMore(page, "复制阶段限速");
+  await expect(rate).toHaveValue("0");
+  await rate.fill("257");
+  await expect(apply).toBeDisabled();
+  await rate.fill("8");
+  await apply.click();
+  await expect(options.getByRole("status")).toHaveText("当前复制上限 8 MiB/s");
+  expect(await read()).toEqual([{ jobId: one, mibPerSecond: 8 }]);
+  await page.keyboard.press("Escape");
+
+  const two = await connect(page, second.name); await ready(page, two); await directory(page, two, []);
+  await fileMore(page, "复制阶段限速");
+  await expect(rate).toHaveValue("0");
+  await page.keyboard.press("Escape");
+  await select(page, first.name);
+  await fileMore(page, "复制阶段限速");
+  await expect(rate).toHaveValue("8");
+  await rate.fill("0");
+  await apply.click();
+  await expect(options.getByRole("status")).toHaveText("当前复制阶段不限速");
+  expect(await read()).toEqual([{ jobId: one, mibPerSecond: 8 }, { jobId: one, mibPerSecond: 0 }]);
+});
+
+test("remote directory bookmarks survive reload, stay with their host, and only navigate", async ({ page }) => {
+  await page.setViewportSize({ width: 920, height: 620 });
+  await seed(page);
+  const path = "/home/remote/project ";
+  const firstJob = await connect(page); await ready(page, firstJob, path);
+  await directory(page, firstJob, [], false, path);
+  const open = () => dialog(page).getByRole("button", { name: "远端目录书签", exact: true }).click();
+  const bookmarks = page.getByRole("dialog", { name: "远端目录书签", exact: true });
+  await open();
+  const listed = (await sshCalls(page, "sftp_action")).length;
+  await bookmarks.getByRole("button", { name: "收藏当前目录", exact: true }).click();
+  await expect(bookmarks.getByRole("button", { name: "当前目录已加书签", exact: true })).toBeDisabled();
+  expect(await sshCalls(page, "sftp_action")).toHaveLength(listed);
+  await bookmarks.getByRole("button", { name: "关闭远端目录书签", exact: true }).click();
+
+  const secondJob = await connect(page, second.name); await ready(page, secondJob);
+  await directory(page, secondJob, []);
+  await open();
+  await expect(bookmarks).toContainText("此主机暂无目录书签。");
+  await page.reload();
+  await chooseApplicationAction(page, "文件");
+  const reconnected = await connect(page); await ready(page, reconnected); await directory(page, reconnected, []);
+  await open();
+  await bookmarks.getByRole("button", { name: /前往书签 .*project/u }).click();
+  const action = (await sshCalls(page, "sftp_action")).at(-1)!;
+  expect(action.args).toMatchObject({ jobId: reconnected, action: { type: "list", path } });
+  expect(await sshCalls(page, "sftp_upload")).toHaveLength(0);
+  await directory(page, reconnected, [], false, path);
+  await open();
+  await bookmarks.getByRole("button", { name: /移除书签 .*project/u }).click();
+  await expect(bookmarks).toContainText("此主机暂无目录书签。");
+});
+
+test("local and remote workspace transfers with a scoped grant and reauthorizes a paired bookmark", async ({ page }) => {
+  await page.setViewportSize({ width: 920, height: 620 });
+  await seed(page); const id = await connect(page); await ready(page, id);
+  await directory(page, id, [entry("remote.bin")]);
+  await page.evaluate(() => {
+    const runtime = (window as any).__TAURI_INTERNALS__;
+    const invoke = runtime.invoke;
+    (window as any).__workspaceCalls = [];
+    runtime.invoke = (command: string, args: any) => {
+      if (!command.startsWith("sftp_workspace_")) return invoke(command, args);
+      (window as any).__workspaceCalls.push({ command, args });
+      const base = { grantId: "scoped-local-grant", limited: false, skipped: 0 };
+      if (command === "sftp_workspace_pick") return Promise.resolve({
+        ...base, revision: 1, atRoot: true, pathLabel: "C:/fixture/workspace", entries: [{ name: "nested", kind: "directory" }],
+      });
+      if (command === "sftp_workspace_browse") return Promise.resolve({
+        ...base, revision: 2, atRoot: false, pathLabel: "C:/fixture/workspace/nested", entries: [{ name: "local.bin", kind: "file" }],
+      });
+      return Promise.resolve();
+    };
+  });
+  const workspaceCalls = () => page.evaluate(() => (window as any).__workspaceCalls);
+  const local = page.getByRole("region", { name: "本地文件", exact: true });
+  await fileMore(page, "本地与远端");
+  await expect(local).toBeVisible();
+  expect(await workspaceCalls()).toHaveLength(0);
+  await local.getByRole("button", { name: "授权本地根目录", exact: true }).click();
+  await expect(local.getByRole("button", { name: "本地父目录", exact: true })).toBeDisabled();
+  await local.getByRole("button", { name: "打开本地目录 nested", exact: true }).click();
+  await local.getByRole("button", { name: "选择本地文件 local.bin", exact: true }).click();
+  await local.getByRole("button", { name: /上传所选本地文件/u }).click();
+  expect((await workspaceCalls()).at(-1)).toEqual({ command: "sftp_workspace_upload", args: {
+    jobId: id, grantId: "scoped-local-grant", revision: 2, directory: "/home/remote", names: ["local.bin"],
+  } });
+  await fileRow(page, "remote.bin").click();
+  await fileAction(page, "下载到当前本地目录");
+  expect((await workspaceCalls()).at(-1)).toEqual({ command: "sftp_workspace_download", args: {
+    jobId: id, grantId: "scoped-local-grant", revision: 2, paths: ["/home/remote/remote.bin"], recoverable: true,
+  } });
+
+  const bookmarkButton = dialog(page).getByRole("button", { name: "远端目录书签", exact: true });
+  const bookmarks = page.getByRole("dialog", { name: "远端目录书签", exact: true });
+  await bookmarkButton.click();
+  await bookmarks.getByRole("button", { name: "收藏当前双栏位置", exact: true }).click();
+  await expect(bookmarks.getByRole("button", { name: "当前双栏位置已加书签", exact: true })).toBeDisabled();
+  await bookmarks.getByRole("button", { name: "关闭远端目录书签", exact: true }).click();
+  await fileMore(page, "关闭本地文件面板");
+  await expect(local).toHaveCount(0);
+  await expect.poll(async () => (await workspaceCalls()).at(-1)?.command).toBe("sftp_workspace_release");
+  const callsBeforeBookmark = (await workspaceCalls()).length;
+  await bookmarkButton.click();
+  await bookmarks.getByRole("button", { name: "前往书签 /home/remote", exact: true }).click();
+  await expect(local).toContainText("C:/fixture/workspace/nested");
+  await expect(local.getByRole("button", { name: "授权本地根目录", exact: true })).toBeVisible();
+  expect(await workspaceCalls()).toHaveLength(callsBeforeBookmark);
+  const serialized = await page.evaluate(() => Object.keys(localStorage)
+    .filter(key => key.startsWith("suterm.sftp.remote-bookmarks.v1:")).map(key => localStorage.getItem(key)).join(" "));
+  expect(serialized).not.toContain("scoped-local-grant");
+});
+
 test("pending native pickers keep busy state with their own connection", async ({ page }) => {
   await seed(page); const one = await connect(page); await ready(page, one); await directory(page, one, []);
   await page.evaluate(() => {

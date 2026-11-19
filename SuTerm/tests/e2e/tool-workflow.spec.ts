@@ -1,4 +1,4 @@
-import { setConnectionPanelOpen } from "./ssh-fixture";
+import { hostRowConnect, setConnectionPanelOpen } from "./ssh-fixture";
 import { fileOptionDialog } from "./sftp-explorer-fixture";
 import {expect,test,type Page} from '@playwright/test';
 import {activeBackendId,chooseApplicationAction,chooseTerminalAction,emitSsh,installSshMock,outputSsh,sshCalls,terminalShortcut} from './ssh-fixture';
@@ -8,7 +8,7 @@ const tool=(page:Page,name:string)=>page.getByRole(['文件','Linux 主机监控
 async function seed(page:Page){await installSshMock(page);await page.goto('/');await page.evaluate(hosts=>localStorage.setItem('suterm.hosts.v1',JSON.stringify(hosts)),[one,two]);await page.reload();}
 async function hostTool(page: Page, host: typeof one, name: string) {
   await setConnectionPanelOpen(page,true);
-  const row = page.getByRole("article", {name:host.name, exact:true}).getByRole("button");
+  const row = hostRowConnect(page.getByRole("article", {name:host.name, exact:true}));
   if (name === "主机诊断") {
     await row.press("Shift+F10");
     await page.getByRole("menuitem",{name:"编辑主机"}).click();
@@ -93,7 +93,7 @@ for (const phase of ["before write", "after write"] as const) {
     await seed(page);
     await setConnectionPanelOpen(page, true);
     for (const host of [one, two]) {
-      await page.getByRole("article", { name: host.name, exact: true }).getByRole("button").click();
+      await hostRowConnect(page.getByRole("article", { name: host.name, exact: true })).click();
       await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
     }
     const first = page.locator(".session-tab-trigger").filter({ hasText: one.name });

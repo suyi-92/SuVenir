@@ -86,6 +86,8 @@
   line-height: 1.6;
 }
 
+.connection-management-action { margin-top: 8px; }
+
 .connection-browser-results {
   position: absolute;
   width: 1px;
@@ -134,6 +136,28 @@
 .connection-host-list > li {
   min-width: 0;
 }
+
+.connection-host-group + .connection-host-group {
+  border-block-start: 1px solid var(--ui-border);
+}
+
+.connection-group-heading button {
+  container-type: inline-size;
+  justify-content: flex-start;
+}
+
+.connection-group-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100cqi;
+  min-width: 0;
+  color: var(--app-muted);
+}
+
+.connection-group-label > svg { flex: none; }
+.connection-group-label > span { overflow: hidden; text-overflow: ellipsis; text-align: start; }
+.connection-group-label > small { margin-inline-start: auto; font-variant-numeric: tabular-nums; }
 
 .connection-config {
   flex-shrink: 0;
@@ -206,6 +230,7 @@
   background: var(--app-selected);
 }
 .host-row-action { flex: 1; min-width: 0; }
+.host-row > button { flex: none; }
 .host-row-action button { justify-content: flex-start; text-align: start; container-type: inline-size; }
 .host-row-content { display: flex; align-items: center; gap: 6px; min-width: 0; width: 100cqi; }
 .host-row-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start; font-size: 13px; }

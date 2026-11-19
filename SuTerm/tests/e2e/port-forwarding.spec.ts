@@ -222,3 +222,55 @@ test("incomplete config discovery preserves unresolved alias rules and offers re
   await expect(row.getByRole("button", { name: "启动转发", exact: true })).toBeDisabled();
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem("suterm.port-forwards.v1")!).rules[0].hostId)).toBe("ssh-config:pending");
 });
+
+test("discovers authenticated Linux listeners and locally forwards a selected service after readiness", async ({ page }) => {
+  await seed(page);
+  const panel = page.getByRole("complementary", { name: "端口转发", exact: true });
+  const discovery = panel.getByRole("region", { name: "远端监听端口", exact: true });
+  const refresh = discovery.getByRole("button", { name: "刷新监听端口", exact: true });
+  expect(await sshCalls(page, "tool_start")).toHaveLength(0);
+  await refresh.click();
+  const scan = (await sshCalls(page, "tool_start")).at(-1)!.args.request;
+  const marker = `SUTERM_LISTENERS_V1_${scan.jobId}`;
+  const forward = discovery.getByRole("button", { name: "转发 [::]:443 到本机", exact: true });
+  expect(scan.command).toContain("ss -6 -H -l -t -n -p");
+  await emitSsh(page, scan.jobId, { type: "transport", pid: 13, transportId: "fixture-transport", epoch: "first-epoch", channelId: 1,
+    effectiveConfig: {}, securityContext: "inspected-context" });
+  await emitSsh(page, scan.jobId, { type: "output", stream: "stdout", sequence: 1, data: Array.from(Buffer.from([
+    `${marker}\tbegin`, `${marker}\tss4`, "LISTEN 0 128 127.0.0.2:5432 0.0.0.0:*", `${marker}\tss6`,
+    'LISTEN 0 128 *:443 *:* users:(("nginx",pid=5,fd=4))', `${marker}\tend`, "",
+  ].join("\n"))) });
+  await emitSsh(page, scan.jobId, { type: "finished", reason: "completed", exitCode: 0, message: "" });
+  await expect(discovery).toContainText("nginx");
+  await expect(discovery).toContainText("常见用途 PostgreSQL");
+  await forward.click();
+  const request = (await sshCalls(page, "tool_start")).at(-1)!.args.request;
+  expect(request.expectedSecurityContext).toBe("inspected-context");
+  expect(request.expectedConfigRevision).toBe(scan.expectedConfigRevision);
+  expect(request.forward).toEqual({ kind: "local", localPort: request.forward.localPort, target: "::1", targetPort: 443 });
+  const copy = discovery.getByRole("button", { name: "复制 [::]:443 的本地地址", exact: true });
+  const endpoint = `127.0.0.1:${request.forward.localPort}`;
+  await expect(copy).toHaveCount(0);
+  await expect(panel.getByText(endpoint, { exact: false })).toHaveCount(0);
+  await emitSsh(page, request.jobId, { type: "ready", ...request.forward, listenHost: "127.0.0.1", listenPort: request.forward.localPort });
+  await expect(copy).toBeVisible();
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+    writeText: async (text: string) => sessionStorage.setItem("test.forward.clipboard", text),
+  } }));
+  await copy.click();
+  expect(await page.evaluate(() => sessionStorage.getItem("test.forward.clipboard"))).toBe(endpoint);
+  await expect(copy).toHaveText("已复制");
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("suterm.port-forwards.v1")!).rules)).toEqual([rule]);
+
+  await page.evaluate(host => {
+    const key = "suterm.hosts.v1", oldValue = localStorage.getItem(key);
+    const newValue = JSON.stringify([{ ...host, user: "changed" }]);
+    localStorage.setItem(key, newValue);
+    window.dispatchEvent(new StorageEvent("storage", { key, oldValue, newValue }));
+  }, host);
+  await expect(discovery.getByRole("list", { name: "TCP 监听结果" })).toHaveCount(0);
+  const temporary = panel.getByRole("region", { name: "临时转发 [::]:443 转发规则", exact: true });
+  await temporary.getByRole("button", { name: "停止转发", exact: true }).click();
+  await expect(temporary).toHaveCount(0);
+  expect([...new Set((await sshCalls(page, "tool_cancel")).map(call => call.args.jobId))]).toEqual([request.jobId]);
+});

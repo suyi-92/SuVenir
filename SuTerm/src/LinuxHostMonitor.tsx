@@ -1,15 +1,18 @@
 import { ToolSidebar } from "./ToolSidebar";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Badge, Button, Collapsible, Dialog, Icon, IconButton, Notice, Popover, Progress, SelectField, Tabs, Text } from "@mono-ui/core";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Badge, Button, Collapsible, Dialog, Icon, IconButton, Notice, Popover, Progress, SelectField, Tabs } from "@mono-ui/core";
 import { hostPickerOptions, type Host } from "./hosts";
 import { isDesktop } from "./ssh";
 import type { MonitorHistoryPoint } from "./linux-monitor";
 import { LinuxMonitorManager, monitorActive } from "./linux-monitor-runtime";
+import type { ToolJobManager } from "./tool-runtime";
 import { monitorHistoryTargets, queryMonitorHistory, type MonitorHistoryResult, type MonitorHistoryTarget } from "./monitor-history";
 import { displayRemote } from "./sftp-display";
 import "./linux-host-monitor.css";
 import {useToolPresentation} from './use-tool-presentation';
 import type {ToolRequest} from './tool-workflow';
+
+const LinuxServiceTools = lazy(() => import("./LinuxServiceTools").then(module => ({ default: module.LinuxServiceTools })));
 
 const statusText = { idle: "未开始", starting: "连接中", running: "采样中", stale: "采样停更",
   stopping: "正在停止", stopped: "已停止", failed: "连接结束" };
@@ -26,14 +29,6 @@ function time(value: number): string { return new Date(value).toLocaleTimeString
 function SampleTime({ label, value }: { label: string; value?: number }) {
   return <span>{label} {value === undefined ? <span className="monitor-time">—</span>
     : <time className="monitor-time" dateTime={new Date(value).toISOString()}>{time(value)}</time>}</span>;
-}
-
-function PendingMetric({ label, description }: { label: string; description: string }) {
-  return <div className="monitor-pending-metric">
-    <Text size="small">{label}</Text>
-    <span className="monitor-pending-metric-space" aria-hidden="true" />
-    <div><Text size="small" tone="secondary">{description}</Text></div>
-  </div>;
 }
 
 function Trend({ history }: { history: readonly MonitorHistoryPoint[] }) {
@@ -67,8 +62,10 @@ function Trend({ history }: { history: readonly MonitorHistoryPoint[] }) {
   </section>;
 }
 
-export function LinuxHostMonitor({ open, onOpenChange, hosts, manager,request,blocked=false,onPresented=()=>{}, reconnectControl }: {
+export function LinuxHostMonitor({ open, onOpenChange, hosts, manager, tools, configRevision, hostMessage,
+  request,blocked=false,onPresented=()=>{}, reconnectControl }: {
   open: boolean; onOpenChange: (open: boolean) => void; hosts: readonly Host[]; manager: LinuxMonitorManager;
+  tools: ToolJobManager; configRevision?: string; hostMessage?(hostId: string): string;
   request?:ToolRequest;blocked?:boolean;onPresented?:(request:ToolRequest,error?:string)=>void;
   reconnectControl?: import("./SharedRecovery").ToolReconnectControl;
 }) {
@@ -80,6 +77,7 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager,request,bl
   const [processPage, setProcessPage] = useState(0);
   const [error, setError] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [mountDetails, setMountDetails] = useState<string | null>(null);
   const body = useRef<HTMLDivElement>(null);
   const tabScroll = useRef(new Map<string | null, number>());
@@ -114,7 +112,10 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager,request,bl
   const otherTargets = allStates.filter(item => item.host?.id !== hostId);
   const historyContent = useMonitorHistoryView({ open: open && tab === "history", host: selected ?? state.host, manager });
   function chooseTarget(id:string){
-    if (id !== hostId) tabScroll.current.clear();
+    if (id !== hostId) {
+      tabScroll.current.clear();
+      setDetailsOpen(false);
+    }
     manager.select(id);setHostId(id);setError('');
   }
   function chooseTab(value: string | null) {
@@ -166,14 +167,13 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager,request,bl
   }
   const overview = sample ? <div className="monitor-overview">
     <div className="monitor-resources">
-      <div className="monitor-metric">{sample.cpu === null
-        ? <PendingMetric label="CPU 使用率" description="等待有效区间样本" />
-        : <Progress label="CPU 使用率" value={sample.cpu} description="整机 · 含 steal" />}</div>
-      <div className="monitor-metric">{memory && memoryPercent !== null
-        ? <Progress label="内存使用率" value={memoryPercent} description={`已用 ${bytes(usedMemory)} / ${bytes(memory.total)} · 可用 ${bytes(memory.available)}`} />
-        : <PendingMetric label="内存使用率" description={memory ? `总量 ${bytes(memory.total)} · 可用内存未知` : "未取得内存数据"} />}</div>
+      <div className="monitor-metric"><Progress label="CPU 使用率" value={sample.cpu}
+        description={sample.cpu === null ? "等待区间样本" : "整机"} /></div>
+      <div className="monitor-metric"><Progress label="内存使用率" value={memoryPercent}
+        description={memory ? `${usedMemory === null ? "—" : bytes(usedMemory)} / ${bytes(memory.total)}` : "等待内存样本"} /></div>
     </div>
     {state.history.some(point => point.cpu !== null || point.memory !== null) && <Trend history={state.history} />}
+    <Collapsible title="网络与磁盘" open={detailsOpen} onOpenChange={setDetailsOpen}><div className="monitor-details">
     <section aria-label="网络接口速率">
       <div className="monitor-section-heading"><h3>网络接口</h3></div>
       {sample.interfaces.length ? <div className="monitor-table-frame ui-scroll-area" role="region" aria-label="网络接口列表" tabIndex={0}><table className="monitor-table monitor-network-table">
@@ -200,6 +200,7 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager,request,bl
         })}</tbody></table></div>
         : !disk || disk.frame.status === "ok" ? <p className="monitor-note">{disk ? "没有可见的本地文件系统。" : "等待文件系统样本。"}</p> : null}
     </section>
+    </div></Collapsible>
   </div> : <div className="monitor-empty"><Icon name="monitor" size={24} /><h3>{state.status === "starting" ? "等待首个样本" : "尚无监控样本"}</h3>
     {state.status === "idle" && <p>{selected ? "开始监控后即可查看资源使用情况。" : "选择要监控的 Linux 主机。"}</p>}</div>;
   const processView = sample ? <section className="monitor-processes">
@@ -250,7 +251,15 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager,request,bl
         {showMessage && state.message && <Notice tone={state.status === "failed" ? "danger" : "warning"}>{state.message}</Notice>}
         {state.historyError && <Notice tone="warning">{state.historyError}<Button size="sm" onClick={()=>void manager.retryHistory().catch(error=>setError(String(error)))}>重试历史存储</Button></Notice>}
       </div>
-      <Tabs label="主机监控内容" value={tab} onValueChange={chooseTab} items={[{ value: "overview", label: "概览", content: overview }, { value: "processes", label: "进程", content: processView }, {value:"history",label:"历史",content:historyContent}]} />
+      <Tabs label="主机监控内容" value={tab} onValueChange={chooseTab} items={[
+        { value: "overview", label: "概览", content: overview },
+        { value: "processes", label: "进程", content: processView },
+        { value: "history", label: "历史", content: historyContent },
+        { value: "services", label: "服务", content: open && tab === "services"
+          ? <Suspense fallback={<p role="status" className="ssh-hint">服务工具加载中</p>}>
+            <LinuxServiceTools host={selected} tools={tools} configRevision={configRevision} hostMessage={hostMessage} />
+          </Suspense> : null },
+      ]} />
       {otherTargets.length > 0 && <section aria-label="后台监控总览" className="monitor-background">
         <div className="monitor-section-heading"><h3>其他监控主机</h3><Button size="sm" variant="secondary" onClick={() => manager.stopAll()} disabled={!allStates.some(item => monitorActive(item) && item.status !== "stopping")}>停止全部监控</Button></div>
         <ul aria-label="后台监控列表">{otherTargets.map(item => <li key={item.host!.id}>

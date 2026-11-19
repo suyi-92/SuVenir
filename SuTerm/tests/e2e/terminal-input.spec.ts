@@ -884,6 +884,72 @@ test("large multiline paste reaches SSH in full and in order", async ({
     .toBe(text.replaceAll("\n", "\r"));
 });
 
+test("small multiline clipboard can be edited and strips fences only on request", async ({ page }) => {
+  const pane = await openTerminal(page);
+  const backendId = await activeBackendId(page);
+  await pane.locator("textarea").evaluate(element => {
+    const clipboard = new DataTransfer();
+    clipboard.setData("text/plain", ["```sh", "echo original", "printf original", "```"].join("\n"));
+    element.dispatchEvent(new ClipboardEvent("paste", { clipboardData: clipboard, bubbles: true, cancelable: true }));
+  });
+  const dialog = page.getByRole("dialog", { name: "确认多行粘贴" });
+  const field = dialog.getByRole("textbox", { name: "粘贴内容" });
+  await expect(field).toHaveValue("```sh\necho original\nprintf original\n```");
+  await dialog.getByRole("button", { name: "去除 Markdown 代码围栏" }).click();
+  await expect(field).toHaveValue("echo original\nprintf original");
+  await field.fill("echo edited\nprintf edited");
+  expect(await writes(page, backendId)).toBe("");
+  await dialog.getByRole("button", { name: "粘贴", exact: true }).click();
+  await expect.poll(() => writes(page, backendId)).toBe("echo edited\rprintf edited");
+});
+
+test("command editor suggests locally and fills the captured SSH session without Enter", async ({ page }) => {
+  await openTerminal(page);
+  const backendId = await activeBackendId(page);
+  await page.getByRole("button", { name: "终端命令", exact: true }).click();
+  await page.getByRole("option", { name: "编辑命令", exact: true }).click();
+  const editor = page.getByRole("dialog", { name: "编辑命令" });
+  const field = editor.getByRole("textbox", { name: "命令内容" });
+  await expect(editor).toContainText(host.name);
+  await field.fill("docker ");
+  await editor.getByRole("button", { name: "docker ps", exact: true }).click();
+  await expect(field).toHaveValue("docker ps");
+  expect(await writes(page, backendId)).toBe("");
+  await editor.getByRole("button", { name: "填入终端" }).click();
+  await expect.poll(() => writes(page, backendId)).toBe("docker ps");
+});
+
+test("host tab scope keeps background output, then reveals and clears its unread surface", async ({ page }) => {
+  await openTerminal(page);
+  const originalBackend = await activeBackendId(page);
+  const otherHost = { ...host, id: "scope-host", name: "Scope host", address: "192.0.2.24", tags: ["scope-tag"] };
+  await page.evaluate(other => {
+    const key = "suterm.hosts.v1";
+    const oldValue = localStorage.getItem(key);
+    const newValue = JSON.stringify([...JSON.parse(oldValue!), other]);
+    localStorage.setItem(key, newValue);
+    window.dispatchEvent(new StorageEvent("storage", { key, oldValue, newValue, storageArea: localStorage }));
+  }, otherHost);
+  const sidebar = page.getByRole("complementary", { name: "连接面板" });
+  const search = sidebar.getByRole("searchbox");
+  await search.fill("scope-tag");
+  await expect(sidebar.getByRole("article")).toHaveCount(1);
+  await sidebar.getByRole("button", { name: "打开 Scope host 终端" }).click();
+  await expect(page.locator(".session-tab-trigger[aria-pressed=true]")).toHaveAttribute("aria-description", /^已连接/u);
+  await chooseTerminalAction(page, "只显示当前主机的会话");
+  await expect(page.locator(".session-tab-trigger")).toHaveCount(1);
+  await outputSsh(page, originalBackend, "\r\nscope-baseline-output");
+  await expect.poll(async () => (await sshCalls(page, "ssh_ack"))
+    .filter(call => call.args.sessionId === originalBackend).at(-1)?.args.sequence).toBe(2);
+  await page.getByRole("button", { name: "显示全部会话" }).click();
+  const original = page.getByRole("button", { name: /切换到 terminal-host 会话/u });
+  await expect(original).toHaveAttribute("data-unread-output", "true");
+  await original.click();
+  await expect(original).not.toHaveAttribute("data-unread-output", "true");
+  const pane = page.locator(".session-pane[data-primary=true] .terminal-emulator");
+  await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("scope-baseline-output");
+});
+
 test("split UTF-8 output and ANSI screen controls render through the real xterm parser", async ({
   page,
 }) => {
@@ -970,6 +1036,36 @@ test("SSH output is acknowledged only after xterm finishes parsing the correspon
         .map((call) => call.args.sequence),
     )
     .toEqual([1, 2]);
+});
+
+test("delayed acknowledgements do not hold rendering and newer parsed sequences are coalesced", async ({ page }) => {
+  const pane = await openTerminal(page);
+  const backendId = await activeBackendId(page);
+  const acknowledgements = async () => (await sshCalls(page, "ssh_ack"))
+    .filter(call => call.args.sessionId === backendId).map(call => call.args.sequence);
+  await expect.poll(acknowledgements).toEqual([1]);
+  await emitSsh(page, backendId, { type: "transport", transportId: "pipeline-ack", epoch: "1",
+    pid: 1, channelId: 1, backend: "raw", securityContext: "isolated" });
+  await page.evaluate(() => {
+    const internals = (window as any).__TAURI_INTERNALS__;
+    const invoke = internals.invoke.bind(internals);
+    internals.invoke = async (command: string, args: Record<string, unknown>) => {
+      const result = invoke(command, args);
+      if (command === "ssh_ack" && args.sequence === 2)
+        await new Promise<void>(resolve => { (window as any).__releaseFirstAck = resolve; });
+      return result;
+    };
+  });
+  await outputSsh(page, backendId, "\r\nheld-ack");
+  await expect.poll(acknowledgements).toEqual([1, 2]);
+  await holdParsedOutput(pane, "third-output");
+  await outputSsh(page, backendId, "\r\nsecond-output");
+  await outputSsh(page, backendId, "\r\nthird-output");
+  await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("third-output");
+  expect(await acknowledgements()).toEqual([1, 2]);
+  await page.evaluate(() => (window as TestWindow).__releaseParsedOutput!());
+  await page.evaluate(() => (window as any).__releaseFirstAck());
+  await expect.poll(acknowledgements).toEqual([1, 2, 4]);
 });
 
 test("a parsed output callback from the previous connection cannot acknowledge the replacement session", async ({

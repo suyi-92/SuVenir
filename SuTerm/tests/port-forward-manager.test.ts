@@ -1,6 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {PortForwardManager} from "../src/port-forwarding.ts";
+import {discoveredForwardAddress,PortForwardManager} from "../src/port-forwarding.ts";
+import {listenerDiscoveryTarget} from "../src/linux-listeners.ts";
 const host={id:"host",name:"Test",address:"127.0.0.1",port:22,user:"tester",group:"test",note:""};
 const rule={id:"one",name:"one",hostId:host.id,kind:"local" as const,localPort:1080,target:"localhost",targetPort:80,autoStart:false,autoReconnect:true};
 class Tools {
@@ -54,4 +55,34 @@ test("config revision rejection ends automatic intent without retrying the chang
   tools.update(tools.starts[0].id,{status:"finished",result:{reason:"failed",message:"[SUTERM_CONFIG_CHANGED] configuration revision changed"}});
   const snapshot=manager.getSnapshot()[0];assert.equal(snapshot.retryAt,undefined);assert.equal(snapshot.reconnectEnabled,false);assert.match(snapshot.error,/自动重连已停止/u);
   context.mock.timers.tick(120000);assert.equal(tools.starts.length,1);manager.dispose();
+});
+test("temporary forwarding uses the inspected target and exposes the exclusively bound port only after confirmation", context => {
+  context.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const tools = new Tools(), manager = new PortForwardManager(tools);
+  manager.syncRules([]);
+  const target = listenerDiscoveryTarget(host, null, "test revision");
+  const listener = { endpoint: "[::]:8080", target: "::1", port: 8080, processes: [] };
+  manager.startDiscovered(listener, target, "test security context");
+  manager.startDiscovered(listener, target, "test security context");
+  const first = tools.starts[0];
+  assert.equal(tools.starts.length, 1);
+  assert.equal(first.expectedSecurityContext, "test security context");
+  assert.equal(first.expectedConfigRevision, "test revision");
+  assert.deepEqual(first.forward, { kind: "local", localPort: first.forward.localPort, target: "::1", targetPort: 8080 });
+  assert.equal(discoveredForwardAddress(manager.getSnapshot()[0]), undefined);
+
+  tools.update(first.id, { status: "finished", result: { reason: "failed", message: "此本地端口已有启动中、监听中或停止中的转发" } });
+  context.mock.timers.tick(1);
+  const second = tools.starts[1];
+  assert.notEqual(first.forward.localPort, second.forward.localPort);
+  const ready = { kind: "local", listenHost: "127.0.0.1", listenPort: second.forward.localPort, target: "::1", targetPort: 8080 };
+  tools.update(second.id, { status: "running", forwardReady: { ...ready, listenHost: "0.0.0.0" } });
+  assert.equal(discoveredForwardAddress(manager.getSnapshot()[0]), undefined);
+  tools.update(second.id, { status: "running", forwardReady: ready });
+  assert.equal(discoveredForwardAddress(manager.getSnapshot()[0]), `127.0.0.1:${ready.listenPort}`);
+  manager.stop(manager.getSnapshot()[0].rule.id);
+  assert.equal(discoveredForwardAddress(manager.getSnapshot()[0]), undefined);
+  tools.update(second.id, { status: "finished", result: { reason: "cancelled" } });
+  assert.equal(manager.getSnapshot().length, 0);
+  manager.dispose();
 });

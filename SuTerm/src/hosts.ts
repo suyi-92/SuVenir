@@ -10,6 +10,7 @@ export interface Host {
   configTarget?: string;
   user: string;
   group: string;
+  tags?: string[];
   note: string;
   auth?: 'default' | 'common' | 'dedicated';
   keyPath?: string;
@@ -38,6 +39,18 @@ export interface SshConfigHost {
 }
 
 export const hostStorageKey = 'suterm.hosts.v1';
+export const ungroupedHostGroup = '未分组';
+
+export function hostGroupPath(group: string): string {
+  return group.split("/").map(part => part.trim()).filter(Boolean).join("/") || ungroupedHostGroup;
+}
+
+export function hostGroupMatches(group: string, filter: string | null): boolean {
+  if (filter === null) return true;
+  const path = hostGroupPath(group);
+  const parent = hostGroupPath(filter);
+  return path === parent || path.startsWith(parent + "/");
+}
 
 export function hostDisambiguators(hosts: readonly Host[]): Map<string, string> {
   const counts = new Map<string, number>();
@@ -106,6 +119,9 @@ export function isHost(value: unknown): value is Host {
   const host = value as Record<string, unknown>;
   return ['id', 'name', 'address', 'user', 'group', 'note'].every(key => typeof host[key] === 'string')
     && ['id', 'name', 'address', 'user', 'group'].every(key => (host[key] as string).trim().length > 0)
+    && (host.tags === undefined || Array.isArray(host.tags) && host.tags.length <= 12
+      && host.tags.every(tag => typeof tag === 'string' && tag.length <= 32 && tag === tag.trim()
+        && tag.length > 0 && !/[,，\u0000-\u001f\u007f]/u.test(tag)))
     && Number.isInteger(host.port) && Number(host.port) > 0 && Number(host.port) <= 65535
     && (host.auth === undefined || host.auth === 'default' || host.auth === 'common' || host.auth === 'dedicated')
     && (host.useLocalProxy === undefined || typeof host.useLocalProxy === 'boolean')

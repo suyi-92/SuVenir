@@ -1,16 +1,17 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { ContextMenu, type ContextMenuItem } from "@mono-ui/core";
-import { ChevronDown, ChevronRight, File, Folder, FolderOpen, Link2 } from "lucide-react";
+import { ChevronDown, ChevronRight, Eye, File, Folder, FolderOpen, Link2 } from "lucide-react";
 import { directoryAt, displayRemote, remoteJoin, remoteParent, type SftpConnection, type SftpEntry } from "./sftp-files";
 
 export interface ExplorerEntry extends SftpEntry { path: string; parent: string; jobId: string; requestId: string }
-type Row = { kind: "entry" | "loading" | "more" | "retry" | "empty"; path: string; depth: number; entry?: ExplorerEntry; message?: string };
+type Row = { kind: "entry" | "loading" | "more" | "retry" | "empty" | "hidden"; path: string; depth: number; entry?: ExplorerEntry; message?: string };
 export interface ExplorerPosition {
   expanded: ReadonlySet<string>; selected: ReadonlySet<string>; cursor: string; anchor: string; scroll: number;
 }
 type Props = {
   position?: ExplorerPosition; remember(position: ExplorerPosition): void;
   connection: SftpConnection; hidden: boolean; sort: string;
+  showHidden(): void;
   treeRef: RefObject<HTMLDivElement | null>;
   dropDirectory?: string | null;
   list(path: string, more?: boolean): void;
@@ -31,7 +32,7 @@ function ordered(entries: readonly SftpEntry[], hidden: boolean, sort: string) {
   });
 }
 
-export function SftpExplorer({ connection, hidden, sort, list, menu, open, position, remember, dropDirectory, treeRef: tree }: Props) {
+export function SftpExplorer({ connection, hidden, sort, showHidden, list, menu, open, position, remember, dropDirectory, treeRef: tree }: Props) {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => position?.expanded ?? new Set());
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => position?.selected ?? new Set());
   const [cursor, setCursor] = useState(position?.cursor ?? "");
@@ -51,7 +52,8 @@ export function SftpExplorer({ connection, hidden, sort, list, menu, open, posit
     function append(path: string, depth: number) {
       const directory = directoryAt(connection, path);
       if (!directory) { result.push({ kind: "retry", path, depth, message: "读取目录" }); return; }
-      for (const value of ordered(directory.entries, hidden, sort)) {
+      const entries = ordered(directory.entries, hidden, sort);
+      for (const value of entries) {
         const child = remoteJoin(path, value.name);
         const entry = { ...value, path: child, parent: path, jobId: connection.jobId, requestId: directory.requestId };
         result.push({ kind: "entry", path: child, depth, entry });
@@ -60,7 +62,11 @@ export function SftpExplorer({ connection, hidden, sort, list, menu, open, posit
       if (directory.listing) result.push({ kind: "loading", path, depth, message: "读取中…" });
       else if (!directory.directoryValid) result.push({ kind: "retry", path, depth, message: directory.error ? "重试 · " + directory.error : "重新读取目录" });
       else if (directory.more) result.push({ kind: "more", path, depth, message: "加载更多条目" });
-      else if (!directory.entries.some(item => hidden || !item.name.startsWith("."))) result.push({ kind: "empty", path, depth, message: "目录为空" });
+      else if (!entries.length) {
+        result.push(directory.entries.length
+          ? { kind: "hidden", path, depth, message: "仅有隐藏项 · 显示隐藏文件" }
+          : { kind: "empty", path, depth, message: "目录为空" });
+      }
     }
     append(connection.path, 1);
     return result;
@@ -117,6 +123,7 @@ export function SftpExplorer({ connection, hidden, sort, list, menu, open, posit
   }
   function activate(row: Row) {
     if (row.kind === "more" || row.kind === "retry") list(row.path, row.kind === "more");
+    else if (row.kind === "hidden") showHidden();
     else if (row.entry?.kind === "directory") expand(row);
     else if (row.entry) open(row.entry);
   }
@@ -164,20 +171,22 @@ export function SftpExplorer({ connection, hidden, sort, list, menu, open, posit
         const Glyph = folder ? expanded.has(row.path) ? FolderOpen : Folder : row.entry?.kind === "symlink" ? Link2 : File;
         return <div key={key(row)} id={"sftp-item-" + connection.jobId + "-" + n} data-row-index={n} role="treeitem"
           data-drop-parent={row.entry?.parent} data-drop-name={row.entry?.name} data-drop-kind={row.entry?.kind}
-          data-drop-revision={row.entry?.requestId} data-empty-dir={row.kind === "empty" ? row.path : undefined}
+          data-drop-revision={row.entry?.requestId} data-empty-dir={row.kind === "empty" || row.kind === "hidden" ? row.path : undefined}
           data-drop-active={folder && row.path === dropDirectory || undefined}
+          data-reveal-hidden={row.kind === "hidden" || undefined}
           aria-label={row.entry ? displayRemote(row.entry.name) : row.message} aria-level={row.depth} aria-expanded={folder ? expanded.has(row.path) : undefined}
           aria-selected={row.entry ? selected.has(row.path) : undefined} data-current={n === index || undefined}
           className={"sftp-tree-row " + (!row.entry ? "sftp-tree-status" : "")} style={{ top: n * rowHeight, paddingInlineStart: 4 + (row.depth - 1) * 14 }}
           title={row.kind === "retry" ? `${displayRemote(row.path)} · ${row.message}` : undefined}
           onClick={event => {
             tree.current?.focus({ preventScroll: true });
-            if (row.kind === "retry" || row.kind === "more") activate(row); else pick(row, event.shiftKey, event.ctrlKey || event.metaKey);
+            if (row.kind === "retry" || row.kind === "more" || row.kind === "hidden") activate(row); else pick(row, event.shiftKey, event.ctrlKey || event.metaKey);
           }} onDoubleClick={() => { if (row.entry) activate(row); }}>
           {folder ? <button type="button" tabIndex={-1} className="sftp-disclosure" aria-label={(expanded.has(row.path) ? "收起 " : "展开 ") + displayRemote(row.entry!.name)}
             onDoubleClick={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); tree.current?.focus(); focusRow(row); expand(row); }}>
             {expanded.has(row.path) ? <ChevronDown size={13} /> : <ChevronRight size={13} />}</button> : <span className="sftp-disclosure" />}
-          {row.entry && <Glyph size={15} aria-hidden="true" />}<span>{row.entry ? displayRemote(row.entry.name) : row.message}</span>
+          {row.kind === "hidden" ? <Eye size={15} aria-hidden="true" /> : row.entry && <Glyph size={15} aria-hidden="true" />}
+          <span>{row.kind === "hidden" ? "仅有隐藏项 · 显示" : row.entry ? displayRemote(row.entry.name) : row.message}</span>
         </div>;
       })}
     </div>

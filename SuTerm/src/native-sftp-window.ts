@@ -15,7 +15,7 @@ export interface NativeSftpContext {
   blocked: boolean; theme: "dark" | "light"; authHead?: NativeSftpAuthHead | null;
 }
 export interface NativeSftpOwner { publish(): void; show(): Promise<void>; dispose(): void }
-const managerOperations = ["start", "disconnect", "list", "mutate", "upload", "download", "pause", "recover", "uploadDirectories", "downloadTree", "recoverBatch", "pauseBatch", "cancelBatch", "acknowledgeBatch", "showBatchEntries", "cancelTask", "retry", "saveAs"] as const;
+const managerOperations = ["start", "disconnect", "list", "mutate", "upload", "download", "pause", "setTransferLimit", "recover", "uploadDirectories", "downloadTree", "recoverBatch", "pauseBatch", "cancelBatch", "acknowledgeBatch", "showBatchEntries", "cancelTask", "retry", "saveAs"] as const;
 type ManagerOperation = typeof managerOperations[number];
 const readCommands = {
   sftp_history: "history", sftp_history_acknowledge: "historyAcknowledge", sftp_recoveries: "recoveries",
@@ -223,6 +223,7 @@ export async function createNativeSftpOwner(options: {
         case "upload": return await options.manager.upload(jobId, string(values[0]));
         case "download": return await options.manager.download(jobId, strings(values[0]));
         case "pause": return await options.manager.pause(jobId, boolean(values[0]));
+        case "setTransferLimit": return await options.manager.setTransferLimit(jobId, number(values[0]));
         case "recover": return await options.manager.recover(jobId, string(values[0]), boolean(values[1]), boolean(values[2] ?? false), values[3] == null ? null : string(values[3]));
         case "uploadDirectories": return await options.manager.uploadDirectories(jobId, string(values[0]), boolean(values[1] ?? true));
         case "downloadTree": return await options.manager.downloadTree(jobId, strings(values[0]), boolean(values[1] ?? true));
@@ -359,6 +360,7 @@ export class NativeSftpClient {
     upload: (jobId, ...values) => this.managerRequest("upload", jobId, values),
     download: (jobId, ...values) => this.managerRequest("download", jobId, values),
     pause: (jobId, ...values) => this.managerRequest("pause", jobId, values),
+    setTransferLimit: (jobId, ...values) => this.managerRequest("setTransferLimit", jobId, values),
     recover: (jobId, ...values) => this.managerRequest("recover", jobId, values),
     uploadDirectories: (jobId, ...values) => this.managerRequest("uploadDirectories", jobId, values),
     downloadTree: (jobId, ...values) => this.managerRequest("downloadTree", jobId, values),

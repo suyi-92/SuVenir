@@ -419,7 +419,7 @@ function wireText(value: NativeWireValue | undefined): string {
 function decodedProps(node: NativeWireElement, context: RenderContext, path: string) {
   const props = decode(node.props, context, path) as Record<string, unknown>;
   delete props.autoFocus;
-  if (["Button","ActionButton","IconButton","TextField","Checkbox","button","input","textarea","select","a","summary"].includes(node.type)) {
+  if (["Button","ActionButton","IconButton","TextField","TextArea","Checkbox","button","input","textarea","select","a","summary"].includes(node.type)) {
     let label = wireText(node.props.children) || String(props.label ?? props["aria-label"] ?? "");
     if (context.kind === "details" && ["重新连接","断开连接"].includes(label)) label = "connection-toggle";
     props["data-native-focus-key"] = JSON.stringify([path,node.type,props.id,props.name,props.form,props.action,label]);

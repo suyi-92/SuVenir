@@ -717,6 +717,7 @@ fn idle<'a>(job: &'a Arc<Job>, control: Arc<Control>, active: Active) -> Actor<'
         history: VecDeque::new(),
         active: Some(active),
         tree: None,
+        pacer: rate::DataPacer::default(),
     }
 }
 #[test]
@@ -799,6 +800,38 @@ fn root_reauthorization_uses_identity_even_when_names_or_selection_order_match()
     assert_eq!(mapped[0].grant.identity().unwrap(), plan.roots[0].identity);
     let wrong = Arc::new(Grant::open(parent.path().join("wrong")).unwrap());
     assert!(authorized_roots(&plan, &[wrong, reversed[0].clone()]).is_err());
+}
+
+#[test]
+fn workspace_download_reauthorization_rejects_replaced_browsed_destination() {
+    let selected = tempfile::tempdir().unwrap();
+    let child = selected.path().join("team").join("incoming");
+    let replacement = selected.path().join("replacement");
+    std::fs::create_dir_all(&child).unwrap();
+    std::fs::create_dir(&replacement).unwrap();
+
+    let ancestor = Arc::new(Grant::open(selected.path().to_path_buf()).unwrap());
+    ancestor.verify_directory("team/incoming", None).unwrap();
+    let batch = Batch::download_in_workspace(
+        vec!["/remote/file.bin".into()],
+        ancestor.clone(),
+        "team/incoming",
+        true,
+    )
+    .unwrap();
+    let plan = batch.plan(false).unwrap();
+    assert_eq!(plan.roots[0].relative, "file.bin");
+    let original = Arc::new(Grant::open(child.clone()).unwrap());
+    assert!(authorized_roots(&plan, &[original]).is_ok());
+    assert!(authorized_roots(&plan, &[ancestor]).is_err());
+    drop(batch);
+
+    std::fs::rename(&child, selected.path().join("original")).unwrap();
+    std::fs::rename(replacement, &child).unwrap();
+    let changed = Arc::new(Grant::open(child).unwrap());
+    assert_eq!(changed.label.to_string_lossy(), plan.roots[0].local);
+    assert_ne!(changed.identity().unwrap(), plan.roots[0].identity);
+    assert!(authorized_roots(&plan, &[changed]).is_err());
 }
 
 #[test]

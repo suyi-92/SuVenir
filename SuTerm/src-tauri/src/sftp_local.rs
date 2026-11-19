@@ -53,6 +53,7 @@ pub struct Grant {
     root: Dir,
     pub label: PathBuf,
     identities: Mutex<HashMap<String, (u64, u64)>>,
+    _ancestors: Vec<Dir>,
 }
 pub struct Parent {
     pub dir: Dir,
@@ -133,6 +134,39 @@ impl Grant {
             root,
             label,
             identities: Mutex::new(identities),
+            _ancestors: Vec::new(),
+        })
+    }
+    pub fn subdirectory(&self, relative: &str) -> io::Result<Self> {
+        let Parent {
+            dir: root,
+            _ancestors: chain,
+        } = self.directory(relative)?;
+        let mut ancestors = self
+            ._ancestors
+            .iter()
+            .map(Dir::try_clone)
+            .collect::<io::Result<Vec<_>>>()?;
+        ancestors.extend(chain);
+        let meta = root.dir_metadata()?;
+        let identities = HashMap::from([(
+            String::new(),
+            (MetadataExt::dev(&meta), MetadataExt::ino(&meta)),
+        )]);
+        #[cfg(windows)]
+        let label = {
+            use std::os::windows::ffi::OsStringExt;
+            PathBuf::from(std::ffi::OsString::from_wide(&final_path(
+                &root.try_clone()?.into_std_file(),
+            )?))
+        };
+        #[cfg(not(windows))]
+        let label = self.label.join(relative);
+        Ok(Self {
+            root,
+            label,
+            identities: Mutex::new(identities),
+            _ancestors: ancestors,
         })
     }
     pub fn components(relative: &str) -> io::Result<Vec<&str>> {

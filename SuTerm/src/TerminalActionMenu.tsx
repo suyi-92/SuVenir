@@ -5,19 +5,23 @@ export interface TerminalCommand {
   id: string;
   label: string;
   disabled?: boolean;
+  reason?: string;
   onSelect(): void;
 }
 
-export function TerminalActionMenu({ groups, onClose, onCancel }: {
+export function TerminalActionMenu({ groups, target, onClose, onCancel }: {
   groups: { label: string; items: TerminalCommand[] }[];
+  target: string;
   onClose(): void;
   onCancel(): void;
 }) {
   const [query, setQuery] = useState("");
   const [index, setIndex] = useState(0);
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
-  const entries = groups.flatMap(group => group.items.filter(item =>
-    `${group.label} ${item.label}`.toLowerCase().includes(query.trim().toLowerCase())));
+  const term = query.trim().toLowerCase();
+  const sections = groups.map(group => ({ ...group, items: group.items.filter(item =>
+    `${group.label} ${item.label}`.toLowerCase().includes(term)) })).filter(group => group.items.length);
+  const entries = sections.flatMap(group => group.items);
   const enabled = entries.filter(item => !item.disabled);
   const current = enabled[Math.min(index, enabled.length - 1)];
   useLayoutEffect(() => {
@@ -34,7 +38,7 @@ export function TerminalActionMenu({ groups, onClose, onCancel }: {
     onClose();
     command.onSelect();
   }
-  return <Dialog title="终端命令" open onOpenChange={open => { if (!open) onCancel(); }}>
+  return <Dialog title="终端命令" description={target} open onOpenChange={open => { if (!open) onCancel(); }}>
     <div className="terminal-command-picker" ref={setRoot} onKeyDown={event => {
       if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -50,9 +54,15 @@ export function TerminalActionMenu({ groups, onClose, onCancel }: {
         aria-activedescendant={current ? `terminal-command-${current.id}` : undefined}
         onChange={event => { setQuery(event.target.value); setIndex(0); }} />
       <div className="terminal-command-results ui-scroll-area" role="listbox" id="terminal-command-results" aria-label="终端命令">
-        {entries.map(item => <Button key={item.id} id={`terminal-command-${item.id}`} role="option"
-          aria-selected={current?.id === item.id} disabled={item.disabled} tabIndex={-1}
-          variant="ghost" size="sm" fullWidth onClick={() => execute(item)}>{item.label}</Button>)}
+        {sections.map(group => <div key={group.label} role="group" aria-label={group.label} className="terminal-command-section">
+          <p aria-hidden="true">{group.label}</p>
+          {group.items.map(item => <Button key={item.id} id={`terminal-command-${item.id}`} role="option"
+            aria-label={item.label} aria-description={item.disabled ? item.reason ?? "当前终端不可用" : undefined}
+            aria-selected={current?.id === item.id} disabled={item.disabled} tabIndex={-1}
+            variant="ghost" size="sm" fullWidth onClick={() => execute(item)}>
+            {item.label}{item.disabled && item.reason && <small>{item.reason}</small>}
+          </Button>)}
+        </div>)}
       </div>
       {!entries.length && <p role="status">没有匹配的命令</p>}
     </div>

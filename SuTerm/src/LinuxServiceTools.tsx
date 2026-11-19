@@ -1,0 +1,325 @@
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Badge, Button, ConfirmDialog, Notice, SearchField } from "@mono-ui/core";
+import type { Host } from "./hosts";
+import {
+  actionForLinuxServiceRow, displayLinuxServiceText, linuxServiceActions, linuxServiceLogLines, linuxServiceTarget, LinuxServiceTargetChangedError,
+  measureSshCommandResponse, readLinuxServiceList, readLinuxServiceLog, type LinuxServiceKind, type LinuxServiceList,
+  type LinuxServiceAction, type LinuxServiceActionFeedback, type LinuxServiceLog, type LinuxServiceRow, type LinuxServiceTarget, type SshCommandResponse,
+} from "./linux-service-tools";
+import { isDesktop } from "./ssh";
+import type { ToolJobManager } from "./tool-runtime";
+import "./linux-service-tools.css";
+
+const commonKeyStorageKey = "suterm.ssh.common-key.v1";
+const labels = { systemd: "systemd 服务", docker: "Docker 容器" };
+const actionNames = { start: "启动", stop: "停止" };
+const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
+
+function currentTarget(host: Host, configRevision?: string) {
+  const key = host.auth === "common" ? localStorage.getItem(commonKeyStorageKey)?.trim() || null : null;
+  return linuxServiceTarget(host, key, configRevision);
+}
+
+function describeHost(host: Host) {
+  const address = host.address.includes(":") && !host.address.startsWith("[") ? `[${host.address}]` : host.address;
+  const endpoint = `${host.useConfigUser ? "" : `${host.user}@`}${address}${host.useConfigPort ? "" : `:${host.port}`}`;
+  return [host.name, host.configTarget ?? host.sshAlias, endpoint].filter(Boolean).join(" · ");
+}
+
+export function LinuxServiceTools({ host, tools, configRevision, hostMessage }: {
+  host?: Host; tools: ToolJobManager; configRevision?: string; hostMessage?: (hostId: string) => string;
+}) {
+  const [, updateKeyStorage] = useState(0);
+  useEffect(() => {
+    const update = (event: StorageEvent) => {
+      if (event.key === commonKeyStorageKey || event.key === null) updateKeyStorage(value => value + 1);
+    };
+    window.addEventListener("storage", update);
+    return () => window.removeEventListener("storage", update);
+  }, []);
+  if (!host || host.removed) return <p className="monitor-note">请选择当前可连接的 SSH 主机。</p>;
+  if (!isDesktop()) return <p className="monitor-note">请在 SuTerm 桌面应用中读取远端服务和容器。</p>;
+  const issue = hostMessage?.(host.id);
+  if (issue) return <p className="monitor-note" role="status">{issue}</p>;
+
+  let target: LinuxServiceTarget;
+  try { target = currentTarget(host, configRevision); }
+  catch (error) { return <Notice tone="warning">{errorText(error)}</Notice>; }
+  return <ServiceLists key={target.fingerprint} target={target} tools={tools} configRevision={configRevision} />;
+}
+
+type Lists = Partial<Record<LinuxServiceKind, LinuxServiceList>>;
+type ReadKind = LinuxServiceKind | "response";
+interface Operation {
+  kind: ReadKind;
+  controller: AbortController;
+  row?: LinuxServiceRow;
+}
+interface LogSelection {
+  kind: LinuxServiceKind;
+  row: LinuxServiceRow;
+  trigger: HTMLButtonElement;
+  data?: LinuxServiceLog;
+}
+interface ServiceConfirmation {
+  kind: LinuxServiceKind;
+  row: LinuxServiceRow;
+  action: LinuxServiceAction;
+  securityContext: string;
+}
+function ServiceLists({ target, tools, configRevision }: {
+  target: LinuxServiceTarget; tools: ToolJobManager; configRevision?: string;
+}) {
+  const pending = useRef<Operation | null>(null);
+  const [reading, setReading] = useState<Operation>();
+  const [lists, setLists] = useState<Lists>({});
+  const [log, setLog] = useState<LogSelection>();
+  const [response, setResponse] = useState<SshCommandResponse>();
+  const [confirmation, setConfirmation] = useState<ServiceConfirmation>();
+  const [error, setError] = useState<{ kind: ReadKind; text: string }>();
+  const actions = linuxServiceActions(tools);
+  const action = useSyncExternalStore(actions.subscribe, () => actions.get(target.fingerprint));
+  const busy = !!reading || action?.status === "running";
+  const logHeading = useRef<HTMLHeadingElement>(null);
+  const logId = log?.row.id;
+  useLayoutEffect(() => {
+    if (logId) logHeading.current?.focus();
+  }, [logId]);
+  useLayoutEffect(() => () => {
+    const operation = pending.current;
+    pending.current = null;
+    operation?.controller.abort();
+  }, []);
+  useLayoutEffect(() => {
+    if (action?.status === "failed" && action.targetChanged) {
+      setLists({});
+      setLog(undefined);
+      setResponse(undefined);
+    }
+  }, [action]);
+
+  function clearTargetData() {
+    setLists({});
+    setLog(undefined);
+    setResponse(undefined);
+  }
+
+  function verifyCurrentTarget() {
+    const latest = currentTarget(target.host, configRevision);
+    if (latest.fingerprint !== target.fingerprint) throw new LinuxServiceTargetChangedError();
+  }
+
+  async function read(kind: ReadKind, selection?: LogSelection) {
+    if (pending.current || actions.get(target.fingerprint)?.status === "running") return;
+    const list = kind === "response" ? undefined : lists[kind];
+    if (selection && !list?.rows.includes(selection.row)) return;
+    try {
+      verifyCurrentTarget();
+    } catch (error) {
+      clearTargetData();
+      setError({ kind, text: errorText(error) });
+      return;
+    }
+    const controller = new AbortController();
+    const operation = { kind, controller, row: selection?.row };
+    pending.current = operation;
+    setReading(operation);
+    setError(undefined);
+    if (kind === "response") setResponse(undefined);
+    else {
+      setLog(selection);
+      if (!selection) setLists(previous => ({ ...previous, [kind]: undefined }));
+    }
+    try {
+      if (kind === "response") {
+        const data = await measureSshCommandResponse(tools, target, controller.signal);
+        if (pending.current === operation) {
+          actions.reconcile(target.fingerprint, data.securityContext);
+          setResponse(data);
+          setLists(previous => ({ systemd: keepContext(previous.systemd, data.securityContext), docker: keepContext(previous.docker, data.securityContext) }));
+          if (log && !keepContext(lists[log.kind], data.securityContext)) setLog(undefined);
+        }
+      } else if (selection && list) {
+        const data = await readLinuxServiceLog(tools, target, kind, selection.row.id, list.securityContext, controller.signal);
+        if (pending.current === operation) setLog({ ...selection, data });
+      } else {
+        const data = await readLinuxServiceList(tools, target, kind, controller.signal);
+        if (pending.current === operation) {
+          actions.reconcile(target.fingerprint, data.securityContext, kind);
+          const other = kind === "systemd" ? "docker" : "systemd";
+          setLists(previous => ({ [kind]: data, [other]: keepContext(previous[other], data.securityContext) }));
+          setResponse(previous => keepContext(previous, data.securityContext));
+        }
+      }
+    } catch (error) {
+      if (pending.current !== operation || controller.signal.aborted) return;
+      if (error instanceof LinuxServiceTargetChangedError) clearTargetData();
+      setError({ kind, text: errorText(error) });
+    } finally {
+      if (pending.current === operation) { pending.current = null; setReading(undefined); }
+    }
+  }
+
+  function askAction(kind: LinuxServiceKind, row: LinuxServiceRow) {
+    if (pending.current || confirmation || actions.get(target.fingerprint)?.status === "running") return;
+    const list = lists[kind];
+    const action = actionForLinuxServiceRow(kind, row);
+    if (action && list?.rows.includes(row)) setConfirmation({ kind, row, action, securityContext: list.securityContext });
+  }
+
+  function confirmAction() {
+    if (!confirmation || pending.current) return;
+    const { kind, row, action, securityContext } = confirmation;
+    setConfirmation(undefined);
+    try {
+      verifyCurrentTarget();
+      const list = lists[kind];
+      if (list?.securityContext !== securityContext || !list.rows.includes(row)) throw new LinuxServiceTargetChangedError();
+    } catch (error) {
+      clearTargetData();
+      setError({ kind, text: errorText(error) });
+      return;
+    }
+    if (!actions.start(target, kind, row, action, securityContext)) return;
+    setError(undefined);
+    setLog(undefined);
+    setLists(previous => ({ ...previous, [kind]: undefined }));
+  }
+
+  function cancelRead() {
+    pending.current?.controller.abort();
+  }
+
+  function closeLog() {
+    if (pending.current?.row) {
+      const operation = pending.current;
+      pending.current = null;
+      operation.controller.abort();
+      setReading(undefined);
+    }
+    const trigger = log?.trigger;
+    setLog(undefined);
+    setError(undefined);
+    requestAnimationFrame(() => trigger?.focus({ preventScroll: true }));
+  }
+
+  return <div className="linux-service-tools">
+    <section className="linux-service-section" aria-label="SSH 命令响应">
+      <div className="linux-service-heading">
+        <h3>SSH 命令响应</h3>
+        <Button size="sm" variant="secondary" aria-disabled={busy}
+          onClick={() => { if (!busy) void read("response"); }}>测量 SSH 响应</Button>
+      </div>
+      <p className="monitor-note">包含本次所需的 SSH 连接、认证与命令返回时间。</p>
+      {reading?.kind === "response" && <div className="linux-service-heading">
+        <p className="monitor-note" role="status">正在测量…</p>
+        <Button size="sm" variant="ghost" onClick={cancelRead}>取消测量</Button>
+      </div>}
+      {response && <p className="linux-service-response" role="status">{response.milliseconds.toFixed(1)} ms</p>}
+      {error?.kind === "response" && <Notice tone="danger"><span className="linux-service-diagnostic">{error.text}</span></Notice>}
+    </section>
+    {(["systemd", "docker"] as const).map(kind => <ServiceSection key={kind} kind={kind} list={lists[kind]} busy={busy}
+      reading={reading?.kind === kind} log={log?.kind === kind ? log : undefined} logHeading={logHeading}
+      error={error?.kind === kind ? error.text : undefined} onRefresh={() => { void read(kind); }} onCancel={cancelRead}
+      action={action?.kind === kind ? action : undefined}
+      onReadLog={(row, trigger) => { void read(kind, { kind, row, trigger }); }} onCloseLog={closeLog}
+      onAction={row => askAction(kind, row)} />)}
+    <ConfirmDialog open={!!confirmation} onOpenChange={open => { if (!open) setConfirmation(undefined); }}
+      title={confirmation ? `确认${actionNames[confirmation.action]}${confirmation.kind === "docker" ? "容器" : "服务"}` : "确认远程操作"}
+      confirmLabel={confirmation ? `确认${actionNames[confirmation.action]}` : undefined}
+      description="将通过当前 SSH 账户在所选主机上执行。" onConfirm={confirmAction}>
+      {confirmation && <div className="linux-service-confirmation">
+        <dl>
+          <dt>主机</dt><dd>{displayLinuxServiceText(describeHost(target.host))}</dd>
+          <dt>目标</dt><dd><code>{displayLinuxServiceText(confirmation.row.name)}</code></dd>
+          {confirmation.kind === "docker" && <><dt>容器 ID</dt><dd><code>{confirmation.row.id}</code></dd></>}
+          <dt>列表状态</dt><dd>{confirmation.row.state}</dd>
+        </dl>
+        <p>{confirmation.kind === "systemd"
+          ? `systemd 将${actionNames[confirmation.action]}此服务，并处理相关依赖。`
+          : confirmation.action === "start" ? "Docker 将启动此容器。" : "Docker 将停止此容器，等待 10 秒后可能强制结束容器进程。"}</p>
+      </div>}
+    </ConfirmDialog>
+  </div>;
+}
+
+function keepContext<T extends { securityContext: string }>(data: T | undefined, securityContext: string): T | undefined {
+  return data?.securityContext === securityContext ? data : undefined;
+}
+
+function statusTone(state: string) {
+  if (["active", "running"].includes(state)) return "positive";
+  if (["failed", "dead"].includes(state)) return "danger";
+  if (["activating", "deactivating", "reloading", "paused", "restarting", "removing"].includes(state)) return "accent";
+  return "neutral";
+}
+
+function ServiceSection({ kind, list, busy, reading, log, logHeading, action, error, onRefresh, onCancel, onReadLog, onCloseLog, onAction }: {
+  kind: LinuxServiceKind; list?: LinuxServiceList; busy: boolean; reading: boolean;
+  log?: LogSelection; logHeading: React.Ref<HTMLHeadingElement>; error?: string;
+  action?: LinuxServiceActionFeedback;
+  onRefresh: () => void; onCancel: () => void;
+  onReadLog: (row: LinuxServiceRow, trigger: HTMLButtonElement) => void; onCloseLog: () => void;
+  onAction: (row: LinuxServiceRow) => void;
+}) {
+  const [filter, setFilter] = useState("");
+  const label = labels[kind];
+  const find = filter.trim().toLowerCase();
+  const rows = list?.rows.filter(row => [row.name, row.id, row.state, row.description]
+    .some(value => value.toLowerCase().includes(find))) ?? [];
+  return <section className="linux-service-section" aria-label={label}>
+    <div className="linux-service-heading">
+      <h3>{label}</h3>
+      <Button size="sm" variant="secondary" aria-label={`刷新 ${label}`} aria-disabled={busy}
+        onClick={() => { if (!busy) onRefresh(); }}>刷新</Button>
+    </div>
+    {action?.status === "running" && <p className="monitor-note" role="status">正在{actionNames[action.action]} {displayLinuxServiceText(action.name)} 并核对目标状态…</p>}
+    {reading && !log && <div className="linux-service-heading">
+      <p className="monitor-note" role="status">正在连接并读取列表…</p>
+      <Button size="sm" variant="ghost" onClick={onCancel}>取消读取</Button>
+    </div>}
+    {action?.status === "completed" && <><Notice tone="positive">{displayLinuxServiceText(action.name)}的{actionNames[action.action]}命令已完成，当前状态为 {action.state}。</Notice>
+      {action.diagnostic && <Notice tone="warning"><span className="linux-service-diagnostic">{action.diagnostic}</span></Notice>}</>}
+    {action?.status === "failed" && <Notice tone="danger"><span className="linux-service-diagnostic">{action.error}</span></Notice>}
+    {error && !log && <Notice tone="danger"><span className="linux-service-diagnostic">{error}</span></Notice>}
+    {!list && !reading && !log && !error && action?.status !== "running" && <p className="monitor-note">{kind === "systemd" ? "刷新以读取已加载的服务。" : "刷新以读取运行中和已停止的容器。"}</p>}
+    {log && <section className="linux-service-log" aria-label={`${displayLinuxServiceText(log.row.name)} 的日志`}>
+      <div className="linux-service-heading">
+        <h4 ref={logHeading} tabIndex={-1}>{displayLinuxServiceText(log.row.name)} · 最多 {linuxServiceLogLines} 条近期日志</h4>
+        <Button size="sm" variant="ghost" onClick={onCloseLog}>关闭日志</Button>
+      </div>
+      {kind === "docker" && <p className="monitor-note"><code>{log.row.id.slice(0, 12)}</code></p>}
+      {reading && <p className="monitor-note" role="status">正在连接并读取日志…</p>}
+      {error && <Notice tone="danger"><span className="linux-service-diagnostic">{error}</span></Notice>}
+      {log.data?.diagnostic && <Notice tone="warning"><span className="linux-service-diagnostic">{log.data.diagnostic}</span></Notice>}
+      {log.data && (log.data.text ? <pre className="ui-scroll-area" tabIndex={0} aria-label="日志内容">{log.data.text}</pre>
+        : <p className="monitor-note" role="status">没有可读取的日志。</p>)}
+    </section>}
+    {list?.diagnostic && <Notice tone="warning"><span className="linux-service-diagnostic">{list.diagnostic}</span></Notice>}
+    {list?.limited && <p className="monitor-note" role="status">显示前 {list.rows.length} 项。</p>}
+    {list && list.rows.length > 0 && <SearchField label={`筛选 ${label}`} placeholder={kind === "systemd" ? "按名称、状态筛选" : "按名称、镜像、状态筛选"}
+      value={filter} onValueChange={setFilter} />}
+    {list && !rows.length && <p className="monitor-note" role="status">{list.rows.length ? "没有匹配的结果。"
+      : kind === "systemd" ? "未找到已加载的服务。" : "未找到容器。"}</p>}
+    {rows.length > 0 && <ul className="linux-service-list ui-scroll-area" aria-label={`${label}列表`}>
+      {rows.map(row => {
+        const availableAction = actionForLinuxServiceRow(kind, row);
+        const name = displayLinuxServiceText(row.name);
+        return <li key={row.id}>
+          <div className="linux-service-row-description">
+            <span className="linux-service-name" title={name}>{name}</span>
+            {row.description && <span className="monitor-note" title={displayLinuxServiceText(row.description)}>{displayLinuxServiceText(row.description)}</span>}
+            <span className="monitor-note">{displayLinuxServiceText(row.detail)}</span>
+          </div>
+          <div className="linux-service-row-actions">
+            <Badge tone={statusTone(row.state)}>{displayLinuxServiceText(row.state)}</Badge>
+            <Button size="sm" variant="ghost" aria-disabled={busy} aria-label={`查看 ${name} 的日志`}
+              onClick={event => { if (!busy) onReadLog(row, event.currentTarget); }}>日志</Button>
+            {availableAction && <Button size="sm" variant="ghost" aria-disabled={busy} aria-label={`${actionNames[availableAction]} ${name}`}
+              onClick={() => { if (!busy) onAction(row); }}>{actionNames[availableAction]}</Button>}
+          </div>
+        </li>;
+      })}
+    </ul>}
+  </section>;
+}

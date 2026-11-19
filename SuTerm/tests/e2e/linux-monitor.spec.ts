@@ -234,6 +234,7 @@ test("disk frames preserve their own sample time and expire independently of rec
   const id = await start(page);
   await output(page, id, frame(id, 1, 20), 1);
   await output(page, id, `BEGIN\t1\t${id}\tdisk\t1\t1\tboot\nSTATUS\tok\nFS\toverlay\t2048\t1024\t1024\t50\t/a path\nEND\t${id}\tdisk\t1\n`, 2);
+  await dialog(page).getByRole("button", { name: "网络与磁盘", exact: true }).click();
   await expect(dialog(page).getByText("文件系统数据已过期。", { exact: true })).toBeVisible();
   await expect(dialog(page).getByText("/a path", { exact: true })).toBeVisible();
   await expect(footer.locator("time").first()).toHaveAttribute("datetime", receivedAt.toISOString());
@@ -348,6 +349,9 @@ test.describe("monitor layout with one vertical scroll area", () => {
       await seed(page);
       const id = await start(page);
       await output(page, id, populatedFrame(id, 1, 10), 1);
+      const details = dialog(page).getByRole("button", { name: "网络与磁盘", exact: true });
+      await expect(details).toHaveAttribute("aria-expanded", "false");
+      await details.click();
       const liveNetwork = dialog(page).getByRole("region", { name: "网络接口列表", exact: true });
       const rateCell = liveNetwork.locator("tbody tr").first().getByRole("cell").nth(1);
       const tableGeometry = () => liveNetwork.evaluate(element => ({
@@ -618,6 +622,7 @@ test("the monitor can reach the end of full tables and returns to the first row 
   const filesystems = Array.from({ length: 4096 }, (_, index) =>
     `FS\text4\t8388608\t4194304\t4194304\t50\t/data/volume-${index}\n`).join("");
   await output(page, id, `BEGIN\t1\t${id}\tdisk\t1\t10\tboot\nSTATUS\tok\n${filesystems}END\t${id}\tdisk\t1\n`, 2);
+  await panel.getByRole("button", { name: "网络与磁盘", exact: true }).click();
 
   for (const [name, lastText] of [["网络接口列表", "ethernet-4095"], ["文件系统列表", "/data/volume-4095"]]) {
     const table = panel.getByRole("region", { name, exact: true });

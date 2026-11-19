@@ -42,12 +42,13 @@ export interface SftpConnection extends SftpDirectory {
   jobId: string; host: Host; job: ToolSnapshot | null; ready: boolean; finalizing: boolean; error: string;
   hardlink: boolean; posixRename: boolean; tasks: readonly SftpTask[]; previousTasks: readonly SftpTask[];
   pauseState: SftpPauseState;
+  transferLimit?: number;
   notices: ReadonlyArray<{ message: string; uncertain: boolean; positive?: boolean }>; pollingError: string;
   batch: SftpBatch | null; previousBatch: SftpBatch | null; previousBatchJobId: string | null; batchPollingError: string; batchStarting: boolean;
   batchCursor: number | null; batchPage: SftpBatchPage | null; batchPageLoading: boolean; batchPageError: string; batchPageHistory: readonly number[];
 }
 export type SftpPauseState = "running" | "pausing" | "paused";
-interface Attempt { view: SftpConnection; timer?: ReturnType<typeof setTimeout>; polling: boolean; finalPoll: boolean; complete: boolean; finalRetries: number; operations: Set<string>; listingRequests: Set<string>; pageGeneration: number; queueGeneration: number; pageRequest?: { key: string; promise: Promise<void> }; batchRequestPending: boolean; uploadBatchRefresh?: { directory: string; previousId?: string } }
+interface Attempt { view: SftpConnection; timer?: ReturnType<typeof setTimeout>; polling: boolean; finalPoll: boolean; complete: boolean; finalRetries: number; operations: Set<string>; listingRequests: Set<string>; pageGeneration: number; queueGeneration: number; pageRequest?: { key: string; promise: Promise<void> }; batchRequestPending: boolean; uploadBatchRefresh?: { directory: string; previousId?: string }; transferLimitWrite?: Promise<void> }
 interface Pending { attempt: Attempt; path: string; resolve: () => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout> }
 type Mutation = { type: "mkdir" | "remove"; path: string } | { type: "rename"; path: string; target: string };
 
@@ -235,6 +236,18 @@ export class SftpFilesManager {
     try { await invoke("sftp_pause", { jobId, paused }); }
     catch (error) { if (attempt.queueGeneration === generation) this.patch(attempt, { pauseState: previous }); throw error; }
   }
+  async setTransferLimit(jobId: string, mibPerSecond: number): Promise<void> {
+    const attempt = this.connected(jobId);
+    const save = async () => {
+      this.connected(jobId);
+      await invoke("sftp_transfer_limit", { jobId, mibPerSecond });
+      if (this.current(attempt)) this.patch(attempt, { transferLimit: mibPerSecond });
+    };
+    const write = attempt.transferLimitWrite ? attempt.transferLimitWrite.then(save, save) : save();
+    attempt.transferLimitWrite = write;
+    try { await write; }
+    finally { if (attempt.transferLimitWrite === write) attempt.transferLimitWrite = undefined; }
+  }
   async recover(jobId: string, recoveryId: string, restart: boolean, overwrite = false, overwriteTarget: string | null = null): Promise<void> {
     this.connected(jobId); await invoke("sftp_recover", { jobId, recoveryId, restart, overwrite, overwriteTarget });
   }
@@ -246,6 +259,9 @@ export class SftpFilesManager {
   }
   async downloadTree(jobId: string, paths: string[], recoverable = true): Promise<void> {
     await this.startBatch(jobId, () => invoke("sftp_download_tree", { jobId, paths, recoverable }));
+  }
+  async downloadWorkspace(jobId: string, paths: string[], grantId: string, revision: number, recoverable: boolean): Promise<void> {
+    await this.startBatch(jobId, () => invoke("sftp_workspace_download", { jobId, paths, grantId, revision, recoverable }));
   }
   async recoverBatch(jobId: string, recoveryId: string): Promise<void> {
     await this.startBatch(jobId, () => invoke("sftp_recover_batch", { jobId, recoveryId }));

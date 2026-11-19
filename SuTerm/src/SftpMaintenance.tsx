@@ -3,7 +3,7 @@ import { Badge, Button, Checkbox, Notice, SelectField, TextField } from "@mono-u
 import { NativeDialog as Dialog, useNativeWindows } from "./native-windows";
 import { NativeAsyncAction, NativeSftpMaintenanceAction, NativeSftpMaintenanceCancel } from "./native-view-protocol";
 import { SftpTextEditor } from "./SftpTextEditor";
-import { displayRemote, remoteParent, sftpConnected, sftpEditorTarget, type SftpConnection } from "./sftp-files";
+import { displayRemote, remoteJoin, remoteParent, sftpConnected, sftpEditorTarget, type SftpConnection } from "./sftp-files";
 import { sftpEndpointMatches } from "./sftp-target";
 import type { SftpFilesPort } from "./SftpFiles";
 import type { SftpEditorMetadata } from "./sftp-editor-model";
@@ -146,6 +146,18 @@ export function useSftpMaintenance({ manager, connection, ready, blocked, refres
   </section>;
   const displayMetadata = activeDoc ? (({ target: _target, ...metadata }) => metadata)(activeDoc) : null;
   const editor = activeDoc && documents ? documents.bindDocument(activeDoc.docId) : null;
+  const editorChoices = available && connection?.directoryValid && !connection.listing
+    ? connection.entries.filter(item => item.kind === "file" && remoteJoin(connection.path, item.name) !== activeDoc?.path).slice(0, 128)
+    : [];
+  function openEditorChoice(name: string) {
+    const latest = manager.getSnapshot().find(item => item.jobId === connection?.jobId);
+    if (!latest || !sftpConnected(latest) || latest.path !== connection?.path || latest.requestId !== connection?.requestId
+      || !latest.directoryValid || latest.listing || !latest.entries.some(item => item.name === name && item.kind === "file")) {
+      setError("远端目录已变化，请刷新后重新选择文件。");
+      return;
+    }
+    editText(remoteJoin(latest.path, name));
+  }
   const dialogs = <>
     <Dialog nativeKind="sftp-maintenance" nativeSource={panel ? JSON.stringify([panel, boundJobId, plan?.id, selection]) : ""} nativeBusy={busy} open={panel !== null && !blocked} dismissOnOutsidePointer={false} onOpenChange={open => { if (!open && !busy) setPanel(null); }} title={panel === "forget" ? "移除本地维护计划" : panel === "permissions" ? "修改所选项目POSIX权限" : plan?.kind === "delete" ? "递归删除完整计划" : "单向镜像完整计划"}>
       {panel === "permissions" && <div className="sftp-confirm">
@@ -184,8 +196,23 @@ export function useSftpMaintenance({ manager, connection, ready, blocked, refres
       {error && <Notice tone="danger">{error}</Notice>}
       {busy && operationJobId && <NativeSftpMaintenanceCancel key={operationJobId} onCancel={() => manager.cancelMaintenance?.(operationJobId).catch(reason => setError(String(reason)))} />}
     </Dialog>
-    <Dialog nativeKind="sftp-editor" nativeSource={activeDoc ? JSON.stringify([activeDoc.docId,activeDoc.jobId,activeDoc.target]) : ""} nativeBusy={activeDoc?.saving} open={!!activeDoc} onOpenChange={open => { if (!open && activeDoc) void askClose(activeDoc.docId).catch(reason => setError(String(reason))); }} title="内置文本编辑" size="wide" dismissOnOutsidePointer={false}>
+    <Dialog nativeKind="sftp-editor" nativeSource={activeDoc ? JSON.stringify([activeDoc.docId,activeDoc.jobId,activeDoc.target]) : ""} nativeBusy={activeDoc?.saving} open={!!activeDoc} onOpenChange={open => { if (!open && activeDoc) void askClose(activeDoc.docId).catch(reason => setError(String(reason))); }} title="内置文本编辑" size="wide" modal={false} dismissOnOutsidePointer={false}>
       {activeDoc && displayMetadata && documents && <>
+        {editorChoices.length > 0 && <SelectField label="打开当前目录中的文件" value="" onValueChange={openEditorChoice}
+          options={[{ value: "", label: "选择其他文件", disabled: true },
+            ...editorChoices.map(item => ({ value: item.name, label: displayRemote(item.name) }))]} />}
+        {drafts.length > 1 && <div className="sftp-editor-tabs ui-scroll-area" role="group" aria-label="已打开的远端文件">
+          {drafts.map(document => <Button size="sm" key={document.docId}
+            variant={document.docId === activeDoc.docId ? "secondary" : "ghost"}
+            aria-pressed={document.docId === activeDoc.docId}
+            aria-label={`切换到文件 ${displayRemote(document.path)}`}
+            aria-description={`${document.hostLabel}${document.dirty ? "，有未保存内容" : ""}`}
+            disabled={blocked || busy || !!activeDoc.saving}
+            onClick={() => { if (document.docId !== activeDoc.docId) void run(() => selectDoc(document.docId), ""); }}>
+            <span className="sftp-editor-tab-name">{displayRemote(document.path.split("/").at(-1) || document.path)}</span>
+            {document.dirty && <span className="sftp-editor-tab-dirty" aria-hidden="true" />}
+          </Button>)}
+        </div>}
         {editorNeedsRebind && <div>
           <Notice tone="warning">文件连接已变化或此稿来自本地恢复，请明确绑定当前原目标连接。保存前仍核对原完整 SHA。</Notice>
           <p className="sftp-path">原实际目标 {displayRemote(activeDoc.target.effectiveTarget ?? `${activeDoc.target.user}@${activeDoc.target.address}:${activeDoc.target.port}`)} · 安全代际 {activeDoc.target.securityContext?.slice(0, 16) ?? "旧稿未记录"}</p>
@@ -210,7 +237,7 @@ export function useSftpMaintenance({ manager, connection, ready, blocked, refres
           />
         </div>}
         {error && <Notice tone="danger">{error}</Notice>}
-        {editor && <SftpTextEditor docId={activeDoc.docId} version={activeDoc.version} metadata={displayMetadata} disabled={blocked} onRequestDocument={async () => editor.read()} onPatch={async patch => editor.patch(patch)} onSave={async (id, sequence) => { if (editorNeedsRebind) throw new Error("请先绑定当前原目标连接再保存。"); await editor.save(id, sequence); refresh(activeDoc.jobId, [remoteParent(activeDoc.path)]); }} onClose={async (id, sequence) => { editor.assert(id); if (editor.read().sequence !== sequence) throw new Error("最后输入尚未同步，请等待确认。"); await askClose(id); }} />}
+        {editor && <SftpTextEditor key={activeDoc.docId} docId={activeDoc.docId} version={activeDoc.version} metadata={displayMetadata} disabled={blocked} onRequestDocument={async () => editor.read()} onPatch={async patch => editor.patch(patch)} onSave={async (id, sequence) => { if (editorNeedsRebind) throw new Error("请先绑定当前原目标连接再保存。"); await editor.save(id, sequence); refresh(activeDoc.jobId, [remoteParent(activeDoc.path)]); }} onClose={async (id, sequence) => { editor.assert(id); if (editor.read().sequence !== sequence) throw new Error("最后输入尚未同步，请等待确认。"); await askClose(id); }} />}
       </>}
     </Dialog>
     <Dialog nativeKind="sftp-editor-close" nativeSource={closeDocId ?? ""} nativeBusy={busy || closingDoc?.saving} open={!!closingDoc && !blocked} dismissOnOutsidePointer={false} onOpenChange={open => { if (!open && !busy && !closingDoc?.saving) setCloseDocId(null); }} title="关闭未保存编辑稿">

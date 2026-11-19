@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type Ref } from "react";
+import { useEffect, useId, useMemo, useState, type Ref } from "react";
 import {
   ActionButton,
   Button,
@@ -10,7 +10,8 @@ import {
   TabBar,
 } from "@mono-ui/core";
 import { HostRow, type HostRowSession } from "./HostRow";
-import { hostRowQualifiers, type Host } from "./hosts";
+import { ChevronDown, ChevronRight } from "lucide-react";
+import { hostGroupMatches, hostGroupPath, hostRowQualifiers, type Host } from "./hosts";
 import { formatQuickTarget, resolveQuickConnection, type QuickSshTarget } from "./quick-connection";
 import { isDesktop, type SshEnvironment } from "./ssh";
 import "./ConnectionPanel.css";
@@ -28,8 +29,7 @@ interface ConnectionPanelProps {
   search: string;
   onSearchChange: (value: string) => void;
   searchRef?: Ref<HTMLDivElement>;
-  searchOpen: boolean;
-  onSearchToggle: () => void;
+  onSearchFocus: () => void;
   groupFilter: string | null;
   onGroupChange: (value: string | null) => void;
   recentOnly: boolean;
@@ -49,6 +49,72 @@ interface ConnectionPanelProps {
   onCancelSplitHost: () => void;
   onEdit: (host: Host, entry: HTMLElement | null, intent?: "remove") => void;
   onCreate: () => void;
+  onBackup: () => void;
+}
+
+interface HostGroup {
+  key: string;
+  name: string;
+  count: number;
+  hosts: Host[];
+  children: Map<string, HostGroup>;
+}
+
+const noCollapsedGroups: ReadonlySet<string> = new Set();
+
+function groupHosts(hosts: readonly Host[]) {
+  const groups = new Map<string, HostGroup>();
+  for (const host of hosts) {
+    let children = groups;
+    let key = "";
+    let leaf: HostGroup | undefined;
+    for (const name of hostGroupPath(host.group).split("/")) {
+      key = key ? key + "/" + name : name;
+      let group = children.get(name);
+      if (!group) {
+        group = { key, name, count: 0, hosts: [], children: new Map() };
+        children.set(name, group);
+      }
+      group.count++;
+      children = group.children;
+      leaf = group;
+    }
+    leaf?.hosts.push(host);
+  }
+  return groups;
+}
+
+function allGroupPaths(groups: Iterable<HostGroup>): string[] {
+  return [...groups].flatMap(group => [group.key, ...allGroupPaths(group.children.values())]);
+}
+
+function groupLabel(path: string) { return path.split("/").join(" / "); }
+
+function HostGroupRows({ group, depth = 0, collapsed, toggle, renderHost }: {
+  group: HostGroup;
+  depth?: number;
+  collapsed: ReadonlySet<string>;
+  toggle: (key: string) => void;
+  renderHost: (host: Host) => React.ReactNode;
+}) {
+  const listId = useId();
+  const expanded = !collapsed.has(group.key);
+  const Chevron = expanded ? ChevronDown : ChevronRight;
+  return <li className="connection-host-group">
+    <div className="connection-group-heading" style={{ marginInlineStart: Math.min(depth, 3) * 10 }}>
+      <Button variant="ghost" size="sm" fullWidth aria-expanded={expanded} aria-controls={expanded ? listId : undefined}
+        onClick={() => toggle(group.key)}>
+        <span className="connection-group-label">
+          <Chevron size={13} aria-hidden="true" /><span>{group.name}</span><small aria-hidden="true">{group.count}</small>
+        </span>
+      </Button>
+    </div>
+    {expanded && <ul className="connection-host-list" id={listId}>
+      {group.hosts.map(renderHost)}
+      {[...group.children.values()].map(child => <HostGroupRows key={child.key} group={child} depth={depth + 1}
+        collapsed={collapsed} toggle={toggle} renderHost={renderHost} />)}
+    </ul>}
+  </li>;
 }
 
 export function ConnectionPanel({
@@ -63,8 +129,7 @@ export function ConnectionPanel({
   search,
   onSearchChange,
   searchRef,
-  searchOpen,
-  onSearchToggle,
+  onSearchFocus,
   groupFilter,
   onGroupChange,
   recentOnly,
@@ -84,24 +149,56 @@ export function ConnectionPanel({
   onCancelSplitHost,
   onEdit,
   onCreate,
+  onBackup,
 }: ConnectionPanelProps) {
   const [groupOpen, setGroupOpen] = useState(false);
   const [submittedQuery, setSubmittedQuery] = useState<string | null>(null);
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(noCollapsedGroups);
+  const [filteredCollapse, setFilteredCollapse] = useState<{ key: string; collapsed: ReadonlySet<string> }>();
   const quick = useMemo(() => resolveQuickConnection(search, hosts), [search, hosts]);
   const exactHosts = quick.kind === "ambiguous" ? quick.hosts : quick.kind === "existing" ? [quick.host] : [];
-  const exactInScope = exactHosts.filter(host => (groupFilter === null || groupFilter === host.group)
+  const exactInScope = exactHosts.filter(host => hostGroupMatches(host.group, groupFilter)
     && (!openedOnly || hostSessions.has(host.id)) && (!recentOnly || recentIds.includes(host.id)));
-  const listedHosts = searchOpen && exactInScope.length && !visibleHosts.length ? exactInScope : visibleHosts;
+  const listedHosts = exactInScope.length && !visibleHosts.length ? exactInScope : visibleHosts;
   const qualifiers = useMemo(() => hostRowQualifiers(hosts, disambiguators), [hosts, disambiguators]);
-  const groups = Array.from(new Set(hosts.map(host => host.group)));
-  const discoveredCount = hosts.filter(host => !savedIds.has(host.id)).length;
-  const missingGroup = groupFilter !== null && !groups.includes(groupFilter);
+  const groups = useMemo(() => allGroupPaths(groupHosts(hosts).values()), [hosts]);
+  const discoveredCount = useMemo(() => hosts.filter(host => !savedIds.has(host.id)).length, [hosts, savedIds]);
+  const selectedGroup = groupFilter === null ? null : hostGroupPath(groupFilter);
+  const missingGroup = selectedGroup !== null && !groups.includes(selectedGroup);
   const groupOptions = [
     { value: "all", label: "全部分组" },
-    ...groups.map(group => ({ value: `group:${group}`, label: group })),
-    ...(missingGroup ? [{ value: `group:${groupFilter}`, label: `${groupFilter}（已不存在）`, disabled: true }] : []),
+    ...groups.map(group => ({ value: `group:${group}`, label: groupLabel(group) })),
+    ...(missingGroup ? [{ value: `group:${selectedGroup}`, label: `${groupLabel(selectedGroup)}（已不存在）`, disabled: true }] : []),
   ];
   const filtering = search.trim() !== "" || groupFilter !== null || recentOnly || openedOnly;
+  const filterKey = JSON.stringify([search, groupFilter, openedOnly]);
+  const shownCollapsed = !filtering ? collapsed
+    : filteredCollapse?.key === filterKey ? filteredCollapse.collapsed : noCollapsedGroups;
+  const hostGroups = useMemo(() => recentOnly ? [] : [...groupHosts(listedHosts).values()], [listedHosts, recentOnly]);
+
+  function toggleGroup(key: string) {
+    const next = new Set(shownCollapsed);
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
+    if (filtering) setFilteredCollapse({ key: filterKey, collapsed: next });
+    else setCollapsed(next);
+  }
+
+  function renderHost(host: Host) {
+    return <li key={host.id}>
+      <HostRow
+        host={host}
+        current={host.id === currentHostId}
+        session={hostSessions.get(host.id)}
+        identityLabel={disambiguators.get(host.id)}
+        qualifier={qualifiers.get(host.id)}
+        onOpen={onConnect}
+        choosingSplitHost={choosingSplitHost}
+        onSelectSession={onSelectSession}
+        onEdit={onEdit}
+      />
+    </li>;
+  }
 
   function connectQuick() {
     if (quick.kind === "temporary") onTemporaryConnect(quick.target);
@@ -129,7 +226,7 @@ export function ConnectionPanel({
         <span className="connection-host-count" aria-label="主机数量">
           {filtering ? `${listedHosts.length} / ${hosts.length}` : hosts.length}
         </span>
-        <IconButton icon="search" size="sm" label="搜索主机" aria-expanded={searchOpen} aria-controls={searchOpen ? "connection-search" : undefined} onClick={onSearchToggle} />
+        <IconButton icon="search" size="sm" label="搜索主机" aria-controls="connection-search" onClick={onSearchFocus} />
         <Popover
           open={open && groupOpen}
           onOpenChange={setGroupOpen}
@@ -152,7 +249,7 @@ export function ConnectionPanel({
           />
           <SelectField
             label="主机分组"
-            value={groupFilter === null ? "all" : `group:${groupFilter}`}
+            value={selectedGroup === null ? "all" : `group:${selectedGroup}`}
             onValueChange={value => {
               onGroupChange(value === "all" ? null : value.slice(6));
               setGroupOpen(false);
@@ -162,38 +259,39 @@ export function ConnectionPanel({
           <p className="connection-source-summary">
             {hosts.length - discoveredCount} 台本机 · {discoveredCount} 台 config
           </p>
+          <div className="connection-management-action">
+            <Button variant="secondary" size="sm" fullWidth onClick={() => { setGroupOpen(false); onBackup(); }}>连接备份</Button>
+          </div>
         </Popover>
         <IconButton icon="plus" size="sm" label="添加主机连接" onClick={onCreate} />
       </header>
-      {(searchOpen || choosingSplitHost || groupFilter !== null || recentOnly || openedOnly) && <div className="connection-browser-filters">
+      <div className="connection-browser-filters">
         {choosingSplitHost && <div className="connection-active-group">
           <span>选择右侧 SSH 面板</span>
           <IconButton icon="close" size="sm" label="取消选择右侧 SSH 面板" onClick={onCancelSplitHost} />
         </div>}
-        {searchOpen && (
-          <div id="connection-search" className="host-search" ref={searchRef} onKeyDown={event => {
-            if (event.key !== "Enter" || !(event.target instanceof HTMLInputElement)
-              || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.repeat) return;
-            event.preventDefault();
-            connectQuick();
-          }}>
-            <SearchField label="搜索主机" placeholder="搜索主机或输入 user@host" value={search}
-              onValueChange={value => { setSubmittedQuery(null); onSearchChange(value); }} />
-            {quick.kind === "temporary" && <Button size="sm" variant="secondary" fullWidth onClick={connectQuick}>
-              <span className="quick-connection-label">临时连接 {formatQuickTarget(quick.target)}</span>
-            </Button>}
-            {quick.kind === "ambiguous" && exactInScope.length > 0 && <p className="quick-connection-message" role="status">有多个相符的主机，请从列表中选择。</p>}
-            {exactHosts.length > 0 && !exactInScope.length && submittedQuery === search && <p className="quick-connection-message" role="status">匹配的主机在当前筛选范围外。</p>}
-            {quick.kind === "invalid" && submittedQuery === search && <p className="quick-connection-message" role="status">{quick.message}</p>}
-          </div>
-        )}
+        <div id="connection-search" className="host-search" ref={searchRef} onKeyDown={event => {
+          if (event.key !== "Enter" || !(event.target instanceof HTMLInputElement)
+            || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.repeat) return;
+          event.preventDefault();
+          connectQuick();
+        }}>
+          <SearchField label="搜索主机" placeholder="搜索主机或输入 user@host" value={search}
+            onValueChange={value => { setSubmittedQuery(null); onSearchChange(value); }} />
+          {quick.kind === "temporary" && <Button size="sm" variant="secondary" fullWidth onClick={connectQuick}>
+            <span className="quick-connection-label">临时连接 {formatQuickTarget(quick.target)}</span>
+          </Button>}
+          {quick.kind === "ambiguous" && exactInScope.length > 0 && <p className="quick-connection-message" role="status">有多个相符的主机，请从列表中选择。</p>}
+          {exactHosts.length > 0 && !exactInScope.length && submittedQuery === search && <p className="quick-connection-message" role="status">匹配的主机在当前筛选范围外。</p>}
+          {quick.kind === "invalid" && submittedQuery === search && <p className="quick-connection-message" role="status">{quick.message}</p>}
+        </div>
         {(groupFilter !== null || recentOnly || openedOnly) && (
           <div className="connection-active-group">
-            <span>{[recentOnly ? "最近" : openedOnly ? "已打开" : "", groupFilter && `${groupFilter}${missingGroup ? "（已不存在）" : ""}`].filter(Boolean).join(" · ")}</span>
+            <span>{[recentOnly ? "最近" : openedOnly ? "已打开" : "", selectedGroup !== null && `${groupLabel(selectedGroup)}${missingGroup ? "（已不存在）" : ""}`].filter(Boolean).join(" · ")}</span>
             <IconButton icon="close" size="sm" label="清除主机筛选" onClick={() => { onGroupChange(null); onRecentChange(false); onOpenedChange(false); }} />
           </div>
         )}
-      </div>}
+      </div>
       <div className="connection-browser-results" role="status" aria-label="匹配主机数量">
         匹配 {listedHosts.length} 台主机，共 {hosts.length} 台
       </div>
@@ -202,26 +300,16 @@ export function ConnectionPanel({
           <div className="connection-browser-list ui-scroll-area">
             {listedHosts.length ? (
               <ul className="connection-host-list" aria-label="主机列表">
-                {listedHosts.map(host => (
-                  <li key={host.id}>
-                    <HostRow
-                      host={host}
-                      current={host.id === currentHostId}
-                      session={hostSessions.get(host.id)}
-                      identityLabel={disambiguators.get(host.id)}
-                      qualifier={qualifiers.get(host.id)}
-                      onOpen={onConnect}
-                      choosingSplitHost={choosingSplitHost}
-                      onSelectSession={onSelectSession}
-                      onEdit={onEdit}
-                    />
-                  </li>
+                {recentOnly ? listedHosts.map(renderHost) : hostGroups.map(group => (
+                  <HostGroupRows key={group.key} group={group} collapsed={shownCollapsed} toggle={toggleGroup} renderHost={renderHost} />
                 ))}
               </ul>
-            ) : searchOpen && quick.kind === "temporary" ? null : (
+            ) : quick.kind === "temporary" ? null : sshScanning && !hosts.length ? (
+              <EmptyState title="正在检测 SSH 主机" description="正在读取 .ssh/config…" />
+            ) : (
               <EmptyState
-                title={hosts.length ? "没有匹配的主机" : "添加第一台主机"}
-                description={hosts.length ? "试试其他关键词或分组。" : "保存连接配置后即可打开终端。"}
+                title={hosts.length ? "没有匹配的主机" : sshError ? "SSH config 检测失败" : "添加第一台主机"}
+                description={hosts.length ? "试试其他关键词或分组。" : sshError || "保存连接配置后即可打开终端。"}
                 action={!hosts.length && (
                   <ActionButton action="create" size="sm" label="添加主机" onClick={onCreate} />
                 )}

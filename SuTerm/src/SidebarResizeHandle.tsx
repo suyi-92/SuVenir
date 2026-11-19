@@ -7,6 +7,7 @@ const mainReserve = 320;
 
 export function SidebarResizeHandle({ panelId, onResizingChange }: { panelId: string; onResizingChange(resizing: boolean): void }) {
   const handle = useRef<HTMLDivElement>(null);
+  const panelPreference = `${preference}.${panelId}`;
   const resizing = useRef(onResizingChange);
   resizing.current = onResizingChange;
   const drag = useRef<{ pointer: number; x: number; start: number; previous: string } | null>(null);
@@ -28,9 +29,10 @@ export function SidebarResizeHandle({ panelId, onResizingChange }: { panelId: st
     const panel = document.getElementById(panelId);
     if (!parent || !panel) return;
     try {
-      const saved = Number(localStorage.getItem(preference));
+      const saved = Number(localStorage.getItem(panelPreference) ?? localStorage.getItem(preference));
       if (Number.isInteger(saved) && saved >= minimum && saved <= maximum)
         parent.style.setProperty("--sidebar-preferred", saved + "px");
+      else parent.style.removeProperty("--sidebar-preferred");
     } catch { /* Width can still be adjusted for this window. */ }
     measure();
     const observer = new ResizeObserver(measure);
@@ -59,7 +61,7 @@ export function SidebarResizeHandle({ panelId, onResizingChange }: { panelId: st
       }
       delete parent.dataset.sidebarResizing;
     };
-  }, [panelId]);
+  }, [panelId, panelPreference]);
 
   function setWidth(value: number) {
     const width = Math.round(Math.min(range.max, Math.max(minimum, value)));
@@ -69,8 +71,7 @@ export function SidebarResizeHandle({ panelId, onResizingChange }: { panelId: st
 
   function save(width: number | null) {
     try {
-      if (width === null) localStorage.removeItem(preference);
-      else localStorage.setItem(preference, String(width));
+      localStorage.setItem(panelPreference, width === null ? "default" : String(width));
     } catch { /* The current width remains usable without storage. */ }
   }
 

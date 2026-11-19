@@ -39,7 +39,7 @@ export interface ToolSnapshot {
   effectiveConfig?: Record<string, string[]>;
   securityContext?: string;
   id: string;
-  owner: "check" | "tmux-verification" | "recovery" | "monitor" | "forward" | "sftp";
+  owner: "check" | "tmux-verification" | "recovery" | "monitor" | "linux-services" | "forward" | "forward-discovery" | "sftp";
   host: Host;
   label?: string;
   status: "starting" | "running" | "cancelling" | "finished";

@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import { Button } from "@mono-ui/core";
+import { Pencil } from "lucide-react";
 import type { Host } from "./hosts";
 import { WorkbenchContextMenu } from "./WorkbenchContextMenu";
 import type { SshStatus } from "./ssh";
@@ -50,6 +51,10 @@ export function HostRow({ host, session, current, identityLabel, qualifier, choo
       <div className="host-row-action">
         {identityLabel ? <Tooltip side="right" content={`${host.name} · ${identityLabel}`}><span className="host-row-tooltip">{contextButton}</span></Tooltip> : contextButton}
       </div>
+      <Button size="sm" variant="ghost" aria-label={`编辑 ${host.name}${identityLabel ? ` · ${identityLabel}` : ""}`}
+        onClick={event => onEdit(host, event.currentTarget)}>
+        <Pencil size={14} aria-hidden="true" />
+      </Button>
     </article>
   );
 }

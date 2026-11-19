@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 import { chooseApplicationAction, emitSsh, installSshMock, sshCalls } from "./ssh-fixture";
 
 const host = { id: "maintenance-host", name: "维护测试主机", address: "192.0.2.44", port: 22, user: "tester", group: "测试", note: "" };
-async function open(page: Page, raw: string, autoRecover = false, securityContext?: string, lifecycleTest = false) {
+async function open(page: Page, raw: string, autoRecover = false, securityContext?: string, lifecycleTest = false, extraFiles: string[] = []) {
   await installSshMock(page);
   await page.addInitScript(({ raw, lifecycleTest }) => {
     const runtime = (window as any).__TAURI_INTERNALS__;
@@ -44,7 +44,8 @@ async function open(page: Page, raw: string, autoRecover = false, securityContex
   await emitSsh(page, jobId, { type: "sftp", sequence: 10, event: { type: "ready", path: "/remote", hardlink: true, posixRename: true } });
   await expect.poll(async () => (await sshCalls(page, "sftp_action")).filter(call => call.args.action.type === "list").length).toBeGreaterThan(0);
   const action = (await sshCalls(page, "sftp_action")).filter(call => call.args.action.type === "list").at(-1)!.args.action;
-  await emitSsh(page, jobId, { type: "sftp", sequence: 11, event: { type: "directory", requestId: action.requestId, path: "/remote", entries: [{ name: "编辑.txt", kind: "file", size: raw.length, modified: 1_700_000_000, permissions: 0o6751 }], more: false, append: false } });
+  await emitSsh(page, jobId, { type: "sftp", sequence: 11, event: { type: "directory", requestId: action.requestId, path: "/remote", entries:
+    ["编辑.txt", ...extraFiles].map(name => ({ name, kind: "file", size: raw.length, modified: 1_700_000_000, permissions: 0o6751 })), more: false, append: false } });
   if (autoRecover) {
     await fileMore(page,"连接选项");
     await fileOptionDialog(page, "连接选项").getByRole("checkbox", { name: `${host.name} · SFTP断线后自动重连（仅本次运行）`, exact: true }).check();
@@ -54,6 +55,25 @@ async function open(page: Page, raw: string, autoRecover = false, securityContex
   await expect(editor.getByRole("textbox", { name: "文件内容", exact: true })).toBeEnabled();
   return editor;
 }
+
+test("switching between remote document tabs keeps each unsaved draft and save target", async ({ page }) => {
+  const editor = await open(page, "original", false, undefined, false, ["另一个.txt"]);
+  const content = editor.getByRole("textbox", { name: "文件内容", exact: true });
+  await content.fill("first draft");
+  await editor.getByRole("combobox", { name: "打开当前目录中的文件" }).click();
+  await page.getByRole("option", { name: "另一个.txt", exact: true }).click();
+  const tabs = editor.getByRole("group", { name: "已打开的远端文件" });
+  const second = tabs.getByRole("button", { name: "切换到文件 /remote/另一个.txt", exact: true });
+  await expect(second).toHaveAttribute("aria-pressed", "true");
+  await expect(content).toHaveValue("original");
+  await content.fill("second draft");
+  await tabs.getByRole("button", { name: "切换到文件 /remote/编辑.txt", exact: true }).click();
+  await expect(content).toHaveValue("first draft");
+  await editor.getByRole("button", { name: "保存", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__maintenance.saves.at(-1)?.path)).toBe("/remote/编辑.txt");
+  await second.click();
+  await expect(content).toHaveValue("second draft");
+});
 
 for (const [label, raw] of [["CRLF", "a\r\nb"], ["CR", "a\rb"], ["mixed", "中\r\n文\r😀\nlast"]]) {
   test(`editor ${label} DOM last input is included before save-and-close with original line endings`, async ({ page }) => {

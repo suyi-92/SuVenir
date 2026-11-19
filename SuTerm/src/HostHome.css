@@ -32,7 +32,7 @@
   line-height: 1.1;
 }
 
-.host-home-brand p, .home-empty-recent {
+.host-home-brand p, .host-home-hint {
   margin: 5px 0 0;
   color: var(--app-muted);
   font-size: 13px;
@@ -52,7 +52,7 @@
 
 .host-home-actions { flex-wrap: wrap; margin-top: 10px; }
 .host-home-section-title { justify-content: space-between; }
-.home-empty-recent { margin-top: 12px; }
+.host-home-hint { margin: -14px 0 0; }
 .home-recent-list {
   display: grid;
   margin: 8px 0 0;

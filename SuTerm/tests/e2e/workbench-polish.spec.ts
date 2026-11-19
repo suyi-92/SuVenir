@@ -54,9 +54,40 @@ test("the host list frame has equal side spacing with and without overflow", asy
 
   await panel.getByRole("button", { name: "搜索主机", exact: true }).click();
   await panel.getByRole("searchbox").fill(hosts[0].name);
-  await expect(list.getByRole("listitem")).toHaveCount(1);
+  await expect(list.getByRole("article")).toHaveCount(1);
   expect(await list.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(false);
   expect(await insets()).toEqual(overflowingInsets);
+});
+
+test("remote desktop passes the selected protocol and endpoint to Windows", async ({ page }) => {
+  await installSshMock(page);
+  await page.addInitScript(() => {
+    const bindings = (window as any).__TAURI_INTERNALS__;
+    const invoke = bindings.invoke;
+    bindings.invoke = (command: string, args: unknown) => command === "pick_vnc_viewer"
+      ? Promise.resolve("C:\\Fixture\\vncviewer.exe")
+      : invoke(command, args);
+  });
+  await page.goto("/");
+  await page.getByRole("region", { name: "主机首页" }).getByRole("button", { name: "远程桌面", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "远程桌面", exact: true });
+  await dialog.getByRole("textbox", { name: "远程桌面主机" }).fill("127.0.0.1");
+  const port = dialog.getByRole("textbox", { name: "端口" });
+  await expect(port).toHaveValue("3389");
+  await port.fill("13389");
+  await dialog.getByRole("button", { name: "打开远程桌面", exact: true }).click();
+  await expect(dialog.getByRole("status")).toContainText("已打开本机客户端");
+  await dialog.getByRole("combobox", { name: "桌面协议" }).click();
+  await page.getByRole("option", { name: "VNC · 本机查看器", exact: true }).click();
+  await expect(port).toHaveValue("5900");
+  const launch = dialog.getByRole("button", { name: "打开远程桌面", exact: true });
+  await expect(launch).toBeDisabled();
+  await dialog.getByRole("button", { name: "选择 VNC 查看器" }).click();
+  await launch.click();
+  expect((await sshCalls(page, "launch_remote_desktop")).map(call => call.args)).toEqual([
+    { protocol: "rdp", host: "127.0.0.1", port: 13389 },
+    { protocol: "vnc", host: "127.0.0.1", port: 5900 },
+  ]);
 });
 
 async function bufferViewport(page: Page) {

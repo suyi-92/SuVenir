@@ -194,9 +194,13 @@ export async function chooseHostScope(page: Page, name: "全部" | "已打开" |
   await page.getByRole("navigation", { name: "主机范围" }).getByRole("button", { name, exact: true }).click();
 }
 
+export function hostRowConnect(row: Locator) {
+  return row.getByRole("button", { name: /^(打开|切换到|在右侧打开) /u });
+}
+
 export async function chooseHostRowAction(page: Page, host: string, name: string) {
   await setConnectionPanelOpen(page, true);
-  await page.getByRole("article", { name: host, exact: true }).getByRole("button").click({ button: "right" });
+  await hostRowConnect(page.getByRole("article", { name: host, exact: true })).click({ button: "right" });
   await page.getByRole("menuitem", { name, exact: true }).click();
 }
 
@@ -208,7 +212,7 @@ export async function chooseApplicationAction(page: Page, name: string) {
   }
   if (tool === "主机诊断") {
     await setConnectionPanelOpen(page, true);
-    await page.getByRole("article").first().getByRole("button").click({ button: "right" });
+    await hostRowConnect(page.getByRole("article").first()).click({ button: "right" });
     await page.getByRole("menuitem", { name: "编辑主机", exact: true }).click();
     await page.getByRole("dialog").getByRole("button", { name: "主机诊断", exact: true }).click();
     return;

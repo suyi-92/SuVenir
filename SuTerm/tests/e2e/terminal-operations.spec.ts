@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { Terminal } from "@xterm/xterm";
 import type { SessionRuntime } from "../../src/session-runtime";
-import { chooseTerminalAction, activeBackendId, emitSsh, installSshMock, outputSsh, setConnectionPanelOpen, sshCalls, terminalShortcut } from "./ssh-fixture";
+import { chooseTerminalAction, activeBackendId, emitSsh, hostRowConnect, installSshMock, outputSsh, setConnectionPanelOpen, sshCalls, terminalShortcut } from "./ssh-fixture";
 
 const host = {
   id: "operations-host", name: "operations-host", address: "192.0.2.77",
@@ -1056,7 +1056,7 @@ test("paste shortcuts on a host row never send clipboard data to an open termina
   const other = { ...host, id: "clipboard-other", name: "clipboard-other", address: "192.0.2.78" };
   await openTerminal(page, [other]);
   await setConnectionPanelOpen(page, true);
-  const otherRow = page.getByRole("article", { name: other.name, exact: true }).getByRole("button");
+  const otherRow = hostRowConnect(page.getByRole("article", { name: other.name, exact: true }));
   await otherRow.click();
   await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(2);
   await page.getByRole("button", { name: `切换到 ${host.name} 会话 1`, exact: true }).click();

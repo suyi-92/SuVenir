@@ -5,6 +5,10 @@ mod resume_native;
 pub(crate) mod tree;
 #[path = "sftp_maintenance.rs"]
 pub(crate) mod maintenance;
+#[path = "sftp_workspace.rs"]
+pub(crate) mod workspace;
+#[path = "sftp_rate.rs"]
+mod rate;
 use crate::{
     sftp_protocol::{self as protocol, Entry, Handle, Protocol},
     tool_jobs::{Job, ToolEvent, ToolJobs},
@@ -208,6 +212,7 @@ pub struct Control {
     tree_continue_gap: AtomicUsize,
     journal: Mutex<Option<Result<crate::sftp_journal::Context, String>>>,
     pause: AtomicUsize,
+    transfer_limit: AtomicUsize,
     copy_data: AtomicBool,
     publishing: AtomicBool,
 }
@@ -236,6 +241,7 @@ impl Default for Control {
             #[cfg(test)]
             tree_continue_gap: AtomicUsize::new(0),
             pause: AtomicUsize::new(0),
+            transfer_limit: AtomicUsize::new(0),
             copy_data: AtomicBool::new(false),
             publishing: AtomicBool::new(false),
             journal: Mutex::new(Some({
@@ -958,6 +964,13 @@ struct Active {
     progress: Instant,
     flow: Option<Flow>,
 }
+impl Active {
+    fn needs_data_window(&self) -> bool {
+        self.flow
+            .as_ref()
+            .is_none_or(|flow| flow.stage == Stage::Transfer && flow.position < flow.total)
+    }
+}
 #[derive(PartialEq)]
 enum Stage {
     Baseline,
@@ -1062,6 +1075,7 @@ struct Actor<'a> {
     history: VecDeque<Task>,
     active: Option<Active>,
     tree: Option<tree::Batch>,
+    pacer: rate::DataPacer,
 }
 impl Actor<'_> {
     fn ordinary_advance(&mut self, active: &mut Active) -> Result<bool, String> {
@@ -1170,8 +1184,45 @@ impl Actor<'_> {
                 flow.stage,
                 Stage::Baseline | Stage::Transfer | Stage::SourceCheck
             );
-            let bytes = if source && !upload || !source && upload {
-                self.protocol.read(handle, flow.position)?
+            let transfer = flow.stage == Stage::Transfer;
+            let window = flow
+                .total
+                .saturating_sub(flow.position)
+                .min(protocol::PIPELINE_BYTES as u64) as usize;
+            let job = self.job;
+            let control = &self.control;
+            let may_continue = || {
+                !Self::task_cancel_requested(job, control, &active.task)
+                    && if active.task.batch.is_some() {
+                        control.batch_pause.load(Ordering::Acquire) == 0
+                    } else {
+                        control.pause.load(Ordering::Acquire) == 0
+                    }
+            };
+            if !may_continue() {
+                return Ok(false);
+            }
+            if transfer && window != 0 {
+                self.pacer.charge(window, Instant::now());
+            }
+            let mut bytes = if source && !upload || !source && upload {
+                if window == 0 {
+                    // Keep the EOF probe: the size from FSTAT is a bound, not
+                    // evidence that the opened file still ends at that byte.
+                    self.protocol.read(handle, flow.position)?
+                } else {
+                    self.protocol
+                        .read_window(handle, flow.position, window, may_continue)?
+                }
+            } else if transfer && upload && window != 0 {
+                let mut bytes = vec![0; window];
+                active
+                    .file
+                    .as_mut()
+                    .unwrap()
+                    .read_exact(&mut bytes)
+                    .map_err(|e| format!("读取本地上传源失败，未发布目标：{e}"))?;
+                bytes
             } else {
                 let mut bytes = vec![0; protocol::CHUNK];
                 let n = active
@@ -1191,10 +1242,24 @@ impl Actor<'_> {
                 {
                     return Err("源或临时文件超出已确认大小，未发布目标".into());
                 }
-                if flow.stage == Stage::Transfer {
+                let mut write_failure = None;
+                if transfer {
+                    if !may_continue() {
+                        if upload {
+                            active
+                                .file
+                                .as_mut()
+                                .unwrap()
+                                .seek(SeekFrom::Start(flow.position))
+                                .map_err(|e| e.to_string())?;
+                        }
+                        return Ok(false);
+                    }
                     ensure_modification_allowed(self.job, &self.control)?;
                     if upload {
-                        self.protocol.write(handle, flow.position, &bytes)?;
+                        let outcome = self.protocol.write_window(handle, flow.position, &bytes);
+                        bytes.truncate(outcome.acknowledged);
+                        write_failure = outcome.failure;
                     } else {
                         active
                             .file
@@ -1206,12 +1271,14 @@ impl Actor<'_> {
                 }
                 flow.hash.update(&bytes);
                 flow.position += bytes.len() as u64;
-                if flow.stage == Stage::Transfer {
+                if transfer {
                     active.task.view.bytes = flow.position;
                     active.task.view.speed = (flow.position as f64
                         / active.started.elapsed().as_secs_f64().max(0.001))
                         as u64;
-                    if flow.position - flow.last_checkpoint >= 1024 * 1024 {
+                    if flow.position - flow.last_checkpoint >= 1024 * 1024
+                        || write_failure.is_some() && flow.position > flow.last_checkpoint
+                    {
                         wait_progress(self.job, &mut active.task, "saving");
                         if !upload {
                             active
@@ -1225,6 +1292,9 @@ impl Actor<'_> {
                         flow.last_checkpoint = flow.position;
                         active.task.view.phase_progress = flow.phase_progress(&active.task);
                     }
+                }
+                if let Some(failure) = write_failure {
+                    return Err(failure);
                 }
                 if active.progress.elapsed() >= Duration::from_millis(100) {
                     active.task.view.phase_progress = flow.phase_progress(&active.task);
@@ -1423,10 +1493,13 @@ impl Actor<'_> {
         Ok(())
     }
     fn cancel_requested(&self, task: &Task) -> bool {
-        self.job.cancelled()
-            || !self.control.alive.load(Ordering::Acquire)
-            || self.control.is_cancelled(&task.view.id)
-            || task.batch.is_some() && self.control.batch_cancelled.load(Ordering::Acquire)
+        Self::task_cancel_requested(self.job, &self.control, task)
+    }
+    fn task_cancel_requested(job: &Job, control: &Control, task: &Task) -> bool {
+        job.cancelled()
+            || !control.alive.load(Ordering::Acquire)
+            || control.is_cancelled(&task.view.id)
+            || task.batch.is_some() && control.batch_cancelled.load(Ordering::Acquire)
     }
     fn stop_before_publish(&mut self, active: &mut Active) {
         let explicit = self.control.is_cancelled(&active.task.view.id)
@@ -2323,12 +2396,23 @@ impl Actor<'_> {
             self.keep(active.task);
             return;
         }
+        if active.needs_data_window()
+            && !self.pacer.remaining(
+                self.control.transfer_limit.load(Ordering::Acquire), Instant::now(),
+            ).is_zero()
+        {
+            self.active = Some(active);
+            return;
+        }
         let result = (|| -> Result<bool, String> {
             if active.flow.is_some() && !self.ordinary_advance(&mut active)? {
                 return Ok(false);
             }
             let handle = active.remote.as_ref().ok_or("远端文件句柄不可用")?;
             let upload = active.task.view.direction == "upload";
+            if active.flow.is_none() {
+                self.pacer.charge(protocol::CHUNK, Instant::now());
+            }
             let bytes = if active.flow.is_some() {
                 Vec::new()
             } else if upload {
@@ -2641,6 +2725,7 @@ pub(crate) fn run(job: &Arc<Job>, input: File, output: File) -> Result<(), Strin
         history: VecDeque::new(),
         active: None,
         tree: None,
+        pacer: rate::DataPacer::default(),
     };
     job.request_deadline(true);
     let path = actor.protocol.realpath(".")?;
@@ -2670,7 +2755,18 @@ pub(crate) fn run(job: &Arc<Job>, input: File, output: File) -> Result<(), Strin
     let mut last_pause = usize::MAX;
     while !job.cancelled() && !actor.protocol.broken && actor.control.alive.load(Ordering::Acquire)
     {
-        let command = if actor.active.is_some() || !actor.queue.is_empty() || actor.tree.is_some() {
+        let wait = if actor.active.as_ref().is_some_and(Active::needs_data_window) {
+            actor.pacer.remaining(actor.control.transfer_limit.load(Ordering::Acquire), Instant::now())
+        } else {
+            Duration::ZERO
+        };
+        let command = if !wait.is_zero()
+            && !actor.tree.as_ref().is_some_and(tree::Batch::preparing_transfer)
+        {
+            // Commands wake immediately. Pause, cancellation and rate changes
+            // also use atomics and are checked at least every 10 ms between windows.
+            receiver.recv_timeout(wait.min(Duration::from_millis(10))).ok()
+        } else if actor.active.is_some() || !actor.queue.is_empty() || actor.tree.is_some() {
             receiver.try_recv().ok()
         } else {
             receiver.recv_timeout(Duration::from_millis(25)).ok()
@@ -2854,6 +2950,21 @@ pub fn sftp_action(
 #[tauri::command]
 pub fn sftp_pause(state: State<'_, ToolJobs>, job_id: String, paused: bool) -> Result<(), String> {
     state.sftp_control(&job_id)?.set_pause(paused)
+}
+
+#[tauri::command]
+pub fn sftp_transfer_limit(
+    state: State<'_, ToolJobs>,
+    job_id: String,
+    mib_per_second: usize,
+) -> Result<(), String> {
+    if mib_per_second > rate::MAX_MIB_PER_SECOND {
+        return Err("传输限速请输入 0 至 256 MiB/s 的整数。".into());
+    }
+    let control = state.sftp_control(&job_id)?;
+    control.check()?;
+    control.transfer_limit.store(mib_per_second, Ordering::Release);
+    Ok(())
 }
 
 #[tauri::command]
@@ -3489,6 +3600,48 @@ mod tests {
         assert_eq!(a.queue.len(), 1);
         assert!(a.active.is_none());
     }
+    #[test]
+    fn sftp_rate_wait_does_not_block_pause_or_cancel() {
+        let control = Arc::new(Control::default());
+        let job = Job::sftp_for_test(control.clone());
+        let mut actor = idle_actor(&job, control.clone());
+        let task = Task::new(
+            "/payload".into(),
+            "upload",
+            Local::Invalid("fixture".into()),
+            None,
+        );
+        let id = task.view.id.clone();
+        let now = Instant::now();
+        actor.active = Some(Active {
+            task,
+            remote: None,
+            file: None,
+            temporary: None,
+            anchored_temporary: None,
+            owned_temporary: None,
+            part: None,
+            publishing: false,
+            started: now,
+            progress: now,
+            flow: None,
+        });
+        control.count.store(1, Ordering::Release);
+        control.transfer_limit.store(1, Ordering::Release);
+        actor.pacer.remaining(1, now);
+        actor.pacer.charge(protocol::PIPELINE_BYTES, now);
+        actor.step();
+        assert!(actor.active.is_some(), "a paced actor must defer the next data window");
+
+        control.set_pause(true).unwrap();
+        actor.step();
+        assert_eq!(control.pause_state(), "paused");
+        assert_eq!(actor.active.as_ref().unwrap().task.view.state, "paused");
+        control.cancelled.lock().unwrap().insert(id);
+        actor.step();
+        assert!(actor.active.is_none());
+        assert_eq!(actor.history.back().unwrap().view.state, "cancelled");
+    }
     fn idle_actor<'a>(job: &'a Arc<Job>, control: Arc<Control>) -> Actor<'a> {
         let mut input = tempfile::tempfile().unwrap();
         input.write_all(&[0, 0, 0, 5, 2, 0, 0, 0, 3]).unwrap();
@@ -3503,6 +3656,7 @@ mod tests {
             history: VecDeque::new(),
             active: None,
             tree: None,
+            pacer: rate::DataPacer::default(),
         }
     }
     #[test]

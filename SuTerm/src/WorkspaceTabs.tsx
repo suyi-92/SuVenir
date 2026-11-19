@@ -102,6 +102,7 @@ interface Tab {
   status: SshStatus;
   statusLabel: string;
   restored?: boolean;
+  unreadOutput?: boolean;
 }
 
 interface WorkspaceTabsProps {
@@ -308,7 +309,8 @@ export function WorkspaceTabs({ tabs, activeTabId, buttons, onSelect, onClose, o
                 type="button"
                 aria-pressed={tab.id === activeTabId}
                 aria-label={`切换到 ${tab.name} 会话 ${tab.number}`}
-                aria-description={`${tab.statusLabel}${tab.count > 1 ? `，${tab.count} 个分屏面板` : ""}`}
+                aria-description={`${tab.statusLabel}${tab.count > 1 ? `，${tab.count} 个分屏面板` : ""}${tab.unreadOutput ? "，有新输出" : ""}`}
+                data-unread-output={tab.unreadOutput || undefined}
                 aria-keyshortcuts="Control+Shift+ArrowLeft Control+Shift+ArrowRight Shift+F10 Alt+F10"
                 ref={node => {
                   if (node) buttons.current.set(tab.id, node);
@@ -364,7 +366,7 @@ export function WorkspaceTabs({ tabs, activeTabId, buttons, onSelect, onClose, o
           }}
           items={hidden.map(tab => ({
             id: tab.id,
-            label: `${tab.name} · 会话 ${tab.number}${tab.count > 1 ? ` · ${tab.count} 个分屏面板` : ""} · ${tab.statusLabel}`,
+            label: `${tab.name} · 会话 ${tab.number}${tab.count > 1 ? ` · ${tab.count} 个分屏面板` : ""} · ${tab.statusLabel}${tab.unreadOutput ? " · 有新输出" : ""}`,
             onSelect: () => { pendingSelection.current = tab.id; },
           }))} />
       </span>

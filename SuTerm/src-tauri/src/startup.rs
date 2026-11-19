@@ -23,7 +23,9 @@ fn loading_script(target: &tauri::Url) -> String {
     // Url has percent-encoded control characters. Debug quoting provides the
     // double-quoted JavaScript literal escaping for this canonical URL.
     format!(
-        "document.open();document.write({LOADING_HTML:?});document.close();setTimeout(()=>location.replace({:?}),100);",
+        "document.open();document.write({LOADING_HTML:?});document.close();\
+         (()=>{{let navigated=false;const go=()=>{{if(navigated)return;navigated=true;location.replace({:?});}};\
+         requestAnimationFrame(()=>requestAnimationFrame(go));setTimeout(go,100);}})();",
         target.as_str(),
     )
 }
@@ -131,7 +133,8 @@ mod tests {
         let target = tauri::Url::parse("http://tauri.localhost/?value='`$()\\&next=%22").unwrap();
         let script = loading_script(&target);
         assert!(script.contains(&format!("location.replace({:?})", target.as_str())));
-        assert!(script.contains("setTimeout"));
+        assert!(script.contains("requestAnimationFrame(()=>requestAnimationFrame(go))"));
+        assert!(script.contains("setTimeout(go,100)"));
         assert!(script.contains("data-suterm-startup"));
     }
 }

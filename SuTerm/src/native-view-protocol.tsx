@@ -68,13 +68,15 @@ export function NativeClipboardCopy({ text, label = "复制" }: NativeClipboardC
 }
 
 export function NativeDownload({ text, fileName, label = "导出原始存档" }: NativeDownloadProps) {
-  return <NativeLocalAction label={label} action={() => {
-    if (typeof text !== "string" || typeof fileName !== "string" || !fileName || /[\\/\0\r\n]/u.test(fileName)) throw new Error("导出内容或文件名无效。");
-    const url = URL.createObjectURL(new Blob([text], { type: "application/json;charset=utf-8" }));
-    const anchor = document.createElement("a");
-    try { anchor.href = url; anchor.download = fileName; document.body.appendChild(anchor); anchor.click(); }
-    finally { anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
-  }} />;
+  return <NativeLocalAction label={label} action={() => downloadText(text, fileName)} />;
+}
+
+export function downloadText(text: string, fileName: string, mime = "application/json"): void {
+  if (typeof text !== "string" || typeof fileName !== "string" || !fileName || /[\\/\0\r\n]/u.test(fileName)) throw new Error("导出内容或文件名无效。");
+  const url = URL.createObjectURL(new Blob([text], { type: `${mime};charset=utf-8` }));
+  const anchor = document.createElement("a");
+  try { anchor.href = url; anchor.download = fileName; document.body.appendChild(anchor); anchor.click(); }
+  finally { anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
 }
 
 export interface NativeAuthenticationProps {
@@ -174,7 +176,7 @@ function validateHandlerArgs(event: string, values: unknown[], component?: strin
   if (event === "onChange") {
     const value = single(); if (!narrowEvent(value)) invalid();
     const target = (value as { target: Record<string, unknown> }).target;
-    if (component === "TextField" || component === "textarea" || component === "select" || component === "input" && inputType !== "checkbox" && inputType !== "radio") {
+    if (component === "TextField" || component === "TextArea" || component === "textarea" || component === "select" || component === "input" && inputType !== "checkbox" && inputType !== "radio") {
       if (typeof target.value !== "string") invalid();
     } else if (component === "input" && (inputType === "checkbox" || inputType === "radio")) {
       if (typeof target.checked !== "boolean") invalid();

@@ -1,5 +1,5 @@
 import terminalThirdPartyNotices from "./terminal-third-party-notices.txt?raw";
-import { NativeClipboardCopy } from "./native-view-protocol";
+import { NativeClipboardCopy, downloadText } from "./native-view-protocol";
 import { ApplicationLifecycle } from "./ApplicationLifecycle";
 import { SharedRecoveryCoordinator } from "./shared-recovery";
 import { useSharedRecoveryView, type ReconnectScope } from "./SharedRecovery";
@@ -9,7 +9,7 @@ import { SessionRecovery } from "./SessionRecovery";
 import { managedSessionFor, readRecoveryStorage, saveRecoveryRecords, targetMatchesRecord,
   type ManagedSession, type RecoveryLayout, type RecoveryRecord } from "./session-recovery";
 import { flushSync } from "react-dom";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent } from "react";
 import {
   ActionButton,
   Badge,
@@ -21,6 +21,7 @@ import {
   Notice,
   SelectField,
   SettingRow,
+  TextArea,
   TextField,
   ThemeProvider,
   ToastProvider,
@@ -40,6 +41,7 @@ import { QuickCommandsMenu, useShellCommandsView, type QuickCommandTarget } from
 import { TerminalWorkflow } from "./terminal-workflow";
 import { useTerminalWorkflowView, type WorkflowPage } from "./TerminalWorkflow";
 import { TerminalActionMenu } from "./TerminalActionMenu";
+import { CommandInput, stripClipboardFence, editablePasteLimit } from "./CommandInput";
 import { TerminalRecordingManager } from "./terminal-recording";
 import { SettingsCenter } from "./SettingsCenter";
 import { isTerminalEnhancementConnectionCurrent,
@@ -106,7 +108,7 @@ import {
 } from "./workspace";
 import { newSharedConnectionGeneration, getSshEnvironment, configEnvironment, configTargets, resolveSshConfig, type ConfigSnapshot, isDesktop, isSessionActive, type SshEnvironment, type SshStatus } from "./ssh";
 import { pendingHostKey, readPendingHost, stagePendingHost, finishPendingHost, type PendingConfigHost } from "./host-config-pending";
-import { hostDisambiguators, hostStorageKey, mergeConfigHosts, sshCommand, type Host, type SshConfigHost } from "./hosts";
+import { hostDisambiguators, hostGroupMatches, hostGroupPath, hostStorageKey, mergeConfigHosts, sshCommand, ungroupedHostGroup, type Host, type SshConfigHost } from "./hosts";
 import {
   commitHost, removeHost,
   parseHostStorage,
@@ -114,6 +116,11 @@ import {
   repairHostStorage,
   type HostMutation,
 } from "./host-storage";
+
+const ConfigBackup = lazy(() => import("./ConfigBackup").then(module => ({ default: module.ConfigBackup })));
+const RemoteDesktop = lazy(() => import("./RemoteDesktop").then(module => ({ default: module.RemoteDesktop })));
+const AiAssistant = lazy(() => import("./AiAssistant").then(module => ({ default: module.AiAssistant })));
+const ExtensionCatalog = lazy(() => import("./ExtensionCatalog"));
 
 interface Session extends SessionSnapshot {
   id: string;
@@ -127,6 +134,7 @@ interface HostDraft {
   port: string;
   user: string;
   group: string;
+  tagsInput: string;
   note: string;
   auth: "default" | "common" | "dedicated";
   keyPath: string;
@@ -140,7 +148,8 @@ const blankHost: HostDraft = {
   address: "",
   port: "22",
   user: "root",
-  group: "开发环境",
+  group: ungroupedHostGroup,
+  tagsInput: "",
   note: "",
   auth: "default",
   keyPath: "",
@@ -305,7 +314,6 @@ function Workbench() {
     const preferred = readSidebarPreference();
     return preferred === undefined ? "hosts" : preferred;
   });
-  const [hostSearchOpen, setHostSearchOpen] = useState(false);
   const [splitHostSource, setSplitHostSource] = useState<string | null>(null);
   const connectionsOpen = sidebar === "hosts";
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
@@ -314,6 +322,8 @@ function Workbench() {
   const quickFill = commandsOpen ? quickCommandDraft : null;
   useEffect(() => { if (!commandsOpen) setQuickCommandDraft(null); }, [commandsOpen]);
   const [terminalMenuOpen, setTerminalMenuOpen] = useState(false);
+  const [tabsForActiveHost, setTabsForActiveHost] = useState(false);
+  const [commandInput, setCommandInput] = useState<{ sessionId: string; attempt: number; paneId?: string } | null>(null);
   const commandSource = useRef<HTMLElement | null>(null);
   function openTerminalCommands() {
     commandSource.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -329,6 +339,10 @@ function Workbench() {
   const [recentOnly, setRecentOnly] = useState(false);
   const [openedOnly, setOpenedOnly] = useState(false);
   const [hostDialog, setHostDialog] = useState(false);
+  const [configBackupOpen, setConfigBackupOpen] = useState(false);
+  const [remoteDesktop, setRemoteDesktop] = useState<{ host: string } | null>(null);
+  const [assistantTarget, setAssistantTarget] = useState<{ sessionId: string; attempt: number; paneId?: string } | null>(null);
+  const [extensionCatalogOpen, setExtensionCatalogOpen] = useState(false);
   const [hostDetails, setHostDetails] = useState<"sources" | "preferences" | null>(null);
   const [hostSourceError, setHostSourceError] = useState("");
   const pendingHostPreferences = useRef(false);
@@ -421,7 +435,7 @@ function Workbench() {
   const [terminalSearchId, setTerminalSearchId] = useState<string | null>(null);
   const [terminalSearchFocus, setTerminalSearchFocus] = useState(0);
   const pasteGeneration = useRef(0);
-  const [pasteDraft, setPasteDraft] = useState<{ sessionId: string; paneId: string | null; attempt: number; text: string; intent: string } | null>(null);
+  const [pasteDraft, setPasteDraft] = useState<{ sessionId: string; paneId: string | null; attempt: number; text: string; intent: string; editable: boolean } | null>(null);
   useEffect(() => () => { terminalSettingsOpening.current++; }, []);
   const shortcutHandler = useRef<(action: TerminalAction) => void>(() => undefined);
   const configHosts = sshEnvironment?.hosts ?? [];
@@ -489,20 +503,24 @@ function Workbench() {
     window.addEventListener("storage", storage);
     return () => window.removeEventListener("storage", storage);
   }, [hostConfiguration, configReady, sshScanning, sshError, sshSaving, sshEnvironment, monitorManager, forwardManager]);
-  const savedIds = new Set(hostStorage.hosts.map(host => host.id));
-  const panes = workspacePanes(workspace);
-  const sessions: Session[] = panes.flatMap(pane => {
-    const snapshot = sessionSnapshots.find(item => item.sessionId === pane.sessionId);
-    return snapshot ? [{ ...snapshot, id: pane.sessionId, number: pane.number }] : [];
-  });
+  const savedIds = useMemo(() => new Set(hostStorage.hosts.map(host => host.id)), [hostStorage.hosts]);
+  const panes = useMemo(() => workspacePanes(workspace), [workspace]);
+  const sessions: Session[] = useMemo(() => {
+    const snapshots = new Map(sessionSnapshots.map(snapshot => [snapshot.sessionId, snapshot]));
+    return panes.flatMap(pane => {
+      const snapshot = snapshots.get(pane.sessionId);
+      return snapshot ? [{ ...snapshot, id: pane.sessionId, number: pane.number }] : [];
+    });
+  }, [panes, sessionSnapshots]);
+  const sessionsById = useMemo(() => new Map(sessions.map(session => [session.id, session])), [sessions]);
   const activeTab = activeWorkspaceTab(workspace);
-  const visiblePanes = activeTab ? panesInNode(activeTab.root) : [];
+  const visiblePanes = useMemo(() => activeTab ? panesInNode(activeTab.root) : [], [activeTab?.root]);
   const activeId = visiblePanes.find(pane => pane.id === activeTab?.activePaneId)?.sessionId ?? null;
   const isSplit = visiblePanes.length > 1;
   const layout = activeTab && stageSize.width > 0 && stageSize.height > 0
     ? layoutWorkspaceNode(activeTab.root, stageSize.width, stageSize.height) : null;
   const activePaneLayout = layout?.panes.find(item => item.pane.sessionId === activeId);
-  const active = sessions.find((session) => session.id === activeId) ?? null;
+  const active = activeId ? sessionsById.get(activeId) ?? null : null;
   const activeRuntime = active && sessionManager.get(active.id);
   const enhancements = useTerminalEnhancementsView(enhancementTarget, activeRuntime === enhancementTarget?.runtime, sessionManager, toolManager);
   useLayoutEffect(() => {
@@ -571,16 +589,19 @@ function Workbench() {
     if (splitHostSource && (splitHostSource !== activeId || sidebar !== "hosts")) setSplitHostSource(null);
   }, [activeId, splitHostSource, sidebar]);
   // The state indicator and row activation refer to the same pane.
-  const hostSessions = new Map<string, HostRowSession>();
-  const visibleIds = new Set(visiblePanes.map(pane => pane.sessionId));
-  const rankedSessions = [...(active ? [active] : []), ...sessions.filter(session => visibleIds.has(session.id)), ...sessions];
-  for (const session of rankedSessions) {
-    if (!hostSessions.has(session.host.id)) hostSessions.set(session.host.id, {
-      id: session.id,
-      status: session.attempt < 0 ? "waiting" : session.status,
-      label: session.attempt < 0 ? "等待连接" : sessionStatusLabel(session),
-    });
-  }
+  const hostSessions = useMemo(() => {
+    const result = new Map<string, HostRowSession>();
+    const visibleIds = new Set(visiblePanes.map(pane => pane.sessionId));
+    const ranked = [...(active ? [active] : []), ...sessions.filter(session => visibleIds.has(session.id)), ...sessions];
+    for (const session of ranked) {
+      if (!result.has(session.host.id)) result.set(session.host.id, {
+        id: session.id,
+        status: session.attempt < 0 ? "waiting" : session.status,
+        label: session.attempt < 0 ? "等待连接" : sessionStatusLabel(session),
+      });
+    }
+    return result;
+  }, [visiblePanes, sessions, active]);
   function openWorkflowSettings(page: WorkflowPage, sessionId = active?.id) {
     setWorkflowSession(sessionId ?? null);
     setWorkflowPage(page);
@@ -680,6 +701,7 @@ function Workbench() {
   const pasteSession = sessions.find(session => session.id === pasteDraft?.sessionId);
   const pasteAvailable = Boolean(pasteDraft && pasteSession?.attempt === pasteDraft.attempt && pasteSession.enabled
     && pasteSession.status !== "error" && pasteSession.status !== "disconnected");
+  const commandInputSession = sessions.find(session => session.id === commandInput?.sessionId);
   const paneDocking = usePaneDocking({
     activeTabId: workspace.activeTabId,
     activeSessionId: activeId,
@@ -712,16 +734,19 @@ function Workbench() {
   const activeSessionCount = sessions.filter((session) => isSessionActive(session.status)).length;
   const canDisconnectActive = Boolean(active?.enabled
     && (isSessionActive(active.status) || active.status === "connecting"));
-  const matchingHosts = hosts.filter((host) => {
-    const matches = `${host.name} ${host.address} ${host.user} ${host.note} ${host.group} ${host.sshAlias ?? ""}`
-      .toLowerCase()
-      .includes(search.toLowerCase().trim());
-    return matches && (groupFilter === null || host.group === groupFilter);
-  });
-  const filteredHosts = matchingHosts.filter(host =>
-    (!openedOnly || sessions.some(session => session.host.id === host.id))
-    && (!recentOnly || recentHostIds.includes(host.id)));
-  const visibleHosts = recentOnly ? [...filteredHosts].sort((a, b) => recentHostIds.indexOf(a.id) - recentHostIds.indexOf(b.id)) : filteredHosts;
+  const hostSearchIndex = useMemo(() => new Map(hosts.map(host => [host.id,
+    `${host.name} ${host.address} ${host.user} ${host.note} ${host.group} ${hostGroupPath(host.group)} ${host.sshAlias ?? ""} ${host.tags?.join(" ") ?? ""}`.toLowerCase(),
+  ])), [hosts]);
+  const availableHosts = useMemo(() => {
+    if (!recentOnly) return hosts;
+    const byId = new Map(hosts.map(host => [host.id, host]));
+    return recentHostIds.flatMap(id => byId.get(id) ?? []);
+  }, [hosts, recentOnly, recentHostIds]);
+  const visibleHosts = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return availableHosts.filter(host => hostSearchIndex.get(host.id)?.includes(query)
+      && hostGroupMatches(host.group, groupFilter) && (!openedOnly || hostSessions.has(host.id)));
+  }, [availableHosts, hostSearchIndex, search, groupFilter, openedOnly, openedOnly ? hostSessions : null]);
 
   useLayoutEffect(() => {
     sessionManager.setInterfaceTheme(theme);
@@ -900,11 +925,14 @@ function Workbench() {
     setReplacementId(null);
   }
 
-  const workspaceTabs = workspace.tabs.flatMap(tab => {
+  const workspaceTabs = useMemo(() => workspace.tabs.flatMap(tab => {
     const tabPanes = panesInNode(tab.root);
-    const first = sessions.find(session => session.id === tabPanes[0].sessionId);
+    const tabSessions = tabPanes.flatMap(pane => sessionsById.get(pane.sessionId) ?? []);
+    if (tabsForActiveHost && active && !tabSessions.some(session => session.host.id === active.host.id)
+      && tab.id !== workspace.activeTabId) return [];
+    const first = sessionsById.get(tabPanes[0].sessionId);
     const currentPane = tabPanes.find(pane => pane.id === tab.activePaneId);
-    const current = sessions.find(session => session.id === currentPane?.sessionId);
+    const current = currentPane ? sessionsById.get(currentPane.sessionId) : undefined;
     if (!first || !current) return [];
     return [{
       id: tab.id,
@@ -914,10 +942,11 @@ function Workbench() {
       number: first.number,
       count: tabPanes.length,
       status: current.status,
+      unreadOutput: tab.id !== workspace.activeTabId && tabSessions.some(session => session.unreadOutput),
       restored: current.attempt < 0,
       statusLabel: current.attempt < 0 ? (current.source === "local-powershell" ? "等待启动" : "等待连接") : sessionStatusLabel(current),
     }];
-  });
+  }), [workspace, sessionsById, tabsForActiveHost, active]);
 
   shortcutHandler.current = action => { if (!nativeWindows.mainBlocked) runTerminalAction(action, activeId); };
   useEffect(() => {
@@ -1336,7 +1365,6 @@ function Workbench() {
     if (!chooseSidebar("hosts")) return;
     setSplitHostSource(sourceId ?? null);
     if (sourceId) setWorkspace(current => selectWorkspaceSession(current, sourceId));
-    setHostSearchOpen(true);
     setGroupFilter(null);
     setSearch("");
     setRecentOnly(false);
@@ -1534,7 +1562,7 @@ function Workbench() {
     setConfigBase({revision: sshEnvironment?.configRevision, host: source});
     setWriteConfig(config);
     setIdentityIndex(keys.length ? 0 : null);
-    setDraft(latest ? {...latest, port:String(latest.port), auth:latest.auth ?? "default", keyPath:config ? keys[0] ?? "" : latest.keyPath ?? ""}
+    setDraft(latest ? {...latest, tagsInput: latest.tags?.join("，") ?? "", port:String(latest.port), auth:latest.auth ?? "default", keyPath:config ? keys[0] ?? "" : latest.keyPath ?? ""}
       : {...blankHost});
     setCreatingOverride(false); setOverrideDiff(null);
     pendingOwner.current="";
@@ -1586,7 +1614,7 @@ function Workbench() {
       setSshEnvironment(current => current && configEnvironment(current,config));
       draftSource.current={base:pending.base,sourceRaw:pending.hadStorage ? "present" : null};
       pendingOwner.current=pending.id;
-      setDraft({...host,port:String(host.port),auth:host.auth ?? "default",keyPath:host.keyPath ?? ""});
+      setDraft({...host,tagsInput:host.tags?.join("，") ?? "",port:String(host.port),auth:host.auth ?? "default",keyPath:host.keyPath ?? ""});
       setWriteConfig(true); setWrittenHost(host);setRemovingHost(pending.remove);setFileRemoved(pending.remove);
       setCreatingOverride(false);setOverrideDiff(null);setConfigBase({revision:config.revision,host:config.hosts.find(h=>h.alias===host.sshAlias)});
       setFormError("已核对磁盘候选。本次重试仅补全本机备注和关联。");setSaveConflict(false);setHostDialog(true);
@@ -1624,8 +1652,12 @@ function Workbench() {
     const alias = (draft.sshAlias || draft.name).trim();
     const address = draft.address.trim() || (writeConfig || draft.sshAlias ? alias : "");
     const group = draft.group.trim();
+    const tags = [...new Set(draft.tagsInput.split(/[,，]/u).map(tag => tag.trim()).filter(Boolean))];
     if (!removingHost && (!group || /[\u0000-\u001f\u007f]/u.test(group))) {
       setFormError("请输入有效的主机分组名称。"); return;
+    }
+    if (!removingHost && (tags.length > 12 || tags.some(tag => tag.length > 32 || /[\u0000-\u001f\u007f]/u.test(tag)))) {
+      setFormError("最多可添加 12 个标签，每个标签最多 32 个字符。"); return;
     }
     if (!removingHost && (!address || !draft.user.trim() || !(draft.name.trim() || alias))) {
       setFormError("请填写名称、主机地址和用户名。"); return;
@@ -1639,7 +1671,7 @@ function Workbench() {
     if (!removingHost && draft.auth === "dedicated" && !draft.keyPath.trim() && !writeConfig) { setFormError("请选择或填写此主机的专用私钥路径。"); return; }
     const host: Host = writtenHost ?? {
       id: draft.id || crypto.randomUUID(), name: draft.name.trim() || alias, address: originalConfigTarget ?? address, port, user: draft.user.trim(),
-      group, note:draft.note.trim(), auth:writeConfig ? "default" : draft.auth,
+      group, ...(tags.length ? { tags } : {}), note:draft.note.trim(), auth:writeConfig ? "default" : draft.auth,
       useLocalProxy: draft.useLocalProxy,
       keyPath:!writeConfig && draft.auth === "dedicated" ? draft.keyPath.trim() : undefined,
       sshAlias:writeConfig ? alias : draft.auth === "default" ? draft.sshAlias : undefined,
@@ -1738,7 +1770,7 @@ function Workbench() {
       setCreatingOverride(false); setOverrideDiff(null);
       setConfigBase({revision:environment?.configRevision,host:source});
       setIdentityIndex(source?.localIdentities?.length ? 0 : null);
-      if (current) setDraft({...current,port:String(current.port),auth:current.auth ?? "default",keyPath:source?.localIdentities?.[0] ?? current.keyPath ?? ""});
+      if (current) setDraft({...current,tagsInput:current.tags?.join("，") ?? "",port:String(current.port),auth:current.auth ?? "default",keyPath:source?.localIdentities?.[0] ?? current.keyPath ?? ""});
       setFormError(""); setSaveConflict(false);
     } catch(error) { setFormError(String(error)); }
   }
@@ -1914,14 +1946,14 @@ function Workbench() {
     if (!text) return;
     if (nativeWindows.isBlocked("paste")) { toast("当前有认证或确认，本次粘贴已取消，请处理后重新粘贴。"); return; }
     if (pasteNeedsConfirmation(text)) {
-      setPasteDraft({ sessionId, paneId, attempt, text, intent: crypto.randomUUID() });
+      setPasteDraft({ sessionId, paneId, attempt, text, intent: crypto.randomUUID(), editable: text.length <= editablePasteLimit });
     } else if (runtime.pasteText(text, attempt, paneId)) {
       selectSession(sessionId);
     }
   }
 
   function confirmPaste() {
-    if (!pasteDraft) return;
+    if (!pasteDraft?.text || !pasteAvailable) return;
     const { sessionId, paneId, text, attempt } = pasteDraft;
     pasteGeneration.current++;
     setPasteDraft(null);
@@ -1929,6 +1961,18 @@ function Workbench() {
       toast("连接已变化，粘贴已取消。请核对当前终端后重试。");
     }
     if (sessionManager.get(sessionId)) selectSession(sessionId);
+  }
+
+  function openCommandInput(id: string) {
+    const runtime = sessionManager.get(id);
+    const snapshot = runtime?.getSnapshot();
+    if (snapshot?.status !== "connected" || nativeWindows.mainBlocked) return;
+    setCommandInput({ sessionId: id, attempt: snapshot.attempt, paneId: runtime?.getActivePaneId() });
+  }
+
+  function closeCommandInput() {
+    setCommandInput(null);
+    if (commandInput && activeId === commandInput.sessionId) focusSession(commandInput.sessionId);
   }
 
   function runTerminalAction(action: TerminalAction, sessionId: string | null) {
@@ -2044,12 +2088,7 @@ function Workbench() {
           search={search}
           onSearchChange={setSearch}
           searchRef={hostSearch}
-          searchOpen={hostSearchOpen}
-          onSearchToggle={() => {
-            setHostSearchOpen(!hostSearchOpen);
-            if (hostSearchOpen) setSearch("");
-            else scheduleFocus(() => hostSearch.current?.querySelector<HTMLInputElement>("input")?.focus());
-          }}
+          onSearchFocus={() => scheduleFocus(() => hostSearch.current?.querySelector<HTMLInputElement>("input")?.focus())}
           groupFilter={groupFilter}
           onGroupChange={setGroupFilter}
           recentOnly={recentOnly}
@@ -2058,7 +2097,7 @@ function Workbench() {
           openedOnly={openedOnly}
           onOpenedChange={setOpenedOnly}
           sshEnvironment={sshEnvironment}
-          sshScanning={sshScanning}
+          sshScanning={sshScanning || (isDesktop() && !configReady)}
           sshError={sshError}
           onScan={() => void scanSshEnvironment()}
           sessionCount={sessions.length}
@@ -2068,14 +2107,18 @@ function Workbench() {
           choosingSplitHost={!!splitHostSource}
           onCancelSplitHost={() => setSplitHostSource(null)}
           onEdit={openHost}
+          onBackup={() => { if (!modalToolBlocked) setConfigBackupOpen(true); }}
           onCreate={() => openHost()}
         />
-        <LinuxHostMonitor reconnectControl={toolReconnectControl} open={sidebar === "monitor"} onOpenChange={() => closeToolSidebar("monitor")} hosts={hosts} manager={monitorManager} request={toolRequests.monitor} blocked={modalToolBlocked} onPresented={toolPresented}/>
+        <LinuxHostMonitor reconnectControl={toolReconnectControl} open={sidebar === "monitor"} onOpenChange={() => closeToolSidebar("monitor")}
+          hosts={hosts} manager={monitorManager} tools={toolManager} configRevision={sshEnvironment?.configRevision}
+          hostMessage={missingHostMessage} request={toolRequests.monitor} blocked={modalToolBlocked} onPresented={toolPresented}/>
         <SftpFiles activeSessionId={active?.id} authenticatingJobIds={authenticatingToolJobIds} reconnectControl={toolReconnectControl} terminalDirectory={active?.status === "connected" && active.shellIntegration?.ready && active.channelId && active.transportId && active.epoch ? {
           sessionId: active.sessionId, hostId: active.host.id, attempt: active.attempt, channelId: active.shellIntegration.binding.channelId, generation: active.shellIntegration.binding.generation,
           transportId: active.transportId, epoch: active.epoch, cwd: active.shellIntegration.cwd,
         } : undefined} open={sidebar === "sftp"} onOpenChange={() => closeToolSidebar("sftp")} hosts={sftpHosts} manager={sftpManager} request={toolRequests.sftp} blocked={modalToolBlocked} onPresented={toolPresented} onModalChange={setFileConfirmationOpen} interactionBlocked={nativeWindows.fileInterrupted} />
         <PortForwarding open={sidebar === "forward"} onOpenChange={() => closeToolSidebar("forward")} hosts={hosts} manager={forwardManager}
+          tools={toolManager} configRevision={sshEnvironment?.configRevision}
           request={toolRequests.forward} blocked={modalToolBlocked} onPresented={toolPresented}
           hostMessage={id => {
             if (!hosts.some(host => host.id === id) && id.startsWith("ssh-config:")
@@ -2116,6 +2159,14 @@ function Workbench() {
               />
             </div>}
             {active && <div className="workspace-terminal-actions" role="group" aria-label="终端工具">
+              {tabsForActiveHost && <Tooltip content="当前主机范围 · 显示全部会话">
+                <IconButton icon="layers" label="显示全部会话" size="sm" variant="ghost" aria-pressed="true"
+                  onClick={() => setTabsForActiveHost(false)} />
+              </Tooltip>}
+              <Tooltip content="终端命令">
+                <IconButton icon="search" label="终端命令" size="sm" variant="ghost" aria-haspopup="dialog"
+                  disabled={modalToolBlocked} onClick={openTerminalCommands} />
+              </Tooltip>
               <QuickCommandsMenu repository={commandRepository} target={quickCommandTarget} disabled={modalToolBlocked}
                 onSelect={selectQuickCommand} onReturnFocus={focusQuickCommandTarget} onManage={openCommandLibrary} />
               <TerminalEnhancementButton runtime={activeRuntime} sessions={sessionManager} tools={toolManager} disabled={modalToolBlocked}
@@ -2130,8 +2181,13 @@ function Workbench() {
               <Button size="sm" variant="secondary" onClick={() => terminalWorkflow.emergencyStop()}>停止广播与触发动作</Button>
             </div>}
             {active && terminalMenuOpen && <TerminalActionMenu
+                target={active.host.name}
                 onClose={closeTerminalCommands} onCancel={closeTerminalCommands}
                 groups={[{ label: "会话与连接", items: [
+                  { id: "compose", label: "编辑命令", disabled: active.status !== "connected", reason: "终端连接后可用", onSelect: () => openCommandInput(active.id) },
+                  { id: "assistant", label: "AI 助手", onSelect: () => setAssistantTarget({ sessionId: active.id, attempt: active.attempt, paneId: activeRuntime?.getActivePaneId() }) },
+                  { id: "extensions", label: "扩展市场", onSelect: () => setExtensionCatalogOpen(true) },
+                  { id: "tab-scope", label: tabsForActiveHost ? "显示全部会话" : "只显示当前主机的会话", onSelect: () => setTabsForActiveHost(!tabsForActiveHost) },
                   { id: "snippets", label: "命令片段", onSelect: openCommandLibrary },
                   { id: "session-recovery", label: "终端现场恢复", disabled: active.source !== "saved-ssh" || Boolean(active.localShell), onSelect: () => openTool("recovery", { hostId: active.host.id }, commandSource.current) },
                   { id: "new", label: active.source === "local-powershell" ? "打开新的本地 PowerShell" : "打开新的 SSH 会话", onSelect: () => duplicateSession(active) },
@@ -2140,6 +2196,14 @@ function Workbench() {
                     void newSharedConnectionGeneration(active.host.id).then(() => duplicateSession(active)).catch(error => toast(String(error)));
                   } },
                   { id: "details", label: "连接信息", disabled: active.source === "local-powershell", onSelect: () => { setDetailsSessionId(active.id); setDetailsOpen(true); } },
+                  { id: "remote-desktop", label: "远程桌面", onSelect: () => setRemoteDesktop({ host: active.effectiveConfig?.hostname?.[0] ?? active.host.address }) },
+                  { id: "text-log", label: "导出终端文本日志", onSelect: () => {
+                    try {
+                      const text = sessionManager.get(active.id)?.readTextLog();
+                      if (!text) { toast("当前终端没有可导出的文本。"); return; }
+                      downloadText(text, `suterm-${new Date().toISOString().slice(0, 10)}.txt`, "text/plain");
+                    } catch (error) { toast(error instanceof Error ? error.message : String(error)); }
+                  } },
                   { id: "copy-command", label: active.host.useLocalProxy ? "复制 OpenSSH 命令" : "复制 SSH 命令", disabled: active.source === "local-powershell", onSelect: copyConnection },
                   { id: "shared-recovery", label: "连接状态与恢复", disabled: active.source === "local-powershell", onSelect: () => openReconnectSettings("all", `terminal:${active.id}`) },
                   { id: "replace", label: "更换主机", disabled: active.source !== "saved-ssh" || active.attempt >= 0, onSelect: () => {
@@ -2235,6 +2299,7 @@ function Workbench() {
                 onBrowse={() => chooseHost()}
                 onQuickConnect={() => chooseHost()}
                 onLocalPowerShell={() => openLocalPowerShell()}
+                onRemoteDesktop={() => setRemoteDesktop({ host: "" })}
                 onConnect={host => { const existing = hostSessions.get(host.id); if (existing) selectSession(existing.id); else connect(host); }}
                 onCreate={() => openHost()}
                 onRecover={hasRecoverableSession ? () => setRecoveryOpen(true) : undefined}
@@ -2368,18 +2433,61 @@ function Workbench() {
           </main>
         </div>
       </div>
+      <Suspense fallback={null}>
+        {configBackupOpen && <ConfigBackup open onOpenChange={setConfigBackupOpen} onRestored={setHostStorage} />}
+        {remoteDesktop && <RemoteDesktop initialHost={remoteDesktop.host} onClose={() => setRemoteDesktop(null)} />}
+        {extensionCatalogOpen && <ExtensionCatalog repository={commandRepository} onClose={() => setExtensionCatalogOpen(false)}
+          onOpenCommands={() => { setExtensionCatalogOpen(false); openCommandLibrary(); }} />}
+        {assistantTarget && <AiAssistant open onOpenChange={open => { if (!open) setAssistantTarget(null); }}
+          readTerminalSummary={() => {
+            const runtime = sessionManager.get(assistantTarget.sessionId);
+            if (!runtime || runtime.getSnapshot().attempt !== assistantTarget.attempt
+              || runtime.getActivePaneId() !== assistantTarget.paneId) throw new Error("原终端已变化，请重新打开助手。");
+            return runtime.readAssistantTail();
+          }} />}
+      </Suspense>
       <Dialog nativeKind="shell-commands" nativeSource={quickFill ? quickFill.intent : active ? `${active.id}:${active.attempt}:${activeRuntime?.getActivePaneId() ?? ""}:${active.shellIntegration?.binding.channelId ?? active.channelId ?? ""}:${active.shellIntegration?.binding.generation ?? ""}` : ""}
         open={commandsOpen && !modalToolBlocked} onOpenChange={open => { if (!open) closeCommandWindow(); }}
         title={quickFill ? "填入常用指令" : "命令"} description={quickFill ? "核对指令后填入原 SSH 分屏，由你按回车执行。" : active?.host.name}
         modal={false} dismissOnOutsidePointer={false} draggable size="wide" footer={<Button variant="secondary" onClick={closeCommandWindow}>关闭命令窗口</Button>}>
         <div id="shell-command-window">{shellCommandsView}</div>
       </Dialog>
+      {commandInput && <CommandInput target={commandInputSession?.host.name ?? "已关闭的终端"}
+        locallyHosted={commandInputSession?.source === "local-powershell"}
+        host={commandInputSession?.host}
+        repository={commandRepository} history={sessionManager.history}
+        enabled={!modalToolBlocked && commandInputSession?.attempt === commandInput.attempt && commandInputSession?.status === "connected"}
+        onClose={closeCommandInput}
+        onFill={text => {
+          const runtime = sessionManager.get(commandInput.sessionId);
+          if (nativeWindows.mainBlocked || !runtime || runtime.getSnapshot().attempt !== commandInput.attempt
+            || runtime.getActivePaneId() !== commandInput.paneId) {
+            throw new Error("原连接或分屏已变化，请在目标终端重新打开编辑器。");
+          }
+          runtime.sendPrepared({ text, redactedText: text, secretValues: [] }, false, commandInput.paneId);
+          closeCommandInput();
+        }} />}
       <Dialog nativeKind="paste" nativeSource={pasteDraft ? `${pasteDraft.sessionId}:${pasteDraft.attempt}:${pasteDraft.intent}` : ""} open={pasteDraft !== null} onOpenChange={open => { if (!open) cancelPaste(); }}
         title="确认多行粘贴" description={`目标：${pasteSession?.host.name ?? "已关闭的终端"}。多行文本可能立即执行命令，请核对内容。`}
-        footer={<><Button variant="secondary" onClick={cancelPaste}>取消</Button><Button disabled={!pasteAvailable} onClick={confirmPaste}>粘贴</Button></>}>
+        footer={<><Button variant="secondary" onClick={cancelPaste}>取消</Button><Button disabled={!pasteAvailable || !pasteDraft?.text} onClick={confirmPaste}>粘贴</Button></>}>
         {!pasteAvailable && <Notice tone="warning">连接已变化，本次粘贴已失效。请取消后重新粘贴。</Notice>}
-        <pre className="paste-preview">{pasteDraft?.text.slice(0, 12000)}</pre>
-        {pasteDraft && pasteDraft.text.length > 12000 && <p className="ssh-hint">预览前 12000 个字符；确认后将粘贴全部 {pasteDraft.text.length} 个字符。</p>}
+        {pasteDraft?.editable ? <div className="terminal-command-editor">
+          <TextArea label="粘贴内容" rows={6} spellCheck={false}
+            value={pasteDraft.text} maxLength={editablePasteLimit} disabled={!pasteAvailable}
+            onChange={event => {
+              const text = event.target.value;
+              if (text.length <= editablePasteLimit)
+                setPasteDraft(current => current?.intent === pasteDraft.intent ? { ...current, text } : current);
+            }} />
+          {stripClipboardFence(pasteDraft.text) !== null && <Button size="sm" variant="secondary" disabled={!pasteAvailable}
+            onClick={() => setPasteDraft(current => {
+              const text = current?.intent === pasteDraft.intent ? stripClipboardFence(current.text) : null;
+              return current && text !== null ? { ...current, text } : current;
+            })}>去除 Markdown 代码围栏</Button>}
+        </div> : <>
+          <pre className="paste-preview">{pasteDraft?.text.slice(0, editablePasteLimit)}</pre>
+          {pasteDraft && <p className="ssh-hint">预览前 {editablePasteLimit} 个字符。确认后将粘贴全部 {pasteDraft.text.length} 个字符。</p>}
+        </>}
       </Dialog>
       <Dialog nativeKind="shared-recovery" nativeSource={JSON.stringify([reconnectScope, reconnectTarget, reconnectIntent])} open={sharedRecoveryOpen} onOpenChange={setSharedRecoveryOpen} title="连接状态与恢复" modal={false} dismissOnOutsidePointer={false} size="wide">
         {sharedRecoveryView}
@@ -2597,7 +2705,7 @@ function Workbench() {
                 onChange={event => setDraft({...draft, name:event.target.value})} />
               <Combobox label="分组" value={draft.group || null} required allowCustomValue clearable={false} maxLength={100}
                 disabled={hostFieldsDisabled} placeholder="输入或选择分组"
-                options={[...new Set(["开发环境", "计算节点", "其他", ...hosts.map(host => host.group)])].map(group => ({ value: group, label: group }))}
+                options={[...new Set([ungroupedHostGroup, "开发环境", "计算节点", "其他", ...hosts.map(host => host.group)])].map(group => ({ value: group, label: group }))}
                 onValueChange={group => setDraft(current => ({ ...current, group: group ?? "" }))} />
             </div>
             <div className="host-form-address">
@@ -2634,7 +2742,11 @@ function Workbench() {
                 }}>选择私钥文件</Button>}
               </div>
             </>}
-            <TextField label="备注" value={draft.note} maxLength={200} onChange={event => setDraft({...draft,note:event.target.value})} />
+            <div className="host-editor-pair">
+              <TextField label="备注" value={draft.note} maxLength={200} onChange={event => setDraft({...draft,note:event.target.value})} />
+              <TextField label="标签" placeholder="用逗号分隔" value={draft.tagsInput} maxLength={396}
+                onChange={event => setDraft({...draft,tagsInput:event.target.value})} />
+            </div>
             <div className="host-editor-proxy">
               <SettingRow label="使用本地代理" description="SOCKS5 · 127.0.0.1:7890，开启时优先使用">
                 <Toggle label="使用本地代理" checked={draft.useLocalProxy === true} disabled={hostFieldsDisabled}

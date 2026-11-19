@@ -1,6 +1,8 @@
 mod port_forward;
 mod ssh;
 mod startup;
+mod config_webdav;
+mod ai_assistant;
 mod sftp_protocol;
 mod sftp_files;
 mod sftp_drop;
@@ -22,6 +24,7 @@ mod terminal_transfer;
 mod terminal_recording;
 mod terminal_actions;
 mod terminal_clipboard;
+mod remote_desktop;
 #[cfg(windows)]
 mod terminal_ime;
 #[cfg(windows)]
@@ -86,6 +89,7 @@ pub fn run() {
         .manage(ssh::SshSessions::default())
         .manage(tool_jobs::ToolJobs::default())
         .manage(sftp_drop::Drops::default())
+        .manage(sftp_files::workspace::LocalWorkspace::default())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::DragDrop(event) = event { sftp_drop::event(window, event); }
         })
@@ -96,12 +100,14 @@ pub fn run() {
         .manage(terminal_transfer::TerminalTransfers::default())
         .manage(terminal_recording::TerminalRecordings::default())
         .manage(terminal_actions::TerminalActions::default())
+        .manage(remote_desktop::VncViewer::default())
         .on_page_load(|webview, payload| {
             if webview.label() == "main"
                 && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
             {
                 webview.state::<lifecycle::Lifecycle>().reset();
                 webview.state::<sftp_drop::Drops>().reset();
+                webview.state::<sftp_files::workspace::LocalWorkspace>().reset();
                 native_sftp_window::reset_owner(webview.app_handle());
                 native_windows::reset_owner(webview.app_handle());
                 webview.state::<ssh::SshSessions>().reset_page();
@@ -142,7 +148,12 @@ pub fn run() {
             }
             let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             startup::workbench_caption,
+            config_webdav::config_webdav_fetch,
+            config_webdav::config_webdav_publish,
+            ai_assistant::assistant_chat_complete,
             terminal_clipboard::terminal_read_clipboard,
+            remote_desktop::pick_vnc_viewer,
+            remote_desktop::launch_remote_desktop,
             native_windows::native_windows_owner_register,
             lifecycle::lifecycle_register,
             lifecycle::lifecycle_request,
@@ -240,11 +251,17 @@ pub fn run() {
             sftp_journal::sftp_history,
             sftp_journal::sftp_history_acknowledge,
             sftp_files::sftp_pause,
+            sftp_files::sftp_transfer_limit,
             sftp_files::sftp_upload_retry,
             sftp_files::sftp_recover,
             sftp_resume::sftp_recoveries,
             sftp_resume::sftp_recovery_abandon,
             sftp_files::sftp_upload,
+            sftp_files::workspace::sftp_workspace_pick,
+            sftp_files::workspace::sftp_workspace_browse,
+            sftp_files::workspace::sftp_workspace_release,
+            sftp_files::workspace::sftp_workspace_upload,
+            sftp_files::workspace::sftp_workspace_download,
             sftp_drop::sftp_claim_drop,
             sftp_files::sftp_download,
             sftp_files::sftp_download_retry,

@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { chooseApplicationAction, chooseTerminalAction, installSshMock, outputSsh, setConnectionPanelOpen, sshCalls } from "./ssh-fixture";
+import { chooseApplicationAction, chooseTerminalAction, hostRowConnect, installSshMock, outputSsh, setConnectionPanelOpen, sshCalls } from "./ssh-fixture";
 import { fileOptionDialog } from "./sftp-explorer-fixture";
 
 test("a host row menu accepts pointer clicks beside a wide tool at minimum size", async ({ page }) => {
@@ -13,7 +13,7 @@ test("a host row menu accepts pointer clicks beside a wide tool at minimum size"
   await expect(files).toBeVisible();
   await setConnectionPanelOpen(page, true);
   const row = page.getByRole("complementary", { name: "连接面板" }).getByRole("article", { name: "row-target" });
-  const button = row.getByRole("button");
+  const button = hostRowConnect(row);
   await button.click({button:"right"});
   await expect(page.getByRole("menuitem")).toHaveText(["编辑主机","移除主机"]);
   await page.keyboard.press("Escape");
@@ -70,7 +70,7 @@ test("forty hosts share a keyboard-accessible sidebar with background jobs and k
   await setConnectionPanelOpen(page,true);
   expect(await paneIds()).toEqual(original);
   expect(await sshCalls(page,"ssh_disconnect")).toHaveLength(0);
-  const entry = duplicates.first().getByRole("button");
+  const entry = hostRowConnect(duplicates.first());
   await entry.press("Shift+F10");
   await page.getByRole("menuitem",{name:"编辑主机"}).press("Enter");
   await page.getByRole("dialog").getByRole("button",{name:"主机诊断",exact:true}).click();
@@ -126,7 +126,7 @@ test("duplicate rows show their distinguishing detail below the full name at bot
     { ...base, name: "别名节点", sshAlias: "east" }, { ...base, name: "别名节点", sshAlias: "west" },
     { ...base, name: "普通节点" },
   ].map((host, index) => ({ ...host, id: `visible-detail-${index}` }));
-  const expected = ["端口 54001", "端口 54002", "账号 ops", "账号 qa-ime", "127.0.0.1", "localhost", "分组 运维", "分组 研发", "别名 east", "别名 west"];
+  const expected = ["端口 54001", "账号 ops", "账号 qa-ime", "127.0.0.1", "localhost", "分组 运维", "别名 east", "别名 west", "端口 54002", "分组 研发"];
   await installSshMock(page);
   await page.goto("/");
   await page.evaluate(hosts => localStorage.setItem("suterm.hosts.v1", JSON.stringify(hosts)), hosts);
@@ -140,6 +140,7 @@ test("duplicate rows show their distinguishing detail below the full name at bot
       const detail = row.querySelector<HTMLElement>(".host-row-qualifier");
       const bounds = row.querySelector("button")!.getBoundingClientRect();
       return {
+        qualified: detail !== null,
         height: row.getBoundingClientRect().height,
         fullName: name.scrollWidth <= name.clientWidth,
         detailFits: !detail || detail.scrollWidth <= detail.clientWidth
@@ -149,8 +150,8 @@ test("duplicate rows show their distinguishing detail below the full name at bot
       };
     }));
     expect(measurements.every(row => row.fullName && row.detailFits)).toBe(true);
-    expect(measurements.at(-1)?.height).toBe(32);
-    expect(measurements.slice(0, -1).every(row => row.height > 32)).toBe(true);
+    expect(measurements.filter(row => !row.qualified).map(row => row.height)).toEqual([32]);
+    expect(measurements.filter(row => row.qualified).every(row => row.height > 32)).toBe(true);
   }
 });
 
@@ -170,7 +171,7 @@ test("a new workbench run keeps a saved forwarding policy and resets the SFTP co
   const files = page.getByRole("complementary", { name: "文件", exact: true });
   const reconnectFile = fileOptionDialog(page, "连接选项").getByRole("checkbox", { name: `${host.name} · SFTP断线后自动重连（仅本次运行）`, exact: true });
   await setConnectionPanelOpen(page,true);
-  await page.getByRole("article",{name:host.name}).getByRole("button").click();
+  await hostRowConnect(page.getByRole("article",{name:host.name})).click();
   await chooseApplicationAction(page,"文件");
   await files.getByRole("button", { name: "连接", exact: true }).click();
   await files.getByRole("button",{name:"文件设置"}).click();
@@ -194,7 +195,7 @@ test("a new workbench run keeps a saved forwarding policy and resets the SFTP co
   await expect(reconnectForward).toBeChecked();
   await forward.getByRole("button", { name: "收起端口转发侧栏" }).click();
   await setConnectionPanelOpen(page,true);
-  await page.getByRole("article",{name:host.name}).getByRole("button").click();
+  await hostRowConnect(page.getByRole("article",{name:host.name})).click();
   await chooseApplicationAction(page,"文件");
   const connect = files.getByRole("button", { name: "连接", exact: true });
   await expect(connect).toBeEnabled();
@@ -323,14 +324,14 @@ for (const scale of [1, 1.5]) {
       await expect(home.getByRole("button",{name:"浏览全部主机"})).toHaveCount(0);
       await expect(home.getByLabel("主机数量")).toHaveCount(0);
       await expect(page.getByRole("button",{name:"任务",exact:true})).toHaveCount(0);
-      const firstHost=page.getByRole("article",{name:"build-01"}).getByRole("button");
+      const firstHost=hostRowConnect(page.getByRole("article",{name:"build-01"}));
       await page.screenshot({path:testInfo.outputPath("idle.png")});
       await firstHost.press("Shift+F10");
       await expect(page.getByRole("menuitem")).toHaveText(["编辑主机","移除主机"]);
       await page.screenshot({path:testInfo.outputPath("host-menu.png")});
       await page.keyboard.press("Escape");
       await firstHost.press("Enter");
-      await page.getByRole("article",{name:"build-02"}).getByRole("button").click();
+      await hostRowConnect(page.getByRole("article",{name:"build-02"})).click();
       const firstTab=page.getByRole("button",{name:"切换到 build-01 会话 1",exact:true});
       await expect(firstTab).toHaveAttribute("aria-pressed","false");
       const top = page.locator(".workspace-topbar");
@@ -355,7 +356,7 @@ test("Ctrl+Shift+T selects a host without duplicating a connection, and host enc
   await installSshMock(page);
   await page.addInitScript(hosts => localStorage.setItem("suterm.hosts.v1",JSON.stringify(hosts)), hosts);
   await page.goto("/");
-  await page.getByRole("article",{name:"one"}).getByRole("button").click();
+  await hostRowConnect(page.getByRole("article",{name:"one"})).click();
   await setConnectionPanelOpen(page,false);
   const input = page.locator('.session-pane[data-primary="true"] textarea.xterm-helper-textarea');
   await input.press("Control+Shift+t");
@@ -363,7 +364,7 @@ test("Ctrl+Shift+T selects a host without duplicating a connection, and host enc
   await expect(search).toBeFocused();
   expect(await sshCalls(page,"ssh_connect")).toHaveLength(1);
   await search.fill("two");
-  await page.getByRole("article",{name:"two"}).getByRole("button").press("Enter");
+  await hostRowConnect(page.getByRole("article",{name:"two"})).press("Enter");
   expect((await sshCalls(page,"ssh_connect")).map(call => call.args.host.id)).toEqual(["one","two"]);
   await chooseTerminalAction(page,"当前终端编码");
   const workflow = page.getByRole("dialog",{name:"终端工具"});
