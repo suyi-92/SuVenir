@@ -243,7 +243,8 @@ export class NativeWindowsOwner {
     record.handlers = encoded.handlers;
     const view = { kind: d.kind, lease: record.lease, opening: record.opening, title: d.title, description: encoded.description, tree: encoded.tree, footer: encoded.footer,
       modal: d.modal !== false, blocked: nativeWindowBlocked(d.kind, this.state), busy: !!d.busy || this.maintenanceActions.get(d.kind)?.record === record && this.maintenanceActions.get(d.kind)?.lease === record.lease,
-      theme: this.theme, ...(record.maintenanceError ? { error: record.maintenanceError } : {}) };
+      theme: this.theme, ...(d.kind === "host" && this.state.mainModal === "host-support" && (this.state.authOwner === null || this.state.authOwner === "sftp") ? { blockedByHostSupport: true } : {}),
+      ...(record.maintenanceError ? { error: record.maintenanceError } : {}) };
     const fingerprint = JSON.stringify(view);
     if (fingerprint !== record.fingerprint) { record.fingerprint = fingerprint; record.revision++; this.revisions.set(d.kind, record.revision); }
     record.view = view;
@@ -363,6 +364,7 @@ export class NativeWindowsOwner {
     }
   }
   private ownerKind(kind: NativeWindowKind, descriptor: Descriptor) {
+    if (kind === "host-support") return "host";
     if (kind === "help" && descriptor.sourceKey === "terminal-settings") return "terminal-settings";
     if (kind === "ssh-config-preview" && descriptor.sourceKey === "check") return "check";
     if (kind === "auth") {
@@ -399,14 +401,20 @@ export class NativeWindowsOwner {
     try {
       record.shown = true;
       await this.start();
+      const host = kind === "host-support" ? this.records.get("host") : undefined;
+      const hostLease = host?.lease;
+      if (kind === "host-support") await this.nativeSettled("host");
       if (this.disposed || this.records.get(kind) !== record || record.lease !== lease || !record.descriptor.open) return;
       const d = record.descriptor;
       const ownerEpoch = this.ownerEpoch;
       await this.nativeOperation(kind, async () => {
         if (this.disposed || this.records.get(kind) !== record || record.lease !== lease || !record.descriptor.open) return;
+        if (kind === "host-support" && (!host || this.records.get("host") !== host || !host.descriptor.open || hostLease !== host.lease || this.nativeLeases.get("host") !== hostLease)) {
+          throw new Error("主机编辑窗口未就绪，请重新打开。");
+        }
         await invoke("native_windows_show", { kind, lease, opening: record.opening, ownerEpoch, title: d.title, ownerKind:this.ownerKind(kind,d),
-          width: kind === "sftp-properties" ? undefined : d.size === "wide" || kind === "sftp" ? 1200 : 760,
-          height: kind === "sftp-properties" ? undefined : kind === "sftp" ? 820 : 720 });
+          width: kind === "sftp-properties" || kind === "host-support" ? undefined : d.size === "wide" || kind === "sftp" ? 1200 : 760,
+          height: kind === "sftp-properties" || kind === "host-support" ? undefined : kind === "sftp" ? 820 : 720 });
         this.nativeLeases.set(kind,lease);
       });
       if (this.records.get(kind) !== record || record.lease !== lease || !record.descriptor.open) return;
@@ -652,13 +660,16 @@ function OwnedNativeDialog({ nativeKind, nativeSource, nativeBusy, nativeAuthOwn
   useSyncExternalStore(owner?.subscribe ?? (() => () => undefined), owner?.getSnapshot ?? (() => emptyModal));
   useImperativeHandle(props.ref, () => ({ activate(options) {
     if (!owner) return false;
-    if (nativeWindowBlocked(nativeKind, owner.getSnapshot())) return false;
+    const scopes = owner.getSnapshot();
+    const blocked = nativeWindowBlocked(nativeKind, scopes);
+    if (blocked && !(nativeKind === "host" && scopes.mainModal === "host-support")) return false;
     const record = owner.records.get(nativeKind);
     if (record) {
       record.entryFocus = document.activeElement;
       if (options?.returnFocus !== undefined) record.returnFocus = options.returnFocus;
       if (options?.fallbackFocus !== undefined) record.fallbackFocus = options.fallbackFocus;
     }
+    if (blocked) return false;
     void owner.show(nativeKind); return true;
   } }), [owner, nativeKind]);
   useLayoutEffect(() => {

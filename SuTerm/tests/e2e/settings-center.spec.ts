@@ -92,12 +92,22 @@ test("global search keeps global preferences and host-specific settings are edit
   const row = page.getByRole("article", { name: "dev-api" }).filter({ hasText: "192.0.2.11" });
   await row.getByRole("button").press("Shift+F10");
   await page.getByRole("menuitem", { name: "编辑主机" }).click();
-  const editor = page.getByRole("dialog");
-  await editor.getByText("主机编码与命令历史",{exact:true}).click();
-  await editor.getByRole("combobox", { name: "主机默认编码" }).click();
+  const editor = page.getByRole("dialog", { name: "编辑主机", exact: true });
+  const preferencesButton = editor.getByRole("button", { name: "主机编码与命令历史", exact: true });
+  await preferencesButton.click();
+  const preferences = page.getByRole("dialog", { name: "主机编码与命令历史", exact: true });
+  await preferences.getByRole("combobox", { name: "主机默认编码" }).click();
   await page.getByRole("option", { name: "GBK", exact: true }).click();
-  await editor.getByRole("button", { name: "保存主机默认编码" }).click();
+  await preferences.getByRole("button", { name: "保存主机默认编码" }).click();
   await expect.poll(() => page.evaluate(() => [localStorage.getItem("suterm.encoding.left"), localStorage.getItem("suterm.encoding.right")])).toEqual([null, "gbk"]);
+  const history = preferences.getByRole("checkbox", { name: "为此主机持久保存命令历史" });
+  await history.click();
+  await expect(history).toBeChecked();
+  await preferences.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(preferences).toBeHidden();
+  await expect(preferencesButton).toBeFocused();
+  await preferencesButton.click();
+  await expect(history).toBeChecked();
 
 });
 

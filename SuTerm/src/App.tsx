@@ -15,7 +15,6 @@ import {
   Badge,
   Checkbox,
   Button,
-  Collapsible,
   Combobox,
   DropdownMenu,
   IconButton,
@@ -330,8 +329,10 @@ function Workbench() {
   const [recentOnly, setRecentOnly] = useState(false);
   const [openedOnly, setOpenedOnly] = useState(false);
   const [hostDialog, setHostDialog] = useState(false);
-  const [showHostPreferences, setShowHostPreferences] = useState(false);
-  const [showHostConfigInfo, setShowHostConfigInfo] = useState(false);
+  const [hostDetails, setHostDetails] = useState<"sources" | "preferences" | null>(null);
+  const [hostSourceError, setHostSourceError] = useState("");
+  const pendingHostPreferences = useRef(false);
+  const hostPreferencesButton = useRef<HTMLButtonElement>(null);
   const [pendingHostDiagnostic, setPendingHostDiagnostic] = useState("");
   const [removingHost, setRemovingHost] = useState(false);
   const [writeConfig, setWriteConfig] = useState(false);
@@ -400,6 +401,15 @@ function Workbench() {
   useLayoutEffect(() => {
     if (hostDialog && hostDialogEntry.current)
       hostDialogRef.current?.activate({ returnFocus: hostDialogEntry.current, fallbackFocus: connectionsTrigger.current });
+  }, [hostDialog]);
+  useEffect(() => {
+    if (!hostDialog || !pendingHostPreferences.current) return;
+    const frame = requestAnimationFrame(() => {
+      hostPreferencesButton.current?.focus({ preventScroll: true });
+      pendingHostPreferences.current = false;
+      setHostDetails("preferences");
+    });
+    return () => cancelAnimationFrame(frame);
   }, [hostDialog]);
   useEffect(() => {
     if (!pendingHostDiagnostic || hostDialog || nativeWindows.mainModal || modalToolBlocked) return;
@@ -1498,11 +1508,15 @@ function Workbench() {
   const localAuthentication = !originalConfigTarget && !savingTemporary && !writeConfig;
   const configInfoAvailable = writeConfig && (sourcePaths.length > 0 || !!sourceHost?.identityFiles?.length
     || (configLocked && sourceHost?.canOverride === true && !removingHost));
+  const hostDetailsOpen = hostDialog && (hostDetails === "sources" ? configInfoAvailable
+    : hostDetails === "preferences" && !!editingHost && !removingHost && !hostFieldsDisabled);
+
   function openHost(host?: Host, entry: HTMLElement | null = null, action?: "remove" | "preferences") {
     saveTargetGeneration.current++;
     setSavingTemporary(null);
-    setShowHostPreferences(action === "preferences");
-    setShowHostConfigInfo(action === "remove");
+    pendingHostPreferences.current = action === "preferences" && !nativeWindows.desktop;
+    setHostDetails(action === "preferences" && nativeWindows.desktop ? "preferences" : null);
+    setHostSourceError("");
     hostDialogEntry.current = entry;
     const snapshot = readHostStorage();
     setHostStorage(snapshot);
@@ -1560,8 +1574,9 @@ function Workbench() {
   async function restorePendingHost(pending:PendingConfigHost) {
     setSavingTemporary(null);
     setKeepOriginalConfig(false);
-    setShowHostPreferences(false);
-    setShowHostConfigInfo(pending.remove);
+    pendingHostPreferences.current = false;
+    setHostDetails(null);
+    setHostSourceError("");
     try {
       const config=await invoke<ConfigSnapshot>("ssh_config_snapshot",{targets:configTargets()});
       if (config.sourceDigests?.[pending.file] !== pending.digest) {
@@ -2550,7 +2565,7 @@ function Workbench() {
 
       <Dialog
         ref={hostDialogRef} nativeKind="host" nativeSource={`${draft.id}:${draftSource.current.sourceRaw ?? ""}`} nativeBusy={saving} open={hostDialog}
-        onOpenChange={(open) => { if (!savingRef.current) setHostDialog(open); }}
+        onOpenChange={(open) => { if (!savingRef.current && !hostDetailsOpen) setHostDialog(open); }}
         title={removingHost ? "移除主机" : savingTemporary ? "保存为主机" : draft.id ? "编辑主机" : "新建连接"}
         description={removingHost ? (writeConfig ? "核对别名和来源文件后删除此 Host 块。" : "移除此主机的本机记录。SSH 配置中存在的别名仍会显示。") :
           originalConfigTarget ? `沿用原 SSH 配置 ${originalConfigTarget} 的密钥、跳板和主机信任。本机收藏保留本次指定的账户和端口。` : undefined}
@@ -2629,31 +2644,15 @@ function Workbench() {
           </fieldset>}
           {configLocked && <p className="ssh-hint">{sourceHost?.editReason || "此配置由共享规则决定，请在来源文件中修改。"}</p>}
           {removingHost && sourceHost?.isOverride && <p className="ssh-hint">移除此覆盖块后，原共享规则继续生效。</p>}
+          {removingHost && writeConfig && sourcePaths.length > 0 && <ul className="host-editor-sources">
+            {sourcePaths.map(source => <li key={source}><code>{source}</code></li>)}
+          </ul>}
           {(configInfoAvailable || (editingHost && !removingHost)) && <div className="host-editor-support">
-            {configInfoAvailable &&
-              <Collapsible title="SSH 配置来源" open={showHostConfigInfo} onOpenChange={setShowHostConfigInfo}>
-                <div className="host-editor-support-content">
-                  {sourcePaths.length > 0 && <ul className="host-editor-sources">
-                    {sourcePaths.map(source => <li key={source}><code>{source}</code>
-                      <Button type="button" size="sm" variant="secondary" onClick={() => void invoke("ssh_config_open_source",{alias:sourceHost?.alias ?? null,source}).catch(error => setFormError(String(error)))}>打开配置文件</Button>
-                    </li>)}
-                  </ul>}
-                  {!!sourceHost?.identityFiles?.length && <div>
-                    <h3>有效密钥及来源</h3>
-                    <ol className="host-editor-identities">
-                      {sourceHost.identityFiles.map(({path,source},i) => <li key={i}><code>{path}</code><span>{source}</span></li>)}
-                    </ol>
-                  </div>}
-                  {configLocked && sourceHost?.canOverride && !removingHost && <div>
-                    <Button type="button" size="sm" variant="secondary" disabled={hostFieldsDisabled} onClick={() => {
-                      setCreatingOverride(true); setIdentityIndex(null); setDraft(current => ({...current,keyPath:""}));
-                    }}>建立单主机覆盖</Button>
-                  </div>}
-                </div>
-              </Collapsible>}
-            {editingHost && !removingHost && <Collapsible title="主机编码与命令历史" open={showHostPreferences} onOpenChange={setShowHostPreferences} disabled={hostFieldsDisabled}>
-              <div className="host-editor-support-content">{editHostEncoding}{historySetting(editingHost)}</div>
-            </Collapsible>}
+            {configInfoAvailable && <Button type="button" size="sm" variant="ghost" icon="chevron" aria-haspopup="dialog"
+              onClick={() => { setHostSourceError(""); setHostDetails("sources"); }}>SSH 配置来源</Button>}
+            {editingHost && !removingHost && <Button type="button" size="sm" variant="ghost" icon="chevron" aria-haspopup="dialog"
+              ref={nativeWindows.desktop ? undefined : hostPreferencesButton} disabled={hostFieldsDisabled}
+              onClick={() => setHostDetails("preferences")}>主机编码与命令历史</Button>}
           </div>}
           {!removingHost && <div className="host-editor-actions">
             <Button type="button" size="sm" variant="ghost" disabled={hostFieldsDisabled} onClick={() => { setConfigPreviewOrigin("draft"); setHostDialog(false); setConfigPreviewOpen(true); }}>SSH 有效配置</Button>
@@ -2671,6 +2670,38 @@ function Workbench() {
             }}>写入 SSH 配置</Button>}
           </div>}
         </form>
+      </Dialog>
+
+      <Dialog nativeKind="host-support" nativeSource={draft.id} open={hostDetailsOpen}
+        onOpenChange={open => { if (!open) setHostDetails(null); }}
+        title={hostDetails === "sources" ? "SSH 配置来源" : "主机编码与命令历史"}
+        dismissOnOutsidePointer={false} footer={<Button variant="secondary" onClick={() => setHostDetails(null)}>关闭</Button>}>
+        {hostDetails === "sources" ? <div className="host-editor-support-content">
+          {hostSourceError && <Notice tone="danger">{hostSourceError}</Notice>}
+          {sourcePaths.length > 0 && <ul className="host-editor-sources">
+            {sourcePaths.map(source => <li key={source}><code>{source}</code>
+              <Button type="button" size="sm" variant="secondary" onClick={async () => {
+                setHostSourceError("");
+                try { await invoke("ssh_config_open_source", { alias: sourceHost?.alias ?? null, source }); }
+                catch (error) { setHostSourceError(String(error)); }
+              }}>打开配置文件</Button>
+            </li>)}
+          </ul>}
+          {!!sourceHost?.identityFiles?.length && <div>
+            <h3>有效密钥及来源</h3>
+            <ol className="host-editor-identities">
+              {sourceHost.identityFiles.map(({path,source},i) => <li key={i}><code>{path}</code><span>{source}</span></li>)}
+            </ol>
+          </div>}
+          {configLocked && sourceHost?.canOverride && !removingHost && <div>
+            <Button type="button" size="sm" variant="secondary" disabled={hostFieldsDisabled} onClick={() => {
+              setCreatingOverride(true);
+              setIdentityIndex(null);
+              setDraft(current => ({ ...current, keyPath: "" }));
+              setHostDetails(null);
+            }}>建立单主机覆盖</Button>
+          </div>}
+        </div> : <div className="host-editor-support-content">{editHostEncoding}{historySetting(editingHost)}</div>}
       </Dialog>
 
       <Dialog nativeKind="terminal-settings" nativeBusy={terminalSaving || sshSaving || recordingPolicy.busy || enhancements.installationBusy} open={terminalSettingsOpen}

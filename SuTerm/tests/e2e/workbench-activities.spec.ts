@@ -369,6 +369,10 @@ test("Ctrl+Shift+T selects a host without duplicating a connection, and host enc
   const workflow = page.getByRole("dialog",{name:"终端工具"});
   await workflow.getByRole("button",{name:"设置此主机的默认编码"}).click();
   const editor = page.getByRole("dialog",{name:"编辑主机"});
-  await expect(editor.getByRole("combobox",{name:"主机默认编码"})).toBeVisible();
+  const preferences = page.getByRole("dialog", {name:"主机编码与命令历史"});
+  await expect(preferences.getByRole("combobox",{name:"主机默认编码"})).toBeVisible();
+  await preferences.getByRole("button", {name:"关闭", exact:true}).click();
+  await expect(preferences).toBeHidden();
+  await expect(editor.getByRole("button", {name:"主机编码与命令历史"})).toBeFocused();
   await expect(editor.getByRole("textbox",{name:"连接名称"})).toHaveValue("two");
 });

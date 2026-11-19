@@ -468,7 +468,7 @@ await writeFile(join(output, "client.mjs"), ts.transpileModule(clientSource, { c
 const { NativeWindowBridge, NativeWindowSurface } = await import(pathToFileURL(join(output, "client.mjs")).href);
 
 test("all native window surfaces omit a duplicate content-header close control", () => {
-  assert.equal(nativeWindowKinds.length, 30);
+  assert.equal(nativeWindowKinds.length, 31);
   for (const kind of nativeWindowKinds) {
     const markup = renderToStaticMarkup(h(NativeWindowSurface, {
       view: { kind, lease: `surface-${kind}`, title: `${kind} title`, description: "Window description", tree: "Window body", footer: null, modal: true, blocked: false },
@@ -478,7 +478,7 @@ test("all native window surfaces omit a duplicate content-header close control",
     assert.ok(header, `${kind} keeps its window description`);
     assert.match(header, /Window description/u);
     assert.doesNotMatch(header, /<button\b|关闭窗口/u, `${kind} uses the native title-bar close control`);
-    if (kind === "host" || kind === "sftp-properties") {
+    if (kind === "host" || kind === "host-support" || kind === "sftp-properties") {
       assert.ok(markup.includes(`aria-label="${kind} title"`));
       assert.doesNotMatch(header, /<h1\b/u, `${kind} takes its visible title from the system caption`);
     }

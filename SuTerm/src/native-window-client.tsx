@@ -15,7 +15,7 @@ import "./shell-commands.css";
 export interface NativeWindowSession { ownerEpoch: number; clientEpoch: number; windowId: string }
 export interface NativeWindowView {
   kind: string; lease: string; opening?: string; title: string; description?: NativeWireValue; tree: NativeWireValue;
-  footer?: NativeWireValue; modal: boolean; blocked: boolean; busy?: boolean;
+  footer?: NativeWireValue; modal: boolean; blocked: boolean; busy?: boolean; blockedByHostSupport?: boolean;
   theme?: "dark" | "light"; error?: string;
 }
 type Frame = { type: "view"; revision: number; view: NativeWindowView }
@@ -551,7 +551,7 @@ export function NativeWindowSurface({ view, revision, send, onClose, onDisplayed
   const focusCurrent = useRef<() => void>(() => undefined);
   const initialLease = useRef(view.lease);
   const context = { send, revision, lease: view.lease, kind:view.kind, interactive:!disabled&&!view.blocked, requireExplicitOpen:initialLease.current!==view.lease };
-  const titleInCaption = view.kind === "host" || view.kind === "sftp-properties";
+  const titleInCaption = view.kind === "host" || view.kind === "host-support" || view.kind === "sftp-properties";
   useLayoutEffect(() => { onDisplayed?.(view.lease, revision); }, [view, revision, onDisplayed]);
   focusCurrent.current = () => {
     const surface = root.current;
@@ -622,7 +622,7 @@ export function NativeWindowSurface({ view, revision, send, onClose, onDisplayed
       {view.description && <div className="native-window-description">{decode(view.description, context, "description") as ReactNode}</div>}
     </div></header>}
     {view.error && <Notice tone="danger">{view.error}</Notice>}
-    {view.blocked && <Notice tone="info">请先处理当前确认或认证。此窗口内容保留，已开始的任务继续由主窗口管理。</Notice>}
+    {view.blocked && !view.blockedByHostSupport && <Notice tone="info">请先处理当前确认或认证。此窗口内容保留，已开始的任务继续由主窗口管理。</Notice>}
     <div className="native-window-body ui-scroll-area" inert={disabled || view.blocked || awaitingEntry} aria-disabled={disabled || view.blocked || undefined}>{decode(view.tree, context, "tree") as ReactNode}</div>
     {view.footer && <footer className="native-window-footer" inert={disabled || view.blocked || awaitingEntry}>{decode(view.footer, context, "footer") as ReactNode}</footer>}
   </main>;

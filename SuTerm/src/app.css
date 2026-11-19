@@ -796,6 +796,9 @@ input {
   gap: 8px;
   min-width: 0;
 }
+.host-editor-support {
+  justify-items: start;
+}
 .host-editor-support-content {
   overflow-wrap: anywhere;
 }
@@ -815,6 +818,7 @@ input {
 .host-editor-sources {
   list-style: none;
   padding: 0;
+  overflow-wrap: anywhere;
 }
 .host-editor-sources > li {
   display: flex;

@@ -19,7 +19,7 @@ static CREATION: Mutex<()> = Mutex::new(());
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
-    Hub, Sftp, Monitor, Forward, Check, Paste, Repair, Details, Host,
+    Hub, Sftp, Monitor, Forward, Check, Paste, Repair, Details, Host, HostSupport,
     TerminalSettings, Replacement, ReloadWorkspace, SshSettings, Help, Auth,
     SftpProperties, SftpConfirm, SftpHistory, SftpTreeRecovery, SftpRecovery,
     SftpEditor, SftpMaintenance, SessionRecovery, SshConfigPreview, AppExit, SftpEditorClose, ShellCommands, TerminalWorkflow, TerminalRecordings, SharedRecovery,
@@ -36,6 +36,7 @@ impl Kind {
             Self::Hub => "hub", Self::Sftp => "sftp", Self::Monitor => "monitor",
             Self::Forward => "forward", Self::Check => "check", Self::Paste => "paste",
             Self::Repair => "repair", Self::Details => "details", Self::Host => "host",
+            Self::HostSupport => "host-support",
             Self::TerminalSettings => "terminal-settings", Self::Replacement => "replacement",
             Self::ReloadWorkspace => "reload-workspace", Self::SshSettings => "ssh-settings",
             Self::Help => "help", Self::Auth => "auth", Self::SftpProperties => "sftp-properties", Self::SftpConfirm => "sftp-confirm",
@@ -60,6 +61,7 @@ impl Kind {
             Self::Help => (820., 760.),
             Self::TerminalSettings => (960., 740.),
             Self::Host | Self::SshSettings | Self::Details => (760., 740.),
+            Self::HostSupport => (560., 460.),
             Self::SftpProperties => (520., 380.),
             _ => (720., 580.),
         }
@@ -853,6 +855,10 @@ fn ensure_reachable(window: &WebviewWindow) -> Result<(), String> {
 }
 
 fn resolve_owner(window: &WebviewWindow, kind: Kind, owner_kind: Option<&str>) -> Result<Option<WebviewWindow>, String> {
+    if kind == Kind::HostSupport {
+        return window.app_handle().get_webview_window(&Kind::Host.label()).filter(|owner| owner.is_visible().unwrap_or(false))
+            .map(Some).ok_or_else(|| "主机编辑窗口未就绪，请重新打开。".into());
+    }
     match owner_kind {
         Some("main") => Ok(Some(window.clone())),
         Some(name) => {
@@ -920,6 +926,9 @@ pub async fn native_windows_show(window: WebviewWindow, state: State<'_, Broker>
     }
     let owner = resolve_owner(&window,kind,owner_kind.as_deref())?;
     let reference = owner.as_ref().unwrap_or(&window);
+    if kind == Kind::HostSupport && reference.is_minimized().map_err(|error| error.to_string())? {
+        reference.unminimize().map_err(|error| error.to_string())?;
+    }
     let (child, created) = if let Some(child) = app.get_webview_window(&label) { (child, false) } else {
         let (default_w,default_h) = kind.default_size();
         let valid = |value: Option<f64>, fallback: f64| value.filter(|value|value.is_finite()).unwrap_or(fallback).clamp(320.,2000.);
@@ -1114,11 +1123,11 @@ mod tests {
     }
     #[test]
     fn inventory_and_command_guard_are_closed() {
-        let kinds = [Kind::Hub,Kind::Sftp,Kind::Monitor,Kind::Forward,Kind::Check,Kind::Paste,Kind::Repair,Kind::Details,Kind::Host,
+        let kinds = [Kind::Hub,Kind::Sftp,Kind::Monitor,Kind::Forward,Kind::Check,Kind::Paste,Kind::Repair,Kind::Details,Kind::Host,Kind::HostSupport,
             Kind::TerminalSettings,Kind::Replacement,Kind::ReloadWorkspace,Kind::SshSettings,Kind::Help,Kind::Auth,
             Kind::SftpProperties,Kind::SftpConfirm,Kind::SftpHistory,Kind::SftpTreeRecovery,Kind::SftpRecovery,
             Kind::SftpEditor,Kind::SftpMaintenance,Kind::SessionRecovery,Kind::SshConfigPreview,Kind::AppExit,Kind::SftpEditorClose,Kind::ShellCommands,Kind::TerminalWorkflow,Kind::TerminalRecordings,Kind::SharedRecovery];
-        assert_eq!(kinds.len(),30);
+        assert_eq!(kinds.len(),31);
         for kind in kinds { assert_eq!(Kind::from_label(&kind.label()),Some(kind)); }
         for label in ["main","sftp","app-unknown","app-auth-extra",""] { assert!(!child_command_allowed(label,"native_window_request")); }
         for command in ["ssh_connect","tool_start","sftp_action","native_windows_show","native_windows_update","native_windows_owner_claim","native_windows_picker_owner","native_windows_pick_repair","native_sftp_request","native_window_close"] {

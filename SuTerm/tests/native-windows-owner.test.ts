@@ -320,6 +320,31 @@ test("help belongs to the open settings window and closing it resumes the origin
   });
 });
 
+test("host details await the native editor, leave its controls in place, and close back to the same lease", async () => {
+  await withOwner("host-support-owner", async (owner, model) => {
+    const editorShow = model.hold("native_windows_show", "host");
+    const renderDetails = (open: boolean) => owner.update(descriptor("host-support", "details", "host-id", renderDetails, { open }));
+    owner.update(descriptor("host", "editor", "host-draft"));
+    renderDetails(true);
+    await editorShow.entered.promise;
+    await tick();
+    assert.equal(model.calls.some(call => call.command === "native_windows_show" && call.args.kind === "host-support"), false);
+    editorShow.release.resolve();
+    await until(() => model.windows.get("host-support")?.visible === true, "host details did not open");
+    assert.equal(model.windows.get("host-support")?.ownerKind, "host");
+    const hostLease = model.windows.get("host")?.lease;
+    const hostView = () => model.calls.findLast(call => call.command === "native_windows_owner_publish" && call.args.expected.windowId === "app-host")?.args.frame.view;
+    await until(() => hostView()?.blocked === true, "editor did not become inert");
+    assert.equal(hostView().blockedByHostSupport, true);
+    assert.equal(hostView().tree, "host-draft");
+    await owner.close("host-support");
+    await until(() => model.windows.get("host-support")?.visible === false && hostView()?.blocked === false, "editor did not resume");
+    assert.equal(model.windows.get("host")?.visible, true);
+    assert.equal(model.windows.get("host")?.lease, hostLease);
+    assert.equal(hostView().tree, "host-draft");
+  });
+});
+
 test("closing and normally reopening an editor does not retain the released old operation token", async () => {
   await withOwner("input-token-hidden-release-reopen", async (owner, model) => {
     model.autoDisplayAck = false;

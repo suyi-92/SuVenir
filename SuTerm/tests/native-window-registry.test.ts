@@ -3,8 +3,17 @@ import assert from "node:assert/strict";
 import { nativeModalState, nativeWindowBlocked, nativeWindowKinds } from "../src/native-window-registry.ts";
 
 test("complete window inventory is finite and unique", () => {
-  assert.equal(nativeWindowKinds.length, 30);
-  assert.equal(new Set(nativeWindowKinds).size, 30);
+  assert.equal(nativeWindowKinds.length, 31);
+  assert.equal(new Set(nativeWindowKinds).size, 31);
+});
+test("host details suspend the editor until the owned window closes", () => {
+  const state = nativeModalState([{kind: "host-support"}, {kind: "host"}]);
+  assert.equal(state.mainModal, "host-support");
+  assert.equal(nativeWindowBlocked("host", state), true);
+  assert.equal(nativeWindowBlocked("host-support", state), false);
+  assert.equal(nativeWindowBlocked("check", state), true);
+  assert.equal(nativeModalState([{kind: "host-support"}]).mainModal, null);
+  assert.equal(nativeWindowBlocked("host", nativeModalState([{kind: "host"}])), false);
 });
 test("file properties are independently owned and do not block other tools", () => {
   const state = nativeModalState([{kind: "sftp-properties"}]);

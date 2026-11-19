@@ -46,18 +46,33 @@ test("custom groups can organize discovered SSH aliases without rewriting OpenSS
 });
 
 test("the discovered alias saves a local proxy preference without editing OpenSSH", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await installSshMock(page, true, [configHost]);
   await page.goto("/");
   await chooseHostRowAction(page, configHost.alias, "编辑主机");
   const editor = page.getByRole("dialog", { name: "编辑主机", exact: true });
   const proxy = editor.getByRole("switch", { name: "使用本地代理", exact: true });
   const sources = editor.getByRole("button", { name: "SSH 配置来源", exact: true });
+  const draftNote = editor.getByRole("textbox", { name: "备注", exact: true });
+  await draftNote.fill("保留的编辑草稿");
   await expect(proxy).not.toBeChecked();
   await expect(editor).toContainText("SOCKS5 · 127.0.0.1:7890");
-  await expect(sources).toHaveAttribute("aria-expanded", "false");
-  await sources.click();
-  await expect(editor.getByRole("button", { name: "打开配置文件", exact: true })).toBeVisible();
-  await sources.click();
+  await expect(sources).toHaveAttribute("aria-haspopup", "dialog");
+  const editorPanel = page.locator(".ui-dialog").filter({ has: page.getByRole("heading", { name: "编辑主机", includeHidden: true }) });
+  const editorGeometry = () => editorPanel.evaluate(panel => [panel, panel.querySelector(".host-editor-proxy"),
+    panel.querySelector(".host-editor-actions"), panel.querySelector(".ui-dialog-footer")].map(element => element!.getBoundingClientRect().toJSON()));
+  const geometry = await editorGeometry();
+  await sources.press("Enter");
+  const sourceDialog = page.getByRole("dialog", { name: "SSH 配置来源", exact: true });
+  await expect(sourceDialog).toContainText("C:\\fixture-user\\.ssh\\config");
+  expect(await editorGeometry()).toEqual(geometry);
+  await sourceDialog.getByRole("button", { name: "打开配置文件", exact: true }).click();
+  expect(await sshCalls(page, "ssh_config_open_source")).toEqual([{ command: "ssh_config_open_source", args: { alias: configHost.alias, source: "C:\\fixture-user\\.ssh\\config" } }]);
+  await page.keyboard.press("Escape");
+  await expect(sourceDialog).toBeHidden();
+  await expect(sources).toBeFocused();
+  await expect(draftNote).toHaveValue("保留的编辑草稿");
+  expect(await editorGeometry()).toEqual(geometry);
   await proxy.focus();
   await page.keyboard.press("Space");
   await expect(proxy).toBeChecked();
@@ -90,6 +105,28 @@ test("a concrete alias outside static discovery can be saved, reloaded and conne
   await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(1);
   expect((await sshCalls(page, "ssh_connect"))[0].args.host).toMatchObject({ sshAlias: "worker-17", address: "worker-17", auth: "default" });
   expect(await sshCalls(page, "ssh_resolve_config")).toHaveLength(0);
+});
+
+test("the source popup preserves identity paths and starts a host-specific override in the editor", async ({ page }) => {
+  const sharedSource = "C:\\fixture-user\\.ssh\\shared.conf";
+  await installSshMock(page, true, [{ ...configHost, editable: false, canOverride: true,
+    sourcePaths: [sharedSource], identityFiles: [{ path: configHost.identityFile, source: sharedSource }] }]);
+  await page.goto("/");
+  await chooseHostRowAction(page, configHost.alias, "编辑主机");
+  const editor = page.getByRole("dialog", { name: "编辑主机", exact: true });
+  await expect(editor.getByRole("textbox", { name: "主机地址", exact: true })).toBeDisabled();
+  await editor.getByRole("textbox", { name: "备注", exact: true }).fill("单主机覆盖草稿");
+  await editor.getByRole("button", { name: "SSH 配置来源", exact: true }).click();
+  const sources = page.getByRole("dialog", { name: "SSH 配置来源", exact: true });
+  await expect(sources.getByRole("heading", { name: "有效密钥及来源", exact: true })).toBeVisible();
+  await expect(sources.locator(".host-editor-identities")).toContainText(configHost.identityFile);
+  await expect(sources.locator(".host-editor-identities")).toContainText(sharedSource);
+  await sources.getByRole("button", { name: "建立单主机覆盖", exact: true }).click();
+  await expect(sources).toBeHidden();
+  await expect(editor.getByRole("textbox", { name: "主机地址", exact: true })).toBeEnabled();
+  await expect(editor.getByRole("textbox", { name: "备注", exact: true })).toHaveValue("单主机覆盖草稿");
+  await expect(editor.getByRole("button", { name: "预览配置差异", exact: true })).toBeVisible();
+  expect(await sshCalls(page, "ssh_config_write")).toHaveLength(0);
 });
 
 test("effective configuration runs on explicit action and becomes invalid after target or source changes", async ({ page }) => {
@@ -244,6 +281,7 @@ test("config write survives a failed local association and removal requires conf
   const removal=page.getByRole("dialog",{name:"移除主机",exact:true});
   await expect(removal).toContainText("Host retry-alias");
   await expect(removal).toContainText(configHost.alias);
+  await expect(removal).toContainText("C:\\fixture-user\\.ssh\\config");
   await removal.getByRole("button",{name:"确认从 SSH 配置删除"}).click();
   await expect(page.locator(".host-row")).toHaveCount(0);
 });
