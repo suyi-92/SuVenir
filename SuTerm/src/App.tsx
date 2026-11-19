@@ -179,6 +179,10 @@ function Workbench() {
   const { resolved: theme, setMode: setTheme } = useTheme();
   const nativeWindows = useNativeWindows();
   const sharedAuthentication = useSharedAuthentication();
+  const authenticatingToolJobIds = useMemo(
+    () => new Set(sharedAuthentication.flatMap(prompt => prompt.waitingToolJobIds ?? [])),
+    [sharedAuthentication],
+  );
   const [hostStorage, setHostStorage] = useState(() => readHostStorage());
   const [initialWorkspaceStorage] = useState(() => readWorkspaceStorage());
   const [sessionManager] = useState(() => new SessionManager(theme));
@@ -2010,7 +2014,7 @@ function Workbench() {
         <BackgroundPanel open={sidebar === "background"} error={backgroundError} records={records} blocked={modalToolBlocked}
           onOpen={openBackgroundTool} />
         <LinuxHostMonitor reconnectControl={toolReconnectControl} open={sidebar === "monitor"} onOpenChange={() => closeToolSidebar("monitor")} hosts={hosts} manager={monitorManager} request={toolRequests.monitor} blocked={modalToolBlocked} onPresented={toolPresented}/>
-        <SftpFiles activeSessionId={active?.id} reconnectControl={toolReconnectControl} terminalDirectory={active?.status === "connected" && active.shellIntegration?.ready && active.channelId && active.transportId && active.epoch ? {
+        <SftpFiles activeSessionId={active?.id} authenticatingJobIds={authenticatingToolJobIds} reconnectControl={toolReconnectControl} terminalDirectory={active?.status === "connected" && active.shellIntegration?.ready && active.channelId && active.transportId && active.epoch ? {
           sessionId: active.sessionId, hostId: active.host.id, attempt: active.attempt, channelId: active.shellIntegration.binding.channelId, generation: active.shellIntegration.binding.generation,
           transportId: active.transportId, epoch: active.epoch, cwd: active.shellIntegration.cwd,
         } : undefined} open={sidebar === "sftp"} onOpenChange={() => closeToolSidebar("sftp")} hosts={sftpHosts} manager={sftpManager} request={toolRequests.sftp} blocked={modalToolBlocked} onPresented={toolPresented} onModalChange={setFileConfirmationOpen} interactionBlocked={nativeWindows.fileInterrupted} />

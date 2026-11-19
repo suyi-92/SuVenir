@@ -110,7 +110,10 @@
   display: grid;
   gap: 0;
   margin: 0;
-  padding: 0;
+  padding: 2px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-surface);
   list-style: none;
 }
 

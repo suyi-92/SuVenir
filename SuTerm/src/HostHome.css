@@ -53,8 +53,17 @@
 .host-home-actions { flex-wrap: wrap; margin-top: 10px; }
 .host-home-section-title { justify-content: space-between; }
 .home-empty-recent { margin-top: 12px; }
-.home-recent-list { display: grid; margin: 8px 0 0; padding: 0; list-style: none; }
+.home-recent-list {
+  display: grid;
+  margin: 8px 0 0;
+  padding: 2px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-surface);
+  list-style: none;
+}
 .home-recent-list > li { min-width: 0; }
+.home-recent-list > li + li { border-block-start: 1px solid var(--ui-border); }
 
 .home-recent-row {
   display: grid;

@@ -103,8 +103,11 @@ test("matching host names expose different accounts and groups on row actions", 
     await page.mouse.move(500, 120, { steps: 8 });
     await expect(page.getByRole("tooltip")).toHaveCount(0);
     await open.press("Shift+F10");
-    await expect(page.getByRole("menu", {name:"网关 操作"})).toBeVisible();
+    const menu = page.getByRole("menu", {name:"网关 操作"});
+    await expect(menu).toBeVisible();
     await page.keyboard.press("Escape");
+    await expect(menu).toBeHidden();
+    await expect(open).toBeFocused();
   }
   await rows.nth(1).getByRole("button", { name: `打开 网关 终端 · ${labels[1]}`, exact: true }).press("Enter");
   expect((await sshCalls(page, "ssh_connect"))[0].args.host.id).toBe("same-endpoint-1");

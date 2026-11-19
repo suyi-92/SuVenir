@@ -83,7 +83,7 @@ impl OutputSources {
         Ok(Some(parts))
     }
 }
-struct Consumer { label: String, state: Arc<Mutex<ChannelState>>, cancelled: Arc<AtomicBool>, input: Option<Arc<pipe::Pipe>> }
+struct Consumer { label: String, tool_job_id: Option<String>, state: Arc<Mutex<ChannelState>>, cancelled: Arc<AtomicBool>, input: Option<Arc<pipe::Pipe>> }
 #[derive(Clone)]
 struct SecuritySource { path: std::path::PathBuf, digest: String, config: bool }
 #[derive(Debug)]
@@ -348,6 +348,7 @@ pub(crate) fn open_checked(
     revision: Option<&str>,
     files: Option<&crate::tool_jobs::ConnectionFiles>,
     label: &str,
+    tool_job_id: Option<&str>,
     kind: u32,
     command: &str,
     a: u32,
@@ -365,7 +366,7 @@ pub(crate) fn open_checked(
         if users.len() >= MAX_CHANNELS { return Err("此 SSH transport 已达到 128 channel 上限".into()); }
         let consumer = transport.next_channel.fetch_add(1, Ordering::AcqRel);
         if consumer == u32::MAX { return Err("SSH channel 标识已耗尽".into()); }
-        users.insert(consumer, Consumer { label: label.into(), state: state.clone(), cancelled: cancelled_consumer.clone(), input: None });
+        users.insert(consumer, Consumer { label: label.into(), tool_job_id: tool_job_id.map(str::to_owned), state: state.clone(), cancelled: cancelled_consumer.clone(), input: None });
         drop(users);
         break (transport, consumer, state, cancelled_consumer);
     };
@@ -699,9 +700,17 @@ pub(super) fn auth_state() -> Vec<SharedAuthPrompt> {
     pool.values().filter_map(Weak::upgrade).filter_map(|t| {
         let prompt = t.prompt.lock().ok()?; let p = prompt.as_ref()?;
         let users = t.users.lock().ok()?;
-        let consumer_labels: std::collections::BTreeMap<_, _> = users.iter().filter(|(_, u)| !u.cancelled.load(Ordering::Acquire)).map(|(id, u)| (id.to_string(), u.label.clone())).collect();
+        let mut consumer_labels = std::collections::BTreeMap::new();
+        let mut waiting_tool_job_ids = Vec::new();
+        for (id, user) in users.iter().filter(|(_, user)| !user.cancelled.load(Ordering::Acquire)) {
+            consumer_labels.insert(id.to_string(), user.label.clone());
+            if let Some(job_id) = &user.tool_job_id {
+                waiting_tool_job_ids.push(job_id.clone());
+            }
+        }
+        waiting_tool_job_ids.sort_unstable();
         let waiting_consumers = consumer_labels.keys().cloned().collect();
-        Some(SharedAuthPrompt { transport_id: t.id.clone(), epoch: t.epoch.clone(), prompt_id: p.id.clone(), text: p.text.clone(), target: t.target.clone(), waiting_consumers, consumer_labels })
+        Some(SharedAuthPrompt { transport_id: t.id.clone(), epoch: t.epoch.clone(), prompt_id: p.id.clone(), text: p.text.clone(), target: t.target.clone(), waiting_consumers, consumer_labels, waiting_tool_job_ids })
     }).collect()
 }
 pub(super) fn auth_respond(id: &str, prompt_id: &str, response: String) -> Result<(), String> {
@@ -749,5 +758,5 @@ pub(super) fn expire_transport(id: &str, epoch: &str) {
 }
 #[cfg(test)]
 fn open(host: &SshHost, common_key: Option<&str>, revision: Option<&str>, files: Option<&crate::tool_jobs::ConnectionFiles>, label: &str, kind: u32, command: &str, a: u32, b: u32, cancelled: impl Fn() -> bool) -> Result<OpenedChannel, String> {
-    open_checked(host, common_key, revision, files, label, kind, command, a, b, None, cancelled)
+    open_checked(host, common_key, revision, files, label, None, kind, command, a, b, None, cancelled)
 }

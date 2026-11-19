@@ -1,13 +1,16 @@
-import { useImperativeHandle, useRef, type KeyboardEvent } from "react";
+import { useImperativeHandle, useRef, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { IconButton, type DialogProps } from "@mono-ui/core";
 import "./tool-sidebar.css";
 
 type Props = Pick<DialogProps, "ref" | "open" | "onOpenChange" | "title" | "children" | "footer"> & {
   panelId: string;
   blocked?: boolean;
+  headerActions?: ReactNode;
+  statusFooter?: ReactNode;
+  bodyRef?: Ref<HTMLDivElement>;
 };
 
-export function ToolSidebar({ ref, panelId, open, onOpenChange, title, children, footer, blocked }: Props) {
+export function ToolSidebar({ ref, panelId, open, onOpenChange, title, children, footer, blocked, headerActions, statusFooter, bodyRef }: Props) {
   const panel = useRef<HTMLElement>(null);
   const composing = useRef<EventTarget | null>(null);
   useImperativeHandle(ref, () => ({
@@ -24,12 +27,14 @@ export function ToolSidebar({ ref, panelId, open, onOpenChange, title, children,
     event.preventDefault();
     onOpenChange(false);
   }
+  const close = <IconButton size="sm" icon="close" label={`收起${title}侧栏`} onClick={() => onOpenChange(false)} />;
   return <aside id={panelId} ref={panel} className="tool-sidebar" aria-label={title} hidden={!open} inert={blocked} tabIndex={-1}
     onKeyDown={handleKey} onCompositionStartCapture={event => { composing.current = event.target; }}
     onCompositionEndCapture={() => { composing.current = null; }} onBlurCapture={event => { if (composing.current === event.target) composing.current = null; }}>
     <header className="tool-sidebar-heading"><h1>{title}</h1>
-      <IconButton size="sm" icon="close" label={`收起${title}侧栏`} onClick={() => onOpenChange(false)} />
+      {headerActions ? <div className="tool-sidebar-heading-actions">{headerActions}{close}</div> : close}
     </header>
-    <div className="tool-sidebar-body ui-scroll-area">{children}{footer}</div>
+    <div ref={bodyRef} className="tool-sidebar-body ui-scroll-area">{children}{footer}</div>
+    {statusFooter && <footer className="tool-sidebar-status-footer">{statusFooter}</footer>}
   </aside>;
 }

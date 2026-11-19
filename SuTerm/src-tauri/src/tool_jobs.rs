@@ -666,10 +666,8 @@ fn run_shared_job(owner: &ToolJobs, job: &Arc<Job>, request: &ToolRequest, files
         (kind, format!("{}\t{}", forward.target, forward.target_port), forward.local_port as u32)
     } else if request.sftp { (3, "sftp".into(), 0) } else { (2, request.command.clone(), 0) };
     let label = format!("{} {}", if request.forward.is_some() { "转发" } else if request.sftp { "SFTP" } else { "远程命令" }, request.host.ssh_alias.as_deref().unwrap_or(&request.host.address));
-    #[cfg(test)]
-    let label = format!("{label} [job:{}]", request.job_id);
     let opened = crate::ssh_shared::open_checked(&request.host, request.common_key_path.as_deref(), request.expected_config_revision.as_deref(), files.as_ref(),
-        &label,
+        &label, Some(&request.job_id),
         kind, &text, kind, argument, request.expected_security_context.as_deref(), || { if job.expired() { job.cancel(EndReason::TimedOut, "工具作业已超时"); } job.cancelled() })?;
     let mut running = SharedTool { channel: opened.channel, readers: Vec::new(), job: job.clone() };
     let effective = running.channel.effective_config();
@@ -972,11 +970,10 @@ mod tests {
 
             for prompt in crate::ssh_shared::ssh_shared_auth_state() {
                 if !handled_shared_prompts.insert(prompt.prompt_id.clone()) { continue; }
-                for label in prompt.consumer_labels.values() {
-                    let Some(id) = cases.keys().find(|id| label.ends_with(&format!("[job:{id}]"))).cloned() else { continue; };
+                for id in prompt.waiting_tool_job_ids {
+                    let Some((case, answer_index, cancelled)) = cases.get_mut(&id) else { continue; };
                     serde_json::to_writer(&mut events, &serde_json::json!({"jobId": id, "event": {"type":"prompt", "id":prompt.prompt_id, "text":prompt.text, "transportId":prompt.transport_id}})).unwrap();
                     writeln!(events).unwrap(); events.flush().unwrap();
-                    let (case, answer_index, cancelled) = cases.get_mut(&id).unwrap();
                     let mut closed = false;
                     if case.reset_on_prompt { jobs.reset_page(); *cancelled = true; closed = true; }
                     else if case.shutdown_on_prompt { jobs.shutdown(); *cancelled = true; closed = true; }

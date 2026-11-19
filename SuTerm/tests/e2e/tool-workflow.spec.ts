@@ -213,11 +213,19 @@ test('switching sidebar tools preserves the forwarding form, host and draft',asy
 test('monitor context changes select an independent host and stop only its current job',async({page})=>{
  await seed(page);await hostTool(page,one,'Linux 主机监控');const monitor=tool(page,'Linux 主机监控');await monitor.getByRole('button',{name:'开始监控',exact:true}).click();
  const first=(await sshCalls(page,'tool_start')).at(-1)!.args.request.jobId;
- await monitor.getByRole("checkbox", {name: `${one.name} · 监控断线后自动重连（仅本次运行）`}).check();
+ const settingsButton = monitor.getByRole("button", {name: "监控设置", exact: true});
+ const settings = page.getByRole("dialog", {name: "监控设置", exact: true});
+ await settingsButton.click();
+ await settings.getByRole("checkbox", {name: `${one.name} · 监控断线后自动重连（仅本次运行）`}).check();
+ await page.keyboard.press("Escape");
+ await expect(settings).toBeHidden();
  await page.evaluate(()=>(window as any).__sshTest.controls.holdToolCancel=true);await hostTool(page,two,'Linux 主机监控');
  await expect(monitor.getByRole('combobox',{name:'监控主机',exact:true})).toContainText(two.name);expect(await sshCalls(page,'tool_cancel')).toHaveLength(0);expect(await sshCalls(page,'tool_start')).toHaveLength(1);
  await monitor.getByRole('button',{name:'开始监控',exact:true}).click();const second=(await sshCalls(page,'tool_start')).at(-1)!.args.request;expect(second.host.id).toBe(two.id);
- await expect(monitor.getByRole("checkbox", {name: `${two.name} · 监控断线后自动重连（仅本次运行）`})).not.toBeChecked();
+ await settingsButton.click();
+ await expect(settings.getByRole("checkbox", {name: `${two.name} · 监控断线后自动重连（仅本次运行）`})).not.toBeChecked();
+ await page.keyboard.press("Escape");
+ await expect(settings).toBeHidden();
  await monitor.getByRole('button',{name:'停止监控',exact:true}).click();expect([...new Set((await sshCalls(page,'tool_cancel')).map(call=>call.args.jobId))]).toEqual([second.jobId]);
  await emitSsh(page,second.jobId,{type:'finished',reason:'cancelled',exitCode:1,message:'已清理'});
  await hostTool(page,one,'Linux 主机监控');await expect(monitor.getByRole('combobox',{name:'监控主机',exact:true})).toContainText(one.name);

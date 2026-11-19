@@ -17,7 +17,7 @@
   color: var(--ui-muted);
   font-size: 12px;
 }
-.forward-form, .forward-rule {
+.forward-form, .forward-list {
   min-width: 0;
   padding: 10px;
   border: 1px solid var(--ui-border);
@@ -31,9 +31,13 @@
 }
 .forward-form > p, .forward-options, .forward-form-actions { grid-column: 1 / -1; }
 .forward-options { display: grid; gap: 6px; }
-.forward-list { display: grid; gap: 8px; min-width: 0; }
-.forward-rule { display: grid; gap: 8px; scroll-margin-block: 8px; }
-.forward-rule[data-located] { border-color: var(--ui-accent); }
+.forward-list { display: grid; padding: 0; }
+.forward-list > .forward-note { padding: 10px; }
+.forward-rule { display: grid; gap: 8px; min-width: 0; padding: 10px; scroll-margin-block: 8px; }
+.forward-rule + .forward-rule { border-block-start: 1px solid var(--ui-border); }
+.forward-rule[data-located] { box-shadow: inset 2px 0 var(--ui-accent); background: var(--app-selected); }
+.forward-rule[data-located]:first-child { border-start-start-radius: inherit; border-start-end-radius: inherit; }
+.forward-rule[data-located]:last-child { border-end-start-radius: inherit; border-end-end-radius: inherit; }
 .forward-rule-heading { justify-content: space-between; }
 .forward-rule-heading h2 { min-width: 0; margin: 0; font-size: 14px; }
 .forward-route { display: grid; gap: 4px; min-width: 0; }

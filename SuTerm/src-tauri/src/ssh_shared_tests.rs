@@ -364,7 +364,7 @@ fn shared_native_fixture_preserves_raw_bytes_and_one_authentication() {
     let reservation = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = reservation.local_addr().unwrap().port();
     drop(reservation);
-    let denied = open_checked(&host, None, None, Some(&files), "native-forward-generation", 5, "127.0.0.1\t22", 5, port as u32,
+    let denied = open_checked(&host, None, None, Some(&files), "native-forward-generation", None, 5, "127.0.0.1\t22", 5, port as u32,
         Some(&second.channel.security_context()), || false);
     std::fs::write(trust_path, original_trust).unwrap();
     assert!(matches!(denied, Err(ref message) if message.contains("[SUTERM_SECURITY_CONTEXT_CHANGED]")));
@@ -521,7 +521,7 @@ fn shared_native_proxyjump_sources_gate_reuse_and_channel_open() {
         let port = reservation.local_addr().unwrap().port();
         drop(reservation);
         let deadline = Instant::now() + Duration::from_secs(25);
-        let denied = open_checked(&host, None, None, Some(&files), "proxy-source-old-intent", 5,
+        let denied = open_checked(&host, None, None, Some(&files), "proxy-source-old-intent", None, 5,
             "127.0.0.1\t22", 5, port as u32, Some(&context), || Instant::now() > deadline);
         assert!(matches!(denied, Err(ref error) if error.contains("[SUTERM_SECURITY_CONTEXT_CHANGED]")));
         drop(std::net::TcpListener::bind(("127.0.0.1", port)).expect("stale security context must reject before forwarding bind"));
@@ -780,7 +780,7 @@ fn shared_matrix_network_pause_reset_restart_and_master_cleanup() {
     };
     let open_echo = |expected| {
         let deadline = Instant::now() + Duration::from_secs(25);
-        open_checked(&host, None, None, Some(&files), "matrix-network", 2, "cat", 2, 0, expected, || Instant::now() > deadline).unwrap()
+        open_checked(&host, None, None, Some(&files), "matrix-network", None, 2, "cat", 2, 0, expected, || Instant::now() > deadline).unwrap()
     };
     let mut first = open_echo(None);
     event(&first.channel, 102);

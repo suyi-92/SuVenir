@@ -55,6 +55,7 @@ export interface SharedAuthPrompt {
   target: string;
   waitingConsumers: string[];
   consumerLabels: Record<string, string>;
+  waitingToolJobIds?: string[];
 }
 
 export function newSharedConnectionGeneration(hostId: string): Promise<string> { return invoke("ssh_shared_new_generation", { hostId }); }

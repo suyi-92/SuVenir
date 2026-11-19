@@ -11,6 +11,7 @@ pub struct SharedAuthPrompt {
     pub target: String,
     pub waiting_consumers: Vec<String>,
     pub consumer_labels: std::collections::BTreeMap<String, String>,
+    pub waiting_tool_job_ids: Vec<String>,
 }
 
 #[derive(Clone, Serialize)]

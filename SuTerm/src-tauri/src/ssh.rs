@@ -1232,7 +1232,7 @@ fn start_session_internal(
     terminal_size(cols, rows)?;
     let remote_command = managed_session.as_ref().map(crate::session_recovery::managed_command).transpose()?.unwrap_or_default();
     let opened = crate::ssh_shared::open_checked(&host, common_key_path.as_deref(), expected_config_revision.as_deref(), files.as_ref(),
-        &format!("终端 {}", host.ssh_alias.as_deref().unwrap_or(&host.address)),
+        &format!("终端 {}", host.ssh_alias.as_deref().unwrap_or(&host.address)), None,
         1, &remote_command, 1, ((cols as u32) << 16) | rows as u32, expected_security_context.as_deref(), || launch.check_current().is_err())?;
     let shared = opened.channel;
     let session = Arc::new(SshSession {
@@ -2226,7 +2226,7 @@ mod tests {
         host_json["keyPath"] = serde_json::Value::Null; host_json["sshAlias"] = "shared-production-tail".into();
         let host: SshHost = serde_json::from_value(host_json).unwrap();
         let files = || crate::tool_jobs::ConnectionFiles { config: config_path.clone(), known_hosts: Some(home.join(".ssh/known_hosts")), fail_after_spawn: false };
-        let held = crate::ssh_shared::open_checked(&host, None, None, Some(&files()), "tail-holder", 2, "sleep 60", 2, 0, None, || false).unwrap();
+        let held = crate::ssh_shared::open_checked(&host, None, None, Some(&files()), "tail-holder", None, 2, "sleep 60", 2, 0, None, || false).unwrap();
         let sessions = SshSessions::default();
         let (sender, receiver) = std::sync::mpsc::channel();
         let ssh_sender = sender.clone();

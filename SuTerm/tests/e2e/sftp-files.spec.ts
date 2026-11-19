@@ -77,7 +77,7 @@ test("malformed native phase progress preserves the last valid view and reports 
   await expect(dialog(page)).not.toContainText("任务阶段进度无效"); await expect(dialog(page)).not.toContainText("目录批次摘要无效");
 });
 
-async function seed(page: Page) {
+async function seed(page: Page, hosts = [first, second]) {
   await installSshMock(page);
   await page.addInitScript(() => {
     const runtime = (window as any).__TAURI_INTERNALS__;
@@ -85,10 +85,12 @@ async function seed(page: Page) {
     const state = { tasks: {} as Record<string, any[]>, operations: {} as Record<string, any[]>, hold: false, pending: [] as Array<() => void>, inflight: 0, maximum: 0, sequence: 0, pageSize: 16, cursorTokens: [] as number[],
       batches: {} as Record<string, any>, batchEntries: {} as Record<string, any[]>, holdStatus: false, pendingStatus: [] as Array<() => void>, statusInflight: 0, failStatus: false,
       holdPages: false, pendingPages: [] as Array<() => void>, pageInflight: 0, failPages: false,
-      failBatchStart: false, holdBatchStart: false, pendingBatchStart: [] as Array<() => void>, releasedJobs: [] as string[], failAcknowledge: false };
+      failBatchStart: false, holdBatchStart: false, pendingBatchStart: [] as Array<() => void>, releasedJobs: [] as string[], failAcknowledge: false,
+      sharedAuth: [] as object[] };
     (window as any).__sftpTest = state;
     runtime.invoke = async (command: string, args: any = {}) => {
       const result = await previous(command, args);
+      if (command === "ssh_shared_auth_state") return structuredClone(state.sharedAuth);
       if (command === "sftp_claim_drop") return { files: 1, folders: 1 };
       if (command === "sftp_tasks") {
         state.inflight++; state.maximum = Math.max(state.maximum, state.inflight);
@@ -144,7 +146,7 @@ async function seed(page: Page) {
     };
   });
   await page.goto("/");
-  await page.evaluate(hosts => localStorage.setItem("suterm.hosts.v1", JSON.stringify(hosts)), [first, second]);
+  await page.evaluate(hosts => localStorage.setItem("suterm.hosts.v1", JSON.stringify(hosts)), hosts);
   await page.reload(); await chooseApplicationAction(page, "文件");
 }
 const dialog = (page: Page) => page.getByRole("complementary", { name: "文件", exact: true });
@@ -487,7 +489,9 @@ test("raw protocol output is never decoded and active disconnect names affected 
   await expect(dialog(page).getByRole("button",{name:"连接",exact:true})).toBeVisible();
   id = await connect(page); await ready(page, id); await directory(page, id, []);
   await emitSsh(page, id, { type: "output", stream: "stdout", sequence: 99, data: Array.from(new TextEncoder().encode("FILE_CONTENT_MUST_NOT_RENDER")) });
-  await expect(dialog(page)).toContainText("SFTP 协议数据进入了文本通道");
+  await dialog(page).getByRole("button", { name: "连接中断，查看连接详情", exact: true }).press("Enter");
+  await expect(fileOptionDialog(page, "连接选项")).toContainText("SFTP 协议数据进入了文本通道");
+  await expect(fileOptionDialog(page, "连接选项")).not.toContainText("工具作业已取消");
   await expect(page.getByText("FILE_CONTENT_MUST_NOT_RENDER", { exact: false })).toHaveCount(0);
   expect((await sshCalls(page, "tool_ack")).some(call => call.args.sequence === 99)).toBeTruthy();
 });
@@ -505,6 +509,9 @@ test("the final pull recovers a lost uncertain mutation and repeated cache pages
   await emitSsh(page, id, { type: "finished", reason: "timedOut", exitCode: 255, message: "请求超时，连接已清理" });
   await expect(dialog(page)).toContainText("结果未确定：/exact/中文\\nname：服务端回执丢失");
   await expect(dialog(page).getByText(/服务端回执丢失，请人工核实/u)).toHaveCount(1);
+  await dialog(page).getByRole("button", { name: "连接超时，查看连接详情", exact: true }).press("Enter");
+  await expect(fileOptionDialog(page, "连接选项")).toContainText("请求超时，连接已清理");
+  await page.keyboard.press("Escape");
   await connect(page);
   await expect(dialog(page)).toContainText("结果未确定：/exact/中文\\nname：服务端回执丢失");
 });
@@ -522,6 +529,8 @@ test("final metadata distinguishes acknowledged completion, failure and uncertai
   await expect(dialog(page)).toContainText("已确认完成：/exact/completed：服务端已确认");
   await expect(dialog(page)).toContainText("/exact/failed：权限拒绝");
   await expect(dialog(page)).toContainText("结果未确定：/exact/uncertain：回执丢失");
+  await dialog(page).getByRole("button", { name: "连接中断，查看连接详情", exact: true }).press("Enter");
+  await expect(fileOptionDialog(page, "连接选项")).toContainText("连接已结束");
 });
 
 test("closing the last terminal preserves file work and pagehide disposes its connection", async ({ page }) => {
@@ -566,6 +575,112 @@ test("SFTP authentication uses the shared queue and answering never implies subs
   expect((await sshCalls(page, "tool_respond")).at(-1)!.args).toEqual({ jobId: id, promptId: "sftp-password", response: "files-only" });
 });
 
+for (const theme of ["dark", "light"]) test(`file toolbar slots stay fixed across connection states in ${theme}`, async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 880 });
+  await page.addInitScript(theme => localStorage.setItem("mono-theme", theme), theme);
+  const longHost = { ...second, name: "文件主机二 · 用于验证侧栏截断的长主机名称和识别信息" };
+  await seed(page, [first, longHost]);
+  const pane = page.locator("#sftp-panel");
+  const toolbar = pane.locator(".sftp-explorer-toolbar");
+  const status = toolbar.locator('[role="status"]');
+  const sizes = [180, 220, 330].flatMap(width => [1, 1.5].map(zoom => ({ width, zoom })));
+
+  async function geometry(size: (typeof sizes)[number]) {
+    await pane.evaluate((node, { width, zoom }) => {
+      document.documentElement.style.zoom = String(zoom);
+      node.parentElement!.style.setProperty("--sidebar-preferred", `${width}px`);
+    }, size);
+    const { measurements, overflow, clippedText } = await toolbar.evaluate(node => {
+      const host = node.querySelector<HTMLElement>('[role="combobox"]')!;
+      const status = node.querySelector<HTMLElement>(".sftp-status-slot")!;
+      const badge = status.querySelector<HTMLElement>(".ui-badge")!;
+      const action = node.querySelector<HTMLElement>(".sftp-action-slot")!;
+      const button = action.querySelector("button");
+      const more = node.querySelector<HTMLElement>(".sftp-more-slot button")!;
+      const measurements = [node, host, status, action, more].flatMap(element => {
+        const { x, y, width, height } = element.getBoundingClientRect();
+        return [x, y, width, height];
+      });
+      const labels = node.querySelectorAll(".sftp-action-slot .ui-button-label, .sftp-status-slot .ui-button-label, .sftp-status-slot .ui-badge");
+      return { measurements, overflow: Math.max(
+        node.scrollWidth - node.clientWidth,
+        badge.getBoundingClientRect().right - status.getBoundingClientRect().right,
+        button ? Math.abs(button.getBoundingClientRect().width - action.getBoundingClientRect().width) : 0,
+      ), clippedText: Math.max(0, ...Array.from(labels, label => label.scrollWidth - label.clientWidth)) };
+    });
+    expect(overflow, `${size.width}px at ${size.zoom * 100}%`).toBeLessThanOrEqual(1);
+    expect(clippedText, `clipped label at ${size.width}px and ${size.zoom * 100}%`).toBe(0);
+    return measurements;
+  }
+
+  const initial: number[][] = [];
+  await expect(status).toHaveText("未连接");
+  for (const size of sizes) initial.push(await geometry(size));
+  async function checkSlots(text: string) {
+    await expect(status).toHaveText(text);
+    for (const [index, size] of sizes.entries()) {
+      const baseline = initial[index];
+      const actual = await geometry(size);
+      expect(Math.max(...actual.map((value, key) => Math.abs(value - baseline[key]))), `${text}, ${size.width}px at ${size.zoom * 100}%`).toBeLessThanOrEqual(1);
+    }
+  }
+
+  const otherJob = await connect(page);
+  const job = await connect(page, longHost.name);
+  const updateAuth = async (jobId: string | null) => page.evaluate(({ jobId, label }) => {
+    (window as any).__sftpTest.sharedAuth = jobId ? [{
+      transportId: "mock-transport", epoch: "mock-epoch", promptId: "mock-prompt", text: "文件密钥口令", target: label,
+      waitingConsumers: ["5"], consumerLabels: { "5": label }, waitingToolJobIds: [jobId],
+    }] : [];
+  }, { jobId, label: `SFTP ${longHost.name}` });
+  await updateAuth(otherJob);
+  const authDialog = page.getByRole("dialog", { name: "共享 SSH 认证", exact: true });
+  await expect(authDialog).toBeVisible();
+  await expect(pane).toHaveAttribute("inert", "");
+  await checkSlots("正在连接");
+  await expect(pane.locator("[data-sftp-tree]")).toHaveCount(0);
+
+  await updateAuth(job);
+  await checkSlots("等待认证");
+  await updateAuth(null);
+  await expect(authDialog).toBeHidden();
+  await checkSlots("正在连接");
+
+  await ready(page, job);
+  await directory(page, job, [entry("README.md")]);
+  await checkSlots("已连接");
+  await expect(fileTree(page)).toHaveCSS("border-top-style", "solid");
+  await expect(toolbar.getByRole("button", { name: "刷新目录", exact: true })).toBeEnabled();
+  await page.evaluate(() => { (window as any).__sshTest.controls.holdToolCancel = true; });
+  await fileMore(page, "断开当前主机");
+  await checkSlots("正在断开");
+
+  await expect.poll(async () => page.evaluate(() => (window as any).__sftpTest.inflight)).toBe(0);
+  await page.evaluate(() => { (window as any).__sftpTest.hold = true; });
+  await emitSsh(page, job, { type: "finished", reason: "cancelled", exitCode: 1, message: "工具作业已取消" });
+  await checkSlots("收集结果");
+  await page.evaluate(() => {
+    const state = (window as any).__sftpTest; state.hold = false;
+    for (const release of state.pending.splice(0)) release();
+  });
+  await checkSlots("已断开");
+  await expect(pane).not.toContainText("工具作业已取消");
+  await expect(toolbar.getByRole("button", { name: "连接", exact: true })).toBeEnabled();
+
+  await select(page, first.name);
+  await fileMore(page, "断开当前主机");
+  await checkSlots("正在取消");
+  await emitSsh(page, otherJob, { type: "finished", reason: "cancelled", exitCode: 1, message: "工具作业已取消" });
+  await checkSlots("已取消");
+  await expect(pane).not.toContainText("工具作业已取消");
+
+  const failedJob = await connect(page);
+  await emitSsh(page, failedJob, { type: "finished", reason: "failed", exitCode: 255, message: "合成连接失败诊断" });
+  await checkSlots("连接失败");
+  await status.getByRole("button", { name: "连接失败，查看连接详情", exact: true }).press("Enter");
+  await expect(fileOptionDialog(page, "连接选项")).toContainText("合成连接失败诊断");
+});
+
 test("reconnect waits for the delayed final snapshot and preserves exact terminal states", async ({ page }) => {
   await seed(page); const id = await connect(page); await ready(page, id); await directory(page, id, []);
   await tasks(page, id, [task("last-completed", "transferring"), task("last-uncertain", "queued"), task("last-paused", "queued")]);
@@ -578,7 +693,7 @@ test("reconnect waits for the delayed final snapshot and preserves exact termina
     state.operations[id] = [{ requestId: "last-mutation", path: "/exact/final-mutation", outcome: "uncertain", message: "最终回执未确定" }];
   }, id);
   await emitSsh(page, id, { type: "finished", reason: "failed", exitCode: 255, message: "连接已结束" });
-  await expect(dialog(page).getByText("正在收集最终结果", { exact: true })).toBeVisible();
+  await expect(dialog(page).getByRole("status", { name: "文件连接状态", exact: true })).toHaveText("收集结果");
   const reconnect = dialog(page).getByRole("button", { name: "连接", exact: true });
   await expect(reconnect).toHaveCount(0);
   expect(await sshCalls(page, "tool_start")).toHaveLength(1);
@@ -693,7 +808,7 @@ test("reconnection waits for final task, batch summary and the open detail page"
   }, id);
   await emitSsh(page, id, { type: "finished", reason: "failed", exitCode: 255, message: "合成断线" });
   const reconnect = dialog(page).getByRole("button", { name: "连接", exact: true });
-  await expect(reconnect).toHaveCount(0); await expect(dialog(page)).toContainText("正在收集最终结果");
+  await expect(reconnect).toHaveCount(0); await expect(dialog(page).getByRole("status", { name: "文件连接状态", exact: true })).toHaveText("收集结果");
   await page.evaluate(() => { const state = (window as any).__sftpTest; state.hold = false; for (const release of state.pending.splice(0)) release(); });
   await expect.poll(() => page.evaluate(() => (window as any).__sftpTest.statusInflight)).toBeGreaterThan(0); await expect(reconnect).toHaveCount(0);
   await page.evaluate(() => { const state = (window as any).__sftpTest; state.holdStatus = false; for (const release of state.pendingStatus.splice(0)) release(); });

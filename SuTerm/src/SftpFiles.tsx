@@ -56,19 +56,30 @@ const historyPhases: Record<string, string> = { accepted: "已接受", temporary
 const treePhases: Record<string, string> = { scanning: "扫描目录", baseline: "完整读取并建立源基线", baselining: "完整读取并建立源基线", preflight: "整批只读预检", preflighting: "整批只读预检", transferring: "传输中", publishing: "确认发布结果", blocked: "整批预检存在差异", publishIntent: "等待发布结果", mkdirIntent: "等待目录创建结果", terminal: "已保存最终状态" };
 type Confirmation = { kind: "mkdir" | "rename" | "delete" | "link" | "disconnect" | "retry-name" | "overwrite"; jobId: string; host: Host; endpoint: string; path: string; names: string[]; entries?: ExplorerEntry[]; task?: SftpTask };
 const fileOptionTitles = { path: "前往路径", sort: "目录排序", connection: "连接选项" };
-function status(connection?: SftpConnection): string {
-  if (!connection) return "未连接";
-  if (connection.finalizing) return "正在收集最终结果";
-  if (connection.job?.status === "cancelling") return "正在断开";
-  if (connection.job?.status === "finished" || connection.error && !connection.job) return "已断开";
-  return sftpConnected(connection) ? "已连接" : "正在连接";
+function connectionStatus(connection: SftpConnection | undefined, authenticating: boolean): {
+  text: string; tone: "neutral" | "accent" | "positive" | "danger"; detail?: string;
+} {
+  if (!connection) return { text: "未连接", tone: "neutral" };
+  const { job } = connection;
+  if (connection.finalizing) return { text: "收集结果", tone: "accent", detail: "正在收集最终结果" };
+  if (job?.status === "cancelling") return { text: connection.ready ? "正在断开" : "正在取消", tone: "accent" };
+  if (job?.result?.reason === "timedOut") return { text: "连接超时", tone: "danger" };
+  if (job?.error || job?.result?.reason === "failed" || !job && connection.error) {
+    return { text: connection.ready ? "连接中断" : "连接失败", tone: "danger" };
+  }
+  if (job?.status === "finished") {
+    return { text: job.result?.reason === "cancelled" && !connection.ready ? "已取消" : "已断开", tone: "neutral" };
+  }
+  if (sftpConnected(connection)) return { text: "已连接", tone: "positive" };
+  return { text: authenticating ? "等待认证" : "正在连接", tone: "accent" };
 }
 
-export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=false,onPresented=()=>{},onModalChange,presentation="sidebar",invokePort=invokeNative,externalBusyJobs=[],interactionBlocked=false,terminalDirectory,reconnectControl,activeSessionId }: {
+export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=false,onPresented=()=>{},onModalChange,presentation="sidebar",invokePort=invokeNative,externalBusyJobs=[],interactionBlocked=false,terminalDirectory,reconnectControl,activeSessionId,authenticatingJobIds }: {
   open: boolean; onOpenChange: (open: boolean) => void; hosts: readonly Host[]; manager: SftpFilesPort;
   request?:ToolRequest;blocked?:boolean;onPresented?:(request:ToolRequest,error?:string)=>void;onModalChange?:(open:boolean)=>void;
   terminalDirectory?: ShellDirectorySource;
   activeSessionId?: string;
+  authenticatingJobIds?: ReadonlySet<string>;
   reconnectControl?: import("./SharedRecovery").ToolReconnectControl;
   presentation?: "sidebar" | "window"; invokePort?: SftpInvoke; externalBusyJobs?: readonly string[]; interactionBlocked?: boolean;
 }) {
@@ -158,6 +169,15 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
     if (fileProperties) propertiesDialog.current?.activate({ returnFocus: treeRef.current });
   }, [fileProperties]);
   const active = sftpActive(connection);
+  const authenticating = !!connection && (!!connection.job?.prompts.length || !!authenticatingJobIds?.has(connection.jobId));
+  const status = connectionStatus(connection, authenticating);
+  const jobResult = connection?.job?.result;
+  const connectionErrors = [...new Set([
+    connection?.job?.error,
+    !connection?.job ? connection?.error : undefined,
+    jobResult?.reason === "failed" || jobResult?.reason === "timedOut" ? jobResult.message : undefined,
+  ].filter((message): message is string => !!message))];
+  const statusBadge = <Badge tone={connectionErrors.length ? "danger" : status.tone}>{status.text}</Badge>;
   const busyHere = !!connection && (busyJobs.has(connection.jobId) || externalBusyJobs.includes(connection.jobId));
   const directorySourceKey = terminalDirectory ? shellDirectoryBinding(terminalDirectory) : "";
   const canUseShellDirectory = !!terminalDirectory && validShellDirectory(terminalDirectory.cwd) && connected
@@ -698,11 +718,26 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
       footer={presentation === "window" && <Button variant="secondary" onClick={() => onOpenChange(false)}>隐藏文件窗口</Button>}>
       <div className="sftp-files" data-sftp-files>
         <div className="sftp-explorer-toolbar">
-          <SelectField label="文件主机" hideLabel scrollButtons={false} value={hostId} onValueChange={value => { setHostId(value); setError(null); }} options={[{ value: "", label: "选择主机", disabled: true }, ...hostPickerOptions(hosts, connections.map(item => item.host))]} />
-          {!active && <Button size="sm" disabled={!host || !isDesktop()} onClick={start}>连接</Button>}
-          {connected && view === "files" && <IconButton size="sm" variant="ghost" icon="refresh" label="刷新目录" onClick={() => listDirectory(connection!.path)} />}
-          {active && !connected && <span role="status">{status(connection)}</span>}
-          <DropdownMenu trigger={<IconButton size="sm" variant="ghost" icon="more" label="更多文件操作" />} items={moreActions} />
+          <div className="sftp-host-slot">
+            <SelectField label="文件主机" hideLabel scrollButtons={false} value={hostId} onValueChange={value => { setHostId(value); setError(null); }} options={[{ value: "", label: "选择主机", disabled: true }, ...hostPickerOptions(hosts, connections.map(item => item.host))]} />
+          </div>
+          <div className="sftp-status-slot" role="status" aria-label="文件连接状态">
+            {connectionErrors.length ? <Button size="sm" variant="ghost" treatment="text"
+              aria-label={`${status.detail ?? status.text}，查看连接详情`} onClick={() => setOptions("connection")}>
+              {statusBadge}
+            </Button> : statusBadge}
+          </div>
+          <div className="sftp-action-slot">
+            {(!active || connected && view === "files") && <Button size="sm" fullWidth
+              variant={connected ? "ghost" : "secondary"} icon={connected ? "refresh" : undefined}
+              aria-label={connected ? "刷新目录" : undefined} disabled={!connected && (!host || !isDesktop())}
+              onClick={connected ? () => listDirectory(connection!.path) : start}>
+              {connected ? null : "连接"}
+            </Button>}
+          </div>
+          <div className="sftp-more-slot">
+            <DropdownMenu trigger={<IconButton size="sm" variant="ghost" icon="more" label="更多文件操作" />} items={moreActions} />
+          </div>
         </div>
         {view !== "files" && <div className="sftp-actions" role="group" aria-label="传输视图">
           <Button size="sm" variant="ghost" onClick={() => setView("files")}>返回文件</Button>
@@ -766,8 +801,7 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
         {connection?.ready && (!connection.hardlink || !connection.posixRename) && <Notice tone="warning">{!connection.hardlink ? "服务器未提供 hardlink v1，新文件上传无法安全发布。" : ""}{!connection.posixRename ? "服务器未提供原子替换，远端覆盖不可用。" : ""}</Notice>}
         {error?.hostId === hostId && <Notice tone="danger">{error.message}</Notice>}
         {dropResult && dropResult.job === connection?.jobId && !error && <span role="status" className="ssh-hint">{dropResult.message}</span>}
-        {(connection?.error || connection?.job?.error) && <Notice tone="danger">{connection.error || connection.job?.error}</Notice>}
-        {connection?.job?.result && <Notice tone="warning">{connection.job.result.message}</Notice>}
+        {!!connection?.job && connection.error && <Notice tone="danger">{connection.error}</Notice>}
         {queueOnly && !!connection?.notices.length && <section className="sftp-operation-history"><h3>远端操作结果 · {connection.notices.filter(value => value.uncertain).length} 项结果未确定（保留最近 128 项）</h3><div className="sftp-operation-notices ui-scroll-area" role="region" aria-label="远端操作结果" tabIndex={0}>{connection.notices.map((notice, index) => <Notice key={index} tone={notice.uncertain ? "warning" : notice.positive ? "positive" : "danger"}>{notice.uncertain ? "结果未确定：" : ""}{notice.message}</Notice>)}</div></section>}
         {!queueOnly && <>
           {transferCount > 0 && <Button size="sm" variant="secondary" onClick={() => setView("queue")}>传输 · {transferCount}</Button>}
@@ -797,8 +831,10 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
           {connection?.pauseState === "paused" && <p className="ssh-hint" role="status">连接、文件句柄和后台工具配额仍保留。请手动继续队列；暂停期间不能开始目录批次。</p>}
           {batchWorking && <p className="ssh-hint">目录批次正在选择、启动或执行，普通文件队列暂不可暂停。</p>}
           {connection?.pollingError && <Notice tone="warning">{connection.pollingError}</Notice>}
-          <div className="sftp-task-scroll ui-scroll-area" role="region" aria-label="当前连接传输任务" tabIndex={0}><ul>{currentTasks.map(task => taskRow(task))}</ul></div>
-          {!currentTasks.length && <p className="ssh-hint">使用系统选择器上传文件，或选择远端普通文件下载。每个连接串行传输，目录操作仍可使用。</p>}
+          <div className="sftp-task-scroll ui-scroll-area" role="region" aria-label="当前连接传输任务" tabIndex={0}>
+            {currentTasks.length ? <ul>{currentTasks.map(task => taskRow(task))}</ul>
+              : <p className="ssh-hint">使用系统选择器上传文件，或选择远端普通文件下载。每个连接串行传输，目录操作仍可使用。</p>}
+          </div>
           {!!connection?.previousTasks.length && <details><summary>上次连接的任务记录</summary><div className="sftp-task-scroll ui-scroll-area" role="region" aria-label="上次连接传输任务" tabIndex={0}><ul>{connection.previousTasks.map(task => taskRow(task, true))}</ul></div></details>}
         </section>}
         </>}
@@ -812,8 +848,9 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
       {options === "sort" && <SelectField label="排序方式" value={sort} onValueChange={value => { setSort(value); setOptions(null); }}
         options={[{ value: "name-asc", label: "名称升序" }, { value: "name-desc", label: "名称降序" }, { value: "size-asc", label: "大小升序" }, { value: "size-desc", label: "大小降序" }, { value: "modified-asc", label: "修改时间升序" }, { value: "modified-desc", label: "修改时间降序" }]} />}
       {options === "connection" && connection && <div className="sftp-file-connection-details">
-        <strong>{status(connection)}</strong>
+        <strong>{status.detail ?? status.text}</strong>
         <span>{sftpEndpointText(connection.host, connection.job?.effectiveConfig)}</span>{reconnectControl?.("sftp", hostId, connection.jobId)}
+        {connectionErrors.map(message => <Notice key={message} tone="danger" announce={false}>{message}</Notice>)}
         {!!connection.job?.output.length && <details><summary>连接诊断</summary><pre className="sftp-diagnostic ui-scroll-area">{connection.job.output.map(item => item.text).join("")}</pre></details>}
       </div>}
     </EmbeddedDialog>

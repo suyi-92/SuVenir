@@ -396,14 +396,18 @@ test("the existing six-column styles preserve escaping, long-name wrapping and t
   const layout = await page.evaluate(() => {
     const region = document.querySelector(".sftp-directory")!;
     const lastName = document.querySelector(".sftp-table tbody tr:last-child .sftp-name")!;
+    const frame = getComputedStyle(region);
     return { regionScrollable: region.scrollHeight > region.clientHeight,
       longNameHeight: lastName.getBoundingClientRect().height,
       tableFits: document.querySelector(".sftp-table")!.getBoundingClientRect().width <= region.clientWidth + 1,
-      borderRadius: getComputedStyle(region).borderRadius };
+      borderStyle: frame.borderTopStyle, borderWidth: frame.borderTopWidth,
+      borderRadius: frame.borderRadius, themeRadius: frame.getPropertyValue("--ui-radius-md").trim() };
   });
   expect(layout.regionScrollable).toBe(true);
   expect(layout.longNameHeight).toBeGreaterThan(50);
   expect(layout.tableFits).toBe(true);
-  expect(layout.borderRadius).toBe("8px");
+  expect(layout.borderStyle).toBe("solid");
+  expect(layout.borderWidth).toBe("1px");
+  expect(layout.borderRadius).toBe(layout.themeRadius);
   await expect(page.getByRole("checkbox", { name: "选择 link\\n中文", exact: true })).toBeVisible();
 });

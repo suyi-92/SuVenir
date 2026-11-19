@@ -12,7 +12,9 @@
 .tool-sidebar[hidden] { display: none; }
 .tool-sidebar-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--ui-border); }
 .tool-sidebar-heading h1 { margin: 0; font-size: 14px; }
+.tool-sidebar-heading-actions { display: flex; flex: none; align-items: center; gap: 6px; margin-inline-start: auto; }
 .tool-sidebar-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 12px; }
+.tool-sidebar-status-footer { flex: none; padding: 6px 12px; border-top: 1px solid var(--ui-border); }
 .tool-sidebar :is(.sftp-actions, .sftp-action-group) { flex-wrap: wrap; min-width: 0; }
 .tool-sidebar :is(.sftp-files, .port-forwarding, .linux-monitor) { overflow-wrap: anywhere; }
 .tool-sidebar .sftp-table { min-width: 560px; }
