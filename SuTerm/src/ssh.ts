@@ -1,6 +1,7 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { readHostStorage } from "./host-storage";
 import type { Host, SshConfigHost } from "./hosts";
+import type { LocalSshShell } from "./session-source";
 import type { ManagedSession } from "./session-recovery";
 
 export type SshStatus = "connecting" | "running" | "connected" | "disconnected" | "error";
@@ -97,6 +98,7 @@ export async function connectSsh(options: {
   managedSession?: ManagedSession;
   expectedConfigRevision?: string;
   expectedSecurityContext?: string;
+  localShell?: LocalSshShell;
   cols: number;
   rows: number;
   onEvent: (event: SshEvent) => void;

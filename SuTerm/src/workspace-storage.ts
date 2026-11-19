@@ -9,7 +9,7 @@ import {
   type Workspace,
 } from "./workspace.ts";
 import { isTerminalColorPreference, type TerminalColorPreference } from "./terminal-theme.ts";
-import type { SessionSource } from "./session-source";
+import { isLocalSshShell, type LocalSshShell, type SessionSource } from "./session-source.ts";
 
 export const workspaceStorageKey = "suterm.workspace.v1";
 export const MAX_RECENT_HOSTS = 20;
@@ -53,6 +53,7 @@ export type SavedWorkspaceSession = {
   hostId: string;
   hostName: string;
   fontSize: number;
+  localShell?: LocalSshShell;
 } | { kind: "local-powershell"; sessionId: string; fontSize: number };
 
 export interface WorkspaceDocument {
@@ -188,8 +189,11 @@ function isWorkspaceDocument(value: unknown): value is WorkspaceDocument {
       || references.has(session.sessionId) || !fontSize(session.fontSize)) return false;
     if (session.kind === "local-powershell") {
       if (!keys(session, ["kind", "sessionId", "fontSize"])) return false;
-    } else if (!keys(session, ["sessionId", "hostId", "hostName", "fontSize"])
-      || !hostReference(session.hostId) || !text(session.hostName, 256)) return false;
+    } else {
+      const fields = ["sessionId", "hostId", "hostName", "fontSize"];
+      if (isLocalSshShell(session.localShell)) fields.push("localShell");
+      if (!keys(session, fields) || !hostReference(session.hostId) || !text(session.hostName, 256)) return false;
+    }
     references.add(session.sessionId);
   }
   return true;
@@ -241,7 +245,7 @@ function copyNode(node: SplitNode): SplitNode {
 /** Select only layout, host references and settings; never persist connection snapshots. */
 export function createWorkspaceDocument(
   workspace: Workspace,
-  sessions: readonly { sessionId: string; host: { id: string; name: string }; source?: SessionSource; fontSize: number }[],
+  sessions: readonly { sessionId: string; host: { id: string; name: string }; source?: SessionSource; fontSize: number; localShell?: LocalSshShell }[],
   recentHostIds: readonly string[],
   terminalSettings: TerminalSettings,
   preferences: WorkspacePreferences,
@@ -261,6 +265,7 @@ export function createWorkspaceDocument(
         sessionId: session.sessionId, hostId: session.host.id,
         hostName: session.host.name.replace(/[\u0000-\u001f\u007f-\u009f]/gu, " ").slice(0, 256).trim() || "未命名主机",
         fontSize: session.fontSize,
+        ...(session.localShell ? { localShell: session.localShell } : {}),
       };
     }),
     recentHostIds: [...new Set(recentHostIds)].filter(id => !excludedRecent.has(id)).slice(0, MAX_RECENT_HOSTS),

@@ -2,6 +2,14 @@ import type { Host } from "./hosts";
 
 export type SessionSource = "saved-ssh" | "temporary-ssh" | "local-powershell";
 
+export const localSshShells = ["powerShell", "cmd", "gitBash"] as const;
+export type LocalSshShell = typeof localSshShells[number];
+export const localSshShellLabels: Record<LocalSshShell, string> = { powerShell: "PowerShell", cmd: "CMD", gitBash: "Git Bash" };
+
+export function isLocalSshShell(value: unknown): value is LocalSshShell {
+  return localSshShells.some(shell => shell === value);
+}
+
 // A local pane shares presentation fields with the terminal UI. It has no SSH
 // destination and its native start request carries only the pane ID and size.
 export const localPowerShellDisplay: Readonly<Host> = {

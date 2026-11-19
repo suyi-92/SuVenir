@@ -39,7 +39,13 @@ impl PseudoConsole {
         Ok((Self(handle), File::from(writer), reader))
     }
 
-    pub(crate) fn spawn(&self, binary: &Path, arguments: &[OsString], directory: &Path) -> io::Result<NativeProcess> {
+    pub(crate) fn spawn(
+        &self,
+        binary: &Path,
+        arguments: NativeArguments<'_>,
+        directory: &Path,
+        environment: Option<&[(OsString, OsString)]>,
+    ) -> io::Result<NativeProcess> {
         let mut attributes = AttributeList::with_attribute(0x20016, self.0 as _, size_of::<isize>())?;
         // If SuTerm is itself launched with redirected stdio, Windows otherwise
         // propagates those handles ahead of the attached pseudoconsole.
@@ -51,7 +57,8 @@ impl PseudoConsole {
             },
             attributes: attributes.0.as_mut_ptr().cast(),
         };
-        NativeProcess::launch(binary, arguments, &startup, false, None, Some(directory), 0)
+        let block = environment.map(environment_block);
+        NativeProcess::launch(binary, arguments, &startup, false, block.as_deref(), Some(directory), 0)
     }
 
     pub(crate) fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {

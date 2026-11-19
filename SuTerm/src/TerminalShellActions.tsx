@@ -1,11 +1,14 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { DropdownMenu, IconButton } from "@mono-ui/core";
-import { foregroundShellLabels, foregroundShells, inspectForegroundShell, type ForegroundShell } from "./foreground-shell";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Badge, Button } from "@mono-ui/core";
+import { foregroundShellLabels, inspectForegroundShell } from "./foreground-shell";
 import type { SessionManager, SessionRuntime } from "./session-runtime";
+import type { ShellBinding } from "./shell-integration";
 import { isSessionActive } from "./ssh";
 import type { ToolJobManager } from "./tool-runtime";
 
-export function TerminalShellActions({ runtime, sessions, tools, disabled, onFocus, notice }: {
+type EnhancementAction = { kind: "enable" } | { kind: "disable"; binding: ShellBinding };
+
+export function TerminalEnhancementButton({ runtime, sessions, tools, disabled, onFocus, notice }: {
   runtime: SessionRuntime | null | undefined;
   sessions: SessionManager;
   tools: ToolJobManager;
@@ -20,22 +23,18 @@ export function TerminalShellActions({ runtime, sessions, tools, disabled, onFoc
   [runtime, snapshot?.attempt, pane, snapshot?.transportId, snapshot?.epoch, snapshot?.status, snapshot?.securityContext]);
   const latest = useRef({ target, disabled, onFocus, notice });
   latest.current = { target, disabled, onFocus, notice };
-  const [opened, setOpened] = useState<typeof target | null>(null);
-  const pending = useRef<{ target: typeof target; shell: ForegroundShell } | null>(null);
   const operation = useRef<AbortController | null>(null);
   const stopObserving = useRef<(() => void) | null>(null);
-  const [busy, setBusy] = useState(false);
-  useLayoutEffect(() => {
-    if (disabled || opened && opened !== target) setOpened(null);
-  }, [target, opened, disabled]);
+  const [checking, setChecking] = useState(false);
+  const statusId = useId();
   useLayoutEffect(() => () => {
-    pending.current = null;
     operation.current?.abort();
     stopObserving.current?.();
     stopObserving.current = null;
   }, [target, disabled]);
 
-  async function apply(bound: typeof target, shell?: ForegroundShell) {
+  async function apply(action: EnhancementAction) {
+    const bound = target;
     const terminal = bound.runtime;
     const source = terminal?.getSnapshot();
     if (!terminal || !source || operation.current) return;
@@ -46,53 +45,58 @@ export function TerminalShellActions({ runtime, sessions, tools, disabled, onFoc
         && current.epoch === bound.epoch && current.securityContext === bound.context && terminal.getActivePaneId() === bound.pane;
     };
     const isOnlyTerminal = () => !sessions.getSnapshot().some(other => other.sessionId !== source.sessionId
-      && other.source !== "local-powershell" && (isSessionActive(other.status) || other.status === "connecting")
+      && other.source !== "local-powershell" && !other.localShell && (isSessionActive(other.status) || other.status === "connecting")
       && (other.transportId === bound.transport && other.epoch === bound.epoch
         || !other.transportId && other.host.id === source.host.id));
+    const isSameEnhancement = () => action.kind === "enable" ? !terminal.getSnapshot().shellHookInstalled
+      : terminal.getForegroundEnhancementBinding() === action.binding;
     if (!isOriginalTerminal()) return;
+    if (!isSameEnhancement()) {
+      latest.current.notice("终端增强状态已变化，请重试。");
+      return;
+    }
     const controller = new AbortController();
     operation.current = controller;
     let unsubscribe = () => {};
     try {
       const idle = terminal.captureForegroundShellPrompt();
       if (!isOnlyTerminal()) throw new Error("同一 SSH 连接有多个终端，无法确认当前前台 Shell。");
-      setBusy(true);
-      unsubscribe = sessions.subscribe(() => { if (!isOriginalTerminal() || !isOnlyTerminal() || !idle()) controller.abort(); });
+      setChecking(true);
+      unsubscribe = sessions.subscribe(() => { if (!isOriginalTerminal() || !isOnlyTerminal() || !isSameEnhancement() || !idle()) controller.abort(); });
       const evidence = await inspectForegroundShell(tools, source, controller.signal);
-      const isReady = () => !controller.signal.aborted && isOriginalTerminal() && isOnlyTerminal() && idle(evidence);
+      const isReady = () => !controller.signal.aborted && isOriginalTerminal() && isOnlyTerminal() && isSameEnhancement() && idle(evidence);
+      if (action.kind === "disable" && !terminal.getForegroundEnhancementStatus(evidence))
+        throw new Error("当前前台 Shell 与原增强不匹配。请返回原 Shell 后重试。");
       if (!isReady()) throw new Error("终端状态已变化，请回到空闲提示符再试。");
       // Stop observing incoming changes once the operation owns its own guards.
       unsubscribe();
-      if (shell) {
-        if (!evidence.available.includes(shell) && shell !== evidence.shell) throw new Error(`远端未发现 ${foregroundShellLabels[shell]}。`);
-        if (shell === evidence.shell) latest.current.notice(`当前已是 ${foregroundShellLabels[shell]}。`);
-        else {
-          terminal.switchForegroundShell(evidence, shell, isReady);
-          latest.current.notice(`已请求启动 ${foregroundShellLabels[shell]}，退出子 Shell 可返回原 Shell。`);
-        }
+      if (action.kind === "disable") {
+        terminal.disableForegroundEnhancement(evidence, action.binding, isReady);
+        latest.current.notice(`已发送 ${foregroundShellLabels[evidence.shell]} 增强停用请求。`);
       } else {
-        const status = terminal.getForegroundEnhancementStatus(evidence);
         const label = foregroundShellLabels[evidence.shell];
-        if (status === "ready") latest.current.notice(`当前 ${label} 已开启终端增强。`);
-        else if (status === "waiting") latest.current.notice(`正在等待 ${label} 响应。`);
-        else {
-          await terminal.enableShell(evidence.shell, { foreground: evidence }, isReady);
-          if (isOriginalTerminal()) {
-            latest.current.notice(`正在等待 ${label} 响应。`);
-            const binding = terminal.getShellBinding();
+        await terminal.enableShell(evidence.shell, { foreground: evidence }, isReady);
+        if (isOriginalTerminal()) {
+          latest.current.notice(`正在等待 ${label} 响应。`);
+          const binding = terminal.getShellBinding();
+          stopObserving.current?.();
+          let notifiedTimeout = false;
+          const observe = () => {
+            const original = isOriginalTerminal() && terminal.getShellBinding() === binding;
+            const response = terminal.getForegroundEnhancementStatus(evidence);
+            if (original && response !== "ready") {
+              if (response === "timed-out" && !notifiedTimeout) {
+                notifiedTimeout = true;
+                latest.current.notice(`未收到 ${label} 响应，请回到空闲提示符再试。`);
+              }
+              return;
+            }
             stopObserving.current?.();
-            const observe = () => {
-              const response = terminal.getForegroundEnhancementStatus(evidence);
-              if (isOriginalTerminal() && terminal.getShellBinding() === binding && response === "waiting") return;
-              stopObserving.current?.();
-              stopObserving.current = null;
-              if (!isOriginalTerminal() || terminal.getShellBinding() !== binding) return;
-              if (response === "ready") latest.current.notice(`${label} 终端增强已开启。`);
-              else if (response === "timed-out") latest.current.notice(`未收到 ${label} 响应，请回到空闲提示符再试。`);
-            };
-            stopObserving.current = sessions.subscribe(observe);
-            observe();
-          }
+            stopObserving.current = null;
+            if (original) latest.current.notice(`${label} 终端增强已开启。`);
+          };
+          stopObserving.current = sessions.subscribe(observe);
+          observe();
         }
       }
       if (isOriginalTerminal()) latest.current.onFocus(source.sessionId);
@@ -103,25 +107,29 @@ export function TerminalShellActions({ runtime, sessions, tools, disabled, onFoc
       unsubscribe();
       if (operation.current === controller) {
         operation.current = null;
-        setBusy(false);
+        setChecking(false);
       }
     }
   }
 
-  const unavailable = disabled || busy || snapshot?.source === "local-powershell";
-  return <>
-    <IconButton icon="sliders" size="sm" variant="ghost" label="终端增强" title="在空闲提示符处开启终端增强"
-      disabled={unavailable} onClick={() => void apply(target)} />
-    <DropdownMenu open={!unavailable && opened === target} onOpenChange={open => {
-      if (open) pending.current = null;
-      setOpened(open && !unavailable ? target : null);
-    }} trigger={<IconButton icon="layers" size="sm" variant="ghost" label="切换 Shell" title="在空闲提示符处切换当前 SSH 会话的 Shell"
-      disabled={unavailable} onFocus={() => {
-        const selection = pending.current;
-        pending.current = null;
-        if (selection) queueMicrotask(() => void apply(selection.target, selection.shell));
-      }} />} items={foregroundShells.map(shell => ({ id: shell, label: foregroundShellLabels[shell], onSelect: () => {
-      if (!unavailable && opened === target && latest.current.target === target && !latest.current.disabled) pending.current = { target, shell };
-    } }))} />
-  </>;
+  const requested = snapshot?.shellHookInstalled === true;
+  const acknowledged = requested && snapshot.shellIntegration?.ready === true;
+  const waiting = requested && !acknowledged && !snapshot.shellIntegration?.timedOut;
+  const cannotUse = !snapshot || snapshot.status !== "connected" || snapshot.source === "local-powershell" || !!snapshot.localShell;
+  const status = cannotUse ? "不可用" : checking ? "核对中" : acknowledged ? "已开启" : waiting ? "等待中" : requested ? "未响应" : "未开启";
+  const tone = cannotUse ? "neutral" : checking || waiting ? "accent" : acknowledged ? "positive" : requested ? "danger" : "neutral";
+
+  function toggleEnhancement() {
+    if (disabled || checking || cannotUse) return;
+    if (!requested) { void apply({ kind: "enable" }); return; }
+    const binding = runtime?.getForegroundEnhancementBinding();
+    if (binding) void apply({ kind: "disable", binding });
+    else notice("当前增强没有可核对的前台 Shell 归属，请在应用设置中停用。");
+  }
+
+  return <Button size="sm" variant={acknowledged ? "secondary" : "ghost"} aria-label="终端增强" aria-describedby={statusId}
+    aria-pressed={!cannotUse && (acknowledged || (requested ? "mixed" : false))}
+    aria-disabled={checking || undefined} disabled={disabled || cannotUse} onClick={toggleEnhancement}>
+    增强 <Badge tone={tone}><span id={statusId}>{status}</span></Badge>
+  </Button>;
 }

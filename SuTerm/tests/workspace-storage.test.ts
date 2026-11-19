@@ -69,6 +69,17 @@ test("a sidebar choice is independent of the original workspace preferences sche
   assert.deepEqual(Object.keys(document().preferences).sort(), ["commandsOpen", "connectionsOpen"]);
 });
 
+test("a saved SSH session retains its local launcher alongside existing sessions", () => {
+  const original = document();
+  const archived = createWorkspaceDocument(original.workspace, [
+    { sessionId: "session-a", host: { id: "host-a", name: "主机 A" }, fontSize: 17, localShell: "gitBash" },
+    { sessionId: "session-b", host: { id: "ssh-config:cluster", name: "cluster" }, fontSize: 14 },
+  ], original.recentHostIds, original.terminalSettings, original.preferences);
+  assert.deepEqual(parseWorkspaceStorage(JSON.stringify(archived)).document.sessions, archived.sessions);
+  assert.equal(parseWorkspaceStorage(JSON.stringify(archived).replace('"gitBash"', '"cmd.exe"')).status, "invalid");
+  assert.equal(parseWorkspaceStorage(JSON.stringify(original)).status, "ready");
+});
+
 test("empty storage has safe defaults and reading does not write", () => {
   const fixture = memory();
   const snapshot = readWorkspaceStorage(fixture.access);

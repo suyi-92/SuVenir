@@ -1,10 +1,10 @@
 use super::*;
-use crate::tool_jobs::process::{local_console::PseudoConsole, NativeProcess};
+use crate::tool_jobs::process::{local_console::PseudoConsole, NativeArguments, NativeProcess};
 use std::ffi::OsString;
 use std::sync::OnceLock;
 use std::time::{Instant, SystemTime};
 
-fn shell_binary() -> Result<PathBuf, String> {
+pub(super) fn shell_binary() -> Result<PathBuf, String> {
     let installed = std::env::var_os("ProgramFiles").map(PathBuf::from)
         .map(|path| path.join("PowerShell/7/pwsh.exe"));
     let search = std::env::var_os("PATH").unwrap_or_default();
@@ -70,7 +70,7 @@ struct JobKiller(Arc<NativeProcess>);
 
 impl std::fmt::Debug for JobKiller {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("PowerShell").field(&self.0.pid).finish()
+        f.debug_tuple("ConsoleJob").field(&self.0.pid).finish()
     }
 }
 
@@ -79,9 +79,9 @@ impl ChildKiller for JobKiller {
     fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> { Box::new(self.clone()) }
 }
 
-struct Running {
-    process: Arc<NativeProcess>,
-    session: Arc<SshSession>,
+pub(super) struct Running {
+    pub process: Arc<NativeProcess>,
+    pub session: Arc<SshSession>,
     reader: Option<thread::JoinHandle<()>>,
     info_stopped: Arc<AtomicBool>,
     info: Option<thread::JoinHandle<()>>,
@@ -114,40 +114,23 @@ fn start_shell(
     launch: LaunchReservation, size: PtySize, events: Channel<SshEvent>,
     binary: &Path, arguments: &[OsString], directory: &Path,
 ) -> Result<(), String> {
-    launch.check_current()?;
-    let (console, writer, reader) = PseudoConsole::open(size.cols, size.rows)
-        .map_err(|error| format!("无法创建 Windows 终端：{error}"))?;
-    launch.check_current()?;
-    let child = console.spawn(binary, arguments, directory)
-        .map_err(|error| format!("无法启动本机 PowerShell：{error}"))?;
-    let process = Arc::new(child);
-    let session = Arc::new(SshSession {
-        writer: Mutex::new(Some(Box::new(writer))),
-        master: Mutex::new(Some(console)),
-        killer: Mutex::new(Box::new(JobKiller(process.clone()))),
-        shared: None,
-        cancelled: AtomicBool::new(false),
-        output: Mutex::new(OutputWindow::default()),
-        emission: Mutex::new(()), output_ready: Condvar::new(),
-    });
-    let info_stopped = Arc::new(AtomicBool::new(false));
-    let mut running = Running { process, session: session.clone(), reader: None, info_stopped: info_stopped.clone(), info: None, launch };
-    if let Err(error) = running.launch.register(&session) { drop(reader); return Err(error); }
     let name = binary.file_name().unwrap_or_default().to_string_lossy();
     let ready = SshEvent::Status {
         status: "connected".into(), phase: Some("process".into()),
         message: format!("本机 PowerShell 已启动（{name}）"), windows_pty: windows_pty(),
     };
-    if events.send(ready).is_err() {
-        drop(reader);
-        return Err("本机 PowerShell 面板已关闭。".into());
-    }
-    let output = events.clone();
-    running.reader = Some(thread::Builder::new().name("suterm-powershell-output".into()).spawn(move || {
-        forward_output_with_sources(Box::new(reader), session, output, |length| Ok(vec![(length, "localShell")]));
-    }).map_err(|error| error.to_string())?);
+    let command = ConsoleCommand {
+        binary,
+        arguments: NativeArguments::Quoted(arguments),
+        directory,
+        environment: None,
+        label: "本机 PowerShell",
+        origin: "localShell",
+    };
+    let mut running = start_console(launch, size, &events, command, ready, || Ok(()))?;
     let engine = binary.to_owned();
     let info_events = events.clone();
+    let info_stopped = running.info_stopped.clone();
     running.info = thread::Builder::new().name("suterm-powershell-version".into()).spawn(move || {
         if let Some(shell_version) = engine_version(&engine, &info_stopped) {
             if !info_stopped.load(Ordering::Acquire) {
@@ -167,6 +150,59 @@ fn start_shell(
         status(&events, state, message);
     }).map_err(|error| error.to_string())?;
     Ok(())
+}
+
+pub(super) struct ConsoleCommand<'a> {
+    pub binary: &'a Path,
+    pub arguments: NativeArguments<'a>,
+    pub directory: &'a Path,
+    pub environment: Option<&'a [(OsString, OsString)]>,
+    pub label: &'static str,
+    pub origin: &'static str,
+}
+
+pub(super) fn start_console(
+    launch: LaunchReservation,
+    size: PtySize,
+    events: &Channel<SshEvent>,
+    command: ConsoleCommand<'_>,
+    started: SshEvent,
+    check_config: impl FnOnce() -> Result<(), String>,
+) -> Result<Running, String> {
+    launch.check_current()?;
+    let (console, writer, reader) = PseudoConsole::open(size.cols, size.rows)
+        .map_err(|error| format!("无法创建 Windows 终端：{error}"))?;
+    check_config()?;
+    launch.check_current()?;
+    let process = Arc::new(console.spawn(command.binary, command.arguments, command.directory, command.environment)
+        .map_err(|error| format!("无法启动{}：{error}", command.label))?);
+    let session = Arc::new(SshSession {
+        writer: Mutex::new(Some(Box::new(writer))),
+        master: Mutex::new(Some(console)),
+        killer: Mutex::new(Box::new(JobKiller(process.clone()))),
+        shared: None,
+        cancelled: AtomicBool::new(false),
+        output: Mutex::new(OutputWindow::default()),
+        emission: Mutex::new(()), output_ready: Condvar::new(),
+    });
+    let mut running = Running {
+        process, session: session.clone(), reader: None,
+        info_stopped: Arc::new(AtomicBool::new(false)), info: None, launch,
+    };
+    if let Err(error) = running.launch.register(&session) {
+        drop(reader);
+        return Err(error);
+    }
+    if events.send(started).is_err() {
+        drop(reader);
+        return Err(format!("{}面板已关闭。", command.label));
+    }
+    let output = events.clone();
+    let origin = command.origin;
+    running.reader = Some(thread::Builder::new().name("suterm-console-output".into()).spawn(move || {
+        forward_output_with_sources(Box::new(reader), session, output, |length| Ok(vec![(length, origin)]));
+    }).map_err(|error| error.to_string())?);
+    Ok(running)
 }
 
 #[cfg(test)]

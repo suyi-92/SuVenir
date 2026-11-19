@@ -752,7 +752,7 @@ async function returnForegroundProbe(page: Page, index = 0, shell = "bash", opti
   expect(request.command).toMatch(/^python3 -I -c /u);
   expect(request.expectedSecurityContext).toBe(foregroundTransport.securityContext);
   await emitSsh(page, request.jobId, { ...foregroundTransport, channelId: 7, ...(options.mismatch ? { epoch: "other-epoch" } : {}) });
-  const result = JSON.stringify({ shell, process: options.pid ?? "123:456", available: ["bash", "zsh", "fish", "powershell"] });
+  const result = JSON.stringify({ shell, process: options.pid ?? "123:456" });
   await emitSsh(page, request.jobId, { type: "output", stream: "stdout", data: Array.from(Buffer.from(result)), sequence: 1 });
   await emitSsh(page, request.jobId, { type: "finished", reason: "completed", exitCode: 0, message: "fixture complete" });
 }
@@ -762,23 +762,54 @@ async function foregroundWrites(page: Page, backendId: string) {
     typeof call.args.data === "string" ? call.args.data : Buffer.from(call.args.data).toString("utf8"));
 }
 
-test("toolbar enhancement starts on one click and requires an acknowledged Shell binding", async ({ page }) => {
+const bashDisable = "typeset -f _suterm_disable >/dev/null 2>&1 && _suterm_disable\r";
+
+async function foregroundReadyReply(pane: Locator) {
+  const binding = await pane.evaluate(element => (window as OperationsWindow).__operationsRuntimes[element.getAttribute("data-session-id")!]
+    .getSnapshot().shellIntegration!.binding);
+  return `\x1b]777;suterm;1;${binding.token};${binding.generation};1;ready;${Buffer.from("bash 5.2").toString("base64")}\x07`;
+}
+
+test("toolbar enhancement exposes its keyboard state and toggles the matching Shell binding", async ({ page }) => {
   const { pane, backendId } = await openForegroundTerminal(page);
-  await page.getByRole("button", { name: "终端增强", exact: true }).click();
+  const trigger = page.getByRole("button", { name: "终端增强", exact: true });
+  await expect(trigger).not.toHaveAttribute("title");
+  await expect(trigger).toHaveAccessibleDescription("未开启");
+  await expect(trigger).toHaveAttribute("aria-pressed", "false");
+  await trigger.press("Enter");
+  await expect(trigger).toHaveAccessibleDescription("核对中");
+  await expect(trigger).toBeFocused();
+  await page.keyboard.press("Enter");
   await expect(page.getByRole("dialog", { name: "终端增强", exact: true })).toHaveCount(0);
   expect(await foregroundWrites(page, backendId)).toEqual([]);
   await returnForegroundProbe(page);
   await expect.poll(() => foregroundWrites(page, backendId)).toEqual([expect.stringContaining("SUTERM_TOKEN=")]);
-  const binding = await pane.evaluate(element => (window as OperationsWindow).__operationsRuntimes[element.getAttribute("data-session-id")!]
-    .getSnapshot().shellIntegration!.binding);
+  await expect(trigger).toHaveAccessibleDescription("等待中");
+  await expect(trigger).toHaveAttribute("aria-pressed", "mixed");
   await expect(pane.locator("textarea.xterm-helper-textarea")).toBeFocused();
-  await outputSsh(page, backendId, `\x1b]777;suterm;1;${binding.token};${binding.generation};1;ready;${Buffer.from("bash 5.2").toString("base64")}\x07`);
+  await outputSsh(page, backendId, await foregroundReadyReply(pane));
   await expect.poll(() => pane.evaluate(element => (window as OperationsWindow).__operationsRuntimes[element.getAttribute("data-session-id")!]
     .getSnapshot().shellIntegration?.ready)).toBe(true);
+  await expect(trigger).toHaveAccessibleDescription("已开启");
+  await expect(trigger).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByText("Bash 终端增强已开启。", { exact: true })).toBeVisible();
+
+  await trigger.press("Space");
+  await expect(trigger).toHaveAccessibleDescription("核对中");
+  await returnForegroundProbe(page, 1);
+  await expect.poll(() => foregroundWrites(page, backendId)).toEqual([expect.stringContaining("SUTERM_TOKEN="), bashDisable]);
+  await expect(trigger).toHaveAccessibleDescription("未开启");
+  await expect(trigger).toHaveAttribute("aria-pressed", "false");
+  await expect(pane.locator("textarea.xterm-helper-textarea")).toBeFocused();
+
+  await trigger.click();
+  await returnForegroundProbe(page, 2);
+  await expect.poll(() => foregroundWrites(page, backendId)).toEqual([
+    expect.stringContaining("SUTERM_TOKEN="), bashDisable, expect.stringContaining("SUTERM_TOKEN="),
+  ]);
 });
 
-test("toolbar re-arms after a completed command and starts a child Shell in the same SSH pane", async ({ page }) => {
+test("toolbar enhancement can start at the prompt after a completed command", async ({ page }) => {
   const { pane, backendId } = await openForegroundTerminal(page);
   const input = pane.locator("textarea.xterm-helper-textarea");
   await input.focus();
@@ -791,33 +822,85 @@ test("toolbar re-arms after a completed command and starts a child Shell in the 
   await expect(pane).toContainText("/home/tester");
   await expect.poll(() => foregroundWrites(page, backendId)).toEqual(["p", "w", "d", "\r"]);
 
-  const trigger = page.getByRole("button", { name: "切换 Shell", exact: true });
-  const menu = page.getByRole("menu", { name: "切换 Shell", exact: true });
-  await trigger.press("ArrowDown");
-  await expect(menu.getByRole("menuitem")).toHaveText(["Bash", "Zsh", "Fish", "PowerShell (pwsh)"]);
-  await page.keyboard.press("Escape");
-  await expect(trigger).toBeFocused();
-  expect(await sshCalls(page, "tool_start")).toHaveLength(0);
-  await trigger.click();
-  await menu.getByRole("menuitem", { name: "Zsh", exact: true }).click();
+  await page.getByRole("button", { name: "终端增强", exact: true }).click();
   await returnForegroundProbe(page);
-  await expect.poll(() => foregroundWrites(page, backendId)).toEqual(["p", "w", "d", "\r", "command zsh -i\r"]);
+  await expect.poll(() => foregroundWrites(page, backendId)).toEqual(["p", "w", "d", "\r", expect.stringContaining("SUTERM_TOKEN=")]);
   await expect(input).toBeFocused();
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
   expect(await sshCalls(page, "ssh_disconnect")).toHaveLength(0);
+});
 
-  await outputSsh(page, backendId, "\r\nfixture% ");
-  await input.focus();
-  await page.keyboard.type("exit");
-  await outputSsh(page, backendId, "exit");
-  await expect(pane).toContainText("fixture% exit");
-  await expect.poll(() => foregroundWrites(page, backendId)).toContain("t");
-  await page.keyboard.press("Enter");
-  await outputSsh(page, backendId, `\r\n${remotePrompt}`);
-  await expect.poll(() => foregroundWrites(page, backendId)).toEqual(["p", "w", "d", "\r", "command zsh -i\r", "e", "x", "i", "t", "\r"]);
-  await page.getByRole("button", { name: "终端增强", exact: true }).click();
+test("toolbar stop does not send an old enhancement command to a different Bash process", async ({ page }) => {
+  const { pane, backendId } = await openForegroundTerminal(page);
+  const trigger = page.getByRole("button", { name: "终端增强", exact: true });
+  await trigger.click();
+  await returnForegroundProbe(page);
+  await expect.poll(() => foregroundWrites(page, backendId)).toEqual([expect.stringContaining("SUTERM_TOKEN=")]);
+  await outputSsh(page, backendId, await foregroundReadyReply(pane));
+  await expect(trigger).toHaveAttribute("aria-pressed", "true");
+
+  await trigger.click();
+  await returnForegroundProbe(page, 1, "bash", { pid: "124:457" });
+  await expect(page.getByText("当前前台 Shell 与原增强不匹配。请返回原 Shell 后重试。", { exact: true })).toBeVisible();
+  await expect(trigger).toHaveAttribute("aria-pressed", "true");
+  expect(await foregroundWrites(page, backendId)).toEqual([expect.stringContaining("SUTERM_TOKEN=")]);
+});
+
+test("toolbar stop abandons its pending check when the original SSH terminal reconnects", async ({ page }) => {
+  const { pane, backendId } = await openForegroundTerminal(page);
+  const trigger = page.getByRole("button", { name: "终端增强", exact: true });
+  await trigger.click();
+  await returnForegroundProbe(page);
+  await expect.poll(() => foregroundWrites(page, backendId)).toEqual([expect.stringContaining("SUTERM_TOKEN=")]);
+  await outputSsh(page, backendId, await foregroundReadyReply(pane));
+  await expect(trigger).toHaveAttribute("aria-pressed", "true");
+
+  await trigger.click();
+  await expect(trigger).toHaveAccessibleDescription("核对中");
+  await expect.poll(() => sshCalls(page, "tool_start")).toHaveLength(2);
+  await pane.evaluate(element => {
+    const terminal = (window as OperationsWindow).__operationsRuntimes[element.getAttribute("data-session-id")!];
+    terminal.reconnect(terminal.getSnapshot().host, null);
+  });
+  await expect.poll(() => activeBackendId(page)).not.toBe(backendId);
   await returnForegroundProbe(page, 1);
-  await expect.poll(() => foregroundWrites(page, backendId)).toEqual(expect.arrayContaining([expect.stringContaining("SUTERM_TOKEN=")]));
+  await expect(trigger).toHaveAttribute("aria-pressed", "false");
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(1);
+});
+
+test("toolbar enhancement allows verified cancellation while waiting for the Shell", async ({ page }) => {
+  const { pane, backendId } = await openForegroundTerminal(page);
+  const trigger = page.getByRole("button", { name: "终端增强", exact: true });
+  await trigger.click();
+  await returnForegroundProbe(page);
+  await expect.poll(() => foregroundWrites(page, backendId)).toEqual([expect.stringContaining("SUTERM_TOKEN=")]);
+  await expect(trigger).toHaveAccessibleDescription("等待中");
+  const reply = await foregroundReadyReply(pane);
+  await trigger.click();
+  await returnForegroundProbe(page, 1);
+  await expect.poll(() => foregroundWrites(page, backendId)).toEqual([expect.stringContaining("SUTERM_TOKEN="), bashDisable]);
+  await outputSsh(page, backendId, reply);
+  await expect(trigger).toHaveAccessibleDescription("未开启");
+  await expect(page.getByText("Bash 终端增强已开启。", { exact: true })).toHaveCount(0);
+});
+
+test("toolbar leaves manually enabled Settings enhancement available through Settings to stop", async ({ page }) => {
+  const { pane, backendId } = await openForegroundTerminal(page);
+  const trigger = page.getByRole("button", { name: "终端增强", exact: true });
+  await page.getByRole("button", { name: "应用设置", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "应用设置" });
+  await settings.getByRole("navigation", { name: "设置分类" }).getByRole("button", { name: "终端增强" }).click();
+  await settings.getByRole("combobox", { name: "当前会话 Shell" }).click();
+  await page.getByRole("option", { name: "Bash", exact: true }).click();
+  await settings.getByRole("button", { name: "开启当前会话" }).click();
+  await expect.poll(() => foregroundWrites(page, backendId)).toEqual([expect.stringContaining("SUTERM_TOKEN=")]);
+  await outputSsh(page, backendId, await foregroundReadyReply(pane));
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(trigger).toHaveAccessibleDescription("已开启");
+  await trigger.click();
+  await expect(page.getByText("当前增强没有可核对的前台 Shell 归属，请在应用设置中停用。", { exact: true })).toBeVisible();
+  expect(await sshCalls(page, "tool_start")).toHaveLength(0);
+  expect(await foregroundWrites(page, backendId)).toEqual([expect.stringContaining("SUTERM_TOKEN=")]);
 });
 
 for (const unsafe of ["typed input", "continuation", "interactive read", "delayed echo", "alternate buffer"] as const) {
@@ -874,13 +957,19 @@ test("toolbar foreground inspection rejects another live PTY on the same transpo
 
 test("toolbar enhancement reports timeout without claiming activation", async ({ page }) => {
   const { backendId } = await openForegroundTerminal(page);
+  const trigger = page.getByRole("button", { name: "终端增强", exact: true });
   await page.clock.install();
-  await page.getByRole("button", { name: "终端增强", exact: true }).click();
+  await trigger.click();
   await returnForegroundProbe(page);
   await expect.poll(() => foregroundWrites(page, backendId)).toEqual([expect.stringContaining("SUTERM_TOKEN=")]);
   await page.clock.fastForward(10_001);
+  await expect(trigger).toHaveAccessibleDescription("未响应");
   await expect(page.getByText("未收到 Bash 响应，请回到空闲提示符再试。", { exact: true })).toBeVisible();
   await expect(page.getByText("Bash 终端增强已开启。", { exact: true })).toHaveCount(0);
+  await trigger.click();
+  await returnForegroundProbe(page, 1);
+  await expect.poll(() => foregroundWrites(page, backendId)).toEqual([expect.stringContaining("SUTERM_TOKEN="), bashDisable]);
+  await expect(trigger).toHaveAccessibleDescription("未开启");
 });
 
 test("toolbar script load cannot write after the original terminal reconnects", async ({ page }) => {

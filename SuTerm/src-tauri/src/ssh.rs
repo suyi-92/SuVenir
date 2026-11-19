@@ -24,6 +24,9 @@ mod trusted_status;
 #[cfg(windows)]
 #[path = "local_powershell.rs"]
 mod local_powershell;
+#[cfg(windows)]
+#[path = "local_ssh.rs"]
+mod local_ssh;
 
 #[cfg(windows)]
 type SessionPty = crate::tool_jobs::process::local_console::PseudoConsole;
@@ -878,6 +881,16 @@ pub(crate) fn connection_arguments(
     Ok(arguments)
 }
 
+fn connection_arguments_with_config(host: &SshHost, key: Option<&Path>) -> Result<Vec<std::ffi::OsString>, String> {
+    let mut arguments = connection_arguments(host, key)?;
+    if key.is_none() {
+        if let Some(path) = selected_config_file()? {
+            arguments.splice(0..0, ["-F".into(), path.into_os_string()]);
+        }
+    }
+    Ok(arguments)
+}
+
 #[cfg(test)]
 fn ssh_command(host: &SshHost, key: Option<&Path>, log: &Path) -> Result<CommandBuilder, String> {
     ssh_command_with_session(host, key, log, None)
@@ -889,8 +902,7 @@ fn ssh_command_with_session(
     log: &Path,
     managed: Option<&crate::session_recovery::ManagedSession>,
 ) -> Result<CommandBuilder, String> {
-    let mut arguments = connection_arguments(host, key)?;
-    if key.is_none() {if let Some(path)=selected_config_file()? {arguments.splice(0..0,["-F".into(),path.into_os_string()]);}}
+    let arguments = connection_arguments_with_config(host, key)?;
     #[cfg(windows)]
     let binary = engine::prepare(
         log.parent()
@@ -1029,6 +1041,7 @@ pub async fn ssh_connect(
     managed_session: Option<crate::session_recovery::ManagedSession>,
     expected_config_revision: Option<String>,
     expected_security_context: Option<String>,
+    local_shell: Option<LocalSshShell>,
     cols: u16,
     rows: u16,
     on_event: Channel<SshEvent>,
@@ -1040,6 +1053,25 @@ pub async fn ssh_connect(
         .generation;
     let sessions = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        if let Some(shell) = local_shell {
+            #[cfg(windows)]
+            {
+                if managed_session.is_some() || expected_security_context.is_some() {
+                    return Err("本机 Shell 的 SSH 连接需要独立面板。".into());
+                }
+                if session_id.is_empty() || session_id.len() > 200 {
+                    return Err("SSH 会话标识无效".into());
+                }
+                let launch = sessions.reserve(&session_id, generation)?;
+                return local_ssh::start(launch, terminal_size(cols, rows)?, on_event, shell, host,
+                    common_key_path.as_deref(), expected_config_revision.as_deref());
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = shell;
+                return Err("通过本机 Shell 建立 SSH 连接需要 Windows 桌面应用。".into());
+            }
+        }
         start_session(
             sessions,
             generation,
@@ -1056,6 +1088,14 @@ pub async fn ssh_connect(
     })
     .await
     .map_err(|error| format!("SSH 启动任务失败：{error}"))?
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LocalSshShell {
+    PowerShell,
+    Cmd,
+    GitBash,
 }
 
 #[cfg(not(windows))]

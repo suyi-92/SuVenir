@@ -151,6 +151,13 @@ mod native {
         }
 
         pub fn poll(&mut self, expected_pid: u32) -> Result<Vec<Record>, String> {
+            self.poll_verified(|pid| Ok(pid == expected_pid))
+        }
+
+        pub fn poll_verified(
+            &mut self,
+            verify_peer: impl FnOnce(u32) -> Result<bool, String>,
+        ) -> Result<Vec<Record>, String> {
             let raw = self.handle.as_raw_handle();
             if !self.verified {
                 let connected = unsafe { ConnectNamedPipe(raw, null_mut()) };
@@ -168,8 +175,7 @@ mod native {
                     ));
                 }
                 let mut pid = 0;
-                if unsafe { GetNamedPipeClientProcessId(raw, &mut pid) } == 0 || pid != expected_pid
-                {
+                if unsafe { GetNamedPipeClientProcessId(raw, &mut pid) } == 0 || !verify_peer(pid)? {
                     return Err("SSH 私有报告进程身份无效".into());
                 }
                 self.verified = true;

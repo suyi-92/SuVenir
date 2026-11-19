@@ -3,7 +3,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { SerializeAddon } from "@xterm/addon-serialize";
 import type { Host } from "./hosts";
-import type { SessionSource } from "./session-source";
+import { localSshShellLabels, type LocalSshShell, type SessionSource } from "./session-source";
 import {
   ackSsh,
   connectSsh,
@@ -56,6 +56,7 @@ import {
   createShellBinding,
   buildSessionInjection,
   buildSessionDisable,
+  type ShellBinding,
   type ShellKind,
   type ShellIntegrationSnapshot,
 } from "./shell-integration";
@@ -68,7 +69,7 @@ import {
 } from "./tmux-control-runtime";
 import { TmuxControlPrelude } from "./tmux-control";
 import { BashReadlineCursor } from "./bash-readline";
-import { canRearmShellPrompt, foregroundShellLaunch, shellEchoFingerprint, visibleShellPrompt,
+import { canRearmShellPrompt, shellEchoFingerprint, visibleShellPrompt,
   type ForegroundShell, type ForegroundShellEvidence } from "./foreground-shell";
 
 export interface TerminalInputEvent {
@@ -90,6 +91,7 @@ export type TerminalTransferPicker = <T>(
 export interface SessionSnapshot {
   sessionId: string;
   source: SessionSource;
+  localShell?: LocalSshShell;
   host: Host;
   status: SshStatus;
   message: string;
@@ -151,10 +153,9 @@ interface ConnectionAttempt {
   pendingInputBytes: number;
   pendingOutput: number;
   inputVersion: number;
-  toolbarShellInput?: { version: number; shell: ForegroundShell; sameProcess?: string; previousProcess?: string };
-  shellPromptSubmission?: { marker: IMarker; output: number; identity: string; exiting?: boolean };
+  toolbarShellInput?: { version: number; shell: ForegroundShell; process: string };
+  shellPromptSubmission?: { marker: IMarker; output: number; identity: string };
   shellPromptEdit?: { marker: IMarker; identity: string; length: number; fingerprint: number };
-  shellParents?: Array<{ process: string; prompt: string }>;
   started: Promise<void>;
   writeQueue: Promise<void>;
   resizing: boolean;
@@ -275,12 +276,14 @@ export class SessionRuntime {
     },
     private readonly history?: CommandHistoryStore,
     source: SessionSource = "saved-ssh",
+    localShell?: LocalSshShell,
   ) {
     this.defaultFontSize = defaultFontSize;
     this.interfaceTheme = interfaceTheme;
     this.snapshot = {
       sessionId,
       source,
+      localShell,
       host: { ...host },
       commonKeyPath,
       status: "disconnected",
@@ -855,16 +858,19 @@ export class SessionRuntime {
     );
     const separator = this.snapshot.attempt === 0 ? "" : "\r\n";
     const local = this.snapshot.source === "local-powershell";
+    const localShell = this.snapshot.localShell;
     const address = host.address.includes(":") ? `[${messageText(host.address)}]` : messageText(host.address);
     const destination = `${host.user && !host.useConfigUser ? messageText(host.user) + "@" : ""}${address}${host.useConfigPort ? "" : ":" + host.port}`;
-    this.terminal.writeln(local ? `${separator}[正在启动本地 PowerShell]` : `${separator}[正在连接 ${destination}]`);
+    const client = localShell ? `使用本地 ${localSshShellLabels[localShell]} ` : "";
+    this.terminal.writeln(local ? `${separator}[正在启动本地 PowerShell]` : `${separator}[${client}正在连接 ${destination}]`);
     const start = local ? startLocalPowerShell : connectSsh;
     connection.started = start({
       sessionId: connection.backendId,
       host: { ...host },
       commonKeyPath,
       managedSession,
-      expectedConfigRevision: this.snapshot.recoveryConfigRevision,
+      localShell,
+      expectedConfigRevision: this.snapshot.recoveryConfigRevision ?? (localShell ? host.targetRevision : undefined),
       expectedSecurityContext: this.snapshot.recoverySecurityContext,
       cols: this.terminal.cols,
       rows: this.terminal.rows,
@@ -1302,7 +1308,7 @@ export class SessionRuntime {
   captureForegroundShellPrompt(): (evidence?: ForegroundShellEvidence) => boolean {
     const connection = this.connection;
     const snapshot = this.snapshot;
-    if (!connection || snapshot.status !== "connected" || snapshot.source === "local-powershell"
+    if (!connection || snapshot.status !== "connected" || snapshot.source === "local-powershell" || snapshot.localShell
       || !snapshot.transportId || !snapshot.epoch || !snapshot.channelId || connection.controlMode || snapshot.managedSession)
       throw new Error("此操作需要可确认前台 Shell 的 SSH 终端。");
     const idleScreen = () => {
@@ -1330,40 +1336,30 @@ export class SessionRuntime {
       const prompt = visibleShellPrompt(text, true);
       if (!prompt || evidence && prompt.shell && evidence.shell !== prompt.shell) return false;
       if (input === 0) return true;
-      if (ownInput && (!evidence || ownInput.shell === evidence.shell && (!ownInput.sameProcess || ownInput.sameProcess === evidence.process)
-        && ownInput.previousProcess !== evidence.process)) return true;
-      if (!submission || submission.marker.isDisposed || submission.marker.line >= row || submission.output >= output) return false;
-      if (submission.identity === prompt.identity) return true;
-      const parent = submission.exiting ? connection.shellParents?.at(-1) : undefined;
-      return !!parent && parent.prompt === prompt.identity && (!evidence || parent.process === evidence.process);
+      if (ownInput && (!evidence || ownInput.shell === evidence.shell && ownInput.process === evidence.process)) return true;
+      return !!submission && !submission.marker.isDisposed && submission.marker.line < row && submission.output < output
+        && submission.identity === prompt.identity;
     };
     if (!safe()) throw new Error("请在空闲提示符处使用，当前终端无法确认输入行为空。");
     return safe;
   }
 
-  switchForegroundShell(evidence: ForegroundShellEvidence, shell: ForegroundShell, isTargetCurrent: () => boolean): void {
-    const connection = this.connection;
-    if (!connection || !isTargetCurrent() || !evidence.available.includes(shell)) throw new Error("当前 SSH 终端已变化，或远端没有所选 Shell。");
-    if (shell === evidence.shell) return;
-    const buffer = this.terminal.buffer.active;
-    const text = buffer.getLine(buffer.baseY + buffer.cursorY)?.translateToString(false, 0, buffer.cursorX) ?? "";
-    const prompt = visibleShellPrompt(text, true);
-    if (!this.send(foregroundShellLaunch(evidence.shell, shell), "protocol")) throw new Error("原终端未接收 Shell 启动请求。");
-    connection.toolbarShellInput = { version: connection.inputVersion, shell, previousProcess: evidence.process };
-    if (prompt) {
-      const parents = connection.shellParents ??= [];
-      const parent = parents.findIndex(item => item.process === evidence.process);
-      if (parent >= 0) parents.splice(parent);
-      if (parents.length >= 20) parents.shift();
-      parents.push({ process: evidence.process, prompt: prompt.identity });
-    }
-    if (this.shellHookInstalled) this.clearShellIntegration();
-  }
-
   getForegroundEnhancementStatus(evidence: ForegroundShellEvidence): "ready" | "waiting" | "timed-out" | null {
-    if (this.connection?.toolbarShellInput?.sameProcess !== evidence.process || this.snapshot.shellKind !== evidence.shell) return null;
+    if (this.connection?.toolbarShellInput?.process !== evidence.process || this.snapshot.shellKind !== evidence.shell) return null;
     const integration = this.shellSession?.getSnapshot();
     return !integration ? null : integration.ready ? "ready" : integration.timedOut ? "timed-out" : "waiting";
+  }
+
+  getForegroundEnhancementBinding(): ShellBinding | undefined {
+    return this.connection?.toolbarShellInput ? this.shellSession?.binding : undefined;
+  }
+
+  disableForegroundEnhancement(evidence: ForegroundShellEvidence, binding: ShellBinding, isTargetCurrent: () => boolean): void {
+    const connection = this.connection;
+    if (!connection || !isTargetCurrent() || this.getForegroundEnhancementBinding() !== binding || !this.getForegroundEnhancementStatus(evidence))
+      throw new Error("当前前台 Shell 与原增强不匹配。请返回原 Shell 后重试。");
+    this.disableShell();
+    connection.toolbarShellInput = { version: connection.inputVersion, shell: evidence.shell, process: evidence.process };
   }
 
   private trackShellPromptSubmission(connection: ConnectionAttempt, data: string | Uint8Array, origin: TerminalInputOrigin): void {
@@ -1402,8 +1398,7 @@ export class SessionRuntime {
     if (data === "\r" && (connection.pendingInputBytes !== 1 || connection.pendingOutput !== 0 || !canRearmShellPrompt(prompt.command)
       || !echoed && !emptySubmit)) return;
     const marker = this.terminal.registerMarker();
-    if (marker) connection.shellPromptSubmission = { marker, output: this.outputVersion, identity: prompt.identity,
-      exiting: data === "\r" && /^exit(?:\s+\d+)?\s*$/u.test(prompt.command) };
+    if (marker) connection.shellPromptSubmission = { marker, output: this.outputVersion, identity: prompt.identity };
   }
   toggleCommandBlock(id: string) {
     (this.activePaneShell()?.folding ?? this.folding).toggle(id);
@@ -1512,7 +1507,7 @@ export class SessionRuntime {
       throw new Error("终端未接收开启请求，请检查连接后重试。");
     if (this.shellHookInstalled) this.clearShellIntegration();
     connection.toolbarShellInput = options.foreground ? {
-      version: connection.inputVersion, shell: options.foreground.shell, sameProcess: options.foreground.process,
+      version: connection.inputVersion, shell: options.foreground.shell, process: options.foreground.process,
     } : undefined;
     const session = new ShellIntegrationSession(binding, shell);
     this.shellSession = session;
@@ -2279,6 +2274,7 @@ export class SessionManager {
       expectedConfigRevision?: string;
     },
     source: SessionSource = "saved-ssh",
+    localShell?: LocalSshShell,
   ): SessionRuntime {
     const existing = this.runtimes.get(sessionId);
     if (existing) return existing;
@@ -2292,6 +2288,7 @@ export class SessionManager {
       recovery,
       this.history,
       source,
+      localShell,
     );
     runtime.setDefaultTransferPicker(this.defaultTransferPicker);
     runtime.setResizing(this.resizeSources.size > 0);
@@ -2312,6 +2309,7 @@ export class SessionManager {
       expectedConfigRevision?: string;
     },
     source: SessionSource = "saved-ssh",
+    localShell?: LocalSshShell,
   ): SessionRuntime {
     const existing = this.runtimes.get(sessionId);
     if (existing) return existing;
@@ -2325,6 +2323,7 @@ export class SessionManager {
       recovery,
       this.history,
       source,
+      localShell,
     );
     runtime.setDefaultTransferPicker(this.defaultTransferPicker);
     runtime.setResizing(this.resizeSources.size > 0);

@@ -10,10 +10,10 @@ test("terminal toolbar dismisses its switch menu when shared SSH authentication 
   await page.goto("/");
   await page.getByRole("button", { name: "打开 project 终端", exact: true }).click();
   await expect(primary(page)).toContainText("fixture-remote");
-  const trigger = page.getByRole("button", { name: "切换 Shell", includeHidden: true });
+  const trigger = page.getByRole("button", { name: "切换终端", includeHidden: true });
   await trigger.press("ArrowDown");
   const menu = page.locator('[data-ui-primitive="dropdown-menu"][role="menu"]');
-  await expect(menu.getByRole("menuitem", { name: "Zsh", exact: true })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "CMD", exact: true })).toBeVisible();
 
   await page.evaluate(() => {
     const { __TAURI_INTERNALS__: tauri } = window as Window & {
@@ -39,6 +39,31 @@ test("terminal toolbar dismisses its switch menu when shared SSH authentication 
   await expect(trigger).toHaveAttribute("aria-expanded", "false");
   await trigger.press("ArrowDown");
   await expect(menu).toBeVisible();
+});
+
+test("terminal toolbar connects to the same SSH host through each local terminal", async ({ page }) => {
+  await installSshMock(page, true, [{ alias: "project", address: "192.0.2.81", user: "ops", port: 22 }]);
+  await page.goto("/");
+  await page.getByRole("button", { name: "打开 project 终端", exact: true }).click();
+  await expect(primary(page)).toContainText("fixture-remote");
+  const original = (await sshCalls(page, "ssh_connect"))[0].args;
+  const trigger = page.getByRole("button", { name: "切换终端", exact: true });
+  expect(await trigger.getAttribute("title")).toBeNull();
+
+  for (const [label, localShell] of [["PowerShell", "powerShell"], ["CMD", "cmd"], ["Git Bash", "gitBash"]] as const) {
+    await trigger.press("ArrowDown");
+    await page.getByRole("menuitem", { name: label, exact: true }).click();
+    await expect(page.getByRole("button", { name: new RegExp(`切换到 project · ${label} 会话`) })).toHaveAttribute("aria-pressed", "true");
+    await expect(primary(page).locator("textarea.xterm-helper-textarea")).toBeFocused();
+    const request = (await sshCalls(page, "ssh_connect")).at(-1)!.args;
+    expect(request).toMatchObject({ host: original.host, commonKeyPath: original.commonKeyPath, localShell });
+    expect(request.sessionId).not.toBe(original.sessionId);
+  }
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(4);
+  expect(await sshCalls(page, "ssh_disconnect")).toHaveLength(0);
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+  expect(await sshCalls(page, localConnect)).toHaveLength(0);
+  await expect(page.getByRole("button", { name: "切换到 project 会话 1", exact: true })).toBeVisible();
 });
 
 test("new-terminal menu and both right splits preserve SSH and local PowerShell ownership", async ({ page }) => {

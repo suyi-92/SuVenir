@@ -44,16 +44,17 @@ import { TerminalRecordingManager } from "./terminal-recording";
 import { SettingsCenter } from "./SettingsCenter";
 import { isTerminalEnhancementConnectionCurrent,
   resolveTerminalEnhancementTarget, useTerminalEnhancementsView, type TerminalEnhancementTarget } from "./TerminalEnhancements";
-import { TerminalShellActions } from "./TerminalShellActions";
+import { TerminalEnhancementButton } from "./TerminalShellActions";
 import { useHostDefaultEncoding } from "./HostDefaultEncoding";
 import { useRecordingPolicyView, useTerminalRecordingView } from "./TerminalRecordings";
 import { commandApplies, prepareCommand, CommandRepositoryStore, type SavedCommand } from "./command-storage";
 import { pasteNeedsConfirmation, resolveTerminalShortcut, type TerminalAction } from "./terminal-actions";
 import { ConnectionPanel } from "./ConnectionPanel";
 import { HostHome } from "./HostHome";
-import { NewSessionMenu, WorkspaceTabs } from "./WorkspaceTabs";
+import { LocalSshMenu, NewSessionMenu, WorkspaceTabs } from "./WorkspaceTabs";
 import { formatQuickTarget, type QuickSshTarget } from "./quick-connection";
-import { availableSshAlias, localPowerShellDisplay, sameQuickTarget, temporarySaveTarget, terminalEndpoint, type SessionSource } from "./session-source";
+import { availableSshAlias, localPowerShellDisplay, localSshShellLabels, sameQuickTarget, temporarySaveTarget, terminalEndpoint,
+  type LocalSshShell, type SessionSource } from "./session-source";
 import { paneDropPositions, PaneDockingGuide, PaneDockingPreview, PaneDragHandle, TabReorderIndicator } from "./PaneDocking";
 import { usePaneDocking } from "./use-pane-docking";
 import { SplitSeparators } from "./SplitSeparators";
@@ -735,7 +736,8 @@ function Workbench() {
       const record = mapping && recoveryRecords.find(item => item.id === mapping.recordId);
       const recovery = mapping ? { managedSession: { action: "attach" as const, sessionId: record?.sessionId ?? "missing-record",
         ...(record?.tmuxIdentity ? { identity: record.tmuxIdentity } : {}) }, recordId: mapping.recordId, expectedConfigRevision: record?.target.configRevision } : undefined;
-      sessionManager.restore(saved.sessionId, host, { ...snapshot.document.terminalSettings, fontSize: saved.fontSize }, snapshot.document.terminalSettings.fontSize, recovery);
+      sessionManager.restore(saved.sessionId, host, { ...snapshot.document.terminalSettings, fontSize: saved.fontSize },
+        snapshot.document.terminalSettings.fontSize, recovery, "saved-ssh", saved.localShell);
     }
   }
 
@@ -893,7 +895,8 @@ function Workbench() {
     return [{
       id: tab.id,
       sessionId: current.id,
-      name: first.source === "local-powershell" && first.shellVersion ? `PowerShell ${first.shellVersion}` : first.host.name,
+      name: first.localShell ? `${first.host.name} · ${localSshShellLabels[first.localShell]}`
+        : first.source === "local-powershell" && first.shellVersion ? `PowerShell ${first.shellVersion}` : first.host.name,
       number: first.number,
       count: tabPanes.length,
       status: current.status,
@@ -1157,6 +1160,17 @@ function Workbench() {
     if (id) focusSession(id);
   }
 
+  function openLocalSsh(shell: LocalSshShell, source: Session) {
+    const snapshot = sessionManager.get(source.id)?.getSnapshot();
+    if (!snapshot || snapshot.attempt !== source.attempt || snapshot.source === "local-powershell" || snapshot.localShell === shell) return;
+    const host = snapshot.attempt >= 0 || snapshot.source === "temporary-ssh" ? snapshot.host : latestHost(snapshot.host.id);
+    if (!host?.address) return;
+    const key = snapshot.attempt >= 0 ? snapshot.commonKeyPath : connectionKey(host);
+    if (key === undefined) return;
+    const id = openSession(host, key, undefined, snapshot.source, undefined, shell);
+    if (id) focusSession(id);
+  }
+
   function nextSessionNumber(hostId: string): number {
     const used = new Set(sessions.filter(session => session.host.id === hostId).map(session => session.number));
     const maximum = Math.max(0, ...used);
@@ -1168,7 +1182,7 @@ function Workbench() {
 
   function openSession(host: Host, key: string | null,
     recovery?: { managedSession: ManagedSession; recordId: string; expectedConfigRevision?: string },
-    source: SessionSource = "saved-ssh", split?: { sourceId: string; direction: SplitDirection }): string | null {
+    source: SessionSource = "saved-ssh", split?: { sourceId: string; direction: SplitDirection }, localShell?: LocalSshShell): string | null {
     if (split && !canSplit(split.direction, split.sourceId)) {
       setConnectionError("目标面板已关闭或空间不足，请重新选择分屏。");
       setSplitHostSource(null);
@@ -1186,7 +1200,7 @@ function Workbench() {
       setConnectionError(workspaceCapacityMessage);
       return null;
     }
-    sessionManager.open(sessionId, host, key, terminalSettings, terminalSettings.fontSize, recovery, source);
+    sessionManager.open(sessionId, host, key, terminalSettings, terminalSettings.fontSize, recovery, source, localShell);
     if (source === "saved-ssh") recordRecent(host.id);
     setSplitHostSource(null);
     setConnectionError("");
@@ -1237,13 +1251,15 @@ function Workbench() {
         const savedHost = hosts.find(item => item.id === saved.hostId);
         if (!savedHost) {
           const fallback = { ...host, id: saved.hostId, name: saved.hostName };
-          sessionManager.restore(sessionId, fallback, { ...terminalSettings, fontSize: saved.fontSize }, terminalSettings.fontSize, savedRecovery);
+          sessionManager.restore(sessionId, fallback, { ...terminalSettings, fontSize: saved.fontSize },
+            terminalSettings.fontSize, savedRecovery, "saved-ssh", saved.localShell);
           continue;
         }
         if (savedRecord?.id === record.id && savedRecovery && !selectedId) {
           sessionManager.open(sessionId, host, key, { ...terminalSettings, fontSize: saved.fontSize }, terminalSettings.fontSize, recovery);
           selectedId = sessionId;
-        } else sessionManager.restore(sessionId, savedHost, { ...terminalSettings, fontSize: saved.fontSize }, terminalSettings.fontSize, savedRecovery);
+        } else sessionManager.restore(sessionId, savedHost, { ...terminalSettings, fontSize: saved.fontSize },
+          terminalSettings.fontSize, savedRecovery, "saved-ssh", saved.localShell);
       }
       const first = tabs[0];
       let next: Workspace = { tabs, activeTabId: tabIds.get(layout.workspace.activeTabId ?? "") ?? first?.id ?? null };
@@ -1345,7 +1361,8 @@ function Workbench() {
     if (!latest) return;
     const key = source.source === "local-powershell" ? null : connectionKey(latest);
     if (key === undefined) return;
-    const sessionId = openSession(latest, key, undefined, source.source, direction ? { sourceId: source.id, direction } : undefined);
+    const sessionId = openSession(latest, key, undefined, source.source,
+      direction ? { sourceId: source.id, direction } : undefined, source.localShell);
     if (!sessionId) return;
     setCommandsOpen(false);
     focusSession(sessionId);
@@ -2072,8 +2089,11 @@ function Workbench() {
             {active && <div className="workspace-terminal-actions" role="group" aria-label="终端工具">
               <QuickCommandsMenu repository={commandRepository} target={quickCommandTarget} disabled={modalToolBlocked}
                 onSelect={selectQuickCommand} onReturnFocus={focusQuickCommandTarget} onManage={openCommandLibrary} />
-              <TerminalShellActions runtime={activeRuntime} sessions={sessionManager} tools={toolManager} disabled={modalToolBlocked}
+              <TerminalEnhancementButton runtime={activeRuntime} sessions={sessionManager} tools={toolManager} disabled={modalToolBlocked || Boolean(active.localShell)}
                 onFocus={focusSession} notice={toast} />
+              <LocalSshMenu target={`${active.id}:${active.attempt}`} current={active.localShell}
+                disabled={modalToolBlocked || !isDesktop() || active.source === "local-powershell" || !active.host.address}
+                onSelect={shell => openLocalSsh(shell, active)} />
             </div>}
             {automationRunning && <div className="workspace-emergency-action">
               <Button size="sm" variant="secondary" onClick={() => terminalWorkflow.emergencyStop()}>停止广播与触发动作</Button>
@@ -2082,10 +2102,10 @@ function Workbench() {
                 onClose={closeTerminalCommands} onCancel={closeTerminalCommands}
                 groups={[{ label: "会话与连接", items: [
                   { id: "snippets", label: "命令片段", onSelect: openCommandLibrary },
-                  { id: "session-recovery", label: "终端现场恢复", disabled: active.source !== "saved-ssh", onSelect: () => openTool("recovery", { hostId: active.host.id }, commandSource.current) },
+                  { id: "session-recovery", label: "终端现场恢复", disabled: active.source !== "saved-ssh" || Boolean(active.localShell), onSelect: () => openTool("recovery", { hostId: active.host.id }, commandSource.current) },
                   { id: "new", label: active.source === "local-powershell" ? "打开新的本地 PowerShell" : "打开新的 SSH 会话", onSelect: () => duplicateSession(active) },
                   ...additionalSessionActions(active.id),
-                  { id: "new-transport", label: "新建物理 SSH 连接", disabled: active.source === "local-powershell", onSelect: () => {
+                  { id: "new-transport", label: "新建物理 SSH 连接", disabled: active.source === "local-powershell" || Boolean(active.localShell), onSelect: () => {
                     void newSharedConnectionGeneration(active.host.id).then(() => duplicateSession(active)).catch(error => toast(String(error)));
                   } },
                   { id: "details", label: "连接信息", disabled: active.source === "local-powershell", onSelect: () => { setDetailsSessionId(active.id); setDetailsOpen(true); } },
@@ -2112,10 +2132,10 @@ function Workbench() {
                   { id: "broadcast", label: "广播输入", onSelect: () => openWorkflowSettings("broadcast") },
                   { id: "encoding", label: "当前终端编码", disabled: active.source === "local-powershell", onSelect: () => openWorkflowSettings("encoding") },
                   { id: "triggers", label: "输出触发规则", onSelect: () => openWorkflowSettings("triggers") },
-                  { id: "ssh-signal", label: "发送 SSH INT 信号", disabled: active.source === "local-powershell" || active.status !== "connected", onSelect: () => {
+                  { id: "ssh-signal", label: "发送 SSH INT 信号", disabled: active.source === "local-powershell" || Boolean(active.localShell) || active.status !== "connected", onSelect: () => {
                     if (active) void sessionManager.get(active.id)?.sendSignal("INT").catch(error => toast(String(error)));
                   } },
-                  { id: "ssh-break", label: "发送 SSH break", disabled: active.source === "local-powershell" || active.status !== "connected", onSelect: () => {
+                  { id: "ssh-break", label: "发送 SSH break", disabled: active.source === "local-powershell" || Boolean(active.localShell) || active.status !== "connected", onSelect: () => {
                     if (active) void sessionManager.get(active.id)?.sendBreak().catch(error => toast(String(error)));
                   } },
                 ] }, { label: "输出、传输与录制", items: [
@@ -2450,7 +2470,8 @@ function Workbench() {
               </Badge>
             </div>
             <dl className="connection-details">
-              <div><dt>终端模式</dt><dd>{detailsSession.managedSession ? `tmux 托管 · ${detailsSession.managedSession.sessionId}` : "普通 SSH 终端"}</dd></div>
+              <div><dt>终端模式</dt><dd>{detailsSession.localShell ? `本地 ${localSshShellLabels[detailsSession.localShell]} · SSH`
+                : detailsSession.managedSession ? `tmux 托管 · ${detailsSession.managedSession.sessionId}` : "普通 SSH 终端"}</dd></div>
               {detailsSession.host.sshAlias && (detailsSession.host.auth ?? "default") === "default" && (
                 <div>
                   <dt>config 别名</dt>

@@ -1,7 +1,7 @@
 import type { SessionSnapshot } from "./session-runtime";
 import type { ToolJobManager } from "./tool-runtime";
 
-export const foregroundShells = ["bash", "zsh", "fish", "powershell"] as const;
+const foregroundShells = ["bash", "zsh", "fish", "powershell"] as const;
 export type ForegroundShell = typeof foregroundShells[number];
 export const foregroundShellLabels: Record<ForegroundShell, string> = {
   bash: "Bash", zsh: "Zsh", fish: "Fish", powershell: "PowerShell (pwsh)",
@@ -10,7 +10,6 @@ export const foregroundShellLabels: Record<ForegroundShell, string> = {
 export interface ForegroundShellEvidence {
   shell: ForegroundShell;
   process: string;
-  available: readonly ForegroundShell[];
 }
 
 const accountPrompt = /^(?:\([^\r\n)]{1,40}\) )?\[?([\w.-]+@[\w.-]+)(?=[: \]$#>%])[^\r\n]{0,512}?[$#>%] /u;
@@ -51,7 +50,7 @@ export function shellEchoFingerprint(text: string, previous = 2166136261): numbe
 
 // An SSH exec channel has no PTY, but shares SSH_CONNECTION with interactive
 // channels on the same transport. Accept only a unique tty and foreground job.
-const probe = String.raw`import json, os, re, shutil
+const probe = String.raw`import json, os, re
 
 names = {'bash':'bash', 'zsh':'zsh', 'fish':'fish', 'pwsh':'powershell'}
 tuple_id = os.environb.get(b'SSH_CONNECTION', b'')
@@ -109,15 +108,12 @@ with open(proc + '/stat', 'rb') as file:
     current = file.read(4096).rsplit(b') ', 1)[1].split()
 if current[0] != state or int(current[2]) != pgrp or int(current[4]) != tty or int(current[5]) != pgrp or current[19] != start:
     raise SystemExit(1)
-print(json.dumps({'shell':names[executable], 'process':str(pgrp) + ':' + start.decode('ascii'),
-    'available':[kind for exe, kind in names.items() if shutil.which(exe)]}, separators=(',', ':')))`;
+print(json.dumps({'shell':names[executable], 'process':str(pgrp) + ':' + start.decode('ascii')}, separators=(',', ':')))`;
 
 function parseEvidence(output: string): ForegroundShellEvidence | null {
   try {
     const value = JSON.parse(output) as ForegroundShellEvidence;
-    const allowed = (shell: ForegroundShell) => foregroundShells.includes(shell);
-    if (!value || !allowed(value.shell) || typeof value.process !== "string" || !/^\d{1,10}:\d{1,24}$/u.test(value.process)
-      || !Array.isArray(value.available) || value.available.length > foregroundShells.length || !value.available.every(allowed)) return null;
+    if (!value || !foregroundShells.includes(value.shell) || typeof value.process !== "string" || !/^\d{1,10}:\d{1,24}$/u.test(value.process)) return null;
     return value;
   } catch { return null; }
 }
@@ -168,11 +164,4 @@ export function inspectForegroundShell(tools: ToolJobManager, connection: Sessio
         } });
     } catch { finish(); }
   });
-}
-
-export function foregroundShellLaunch(source: ForegroundShell, shell: ForegroundShell): string {
-  const executable = shell === "powershell" ? "pwsh" : shell;
-  const argumentsText = shell === "powershell" ? "-NoLogo" : "-i";
-  return source === "powershell" ? `& (Get-Command ${executable} -CommandType Application -ErrorAction Stop) ${argumentsText}\r`
-    : `command ${executable} ${argumentsText}\r`;
 }

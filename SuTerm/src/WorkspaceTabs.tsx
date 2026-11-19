@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
-import { DropdownMenu, IconButton } from "@mono-ui/core";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
+import { Button, DropdownMenu, IconButton } from "@mono-ui/core";
 import { WorkbenchContextMenu, type WorkbenchMenuItem } from "./WorkbenchContextMenu";
 import { isSessionActive, type SshStatus } from "./ssh";
+import { localSshShellLabels, localSshShells, type LocalSshShell } from "./session-source";
 
 export function NewSessionMenu({ disabled, onChooseHost, onLocalPowerShell }: {
   disabled: boolean;
@@ -22,6 +23,38 @@ export function NewSessionMenu({ disabled, onChooseHost, onLocalPowerShell }: {
       { id: "powershell", label: "本地 PowerShell", onSelect: () => { pending.current = onLocalPowerShell; } },
     ]}
   />;
+}
+
+export function LocalSshMenu({ target, current, disabled, onSelect }: {
+  target: string;
+  current?: LocalSshShell;
+  disabled: boolean;
+  onSelect: (shell: LocalSshShell) => void;
+}) {
+  const [openTarget, setOpenTarget] = useState<string | null>(null);
+  const selection = useRef<{ target: string; shell: LocalSshShell } | null>(null);
+  const latest = useRef({ target, disabled, onSelect });
+  latest.current = { target, disabled, onSelect };
+  useLayoutEffect(() => { selection.current = null; }, [target, disabled]);
+  const open = openTarget === target && !disabled;
+  useEffect(() => {
+    if (openTarget !== null && !open) setOpenTarget(null);
+  }, [openTarget, open]);
+
+  return <DropdownMenu open={open} onOpenChange={next => {
+    if (next) selection.current = null;
+    setOpenTarget(next && !disabled ? target : null);
+  }} trigger={<Button size="sm" variant="ghost" disabled={disabled} onFocus={() => {
+    const chosen = selection.current;
+    if (chosen) queueMicrotask(() => {
+      if (selection.current !== chosen) return;
+      selection.current = null;
+      if (!latest.current.disabled && latest.current.target === chosen.target) latest.current.onSelect(chosen.shell);
+    });
+  }}>切换终端</Button>} items={localSshShells.map(shell => ({
+    id: shell, label: localSshShellLabels[shell], disabled: shell === current,
+    onSelect: () => { if (open && latest.current.target === target) selection.current = { target, shell }; },
+  }))} />;
 }
 
 interface Tab {

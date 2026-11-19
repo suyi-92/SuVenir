@@ -1020,6 +1020,7 @@ for (const theme of ["dark", "light"]) test(`full-height SFTP leaves the global 
 
 for (const theme of ["dark", "light"]) test("compact tree and file properties at minimum width in " + theme, async ({page}) => {
   await page.setViewportSize({width:920,height:620});
+  await page.emulateMedia({reducedMotion: "no-preference"});
   await page.addInitScript(theme => {localStorage.setItem("mono-theme",theme);localStorage.setItem("suterm.sidebar-width.v1","220");},theme);
   await seed(page); const id=await connect(page); await ready(page,id);
   const name="binary with a long readable name.dat";
@@ -1034,6 +1035,9 @@ for (const theme of ["dark", "light"]) test("compact tree and file properties at
   await fileRow(page, "目录").hover();
   expect(await fileRow(page, "目录").getAttribute("title")).toBeNull();
   expect(await sidebar.locator("[data-sftp-root]").getAttribute("title")).toBeNull();
+  await sidebar.getByRole("button", { name: "文件设置", exact: true }).click();
+  await expect(page.getByRole("menu", { name: "文件设置" })).toHaveCSS("animation-name", "ui-overlay-in");
+  await page.keyboard.press("Escape");
   const before = await geometry();
   await fileRow(page,name).click(); await fileAction(page,"属性");
   const details = page.getByRole("dialog", { name: "文件属性", exact: true });

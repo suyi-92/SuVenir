@@ -3,7 +3,7 @@ use std::ffi::{c_void, OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::mem::size_of;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
@@ -180,6 +180,37 @@ fn quoted(value: &OsStr) -> Vec<u16> {
     output
 }
 
+pub(crate) fn windows_arguments(arguments: &[OsString]) -> OsString {
+    let mut command = Vec::new();
+    for argument in arguments {
+        if !command.is_empty() {
+            command.push(b' ' as u16);
+        }
+        command.extend(quoted(argument));
+    }
+    OsString::from_wide(&command)
+}
+
+pub(crate) enum NativeArguments<'a> {
+    Quoted(&'a [OsString]),
+    Literal(&'static str),
+}
+
+fn environment_block(environment: &[(OsString, OsString)]) -> Vec<u16> {
+    let mut block = Vec::new();
+    for (name, value) in environment {
+        block.extend(name.encode_wide());
+        block.push(b'=' as u16);
+        block.extend(value.encode_wide());
+        block.push(0);
+    }
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
 fn pipe() -> io::Result<(File, OwnedHandle)> {
     let attributes = SecurityAttributes {
         length: size_of::<SecurityAttributes>() as u32,
@@ -252,7 +283,7 @@ impl Drop for AttributeList {
 impl NativeProcess {
     fn launch(
         binary: &Path,
-        arguments: &[OsString],
+        arguments: NativeArguments<'_>,
         startup: &StartupInfoEx,
         inherit: bool,
         block: Option<&[u16]>,
@@ -271,9 +302,17 @@ impl NativeProcess {
             };
             checked(SetInformationJobObject(job.as_raw_handle(), 9, &limits as *const _ as _, size_of::<ExtendedLimits>() as u32))?;
             let mut command = quoted(binary.as_os_str());
-            for argument in arguments {
-                command.push(32);
-                command.extend(quoted(argument));
+            match arguments {
+                NativeArguments::Quoted(arguments) => {
+                    for argument in arguments {
+                        command.push(b' ' as u16);
+                        command.extend(quoted(argument));
+                    }
+                }
+                NativeArguments::Literal(arguments) => {
+                    command.push(b' ' as u16);
+                    command.extend(arguments.encode_utf16());
+                }
             }
             command.push(0);
             let directory = directory.map(|path| wide(path.as_os_str()));
@@ -340,14 +379,7 @@ impl NativeProcess {
                 drop(input_write);
                 None
             };
-            let mut block = Vec::new();
-            for (name, value) in environment {
-                block.extend(name.encode_wide());
-                block.push(61);
-                block.extend(value.encode_wide());
-                block.push(0);
-            }
-            block.push(0);
+            let block = environment_block(environment);
             let handles = [
                 input.as_raw_handle(),
                 output_write.as_raw_handle(),
@@ -365,7 +397,7 @@ impl NativeProcess {
                 },
                 attributes: attributes.0.as_mut_ptr() as _,
             };
-            let child = Self::launch(binary, arguments, &startup, true, Some(&block), None, 0x08000000)?;
+            let child = Self::launch(binary, NativeArguments::Quoted(arguments), &startup, true, Some(&block), None, 0x08000000)?;
             Ok((child, input_writer, stdout, stderr))
         }
     }
