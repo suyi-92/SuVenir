@@ -184,7 +184,7 @@ export function useTerminalEnhancementsView(target: TerminalEnhancementTarget | 
   }
 
   const availableShells = state.capabilities?.filter(capability => capability.available).map(capability => shellKindLabels[capability.shell]);
-  const view = <div className="terminal-enhancement" key={target?.intent ?? "unavailable"} data-setting-item="terminal-enhancement" tabIndex={-1}>
+  const view = <div className="terminal-enhancement" key={target?.intent ?? "unavailable"} data-setting-item="terminal-enhancement">
     {target && <div className="terminal-enhancement-target">
       <strong>{target.hostName || "SSH 终端"}{target.splitNumber ? ` · 分屏 ${target.splitNumber}` : ""}{target.paneId && ` · tmux 面板 ${target.paneId}`}</strong>
       <span>{endpoint?.label}</span>

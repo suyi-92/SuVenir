@@ -151,6 +151,17 @@ _suterm_readline_click() {
   [[ ${_suterm_owner_pid-} == "$$" && -o emacs && $READLINE_LINE != *[![:print:]]* && $column -le ${#READLINE_LINE} ]] || return 0
   READLINE_POINT=$column
 }
+_suterm_readline_bindings() {
+  local settings=$1 bindings
+  shift
+  bindings=$'\n'"$(builtin bind -m emacs-standard "$@")"
+  # With convert-meta on, Readline can print the same ESC-[ prefix as \M-[.
+  # Normalize only the displayed key prefix, keeping the function or macro intact.
+  if [[ $settings == *"convert-meta is set to \`on'"* ]]; then
+    bindings=${bindings//$'\n"\\M-['/$'\n"\\e['}
+  fi
+  printf '%s\n' "${bindings:1}"
+}
 _suterm_install_readline() {
   local settings prefix key column binding
   settings=$(LC_ALL=C builtin bind -V 2>/dev/null) || return 0
@@ -166,7 +177,7 @@ _suterm_install_readline() {
     binding=${binding#\"}
     key=${binding%%\":*}
     if [[ $prefix == "$key"* || $key == "$prefix"* ]]; then return 0; fi
-  done < <(builtin bind -m emacs-standard -p; builtin bind -m emacs-standard -s; builtin bind -m emacs-standard -X)
+  done < <(_suterm_readline_bindings "$settings" -p; _suterm_readline_bindings "$settings" -s; _suterm_readline_bindings "$settings" -X)
   _suterm_readline_prefix=$prefix
   # One private keystroke per column gives a single redraw. Readline's numeric
   # argument keys print transient "(arg: …)" prompts for each digit.
@@ -180,14 +191,14 @@ _suterm_restore_readline() {
   if [[ ${PS1-} == *"$_suterm_prompt_end_marker"* ]]; then
     PS1=${PS1//"$_suterm_prompt_end_marker"/}
   fi
+  settings=$(LC_ALL=C builtin bind -V 2>/dev/null)
   if (( _suterm_restore_active_region )); then
-    settings=$(LC_ALL=C builtin bind -V 2>/dev/null)
     if [[ $settings == *"enable-active-region is set to \`off'"* ]]; then
       builtin bind 'set enable-active-region on'
     fi
   fi
   [[ -n $_suterm_readline_prefix ]] || return 0
-  bindings=$'\n'"$(builtin bind -m emacs-standard -X)"$'\n'
+  bindings=$'\n'"$(_suterm_readline_bindings "$settings" -X)"$'\n'
   for ((column=0; column<512; column++)); do
     key=$_suterm_readline_prefix$column~
     if [[ $bindings == *$'\n'"\"$key\": \"_suterm_readline_click $column\""$'\n'* ]]; then
@@ -204,13 +215,13 @@ _suterm_readline_prompt() {
   [[ $settings == *"enable-bracketed-paste is set to \`on'"* &&
      $settings == *"horizontal-scroll-mode is set to \`off'"* &&
      $settings == *"keymap is set to \`emacs'"* ]] || return "$result"
-  bindings=$'\n'"$(builtin bind -m emacs-standard -p)"$'\n'
+  bindings=$'\n'"$(_suterm_readline_bindings "$settings" -p)"$'\n'
   [[ $(LC_ALL=C grep -cE "$self_insert" <<< "$bindings") == 95 ]] || return "$result"
   for mapping in '"\C-?": backward-delete-char' '"\e[D": backward-char' '"\e[C": forward-char' '"\e[200~": bracketed-paste-begin'; do
     [[ $bindings == *$'\n'"$mapping"$'\n'* ]] || return "$result"
   done
   # All column bindings must still be ours and match their column exactly.
-  bindings=$(builtin bind -m emacs-standard -X)
+  bindings=$(_suterm_readline_bindings "$settings" -X)
   [[ $(grep -F "\"$_suterm_readline_prefix" <<< "$bindings" | grep -cE ';([0-9]{1,3})~": "_suterm_readline_click \1"$') == 512 ]] || return "$result"
   PS1=${PS1//"$_suterm_prompt_end_marker"/}$_suterm_prompt_end_marker
   ((_suterm_sequence+=1))

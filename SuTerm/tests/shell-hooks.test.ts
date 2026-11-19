@@ -60,6 +60,34 @@ test("bundled shell hooks obtain commands from each shell semantic hook", () => 
   }
 });
 
+test("Bash mouse editing accepts equivalent Meta notation and preserves custom bindings", { skip: !existsSync(bash) }, t => {
+  const support = spawnSync(bash, ["--noprofile", "--norc", "-c", "(( BASH_VERSINFO[0] > 5 || BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1 ))"]);
+  if (support.status !== 0) { t.skip("Readline caret integration requires Bash 5.1 or later"); return; }
+  const scenarios = [
+    { override: "", editable: true },
+    { override: `bind '"\\M-[D": beginning-of-line'`, editable: false },
+    { override: `bind '"\\M-[>suterm;${binding.generation};": "private-prefix-fixture"'`, editable: false },
+  ];
+  for (const { override, editable } of scenarios) {
+    const input = [
+      "PS1='fixture$ '; PS2=''; set -o emacs; shopt -s promptvars",
+      "bind 'set enable-bracketed-paste on'; bind 'set horizontal-scroll-mode off'; bind 'set convert-meta on'",
+      ...(override ? [override] : []),
+      `export SUTERM_TOKEN='${binding.token}' SUTERM_GENERATION='${binding.generation}'; source '${source}'`,
+      "_suterm_disable; bind -V | grep '^convert-meta is set to'",
+      ...(override.includes("private-prefix-fixture") ? ["bind -s | grep 'private-prefix-fixture'"] : []),
+      "exit", "",
+    ].join("\n");
+    const result = spawnSync(bash, ["--noprofile", "--norc", "-i"], { input, encoding: "utf8", timeout: 10_000,
+      env: { ...process.env, TERM: "xterm-256color", HISTFILE: "/dev/null", INPUTRC: "/dev/null", LC_ALL: "C" } });
+    if (result.error) throw result.error;
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal((result.stdout + result.stderr).includes(";edit;cmVhZGxpbmUtY29sdW1u\x07"), editable, override || "default bindings");
+    assert.ok(result.stdout.includes("convert-meta is set to `on'"));
+    if (override.includes("private-prefix-fixture")) assert.ok(result.stdout.includes("private-prefix-fixture"));
+  }
+});
+
 test("Bash full capture retains large histories and preserves unset HISTSIZE", { skip: !existsSync(bash) }, () => {
   const input = [
     "PS1=''; PS2=''; HISTFILE=/dev/null; HISTSIZE=20000; set -o history",

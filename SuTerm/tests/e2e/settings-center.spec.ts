@@ -71,6 +71,8 @@ test("global search keeps global preferences and host-specific settings are edit
   const enhancements = center.getByRole("region", { name: "终端增强", exact: true });
   await expect(enhancements).toContainText("连接 SSH 终端后可使用终端增强。");
   await expect(enhancements.getByRole("button", { name: "高级", exact: true })).toHaveCount(0);
+  await expect(nav.getByRole("button", { name: "终端增强", exact: true })).toBeFocused();
+  await expect(enhancements.locator(".terminal-enhancement")).not.toBeFocused();
   expect(await sshCalls(page, "tool_start")).toHaveLength(0);
   expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
   expect((await sshCalls(page, "ssh_connect")).length).toBe(0);
@@ -126,7 +128,16 @@ test("terminal enhancements wait for the original connecting SSH attempt", async
   await emitSsh(page, backendId, { type: "status", status: "connected" });
   await expect(section.getByRole("status")).toContainText("未开启");
   await expect(enable).toBeDisabled();
-  await section.getByRole("combobox", { name: "当前会话 Shell" }).click();
+  const shell = section.getByRole("combobox", { name: "当前会话 Shell" });
+  const search = settings.getByRole("textbox", { name: "搜索设置" });
+  await search.fill("鼠标");
+  await search.press("Enter");
+  await expect(shell).toBeFocused();
+  const advanced = section.getByRole("button", { name: "高级", exact: true });
+  await advanced.click();
+  await expect(advanced).toBeFocused();
+  await expect(section.locator(".terminal-enhancement")).not.toBeFocused();
+  await shell.click();
   await page.getByRole("option", { name: "Bash", exact: true }).click();
   await expect(enable).toBeEnabled();
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);

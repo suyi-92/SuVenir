@@ -24,7 +24,7 @@ const catalog = [
 export function SettingsCenter({ children, value, disabled }: { children?: ReactNode; value?: string; disabled?: boolean }) {
   const [category, setCategory] = useState<string>(value ?? categories[0]);
   const [query, setQuery] = useState("");
-  const [target, setTarget] = useState("");
+  const [searchJump, setSearchJump] = useState<{ id: string } | null>(null);
   const [selected, setSelected] = useState(0);
   const panel = useRef<HTMLDivElement>(null);
   const searchBox = useRef<HTMLDivElement>(null);
@@ -36,15 +36,19 @@ export function SettingsCenter({ children, value, disabled }: { children?: React
     if (disabled) return;
     const match = results[index];
     if (!match) return;
-    setCategory(match[0]); setTarget(match[3]); setQuery(""); setSelected(0);
+    setCategory(match[0]); setSearchJump({ id: match[3] }); setQuery(""); setSelected(0);
   }
   useLayoutEffect(() => {
-    if (!target) return;
-    const row = panel.current?.querySelector<HTMLElement>(`[data-setting-item="${target}"]`);
-    const control = row?.querySelector<HTMLElement>('input:not(:disabled),button:not(:disabled),select:not(:disabled),[tabindex="0"]');
-    (control ?? row)?.focus();
-    row?.scrollIntoView({ block: "nearest" });
-  }, [category, target, query]);
+    if (!searchJump) return;
+    const row = panel.current?.querySelector<HTMLElement>(`[data-setting-item="${searchJump.id}"]`);
+    const controls = row?.querySelectorAll<HTMLElement>('input, button, select, [tabindex="0"]');
+    const control = controls && Array.from(controls).find(element => element.tabIndex >= 0 && element.getClientRects().length > 0
+      && !element.matches(':disabled, [aria-disabled="true"]') && !element.closest('[hidden], [inert], [aria-hidden="true"]')
+      && getComputedStyle(element).visibility === 'visible');
+    const categoryButton = categoriesRef.current?.querySelector<HTMLElement>('[aria-current="page"]');
+    (control ?? categoryButton)?.focus({ preventScroll: true });
+    (control ?? row)?.scrollIntoView({ block: "nearest" });
+  }, [searchJump]);
   useLayoutEffect(() => {
     if (!term) return;
     const window = searchBox.current?.ownerDocument.defaultView;
@@ -69,7 +73,7 @@ export function SettingsCenter({ children, value, disabled }: { children?: React
           event.preventDefault(); setSelected((selected + results.length + (event.key === "ArrowDown" ? 1 : -1)) % results.length);
         }
       }}>
-        <TextField label="搜索设置" hideLabel placeholder="搜索设置" value={query} disabled={disabled} onChange={event => { setTarget(""); setQuery(event.target.value); setSelected(0); }} />
+        <TextField label="搜索设置" hideLabel placeholder="搜索设置" value={query} disabled={disabled} onChange={event => { setQuery(event.target.value); setSelected(0); }} />
         {!disabled && term && <div className="settings-results" aria-label="设置搜索结果">
           {results.length ? results.map(([section, label,, id], index) =>
             <button type="button" key={id} data-selected={index === selected || undefined} onClick={() => jump(index)}>{label}{section !== label && <small>{section}</small>}</button>) : <span role="status">没有匹配设置</span>}
@@ -80,10 +84,10 @@ export function SettingsCenter({ children, value, disabled }: { children?: React
         const index = categories.findIndex(value => value === category);
         const next = event.key === "ArrowDown" ? (index + 1) % categories.length : event.key === "ArrowUp" ? (index + categories.length - 1) % categories.length : event.key === "Home" ? 0 : event.key === "End" ? categories.length - 1 : -1;
         if (next < 0) return;
-        event.preventDefault(); setCategory(categories[next]); setTarget(""); setQuery("");
+        event.preventDefault(); setCategory(categories[next]); setQuery("");
         categoriesRef.current?.querySelectorAll("button")[next]?.focus();
       }}>
-        {categories.map(name => <Button key={name} variant="ghost" size="sm" aria-current={category === name ? "page" : undefined} disabled={disabled} onClick={() => { setQuery(""); setCategory(name); setTarget(""); }}>{name}</Button>)}
+        {categories.map(name => <Button key={name} variant="ghost" size="sm" aria-current={category === name ? "page" : undefined} disabled={disabled} onClick={() => { setQuery(""); setCategory(name); }}>{name}</Button>)}
       </nav>
     </aside>
     <div ref={panel} className="settings-content">
