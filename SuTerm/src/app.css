@@ -709,6 +709,29 @@ input {
   flex-direction: column;
   gap: 18px;
 }
+.host-editor-form {
+  container-type: inline-size;
+}
+.host-editor-form .host-form-fields {
+  gap: 16px;
+}
+.host-editor-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px 16px;
+}
+.host-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ui-border);
+}
+@container (max-width: 380px) {
+  .host-editor-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .ssh-hint {
   margin: 0;
   color: var(--ui-secondary);

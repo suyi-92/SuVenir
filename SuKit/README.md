@@ -6,7 +6,7 @@ SuVenir 总根下的内部共享 UI 工程，包含 React / TypeScript 组件包
 
 上层组织见 [SuVenir README](../README.md)，开发约定见 [AGENTS.md](AGENTS.md)。当前阶段看 [START_HERE.md](START_HERE.md)；能力边界与接入责任见 [docs/LIMITATIONS.md](docs/LIMITATIONS.md)，实际执行过的检查及未覆盖范围在 [docs/VALIDATION.md](docs/VALIDATION.md) 维护，不在本页重复列通过状态。
 
-当前版本 **0.4.27** 将 Dialog、ConfirmDialog 首次打开和关闭后重开的焦点放在具名面板。Tab 与 Shift+Tab 可进入控件，已有窗口找回时保留仍有效的用户焦点。
+当前版本 **0.4.28** 支持隐藏 SelectField 上下自动滚动按钮、开启 Combobox 自由输入，并为普通和右键菜单加入共享淡入。Dialog、ConfirmDialog 首次打开和关闭后重开仍把焦点放在具名面板。Tab 与 Shift+Tab 可进入控件，已有窗口找回时保留仍有效的用户焦点。
 
 0.4.24 公开 CSS utility `ui-reduced-motion`，应用可在自己拥有的容器上选择局部减少动态效果，覆盖自身、实际 DOM 后代及伪元素。主题切换期间该范围直接更新颜色。通过公开 styles.css 使用，完整合同见 [公共 API](packages/core/docs/API.md#局部减少动态效果)。
 

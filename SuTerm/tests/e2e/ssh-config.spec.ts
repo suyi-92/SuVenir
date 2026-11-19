@@ -11,10 +11,18 @@ test("custom groups can organize discovered SSH aliases without rewriting OpenSS
   await installSshMock(page, true, [{ ...configHost, editable: true }, other]);
   await page.goto("/");
   const form = page.getByRole("dialog", { name: "编辑主机" });
+  const groupInput = form.getByRole("combobox", { name: "分组", exact: true });
   for (const alias of [configHost.alias, other.alias]) {
     await chooseHostRowAction(page, alias, "编辑主机");
-    if (alias === other.alias) await expect(form.locator('#host-group-options option[value="生产环境"]')).toHaveCount(1);
-    await form.getByLabel("分组", {exact:true}).fill(" 生产环境 ");
+    if (alias === configHost.alias) {
+      await groupInput.fill(" 生产环境 ");
+    } else {
+      await groupInput.click();
+      const option = page.getByRole("listbox", { name: "分组候选", exact: true }).getByRole("option", { name: "生产环境", exact: true });
+      await expect(option).toHaveCount(1);
+      await option.click();
+      await expect(groupInput).toHaveValue("生产环境");
+    }
     await form.getByRole("button", {name:"保存连接"}).click();
     await expect(form).toBeHidden();
   }
@@ -24,7 +32,7 @@ test("custom groups can organize discovered SSH aliases without rewriting OpenSS
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem("suterm.hosts.v1")!).map((h: { group:string }) => h.group))).toEqual(["生产环境","生产环境"]);
   await expect(page.locator(".host-row")).toHaveCount(2);
   await chooseHostRowAction(page, other.alias, "编辑主机");
-  await form.getByLabel("分组", {exact:true}).fill("预发布");
+  await groupInput.fill("预发布");
   await form.getByRole("button", {name:"保存连接"}).click();
   await expect(form).toBeHidden();
   for (const [group, alias] of [["生产环境", configHost.alias], ["预发布", other.alias]]) {

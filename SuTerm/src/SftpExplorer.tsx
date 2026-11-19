@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import { ContextMenu, type ContextMenuItem } from "@mono-ui/core";
 import { ChevronDown, ChevronRight, File, Folder, FolderOpen, Link2 } from "lucide-react";
 import { directoryAt, displayRemote, remoteJoin, remoteParent, type SftpConnection, type SftpEntry } from "./sftp-files";
@@ -11,6 +11,7 @@ export interface ExplorerPosition {
 type Props = {
   position?: ExplorerPosition; remember(position: ExplorerPosition): void;
   connection: SftpConnection; hidden: boolean; sort: string;
+  treeRef: RefObject<HTMLDivElement | null>;
   dropDirectory?: string | null;
   list(path: string, more?: boolean): void;
   menu(items: ExplorerEntry[], directory: string): ContextMenuItem[];
@@ -30,12 +31,11 @@ function ordered(entries: readonly SftpEntry[], hidden: boolean, sort: string) {
   });
 }
 
-export function SftpExplorer({ connection, hidden, sort, list, menu, open, position, remember, dropDirectory }: Props) {
+export function SftpExplorer({ connection, hidden, sort, list, menu, open, position, remember, dropDirectory, treeRef: tree }: Props) {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => position?.expanded ?? new Set());
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => position?.selected ?? new Set());
   const [cursor, setCursor] = useState(position?.cursor ?? "");
   const anchor = useRef(position?.anchor ?? "");
-  const tree = useRef<HTMLDivElement>(null);
   const [scroll, setScroll] = useState(position?.scroll ?? 0);
   const initialScroll = useRef(scroll);
   const [height, setHeight] = useState(420);
@@ -73,7 +73,7 @@ export function SftpExplorer({ connection, hidden, sort, list, menu, open, posit
     const observer = new ResizeObserver(([entry]) => setHeight(entry.contentRect.height));
     observer.observe(tree.current);
     return () => observer.disconnect();
-  }, []);
+  }, [tree]);
   useEffect(() => {
     if (!hidden) setSelected(previous => {
       const visible = [...previous].filter(path => !path.slice(connection.path.length).split("/").some(name => name.startsWith(".")));
@@ -169,7 +169,7 @@ export function SftpExplorer({ connection, hidden, sort, list, menu, open, posit
           aria-label={row.entry ? displayRemote(row.entry.name) : row.message} aria-level={row.depth} aria-expanded={folder ? expanded.has(row.path) : undefined}
           aria-selected={row.entry ? selected.has(row.path) : undefined} data-current={n === index || undefined}
           className={"sftp-tree-row " + (!row.entry ? "sftp-tree-status" : "")} style={{ top: n * rowHeight, paddingInlineStart: 4 + (row.depth - 1) * 14 }}
-          title={displayRemote(row.path) + (row.kind === "retry" ? " · " + row.message : "")}
+          title={row.kind === "retry" ? `${displayRemote(row.path)} · ${row.message}` : undefined}
           onClick={event => {
             tree.current?.focus({ preventScroll: true });
             if (row.kind === "retry" || row.kind === "more") activate(row); else pick(row, event.shiftKey, event.ctrlKey || event.metaKey);

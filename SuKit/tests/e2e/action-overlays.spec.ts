@@ -7,6 +7,20 @@ async function released(page:Page){
  await expect(page.locator('body')).not.toHaveCSS('pointer-events','none');
  await expect(page.locator('body')).not.toHaveAttribute('data-scroll-locked');
 }
+for(const reducedMotion of ['no-preference','reduce'] as const)test(`action menus share an entrance and release immediately on Escape / ${reducedMotion}`,async({page})=>{
+ await page.emulateMedia({reducedMotion});
+ for(const kind of ['overlays','context']){
+  await page.goto(fixture(`case=${kind}`));
+  const trigger=kind==='overlays'?page.getByRole('button',{name:'契约菜单',exact:true}):page.getByTestId('context-region');
+  await trigger.click({button:kind==='overlays'?'left':'right',position:{x:12,y:12}});
+  await expect(menu(page)).toHaveCSS('animation-name',reducedMotion==='reduce'?'none':'ui-overlay-in');
+  if(reducedMotion==='no-preference')await expect(menu(page)).toHaveCSS('animation-duration','0.18s');
+  await page.keyboard.press('Escape');
+  await expect(menu(page)).toHaveCount(0);await expect(trigger).toBeFocused();
+  await expect(page.locator('body')).not.toHaveCSS('pointer-events','none');
+ }
+});
+
 test('Tooltip hover delay, independent accessible name, ref/events, focus, Escape and one native click',async({page})=>{
  await page.goto(fixture('case=overlays&slow'));
  const trigger=page.getByRole('button',{name:'提示触发器',exact:true});

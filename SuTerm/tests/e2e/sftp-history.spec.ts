@@ -1,4 +1,4 @@
-import { fileMore, fileTree, fileRow, fileActionAvailable } from "./sftp-explorer-fixture";
+import { fileMore, fileTree, fileRow, fileActionAvailable, fileOptionDialog } from "./sftp-explorer-fixture";
 
 import { expect, test, type Page } from "@playwright/test";
 import { chooseApplicationAction, emitSsh, installSshMock, sshCalls } from "./ssh-fixture";
@@ -107,7 +107,7 @@ test("explicit historical location uses only the matching manually connected tar
   await files(page).getByRole("button", { name: "更多文件操作" }).click(); await expect(page.getByRole("menuitem", {name:"隐藏以点开头的文件"})).toBeVisible(); await page.keyboard.press("Escape");
   await expect(fileRow(page,".hidden.part")).toHaveAttribute("aria-selected","false");
   await fileActionAvailable(page,"删除所选条目",false,"directory");
-  await fileMore(page,"前往路径…"); await files(page).getByRole("button", { name: "前往", exact: true }).click();
+  await fileMore(page,"前往路径…"); await fileOptionDialog(page, "前往路径").getByRole("button", { name: "前往", exact: true }).click();
   expect((await sshCalls(page, "sftp_action")).at(-1)!.args.action.path).toBe(parent);
   expect((await sshCalls(page, "sftp_action")).filter(call => call.args.action.type !== "list")).toHaveLength(0);
 });

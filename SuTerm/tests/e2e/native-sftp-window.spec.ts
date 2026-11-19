@@ -1,4 +1,4 @@
-import { fileMore, fileAction, fileRow } from "./sftp-explorer-fixture";
+import { fileMore, fileAction, fileRow, fileTree, fileOptionDialog } from "./sftp-explorer-fixture";
 import { expect, test, type Page } from "@playwright/test";
 
 async function installChild(page: Page) {
@@ -75,6 +75,12 @@ test("child waits for handshake, then hiding preserves its DOM, host, draft, sel
   await expect(surface(page)).toBeVisible();
   await fileMore(page,"前往路径…"); await page.getByRole("textbox", { name: "远端路径", exact: true }).fill("/unsent-draft");
   await fileRow(page, "file-000.txt").click();
+  await fileAction(page, "属性");
+  const properties = page.getByRole("dialog", { name: "文件属性", exact: true });
+  await expect(properties).toContainText("file-000.txt");
+  await properties.getByRole("button", { name: "关闭属性", exact: true }).click();
+  await expect(properties).toBeHidden();
+  await expect(fileTree(page)).toBeFocused();
   await page.evaluate(() => {
     const root = document.querySelector(".sftp-native-surface") as HTMLElement;
     const directory = document.querySelector(".sftp-explorer") as HTMLElement;
@@ -169,6 +175,9 @@ test("native surface Escape keeps composition local and a lost compositionend cl
   await path.dispatchEvent("keydown", { key: "Escape", code: "Escape", keyCode: 229 });
   expect(await page.evaluate(() => (window as any).__nativeSftpTest.calls.filter((call: any) => call.command === "native_sftp_hide").length)).toBe(0);
   await page.getByRole("button", { name: "隐藏文件窗口", exact: true }).focus(); await path.focus();
+  await page.keyboard.press("Escape");
+  await expect(fileOptionDialog(page, "前往路径")).toBeHidden();
+  await expect(page.getByRole("button", { name: "更多文件操作", exact: true })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(page.locator("[inert]").filter({ has: page.locator(".sftp-native-surface") })).toHaveCount(1);
   expect(await page.evaluate(() => (window as any).__nativeSftpTest.calls.filter((call: any) => call.command === "native_sftp_hide").length)).toBe(1);

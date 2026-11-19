@@ -1,4 +1,4 @@
-import { fileMore, fileRow } from "./sftp-explorer-fixture";
+import { fileMore, fileRow, fileOptionDialog } from "./sftp-explorer-fixture";
 import { expect, test, type Page } from "@playwright/test";
 import { chooseApplicationAction, emitSsh, installSshMock, sshCalls } from "./ssh-fixture";
 
@@ -47,7 +47,7 @@ async function open(page: Page, raw: string, autoRecover = false, securityContex
   await emitSsh(page, jobId, { type: "sftp", sequence: 11, event: { type: "directory", requestId: action.requestId, path: "/remote", entries: [{ name: "编辑.txt", kind: "file", size: raw.length, modified: 1_700_000_000, permissions: 0o6751 }], more: false, append: false } });
   if (autoRecover) {
     await fileMore(page,"连接选项");
-    await files.getByRole("checkbox", { name: `${host.name} · SFTP断线后自动重连（仅本次运行）`, exact: true }).check();
+    await fileOptionDialog(page, "连接选项").getByRole("checkbox", { name: `${host.name} · SFTP断线后自动重连（仅本次运行）`, exact: true }).check();
   }
   await fileRow(page,"编辑.txt").dblclick();
   const editor = page.getByRole("dialog", { name: "内置文本编辑", exact: true });

@@ -1,6 +1,6 @@
 import { Fragment, isValidElement, useState, type ReactNode } from "react";
 import {
-  ActionButton, Badge, Button, Checkbox, Collapsible, DropdownMenu, IconButton,
+  ActionButton, Badge, Button, Checkbox, Collapsible, Combobox, DropdownMenu, IconButton,
   Notice, Progress, SelectField, SettingRow, TextField, TextArea, Tabs, Tooltip,
 } from "@mono-ui/core";
 import { Command, Server, Terminal } from "lucide-react";
@@ -13,7 +13,7 @@ import { SftpTextEditor } from "./SftpTextEditor";
 /** The wire vocabulary contains shared UI and registered pure display
  * components. Their operations use opaque capabilities and closed argument data. */
 export const nativeViewComponents = {
-  ActionButton, Badge, Button, Checkbox, Collapsible, DropdownMenu, IconButton,
+  ActionButton, Badge, Button, Checkbox, Collapsible, Combobox, DropdownMenu, IconButton,
   Notice, Progress, SelectField, SettingRow, TextField, TextArea, Tabs, Tooltip, Command, Server, Terminal,
   TerminalRecordingPlayer, NativeSecretField, SettingsCenter, NativeAsyncAction, NativeClipboardCopy, NativeDownload, NativeSftpMaintenanceCancel, NativeSftpMaintenanceAction,
   SftpDirectoryTable, SftpTextEditor,
@@ -157,7 +157,7 @@ function validateHandlerArgs(event: string, values: unknown[], component?: strin
     return;
   }
   if (event === "onValueChange") {
-    const value = single(); if (typeof value !== "string" && !(component === "Tabs" && value === null)) invalid(); return;
+    const value = single(); if (typeof value !== "string" && !((component === "Tabs" || component === "Combobox") && value === null)) invalid(); return;
   }
   if (event === "onCheckedChange") { const value = single(); if (typeof value !== "boolean" && value !== "indeterminate") invalid(); return; }
   if (event === "onOpenChange") { if (typeof single() !== "boolean") invalid(); return; }
@@ -352,7 +352,10 @@ export class NativeViewEncoder {
       for (const [key, item] of Object.entries(p)) {
         if (key === "ref" || item === undefined) continue;
         if (forbiddenKeys.has(key)) throw new Error(`原生窗口不支持属性：${key}`);
-        if (!allowedDisplayProp(key)) throw new Error(`原生窗口含未登记属性：${key}`);
+        const selectionBehavior = typeof item === "boolean" && (
+          type === "SelectField" && key === "scrollButtons" || type === "Combobox" && (key === "allowCustomValue" || key === "clearable")
+        );
+        if (!allowedDisplayProp(key) && !selectionBehavior) throw new Error(`原生窗口含未登记属性：${key}`);
         if (key === "start" && (type !== "ol" || !Number.isSafeInteger(item))) throw new Error("原生有序列表起始序号无效。");
         const disabledSubmit = key === "onSubmit" && type === "form" && typeof p.id === "string" && this.disabledForms.has(p.id);
         const responding = type === "NativeAuthentication" && key === "onRespond" && p.submitting === true;

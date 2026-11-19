@@ -156,9 +156,16 @@ for (const theme of ["dark", "light"]) {
     await close.press("Tab");
     await expect(name).toBeFocused();
     const group = dialog.getByRole("combobox", { name: "分组", exact: true });
-    await expect(dialog.locator("#host-group-options option[value='计算节点']")).toHaveCount(1);
-    await group.fill("计算节点");
+    const groups = page.getByRole("listbox", { name: "分组候选" });
+    await group.click();
+    await groups.getByRole("option", { name: "计算节点", exact: true }).click();
     await expect(group).toHaveValue("计算节点");
+    await expect(group).toBeFocused();
+    await group.press("ArrowDown");
+    await expect(groups).toBeVisible();
+    await group.press("Escape");
+    await expect(groups).toBeHidden();
+    await expect(dialog).toBeVisible();
     const cancel = dialog.getByRole("button", { name: "取消", exact: true });
     await expectInViewport(cancel, page);
     await cancel.click();
@@ -183,7 +190,9 @@ for (const theme of ["dark", "light"]) {
     await edit.press("Shift+F10");
     await page.getByRole("menuitem", { name: "编辑主机", exact: true }).click();
     await expect(group).toHaveValue("部署项目");
-    await expect(dialog.locator("#host-group-options option[value='部署项目']")).toHaveCount(1);
+    await group.click();
+    await expect(groups.getByRole("option", { name: "部署项目", exact: true })).toBeVisible();
+    await group.press("Escape");
     await cancel.click();
 
     await chooseApplicationAction(page, "使用帮助");

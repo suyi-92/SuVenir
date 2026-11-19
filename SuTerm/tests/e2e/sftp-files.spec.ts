@@ -1,4 +1,4 @@
-import { fileMore, fileAction, fileTree, fileRow, fileTransfers, fileBrowse, fileActionAvailable } from "./sftp-explorer-fixture";
+import { fileMore, fileAction, fileTree, fileRow, fileTransfers, fileBrowse, fileActionAvailable, fileOptionDialog } from "./sftp-explorer-fixture";
 import { openTasks, setConnectionPanelOpen } from "./ssh-fixture";
 import { expect, test, type Page } from "@playwright/test";
 import { chooseApplicationAction, emitSsh, installSshMock, sshCalls } from "./ssh-fixture";
@@ -46,7 +46,9 @@ for (const direction of ["upload", "download"]) test(`${direction}: phase-only u
   await dialog(page).getByRole("button", { name: "收起文件侧栏", exact: true }).click();
   await openTasks(page);
   const hub = page.getByRole("complementary", { name: "任务", exact: true });
-  await expect(hub).toContainText("正在确认发布结果 · 等待结果");
+  const work = hub.getByRole("listitem", { name: `SFTP · ${first.name}`, exact: true });
+  await expect(work.getByText(/正在确认发布结果 · 等待结果/u).first()).toBeVisible();
+  await expect(work.getByText(/传输量 64 \/ 128 字节/u)).toBeVisible();
   await hub.getByRole("button", { name: `打开并管理 SFTP · ${first.name}`, exact: true }).click();
   await page.evaluate(id => { const state = (window as any).__sftpTest; state.tasks[id][0].state = "paused"; state.batches[id].state = "paused"; state.batches[id].pauseState = "paused"; }, id);
   const pausedRow = dialog(page).getByRole("listitem", { name: "phase.bin 已暂停", exact: true });
@@ -163,6 +165,25 @@ async function directory(page: Page, jobId: string, entries: any[], more = false
   return action.requestId;
 }
 async function tasks(page: Page, jobId: string, values: any[]) { if(await dialog(page).isVisible()) await fileTransfers(page); await page.evaluate(({ jobId, values }) => { (window as any).__sftpTest.tasks[jobId] = values; }, { jobId, values }); }
+
+test("tasks put transfers before idle file connections and reopen the exact idle host", async ({ page }) => {
+  await seed(page);
+  const activeJob = await connect(page); await ready(page, activeJob);
+  const idleJob = await connect(page, second.name); await ready(page, idleJob);
+  await tasks(page, activeJob, [task("live", "transferring")]);
+  const hub = await openTasks(page);
+  await expect(hub.getByRole("heading", { level: 2 })).toHaveText(["进行中", "文件已连接"]);
+  await expect(hub.getByText(/live\.bin.*传输量 64 \/ 128 字节/u)).toBeVisible();
+  const idle = hub.getByRole("listitem", { name: `SFTP · ${second.name}`, exact: true });
+  await expect(idle).not.toContainText("普通文件排队");
+  const manage = idle.getByRole("button", { name: `打开并管理 SFTP · ${second.name}`, exact: true });
+  await manage.press("Enter");
+  await expect(dialog(page).getByRole("combobox", { name: "文件主机", exact: true })).toContainText(second.name);
+  await dialog(page).getByRole("button", { name: "收起文件侧栏", exact: true }).click();
+  await expect(manage).toBeFocused();
+  expect((await sshCalls(page, "tool_start")).map(call => call.args.request.jobId)).toEqual([activeJob, idleJob]);
+  expect(await sshCalls(page, "tool_cancel")).toHaveLength(0);
+});
 
 test("file drops bind the highlighted remote directory and report both halves of mixed selections", async ({page}) => {
   await seed(page);
@@ -324,9 +345,9 @@ test("metadata generations and multiple hosts preserve exact target ownership", 
   await fileTree(page).focus(); await fileTree(page).press("End"); await fileRow(page,"加载更多条目").click();
   expect((await sshCalls(page, "sftp_action")).at(-1)!.args.action.requestId).toBe(oldRequest);
   await directory(page, one, [entry("page-two.bin")]);
-  await fileMore(page,"前往路径…"); await dialog(page).getByRole("textbox", { name: "远端路径", exact: true }).fill("/new");
+  await fileMore(page,"前往路径…"); await fileOptionDialog(page, "前往路径").getByRole("textbox", { name: "远端路径", exact: true }).fill("/new");
   await expect(page.locator("[data-sftp-root]")).toHaveText("/home/remote");
-  await dialog(page).getByRole("button", { name: "前往", exact: true }).click();
+  await fileOptionDialog(page, "前往路径").getByRole("button", { name: "前往", exact: true }).click();
   await directory(page, one, [entry("new.bin")], false, "/new");
   await expect(dialog(page)).not.toContainText("尚未前往输入路径");
   await metadata(page, one, { type: "directory", requestId: oldRequest, path: "/home/remote", entries: [entry("late.bin")], more: false, append: true }, 12);
@@ -474,8 +495,8 @@ test("raw protocol output is never decoded and active disconnect names affected 
 test("the final pull recovers a lost uncertain mutation and repeated cache pages do not duplicate it", async ({ page }) => {
   await seed(page); const id = await connect(page); await ready(page, id);
   const oldList = await directory(page, id, []);
-  await fileMore(page,"前往路径…"); await dialog(page).getByRole("textbox", { name: "远端路径", exact: true }).fill("/new");
-  await dialog(page).getByRole("button", { name: "前往", exact: true }).click(); await directory(page, id, [], false, "/new");
+  await fileMore(page,"前往路径…"); await fileOptionDialog(page, "前往路径").getByRole("textbox", { name: "远端路径", exact: true }).fill("/new");
+  await fileOptionDialog(page, "前往路径").getByRole("button", { name: "前往", exact: true }).click(); await directory(page, id, [], false, "/new");
   await metadata(page, id, { type: "operation", requestId: oldList, path: "/home/remote", outcome: "failed", message: "STALE_LIST_MUST_NOT_APPEAR" });
   await expect(dialog(page)).not.toContainText("STALE_LIST_MUST_NOT_APPEAR");
   await fileTransfers(page);
@@ -879,13 +900,48 @@ for (const theme of ["dark", "light"]) test("compact tree and file properties at
   await page.addInitScript(theme => {localStorage.setItem("mono-theme",theme);localStorage.setItem("suterm.sidebar-width.v1","220");},theme);
   await seed(page); const id=await connect(page); await ready(page,id);
   const name="binary with a long readable name.dat";
-  await directory(page,id,[entry(name)]);
+  await directory(page,id,[entry(name), entry("目录", "directory")]);
+  const tree = fileTree(page), sidebar = dialog(page);
+  const geometry = () => Promise.all([
+    sidebar.locator(".sftp-explorer-toolbar").boundingBox(),
+    sidebar.locator("[data-sftp-root]").boundingBox(),
+    tree.boundingBox(),
+  ]);
+  await expect(fileRow(page, "目录")).toBeVisible();
+  await fileRow(page, "目录").hover();
+  expect(await fileRow(page, "目录").getAttribute("title")).toBeNull();
+  expect(await sidebar.locator("[data-sftp-root]").getAttribute("title")).toBeNull();
+  const before = await geometry();
   await fileRow(page,name).click(); await fileAction(page,"属性");
-  const details = dialog(page).getByRole("region",{name:"文件属性"});
+  const details = page.getByRole("dialog", { name: "文件属性", exact: true });
+  await expect(details).toBeFocused();
+  await expect(sidebar.getByRole("dialog", { name: "文件属性" })).toHaveCount(0);
   await expect(details).toContainText(name); await expect(details).toContainText("0644");
   await expect(details).toContainText("2023");
-  expect(await fileTree(page).evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
-  await dialog(page).screenshot({path:".local/sftp-explorer/" + theme + "-920.png"});
+  expect(await geometry()).toEqual(before);
+  expect(await tree.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  await page.screenshot({path:".local/sftp-explorer/" + theme + "-920.png"});
+  await details.getByRole("button", { name: "关闭属性", exact: true }).click();
+  await expect(details).toBeHidden();
+  await expect(tree).toBeFocused();
+  expect(await geometry()).toEqual(before);
+
+  for (const option of ["前往路径", "目录排序", "连接选项"] as const) {
+    const more = sidebar.getByRole("button", { name: "更多文件操作", exact: true });
+    await fileMore(page, option === "前往路径" ? "前往路径…" : option);
+    const options = fileOptionDialog(page, option);
+    await expect(options).toBeFocused();
+    expect(await geometry()).toEqual(before);
+    if (option === "目录排序") {
+      await options.getByRole("combobox", { name: "排序方式", exact: true }).click();
+      await page.getByRole("option", { name: "名称降序", exact: true }).click();
+    } else {
+      await page.keyboard.press("Escape");
+    }
+    await expect(options).toBeHidden();
+    await expect(more).toBeFocused();
+    expect(await geometry()).toEqual(before);
+  }
 });
 test("directory transfer mode is explicit, survives errors and never alters ordinary file commands", async ({ page }) => {
   await seed(page); const id = await connect(page); await ready(page, id); await directory(page, id, [entry("plain.bin"), entry("folder", "directory")]);
@@ -960,8 +1016,15 @@ test("20,000 remote entries keep keyboard navigation and a bounded rendered list
   await fileTree(page).focus(); await fileTree(page).press("End");
   await expect(fileRow(page,"item-19999")).toHaveAttribute("aria-selected","true");
   expect(await fileTree(page).getByRole("treeitem").count()).toBeLessThan(100);
+  const startScroll = await fileTree(page).evaluate(node => node.scrollTop);
   await fileTree(page).press("Shift+F10"); await page.getByRole("menuitem",{name:"属性"}).click();
-  await expect(dialog(page).getByRole("region",{name:"文件属性"})).toContainText("/home/remote/item-19999");
+  const properties = page.getByRole("dialog", { name: "文件属性", exact: true });
+  await expect(properties).toContainText("/home/remote/item-19999");
+  await page.keyboard.press("Escape");
+  await expect(properties).toBeHidden();
+  await expect(fileTree(page)).toBeFocused();
+  await expect(fileRow(page,"item-19999")).toHaveAttribute("aria-selected","true");
+  expect(await fileTree(page).evaluate(node => node.scrollTop)).toBe(startScroll);
 });
 
 for (const theme of ["dark","light"]) test("file explorer keeps a single column at desktop and narrow sizes in " + theme, async ({page}) => {

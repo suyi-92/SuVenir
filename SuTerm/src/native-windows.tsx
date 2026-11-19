@@ -405,7 +405,8 @@ export class NativeWindowsOwner {
       await this.nativeOperation(kind, async () => {
         if (this.disposed || this.records.get(kind) !== record || record.lease !== lease || !record.descriptor.open) return;
         await invoke("native_windows_show", { kind, lease, opening: record.opening, ownerEpoch, title: d.title, ownerKind:this.ownerKind(kind,d),
-          width: d.size === "wide" || kind === "sftp" ? 1200 : 760, height: kind === "sftp" ? 820 : 720 });
+          width: kind === "sftp-properties" ? undefined : d.size === "wide" || kind === "sftp" ? 1200 : 760,
+          height: kind === "sftp-properties" ? undefined : kind === "sftp" ? 820 : 720 });
         this.nativeLeases.set(kind,lease);
       });
       if (this.records.get(kind) !== record || record.lease !== lease || !record.descriptor.open) return;

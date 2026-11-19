@@ -47,6 +47,27 @@ test("stable field capabilities call the latest callback, while keyed targets an
   encoder.reset(); assert.equal(encoder.handlers.size, 0);
 });
 
+test("native host group controls accept text and empty values with scoped selection options", () => {
+  const { Combobox, SelectField } = protocol.nativeViewComponents;
+  const encoder = createViewEncoder();
+  const changes: Array<string | null> = [];
+  const tree = encoder.encodeView({ tree: h(Fragment, null,
+    h(Combobox, { label: "分组", value: "现有组", required: true, allowCustomValue: true, clearable: false, maxLength: 100,
+      options: [{ value: "现有组", label: "现有组" }], onValueChange: (value: string | null) => changes.push(value) }),
+    h(SelectField, { label: "文件主机", value: "host", scrollButtons: false,
+      options: [{ value: "host", label: "文件主机" }], onValueChange: () => {} }),
+  ) }).tree;
+  const [groupId, selectId] = ids(tree);
+  assert.match(JSON.stringify(tree), /"allowCustomValue":true,"clearable":false,"maxLength":100/u);
+  assert.match(JSON.stringify(tree), /"scrollButtons":false/u);
+  encoder.handlers.get(groupId)("自定义分组");
+  encoder.handlers.get(groupId)(null);
+  assert.deepEqual(changes, ["自定义分组", null]);
+  assert.throws(() => encoder.handlers.get(groupId)(12), /不符合/);
+  assert.throws(() => encoder.handlers.get(selectId)(null), /不符合/);
+  assert.throws(() => encoder.encodeView({ tree: h(Button, { allowCustomValue: true } as any) }), /未登记属性/);
+});
+
 test("settings layout keeps local navigation on the client and retires actions owned by the previous host", () => {
   const { SettingsCenter, SettingRow } = protocol.nativeViewComponents;
   const encoder = createViewEncoder();
@@ -431,16 +452,20 @@ await writeFile(join(output, "client.mjs"), ts.transpileModule(clientSource, { c
 const { NativeWindowBridge, NativeWindowSurface } = await import(pathToFileURL(join(output, "client.mjs")).href);
 
 test("all native window surfaces omit a duplicate content-header close control", () => {
-  assert.equal(nativeWindowKinds.length, 29);
+  assert.equal(nativeWindowKinds.length, 30);
   for (const kind of nativeWindowKinds) {
     const markup = renderToStaticMarkup(h(NativeWindowSurface, {
       view: { kind, lease: `surface-${kind}`, title: `${kind} title`, description: "Window description", tree: "Window body", footer: null, modal: true, blocked: false },
       revision: 1, send: async () => undefined, onClose() {},
     }));
     const header = markup.match(/<header\b[^>]*>(.*?)<\/header>/u)?.[1];
-    assert.ok(header, `${kind} keeps its content title`);
+    assert.ok(header, `${kind} keeps its window description`);
     assert.match(header, /Window description/u);
     assert.doesNotMatch(header, /<button\b|关闭窗口/u, `${kind} uses the native title-bar close control`);
+    if (kind === "host" || kind === "sftp-properties") {
+      assert.ok(markup.includes(`aria-label="${kind} title"`));
+      assert.doesNotMatch(header, /<h1\b/u, `${kind} takes its visible title from the system caption`);
+    }
   }
 });
 

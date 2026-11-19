@@ -15,6 +15,14 @@ test("normal entry saves rules separately, waits for ready, hides persistently a
   await seed(page);
   const dialog = page.getByRole("complementary", { name: "端口转发", exact: true });
   const row = dialog.getByRole("region", { name: "数据库 转发规则", exact: true });
+  await expect(row).toContainText("本地转发 (-L)");
+  await expect(row).toContainText("本机 127.0.0.1:15432 → 远端侧 [::1]:5432");
+  await expect(dialog.getByText(/共用 16 个运行名额/u)).toBeHidden();
+  const settings = dialog.getByRole("button", { name: "转发设置与说明" });
+  await settings.press("Enter");
+  await expect(settings).toBeFocused();
+  await expect(dialog.getByText(/共用 16 个运行名额/u)).toBeVisible();
+  await settings.press("Enter");
   await row.getByRole("button", { name: "启动转发", exact: true }).click();
   const request = (await sshCalls(page, "tool_start")).at(-1)!.args.request;
   expect(request.forward).toEqual({ kind: "local", localPort: 15432, target: "::1", targetPort: 5432 });
@@ -29,6 +37,9 @@ test("normal entry saves rules separately, waits for ready, hides persistently a
   await expect(row.getByText("监听中", { exact: true })).toBeVisible();
   await row.getByRole("button", { name: "停止转发", exact: true }).click();
   await expect(row.getByText("已停止", { exact: true })).toBeVisible();
+  await expect(row.getByText(request.jobId, { exact: true })).toBeHidden();
+  await row.getByRole("button", { name: "原作业详情" }).press("Enter");
+  await expect(row.getByText(request.jobId, { exact: true })).toBeVisible();
   await page.reload(); await chooseApplicationAction(page, "端口转发");
   await expect(row.getByText("未启动", { exact: true })).toBeVisible();
   expect(await sshCalls(page, "tool_start")).toHaveLength(0);
@@ -49,8 +60,10 @@ test("external rule deletion leaves the active snapshot and a working stop actio
 });
 test("new rule form persists without connecting and malformed stores stay protected", async ({ page }) => {
   await seed(page);
-  await page.getByRole("button", { name: "新增转发规则" }).click();
+  const addRule = page.getByRole("button", { name: "新增转发规则" });
+  await addRule.click();
   const form = page.getByRole("form", { name: "转发规则表单" });
+  await expect(form.getByRole("textbox", { name: "规则名称", exact: true })).toBeFocused();
   await form.getByRole("textbox", { name: "规则名称", exact: true }).fill("网页");
   await form.getByRole("combobox", { name: "SSH 主机", exact: true }).click();
   await page.getByRole("option", { name: host.name, exact: true }).click();
@@ -58,6 +71,7 @@ test("new rule form persists without connecting and malformed stores stay protec
   await form.getByRole("textbox", { name: "目标端口", exact: true }).fill("8080");
   await form.getByRole("button", { name: "保存转发规则" }).click();
   await expect(page.getByRole("region", { name: "网页 转发规则", exact: true })).toBeVisible();
+  await expect(addRule).toBeFocused();
   expect(await sshCalls(page, "tool_start")).toHaveLength(0);
   await page.evaluate(() => localStorage.setItem("suterm.port-forwards.v1", "future-or-broken"));
   await page.reload(); await chooseApplicationAction(page, "端口转发");

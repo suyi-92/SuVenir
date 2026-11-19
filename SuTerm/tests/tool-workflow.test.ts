@@ -27,9 +27,23 @@ const connection = (overrides: Partial<SftpConnection> = {}): SftpConnection => 
 });
 const summary = (value: SftpConnection) => toolRecords([], [value], [], { host: null } as LinuxMonitorSnapshot)[0];
 
+test("only ready idle file connections are grouped apart from background work", () => {
+  const idle = summary(connection());
+  assert.equal(idle.idleFileConnection, true);
+  assert.equal(idle.active, true);
+  assert.equal(idle.status, "已连接");
+  assert.equal(idle.jobId, "job");
+  assert.deepEqual(idle.transferDetails, []);
+  for (const state of [connection({ ready: false }), connection({ batchStarting: true }),
+    connection({ finalizing: true }), connection({ pauseState: "paused" }), connection({ pollingError: "读取失败" })]) {
+    assert.equal(summary(state).idleFileConnection, false);
+  }
+});
+
 test("background overview counts verification as active work and describes content checking", () => {
   const value = summary(connection({ tasks: [{ id: "task", name: "source.bin", path: "/source.bin", direction: "upload", state: "verifying", bytes: 0, total: 2048, speed: 0, message: "", residual: null, phaseProgress: null }] }));
   assert.equal(value.active, true);
+  assert.equal(value.idleFileConnection, false);
   assert.match(value.summary, /执行中 1/u);
   assert.match(value.summary, /source\.bin：正在校验内容/u);
 });

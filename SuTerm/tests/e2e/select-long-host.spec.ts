@@ -31,3 +31,29 @@ for(const theme of ['light','dark'])for(const width of [920,1280])test(`the fixe
  const request=(await sshCalls(page,'tool_start')).at(-1)!.args.request;expect(request).toMatchObject({sftp:true,sftpTarget:{hostId:host.id,label:name}});
  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('suterm.hosts.v1')!)[0].name)).toBe(name);
 });
+
+test('the overflowing SFTP host list scrolls and selects without arrow buttons', async ({page}) => {
+ const hosts = Array.from({length: 64}, (_, index) => ({
+  id: `scroll-host-${index}`, name: `文件主机 ${String(index).padStart(2, '0')}`, address: `192.0.2.${index + 1}`,
+  port: 22, user: 'tester', group: '测试', note: '',
+ }));
+ await installSshMock(page);
+ await page.addInitScript(value => localStorage.setItem('suterm.hosts.v1', JSON.stringify(value)), hosts);
+ await page.goto('/');
+ await chooseApplicationAction(page, '文件');
+ const trigger = page.getByRole('combobox', {name: '文件主机', exact: true});
+ await trigger.click();
+ const menu = page.getByRole('listbox');
+ const viewport = menu.locator('.ui-select-viewport');
+ await expect(menu.locator('.ui-select-scroll')).toHaveCount(0);
+ expect(await viewport.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
+ await viewport.hover();
+ await page.mouse.wheel(0, 320);
+ await expect.poll(() => viewport.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+ await page.keyboard.press('End');
+ await expect(menu.getByRole('option', {name: '文件主机 63', exact: true})).toBeFocused();
+ await page.keyboard.press('Enter');
+ await expect(trigger).toHaveText('文件主机 63');
+ await expect(trigger).toBeFocused();
+ expect(await sshCalls(page, 'tool_start')).toHaveLength(0);
+});

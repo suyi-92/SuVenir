@@ -1,7 +1,7 @@
 import { NativeDownload } from "./native-view-protocol";
 import { ToolSidebar } from "./ToolSidebar";
-import { useEffect,useRef, useState, useSyncExternalStore, type FormEvent } from "react";
-import { Badge, Button, Checkbox, Notice, SelectField, TextField } from "@mono-ui/core";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { ActionButton, Badge, Button, Checkbox, Collapsible, Notice, SelectField, TextField } from "@mono-ui/core";
 import { hostPickerOptions, type Host } from "./hosts";
 import { isDesktop } from "./ssh";
 import { forwardActive, forwardRoute, isForwardRule, PortForwardManager, type ForwardRule } from "./port-forwarding";
@@ -14,6 +14,7 @@ import type {ToolRequest} from './tool-workflow';
 interface Draft { id: string; name: string; hostId: string; kind: ForwardKind; localPort: string; target: string; targetPort: string; autoStart: boolean; autoReconnect: boolean }
 const blank = (): Draft => ({ id: crypto.randomUUID(), name: "", hostId: "", kind: "local", localPort: "", target: "127.0.0.1", targetPort: "", autoStart: false, autoReconnect: false });
 const states = { starting: "启动中", running: "监听中", cancelling: "正在停止", finished: "已停止" };
+const forwardTypes = { local: "本地转发 (-L)", remote: "远端转发 (-R)", dynamic: "动态代理 (-D)" };
 
 export function PortForwarding({ open, onOpenChange, hosts, manager, hostMessage, onScan,request,blocked=false,onPresented=()=>{} }: {
   open: boolean; onOpenChange: (open: boolean) => void; hosts: readonly Host[]; manager: PortForwardManager;
@@ -29,7 +30,17 @@ export function PortForwarding({ open, onOpenChange, hosts, manager, hostMessage
   const [saving, setSaving] = useState(false);
   const [changed, setChanged] = useState(false);
   const [hostScope,setHostScope]=useState(''),[focusedRule,setFocusedRule]=useState('');
+  const [expandedJobId, setExpandedJobId] = useState("");
   const ruleSections=useRef(new Map<string,HTMLElement>());
+  const addRuleButton = useRef<HTMLButtonElement>(null);
+  const editTrigger = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    if (draft || !editTrigger.current) return;
+    const trigger = editTrigger.current;
+    editTrigger.current = null;
+    if (!open || blocked || document.activeElement !== document.body) return;
+    (trigger.isConnected && !trigger.disabled ? trigger : addRuleButton.current)?.focus();
+  }, [draft, open, blocked]);
   useEffect(()=>{if(open&&focusedRule&&request?.ruleId===focusedRule)ruleSections.current.get(focusedRule)?.scrollIntoView({block:'nearest'});},[open,focusedRule,request?.serial]);
   const dialogRef=useToolPresentation(open,request,blocked,value=>{
     if(!value.hostId&&!value.ruleId&&!value.jobId)return;
@@ -39,6 +50,7 @@ export function PortForwarding({ open, onOpenChange, hosts, manager, hostMessage
       setHostScope(value.hostId);
     }
     setFocusedRule(value.ruleId??'');
+    if (value.jobId) setExpandedJobId(value.jobId);
     if(draft)setError('未保存的规则草稿已保留；请先保存或取消，再新增或编辑其他规则。');
   },onPresented,value=>value.jobId&&!manager.getSnapshot().some(attempt=>attempt.jobId===value.jobId&&attempt.rule.id===value.ruleId)?'此转发记录已释放或已被重试替换，请重新查看后台记录。':value.hostId&&!hosts.some(host=>host.id===value.hostId)&&!manager.getSnapshot().some(attempt=>attempt.host.id===value.hostId)?'此主机已失效，请重新选择主机。':undefined);
   useEffect(() => {
@@ -54,9 +66,14 @@ export function PortForwarding({ open, onOpenChange, hosts, manager, hostMessage
   const activeCount = attempts.filter(forwardActive).length;
   const rules = [...storage.rules, ...attempts.filter(attempt => forwardActive(attempt)
     && !storage.rules.some(rule => rule.id === attempt.rule.id)).map(attempt => attempt.rule)];
-  function edit(rule?: ForwardRule) {
-    setError(""); setChanged(false); setSourceRaw(storage.raw);
+  const scopedRules = rules.filter(rule => !hostScope || rule.hostId === hostScope || attempts.some(attempt => attempt.rule.id === rule.id && attempt.host.id === hostScope));
+  const canSave = storage.status === "ready";
+  const needsRescan = scopedRules.some(rule => !forwardActive(attempts.find(attempt => attempt.rule.id === rule.id)) && hostMessage(rule.hostId));
+  const canStopAll = attempts.some(attempt => attempt.retryAt || forwardActive(attempt) && attempt.job?.status !== "cancelling");
+  function edit(trigger: HTMLButtonElement, rule?: ForwardRule) {
     if(draft){setError('请先保存或取消当前草稿。');return;}
+    editTrigger.current = trigger;
+    setError(""); setChanged(false); setSourceRaw(storage.raw);
     setDraft(rule ? { ...rule, localPort: String(rule.localPort), targetPort: String(rule.targetPort) } : {...blank(),hostId:hostScope});
   }
   async function commit(rules: ForwardRule[], raw: string | null) {
@@ -88,41 +105,39 @@ export function PortForwarding({ open, onOpenChange, hosts, manager, hostMessage
     } catch (error) { setError(String(error)); }
   }
   function reload() { setStorage(readForwardStorage()); setDraft(null); setChanged(false); setError(""); }
-  function exportOriginal() {
-    if (storage.raw === null) return;
-    const url = URL.createObjectURL(new Blob([storage.raw], { type: "application/json;charset=utf-8" }));
-    const anchor = document.createElement("a"); anchor.href = url; anchor.download = "suterm-port-forwards-original.json"; anchor.click(); URL.revokeObjectURL(url);
-  }
-  return <ToolSidebar panelId="forward-panel" ref={dialogRef} open={open} blocked={blocked} onOpenChange={onOpenChange} title="端口转发"
-    footer={<Button variant="secondary" onClick={() => manager.stopAll()} disabled={!activeCount && !attempts.some(attempt => attempt.retryAt)}>全部停止转发</Button>}>
+  const reloadRules = <ActionButton action="refresh" label="重新读取规则" size="sm" disabled={saving} onClick={reload} />;
+  const rescan = <Button size="sm" variant="secondary" onClick={onScan}>重新检测 SSH</Button>;
+  const exportRules = storage.raw !== null && <NativeDownload label="导出规则存档原文" fileName="suterm-port-forwards-original.json" text={storage.raw} />;
+  return <ToolSidebar panelId="forward-panel" ref={dialogRef} open={open} blocked={blocked} onOpenChange={onOpenChange} title="端口转发">
     <div className="port-forwarding" data-port-forwarding>
-      <div className="forward-toolbar"><p role="status">{activeCount} 项活动转发 · 共用 16 项工具配额</p><div>
-        <Button size="sm" variant="ghost" onClick={onScan}>重新检测 SSH</Button>
-        <Button size="sm" variant="secondary" disabled={saving} onClick={reload}>重新读取规则</Button>
-        <Button size="sm" disabled={storage.status !== "ready" || saving} onClick={() => edit()}>新增转发规则</Button>
-      </div></div>
-      {!isDesktop() && <Notice tone="warning">浏览器可保存规则；请使用 Windows 桌面应用启动转发。</Notice>}
-      {hostScope&&<p className="ssh-hint">当前主机：{hosts.find(host=>host.id===hostScope)?.name??attempts.find(attempt=>attempt.host.id===hostScope)?.host.name??'已移除主机'} <Button size="sm" variant="ghost" onClick={()=>{setHostScope('');setFocusedRule('');}}>查看全部主机规则</Button></p>}
-      {storage.message && <Notice tone="warning">{storage.message}{storage.raw !== null && <NativeDownload label="导出规则存档原文" fileName="suterm-port-forwards-original.json" text={storage.raw} />}</Notice>}
-      {changed && <Notice tone="warning">规则已在其他窗口改变，当前草稿已保留。重新读取会放弃当前草稿。</Notice>}
+      <div className="forward-toolbar">
+        <ActionButton ref={addRuleButton} action="create" label="新增转发规则" size="sm" disabled={!canSave || saving || !!draft} onClick={event => edit(event.currentTarget)} />
+        {attempts.length > 0 && <Button size="sm" onClick={() => manager.stopAll()} disabled={!canStopAll}>全部停止转发</Button>}
+      </div>
+      {!isDesktop() && <Notice tone="warning">可在浏览器保存规则。启动转发需要 Windows 桌面应用。</Notice>}
+      {hostScope && <div className="forward-scope"><p>当前主机 · {hosts.find(host => host.id === hostScope)?.name ?? attempts.find(attempt => attempt.host.id === hostScope)?.host.name ?? "已移除主机"}</p>
+        <Button size="sm" variant="ghost" onClick={() => { setHostScope(""); setFocusedRule(""); }}>查看全部主机规则</Button></div>}
+      {!canSave && <><Notice tone="warning">{storage.message}</Notice><div className="forward-toolbar">{reloadRules}{exportRules}</div></>}
+      {changed && <><Notice tone="warning">规则已在其他窗口改变，当前草稿已保留。重新读取会放弃当前草稿。</Notice>{reloadRules}</>}
       {error && <Notice tone="danger">{error}</Notice>}
       {draft && <form className="forward-form" aria-label="转发规则表单" onSubmit={save}>
         <TextField label="规则名称" value={draft.name} maxLength={256} onChange={event => setDraft({ ...draft, name: event.target.value })} autoFocus />
         <SelectField label="SSH 主机" value={draft.hostId} onValueChange={hostId => setDraft({ ...draft, hostId })}
           options={[{ value: "", label: "选择已有主机", disabled: true }, ...hostOptions,
             ...draft.hostId && !hosts.some(host => host.id === draft.hostId) ? [{ value: draft.hostId, label: "原主机待核实 / 已移除", disabled: true }] : []]} />
-        <SelectField label="转发类型" value={draft.kind} onValueChange={kind => setDraft({ ...draft, kind: kind as ForwardKind })} options={[{value:"local",label:"本地 -L"},{value:"remote",label:"远端 -R"},{value:"dynamic",label:"SOCKS -D"}]} />
+        <SelectField label="转发类型" value={draft.kind} onValueChange={kind => setDraft({ ...draft, kind: kind as ForwardKind })} options={Object.entries(forwardTypes).map(([value, label]) => ({ value, label }))} />
         <TextField label={draft.kind === "remote" ? "远端监听端口（0 为服务端分配）" : "本地端口"} value={draft.localPort} inputMode="numeric" onChange={event => setDraft({ ...draft, localPort: event.target.value })} />
         {draft.kind !== "dynamic" && <><TextField label="目标地址" value={draft.target} maxLength={253} onChange={event => setDraft({ ...draft, target: event.target.value })} />
         <TextField label="目标端口" value={draft.targetPort} inputMode="numeric" onChange={event => setDraft({ ...draft, targetPort: event.target.value })} /></>}
-        <Checkbox label="启动 SuTerm 时自动启动此规则" checked={draft.autoStart} onCheckedChange={value => setDraft({ ...draft, autoStart: value === true })} />
-        <Checkbox label="意外断线后自动重连" checked={draft.autoReconnect} onCheckedChange={value => setDraft({ ...draft, autoReconnect: value === true })} />
-        <p className="ssh-hint">{draft.kind === "remote" ? "请求远端 127.0.0.1 监听，服务端 GatewayPorts 策略可能改变暴露范围。目标由本机侧解析和连接。就绪须等待服务端接受，分配端口随后显示。" : draft.kind === "dynamic" ? "固定监听本机 127.0.0.1，支持 SOCKS4/5 TCP CONNECT。域名交给代理时由远端解析，客户端自行解析时使用客户端 DNS。" : "固定监听本机 127.0.0.1。目标地址由 SSH 服务端解析和连接；IPv6 无需方括号。"}</p>
-        <div className="forward-form-actions"><Button type="submit" disabled={saving || changed}>保存转发规则</Button><Button variant="secondary" type="button" disabled={saving} onClick={() => { setDraft(null); setError(""); }}>取消编辑</Button></div>
+        <p className="forward-note">{draft.kind === "remote" ? "请求远端 127.0.0.1 监听。服务端的 GatewayPorts 策略可能改变暴露范围，目标由本机连接。" : draft.kind === "dynamic" ? "本机 127.0.0.1 提供 SOCKS4/5 代理，域名由客户端或远端解析。" : "本机 127.0.0.1 接收入站连接，由 SSH 服务端连接目标。IPv6 地址无需方括号。"}</p>
+        <div className="forward-options"><Checkbox label="启动 SuTerm 时自动启动此规则" checked={draft.autoStart} onCheckedChange={value => setDraft({ ...draft, autoStart: value === true })} />
+          <Checkbox label="意外断线后自动重连" checked={draft.autoReconnect} onCheckedChange={value => setDraft({ ...draft, autoReconnect: value === true })} /></div>
+        <div className="forward-form-actions"><ActionButton action="save" label="保存转发规则" type="submit" disabled={changed} loading={saving} /><ActionButton action="cancel" label="取消编辑" disabled={saving} onClick={() => { setDraft(null); setChanged(false); setError(""); setStorage(readForwardStorage()); }} /></div>
       </form>}
-      <div className="forward-list ui-scroll-area" role="region" aria-label="转发规则列表" tabIndex={0}>
-        {rules.length === 0 && <p className="ssh-hint">尚无转发规则。新增并保存后，手动启动。</p>}
-        {rules.filter(rule=>!hostScope||rule.hostId===hostScope||attempts.some(attempt=>attempt.rule.id===rule.id&&attempt.host.id===hostScope)).map(rule => {
+      {needsRescan && <div className="forward-rescan">{rescan}</div>}
+      <div className="forward-list" role="region" aria-label="转发规则列表">
+        {canSave && scopedRules.length === 0 && <p className="forward-note">{hostScope ? "此主机尚无转发规则。" : "尚无转发规则。"}</p>}
+        {scopedRules.map(rule => {
           const attempt = attempts.find(attempt => attempt.rule.id === rule.id);
           const active = forwardActive(attempt);
           const shown = active ? attempt!.rule : rule;
@@ -134,35 +149,51 @@ export function PortForwarding({ open, onOpenChange, hosts, manager, hostMessage
           const currentAttempt=!!attempt&&(['id','name','hostId','kind','localPort','target','targetPort','autoStart','autoReconnect'] as const).every(key=>rule[key]===attempt.rule[key])&&!!currentHost&&(['name','address','port','user','sshAlias','auth','keyPath'] as const).every(key=>(currentHost[key]??'')===(attempt.host[key]??''));
           const failed = !!attempt?.error || job?.result?.reason === "failed" || job?.result?.reason === "timedOut";
           const status = attempt?.retryAt ? "等待自动重连" : !active&&attempt&&!currentAttempt?'未启动':failed ? "连接结束" : job ? states[job.status] : active ? "启动中" : "未启动";
-          return <section key={JSON.stringify([rule,host])} data-native-located={focusedRule === rule.id || undefined} data-native-location-token={focusedRule === rule.id ? request?.serial : undefined} ref={node=>{if(node)ruleSections.current.set(rule.id,node);else ruleSections.current.delete(rule.id);}} className="forward-rule" aria-label={`${shown.name} 转发规则`} data-forward-rule={rule.id} data-located={focusedRule===rule.id||undefined}>
-            {focusedRule===rule.id&&<p role="status">已定位此转发规则</p>}
-            <div className="forward-rule-heading"><strong>{shown.name}</strong><Badge>{status}</Badge></div>
-            <div className="forward-route"><span>{host?.name ?? "主机待核实 / 已移除"}</span><span className="forward-endpoint">{forwardRoute(shown, active ? job?.forwardReady?.listenPort : undefined)}</span></div>
+          const tone = status === "监听中" ? "positive" : status === "连接结束" ? "danger" : status === "启动中" || status === "等待自动重连" ? "accent" : "neutral";
+          const resultMessage = attempt?.error || job?.error || job?.result?.message;
+          const detailsOpen = !!attempt && expandedJobId === attempt.jobId;
+          return <section key={rule.id} data-native-located={focusedRule === rule.id || undefined} data-native-location-token={focusedRule === rule.id ? request?.serial : undefined} ref={node=>{if(node)ruleSections.current.set(rule.id,node);else ruleSections.current.delete(rule.id);}} className="forward-rule" aria-label={`${shown.name} 转发规则`} data-forward-rule={rule.id} data-located={focusedRule===rule.id||undefined}>
+            <div className="forward-rule-heading"><h2>{shown.name}</h2><Badge tone={tone}>{status}</Badge></div>
+            <div className="forward-route"><p className="forward-note">{forwardTypes[shown.kind]} · {host?.name ?? "主机待核实 / 已移除"}</p>
+              <p className="forward-endpoint">{forwardRoute(shown, active ? job?.forwardReady?.listenPort : undefined)}</p></div>
             {active && !currentAttempt && <Notice tone="warning">当前转发使用启动时的主机与规则参数。存档配置已改变，请停止后按最新配置启动。{attempt?.reconnectEnabled ? "自动重连继续绑定原目标。" : "此作业的自动重连已关闭。"}</Notice>}
-            {(shown.autoStart || shown.autoReconnect) && <p className="ssh-hint">{[shown.autoStart && "启动时自动运行", shown.autoReconnect && "断线自动重连"].filter(Boolean).join(" · ")}</p>}
-            {attempt?.retryAt && <p role="status">第 {attempt.retryCount} 次重试计划于 {new Date(attempt.retryAt).toLocaleTimeString()}。停止可取消此重试。</p>}
-            {removed && <p className="ssh-hint">规则已从存档移除；本次连接继续使用启动快照，可在此停止。</p>}
-            {!active && missing && <p className="ssh-hint">{missing}</p>}
-            {attempt&&!active&&<section className="forward-result" aria-label={`${attempt.rule.name} 原转发作业`}>
-              <strong>原转发作业 · {attempt.rule.name}</strong>
-              <p>{attempt.host.name} · {attempt.host.user}@{attempt.host.address}:{attempt.host.port}</p>
-              <p>{forwardRoute(attempt.rule, job?.forwardReady?.listenPort)}</p>
-              <p>作业标识：{attempt.jobId}</p>
-              {!currentAttempt&&<p>上方为当前规则配置，尚未启动；此处结果仅属于原作业快照。</p>}
-              {(attempt.error||job?.error||job?.result)&&<p role="status">{attempt.error||job?.error||`${job?.result?.message} · 客户端退出码 ${job?.result?.exitCode??'未知'}`}</p>}
-            </section>}
-            {active&&(attempt?.error||job?.error||job?.result)&&<p className="forward-result" role="status">{attempt?.error||job?.error||job?.result?.message}</p>}
-            {job?.output.length ? <details><summary>原作业连接诊断{job.truncated ? "（较早输出已截断）" : ""}</summary><pre className="forward-diagnostic ui-scroll-area" role="region" tabIndex={0} aria-label={`${attempt?.rule.name??shown.name} 连接诊断`}>{job.output.map(item => item.text).join("")}</pre></details> : null}
+            {attempt?.retryAt && <p className="forward-note" role="status">第 {attempt.retryCount} 次重试预计于 {new Date(attempt.retryAt).toLocaleTimeString()}。</p>}
+            {removed && <p className="forward-note">规则已从存档移除。本次连接仍可在此停止。</p>}
+            {!active && missing && <p className="forward-note">{missing}</p>}
+            {resultMessage && !detailsOpen && (failed || active) && <p className="forward-result" role="status">{resultMessage}</p>}
             <div className="forward-rule-actions">{active || attempt?.retryAt
               ? <Button size="sm" variant="secondary" disabled={job?.status === "cancelling"} onClick={() => manager.stop(rule.id)}>停止转发</Button>
-              : <Button size="sm" disabled={!isDesktop() || !!missing} onClick={() => start(rule)}>{attempt&&currentAttempt ? "重试转发" : "启动转发"}</Button>}
-              <Button size="sm" variant="ghost" disabled={active || saving || storage.status !== "ready"} onClick={() => edit(rule)}>编辑规则</Button>
-              <Button size="sm" variant="ghost" disabled={active || saving || storage.status !== "ready"} onClick={() => commit(storage.rules.filter(item => item.id !== rule.id), storage.raw)}>删除规则</Button>
+              : <Button size="sm" disabled={!isDesktop() || !!missing || draft?.id === rule.id} onClick={() => start(rule)}>{attempt&&currentAttempt ? "重试转发" : "启动转发"}</Button>}
+              <Button size="sm" variant="ghost" disabled={active || saving || !canSave || !!draft} onClick={event => edit(event.currentTarget, rule)}>编辑规则</Button>
+              <Button size="sm" variant="ghost" disabled={active || saving || !canSave || !!draft} onClick={() => commit(storage.rules.filter(item => item.id !== rule.id), storage.raw)}>删除规则</Button>
             </div>
+            {attempt ? <Collapsible title={active ? "连接诊断" : "原作业详情"} open={detailsOpen}
+              onOpenChange={open => setExpandedJobId(open ? attempt.jobId : "")}>
+              <section className="forward-result" aria-label={`${attempt.rule.name} ${active ? "当前转发作业" : "原转发作业"}`}>
+                {!active && <><strong>{attempt.rule.name}</strong><p>{attempt.host.name} · {attempt.host.user}@{attempt.host.address}:{attempt.host.port}</p>
+                  <p>{forwardRoute(attempt.rule, job?.forwardReady?.listenPort)}</p>
+                  {!currentAttempt && <p>此结果属于存档更改前的转发作业。</p>}</>}
+                <p>作业标识 <code>{attempt.jobId}</code></p>
+                {resultMessage && <p role="status">{resultMessage}{job?.result && ` · 客户端退出码 ${job.result.exitCode ?? "未知"}`}</p>}
+                {job?.truncated && <p>较早的连接诊断输出已截断。</p>}
+                {!!job?.output.length && <pre className="forward-diagnostic ui-scroll-area" role="region" tabIndex={0} aria-label={`${attempt.rule.name} 连接诊断`}>{job.output.map(item => item.text).join("")}</pre>}
+                {(shown.autoStart || shown.autoReconnect) && <p>{[shown.autoStart && "启动时自动运行", shown.autoReconnect && "断线自动重连"].filter(Boolean).join(" · ")}</p>}
+              </section>
+            </Collapsible> : (shown.autoStart || shown.autoReconnect) && <Collapsible title="启动与重连">
+              <p className="forward-note">{[shown.autoStart && "启动时自动运行", shown.autoReconnect && "断线自动重连"].filter(Boolean).join(" · ")}</p>
+            </Collapsible>}
           </section>;
         })}
       </div>
-      <p className="ssh-hint">“监听中”表示监听已就绪，远端转发已收到服务端接受确认，目标服务以实际访问为准。启动等待含认证排队，最多 60 秒。自动重连按 1–60 秒退避并等待旧作业清理，手动停止和认证取消会取消重试。刷新页面或退出应用会停止本次转发。</p>
+      <Collapsible title="转发设置与说明">
+        <div className="forward-settings">
+          <div className="forward-toolbar">{canSave && !draft && reloadRules}{!needsRescan && rescan}{canSave && storage.message && exportRules}</div>
+          {canSave && storage.message && <p className="forward-note">{storage.message}</p>}
+          <p>当前活动转发 {activeCount} 项。后台工具共用 16 个运行名额。</p>
+          <p>“监听中”表示监听已就绪。远端转发已收到服务端确认，目标服务可达性以实际访问为准。启动与认证等待总计最多 60 秒。</p>
+          <p>自动重连按 1–60 秒退避，等待旧作业清理。手动停止或取消认证会取消重试。刷新或退出 SuTerm 会停止转发。</p>
+        </div>
+      </Collapsible>
     </div>
   </ToolSidebar>;
 }

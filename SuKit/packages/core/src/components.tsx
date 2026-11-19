@@ -75,7 +75,7 @@ export function TextArea({label,description,error,hideLabel,id,required,'aria-de
  const bind=useCallback((node:HTMLTextAreaElement|null)=>{scrollRef(node);syncAutofocus(node,props.autoFocus);},[scrollRef,props.autoFocus]);
  return <Field {...{label,description,error,hideLabel,id,required}} aria-describedby={describedBy}>{attributes=><textarea {...props} {...attributes} aria-invalid={attributes['aria-invalid']??props['aria-invalid']} required={required} ref={bind} className="ui-input ui-textarea"/>}</Field>;
 }
-export type SelectFieldProps=FieldProps&{value:string;onValueChange:(value:string)=>void;options:ReadonlyArray<{value:string;label:string;disabled?:boolean}>;disabled?:boolean;placeholder?:string;name?:string;autoFocus?:boolean;form?:string};
+export type SelectFieldProps=FieldProps&{value:string;onValueChange:(value:string)=>void;options:ReadonlyArray<{value:string;label:string;disabled?:boolean}>;disabled?:boolean;placeholder?:string;name?:string;autoFocus?:boolean;form?:string;scrollButtons?:boolean};
 // React scope survives Popover portals; a non-modal panel is not a boundary for
 // the Select's existing outside-click behavior. Only the enclosing modal is.
 const selectPointerScopes=new WeakMap<HTMLElement,number>();
@@ -96,7 +96,7 @@ function getSelectPointerScopes(trigger:HTMLButtonElement|null,dialog:HTMLDivEle
  for(let panel=trigger?.closest<HTMLElement>('[data-ui-popover-content]');panel;panel=panel.parentElement?.closest<HTMLElement>('[data-ui-popover-content]'))scopes.add(panel);
  return scopes;
 }
-export function SelectField({label,description,error,hideLabel,id,required,value,onValueChange,options,placeholder='请选择…',disabled,name,form,autoFocus,'aria-describedby':describedBy}:SelectFieldProps) {
+export function SelectField({label,description,error,hideLabel,id,required,value,onValueChange,options,placeholder='请选择…',disabled,name,form,autoFocus,scrollButtons=true,'aria-describedby':describedBy}:SelectFieldProps) {
  const viewportScroll=useScrollArea<HTMLDivElement>();
  const dialogScope=useContext(ModalScopeContext);
  // Radix restores focus after selection; browsers can carry :focus-visible from
@@ -196,14 +196,14 @@ export function SelectField({label,description,error,hideLabel,id,required,value
     onPointerDownCapture={()=>setPointerFocus(true)} onPointerUpCapture={()=>setPointerFocus(true)} onKeyDownCapture={()=>setPointerFocus(false)}
     onPointerDownOutside={()=>{dismissedByPointer.current=true;}}
     onCloseAutoFocus={event=>{if(!isActive())event.preventDefault();else if(dismissedByPointer.current){event.preventDefault();trigger.current?.blur();}}}>
-    <SelectPrimitive.ScrollUpButton className="ui-select-scroll" aria-label="向上滚动"><Icon name="chevron" size={14}/></SelectPrimitive.ScrollUpButton>
+    {scrollButtons&&<SelectPrimitive.ScrollUpButton className="ui-select-scroll" aria-label="向上滚动"><Icon name="chevron" size={14}/></SelectPrimitive.ScrollUpButton>}
     <SelectPrimitive.Viewport ref={viewportScroll} className="ui-select-viewport">
      {options.map(option=><SelectPrimitive.Item key={option.value} value={JSON.stringify(option.value)} disabled={option.disabled} className="ui-select-item">
       <SelectPrimitive.ItemIndicator className="ui-select-indicator"><Icon name="check" size={16}/></SelectPrimitive.ItemIndicator>
       <SelectPrimitive.ItemText><span className="ui-select-item-text">{option.label}</span></SelectPrimitive.ItemText>
      </SelectPrimitive.Item>)}
     </SelectPrimitive.Viewport>
-    <SelectPrimitive.ScrollDownButton className="ui-select-scroll" aria-label="向下滚动"><Icon name="chevron" size={14}/></SelectPrimitive.ScrollDownButton>
+    {scrollButtons&&<SelectPrimitive.ScrollDownButton className="ui-select-scroll" aria-label="向下滚动"><Icon name="chevron" size={14}/></SelectPrimitive.ScrollDownButton>}
    </SelectPrimitive.Content></SelectPrimitive.Portal>
   </SelectPrimitive.Root>
  </>}</Field>;

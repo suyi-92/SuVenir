@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { chooseApplicationAction, chooseTerminalAction, installSshMock, openTasks, outputSsh, setConnectionPanelOpen, sshCalls } from "./ssh-fixture";
+import { fileOptionDialog } from "./sftp-explorer-fixture";
 
 test("a host row menu accepts pointer clicks beside a wide tool at minimum size", async ({ page }) => {
   await page.setViewportSize({ width: 920, height: 620 });
@@ -164,7 +165,7 @@ test("a new workbench run keeps a saved forwarding policy and resets the SFTP co
   await page.reload();
 
   const files = page.getByRole("complementary", { name: "文件", exact: true });
-  const reconnectFile = files.getByRole("checkbox", { name: `${host.name} · SFTP断线后自动重连（仅本次运行）`, exact: true });
+  const reconnectFile = fileOptionDialog(page, "连接选项").getByRole("checkbox", { name: `${host.name} · SFTP断线后自动重连（仅本次运行）`, exact: true });
   await setConnectionPanelOpen(page,true);
   await page.getByRole("article",{name:host.name}).getByRole("button").click();
   await chooseApplicationAction(page,"文件");
@@ -228,7 +229,7 @@ test("split panes and two background SFTP jobs retain their targets across match
 
   const files = page.getByRole("complementary", { name: "文件", exact: true });
   const target = files.getByRole("combobox", { name: "文件主机", exact: true });
-  const reconnect = files.getByRole("checkbox", { name: /SFTP断线后自动重连/ });
+  const reconnect = fileOptionDialog(page, "连接选项").getByRole("checkbox", { name: /SFTP断线后自动重连/ });
   for (const [index, host] of hosts.entries()) {
     const pane = panes.filter({ hasText: `HOST-${host.address}` });
     await pane.locator("textarea.xterm-helper-textarea").focus();
@@ -335,7 +336,7 @@ for (const scale of [1, 1.5]) {
       await expect(top.getByRole("button",{name:/命令片段|上下分屏|左右分屏|更多终端操作/})).toHaveCount(0);
       await page.screenshot({path:testInfo.outputPath("terminal-tabs.png")});
       await firstTab.press("Shift+F10");
-      await expect(page.getByRole("menuitem")).toHaveText(["另开会话","左右分屏","上下分屏","重连","终端命令","关闭标签"]);
+      await expect(page.getByRole("menuitem")).toHaveText(["另开会话","左右分屏","上下分屏","在右侧打开本地 PowerShell","重连","终端命令","关闭标签"]);
       await page.getByRole("menuitem",{name:"终端命令"}).press("Enter");
       const search=page.getByRole("combobox",{name:"搜索终端命令"});
       await expect(search).toBeFocused();

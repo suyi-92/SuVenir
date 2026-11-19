@@ -15,6 +15,7 @@ import {
   Badge,
   Checkbox,
   Button,
+  Combobox,
   DropdownMenu,
   IconButton,
   Notice,
@@ -35,7 +36,7 @@ import {
 } from "lucide-react";
 import { TerminalPane } from "./TerminalPane";
 import { TerminalSearch } from "./TerminalTools";
-import { useShellCommandsView } from "./ShellCommands";
+import { QuickCommandsMenu, useShellCommandsView, type QuickCommandTarget } from "./ShellCommands";
 import { TerminalWorkflow } from "./terminal-workflow";
 import { useTerminalWorkflowView, type WorkflowPage } from "./TerminalWorkflow";
 import { TerminalActionMenu } from "./TerminalActionMenu";
@@ -43,7 +44,7 @@ import { TerminalRecordingManager } from "./terminal-recording";
 import { SettingsCenter } from "./SettingsCenter";
 import { useHostDefaultEncoding } from "./HostDefaultEncoding";
 import { useRecordingPolicyView, useTerminalRecordingView } from "./TerminalRecordings";
-import { commandApplies, prepareCommand, CommandRepositoryStore } from "./command-storage";
+import { commandApplies, prepareCommand, CommandRepositoryStore, type SavedCommand } from "./command-storage";
 import { parseShellCapabilities, powerShellCapabilityProbe, shellCapabilityProbe, type ShellCapability } from "./shell-integration";
 import { applyShellInstallation } from "./shell-installation";
 import { loadShellIntegrationScript } from "./shell-scripts";
@@ -319,6 +320,9 @@ function Workbench() {
   const connectionsOpen = sidebar === "hosts";
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
   const [commandsOpen, setCommandsOpen] = useState(false);
+  const [quickCommandDraft, setQuickCommandDraft] = useState<(QuickCommandTarget & { commandId: string; intent: string }) | null>(null);
+  const quickFill = commandsOpen ? quickCommandDraft : null;
+  useEffect(() => { if (!commandsOpen) setQuickCommandDraft(null); }, [commandsOpen]);
   const [terminalMenuOpen, setTerminalMenuOpen] = useState(false);
   const commandSource = useRef<HTMLElement | null>(null);
   function openTerminalCommands() {
@@ -492,6 +496,52 @@ function Workbench() {
     ? layoutWorkspaceNode(activeTab.root, stageSize.width, stageSize.height) : null;
   const activePaneLayout = layout?.panes.find(item => item.pane.sessionId === activeId);
   const active = sessions.find((session) => session.id === activeId) ?? null;
+  const activeRuntime = active && sessionManager.get(active.id);
+  const quickCommandTarget: QuickCommandTarget | null = active?.status === "connected" && active.source !== "local-powershell" && activeRuntime
+    ? { sessionId: active.id, attempt: active.attempt, paneId: activeRuntime.getActivePaneId(), hostId: active.host.id, group: active.host.group }
+    : null;
+  function getQuickCommandRuntime(target: QuickCommandTarget) {
+    const runtime = sessionManager.get(target.sessionId);
+    const snapshot = runtime?.getSnapshot();
+    return target.sessionId === activeId && runtime && snapshot?.status === "connected" && snapshot.source !== "local-powershell"
+      && snapshot.attempt === target.attempt && runtime.getActivePaneId() === target.paneId ? runtime : null;
+  }
+  function sendQuickCommand(command: SavedCommand, target: QuickCommandTarget, values: Record<string, string> = {}) {
+    const runtime = getQuickCommandRuntime(target);
+    if (!runtime || modalToolBlocked || nativeWindows.isBlocked("shell-commands")) throw new Error("当前 SSH 分屏已变化，请重新选择指令。");
+    const saved = commandRepository.getSnapshot();
+    const current = saved.commands.find(item => item.id === command.id);
+    const host = runtime.getSnapshot().host;
+    if (saved.status !== "ready" || current !== command || !current.pinned || !commandApplies(current, { hostId: host.id, group: host.group })) {
+      throw new Error("此指令或适用范围已变化，请重新选择。");
+    }
+    runtime.sendPrepared(prepareCommand(current, values, runtime.getPaneShellKind(target.paneId) ?? "bash"), false, target.paneId);
+  }
+  function selectQuickCommand(command: SavedCommand, target: QuickCommandTarget) {
+    if (!getQuickCommandRuntime(target) || modalToolBlocked || nativeWindows.isBlocked("shell-commands")) {
+      toast("当前 SSH 分屏已变化，请重新选择指令。");
+      return false;
+    }
+    if (command.parameters.length || /[\t\r\n]/u.test(command.template)) {
+      setQuickCommandDraft({ ...target, commandId: command.id, intent: crypto.randomUUID() });
+      setCommandsOpen(true);
+      return false;
+    }
+    try {
+      sendQuickCommand(command, target);
+      return true;
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error));
+      return false;
+    }
+  }
+  function focusQuickCommandTarget(target: QuickCommandTarget) {
+    if (getQuickCommandRuntime(target) && !modalToolBlocked && !nativeWindows.isBlocked("shell-commands")) focusSession(target.sessionId);
+  }
+  function openCommandLibrary() {
+    setQuickCommandDraft(null);
+    setCommandsOpen(true);
+  }
   useEffect(() => {
     if (splitHostSource && (splitHostSource !== activeId || sidebar !== "hosts")) setSplitHostSource(null);
   }, [activeId, splitHostSource, sidebar]);
@@ -533,8 +583,13 @@ function Workbench() {
       return prepareCommand(command, parameters, runtime.getPaneShellKind(paneId) ?? "bash");
     });
   }, [terminalWorkflow, commandRepository]);
+  const quickRuntime = quickFill && getQuickCommandRuntime(quickFill);
   const shellCommandsView = useShellCommandsView({
-    target: active ? { hostId: active.host.id, group: active.host.group, connectionId: active.host.id,
+    quickFill: quickFill ?? undefined,
+    target: quickFill ? { hostId: quickFill.hostId, group: quickFill.group, connectionId: quickFill.hostId,
+      channelId: quickFill.sessionId, attempt: String(quickFill.attempt), connected: !!quickRuntime,
+      shell: quickRuntime?.getPaneShellKind(quickFill.paneId) ?? "bash" }
+      : active ? { hostId: active.host.id, group: active.host.group, connectionId: active.host.id,
       channelId: active.channelId ?? active.sessionId, attempt: String(active.attempt), connected: active.status === "connected",
       shell: active.shellKind ?? "bash" } : null,
     repository: commandRepository, history: sessionManager.history, integration: active?.shellIntegration,
@@ -546,6 +601,15 @@ function Workbench() {
         ? [{ ...target, label: `${snapshot.host.name} · ${target.paneId ?? target.sessionId.slice(0, 8)}`, generation: sessionManager.get(target.sessionId)?.getShellBinding(target.paneId)?.generation, shell: sessionManager.get(target.sessionId)?.getPaneShellKind(target.paneId) ?? "bash", hostId: snapshot.host.id, group: snapshot.host.group }] : [];
     }),
     onSend: async command => {
+      if (quickFill) {
+        if (command.execute || command.broadcastTargets || !command.sourceCommand || command.sourceCommand.id !== quickFill.commandId) {
+          throw new Error("请选择一条要填入的指令。");
+        }
+        sendQuickCommand(command.sourceCommand, quickFill, command.parameterValues);
+        setCommandsOpen(false);
+        focusSession(quickFill.sessionId);
+        return;
+      }
       if (!active) throw new Error("请选择一个已连接终端。");
       const runtime = sessionManager.get(active.id);
       if (!runtime || runtime.getSnapshot().attempt !== active.attempt) throw new Error("当前连接尝试已变化，请重新选择命令。");
@@ -1989,12 +2053,14 @@ function Workbench() {
                 newSessionAction={<NewSessionMenu disabled={modalToolBlocked} onChooseHost={() => chooseHost()} onLocalPowerShell={() => openLocalPowerShell()} />}
               />
             </div>}
+            {active && <QuickCommandsMenu repository={commandRepository} target={quickCommandTarget} disabled={modalToolBlocked}
+              onSelect={selectQuickCommand} onReturnFocus={focusQuickCommandTarget} onManage={openCommandLibrary} />}
             {automationRunning &&
               <Button size="sm" variant="secondary" onClick={() => terminalWorkflow.emergencyStop()}>停止广播与触发动作</Button>}
             {active && terminalMenuOpen && <TerminalActionMenu
                 onClose={closeTerminalCommands} onCancel={closeTerminalCommands}
                 groups={[{ label: "会话与连接", items: [
-                  { id: "snippets", label: "命令片段", onSelect: () => setCommandsOpen(true) },
+                  { id: "snippets", label: "命令片段", onSelect: openCommandLibrary },
                   { id: "session-recovery", label: "终端现场恢复", disabled: active.source !== "saved-ssh", onSelect: () => openTool("recovery", { hostId: active.host.id }, commandSource.current) },
                   { id: "new", label: active.source === "local-powershell" ? "打开新的本地 PowerShell" : "打开新的 SSH 会话", onSelect: () => duplicateSession(active) },
                   ...additionalSessionActions(active.id),
@@ -2230,9 +2296,10 @@ function Workbench() {
           </main>
         </div>
       </div>
-      <Dialog nativeKind="shell-commands" nativeSource={active ? `${active.id}:${active.attempt}:${active.shellIntegration?.binding.channelId ?? active.channelId ?? ""}:${active.shellIntegration?.binding.generation ?? ""}` : ""}
+      <Dialog nativeKind="shell-commands" nativeSource={quickFill ? quickFill.intent : active ? `${active.id}:${active.attempt}:${active.shellIntegration?.binding.channelId ?? active.channelId ?? ""}:${active.shellIntegration?.binding.generation ?? ""}` : ""}
         open={commandsOpen && !modalToolBlocked} onOpenChange={open => { if (!open) closeCommandWindow(); }}
-        title="Shell 与命令" description={active ? `${active.host.name} · 当前连接的命令、执行历史与 Shell 集成` : "命令仓库"}
+        title={quickFill ? "填入常用指令" : "Shell 与命令"} description={quickFill ? "核对指令后填入原 SSH 分屏，由你按回车执行。"
+          : active ? `${active.host.name} · 当前连接的命令、执行历史与 Shell 集成` : "命令仓库"}
         modal={false} dismissOnOutsidePointer={false} draggable size="wide" footer={<Button variant="secondary" onClick={closeCommandWindow}>关闭命令窗口</Button>}>
         <div id="shell-command-window">{shellCommandsView}</div>
       </Dialog>
@@ -2435,7 +2502,7 @@ function Workbench() {
             loading={saving} type="submit" form="host-form" />}
         </>}
       >
-        <form id="host-form" className="host-form" onSubmit={saveHost}>
+        <form id="host-form" className="host-form host-editor-form" onSubmit={saveHost}>
           {(formError || externalChange) && <Notice tone="danger" title="连接尚未保存">
             <p>{formError || "SSH 配置已在外部更改，草稿已保留。"}</p>
             {(saveConflict || externalChange) && <>
@@ -2458,8 +2525,14 @@ function Workbench() {
 
           </div>}
           {removingHost ? <p>{draft.name} · {draft.user}@{draft.address}:{draft.port}</p> : <fieldset className="host-form-fields" disabled={saving || !!writtenHost || !!overrideDiff}>
-            <TextField label="连接名称" placeholder="例如 mesh-dev" value={draft.name} maxLength={80}
-              onChange={event => setDraft({...draft, name:event.target.value})} />
+            <div className="host-editor-pair">
+              <TextField label="连接名称" placeholder="例如 mesh-dev" value={draft.name} maxLength={80}
+                onChange={event => setDraft({...draft, name:event.target.value})} />
+              <Combobox label="分组" value={draft.group || null} required allowCustomValue clearable={false} maxLength={100}
+                disabled={saving || !!writtenHost || !!overrideDiff} placeholder="输入或选择分组"
+                options={[...new Set(["开发环境", "计算节点", "其他", ...hosts.map(host => host.group)])].map(group => ({ value: group, label: group }))}
+                onValueChange={group => setDraft(current => ({ ...current, group: group ?? "" }))} />
+            </div>
             {writeConfig && <TextField label="SSH 别名" placeholder={draft.name || "mesh-dev"} value={draft.sshAlias ?? ""}
               disabled={configLocked || creatingOverride || sourceHost?.isOverride} maxLength={253} onChange={event => setDraft({...draft,sshAlias:event.target.value})} />}
             {!originalConfigTarget && !savingTemporary && !writeConfig && isDesktop() && draft.id && <Button type="button" variant="secondary" onClick={() => {
@@ -2479,20 +2552,14 @@ function Workbench() {
               <TextField label="端口" inputMode="numeric" value={draft.port} disabled={configLocked || !!savingTemporary} maxLength={5} required
                 onChange={event => setDraft({...draft,port:event.target.value})} />
             </div>
-            <div className="form-columns">
+            {!originalConfigTarget && !savingTemporary && !writeConfig ? <div className="host-editor-pair">
               <TextField label="用户名" value={draft.user} disabled={configLocked || !!savingTemporary} maxLength={64} required
                 onChange={event => setDraft({...draft,user:event.target.value})} />
-              <div>
-                <TextField label="分组" list="host-group-options" value={draft.group} required maxLength={100}
-                  placeholder="输入或选择分组" onChange={event => setDraft({...draft,group:event.target.value})} />
-                <datalist id="host-group-options">
-                  {[...new Set(["开发环境", "计算节点", "其他", ...hosts.map(host => host.group)])].map(group => <option key={group} value={group} />)}
-                </datalist>
-              </div>
-            </div>
-            {!originalConfigTarget && !savingTemporary && !writeConfig && <SelectField label="认证方式" value={draft.auth}
-              onValueChange={auth => setDraft({...draft,auth:auth as HostDraft["auth"],sshAlias:auth === "default" ? draft.sshAlias : undefined})}
-              options={[{value:"default",label:"自动检测 .ssh"},{value:"common",label:"通用密钥"},{value:"dedicated",label:"专用密钥"}]} />}
+              <SelectField label="认证方式" value={draft.auth}
+                onValueChange={auth => setDraft({...draft,auth:auth as HostDraft["auth"],sshAlias:auth === "default" ? draft.sshAlias : undefined})}
+                options={[{value:"default",label:"自动检测 .ssh"},{value:"common",label:"通用密钥"},{value:"dedicated",label:"专用密钥"}]} />
+            </div> : <TextField label="用户名" value={draft.user} disabled={configLocked || !!savingTemporary} maxLength={64} required
+              onChange={event => setDraft({...draft,user:event.target.value})} />}
             {(writeConfig || draft.auth === "dedicated") && <>
               {!!sourceHost?.identityFiles?.length && <details><summary>有效密钥及来源</summary>
                 <ol>{sourceHost.identityFiles.map(({path,source},i) => <li key={i}>{path} · {source}</li>)}</ol>
@@ -2515,10 +2582,12 @@ function Workbench() {
             {editingHost && <details open={showHostPreferences || undefined}><summary>主机编码与命令历史</summary>
               {editHostEncoding}{historySetting(editingHost)}
             </details>}
-            {editingHost && <Button type="button" variant="secondary" onClick={() => {
-              setPendingHostDiagnostic(editingHost.id); setHostDialog(false);
-            }}>主机诊断</Button>}
-            <Button type="button" variant="secondary" onClick={() => { setConfigPreviewOrigin("draft"); setHostDialog(false); setConfigPreviewOpen(true); }}>SSH 有效配置</Button>
+            <div className="host-editor-actions">
+              <Button type="button" variant="secondary" onClick={() => { setConfigPreviewOrigin("draft"); setHostDialog(false); setConfigPreviewOpen(true); }}>SSH 有效配置</Button>
+              {editingHost && <Button type="button" variant="secondary" onClick={() => {
+                setPendingHostDiagnostic(editingHost.id); setHostDialog(false);
+              }}>主机诊断</Button>}
+            </div>
           </fieldset>}
         </form>
       </Dialog>

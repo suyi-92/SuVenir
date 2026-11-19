@@ -1,4 +1,5 @@
 import { openTasks, setConnectionPanelOpen } from "./ssh-fixture";
+import { fileOptionDialog } from "./sftp-explorer-fixture";
 import {expect,test,type Page} from '@playwright/test';
 import {chooseApplicationAction,chooseTerminalAction,emitSsh,installSshMock,outputSsh,sshCalls,terminalShortcut} from './ssh-fixture';
 const one={id:'workflow-one',name:'流程主机一',address:'192.0.2.61',port:22,user:'tester',group:'测试',note:''};
@@ -30,14 +31,14 @@ test("file connection options change the selected host's reconnect preference", 
     await hostTool(page,host,"文件");
     await files.getByRole("button",{name:"连接",exact:true}).click();
     await fileOption(page,"连接选项");
-    const reconnect = files.getByRole("checkbox",{name:new RegExp(host.name)});
+    const reconnect = fileOptionDialog(page, "连接选项").getByRole("checkbox",{name:new RegExp(host.name)});
     await expect(reconnect).not.toBeChecked();
     if (host.id === two.id) await reconnect.check();
     await files.getByRole("button",{name:"收起文件侧栏"}).click();
   }
   await hostTool(page,one,"文件");
   await fileOption(page,"连接选项");
-  await expect(files.getByRole("checkbox",{name:new RegExp(one.name)})).not.toBeChecked();
+  await expect(fileOptionDialog(page, "连接选项").getByRole("checkbox",{name:new RegExp(one.name)})).not.toBeChecked();
   expect(await sshCalls(page,"tool_start")).toHaveLength(2);
 });
 
@@ -220,7 +221,7 @@ test('monitor context changes select an independent host and stop only its curre
  await monitor.getByRole('button',{name:'停止监控',exact:true}).click();expect([...new Set((await sshCalls(page,'tool_cancel')).map(call=>call.args.jobId))]).toEqual([second.jobId]);
  await emitSsh(page,second.jobId,{type:'finished',reason:'cancelled',exitCode:1,message:'已清理'});
  await hostTool(page,one,'Linux 主机监控');await expect(monitor.getByRole('combobox',{name:'监控主机',exact:true})).toContainText(one.name);
- await expect(monitor.getByRole('button',{name:'开始监控',exact:true})).toBeDisabled();expect(await sshCalls(page,'tool_start')).toHaveLength(2);expect(first).not.toBe(second.jobId);
+ await expect(monitor.getByRole('button',{name:'开始监控',exact:true})).toHaveCount(0);await expect(monitor.getByRole('button',{name:'停止监控',exact:true})).toBeEnabled();expect(await sshCalls(page,'tool_start')).toHaveLength(2);expect(first).not.toBe(second.jobId);
 });
 
 test('check failures stay attention-worthy and opening a retained result never restarts it',async({page})=>{

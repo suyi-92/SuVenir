@@ -430,7 +430,7 @@ function makeElement(node: NativeWireElement, context: RenderContext, path: stri
   const type = nativeElementType(node.type) as ElementType;
   const sourceLocal = transientTypes.has(node.type) || ["NativeClipboardCopy","NativeDownload","SettingsCenter"].includes(node.type);
   const key = `${sourceLocal ? `${context.lease}:` : ""}${node.key ?? path}${transientTypes.has(node.type) ? `:interactive:${context.interactive}` : ""}`;
-  if (["SelectField", "Tooltip", "SftpDirectoryTable", "SftpTextEditor"].includes(node.type)) props.disabled = props.disabled === true || !context.interactive;
+  if (["Combobox", "SelectField", "Tooltip", "SftpDirectoryTable", "SftpTextEditor"].includes(node.type)) props.disabled = props.disabled === true || !context.interactive;
   if (node.type === "DropdownMenu" && !context.interactive) props.open = false;
   return type === Fragment ? createElement(Fragment, {key}, props.children as ReactNode) : createElement(type, {...props,key});
 }
@@ -551,6 +551,7 @@ export function NativeWindowSurface({ view, revision, send, onClose, onDisplayed
   const focusCurrent = useRef<() => void>(() => undefined);
   const initialLease = useRef(view.lease);
   const context = { send, revision, lease: view.lease, kind:view.kind, interactive:!disabled&&!view.blocked, requireExplicitOpen:initialLease.current!==view.lease };
+  const titleInCaption = view.kind === "host" || view.kind === "sftp-properties";
   useLayoutEffect(() => { onDisplayed?.(view.lease, revision); }, [view, revision, onDisplayed]);
   focusCurrent.current = () => {
     const surface = root.current;
@@ -616,7 +617,10 @@ export function NativeWindowSurface({ view, revision, send, onClose, onDisplayed
       if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || composing.current === event.target || document.querySelector('.ui-select-menu[data-state="open"], [data-ui-menu-content][data-state="open"], [data-ui-popover-content][data-state="open"], .ui-combobox-list[data-state="open"], .ui-tooltip[data-state="instant-open"], .ui-tooltip[data-state="delayed-open"]')) return;
       event.preventDefault(); if (!view.busy) onClose(view.lease);
     }}>
-    <header className="native-window-header"><div><h1>{view.title}</h1>{view.description && <div className="native-window-description">{decode(view.description, context, "description") as ReactNode}</div>}</div></header>
+    {(!titleInCaption || view.description) && <header className="native-window-header"><div>
+      {!titleInCaption && <h1>{view.title}</h1>}
+      {view.description && <div className="native-window-description">{decode(view.description, context, "description") as ReactNode}</div>}
+    </div></header>}
     {view.error && <Notice tone="danger">{view.error}</Notice>}
     {view.blocked && <Notice tone="info">请先处理当前确认或认证。此窗口内容保留，已开始的任务继续由主窗口管理。</Notice>}
     <div className="native-window-body ui-scroll-area" inert={disabled || view.blocked || awaitingEntry} aria-disabled={disabled || view.blocked || undefined}>{decode(view.tree, context, "tree") as ReactNode}</div>

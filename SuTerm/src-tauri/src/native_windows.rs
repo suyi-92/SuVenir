@@ -21,7 +21,7 @@ static CREATION: Mutex<()> = Mutex::new(());
 pub enum Kind {
     Hub, Sftp, Monitor, Forward, Check, Paste, Repair, Details, Host,
     TerminalSettings, Replacement, ReloadWorkspace, SshSettings, Help, Auth,
-    SftpConfirm, SftpHistory, SftpTreeRecovery, SftpRecovery,
+    SftpProperties, SftpConfirm, SftpHistory, SftpTreeRecovery, SftpRecovery,
     SftpEditor, SftpMaintenance, SessionRecovery, SshConfigPreview, AppExit, SftpEditorClose, ShellCommands, TerminalWorkflow, TerminalRecordings, SharedRecovery,
 }
 impl Kind {
@@ -38,7 +38,7 @@ impl Kind {
             Self::Repair => "repair", Self::Details => "details", Self::Host => "host",
             Self::TerminalSettings => "terminal-settings", Self::Replacement => "replacement",
             Self::ReloadWorkspace => "reload-workspace", Self::SshSettings => "ssh-settings",
-            Self::Help => "help", Self::Auth => "auth", Self::SftpConfirm => "sftp-confirm",
+            Self::Help => "help", Self::Auth => "auth", Self::SftpProperties => "sftp-properties", Self::SftpConfirm => "sftp-confirm",
             Self::SftpHistory => "sftp-history", Self::SftpTreeRecovery => "sftp-tree-recovery",
             Self::SftpRecovery => "sftp-recovery",
             Self::SftpEditor => "sftp-editor", Self::SftpMaintenance => "sftp-maintenance",
@@ -60,6 +60,7 @@ impl Kind {
             Self::Help => (820., 760.),
             Self::TerminalSettings => (960., 740.),
             Self::Host | Self::SshSettings | Self::Details => (760., 740.),
+            Self::SftpProperties => (520., 380.),
             _ => (720., 580.),
         }
     }
@@ -1053,7 +1054,7 @@ pub async fn native_windows_pick_repair(window: WebviewWindow, state: State<'_, 
 
 pub fn child_command_allowed(label: &str, command: &str) -> bool {
     Kind::from_label(label).is_some() && matches!(command,
-        "native_window_attach" | "native_window_client_ready" | "native_window_request" | "native_window_status" | "native_window_flush_ack" | "native_window_prepare_reload")
+        "native_window_attach" | "native_window_client_ready" | "native_window_request" | "native_window_status" | "native_window_flush_ack" | "native_window_prepare_reload" | "workbench_caption")
 }
 
 #[cfg(test)]
@@ -1115,15 +1116,18 @@ mod tests {
     fn inventory_and_command_guard_are_closed() {
         let kinds = [Kind::Hub,Kind::Sftp,Kind::Monitor,Kind::Forward,Kind::Check,Kind::Paste,Kind::Repair,Kind::Details,Kind::Host,
             Kind::TerminalSettings,Kind::Replacement,Kind::ReloadWorkspace,Kind::SshSettings,Kind::Help,Kind::Auth,
-            Kind::SftpConfirm,Kind::SftpHistory,Kind::SftpTreeRecovery,Kind::SftpRecovery,
+            Kind::SftpProperties,Kind::SftpConfirm,Kind::SftpHistory,Kind::SftpTreeRecovery,Kind::SftpRecovery,
             Kind::SftpEditor,Kind::SftpMaintenance,Kind::SessionRecovery,Kind::SshConfigPreview,Kind::AppExit,Kind::SftpEditorClose,Kind::ShellCommands,Kind::TerminalWorkflow,Kind::TerminalRecordings,Kind::SharedRecovery];
-        assert_eq!(kinds.len(),29);
+        assert_eq!(kinds.len(),30);
         for kind in kinds { assert_eq!(Kind::from_label(&kind.label()),Some(kind)); }
         for label in ["main","sftp","app-unknown","app-auth-extra",""] { assert!(!child_command_allowed(label,"native_window_request")); }
         for command in ["ssh_connect","tool_start","sftp_action","native_windows_show","native_windows_update","native_windows_owner_claim","native_windows_picker_owner","native_windows_pick_repair","native_sftp_request","native_window_close"] {
             assert!(!child_command_allowed("app-sftp",command));
         }
         assert!(child_command_allowed("app-auth","native_window_request"));
+        assert!(child_command_allowed("app-host","workbench_caption"));
+        assert!(child_command_allowed("app-sftp-properties","workbench_caption"));
+        assert!(!child_command_allowed("app-unknown","workbench_caption"));
         assert!(serde_json::from_value::<Command>(serde_json::json!({"operation":"eval","args":{}})).is_err());
         assert!(serde_json::from_value::<Session>(serde_json::json!({"ownerEpoch":1,"clientEpoch":2,"windowId":"app-auth","command":"eval"})).is_err());
     }

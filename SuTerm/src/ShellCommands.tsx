@@ -1,5 +1,5 @@
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Badge, Button, Checkbox, Notice, SelectField, TextArea, TextField } from "@mono-ui/core";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { Badge, Button, Checkbox, DropdownMenu, Notice, SelectField, TextArea, TextField } from "@mono-ui/core";
 import { NativeDownload } from "./native-view-protocol";
 import { NativeSecretField } from "./NativeSecretField";
 import { commandApplies, exportCommands, importCommands, isSavedCommand, newSavedCommand, prepareCommand, searchCommands,
@@ -18,6 +18,50 @@ export interface ShellCommandTarget {
   shell: ShellKind;
 }
 export interface CommandBroadcastTarget { sessionId: string; attempt: number; paneId?: string; generation?: string; label: string; shell: ShellKind; hostId: string; group: string }
+export interface QuickCommandTarget {
+  sessionId: string;
+  attempt: number;
+  paneId?: string;
+  hostId: string;
+  group: string;
+}
+
+export function QuickCommandsMenu({ repository, target, disabled, onSelect, onReturnFocus, onManage }: {
+  repository: CommandRepositoryStore;
+  target: QuickCommandTarget | null;
+  disabled: boolean;
+  onSelect(command: SavedCommand, target: QuickCommandTarget): boolean;
+  onReturnFocus(target: QuickCommandTarget): void;
+  onManage(): void;
+}) {
+  const saved = useSyncExternalStore(repository.subscribe, repository.getSnapshot);
+  const openedTarget = useRef<QuickCommandTarget | null>(null);
+  const returnTarget = useRef<QuickCommandTarget | null>(null);
+  useEffect(() => { returnTarget.current = null; }, [disabled, target?.sessionId, target?.attempt, target?.paneId]);
+  const commands = target && saved.status === "ready"
+    ? saved.commands.filter(command => command.pinned && commandApplies(command, target))
+    : [];
+  const manage = { id: "manage", label: "管理命令", onSelect: onManage };
+  const emptyLabel = !target ? "请选择已连接的 SSH 分屏"
+    : saved.status !== "ready" ? "命令仓库不可用" : "没有适用的置顶指令";
+  return <DropdownMenu
+    trigger={<Button size="sm" variant="ghost" icon="code" disabled={disabled} onFocus={() => {
+      const destination = returnTarget.current;
+      returnTarget.current = null;
+      if (destination) queueMicrotask(() => onReturnFocus(destination));
+    }}>常用指令</Button>}
+    onOpenChange={open => { if (open) { openedTarget.current = target; returnTarget.current = null; } }}
+    items={commands.length ? [
+      ...commands.map(command => ({ id: `command:${command.id}`, label: command.name, onSelect: () => {
+        const destination = openedTarget.current;
+        if (destination && onSelect(command, destination)) returnTarget.current = destination;
+      } })),
+      { id: "divider", type: "separator" },
+      manage,
+    ] : [{ id: "empty", label: emptyLabel, disabled: true, onSelect: () => {} }, manage]}
+  />;
+}
+
 export interface ShellCommandsProps {
   target: ShellCommandTarget | null;
   repository: CommandRepositoryStore;
@@ -27,13 +71,14 @@ export interface ShellCommandsProps {
   onIntegration(action: "detect" | "enable" | "disable" | "install" | "uninstall", shell: ShellKind, options?: { fullCommandCapture?: boolean }): Promise<string | void>;
   broadcastTargets?: CommandBroadcastTarget[];
   broadcastLabel?: string;
+  quickFill?: { commandId: string; intent: string };
   onSend(command: PreparedCommand & { execute: boolean; sourceCommand?: SavedCommand; parameterValues?: Record<string, string>; broadcastTargets?: CommandBroadcastTarget[] }): Promise<void>;
 }
 const shellNames: Record<ShellKind, string> = { bash: "Bash", zsh: "Zsh", fish: "Fish", nushell: "Nushell", powershell: "PowerShell" };
 const parseScope = (value: string) => [...new Set(value.split(/[\n,]/u).map(part => part.trim()).filter(Boolean))];
 
 /** Execute this hook in the owner. The result contains registered display nodes. */
-export function useShellCommandsView({ target, repository, history, integration, capabilities = [], broadcastTargets = [], broadcastLabel = "广播组", onIntegration, onSend }: ShellCommandsProps): ReactNode {
+export function useShellCommandsView({ target, repository, history, integration, capabilities = [], broadcastTargets = [], broadcastLabel = "广播组", quickFill, onIntegration, onSend }: ShellCommandsProps): ReactNode {
   const saved = useSyncExternalStore(repository.subscribe, repository.getSnapshot);
   const historical = useSyncExternalStore(history.subscribe, history.getSnapshot);
   const [tab, setTab] = useState<"commands" | "history" | "integration">("commands");
@@ -42,9 +87,9 @@ export function useShellCommandsView({ target, repository, history, integration,
   const [selectedId, setSelectedId] = useState("");
   const [draft, setDraft] = useState<SavedCommand | null>(null);
   const [sourceRaw, setSourceRaw] = useState<string | null>(null);
-  const [values, setValues] = useState<Record<string, string>>({});
+  const [parameterDraft, setParameterDraft] = useState<{ scope: string; values: Record<string, string> }>({ scope: "", values: {} });
   const [secretSerial, setSecretSerial] = useState(0);
-  const [shell, setShell] = useState<ShellKind>(target?.shell ?? "bash");
+  const [selectedShell, setShell] = useState<ShellKind>(target?.shell ?? "bash");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [importRaw, setImportRaw] = useState("");
@@ -53,8 +98,16 @@ export function useShellCommandsView({ target, repository, history, integration,
   const [clearHistory, setClearHistory] = useState(false);
   const [toBroadcast, setToBroadcast] = useState(false);
   const [fullCommandCapture, setFullCommandCapture] = useState(false);
-  useEffect(() => { setValues({}); setSecretSerial(value => value + 1); setClearHistory(false); setShell(target?.shell ?? "bash"); }, [target?.channelId, target?.attempt, target?.shell, selectedId]);
-  const selected = saved.commands.find(command => command.id === selectedId);
+  const shell = quickFill ? target?.shell ?? "bash" : selectedShell;
+  const activeCommandId = quickFill?.commandId ?? selectedId;
+  const parameterScope = JSON.stringify([quickFill?.intent, target?.channelId, target?.attempt, shell, activeCommandId]);
+  const values = parameterDraft.scope === parameterScope ? parameterDraft.values : {};
+  function setParameter(name: string, value: string) {
+    setParameterDraft(current => ({ scope: parameterScope, values: { ...(current.scope === parameterScope ? current.values : {}), [name]: value } }));
+  }
+  useEffect(() => { setParameterDraft({scope: "", values: {}}); setSecretSerial(value => value + 1); setClearHistory(false); setShell(target?.shell ?? "bash"); }, [target?.channelId, target?.attempt, target?.shell, selectedId]);
+  useEffect(() => { setMessage(""); setParameterDraft({scope: "", values: {}}); }, [quickFill?.intent]);
+  const selected = saved.commands.find(command => command.id === activeCommandId);
   const visibleCommands = tab === "commands" ? searchCommands(saved.commands, query, group) : [];
   const applicable = !target || !selected || commandApplies(selected, target);
   let preview = "", preparationError = "";
@@ -62,7 +115,8 @@ export function useShellCommandsView({ target, repository, history, integration,
   catch (error) { preparationError = error instanceof Error ? error.message : String(error); }
   const broadcastKey = JSON.stringify(broadcastTargets.map(item => [item.sessionId, item.attempt, item.paneId, item.generation, item.shell]));
   let broadcastPreviews: Array<{ label: string; text: string }> = [];
-  if (toBroadcast && selected) {
+  const broadcast = !quickFill && toBroadcast;
+  if (broadcast && selected) {
     try {
       if (!broadcastTargets.length) throw new Error("请先在终端增强中选择广播目标。");
       broadcastPreviews = broadcastTargets.map(item => {
@@ -72,7 +126,7 @@ export function useShellCommandsView({ target, repository, history, integration,
     } catch (reason) { preparationError = String(reason); }
   }
   const sendIdentity = JSON.stringify([selected, shell, preview,
-    toBroadcast ? broadcastKey : [target?.channelId, target?.attempt, integration?.binding.generation], broadcastPreviews]);
+    broadcast ? broadcastKey : [target?.channelId, target?.attempt, integration?.binding.generation], broadcastPreviews]);
   const canSend = !!target?.connected && !!selected && applicable && !preparationError && !busy;
   async function run(action: () => Promise<unknown>) {
     if (busy) return;
@@ -92,13 +146,37 @@ export function useShellCommandsView({ target, repository, history, integration,
   async function send(execute: boolean) {
     if (!target?.connected || !selected || !commandApplies(selected, target)) throw new Error("当前终端已断开或不在此命令适用范围内。");
     const prepared = prepareCommand(selected, values, shell);
-    await onSend({ ...prepared, execute, sourceCommand: selected, parameterValues: { ...values }, ...(toBroadcast ? { broadcastTargets: [...broadcastTargets] } : {}) });
-    setValues({}); setSecretSerial(value => value + 1);
+    await onSend({ ...prepared, execute, sourceCommand: selected, parameterValues: { ...values }, ...(broadcast ? { broadcastTargets: [...broadcastTargets] } : {}) });
+    setParameterDraft({scope: "", values: {}}); setSecretSerial(value => value + 1);
     setMessage(execute ? "已发送执行请求，执行结果由 Shell 事件报告。" : "已填入当前终端。 ");
   }
   function updateParameter(index: number, change: Partial<CommandParameter>) {
     if (draft) setDraft({ ...draft, parameters: draft.parameters.map((parameter, position) => position === index ? { ...parameter, ...change } : parameter) });
   }
+  const sendPreview = selected && <section className="shell-command-send" aria-label="参数与命令预览">
+    <h3>{selected.name}</h3>
+    {selected.description && <p>{selected.description}</p>}
+    {!quickFill && <SelectField label="目标 Shell" value={shell} onValueChange={value => { setShell(value as ShellKind); setParameterDraft({scope: "", values: {}}); setSecretSerial(serial => serial + 1); }} options={shellKinds.map(value => ({ value, label: shellNames[value] }))} />}
+    {selected.parameters.map(parameter => parameter.kind === "choice" ? <SelectField key={parameter.name} label={parameter.label} value={values[parameter.name] ?? parameter.defaultValue ?? ""} onValueChange={value => setParameter(parameter.name, value)}
+      options={[{ value: "", label: "请选择", disabled: true }, ...parameter.choices!.map(value => ({ value, label: value }))]} />
+      : parameter.kind === "secret" ? <NativeSecretField key={parameter.name} label={parameter.label} name={`${parameterScope}-${secretSerial}-${parameter.name}`} disabled={busy} onValueChange={value => setParameter(parameter.name, value)} />
+        : <TextField key={parameter.name} label={parameter.label} value={values[parameter.name] ?? parameter.defaultValue ?? ""} maxLength={16_384} onChange={event => setParameter(parameter.name, event.target.value)} />)}
+    {!quickFill && <Checkbox label={`发送至 ${broadcastLabel}（${broadcastTargets.length} 个目标）`} checked={toBroadcast} disabled={!broadcastTargets.length}
+      onCheckedChange={value => setToBroadcast(value === true)} />}
+    {broadcastPreviews.map(item => <div key={item.label}><strong>{item.label}</strong><pre>{item.text}</pre></div>)}
+    {preparationError ? <Notice tone="warning">{preparationError}</Notice> : <pre aria-label="脱敏命令预览">{preview}</pre>}
+    {!applicable && <Notice tone="warning">当前主机在此命令的适用范围之外。</Notice>}
+    <div className="shell-command-toolbar">
+      <Button key={`fill-${sendIdentity}`} disabled={!canSend} onClick={() => void run(() => send(false))}>填入终端</Button>
+      {!quickFill && <Button key={`execute-${sendIdentity}`} variant="secondary" disabled={!canSend} onClick={() => void run(() => send(true))}>执行命令</Button>}
+    </div>
+    {selected.parameters.some(parameter => parameter.kind === "secret") && <p>Secret 仅临时驻留，应用命令历史使用占位符。远端回显、录制输出与 Shell 自身历史可能包含原值。</p>}
+  </section>;
+  if (quickFill) return <div className="shell-commands" data-shell-commands>
+    {message && <Notice tone="warning">{message}</Notice>}
+    {!target?.connected && <Notice tone="warning">原 SSH 分屏已变化，请关闭后重新选择指令。</Notice>}
+    {sendPreview ?? <Notice tone="warning">此指令已从仓库移除。</Notice>}
+  </div>;
   return <div className="shell-commands" data-shell-commands>
     <div className="shell-command-toolbar" role="tablist" aria-label="命令工具">
       {(["commands", "history", "integration"] as const).map(value => <Button key={value} size="sm" variant={tab === value ? "secondary" : "ghost"}
@@ -166,22 +244,7 @@ export function useShellCommandsView({ target, repository, history, integration,
               <Button size="sm" variant="ghost" disabled={busy || !!draft || saved.status !== "ready"} onClick={() => void run(async () => { await commit(saved.commands.filter(item => item.id !== command.id), saved.raw); if (selectedId === command.id) setSelectedId(""); })}>删除</Button></div>
           </section>)}
         </div>
-        {selected ? <section className="shell-command-send" aria-label="参数与命令预览">
-          <h3>{selected.name}</h3>
-          {selected.description && <p>{selected.description}</p>}
-          <SelectField label="目标 Shell" value={shell} onValueChange={value => { setShell(value as ShellKind); setValues({}); setSecretSerial(serial => serial + 1); }} options={shellKinds.map(value => ({ value, label: shellNames[value] }))} />
-          {selected.parameters.map(parameter => parameter.kind === "choice" ? <SelectField key={parameter.name} label={parameter.label} value={values[parameter.name] ?? parameter.defaultValue ?? ""} onValueChange={value => setValues(current => ({ ...current, [parameter.name]: value }))}
-            options={[{ value: "", label: "请选择", disabled: true }, ...parameter.choices!.map(value => ({ value, label: value }))]} />
-            : parameter.kind === "secret" ? <NativeSecretField key={parameter.name} label={parameter.label} name={`${target?.channelId}-${target?.attempt}-${selected.id}-${secretSerial}-${parameter.name}`} disabled={busy} onValueChange={value => setValues(current => ({ ...current, [parameter.name]: value }))} />
-              : <TextField key={parameter.name} label={parameter.label} value={values[parameter.name] ?? parameter.defaultValue ?? ""} maxLength={16_384} onChange={event => setValues(current => ({ ...current, [parameter.name]: event.target.value }))} />)}
-          <Checkbox label={`发送至 ${broadcastLabel}（${broadcastTargets.length} 个目标）`} checked={toBroadcast} disabled={!broadcastTargets.length}
-            onCheckedChange={value => setToBroadcast(value === true)} />
-          {broadcastPreviews.map(item => <div key={item.label}><strong>{item.label}</strong><pre>{item.text}</pre></div>)}
-          {preparationError ? <Notice tone="warning">{preparationError}</Notice> : <pre aria-label="脱敏命令预览">{preview}</pre>}
-          {!applicable && <Notice tone="warning">当前主机在此命令的适用范围之外。</Notice>}
-          <div className="shell-command-toolbar"><Button key={`fill-${sendIdentity}`} disabled={!canSend} onClick={() => void run(() => send(false))}>填入终端</Button><Button key={`execute-${sendIdentity}`} variant="secondary" disabled={!canSend} onClick={() => void run(() => send(true))}>执行命令</Button></div>
-          {selected.parameters.some(parameter => parameter.kind === "secret") && <p>Secret 仅临时驻留，应用命令历史使用占位符。远端回显、录制输出与 Shell 自身历史可能包含原值。</p>}
-        </section> : visibleCommands.length > 0 && <p className="shell-command-empty">选择命令以查看参数和预览。</p>}
+        {sendPreview ?? (visibleCommands.length > 0 && <p className="shell-command-empty">选择命令以查看参数和预览。</p>)}
       </div>
     </>}
     {tab === "history" && <>

@@ -2,6 +2,9 @@ import { expect, type Page } from "@playwright/test";
 
 export function fileTree(page: Page) { return page.getByRole("tree", { name: "远端文件树", exact: true }); }
 export function fileRow(page: Page, name: string) { return fileTree(page).getByRole("treeitem", { name, exact: true }); }
+export function fileOptionDialog(page: Page, name: "前往路径" | "目录排序" | "连接选项") {
+  return page.getByRole("dialog", { name, exact: true });
+}
 export async function fileMore(page: Page, name: string) {
   await page.getByRole("button", { name: "更多文件操作", exact: true }).click();
   await page.getByRole("menuitem", { name, exact: true }).click();

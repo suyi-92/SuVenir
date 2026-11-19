@@ -14,6 +14,8 @@
 | 字段属性 | `id/hideLabel/description/error/aria-describedby/required` 沿用 Field，名称和帮助关联实际输入。 |
 | 显示与表单 | `size=sm\|md`（默认 md）、`disabled/name/form/placeholder/autoFocus`。不提供 readOnly、任意 className/style 或底层事件透传。 |
 | `clearable` | 默认 true；显式“清除{label}选择”按钮请求 null，父拒绝仍保留 props。按钮可 Tab 聚焦，展开按钮不另占 Tab 位置，可用输入方向键打开列表。 |
+| `allowCustomValue` | 默认 false。开启后可直接输入任意文本，也可选择已有候选。 |
+| `maxLength` | 原生文本输入长度限制。受控值和候选 value 保留原字符串。 |
 
 ```tsx
 const [project,setProject]=useState<string|null>(null);
@@ -23,6 +25,8 @@ const [project,setProject]=useState<string|null>(null);
 ```
 
 ## 选择、搜索与身份
+
+此节与表单节说明默认的候选选择模式。
 
 - 收起显示已选标签；打开先显示完整候选，输入后按去除首尾空白、大小写不敏感的子串比较过滤，支持中文，保留原顺序。仅比较文本被规范化，用户 query、label、ID 不改写。仅本地数据，无拼音、模糊排序、请求、多选、分组、新建或虚拟列表。
 - props value 是唯一业务值；query 和活动候选独立。方向键/鼠标高亮不提交；非 IME Enter 或真实点击可用项请求选项 ID。相同值不重复回调，单匹配不自动提交，无结果的 Enter 不提交文字或旧活动项。
@@ -47,9 +51,15 @@ compositionstart/end、isComposing、229 兼容路径下 Enter 不选择/提交�
 
 列表采用共享浮层表面、边框、阴影、层级与主题参数，宽度跟随输入并受视口约束，高度取 320px 与可用高度较小值，长中文自然换行并内部滚动。业务含义、候选数据、参数、持久化与任务由调用方维护。
 
+## 自由输入
+
+0.4.28 起可传 `allowCustomValue`。输入显示受控 `value`，列表显示候选 `label`，选择时请求候选 `value`。打开先显示所有候选，编辑时按当前输入继续过滤。不自动高亮首项，方向键或鼠标可高亮。Enter 选择高亮项，无高亮项时关闭候选并保留原生表单提交。Escape、Tab 和失焦只关闭候选，保留已接受的输入。
+
+普通编辑即时请求原样文本，空字符串请求 null。输入法组合完成后才请求；父组件拒绝时，输入和表单继续显示父组件持有的值。开启 `required` 时，任意非空受控文本都可通过校验。`name`、`form` 和 `form.reset()` 继续沿用共有规则。
+
 ## 验证
 Lab“组件实验室 → 输入与搜索 → 本地项目选择”使用真实表单、NumberField 与 ActionButton，并在公共 Dialog 中复用。专项定义在 `tests/e2e/combobox.spec.ts` 和 `combobox-lab.spec.ts`，当前源码真实 tgz 的公开类型、CSS、表单/Dialog 消费纳入 test:package；实际结果见工程 VALIDATION.md。
 
-语义与交互参考 [WAI-ARIA Combobox 模式](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/)、[可编辑示例](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/examples/combobox-autocomplete-list/) 与 [Radix Popover 官方文档](https://www.radix-ui.com/primitives/docs/components/popover)。示例允许任意文本的行为不用于本组件，生产实现仅能选择已有选项。
+语义与交互参考 [WAI-ARIA Combobox 模式](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/)、[可编辑示例](https://www.w3.org/WAI/ARIA/apg/patterns/combobox/examples/combobox-autocomplete-list/) 与 [Radix Popover 官方文档](https://www.radix-ui.com/primitives/docs/components/popover)。
 
 0.4.12 起，候选展开期间输入框与展开按钮保留选中背景；关闭后恢复输入表面。aria-expanded 仍表示实际展开状态，错误、禁用和键盘焦点边框优先。

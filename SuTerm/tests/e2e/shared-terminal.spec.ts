@@ -1,20 +1,74 @@
 import { expect, test, type Page } from "@playwright/test";
-import { activeBackendId, chooseTerminalAction, installSshMock, outputSsh, sshCalls } from "./ssh-fixture";
+import { activeBackendId, chooseTerminalAction, installSshMock, outputSsh, sshCalls, terminalShortcut } from "./ssh-fixture";
 
 const host = { id: "shared-entry", name: "Shared entry", address: "192.0.2.207", port: 22, user: "tester", group: "test", note: "Synthetic shared terminal entry" };
-async function open(page: Page, template = "printf first\nprintf second", secret = false) {
+async function open(page: Page, template = "printf first\nprintf second", secret = false, pinned = false) {
   await installSshMock(page);
   await page.goto("/");
-  await page.evaluate(({ host, template, secret }) => {
+  await page.evaluate(({ host, template, secret, pinned }) => {
     localStorage.setItem("suterm.hosts.v1", JSON.stringify([host]));
     localStorage.setItem("suterm.commands.v1", JSON.stringify({ version: 1, commands: [{ id: "test-command", name: "合成命令", group: "test", description: "", template,
-      pinned: false, hostIds: [], hostGroups: [], parameters: secret ? [{ name: "value", label: "临时参数", kind: "secret", required: true }] : [] }] }));
-  }, { host, template, secret });
+      pinned, hostIds: [], hostGroups: [], parameters: secret ? [{ name: "value", label: "临时参数", kind: "secret", required: true }] : [] }] }));
+  }, { host, template, secret, pinned });
   await page.reload();
   await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
   await expect(page.locator(".session-tab-trigger[aria-pressed=true]")).toHaveAttribute("aria-description", /^已连接/u);
   return activeBackendId(page);
 }
+
+async function selectQuickCommand(page: Page) {
+  await page.getByRole("button", { name: "常用指令", exact: true }).click();
+  await page.getByRole("menuitem", { name: "合成命令", exact: true }).click();
+}
+
+test("a pinned instruction fills only the active SSH split and returns focus without sending Enter", async ({ page }) => {
+  const first = await open(page, "printf hello", false, true);
+  await terminalShortcut(page, "Control+Shift+E");
+  await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(2);
+  const second = (await sshCalls(page, "ssh_connect"))[1].args.sessionId;
+  const right = page.locator('.session-pane[data-primary="true"]:visible textarea.xterm-helper-textarea');
+  await expect(right).toBeFocused();
+  await expect(page.locator(".session-pane:visible")).toHaveCount(2);
+  await selectQuickCommand(page);
+  await expect.poll(async () => (await sshCalls(page, "ssh_write")).length).toBe(1);
+  expect(second).not.toBe(first);
+  expect((await sshCalls(page, "ssh_write"))[0].args).toMatchObject({ sessionId: second, data: "printf hello" });
+  await expect(right).toBeFocused();
+
+  await chooseTerminalAction(page, "在右侧打开本地 PowerShell");
+  await expect(page.locator('.session-pane[data-primary="true"]:visible')).toContainText("fixture-local");
+  await page.getByRole("button", { name: "常用指令", exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: "请选择已连接的 SSH 分屏" })).toBeDisabled();
+  await expect(page.getByRole("menuitem", { name: "合成命令", exact: true })).toHaveCount(0);
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(1);
+});
+
+test("quick multiline preview cannot retarget after focus changes to another connected split", async ({ page }) => {
+  await open(page, "printf first\nprintf second", false, true);
+  await terminalShortcut(page, "Control+Shift+E");
+  await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(2);
+  const second = (await sshCalls(page, "ssh_connect"))[1].args.sessionId;
+  await outputSsh(page, second, "\x1b[?2004h");
+  await selectQuickCommand(page);
+  const preview = page.getByRole("dialog", { name: "填入常用指令", exact: true });
+  const fill = preview.getByRole("button", { name: "填入终端", exact: true });
+  await expect(fill).toBeEnabled();
+  await expect(preview.getByRole("button", { name: "执行命令", exact: true })).toHaveCount(0);
+  await page.locator('.session-pane:not([data-primary="true"]):visible textarea.xterm-helper-textarea').focus();
+  await expect(fill).toBeDisabled();
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+});
+
+test("a quick multiline preview fills via bracketed paste without Enter", async ({ page }) => {
+  const backend = await open(page, "printf first\nprintf second", false, true);
+  await outputSsh(page, backend, "\x1b[?2004h");
+  await selectQuickCommand(page);
+  const preview = page.getByRole("dialog", { name: "填入常用指令", exact: true });
+  await preview.getByRole("button", { name: "填入终端", exact: true }).click();
+  await expect(preview).toBeHidden();
+  await expect.poll(async () => (await sshCalls(page, "ssh_write")).length).toBe(1);
+  expect((await sshCalls(page, "ssh_write"))[0].args).toMatchObject({ sessionId: backend, data: "\x1b[200~printf first\rprintf second\x1b[201~" });
+});
 async function selectCommand(page: Page) {
   await chooseTerminalAction(page, "命令片段");
   const dialog = page.getByRole("dialog", { name: "Shell 与命令", exact: true });

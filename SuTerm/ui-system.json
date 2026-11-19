@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "package": "@mono-ui/core",
-  "version": "0.4.27",
-  "archive": "vendor/mono-ui-core-0.4.27.tgz",
-  "sha256": "aedbabb5dfbf86573af87b4d64ce33e43c846d0134cb11e1ae9c1b23f87599c2",
+  "version": "0.4.28",
+  "archive": "vendor/mono-ui-core-0.4.28.tgz",
+  "sha256": "9a1aa656d2cc697fe0541ab94f5abb7056dd46d81487af0a8ee21f768b264523",
   "visualBaseline": "pending-review",
   "history": [
     {
@@ -81,6 +81,13 @@
       "to": "0.4.27",
       "at": "2026-11-18T07-40-35-813Z",
       "backup": ".ui-history\\2026-11-18T07-40-35-813Z-qIkJfU",
+      "status": "dependency-edited-pending-install-and-review"
+    },
+    {
+      "from": "0.4.27",
+      "to": "0.4.28",
+      "at": "2026-11-19T03-42-22-906Z",
+      "backup": ".ui-history\\2026-11-19T03-42-22-906Z-NgoaZu",
       "status": "dependency-edited-pending-install-and-review"
     }
   ]

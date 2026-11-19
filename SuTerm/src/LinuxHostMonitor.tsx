@@ -1,6 +1,6 @@
 import { ToolSidebar } from "./ToolSidebar";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Badge, Button, Notice, Progress, SelectField, Tabs } from "@mono-ui/core";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Badge, Button, Collapsible, Icon, Notice, Progress, SelectField, Tabs } from "@mono-ui/core";
 import { hostPickerOptions, type Host } from "./hosts";
 import { isDesktop } from "./ssh";
 import type { MonitorHistoryPoint } from "./linux-monitor";
@@ -23,27 +23,33 @@ function percent(value: number | null): string { return value === null ? "等待
 function time(value: number): string { return new Date(value).toLocaleTimeString("zh-CN", { hour12: false }); }
 
 function Trend({ history }: { history: readonly MonitorHistoryPoint[] }) {
-  const last = history.at(-1)?.time ?? 0;
-  function path(key: "cpu" | "memory") {
+  const last = history.at(-1)!.time;
+  function series(key: "cpu" | "memory") {
     let connected = false;
-    return history.map(point => {
-      if (point[key] === null) { connected = false; return ""; }
+    return history.flatMap(point => {
+      const value = point[key];
+      if (value === null) { connected = false; return []; }
       const x = 600 - (last - point.time) / 300_000 * 600;
-      const y = 100 - Math.max(0, Math.min(100, point[key]!));
+      const y = 100 - Math.max(0, Math.min(100, value));
       const command = connected ? "L" : "M";
       connected = true;
-      return `${command}${x.toFixed(2)},${y.toFixed(2)}`;
-    }).join(" ");
+      return [{ x, y, command }];
+    });
   }
   return <section className="monitor-trend" aria-label="最近五分钟使用率趋势">
     <div className="monitor-section-heading"><h3>最近 5 分钟</h3>
       <span className="monitor-trend-legend"><span>CPU</span><span>内存</span></span></div>
     <svg viewBox="0 0 600 105" role="img" aria-label="CPU 与内存使用率，范围 0 至 100%" preserveAspectRatio="none">
       <path className="monitor-grid" d="M0 0H600 M0 50H600 M0 100H600" />
-      <path className="monitor-cpu-line" d={path("cpu")} />
-      <path className="monitor-memory-line" d={path("memory")} />
+      {(["cpu", "memory"] as const).map(key => {
+        const points = series(key);
+        return <path key={key} className={`monitor-${key}-line`} strokeLinecap="round" d={points.map(({ x, y, command }, index) => {
+          const position = `${x.toFixed(2)},${y.toFixed(2)}`;
+          return command === "M" && points[index + 1]?.command !== "L" ? `M${position}L${position}` : `${command}${position}`;
+        }).join(" ")} />;
+      })}
     </svg>
-    <div className="monitor-trend-axis"><span>0–100%</span><span>{last ? time(last) : "等待采样"}</span></div>
+    <div className="monitor-trend-axis"><span>0–100%</span><span>{time(last)}</span></div>
   </section>;
 }
 
@@ -59,8 +65,23 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager,request,bl
   const [sort, setSort] = useState("cpu");
   const [processPage, setProcessPage] = useState(0);
   const [error, setError] = useState("");
+  const controls = useRef<HTMLDivElement>(null);
+  const monitorAction = useRef<HTMLButtonElement>(null);
+  const stopFocus = useRef<string | null>(null);
   const selected = hosts.find(host => host.id === hostId);
-  const active = ["starting", "running", "stale", "stopping"].includes(state.status);
+  const active = monitorActive(state);
+  const stopping = state.status === "stopping";
+  const actionLabel = active ? "停止监控" : state.status === "stopped" || state.status === "failed" ? "重试监控" : "开始监控";
+  useLayoutEffect(() => {
+    if (!open || blocked || stopFocus.current !== hostId) {
+      stopFocus.current = null;
+    } else if (!active) {
+      stopFocus.current = null;
+      // A native disabled button drops focus while the stop is being acknowledged.
+      if (document.activeElement === document.body) monitorAction.current?.focus({ preventScroll: true });
+    }
+  }, [open, blocked, hostId, active]);
+  const otherTargets = allStates.filter(item => item.host?.id !== hostId);
   const historyContent = useMonitorHistoryView({ open: open && tab === "history", host: selected ?? state.host, manager });
   function chooseTarget(id:string){
     manager.select(id);setHostId(id);setError('');
@@ -73,8 +94,11 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager,request,bl
     }
   },onPresented,value=>value.jobId&&!manager.getAllSnapshot().some(item=>item.attemptId===value.jobId&&item.host?.id===value.hostId)?'此监控作业已结束或已被替换，请查看当前监控。':value.hostId&&!value.jobId&&!hosts.some(host=>host.id===value.hostId)&&!manager.find(value.hostId)?'此主机已失效，请重新选择主机。':undefined);
   const sample = state.sample;
-  const memoryPercent = sample?.memory?.available === null || !sample?.memory ? null
-    : (sample.memory.total - sample.memory.available) / sample.memory.total * 100;
+  const memory = sample?.memory;
+  const usedMemory = memory && memory.available !== null ? memory.total - memory.available : null;
+  const memoryPercent = usedMemory === null || !memory?.total ? null : usedMemory / memory.total * 100;
+  const disk = state.disk;
+  const filesystems = disk?.frame.filesystems ?? [];
   const processes = [...sample?.processes ?? []].sort((left, right) => {
     const a = sort === "cpu" ? left.cpu : left.rss;
     const b = sort === "cpu" ? right.cpu : right.rss;
@@ -95,34 +119,37 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager,request,bl
       manager.start(selected, key);
     } catch (error) { setError(String(error)); }
   }
-  const overview = <div className="monitor-overview">
+  const overview = sample ? <div className="monitor-overview">
     <div className="monitor-resources">
-      <Progress label="CPU 使用率" value={sample?.cpu} description={sample && sample.cpu !== null
-        ? "整机 0–100% · 包含 steal" : "等待有效区间样本 · 整机 0–100% · 包含 steal"} />
-      <Progress label="内存使用率" value={memoryPercent} description={sample?.memory
-        ? `已用 ${bytes(sample.memory.available === null ? null : sample.memory.total - sample.memory.available)} · 可用 ${bytes(sample.memory.available)} · 总量 ${bytes(sample.memory.total)}`
-        : "等待 / 不可用"} />
+      <div className="monitor-metric">{sample.cpu === null
+        ? <><strong>CPU 使用率</strong><p>等待有效区间样本</p></>
+        : <Progress label="CPU 使用率" value={sample.cpu} description="整机 · 含 steal" />}</div>
+      <div className="monitor-metric">{memory && memoryPercent !== null
+        ? <Progress label="内存使用率" value={memoryPercent} description={`已用 ${bytes(usedMemory)} / ${bytes(memory.total)} · 可用 ${bytes(memory.available)}`} />
+        : <><strong>内存使用率</strong><p>{memory ? `总量 ${bytes(memory.total)} · 可用内存未知` : "未取得内存数据"}</p></>}</div>
     </div>
-    {Trend({history: state.history})}
+    {state.history.some(point => point.cpu !== null || point.memory !== null) && <Trend history={state.history} />}
     <section aria-label="网络接口速率">
-      <div className="monitor-section-heading"><h3>网络接口</h3><span>按远端采样间隔计算</span></div>
-      <div className="monitor-table-scroll ui-scroll-area" role="region" aria-label="网络接口列表" tabIndex={0}><table className="monitor-table"><thead><tr><th scope="col">接口</th><th scope="col" className="monitor-number">接收</th><th scope="col" className="monitor-number">发送</th></tr></thead>
-        <tbody>{sample?.interfaces.map(value => <tr key={value.name}><td>{value.name}</td>
-          <td className="monitor-number">{value.rx === null ? "等待区间样本" : `${bytes(value.rx)}/s`}</td><td className="monitor-number">{value.tx === null ? "等待区间样本" : `${bytes(value.tx)}/s`}</td></tr>)}</tbody></table>
-        {!sample?.interfaces.length && <p className="ssh-hint">网络接口等待 / 不可用</p>}</div>
+      <div className="monitor-section-heading"><h3>网络接口</h3></div>
+      {sample.interfaces.length ? <div className="monitor-table-scroll ui-scroll-area" role="region" aria-label="网络接口列表" tabIndex={0}><table className="monitor-table"><thead><tr><th scope="col">接口</th><th scope="col" className="monitor-number">接收</th><th scope="col" className="monitor-number">发送</th></tr></thead>
+        <tbody>{sample.interfaces.map(value => <tr key={value.name}><td className="monitor-interface-name">{value.name}</td>
+          <td className="monitor-number">{value.rx === null ? <abbr title="等待区间样本">—</abbr> : `${bytes(value.rx)}/s`}</td>
+          <td className="monitor-number">{value.tx === null ? <abbr title="等待区间样本">—</abbr> : `${bytes(value.tx)}/s`}</td></tr>)}</tbody></table></div> : <p className="monitor-note">未取得网络接口数据。</p>}
     </section>
     <section aria-label="文件系统容量">
-      <div className="monitor-section-heading"><h3>本地文件系统</h3><span>{state.disk ? `采样于 ${time(state.disk.sampledAt)}` : "等待采样"}</span></div>
-      {state.disk?.frame.status === "error" && <Notice tone="warning">文件系统采集失败或超过 3 秒，主指标继续采样。</Notice>}
-      {state.disk?.frame.status === "unavailable" && <Notice tone="warning">GNU df、timeout 或临时目录能力不可用。</Notice>}
-      {state.disk && sample && sample.seconds - state.disk.sampledSeconds > 15 && <Notice tone="warning">文件系统数据已过期。</Notice>}
-      <div className="monitor-table-scroll ui-scroll-area" role="region" aria-label="文件系统列表" tabIndex={0}><table className="monitor-table"><thead><tr><th scope="col">挂载点</th><th scope="col">类型</th><th scope="col" className="monitor-number">已用 / 总量</th><th scope="col" className="monitor-number">可用</th><th scope="col" className="monitor-number">使用率</th></tr></thead>
-        <tbody>{state.disk?.frame.filesystems.map(value => <tr key={`${value.type}:${value.mount}`}><td className="monitor-path">{value.mount}</td><td>{value.type}</td>
+      <div className="monitor-section-heading"><h3>本地文件系统</h3>{disk && filesystems.length > 0 && <span>采样于 {time(disk.sampledAt)}</span>}</div>
+      {disk?.frame.status === "error" && <Notice tone="warning">文件系统采集失败或超过 3 秒，主指标继续采样。</Notice>}
+      {disk?.frame.status === "unavailable" && <Notice tone="warning">GNU df、timeout 或临时目录能力不可用。</Notice>}
+      {disk && filesystems.length > 0 && sample.seconds - disk.sampledSeconds > 15 && <Notice tone="warning">文件系统数据已过期。</Notice>}
+      {filesystems.length ? <div className="monitor-table-scroll ui-scroll-area" role="region" aria-label="文件系统列表" tabIndex={0}><table className="monitor-table"><thead><tr><th scope="col">挂载点</th><th scope="col">类型</th><th scope="col" className="monitor-number">已用 / 总量</th><th scope="col" className="monitor-number">可用</th><th scope="col" className="monitor-number">使用率</th></tr></thead>
+        <tbody>{filesystems.map(value => <tr key={`${value.type}:${value.mount}`}><td className="monitor-path">{value.mount}</td><td>{value.type}</td>
           <td className="monitor-number">{bytes(value.used)} / {bytes(value.total)}</td><td className="monitor-number">{bytes(value.available)}</td><td className="monitor-number">{value.percent}%</td></tr>)}</tbody></table></div>
+        : !disk || disk.frame.status === "ok" ? <p className="monitor-note">{disk ? "没有可见的本地文件系统。" : "等待文件系统样本。"}</p> : null}
     </section>
-  </div>;
-  const processView = <section className="monitor-processes">
-    <div className="monitor-section-heading monitor-process-heading"><p className="monitor-process-count">{sample ? `已采到 ${sample.processes.length} 项 · 每页 100 项` : "等待进程样本"}</p>
+  </div> : <div className="monitor-empty"><Icon name="monitor" size={24} /><h3>{state.status === "starting" ? "等待首个样本" : "尚无监控样本"}</h3>
+    {state.status === "idle" && <p>{selected ? "开始监控后即可查看资源使用情况。" : "选择要监控的 Linux 主机。"}</p>}</div>;
+  const processView = sample ? <section className="monitor-processes">
+    <div className="monitor-section-heading monitor-process-heading"><p className="monitor-process-count">{`已采到 ${sample.processes.length} 项 · 每页 100 项`}</p>
       <SelectField label="进程排序" value={sort} onValueChange={setSort} options={[{ value: "cpu", label: "CPU 从高到低" }, { value: "memory", label: "内存从高到低" }]} /></div>
     <p className="ssh-hint">CPU 以单核 100% 计算，多核进程可超过 100%。RSS 为驻留内存。</p>
     {sample && !sample.ticksAvailable && <Notice tone="warning">CLK_TCK 不可用，进程 CPU 无法计算。</Notice>}
@@ -130,32 +157,49 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager,request,bl
       {sample.unreadable} 项读取失败或已退出。{sample.limited && "已达到 2048 项采集上限。"}仅展示当前可见范围。</Notice>}
     <div className="monitor-table-scroll monitor-process-table ui-scroll-area" role="region" aria-label="进程列表" tabIndex={0}><table className="monitor-table"><thead><tr><th scope="col" className="monitor-number">PID</th><th scope="col">进程名</th><th scope="col" className="monitor-number">区间 CPU</th><th scope="col" className="monitor-number">RSS</th></tr></thead>
       <tbody>{shownProcesses.map(value => <tr key={value.pid}><td className="monitor-number">{value.pid}</td><td className="monitor-path">{value.name}</td><td className="monitor-number">{percent(value.cpu)}</td><td className="monitor-number">{bytes(value.rss)}</td></tr>)}</tbody></table></div>
-    <div className="monitor-controls"><Button size="sm" variant="secondary" disabled={shownProcessPage === 0} onClick={() => setProcessPage(shownProcessPage - 1)}>上一页进程</Button>
+    <div className="monitor-pagination"><Button size="sm" variant="secondary" disabled={shownProcessPage === 0} onClick={() => setProcessPage(shownProcessPage - 1)}>上一页进程</Button>
       <span>第 {shownProcessPage + 1} / {processPages} 页</span>
       <Button size="sm" variant="secondary" disabled={shownProcessPage + 1 >= processPages} onClick={() => setProcessPage(shownProcessPage + 1)}>下一页进程</Button></div>
-  </section>;
+  </section> : <p className="monitor-note">尚无进程样本。</p>;
   return <ToolSidebar panelId="monitor-panel" ref={dialogRef} open={open} blocked={blocked} onOpenChange={onOpenChange} title="Linux 主机监控">
     <div className="linux-monitor">
       <div className="monitor-summary">
-        <div className="monitor-controls">
+        <div className="monitor-controls" ref={controls}>
           <SelectField label="监控主机" value={hostId} onValueChange={chooseTarget}
             options={[{ value: "", label: "选择已有主机", disabled: true }, ...hostPickerOptions(hosts, allStates.flatMap(item => item.host ? [item.host] : []))]} />
-          <Button key={JSON.stringify(selected)} onClick={start} disabled={!selected || active || !isDesktop()}>{state.status === "stopped" || state.status === "failed" ? "重试监控" : "开始监控"}</Button>
-          <Button variant="secondary" onClick={() => manager.stop()} disabled={!active || state.status === "stopping"}>停止监控</Button>
+          <Button ref={monitorAction} variant={active ? "secondary" : "primary"} disabled={stopping || (!active && (!selected || !isDesktop()))}
+            onKeyDown={event => { if (event.repeat && event.key === "Enter") event.preventDefault(); }} onClick={event => {
+              if (event.detail > 1) return;
+              if (active) {
+                if (document.activeElement === event.currentTarget) stopFocus.current = hostId;
+                manager.stop();
+              } else start();
+            }}>{actionLabel}</Button>
         </div>
         {!isDesktop() && <Notice tone="warning">请使用 SuTerm Windows 桌面应用运行主机监控。</Notice>}
         {error && <Notice tone="danger">{error}</Notice>}
-        <div className="monitor-status" role="status"><Badge tone={state.status === "running" ? "positive" : state.status === "stale" ? "accent" : state.status === "failed" ? "danger" : "neutral"}>{statusText[state.status]}</Badge>
-          <span>{state.host?.name}{sample ? ` · 最后采样 ${time(sample.receivedAt)}` : ""}</span></div>
-        {state.message && <p className="ssh-hint">{state.message}</p>}
+        {state.status !== "idle" && <div className="monitor-status" role="status"><Badge tone={state.status === "running" ? "positive" : state.status === "stale" ? "accent" : state.status === "failed" ? "danger" : "neutral"}>{statusText[state.status]}</Badge>
+          {sample && <span>最后采样 {time(sample.receivedAt)}</span>}</div>}
+        {state.message && state.status !== "running" && <p className="monitor-note">{state.message}</p>}
         {state.historyError && <Notice tone="warning">{state.historyError}<Button size="sm" onClick={()=>void manager.retryHistory().catch(error=>setError(String(error)))}>重试历史存储</Button></Notice>}
       </div>
       {state.host?.id === hostId && state.attemptId && reconnectControl?.("monitor", hostId, state.attemptId)}
-      {allStates.length>0&&<section aria-label="后台监控总览"><div className="monitor-section-heading"><h3>后台监控</h3><Button size="sm" variant="secondary" onClick={()=>manager.stopAll()} disabled={!allStates.some(monitorActive)}>停止全部监控</Button></div>
-        <div className="monitor-table-scroll ui-scroll-area" role="region" aria-label="后台监控列表" tabIndex={0}><table className="monitor-table"><thead><tr><th>主机与状态</th><th>最后采样</th><th>操作</th></tr></thead><tbody>{allStates.map(item=><tr key={item.host!.id}><td>{item.host!.name} · {statusText[item.status]}{item.historyError?' · 历史写入异常':''}</td><td>{item.sample?time(item.sample.receivedAt):'等待采样'}</td><td><Button size="sm" variant="ghost" onClick={()=>chooseTarget(item.host!.id)} aria-label={`查看 ${item.host!.name} 监控`}>查看</Button><Button size="sm" variant="ghost" onClick={()=>manager.stop('',item.host!.id)} disabled={!monitorActive(item)||item.status==='stopping'} aria-label={`停止 ${item.host!.name} 监控`}>停止</Button></td></tr>)}</tbody></table></div></section>}
       <Tabs label="主机监控内容" value={tab} onValueChange={setTab} items={[{ value: "overview", label: "概览", content: overview }, { value: "processes", label: "进程", content: processView }, {value:"history",label:"历史",content:historyContent}]} />
-      {(state.diagnostic || state.protocolError) && <details className="monitor-diagnostics"><summary>采样诊断</summary>
-        {state.protocolError && <p>{state.protocolError}</p>}<pre className="ui-scroll-area" role="region" aria-label="采样诊断输出" tabIndex={0}>{state.diagnostic}</pre></details>}
+      {otherTargets.length > 0 && <section aria-label="后台监控总览" className="monitor-background">
+        <div className="monitor-section-heading"><h3>其他监控主机</h3><Button size="sm" variant="secondary" onClick={() => manager.stopAll()} disabled={!allStates.some(item => monitorActive(item) && item.status !== "stopping")}>停止全部监控</Button></div>
+        <ul aria-label="后台监控列表">{otherTargets.map(item => <li key={item.host!.id}>
+          <div><strong>{item.host!.name}</strong><p className="monitor-note">{statusText[item.status]}{item.sample && ` · ${time(item.sample.receivedAt)}`}{item.historyError && " · 历史写入异常"}</p></div>
+          <div className="monitor-background-actions"><Button size="sm" variant="ghost" onClick={() => {
+            chooseTarget(item.host!.id);
+            controls.current?.querySelector<HTMLButtonElement>("button[role='combobox']")?.focus();
+          }} aria-label={`查看 ${item.host!.name} 监控`}>查看</Button>
+            <Button size="sm" variant="ghost" onClick={() => manager.stop("", item.host!.id)} disabled={!monitorActive(item) || item.status === "stopping"} aria-label={`停止 ${item.host!.name} 监控`}>停止</Button></div>
+        </li>)}</ul>
+      </section>}
+      {(state.diagnostic || state.protocolError) && <Collapsible title="采样诊断">
+        {state.protocolError && <Notice tone="warning">{state.protocolError}</Notice>}
+        {state.diagnostic && <pre className="monitor-diagnostic ui-scroll-area" role="region" aria-label="采样诊断输出" tabIndex={0}>{state.diagnostic}</pre>}
+      </Collapsible>}
     </div>
   </ToolSidebar>;
 }

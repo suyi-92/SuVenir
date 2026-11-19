@@ -78,7 +78,15 @@ test("monitor start binds its history identity and request to the reviewed confi
 
 test("normal monitor entry uses one long exec and computes complete frames while preserving focus", async ({ page }) => {
   await seed(page);
+  const panel = dialog(page);
+  await expect(panel.getByRole("heading", { name: "尚无监控样本" })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "开始监控", exact: true })).toBeDisabled();
+  await expect(panel.getByRole("button", { name: "停止监控", exact: true })).toHaveCount(0);
+  await expect(panel.getByRole("progressbar")).toHaveCount(0);
+  await expect(panel.getByRole("img", { name: /使用率/u })).toHaveCount(0);
   const id = await start(page);
+  await expect(panel.getByRole("button", { name: "开始监控", exact: true })).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "停止监控", exact: true })).toBeFocused();
   const request = (await sshCalls(page, "tool_start"))[0].args.request;
   expect(request.timeoutMs).toBeNull();
   expect(request.command).toContain("sh -c");
@@ -87,10 +95,14 @@ test("normal monitor entry uses one long exec and computes complete frames while
   await expect(dialog(page)).toHaveAttribute("id", "monitor-panel");
   const value = frame(id, 1, 10);
   await output(page, id, value.slice(0, 100), 1);
+  await expect(panel.getByRole("heading", { name: "等待首个样本" })).toBeVisible();
+  await expect(panel.getByRole("progressbar")).toHaveCount(0);
   await expect(dialog(page).getByText("采样中", { exact: true })).toHaveCount(0);
   await output(page, id, value.slice(100), 2);
   await expect(dialog(page).getByText("采样中", { exact: true })).toBeVisible();
-  await expect(dialog(page).getByText("等待有效区间样本 · 整机 0–100% · 包含 steal", { exact: true })).toBeVisible();
+  await expect(panel.getByText("等待有效区间样本", { exact: true })).toBeVisible();
+  await expect(panel.getByRole("progressbar", { name: "CPU 使用率" })).toHaveCount(0);
+  await expect(panel.getByRole("progressbar", { name: "内存使用率" })).toHaveAttribute("aria-valuenow", "50");
   await dialog(page).getByRole("tab", { name: "进程", exact: true }).click();
   const sorting = dialog(page).getByRole("combobox", { name: "进程排序", exact: true });
   await sorting.focus();
@@ -201,10 +213,13 @@ test("stopping confirms cleanup only after the native finished event", async ({ 
   await page.evaluate(() => { (window as any).__sshTest.controls.holdToolCancel = true; });
   await dialog(page).getByRole("button", { name: "停止监控", exact: true }).click();
   await expect(dialog(page).getByText("正在停止", { exact: true })).toBeVisible();
+  await expect(dialog(page).getByRole("button", { name: "停止监控", exact: true })).toBeDisabled();
+  await expect(dialog(page).getByRole("button", { name: "重试监控", exact: true })).toHaveCount(0);
   await expect(dialog(page).getByText(/本地连接资源已清理/u)).toHaveCount(0);
   await emitSsh(page, id, { type: "finished", reason: "cancelled", exitCode: 1, message: "工具作业已取消" });
   await expect(dialog(page).getByText("已停止", { exact: true })).toBeVisible();
   await expect(dialog(page).getByText(/本地连接资源已清理/u)).toBeVisible();
+  await expect(dialog(page).getByRole("button", { name: "重试监控", exact: true })).toBeFocused();
 });
 
 test("disk frames preserve their own sample time and expire independently of receive time", async ({ page }) => {
@@ -350,21 +365,17 @@ test.describe("monitor layout and native scroll areas", () => {
         const overviewLayout = await dialog(page).evaluate(element => {
           const controls = element.querySelector(".monitor-controls")!;
           const host = controls.querySelector("[role=combobox]")!.getBoundingClientRect();
-          const buttons = [...controls.querySelectorAll("button:not([role=combobox])")].map(node => node.getBoundingClientRect());
+          const button = controls.querySelector("button:not([role=combobox])")!.getBoundingClientRect();
           const body = element.querySelector(".tool-sidebar-body")!;
-          return { singleColumn: element.querySelector(".linux-monitor")!.clientWidth <= 260, wide: element.querySelector(".linux-monitor")!.clientWidth > 520, overflow: body.scrollWidth - body.clientWidth,
+          return { compact: element.querySelector(".linux-monitor")!.clientWidth <= 300, overflow: body.scrollWidth - body.clientWidth,
             left: controls.getBoundingClientRect().left - element.querySelector(".monitor-overview")!.getBoundingClientRect().left,
-            bottoms: buttons.map(rect => Math.abs(rect.bottom - host.bottom)),
-            stacked: buttons.every(rect => rect.top >= host.bottom),
-            buttonsStacked: buttons[1].top >= buttons[0].bottom,
-            buttonBottoms: Math.abs(buttons[0].bottom - buttons[1].bottom) };
+            bottom: Math.abs(button.bottom - host.bottom),
+            stacked: button.top >= host.bottom };
         });
         expect(overviewLayout.overflow).toBeLessThanOrEqual(1);
         expect(Math.abs(overviewLayout.left)).toBeLessThanOrEqual(1);
-        if (overviewLayout.singleColumn) expect(overviewLayout.buttonsStacked).toBe(true);
-        else expect(overviewLayout.buttonBottoms).toBeLessThanOrEqual(1);
-        if (overviewLayout.wide) expect(Math.max(...overviewLayout.bottoms)).toBeLessThanOrEqual(1);
-        else expect(overviewLayout.stacked).toBe(true);
+        if (overviewLayout.compact) expect(overviewLayout.stacked).toBe(true);
+        else expect(overviewLayout.bottom).toBeLessThanOrEqual(1);
 
         await dialog(page).getByRole("tab", { name: "进程", exact: true }).click();
         const processes = dialog(page).getByRole("region", { name: "进程列表", exact: true });

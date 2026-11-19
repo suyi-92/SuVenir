@@ -17,6 +17,36 @@ async function clickActualTarget(page:Page,target:Locator){
  expect(await target.evaluate((element,point)=>{const hit=document.elementFromPoint(point.x,point.y);return hit===element||(hit!==null&&element.contains(hit));},point)).toBe(true);
  await page.mouse.click(point.x,point.y);
 }
+
+test('editable Combobox accepts raw text, can submit the associated form and still selects existing options',async({page})=>{
+ await page.goto(fixture('custom&required&external'));
+ const input=field(page);
+ await expect(input).toHaveValue('alpha');
+ await input.fill('  新增分组  ');
+ await expect(requests(page)).toHaveText('["  新增分组  "]');
+ await input.press('Escape');await expect(list(page)).toHaveCount(0);await expect(input).toHaveValue('  新增分组  ');
+ await input.fill('边界');await expect(list(page).getByRole('option')).toHaveCount(1);
+ await expect(input).not.toHaveAttribute('aria-activedescendant',/.+/);
+ await input.press('Enter');await expect(output(page,'项目表单结果')).toHaveText('[["project","边界"]]');
+ await input.click();await input.press('ArrowDown');await input.press('ArrowDown');await input.press('Enter');
+ await expect(input).toHaveValue('beta');await expect(output(page,'项目提交次数')).toHaveText('1');
+ await input.click();await clickActualTarget(page,list(page).getByRole('option',{name:'Atlas 中文项目',exact:true}));
+ await expect(input).toHaveValue('alpha');await expect(input).toBeFocused();
+ await input.fill('');await expect(requests(page)).toHaveText('["  新增分组  ","边界","beta","alpha",null]');
+ await requestSubmit(page);await expect(output(page,'项目提交次数')).toHaveText('1');await expect(input).toBeFocused();
+});
+
+test('editable Combobox preserves composition, native maxlength and controlled rejection',async({page})=>{
+ await page.goto(fixture('custom&length'));
+ const input=field(page);await input.click();
+ await input.dispatchEvent('compositionstart',{data:''});await input.fill('中文组合');
+ await expect(input).toHaveValue('中文组合');await expect(requests(page)).toHaveText('[]');
+ await input.press('Enter');await expect(output(page,'项目提交次数')).toHaveText('0');
+ await input.dispatchEvent('compositionend',{data:'中文组合'});await expect(requests(page)).toHaveText('["中文组合"]');
+ await input.press('Control+A');await input.pressSequentially('abcdefghijk');await expect(input).toHaveValue('abcdefgh');
+ await consumerUpdate(page,'切换拒绝');await input.fill('请求被拒绝');await expect(input).toHaveValue('abcdefgh');
+ await requestSubmit(page);await expect(output(page,'项目表单结果')).toHaveText('[["project","abcdefgh"]]');
+});
 async function open(page:Page,query=''){
  await page.goto(fixture(query));if(new URLSearchParams(query).has('dialog'))await page.getByRole('button',{name:'打开项目弹窗',exact:true}).click();
  await field(page).click();await expect(list(page)).toBeVisible();await expect(field(page)).toBeFocused();

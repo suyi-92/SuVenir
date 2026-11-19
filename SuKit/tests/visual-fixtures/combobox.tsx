@@ -22,6 +22,7 @@ function ComboboxContract(){
  const external=params.has('external'),inDialog=params.has('dialog');
  const field=mounted&&<Combobox label="契约项目" value={value} onValueChange={next=>{setRequests(old=>[...old,next]);if(!reject)setValue(next);}} options={options}
   name={params.has('unnamed')?undefined:'project'} form={external?'combobox-form':undefined} required={params.has('required')} disabled={disabled} size={params.has('small')?'sm':'md'}
+  allowCustomValue={params.has('custom')} maxLength={params.has('length')?8:undefined}
   placeholder="输入项目名称" autoFocus={params.has('autofocus')} hideLabel={params.has('hideLabel')} id="contract-project" aria-describedby="extra-project-help"
   description="输入中文或英文片段搜索，只有明确选中候选才会提交。" error={params.has('error')?'项目需要调用方确认。':undefined}/>;
  const form=<Stack gap={4}>

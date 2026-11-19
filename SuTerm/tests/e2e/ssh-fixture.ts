@@ -87,6 +87,7 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
             return configSnapshot();
           }
           if (command === "ssh_environment") {
+            const config = configSnapshot(args.targets ?? []);
             return {
               available: true,
               sshDirectory: "C:\\fixture-user\\.ssh",
@@ -95,12 +96,13 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
                 { name: "server-specific", path: "C:\\fixture-user\\.ssh\\server-specific" },
               ],
               message: "已检测到 OpenSSH 和 2 个私钥文件",
-              configPath: "C:\\fixture-user\\.ssh\\config",
-              hosts: configSnapshot().hosts,
-              configRevision: configSnapshot().revision,
-              configSourceDigests:configSnapshot().sourceDigests,
-              configMessage: `从 config 检测到 ${controls.configHosts.length} 台主机`,
-              configComplete: controls.configComplete,
+              configPath: config.path,
+              hosts: config.hosts,
+              configRevision: config.revision,
+              configTargetRevisions: config.targetRevisions,
+              configSourceDigests: config.sourceDigests,
+              configMessage: config.message,
+              configComplete: config.complete,
             };
           }
           if (command === "ssh_connect" || command === "local_powershell_connect") {
