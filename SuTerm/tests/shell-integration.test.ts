@@ -25,6 +25,21 @@ test("malformed, over-budget and NUL-bearing metadata never updates cwd", () => 
   assert.equal(session.acceptOsc(frame(3, "command-unavailable", "filtered")), true);
   assert.equal(session.getSnapshot().cwd, "");
 });
+test("Readline edit metadata requires an authenticated Bash prompt phase and rejects redraws", () => {
+  const session = new ShellIntegrationSession(binding);
+  const edits: number[] = [];
+  session.onEvent(event => { if (event.kind === "edit") edits.push(event.sequence); });
+  assert.equal(session.acceptOsc(frame(1, "edit", "readline-column")), false);
+  assert.ok(session.acceptOsc(frame(1, "ready", "bash 5.2")));
+  assert.equal(session.acceptOsc(frame(2, "edit", "readline-column")), false);
+  assert.ok(session.acceptOsc(frame(2, "prompt", "")));
+  assert.equal(session.acceptOsc(frame(3, "edit", "readline-column", "0".repeat(32))), false);
+  assert.equal(session.acceptOsc(frame(3, "edit", "some text")), false);
+  assert.ok(session.acceptOsc(frame(3, "edit", "readline-column")));
+  assert.equal(session.acceptOsc(frame(3, "edit", "readline-column")), false);
+  assert.deepEqual(edits, [3]);
+  assert.equal(session.getSnapshot().lastCommand, "");
+});
 test("cwd metadata retains legal POSIX newline and tab path characters", () => {
   const session = new ShellIntegrationSession(binding); const cwd = "/tmp/line\nwith\ttab";
   assert.ok(session.acceptOsc(frame(1, "cwd", cwd))); assert.equal(session.getSnapshot().cwd, cwd);

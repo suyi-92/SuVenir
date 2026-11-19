@@ -127,6 +127,10 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager,request,bl
     if(value.hostId){
       if(!hosts.some(host=>host.id===value.hostId)&&!manager.find(value.hostId))return '此主机已失效，请重新选择主机。';
       chooseTarget(value.hostId);
+    } else if (!selected && !state.host) {
+      const background = allStates.find(item => item.status === "failed" || item.status === "stale" || item.protocolError || item.historyError)
+        ?? allStates.find(monitorActive);
+      if (background?.host) chooseTarget(background.host.id);
     }
   },onPresented,value=>value.jobId&&!manager.getAllSnapshot().some(item=>item.attemptId===value.jobId&&item.host?.id===value.hostId)?'此监控作业已结束或已被替换，请查看当前监控。':value.hostId&&!value.jobId&&!hosts.some(host=>host.id===value.hostId)&&!manager.find(value.hostId)?'此主机已失效，请重新选择主机。':undefined);
   const sample = state.sample;
@@ -235,8 +239,9 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager,request,bl
             onKeyDown={event => { if (event.repeat && event.key === "Enter") event.preventDefault(); }} onClick={event => {
               if (event.detail > 1) return;
               if (active) {
+                if (manager.find(hostId)?.attemptId !== state.attemptId) { setError("该监控作业已变化，请查看当前监控。"); return; }
                 if (document.activeElement === event.currentTarget) stopFocus.current = hostId;
-                manager.stop();
+                manager.stop("", hostId);
               } else start();
             }}>{actionLabel}</Button>
         </div>
@@ -249,12 +254,16 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager,request,bl
       {otherTargets.length > 0 && <section aria-label="后台监控总览" className="monitor-background">
         <div className="monitor-section-heading"><h3>其他监控主机</h3><Button size="sm" variant="secondary" onClick={() => manager.stopAll()} disabled={!allStates.some(item => monitorActive(item) && item.status !== "stopping")}>停止全部监控</Button></div>
         <ul aria-label="后台监控列表">{otherTargets.map(item => <li key={item.host!.id}>
-          <div><strong>{item.host!.name}</strong><p className="monitor-note">{statusText[item.status]}{item.sample && ` · ${time(item.sample.receivedAt)}`}{item.historyError && " · 历史写入异常"}</p></div>
+          <div><strong>{item.host!.name}</strong><p className="monitor-note">{statusText[item.status]}{item.sample && ` · ${time(item.sample.receivedAt)}`}{item.protocolError && " · 采样协议异常"}{item.historyError && " · 历史写入异常"}</p></div>
           <div className="monitor-background-actions"><Button size="sm" variant="ghost" onClick={() => {
+            if (manager.find(item.host!.id)?.attemptId !== item.attemptId) { setError("该监控作业已变化，请查看当前监控。"); return; }
             chooseTarget(item.host!.id);
             controls.current?.querySelector<HTMLButtonElement>("button[role='combobox']")?.focus();
           }} aria-label={`查看 ${item.host!.name} 监控`}>查看</Button>
-            <Button size="sm" variant="ghost" onClick={() => manager.stop("", item.host!.id)} disabled={!monitorActive(item) || item.status === "stopping"} aria-label={`停止 ${item.host!.name} 监控`}>停止</Button></div>
+            <Button size="sm" variant="ghost" onClick={() => {
+              if (manager.find(item.host!.id)?.attemptId !== item.attemptId) { setError("该监控作业已变化，请查看当前监控。"); return; }
+              manager.stop("", item.host!.id);
+            }} disabled={!monitorActive(item) || item.status === "stopping"} aria-label={`停止 ${item.host!.name} 监控`}>停止</Button></div>
         </li>)}</ul>
       </section>}
       {(state.diagnostic || state.protocolError) && <Collapsible title="采样诊断">

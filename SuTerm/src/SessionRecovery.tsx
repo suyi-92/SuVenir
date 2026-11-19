@@ -6,7 +6,7 @@ import type { Host } from "./hosts";
 import { isDesktop } from "./ssh";
 import type { ToolJobManager } from "./tool-runtime";
 import { useToolPresentation } from "./use-tool-presentation";
-import type { ToolRequest } from "./tool-workflow";
+import { recentToolJobs, type ToolRequest } from "./tool-workflow";
 import { createRecoveryRecord, endTmuxCommand, listTmuxCommand, managedSessionFor, parseTmuxSessions, readRecoveryStorage,
   recoveryStorageKey, saveRecoveryRecords, targetMatchesRecord, validTmuxIdentity, type ManagedSession, type RecoveryLayout, type RecoveryRecord, type TmuxSession } from "./session-recovery";
 import "./port-forwarding.css";
@@ -49,12 +49,14 @@ export function SessionRecovery({open,onOpenChange,hosts,tools,hostMessage,onAtt
   const busy = saving || !!operation;
   const [locatedJobId,setLocatedJobId] = useState("");
   const locatedJob = jobs.find(item => item.id === locatedJobId && item.owner === "recovery");
+  const recentJobs = recentToolJobs(jobs, "recovery");
   const dialogRef = useToolPresentation(open, request, blocked, target => {
-    if (target.jobId && !jobs.some(item => item.id === target.jobId && item.owner === "recovery" && item.host.id === target.hostId)) return "此恢复作业已释放。";
     setLocatedJobId(target.jobId ?? "");
     setError("");
-    if (target.hostId && !busy) { setHostId(target.hostId); setSessions(null); }
-  }, onPresented);
+    if (target.hostId && !busy && target.hostId !== hostId && hosts.some(host => host.id === target.hostId)) { setHostId(target.hostId); setSessions(null); }
+  }, onPresented, target => {
+    if (target.jobId && !tools.getSnapshot().some(item => item.id === target.jobId && item.owner === "recovery" && item.host.id === target.hostId)) return "此恢复作业已释放。";
+  });
   const selectedRevision = host?.targetRevision ?? configRevision;
   useEffect(() => setSessions(null), [selectedRevision]);
   useEffect(()=>{
@@ -164,9 +166,15 @@ export function SessionRecovery({open,onOpenChange,hosts,tools,hostMessage,onAtt
         <Button variant="secondary" disabled={!isDesktop()||!host||busy||blocked} onClick={()=>host&&run("list",host)}>读取远端 tmux 会话</Button>
         <Button variant="ghost" disabled={busy} onClick={()=>{setStorage(readRecoveryStorage());setError("");}}>重新读取恢复记录</Button></div>
       </div>
-      {locatedJob && <section aria-label="已定位的恢复作业" data-native-located data-native-location-token={request?.serial}>
+      {recentJobs.length > 1 && <SelectField label="最近的恢复作业" value={recentJobs.some(item => item.id === locatedJobId) ? locatedJobId : ""}
+        onValueChange={setLocatedJobId} options={[{ value: "", label: "选择恢复作业", disabled: true },
+          ...recentJobs.map(item => ({ value: item.id, label: `${item.label} · ${item.host.name} · ${item.id.slice(-8)}` }))]} />}
+      {locatedJob && <section aria-label="已定位的恢复作业" data-native-located data-native-location-token={request?.jobId === locatedJob.id ? request.serial : undefined}>
         <strong>{locatedJob.label} · {locatedJob.host.name}</strong>
         <p role="status">{locatedJob.error || locatedJob.result?.message || "正在执行"}</p>
+        {locatedJob.status === "finished" && !!locatedJob.output.some(item => item.stream === "stderr") && <details><summary>恢复诊断</summary>
+          <pre className="forward-diagnostic ui-scroll-area" tabIndex={0}>{locatedJob.output.filter(item => item.stream === "stderr").map(item => item.text).join("")}</pre>
+        </details>}
       </section>}
       {operation&&<p role="status">{operation.host.name} · {operation.kind==="list"?"正在核实远端会话":"正在结束远端会话"} · 认证由工具认证队列处理</p>}
       {sessions&&<section className="forward-rule" aria-label="远端 tmux 会话列表"><strong>{sessions.host.name} 的远端会话</strong>

@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { chooseHostRowAction, chooseTerminalAction, emitSsh, installSshMock, outputSsh, readWorkspaceAfterConflict, sshCalls, terminalShortcut } from "./ssh-fixture";
+import { chooseApplicationAction, chooseHostRowAction, chooseTerminalAction, emitSsh, installSshMock, outputSsh, readWorkspaceAfterConflict, sshCalls, terminalShortcut } from "./ssh-fixture";
 
 const panes = (page: Page) => page.locator(".session-pane:visible");
 const primary = (page: Page) => page.locator('.session-pane[data-primary="true"]:visible');
@@ -14,6 +14,14 @@ test("new-terminal menu and both right splits preserve SSH and local PowerShell 
   await page.getByRole("button", { name: "新建终端", exact: true }).click();
   await page.getByRole("menuitem", { name: "本地 PowerShell", exact: true }).click();
   await expect(primary(page)).toContainText("fixture-local");
+  for (const name of ["文件", "Linux 主机监控", "端口转发"]) {
+    await chooseApplicationAction(page, name);
+    await expect(page.getByRole("complementary", { name, exact: true })).toBeVisible();
+  }
+  expect(await sshCalls(page, "tool_start")).toHaveLength(0);
+  await chooseApplicationAction(page, "端口转发");
+  await chooseTerminalAction(page, "Linux 主机监控");
+  await expect(page.getByRole("complementary", { name: "Linux 主机监控" })).toBeVisible();
   await expect(page.locator(".session-tab-name").filter({ hasText: "PowerShell 7.6.9" })).toBeVisible();
   await expect(page.locator(".session-tab")).toHaveCount(2);
   const firstLocal = (await sshCalls(page, localConnect))[0].args;

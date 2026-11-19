@@ -95,13 +95,19 @@
 }
 
 .sftp-explorer-toolbar {
-  --sftp-main-action-width: 48px;
+  --sftp-main-action-width: 56px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--sftp-main-action-width);
+  grid-template-areas: "host action";
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.sftp-native-toolbar {
+  --sftp-main-action-width: 48px;
   grid-template-columns: minmax(0, 1fr) 4.75rem var(--sftp-main-action-width) var(--ui-control-sm);
   grid-template-areas: "host status action more";
-  align-items: center;
   gap: 4px;
-  min-width: 0;
 }
 .sftp-host-slot { grid-area: host; min-width: 0; }
 .sftp-status-slot { grid-area: status; }
@@ -113,14 +119,17 @@
   min-width: 0;
   min-height: var(--ui-control-sm);
 }
+.tool-sidebar-heading-actions > .sftp-status-slot { justify-content: flex-end; min-width: 5rem; }
 @container (max-width: 282px) {
-  .sftp-explorer-toolbar {
+  .sftp-native-toolbar {
     grid-template-columns: minmax(0, 1fr) var(--sftp-main-action-width) var(--ui-control-sm);
     grid-template-areas: "host host host" "status action more";
     column-gap: 2px;
   }
 }
 .sftp-path-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: end; }
+.sftp-other-transfers { display: grid; gap: 6px; border-bottom: 1px solid var(--ui-border); padding-bottom: 6px; }
+.sftp-other-transfers ul { margin: 0; padding-inline-start: 1.2em; font-size: 12px; color: var(--ui-muted); }
 .sftp-file-connection-details { display: grid; gap: 10px; overflow-wrap: anywhere; }
 .sftp-connection-options { display: grid; gap: 6px; padding: 8px; background: var(--ui-surface); border: 1px solid var(--ui-border); }
 :is(.sftp-directory, .sftp-explorer, .sftp-batch-scroll, .sftp-task-scroll, .sftp-history-scroll, .sftp-operation-notices) {

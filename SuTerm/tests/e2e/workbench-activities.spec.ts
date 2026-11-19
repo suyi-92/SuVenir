@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { chooseApplicationAction, chooseTerminalAction, installSshMock, openTasks, outputSsh, setConnectionPanelOpen, sshCalls } from "./ssh-fixture";
+import { chooseApplicationAction, chooseTerminalAction, installSshMock, outputSsh, setConnectionPanelOpen, sshCalls } from "./ssh-fixture";
 import { fileOptionDialog } from "./sftp-explorer-fixture";
 
 test("a host row menu accepts pointer clicks beside a wide tool at minimum size", async ({ page }) => {
@@ -77,8 +77,8 @@ test("forty hosts share a keyboard-accessible sidebar with background jobs and k
   const check=page.getByRole("dialog",{name:"主机诊断",exact:true});
   await check.getByRole("button",{name:"开始检查"}).click();
   expect((await sshCalls(page,"tool_start"))[0].args.request.host.id).toBe("saved-0");
-  const background = await openTasks(page);
-  await background.getByRole("button", { name: "打开并管理 工具连接检查 · 同名节点" }).press("Enter");
+  await rail.getByRole("button", { name: "主机诊断", exact: true }).press("Enter");
+  await expect(check).toContainText("已定位此检查作业");
   expect(await sshCalls(page, "tool_start")).toHaveLength(1);
   expect(await sshCalls(page, "tool_cancel")).toHaveLength(0);
 });
@@ -173,7 +173,7 @@ test("a new workbench run keeps a saved forwarding policy and resets the SFTP co
   await page.getByRole("article",{name:host.name}).getByRole("button").click();
   await chooseApplicationAction(page,"文件");
   await files.getByRole("button", { name: "连接", exact: true }).click();
-  await files.getByRole("button",{name:"更多文件操作"}).click();
+  await files.getByRole("button",{name:"文件设置"}).click();
   await page.getByRole("menuitem",{name:"连接选项"}).click();
   await reconnectFile.check();
   await expect(reconnectFile).toBeChecked();
@@ -200,7 +200,7 @@ test("a new workbench run keeps a saved forwarding policy and resets the SFTP co
   await expect(connect).toBeEnabled();
   expect(await sshCalls(page, "tool_start")).toHaveLength(0);
   await connect.click();
-  await files.getByRole("button",{name:"更多文件操作"}).click();
+  await files.getByRole("button",{name:"文件设置"}).click();
   await page.getByRole("menuitem",{name:"连接选项"}).click();
   await expect(reconnectFile).toBeVisible();
   await expect(reconnectFile).not.toBeChecked();
@@ -239,7 +239,7 @@ test("split panes and two background SFTP jobs retain their targets across match
     await chooseTerminalAction(page, "文件");
     await expect(target).toContainText(host.address);
     await files.getByRole("button", { name: "连接", exact: true }).click();
-    await files.getByRole("button",{name:"更多文件操作"}).click();
+    await files.getByRole("button",{name:"文件设置"}).click();
     await page.getByRole("menuitem",{name:"连接选项"}).click();
     if (index === 0) await reconnect.check();
     await files.getByRole("button", { name: "收起文件侧栏" }).click();
@@ -248,14 +248,12 @@ test("split panes and two background SFTP jobs retain their targets across match
   const jobs = await sshCalls(page, "tool_start");
   expect(jobs.map(call => call.args.request.host.id)).toEqual(hosts.map(host => host.id));
   expect(jobs[0].args.request.jobId).not.toBe(jobs[1].args.request.jobId);
-  const background = await openTasks(page);
-  await expect(background).toContainText("2 项活动工具");
-  const records = background.getByRole("listitem", { name: "SFTP · 生产网关", exact: true });
-  await expect(records).toHaveCount(2);
   for (const [index, host] of hosts.entries()) {
-    await records.filter({ hasText: host.address }).getByRole("button", { name: "打开并管理 SFTP · 生产网关" }).press("Enter");
+    await chooseApplicationAction(page, "文件");
+    await target.click();
+    await page.getByRole("option", { name: new RegExp(host.address.replaceAll(".", "\\."), "u") }).click();
     await expect(target).toContainText(host.address);
-    await files.getByRole("button",{name:"更多文件操作"}).click();
+    await files.getByRole("button",{name:"文件设置"}).click();
     await page.getByRole("menuitem",{name:"连接选项"}).click();
     await expect(reconnect).toBeChecked({ checked: index === 0 });
     await files.getByRole("button", { name: "收起文件侧栏" }).click();
@@ -274,7 +272,7 @@ test("each activity toggles its complete tool in the same sidebar and returns fo
   await page.reload();
   const rail = page.getByRole("navigation", { name: "活动栏" });
   const targets = [
-    { title: "文件", action: "更多文件操作" },
+    { title: "文件", action: "文件设置" },
     { title: "Linux 主机监控", action: "开始监控" },
     { title: "端口转发", action: "新增转发规则" },
   ];

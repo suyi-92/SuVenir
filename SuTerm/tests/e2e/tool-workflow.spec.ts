@@ -1,4 +1,4 @@
-import { openTasks, setConnectionPanelOpen } from "./ssh-fixture";
+import { setConnectionPanelOpen } from "./ssh-fixture";
 import { fileOptionDialog } from "./sftp-explorer-fixture";
 import {expect,test,type Page} from '@playwright/test';
 import {chooseApplicationAction,chooseTerminalAction,emitSsh,installSshMock,outputSsh,sshCalls,terminalShortcut} from './ssh-fixture';
@@ -20,7 +20,7 @@ async function hostTool(page: Page, host: typeof one, name: string) {
 }
 
 async function fileOption(page: Page, name: string) {
-  await tool(page,"文件").getByRole("button",{name:"更多文件操作"}).click();
+  await tool(page,"文件").getByRole("button",{name:"文件设置"}).click();
   await page.getByRole("menuitem",{name,exact:true}).click();
 }
 
@@ -232,11 +232,24 @@ test('monitor context changes select an independent host and stop only its curre
  await expect(monitor.getByRole('button',{name:'开始监控',exact:true})).toHaveCount(0);await expect(monitor.getByRole('button',{name:'停止监控',exact:true})).toBeEnabled();expect(await sshCalls(page,'tool_start')).toHaveLength(2);expect(first).not.toBe(second.jobId);
 });
 
-test('check failures stay attention-worthy and opening a retained result never restarts it',async({page})=>{
+test('a failed diagnostic can be reopened by exact job after its host is removed',async({page})=>{
  await seed(page);await hostTool(page,one,'主机诊断');const check=tool(page,'主机诊断');await check.getByRole('button',{name:'开始检查'}).click();const id=(await sshCalls(page,'tool_start')).at(-1)!.args.request.jobId;
- await emitSsh(page,id,{type:'finished',reason:'completed',exitCode:0,message:'未收到标记'});await openTasks(page);const hub=page.getByRole("complementary", { name: "任务", exact: true });
- await expect(hub).toContainText('0 项活动工具 · 1 项需关注工具');await expect(hub).toContainText('客户端退出码 0 · 未收到检查标记');
- await hub.getByRole('button',{name:`打开并管理 工具连接检查 · ${one.name}`,exact:true}).click();await expect(hub).toBeVisible();await expect(check).toBeVisible();expect(await sshCalls(page,'tool_start')).toHaveLength(1);
+ await emitSsh(page,id,{type:'finished',reason:'completed',exitCode:0,message:'未收到标记'});
+ await expect(check).toContainText('客户端退出码 0 · 未收到检查标记');
+ await check.getByRole("button", {name:"关闭工具检查"}).click();
+ await page.evaluate(id => {
+   const key = "suterm.hosts.v1", oldValue = localStorage.getItem(key);
+   const newValue = JSON.stringify(JSON.parse(oldValue!).filter((host: { id: string }) => host.id !== id));
+   localStorage.setItem(key, newValue);
+   window.dispatchEvent(new StorageEvent("storage", {key, oldValue, newValue}));
+ }, one.id);
+ await page.getByRole('navigation',{name:'活动栏'}).getByRole("button",{name:"主机诊断",exact:true}).click();
+ const result = check.getByRole("region", { name: `${one.name} 工具检查` });
+ await expect(result).toContainText("已定位此检查作业");
+ await expect(result).toContainText(one.address);
+ await expect(check.getByRole("combobox", {name:"检查主机"})).toContainText("连接快照");
+ await expect(check.getByRole("button", {name:"开始检查"})).toBeDisabled();
+ expect(await sshCalls(page,'tool_start')).toHaveLength(1);
 });
 test('a stopped monitor leaves another target ready for a separate manual start',async({page})=>{
  await seed(page);await hostTool(page,one,'Linux 主机监控');const monitor=tool(page,'Linux 主机监控');await monitor.getByRole('button',{name:'开始监控',exact:true}).click();const id=(await sshCalls(page,'tool_start')).at(-1)!.args.request.jobId;
@@ -245,10 +258,11 @@ test('a stopped monitor leaves another target ready for a separate manual start'
  expect(await sshCalls(page,'tool_start')).toHaveLength(1);expect((await sshCalls(page,'tool_cancel')).every(call=>call.args.jobId===id)).toBe(true);
 });
 
-test('authentication blocks background actions and leaves the chosen sidebar available afterwards',async({page})=>{
+test('authentication blocks tool entries and unblocks them on cancellation',async({page})=>{
  await seed(page);await hostTool(page,one,'主机诊断');const check=tool(page,'主机诊断');await check.getByRole('button',{name:'开始检查'}).click();const id=(await sshCalls(page,'tool_start')).at(-1)!.args.request.jobId;
- await openTasks(page);await emitSsh(page,id,{type:'prompt',id:'auth',text:'Password'});const auth=tool(page,'工具 SSH 认证');await expect(auth).toBeFocused();
- await expect(page.locator('button[aria-label="任务"]')).toBeDisabled();await auth.getByRole('button',{name:'取消此工具作业'}).click();await expect(auth).toHaveCount(0);await expect(page.getByRole('button',{name:'任务',exact:true})).toHaveCount(0);
+ await emitSsh(page,id,{type:'prompt',id:'auth',text:'Password'});const auth=tool(page,'工具 SSH 认证');await expect(auth).toBeFocused();
+ const files = page.locator('.activity-bar button[aria-controls="sftp-panel"]');
+ await expect(files).toBeDisabled();await auth.getByRole('button',{name:'取消此工具作业'}).click();await expect(auth).toHaveCount(0);await expect(files).toBeEnabled();
 });
 test('an open modeless tool leaves terminal search Escape working in the main area',async({page})=>{
  await seed(page);await page.getByRole('button',{name:`打开 ${one.name} 终端`,exact:true}).click();await chooseApplicationAction(page,'文件');
@@ -292,23 +306,25 @@ for(const theme of ['dark','light'])test(`authentication ignores background poin
 });
 
 for(const theme of ['dark','light'])test(`global shortcuts and bounded records remain reachable at 920 by 620 in ${theme}`,async({page})=>{
- await page.setViewportSize({width:920,height:620});await page.addInitScript(theme=>localStorage.setItem('mono-theme',theme),theme);await seed(page);await hostTool(page,one,'主机诊断');await tool(page,'主机诊断').getByRole('button',{name:'开始检查'}).click();await openTasks(page);const hub=page.getByRole("complementary", { name: "任务", exact: true });
- await expect(page.getByRole('navigation',{name:'活动栏'}).getByRole('button',{name:'文件',exact:true})).toBeVisible();const bounds=await hub.boundingBox();expect(bounds!.x).toBeGreaterThanOrEqual(0);expect(bounds!.y).toBeGreaterThanOrEqual(0);expect(bounds!.x+bounds!.width).toBeLessThanOrEqual(921);expect(bounds!.y+bounds!.height).toBeLessThanOrEqual(621);
- await page.getByRole('navigation',{name:'活动栏'}).getByRole('button',{name:'Linux 主机监控',exact:true}).focus();await page.keyboard.press('Enter');await expect(tool(page,'Linux 主机监控')).toBeVisible();await expect(hub).toBeHidden();
+ await page.setViewportSize({width:920,height:620});await page.addInitScript(theme=>localStorage.setItem('mono-theme',theme),theme);await seed(page);await hostTool(page,one,'主机诊断');await tool(page,'主机诊断').getByRole('button',{name:'开始检查'}).click();
+ const rail = page.getByRole('navigation',{name:'活动栏'});
+ const diagnostic = rail.getByRole('button',{name:'主机诊断',exact:true});
+ await expect(diagnostic).toBeVisible();
+ await rail.getByRole('button',{name:'Linux 主机监控',exact:true}).focus();await page.keyboard.press('Enter');await expect(tool(page,'Linux 主机监控')).toBeVisible();
+ const bounds=await tool(page,'Linux 主机监控').boundingBox();expect(bounds!.x).toBeGreaterThanOrEqual(0);expect(bounds!.y).toBeGreaterThanOrEqual(0);expect(bounds!.x+bounds!.width).toBeLessThanOrEqual(921);expect(bounds!.y+bounds!.height).toBeLessThanOrEqual(621);
 });
 
 test('summary retains precise uncertain and residual semantics without duplicate parent rows',async({page})=>{
  await seed(page);
  const values=await page.evaluate(async()=>{
-  const {toolRecords}=await import('/src/tool-workflow.ts');
+  const {fileTransferSummary}=await import('/src/tool-workflow.ts');
   const host={id:'x',name:'x',user:'u',address:'192.0.2.1',port:22};
   const job={id:'j',owner:'sftp',host,status:'running',prompts:[],error:'',result:null};
-  const base={jobId:'j',host,job,ready:true,finalizing:false,error:'',tasks:[],previousTasks:[],notices:[],pollingError:'',batchPollingError:'',batchPageError:'',batchStarting:false,batch:null,previousBatch:null};
+  const base={jobId:'j',host,job,ready:true,finalizing:false,error:'',pauseState:'running',tasks:[],previousTasks:[],notices:[],pollingError:'',batchPollingError:'',batchPageError:'',batchStarting:false,batch:null,previousBatch:null};
   const batch={id:'b',state:'uncertain',verified:true,residual:null,bytes:64,totalBytes:null,completed:1,totalItems:2};
-  const empty={host:null,jobId:null,attemptId:null,status:'idle'};
-  const verified=toolRecords([job],[{...base,batch}],[],empty);
-  const residual=toolRecords([job],[{...base,previousBatch:{...batch,residual:'/exact/.part'}}],[],empty);
+  const verified=fileTransferSummary({...base,batch});
+  const residual=fileTransferSummary({...base,previousBatch:{...batch,residual:'/exact/.part'}});
   return {verified,residual};
  });
- expect(values.verified).toHaveLength(1);expect(values.verified[0].attention).toBe(false);expect(values.verified[0].summary).toContain('64 / 未知 字节');expect(values.residual[0].attention).toBe(true);
+ expect(values.verified).toBeNull();expect(values.residual?.attention).toBe(true);
 });

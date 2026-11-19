@@ -15,7 +15,7 @@ async function installChild(page: Page) {
       more: false, listing: false, directoryValid: true, requestId: "listing-one", hardlink: false, posixRename: false,
       tasks: [], previousTasks: [], pauseState: "running", notices: [], pollingError: "", batch: null, previousBatch: null, previousBatchJobId: null,
       batchPollingError: "", batchStarting: false, batchCursor: null, batchPage: null, batchPageLoading: false, batchPageError: "", batchPageHistory: [] };
-    const state = { hosts: [host], connections: [connection], request: { serial: 1, fromHub: false, hostId: host.id }, blocked: false, theme: "dark", auth: null as any, busyJobs: [] };
+    const state = { hosts: [host], connections: [connection], request: { serial: 1, hostId: host.id }, blocked: false, theme: "dark", auth: null as any, busyJobs: [] };
     const controls = { holdReady: false, ready: [] as Array<() => void>, failOperation: "", busyRecovery: false };
     const emit = (event: string, payload: unknown) => { const id = listeners.get(event); if (id) callbacks.get(id)?.({ event, id, payload: structuredClone(payload) }); };
     const packet = (frame: unknown) => emit("native-sftp-snapshot", { session, sequence: ++sequence, frame });

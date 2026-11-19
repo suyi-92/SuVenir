@@ -630,7 +630,7 @@ test("the monitor can reach the end of full tables and returns to the first row 
     expect(await body.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
   }
 
-  await panel.getByRole("tab", { name: "进程", exact: true }).click();
+  await panel.getByRole("tab", { name: "进程", exact: true }).press("Enter");
   const processes = panel.getByRole("region", { name: "进程列表", exact: true });
   await expect(processes.locator("tbody tr")).toHaveCount(100);
   await panel.getByRole("button", { name: "下一页进程" }).click();

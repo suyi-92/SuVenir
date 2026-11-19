@@ -34,7 +34,7 @@ export interface WorkspacePreferences {
   commandsOpen: boolean;
 }
 
-export type WorkbenchSidebar = "hosts" | "background" | null;
+export type WorkbenchSidebar = "hosts" | null;
 export const sidebarPreferenceKey = "suterm.sidebar.v1";
 
 // Standalone appearance preference; older versions can still read the workspace archive.

@@ -19,11 +19,12 @@ const stateLabels = {
 };
 
 /** Expand this hook in the owner before publishing the native recovery window. */
-export function useSharedRecoveryView(coordinator: SharedRecoveryCoordinator, scope: ReconnectScope, selectedId: string, onSelect: (id: string) => void) {
+export function useSharedRecoveryView(coordinator: SharedRecoveryCoordinator, scope: ReconnectScope, selectedId: string, onSelect: (id: string) => void, intentId?: string) {
   const snapshot = useSyncExternalStore(coordinator.subscribe, coordinator.getSnapshot);
   const [error, setError] = useState("");
   const run = async (id: string, intentId: string) => { setError(""); try { await coordinator.resume(id, intentId); } catch (error) { setError(String(error)); } };
   const entries = snapshot.entries.filter(entry => scope === "all" || entry.kind === scope);
+  const entry = entries.find(entry => entry.id === selectedId && (!intentId || entry.intentId === intentId));
   const toolControl: ToolReconnectControl = (kind, hostId, attemptId) => {
     const entry = snapshot.entries.find(value => value.kind === kind && value.hostId === hostId && value.attempt === attemptId);
     if (!entry) return null;
@@ -32,11 +33,12 @@ export function useSharedRecoveryView(coordinator: SharedRecoveryCoordinator, sc
   const view = <div style={{ display: "grid", gap: "16px" }}>
     {snapshot.error && <Notice tone="warning">{snapshot.error}</Notice>}
     {error && <Notice tone="danger">{error}</Notice>}
-    <SelectField label={scope === "all" ? "选择连接" : scope === "sftp" ? "选择 SFTP 连接" : "选择主机监控"} value={entries.some(entry => entry.id === selectedId) ? selectedId : ""}
+    {intentId && !entry && <Notice tone="warning">原恢复作业已变化，请选择当前连接。</Notice>}
+    <SelectField label={scope === "all" ? "选择连接" : scope === "sftp" ? "选择 SFTP 连接" : "选择主机监控"} value={entry?.id ?? ""}
       onValueChange={id => { setError(""); onSelect(id); }}
       options={[{ value: "", label: "选择要查看的对象", disabled: true }, ...entries.map(entry => ({ value: entry.id, label: `${entry.label} · ${entry.target} · ${entry.id.slice(-8)}` }))]} />
     {!entries.length && <p>{scope === "sftp" ? "尚无文件连接。在 SFTP 中连接文件服务后可设置本次重连。" : scope === "monitor" ? "尚无监控作业。启动监控后可设置本次重连。" : "打开终端或启动工具后可查看连接状态。"}</p>}
-    {entries.filter(entry => entry.id === selectedId).map(entry => <section key={entry.intentId} aria-label={`${entry.label} 共享恢复`}>
+    {entry && <section key={entry.intentId} aria-label={`${entry.label} 共享恢复`}>
       <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
         <strong>{entry.label}</strong><Badge tone={entry.state === "online" ? "positive" : entry.state === "needsAction" ? "danger" : "neutral"}>{stateLabels[entry.state]}</Badge>
       </div>
@@ -55,7 +57,7 @@ export function useSharedRecoveryView(coordinator: SharedRecoveryCoordinator, sc
         <p>传输标识 <code>{entry.transportId}</code></p>
         {entry.epoch && <p>连接代际 <code>{entry.epoch}</code></p>}
       </details>}
-    </section>)}
+    </section>}
   </div>;
   return { view, toolControl };
 }

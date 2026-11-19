@@ -104,7 +104,7 @@ test("explicit historical location uses only the matching manually connected tar
   expect(await sshCalls(page, "tool_start")).toHaveLength(1);
   await emitSsh(page, jobId, { type: "sftp", sequence: 3, event: { type: "directory", requestId: action.requestId, path: parent, entries: [{ name: ".hidden.part", kind: "file", size: 32, modified: null, permissions: null }], more: false, append: false } });
   await expect(files(page).getByRole("status").filter({ hasText: "已通过手动连接定位历史原目标目录" })).toContainText("/remote/line\\nfolder");
-  await files(page).getByRole("button", { name: "更多文件操作" }).click(); await expect(page.getByRole("menuitem", {name:"隐藏以点开头的文件"})).toBeVisible(); await page.keyboard.press("Escape");
+  await files(page).getByRole("button", { name: "文件设置" }).click(); await expect(page.getByRole("menuitem", {name:"隐藏以点开头的文件"})).toBeVisible(); await page.keyboard.press("Escape");
   await expect(fileRow(page,".hidden.part")).toHaveAttribute("aria-selected","false");
   await fileActionAvailable(page,"删除所选条目",false,"directory");
   await fileMore(page,"前往路径…"); await fileOptionDialog(page, "前往路径").getByRole("button", { name: "前往", exact: true }).click();

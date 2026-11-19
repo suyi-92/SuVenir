@@ -1,5 +1,4 @@
 import { fileMore, fileTransfers, fileBrowse, fileActionAvailable } from "./sftp-explorer-fixture";
-import { openTasks } from "./ssh-fixture";
 import { expect, test, type Page } from "@playwright/test";
 import { chooseApplicationAction, emitSsh, installSshMock, sshCalls } from "./ssh-fixture";
 import type { SftpRecoveryRecord, SftpTreeRecoveryRecord } from "../../src/sftp-history";
@@ -148,11 +147,9 @@ test("pause waits for checkpoint acknowledgement, keeps the connection and exclu
   await expect(files(page)).not.toContainText("已保存恢复检查点");
   expect(await sshCalls(page, "tool_cancel")).toHaveLength(0);
   await files(page).getByRole("button", { name: "收起文件侧栏", exact: true }).click();
-  await openTasks(page);
-  const hub = page.getByRole("complementary", { name: "任务", exact: true });
-  await expect(hub).toContainText("普通文件队列已暂停");
-  await expect(hub).toContainText("1 项活动工具");
-  await hub.getByRole("button", { name: `打开并管理 SFTP · ${host.name}`, exact: true }).click();
+  await page.getByRole("navigation", { name: "活动栏" }).getByRole("button", { name: "文件", exact: true }).click();
+  await fileTransfers(page);
+  await expect(files(page)).toContainText("普通文件队列已暂停");
   await files(page).getByRole("button", { name: "继续普通文件队列", exact: true }).click();
   await expect(files(page)).toContainText("普通文件队列运行中");
   await fileBrowse(page); await fileActionAvailable(page, "上传目录", true, "directory");

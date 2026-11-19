@@ -6,7 +6,7 @@ export function fileOptionDialog(page: Page, name: "前往路径" | "目录排�
   return page.getByRole("dialog", { name, exact: true });
 }
 export async function fileMore(page: Page, name: string) {
-  await page.getByRole("button", { name: "更多文件操作", exact: true }).click();
+  await page.getByRole("button", { name: /^(文件设置|更多文件操作)$/u }).click();
   await page.getByRole("menuitem", { name, exact: true }).click();
 }
 export async function fileMenu(page: Page, name: string, scope: "selection" | "directory" = "selection") {

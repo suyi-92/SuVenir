@@ -1,18 +1,27 @@
 # Bash 4.4+ PS0 runs after Readline has accepted the complete command.
 [[ $- == *i* && ${BASH_VERSINFO[0]} -ge 4 ]] || return 0
 [[ ${BASH_VERSINFO[0]} -gt 4 || ${BASH_VERSINFO[1]} -ge 4 ]] || return 0
-[[ -n ${SUTERM_TOKEN-} && -n ${SUTERM_GENERATION-} ]] || return 0
+[[ ${SUTERM_TOKEN-} =~ ^[a-f0-9]{32}$ && ${SUTERM_GENERATION-} =~ ^[a-f0-9]{32}$ ]] || return 0
 [[ ${SUTERM_SHELL_GENERATION-} == "$SUTERM_GENERATION" && ${SUTERM_SHELL_PID-$$} != "$$" ]] && return 0
 export SUTERM_SHELL_PID=$$ SUTERM_SHELL_GENERATION=$SUTERM_GENERATION
 if [[ ${_suterm_owner_pid-} == "$$" ]]; then
-  [[ ${_suterm_hook_generation-} == "$SUTERM_GENERATION" ]] || _suterm_sequence=0
-  _suterm_hook_generation=$SUTERM_GENERATION
-  _suterm_apply_capture_mode
-  ((_suterm_sequence+=1))
-  _suterm_emit ready "bash $BASH_VERSION"
-  return 0
+  if [[ ${_suterm_bash_hook_version-} == 2 && ${_suterm_hook_generation-} == "$SUTERM_GENERATION" ]]; then
+    _suterm_apply_capture_mode
+    ((_suterm_sequence+=1))
+    _suterm_emit ready "bash $BASH_VERSION"
+    return 0
+  fi
+  _suterm_replace_bash_hook() {
+    local token=$SUTERM_TOKEN generation=$SUTERM_GENERATION capture=${SUTERM_CAPTURE_ALL-0} encoding=${SUTERM_METADATA_ENCODING-}
+    _suterm_disable
+    export SUTERM_TOKEN=$token SUTERM_GENERATION=$generation SUTERM_CAPTURE_ALL=$capture SUTERM_METADATA_ENCODING=$encoding
+  }
+  _suterm_replace_bash_hook
+  unset -f _suterm_replace_bash_hook
+  export SUTERM_SHELL_PID=$$ SUTERM_SHELL_GENERATION=$SUTERM_GENERATION
 fi
 _suterm_owner_pid=$$
+_suterm_bash_hook_version=2
 _suterm_hook_generation=$SUTERM_GENERATION
 _suterm_sequence=0
 _suterm_pending=0
@@ -20,8 +29,11 @@ _suterm_empty=
 _suterm_last_history=0
 _suterm_last_history_entry=
 _suterm_capture_mode=0
-_suterm_previous_ps0=${PS0-}
+_suterm_ps0_was_set=${PS0+x}
 _suterm_previous_prompt_command=$(declare -p PROMPT_COMMAND 2>/dev/null)
+_suterm_readline_prefix=
+_suterm_restore_active_region=0
+_suterm_prompt_end_marker='\[$(_suterm_prompt_end)\]'
 _suterm_restore_history() {
   (( _suterm_capture_mode )) || return 0
   HISTCONTROL=$_suterm_previous_histcontrol
@@ -56,14 +68,31 @@ _suterm_apply_capture_mode() {
   fi
 }
 _suterm_disable() {
-  PS0=$_suterm_previous_ps0
+  if [[ ${PS0-} == "$_suterm_ps0_prefix"* ]]; then
+    PS0=${PS0#"$_suterm_ps0_prefix"}
+    [[ -z $PS0 && -z $_suterm_ps0_was_set ]] && unset PS0
+  fi
   _suterm_restore_history
-  if [[ -n $_suterm_previous_prompt_command ]]; then
-    eval "${_suterm_previous_prompt_command/declare /declare -g }"
-  else
+  _suterm_restore_readline
+  if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == "$_suterm_installed_prompt_command" ]]; then
+    unset PROMPT_COMMAND
+    if [[ -n $_suterm_previous_prompt_command ]]; then
+      eval "${_suterm_previous_prompt_command/declare /declare -g }"
+    fi
+  elif [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == 'declare -a '* ]]; then
+    local index
+    for index in "${!PROMPT_COMMAND[@]}"; do
+      case ${PROMPT_COMMAND[index]} in
+        _suterm_prompt|_suterm_readline_prompt) unset "PROMPT_COMMAND[$index]" ;;
+      esac
+    done
+  elif [[ ${PROMPT_COMMAND-} == '_suterm_prompt; '* ]]; then
+    PROMPT_COMMAND=${PROMPT_COMMAND#'_suterm_prompt; '}
+  elif [[ ${PROMPT_COMMAND-} == _suterm_prompt ]]; then
     unset PROMPT_COMMAND
   fi
-  unset _suterm_owner_pid SUTERM_TOKEN SUTERM_GENERATION SUTERM_SHELL_PID SUTERM_SHELL_GENERATION SUTERM_CAPTURE_ALL SUTERM_METADATA_ENCODING
+  unset _suterm_owner_pid _suterm_bash_hook_version SUTERM_TOKEN SUTERM_GENERATION SUTERM_SHELL_PID SUTERM_SHELL_GENERATION SUTERM_CAPTURE_ALL SUTERM_METADATA_ENCODING
+  return 0
 }
 _suterm_emit() {
   local kind=$1 text=$2 body encoding
@@ -117,14 +146,95 @@ _suterm_prompt() {
   printf '\033]133;A\007'
   return "$result"
 }
+_suterm_readline_click() {
+  local LC_ALL=C column=$1
+  [[ ${_suterm_owner_pid-} == "$$" && -o emacs && $READLINE_LINE != *[![:print:]]* && $column -le ${#READLINE_LINE} ]] || return 0
+  READLINE_POINT=$column
+}
+_suterm_install_readline() {
+  local settings prefix key column binding
+  settings=$(LC_ALL=C builtin bind -V 2>/dev/null) || return 0
+  if [[ $settings == *"enable-active-region is set to \`on'"* ]]; then
+    builtin bind 'set enable-active-region off' && _suterm_restore_active_region=1
+  fi
+  # PROMPT_COMMAND arrays are supported from Bash 5.1.
+  (( BASH_VERSINFO[0] > 5 || BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1 )) || return 0
+  prefix='\e[>suterm;'"$_suterm_hook_generation;"
+  # Preserve existing bindings at this private branch or one of its prefixes.
+  while IFS= read -r binding; do
+    [[ $binding == \"*\":* ]] || continue
+    binding=${binding#\"}
+    key=${binding%%\":*}
+    if [[ $prefix == "$key"* || $key == "$prefix"* ]]; then return 0; fi
+  done < <(builtin bind -m emacs-standard -p; builtin bind -m emacs-standard -s; builtin bind -m emacs-standard -X)
+  _suterm_readline_prefix=$prefix
+  # One private keystroke per column gives a single redraw. Readline's numeric
+  # argument keys print transient "(arg: …)" prompts for each digit.
+  for ((column=0; column<512; column++)); do
+    key=$_suterm_readline_prefix$column~
+    builtin bind -m emacs-standard -x "\"$key\":_suterm_readline_click $column" || return 0
+  done
+}
+_suterm_restore_readline() {
+  local settings bindings key column
+  if [[ ${PS1-} == *"$_suterm_prompt_end_marker"* ]]; then
+    PS1=${PS1//"$_suterm_prompt_end_marker"/}
+  fi
+  if (( _suterm_restore_active_region )); then
+    settings=$(LC_ALL=C builtin bind -V 2>/dev/null)
+    if [[ $settings == *"enable-active-region is set to \`off'"* ]]; then
+      builtin bind 'set enable-active-region on'
+    fi
+  fi
+  [[ -n $_suterm_readline_prefix ]] || return 0
+  bindings=$'\n'"$(builtin bind -m emacs-standard -X)"$'\n'
+  for ((column=0; column<512; column++)); do
+    key=$_suterm_readline_prefix$column~
+    if [[ $bindings == *$'\n'"\"$key\": \"_suterm_readline_click $column\""$'\n'* ]]; then
+      builtin bind -m emacs-standard -r "$key"
+    fi
+  done
+}
+_suterm_readline_prompt() {
+  local result=$? settings bindings self_insert='^"([ -~]|\\["\\])": self-insert$' mapping
+  _suterm_edit_sequence=
+  [[ ${_suterm_owner_pid-} == "$$" && -o emacs && -n $PS1 ]] || return "$result"
+  shopt -q promptvars || return "$result"
+  settings=$(LC_ALL=C builtin bind -V 2>/dev/null) || return "$result"
+  [[ $settings == *"enable-bracketed-paste is set to \`on'"* &&
+     $settings == *"horizontal-scroll-mode is set to \`off'"* &&
+     $settings == *"keymap is set to \`emacs'"* ]] || return "$result"
+  bindings=$'\n'"$(builtin bind -m emacs-standard -p)"$'\n'
+  [[ $(LC_ALL=C grep -cE "$self_insert" <<< "$bindings") == 95 ]] || return "$result"
+  for mapping in '"\C-?": backward-delete-char' '"\e[D": backward-char' '"\e[C": forward-char' '"\e[200~": bracketed-paste-begin'; do
+    [[ $bindings == *$'\n'"$mapping"$'\n'* ]] || return "$result"
+  done
+  # All column bindings must still be ours and match their column exactly.
+  bindings=$(builtin bind -m emacs-standard -X)
+  [[ $(grep -F "\"$_suterm_readline_prefix" <<< "$bindings" | grep -cE ';([0-9]{1,3})~": "_suterm_readline_click \1"$') == 512 ]] || return "$result"
+  PS1=${PS1//"$_suterm_prompt_end_marker"/}$_suterm_prompt_end_marker
+  ((_suterm_sequence+=1))
+  _suterm_edit_sequence=$_suterm_sequence
+  return "$result"
+}
+_suterm_prompt_end() {
+  [[ -n $_suterm_edit_sequence && ${_suterm_owner_pid-} == "$$" ]] || return 0
+  printf '\033]133;B\007'
+  # "readline-column" in base64. The prompt phase contains no line contents.
+  printf '\033]777;suterm;1;%s;%s;%s;edit;cmVhZGxpbmUtY29sdW1u\007' "$SUTERM_TOKEN" "$SUTERM_GENERATION" "$_suterm_edit_sequence"
+}
 # Capture status and pending state in the parent before any preexec work or old
 # PS0. Reserve the previous finish, when needed, and the current command.
-PS0='${_suterm_empty:$((_suterm_preexec_status=$?,_suterm_preexec_pending=_suterm_pending,_suterm_sequence+=1+(_suterm_preexec_pending==1),_suterm_pending=1)):0}$(_suterm_preexec)'"${PS0-}"
-if declare -p PROMPT_COMMAND 2>/dev/null | grep -q 'declare -a'; then
+_suterm_ps0_prefix='${_suterm_empty:$((_suterm_preexec_status=$?,_suterm_preexec_pending=_suterm_pending,_suterm_sequence+=1+(_suterm_preexec_pending==1),_suterm_pending=1)):0}$(_suterm_preexec)'
+PS0=$_suterm_ps0_prefix${PS0-}
+_suterm_install_readline
+if [[ -n $_suterm_readline_prefix ]] || [[ $_suterm_previous_prompt_command == 'declare -a '* ]]; then
   PROMPT_COMMAND=(_suterm_prompt "${PROMPT_COMMAND[@]}")
 else
   PROMPT_COMMAND="_suterm_prompt${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
 fi
+[[ -z $_suterm_readline_prefix ]] || PROMPT_COMMAND+=(_suterm_readline_prompt)
+_suterm_installed_prompt_command=$(declare -p PROMPT_COMMAND)
 _suterm_apply_capture_mode
 ((_suterm_sequence+=1))
 _suterm_emit ready "bash $BASH_VERSION"

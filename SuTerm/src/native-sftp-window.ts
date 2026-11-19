@@ -48,7 +48,7 @@ function hostEqual(a: Host | undefined, b: Host): boolean {
 }
 function requestForChild(request: ToolRequest | undefined): ToolRequest | undefined {
   if (!request) return undefined;
-  return { serial: request.serial, fromHub: request.fromHub, hostId: request.hostId, jobId: request.jobId, ruleId: request.ruleId, history: request.history };
+  return { serial: request.serial, hostId: request.hostId, jobId: request.jobId, ruleId: request.ruleId, history: request.history };
 }
 
 /** All calls reach existing managers in main, with current target checks. */

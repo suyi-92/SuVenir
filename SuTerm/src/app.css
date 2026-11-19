@@ -217,17 +217,6 @@ input {
   inset: 8px auto 8px -5px;
   border-inline-start: 2px solid currentColor;
 }
-.activity-background { position: relative; }
-.activity-count {
-  position: absolute;
-  inset: 0 -1px auto auto;
-  border-radius: 10px;
-  background: var(--app-accent);
-  color: var(--app-sidebar);
-  font: 600 10px/14px var(--ui-font, sans-serif);
-  padding: 0 3px;
-  pointer-events: none;
-}
 @media (max-width: 1000px) {
   .workspace-topbar { gap: 5px; padding-inline: 6px; }
 }
@@ -821,9 +810,8 @@ input {
 .host-details dd { margin: 0; overflow-wrap: anywhere; user-select: text; }
 
 /* An explicitly visited sidebar remains usable beside a modeless browser window. */
-.workbench-body:has(.activity-background button:focus) .background-panel,
 .workbench-body:has(.activity-bar [aria-controls="connection-panel"]:focus) .connection-browser,
-.connection-browser:focus-within, .background-panel:focus-within {
+.connection-browser:focus-within {
   position: relative;
   z-index: calc(var(--ui-layer-dialog) + 2);
 }

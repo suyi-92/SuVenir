@@ -11,7 +11,7 @@ export interface ShellBinding {
 export interface ShellIntegrationEvent {
   binding: ShellBinding;
   sequence: number;
-  kind: "ready" | "prompt" | "command" | "command-unavailable" | "finished" | "cwd";
+  kind: "ready" | "prompt" | "edit" | "command" | "command-unavailable" | "finished" | "cwd";
   text: string;
   time: number;
   exitCode?: number;
@@ -46,6 +46,7 @@ export class ShellIntegrationSession {
   private listeners = new Set<() => void>();
   private eventListeners = new Set<(event: ShellIntegrationEvent) => void>();
   private active = true;
+  private lastKind: ShellIntegrationEvent["kind"] | undefined;
   readonly binding: ShellBinding;
   constructor(binding: ShellBinding) {
     if (!validBinding(binding)) throw new Error("Shell 会话绑定无效。");
@@ -63,7 +64,7 @@ export class ShellIntegrationSession {
       || parts[3] !== this.binding.generation || !/^[1-9][0-9]{0,14}$/u.test(parts[4])) return false;
     const sequence = Number(parts[4]);
     if (!Number.isSafeInteger(sequence) || sequence <= this.snapshot.sequence
-      || !["ready", "prompt", "command", "command-unavailable", "finished", "cwd"].includes(parts[5])) return false;
+      || !["ready", "prompt", "edit", "command", "command-unavailable", "finished", "cwd"].includes(parts[5])) return false;
     let text: string;
     try {
       const encoding = version2 ? shellMetadataEncoding(parts[6]) : "utf-8";
@@ -77,6 +78,9 @@ export class ShellIntegrationSession {
     const kind = parts[5] as ShellIntegrationEvent["kind"];
     if (kind === "cwd" && text.length > 16_384) return false;
     if (kind === "finished" && !/^-?[0-9]{1,10}$/u.test(text)) return false;
+    if (kind === "edit" && (!this.snapshot.shell.startsWith("bash ") || text !== "readline-column"
+      || this.lastKind !== "prompt" || sequence !== this.snapshot.sequence + 1)) return false;
+    this.lastKind = kind;
     this.snapshot = { ...this.snapshot, sequence,
       ready: kind === "ready" || this.snapshot.ready,
       shell: kind === "ready" ? text : this.snapshot.shell,

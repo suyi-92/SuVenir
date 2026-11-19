@@ -72,9 +72,8 @@ import { sftpActive, SftpFilesManager } from "./sftp-files";
 import { SftpFiles } from "./SftpFiles";
 import { NativeDialog as Dialog, NativeWindowsProvider, useNativeWindows } from "./native-windows";
 import { invoke } from "@tauri-apps/api/core";
-import { BackgroundPanel } from "./BackgroundPanel";
 import type { HostRowSession } from "./HostRow";
-import {toolNames,toolRecords,tmuxRecoveryRecords,type ToolKind,type ToolRecord,type ToolRequest,type ToolTarget} from './tool-workflow';
+import { pendingTmuxRecoveries, recentToolJobs, toolNames, type ToolKind, type ToolRequest, type ToolTarget } from "./tool-workflow";
 import { resolveTerminalColorScheme, terminalThemes } from "./terminal-theme";
 import { createWorkspaceDocument, isTerminalSettings, MAX_RECENT_HOSTS, readSidebarPreference, readWorkspaceStorage,
   sidebarPreferenceKey, type WorkbenchSidebar, type WorkspaceStorageSnapshot } from "./workspace-storage";
@@ -204,13 +203,15 @@ function Workbench() {
   const [monitorManager] = useState(() => new LinuxMonitorManager(toolManager));
   const [forwardManager] = useState(() => new PortForwardManager(toolManager));
   const forwardConfigured = useRef(false);
-  const forwardAttempts = useSyncExternalStore(forwardManager.subscribe, forwardManager.getSnapshot);
   const [sftpManager] = useState(() => new SftpFilesManager(toolManager));
   const [sharedRecovery] = useState(() => new SharedRecoveryCoordinator({ sessions: sessionManager, tools: toolManager,
     monitors: monitorManager, sftp: sftpManager, forwards: forwardManager }));
   const [reconnectScope, setReconnectScope] = useState<ReconnectScope>("all");
   const [reconnectTarget, setReconnectTarget] = useState("");
-  const { view: sharedRecoveryView, toolControl: toolReconnectControl } = useSharedRecoveryView(sharedRecovery, reconnectScope, reconnectTarget, setReconnectTarget);
+  const [reconnectIntent, setReconnectIntent] = useState<string>();
+  const { view: sharedRecoveryView, toolControl: toolReconnectControl } = useSharedRecoveryView(sharedRecovery, reconnectScope, reconnectTarget, id => {
+    setReconnectTarget(id); setReconnectIntent(undefined);
+  }, reconnectIntent);
   const [sharedRecoveryOpen, setSharedRecoveryOpen] = useState(false);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
   const [hasRecoverableSession, setHasRecoverableSession] = useState(false);
@@ -221,41 +222,24 @@ function Workbench() {
   const sftpConnections = useSyncExternalStore(sftpManager.subscribe, sftpManager.getSnapshot);
   const [toolCheckOpen, setToolCheckOpen] = useState(false);
   const allToolJobs=useSyncExternalStore(toolManager.subscribe,toolManager.getSnapshot);
-  const authenticationHead=allToolJobs.flatMap(job=>job.prompts.map(prompt=>({job,prompt}))).sort((a,b)=>a.prompt.order-b.prompt.order)[0];
-  const canRecallAuth = nativeWindows.desktop && (!!authenticationHead || !!sharedAuthentication.length || !!nativeWindows.authOwner);
-  const monitorStates=useSyncExternalStore(monitorManager.subscribe,monitorManager.getAllSnapshot);
-  const records=[...toolRecords(allToolJobs,sftpConnections,forwardAttempts,monitorStates), ...tmuxRecoveryRecords(sharedRecovery.getSnapshot().entries)];
-  const activeToolCount = records.filter(record => record.active).length;
-  const attentionToolCount = records.filter(record => record.attention).length;
-  const [backgroundError, setBackgroundError] = useState("");
-  const backgroundTrigger = useRef<HTMLButtonElement>(null);
+  const hasToolPrompt = allToolJobs.some(job => job.prompts.length);
+  const diagnosticJob = recentToolJobs(allToolJobs, "check")[0];
+  const recoveryJob = recentToolJobs(allToolJobs, "recovery")[0];
+  const tmuxRecovery = pendingTmuxRecoveries(sharedRecovery.getSnapshot().entries)[0];
   const requestSerial = useRef(0);
   const [toolRequests,setToolRequests]=useState<Partial<Record<ToolKind,ToolRequest>>>({});
   const [fileConfirmationOpen,setFileConfirmationOpen]=useState(false);
-  const modalToolBlocked=nativeWindows.toolsBlocked||fileConfirmationOpen||sharedAuthentication.length > 0||allToolJobs.some(job=>job.prompts.length>0);
-  function openTool(kind: ToolKind, target: ToolTarget, entry: HTMLElement | null, fromBackground = false) {
-    const reject = (message: string) => {
-      setBackgroundError(message);
-      if (!fromBackground) toast(message);
-    };
-    if (modalToolBlocked) { reject("请先完成工具认证或文件确认，再重新打开工具。"); return; }
-    const liveRecords = [...toolRecords(toolManager.getSnapshot(), sftpManager.getSnapshot(), forwardManager.getSnapshot(), monitorManager.getAllSnapshot()), ...tmuxRecoveryRecords(sharedRecovery.getSnapshot().entries)];
+  const modalToolBlocked = nativeWindows.toolsBlocked || fileConfirmationOpen || sharedAuthentication.length > 0 || hasToolPrompt;
+  function openTool(kind: ToolKind, target: ToolTarget, entry: HTMLElement | null) {
+    if (modalToolBlocked) { toast("请先完成工具认证或文件确认，再重新打开工具。"); return; }
     if (target.jobId) {
-      if (!liveRecords.some(record => record.kind === kind && record.jobId === target.jobId && record.hostId === target.hostId && record.ruleId === target.ruleId && record.consumerId === target.consumerId)) {
-        reject("此工具记录已释放或被替换，请查看最新记录。"); return;
+      if (!toolManager.getSnapshot().some(job => job.owner === kind && job.id === target.jobId && job.host.id === target.hostId)) {
+        toast("此作业已释放或被替换，请查看最新记录。"); return;
       }
     } else if (target.hostId && !(kind === "sftp" ? sftpHosts : hosts).some(host => host.id === target.hostId)) {
-      if (!(fromBackground && kind === "monitor" && monitorStates.some(state => state.host?.id === target.hostId))) {
-        reject("此主机已失效，请重新选择主机。"); return;
-      }
+      toast("此主机已失效，请重新选择主机。"); return;
     }
-    setBackgroundError("");
-    if (kind === "recovery" && target.consumerId) {
-      openReconnectSettings("all", target.consumerId);
-      return;
-    }
-    const fallbackFocus = fromBackground ? backgroundTrigger.current : target.hostId ? connectionsTrigger.current : entry;
-    const request: ToolRequest = { ...target, serial: ++requestSerial.current, fromHub: fromBackground, returnFocus: entry, fallbackFocus };
+    const request: ToolRequest = { ...target, serial: ++requestSerial.current, returnFocus: entry, fallbackFocus: connectionsTrigger.current };
     setToolRequests(current => ({ ...current, [kind]: request }));
     if (kind === "check") setToolCheckOpen(true);
     else if (kind === "recovery") setRecoveryOpen(true);
@@ -264,30 +248,35 @@ function Workbench() {
   function closeToolSidebar(kind: Exclude<ToolKind, "check" | "recovery">) {
     if (modalToolBlocked || sidebar !== kind) return;
     const request = toolRequests[kind];
-    const source = request?.fromHub ? "background" : request?.returnFocus?.closest("#connection-panel") ? "hosts" : null;
+    const source = request?.returnFocus?.closest("#connection-panel") ? "hosts" : null;
     chooseSidebar(source);
     scheduleFocus(() => {
       const targets = [request?.returnFocus, request?.fallbackFocus, document.querySelector<HTMLElement>(`button[aria-controls="${kind}-panel"]`)];
       targets.find(target => target?.isConnected && target.getClientRects().length && !target.closest("[inert]"))?.focus({ preventScroll: true });
     });
   }
-  function toolPresented(request: ToolRequest, error?: string) {
-    if (!error) return;
-    setBackgroundError(error);
-    if (request.fromHub) chooseSidebar("background");
-    else toast(error);
+  function toolPresented(_request: ToolRequest, error?: string) {
+    if (error) toast(error);
   }
   function openHostTool(kind: ToolKind, hostId: string, entry: HTMLElement | null) {
     openTool(kind, { hostId }, entry);
   }
-  function openReconnectSettings(scope: ReconnectScope, targetId = "") {
+  function openForegroundTool(kind: "sftp" | "monitor" | "forward", entry: HTMLElement | null) {
+    const availableHosts = kind === "sftp" ? sftpHosts : hosts;
+    const hostId = active && (active.source === "saved-ssh" || kind === "sftp" && active.source === "temporary-ssh")
+      && availableHosts.some(host => host.id === active.host.id) ? active.host.id : undefined;
+    openTool(kind, { hostId }, entry);
+  }
+  function openReconnectSettings(scope: ReconnectScope, targetId = "", intentId?: string) {
+    if (modalToolBlocked) return;
+    if (intentId && !pendingTmuxRecoveries(sharedRecovery.getSnapshot().entries).some(entry => entry.id === targetId && entry.intentId === intentId)) {
+      toast("此终端恢复已变化，请查看最新记录。"); return;
+    }
     setReconnectScope(scope);
     setReconnectTarget(targetId);
+    setReconnectIntent(intentId);
     setSharedRecoveryOpen(true);
     if (sharedRecoveryOpen) void nativeWindows.show("shared-recovery");
-  }
-  function openBackgroundTool(kind: ToolKind, entry: HTMLElement, record?: ToolRecord) {
-    openTool(kind, record ? { hostId: record.hostId, jobId: record.jobId, ruleId: record.ruleId, consumerId: record.consumerId } : {}, entry, true);
   }
   const sessionSnapshots = useSyncExternalStore(sessionManager.subscribe, sessionManager.getSnapshot);
   const [workspace, setWorkspace] = useState(createWorkspace);
@@ -317,10 +306,6 @@ function Workbench() {
   });
   const [hostSearchOpen, setHostSearchOpen] = useState(false);
   const [splitHostSource, setSplitHostSource] = useState<string | null>(null);
-  const hasTasks = activeToolCount > 0 || attentionToolCount > 0;
-  useEffect(() => {
-    if (!hasTasks && sidebar === "background") setSidebar("hosts");
-  }, [hasTasks, sidebar]);
   const connectionsOpen = sidebar === "hosts";
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
   const [commandsOpen, setCommandsOpen] = useState(false);
@@ -1302,15 +1287,11 @@ function Workbench() {
     });
   }
 
-  function toggleSidebar(view: "hosts" | "background") {
-    chooseSidebar(sidebar === view ? null : view);
-  }
-
   function chooseSidebar(view: SidebarView): boolean {
     if (modalToolBlocked) return false;
     setSidebar(view);
     // Tool views belong to the current run. Keep the existing startup preference.
-    if (view === "sftp" || view === "monitor" || view === "forward" || view === "background") return true;
+    if (view === "sftp" || view === "monitor" || view === "forward") return true;
     try { localStorage.setItem(sidebarPreferenceKey, view ?? "closed"); }
     catch { toast("侧栏已切换，无法保存下次启动时的侧栏偏好。"); }
     return true;
@@ -1937,28 +1918,32 @@ function Workbench() {
           <div className="activity-group">
             <Tooltip content="主机" side="right">
               <IconButton ref={connectionsTrigger} icon="layout" label="主机" aria-controls="connection-panel"
-                aria-expanded={connectionsOpen} aria-pressed={connectionsOpen} disabled={modalToolBlocked} onClick={() => toggleSidebar("hosts")} />
+                aria-expanded={connectionsOpen} aria-pressed={connectionsOpen} disabled={modalToolBlocked} onClick={() => chooseSidebar(connectionsOpen ? null : "hosts")} />
             </Tooltip>
-            {(hasTasks || canRecallAuth) && <div className="activity-background">
-              <Tooltip content={canRecallAuth ? "找回认证窗口" : "任务"} side="right">
-                <IconButton ref={backgroundTrigger} icon="layers" label={canRecallAuth ? "找回认证窗口" : "任务"}
-                  aria-expanded={sidebar === "background"} aria-pressed={sidebar === "background"} aria-controls="background-panel"
-                  aria-description={`${activeToolCount} 项活动工具，${attentionToolCount} 项需关注工具`}
-                  disabled={modalToolBlocked && !canRecallAuth}
-                  onClick={() => canRecallAuth ? void nativeWindows.show("auth") : toggleSidebar("background")} />
-              </Tooltip>
-              <span className="activity-count" aria-hidden="true">{canRecallAuth ? "!" : records.filter(record => record.active || record.attention).length}</span>
-            </div>}
           </div>
           <div className="activity-group activity-tools">
             {(["sftp", "monitor", "forward"] as const).map(kind => (
               <Tooltip key={kind} content={toolNames[kind]} side="right">
                 <IconButton icon={({ sftp: "folder", monitor: "monitor", forward: "link" } as const)[kind]} label={toolNames[kind]}
                   aria-controls={`${kind}-panel`} aria-expanded={sidebar === kind} aria-pressed={sidebar === kind}
-                  disabled={modalToolBlocked || (sidebar !== kind && !!active && (active.source === "local-powershell" || active.source === "temporary-ssh" && kind !== "sftp"))}
-                  onClick={event => sidebar === kind ? chooseSidebar(null) : openTool(kind, { hostId: active?.host.id }, event.currentTarget)} />
+                  disabled={modalToolBlocked} onClick={event => {
+                    if (sidebar === kind) { chooseSidebar(null); return; }
+                    openForegroundTool(kind, event.currentTarget);
+                  }} />
               </Tooltip>
             ))}
+            {diagnosticJob && <Tooltip content="主机诊断" side="right">
+              <IconButton icon="search" label="主机诊断" aria-haspopup="dialog" disabled={modalToolBlocked}
+                onClick={event => openTool("check", { hostId: diagnosticJob.host.id, jobId: diagnosticJob.id }, event.currentTarget)} />
+            </Tooltip>}
+            {recoveryJob && <Tooltip content="终端现场恢复" side="right">
+              <IconButton icon="clock" label="终端现场恢复" aria-haspopup="dialog" disabled={modalToolBlocked}
+                onClick={event => openTool("recovery", { hostId: recoveryJob.host.id, jobId: recoveryJob.id }, event.currentTarget)} />
+            </Tooltip>}
+            {tmuxRecovery && <Tooltip content="连接状态与恢复" side="right">
+              <IconButton icon="link" label="连接状态与恢复" aria-haspopup="dialog" disabled={modalToolBlocked}
+                onClick={() => openReconnectSettings("all", tmuxRecovery.id, tmuxRecovery.intentId)} />
+            </Tooltip>}
           </div>
           <div className="workspace-preference-actions" role="group" aria-label="外观与设置">
             <Tooltip content={theme === "dark" ? "切换浅色模式" : "切换深色模式"} side="right">
@@ -2011,8 +1996,6 @@ function Workbench() {
           onEdit={openHost}
           onCreate={() => openHost()}
         />
-        <BackgroundPanel open={sidebar === "background"} error={backgroundError} records={records} blocked={modalToolBlocked}
-          onOpen={openBackgroundTool} />
         <LinuxHostMonitor reconnectControl={toolReconnectControl} open={sidebar === "monitor"} onOpenChange={() => closeToolSidebar("monitor")} hosts={hosts} manager={monitorManager} request={toolRequests.monitor} blocked={modalToolBlocked} onPresented={toolPresented}/>
         <SftpFiles activeSessionId={active?.id} authenticatingJobIds={authenticatingToolJobIds} reconnectControl={toolReconnectControl} terminalDirectory={active?.status === "connected" && active.shellIntegration?.ready && active.channelId && active.transportId && active.epoch ? {
           sessionId: active.sessionId, hostId: active.host.id, attempt: active.attempt, channelId: active.shellIntegration.binding.channelId, generation: active.shellIntegration.binding.generation,
@@ -2105,9 +2088,9 @@ function Workbench() {
                   { id: "commands", label: "命令输出", onSelect: () => openWorkflowSettings("commands") },
                   { id: "transfer", label: "终端文件传输", disabled: active.source === "local-powershell", onSelect: () => openWorkflowSettings("transfer") },
                   { id: "terminal-recordings", label: "终端录制与回放", onSelect: () => { setRecordingSession(active?.id ?? null); setRecordingsOpen(true); } },
-                ] }, { label: "当前主机工具", items: (["sftp", "monitor", "forward"] as const).map(kind => ({
-                  id: `host-tool-${kind}`, label: toolNames[kind], disabled: active.source === "local-powershell" || active.source === "temporary-ssh" && kind !== "sftp",
-                  onSelect: () => openHostTool(kind, active.host.id, tabButtons.current.get(workspace.activeTabId ?? "") ?? null)
+                ] }, { label: "工具", items: (["sftp", "monitor", "forward"] as const).map(kind => ({
+                  id: `host-tool-${kind}`, label: toolNames[kind], disabled: modalToolBlocked,
+                  onSelect: () => openForegroundTool(kind, tabButtons.current.get(workspace.activeTabId ?? "") ?? null)
                 })) }]}
               />}
           </header>}
@@ -2314,7 +2297,7 @@ function Workbench() {
         <pre className="paste-preview">{pasteDraft?.text.slice(0, 12000)}</pre>
         {pasteDraft && pasteDraft.text.length > 12000 && <p className="ssh-hint">预览前 12000 个字符；确认后将粘贴全部 {pasteDraft.text.length} 个字符。</p>}
       </Dialog>
-      <Dialog nativeKind="shared-recovery" nativeSource={`${reconnectScope}:${reconnectTarget}`} open={sharedRecoveryOpen} onOpenChange={setSharedRecoveryOpen} title="连接状态与恢复" modal={false} dismissOnOutsidePointer={false} size="wide">
+      <Dialog nativeKind="shared-recovery" nativeSource={JSON.stringify([reconnectScope, reconnectTarget, reconnectIntent])} open={sharedRecoveryOpen} onOpenChange={setSharedRecoveryOpen} title="连接状态与恢复" modal={false} dismissOnOutsidePointer={false} size="wide">
         {sharedRecoveryView}
       </Dialog>
       <Dialog nativeKind="terminal-workflow" nativeSource={`${workflowSession}:${workflowTarget?.attempt}:${workflowTarget?.tmux?.activePaneId ?? ""}:${workflowPage}`} open={workflowOpen} onOpenChange={setWorkflowOpen}

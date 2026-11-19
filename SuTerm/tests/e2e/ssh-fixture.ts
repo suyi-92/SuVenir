@@ -198,14 +198,6 @@ export async function chooseHostRowAction(page: Page, host: string, name: string
   await page.getByRole("menuitem", { name, exact: true }).click();
 }
 
-export async function openTasks(page: Page) {
-  const toggle = page.getByRole("button", { name: "任务", exact: true });
-  if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
-  return page.getByRole("complementary", { name: "任务", exact: true });
-}
-
-export const openBackground = openTasks;
-
 export async function chooseApplicationAction(page: Page, name: string) {
   const tool = name.replace(/ · \d+$/u, "");
   if (["文件", "Linux 主机监控", "端口转发"].includes(tool)) {

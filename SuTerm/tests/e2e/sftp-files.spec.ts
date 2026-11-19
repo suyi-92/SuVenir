@@ -1,5 +1,5 @@
 import { fileMore, fileAction, fileTree, fileRow, fileTransfers, fileBrowse, fileActionAvailable, fileOptionDialog } from "./sftp-explorer-fixture";
-import { openTasks, setConnectionPanelOpen } from "./ssh-fixture";
+import { setConnectionPanelOpen } from "./ssh-fixture";
 import { expect, test, type Page } from "@playwright/test";
 import { chooseApplicationAction, emitSsh, installSshMock, sshCalls } from "./ssh-fixture";
 
@@ -44,12 +44,12 @@ for (const direction of ["upload", "download"]) test(`${direction}: phase-only u
     await expect(scope.getByRole("group", { name: "当前阶段进度", exact: true })).not.toContainText("本阶段已处理");
   }
   await dialog(page).getByRole("button", { name: "收起文件侧栏", exact: true }).click();
-  await openTasks(page);
-  const hub = page.getByRole("complementary", { name: "任务", exact: true });
-  const work = hub.getByRole("listitem", { name: `SFTP · ${first.name}`, exact: true });
+  await chooseApplicationAction(page, "文件");
+  await select(page, second.name);
+  const work = dialog(page).getByRole("region", { name: "其他文件主机" });
   await expect(work.getByText(/正在确认发布结果 · 等待结果/u).first()).toBeVisible();
   await expect(work.getByText(/传输量 64 \/ 128 字节/u)).toBeVisible();
-  await hub.getByRole("button", { name: `打开并管理 SFTP · ${first.name}`, exact: true }).click();
+  await work.getByRole("button", { name: `查看 ${first.name} 的传输`, exact: true }).click();
   await page.evaluate(id => { const state = (window as any).__sftpTest; state.tasks[id][0].state = "paused"; state.batches[id].state = "paused"; state.batches[id].pauseState = "paused"; }, id);
   const pausedRow = dialog(page).getByRole("listitem", { name: "phase.bin 已暂停", exact: true });
   for (const scope of [pausedRow, tree]) {
@@ -168,21 +168,21 @@ async function directory(page: Page, jobId: string, entries: any[], more = false
 }
 async function tasks(page: Page, jobId: string, values: any[]) { if(await dialog(page).isVisible()) await fileTransfers(page); await page.evaluate(({ jobId, values }) => { (window as any).__sftpTest.tasks[jobId] = values; }, { jobId, values }); }
 
-test("tasks put transfers before idle file connections and reopen the exact idle host", async ({ page }) => {
+test("files expose other hosts' transfers and keep idle connections in the host picker", async ({ page }) => {
   await seed(page);
   const activeJob = await connect(page); await ready(page, activeJob);
   const idleJob = await connect(page, second.name); await ready(page, idleJob);
   await tasks(page, activeJob, [task("live", "transferring")]);
-  const hub = await openTasks(page);
-  await expect(hub.getByRole("heading", { level: 2 })).toHaveText(["进行中", "文件已连接"]);
-  await expect(hub.getByText(/live\.bin.*传输量 64 \/ 128 字节/u)).toBeVisible();
-  const idle = hub.getByRole("listitem", { name: `SFTP · ${second.name}`, exact: true });
-  await expect(idle).not.toContainText("普通文件排队");
-  const manage = idle.getByRole("button", { name: `打开并管理 SFTP · ${second.name}`, exact: true });
-  await manage.press("Enter");
+  const others = dialog(page).getByRole("region", { name: "其他文件主机" });
+  await expect(others.getByText(/live\.bin.*传输量 64 \/ 128 字节/u)).toBeVisible();
+  await expect(page.getByRole("button", { name: "任务", exact: true })).toHaveCount(0);
   await expect(dialog(page).getByRole("combobox", { name: "文件主机", exact: true })).toContainText(second.name);
+  await others.getByRole("button", { name: `查看 ${first.name} 的传输` }).press("Enter");
+  await expect(dialog(page).getByRole("listitem", { name: "live.bin 传输中" })).toBeVisible();
+  await expect(others).toHaveCount(0);
+  const files = page.getByRole("navigation", { name: "活动栏" }).getByRole("button", { name: "文件", exact: true });
   await dialog(page).getByRole("button", { name: "收起文件侧栏", exact: true }).click();
-  await expect(manage).toBeFocused();
+  await expect(files).toBeFocused();
   expect((await sshCalls(page, "tool_start")).map(call => call.args.request.jobId)).toEqual([activeJob, idleJob]);
   expect(await sshCalls(page, "tool_cancel")).toHaveLength(0);
 });
@@ -315,13 +315,13 @@ test("pending native pickers keep busy state with their own connection", async (
   await fileActionAvailable(page,"上传文件",true,"directory");
 });
 
-test('context and overview switches preserve a pending picker with its original job and directory',async({page})=>{
+test('host picker switches preserve a pending picker with its original job and directory',async({page})=>{
   await seed(page);const one=await connect(page);await ready(page,one);await directory(page,one,[]);
   await page.evaluate(()=>{const runtime=(window as any).__TAURI_INTERNALS__,previous=runtime.invoke;(window as any).__contextPickers=[];runtime.invoke=(command:string,args:any)=>command==='sftp_upload'?new Promise(resolve=>(window as any).__contextPickers.push({...args,resolve})):previous(command,args);});
   await fileAction(page,"上传文件","directory");await dialog(page).getByRole('button',{name:'收起文件侧栏'}).click();
   await chooseApplicationAction(page,"文件");
   const two=await connect(page,second.name);await ready(page,two);await directory(page,two,[]);await fileActionAvailable(page,"上传文件",true,"directory");
-  await openTasks(page);const hub=page.getByRole("complementary", { name: "任务", exact: true });await hub.getByRole('button',{name:`打开并管理 SFTP · ${first.name}`,exact:true}).click();
+  await select(page, first.name);
   await expect(dialog(page).getByRole('combobox',{name:'文件主机',exact:true})).toContainText(first.name);await fileBrowse(page); await fileActionAvailable(page,"上传文件",false,"directory");
   const request=await page.evaluate(()=>(window as any).__contextPickers.map(({jobId,directory}:any)=>({jobId,directory})));expect(request).toEqual([{jobId:one,directory:'/home/remote'}]);
   await page.evaluate(()=>(window as any).__contextPickers[0].resolve());await fileActionAvailable(page,"上传文件",true,"directory");expect(await sshCalls(page,'tool_cancel')).toHaveLength(0);
@@ -582,7 +582,7 @@ for (const theme of ["dark", "light"]) test(`file toolbar slots stay fixed acros
   await seed(page, [first, longHost]);
   const pane = page.locator("#sftp-panel");
   const toolbar = pane.locator(".sftp-explorer-toolbar");
-  const status = toolbar.locator('[role="status"]');
+  const status = pane.locator('.tool-sidebar-heading [aria-label="文件连接状态"]');
   const sizes = [180, 220, 330].flatMap(width => [1, 1.5].map(zoom => ({ width, zoom })));
 
   async function geometry(size: (typeof sizes)[number]) {
@@ -590,20 +590,23 @@ for (const theme of ["dark", "light"]) test(`file toolbar slots stay fixed acros
       document.documentElement.style.zoom = String(zoom);
       node.parentElement!.style.setProperty("--sidebar-preferred", `${width}px`);
     }, size);
-    const { measurements, overflow, clippedText } = await toolbar.evaluate(node => {
-      const host = node.querySelector<HTMLElement>('[role="combobox"]')!;
-      const status = node.querySelector<HTMLElement>(".sftp-status-slot")!;
+    const { measurements, overflow, clippedText } = await pane.evaluate(node => {
+      const row = node.querySelector<HTMLElement>(".sftp-explorer-toolbar")!;
+      const host = row.querySelector<HTMLElement>('[role="combobox"]')!;
+      const status = node.querySelector<HTMLElement>(".tool-sidebar-heading .sftp-status-slot")!;
       const badge = status.querySelector<HTMLElement>(".ui-badge")!;
       const action = node.querySelector<HTMLElement>(".sftp-action-slot")!;
       const button = action.querySelector("button");
-      const more = node.querySelector<HTMLElement>(".sftp-more-slot button")!;
-      const measurements = [node, host, status, action, more].flatMap(element => {
+      const more = node.querySelector<HTMLElement>('.tool-sidebar-heading button[aria-label="文件设置"]')!;
+      const close = node.querySelector<HTMLElement>('.tool-sidebar-heading button[aria-label="收起文件侧栏"]')!;
+      const measurements = [row, host, status, action, more, close].flatMap(element => {
         const { x, y, width, height } = element.getBoundingClientRect();
         return [x, y, width, height];
       });
       const labels = node.querySelectorAll(".sftp-action-slot .ui-button-label, .sftp-status-slot .ui-button-label, .sftp-status-slot .ui-badge");
       return { measurements, overflow: Math.max(
-        node.scrollWidth - node.clientWidth,
+        row.scrollWidth - row.clientWidth,
+        Math.abs(host.getBoundingClientRect().top - action.getBoundingClientRect().top),
         badge.getBoundingClientRect().right - status.getBoundingClientRect().right,
         button ? Math.abs(button.getBoundingClientRect().width - action.getBoundingClientRect().width) : 0,
       ), clippedText: Math.max(0, ...Array.from(labels, label => label.scrollWidth - label.clientWidth)) };
@@ -679,6 +682,11 @@ for (const theme of ["dark", "light"]) test(`file toolbar slots stay fixed acros
   await checkSlots("连接失败");
   await status.getByRole("button", { name: "连接失败，查看连接详情", exact: true }).press("Enter");
   await expect(fileOptionDialog(page, "连接选项")).toContainText("合成连接失败诊断");
+  await page.keyboard.press("Escape");
+  await select(page, longHost.name);
+  await pane.getByRole("button", { name: `查看 ${first.name} 的连接详情` }).click();
+  await expect(fileOptionDialog(page, "连接选项")).toContainText("合成连接失败诊断");
+  await expect(pane.getByRole("combobox", { name: "文件主机" })).toContainText(first.name);
 });
 
 test("reconnect waits for the delayed final snapshot and preserves exact terminal states", async ({ page }) => {
@@ -695,7 +703,7 @@ test("reconnect waits for the delayed final snapshot and preserves exact termina
   await emitSsh(page, id, { type: "finished", reason: "failed", exitCode: 255, message: "连接已结束" });
   await expect(dialog(page).getByRole("status", { name: "文件连接状态", exact: true })).toHaveText("收集结果");
   const reconnect = dialog(page).getByRole("button", { name: "连接", exact: true });
-  await expect(reconnect).toHaveCount(0);
+  await expect(reconnect).toBeDisabled();
   expect(await sshCalls(page, "tool_start")).toHaveLength(1);
   await page.evaluate(() => { const state = (window as any).__sftpTest; state.hold = false; for (const release of state.pending.splice(0)) release(); });
   await expect(reconnect).toBeEnabled();
@@ -808,11 +816,11 @@ test("reconnection waits for final task, batch summary and the open detail page"
   }, id);
   await emitSsh(page, id, { type: "finished", reason: "failed", exitCode: 255, message: "合成断线" });
   const reconnect = dialog(page).getByRole("button", { name: "连接", exact: true });
-  await expect(reconnect).toHaveCount(0); await expect(dialog(page).getByRole("status", { name: "文件连接状态", exact: true })).toHaveText("收集结果");
+  await expect(reconnect).toBeDisabled(); await expect(dialog(page).getByRole("status", { name: "文件连接状态", exact: true })).toHaveText("收集结果");
   await page.evaluate(() => { const state = (window as any).__sftpTest; state.hold = false; for (const release of state.pending.splice(0)) release(); });
-  await expect.poll(() => page.evaluate(() => (window as any).__sftpTest.statusInflight)).toBeGreaterThan(0); await expect(reconnect).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => (window as any).__sftpTest.statusInflight)).toBeGreaterThan(0); await expect(reconnect).toBeDisabled();
   await page.evaluate(() => { const state = (window as any).__sftpTest; state.holdStatus = false; for (const release of state.pendingStatus.splice(0)) release(); });
-  await expect.poll(() => page.evaluate(() => (window as any).__sftpTest.pageInflight)).toBeGreaterThan(0); await expect(reconnect).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => (window as any).__sftpTest.pageInflight)).toBeGreaterThan(0); await expect(reconnect).toBeDisabled();
   await page.evaluate(() => { const state = (window as any).__sftpTest; state.holdPages = false; for (const release of state.pendingPages.splice(0)) release(); });
   await expect(reconnect).toBeEnabled(); await expect(details.getByRole("listitem", { name: "/root/tree/file-0.bin 已暂停", exact: true })).toBeVisible();
   await expect(dialog(page).getByRole("listitem", { name: "final-file.bin 已完成", exact: true })).toBeVisible();
@@ -955,7 +963,8 @@ for (const theme of ["dark", "light"]) test(`full-height SFTP leaves the global 
   await ready(page, id, path);
   await directory(page, id, [entry("notes.txt"), ...Array.from({ length: 12 }, (_, index) => entry(`directory-${index}`, "directory"))], false, path);
   await tasks(page, id, Array.from({ length: 20 }, (_, index) => task(`queue-${index}`, "completed", { direction: "download", path: `${path}/queue-${index}.bin` })));
-  const files = dialog(page); const globalEntry = page.locator('button[aria-label="任务"]');
+  const files = dialog(page);
+  const globalEntry = page.locator('.activity-bar button[aria-controls="sftp-panel"]');
   const queue = files.getByRole("region", { name: "当前连接传输任务", exact: true });
   await expect(queue.getByRole("listitem")).toHaveCount(20);
   await files.evaluate(element => (window as any).__fullHeightFiles = element);
@@ -966,25 +975,23 @@ for (const theme of ["dark", "light"]) test(`full-height SFTP leaves the global 
   });
   const geometry = await files.evaluate(element => {
     const bounds = element.getBoundingClientRect();
-    const trigger = document.querySelector('button[aria-label="任务"]')!.getBoundingClientRect();
+    const trigger = document.querySelector('button[aria-controls="sftp-panel"]')!.getBoundingClientRect();
     const rail = document.querySelector(".activity-bar")!.getBoundingClientRect();
     return { top: bounds.top - rail.top, height: bounds.height - rail.height, overlapsEntry: trigger.y + trigger.height / 2 >= bounds.top && trigger.y + trigger.height / 2 <= bounds.bottom && trigger.x + trigger.width / 2 >= bounds.left && trigger.x + trigger.width / 2 <= bounds.right };
   });
   expect(geometry.top).toBeCloseTo(0, 0); expect(geometry.height).toBeCloseTo(0, 0); expect(geometry.overlapsEntry).toBe(false);
   await expect.poll(hit).toEqual({ entry: true, overlay: false });
   await globalEntry.click();
-  const hub = page.getByRole("complementary", { name: "任务", exact: true });
-  await expect(hub).toBeVisible();
-  await hub.getByRole("button", { name: `打开并管理 SFTP · ${first.name}`, exact: true }).click();
-  await expect(hub).toBeHidden();
+  await expect(files).toBeHidden();
+  await globalEntry.click();
+  await expect(files).toBeVisible();
   expect(await files.evaluate(element => element === (window as any).__fullHeightFiles)).toBe(true);
 
   await queue.focus(); await queue.press("End");
   await expect.poll(() => queue.evaluate(element => Math.abs(element.scrollHeight - element.clientHeight - element.scrollTop))).toBeLessThanOrEqual(1);
   const scrollTop = await queue.evaluate(element => element.scrollTop);
-  await globalEntry.focus(); await globalEntry.press("Enter"); await expect(hub).toBeVisible();
-  const manage = hub.getByRole("button", { name: `打开并管理 SFTP · ${first.name}`, exact: true });
-  await manage.focus(); await manage.press("Enter"); await expect(hub).toBeHidden();
+  await globalEntry.focus(); await globalEntry.press("Enter"); await expect(files).toBeHidden();
+  await globalEntry.press("Enter"); await expect(files).toBeVisible();
   expect(await queue.evaluate(element => element.scrollTop)).toBe(scrollTop);
   await fileBrowse(page); await fileRow(page,"notes.txt").click({modifiers:["Control"]});
   await fileAction(page,"删除所选条目");
@@ -992,7 +999,8 @@ for (const theme of ["dark", "light"]) test(`full-height SFTP leaves the global 
   await expect(confirmation).toBeVisible(); await expect(globalEntry).toBeDisabled();
   await expect.poll(hit).toEqual({ entry: false, overlay: true });
   const focusInside = () => page.evaluate(() => !!document.activeElement?.closest('[role="dialog"][aria-modal="true"]'));
-  await page.keyboard.press("Tab"); expect(await focusInside()).toBe(true); await expect(page.locator("#background-panel")).toHaveJSProperty("hidden", true);
+  await page.keyboard.press("Tab"); expect(await focusInside()).toBe(true);
+  await expect(page.getByRole("button", { name: "任务", exact: true })).toHaveCount(0);
   await confirmation.getByRole("button", { name: "取消", exact: true }).click();
   await expect(globalEntry).toBeEnabled();
   await emitSsh(page, id, { type: "prompt", id: "full-height-auth", text: "Password" });
@@ -1002,10 +1010,10 @@ for (const theme of ["dark", "light"]) test(`full-height SFTP leaves the global 
   await page.keyboard.press("Tab"); expect(await focusInside()).toBe(true);
   await auth.getByLabel("认证响应").fill("synthetic-response");
   await auth.getByRole("button", { name: "提交响应", exact: true }).click();
-  await expect(auth).toHaveCount(0); await expect(hub).toBeHidden(); await expect(globalEntry).toBeEnabled();
+  await expect(auth).toHaveCount(0); await expect(files).toBeVisible(); await expect(globalEntry).toBeEnabled();
   await expect.poll(hit).toEqual({ entry: true, overlay: false });
-  await globalEntry.click(); await expect(hub).toBeVisible();
-  await globalEntry.click(); await expect(hub).toBeHidden();
+  await globalEntry.click(); await expect(files).toBeHidden();
+  await globalEntry.click(); await expect(files).toBeVisible();
   expect(await sshCalls(page, "tool_start")).toHaveLength(1); expect(await sshCalls(page, "tool_cancel")).toHaveLength(0);
   expect((await sshCalls(page, "sftp_action")).filter(call => call.args.action.type === "remove")).toHaveLength(0);
 });
@@ -1042,7 +1050,7 @@ for (const theme of ["dark", "light"]) test("compact tree and file properties at
   expect(await geometry()).toEqual(before);
 
   for (const option of ["前往路径", "目录排序", "连接选项"] as const) {
-    const more = sidebar.getByRole("button", { name: "更多文件操作", exact: true });
+    const more = sidebar.getByRole("button", { name: "文件设置", exact: true });
     await fileMore(page, option === "前往路径" ? "前往路径…" : option);
     const options = fileOptionDialog(page, option);
     await expect(options).toBeFocused();

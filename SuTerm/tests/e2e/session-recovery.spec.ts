@@ -1,5 +1,5 @@
 import {expect,test,type Page} from "@playwright/test";
-import {chooseApplicationAction,chooseTerminalAction,openTasks,emitSsh,installSshMock,sshCalls} from "./ssh-fixture";
+import {chooseApplicationAction,chooseTerminalAction,emitSsh,installSshMock,sshCalls} from "./ssh-fixture";
 const host={id:"tmux-host",name:"Tmux",address:"192.0.2.14",port:22,user:"tester",group:"test",note:""};
 async function seed(page:Page){
   await installSshMock(page);
@@ -20,8 +20,7 @@ test("create saves an independent record, duplicate clicks reuse it, reconnect a
   await expect.poll(()=>page.evaluate(()=>JSON.parse(localStorage.getItem("suterm.session-recovery.v1")!).records[0].layout?.managed?.length??0)).toBe(1);
   const logicalId = await page.locator('.session-pane[data-primary="true"]').getAttribute("data-pane-session-id");
   await emitSsh(page,first.args.sessionId,{type:"status",status:"error",phase:"transport-lost",message:"synthetic disconnect"});
-  const tasks = await openTasks(page);
-  await tasks.getByRole("button",{name:"打开并管理 终端恢复 · Tmux · tmux"}).click();
+  await page.getByRole("navigation", {name:"活动栏"}).getByRole("button",{name:"连接状态与恢复",exact:true}).click();
   const connectionState = page.getByRole("dialog",{name:"连接状态与恢复"});
   await expect(connectionState.getByRole("combobox",{name:"选择连接"})).toContainText(logicalId!.slice(-8));
   await expect(connectionState.getByRole("region",{name:"Tmux · tmux 共享恢复"})).toBeVisible();
@@ -62,11 +61,15 @@ test("closing host diagnostics cancels only its checks while the located tmux ve
   const diagnostic = (await sshCalls(page,"tool_start")).at(-1)!.args.request.jobId;
   await check.getByRole("button", {name:"关闭工具检查"}).click();
   expect([...new Set((await sshCalls(page,"tool_cancel")).map(call => call.args.jobId))]).toEqual([diagnostic]);
-  const tasks = await openTasks(page);
-  await tasks.getByRole("button", {name:"打开并管理 核实 tmux 恢复会话 · Tmux"}).click();
+  await page.getByRole("button", {name:"新建终端",exact:true}).click();
+  await page.getByRole("menuitem", {name:"本地 PowerShell",exact:true}).click();
+  const recoveryEntry = page.getByRole("navigation", {name:"活动栏"}).getByRole("button", {name:"终端现场恢复",exact:true});
+  await recoveryEntry.click();
   await expect(recovery.getByRole("region", {name:"已定位的恢复作业"})).toContainText("核实 tmux 恢复会话");
+  await recovery.getByRole("button", {name:"隐藏恢复窗口"}).click();
   await emitSsh(page,tmux,{type:"output",stream:"stdout",sequence:1,data:Array.from(new TextEncoder().encode("SUTERM_TMUX_LIST_V3\neditor|123:456:$7|0|1\nSUTERM_TMUX_LIST_END\n"))});
   await emitSsh(page,tmux,{type:"finished",reason:"completed",exitCode:0,message:"read complete"});
+  await recoveryEntry.click();
   await expect(recovery.getByRole("button",{name:"绑定并附着 editor"})).toBeVisible();
   await expect(page.getByRole("button",{name:"任务",exact:true})).toHaveCount(0);
 });

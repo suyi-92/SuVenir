@@ -19,6 +19,7 @@ export type TerminalInputOrigin =
   | "trigger"
   | "protocol"
   | "mouse"
+  | "readline-cursor"
   | "transfer"
   | "tmux";
 

@@ -50,10 +50,9 @@ export function ToolConnectionCheck({
   const [locatedJob,setLocatedJob]=useState(''),jobSections=useRef(new Map<string,HTMLElement>());
   const dialogRef=useToolPresentation(open,request,blocked,value=>{
     if(!value.hostId&&!value.jobId)return;
-    if(value.jobId&&!jobs.some(job=>job.id===value.jobId))return '此检查记录已释放，请查看当前记录。';
     if(value.hostId){if(!hosts.some(host=>host.id===value.hostId)&&!value.jobId)return '此主机已失效，请重新选择主机。';setHostId(value.hostId);}
     setLocatedJob(value.jobId??'');
-  },onPresented,value=>value.jobId&&!manager.getSnapshot().some(job=>job.id===value.jobId&&job.owner==='check')?'此检查记录已释放，请查看当前记录。':value.hostId&&!value.jobId&&!hosts.some(host=>host.id===value.hostId)?'此主机已失效，请重新选择主机。':undefined);
+  },onPresented,value=>value.jobId&&!manager.getSnapshot().some(job=>job.id===value.jobId&&job.owner==='check'&&job.host.id===value.hostId)?'此检查记录已释放，请查看当前记录。':value.hostId&&!value.jobId&&!hosts.some(host=>host.id===value.hostId)?'此主机已失效，请重新选择主机。':undefined);
   useEffect(()=>{if(open&&locatedJob&&request?.jobId===locatedJob)jobSections.current.get(locatedJob)?.scrollIntoView({block:'nearest'});},[open,locatedJob,request?.serial]);
 
   function start() {
@@ -94,10 +93,10 @@ export function ToolConnectionCheck({
           <SelectField
             label="检查主机"
             value={hostId}
-            onValueChange={setHostId}
+            onValueChange={id => { setHostId(id); setLocatedJob(""); }}
             options={[
               { value: "", label: "选择已有主机", disabled: true },
-              ...hostPickerOptions(hosts),
+              ...hostPickerOptions(hosts, jobs.map(job => job.host)),
             ]}
           />
           <Button key={JSON.stringify(selected)} onClick={start} disabled={!selected || !isDesktop()}>
@@ -138,6 +137,7 @@ export function ToolConnectionCheck({
                   </Button>
                 )}
               </div>
+              <p className="ssh-hint">{job.host.user}@{job.host.address}:{job.host.port}</p>
               {job.truncated && (
                 <p className="ssh-hint" role="status">
                   较早输出已截断，保留最近最多 64 KiB 的原始输出。

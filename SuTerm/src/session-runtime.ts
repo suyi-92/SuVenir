@@ -67,6 +67,7 @@ import {
   type TmuxManagedSnapshot,
 } from "./tmux-control-runtime";
 import { TmuxControlPrelude } from "./tmux-control";
+import { BashReadlineCursor } from "./bash-readline";
 
 export interface TerminalInputEvent {
   data: string | Uint8Array;
@@ -145,6 +146,8 @@ interface ConnectionAttempt {
   tmux?: TmuxManagedTerminal;
   tmuxPrelude?: TmuxControlPrelude;
   pendingInputBytes: number;
+  pendingOutput: number;
+  inputVersion: number;
   started: Promise<void>;
   writeQueue: Promise<void>;
   resizing: boolean;
@@ -175,6 +178,7 @@ function messageText(value: unknown): string {
 /** Owns one logical terminal independently of the React layout that displays it. */
 export class SessionRuntime {
   private readonly terminal: Terminal;
+  private readonly readline: BashReadlineCursor;
   private readonly inputAdapter: TerminalInputAdapter;
   private readonly vtPrefix = new TerminalVtPrefix();
   private vtIssue: string | undefined;
@@ -205,6 +209,7 @@ export class SessionRuntime {
   private readonly observer: ResizeObserver;
   private readonly input: IDisposable;
   private readonly binaryInput: IDisposable;
+  private readonly readlineScroll: IDisposable;
   private readonly listeners = new Set<() => void>();
   private snapshot: SessionSnapshot;
   private connection: ConnectionAttempt | null = null;
@@ -216,6 +221,8 @@ export class SessionRuntime {
   private fitPendingVersion: number | undefined;
   private fitDeferred = false;
   private outputVersion = 0;
+  private readlinePress: { pointerId: number; x: number; y: number; screen: HTMLElement; bounds: DOMRect; output: number; input: number;
+    connection: ConnectionAttempt; generation: string } | undefined;
   private resizeSuspended = false;
   private selectionFrame = 0;
   private selecting = false;
@@ -307,6 +314,7 @@ export class SessionRuntime {
       },
     });
     this.inputAdapter = new TerminalInputAdapter(this.terminal);
+    this.readline = new BashReadlineCursor(this.terminal);
     this.folding = new TerminalCommandFolding(
       this.terminal,
       this.element,
@@ -354,11 +362,16 @@ export class SessionRuntime {
         !!(this.connection?.raw && this.connection.controlMode),
       );
     });
+    this.readlineScroll = this.terminal.onScroll(() => { this.readlinePress = undefined; });
     this.element.addEventListener("focusin", this.onFocus);
     this.element.addEventListener("compositionstart", this.beginComposition);
     this.element.addEventListener("compositionend", this.endComposition);
     this.element.addEventListener("focusout", this.endComposition);
     this.element.addEventListener("pointerdown", this.beginRightClick, true);
+    this.element.addEventListener("pointerdown", this.beginReadlineClick, true);
+    this.element.addEventListener("click", this.finishReadlineClick);
+    this.element.ownerDocument.addEventListener("pointermove", this.cancelDraggedReadlineClick, true);
+    this.element.ownerDocument.addEventListener("pointercancel", this.cancelDraggedReadlineClick, true);
     this.element.addEventListener("mousedown", this.beginSelection, true);
     for (const event of ["mousedown", "mouseup", "mousemove", "auxclick"] as const)
       this.element.addEventListener(event, this.blockRemoteRightButton, true);
@@ -774,6 +787,8 @@ export class SessionRuntime {
       started: Promise.resolve(),
       writeQueue: Promise.resolve(),
       pendingInputBytes: 0,
+      pendingOutput: 0,
+      inputVersion: 0,
       resizing: false,
       pendingResize: null,
       // ssh_connect already creates the PTY with these dimensions.
@@ -864,6 +879,7 @@ export class SessionRuntime {
             connection.tmuxPrelude = new TmuxControlPrelude();
         } else if (event.type === "data") {
           this.outputVersion++;
+          connection.pendingOutput++;
           // Legacy ConPTY delivery is committed to xterm synchronously, so a
           // reconnect reset stays behind already accepted VT and its queries.
           const legacyParsed = !connection.raw
@@ -892,7 +908,8 @@ export class SessionRuntime {
               if (this.isCurrent(connection) && event.sequence !== undefined)
                 await ackSsh(connection.backendId, event.sequence);
             })
-            .catch((error) => this.fail(connection, error));
+            .catch((error) => this.fail(connection, error))
+            .finally(() => { connection.pendingOutput--; });
         } else {
           if (event.phase) this.update({ phase: event.phase });
           if (event.windowsPty)
@@ -968,6 +985,10 @@ export class SessionRuntime {
     this.element.removeEventListener("compositionend", this.endComposition);
     this.element.removeEventListener("focusout", this.endComposition);
     this.element.removeEventListener("pointerdown", this.beginRightClick, true);
+    this.element.removeEventListener("pointerdown", this.beginReadlineClick, true);
+    this.element.removeEventListener("click", this.finishReadlineClick);
+    this.element.ownerDocument.removeEventListener("pointermove", this.cancelDraggedReadlineClick, true);
+    this.element.ownerDocument.removeEventListener("pointercancel", this.cancelDraggedReadlineClick, true);
     this.element.removeEventListener("mousedown", this.beginSelection, true);
     for (const event of ["mousedown", "mouseup", "mousemove", "auxclick"] as const)
       this.element.removeEventListener(event, this.blockRemoteRightButton, true);
@@ -992,6 +1013,7 @@ export class SessionRuntime {
     this.resizeListeners.clear();
     this.input.dispose();
     this.binaryInput.dispose();
+    this.readlineScroll.dispose();
     this.scrollbarVisibility.dispose();
     this.terminal.dispose();
     this.element.remove();
@@ -1032,6 +1054,8 @@ export class SessionRuntime {
       this.update({ recoveryStopped: true });
     connection.ended = status === "disconnected" || status === "error";
     if (connection.ended) {
+      this.readlinePress = undefined;
+      this.readline.reset();
       connection.pendingInputs.length = 0;
       connection.tmuxPrelude?.clear();
       connection.tmuxPrelude = undefined;
@@ -1078,6 +1102,8 @@ export class SessionRuntime {
 
   private cancelConnection(): void {
     this.cancelFit();
+    this.readlinePress = undefined;
+    this.readline.reset();
     this.fitDeferred = false;
     const connection = this.connection;
     this.connection = null;
@@ -1362,7 +1388,12 @@ export class SessionRuntime {
     this.shellHookInstalled = true;
     const detachHistory = this.history?.attach(this.snapshot.host.id, session);
     const detachEvent = session.onEvent((event) => {
-      if (event.kind === "command" || event.kind === "command-unavailable") {
+      if (event.kind === "edit" && shell === "bash") {
+        this.readline.start(binding.generation);
+      } else if (event.kind === "prompt") {
+        this.readline.reset();
+      } else if (event.kind === "command" || event.kind === "command-unavailable") {
+        this.readline.reset();
         this.shellCommandId = `${binding.generation}-${event.sequence}`;
         const safe =
           this.history?.redact(binding, event.text).text ?? event.text;
@@ -1393,6 +1424,7 @@ export class SessionRuntime {
   }
 
   disableShell(): void {
+    this.readline.reset();
     const context = this.activePaneShell();
     if (context) {
       if (context.hookInstalled && context.kind)
@@ -1494,6 +1526,7 @@ export class SessionRuntime {
 
   private writeOutput(text: string): Promise<void> {
     if (!text) return Promise.resolve();
+    this.readline.beforeOutput();
     try {
       this.vtPrefix.feed(text);
     } catch (error) {
@@ -1504,6 +1537,7 @@ export class SessionRuntime {
       listener({ text, attempt: this.snapshot.attempt });
     return new Promise((resolve) =>
       this.terminal.write(text, () => {
+        this.readline.afterOutput();
         this.graphics?.enforceBudget();
         resolve();
       }),
@@ -1815,6 +1849,8 @@ export class SessionRuntime {
       return false;
     }
     connection.pendingInputBytes += byteLength;
+    connection.inputVersion++;
+    this.readline.acceptInput(original, origin);
     const enqueue = () => {
       if (!this.isCurrent(connection)) {
         connection.pendingInputBytes -= byteLength;
@@ -1897,12 +1933,55 @@ export class SessionRuntime {
   private onFocus = (): void => this.focusCallback?.();
 
   private beginComposition = (): void => {
+    this.readline.reset();
     this.composing = true;
   };
 
   private endComposition = (): void => {
     this.composing = false;
   };
+
+  private beginReadlineClick = (event: PointerEvent): void => {
+    this.readlinePress = undefined;
+    const connection = this.connection;
+    const binding = this.shellSession?.binding;
+    if (event.button !== 0 || !event.isPrimary || event.pointerType !== "mouse" || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+      || this.composing || this.terminal.hasSelection() || !connection || !binding || !this.canClickReadline(connection)) return;
+    const screen = event.target instanceof Element ? event.target.closest<HTMLElement>(".xterm-screen") : null;
+    if (!screen || !this.terminal.element?.contains(screen)) return;
+    this.readlinePress = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, screen, bounds: screen.getBoundingClientRect(),
+      output: this.outputVersion, input: connection.inputVersion, connection, generation: binding.generation };
+  };
+
+  private cancelDraggedReadlineClick = (event: PointerEvent): void => {
+    const press = this.readlinePress;
+    if (press && press.pointerId === event.pointerId
+      && (event.type === "pointercancel" || Math.hypot(event.clientX - press.x, event.clientY - press.y) > 3)) this.readlinePress = undefined;
+  };
+
+  private finishReadlineClick = (event: MouseEvent): void => {
+    const press = this.readlinePress;
+    this.readlinePress = undefined;
+    if (!press || event.button !== 0 || event.detail !== 1 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+      || Math.hypot(event.clientX - press.x, event.clientY - press.y) > 3
+      || !(event.target instanceof Node) || !press.screen.contains(event.target)
+      || this.terminal.textarea !== this.element.ownerDocument.activeElement || this.terminal.hasSelection()
+      || press.output !== this.outputVersion || press.input !== press.connection.inputVersion
+      || press.generation !== this.shellSession?.binding.generation || !this.canClickReadline(press.connection)) return;
+    const bounds = press.screen.getBoundingClientRect();
+    if (bounds.x !== press.bounds.x || bounds.y !== press.bounds.y || bounds.width !== press.bounds.width || bounds.height !== press.bounds.height) return;
+    const data = this.readline.inputAt(event.clientX, event.clientY, bounds, press.generation);
+    if (data && !this.send(data, "readline-cursor")) this.readline.reset();
+  };
+
+  private canClickReadline(connection: ConnectionAttempt): boolean {
+    return this.isCurrent(connection) && this.snapshot.status === "connected" && this.snapshot.shellKind === "bash"
+      && connection.inputReady && !connection.controlMode && !connection.tmux && !connection.pendingInputBytes && !connection.pendingOutput
+      && !connection.resizing && !this.resizeSuspended && !this.composing && !this.terminal.options.disableStdin
+      && !connection.transfer?.isTransferring() && this.folding.displayed === this.terminal
+      && this.terminal.buffer.active.viewportY === this.terminal.buffer.active.baseY
+      && !this.element.closest("[hidden], [inert]") && !this.activeSearch;
+  }
 
   private beginRightClick = (event: PointerEvent): void => {
     if (event.button !== 2 || !(event.target instanceof Element) || !event.target.closest(".xterm")) return;

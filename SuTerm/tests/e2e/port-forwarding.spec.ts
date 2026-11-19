@@ -1,6 +1,5 @@
-import { openTasks } from "./ssh-fixture";
 import { expect, test, type Page } from "@playwright/test";
-import { chooseApplicationAction, emitSsh, installSshMock, sshCalls } from "./ssh-fixture";
+import { chooseApplicationAction, emitSsh, installSshMock, setConnectionPanelOpen, sshCalls } from "./ssh-fixture";
 
 const host = { id: "forward-host", name: "转发主机", address: "192.0.2.12", port: 22, user: "tester", group: "测试", note: "" };
 const rule = { id: "database", name: "数据库", hostId: host.id, localPort: 15432, target: "::1", targetPort: 5432 };
@@ -107,9 +106,38 @@ test('returning to a finished job preserves its route separately from an externa
   await emitSsh(page,id,{type:'finished',reason:'failed',exitCode:255,message:'原作业结束证据'});
   const revised={...rule,name:'新配置规则',target:'new.example.test',targetPort:3306};
   await page.evaluate(rule=>{const key='suterm.port-forwards.v1',oldValue=localStorage.getItem(key),newValue=JSON.stringify({version:1,rules:[rule]});localStorage.setItem(key,newValue);window.dispatchEvent(new StorageEvent('storage',{key,oldValue,newValue}));},revised);
-  await forward.getByRole('button',{name:'收起端口转发侧栏'}).click();await openTasks(page);const hub=page.getByRole("complementary", { name: "任务", exact: true });await hub.getByRole('button',{name:'打开并管理 端口转发 · 数据库',exact:true}).click();
+  await forward.getByRole('button',{name:'收起端口转发侧栏'}).click();await chooseApplicationAction(page, "端口转发");
   const row=forward.getByRole('region',{name:'新配置规则 转发规则',exact:true}),old=row.getByRole('region',{name:'数据库 原转发作业',exact:true});await expect(row).toContainText('new.example.test:3306');await expect(row).toContainText('未启动');
+  await row.getByRole("button", {name:"原作业详情"}).click();
   await expect(old).toContainText('[::1]:5432');await expect(old).toContainText(host.name);await expect(old).toContainText(id);await expect(old).toContainText('原作业结束证据');await expect(old).not.toContainText('new.example.test');expect(await sshCalls(page,'tool_start')).toHaveLength(1);expect(await sshCalls(page,'tool_cancel')).toHaveLength(0);
+});
+
+test("a saved SSH foreground exposes another host's precise forwarding failure", async ({ page }) => {
+  await seed(page);
+  const forward = page.getByRole("complementary", { name: "端口转发", exact: true });
+  await forward.getByRole("button", { name: "启动转发", exact: true }).click();
+  const id = (await sshCalls(page, "tool_start")).at(-1)!.args.request.jobId;
+  await emitSsh(page, id, { type: "finished", reason: "failed", exitCode: 255, message: "远端拒绝监听" });
+  const foreground = { ...host, id: "foreground-host", name: "其他前台", address: "192.0.2.33" };
+  await page.evaluate(host => {
+    const key = "suterm.hosts.v1", oldValue = localStorage.getItem(key);
+    const newValue = JSON.stringify([...JSON.parse(oldValue!), host]);
+    localStorage.setItem(key, newValue);
+    window.dispatchEvent(new StorageEvent("storage", { key, oldValue, newValue }));
+  }, foreground);
+  await setConnectionPanelOpen(page, true);
+  await page.getByRole("button", { name: `打开 ${foreground.name} 终端`, exact: true }).click();
+  await chooseApplicationAction(page, "端口转发");
+  const alert = forward.getByRole("region", { name: "其他主机的转发异常" });
+  await expect(alert).toContainText(host.address);
+  await alert.getByRole("button", { name: "查看 数据库 的转发详情" }).press("Enter");
+  const row = forward.getByRole("region", { name: "数据库 转发规则" });
+  await expect(row).toBeFocused();
+  const result = row.getByRole("region", { name: "数据库 原转发作业" });
+  await expect(result).toContainText(id);
+  await expect(result).toContainText("远端拒绝监听");
+  expect(await sshCalls(page, "tool_start")).toHaveLength(1);
+  expect(await sshCalls(page, "tool_cancel")).toHaveLength(0);
 });
 
 test("old attempt events cannot change a retried rule and all-stop ends the current attempt", async ({ page }) => {
