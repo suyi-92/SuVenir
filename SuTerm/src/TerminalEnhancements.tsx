@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { Badge, Button, Notice, SelectField } from "@mono-ui/core";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Badge, Button, IconButton, Notice, Popover, SelectField } from "@mono-ui/core";
 import type { SessionManager, SessionRuntime } from "./session-runtime";
 import { terminalEndpoint } from "./session-source";
 import { createShellExecutor } from "./shell-execution";
@@ -49,6 +49,7 @@ interface EnhancementState {
 interface EnhancementOperation {
   target: TerminalEnhancementTarget;
   busy: NonNullable<EnhancementState["busy"]>;
+  cancelled?: boolean;
   writing?: boolean;
 }
 
@@ -68,8 +69,61 @@ export function isTerminalEnhancementTargetCurrent(target: TerminalEnhancementTa
     && (!target.paneId || target.runtime.hasPane(target.paneId));
 }
 
-/** The owner keeps operations and confirmation state, and sends supported display nodes to Settings. */
-export function useTerminalEnhancementsView(target: TerminalEnhancementTarget | null, sourceActive: boolean, sessions: SessionManager, tools: ToolJobManager) {
+export function resolveTerminalEnhancementTarget(target: TerminalEnhancementTarget, sessions: SessionManager): TerminalEnhancementTarget | null {
+  if (!target.waiting) return isTerminalEnhancementTargetCurrent(target, sessions) ? target : null;
+  const snapshot = target.runtime.getSnapshot();
+  if (!isTerminalEnhancementAttemptCurrent(target, sessions) || snapshot.managedSession?.controlMode
+    || target.runtime.getActivePaneId() !== target.paneId) return null;
+  if (snapshot.status === "connected") return { ...target, waiting: false,
+    endpoint: terminalEndpoint(snapshot.host, snapshot.effectiveConfig), securityContext: snapshot.securityContext };
+  return snapshot.status === "connecting" || snapshot.status === "running" ? target : null;
+}
+
+export function TerminalEnhancementPopover({ runtime, captureTarget, sessions, tools, disabled }: {
+  runtime: SessionRuntime | null | undefined;
+  captureTarget: () => TerminalEnhancementTarget | null;
+  sessions: SessionManager;
+  tools: ToolJobManager;
+  disabled: boolean;
+}) {
+  type Scope = { runtime: typeof runtime; target: TerminalEnhancementTarget | null };
+  const [scope, setScope] = useState<Scope | null>(null);
+  const liveScope = useRef<Scope | null>(null);
+  function show(next: Scope | null) {
+    liveScope.current = next;
+    setScope(next);
+  }
+  const close = useCallback(() => {
+    liveScope.current?.target?.lifetime.abort();
+    liveScope.current = null;
+    setScope(null);
+  }, []);
+  useLayoutEffect(() => () => liveScope.current?.target?.lifetime.abort(), []);
+  useLayoutEffect(() => {
+    if (!scope) return;
+    const refresh = () => {
+      if (liveScope.current !== scope) return;
+      if (disabled || scope.runtime !== runtime) { close(); return; }
+      if (!scope.target) return;
+      const next = resolveTerminalEnhancementTarget(scope.target, sessions);
+      if (!next) close();
+      else if (next !== scope.target) show({ runtime, target: next });
+    };
+    refresh();
+    return sessions.subscribe(refresh);
+  }, [scope, runtime, disabled, sessions, close]);
+  const open = !!scope && !disabled && scope.runtime === runtime;
+  const { view } = useTerminalEnhancementsView(scope?.target ?? null, open, sessions, tools, true);
+  return <Popover title="终端增强" open={open} onOpenChange={next => {
+    if (!next) close();
+    else if (!disabled && !liveScope.current) show({ runtime, target: captureTarget() });
+  }} trigger={<IconButton icon="sliders" size="sm" variant="ghost" label="终端增强" title="终端增强" disabled={disabled} />}>
+    {view}
+  </Popover>;
+}
+
+/** Keeps per-surface operations and confirmation state for the captured terminal. */
+export function useTerminalEnhancementsView(target: TerminalEnhancementTarget | null, sourceActive: boolean, sessions: SessionManager, tools: ToolJobManager, compact = false) {
   const [storedState, setState] = useState<EnhancementState>(emptyState);
   const working = useRef<EnhancementOperation | null>(null);
   const confirm = useRef<InstallationConfirmation | undefined>(undefined);
@@ -96,12 +150,13 @@ export function useTerminalEnhancementsView(target: TerminalEnhancementTarget | 
   }
 
   async function run(busy: NonNullable<EnhancementState["busy"]>, action: (operation: EnhancementOperation) => Promise<void>) {
-    if (!target || !isTerminalEnhancementTargetCurrent(target, sessions) || working.current?.target === target) return;
+    if (!target || !current || !isTerminalEnhancementTargetCurrent(target, sessions) || working.current?.target === target) return;
     const operation: EnhancementOperation = { target, busy };
     working.current = operation;
     update({ busy, error: undefined, result: undefined });
     try { await action(operation); }
     catch (error) {
+      if (operation.cancelled) return;
       if (isTerminalEnhancementTargetCurrent(target, sessions) || operation.writing && isTerminalEnhancementConnectionCurrent(target, sessions)) {
         update({ error: error instanceof Error ? error.message : String(error) });
       } else if (busy === "installation") {
@@ -109,8 +164,10 @@ export function useTerminalEnhancementsView(target: TerminalEnhancementTarget | 
           : "原 SSH 终端已失效，修改请求未提交。" });
       }
     } finally {
-      if (working.current === operation) working.current = null;
-      if (busy === "installation" || isTerminalEnhancementTargetCurrent(target, sessions)) update({ busy: undefined });
+      if (working.current === operation) {
+        working.current = null;
+        if (busy === "installation" || isTerminalEnhancementTargetCurrent(target, sessions)) update({ busy: undefined });
+      }
     }
   }
 
@@ -134,11 +191,20 @@ export function useTerminalEnhancementsView(target: TerminalEnhancementTarget | 
   }
 
   function toggleSession(bound: TerminalEnhancementTarget) {
-    void run("session", async () => {
+    void run("session", async operation => {
       if (Boolean(bound.runtime.getSnapshot().shellHookInstalled) !== requested) return;
       if (requested) bound.runtime.disableShell();
-      else if (selectedShell) await bound.runtime.enableShell(selectedShell, {}, () => isTerminalEnhancementTargetCurrent(bound, sessions));
+      else if (selectedShell) await bound.runtime.enableShell(selectedShell, {},
+        () => !operation.cancelled && isTerminalEnhancementTargetCurrent(bound, sessions));
     });
+  }
+
+  function cancelSessionActivation() {
+    const operation = working.current;
+    if (!operation || operation.target !== target || operation.busy !== "session") return;
+    operation.cancelled = true;
+    working.current = null;
+    update({ busy: undefined });
   }
 
   function probe(bound: TerminalEnhancementTarget) {
@@ -184,7 +250,9 @@ export function useTerminalEnhancementsView(target: TerminalEnhancementTarget | 
   }
 
   const availableShells = state.capabilities?.filter(capability => capability.available).map(capability => shellKindLabels[capability.shell]);
-  const view = <div className="terminal-enhancement" key={target?.intent ?? "unavailable"} data-setting-item="terminal-enhancement">
+  const loading = state.busy === "session" && !requested;
+  const view = <div className={compact ? "terminal-enhancement terminal-enhancement-compact" : "terminal-enhancement"}
+    key={target?.intent ?? "unavailable"} data-setting-item={compact ? undefined : "terminal-enhancement"}>
     {target && <div className="terminal-enhancement-target">
       <strong>{target.hostName || "SSH 终端"}{target.splitNumber ? ` · 分屏 ${target.splitNumber}` : ""}{target.paneId && ` · tmux 面板 ${target.paneId}`}</strong>
       <span>{endpoint?.label}</span>
@@ -192,20 +260,21 @@ export function useTerminalEnhancementsView(target: TerminalEnhancementTarget | 
     {waiting ? <div className="terminal-enhancement-status" role="status"><span>状态</span><Badge tone="accent">正在连接</Badge></div>
       : !target || !current ? <Notice tone="info">{target ? "原 SSH 终端已变化。请重新打开应用设置。" : "连接 SSH 终端后可使用终端增强。"}</Notice> : <>
       <div className="terminal-enhancement-status" role="status"><span>状态</span>
-        <Badge tone={ready ? "positive" : requested ? "accent" : "neutral"}>{ready ? "已就绪" : timedOut ? "未收到 Shell 响应" : requested ? "等待 Shell 响应" : "未开启"}</Badge>
+        <Badge tone={ready ? "positive" : requested || loading ? "accent" : "neutral"}>{ready ? "已就绪" : timedOut ? "未收到 Shell 响应" : requested ? "等待 Shell 响应" : loading ? "正在加载" : "未开启"}</Badge>
       </div>
-      <p>记录已执行的命令，可让 SFTP 文件侧栏跟随终端目录。受支持的 Bash 还可用鼠标移动输入光标，去掉粘贴反色。</p>
+      {!compact && <p>记录已执行的命令，可让 SFTP 文件侧栏跟随终端目录。受支持的 Bash 还可用鼠标移动输入光标，去掉粘贴反色。</p>}
       <div className="terminal-enhancement-actions">
         {!requested && !knownShell && <div className="settings-control"><SelectField hideLabel label="当前会话 Shell" disabled={!!state.busy}
           value={state.shell ?? ""} options={[{ value: "", label: "请选择当前 Shell", disabled: true }, ...shellOptions]}
           onValueChange={value => update({ shell: shellKinds.find(shell => shell === value) })} /></div>}
-        <Button disabled={!!state.busy || !!state.confirmation || (!requested && !selectedShell)} onClick={() => toggleSession(target)}>
-          {requested ? "停用当前会话" : "开启当前会话"}
+        <Button size={compact ? "sm" : undefined} disabled={!(compact && loading) && (!!state.busy || !!state.confirmation || (!requested && !selectedShell))}
+          onClick={compact && loading ? cancelSessionActivation : () => toggleSession(target)}>
+          {requested ? "停用当前会话" : compact && loading ? "取消开启" : "开启当前会话"}
         </Button>
       </div>
       {!requested && <p className="ssh-hint">{knownShell ? `请在空闲的 ${shellKindLabels[knownShell]} 提示符处开启。` : "请选择终端正在使用的 Shell，并在空闲提示符处开启。"}</p>}
       {timedOut && <p className="ssh-hint">可停用后回到空闲的 Shell 提示符，再尝试开启。</p>}
-      <div className="terminal-enhancement-advanced">
+      {!compact && <div className="terminal-enhancement-advanced">
         <Button size="sm" variant="ghost" aria-expanded={state.advanced} aria-controls="terminal-enhancement-advanced" disabled={state.busy === "installation"}
           onClick={() => { cancelInstallation(); update({ advanced: !state.advanced }); }}>高级</Button>
         {state.advanced && <div id="terminal-enhancement-advanced" className="terminal-enhancement-details">
@@ -234,7 +303,7 @@ export function useTerminalEnhancementsView(target: TerminalEnhancementTarget | 
             </div>}
           </div>
         </div>}
-      </div>
+      </div>}
     </>}
     {state.busy === "installation" && <p role="status">正在处理远端启动文件…</p>}
     {state.error && <Notice tone="warning">{state.error}</Notice>}

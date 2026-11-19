@@ -226,6 +226,15 @@ for (const entry of ["terminal toolbar", "broadcast controls"] as const) {
       const writeCount = (await sshCalls(page, "ssh_write")).length;
       await expect(input).toBeFocused();
       const stop = page.getByRole("button", {name:"停止广播与触发动作",exact:true});
+      await page.setViewportSize({ width: 920, height: 620 });
+      await setConnectionPanelOpen(page, true);
+      await page.getByRole("separator", { name: "调整侧栏宽度" }).press("End");
+      await expect.poll(() => page.locator(".workspace-content").evaluate(element => element.clientWidth)).toBe(320);
+      await expect(stop).toBeInViewport({ ratio: 1 });
+      const actions = page.getByRole("group", { name: "终端工具" });
+      for (const name of ["常用指令", "终端增强", "切换终端"]) {
+        await expect(actions.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
+      }
       await stop.press("Enter");
       await expect(stop).toHaveCount(0);
       expect(await sshCalls(page, "ssh_write")).toHaveLength(writeCount);

@@ -1,7 +1,9 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
-import { DropdownMenu, IconButton } from "@mono-ui/core";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
+import { DropdownMenu, IconButton, type DropdownMenuItem } from "@mono-ui/core";
 import { WorkbenchContextMenu, type WorkbenchMenuItem } from "./WorkbenchContextMenu";
 import { isSessionActive, type SshStatus } from "./ssh";
+import type { SessionSnapshot } from "./session-runtime";
+import { panesInNode, type Workspace } from "./workspace";
 
 export function NewSessionMenu({ disabled, onChooseHost, onLocalPowerShell }: {
   disabled: boolean;
@@ -22,6 +24,69 @@ export function NewSessionMenu({ disabled, onChooseHost, onLocalPowerShell }: {
       { id: "powershell", label: "本地 PowerShell", onSelect: () => { pending.current = onLocalPowerShell; } },
     ]}
   />;
+}
+
+export function TerminalSwitchMenu({ workspace, sessions, activeId, disabled, onSelect, onChooseHost, onLocalPowerShell }: {
+  workspace: Workspace;
+  sessions: readonly SessionSnapshot[];
+  activeId: string;
+  disabled: boolean;
+  onSelect: (sessionId: string) => void;
+  onChooseHost: () => void;
+  onLocalPowerShell: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const pending = useRef<(() => void) | null>(null);
+  const byId = new Map(sessions.map(session => [session.sessionId, session]));
+  const latest = useRef({ disabled, byId, onSelect, onChooseHost, onLocalPowerShell });
+  latest.current = { disabled, byId, onSelect, onChooseHost, onLocalPowerShell };
+  useLayoutEffect(() => {
+    if (disabled) {
+      pending.current = null;
+      setOpen(false);
+    }
+  }, [disabled]);
+
+  function selectAfterClose(action: () => void) {
+    if (!latest.current.disabled) pending.current = action;
+  }
+
+  const items: DropdownMenuItem[] = workspace.tabs.flatMap((tab, tabIndex) => {
+    const panes = panesInNode(tab.root);
+    return panes.flatMap((pane, paneIndex): DropdownMenuItem[] => {
+      const session = byId.get(pane.sessionId);
+      if (!session) return [];
+      const current = session.sessionId === activeId;
+      const position = `标签 ${tabIndex + 1}${panes.length > 1 ? ` · 分屏 ${paneIndex + 1}` : ""}`;
+      return [{ id: session.sessionId, label: `${session.host.name} · ${position}${current ? " · 当前" : ""}`,
+        icon: current ? "check" : undefined, onSelect: () => selectAfterClose(() => {
+          if (latest.current.byId.has(session.sessionId)) latest.current.onSelect(session.sessionId);
+        }) }];
+    });
+  });
+  items.push({ id: "open-actions", type: "separator" },
+    { id: "powershell", label: "打开本地 PowerShell", onSelect: () => selectAfterClose(() => latest.current.onLocalPowerShell()) },
+    { id: "ssh", label: "选择 SSH 主机", onSelect: () => selectAfterClose(() => latest.current.onChooseHost()) });
+  return <DropdownMenu items={items} open={open && !disabled} onOpenChange={next => {
+    if (next) pending.current = null;
+    setOpen(next && !latest.current.disabled);
+  }}
+    trigger={<IconButton icon="layers" size="sm" variant="ghost" label="切换终端" title="切换终端" disabled={disabled} onFocus={event => {
+      const action = pending.current;
+      if (!action) return;
+      const dispatch = () => {
+        if (pending.current !== action || latest.current.disabled) return;
+        pending.current = null;
+        action();
+      };
+      const closingEnhancements = event.currentTarget.ownerDocument.querySelector<HTMLElement>(
+        '[data-ui-popover-content][data-state="closed"]:has(.terminal-enhancement-compact)');
+      const exits = closingEnhancements?.getAnimations() ?? [];
+      // Give an enhancement popup dismissed just before the selection time to return its focus.
+      if (exits.length) void Promise.allSettled(exits.map(animation => animation.finished))
+        .then(() => requestAnimationFrame(() => setTimeout(dispatch, 0)));
+      else queueMicrotask(dispatch);
+    }} />} />;
 }
 
 interface Tab {

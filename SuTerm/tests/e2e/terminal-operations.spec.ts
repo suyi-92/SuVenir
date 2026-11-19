@@ -735,6 +735,93 @@ test("a change of connection while loading the Shell script never sends input to
   expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
 });
 
+test("toolbar enhancements require an explicit action and share the SSH terminal's Shell state", async ({ page }) => {
+  const { pane, backendId } = await openTerminal(page);
+  const trigger = page.getByRole("button", { name: "终端增强", exact: true });
+  const popover = page.getByRole("dialog", { name: "终端增强", exact: true });
+  const shell = popover.getByRole("combobox", { name: "当前会话 Shell" });
+  const enable = popover.getByRole("button", { name: "开启当前会话" });
+  const disable = popover.getByRole("button", { name: "停用当前会话" });
+
+  await trigger.press("Enter");
+  await expect(shell).toBeFocused();
+  await expect(enable).toBeDisabled();
+  await expect(popover).toContainText("未开启");
+  await expect(popover.getByRole("button", { name: "高级", exact: true })).toHaveCount(0);
+  await shell.press("Enter");
+  await expect(page.getByRole("option", { name: "Bash", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(shell).toBeFocused();
+  await expect(popover).toBeVisible();
+  await shell.click();
+  await page.getByRole("option", { name: "Bash", exact: true }).click();
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+  expect(await sshCalls(page, "tool_start")).toHaveLength(0);
+
+  await enable.click();
+  await expect(popover).toContainText("等待 Shell 响应");
+  await disable.click();
+  await expect(popover).toContainText("未开启");
+  await enable.click();
+  await expect(disable).toBeEnabled();
+  const binding = await pane.evaluate(element => (window as OperationsWindow).__operationsRuntimes[element.getAttribute("data-session-id")!]
+    .getSnapshot().shellIntegration!.binding);
+  await outputSsh(page, backendId, `\x1b]777;suterm;1;${binding.token};${binding.generation};1;ready;${Buffer.from("bash 5.2").toString("base64")}\x07`);
+  await expect(popover).toContainText("已就绪");
+  await page.keyboard.press("Escape");
+  await expect(popover).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await trigger.press("Enter");
+  await expect(popover).toContainText("已就绪");
+  await disable.click();
+  await expect(shell).toHaveCount(0);
+  await expect(enable).toBeEnabled();
+});
+
+for (const interruption of ["cancellation", "split switch", "reconnect"] as const) {
+  test(`toolbar enhancements abandon a pending Shell script after ${interruption}`, async ({ page }) => {
+    const { pane, backendId } = await openTerminal(page);
+    if (interruption === "split switch") await terminalShortcut(page, "Control+Shift+E");
+    let release = () => {};
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const zshScript = "**/src/shell-scripts/zsh.sh?*";
+    await page.route(zshScript, async route => {
+      await held;
+      await route.continue();
+    });
+    await page.getByRole("button", { name: "终端增强", exact: true }).click();
+    const popover = page.getByRole("dialog", { name: "终端增强", exact: true });
+    await popover.getByRole("combobox", { name: "当前会话 Shell" }).click();
+    await page.getByRole("option", { name: "Zsh", exact: true }).click();
+    const enable = popover.getByRole("button", { name: "开启当前会话" });
+    try {
+      await Promise.all([page.waitForRequest(zshScript), enable.click()]);
+      const cancel = popover.getByRole("button", { name: "取消开启" });
+      await expect(cancel).toBeEnabled();
+      if (interruption === "cancellation") {
+        await cancel.click();
+        await expect(enable).toBeEnabled();
+      } else if (interruption === "split switch") {
+        await pane.locator(".xterm-screen").click();
+        await expect(pane.locator("textarea.xterm-helper-textarea")).toBeFocused();
+        await expect(popover).toBeHidden();
+      } else {
+        await pane.evaluate(element => {
+          const runtime = (window as OperationsWindow).__operationsRuntimes[element.getAttribute("data-session-id")!];
+          runtime.reconnect(runtime.getSnapshot().host, null);
+        });
+        await expect(popover).toBeHidden();
+        await expect.poll(() => activeBackendId(page)).not.toBe(backendId);
+      }
+      const loaded = page.waitForResponse(zshScript);
+      release();
+      await loaded;
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+      expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+    } finally { release(); }
+  });
+}
+
 test("folded output copies its visible projection selection and pastes once into the underlying terminal", async ({ page }) => {
   const { pane, backendId } = await openTerminal(page);
   const binding = await pane.evaluate(async element => {

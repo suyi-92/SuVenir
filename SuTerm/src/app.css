@@ -184,6 +184,21 @@ input {
   gap: 4px;
   min-width: 0;
 }
+.workspace-terminal-actions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+.workspace-topbar[data-automation-running] {
+  height: auto;
+  min-height: 42px;
+  flex-wrap: wrap;
+  row-gap: 2px;
+  padding-block: 4px;
+}
+.workspace-topbar[data-automation-running] .workspace-navigation { min-width: min(112px, 100%); }
+.workspace-emergency-action { flex: none; margin-inline-start: auto; }
 .activity-bar {
   position: relative;
   z-index: calc(var(--ui-layer-dialog) + 2);

@@ -42,15 +42,15 @@ import { useTerminalWorkflowView, type WorkflowPage } from "./TerminalWorkflow";
 import { TerminalActionMenu } from "./TerminalActionMenu";
 import { TerminalRecordingManager } from "./terminal-recording";
 import { SettingsCenter } from "./SettingsCenter";
-import { isTerminalEnhancementAttemptCurrent, isTerminalEnhancementConnectionCurrent, isTerminalEnhancementTargetCurrent,
-  useTerminalEnhancementsView, type TerminalEnhancementTarget } from "./TerminalEnhancements";
+import { isTerminalEnhancementConnectionCurrent,
+  resolveTerminalEnhancementTarget, TerminalEnhancementPopover, useTerminalEnhancementsView, type TerminalEnhancementTarget } from "./TerminalEnhancements";
 import { useHostDefaultEncoding } from "./HostDefaultEncoding";
 import { useRecordingPolicyView, useTerminalRecordingView } from "./TerminalRecordings";
 import { commandApplies, prepareCommand, CommandRepositoryStore, type SavedCommand } from "./command-storage";
 import { pasteNeedsConfirmation, resolveTerminalShortcut, type TerminalAction } from "./terminal-actions";
 import { ConnectionPanel } from "./ConnectionPanel";
 import { HostHome } from "./HostHome";
-import { NewSessionMenu, WorkspaceTabs } from "./WorkspaceTabs";
+import { NewSessionMenu, TerminalSwitchMenu, WorkspaceTabs } from "./WorkspaceTabs";
 import { formatQuickTarget, type QuickSshTarget } from "./quick-connection";
 import { availableSshAlias, localPowerShellDisplay, sameQuickTarget, temporarySaveTarget, terminalEndpoint, type SessionSource } from "./session-source";
 import { paneDropPositions, PaneDockingGuide, PaneDockingPreview, PaneDragHandle, TabReorderIndicator } from "./PaneDocking";
@@ -494,26 +494,14 @@ function Workbench() {
     if (!target) return;
     const invalidateOriginalTarget = () => {
       if (enhancementTargetRef.current !== target) return;
-      if (target.waiting) {
-        const snapshot = target.runtime.getSnapshot();
-        if (activeRuntime !== target.runtime || !isTerminalEnhancementAttemptCurrent(target, sessionManager)
-          || (snapshot.status !== "connecting" && snapshot.status !== "running" && snapshot.status !== "connected") || snapshot.managedSession?.controlMode
-          || target.runtime.getActivePaneId() !== target.paneId) {
-          target.lifetime.abort();
-        } else if (snapshot.status === "connected") {
-          const connected = { ...target, waiting: false, endpoint: terminalEndpoint(snapshot.host, snapshot.effectiveConfig),
-            securityContext: snapshot.securityContext };
-          enhancementTargetRef.current = connected;
-          setEnhancementTarget(connected);
-        }
-        return;
+      const next = enhancements.installationWriting()
+        ? isTerminalEnhancementConnectionCurrent(target, sessionManager) ? target : null
+        : activeRuntime === target.runtime ? resolveTerminalEnhancementTarget(target, sessionManager) : null;
+      if (!next) target.lifetime.abort();
+      else if (next !== target) {
+        enhancementTargetRef.current = next;
+        setEnhancementTarget(next);
       }
-      const writing = enhancements.installationWriting();
-      const originalIsCurrent = writing
-        ? isTerminalEnhancementConnectionCurrent(target, sessionManager)
-        : isTerminalEnhancementTargetCurrent(target, sessionManager);
-      const sourceChanged = activeRuntime !== target.runtime && !writing;
-      if (!originalIsCurrent || sourceChanged) target.lifetime.abort();
     };
     invalidateOriginalTarget();
     return sessionManager.subscribe(invalidateOriginalTarget);
@@ -804,21 +792,24 @@ function Workbench() {
     if (host) openHost(host, commandSource.current, "preferences");
   }
 
-  function captureEnhancementTarget() {
+  function createEnhancementTarget(): TerminalEnhancementTarget | null {
     const snapshot = activeRuntime?.getSnapshot();
     const paneId = activeRuntime?.getActivePaneId();
-    const previous = enhancementTargetRef.current;
     const waiting = (snapshot?.status === "connecting" || snapshot?.status === "running") && !snapshot.managedSession;
-    if (previous && previous.runtime === activeRuntime && (isTerminalEnhancementTargetCurrent(previous, sessionManager)
-      || previous.waiting && waiting && isTerminalEnhancementAttemptCurrent(previous, sessionManager))) return;
-    previous?.lifetime.abort();
-    const target: TerminalEnhancementTarget | null = activeRuntime && snapshot && (snapshot.status === "connected" || waiting) && snapshot.source !== "local-powershell"
+    return activeRuntime && snapshot && (snapshot.status === "connected" || waiting) && snapshot.source !== "local-powershell"
       && (!snapshot.managedSession?.controlMode || paneId && activeRuntime.hasPane(paneId))
       ? { runtime: activeRuntime, attempt: snapshot.attempt, paneId, waiting, intent: crypto.randomUUID(), lifetime: new AbortController(),
         splitNumber: isSplit ? visiblePanes.findIndex(pane => pane.sessionId === snapshot.sessionId) + 1 : undefined,
         hostName: snapshot.host.name, endpoint: terminalEndpoint(snapshot.host, snapshot.effectiveConfig), securityContext: snapshot.securityContext,
         configRevision: snapshot.recoveryConfigRevision ?? snapshot.host.targetRevision ?? sshEnvironment?.configRevision }
       : null;
+  }
+
+  function captureEnhancementTarget() {
+    const previous = enhancementTargetRef.current;
+    if (previous && previous.runtime === activeRuntime && resolveTerminalEnhancementTarget(previous, sessionManager)) return;
+    previous?.lifetime.abort();
+    const target = createEnhancementTarget();
     enhancementTargetRef.current = target;
     setEnhancementTarget(target);
   }
@@ -2049,7 +2040,7 @@ function Workbench() {
         {sidebar && <SidebarResizeHandle key={sidebar} panelId={sidebar === "hosts" ? "connection-panel" : sidebar + "-panel"}
           onResizingChange={resizing => sessionManager.setResizing(resizing, "sidebar")} />}
         <div className="workspace-content">
-          {(active || automationRunning) && <header className="workspace-topbar">
+          {(active || automationRunning) && <header className="workspace-topbar" data-automation-running={automationRunning || undefined}>
             {active && <div className="workspace-navigation" role="group" aria-label="主机与会话">
               <WorkspaceTabs
                 tabs={workspaceTabs}
@@ -2077,10 +2068,17 @@ function Workbench() {
                 newSessionAction={<NewSessionMenu disabled={modalToolBlocked} onChooseHost={() => chooseHost()} onLocalPowerShell={() => openLocalPowerShell()} />}
               />
             </div>}
-            {active && <QuickCommandsMenu repository={commandRepository} target={quickCommandTarget} disabled={modalToolBlocked}
-              onSelect={selectQuickCommand} onReturnFocus={focusQuickCommandTarget} onManage={openCommandLibrary} />}
-            {automationRunning &&
-              <Button size="sm" variant="secondary" onClick={() => terminalWorkflow.emergencyStop()}>停止广播与触发动作</Button>}
+            {active && <div className="workspace-terminal-actions" role="group" aria-label="终端工具">
+              <QuickCommandsMenu repository={commandRepository} target={quickCommandTarget} disabled={modalToolBlocked}
+                onSelect={selectQuickCommand} onReturnFocus={focusQuickCommandTarget} onManage={openCommandLibrary} />
+              <TerminalEnhancementPopover runtime={activeRuntime} captureTarget={createEnhancementTarget}
+                sessions={sessionManager} tools={toolManager} disabled={modalToolBlocked} />
+              <TerminalSwitchMenu workspace={workspace} sessions={sessions} activeId={active.id} disabled={modalToolBlocked}
+                onSelect={selectSession} onChooseHost={() => chooseHost()} onLocalPowerShell={() => openLocalPowerShell()} />
+            </div>}
+            {automationRunning && <div className="workspace-emergency-action">
+              <Button size="sm" variant="secondary" onClick={() => terminalWorkflow.emergencyStop()}>停止广播与触发动作</Button>
+            </div>}
             {active && terminalMenuOpen && <TerminalActionMenu
                 onClose={closeTerminalCommands} onCancel={closeTerminalCommands}
                 groups={[{ label: "会话与连接", items: [
