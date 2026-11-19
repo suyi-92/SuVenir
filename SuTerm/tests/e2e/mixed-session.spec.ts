@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { chooseApplicationAction, chooseHostRowAction, chooseTerminalAction, emitSsh, installSshMock, outputSsh, readWorkspaceAfterConflict, sshCalls, terminalShortcut } from "./ssh-fixture";
+import { chooseApplicationAction, chooseHostRowAction, chooseTerminalAction, emitSsh, installSshMock, outputSsh, readWorkspaceAfterConflict, setConnectionPanelOpen, sshCalls, terminalShortcut } from "./ssh-fixture";
 
 const panes = (page: Page) => page.locator(".session-pane:visible");
 const primary = (page: Page) => page.locator('.session-pane[data-primary="true"]:visible');
@@ -47,23 +47,95 @@ test("terminal toolbar connects to the same SSH host through each local terminal
   await page.getByRole("button", { name: "打开 project 终端", exact: true }).click();
   await expect(primary(page)).toContainText("fixture-remote");
   const original = (await sshCalls(page, "ssh_connect"))[0].args;
+  expect(original.localShell).toBeUndefined();
   const trigger = page.getByRole("button", { name: "切换终端", exact: true });
   expect(await trigger.getAttribute("title")).toBeNull();
+  const menu = page.getByRole("menu", { name: "切换终端", exact: true });
+  await trigger.press("ArrowDown");
+  await expect(page.locator('.workspace-terminal-actions button[aria-label="切换终端"]')).toHaveAttribute("aria-expanded", "true");
+  await expect(menu.getByRole("menuitem", { name: "SuTerm 内置 SSH（默认 · 当前）", exact: true })).toBeDisabled();
+  await expect(menu.getByRole("menuitem", { name: "本机 PowerShell", exact: true })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
 
-  for (const [label, localShell] of [["PowerShell", "powerShell"], ["CMD", "cmd"], ["Git Bash", "gitBash"]] as const) {
+  for (const [label, tabLabel, localShell] of [["本机 PowerShell", "PowerShell", "powerShell"], ["CMD", "CMD", "cmd"], ["Git Bash", "Git Bash", "gitBash"]] as const) {
     await trigger.press("ArrowDown");
-    await page.getByRole("menuitem", { name: label, exact: true }).click();
-    await expect(page.getByRole("button", { name: new RegExp(`切换到 project · ${label} 会话`) })).toHaveAttribute("aria-pressed", "true");
+    await menu.getByRole("menuitem", { name: label, exact: true }).click();
+    await expect(page.getByRole("button", { name: new RegExp(`切换到 project · ${tabLabel} 会话`) })).toHaveAttribute("aria-pressed", "true");
     await expect(primary(page).locator("textarea.xterm-helper-textarea")).toBeFocused();
     const request = (await sshCalls(page, "ssh_connect")).at(-1)!.args;
     expect(request).toMatchObject({ host: original.host, commonKeyPath: original.commonKeyPath, localShell });
     expect(request.sessionId).not.toBe(original.sessionId);
   }
-  expect(await sshCalls(page, "ssh_connect")).toHaveLength(4);
+  await trigger.press("ArrowDown");
+  await expect(menu.getByRole("menuitem", { name: "Git Bash（当前）", exact: true })).toBeDisabled();
+  await menu.getByRole("menuitem", { name: "SuTerm 内置 SSH（默认）", exact: true }).click();
+  await expect(primary(page).locator("textarea.xterm-helper-textarea")).toBeFocused();
+  await expect.poll(() => sshCalls(page, "ssh_connect")).toHaveLength(5);
+  const builtin = (await sshCalls(page, "ssh_connect")).at(-1)!.args;
+  expect(builtin).toMatchObject({ host: original.host, commonKeyPath: original.commonKeyPath });
+  expect(builtin.localShell).toBeUndefined();
+  expect(builtin.sessionId).not.toBe(original.sessionId);
   expect(await sshCalls(page, "ssh_disconnect")).toHaveLength(0);
   expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
   expect(await sshCalls(page, localConnect)).toHaveLength(0);
   await expect(page.getByRole("button", { name: "切换到 project 会话 1", exact: true })).toBeVisible();
+});
+
+test("terminal toolbar uses square icon buttons and explains enabled and disabled actions", async ({ page }) => {
+  await page.setViewportSize({ width: 920, height: 620 });
+  await installSshMock(page, true, [{ alias: "project", address: "192.0.2.81", user: "ops", port: 22 }]);
+  await page.goto("/");
+  await page.getByRole("button", { name: "打开 project 终端", exact: true }).click();
+  await expect(primary(page)).toContainText("fixture-remote");
+  await setConnectionPanelOpen(page, true);
+  await page.getByRole("separator", { name: "调整侧栏宽度" }).press("End");
+  await expect.poll(() => page.locator(".workspace-content").evaluate(element => element.clientWidth)).toBe(320);
+  await expect(page.locator(".workspace-topbar")).toHaveCSS("height", "42px");
+  const terminal = (await sshCalls(page, "ssh_connect"))[0].args.sessionId;
+  await emitSsh(page, terminal, { type: "transport", transportId: "toolbar-fixture", epoch: "toolbar-epoch", channelId: 3,
+    securityContext: "toolbar-context", pid: 10, backend: "raw" });
+  const actions = page.getByRole("group", { name: "终端工具", exact: true });
+  const quick = actions.getByRole("button", { name: "常用指令", exact: true });
+  const enhancement = actions.getByRole("button", { name: "终端增强", exact: true });
+  const switchTerminal = actions.getByRole("button", { name: "切换终端", exact: true });
+  await expect(enhancement).toBeEnabled();
+  await expect(actions.getByRole("button")).toHaveCount(3);
+  for (const button of [quick, enhancement, switchTerminal]) {
+    await expect(button).toBeInViewport({ ratio: 1 });
+    await expect(button).toHaveAttribute("data-icon-only", "true");
+    await expect(button).toHaveAttribute("data-size", "sm");
+    await expect(button).toHaveAttribute("data-variant", "ghost");
+    await expect(button).not.toHaveAttribute("title");
+    await expect(button).toHaveText("");
+    const box = await button.boundingBox();
+    expect(box?.width).toBe(box?.height);
+  }
+
+  const tooltip = page.getByRole("tooltip");
+  await quick.hover();
+  await expect(tooltip).toContainText("常用指令 · 填入置顶指令或管理命令");
+  await quick.focus();
+  await page.keyboard.press("Tab");
+  await expect(enhancement).toBeFocused();
+  await expect(tooltip).toContainText("未开启，在空闲提示符处点击开启");
+  await switchTerminal.hover();
+  await expect(tooltip).toContainText("当前为 SuTerm 内置 SSH");
+  await switchTerminal.press("ArrowDown");
+  const menu = page.getByRole("menu", { name: "切换终端", exact: true });
+  await expect(menu).toBeVisible();
+  await menu.getByRole("menuitem", { name: "CMD", exact: true }).click();
+  await expect(primary(page)).toContainText("fixture-remote");
+  await expect(enhancement).toBeDisabled();
+  await enhancement.hover();
+  await expect(tooltip).toContainText("本机终端启动的 SSH 可在应用设置中手动启停增强");
+  await quick.focus();
+  await page.keyboard.press("Tab");
+  await expect(enhancement).toBeFocused();
+  await expect(tooltip).toContainText("本机终端启动的 SSH 可在应用设置中手动启停增强");
+  await page.keyboard.press("Enter");
+  expect(await sshCalls(page, "tool_start")).toHaveLength(0);
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
 });
 
 test("new-terminal menu and both right splits preserve SSH and local PowerShell ownership", async ({ page }) => {

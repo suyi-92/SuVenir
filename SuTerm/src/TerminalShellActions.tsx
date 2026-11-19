@@ -1,10 +1,11 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Badge, Button } from "@mono-ui/core";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { IconButton, Tooltip } from "@mono-ui/core";
 import { foregroundShellLabels, inspectForegroundShell } from "./foreground-shell";
 import type { SessionManager, SessionRuntime } from "./session-runtime";
 import type { ShellBinding } from "./shell-integration";
 import { isSessionActive } from "./ssh";
 import type { ToolJobManager } from "./tool-runtime";
+import { UnavailableTerminalAction } from "./TerminalToolbarTooltip";
 
 type EnhancementAction = { kind: "enable" } | { kind: "disable"; binding: ShellBinding };
 
@@ -26,7 +27,6 @@ export function TerminalEnhancementButton({ runtime, sessions, tools, disabled, 
   const operation = useRef<AbortController | null>(null);
   const stopObserving = useRef<(() => void) | null>(null);
   const [checking, setChecking] = useState(false);
-  const statusId = useId();
   useLayoutEffect(() => () => {
     operation.current?.abort();
     stopObserving.current?.();
@@ -114,22 +114,30 @@ export function TerminalEnhancementButton({ runtime, sessions, tools, disabled, 
 
   const requested = snapshot?.shellHookInstalled === true;
   const acknowledged = requested && snapshot.shellIntegration?.ready === true;
+  const pressed = acknowledged || (requested ? "mixed" : false);
   const waiting = requested && !acknowledged && !snapshot.shellIntegration?.timedOut;
-  const cannotUse = !snapshot || snapshot.status !== "connected" || snapshot.source === "local-powershell" || !!snapshot.localShell;
-  const status = cannotUse ? "不可用" : checking ? "核对中" : acknowledged ? "已开启" : waiting ? "等待中" : requested ? "未响应" : "未开启";
-  const tone = cannotUse ? "neutral" : checking || waiting ? "accent" : acknowledged ? "positive" : requested ? "danger" : "neutral";
+  const unavailable = disabled ? "请先完成当前认证或确认"
+    : snapshot?.source === "local-powershell" ? "本地 PowerShell 不支持 SSH 终端增强"
+    : snapshot?.localShell ? "本机终端启动的 SSH 可在应用设置中手动启停增强"
+    : snapshot?.status !== "connected" ? "请先连接 SSH 终端"
+    : snapshot.managedSession || !snapshot.transportId || !snapshot.epoch || !snapshot.channelId || !snapshot.securityContext
+      ? "此 SSH 会话可在应用设置中手动启停增强" : undefined;
+  const status = checking ? "核对中" : acknowledged ? "已开启" : waiting ? "等待 Shell 回应" : requested ? "Shell 未响应" : "未开启";
+  const help = checking ? status : `${status}，${!requested ? "在空闲提示符处点击开启"
+    : runtime?.getForegroundEnhancementBinding() ? "在空闲提示符处点击停用" : "请在应用设置中停用"}`;
 
   function toggleEnhancement() {
-    if (disabled || checking || cannotUse) return;
+    if (unavailable || checking) return;
     if (!requested) { void apply({ kind: "enable" }); return; }
     const binding = runtime?.getForegroundEnhancementBinding();
     if (binding) void apply({ kind: "disable", binding });
     else notice("当前增强没有可核对的前台 Shell 归属，请在应用设置中停用。");
   }
 
-  return <Button size="sm" variant={acknowledged ? "secondary" : "ghost"} aria-label="终端增强" aria-describedby={statusId}
-    aria-pressed={!cannotUse && (acknowledged || (requested ? "mixed" : false))}
-    aria-disabled={checking || undefined} disabled={disabled || cannotUse} onClick={toggleEnhancement}>
-    增强 <Badge tone={tone}><span id={statusId}>{status}</span></Badge>
-  </Button>;
+  if (unavailable) return <UnavailableTerminalAction icon="sliders" label="终端增强" pressed={pressed}
+    reason={requested ? `${status}，${unavailable}` : unavailable} />;
+  return <Tooltip content={`终端增强 · ${help}`} side="bottom">
+    <IconButton icon="sliders" label="终端增强" size="sm" variant="ghost" aria-description={help}
+      aria-pressed={pressed} aria-disabled={checking || undefined} onClick={toggleEnhancement} />
+  </Tooltip>;
 }

@@ -4,6 +4,7 @@ use std::fs::File;
 use std::io;
 use std::mem::size_of;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
@@ -81,6 +82,13 @@ struct Accounting {
     terminated: u32,
 }
 
+#[repr(C)]
+#[derive(Default, PartialEq, Eq)]
+struct FileIdentity {
+    volume: u64,
+    file_id: [u8; 16],
+}
+
 #[link(name = "kernel32")]
 extern "system" {
     fn CreateJobObjectW(attributes: *const SecurityAttributes, name: *const u16) -> Handle;
@@ -125,6 +133,7 @@ extern "system" {
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
     fn IsProcessInJob(process: Handle, job: Handle, result: *mut i32) -> i32;
     fn QueryFullProcessImageNameW(process: Handle, flags: u32, name: *mut u16, length: *mut u32) -> i32;
+    fn GetFileInformationByHandleEx(file: Handle, class: u32, information: *mut FileIdentity, size: u32) -> i32;
     fn InitializeProcThreadAttributeList(
         list: *mut c_void,
         count: u32,
@@ -239,6 +248,36 @@ pub struct NativeProcess {
     process: OwnedHandle,
     job: OwnedHandle,
     pub pid: u32,
+}
+
+pub(crate) enum JobImage {
+    Matches,
+    Mismatch,
+    Exited,
+}
+
+pub(crate) struct PinnedExecutable(File);
+
+impl PinnedExecutable {
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        // Share reads with the loader and deny writes/deletion while the job is alive.
+        Ok(Self(File::options().read(true).share_mode(1).open(path)?))
+    }
+
+    fn matches(&self, image: &Path) -> io::Result<bool> {
+        fn identity(file: &File) -> io::Result<FileIdentity> {
+            let mut information = FileIdentity::default();
+            unsafe {
+                checked(GetFileInformationByHandleEx(
+                    file.as_raw_handle(), 18, &mut information, size_of::<FileIdentity>() as u32,
+                ))?;
+            }
+            Ok(information)
+        }
+        // The kernel reports the physical image path when launch went through a junction.
+        let actual = File::open(image)?;
+        Ok(identity(&self.0)? == identity(&actual)?)
+    }
 }
 
 struct AttributeList(Vec<usize>);
@@ -404,19 +443,39 @@ impl NativeProcess {
 
 
     pub fn verifies_member_image(&self, pid: u32, expected: &Path) -> io::Result<bool> {
-        let raw = unsafe { OpenProcess(0x1000, 0, pid) };
-        if raw.is_null() { return Err(io::Error::last_os_error()); }
+        Ok(matches!(self.job_image(pid, &PinnedExecutable::open(expected)?)?, JobImage::Matches))
+    }
+
+    pub(crate) fn job_image(&self, pid: u32, expected: &PinnedExecutable) -> io::Result<JobImage> {
+        // PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE lets us distinguish
+        // an image-query failure caused by a terminated peer from a live mismatch.
+        let raw = unsafe { OpenProcess(0x101000, 0, pid) };
+        if raw.is_null() {
+            return Err(io::Error::last_os_error());
+        }
         let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let result = self.query_member_image(&process, expected);
+        match result {
+            Ok(true) => Ok(JobImage::Matches),
+            Ok(false) => Ok(JobImage::Mismatch),
+            Err(_) if unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } == 0 => Ok(JobImage::Exited),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn query_member_image(&self, process: &OwnedHandle, expected: &PinnedExecutable) -> io::Result<bool> {
         let mut member = 0;
         let mut units = vec![0u16; 32768];
         let mut length = units.len() as u32;
         unsafe {
             checked(IsProcessInJob(process.as_raw_handle(), self.job.as_raw_handle(), &mut member))?;
+            if member == 0 {
+                return Ok(false);
+            }
             checked(QueryFullProcessImageNameW(process.as_raw_handle(), 0, units.as_mut_ptr(), &mut length))?;
         }
-        let image = String::from_utf16_lossy(&units[..length as usize]);
-        let expected = expected.to_string_lossy();
-        Ok(member != 0 && image.trim_start_matches(r"\\?\").eq_ignore_ascii_case(expected.trim_start_matches(r"\\?\")))
+        let image = OsString::from_wide(&units[..length as usize]);
+        expected.matches(Path::new(&image))
     }
     pub fn try_wait(&self) -> io::Result<Option<u32>> {
         match unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) } {

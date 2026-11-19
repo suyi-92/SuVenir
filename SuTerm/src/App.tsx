@@ -1160,7 +1160,7 @@ function Workbench() {
     if (id) focusSession(id);
   }
 
-  function openLocalSsh(shell: LocalSshShell, source: Session) {
+  function openSshWithTerminal(shell: LocalSshShell | undefined, source: Session) {
     const snapshot = sessionManager.get(source.id)?.getSnapshot();
     if (!snapshot || snapshot.attempt !== source.attempt || snapshot.source === "local-powershell" || snapshot.localShell === shell) return;
     const host = snapshot.attempt >= 0 || snapshot.source === "temporary-ssh" ? snapshot.host : latestHost(snapshot.host.id);
@@ -2089,11 +2089,13 @@ function Workbench() {
             {active && <div className="workspace-terminal-actions" role="group" aria-label="终端工具">
               <QuickCommandsMenu repository={commandRepository} target={quickCommandTarget} disabled={modalToolBlocked}
                 onSelect={selectQuickCommand} onReturnFocus={focusQuickCommandTarget} onManage={openCommandLibrary} />
-              <TerminalEnhancementButton runtime={activeRuntime} sessions={sessionManager} tools={toolManager} disabled={modalToolBlocked || Boolean(active.localShell)}
+              <TerminalEnhancementButton runtime={activeRuntime} sessions={sessionManager} tools={toolManager} disabled={modalToolBlocked}
                 onFocus={focusSession} notice={toast} />
               <LocalSshMenu target={`${active.id}:${active.attempt}`} current={active.localShell}
-                disabled={modalToolBlocked || !isDesktop() || active.source === "local-powershell" || !active.host.address}
-                onSelect={shell => openLocalSsh(shell, active)} />
+                disabledReason={modalToolBlocked ? "请先完成当前认证或确认"
+                  : !isDesktop() ? "请在 Windows 桌面应用中切换 SSH 终端"
+                  : active.source === "local-powershell" || !active.host.address ? "请选择一个 SSH 主机会话" : undefined}
+                onSelect={shell => openSshWithTerminal(shell, active)} />
             </div>}
             {automationRunning && <div className="workspace-emergency-action">
               <Button size="sm" variant="secondary" onClick={() => terminalWorkflow.emergencyStop()}>停止广播与触发动作</Button>

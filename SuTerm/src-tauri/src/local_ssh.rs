@@ -1,6 +1,6 @@
 use super::local_powershell::{self, ConsoleCommand, Running};
 use super::*;
-use crate::tool_jobs::process::{windows_arguments, NativeArguments};
+use crate::tool_jobs::process::{windows_arguments, JobImage, NativeArguments, PinnedExecutable};
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStrExt;
 
@@ -107,9 +107,16 @@ mod tests {
     use std::time::Instant;
 
     #[test]
-    #[ignore = "Requires isolated password SSH fixture and SUTERM_SSH_CONFIG"]
+    #[ignore = "Requires isolated SSH fixture and SUTERM_SSH_CONFIG"]
     fn local_shells_forward_ssh_prompts_and_prove_readiness() {
         let port: u16 = std::env::var("SUTERM_LOCAL_SSH_FIXTURE_PORT").unwrap().parse().unwrap();
+        let auth = std::env::var("SUTERM_LOCAL_SSH_FIXTURE_AUTH").unwrap_or_else(|_| "password".into());
+        let expect_prompts = auth == "password";
+        let expected_error = match auth.as_str() {
+            "rejected-key" => Some("Permission denied"),
+            "invalid-proxy-config" => Some("percent_expand: failed"),
+            _ => None,
+        };
         assert!(selected_config_file().unwrap().is_some());
         for (shell, alias) in [
             (LocalSshShell::PowerShell, "fixture-powershell"),
@@ -151,13 +158,18 @@ mod tests {
                     .unwrap_or_else(|error| panic!("{alias}: {error}: {}", String::from_utf8_lossy(&output)));
                 match event["type"].as_str() {
                     Some("status") if event["status"] == "connected" => {
-                        assert!(sent_host_key && sent_password, "{alias}: {event}");
+                        assert!(expected_error.is_none(), "{alias} connected unexpectedly: {event}");
+                        assert_eq!((sent_host_key, sent_password), (expect_prompts, expect_prompts), "{alias}: {event}");
                         assert_eq!(event["phase"], "session-ready");
                         connected = true;
                         session.master.lock().unwrap().as_ref().unwrap().resize(105, 32).unwrap();
                         session.write_input(b"fixture-roundtrip\r").unwrap();
                     }
                     Some("status") if event["status"] == "disconnected" => break,
+                    Some("status") if event["status"] == "error" && expected_error.is_some() => {
+                        assert!(event["message"].as_str().unwrap().contains(expected_error.unwrap()), "{alias}: {event}");
+                        break;
+                    }
                     Some("status") => assert_eq!(event["status"], "running", "{alias}: {event}: {}", String::from_utf8_lossy(&output)),
                     Some("data") => {
                         assert_eq!(event["origin"], "remote");
@@ -184,9 +196,9 @@ mod tests {
                     _ => panic!("{alias}: {event}"),
                 }
             }
-            assert!(connected && checked_roundtrip, "{alias}: {}", String::from_utf8_lossy(&output));
+            assert_eq!((connected, checked_roundtrip), (expected_error.is_none(), expected_error.is_none()), "{alias}: {}", String::from_utf8_lossy(&output));
             assert!(sessions.get(alias).is_err());
-            eprintln!("{} verified host key and password prompts, readiness, and input/output", shell.label());
+            eprintln!("{} verified SSH fixture case {auth}", shell.label());
         }
     }
 }
@@ -209,6 +221,7 @@ pub(super) fn start(
     let files = tempfile::Builder::new().prefix("suterm-local-ssh-").tempdir()
         .map_err(|error| format!("无法创建 SSH 临时诊断目录：{error}"))?;
     let ssh = engine::prepare(files.path())?;
+    let pinned_ssh = PinnedExecutable::open(&ssh).map_err(|error| format!("无法锁定内置 OpenSSH：{error}"))?;
     let log = files.path().join("connection.log");
     let mut arguments = ["-tt", "-v", "-E"].map(OsString::from).to_vec();
     arguments.push(log.as_os_str().to_owned());
@@ -240,7 +253,7 @@ pub(super) fn start(
         Ok(())
     })?;
     thread::Builder::new().name("suterm-local-ssh-session".into())
-        .spawn(move || watch(running, report, &ssh, &log, files, events))
+        .spawn(move || watch(running, report, pinned_ssh, &log, files, events))
         .map_err(|error| format!("无法启动 SSH 会话监控：{error}"))?;
     Ok(())
 }
@@ -248,20 +261,35 @@ pub(super) fn start(
 fn watch(
     running: Running,
     mut report: trusted_status::Pipe,
-    ssh: &Path,
+    ssh: PinnedExecutable,
     log: &Path,
     _files: tempfile::TempDir,
     events: Channel<SshEvent>,
 ) {
     let mut ready = false;
+    let mut report_peer_exited = false;
     let exit = loop {
         if running.session.cancelled.load(Ordering::Acquire) {
             break Ok(0);
         }
         // The shell owns the actual SSH process. Only its job-owned OpenSSH image
         // may supply the capability-bound readiness report.
-        match report.poll_verified(|pid| running.process.verifies_member_image(pid, ssh)
-            .map_err(|error| format!("无法验证 SSH 私有报告进程：{error}"))) {
+        let records = if report_peer_exited {
+            Ok(Vec::new())
+        } else {
+            report.poll_verified(|pid| {
+                match running.process.job_image(pid, &ssh) {
+                    Ok(JobImage::Matches) => Ok(true),
+                    Ok(JobImage::Mismatch) => Ok(false),
+                    Ok(JobImage::Exited) => {
+                        report_peer_exited = true;
+                        Ok(false)
+                    }
+                    Err(error) => Err(format!("无法验证 SSH 私有报告进程：{error}")),
+                }
+            })
+        };
+        match records {
             Ok(records) => {
                 for record in records {
                     let sent = match record.kind.as_str() {
@@ -278,6 +306,9 @@ fn watch(
                     }
                 }
             }
+            // A peer can exit before its image is queried. Never consume its
+            // unverified report. The shell's exit code and SSH log are still available.
+            Err(_) if report_peer_exited => {},
             Err(error) => break Err(error),
         }
         match running.process.try_wait() {
@@ -288,6 +319,7 @@ fn watch(
     };
     let cancelled = running.session.cancelled.load(Ordering::Acquire);
     drop(running);
+    drop(ssh);
     let (state, message) = match exit {
         _ if cancelled => ("disconnected", "SSH 会话已断开".into()),
         Err(error) => ("error", error),

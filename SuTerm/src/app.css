@@ -161,7 +161,6 @@ input {
 .workspace-content {
   display: flex;
   flex-direction: column;
-  container: workspace / inline-size;
   min-width: 0;
   min-height: 0;
   flex: 1;
@@ -191,6 +190,9 @@ input {
   align-items: center;
   gap: 2px;
 }
+.workspace-terminal-actions > button[aria-pressed="true"] { background: var(--app-selected); color: var(--app-accent); }
+.workspace-terminal-action-unavailable { display: inline-flex; border-radius: var(--ui-radius-sm); }
+.workspace-terminal-action-unavailable > button { pointer-events: none; }
 .workspace-topbar[data-automation-running] {
   height: auto;
   min-height: 42px;
@@ -200,17 +202,6 @@ input {
 }
 .workspace-topbar[data-automation-running] .workspace-navigation { min-width: min(112px, 100%); }
 .workspace-emergency-action { flex: none; margin-inline-start: auto; }
-@container workspace (max-width: 480px) {
-  .workspace-topbar {
-    height: auto;
-    min-height: 42px;
-    flex-wrap: wrap;
-    row-gap: 2px;
-    padding-block: 4px;
-  }
-  .workspace-navigation { flex-basis: 100%; min-height: 34px; }
-  .workspace-terminal-actions { flex-wrap: wrap; max-width: 100%; margin-inline-start: auto; }
-}
 .activity-bar {
   position: relative;
   z-index: calc(var(--ui-layer-dialog) + 2);
