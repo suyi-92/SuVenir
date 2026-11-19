@@ -8,7 +8,7 @@ import type { ToolJobManager } from "./tool-runtime";
 import { useToolPresentation } from "./use-tool-presentation";
 import { recentToolJobs, type ToolRequest } from "./tool-workflow";
 import { createRecoveryRecord, endTmuxCommand, listTmuxCommand, managedSessionFor, parseTmuxSessions, readRecoveryStorage,
-  recoveryStorageKey, saveRecoveryRecords, targetMatchesRecord, validTmuxIdentity, type ManagedSession, type RecoveryLayout, type RecoveryRecord, type TmuxSession } from "./session-recovery";
+  recoveryStorageKey, saveRecoveryRecords, targetForHost, targetMatchesRecord, validTmuxIdentity, type ManagedSession, type RecoveryLayout, type RecoveryRecord, type TmuxSession } from "./session-recovery";
 import "./port-forwarding.css";
 
 interface Operation { id: string; kind: "list" | "end"; host: Host; record?: RecoveryRecord; configRevision?: string }
@@ -121,7 +121,7 @@ export function SessionRecovery({open,onOpenChange,hosts,tools,hostMessage,onAtt
     if (guard.current || busy || blocked) return;
     const message=hostMessage(targetHost.id);
     if (message) {setError(message);return;}
-    if (record && !targetMatchesRecord(record,targetHost,configRevision)) {setError("主机地址、端口、账户或别名已改变，请使用原目标核实恢复记录。");return;}
+    if (record && !targetMatchesRecord(record,targetHost,configRevision)) {setError("主机的连接配置已改变，请使用原目标核实恢复记录。");return;}
     const key=targetHost.auth==="common"?localStorage.getItem("suterm.ssh.common-key.v1")?.trim()||null:null;
     if(targetHost.auth==="common"&&!key){setError("请先在 SSH 设置中保存通用私钥路径。");return;}
     const id=crypto.randomUUID();
@@ -134,7 +134,7 @@ export function SessionRecovery({open,onOpenChange,hosts,tools,hostMessage,onAtt
   async function attach(record:RecoveryRecord,action:ManagedSession["action"]="attach") {
     if(guard.current||busy||blocked)return;
     const target=hosts.find(host=>host.id===record.target.hostId);
-    if(!target||!targetMatchesRecord(record,target,configRevision)){setError("原主机已移除，或地址、端口、账户、别名已改变，请先核实原目标。");return;}
+    if(!target||!targetMatchesRecord(record,target,configRevision)){setError("原主机已移除或连接配置已改变，请先核实原目标。");return;}
     if(hostMessage(target.id)){setError(hostMessage(target.id));return;}
     try {
       managedSessionFor(record,action);
@@ -146,7 +146,7 @@ export function SessionRecovery({open,onOpenChange,hosts,tools,hostMessage,onAtt
     if(!host||guard.current||busy||blocked)return;
     if(!session&&!name.trim()){setError("请填写可恢复终端名称。");return;}
     if (session && (host.auth ?? "default") === "default" && sessions?.configRevision !== selectedRevision) { setError("远端列表的 SSH 配置代际已变化，请重新读取并核实目标。"); return; }
-    if(session&&(!sessions||!targetMatchesRecord({target:{hostId:sessions.host.id,address:sessions.host.address,port:sessions.host.port,user:sessions.host.user,sshAlias:sessions.host.sshAlias}} as RecoveryRecord,host))){setError("主机配置已改变，请重新读取远端会话列表。");return;}
+    if(session&&(!sessions||!targetMatchesRecord({target:targetForHost(sessions.host)},host))){setError("主机配置已改变，请重新读取远端会话列表。");return;}
     const existing=session&&storage.records.find(record=>targetMatchesRecord(record,host,configRevision)&&record.tmuxIdentity===session.identity&&record.state!=="ended"&&!record.requiresVerification);
     if(existing){await attach(existing);return;}
     const record=createRecoveryRecord(host,session?session.sessionId:name,session,captureLayout(),configRevision);

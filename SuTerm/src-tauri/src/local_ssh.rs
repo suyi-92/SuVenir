@@ -172,7 +172,7 @@ mod tests {
             }
             let host = SshHost {
                 id: None, connection_generation: None, address: "127.0.0.1".into(), port,
-                use_config_port: None, use_config_user: None, user: "fixture-user".into(),
+                use_config_port: None, use_config_user: None, use_local_proxy: false, user: "fixture-user".into(),
                 auth: None, key_path: None, ssh_alias: Some(alias.into()),
             };
             let revision = checked_config_revision(&host, None).unwrap();
@@ -274,6 +274,7 @@ pub(super) fn start(
         .ok_or("找不到本机用户目录。")?;
     let identity = identity_path(&host, common_key_path)?;
     let ssh_arguments = connection_arguments_with_config(&host, identity.as_deref())?;
+    let local_proxy = crate::ssh_local_proxy::ProxyCommand::prepare(host.use_local_proxy)?;
     launch.check_current()?;
     let files = tempfile::Builder::new().prefix("suterm-local-ssh-").tempdir()
         .map_err(|error| format!("无法创建 SSH 临时诊断目录：{error}"))?;
@@ -285,6 +286,9 @@ pub(super) fn start(
     // Own the lifetime of this connection independently of external masters and the shell.
     arguments.extend(["-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ControlPersist=no",
         "-o", "ForkAfterAuthentication=no"].map(OsString::from));
+    if let Some(proxy) = &local_proxy {
+        arguments.extend(proxy.arguments());
+    }
     arguments.extend(ssh_arguments);
     let report = trusted_status::Pipe::new()?;
     let shell_launch = shell_launch(shell, &ssh, arguments, &report)?;
@@ -311,7 +315,10 @@ pub(super) fn start(
         Ok(())
     })?;
     thread::Builder::new().name("suterm-local-ssh-session".into())
-        .spawn(move || watch(running, report, pinned_ssh, &log, files, events))
+        .spawn(move || {
+            let _local_proxy = local_proxy;
+            watch(running, report, pinned_ssh, &log, files, events);
+        })
         .map_err(|error| format!("无法启动 SSH 会话监控：{error}"))?;
     Ok(())
 }

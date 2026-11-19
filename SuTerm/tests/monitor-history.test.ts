@@ -11,9 +11,10 @@ function record(time: number): MonitorHistoryRecord {
 test("monitor generations exclude display-only metadata and include connection inputs", () => {
   const identity = monitorIdentity(host, null, "config-1");
   assert.equal(identity, monitorIdentity({ ...host, name: "重命名", group: "另组", note: "说明" }, null, "config-1"));
-  for (const changed of [{ ...host, address: "192.0.2.1" }, { ...host, user: "root" }, { ...host, port: 2222 }, { ...host, sshAlias: "alias" }]) {
+  for (const changed of [{ ...host, address: "192.0.2.1" }, { ...host, user: "root" }, { ...host, port: 2222 }, { ...host, sshAlias: "alias" }, { ...host, useLocalProxy: true }]) {
     assert.notEqual(identity, monitorIdentity(changed, null, "config-1"));
   }
+  assert.equal(identity, monitorIdentity({ ...host, useLocalProxy: false }, null, "config-1"));
   assert.notEqual(identity, monitorIdentity(host, null, "config-2"));
   assert.notEqual(monitorIdentity({ ...host, auth: "common" }, "key-a"), monitorIdentity({ ...host, auth: "common" }, "key-b"));
 });

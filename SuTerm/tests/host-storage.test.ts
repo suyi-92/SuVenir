@@ -160,11 +160,12 @@ test("concurrent edits to the same record reject the stale writer and expose cur
   assert.equal(store.writes, 1);
 });
 
-test("authentication and dedicated key changes reject a stale editor", async () => {
+test("authentication, key, and local proxy changes reject a stale editor", async () => {
   const dedicated: Host = { ...first, auth: "dedicated", keyPath: "C:\\Keys\\original" };
   for (const [base, winner] of [
     [first, { ...first, auth: "common" }],
     [dedicated, { ...dedicated, keyPath: "C:\\Keys\\replacement" }],
+    [first, { ...first, useLocalProxy: true }],
   ] as Array<[Host, Host]>) {
     const sourceRaw = JSON.stringify([base]);
     const store = memoryStorage(sourceRaw);

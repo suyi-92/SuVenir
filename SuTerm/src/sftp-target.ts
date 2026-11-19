@@ -39,7 +39,8 @@ export function sameSftpHostConfig(left: Host, right: Host): boolean {
   const configUser = (host: Host) => isQuickSftpHost(host) && (!!host.useConfigUser || !host.user);
   return left.id === right.id && left.address === right.address &&
     (left.auth ?? "default") === (right.auth ?? "default") && (left.keyPath ?? "") === (right.keyPath ?? "") &&
-    (left.sshAlias ?? "") === (right.sshAlias ?? "") && !!left.useConfigPort === !!right.useConfigPort &&
+    (left.sshAlias ?? "") === (right.sshAlias ?? "") && !!left.useLocalProxy === !!right.useLocalProxy &&
+    !!left.useConfigPort === !!right.useConfigPort &&
     (!!left.useConfigPort || left.port === right.port) && configUser(left) === configUser(right) &&
     (configUser(left) || left.user === right.user);
 }

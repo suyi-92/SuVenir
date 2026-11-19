@@ -259,6 +259,10 @@ fn resolve(
     use std::thread;
     let identity = identity_path(&host, common_key_path.as_deref())?;
     let mut arguments: Vec<OsString> = vec!["-G".into(), "-tt".into()];
+    let local_proxy = crate::ssh_local_proxy::ProxyCommand::prepare(host.use_local_proxy)?;
+    if let Some(proxy) = &local_proxy {
+        arguments.extend(proxy.arguments());
+    }
     if identity.is_none() { if let Some(path)=super::selected_config_file()? {arguments.extend(["-F".into(),path.into_os_string()]);} }
     arguments.extend(connection_arguments(&host, identity.as_deref())?);
     let directory = tempfile::Builder::new()
@@ -381,6 +385,12 @@ fn resolve(
     {
         warnings.push("SuTerm 使用内部共享连接代理，本次覆盖标准 ControlMaster/ControlPath/ControlPersist。外部命令行互通留待后续。".into());
     }
+    let mut overrides = BTreeMap::from([("controlmaster".into(), "no".into()), ("controlpath".into(), "none".into()), ("controlpersist".into(), "no".into())]);
+    if local_proxy.is_some() {
+        overrides.insert("proxycommand".into(), format!("SOCKS5 {}", crate::ssh_local_proxy::ENDPOINT));
+        overrides.insert("proxyusefdpass".into(), "no".into());
+        warnings.push("已启用本地 SOCKS5 代理，覆盖 SSH config 中的 ProxyJump 和 ProxyCommand。".into());
+    }
     Ok(ConfigPreview {
         request_id,
         input: host
@@ -401,7 +411,7 @@ fn resolve(
         values,
         sources,
         warnings,
-        overrides: BTreeMap::from([("controlmaster".into(), "no".into()), ("controlpath".into(), "none".into()), ("controlpersist".into(), "no".into())]),
+        overrides,
         override_reason: "SuTerm 内部终端与工具通过受管 OpenSSH broker 共享连接".into(),
         static_revision: identity
             .is_none()
@@ -435,6 +445,7 @@ mod tests {
             port: 2222,
             use_config_port: None,
             use_config_user: None,
+            use_local_proxy: false,
             user: "synthetic".into(),
             auth: Some("dedicated".into()),
             key_path: Some(key.to_string_lossy().into_owned()),

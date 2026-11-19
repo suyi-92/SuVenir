@@ -2,17 +2,15 @@ const pasteStart = "\x1b[200~";
 const pasteEnd = "\x1b[201~";
 const inverse = "\x1b[7m";
 const normal = "\x1b[27m";
+const eraseToEnd = "\x1b[K";
 const ascii = /^[\x20-\x7e]+$/u;
 const pasteLimit = 512;
 
 export function singleLineBracketedPaste(frame: string, availableCells: number): string | undefined {
   if (availableCells <= 0 || !frame.startsWith(pasteStart) || !frame.endsWith(pasteEnd)) return;
   const text = frame.slice(pasteStart.length, -pasteEnd.length);
-  if (!text || text.length > pasteLimit || /[\u0000-\u001f\u007f-\u009f]/u.test(text)) return;
-  if (ascii.test(text)) return text;
-  let cells = 0;
-  for (const character of text) cells += character.charCodeAt(0) < 128 ? 1 : 2;
-  return cells < availableCells ? text : undefined;
+  if (!text || text.length > pasteLimit || /[\u0000-\u001f\u007f-\u009f\p{Surrogate}]/u.test(text)) return;
+  return text;
 }
 
 interface Echo {
@@ -20,38 +18,76 @@ interface Echo {
   plain: string;
 }
 
-function wrappedEcho(text: string, availableCells: number, columns: number, replay: boolean): Echo {
-  let marked = "", plain = "";
-  const add = (part: string) => {
-    marked += inverse + part + normal;
-    plain += part + normal;
-  };
-  let offset = availableCells;
-  add(text.slice(0, offset));
-  while (offset < text.length) {
-    add(text[offset]);
-    // Bash in the C locale returns to column zero and prints that cell again.
-    if (replay) {
-      marked += "\r";
-      plain += "\r";
+// Readline uses the shell locale's wcwidth. An exact echo match is still
+// required, so a different Unicode width table will leave the stream intact.
+function readlineCells(character: string): number {
+  if (/[\p{Mn}\p{Me}\u1160-\u11ff\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff]/u.test(character)) return 0;
+  if (/[\u1100-\u115f\u2329\u232a\u2e80-\u303e\u3041-\ua4c6\ua960-\ua97c\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe19\ufe30-\ufe6b\uff01-\uff60\uffe0-\uffe6\u{16fe0}-\u{16fe4}\u{17000}-\u{18d08}\u{1aff0}-\u{1b2ff}\u{1f200}-\u{1f251}\u{20000}-\u{3fffd}]/u.test(character)
+    || (/\p{Emoji_Presentation}/u.test(character) && !/\p{Regional_Indicator}/u.test(character))) return 2;
+  return 1;
+}
+
+interface Glyph {
+  text: string;
+  cells: number;
+}
+
+function wrappedEcho(glyphs: Glyph[], availableCells: number, columns: number, replay: boolean): Echo {
+  let marked = "";
+  let plain = "";
+  const write = (text: string, highlight = false) => {
+    if (highlight) {
+      marked += inverse;
+      text += normal;
     }
-    const end = Math.min(offset + columns, text.length);
-    const rest = text.slice(offset + (replay ? 0 : 1), end);
-    if (rest) add(rest);
-    offset = end;
-  }
-  if ((text.length - availableCells) % columns === 0) {
-    // Readline writes one blank to enter the next row at the exact margin.
-    marked += " \r";
-    plain += " \r";
-  }
+    marked += text;
+    plain += text;
+  };
+  let offset = 0;
+  let available = availableCells;
+  do {
+    let part = "";
+    while (available > 0 && offset < glyphs.length && glyphs[offset].cells <= available) {
+      const glyph = glyphs[offset++];
+      part += glyph.text;
+      available -= glyph.cells;
+    }
+    const next = glyphs[offset];
+    const pad = available > 0 && next !== undefined;
+    if (part || pad) write(part + (pad ? " " : ""), true);
+    if (pad) write(eraseToEnd);
+    else if (available > 0) break;
+
+    available = columns;
+    if (!next?.cells) {
+      // A blank enters the next row when there is no printable glyph to wrap it.
+      write(" \r");
+      continue;
+    }
+    write(next.text, true);
+    if (replay) {
+      // Bash in the C locale returns to column zero and prints that cell again.
+      write("\r");
+    } else {
+      offset++;
+      available -= next.cells;
+    }
+  } while (offset < glyphs.length || available === 0);
   return { marked, plain };
+}
+
+function expectedPaste(text: string, availableCells: number, columns: number) {
+  const isAscii = ascii.test(text);
+  const glyphs = Array.from(text, character => ({ text: character, cells: isAscii ? 1 : readlineCells(character) }));
+  const echoes = [wrappedEcho(glyphs, availableCells, columns, false)];
+  if (isAscii && text.length > availableCells) echoes.unshift(wrappedEcho(glyphs, availableCells, columns, true));
+  return { text, isAscii, echoes };
 }
 
 /** Match only the next exact Readline paste echo while the original prompt is still visible. */
 export class ReadlinePasteEcho {
   private pending?: {
-    texts: string[];
+    pastes: ReturnType<typeof expectedPaste>[];
     availableCells: number;
     columns: number;
     commandTail: string;
@@ -71,19 +107,20 @@ export class ReadlinePasteEcho {
     // Readline can repaint its previous highlighted paste before echoing the next.
     // Restrict the repaint to exact ASCII cells already visible before the cursor.
     const commandTail = /[\x20-\x7e]{0,512}$/u.exec(commandBeforeCursor)?.[0] ?? "";
-    this.pending = { texts: [text], availableCells, columns, commandTail, buffered: "", current, timer: setTimeout(() => this.release(), 1500) };
+    this.pending = { pastes: [expectedPaste(text, availableCells, columns)], availableCells, columns, commandTail, buffered: "", current,
+      timer: setTimeout(() => this.release(), 1500) };
   }
 
   get hasPending(): boolean { return this.pending !== undefined; }
 
   append(text: string): boolean {
     const pending = this.pending;
-    if (!pending || !pending.current() || pending.texts.length >= 32
-      || !pending.texts.every(value => ascii.test(value)) || !ascii.test(text)) return false;
-    const used = pending.texts.reduce((sum, value) => sum + value.length, 0);
+    if (!pending || !pending.current() || pending.pastes.length >= 32
+      || !pending.pastes.every(paste => paste.isAscii) || !ascii.test(text)) return false;
+    const used = pending.pastes.reduce((sum, paste) => sum + paste.text.length, 0);
     // An already wrapped paste can move its prior repaint off the prompt row.
     if (used >= pending.availableCells || used + text.length > pasteLimit) return false;
-    pending.texts.push(text);
+    pending.pastes.push(expectedPaste(text, pending.availableCells - used, pending.columns));
     return true;
   }
 
@@ -110,20 +147,16 @@ export class ReadlinePasteEcho {
     if (pending.current()) {
       let output = original, filtered = "", commandTail = pending.commandTail;
       let used = 0;
-      for (const pasted of pending.texts) {
+      for (const paste of pending.pastes) {
         const backspaces = /^\x08*/u.exec(output)![0].length;
         const repaint = backspaces && backspaces <= commandTail.length
           ? "\b".repeat(backspaces) + commandTail.slice(-backspaces) : "";
         // Readline's insert-mode optimization may shift the old region right
         // by precisely the new ASCII paste width before repainting that region.
         const repaints = [repaint];
-        if (repaint && ascii.test(pasted))
-          repaints.push("\b".repeat(backspaces) + `\x1b[${pasted.length}@` + commandTail.slice(-backspaces));
-        const available = pending.availableCells - used;
-        const wraps = ascii.test(pasted) && pasted.length >= available;
-        const variants = wraps ? [wrappedEcho(pasted, available, pending.columns, true),
-          wrappedEcho(pasted, available, pending.columns, false)] : [{ marked: inverse + pasted + normal, plain: pasted + normal }];
-        const echoes = repaints.flatMap(prefix => variants.map(echo => ({ marked: prefix + echo.marked, plain: prefix + echo.plain })));
+        if (repaint && paste.isAscii)
+          repaints.push("\b".repeat(backspaces) + `\x1b[${paste.text.length}@` + commandTail.slice(-backspaces));
+        const echoes = repaints.flatMap(prefix => paste.echoes.map(echo => ({ marked: prefix + echo.marked, plain: prefix + echo.plain })));
         const matched = echoes.find(echo => output.startsWith(echo.marked));
         const partial = echoes.find(echo => echo.marked.length > output.length && echo.marked.startsWith(output));
         if (!matched && (partial || (backspaces && output.length === backspaces && repaint))) {
@@ -136,8 +169,8 @@ export class ReadlinePasteEcho {
         }
         filtered += matched.plain;
         output = output.slice(matched.marked.length);
-        used += pasted.length;
-        commandTail = (commandTail + pasted).slice(-pasteLimit);
+        used += paste.text.length;
+        commandTail = (commandTail + paste.text).slice(-pasteLimit);
         if (partial && partial.marked.startsWith(matched.marked)) {
           // When the last row contains one cell, the C-locale replay can arrive
           // after the complete UTF-8-locale echo. Display the proven part now.

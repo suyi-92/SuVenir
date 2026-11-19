@@ -13,6 +13,7 @@ export interface Host {
   note: string;
   auth?: 'default' | 'common' | 'dedicated';
   keyPath?: string;
+  useLocalProxy?: boolean;
   sshAlias?: string;
   configLinked?: boolean;
   removed?: boolean;
@@ -107,6 +108,7 @@ export function isHost(value: unknown): value is Host {
     && ['id', 'name', 'address', 'user', 'group'].every(key => (host[key] as string).trim().length > 0)
     && Number.isInteger(host.port) && Number(host.port) > 0 && Number(host.port) <= 65535
     && (host.auth === undefined || host.auth === 'default' || host.auth === 'common' || host.auth === 'dedicated')
+    && (host.useLocalProxy === undefined || typeof host.useLocalProxy === 'boolean')
     && (host.configTarget === undefined || typeof host.configTarget === 'string' && host.configTarget === host.address
       && !host.sshAlias && !host.configLinked && !/^[!-]|[\s\u0000-\u001f\u007f*?\\/@]/u.test(host.configTarget))
     && (host.useConfigUser === undefined || host.useConfigUser === true && !!host.configTarget)

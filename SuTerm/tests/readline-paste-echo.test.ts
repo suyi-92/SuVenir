@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ReadlinePasteEcho, singleLineBracketedPaste } from "../src/readline-paste-echo.ts";
 
-test("single-line bracketed ASCII can reach the margin while non-ASCII needs spare cells", () => {
+test("single-line bracketed paste accepts soft wraps and excludes control characters", () => {
   const wrap = (text: string) => `\x1b[200~${text}\x1b[201~`;
   assert.equal(singleLineBracketedPaste(wrap("中文 paste"), 15), "中文 paste");
-  for (const input of ["abc", wrap(""), wrap("x\ry"), wrap("x\ty"), wrap("x\x1by"), wrap("x").concat("\r")]) {
+  for (const input of ["abc", wrap(""), wrap("x\ry"), wrap("x\ty"), wrap("x\x1by"), wrap("\ud800"), wrap("x").concat("\r")]) {
     assert.equal(singleLineBracketedPaste(input, 15), undefined);
   }
-  assert.equal(singleLineBracketedPaste(wrap("边界"), 4), undefined);
+  assert.equal(singleLineBracketedPaste(wrap("边界"), 4), "边界");
+  assert.equal(singleLineBracketedPaste(wrap("折行，𠮷"), 1), "折行，𠮷");
   assert.equal(singleLineBracketedPaste(wrap("abc"), 2), "abc");
   assert.equal(singleLineBracketedPaste(wrap("abc"), 0), undefined);
   assert.equal(singleLineBracketedPaste(wrap("a".repeat(513)), 100), undefined);
@@ -138,6 +139,55 @@ test("wrapped Bash echoes match both captured locales at every stream boundary",
       const secondOutput = matcher.display(raw.slice(offset) + actualOutput);
       assert.equal(firstOutput + secondOutput, raw.replaceAll(inverse, "") + actualOutput);
     }
+  }
+});
+
+test("wrapped UTF-8 Bash echoes preserve exact spacing, erasure and redraw at every byte boundary", () => {
+  // Bash 5.2 C.UTF-8 PTY, 40 columns and a 21-cell prompt, unless specified.
+  const prefix = "a".repeat(17);
+  const padded = prefix + "a";
+  const exact = padded + "a";
+  const second = "b".repeat(37);
+  const erase = "\x1b[K";
+  const wrapBlank = " \r";
+  const actualOutput = highlighted("普通反显");
+  for (const [pasted, raw, available = 19] of [
+    ["中文", highlighted("中文")],
+    [prefix + "中", highlighted(prefix + "中") + wrapBlank],
+    [prefix + "中，z", highlighted(prefix + "中") + highlighted("，") + highlighted("z")],
+    [padded + "中，z", highlighted(padded + " ") + erase + highlighted("中") + highlighted("，z")],
+    ["中，z", highlighted(" ") + erase + highlighted("中") + highlighted("，z"), 1],
+    [exact + "中" + second + "，z", highlighted(exact) + highlighted("中")
+      + highlighted(second + " ") + erase + highlighted("，") + highlighted("z")],
+    [exact + "𠮷z", highlighted(exact) + highlighted("𠮷") + highlighted("z")],
+    [exact + "e\u0301z", highlighted(exact) + highlighted("e") + highlighted("\u0301z")],
+    [padded + "e\u0301z", highlighted(padded + "e") + wrapBlank + highlighted("\u0301z")],
+    [padded + "中\u0301z", highlighted(padded + " ") + erase + highlighted("中") + highlighted("\u0301z")],
+  ] as const) {
+    const bytes = new TextEncoder().encode(raw);
+    for (let offset = 1; offset < bytes.length; offset++) {
+      const decoder = new TextDecoder();
+      const matcher = new ReadlinePasteEcho(() => assert.fail("Unexpected unfiltered output"));
+      matcher.expect(pasted, () => true, "", available, 40);
+      assert.equal(matcher.display(decoder.decode(bytes.subarray(0, offset), { stream: true })), "");
+      assert.equal(matcher.display(decoder.decode(bytes.subarray(offset)) + actualOutput),
+        raw.replaceAll(inverse, "") + actualOutput);
+    }
+  }
+});
+
+test("a wrapped Unicode echo must match its text, padding, erase and prompt position", () => {
+  const prefix = "a".repeat(18);
+  const raw = highlighted(prefix + " ") + "\x1b[K" + highlighted("中") + highlighted("，z");
+  const matcher = new ReadlinePasteEcho(() => assert.fail("Unexpected unfiltered output"));
+  for (const [output, current] of [
+    [raw.replace("，", "、"), true],
+    [raw.replace(" \x1b[27m", "\x1b[27m"), true],
+    [raw.replace("\x1b[K", "\x1b[1K"), true],
+    [raw, false],
+  ] as const) {
+    matcher.expect(prefix + "中，z", () => current, "", 19, 40);
+    assert.equal(matcher.display(output), output);
   }
 });
 

@@ -45,6 +45,37 @@ test("custom groups can organize discovered SSH aliases without rewriting OpenSS
   expect(await sshCalls(page, "ssh_config_write")).toHaveLength(0);
 });
 
+test("the discovered alias saves a local proxy preference without editing OpenSSH", async ({ page }) => {
+  await installSshMock(page, true, [configHost]);
+  await page.goto("/");
+  await chooseHostRowAction(page, configHost.alias, "编辑主机");
+  const editor = page.getByRole("dialog", { name: "编辑主机", exact: true });
+  const proxy = editor.getByRole("switch", { name: "使用本地代理", exact: true });
+  const sources = editor.getByRole("button", { name: "SSH 配置来源", exact: true });
+  await expect(proxy).not.toBeChecked();
+  await expect(editor).toContainText("SOCKS5 · 127.0.0.1:7890");
+  await expect(sources).toHaveAttribute("aria-expanded", "false");
+  await sources.click();
+  await expect(editor.getByRole("button", { name: "打开配置文件", exact: true })).toBeVisible();
+  await sources.click();
+  await proxy.focus();
+  await page.keyboard.press("Space");
+  await expect(proxy).toBeChecked();
+  await editor.getByRole("button", { name: "保存连接", exact: true }).click();
+  await expect(editor).toBeHidden();
+  expect(await sshCalls(page, "ssh_config_prepare")).toHaveLength(0);
+  expect(await sshCalls(page, "ssh_config_write")).toHaveLength(0);
+
+  await page.reload();
+  await chooseHostRowAction(page, configHost.alias, "编辑主机");
+  await expect(proxy).toBeChecked();
+  await editor.getByRole("button", { name: "取消", exact: true }).click();
+  await page.getByRole("button", { name: `打开 ${configHost.alias} 终端`, exact: true }).click();
+  await expect.poll(async () => (await sshCalls(page, "ssh_connect"))[0]?.args.host).toMatchObject({
+    sshAlias: configHost.alias, useLocalProxy: true,
+  });
+});
+
 test("a concrete alias outside static discovery can be saved, reloaded and connected", async ({ page }) => {
   await installSshMock(page, true, []);
   await page.goto("/");

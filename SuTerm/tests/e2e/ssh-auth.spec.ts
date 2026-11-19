@@ -87,6 +87,32 @@ test("dedicated authentication persists the selected private-key path and uses i
   expect((await sshCalls(page, "ssh_connect")).at(-1)!.args.host).toMatchObject({ auth: "dedicated", keyPath: dedicatedKey });
 });
 
+test("saved hosts can clear their local proxy preference before reconnecting", async ({ page }) => {
+  await seed(page);
+  await chooseHostRowAction(page, host.name, "编辑主机");
+  const editor = page.getByRole("dialog", { name: "编辑主机", exact: true });
+  const proxy = editor.getByRole("switch", { name: "使用本地代理", exact: true });
+  const save = editor.getByRole("button", { name: "保存连接", exact: true });
+  await expect(proxy).not.toBeChecked();
+  await proxy.check();
+  await save.click();
+  await expect(editor).toBeHidden();
+  await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
+  await expect.poll(async () => (await sshCalls(page, "ssh_connect"))[0]?.args.host.useLocalProxy).toBe(true);
+
+  await chooseHostRowAction(page, host.name, "编辑主机");
+  await expect(proxy).toBeChecked();
+  await proxy.uncheck();
+  await save.click();
+  await expect(editor).toBeHidden();
+  await chooseTerminalAction(page, "连接信息");
+  const details = page.getByRole("dialog", { name: "连接信息", exact: true });
+  await details.getByRole("button", { name: "断开连接", exact: true }).click();
+  await details.getByRole("button", { name: "重新连接", exact: true }).click();
+  await expect.poll(async () => (await sshCalls(page, "ssh_connect"))[1]?.args.host.useLocalProxy).toBe(false);
+  expect(await sshCalls(page, "ssh_config_write")).toHaveLength(0);
+});
+
 test("changing the common identity leaves the running connection intact and applies on reconnect", async ({ page }) => {
   await seed(page, "common");
   await page.evaluate(commonKey => localStorage.setItem("suterm.ssh.common-key.v1", commonKey), commonKey);

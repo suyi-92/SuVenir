@@ -16,6 +16,8 @@ mod lifecycle;
 mod session_recovery;
 mod monitor_history;
 mod ssh_shared;
+#[cfg(windows)]
+mod ssh_local_proxy;
 mod terminal_transfer;
 mod terminal_recording;
 mod terminal_actions;
@@ -25,6 +27,8 @@ mod terminal_ime;
 #[cfg(windows)]
 mod context_menu;
 pub use tool_jobs::askpass_mode as tool_askpass_mode;
+#[cfg(windows)]
+pub use ssh_local_proxy::helper_mode as ssh_local_proxy_mode;
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},

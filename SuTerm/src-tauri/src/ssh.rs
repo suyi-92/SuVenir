@@ -740,6 +740,8 @@ pub struct SshHost {
     pub(crate) use_config_port: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) use_config_user: Option<bool>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub(crate) use_local_proxy: bool,
     pub(crate) user: String,
     #[serde(default)]
     auth: Option<String>,
@@ -747,6 +749,10 @@ pub struct SshHost {
     key_path: Option<String>,
     #[serde(default)]
     pub(crate) ssh_alias: Option<String>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl SshHost {
@@ -902,6 +908,10 @@ fn ssh_command_with_session(
     log: &Path,
     managed: Option<&crate::session_recovery::ManagedSession>,
 ) -> Result<CommandBuilder, String> {
+    #[cfg(not(windows))]
+    if host.use_local_proxy {
+        return Err("本地 SOCKS5 代理需要 Windows 受管 OpenSSH 客户端".into());
+    }
     let arguments = connection_arguments_with_config(host, key)?;
     #[cfg(windows)]
     let binary = engine::prepare(
@@ -1660,6 +1670,7 @@ mod tests {
             port: 22,
             use_config_port: None,
             use_config_user: None,
+            use_local_proxy: false,
             user: "test".into(),
             auth: None,
             key_path: None,

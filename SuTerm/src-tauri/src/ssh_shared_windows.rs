@@ -129,6 +129,7 @@ struct Transport {
     scoped_revision: Option<String>,
     effective_config: Mutex<std::collections::BTreeMap<String, Vec<String>>>,
     proxy_configs: Mutex<Vec<String>>,
+    local_proxy: Option<crate::ssh_local_proxy::ProxyCommand>,
     _directory: tempfile::TempDir,
 }
 
@@ -218,6 +219,9 @@ impl Transport {
         values.sort();
         let mut hash = Sha256::new();
         hash.update(b"broker-v3\0");
+        if self.local_proxy.is_some() {
+            hash.update(format!("socks5:{}\0", crate::ssh_local_proxy::ENDPOINT));
+        }
         hash.update(config);
         hash.update([0]);
         hash.update(values.join("\n").as_bytes());
@@ -466,6 +470,7 @@ fn acquire(host: &SshHost, common_key: Option<&str>, revision: Option<&str>, fil
 }
 
 fn spawn_transport(host: &SshHost, identity: Option<&std::path::Path>, connection_sources: &ConnectionSources, scoped_revision: Option<String>) -> Result<Arc<Transport>, String> {
+    let local_proxy = crate::ssh_local_proxy::ProxyCommand::prepare(host.use_local_proxy)?;
     let directory = tempfile::Builder::new().prefix("suterm-transport-").tempdir().map_err(|e| e.to_string())?;
     let binary = ssh::engine::prepare(directory.path())?;
     let epoch = crate::tool_jobs::process::capability().map_err(|e| e.to_string())?;
@@ -501,6 +506,9 @@ fn spawn_transport(host: &SshHost, identity: Option<&std::path::Path>, connectio
     ]);
     environment.sort_by_key(|(name, _)| name.to_string_lossy().to_uppercase());
     let mut arguments: Vec<OsString> = ["-T", "-o", "ControlMaster=no", "-o", "ControlPath=none", "-o", "ControlPersist=no", "-o", "ForkAfterAuthentication=no"].into_iter().map(Into::into).collect();
+    if let Some(proxy) = &local_proxy {
+        arguments.extend(proxy.arguments());
+    }
     if let Some(config) = &connection_sources.config { arguments.extend(["-F".into(), config.clone().into()]); }
     if let Some(known) = &connection_sources.known_hosts { arguments.extend(["-o".into(), format!("UserKnownHostsFile=\"{}\"", known.display()).into(), "-o".into(), "GlobalKnownHostsFile=NUL".into()]); }
     arguments.extend(ssh::connection_arguments(host, identity)?);
@@ -516,7 +524,7 @@ fn spawn_transport(host: &SshHost, identity: Option<&std::path::Path>, connectio
     let transport = Arc::new(Transport {
         id: epoch[..24].into(), epoch, capability, source_capability, source_state: Mutex::new(SourceState::default()), target, endpoint,
         process: Mutex::new(Some(process)), pid, controller: Mutex::new(Controller { writer: Some(controller.reader().map_err(|e| e.to_string())?), sequence: 0 }),
-        users: Mutex::new(HashMap::new()), prompt: Mutex::new(None), prompt_ready: Condvar::new(), alive: AtomicBool::new(true), closing: AtomicBool::new(false), connected: AtomicBool::new(false), authenticated: AtomicBool::new(false), suspect_since: Mutex::new(None), next_channel: AtomicU32::new(1), diagnostics: Mutex::new(Vec::new()), effective_config: Mutex::new(Default::default()), proxy_configs: Mutex::new(Vec::new()), security_sources: Mutex::new(Vec::new()), scoped_revision, _directory: directory,
+        users: Mutex::new(HashMap::new()), prompt: Mutex::new(None), prompt_ready: Condvar::new(), alive: AtomicBool::new(true), closing: AtomicBool::new(false), connected: AtomicBool::new(false), authenticated: AtomicBool::new(false), suspect_since: Mutex::new(None), next_channel: AtomicU32::new(1), diagnostics: Mutex::new(Vec::new()), effective_config: Mutex::new(Default::default()), proxy_configs: Mutex::new(Vec::new()), security_sources: Mutex::new(Vec::new()), scoped_revision, local_proxy, _directory: directory,
     });
     let mut startup = TransportStartup(Some(transport.clone()));
     let reader_transport = transport.clone();

@@ -197,34 +197,38 @@ export function ConnectionPanel({
       <div className="connection-browser-results" role="status" aria-label="匹配主机数量">
         匹配 {listedHosts.length} 台主机，共 {hosts.length} 台
       </div>
-      <div className="connection-browser-list ui-scroll-area">
-        {listedHosts.length ? (
-          <ul className="connection-host-list" aria-label="主机列表">
-            {listedHosts.map(host => (
-              <li key={host.id}>
-                <HostRow
-                  host={host}
-                  current={host.id === currentHostId}
-                  session={hostSessions.get(host.id)}
-                  identityLabel={disambiguators.get(host.id)}
-                  qualifier={qualifiers.get(host.id)}
-                  onOpen={onConnect}
-                  choosingSplitHost={choosingSplitHost}
-                  onSelectSession={onSelectSession}
-                  onEdit={onEdit}
-                />
-              </li>
-            ))}
-          </ul>
-        ) : searchOpen && quick.kind === "temporary" ? null : (
-          <EmptyState
-            title={hosts.length ? "没有匹配的主机" : "添加第一台主机"}
-            description={hosts.length ? "试试其他关键词或分组。" : "保存连接配置后即可打开终端。"}
-            action={!hosts.length && (
-              <ActionButton action="create" size="sm" label="添加主机" onClick={onCreate} />
+      <div className="connection-browser-results-area">
+        <div className="connection-list-frame" data-framed={listedHosts.length > 0 || undefined}>
+          <div className="connection-browser-list ui-scroll-area">
+            {listedHosts.length ? (
+              <ul className="connection-host-list" aria-label="主机列表">
+                {listedHosts.map(host => (
+                  <li key={host.id}>
+                    <HostRow
+                      host={host}
+                      current={host.id === currentHostId}
+                      session={hostSessions.get(host.id)}
+                      identityLabel={disambiguators.get(host.id)}
+                      qualifier={qualifiers.get(host.id)}
+                      onOpen={onConnect}
+                      choosingSplitHost={choosingSplitHost}
+                      onSelectSession={onSelectSession}
+                      onEdit={onEdit}
+                    />
+                  </li>
+                ))}
+              </ul>
+            ) : searchOpen && quick.kind === "temporary" ? null : (
+              <EmptyState
+                title={hosts.length ? "没有匹配的主机" : "添加第一台主机"}
+                description={hosts.length ? "试试其他关键词或分组。" : "保存连接配置后即可打开终端。"}
+                action={!hosts.length && (
+                  <ActionButton action="create" size="sm" label="添加主机" onClick={onCreate} />
+                )}
+              />
             )}
-          />
-        )}
+          </div>
+        </div>
       </div>
       {isDesktop() && (
         <details className="connection-config ui-scroll-area" aria-label="SSH config 检测">

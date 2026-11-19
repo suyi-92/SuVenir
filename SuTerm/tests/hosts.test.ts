@@ -14,6 +14,12 @@ test("legacy hosts and each supported authentication mode remain valid", () => {
   assert.equal(isHost({ ...host, auth: "dedicated", keyPath: "C:\\Keys\\my private key" }), true);
 });
 
+test("the local proxy preference is an optional boolean", () => {
+  assert.equal(isHost({ ...host, useLocalProxy: true }), true);
+  assert.equal(isHost({ ...host, useLocalProxy: false }), true);
+  for (const useLocalProxy of ["true", 1, null, {}]) assert.equal(isHost({ ...host, useLocalProxy }), false);
+});
+
 test("invalid authentication fields cannot enter the host archive", () => {
   for (const fields of [
     { auth: "password" }, { auth: null }, { auth: ["default"] },

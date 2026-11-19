@@ -305,6 +305,42 @@ time.sleep(1)
 }
 
 #[test]
+#[ignore = "Requires a loopback SSH/SOCKS5 fixture and SUTERM_NATIVE_HELPER"]
+fn shared_local_socks5_routes_terminal_and_sftp() {
+    let plan = std::env::var_os("SUTERM_LOCAL_PROXY_FIXTURE").expect("SUTERM_LOCAL_PROXY_FIXTURE");
+    let plan: serde_json::Value = serde_json::from_slice(&std::fs::read(plan).unwrap()).unwrap();
+    let mut host: SshHost = serde_json::from_value(plan["host"].clone()).unwrap();
+    assert!(host.use_local_proxy);
+    let files = crate::tool_jobs::ConnectionFiles {
+        config: plan["config"].as_str().unwrap().into(),
+        known_hosts: Some(plan["knownHosts"].as_str().unwrap().into()),
+        fail_after_spawn: false,
+    };
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let cancelled = || Instant::now() > deadline;
+    let terminal = open(&host, None, None, Some(&files), "proxy-terminal", 1, "", 1, (80 << 16) | 24, cancelled).unwrap();
+    event(&terminal.channel, 102);
+    assert_eq!(read_bytes(terminal.output.as_ref().unwrap(), 14, &terminal.channel), b"proxy-terminal");
+    let context = terminal.channel.security_context();
+    assert!(!context.is_empty());
+
+    let mut sftp = open_checked(&host, None, None, Some(&files), "proxy-sftp", None, 3, "sftp", 3, 0, Some(&context), cancelled).unwrap();
+    assert_eq!(sftp.channel.pid(), terminal.channel.pid());
+    event(&sftp.channel, 102);
+    sftp.input.as_mut().unwrap().write_all(&[0, 0, 0, 5, 1, 0, 0, 0, 3]).unwrap();
+    let reply = read_bytes(sftp.output.as_ref().unwrap(), 9, &sftp.channel);
+    assert_eq!(&reply[4..], &[2, 0, 0, 0, 3]);
+
+    host.use_local_proxy = false;
+    let direct = open(&host, None, None, Some(&files), "direct-terminal", 1, "", 1, (80 << 16) | 24, cancelled).unwrap();
+    event(&direct.channel, 102);
+    assert_ne!(direct.channel.pid(), terminal.channel.pid());
+    assert_ne!(direct.channel.security_context(), context);
+    let denied = open_checked(&host, None, None, Some(&files), "wrong-route-sftp", None, 3, "sftp", 3, 0, Some(&context), cancelled);
+    assert!(matches!(denied, Err(ref error) if error.starts_with("[SUTERM_SECURITY_CONTEXT_CHANGED]")));
+}
+
+#[test]
 #[ignore = "Requires the task-owned real Windows OpenSSH/sshd fixture"]
 fn shared_native_fixture_preserves_raw_bytes_and_one_authentication() {
     let ready = std::env::var_os("SUTERM_SHARED_FIXTURE_READY").expect("SUTERM_SHARED_FIXTURE_READY");

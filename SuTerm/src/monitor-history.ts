@@ -46,7 +46,7 @@ export interface MonitorHistoryTarget {
 export function monitorIdentity(host: Host, commonKeyPath: string | null, configGeneration = ""): string {
   return JSON.stringify([host.id, host.address, host.port, host.user, host.auth ?? "default",
     host.keyPath ?? "", host.sshAlias ?? "", host.auth === "common" ? commonKeyPath : null,
-    (host.auth ?? "default") === "default" ? configGeneration : ""]);
+    (host.auth ?? "default") === "default" ? configGeneration : "", ...(host.useLocalProxy ? ["socks5:127.0.0.1:7890"] : [])]);
 }
 export async function queryMonitorHistory(query: {
   identity?: string; targetKey?: string; from: number; to: number; stepMs: number; maxPoints?: number;

@@ -35,6 +35,30 @@ async function seed(page: Page, theme: string) {
   await page.goto("/");
 }
 
+test("the host list frame has equal side spacing with and without overflow", async ({ page }) => {
+  await seed(page, "dark");
+  const panel = page.getByRole("complementary", { name: "连接面板", exact: true });
+  const frame = panel.locator(".connection-list-frame[data-framed]");
+  const list = frame.locator(".connection-browser-list");
+  const insets = () => frame.evaluate(element => {
+    const frameBounds = element.getBoundingClientRect();
+    const browser = element.closest(".connection-browser")!;
+    const panelBounds = browser.getBoundingClientRect();
+    const divider = parseFloat(getComputedStyle(browser).borderRightWidth);
+    return [frameBounds.left - panelBounds.left, panelBounds.right - divider - frameBounds.right];
+  });
+  expect(await list.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
+  const overflowingInsets = await insets();
+  expect(overflowingInsets[0]).toBeGreaterThan(0);
+  expect(overflowingInsets[0]).toBeCloseTo(overflowingInsets[1]);
+
+  await panel.getByRole("button", { name: "搜索主机", exact: true }).click();
+  await panel.getByRole("searchbox").fill(hosts[0].name);
+  await expect(list.getByRole("listitem")).toHaveCount(1);
+  expect(await list.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(false);
+  expect(await insets()).toEqual(overflowingInsets);
+});
+
 async function bufferViewport(page: Page) {
   return page.evaluate(() => Object.values((window as PolishWindow).__polishTerminals)[0].buffer.active.viewportY);
 }

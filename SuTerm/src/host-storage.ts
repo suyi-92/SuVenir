@@ -72,6 +72,7 @@ function sameHost(left: Host, right: Host): boolean {
   return hostFields.every(field => left[field] === right[field])
     && (left.auth ?? "default") === (right.auth ?? "default")
     && (left.keyPath ?? "") === (right.keyPath ?? "")
+    && Boolean(left.useLocalProxy) === Boolean(right.useLocalProxy)
     && Boolean(left.removed) === Boolean(right.removed)
     && Boolean(left.configLinked) === Boolean(right.configLinked)
     && left.configTarget === right.configTarget && left.useConfigPort === right.useConfigPort && left.useConfigUser === right.useConfigUser

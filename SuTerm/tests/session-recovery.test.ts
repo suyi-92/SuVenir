@@ -6,8 +6,12 @@ const tmux={sessionId:"工作台 'shell'",identity:"123:456:$7",attached:0,windo
 function store(raw:string|null=null){let value=raw,writes=0;return {access:{storage:{getItem:()=>value,setItem:(_key:string,next:string)=>{value=next;writes++;}},withLock:async<T>(action:()=>T)=>action()},get value(){return value;},get writes(){return writes;}};}
 test("recoverable records bind target/account, preserve generation and quote exact names",()=>{
   const record=createRecoveryRecord(host,"test",tmux);
+  const proxied={...host,useLocalProxy:true};
+  const proxyRecord=createRecoveryRecord(proxied,"proxied",tmux);
+  assert.equal(targetMatchesRecord(proxyRecord,proxied),true);
+  assert.equal(targetMatchesRecord(proxyRecord,host),false);
   assert.equal(targetMatchesRecord(record,host),true);
-  for(const changed of [{...host,user:"other"},{...host,address:"elsewhere"},{...host,port:23},{...host,sshAlias:"other"}])assert.equal(targetMatchesRecord(record,changed),false);
+  for(const changed of [{...host,user:"other"},{...host,address:"elsewhere"},{...host,port:23},{...host,sshAlias:"other"},{...host,useLocalProxy:true}])assert.equal(targetMatchesRecord(record,changed),false);
   assert.deepEqual(managedSessionFor(record),{action:"attach",sessionId:tmux.sessionId,identity:"123:456:$7"});
   assert.equal(quoteRemoteArgument("a'b"),"'a'\\''b'");
   const command=endTmuxCommand(record);assert.ok(command.includes("kill-session -t '$7'"));assert.ok(command.includes("123:456:$7"));assert.ok(command.includes("#{session_id}"));

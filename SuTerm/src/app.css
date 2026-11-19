@@ -755,25 +755,99 @@ input {
 }
 .host-editor-form {
   container-type: inline-size;
+  gap: 12px;
 }
 .host-editor-form .host-form-fields {
-  gap: 16px;
+  gap: 12px;
 }
-.host-editor-pair {
+.host-editor-pair,
+.host-form-address {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 12px 16px;
 }
+.host-form-address {
+  grid-template-columns: minmax(0, 1fr) 92px;
+}
+.host-editor-pair > :only-child {
+  grid-column: 1 / -1;
+}
+.host-editor-key {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+.host-editor-key > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+.host-editor-key > button {
+  flex-shrink: 0;
+}
+.host-editor-proxy {
+  padding: 8px 12px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-surface);
+}
+.host-editor-support,
+.host-editor-support-content {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.host-editor-support-content {
+  overflow-wrap: anywhere;
+}
+.host-editor-support-content h3 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.host-editor-sources,
+.host-editor-identities {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  color: var(--ui-secondary);
+  font-size: 12px;
+}
+.host-editor-sources {
+  list-style: none;
+  padding: 0;
+}
+.host-editor-sources > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+.host-editor-identities {
+  padding-inline-start: 18px;
+}
+.host-editor-identities span {
+  display: block;
+}
+.host-editor-diff pre {
+  margin-block: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .host-editor-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  padding-top: 12px;
-  border-top: 1px solid var(--ui-border);
+  gap: 4px;
 }
-@container (max-width: 380px) {
+@container (max-width: 340px) {
   .host-editor-pair {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .host-editor-key {
+    flex-wrap: wrap;
+  }
+  .host-editor-key > :first-child {
+    flex-basis: 100%;
   }
 }
 .ssh-hint {
@@ -803,11 +877,6 @@ input {
   white-space: nowrap;
   font-size: 12px;
   line-height: 1.6;
-}
-.host-form-address {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 92px;
-  gap: 14px;
 }
 .form-columns {
   display: grid;

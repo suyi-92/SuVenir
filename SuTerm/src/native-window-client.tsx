@@ -430,7 +430,7 @@ function makeElement(node: NativeWireElement, context: RenderContext, path: stri
   const type = nativeElementType(node.type) as ElementType;
   const sourceLocal = transientTypes.has(node.type) || ["NativeClipboardCopy","NativeDownload","SettingsCenter"].includes(node.type);
   const key = `${sourceLocal ? `${context.lease}:` : ""}${node.key ?? path}${transientTypes.has(node.type) ? `:interactive:${context.interactive}` : ""}`;
-  if (["Combobox", "SelectField", "Tooltip", "SftpDirectoryTable", "SftpTextEditor"].includes(node.type)) props.disabled = props.disabled === true || !context.interactive;
+  if (["Combobox", "SelectField", "Toggle", "Tooltip", "SftpDirectoryTable", "SftpTextEditor"].includes(node.type)) props.disabled = props.disabled === true || !context.interactive;
   if (node.type === "DropdownMenu" && !context.interactive) props.open = false;
   return type === Fragment ? createElement(Fragment, {key}, props.children as ReactNode) : createElement(type, {...props,key});
 }

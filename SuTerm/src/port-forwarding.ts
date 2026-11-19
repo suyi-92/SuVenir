@@ -18,7 +18,7 @@ export function forwardActive(attempt?: ForwardAttempt): boolean {
   return !!attempt && (attempt.job ? attempt.job.status !== "finished" : !attempt.error);
 }
 function hostIdentity(host: Host): string {
-  return JSON.stringify([host.id, host.address, host.port, host.user, host.auth, host.keyPath, host.sshAlias]);
+  return JSON.stringify([host.id, host.address, host.port, host.user, host.auth, host.keyPath, host.sshAlias, !!host.useLocalProxy]);
 }
 
 /** The application owns one manager. Views never own timers or connection intent. */

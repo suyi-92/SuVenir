@@ -1,7 +1,7 @@
 import { Fragment, isValidElement, useState, type ReactNode } from "react";
 import {
   ActionButton, Badge, Button, Checkbox, Collapsible, Combobox, DropdownMenu, IconButton,
-  Notice, Progress, SelectField, SettingRow, TextField, TextArea, Tabs, Tooltip,
+  Notice, Progress, SelectField, SettingRow, TextField, TextArea, Tabs, Toggle, Tooltip,
 } from "@mono-ui/core";
 import { Command, Server, Terminal } from "lucide-react";
 import { TerminalRecordingPlayer } from "./TerminalRecordingPlayer";
@@ -14,7 +14,7 @@ import { SftpTextEditor } from "./SftpTextEditor";
  * components. Their operations use opaque capabilities and closed argument data. */
 export const nativeViewComponents = {
   ActionButton, Badge, Button, Checkbox, Collapsible, Combobox, DropdownMenu, IconButton,
-  Notice, Progress, SelectField, SettingRow, TextField, TextArea, Tabs, Tooltip, Command, Server, Terminal,
+  Notice, Progress, SelectField, SettingRow, TextField, TextArea, Tabs, Toggle, Tooltip, Command, Server, Terminal,
   TerminalRecordingPlayer, NativeSecretField, SettingsCenter, NativeAsyncAction, NativeClipboardCopy, NativeDownload, NativeSftpMaintenanceCancel, NativeSftpMaintenanceAction,
   SftpDirectoryTable, SftpTextEditor,
 };
@@ -159,7 +159,11 @@ function validateHandlerArgs(event: string, values: unknown[], component?: strin
   if (event === "onValueChange") {
     const value = single(); if (typeof value !== "string" && !((component === "Tabs" || component === "Combobox") && value === null)) invalid(); return;
   }
-  if (event === "onCheckedChange") { const value = single(); if (typeof value !== "boolean" && value !== "indeterminate") invalid(); return; }
+  if (event === "onCheckedChange") {
+    const value = single();
+    if (typeof value !== "boolean" && !(component === "Checkbox" && value === "indeterminate")) invalid();
+    return;
+  }
   if (event === "onOpenChange") { if (typeof single() !== "boolean") invalid(); return; }
   if (event === "onRespond") {
     const value = single();

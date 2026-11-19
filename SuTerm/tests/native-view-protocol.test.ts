@@ -68,6 +68,22 @@ test("native host group controls accept text and empty values with scoped select
   assert.throws(() => encoder.encodeView({ tree: h(Button, { allowCustomValue: true } as any) }), /未登记属性/);
 });
 
+test("the native host proxy switch accepts only boolean changes", () => {
+  const { Toggle } = protocol.nativeViewComponents;
+  const encoder = createViewEncoder();
+  const changes: boolean[] = [];
+  const render = (disabled: boolean) => h(Toggle, { label: "使用本地代理", checked: false, disabled,
+    onCheckedChange: (value: boolean) => changes.push(value) });
+  const [handler] = ids(encoder.encodeView({ tree: render(false) }).tree);
+  assert.equal(protocol.nativeElementType("Toggle"), Toggle);
+  encoder.handlers.get(handler)(true);
+  encoder.handlers.get(handler)(false);
+  assert.deepEqual(changes, [true, false]);
+  assert.throws(() => encoder.handlers.get(handler)("indeterminate"), /不符合/);
+  encoder.encodeView({ tree: render(true) });
+  assert.equal(encoder.handlers.has(handler), false);
+});
+
 test("settings layout keeps local navigation on the client and retires actions owned by the previous host", () => {
   const { SettingsCenter, SettingRow } = protocol.nativeViewComponents;
   const encoder = createViewEncoder();

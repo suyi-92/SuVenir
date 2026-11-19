@@ -85,7 +85,7 @@ class VerificationCancelled extends Error {}
 const activeJob = (job: ToolSnapshot | null | undefined) => !!job && job.status !== "finished";
 const terminalLive = (session: SessionSnapshot) => ["connecting", "running", "connected"].includes(session.status);
 function connectionIdentity(host: Host, context: Context): string {
-  return JSON.stringify([host.id, host.address, host.useConfigPort ? "config" : host.port, host.useConfigUser ? null : host.user, host.auth ?? "default", host.keyPath ?? "", host.sshAlias ?? "",
+  return JSON.stringify([host.id, host.address, host.useConfigPort ? "config" : host.port, host.useConfigUser ? null : host.user, host.auth ?? "default", host.keyPath ?? "", host.sshAlias ?? "", !!host.useLocalProxy,
     host.auth === "common" ? context.commonKeyPath : null, (host.auth ?? "default") === "default" ? host.targetRevision ?? context.configRevision : ""]);
 }
 function sideEffects(config?: Record<string, string[]>): boolean {
