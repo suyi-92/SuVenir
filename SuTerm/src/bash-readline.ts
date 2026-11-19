@@ -86,6 +86,12 @@ export class BashReadlineCursor {
     return `\x1b[>suterm;${generation};${col}~`;
   }
 
+  isEmptyAt(generation: string): boolean {
+    const edit = this.edit;
+    return !!edit && edit.generation === generation && edit.expected === "" && !edit.awaitingEcho
+      && this.editorRow(edit) && this.matches(edit);
+  }
+
   private editorScreen(): boolean {
     const { buffer, modes } = this.terminal;
     return buffer.active.type === "normal" && modes.bracketedPasteMode && modes.mouseTrackingMode === "none";

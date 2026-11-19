@@ -232,7 +232,7 @@ for (const entry of ["terminal toolbar", "broadcast controls"] as const) {
       await expect.poll(() => page.locator(".workspace-content").evaluate(element => element.clientWidth)).toBe(320);
       await expect(stop).toBeInViewport({ ratio: 1 });
       const actions = page.getByRole("group", { name: "终端工具" });
-      for (const name of ["常用指令", "终端增强", "切换终端"]) {
+      for (const name of ["常用指令", "终端增强", "切换 Shell"]) {
         await expect(actions.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
       }
       await stop.press("Enter");

@@ -1,4 +1,4 @@
-import { Terminal, type IDisposable } from "@xterm/xterm";
+import { Terminal, type IDisposable, type IMarker } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { SerializeAddon } from "@xterm/addon-serialize";
@@ -68,6 +68,8 @@ import {
 } from "./tmux-control-runtime";
 import { TmuxControlPrelude } from "./tmux-control";
 import { BashReadlineCursor } from "./bash-readline";
+import { canRearmShellPrompt, foregroundShellLaunch, shellEchoFingerprint, visibleShellPrompt,
+  type ForegroundShell, type ForegroundShellEvidence } from "./foreground-shell";
 
 export interface TerminalInputEvent {
   data: string | Uint8Array;
@@ -149,6 +151,10 @@ interface ConnectionAttempt {
   pendingInputBytes: number;
   pendingOutput: number;
   inputVersion: number;
+  toolbarShellInput?: { version: number; shell: ForegroundShell; sameProcess?: string; previousProcess?: string };
+  shellPromptSubmission?: { marker: IMarker; output: number; identity: string; exiting?: boolean };
+  shellPromptEdit?: { marker: IMarker; identity: string; length: number; fingerprint: number };
+  shellParents?: Array<{ process: string; prompt: string }>;
   started: Promise<void>;
   writeQueue: Promise<void>;
   resizing: boolean;
@@ -1293,6 +1299,112 @@ export class SessionRuntime {
       (paneId ? undefined : this.snapshot.shellKind)
     );
   }
+  captureForegroundShellPrompt(): (evidence?: ForegroundShellEvidence) => boolean {
+    const connection = this.connection;
+    const snapshot = this.snapshot;
+    if (!connection || snapshot.status !== "connected" || snapshot.source === "local-powershell"
+      || !snapshot.transportId || !snapshot.epoch || !snapshot.channelId || connection.controlMode || snapshot.managedSession)
+      throw new Error("此操作需要可确认前台 Shell 的 SSH 终端。");
+    const idleScreen = () => {
+      const buffer = this.terminal.buffer.active;
+      const line = buffer.getLine(buffer.baseY + buffer.cursorY);
+      return this.isCurrent(connection) && this.snapshot.status === "connected" && this.snapshot.securityContext === snapshot.securityContext
+        && this.snapshot.transportId === snapshot.transportId && this.snapshot.epoch === snapshot.epoch && this.snapshot.channelId === snapshot.channelId
+        && connection.inputReady && connection.pendingInputBytes === 0 && connection.pendingOutput === 0 && !this.composing
+        && !connection.transfer?.isTransferring() && buffer.type === "normal" && buffer.viewportY === buffer.baseY
+        && !this.terminal.hasSelection() && !this.displayedTerminal().hasSelection()
+        && this.terminal.modes.mouseTrackingMode === "none" && !!line && !line.isWrapped && buffer.cursorX > 1
+        && line.translateToString(true, buffer.cursorX) === "";
+    };
+    const input = connection.inputVersion;
+    const output = this.outputVersion;
+    const ownInput = connection.toolbarShellInput?.version === input ? connection.toolbarShellInput : undefined;
+    const submission = connection.shellPromptSubmission;
+    const generation = this.shellSession?.binding.generation;
+    const safe = (evidence?: ForegroundShellEvidence) => {
+      if (input !== connection.inputVersion || output !== this.outputVersion || !idleScreen()) return false;
+      if (generation && (!evidence || evidence.shell === "bash") && this.readline.isEmptyAt(generation)) return true;
+      const buffer = this.terminal.buffer.active;
+      const row = buffer.baseY + buffer.cursorY;
+      const text = buffer.getLine(row)?.translateToString(false, 0, buffer.cursorX) ?? "";
+      const prompt = visibleShellPrompt(text, true);
+      if (!prompt || evidence && prompt.shell && evidence.shell !== prompt.shell) return false;
+      if (input === 0) return true;
+      if (ownInput && (!evidence || ownInput.shell === evidence.shell && (!ownInput.sameProcess || ownInput.sameProcess === evidence.process)
+        && ownInput.previousProcess !== evidence.process)) return true;
+      if (!submission || submission.marker.isDisposed || submission.marker.line >= row || submission.output >= output) return false;
+      if (submission.identity === prompt.identity) return true;
+      const parent = submission.exiting ? connection.shellParents?.at(-1) : undefined;
+      return !!parent && parent.prompt === prompt.identity && (!evidence || parent.process === evidence.process);
+    };
+    if (!safe()) throw new Error("请在空闲提示符处使用，当前终端无法确认输入行为空。");
+    return safe;
+  }
+
+  switchForegroundShell(evidence: ForegroundShellEvidence, shell: ForegroundShell, isTargetCurrent: () => boolean): void {
+    const connection = this.connection;
+    if (!connection || !isTargetCurrent() || !evidence.available.includes(shell)) throw new Error("当前 SSH 终端已变化，或远端没有所选 Shell。");
+    if (shell === evidence.shell) return;
+    const buffer = this.terminal.buffer.active;
+    const text = buffer.getLine(buffer.baseY + buffer.cursorY)?.translateToString(false, 0, buffer.cursorX) ?? "";
+    const prompt = visibleShellPrompt(text, true);
+    if (!this.send(foregroundShellLaunch(evidence.shell, shell), "protocol")) throw new Error("原终端未接收 Shell 启动请求。");
+    connection.toolbarShellInput = { version: connection.inputVersion, shell, previousProcess: evidence.process };
+    if (prompt) {
+      const parents = connection.shellParents ??= [];
+      const parent = parents.findIndex(item => item.process === evidence.process);
+      if (parent >= 0) parents.splice(parent);
+      if (parents.length >= 20) parents.shift();
+      parents.push({ process: evidence.process, prompt: prompt.identity });
+    }
+    if (this.shellHookInstalled) this.clearShellIntegration();
+  }
+
+  getForegroundEnhancementStatus(evidence: ForegroundShellEvidence): "ready" | "waiting" | "timed-out" | null {
+    if (this.connection?.toolbarShellInput?.sameProcess !== evidence.process || this.snapshot.shellKind !== evidence.shell) return null;
+    const integration = this.shellSession?.getSnapshot();
+    return !integration ? null : integration.ready ? "ready" : integration.timedOut ? "timed-out" : "waiting";
+  }
+
+  private trackShellPromptSubmission(connection: ConnectionAttempt, data: string | Uint8Array, origin: TerminalInputOrigin): void {
+    const submission = connection.shellPromptSubmission;
+    const edit = connection.shellPromptEdit;
+    const buffer = this.terminal.buffer.active;
+    const row = buffer.baseY + buffer.cursorY;
+    const newPrompt = !!submission && !submission.marker.isDisposed && submission.marker.line < row && submission.output < this.outputVersion;
+    submission?.marker.dispose();
+    connection.shellPromptSubmission = undefined;
+    const line = buffer.getLine(row);
+    const prompt = !connection.controlMode && this.snapshot.source !== "local-powershell" && origin === "input" && typeof data === "string"
+      && buffer.type === "normal" && this.terminal.modes.mouseTrackingMode === "none" && !!line && !line.isWrapped
+      && line.translateToString(true, buffer.cursorX) === "" ? visibleShellPrompt(line.translateToString(false, 0, buffer.cursorX), false) : null;
+    if (prompt && typeof data === "string" && /^[ -~]+$/u.test(data)) {
+      const continuing = edit && !edit.marker.isDisposed && edit.marker.line === row && edit.identity === prompt.identity;
+      if (continuing && edit.length + data.length <= 512) {
+        edit.length += data.length;
+        edit.fingerprint = shellEchoFingerprint(data, edit.fingerprint);
+        return;
+      }
+      const knownEmpty = connection.inputVersion === 1 || newPrompt && submission.identity === prompt.identity
+        || connection.toolbarShellInput?.version === connection.inputVersion - 1;
+      if (!edit && !prompt.command && knownEmpty && data.length <= 512) {
+        const marker = this.terminal.registerMarker();
+        if (marker) connection.shellPromptEdit = { marker, identity: prompt.identity, length: data.length, fingerprint: shellEchoFingerprint(data) };
+        return;
+      }
+    }
+    const echoed = prompt && edit && !edit.marker.isDisposed && edit.marker.line === row && edit.identity === prompt.identity && edit.length === prompt.command.length
+      && edit.fingerprint === shellEchoFingerprint(prompt.command);
+    edit?.marker.dispose();
+    connection.shellPromptEdit = undefined;
+    if (!prompt || data !== "\r" && data !== "\x03") return;
+    const emptySubmit = !edit && !prompt.command && (connection.inputVersion === 1 || newPrompt && submission.identity === prompt.identity);
+    if (data === "\r" && (connection.pendingInputBytes !== 1 || connection.pendingOutput !== 0 || !canRearmShellPrompt(prompt.command)
+      || !echoed && !emptySubmit)) return;
+    const marker = this.terminal.registerMarker();
+    if (marker) connection.shellPromptSubmission = { marker, output: this.outputVersion, identity: prompt.identity,
+      exiting: data === "\r" && /^exit(?:\s+\d+)?\s*$/u.test(prompt.command) };
+  }
   toggleCommandBlock(id: string) {
     (this.activePaneShell()?.folding ?? this.folding).toggle(id);
   }
@@ -1359,7 +1471,7 @@ export class SessionRuntime {
 
   async enableShell(
     shell: ShellKind,
-    options: { fullCommandCapture?: boolean } = {},
+    options: { fullCommandCapture?: boolean; foreground?: ForegroundShellEvidence } = {},
     isTargetCurrent = () => true,
   ): Promise<void> {
     const connection = this.connection;
@@ -1395,9 +1507,13 @@ export class SessionRuntime {
     const input = shell === "nushell"
       ? this.inputAdapter.prepareCommand(injection.slice(0, -1), true)
       : injection;
-    if (this.shellHookInstalled) this.disableShell();
+    if (this.shellHookInstalled && !options.foreground) this.disableShell();
     if (!this.send(input, "protocol"))
       throw new Error("终端未接收开启请求，请检查连接后重试。");
+    if (this.shellHookInstalled) this.clearShellIntegration();
+    connection.toolbarShellInput = options.foreground ? {
+      version: connection.inputVersion, shell: options.foreground.shell, sameProcess: options.foreground.process,
+    } : undefined;
     const session = new ShellIntegrationSession(binding, shell);
     this.shellSession = session;
     this.shellHookInstalled = true;
@@ -1457,6 +1573,10 @@ export class SessionRuntime {
     if (this.shellHookInstalled && this.snapshot.shellKind && !this.sendInput(buildSessionDisable(this.snapshot.shellKind), "protocol"))
       throw new Error("终端未接收停用请求，请检查连接后重试。");
     const knownShellKind = this.shellHookInstalled && !this.shellSession?.getSnapshot().ready ? undefined : this.snapshot.knownShellKind;
+    this.clearShellIntegration(knownShellKind);
+  }
+
+  private clearShellIntegration(knownShellKind?: ShellKind): void {
     this.readline.reset();
     this.shellDetach?.();
     this.shellDetach = undefined;
@@ -1464,7 +1584,7 @@ export class SessionRuntime {
     this.shellSession = undefined;
     this.shellCommandId = undefined;
     this.shellHookInstalled = false;
-    this.update({ shellIntegration: undefined, shellHookInstalled: false, knownShellKind });
+    this.update({ shellIntegration: undefined, shellHookInstalled: false, knownShellKind, ...(knownShellKind ? {} : { shellKind: undefined }) });
   }
 
   sendPrepared(
@@ -1874,6 +1994,7 @@ export class SessionRuntime {
     }
     connection.pendingInputBytes += byteLength;
     connection.inputVersion++;
+    this.trackShellPromptSubmission(connection, original, origin);
     this.readline.acceptInput(original, origin);
     const enqueue = () => {
       if (!this.isCurrent(connection)) {

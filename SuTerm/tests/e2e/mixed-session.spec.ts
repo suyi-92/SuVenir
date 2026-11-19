@@ -5,72 +5,15 @@ const panes = (page: Page) => page.locator(".session-pane:visible");
 const primary = (page: Page) => page.locator('.session-pane[data-primary="true"]:visible');
 const localConnect = "local_powershell_connect";
 
-test("terminal toolbar switches exact split panes and opens local or SSH entry points", async ({ page }) => {
-  await page.setViewportSize({ width: 920, height: 620 });
-  await installSshMock(page, true, [{ alias: "project", address: "192.0.2.81", user: "ops", port: 22 }]);
-  await page.goto("/");
-  await page.getByRole("button", { name: "打开 project 终端", exact: true }).click();
-  await expect(primary(page)).toContainText("fixture-remote");
-  await terminalShortcut(page, "Control+Shift+E");
-  await expect(panes(page)).toHaveCount(2);
-  const calls = await sshCalls(page, "ssh_connect");
-  expect(calls).toHaveLength(2);
-  await outputSsh(page, calls[0].args.sessionId, "ORIGINAL LEFT");
-  await outputSsh(page, calls[1].args.sessionId, "ORIGINAL RIGHT");
-
-  const tools = page.getByRole("group", { name: "终端工具" });
-  await expect(tools.getByRole("button")).toHaveCount(3);
-  for (const name of ["常用指令", "终端增强", "切换终端"]) {
-    await expect(tools.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
-  }
-  const trigger = tools.getByRole("button", { name: "切换终端" });
-  const menu = page.getByRole("menu", { name: "切换终端" });
-  await trigger.press("ArrowDown");
-  await expect(menu.getByRole("menuitem", { name: "project · 标签 1 · 分屏 2 · 当前", exact: true })).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(trigger).toBeFocused();
-  await trigger.press("ArrowDown");
-  await expect(menu.getByRole("menuitem", { name: "project · 标签 1 · 分屏 1", exact: true })).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(primary(page)).toContainText("ORIGINAL LEFT");
-  const activeInput = primary(page).locator("textarea.xterm-helper-textarea");
-  await expect(activeInput).toBeFocused();
-  await page.keyboard.type("l");
-  await expect.poll(() => sshCalls(page, "ssh_write")).toEqual([expect.objectContaining({
-    args: expect.objectContaining({ sessionId: calls[0].args.sessionId, data: "l" }),
-  })]);
-
-  await trigger.click();
-  await menu.getByRole("menuitem", { name: "打开本地 PowerShell", exact: true }).click();
-  await expect(primary(page)).toContainText("fixture-local");
-  await expect(activeInput).toBeFocused();
-  await expect.poll(() => sshCalls(page, localConnect)).toHaveLength(1);
-  await tools.getByRole("button", { name: "终端增强" }).click();
-  const enhancements = page.getByRole("dialog", { name: "终端增强", exact: true });
-  await expect(enhancements).toContainText("连接 SSH 终端后可使用终端增强。");
-  await expect(enhancements.getByRole("combobox")).toHaveCount(0);
-  await page.keyboard.press("Escape");
-
-  await trigger.click();
-  await menu.getByRole("menuitem", { name: "project · 标签 1 · 分屏 2", exact: true }).click();
-  await expect(primary(page)).toContainText("ORIGINAL RIGHT");
-  await expect(activeInput).toBeFocused();
-  await trigger.click();
-  await menu.getByRole("menuitem", { name: "选择 SSH 主机", exact: true }).click();
-  await expect(page.getByRole("searchbox", { name: "搜索主机", exact: true })).toBeFocused();
-  expect(await sshCalls(page, "ssh_connect")).toHaveLength(2);
-  expect(await sshCalls(page, "ssh_disconnect")).toHaveLength(0);
-});
-
 test("terminal toolbar dismisses its switch menu when shared SSH authentication takes focus", async ({ page }) => {
   await installSshMock(page, true, [{ alias: "project", address: "192.0.2.81", user: "ops", port: 22 }]);
   await page.goto("/");
   await page.getByRole("button", { name: "打开 project 终端", exact: true }).click();
   await expect(primary(page)).toContainText("fixture-remote");
-  const trigger = page.getByRole("button", { name: "切换终端", includeHidden: true });
+  const trigger = page.getByRole("button", { name: "切换 Shell", includeHidden: true });
   await trigger.press("ArrowDown");
   const menu = page.locator('[data-ui-primitive="dropdown-menu"][role="menu"]');
-  await expect(menu.getByRole("menuitem", { name: "打开本地 PowerShell", exact: true })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "Zsh", exact: true })).toBeVisible();
 
   await page.evaluate(() => {
     const { __TAURI_INTERNALS__: tauri } = window as Window & {
@@ -88,7 +31,7 @@ test("terminal toolbar dismisses its switch menu when shared SSH authentication 
   await expect(auth).toBeVisible();
   await expect(menu).toHaveCount(0);
   await expect(trigger).toBeDisabled();
-  expect(await sshCalls(page, localConnect)).toHaveLength(0);
+  expect(await sshCalls(page, "tool_start")).toHaveLength(0);
 
   await page.evaluate(() => window.dispatchEvent(new Event("suterm-fixture-clear-auth")));
   await expect(auth).toBeHidden();

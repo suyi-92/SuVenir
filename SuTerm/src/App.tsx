@@ -43,14 +43,15 @@ import { TerminalActionMenu } from "./TerminalActionMenu";
 import { TerminalRecordingManager } from "./terminal-recording";
 import { SettingsCenter } from "./SettingsCenter";
 import { isTerminalEnhancementConnectionCurrent,
-  resolveTerminalEnhancementTarget, TerminalEnhancementPopover, useTerminalEnhancementsView, type TerminalEnhancementTarget } from "./TerminalEnhancements";
+  resolveTerminalEnhancementTarget, useTerminalEnhancementsView, type TerminalEnhancementTarget } from "./TerminalEnhancements";
+import { TerminalShellActions } from "./TerminalShellActions";
 import { useHostDefaultEncoding } from "./HostDefaultEncoding";
 import { useRecordingPolicyView, useTerminalRecordingView } from "./TerminalRecordings";
 import { commandApplies, prepareCommand, CommandRepositoryStore, type SavedCommand } from "./command-storage";
 import { pasteNeedsConfirmation, resolveTerminalShortcut, type TerminalAction } from "./terminal-actions";
 import { ConnectionPanel } from "./ConnectionPanel";
 import { HostHome } from "./HostHome";
-import { NewSessionMenu, TerminalSwitchMenu, WorkspaceTabs } from "./WorkspaceTabs";
+import { NewSessionMenu, WorkspaceTabs } from "./WorkspaceTabs";
 import { formatQuickTarget, type QuickSshTarget } from "./quick-connection";
 import { availableSshAlias, localPowerShellDisplay, sameQuickTarget, temporarySaveTarget, terminalEndpoint, type SessionSource } from "./session-source";
 import { paneDropPositions, PaneDockingGuide, PaneDockingPreview, PaneDragHandle, TabReorderIndicator } from "./PaneDocking";
@@ -2071,10 +2072,8 @@ function Workbench() {
             {active && <div className="workspace-terminal-actions" role="group" aria-label="终端工具">
               <QuickCommandsMenu repository={commandRepository} target={quickCommandTarget} disabled={modalToolBlocked}
                 onSelect={selectQuickCommand} onReturnFocus={focusQuickCommandTarget} onManage={openCommandLibrary} />
-              <TerminalEnhancementPopover runtime={activeRuntime} captureTarget={createEnhancementTarget}
-                sessions={sessionManager} tools={toolManager} disabled={modalToolBlocked} />
-              <TerminalSwitchMenu workspace={workspace} sessions={sessions} activeId={active.id} disabled={modalToolBlocked}
-                onSelect={selectSession} onChooseHost={() => chooseHost()} onLocalPowerShell={() => openLocalPowerShell()} />
+              <TerminalShellActions runtime={activeRuntime} sessions={sessionManager} tools={toolManager} disabled={modalToolBlocked}
+                onFocus={focusSession} notice={toast} />
             </div>}
             {automationRunning && <div className="workspace-emergency-action">
               <Button size="sm" variant="secondary" onClick={() => terminalWorkflow.emergencyStop()}>停止广播与触发动作</Button>
