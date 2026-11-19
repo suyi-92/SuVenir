@@ -175,6 +175,66 @@ test("normal Bash paste suppresses only its matching reverse-video echo without 
   expect((await sshCalls(page, "ssh_write")).map(call => call.args.data)).toEqual([frame, frame]);
 });
 
+for (const transport of ["raw", "legacy"] as const) {
+  test(`wrapped Bash paste keeps cursor and input through split ${transport} output at full scrollback`, async ({ page }) => {
+    const pane = await openTerminal(page);
+    const backend = await activeBackendId(page);
+    if (transport === "raw") await emitSsh(page, backend, { type: "transport", transportId: "wrapped-paste-test", epoch: "1",
+      pid: 1, channelId: 1, backend: "raw", securityContext: "isolated" });
+    await pane.evaluate(element => {
+      const terminal = (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!];
+      terminal.options.scrollback = 1;
+      (window as any).__sshTest.controls.echoStringWrites = false;
+    });
+    const prompt = "root@isolated-lab:~# ";
+    const screen = () => pane.evaluate(element => {
+      const terminal = (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!];
+      const buffer = terminal.buffer.active;
+      const row = buffer.baseY + buffer.cursorY;
+      const line = buffer.getLine(row)!;
+      return { cols: terminal.cols, rows: terminal.rows, row, column: buffer.cursorX, text: line.translateToString(true), wrapped: line.isWrapped,
+        previous: buffer.getLine(row - 1)?.translateToString(true), inverse: Boolean(line.getCell(0)?.isInverse()) };
+    });
+    const beforePrompt = (await sshCalls(page, "ssh_ack")).length;
+    await outputSsh(page, backend, "\r\n".repeat((await screen()).rows + 10) + "\x1b[?2004h\x1b[32m" + prompt + "\x1b[0m");
+    await expect.poll(async () => {
+      const { row, rows, column, text } = await screen();
+      return { offsetFromBottom: row - rows, column, text: text.trimEnd() };
+    }).toEqual({ offsetFromBottom: 0, column: prompt.length, text: prompt.trimEnd() });
+    await expect.poll(async () => (await sshCalls(page, "ssh_ack")).length).toBeGreaterThan(beforePrompt);
+    const { cols, rows } = await screen();
+    const firstRow = ": " + "a".repeat(cols - prompt.length - 2);
+    const text = firstRow + "x";
+    expect(await pane.evaluate((element, text) => (window as TestWindow).__testRuntimes[element.getAttribute("data-session-id")!].pasteText(text), text)).toBe(true);
+    const writeData = (value: string) => transport === "raw" ? Array.from(new TextEncoder().encode(value)) : value;
+    const frame = writeData("\x1b[200~" + text + "\x1b[201~");
+    const sent = async () => (await sshCalls(page, "ssh_write")).map(call => call.args.data);
+    await expect.poll(sent).toEqual([frame]);
+
+    const firstEcho = "\x1b[7m" + firstRow + "\x1b[27m\x1b[7mx\x1b[27m";
+    const replay = "\r\x1b[7mx\x1b[27m";
+    const expected = { cols, rows, row: rows, column: 1, text: "x", wrapped: true, previous: prompt + firstRow, inverse: false };
+    const beforeEcho = (await sshCalls(page, "ssh_ack")).length;
+    if (transport === "raw") {
+      await outputSsh(page, backend, firstEcho);
+      await expect.poll(screen).toEqual(expected);
+      await outputSsh(page, backend, replay);
+    } else {
+      await page.evaluate(({ backend, firstEcho, replay }) => {
+        (window as any).__sshTest.output(backend, firstEcho);
+        (window as any).__sshTest.output(backend, replay);
+      }, { backend, firstEcho, replay });
+    }
+    await expect.poll(async () => (await sshCalls(page, "ssh_ack")).length).toBeGreaterThanOrEqual(beforeEcho + 2);
+    await expect.poll(screen).toEqual(expected);
+    expect(await sent()).toEqual([frame]);
+    await pane.locator("textarea").press("Enter");
+    await expect.poll(sent).toEqual([frame, writeData("\r")]);
+    await outputSsh(page, backend, "\r\n\x1b[7mprogram output\x1b[27m");
+    await expect.poll(screen).toMatchObject({ text: "program output", inverse: true });
+  });
+}
+
 test("same-task Bash paste bursts suppress coalesced echoes before the first acknowledgement", async ({ page }) => {
   const pane = await openTerminal(page);
   const backend = await activeBackendId(page);

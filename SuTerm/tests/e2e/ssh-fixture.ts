@@ -13,7 +13,7 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
     const callbacks = new Map<number, (value: unknown) => void>();
     const channels = new Map<string, { id: number; index: number; sequence: number }>();
     const calls: Array<{ command: string; args: Record<string, unknown> }> = [];
-    const controls = { failAck: false, holdConnect: false, holdWrite: false, holdToolCancel: false,
+    const controls = { failAck: false, holdConnect: false, holdWrite: false, echoStringWrites: true, holdToolCancel: false,
       localShells: ["windowsPowerShell", "powerShell7", "cmd", "gitBash"].map(id => ({ id, available: true })),
       configHosts, configComplete: true, targetRevisions: {} as Record<string, string> };
     const fixturePath = "C:\\fixture-user\\.ssh\\config";
@@ -140,7 +140,7 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
               await new Promise<void>(resolve => pendingWrites.set(args.sessionId, resolve));
               pendingWrites.delete(args.sessionId);
             }
-            if (typeof args.data === "string") output(args.sessionId, args.data);
+            if (controls.echoStringWrites && typeof args.data === "string") output(args.sessionId, args.data);
           }
           if (command === "ssh_ack" && controls.failAck) {
             throw new Error("Synthetic SSH acknowledgement failure");

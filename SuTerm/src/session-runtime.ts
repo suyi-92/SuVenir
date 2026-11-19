@@ -2063,16 +2063,27 @@ export class SessionRuntime {
     const beforeCursor = line?.translateToString(false, 0, column) ?? "";
     const prompt = visibleShellPrompt(beforeCursor, false);
     if (!paste || buffer.type !== "normal" || !this.terminal.modes.bracketedPasteMode
-      || this.terminal.modes.mouseTrackingMode !== "none" || !line || line.isWrapped
+      || !this.terminal.modes.wraparoundMode || this.terminal.modes.mouseTrackingMode !== "none"
+      || !line || line.isWrapped || buffer.getLine(row + 1)?.isWrapped
       || line.translateToString(true, column) || !prompt || (prompt.shell && prompt.shell !== "bash")
       || !/[$#] $/u.test(beforeCursor.slice(0, beforeCursor.length - prompt.command.length))) return false;
     if (this.pasteEcho.hasPending) return this.pasteEcho.append(paste);
     if (connection.pendingInputBytes || connection.pendingOutput || this.vtPrefix.hasPendingSequence) return false;
-    this.pasteEcho.expect(paste, () => {
+    this.pasteEcho.expect(paste, (advance = 0) => {
       const active = this.terminal.buffer.active;
+      const nextColumn = column + advance;
+      const nextRow = active.baseY + active.cursorY;
+      // A wrap at the scrollback limit trims the first row from the buffer.
+      const maxRow = this.terminal.rows + (this.terminal.options.scrollback ?? 0) - 1;
       return this.isCurrent(connection) && this.snapshot.status === "connected" && active.type === "normal"
-        && this.terminal.cols === cols && active.cursorX === column && active.baseY + active.cursorY === row;
-    }, prompt.command, cols - column);
+        && this.terminal.modes.wraparoundMode && this.terminal.modes.bracketedPasteMode
+        && this.terminal.modes.mouseTrackingMode === "none" && this.terminal.cols === cols && (
+          (active.cursorX === nextColumn % cols && nextRow === Math.min(maxRow, row + Math.floor(nextColumn / cols))
+            && (advance === 0 || active.getLine(nextRow)?.isWrapped))
+          // Legacy output can queue both writes before xterm parses the first.
+          || (!connection.raw && advance > 0 && active.cursorX === column && nextRow === row)
+        );
+    }, prompt.command, cols - column, cols);
     return true;
   }
 

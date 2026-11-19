@@ -2,13 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ReadlinePasteEcho, singleLineBracketedPaste } from "../src/readline-paste-echo.ts";
 
-test("only unwrapped single-line bracketed input can start a paste-echo match", () => {
+test("single-line bracketed ASCII can reach the margin while non-ASCII needs spare cells", () => {
   const wrap = (text: string) => `\x1b[200~${text}\x1b[201~`;
   assert.equal(singleLineBracketedPaste(wrap("中文 paste"), 15), "中文 paste");
   for (const input of ["abc", wrap(""), wrap("x\ry"), wrap("x\ty"), wrap("x\x1by"), wrap("x").concat("\r")]) {
     assert.equal(singleLineBracketedPaste(input, 15), undefined);
   }
   assert.equal(singleLineBracketedPaste(wrap("边界"), 4), undefined);
+  assert.equal(singleLineBracketedPaste(wrap("abc"), 2), "abc");
+  assert.equal(singleLineBracketedPaste(wrap("abc"), 0), undefined);
+  assert.equal(singleLineBracketedPaste(wrap("a".repeat(513)), 100), undefined);
 });
 
 test("an exact split paste echo loses only its opening reverse attribute", () => {
@@ -69,7 +72,6 @@ test("a bounded burst matches coalesced and split echoes atomically", () => {
     matcher.expect(" Nov", () => true, "", 13);
     assert.equal(matcher.append(" Nov"), true);
     assert.equal(matcher.append(" Nov"), true);
-    assert.equal(matcher.append("x"), false); // Reaches the last terminal column.
     assert.equal(matcher.display(original.slice(0, offset)), "");
     assert.equal(matcher.display(original.slice(offset)), filtered);
   }
@@ -107,4 +109,78 @@ test("Readline's exact ASCII insert-width repaint keeps its ICH sequence", () =>
   assert.equal(matcher.append("uptime"), true);
   const burst = "\x1b[7muptime\x1b[27m" + original.repeat(2);
   assert.equal(matcher.display(burst), burst.replaceAll("\x1b[7m", ""));
+});
+
+const inverse = "\x1b[7m";
+const normal = "\x1b[27m";
+const highlighted = (text: string) => inverse + text + normal;
+
+test("wrapped Bash echoes match both captured locales at every stream boundary", () => {
+  // Bash 5.2, 40 columns, 21 prompt cells. C replays the first glyph after CR.
+  const first = ": abcdefghijklmnopq";
+  const second = "rstuvwxyz0123456789abcdefghijklmnopqrstu";
+  const third = "vwxyz0123";
+  const actualOutput = highlighted("program output");
+  for (const [text, raw] of [
+    [first, highlighted(first) + " \r"],
+    [first + "r", highlighted(first) + highlighted("r")],
+    [first + "r", highlighted(first) + highlighted("r") + "\r" + highlighted("r")],
+    [first + second + third, highlighted(first) + highlighted("r") + highlighted(second.slice(1))
+      + highlighted("v") + highlighted(third.slice(1))],
+    [first + second, highlighted(first) + highlighted("r") + "\r" + highlighted(second) + " \r"],
+    [first + second + third, highlighted(first) + highlighted("r") + "\r" + highlighted(second)
+      + highlighted("v") + "\r" + highlighted(third)],
+  ] as const) {
+    for (let offset = 1; offset < raw.length; offset++) {
+      const matcher = new ReadlinePasteEcho(() => assert.fail("Unexpected unfiltered output"));
+      matcher.expect(text, () => true, "", 19, 40);
+      const firstOutput = matcher.display(raw.slice(0, offset));
+      const secondOutput = matcher.display(raw.slice(offset) + actualOutput);
+      assert.equal(firstOutput + secondOutput, raw.replaceAll(inverse, "") + actualOutput);
+    }
+  }
+});
+
+test("an edge-plus-one UTF-8 echo displays immediately and its optional replay checks the advanced cursor", () => {
+  const raw = highlighted("one") + highlighted("x");
+  const replay = "\r" + highlighted("x");
+  const matcher = new ReadlinePasteEcho(() => assert.fail("Unexpected unfiltered output"));
+  let cursorAdvance = 0;
+  matcher.expect("onex", (advance = 0) => advance === cursorAdvance, "", 3, 40);
+  assert.equal(matcher.display(raw), raw.replaceAll(inverse, ""));
+  cursorAdvance = 4;
+  assert.equal(matcher.display(replay), "\rx" + normal);
+  cursorAdvance = 0;
+  matcher.expect("onex", (advance = 0) => advance === cursorAdvance, "", 3, 40);
+  assert.equal(matcher.display(raw), raw.replaceAll(inverse, ""));
+  assert.equal(matcher.display(replay), replay);
+});
+
+test("wrong wrap geometry and ordinary inverse output remain intact", () => {
+  const matcher = new ReadlinePasteEcho(() => assert.fail("Unexpected unfiltered output"));
+  const text = "onexyz";
+  for (const raw of [highlighted(text), highlighted("on") + highlighted("e") + highlighted("xyz"),
+    highlighted("one") + highlighted("x") + "\r" + highlighted("ayz")]) {
+    matcher.expect(text, () => true, "", 3, 40);
+    assert.equal(matcher.display(raw), raw);
+  }
+  const exact = highlighted("one");
+  matcher.expect("one", () => true, "", 3, 40);
+  assert.equal(matcher.display(exact), "");
+  assert.equal(matcher.display(highlighted("program output")), exact + highlighted("program output"));
+});
+
+test("a same-row paste burst can cross the margin on its last echo", () => {
+  const first = ": 0000000000";
+  const second = " abcdefghijklmnopq";
+  const repaint = "\b".repeat(first.length) + first;
+  const raw = highlighted(first) + repaint + highlighted(" abcdef") + highlighted("g") + highlighted("hijklmnopq");
+  for (let offset = 1; offset < raw.length; offset++) {
+    const matcher = new ReadlinePasteEcho(() => assert.fail("Unexpected unfiltered output"));
+    matcher.expect(first, () => true, "", 19, 40);
+    assert.equal(matcher.append(second), true);
+    assert.equal(matcher.append(" fallback"), false);
+    assert.equal(matcher.display(raw.slice(0, offset)), "");
+    assert.equal(matcher.display(raw.slice(offset)), raw.replaceAll(inverse, ""));
+  }
 });
