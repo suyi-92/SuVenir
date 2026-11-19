@@ -135,6 +135,38 @@ async function writes(page: Page, sessionId: string) {
     .join("");
 }
 
+test("normal Bash paste suppresses only its matching reverse-video echo without enhancement", async ({ page }) => {
+  const pane = await openTerminal(page);
+  const backend = await activeBackendId(page);
+  await emitSsh(page, backend, { type: "transport", transportId: "paste-echo-test", epoch: "1", pid: 1,
+    channelId: 1, backend: "raw", securityContext: "isolated" });
+  await outputSsh(page, backend, "\r\n\x1b[7mprior output\x1b[27m\r\n\x1b[?2004huser@host:~$ ");
+  const inverse = () => pane.evaluate(element => {
+    const buffer = (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!].buffer.active;
+    const cells: string[] = [];
+    for (let row = 0; row < buffer.length; row++) {
+      const line = buffer.getLine(row)!;
+      for (let column = 0; column < line.length; column++) {
+        const cell = line.getCell(column);
+        if (cell?.isInverse()) cells.push(cell.getChars());
+      }
+    }
+    return cells.join("");
+  });
+  await expect.poll(inverse).toBe("prior output");
+  await expect.poll(async () => (await sshCalls(page, "ssh_ack")).length).toBeGreaterThan(0);
+  const typed = "218.19";
+  const accepted = await pane.evaluate((element, text) => (window as TestWindow).__testRuntimes[element.getAttribute("data-session-id")!].pasteText(text), typed);
+  expect(accepted).toBe(true);
+  const frame = Array.from(new TextEncoder().encode("\x1b[200~" + typed + "\x1b[201~"));
+  await expect.poll(async () => (await sshCalls(page, "ssh_write")).map(call => call.args.data)).toEqual([frame]);
+  await outputSsh(page, backend, "\x1b[7m218.");
+  await outputSsh(page, backend, "19\x1b[27m\r\n\x1b[7mnext output\x1b[27m");
+  await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("user@host:~$ 218.19");
+  await expect.poll(inverse).toBe("prior outputnext output");
+  expect((await sshCalls(page, "ssh_write")).map(call => call.args.data)).toEqual([frame]);
+});
+
 test("prepared multiline and Tab commands use one bracketed paste followed by an explicit Enter", async ({ page }) => {
   const pane = await openTerminal(page);
   const backend = await activeBackendId(page);

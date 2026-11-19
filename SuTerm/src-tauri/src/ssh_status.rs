@@ -116,6 +116,18 @@ mod native {
         verified: bool,
     }
 
+    pub(crate) enum PollError {
+        ClientPid(io::Error),
+        ProcessImage(io::Error),
+        Report(String),
+    }
+
+    impl From<String> for PollError {
+        fn from(message: String) -> Self {
+            Self::Report(message)
+        }
+    }
+
     impl Pipe {
         pub fn new() -> Result<Self, String> {
             let capability = crate::tool_jobs::process::capability().map_err(|e| e.to_string())?;
@@ -151,13 +163,17 @@ mod native {
         }
 
         pub fn poll(&mut self, expected_pid: u32) -> Result<Vec<Record>, String> {
-            self.poll_verified(|pid| Ok(pid == expected_pid))
+            self.poll_verified(|pid| Ok(pid == expected_pid)).map_err(|error| match error {
+                PollError::ClientPid(_) => "SSH 私有报告进程身份无效".into(),
+                PollError::ProcessImage(error) => error.to_string(),
+                PollError::Report(message) => message,
+            })
         }
 
         pub fn poll_verified(
             &mut self,
-            verify_peer: impl FnOnce(u32) -> Result<bool, String>,
-        ) -> Result<Vec<Record>, String> {
+            verify_peer: impl FnOnce(u32) -> Result<bool, PollError>,
+        ) -> Result<Vec<Record>, PollError> {
             let raw = self.handle.as_raw_handle();
             if !self.verified {
                 let connected = unsafe { ConnectNamedPipe(raw, null_mut()) };
@@ -172,11 +188,14 @@ mod native {
                     return Err(format!(
                         "SSH 私有报告连接失败：{}",
                         io::Error::last_os_error()
-                    ));
+                    ).into());
                 }
                 let mut pid = 0;
-                if unsafe { GetNamedPipeClientProcessId(raw, &mut pid) } == 0 || !verify_peer(pid)? {
-                    return Err("SSH 私有报告进程身份无效".into());
+                if unsafe { GetNamedPipeClientProcessId(raw, &mut pid) } == 0 {
+                    return Err(PollError::ClientPid(io::Error::last_os_error()));
+                }
+                if !verify_peer(pid)? {
+                    return Err(PollError::Report("SSH 私有报告进程身份无效".into()));
                 }
                 self.verified = true;
             }
@@ -201,7 +220,7 @@ mod native {
                     return Err(format!(
                         "SSH 私有报告读取失败：{}",
                         io::Error::last_os_error()
-                    ));
+                    ).into());
                 }
                 if count == 0 {
                     break;
@@ -288,7 +307,7 @@ mod native {
 }
 
 #[cfg(windows)]
-pub(super) use native::Pipe;
+pub(super) use native::{Pipe, PollError};
 
 #[cfg(test)]
 mod tests {

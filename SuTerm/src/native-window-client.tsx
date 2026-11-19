@@ -656,4 +656,4 @@ function NativeClientView() {
   </div>;
 }
 
-export function NativeWindowClient() { return <ThemeProvider><TooltipProvider><ToastProvider duration={3200}><WindowTheme /><NativeClientView /></ToastProvider></TooltipProvider></ThemeProvider>; }
+export function NativeWindowClient() { return <ThemeProvider><TooltipProvider delayDuration={0}><ToastProvider duration={3200}><WindowTheme /><NativeClientView /></ToastProvider></TooltipProvider></ThemeProvider>; }

@@ -1,7 +1,7 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { readHostStorage } from "./host-storage";
 import type { Host, SshConfigHost } from "./hosts";
-import type { LocalSshShell } from "./session-source";
+import { localSshShells, type DetectedLocalSshShell, type LocalSshShell } from "./session-source";
 import type { ManagedSession } from "./session-recovery";
 
 export type SshStatus = "connecting" | "running" | "connected" | "disconnected" | "error";
@@ -89,6 +89,13 @@ export async function getSshEnvironment(): Promise<SshEnvironment> {
     };
   }
   return invoke<SshEnvironment>("ssh_environment",{targets:configTargets()});
+}
+
+export async function getLocalSshShells(): Promise<DetectedLocalSshShell[]> {
+  if (!isDesktop()) return [];
+  const options = await invoke<Array<{ id: string; available: boolean }>>("ssh_local_shells");
+  if (!Array.isArray(options)) throw new Error("无法读取本机终端列表");
+  return localSshShells.filter(shell => options.some(option => option?.id === shell && option.available === true));
 }
 
 export async function connectSsh(options: {

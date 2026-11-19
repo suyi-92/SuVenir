@@ -14,6 +14,7 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
     const channels = new Map<string, { id: number; index: number; sequence: number }>();
     const calls: Array<{ command: string; args: Record<string, unknown> }> = [];
     const controls = { failAck: false, holdConnect: false, holdWrite: false, holdToolCancel: false,
+      localShells: ["windowsPowerShell", "powerShell7", "cmd", "gitBash"].map(id => ({ id, available: true })),
       configHosts, configComplete: true, targetRevisions: {} as Record<string, string> };
     const fixturePath = "C:\\fixture-user\\.ssh\\config";
     const fixtureKey = "mock.openssh." + JSON.stringify(configHosts);
@@ -86,6 +87,7 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
             sessionStorage.setItem(fixtureKey, JSON.stringify(controls.configHosts));
             return configSnapshot();
           }
+          if (command === "ssh_local_shells") return controls.localShells;
           if (command === "ssh_environment") {
             const config = configSnapshot(args.targets ?? []);
             return {

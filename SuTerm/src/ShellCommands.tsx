@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Badge, Button, Checkbox, DropdownMenu, IconButton, Notice, SelectField, TextArea, TextField } from "@mono-ui/core";
+import { Badge, Button, Checkbox, IconButton, Notice, SelectField, TextArea, TextField } from "@mono-ui/core";
 import { NativeDownload } from "./native-view-protocol";
 import { NativeSecretField } from "./NativeSecretField";
 import { commandApplies, exportCommands, importCommands, isSavedCommand, newSavedCommand, prepareCommand, searchCommands,
@@ -7,6 +7,7 @@ import { commandApplies, exportCommands, importCommands, isSavedCommand, newSave
 import { searchCommandHistory, type CommandHistoryStore } from "./command-history";
 import { shellKinds, shellKindLabels, type ShellIntegrationSnapshot, type ShellKind } from "./shell-integration";
 import { UnavailableTerminalAction } from "./TerminalToolbarTooltip";
+import { SuTermTooltipMenu } from "./SuTermTooltip";
 import "./shell-commands.css";
 
 export interface ShellCommandTarget {
@@ -46,7 +47,7 @@ export function QuickCommandsMenu({ repository, target, disabled, onSelect, onRe
   const emptyLabel = !target ? "请选择已连接的 SSH 分屏"
     : saved.status !== "ready" ? "命令仓库不可用" : "没有适用的置顶指令";
   if (disabled) return <UnavailableTerminalAction icon="code" label="常用指令" reason="请先完成当前认证或确认" />;
-  return <DropdownMenu
+  return <SuTermTooltipMenu
     tooltip={target ? "常用指令 · 填入置顶指令或管理命令" : "常用指令 · 连接 SSH 后可填入指令，也可管理命令"}
     trigger={<IconButton size="sm" variant="ghost" icon="code" label="常用指令" onFocus={() => {
       const destination = returnTarget.current;

@@ -3,6 +3,7 @@ use super::*;
 use crate::tool_jobs::process::{windows_arguments, JobImage, NativeArguments, PinnedExecutable};
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStrExt;
+use std::time::Instant;
 
 const CMD_COMMAND: &str = "/D /V:ON /S /C !SUTERM_LOCAL_SSH_COMMAND!";
 const POWERSHELL_COMMAND: &str = concat!(
@@ -16,14 +17,20 @@ impl LocalSshShell {
     fn label(self) -> &'static str {
         match self {
             Self::PowerShell => "本机 PowerShell",
+            Self::WindowsPowerShell => "Windows PowerShell",
+            Self::PowerShell7 => "PowerShell 7",
             Self::Cmd => "本机 CMD",
             Self::GitBash => "本机 Git Bash",
         }
     }
 
-    fn binary(self) -> Result<PathBuf, String> {
+    pub(super) fn binary(self) -> Result<PathBuf, String> {
         match self {
             Self::PowerShell => local_powershell::shell_binary(),
+            Self::WindowsPowerShell => local_powershell::windows_powershell_binary()
+                .ok_or_else(|| "找不到本机 Windows PowerShell。".into()),
+            Self::PowerShell7 => local_powershell::powershell7_binary()
+                .ok_or_else(|| "找不到可直接启动的 PowerShell 7。请使用 MSI 或 ZIP 版。".into()),
             Self::Cmd => std::env::var_os("SystemRoot")
                 .map(|root| PathBuf::from(root).join("System32").join("cmd.exe"))
                 .filter(|path| path.is_absolute() && path.is_file())
@@ -70,7 +77,7 @@ fn shell_launch(
     environment.extend(report.environment().map(|(key, value)| (key.into(), value.into())));
     environment.push(("TERM".into(), "xterm-256color".into()));
     let arguments = match shell {
-        LocalSshShell::PowerShell => {
+        LocalSshShell::PowerShell | LocalSshShell::WindowsPowerShell | LocalSshShell::PowerShell7 => {
             environment.push(("SUTERM_LOCAL_SSH_EXE".into(), ssh.as_os_str().to_owned()));
             environment.push(("SUTERM_LOCAL_SSH_ARGS".into(), windows_arguments(&ssh_arguments)));
             ["-NoLogo", "-NoProfile", "-Command", POWERSHELL_COMMAND].map(OsString::from).to_vec()
@@ -112,6 +119,8 @@ mod tests {
         let port: u16 = std::env::var("SUTERM_LOCAL_SSH_FIXTURE_PORT").unwrap().parse().unwrap();
         let auth = std::env::var("SUTERM_LOCAL_SSH_FIXTURE_AUTH").unwrap_or_else(|_| "password".into());
         let expect_prompts = auth == "password";
+        let fast_success = auth == "fast-success";
+        let delayed = std::env::var_os("SUTERM_LOCAL_SSH_FIXTURE_WATCH_DELAY_MS").is_some();
         let expected_error = match auth.as_str() {
             "rejected-key" => Some("Permission denied"),
             "invalid-proxy-config" => Some("percent_expand: failed"),
@@ -120,12 +129,25 @@ mod tests {
         assert!(selected_config_file().unwrap().is_some());
         for (shell, alias) in [
             (LocalSshShell::PowerShell, "fixture-powershell"),
+            (LocalSshShell::WindowsPowerShell, "fixture-windows-powershell"),
+            (LocalSshShell::PowerShell7, "fixture-powershell7"),
             (LocalSshShell::Cmd, "fixture-cmd"),
             (LocalSshShell::GitBash, "fixture-git-bash"),
         ] {
-            if matches!(shell, LocalSshShell::GitBash) && git_bash_binary().is_none() {
-                eprintln!("Git for Windows unavailable; skipping Git Bash fixture");
+            if matches!(shell, LocalSshShell::PowerShell7 | LocalSshShell::GitBash) && shell.binary().is_err() {
+                eprintln!("{} unavailable", shell.label());
                 continue;
+            }
+            let expected_version = match shell {
+                LocalSshShell::WindowsPowerShell => Some("5.1."),
+                LocalSshShell::PowerShell7 => Some("7."),
+                _ => None,
+            };
+            if let Some(prefix) = expected_version {
+                let binary = shell.binary().unwrap();
+                let version = local_powershell::engine_version(&binary, &AtomicBool::new(false)).unwrap();
+                assert!(version.starts_with(prefix), "{alias} selected {version}");
+                eprintln!("{alias} selected {} {version}", binary.display());
             }
             let host = SshHost {
                 id: None, connection_generation: None, address: "127.0.0.1".into(), port,
@@ -152,6 +174,7 @@ mod tests {
             let mut sent_password = false;
             let mut connected = false;
             let mut checked_roundtrip = false;
+            let mut saw_error = false;
             let mut output = Vec::new();
             loop {
                 let event = receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -162,12 +185,15 @@ mod tests {
                         assert_eq!((sent_host_key, sent_password), (expect_prompts, expect_prompts), "{alias}: {event}");
                         assert_eq!(event["phase"], "session-ready");
                         connected = true;
-                        session.master.lock().unwrap().as_ref().unwrap().resize(105, 32).unwrap();
-                        session.write_input(b"fixture-roundtrip\r").unwrap();
+                        if !fast_success {
+                            session.master.lock().unwrap().as_ref().unwrap().resize(105, 32).unwrap();
+                            session.write_input(b"fixture-roundtrip\r").unwrap();
+                        }
                     }
                     Some("status") if event["status"] == "disconnected" => break,
                     Some("status") if event["status"] == "error" && expected_error.is_some() => {
                         assert!(event["message"].as_str().unwrap().contains(expected_error.unwrap()), "{alias}: {event}");
+                        saw_error = true;
                         break;
                     }
                     Some("status") => assert_eq!(event["status"], "running", "{alias}: {event}: {}", String::from_utf8_lossy(&output)),
@@ -196,7 +222,13 @@ mod tests {
                     _ => panic!("{alias}: {event}"),
                 }
             }
-            assert_eq!((connected, checked_roundtrip), (expected_error.is_none(), expected_error.is_none()), "{alias}: {}", String::from_utf8_lossy(&output));
+            assert_eq!(saw_error, expected_error.is_some());
+            if fast_success {
+                assert!(String::from_utf8_lossy(&output).contains("FIXTURE_FAST_SUCCESS"), "{alias}: {}", String::from_utf8_lossy(&output));
+                assert!(!delayed || !connected, "{alias} published readiness after the SSH process had exited");
+            } else {
+                assert_eq!((connected, checked_roundtrip), (expected_error.is_none(), expected_error.is_none()), "{alias}: {}", String::from_utf8_lossy(&output));
+            }
             assert!(sessions.get(alias).is_err());
             eprintln!("{} verified SSH fixture case {auth}", shell.label());
         }
@@ -266,11 +298,21 @@ fn watch(
     _files: tempfile::TempDir,
     events: Channel<SshEvent>,
 ) {
-    let mut ready = false;
+    use trusted_status::PollError;
+    #[cfg(test)]
+    if let Some(delay) = std::env::var("SUTERM_LOCAL_SSH_FIXTURE_WATCH_DELAY_MS").ok().and_then(|value| value.parse().ok()) {
+        thread::sleep(Duration::from_millis(delay));
+    }
     let mut report_peer_exited = false;
+    let mut peer_retry_started = None;
     let exit = loop {
         if running.session.cancelled.load(Ordering::Acquire) {
             break Ok(0);
+        }
+        match running.process.try_wait() {
+            Ok(Some(code)) => break Ok(code),
+            Ok(None) => {},
+            Err(error) => break Err(format!("本机 Shell 状态读取失败：{error}")),
         }
         // The shell owns the actual SSH process. Only its job-owned OpenSSH image
         // may supply the capability-bound readiness report.
@@ -279,23 +321,23 @@ fn watch(
         } else {
             report.poll_verified(|pid| {
                 match running.process.job_image(pid, &ssh) {
-                    Ok(JobImage::Matches) => Ok(true),
-                    Ok(JobImage::Mismatch) => Ok(false),
-                    Ok(JobImage::Exited) => {
+                    Ok(JobImage::Matches { exited: false }) => Ok(true),
+                    Ok(JobImage::Mismatch) => Err(PollError::Report("SSH 私有报告进程的 Windows Job 或 SSH 文件身份不匹配。".into())),
+                    Ok(JobImage::Matches { exited: true } | JobImage::Exited) => {
                         report_peer_exited = true;
                         Ok(false)
                     }
-                    Err(error) => Err(format!("无法验证 SSH 私有报告进程：{error}")),
+                    Err(error) => Err(PollError::ProcessImage(error)),
                 }
             })
         };
         match records {
             Ok(records) => {
+                peer_retry_started = None;
                 for record in records {
                     let sent = match record.kind.as_str() {
                         "auth" => trusted_progress(&events, "running", "local-command", "SSH 认证成功，正在等待远端会话"),
                         "ready" => {
-                            ready = true;
                             trusted_progress(&events, "connected", "session-ready", "SSH 认证成功，远端会话已就绪")
                         }
                         _ => true,
@@ -309,13 +351,28 @@ fn watch(
             // A peer can exit before its image is queried. Never consume its
             // unverified report. The shell's exit code and SSH log are still available.
             Err(_) if report_peer_exited => {},
-            Err(error) => break Err(error),
+            Err(PollError::Report(error)) => break Err(error),
+            Err(error) => {
+                // The endpoint can close during the PID query and the process
+                // can disappear between querying its PID and opening its image.
+                // Give the shell a short window to return the actual SSH exit.
+                let (context, error, transient) = match error {
+                    PollError::ClientPid(error) => {
+                        let transient = matches!(error.raw_os_error(), Some(109 | 232 | 233 | 536));
+                        ("无法读取 SSH 私有报告进程标识", error, transient)
+                    }
+                    PollError::ProcessImage(error) => {
+                        let transient = matches!(error.raw_os_error(), Some(5 | 31 | 87));
+                        ("无法验证 SSH 私有报告进程", error, transient)
+                    }
+                    PollError::Report(error) => break Err(error),
+                };
+                if !transient || peer_retry_started.get_or_insert_with(Instant::now).elapsed() >= Duration::from_millis(500) {
+                    break Err(format!("{context}：{error}"));
+                }
+            }
         }
-        match running.process.try_wait() {
-            Ok(Some(code)) => break Ok(code),
-            Ok(None) => thread::sleep(Duration::from_millis(25)),
-            Err(error) => break Err(format!("本机 Shell 状态读取失败：{error}")),
-        }
+        thread::sleep(Duration::from_millis(25));
     };
     let cancelled = running.session.cancelled.load(Ordering::Acquire);
     drop(running);
@@ -323,7 +380,7 @@ fn watch(
     let (state, message) = match exit {
         _ if cancelled => ("disconnected", "SSH 会话已断开".into()),
         Err(error) => ("error", error),
-        Ok(0) if ready => ("disconnected", "远端 SSH 会话已结束".into()),
+        Ok(0) => ("disconnected", "SSH 进程已结束".into()),
         Ok(code) => {
             let mut diagnostics = Diagnostics::new();
             diagnostics.read(log);

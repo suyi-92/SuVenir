@@ -1,5 +1,6 @@
-import { IconButton, Tooltip } from "@mono-ui/core";
+import { IconButton } from "@mono-ui/core";
 import type { ComponentProps } from "react";
+import { SuTermTooltip as Tooltip } from "./SuTermTooltip";
 
 export function UnavailableTerminalAction({ icon, label, reason, pressed }: {
   icon: ComponentProps<typeof IconButton>["icon"];

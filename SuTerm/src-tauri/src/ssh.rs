@@ -1090,12 +1090,34 @@ pub async fn ssh_connect(
     .map_err(|error| format!("SSH 启动任务失败：{error}"))?
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LocalSshShell {
     PowerShell,
+    WindowsPowerShell,
+    PowerShell7,
     Cmd,
     GitBash,
+}
+
+#[derive(Serialize)]
+pub struct LocalSshShellAvailability {
+    id: LocalSshShell,
+    available: bool,
+}
+
+#[tauri::command]
+pub async fn ssh_local_shells() -> Result<Vec<LocalSshShellAvailability>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        [LocalSshShell::WindowsPowerShell, LocalSshShell::PowerShell7, LocalSshShell::Cmd, LocalSshShell::GitBash]
+            .into_iter().map(|id| {
+                #[cfg(windows)]
+                let available = id.binary().is_ok();
+                #[cfg(not(windows))]
+                let available = false;
+                LocalSshShellAvailability { id, available }
+            }).collect()
+    }).await.map_err(|error| error.to_string())
 }
 
 #[cfg(not(windows))]

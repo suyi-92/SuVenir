@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
-import { DropdownMenu, IconButton } from "@mono-ui/core";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
+import { DropdownMenu, IconButton, type DropdownMenuItem } from "@mono-ui/core";
 import { WorkbenchContextMenu, type WorkbenchMenuItem } from "./WorkbenchContextMenu";
-import { isSessionActive, type SshStatus } from "./ssh";
-import { localSshShellLabels, localSshShells, type LocalSshShell } from "./session-source";
+import { getLocalSshShells, isSessionActive, type SshStatus } from "./ssh";
+import { localSshShellLabels, type DetectedLocalSshShell, type LocalSshShell } from "./session-source";
 import { UnavailableTerminalAction } from "./TerminalToolbarTooltip";
+import { SuTermTooltipMenu } from "./SuTermTooltip";
 
 export function NewSessionMenu({ disabled, onChooseHost, onLocalPowerShell }: {
   disabled: boolean;
@@ -26,12 +27,10 @@ export function NewSessionMenu({ disabled, onChooseHost, onLocalPowerShell }: {
   />;
 }
 
-const sshTerminalModes = ["builtin", ...localSshShells] as const;
-type SshTerminalMode = typeof sshTerminalModes[number];
+type SshTerminalMode = "builtin" | LocalSshShell;
 const sshTerminalLabels: Record<SshTerminalMode, string> = {
   ...localSshShellLabels,
   builtin: "SuTerm 内置 SSH",
-  powerShell: "本机 PowerShell",
 };
 
 export function LocalSshMenu({ target, current, disabledReason, onSelect }: {
@@ -43,6 +42,20 @@ export function LocalSshMenu({ target, current, disabledReason, onSelect }: {
   const disabled = !!disabledReason;
   const currentMode = current ?? "builtin";
   const [openTarget, setOpenTarget] = useState<string | null>(null);
+  const [installed, setInstalled] = useState<DetectedLocalSshShell[] | "failed" | null>(null);
+  const detection = useRef(0);
+  const refresh = useCallback(() => {
+    const request = ++detection.current;
+    void getLocalSshShells().then(shells => {
+      if (detection.current === request) setInstalled(shells);
+    }, () => {
+      if (detection.current === request) setInstalled("failed");
+    });
+  }, []);
+  useEffect(() => {
+    refresh();
+    return () => { detection.current++; };
+  }, [refresh]);
   const selection = useRef<{ target: string; mode: SshTerminalMode } | null>(null);
   const latest = useRef({ target, disabled, onSelect });
   latest.current = { target, disabled, onSelect };
@@ -52,9 +65,21 @@ export function LocalSshMenu({ target, current, disabledReason, onSelect }: {
     if (openTarget !== null && !open) setOpenTarget(null);
   }, [openTarget, open]);
 
+  const modes: SshTerminalMode[] = ["builtin", ...(Array.isArray(installed) ? installed : [])];
+  if (!modes.includes(currentMode)) modes.push(currentMode);
+  const menuItems: DropdownMenuItem[] = modes.map(mode => {
+    const active = mode === currentMode;
+    const state = mode === "builtin" ? active ? "（默认 · 当前）" : "（默认）" : active ? "（当前）" : "";
+    return { id: mode, label: `${sshTerminalLabels[mode]}${state}`, icon: active ? "check" : undefined, disabled: active,
+      onSelect: () => { if (open && latest.current.target === target) selection.current = { target, mode }; } };
+  });
+  const detectionLabel = installed === null ? "正在检测本机终端…"
+    : installed === "failed" ? "无法检测本机终端" : installed.length === 0 ? "未检测到其他可用终端" : null;
+  if (detectionLabel) menuItems.push({ id: "local-shell-detection", label: detectionLabel, disabled: true, onSelect: () => {} });
+
   if (disabledReason) return <UnavailableTerminalAction icon="layers" label="切换终端" reason={disabledReason} />;
-  return <DropdownMenu open={open} tooltip={`切换终端 · 当前为 ${sshTerminalLabels[currentMode]}，可为同一主机另开标签`} onOpenChange={next => {
-    if (next) selection.current = null;
+  return <SuTermTooltipMenu open={open} tooltip={`切换终端 · 当前为 ${sshTerminalLabels[currentMode]}，可为同一主机另开标签`} onOpenChange={next => {
+    if (next) { selection.current = null; refresh(); }
     setOpenTarget(next && !disabled ? target : null);
   }} trigger={<IconButton size="sm" variant="ghost" icon="layers" label="切换终端" onFocus={() => {
     const chosen = selection.current;
@@ -63,12 +88,7 @@ export function LocalSshMenu({ target, current, disabledReason, onSelect }: {
       selection.current = null;
       if (!latest.current.disabled && latest.current.target === chosen.target) latest.current.onSelect(chosen.mode === "builtin" ? undefined : chosen.mode);
     });
-  }} />} items={sshTerminalModes.map(mode => {
-    const active = mode === currentMode;
-    const state = mode === "builtin" ? active ? "（默认 · 当前）" : "（默认）" : active ? "（当前）" : "";
-    return { id: mode, label: `${sshTerminalLabels[mode]}${state}`, icon: active ? "check" : undefined, disabled: active,
-      onSelect: () => { if (open && latest.current.target === target) selection.current = { target, mode }; } };
-  })} />;
+  }} />} items={menuItems} />;
 }
 
 interface Tab {

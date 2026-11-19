@@ -1,19 +1,71 @@
 use super::*;
 use crate::tool_jobs::process::{local_console::PseudoConsole, NativeArguments, NativeProcess};
-use std::ffi::OsString;
+use std::ffi::{c_void, OsString};
+use std::os::windows::ffi::OsStrExt;
+use std::ptr::null_mut;
 use std::sync::OnceLock;
 use std::time::{Instant, SystemTime};
 
 pub(super) fn shell_binary() -> Result<PathBuf, String> {
-    let installed = std::env::var_os("ProgramFiles").map(PathBuf::from)
-        .map(|path| path.join("PowerShell/7/pwsh.exe"));
+    powershell7_binary().or_else(windows_powershell_binary)
+        .ok_or_else(|| "找不到本机 PowerShell。".into())
+}
+
+pub(super) fn windows_powershell_binary() -> Option<PathBuf> {
+    std::env::var_os("SystemRoot").map(PathBuf::from)
+        .map(|path| path.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+        .filter(|path| path.is_absolute() && path.is_file())
+}
+
+pub(super) fn powershell7_binary() -> Option<PathBuf> {
+    let installed = ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"]
+        .into_iter().filter_map(std::env::var_os)
+        .flat_map(|path| [r"PowerShell\7\pwsh.exe", r"PowerShell\7-preview\pwsh.exe"].map(|binary| PathBuf::from(&path).join(binary)));
     let search = std::env::var_os("PATH").unwrap_or_default();
-    let portable = std::env::split_paths(&search).filter(|path| path.is_absolute()).map(|path| path.join("pwsh.exe"));
-    let windows = std::env::var_os("SystemRoot").map(PathBuf::from)
-        .map(|path| path.join("System32/WindowsPowerShell/v1.0/powershell.exe"));
-    installed.into_iter().chain(portable).chain(windows)
-        .find(|path| path.is_absolute() && path.is_file())
-        .ok_or_else(|| "找不到 pwsh.exe 或 Windows PowerShell。".into())
+    let portable = std::env::split_paths(&search).map(|path| path.join("pwsh.exe"));
+    installed.chain(portable)
+        .find(|path| path.is_absolute() && is_native_powershell7(path))
+}
+
+fn is_native_powershell7(path: &Path) -> bool {
+    if file_product_major(path) != Some(7) {
+        return false;
+    }
+    // A packaged PowerShell can spawn SSH outside the launcher job even when
+    // started directly. Resolve symlinks before looking for its package manifest.
+    path.canonicalize().is_ok_and(|real_path| !real_path.with_file_name("AppxManifest.xml").is_file())
+}
+
+#[link(name = "version")]
+extern "system" {
+    fn GetFileVersionInfoSizeW(path: *const u16, handle: *mut u32) -> u32;
+    fn GetFileVersionInfoW(path: *const u16, handle: u32, length: u32, data: *mut c_void) -> i32;
+    fn VerQueryValueW(data: *const c_void, key: *const u16, value: *mut *mut c_void, length: *mut u32) -> i32;
+}
+
+fn file_product_major(path: &Path) -> Option<u32> {
+    // Store execution aliases are zero-byte stubs. A native PowerShell 7
+    // selection must have a real executable that inherits this console and job.
+    if !path.metadata().ok().is_some_and(|metadata| metadata.is_file() && metadata.len() > 0) {
+        return None;
+    }
+    let path: Vec<_> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut ignored = 0;
+    let length = unsafe { GetFileVersionInfoSizeW(path.as_ptr(), &mut ignored) };
+    if !(20..=128 * 1024).contains(&length) {
+        return None;
+    }
+    let mut data = vec![0u32; (length as usize).div_ceil(4)];
+    if unsafe { GetFileVersionInfoW(path.as_ptr(), 0, length, data.as_mut_ptr().cast()) } == 0 {
+        return None;
+    }
+    let mut value = null_mut();
+    let mut size = 0;
+    // The fixed file information's fifth DWORD is dwProductVersionMS.
+    if unsafe { VerQueryValueW(data.as_ptr().cast(), [b'\\' as u16, 0].as_ptr(), &mut value, &mut size) } == 0 || size < 20 {
+        return None;
+    }
+    Some(unsafe { value.cast::<u32>().add(4).read_unaligned() } >> 16)
 }
 
 #[derive(PartialEq, Eq)]
@@ -23,7 +75,7 @@ struct EngineFile {
     length: u64,
 }
 
-fn engine_version(binary: &Path, stopped: &AtomicBool) -> Option<String> {
+pub(super) fn engine_version(binary: &Path, stopped: &AtomicBool) -> Option<String> {
     static LAST: OnceLock<Mutex<Option<(EngineFile, String)>>> = OnceLock::new();
     let metadata = binary.metadata().ok()?;
     let identity = EngineFile {

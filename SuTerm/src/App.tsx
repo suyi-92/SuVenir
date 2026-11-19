@@ -24,7 +24,6 @@ import {
   TextField,
   ThemeProvider,
   ToastProvider,
-  Tooltip,
   TooltipProvider,
   useToast,
   useTheme,
@@ -45,6 +44,7 @@ import { SettingsCenter } from "./SettingsCenter";
 import { isTerminalEnhancementConnectionCurrent,
   resolveTerminalEnhancementTarget, useTerminalEnhancementsView, type TerminalEnhancementTarget } from "./TerminalEnhancements";
 import { TerminalEnhancementButton } from "./TerminalShellActions";
+import { SuTermTooltip as Tooltip } from "./SuTermTooltip";
 import { useHostDefaultEncoding } from "./HostDefaultEncoding";
 import { useRecordingPolicyView, useTerminalRecordingView } from "./TerminalRecordings";
 import { commandApplies, prepareCommand, CommandRepositoryStore, type SavedCommand } from "./command-storage";
@@ -162,7 +162,7 @@ function sessionStatusLabel(session: SessionSnapshot): string {
 export function App() {
   return (
     <ThemeProvider>
-      <TooltipProvider>
+      <TooltipProvider delayDuration={0}>
         <ToastProvider duration={3200}>
           <WindowTheme />
           <NativeWindowsProvider><Workbench /></NativeWindowsProvider>

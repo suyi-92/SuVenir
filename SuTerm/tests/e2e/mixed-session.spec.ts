@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { chooseApplicationAction, chooseHostRowAction, chooseTerminalAction, emitSsh, installSshMock, outputSsh, readWorkspaceAfterConflict, setConnectionPanelOpen, sshCalls, terminalShortcut } from "./ssh-fixture";
 
 const panes = (page: Page) => page.locator(".session-pane:visible");
@@ -30,6 +30,7 @@ test("terminal toolbar dismisses its switch menu when shared SSH authentication 
   const auth = page.getByRole("dialog", { name: "共享 SSH 认证", exact: true });
   await expect(auth).toBeVisible();
   await expect(menu).toHaveCount(0);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
   await expect(trigger).toBeDisabled();
   expect(await sshCalls(page, "tool_start")).toHaveLength(0);
 
@@ -54,14 +55,14 @@ test("terminal toolbar connects to the same SSH host through each local terminal
   await trigger.press("ArrowDown");
   await expect(page.locator('.workspace-terminal-actions button[aria-label="切换终端"]')).toHaveAttribute("aria-expanded", "true");
   await expect(menu.getByRole("menuitem", { name: "SuTerm 内置 SSH（默认 · 当前）", exact: true })).toBeDisabled();
-  await expect(menu.getByRole("menuitem", { name: "本机 PowerShell", exact: true })).toBeFocused();
+  await expect(menu.getByRole("menuitem", { name: "Windows PowerShell", exact: true })).toBeFocused();
   await page.keyboard.press("Escape");
   await expect(trigger).toBeFocused();
 
-  for (const [label, tabLabel, localShell] of [["本机 PowerShell", "PowerShell", "powerShell"], ["CMD", "CMD", "cmd"], ["Git Bash", "Git Bash", "gitBash"]] as const) {
+  for (const [label, localShell] of [["Windows PowerShell", "windowsPowerShell"], ["PowerShell 7", "powerShell7"], ["CMD", "cmd"], ["Git Bash", "gitBash"]] as const) {
     await trigger.press("ArrowDown");
     await menu.getByRole("menuitem", { name: label, exact: true }).click();
-    await expect(page.getByRole("button", { name: new RegExp(`切换到 project · ${tabLabel} 会话`) })).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByRole("button", { name: new RegExp(`切换到 project · ${label} 会话`) })).toHaveAttribute("aria-pressed", "true");
     await expect(primary(page).locator("textarea.xterm-helper-textarea")).toBeFocused();
     const request = (await sshCalls(page, "ssh_connect")).at(-1)!.args;
     expect(request).toMatchObject({ host: original.host, commonKeyPath: original.commonKeyPath, localShell });
@@ -71,7 +72,7 @@ test("terminal toolbar connects to the same SSH host through each local terminal
   await expect(menu.getByRole("menuitem", { name: "Git Bash（当前）", exact: true })).toBeDisabled();
   await menu.getByRole("menuitem", { name: "SuTerm 内置 SSH（默认）", exact: true }).click();
   await expect(primary(page).locator("textarea.xterm-helper-textarea")).toBeFocused();
-  await expect.poll(() => sshCalls(page, "ssh_connect")).toHaveLength(5);
+  await expect.poll(() => sshCalls(page, "ssh_connect")).toHaveLength(6);
   const builtin = (await sshCalls(page, "ssh_connect")).at(-1)!.args;
   expect(builtin).toMatchObject({ host: original.host, commonKeyPath: original.commonKeyPath });
   expect(builtin.localShell).toBeUndefined();
@@ -80,6 +81,26 @@ test("terminal toolbar connects to the same SSH host through each local terminal
   expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
   expect(await sshCalls(page, localConnect)).toHaveLength(0);
   await expect(page.getByRole("button", { name: "切换到 project 会话 1", exact: true })).toBeVisible();
+});
+
+test("terminal toolbar refreshes installed launchers and hides absent ones", async ({ page }) => {
+  await installSshMock(page, true, [{ alias: "project", address: "192.0.2.81", user: "ops", port: 22 }]);
+  await page.goto("/");
+  const setInstalled = (ids: string[]) => page.evaluate(ids => {
+    (window as any).__sshTest.controls.localShells = ["windowsPowerShell", "powerShell7", "cmd", "gitBash"]
+      .map(id => ({ id, available: ids.includes(id) }));
+  }, ids);
+  await setInstalled(["windowsPowerShell", "cmd"]);
+  await page.getByRole("button", { name: "打开 project 终端", exact: true }).click();
+  const trigger = page.getByRole("button", { name: "切换终端", exact: true });
+  const menu = page.getByRole("menu", { name: "切换终端", exact: true });
+  await trigger.click();
+  await expect(menu.getByRole("menuitem")).toHaveText(["SuTerm 内置 SSH（默认 · 当前）", "Windows PowerShell", "CMD"]);
+  await page.keyboard.press("Escape");
+  await setInstalled(["cmd", "gitBash"]);
+  await trigger.click();
+  await expect(menu.getByRole("menuitem")).toHaveText(["SuTerm 内置 SSH（默认 · 当前）", "CMD", "Git Bash"]);
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
 });
 
 test("terminal toolbar uses square icon buttons and explains enabled and disabled actions", async ({ page }) => {
@@ -113,8 +134,20 @@ test("terminal toolbar uses square icon buttons and explains enabled and disable
   }
 
   const tooltip = page.getByRole("tooltip");
-  await quick.hover();
-  await expect(tooltip).toContainText("常用指令 · 填入置顶指令或管理命令");
+  const moveTo = async (button: Locator, text: string) => {
+    const bounds = await button.boundingBox();
+    if (!bounds) throw new Error("Tooltip trigger is outside the rendered toolbar");
+    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    await expect.poll(() => tooltip.allTextContents(), { timeout: 300, intervals: [16, 32, 50] }).toEqual([text]);
+  };
+  const activity = page.getByRole("navigation", { name: "活动栏" });
+  for (const name of ["主机", "文件", "Linux 主机监控", "端口转发"]) {
+    await moveTo(activity.getByRole("button", { name, exact: true }), name);
+  }
+  await moveTo(quick, "常用指令 · 填入置顶指令或管理命令");
+  await moveTo(enhancement, "终端增强 · 未开启，在空闲提示符处点击开启");
+  await moveTo(switchTerminal, "切换终端 · 当前为 SuTerm 内置 SSH，可为同一主机另开标签");
+  await moveTo(quick, "常用指令 · 填入置顶指令或管理命令");
   await quick.focus();
   await page.keyboard.press("Tab");
   await expect(enhancement).toBeFocused();
@@ -127,8 +160,7 @@ test("terminal toolbar uses square icon buttons and explains enabled and disable
   await menu.getByRole("menuitem", { name: "CMD", exact: true }).click();
   await expect(primary(page)).toContainText("fixture-remote");
   await expect(enhancement).toBeDisabled();
-  await enhancement.hover();
-  await expect(tooltip).toContainText("本机终端启动的 SSH 可在应用设置中手动启停增强");
+  await moveTo(enhancement, "终端增强 · 本机终端启动的 SSH 可在应用设置中手动启停增强");
   await quick.focus();
   await page.keyboard.press("Tab");
   await expect(enhancement).toBeFocused();

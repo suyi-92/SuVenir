@@ -251,7 +251,7 @@ pub struct NativeProcess {
 }
 
 pub(crate) enum JobImage {
-    Matches,
+    Matches { exited: bool },
     Mismatch,
     Exited,
 }
@@ -443,7 +443,7 @@ impl NativeProcess {
 
 
     pub fn verifies_member_image(&self, pid: u32, expected: &Path) -> io::Result<bool> {
-        Ok(matches!(self.job_image(pid, &PinnedExecutable::open(expected)?)?, JobImage::Matches))
+        Ok(matches!(self.job_image(pid, &PinnedExecutable::open(expected)?)?, JobImage::Matches { .. }))
     }
 
     pub(crate) fn job_image(&self, pid: u32, expected: &PinnedExecutable) -> io::Result<JobImage> {
@@ -456,7 +456,11 @@ impl NativeProcess {
         let process = unsafe { OwnedHandle::from_raw_handle(raw) };
         let result = self.query_member_image(&process, expected);
         match result {
-            Ok(true) => Ok(JobImage::Matches),
+            Ok(true) => match unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } {
+                0 => Ok(JobImage::Matches { exited: true }),
+                258 => Ok(JobImage::Matches { exited: false }),
+                _ => Err(io::Error::last_os_error()),
+            },
             Ok(false) => Ok(JobImage::Mismatch),
             Err(_) if unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } == 0 => Ok(JobImage::Exited),
             Err(error) => Err(error),

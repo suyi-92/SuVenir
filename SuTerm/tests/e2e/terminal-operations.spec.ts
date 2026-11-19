@@ -787,11 +787,15 @@ test("toolbar enhancement exposes its keyboard state and toggles the matching Sh
   await expect(trigger).toHaveAccessibleDescription(/等待 Shell 回应/u);
   await expect(trigger).toHaveAttribute("aria-pressed", "mixed");
   await expect(pane.locator("textarea.xterm-helper-textarea")).toBeFocused();
+  const tooltip = page.getByRole("tooltip");
+  await trigger.hover();
+  await expect(tooltip).toContainText("等待 Shell 回应");
   await outputSsh(page, backendId, await foregroundReadyReply(pane));
   await expect.poll(() => pane.evaluate(element => (window as OperationsWindow).__operationsRuntimes[element.getAttribute("data-session-id")!]
     .getSnapshot().shellIntegration?.ready)).toBe(true);
   await expect(trigger).toHaveAccessibleDescription(/已开启/u);
   await expect(trigger).toHaveAttribute("aria-pressed", "true");
+  await expect(tooltip).toContainText("已开启，在空闲提示符处点击停用");
   await expect(page.getByText("Bash 终端增强已开启。", { exact: true })).toBeVisible();
 
   await trigger.press("Space");
@@ -801,6 +805,9 @@ test("toolbar enhancement exposes its keyboard state and toggles the matching Sh
   await expect(trigger).toHaveAccessibleDescription(/未开启/u);
   await expect(trigger).toHaveAttribute("aria-pressed", "false");
   await expect(pane.locator("textarea.xterm-helper-textarea")).toBeFocused();
+  await page.getByRole("button", { name: "常用指令", exact: true }).hover();
+  await trigger.hover();
+  await expect(tooltip).toContainText("未开启，在空闲提示符处点击开启");
 
   await trigger.click();
   await returnForegroundProbe(page, 2);
@@ -962,8 +969,12 @@ test("toolbar enhancement reports timeout without claiming activation", async ({
   await trigger.click();
   await returnForegroundProbe(page);
   await expect.poll(() => foregroundWrites(page, backendId)).toEqual([expect.stringContaining("SUTERM_TOKEN=")]);
+  await page.getByRole("button", { name: "常用指令", exact: true }).hover();
+  await trigger.hover();
+  await expect(page.getByRole("tooltip")).toContainText("等待 Shell 回应");
   await page.clock.fastForward(10_001);
   await expect(trigger).toHaveAccessibleDescription(/Shell 未响应/u);
+  await expect(page.getByRole("tooltip")).toContainText("Shell 未响应");
   await expect(page.getByText("未收到 Bash 响应，请回到空闲提示符再试。", { exact: true })).toBeVisible();
   await expect(page.getByText("Bash 终端增强已开启。", { exact: true })).toHaveCount(0);
   await trigger.click();

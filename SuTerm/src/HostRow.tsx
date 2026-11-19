@@ -1,8 +1,9 @@
 import { useRef } from "react";
-import { Button, Tooltip } from "@mono-ui/core";
+import { Button } from "@mono-ui/core";
 import type { Host } from "./hosts";
 import { WorkbenchContextMenu } from "./WorkbenchContextMenu";
 import type { SshStatus } from "./ssh";
+import { SuTermTooltip as Tooltip } from "./SuTermTooltip";
 
 export interface HostRowSession {
   id: string;

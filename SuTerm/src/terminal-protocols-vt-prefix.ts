@@ -46,6 +46,7 @@ export class TerminalVtPrefix {
     }
     if (this.mode !== "ground" && start >= 0) this.append(text.slice(start));
   }
+  get hasPendingSequence(): boolean { return this.mode !== "ground"; }
   get prefix(): string {
     const raw = this.parts.join("");
     // C0 controls executed while building an ESC/CSI header are already

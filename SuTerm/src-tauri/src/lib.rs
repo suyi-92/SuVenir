@@ -180,6 +180,7 @@ pub fn run() {
             ssh::config_preview::ssh_cancel_config_preview,
             ssh::config_preview::ssh_config_preview_current,
             ssh::ssh_connect,
+            ssh::ssh_local_shells,
             ssh::local_powershell_connect,
             ssh::ssh_write,
             ssh::ssh_resize,

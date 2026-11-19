@@ -1,10 +1,11 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { IconButton, Tooltip } from "@mono-ui/core";
+import { IconButton } from "@mono-ui/core";
 import { foregroundShellLabels, inspectForegroundShell } from "./foreground-shell";
 import type { SessionManager, SessionRuntime } from "./session-runtime";
 import type { ShellBinding } from "./shell-integration";
 import { isSessionActive } from "./ssh";
 import type { ToolJobManager } from "./tool-runtime";
+import { SuTermTooltip as Tooltip } from "./SuTermTooltip";
 import { UnavailableTerminalAction } from "./TerminalToolbarTooltip";
 
 type EnhancementAction = { kind: "enable" } | { kind: "disable"; binding: ShellBinding };
