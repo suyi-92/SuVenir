@@ -2080,6 +2080,7 @@ function Workbench() {
                   { id: "close", label: "关闭标签", onSelect: () => closeTab(tab.id) },
                 ]}
                 draggedTabId={paneDocking.draggedTabId}
+                dragging={Boolean(paneDocking.preview || paneDocking.draggedTabId)}
                 onDragStart={paneDocking.startTab}
                 onReorder={reorderTab}
                 onFocusTab={focusTabControl}

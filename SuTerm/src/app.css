@@ -315,6 +315,7 @@ input {
   --terminal-accent: #365f9d;
 }
 .workspace-tab-strip {
+  position: relative;
   display: flex;
   flex: 1;
   min-width: 0;
@@ -323,31 +324,52 @@ input {
   gap: 4px;
 }
 .session-tabs {
+  position: relative;
   display: flex;
   align-items: center;
   flex: 0 1 auto;
   height: 100%;
   min-width: 0;
-  overflow-x: auto;
-  overflow-y: hidden;
+  overflow: clip;
   scrollbar-width: none;
   gap: 3px;
+}
+.workspace-tab-strip[data-overflow] .session-tabs {
+  flex: 1;
+}
+.session-tabs[data-drag-scroll] {
+  overflow: hidden;
 }
 .session-tabs::-webkit-scrollbar {
   display: none;
 }
-.session-tab {
+.session-tab-sizing-viewport {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  visibility: hidden;
+}
+.session-tab-sizing {
+  display: flex;
+  width: max-content;
+}
+.session-tab,
+.session-tab-sizer {
   position: relative;
   display: flex;
   flex-shrink: 0;
   align-items: center;
   height: 34px;
-  max-width: 248px;
+  min-width: 0;
+  max-width: 168px;
   padding: 0 3px 0 0;
   gap: 1px;
   border-radius: 4px;
   color: var(--app-muted);
   transition: background-color 140ms ease, color 140ms ease;
+}
+.session-tab[hidden] {
+  display: none;
 }
 .session-tab[data-active],
 .session-tab:hover {
@@ -357,7 +379,8 @@ input {
 .session-tab[data-tab-dragging] {
   opacity: 0.55;
 }
-.session-tab-trigger {
+.session-tab-trigger,
+.session-tab-trigger-sizer {
   display: flex;
   flex: 1;
   align-items: center;
@@ -383,7 +406,7 @@ input {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  max-width: 190px;
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   font-size: 12px;
@@ -437,11 +460,25 @@ input {
 .session-tab:focus-within .session-tab-close {
   visibility: visible;
 }
-.session-tabs-create {
+.session-tabs-create,
+.session-tabs-overflow {
   display: inline-flex;
   align-items: center;
   flex-shrink: 0;
+}
+.session-tabs-create {
   margin-right: 4px;
+}
+.session-tabs-overflow[data-measure-only] {
+  position: absolute;
+  inset-inline-end: 0;
+  top: 0;
+  bottom: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.session-tabs-overflow[inert] {
+  visibility: hidden;
 }
 @media (hover: none), (pointer: coarse) {
   .session-tab-close {

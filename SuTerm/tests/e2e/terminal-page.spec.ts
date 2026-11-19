@@ -498,43 +498,84 @@ for (const theme of ["dark", "light"]) {
   });
 }
 
-test("overflowing tabs keep the active terminal and new-connection controls reachable", async ({ page }) => {
-  await page.setViewportSize({ width: 920, height: 620 });
-  await seed(page, [host]);
-  await showTerminal(page);
+test("long mixed-shell tabs move into and out of the overflow menu as space changes", async ({ page }) => {
+  const longHost = { ...host, name: "DMit-".concat("W".repeat(68)) };
+  await seed(page, [longHost]);
+  const topbar = page.locator(".workspace-topbar");
   const create = page.getByRole("button", { name: "新建终端", exact: true });
-  const firstTabBox = (await page.locator(".session-tab").boundingBox())!;
+  const overflow = page.getByRole("button", { name: "更多会话", exact: true });
+  const menu = page.getByRole("menu", { name: "更多会话", exact: true });
+  const strip = page.locator(".session-tabs");
+  const firstTabBox = (await strip.locator(".session-tab").boundingBox())!;
   const createBox = (await create.boundingBox())!;
   expect(createBox.x - firstTabBox.x - firstTabBox.width).toBeGreaterThanOrEqual(0);
   expect(createBox.x - firstTabBox.x - firstTabBox.width).toBeLessThanOrEqual(8);
-  const settings = page.getByRole("button", { name: "应用设置", exact: true });
-  const settingsBefore = await settings.boundingBox();
-  for (let index = 0; index < 10; index++) {
-    await chooseTerminalAction(page, "打开新的 SSH 会话");
+  const switchTerminal = topbar.getByRole("button", { name: "切换终端", exact: true });
+  for (const shell of ["Windows PowerShell", "CMD", "PowerShell 7", "Git Bash"]) {
+    await switchTerminal.press("ArrowDown");
+    await page.getByRole("menuitem", { name: shell, exact: true }).click();
+    await expect(strip.getByRole("button", { name: `切换到 ${longHost.name} · ${shell} 会话`, exact: false }))
+      .toHaveAttribute("aria-pressed", "true");
   }
-  await expect(page.locator(".session-tab")).toHaveCount(11);
-  const last = page.getByRole("button", { name: `切换到 ${host.name} 会话 11`, exact: true });
+  await expect(strip.locator(".session-tab:visible")).toHaveCount(5);
+  await expect(overflow).toHaveCount(0);
+
+  await page.setViewportSize({ width: 920, height: 620 });
+  await expect(overflow).toBeVisible();
+  const last = page.getByRole("button", { name: `切换到 ${longHost.name} · Git Bash 会话`, exact: false });
   await expect(last).toHaveAttribute("aria-pressed", "true");
-  await expectInViewport(last, page);
-  await expectInViewport(page.getByRole("button", { name: `关闭 ${host.name} 会话 11`, exact: true }), page);
-  await expectTabInsideStrip(page, last);
-  await expectInViewport(create, page);
-  expect(await settings.boundingBox()).toEqual(settingsBefore);
-  expect(await page.locator(".session-tabs").evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true);
-  await expect(page.locator(".session-pane:visible textarea.xterm-helper-textarea")).toBeFocused();
-  const first = page.getByRole("button", { name: `切换到 ${host.name} 会话 1`, exact: true });
-  await last.focus();
-  await last.press("Home");
-  await expect(first).toBeFocused();
-  await expect(last).toHaveAttribute("aria-pressed", "true");
-  await expectTabInsideStrip(page, first);
-  await first.press("End");
+  await expect.poll(() => strip.evaluate(element => {
+    const bounds = element.getBoundingClientRect();
+    return Array.from(element.querySelectorAll(".session-tab:not([hidden])")).every(tab => {
+      const rect = tab.getBoundingClientRect();
+      return rect.left >= bounds.left && rect.right <= bounds.right;
+    });
+  })).toBe(true);
+
+  await overflow.press("ArrowDown");
+  await expect(menu.getByRole("menuitem").first()).toBeFocused();
+  await page.setViewportSize({ width: 1280, height: 880 });
+  await expect(menu).toBeHidden();
+  await expect(overflow).toHaveCount(0);
   await expect(last).toBeFocused();
+  await expect(strip.locator(".session-tab:visible")).toHaveCount(5);
+
+  await page.setViewportSize({ width: 920, height: 620 });
+  await page.getByRole("separator", { name: "调整侧栏宽度", exact: true }).press("End");
+  await expect(strip.locator(".session-tab:visible")).toHaveCount(1);
   await expectTabInsideStrip(page, last);
-  await last.press("Enter");
+  await expectInViewport(strip.getByRole("button", { name: `关闭 ${longHost.name} · Git Bash 会话`, exact: false }), page);
+  await expectInViewport(overflow, page);
+  await expectInViewport(create, page);
+  const createBefore = await create.boundingBox();
+  const tools = topbar.getByRole("group", { name: "终端工具" });
+  const toolsBefore = await tools.boundingBox();
+  await last.press("Home");
+  await expect(overflow).toBeFocused();
+  await overflow.press("ArrowDown");
+  await expect(menu.getByRole("menuitem")).toHaveCount(4);
+  const windowsPowerShell = menu.getByRole("menuitem", { name: new RegExp(`${longHost.name} · Windows PowerShell · 会话 \\d+ · 已连接`, "u") });
+  await expect(windowsPowerShell).toBeVisible();
+  expect(await windowsPowerShell.evaluate(item => item.scrollWidth <= item.clientWidth)).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(overflow).toBeFocused();
+  await expect(last).toHaveAttribute("aria-pressed", "true");
+
+  await overflow.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await expect(windowsPowerShell).toBeFocused();
+  await page.keyboard.press("Enter");
+  const selected = page.getByRole("button", { name: `切换到 ${longHost.name} · Windows PowerShell 会话`, exact: false });
+  await expect(selected).toHaveAttribute("aria-pressed", "true");
+  await expectTabInsideStrip(page, selected);
   await expect(page.locator(".session-pane:visible textarea.xterm-helper-textarea")).toBeFocused();
+  expect(await create.boundingBox()).toEqual(createBefore);
+  expect(await tools.boundingBox()).toEqual(toolsBefore);
+  await setConnectionPanelOpen(page, false);
+  await setConnectionPanelOpen(page, true);
+  await expectTabInsideStrip(page, selected);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-  expect(await sshCalls(page, "ssh_connect")).toHaveLength(11);
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(5);
   expect(await sshCalls(page, "ssh_disconnect")).toHaveLength(0);
 });
 

@@ -317,7 +317,9 @@ test("dragging to overflowing tab-strip edges scrolls through the hidden tabs in
   const bounds = (await strip.boundingBox())!;
   await page.mouse.move(bounds.x + bounds.width - 8, bounds.y + bounds.height / 2, { steps: 10 });
   await expect.poll(() => strip.evaluate(element => element.scrollLeft)).toBeGreaterThan(40);
-  await page.mouse.move(bounds.x + bounds.width + 48, bounds.y + bounds.height / 2);
+  const overflow = (await page.getByRole("button", { name: "更多会话", exact: true }).boundingBox())!;
+  await page.mouse.move(overflow.x + overflow.width / 2, overflow.y + overflow.height / 2);
+  await expect(page.locator(".tab-reorder-indicator")).toHaveCount(0);
   const pausedRight = await strip.evaluate(element => element.scrollLeft);
   await page.waitForTimeout(200);
   expect(await strip.evaluate(element => element.scrollLeft)).toBe(pausedRight);

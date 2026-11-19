@@ -113,19 +113,142 @@ interface WorkspaceTabsProps {
   onMenuTarget: (sessionId: string) => void;
   menuItems: (tab: Tab) => WorkbenchMenuItem[];
   draggedTabId: string | null;
+  dragging: boolean;
   onDragStart: (event: PointerEvent<HTMLButtonElement>, tabId: string, onTap: () => void) => void;
   onReorder: (sourceId: string, targetId: string, placement: "before" | "after") => void;
   onFocusTab: (tabId: string) => void;
   newSessionAction?: ReactNode;
 }
 
-export function WorkspaceTabs({ tabs, activeTabId, buttons, onSelect, onClose, onMenuTarget, menuItems, draggedTabId, onDragStart, onReorder, onFocusTab, newSessionAction }: WorkspaceTabsProps) {
+interface TabMetrics {
+  available: number;
+  overflow: number;
+  gap: number;
+  widths: Map<string, number>;
+}
+
+function fitTabs(tabs: readonly Tab[], metrics: TabMetrics | null, activeTabId: string | null, focusedTabId: string | null) {
+  if (!metrics || !tabs.length) return { visible: tabs, widthLimit: undefined };
+  const { available, overflow, gap } = metrics;
+  const total = tabs.reduce((sum, tab) => sum + (metrics.widths.get(tab.id) ?? Infinity) + gap, -gap);
+  if (!Number.isFinite(total) || total <= available) return { visible: tabs, widthLimit: undefined };
+
+  const budget = Math.max(0, available - overflow);
+  const active = tabs.find(tab => tab.id === activeTabId) ?? tabs[0];
+  const visible = new Set([active.id]);
+  // Keep both the pressed tab and the keyboard target when each can show its controls.
+  if (focusedTabId && metrics.widths.has(focusedTabId) && budget >= 2 * 84 + gap) visible.add(focusedTabId);
+  let remaining = budget + gap;
+  for (const id of visible) remaining -= metrics.widths.get(id)! + gap;
+  const widthLimit = remaining < 0 ? (budget - (visible.size - 1) * gap) / visible.size : undefined;
+  for (const tab of tabs) {
+    const cost = metrics.widths.get(tab.id)! + gap;
+    if (visible.has(tab.id) || cost > remaining) continue;
+    visible.add(tab.id);
+    remaining -= cost;
+  }
+  return { visible: tabs.filter(tab => visible.has(tab.id)), widthLimit };
+}
+
+function TabLabel({ tab, measuring = false }: { tab: Tab; measuring?: boolean }) {
+  return <span className="session-tab-label">
+    <span className="session-dot" data-status={tab.restored ? "waiting" : tab.status}
+      data-connected={isSessionActive(tab.status)} aria-hidden="true" />
+    <span className={measuring ? undefined : "session-tab-name"}>{tab.name}</span>
+    {tab.number > 1 && <small className="session-number">· {tab.number}</small>}
+    {tab.count > 1 && <small className="session-number">+{tab.count - 1}</small>}
+  </span>;
+}
+
+export function WorkspaceTabs({ tabs, activeTabId, buttons, onSelect, onClose, onMenuTarget, menuItems, draggedTabId, dragging, onDragStart, onReorder, onFocusTab, newSessionAction }: WorkspaceTabsProps) {
   const [hoveredCloseId, setHoveredCloseId] = useState<string | null>(null);
+  const [focusedTabId, setFocusedTabId] = useState<string | null>(null);
+  const [overflowOpen, setOverflowOpen] = useState(false);
+  const [metrics, setMetrics] = useState<TabMetrics | null>(null);
+  const strip = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLElement>(null);
+  const sizing = useRef<HTMLDivElement>(null);
+  const create = useRef<HTMLSpanElement>(null);
+  const overflow = useRef<HTMLSpanElement>(null);
+  const pendingFocus = useRef<string | null>(null);
+  const pendingSelection = useRef<string | null>(null);
+  const overflowHasFocus = useRef(false);
+  const tabOffsets = useRef(new Map<string, number>());
+  const wasDragScrolling = useRef(false);
   const latest = useRef({ tabs, onSelect });
   latest.current = { tabs, onSelect };
-  useEffect(() => {
-    if (activeTabId) buttons.current.get(activeTabId)?.closest(".session-tab")?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }, [activeTabId, buttons]);
+  const { visible, widthLimit } = fitTabs(tabs, metrics, activeTabId, focusedTabId);
+  const visibleIds = new Set(visible.map(tab => tab.id));
+  const hidden = tabs.filter(tab => !visibleIds.has(tab.id));
+  const dragScrolling = dragging && hidden.length > 0;
+  const sizingKey = JSON.stringify(tabs.map(tab => [tab.id, tab.name, tab.number, tab.count]));
+
+  const measure = useCallback(() => {
+    const frame = strip.current;
+    const probes = sizing.current;
+    if (!frame || !probes || !list.current || !overflow.current) return;
+    const controlGap = Number.parseFloat(getComputedStyle(frame).columnGap);
+    const createSpan = create.current;
+    const createWidth = createSpan ? createSpan.getBoundingClientRect().width
+      + Number.parseFloat(getComputedStyle(createSpan).marginInlineEnd) + controlGap : 0;
+    const available = frame.getBoundingClientRect().width - createWidth;
+    const menuWidth = overflow.current.getBoundingClientRect().width + controlGap;
+    const gap = Number.parseFloat(getComputedStyle(list.current).columnGap);
+    const widths = new Map(Array.from(probes.children, child => [
+      (child as HTMLElement).dataset.tabSize!,
+      child.getBoundingClientRect().width,
+    ]));
+    setMetrics(current => current && current.available === available && current.overflow === menuWidth
+      && current.gap === gap && current.widths.size === widths.size
+      && Array.from(widths).every(([id, width]) => current.widths.get(id) === width)
+      ? current : { available, overflow: menuWidth, gap, widths });
+  }, []);
+
+  useLayoutEffect(() => {
+    measure();
+    const observer = new ResizeObserver(measure);
+    for (const element of [strip.current, sizing.current, create.current, overflow.current]) {
+      if (element) observer.observe(element);
+    }
+    return () => observer.disconnect();
+  }, [measure, sizingKey]);
+
+  useLayoutEffect(() => {
+    const nav = list.current;
+    if (!nav) return;
+    if (dragScrolling) {
+      if (!wasDragScrolling.current) {
+        const anchor = draggedTabId ?? activeTabId;
+        const tab = anchor && buttons.current.get(anchor)?.closest<HTMLElement>(".session-tab");
+        const offset = anchor ? tabOffsets.current.get(anchor) : undefined;
+        if (tab && offset !== undefined) nav.scrollLeft = tab.offsetLeft - offset;
+      }
+    } else {
+      nav.scrollLeft = 0;
+      tabOffsets.current = new Map(visible.map(tab => [
+        tab.id, buttons.current.get(tab.id)?.closest<HTMLElement>(".session-tab")?.offsetLeft ?? 0,
+      ]));
+    }
+    wasDragScrolling.current = dragScrolling;
+
+    if (pendingFocus.current) {
+      const id = pendingFocus.current;
+      pendingFocus.current = null;
+      if (visibleIds.has(id)) buttons.current.get(id)?.focus();
+      else overflow.current?.querySelector("button")?.focus();
+    } else if (!dragScrolling && focusedTabId && !visibleIds.has(focusedTabId)) {
+      overflow.current?.querySelector("button")?.focus();
+      setFocusedTabId(null);
+    }
+  });
+
+  const hasOverflow = hidden.length > 0;
+  useLayoutEffect(() => {
+    if (!hasOverflow && !overflowOpen && overflowHasFocus.current && activeTabId) {
+      overflowHasFocus.current = false;
+      buttons.current.get(activeTabId)?.focus();
+    }
+  }, [hasOverflow, overflowOpen, activeTabId, buttons]);
 
   function selectTab(tabId: string) {
     const tab = latest.current.tabs.find(item => item.id === tabId);
@@ -152,16 +275,32 @@ export function WorkspaceTabs({ tabs, activeTabId, buttons, onSelect, onClose, o
       default: return;
     }
     event.preventDefault();
-    buttons.current.get(tabs[target].id)?.focus();
+    const id = tabs[target].id;
+    if (visibleIds.has(id)) buttons.current.get(id)?.focus();
+    else {
+      pendingFocus.current = id;
+      setFocusedTabId(id);
+    }
   }
 
   return (
-    <div className="workspace-tab-strip" data-pane-tab-strip="">
-      <nav className="session-tabs" aria-label="切换终端会话">
+    <div className="workspace-tab-strip" data-pane-tab-strip="" data-overflow={hasOverflow || undefined} ref={strip}>
+      <div className="session-tab-sizing-viewport" aria-hidden="true">
+        <div className="session-tab-sizing" ref={sizing}>
+          {tabs.map(tab => <div className="session-tab-sizer" data-tab-size={tab.id} key={tab.id}>
+            <span className="session-tab-trigger-sizer"><TabLabel tab={tab} measuring /></span>
+            <span className="session-tab-close" />
+          </div>)}
+        </div>
+      </div>
+      <nav className="session-tabs" aria-label="切换终端会话" data-drag-scroll={dragScrolling || undefined} ref={list}
+        onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocusedTabId(null); }}>
         {tabs.map((tab, index) => {
-          const status = tab.restored ? "waiting" : tab.status;
           return (
             <div className="session-tab" data-active={tab.id === activeTabId || undefined} data-dock-tab-id={tab.id}
+              hidden={!dragScrolling && !visibleIds.has(tab.id)}
+              style={dragScrolling ? undefined : { maxWidth: widthLimit }}
+              onFocus={() => setFocusedTabId(tab.id)}
               data-tab-dragging={tab.id === draggedTabId || undefined} key={tab.id}>
               <WorkbenchContextMenu label={`${tab.name} 标签操作`} items={menuItems(tab)}
                 onOpenChange={open => { if (open) onMenuTarget(tab.sessionId); }} trigger={<button
@@ -175,17 +314,11 @@ export function WorkspaceTabs({ tabs, activeTabId, buttons, onSelect, onClose, o
                   if (node) buttons.current.set(tab.id, node);
                   else buttons.current.delete(tab.id);
                 }}
-                onFocus={event => event.currentTarget.closest(".session-tab")?.scrollIntoView({ block: "nearest", inline: "nearest" })}
                 onKeyDown={event => navigate(event, index)}
                 onPointerDown={event => onDragStart(event, tab.id, () => selectTab(tab.id))}
                 onClick={event => { if (event.detail === 0) selectTab(tab.id); }}
               >
-                <span className="session-tab-label">
-                  <span className="session-dot" data-status={status} data-connected={isSessionActive(tab.status)} aria-hidden="true" />
-                  <span className="session-tab-name">{tab.name}</span>
-                  {tab.number > 1 && <small className="session-number">· {tab.number}</small>}
-                  {tab.count > 1 && <small className="session-number">+{tab.count - 1}</small>}
-                </span>
+                <TabLabel tab={tab} />
               </button>} />
               <span
                 className="session-tab-close"
@@ -207,7 +340,35 @@ export function WorkspaceTabs({ tabs, activeTabId, buttons, onSelect, onClose, o
           );
         })}
       </nav>
-      {newSessionAction && <span className="session-tabs-create">{newSessionAction}</span>}
+      <span className="session-tabs-overflow" ref={overflow} data-session-overflow=""
+        data-measure-only={!hasOverflow || undefined} inert={!hasOverflow && !overflowOpen}>
+        <SuTermTooltipMenu open={hasOverflow && overflowOpen} tooltip="更多会话"
+          trigger={<IconButton icon="more" size="sm" variant="ghost" label="更多会话" tabIndex={hasOverflow ? undefined : -1}
+          onBlur={() => { if (!overflow.current?.inert) overflowHasFocus.current = false; }}
+          onFocus={() => {
+            overflowHasFocus.current = true;
+            const selected = pendingSelection.current;
+            pendingSelection.current = null;
+            // A resize can close the menu. Keep its return target usable until
+            // the shared menu hands focus back, then move to the active tab.
+            if (!hasOverflow) {
+              overflowHasFocus.current = false;
+              setOverflowOpen(false);
+              if (!selected && activeTabId) queueMicrotask(() => buttons.current.get(activeTabId)?.focus());
+            }
+            if (selected) queueMicrotask(() => selectTab(selected));
+          }} />}
+          onOpenChange={open => {
+            if (open) pendingSelection.current = null;
+            setOverflowOpen(open);
+          }}
+          items={hidden.map(tab => ({
+            id: tab.id,
+            label: `${tab.name} · 会话 ${tab.number}${tab.count > 1 ? ` · ${tab.count} 个分屏面板` : ""} · ${tab.statusLabel}`,
+            onSelect: () => { pendingSelection.current = tab.id; },
+          }))} />
+      </span>
+      {newSessionAction && <span className="session-tabs-create" ref={create}>{newSessionAction}</span>}
     </div>
   );
 }

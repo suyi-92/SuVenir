@@ -113,7 +113,7 @@ export function usePaneDocking(options: DockingOptions) {
 
     function tabTarget(strip: HTMLElement, drag: PointerDrag): DropTarget | null {
       const tabs = Array.from(strip.querySelectorAll<HTMLElement>("[data-dock-tab-id]"))
-        .filter(tab => (drag.kind !== "tab" || tab.dataset.dockTabId !== drag.sourceId)
+        .filter(tab => !tab.hidden && (drag.kind !== "tab" || tab.dataset.dockTabId !== drag.sourceId)
           && latest.current.tabIds.includes(tab.dataset.dockTabId!));
       const before = tabs.find(tab => {
         const rect = tab.getBoundingClientRect();
@@ -186,7 +186,7 @@ export function usePaneDocking(options: DockingOptions) {
       } else clearHover();
 
       const strip = element?.closest<HTMLElement>("[data-pane-tab-strip]");
-      if (strip) return tabTarget(strip, drag);
+      if (strip) return element?.closest("[data-session-overflow]") ? null : tabTarget(strip, drag);
       const pane = element?.closest<HTMLElement>("[data-pane-session-id]");
       const sessionId = pane?.dataset.paneSessionId;
       if (!pane || !sessionId || (drag.kind === "pane" && sessionId === drag.sourceId) || pane.hidden) return null;
