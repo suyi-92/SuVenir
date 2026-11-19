@@ -74,7 +74,7 @@ Windows 首次导航先显示本地深色启动引导，再打开内置工作台
 
 在当前 SSH 终端的空闲命令提示符处点击“终端增强”可开启增强。按钮显示 Shell 回应状态，再点可停用仍属于当前前台 Shell 的增强。此快捷入口通过同一 SSH 连接和 Linux 远端的 Python 3 核对前台 Shell。检测到输入行有内容、终端在交互程序中，或无法确认当前终端时，会提示原因。也可在应用设置中手动启停。
 
-点击主机默认使用 SuTerm 内置 SSH。工具栏的“切换终端”标出当前入口，并在打开菜单时检测 Windows PowerShell、PowerShell 7、CMD 与 Git Bash。列表始终分别显示这四种终端，不可启动的项目会禁用并说明原因。PowerShell 7 使用 MSI 或 ZIP 版，Git Bash 使用 Git for Windows。在新的标签页连接可以保留原会话。通过本机终端启动的 SSH 可在应用设置中手动启停终端增强。
+点击主机默认使用 SuTerm 内置 SSH。工具栏的“切换终端”标出当前入口，并在打开菜单时检测 Windows PowerShell、PowerShell 7、CMD 与 Git Bash。列表始终分别显示这四种终端，不可启动的项目会禁用并说明原因。PowerShell 7 支持 Microsoft Store、MSI 和 ZIP 版，Git Bash 使用 Git for Windows。在新的标签页连接可以保留原会话。通过本机终端启动的 SSH 可在应用设置中手动启停终端增强。
 
 命令仓库支持分组、搜索、置顶、适用主机、导入导出、多行模板以及文本、选项和临时 secret 参数。默认填入终端，执行需明确点击。广播发送按每个目标的 Shell 转义，并显示各目标的脱敏预览。应用历史从实际 Shell 执行事件记录，默认只保留本次运行，可显式开启每连接持久保存。
 

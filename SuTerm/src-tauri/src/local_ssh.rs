@@ -13,6 +13,23 @@ const POWERSHELL_COMMAND: &str = concat!(
 );
 const BASH_COMMAND: &str = r#"export MSYS2_ARG_CONV_EXCL='*'; "$@"; exit $?"#;
 
+pub(super) struct ShellExecutable {
+    path: PathBuf,
+    packaged: bool,
+}
+
+impl ShellExecutable {
+    fn unpackaged(path: PathBuf) -> Self {
+        Self { path, packaged: false }
+    }
+}
+
+fn powershell7_executable() -> Option<ShellExecutable> {
+    local_powershell::powershell7_binary().map(ShellExecutable::unpackaged).or_else(|| {
+        local_powershell::store_powershell7_binary().map(|path| ShellExecutable { path, packaged: true })
+    })
+}
+
 impl LocalSshShell {
     fn label(self) -> &'static str {
         match self {
@@ -24,18 +41,21 @@ impl LocalSshShell {
         }
     }
 
-    pub(super) fn binary(self) -> Result<PathBuf, String> {
+    pub(super) fn executable(self) -> Result<ShellExecutable, String> {
         match self {
-            Self::PowerShell => local_powershell::shell_binary(),
-            Self::WindowsPowerShell => local_powershell::windows_powershell_binary()
+            Self::PowerShell => powershell7_executable().map_or_else(
+                || Self::WindowsPowerShell.executable(), Ok),
+            Self::WindowsPowerShell => local_powershell::windows_powershell_binary().map(ShellExecutable::unpackaged)
                 .ok_or_else(|| "找不到本机 Windows PowerShell。".into()),
-            Self::PowerShell7 => local_powershell::powershell7_binary()
-                .ok_or_else(|| "找不到可直接启动的 PowerShell 7。请使用 MSI 或 ZIP 版。".into()),
+            Self::PowerShell7 => powershell7_executable()
+                .ok_or_else(|| "找不到 PowerShell 7。请安装 Microsoft Store、MSI 或 ZIP 版。".into()),
             Self::Cmd => std::env::var_os("SystemRoot")
                 .map(|root| PathBuf::from(root).join("System32").join("cmd.exe"))
                 .filter(|path| path.is_absolute() && path.is_file())
+                .map(ShellExecutable::unpackaged)
                 .ok_or_else(|| "找不到 Windows CMD。".into()),
-            Self::GitBash => git_bash_binary().ok_or_else(|| "找不到 Git Bash，请安装 Git for Windows。".into()),
+            Self::GitBash => git_bash_binary().map(ShellExecutable::unpackaged)
+                .ok_or_else(|| "找不到 Git Bash，请安装 Git for Windows。".into()),
         }
     }
 }
@@ -120,6 +140,7 @@ mod tests {
         let auth = std::env::var("SUTERM_LOCAL_SSH_FIXTURE_AUTH").unwrap_or_else(|_| "password".into());
         let expect_prompts = auth == "password";
         let fast_success = auth == "fast-success";
+        let cancel_jump = auth == "cancel-jump";
         let delayed = std::env::var_os("SUTERM_LOCAL_SSH_FIXTURE_WATCH_DELAY_MS").is_some();
         let expected_error = match auth.as_str() {
             "rejected-key" => Some("Permission denied"),
@@ -134,7 +155,7 @@ mod tests {
             (LocalSshShell::Cmd, "fixture-cmd"),
             (LocalSshShell::GitBash, "fixture-git-bash"),
         ] {
-            if matches!(shell, LocalSshShell::PowerShell7 | LocalSshShell::GitBash) && shell.binary().is_err() {
+            if matches!(shell, LocalSshShell::PowerShell7 | LocalSshShell::GitBash) && shell.executable().is_err() {
                 eprintln!("{} unavailable", shell.label());
                 continue;
             }
@@ -144,7 +165,7 @@ mod tests {
                 _ => None,
             };
             if let Some(prefix) = expected_version {
-                let binary = shell.binary().unwrap();
+                let binary = shell.executable().unwrap().path;
                 let version = local_powershell::engine_version(&binary, &AtomicBool::new(false)).unwrap();
                 assert!(version.starts_with(prefix), "{alias} selected {version}");
                 eprintln!("{alias} selected {} {version}", binary.display());
@@ -215,8 +236,12 @@ mod tests {
                             sent_password = true;
                             session.write_input(b"fixture-password\r").unwrap();
                         }
-                        if text.contains("FIXTURE_ROUNDTRIP_OK") {
+                        if !checked_roundtrip && text.contains("FIXTURE_ROUNDTRIP_OK") {
                             checked_roundtrip = true;
+                            if cancel_jump {
+                                assert!(connected);
+                                sessions.cancel(alias).unwrap().stop();
+                            }
                         }
                     }
                     _ => panic!("{alias}: {event}"),
@@ -244,7 +269,7 @@ pub(super) fn start(
     common_key_path: Option<&str>,
     config_revision: Option<&str>,
 ) -> Result<(), String> {
-    let binary = shell.binary()?;
+    let executable = shell.executable()?;
     let directory = home_directory().filter(|path| path.is_absolute() && path.is_dir())
         .ok_or("找不到本机用户目录。")?;
     let identity = identity_path(&host, common_key_path)?;
@@ -264,7 +289,7 @@ pub(super) fn start(
     let report = trusted_status::Pipe::new()?;
     let shell_launch = shell_launch(shell, &ssh, arguments, &report)?;
     let command = ConsoleCommand {
-        binary: &binary,
+        binary: &executable.path,
         arguments: match shell {
             LocalSshShell::Cmd => NativeArguments::Literal(CMD_COMMAND),
             _ => NativeArguments::Quoted(&shell_launch.arguments),
@@ -273,6 +298,7 @@ pub(super) fn start(
         environment: Some(&shell_launch.environment),
         label: shell.label(),
         origin: "remote",
+        keep_packaged_process_tree_in_job: executable.packaged,
     };
     let started = SshEvent::Status {
         status: "running".into(), phase: Some("local-command".into()),

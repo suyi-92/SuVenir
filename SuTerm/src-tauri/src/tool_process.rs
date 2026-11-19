@@ -283,31 +283,37 @@ impl PinnedExecutable {
 struct AttributeList(Vec<usize>);
 impl AttributeList {
     fn handles(handles: &[Handle]) -> io::Result<Self> {
-        Self::with_attribute(0x20002, handles.as_ptr().cast(), std::mem::size_of_val(handles))
+        let mut list = Self::new(1)?;
+        list.set(0x20002, handles.as_ptr().cast(), std::mem::size_of_val(handles))?;
+        Ok(list)
     }
 
-    fn with_attribute(attribute: usize, value: *const c_void, size: usize) -> io::Result<Self> {
+    fn new(count: u32) -> io::Result<Self> {
         unsafe {
             let mut bytes = 0;
-            InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut bytes);
+            InitializeProcThreadAttributeList(null_mut(), count, 0, &mut bytes);
             let mut storage = vec![0; bytes.div_ceil(size_of::<usize>())];
             checked(InitializeProcThreadAttributeList(
                 storage.as_mut_ptr() as _,
-                1,
+                count,
                 0,
                 &mut bytes,
             ))?;
-            let mut list = Self(storage);
+            Ok(Self(storage))
+        }
+    }
+
+    fn set(&mut self, attribute: usize, value: *const c_void, size: usize) -> io::Result<()> {
+        unsafe {
             checked(UpdateProcThreadAttribute(
-                list.0.as_mut_ptr() as _,
+                self.0.as_mut_ptr() as _,
                 0,
                 attribute,
                 value,
                 size,
                 null_mut(),
                 null_mut(),
-            ))?;
-            Ok(list)
+            ))
         }
     }
 }

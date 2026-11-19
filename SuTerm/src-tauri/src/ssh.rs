@@ -1113,7 +1113,7 @@ pub async fn ssh_local_shells() -> Result<Vec<LocalSshShellAvailability>, String
         [LocalSshShell::WindowsPowerShell, LocalSshShell::PowerShell7, LocalSshShell::Cmd, LocalSshShell::GitBash]
             .into_iter().map(|id| {
                 #[cfg(windows)]
-                let reason = id.binary().err();
+                let reason = id.executable().err();
                 #[cfg(not(windows))]
                 let reason = Some("需要 Windows 桌面应用".into());
                 LocalSshShellAvailability { id, available: reason.is_none(), reason }

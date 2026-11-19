@@ -1,6 +1,10 @@
 //! A Windows pseudoconsole with independent input/output pipes and a job-owned shell.
 use super::*;
 
+const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: usize = 0x00020016;
+const PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY: usize = 0x00020012;
+const PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_DISABLE_PROCESS_TREE: u32 = 2;
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Coord {
@@ -45,8 +49,15 @@ impl PseudoConsole {
         arguments: NativeArguments<'_>,
         directory: &Path,
         environment: Option<&[(OsString, OsString)]>,
+        keep_packaged_process_tree_in_job: bool,
     ) -> io::Result<NativeProcess> {
-        let mut attributes = AttributeList::with_attribute(0x20016, self.0 as _, size_of::<isize>())?;
+        let desktop_policy = PROCESS_CREATION_DESKTOP_APP_BREAKAWAY_DISABLE_PROCESS_TREE;
+        let mut attributes = AttributeList::new(1 + u32::from(keep_packaged_process_tree_in_job))?;
+        attributes.set(PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, self.0 as _, size_of::<isize>())?;
+        if keep_packaged_process_tree_in_job {
+            // Store PowerShell starts external programs outside the Job by default.
+            attributes.set(PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY, (&desktop_policy as *const u32).cast(), size_of::<u32>())?;
+        }
         // If SuTerm is itself launched with redirected stdio, Windows otherwise
         // propagates those handles ahead of the attached pseudoconsole.
         let invalid = -1isize as Handle;

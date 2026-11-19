@@ -1,10 +1,11 @@
 use super::*;
 use crate::tool_jobs::process::{local_console::PseudoConsole, NativeArguments, NativeProcess};
 use std::ffi::{c_void, OsString};
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::ptr::null_mut;
 use std::sync::OnceLock;
 use std::time::{Instant, SystemTime};
+use windows_core::PCWSTR;
 
 pub(super) fn shell_binary() -> Result<PathBuf, String> {
     powershell7_binary().or_else(windows_powershell_binary)
@@ -31,9 +32,67 @@ fn is_native_powershell7(path: &Path) -> bool {
     if file_product_major(path) != Some(7) {
         return false;
     }
-    // A packaged PowerShell can spawn SSH outside the launcher job even when
-    // started directly. Resolve symlinks before looking for its package manifest.
+    // Resolve symlinks before checking for a package. Local SSH selects registered
+    // Store installs separately and uses a process policy for them.
     path.canonicalize().is_ok_and(|real_path| !real_path.with_file_name("AppxManifest.xml").is_file())
+}
+
+const ERROR_INSUFFICIENT_BUFFER: i32 = 122;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetPackagesByPackageFamily(
+        family: *const u16, count: *mut u32, names: *mut *mut u16,
+        length: *mut u32, buffer: *mut u16,
+    ) -> i32;
+    fn GetPackagePathByFullName(name: *const u16, length: *mut u32, path: *mut u16) -> i32;
+}
+
+pub(super) fn store_powershell7_binary() -> Option<PathBuf> {
+    // Use the current user's registered Microsoft package even if its execution
+    // alias is disabled. Windows supplies its real install path.
+    let family: Vec<_> = "Microsoft.PowerShell_8wekyb3d8bbwe".encode_utf16().chain(Some(0)).collect();
+    let (mut count, mut length) = (0, 0);
+    if unsafe { GetPackagesByPackageFamily(family.as_ptr(), &mut count, null_mut(), &mut length, null_mut()) }
+        != ERROR_INSUFFICIENT_BUFFER
+    {
+        return None;
+    }
+    let mut names = vec![null_mut(); count as usize];
+    let mut buffer = vec![0u16; length as usize];
+    if unsafe { GetPackagesByPackageFamily(family.as_ptr(), &mut count, names.as_mut_ptr(), &mut length, buffer.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    names.into_iter().take(count as usize)
+        .filter(|name| !name.is_null())
+        .filter_map(|name| {
+            let full_name = unsafe { PCWSTR(name).to_string() }.ok()?;
+            let mut fields = full_name.split('_');
+            let mut version = fields.nth(1)?.split('.');
+            let version: [u16; 4] = [
+                version.next()?.parse().ok()?, version.next()?.parse().ok()?,
+                version.next()?.parse().ok()?, version.next()?.parse().ok()?,
+            ];
+            // Resource and bundle registrations do not contain the engine.
+            if fields.nth(1)? != "" { return None; }
+            let binary = package_install_path(name)?.join("pwsh.exe");
+            (binary.is_absolute() && file_product_major(&binary) == Some(7)).then_some((version, binary))
+        })
+        .max_by_key(|(version, _)| *version)
+        .map(|(_, binary)| binary)
+}
+
+fn package_install_path(name: *const u16) -> Option<PathBuf> {
+    let mut length = 0;
+    if unsafe { GetPackagePathByFullName(name, &mut length, null_mut()) } != ERROR_INSUFFICIENT_BUFFER {
+        return None;
+    }
+    let mut path = vec![0u16; length as usize];
+    if unsafe { GetPackagePathByFullName(name, &mut length, path.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    let end = path.iter().position(|&unit| unit == 0)?;
+    Some(PathBuf::from(OsString::from_wide(&path[..end])))
 }
 
 #[link(name = "version")]
@@ -178,6 +237,7 @@ fn start_shell(
         environment: None,
         label: "本机 PowerShell",
         origin: "localShell",
+        keep_packaged_process_tree_in_job: false,
     };
     let mut running = start_console(launch, size, &events, command, ready, || Ok(()))?;
     let engine = binary.to_owned();
@@ -211,6 +271,7 @@ pub(super) struct ConsoleCommand<'a> {
     pub environment: Option<&'a [(OsString, OsString)]>,
     pub label: &'static str,
     pub origin: &'static str,
+    pub keep_packaged_process_tree_in_job: bool,
 }
 
 pub(super) fn start_console(
@@ -226,7 +287,7 @@ pub(super) fn start_console(
         .map_err(|error| format!("无法创建 Windows 终端：{error}"))?;
     check_config()?;
     launch.check_current()?;
-    let process = Arc::new(console.spawn(command.binary, command.arguments, command.directory, command.environment)
+    let process = Arc::new(console.spawn(command.binary, command.arguments, command.directory, command.environment, command.keep_packaged_process_tree_in_job)
         .map_err(|error| format!("无法启动{}：{error}", command.label))?);
     let session = Arc::new(SshSession {
         writer: Mutex::new(Some(Box::new(writer))),
