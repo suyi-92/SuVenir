@@ -187,6 +187,7 @@ test("the command library previews live card collisions and Escape cancels drags
     await page.keyboard.press("Escape");
     await page.mouse.up();
     await expect(second).not.toHaveAttribute("data-command-drop");
+    await expect(firstGrip).toHaveCSS("outline-style", "none");
     await expect.poll(async () => (await first.boundingBox())!.y).toBeCloseTo(firstAtRest.y, 0);
     await expect.poll(async () => (await second.boundingBox())!.y).toBeCloseTo(secondAtRest.y, 0);
     assert.equal(await page.evaluate(() => (window as Window & { __commandClosed?: boolean }).__commandClosed), false);
@@ -225,6 +226,17 @@ test("the command library previews live card collisions and Escape cancels drags
     await firstGrip.press("ArrowUp");
     await expect(cardNames).toHaveText(["First command", "Second command"]);
     await expect(firstGrip).toBeFocused();
+    assert.equal(await firstGrip.evaluate(grip => grip.matches(":focus-visible")), true);
+    await expect(firstGrip).toHaveCSS("outline-style", "none");
+    const gripIcon = firstGrip.locator("svg");
+    await expect(gripIcon).toHaveCSS("stroke-width", "3px");
+    await page.emulateMedia({ forcedColors: "active" });
+    await expect(gripIcon).toHaveCSS("stroke-width", "3px");
+    await expect(firstGrip).toHaveCSS("outline-style", "none");
+    await page.emulateMedia({ forcedColors: "none" });
+    await firstGrip.click();
+    await expect(gripIcon).toHaveCSS("stroke-width", "2px");
+    await expect(firstGrip).toHaveCSS("outline-style", "none");
     await page.keyboard.press("ArrowDown");
     await expect(cardNames).toHaveText(["Second command", "First command"]);
     await expect(firstGrip).toBeFocused();
@@ -325,6 +337,7 @@ test("the command library previews live card collisions and Escape cancels drags
     await page.mouse.up();
     await expect(embeddedLibrary).toBeVisible();
     await expect(second).not.toHaveAttribute("data-command-drop");
+    await expect(firstGrip).toHaveCSS("outline-style", "none");
     await expect(cardNames).toHaveText(["First command", "Second command"]);
     await page.keyboard.press("Escape");
     await expect(embeddedLibrary).toBeHidden();

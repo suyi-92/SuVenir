@@ -92,11 +92,14 @@
   user-select: none;
 }
 .shell-command-reorder:hover, .shell-command-reorder:focus-visible, [data-command-drag-source] > .shell-command-reorder { opacity: 1; }
-.shell-command-reorder:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: -1px; }
+.shell-command-reorder:focus { outline: none; }
+:root:not([data-ui-input-modality="pointer"]) .shell-command-list:not([data-command-dragging]) .shell-command-reorder:focus-visible > svg {
+  color: var(--ui-accent);
+  stroke-width: 3;
+}
 .shell-command-list[data-command-dragging] { user-select: none; }
 :root:has(.shell-command-list[data-command-dragging]),
 :root:has(.shell-command-list[data-command-dragging]) * { cursor: default !important; }
-.shell-command-list[data-command-dragging] .shell-command-reorder { outline: none; }
 .shell-command-list:is([data-command-dragging], [data-command-drag-landing]) { overflow-anchor: none; }
 .shell-command-list:is([data-command-dragging], [data-command-drag-landing]) > .shell-command-card {
   translate: var(--shell-command-drag-offset, none);
@@ -111,7 +114,6 @@
 }
 
 @media (forced-colors: active) {
-  .shell-command-reorder:focus-visible { outline-color: Highlight; }
   .shell-command-card[data-command-drag-source] { border-color: Highlight; }
 }
 
