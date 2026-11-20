@@ -87,27 +87,34 @@
   background: transparent;
   color: inherit;
   opacity: .5;
-  cursor: grab;
+  cursor: default;
   touch-action: none;
   user-select: none;
 }
 .shell-command-reorder:hover, .shell-command-reorder:focus-visible, [data-command-drag-source] > .shell-command-reorder { opacity: 1; }
 .shell-command-reorder:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: -1px; }
-.shell-command-reorder[aria-disabled="true"] { cursor: default; }
-.shell-command-list[data-command-dragging] { cursor: grabbing; user-select: none; }
-.shell-command-list[data-command-dragging] .shell-command-reorder { cursor: grabbing; }
-.shell-command-list[data-command-dragging] > .shell-command-card::after {
-  content: "";
-  position: absolute;
-  z-index: 2;
-  inset: -.1875rem 0;
-  cursor: grabbing;
+.shell-command-list[data-command-dragging] { user-select: none; }
+:root:has(.shell-command-list[data-command-dragging]),
+:root:has(.shell-command-list[data-command-dragging]) * { cursor: default !important; }
+.shell-command-list[data-command-dragging] .shell-command-reorder { outline: none; }
+.shell-command-list:is([data-command-dragging], [data-command-drag-landing]) { overflow-anchor: none; }
+.shell-command-list:is([data-command-dragging], [data-command-drag-landing]) > .shell-command-card {
+  translate: var(--shell-command-drag-offset, none);
+  transition: translate 160ms cubic-bezier(.2, .75, .25, 1);
 }
-.shell-command-list[data-command-dragging] > .shell-command-card[data-command-drop="before"]::after { border-block-start: 2px solid var(--ui-accent); }
-.shell-command-list[data-command-dragging] > .shell-command-card[data-command-drop="after"]::after { border-block-end: 2px solid var(--ui-accent); }
-.shell-command-card[data-command-drag-source] { border-style: dashed; }
+.shell-command-list[data-command-dragging] > .shell-command-card[data-command-drag-source] { transition: none; }
+.shell-command-card[data-command-drag-source] {
+  z-index: 2;
+  background: var(--ui-surface);
+  border-color: var(--ui-border-strong);
+  box-shadow: var(--ui-shadow-md);
+}
 
 @media (forced-colors: active) {
   .shell-command-reorder:focus-visible { outline-color: Highlight; }
-  .shell-command-list[data-command-dragging] > .shell-command-card[data-command-drop]::after { border-block-color: Highlight; }
+  .shell-command-card[data-command-drag-source] { border-color: Highlight; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shell-command-list:is([data-command-dragging], [data-command-drag-landing]) > .shell-command-card { transition: none; }
 }

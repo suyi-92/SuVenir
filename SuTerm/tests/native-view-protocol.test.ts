@@ -66,7 +66,7 @@ test("command reordering has a scoped capability with three validated arguments"
   assert.throws(() => encoder.encodeView({ tree: h("div", { onReorder: () => undefined }) }), /未登记属性/);
 });
 
-test("the native command library sorts cards and Escape cancels drags in both display surfaces", { timeout: 30_000 }, async () => {
+test("the command library previews live card collisions and Escape cancels drags in both display surfaces", { timeout: 30_000 }, async () => {
   const { chromium, expect } = await import("@playwright/test");
   const bundle = await build({
     stdin: { resolveDir: project, sourcefile: "command-library-fixture.tsx", loader: "tsx", contents: `
@@ -83,9 +83,12 @@ test("the native command library sorts cards and Escape cancels drags in both di
       const base = { group: 'Fixture group', description: 'Synthetic test command', pinned: false, hostIds: [], hostGroups: [] };
       localStorage.setItem(commandStorageKey, exportCommands([
         { ...base, id: 'first', name: 'First command', template: 'echo {{arg}}\\necho second line', parameters: [{ name: 'arg', label: 'Fixture argument', kind: 'text', required: false }] },
-        { ...base, id: 'second', name: 'Second command', template: 'echo selectable fixture', hostGroups: ['legacy,group'], parameters: [] },
+        { ...base, id: 'second', name: 'Second command', description: '', template: 'echo selectable fixture', hostGroups: ['legacy,group'], parameters: [] },
       ]));
-      const repository = new CommandRepositoryStore(), history = new CommandHistoryStore();
+      const repository = new CommandRepositoryStore({ withLock: async action => {
+        if (window.__holdCommandSave) await new Promise(resolve => { window.__resumeCommandSave = resolve; });
+        return action();
+      } }), history = new CommandHistoryStore();
       const encoder = createViewEncoder(), sends = window.__commandSends = [];
       const reorders = window.__commandReorders = [];
       const embedded = new URLSearchParams(location.search).has('embedded');
@@ -147,38 +150,75 @@ test("the native command library sorts cards and Escape cancels drags in both di
     const secondGrip = second.getByRole("button", { name: "调整「Second command」的顺序" });
     const reorders = () => page.evaluate(() => (window as Window & { __commandReorders?: unknown[][] }).__commandReorders);
     const dragFrom = async (grip: typeof firstGrip) => {
-      const box = await grip.boundingBox();
-      assert.ok(box);
-      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await grip.hover();
       await expect(grip).toHaveCSS("opacity", "1");
       await page.mouse.down();
     };
     const dragAfter = async (card: typeof first) => {
       const box = await card.boundingBox();
       assert.ok(box);
-      await page.mouse.move(box.x + box.width / 2, box.y + box.height * .8, { steps: 6 });
+      const point = { x: box.x + box.width / 2, y: box.y + box.height * .8 };
+      await page.mouse.move(point.x, point.y, { steps: 6 });
+      return point;
     };
     await expect(firstGrip).toHaveCSS("opacity", "0.5");
+    await expect(firstGrip).toHaveCSS("cursor", "default");
+    const firstAtRest = await first.boundingBox();
+    const secondAtRest = await second.boundingBox();
+    const gripAtRest = await firstGrip.boundingBox();
+    assert.ok(firstAtRest && secondAtRest && gripAtRest && firstAtRest.height !== secondAtRest.height);
     await dragFrom(firstGrip);
-    await dragAfter(second);
+    const pointer = await dragAfter(second);
     await expect(second).toHaveAttribute("data-command-drop", "after");
     await expect(firstGrip).toHaveCSS("opacity", "1");
+    await expect(firstGrip).toHaveCSS("cursor", "default");
+    await expect(second).toHaveCSS("cursor", "default");
+    await expect.poll(async () => (await second.boundingBox())!.y).toBeCloseTo(firstAtRest.y, 0);
+    await expect.poll(async () => {
+      const moved = (await firstGrip.boundingBox())!;
+      return moved.y + moved.height / 2;
+    }).toBeCloseTo(pointer.y, 0);
     assert.deepEqual(await reorders(), []);
+    await page.mouse.move(gripAtRest.x + gripAtRest.width / 2, gripAtRest.y + gripAtRest.height / 2, { steps: 6 });
+    await expect(second).not.toHaveAttribute("data-command-drop");
+    await expect.poll(async () => (await second.boundingBox())!.y).toBeCloseTo(secondAtRest.y, 0);
+    await dragAfter(second);
+    await expect(second).toHaveAttribute("data-command-drop", "after");
     await page.keyboard.press("Escape");
     await page.mouse.up();
     await expect(second).not.toHaveAttribute("data-command-drop");
+    await expect.poll(async () => (await first.boundingBox())!.y).toBeCloseTo(firstAtRest.y, 0);
+    await expect.poll(async () => (await second.boundingBox())!.y).toBeCloseTo(secondAtRest.y, 0);
     assert.equal(await page.evaluate(() => (window as Window & { __commandClosed?: boolean }).__commandClosed), false);
+    await expect(firstTitle).toHaveAttribute("aria-pressed", "false");
+    await expect(secondTitle).toHaveAttribute("aria-pressed", "false");
     assert.deepEqual(await reorders(), []);
     await dragFrom(firstGrip);
     await dragAfter(second);
     await page.mouse.move(990, 800);
     await page.mouse.up();
     await expect(second).not.toHaveAttribute("data-command-drop");
+    await expect(firstTitle).toHaveAttribute("aria-pressed", "false");
+    await expect(secondTitle).toHaveAttribute("aria-pressed", "false");
     assert.deepEqual(await reorders(), []);
+    await expect.poll(async () => (await first.boundingBox())!.y).toBeCloseTo(firstAtRest.y, 0);
+    await expect.poll(async () => (await second.boundingBox())!.y).toBeCloseTo(secondAtRest.y, 0);
+    await page.evaluate(() => { (window as Window & { __holdCommandSave?: boolean }).__holdCommandSave = true; });
     await dragFrom(firstGrip);
     await dragAfter(second);
     await page.mouse.up();
+    await expect(firstGrip).toHaveAttribute("aria-disabled", "true");
+    assert.deepEqual(await reorders(), [["first", "second", "after"]]);
+    const landedFirstY = secondAtRest.y + secondAtRest.height - firstAtRest.height;
+    await expect.poll(async () => (await first.boundingBox())!.y).toBeCloseTo(landedFirstY, 0);
+    await expect.poll(async () => (await second.boundingBox())!.y).toBeCloseTo(firstAtRest.y, 0);
+    await page.evaluate(() => {
+      const fixture = window as Window & { __holdCommandSave?: boolean; __resumeCommandSave?: () => void };
+      fixture.__holdCommandSave = false;
+      fixture.__resumeCommandSave?.();
+    });
     await expect(cardNames).toHaveText(["Second command", "First command"]);
+    await expect.poll(async () => (await first.boundingBox())!.y).toBeCloseTo(landedFirstY, 0);
     await expect(firstTitle).toHaveAttribute("aria-pressed", "false");
     await expect(secondTitle).toHaveAttribute("aria-pressed", "false");
     assert.deepEqual(await reorders(), [["first", "second", "after"]]);
