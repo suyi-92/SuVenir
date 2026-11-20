@@ -47,6 +47,130 @@ test("stable field capabilities call the latest callback, while keyed targets an
   encoder.reset(); assert.equal(encoder.handlers.size, 0);
 });
 
+test("the native command library selects card content and clears selection only on blank space", { timeout: 30_000 }, async () => {
+  const { chromium, expect } = await import("@playwright/test");
+  const bundle = await build({
+    stdin: { resolveDir: project, sourcefile: "command-library-fixture.tsx", loader: "tsx", contents: `
+      import React, { useRef } from 'react';
+      import { createRoot } from 'react-dom/client';
+      import { TooltipProvider } from '@mono-ui/core';
+      import '@mono-ui/core/styles.css';
+      import { ShellCommands } from './src/ShellCommands';
+      import { CommandRepositoryStore, commandStorageKey, exportCommands } from './src/command-storage';
+      import { CommandHistoryStore } from './src/command-history';
+      import { NativeWindowSurface } from './src/native-window-client';
+      import { createViewEncoder, decodeNativeEventArgs, encodeNativeEventArgs } from './src/native-view-protocol';
+
+      const base = { group: 'Fixture group', description: 'Synthetic test command', pinned: false, hostIds: [], hostGroups: [] };
+      localStorage.setItem(commandStorageKey, exportCommands([
+        { ...base, id: 'first', name: 'First command', template: 'echo {{arg}}\\necho second line', parameters: [{ name: 'arg', label: 'Fixture argument', kind: 'text', required: false }] },
+        { ...base, id: 'second', name: 'Second command', template: 'echo selectable fixture', parameters: [] },
+      ]));
+      const repository = new CommandRepositoryStore(), history = new CommandHistoryStore();
+      const encoder = createViewEncoder(), sends = window.__commandSends = [];
+      function View() {
+        const revision = useRef(0);
+        const tree = ShellCommands({ repository, history,
+          target: { hostId: 'fixture', group: '', connectionId: 'fixture', channelId: 'fixture', attempt: '1', connected: true, shell: 'bash' },
+          broadcastTargets: [{ sessionId: 'broadcast-fixture', attempt: 1, label: 'Broadcast fixture', shell: 'bash', hostId: 'fixture', group: '' }],
+          onSend: async ({ execute }) => { sends.push(execute); },
+        });
+        const encoded = encoder.encodeView({ tree });
+        return <div className="native-window-client"><NativeWindowSurface revision={++revision.current}
+          view={{ kind: 'shell-commands', lease: 'fixture', title: 'Command library fixture', tree: encoded.tree, modal: false, blocked: false }}
+          onClose={() => {}} send={async (id, args) => ({ result: await encoder.handlers.get(id)(...decodeNativeEventArgs(encodeNativeEventArgs(args))) })} />
+        </div>;
+      }
+      createRoot(document.getElementById('root')).render(<TooltipProvider delayDuration={0}><View /></TooltipProvider>);
+    ` },
+    bundle: true, platform: "browser", format: "esm", outdir: output, write: false,
+    define: { "process.env.NODE_ENV": '"development"' },
+  });
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1000, height: 850 } });
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.route("http://localhost/**", route => {
+      const extension = new URL(route.request().url()).pathname.split(".").at(-1);
+      const asset = bundle.outputFiles.find(file => file.path.endsWith(`.${extension}`));
+      return route.fulfill(asset
+        ? { contentType: extension === "css" ? "text/css" : "text/javascript", body: asset.text }
+        : { contentType: "text/html", body: '<!doctype html><html><head><link rel="stylesheet" href="/fixture.css"></head><body><div id="root"></div><script type="module" src="/fixture.js"></script></body></html>' });
+    });
+    await page.goto("http://localhost/command-library/");
+    const cards = page.locator(".shell-command-card");
+    const firstTitle = page.getByRole("button", { name: "First command", exact: true });
+    const secondTitle = page.getByRole("button", { name: "Second command", exact: true });
+    const first = cards.filter({ has: firstTitle }), second = cards.filter({ has: secondTitle });
+    const argument = page.getByRole("textbox", { name: "Fixture argument" });
+    const broadcast = page.getByRole("checkbox", { name: /发送至 广播组/ });
+    const fill = page.getByRole("button", { name: "填入终端", exact: true });
+    const execute = page.getByRole("button", { name: "执行命令", exact: true });
+    await expect(firstTitle).toBeVisible();
+    const initialBounds = await cards.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
+    await first.getByText("Synthetic test command", { exact: true }).click();
+    await expect(firstTitle).toHaveAttribute("aria-pressed", "true");
+    assert.deepEqual(await cards.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON())), initialBounds);
+    await argument.fill("draft");
+    await page.getByLabel("脱敏命令预览", { exact: true }).click();
+    await page.getByRole("textbox", { name: "搜索命令" }).click();
+    await expect(argument).toHaveValue("draft");
+
+    const summary = await second.locator(".shell-command-summary").boundingBox();
+    assert.ok(summary);
+    await page.mouse.move(summary.x + 2, summary.y + summary.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(summary.x + 100, summary.y + summary.height / 2, { steps: 4 });
+    await page.mouse.up();
+    assert.match(await page.evaluate(() => getSelection()?.toString() ?? ""), /select/);
+    await expect(firstTitle).toHaveAttribute("aria-pressed", "true");
+
+    await second.getByRole("button", { name: "编辑", exact: true }).click();
+    await expect(page.getByRole("form", { name: "命令编辑" })).toBeVisible();
+    await expect(secondTitle).toHaveAttribute("aria-pressed", "false");
+    await page.getByRole("button", { name: "取消编辑" }).click();
+    await second.getByRole("button", { name: "置顶", exact: true }).click();
+    await expect(second.getByRole("button", { name: "取消置顶" })).toBeVisible();
+    await expect(firstTitle).toHaveAttribute("aria-pressed", "true");
+    await secondTitle.press("Space");
+    await expect(secondTitle).toHaveAttribute("aria-pressed", "true");
+    await expect(firstTitle).toHaveAttribute("aria-pressed", "false");
+    const list = await page.getByLabel("已保存命令", { exact: true }).boundingBox();
+    assert.ok(list);
+    await page.mouse.click(list.x + list.width + 6, list.y + 6);
+    await expect(secondTitle).toHaveAttribute("aria-pressed", "false");
+    await firstTitle.press("Enter");
+    await expect(argument).toHaveValue("");
+    await argument.fill("discard on blank click");
+    await broadcast.check();
+
+    const body = await page.locator(".native-window-body").boundingBox();
+    assert.ok(body);
+    await page.mouse.click(body.x + body.width - 10, body.y + body.height - 10);
+    await expect(firstTitle).toHaveAttribute("aria-pressed", "false");
+    await expect(fill).toHaveCount(0);
+    await expect(execute).toHaveCount(0);
+    await second.locator(".shell-command-summary").click();
+    await expect(secondTitle).toHaveAttribute("aria-pressed", "true");
+    await firstTitle.press("Enter");
+    await expect(argument).toHaveValue("");
+    await expect(broadcast).not.toBeChecked();
+    await second.getByRole("button", { name: "删除", exact: true }).click();
+    await expect(cards).toHaveCount(1);
+    await expect(firstTitle).toHaveAttribute("aria-pressed", "true");
+    const sent = () => page.evaluate(() => (window as Window & { __commandSends?: boolean[] }).__commandSends);
+    assert.deepEqual(await sent(), []);
+    await fill.click();
+    await expect.poll(sent).toEqual([false]);
+    await execute.click();
+    await expect.poll(sent).toEqual([false, true]);
+    assert.deepEqual(errors, []);
+  } finally {
+    await browser.close();
+  }
+});
+
 test("native host group controls accept text and empty values with scoped selection options", () => {
   const { Combobox, SelectField } = protocol.nativeViewComponents;
   const encoder = createViewEncoder();

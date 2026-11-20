@@ -7,6 +7,7 @@ import { Command, Server, Terminal } from "lucide-react";
 import { TerminalRecordingPlayer } from "./TerminalRecordingPlayer";
 import { NativeSecretField } from "./NativeSecretField";
 import { SettingsCenter } from "./SettingsCenter";
+import { ShellCommandCard, ShellCommandLibrary } from "./ShellCommandLibrary";
 import { SftpDirectoryTable } from "./SftpDirectoryTable";
 import { SftpTextEditor } from "./SftpTextEditor";
 import { editorNewlineEditsValid } from "./sftp-editor-model";
@@ -17,7 +18,7 @@ export const nativeViewComponents = {
   ActionButton, Badge, Button, Checkbox, Collapsible, Combobox, DropdownMenu, IconButton,
   Notice, Progress, SelectField, SettingRow, TextField, TextArea, Tabs, Toggle, Tooltip, Command, Server, Terminal,
   TerminalRecordingPlayer, NativeSecretField, SettingsCenter, NativeAsyncAction, NativeClipboardCopy, NativeDownload, NativeSftpMaintenanceCancel, NativeSftpMaintenanceAction,
-  SftpDirectoryTable, SftpTextEditor,
+  ShellCommandCard, ShellCommandLibrary, SftpDirectoryTable, SftpTextEditor,
 };
 
 export function NativeAsyncAction({ actionId: _id, label, disabled, onExecute }: {

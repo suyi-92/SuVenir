@@ -2600,7 +2600,7 @@ function Workbench() {
         open={commandsOpen && !modalToolBlocked} onOpenChange={open => { if (!open) closeCommandWindow(); }}
         title={quickFill ? "填入常用指令" : "命令"} description={quickFill ? "核对指令后填入原 SSH 分屏，由你按回车执行。" : active?.host.name}
         modal={false} dismissOnOutsidePointer={false} draggable size="wide" footer={<Button variant="secondary" onClick={closeCommandWindow}>关闭命令窗口</Button>}>
-        <div id="shell-command-window">{shellCommandsView}</div>
+        {shellCommandsView}
       </Dialog>
       {commandInput && !commandInput.docked && commandInputView}
       <Dialog nativeKind="paste" nativeSource={pasteDraft ? `${pasteDraft.sessionId}:${pasteDraft.attempt}:${pasteDraft.intent}` : ""} open={pasteDraft !== null} onOpenChange={open => { if (!open) cancelPaste(); }}

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } fro
 import { Badge, Button, Checkbox, IconButton, Notice, SelectField, TextArea, TextField } from "@mono-ui/core";
 import { NativeDownload } from "./native-view-protocol";
 import { NativeSecretField } from "./NativeSecretField";
+import { ShellCommandCard, ShellCommandLibrary } from "./ShellCommandLibrary";
 import { commandApplies, exportCommands, importCommands, isSavedCommand, newSavedCommand, prepareCommand, searchCommands,
   type CommandParameter, type CommandRepositoryStore, type PreparedCommand, type SavedCommand } from "./command-storage";
 import { searchCommandHistory, type CommandHistoryStore } from "./command-history";
@@ -191,7 +192,7 @@ export function useShellCommandsView({ target, repository, history, integration,
     {!target?.connected && <Notice tone="warning">原 SSH 分屏已变化，请关闭后重新选择指令。</Notice>}
     {sendPreview ?? <Notice tone="warning">此指令已从仓库移除。</Notice>}
   </div>;
-  return <div className="shell-commands" data-shell-commands>
+  return <ShellCommandLibrary onClick={tab === "commands" && selectedId ? () => { setSelectedId(""); setToBroadcast(false); } : undefined}>
     <div className="shell-command-toolbar" role="tablist" aria-label="命令工具">
       {(["commands", "history"] as const).map(value => <Button key={value} size="sm" variant={tab === value ? "secondary" : "ghost"}
         role="tab" aria-selected={tab === value} onClick={() => { setTab(value); setQuery(""); }}>{value === "commands" ? "常用指令" : "执行历史"}</Button>)}
@@ -247,16 +248,16 @@ export function useShellCommandsView({ target, repository, history, integration,
         <div className="shell-command-toolbar"><Button type="button" size="sm" variant="secondary" disabled={draft.parameters.length >= 64} onClick={() => setDraft({ ...draft, parameters: [...draft.parameters, { name: `arg${draft.parameters.length + 1}`, label: "参数", kind: "text", required: true }] })}>添加参数</Button>
           <Button type="submit" disabled={busy}>保存命令</Button><Button type="button" variant="secondary" disabled={busy} onClick={() => setDraft(null)}>取消编辑</Button></div>
       </form>}
-      <div className="shell-command-workspace">
-        <div className="shell-command-list" aria-label="已保存命令">
+      <div className="shell-command-workspace" data-shell-command-background>
+        <div className="shell-command-list" aria-label="已保存命令" data-shell-command-background>
           {visibleCommands.length === 0 && <p className="shell-command-empty" role="status">没有匹配的命令。</p>}
-          {visibleCommands.map(command => <section key={command.id} className="shell-command-item" data-selected={selectedId === command.id}>
-            <div className="shell-command-toolbar shell-command-item-heading"><Button size="sm" variant={selectedId === command.id ? "secondary" : "ghost"} aria-pressed={selectedId === command.id} onClick={() => setSelectedId(command.id)}><span className="shell-command-title">{command.name}</span></Button>{command.pinned && <Badge>置顶</Badge>}{command.group && <span>{command.group}</span>}{target && !commandApplies(command, target) && <Badge>范围外</Badge>}</div>
+          {visibleCommands.map(command => <ShellCommandCard key={command.id} data-selected={selectedId === command.id} onClick={() => setSelectedId(command.id)}>
+            <div className="shell-command-toolbar shell-command-item-heading"><Button size="sm" variant="ghost" treatment="text" data-shell-command-select aria-pressed={selectedId === command.id}><span className="shell-command-title">{command.name}</span></Button>{command.pinned && <Badge>置顶</Badge>}{command.group && <span>{command.group}</span>}{target && !commandApplies(command, target) && <Badge>范围外</Badge>}</div>
             {command.description && <p>{command.description}</p>}<pre className="shell-command-summary">{command.template}</pre>
             <div className="shell-command-toolbar"><Button size="sm" variant="ghost" disabled={busy || saved.status !== "ready"} onClick={() => edit(command)}>编辑</Button>
               <Button size="sm" variant="ghost" disabled={busy || !!draft || saved.status !== "ready"} onClick={() => void run(() => commit(saved.commands.map(item => item.id === command.id ? { ...item, pinned: !item.pinned } : item), saved.raw))}>{command.pinned ? "取消置顶" : "置顶"}</Button>
               <Button size="sm" variant="ghost" disabled={busy || !!draft || saved.status !== "ready"} onClick={() => void run(async () => { await commit(saved.commands.filter(item => item.id !== command.id), saved.raw); if (selectedId === command.id) setSelectedId(""); })}>删除</Button></div>
-          </section>)}
+          </ShellCommandCard>)}
         </div>
         {sendPreview ?? (visibleCommands.length > 0 && <p className="shell-command-empty">选择命令以查看参数和预览。</p>)}
       </div>
@@ -280,7 +281,7 @@ export function useShellCommandsView({ target, repository, history, integration,
         {matchingHistory.length > 200 && <p>已显示最近 200 条，请使用搜索缩小结果。</p>}
       </>}
     </>}
-  </div>;
+  </ShellCommandLibrary>;
 }
 
 export function ShellCommands(props: ShellCommandsProps) { return useShellCommandsView(props); }
