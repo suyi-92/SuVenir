@@ -727,6 +727,12 @@ pub(crate) fn checked_config_revision(host: &SshHost, expected: Option<&str>) ->
     Ok(current)
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum SshRoute {
+    Direct,
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SshHost {
@@ -740,6 +746,8 @@ pub struct SshHost {
     pub(crate) use_config_port: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) use_config_user: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ssh_route: Option<SshRoute>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub(crate) use_local_proxy: bool,
     pub(crate) user: String,
@@ -756,6 +764,14 @@ fn is_false(value: &bool) -> bool {
 }
 
 impl SshHost {
+    pub(crate) fn direct_route(&self) -> bool {
+        self.ssh_route == Some(SshRoute::Direct)
+    }
+
+    pub(crate) fn uses_local_proxy(&self) -> bool {
+        !self.direct_route() && self.use_local_proxy
+    }
+
     pub(crate) fn quick_endpoint(&self) -> bool {
         self.id.as_deref().is_some_and(|id| id.starts_with("quick-ssh:"))
             && self.auth.as_deref().unwrap_or("default") == "default"
@@ -845,6 +861,13 @@ pub(crate) fn connection_arguments(
     .into_iter()
     .map(Into::into)
     .collect();
+    if host.direct_route() {
+        // A configured multiplexing socket may have connected through a proxy.
+        arguments.extend(
+            ["-o", "ProxyCommand=none", "-o", "ProxyJump=none", "-o", "ControlPath=none"]
+                .map(std::ffi::OsString::from),
+        );
+    }
     if let Some(path) = key {
         arguments.extend(
             [
@@ -909,7 +932,7 @@ fn ssh_command_with_session(
     managed: Option<&crate::session_recovery::ManagedSession>,
 ) -> Result<CommandBuilder, String> {
     #[cfg(not(windows))]
-    if host.use_local_proxy {
+    if host.uses_local_proxy() {
         return Err("本地 SOCKS5 代理需要 Windows 受管 OpenSSH 客户端".into());
     }
     let arguments = connection_arguments_with_config(host, key)?;
@@ -1671,6 +1694,7 @@ mod tests {
             port: 22,
             use_config_port: None,
             use_config_user: None,
+            ssh_route: None,
             use_local_proxy: false,
             user: "test".into(),
             auth: None,
@@ -1777,6 +1801,15 @@ mod tests {
         assert!(!arguments
             .iter()
             .any(|argument| argument == "-p" || argument == "-l"));
+        assert!(!arguments.iter().any(|argument| argument.starts_with("Proxy")));
+        input.ssh_route = Some(SshRoute::Direct);
+        input.use_local_proxy = true;
+        assert!(!input.uses_local_proxy());
+        let direct = connection_arguments(&input, None).unwrap();
+        assert!(direct.ends_with(&[
+            "-o".into(), "ProxyCommand=none".into(), "-o".into(), "ProxyJump=none".into(),
+            "-o".into(), "ControlPath=none".into(), "configured-host".into(),
+        ]));
         for alias in ["-bad", "!bad", "bad host", "bad\noption", "user@host", "*"] {
             input.ssh_alias = Some(alias.to_owned());
             assert!(validate_host(&input).is_err());

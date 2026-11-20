@@ -1,9 +1,9 @@
-import type { Host } from "./hosts.ts";
+import { sshRoute, sshRoutePreference, type Host, type SshRoutePreference } from "./hosts.ts";
 import { defaultTerminalSettings, parseWorkspaceStorage, type SavedWorkspaceSession } from "./workspace-storage.ts";
 import { MAX_WORKSPACE_PANES, type Workspace } from "./workspace.ts";
 
 export interface ManagedSession { action: "create" | "attach"; sessionId: string; identity?: string; controlMode?: boolean }
-export interface RecoveryTarget { hostId: string; address: string; port: number; user: string; sshAlias?: string; configRevision?: string; useLocalProxy?: boolean }
+export interface RecoveryTarget extends SshRoutePreference { hostId: string; address: string; port: number; user: string; sshAlias?: string; configRevision?: string }
 export interface RecoveryLayout { workspace: Workspace; sessions: SavedWorkspaceSession[]; managed?: {sessionId:string;recordId:string}[] }
 export interface RecoveryRecord {
   id: string; name: string; target: RecoveryTarget; sessionId: string; tmuxIdentity: string | null;
@@ -29,12 +29,12 @@ export function targetForHost(host: Host, configRevision?: string): RecoveryTarg
   configRevision = host.targetRevision ?? configRevision;
   return { hostId: host.id, address: host.address, port: host.port, user: host.user, ...(host.sshAlias ? { sshAlias: host.sshAlias } : {}),
     ...((host.auth ?? "default") === "default" && configRevision ? { configRevision } : {}),
-    ...(host.useLocalProxy ? { useLocalProxy: true } : {}) };
+    ...sshRoutePreference(sshRoute(host)) };
 }
 export function targetMatchesRecord(record: Pick<RecoveryRecord, "target">, host: Host, configRevision?: string): boolean {
   const target = record.target;
   return target.hostId === host.id && target.address === host.address && target.port === host.port && target.user === host.user && (target.sshAlias ?? "") === (host.sshAlias ?? "")
-    && !!target.useLocalProxy === !!host.useLocalProxy
+    && sshRoute(target) === sshRoute(host)
     && (target.configRevision === undefined || configRevision === undefined || target.configRevision === configRevision || target.configRevision === host.targetRevision);
 }
 export function managedSessionFor(record: RecoveryRecord, action: ManagedSession["action"] = "attach"): ManagedSession {
@@ -67,6 +67,7 @@ export function isRecoveryRecord(value: unknown): value is RecoveryRecord {
     && !!target && [target.hostId, target.address, target.user].every(value => text(value))
     && Number.isInteger(target.port) && target.port > 0 && target.port <= 65535 && (target.sshAlias === undefined || text(target.sshAlias))
     && (target.configRevision === undefined || text(target.configRevision, 128))
+    && (target.sshRoute === undefined || target.sshRoute === "direct")
     && (target.useLocalProxy === undefined || typeof target.useLocalProxy === "boolean")
     && (record.tmuxIdentity === null || validTmuxIdentity(record.tmuxIdentity) || typeof record.tmuxIdentity === "string" && /^\d{1,20}:\d{1,20}$/u.test(record.tmuxIdentity))
     && (record.requiresVerification === undefined || typeof record.requiresVerification === "boolean")

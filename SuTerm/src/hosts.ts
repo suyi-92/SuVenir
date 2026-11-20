@@ -1,4 +1,27 @@
-export interface Host {
+export type SshRoute = 'config' | 'direct' | 'local';
+
+export interface SshRoutePreference {
+  sshRoute?: 'direct';
+  useLocalProxy?: boolean;
+}
+
+export function sshRoute(host: SshRoutePreference): SshRoute {
+  return host.sshRoute === 'direct' ? 'direct' : host.useLocalProxy ? 'local' : 'config';
+}
+
+export function sshRoutePreference(route: SshRoute): SshRoutePreference {
+  if (route === 'direct') return { sshRoute: 'direct' };
+  if (route === 'local') return { useLocalProxy: true };
+  return {};
+}
+
+/** Keep existing connection fingerprints stable for saved config and SOCKS5 hosts. */
+export function sshRouteKey(host: SshRoutePreference): 'direct' | boolean {
+  const route = sshRoute(host);
+  return route === 'direct' ? route : route === 'local';
+}
+
+export interface Host extends SshRoutePreference {
   id: string;
   name: string;
   address: string;
@@ -14,7 +37,6 @@ export interface Host {
   note: string;
   auth?: 'default' | 'common' | 'dedicated';
   keyPath?: string;
-  useLocalProxy?: boolean;
   sshAlias?: string;
   configLinked?: boolean;
   removed?: boolean;
@@ -124,6 +146,7 @@ export function isHost(value: unknown): value is Host {
         && tag.length > 0 && !/[,，\u0000-\u001f\u007f]/u.test(tag)))
     && Number.isInteger(host.port) && Number(host.port) > 0 && Number(host.port) <= 65535
     && (host.auth === undefined || host.auth === 'default' || host.auth === 'common' || host.auth === 'dedicated')
+    && (host.sshRoute === undefined || host.sshRoute === 'direct')
     && (host.useLocalProxy === undefined || typeof host.useLocalProxy === 'boolean')
     && (host.configTarget === undefined || typeof host.configTarget === 'string' && host.configTarget === host.address
       && !host.sshAlias && !host.configLinked && !/^[!-]|[\s\u0000-\u001f\u007f*?\\/@]/u.test(host.configTarget))
@@ -185,6 +208,10 @@ function quotePowerShell(value: string): string {
 export function sshCommand(host: Host, commonKeyPath?: string | null, configFile?: string | null): string {
   const args = ['ssh', '-tt', '-o', 'StrictHostKeyChecking=ask', '-o', 'ConnectTimeout=20',
     '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3'];
+  if (sshRoute(host) === 'direct') {
+    // An existing external master may have connected through a proxy.
+    args.push('-o', 'ProxyCommand=none', '-o', 'ProxyJump=none', '-o', 'ControlPath=none');
+  }
   const auth = host.auth ?? 'default';
   if (auth === 'default' && configFile) args.push('-F',quotePowerShell(configFile));
   if (auth === 'default' && host.sshAlias) {

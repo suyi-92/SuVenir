@@ -108,7 +108,7 @@ import {
 } from "./workspace";
 import { newSharedConnectionGeneration, getSshEnvironment, configEnvironment, configTargets, resolveSshConfig, type ConfigSnapshot, isDesktop, isSessionActive, type SshEnvironment, type SshStatus } from "./ssh";
 import { pendingHostKey, readPendingHost, stagePendingHost, finishPendingHost, type PendingConfigHost } from "./host-config-pending";
-import { hostDisambiguators, hostGroupMatches, hostGroupPath, hostStorageKey, mergeConfigHosts, sshCommand, ungroupedHostGroup, type Host, type SshConfigHost } from "./hosts";
+import { hostDisambiguators, hostGroupMatches, hostGroupPath, hostStorageKey, mergeConfigHosts, sshCommand, sshRoute, sshRoutePreference, ungroupedHostGroup, type Host, type SshConfigHost, type SshRoute } from "./hosts";
 import {
   commitHost, removeHost,
   parseHostStorage,
@@ -138,7 +138,7 @@ interface HostDraft {
   note: string;
   auth: "default" | "common" | "dedicated";
   keyPath: string;
-  useLocalProxy?: boolean;
+  route: SshRoute;
   sshAlias?: string;
 }
 
@@ -160,7 +160,15 @@ const blankHost: HostDraft = {
   note: "",
   auth: "default",
   keyPath: "",
+  route: "config",
 };
+
+function draftForHost(host: Host, keyPath: string): HostDraft {
+  const { sshRoute: _sshRoute, useLocalProxy: _useLocalProxy, ...fields } = host;
+  return { ...fields, tagsInput: host.tags?.join("，") ?? "", port: String(host.port),
+    auth: host.auth ?? "default", keyPath, route: sshRoute(host) };
+}
+
 const commonKeyStorageKey = "suterm.ssh.common-key.v1";
 const workspaceCapacityMessage = "布局已达到工作区存档的容量上限，请关闭部分标签或减少分屏后重试。";
 const statusLabels: Record<SshStatus, string> = {
@@ -1603,7 +1611,7 @@ function Workbench() {
     setConfigBase({revision: sshEnvironment?.configRevision, host: source});
     setWriteConfig(config);
     setIdentityIndex(keys.length ? 0 : null);
-    setDraft(latest ? {...latest, tagsInput: latest.tags?.join("，") ?? "", port:String(latest.port), auth:latest.auth ?? "default", keyPath:config ? keys[0] ?? "" : latest.keyPath ?? ""}
+    setDraft(latest ? draftForHost(latest, config ? keys[0] ?? "" : latest.keyPath ?? "")
       : config ? { ...blankHost, user: "", port: "" } : { ...blankHost });
     setCreatingOverride(false); setOverrideDiff(null);
     pendingOwner.current="";
@@ -1637,7 +1645,7 @@ function Workbench() {
     setKeepOriginalConfig(preserve);
     setWriteConfig(!preserve);
     setDraft({ ...blankHost, ...target, id: original.id, name: original.name, sshAlias: preserve ? undefined : alias,
-      port: String(target.port), useLocalProxy: original.useLocalProxy });
+      port: String(target.port), route: sshRoute(original) });
   }
 
   async function restorePendingHost(pending:PendingConfigHost) {
@@ -1655,7 +1663,7 @@ function Workbench() {
       setSshEnvironment(current => current && configEnvironment(current,config));
       draftSource.current={base:pending.base,sourceRaw:pending.hadStorage ? "present" : null};
       pendingOwner.current=pending.id;
-      setDraft({...host,tagsInput:host.tags?.join("，") ?? "",port:String(host.port),auth:host.auth ?? "default",keyPath:host.keyPath ?? ""});
+      setDraft(draftForHost(host, host.keyPath ?? ""));
       setWriteConfig(true); setWrittenHost(host);setRemovingHost(pending.remove);setFileRemoved(pending.remove);
       setCreatingOverride(false);setOverrideDiff(null);setConfigBase({revision:config.revision,host:config.hosts.find(h=>h.alias===host.sshAlias)});
       setFormError("已核对磁盘候选。本次重试仅补全本机备注和关联。");setSaveConflict(false);setHostDialog(true);
@@ -1716,7 +1724,7 @@ function Workbench() {
     let host: Host = writtenHost ?? {
       id: draft.id || crypto.randomUUID(), name: draft.name.trim() || alias, address: originalConfigTarget ?? address, port, user: draft.user.trim(),
       group, ...(tags.length ? { tags } : {}), note:draft.note.trim(), auth:writeConfig ? "default" : draft.auth,
-      useLocalProxy: draft.useLocalProxy,
+      ...(draft.route === "config" ? { useLocalProxy: false } : sshRoutePreference(draft.route)),
       keyPath:!writeConfig && draft.auth === "dedicated" ? draft.keyPath.trim() : undefined,
       sshAlias:writeConfig ? alias : draft.auth === "default" ? draft.sshAlias : undefined,
       ...(writeConfig ? {configLinked:true} : {}),
@@ -1816,7 +1824,7 @@ function Workbench() {
       setCreatingOverride(false); setOverrideDiff(null);
       setConfigBase({revision:environment?.configRevision,host:source});
       setIdentityIndex(source?.localIdentities?.length ? 0 : null);
-      if (current) setDraft({...current,tagsInput:current.tags?.join("，") ?? "",port:String(current.port),auth:current.auth ?? "default",keyPath:source?.localIdentities?.[0] ?? current.keyPath ?? ""});
+      if (current) setDraft(draftForHost(current, source?.localIdentities?.[0] ?? current.keyPath ?? ""));
       setFormError(""); setSaveConflict(false);
     } catch(error) { setFormError(String(error)); }
   }
@@ -1919,7 +1927,7 @@ function Workbench() {
     if (!active) return;
     try {
       await navigator.clipboard.writeText(sshCommand(active.host, active.commonKeyPath,sshEnvironment?.explicitConfigPath));
-      toast(active.host.useLocalProxy ? "OpenSSH 命令已复制。本地代理设置仅在 SuTerm 生效。" : "SSH 命令已复制", { tone: "positive" });
+      toast(sshRoute(active.host) === "local" ? "OpenSSH 命令已复制。本地代理设置仅在 SuTerm 生效。" : "SSH 命令已复制", { tone: "positive" });
     } catch {
       toast("复制未完成，可从连接信息中选中并复制 SSH 命令。");
     }
@@ -2124,7 +2132,7 @@ function Workbench() {
         downloadText(text, `suterm-${new Date().toISOString().slice(0, 10)}.txt`, "text/plain");
       } catch (error) { toast(error instanceof Error ? error.message : String(error)); }
     } },
-    { id: "copy-command", label: active.host.useLocalProxy ? "复制 OpenSSH 命令" : "复制 SSH 命令", disabled: active.source === "local-powershell", onSelect: copyConnection },
+    { id: "copy-command", label: sshRoute(active.host) === "local" ? "复制 OpenSSH 命令" : "复制 SSH 命令", disabled: active.source === "local-powershell", onSelect: copyConnection },
     { id: "shared-recovery", label: "连接状态与恢复", disabled: active.source === "local-powershell", onSelect: () => openReconnectSettings("all", `terminal:${active.id}`) },
     { id: "replace", label: "更换主机", disabled: active.source !== "saved-ssh" || active.attempt >= 0, onSelect: () => {
       if (active) { setReplacementId(active.id); setReplacementHostId(""); }
@@ -2608,7 +2616,7 @@ function Workbench() {
       <SshConfigPreview origin={configPreviewOrigin} open={configPreviewOpen} onOpenChange={open => { setConfigPreviewOpen(open); if (!open && configPreviewFromDraft) setHostDialog(true); }} host={configPreviewFromDraft ? {
         ...draft, id: draft.id || "draft-preview", port: inheritPort ? 22 : Number(draft.port), name: draft.name || draft.sshAlias || draft.address,
         sshAlias: newConfigHost ? (draft.sshAlias || draft.name).trim() || undefined : draft.sshAlias,
-        useLocalProxy: !newConfigHost && draft.useLocalProxy,
+        ...sshRoutePreference(newConfigHost ? "config" : draft.route),
       } : configPreviewHost} commonKeyPath={(() => { try { return localStorage.getItem(commonKeyStorageKey)?.trim() || null; } catch { return null; } })()}
         existingConfigOnly={configPreviewFromDraft && newConfigHost}
         hosts={configPreviewFromDraft ? undefined : hosts} onSelectHost={id => setConfigPreviewHost(hosts.find(host => host.id === id) ?? null)} />
@@ -2743,12 +2751,12 @@ function Workbench() {
               <p>普通新终端按共享连接的实际快照打开。“新建物理 SSH 连接”重新解析配置并认证。</p>
             </section>}
             <div className="connection-command">
-              <span>{detailsSession.host.useLocalProxy ? "OpenSSH 命令 · PowerShell" : "SSH 命令 · PowerShell"}</span>
+              <span>{sshRoute(detailsSession.host) === "local" ? "OpenSSH 命令 · PowerShell" : "SSH 命令 · PowerShell"}</span>
               <code>{sshCommand(detailsSession.host, detailsSession.commonKeyPath,sshEnvironment?.explicitConfigPath)}</code>
-              {detailsSession.host.useLocalProxy && <p className="ssh-hint">本地代理设置仅在 SuTerm 生效。</p>}
+              {sshRoute(detailsSession.host) === "local" && <p className="ssh-hint">本地代理设置仅在 SuTerm 生效。</p>}
             </div>
             <div className="connection-buttons">
-              <NativeClipboardCopy label={detailsSession.host.useLocalProxy ? "复制 OpenSSH 命令" : "复制 SSH 命令"}
+              <NativeClipboardCopy label={sshRoute(detailsSession.host) === "local" ? "复制 OpenSSH 命令" : "复制 SSH 命令"}
                 text={sshCommand(detailsSession.host, detailsSession.commonKeyPath,sshEnvironment?.explicitConfigPath)} />
               <Button
                 icon="sliders"
@@ -2809,7 +2817,7 @@ function Workbench() {
               <TextField label="主机地址" placeholder="IP 地址或主机名" value={draft.address} disabled={configLocked || !!savingTemporary || !!originalConfigTarget}
                 maxLength={253} onChange={event => setDraft({...draft,address:event.target.value})} />
               <TextField label="端口" inputMode="numeric" value={draft.port} disabled={configLocked || !!savingTemporary} maxLength={5}
-                required={!newConfigHost} placeholder={newConfigHost ? "沿用 SSH 配置" : undefined}
+                required={!newConfigHost} placeholder={newConfigHost ? "沿用配置" : undefined}
                 onChange={event => setDraft({...draft,port:event.target.value})} />
             </div>
             <div className="host-editor-pair">
@@ -2848,10 +2856,10 @@ function Workbench() {
                 onChange={event => setDraft({...draft,tagsInput:event.target.value})} />
             </div>
             <div className="host-editor-proxy">
-              <SelectField label="SSH 路由" value={draft.useLocalProxy ? "local" : "config"} disabled={hostFieldsDisabled}
-                options={[{ value: "config", label: "沿用 SSH 配置" }, { value: "local", label: "强制使用本地 7890" }]}
-                onValueChange={value => setDraft(current => ({ ...current, useLocalProxy: value === "local" }))} />
-              <p className="ssh-hint">本地 SOCKS5 将覆盖 SSH 配置中的代理和跳板。</p>
+              <SelectField label="SSH 路由" value={draft.route} disabled={hostFieldsDisabled}
+                options={[{ value: "config", label: "沿用 SSH 配置" }, { value: "direct", label: "直连" }, { value: "local", label: "强制使用本地 7890" }]}
+                onValueChange={route => setDraft(current => ({ ...current, route: route as SshRoute }))} />
+              <p className="ssh-hint">直连和本地 SOCKS5 将覆盖 SSH 配置中的代理和跳板。</p>
             </div>
           </fieldset>}
           {configLocked && <p className="ssh-hint">{sourceHost?.editReason || "此配置由共享规则决定，请在来源文件中修改。"}</p>}

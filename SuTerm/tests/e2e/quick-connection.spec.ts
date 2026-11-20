@@ -50,6 +50,12 @@ test("host search reveals collapsed descendants and direct edit keeps the curren
   await expect(panel.getByRole("button", { name: "未分组", exact: true })).toBeVisible();
   await expect(page.getByRole("region", { name: "可连接主机" })).toBeVisible();
   await expect(child).toHaveAttribute("aria-expanded", "true");
+  await group.hover();
+  await expect(group).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(group.locator("small")).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await page.emulateMedia({ forcedColors: "active" });
+  await expect(group.locator("small")).toHaveCSS("outline-style", "solid");
+  await page.emulateMedia({ forcedColors: "none" });
 
   await group.press("Enter");
   await expect(group).toHaveAttribute("aria-expanded", "false");
@@ -92,7 +98,18 @@ test("host discovery distinguishes scanning from an empty result", async ({ page
   await expect(panel.getByText("添加第一台主机", { exact: true })).toHaveCount(0);
   await page.evaluate(() => (window as any).__releaseScan());
   await expect(panel.getByText("添加第一台主机", { exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 920, height: 620 });
   await page.getByRole("button", { name: "新建连接", exact: true }).click();
   const form = page.getByRole("dialog", { name: "新建连接", exact: true });
   await expect(form.getByRole("combobox", { name: "分组", exact: true })).toHaveValue("未分组");
+  const port = form.getByRole("textbox", { name: "端口", exact: true });
+  await expect(port).toHaveAttribute("placeholder", "沿用配置");
+  expect(await port.evaluate((input: HTMLInputElement) => {
+    const style = getComputedStyle(input);
+    const measure = document.createElement("canvas").getContext("2d")!;
+    const placeholder = getComputedStyle(input, "::placeholder");
+    measure.font = `${placeholder.fontWeight} ${placeholder.fontSize} ${placeholder.fontFamily}`;
+    return input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+      - measure.measureText(input.placeholder).width;
+  })).toBeGreaterThanOrEqual(0);
 });

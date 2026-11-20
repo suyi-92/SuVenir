@@ -1,4 +1,4 @@
-import { hostStorageKey, isHost, type Host } from "./hosts.ts";
+import { hostStorageKey, isHost, sshRoute, type Host } from "./hosts.ts";
 
 export interface HostStorageSnapshot {
   status: "missing" | "ready" | "invalid" | "unavailable";
@@ -75,7 +75,7 @@ function sameHost(left: Host, right: Host): boolean {
     && leftTags.length === rightTags.length && leftTags.every((tag, index) => tag === rightTags[index])
     && (left.auth ?? "default") === (right.auth ?? "default")
     && (left.keyPath ?? "") === (right.keyPath ?? "")
-    && Boolean(left.useLocalProxy) === Boolean(right.useLocalProxy)
+    && sshRoute(left) === sshRoute(right)
     && Boolean(left.removed) === Boolean(right.removed)
     && Boolean(left.configLinked) === Boolean(right.configLinked)
     && left.configTarget === right.configTarget && left.useConfigPort === right.useConfigPort && left.useConfigUser === right.useConfigUser

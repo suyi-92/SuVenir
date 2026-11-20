@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { isHost, mergeConfigHosts, sshCommand, type Host, type SshConfigHost } from "../src/hosts.ts";
+import { isHost, mergeConfigHosts, sshCommand, sshRoute, type Host, type SshConfigHost } from "../src/hosts.ts";
 
 const host: Host = {
   id: "host-a", name: "Host A", address: "192.0.2.10", port: 2202,
@@ -14,10 +14,15 @@ test("legacy hosts and each supported authentication mode remain valid", () => {
   assert.equal(isHost({ ...host, auth: "dedicated", keyPath: "C:\\Keys\\my private key" }), true);
 });
 
-test("the local proxy preference is an optional boolean", () => {
+test("route preferences retain legacy booleans and accept the explicit direct choice", () => {
   assert.equal(isHost({ ...host, useLocalProxy: true }), true);
   assert.equal(isHost({ ...host, useLocalProxy: false }), true);
   for (const useLocalProxy of ["true", 1, null, {}]) assert.equal(isHost({ ...host, useLocalProxy }), false);
+  assert.equal(isHost({ ...host, sshRoute: "direct" }), true);
+  for (const invalid of ["local", "config", true, null]) assert.equal(isHost({ ...host, sshRoute: invalid }), false);
+  assert.equal(sshRoute({ ...host, useLocalProxy: false }), "config");
+  assert.equal(sshRoute({ ...host, useLocalProxy: true }), "local");
+  assert.equal(sshRoute({ ...host, useLocalProxy: true, sshRoute: "direct" }), "direct");
 });
 
 test("invalid authentication fields cannot enter the host archive", () => {
@@ -79,6 +84,10 @@ test("config aliases are validated and default commands defer connection paramet
   assert.doesNotMatch(command, / -p | -l |192\.0\.2\.10/u);
   assert.equal(isHost({ ...host, sshAlias: "mesh-dev", user: "Windows User" }), true);
   assert.equal(sshCommand({ ...host, sshAlias: "mesh-dev", user: "Windows User" }), command);
+  const direct = sshCommand({ ...host, sshAlias: "mesh-dev", sshRoute: "direct" }, null, "C:\\SSH config");
+  assert.match(direct, /-o ProxyCommand=none -o ProxyJump=none -o ControlPath=none -F 'C:\\SSH config' -- 'mesh-dev'$/u);
+  assert.doesNotMatch(direct, / -p | -l | -F none/u);
+  assert.doesNotMatch(command, /ProxyCommand|ProxyJump|ControlPath/u);
   const dedicated = sshCommand({ ...host, sshAlias: "mesh-dev", auth: "dedicated", keyPath: "C:\\Keys\\one" });
   assert.match(dedicated, /-p 2202 -l 'alice' -- '192\.0\.2\.10'$/u);
 });

@@ -1,4 +1,4 @@
-import type { Host } from "./hosts";
+import { sshRouteKey, type Host } from "./hosts.ts";
 import type { LinuxListener, ListenerDiscoveryTarget } from "./linux-listeners";
 import type { ToolJobManager, ToolSnapshot } from "./tool-runtime";
 import { forwardRoute, isForwardRule, type ForwardRule, type ForwardSpec } from "./port-forward-rules.ts";
@@ -35,7 +35,7 @@ export function discoveredForwardAddress(attempt?: ForwardAttempt): string | und
   return `${ready.listenHost}:${ready.listenPort}`;
 }
 function hostIdentity(host: Host): string {
-  return JSON.stringify([host.id, host.address, host.port, host.user, host.auth, host.keyPath, host.sshAlias, !!host.useLocalProxy]);
+  return JSON.stringify([host.id, host.address, host.port, host.user, host.auth, host.keyPath, host.sshAlias, sshRouteKey(host)]);
 }
 
 /** The application owns one manager. Views never own timers or connection intent. */

@@ -1,4 +1,4 @@
-import type { Host } from "./hosts";
+import { sshRouteKey, type Host } from "./hosts.ts";
 import type { ToolEvent, ToolJobManager } from "./tool-runtime";
 
 const outputLimit = 48 * 1024;
@@ -30,7 +30,7 @@ export function listenerDiscoveryTarget(host: Host, commonKeyPath: string | null
   const revision = auth === "default" ? host.targetRevision ?? configRevision : undefined;
   const key = auth === "common" ? commonKeyPath : null;
   const fingerprint = JSON.stringify([host.id, host.address, host.port, host.user, host.sshAlias,
-    host.configTarget, !!host.useConfigPort, !!host.useConfigUser, auth, host.keyPath, !!host.useLocalProxy, key, revision]);
+    host.configTarget, !!host.useConfigPort, !!host.useConfigUser, auth, host.keyPath, sshRouteKey(host), key, revision]);
   return { host: { ...host }, commonKeyPath: key, configRevision: revision, fingerprint };
 }
 

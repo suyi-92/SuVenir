@@ -1,5 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import type { Host } from "./hosts";
+import { sshRouteKey, type Host } from "./hosts.ts";
 import type { SessionManager, SessionSnapshot } from "./session-runtime";
 import type { ToolEvent, ToolJobManager, ToolSnapshot } from "./tool-runtime";
 import type { LinuxMonitorManager } from "./linux-monitor-runtime";
@@ -85,7 +85,7 @@ class VerificationCancelled extends Error {}
 const activeJob = (job: ToolSnapshot | null | undefined) => !!job && job.status !== "finished";
 const terminalLive = (session: SessionSnapshot) => ["connecting", "running", "connected"].includes(session.status);
 function connectionIdentity(host: Host, context: Context): string {
-  return JSON.stringify([host.id, host.address, host.useConfigPort ? "config" : host.port, host.useConfigUser ? null : host.user, host.auth ?? "default", host.keyPath ?? "", host.sshAlias ?? "", !!host.useLocalProxy,
+  return JSON.stringify([host.id, host.address, host.useConfigPort ? "config" : host.port, host.useConfigUser ? null : host.user, host.auth ?? "default", host.keyPath ?? "", host.sshAlias ?? "", sshRouteKey(host),
     host.auth === "common" ? context.commonKeyPath : null, (host.auth ?? "default") === "default" ? host.targetRevision ?? context.configRevision : ""]);
 }
 function sideEffects(config?: Record<string, string[]>): boolean {

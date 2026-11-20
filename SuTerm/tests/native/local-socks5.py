@@ -1,4 +1,4 @@
-"""Run the shared SSH/SFTP SOCKS5 fixture with ephemeral loopback listeners."""
+"""Run shared SSH/SFTP direct and SOCKS5 routes with ephemeral loopback listeners."""
 
 import concurrent.futures
 import json
@@ -132,7 +132,11 @@ def main():
         known_hosts = RUN / "known-hosts"
         plan = RUN / "plan.json"
         config.write_text(
-            f"Host proxy-fixture\n HostName {target[0]}\n Port {target[1]}\n User proxy-fixture\n",
+            "Host proxy-fixture\n ProxyCommand suterm-missing-fixture-proxy %h %p\n"
+            "Host jump-fixture\n ProxyJump fixture-bastion\n"
+            f"Host proxy-fixture jump-fixture\n HostName {target[0]}\n Port {target[1]}\n"
+            " User proxy-fixture\n IdentityFile none\n"
+            "Host fixture-bastion\n HostName 127.0.0.1\n Port 1\n",
             encoding="utf-8",
         )
         known_hosts.write_text(
@@ -142,8 +146,8 @@ def main():
         plan.write_text(
             json.dumps({
                 "host": {
-                    "id": "proxy-fixture", "sshAlias": "proxy-fixture", "address": target[0],
-                    "port": target[1], "user": "proxy-fixture", "useLocalProxy": True,
+                    "id": "proxy-fixture", "sshAlias": "proxy-fixture", "address": "127.0.0.2",
+                    "port": 1, "user": "not-the-config-user", "useLocalProxy": True,
                 },
                 "config": str(config),
                 "knownHosts": str(known_hosts),
@@ -162,15 +166,18 @@ def main():
                     pass
             raise RuntimeError("expected fixture connection never arrived")
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
-            ssh_work = [executor.submit(lambda: serve_ssh(accept(ssh), key, stop)) for _ in range(2)]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:
+            ssh_work = [executor.submit(lambda: serve_ssh(accept(ssh), key, stop)) for _ in range(3)]
             proxy_work = executor.submit(lambda: serve_proxy(accept(proxy), target))
             try:
                 subprocess.run(
                     ["cargo", "test", "--manifest-path", "src-tauri/Cargo.toml", "--lib",
-                     "shared_local_socks5_routes_terminal_and_sftp", "--", "--ignored", "--nocapture"],
+                     "shared_ssh_routes_keep_alias_resolution_and_isolate_transports", "--", "--ignored", "--nocapture"],
                     cwd=ROOT, timeout=210, check=True,
-                    env=os.environ | {"SUTERM_LOCAL_PROXY_FIXTURE": str(plan), "SUTERM_NATIVE_HELPER": str(helper)},
+                    env=os.environ | {
+                        "SUTERM_LOCAL_PROXY_FIXTURE": str(plan), "SUTERM_NATIVE_HELPER": str(helper),
+                        "SUTERM_SSH_CONFIG": str(config),
+                    },
                 )
                 proxy_work.result(timeout=5)
                 for work in ssh_work:

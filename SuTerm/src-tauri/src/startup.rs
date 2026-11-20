@@ -106,13 +106,20 @@ pub fn workbench_caption(window: tauri::WebviewWindow, background: Option<u32>, 
         extern "system" {
             fn DwmSetWindowAttribute(hwnd: isize, attribute: u32, value: *const u32, size: u32) -> i32;
         }
-        let hwnd = window.hwnd().map_err(|error| error.to_string())?.0 as isize;
+        let hwnd = window.hwnd().map_err(|error| error.to_string())?;
+        // The integrated frame has no native title text. The system palette keeps
+        // DWM's caption glyphs legible in the extended frame, including when inactive.
+        let foreground = if window.label() == "main" && crate::workbench_titlebar::is_installed(hwnd) {
+            None
+        } else {
+            foreground
+        };
         const CAPTION_COLOR: u32 = 35;
         const TEXT_COLOR: u32 = 36;
         for (attribute, rgb) in [(CAPTION_COLOR, background), (TEXT_COLOR, foreground)] {
             // Windows COLORREF is 0x00BBGGRR. The default restores system contrast colors.
             let value = rgb.map_or(u32::MAX, |color| color.swap_bytes() >> 8);
-            let result = unsafe { DwmSetWindowAttribute(hwnd, attribute, &value, 4) };
+            let result = unsafe { DwmSetWindowAttribute(hwnd.0 as isize, attribute, &value, 4) };
             // Earlier Windows builds support the native light/dark theme only.
             if result < 0 && result != 0x80070057u32 as i32 {
                 return Err(format!("设置标题栏颜色失败 ({result:#x})"));

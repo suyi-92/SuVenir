@@ -93,7 +93,7 @@ export function SshConfigPreview({ origin, open, onOpenChange, host, commonKeyPa
     {result && <section aria-label="OpenSSH 有效配置结果">
       <p>输入 {result.input} · {result.clientVersion} · {new Date(result.resolvedAt).toLocaleString()}</p>
       <p>来源为本次受管客户端的有效配置报告。IdentityFile 等可重复字段逐项列出。</p>
-      {host && <SshConnectionRoute host={host} effective={result.values} proxyOverride={result.overrides?.proxycommand} />}
+      {host && <SshConnectionRoute host={host} effective={result.values} overrides={result.overrides} />}
       {result.overrides && <Notice tone="info">{result.overrideReason}。{Object.entries(result.overrides).map(([key, value]) => `${key}=${value}`).join("，")}</Notice>}
       {result.warnings.map(warning => <Notice key={warning} tone="warning">{warning}</Notice>)}
       {result.sources.length > 0 && <details><summary>配置来源与内容版本</summary><ul>{result.sources.map(source => <li key={`${source.path}:${source.sha256}`}>{source.path}<br /><code>{source.sha256}</code></li>)}</ul></details>}
@@ -102,16 +102,17 @@ export function SshConfigPreview({ origin, open, onOpenChange, host, commonKeyPa
   </Dialog>;
 }
 
-function SshConnectionRoute({ host, effective, proxyOverride }: {
+function SshConnectionRoute({ host, effective, overrides }: {
   host: Host;
   effective: Record<string, string[]>;
-  proxyOverride?: string;
+  overrides?: Record<string, string>;
 }) {
-  const value = (key: string) => effective[key]?.find(item => item.trim() && item.trim().toLowerCase() !== "none")?.trim();
-  const proxyCommand = proxyOverride || value("proxycommand");
+  const value = (key: string) => (overrides?.[key] === undefined ? effective[key] : [overrides[key]])
+    ?.find(item => item.trim() && item.trim().toLowerCase() !== "none")?.trim();
+  const proxyCommand = value("proxycommand");
   const jumps = proxyCommand ? [] : (value("proxyjump") ?? "").split(",").map(part => part.trim()).filter(Boolean);
   const endpoint = terminalEndpoint(host, effective).label;
-  const hops = ["本机", ...jumps, ...(proxyCommand ? [proxyOverride || "ProxyCommand"] : []), endpoint];
+  const hops = ["本机", ...jumps, ...(proxyCommand ? [overrides?.proxycommand ?? "ProxyCommand"] : []), endpoint];
   return <section className="ssh-connection-route" aria-label="SSH 连接路径">
     <h3>SSH 连接路径</h3>
     <ol>{hops.map((hop, index) => <li key={`${index}:${hop}`}><code>{hop}</code></li>)}</ol>

@@ -8,8 +8,9 @@ use windows::Win32::{
             DWMWA_CAPTION_BUTTON_BOUNDS,
         },
         Gdi::{
-            ClientToScreen, CreatePolygonRgn, DeleteObject, GetMonitorInfoW, MonitorFromRect,
-            ScreenToClient, SetWindowRgn, MONITORINFO, MONITOR_DEFAULTTONEAREST, WINDING,
+            ClientToScreen, CreatePolygonRgn, DeleteObject, FillRect, GetMonitorInfoW,
+            GetStockObject, MonitorFromRect, ScreenToClient, SetWindowRgn, BLACK_BRUSH, HBRUSH,
+            HDC, MONITORINFO, MONITOR_DEFAULTTONEAREST, WINDING,
         },
     },
     UI::{
@@ -21,7 +22,7 @@ use windows::Win32::{
             SetWindowPos, HTCLIENT, HTTOP, NCCALCSIZE_PARAMS, SM_CXFRAME, SM_CXPADDEDBORDER,
             SM_CXSIZE, SM_CYCAPTION, SM_CYFRAME, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
             SWP_NOSIZE, SWP_NOZORDER, WM_ACTIVATE, WM_DPICHANGED, WM_DWMCOMPOSITIONCHANGED,
-            WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_SIZE,
+            WM_ERASEBKGND, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_SIZE,
         },
     },
 };
@@ -134,6 +135,9 @@ unsafe extern "system" fn window_proc(
         }
 
         let result = DefSubclassProc(hwnd, message, wparam, lparam);
+        if message == WM_ERASEBKGND {
+            clear_caption_backing(hwnd, HDC(wparam.0 as *mut _));
+        }
         if matches!(
             message,
             WM_ACTIVATE | WM_DPICHANGED | WM_DWMCOMPOSITIONCHANGED
@@ -145,6 +149,35 @@ unsafe extern "system" fn window_proc(
         }
         result
     }
+}
+
+fn clear_caption_backing(hwnd: HWND, dc: HDC) {
+    let mut client = RECT::default();
+    if unsafe { GetClientRect(hwnd, &mut client) }.is_err() {
+        return;
+    }
+    let [height, reserve] = caption_size(hwnd);
+    let top = top_resize_band(hwnd);
+    let left = (client.right - reserve).max(0);
+    let height = height.min(client.bottom);
+    // DWM adds the GDI backing to its extended-frame colors. Clear the regions exposed
+    // by the webview so DWM can paint the configured palette and the native buttons.
+    let brush = HBRUSH(unsafe { GetStockObject(BLACK_BRUSH) }.0);
+    let clear = |left, top, right, bottom| {
+        if left < right && top < bottom {
+            let rect = RECT {
+                left,
+                top,
+                right,
+                bottom,
+            };
+            unsafe {
+                FillRect(dc, &rect, brush);
+            }
+        }
+    };
+    clear(0, 0, client.right, top);
+    clear(left, top, client.right, height);
 }
 
 pub fn install(window: &tauri::WebviewWindow) -> tauri::Result<()> {
@@ -211,12 +244,16 @@ fn refresh_frame(hwnd: HWND) -> windows::core::Result<()> {
     }
 }
 
+pub fn is_installed(hwnd: HWND) -> bool {
+    unsafe { GetWindowSubclass(hwnd, Some(window_proc), SUBCLASS_ID, None).as_bool() }
+}
+
 pub fn caption_bounds(window: &tauri::WebviewWindow) -> Option<[i32; 3]> {
     let hwnd = window.hwnd().ok()?;
+    if !is_installed(hwnd) {
+        return None;
+    }
     unsafe {
-        if !GetWindowSubclass(hwnd, Some(window_proc), SUBCLASS_ID, None).as_bool() {
-            return None;
-        }
         let [height, reserve] = caption_size(hwnd);
         let mut outer = RECT::default();
         let top = if IsZoomed(hwnd).as_bool() && GetWindowRect(hwnd, &mut outer).is_ok() {

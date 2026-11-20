@@ -306,7 +306,7 @@ time.sleep(1)
 
 #[test]
 #[ignore = "Requires a loopback SSH/SOCKS5 fixture and SUTERM_NATIVE_HELPER"]
-fn shared_local_socks5_routes_terminal_and_sftp() {
+fn shared_ssh_routes_keep_alias_resolution_and_isolate_transports() {
     let plan = std::env::var_os("SUTERM_LOCAL_PROXY_FIXTURE").expect("SUTERM_LOCAL_PROXY_FIXTURE");
     let plan: serde_json::Value = serde_json::from_slice(&std::fs::read(plan).unwrap()).unwrap();
     let mut host: SshHost = serde_json::from_value(plan["host"].clone()).unwrap();
@@ -332,12 +332,17 @@ fn shared_local_socks5_routes_terminal_and_sftp() {
     assert_eq!(&reply[4..], &[2, 0, 0, 0, 3]);
 
     host.use_local_proxy = false;
-    let direct = open(&host, None, None, Some(&files), "direct-terminal", 1, "", 1, (80 << 16) | 24, cancelled).unwrap();
-    event(&direct.channel, 102);
-    assert_ne!(direct.channel.pid(), terminal.channel.pid());
-    assert_ne!(direct.channel.security_context(), context);
-    let denied = open_checked(&host, None, None, Some(&files), "wrong-route-sftp", None, 3, "sftp", 3, 0, Some(&context), cancelled);
-    assert!(matches!(denied, Err(ref error) if error.starts_with("[SUTERM_SECURITY_CONTEXT_CHANGED]")));
+    host.ssh_route = Some(ssh::SshRoute::Direct);
+    for alias in ["proxy-fixture", "jump-fixture"] {
+        host.ssh_alias = Some(alias.into());
+        let direct = open(&host, None, None, Some(&files), "direct-terminal", 1, "", 1, (80 << 16) | 24, cancelled).unwrap();
+        event(&direct.channel, 102);
+        assert_eq!(read_bytes(direct.output.as_ref().unwrap(), 14, &direct.channel), b"proxy-terminal");
+        assert_ne!(direct.channel.pid(), terminal.channel.pid());
+        assert_ne!(direct.channel.security_context(), context);
+        let denied = open_checked(&host, None, None, Some(&files), "wrong-route-sftp", None, 3, "sftp", 3, 0, Some(&context), cancelled);
+        assert!(matches!(denied, Err(ref error) if error.starts_with("[SUTERM_SECURITY_CONTEXT_CHANGED]")));
+    }
 }
 
 #[test]

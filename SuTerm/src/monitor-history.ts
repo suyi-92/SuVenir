@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Host } from "./hosts";
+import { sshRoute, type Host } from "./hosts.ts";
 
 export interface MonitorHistoryRecord {
   identity: string;
@@ -44,9 +44,10 @@ export interface MonitorHistoryTarget {
   lastTime: number;
 }
 export function monitorIdentity(host: Host, commonKeyPath: string | null, configGeneration = ""): string {
+  const route = sshRoute(host);
   return JSON.stringify([host.id, host.address, host.port, host.user, host.auth ?? "default",
     host.keyPath ?? "", host.sshAlias ?? "", host.auth === "common" ? commonKeyPath : null,
-    (host.auth ?? "default") === "default" ? configGeneration : "", ...(host.useLocalProxy ? ["socks5:127.0.0.1:7890"] : [])]);
+    (host.auth ?? "default") === "default" ? configGeneration : "", ...(route === "config" ? [] : [route === "local" ? "socks5:127.0.0.1:7890" : route])]);
 }
 export async function queryMonitorHistory(query: {
   identity?: string; targetKey?: string; from: number; to: number; stepMs: number; maxPoints?: number;

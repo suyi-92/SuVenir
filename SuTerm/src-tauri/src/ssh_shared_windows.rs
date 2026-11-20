@@ -130,6 +130,7 @@ struct Transport {
     effective_config: Mutex<std::collections::BTreeMap<String, Vec<String>>>,
     proxy_configs: Mutex<Vec<String>>,
     local_proxy: Option<crate::ssh_local_proxy::ProxyCommand>,
+    direct_route: bool,
     _directory: tempfile::TempDir,
 }
 
@@ -219,7 +220,9 @@ impl Transport {
         values.sort();
         let mut hash = Sha256::new();
         hash.update(b"broker-v3\0");
-        if self.local_proxy.is_some() {
+        if self.direct_route {
+            hash.update(b"direct\0");
+        } else if self.local_proxy.is_some() {
             hash.update(format!("socks5:{}\0", crate::ssh_local_proxy::ENDPOINT));
         }
         hash.update(config);
@@ -470,7 +473,7 @@ fn acquire(host: &SshHost, common_key: Option<&str>, revision: Option<&str>, fil
 }
 
 fn spawn_transport(host: &SshHost, identity: Option<&std::path::Path>, connection_sources: &ConnectionSources, scoped_revision: Option<String>) -> Result<Arc<Transport>, String> {
-    let local_proxy = crate::ssh_local_proxy::ProxyCommand::prepare(host.use_local_proxy)?;
+    let local_proxy = crate::ssh_local_proxy::ProxyCommand::prepare(host.uses_local_proxy())?;
     let directory = tempfile::Builder::new().prefix("suterm-transport-").tempdir().map_err(|e| e.to_string())?;
     let binary = ssh::engine::prepare(directory.path())?;
     let epoch = crate::tool_jobs::process::capability().map_err(|e| e.to_string())?;
@@ -524,7 +527,7 @@ fn spawn_transport(host: &SshHost, identity: Option<&std::path::Path>, connectio
     let transport = Arc::new(Transport {
         id: epoch[..24].into(), epoch, capability, source_capability, source_state: Mutex::new(SourceState::default()), target, endpoint,
         process: Mutex::new(Some(process)), pid, controller: Mutex::new(Controller { writer: Some(controller.reader().map_err(|e| e.to_string())?), sequence: 0 }),
-        users: Mutex::new(HashMap::new()), prompt: Mutex::new(None), prompt_ready: Condvar::new(), alive: AtomicBool::new(true), closing: AtomicBool::new(false), connected: AtomicBool::new(false), authenticated: AtomicBool::new(false), suspect_since: Mutex::new(None), next_channel: AtomicU32::new(1), diagnostics: Mutex::new(Vec::new()), effective_config: Mutex::new(Default::default()), proxy_configs: Mutex::new(Vec::new()), security_sources: Mutex::new(Vec::new()), scoped_revision, local_proxy, _directory: directory,
+        users: Mutex::new(HashMap::new()), prompt: Mutex::new(None), prompt_ready: Condvar::new(), alive: AtomicBool::new(true), closing: AtomicBool::new(false), connected: AtomicBool::new(false), authenticated: AtomicBool::new(false), suspect_since: Mutex::new(None), next_channel: AtomicU32::new(1), diagnostics: Mutex::new(Vec::new()), effective_config: Mutex::new(Default::default()), proxy_configs: Mutex::new(Vec::new()), security_sources: Mutex::new(Vec::new()), scoped_revision, local_proxy, direct_route: host.direct_route(), _directory: directory,
     });
     let mut startup = TransportStartup(Some(transport.clone()));
     let reader_transport = transport.clone();

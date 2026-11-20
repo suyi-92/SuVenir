@@ -1,5 +1,5 @@
 import { appendHostBackup, readHostStorage, type HostStorageAccess } from "./host-storage.ts";
-import { isHost, type Host } from "./hosts.ts";
+import { isHost, sshRouteKey, type Host } from "./hosts.ts";
 
 export const backupFileLimit = 3 * 1024 * 1024;
 export const backupPassphraseMinimum = 12;
@@ -12,7 +12,7 @@ const iterations = 600_000;
 const encoder = new TextEncoder();
 const additionalData = encoder.encode(`${format}:v${version}:PBKDF2-SHA256-${iterations}:AES-256-GCM`);
 
-const hostFields = ["id", "name", "address", "port", "user", "group", "tags", "note", "auth", "keyPath", "useLocalProxy",
+const hostFields = ["id", "name", "address", "port", "user", "group", "tags", "note", "auth", "keyPath", "useLocalProxy", "sshRoute",
   "sshAlias", "configLinked", "configTarget", "useConfigUser", "useConfigPort"] as const satisfies readonly (keyof Host)[];
 const allowedHostFields = new Set<string>(hostFields);
 
@@ -117,7 +117,7 @@ function connectionIdentity(host: Host): string {
   if (host.sshAlias) return JSON.stringify(["alias", host.sshAlias.toLowerCase()]);
   return JSON.stringify([host.address.toLowerCase(), host.configTarget ?? null, host.useConfigPort ? null : host.port,
     host.useConfigUser ? null : host.user, host.auth ?? "default", host.auth === "dedicated" ? host.keyPath : null,
-    !!host.useLocalProxy]);
+    sshRouteKey(host)]);
 }
 
 export type HostBackupPreview = {

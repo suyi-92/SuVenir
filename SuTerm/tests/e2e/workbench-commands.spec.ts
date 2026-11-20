@@ -12,7 +12,7 @@ for (const width of [1280, 920]) test(`commands stay centered above homepage, te
   const geometry = () => workbench.evaluate(root => {
     const rect = (selector: string) => root.querySelector(selector)!.getBoundingClientRect().toJSON();
     return { body: rect(".workbench-body"), row: rect(".workbench-titlebar"),
-      launcher: rect(".workbench-command-entry > button"), label: rect(".workbench-command-entry .ui-button-label") };
+      launcher: rect(".workbench-command-entry > button"), content: rect(".workbench-command-entry .ui-button-content") };
   });
   await expect(trigger).toBeVisible();
   await expect(trigger).toHaveText("工作台命令");
@@ -22,7 +22,7 @@ for (const width of [1280, 920]) test(`commands stay centered above homepage, te
   expect(baseline.row.top).toBe(0);
   expect(baseline.launcher.top).toBeGreaterThan(0);
   expect(baseline.launcher.bottom).toBeLessThan(baseline.row.bottom);
-  expect(baseline.label.left - baseline.launcher.left).toBeLessThan(40);
+  expect(baseline.content.x + baseline.content.width / 2).toBeCloseTo(width / 2, 1);
   expect(baseline.row.bottom).toBe(baseline.body.top);
   expect(baseline.body.top).toBeLessThanOrEqual(34);
 
@@ -79,6 +79,10 @@ test("the titlebar applies desktop caption bounds and clears its drag region for
   await expect(titlebar).toHaveCSS("height", "48px");
   await expect(titlebar).toHaveAttribute("data-drag", "true");
   await expect(trigger).toHaveCSS("width", "320px");
+  const launcher = (await trigger.boundingBox())!;
+  const content = (await trigger.locator(".ui-button-content").boundingBox())!;
+  expect(launcher.x + launcher.width / 2).toBe(460);
+  expect(content.x + content.width / 2).toBeCloseTo(460, 1);
   await trigger.click();
   const palette = page.getByRole("dialog", { name: "工作台命令", exact: true });
   await expect(palette).toHaveCSS("width", "320px");

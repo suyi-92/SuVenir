@@ -37,12 +37,14 @@ function store(initial: string | null) {
 
 test("the encrypted file round-trips Unicode host settings and projects only portable fields", async () => {
   const privateRuntime = { ...first, targetRevision: "ephemeral", unknownPasswordField: "volatile" };
-  const retired = { ...second, removed: true, configLinked: true };
-  const encrypted = await encryptHostBackup([privateRuntime, retired], passphrase);
+  const { useLocalProxy: _legacy, ...directFields } = second;
+  const direct: Host = { ...directFields, sshRoute: "direct" };
+  const retired = { ...second, id: "retired", removed: true, configLinked: true };
+  const encrypted = await encryptHostBackup([privateRuntime, direct, retired], passphrase);
   for (const value of [passphrase, first.name, first.address, "server.key", "volatile", "ephemeral"]) {
     assert.equal(encrypted.includes(value), false);
   }
-  assert.deepEqual(await decryptHostBackup(encrypted, passphrase), [first]);
+  assert.deepEqual(await decryptHostBackup(encrypted, passphrase), [first, direct]);
   const repeated = JSON.parse(await encryptHostBackup([first], passphrase));
   const envelope = JSON.parse(encrypted);
   assert.deepEqual(Object.keys(envelope).sort(), ["ciphertext", "format", "iv", "salt", "version"]);

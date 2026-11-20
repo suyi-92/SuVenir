@@ -259,7 +259,7 @@ fn resolve(
     use std::thread;
     let identity = identity_path(&host, common_key_path.as_deref())?;
     let mut arguments: Vec<OsString> = vec!["-G".into(), "-tt".into()];
-    let local_proxy = crate::ssh_local_proxy::ProxyCommand::prepare(host.use_local_proxy)?;
+    let local_proxy = crate::ssh_local_proxy::ProxyCommand::prepare(host.uses_local_proxy())?;
     if let Some(proxy) = &local_proxy {
         arguments.extend(proxy.arguments());
     }
@@ -386,7 +386,10 @@ fn resolve(
         warnings.push("SuTerm 使用内部共享连接代理，本次覆盖标准 ControlMaster/ControlPath/ControlPersist。外部命令行互通留待后续。".into());
     }
     let mut overrides = BTreeMap::from([("controlmaster".into(), "no".into()), ("controlpath".into(), "none".into()), ("controlpersist".into(), "no".into())]);
-    if local_proxy.is_some() {
+    if host.direct_route() {
+        overrides.insert("proxycommand".into(), "none".into());
+        overrides.insert("proxyjump".into(), "none".into());
+    } else if local_proxy.is_some() {
         overrides.insert("proxycommand".into(), format!("SOCKS5 {}", crate::ssh_local_proxy::ENDPOINT));
         overrides.insert("proxyusefdpass".into(), "no".into());
         warnings.push("已启用本地 SOCKS5 代理，覆盖 SSH config 中的 ProxyJump 和 ProxyCommand。".into());
@@ -445,6 +448,7 @@ mod tests {
             port: 2222,
             use_config_port: None,
             use_config_user: None,
+            ssh_route: Some(super::super::SshRoute::Direct),
             use_local_proxy: false,
             user: "synthetic".into(),
             auth: Some("dedicated".into()),
@@ -461,6 +465,10 @@ mod tests {
         assert_eq!(report.values["hostname"], ["127.0.0.1"]);
         assert_eq!(report.values["port"], ["2222"]);
         assert_eq!(report.values["user"], ["synthetic"]);
+        assert!(report.arguments.iter().any(|argument| argument == "ProxyCommand=none"));
+        assert!(report.arguments.iter().any(|argument| argument == "ProxyJump=none"));
+        assert_eq!(report.overrides["proxycommand"], "none");
+        assert_eq!(report.overrides["proxyjump"], "none");
         assert!(report.client_version.ends_with("+suterm-report-v1"));
         assert!(report.sources.is_empty());
     }

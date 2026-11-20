@@ -1,4 +1,4 @@
-import type { Host } from "./hosts";
+import { sshRouteKey, type Host } from "./hosts.ts";
 import type { ToolEvent, ToolJobManager } from "./tool-runtime";
 
 export type LinuxServiceKind = "systemd" | "docker";
@@ -75,7 +75,7 @@ export function linuxServiceTarget(host: Host, commonKeyPath: string | null, con
   const key = auth === "common" ? commonKeyPath : null;
   if (auth === "common" && !key) throw new Error("请先在 SSH 设置中保存通用私钥路径。");
   const fingerprint = JSON.stringify([host.id, host.address, host.port, host.user, host.sshAlias,
-    host.configTarget, !!host.useConfigPort, !!host.useConfigUser, auth, host.keyPath, !!host.useLocalProxy, key, revision]);
+    host.configTarget, !!host.useConfigPort, !!host.useConfigUser, auth, host.keyPath, sshRouteKey(host), key, revision]);
   return { host: { ...host }, commonKeyPath: key, configRevision: revision, fingerprint };
 }
 

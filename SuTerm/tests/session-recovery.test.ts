@@ -8,6 +8,14 @@ test("recoverable records bind target/account, preserve generation and quote exa
   const record=createRecoveryRecord(host,"test",tmux);
   const proxied={...host,useLocalProxy:true};
   const proxyRecord=createRecoveryRecord(proxied,"proxied",tmux);
+  const direct={...host,sshRoute:"direct" as const};
+  const directRecord=createRecoveryRecord(direct,"direct",tmux);
+  const archive=parseRecoveryStorage(JSON.stringify({version:2,records:[directRecord]}));
+  assert.equal(archive.status,"ready");
+  assert.equal(targetMatchesRecord(archive.records[0],direct),true);
+  assert.equal(targetMatchesRecord(directRecord,host),false);
+  assert.equal(targetMatchesRecord(directRecord,proxied),false);
+  assert.equal(targetMatchesRecord(record,direct),false);
   assert.equal(targetMatchesRecord(proxyRecord,proxied),true);
   assert.equal(targetMatchesRecord(proxyRecord,host),false);
   assert.equal(targetMatchesRecord(record,host),true);
