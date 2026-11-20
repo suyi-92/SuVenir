@@ -277,14 +277,14 @@ input {
   background: var(--app-soft);
   color: var(--app-muted);
 }
-.activity-group, .workspace-preference-actions {
+.activity-group {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 3px;
 }
-.activity-tools { border-top: 1px solid var(--app-border); padding-top: 7px; }
-.workspace-preference-actions { margin-block-start: auto; }
+.activity-group-divider { inline-size: var(--ui-control); border-top: 1px solid var(--app-border); padding-top: 7px; }
+.activity-bottom { margin-block-start: auto; gap: 7px; }
 .activity-bar button { position: relative; width: 34px; height: 34px; }
 .activity-bar button[aria-pressed="true"], .activity-tools button[aria-expanded="true"] {
   color: var(--app-accent);
@@ -295,6 +295,16 @@ input {
   position: absolute;
   inset: 8px auto 8px -5px;
   border-inline-start: 2px solid currentColor;
+}
+.forget-host-form {
+  display: grid;
+  gap: 10px;
+}
+.forget-host-form ul { margin: 0; }
+.forget-host-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 @media (max-width: 1000px) {
   .workspace-topbar { gap: 5px; padding-inline: 6px; }

@@ -5,7 +5,8 @@ const hosts = ["left", "right"].map((id, index) => ({
   id, name: "dev-api", address: `192.0.2.${10 + index}`, port: 22, user: "demo", group: "开发", note: "",
 }));
 
-test("the host sidebar previews an IP and only forgets all ports after explicit confirmation", async ({ page }) => {
+test("the activity rail previews an IP and only forgets all ports after explicit confirmation", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
   await installSshMock(page);
   await page.addInitScript(hosts => localStorage.setItem("suterm.hosts.v1", JSON.stringify(hosts)), hosts);
   await page.goto("/");
@@ -36,20 +37,45 @@ test("the host sidebar previews an IP and only forgets all ports after explicit 
     };
   });
 
+  const rail = page.getByRole("navigation", { name: "活动栏", exact: true });
+  const entry = rail.getByRole("button", { name: "忘记主机", exact: true });
+  const theme = rail.getByRole("button", { name: /^切换[深浅]色模式$/u });
+  const settings = rail.getByRole("button", { name: "应用设置", exact: true });
+  const tip = page.getByRole("tooltip", { name: "忘记主机", exact: true });
   const panel = page.getByRole("complementary", { name: "连接面板", exact: true });
-  const entry = panel.getByRole("button", { name: "忘记主机", exact: true });
   const popup = page.getByRole("dialog", { name: "忘记主机", exact: true });
   const ip = popup.getByRole("textbox", { name: "主机 IP", exact: true });
   const forget = popup.getByRole("button", { name: "忘记所有端口", exact: true });
   const lookUp = popup.getByRole("button", { name: "查找指纹", exact: true });
   const writes = () => page.evaluate(() => (window as any).__forgetHost.calls.filter((call: any) => call.command === "ssh_known_hosts_forget"));
   const listArea = panel.locator(".connection-browser-results-area");
-  await expect(entry).toBeVisible();
-  await expect(panel.getByText("SSH config 主机", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "忘记主机", exact: true })).toHaveCount(1);
+  await expect(entry).toHaveAttribute("data-icon-only", "true");
+  await expect(panel.getByRole("button", { name: "忘记主机", exact: true })).toHaveCount(0);
+  const configSummary = panel.locator(":scope > .connection-config > summary");
+  await expect(configSummary).toHaveText("SSH config 主机");
+  expect((await configSummary.boundingBox())?.height).toBe(30);
+  const dividers = await rail.locator(".activity-group-divider").evaluateAll(groups => groups.map(group => {
+    const { borderTopWidth, borderTopStyle, borderTopColor } = getComputedStyle(group);
+    return { borderTopWidth, borderTopStyle, borderTopColor, width: group.getBoundingClientRect().width };
+  }));
+  expect(dividers).toHaveLength(2);
+  expect(dividers[0]).toMatchObject({ borderTopWidth: "1px", borderTopStyle: "solid", width: 36 });
+  expect(dividers[1]).toEqual(dividers[0]);
+  const [railBox, entryBox, themeBox, settingsBox] = await Promise.all([rail, entry, theme, settings].map(control => control.boundingBox()));
+  expect(railBox?.width).toBe(44);
+  expect(entryBox).toMatchObject({ x: themeBox!.x, width: themeBox!.width, height: themeBox!.height });
+  expect(themeBox!.y).toBe(entryBox!.y + entryBox!.height + 15);
+  expect(settingsBox!.y).toBe(themeBox!.y + themeBox!.height + 3);
+  expect(settingsBox!.y + settingsBox!.height).toBe(railBox!.y + railBox!.height - 5);
   const listBounds = await listArea.boundingBox();
+  await entry.hover();
+  await expect(tip).toBeVisible();
   await entry.press("Enter");
   await expect(ip).toBeFocused();
-  await expect(popup).toHaveAttribute("data-side", "top");
+  await expect(tip).toBeHidden();
+  await expect(popup).toHaveAttribute("data-side", "right");
+  await expect(popup).toHaveAttribute("data-align", "end");
   await expect(popup).toHaveAttribute("aria-modal", "false");
   expect(await listArea.boundingBox()).toEqual(listBounds);
   await expect(ip).toHaveValue("");
@@ -66,6 +92,7 @@ test("the host sidebar previews an IP and only forgets all ports after explicit 
   await expect(popup).toBeHidden();
   await expect(panel).toBeVisible();
   await expect(entry).toBeFocused();
+  await expect(tip).toBeHidden();
   await entry.press("Enter");
   await expect(ip).toHaveValue("");
   await expect(forget).toHaveCount(0);
@@ -87,9 +114,10 @@ test("the host sidebar previews an IP and only forgets all ports after explicit 
   await expect.poll(() => page.evaluate(() => Boolean((window as any).__forgetHost.finishPreview))).toBe(true);
   await setConnectionPanelOpen(page, false);
   await expect(popup).toBeHidden();
-  await setConnectionPanelOpen(page, true);
-  await expect(popup).toBeHidden();
+  await expect(panel).toBeHidden();
+  await expect(entry).toBeEnabled();
   await entry.click();
+  await expect(panel).toBeHidden();
   await expect(ip).toHaveValue("");
   await expect(ip).not.toBeEditable();
   await page.evaluate(() => {
@@ -105,7 +133,6 @@ test("the host sidebar previews an IP and only forgets all ports after explicit 
   await page.evaluate(() => { (window as any).__forgetHost.holdForget = true; });
   await forget.click();
   await expect.poll(() => page.evaluate(() => Boolean((window as any).__forgetHost.finishForget))).toBe(true);
-  const settings = page.getByRole("button", { name: "应用设置", exact: true });
   await settings.evaluate((button: HTMLButtonElement) => button.click());
   const center = page.getByRole("dialog", { name: "应用设置", exact: true });
   await expect(center).toBeVisible();
@@ -121,9 +148,11 @@ test("the host sidebar previews an IP and only forgets all ports after explicit 
   await ip.press("Escape");
   await expect(popup).toBeHidden();
   await page.evaluate(() => (window as any).__forgetHost.finishForget());
-  await setConnectionPanelOpen(page, false);
-  await setConnectionPanelOpen(page, true);
+  const forward = rail.getByRole("button", { name: "端口转发", exact: true });
+  await forward.click();
+  await expect(forward).toHaveAttribute("aria-expanded", "true");
   await entry.click();
+  await expect(forward).toHaveAttribute("aria-expanded", "true");
   await expect(popup.getByRole("status").filter({ hasText: "2001:db8::41 · 已清除 3 条主机指纹记录" })).toBeVisible();
   expect(await writes()).toEqual([
     { command: "ssh_known_hosts_forget", args: { ip: "2001:db8::41", revision: "revision-1" } },
@@ -135,6 +164,14 @@ test("the host sidebar previews an IP and only forgets all ports after explicit 
   await expect(forget).toHaveCount(0);
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem("suterm.hosts.v1")!))).toEqual(hosts);
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
+});
+
+test("the browser activity rail omits the desktop-only forget host control", async ({ page }) => {
+  await page.goto("/");
+  const rail = page.getByRole("navigation", { name: "活动栏", exact: true });
+  await expect(rail.getByRole("button", { name: "应用设置", exact: true })).toBeVisible();
+  await expect(rail.getByRole("button", { name: "忘记主机", exact: true })).toHaveCount(0);
+  await expect(rail.locator(".activity-group-divider")).toHaveCount(1);
 });
 
 test("recording settings can be saved offline, compare the read revision and keep a conflicting draft", async ({ page }) => {

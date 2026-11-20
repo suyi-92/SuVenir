@@ -10,7 +10,6 @@ import {
   SelectField,
 } from "@mono-ui/core";
 import { HostRow, type HostRowSession } from "./HostRow";
-import { ForgetHostPopover } from "./ForgetHostPopover";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { hostGroupMatches, hostGroupPath, hostRowQualifiers, type Host } from "./hosts";
 import { formatQuickTarget, resolveQuickConnection, type QuickSshTarget } from "./quick-connection";
@@ -20,7 +19,6 @@ import "./scrollbars.css";
 
 interface ConnectionPanelProps {
   open: boolean;
-  forgetHostBlocked: boolean;
   hosts: readonly Host[];
   visibleHosts: readonly Host[];
   disambiguators: ReadonlyMap<string, string>;
@@ -146,7 +144,6 @@ function HostGroupRows({ group, depth = 0, collapsed, toggle, renderHost }: {
 
 export function ConnectionPanel({
   open,
-  forgetHostBlocked,
   hosts,
   visibleHosts,
   disambiguators,
@@ -356,19 +353,16 @@ export function ConnectionPanel({
         </div>
       </div>
       {isDesktop() && (
-        <div className="connection-config-strip">
-          <details className="connection-config ui-scroll-area" aria-label="SSH config 检测">
-            <summary>SSH config 主机{sshScanning ? " · 检测中" : ""}</summary>
-            <div aria-live="polite">
-              <p>{sshScanning ? "正在读取 .ssh/config…" : sshError || sshEnvironment?.configMessage || "等待 config 检测"}</p>
-              {sshEnvironment?.configPath && <p>{sshEnvironment.configPath}</p>}
-              <Button size="sm" icon="refresh" loading={sshScanning} onClick={onScan}>
-                重新检测 config
-              </Button>
-            </div>
-          </details>
-          <ForgetHostPopover available={open && !forgetHostBlocked} />
-        </div>
+        <details className="connection-config ui-scroll-area" aria-label="SSH config 检测">
+          <summary>SSH config 主机{sshScanning ? " · 检测中" : ""}</summary>
+          <div aria-live="polite">
+            <p>{sshScanning ? "正在读取 .ssh/config…" : sshError || sshEnvironment?.configMessage || "等待 config 检测"}</p>
+            {sshEnvironment?.configPath && <p>{sshEnvironment.configPath}</p>}
+            <Button size="sm" icon="refresh" loading={sshScanning} onClick={onScan}>
+              重新检测 config
+            </Button>
+          </div>
+        </details>
       )}
       <footer className="hosts-page-footer">
         <span>

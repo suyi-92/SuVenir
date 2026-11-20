@@ -140,6 +140,11 @@ for (const theme of ["light", "dark"]) {
     await expect(shell).toHaveAttribute("inert", "");
     expect(await measureButtons()).toEqual(baseline);
 
+    const forget = shell.locator('.activity-bar button[aria-label="忘记主机"]');
+    await forget.evaluate((button: HTMLButtonElement) => { button.focus(); button.click(); });
+    await expect(forget).not.toBeFocused();
+    await expect(page.getByRole("dialog", { name: "忘记主机", exact: true })).toHaveCount(0);
+
     const files = shell.locator('button[aria-controls="sftp-panel"]');
     await files.evaluate(element => (element as HTMLElement).focus());
     await expect(files).not.toBeFocused();

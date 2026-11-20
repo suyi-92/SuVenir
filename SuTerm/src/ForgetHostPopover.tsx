@@ -1,6 +1,7 @@
-import { useLayoutEffect, useRef, useState } from "react";
-import { ActionButton, Button, Notice, Popover, TextField } from "@mono-ui/core";
+import { useLayoutEffect, useRef, useState, type ComponentProps } from "react";
+import { ActionButton, Button, IconButton, Notice, Popover, TextField } from "@mono-ui/core";
 import { invoke } from "@tauri-apps/api/core";
+import { SuTermTooltip } from "./SuTermTooltip";
 
 interface Preview {
   ip: string;
@@ -13,8 +14,20 @@ interface Result {
   errors: string[];
 }
 
-export function ForgetHostPopover({ available }: { available: boolean }) {
+const label = "忘记主机";
+
+function ForgetHostTrigger({ tipDisabled, ...props }: Omit<ComponentProps<typeof IconButton>, "icon" | "label"> & {
+  tipDisabled: boolean;
+}) {
+  return <SuTermTooltip content={label} side="right" disabled={tipDisabled}>
+    <IconButton {...props} icon="trash" label={label} size="sm" />
+  </SuTermTooltip>;
+}
+
+export function ForgetHostPopover({ blocked, workbenchInert }: { blocked: boolean; workbenchInert: boolean }) {
+  const available = !blocked && !workbenchInert;
   const [open, setOpen] = useState(false);
+  const [tipSuppressed, setTipSuppressed] = useState(false);
   const [ip, setIp] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [result, setResult] = useState<(Result & { ip: string }) | null>(null);
@@ -66,10 +79,15 @@ export function ForgetHostPopover({ available }: { available: boolean }) {
   }
 
   const busy = operation !== null;
-  return <Popover title="忘记主机" side="top" open={available && open} onOpenChange={next => {
+  return <Popover title={label} side="right" align="end" open={available && open} onOpenChange={next => {
     if (!next) reset();
-    else if (available) setOpen(true);
-  }} trigger={<Button variant="ghost" size="sm" type="button" disabled={!available}>忘记主机</Button>}>
+    else if (available) {
+      setTipSuppressed(true);
+      setOpen(true);
+    }
+  }} trigger={<ForgetHostTrigger tipDisabled={!available || tipSuppressed} disabled={blocked && !workbenchInert}
+    onPointerEnter={() => { if (!open) setTipSuppressed(false); }}
+    onBlur={() => { if (!open) setTipSuppressed(false); }} />}>
     <form ref={form} className="forget-host-form" autoComplete="off" onSubmit={event => { event.preventDefault(); void run("preview"); }}>
       <TextField label="主机 IP" placeholder="IPv4 或 IPv6" required maxLength={45} value={ip} readOnly={busy}
         onChange={event => { setIp(event.target.value); setPreview(null); setResult(null); setError(""); }} />

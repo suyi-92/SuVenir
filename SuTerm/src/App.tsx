@@ -51,6 +51,7 @@ import { useRecordingPolicyView, useTerminalRecordingView } from "./TerminalReco
 import { commandApplies, prepareCommand, CommandRepositoryStore, type SavedCommand } from "./command-storage";
 import { pasteNeedsConfirmation, resolveTerminalShortcut, type TerminalAction } from "./terminal-actions";
 import { ConnectionPanel } from "./ConnectionPanel";
+import { ForgetHostPopover } from "./ForgetHostPopover";
 import { HostHome } from "./HostHome";
 import { LocalSshMenu, NewSessionMenu, WorkspaceTabs } from "./WorkspaceTabs";
 import { formatQuickTarget, type QuickSshTarget } from "./quick-connection";
@@ -205,6 +206,7 @@ type SidebarView = WorkbenchSidebar | Exclude<ToolKind, "check" | "recovery">;
 function Workbench() {
   const { mode: themeMode, resolved: theme, changeMode: setTheme, toggle: toggleTheme } = useThemeTransition();
   const workbenchBody = useRef<HTMLDivElement>(null);
+  const desktop = isDesktop();
   const nativeWindows = useNativeWindows();
   const sharedAuthentication = useSharedAuthentication();
   const authenticatingToolJobIds = useMemo(
@@ -2244,7 +2246,7 @@ function Workbench() {
                 onClick={() => terminalWorkflow.emergencyStop()} />
             </Tooltip>}
           </div>
-          <div className="activity-group activity-tools">
+          <div className="activity-group activity-tools activity-group-divider">
             {(["sftp", "monitor", "forward"] as const).map(kind => (
               <Tooltip key={kind} content={toolNames[kind]} side="right">
                 <IconButton icon={({ sftp: "folder", monitor: "monitor", forward: "link" } as const)[kind]} label={toolNames[kind]}
@@ -2268,25 +2270,27 @@ function Workbench() {
                 onClick={() => openReconnectSettings("all", tmuxRecovery.id, tmuxRecovery.intentId)} />
             </Tooltip>}
           </div>
-          <div className="workspace-preference-actions" role="group" aria-label="外观与设置">
-            <Tooltip content={theme === "dark" ? "切换浅色模式" : "切换深色模式"} side="right">
-              <IconButton icon={theme === "dark" ? "sun" : "moon"} label={theme === "dark" ? "切换浅色模式" : "切换深色模式"}
-                size="sm" onClick={() => {
-                  const floating = document.querySelector(".ui-dialog, .ui-dialog-overlay, .ui-select-menu, .ui-action-menu, .ui-popover, .ui-toast, .native-window-recall");
-                  toggleTheme(floating ? null : workbenchBody.current);
-                }} />
-            </Tooltip>
-            <Tooltip content="应用设置" side="right" disabled={terminalSettingsOpen || settingsTipSuppressed}>
-              <IconButton ref={settingsTrigger} icon="settings" label="应用设置" size="sm" aria-haspopup="dialog" aria-expanded={terminalSettingsOpen}
-                onPointerEnter={() => { if (!terminalSettingsOpen) setSettingsTipSuppressed(false); }}
-                onBlur={() => { if (!terminalSettingsOpen) setSettingsTipSuppressed(false); }}
-                onClick={() => { setSettingsTipSuppressed(true); void openTerminalSettings(); }} />
-            </Tooltip>
+          <div className="activity-group activity-bottom">
+            {desktop && <ForgetHostPopover blocked={modalToolBlocked} workbenchInert={nativeWorkbenchBlocked} />}
+            <div className={desktop ? "activity-group activity-group-divider" : "activity-group"} role="group" aria-label="外观与设置">
+              <Tooltip content={theme === "dark" ? "切换浅色模式" : "切换深色模式"} side="right">
+                <IconButton icon={theme === "dark" ? "sun" : "moon"} label={theme === "dark" ? "切换浅色模式" : "切换深色模式"}
+                  size="sm" onClick={() => {
+                    const floating = document.querySelector(".ui-dialog, .ui-dialog-overlay, .ui-select-menu, .ui-action-menu, .ui-popover, .ui-toast, .native-window-recall");
+                    toggleTheme(floating ? null : workbenchBody.current);
+                  }} />
+              </Tooltip>
+              <Tooltip content="应用设置" side="right" disabled={terminalSettingsOpen || settingsTipSuppressed}>
+                <IconButton ref={settingsTrigger} icon="settings" label="应用设置" size="sm" aria-haspopup="dialog" aria-expanded={terminalSettingsOpen}
+                  onPointerEnter={() => { if (!terminalSettingsOpen) setSettingsTipSuppressed(false); }}
+                  onBlur={() => { if (!terminalSettingsOpen) setSettingsTipSuppressed(false); }}
+                  onClick={() => { setSettingsTipSuppressed(true); void openTerminalSettings(); }} />
+              </Tooltip>
+            </div>
           </div>
         </nav>
         <ConnectionPanel
           open={connectionsOpen}
-          forgetHostBlocked={modalToolBlocked || nativeWorkbenchBlocked}
           hosts={hosts}
           visibleHosts={visibleHosts}
           disambiguators={hostLabels}
