@@ -70,6 +70,13 @@ export function pasteNeedsConfirmation(text: string): boolean {
   return /[\r\n]/u.test(text);
 }
 
+export const multilinePasteConfirmationPreferenceKey = "suterm.paste.confirm-multiline.v1";
+
+export function readMultilinePasteConfirmationPreference(): boolean {
+  try { return localStorage.getItem(multilinePasteConfirmationPreferenceKey) === "true"; }
+  catch { return false; }
+}
+
 /** Terminal.paste supplies bracketed-paste framing according to the remote mode. */
 export function normalizeTerminalPaste(text: string): string {
   return text.replace(/\r?\n/gu, "\r");

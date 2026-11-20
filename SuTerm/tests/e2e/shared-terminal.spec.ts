@@ -222,8 +222,30 @@ test("quick multiline fill sends nothing if the active shell lacks bracketed pas
   await open(page, "printf first\nprintf second", false, true);
   await selectQuickCommand(page);
   await expect(page.getByRole("dialog", { name: "填入常用指令", exact: true })).toBeHidden();
-  await expect(page.locator(".ui-toast-message")).toContainText("当前Shell尚未启用括号粘贴");
+  await expect(page.locator(".ui-toast-message")).toContainText("未填入「合成命令」。当前Shell尚未启用括号粘贴");
   expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+});
+
+test("a saved one-line command with outer line breaks fills without bracketed paste or Enter", async ({ page }) => {
+  const text = "bash <(printf '%s' fixture)";
+  const backend = await open(page, `\r\n${text}\r\n\n`, false, true);
+  await selectQuickCommand(page);
+  const preview = page.getByRole("dialog", { name: "填入常用指令", exact: true });
+  await expect(preview).toBeHidden();
+  await expect.poll(async () => (await sshCalls(page, "ssh_write")).map(({ args }) => ({ sessionId: args.sessionId, data: args.data }))).toEqual([
+    { sessionId: backend, data: text },
+  ]);
+  await expect(page.locator(".session-pane:visible textarea.xterm-helper-textarea")).toBeFocused();
+
+  const { settings, preview: setting } = await openQuickCommandSettings(page);
+  await setting.click();
+  await expect(setting).toBeChecked();
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
+  await selectQuickCommand(page);
+  await expect(preview.getByLabel("脱敏命令预览", { exact: true })).toHaveText(text);
+  await preview.getByRole("button", { name: "填入终端", exact: true }).click();
+  await expect(preview).toBeHidden();
+  await expect.poll(async () => (await sshCalls(page, "ssh_write")).map(call => call.args.data)).toEqual([text, text]);
 });
 
 test("command sorting persists across the library and quick menu while editing uses dialogs", async ({ page }) => {

@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { Terminal } from "@xterm/xterm";
 import type { SessionRuntime } from "../../src/session-runtime";
-import { chooseTerminalAction, activeBackendId, emitSsh, hostRowConnect, installSshMock, outputSsh, setConnectionPanelOpen, sshCalls, terminalShortcut } from "./ssh-fixture";
+import { chooseTerminalAction, activeBackendId, emitSsh, enableMultilinePasteConfirmation, hostRowConnect, installSshMock, outputSsh, setConnectionPanelOpen, sshCalls, terminalShortcut } from "./ssh-fixture";
 
 const host = {
   id: "operations-host", name: "operations-host", address: "192.0.2.77",
@@ -1070,7 +1070,43 @@ test("paste shortcuts on a host row never send clipboard data to an open termina
   expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
 });
 
+test("multiline clipboard paste defaults to direct and the confirmation preference survives reload", async ({ page }) => {
+  const { pane, backendId } = await openTerminal(page);
+  await outputSsh(page, backendId, "\x1b[?2004h");
+  await expect.poll(() => pane.evaluate(element =>
+    (window as OperationsWindow).__operationsTerminals[element.getAttribute("data-session-id")!].modes.bracketedPasteMode)).toBe(true);
+  const confirmation = page.getByRole("dialog", { name: "确认多行粘贴", exact: true });
+  await setClipboard(page, "first\nsecond");
+  await pane.locator("textarea").press("Control+Shift+v");
+  await expect.poll(() => writes(page, backendId)).toBe("\x1b[200~first\rsecond\x1b[201~");
+  await expect(confirmation).toBeHidden();
+  await pasteEvent(pane, "third\nfourth");
+  await expect.poll(() => writes(page, backendId)).toBe("\x1b[200~first\rsecond\x1b[201~\x1b[200~third\rfourth\x1b[201~");
+  await expect(confirmation).toBeHidden();
+
+  await page.getByRole("button", { name: "应用设置", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "应用设置", exact: true });
+  const search = settings.getByRole("textbox", { name: "搜索设置", exact: true });
+  await search.fill("多行粘贴确认");
+  await search.press("Enter");
+  const setting = settings.getByRole("checkbox", { name: "多行粘贴确认", exact: true });
+  await expect(setting).toBeFocused();
+  await expect(setting).not.toBeChecked();
+  await setting.click();
+  await expect(setting).toBeChecked();
+
+  await page.reload();
+  await page.getByRole("button", { name: `继续连接 ${host.name}，${host.user}@${host.address}:${host.port}`, exact: true }).click();
+  await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
+  await pasteEvent(page.locator(".terminal-emulator:visible"), "WAIT_FOR_CONFIRMATION\nsecond line");
+  await expect(confirmation).toBeVisible();
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+  await confirmation.getByRole("button", { name: "取消", exact: true }).click();
+  await expect(confirmation).toBeHidden();
+});
+
 test("clipboard paste and native paste share confirmation and bracketed-paste handling", async ({ page }) => {
+  await enableMultilinePasteConfirmation(page);
   const { pane, backendId } = await openTerminal(page);
   await outputSsh(page, backendId, "\u001b[?2004h");
   await expect.poll(async () => (await sshCalls(page, "ssh_ack")).filter(call => call.args.sessionId === backendId).length)
@@ -1094,6 +1130,7 @@ test("clipboard paste and native paste share confirmation and bracketed-paste ha
 });
 
 test("pending multiline paste belongs to its captured connection and cannot leak after disconnect", async ({ page }) => {
+  await enableMultilinePasteConfirmation(page);
   const { pane, backendId } = await openTerminal(page);
   await pasteEvent(pane, "DO_NOT_SEND_AFTER_DISCONNECT\nsecond line");
   const confirmation = page.getByRole("dialog", { name: "确认多行粘贴", exact: true });

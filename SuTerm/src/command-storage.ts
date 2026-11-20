@@ -277,6 +277,17 @@ export function prepareCommand(command: SavedCommand, values: Readonly<Record<st
   return { text, redactedText, secretValues: secrets };
 }
 
+export function prepareQuickCommand(command: SavedCommand, values: Readonly<Record<string, string>>, shell: ShellKind): PreparedCommand {
+  const prepared = prepareCommand(command, values, shell);
+  // Only peel away line endings from a printable single line, keeping its spaces intact.
+  const singleLine = /^([\r\n]*)([^\x00-\x1f\x7f-\x9f]+)([\r\n]*)$/u.exec(prepared.text);
+  if (!singleLine) return prepared;
+  const [, leading, text, trailing] = singleLine;
+  if ((!leading && !trailing) || !text.trim()) return prepared;
+  const redactedText = prepared.redactedText.slice(leading.length, prepared.redactedText.length - trailing.length);
+  return { ...prepared, text, redactedText };
+}
+
 export function newSavedCommand(): SavedCommand {
   return { id: crypto.randomUUID(), name: "", group: "", description: "", template: "", pinned: false, hostIds: [], hostGroups: [], parameters: [] };
 }

@@ -49,8 +49,9 @@ import { TerminalEnhancementButton } from "./TerminalShellActions";
 import { SuTermTooltip as Tooltip } from "./SuTermTooltip";
 import { useHostDefaultEncoding } from "./HostDefaultEncoding";
 import { useRecordingPolicyView, useTerminalRecordingView } from "./TerminalRecordings";
-import { commandApplies, prepareCommand, CommandRepositoryStore, type SavedCommand } from "./command-storage";
-import { pasteNeedsConfirmation, resolveTerminalShortcut, type TerminalAction } from "./terminal-actions";
+import { commandApplies, prepareCommand, prepareQuickCommand, CommandRepositoryStore, type SavedCommand } from "./command-storage";
+import { multilinePasteConfirmationPreferenceKey, pasteNeedsConfirmation, readMultilinePasteConfirmationPreference,
+  resolveTerminalShortcut, type TerminalAction } from "./terminal-actions";
 import { ConnectionPanel } from "./ConnectionPanel";
 import { ForgetHostPopover } from "./ForgetHostPopover";
 import { HostHome } from "./HostHome";
@@ -328,6 +329,17 @@ function Workbench() {
   const terminalSettingsOpening = useRef(0);
   const [terminalSettingsDraft, setTerminalSettingsDraft] = useState({ fontSize: "14", lineHeight: "1.55", scrollback: "3000", colorScheme: "follow" });
   const [terminalSettingsError, setTerminalSettingsError] = useState("");
+  const [multilinePasteConfirmation, setMultilinePasteConfirmation] = useState(readMultilinePasteConfirmationPreference);
+  const [pastePreferenceError, setPastePreferenceError] = useState("");
+  useEffect(() => {
+    function updatePastePreference(event: StorageEvent) {
+      if (event.key === null || event.key === multilinePasteConfirmationPreferenceKey) {
+        setMultilinePasteConfirmation(readMultilinePasteConfirmationPreference());
+      }
+    }
+    window.addEventListener("storage", updatePastePreference);
+    return () => window.removeEventListener("storage", updatePastePreference);
+  }, []);
   const [commandPreviewError, setCommandPreviewError] = useState("");
   const [reloadWorkspaceOpen, setReloadWorkspaceOpen] = useState(false);
   const [replacementId, setReplacementId] = useState<string | null>(null);
@@ -621,7 +633,7 @@ function Workbench() {
     if (saved.status !== "ready" || current !== command || !current.pinned || !commandApplies(current, { hostId: host.id, group: host.group })) {
       throw new Error("此指令或适用范围已变化，请重新选择。");
     }
-    runtime.sendPrepared(prepareCommand(current, values, runtime.getPaneShellKind(target.paneId) ?? "bash"), false, target.paneId);
+    runtime.sendPrepared(prepareQuickCommand(current, values, runtime.getPaneShellKind(target.paneId) ?? "bash"), false, target.paneId);
   }
   function selectQuickCommand(command: SavedCommand, target: QuickCommandTarget) {
     if (!getQuickCommandRuntime(target) || modalToolBlocked || nativeWindows.isBlocked("shell-commands")) {
@@ -637,7 +649,7 @@ function Workbench() {
       sendQuickCommand(command, target);
       return true;
     } catch (error) {
-      toast(error instanceof Error ? error.message : String(error));
+      toast(`未填入「${command.name}」。${error instanceof Error ? error.message : String(error)}`);
       return false;
     }
   }
@@ -2032,7 +2044,7 @@ function Workbench() {
       || current.attempt !== attempt || current.status === "disconnected" || current.status === "error") return;
     if (!text) return;
     if (nativeWindows.isBlocked("paste")) { toast("当前有认证或确认，本次粘贴已取消，请处理后重新粘贴。"); return; }
-    if (pasteNeedsConfirmation(text)) {
+    if (readMultilinePasteConfirmationPreference() && pasteNeedsConfirmation(text)) {
       setPasteDraft({ sessionId, paneId, attempt, text, intent: crypto.randomUUID(), editable: text.length <= editablePasteLimit });
     } else if (runtime.pasteText(text, attempt, paneId)) {
       selectSession(sessionId);
@@ -3046,6 +3058,19 @@ function Workbench() {
           </div>
           </div>
           {enhancements.view}
+          <div data-setting-item="multiline-paste-confirmation" tabIndex={-1}>
+            <SettingRow label="多行粘贴确认" description="默认关闭。开启后，含换行的文本会先显示确认。终端中的程序未启用括号粘贴时，直接粘贴的换行可能提交输入。">
+              <div className="settings-control"><Checkbox hideLabel label="多行粘贴确认" checked={multilinePasteConfirmation} onCheckedChange={value => {
+                const enabled = value === true;
+                try {
+                  localStorage.setItem(multilinePasteConfirmationPreferenceKey, String(enabled));
+                  setMultilinePasteConfirmation(enabled);
+                  setPastePreferenceError("");
+                } catch { setPastePreferenceError("无法保存粘贴确认设置，请检查存储权限后重试。"); }
+              }} /></div>
+            </SettingRow>
+            {pastePreferenceError && <Notice tone="danger">{pastePreferenceError}</Notice>}
+          </div>
           <div data-setting-item="quick-command-preview" tabIndex={-1}>
             <SettingRow label="填入前预览" description="开启后，从顶部菜单选择置顶指令时先显示预览。带参数的指令始终先填写参数。">
               <div className="settings-control"><Checkbox hideLabel label="填入前预览" checked={previewBeforeFill} onCheckedChange={value => {
@@ -3111,7 +3136,7 @@ function Workbench() {
           <details><summary>终端增强第三方许可</summary><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "420px", overflow: "auto" }}>{terminalThirdPartyNotices}</pre></details>
           <h3>终端快捷键</h3>
           <p>点击顶部“工作台命令”或按 Alt+F10 搜索命令。聚焦主机或标签后，按 Shift+F10 打开操作菜单。广播或触发规则启用时，顶栏可直接停止。</p>
-          <p>Ctrl+Shift+F 打开浮动搜索框，Enter / Shift+Enter 查找下一项 / 上一项，Esc 关闭并返回原终端。Ctrl+C 有选择时复制，没有选择时发送中断，Ctrl+Shift+C 复制。右键有选区时复制并清除选区，无选区时粘贴。Ctrl+V、Ctrl+Shift+V 或 Shift+Insert 均可粘贴。多行粘贴需确认，命令片段只填入，回车执行。</p>
+          <p>Ctrl+Shift+F 打开浮动搜索框，Enter / Shift+Enter 查找下一项 / 上一项，Esc 关闭并返回原终端。Ctrl+C 有选择时复制，没有选择时发送中断，Ctrl+Shift+C 复制。右键有选区时复制并清除选区，无选区时粘贴。Ctrl+V、Ctrl+Shift+V 或 Shift+Insert 均可粘贴。“应用设置 → 终端输入”可开启多行粘贴确认。命令片段填入后由你按回车执行。</p>
           <p>Ctrl++ / Ctrl+- 调整当前面板字号，Ctrl+0 重置。Ctrl+Shift+E 左右分屏，Ctrl+Shift+O 上下分屏，Ctrl+Shift+W 关闭面板，Ctrl+Shift+R 重连，Ctrl+Tab / Ctrl+Shift+Tab 切换标签，Ctrl+Shift+T 选择主机。编辑表单时保留表单快捷键。</p>
           <p>
             主机资料与密钥路径保存在本机。终端显示远端 Shell 的实际输出，关闭会话或退出应用会断开连接。

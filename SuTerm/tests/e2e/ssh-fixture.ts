@@ -6,6 +6,10 @@ export interface SshCall {
   args: Record<string, any>;
 }
 
+export async function enableMultilinePasteConfirmation(page: Page) {
+  await page.addInitScript(() => localStorage.setItem("suterm.paste.confirm-multiline.v1", "true"));
+}
+
 export async function installSshMock(page: Page, autoConnect = true, configHosts: SshConfigHost[] = []) {
   // This transport exists only in isolated browser tests. Production uses the
   // Tauri commands, including the real Channel ordering callback below.

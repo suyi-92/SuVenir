@@ -5,6 +5,7 @@ import type { SessionRuntime } from "../../src/session-runtime";
 import {
   activeBackendId,
   emitSsh,
+  enableMultilinePasteConfirmation,
   installSshMock,
   outputSsh,
   setConnectionPanelOpen,
@@ -402,6 +403,7 @@ test("runtime recording checkpoints preserve a split VT sequence prefix", async 
 
 for (const earlyAttach of [true, false]) {
   test(`managed runtime retains its attach frame when raw output arrives ${earlyAttach ? "before" : "after"} trusted readiness`, async ({ page }) => {
+    if (!earlyAttach) await enableMultilinePasteConfirmation(page);
     const pane = await openTerminal(page, false);
     await pane.evaluate(element => {
       const runtime = (window as TestWindow).__testRuntimes[element.getAttribute("data-session-id")!];
@@ -852,6 +854,7 @@ test("a trusted LocalCommand accepts keyboard input while SSH readiness and comm
 test("large multiline paste reaches SSH in full and in order", async ({
   page,
 }) => {
+  await enableMultilinePasteConfirmation(page);
   const pane = await openTerminal(page);
   const backendId = await activeBackendId(page);
   const text =
@@ -885,6 +888,7 @@ test("large multiline paste reaches SSH in full and in order", async ({
 });
 
 test("small multiline clipboard can be edited and strips fences only on request", async ({ page }) => {
+  await enableMultilinePasteConfirmation(page);
   const pane = await openTerminal(page);
   const backendId = await activeBackendId(page);
   await pane.locator("textarea").evaluate(element => {

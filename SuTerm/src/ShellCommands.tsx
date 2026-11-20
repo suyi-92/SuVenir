@@ -4,7 +4,7 @@ import * as Menu from "@radix-ui/react-dropdown-menu";
 import { NativeDownload } from "./native-view-protocol";
 import { NativeSecretField } from "./NativeSecretField";
 import { ShellCommandCard, ShellCommandEditorDialog, ShellCommandLibrary, ShellCommandList } from "./ShellCommandLibrary";
-import { commandApplies, exportCommands, importCommands, isSavedCommand, newSavedCommand, prepareCommand, reorderVisibleCommands, searchCommands, sortCommands,
+import { commandApplies, exportCommands, importCommands, isSavedCommand, newSavedCommand, prepareCommand, prepareQuickCommand, reorderVisibleCommands, searchCommands, sortCommands,
   type CommandDropPosition, type CommandParameter, type CommandRepositoryStore, type CommandSortOrder, type PreparedCommand, type SavedCommand } from "./command-storage";
 import { searchCommandHistory, type CommandHistoryStore } from "./command-history";
 import { shellKinds, shellKindLabels, type ShellIntegrationSnapshot, type ShellKind } from "./shell-integration";
@@ -199,8 +199,9 @@ export function useShellCommandsView({ target, repository, history, integration,
     || historical.records.some(record => record.connectionId === target.connectionId));
   const matchingHistory = showHistory ? searchCommandHistory(historical.records, target.connectionId, query) : [];
   const applicable = !target || !selected || commandApplies(selected, target);
+  const prepare = quickFill ? prepareQuickCommand : prepareCommand;
   let preview = "", preparationError = "";
-  try { if (selected) preview = prepareCommand(selected, values, shell).redactedText; }
+  try { if (selected) preview = prepare(selected, values, shell).redactedText; }
   catch (error) { preparationError = error instanceof Error ? error.message : String(error); }
   const broadcastKey = JSON.stringify(broadcastTargets.map(item => [item.sessionId, item.attempt, item.paneId, item.generation, item.shell]));
   let broadcastPreviews: Array<{ label: string; text: string }> = [];
@@ -277,7 +278,7 @@ export function useShellCommandsView({ target, repository, history, integration,
   }
   async function send(execute: boolean) {
     if (!target?.connected || !selected || !commandApplies(selected, target)) throw new Error("当前终端已断开或不在此命令适用范围内。");
-    const prepared = prepareCommand(selected, values, shell);
+    const prepared = prepare(selected, values, shell);
     await onSend({ ...prepared, execute, sourceCommand: selected, parameterValues: { ...values }, ...(broadcast ? { broadcastTargets: [...broadcastTargets] } : {}) });
     setParameterDraft({scope: "", values: {}}); setSecretSerial(value => value + 1);
     setMessage(execute ? "已发送执行请求，执行结果由 Shell 事件报告。" : "已填入当前终端。 ");
