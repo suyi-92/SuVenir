@@ -561,7 +561,7 @@ export class SessionRuntime {
   setInterfaceTheme(theme: TerminalColorScheme): void {
     if (this.disposed || this.interfaceTheme === theme) return;
     this.interfaceTheme = theme;
-    this.applyTheme();
+    if ((this.snapshot.colorScheme ?? "follow") === "follow") this.applyTheme();
   }
 
   private applyTheme(): void {

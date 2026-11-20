@@ -32,6 +32,30 @@ test("a pending application module keeps a visible dark startup screen", async (
   await expect(page.locator(".startup-placeholder")).toHaveCount(0);
 });
 
+test("a saved system preference paints the startup screen in the current system palette", async ({ page }) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.addInitScript(() => {
+    localStorage.setItem("suterm.design.v3", "1");
+    localStorage.setItem("mono-theme", "system");
+  });
+  let releaseImport!: () => void;
+  const importGate = new Promise<void>(resolve => { releaseImport = resolve; });
+  await page.route(appModule, async route => {
+    await importGate;
+    await route.continue();
+  });
+  try {
+    await page.goto("/", { waitUntil: "commit" });
+    await expect(page.locator(".startup-placeholder")).toBeVisible();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await expect(page.locator("body")).toHaveCSS("background-color", "rgb(244, 245, 247)");
+  } finally {
+    releaseImport();
+  }
+  await expect(page.locator(".workbench")).toHaveCSS("background-color", "rgb(244, 245, 247)");
+  await expect(page.locator("html")).not.toHaveAttribute("data-suterm-theme-transition");
+});
+
 const failures = [
   {
     name: "import",

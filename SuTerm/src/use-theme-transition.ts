@@ -1,0 +1,88 @@
+import { useEffect, useRef } from "react";
+import { flushSync } from "react-dom";
+import { useTheme, type ThemeMode } from "@mono-ui/core";
+
+const systemDarkQuery = "(prefers-color-scheme: dark)";
+const disableMotionQuery = "(prefers-reduced-motion: reduce), (forced-colors: active)";
+
+function resolveMode(mode: ThemeMode) {
+  return mode === "system" ? (matchMedia(systemDarkQuery).matches ? "dark" : "light") : mode;
+}
+
+export function useThemeTransition() {
+  const { mode, resolved, setMode } = useTheme();
+  const intendedMode = useRef(mode);
+  const active = useRef<{ stop(): void } | null>(null);
+
+  useEffect(() => () => {
+    const request = active.current;
+    active.current = null;
+    request?.stop();
+  }, []);
+
+  function changeMode(next: ThemeMode, surface?: Element | null) {
+    if (next === intendedMode.current) return;
+    intendedMode.current = next;
+    const current = active.current;
+    if (current) {
+      active.current = null;
+      current.stop();
+      setMode(next);
+      return;
+    }
+
+    const motion = matchMedia(disableMotionQuery);
+    if (!surface || resolveMode(next) === resolved || document.hidden || typeof document.startViewTransition !== "function" || motion.matches) {
+      setMode(next);
+      return;
+    }
+
+    const root = document.documentElement;
+    const guards = new AbortController();
+    const options = { capture: true, signal: guards.signal };
+    const request = { stop };
+    let transition: ViewTransition;
+    function clearSurface() {
+      guards.abort();
+      root.removeAttribute("data-suterm-theme-transition");
+      surface?.removeAttribute("data-suterm-theme-surface");
+    }
+    function stop() {
+      transition.skipTransition();
+      clearSurface();
+    }
+    function finish() {
+      if (active.current !== request) return;
+      active.current = null;
+      clearSurface();
+    }
+
+    root.setAttribute("data-suterm-theme-transition", "");
+    surface.setAttribute("data-suterm-theme-surface", "");
+    active.current = request;
+    try {
+      transition = document.startViewTransition(() => {
+        if (active.current === request) flushSync(() => setMode(next));
+      });
+    } catch {
+      finish();
+      setMode(next);
+      return;
+    }
+
+    // Release the snapshot as soon as a new interaction or visibility change starts.
+    document.addEventListener("pointerdown", stop, options);
+    document.addEventListener("keydown", stop, options);
+    document.addEventListener("wheel", stop, { ...options, passive: true });
+    document.addEventListener("visibilitychange", stop, options);
+    motion.addEventListener("change", stop, options);
+    void transition.ready.catch(() => {});
+    void transition.finished.then(finish, finish);
+  }
+
+  function toggle(surface?: Element | null) {
+    changeMode(resolveMode(intendedMode.current) === "dark" ? "light" : "dark", surface);
+  }
+
+  return { mode, resolved, changeMode, toggle };
+}

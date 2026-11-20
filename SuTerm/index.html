@@ -7,7 +7,9 @@
     <link rel="icon" type="image/png" href="./icon.png" />
     <title>SuTerm</title>
     <style>
-      html, body { margin: 0; background: #14171c; color: #d5dbe6; }
+      :root { --startup-background: #14171c; --startup-foreground: #d5dbe6; color-scheme: dark; }
+      :root[data-theme="light"] { --startup-background: #f4f5f7; --startup-foreground: #252b35; color-scheme: light; }
+      html, body { margin: 0; background: var(--startup-background); color: var(--startup-foreground); }
       .startup-placeholder {
         display: grid;
         min-height: 100vh;
@@ -15,6 +17,7 @@
         font: 14px "Segoe UI", "Microsoft YaHei", sans-serif;
       }
     </style>
+    <script src="/theme-bootstrap.js"></script>
   </head>
   <body>
     <div id="root"><div class="startup-placeholder" role="status">正在启动 SuTerm…</div></div>

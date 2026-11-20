@@ -1,5 +1,5 @@
 import { Component, Fragment, createElement, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ElementType, type ReactNode } from "react";
-import { Button, Notice, TextField, ThemeProvider, ToastProvider, TooltipProvider, useTheme } from "@mono-ui/core";
+import { Button, Notice, TextField, ThemeProvider, ToastProvider, TooltipProvider, useTheme, type ThemeMode } from "@mono-ui/core";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { WindowTheme } from "./WindowTheme";
@@ -16,7 +16,7 @@ export interface NativeWindowSession { ownerEpoch: number; clientEpoch: number; 
 export interface NativeWindowView {
   kind: string; lease: string; opening?: string; title: string; description?: NativeWireValue; tree: NativeWireValue;
   footer?: NativeWireValue; modal: boolean; blocked: boolean; busy?: boolean; blockedByHostSupport?: boolean;
-  theme?: "dark" | "light"; error?: string;
+  theme?: ThemeMode; error?: string;
 }
 type Frame = { type: "view"; revision: number; view: NativeWindowView }
   | { type: "data"; revision: number; part: number; total: number; data: string; encoding?: NativeWindowPayloadEncoding }
@@ -648,7 +648,7 @@ function NativeClientView() {
     window.addEventListener("keydown",reload,true);
     return () => window.removeEventListener("keydown",reload,true);
   }, [bridge]);
-  useEffect(() => { if (state.view?.theme) setMode(state.view.theme); }, [state.view?.theme, setMode]);
+  useLayoutEffect(() => { if (state.view?.theme) setMode(state.view.theme); }, [state.view?.theme, setMode]);
   const close = (lease: string) => { void bridge.close(lease).catch(() => undefined); };
   return <div className="native-window-client">
     {(state.error || state.bridgeError) && <div className="native-window-status"><Notice tone={state.ready ? "danger" : "info"}><span role={state.ready ? "alert" : "status"}>{state.error || state.bridgeError}</span>{state.ready && !state.error ? <Button size="sm" onClick={bridge.clearError}>关闭提示</Button> : state.error !== connectingMessage && <Button size="sm" onClick={() => void bridge.reconnect()}>重新连接窗口</Button>}</Notice></div>}

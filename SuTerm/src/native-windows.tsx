@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Button, Dialog as EmbeddedDialog, Notice, useTheme, type DialogProps, type DialogHandle } from "@mono-ui/core";
+import { Button, Dialog as EmbeddedDialog, Notice, useTheme, type DialogProps, type DialogHandle, type ThemeMode } from "@mono-ui/core";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { createPortal, flushSync } from "react-dom";
@@ -76,7 +76,7 @@ export class NativeWindowsOwner {
   readonly records = new Map<NativeWindowKind, SurfaceRecord>();
   private listeners = new Set<() => void>();
   private state: NativeModalState = emptyModal;
-  private theme: "dark" | "light" = "dark";
+  private theme: ThemeMode = "dark";
   private ownerEpoch = 0;
   private listeningReady = false;
   private starting: Promise<void> | null = null;
@@ -103,7 +103,7 @@ export class NativeWindowsOwner {
   getSnapshot = () => this.state;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   private notify() { this.state = { ...this.state }; for (const listener of this.listeners) listener(); }
-  setTheme(theme: "dark" | "light") { if (this.theme === theme) return; this.theme = theme; for (const kind of this.records.keys()) this.schedule(kind); }
+  setTheme(theme: ThemeMode) { if (this.theme === theme) return; this.theme = theme; for (const kind of this.records.keys()) this.schedule(kind); }
   private scopes() {
     const next = nativeModalState([...this.records.values()].filter(record => record.descriptor.open).map(record => record.descriptor));
     if (JSON.stringify(next) === JSON.stringify(this.state)) return;
@@ -622,7 +622,7 @@ export function NativeWindowsProvider({ children }: { children: ReactNode }) {
   // A browser preview may mock the SSH API. It is still an embedded preview,
   // whereas the actual Tauri host has a native origin or injected IPC bridge.
   const [owner] = useState(() => isTauri() && (location.hostname === "tauri.localhost" || location.protocol === "tauri:" || "ipc" in window) ? new NativeWindowsOwner() : null);
-  const { resolved } = useTheme();
+  const { mode } = useTheme();
   useEffect(() => {
     if (!owner) return;
     let live = true;
@@ -631,7 +631,7 @@ export function NativeWindowsProvider({ children }: { children: ReactNode }) {
     window.addEventListener("pagehide", pagehide);
     return () => { live = false; clearTimeout(timer); window.removeEventListener("pagehide", pagehide); };
   }, [owner]);
-  useEffect(() => { owner?.setTheme(resolved); }, [owner, resolved]);
+  useLayoutEffect(() => { owner?.setTheme(mode); }, [owner, mode]);
   return <NativeWindowsContext.Provider value={owner}>{children}{owner && <NativeModalRecall owner={owner} />}</NativeWindowsContext.Provider>;
 }
 function NativeModalRecall({owner}: {owner: NativeWindowsOwner}) {

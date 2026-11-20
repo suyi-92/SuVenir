@@ -42,15 +42,6 @@ class StartupBoundary extends React.Component<React.PropsWithChildren, { failed:
   }
 }
 
-try {
-  if (!localStorage.getItem("suterm.design.v3")) {
-    localStorage.setItem("mono-theme", "dark");
-    localStorage.setItem("suterm.design.v3", "1");
-  }
-} catch {
-  // The workbench remains available when preferences cannot be persisted.
-}
-
 const appRoot = createRoot(root);
 const isChildWindow = isTauri() && getCurrentWindow().label !== "main";
 const isLegacySftpWindow = isTauri() && getCurrentWindow().label === "sftp";

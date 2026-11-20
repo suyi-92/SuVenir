@@ -574,6 +574,18 @@ test("removing an old mount token cannot delete or hide its replacement record",
   });
 });
 
+test("the settings window receives the selected system theme",async()=>{
+  await withOwner("settings-system-theme",async(owner,model)=>{
+    owner.setTheme("system");
+    owner.update(descriptor("terminal-settings","settings-mount","settings-source"));
+    const bridge=new NativeWindowBridge(model.clientTransport("terminal-settings"));
+    try{
+      await bridge.connect();
+      await until(()=>bridge.getSnapshot().view?.theme==="system","the selected system mode did not reach the settings window");
+    }finally{bridge.dispose();}
+  });
+});
+
 test("a client attach during an old publication automatically receives a complete first frame after STALE",async()=>{
   await withOwner("attach-during-stale-publication",async(owner,model)=>{
     owner.update(descriptor("sftp","root-mount","retained-source"));

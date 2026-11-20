@@ -96,10 +96,13 @@ pub fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<WebviewWindow
 
 /// Keep the system caption and its controls while matching the webview palette.
 #[tauri::command]
-pub fn workbench_caption(window: tauri::WebviewWindow, background: Option<u32>, foreground: Option<u32>) -> Result<(), String> {
+pub fn workbench_caption(window: tauri::WebviewWindow, theme: Option<tauri::Theme>, background: Option<u32>, foreground: Option<u32>) -> Result<(), String> {
     if window.label() != "main" && !crate::native_windows::child_command_allowed(window.label(), "workbench_caption") {
         return Err("此窗口没有标题栏配置权限。".into());
     }
+    // Apply the native theme and caption colors in one UI-thread invocation.
+    // None also clears any explicit preference so WebView2 can follow Windows.
+    window.set_theme(theme).map_err(|error| error.to_string())?;
     #[cfg(windows)]
     {
         #[link(name = "dwmapi")]

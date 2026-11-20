@@ -16,7 +16,6 @@
         "label": "main",
         "create": false,
         "title": "SuTerm",
-        "theme": "Dark",
         "backgroundColor": "#14171c",
         "width": 1400,
         "height": 900,

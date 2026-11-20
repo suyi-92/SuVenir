@@ -27,7 +27,6 @@ import {
   ToastProvider,
   TooltipProvider,
   useToast,
-  useTheme,
   type DialogHandle,
 } from "@mono-ui/core";
 import {
@@ -63,6 +62,7 @@ import { SplitSeparators } from "./SplitSeparators";
 import { SidebarResizeHandle } from "./SidebarResizeHandle";
 import { WindowTheme } from "./WindowTheme";
 import { WorkbenchTitlebar } from "./WorkbenchTitlebar";
+import { useThemeTransition } from "./use-theme-transition";
 import { SessionManager, type SessionSnapshot } from "./session-runtime";
 import { ToolJobManager } from "./tool-runtime";
 import { ToolConnectionCheck, ToolAuthenticationQueue } from "./ToolConnectionCheck";
@@ -202,7 +202,8 @@ export function App() {
 type SidebarView = WorkbenchSidebar | Exclude<ToolKind, "check" | "recovery">;
 
 function Workbench() {
-  const { resolved: theme, setMode: setTheme } = useTheme();
+  const { mode: themeMode, resolved: theme, changeMode: setTheme, toggle: toggleTheme } = useThemeTransition();
+  const workbenchBody = useRef<HTMLDivElement>(null);
   const nativeWindows = useNativeWindows();
   const sharedAuthentication = useSharedAuthentication();
   const authenticatingToolJobIds = useMemo(
@@ -2211,7 +2212,7 @@ function Workbench() {
           {commandPicker}
         </div>
       </WorkbenchTitlebar>
-      <div className="workbench-body">
+      <div className="workbench-body" ref={workbenchBody}>
         <nav className="activity-bar" aria-label="活动栏">
           <div className="activity-group">
             <Tooltip content="主机" side="right">
@@ -2250,7 +2251,10 @@ function Workbench() {
           <div className="workspace-preference-actions" role="group" aria-label="外观与设置">
             <Tooltip content={theme === "dark" ? "切换浅色模式" : "切换深色模式"} side="right">
               <IconButton icon={theme === "dark" ? "sun" : "moon"} label={theme === "dark" ? "切换浅色模式" : "切换深色模式"}
-                size="sm" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} />
+                size="sm" onClick={() => {
+                  const floating = document.querySelector(".ui-dialog, .ui-dialog-overlay, .ui-select-menu, .ui-action-menu, .ui-popover, .ui-toast, .native-window-recall");
+                  toggleTheme(floating ? null : workbenchBody.current);
+                }} />
             </Tooltip>
             <Tooltip content="应用设置" side="right" disabled={terminalSettingsOpen || settingsTipSuppressed}>
               <IconButton icon="settings" label="应用设置" size="sm" aria-haspopup="dialog" aria-expanded={terminalSettingsOpen}
@@ -2939,7 +2943,8 @@ function Workbench() {
           <fieldset className="host-form-fields" disabled={terminalSaving || terminalInitializing}>
           {terminalSettingsError && <Notice tone="danger">{terminalSettingsError}</Notice>}
           <div data-setting-item="theme" tabIndex={-1}><SettingRow label="界面主题"><div className="settings-control"><SelectField
-            hideLabel label="界面主题" value={theme} onValueChange={value => setTheme(value === "dark" || value === "light" ? value : "system")}
+            hideLabel label="界面主题" value={themeMode} onValueChange={value => setTheme(value === "dark" || value === "light" ? value : "system",
+              document.querySelector('.ui-dialog[data-state="open"]:has(#terminal-settings-form)'))}
             options={[{ value: "system", label: "跟随系统" }, { value: "light", label: "浅色" }, { value: "dark", label: "深色" }]} /></div></SettingRow></div>
           <div data-setting-item="scheme" tabIndex={-1}><SettingRow label="终端配色"><div className="settings-control"><SelectField
             hideLabel label="终端配色"
