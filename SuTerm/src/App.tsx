@@ -313,6 +313,7 @@ function Workbench() {
   const [recentHostIds, setRecentHostIds] = useState(initialWorkspaceStorage.document.recentHostIds);
   const [terminalSettings, setTerminalSettings] = useState(initialWorkspaceStorage.document.terminalSettings);
   const [terminalSettingsOpen, setTerminalSettingsOpen] = useState(false);
+  const settingsTrigger = useRef<HTMLButtonElement>(null);
   const [settingsTipSuppressed, setSettingsTipSuppressed] = useState(false);
   const [terminalInitializing, setTerminalInitializing] = useState(false);
   const [terminalFeedback, setTerminalFeedback] = useState("");
@@ -373,7 +374,7 @@ function Workbench() {
   const [recentOnly, setRecentOnly] = useState(false);
   const [openedOnly, setOpenedOnly] = useState(false);
   const [hostDialog, setHostDialog] = useState(false);
-  const [configBackupOpen, setConfigBackupOpen] = useState(false);
+  const [configBackupEntry, setConfigBackupEntry] = useState<HTMLElement | null>(null);
   const [remoteDesktop, setRemoteDesktop] = useState<{ host: string } | null>(null);
   const [assistantTarget, setAssistantTarget] = useState<{ sessionId: string; attempt: number; paneId?: string } | null>(null);
   const [extensionCatalogOpen, setExtensionCatalogOpen] = useState(false);
@@ -514,12 +515,23 @@ function Workbench() {
             </div>);
   }
   function closeSettings() {
-    if (terminalSavingRef.current || sshSavingRef.current || recordingPolicy.busy || enhancements.installationPending()) return;
+    if (terminalSavingRef.current || sshSavingRef.current || recordingPolicy.busy || enhancements.installationPending()) return false;
     terminalSettingsOpening.current++;
     enhancementTargetRef.current?.lifetime.abort();
     enhancementTargetRef.current = null;
     setEnhancementTarget(null);
     setTerminalSettingsOpen(false);
+    return true;
+  }
+  async function openBackupFromSettings() {
+    const closed = nativeWindows.desktop ? await nativeWindows.close("terminal-settings") : closeSettings();
+    if (closed && !nativeWindows.isBlocked("terminal-settings")) setConfigBackupEntry(settingsTrigger.current);
+  }
+  function closeConfigBackup() {
+    setConfigBackupEntry(null);
+    scheduleFocus(() => {
+      if (document.activeElement === document.body) configBackupEntry?.focus({ preventScroll: true });
+    });
   }
   const hostConfiguration = JSON.stringify(sftpHosts);
   useEffect(() => {
@@ -2186,7 +2198,10 @@ function Workbench() {
     { id: "workbench-shell", label: "本地 PowerShell", onSelect: () => openLocalShell() },
     { id: "workbench-ssh-route", label: "SSH 连接路径与有效配置", keywords: "主机拓扑 ProxyJump ProxyCommand 跳板 代理",
       onSelect: () => { setConfigPreviewHost(active?.source === "saved-ssh" ? active.host : null); setConfigPreviewOrigin("check"); setConfigPreviewOpen(true); } },
-    { id: "workbench-backup", label: "连接备份与迁移", onSelect: () => setConfigBackupOpen(true) },
+    { id: "workbench-backup", label: "连接备份与迁移", onSelect: () => {
+      const entry = document.activeElement;
+      setConfigBackupEntry(entry instanceof HTMLElement && entry !== document.body ? entry : commandTrigger.current);
+    } },
     { id: "workbench-settings", label: "应用设置", onSelect: () => void openTerminalSettings() },
   ] }, { label: "已保存的主机", initialLimit: 8, items: hosts.map(host => ({
     id: `saved-host-${host.id}`,
@@ -2261,7 +2276,7 @@ function Workbench() {
                 }} />
             </Tooltip>
             <Tooltip content="应用设置" side="right" disabled={terminalSettingsOpen || settingsTipSuppressed}>
-              <IconButton icon="settings" label="应用设置" size="sm" aria-haspopup="dialog" aria-expanded={terminalSettingsOpen}
+              <IconButton ref={settingsTrigger} icon="settings" label="应用设置" size="sm" aria-haspopup="dialog" aria-expanded={terminalSettingsOpen}
                 onPointerEnter={() => { if (!terminalSettingsOpen) setSettingsTipSuppressed(false); }}
                 onBlur={() => { if (!terminalSettingsOpen) setSettingsTipSuppressed(false); }}
                 onClick={() => { setSettingsTipSuppressed(true); void openTerminalSettings(); }} />
@@ -2273,7 +2288,6 @@ function Workbench() {
           hosts={hosts}
           visibleHosts={visibleHosts}
           disambiguators={hostLabels}
-          savedIds={savedIds}
           hostSessions={hostSessions}
           onSelectSession={selectSession}
           currentHostId={active?.host.id ?? ""}
@@ -2299,7 +2313,6 @@ function Workbench() {
           choosingSplitHost={!!splitHostSource}
           onCancelSplitHost={() => setSplitHostSource(null)}
           onEdit={openHost}
-          onBackup={() => { if (!modalToolBlocked) setConfigBackupOpen(true); }}
           onCreate={() => openHost()}
         />
         <LinuxHostMonitor reconnectControl={toolReconnectControl} open={sidebar === "monitor"} onOpenChange={() => closeToolSidebar("monitor")}
@@ -2565,7 +2578,7 @@ function Workbench() {
         </div>
       </div>
       <Suspense fallback={null}>
-        {configBackupOpen && <ConfigBackup open onOpenChange={setConfigBackupOpen} onRestored={setHostStorage} />}
+        {configBackupEntry && <ConfigBackup open onOpenChange={open => { if (!open) closeConfigBackup(); }} onRestored={setHostStorage} />}
         {remoteDesktop && <RemoteDesktop initialHost={remoteDesktop.host} onClose={() => setRemoteDesktop(null)} />}
         {extensionCatalogOpen && <ExtensionCatalog repository={commandRepository} onClose={() => setExtensionCatalogOpen(false)}
           onOpenCommands={() => { setExtensionCatalogOpen(false); openCommandLibrary(); }} />}
@@ -3013,6 +3026,10 @@ function Workbench() {
           <div className="setting-actions"><ActionButton action="save" loading={sshSaving} label="保存设置" type="submit" /></div>
           </fieldset>
         </form>
+          <div className="setting-actions" data-setting-item="connection-backup" tabIndex={-1}>
+            <Button variant="secondary" aria-haspopup="dialog" onClick={openBackupFromSettings}
+              disabled={terminalSaving || sshSaving || recordingPolicy.busy || enhancements.installationBusy}>连接备份与迁移</Button>
+          </div>
           </div>
           {enhancements.view}
           <div><p className="settings-scope">应用到全部录制</p>{recordingPolicy.view}</div>

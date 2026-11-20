@@ -54,6 +54,10 @@ test("host sorting keeps group order, sorts saved and discovered hosts together,
   await expect(topGroups).toHaveText(["Production", "Database", "SSH config"]);
   await expect(rows).toHaveText(["Zulu gateway", "Node2", "node10", "Alpha database", "alpha", "VPs2", "vps2", "vps10"]);
   await openHostFilters(page);
+  const filters = page.getByRole("dialog", { name: "筛选主机", exact: true });
+  await expect(filters.getByRole("group", { name: "主机范围" }).getByRole("button", { name: "全部", exact: true })).toBeFocused();
+  await expect(filters.getByRole("button", { name: /连接备份/u })).toHaveCount(0);
+  await expect(filters.getByText(/台本机.*台 config/u)).toHaveCount(0);
   await expect(sortField(page)).toContainText("名称升序");
   await page.getByRole("button", { name: "关闭筛选主机", exact: true }).click();
 

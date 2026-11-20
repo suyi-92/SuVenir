@@ -200,7 +200,7 @@ export async function setConnectionPanelOpen(page: Page, open: boolean) {
 
 export async function chooseHostScope(page: Page, name: "全部" | "已打开" | "最近") {
   await page.getByRole("button", { name: "筛选主机", exact: true }).click();
-  await page.getByRole("navigation", { name: "主机范围" }).getByRole("button", { name, exact: true }).click();
+  await page.getByRole("group", { name: "主机范围" }).getByRole("button", { name, exact: true }).click();
 }
 
 export function hostRowConnect(row: Locator) {

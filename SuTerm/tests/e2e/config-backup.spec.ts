@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 import { decryptHostBackup, encryptHostBackup } from "../../src/config-backup";
-import { installSshMock } from "./ssh-fixture";
+import { chooseApplicationAction, installSshMock } from "./ssh-fixture";
 
 const host = { id: "backup-example", name: "备份测试主机", address: "192.0.2.41", user: "tester",
   port: 2222, group: "备份测试", tags: ["标签"], note: "测试说明" };
@@ -9,13 +9,48 @@ const storageKey = "suterm.hosts.v1";
 const passphrase = "local fixture passphrase";
 
 async function openBackup(page: Page) {
-  const panel = page.getByRole("complementary", { name: "连接面板", exact: true });
-  await panel.getByRole("button", { name: "筛选主机", exact: true }).click();
-  await page.getByRole("button", { name: "连接备份", exact: true }).click();
+  await chooseApplicationAction(page, "SSH 设置");
+  const settings = page.getByRole("dialog", { name: "应用设置", exact: true });
+  await settings.getByRole("button", { name: "连接备份与迁移", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "连接备份与迁移", exact: true });
+  await expect(settings).toHaveCount(0);
   await expect(dialog).toBeVisible();
   return dialog;
 }
+
+test("finds backup in settings search and returns keyboard focus to the settings button", async ({ page }) => {
+  await page.goto("/");
+  const settingsButton = page.getByRole("button", { name: "应用设置", exact: true });
+  await settingsButton.press("Enter");
+  const settings = page.getByRole("dialog", { name: "应用设置", exact: true });
+  const search = settings.getByRole("textbox", { name: "搜索设置", exact: true });
+  await search.fill("备份");
+  await search.press("Enter");
+  const action = settings.getByRole("button", { name: "连接备份与迁移", exact: true });
+  await expect(action).toBeFocused();
+  await page.keyboard.press("Enter");
+  const backup = page.getByRole("dialog", { name: "连接备份与迁移", exact: true });
+  await expect(settings).toHaveCount(0);
+  await expect(backup).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(backup).toHaveCount(0);
+  await expect(settingsButton).toBeFocused();
+});
+
+test("opens backup from the workbench command palette and returns focus to it", async ({ page }) => {
+  await page.goto("/");
+  const trigger = page.getByRole("button", { name: "工作台命令", exact: true });
+  await trigger.press("Enter");
+  const picker = page.getByRole("dialog", { name: "工作台命令", exact: true });
+  await picker.getByRole("combobox").fill("连接备份");
+  await page.keyboard.press("Enter");
+  const backup = page.getByRole("dialog", { name: "连接备份与迁移", exact: true });
+  await expect(picker).toHaveCount(0);
+  await expect(backup).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(backup).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+});
 
 test("encrypts a portable file and adds restored hosts only after approval", async ({ page }) => {
   await page.goto("/");

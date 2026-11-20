@@ -444,16 +444,17 @@ export class NativeWindowsOwner {
     catch (error) { if (this.records.get(kind) === record && record.lease === lease) this.fail(kind, error); }
   }
   async close(kind: NativeWindowKind) {
-    const record = this.records.get(kind); if (!record?.descriptor.open) return;
+    const record = this.records.get(kind); if (!record?.descriptor.open) return false;
     const lease = record.lease;
-    if (record.descriptor.busy || this.maintenanceActions.has(kind)) { this.schedule(kind); return; }
+    if (record.descriptor.busy || this.maintenanceActions.has(kind)) { this.schedule(kind); return false; }
     if (kind === "auth") this.clearAuthentication(lease);
     record.descriptor.onOpenChange(false);
     await nextCommit();
-    if (this.records.get(kind) !== record || record.lease !== lease || record.descriptor.open) return;
+    if (this.records.get(kind) !== record || record.lease !== lease || record.descriptor.open) return false;
     await this.hide(kind, record, lease);
-    if (this.records.get(kind) !== record || record.lease !== lease) return;
+    if (this.records.get(kind) !== record || record.lease !== lease) return false;
     const auth = this.records.get("auth"); if (auth?.descriptor.open) void this.show("auth");
+    return !record.error;
   }
   flushInputs(): NativeInputFlushHandle {
     const tokens = [...this.records.values()].filter(record => record.descriptor.kind === "sftp-editor" && record.descriptor.open && record.lastPublished).map(record => ({ nonce: crypto.randomUUID(), published: record.lastPublished! }));
@@ -643,7 +644,7 @@ function NativeModalRecall({owner}: {owner: NativeWindowsOwner}) {
 export function useNativeWindows() {
   const owner = useContext(NativeWindowsContext);
   const state = useSyncExternalStore(owner?.subscribe ?? (() => () => undefined), owner?.getSnapshot ?? (() => emptyModal));
-  return { ...state, desktop: !!owner, withPicker: <T,>(kind: NativeWindowKind | undefined, operation: () => Promise<T>): Promise<T> => owner ? owner.withPicker(kind, operation) : operation(), flushInputs: () => owner ? owner.flushInputs() : flushEmbeddedInputs(), isBlocked: (kind: NativeWindowKind) => owner ? nativeWindowBlocked(kind,owner.getSnapshot()) : false, show: (kind: NativeWindowKind) => owner?.show(kind) ?? Promise.resolve() };
+  return { ...state, desktop: !!owner, withPicker: <T,>(kind: NativeWindowKind | undefined, operation: () => Promise<T>): Promise<T> => owner ? owner.withPicker(kind, operation) : operation(), flushInputs: () => owner ? owner.flushInputs() : flushEmbeddedInputs(), isBlocked: (kind: NativeWindowKind) => owner ? nativeWindowBlocked(kind,owner.getSnapshot()) : false, show: (kind: NativeWindowKind) => owner?.show(kind) ?? Promise.resolve(), close: (kind: NativeWindowKind) => owner?.close(kind) ?? Promise.resolve(false) };
 }
 type NativeDialogProps = DialogProps & { nativeKind: NativeWindowKind; nativeSource?: string; nativeBusy?: boolean; nativeAuthOwner?: string };
 export function NativeDialog(properties: NativeDialogProps) {

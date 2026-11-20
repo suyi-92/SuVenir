@@ -6,8 +6,8 @@ import {
   IconButton,
   Popover,
   SearchField,
+  SegmentedControl,
   SelectField,
-  TabBar,
 } from "@mono-ui/core";
 import { HostRow, type HostRowSession } from "./HostRow";
 import { ChevronDown, ChevronRight } from "lucide-react";
@@ -22,7 +22,6 @@ interface ConnectionPanelProps {
   hosts: readonly Host[];
   visibleHosts: readonly Host[];
   disambiguators: ReadonlyMap<string, string>;
-  savedIds: ReadonlySet<string>;
   hostSessions: ReadonlyMap<string, HostRowSession>;
   onSelectSession: (id: string) => void;
   currentHostId: string;
@@ -49,7 +48,6 @@ interface ConnectionPanelProps {
   onCancelSplitHost: () => void;
   onEdit: (host: Host, entry: HTMLElement | null, intent?: "remove") => void;
   onCreate: () => void;
-  onBackup: () => void;
 }
 
 interface HostGroup {
@@ -149,7 +147,6 @@ export function ConnectionPanel({
   hosts,
   visibleHosts,
   disambiguators,
-  savedIds,
   hostSessions,
   onSelectSession,
   currentHostId,
@@ -176,7 +173,6 @@ export function ConnectionPanel({
   onCancelSplitHost,
   onEdit,
   onCreate,
-  onBackup,
 }: ConnectionPanelProps) {
   const [groupOpen, setGroupOpen] = useState(false);
   const [sortOrder, setSortOrder] = useState(readHostSortOrder);
@@ -190,7 +186,6 @@ export function ConnectionPanel({
   const listedHosts = exactInScope.length && !visibleHosts.length ? exactInScope : visibleHosts;
   const qualifiers = useMemo(() => hostRowQualifiers(hosts, disambiguators), [hosts, disambiguators]);
   const groups = useMemo(() => allGroupPaths(groupHosts(hosts).values()), [hosts]);
-  const discoveredCount = useMemo(() => hosts.filter(host => !savedIds.has(host.id)).length, [hosts, savedIds]);
   const selectedGroup = groupFilter === null ? null : hostGroupPath(groupFilter);
   const missingGroup = selectedGroup !== null && !groups.includes(selectedGroup);
   const groupOptions = [
@@ -270,7 +265,7 @@ export function ConnectionPanel({
           title="筛选主机"
           trigger={<IconButton icon="sliders" label="筛选主机" size="sm" aria-pressed={groupFilter !== null || recentOnly || openedOnly} />}
         >
-          <TabBar
+          <SegmentedControl
             label="主机范围"
             value={recentOnly ? "recent" : openedOnly ? "opened" : "all"}
             onValueChange={value => {
@@ -278,7 +273,7 @@ export function ConnectionPanel({
               onOpenedChange(value === "opened");
               setGroupOpen(false);
             }}
-            items={[
+            options={[
               { value: "all", label: "全部" },
               { value: "opened", label: "已打开" },
               { value: "recent", label: "最近" },
@@ -300,12 +295,6 @@ export function ConnectionPanel({
               onValueChange={changeSortOrder}
               options={hostSortOptions}
             />}
-          </div>
-          <p className="connection-source-summary">
-            {hosts.length - discoveredCount} 台本机 · {discoveredCount} 台 config
-          </p>
-          <div className="connection-management-action">
-            <Button variant="secondary" size="sm" fullWidth onClick={() => { setGroupOpen(false); onBackup(); }}>连接备份</Button>
           </div>
         </Popover>
         <IconButton icon="plus" size="sm" label="添加主机连接" onClick={onCreate} />

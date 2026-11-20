@@ -9,6 +9,9 @@ async function installNativeModalFixture(page: Page) {
     const events = new Map<string, number>();
     const views = new Map<string, { revision: number; view: any }>();
     const shown: string[] = [];
+    const hides: string[] = [];
+    let settingsHide: Promise<void> | undefined;
+    let releaseSettingsHide: (() => void) | undefined;
     const pending = new Map<number, { claim: unknown; complete(value: unknown): void }>();
     let requestId = 0;
     const session = (kind: string) => ({ ownerEpoch: 1, clientEpoch: 1, windowId: `app-${kind}` });
@@ -22,6 +25,11 @@ async function installNativeModalFixture(page: Page) {
       if (command === "native_windows_owner_register") return 1;
       if (command === "native_windows_owner_status") return session(args.kind);
       if (command === "native_windows_show") { shown.push(args.kind); return; }
+      if (command === "native_windows_hide") {
+        hides.push(args.kind);
+        if (args.kind === "terminal-settings") await settingsHide;
+        return;
+      }
       if (command === "native_windows_owner_publish" && args.frame.type === "view") {
         views.set(args.frame.view.kind, args.frame);
         emit("native-window-displayed", { session: args.expected, lease: args.frame.view.lease, revision: args.frame.revision });
@@ -46,6 +54,9 @@ async function installNativeModalFixture(page: Page) {
       hasView: (kind: string) => views.has(kind),
       hostSupportIsOpen: () => views.get("host")?.view.blockedByHostSupport === true,
       shown,
+      hides,
+      pauseSettingsHide() { settingsHide = new Promise(resolve => { releaseSettingsHide = resolve; }); },
+      releaseSettingsHide: () => releaseSettingsHide?.(),
       press(kind: string, label: string) {
         const frame = views.get(kind);
         const handlerId = buttonCapability(frame?.view.tree, label);
@@ -65,6 +76,26 @@ async function installNativeModalFixture(page: Page) {
     };
   });
 }
+
+test("backup opens on the main page only after the native settings window hides", async ({ page }) => {
+  await installSshMock(page);
+  await installNativeModalFixture(page);
+  await page.goto("/");
+  const settings = page.getByRole("button", { name: "应用设置", exact: true });
+  const backup = page.getByRole("dialog", { name: "连接备份与迁移", exact: true });
+  await settings.click();
+  await expect.poll(() => page.evaluate(() => (window as any).__nativeModalTest.hasView("terminal-settings"))).toBe(true);
+  await page.evaluate(() => (window as any).__nativeModalTest.pauseSettingsHide());
+  const selecting = page.evaluate(() => (window as any).__nativeModalTest.press("terminal-settings", "连接备份与迁移"));
+  await expect.poll(() => page.evaluate(() => (window as any).__nativeModalTest.hides)).toEqual(["terminal-settings"]);
+  await expect(backup).toHaveCount(0);
+  await page.evaluate(() => (window as any).__nativeModalTest.releaseSettingsHide());
+  expect(await selecting).toBeNull();
+  await expect(backup).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(backup).toHaveCount(0);
+  await expect(settings).toBeFocused();
+});
 
 for (const theme of ["light", "dark"]) {
   test(`native host modals keep background activity buttons stable in ${theme}`, async ({ page }) => {
