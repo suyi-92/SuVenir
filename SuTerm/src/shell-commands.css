@@ -1,3 +1,13 @@
+.quick-command-group + .quick-command-group { margin-block-start: 4px; }
+.quick-command-group-label {
+  padding: 4px 7px 2px;
+  color: var(--ui-muted);
+  font-size: var(--ui-meta-font);
+  font-weight: 600;
+  line-height: var(--ui-meta-line);
+  overflow-wrap: anywhere;
+}
+
 .shell-commands { display: grid; gap: 1rem; min-width: 0; container-type: inline-size; }
 .shell-command-library { align-content: start; min-height: 100%; }
 .ui-dialog-body:has(> .shell-command-library) { padding: 0; }

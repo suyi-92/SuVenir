@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { Badge, Button, Checkbox, DropdownMenu, IconButton, Notice, SelectField, TextArea, TextField } from "@mono-ui/core";
+import * as Menu from "@radix-ui/react-dropdown-menu";
 import { NativeDownload } from "./native-view-protocol";
 import { NativeSecretField } from "./NativeSecretField";
 import { ShellCommandCard, ShellCommandEditorDialog, ShellCommandLibrary } from "./ShellCommandLibrary";
@@ -8,7 +9,7 @@ import { commandApplies, exportCommands, importCommands, isSavedCommand, newSave
 import { searchCommandHistory, type CommandHistoryStore } from "./command-history";
 import { shellKinds, shellKindLabels, type ShellIntegrationSnapshot, type ShellKind } from "./shell-integration";
 import { UnavailableTerminalAction } from "./TerminalToolbarTooltip";
-import { SuTermTooltipMenu } from "./SuTermTooltip";
+import { SuTermTooltip } from "./SuTermTooltip";
 import "./shell-commands.css";
 
 const sortOptions: ReadonlyArray<[CommandSortOrder, string]> = [
@@ -48,40 +49,95 @@ export function QuickCommandsMenu({ repository, target, disabled, workbenchInert
 }) {
   const saved = useSyncExternalStore(repository.subscribe, repository.getSnapshot);
   const sortOrder = useSyncExternalStore(repository.subscribe, repository.getSortOrder);
-  const [open, setOpen] = useState(false);
-  const openedTarget = useRef<QuickCommandTarget | null>(null);
+  const [opening, setOpening] = useState<{ target: QuickCommandTarget | null } | null>(null);
+  const labelPrefix = useId();
   const returnTarget = useRef<QuickCommandTarget | null>(null);
-  useEffect(() => { returnTarget.current = null; }, [disabled, target?.sessionId, target?.attempt, target?.paneId]);
-  useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
-  const commands = open && target && saved.status === "ready"
-    ? sortCommands(saved.commands.filter(command => command.pinned && commandApplies(command, target)), sortOrder)
+  const returningFocus = useRef(false);
+  const enterItem = useRef<HTMLDivElement | null>(null);
+  const blocked = disabled || workbenchInert;
+  const openedTarget = opening?.target ?? null;
+  const menuOpen = opening !== null && !blocked && openedTarget?.sessionId === target?.sessionId
+    && openedTarget?.attempt === target?.attempt && openedTarget?.paneId === target?.paneId
+    && openedTarget?.hostId === target?.hostId && openedTarget?.group === target?.group;
+  useEffect(() => { returnTarget.current = null; }, [blocked, target?.sessionId, target?.attempt, target?.paneId, target?.hostId, target?.group]);
+  useEffect(() => {
+    if (!menuOpen) { setOpening(null); return; }
+    function clearEnter() { enterItem.current = null; }
+    window.addEventListener("blur", clearEnter);
+    return () => { window.removeEventListener("blur", clearEnter); clearEnter(); };
+  }, [menuOpen]);
+  const commands = menuOpen && openedTarget && saved.status === "ready"
+    ? sortCommands(saved.commands.filter(command => command.pinned && commandApplies(command, openedTarget)), sortOrder)
     : [];
-  const manage = { id: "manage", label: "管理命令", onSelect: onManage };
+  const sections: Array<{ key: string; group: string; commands: SavedCommand[] }> = [];
+  // A group can reappear later in name or date order. Keep every command in its sorted position.
+  for (const command of commands) {
+    const group = command.group.trim();
+    const section = sections.at(-1);
+    if (section?.group === group) section.commands.push(command);
+    else sections.push({ key: command.id, group, commands: [command] });
+  }
   const emptyLabel = !target ? "请选择已连接的 SSH 分屏"
     : saved.status !== "ready" ? "命令仓库不可用" : "没有适用的置顶指令";
+  function armMenuEnter(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key !== "Enter" || event.target !== event.currentTarget) return;
+    // Wait for release before returning focus to xterm, where Enter runs the command.
+    event.preventDefault();
+    if (!event.repeat && !event.nativeEvent.isComposing && event.keyCode !== 229
+      && event.currentTarget.ownerDocument.activeElement === event.currentTarget) enterItem.current = event.currentTarget;
+  }
+  function releaseMenuEnter(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key !== "Enter") return;
+    const item = enterItem.current;
+    enterItem.current = null;
+    if (item !== event.currentTarget || event.target !== item || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    item.click();
+  }
   if (disabled && !workbenchInert) return <UnavailableTerminalAction icon="code" label="常用指令" reason="请先完成当前认证或确认" />;
-  return <SuTermTooltipMenu
-    open={open && !disabled}
-    tooltip={target ? "常用指令 · 填入置顶指令或管理命令" : "常用指令 · 连接 SSH 后可填入指令，也可管理命令"}
-    trigger={<IconButton size="sm" variant="ghost" icon="code" label="常用指令" onFocus={() => {
-      const destination = returnTarget.current;
-      returnTarget.current = null;
-      if (destination) queueMicrotask(() => onReturnFocus(destination));
-    }} />}
-    onOpenChange={next => {
-      if (next && disabled) return;
-      if (next) { openedTarget.current = target; returnTarget.current = null; }
-      setOpen(next);
-    }}
-    items={commands.length ? [
-      ...commands.map(command => ({ id: `command:${command.id}`, label: `${command.name} · ${command.group || "未分组"}`, onSelect: () => {
-        const destination = openedTarget.current;
-        if (destination && onSelect(command, destination)) returnTarget.current = destination;
-      } })),
-      { id: "divider", type: "separator" },
-      manage,
-    ] : [{ id: "empty", label: emptyLabel, disabled: true, onSelect: () => {} }, manage]}
-  />;
+  return <Menu.Root open={menuOpen} onOpenChange={next => {
+    if (next && blocked) return;
+    if (next) returnTarget.current = null;
+    setOpening(next ? { target } : null);
+  }}>
+    <SuTermTooltip disabled={menuOpen} content={target ? "常用指令 · 填入置顶指令或管理命令" : "常用指令 · 连接 SSH 后可填入指令，也可管理命令"}>
+      <Menu.Trigger asChild data-ui-popup-trigger="" onFocus={event => {
+        if (returningFocus.current) event.preventDefault();
+        const destination = returnTarget.current;
+        returnTarget.current = null;
+        if (destination) queueMicrotask(() => onReturnFocus(destination));
+      }}>
+        <IconButton size="sm" variant="ghost" icon="code" label="常用指令" />
+      </Menu.Trigger>
+    </SuTermTooltip>
+    <Menu.Portal>
+      <Menu.Content className="ui-action-menu ui-dropdown-menu ui-scroll-area" data-ui-menu-content="" data-ui-primitive="dropdown-menu"
+        align="end" sideOffset={6} collisionPadding={12} loop onBlur={() => { enterItem.current = null; }} onCloseAutoFocus={event => {
+          // Preserve a command preview or library dialog's own opening focus.
+          if (document.activeElement?.closest(':is([role="dialog"], [role="alertdialog"])[data-state="open"]')) {
+            event.preventDefault();
+            return;
+          }
+          returningFocus.current = true;
+          queueMicrotask(() => { returningFocus.current = false; });
+        }}>
+        {sections.map((section, index) => {
+          const labelId = `${labelPrefix}-${index}`;
+          return <Menu.Group key={section.key} aria-labelledby={labelId} className="quick-command-group">
+            <Menu.Label id={labelId} className="quick-command-group-label">{section.group || "未分组"}</Menu.Label>
+            {section.commands.map(command => <Menu.Item key={command.id} className="ui-menu-item"
+              onKeyDown={armMenuEnter} onKeyUp={releaseMenuEnter} onSelect={() => {
+                if (menuOpen && openedTarget && onSelect(command, openedTarget)) returnTarget.current = openedTarget;
+              }}><span>{command.name}</span></Menu.Item>)}
+          </Menu.Group>;
+        })}
+        {!sections.length && <Menu.Item className="ui-menu-item" disabled><span>{emptyLabel}</span></Menu.Item>}
+        <Menu.Separator className="ui-menu-separator" />
+        <Menu.Item className="ui-menu-item" onKeyDown={armMenuEnter} onKeyUp={releaseMenuEnter}
+          onSelect={() => { if (menuOpen) onManage(); }}><span>管理命令</span></Menu.Item>
+      </Menu.Content>
+    </Menu.Portal>
+  </Menu.Root>;
 }
 
 export interface ShellCommandsProps {

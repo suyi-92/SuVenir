@@ -21,7 +21,7 @@ async function open(page: Page, template = "printf first\nprintf second", secret
 
 async function selectQuickCommand(page: Page) {
   await page.getByRole("button", { name: "常用指令", exact: true }).click();
-  await page.getByRole("menuitem", { name: "合成命令 · test", exact: true }).click();
+  await page.getByRole("menuitem", { name: "合成命令", exact: true }).click();
 }
 
 test("workbench actions can open a saved host from its address with no active session", async ({ page }) => {
@@ -81,7 +81,32 @@ test("a pinned instruction fills only the active SSH split and returns focus wit
   const right = page.locator('.session-pane[data-primary="true"]:visible textarea.xterm-helper-textarea');
   await expect(right).toBeFocused();
   await expect(page.locator(".session-pane:visible")).toHaveCount(2);
-  await selectQuickCommand(page);
+  const quick = page.getByRole("button", { name: "常用指令", exact: true });
+  const menu = page.getByRole("menu", { name: "常用指令", exact: true });
+  const instruction = menu.getByRole("menuitem", { name: "合成命令", exact: true });
+  await quick.focus();
+  await page.keyboard.down("Enter");
+  await expect(instruction).toBeFocused();
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(menu).toBeVisible();
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+
+  await page.keyboard.down("Enter");
+  await page.keyboard.press("ArrowDown");
+  await expect(menu.getByRole("menuitem", { name: "管理命令", exact: true })).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(instruction).toBeFocused();
+  await page.keyboard.up("Enter");
+  await expect(menu).toBeVisible();
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+
+  await page.keyboard.down("Enter");
+  await page.keyboard.down("Enter");
+  await expect(menu).toBeVisible();
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+  await page.keyboard.up("Enter");
+  await expect(menu).toBeHidden();
   await expect.poll(async () => (await sshCalls(page, "ssh_write")).length).toBe(1);
   expect(second).not.toBe(first);
   expect((await sshCalls(page, "ssh_write"))[0].args).toMatchObject({ sessionId: second, data: "printf hello" });
@@ -89,9 +114,22 @@ test("a pinned instruction fills only the active SSH split and returns focus wit
 
   await chooseTerminalAction(page, "在右侧打开本地 PowerShell");
   await expect(page.locator('.session-pane[data-primary="true"]:visible')).toContainText("fixture-local");
-  await page.getByRole("button", { name: "常用指令", exact: true }).click();
-  await expect(page.getByRole("menuitem", { name: "请选择已连接的 SSH 分屏" })).toBeDisabled();
-  await expect(page.getByRole("menuitem", { name: "合成命令 · test", exact: true })).toHaveCount(0);
+  await quick.press("ArrowDown");
+  await expect(menu.getByRole("menuitem", { name: "请选择已连接的 SSH 分屏" })).toBeDisabled();
+  await expect(menu.getByRole("menuitem", { name: "合成命令", exact: true })).toHaveCount(0);
+  await expect(menu.getByRole("menuitem", { name: "管理命令", exact: true })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(quick).toBeFocused();
+  const manageWithoutConnection = menu.getByRole("menuitem", { name: "管理命令", exact: true });
+  await page.keyboard.down("Enter");
+  await expect(manageWithoutConnection).toBeFocused();
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(manageWithoutConnection).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(menu).toBeHidden();
+  await expect(page.getByRole("dialog", { name: "命令", exact: true })).toBeVisible();
   expect(await sshCalls(page, "ssh_write")).toHaveLength(1);
 });
 
@@ -130,6 +168,7 @@ test("command sorting persists across the library and quick menu while editing u
     const commands = [
       { ...fields, id: "ten", name: "指令 10", group: "Beta", addedAt: 1_000 },
       { ...fields, id: "two", name: "指令 2", group: "Alpha", addedAt: 2_000 },
+      { ...fields, id: "twelve", name: "指令 12", group: " Alpha ", addedAt: 1_500 },
       { ...fields, id: "one", name: "指令 1", group: "" },
       { ...fields, id: "zero", name: "指令 0", group: "Alpha", addedAt: 3_000, pinned: false },
       { ...fields, id: "three", name: "指令 3", group: "Alpha", addedAt: 4_000, hostIds: ["other-host"] },
@@ -143,18 +182,48 @@ test("command sorting persists across the library and quick menu while editing u
 
   const library = page.getByRole("dialog", { name: "命令", exact: true });
   const commandNames = library.getByLabel("已保存命令").locator("[data-shell-command-select]");
-  const expectLibraryOrder = (order: number[]) => expect(commandNames).toHaveText(order.map(number => `指令 ${number}`));
-  async function expectQuickOrder(labels: string[]) {
-    await page.getByRole("button", { name: "常用指令", exact: true }).click();
-    await expect(page.getByRole("menuitem")).toHaveText([...labels, "管理命令"]);
+  const quick = page.getByRole("button", { name: "常用指令", exact: true });
+  const menu = page.getByRole("menu", { name: "常用指令", exact: true });
+  const manage = menu.getByRole("menuitem", { name: "管理命令", exact: true });
+  const commandLabels = (order: number[]) => order.map(number => `指令 ${number}`);
+  const expectLibraryOrder = (order: number[]) => expect(commandNames).toHaveText(commandLabels(order));
+  async function expectQuickGroups(sections: Array<[string, number[]]>) {
+    const groups = menu.getByRole("group");
+    await expect(groups).toHaveCount(sections.length);
+    for (const [index, [caption, order]] of sections.entries()) {
+      const group = groups.nth(index);
+      await expect(group).toHaveAccessibleName(caption);
+      await expect(group.getByText(caption, { exact: true })).toBeVisible();
+      await expect(group.getByRole("menuitem")).toHaveText(commandLabels(order));
+    }
+    await expect(menu.getByRole("menuitem")).toHaveText([...commandLabels(sections.flatMap(([, order]) => order)), "管理命令"]);
+    await expect(menu.getByRole("separator")).toHaveCount(1);
   }
 
-  await expectLibraryOrder([1, 2, 3, 10, 0]);
+  await expectLibraryOrder([1, 2, 3, 10, 12, 0]);
+  await library.getByRole("button", { name: "关闭命令窗口", exact: true }).click();
+  await page.setViewportSize({ width: 1280, height: 260 });
+  await quick.press("ArrowDown");
+  await expectQuickGroups([["未分组", [1]], ["Alpha", [2]], ["Beta", [10]], ["Alpha", [12]]]);
+  await expect(menu.getByRole("menuitem", { name: "指令 1", exact: true })).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(menu.getByRole("menuitem", { name: "指令 2", exact: true })).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(menu.getByRole("menuitem", { name: "指令 1", exact: true })).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(manage).toBeFocused();
+  await expect.poll(() => menu.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
+  await page.keyboard.press("Space");
+  await expect(menu).toBeHidden();
+  await page.setViewportSize({ width: 1280, height: 880 });
+  await expectLibraryOrder([1, 2, 3, 10, 12, 0]);
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+
   const sorts: [string, number[]][] = [
-    ["名称（降序）", [10, 3, 2, 1, 0]],
-    ["加入时间（最新优先）", [3, 2, 10, 1, 0]],
-    ["加入时间（最早优先）", [1, 10, 2, 3, 0]],
-    ["分组", [2, 3, 10, 1, 0]],
+    ["名称（降序）", [12, 10, 3, 2, 1, 0]],
+    ["加入时间（最新优先）", [3, 2, 12, 10, 1, 0]],
+    ["加入时间（最早优先）", [1, 10, 12, 2, 3, 0]],
+    ["分组", [2, 3, 12, 10, 1, 0]],
   ];
   for (const [label, order] of sorts) {
     await library.getByRole("button", { name: "命令排序", exact: true }).click();
@@ -162,9 +231,10 @@ test("command sorting persists across the library and quick menu while editing u
     await expectLibraryOrder(order);
   }
   await library.getByRole("button", { name: "关闭命令窗口", exact: true }).click();
-  await expectQuickOrder(["指令 2 · Alpha", "指令 10 · Beta", "指令 1 · 未分组"]);
-  await page.getByRole("menuitem", { name: "管理命令", exact: true }).click();
-  await expectLibraryOrder([2, 3, 10, 1, 0]);
+  await quick.click();
+  await expectQuickGroups([["Alpha", [2, 12]], ["Beta", [10]], ["未分组", [1]]]);
+  await manage.click();
+  await expectLibraryOrder([2, 3, 12, 10, 1, 0]);
 
   await library.getByRole("button", { name: "新建命令", exact: true }).click();
   const create = page.getByRole("dialog", { name: "新建命令", exact: true });
@@ -172,7 +242,7 @@ test("command sorting persists across the library and quick menu while editing u
   await create.getByRole("textbox", { name: "多行命令模板", exact: true }).fill("printf created");
   await create.getByRole("button", { name: "保存命令", exact: true }).click();
   await expect(create).toBeHidden();
-  await expectLibraryOrder([2, 3, 10, 1, 0, 4]);
+  await expectLibraryOrder([2, 3, 12, 10, 1, 0, 4]);
 
   const card = library.locator(".shell-command-card").filter({
     has: page.getByRole("button", { name: "指令 10", exact: true }),
@@ -185,13 +255,14 @@ test("command sorting persists across the library and quick menu while editing u
   await edit.getByRole("textbox", { name: "分组", exact: true }).fill("Gamma");
   await edit.getByRole("button", { name: "保存命令", exact: true }).click();
   await expect(edit).toBeHidden();
-  await expectLibraryOrder([2, 3, 11, 1, 0, 4]);
+  await expectLibraryOrder([2, 3, 12, 11, 1, 0, 4]);
 
   await page.reload();
   await connectSharedHost(page);
-  await expectQuickOrder(["指令 2 · Alpha", "指令 11 · Gamma", "指令 1 · 未分组"]);
-  await page.getByRole("menuitem", { name: "管理命令", exact: true }).click();
-  await expectLibraryOrder([2, 3, 11, 1, 0, 4]);
+  await quick.click();
+  await expectQuickGroups([["Alpha", [2, 12]], ["Gamma", [11]], ["未分组", [1]]]);
+  await manage.click();
+  await expectLibraryOrder([2, 3, 12, 11, 1, 0, 4]);
 });
 
 async function selectCommand(page: Page) {
