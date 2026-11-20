@@ -264,6 +264,7 @@ pub fn run() {
             sftp_files::workspace::sftp_workspace_download,
             sftp_drop::sftp_claim_drop,
             sftp_files::sftp_download,
+            sftp_files::relay::sftp_copy_remote,
             sftp_files::sftp_download_retry,
             sftp_files::tree::sftp_upload_directories,
             sftp_files::tree::sftp_download_tree,

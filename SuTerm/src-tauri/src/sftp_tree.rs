@@ -1476,14 +1476,22 @@ impl Actor<'_> {
                 batch.continue_live(self)?;
             }
             let phase = batch.shared.lock().unwrap().view.phase.clone();
+            let control = &self.control;
+            let job = self.job;
+            let may_continue = || {
+                !job.cancelled()
+                    && control.alive.load(Ordering::Acquire)
+                    && !control.batch_cancelled.load(Ordering::Acquire)
+                    && control.batch_pause.load(Ordering::Acquire) == 0
+            };
             let task = if phase == "preflight" {
-                batch.preflight_step(&mut self.protocol)?;
+                batch.preflight_step(&mut self.protocol, may_continue)?;
                 None
             } else if batch.state() == "scanning" {
                 batch.scan_step(&mut self.protocol)?;
                 None
             } else if phase == "baseline" {
-                batch.baseline_step(&mut self.protocol)?;
+                batch.baseline_step(&mut self.protocol, may_continue)?;
                 None
             } else if self.active.is_none() && self.queue.is_empty() {
                 batch.execution_step(&mut self.protocol, self.job, &self.control)?

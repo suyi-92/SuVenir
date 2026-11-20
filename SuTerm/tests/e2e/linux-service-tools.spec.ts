@@ -164,3 +164,36 @@ test("service controls confirm the exact target and report verified state or unk
   await expect(sidebar.getByRole("button", { name: "停止 backup" })).toBeVisible();
   await expect(sidebar.getByText(/请刷新列表核对当前状态/u)).toHaveCount(0);
 });
+
+test("log follow deduplicates snapshots, cancels the bound read, and restart requires confirmation", async ({ page }) => {
+  const { sidebar, selectHost } = await openServices(page);
+  await selectHost(firstHost.name);
+  await sidebar.getByRole("button", { name: "刷新 systemd 服务" }).click();
+  const list = await request(page, 1);
+  await report(page, list.jobId, "web.service loaded active running Web application\n");
+  await sidebar.getByRole("button", { name: "查看 web.service 的日志" }).click();
+  await report(page, (await request(page, 2)).jobId, "first line\nshared line\n");
+  await sidebar.getByRole("button", { name: "跟随日志", exact: true }).click();
+  const follow = await request(page, 3);
+  expect(follow.expectedSecurityContext).toBe("fixture-security");
+  expect(follow.command).toContain("--unit=web.service");
+  await report(page, follow.jobId, "shared line\nnew line\n");
+  const log = sidebar.locator('pre[aria-label="日志内容"]');
+  expect(await log.textContent()).toBe("first line\nshared line\nnew line");
+  const next = await request(page, 4);
+  await sidebar.getByRole("button", { name: "停止跟随", exact: true }).click();
+  await expect.poll(async () => (await sshCalls(page, "tool_cancel")).some(call => call.args.jobId === next.jobId)).toBe(true);
+  await report(page, next.jobId, "stopped follow must stay hidden");
+  await expect(log).not.toContainText("stopped follow must stay hidden");
+
+  await sidebar.getByRole("button", { name: "重启 web.service", exact: true }).click();
+  const confirmation = page.getByRole("alertdialog", { name: "确认重启服务" });
+  await expect(confirmation).toContainText("web.service");
+  expect(await sshCalls(page, "tool_start")).toHaveLength(4);
+  await confirmation.getByRole("button", { name: "确认重启", exact: true }).click();
+  const restart = await request(page, 5);
+  expect(restart.expectedSecurityContext).toBe("fixture-security");
+  expect(restart.command).toContain('try-restart -- "$unit"');
+  await report(page, restart.jobId, "Id=web.service\nLoadState=loaded\nActiveState=active\n");
+  await expect(sidebar.getByText("web.service的重启命令已完成，当前状态为 active。")).toBeVisible();
+});

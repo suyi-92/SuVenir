@@ -1,6 +1,6 @@
 import { ToolSidebar } from "./ToolSidebar";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Badge, Button, Collapsible, Dialog, Icon, IconButton, Notice, Popover, Progress, SelectField, Tabs } from "@mono-ui/core";
+import { Badge, Button, Collapsible, Dialog, Icon, IconButton, Notice, Popover, Progress, SearchField, SelectField, Tabs } from "@mono-ui/core";
 import { hostPickerOptions, type Host } from "./hosts";
 import { isDesktop } from "./ssh";
 import type { MonitorHistoryPoint } from "./linux-monitor";
@@ -25,6 +25,22 @@ function bytes(value: number | null | undefined): string {
 }
 function percent(value: number | null): string { return value === null ? "等待 / 不可用" : `${value.toFixed(1)}%`; }
 function time(value: number): string { return new Date(value).toLocaleTimeString("zh-CN", { hour12: false }); }
+function seconds(value: number | null): string { return value === null ? "不可用" : `${value.toLocaleString("zh-CN", { maximumFractionDigits: 2 })} 秒`; }
+
+interface ProcessSelection { hostId: string; attemptId: string | null; boot: string; pid: string; start: bigint }
+
+function useResourcePage<T>(items: readonly T[], scope: string, label: string) {
+  const pageSize = 100;
+  const [selection, select] = useState({ scope, page: 0 });
+  const pages = Math.ceil(items.length / pageSize);
+  const page = selection.scope === scope ? Math.max(0, Math.min(selection.page, pages - 1)) : 0;
+  return {
+    items: items.slice(page * pageSize, (page + 1) * pageSize),
+    control: pages > 1 && <SelectField label={label} hideLabel value={String(page)}
+      onValueChange={value => select({ scope, page: Number(value) })}
+      options={Array.from({ length: pages }, (_, index) => ({ value: String(index), label: `第 ${index + 1} / ${pages} 页` }))} />,
+  };
+}
 
 function SampleTime({ label, value }: { label: string; value?: number }) {
   return <span>{label} {value === undefined ? <span className="monitor-time">—</span>
@@ -75,6 +91,8 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager, tools, co
   const [tab, setTab] = useState<string | null>("overview");
   const [sort, setSort] = useState("cpu");
   const [processPage, setProcessPage] = useState(0);
+  const [processFilter, setProcessFilter] = useState("");
+  const [processDetails, setProcessDetails] = useState<ProcessSelection | null>(null);
   const [error, setError] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -83,6 +101,7 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager, tools, co
   const tabScroll = useRef(new Map<string | null, number>());
   const controls = useRef<HTMLDivElement>(null);
   const processHeading = useRef<HTMLParagraphElement>(null);
+  const processTrigger = useRef<HTMLButtonElement>(null);
   const monitorAction = useRef<HTMLButtonElement>(null);
   const stopFocus = useRef<string | null>(null);
   const selected = hosts.find(host => host.id === hostId);
@@ -108,6 +127,7 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager, tools, co
   }, [open, blocked, hostId, state.attemptId]);
   useLayoutEffect(() => {
     setMountDetails(null);
+    setProcessDetails(null);
   }, [open, blocked, hostId, tab]);
   const otherTargets = allStates.filter(item => item.host?.id !== hostId);
   const historyContent = useMonitorHistoryView({ open: open && tab === "history", host: selected ?? state.host, manager });
@@ -115,6 +135,7 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager, tools, co
     if (id !== hostId) {
       tabScroll.current.clear();
       setDetailsOpen(false);
+      setProcessFilter("");
     }
     manager.select(id);setHostId(id);setError('');
   }
@@ -140,7 +161,11 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager, tools, co
   const memoryPercent = usedMemory === null || !memory?.total ? null : usedMemory / memory.total * 100;
   const disk = state.disk;
   const filesystems = disk?.frame.filesystems ?? [];
-  const processes = [...sample?.processes ?? []].sort((left, right) => {
+  const resourceScope = `${hostId}:${state.attemptId ?? ""}`;
+  const interfacePage = useResourcePage(sample?.interfaces ?? [], `${resourceScope}:${sample?.boot ?? ""}`, "网络接口页码");
+  const filesystemPage = useResourcePage(filesystems, `${resourceScope}:${disk?.frame.boot ?? ""}`, "文件系统页码");
+  const findProcess = processFilter.trim().toLowerCase();
+  const processes = (sample?.processes ?? []).filter(value => !findProcess || value.pid.includes(findProcess) || value.name.toLowerCase().includes(findProcess)).sort((left, right) => {
     const a = sort === "cpu" ? left.cpu : left.rss;
     const b = sort === "cpu" ? right.cpu : right.rss;
     if (a === null && b !== null) return 1;
@@ -150,7 +175,10 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager, tools, co
   const processPages = Math.max(1, Math.ceil(processes.length / 100));
   const shownProcessPage = Math.min(processPage, processPages - 1);
   const shownProcesses = processes.slice(shownProcessPage * 100, (shownProcessPage + 1) * 100);
-  useEffect(() => setProcessPage(0), [hostId, sort]);
+  const sameProcessTarget = !!processDetails && processDetails.hostId === hostId && processDetails.attemptId === state.attemptId;
+  const detailedProcess = sameProcessTarget && sample?.boot === processDetails.boot
+    ? sample.processes.find(value => value.pid === processDetails.pid && value.start === processDetails.start) : undefined;
+  useEffect(() => setProcessPage(0), [hostId, sort, processFilter]);
   function changeProcessPage(value: number) {
     setProcessPage(value);
     processHeading.current?.focus({ preventScroll: true });
@@ -175,23 +203,23 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager, tools, co
     {state.history.some(point => point.cpu !== null || point.memory !== null) && <Trend history={state.history} />}
     <Collapsible title="网络与磁盘" open={detailsOpen} onOpenChange={setDetailsOpen}><div className="monitor-details">
     <section aria-label="网络接口速率">
-      <div className="monitor-section-heading"><h3>网络接口</h3></div>
+      <div className="monitor-section-heading"><h3>网络接口</h3>{interfacePage.control}</div>
       {sample.interfaces.length ? <div className="monitor-table-frame ui-scroll-area" role="region" aria-label="网络接口列表" tabIndex={0}><table className="monitor-table monitor-network-table">
         <colgroup><col /><col className="monitor-col-rate" /><col className="monitor-col-rate" /></colgroup>
         <thead><tr><th scope="col">接口</th><th scope="col" className="monitor-number">接收</th><th scope="col" className="monitor-number">发送</th></tr></thead>
-        <tbody>{sample.interfaces.map(value => <tr key={value.name}><td><span className="monitor-row-label" title={value.name}>{displayRemote(value.name)}</span></td>
+        <tbody>{interfacePage.items.map(value => <tr key={value.name}><td><span className="monitor-row-label" title={value.name}>{displayRemote(value.name)}</span></td>
           <td className="monitor-number">{value.rx === null ? <abbr title="等待区间样本">—</abbr> : `${bytes(value.rx)}/s`}</td>
           <td className="monitor-number">{value.tx === null ? <abbr title="等待区间样本">—</abbr> : `${bytes(value.tx)}/s`}</td></tr>)}</tbody></table></div> : <p className="monitor-note">未取得网络接口数据。</p>}
     </section>
     <section aria-label="文件系统容量">
-      <div className="monitor-section-heading"><h3>本地文件系统</h3></div>
+      <div className="monitor-section-heading"><h3>本地文件系统</h3>{filesystemPage.control}</div>
       {disk?.frame.status === "error" && <Notice tone="warning">文件系统采集失败或超过 3 秒，主指标继续采样。</Notice>}
       {disk?.frame.status === "unavailable" && <Notice tone="warning">GNU df、timeout 或临时目录能力不可用。</Notice>}
       {disk && filesystems.length > 0 && sample.seconds - disk.sampledSeconds > 15 && <Notice tone="warning">文件系统数据已过期。</Notice>}
       {filesystems.length ? <div className="monitor-table-frame ui-scroll-area" role="region" aria-label="文件系统列表" tabIndex={0}><table className="monitor-table monitor-filesystem-table">
         <colgroup><col /><col className="monitor-col-type" /><col className="monitor-col-capacity" /><col className="monitor-col-size" /><col className="monitor-col-percent" /></colgroup>
         <thead><tr><th scope="col">挂载点</th><th scope="col">类型</th><th scope="col" className="monitor-number">已用 / 总量</th><th scope="col" className="monitor-number">可用</th><th scope="col" className="monitor-number">使用率</th></tr></thead>
-        <tbody>{filesystems.map(value => {
+        <tbody>{filesystemPage.items.map(value => {
           const mountLabel = displayRemote(value.mount);
           return <tr key={`${value.type}:${value.mount}`}><td><Button variant="ghost" treatment="text" aria-haspopup="dialog"
             aria-label={`查看完整挂载路径 ${mountLabel}`} onClick={() => setMountDetails(value.mount)}><span className="monitor-row-label">{mountLabel}</span></Button></td>
@@ -204,8 +232,10 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager, tools, co
   </div> : <div className="monitor-empty"><Icon name="monitor" size={24} /><h3>{state.status === "starting" ? "等待首个样本" : "尚无监控样本"}</h3>
     {state.status === "idle" && <p>{selected ? "开始监控后即可查看资源使用情况。" : "选择要监控的 Linux 主机。"}</p>}</div>;
   const processView = sample ? <section className="monitor-processes">
-    <div className="monitor-section-heading monitor-process-heading"><p ref={processHeading} tabIndex={-1} className="monitor-process-count">{`已采到 ${sample.processes.length} 项 · 每页 100 项`}</p>
+    <div className="monitor-section-heading monitor-process-heading"><p ref={processHeading} tabIndex={-1} className="monitor-process-count">{findProcess
+      ? `匹配 ${processes.length} / ${sample.processes.length} 项` : `已采到 ${sample.processes.length} 项 · 每页 100 项`}</p>
       <SelectField label="进程排序" value={sort} onValueChange={setSort} options={[{ value: "cpu", label: "CPU 从高到低" }, { value: "memory", label: "内存从高到低" }]} /></div>
+    <SearchField label="搜索进程" placeholder="按进程名或 PID 搜索" value={processFilter} onValueChange={setProcessFilter} />
     <p className="ssh-hint">CPU 以单核 100% 计算，多核进程可超过 100%。RSS 为驻留内存。</p>
     {sample && !sample.ticksAvailable && <Notice tone="warning">CLK_TCK 不可用，进程 CPU 无法计算。</Notice>}
     {sample && (sample.unreadable > 0 || sample.limited) && <Notice tone="warning">
@@ -213,10 +243,16 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager, tools, co
     <div className="monitor-table-frame ui-scroll-area" role="region" aria-label="进程列表" tabIndex={0}><table className="monitor-table monitor-process-table">
       <colgroup><col className="monitor-col-pid" /><col /><col className="monitor-col-process-cpu" /><col className="monitor-col-size" /></colgroup>
       <thead><tr><th scope="col" className="monitor-number">PID</th><th scope="col">进程名</th><th scope="col" className="monitor-number">区间 CPU</th><th scope="col" className="monitor-number">RSS</th></tr></thead>
-      <tbody>{shownProcesses.map(value => <tr key={value.pid}><td className="monitor-number">{value.pid}</td><td><span className="monitor-row-label" title={value.name}>{displayRemote(value.name)}</span></td><td className="monitor-number">{percent(value.cpu)}</td><td className="monitor-number">{bytes(value.rss)}</td></tr>)}</tbody></table></div>
-    <div className="monitor-pagination"><Button size="sm" variant="secondary" disabled={shownProcessPage === 0} onClick={() => changeProcessPage(shownProcessPage - 1)}>上一页进程</Button>
+      <tbody>{shownProcesses.map(value => <tr key={`${value.pid}:${value.start}`}><td className="monitor-number">{value.pid}</td><td>
+        <Button variant="ghost" treatment="text" aria-haspopup="dialog" aria-label={`查看进程 ${displayRemote(value.name)}（PID ${value.pid}）`} onClick={event => {
+          processTrigger.current = event.currentTarget;
+          setProcessDetails({ hostId, attemptId: state.attemptId, boot: sample.boot, pid: value.pid, start: value.start });
+        }}><span className="monitor-row-label" title={displayRemote(value.name)}>{displayRemote(value.name)}</span></Button></td>
+        <td className="monitor-number">{percent(value.cpu)}</td><td className="monitor-number">{bytes(value.rss)}</td></tr>)}</tbody></table></div>
+    {findProcess && !processes.length && <p className="monitor-note" role="status">没有匹配的进程。</p>}
+    {processPages > 1 && <div className="monitor-pagination"><Button size="sm" variant="secondary" disabled={shownProcessPage === 0} onClick={() => changeProcessPage(shownProcessPage - 1)}>上一页进程</Button>
       <span>第 {shownProcessPage + 1} / {processPages} 页</span>
-      <Button size="sm" variant="secondary" disabled={shownProcessPage + 1 >= processPages} onClick={() => changeProcessPage(shownProcessPage + 1)}>下一页进程</Button></div>
+      <Button size="sm" variant="secondary" disabled={shownProcessPage + 1 >= processPages} onClick={() => changeProcessPage(shownProcessPage + 1)}>下一页进程</Button></div>}
   </section> : <p className="monitor-note">尚无进程样本。</p>;
   const connectionSetting = state.host?.id === hostId && state.attemptId ? reconnectControl?.("monitor", hostId, state.attemptId) : null;
   return <ToolSidebar panelId="monitor-panel" ref={dialogRef} bodyRef={body} open={open} blocked={blocked} onOpenChange={onOpenChange} title="Linux 主机监控"
@@ -282,6 +318,22 @@ export function LinuxHostMonitor({ open, onOpenChange, hosts, manager, tools, co
     </div>
     <Dialog title="完整挂载路径" modal={false} open={open && !blocked && mountDetails !== null} onOpenChange={value => { if (!value) setMountDetails(null); }}>
       <pre className="monitor-full-path">{mountDetails}</pre>
+    </Dialog>
+    <Dialog title="进程详情" modal={false} open={open && !blocked && tab === "processes" && sameProcessTarget} onOpenChange={value => {
+      if (!value) {
+        setProcessDetails(null);
+        requestAnimationFrame(() => (processTrigger.current?.isConnected ? processTrigger.current : processHeading.current)?.focus());
+      }
+    }}>
+      {detailedProcess && sample ? <dl className="monitor-process-details">
+        <dt>进程名</dt><dd>{displayRemote(detailedProcess.name)}</dd>
+        <dt>PID</dt><dd>{detailedProcess.pid}</dd>
+        <dt>运行时长</dt><dd>{seconds(detailedProcess.ageSeconds)}</dd>
+        <dt>累计 CPU 时间</dt><dd>{seconds(detailedProcess.cpuSeconds)}</dd>
+        <dt>区间 CPU</dt><dd>{percent(detailedProcess.cpu)}</dd>
+        <dt>驻留内存</dt><dd>{bytes(detailedProcess.rss)}</dd>
+        <dt>样本时间</dt><dd>{time(sample.receivedAt)}</dd>
+      </dl> : <p role="status" className="monitor-note">当前样本中已找不到原进程。</p>}
     </Dialog>
   </ToolSidebar>;
 }

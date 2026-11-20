@@ -21,6 +21,55 @@ async function selectQuickCommand(page: Page) {
   await page.getByRole("menuitem", { name: "合成命令", exact: true }).click();
 }
 
+test("workbench actions can open a saved host from its address with no active session", async ({ page }) => {
+  await installSshMock(page);
+  await page.goto("/");
+  await page.evaluate(host => localStorage.setItem("suterm.hosts.v1", JSON.stringify([host])), host);
+  await page.reload();
+  await page.getByRole("button", { name: "工作台命令", exact: true }).click();
+  const search = page.getByRole("combobox", { name: "搜索工作台命令", exact: true });
+  await search.fill(host.address);
+  await expect(page.getByRole("option", { name: host.name })).toBeVisible();
+  await search.press("Enter");
+  await expect(page.locator(".session-tab-trigger[aria-pressed=true]")).toHaveAttribute("aria-description", /^已连接/u);
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
+});
+
+for (const fillFrom of ["shortcut", "button"] as const) {
+test(`the docked command draft stays bound to its original split when using the ${fillFrom}`, async ({ page }) => {
+  const first = await open(page, "printf hello");
+  await terminalShortcut(page, "Control+Shift+E");
+  await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(2);
+  const second = (await sshCalls(page, "ssh_connect"))[1].args.sessionId;
+  await chooseTerminalAction(page, "打开底部命令栏");
+  const dock = page.getByRole("region", { name: "底部命令栏" });
+  const input = dock.getByRole("textbox", { name: "命令内容" });
+  const submit = dock.getByRole("button", { name: "填入终端" });
+  await input.fill("prin");
+  await input.press("Alt+ArrowDown");
+  await input.press("Tab");
+  await expect(input).toHaveValue("printf hello");
+  const other = page.locator('.session-pane:not([data-primary="true"]):visible textarea.xterm-helper-textarea');
+  await other.focus();
+  await expect(submit).toBeDisabled();
+  await expect(input).toHaveValue("printf hello");
+  await page.locator('.session-pane:not([data-primary="true"]):visible textarea.xterm-helper-textarea').focus();
+  await expect(submit).toBeEnabled();
+  await (fillFrom === "shortcut" ? input : submit).focus();
+  if (fillFrom === "shortcut") await page.keyboard.down("Control");
+  await page.keyboard.down("Enter");
+  await page.keyboard.down("Enter");
+  await expect(dock).toBeVisible();
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+  await page.keyboard.up("Enter");
+  if (fillFrom === "shortcut") await page.keyboard.up("Control");
+  await expect(dock).not.toBeVisible();
+  await expect.poll(async () => (await sshCalls(page, "ssh_write")).length).toBe(1);
+  expect(second).not.toBe(first);
+  expect((await sshCalls(page, "ssh_write"))[0].args).toMatchObject({ sessionId: second, data: "printf hello" });
+});
+}
+
 test("a pinned instruction fills only the active SSH split and returns focus without sending Enter", async ({ page }) => {
   const first = await open(page, "printf hello", false, true);
   await terminalShortcut(page, "Control+Shift+E");

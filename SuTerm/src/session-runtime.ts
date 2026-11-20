@@ -7,7 +7,7 @@ import { localSshShellLabels, type LocalSshShell, type SessionSource } from "./s
 import {
   ackSsh,
   connectSsh,
-  startLocalPowerShell,
+  startLocalShell,
   disconnectSsh,
   resizeSsh,
   sendSshSignal,
@@ -839,7 +839,9 @@ export class SessionRuntime {
       securityContext: undefined,
       shellIntegration: undefined,
       shellHookInstalled: false,
-      shellKind: this.snapshot.source === "local-powershell" ? "powershell" : undefined,
+      shellKind: this.snapshot.source === "local-powershell"
+        ? this.snapshot.localShell === "cmd" ? undefined : this.snapshot.localShell === "gitBash" ? "bash" : "powershell"
+        : undefined,
       knownShellKind: undefined,
       shellVersion: undefined,
       terminalIssue: undefined,
@@ -875,8 +877,8 @@ export class SessionRuntime {
     const address = host.address.includes(":") ? `[${messageText(host.address)}]` : messageText(host.address);
     const destination = `${host.user && !host.useConfigUser ? messageText(host.user) + "@" : ""}${address}${host.useConfigPort ? "" : ":" + host.port}`;
     const client = localShell ? `使用本地 ${localSshShellLabels[localShell]} ` : "";
-    this.terminal.writeln(local ? `${separator}[正在启动本地 PowerShell]` : `${separator}[${client}正在连接 ${destination}]`);
-    const start = local ? startLocalPowerShell : connectSsh;
+    this.terminal.writeln(local ? `${separator}[正在启动${host.name}]` : `${separator}[${client}正在连接 ${destination}]`);
+    const start = local ? startLocalShell : connectSsh;
     connection.started = start({
       sessionId: connection.backendId,
       host: { ...host },
@@ -1071,7 +1073,7 @@ export class SessionRuntime {
   }
 
   private updateLabel(): void {
-    const label = this.snapshot.source === "local-powershell" ? "本地 PowerShell 终端" : `${this.snapshot.host.name} SSH 终端`;
+    const label = `${this.snapshot.host.name}${this.snapshot.source === "local-powershell" ? "" : " SSH"} 终端`;
     this.element.setAttribute("aria-label", label);
     this.terminal.textarea?.setAttribute("aria-label", label);
   }

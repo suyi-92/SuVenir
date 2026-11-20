@@ -14,8 +14,8 @@ const POWERSHELL_COMMAND: &str = concat!(
 const BASH_COMMAND: &str = r#"export MSYS2_ARG_CONV_EXCL='*'; "$@"; exit $?"#;
 
 pub(super) struct ShellExecutable {
-    path: PathBuf,
-    packaged: bool,
+    pub(super) path: PathBuf,
+    pub(super) packaged: bool,
 }
 
 impl ShellExecutable {
@@ -31,7 +31,7 @@ fn powershell7_executable() -> Option<ShellExecutable> {
 }
 
 impl LocalSshShell {
-    fn label(self) -> &'static str {
+    pub(super) fn label(self) -> &'static str {
         match self {
             Self::PowerShell => "本机 PowerShell",
             Self::WindowsPowerShell => "Windows PowerShell",

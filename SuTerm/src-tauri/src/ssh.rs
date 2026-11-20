@@ -1024,7 +1024,8 @@ impl Diagnostics {
 
 #[tauri::command]
 pub async fn local_powershell_connect(
-    state: State<'_, SshSessions>, session_id: String, cols: u16, rows: u16, on_event: Channel<SshEvent>,
+    state: State<'_, SshSessions>, session_id: String, cols: u16, rows: u16,
+    shell: Option<LocalSshShell>, on_event: Channel<SshEvent>,
 ) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -1032,13 +1033,13 @@ pub async fn local_powershell_connect(
         let size = terminal_size(cols, rows)?;
         let generation = state.registry.lock().map_err(|_| "终端会话状态不可用")?.generation;
         let launch = state.reserve(&session_id, generation)?;
-        tauri::async_runtime::spawn_blocking(move || local_powershell::start(launch, size, on_event))
-            .await.map_err(|error| format!("本机 PowerShell 启动任务失败：{error}"))?
+        tauri::async_runtime::spawn_blocking(move || local_powershell::start(launch, size, shell, on_event))
+            .await.map_err(|error| format!("本地终端启动任务失败：{error}"))?
     }
     #[cfg(not(windows))]
     {
-        let _ = (state, session_id, cols, rows, on_event);
-        Err("本机 PowerShell 需要 Windows 桌面应用。".into())
+        let _ = (state, session_id, cols, rows, shell, on_event);
+        Err("本地终端需要 Windows 桌面应用。".into())
     }
 }
 

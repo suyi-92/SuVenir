@@ -141,7 +141,7 @@ test("effective configuration runs on explicit action and becomes invalid after 
       if (command === "ssh_resolve_config") {
         state.count++;
         return { requestId: args.requestId, input: args.host.sshAlias || args.host.address, arguments: [], source: "managed-openssh-effective-config", clientVersion: "OpenSSH fixture", resolvedAt: Date.now(),
-          values: { hostname: [args.host.address], identityfile: ["key one", "key two"] }, sources: [], warnings: [] };
+          values: { hostname: [args.host.address], identityfile: ["key one", "key two"], proxyjump: ["first-hop,ops@[2001:db8::22]:2200"] }, sources: [], warnings: [] };
       }
       return previous(command, args);
     };
@@ -154,6 +154,8 @@ test("effective configuration runs on explicit action and becomes invalid after 
   expect(await page.evaluate(() => (window as any).__configurationPreview.count)).toBe(0);
   await preview.getByRole("button", { name: "执行配置解析", exact: true }).click();
   await expect(preview.getByRole("region", { name: "OpenSSH 有效配置结果", exact: true })).toContainText("identityfile key two");
+  const route = preview.getByRole("region", { name: "SSH 连接路径", exact: true });
+  await expect(route.getByRole("listitem")).toHaveText(["本机", "first-hop", "ops@[2001:db8::22]:2200", `${configHost.user}@${configHost.address}:${configHost.port}`]);
   await page.evaluate(() => { (window as any).__configurationPreview.current = false; });
   await expect(preview).toContainText("SSH 配置来源已变化", { timeout: 5000 });
   await expect(preview.getByRole("region", { name: "OpenSSH 有效配置结果", exact: true })).toHaveCount(0);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  actionForLinuxServiceRow, applyLinuxServiceAction, linuxServiceActionCommand, linuxServiceCommand,
+  actionForLinuxServiceRow, applyLinuxServiceAction, followLinuxServiceLog, linuxServiceActionCommand, linuxServiceCommand,
   linuxServiceActions, linuxServiceOutputLimit, linuxServiceTarget, LinuxServiceTargetChangedError,
   measureSshCommandResponse, parseLinuxServiceRows, readLinuxServiceList, readLinuxServiceLog,
 } from "../src/linux-service-tools.ts";
@@ -182,6 +182,21 @@ test("SSH response uses the current authenticated target and requires a successf
   await assert.rejects(failed, /远程读取失败/u);
 });
 
+test("bounded log snapshots preserve repeated lines and mark missing overlap", () => {
+  const previous = { text: "old\ntwice\ntwice\n", diagnostic: "" };
+  const displayed = { ...previous, gap: false, limited: false };
+  const latest = { text: "twice\ntwice\nnew\n", diagnostic: "" };
+  const append = followLinuxServiceLog(displayed, previous, latest);
+  assert.deepEqual(append, { text: "old\ntwice\ntwice\nnew", diagnostic: "", gap: false, limited: false });
+  assert.deepEqual(followLinuxServiceLog(append, latest, latest), append);
+  const gap = followLinuxServiceLog(append, latest, { text: "different\n", diagnostic: "rotated" });
+  assert.deepEqual(gap, { text: "old\ntwice\ntwice\nnew\ndifferent", diagnostic: "rotated", gap: true, limited: false });
+  const long = followLinuxServiceLog(gap, { text: "different", diagnostic: "" },
+    { text: `different\n${"bounded\n".repeat(1500)}`, diagnostic: "" });
+  assert.equal(long.text.split("\n").length, 1000);
+  assert.equal(long.limited, true);
+});
+
 test("action commands inspect exact target and stable state before changing it and inspect it afterward", () => {
   const unit = parseLinuxServiceRows("systemd", systemdRow).rows[0];
   const container = parseLinuxServiceRows("docker", dockerRow).rows[0];
@@ -192,6 +207,9 @@ test("action commands inspect exact target and stable state before changing it a
   assert.equal(actionForLinuxServiceRow("docker", { ...container, state: "restarting" }), undefined);
 
   const unitCommand = linuxServiceActionCommand("systemd", "fixture", unit, "stop");
+  assert.match(linuxServiceActionCommand("systemd", "fixture", unit, "restart"), /try-restart -- "\$unit"/u);
+  assert.match(linuxServiceActionCommand("docker", "fixture", container, "restart"), /container restart --time 10 -- "\$container"/u);
+  assert.throws(() => linuxServiceActionCommand("docker", "fixture", { ...container, state: "exited" }, "restart"), /状态与列表不同/u);
   assert.match(unitCommand, /systemctl .* show -p Id -p LoadState -p ActiveState -- "\$unit"/u);
   assert.match(unitCommand, /Id=\$unit.*ActiveState=active.*target-changed/u);
   assert.ok(unitCommand.indexOf("target-changed") < unitCommand.indexOf('stop -- "$unit"'));

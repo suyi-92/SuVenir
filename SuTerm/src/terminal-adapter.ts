@@ -359,6 +359,7 @@ interface MarkedBlock {
 export class TerminalCommandFolding implements IDisposable {
   private readonly serializer = new SerializeAddon();
   private readonly blocks: MarkedBlock[] = [];
+  private readonly foldedBlocks = new Set<MarkedBlock>();
   private projection: Terminal | null = null;
   private projectionHost: HTMLDivElement | null = null;
   private projectionInput: TerminalInputAdapter | null = null;
@@ -427,6 +428,7 @@ export class TerminalCommandFolding implements IDisposable {
     this.blocks.push({ id, command, start, folded: false });
     while (this.blocks.length > 1000) {
       const old = this.blocks.shift()!;
+      this.foldedBlocks.delete(old);
       old.start.dispose();
       old.end?.dispose();
     }
@@ -454,12 +456,15 @@ export class TerminalCommandFolding implements IDisposable {
     )
       return;
     block.folded = !block.folded;
+    if (block.folded) this.foldedBlocks.add(block);
+    else this.foldedBlocks.delete(block);
     this.update();
     this.changed();
   }
 
   revealAll(): void {
-    for (const block of this.blocks) block.folded = false;
+    for (const block of this.foldedBlocks) block.folded = false;
+    this.foldedBlocks.clear();
     this.hideProjection();
     this.changed();
   }
@@ -472,7 +477,7 @@ export class TerminalCommandFolding implements IDisposable {
   }
 
   update(): void {
-    if (this.disposed) return;
+    if (this.disposed || (!this.foldedBlocks.size && !this.projection)) return;
     this.dirty = true;
     if (!this.frame)
       this.frame = requestAnimationFrame(() => {
@@ -482,6 +487,7 @@ export class TerminalCommandFolding implements IDisposable {
   }
 
   private hideProjection(): void {
+    if (!this.projection) return;
     const focused =
       this.projection?.textarea === this.host.ownerDocument.activeElement;
     this.options.onProjectionChange?.(null);
@@ -506,20 +512,16 @@ export class TerminalCommandFolding implements IDisposable {
     )
       return;
     this.dirty = false;
-    const ranges = this.blocks
-      .filter(
-        (block) =>
-          block.folded &&
-          block.end &&
-          !block.start.isDisposed &&
-          !block.end.isDisposed,
-      )
-      .map((block) => ({
-        start: block.start.line,
-        end: block.end!.line,
-        block,
-      }))
-      .sort((a, b) => a.start - b.start);
+    const ranges = [];
+    for (const block of this.foldedBlocks) {
+      if (!block.end || block.start.isDisposed || block.end.isDisposed) {
+        this.foldedBlocks.delete(block);
+        block.folded = false;
+      } else {
+        ranges.push({ start: block.start.line, end: block.end.line, block });
+      }
+    }
+    ranges.sort((a, b) => a.start - b.start);
     if (
       !ranges.length ||
       this.terminal.buffer.active.type !== "normal" ||

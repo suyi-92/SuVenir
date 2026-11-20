@@ -2,9 +2,10 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import { Badge, Button, ConfirmDialog, Notice, SearchField } from "@mono-ui/core";
 import type { Host } from "./hosts";
 import {
-  actionForLinuxServiceRow, displayLinuxServiceText, linuxServiceActions, linuxServiceLogLines, linuxServiceTarget, LinuxServiceTargetChangedError,
+  actionForLinuxServiceRow, displayLinuxServiceText, followLinuxServiceLog, linuxServiceActions, linuxServiceActionNames as actionNames,
+  linuxServiceLogLines, linuxServiceTarget, LinuxServiceTargetChangedError,
   measureSshCommandResponse, readLinuxServiceList, readLinuxServiceLog, type LinuxServiceKind, type LinuxServiceList,
-  type LinuxServiceAction, type LinuxServiceActionFeedback, type LinuxServiceLog, type LinuxServiceRow, type LinuxServiceTarget, type SshCommandResponse,
+  type LinuxServiceAction, type LinuxServiceActionFeedback, type LinuxServiceLog, type LinuxServiceLogFollow, type LinuxServiceRow, type LinuxServiceTarget, type SshCommandResponse,
 } from "./linux-service-tools";
 import { isDesktop } from "./ssh";
 import type { ToolJobManager } from "./tool-runtime";
@@ -12,7 +13,6 @@ import "./linux-service-tools.css";
 
 const commonKeyStorageKey = "suterm.ssh.common-key.v1";
 const labels = { systemd: "systemd 服务", docker: "Docker 容器" };
-const actionNames = { start: "启动", stop: "停止" };
 const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 function currentTarget(host: Host, configRevision?: string) {
@@ -59,8 +59,10 @@ interface LogSelection {
   kind: LinuxServiceKind;
   row: LinuxServiceRow;
   trigger: HTMLButtonElement;
-  data?: LinuxServiceLog;
+  data?: LinuxServiceLog | LinuxServiceLogFollow;
+  latest?: LinuxServiceLog;
 }
+interface FollowSelection { selection: LogSelection; securityContext: string }
 interface ServiceConfirmation {
   kind: LinuxServiceKind;
   row: LinuxServiceRow;
@@ -74,6 +76,8 @@ function ServiceLists({ target, tools, configRevision }: {
   const [reading, setReading] = useState<Operation>();
   const [lists, setLists] = useState<Lists>({});
   const [log, setLog] = useState<LogSelection>();
+  const [follow, setFollow] = useState<FollowSelection>();
+  const followController = useRef<AbortController | null>(null);
   const [response, setResponse] = useState<SshCommandResponse>();
   const [confirmation, setConfirmation] = useState<ServiceConfirmation>();
   const [error, setError] = useState<{ kind: ReadKind; text: string }>();
@@ -92,13 +96,17 @@ function ServiceLists({ target, tools, configRevision }: {
   }, []);
   useLayoutEffect(() => {
     if (action?.status === "failed" && action.targetChanged) {
-      setLists({});
-      setLog(undefined);
-      setResponse(undefined);
+      clearTargetData();
     }
   }, [action]);
 
+  function stopFollow() {
+    followController.current?.abort();
+    setFollow(undefined);
+  }
+
   function clearTargetData() {
+    stopFollow();
     setLists({});
     setLog(undefined);
     setResponse(undefined);
@@ -107,6 +115,50 @@ function ServiceLists({ target, tools, configRevision }: {
   function verifyCurrentTarget() {
     const latest = currentTarget(target.host, configRevision);
     if (latest.fingerprint !== target.fingerprint) throw new LinuxServiceTargetChangedError();
+  }
+
+  useEffect(() => {
+    if (!follow?.selection.data || !follow.selection.latest) return;
+    const { selection, securityContext } = follow;
+    const { kind, row } = selection;
+    const controller = new AbortController();
+    followController.current = controller;
+    let previous = follow.selection.latest;
+    const original = follow.selection.data;
+    let displayed: LinuxServiceLogFollow = { ...original, gap: "gap" in original && original.gap, limited: "limited" in original && original.limited };
+    let timer: number;
+    async function poll() {
+      try {
+        verifyCurrentTarget();
+        const current = await readLinuxServiceLog(tools, target, kind, row.id, securityContext, controller.signal);
+        if (controller.signal.aborted) return;
+        displayed = followLinuxServiceLog(displayed, previous, current);
+        if (current.text) previous = current;
+        const next = displayed, latest = previous;
+        setLog(value => value?.row === row ? { ...value, data: next, latest } : value);
+        timer = window.setTimeout(() => void poll(), 2500);
+      } catch (reason) {
+        if (controller.signal.aborted) return;
+        if (reason instanceof LinuxServiceTargetChangedError) clearTargetData();
+        else stopFollow();
+        setError({ kind, text: errorText(reason) });
+      }
+    }
+    void poll();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+      if (followController.current === controller) followController.current = null;
+    };
+  }, [follow, tools, target.fingerprint]);
+
+  function toggleFollow() {
+    if (follow) { stopFollow(); return; }
+    if (!log?.data || pending.current || actions.get(target.fingerprint)?.status === "running") return;
+    const list = lists[log.kind];
+    if (!list?.rows.includes(log.row)) return;
+    setError(undefined);
+    setFollow({ selection: log, securityContext: list.securityContext });
   }
 
   async function read(kind: ReadKind, selection?: LogSelection) {
@@ -123,6 +175,7 @@ function ServiceLists({ target, tools, configRevision }: {
     const controller = new AbortController();
     const operation = { kind, controller, row: selection?.row };
     pending.current = operation;
+    stopFollow();
     setReading(operation);
     setError(undefined);
     if (kind === "response") setResponse(undefined);
@@ -141,7 +194,7 @@ function ServiceLists({ target, tools, configRevision }: {
         }
       } else if (selection && list) {
         const data = await readLinuxServiceLog(tools, target, kind, selection.row.id, list.securityContext, controller.signal);
-        if (pending.current === operation) setLog({ ...selection, data });
+        if (pending.current === operation) setLog({ ...selection, data, latest: data });
       } else {
         const data = await readLinuxServiceList(tools, target, kind, controller.signal);
         if (pending.current === operation) {
@@ -160,11 +213,12 @@ function ServiceLists({ target, tools, configRevision }: {
     }
   }
 
-  function askAction(kind: LinuxServiceKind, row: LinuxServiceRow) {
+  function askAction(kind: LinuxServiceKind, row: LinuxServiceRow, action: LinuxServiceAction) {
     if (pending.current || confirmation || actions.get(target.fingerprint)?.status === "running") return;
     const list = lists[kind];
-    const action = actionForLinuxServiceRow(kind, row);
-    if (action && list?.rows.includes(row)) setConfirmation({ kind, row, action, securityContext: list.securityContext });
+    if (actionForLinuxServiceRow(kind, row) === (action === "restart" ? "stop" : action) && list?.rows.includes(row)) {
+      setConfirmation({ kind, row, action, securityContext: list.securityContext });
+    }
   }
 
   function confirmAction() {
@@ -181,6 +235,7 @@ function ServiceLists({ target, tools, configRevision }: {
       return;
     }
     if (!actions.start(target, kind, row, action, securityContext)) return;
+    stopFollow();
     setError(undefined);
     setLog(undefined);
     setLists(previous => ({ ...previous, [kind]: undefined }));
@@ -191,6 +246,7 @@ function ServiceLists({ target, tools, configRevision }: {
   }
 
   function closeLog() {
+    stopFollow();
     if (pending.current?.row) {
       const operation = pending.current;
       pending.current = null;
@@ -223,7 +279,8 @@ function ServiceLists({ target, tools, configRevision }: {
       error={error?.kind === kind ? error.text : undefined} onRefresh={() => { void read(kind); }} onCancel={cancelRead}
       action={action?.kind === kind ? action : undefined}
       onReadLog={(row, trigger) => { void read(kind, { kind, row, trigger }); }} onCloseLog={closeLog}
-      onAction={row => askAction(kind, row)} />)}
+      following={follow?.selection.kind === kind} onToggleFollow={toggleFollow}
+      onAction={(row, serviceAction) => askAction(kind, row, serviceAction)} />)}
     <ConfirmDialog open={!!confirmation} onOpenChange={open => { if (!open) setConfirmation(undefined); }}
       title={confirmation ? `确认${actionNames[confirmation.action]}${confirmation.kind === "docker" ? "容器" : "服务"}` : "确认远程操作"}
       confirmLabel={confirmation ? `确认${actionNames[confirmation.action]}` : undefined}
@@ -237,7 +294,9 @@ function ServiceLists({ target, tools, configRevision }: {
         </dl>
         <p>{confirmation.kind === "systemd"
           ? `systemd 将${actionNames[confirmation.action]}此服务，并处理相关依赖。`
-          : confirmation.action === "start" ? "Docker 将启动此容器。" : "Docker 将停止此容器，等待 10 秒后可能强制结束容器进程。"}</p>
+          : confirmation.action === "start" ? "Docker 将启动此容器。"
+          : confirmation.action === "restart" ? "Docker 将停止并重新启动此容器，停止阶段等待 10 秒后可能强制结束容器进程。"
+          : "Docker 将停止此容器，等待 10 秒后可能强制结束容器进程。"}</p>
       </div>}
     </ConfirmDialog>
   </div>;
@@ -254,15 +313,22 @@ function statusTone(state: string) {
   return "neutral";
 }
 
-function ServiceSection({ kind, list, busy, reading, log, logHeading, action, error, onRefresh, onCancel, onReadLog, onCloseLog, onAction }: {
+function ServiceSection({ kind, list, busy, reading, log, logHeading, action, error, onRefresh, onCancel, onReadLog, onCloseLog, following, onToggleFollow, onAction }: {
   kind: LinuxServiceKind; list?: LinuxServiceList; busy: boolean; reading: boolean;
   log?: LogSelection; logHeading: React.Ref<HTMLHeadingElement>; error?: string;
   action?: LinuxServiceActionFeedback;
   onRefresh: () => void; onCancel: () => void;
   onReadLog: (row: LinuxServiceRow, trigger: HTMLButtonElement) => void; onCloseLog: () => void;
-  onAction: (row: LinuxServiceRow) => void;
+  following: boolean; onToggleFollow: () => void;
+  onAction: (row: LinuxServiceRow, action: LinuxServiceAction) => void;
 }) {
   const [filter, setFilter] = useState("");
+  const logContent = useRef<HTMLPreElement>(null);
+  const logAtEnd = useRef(true);
+  useLayoutEffect(() => {
+    const content = logContent.current;
+    if (following && logAtEnd.current && content) content.scrollTop = content.scrollHeight;
+  }, [following, log?.data?.text]);
   const label = labels[kind];
   const find = filter.trim().toLowerCase();
   const rows = list?.rows.filter(row => [row.name, row.id, row.state, row.description]
@@ -286,13 +352,25 @@ function ServiceSection({ kind, list, busy, reading, log, logHeading, action, er
     {log && <section className="linux-service-log" aria-label={`${displayLinuxServiceText(log.row.name)} 的日志`}>
       <div className="linux-service-heading">
         <h4 ref={logHeading} tabIndex={-1}>{displayLinuxServiceText(log.row.name)} · 最多 {linuxServiceLogLines} 条近期日志</h4>
-        <Button size="sm" variant="ghost" onClick={onCloseLog}>关闭日志</Button>
+        <div className="linux-service-row-actions">
+          {log.data && <Button size="sm" variant="secondary" disabled={busy} onClick={() => {
+            logAtEnd.current = true;
+            onToggleFollow();
+          }}>{following ? "停止跟随" : "跟随日志"}</Button>}
+          <Button size="sm" variant="ghost" onClick={onCloseLog}>关闭日志</Button>
+        </div>
       </div>
       {kind === "docker" && <p className="monitor-note"><code>{log.row.id.slice(0, 12)}</code></p>}
       {reading && <p className="monitor-note" role="status">正在连接并读取日志…</p>}
+      {following && <p className="monitor-note" role="status">正在跟随日志</p>}
       {error && <Notice tone="danger"><span className="linux-service-diagnostic">{error}</span></Notice>}
       {log.data?.diagnostic && <Notice tone="warning"><span className="linux-service-diagnostic">{log.data.diagnostic}</span></Notice>}
-      {log.data && (log.data.text ? <pre className="ui-scroll-area" tabIndex={0} aria-label="日志内容">{log.data.text}</pre>
+      {log.data && "gap" in log.data && log.data.gap && <Notice tone="warning">两次读取的日志没有重叠，中间可能存在未显示的日志。</Notice>}
+      {log.data && "limited" in log.data && log.data.limited && <p className="monitor-note">已省略超出显示上限的较早日志。</p>}
+      {log.data && (log.data.text ? <pre className="ui-scroll-area" ref={logContent} tabIndex={0} aria-label="日志内容" onScroll={event => {
+        const node = event.currentTarget;
+        logAtEnd.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 4;
+      }}>{log.data.text}</pre>
         : <p className="monitor-note" role="status">没有可读取的日志。</p>)}
     </section>}
     {list?.diagnostic && <Notice tone="warning"><span className="linux-service-diagnostic">{list.diagnostic}</span></Notice>}
@@ -316,7 +394,9 @@ function ServiceSection({ kind, list, busy, reading, log, logHeading, action, er
             <Button size="sm" variant="ghost" aria-disabled={busy} aria-label={`查看 ${name} 的日志`}
               onClick={event => { if (!busy) onReadLog(row, event.currentTarget); }}>日志</Button>
             {availableAction && <Button size="sm" variant="ghost" aria-disabled={busy} aria-label={`${actionNames[availableAction]} ${name}`}
-              onClick={() => { if (!busy) onAction(row); }}>{actionNames[availableAction]}</Button>}
+              onClick={() => { if (!busy) onAction(row, availableAction); }}>{actionNames[availableAction]}</Button>}
+            {availableAction === "stop" && <Button size="sm" variant="ghost" aria-disabled={busy} aria-label={`重启 ${name}`}
+              onClick={() => { if (!busy) onAction(row, "restart"); }}>重启</Button>}
           </div>
         </li>;
       })}

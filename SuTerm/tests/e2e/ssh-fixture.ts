@@ -119,7 +119,9 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
               setTimeout(() => {
                 emit(args.sessionId, { type: "status", status: "connected",
                   ...(local ? { phase: "process", message: "本地终端已启动", windowsPty: { backend: "conpty", buildNumber: 22621 } } : {}) });
-                if (local) emit(args.sessionId, { type: "localShellInfo", shellVersion: "7.6.9" });
+                if (local && args.shell !== "cmd" && args.shell !== "gitBash") emit(args.sessionId, {
+                  type: "localShellInfo", shellVersion: args.shell === "windowsPowerShell" ? "5.1.22621.4111" : "7.6.9",
+                });
                 output(args.sessionId, local ? "fixture-local PS> " : "fixture-remote$ ");
               }, 0);
             }

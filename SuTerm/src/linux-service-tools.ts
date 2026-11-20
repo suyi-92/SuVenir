@@ -2,7 +2,8 @@ import type { Host } from "./hosts";
 import type { ToolEvent, ToolJobManager } from "./tool-runtime";
 
 export type LinuxServiceKind = "systemd" | "docker";
-export type LinuxServiceAction = "start" | "stop";
+export type LinuxServiceAction = "start" | "stop" | "restart";
+export const linuxServiceActionNames: Record<LinuxServiceAction, string> = { start: "启动", stop: "停止", restart: "重启" };
 
 export interface LinuxServiceRow {
   id: string;
@@ -30,6 +31,11 @@ export interface LinuxServiceList {
 export interface LinuxServiceLog {
   text: string;
   diagnostic: string;
+}
+
+export interface LinuxServiceLogFollow extends LinuxServiceLog {
+  gap: boolean;
+  limited: boolean;
 }
 
 export interface SshCommandResponse {
@@ -121,18 +127,19 @@ export function actionForLinuxServiceRow(kind: LinuxServiceKind, row: LinuxServi
 }
 
 export function linuxServiceActionCommand(kind: LinuxServiceKind, attemptId: string, row: LinuxServiceRow, action: LinuxServiceAction): string {
-  if ((action !== "start" && action !== "stop") || actionForLinuxServiceRow(kind, row) !== action) throw new LinuxServiceRowChangedError();
+  if (actionForLinuxServiceRow(kind, row) !== (action === "restart" ? "stop" : action) || !Object.hasOwn(linuxServiceActionNames, action)) throw new LinuxServiceRowChangedError();
   if (kind === "systemd") {
+    const verb = action === "restart" ? "try-restart" : action;
     return linuxUtilityCommand(attemptId, "systemctl", `unit=${quote(row.id)}
 inspect() { timeout -k 2s 5s systemctl --no-pager --no-ask-password show -p Id -p LoadState -p ActiveState -- "$unit"; }
 matches() { printf '%s\\n' "$observed" | grep -Fxq -- "$1"; }
 if ! command -v grep >/dev/null 2>&1; then mark grep-missing; exit 0; fi
 observed=$(inspect) || exit "$?"
 if ! matches "Id=$unit" || ! matches LoadState=loaded || ! matches ${quote(`ActiveState=${row.state}`)}; then mark target-changed; exit 0; fi
-timeout -k 2s 20s systemctl --no-pager --no-ask-password ${action} -- "$unit" >/dev/null || exit "$?"
+timeout -k 2s 20s systemctl --no-pager --no-ask-password ${verb} -- "$unit" >/dev/null || exit "$?"
 inspect || exit "$?"`);
   }
-  const verb = action === "stop" ? "stop --time 10" : "start";
+  const verb = action === "start" ? "start" : `${action} --time 10`;
   const format = quote("{{.Id}}\t{{.State.Status}}");
   return linuxUtilityCommand(attemptId, "docker", `container=${quote(row.id)}
 inspect() { timeout -k 2s 5s docker container inspect --format ${format} -- "$container"; }
@@ -296,12 +303,43 @@ export async function readLinuxServiceLog(tools: ServiceToolJobs, target: LinuxS
   return { text: kind === "systemd" && body.trim() === "-- No entries --" ? "" : displayLinuxServiceText(body), diagnostic };
 }
 
+function logLines(text: string): string[] {
+  return text ? text.replace(/\n$/u, "").split("\n") : [];
+}
+
+export function followLinuxServiceLog(displayed: LinuxServiceLogFollow, previous: LinuxServiceLog, current: LinuxServiceLog): LinuxServiceLogFollow {
+  if (!current.text) return { ...displayed, diagnostic: current.diagnostic };
+  const next = logLines(current.text);
+  const prior = logLines(previous.text);
+  // Compute the longest previous suffix that matches the next snapshot's prefix.
+  const prefix = new Uint32Array(next.length);
+  for (let index = 1, found = 0; index < next.length; index++) {
+    while (found && next[index] !== next[found]) found = prefix[found - 1];
+    if (next[index] === next[found]) found++;
+    prefix[index] = found;
+  }
+  let overlap = 0;
+  for (const line of prior) {
+    while (overlap && line !== next[overlap]) overlap = prefix[overlap - 1];
+    if (line === next[overlap]) overlap++;
+  }
+  const combined = [...logLines(displayed.text), ...next.slice(overlap)];
+  const maxLines = 1000;
+  const text = combined.slice(-maxLines).join("\n");
+  return {
+    text: text.slice(-linuxServiceOutputLimit),
+    diagnostic: current.diagnostic,
+    gap: displayed.gap || prior.length > 0 && overlap === 0,
+    limited: displayed.limited || combined.length > maxLines || text.length > linuxServiceOutputLimit,
+  };
+}
+
 export async function applyLinuxServiceAction(tools: ServiceToolJobs, target: LinuxServiceTarget, kind: LinuxServiceKind,
   row: LinuxServiceRow, action: LinuxServiceAction, expectedSecurityContext: string, signal: AbortSignal): Promise<{ state: string; diagnostic: string }> {
   if (!expectedSecurityContext) throw new LinuxServiceTargetChangedError();
   try {
     const { body, diagnostic } = await readLinuxHostOutput(tools, target, { kind, mode: "action",
-      label: `${action === "start" ? "启动" : "停止"} ${serviceLabel(kind)}`,
+      label: `${linuxServiceActionNames[action]} ${serviceLabel(kind)}`,
       command: id => linuxServiceActionCommand(kind, id, row, action), expectedSecurityContext }, signal);
     const lines = body.trimEnd().split("\n");
     let state: string | undefined;

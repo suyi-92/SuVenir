@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import ts from "typescript";
 import { editorEncodedBytes, editorPatchedBytes, editorTextPatch, parseSftpEditorText, serializeSftpEditorText, SftpEditorDocuments, SFTP_EDITOR_FILE_LIMIT, type SavedSftpDraft, type SftpDraftPersistence, type SftpEditorTarget } from "../src/sftp-editor-model.ts";
 import { sftpMode, sftpModeText } from "../src/sftp-maintenance.ts";
+import { searchEditorText, type EditorSearchRequest } from "../src/sftp-editor-search.ts";
 
 const target: SftpEditorTarget = { hostId: "host", address: "192.0.2.10", port: 22, user: "tester", sshAlias: "", auth: "default", keyPath: "", commonKeyPath: "", configRevision: null };
 
@@ -44,6 +45,44 @@ function fixture(raw: string, encoding = "utf8", bom = false) {
   }, drafts);
   return { documents, calls, drafts, state(value: string) { saveState = value; } };
 }
+
+test("editor search supports escaped literals, captures and repeated zero-width navigation", () => {
+  const request: EditorSearchRequest = {
+    text: "a+b A+B 😀x", query: "a+b", replacement: "$&", regex: false, matchCase: false,
+    selection: { start: 0, end: 0 }, skipCurrent: false, action: "all",
+  };
+  assert.deepEqual(searchEditorText(request), { type: "replace", count: 2,
+    edit: { start: 0, deleteCount: 7, text: "$& $&", newlineEdits: [] } });
+  assert.deepEqual(searchEditorText({ ...request, text: "name=42", query: "(?<name>name)=(\\d+)", replacement: "$2:$<name>", regex: true }),
+    { type: "replace", count: 1, edit: { start: 0, deleteCount: 7, text: "42:name", newlineEdits: [] } });
+  const zero = { ...request, text: "😀x", query: "(?=.)", regex: true, action: "next" as const };
+  assert.deepEqual(searchEditorText(zero), { type: "match", range: { start: 0, end: 0 }, wrapped: false });
+  assert.deepEqual(searchEditorText({ ...zero, skipCurrent: true }), { type: "match", range: { start: 2, end: 2 }, wrapped: false });
+  assert.throws(() => searchEditorText({ ...zero, query: "(" }), /正则表达式无效/u);
+});
+
+test("regex bulk edits preserve unaffected mixed line endings through save, undo and redo", async () => {
+  const raw = "remove\rfirst\r\nremove\nsecond\rthird";
+  const { documents, calls } = fixture(raw);
+  const docId = await documents.open("job", "/root/file", "host", target);
+  const { text } = documents.read(docId);
+  const result = searchEditorText({
+    text, action: "all", query: "remove\\n", replacement: "", regex: true, matchCase: true,
+    selection: { start: 0, end: 0 }, skipCurrent: false,
+  });
+  assert.ok(result.type === "replace" && result.edit);
+  const edit = result.edit;
+  documents.patch({ docId, baseVersion: 0, sequence: 1, ...edit });
+  await documents.save(docId, 1);
+  assert.equal(calls.at(-1)?.text, "first\r\nsecond\rthird");
+  documents.patch({ docId, baseVersion: 1, sequence: 2, start: edit.start, deleteCount: edit.text.length, text: text.slice(edit.start, edit.start + edit.deleteCount), undoOf: 1 });
+  await documents.save(docId, 2);
+  assert.equal(calls.at(-1)?.text, raw);
+  const { newlineEdits: _newlineEdits, ...redo } = edit;
+  documents.patch({ docId, baseVersion: 2, sequence: 3, ...redo, redoOf: 1 });
+  await documents.save(docId, 3);
+  assert.equal(calls.at(-1)?.text, "first\r\nsecond\rthird");
+});
 
 test("text editor canonicalizes DOM text while preserving CRLF, CR and mixed original line endings", async () => {
   for (const raw of ["a\r\nb", "a\rb", "a\r\nb\rc\nd", "中😀\r\nlast\r"]) {

@@ -9,6 +9,8 @@ pub(crate) mod maintenance;
 pub(crate) mod workspace;
 #[path = "sftp_rate.rs"]
 mod rate;
+#[path = "sftp_relay.rs"]
+pub(crate) mod relay;
 use crate::{
     sftp_protocol::{self as protocol, Entry, Handle, Protocol},
     tool_jobs::{Job, ToolEvent, ToolJobs},
@@ -80,6 +82,8 @@ pub struct TaskView {
     pub residual: Option<String>,
     pub destination_label: Option<String>,
     pub phase_progress: Option<PhaseProgress>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_copy: Option<&'static str>,
 }
 /// Live observation only; never part of recovery authority or a checkpoint.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -113,6 +117,8 @@ pub struct TaskPage {
     pub next: Option<usize>,
     #[serde(rename = "pauseState")]
     pub pause_state: String,
+    #[serde(rename = "relayPending")]
+    pub relay_pending: bool,
 }
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -213,6 +219,9 @@ pub struct Control {
     journal: Mutex<Option<Result<crate::sftp_journal::Context, String>>>,
     pause: AtomicUsize,
     transfer_limit: AtomicUsize,
+    relay_pending: AtomicBool,
+    protocol_ready: AtomicBool,
+    safe_publish: AtomicBool,
     copy_data: AtomicBool,
     publishing: AtomicBool,
 }
@@ -242,6 +251,9 @@ impl Default for Control {
             tree_continue_gap: AtomicUsize::new(0),
             pause: AtomicUsize::new(0),
             transfer_limit: AtomicUsize::new(0),
+            relay_pending: AtomicBool::new(false),
+            protocol_ready: AtomicBool::new(false),
+            safe_publish: AtomicBool::new(false),
             copy_data: AtomicBool::new(false),
             publishing: AtomicBool::new(false),
             journal: Mutex::new(Some({
@@ -289,6 +301,8 @@ impl Control {
         }
     }
     pub(crate) fn page(&self, cursor: usize) -> TaskPage {
+        // A false flag after completion implies the worker already stored its summary.
+        let relay_pending = self.relay_pending.load(Ordering::Acquire);
         let mut poll = self.poll.lock().unwrap();
         if cursor == 0 {
             poll.generation = poll.generation.wrapping_add(1) % (1usize << 40);
@@ -320,6 +334,7 @@ impl Control {
                 operations,
                 next: None,
                 pause_state: self.pause_state().into(),
+                relay_pending,
             };
         }
         let start = if cursor == 0 { 0 } else { cursor % 1024 };
@@ -351,6 +366,7 @@ impl Control {
             operations,
             next,
             pause_state: self.pause_state().into(),
+            relay_pending,
         }
     }
     pub(crate) fn invalidate(&self) {
@@ -537,6 +553,7 @@ impl Control {
 enum Local {
     Upload(File),
     Download(PathBuf),
+    RelayStage(File),
     Invalid(String),
     TreeUpload {
         grant: Arc<crate::sftp_local::Grant>,
@@ -564,6 +581,7 @@ struct Task {
     restart: bool,
     recovery_id: Option<String>,
     tree_recovery: Option<Arc<Mutex<crate::sftp_tree_resume::Session>>>,
+    relay: Option<relay::Leg>,
 }
 impl Task {
     fn new(path: String, direction: &str, local: Local, total: Option<u64>) -> Self {
@@ -585,6 +603,7 @@ impl Task {
                 residual: None,
                 destination_label,
                 phase_progress: None,
+                remote_copy: None,
             },
             local,
             overwrite: false,
@@ -598,6 +617,7 @@ impl Task {
             restart: false,
             recovery_id: None,
             tree_recovery: None,
+            relay: None,
         }
     }
     fn start_journal(&mut self, context: &crate::sftp_journal::Context) -> Result<(), String> {
@@ -629,7 +649,7 @@ impl Task {
             self.overwrite,
             Vec::new(),
         )?);
-        if self.batch.is_none() {
+        if self.batch.is_none() && self.relay.is_none() {
             let (source, destination) = if upload {
                 (local.clone(), Some(self.view.path.clone()))
             } else {
@@ -670,9 +690,12 @@ impl Task {
         Ok(())
     }
     fn has_flow(&self) -> bool {
-        self.recovery.is_some() || self.tree_recovery.is_some()
+        self.recovery.is_some() || self.tree_recovery.is_some() || self.relay.is_some()
     }
     fn flow_checkpoint(&mut self, offset: u64, hash: &Sha256) -> Result<(), String> {
+        if self.relay.is_some() {
+            return Ok(());
+        }
         if let Some(session) = &self.tree_recovery {
             let mut session = session
                 .lock()
@@ -694,6 +717,10 @@ impl Task {
         }
     }
     fn flow_baseline(&mut self, total: u64, digest: String) -> Result<(), String> {
+        if let Some(relay) = self.relay.as_mut() {
+            relay.baseline = Some((total, digest));
+            return Ok(());
+        }
         if let Some(session) = &self.tree_recovery {
             let mut session = session
                 .lock()
@@ -908,6 +935,10 @@ fn finish_task_record(job: &Job, task: &mut Task) {
             job.cancel(crate::tool_jobs::EndReason::Failed, &error);
         }
     }
+    if let Some(leg) = task.relay.take() {
+        leg.finish(&task.view);
+        task.local = Local::Invalid("请重新选择远端文件并发起新的复制".into());
+    }
 }
 fn ensure_modification_allowed(job: &Job, control: &Control) -> Result<(), String> {
     if job.cancelled() || !control.alive.load(Ordering::Acquire) {
@@ -1044,7 +1075,8 @@ impl Flow {
                 let node = s.plan.nodes.get(task.batch?)?;
                 Some((node.size?, node.sha256.clone()?))
             })
-            .or_else(|| record.and_then(|r| Some((r.total?, r.sha256.clone()?))));
+            .or_else(|| record.and_then(|r| Some((r.total?, r.sha256.clone()?))))
+            .or_else(|| task.relay.as_ref().and_then(|leg| leg.baseline.clone()));
         let seed = if task.restart {
             None
         } else {
@@ -1276,8 +1308,9 @@ impl Actor<'_> {
                     active.task.view.speed = (flow.position as f64
                         / active.started.elapsed().as_secs_f64().max(0.001))
                         as u64;
-                    if flow.position - flow.last_checkpoint >= 1024 * 1024
-                        || write_failure.is_some() && flow.position > flow.last_checkpoint
+                    if active.task.relay.is_none()
+                        && (flow.position - flow.last_checkpoint >= 1024 * 1024
+                            || write_failure.is_some() && flow.position > flow.last_checkpoint)
                     {
                         wait_progress(self.job, &mut active.task, "saving");
                         if !upload {
@@ -1314,7 +1347,11 @@ impl Actor<'_> {
                         .as_ref()
                         .is_some_and(|(n, hash)| *n != flow.total || hash != &digest)
                     {
-                        return Err("重新选择的完整源内容 SHA-256 与原基线不一致；不能续传，请核实后从头开始新传输".into());
+                        return Err(if active.task.relay.is_some() {
+                            "复制暂存内容 SHA-256 与远端源基线不一致，未发布目标"
+                        } else {
+                            "重新选择的完整源内容 SHA-256 与原基线不一致；不能续传，请核实后从头开始新传输"
+                        }.into());
                     }
                     if !upload {
                         let attrs = self.protocol.fstat(handle)?;
@@ -1392,7 +1429,7 @@ impl Actor<'_> {
                     if flow.baseline.as_deref() != Some(&digest) {
                         return Err("临时文件完整 SHA-256 不一致；未发布目标".into());
                     }
-                    if active.task.tree_recovery.is_some() && !upload {
+                    if !upload && (active.task.tree_recovery.is_some() || active.task.relay.is_some()) {
                         let old = active.remote.take().ok_or("remote source handle missing")?;
                         tree::close_handle(&mut self.protocol, old)?;
                         tree::remote_parents(&mut self.protocol, &active.task.view.path)?;
@@ -1430,6 +1467,9 @@ impl Actor<'_> {
         result
     }
     fn checkpoint_active(&mut self, active: &mut Active) -> Result<(), String> {
+        if active.task.relay.is_some() {
+            return Ok(());
+        }
         if let Some(flow) = active.flow.as_mut() {
             wait_progress(self.job, &mut active.task, "saving");
             if active.task.view.direction == "download" {
@@ -1506,7 +1546,9 @@ impl Actor<'_> {
             || active.task.batch.is_some() && self.control.batch_cancelled.load(Ordering::Acquire);
         if (active.task.batch.is_none() || active.task.tree_recovery.is_some()) && !explicit {
             let _ = self.checkpoint_active(active);
-            let message = if active.flow.is_some() {
+            let message = if active.task.relay.is_some() {
+                "连接已停止，复制未发布；如需继续，请重新选择文件"
+            } else if active.flow.is_some() {
                 "连接已停止，未发布目标；请手动重连并重新授权后恢复"
             } else {
                 "连接已停止，未发布目标；普通文件临时对象保留，此任务没有安全恢复资格"
@@ -1683,7 +1725,8 @@ impl Actor<'_> {
                 overwrite,
             } => {
                 if let Some(index) = self.history.iter().position(|t| {
-                    t.view.id == task_id && ["failed", "cancelled"].contains(&t.view.state.as_str())
+                    t.view.id == task_id && t.view.remote_copy.is_none()
+                        && ["failed", "cancelled"].contains(&t.view.state.as_str())
                 }) {
                     let retry_path = name
                         .as_ref()
@@ -1934,6 +1977,9 @@ impl Actor<'_> {
         let result = (|| -> Result<_, String> {
             protocol::path(&task.view.path)?;
             let upload = task.view.direction == "upload";
+            if task.relay.is_some() {
+                tree::remote_parents(&mut self.protocol, &task.view.path)?;
+            }
             let (remote, file, temporary, anchored_temporary, owned_temporary, part) = if upload {
                 if task.overwrite
                     && !self
@@ -1953,6 +1999,9 @@ impl Actor<'_> {
                 }
                 if let Some(attrs) = self.protocol.lstat_optional(&task.view.path)? {
                     if !task.overwrite {
+                        if task.relay.is_some() {
+                            return Err("复制目标已存在，原目标保留".into());
+                        }
                         return Err("目标已存在；可明确选择覆盖或改名后重试".into());
                     }
                     if protocol::kind(&attrs) != "file" {
@@ -2009,12 +2058,16 @@ impl Actor<'_> {
                     return Err("只传输普通文件，不跟随链接或目录".into());
                 }
                 task.view.total = attrs.get_size();
+                if task.relay.is_some() {
+                    relay::checked_size(task.view.total)?;
+                }
                 let (file, mut temporary, mut anchored, owned): (
                     File,
                     Option<tempfile::TempPath>,
                     Option<crate::sftp_local::Temporary>,
                     Option<crate::sftp_local::OrdinaryTemporary>,
                 ) = match &task.local {
+                    Local::RelayStage(file) => (file.try_clone().map_err(|e| e.to_string())?, None, None, None),
                     Local::TreeDownload {
                         grant,
                         relative,
@@ -2120,6 +2173,13 @@ impl Actor<'_> {
                         })
                     };
                     match size {
+                        Ok(size) if task.relay.is_some() => match relay::checked_size(size) {
+                            Ok(n) => {
+                                flow.total = n;
+                                task.view.total = Some(n);
+                            }
+                            Err(error) => preparation_error = Some((false, error)),
+                        },
                         Ok(Some(n)) if n <= 9_007_199_254_740_991 => {
                             flow.total = n;
                             task.view.total = Some(n);
@@ -2526,7 +2586,17 @@ impl Actor<'_> {
                 self.stop_before_publish(&mut active);
                 return Ok(true);
             }
+            if matches!(active.task.local, Local::RelayStage(_)) {
+                let file = active.file.as_mut().ok_or("复制暂存句柄缺失")?;
+                file.flush().map_err(|e| e.to_string())?;
+                active.task.view.state = "completed".into();
+                active.task.view.message = "远端源已核实并完成暂存".into();
+                return Ok(true);
+            }
             if upload {
+                if active.task.relay.is_some() {
+                    tree::remote_parents(&mut self.protocol, &active.task.view.path)?;
+                }
                 active.task.phase("publishIntent", None)?;
                 if self.cancel_requested(&active.task) {
                     self.stop_before_publish(&mut active);
@@ -2538,6 +2608,9 @@ impl Actor<'_> {
                     .rename(part, &active.task.view.path, active.task.overwrite, true)?;
                 // Publication has succeeded. A cleanup failure cannot undo success.
                 active.task.view.state = "completed".into();
+                if active.task.relay.is_some() {
+                    active.task.view.message = "核实内容后安全发布了复制目标".into();
+                }
                 active.task.flow_state("completed", "目标发布已获得确认")?;
                 active
                     .task
@@ -2730,14 +2803,17 @@ pub(crate) fn run(job: &Arc<Job>, input: File, output: File) -> Result<(), Strin
     job.request_deadline(true);
     let path = actor.protocol.realpath(".")?;
     job.request_deadline(false);
+    let hardlink = actor
+        .protocol
+        .extensions
+        .contains(openssh_sftp_client_lowlevel::Extensions::HARDLINK);
+    actor.control.safe_publish.store(hardlink, Ordering::Release);
+    actor.control.protocol_ready.store(true, Ordering::Release);
     emit(
         job,
         Event::Ready {
             path,
-            hardlink: actor
-                .protocol
-                .extensions
-                .contains(openssh_sftp_client_lowlevel::Extensions::HARDLINK),
+            hardlink,
             posix_rename: actor
                 .protocol
                 .extensions
@@ -2783,6 +2859,7 @@ pub(crate) fn run(job: &Arc<Job>, input: File, output: File) -> Result<(), Strin
                 } => {
                     if let Some(task) = actor.history.iter_mut().find(|t| {
                         t.view.id == task_id
+                            && t.view.remote_copy.is_none()
                             && t.view.direction == "upload"
                             && ["failed", "cancelled"].contains(&t.view.state.as_str())
                     }) {
@@ -2853,6 +2930,7 @@ pub(crate) fn run(job: &Arc<Job>, input: File, output: File) -> Result<(), Strin
                 } => {
                     if let Some(task) = actor.history.iter_mut().find(|t| {
                         t.view.id == task_id
+                            && t.view.remote_copy.is_none()
                             && t.view.direction == "download"
                             && ["failed", "cancelled"].contains(&t.view.state.as_str())
                     }) {
@@ -2905,7 +2983,9 @@ pub(crate) fn run(job: &Arc<Job>, input: File, output: File) -> Result<(), Strin
         {
             let checkpoint = actor.checkpoint_active(&mut active);
             let message = checkpoint.err().unwrap_or_else(|| {
-                if active.flow.is_some() {
+                if active.task.relay.is_some() {
+                    "连接已停止，复制已中止；重新选择文件可发起新复制".into()
+                } else if active.flow.is_some() {
                     "连接已停止，普通文件已保留；请手动连接并重新授权后校验恢复".into()
                 } else {
                     "连接已停止，普通文件临时对象已保留；此任务没有安全恢复资格，需重新选择从头传输"
@@ -3980,6 +4060,86 @@ mod tests {
         cases: Vec<NativeCase>,
     }
 
+    #[cfg(windows)]
+    fn native_copy_fixture(plan: &NativePlan, case: &NativeCase, output: &mut impl Write) {
+        use crate::tool_jobs::{ConnectionFiles, ToolRequest};
+        let jobs = ToolJobs::default();
+        let target_id = format!("{}-target", case.job_id);
+        let mut target_host = case.host.clone();
+        target_host.user = target_id.clone();
+        target_host.ssh_alias = Some(target_id.clone());
+        let (sender, receiver) = mpsc::channel();
+        for (id, host) in [(&case.job_id, case.host.clone()), (&target_id, target_host)] {
+            let (id, sender) = (id.clone(), sender.clone());
+            jobs.start_internal(
+                ToolRequest {
+                    expected_config_revision: None,
+                    expected_security_context: None,
+                    job_id: id.clone(),
+                    host,
+                    common_key_path: case.common_key_path.clone(),
+                    forward: None,
+                    command: String::new(),
+                    timeout_ms: None,
+                    output_budget: 1024 * 1024,
+                    sftp: true,
+                    sftp_target: None,
+                },
+                Arc::new(move |event| sender.send((id.clone(), event)).is_ok()),
+                Some(ConnectionFiles {
+                    config: plan.config.clone(),
+                    known_hosts: Some(plan.known_hosts.clone()),
+                    fail_after_spawn: false,
+                }),
+            ).unwrap();
+        }
+        let (mut ready, mut finished) = (0, 0);
+        let mut summary = None;
+        let until = Instant::now() + Duration::from_secs(45);
+        while Instant::now() < until && finished < 2 {
+            if let Ok((id, event)) = receiver.recv_timeout(Duration::from_millis(20)) {
+                match event {
+                    ToolEvent::Sftp { sequence, event } => {
+                        jobs.ack(&id, sequence).unwrap();
+                        if matches!(event, Event::Ready { .. }) {
+                            ready += 1;
+                            if ready == 2 {
+                                relay::start(
+                                    jobs.sftp_control(&case.job_id).unwrap(),
+                                    jobs.sftp_control(&target_id).unwrap(),
+                                    ["payload.bin", "existing.bin", "empty.bin"].into_iter()
+                                        .map(|name| format!("/checkpoint/{name}")).collect(),
+                                    "/checkpoint/child".into(),
+                                ).unwrap();
+                            }
+                        }
+                    }
+                    ToolEvent::Output { sequence, .. } => jobs.ack(&id, sequence).unwrap(),
+                    ToolEvent::Finished { .. } => finished += 1,
+                    _ => {}
+                }
+            }
+            if ready == 2 && summary.is_none() {
+                let page = jobs.sftp_snapshot(&case.job_id, 0).unwrap();
+                summary = page.operations.into_iter().find(|value| value.request_id.starts_with("remote-copy-"));
+                if summary.is_some() {
+                    jobs.cancel(&case.job_id);
+                    jobs.cancel(&target_id);
+                }
+            }
+        }
+        assert_eq!(finished, 2, "remote copy jobs failed to finish");
+        let summary = summary.expect("remote copy did not finish");
+        assert_eq!(summary.outcome, "failed");
+        assert!(summary.message.contains("2/3"), "{}", summary.message);
+        let journal = jobs.journal().unwrap();
+        let records = journal.page(0, false).unwrap().records;
+        assert_eq!(records.iter().filter(|r| r.kind == "upload" && r.state == "completed").count(), 2);
+        assert!(journal.recovery().unwrap().page(0).unwrap().records.is_empty());
+        writeln!(output, "{}", serde_json::json!({"jobId": case.job_id, "remoteCopy": summary})).unwrap();
+        output.flush().unwrap();
+    }
+
     // This is an integration runner, never a replacement protocol/transfer
     // implementation: all bytes and operations run through production ToolJobs,
     // NativeProcess, the typed adapter and the real serial transfer actor.
@@ -3995,15 +4155,19 @@ mod tests {
         )
         .unwrap();
         let mut output = std::io::BufWriter::new(File::create(&plan.output).unwrap());
-        for case in plan.cases {
+        for case in &plan.cases {
+            if case.scenario == "remote-copy" {
+                native_copy_fixture(&plan, case, &mut output);
+                continue;
+            }
             let jobs = ToolJobs::default();
             let (sender, receiver) = mpsc::channel();
             let request = ToolRequest {
             expected_config_revision: None,
             expected_security_context: None,
                 job_id: case.job_id.clone(),
-                host: case.host,
-                common_key_path: case.common_key_path,
+                host: case.host.clone(),
+                common_key_path: case.common_key_path.clone(),
                 forward: None,
                 command: String::new(),
                 timeout_ms: None,

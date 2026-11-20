@@ -127,13 +127,14 @@ export async function connectSsh(options: {
   return invoke("ssh_connect", { ...connection, onEvent });
 }
 
-export async function startLocalPowerShell(options: {
-  sessionId: string; cols: number; rows: number; onEvent: (event: SshEvent) => void;
+export async function startLocalShell(options: {
+  sessionId: string; cols: number; rows: number; localShell?: LocalSshShell; onEvent: (event: SshEvent) => void;
 }): Promise<void> {
-  if (!isDesktop()) throw new Error("本地 PowerShell 需要使用 Windows 桌面应用。");
+  if (!isDesktop()) throw new Error("本地终端需要使用 Windows 桌面应用。");
   const onEvent = new Channel<SshEvent>();
   onEvent.onmessage = options.onEvent;
-  return invoke("local_powershell_connect", { sessionId: options.sessionId, cols: options.cols, rows: options.rows, onEvent });
+  const { sessionId, cols, rows, localShell } = options;
+  return invoke("local_powershell_connect", { sessionId, cols, rows, ...(localShell ? { shell: localShell } : {}), onEvent });
 }
 
 export function writeSsh(sessionId: string, data: string | Uint8Array, localCommandOnly = false): Promise<void> {

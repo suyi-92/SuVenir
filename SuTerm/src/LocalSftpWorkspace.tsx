@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, type DragEvent } from "react";
 import { Button, IconButton, Notice } from "@mono-ui/core";
 import { ArrowUp, File, Folder } from "lucide-react";
 import type { SftpInvoke } from "./SftpFiles";
@@ -78,14 +78,24 @@ export function useSftpLocalWorkspace(jobId: string, invoke: SftpInvoke) {
   return { directory: bound, busy, error, select, browse, upload, clear };
 }
 
-export function LocalSftpWorkspace({ local, disabled, chooseAllowed, uploadAllowed, localHint, choose, upload }: {
+export function LocalSftpWorkspace({ local, disabled, chooseAllowed, uploadAllowed, uploadPath, uploadNeedsReview, resetUploadPath,
+  localHint, choose, upload, onDragFiles, dragOver, dragLeave, drop, dropActive, keyboardTransfer }: {
   local: ReturnType<typeof useSftpLocalWorkspace>;
   disabled: boolean;
   chooseAllowed: boolean;
   uploadAllowed: boolean;
+  uploadPath: string;
+  uploadNeedsReview?: boolean;
+  resetUploadPath?: () => void;
   localHint?: string;
   choose(): void;
   upload(names: string[]): void;
+  onDragFiles?(event: DragEvent, names: string[]): void;
+  dragOver?(event: DragEvent): void;
+  dragLeave?(event: DragEvent): void;
+  drop?(event: DragEvent): void;
+  dropActive?: boolean;
+  keyboardTransfer?: boolean;
 }) {
   const directory = local.directory;
   const version = directory ? directory.grantId + ":" + directory.revision : "";
@@ -94,28 +104,41 @@ export function LocalSftpWorkspace({ local, disabled, chooseAllowed, uploadAllow
   const names = selection.version === version ? selection.names : [];
   const count = page.version === version ? page.count : 128;
   const waiting = disabled || local.busy;
+  const canUpload = !waiting && uploadAllowed && names.length > 0;
+  const uploadPathId = useId();
 
-  return <section aria-label="本地文件" className="sftp-local-pane">
-    <h2>本地文件</h2>
-    <div className="sftp-actions">
+  return <section aria-label="本地文件" className="sftp-local-pane" data-drop-active={dropActive || undefined}
+    onDragOver={dragOver} onDragLeave={dragLeave} onDrop={drop}
+    onKeyDown={event => {
+      if (!keyboardTransfer || event.key !== "Enter" || !event.ctrlKey || !event.shiftKey ||
+        event.nativeEvent.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (canUpload) upload(names);
+    }}>
+    <div className="sftp-pane-heading">
+      <h2>本地文件</h2>
       <Button variant="secondary" size="sm" disabled={waiting || !chooseAllowed} onClick={choose}>{directory ? "更换本地根目录" : "授权本地根目录"}</Button>
-      {directory && <>
+    </div>
+    {directory && <div className="sftp-local-path">
         <Button variant="ghost" size="sm" aria-label="本地父目录" disabled={waiting || directory.atRoot}
           onClick={() => void local.browse(undefined, true)}><ArrowUp size={15} aria-hidden="true" /></Button>
-        <IconButton size="sm" icon="refresh" label="刷新本地目录" disabled={waiting} onClick={() => void local.browse()} />
-      </>}
-    </div>
+      <p className="sftp-path" aria-label="当前本地目录" title={directory.pathLabel}>{directory.pathLabel}</p>
+      <IconButton size="sm" icon="refresh" label="刷新本地目录" disabled={waiting} onClick={() => void local.browse()} />
+    </div>}
     {localHint && localHint !== directory?.pathLabel && <p className="ssh-hint">
       书签中的本地目录为 {localHint}，请用系统选择器重新授权。
     </p>}
     {local.error && <Notice tone="danger">{local.error}</Notice>}
     {directory && <>
-      <p className="sftp-path" aria-label="当前本地目录">{directory.pathLabel}</p>
       <ul className="sftp-local-entries ui-scroll-area" aria-label="本地目录条目">
         {directory.entries.slice(0, count).map(entry => {
           const label = displayRemote(entry.name);
           const checked = names.includes(entry.name);
-          return <li key={entry.name}>
+          return <li key={entry.name} draggable={onDragFiles && !waiting && entry.kind === "file" || undefined}
+            onDragStart={event => {
+              if (onDragFiles && entry.kind === "file") onDragFiles(event, checked ? names : [entry.name]);
+            }}>
             {entry.kind === "directory" ? <Button variant="ghost" size="sm" fullWidth disabled={waiting}
               aria-label={`打开本地目录 ${label}`} onClick={() => void local.browse(entry.name)}>
               <span><Folder size={14} aria-hidden="true" />{label}</span>
@@ -131,8 +154,17 @@ export function LocalSftpWorkspace({ local, disabled, chooseAllowed, uploadAllow
       </ul>
       {directory.limited && <p className="ssh-hint">此目录已有 2048 项达到显示上限，请选择更具体的根目录。</p>}
       {!!directory.skipped && <p className="ssh-hint">{directory.skipped} 项无法读取或名称不受支持。</p>}
-      <Button variant="secondary" size="sm" disabled={waiting || !uploadAllowed || !names.length}
-        onClick={() => upload(names)}>上传所选本地文件{names.length > 0 && ` · ${names.length}`}</Button>
+      <div className="sftp-pane-transfer">
+        <p className="sftp-transfer-target" id={uploadPathId}>上传到 <b className="sftp-path" aria-label="上传目标目录" title={uploadPath}>{uploadPath}</b></p>
+        {uploadNeedsReview && <p className="ssh-hint" role="status">目录已更新，请重新确认上传目标。</p>}
+        <div className="sftp-actions">
+          <Button variant="secondary" size="sm" disabled={!canUpload}
+            aria-describedby={uploadPathId}
+            aria-keyshortcuts={keyboardTransfer ? "Control+Shift+Enter" : undefined}
+            onClick={() => upload(names)}>上传所选本地文件{names.length > 0 && ` · ${names.length}`}</Button>
+          {resetUploadPath && <Button variant="ghost" size="sm" onClick={resetUploadPath}>使用当前远端目录</Button>}
+        </div>
+      </div>
     </>}
   </section>;
 }

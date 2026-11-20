@@ -52,7 +52,7 @@ SCENARIOS = [
     "lstat-denied", "lstat-unsupported",
     "malformed-data-length", "missing-attrs", "wrong-id",
     "bad-version", "oversize-frame", "short-frame", "server-eof", "no-response",
-    "fragmented", "large",
+    "fragmented", "large", "remote-copy",
 ]
 RECORDS = []
 RECORD_LOCK = threading.Lock()
@@ -116,6 +116,10 @@ class MemoryFS:
             self.nodes["/checkpoint/payload.bin"] = Node(PAYLOAD * 64)
         if scenario in ["large", "cancel-write"]:
             self.nodes["/checkpoint/payload.bin"] = Node(bytes(range(256)) * (256 * 1024))
+        if scenario == "remote-copy":
+            self.nodes["/checkpoint/payload.bin"] = Node(PAYLOAD * 9)
+        if scenario == "remote-copy-target":
+            self.nodes["/checkpoint/child/existing.bin"] = Node(b"TARGET-UNCHANGED")
 
     def path(self, value):
         if "\0" in value:
@@ -692,6 +696,16 @@ def assert_scenario_outcomes(scenarios, output):
             assert not [item for item in own if item["kind"] == "remove"], "failed durable confirmation proceeded to cleanup"
         record("journal-failure-verified", scenario=scenario, noSubsequentMutation=True)
     product_events = events(output)
+    if "remote-copy" in scenarios:
+        source = FILESYSTEMS["remote-copy"].nodes
+        target = FILESYSTEMS["remote-copy-target"].nodes
+        assert bytes(source["/checkpoint/payload.bin"].data) == PAYLOAD * 9
+        assert bytes(target["/checkpoint/child/payload.bin"].data) == PAYLOAD * 9
+        assert bytes(target["/checkpoint/child/empty.bin"].data) == b""
+        assert bytes(target["/checkpoint/child/existing.bin"].data) == b"TARGET-UNCHANGED"
+        assert not any(posixpath.basename(path).startswith(".suterm-upload-") for path in target)
+        assert not any(item["kind"] in {"write", "hardlink", "rename", "remove"} and item.get("scenario") == "remote-copy" for item in RECORDS)
+        assert any(item.get("jobId") == "remote-copy" and item.get("remoteCopy", {}).get("outcome") == "failed" for item in product_events)
     for scenario in scenarios:
         assert any(item["kind"] == "version" and item.get("scenario") == scenario for item in RECORDS), f"Scenario {scenario} never reached the actual SFTP server; check Host User alias configuration"
     for scenario in ["lstat-denied", "lstat-unsupported"]:
@@ -828,7 +842,7 @@ def main():
         # Product default authentication deliberately does not pass -l when an
         # alias is selected. Bind every synthetic identity in the actual config,
         # so the server's username really selects this case's fault/filesystem.
-        "".join(f"Host {scenario}\n User {scenario}\n" for scenario in SCENARIOS)
+        "".join(f"Host {scenario}\n User {scenario}\n" for scenario in [*SCENARIOS, "remote-copy-target"])
         + "Host twohop\n ProxyJump jump1,jump2\n"
         "Host twohop-password\n ProxyJump passjump1,passjump2\n"
         "Host passjump1 passjump2\n User password\n IdentityFile none\n PreferredAuthentications password\n"

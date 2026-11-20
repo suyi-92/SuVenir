@@ -2,6 +2,8 @@ import type { Ref } from "react";
 import { Button } from "@mono-ui/core";
 import { ChevronRight, Server } from "lucide-react";
 import type { Host } from "./hosts";
+import type { DetectedLocalSshShell } from "./session-source";
+import { NewSessionMenu } from "./WorkspaceTabs";
 import "./HostHome.css";
 
 interface HostHomeProps {
@@ -15,12 +17,12 @@ interface HostHomeProps {
   onBrowse: () => void;
   onCreate: () => void;
   onQuickConnect: () => void;
-  onLocalPowerShell: () => void;
+  onLocalShell: (shell?: DetectedLocalSshShell) => void;
   onRemoteDesktop: () => void;
   onRecover?: () => void;
 }
 
-export function HostHome({ hosts, recentIds, disambiguators, browseRef, sidebarOpen, browseBlocked, onConnect, onBrowse, onCreate, onQuickConnect, onLocalPowerShell, onRemoteDesktop, onRecover }: HostHomeProps) {
+export function HostHome({ hosts, recentIds, disambiguators, browseRef, sidebarOpen, browseBlocked, onConnect, onBrowse, onCreate, onQuickConnect, onLocalShell, onRemoteDesktop, onRecover }: HostHomeProps) {
   const byId = new Map(hosts.map(host => [host.id, host]));
   const recent = recentIds.map(id => byId.get(id)).filter((host): host is Host => !!host).slice(0, 4);
   const suggested = recent.length ? recent : hosts.slice(0, 4);
@@ -37,7 +39,8 @@ export function HostHome({ hosts, recentIds, disambiguators, browseRef, sidebarO
           <div className="host-home-actions">
             <Button variant="primary" size="sm" icon="plus" onClick={onCreate}>新建连接</Button>
             <Button variant="secondary" size="sm" disabled={browseBlocked} onClick={onQuickConnect}>快速连接 SSH</Button>
-            <Button variant="secondary" size="sm" disabled={browseBlocked} onClick={onLocalPowerShell}>本地 PowerShell</Button>
+            <Button variant="secondary" size="sm" disabled={browseBlocked} onClick={() => onLocalShell()}>本地 PowerShell</Button>
+            <NewSessionMenu disabled={browseBlocked} onLocalShell={onLocalShell} />
             <Button variant="secondary" size="sm" disabled={browseBlocked} onClick={onRemoteDesktop}>远程桌面</Button>
             {!sidebarOpen && <Button ref={browseRef} disabled={browseBlocked} variant="secondary" size="sm" icon="folder" onClick={onBrowse}>浏览全部主机</Button>}
             {onRecover && <Button variant="secondary" size="sm" icon="clock" onClick={onRecover}>终端恢复</Button>}

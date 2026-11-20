@@ -1,30 +1,72 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject } from "react";
-import { DropdownMenu, IconButton, type DropdownMenuItem } from "@mono-ui/core";
+import { Button, DropdownMenu, IconButton, type DropdownMenuItem } from "@mono-ui/core";
 import { WorkbenchContextMenu, type WorkbenchMenuItem } from "./WorkbenchContextMenu";
 import { getLocalSshShells, isSessionActive, type LocalSshShellAvailability, type SshStatus } from "./ssh";
-import { localSshShellLabels, localSshShells, type LocalSshShell } from "./session-source";
+import { localSshShellLabels, localSshShells, type DetectedLocalSshShell, type LocalSshShell } from "./session-source";
 import { UnavailableTerminalAction } from "./TerminalToolbarTooltip";
 import { SuTermTooltipMenu } from "./SuTermTooltip";
 
-export function NewSessionMenu({ disabled, onChooseHost, onLocalPowerShell }: {
+type LocalShellAvailability = LocalSshShellAvailability[] | "failed" | null;
+
+function useLocalShellAvailability() {
+  const [installed, setInstalled] = useState<LocalShellAvailability>(null);
+  const detection = useRef(0);
+  const refresh = useCallback((clearPrevious = false) => {
+    const request = ++detection.current;
+    if (clearPrevious) setInstalled(null);
+    void getLocalSshShells().then(shells => {
+      if (detection.current === request) setInstalled(shells);
+    }, () => {
+      if (detection.current === request) setInstalled("failed");
+    });
+  }, []);
+  useEffect(() => () => { detection.current++; }, []);
+  return { installed, refresh };
+}
+
+function unavailableShellReason(installed: LocalShellAvailability, shell: DetectedLocalSshShell): string | undefined {
+  if (installed === null) return "检测中…";
+  if (installed === "failed") return "不可用：检测失败";
+  const availability = installed.find(option => option.id === shell);
+  return availability?.available ? undefined : `不可用：${availability?.reason || "未检测到可启动的终端"}`;
+}
+
+export function NewSessionMenu({ disabled, onChooseHost, onLocalShell }: {
   disabled: boolean;
-  onChooseHost: () => void;
-  onLocalPowerShell: () => void;
+  onChooseHost?: () => void;
+  onLocalShell: (shell?: DetectedLocalSshShell) => void;
 }) {
+  const { installed, refresh } = useLocalShellAvailability();
+  const [open, setOpen] = useState(false);
   const pending = useRef<(() => void) | null>(null);
-  return <DropdownMenu align="start"
-    onOpenChange={open => { if (open) pending.current = null; }}
-    trigger={<IconButton icon="plus" size="sm" label="新建终端" disabled={disabled}
-      onFocus={() => {
-        const action = pending.current;
-        pending.current = null;
-        if (action) queueMicrotask(action);
-      }} />}
-    items={[
-      { id: "ssh", label: "选择主机打开 SSH 会话", onSelect: () => { pending.current = onChooseHost; } },
-      { id: "powershell", label: "本地 PowerShell", onSelect: () => { pending.current = onLocalPowerShell; } },
-    ]}
-  />;
+  useLayoutEffect(() => {
+    if (disabled) { pending.current = null; setOpen(false); }
+  }, [disabled]);
+  function runPending() {
+    const action = pending.current;
+    pending.current = null;
+    if (!disabled && action) queueMicrotask(action);
+  }
+  const items: DropdownMenuItem[] = localSshShells.map(shell => {
+    const reason = unavailableShellReason(installed, shell);
+    return {
+      id: shell, label: `${localSshShellLabels[shell]}${reason ? `（${reason}）` : ""}`, disabled: Boolean(reason),
+      onSelect: () => { pending.current = () => onLocalShell(shell); },
+    };
+  });
+  if (onChooseHost) items.unshift(
+    { id: "ssh", label: "选择主机打开 SSH 会话", onSelect: () => { pending.current = onChooseHost; } },
+    { id: "powershell", label: "本地 PowerShell", onSelect: () => { pending.current = () => onLocalShell(); } },
+    { type: "separator", id: "local-shells" },
+  );
+  return <DropdownMenu align="start" open={open && !disabled}
+    onOpenChange={next => {
+      if (next) { pending.current = null; refresh(true); }
+      setOpen(next);
+    }}
+    trigger={onChooseHost ? <IconButton icon="plus" size="sm" label="新建终端" disabled={disabled} onFocus={runPending} />
+      : <Button variant="secondary" size="sm" disabled={disabled} onFocus={runPending}>选择本地终端</Button>}
+    items={items} />;
 }
 
 type SshTerminalMode = "builtin" | LocalSshShell;
@@ -42,20 +84,8 @@ export function LocalSshMenu({ target, current, disabledReason, onSelect }: {
   const disabled = !!disabledReason;
   const currentMode = current ?? "builtin";
   const [openTarget, setOpenTarget] = useState<string | null>(null);
-  const [installed, setInstalled] = useState<LocalSshShellAvailability[] | "failed" | null>(null);
-  const detection = useRef(0);
-  const refresh = useCallback(() => {
-    const request = ++detection.current;
-    void getLocalSshShells().then(shells => {
-      if (detection.current === request) setInstalled(shells);
-    }, () => {
-      if (detection.current === request) setInstalled("failed");
-    });
-  }, []);
-  useEffect(() => {
-    refresh();
-    return () => { detection.current++; };
-  }, [refresh]);
+  const { installed, refresh } = useLocalShellAvailability();
+  useEffect(() => { refresh(); }, [refresh]);
   const selection = useRef<{ target: string; mode: SshTerminalMode } | null>(null);
   const latest = useRef({ target, disabled, onSelect });
   latest.current = { target, disabled, onSelect };
@@ -69,13 +99,10 @@ export function LocalSshMenu({ target, current, disabledReason, onSelect }: {
   if (!modes.includes(currentMode)) modes.push(currentMode);
   const menuItems: DropdownMenuItem[] = modes.map(mode => {
     const active = mode === currentMode;
-    const availability = Array.isArray(installed) ? installed.find(option => option.id === mode) : undefined;
-    const unavailable = mode !== "builtin" && mode !== "powerShell" && !availability?.available;
-    const reason = installed === null ? "检测中…" : installed === "failed" ? "不可用：检测失败"
-      : `不可用：${availability?.reason || "未检测到可启动的终端"}`;
+    const reason = mode === "builtin" || mode === "powerShell" ? undefined : unavailableShellReason(installed, mode);
     const state = mode === "builtin" ? active ? "（默认 · 当前）" : "（默认）"
-      : unavailable ? `（${active ? "当前 · " : ""}${reason}）` : active ? "（当前）" : "";
-    return { id: mode, label: `${sshTerminalLabels[mode]}${state}`, icon: active ? "check" : undefined, disabled: active || unavailable,
+      : reason ? `（${active ? "当前 · " : ""}${reason}）` : active ? "（当前）" : "";
+    return { id: mode, label: `${sshTerminalLabels[mode]}${state}`, icon: active ? "check" : undefined, disabled: active || Boolean(reason),
       onSelect: () => { if (open && latest.current.target === target) selection.current = { target, mode }; } };
   });
 

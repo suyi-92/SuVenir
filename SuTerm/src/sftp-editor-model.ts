@@ -1,5 +1,6 @@
 export const SFTP_EDITOR_FILE_LIMIT = 2 * 1024 * 1024;
 export const SFTP_EDITOR_DRAFT_LIMIT = 8 * 1024 * 1024;
+export const SFTP_EDITOR_NEWLINE_EDITS_LIMIT = 30_000;
 
 export interface SftpEditorPatch {
   docId: string;
@@ -8,11 +9,13 @@ export interface SftpEditorPatch {
   start: number;
   deleteCount: number;
   text: string;
+  newlineEdits?: number[];
   undoOf?: number;
   redoOf?: number;
 }
-export interface SftpEditorAck { docId: string; version: number; sequence: number }
+export interface SftpEditorAck { docId: string; version: number; sequence: number; canUndo: boolean; canRedo: boolean }
 export interface SftpEditorInitial extends SftpEditorAck { text: string }
+export interface SftpEditorHistoryStep extends SftpEditorAck { edit: TextEdit; historyId: number }
 export interface SftpEditorTarget {
   hostId: string; address: string; port: number; user: string; sshAlias: string; auth: string; keyPath: string; commonKeyPath: string;
   configRevision: string | null;
@@ -107,6 +110,27 @@ function newlineIndex(endings: readonly SftpNewline[], offset: number): number {
   let low = 0, high = endings.length;
   while (low < high) { const middle = (low + high) >>> 1; if (endings[middle].offset < offset) low = middle + 1; else high = middle; }
   return low;
+}
+export function editorNewlineEditsValid(value: unknown): value is number[] {
+  return Array.isArray(value) && value.length <= SFTP_EDITOR_NEWLINE_EDITS_LIMIT && value.length % 3 === 0
+    && value.every(item => Number.isSafeInteger(item) && item >= 0 && item <= SFTP_EDITOR_FILE_LIMIT);
+}
+
+function preservedNewlines(edits: number[], original: string[], inserted: number): (string | undefined)[] {
+  const result: (string | undefined)[] = [];
+  let cursor = 0;
+  for (let index = 0; index < edits.length; index += 3) {
+    const [retain, remove, insert] = [edits[index], edits[index + 1], edits[index + 2]];
+    if (cursor + retain + remove > original.length || result.length + retain + insert > inserted || remove === insert) {
+      throw new Error("替换操作的换行范围无效。");
+    }
+    for (let line = 0; line < retain; line++) result.push(original[cursor++]);
+    for (let line = 0; line < insert; line++) result.push(undefined);
+    cursor += remove;
+  }
+  if (result.length + original.length - cursor !== inserted) throw new Error("替换操作的换行范围无效。");
+  while (cursor < original.length) result.push(original[cursor++]);
+  return result;
 }
 export function editorEncodedBytes(text: string, encoding: string, bom: boolean): number {
   if (encoding !== "utf8") return text.length * 2 + (bom ? 2 : 0);
@@ -238,7 +262,17 @@ export class SftpEditorDocuments {
   }
   read(docId: string): SftpEditorInitial {
     const document = this.find(docId);
-    return { docId, version: document.metadata.version, sequence: document.sequence, text: document.text };
+    return { ...this.ack(document), text: document.text };
+  }
+  private ack(document: Document): SftpEditorAck {
+    return { docId: document.metadata.docId, version: document.metadata.version, sequence: document.sequence,
+      canUndo: document.historyOrder.length > 0, canRedo: document.redoOrder.length > 0 };
+  }
+  private readHistory(docId: string, backward: boolean): SftpEditorHistoryStep | null {
+    const document = this.find(docId);
+    const historyId = (backward ? document.historyOrder : document.redoOrder).at(-1);
+    const history = historyId === undefined ? undefined : document.history.get(historyId);
+    return history && historyId !== undefined ? { ...this.ack(document), historyId, edit: { ...(backward ? history.backward : history.forward) } } : null;
   }
   bindDocument(docId: string) {
     const metadata = this.find(docId).metadata;
@@ -249,6 +283,7 @@ export class SftpEditorDocuments {
     return {
       assert,
       read: () => { assert(docId); return this.read(docId); },
+      readHistory: (backward: boolean) => { assert(docId); return this.readHistory(docId, backward); },
       patch: (patch: SftpEditorPatch) => { assert(patch.docId); return this.patch(patch); },
       save: async (id: string, sequence: number) => { assert(id); await this.save(id, sequence); },
     };
@@ -257,12 +292,13 @@ export class SftpEditorDocuments {
     const document = this.find(patch.docId);
     if (document.metadata.saving) throw new Error("正在保存，请等待结果。");
     const previous = document.lastPatch;
-    if (previous && patch.sequence === previous.sequence && JSON.stringify(patch) === JSON.stringify(previous)) return { docId: patch.docId, version: document.metadata.version, sequence: document.sequence };
+    if (previous && patch.sequence === previous.sequence && JSON.stringify(patch) === JSON.stringify(previous)) return this.ack(document);
     if (patch.baseVersion !== document.metadata.version || patch.sequence !== document.sequence + 1) throw new Error("编辑顺序已变化，请重新读取编辑稿，保留当前输入供合并。");
     if (!Number.isInteger(patch.start) || !Number.isInteger(patch.deleteCount) || patch.start < 0 || patch.deleteCount < 0 || patch.start + patch.deleteCount > document.text.length || typeof patch.text !== "string") throw new Error("编辑范围无效。");
     if (patch.text.includes("\r")) throw new Error("编辑通道要求使用LF逻辑换行，原始换行由文档所有者保留。");
     if (patch.undoOf !== undefined && patch.redoOf !== undefined) throw new Error("撤销与重做意图不能同时提交。");
     const historyId = patch.undoOf ?? patch.redoOf;
+    if (patch.newlineEdits !== undefined && (historyId !== undefined || !editorNewlineEditsValid(patch.newlineEdits))) throw new Error("替换操作的换行范围无效。");
     const originalEdit = historyId === undefined ? null : document.history.get(historyId);
     if (historyId !== undefined) {
       const expected = patch.undoOf !== undefined ? originalEdit?.backward : originalEdit?.forward;
@@ -273,8 +309,10 @@ export class SftpEditorDocuments {
     const lastEnding = newlineIndex(document.endings, patch.start + patch.deleteCount);
     const insertedEndings: SftpNewline[] = [];
     const removedEndings = document.endings.slice(firstEnding, lastEnding).map(ending => ending.value);
-    const restoredEndings = patch.undoOf !== undefined ? originalEdit!.removedEndings : patch.redoOf !== undefined ? originalEdit!.insertedEndings : null;
-    for (let index = patch.text.indexOf("\n"); index >= 0; index = patch.text.indexOf("\n", index + 1)) insertedEndings.push({ offset: patch.start + index, value: restoredEndings?.[insertedEndings.length] ?? document.defaultEnding });
+    for (let index = patch.text.indexOf("\n"); index >= 0; index = patch.text.indexOf("\n", index + 1)) insertedEndings.push({ offset: patch.start + index, value: document.defaultEnding });
+    const restoredEndings = patch.undoOf !== undefined ? originalEdit!.removedEndings : patch.redoOf !== undefined ? originalEdit!.insertedEndings
+      : patch.newlineEdits ? preservedNewlines(patch.newlineEdits, removedEndings, insertedEndings.length) : null;
+    if (restoredEndings) insertedEndings.forEach((ending, index) => { ending.value = restoredEndings[index] ?? document.defaultEnding; });
     const multiplier = document.metadata.encoding === "utf8" ? 1 : 2;
     let newlineBytes = insertedEndings.reduce((bytes, ending) => bytes + (ending.value.length - 1) * multiplier, 0);
     for (let index = firstEnding; index < lastEnding; index++) newlineBytes -= (document.endings[index].value.length - 1) * multiplier;
@@ -305,7 +343,7 @@ export class SftpEditorDocuments {
     document.lastPatch = { ...patch };
     this.update(document, { version: document.metadata.version + 1, dirty: text !== document.original || document.endings.length !== document.originalEndings.length || document.endings.some((ending, index) => ending.value !== document.originalEndings[index]), error: "" });
     this.schedulePersist(document);
-    return { docId: patch.docId, version: document.metadata.version, sequence: document.sequence };
+    return this.ack(document);
   }
   private schedulePersist(document: Document): void {
     const { docId } = document.metadata;

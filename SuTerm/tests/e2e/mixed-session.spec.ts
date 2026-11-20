@@ -5,6 +5,55 @@ const panes = (page: Page) => page.locator(".session-pane:visible");
 const primary = (page: Page) => page.locator('.session-pane[data-primary="true"]:visible');
 const localConnect = "local_powershell_connect";
 
+test("local shell menus start detected shells directly and preserve the choice when splitting and restoring", async ({ page }) => {
+  await installSshMock(page);
+  await page.goto("/");
+  const shells = [["Windows PowerShell", "windowsPowerShell"], ["PowerShell 7", "powerShell7"], ["Git Bash", "gitBash"]] as const;
+  const setInstalled = (bash: boolean) => page.evaluate(bash => {
+    (window as any).__sshTest.controls.localShells = ["windowsPowerShell", "powerShell7", "cmd", "gitBash"]
+      .map(id => ({ id, available: id !== "gitBash" || bash, reason: "fixture missing" }));
+  }, bash);
+  await setInstalled(false);
+  const homeTrigger = page.getByRole("button", { name: "选择本地终端", exact: true });
+  const homeMenu = page.getByRole("menu", { name: "选择本地终端", exact: true });
+  await homeTrigger.press("ArrowDown");
+  await expect(homeMenu.getByRole("menuitem", { name: "Git Bash（不可用：fixture missing）", exact: true })).toBeDisabled();
+  await homeMenu.getByRole("menuitem", { name: "CMD", exact: true }).click();
+  await expect(primary(page)).toHaveAccessibleName("本地 CMD 终端面板");
+  await expect(primary(page).getByRole("textbox", { name: "本地 CMD 终端", exact: true })).toBeFocused();
+  const cmd = (await sshCalls(page, localConnect))[0].args;
+  expect(cmd.shell).toBe("cmd");
+  expect(Object.keys(cmd).sort()).toEqual(["cols", "rows", "sessionId", "shell"]);
+
+  await setInstalled(true);
+  const tabTrigger = page.getByRole("button", { name: "新建终端", exact: true });
+  const tabMenu = page.getByRole("menu", { name: "新建终端", exact: true });
+  for (const [name, shell] of shells) {
+    await tabTrigger.click();
+    await tabMenu.getByRole("menuitem", { name, exact: true }).click();
+    await expect(primary(page)).toHaveAccessibleName(`本地 ${name} 终端面板`);
+    await expect(primary(page)).toContainText("fixture-local");
+    expect((await sshCalls(page, localConnect)).at(-1)!.args.shell).toBe(shell);
+  }
+  await terminalShortcut(page, "Control+Shift+O");
+  await expect(panes(page)).toHaveCount(2);
+  await expect.poll(() => sshCalls(page, localConnect)).toHaveLength(5);
+  expect((await sshCalls(page, localConnect)).at(-1)!.args.shell).toBe("gitBash");
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
+
+  const archive = () => page.evaluate(() => localStorage.getItem("suterm.workspace.v1") ?? "{}");
+  await expect.poll(async () => JSON.parse(await archive()).sessions?.filter((session: { localShell?: string }) => session.localShell === "gitBash").length).toBe(2);
+  const raw = await archive();
+  await page.reload();
+  await readWorkspaceAfterConflict(page, raw);
+  await expect(primary(page)).toHaveAccessibleName("本地 Git Bash 终端面板");
+  expect(await sshCalls(page, localConnect)).toHaveLength(0);
+  await primary(page).getByRole("button", { name: "启动 Git Bash", exact: true }).click();
+  await expect(primary(page)).toContainText("fixture-local");
+  expect((await sshCalls(page, localConnect))[0].args.shell).toBe("gitBash");
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
+});
+
 test("terminal toolbar dismisses its switch menu when shared SSH authentication takes focus", async ({ page }) => {
   await installSshMock(page, true, [{ alias: "project", address: "192.0.2.81", user: "ops", port: 22 }]);
   await page.goto("/");
@@ -122,12 +171,13 @@ test("terminal toolbar uses square icon buttons and explains enabled and disable
   await emitSsh(page, terminal, { type: "transport", transportId: "toolbar-fixture", epoch: "toolbar-epoch", channelId: 3,
     securityContext: "toolbar-context", pid: 10, backend: "raw" });
   const actions = page.getByRole("group", { name: "终端工具", exact: true });
+  const commands = actions.getByRole("button", { name: "终端命令", exact: true });
   const quick = actions.getByRole("button", { name: "常用指令", exact: true });
   const enhancement = actions.getByRole("button", { name: "终端增强", exact: true });
   const switchTerminal = actions.getByRole("button", { name: "切换终端", exact: true });
   await expect(enhancement).toBeEnabled();
-  await expect(actions.getByRole("button")).toHaveCount(3);
-  for (const button of [quick, enhancement, switchTerminal]) {
+  await expect(actions.getByRole("button")).toHaveCount(4);
+  for (const button of [commands, quick, enhancement, switchTerminal]) {
     await expect(button).toBeInViewport({ ratio: 1 });
     await expect(button).toHaveAttribute("data-icon-only", "true");
     await expect(button).toHaveAttribute("data-size", "sm");

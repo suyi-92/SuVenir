@@ -3,7 +3,7 @@ import { Badge, Button, Checkbox, Notice, SelectField, TextField } from "@mono-u
 import { NativeDialog as Dialog, useNativeWindows } from "./native-windows";
 import { NativeAsyncAction, NativeSftpMaintenanceAction, NativeSftpMaintenanceCancel } from "./native-view-protocol";
 import { SftpTextEditor } from "./SftpTextEditor";
-import { displayRemote, remoteJoin, remoteParent, sftpConnected, sftpEditorTarget, type SftpConnection } from "./sftp-files";
+import { directoryAt, displayRemote, remoteJoin, remoteParent, sftpConnected, sftpEditorTarget, type SftpConnection } from "./sftp-files";
 import { sftpEndpointMatches } from "./sftp-target";
 import type { SftpFilesPort } from "./SftpFiles";
 import type { SftpEditorMetadata } from "./sftp-editor-model";
@@ -13,6 +13,8 @@ const emptyDocuments: readonly SftpEditorMetadata[] = [];
 const emptySnapshot = () => emptyDocuments;
 const emptySubscribe = () => () => {};
 interface Options { manager: SftpFilesPort; connection?: SftpConnection; ready: boolean; blocked: boolean; refresh(jobId: string, parents: readonly string[]): void }
+interface EditorProject { jobId: string; root: string; path: string; page: number }
+const projectPageSize = 128;
 
 /** The owning SFTP component renders these nodes inside its existing surfaces. */
 export function useSftpMaintenance({ manager, connection, ready, blocked, refresh }: Options) {
@@ -20,6 +22,9 @@ export function useSftpMaintenance({ manager, connection, ready, blocked, refres
   const windows = useNativeWindows();
   const drafts = useSyncExternalStore(documents?.subscribe ?? emptySubscribe, documents?.getSnapshot ?? emptySnapshot);
   const [docId, setDocId] = useState<string | null>(null);
+  const [project, setProject] = useState<EditorProject | null>(null);
+  const latestProject = useRef(project);
+  latestProject.current = project;
   const [closeDocId, setCloseDocId] = useState<string | null>(null);
   const [panel, setPanel] = useState<"permissions" | "plan" | "forget" | null>(null);
   const [mode, setMode] = useState("0644");
@@ -61,6 +66,7 @@ export function useSftpMaintenance({ manager, connection, ready, blocked, refres
     setMirrorPath("");
     if (!busy) { setPanel(null); setPlan(null); setPage(null); setPlans([]); setError(""); setBoundJobId(""); }
   }, [currentJobId]);
+  useEffect(() => { if (!docId) setProject(null); }, [docId]);
 
   async function run(action: () => Promise<void>, jobId = currentJobId): Promise<void> {
     if (operation.current !== null) return;
@@ -158,6 +164,50 @@ export function useSftpMaintenance({ manager, connection, ready, blocked, refres
     }
     editText(remoteJoin(latest.path, name));
   }
+  const projectConnected = !!project && project.jobId === currentJobId && sftpConnected(connection);
+  const projectDirectory = projectConnected && connection ? directoryAt(connection, project.path) : undefined;
+  const projectEntries = projectDirectory?.directoryValid && !projectDirectory.listing
+    ? projectDirectory.entries.filter(item => item.kind === "directory" || item.kind === "file") : [];
+  const projectPage = Math.min(project?.page ?? 0, Math.max(0, Math.ceil(projectEntries.length / projectPageSize) - 1));
+  function chooseProjectRoot() {
+    const latest = manager.getSnapshot().find(item => item.jobId === currentJobId);
+    if (!available || !latest || !sftpConnected(latest) || latest.path !== connection?.path || !latest.directoryValid
+      || latest.listing || latest.requestId !== connection.requestId) {
+      setError("当前目录已变化，请重新选择项目根目录。");
+      return;
+    }
+    setError("");
+    setProject({ jobId: latest.jobId, root: latest.path, path: latest.path, page: 0 });
+  }
+  function navigateProject(action: "up" | "reload" | "more" | "entry", name?: string) {
+    if (!project || !available || latestProject.current !== project || project.jobId !== currentJobId) return;
+    setError("");
+    try {
+      const latest = manager.getSnapshot().find(item => item.jobId === project.jobId);
+      if (!latest || !sftpConnected(latest)) throw new Error("项目连接已变化，请重新选择项目根目录。");
+      const directory = directoryAt(latest, project.path);
+      if (directory?.requestId !== projectDirectory?.requestId || directory?.listing) throw new Error("项目目录正在更新，请重新选择。");
+      let path = project.path;
+      if (action === "entry") {
+        const entry = directory?.directoryValid && directory.entries.find(item => item.name === name);
+        if (!entry || (entry.kind !== "file" && entry.kind !== "directory")) throw new Error("当前项目项已变化，请刷新目录。");
+        path = remoteJoin(path, entry.name);
+        if (entry.kind === "file") { editText(path); return; }
+      } else if (action === "up") {
+        if (path === project.root) return;
+        path = remoteParent(path);
+      }
+      if (path !== project.root && !path.startsWith(project.root === "/" ? "/" : project.root + "/")) throw new Error("项目路径超出所选根目录。");
+      const targetDirectory = directoryAt(latest, path);
+      if (action === "more") {
+        if (!directory?.directoryValid || !directory.more) return;
+        manager.list(latest.jobId, path, true, directory.requestId, true);
+      } else {
+        if (action === "reload" || !targetDirectory) manager.list(latest.jobId, path, false, undefined, true);
+        setProject({ ...project, path, page: 0 });
+      }
+    } catch (reason) { setError(reason instanceof Error ? reason.message : String(reason)); }
+  }
   const dialogs = <>
     <Dialog nativeKind="sftp-maintenance" nativeSource={panel ? JSON.stringify([panel, boundJobId, plan?.id, selection]) : ""} nativeBusy={busy} open={panel !== null && !blocked} dismissOnOutsidePointer={false} onOpenChange={open => { if (!open && !busy) setPanel(null); }} title={panel === "forget" ? "移除本地维护计划" : panel === "permissions" ? "修改所选项目POSIX权限" : plan?.kind === "delete" ? "递归删除完整计划" : "单向镜像完整计划"}>
       {panel === "permissions" && <div className="sftp-confirm">
@@ -198,9 +248,41 @@ export function useSftpMaintenance({ manager, connection, ready, blocked, refres
     </Dialog>
     <Dialog nativeKind="sftp-editor" nativeSource={activeDoc ? JSON.stringify([activeDoc.docId,activeDoc.jobId,activeDoc.target]) : ""} nativeBusy={activeDoc?.saving} open={!!activeDoc} onOpenChange={open => { if (!open && activeDoc) void askClose(activeDoc.docId).catch(reason => setError(String(reason))); }} title="内置文本编辑" size="wide" modal={false} dismissOnOutsidePointer={false}>
       {activeDoc && displayMetadata && documents && <>
-        {editorChoices.length > 0 && <SelectField label="打开当前目录中的文件" value="" onValueChange={openEditorChoice}
+        {!project && editorChoices.length > 0 && <SelectField label="打开当前目录中的文件" value="" onValueChange={openEditorChoice}
           options={[{ value: "", label: "选择其他文件", disabled: true },
             ...editorChoices.map(item => ({ value: item.name, label: displayRemote(item.name) }))]} />}
+        <section className="sftp-editor-project" aria-label="远端项目导航">
+          <div className="sftp-actions">
+            <Button size="sm" variant="secondary" disabled={!available || !connection?.directoryValid || connection.listing}
+              onClick={chooseProjectRoot}>{project ? "重新选择当前 SFTP 目录为项目根" : "以当前 SFTP 目录为项目根"}</Button>
+            {project && <Button size="sm" variant="ghost" onClick={() => setProject(null)}>关闭项目导航</Button>}
+          </div>
+          {project && <>
+            <p className="sftp-path">项目根 {displayRemote(project.root)}{"\n"}当前目录 {displayRemote(project.path)}</p>
+            {!projectConnected ? <Notice tone="warning">项目连接已变化，请重新选择项目根目录。</Notice> : <>
+              <div className="sftp-actions">
+                <Button size="sm" variant="secondary" disabled={!available || project.path === project.root || projectDirectory?.listing}
+                  onClick={() => navigateProject("up")}>项目上级目录</Button>
+                <Button size="sm" variant="secondary" disabled={!available || projectDirectory?.listing} onClick={() => navigateProject("reload")}>刷新项目目录</Button>
+              </div>
+              {projectDirectory?.listing && <p role="status" className="ssh-hint">正在读取项目目录…</p>}
+              {projectDirectory?.error && <Notice tone="warning">{projectDirectory.error}</Notice>}
+              {projectDirectory?.directoryValid && !projectDirectory.listing && <SelectField label="打开项目文件或目录" value=""
+                disabled={!available || !projectEntries.length} onValueChange={name => navigateProject("entry", name)}
+                options={[{ value: "", label: projectEntries.length ? "选择项目项" : "此目录没有可打开的项目项", disabled: true },
+                  ...projectEntries.slice(projectPage * projectPageSize, (projectPage + 1) * projectPageSize)
+                    .map(item => ({ value: item.name, label: item.kind === "directory" ? `${displayRemote(item.name)}/` : displayRemote(item.name) }))]} />}
+              {(projectEntries.length > projectPageSize || projectDirectory?.more) && <div className="sftp-actions">
+                <Button size="sm" variant="secondary" disabled={!available || projectPage === 0}
+                  onClick={() => setProject({ ...project, page: projectPage - 1 })}>上一组项目项</Button>
+                <Button size="sm" variant="secondary" disabled={!available || projectEntries.length <= (projectPage + 1) * projectPageSize}
+                  onClick={() => setProject({ ...project, page: projectPage + 1 })}>下一组项目项</Button>
+                {projectDirectory?.more && <Button size="sm" variant="secondary" disabled={!available || projectDirectory.listing}
+                  onClick={() => navigateProject("more")}>读取更多项目项</Button>}
+              </div>}
+            </>}
+          </>}
+        </section>
         {drafts.length > 1 && <div className="sftp-editor-tabs ui-scroll-area" role="group" aria-label="已打开的远端文件">
           {drafts.map(document => <Button size="sm" key={document.docId}
             variant={document.docId === activeDoc.docId ? "secondary" : "ghost"}
@@ -237,7 +319,7 @@ export function useSftpMaintenance({ manager, connection, ready, blocked, refres
           />
         </div>}
         {error && <Notice tone="danger">{error}</Notice>}
-        {editor && <SftpTextEditor key={activeDoc.docId} docId={activeDoc.docId} version={activeDoc.version} metadata={displayMetadata} disabled={blocked} onRequestDocument={async () => editor.read()} onPatch={async patch => editor.patch(patch)} onSave={async (id, sequence) => { if (editorNeedsRebind) throw new Error("请先绑定当前原目标连接再保存。"); await editor.save(id, sequence); refresh(activeDoc.jobId, [remoteParent(activeDoc.path)]); }} onClose={async (id, sequence) => { editor.assert(id); if (editor.read().sequence !== sequence) throw new Error("最后输入尚未同步，请等待确认。"); await askClose(id); }} />}
+        {editor && <SftpTextEditor key={activeDoc.docId} docId={activeDoc.docId} version={activeDoc.version} metadata={displayMetadata} disabled={blocked} onRequestDocument={async () => editor.read()} onRequestHistory={async backward => editor.readHistory(backward)} onPatch={async patch => editor.patch(patch)} onSave={async (id, sequence) => { if (editorNeedsRebind) throw new Error("请先绑定当前原目标连接再保存。"); await editor.save(id, sequence); refresh(activeDoc.jobId, [remoteParent(activeDoc.path)]); }} onClose={async (id, sequence) => { editor.assert(id); if (editor.read().sequence !== sequence) throw new Error("最后输入尚未同步，请等待确认。"); await askClose(id); }} />}
       </>}
     </Dialog>
     <Dialog nativeKind="sftp-editor-close" nativeSource={closeDocId ?? ""} nativeBusy={busy || closingDoc?.saving} open={!!closingDoc && !blocked} dismissOnOutsidePointer={false} onOpenChange={open => { if (!open && !busy && !closingDoc?.saving) setCloseDocId(null); }} title="关闭未保存编辑稿">

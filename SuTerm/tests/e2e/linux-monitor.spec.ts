@@ -100,8 +100,8 @@ test("normal monitor entry uses one long exec and computes complete frames while
   await expect(dialog(page).getByText("采样中", { exact: true })).toHaveCount(0);
   await output(page, id, value.slice(100), 2);
   await expect(dialog(page).getByText("采样中", { exact: true })).toBeVisible();
-  await expect(panel.getByText("等待有效区间样本", { exact: true })).toBeVisible();
-  await expect(panel.getByRole("progressbar", { name: "CPU 使用率" })).toHaveCount(0);
+  await expect(panel.getByText("等待区间样本", { exact: true })).toBeVisible();
+  await expect(panel.getByRole("progressbar", { name: "CPU 使用率" })).not.toHaveAttribute("aria-valuenow");
   await expect(panel.getByRole("progressbar", { name: "内存使用率" })).toHaveAttribute("aria-valuenow", "50");
   await dialog(page).getByRole("tab", { name: "进程", exact: true }).click();
   const sorting = dialog(page).getByRole("combobox", { name: "进程排序", exact: true });
@@ -114,6 +114,27 @@ test("normal monitor entry uses one long exec and computes complete frames while
   await dialog(page).getByRole("button", { name: "停止监控", exact: true }).click();
   await expect(dialog(page).getByText("已停止", { exact: true })).toBeVisible();
   await expect(dialog(page).getByText("fixture-cpu", { exact: true })).toBeVisible();
+});
+
+test("sampled processes can be filtered and inspected without following a reused PID", async ({ page }) => {
+  await seed(page);
+  const id = await start(page);
+  const panel = dialog(page);
+  await output(page, id, frame(id, 1, 10), 1);
+  await panel.getByRole("tab", { name: "进程", exact: true }).click();
+  const search = panel.getByRole("searchbox", { name: "搜索进程" });
+  await search.fill("missing");
+  await expect(panel.getByText("没有匹配的进程。")).toBeVisible();
+  await search.fill("42");
+  await panel.getByRole("button", { name: /查看进程 fixture-cpu/u }).click();
+  const details = page.getByRole("dialog", { name: "进程详情" });
+  await expect(details).toContainText("fixture-cpu");
+  await expect(details).toContainText("累计 CPU 时间");
+  await output(page, id, frame(id, 2, 15).replace("PROC\t42\t1", "PROC\t42\t2").replace("fixture-cpu", "replacement"), 2);
+  await expect(details).toContainText("当前样本中已找不到原进程。");
+  await expect(details).not.toContainText("replacement");
+  await expect(panel.getByRole("button", { name: /查看进程 replacement/u })).toBeVisible();
+  expect(await sshCalls(page, "tool_start")).toHaveLength(1);
 });
 
 test("the monitor sidebar keeps its live trend and reads archived history without creating another job", async ({ page }) => {
@@ -613,7 +634,7 @@ test("monitor settings preserve each host's current-run reconnect intent", async
   await expect(hostSetting).not.toBeChecked();
 });
 
-test("the monitor can reach the end of full tables and returns to the first row when paging processes", async ({ page }) => {
+test("large monitor tables render bounded pages and retain access to their last entries", async ({ page }) => {
   await seed(page);
   const id = await start(page);
   const panel = dialog(page);
@@ -624,10 +645,13 @@ test("the monitor can reach the end of full tables and returns to the first row 
   await output(page, id, `BEGIN\t1\t${id}\tdisk\t1\t10\tboot\nSTATUS\tok\n${filesystems}END\t${id}\tdisk\t1\n`, 2);
   await panel.getByRole("button", { name: "网络与磁盘", exact: true }).click();
 
-  for (const [name, lastText] of [["网络接口列表", "ethernet-4095"], ["文件系统列表", "/data/volume-4095"]]) {
+  for (const [name, pageLabel, lastText] of [["网络接口列表", "网络接口页码", "ethernet-4095"], ["文件系统列表", "文件系统页码", "/data/volume-4095"]]) {
     const table = panel.getByRole("region", { name, exact: true });
     const rows = table.locator("tbody tr");
-    await expect(rows).toHaveCount(4096);
+    await expect(rows).toHaveCount(100);
+    await panel.getByRole("combobox", { name: pageLabel, exact: true }).click();
+    await page.getByRole("option", { name: "第 41 / 41 页", exact: true }).click();
+    await expect(rows).toHaveCount(96);
     await expect(rows.last()).toContainText(lastText);
     await rows.last().locator("td").first().scrollIntoViewIfNeeded();
     await expect(rows.last().locator("td").first()).toBeInViewport();

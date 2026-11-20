@@ -15,10 +15,12 @@ export function isLocalSshShell(value: unknown): value is LocalSshShell {
 
 // A local pane shares presentation fields with the terminal UI. It has no SSH
 // destination and its native start request carries only the pane ID and size.
-export const localPowerShellDisplay: Readonly<Host> = {
-  id: "local:powershell", name: "本地 PowerShell", address: "", user: "",
-  port: 0, group: "", note: "",
-};
+export function localShellDisplay(shell?: LocalSshShell): Host {
+  return {
+    id: `local:${(shell ?? "powerShell").toLowerCase()}`, name: `本地 ${localSshShellLabels[shell ?? "powerShell"]}`,
+    address: "", user: "", port: 0, group: "", note: "",
+  };
+}
 
 export function sameQuickTarget(host: Host, input: Pick<Host, "address" | "port" | "user" | "useConfigPort">): boolean {
   return host.user === input.user && host.address === input.address && host.port === input.port

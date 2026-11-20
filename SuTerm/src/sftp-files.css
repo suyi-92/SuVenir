@@ -145,12 +145,20 @@
 .sftp-sidebar-actions { gap: 4px; }
 .sftp-directory-panes, .sftp-remote-pane, .sftp-local-pane { display: grid; gap: 10px; min-width: 0; align-content: start; }
 .sftp-local-pane { padding: 8px; border: 1px solid var(--ui-border); border-radius: var(--ui-radius-md); }
-.sftp-local-pane h2 { margin: 0; font-size: 13px; font-weight: 600; }
+.sftp-pane-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; min-height: var(--ui-control-sm); }
+.sftp-pane-heading h2 { margin: 0; font-size: 13px; font-weight: 600; }
+.sftp-local-path { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px; }
+.sftp-local-path p, .sftp-transfer-target b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sftp-pane-transfer { display: grid; gap: 4px; min-width: 0; padding-top: 6px; border-top: 1px solid var(--ui-border); }
+.sftp-transfer-target { display: flex; align-items: center; gap: 6px; font-size: 12px; white-space: nowrap; color: var(--ui-muted); }
+.sftp-transfer-target b { min-width: 0; color: var(--ui-text); }
 .sftp-local-entries { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; max-height: min(32dvh, 300px); overflow: auto; }
 .sftp-local-entries > li { min-width: 0; }
 .sftp-local-entries button { justify-content: flex-start; }
 .sftp-local-entries button span > span { display: inline-flex; align-items: center; gap: 6px; }
 .sftp-local-entries svg { flex: none; }
+.sftp-local-entries li[draggable] { cursor: grab; }
+.sftp-local-pane[data-drop-active] { outline: 1px solid var(--ui-focus); outline-offset: -1px; background: var(--ui-selected); }
 @container (min-width: 540px) {
   .sftp-directory-panes[data-dual] { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
   .sftp-local-entries { max-height: max(160px, calc(100dvh - 330px)); }
@@ -180,3 +188,34 @@
 .sftp-tree-row[data-reveal-hidden] { color: var(--ui-text); cursor: pointer; }
 .sftp-maintenance-actions:has(> .sftp-actions:only-child:empty) { display: none; }
 .sftp-root-path { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--ui-muted); font-size: 12px; }
+
+.sftp-files[data-workspace] {
+  display: flex;
+  flex-direction: column;
+  min-height: 260px;
+  height: 100%;
+}
+.sftp-files[data-workspace] > :not(.sftp-directory-panes) { flex: none; }
+.sftp-files[data-workspace] .sftp-explorer-toolbar { max-width: 32rem; }
+.sftp-files[data-workspace] .sftp-other-transfers { max-height: 20vh; overflow: auto; }
+.sftp-files[data-workspace] .sftp-directory-panes { flex: 1; min-height: 100px; overflow: auto; }
+.sftp-files[data-workspace] .sftp-remote-pane {
+  padding: 8px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-md);
+}
+.sftp-files[data-workspace] :is(.sftp-explorer, .sftp-local-entries) { height: 180px; min-height: 100px; max-height: none; }
+.sftp-files[data-workspace] .sftp-local-entries { border: 1px solid var(--ui-border); border-radius: var(--ui-radius-md); }
+.sftp-files[data-workspace] .sftp-pane-transfer:empty,
+.sftp-files[data-workspace] .sftp-pane-transfer:has(> .sftp-actions:only-child:empty) { display: none; }
+.sftp-workspace-queue { display: grid; gap: 4px; margin-top: auto; padding: 4px 8px; border: 1px solid var(--ui-border); border-radius: var(--ui-radius-md); }
+.sftp-workspace-queue-bar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; }
+.sftp-workspace-queue-content { max-height: min(28dvh, 260px); overflow: auto; min-width: 0; }
+.sftp-workspace-queue-content:not([hidden]) { display: grid; gap: 8px; }
+.sftp-workspace-queue-content .sftp-task-scroll { max-height: none; }
+@container (min-width: 540px) {
+  .sftp-files[data-workspace] .sftp-directory-panes { align-items: stretch; }
+  .sftp-files[data-workspace] :is(.sftp-local-pane, .sftp-remote-pane) { display: flex; flex-direction: column; }
+  .sftp-files[data-workspace] :is(.sftp-local-pane, .sftp-remote-pane) > :not(.sftp-explorer, .sftp-local-entries) { flex: none; }
+  .sftp-files[data-workspace] :is(.sftp-explorer, .sftp-local-entries) { flex: 1; height: 100px; }
+}

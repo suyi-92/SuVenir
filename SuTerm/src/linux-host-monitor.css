@@ -210,6 +210,14 @@
   white-space: pre-wrap;
   user-select: text;
 }
+.monitor-process-details {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 8px 16px;
+  margin: 0;
+}
+.monitor-process-details dt { color: var(--ui-muted); }
+.monitor-process-details dd { margin: 0; overflow-wrap: anywhere; }
 .monitor-processes {
   display: grid;
   gap: 10px;

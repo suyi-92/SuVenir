@@ -118,7 +118,7 @@ export function TerminalEnhancementButton({ runtime, sessions, tools, disabled, 
   const pressed = acknowledged || (requested ? "mixed" : false);
   const waiting = requested && !acknowledged && !snapshot.shellIntegration?.timedOut;
   const unavailable = disabled ? "请先完成当前认证或确认"
-    : snapshot?.source === "local-powershell" ? "本地 PowerShell 不支持 SSH 终端增强"
+    : snapshot?.source === "local-powershell" ? "SSH 终端增强仅适用于 SSH 会话"
     : snapshot?.localShell ? "本机终端启动的 SSH 可在应用设置中手动启停增强"
     : snapshot?.status !== "connected" ? "请先连接 SSH 终端"
     : snapshot.managedSession || !snapshot.transportId || !snapshot.epoch || !snapshot.channelId || !snapshot.securityContext

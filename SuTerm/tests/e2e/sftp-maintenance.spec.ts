@@ -3,7 +3,91 @@ import { expect, test, type Page } from "@playwright/test";
 import { chooseApplicationAction, emitSsh, installSshMock, sshCalls } from "./ssh-fixture";
 
 const host = { id: "maintenance-host", name: "维护测试主机", address: "192.0.2.44", port: 22, user: "tester", group: "测试", note: "" };
-async function open(page: Page, raw: string, autoRecover = false, securityContext?: string, lifecycleTest = false, extraFiles: string[] = []) {
+test("editor regex replaces captured text and previews remote Markdown and source safely", async ({ page }) => {
+  const raw = "# Hello\r\nkey=12\rkey=34\n<img src=x onerror=alert(1)>";
+  const editor = await open(page, raw, false, undefined, false, ["readme.md", "example.ts"]);
+  await editor.getByRole("checkbox", { name: "正则表达式" }).check();
+  await editor.getByRole("textbox", { name: "查找", exact: true }).fill("key=(\\d+)");
+  await editor.getByRole("textbox", { name: "替换为", exact: true }).fill("value-$1");
+  await editor.getByRole("button", { name: "全部替换", exact: true }).click();
+  await expect(editor.getByText("已替换 2 处。", { exact: true })).toBeVisible();
+
+  const picker = editor.getByRole("combobox", { name: "打开当前目录中的文件" });
+  await picker.click();
+  await page.getByRole("option", { name: "readme.md", exact: true }).click();
+  await editor.getByRole("button", { name: "Markdown 预览" }).click();
+  const preview = editor.getByRole("region", { name: "Markdown 内容" });
+  await expect(preview.getByRole("heading", { name: "Hello" })).toBeVisible();
+  await expect(preview).toContainText("<img src=x onerror=alert(1)>");
+  await expect(preview.locator("img")).toHaveCount(0);
+
+  await picker.click();
+  await page.getByRole("option", { name: "example.ts", exact: true }).click();
+  await editor.getByRole("button", { name: "语法预览" }).click();
+  await expect(editor.getByRole("region", { name: "语法预览内容" }).locator(".sftp-syntax-number")).toHaveText(["12", "34", "1"]);
+
+  await editor.getByRole("button", { name: "切换到文件 /remote/编辑.txt", exact: true }).click();
+  await editor.getByRole("button", { name: "保存", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__maintenance.saves.at(-1)?.text))
+    .toBe(raw.replace(/key=(\d+)/gu, "value-$1"));
+});
+
+test("editor times out an expensive regex while keeping draft operations responsive", async ({ page }) => {
+  const raw = "a".repeat(90) + "X";
+  const editor = await open(page, raw);
+  await editor.getByRole("checkbox", { name: "正则表达式" }).check();
+  await editor.getByRole("textbox", { name: "查找", exact: true }).fill("(a+)+$");
+  await editor.getByRole("button", { name: "查找下一个", exact: true }).click();
+  await expect(editor.getByText(/查找超时/u)).toBeVisible();
+  const content = editor.getByRole("textbox", { name: "文件内容" });
+  await expect(content).toHaveValue(raw);
+  await editor.getByRole("textbox", { name: "查找", exact: true }).fill("X");
+  await editor.getByRole("button", { name: "查找下一个", exact: true }).click();
+  await expect(content).toBeFocused();
+  await expect(content).toHaveJSProperty("selectionStart", raw.length - 1);
+  await expect(content).toHaveJSProperty("selectionEnd", raw.length);
+});
+
+test("editor project navigation opens a lazily listed file and keeps per-document undo", async ({ page }) => {
+  const editor = await open(page, "original", false, undefined, false, [], ["project"]);
+  const text = editor.getByRole("textbox", { name: "文件内容" });
+  await text.fill("first draft");
+  await editor.getByRole("button", { name: "以当前 SFTP 目录为项目根" }).click();
+  const project = editor.getByRole("region", { name: "远端项目导航" });
+  await expect(project.getByRole("button", { name: "项目上级目录" })).toBeDisabled();
+  const chooser = project.getByRole("combobox", { name: "打开项目文件或目录" });
+  await chooser.click();
+  await page.getByRole("option", { name: "project/", exact: true }).click();
+  await expect(project.getByText("正在读取项目目录…")).toBeVisible();
+  const list = async () => (await sshCalls(page, "sftp_action")).filter(call => call.args.action.type === "list" && call.args.action.path === "/remote/project").at(-1);
+  await expect.poll(async () => Boolean(await list())).toBe(true);
+  const entry = (await list())!;
+  await emitSsh(page, entry.args.jobId, { type: "sftp", sequence: 12, event: { type: "directory",
+    requestId: entry.args.action.requestId, path: "/remote/project", entries: [
+      { name: "nested.txt", kind: "file", size: 8, modified: 1700000000, permissions: 0o644 },
+    ], append: false, more: false } });
+  await chooser.click();
+  await page.getByRole("option", { name: "nested.txt", exact: true }).click();
+  await expect(text).toHaveValue("original");
+  await text.fill("second draft");
+  await editor.getByRole("button", { name: "切换到文件 /remote/编辑.txt", exact: true }).click();
+  await expect(text).toHaveValue("first draft");
+  await editor.getByRole("button", { name: "撤销", exact: true }).click();
+  await expect(text).toHaveValue("original");
+  await editor.getByRole("button", { name: "重做", exact: true }).click();
+  await expect(text).toHaveValue("first draft");
+  await editor.getByRole("button", { name: "切换到文件 /remote/project/nested.txt", exact: true }).click();
+  await expect(text).toHaveValue("second draft");
+  await editor.getByRole("button", { name: "撤销", exact: true }).click();
+  await expect(text).toHaveValue("original");
+  expect(await sshCalls(page, "tool_start")).toHaveLength(1);
+  await emitSsh(page, entry.args.jobId, { type: "finished", reason: "failed", exitCode: null, message: "synthetic disconnect" });
+  await expect(project.getByText("项目连接已变化，请重新选择项目根目录。")).toBeVisible();
+  await expect(chooser).toHaveCount(0);
+  await expect(text).toHaveValue("original");
+});
+
+async function open(page: Page, raw: string, autoRecover = false, securityContext?: string, lifecycleTest = false, extraFiles: string[] = [], extraDirectories: string[] = []) {
   await installSshMock(page);
   await page.addInitScript(({ raw, lifecycleTest }) => {
     const runtime = (window as any).__TAURI_INTERNALS__;
@@ -45,7 +129,8 @@ async function open(page: Page, raw: string, autoRecover = false, securityContex
   await expect.poll(async () => (await sshCalls(page, "sftp_action")).filter(call => call.args.action.type === "list").length).toBeGreaterThan(0);
   const action = (await sshCalls(page, "sftp_action")).filter(call => call.args.action.type === "list").at(-1)!.args.action;
   await emitSsh(page, jobId, { type: "sftp", sequence: 11, event: { type: "directory", requestId: action.requestId, path: "/remote", entries:
-    ["编辑.txt", ...extraFiles].map(name => ({ name, kind: "file", size: raw.length, modified: 1_700_000_000, permissions: 0o6751 })), more: false, append: false } });
+    [...["编辑.txt", ...extraFiles].map(name => ({ name, kind: "file", size: raw.length, modified: 1_700_000_000, permissions: 0o6751 })),
+      ...extraDirectories.map(name => ({ name, kind: "directory", size: null, modified: 1_700_000_000, permissions: 0o755 }))], more: false, append: false } });
   if (autoRecover) {
     await fileMore(page,"连接选项");
     await fileOptionDialog(page, "连接选项").getByRole("checkbox", { name: `${host.name} · SFTP断线后自动重连（仅本次运行）`, exact: true }).check();

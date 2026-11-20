@@ -165,6 +165,8 @@ input {
   min-height: 0;
   flex: 1;
 }
+.workspace-content[hidden] { display: none; }
+.workbench[data-files-wide] #sftp-panel { width: auto; flex: 1; }
 .workspace-topbar {
   display: flex;
   align-items: center;
@@ -239,12 +241,47 @@ input {
   .workspace-topbar { gap: 5px; padding-inline: 6px; }
 }
 .workspace-main {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
   min-height: 0;
   flex: 1;
 }
+.terminal-command-dock {
+  position: absolute;
+  inset: auto min(12px, 2%) 10px;
+  z-index: 4;
+  max-inline-size: 640px;
+  margin-inline: auto;
+  max-block-size: min(50%, 21rem);
+  overflow: auto;
+  padding: 10px;
+  background: var(--app-sidebar);
+  border: 1px solid var(--app-border);
+  border-radius: var(--ui-radius-md);
+  box-shadow: var(--ui-shadow-md);
+}
+.terminal-command-dock header, .terminal-command-dock header > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.terminal-command-dock header { margin-bottom: 8px; }
+.terminal-command-dock header strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.terminal-command-dock header > div { flex: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .terminal-command-dock { animation: terminal-command-dock-enter 140ms ease-out; }
+}
+@keyframes terminal-command-dock-enter {
+  from { opacity: 0; transform: translateY(4px); }
+}
+.ssh-connection-route ol { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0; list-style: none; }
+.ssh-connection-route li { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ssh-connection-route li + li::before { content: "→"; color: var(--app-muted); }
+.ssh-connection-route code { padding: 4px 8px; border: 1px solid var(--app-border); border-radius: var(--ui-radius-sm); overflow-wrap: anywhere; }
 .workspace-main:focus-visible {
   outline: 2px solid var(--ui-focus);
   outline-offset: -3px;

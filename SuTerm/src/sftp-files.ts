@@ -15,7 +15,7 @@ export type SftpEvent =
   | { type: "directory"; requestId: string; path: string; entries: SftpEntry[]; more: boolean; append: boolean }
   | ({ type: "operation" } & SftpOperation)
   | { type: "error"; message: string };
-export interface SftpTask { id: string; name: string; path: string; direction: "upload" | "download"; state: string; bytes: number; total: number | null; speed: number; message: string; residual: string | null; destinationLabel?: string | null; phaseProgress: SftpPhaseProgress | null }
+export interface SftpTask { id: string; name: string; path: string; direction: "upload" | "download"; state: string; bytes: number; total: number | null; speed: number; message: string; residual: string | null; destinationLabel?: string | null; phaseProgress: SftpPhaseProgress | null; remoteCopy?: "source" | "destination" }
 export interface SftpOperation { requestId: string; path: string; outcome: string; message: string }
 export interface SftpBatch {
   id: string; name: string; direction: "upload" | "download";
@@ -207,6 +207,14 @@ export class SftpFilesManager {
     return message;
   }
   async download(jobId: string, paths: string[]): Promise<void> { this.connected(jobId); await invoke("sftp_download", { jobId, paths }); }
+  async copyRemote(jobId: string, paths: string[], directory: string, destinationJobId = jobId): Promise<void> {
+    this.connected(jobId);
+    const target = this.connected(destinationJobId).view;
+    const listing = directoryAt(target, directory);
+    if (!listing?.directoryValid || listing.listing) throw new Error("请先读取并核实复制目标目录。");
+    if (!target.hardlink) throw new Error("目标服务器不支持安全的新文件发布。");
+    await invoke("sftp_copy_remote", { jobId, paths, directory, destinationJobId });
+  }
   async maintenance<T = unknown>(jobId: string, request: Record<string, unknown>): Promise<T> {
     this.connected(jobId);
     return await invoke<T>("sftp_maintenance_request", { jobId, request });
@@ -307,7 +315,7 @@ export class SftpFilesManager {
   async cancelTask(jobId: string, taskId: string): Promise<void> { this.connected(jobId); await invoke("sftp_action", { jobId, action: { type: "cancel", taskId } }); }
   async retry(jobId: string, taskId: string, name: string | null = null, overwrite = false): Promise<void> {
     const attempt = this.connected(jobId); const task = attempt.view.tasks.find(value => value.id === taskId);
-    if (!task || !["failed", "cancelled"].includes(task.state)) throw new Error("此任务不能重试；结果未确定时请先人工核实。");
+    if (!task || task.remoteCopy || !["failed", "cancelled"].includes(task.state)) throw new Error("此任务不能重试；结果未确定时请先人工核实。");
     if (task.direction === "upload") await invoke("sftp_upload_retry", { jobId, taskId, name, overwrite });
     else await invoke("sftp_action", { jobId, action: { type: "retry", taskId, name, overwrite } });
   }
@@ -364,6 +372,7 @@ export class SftpFilesManager {
     if (value.requestId === attempt.view.requestId && value.outcome !== "completed") this.patch(attempt, { listing: false, entries: [], more: false, directoryValid: false });
     const path = value.path || pending?.path;
     if (value.outcome !== "completed") this.notice(attempt, `${path ? displayRemote(path) + "：" : ""}${value.message}`, value.outcome === "uncertain");
+    else if (value.requestId.startsWith("remote-copy-")) this.notice(attempt, value.message, false, true);
     else if (recovered && !pending && attempt.view.job?.status === "finished" && !attempt.listingRequests.has(value.requestId)) {
       this.notice(attempt, `已确认完成：${path ? displayRemote(path) + "：" : ""}${value.message}`, false, true);
     }
@@ -372,12 +381,14 @@ export class SftpFilesManager {
     if (!this.current(attempt) || attempt.polling || attempt.complete) return;
     attempt.polling = true; const final = attempt.finalPoll; const queueGeneration = attempt.queueGeneration; attempt.finalPoll = false;
     let stale = false;
+    let relayPending = false;
     try {
       const tasks = new Map<string, SftpTask>(); let cursor: number | null = 0; let pages = 0; const cursors = new Set<number>([0]);
       do {
-        const page: { tasks: SftpTask[]; operations?: SftpOperation[]; next: number | null; pauseState: SftpPauseState } = await invoke("sftp_tasks", { jobId: attempt.view.jobId, cursor });
+        const page: { tasks: SftpTask[]; operations?: SftpOperation[]; next: number | null; pauseState: SftpPauseState; relayPending?: boolean } = await invoke("sftp_tasks", { jobId: attempt.view.jobId, cursor });
         if (!this.current(attempt)) return;
         if (!page || !Array.isArray(page.tasks) || page.tasks.length + (page.operations?.length ?? 0) > 16 || ++pages > 321) throw new Error("任务快照无效或超过分页上限。");
+        if (cursor === 0) relayPending = page.relayPending === true;
         if (!["running", "pausing", "paused"].includes(page.pauseState)) throw new Error("普通文件队列状态无效。");
         if (attempt.queueGeneration === queueGeneration && attempt.view.pauseState !== page.pauseState) {
           this.patch(attempt, { pauseState: page.pauseState });
@@ -396,7 +407,7 @@ export class SftpFilesManager {
       const refreshed = new Set(next.filter(task => task.direction === "upload" && task.state === "completed"
         && !attempt.view.tasks.some(old => old.id === task.id && old.state === "completed")).map(task => remoteParent(task.path)));
       for (const path of refreshed) this.refreshUploaded(attempt, path);
-      const keys: Array<keyof SftpTask> = ["id", "state", "bytes", "total", "speed", "message", "residual", "name", "path", "direction", "destinationLabel"];
+      const keys: Array<keyof SftpTask> = ["id", "state", "bytes", "total", "speed", "message", "residual", "name", "path", "direction", "destinationLabel", "remoteCopy"];
       if (attempt.view.pollingError || next.length !== attempt.view.tasks.length || next.some((task, index) => keys.some(key => task[key] !== attempt.view.tasks[index][key]) || !sameSftpPhaseProgress(task.phaseProgress, attempt.view.tasks[index].phaseProgress))) this.patch(attempt, { tasks: next, pollingError: "" });
     } catch (error) {
       if (final && stale && attempt.finalRetries++ < 2) attempt.finalPoll = true;
@@ -408,7 +419,8 @@ export class SftpFilesManager {
       if (this.current(attempt)) await this.pullBatch(attempt, final);
       attempt.polling = false;
       if (this.current(attempt)) {
-        if (final && !attempt.finalPoll) { attempt.complete = true; this.patch(attempt, { finalizing: false }); if (this.pruneFinished(attempt.view.host.id)) this.publish(); }
+        if (final && relayPending) { attempt.finalPoll = true; attempt.timer = setTimeout(() => void this.poll(attempt), 250); }
+        else if (final && !attempt.finalPoll) { attempt.complete = true; this.patch(attempt, { finalizing: false }); if (this.pruneFinished(attempt.view.host.id)) this.publish(); }
         else if (attempt.finalPoll) void this.poll(attempt);
         else if (sftpActive(attempt.view)) attempt.timer = setTimeout(() => void this.poll(attempt), 250);
       }

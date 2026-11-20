@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Button, Notice, SelectField } from "@mono-ui/core";
 import { NativeDialog as Dialog } from "./native-windows";
 import type { Host } from "./hosts";
+import { terminalEndpoint } from "./session-source";
 import { cancelSshConfigPreview, resolveSshConfig, sshConfigPreviewCurrent, type SshConfigPreviewResult } from "./ssh";
 
 export function SshConfigPreview({ origin, open, onOpenChange, host, commonKeyPath, hosts, onSelectHost }: {
@@ -13,11 +14,12 @@ export function SshConfigPreview({ origin, open, onOpenChange, host, commonKeyPa
   hosts?: readonly Host[];
   onSelectHost?: (id: string) => void;
 }) {
-  const [result, setResult] = useState<SshConfigPreviewResult | null>(null);
+  const [preview, setPreview] = useState<{ fingerprint: string; result: SshConfigPreviewResult } | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const active = useRef<string | null>(null);
   const fingerprint = JSON.stringify([host, commonKeyPath]);
+  const result = preview?.fingerprint === fingerprint ? preview.result : null;
 
   function cancel() {
     const requestId = active.current;
@@ -28,7 +30,7 @@ export function SshConfigPreview({ origin, open, onOpenChange, host, commonKeyPa
 
   useEffect(() => {
     cancel();
-    setResult(null);
+    setPreview(null);
     setError("");
     return () => {
       const requestId = active.current;
@@ -47,11 +49,11 @@ export function SshConfigPreview({ origin, open, onOpenChange, host, commonKeyPa
       try {
         const current = await sshConfigPreviewCurrent(result.requestId);
         if (!disposed && !current) {
-          setResult(null);
+          setPreview(null);
           setError("SSH 配置来源已变化，请重新执行解析。");
         }
       } catch (failure) {
-        if (!disposed) { setResult(null); setError(`无法核实配置预览，请重新解析。${String(failure)}`); }
+        if (!disposed) { setPreview(null); setError(`无法核实配置预览，请重新解析。${String(failure)}`); }
       } finally { checking = false; }
     }, 2000);
     return () => { disposed = true; window.clearInterval(timer); };
@@ -62,11 +64,11 @@ export function SshConfigPreview({ origin, open, onOpenChange, host, commonKeyPa
     const requestId = crypto.randomUUID();
     active.current = requestId;
     setBusy(true);
-    setResult(null);
+    setPreview(null);
     setError("");
     try {
       const report = await resolveSshConfig(requestId, host, commonKeyPath);
-      if (active.current === requestId && report.requestId === requestId) setResult(report);
+      if (active.current === requestId && report.requestId === requestId) setPreview({ fingerprint, result: report });
     } catch (failure) {
       if (active.current === requestId) setError(String(failure));
     } finally {
@@ -89,10 +91,27 @@ export function SshConfigPreview({ origin, open, onOpenChange, host, commonKeyPa
     {result && <section aria-label="OpenSSH 有效配置结果">
       <p>输入 {result.input} · {result.clientVersion} · {new Date(result.resolvedAt).toLocaleString()}</p>
       <p>来源为本次受管客户端的有效配置报告。IdentityFile 等可重复字段逐项列出。</p>
+      {host && <SshConnectionRoute host={host} effective={result.values} proxyOverride={result.overrides?.proxycommand} />}
       {result.overrides && <Notice tone="info">{result.overrideReason}。{Object.entries(result.overrides).map(([key, value]) => `${key}=${value}`).join("，")}</Notice>}
       {result.warnings.map(warning => <Notice key={warning} tone="warning">{warning}</Notice>)}
       {result.sources.length > 0 && <details><summary>配置来源与内容版本</summary><ul>{result.sources.map(source => <li key={`${source.path}:${source.sha256}`}>{source.path}<br /><code>{source.sha256}</code></li>)}</ul></details>}
       <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "45vh", overflow: "auto" }}>{Object.entries(result.values).flatMap(([name, values]) => values.map(value => `${name} ${value}`)).join("\n")}</pre>
     </section>}
   </Dialog>;
+}
+
+function SshConnectionRoute({ host, effective, proxyOverride }: {
+  host: Host;
+  effective: Record<string, string[]>;
+  proxyOverride?: string;
+}) {
+  const value = (key: string) => effective[key]?.find(item => item.trim() && item.trim().toLowerCase() !== "none")?.trim();
+  const proxyCommand = proxyOverride || value("proxycommand");
+  const jumps = proxyCommand ? [] : (value("proxyjump") ?? "").split(",").map(part => part.trim()).filter(Boolean);
+  const endpoint = terminalEndpoint(host, effective).label;
+  const hops = ["本机", ...jumps, ...(proxyCommand ? [proxyOverride || "ProxyCommand"] : []), endpoint];
+  return <section className="ssh-connection-route" aria-label="SSH 连接路径">
+    <h3>SSH 连接路径</h3>
+    <ol>{hops.map((hop, index) => <li key={`${index}:${hop}`}><code>{hop}</code></li>)}</ol>
+  </section>;
 }

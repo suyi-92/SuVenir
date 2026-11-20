@@ -214,48 +214,66 @@ impl Drop for Running {
     }
 }
 
-pub(super) fn start(launch: LaunchReservation, size: PtySize, events: Channel<SshEvent>) -> Result<(), String> {
-    let binary = shell_binary()?;
+pub(super) fn start(
+    launch: LaunchReservation, size: PtySize, shell: Option<LocalSshShell>, events: Channel<SshEvent>,
+) -> Result<(), String> {
+    let (binary, packaged) = match shell {
+        Some(shell) => {
+            let executable = shell.executable()?;
+            (executable.path, executable.packaged)
+        }
+        None => (shell_binary()?, false),
+    };
+    let shell = shell.unwrap_or(LocalSshShell::PowerShell);
+    let (arguments, probe_engine): (&[&str], bool) = match shell {
+        LocalSshShell::PowerShell | LocalSshShell::WindowsPowerShell | LocalSshShell::PowerShell7 => (&["-NoLogo"], true),
+        LocalSshShell::Cmd => (&[], false),
+        LocalSshShell::GitBash => (&["--login", "-i"], false),
+    };
+    let arguments = arguments.iter().copied().map(OsString::from).collect::<Vec<_>>();
     let directory = home_directory().filter(|path| path.is_absolute() && path.is_dir())
         .ok_or("找不到本机用户目录。")?;
-    start_shell(launch, size, events, &binary, &["-NoLogo".into()], &directory)
+    let command = ConsoleCommand {
+        binary: &binary,
+        arguments: NativeArguments::Quoted(&arguments),
+        directory: &directory,
+        environment: None,
+        label: shell.label(),
+        origin: "localShell",
+        keep_packaged_process_tree_in_job: packaged,
+    };
+    start_shell(launch, size, events, command, probe_engine)
 }
 
 fn start_shell(
     launch: LaunchReservation, size: PtySize, events: Channel<SshEvent>,
-    binary: &Path, arguments: &[OsString], directory: &Path,
+    command: ConsoleCommand<'_>, probe_engine: bool,
 ) -> Result<(), String> {
-    let name = binary.file_name().unwrap_or_default().to_string_lossy();
+    let label = command.label;
+    let name = command.binary.file_name().unwrap_or_default().to_string_lossy();
     let ready = SshEvent::Status {
         status: "connected".into(), phase: Some("process".into()),
-        message: format!("本机 PowerShell 已启动（{name}）"), windows_pty: windows_pty(),
+        message: format!("{label} 已启动（{name}）"), windows_pty: windows_pty(),
     };
-    let command = ConsoleCommand {
-        binary,
-        arguments: NativeArguments::Quoted(arguments),
-        directory,
-        environment: None,
-        label: "本机 PowerShell",
-        origin: "localShell",
-        keep_packaged_process_tree_in_job: false,
-    };
+    let engine = probe_engine.then(|| command.binary.to_owned());
     let mut running = start_console(launch, size, &events, command, ready, || Ok(()))?;
-    let engine = binary.to_owned();
-    let info_events = events.clone();
-    let info_stopped = running.info_stopped.clone();
-    running.info = thread::Builder::new().name("suterm-powershell-version".into()).spawn(move || {
-        if let Some(shell_version) = engine_version(&engine, &info_stopped) {
-            if !info_stopped.load(Ordering::Acquire) {
-                let _ = info_events.send(SshEvent::LocalShellInfo { shell_version });
+    if let Some(engine) = engine {
+        let info_events = events.clone();
+        let info_stopped = running.info_stopped.clone();
+        running.info = thread::Builder::new().name("suterm-powershell-version".into()).spawn(move || {
+            if let Some(shell_version) = engine_version(&engine, &info_stopped) {
+                if !info_stopped.load(Ordering::Acquire) {
+                    let _ = info_events.send(SshEvent::LocalShellInfo { shell_version });
+                }
             }
-        }
-    }).ok();
-    thread::Builder::new().name("suterm-powershell-session".into()).spawn(move || {
+        }).ok();
+    }
+    thread::Builder::new().name("suterm-local-shell-session".into()).spawn(move || {
         let (state, message) = loop {
             match running.process.try_wait() {
-                Ok(Some(code)) => break ("disconnected", format!("本机 PowerShell 已退出，退出码 {code}")),
+                Ok(Some(code)) => break ("disconnected", format!("{label} 已退出，退出码 {code}")),
                 Ok(None) => thread::sleep(Duration::from_millis(25)),
-                Err(error) => break ("error", format!("本机 PowerShell 状态读取失败：{error}")),
+                Err(error) => break ("error", format!("{label} 状态读取失败：{error}")),
             }
         };
         drop(running);
@@ -341,7 +359,7 @@ mod tests {
     }
 
     impl Fixture {
-        fn open() -> Self {
+        fn new() -> (Self, Channel<SshEvent>) {
             let sessions = SshSessions::default();
             let directory = tempfile::tempdir().unwrap();
             let (tx, rx) = mpsc::channel();
@@ -349,15 +367,32 @@ mod tests {
                 let _ = tx.send(body.deserialize::<serde_json::Value>().unwrap());
                 Ok(())
             });
+            (Self { sessions, events: rx, output: Vec::new(), version: None, directory }, channel)
+        }
+
+        fn expect_started(&self) {
+            let ready = self.events.recv_timeout(Duration::from_secs(8)).unwrap();
+            assert_eq!(ready["status"], "connected");
+            assert_eq!(ready["windowsPty"]["backend"], "conpty");
+        }
+
+        fn open() -> Self {
+            let (mut fixture, channel) = Self::new();
             let arguments = ["-NoProfile", "-NoLogo", "-NoExit", "-Command",
                 "Remove-Module PSReadLine -ErrorAction SilentlyContinue; function prompt { 'PS> ' }; [Console]::WriteLine('LOCAL_READY_'+$PSVersionTable.PSVersion)"]
                 .map(OsString::from);
-            let launch = sessions.reserve("local-test", 0).unwrap();
-            start_shell(launch, terminal_size(80, 24).unwrap(), channel, &shell_binary().unwrap(), &arguments, directory.path()).unwrap();
-            let ready = rx.recv_timeout(Duration::from_secs(8)).unwrap();
-            assert_eq!(ready["status"], "connected");
-            assert_eq!(ready["windowsPty"]["backend"], "conpty");
-            let mut fixture = Self { sessions, events: rx, output: Vec::new(), version: None, directory };
+            let launch = fixture.sessions.reserve("local-test", 0).unwrap();
+            let command = ConsoleCommand {
+                binary: &shell_binary().unwrap(),
+                arguments: NativeArguments::Quoted(&arguments),
+                directory: fixture.directory.path(),
+                environment: None,
+                label: LocalSshShell::PowerShell.label(),
+                origin: "localShell",
+                keep_packaged_process_tree_in_job: false,
+            };
+            start_shell(launch, terminal_size(80, 24).unwrap(), channel, command, true).unwrap();
+            fixture.expect_started();
             fixture.wait_for("VERSION_REPORTED");
             let version = fixture.version.clone().unwrap();
             fixture.wait_for(&format!("LOCAL_READY_{version}"));
@@ -403,6 +438,30 @@ mod tests {
 
     impl Drop for Fixture {
         fn drop(&mut self) { self.sessions.shutdown_and_wait(Duration::from_secs(8)); }
+    }
+
+    #[test]
+    fn direct_local_cmd_and_git_bash_run_without_an_ssh_process() {
+        for (shell, command, marker) in [
+            (LocalSshShell::Cmd, "for %A in (CMD) do @echo LOCAL_%A_DONE\r", "LOCAL_CMD_DONE"),
+            (LocalSshShell::GitBash, "printf '%s%s\\n' LOCAL_ BASH_DONE\r", "LOCAL_BASH_DONE"),
+        ] {
+            if matches!(shell, LocalSshShell::GitBash) && shell.executable().is_err() {
+                println!("Git Bash unavailable on this machine");
+                continue;
+            }
+            let (mut fixture, channel) = Fixture::new();
+            let launch = fixture.sessions.reserve("local-test", 0).unwrap();
+            start(launch, terminal_size(80, 24).unwrap(), Some(shell), channel).unwrap();
+            fixture.expect_started();
+            fixture.write(command);
+            fixture.wait_for(marker);
+            fixture.write("exit 7\r");
+            fixture.wait_for("SESSION_ENDED");
+            assert!(String::from_utf8_lossy(&fixture.output).contains("退出码 7"));
+            assert!(fixture.version.is_none());
+            assert!(fixture.sessions.get("local-test").is_err());
+        }
     }
 
     #[test]

@@ -54,7 +54,7 @@ export type SavedWorkspaceSession = {
   hostName: string;
   fontSize: number;
   localShell?: LocalSshShell;
-} | { kind: "local-powershell"; sessionId: string; fontSize: number };
+} | { kind: "local-powershell"; sessionId: string; fontSize: number; localShell?: LocalSshShell };
 
 export interface WorkspaceDocument {
   version: 1;
@@ -187,13 +187,10 @@ function isWorkspaceDocument(value: unknown): value is WorkspaceDocument {
   for (const session of value.sessions) {
     if (!record(session) || !text(session.sessionId, 128) || !sessionIds.has(session.sessionId)
       || references.has(session.sessionId) || !fontSize(session.fontSize)) return false;
-    if (session.kind === "local-powershell") {
-      if (!keys(session, ["kind", "sessionId", "fontSize"])) return false;
-    } else {
-      const fields = ["sessionId", "hostId", "hostName", "fontSize"];
-      if (isLocalSshShell(session.localShell)) fields.push("localShell");
-      if (!keys(session, fields) || !hostReference(session.hostId) || !text(session.hostName, 256)) return false;
-    }
+    const local = session.kind === "local-powershell";
+    const fields = local ? ["kind", "sessionId", "fontSize"] : ["sessionId", "hostId", "hostName", "fontSize"];
+    if (isLocalSshShell(session.localShell)) fields.push("localShell");
+    if (!keys(session, fields) || (!local && (!hostReference(session.hostId) || !text(session.hostName, 256)))) return false;
     references.add(session.sessionId);
   }
   return true;
@@ -260,7 +257,10 @@ export function createWorkspaceDocument(
       activeTabId: layout.activeTabId,
     },
     sessions: sessions.filter(session => session.source !== "temporary-ssh").map(session => {
-      if (session.source === "local-powershell") return { kind: "local-powershell", sessionId: session.sessionId, fontSize: session.fontSize };
+      if (session.source === "local-powershell") return {
+        kind: "local-powershell", sessionId: session.sessionId, fontSize: session.fontSize,
+        ...(session.localShell ? { localShell: session.localShell } : {}),
+      };
       return {
         sessionId: session.sessionId, hostId: session.host.id,
         hostName: session.host.name.replace(/[\u0000-\u001f\u007f-\u009f]/gu, " ").slice(0, 256).trim() || "未命名主机",

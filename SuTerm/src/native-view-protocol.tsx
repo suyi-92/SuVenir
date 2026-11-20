@@ -9,6 +9,7 @@ import { NativeSecretField } from "./NativeSecretField";
 import { SettingsCenter } from "./SettingsCenter";
 import { SftpDirectoryTable } from "./SftpDirectoryTable";
 import { SftpTextEditor } from "./SftpTextEditor";
+import { editorNewlineEditsValid } from "./sftp-editor-model";
 
 /** The wire vocabulary contains shared UI and registered pure display
  * components. Their operations use opaque capabilities and closed argument data. */
@@ -117,7 +118,7 @@ const eventNames = new Set(["onClick", "onSubmit", "onChange", "onValueChange", 
 const directoryEvents = new Set(["onToggleEntry", "onEnterEntry"]);
 const directoryProps = new Set(["entries", "selectedNames", "disabled", "onToggleEntry", "onEnterEntry"]);
 const directoryEntryFields = new Set(["name", "kind", "size", "modified", "permissions"]);
-const editorEvents = new Set(["onRequestDocument", "onPatch", "onSave", "onClose"]);
+const editorEvents = new Set(["onRequestDocument", "onRequestHistory", "onPatch", "onSave", "onClose"]);
 const editorMetadataFields = new Set(["docId", "jobId", "version", "hostLabel", "path", "encoding", "bom", "newlines", "dirty", "saving", "restored", "error", "uncertainPath", "permissions"]);
 const plainObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
 const forbiddenKeys = new Set(["__proto__", "prototype", "constructor", "dangerouslySetInnerHTML"]);
@@ -138,15 +139,17 @@ function validateHandlerArgs(event: string, values: unknown[], component?: strin
   if ((component === "NativeSftpMaintenanceAction" || component === "NativeAsyncAction") && event === "onExecute") { if (values.length) invalid(); return; }
   if (component === "SftpTextEditor") {
     if (event === "onRequestDocument") { if (values.length) invalid(); return; }
+    if (event === "onRequestHistory") { if (typeof single() !== "boolean") invalid(); return; }
     if (event === "onSave" || event === "onClose") {
       if (values.length !== 2 || typeof values[0] !== "string" || !Number.isSafeInteger(values[1]) || Number(values[1]) < 0) invalid();
       return;
     }
     const patch = single();
-    if (!plainObject(patch) || Object.keys(patch).some(key => !["docId", "baseVersion", "sequence", "start", "deleteCount", "text", "undoOf", "redoOf"].includes(key))
+    if (!plainObject(patch) || Object.keys(patch).some(key => !["docId", "baseVersion", "sequence", "start", "deleteCount", "text", "newlineEdits", "undoOf", "redoOf"].includes(key))
       || typeof patch.docId !== "string" || typeof patch.text !== "string" || patch.text.length > 2 * 1024 * 1024
       || ["baseVersion", "sequence", "start", "deleteCount"].some(key => !Number.isSafeInteger(patch[key]) || Number(patch[key]) < 0)) invalid();
-    if (plainObject(patch) && (patch.undoOf !== undefined && patch.redoOf !== undefined
+    if (plainObject(patch) && (patch.newlineEdits !== undefined && (!editorNewlineEditsValid(patch.newlineEdits) || patch.undoOf !== undefined || patch.redoOf !== undefined)
+      || patch.undoOf !== undefined && patch.redoOf !== undefined
       || ["undoOf", "redoOf"].some(key => patch[key] !== undefined && (!Number.isSafeInteger(patch[key]) || Number(patch[key]) <= 0)))) invalid();
     return;
   }
@@ -345,6 +348,7 @@ export class NativeViewEncoder {
         }
         const props: Record<string, NativeWireValue> = { docId: p.docId, version: p.version as number, metadata, disabled: blocked || p.disabled === true };
         for (const event of editorEvents) {
+          if (event === "onRequestHistory" && p[event] === undefined) continue;
           if (typeof p[event] !== "function") throw new Error("编辑文档操作缺失。");
           const synchronization = event === "onRequestDocument" || event === "onPatch";
           props[event] = this.encode(p[event], `${path}/editor/${p.docId}/${event}`, event, depth + 1, !synchronization && (blocked || p.disabled === true), "SftpTextEditor");

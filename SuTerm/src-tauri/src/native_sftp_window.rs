@@ -18,7 +18,7 @@ static WINDOW_CREATION: Mutex<()> = Mutex::new(());
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Operation {
-    Start, Disconnect, List, Mutate, Upload, Download, Pause, Recover,
+    Start, Disconnect, List, Mutate, Upload, Download, CopyRemote, Pause, SetTransferLimit, Recover,
     UploadDirectories, DownloadTree, RecoverBatch, PauseBatch, CancelBatch,
     AcknowledgeBatch, ShowBatchEntries, CancelTask, Retry, SaveAs,
     History, HistoryAcknowledge, Recoveries, RecoveryAbandon,

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type RefObject } from "react";
 import { ContextMenu, type ContextMenuItem } from "@mono-ui/core";
 import { ChevronDown, ChevronRight, Eye, File, Folder, FolderOpen, Link2 } from "lucide-react";
 import { directoryAt, displayRemote, remoteJoin, remoteParent, type SftpConnection, type SftpEntry } from "./sftp-files";
@@ -14,6 +14,9 @@ type Props = {
   showHidden(): void;
   treeRef: RefObject<HTMLDivElement | null>;
   dropDirectory?: string | null;
+  onSelectionChange?(entries: ExplorerEntry[]): void;
+  onTransfer?(entries: ExplorerEntry[]): void;
+  onDragEntries?(event: DragEvent, entries: ExplorerEntry[]): void;
   list(path: string, more?: boolean): void;
   menu(items: ExplorerEntry[], directory: string): ContextMenuItem[];
   open(entry: ExplorerEntry): void;
@@ -32,7 +35,7 @@ function ordered(entries: readonly SftpEntry[], hidden: boolean, sort: string) {
   });
 }
 
-export function SftpExplorer({ connection, hidden, sort, showHidden, list, menu, open, position, remember, dropDirectory, treeRef: tree }: Props) {
+export function SftpExplorer({ connection, hidden, sort, showHidden, list, menu, open, position, remember, dropDirectory, onSelectionChange, onTransfer, onDragEntries, treeRef: tree }: Props) {
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => position?.expanded ?? new Set());
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => position?.selected ?? new Set());
   const [cursor, setCursor] = useState(position?.cursor ?? "");
@@ -72,6 +75,8 @@ export function SftpExplorer({ connection, hidden, sort, showHidden, list, menu,
     return result;
   }, [connection.jobId, connection.path, connection.entries, connection.more, connection.error, connection.listing,
     connection.requestId, connection.directoryValid, connection.directories, expanded, hidden, sort]);
+  const selectedEntries = useMemo(() => rows.flatMap(row => row.entry && selected.has(row.path) ? [row.entry] : []), [rows, selected]);
+  useEffect(() => { onSelectionChange?.(selectedEntries); }, [onSelectionChange, selectedEntries]);
 
   useEffect(() => {
     if (!tree.current) return;
@@ -137,6 +142,12 @@ export function SftpExplorer({ connection, hidden, sort, showHidden, list, menu,
       element?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: (bounds?.left ?? 0) + 20, clientY: (bounds?.top ?? 0) + 12, button: 2 }));
       return;
     }
+    if (event.key === "Enter" && event.ctrlKey && event.shiftKey && onTransfer) {
+      event.preventDefault();
+      event.stopPropagation();
+      onTransfer(selectedEntries);
+      return;
+    }
     if (["ArrowDown","ArrowUp","End","Home"].includes(event.key)) {
       const target = event.key === "End" ? rows.length - 1 : event.key === "Home" ? 0 : Math.max(0, Math.min(rows.length - 1, index + (event.key === "ArrowDown" ? 1 : -1)));
       if (event.ctrlKey) focusRow(rows[target]); else pick(rows[target], event.shiftKey);
@@ -151,6 +162,7 @@ export function SftpExplorer({ connection, hidden, sort, showHidden, list, menu,
     event.preventDefault(); event.stopPropagation();
   }
   const trigger = <div ref={tree} role="tree" tabIndex={0} data-sftp-tree aria-label="远端文件树" aria-multiselectable="true"
+    aria-keyshortcuts={onTransfer ? "Control+Shift+Enter" : undefined}
     aria-activedescendant={index >= start && index < start + visible.length ? "sftp-item-" + connection.jobId + "-" + index : undefined}
     className="sftp-explorer ui-scroll-area" onKeyDown={keyboard} onScroll={event => setScroll(event.currentTarget.scrollTop)}
     onClick={event => { if (!(event.target as HTMLElement).closest("[data-row-index]")) setSelected(new Set()); }}
@@ -159,7 +171,7 @@ export function SftpExplorer({ connection, hidden, sort, showHidden, list, menu,
       const row = target ? rows[Number(target.dataset.rowIndex)] : undefined;
       let items: ExplorerEntry[] = [];
       if (row?.entry) {
-        if (selected.has(row.path)) items = rows.flatMap(item => item.entry && selected.has(item.path) ? [item.entry] : []);
+        if (selected.has(row.path)) items = selectedEntries;
         else { pick(row); items = [row.entry]; }
       } else setSelected(new Set());
       setMenuRows({ items, directory: row?.entry?.kind === "directory" ? row.path : row?.entry?.parent ?? row?.path ?? connection.path });
@@ -173,6 +185,11 @@ export function SftpExplorer({ connection, hidden, sort, showHidden, list, menu,
           data-drop-parent={row.entry?.parent} data-drop-name={row.entry?.name} data-drop-kind={row.entry?.kind}
           data-drop-revision={row.entry?.requestId} data-empty-dir={row.kind === "empty" || row.kind === "hidden" ? row.path : undefined}
           data-drop-active={folder && row.path === dropDirectory || undefined}
+          draggable={onDragEntries && row.entry && (row.entry.kind === "file" || folder) ? true : undefined}
+          onDragStart={event => {
+            if (!onDragEntries || !row.entry) return;
+            onDragEntries(event, selected.has(row.path) ? selectedEntries : [row.entry]);
+          }}
           data-reveal-hidden={row.kind === "hidden" || undefined}
           aria-label={row.entry ? displayRemote(row.entry.name) : row.message} aria-level={row.depth} aria-expanded={folder ? expanded.has(row.path) : undefined}
           aria-selected={row.entry ? selected.has(row.path) : undefined} data-current={n === index || undefined}
