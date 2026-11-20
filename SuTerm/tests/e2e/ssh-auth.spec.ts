@@ -91,18 +91,20 @@ test("saved hosts can clear their local proxy preference before reconnecting", a
   await seed(page);
   await chooseHostRowAction(page, host.name, "编辑主机");
   const editor = page.getByRole("dialog", { name: "编辑主机", exact: true });
-  const proxy = editor.getByRole("switch", { name: "使用本地代理", exact: true });
+  const proxy = editor.getByRole("combobox", { name: "SSH 路由", exact: true });
   const save = editor.getByRole("button", { name: "保存连接", exact: true });
-  await expect(proxy).not.toBeChecked();
-  await proxy.check();
+  await expect(proxy).toContainText("沿用 SSH 配置");
+  await proxy.click();
+  await page.getByRole("option", { name: "强制使用本地 7890", exact: true }).click();
   await save.click();
   await expect(editor).toBeHidden();
   await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
   await expect.poll(async () => (await sshCalls(page, "ssh_connect"))[0]?.args.host.useLocalProxy).toBe(true);
 
   await chooseHostRowAction(page, host.name, "编辑主机");
-  await expect(proxy).toBeChecked();
-  await proxy.uncheck();
+  await expect(proxy).toContainText("强制使用本地 7890");
+  await proxy.click();
+  await page.getByRole("option", { name: "沿用 SSH 配置", exact: true }).click();
   await save.click();
   await expect(editor).toBeHidden();
   await chooseTerminalAction(page, "连接信息");

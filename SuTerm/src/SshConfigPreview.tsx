@@ -5,7 +5,7 @@ import type { Host } from "./hosts";
 import { terminalEndpoint } from "./session-source";
 import { cancelSshConfigPreview, resolveSshConfig, sshConfigPreviewCurrent, type SshConfigPreviewResult } from "./ssh";
 
-export function SshConfigPreview({ origin, open, onOpenChange, host, commonKeyPath, hosts, onSelectHost }: {
+export function SshConfigPreview({ origin, open, onOpenChange, host, commonKeyPath, hosts, onSelectHost, existingConfigOnly }: {
   origin: "draft" | "check" | "session";
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -13,6 +13,7 @@ export function SshConfigPreview({ origin, open, onOpenChange, host, commonKeyPa
   commonKeyPath: string | null;
   hosts?: readonly Host[];
   onSelectHost?: (id: string) => void;
+  existingConfigOnly?: boolean;
 }) {
   const [preview, setPreview] = useState<{ fingerprint: string; result: SshConfigPreviewResult } | null>(null);
   const [error, setError] = useState("");
@@ -78,6 +79,7 @@ export function SshConfigPreview({ origin, open, onOpenChange, host, commonKeyPa
 
   return <Dialog open={open} onOpenChange={onOpenChange} nativeKind="ssh-config-preview" nativeSource={origin} title="SSH 有效配置" description={host?.name ?? "请选择主机后主动解析"}>
     {hosts && onSelectHost && <SelectField label="解析主机" value={host?.id ?? ""} onValueChange={onSelectHost} options={[{value: "", label: "选择主机", disabled: true}, ...hosts.map(item => ({value: item.id, label: item.name}))]} />}
+    {existingConfigOnly && <p>当前预览使用磁盘上已保存的配置。新主机保存后可查看实际生效的参数。</p>}
     <p>解析使用内置 OpenSSH 和此主机的连接参数。配置中的 Match exec 会执行本地命令，解析也可能查询 DNS。运行限时 15 秒，输出总量限 512 KiB。</p>
     <p>自动发现只列出可枚举的显式别名。通配或动态规则可以通过填写具体别名后解析。</p>
     <p>结果保存本次解析的配置快照。Match exec 和动态 Include 在下次执行时可能产生不同结果，可主动重新解析。</p>

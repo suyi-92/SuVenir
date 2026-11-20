@@ -865,6 +865,8 @@ input {
   flex-shrink: 0;
 }
 .host-editor-proxy {
+  display: grid;
+  gap: 4px;
   padding: 8px 12px;
   border: 1px solid var(--ui-border);
   border-radius: var(--ui-radius-md);

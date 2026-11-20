@@ -1,5 +1,6 @@
 use super::*;
 use serde::Deserialize;
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::io::Write;
 use std::ops::Range;
@@ -97,6 +98,10 @@ pub(crate) struct Mutation {
     address: String,
     port: u16,
     user: String,
+    #[serde(default)]
+    inherit_port: bool,
+    #[serde(default)]
+    inherit_user: bool,
     // An index selects an IdentityFile in this block. None appends a new identity.
     identity_index: Option<usize>,
     identity: Option<String>,
@@ -108,6 +113,14 @@ pub(crate) struct OverridePreview {
     path: String,
     diff: String,
     digest: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    target: Option<PreviewTarget>,
+}
+
+#[derive(Serialize)]
+struct PreviewTarget {
+    user: String,
+    port: u16,
 }
 
 pub(super) fn display_path(path: &Path) -> String {
@@ -120,7 +133,12 @@ pub(super) fn display_path(path: &Path) -> String {
     source.strip_prefix(r"\\?\").unwrap_or(&source).into()
 }
 
-fn difference(path: &Path, original: &str, candidate: &str) -> OverridePreview {
+fn difference(
+    path: &Path,
+    original: &str,
+    candidate: &str,
+    effective: Option<&ConfigHost>,
+) -> OverridePreview {
     let before: Vec<_> = original.lines().collect();
     let after: Vec<_> = candidate.lines().collect();
     let prefix = before
@@ -155,6 +173,10 @@ fn difference(path: &Path, original: &str, candidate: &str) -> OverridePreview {
         path: display_path(path),
         diff: lines.join("\n"),
         digest: format!("{:x}", Sha256::digest(candidate.as_bytes())),
+        target: effective.map(|host| PreviewTarget {
+            user: host.user.clone(),
+            port: host.port,
+        }),
     }
 }
 
@@ -214,13 +236,13 @@ fn field(line: &str) -> Option<(String, Range<usize>)> {
     Some((keyword, start..line.len()))
 }
 
+fn standalone_comment(line: &str) -> bool {
+    line.trim_start().starts_with('#')
+}
+
 fn render(original: &str, old: Option<&ConfigHost>, edit: &Mutation) -> Result<String, String> {
-    let bom = if original.starts_with('\u{feff}') {
-        "\u{feff}"
-    } else {
-        ""
-    };
-    let body = &original[bom.len()..];
+    let body = original.trim_start_matches('\u{feff}');
+    let bom = &original[..original.len() - body.len()];
     let newline = if body.contains("\r\n") || body.is_empty() && cfg!(windows) {
         "\r\n"
     } else {
@@ -321,10 +343,15 @@ fn render(original: &str, old: Option<&ConfigHost>, edit: &Mutation) -> Result<S
             }
         }
     } else {
-        let at = lines
+        let mut at = lines
             .iter()
             .position(|line| header(line))
             .unwrap_or(lines.len());
+        if at < lines.len() {
+            while at > 0 && standalone_comment(&lines[at - 1]) {
+                at -= 1;
+            }
+        }
         let mut block = String::new();
         if at > 0 && !lines[at - 1].ends_with('\n') {
             block.push_str(newline);
@@ -334,14 +361,150 @@ fn render(original: &str, old: Option<&ConfigHost>, edit: &Mutation) -> Result<S
         } else {
             ""
         };
-        block.push_str(&format!("Host {}{marker}{newline}    HostName {}{newline}    Port {}{newline}    User {}{newline}",
-            quote(&edit.alias), quote(&edit.address), edit.port, quote(&edit.user)));
+        block.push_str(&format!(
+            "Host {}{marker}{newline}    HostName {}{newline}",
+            quote(&edit.alias),
+            quote(&edit.address)
+        ));
+        if !edit.inherit_port {
+            block.push_str(&format!("    Port {}{newline}", edit.port));
+        }
+        if !edit.inherit_user {
+            block.push_str(&format!("    User {}{newline}", quote(&edit.user)));
+        }
         if let Some(key) = edit.identity.as_ref().filter(|v| !v.is_empty()) {
             block.push_str(&format!("    IdentityFile {}{newline}", quote(key)));
+        }
+        if !edit.create_override && at < lines.len() {
+            block.push_str(newline);
         }
         lines.insert(at, block);
     }
     Ok(format!("{bom}{}", lines.concat()))
+}
+
+fn natural_alias_order(left: &str, right: &str) -> Ordering {
+    fn digit_run(alias: &[u8]) -> (&[u8], &[u8]) {
+        let (digits, rest) =
+            alias.split_at(alias.iter().take_while(|b| b.is_ascii_digit()).count());
+        let significant = digits.iter().take_while(|&&b| b == b'0').count();
+        (&digits[significant..], rest)
+    }
+
+    let (mut left, mut right) = (left.as_bytes(), right.as_bytes());
+    while let (Some((&a, rest_left)), Some((&b, rest_right))) =
+        (left.split_first(), right.split_first())
+    {
+        let order = if a.is_ascii_digit() && b.is_ascii_digit() {
+            let (a, rest_left) = digit_run(left);
+            let (b, rest_right) = digit_run(right);
+            (left, right) = (rest_left, rest_right);
+            a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+        } else {
+            (left, right) = (rest_left, rest_right);
+            a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase())
+        };
+        if order != Ordering::Equal {
+            return order;
+        }
+    }
+    left.len().cmp(&right.len())
+}
+
+fn sort_host_section(text: &str, config: &ConfigDiscovery, host: &ConfigHost) -> Option<String> {
+    let target = host.block.as_ref()?;
+    let mut counts = HashMap::new();
+    for (alias, _) in &config.declarations {
+        *counts.entry(alias.to_ascii_lowercase()).or_insert(0) += 1;
+    }
+    let eligible: HashMap<_, _> = config
+        .declarations
+        .iter()
+        .filter(|(alias, block)| {
+            block.path == target.path
+                && block.single
+                && !block.managed_override
+                && safe_name(alias)
+                && counts[&alias.to_ascii_lowercase()] == 1
+        })
+        .map(|(alias, block)| (block.line, alias.as_str()))
+        .collect();
+    if !eligible.contains_key(&target.line) {
+        return None;
+    }
+
+    let body = text.trim_start_matches('\u{feff}');
+    let lines: Vec<_> = body
+        .split_inclusive('\n')
+        .scan(text.len() - body.len(), |offset, line| {
+            let start = *offset;
+            *offset += line.len();
+            Some((start, line))
+        })
+        .collect();
+    let mut boundaries = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (_, line))| {
+            field(line)
+                .is_some_and(|(key, _)| matches!(key.as_str(), "host" | "match"))
+                .then_some(i)
+        })
+        .peekable();
+    let mut section = Vec::new();
+    let mut contains_target = false;
+    while let Some(first) = boundaries.next() {
+        let next = boundaries.peek().copied().unwrap_or(lines.len());
+        let last = (first + 1..next)
+            .rev()
+            .find(|&i| !lines[i].1.trim().is_empty() && !lines[i].1.starts_with('#'))
+            .unwrap_or(first);
+        let alias = eligible.get(&first).filter(|_| {
+            (first == 0 || !standalone_comment(lines[first - 1].1))
+                && !lines[first + 1..last + 1].iter().any(|(_, line)| {
+                    standalone_comment(line) || field(line).is_some_and(|(key, _)| key == "include")
+                })
+        });
+        if let Some(&alias) = alias {
+            let start = lines[first].0;
+            let end = lines[last].0 + lines[last].1.trim_end_matches(['\r', '\n']).len();
+            section.push((alias, start..end));
+            contains_target |= first == target.line;
+            if !lines[last + 1..next]
+                .iter()
+                .any(|(_, line)| standalone_comment(line))
+            {
+                continue;
+            }
+        }
+        if contains_target {
+            break;
+        }
+        section.clear();
+    }
+    if !contains_target || section.len() < 2 {
+        return None;
+    }
+    let mut sorted: Vec<_> = section.iter().collect();
+    sorted.sort_by(|(left, _), (right, _)| natural_alias_order(left, right));
+    if sorted
+        .iter()
+        .zip(&section)
+        .all(|(sorted, original)| *sorted == original)
+    {
+        return None;
+    }
+
+    // Keep the separators and the EOF newline in their original slots.
+    let mut result = String::with_capacity(text.len());
+    let mut offset = 0;
+    for ((_, slot), (_, block)) in section.iter().zip(sorted) {
+        result.push_str(&text[offset..slot.start]);
+        result.push_str(&text[block.clone()]);
+        offset = slot.end;
+    }
+    result.push_str(&text[offset..]);
+    Some(result)
 }
 
 #[cfg(windows)]
@@ -461,6 +624,9 @@ fn change_file(
     {
         return Err("仅可修改唯一的个人 Host 块。".into());
     }
+    if (edit.inherit_user || edit.inherit_port) && (old.is_some() || edit.remove) {
+        return Err("仅新建普通主机可省略账户或端口。".into());
+    }
     if !edit.remove {
         if (!old.is_some_and(|host| host.alias == edit.alias) && !safe_name(&edit.alias))
             || edit.address.is_empty()
@@ -469,10 +635,11 @@ fn change_file(
                 .address
                 .chars()
                 .any(|c| c.is_whitespace() || c.is_control())
-            || edit.user.trim().is_empty()
-            || edit.user.starts_with('-')
-            || edit.user.chars().any(char::is_control)
-            || edit.port == 0
+            || !edit.inherit_user
+                && (edit.user.trim().is_empty()
+                    || edit.user.starts_with('-')
+                    || edit.user.chars().any(char::is_control))
+            || !edit.inherit_port && edit.port == 0
             || edit
                 .identity
                 .as_ref()
@@ -528,23 +695,39 @@ fn change_file(
         if edit.create_override { None } else { old },
         edit,
     )?;
-    if candidate == original {
-        if let Some(output) = preview_only {
-            *output = Some(difference(&path, &original, &candidate));
+    let read_preview = |text: &str| {
+        read_candidate(
+            home,
+            user,
+            system,
+            Some((&path, text.as_bytes())),
+            root,
+            &edit.targets,
+        )
+    };
+    let preview = (candidate != original).then(|| read_preview(&candidate));
+    let proposed = preview.as_ref().unwrap_or(&before);
+    if !proposed.writable {
+        return Err(format!("候选配置无法静态验证。{}", proposed.message));
+    }
+    let target = |config: &ConfigDiscovery| config.hosts.iter().position(|h| h.alias == edit.alias);
+    let sorted = if edit.remove || edit.create_override {
+        None
+    } else {
+        target(proposed).and_then(|i| sort_host_section(&candidate, proposed, &proposed.hosts[i]))
+    };
+    let (candidate, preview) = if let Some(sorted) = sorted {
+        let checked = read_preview(&sorted);
+        // Target revisions may use the whole file digest when a proxy dependency is unknown.
+        if checked.writable && checked.matching_directives == proposed.matching_directives {
+            (sorted, Some(checked))
+        } else {
+            (candidate, preview)
         }
-        return Ok(before);
-    }
-    let preview = read_candidate(
-        home,
-        user,
-        system,
-        Some((&path, candidate.as_bytes())),
-        root,
-        &[],
-    );
-    if !preview.writable {
-        return Err(format!("候选配置无法静态验证。{}", preview.message));
-    }
+    } else {
+        (candidate, preview)
+    };
+    let preview = preview.as_ref().unwrap_or(&before);
     if before
         .hosts
         .iter()
@@ -558,28 +741,31 @@ fn change_file(
     {
         return Err("候选配置改变了其他主机的声明，请打开来源文件核对。".into());
     }
-    if !edit.remove {
-        let effective = preview
-            .hosts
-            .iter()
-            .find(|host| host.alias == edit.alias)
-            .ok_or("该块在当前 Include 条件下不生效。")?;
+    let effective = if edit.remove {
+        None
+    } else {
+        let effective =
+            &preview.hosts[target(preview).ok_or("该块在当前 Include 条件下不生效。")?];
         if !effective.editable
             || effective.address != edit.address
-            || effective.port != edit.port
-            || effective.user != edit.user
+            || !edit.inherit_port && effective.port != edit.port
+            || !edit.inherit_user && effective.user != edit.user
         {
             return Err(
                 "较早的 Host、Include 或 Match 规则决定了有效值。请打开来源配置文件核对。".into(),
             );
         }
-    }
+        Some(effective)
+    };
     if let Some(output) = preview_only {
-        *output = Some(difference(&path, &original, &candidate));
+        *output = Some(difference(&path, &original, &candidate, effective));
+        return Ok(before);
+    }
+    if candidate == original {
         return Ok(before);
     }
     if edit.create_override {
-        let diff = difference(&path, &original, &candidate);
+        let diff = difference(&path, &original, &candidate, effective);
         if edit.approved_diff.as_deref() != Some(&diff.digest) {
             return Err("请先预览并确认实际配置差异。".into());
         }

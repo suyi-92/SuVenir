@@ -65,6 +65,8 @@ pub(crate) struct ConfigDiscovery {
     pub source_digests: std::collections::BTreeMap<String, String>,
     #[serde(skip)]
     declarations: Vec<(String, Declaration)>,
+    #[serde(skip)]
+    matching_directives: std::collections::HashMap<String, (String, Vec<String>)>,
 }
 
 enum Directive {
@@ -975,6 +977,7 @@ fn read_candidate(
         target_revisions,
         original_name_targets,
         declarations: reader.declarations,
+        matching_directives: dependencies,
     }
 }
 
@@ -1020,6 +1023,7 @@ pub(super) fn discover_targets(home: Option<&Path>, targets: &[String]) -> Confi
         target_revisions: Default::default(),
         original_name_targets: Vec::new(),
         declarations: Vec::new(),
+        matching_directives: Default::default(),
         message,
         complete: false,
     };

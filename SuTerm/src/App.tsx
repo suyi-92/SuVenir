@@ -25,7 +25,6 @@ import {
   TextField,
   ThemeProvider,
   ToastProvider,
-  Toggle,
   TooltipProvider,
   useToast,
   useTheme,
@@ -141,6 +140,13 @@ interface HostDraft {
   keyPath: string;
   useLocalProxy?: boolean;
   sshAlias?: string;
+}
+
+interface SshConfigWritePreview {
+  path: string;
+  diff: string;
+  digest: string;
+  target?: Pick<Host, "user" | "port">;
 }
 
 const blankHost: HostDraft = {
@@ -369,7 +375,7 @@ function Workbench() {
   const [writeConfig, setWriteConfig] = useState(false);
   const [configBase, setConfigBase] = useState<{ revision?: string; host?: SshConfigHost }>({});
   const [creatingOverride,setCreatingOverride] = useState(false);
-  const [overrideDiff,setOverrideDiff] = useState<{path:string;diff:string;digest:string} | null>(null);
+  const [overrideDiff,setOverrideDiff] = useState<SshConfigWritePreview | null>(null);
   const [identityIndex, setIdentityIndex] = useState<number | null>(null);
   const [writtenHost, setWrittenHost] = useState<Host | null>(null);
   const [fileRemoved, setFileRemoved] = useState(false);
@@ -1566,6 +1572,9 @@ function Workbench() {
   const latestSource = configHosts.find(item => item.alias === sourceHost?.alias);
   const hostFieldsDisabled = saving || !!writtenHost || !!overrideDiff;
   const localAuthentication = !originalConfigTarget && !savingTemporary && !writeConfig;
+  const newConfigHost = writeConfig && !draft.id && !savingTemporary;
+  const inheritUser = newConfigHost && !draft.user.trim();
+  const inheritPort = newConfigHost && !draft.port.trim();
   const configInfoAvailable = writeConfig && (sourcePaths.length > 0 || !!sourceHost?.identityFiles?.length
     || (configLocked && sourceHost?.canOverride === true && !removingHost));
   const hostDetailsOpen = hostDialog && (hostDetails === "sources" ? configInfoAvailable
@@ -1595,7 +1604,7 @@ function Workbench() {
     setWriteConfig(config);
     setIdentityIndex(keys.length ? 0 : null);
     setDraft(latest ? {...latest, tagsInput: latest.tags?.join("，") ?? "", port:String(latest.port), auth:latest.auth ?? "default", keyPath:config ? keys[0] ?? "" : latest.keyPath ?? ""}
-      : {...blankHost});
+      : config ? { ...blankHost, user: "", port: "" } : { ...blankHost });
     setCreatingOverride(false); setOverrideDiff(null);
     pendingOwner.current="";
     setRemovingHost(action === "remove");
@@ -1659,12 +1668,15 @@ function Workbench() {
     const edit = {
       targets:configTargets(),createOverride:creatingOverride,approvedDiff:overrideDiff?.digest ?? null,
       expectedRevision: configBase.revision, originalAlias: sourceHost?.alias ?? null, remove, alias,
-      address: draft.address.trim() || alias, port: Number(draft.port), user: draft.user.trim(),
+      address: draft.address.trim() || alias, port: inheritPort ? 22 : Number(draft.port), user: draft.user.trim(),
+      inheritUser, inheritPort,
       identityIndex, identity: draft.keyPath.trim() === originalKey ? null : draft.keyPath.trim(),
     };
-    const plan = overrideDiff ?? await invoke<{path:string;diff:string;digest:string}>("ssh_config_prepare",{edit});
+    const plan = overrideDiff ?? await invoke<SshConfigWritePreview>("ssh_config_prepare",{edit});
     if (creatingOverride && !overrideDiff) {setOverrideDiff(plan);return false;}
-    const pending:PendingConfigHost = {id:crypto.randomUUID(),host,base:draftSource.current.base,
+    const savedHost = plan.target ? { ...host, ...plan.target } : host;
+    if ((inheritUser || inheritPort) && !plan.target) throw new Error("无法读取新主机继承的 SSH 用户名或端口。");
+    const pending:PendingConfigHost = {id:crypto.randomUUID(),host:savedHost,base:draftSource.current.base,
       hadStorage:draftSource.current.sourceRaw !== null,remove,file:plan.path,digest:plan.digest,revision:configBase.revision};
     await stagePendingHost(pending);
     pendingOwner.current=pending.id;setPendingHost(pending);
@@ -1674,13 +1686,13 @@ function Workbench() {
     scanGeneration.current++;
     setSshScanning(false);
     setSshEnvironment(current => current && configEnvironment(current,config));
-    return true;
+    return savedHost;
   }
 
   async function saveHost(event: FormEvent) {
     event.preventDefault();
     if (savingRef.current) return;
-    const port = Number(draft.port);
+    const port = inheritPort ? 22 : Number(draft.port);
     const alias = (draft.sshAlias || draft.name).trim();
     const address = draft.address.trim() || (writeConfig || draft.sshAlias ? alias : "");
     const group = draft.group.trim();
@@ -1691,17 +1703,17 @@ function Workbench() {
     if (!removingHost && (tags.length > 12 || tags.some(tag => tag.length > 32 || /[\u0000-\u001f\u007f]/u.test(tag)))) {
       setFormError("最多可添加 12 个标签，每个标签最多 32 个字符。"); return;
     }
-    if (!removingHost && (!address || !draft.user.trim() || !(draft.name.trim() || alias))) {
-      setFormError("请填写名称、主机地址和用户名。"); return;
+    if (!removingHost && (!address || (!inheritUser && !draft.user.trim()) || !(draft.name.trim() || alias))) {
+      setFormError(newConfigHost ? "请填写连接名称或 SSH 别名。" : "请填写名称、主机地址和用户名。"); return;
     }
-    if (!removingHost && (!/^\d+$/.test(draft.port) || !Number.isInteger(port) || port < 1 || port > 65535)) {
+    if (!removingHost && !inheritPort && (!/^\d+$/.test(draft.port) || !Number.isInteger(port) || port < 1 || port > 65535)) {
       setFormError("端口请输入 1 到 65535 之间的整数。"); return;
     }
     if (!removingHost && !writeConfig && !draft.sshAlias && (/\s|[\u0000-\u001f\u007f]/u.test(address + draft.user) || address.startsWith("-") || draft.user.startsWith("-"))) {
       setFormError("主机地址和用户名不能包含空白、控制字符或以短横线开头。"); return;
     }
     if (!removingHost && draft.auth === "dedicated" && !draft.keyPath.trim() && !writeConfig) { setFormError("请选择或填写此主机的专用私钥路径。"); return; }
-    const host: Host = writtenHost ?? {
+    let host: Host = writtenHost ?? {
       id: draft.id || crypto.randomUUID(), name: draft.name.trim() || alias, address: originalConfigTarget ?? address, port, user: draft.user.trim(),
       group, ...(tags.length ? { tags } : {}), note:draft.note.trim(), auth:writeConfig ? "default" : draft.auth,
       useLocalProxy: draft.useLocalProxy,
@@ -1740,7 +1752,9 @@ function Workbench() {
         || draft.keyPath.trim() !== initialIdentity;
       if (writeConfig && !fileDone && configFieldsChanged && (!configLocked || removingHost)) {
         if (externalChange) throw new Error("SSH 配置已在外部更改，当前草稿已保留。");
-        if (!await writeSshConfig(removingHost,host)) return;
+        const savedHost = await writeSshConfig(removingHost, host);
+        if (!savedHost) return;
+        host = savedHost;
         fileDone = true;
         if (removingHost) setFileRemoved(true); else setWrittenHost(host);
       }
@@ -2592,8 +2606,11 @@ function Workbench() {
         onDetach={record => { for (const session of sessionManager.getSnapshot()) if (session.recoveryRecordId === record.id) sessionManager.disconnect(session.sessionId); }}
         captureLayout={() => recoveryLayout} blocked={modalToolBlocked} configRevision={sshEnvironment?.configRevision} />
       <SshConfigPreview origin={configPreviewOrigin} open={configPreviewOpen} onOpenChange={open => { setConfigPreviewOpen(open); if (!open && configPreviewFromDraft) setHostDialog(true); }} host={configPreviewFromDraft ? {
-        ...draft, id: draft.id || "draft-preview", port: Number(draft.port), name: draft.name || draft.sshAlias || draft.address,
+        ...draft, id: draft.id || "draft-preview", port: inheritPort ? 22 : Number(draft.port), name: draft.name || draft.sshAlias || draft.address,
+        sshAlias: newConfigHost ? (draft.sshAlias || draft.name).trim() || undefined : draft.sshAlias,
+        useLocalProxy: !newConfigHost && draft.useLocalProxy,
       } : configPreviewHost} commonKeyPath={(() => { try { return localStorage.getItem(commonKeyStorageKey)?.trim() || null; } catch { return null; } })()}
+        existingConfigOnly={configPreviewFromDraft && newConfigHost}
         hosts={configPreviewFromDraft ? undefined : hosts} onSelectHost={id => setConfigPreviewHost(hosts.find(host => host.id === id) ?? null)} />
       <PaneDockingPreview
         preview={paneDocking.preview}
@@ -2791,11 +2808,13 @@ function Workbench() {
             <div className="host-form-address">
               <TextField label="主机地址" placeholder="IP 地址或主机名" value={draft.address} disabled={configLocked || !!savingTemporary || !!originalConfigTarget}
                 maxLength={253} onChange={event => setDraft({...draft,address:event.target.value})} />
-              <TextField label="端口" inputMode="numeric" value={draft.port} disabled={configLocked || !!savingTemporary} maxLength={5} required
+              <TextField label="端口" inputMode="numeric" value={draft.port} disabled={configLocked || !!savingTemporary} maxLength={5}
+                required={!newConfigHost} placeholder={newConfigHost ? "沿用 SSH 配置" : undefined}
                 onChange={event => setDraft({...draft,port:event.target.value})} />
             </div>
             <div className="host-editor-pair">
-              <TextField label="用户名" value={draft.user} disabled={configLocked || !!savingTemporary} maxLength={64} required
+              <TextField label="用户名" value={draft.user} disabled={configLocked || !!savingTemporary} maxLength={64}
+                required={!newConfigHost} placeholder={newConfigHost ? "沿用 SSH 配置" : undefined}
                 onChange={event => setDraft({...draft,user:event.target.value})} />
               {writeConfig && <TextField label="SSH 别名" placeholder={draft.name || "mesh-dev"} value={draft.sshAlias ?? ""}
                 disabled={configLocked || creatingOverride || sourceHost?.isOverride} maxLength={253} onChange={event => setDraft({...draft,sshAlias:event.target.value})} />}
@@ -2813,7 +2832,8 @@ function Workbench() {
                 }} options={[...sourceHost.localIdentities.map((key,i) => ({value:String(i),label:`${i + 1} · ${key}`})),{value:"add",label:"追加密钥"}]} />}
               <div className="host-editor-key">
                 <TextField label={writeConfig ? "IdentityFile 路径" : "专用私钥路径"} value={draft.keyPath} disabled={configLocked}
-                  placeholder="~/.ssh/id_ed25519 或私钥的绝对路径" onChange={event => setDraft({...draft,keyPath:event.target.value})} />
+                  placeholder={newConfigHost ? "沿用 SSH 配置" : "~/.ssh/id_ed25519 或私钥的绝对路径"}
+                  onChange={event => setDraft({...draft,keyPath:event.target.value})} />
                 {isDesktop() && <Button type="button" disabled={configLocked} variant="secondary" onClick={async () => {
                   try {
                     const path = await nativeWindows.withPicker("host", () => invoke<string | null>("ssh_pick_identity"));
@@ -2828,10 +2848,10 @@ function Workbench() {
                 onChange={event => setDraft({...draft,tagsInput:event.target.value})} />
             </div>
             <div className="host-editor-proxy">
-              <SettingRow label="使用本地代理" description="SOCKS5 · 127.0.0.1:7890，开启时优先使用">
-                <Toggle label="使用本地代理" checked={draft.useLocalProxy === true} disabled={hostFieldsDisabled}
-                  onCheckedChange={useLocalProxy => setDraft(current => ({...current,useLocalProxy}))} />
-              </SettingRow>
+              <SelectField label="SSH 路由" value={draft.useLocalProxy ? "local" : "config"} disabled={hostFieldsDisabled}
+                options={[{ value: "config", label: "沿用 SSH 配置" }, { value: "local", label: "强制使用本地 7890" }]}
+                onValueChange={value => setDraft(current => ({ ...current, useLocalProxy: value === "local" }))} />
+              <p className="ssh-hint">本地 SOCKS5 将覆盖 SSH 配置中的代理和跳板。</p>
             </div>
           </fieldset>}
           {configLocked && <p className="ssh-hint">{sourceHost?.editReason || "此配置由共享规则决定，请在来源文件中修改。"}</p>}
@@ -2847,7 +2867,8 @@ function Workbench() {
               onClick={() => setHostDetails("preferences")}>主机编码与命令历史</Button>}
           </div>}
           {!removingHost && <div className="host-editor-actions">
-            <Button type="button" size="sm" variant="ghost" disabled={hostFieldsDisabled} onClick={() => { setConfigPreviewOrigin("draft"); setHostDialog(false); setConfigPreviewOpen(true); }}>SSH 有效配置</Button>
+            <Button type="button" size="sm" variant="ghost" disabled={hostFieldsDisabled || (newConfigHost && !(draft.sshAlias || draft.name).trim())}
+              onClick={() => { setConfigPreviewOrigin("draft"); setHostDialog(false); setConfigPreviewOpen(true); }}>{newConfigHost ? "查看现有 SSH 配置" : "SSH 有效配置"}</Button>
             {editingHost && <Button type="button" size="sm" variant="ghost" disabled={hostFieldsDisabled} onClick={() => {
               setPendingHostDiagnostic(editingHost.id); setHostDialog(false);
             }}>主机诊断</Button>}

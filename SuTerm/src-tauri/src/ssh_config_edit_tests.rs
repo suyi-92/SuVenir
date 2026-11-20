@@ -12,6 +12,8 @@ fn request(home: &Path, alias: &str) -> Mutation {
         address: "example.test".into(),
         user: "login".into(),
         port: 2202,
+        inherit_user: false,
+        inherit_port: false,
         identity_index: None,
         identity: None,
     }
@@ -22,6 +24,218 @@ fn current<'a>(snapshot: &'a ConfigDiscovery, alias: &str) -> &'a ConfigHost {
         .iter()
         .find(|host| host.alias == alias)
         .unwrap()
+}
+
+fn effective_with_openssh(path: &Path, alias: &str) -> String {
+    let ssh = if cfg!(windows) {
+        PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/OpenSSH/ssh.exe")
+    } else {
+        PathBuf::from("ssh")
+    };
+    let output = std::process::Command::new(ssh)
+        .arg("-G")
+        .arg("-F")
+        .arg(path)
+        .arg(alias)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).to_lowercase()
+}
+
+#[test]
+fn new_host_inherits_defaults_and_sorts_its_section_with_proxy_bytes_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    let path = home.join(".ssh/config");
+    let first = "# Working hosts\n\n";
+    let node10 = "Host node10\n    HostName node10.test\n\tProxyCommand relay %h %p # retain\n";
+    let node2 = "Host node2 # keep this with node2\n    HostName node2.test\n";
+    let defaults = "# Defaults\nHost *\n\tUser inherited\n\tPort 6622\n\tIdentityFile shared.key\n";
+    let original = format!("{first}{node10}\n{node2}\n{defaults}");
+    fs::write(&path, &original).unwrap();
+    let before = read_config(home, "tester");
+
+    let mut edit = request(home, "node3");
+    edit.user.clear();
+    edit.port = 22;
+    edit.inherit_user = true;
+    edit.inherit_port = true;
+    let mut preview = None;
+    change(home, "tester", None, &edit, Some(&mut preview)).unwrap();
+    let preview = preview.unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    assert_eq!(
+        serde_json::to_value(&preview).unwrap()["target"],
+        serde_json::json!({"user":"inherited", "port":6622})
+    );
+
+    let saved = mutate(home, "tester", None, &edit).unwrap();
+    let sparse = "Host node3\n    HostName example.test\n";
+    let expected = format!("{first}{node2}\n{sparse}\n{node10}\n{defaults}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+    assert_eq!(
+        saved.source_digests.get(&preview.path),
+        Some(&preview.digest)
+    );
+    let host = current(&saved, "node3");
+    assert_eq!(host.user, "inherited");
+    assert_eq!(host.port, 6622);
+    assert_eq!(host.identity_file.as_deref(), Some("shared.key"));
+    assert!(host.local_identities.is_empty());
+    assert_eq!(
+        current(&saved, "node2").target_revision,
+        current(&before, "node2").target_revision
+    );
+    assert_eq!(
+        saved.matching_directives["node10"],
+        before.matching_directives["node10"]
+    );
+    assert_eq!(current(&saved, "node10").target_revision, saved.revision);
+    assert_eq!(current(&before, "node10").target_revision, before.revision);
+    let effective = effective_with_openssh(&path, "node3");
+    for field in [
+        "hostname example.test",
+        "user inherited",
+        "port 6622",
+        "identityfile shared.key",
+    ] {
+        assert!(effective.contains(field), "{field}");
+    }
+}
+
+#[test]
+fn new_hosts_can_override_user_port_and_identity_independently() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    let path = home.join(".ssh/config");
+    let defaults = "Host *\n  User inherited\n  Port 6622\n  IdentityFile shared.key\n";
+    fs::write(&path, defaults).unwrap();
+    let mut first = request(home, "dev10");
+    first.inherit_user = true;
+    first.user.clear();
+    first.identity = Some("my key".into());
+    let saved = mutate(home, "tester", None, &first).unwrap();
+    let host = current(&saved, "dev10");
+    assert_eq!((host.user.as_str(), host.port), ("inherited", 2202));
+    assert_eq!(host.local_identities, ["my key"]);
+    assert_eq!(host.identity_files[1].path, "shared.key");
+
+    let mut second = request(home, "dev2");
+    second.inherit_port = true;
+    second.port = 22;
+    let saved = mutate(home, "tester", None, &second).unwrap();
+    let host = current(&saved, "dev2");
+    assert_eq!((host.user.as_str(), host.port), ("login", 6622));
+    assert_eq!(host.identity_file.as_deref(), Some("shared.key"));
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("Host dev2\n    HostName example.test\n    User login\n\nHost dev10\n    HostName example.test\n    Port 2202\n    IdentityFile \"my key\"\n\n{defaults}")
+    );
+}
+
+#[test]
+fn rename_sorts_only_between_structural_and_comment_boundaries() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    let include = home.join(".ssh/team.conf");
+    fs::write(&include, "IdentityFile team.key\n").unwrap();
+    let path = home.join(".ssh/config");
+    let prefix = "Host early10\nHost early2\nHost *\n    User login\n    Port 2202\nHost shared pair\nHost dup\nHost dup\nHost manage # SuTerm host override\nMatch originalhost conditional\n    ServerAliveInterval 5\nHost included\n    Include team.conf\n";
+    let first = "Host build10 # exact\n\tHostName build-ten.test\n";
+    let last = "Host build20\n\tHostName example.test\n";
+    let suffix = "# Next team\nHost after10\nHost after2\n";
+    fs::write(&path, format!("{prefix}{first}{last}{suffix}")).unwrap();
+
+    let mut edit = request(home, "build2");
+    edit.original_alias = Some("build20".into());
+    let saved = mutate(home, "tester", None, &edit).unwrap();
+    let renamed = last.replace("Host build20", "Host build2");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("{prefix}{renamed}{first}{suffix}")
+    );
+
+    edit.expected_revision = saved.revision;
+    edit.original_alias = Some("build2".into());
+    edit.address = "new.test".into();
+    mutate(home, "tester", None, &edit).unwrap();
+    let updated = renamed.replace("HostName example.test", "HostName new.test");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("{prefix}{updated}{first}{suffix}")
+    );
+    assert_eq!(
+        fs::read_to_string(&include).unwrap(),
+        "IdentityFile team.key\n"
+    );
+}
+
+#[test]
+fn sorts_crlf_without_adding_an_eof_newline_and_preserves_indented_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    let path = home.join(".ssh/config");
+    let fixed =
+        "\u{feff}# Heading\r\nHost dev5\r\n    HostName five.test\r\n    # Note for dev5\r\n\r\n";
+    let original = format!(
+        "{fixed}Host dev10\r\n    HostName ten.test\r\n\r\nHost dev2\r\n    HostName two.test"
+    );
+    fs::write(&path, original).unwrap();
+    let mut edit = request(home, "dev10");
+    edit.original_alias = Some("dev10".into());
+    edit.address = "ten.test".into();
+    edit.user = "tester".into();
+    edit.port = 22;
+    mutate(home, "tester", None, &edit).unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!(
+            "{fixed}Host dev2\r\n    HostName two.test\r\n\r\nHost dev10\r\n    HostName ten.test"
+        )
+    );
+}
+
+#[test]
+fn attached_host_comments_survive_creation_and_renaming() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    let path = home.join(".ssh/config");
+    let heading = "# Working hosts\n\n";
+    let attached =
+        "# Host beta is pinned to a maintenance window\nHost beta\n    HostName example.test\n";
+    let suffix = "Host alpha\n";
+    fs::write(&path, format!("{heading}{attached}{suffix}")).unwrap();
+    let mut create = request(home, "omega");
+    create.inherit_user = true;
+    create.inherit_port = true;
+    let saved = mutate(home, "tester", None, &create).unwrap();
+    let added = "Host omega\n    HostName example.test\n\n";
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("{heading}{added}{attached}{suffix}")
+    );
+
+    let mut rename = request(home, "gamma");
+    rename.expected_revision = saved.revision;
+    rename.original_alias = Some("beta".into());
+    rename.user = "tester".into();
+    rename.port = 22;
+    mutate(home, "tester", None, &rename).unwrap();
+    let renamed = attached.replace("Host beta\n", "Host gamma\n");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        format!("{heading}{added}{renamed}{suffix}")
+    );
 }
 
 #[test]
@@ -86,24 +300,7 @@ fn create_missing_directory_and_roundtrip_selected_include_block() {
             .replace("\"second key\"", "\"C:/external keys/new key\"")
     );
     assert_eq!(fs::read_to_string(&root).unwrap(), root_text);
-    let ssh = if cfg!(windows) {
-        PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/OpenSSH/ssh.exe")
-    } else {
-        PathBuf::from("ssh")
-    };
-    let output = std::process::Command::new(ssh)
-        .arg("-G")
-        .arg("-F")
-        .arg(&root)
-        .arg("renamed")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let effective = String::from_utf8_lossy(&output.stdout).to_lowercase();
+    let effective = effective_with_openssh(&root, "renamed");
     for field in [
         "hostname example.test",
         "port 2223",

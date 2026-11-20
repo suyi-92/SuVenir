@@ -51,12 +51,12 @@ test("the discovered alias saves a local proxy preference without editing OpenSS
   await page.goto("/");
   await chooseHostRowAction(page, configHost.alias, "编辑主机");
   const editor = page.getByRole("dialog", { name: "编辑主机", exact: true });
-  const proxy = editor.getByRole("switch", { name: "使用本地代理", exact: true });
+  const proxy = editor.getByRole("combobox", { name: "SSH 路由", exact: true });
   const sources = editor.getByRole("button", { name: "SSH 配置来源", exact: true });
   const draftNote = editor.getByRole("textbox", { name: "备注", exact: true });
   await draftNote.fill("保留的编辑草稿");
-  await expect(proxy).not.toBeChecked();
-  await expect(editor).toContainText("SOCKS5 · 127.0.0.1:7890");
+  await expect(proxy).toContainText("沿用 SSH 配置");
+  await expect(editor).toContainText("本地 SOCKS5 将覆盖 SSH 配置中的代理和跳板");
   await expect(sources).toHaveAttribute("aria-haspopup", "dialog");
   const editorPanel = page.locator(".ui-dialog").filter({ has: page.getByRole("heading", { name: "编辑主机", includeHidden: true }) });
   const editorGeometry = () => editorPanel.evaluate(panel => [panel, panel.querySelector(".host-editor-proxy"),
@@ -75,7 +75,8 @@ test("the discovered alias saves a local proxy preference without editing OpenSS
   expect(await editorGeometry()).toEqual(geometry);
   await proxy.focus();
   await page.keyboard.press("Space");
-  await expect(proxy).toBeChecked();
+  await page.getByRole("option", { name: "强制使用本地 7890", exact: true }).click();
+  await expect(proxy).toContainText("强制使用本地 7890");
   await editor.getByRole("button", { name: "保存连接", exact: true }).click();
   await expect(editor).toBeHidden();
   expect(await sshCalls(page, "ssh_config_prepare")).toHaveLength(0);
@@ -83,12 +84,56 @@ test("the discovered alias saves a local proxy preference without editing OpenSS
 
   await page.reload();
   await chooseHostRowAction(page, configHost.alias, "编辑主机");
-  await expect(proxy).toBeChecked();
+  await expect(proxy).toContainText("强制使用本地 7890");
   await editor.getByRole("button", { name: "取消", exact: true }).click();
   await page.getByRole("button", { name: `打开 ${configHost.alias} 终端`, exact: true }).click();
   await expect.poll(async () => (await sshCalls(page, "ssh_connect"))[0]?.args.host).toMatchObject({
     sshAlias: configHost.alias, useLocalProxy: true,
   });
+});
+
+test("new config hosts inherit untouched defaults and save explicit field overrides", async ({ page }) => {
+  await installSshMock(page);
+  await page.goto("/");
+  const form = page.getByRole("dialog", { name: "新建连接", exact: true });
+  const user = form.getByRole("textbox", { name: "用户名", exact: true });
+  const port = form.getByRole("textbox", { name: "端口", exact: true });
+  const key = form.getByRole("textbox", { name: "IdentityFile 路径", exact: true });
+  for (const [index, name] of ["inherited", "explicit"].entries()) {
+    await page.getByRole("button", { name: "新建连接", exact: true }).click();
+    await form.getByRole("textbox", { name: "连接名称", exact: true }).fill(name);
+    await form.getByRole("textbox", { name: "主机地址", exact: true }).fill("192.0.2.50");
+    for (const field of [user, port, key]) {
+      await expect(field).toHaveValue("");
+      await expect(field).toHaveAttribute("placeholder", "沿用 SSH 配置");
+    }
+    if (index === 1) {
+      await user.fill("specific-user");
+      await port.fill("2205");
+      await key.fill("~/.ssh/specific-key");
+      await form.getByRole("button", { name: "查看现有 SSH 配置", exact: true }).click();
+      const preview = page.getByRole("dialog", { name: "SSH 有效配置", exact: true });
+      await expect(preview).toContainText("当前预览使用磁盘上已保存的配置");
+      await preview.getByRole("button", { name: "关闭", exact: true }).click();
+      await expect(user).toHaveValue("specific-user");
+    }
+    await expect(form.getByRole("combobox", { name: "SSH 路由", exact: true })).toContainText("沿用 SSH 配置");
+    await form.getByRole("button", { name: "保存连接", exact: true }).click();
+    await expect(form).toBeHidden();
+  }
+  expect((await sshCalls(page, "ssh_config_write")).map(call => call.args.edit)).toMatchObject([
+    { alias: "inherited", inheritUser: true, inheritPort: true, identity: null },
+    { alias: "explicit", inheritUser: false, inheritPort: false, user: "specific-user", port: 2205, identity: "~/.ssh/specific-key" },
+  ]);
+  await page.reload();
+  await page.getByRole("button", { name: "打开 inherited 终端", exact: true }).click();
+  await expect.poll(async () => (await sshCalls(page, "ssh_connect"))[0]?.args.host).toMatchObject({
+    sshAlias: "inherited", user: "inherited-user", port: 2217,
+  });
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("suterm.hosts.v1")!))).toMatchObject([
+    { sshAlias: "inherited", user: "inherited-user", port: 2217 },
+    { sshAlias: "explicit", user: "specific-user", port: 2205 },
+  ]);
 });
 
 test("a concrete alias outside static discovery can be saved, reloaded and connected", async ({ page }) => {

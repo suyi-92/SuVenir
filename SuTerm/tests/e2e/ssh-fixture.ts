@@ -15,7 +15,8 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
     const calls: Array<{ command: string; args: Record<string, unknown> }> = [];
     const controls = { failAck: false, holdConnect: false, holdWrite: false, echoStringWrites: true, holdToolCancel: false,
       localShells: ["windowsPowerShell", "powerShell7", "cmd", "gitBash"].map(id => ({ id, available: true })),
-      configHosts, configComplete: true, targetRevisions: {} as Record<string, string> };
+      configHosts, configComplete: true, configDefaults: { user: "inherited-user", port: 2217, identityFile: "~/.ssh/inherited-key" },
+      targetRevisions: {} as Record<string, string> };
     const fixturePath = "C:\\fixture-user\\.ssh\\config";
     const fixtureKey = "mock.openssh." + JSON.stringify(configHosts);
     const saved = sessionStorage.getItem(fixtureKey);
@@ -76,13 +77,18 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
               const previous = config.hosts[index];
               const keys = previous?.localIdentities.slice() ?? [];
               if (edit.identity !== null) keys.splice(edit.identityIndex ?? keys.length, edit.identityIndex === null ? 0 : 1, ...(edit.identity ? [edit.identity] : []));
-              const next = {...previous,alias:edit.alias,address:edit.address,port:edit.port,user:edit.user,localIdentities:keys,identityFile:keys[0]};
+              const next = {...previous,alias:edit.alias,address:edit.address,
+                port:edit.inheritPort ? controls.configDefaults.port : edit.port,
+                user:edit.inheritUser ? controls.configDefaults.user : edit.user,
+                localIdentities:keys,identityFile:keys[0] ?? controls.configDefaults.identityFile};
               if (index >= 0) controls.configHosts[index] = next; else controls.configHosts.push(next);
             }
             if (command === "ssh_config_prepare") {
-              const digest=configSnapshot().revision;
+              const candidate=configSnapshot();
+              const target = candidate.hosts.find(host => host.alias === edit.alias);
               controls.configHosts=original;
-              return {path:fixturePath,diff:"fixture candidate",digest};
+              return {path:fixturePath,diff:"fixture candidate",digest:candidate.revision,
+                target: !edit.remove && target ? { user: target.user, port: target.port } : undefined};
             }
             sessionStorage.setItem(fixtureKey, JSON.stringify(controls.configHosts));
             return configSnapshot();
