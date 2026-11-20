@@ -433,33 +433,29 @@ impl Batch {
             })
         }
     }
-    /// Each invocation performs at most one data request. Never hold every file open.
+    /// Process at most one bounded window on the current file before returning to the actor.
     fn verification_step(
         &mut self,
         protocol: &mut Protocol<File, File>,
+        may_continue: impl Fn() -> bool,
     ) -> Result<Option<(Check, String)>, String> {
         let mut verification = self.verification.take().ok_or("校验阶段缺失")?;
         let result = (|| -> Result<bool, String> {
+            if !may_continue() {
+                return Ok(false);
+            }
             if verification.position < verification.total {
                 let remaining = (verification.total - verification.position)
-                    .min(protocol::CHUNK as u64) as usize;
-                let mut bytes = if let Some(handle) = &verification.handle {
-                    protocol.read(handle, verification.position)?
+                    .min(protocol::PIPELINE_BYTES as u64) as usize;
+                let bytes = if let Some(handle) = &verification.handle {
+                    protocol.read_window(handle, verification.position, remaining, may_continue)?
                 } else {
                     let mut bytes = vec![0; remaining];
-                    let n = verification
-                        .file
-                        .as_mut()
-                        .unwrap()
-                        .read(&mut bytes)
-                        .map_err(|e| e.to_string())?;
-                    bytes.truncate(n);
+                    let file = verification.file.as_mut().ok_or("本地校验句柄缺失")?;
+                    file.read_exact(&mut bytes)
+                        .map_err(|e| format!("读取完整内容或可信前缀失败：{e}"))?;
                     bytes
                 };
-                if bytes.is_empty() {
-                    return Err("完整内容或可信前缀提前结束".into());
-                }
-                bytes.truncate(remaining);
                 verification.hash.update(&bytes);
                 verification.position += bytes.len() as u64;
                 return Ok(false);
@@ -535,10 +531,11 @@ impl Batch {
     pub(super) fn baseline_step(
         &mut self,
         protocol: &mut Protocol<File, File>,
+        may_continue: impl Fn() -> bool,
     ) -> Result<(), String> {
         if self.verification.is_some() {
             let index = self.verification.as_ref().unwrap().check.index;
-            match self.verification_step(protocol) {
+            match self.verification_step(protocol, may_continue) {
                 Ok(Some((check, digest))) => self.sha256[check.index] = Some(digest),
                 Ok(None) => {}
                 Err(error) => {
@@ -836,11 +833,12 @@ impl Batch {
     pub(super) fn preflight_step(
         &mut self,
         protocol: &mut Protocol<File, File>,
+        may_continue: impl Fn() -> bool,
     ) -> Result<(), String> {
         if self.verification.is_some() {
             let index = self.verification.as_ref().unwrap().check.index;
             let target = self.verification.as_ref().unwrap().check.target;
-            match self.verification_step(protocol) {
+            match self.verification_step(protocol, may_continue) {
                 Ok(_) => {}
                 Err(error) => {
                     if protocol.broken {

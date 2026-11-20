@@ -6,6 +6,37 @@ const focusStyle=(target:Locator)=>target.evaluate(element=>{
  return {outline:style.outlineStyle,shadow:style.boxShadow,border:style.borderColor};
 });
 
+for(const kind of ['dialog','modeless','confirm'])test(`opening and reopening the named ${kind} never focuses a descendant`,async({page})=>{
+ const confirm=kind==='confirm';
+ await page.addInitScript(()=>{
+  const events:string[]=[];Object.assign(window,{openingFocus:events});
+  document.addEventListener('focusin',event=>{
+   const node=event.target;
+   if(node instanceof HTMLElement&&node.closest('.ui-dialog'))events.push(node.matches('.ui-dialog')?'panel':node.tagName);
+  },true);
+ });
+ await page.goto(fixture(kind==='modeless'?'eager&modeless':'eager'));
+ const trigger=page.getByRole('button',{name:confirm?'打开确认':'直接方式',exact:true});
+ const panel=page.getByRole(confirm?'alertdialog':'dialog',{name:confirm?'确认处理':'准备参数检查'});
+ for(const key of ['Tab','Shift+Tab']){
+  await page.evaluate(()=>(window as any).openingFocus.length=0);
+  if(key==='Tab')await trigger.click();else await trigger.press('Enter');
+  await expect(panel).toBeFocused();
+  await panel.evaluate(async node=>{await Promise.all(node.getAnimations().map(a=>a.finished.catch(()=>{})));});
+  expect(await page.evaluate(()=>(window as any).openingFocus)).toEqual(['panel']);
+  await page.keyboard.press(key);
+  const field=panel.getByRole('textbox',{name:'嵌套字段'});
+  const target=key==='Tab'?(confirm?field:panel.getByRole('button',{name:'关闭弹窗'})):(confirm?panel.getByRole('button',{name:'确认',exact:true}):field);
+  await expect(target).toBeFocused();
+  if(kind==='modeless'){
+   await page.keyboard.press(key==='Tab'?'Shift+Tab':'Tab');
+   expect(await panel.evaluate(node=>node.contains(document.activeElement))).toBe(false);
+  }
+  await field.click();await page.keyboard.type('abc');await expect(field).toHaveValue('abc');
+  await page.keyboard.press('Escape');await expect(panel).toHaveCount(0);await expect(trigger).toBeFocused();
+ }
+});
+
 for(const theme of ['', 'no-theme'])test(`first pointer menu opens read-only panel and returns without tooltip or focus ring (${theme||'theme'})`,async({page})=>{
  await page.goto(fixture(theme));
  const trigger=page.getByRole('button',{name:'参数操作',exact:true});
@@ -41,7 +72,7 @@ test('pointer return permits fresh hover and keyboard Dialog focus remains visib
  await expect(page.getByRole('tooltip')).toHaveText('直接方式的补充说明');
  await page.keyboard.press('Enter');
  const close=panel.getByRole('button',{name:'关闭弹窗'});
- await expect(close).toBeFocused();
+ await expect(panel).toBeFocused();await page.keyboard.press('Tab');await expect(close).toBeFocused();
  expect((await focusStyle(close)).shadow).not.toBe('none');
  await page.keyboard.press('Escape');await expect(panel).toHaveCount(0);
  await expect(trigger).toBeFocused();
@@ -61,12 +92,12 @@ test('pointer programmatic focus after another page stays quiet until deliberate
  await expect(trigger).toBeFocused();await expect(page.getByRole('tooltip')).toHaveText('原生工具入口说明');
 });
 
-test('pointer confirmation still prioritizes cancel and keyboard return stays reachable',async({page})=>{
+test('pointer confirmation starts at the named panel and keyboard return stays reachable',async({page})=>{
  await page.goto(fixture());
  const trigger=page.getByRole('button',{name:'打开确认',exact:true});
  await trigger.click();
  const panel=page.getByRole('alertdialog',{name:'确认处理',exact:true});
- await expect(panel.getByRole('button',{name:'取消',exact:true})).toBeFocused();
+ await expect(panel).toBeFocused();
  await page.keyboard.press('Escape');await expect(panel).toHaveCount(0);
  await expect(trigger).toBeFocused();
  expect((await focusStyle(trigger)).shadow).not.toBe('none');

@@ -1,6 +1,6 @@
 [package]
 name = "suterm"
-version = "0.1.0"
+version = "0.1.7"
 description = "SuTerm SSH workbench"
 edition = "2021"
 
@@ -26,6 +26,13 @@ rfd = { version = "=0.15.4", default-features = false }
 cap-std = "=3.4.5"
 cap-fs-ext = "=3.4.5"
 sha2 = "=0.10.9"
+rusqlite = { version = "=0.37.0", features = ["bundled"] }
+reqwest = { version = "=0.13.5", default-features = false, features = ["native-tls-no-alpn"] }
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "=0.39.1"
+windows = { version = "=0.62.2", features = ["Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Variant", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-core = "=0.62.2"
 
 [patch.crates-io]
 openssh-sftp-protocol = { path = "../vendor/openssh-sftp-protocol" }

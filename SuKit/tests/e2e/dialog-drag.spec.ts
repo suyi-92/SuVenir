@@ -16,7 +16,7 @@ async function openCreate(page:Page){
  const trigger=page.locator('.ui-page-header').getByRole('button',{name:'新建项目',exact:true});
  await trigger.click();
  const dialog=page.getByRole('dialog',{name:'新建项目',exact:true});
- await expect(dialog.getByLabel('项目名称',{exact:true})).toBeFocused();
+ await expect(dialog).toBeFocused();
  await settle(dialog);
  return {dialog,trigger};
 }
@@ -113,12 +113,12 @@ for(const theme of ['light','dark'] as const){
     // Reopen through the focused real trigger while the old pointer is still
     // held, so its final move/up can expose a stale document drag listener.
     await page.keyboard.press('Enter');await expect(dialog).toBeVisible();await settle(dialog);
-    await expectPosition(dialog,center);await expect(dialog.getByLabel('项目名称',{exact:true})).toBeFocused();
+    await expectPosition(dialog,center);await expect(dialog).toBeFocused();
     await expect(dialog.getByLabel('项目名称',{exact:true})).toHaveValue('');
     await page.mouse.move(x+230,y+120,{steps:6});await expectPosition(dialog,center);
    }finally{await page.mouse.up();}
    await page.mouse.move(x+300,y+150,{steps:4});await expectPosition(dialog,center);
-   const name=dialog.getByLabel('项目名称',{exact:true});await expect(name).toBeFocused();await name.fill('新会话仍可编辑');
+   const name=dialog.getByLabel('项目名称',{exact:true});await expect(dialog).toBeFocused();await name.fill('新会话仍可编辑');
    await expect(name).toHaveValue('新会话仍可编辑');await dialog.getByRole('button',{name:'关闭弹窗',exact:true}).click();
    await expect(dialog).toHaveCount(0);await expect(trigger).toBeFocused();
   });
@@ -130,7 +130,7 @@ for(const theme of ['light','dark'] as const){
    await dialog.getByRole('button',{name:'取消',exact:true}).click();
    await expect(dialog).toHaveCount(0);await expect(trigger).toBeFocused();
    await trigger.click();await expect(dialog).toBeVisible();await settle(dialog);
-   await expectPosition(dialog,center);await expect(dialog.getByLabel('项目名称',{exact:true})).toBeFocused();
+   await expectPosition(dialog,center);await expect(dialog).toBeFocused();
    await expect(dialog.getByLabel('项目名称',{exact:true})).toHaveValue('');
    await page.keyboard.press('Escape');await expect(dialog).toHaveCount(0);await expect(trigger).toBeFocused();
    const detailTrigger=page.getByRole('button',{name:'Desktop Studio',exact:true});await detailTrigger.click();

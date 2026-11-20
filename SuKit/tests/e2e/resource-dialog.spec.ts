@@ -55,7 +55,7 @@ for(const theme of ['light','dark'] as const)for(const viewport of [{width:1280,
   await page.setViewportSize(viewport);await page.addInitScript(value=>localStorage.setItem('mono-theme',value),theme);
   await createProject(page);
   const trigger=workspace(page).getByRole('button',{name:'添加资源',exact:true}).first();await trigger.click();
-  const dialog=editor(page);await expect(dialog.getByLabel('资源名称',{exact:true})).toBeFocused();
+  const dialog=editor(page);await expect(dialog).toBeFocused();
   await dialog.getByLabel('资源名称',{exact:true}).fill('未保存的资源');
   await dialog.getByLabel('文本内容',{exact:true}).fill('退出动画期间保持完整内容。');
   await recordExit(dialog);
@@ -65,7 +65,7 @@ for(const theme of ['light','dark'] as const)for(const viewport of [{width:1280,
   await expectStableExit(page,dialog);await expect(trigger).toBeFocused();
   await trigger.click();await expect(dialog.getByLabel('资源名称',{exact:true})).toHaveValue('');
   await expect(dialog.getByLabel('文本内容',{exact:true})).toHaveValue('');
-  await expect(dialog.getByLabel('资源名称',{exact:true})).toBeFocused();
+  await expect(dialog).toBeFocused();
  });
  test(`resource editing retains title and draft on exit, reopens saved data / ${theme} / ${viewport.width}`,async({page})=>{
   await page.setViewportSize(viewport);await page.addInitScript(value=>localStorage.setItem('mono-theme',value),theme);

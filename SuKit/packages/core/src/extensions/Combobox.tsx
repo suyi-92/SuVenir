@@ -18,6 +18,8 @@ export interface ComboboxProps extends FieldProps {
  placeholder?:string;
  autoFocus?:boolean;
  clearable?:boolean;
+ allowCustomValue?:boolean;
+ maxLength?:number;
 }
 
 // Exclude every occurrence of an ambiguous identity, rather than choosing one.
@@ -29,14 +31,13 @@ function inspectOptions(options:readonly ComboboxOption[]){
 }
 const identity=(value:string)=>value.split('').map(character=>character.charCodeAt(0).toString(16)).join('-');
 
-/** Only an existing option can be committed. Search text never becomes a value. */
 export function Combobox({value,onValueChange,options,size='md',disabled=false,name,form,
- placeholder='搜索并选择…',autoFocus,clearable=true,...field}:ComboboxProps){
+ placeholder='搜索并选择…',autoFocus,clearable=true,allowCustomValue=false,maxLength,...field}:ComboboxProps){
  const {valid,invalid}=inspectOptions(options);
  const selected=valid.find(option=>option.value===value);
  const signature=JSON.stringify(valid.map(option=>[option.value,option.label,!!option.disabled]));
- const committed=selected?.value??'';
- const display=selected?.label??(value===null?'':'当前选项不可用');
+ const committed=(allowCustomValue?value:selected?.value)??'';
+ const display=allowCustomValue?committed:selected?.label??(value===null?'':'当前选项不可用');
  const [requestedOpen,setOpen]=useState(false),[query,setQuery]=useState<string|null>(null),[active,setActive]=useState<string|null>(null);
  const ownedPortal=useOwnedPortal();
  const input=useRef<HTMLInputElement>(null),anchor=useRef<HTMLDivElement>(null),list=useRef<HTMLDivElement>(null);
@@ -47,16 +48,24 @@ export function Combobox({value,onValueChange,options,size='md',disabled=false,n
  const generated=useId(),listId=`${generated}-list`;
  const {open,active:present}=useOwnedOpen(requestedOpen,next=>{if(!next)close();},true);
  const expanded=open&&!disabled;
- const filtered=valid.filter(option=>query===null||option.label.toLowerCase().includes(query.trim().toLowerCase()));
+ const search=allowCustomValue&&query!==null&&!composing.current?display:query;
+ const filtered=valid.filter(option=>search===null||option.label.toLowerCase().includes(search.trim().toLowerCase()));
  const enabled=filtered.filter(option=>!option.disabled);
- const activeOption=expanded?(enabled.find(option=>option.value===active)??enabled[0]):undefined;
+ const activeOption=expanded?(enabled.find(option=>option.value===active)??(allowCustomValue?undefined:enabled[0])):undefined;
  const activeId=activeOption?`${listId}-${identity(activeOption.value)}`:undefined;
  const latest=useRef({value,onValueChange,disabled});latest.current={value,onValueChange,disabled};
  const close=()=>{
   setOpen(false);setQuery(null);setActive(null);
   if(composing.current){cancelComposition.current=true;composing.current=false;}
  };
- const show=()=>{if(present&&!disabled){setOpen(true);setActive(selected&&!selected.disabled?selected.value:null);}};
+ const show=()=>{if(present&&!disabled){setOpen(true);setActive(!allowCustomValue&&selected&&!selected.disabled?selected.value:null);}};
+ const edit=(text:string)=>{
+  setQuery(text);setActive(null);setOpen(true);
+  if(allowCustomValue&&present&&!composing.current){
+   const next=text||null;
+   if(next!==value)onValueChange(next);
+  }
+ };
  const cancel=(event:KeyboardEvent)=>{
   // Radix calls during capture, including when a parent Dialog is the top layer.
   if(composing.current||event.isComposing||event.keyCode===229)return true;
@@ -64,12 +73,13 @@ export function Combobox({value,onValueChange,options,size='md',disabled=false,n
   close();return true;
  };
  useEscapeCancellation(input,cancel,true);
- useLayoutEffect(()=>{resetVersion.current++;close();},[value,disabled]);
+ useLayoutEffect(()=>{resetVersion.current++;if(!allowCustomValue||composing.current)close();},[value,allowCustomValue]);
+ useLayoutEffect(()=>{resetVersion.current++;close();},[disabled,allowCustomValue]);
  useLayoutEffect(()=>{resetVersion.current++;},[signature]);
  useLayoutEffect(()=>{setActive(activeOption?.value??null);},[activeOption?.value]);
  useLayoutEffect(()=>{
-  input.current?.setCustomValidity(field.required&&!selected&&!disabled?'请选择有效选项。':'');
- },[!!selected,field.required,disabled]);
+  input.current?.setCustomValidity(field.required&&!committed&&!disabled?(allowCustomValue?'请输入或选择一个值。':'请选择有效选项。'):'');
+ },[committed,field.required,disabled,allowCustomValue]);
  useLayoutEffect(()=>{
   const panel=listNode;if(!expanded||!panel)return;
   const reveal=()=>{
@@ -103,9 +113,11 @@ export function Combobox({value,onValueChange,options,size='md',disabled=false,n
   if(present&&!disabled&&next!==value&&(next===null||valid.some(option=>option.value===next&&!option.disabled)))onValueChange(next);
  };
  const move=(direction:1|-1)=>{
-  if(!expanded){show();if(!selected||selected.disabled)setActive(direction===1?enabled[0]?.value??null:enabled.at(-1)?.value??null);return;}
+  if(!expanded)show();
+  if(!expanded&&!allowCustomValue&&selected&&!selected.disabled)return;
   const index=enabled.findIndex(option=>option.value===activeOption?.value);
-  setActive(enabled[Math.max(0,Math.min(enabled.length-1,index+direction))]?.value??null);
+  const next=index<0?(direction===1?0:enabled.length-1):Math.max(0,Math.min(enabled.length-1,index+direction));
+  setActive(enabled[next]?.value??null);
  };
  return <Field {...field} error={field.error??(invalid?'候选值必须是唯一的非空字符串，异常候选已排除。':undefined)}>{attributes=><>
   {name&&<input type="hidden" name={name} form={form} disabled={disabled} value={committed}/>}
@@ -113,17 +125,17 @@ export function Combobox({value,onValueChange,options,size='md',disabled=false,n
    <PopoverPrimitive.Anchor asChild><div ref={anchor} className="ui-input-wrap ui-combobox" data-size={size}>
     <input {...attributes} ref={node=>{input.current=node;if(node)node.autofocus=!!autoFocus;}}
      className="ui-input ui-combobox-input" type="text" role="combobox" autoComplete="off" spellCheck={false}
-     value={query??display} disabled={disabled} form={form} autoFocus={autoFocus} placeholder={placeholder}
+     value={allowCustomValue&&!composing.current?display:query??display} disabled={disabled} form={form} autoFocus={autoFocus} placeholder={placeholder} maxLength={maxLength}
      aria-autocomplete="list" aria-haspopup="listbox" aria-expanded={expanded} aria-controls={expanded?listId:undefined}
      aria-activedescendant={activeId} aria-required={field.required||undefined}
      onClick={()=>{if(!composing.current)cancelComposition.current=false;if(!expanded)show();}}
-     onChange={event=>{if(!disabled&&!cancelComposition.current&&event.currentTarget.ownerDocument.activeElement===event.currentTarget){setQuery(event.target.value);setActive(null);setOpen(true);}}}
+     onChange={event=>{if(!disabled&&!cancelComposition.current&&event.currentTarget.ownerDocument.activeElement===event.currentTarget)edit(event.currentTarget.value);}}
      onCompositionStart={()=>{if(!disabled){composing.current=true;cancelComposition.current=false;}}}
      onPaste={()=>{if(!composing.current)cancelComposition.current=false;}}
      onCut={()=>{if(!composing.current)cancelComposition.current=false;}}
      onCompositionEnd={event=>{
       composing.current=false;
-      if(!cancelComposition.current&&!disabled&&event.currentTarget===event.currentTarget.ownerDocument.activeElement){setQuery(event.currentTarget.value);setActive(null);setOpen(true);}
+      if(!cancelComposition.current&&!disabled&&event.currentTarget===event.currentTarget.ownerDocument.activeElement)edit(event.currentTarget.value);
       else close();
      }}
      onBlur={event=>{
@@ -137,7 +149,11 @@ export function Combobox({value,onValueChange,options,size='md',disabled=false,n
       }
       if(event.key==='Escape'&&cancel(event.nativeEvent)){event.preventDefault();event.stopPropagation();}
       else if(event.key==='Tab')close();
-      else if(event.key==='Enter'&&expanded){event.preventDefault();if(activeOption)request(activeOption.value);}
+      else if(event.key==='Enter'&&expanded){
+       if(activeOption){event.preventDefault();request(activeOption.value);}
+       else if(allowCustomValue)close();
+       else event.preventDefault();
+      }
       else if((event.key==='ArrowDown'||event.key==='ArrowUp')&&!event.altKey&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey){event.preventDefault();move(event.key==='ArrowDown'?1:-1);}
       else if(!event.ctrlKey&&!event.metaKey&&!event.altKey)cancelComposition.current=false;
      }}/>

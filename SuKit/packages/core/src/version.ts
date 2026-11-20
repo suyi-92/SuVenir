@@ -1,1 +1,1 @@
-export const uiVersion = '0.4.23' as const;
+export const uiVersion = '0.4.28' as const;

@@ -1,0 +1,37 @@
+.extension-catalog, .extension-card, .extension-import, .extension-import-preview, .extension-local-list {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.extension-toolbar, .extension-card > header, .extension-local-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+.extension-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  align-items: start;
+  gap: 10px;
+}
+.extension-card, .extension-import-preview, .extension-local-list {
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-md);
+  padding: 12px;
+}
+.extension-card > header, .extension-local-list li { justify-content: space-between; }
+.extension-catalog :is(h3, p, pre, ul) { margin: 0; overflow-wrap: anywhere; }
+.extension-catalog h3 { font-size: 14px; }
+.extension-muted, .extension-command-list p { color: var(--ui-muted); font-size: 12px; }
+.extension-local-list ul, .extension-command-list { padding: 0; list-style: none; }
+.extension-local-list li, .extension-command-list li { padding-block: 6px; border-top: 1px solid var(--ui-border); }
+.extension-command-list li { display: grid; gap: 4px; }
+.extension-catalog :is(.extension-command-list pre, .extension-example) {
+  padding: 6px 8px;
+  border-radius: var(--ui-radius-sm);
+  background: var(--ui-bg);
+  font: 12px/1.55 var(--ui-mono);
+  white-space: pre-wrap;
+}

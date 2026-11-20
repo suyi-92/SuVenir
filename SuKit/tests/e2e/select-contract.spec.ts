@@ -5,6 +5,20 @@ const entries=(page:Page)=>page.locator('form').evaluate(form=>[...new FormData(
 const valid=(page:Page)=>page.locator('form').evaluate(form=>(form as HTMLFormElement).checkValidity());
 async function choose(page:Page,name:string){await page.getByRole('combobox',{name:'表单选择'}).click();await page.getByRole('option',{name,exact:true}).click();}
 
+test('Select retains its default auto-scroll buttons and supports usable wheel and keyboard scrolling without them',async({page})=>{
+ await page.goto(fixture('case=form&long-list&value=alpha'));
+ const trigger=page.getByRole('combobox',{name:'表单选择'});
+ await trigger.click();await expect(page.locator('.ui-select-scroll[aria-label="向下滚动"]')).toBeVisible();
+ await page.goto(fixture('case=form&long-list&value=alpha&hide-scroll-buttons'));
+ await trigger.click();await expect(page.getByRole('listbox')).toBeVisible();
+ const viewport=page.locator('.ui-select-viewport');await viewport.hover();await page.mouse.wheel(0,240);
+ await expect.poll(()=>viewport.evaluate(node=>node.scrollTop)).toBeGreaterThan(0);
+ await expect(page.locator('.ui-select-scroll')).toHaveCount(0);
+ await page.keyboard.press('End');await expect(page.getByRole('option',{name:'主机 32',exact:true})).toBeFocused();
+ await page.keyboard.press('Enter');await expect(trigger).toHaveText('主机 32');await expect(trigger).toBeFocused();
+ expect(await entries(page)).toEqual([['choice','host-32']]);
+});
+
 for(const required of [false,true]){
  test(`Select placeholder has raw empty submission and native required=${required} validation`,async({page})=>{
   await page.goto(fixture(`case=form${required?'&required':''}`));const trigger=page.getByRole('combobox',{name:'表单选择'});
@@ -48,10 +62,10 @@ test('a parent may reject a reset request and remains the source of truth',async
  await expect(page.getByLabel('受控值')).toHaveText('"alpha"');await page.getByRole('button',{name:'锁定受控值'}).click();await page.locator('form').evaluate(form=>(form as HTMLFormElement).reset());
  await expect(page.getByRole('combobox',{name:'表单选择'})).toHaveText('Alpha');expect(await entries(page)).toEqual([['choice','alpha']]);
 });
-test('Select autoFocus works on a page and as the initial focus after a Dialog opens and reopens',async({page})=>{
+test('Select autoFocus works on a page and yields to a Dialog panel when it opens and reopens',async({page})=>{
  await page.goto(fixture('case=form&auto'));await expect(page.getByRole('combobox',{name:'表单选择'})).toBeFocused();
  for(let cycle=0;cycle<2;cycle++){
-  await page.getByRole('button',{name:'打开初始聚焦弹窗'}).click();await expect(page.getByRole('combobox',{name:'初始选择'})).toBeFocused();
+  await page.getByRole('button',{name:'打开初始聚焦弹窗'}).click();await expect(page.getByRole('dialog')).toBeFocused();
   await page.keyboard.press('Escape');await expect(page.locator('.ui-dialog')).toHaveCount(0);await expect(page.getByRole('button',{name:'打开初始聚焦弹窗'})).toBeFocused();
  }
 });

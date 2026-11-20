@@ -1,8 +1,11 @@
 mod port_forward;
 mod ssh;
 mod startup;
+mod config_webdav;
+mod ai_assistant;
 mod sftp_protocol;
 mod sftp_files;
+mod sftp_drop;
 mod sftp_local;
 mod sftp_journal;
 mod sftp_recovery_read;
@@ -10,7 +13,27 @@ mod sftp_resume;
 mod sftp_tree_resume;
 mod tool_jobs;
 mod native_sftp_window;
+mod native_windows;
+mod lifecycle;
+mod session_recovery;
+mod monitor_history;
+mod ssh_shared;
+#[cfg(windows)]
+mod ssh_local_proxy;
+mod terminal_transfer;
+mod terminal_recording;
+mod terminal_actions;
+mod terminal_clipboard;
+mod remote_desktop;
+#[cfg(windows)]
+mod terminal_ime;
+#[cfg(windows)]
+mod context_menu;
+#[cfg(windows)]
+mod workbench_titlebar;
 pub use tool_jobs::askpass_mode as tool_askpass_mode;
+#[cfg(windows)]
+pub use ssh_local_proxy::helper_mode as ssh_local_proxy_mode;
 
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -38,6 +61,7 @@ fn begin_shutdown(app: &tauri::AppHandle, started: &AtomicBool, complete: &Arc<A
     if started.swap(true, Ordering::AcqRel) {
         return;
     }
+    native_windows::shutdown(app);
     let sessions = app.state::<ssh::SshSessions>().inner().clone();
     let tools = app.state::<tool_jobs::ToolJobs>().inner().clone();
     let handle = app.clone();
@@ -46,6 +70,10 @@ fn begin_shutdown(app: &tauri::AppHandle, started: &AtomicBool, complete: &Arc<A
         // Pending native launches must be reaped before the process can exit.
         sessions.shutdown();
         tools.shutdown();
+        handle.state::<terminal_transfer::TerminalTransfers>().shutdown();
+        handle.state::<terminal_recording::TerminalRecordings>().shutdown();
+        handle.state::<terminal_actions::TerminalActions>().shutdown();
+        while !handle.state::<terminal_actions::TerminalActions>().is_idle() { std::thread::sleep(Duration::from_millis(20)); }
         while !sessions.shutdown_and_wait(Duration::from_secs(1)) {}
         while !tools.shutdown_and_wait(Duration::from_secs(1)) {}
         complete.store(true, Ordering::Release);
@@ -62,31 +90,98 @@ pub fn run() {
     let app = tauri::Builder::default()
         .manage(ssh::SshSessions::default())
         .manage(tool_jobs::ToolJobs::default())
+        .manage(sftp_drop::Drops::default())
+        .manage(sftp_files::workspace::LocalWorkspace::default())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::DragDrop(event) = event { sftp_drop::event(window, event); }
+        })
         .manage(native_sftp_window::Broker::default())
+        .manage(native_windows::Broker::default())
+        .manage(lifecycle::Lifecycle::default())
+        .manage(monitor_history::MonitorHistory::default())
+        .manage(terminal_transfer::TerminalTransfers::default())
+        .manage(terminal_recording::TerminalRecordings::default())
+        .manage(terminal_actions::TerminalActions::default())
+        .manage(remote_desktop::VncViewer::default())
         .on_page_load(|webview, payload| {
             if webview.label() == "main"
                 && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
             {
+                webview.state::<lifecycle::Lifecycle>().reset();
+                webview.state::<sftp_drop::Drops>().reset();
+                webview.state::<sftp_files::workspace::LocalWorkspace>().reset();
                 native_sftp_window::reset_owner(webview.app_handle());
+                native_windows::reset_owner(webview.app_handle());
                 webview.state::<ssh::SshSessions>().reset_page();
                 webview.state::<tool_jobs::ToolJobs>().reset_page();
+                webview.state::<terminal_transfer::TerminalTransfers>().shutdown();
+                webview.state::<terminal_recording::TerminalRecordings>().shutdown();
+                webview.state::<terminal_actions::TerminalActions>().reset_page();
+            } else if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                native_windows::child_reloading(webview.app_handle(), webview.label());
             }
         })
         .setup(|app| {
             let root = std::env::var_os("SUTERM_SFTP_JOURNAL_DIR").map(std::path::PathBuf::from)
                 .map(Ok).unwrap_or_else(|| app.path().app_data_dir().map(|p|p.join("sftp-history-v1")).map_err(|e|e.to_string()));
             app.state::<tool_jobs::ToolJobs>().configure_journal(root.and_then(sftp_journal::Store::open));
-            startup::create_main_window(app.handle())?;
+            let monitor_path = std::env::var_os("SUTERM_MONITOR_HISTORY_PATH").map(std::path::PathBuf::from)
+                .map(Ok).unwrap_or_else(|| app.path().app_data_dir().map(|p| p.join("monitor-history-v1.sqlite3")).map_err(|e| e.to_string()));
+            app.state::<monitor_history::MonitorHistory>().configure(monitor_path);
+            let recording_path = std::env::var_os("SUTERM_RECORDING_PATH").map(std::path::PathBuf::from)
+                .map(Ok).unwrap_or_else(|| app.path().app_data_dir().map(|p|p.join("terminal-recordings-v1.sqlite3")).map_err(|e|e.to_string()));
+            app.state::<terminal_recording::TerminalRecordings>().configure(recording_path);
+            let _main = startup::create_main_window(app.handle())?;
+            #[cfg(windows)]
+            context_menu::install(&_main);
+            #[cfg(windows)]
+            if let Err(error) = workbench_titlebar::install(&_main) {
+                eprintln!("无法扩展工作台标题栏：{error}");
+            }
+            #[cfg(windows)]
+            if let Err(error) = terminal_ime::install(&_main) {
+                eprintln!("无法读取终端输入法窗口状态：{error}");
+            }
             Ok(())
         })
         .invoke_handler(|invoke: tauri::ipc::Invoke<tauri::Wry>| {
             if invoke.message.webview_ref().label() != "main"
-                && !native_sftp_window::child_command_allowed(invoke.message.command())
+                && !(invoke.message.webview_ref().label() == "sftp" && native_sftp_window::child_command_allowed(invoke.message.command()))
+                && !native_windows::child_command_allowed(invoke.message.webview_ref().label(), invoke.message.command())
             {
                 invoke.resolver.reject("此窗口不能直接访问主窗口运行时。");
                 return true;
             }
             let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
+            startup::workbench_caption,
+            startup::workbench_titlebar_bounds,
+            config_webdav::config_webdav_fetch,
+            config_webdav::config_webdav_publish,
+            ai_assistant::assistant_chat_complete,
+            terminal_clipboard::terminal_read_clipboard,
+            remote_desktop::pick_vnc_viewer,
+            remote_desktop::launch_remote_desktop,
+            native_windows::native_windows_owner_register,
+            lifecycle::lifecycle_register,
+            lifecycle::lifecycle_request,
+            lifecycle::lifecycle_cancel,
+            lifecycle::lifecycle_confirm,
+            native_windows::native_windows_owner_status,
+            native_windows::native_windows_show,
+            native_windows::native_windows_update,
+            native_windows::native_windows_hide,
+            native_windows::native_windows_owner_claim,
+            native_windows::native_windows_owner_respond,
+            native_windows::native_windows_owner_publish,
+            native_windows::native_windows_picker_owner,
+            native_windows::native_windows_pick_repair,
+            native_windows::native_window_attach,
+            native_windows::native_window_client_ready,
+            native_windows::native_window_request,
+            native_windows::native_window_close,
+            native_windows::native_window_status,
+            native_windows::native_window_flush_ack,
+            native_windows::native_window_prepare_reload,
             native_sftp_window::native_sftp_owner_register,
             native_sftp_window::native_sftp_owner_status,
             native_sftp_window::native_sftp_attach,
@@ -98,26 +193,85 @@ pub fn run() {
             native_sftp_window::native_sftp_show,
             native_sftp_window::native_sftp_hide,
             ssh::ssh_environment,
+            ssh::ssh_config_snapshot,
+            ssh::ssh_config_write,
+            ssh::ssh_config_prepare,
+            ssh::ssh_config_open_source,
+            ssh::ssh_pick_identity,
+            ssh::config_preview::ssh_resolve_config,
+            ssh::config_preview::ssh_cancel_config_preview,
+            ssh::config_preview::ssh_config_preview_current,
             ssh::ssh_connect,
+            ssh::ssh_local_shells,
+            ssh::local_powershell_connect,
             ssh::ssh_write,
             ssh::ssh_resize,
+            ssh::ssh_signal,
+            ssh::ssh_break,
             ssh::ssh_disconnect,
             ssh::ssh_ack,
+            ssh_shared::ssh_shared_auth_state,
+            ssh_shared::ssh_shared_transport_state,
+            ssh_shared::ssh_shared_new_generation,
+            ssh_shared::ssh_shared_transport_expire,
+            ssh_shared::ssh_shared_auth_respond,
+            ssh_shared::ssh_shared_auth_cancel,
+            ssh_shared::ssh_shared_auth_cancel_consumer,
+            terminal_transfer::terminal_transfer_begin,
+            terminal_transfer::terminal_transfer_pick_upload,
+            terminal_transfer::terminal_transfer_pick_download,
+            terminal_transfer::terminal_transfer_read,
+            terminal_transfer::terminal_transfer_create,
+            terminal_transfer::terminal_transfer_write,
+            terminal_transfer::terminal_transfer_finish,
+            terminal_transfer::terminal_transfer_upload_finish,
+            terminal_transfer::terminal_transfer_upload_started,
+            terminal_recording::terminal_recording_begin,
+            terminal_recording::terminal_recording_append,
+            terminal_recording::terminal_recording_stop,
+            terminal_recording::terminal_recording_list,
+            terminal_recording::terminal_recording_page,
+            terminal_recording::terminal_recording_remove,
+            terminal_recording::terminal_recording_import,
+            terminal_recording::terminal_recording_export,
+            terminal_recording::terminal_recording_settings,
+            terminal_recording::terminal_recording_settings_save,
+            terminal_recording::terminal_recording_lease,
+            terminal_actions::terminal_action_epoch,
+            terminal_actions::terminal_action_run,
+            terminal_actions::terminal_action_cancel,
+            terminal_transfer::terminal_transfer_end,
             tool_jobs::tool_start,
             tool_jobs::tool_cancel,
             tool_jobs::tool_respond,
             tool_jobs::tool_ack,
             sftp_files::sftp_action,
+            sftp_files::maintenance::sftp_maintenance_request,
+            sftp_files::maintenance::sftp_maintenance_cancel,
+            sftp_files::maintenance::sftp_maintenance_plans,
+            sftp_files::maintenance::sftp_maintenance_forget,
+            monitor_history::monitor_history_write,
+            monitor_history::monitor_history_query,
+            monitor_history::monitor_history_targets,
+            monitor_history::monitor_history_retry,
             sftp_files::sftp_tasks,
             sftp_journal::sftp_history,
             sftp_journal::sftp_history_acknowledge,
             sftp_files::sftp_pause,
+            sftp_files::sftp_transfer_limit,
             sftp_files::sftp_upload_retry,
             sftp_files::sftp_recover,
             sftp_resume::sftp_recoveries,
             sftp_resume::sftp_recovery_abandon,
             sftp_files::sftp_upload,
+            sftp_files::workspace::sftp_workspace_pick,
+            sftp_files::workspace::sftp_workspace_browse,
+            sftp_files::workspace::sftp_workspace_release,
+            sftp_files::workspace::sftp_workspace_upload,
+            sftp_files::workspace::sftp_workspace_download,
+            sftp_drop::sftp_claim_drop,
             sftp_files::sftp_download,
+            sftp_files::relay::sftp_copy_remote,
             sftp_files::sftp_download_retry,
             sftp_files::tree::sftp_upload_directories,
             sftp_files::tree::sftp_download_tree,
@@ -139,26 +293,28 @@ pub fn run() {
     let shutdown_complete = Arc::new(AtomicBool::new(false));
     app.run(move |app, event| {
         if let tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::CloseRequested { api, .. }, .. } = &event {
+            if label == "main" {
+                api.prevent_close();
+                let lifecycle = app.state::<lifecycle::Lifecycle>();
+                if !lifecycle.request(app, "close") { begin_shutdown(app, &shutdown_started, &shutdown_complete); }
+            }
+            if label.starts_with("app-") {
+                api.prevent_close();
+                native_windows::request_close(app, label);
+            }
             if label == "sftp" {
                 api.prevent_close();
                 if let Some(window) = app.get_webview_window("sftp") { let _ = window.hide(); }
                 native_sftp_window::child_hidden(app);
             }
         }
-        if matches!(
-            &event,
-            tauri::RunEvent::WindowEvent {
-                label,
-                event: tauri::WindowEvent::CloseRequested { .. },
-                ..
-            } if label == "main"
-        ) {
-            begin_shutdown(app, &shutdown_started, &shutdown_complete);
-        }
         if let tauri::RunEvent::ExitRequested { api, .. } = event {
             if !shutdown_complete.load(Ordering::Acquire) {
                 api.prevent_exit();
-                begin_shutdown(app, &shutdown_started, &shutdown_complete);
+                let lifecycle = app.state::<lifecycle::Lifecycle>();
+                if lifecycle.exit_allowed() || !lifecycle.request(app, "close") {
+                    begin_shutdown(app, &shutdown_started, &shutdown_complete);
+                }
             }
         }
     });

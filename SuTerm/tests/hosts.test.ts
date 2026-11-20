@@ -14,6 +14,12 @@ test("legacy hosts and each supported authentication mode remain valid", () => {
   assert.equal(isHost({ ...host, auth: "dedicated", keyPath: "C:\\Keys\\my private key" }), true);
 });
 
+test("the local proxy preference is an optional boolean", () => {
+  assert.equal(isHost({ ...host, useLocalProxy: true }), true);
+  assert.equal(isHost({ ...host, useLocalProxy: false }), true);
+  for (const useLocalProxy of ["true", 1, null, {}]) assert.equal(isHost({ ...host, useLocalProxy }), false);
+});
+
 test("invalid authentication fields cannot enter the host archive", () => {
   for (const fields of [
     { auth: "password" }, { auth: null }, { auth: ["default"] },
@@ -103,4 +109,17 @@ test("saved config aliases use fresh previews and local overrides suppress dupli
   assert.equal(aliasHost.address, host.address);
   const override: Host = { ...host, id: "ssh-config:mesh-dev" };
   assert.deepEqual(mergeConfigHosts([override], [config]), [override]);
+});
+
+test("an alias reused after multiple renames or deletion never claims an old tool identity", () => {
+  const config = (alias:string) => ({alias,address:"test.example",user:"user",port:22});
+  const first = mergeConfigHosts([], [config("x")])[0];
+  const rename = (host:typeof first, alias:string) => ({...host,sshAlias:alias,configLinked:true});
+  const saved = [rename(first,"y")];
+  const second = mergeConfigHosts(saved,[config("y"),config("x")]).find(host=>host.sshAlias==="x")!;
+  saved.push(rename(second,"z"));
+  const third = mergeConfigHosts(saved,[config("x"),config("z"),config("y")]).find(host=>host.sshAlias==="x")!;
+  const deleted = {...third,removed:true,configLinked:true};
+  const fourth = mergeConfigHosts([...saved,deleted],[config("x"),config("z"),config("y")]).find(host=>host.sshAlias==="x")!;
+  assert.equal(new Set([first,second,third,fourth].map(h=>h.id)).size,4);
 });

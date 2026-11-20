@@ -51,7 +51,7 @@ for(const confirm of [false,true]){
    expect(await click.evaluate(({observed})=>observed)).toEqual({trusted:true,connected:true,state:'closed',inert:true,exiting:true});
    await expect(panel).toHaveAttribute('data-state','open');expect(await panel.evaluate((node,old)=>node===old,original)).toBe(true);
    await settled(panel);await expect.poll(()=>panel.evaluate(node=>node.contains(node.ownerDocument.activeElement))).toBe(true);
-   await expect(panel.getByRole('button',{name:confirm?'取消':'关闭弹窗',exact:true})).toBeFocused();
+   await expect(panel).toBeFocused();
    await page.keyboard.press('Escape');await expect(panel).toHaveCount(0);await expect(trigger).toBeFocused();await unlocked(page);
   }finally{await click.evaluate(({cleanup})=>cleanup());await click.dispose();await original!.dispose();}
  });
@@ -116,7 +116,7 @@ for(const confirm of [false,true]){
   await page.evaluate(target=>{window.consistency.close();setTimeout(()=>window.consistency.open(target),30);},target);
   const reopened=page.getByRole(confirm?'alertdialog':'dialog',{name:`${confirm?'确认':'详情'} ${target}`,exact:true});await settled(reopened);
   await expect.poll(()=>reopened.evaluate(node=>node.contains(node.ownerDocument.activeElement))).toBe(true);
-  if(confirm)await expect(reopened.getByRole('button',{name:'取消',exact:true})).toBeFocused();
+  await expect(reopened).toBeFocused();
   await page.keyboard.press('Escape');await expect(reopened).toHaveCount(0);await expect(trigger).toBeFocused();await unlocked(page);
  });
  test(`refused parent close keeps child input valid; closing a child modal preserves its parent / confirm=${confirm}`,async({page})=>{

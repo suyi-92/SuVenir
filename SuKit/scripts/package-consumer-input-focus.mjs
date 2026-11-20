@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {expect} from '@playwright/test';
 
-export async function checkInputFocusConsumer(page,{formFocusCapabilities}){
+export async function checkInputFocusConsumer(page,{formFocusCapabilities,dialogContainerFocus=false}){
  const sample=page.getByTestId('package-input-focus'),tip=sample.getByRole('button',{name:'包内焦点提示入口',exact:true});
  const pointer=sample.getByRole('button',{name:'包内指针程序聚焦',exact:true});
  await pointer.click();await expect(tip).toBeFocused();await expect(page.getByRole('tooltip')).toHaveCount(0);
@@ -27,7 +27,9 @@ export async function checkInputFocusConsumer(page,{formFocusCapabilities}){
   await expect(sample.getByLabel('包内选择请求',{exact:true})).toHaveText('["alpha",""]');assert.deepEqual(await entries(),[['choice','']]);
   await sample.getByRole('button',{name:'打开包内移除菜单弹窗',exact:true}).click();
   const dialog=page.getByRole('dialog',{name:'包内菜单焦点回退',exact:true}),trigger=dialog.getByRole('button',{name:'包内待移除菜单',exact:true});
-  await expect(dialog.getByRole('textbox',{name:'包内菜单后续字段',exact:true})).toBeFocused();
+  const field=dialog.getByRole('textbox',{name:'包内菜单后续字段',exact:true});
+  await expect(dialogContainerFocus?dialog:field).toBeFocused();
+  if(dialogContainerFocus){await page.keyboard.press('Tab');await page.keyboard.press('Tab');await expect(field).toBeFocused();}
   await page.keyboard.press('Tab');await expect(trigger).toBeFocused();await page.keyboard.press('ArrowDown');
   await expect(page.getByRole('menuitem',{name:'卸载包内菜单',exact:true})).toBeFocused();await page.keyboard.press('Enter');
   await expect(trigger).toHaveCount(0);await expect(page.getByRole('menu')).toHaveCount(0);

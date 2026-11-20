@@ -1,9 +1,10 @@
-//! Suspended launch puts the entire OpenSSH tree in our Job before it can run.
+//! Suspended launch puts the child process tree in our Job before it can run.
 use std::ffi::{c_void, OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::mem::size_of;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
@@ -81,6 +82,13 @@ struct Accounting {
     terminated: u32,
 }
 
+#[repr(C)]
+#[derive(Default, PartialEq, Eq)]
+struct FileIdentity {
+    volume: u64,
+    file_id: [u8; 16],
+}
+
 #[link(name = "kernel32")]
 extern "system" {
     fn CreateJobObjectW(attributes: *const SecurityAttributes, name: *const u16) -> Handle;
@@ -122,6 +130,10 @@ extern "system" {
     fn TerminateProcess(process: Handle, code: u32) -> i32;
     fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
     fn GetExitCodeProcess(process: Handle, code: *mut u32) -> i32;
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+    fn IsProcessInJob(process: Handle, job: Handle, result: *mut i32) -> i32;
+    fn QueryFullProcessImageNameW(process: Handle, flags: u32, name: *mut u16, length: *mut u32) -> i32;
+    fn GetFileInformationByHandleEx(file: Handle, class: u32, information: *mut FileIdentity, size: u32) -> i32;
     fn InitializeProcThreadAttributeList(
         list: *mut c_void,
         count: u32,
@@ -177,6 +189,37 @@ fn quoted(value: &OsStr) -> Vec<u16> {
     output
 }
 
+pub(crate) fn windows_arguments(arguments: &[OsString]) -> OsString {
+    let mut command = Vec::new();
+    for argument in arguments {
+        if !command.is_empty() {
+            command.push(b' ' as u16);
+        }
+        command.extend(quoted(argument));
+    }
+    OsString::from_wide(&command)
+}
+
+pub(crate) enum NativeArguments<'a> {
+    Quoted(&'a [OsString]),
+    Literal(&'static str),
+}
+
+fn environment_block(environment: &[(OsString, OsString)]) -> Vec<u16> {
+    let mut block = Vec::new();
+    for (name, value) in environment {
+        block.extend(name.encode_wide());
+        block.push(b'=' as u16);
+        block.extend(value.encode_wide());
+        block.push(0);
+    }
+    if block.is_empty() {
+        block.push(0);
+    }
+    block.push(0);
+    block
+}
+
 fn pipe() -> io::Result<(File, OwnedHandle)> {
     let attributes = SecurityAttributes {
         length: size_of::<SecurityAttributes>() as u32,
@@ -207,30 +250,70 @@ pub struct NativeProcess {
     pub pid: u32,
 }
 
+pub(crate) enum JobImage {
+    Matches { exited: bool },
+    Mismatch,
+    Exited,
+}
+
+pub(crate) struct PinnedExecutable(File);
+
+impl PinnedExecutable {
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
+        // Share reads with the loader and deny writes/deletion while the job is alive.
+        Ok(Self(File::options().read(true).share_mode(1).open(path)?))
+    }
+
+    fn matches(&self, image: &Path) -> io::Result<bool> {
+        fn identity(file: &File) -> io::Result<FileIdentity> {
+            let mut information = FileIdentity::default();
+            unsafe {
+                checked(GetFileInformationByHandleEx(
+                    file.as_raw_handle(), 18, &mut information, size_of::<FileIdentity>() as u32,
+                ))?;
+            }
+            Ok(information)
+        }
+        // The kernel reports the physical image path when launch went through a junction.
+        let actual = File::open(image)?;
+        Ok(identity(&self.0)? == identity(&actual)?)
+    }
+}
+
 struct AttributeList(Vec<usize>);
 impl AttributeList {
     fn handles(handles: &[Handle]) -> io::Result<Self> {
+        let mut list = Self::new(1)?;
+        list.set(0x20002, handles.as_ptr().cast(), std::mem::size_of_val(handles))?;
+        Ok(list)
+    }
+
+    fn new(count: u32) -> io::Result<Self> {
         unsafe {
             let mut bytes = 0;
-            InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut bytes);
+            InitializeProcThreadAttributeList(null_mut(), count, 0, &mut bytes);
             let mut storage = vec![0; bytes.div_ceil(size_of::<usize>())];
             checked(InitializeProcThreadAttributeList(
                 storage.as_mut_ptr() as _,
-                1,
+                count,
                 0,
                 &mut bytes,
             ))?;
-            let mut list = Self(storage);
+            Ok(Self(storage))
+        }
+    }
+
+    fn set(&mut self, attribute: usize, value: *const c_void, size: usize) -> io::Result<()> {
+        unsafe {
             checked(UpdateProcThreadAttribute(
-                list.0.as_mut_ptr() as _,
+                self.0.as_mut_ptr() as _,
                 0,
-                0x20002,
-                handles.as_ptr() as _,
-                std::mem::size_of_val(handles),
+                attribute,
+                value,
+                size,
                 null_mut(),
                 null_mut(),
-            ))?;
-            Ok(list)
+            ))
         }
     }
 }
@@ -243,6 +326,66 @@ impl Drop for AttributeList {
 }
 
 impl NativeProcess {
+    fn launch(
+        binary: &Path,
+        arguments: NativeArguments<'_>,
+        startup: &StartupInfoEx,
+        inherit: bool,
+        block: Option<&[u16]>,
+        directory: Option<&Path>,
+        flags: u32,
+    ) -> io::Result<Self> {
+        unsafe {
+            let raw_job = CreateJobObjectW(null(), null());
+            if raw_job.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let job = OwnedHandle::from_raw_handle(raw_job);
+            let limits = ExtendedLimits {
+                basic: BasicLimits { flags: 0x2000, ..Default::default() },
+                ..Default::default()
+            };
+            checked(SetInformationJobObject(job.as_raw_handle(), 9, &limits as *const _ as _, size_of::<ExtendedLimits>() as u32))?;
+            let mut command = quoted(binary.as_os_str());
+            match arguments {
+                NativeArguments::Quoted(arguments) => {
+                    for argument in arguments {
+                        command.push(b' ' as u16);
+                        command.extend(quoted(argument));
+                    }
+                }
+                NativeArguments::Literal(arguments) => {
+                    command.push(b' ' as u16);
+                    command.extend(arguments.encode_utf16());
+                }
+            }
+            command.push(0);
+            let directory = directory.map(|path| wide(path.as_os_str()));
+            let mut info: ProcessInformation = std::mem::zeroed();
+            checked(CreateProcessW(
+                wide(binary.as_os_str()).as_ptr(), command.as_mut_ptr(), null_mut(), null_mut(),
+                i32::from(inherit), flags | 0x80000 | 0x400 | 0x4,
+                block.map_or(null(), |block| block.as_ptr().cast()),
+                directory.as_ref().map_or(null(), |path| path.as_ptr()),
+                &startup.startup, &mut info,
+            ))?;
+            let process = OwnedHandle::from_raw_handle(info.process);
+            let thread = OwnedHandle::from_raw_handle(info.thread);
+            if let Err(error) = checked(AssignProcessToJobObject(job.as_raw_handle(), process.as_raw_handle())) {
+                TerminateProcess(process.as_raw_handle(), 1);
+                WaitForSingleObject(process.as_raw_handle(), u32::MAX);
+                return Err(error);
+            }
+            if ResumeThread(thread.as_raw_handle()) == u32::MAX {
+                let error = io::Error::last_os_error();
+                TerminateJobObject(job.as_raw_handle(), 1);
+                WaitForSingleObject(process.as_raw_handle(), u32::MAX);
+                return Err(error);
+            }
+            Ok(Self { process, job, pid: info.pid })
+        }
+    }
+
     pub fn spawn(
         binary: &Path,
         arguments: &[OsString],
@@ -270,24 +413,6 @@ impl NativeProcess {
         duplex: bool,
     ) -> io::Result<(Self, Option<File>, File, File)> {
         unsafe {
-            let raw_job = CreateJobObjectW(null(), null());
-            if raw_job.is_null() {
-                return Err(io::Error::last_os_error());
-            }
-            let job = OwnedHandle::from_raw_handle(raw_job);
-            let limits = ExtendedLimits {
-                basic: BasicLimits {
-                    flags: 0x2000,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            checked(SetInformationJobObject(
-                job.as_raw_handle(),
-                9,
-                &limits as *const _ as _,
-                size_of::<ExtendedLimits>() as u32,
-            ))?;
             let (stdout, output_write) = pipe()?;
             let (stderr, error_write) = pipe()?;
             let (input, input_write) = pipe()?;
@@ -299,20 +424,7 @@ impl NativeProcess {
                 drop(input_write);
                 None
             };
-            let mut command = quoted(binary.as_os_str());
-            for argument in arguments {
-                command.push(32);
-                command.extend(quoted(argument));
-            }
-            command.push(0);
-            let mut block = Vec::new();
-            for (name, value) in environment {
-                block.extend(name.encode_wide());
-                block.push(61);
-                block.extend(value.encode_wide());
-                block.push(0);
-            }
-            block.push(0);
+            let block = environment_block(environment);
             let handles = [
                 input.as_raw_handle(),
                 output_write.as_raw_handle(),
@@ -330,49 +442,51 @@ impl NativeProcess {
                 },
                 attributes: attributes.0.as_mut_ptr() as _,
             };
-            let mut info: ProcessInformation = std::mem::zeroed();
-            checked(CreateProcessW(
-                wide(binary.as_os_str()).as_ptr(),
-                command.as_mut_ptr(),
-                null_mut(),
-                null_mut(),
-                1,
-                0x08000000 | 0x80000 | 0x400 | 0x4,
-                block.as_ptr() as _,
-                null(),
-                &startup.startup,
-                &mut info,
-            ))?;
-            let process = OwnedHandle::from_raw_handle(info.process);
-            let thread = OwnedHandle::from_raw_handle(info.thread);
-            // A failed assignment must never resume an unmanaged OpenSSH process.
-            if let Err(error) = checked(AssignProcessToJobObject(
-                job.as_raw_handle(),
-                process.as_raw_handle(),
-            )) {
-                TerminateProcess(process.as_raw_handle(), 1);
-                WaitForSingleObject(process.as_raw_handle(), u32::MAX);
-                return Err(error);
-            }
-            if ResumeThread(thread.as_raw_handle()) == u32::MAX {
-                let error = io::Error::last_os_error();
-                TerminateJobObject(job.as_raw_handle(), 1);
-                WaitForSingleObject(process.as_raw_handle(), u32::MAX);
-                return Err(error);
-            }
-            Ok((
-                Self {
-                    process,
-                    job,
-                    pid: info.pid,
-                },
-                input_writer,
-                stdout,
-                stderr,
-            ))
+            let child = Self::launch(binary, NativeArguments::Quoted(arguments), &startup, true, Some(&block), None, 0x08000000)?;
+            Ok((child, input_writer, stdout, stderr))
         }
     }
 
+
+    pub fn verifies_member_image(&self, pid: u32, expected: &Path) -> io::Result<bool> {
+        Ok(matches!(self.job_image(pid, &PinnedExecutable::open(expected)?)?, JobImage::Matches { .. }))
+    }
+
+    pub(crate) fn job_image(&self, pid: u32, expected: &PinnedExecutable) -> io::Result<JobImage> {
+        // PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE lets us distinguish
+        // an image-query failure caused by a terminated peer from a live mismatch.
+        let raw = unsafe { OpenProcess(0x101000, 0, pid) };
+        if raw.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let process = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let result = self.query_member_image(&process, expected);
+        match result {
+            Ok(true) => match unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } {
+                0 => Ok(JobImage::Matches { exited: true }),
+                258 => Ok(JobImage::Matches { exited: false }),
+                _ => Err(io::Error::last_os_error()),
+            },
+            Ok(false) => Ok(JobImage::Mismatch),
+            Err(_) if unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } == 0 => Ok(JobImage::Exited),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn query_member_image(&self, process: &OwnedHandle, expected: &PinnedExecutable) -> io::Result<bool> {
+        let mut member = 0;
+        let mut units = vec![0u16; 32768];
+        let mut length = units.len() as u32;
+        unsafe {
+            checked(IsProcessInJob(process.as_raw_handle(), self.job.as_raw_handle(), &mut member))?;
+            if member == 0 {
+                return Ok(false);
+            }
+            checked(QueryFullProcessImageNameW(process.as_raw_handle(), 0, units.as_mut_ptr(), &mut length))?;
+        }
+        let image = OsString::from_wide(&units[..length as usize]);
+        expected.matches(Path::new(&image))
+    }
     pub fn try_wait(&self) -> io::Result<Option<u32>> {
         match unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) } {
             0 => {
@@ -411,6 +525,9 @@ impl NativeProcess {
         }
     }
 }
+
+#[path = "local_console.rs"]
+pub(crate) mod local_console;
 
 impl Drop for NativeProcess {
     fn drop(&mut self) {

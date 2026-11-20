@@ -1,0 +1,20 @@
+.native-window-client { display: flex; flex-direction: column; height: 100dvh; min-height: 0; overflow: hidden; background: var(--ui-bg, #15181d); color: var(--ui-text, inherit); }
+.native-window-status { flex: none; padding: 12px; }
+.native-window-status .ui-notice { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.native-window-surface { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; overflow: hidden; outline: none; }
+.native-window-header { display: flex; flex: none; justify-content: space-between; align-items: flex-start; gap: 16px; padding: 20px 24px 16px; border-bottom: 1px solid var(--ui-border, #343943); }
+.native-window-header > div { min-width: 0; }
+.native-window-header h1 { margin: 0; font-size: 18px; line-height: 1.4; font-weight: 600; overflow-wrap: anywhere; }
+.native-window-description { font-size: 13px; line-height: 1.6; color: var(--ui-secondary); overflow-wrap: anywhere; }
+.native-window-header h1 + .native-window-description { margin-top: 7px; }
+.native-window-body { flex: 1; min-height: 0; min-width: 0; overflow: auto; padding: 20px 24px; overscroll-behavior: contain; }
+.native-window-footer { display: flex; flex: none; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 10px; padding: 16px 24px; border-top: 1px solid var(--ui-border, #343943); }
+.native-window-failure { padding: 24px; overflow: auto; }
+.native-authentication { min-width: 0; }
+.native-authentication-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
+.native-local-action { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.native-window-surface .sftp-files { min-height: 0; }
+@media (max-width: 600px) { .native-window-header, .native-window-body, .native-window-footer { padding: 14px 16px; } }
+
+.native-window-recall { position: fixed; right: 20px; bottom: 20px; z-index: 1000; }
+.native-window-owner-error { position: fixed; inset: auto 20px 70px; z-index: 1001; max-height: 50vh; overflow: auto; }

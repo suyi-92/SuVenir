@@ -1,9 +1,9 @@
-use crate::port_forward::{ForwardSpec, ReadyParser};
+use crate::port_forward::{ForwardReady, ForwardSpec};
 use crate::ssh::{self, SshHost};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -12,7 +12,7 @@ use tauri::{ipc::Channel, State};
 
 #[cfg(windows)]
 #[path = "tool_process.rs"]
-mod process;
+pub(crate) mod process;
 
 #[cfg(windows)]
 pub(crate) fn new_capability() -> std::io::Result<String> { process::capability() }
@@ -33,11 +33,19 @@ pub enum EndReason {
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ToolEvent {
+    Transport {
+        #[serde(rename = "transportId")] transport_id: String,
+        epoch: String,
+        #[serde(rename = "channelId")] channel_id: u32,
+        pid: u32,
+        #[serde(rename = "securityContext")] security_context: String,
+        #[serde(rename = "effectiveConfig")] effective_config: std::collections::BTreeMap<String, Vec<String>>,
+    },
     Sftp { event: crate::sftp_files::Event, sequence: u64 },
     Started {
         pid: u32,
     },
-    Ready {},
+    Ready { #[serde(flatten)] forward: Option<ForwardReady> },
     Output {
         stream: String,
         data: Vec<u8>,
@@ -65,6 +73,10 @@ pub struct ToolRequest {
     pub host: SshHost,
     pub common_key_path: Option<String>,
     #[serde(default)]
+    pub expected_config_revision: Option<String>,
+    #[serde(default)]
+    pub expected_security_context: Option<String>,
+    #[serde(default)]
     pub forward: Option<ForwardSpec>,
     #[serde(default)]
     pub command: String,
@@ -85,6 +97,7 @@ struct Registry {
     jobs: HashMap<String, Arc<Job>>,
     sftp_completed: VecDeque<(String, Arc<crate::sftp_files::Control>)>,
     in_flight: usize,
+    external_count: usize,
     shutting_down: bool,
 }
 
@@ -93,6 +106,16 @@ pub struct ToolJobs {
     registry: Arc<Mutex<Registry>>,
     completion: Arc<Condvar>,
     journal: Arc<Mutex<Result<Arc<crate::sftp_journal::Store>,String>>>,
+}
+pub(crate) struct AuxiliaryReservation { owner: ToolJobs }
+impl Drop for AuxiliaryReservation {
+    fn drop(&mut self) {
+        if let Ok(mut registry) = self.owner.registry.lock() {
+            registry.external_count = registry.external_count.saturating_sub(1);
+            registry.in_flight = registry.in_flight.saturating_sub(1);
+            self.owner.completion.notify_all();
+        }
+    }
 }
 impl Default for ToolJobs {
     fn default()->Self { Self { registry:Default::default(),completion:Default::default(),journal:Arc::new(Mutex::new({
@@ -167,7 +190,7 @@ impl Job {
             deadline.is_some_and(|at| Instant::now() >= at)
         })
     }
-    fn forward_ready(&self) {
+    fn forward_ready(&self, forward: ForwardReady) {
         if self.cancelled() {
             return;
         }
@@ -176,7 +199,7 @@ impl Job {
                 drop(deadline);
                 self.cancel(
                     EndReason::TimedOut,
-                    "等待本地监听已超时（含认证等待，最多 60 秒）",
+                    "等待转发就绪已超时（含认证等待，最多 60 秒）",
                 );
                 return;
             }
@@ -186,7 +209,7 @@ impl Job {
             return;
         }
         if !self.cancelled() && !self.ready.swap(true, Ordering::AcqRel) {
-            self.emit(ToolEvent::Ready {});
+            self.emit(ToolEvent::Ready { forward: Some(forward) });
         }
     }
     pub(crate) fn emit(&self, event: ToolEvent) -> bool {
@@ -302,6 +325,14 @@ impl ToolJobs {
     pub fn start(&self, request: ToolRequest, sink: EventSink) -> Result<(), String> {
         self.start_internal(request, sink, None)
     }
+    pub(crate) fn reserve_auxiliary(&self) -> Result<AuxiliaryReservation, String> {
+        let mut registry = self.registry.lock().map_err(|_| "工具状态不可用")?;
+        if registry.shutting_down { return Err("SuTerm 正在退出".into()); }
+        if registry.jobs.len() + registry.external_count >= 16 { return Err("工具作业数量已达到上限".into()); }
+        registry.external_count += 1;
+        registry.in_flight += 1;
+        Ok(AuxiliaryReservation { owner: self.clone() })
+    }
 
     pub(crate) fn start_internal(
         &self,
@@ -342,10 +373,10 @@ impl ToolJobs {
         if registry.jobs.contains_key(&request.job_id) {
             return Err("工具作业标识已在使用".into());
         }
-        if registry.jobs.len() >= 16 {
+        if registry.jobs.len() + registry.external_count >= 16 {
             return Err("工具作业数量已达到上限".into());
         }
-        let local_port = request.forward.as_ref().map(|spec| spec.local_port);
+        let local_port = request.forward.as_ref().and_then(ForwardSpec::reserves_local_port);
         if local_port.is_some()
             && registry
                 .jobs
@@ -356,7 +387,7 @@ impl ToolJobs {
         }
         let job = Arc::new(Job {
             sink,
-            deadline: Mutex::new(if local_port.is_some() || request.sftp {
+            deadline: Mutex::new(if request.forward.is_some() || request.sftp {
                 Some(Instant::now() + Duration::from_secs(60))
             } else {
                 request
@@ -373,10 +404,6 @@ impl ToolJobs {
             prompts: Mutex::new(HashMap::new()),
             sftp: request.sftp.then(|| Arc::new(crate::sftp_files::Control::default())),
         });
-        if let Some(control)=&job.sftp {
-            let target=crate::sftp_journal::Target{host_id:request.sftp_target.as_ref().map(|t|t.host_id.clone()),label:request.sftp_target.as_ref().map(|t|t.label.clone()).unwrap_or_else(||request.host.ssh_alias.clone().unwrap_or_else(||request.host.address.clone())),address:request.host.address.clone(),port:request.host.port,user:request.host.user.clone(),ssh_alias:request.host.ssh_alias.clone()};
-            control.configure_journal(self.journal().and_then(|store|crate::sftp_journal::Context::new(store,request.job_id.clone(),target)));
-        }
         registry.jobs.insert(request.job_id.clone(), job.clone());
         registry.in_flight += 1;
         let reservation = Reservation {
@@ -385,11 +412,12 @@ impl ToolJobs {
             job: job.clone(),
         };
         drop(registry);
+        let owner = self.clone();
         thread::Builder::new()
             .name("suterm-tool-job".into())
             .spawn(move || {
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    run_job(&job, &request, files)
+                    run_job(&owner, &job, &request, files)
                 }));
                 let result = match outcome {
                     Ok(result) => result,
@@ -577,363 +605,141 @@ fn askpass() -> Result<(), String> {
 }
 
 #[cfg(windows)]
-fn serve_prompt(mut stream: TcpStream, job: Arc<Job>, token: &str) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    let request = match read_message::<AskpassRequest>(&mut stream, 65536) {
-        Ok(request) if request.token == token && !job.cancelled() => request,
-        _ => return,
-    };
-    let Ok(id) = process::capability() else {
-        return;
-    };
-    let reply = Arc::new(Reply::default());
-    if let Ok(mut prompts) = job.prompts.lock() {
-        prompts.insert(id.clone(), reply.clone());
-    }
-    job.emit(ToolEvent::Prompt {
-        id: id.clone(),
-        text: request.prompt,
-    });
-    let mut value = reply.value.lock().unwrap();
-    while value.is_none() && !job.cancelled() {
-        value = reply
-            .ready
-            .wait_timeout(value, Duration::from_millis(100))
-            .unwrap()
-            .0;
-    }
-    let response = if job.cancelled() { None } else { value.take() };
-    drop(value);
-    if let Ok(mut prompts) = job.prompts.lock() {
-        prompts.remove(&id);
-    }
-    job.emit(ToolEvent::PromptClosed { id });
-    if let Some(response) = response {
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-        let _ = write_message(&mut stream, &AskpassResponse { response });
+fn run_job(owner: &ToolJobs, job: &Arc<Job>, request: &ToolRequest, files: Option<ConnectionFiles>) -> Result<Option<u32>, String> {
+    match run_shared_job(owner, job, request, files) {
+        Err(error) if error.starts_with("[SUTERM_CONSUMER_CANCELLED]") => { job.cancel(EndReason::Cancelled, "共享 SSH 认证或连接请求已取消"); Ok(None) },
+        result => result,
     }
 }
 
 #[cfg(windows)]
-struct RunningTool {
-    child: process::NativeProcess,
+struct SharedTool {
+    channel: Arc<crate::ssh_shared::SharedChannel>,
     readers: Vec<thread::JoinHandle<()>>,
-    prompts: Vec<thread::JoinHandle<()>>,
     job: Arc<Job>,
 }
-
 #[cfg(windows)]
-impl RunningTool {
-    fn cleanup(&mut self) -> Result<(), String> {
-        // An idle SFTP actor may be waiting for commands rather than reading
-        // stdout. Signal stopping before joining it on natural SSH exit too.
-        if self.job.sftp.is_some() && !self.job.cancelled() { self.job.cancel(EndReason::Failed, "SFTP 连接已断开；未自动重连或重传"); }
-        let tree = self
-            .child
-            .wait_tree()
-            .map_err(|error| format!("工具进程树清理失败：{error}"));
-        if let Ok(mut credit) = self.job.credit.lock() {
-            credit.draining = true;
-            self.job.output_ready.notify_all();
-        }
-        let mut thread_failed = false;
-        for reader in self.readers.drain(..) {
-            thread_failed |= reader.join().is_err();
-        }
-        self.job.stopped.store(true, Ordering::Release);
-        for prompt in self.prompts.drain(..) {
-            thread_failed |= prompt.join().is_err();
-        }
-        tree?;
-        if thread_failed {
-            return Err("工具后台任务意外结束".into());
-        }
-        Ok(())
-    }
-}
-
-#[cfg(windows)]
-impl Drop for RunningTool {
+impl Drop for SharedTool {
     fn drop(&mut self) {
-        let _ = self.cleanup();
+        self.channel.close();
+        if let Some(control) = &self.job.sftp { control.invalidate(); }
+        if let Ok(mut credit) = self.job.credit.lock() { credit.draining = true; self.job.output_ready.notify_all(); }
+        for reader in self.readers.drain(..) { let _ = reader.join(); }
     }
 }
 
 #[cfg(windows)]
-fn run_job(
-    job: &Arc<Job>,
+fn sftp_journal_target(
     request: &ToolRequest,
-    files: Option<ConnectionFiles>,
-) -> Result<Option<u32>, String> {
-    use std::ffi::OsString;
-    #[cfg(test)]
-    let fail_after_spawn = files.as_ref().is_some_and(|files| files.fail_after_spawn);
-    let identity = ssh::identity_path(&request.host, request.common_key_path.as_deref())?;
-    let directory = tempfile::Builder::new()
-        .prefix("suterm-tool-")
-        .tempdir()
-        .map_err(|error| error.to_string())?;
-    let binary = ssh::engine::prepare(directory.path())?;
-    let mut arguments: Vec<OsString> = [
-        "-T",
-        "-o",
-        "RequestTTY=no",
-        "-o",
-        "BatchMode=no",
-        "-o",
-        "RemoteCommand=none",
-        "-o",
-        "SessionType=default",
-        "-o",
-        "ForkAfterAuthentication=no",
-        "-o",
-        "ClearAllForwardings=yes",
-    ]
-    .into_iter()
-    .map(Into::into)
-    .collect();
-    if let Some(files) = files {
-        arguments.extend(["-F".into(), files.config.into()]);
-        if let Some(known_hosts) = files.known_hosts {
-            arguments.extend([
-                "-o".into(),
-                format!("UserKnownHostsFile=\"{}\"", known_hosts.display()).into(),
-                "-o".into(),
-                "GlobalKnownHostsFile=NUL".into(),
-            ]);
-        }
-    }
-    if let Some(spec) = &request.forward {
-        arguments.extend([
-            "-N".into(),
-            "-o".into(),
-            "SessionType=none".into(),
-            "-L".into(),
-            spec.argument().into(),
-            "-o".into(),
-            "ExitOnForwardFailure=yes".into(),
-            "-o".into(),
-            "PermitLocalCommand=no".into(),
-            "-o".into(),
-            "ControlMaster=no".into(),
-            "-o".into(),
-            "ControlPath=none".into(),
-            "-o".into(),
-            "ControlPersist=no".into(),
-            "-o".into(),
-            "ForwardAgent=no".into(),
-            "-o".into(),
-            "ForwardX11=no".into(),
-        ]);
-        // The exec-only SessionType=default above must not win OpenSSH's first-value rule.
-        let index = arguments
-            .iter()
-            .position(|value| value == "SessionType=default")
-            .unwrap();
-        arguments[index] = "SessionType=none".into();
-    }
-    if request.sftp {
-        let index = arguments.iter().position(|value| value == "SessionType=default").unwrap();
-        arguments[index] = "SessionType=subsystem".into();
-        arguments.extend(["-o".into(), "StdinNull=no".into()]);
-    }
-    arguments.extend(ssh::connection_arguments(
-        &request.host,
-        identity.as_deref(),
-    )?);
-    if request.sftp {
-        arguments.push("sftp".into());
-    } else if request.forward.is_none() {
-        arguments.push(request.command.clone().into());
-    }
-    let listener = TcpListener::bind("127.0.0.1:0").map_err(|error| error.to_string())?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|error| error.to_string())?;
-    let endpoint = listener
-        .local_addr()
-        .map_err(|error| error.to_string())?
-        .to_string();
-    let token = process::capability().map_err(|error| error.to_string())?;
-    let helper = std::env::current_exe().map_err(|error| error.to_string())?;
-    #[cfg(test)]
-    let helper = std::env::var_os("SUTERM_NATIVE_HELPER")
-        .map(std::path::PathBuf::from)
-        .unwrap_or(helper);
-    // The Windows OpenSSH CRT reads SSH_ASKPASS as a narrow environment value.
-    // Keep that value ASCII. Windows resolves the private helper directory via
-    // the inherited Unicode PATH, including for external ProxyCommand clients.
-    // A helper-only directory preserves the selection of other executables.
-    let helper_name = "suterm-askpass.exe";
-    let helper_directory = directory.path().join("askpass");
-    std::fs::create_dir(&helper_directory).map_err(|error| error.to_string())?;
-    std::fs::copy(&helper, helper_directory.join(helper_name))
-        .map_err(|error| format!("无法准备工具认证助手：{error}"))?;
-    let mut environment: Vec<_> = std::env::vars_os()
-        .filter(|(name, _)| {
-            let name = name.to_string_lossy();
-            !name.eq_ignore_ascii_case("SSH_ASKPASS")
-                && !name.eq_ignore_ascii_case("SSH_ASKPASS_REQUIRE")
-                && !name.eq_ignore_ascii_case("SSH_ASKPASS_PROMPT")
-                && !name.eq_ignore_ascii_case("SUTERM_BYTE_INPUT")
-                && !name.eq_ignore_ascii_case("PATH")
-                && !name.to_ascii_uppercase().starts_with("SUTERM_ASKPASS_")
-                && !name.to_ascii_uppercase().starts_with("SUTERM_FORWARD_")
-                && !name.eq_ignore_ascii_case("SUTERM_SFTP_MODE")
-        })
-        .collect();
-    let inherited_path = std::env::var_os("PATH").unwrap_or_default();
-    let search_path = std::env::join_paths(
-        std::iter::once(helper_directory).chain(std::env::split_paths(&inherited_path)),
-    )
-    .map_err(|error| format!("无法准备工具进程搜索路径：{error}"))?;
-    environment.extend([
-        // ProxyCommand may launch an OpenSSH in another installation directory.
-        // Its ASKPASS lookup must still find this job's private helper.
-        ("PATH".into(), search_path),
-        ("SSH_ASKPASS".into(), helper_name.into()),
-        ("SSH_ASKPASS_REQUIRE".into(), "force".into()),
-        ("SUTERM_ASKPASS_MODE".into(), "1".into()),
-        ("SUTERM_ASKPASS_ENDPOINT".into(), endpoint.into()),
-        ("SUTERM_ASKPASS_TOKEN".into(), token.clone().into()),
-    ]);
-    let forward_nonce = process::capability().map_err(|error| error.to_string())?;
-    if request.forward.is_some() {
-        environment.push(("SUTERM_FORWARD_NONCE".into(), forward_nonce.clone().into()));
-    }
-    if request.sftp { environment.push(("SUTERM_SFTP_MODE".into(), "1".into())); }
-    environment.sort_by_key(|(name, _)| name.to_string_lossy().to_uppercase());
-    if job.cancelled() {
-        return Ok(None);
-    }
-    if job.expired() {
-        job.cancel(EndReason::TimedOut, "工具作业已超时");
-        return Ok(None);
-    }
-    let (child, input, stdout, stderr) = if request.sftp {
-        let (child, input, stdout, stderr) = process::NativeProcess::spawn_duplex(&binary, &arguments, &environment)
-            .map_err(|error| format!("无法启动 SFTP OpenSSH：{error}"))?;
-        (child, Some(input), stdout, stderr)
-    } else {
-        let (child, stdout, stderr) = process::NativeProcess::spawn(&binary, &arguments, &environment)
-            .map_err(|error| format!("无法启动工具 OpenSSH：{error}"))?;
-        (child, None, stdout, stderr)
+    effective: &std::collections::BTreeMap<String, Vec<String>>,
+) -> Result<crate::sftp_journal::Target, String> {
+    let host = &request.host;
+    let mut target = crate::sftp_journal::Target {
+        host_id: request.sftp_target.as_ref().map(|t| t.host_id.clone()),
+        config_revision: request.expected_config_revision.clone(),
+        label: request.sftp_target.as_ref().map(|t| t.label.clone())
+            .unwrap_or_else(|| host.ssh_alias.as_ref().unwrap_or(&host.address).clone()),
+        address: host.address.clone(), port: host.port, user: host.user.clone(), ssh_alias: host.ssh_alias.clone(),
     };
-    let mut running = RunningTool {
-        child,
-        readers: Vec::new(),
-        prompts: Vec::new(),
-        job: job.clone(),
-    };
-    job.emit(ToolEvent::Started {
-        pid: running.child.pid,
+    if host.quick_endpoint() {
+        // The same authenticated master supplies this snapshot before any SFTP
+        // operation is accepted. No second config evaluation can change the identity.
+        let value = |key: &str| effective.get(key).and_then(|values| values.first()).map(String::as_str)
+            .filter(|value| !value.is_empty() && value.len() <= 4096 && !value.chars().any(char::is_control))
+            .ok_or_else(|| format!("SFTP 连接未返回有效的 {key}，无法核实操作目标。"));
+        let address = value("hostname")?;
+        let port = value("port")?.parse::<u16>().ok().filter(|port| *port != 0)
+            .ok_or("SFTP 连接未返回有效的端口，无法核实操作目标。")?;
+        target.host_id = host.id.clone();
+        target.user = value("user")?.to_owned();
+        target.port = port;
+        target.ssh_alias = (address != host.address).then(|| host.address.clone());
+        target.address = address.to_owned();
+    }
+    Ok(target)
+}
+
+#[cfg(windows)]
+fn run_shared_job(owner: &ToolJobs, job: &Arc<Job>, request: &ToolRequest, files: Option<ConnectionFiles>) -> Result<Option<u32>, String> {
+    let (kind, text, argument) = if let Some(forward) = &request.forward {
+        let kind = match forward.kind { crate::port_forward::ForwardKind::Local => 5, crate::port_forward::ForwardKind::Remote => 6, crate::port_forward::ForwardKind::Dynamic => 7 };
+        (kind, format!("{}\t{}", forward.target, forward.target_port), forward.local_port as u32)
+    } else if request.sftp { (3, "sftp".into(), 0) } else { (2, request.command.clone(), 0) };
+    let label = format!("{} {}", if request.forward.is_some() { "转发" } else if request.sftp { "SFTP" } else { "远程命令" }, request.host.ssh_alias.as_deref().unwrap_or(&request.host.address));
+    let opened = crate::ssh_shared::open_checked(&request.host, request.common_key_path.as_deref(), request.expected_config_revision.as_deref(), files.as_ref(),
+        &label, Some(&request.job_id),
+        kind, &text, kind, argument, request.expected_security_context.as_deref(), || { if job.expired() { job.cancel(EndReason::TimedOut, "工具作业已超时"); } job.cancelled() })?;
+    let mut running = SharedTool { channel: opened.channel, readers: Vec::new(), job: job.clone() };
+    let effective = running.channel.effective_config();
+    if let Some(control) = &job.sftp {
+        let context = sftp_journal_target(request, &effective).and_then(|target| {
+            crate::sftp_journal::Context::new(owner.journal()?, request.job_id.clone(), target)
+        });
+        control.configure_journal(context);
+    }
+    job.emit(ToolEvent::Transport {
+        transport_id: running.channel.transport_id().into(), epoch: running.channel.epoch().into(),
+        channel_id: running.channel.consumer, pid: running.channel.pid(), security_context: running.channel.security_context(), effective_config: effective,
     });
+    job.emit(ToolEvent::Started { pid: running.channel.pid() });
     #[cfg(test)]
-    if fail_after_spawn {
-        return Err("合成故障发生于受管进程启动后".into());
-    }
-    let mut pipes = vec![("stderr", stderr)];
-    if let Some(input) = input {
+    if files.as_ref().is_some_and(|f| f.fail_after_spawn) { return Err("合成故障发生于受管进程启动后".into()); }
+    if request.sftp {
         let worker_job = job.clone();
-        running.readers.push(thread::Builder::new().name("suterm-sftp".into()).spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::sftp_files::run(&worker_job, stdout, input)));
-            let message = match result { Ok(Ok(())) => "SFTP 连接已结束".into(), Ok(Err(message)) => message, Err(_) => "SFTP 后台任务意外结束".into() };
-            if !worker_job.cancelled() { worker_job.cancel(EndReason::Failed, &message); }
-        }).map_err(|error| error.to_string())?);
-    } else { pipes.push(("stdout", stdout)); }
-    for (name, mut reader) in pipes {
-        let output_job = job.clone();
-        let mut ready_parser = request
-            .forward
-            .as_ref()
-            .filter(|_| name == "stdout")
-            .map(|spec| ReadyParser::new(spec, &forward_nonce));
-        running.readers.push(
-            thread::Builder::new()
-                .name(format!("suterm-tool-{name}"))
-                .spawn(move || {
-                    let mut buffer = [0; 16384];
-                    loop {
-                        match reader.read(&mut buffer) {
-                            Ok(0) => {
-                                if let Some(parser) = &ready_parser {
-                                    if let Err(message) = parser.finish() {
-                                        output_job.cancel(EndReason::Failed, &message);
-                                    }
-                                }
-                                break;
-                            }
-                            Ok(length) => {
-                                if let Some(parser) = &mut ready_parser {
-                                    match parser.feed(&buffer[..length]) {
-                                        Ok(true) => output_job.forward_ready(),
-                                        Ok(false) => {}
-                                        Err(message) => {
-                                            output_job.cancel(EndReason::Failed, &message)
-                                        }
-                                    }
-                                } else {
-                                    output_job.output(name, &buffer[..length]);
-                                }
-                            }
-                            Err(error) => {
-                                output_job.cancel(
-                                    EndReason::Failed,
-                                    &format!("工具输出读取失败：{error}"),
-                                );
-                                break;
-                            }
-                        }
-                    }
-                })
-                .map_err(|error| format!("无法启动工具输出任务：{error}"))?,
-        );
+        let input = opened.output.ok_or("SFTP raw 输出缺失")?;
+        let output = opened.input.ok_or("SFTP raw 输入缺失")?;
+        running.readers.push(thread::Builder::new().name("suterm-shared-sftp".into()).spawn(move || {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::sftp_files::run(&worker_job, input, output)));
+            let result = match outcome { Ok(Ok(())) => "SFTP channel 已结束".into(), Ok(Err(error)) => error, Err(_) => "SFTP 后台任务意外结束".into() };
+            if !worker_job.cancelled() { worker_job.cancel(EndReason::Failed, &result); }
+        }).map_err(|e| e.to_string())?);
+    } else if let Some(mut output) = opened.output {
+        let worker = job.clone();
+        running.readers.push(thread::Builder::new().name("suterm-shared-stdout".into()).spawn(move || {
+            let mut bytes = [0; 16384];
+            loop { match output.read(&mut bytes) { Ok(0) => break, Ok(length) => worker.output("stdout", &bytes[..length]), Err(_) => break } }
+        }).map_err(|e| e.to_string())?);
+        drop(opened.input);
+        let _ = running.channel.eof();
     }
-    let result = loop {
-        running.prompts.retain(|thread| !thread.is_finished());
-        // Bound accepted helper work. OpenSSH normally waits for one prompt.
-        if running.prompts.len() < 16 {
-            match listener.accept() {
-                Ok((stream, _)) => {
-                    let prompt_job = job.clone();
-                    let prompt_token = token.clone();
-                    running.prompts.push(
-                        thread::Builder::new()
-                            .name("suterm-tool-prompt".into())
-                            .spawn(move || serve_prompt(stream, prompt_job, &prompt_token))
-                            .map_err(|error| format!("无法启动工具认证任务：{error}"))?,
-                    );
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(error) => {
-                    job.cancel(EndReason::Failed, &format!("认证服务不可用：{error}"));
-                }
-            }
+    if let Some(mut error) = opened.error {
+        let worker = job.clone();
+        running.readers.push(thread::Builder::new().name("suterm-shared-stderr".into()).spawn(move || {
+            let mut bytes = [0; 16384];
+            loop { match error.read(&mut bytes) { Ok(0) => break, Ok(length) => worker.output("stderr", &bytes[..length]), Err(_) => break } }
+        }).map_err(|e| e.to_string())?);
+    }
+    let mut exit_code = None;
+    loop {
+        if job.expired() { job.cancel(EndReason::TimedOut, "工具作业已超时"); }
+        if job.cancelled() { break; }
+        let event = match running.channel.event() {
+            Ok(event) => event,
+            Err(error) if error.starts_with("[SUTERM_CONSUMER_CANCELLED]") => { job.cancel(EndReason::Cancelled, "共享 SSH 连接请求已取消"); break; },
+            Err(error) => return Err(error),
+        };
+        match event {
+            Some(event) => match event.op {
+                104 => exit_code = Some(event.value),
+                103 => { if event.value != u32::MAX { exit_code = Some(event.value); } break; },
+                105 => return Err(format!("远端拒绝 SSH channel 请求：{}", event.text)),
+                106 => {
+                    if let Some(spec) = &request.forward { job.forward_ready(ForwardReady { kind: spec.kind, listen_host: "127.0.0.1".into(), listen_port: u16::try_from(event.value).map_err(|_| "转发返回端口无效")?, target: spec.target.clone(), target_port: spec.target_port }); }
+                },
+                _ => {},
+            },
+            None => thread::sleep(Duration::from_millis(10)),
         }
-        if job.expired() {
-            job.cancel(EndReason::TimedOut, "工具作业已超时");
-        }
-        if job.cancelled() {
-            running.child.terminate();
-        }
-        match running.child.try_wait() {
-            Ok(Some(code)) => break Ok(Some(code)),
-            Err(error) => {
-                running.child.terminate();
-                break Err(error.to_string());
-            }
-            Ok(None) => thread::sleep(Duration::from_millis(10)),
-        }
-    };
-    running.cleanup()?;
-    drop(listener);
-    drop(running);
-    drop(directory);
-    result
+    }
+    if let Ok(mut credit) = job.credit.lock() { credit.draining = true; job.output_ready.notify_all(); }
+    if request.sftp || job.cancelled() { running.channel.close(); if let Some(control) = &job.sftp { control.invalidate(); } }
+    for reader in running.readers.drain(..) { let _ = reader.join(); }
+    Ok(exit_code)
 }
 
 #[cfg(not(windows))]
 fn run_job(
+    _: &ToolJobs,
     _: &Arc<Job>,
     _: &ToolRequest,
     _: Option<ConnectionFiles>,
@@ -1003,11 +809,36 @@ mod tests {
         assert!(jobs.registry.lock().unwrap().jobs.is_empty()); assert!(jobs.sftp_snapshot("sftp",0).is_ok());
     }
     #[test]
+    #[cfg(windows)]
+    fn quick_sftp_journal_uses_authenticated_target_before_accepting_operations() {
+        let mut request: ToolRequest = serde_json::from_value(serde_json::json!({
+            "jobId":"quick-transfer","outputBudget":4096,"sftp":true,
+            "host":{"id":"quick-ssh:test","address":"dynamic-alias","port":22,"user":"","useConfigPort":true},
+            "sftpTarget":{"hostId":"quick-ssh:test","label":"临时主机"}
+        })).unwrap();
+        let mut effective = std::collections::BTreeMap::from([
+            ("hostname".into(), vec!["files.example.test".into()]),
+            ("port".into(), vec!["2227".into()]), ("user".into(), vec!["account".into()]),
+        ]);
+        let target = sftp_journal_target(&request, &effective).unwrap();
+        assert_eq!(target.address, "files.example.test");
+        assert_eq!(target.user, "account");
+        assert_eq!(target.port, 2227);
+        assert_eq!(target.ssh_alias.as_deref(), Some("dynamic-alias"));
+        assert_eq!(target.host_id, request.host.id);
+        effective.remove("user");
+        assert!(sftp_journal_target(&request, &effective).is_err());
+        request.host.id = Some("existing-host".into());
+        request.host.user = "saved-account".into();
+        let old = sftp_journal_target(&request, &effective).unwrap();
+        assert_eq!((old.user.as_str(), old.address.as_str(), old.port), ("saved-account", "dynamic-alias", 22));
+    }
+    #[test]
     fn sftp_uses_the_same_sixteen_registered_slots() {
         let jobs=ToolJobs::default(); let job=metadata_job(Arc::new(|_|true));
         { let mut registry=jobs.registry.lock().unwrap(); for index in 0..16 { registry.jobs.insert(format!("held-{index}"),job.clone()); } }
         let host=serde_json::from_value(serde_json::json!({"address":"127.0.0.1","port":22,"user":"fixture","auth":"default"})).unwrap();
-        let request=ToolRequest{job_id:"seventeenth".into(),host,common_key_path:None,forward:None,command:String::new(),timeout_ms:None,output_budget:4096,sftp:true,sftp_target:None};
+        let request=ToolRequest{job_id:"seventeenth".into(),host,common_key_path:None,forward:None,command:String::new(),timeout_ms:None,output_budget:4096,sftp:true,sftp_target:None,expected_config_revision:None,expected_security_context:None};
         assert_eq!(jobs.start(request,Arc::new(|_|true)).unwrap_err(),"工具作业数量已达到上限");
     }
 
@@ -1086,7 +917,8 @@ mod tests {
         let mut stdout_bytes = HashMap::new();
         let mut events = std::io::BufWriter::new(std::fs::File::create(plan.output).unwrap());
         let started = Instant::now();
-        for case in plan.cases {
+        for mut case in plan.cases {
+            case.request.host.id.get_or_insert_with(|| format!("native-fixture:{}", case.request.job_id));
             let id = case.request.job_id.clone();
             let sink_id = id.clone();
             let sink_sender = sender.clone();
@@ -1095,6 +927,8 @@ mod tests {
                 job_id: id.clone(),
                 host: case.request.host.clone(),
                 common_key_path: case.request.common_key_path.clone(),
+                expected_config_revision: case.request.expected_config_revision.clone(),
+                expected_security_context: case.request.expected_security_context.clone(),
                 forward: case.request.forward.clone(),
                 command: case.request.command.clone(),
                 timeout_ms: case.request.timeout_ms,
@@ -1131,7 +965,30 @@ mod tests {
             cases.insert(id, (case, 0usize, false));
         }
         let mut finished = 0;
+        let mut handled_shared_prompts = std::collections::HashSet::new();
         while finished < cases.len() && started.elapsed() < Duration::from_secs(90) {
+
+            for prompt in crate::ssh_shared::ssh_shared_auth_state() {
+                if !handled_shared_prompts.insert(prompt.prompt_id.clone()) { continue; }
+                for id in prompt.waiting_tool_job_ids {
+                    let Some((case, answer_index, cancelled)) = cases.get_mut(&id) else { continue; };
+                    serde_json::to_writer(&mut events, &serde_json::json!({"jobId": id, "event": {"type":"prompt", "id":prompt.prompt_id, "text":prompt.text, "transportId":prompt.transport_id}})).unwrap();
+                    writeln!(events).unwrap(); events.flush().unwrap();
+                    let mut closed = false;
+                    if case.reset_on_prompt { jobs.reset_page(); *cancelled = true; closed = true; }
+                    else if case.shutdown_on_prompt { jobs.shutdown(); *cancelled = true; closed = true; }
+                    else if case.cancel_on_prompt { jobs.cancel(&id); *cancelled = true; closed = true; }
+                    else if let Some(answer) = case.answers.get(*answer_index) {
+                        crate::ssh_shared::ssh_shared_auth_respond(prompt.transport_id.clone(), prompt.prompt_id.clone(), answer.clone()).unwrap();
+                        *answer_index += 1; closed = true;
+                        assert!(crate::ssh_shared::ssh_shared_auth_respond(prompt.transport_id.clone(), prompt.prompt_id.clone(), "late duplicate".into()).is_err());
+                    }
+                    if closed {
+                        serde_json::to_writer(&mut events, &serde_json::json!({"jobId":id,"event":{"type":"promptClosed","id":prompt.prompt_id}})).unwrap();
+                        writeln!(events).unwrap(); events.flush().unwrap();
+                    }
+                }
+            }
             for (id, (case, _, cancelled)) in &mut cases {
                 if !*cancelled
                     && ready_times.get(id).is_some_and(|at| {
@@ -1203,7 +1060,7 @@ mod tests {
             events.flush().unwrap();
             let (case, answer_index, cancelled) = cases.get_mut(&id).unwrap();
             match event {
-                ToolEvent::Ready {} => {
+                ToolEvent::Ready { .. } => {
                     ready_times.insert(id.clone(), Instant::now());
                 }
                 ToolEvent::Started { pid } => {

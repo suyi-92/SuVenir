@@ -1,0 +1,676 @@
+use super::*;
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::io::Write;
+use std::ops::Range;
+
+const CHANGED: &str = "SSH 配置已在外部更改。当前草稿已保留，请比较最新配置后重试。";
+
+pub(super) fn system_source(path: &Path, system: Option<&Path>) -> bool {
+    system
+        .and_then(Path::parent)
+        .and_then(|parent| fs::canonicalize(parent).ok())
+        .is_some_and(|directory| path.starts_with(directory))
+}
+
+pub(super) fn local_identities(files: &[ConfigFile], block: &Declaration) -> Vec<String> {
+    for file in files {
+        if file.path == block.path {
+            let end = file
+                .headers
+                .iter()
+                .copied()
+                .find(|line| *line > block.line)
+                .unwrap_or(usize::MAX);
+            return file
+                .identities
+                .iter()
+                .filter(|(line, _)| *line > block.line && *line < end)
+                .map(|(_, value)| value.clone())
+                .collect();
+        }
+        for directive in &file.directives {
+            if let Directive::Include(children) = directive {
+                let identities = local_identities(children, block);
+                if !identities.is_empty() {
+                    return identities;
+                }
+            }
+        }
+    }
+    Vec::new()
+}
+
+pub(super) fn has_match(file: &ConfigFile) -> bool {
+    file.directives.iter().any(|directive| match directive {
+        Directive::MatchAll | Directive::MatchStatic(_) | Directive::MatchUnknown => true,
+        Directive::Include(children) => children.iter().any(has_match),
+        _ => false,
+    })
+}
+
+pub(super) fn target_revision(
+    alias: &str,
+    aliases: &HashMap<String, (String, Vec<String>)>,
+    fallback: &str,
+) -> String {
+    let mut pending = vec![alias];
+    let mut visited = HashSet::new();
+    let mut hash = Sha256::new();
+    while let Some(next) = pending.pop() {
+        if !visited.insert(next) {
+            continue;
+        }
+        let Some((revision, jumps)) = aliases.get(next) else {
+            return fallback.into();
+        };
+        hash.update(revision.as_bytes());
+        for jump in jumps {
+            if jump.eq_ignore_ascii_case("none") {
+                continue;
+            }
+            let target = jump
+                .rsplit('@')
+                .next()
+                .unwrap_or(jump)
+                .split(':')
+                .next()
+                .unwrap_or("");
+            pending.push(target);
+        }
+    }
+    format!("host-{:x}", hash.finalize())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Mutation {
+    expected_revision: String,
+    #[serde(default)]
+    targets: Vec<String>,
+    #[serde(default)]
+    create_override: bool,
+    approved_diff: Option<String>,
+    original_alias: Option<String>,
+    remove: bool,
+    alias: String,
+    address: String,
+    port: u16,
+    user: String,
+    // An index selects an IdentityFile in this block. None appends a new identity.
+    identity_index: Option<usize>,
+    identity: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OverridePreview {
+    path: String,
+    diff: String,
+    digest: String,
+}
+
+pub(super) fn display_path(path: &Path) -> String {
+    let source = path.to_string_lossy();
+    #[cfg(windows)]
+    let source = source.replace('/', r"\");
+    if let Some(unc) = source.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{unc}");
+    }
+    source.strip_prefix(r"\\?\").unwrap_or(&source).into()
+}
+
+fn difference(path: &Path, original: &str, candidate: &str) -> OverridePreview {
+    let before: Vec<_> = original.lines().collect();
+    let after: Vec<_> = candidate.lines().collect();
+    let prefix = before
+        .iter()
+        .zip(&after)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let suffix = before[prefix..]
+        .iter()
+        .rev()
+        .zip(after[prefix..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut lines = vec![format!(
+        "@@ -{},{} +{},{} @@",
+        prefix + 1,
+        before.len() - prefix - suffix,
+        prefix + 1,
+        after.len() - prefix - suffix
+    )];
+    lines.extend(
+        before[prefix..before.len() - suffix]
+            .iter()
+            .map(|line| format!("-{line}")),
+    );
+    lines.extend(
+        after[prefix..after.len() - suffix]
+            .iter()
+            .map(|line| format!("+{line}")),
+    );
+    OverridePreview {
+        path: display_path(path),
+        diff: lines.join("\n"),
+        digest: format!("{:x}", Sha256::digest(candidate.as_bytes())),
+    }
+}
+
+fn safe_name(value: &str) -> bool {
+    !value.is_empty()
+        && !value.starts_with('-')
+        && value.len() <= 253
+        && value
+            .chars()
+            .all(|c| c.is_alphanumeric() || ".-_".contains(c))
+}
+
+fn quote(value: &str) -> String {
+    if value
+        .chars()
+        .all(|c| c.is_alphanumeric() || "/:~.-_%@".contains(c))
+    {
+        return value.into();
+    }
+    format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+// Locate the argument bytes without reserializing a directive or its trailing comment.
+fn field(line: &str) -> Option<(String, Range<usize>)> {
+    let trimmed = line.trim_start_matches([' ', '\t']);
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
+    }
+    let (keyword, args) = split_keyword(trimmed).ok()?;
+    let (keyword, args) = if keyword.is_empty() {
+        split_keyword(args).ok()?
+    } else {
+        (keyword, args)
+    };
+    if args.is_empty() {
+        return None;
+    }
+    let start = line.len() - args.len();
+    let mut quote = None;
+    let mut chars = args.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if quote.is_none() && matches!(c, ' ' | '\t' | '\r' | '\n') {
+            return Some((keyword, start..start + i));
+        }
+        if c == '\\'
+            && chars.peek().is_some_and(|(_, next)| {
+                matches!(next, '\\' | '\'' | '"') || (quote.is_none() && *next == ' ')
+            })
+        {
+            chars.next();
+        } else if quote == Some(c) {
+            quote = None;
+        } else if quote.is_none() && matches!(c, '"' | '\'') {
+            quote = Some(c);
+        }
+    }
+    Some((keyword, start..line.len()))
+}
+
+fn render(original: &str, old: Option<&ConfigHost>, edit: &Mutation) -> Result<String, String> {
+    let bom = if original.starts_with('\u{feff}') {
+        "\u{feff}"
+    } else {
+        ""
+    };
+    let body = &original[bom.len()..];
+    let newline = if body.contains("\r\n") || body.is_empty() && cfg!(windows) {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut lines: Vec<String> = body.split_inclusive('\n').map(str::to_owned).collect();
+    let header = |line: &str| field(line).is_some_and(|(key, _)| key == "host" || key == "match");
+    if let Some(old) = old {
+        let first = old
+            .block
+            .as_ref()
+            .ok_or("该来源需要在配置文件中编辑。")?
+            .line;
+        if first >= lines.len() || field(&lines[first]).is_none_or(|(key, _)| key != "host") {
+            return Err(CHANGED.into());
+        }
+        let end = lines[first + 1..]
+            .iter()
+            .position(|line| header(line))
+            .map_or(lines.len(), |offset| first + 1 + offset);
+        if edit.remove {
+            // Leave free-standing comments and blank lines in place, including section headings.
+            for line in &mut lines[first..end] {
+                if field(line).is_some() {
+                    line.clear();
+                }
+            }
+        } else {
+            if old.alias != edit.alias {
+                let (_, range) = field(&lines[first]).ok_or(CHANGED)?;
+                lines[first].replace_range(range, &quote(&edit.alias));
+            }
+            let indent = lines[first + 1..end]
+                .iter()
+                .find_map(|line| {
+                    field(line)
+                        .map(|_| &line[..line.len() - line.trim_start_matches([' ', '\t']).len()])
+                })
+                .unwrap_or("    ")
+                .to_owned();
+            let mut insert = String::new();
+            let port = edit.port.to_string();
+            for (key, value, changed) in [
+                (
+                    "HostName",
+                    edit.address.as_str(),
+                    old.address != edit.address,
+                ),
+                ("User", edit.user.as_str(), old.user != edit.user),
+                ("Port", port.as_str(), old.port != edit.port),
+            ] {
+                if !changed {
+                    continue;
+                }
+                if let Some((index, range)) = (first + 1..end).find_map(|index| {
+                    field(&lines[index])
+                        .filter(|(name, _)| name.eq_ignore_ascii_case(key))
+                        .map(|(_, range)| (index, range))
+                }) {
+                    lines[index].replace_range(range, &quote(value));
+                } else {
+                    insert.push_str(&format!("{indent}{key} {}{newline}", quote(value)));
+                }
+            }
+            if let Some(value) = &edit.identity {
+                if let Some(index) = edit.identity_index {
+                    let (line, range) = (first + 1..end)
+                        .filter_map(|line| {
+                            field(&lines[line])
+                                .filter(|(key, _)| key == "identityfile")
+                                .map(|(_, range)| (line, range))
+                        })
+                        .nth(index)
+                        .ok_or(CHANGED)?;
+                    if value.is_empty() {
+                        lines[line].clear();
+                    } else {
+                        lines[line].replace_range(range, &quote(value));
+                    }
+                } else if !value.is_empty() {
+                    // Append after existing identities to retain OpenSSH authentication order.
+                    let last = (first + 1..end)
+                        .rev()
+                        .find(|i| field(&lines[*i]).is_some_and(|(key, _)| key == "identityfile"));
+                    let next = last.unwrap_or(first) + 1;
+                    let mut addition = format!("{indent}IdentityFile {}{newline}", quote(value));
+                    if !lines[next - 1].ends_with('\n') {
+                        addition.insert_str(0, newline);
+                    }
+                    lines.insert(next, addition);
+                }
+            }
+            if !insert.is_empty() {
+                if !lines[first].ends_with('\n') {
+                    insert.insert_str(0, newline);
+                }
+                lines.insert(first + 1, insert);
+            }
+        }
+    } else {
+        let at = lines
+            .iter()
+            .position(|line| header(line))
+            .unwrap_or(lines.len());
+        let mut block = String::new();
+        if at > 0 && !lines[at - 1].ends_with('\n') {
+            block.push_str(newline);
+        }
+        let marker = if edit.create_override {
+            " # SuTerm host override"
+        } else {
+            ""
+        };
+        block.push_str(&format!("Host {}{marker}{newline}    HostName {}{newline}    Port {}{newline}    User {}{newline}",
+            quote(&edit.alias), quote(&edit.address), edit.port, quote(&edit.user)));
+        if let Some(key) = edit.identity.as_ref().filter(|v| !v.is_empty()) {
+            block.push_str(&format!("    IdentityFile {}{newline}", quote(key)));
+        }
+        lines.insert(at, block);
+    }
+    Ok(format!("{bom}{}", lines.concat()))
+}
+
+#[cfg(windows)]
+fn replace(file: tempfile::NamedTempFile, path: &Path, exists: bool) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "Kernel32")]
+    extern "system" {
+        fn ReplaceFileW(
+            target: *const u16,
+            source: *const u16,
+            backup: *const u16,
+            flags: u32,
+            exclude: *mut std::ffi::c_void,
+            reserved: *mut std::ffi::c_void,
+        ) -> i32;
+    }
+    if !exists {
+        return file
+            .persist_noclobber(path)
+            .map(|_| ())
+            .map_err(|e| e.error);
+    }
+    let wide = |path: &Path| {
+        path.as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>()
+    };
+    let name = file.into_temp_path();
+    // ReplaceFileW preserves the original file's DACL and attributes.
+    let result = unsafe {
+        ReplaceFileW(
+            wide(path).as_ptr(),
+            wide(&name).as_ptr(),
+            std::ptr::null(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if result == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn replace(file: tempfile::NamedTempFile, path: &Path, exists: bool) -> std::io::Result<()> {
+    if exists {
+        file.persist(path)
+    } else {
+        file.persist_noclobber(path)
+    }
+    .map(|_| ())
+    .map_err(|e| e.error)
+}
+
+#[cfg(test)]
+fn mutate(
+    home: &Path,
+    user: &str,
+    system: Option<&Path>,
+    edit: &Mutation,
+) -> Result<ConfigDiscovery, String> {
+    change(home, user, system, edit, None)
+}
+
+#[cfg(test)]
+fn change(
+    home: &Path,
+    user: &str,
+    system: Option<&Path>,
+    edit: &Mutation,
+    preview_only: Option<&mut Option<OverridePreview>>,
+) -> Result<ConfigDiscovery, String> {
+    change_file(home, user, system, edit, preview_only, None)
+}
+
+fn change_file(
+    home: &Path,
+    user: &str,
+    system: Option<&Path>,
+    edit: &Mutation,
+    preview_only: Option<&mut Option<OverridePreview>>,
+    root: Option<&Path>,
+) -> Result<ConfigDiscovery, String> {
+    let scan = || read_candidate(home, user, system, None, root, &edit.targets);
+    let before = scan();
+    if before.revision != edit.expected_revision {
+        return Err(CHANGED.into());
+    }
+    if !before.writable {
+        return Err(format!("请打开配置文件核对此配置。{}", before.message));
+    }
+    let old = edit
+        .original_alias
+        .as_ref()
+        .map(|alias| {
+            before
+                .hosts
+                .iter()
+                .find(|host| &host.alias == alias)
+                .ok_or(CHANGED)
+        })
+        .transpose()?;
+    if edit.create_override
+        && (edit.remove || !old.is_some_and(|host| host.can_override && host.alias == edit.alias))
+    {
+        return Err("只能为原别名建立单主机覆盖。".into());
+    }
+    if old.is_some_and(|host| host.is_override && host.alias != edit.alias) {
+        return Err("单主机覆盖沿用原规则中的别名。".into());
+    }
+    if old.is_some_and(|host| !host.editable && !edit.create_override)
+        || edit.remove && old.is_none()
+    {
+        return Err("仅可修改唯一的个人 Host 块。".into());
+    }
+    if !edit.remove {
+        if (!old.is_some_and(|host| host.alias == edit.alias) && !safe_name(&edit.alias))
+            || edit.address.is_empty()
+            || edit.address.starts_with('-')
+            || edit
+                .address
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+            || edit.user.trim().is_empty()
+            || edit.user.starts_with('-')
+            || edit.user.chars().any(char::is_control)
+            || edit.port == 0
+            || edit
+                .identity
+                .as_ref()
+                .is_some_and(|s| s.chars().any(char::is_control))
+        {
+            return Err("请检查 SSH 别名、地址、端口、账户和密钥路径。".into());
+        }
+        if before.declarations.iter().any(|(alias, _)| {
+            alias.eq_ignore_ascii_case(&edit.alias) && Some(alias) != edit.original_alias.as_ref()
+        }) {
+            return Err("SSH 别名已经存在，请指定另一个别名。".into());
+        }
+    }
+    let path = old
+        .and_then(|host| host.block.as_ref())
+        .map(|block| block.path.clone())
+        .unwrap_or_else(|| {
+            root.map(Path::to_path_buf)
+                .unwrap_or_else(|| home.join(".ssh/config"))
+        });
+    let exists = path.try_exists().map_err(|e| e.to_string())?;
+    let path = if exists {
+        path.canonicalize().map_err(|e| e.to_string())?
+    } else {
+        path
+    };
+    if system_source(&path, system) {
+        return Err("系统配置只读，请打开来源文件核对。".into());
+    }
+    let read = || -> Result<String, String> {
+        if !exists {
+            return if path.try_exists().map_err(|e| e.to_string())? {
+                Err(CHANGED.into())
+            } else {
+                Ok(String::new())
+            };
+        }
+        let mut text = String::new();
+        File::open(&path)
+            .and_then(|f| {
+                f.take(MAX_CONFIG_BYTES as u64 + 1)
+                    .read_to_string(&mut text)
+            })
+            .map_err(|e| e.to_string())?;
+        if text.len() > MAX_CONFIG_BYTES {
+            return Err(CHANGED.into());
+        }
+        Ok(text)
+    };
+    let original = read()?;
+    let candidate = render(
+        &original,
+        if edit.create_override { None } else { old },
+        edit,
+    )?;
+    if candidate == original {
+        if let Some(output) = preview_only {
+            *output = Some(difference(&path, &original, &candidate));
+        }
+        return Ok(before);
+    }
+    let preview = read_candidate(
+        home,
+        user,
+        system,
+        Some((&path, candidate.as_bytes())),
+        root,
+        &[],
+    );
+    if !preview.writable {
+        return Err(format!("候选配置无法静态验证。{}", preview.message));
+    }
+    if before
+        .hosts
+        .iter()
+        .filter(|host| Some(&host.alias) != edit.original_alias.as_ref())
+        .any(|host| {
+            !preview
+                .hosts
+                .iter()
+                .any(|candidate| candidate.alias == host.alias)
+        })
+    {
+        return Err("候选配置改变了其他主机的声明，请打开来源文件核对。".into());
+    }
+    if !edit.remove {
+        let effective = preview
+            .hosts
+            .iter()
+            .find(|host| host.alias == edit.alias)
+            .ok_or("该块在当前 Include 条件下不生效。")?;
+        if !effective.editable
+            || effective.address != edit.address
+            || effective.port != edit.port
+            || effective.user != edit.user
+        {
+            return Err(
+                "较早的 Host、Include 或 Match 规则决定了有效值。请打开来源配置文件核对。".into(),
+            );
+        }
+    }
+    if let Some(output) = preview_only {
+        *output = Some(difference(&path, &original, &candidate));
+        return Ok(before);
+    }
+    if edit.create_override {
+        let diff = difference(&path, &original, &candidate);
+        if edit.approved_diff.as_deref() != Some(&diff.digest) {
+            return Err("请先预览并确认实际配置差异。".into());
+        }
+    }
+    let parent = path.parent().ok_or("缺少配置目录")?;
+    if !parent.is_dir() {
+        #[allow(unused_mut)]
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder
+            .create(parent)
+            .map_err(|e| format!("无法创建 SSH 目录：{e}"))?;
+    }
+    let mut file = tempfile::Builder::new()
+        .prefix(".suterm-config-")
+        .tempfile_in(parent)
+        .map_err(|e| format!("无法创建临时配置：{e}"))?;
+    if exists {
+        file.as_file()
+            .set_permissions(
+                fs::metadata(&path)
+                    .map_err(|e| e.to_string())?
+                    .permissions(),
+            )
+            .map_err(|e| e.to_string())?;
+    }
+    file.write_all(candidate.as_bytes())
+        .and_then(|_| file.as_file().sync_all())
+        .map_err(|e| format!("临时配置写入失败：{e}"))?;
+    if read()? != original || scan().revision != before.revision {
+        return Err(CHANGED.into());
+    }
+    replace(file, &path, exists).map_err(|e| format!("SSH 配置原子替换失败：{e}"))?;
+    Ok(scan())
+}
+
+pub(crate) fn preview(edit: Mutation) -> Result<OverridePreview, String> {
+    let home = super::super::home_directory().ok_or("无法确定 SSH 用户目录")?;
+    let (user, system) = user_and_system();
+    let mut output = None;
+    change_file(
+        &home,
+        &user,
+        system.as_deref(),
+        &edit,
+        Some(&mut output),
+        selected_file()?.as_deref(),
+    )?;
+    output.ok_or_else(|| "没有配置差异。".into())
+}
+
+pub(crate) fn apply(edit: Mutation) -> Result<ConfigDiscovery, String> {
+    static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = WRITER.lock().map_err(|_| "SSH 配置保存锁不可用")?;
+    let home = super::super::home_directory().ok_or("无法确定 SSH 用户目录")?;
+    // Coordinate desktop instances too. The final disk comparison also checks
+    // ordinary editors which do not participate in this application lock.
+    let selected = selected_file()?;
+    let root = selected.clone().unwrap_or_else(|| home.join(".ssh/config"));
+    let root = root.canonicalize().unwrap_or(root);
+    let mut lock_path = display_path(&root);
+    if cfg!(windows) {
+        lock_path.make_ascii_lowercase();
+    }
+    let lock_name = format!(
+        "suterm-config-{:x}.lock",
+        Sha256::digest(lock_path.as_bytes())
+    );
+    let lock = fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(std::env::temp_dir().join(lock_name))
+        .map_err(|e| format!("无法打开配置保存锁：{e}"))?;
+    lock.try_lock()
+        .map_err(|e| format!("配置正在其他窗口保存，请稍后重试：{e}"))?;
+    let (user, system) = user_and_system();
+    change_file(
+        &home,
+        &user,
+        system.as_deref(),
+        &edit,
+        None,
+        selected.as_deref(),
+    )
+}
+
+#[cfg(test)]
+#[path = "ssh_config_edit_tests.rs"]
+mod tests;

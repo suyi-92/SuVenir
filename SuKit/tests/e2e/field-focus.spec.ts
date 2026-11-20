@@ -36,7 +36,7 @@ test('right clicks and modified pointer operations do not actively blur; Tab and
 });
 test('search clear and Dialog/Select portals keep their focus behavior',async({page})=>{
  const search=page.getByRole('searchbox');await search.focus();await page.getByRole('button',{name:'清除搜索'}).click();await expect(search).toHaveValue('');await expect(search).toBeFocused();
- await page.getByRole('button',{name:'打开字段弹窗'}).click();const input=page.getByRole('textbox',{name:'弹窗字段'});await expect(input).toBeFocused();
+ await page.getByRole('button',{name:'打开字段弹窗'}).click();const input=page.getByRole('textbox',{name:'弹窗字段'});await expect(page.getByRole('dialog')).toBeFocused();
  await page.getByRole('combobox',{name:'弹窗选择'}).click();await page.getByRole('option',{name:'Beta',exact:true}).click();
  await expect(page.getByRole('combobox',{name:'弹窗选择'})).toBeFocused();await input.click();await expect(input).toBeFocused();
  await page.keyboard.press('Escape');await expect(page.getByRole('dialog')).not.toBeVisible();

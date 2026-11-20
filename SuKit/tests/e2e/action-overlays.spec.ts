@@ -7,6 +7,20 @@ async function released(page:Page){
  await expect(page.locator('body')).not.toHaveCSS('pointer-events','none');
  await expect(page.locator('body')).not.toHaveAttribute('data-scroll-locked');
 }
+for(const reducedMotion of ['no-preference','reduce'] as const)test(`action menus share an entrance and release immediately on Escape / ${reducedMotion}`,async({page})=>{
+ await page.emulateMedia({reducedMotion});
+ for(const kind of ['overlays','context']){
+  await page.goto(fixture(`case=${kind}`));
+  const trigger=kind==='overlays'?page.getByRole('button',{name:'契约菜单',exact:true}):page.getByTestId('context-region');
+  await trigger.click({button:kind==='overlays'?'left':'right',position:{x:12,y:12}});
+  await expect(menu(page)).toHaveCSS('animation-name',reducedMotion==='reduce'?'none':'ui-overlay-in');
+  if(reducedMotion==='no-preference')await expect(menu(page)).toHaveCSS('animation-duration','0.18s');
+  await page.keyboard.press('Escape');
+  await expect(menu(page)).toHaveCount(0);await expect(trigger).toBeFocused();
+  await expect(page.locator('body')).not.toHaveCSS('pointer-events','none');
+ }
+});
+
 test('Tooltip hover delay, independent accessible name, ref/events, focus, Escape and one native click',async({page})=>{
  await page.goto(fixture('case=overlays&slow'));
  const trigger=page.getByRole('button',{name:'提示触发器',exact:true});
@@ -38,11 +52,11 @@ test('DropdownMenu keyboard navigation skips disabled, uses semantic actions, in
  await trigger.click();await menu(page).getByRole('menuitem',{name:'执行普通操作'}).click();await expect(page.getByLabel('菜单动作次数')).toHaveText('2');await released(page);
 });
 
-test('menu action opens Dialog without closing autofocus stealing the new field focus',async({page})=>{
+test('menu action opens Dialog without closing autofocus stealing panel focus',async({page})=>{
  await page.goto(fixture('case=overlays'));
  const trigger=page.getByRole('button',{name:'契约菜单',exact:true});await trigger.click();await menu(page).getByRole('menuitem',{name:'打开菜单详情'}).click();
  const dialog=page.getByRole('dialog',{name:'菜单详情',exact:true});await expect(dialog).toBeVisible();
- await expect(dialog.getByRole('textbox',{name:'菜单详情字段'})).toBeFocused();await page.waitForTimeout(250);await expect(dialog.getByRole('textbox',{name:'菜单详情字段'})).toBeFocused();
+ await expect(dialog).toBeFocused();await page.waitForTimeout(250);await expect(dialog).toBeFocused();
  await page.keyboard.press('Tab');expect(await dialog.evaluate(el=>el.contains(document.activeElement))).toBe(true);
  await page.keyboard.press('Escape');await expect(dialog).toHaveCount(0);await expect(trigger).toBeFocused();await released(page);
 });
@@ -50,9 +64,9 @@ test('menu action opens Dialog without closing autofocus stealing the new field 
 test('Dialog contains a menu; Escape dismisses current layer and backdrop never activates background',async({page})=>{
  await page.goto(fixture('case=overlays'));const opener=page.getByRole('button',{name:'打开菜单外层弹窗'});await opener.click();
  const parent=page.getByRole('dialog',{name:'菜单外层弹窗',exact:true}),trigger=parent.getByRole('button',{name:'弹窗菜单'});
- await expect(parent.getByRole('textbox',{name:'外层字段'})).toBeFocused();await page.keyboard.press('Tab');await expect(trigger).toBeFocused();await expect(page.getByRole('tooltip')).toHaveText('菜单补充说明');await page.keyboard.press('Escape');await expect(page.getByRole('tooltip')).toHaveCount(0);await expect(parent).toBeVisible();await expect(trigger).toBeFocused();
+ await expect(parent).toBeFocused();await parent.getByRole('textbox',{name:'外层字段'}).focus();await page.keyboard.press('Tab');await expect(trigger).toBeFocused();await expect(page.getByRole('tooltip')).toHaveText('菜单补充说明');await page.keyboard.press('Escape');await expect(page.getByRole('tooltip')).toHaveCount(0);await expect(parent).toBeVisible();await expect(trigger).toBeFocused();
  await trigger.click();await page.keyboard.press('Escape');await expect(menu(page)).toHaveCount(0);await expect(parent).toBeVisible();await expect(trigger).toBeFocused();
- await trigger.click();await menu(page).getByRole('menuitem',{name:'打开菜单详情'}).click();const child=page.getByRole('dialog',{name:'菜单详情',exact:true});await expect(child.getByRole('textbox')).toBeFocused();
+ await trigger.click();await menu(page).getByRole('menuitem',{name:'打开菜单详情'}).click();const child=page.getByRole('dialog',{name:'菜单详情',exact:true});await expect(child).toBeFocused();
  await page.keyboard.press('Escape');await expect(child).toHaveCount(0);await expect(parent).toBeVisible();await expect(trigger).toBeFocused();
  await trigger.click();await clickCenter(page,page.getByRole('button',{name:'背景操作',includeHidden:true}));await expect(page.getByLabel('背景操作次数')).toHaveText('0');await expect(menu(page)).toHaveCount(0);await expect(parent).toBeVisible();
  await page.keyboard.press('Escape');await expect(parent).toHaveCount(0);await expect(opener).toBeFocused();await released(page);

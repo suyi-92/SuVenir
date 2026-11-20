@@ -9,12 +9,20 @@ import "./app.css";
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing root element");
 
+// Object menus handle the event at their trigger. Blank chrome has no browser commands.
+document.addEventListener("contextmenu", event => {
+  const target = event.target;
+  if (!(target instanceof Element) || !target.closest('input, textarea, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]')) {
+    event.preventDefault();
+  }
+});
+
 function StartupFailure({ error }: { error: unknown }) {
   const message = error instanceof Error ? error.message : String(error);
   return (
     <main className="startup-failure" role="alert">
       <h1>SuTerm 界面加载失败</h1>
-      <p>{isSftpWindow ? "可以重新加载文件视图，后台连接和传输继续运行。" : "可以重新加载窗口。重新加载会结束当前窗口的 SSH 会话。"}</p>
+      <p>{isChildWindow ? "可以重新加载当前视图，后台作业仍由主窗口管理。" : "可以重新加载窗口。重新加载会结束当前窗口的 SSH 会话。"}</p>
       <pre>{message}</pre>
       <Button onClick={() => window.location.reload()}>重新加载窗口</Button>
     </main>
@@ -44,12 +52,13 @@ try {
 }
 
 const appRoot = createRoot(root);
-const isSftpWindow = isTauri() && getCurrentWindow().label === "sftp";
-void (isSftpWindow ? import("./NativeSftpWindow").then(module => module.NativeSftpWindow) : import("./App").then(module => module.App))
+const isChildWindow = isTauri() && getCurrentWindow().label !== "main";
+const isLegacySftpWindow = isTauri() && getCurrentWindow().label === "sftp";
+void (isLegacySftpWindow ? import("./NativeSftpWindow").then(module => module.NativeSftpWindow) : isChildWindow ? import("./native-window-client").then(module => module.NativeWindowClient) : import("./App").then(module => module.App))
   .then((Entry) => {
     appRoot.render(
         <StartupBoundary>
-          {isSftpWindow ? <Entry /> : <React.StrictMode><Entry /></React.StrictMode>}
+          {isChildWindow ? <Entry /> : <React.StrictMode><Entry /></React.StrictMode>}
         </StartupBoundary>
     );
   })

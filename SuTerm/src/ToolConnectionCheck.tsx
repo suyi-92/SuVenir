@@ -1,13 +1,14 @@
+import { NativeAuthentication } from "./native-view-protocol";
+import { NativeDialog as Dialog, useNativeWindows } from "./native-windows";
 import { useEffect,useRef,useState, useSyncExternalStore, type FormEvent } from "react";
 import {
   Badge,
   Button,
-  Dialog,
   Notice,
   SelectField,
   TextField,
 } from "@mono-ui/core";
-import type { Host } from "./hosts";
+import { hostPickerOptions, type Host } from "./hosts";
 import { isDesktop } from "./ssh";
 import {
   ToolJobManager,
@@ -31,12 +32,14 @@ export function ToolConnectionCheck({
   onOpenChange,
   hosts,
   manager,
+  onPreview,
   request,blocked=false,onPresented=()=>{},
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   hosts: readonly Host[];
   manager: ToolJobManager;
+  onPreview: (host: Host) => void;
   request?:ToolRequest;blocked?:boolean;onPresented?:(request:ToolRequest,error?:string)=>void;
 }) {
   const allJobs = useSyncExternalStore(manager.subscribe, manager.getSnapshot);
@@ -47,10 +50,9 @@ export function ToolConnectionCheck({
   const [locatedJob,setLocatedJob]=useState(''),jobSections=useRef(new Map<string,HTMLElement>());
   const dialogRef=useToolPresentation(open,request,blocked,value=>{
     if(!value.hostId&&!value.jobId)return;
-    if(value.jobId&&!jobs.some(job=>job.id===value.jobId))return '此检查记录已释放，请查看当前记录。';
     if(value.hostId){if(!hosts.some(host=>host.id===value.hostId)&&!value.jobId)return '此主机已失效，请重新选择主机。';setHostId(value.hostId);}
     setLocatedJob(value.jobId??'');
-  },onPresented,value=>value.jobId&&!manager.getSnapshot().some(job=>job.id===value.jobId&&job.owner==='check')?'此检查记录已释放，请查看当前记录。':value.hostId&&!value.jobId&&!hosts.some(host=>host.id===value.hostId)?'此主机已失效，请重新选择主机。':undefined);
+  },onPresented,value=>value.jobId&&!manager.getSnapshot().some(job=>job.id===value.jobId&&job.owner==='check'&&job.host.id===value.hostId)?'此检查记录已释放，请查看当前记录。':value.hostId&&!value.jobId&&!hosts.some(host=>host.id===value.hostId)?'此主机已失效，请重新选择主机。':undefined);
   useEffect(()=>{if(open&&locatedJob&&request?.jobId===locatedJob)jobSections.current.get(locatedJob)?.scrollIntoView({block:'nearest'});},[open,locatedJob,request?.serial]);
 
   function start() {
@@ -74,13 +76,13 @@ export function ToolConnectionCheck({
 
   return (
     <>
-      <Dialog
+      <Dialog nativeKind="check"
         ref={dialogRef}
         open={open}
         modal={false}
         onOpenChange={changeOpen}
-        title="工具连接检查"
-        description="工具建立独立 SSH 连接，必要时单独认证。关闭此面板会取消检查。"
+        title="主机诊断"
+        description="工具通过共享 SSH 连接的独立通道执行检查，必要时显示统一认证窗口。关闭此面板会取消检查。"
         footer={
           <Button variant="secondary" onClick={() => changeOpen(false)}>
             关闭工具检查
@@ -91,15 +93,16 @@ export function ToolConnectionCheck({
           <SelectField
             label="检查主机"
             value={hostId}
-            onValueChange={setHostId}
+            onValueChange={id => { setHostId(id); setLocatedJob(""); }}
             options={[
               { value: "", label: "选择已有主机", disabled: true },
-              ...hosts.map((host) => ({ value: host.id, label: host.name })),
+              ...hostPickerOptions(hosts, jobs.map(job => job.host)),
             ]}
           />
-          <Button onClick={start} disabled={!selected || !isDesktop()}>
+          <Button key={JSON.stringify(selected)} onClick={start} disabled={!selected || !isDesktop()}>
             开始检查
           </Button>
+          <Button variant="secondary" disabled={!selected} onClick={() => selected && onPreview(selected)}>SSH 有效配置</Button>
         </div>
         <p className="ssh-hint">
           执行 <code>{toolCheckCommand}</code>，总超时 60 秒，包含认证等待。
@@ -111,12 +114,12 @@ export function ToolConnectionCheck({
         )}
         {error && <Notice tone="danger">{error}</Notice>}
         <div className="tool-check-jobs" aria-label="工具检查作业">
-          {jobs.map((job) => (
+          {jobs.filter(job => job.host.id === hostId).map((job) => (
             <section
               key={job.id}
               ref={node=>{if(node)jobSections.current.set(job.id,node);else jobSections.current.delete(job.id);}}
               className="tool-check-job"
-              aria-label={`${job.host.name} 工具检查`}
+              aria-label={`${job.host.name} 工具检查`} data-native-located={locatedJob === job.id || undefined} data-native-location-token={locatedJob === job.id ? request?.serial : undefined}
             >
               <div className="tool-check-heading">
                 {locatedJob===job.id&&<span role="status">已定位此检查作业</span>}
@@ -134,6 +137,7 @@ export function ToolConnectionCheck({
                   </Button>
                 )}
               </div>
+              <p className="ssh-hint">{job.host.user}@{job.host.address}:{job.host.port}</p>
               {job.truncated && (
                 <p className="ssh-hint" role="status">
                   较早输出已截断，保留最近最多 64 KiB 的原始输出。
@@ -181,6 +185,7 @@ export function ToolAuthentication({
   prompt: { id: string; text: string };
   manager: Pick<ToolJobManager, "respond" | "cancel">;
 }) {
+  const native = useNativeWindows();
   const [response, setResponse] = useState("");
   const [visible, setVisible] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -205,8 +210,21 @@ export function ToolAuthentication({
       setSubmitting(false);
     }
   }
+  if (native.desktop) return <Dialog nativeKind="auth" nativeSource={`${job.id}:${prompt.id}`} nativeAuthOwner={job.owner}
+    open dismissOnOutsidePointer={false} onOpenChange={open => { if (!open) manager.cancel(job.id); }}
+    title="工具 SSH 认证" description={`${job.label ? `${job.label} · ` : ""}${job.host.name} · ${job.host.user}@${job.host.address}`}>
+    <NativeAuthentication promptId={prompt.id} promptText={prompt.text} submitting={submitting} error={error}
+      onCancel={() => manager.cancel(job.id)} onRespond={async secret => {
+        if (submitting) throw new Error("认证响应正在提交。");
+        if (new TextEncoder().encode(secret).length > 1023 || /[\0\r\n]/u.test(secret)) throw new Error("响应最多 1023 个 UTF-8 字节，不能包含换行或空字符。");
+        setSubmitting(true); setError("");
+        try { await manager.respond(job.id, prompt.id, secret); }
+        catch (cause) { setError(String(cause)); throw cause; }
+        finally { setSubmitting(false); }
+      }} />
+  </Dialog>;
   return (
-    <Dialog
+    <Dialog nativeKind="auth"
       open
       dismissOnOutsidePointer={false}
       onOpenChange={(open) => {

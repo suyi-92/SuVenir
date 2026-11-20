@@ -25,12 +25,12 @@ async function seed(page: Page) {
     [host, other],
   );
   await page.reload();
-  await chooseApplicationAction(page, "工具连接检查");
+  await chooseApplicationAction(page, "主机诊断");
 }
 
 async function start(page: Page, name = host.name) {
   const dialog = page.getByRole("dialog", {
-    name: "工具连接检查",
+    name: "主机诊断",
     exact: true,
   });
   await dialog.getByRole("combobox", { name: "检查主机", exact: true }).click();
@@ -88,7 +88,7 @@ test("zero exit without the marker and exit 255 preserve their evidence", async 
     message: "远程命令已结束",
   });
   await expect(
-    page.getByText("客户端退出码 0 · 未收到检查标记", { exact: true }),
+    page.getByRole("dialog", { name: "主机诊断" }).getByText("客户端退出码 0 · 未收到检查标记", { exact: true }),
   ).toBeVisible();
   id = await start(page, other.name);
   await emitSsh(page, id, {
@@ -98,7 +98,7 @@ test("zero exit without the marker and exit 255 preserve their evidence", async 
     message: "远程命令已结束",
   });
   await expect(
-    page.getByText(/客户端退出码 255 · 失败原因待确定/u),
+    page.getByRole("dialog", { name: "主机诊断" }).getByText(/客户端退出码 255 · 失败原因待确定/u),
   ).toBeVisible();
 });
 
@@ -124,7 +124,7 @@ test("queued prompts keep their job identity and reset response and visibility",
   });
   await expect(authentication).toContainText(host.name);
   const response = authentication.getByLabel("认证响应", { exact: true });
-  await expect(response).toBeFocused();
+  await expect(authentication).toBeFocused();
   await response.fill("密码-😀");
   await authentication
     .getByRole("button", { name: "显示输入", exact: true })
@@ -216,13 +216,12 @@ test("closing a terminal preserves a running tool and pagehide cancels it", asyn
   page,
 }) => {
   await seed(page);
-  // Close the idle tool, open a terminal, then start an independent tool job.
   await page.getByRole("button", { name: "关闭工具检查", exact: true }).click();
-  // Start another tool after opening a terminal, then close that terminal through its normal action.
+  await expect(page.getByRole("complementary",{name:"连接面板"})).toBeVisible();
   await page
     .getByRole("button", { name: `打开 ${host.name} 终端`, exact: true })
     .click();
-  await chooseApplicationAction(page, "工具连接检查");
+  await chooseApplicationAction(page, "主机诊断");
   const active = await start(page);
   await page.locator(".session-tab-close button").click();
   await expect(page.locator(".session-pane")).toHaveCount(0);

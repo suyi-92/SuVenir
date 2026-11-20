@@ -12,6 +12,7 @@ export const paneDropPositions: readonly { side: PaneDropSide; label: string }[]
 ];
 
 interface PaneDragHandleProps {
+  actions?: MenuItem[];
   session: PaneSession;
   sessions: readonly PaneSession[];
   dragging: boolean;
@@ -22,10 +23,11 @@ interface PaneDragHandleProps {
   onMove: (targetId: string, side: PaneDropSide) => void;
 }
 
-export function PaneDragHandle({ session, sessions, dragging, detachError, moveError, onStart, onDetach, onMove }: PaneDragHandleProps) {
+export function PaneDragHandle({ session, sessions, actions = [], dragging, detachError, moveError, onStart, onDetach, onMove }: PaneDragHandleProps) {
   const [open, setOpen] = useState(false);
   const pendingPlacement = useRef<"detach" | { targetId: string; side: PaneDropSide } | null>(null);
   const items: MenuItem[] = open ? [
+    ...actions,
     { id: "detach", label: "移至独立标签", disabled: Boolean(detachError), onSelect: () => { pendingPlacement.current = "detach"; } },
     ...sessions.filter(item => item.id !== session.id).flatMap(target => paneDropPositions.map(({ side, label }) => ({
       id: `${target.id}-${side}`,

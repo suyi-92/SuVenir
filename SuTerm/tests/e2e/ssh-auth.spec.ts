@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { activeBackendId, installSshMock, sshCalls, chooseApplicationAction, chooseTerminalAction } from "./ssh-fixture";
+import { chooseHostRowAction, activeBackendId, installSshMock, sshCalls, chooseApplicationAction, chooseTerminalAction } from "./ssh-fixture";
 
 const host = {
   id: "auth-host", name: "auth-host", address: "192.0.2.61", port: 22,
@@ -17,7 +17,7 @@ async function seed(page: Page, auth = "default", keyPath?: string) {
 
 test("first use has no sample hosts or automatically opened sessions", async ({ page }) => {
   await page.goto("/");
-  await expect(page.locator(".host-card")).toHaveCount(0);
+  await expect(page.locator(".host-row")).toHaveCount(0);
   await expect(page.locator(".session-tab")).toHaveCount(0);
   expect(await page.evaluate(() => localStorage.getItem("suterm.hosts.v1"))).toBeNull();
   await expect(page.getByRole("button", { name: "新建连接", exact: true })).toBeVisible();
@@ -38,16 +38,18 @@ test("desktop scans .ssh by default and saves a detected common identity across 
   await page.goto("/");
   await expect.poll(async () => (await sshCalls(page, "ssh_environment")).length).toBeGreaterThan(0);
   await chooseApplicationAction(page, "SSH 设置");
-  let settings = page.getByRole("dialog", { name: "SSH 设置", exact: true });
+  let settings = page.getByRole("dialog", { name: "应用设置", exact: true });
   await expect(settings).toContainText("C:\\fixture-user\\.ssh");
   await settings.getByRole("combobox", { name: "检测到的私钥", exact: true }).click();
   await page.getByRole("option", { name: "id_ed25519", exact: true }).click();
   await expect(settings.getByLabel("通用私钥路径", { exact: true })).toHaveValue(commonKey);
   await settings.getByRole("button", { name: "保存设置", exact: true }).click();
+  await expect(settings.getByText("SSH 设置已保存", { exact: true })).toBeVisible();
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
   await expect(settings).not.toBeVisible();
   await page.reload();
   await chooseApplicationAction(page, "SSH 设置");
-  settings = page.getByRole("dialog", { name: "SSH 设置", exact: true });
+  settings = page.getByRole("dialog", { name: "应用设置", exact: true });
   await expect(settings.getByLabel("通用私钥路径", { exact: true })).toHaveValue(commonKey);
   expect(await page.evaluate(() => localStorage.getItem("suterm.ssh.common-key.v1"))).toBe(commonKey);
 });
@@ -58,9 +60,11 @@ test("common authentication requires a saved identity and passes it to SSH", asy
   await expect(page.getByText("此主机使用通用密钥，请先在 SSH 设置中保存通用私钥路径。", { exact: true })).toBeVisible();
   expect(await sshCalls(page, "ssh_connect")).toEqual([]);
   await chooseApplicationAction(page, "SSH 设置");
-  const settings = page.getByRole("dialog", { name: "SSH 设置", exact: true });
+  const settings = page.getByRole("dialog", { name: "应用设置", exact: true });
   await settings.getByLabel("通用私钥路径", { exact: true }).fill(commonKey);
   await settings.getByRole("button", { name: "保存设置", exact: true }).click();
+  await expect(settings.getByText("SSH 设置已保存", { exact: true })).toBeVisible();
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
   await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
   await activeBackendId(page);
   expect((await sshCalls(page, "ssh_connect")).at(-1)!.args).toMatchObject({ host: { auth: "common" }, commonKeyPath: commonKey });
@@ -68,12 +72,11 @@ test("common authentication requires a saved identity and passes it to SSH", asy
 
 test("dedicated authentication persists the selected private-key path and uses it for this host", async ({ page }) => {
   await seed(page);
-  await page.getByRole("button", { name: `编辑 ${host.name}`, exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "编辑连接", exact: true });
+  await chooseHostRowAction(page, host.name, "编辑主机");
+  const dialog = page.getByRole("dialog", { name: "编辑主机", exact: true });
   await dialog.getByRole("combobox", { name: "认证方式", exact: true }).click();
   await page.getByRole("option", { name: "专用密钥", exact: true }).click();
-  await dialog.getByRole("combobox", { name: "检测到的私钥", exact: true }).click();
-  await page.getByRole("option", { name: "server-specific", exact: true }).click();
+  await dialog.getByRole("button", {name:"选择私钥文件",exact:true}).click();
   await expect(dialog.getByLabel("专用私钥路径", { exact: true })).toHaveValue(dedicatedKey);
   await dialog.getByRole("button", { name: "保存连接", exact: true }).click();
   await expect(dialog).not.toBeVisible();
@@ -84,6 +87,32 @@ test("dedicated authentication persists the selected private-key path and uses i
   expect((await sshCalls(page, "ssh_connect")).at(-1)!.args.host).toMatchObject({ auth: "dedicated", keyPath: dedicatedKey });
 });
 
+test("saved hosts can clear their local proxy preference before reconnecting", async ({ page }) => {
+  await seed(page);
+  await chooseHostRowAction(page, host.name, "编辑主机");
+  const editor = page.getByRole("dialog", { name: "编辑主机", exact: true });
+  const proxy = editor.getByRole("switch", { name: "使用本地代理", exact: true });
+  const save = editor.getByRole("button", { name: "保存连接", exact: true });
+  await expect(proxy).not.toBeChecked();
+  await proxy.check();
+  await save.click();
+  await expect(editor).toBeHidden();
+  await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
+  await expect.poll(async () => (await sshCalls(page, "ssh_connect"))[0]?.args.host.useLocalProxy).toBe(true);
+
+  await chooseHostRowAction(page, host.name, "编辑主机");
+  await expect(proxy).toBeChecked();
+  await proxy.uncheck();
+  await save.click();
+  await expect(editor).toBeHidden();
+  await chooseTerminalAction(page, "连接信息");
+  const details = page.getByRole("dialog", { name: "连接信息", exact: true });
+  await details.getByRole("button", { name: "断开连接", exact: true }).click();
+  await details.getByRole("button", { name: "重新连接", exact: true }).click();
+  await expect.poll(async () => (await sshCalls(page, "ssh_connect"))[1]?.args.host.useLocalProxy).toBe(false);
+  expect(await sshCalls(page, "ssh_config_write")).toHaveLength(0);
+});
+
 test("changing the common identity leaves the running connection intact and applies on reconnect", async ({ page }) => {
   await seed(page, "common");
   await page.evaluate(commonKey => localStorage.setItem("suterm.ssh.common-key.v1", commonKey), commonKey);
@@ -91,9 +120,11 @@ test("changing the common identity leaves the running connection intact and appl
   const originalId = await activeBackendId(page);
   await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
   await chooseApplicationAction(page, "SSH 设置");
-  const settings = page.getByRole("dialog", { name: "SSH 设置", exact: true });
+  const settings = page.getByRole("dialog", { name: "应用设置", exact: true });
   await settings.getByLabel("通用私钥路径", { exact: true }).fill(dedicatedKey);
   await settings.getByRole("button", { name: "保存设置", exact: true }).click();
+  await expect(settings.getByText("SSH 设置已保存", { exact: true })).toBeVisible();
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
   expect(await activeBackendId(page)).toBe(originalId);
   await chooseTerminalAction(page, "连接信息");
   const details = page.getByRole("dialog", { name: "连接信息", exact: true });

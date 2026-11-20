@@ -305,6 +305,11 @@ def run_group(name, cases, config):
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
     )
+    captured_log = []
+    log_reader = threading.Thread(
+        target=lambda: captured_log.append(process.stdout.read()), daemon=True
+    )
+    log_reader.start()
     tracked = {}
     deadline = time.monotonic() + 180
     while process.poll() is None and time.monotonic() < deadline:
@@ -322,7 +327,9 @@ def run_group(name, cases, config):
     if process.poll() is None:
         process.kill()
         raise AssertionError("Native fixture timed out")
-    log = process.communicate()[0].decode("utf-8", errors="replace")
+    log_reader.join(timeout=5)
+    assert not log_reader.is_alive(), "Native fixture log reader did not finish"
+    log = b"".join(captured_log).decode("utf-8", errors="replace")
     (RUN / (name + "-cargo.log")).write_text(log, encoding="utf-8")
     assert process.returncode == 0, log
     events = [
@@ -531,6 +538,12 @@ def main():
                 "common",
             ]:
                 assert own(name)[-1]["exitCode"] == 0, own(name)
+            external_snapshot = next(
+                event["effectiveConfig"]
+                for event in own("external-proxy")
+                if event["type"] == "transport"
+            )
+            assert external_snapshot.get("suterm-proxy-source-scope")
             assert (
                 len(
                     [
@@ -664,7 +677,10 @@ def main():
                 [case("changed-host", knownHosts=str(wrong_known), answers=[])],
                 config,
             )
-            assert changed[-1]["event"]["exitCode"] == 255
+            assert changed[-1]["event"]["reason"] == "failed"
+            assert changed[-1]["event"]["exitCode"] is None
+            assert "Host key verification failed" in changed[-1]["event"]["message"]
+            assert not any(item["event"]["type"] == "transport" for item in changed)
             assert not any(item["event"]["type"] == "prompt" for item in changed)
         assert not any(event["event"] == "pty" for event in records)
         (RUN / "server-events.json").write_text(

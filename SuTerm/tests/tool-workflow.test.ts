@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
 import type { SftpBatch, SftpConnection } from "../src/sftp-files.ts";
-import type { LinuxMonitorSnapshot } from "../src/linux-monitor-runtime.ts";
 
 // The application uses Bundler resolution. Resolve its extensionless relative
 // source imports when exercising the actual summary module in Node.
@@ -17,7 +16,7 @@ export async function load(url, context, nextLoad) {
     source: ts.transpileModule(await readFile(new URL(url), "utf8"), { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText };
   return nextLoad(url, context);
 }`)}`);
-const { toolRecords } = await import("../src/tool-workflow.ts");
+const { fileTransferSummary } = await import("../src/tool-workflow.ts");
 const host = { id: "files", name: "Files", address: "192.0.2.1", port: 22, user: "user", group: "", note: "" };
 const connection = (overrides: Partial<SftpConnection> = {}): SftpConnection => ({
   jobId: "job", host, job: { id: "job", owner: "sftp", host, status: "running", prompts: [], output: [], error: null, result: null } as unknown as SftpConnection["job"],
@@ -25,11 +24,21 @@ const connection = (overrides: Partial<SftpConnection> = {}): SftpConnection => 
   tasks: [], previousTasks: [], pauseState: "running", notices: [], pollingError: "", batch: null, previousBatch: null, previousBatchJobId: null, batchPollingError: "", batchStarting: false,
   batchCursor: null, batchPage: null, batchPageLoading: false, batchPageError: "", batchPageHistory: [], ...overrides,
 });
-const summary = (value: SftpConnection) => toolRecords([], [value], [], { host: null } as LinuxMonitorSnapshot)[0];
+const summary = (value: SftpConnection) => {
+  const record = fileTransferSummary(value);
+  assert.ok(record);
+  return { attention: record.attention, summary: record.details.join(" · ") };
+};
+
+test("idle file connections do not show transfer summaries", () => {
+  assert.equal(fileTransferSummary(connection()), null);
+  for (const state of [connection({ batchStarting: true }), connection({ pauseState: "paused" }), connection({ pollingError: "读取失败" })]) {
+    assert.ok(fileTransferSummary(state));
+  }
+});
 
 test("background overview counts verification as active work and describes content checking", () => {
   const value = summary(connection({ tasks: [{ id: "task", name: "source.bin", path: "/source.bin", direction: "upload", state: "verifying", bytes: 0, total: 2048, speed: 0, message: "", residual: null, phaseProgress: null }] }));
-  assert.equal(value.active, true);
   assert.match(value.summary, /执行中 1/u);
   assert.match(value.summary, /source\.bin：正在校验内容/u);
 });
@@ -37,12 +46,9 @@ test("background overview counts verification as active work and describes conte
 test("background overview retains the connection quota and distinguishes pausing from durable pause", () => {
   for (const [pauseState, text] of [["pausing", "普通文件队列正在暂停"], ["paused", "普通文件队列已暂停"]] as const) {
     const value = summary(connection({ pauseState, tasks: [{ id: "task", name: "paused.bin", path: "/paused.bin", direction: "upload", state: "paused", bytes: 1024, total: 2048, speed: 0, message: "", residual: null, phaseProgress: null }] }));
-    assert.equal(value.active, true);
     assert.match(value.summary, new RegExp(text, "u"));
     assert.match(value.summary, /执行中 0/u);
-    assert.equal(value.status, "已连接");
   }
-  assert.doesNotMatch(summary(connection()).summary, /正在暂停|已暂停/u);
 });
 
 const batch = (overrides: Partial<SftpBatch> = {}): SftpBatch => ({
@@ -54,14 +60,12 @@ test("background directory summaries use baseline and preflight phases while ret
   for (const [state, phase, text] of [["scanning", "baseline", "正在建立完整基线"], ["queued", "preflight", "正在整批校验"],
     ["baselining", "", "正在建立完整基线"], ["preflighting", "", "正在整批校验"]] as const) {
     const value = summary(connection({ batch: batch({ state, phase }) }));
-    assert.equal(value.active, true);
     assert.match(value.summary, new RegExp(`目录批次${text}`, "u"));
     assert.doesNotMatch(value.summary, /undefined|目录批次排队/u);
   }
 });
 test("background directory summaries distinguish retained safe pause, pausing and interrupted recovery", () => {
   const paused = summary(connection({ batch: batch({ state: "paused", pauseState: "paused", phase: "preflight" }) }));
-  assert.equal(paused.active, true);
   assert.match(paused.summary, /已安全暂停（仍占批次槽） · 阶段：整批校验/u);
   const pausing = summary(connection({ batch: batch({ pauseState: "pausing", phase: "baseline" }) }));
   assert.match(pausing.summary, /目录批次正在暂停 · 阶段：建立完整基线/u);
@@ -69,7 +73,6 @@ test("background directory summaries distinguish retained safe pause, pausing an
   const stopped = connection({ batch: batch({ state: "interrupted", phase: "preflight" }) });
   stopped.job = { ...stopped.job!, status: "finished" };
   const interrupted = summary(stopped);
-  assert.equal(interrupted.active, false);
   assert.equal(interrupted.attention, true);
   assert.match(interrupted.summary, /目录批次已中断/u);
   assert.doesNotMatch(interrupted.summary, /正在整批校验/u);

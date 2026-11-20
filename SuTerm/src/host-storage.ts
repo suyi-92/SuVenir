@@ -69,9 +69,16 @@ export function parseHostStorage(raw: string | null): HostStorageSnapshot {
 const hostFields: (keyof Host)[] = ["id", "name", "address", "port", "user", "group", "note"];
 
 function sameHost(left: Host, right: Host): boolean {
+  const leftTags = left.tags ?? [];
+  const rightTags = right.tags ?? [];
   return hostFields.every(field => left[field] === right[field])
+    && leftTags.length === rightTags.length && leftTags.every((tag, index) => tag === rightTags[index])
     && (left.auth ?? "default") === (right.auth ?? "default")
     && (left.keyPath ?? "") === (right.keyPath ?? "")
+    && Boolean(left.useLocalProxy) === Boolean(right.useLocalProxy)
+    && Boolean(left.removed) === Boolean(right.removed)
+    && Boolean(left.configLinked) === Boolean(right.configLinked)
+    && left.configTarget === right.configTarget && left.useConfigPort === right.useConfigPort && left.useConfigUser === right.useConfigUser
     && (left.sshAlias ?? "") === (right.sshAlias ?? "");
 }
 
@@ -113,6 +120,46 @@ export async function commitHost(
   };
 
   return withHostStorageLock(commit, access);
+}
+
+export async function appendHostBackup(
+  additions: readonly Host[],
+  sourceRaw: string | null,
+  access: HostStorageAccess = {},
+): Promise<HostCommitResult> {
+  return withHostStorageLock(() => {
+    const snapshot = readHostStorage(access);
+    if (snapshot.status === "invalid" || snapshot.status === "unavailable") {
+      return { ok: false, reason: snapshot.status, snapshot, message: snapshot.message };
+    }
+    if (snapshot.raw !== sourceRaw) {
+      return { ok: false, reason: "conflict", snapshot, message: "本机主机资料已改变，请重新核对导入预览。" };
+    }
+    if (!additions.length) return { ok: true, snapshot };
+    const hosts = [...snapshot.hosts, ...additions];
+    if (!additions.every(host => isHost(host) && !host.removed) || new Set(hosts.map(host => host.id)).size !== hosts.length) {
+      return { ok: false, reason: "invalid", snapshot, message: "导入资料无效或主机 ID 重复。" };
+    }
+    const raw = JSON.stringify(hosts);
+    try { storageFor(access).setItem(hostStorageKey, raw); }
+    catch { return { ok: false, reason: "write", snapshot, message: "主机备份写入失败。请检查本地存储空间或权限后重试。" }; }
+    return { ok: true, snapshot: { status: "ready", hosts, raw, message: "" } };
+  }, access);
+}
+
+export async function removeHost(base: Host, access: HostStorageAccess = {}): Promise<HostCommitResult> {
+  return withHostStorageLock(() => {
+    const snapshot = readHostStorage(access);
+    if (snapshot.status === "invalid" || snapshot.status === "unavailable") return {ok:false,reason:snapshot.status,snapshot,message:snapshot.message};
+    const current = snapshot.hosts.find(host => host.id === base.id);
+    if (!current) return {ok:true,snapshot};
+    if (!sameHost(current, base)) return {ok:false, reason:"conflict", snapshot, message:"此本机记录已更改，请核对后再移除。"};
+    const hosts = snapshot.hosts.filter(host => host.id !== base.id);
+    const raw = JSON.stringify(hosts);
+    try { storageFor(access).setItem(hostStorageKey, raw); }
+    catch { return {ok:false,reason:"write",snapshot,message:"本机记录移除失败，请重试。"}; }
+    return {ok:true,snapshot:{status:"ready",hosts,raw,message:""}};
+  },access);
 }
 
 export async function repairHostStorage(

@@ -33,7 +33,10 @@ function Fields(){
 }
 function FormContract(){
  const initial=params.get('value')??'',hasEmpty=params.has('empty'),external=params.has('external'),[value,setValue]=useState(initial),[submitted,setSubmitted]=useState(''),[open,setOpen]=useState(false),[locked,setLocked]=useState(false),[requests,setRequests]=useState<string[]>([]),[mounted,setMounted]=useState(true);
- const field=mounted&&<SelectField label="表单选择" name={params.has('unnamed')?undefined:'choice'} value={value} onValueChange={next=>{setRequests(previous=>[...previous,next]);if(!locked)setValue(next);}} options={hasEmpty?[{value:'',label:'全部选项'},...options]:options} required={params.has('required')} disabled={params.has('disabled')} form={external?'contract-form':undefined} autoFocus={params.has('auto')}/>;
+ const choices=hasEmpty?[{value:'',label:'全部选项'},...options]:options;
+ const field=mounted&&<SelectField label="表单选择" name={params.has('unnamed')?undefined:'choice'} value={value} onValueChange={next=>{setRequests(previous=>[...previous,next]);if(!locked)setValue(next);}}
+  options={params.has('long-list')?[...choices,...Array.from({length:32},(_,index)=>({value:`host-${index+1}`,label:`主机 ${index+1}`}))]:choices}
+  required={params.has('required')} disabled={params.has('disabled')} form={external?'contract-form':undefined} autoFocus={params.has('auto')} scrollButtons={params.has('hide-scroll-buttons')?false:undefined}/>;
  const submit=(event:React.FormEvent<HTMLFormElement>)=>{event.preventDefault();setSubmitted(JSON.stringify([...new FormData(event.currentTarget)]));};
  return <Stack gap={5}>
   <form id="contract-form" onSubmit={submit} onReset={event=>{

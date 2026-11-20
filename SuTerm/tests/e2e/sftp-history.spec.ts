@@ -1,3 +1,5 @@
+import { fileMore, fileTree, fileRow, fileActionAvailable, fileOptionDialog } from "./sftp-explorer-fixture";
+
 import { expect, test, type Page } from "@playwright/test";
 import { chooseApplicationAction, emitSsh, installSshMock, sshCalls } from "./ssh-fixture";
 import type { SftpHistoryRecord } from "../../src/sftp-history";
@@ -43,13 +45,13 @@ async function seed(page: Page, records: SftpHistoryRecord[] = [original], issue
     };
   }, { records, issues, configuredHosts });
   await page.goto("/");
-  await chooseApplicationAction(page, "SFTP 文件管理");
+  await chooseApplicationAction(page, "文件");
 }
 
-const files = (page: Page) => page.getByRole("dialog", { name: "SFTP 文件管理", exact: true });
+const files = (page: Page) => page.getByRole("complementary", { name: "文件", exact: true });
 const history = (page: Page) => files(page).getByRole("region", { name: "持久历史当前页", exact: true });
 async function openHistory(page: Page) {
-  await files(page).getByRole("button", { name: "持久历史", exact: true }).click();
+  await fileMore(page, "操作历史");
   await expect(history(page)).toHaveAttribute("aria-busy", "false");
 }
 async function expectNoRemoteActions(page: Page) {
@@ -61,7 +63,7 @@ const originalHost = { ...saved, name: original.target.label, address: original.
 async function connectOriginal(page: Page) {
   await files(page).getByRole("combobox", { name: "文件主机", exact: true }).click();
   await page.getByRole("option", { name: originalHost.name, exact: true }).click();
-  await files(page).getByRole("button", { name: "连接文件服务", exact: true }).click();
+  await files(page).getByRole("button", { name: "连接", exact: true }).click();
   const jobId = (await sshCalls(page, "tool_start")).at(-1)!.args.request.jobId as string;
   await emitSsh(page, jobId, { type: "sftp", sequence: 1, event: { type: "ready", path: "/home/original", hardlink: true, posixRename: true } });
   await expect.poll(async () => (await sshCalls(page, "sftp_action")).filter(call => call.args.action.type === "list").length).toBe(1);
@@ -102,10 +104,10 @@ test("explicit historical location uses only the matching manually connected tar
   expect(await sshCalls(page, "tool_start")).toHaveLength(1);
   await emitSsh(page, jobId, { type: "sftp", sequence: 3, event: { type: "directory", requestId: action.requestId, path: parent, entries: [{ name: ".hidden.part", kind: "file", size: 32, modified: null, permissions: null }], more: false, append: false } });
   await expect(files(page).getByRole("status").filter({ hasText: "已通过手动连接定位历史原目标目录" })).toContainText("/remote/line\\nfolder");
-  await expect(files(page).getByRole("checkbox", { name: "显示隐藏文件", exact: true })).toBeChecked();
-  await expect(files(page).getByRole("checkbox", { name: "选择 .hidden.part", exact: true })).not.toBeChecked();
-  await expect(files(page).getByRole("button", { name: "删除所选条目", exact: true })).toBeDisabled();
-  await files(page).getByRole("button", { name: "前往", exact: true }).click();
+  await files(page).getByRole("button", { name: "文件设置" }).click(); await expect(page.getByRole("menuitem", {name:"隐藏以点开头的文件"})).toBeVisible(); await page.keyboard.press("Escape");
+  await expect(fileRow(page,".hidden.part")).toHaveAttribute("aria-selected","false");
+  await fileActionAvailable(page,"删除所选条目",false,"directory");
+  await fileMore(page,"前往路径…"); await fileOptionDialog(page, "前往路径").getByRole("button", { name: "前往", exact: true }).click();
   expect((await sshCalls(page, "sftp_action")).at(-1)!.args.action.path).toBe(parent);
   expect((await sshCalls(page, "sftp_action")).filter(call => call.args.action.type !== "list")).toHaveLength(0);
 });
@@ -130,7 +132,7 @@ test("changed or deleted current host configuration disables historical location
 test("restart history keeps the original target and each attempt, copies exact evidence, and only acknowledges after confirmation", async ({ page }) => {
   const retry = { ...original, id: "history-retry", attemptId: "second-attempt", state: "completed", phase: "terminal", residual: null, temporary: null, completed: 1 };
   await seed(page, [original, retry]);
-  await expect(files(page).getByText("未连接", { exact: true })).toBeVisible();
+  await expect(fileTree(page)).toHaveCount(0);
   await openHistory(page);
   await expect(history(page).getByRole("listitem")).toHaveCount(2);
   const first = history(page).getByRole("listitem").first();
@@ -156,7 +158,7 @@ test("restart history keeps the original target and each attempt, copies exact e
   const confirmation = page.getByRole("dialog", { name: "确认人工核实/处理历史", exact: true });
   await expect(confirmation).toContainText("原结果：结果未确定");
   await expect(confirmation).toContainText("不会连接、重试、覆盖或清理文件");
-  await expect(page.locator('button[aria-label="工具与后台"]')).toBeDisabled();
+  await expect(page.locator('button[aria-controls="sftp-panel"]')).toBeDisabled();
   await confirmation.getByRole("button", { name: "取消", exact: true }).click();
   expect(await sshCalls(page, "sftp_history_acknowledge")).toHaveLength(0);
   await first.getByRole("button", { name: "标记已人工核实/处理", exact: true }).click();
@@ -166,11 +168,10 @@ test("restart history keeps the original target and each attempt, copies exact e
   expect((await sshCalls(page, "sftp_history_acknowledge")).at(-1)!.args).toEqual({ id: original.id });
   expect(await page.evaluate(() => (window as any).__historyTest.records[0])).toMatchObject({ state: "uncertain", phase: "publishIntent", residual: original.residual, acknowledged: true });
   await expectNoRemoteActions(page);
-  await files(page).getByRole("button", { name: "返回文件操作", exact: true }).click();
-  await expect(files(page).getByRole("combobox", { name: "文件主机", exact: true })).toContainText("选择已有主机");
-  await files(page).getByRole("button", { name: "隐藏文件窗口", exact: true }).click();
-  await page.getByRole("button", { name: "工具与后台", exact: true }).click();
-  await expect(page.getByRole("dialog", { name: "工具与后台", exact: true })).toContainText("0 项活动工具");
+  await files(page).getByRole("button", { name: "返回文件", exact: true }).click();
+  await expect(files(page).getByRole("combobox", { name: "文件主机", exact: true })).toContainText("选择主机");
+  await files(page).getByRole("button", { name: "收起文件侧栏", exact: true }).click();
+  await expect(page.getByRole("button", { name: "任务", exact: true })).toHaveCount(0);
 });
 
 test("history integrity and acknowledgment errors stay visible without any connection", async ({ page }) => {
@@ -188,7 +189,7 @@ test("history integrity and acknowledgment errors stay visible without any conne
   await page.evaluate(() => { (window as any).__historyTest.failRead = true; });
   await files(page).getByRole("button", { name: "刷新持久历史", exact: true }).click();
   await expect(files(page)).toContainText("持久历史读取失败");
-  await files(page).getByRole("button", { name: "返回文件操作", exact: true }).click();
+  await files(page).getByRole("button", { name: "返回文件", exact: true }).click();
   await expect(files(page)).toContainText("合成历史读取失败");
   await expect(files(page)).toContainText("第 7 行损坏");
   await expectNoRemoteActions(page);
@@ -208,7 +209,7 @@ for (const theme of ["dark", "light"]) test(`durable history paginates opaque cu
   await target.focus(); await target.press("End");
   await expect.poll(() => target.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
   await expect(target).toContainText("literal\\nlast.bin");
-  expect(await files(page).evaluate(element => { const body = element.querySelector(".ui-dialog-body")!; return body.scrollWidth - body.clientWidth; })).toBeLessThanOrEqual(1);
+  expect(await files(page).evaluate(element => { const body = element.querySelector(".tool-sidebar-body")!; return body.scrollWidth - body.clientWidth; })).toBeLessThanOrEqual(1);
   await history(page).focus(); await history(page).press("End");
   await expect.poll(() => history(page).evaluate(element => element.scrollTop)).toBeGreaterThan(0);
   await files(page).getByRole("button", { name: "下一页历史", exact: true }).click();
@@ -224,10 +225,10 @@ for (const theme of ["dark", "light"]) test(`durable history paginates opaque cu
   await expect(history(page).getByRole("listitem")).toHaveCount(1);
   await expect(files(page)).toContainText("第 1 页");
   expect((await sshCalls(page, "sftp_history")).at(-1)!.args).toEqual({ cursor: 0, attentionOnly: true });
-  await files(page).evaluate(element => { element.querySelector(".ui-dialog-body")!.scrollTop = 0; });
+  await files(page).evaluate(element => { element.querySelector(".tool-sidebar-body")!.scrollTop = 0; });
   const pagination = files(page).getByRole("group", { name: "持久历史分页", exact: true });
   expect(await pagination.evaluate(element => {
-    const bounds = element.getBoundingClientRect(), body = element.closest(".ui-dialog-body")!.getBoundingClientRect();
+    const bounds = element.getBoundingClientRect(), body = element.closest(".tool-sidebar-body")!.getBoundingClientRect();
     return bounds.top >= body.top && bounds.bottom <= body.bottom;
   })).toBe(true);
   await files(page).screenshot({ path: `.local/sftp-files/history-${theme}-920.png`, animations: "disabled" });
@@ -271,9 +272,9 @@ test("refresh, acknowledgment and reopening from page two start a new snapshot a
   await files(page).getByRole("button", { name: "下一页历史", exact: true }).click();
   await expect(history(page).getByRole("listitem").first()).toContainText("结果未确定 · 已人工核实/处理");
 
-  await files(page).getByRole("button", { name: "隐藏文件窗口", exact: true }).click();
+  await files(page).getByRole("button", { name: "收起文件侧栏", exact: true }).click();
   await page.evaluate(() => { const record = (window as any).__historyTest.records[0]; record.state = "interrupted"; record.message = "隐藏后重新读取的新证据"; });
-  await chooseApplicationAction(page, "SFTP 文件管理");
+  await chooseApplicationAction(page, "文件");
   await expect(history(page).getByRole("listitem")).toHaveCount(32);
   await expect(history(page).getByRole("listitem").first()).toContainText("隐藏后重新读取的新证据");
   expect((await sshCalls(page, "sftp_history")).at(-1)!.args).toEqual({ cursor: 0, attentionOnly: false });
@@ -286,9 +287,9 @@ test("a history response from before hiding cannot replace a newer read after re
   await page.evaluate(() => { (window as any).__historyTest.hold = true; });
   await files(page).getByRole("button", { name: "刷新持久历史", exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__historyTest.pending.length)).toBe(1);
-  await files(page).getByRole("button", { name: "隐藏文件窗口", exact: true }).click();
+  await files(page).getByRole("button", { name: "收起文件侧栏", exact: true }).click();
   await page.evaluate(() => { (window as any).__historyTest.records[0].message = "重新打开后读取的新记录"; });
-  await chooseApplicationAction(page, "SFTP 文件管理");
+  await chooseApplicationAction(page, "文件");
   await expect.poll(() => page.evaluate(() => (window as any).__historyTest.pending.length)).toBe(2);
   await page.evaluate(() => { const pending = (window as any).__historyTest.pending; pending[1].resolve(pending[1].response); });
   await expect(history(page)).toContainText("重新打开后读取的新记录");

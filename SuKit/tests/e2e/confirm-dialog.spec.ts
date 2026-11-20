@@ -2,10 +2,10 @@ import {test,expect,type Page} from '@playwright/test';
 import {fileURLToPath} from 'node:url';
 const fixture=(query='')=>`/@fs/${fileURLToPath(new URL('../visual-fixtures/confirm-dialog.html',import.meta.url)).replaceAll('\\','/')}?${query}`;
 const dialog=(page:Page)=>page.getByRole('alertdialog',{name:/处理目标/});
-const open=async(page:Page)=>{await page.getByRole('button',{name:'打开确认框',exact:true}).click();await expect(dialog(page).getByRole('button',{name:'取消',exact:true})).toBeFocused();};
+const open=async(page:Page)=>{await page.getByRole('button',{name:'打开确认框',exact:true}).click();await expect(dialog(page)).toBeFocused();};
 const unlock=async(page:Page)=>expect.poll(()=>page.locator('body').evaluate(node=>getComputedStyle(node).pointerEvents)).not.toBe('none');
 
-for(const intent of ['', 'delete'])test(`alertdialog ${intent||'confirm'} starts at cancel, keeps request-only confirmation and blocks backdrop`,async({page})=>{
+for(const intent of ['', 'delete'])test(`alertdialog ${intent||'confirm'} starts at its named panel, keeps request-only confirmation and blocks backdrop`,async({page})=>{
  await page.goto(fixture(`manual&${intent}`));await open(page);
  const panel=dialog(page);await expect(panel).toHaveAttribute('aria-modal','true');await expect(panel).toHaveAccessibleDescription('确认只提出请求，实际结果由调用方决定。');
  await expect(panel.getByRole('button',{name:'关闭弹窗'})).toHaveCount(0);
@@ -29,6 +29,13 @@ test('real rapid double click and Enter run once, busy blocks user close and kee
  await page.clock.runFor(900);await expect(dialog(page).getByRole('alert')).toHaveText('目标甲处理失败，请重试。');await expect(dialog(page).getByRole('button',{name:'取消',exact:true})).toBeFocused();
 });
 
+test('opening busy and becoming idle preserves the named panel',async({page})=>{
+ await page.goto(fixture('initialBusy'));await open(page);
+ await expect(dialog(page)).toHaveAttribute('aria-busy','true');
+ await page.evaluate(()=>window.confirmFixture.finish());await expect(dialog(page)).toBeFocused();
+ await page.keyboard.press('Space');await expect(dialog(page)).toBeVisible();await expect(page.getByLabel('确认请求次数')).toHaveText('0');
+});
+
 test('error remains in a single live node through rerenders and retry belongs to the caller',async({page})=>{
  await page.clock.install();await page.goto(fixture());await open(page);await dialog(page).getByRole('button',{name:'执行确认',exact:true}).click();await page.clock.runFor(900);
  const error=dialog(page).getByRole('alert');await expect(error).toHaveCount(1);await error.evaluate(node=>node.setAttribute('data-probe','same-error'));
@@ -49,13 +56,13 @@ for(const source of ['menu','context'])test(`${source} hands focus to alertdialo
  const trigger=source==='menu'?page.getByRole('button',{name:'更多确认入口',exact:true}):page.getByLabel('确认右键区域',{exact:true});
  if(source==='menu')await trigger.click();else await trigger.click({button:'right'});
  await page.getByRole('menuitem',{name:source==='menu'?'菜单请求确认':'右键请求确认',exact:true}).click();
- await expect(dialog(page).getByRole('button',{name:'取消',exact:true})).toBeFocused();await expect(page.getByRole('menu')).toHaveCount(0);
+ await expect(dialog(page)).toBeFocused();await expect(page.getByRole('menu')).toHaveCount(0);
  await dialog(page).getByRole('button',{name:'取消',exact:true}).click();await expect(dialog(page)).toHaveCount(0);await expect(trigger).toBeFocused();await unlock(page);
 });
 
 test('nested side dialog survives cancel and one Escape only closes the top modal',async({page})=>{
  await page.goto(fixture('manual'));await page.getByRole('button',{name:'打开详情侧栏',exact:true}).click();
- const parent=page.getByRole('dialog',{name:'确认父侧栏',exact:true}),trigger=parent.getByRole('button',{name:'侧栏删除入口',exact:true});await trigger.click();await expect(dialog(page).getByRole('button',{name:'取消',exact:true})).toBeFocused();
+ const parent=page.getByRole('dialog',{name:'确认父侧栏',exact:true}),trigger=parent.getByRole('button',{name:'侧栏删除入口',exact:true});await trigger.click();await expect(dialog(page)).toBeFocused();
  await page.keyboard.press('Escape');await expect(dialog(page)).toHaveCount(0);await expect(parent).toBeVisible();await expect(trigger).toBeFocused();
  await page.keyboard.press('Escape');await expect(parent).toHaveCount(0);await expect(page.getByRole('button',{name:'打开详情侧栏',exact:true})).toBeFocused();await unlock(page);
 });
@@ -91,7 +98,7 @@ for(const theme of ['light','dark'])for(const width of [1280,960])test(`${theme}
  await page.setViewportSize({width,height:680});await page.emulateMedia({reducedMotion:'reduce'});await page.addInitScript(value=>localStorage.setItem('mono-theme',value),theme);await page.goto(fixture('manual&long&delete'));await open(page);const panel=dialog(page),bounds=await panel.boundingBox();
  expect(bounds).not.toBeNull();expect(bounds!.x).toBeGreaterThanOrEqual(0);expect(bounds!.x+bounds!.width).toBeLessThanOrEqual(width);expect(bounds!.y+bounds!.height).toBeLessThanOrEqual(680);
  expect(await page.locator('html').evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);expect(await panel.evaluate(node=>node.scrollWidth<=node.clientWidth)).toBe(true);
- const duration=await panel.evaluate(node=>getComputedStyle(node).animationDuration);expect(parseFloat(duration)).toBeLessThanOrEqual(.01);await page.keyboard.press('Tab');await expect(panel.getByRole('button',{name:'执行确认',exact:true})).toBeFocused();await page.keyboard.press('Tab');await expect(panel.getByRole('button',{name:'取消',exact:true})).toBeFocused();
+ const duration=await panel.evaluate(node=>getComputedStyle(node).animationDuration);expect(parseFloat(duration)).toBeLessThanOrEqual(.01);await page.keyboard.press('Tab');await expect(panel.getByRole('button',{name:'取消',exact:true})).toBeFocused();await page.keyboard.press('Tab');await expect(panel.getByRole('button',{name:'执行确认',exact:true})).toBeFocused();
 });
 
 for(const theme of ['light','dark']){
@@ -123,7 +130,7 @@ for(const theme of ['light','dark']){
    const box=(await panel.boundingBox())!;
    return Math.max(Math.abs(box.x-(960-box.width)/2),Math.abs(box.y-(680-box.height)/2));
   }).toBeLessThan(1);
-  await expect(panel.getByRole('button',{name:'取消',exact:true})).toBeFocused();
+  await expect(panel).toBeFocused();
  });
 
  test(`${theme} confirmation accepts an explicit false to keep its title fixed`,async({page})=>{

@@ -1,0 +1,85 @@
+.tmux-managed-terminal {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--terminal-bg);
+}
+.tmux-control-header {
+  flex: none;
+  border-bottom: 1px solid var(--terminal-border);
+  color: var(--ui-text);
+  background: var(--ui-bg);
+}
+.tmux-control-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  align-items: center;
+  padding: 4px 8px;
+}
+.tmux-control-window-tabs {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.tmux-control-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.tmux-control-rename {
+  display: flex;
+  align-items: end;
+  gap: 8px;
+}
+.tmux-control-panes {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+.tmux-control-pane {
+  position: absolute;
+  overflow: hidden;
+  outline: 1px solid var(--terminal-border);
+}
+.tmux-control-pane[hidden] {
+  display: none;
+}
+.tmux-control-pane[data-active="false"] .xterm {
+  opacity: 0.78;
+}
+.tmux-control-pane .xterm {
+  height: 100%;
+}
+.tmux-control-resize {
+  position: absolute;
+  z-index: 4;
+  opacity: 0;
+  background: var(--terminal-border);
+}
+.tmux-control-resize-horizontal {
+  top: 0;
+  right: 0;
+  width: 5px;
+  height: 100%;
+  cursor: col-resize;
+}
+.tmux-control-resize-vertical {
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  height: 5px;
+  cursor: row-resize;
+}
+.tmux-control-resize:hover,
+.tmux-control-resize:focus,
+.tmux-control-resize[data-dragging="true"] {
+  opacity: 1;
+}

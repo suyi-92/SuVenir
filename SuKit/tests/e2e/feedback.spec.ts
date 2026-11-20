@@ -77,7 +77,7 @@ test('Toast provider unmount cleans timers and a fresh provider starts independe
 
 test('Toast is keyboard accessible in an existing Dialog and Escape closes one layer only',async({page})=>{
  await page.goto(fixture('duration=10000'));await page.getByRole('button',{name:'发送通知',exact:true}).click();await page.getByRole('button',{name:'打开通知弹窗'}).click();const dialog=page.getByRole('dialog',{name:'通知共存弹窗'}),field=dialog.getByRole('textbox');
- await expect(field).toBeFocused();await expect(dialog.locator('.ui-toast')).toHaveCount(1);await expect(page.locator('.ui-toast-host')).not.toHaveAttribute('aria-hidden','true');
+ await expect(dialog).toBeFocused();await field.click();await expect(dialog.locator('.ui-toast')).toHaveCount(1);await expect(page.locator('.ui-toast-host')).not.toHaveAttribute('aria-hidden','true');
  await page.keyboard.press('F8');await page.keyboard.press('Tab');expect(await dialog.evaluate(el=>el.contains(document.activeElement))).toBe(true);expect(await page.locator('.ui-toast').evaluate(el=>el.contains(document.activeElement))).toBe(true);
  await page.keyboard.press('Escape');await expect(dialog).toBeVisible();await expect(page.locator('.ui-toast')).toHaveCount(0);await expect(field).toBeFocused();
  await dialog.getByRole('button',{name:'发送弹窗通知',exact:true}).click();await expect(dialog.getByRole('button',{name:'发送弹窗通知',exact:true})).toBeFocused();
@@ -89,7 +89,7 @@ test('Toast is keyboard accessible in an existing Dialog and Escape closes one l
 test('menu actions notify once, retain their return focus and release pointer locks with Toast present',async({page})=>{
  await page.goto(fixture('duration=10000'));await page.getByRole('button',{name:'通知菜单',exact:true}).click();await page.getByRole('menuitem',{name:'从菜单发送通知',exact:true}).click();
  await expect(page.locator('.ui-toast-message')).toHaveText('测试短消息');await expect(page.getByRole('button',{name:'通知菜单',exact:true})).toBeFocused();
- await page.getByRole('button',{name:'打开通知弹窗'}).click();const dialog=page.getByRole('dialog',{name:'通知共存弹窗'});await expect(dialog.getByRole('textbox')).toBeFocused();
+ await page.getByRole('button',{name:'打开通知弹窗'}).click();const dialog=page.getByRole('dialog',{name:'通知共存弹窗'});await expect(dialog).toBeFocused();
  await dialog.getByRole('button',{name:'弹窗内通知菜单',exact:true}).click();await page.getByRole('menuitem',{name:'菜单内发送通知',exact:true}).click();await expect(page.locator('.ui-toast-message')).toHaveText(['测试短消息','弹窗菜单通知']);await expect(dialog.getByRole('button',{name:'弹窗内通知菜单',exact:true})).toBeFocused();
  const region=dialog.getByLabel('通知右键区域',{exact:true});await region.click({button:'right'});await page.getByRole('menuitem',{name:'右键发送通知',exact:true}).click();await expect(region).toBeFocused();await expect(page.locator('.ui-toast-message')).toHaveText(['测试短消息','弹窗菜单通知','弹窗右键通知']);
  await dialog.getByRole('button',{name:'关闭弹窗',exact:true}).click();await expect(dialog).toHaveCount(0);await expect(page.getByRole('button',{name:'打开通知弹窗'})).toBeFocused();await expect(page.locator('.ui-toast-host')).toHaveCount(1);await expect(page.locator('.ui-toast')).toHaveCount(3);await expect(page.locator('body')).not.toHaveCSS('pointer-events','none');await expect(page.locator('body')).not.toHaveAttribute('data-scroll-locked');
@@ -103,12 +103,12 @@ test('existing long Toasts remain scrollable and closable after moving into a Di
   await page.getByRole('button',{name:'发送通知',exact:true}).click();
  }
  await page.getByRole('button',{name:'打开通知弹窗',exact:true}).click();const dialog=page.getByRole('dialog',{name:'通知共存弹窗',exact:true}),viewport=dialog.locator('.ui-toast-viewport');
- await expect(dialog.getByRole('textbox')).toBeFocused();expect(await viewport.evaluate(el=>el.scrollHeight>el.clientHeight)).toBe(true);
+ await expect(dialog).toBeFocused();expect(await viewport.evaluate(el=>el.scrollHeight>el.clientHeight)).toBe(true);
  for(const i of [3,2,1]){
   await dialog.getByRole('button',{name:new RegExp(`^关闭通知：通知 ${i}：`)}).click();
   await expect(dialog.locator('.ui-toast')).toHaveCount(i-1);await expect(dialog).toBeVisible();
  }
- await expect(dialog.getByRole('textbox')).toBeFocused();await page.keyboard.press('Escape');await expect(dialog).toHaveCount(0);
+ await expect(dialog).toBeFocused();await page.keyboard.press('Escape');await expect(dialog).toHaveCount(0);
  await expect(page.getByRole('button',{name:'打开通知弹窗',exact:true})).toBeFocused();await expect(page.locator('body')).not.toHaveCSS('pointer-events','none');await expect(page.locator('body')).not.toHaveAttribute('data-scroll-locked');
 });
 

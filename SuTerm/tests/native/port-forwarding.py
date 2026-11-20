@@ -281,7 +281,7 @@ def main():
         quota_events = events(quota_output)
         assert "端口" in next(item["event"]["message"] for item in quota_events if item["jobId"] == "duplicate-port")
         assert "上限" in next(item["event"]["message"] for item in quota_events if item["jobId"] == "quota-overflow")
-        assert len([item for item in quota_events if item["event"]["type"] == "started"]) == 16
+        assert len({item["jobId"] for item in quota_events if item["event"]["type"] == "prompt"}) == 16
         print(json.dumps({"passed": True, "output": str(RUN), "tested": sorted(tested), "continuedAfter60s": long_checked, "reverseBindBlocked": reverse_checked}))
     finally:
         if process.poll() is None: process.kill(); process.wait()

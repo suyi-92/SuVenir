@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {expect} from '@playwright/test';
 
-export async function checkConsistencyConsumer(page){
+export async function checkConsistencyConsumer(page,dialogContainerFocus=false){
  const sample=page.getByTestId('package-consistency'),trigger=sample.getByRole('button',{name:'包内保留折叠',exact:true}),field=sample.getByRole('textbox',{name:'包内保留草稿',exact:true});
  await field.fill('固定包中的未提交草稿');const node=await field.elementHandle();await trigger.click();assert.equal(await field.isVisible(),false);assert.equal(await node.evaluate(node=>node.isConnected),true);await trigger.click();assert.equal(await field.inputValue(),'固定包中的未提交草稿');
  await sample.getByRole('button',{name:'包内聚焦名称',exact:true}).click();const name=sample.getByRole('button',{name:'包内名称入口',exact:true});assert.equal(await name.evaluate(node=>node===document.activeElement),true);
@@ -14,11 +14,12 @@ export async function checkConsistencyConsumer(page){
  for(const confirm of [false,true]){
   const entry=sample.getByRole('button',{name:confirm?'包内确认 B':'包内生命周期 B',exact:true,includeHidden:true});await entry.click();const modal=page.getByRole(confirm?'alertdialog':'dialog',{name:confirm?'包内确认生命周期':'包内生命周期',exact:true,includeHidden:true});await modal.evaluate(async node=>Promise.all(node.getAnimations().map(animation=>animation.finished.catch(()=>{}))));
   await page.evaluate(()=>{window.packageLifecycle.close();setTimeout(()=>window.packageLifecycle.reopen(),30);});await expect.poll(()=>modal.evaluate(node=>node.contains(node.ownerDocument.activeElement))).toBe(true);
-  if(confirm)await expect(modal.getByRole('button',{name:'取消',exact:true})).toBeFocused();
+  if(dialogContainerFocus)await expect(modal).toBeFocused();
+  else if(confirm)await expect(modal.getByRole('button',{name:'取消',exact:true})).toBeFocused();
   await modal.evaluate(async node=>Promise.all(node.getAnimations().map(animation=>animation.finished.catch(()=>{}))));const original=await modal.elementHandle();
   const click=await entry.evaluateHandle((button,panel)=>{const observed={};button.addEventListener('click',event=>Object.assign(observed,{trusted:event.isTrusted,connected:panel.isConnected,state:panel.getAttribute('data-state'),inert:panel.hasAttribute('inert'),exiting:panel.getAnimations().some(animation=>animation.playState==='running')}),{capture:true,once:true});return observed;},original);
   await page.evaluate(()=>window.packageLifecycle.close());await expect(modal).toHaveAttribute('data-state','closed');await entry.focus();await page.keyboard.press('Enter');
-  assert.deepEqual(await click.jsonValue(),{trusted:true,connected:true,state:'closed',inert:true,exiting:true});await expect(modal).toHaveAttribute('data-state','open');await modal.evaluate(async node=>Promise.all(node.getAnimations().map(animation=>animation.finished.catch(()=>{}))));await expect.poll(()=>modal.evaluate(node=>node.contains(node.ownerDocument.activeElement))).toBe(true);await expect(modal.getByRole('button',{name:confirm?'取消':'关闭弹窗',exact:true})).toBeFocused();
+  assert.deepEqual(await click.jsonValue(),{trusted:true,connected:true,state:'closed',inert:true,exiting:true});await expect(modal).toHaveAttribute('data-state','open');await modal.evaluate(async node=>Promise.all(node.getAnimations().map(animation=>animation.finished.catch(()=>{}))));await expect.poll(()=>modal.evaluate(node=>node.contains(node.ownerDocument.activeElement))).toBe(true);await expect(dialogContainerFocus?modal:modal.getByRole('button',{name:confirm?'取消':'关闭弹窗',exact:true})).toBeFocused();
   await modal.getByRole('combobox',{name:'包内所属选择',exact:true}).click();await page.evaluate(()=>window.packageLifecycle.close());await page.keyboard.press('ArrowDown');await page.keyboard.press('Enter');await expect(modal).toHaveCount(0);await expect(sample.getByText('包内已接受选择：1',{exact:true})).toBeVisible();await expect(entry).toBeFocused();
  }
  return {status:0,capabilities:'0.4.1 retained drafts, owned portals/keyboard, programmatic and trusted Enter modal reopen/focus/return, public ref/layout, field/scroll, Select and stable target exit'};

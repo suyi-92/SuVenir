@@ -2,13 +2,15 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import type { Host } from "./hosts";
 import { desktopRequiredMessage, isDesktop } from "./ssh";
 import type { SftpEvent } from "./sftp-files";
+import type { ForwardKind, ForwardSpec } from "./port-forward-rules";
+export type { ForwardSpec } from "./port-forward-rules";
 
 export const toolCheckCommand = "echo SUTERM_TOOL_OK";
 export const toolOutputBudget = 64 * 1024;
-export interface ForwardSpec { localPort: number; target: string; targetPort: number }
 export type ToolEvent =
+  | { type: "transport"; transportId: string; epoch: string; channelId: number; pid: number; securityContext?: string; effectiveConfig: Record<string, string[]> }
   | { type: "sftp"; sequence: number; event: SftpEvent }
-  | { type: "ready" }
+  | { type: "ready"; kind: ForwardKind; listenHost: string; listenPort: number; target: string; targetPort: number }
   | { type: "started"; pid: number }
   | {
       type: "output";
@@ -30,8 +32,14 @@ export interface ToolOutput {
   bytes: number;
 }
 export interface ToolSnapshot {
+  transportId?: string;
+  epoch?: string;
+  channelId?: number;
+  pid?: number;
+  effectiveConfig?: Record<string, string[]>;
+  securityContext?: string;
   id: string;
-  owner: "check" | "monitor" | "forward" | "sftp";
+  owner: "check" | "tmux-verification" | "recovery" | "monitor" | "linux-services" | "forward" | "forward-discovery" | "sftp";
   host: Host;
   label?: string;
   status: "starting" | "running" | "cancelling" | "finished";
@@ -42,6 +50,7 @@ export interface ToolSnapshot {
   prompts: ReadonlyArray<{ id: string; text: string; order: number }>;
   result: Extract<ToolEvent, { type: "finished" }> | null;
   error: string;
+  forwardReady?: Extract<ToolEvent, { type: "ready" }>;
 }
 interface Attempt {
   snapshot: ToolSnapshot;
@@ -102,17 +111,19 @@ export class ToolJobManager {
     });
   }
 
-  startForward(host: Host, commonKeyPath: string | null, options: { id: string; label: string; forward: ForwardSpec }): void {
+  startForward(host: Host, commonKeyPath: string | null, options: { id: string; label: string; forward: ForwardSpec; expectedConfigRevision?: string; expectedSecurityContext?: string }): void {
     this.startExec(host, commonKeyPath, { ...options, owner: "forward", command: "", timeoutMs: null });
   }
 
-  startSftp(host: Host, commonKeyPath: string | null, options: { id: string; onEvent: (event: ToolEvent) => void }): void {
+  startSftp(host: Host, commonKeyPath: string | null, options: { id: string; onEvent: (event: ToolEvent) => void; expectedConfigRevision?: string; expectedSecurityContext?: string }): void {
     this.startExec(host, commonKeyPath, { ...options, owner: "sftp", label: "SFTP 文件管理", sftpTarget: { hostId: host.id, label: host.name }, command: "", timeoutMs: null });
   }
 
   startExec(host: Host, commonKeyPath: string | null, options: {
     id: string; owner: ToolSnapshot["owner"]; command: string; timeoutMs: number | null;
     onEvent?: (event: ToolEvent) => void;
+    expectedConfigRevision?: string;
+    expectedSecurityContext?: string;
     forward?: ForwardSpec; label?: string; sftpTarget?: { hostId: string; label: string };
   }): void {
     if (this.disposed) return;
@@ -156,6 +167,8 @@ export class ToolJobManager {
         jobId: id,
         host: { ...host },
         commonKeyPath,
+        expectedConfigRevision: options.expectedConfigRevision,
+        expectedSecurityContext: options.expectedSecurityContext,
         command: options.command,
         forward: options.forward ?? null,
         ...(options.owner === "sftp" ? { sftp: true, sftpTarget: options.sftpTarget } : {}),
@@ -179,6 +192,11 @@ export class ToolJobManager {
         });
       });
     this.publish();
+  }
+
+  reportRecoveryFailure(id: string, message: string) {
+    const job = this.jobs.get(id);
+    if (job?.snapshot.owner === "recovery") this.update(job, { error: message });
   }
 
   cancel(id: string): void {
@@ -222,11 +240,14 @@ export class ToolJobManager {
     )
       return;
     switch (event.type) {
+      case "transport":
+        this.update(job, { transportId: event.transportId, epoch: event.epoch, channelId: event.channelId, pid: event.pid, securityContext: event.securityContext, effectiveConfig: event.effectiveConfig });
+        break;
       case "started":
         if (!job.closed && job.snapshot.owner !== "forward" && job.snapshot.owner !== "sftp") this.update(job, { status: "running" });
         break;
       case "ready":
-        if (!job.closed && job.snapshot.owner === "forward") this.update(job, { status: "running" });
+        if (!job.closed && job.snapshot.owner === "forward") this.update(job, { status: "running", forwardReady: event });
         break;
       case "output": {
         if (job.snapshot.owner === "sftp" && event.stream === "stdout") {
@@ -245,7 +266,7 @@ export class ToolJobManager {
           if (combined.includes("SUTERM_TOOL_OK"))
             this.update(job, { markerFound: true });
         }
-        if (event.stream === "stderr" || job.snapshot.owner === "check") this.update(
+        if (event.stream === "stderr" || job.snapshot.owner === "check" || job.snapshot.owner === "recovery") this.update(
           job,
           retainToolOutput(job.snapshot, {
             stream: event.stream,

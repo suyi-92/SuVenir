@@ -6,7 +6,7 @@
     "version": "OpenSSH_for_Windows_10.0p2",
     "release": "10.0.0.0p2-Preview"
   },
-  "modification": "SuTerm opt-in console byte decoder in tncon.c and authentication unescaping in misc.c through the added suterm_input.h header. Client defaults in readconf.c retain Windows OpenSSH 8.6 legacy algorithm compatibility. Opt-in local TCP forwarding preserves an explicit rule across config clearing, isolates automatic ProxyJump transports, reports nonce-bound readiness, and binds exclusively on IPv4 loopback. Root-only SFTP subsystem isolation consumes a private mode before config and recursively isolates automatic ProxyJump transports.",
+  "modification": "Root-only versioned capability/attempt/sequence status and effective-config reports use a non-inheritable private pipe; auth and accepted session requests are separate. Remote/dynamic forwarding uses v2 readiness with confirmed allocated remote ports. Application-private broker v3 shares one authenticated transport with raw per-channel pipes, security-context generations, trusted keepalive health and independently owned asynchronous terminal LocalCommand. Standard external Windows mux retains its upstream support boundary. SuTerm opt-in console byte decoder in tncon.c and authentication unescaping in misc.c through the added suterm_input.h header. Client defaults in readconf.c retain Windows OpenSSH 8.6 legacy algorithm compatibility. Opt-in local TCP forwarding preserves an explicit rule across config clearing, isolates automatic ProxyJump transports, reports nonce-bound readiness, and binds exclusively on IPv4 loopback. Root-only SFTP subsystem isolation consumes a private mode before config and recursively isolates automatic ProxyJump transports.",
   "protocol": {
     "version": 1,
     "encoding": "UTF-8 private-use Unicode pairs",
@@ -17,11 +17,19 @@
     "byteRange": "U+E100 followed by U+E000 through U+E0FF",
     "invalidPair": "Preserve both Unicode characters"
   },
-  "forwardingProtocol": {
+  "statusProtocol": {
     "version": 1,
+    "endpoint": "SUTERM_REPORT_PIPE / private non-inheritable Windows named pipe, root PID verified",
+    "authority": "SUTERM_REPORT_CAP + SUTERM_REPORT_ATTEMPT consumed from CRT and Win32 before user config",
+    "records": "version/auth/ready/end/config/config-end with strictly increasing sequence and hex UTF-8 payload",
+    "ready": "SSH channel success for shell/exec/subsystem; SessionType none reports authenticated transport readiness",
+    "multiplexing": "Application-private shared broker v3 with OpenSSH connection configuration snapshots; standard external mux follows Windows upstream support"
+  },
+  "forwardingProtocol": {
+    "version": 2,
     "environment": "SUTERM_FORWARD_NONCE (64 lowercase hex characters, consumed before config)",
     "transportOption": "-Z (automatic ProxyJump only; no rule or nonce inheritance)",
-    "ready": "stdout: SUTERM_FORWARD_READY<TAB>1<TAB>nonce<TAB>127.0.0.1<TAB>localPort<TAB>target<TAB>targetPort<LF>",
+    "ready": "stdout: SUTERM_FORWARD_READY<TAB>2<TAB>nonce<TAB>local|remote|dynamic<TAB>127.0.0.1<TAB>actualListenPort<TAB>target-or--<TAB>targetPort-or-0<LF>; remote waits for server confirmation",
     "listener": "AF_INET / 127.0.0.1 / SO_EXCLUSIVEADDRUSE / runtime TCP port reservation with a separate unbound owner"
   },
   "sftpProtocol": {
@@ -50,7 +58,7 @@
     ],
     "recipe": "tools/build-openssh.ps1",
     "patch": "patches/openssh-byte-input.patch",
-    "patchSha256": "ab63a47fd6a20651e3c618033a44ffb92db0b190fcfd8cccd5d12b3bd88049c3"
+    "patchSha256": "7a01deacf69cfe2dad7b24188cce337eca155131a84b878d4aba9c0e6a84cba5"
   },
   "dependencies": [
     {
@@ -81,8 +89,8 @@
   "files": [
     {
       "name": "ssh.exe",
-      "bytes": 1359360,
-      "sha256": "fdf25e62e88f3d6ec4bf5aff6ea09779e129c50a7d467894b70a7df0fac49bd7"
+      "bytes": 1395200,
+      "sha256": "909d12334bd828ab4d10feae3a0aff2c51c0a2e9aeef110a87b4c7168d3a344c"
     },
     {
       "name": "libcrypto.dll",
@@ -97,7 +105,7 @@
     {
       "name": "ssh-pkcs11-helper.exe",
       "bytes": 525312,
-      "sha256": "d262c71c2ee6e2bbe2784deb92c50ef92b7d37b8aaa42e54309c6f7ad5a0c36b"
+      "sha256": "77cba90cb6c6e3a379a12302e9ce9256c1dfbe56bd8ad94c680a918e258e871b"
     },
     {
       "name": "LICENSE.txt",
@@ -119,5 +127,53 @@
       "bytes": 5317,
       "sha256": "d106dcdb2a0b3087cb3a2380b9f00a0bbadc7eb835cd80408f94a2d78d69727d"
     }
-  ]
+  ],
+  "brokerProtocol": {
+    "version": 3,
+    "transport": "Separate private command/event named pipes with process/capability/epoch/sequence verification",
+    "data": "Independent raw stdin/stdout/stderr named pipes attached to per-channel OpenSSH descriptors",
+    "security": "Actual OpenSSH config, identity, certificate, revocation and known-host sources fingerprinted before channel acquisition",
+    "operations": "terminal/exec/subsystem/direct-tcpip/local/remote/dynamic/resize/eof/close/keepalive/LocalCommand/signal/break/local-input",
+    "localCommand": "One nested Job per terminal attempt with asynchronous bounded stdio and exact remote-window credit accounting",
+    "budget": {
+      "channels": 128,
+      "frameBytes": 65536,
+      "pipeBytes": 262144,
+      "forwardStreamsPerOwner": 32,
+      "forwardStreamsTotal": 256,
+      "localStreamMarks": 256
+    },
+    "proxySources": {
+      "version": 1,
+      "transport": "Separate message-mode source pipe connected by root PID, inherited only across automatic ProxyJump spawn",
+      "authority": "Independent source capability and epoch, per-sender PID/image/Job membership and increasing sequence",
+      "records": "config/identity/certificate/revocation/known-host sources, actual per-jump effective configuration, recursive child PID, authentication source seal and external ProxyCommand scope",
+      "readiness": "Root authentication and every recursively announced automatic jump source seal precede consumer channel open",
+      "budget": {
+        "processes": 64,
+        "metadataBytes": 8388608,
+        "sourceFiles": 128,
+        "sourceFileBytes": 16777216
+      }
+    },
+    "outputSources": {
+      "version": 1,
+      "records": "Private op119 reports independent stdout/stderr continuous absolute start/end offsets and remote/LocalCommand origin after actual raw writes",
+      "validation": "Root PID, capability, epoch, channel and sequence verified before bounded source attribution",
+      "budget": {
+        "terminalBytesPerStream": 4194304,
+        "terminalSpansPerStream": 1024,
+        "waitMilliseconds": 30000
+      }
+    },
+    "localInput": {
+      "version": 1,
+      "request": "Private op8 hex payload preserves raw NUL bytes and binds replies to one consumer LocalCommand input",
+      "lifetime": "Active parent and local input handle verified before enqueue and each credited write; expired replies discarded without remote fallback",
+      "budget": {
+        "queuedBytesPerConsumer": 4096,
+        "writeBytes": 1024
+      }
+    }
+  }
 }

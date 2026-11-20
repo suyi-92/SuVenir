@@ -23,7 +23,9 @@ fn loading_script(target: &tauri::Url) -> String {
     // Url has percent-encoded control characters. Debug quoting provides the
     // double-quoted JavaScript literal escaping for this canonical URL.
     format!(
-        "document.open();document.write({LOADING_HTML:?});document.close();setTimeout(()=>location.replace({:?}),100);",
+        "document.open();document.write({LOADING_HTML:?});document.close();\
+         (()=>{{let navigated=false;const go=()=>{{if(navigated)return;navigated=true;location.replace({:?});}};\
+         requestAnimationFrame(()=>requestAnimationFrame(go));setTimeout(go,100);}})();",
         target.as_str(),
     )
 }
@@ -50,6 +52,9 @@ pub fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<WebviewWindow
                 let handle = navigation_handle.clone();
                 std::thread::spawn(move || handle.exit(0));
                 return false;
+            }
+            if let Some(lifecycle) = navigation_handle.try_state::<crate::lifecycle::Lifecycle>() {
+                if !lifecycle.navigation(&navigation_handle) { return false; }
             }
             if url.as_str() == "about:blank" && navigation_intercepted.load(Ordering::Acquire) {
                 navigation_blank.store(true, Ordering::Release);
@@ -89,6 +94,46 @@ pub fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<WebviewWindow
         .build()
 }
 
+/// Keep the system caption and its controls while matching the webview palette.
+#[tauri::command]
+pub fn workbench_caption(window: tauri::WebviewWindow, background: Option<u32>, foreground: Option<u32>) -> Result<(), String> {
+    if window.label() != "main" && !crate::native_windows::child_command_allowed(window.label(), "workbench_caption") {
+        return Err("此窗口没有标题栏配置权限。".into());
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "dwmapi")]
+        extern "system" {
+            fn DwmSetWindowAttribute(hwnd: isize, attribute: u32, value: *const u32, size: u32) -> i32;
+        }
+        let hwnd = window.hwnd().map_err(|error| error.to_string())?.0 as isize;
+        const CAPTION_COLOR: u32 = 35;
+        const TEXT_COLOR: u32 = 36;
+        for (attribute, rgb) in [(CAPTION_COLOR, background), (TEXT_COLOR, foreground)] {
+            // Windows COLORREF is 0x00BBGGRR. The default restores system contrast colors.
+            let value = rgb.map_or(u32::MAX, |color| color.swap_bytes() >> 8);
+            let result = unsafe { DwmSetWindowAttribute(hwnd, attribute, &value, 4) };
+            // Earlier Windows builds support the native light/dark theme only.
+            if result < 0 && result != 0x80070057u32 as i32 {
+                return Err(format!("设置标题栏颜色失败 ({result:#x})"));
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (background, foreground);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn workbench_titlebar_bounds(window: tauri::WebviewWindow) -> Option<[i32; 3]> {
+    #[cfg(windows)]
+    if window.label() == "main" {
+        return crate::workbench_titlebar::caption_bounds(&window);
+    }
+    let _ = window;
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,7 +143,8 @@ mod tests {
         let target = tauri::Url::parse("http://tauri.localhost/?value='`$()\\&next=%22").unwrap();
         let script = loading_script(&target);
         assert!(script.contains(&format!("location.replace({:?})", target.as_str())));
-        assert!(script.contains("setTimeout"));
+        assert!(script.contains("requestAnimationFrame(()=>requestAnimationFrame(go))"));
+        assert!(script.contains("setTimeout(go,100)"));
         assert!(script.contains("data-suterm-startup"));
     }
 }

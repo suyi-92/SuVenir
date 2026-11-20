@@ -52,7 +52,7 @@ export async function checkLongSelectConsumer(page,{screenshot}={}){
  // Sibling handoff and disabled discovery retain the existing one-click contract.
  await trigger.click();const sibling=sample.getByRole('combobox',{name:'相邻选择',exact:true,includeHidden:true});await sibling.click();
  assert.equal(await sibling.getAttribute('aria-expanded'),'true');assert.equal(await trigger.getAttribute('aria-expanded'),'false');
- await page.keyboard.press('Escape');await waitClosed();assert.equal(await sibling.evaluate(element=>element===document.activeElement),true);
+ await page.keyboard.press('Escape');await waitClosed();await focused(sibling);
  assert.equal(await sample.getByRole('combobox',{name:'禁用长值选择',exact:true}).isDisabled(),true);
  await trigger.click();const disabled=page.getByRole('option',{name:'禁用的完整候选'.repeat(32),exact:true});assert.equal(await disabled.getAttribute('aria-disabled'),'true');
  await focused(page.getByRole('option',{name:labels.at(-1).replace(/\s+/g,' ').trim(),exact:true}));
@@ -63,7 +63,7 @@ export async function checkLongSelectConsumer(page,{screenshot}={}){
  await sample.getByRole('button',{name:'切换受控拒绝',exact:true}).click();await trigger.focus();await page.keyboard.press('Space');await focused(page.getByRole('option',{name:'全部主机',exact:true}));await page.keyboard.press('ArrowDown');await focused(page.getByRole('option',{name:labels[0],exact:true}));await page.keyboard.press('Enter');await waitClosed();await assertSelectedLine(trigger,labels[0]);
  await sample.getByRole('button',{name:'打开长值弹窗',exact:true}).click();
  const dialog=page.getByRole('dialog',{name:'长值弹窗',exact:true}),inside=dialog.getByRole('combobox',{name:'弹窗长值选择',exact:true});await assertSelectedLine(inside,labels[0]);
- await inside.click();await page.keyboard.press('Escape');await waitClosed();assert.equal(await inside.evaluate(element=>element===document.activeElement),true);
+ await inside.click();await page.keyboard.press('Escape');await waitClosed();await focused(inside);
  await page.keyboard.press('Escape');await dialog.waitFor({state:'detached'});
  await sample.getByRole('button',{name:'切换真实空值候选',exact:true}).click();
  return {checks:'selected single text line and ellipsis, contained ink/chevron/height, complete Chinese/spaced/unbroken/path labels and raw form values, wrapped full accessible candidates, keyboard/disabled/sibling handoff, placeholder/real empty/controlled rejection, Dialog Escape and focus return'};

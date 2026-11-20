@@ -1,5 +1,5 @@
 import { expect, test, type Locator } from "@playwright/test";
-import { installSshMock, outputSsh, sshCalls } from "../e2e/ssh-fixture";
+import { chooseTerminalAction, installSshMock, outputSsh, sshCalls } from "../e2e/ssh-fixture";
 
 type LayoutTestWindow = Window & {
   __productionLayoutNodes: Record<string, { element: Element; pane: Element; xterm: Element }>;
@@ -33,7 +33,7 @@ for (const theme of ["light", "dark"] as const) {
     }, theme);
     await page.goto("/");
     await page.getByRole("button", { name: "打开 Production layout 终端", exact: true }).click();
-    await page.getByRole("button", { name: "上下分屏", exact: true }).click();
+    await chooseTerminalAction(page, "上下分屏");
     const panes = page.locator(".session-pane:visible");
     await expect(panes).toHaveCount(2);
     const identities = await panes.locator(".terminal-emulator").evaluateAll(elements => {

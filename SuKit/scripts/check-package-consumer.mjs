@@ -50,7 +50,9 @@ function run(label,command,args,cwd=root){
  });
 }
 const npm=(label,args,cwd)=>run(label,process.execPath,[npmCli,...args],cwd);
-const protectedFiles=['package.json','package-lock.json','packages/core/package.json','packages/core/src/version.ts',...(await fs.readdir(path.join(root,'releases'))).map(file=>path.join('releases',file))];
+const suppliedOnly=!!suppliedArchive&&process.env.SUKIT_PROTECT_SUPPLIED_RELEASE_ONLY==='1';
+const protectedFiles=['package.json','package-lock.json','packages/core/package.json','packages/core/src/version.ts'];
+if(!suppliedOnly)protectedFiles.push(...(await fs.readdir(path.join(root,'releases'))).map(file=>path.join('releases',file)));
 if(suppliedArchive)protectedFiles.push(suppliedArchive,suppliedArchive+'.json');
 const protectedBefore=await Promise.all(protectedFiles.map(async file=>[file,await hash(path.resolve(root,file))]));
 const core=await json(path.join(root,'packages/core/package.json'));
@@ -74,7 +76,7 @@ try{
   await write(archive+'.json',meta);archives.push({archive,meta});
  }
  }
- const {capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities=false,logToolbarCapabilities=false,stablePathBusyCapabilities=false,panelFillCapabilities=false,workbenchSizingCapabilities=false,modelessDialogCapabilities=false,inlineCheckboxCapabilities=false,logToneCapabilities=false,inputModalityCapabilities=false,formFocusCapabilities=false,defaultDialogDragCapabilities=false,dialogActivationCapabilities=false,selectLongValueCapabilities=false,dialogDismissCapabilities=false}=packageCapabilities({suppliedArchive,version:versions[0]});
+ const {capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities=false,logToolbarCapabilities=false,stablePathBusyCapabilities=false,panelFillCapabilities=false,workbenchSizingCapabilities=false,modelessDialogCapabilities=false,inlineCheckboxCapabilities=false,logToneCapabilities=false,inputModalityCapabilities=false,formFocusCapabilities=false,defaultDialogDragCapabilities=false,dialogActivationCapabilities=false,selectLongValueCapabilities=false,dialogDismissCapabilities=false,dialogContainerFocus=false}=packageCapabilities({suppliedArchive,version:versions[0]});
  console.log(`Consumer capability scope: ${capabilityScope}`);
  await fs.mkdir(path.join(consumer,'src'),{recursive:true});await fs.mkdir(path.join(consumer,'vendor'),{recursive:true});
  // Current source and exact fixed 0.4.1 share this contract; older archives do not.
@@ -376,8 +378,8 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
   const checkConfirm=async()=>{
    const open=page.getByRole('button',{name:'打开包内删除确认',exact:true}),dialog=page.getByRole('alertdialog',{name:'包内确认动作',exact:true}),calls=page.getByLabel('包内确认执行次数',{exact:true});
    const request=page.getByLabel('包内确认关闭请求',{exact:true}),reject=page.getByRole('checkbox',{name:'包内确认拒绝关闭',exact:true,includeHidden:true}),fail=page.getByRole('checkbox',{name:'包内确认模拟失败',exact:true});
-   const initial=Number(await calls.innerText());await page.getByRole('button',{name:'打开包内普通确认',exact:true}).click();await dialog.waitFor();const cancel=dialog.getByRole('button',{name:'取消',exact:true}),confirm=dialog.getByRole('button',{name:'执行包内动作',exact:true});await focused(cancel);assert.equal(await dialog.getAttribute('aria-modal'),'true');assert.ok(await dialog.getAttribute('aria-describedby'));await cancel.click();await dialog.waitFor({state:'detached'});
-   await reject.click();const beforeRejectedClose=Number(await request.innerText());await open.click();await dialog.waitFor();await focused(cancel);await page.keyboard.press('Escape');assert.equal(await dialog.count(),1);assert.equal(await calls.innerText(),String(initial));await cancel.click();assert.equal(await dialog.count(),1);assert.equal(await request.innerText(),String(beforeRejectedClose+2));
+   const initial=Number(await calls.innerText());await page.getByRole('button',{name:'打开包内普通确认',exact:true}).click();await dialog.waitFor();const cancel=dialog.getByRole('button',{name:'取消',exact:true}),confirm=dialog.getByRole('button',{name:'执行包内动作',exact:true});await focused(dialogContainerFocus ? dialog : cancel);assert.equal(await dialog.getAttribute('aria-modal'),'true');assert.ok(await dialog.getAttribute('aria-describedby'));await cancel.click();await dialog.waitFor({state:'detached'});
+   await reject.click();const beforeRejectedClose=Number(await request.innerText());await open.click();await dialog.waitFor();await focused(dialogContainerFocus ? dialog : cancel);await page.keyboard.press('Escape');assert.equal(await dialog.count(),1);assert.equal(await calls.innerText(),String(initial));await cancel.click();assert.equal(await dialog.count(),1);assert.equal(await request.innerText(),String(beforeRejectedClose+2));
    // Change only the consumer's controlled rejection flag while preserving the open dialog.
    await reject.evaluate(el=>el.click());await page.keyboard.press('Escape');await dialog.waitFor({state:'detached'});await focused(open);
    await page.clock.pauseAt(new Date(await page.evaluate(()=>Date.now()+1000)));
@@ -419,12 +421,12 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
    console.log(`START browser-${label}-${theme}-confirm`);
    await checkConfirm();
    if(selectLongValueCapabilities){await page.clock.resume();await page.setViewportSize({width:920,height:620});records.push({label:`browser-${label}-${theme}-select-long-value`,...await checkLongSelectConsumer(page,{screenshot:path.join(out,`select-long-value-${label}-${theme}.png`)})});await page.setViewportSize({width:1120,height:800});}
-   if(dialogDismissCapabilities){await page.clock.resume();console.log(`START browser-${label}-${theme}-dialog-dismiss`);records.push({label:`browser-${label}-${theme}-dialog-dismiss`,...await checkDialogDismissConsumer(page)});}
+   if(dialogDismissCapabilities){await page.clock.resume();console.log(`START browser-${label}-${theme}-dialog-dismiss`);records.push({label:`browser-${label}-${theme}-dialog-dismiss`,...await checkDialogDismissConsumer(page,dialogContainerFocus)});}
    if(round7Capabilities){console.log(`START browser-${label}-${theme}-round7`);records.push({label:`browser-${label}-${theme}-round7`,...await checkRound7Consumer(page,{stablePathBusyCapabilities})});}
    if(round8Capabilities){console.log(`START browser-${label}-${theme}-round8`);records.push({label:`browser-${label}-${theme}-round8`,...await checkRound8Consumer(page)});}
    if(round9Capabilities){console.log(`START browser-${label}-${theme}-round9`);records.push({label:`browser-${label}-${theme}-round9`,...await checkRound9Consumer(page,{compactLogCapabilities,logToolbarCapabilities})});}
-   if(consistencyCapabilities){console.log(`START browser-${label}-${theme}-consistency`);records.push({label:`browser-${label}-${theme}-consistency`,...await checkConsistencyConsumer(page)});}
-   if(inputModalityCapabilities){console.log(`START browser-${label}-${theme}-input-focus`);records.push({label:`browser-${label}-${theme}-input-focus`,...await checkInputFocusConsumer(page,{formFocusCapabilities})});}
+   if(consistencyCapabilities){console.log(`START browser-${label}-${theme}-consistency`);records.push({label:`browser-${label}-${theme}-consistency`,...await checkConsistencyConsumer(page,dialogContainerFocus)});}
+   if(inputModalityCapabilities){console.log(`START browser-${label}-${theme}-input-focus`);records.push({label:`browser-${label}-${theme}-input-focus`,...await checkInputFocusConsumer(page,{formFocusCapabilities,dialogContainerFocus})});}
    const sortedTable=page.getByRole('table',{name:'包内排序表格',exact:true}),legacyTable=page.getByRole('table',{name:'包内旧表格',exact:true});
    const sortHeader=sortedTable.getByRole('columnheader',{name:/包内名称/}),sortButton=sortHeader.getByRole('button');
    const rowIds=table=>table.locator('tbody tr td:last-child').allTextContents(),defaultOrder=['two-first','ten','two-second'];
@@ -475,7 +477,8 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
    assert.equal(await menu.locator('[data-ui-action="delete"]').getAttribute('data-danger'),'true');
    await menu.getByRole('menuitem',{name:'复制',exact:true}).click();assert.equal(await page.getByLabel('包内菜单次数').innerText(),theme==='light'?'1':'3');
    await menuTrigger.click();await page.getByRole('menuitem',{name:'从消费包菜单打开弹窗'}).click();await page.getByRole('dialog').waitFor();
-   await page.waitForFunction(()=>document.activeElement?.getAttribute('autofocus')!==null&&document.activeElement?.closest('[role="dialog"]'));
+   const menuDialog=page.getByRole('dialog',{name:'消费包 Portal',exact:true});
+   await focused(dialogContainerFocus?menuDialog:menuDialog.getByRole('textbox',{name:'包内弹窗名称',exact:true}));
    await page.keyboard.press('Escape');await page.locator('.ui-dialog').waitFor({state:'detached'});
    assert.equal(await menuTrigger.evaluate(el=>document.activeElement===el),true);assert.equal(await page.getByRole('tooltip').count(),0);
    const contextRegion=page.getByLabel('包内右键区域',{exact:true});await contextRegion.click({button:'right'});const contextMenu=page.getByRole('menu',{name:'包内右键操作',exact:true});await contextMenu.waitFor();
@@ -485,7 +488,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
    await page.keyboard.press('ArrowDown');await page.waitForFunction(()=>document.activeElement?.textContent==='复制');assert.equal(await contextMenu.getByRole('menuitem',{name:'复制',exact:true}).evaluate(el=>document.activeElement===el),true);
    await page.keyboard.press('Enter');await page.locator('.ui-context-menu').waitFor({state:'detached'});assert.equal(await page.getByLabel('包内菜单次数').innerText(),theme==='light'?'2':'4');await focused(contextRegion);
    await page.keyboard.press('Shift+F10');await contextMenu.waitFor();await contextMenu.getByRole('menuitem',{name:'从消费包菜单打开弹窗'}).click();await page.getByRole('dialog').waitFor();
-   await page.locator('.ui-context-menu').waitFor({state:'detached'});await focused(page.getByRole('textbox',{name:'包内弹窗名称'}));
+   await page.locator('.ui-context-menu').waitFor({state:'detached'});await focused(dialogContainerFocus?menuDialog:menuDialog.getByRole('textbox',{name:'包内弹窗名称',exact:true}));
    await page.keyboard.press('Escape');await page.locator('.ui-dialog').waitFor({state:'detached'});await focused(contextRegion);
    await page.keyboard.press('ContextMenu');await contextMenu.waitFor();await page.keyboard.press('Escape');await page.locator('.ui-context-menu').waitFor({state:'detached'});await focused(contextRegion);
    await page.getByRole('button',{name:'打开消费包弹窗'}).click();const dialog=page.getByRole('dialog');await dialog.waitFor();
@@ -493,6 +496,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
    if(defaultDialogDragCapabilities){
     await dialog.evaluate(async element=>{await Promise.all(element.getAnimations().map(animation=>animation.finished.catch(()=>{})));});
     assert.equal(await dialog.getAttribute('data-draggable'),'true');
+    if(dialogContainerFocus){await focused(dialog);await dialog.getByRole('textbox',{name:'包内弹窗名称',exact:true}).click();}
     const before=await dialog.boundingBox(),header=await dialog.locator('.ui-dialog-header').boundingBox();
     assert.ok(before);assert.ok(header);
     const x=header.x+80,y=header.y+24;
@@ -625,7 +629,7 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
   const templateResult=await checkTemplateConsumer({archive:archives[0].archive,npmCli,expectedLibraryBrand:'SuKit'});
   records.push({label:'full-template-consumer',status:templateResult.status,result:path.join(templateResult.base,'output/template-result.json'),version:templateResult.version});
  }
-  await write(path.join(out,'package-result.json'),{status:'passed',mode:suppliedArchive?'supplied-archive':'synthetic-a-b',capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities,logToolbarCapabilities,stablePathBusyCapabilities,panelFillCapabilities,workbenchSizingCapabilities,modelessDialogCapabilities,inlineCheckboxCapabilities,logToneCapabilities,inputModalityCapabilities,formFocusCapabilities,defaultDialogDragCapabilities,dialogActivationCapabilities,selectLongValueCapabilities,dialogDismissCapabilities,base,consumer,archives,records,protectedFilesUnchanged:true,note:suppliedArchive
+  await write(path.join(out,'package-result.json'),{status:'passed',mode:suppliedArchive?'supplied-archive':'synthetic-a-b',capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities,logToolbarCapabilities,stablePathBusyCapabilities,panelFillCapabilities,workbenchSizingCapabilities,modelessDialogCapabilities,inlineCheckboxCapabilities,logToneCapabilities,inputModalityCapabilities,formFocusCapabilities,defaultDialogDragCapabilities,dialogActivationCapabilities,selectLongValueCapabilities,dialogDismissCapabilities,dialogContainerFocus,base,consumer,archives,records,protectedFiles,protectedReleaseScope:suppliedOnly?'supplied-archive':'all-release-files',protectedFilesUnchanged:true,note:suppliedArchive
   ?`Final supplied archive ${path.basename(suppliedArchive)} (${versions[0]}, SHA-256 ${archives[0].meta.sha256}) installed without source alias; ${round9Capabilities?'TaskList/LogView/TreeView/PathField/ResizablePanels and all prior public API fixtures':'fixed 0.3.0 Tabs/ConfirmDialog and all prior public API fixtures; PathField/ResizablePanels/TreeView/TaskList/LogView explicitly outside this archive scope'}${consistencyCapabilities?'; 0.4.1 shared consistency fixture compiled and checked in both themes':''}, runtime uiVersion, exact vendor dependency, lockfile resolved/integrity and SHA-256 checked. Full template and historical release rollback are separate checks.`
   :'Two isolated test versions of the current source through Round 9, shared consistency, TaskList/LogView/TreeView/PathField/ResizablePanels and all prior public API fixtures, and full template generation/install/browser check; no official release or historical rollback claim.'});
  console.log(`PASS ${suppliedArchive?'supplied tgz public API consumption':'real tgz install → upgrade → rollback'}; results: ${path.join(out,'package-result.json')}`);

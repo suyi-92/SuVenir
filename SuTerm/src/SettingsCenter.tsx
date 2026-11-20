@@ -1,0 +1,99 @@
+import { Children, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Button, TextField } from "@mono-ui/core";
+import "./settings-center.css";
+
+const categories = ["终端外观", "SSH 与主机", "终端增强", "终端录制", "帮助"] as const;
+const catalog = [
+  ["终端外观", "界面主题", "应用 外观 深色 浅色", "theme"],
+  ["终端外观", "终端配色", "配色 主题 跟随界面 深色 浅色", "scheme"],
+  ["终端外观", "默认字号", "字体 大小 px", "font"],
+  ["终端外观", "行距", "行高 排版", "height"],
+  ["终端外观", "回滚行数", "输出 历史 缓冲", "scrollback"],
+  ["SSH 与主机", "通用私钥路径", "通用密钥 认证 OpenSSH", "keypath"],
+  ["终端增强", "终端增强", "Shell 集成 执行历史 命令历史 SFTP 目录跟随 鼠标 粘贴", "terminal-enhancement"],
+  ["终端录制", "单条录制限额", "容量 MiB", "file-cap"],
+  ["终端录制", "全局录制限额", "容量 MiB", "total-cap"],
+  ["终端录制", "录制轮转", "容量 分段", "rotate"],
+  ["终端录制", "自动保留策略", "自动清理 录制", "prune"],
+  ["终端录制", "保留天数", "清理 录制", "days"],
+  ["终端录制", "保留数量", "清理 录制", "count"],
+  ["帮助", "使用帮助", "快捷键 说明 关于", "help"],
+] as const;
+
+/** Runs in the displaying webview so search and focus never target the owner window. */
+export function SettingsCenter({ children, value, disabled }: { children?: ReactNode; value?: string; disabled?: boolean }) {
+  const [category, setCategory] = useState<string>(value ?? categories[0]);
+  const [query, setQuery] = useState("");
+  const [searchJump, setSearchJump] = useState<{ id: string } | null>(null);
+  const [selected, setSelected] = useState(0);
+  const panel = useRef<HTMLDivElement>(null);
+  const searchBox = useRef<HTMLDivElement>(null);
+  const categoriesRef = useRef<HTMLElement>(null);
+  const content = Children.toArray(children);
+  const term = query.trim().toLowerCase();
+  const results = term ? catalog.filter(row => row.slice(0, 3).join(" ").toLowerCase().includes(term)) : [];
+  function jump(index: number) {
+    if (disabled) return;
+    const match = results[index];
+    if (!match) return;
+    setCategory(match[0]); setSearchJump({ id: match[3] }); setQuery(""); setSelected(0);
+  }
+  useLayoutEffect(() => {
+    if (!searchJump) return;
+    const row = panel.current?.querySelector<HTMLElement>(`[data-setting-item="${searchJump.id}"]`);
+    const controls = row?.querySelectorAll<HTMLElement>('input, button, select, [tabindex="0"]');
+    const control = controls && Array.from(controls).find(element => element.tabIndex >= 0 && element.getClientRects().length > 0
+      && !element.matches(':disabled, [aria-disabled="true"]') && !element.closest('[hidden], [inert], [aria-hidden="true"]')
+      && getComputedStyle(element).visibility === 'visible');
+    const categoryButton = categoriesRef.current?.querySelector<HTMLElement>('[aria-current="page"]');
+    (control ?? categoryButton)?.focus({ preventScroll: true });
+    (control ?? row)?.scrollIntoView({ block: "nearest" });
+  }, [searchJump]);
+  useLayoutEffect(() => {
+    if (!term) return;
+    const window = searchBox.current?.ownerDocument.defaultView;
+    function clearSearch(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.keyCode === 229
+        || !(event.target instanceof Node) || !searchBox.current?.contains(event.target)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setQuery("");
+    }
+    // The dialog handles Escape during document capture. The search gets the first Escape.
+    window?.addEventListener("keydown", clearSearch, true);
+    return () => window?.removeEventListener("keydown", clearSearch, true);
+  }, [term]);
+  return <div className="settings-center">
+    <aside className="settings-index">
+      <div className="settings-search" ref={searchBox} onKeyDown={event => {
+        if (disabled || event.nativeEvent.isComposing || !term) return;
+        if (!results.length) return;
+        if (event.key === "Enter" && event.target instanceof HTMLInputElement) { event.preventDefault(); jump(selected); }
+        if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+          event.preventDefault(); setSelected((selected + results.length + (event.key === "ArrowDown" ? 1 : -1)) % results.length);
+        }
+      }}>
+        <TextField label="搜索设置" hideLabel placeholder="搜索设置" value={query} disabled={disabled} onChange={event => { setQuery(event.target.value); setSelected(0); }} />
+        {!disabled && term && <div className="settings-results" aria-label="设置搜索结果">
+          {results.length ? results.map(([section, label,, id], index) =>
+            <button type="button" key={id} data-selected={index === selected || undefined} onClick={() => jump(index)}>{label}{section !== label && <small>{section}</small>}</button>) : <span role="status">没有匹配设置</span>}
+        </div>}
+      </div>
+      <nav ref={categoriesRef} aria-label="设置分类" onKeyDown={event => {
+        if (disabled) return;
+        const index = categories.findIndex(value => value === category);
+        const next = event.key === "ArrowDown" ? (index + 1) % categories.length : event.key === "ArrowUp" ? (index + categories.length - 1) % categories.length : event.key === "Home" ? 0 : event.key === "End" ? categories.length - 1 : -1;
+        if (next < 0) return;
+        event.preventDefault(); setCategory(categories[next]); setQuery("");
+        categoriesRef.current?.querySelectorAll("button")[next]?.focus();
+      }}>
+        {categories.map(name => <Button key={name} variant="ghost" size="sm" aria-current={category === name ? "page" : undefined} disabled={disabled} onClick={() => { setQuery(""); setCategory(name); }}>{name}</Button>)}
+      </nav>
+    </aside>
+    <div ref={panel} className="settings-content">
+      {categories.map((name, index) => <section key={name} aria-label={name} hidden={category !== name}>
+        <h2>{name}</h2>{content[index]}
+      </section>)}
+    </div>
+  </div>;
+}

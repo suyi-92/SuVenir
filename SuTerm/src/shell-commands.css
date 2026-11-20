@@ -1,0 +1,36 @@
+.shell-commands { display: grid; gap: 1rem; min-width: 0; container-type: inline-size; }
+.shell-command-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.shell-commands > [role="tablist"] { padding-bottom: .75rem; border-bottom: 1px solid var(--ui-border); }
+.shell-command-library-bar { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem 1rem; }
+.shell-command-filters { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); flex: 1 1 20rem; gap: .75rem; min-width: 0; }
+.shell-command-filters > * { min-width: 0; }
+.shell-command-workspace { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); align-items: start; gap: 1rem; }
+.shell-command-editor, .shell-command-send { display: grid; gap: .75rem; }
+.shell-command-list { display: grid; gap: .75rem; }
+.shell-command-item { display: grid; gap: .5rem; padding-block: .75rem; border-bottom: 1px solid var(--border-subtle, var(--border)); }
+.shell-command-item p, .shell-commands > p { margin: 0; }
+.shell-command-workspace .shell-command-list { gap: .375rem; min-width: 0; }
+.shell-command-workspace .shell-command-item { gap: .375rem; min-width: 0; padding: .625rem .75rem; border: 1px solid var(--ui-border); border-radius: .5rem; }
+.shell-command-item[data-selected="true"] { background: color-mix(in srgb, var(--ui-text) 6%, var(--ui-surface)); }
+.shell-command-item-heading { gap: .25rem .5rem; min-width: 0; }
+.shell-command-item-heading > button { min-width: 0; max-width: 100%; }
+.shell-command-item-heading > span, .shell-command-title, .shell-command-send h3, .shell-command-send p { overflow-wrap: anywhere; }
+.shell-command-title { white-space: normal; }
+.shell-command-item-heading > span, .shell-command-item > p, .shell-command-empty { color: var(--ui-secondary, inherit); }
+.shell-command-item > p { overflow-wrap: anywhere; }
+.shell-command-workspace .shell-command-item > p { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.shell-command-send, .shell-command-empty { min-width: 0; margin: 0; padding: 1rem; border: 1px solid var(--ui-border); border-radius: .625rem; }
+.shell-command-send h3, .shell-command-send p { margin: 0; }
+.shell-command-send [aria-label="脱敏命令预览"] { padding: .625rem .75rem; background: var(--ui-bg); border: 1px solid var(--ui-border); border-radius: .375rem; }
+.shell-command-parameter { display: grid; gap: .5rem; min-width: 0; border: 1px solid var(--border-subtle, var(--border)); border-radius: var(--radius-md, .5rem); }
+.shell-commands pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .85rem; }
+.shell-commands .shell-command-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shell-commands .shell-command-item[data-selected="true"] .shell-command-summary { white-space: pre-wrap; }
+
+@container (max-width: 640px) {
+  .shell-command-workspace { grid-template-columns: minmax(0, 1fr); }
+}
+
+@container (max-width: 24rem) {
+  .shell-command-filters { grid-template-columns: minmax(0, 1fr); }
+}

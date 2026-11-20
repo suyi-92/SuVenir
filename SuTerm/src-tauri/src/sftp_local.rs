@@ -53,6 +53,7 @@ pub struct Grant {
     root: Dir,
     pub label: PathBuf,
     identities: Mutex<HashMap<String, (u64, u64)>>,
+    _ancestors: Vec<Dir>,
 }
 pub struct Parent {
     pub dir: Dir,
@@ -133,6 +134,39 @@ impl Grant {
             root,
             label,
             identities: Mutex::new(identities),
+            _ancestors: Vec::new(),
+        })
+    }
+    pub fn subdirectory(&self, relative: &str) -> io::Result<Self> {
+        let Parent {
+            dir: root,
+            _ancestors: chain,
+        } = self.directory(relative)?;
+        let mut ancestors = self
+            ._ancestors
+            .iter()
+            .map(Dir::try_clone)
+            .collect::<io::Result<Vec<_>>>()?;
+        ancestors.extend(chain);
+        let meta = root.dir_metadata()?;
+        let identities = HashMap::from([(
+            String::new(),
+            (MetadataExt::dev(&meta), MetadataExt::ino(&meta)),
+        )]);
+        #[cfg(windows)]
+        let label = {
+            use std::os::windows::ffi::OsStringExt;
+            PathBuf::from(std::ffi::OsString::from_wide(&final_path(
+                &root.try_clone()?.into_std_file(),
+            )?))
+        };
+        #[cfg(not(windows))]
+        let label = self.label.join(relative);
+        Ok(Self {
+            root,
+            label,
+            identities: Mutex::new(identities),
+            _ancestors: ancestors,
         })
     }
     pub fn components(relative: &str) -> io::Result<Vec<&str>> {
@@ -261,17 +295,26 @@ impl Grant {
     pub fn temporary_recorded(
         &self,
         relative: &str,
+        record: impl FnMut(&str) -> io::Result<()>,
+    ) -> io::Result<(File, Temporary)> {
+        self.temporary_recorded_mode(relative, false, record)
+    }
+    pub fn temporary_recorded_mode(
+        &self,
+        relative: &str,
+        overwrite: bool,
         mut record: impl FnMut(&str) -> io::Result<()>,
     ) -> io::Result<(File, Temporary)> {
         let (parent, name) = self.parent(relative)?;
         match parent.dir.symlink_metadata(&name) {
             Ok(meta) if linked(&meta) => return Err(denied("目标包含链接或重解析点")),
-            Ok(_) => {
+            Ok(meta) if !overwrite || !meta.is_file() => {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
                     "本地目标已存在，目录批次不会覆盖",
                 ))
             }
+            Ok(_) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
@@ -317,6 +360,32 @@ impl Grant {
             }
         }
         Err(denied("无法创建独占临时文件"))
+    }
+    /// Delete a single scanned leaf through its verified handle on Windows.
+    /// Directories must already be empty. Saved display labels grant no access.
+    pub fn remove_verified(&self, relative: &str, expected: &Stamp, directory: bool) -> io::Result<()> {
+        let (parent, name) = self.parent(relative)?;
+        let before = parent.dir.symlink_metadata(&name)?;
+        if Stamp::of(&before) != *expected || before.is_dir() != directory {
+            return Err(denied("清理目标在预览后已改变"));
+        }
+        #[cfg(windows)]
+        {
+            use cap_std::fs::OpenOptionsExt;
+            let mut options = OpenOptions::new();
+            options.read(true).follow(FollowSymlinks::No).share_mode(3)
+                .access_mode(0x80010000).custom_flags(0x02000000 | 0x00200000);
+            let owned = parent.dir.open_with(&name, &options)?;
+            let meta = owned.metadata()?;
+            if Stamp::of(&meta) != *expected || linked(&meta) != linked(&before) {
+                return Err(denied("清理目标身份已改变"));
+            }
+            delete_owned(&owned.into_std())
+        }
+        #[cfg(not(windows))]
+        {
+            if directory { parent.dir.remove_dir(name) } else { parent.dir.remove_file(name) }
+        }
     }
 }
 pub struct Temporary {
@@ -443,14 +512,19 @@ impl Temporary {
         residual
     }
     pub fn publish(&mut self) -> io::Result<()> {
+        self.publish_mode(false)
+    }
+    pub fn publish_mode(&mut self, overwrite: bool) -> io::Result<()> {
         #[cfg(windows)]
-        rename_owned(&self.owned, &self.parent.dir, &self.name)?;
+        rename_owned_replace(&self.owned, &self.parent.dir, &self.name, overwrite)?;
         #[cfg(not(windows))]
         {
-            self.parent
-                .dir
-                .hard_link(self.part.as_ref().unwrap(), &self.parent.dir, &self.name)?;
-            self.parent.dir.remove_file(self.part.as_ref().unwrap())?;
+            if overwrite {
+                self.parent.dir.rename(self.part.as_ref().unwrap(), &self.parent.dir, &self.name)?;
+            } else {
+                self.parent.dir.hard_link(self.part.as_ref().unwrap(), &self.parent.dir, &self.name)?;
+                self.parent.dir.remove_file(self.part.as_ref().unwrap())?;
+            }
         }
         self.part = None;
         Ok(())
@@ -532,10 +606,6 @@ fn final_path(file: &File) -> io::Result<Vec<u16>> {
     }
     path.truncate(written as usize);
     Ok(path)
-}
-#[cfg(windows)]
-fn rename_owned(file: &File, parent: &Dir, name: &str) -> io::Result<()> {
-    rename_owned_replace(file, parent, name, false)
 }
 #[cfg(windows)]
 fn rename_owned_replace(file: &File, parent: &Dir, name: &str, replace: bool) -> io::Result<()> {

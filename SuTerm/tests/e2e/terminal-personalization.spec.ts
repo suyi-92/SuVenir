@@ -4,7 +4,7 @@ import type { Host, SshConfigHost } from "../../src/hosts";
 import { terminalThemes, type TerminalColorScheme } from "../../src/terminal-theme";
 import { createWorkspaceDocument, defaultTerminalSettings } from "../../src/workspace-storage";
 import { createWorkspace } from "../../src/workspace";
-import { activeBackendId, chooseApplicationAction, installSshMock, outputSsh, sshCalls, terminalShortcut } from "./ssh-fixture";
+import { chooseTerminalAction, activeBackendId, chooseApplicationAction, installSshMock, outputSsh, sshCalls, terminalShortcut } from "./ssh-fixture";
 
 const workspaceKey = "suterm.workspace.v1";
 const host: Host = {
@@ -16,16 +16,6 @@ const otherHost: Host = {
 };
 const backgroundColors = { light: "rgb(255, 255, 255)", dark: "rgb(23, 25, 29)" };
 const cursorColors = { light: "rgb(54, 95, 157)", dark: "rgb(145, 180, 250)" };
-const commandPanelColors = {
-  light: {
-    background: "rgb(255, 255, 255)", text: "rgb(37, 43, 53)", muted: "rgb(103, 113, 127)",
-    buttonBackground: "rgb(255, 255, 255)", buttonText: "rgb(37, 37, 37)",
-  },
-  dark: {
-    background: "rgb(27, 31, 37)", text: "rgb(237, 240, 245)", muted: "rgb(163, 173, 188)",
-    buttonBackground: "rgb(27, 27, 27)", buttonText: "rgb(237, 237, 237)",
-  },
-};
 type ThemeWindow = Window & {
   __personalizationTerminals: Record<string, Terminal>;
   __personalizationBefore: Record<string, { terminal: Terminal; node: Element }>;
@@ -64,10 +54,11 @@ async function openHost(page: Page, name = host.name) {
 
 async function selectColorScheme(page: Page, label: string) {
   await chooseApplicationAction(page, "终端设置");
-  const dialog = page.getByRole("dialog", { name: "终端设置", exact: true });
+  const dialog = page.getByRole("dialog", { name: "应用设置", exact: true });
   await dialog.getByRole("combobox", { name: "终端配色", exact: true }).click();
   await page.getByRole("option", { name: label, exact: true }).click();
   await dialog.getByRole("button", { name: "保存终端设置", exact: true }).click();
+  await dialog.getByRole("button", { name: "关闭", exact: true }).click();
   await expect(dialog).not.toBeVisible();
 }
 
@@ -89,17 +80,25 @@ async function expectTerminalTheme(page: Page, scheme: TerminalColorScheme, coun
   }
 }
 
-async function expectCommandPanelTheme(panel: Locator, scheme: TerminalColorScheme) {
-  const colors = commandPanelColors[scheme];
+async function expectCommandPanelTheme(panel: Locator, _scheme: TerminalColorScheme) {
+  const colors = await panel.evaluate(() => {
+    const probe = document.createElement("span");
+    probe.style.setProperty("transition", "none", "important");
+    probe.style.backgroundColor = "var(--ui-surface)";
+    probe.style.color = "var(--ui-text)";
+    document.body.append(probe);
+    const style = getComputedStyle(probe);
+    const result = { background: style.backgroundColor, text: style.color, secondary: "" };
+    probe.style.color = "var(--ui-secondary)";
+    result.secondary = getComputedStyle(probe).color;
+    probe.remove();
+    return result;
+  });
   await expect(panel).toHaveCSS("background-color", colors.background);
-  await expect(panel.locator("header > span")).toHaveCSS("color", colors.text);
-  for (const description of await panel.locator(":scope > p, .command-item p").all()) {
-    await expect(description).toHaveCSS("color", colors.muted);
-  }
-  const command = panel.getByRole("button", { name: "填入命令 ls -la", exact: true });
+  await expect(panel.locator(".ui-dialog-header h2")).toHaveCSS("color", colors.text);
+  const command = panel.getByRole("button", { name: "查看目录", exact: true });
   await expect(command).toBeEnabled();
-  await expect(command).toHaveCSS("background-color", colors.buttonBackground);
-  await expect(command).toHaveCSS("color", colors.buttonText);
+  await expect(command).toHaveCSS("color", colors.secondary);
 }
 
 async function fontSizes(page: Page) {
@@ -138,6 +137,27 @@ async function expectTerminalDropAccent(page: Page, scheme: TerminalColorScheme)
   await expect(source.locator("textarea.xterm-helper-textarea")).toBeFocused();
 }
 
+test("an empty welcome workspace remembers an explicit sidebar choice across launches", async ({ page }) => {
+  await seed(page);
+  const hosts = page.getByRole("button", { name: "主机", exact: true });
+  await expect(hosts).toHaveAttribute("aria-expanded", "true");
+  await hosts.click();
+  const storedSidebar = () => page.evaluate(() => localStorage.getItem("suterm.sidebar.v1"));
+  await expect.poll(storedSidebar).toBe("closed");
+  await page.reload();
+  await expect(hosts).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("button", { name: "任务", exact: true })).toHaveCount(0);
+  await page.evaluate(() => localStorage.setItem("suterm.sidebar.v1", "background"));
+  await page.reload();
+  await expect(hosts).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByRole("button", { name: "浏览全部主机", exact: true })).toHaveCount(0);
+  await hosts.click();
+  await page.getByRole("button", { name: "浏览全部主机", exact: true }).click();
+  await expect.poll(storedSidebar).toBe("hosts");
+  await expect(page.getByRole("region", { name: "主机首页" })).toBeVisible();
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
+});
+
 for (const theme of ["dark", "light"] as const) {
   test(`the toolbar theme switch and command snippets follow the ${theme} interface independently of the terminal palette`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 960 });
@@ -145,8 +165,8 @@ for (const theme of ["dark", "light"] as const) {
     const next = theme === "light" ? "dark" : "light";
     const switchLabel = next === "light" ? "切换浅色模式" : "切换深色模式";
     const oppositeLabel = theme === "light" ? "切换浅色模式" : "切换深色模式";
-    const topbar = page.locator(".workspace-topbar");
-    const toggle = topbar.getByRole("button", { name: switchLabel, exact: true });
+    const preferences = page.getByRole("group", { name: "外观与设置" });
+    const toggle = preferences.getByRole("button", { name: switchLabel, exact: true });
     await expect(toggle).toBeEnabled();
     await expect(toggle).not.toHaveAttribute("title");
     await toggle.hover();
@@ -158,22 +178,22 @@ for (const theme of ["dark", "light"] as const) {
     await expect(page.locator("html")).toHaveAttribute("data-theme", next);
     await page.reload();
     await expect(page.locator("html")).toHaveAttribute("data-theme", next);
-    await topbar.getByRole("button", { name: oppositeLabel, exact: true }).click();
+    await preferences.getByRole("button", { name: oppositeLabel, exact: true }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-    await topbar.getByRole("button", { name: "应用设置", exact: true }).click();
-    await expect(page.getByRole("menu")).toBeVisible();
-    await expect(page.getByRole("menuitem", { name: /^切换[浅深]色模式$/u })).toHaveCount(0);
+    await preferences.getByRole("button", { name: "应用设置", exact: true }).click();
+    await expect(page.getByRole("dialog", { name: "应用设置", exact: true })).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "设置分类" })).toBeVisible();
     await page.keyboard.press("Escape");
     expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
 
     await openHost(page);
     await selectColorScheme(page, next === "light" ? "浅色" : "深色");
     await expectTerminalTheme(page, next);
-    await topbar.getByRole("button", { name: "命令片段", exact: true }).click();
-    const panel = page.getByRole("complementary", { name: "命令片段", exact: true });
+    await chooseTerminalAction(page, "命令片段");
+    const panel = page.getByRole("dialog", { name: "命令", exact: true });
     await expect(panel).toBeVisible();
     await expectCommandPanelTheme(panel, theme);
-    await topbar.getByRole("button", { name: switchLabel, exact: true }).click();
+    await preferences.getByRole("button", { name: switchLabel, exact: true }).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme", next);
     await expect(panel).toBeVisible();
     await expectCommandPanelTheme(panel, next);
@@ -190,9 +210,9 @@ for (const theme of ["dark", "light"] as const) {
     await seed(page, { theme, raw: JSON.stringify(archive) });
     await expect(page.getByText("工作区保存已暂停", { exact: true })).toHaveCount(0);
     await chooseApplicationAction(page, "终端设置");
-    const dialog = page.getByRole("dialog", { name: "终端设置", exact: true });
+    const dialog = page.getByRole("dialog", { name: "应用设置", exact: true });
     await expect(dialog.getByRole("combobox", { name: "终端配色", exact: true })).toHaveText("跟随界面（默认）");
-    await dialog.getByRole("button", { name: "取消", exact: true }).click();
+    await dialog.getByRole("button", { name: "关闭", exact: true }).click();
     await openHost(page);
     await expectTerminalTheme(page, theme);
     const next = theme === "light" ? "dark" : "light";
@@ -213,7 +233,7 @@ test("terminal personalization updates visible and background sessions while pre
   await openHost(page, otherHost.name);
   const secondBackend = await activeBackendId(page);
   await outputSsh(page, secondBackend, "\r\nSECOND_COLOR_OUTPUT\r\n");
-  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await chooseTerminalAction(page, "左右分屏");
   await terminalShortcut(page, "Control+Equal");
   await terminalShortcut(page, "Control+Equal");
   await expect.poll(() => fontSizes(page)).toEqual([15, 14, 16]);
@@ -279,61 +299,48 @@ test("an explicit terminal palette survives restart and following the interface 
 });
 
 for (const theme of ["dark", "light"] as const) {
-  for (const width of [920, 1280]) {
-    test(`the ${theme} host home lists every host and supports filtering and keyboard opening at ${width}px`, async ({ page }) => {
-      await page.setViewportSize({ width, height: 620 });
-      const hosts = Array.from({ length: 18 }, (_, index) => ({
+  for (const width of [920, 1400]) {
+    test(`welcome and host navigation remain independent at ${width}px in ${theme} mode`, async ({ page }) => {
+      await page.setViewportSize({ width, height: width === 920 ? 620 : 900 });
+      const hosts = Array.from({ length: 39 }, (_, index) => ({
         ...host, id: `home-host-${index}`, name: `Home node ${String(index + 1).padStart(2, "0")}`,
         address: `192.0.2.${index + 10}`, group: index % 2 ? "计算节点" : "开发环境",
       }));
       const config = { alias: "home-config", address: "198.51.100.155", user: "fixture", port: 22 };
-      await seed(page, { hosts, theme, configHosts: [config] });
+      const archive = createWorkspaceDocument(createWorkspace(), [],
+        ["removed-host", ...hosts.slice(0, 6).map(item => item.id)], defaultTerminalSettings,
+        { connectionsOpen: false, commandsOpen: false });
+      await seed(page, { hosts, theme, configHosts: [config], raw: JSON.stringify(archive) });
       const home = page.getByRole("region", { name: "主机首页", exact: true });
-      await expect(home.getByRole("article")).toHaveCount(19);
-      await expect(page.locator(".connection-browser, .session-tab, .terminal-emulator")).toHaveCount(0);
-      await expect(home.locator('[aria-label="主机数量"]')).toHaveText("19");
-      await expect(home.getByRole("button", { name: "新建连接", exact: true })).toBeVisible();
-      const layout = await home.evaluate(element => {
-        const grid = element.querySelector(".host-home-grid")!;
-        return {
-          columns: getComputedStyle(grid).gridTemplateColumns.split(" ").length,
-          scrollable: element.scrollHeight > element.clientHeight,
-          fitsViewport: element.getBoundingClientRect().bottom <= innerHeight + 1,
-          documentOverflow: document.documentElement.scrollWidth > innerWidth,
-        };
-      });
-      expect(layout.columns).toBeGreaterThanOrEqual(2);
-      expect(layout).toMatchObject({ scrollable: true, fitsViewport: true, documentOverflow: false });
-      expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
-
-      const search = home.getByRole("searchbox", { name: "搜索主机", exact: true });
-      await search.fill("Home node 07");
-      await expect(home.getByRole("article")).toHaveCount(1);
-      await expect(home.locator('[aria-label="主机数量"]')).toHaveText("1 / 19");
-      await search.fill("");
-      const group = home.getByRole("combobox", { name: "主机分组", exact: true });
-      await group.click();
-      await page.getByRole("option", { name: "开发环境", exact: true }).click();
-      await expect(home.getByRole("article")).toHaveCount(9);
-      await expect(home.getByRole("status", { name: "匹配主机数量", exact: true })).toHaveText("匹配 9 台主机，共 19 台");
-      await group.click();
-      await page.getByRole("option", { name: "全部分组", exact: true }).click();
-      await expect(home.getByRole("article")).toHaveCount(19);
-      const open = home.getByRole("button", { name: `打开 ${config.alias} 终端`, exact: true });
-      await open.scrollIntoViewIfNeeded();
-      expect(await home.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
-      await open.focus();
-      await open.press("Enter");
-      await expect(home).toHaveCount(0);
-      await expect(page.locator('.session-pane[data-primary="true"] textarea.xterm-helper-textarea')).toBeFocused();
-      await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
-      expect((await sshCalls(page, "ssh_connect"))[0].args.host.sshAlias).toBe(config.alias);
-      const close = page.getByRole("button", { name: `关闭 ${config.alias} 会话 1`, exact: true });
-      await close.focus();
-      await close.press("Enter");
+      const panel = page.getByRole("complementary", { name: "连接面板", exact: true });
+      const browse = home.getByRole("button", { name: "浏览全部主机" });
       await expect(home).toBeVisible();
-      await expect(home.getByRole("searchbox", { name: "搜索主机", exact: true })).toBeFocused();
-      await expect(home.getByRole("article")).toHaveCount(19);
+      await expect(panel.getByRole("article")).toHaveCount(40);
+      const recent = home.getByRole("list", { name: "最近连接" }).getByRole("button");
+      await expect(recent).toHaveCount(4);
+      await expect(recent.first()).toHaveAccessibleName(/^继续连接 Home node 01/u);
+      await expect(home.getByRole("button", { name: "终端恢复" })).toHaveCount(0);
+      await expect(page.locator(".workspace-topbar, .terminal-emulator")).toHaveCount(0);
+      await expect(panel.getByRole("searchbox")).toHaveCount(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await page.getByRole("button", { name: "主机", exact: true }).click();
+      await expect(panel).toBeHidden();
+      await expect(recent).toHaveCount(4);
+      await browse.press("Enter");
+      const search = panel.getByRole("searchbox", { name: "搜索主机" });
+      await expect(search).toBeFocused();
+      await search.fill(config.alias);
+      await expect(panel.getByRole("article")).toHaveCount(1);
+      await expect(recent).toHaveCount(4);
+      expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
+      await panel.getByRole("button", { name: `打开 ${config.alias} 终端`, exact: true }).press("Enter");
+      await expect(page.locator('.session-pane[data-primary="true"] textarea.xterm-helper-textarea')).toBeFocused();
+      expect((await sshCalls(page, "ssh_connect"))[0].args.host.sshAlias).toBe(config.alias);
+      await page.getByRole("button", { name: `关闭 ${config.alias} 会话 1`, exact: true }).press("Enter");
+      await expect(page.getByRole("button", { name: "主机", exact: true })).toBeFocused();
+      await expect(recent.first()).toHaveAccessibleName(/^继续连接 home-config/u);
+      await recent.first().press("Enter");
+      await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(2);
     });
   }
 }

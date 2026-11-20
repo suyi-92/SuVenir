@@ -69,6 +69,22 @@ test("recovery requires the current configured and already authenticated origina
   }
 });
 
+test("quick SFTP recovery uses the authenticated endpoint across promotion to a saved host", () => {
+  const quick = { id: "quick-ssh:fixture", name: "alias", address: "alias", port: 22, useConfigPort: true as const,
+    user: "", group: "", note: "" };
+  const saved = { ...quick, name: "收藏的主机", user: "deployer", port: 2227, configTarget: "alias", useConfigUser: true as const };
+  const effective = { hostname: ["machine.example.test"], user: ["deployer"], port: ["2227"] };
+  const connection = { jobId: "sftp", ready: true, finalizing: false, host: quick, job: { status: "running", effectiveConfig: effective } };
+  const target = { hostId: quick.id, label: quick.name, user: "deployer", port: 2227, address: "machine.example.test", sshAlias: "alias" };
+  assert.ok(sftpRecoveryConnectionEligible(target, connection, [saved]));
+  for (const key of ["hostname", "port", "user"] as const) {
+    assert.equal(sftpRecoveryConnectionEligible(target, { ...connection, job: { ...connection.job, effectiveConfig: { ...effective, [key]: ["changed"] } } }, [saved]), false);
+  }
+  assert.equal(sftpRecoveryConnectionEligible(target, { ...connection, job: { status: "running" } }, [saved]), false);
+  assert.equal(sftpRecoveryConnectionEligible(target, connection, [{ ...saved, useConfigPort: undefined }]), false);
+  assert.equal(sftpRecoveryConnectionEligible(target, connection, [{ ...saved, useConfigUser: undefined }]), false);
+});
+
 test("download overwrite conflicts retain only a structured exact path for fresh picker confirmation", () => {
   const target = "C:\\local\\literal\nactual.bin";
   const conflict = `SFTP_RECOVERY_CONFLICT:${JSON.stringify({ path: target })}`;

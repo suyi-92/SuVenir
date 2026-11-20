@@ -38,7 +38,7 @@ function SftpWindowView() {
 }
 
 export function NativeSftpWindow() {
-  return <ThemeProvider><TooltipProvider><ToastProvider duration={3200}>
+  return <ThemeProvider><TooltipProvider delayDuration={0}><ToastProvider duration={3200}>
     <WindowTheme /><SftpWindowView />
   </ToastProvider></TooltipProvider></ThemeProvider>;
 }

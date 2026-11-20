@@ -162,6 +162,7 @@ impl Record {
             && self.target.port == target.port
             && self.target.user == target.user
             && self.target.ssh_alias == target.ssh_alias
+            && self.target.config_revision.as_ref().is_none_or(|revision| crate::ssh::checkpoint_revision_matches(revision,target.config_revision.as_deref(),target))
     }
 }
 #[derive(Serialize, Deserialize)]

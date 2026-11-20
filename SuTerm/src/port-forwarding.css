@@ -1,15 +1,66 @@
-.port-forwarding { display: grid; gap: 14px; min-width: 0; }
-.forward-toolbar, .forward-toolbar > div, .forward-rule-heading, .forward-rule-actions, .forward-form-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.forward-toolbar { justify-content: space-between; }
-.forward-toolbar p, .forward-form p { margin: 0; }
-.forward-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 14px; border: 1px solid var(--ui-border); border-radius: 8px; }
-.forward-form > p, .forward-form-actions { grid-column: 1 / -1; }
-.forward-list { display: grid; gap: 12px; max-height: 52vh; overflow: auto; min-width: 0; }
-.forward-rule { display: grid; gap: 10px; min-width: 0; padding: 14px; border: 1px solid var(--ui-border); border-radius: 8px; }
-.forward-rule-heading strong { min-width: 0; overflow-wrap: anywhere; }
-.forward-route { display: flex; flex-wrap: wrap; gap: 8px; align-items: baseline; min-width: 0; }
-.forward-route > span { min-width: 0; overflow-wrap: anywhere; }
-.forward-endpoint { font-variant-numeric: tabular-nums; font-family: var(--font-mono, monospace); }
-.forward-result { margin: 0; overflow-wrap: anywhere; }
-.forward-diagnostic { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; font-size: 12px; }
-@media (max-width: 640px) { .forward-form { grid-template-columns: minmax(0, 1fr); } }
+.port-forwarding {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+}
+.forward-toolbar, .forward-scope, .forward-rule-heading, .forward-rule-actions, .forward-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  align-items: center;
+}
+.forward-toolbar > *, .forward-rescan > *, .forward-rule-actions > * { max-width: 100%; }
+.forward-scope { justify-content: space-between; }
+.forward-scope > p, .forward-note {
+  margin: 0;
+  color: var(--ui-muted);
+  font-size: 12px;
+}
+.forward-form, .forward-list {
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-surface);
+}
+.forward-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.forward-form > p, .forward-options, .forward-form-actions { grid-column: 1 / -1; }
+.forward-options { display: grid; gap: 6px; }
+.forward-list { display: grid; padding: 0; }
+.forward-list > .forward-note { padding: 10px; }
+.forward-rule { display: grid; gap: 8px; min-width: 0; padding: 10px; scroll-margin-block: 8px; }
+.forward-rule + .forward-rule { border-block-start: 1px solid var(--ui-border); }
+.forward-rule[data-located] { box-shadow: inset 2px 0 var(--ui-accent); background: var(--app-selected); }
+.forward-rule[data-located]:first-child { border-start-start-radius: inherit; border-start-end-radius: inherit; }
+.forward-rule[data-located]:last-child { border-end-start-radius: inherit; border-end-end-radius: inherit; }
+.forward-rule-heading { justify-content: space-between; }
+.forward-rule-heading h2 { min-width: 0; margin: 0; font-size: 14px; }
+.forward-route { display: grid; gap: 4px; min-width: 0; }
+.forward-endpoint { margin: 0; font: 12px/1.5 var(--ui-mono); }
+.forward-result { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
+.forward-result > p { margin: 4px 0; }
+.forward-diagnostic { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; margin: 6px 0 0; font-size: 12px; }
+.forward-diagnostic:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; }
+.forward-settings { display: grid; align-items: start; gap: 8px; font-size: 12px; }
+.forward-settings > p { margin: 0; }
+.forward-discovery {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-md);
+  background: var(--ui-surface);
+}
+.forward-discovery-heading, .forward-listener, .forward-listener-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.forward-discovery-heading, .forward-listener { justify-content: space-between; }
+.forward-discovery-heading h2 { margin: 0; font-size: 14px; }
+.forward-listeners { display: grid; max-height: min(340px, 43vh); overflow: auto; margin: 0; padding: 0; list-style: none; }
+.forward-listener { padding: 7px 2px; border-block-start: 1px solid var(--ui-border); }
+.forward-listener-detail { display: grid; justify-items: start; min-width: 0; gap: 2px; overflow-wrap: anywhere; }
+.forward-endpoint { overflow-wrap: anywhere; }

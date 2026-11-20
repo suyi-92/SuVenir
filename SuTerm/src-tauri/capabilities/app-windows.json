@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "application-window-views",
+  "description": "Registered native application views can only listen for owner snapshots and synchronize their theme. Runtime commands remain caller guarded.",
+  "windows": ["app-*"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "core:window:allow-set-theme"]
+}

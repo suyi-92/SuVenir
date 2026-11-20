@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
-import { activeBackendId, installSshMock, outputSsh, setConnectionPanelOpen, sshCalls, chooseTerminalAction } from "./ssh-fixture";
+import { chooseHostRowAction, activeBackendId, installSshMock, outputSsh, setConnectionPanelOpen, sshCalls, chooseTerminalAction } from "./ssh-fixture";
 
 const storageKey = "suterm.hosts.v1";
 const host = {
@@ -83,8 +83,8 @@ async function recoveryCopies(page: Page) {
 }
 
 async function editHost(page: Page, name = host.name) {
-  await page.getByRole("button", { name: `编辑 ${name}`, exact: true }).click();
-  return page.getByRole("dialog", { name: "编辑连接", exact: true });
+  await chooseHostRowAction(page, name, "编辑主机");
+  return page.getByRole("dialog", { name: "编辑主机", exact: true });
 }
 
 async function save(dialog: Locator) {
@@ -280,7 +280,7 @@ test("a failed write keeps the draft, reports no success, and can be retried", a
   await expect(page.getByText("连接配置已保存", { exact: true })).toBeVisible();
   expect(JSON.parse((await savedRaw(page))!)[0].address).toBe("192.0.2.77");
   await page.reload();
-  await expect(page.getByRole("article", { name: host.name, exact: true })).toContainText("192.0.2.77");
+  await expect(page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true })).toHaveAccessibleDescription(/192\.0\.2\.77/u);
 });
 
 test("an older tab edits by identity without dropping a host added by another tab", async ({ page, context }) => {
@@ -295,7 +295,7 @@ test("an older tab edits by identity without dropping a host added by another ta
   await newDialog.getByLabel("主机地址", { exact: true }).fill("198.51.100.45");
   await save(newDialog);
   await save(oldDialog);
-  await expect(other.getByRole("article", { name: host.name, exact: true })).toContainText("192.0.2.77");
+  await expect(other.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true })).toHaveAccessibleDescription(/192\.0\.2\.77/u);
   await expect(page.getByRole("article", { name: "added-in-other-tab", exact: true })).toBeVisible();
   const saved = JSON.parse((await savedRaw(page))!);
   expect(saved).toHaveLength(2);
@@ -374,7 +374,7 @@ test("a newly created split pane reads the latest host configuration", async ({ 
   await dialog.getByLabel("用户名", { exact: true }).fill("split-user");
   await save(dialog);
   await showTerminal(page);
-  await page.getByRole("button", { name: "左右分屏", exact: true }).click();
+  await chooseTerminalAction(page, "左右分屏");
   await expect(page.getByRole("region", { name: "original-host 终端面板", exact: true })).toBeVisible();
   await expect(page.getByRole("region", { name: "split-host 终端面板", exact: true })).toBeVisible();
   await expect.poll(async () => (await sshCalls(page, "ssh_connect")).at(-1)!.args.host.user).toBe("split-user");
@@ -390,7 +390,7 @@ for (const reconnectFrom of ["details", "overlay"] as const) {
     let details = page.getByRole("dialog", { name: "连接信息", exact: true });
     await details.getByRole("button", { name: "断开连接", exact: true }).click();
     await details.getByRole("button", { name: "编辑配置", exact: true }).click();
-    const dialog = page.getByRole("dialog", { name: "编辑连接", exact: true });
+    const dialog = page.getByRole("dialog", { name: "编辑主机", exact: true });
     await dialog.getByLabel("连接名称", { exact: true }).fill("reconnected-host");
     await dialog.getByLabel("主机地址", { exact: true }).fill("192.0.2.88");
     await dialog.getByLabel("用户名", { exact: true }).fill("reconnected-user");

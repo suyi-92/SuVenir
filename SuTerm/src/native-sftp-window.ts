@@ -15,7 +15,7 @@ export interface NativeSftpContext {
   blocked: boolean; theme: "dark" | "light"; authHead?: NativeSftpAuthHead | null;
 }
 export interface NativeSftpOwner { publish(): void; show(): Promise<void>; dispose(): void }
-const managerOperations = ["start", "disconnect", "list", "mutate", "upload", "download", "pause", "recover", "uploadDirectories", "downloadTree", "recoverBatch", "pauseBatch", "cancelBatch", "acknowledgeBatch", "showBatchEntries", "cancelTask", "retry", "saveAs"] as const;
+const managerOperations = ["start", "disconnect", "list", "mutate", "upload", "download", "copyRemote", "pause", "setTransferLimit", "recover", "uploadDirectories", "downloadTree", "recoverBatch", "pauseBatch", "cancelBatch", "acknowledgeBatch", "showBatchEntries", "cancelTask", "retry", "saveAs"] as const;
 type ManagerOperation = typeof managerOperations[number];
 const readCommands = {
   sftp_history: "history", sftp_history_acknowledge: "historyAcknowledge", sftp_recoveries: "recoveries",
@@ -24,7 +24,9 @@ const readCommands = {
 } as const;
 type Operation = ManagerOperation | typeof readCommands[keyof typeof readCommands] | "authRespond" | "authCancel" | "presented" | "modal";
 type Command = { operation: Operation; args: Record<string, unknown> };
-interface WireConnection extends Omit<SftpConnection, "entries"> { entriesRevision: number }
+interface WireConnection extends Omit<SftpConnection, "entries" | "directories"> {
+  entriesRevision: number; directories?: Array<Omit<NonNullable<SftpConnection["directories"]>[number], "entries"> & { entriesRevision: number }>;
+}
 interface ViewState {
   hosts: readonly Host[]; connections: readonly WireConnection[]; request?: ToolRequest;
   blocked: boolean; theme: "dark" | "light"; auth: NativeSftpAuthHead | null; busyJobs: readonly string[];
@@ -46,7 +48,7 @@ function hostEqual(a: Host | undefined, b: Host): boolean {
 }
 function requestForChild(request: ToolRequest | undefined): ToolRequest | undefined {
   if (!request) return undefined;
-  return { serial: request.serial, fromHub: request.fromHub, hostId: request.hostId, jobId: request.jobId, ruleId: request.ruleId, history: request.history };
+  return { serial: request.serial, hostId: request.hostId, jobId: request.jobId, ruleId: request.ruleId, history: request.history };
 }
 
 /** All calls reach existing managers in main, with current target checks. */
@@ -102,24 +104,31 @@ export async function createNativeSftpOwner(options: {
         if (clientEpoch <= 0) continue;
         const context = options.getContext();
         const connections = options.manager.getSnapshot();
-        const alive = new Set(connections.map(connection => connection.jobId));
-        for (const key of resources.keys()) if (!alive.has(key)) resources.delete(key);
+        const alive = new Set<string>();
         const wire: WireConnection[] = [];
-        for (const connection of connections) {
-          let resource = resources.get(connection.jobId);
-          const changed = resource?.entries !== connection.entries;
-          if (!resource || changed) { resource = { entries: connection.entries, revision: ++revision }; resources.set(connection.jobId, resource); }
+        async function publishEntries(key: string, entries: SftpConnection["entries"]) {
+          alive.add(key);
+          let resource = resources.get(key);
+          const changed = resource?.entries !== entries;
+          if (!resource || changed) { resource = { entries, revision: ++revision }; resources.set(key, resource); }
           if (full || changed) {
-            const parts = nativeSftpChunks(JSON.stringify(connection.entries));
-            // At most 20,000 protocol entries, each originating in a <=256KiB
-            // frame. Chunks avoid imposing a smaller aggregate directory limit.
+            const parts = nativeSftpChunks(JSON.stringify(entries));
             for (let part = 0; part < parts.length; part++) {
-              await invoke("native_sftp_owner_publish", { expected, frame: { type: "data", key: connection.jobId, revision: resource.revision, part, total: parts.length, data: parts[part] } satisfies Frame });
+              await invoke("native_sftp_owner_publish", { expected, frame: { type: "data", key, revision: resource.revision, part, total: parts.length, data: parts[part] } satisfies Frame });
             }
           }
-          const { entries: _entries, ...summary } = connection;
-          wire.push({ ...summary, entriesRevision: resource.revision });
+          return resource.revision;
         }
+        for (const connection of connections) {
+          const { entries, directories, ...summary } = connection;
+          const entriesRevision = await publishEntries(connection.jobId, entries);
+          const branches: WireConnection["directories"] = [];
+          for (const { entries: children, ...branch } of directories ?? []) {
+            branches.push({ ...branch, entriesRevision: await publishEntries(connection.jobId + ":" + branch.requestId, children) });
+          }
+          wire.push({ ...summary, entriesRevision, directories: branches });
+        }
+        for (const key of resources.keys()) if (!alive.has(key)) resources.delete(key);
         const auth = context.authHead?.job.owner === "sftp" ? context.authHead : null;
         const state: ViewState = { hosts: context.hosts, connections: wire, request: requestForChild(context.request), blocked: context.blocked || !!context.authHead && !auth, theme: context.theme, auth, busyJobs: [...busy] };
         // Summary fields can also contain long POSIX paths. Use the same bounded
@@ -203,7 +212,7 @@ export async function createNativeSftpOwner(options: {
       }
       switch (operation) {
         case "disconnect": return options.manager.disconnect(jobId);
-        case "list": return options.manager.list(jobId, string(values[0]), boolean(values[1] ?? false), values[2] === undefined ? undefined : string(values[2]));
+        case "list": return options.manager.list(jobId, string(values[0]), boolean(values[1] ?? false), values[2] == null ? undefined : string(values[2]), boolean(values[3] ?? false));
         case "mutate": {
           if (!object(values[0])) throw new Error("文件操作参数无效。");
           const action = values[0];
@@ -213,7 +222,9 @@ export async function createNativeSftpOwner(options: {
         }
         case "upload": return await options.manager.upload(jobId, string(values[0]));
         case "download": return await options.manager.download(jobId, strings(values[0]));
+        case "copyRemote": return await options.manager.copyRemote(jobId, strings(values[0]), string(values[1]), values[2] == null ? undefined : string(values[2]));
         case "pause": return await options.manager.pause(jobId, boolean(values[0]));
+        case "setTransferLimit": return await options.manager.setTransferLimit(jobId, number(values[0]));
         case "recover": return await options.manager.recover(jobId, string(values[0]), boolean(values[1]), boolean(values[2] ?? false), values[3] == null ? null : string(values[3]));
         case "uploadDirectories": return await options.manager.uploadDirectories(jobId, string(values[0]), boolean(values[1] ?? true));
         case "downloadTree": return await options.manager.downloadTree(jobId, strings(values[0]), boolean(values[1] ?? true));
@@ -309,10 +320,15 @@ export class NativeSftpClient {
     const connections = state.connections.map(connection => {
       const resource = this.resources.get(connection.jobId);
       if (!resource || resource.revision !== connection.entriesRevision || !Array.isArray(resource.value)) throw new Error("目录更新不完整，请重新连接视图。");
-      const { entriesRevision: _revision, ...summary } = connection;
-      return { ...summary, entries: resource.value } as SftpConnection;
+      const { entriesRevision: _revision, directories, ...summary } = connection;
+      const branches = (directories ?? []).map(({ entriesRevision, ...branch }) => {
+        const entries = this.resources.get(connection.jobId + ":" + branch.requestId);
+        if (!entries || entries.revision !== entriesRevision || !Array.isArray(entries.value)) throw new Error("目录分支更新不完整。");
+        return { ...branch, entries: entries.value };
+      });
+      return { ...summary, entries: resource.value, directories: branches } as SftpConnection;
     });
-    const alive = new Set(["$state", ...connections.map(connection => connection.jobId)]);
+    const alive = new Set(["$state", ...connections.flatMap(connection => [connection.jobId, ...(connection.directories ?? []).map(branch => connection.jobId + ":" + branch.requestId)])]);
     for (const key of this.resources.keys()) if (!alive.has(key)) this.resources.delete(key);
     const current = this.session!;
     await invoke("native_sftp_client_ready", { expected: current });
@@ -344,7 +360,9 @@ export class NativeSftpClient {
     mutate: (jobId, ...values) => this.managerRequest("mutate", jobId, values),
     upload: (jobId, ...values) => this.managerRequest("upload", jobId, values),
     download: (jobId, ...values) => this.managerRequest("download", jobId, values),
+    copyRemote: (jobId, ...values) => this.managerRequest("copyRemote", jobId, values),
     pause: (jobId, ...values) => this.managerRequest("pause", jobId, values),
+    setTransferLimit: (jobId, ...values) => this.managerRequest("setTransferLimit", jobId, values),
     recover: (jobId, ...values) => this.managerRequest("recover", jobId, values),
     uploadDirectories: (jobId, ...values) => this.managerRequest("uploadDirectories", jobId, values),
     downloadTree: (jobId, ...values) => this.managerRequest("downloadTree", jobId, values),

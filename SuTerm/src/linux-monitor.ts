@@ -47,9 +47,12 @@ export interface DiskFrame extends FrameHeader {
 export type MonitorFrame = MainFrame | DiskFrame;
 export interface MonitorProcess {
   pid: string;
+  start: bigint;
   name: string;
   cpu: number | null;
   rss: number | null;
+  ageSeconds: number | null;
+  cpuSeconds: number | null;
 }
 export interface MonitorInterface {
   name: string;
@@ -59,6 +62,7 @@ export interface MonitorInterface {
 export interface MonitorSample {
   receivedAt: number;
   seconds: number;
+  boot: string;
   cpu: number | null;
   memory: MainFrame["memory"];
   processes: MonitorProcess[];
@@ -274,10 +278,13 @@ export function calculateMonitorSample(frame: MainFrame, previous: MainFrame | n
     const prior = priorProcesses.get(`${value.pid}:${value.start}`);
     const delta = prior && frame.ticksPerSecond > 0 && frame.ticksPerSecond === baseline?.ticksPerSecond
       ? rate(value.ticks, prior.ticks, elapsed) : null;
-    return { pid: value.pid, name: value.name, rss: value.rss,
-      cpu: delta === null ? null : delta / frame.ticksPerSecond * 100 };
+    const started = frame.ticksPerSecond > 0 ? Number(value.start) / frame.ticksPerSecond : null;
+    return { pid: value.pid, start: value.start, name: value.name, rss: value.rss,
+      cpu: delta === null ? null : delta / frame.ticksPerSecond * 100,
+      ageSeconds: started !== null && started <= frame.seconds ? frame.seconds - started : null,
+      cpuSeconds: frame.ticksPerSecond > 0 ? Number(value.ticks) / frame.ticksPerSecond : null };
   });
-  return { receivedAt, seconds: frame.seconds, cpu, memory: frame.memory, processes, interfaces,
+  return { receivedAt, seconds: frame.seconds, boot: frame.boot, cpu, memory: frame.memory, processes, interfaces,
     scanned: frame.scanned, unreadable: frame.unreadable, limited: frame.limited,
     ticksAvailable: frame.ticksPerSecond > 0 };
 }

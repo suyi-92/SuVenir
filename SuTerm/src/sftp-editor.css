@@ -1,0 +1,21 @@
+.sftp-editor-project { display: grid; gap: 8px; min-width: 0; }
+.sftp-editor-project > p { margin: 0; }
+
+.sftp-editor-preview {
+  min-block-size: 20vh;
+  max-block-size: 55vh;
+  min-inline-size: 0;
+  padding: 12px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-md);
+}
+
+.sftp-editor-preview > :first-child { margin-block-start: 0; }
+.sftp-editor-preview > :last-child { margin-block-end: 0; }
+.sftp-editor-preview pre { margin-block: 6px; white-space: pre; overflow: auto; }
+.sftp-editor-preview blockquote { margin-inline: 0; padding-inline-start: 10px; border-inline-start: 2px solid var(--ui-border); }
+.sftp-syntax-comment { color: var(--ui-muted); }
+.sftp-syntax-string { color: var(--ui-success, var(--ui-text)); }
+.sftp-syntax-number, .sftp-syntax-keyword { color: var(--app-accent); }

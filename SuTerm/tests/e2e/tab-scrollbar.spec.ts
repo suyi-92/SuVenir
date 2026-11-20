@@ -52,7 +52,7 @@ for (const width of [920, 1280]) {
   });
 }
 
-test("overflowing tabs retain horizontal wheel scrolling and keyboard access without scrollbar tracks", async ({ page }) => {
+test("overflowing tabs use the session menu and retain keyboard access without scrollbar tracks", async ({ page }) => {
   await page.setViewportSize({ width: 920, height: 620 });
   await seed(page);
   await setConnectionPanelOpen(page, false);
@@ -66,7 +66,13 @@ test("overflowing tabs retain horizontal wheel scrolling and keyboard access wit
     verticalOverflow: element.scrollHeight - element.clientHeight,
     horizontalTrack: element.offsetHeight - element.clientHeight,
     verticalTrack: element.offsetWidth - element.clientWidth,
-  }))).toEqual({ horizontalOverflow: true, verticalOverflow: 0, horizontalTrack: 0, verticalTrack: 0 });
+  }))).toEqual({ horizontalOverflow: false, verticalOverflow: 0, horizontalTrack: 0, verticalTrack: 0 });
+  const overflow = page.getByRole("button", { name: "更多会话", exact: true });
+  await overflow.press("ArrowDown");
+  const menu = page.getByRole("menu", { name: "更多会话", exact: true });
+  await expect(menu.getByRole("menuitem").first()).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(overflow).toBeFocused();
   const first = page.getByRole("button", { name: `切换到 ${host.name} 会话 1`, exact: true });
   const last = page.getByRole("button", { name: `切换到 ${host.name} 会话 11`, exact: true });
   await expectTabInsideStrip(page, last);
@@ -74,10 +80,6 @@ test("overflowing tabs retain horizontal wheel scrolling and keyboard access wit
   await last.press("Home");
   await expect(first).toBeFocused();
   await expectTabInsideStrip(page, first);
-  const beforeWheel = await tabs.evaluate(element => element.scrollLeft);
-  await tabs.hover();
-  await page.mouse.wheel(240, 0);
-  await expect.poll(() => tabs.evaluate(element => element.scrollLeft)).toBeGreaterThan(beforeWheel);
   await first.press("End");
   await expect(last).toBeFocused();
   await expectTabInsideStrip(page, last);

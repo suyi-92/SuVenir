@@ -1,17 +1,172 @@
 import { expect, test } from "@playwright/test";
-import { installSshMock, sshCalls, chooseApplicationAction } from "./ssh-fixture";
+import { chooseHostRowAction, installSshMock, sshCalls, chooseApplicationAction } from "./ssh-fixture";
 
 const configHost = {
   alias: "config-mesh", address: "192.0.2.93", port: 2222,
   user: "config-user", identityFile: "~/.ssh/mesh-key",
 };
 
+test("custom groups can organize discovered SSH aliases without rewriting OpenSSH", async ({page}) => {
+  const other = { ...configHost, alias: "second-mesh", editable: true };
+  await installSshMock(page, true, [{ ...configHost, editable: true }, other]);
+  await page.goto("/");
+  const form = page.getByRole("dialog", { name: "编辑主机" });
+  const groupInput = form.getByRole("combobox", { name: "分组", exact: true });
+  for (const alias of [configHost.alias, other.alias]) {
+    await chooseHostRowAction(page, alias, "编辑主机");
+    if (alias === configHost.alias) {
+      await groupInput.fill(" 生产环境 ");
+    } else {
+      await groupInput.click();
+      const option = page.getByRole("listbox", { name: "分组候选", exact: true }).getByRole("option", { name: "生产环境", exact: true });
+      await expect(option).toHaveCount(1);
+      await option.click();
+      await expect(groupInput).toHaveValue("生产环境");
+    }
+    await form.getByRole("button", {name:"保存连接"}).click();
+    await expect(form).toBeHidden();
+  }
+  expect(await sshCalls(page, "ssh_config_prepare")).toHaveLength(0);
+  expect(await sshCalls(page, "ssh_config_write")).toHaveLength(0);
+  await page.reload();
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("suterm.hosts.v1")!).map((h: { group:string }) => h.group))).toEqual(["生产环境","生产环境"]);
+  await expect(page.locator(".host-row")).toHaveCount(2);
+  await chooseHostRowAction(page, other.alias, "编辑主机");
+  await groupInput.fill("预发布");
+  await form.getByRole("button", {name:"保存连接"}).click();
+  await expect(form).toBeHidden();
+  for (const [group, alias] of [["生产环境", configHost.alias], ["预发布", other.alias]]) {
+    await page.getByRole("button", {name:"筛选主机",exact:true}).click();
+    await page.getByRole("combobox", {name:"主机分组"}).click();
+    await page.getByRole("option", {name:group, exact:true}).click();
+    await expect(page.locator(".host-row")).toHaveCount(1);
+    await expect(page.getByRole("article", {name:alias, exact:true})).toBeVisible();
+  }
+  expect(await sshCalls(page, "ssh_config_write")).toHaveLength(0);
+});
+
+test("the discovered alias saves a local proxy preference without editing OpenSSH", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await installSshMock(page, true, [configHost]);
+  await page.goto("/");
+  await chooseHostRowAction(page, configHost.alias, "编辑主机");
+  const editor = page.getByRole("dialog", { name: "编辑主机", exact: true });
+  const proxy = editor.getByRole("switch", { name: "使用本地代理", exact: true });
+  const sources = editor.getByRole("button", { name: "SSH 配置来源", exact: true });
+  const draftNote = editor.getByRole("textbox", { name: "备注", exact: true });
+  await draftNote.fill("保留的编辑草稿");
+  await expect(proxy).not.toBeChecked();
+  await expect(editor).toContainText("SOCKS5 · 127.0.0.1:7890");
+  await expect(sources).toHaveAttribute("aria-haspopup", "dialog");
+  const editorPanel = page.locator(".ui-dialog").filter({ has: page.getByRole("heading", { name: "编辑主机", includeHidden: true }) });
+  const editorGeometry = () => editorPanel.evaluate(panel => [panel, panel.querySelector(".host-editor-proxy"),
+    panel.querySelector(".host-editor-actions"), panel.querySelector(".ui-dialog-footer")].map(element => element!.getBoundingClientRect().toJSON()));
+  const geometry = await editorGeometry();
+  await sources.press("Enter");
+  const sourceDialog = page.getByRole("dialog", { name: "SSH 配置来源", exact: true });
+  await expect(sourceDialog).toContainText("C:\\fixture-user\\.ssh\\config");
+  expect(await editorGeometry()).toEqual(geometry);
+  await sourceDialog.getByRole("button", { name: "打开配置文件", exact: true }).click();
+  expect(await sshCalls(page, "ssh_config_open_source")).toEqual([{ command: "ssh_config_open_source", args: { alias: configHost.alias, source: "C:\\fixture-user\\.ssh\\config" } }]);
+  await page.keyboard.press("Escape");
+  await expect(sourceDialog).toBeHidden();
+  await expect(sources).toBeFocused();
+  await expect(draftNote).toHaveValue("保留的编辑草稿");
+  expect(await editorGeometry()).toEqual(geometry);
+  await proxy.focus();
+  await page.keyboard.press("Space");
+  await expect(proxy).toBeChecked();
+  await editor.getByRole("button", { name: "保存连接", exact: true }).click();
+  await expect(editor).toBeHidden();
+  expect(await sshCalls(page, "ssh_config_prepare")).toHaveLength(0);
+  expect(await sshCalls(page, "ssh_config_write")).toHaveLength(0);
+
+  await page.reload();
+  await chooseHostRowAction(page, configHost.alias, "编辑主机");
+  await expect(proxy).toBeChecked();
+  await editor.getByRole("button", { name: "取消", exact: true }).click();
+  await page.getByRole("button", { name: `打开 ${configHost.alias} 终端`, exact: true }).click();
+  await expect.poll(async () => (await sshCalls(page, "ssh_connect"))[0]?.args.host).toMatchObject({
+    sshAlias: configHost.alias, useLocalProxy: true,
+  });
+});
+
+test("a concrete alias outside static discovery can be saved, reloaded and connected", async ({ page }) => {
+  await installSshMock(page, true, []);
+  await page.goto("/");
+  await page.getByRole("button", { name: "新建连接", exact: true }).click();
+  const form = page.getByRole("dialog", { name: "新建连接", exact: true });
+  await form.getByLabel("连接名称", { exact: true }).fill("Dynamic worker");
+  await form.getByLabel("SSH 别名", { exact: true }).fill("worker-17");
+  await form.getByRole("button", { name: "保存连接", exact: true }).click();
+  await expect(form).not.toBeVisible();
+  await page.reload();
+  await page.getByRole("button", { name: "打开 Dynamic worker 终端", exact: true }).click();
+  await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(1);
+  expect((await sshCalls(page, "ssh_connect"))[0].args.host).toMatchObject({ sshAlias: "worker-17", address: "worker-17", auth: "default" });
+  expect(await sshCalls(page, "ssh_resolve_config")).toHaveLength(0);
+});
+
+test("the source popup preserves identity paths and starts a host-specific override in the editor", async ({ page }) => {
+  const sharedSource = "C:\\fixture-user\\.ssh\\shared.conf";
+  await installSshMock(page, true, [{ ...configHost, editable: false, canOverride: true,
+    sourcePaths: [sharedSource], identityFiles: [{ path: configHost.identityFile, source: sharedSource }] }]);
+  await page.goto("/");
+  await chooseHostRowAction(page, configHost.alias, "编辑主机");
+  const editor = page.getByRole("dialog", { name: "编辑主机", exact: true });
+  await expect(editor.getByRole("textbox", { name: "主机地址", exact: true })).toBeDisabled();
+  await editor.getByRole("textbox", { name: "备注", exact: true }).fill("单主机覆盖草稿");
+  await editor.getByRole("button", { name: "SSH 配置来源", exact: true }).click();
+  const sources = page.getByRole("dialog", { name: "SSH 配置来源", exact: true });
+  await expect(sources.getByRole("heading", { name: "有效密钥及来源", exact: true })).toBeVisible();
+  await expect(sources.locator(".host-editor-identities")).toContainText(configHost.identityFile);
+  await expect(sources.locator(".host-editor-identities")).toContainText(sharedSource);
+  await sources.getByRole("button", { name: "建立单主机覆盖", exact: true }).click();
+  await expect(sources).toBeHidden();
+  await expect(editor.getByRole("textbox", { name: "主机地址", exact: true })).toBeEnabled();
+  await expect(editor.getByRole("textbox", { name: "备注", exact: true })).toHaveValue("单主机覆盖草稿");
+  await expect(editor.getByRole("button", { name: "预览配置差异", exact: true })).toBeVisible();
+  expect(await sshCalls(page, "ssh_config_write")).toHaveLength(0);
+});
+
+test("effective configuration runs on explicit action and becomes invalid after target or source changes", async ({ page }) => {
+  await installSshMock(page, true, [configHost]);
+  await page.addInitScript(() => {
+    const runtime = (window as any).__TAURI_INTERNALS__;
+    const previous = runtime.invoke;
+    (window as any).__configurationPreview = { count: 0, current: true };
+    runtime.invoke = async (command: string, args: any) => {
+      const state = (window as any).__configurationPreview;
+      if (command === "ssh_config_preview_current") return state.current;
+      if (command === "ssh_resolve_config") {
+        state.count++;
+        return { requestId: args.requestId, input: args.host.sshAlias || args.host.address, arguments: [], source: "managed-openssh-effective-config", clientVersion: "OpenSSH fixture", resolvedAt: Date.now(),
+          values: { hostname: [args.host.address], identityfile: ["key one", "key two"], proxyjump: ["first-hop,ops@[2001:db8::22]:2200"] }, sources: [], warnings: [] };
+      }
+      return previous(command, args);
+    };
+  });
+  await page.goto("/");
+  await chooseHostRowAction(page, configHost.alias, "编辑主机");
+  await page.getByRole("dialog",{name:"编辑主机"}).getByRole("button",{name:"SSH 有效配置"}).click();
+  const preview = page.getByRole("dialog", { name: "SSH 有效配置", exact: true });
+  await expect(preview).toContainText("Match exec");
+  expect(await page.evaluate(() => (window as any).__configurationPreview.count)).toBe(0);
+  await preview.getByRole("button", { name: "执行配置解析", exact: true }).click();
+  await expect(preview.getByRole("region", { name: "OpenSSH 有效配置结果", exact: true })).toContainText("identityfile key two");
+  const route = preview.getByRole("region", { name: "SSH 连接路径", exact: true });
+  await expect(route.getByRole("listitem")).toHaveText(["本机", "first-hop", "ops@[2001:db8::22]:2200", `${configHost.user}@${configHost.address}:${configHost.port}`]);
+  await page.evaluate(() => { (window as any).__configurationPreview.current = false; });
+  await expect(preview).toContainText("SSH 配置来源已变化", { timeout: 5000 });
+  await expect(preview.getByRole("region", { name: "OpenSSH 有效配置结果", exact: true })).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__configurationPreview.count)).toBe(1);
+});
+
 test("config hosts appear automatically and connect by alias without writing host storage", async ({ page }) => {
   await installSshMock(page, true, [configHost]);
   await page.goto("/");
   const card = page.getByRole("article", { name: configHost.alias, exact: true });
-  await expect(card).toContainText("config-user@192.0.2.93:2222");
-  await expect(card.getByText("config", { exact: true })).toBeVisible();
+  await expect(card.getByRole("button", { name: `打开 ${configHost.alias} 终端`, exact: true })).toHaveAccessibleDescription(/config-user@192\.0\.2\.93:2222/u);
   expect(await page.evaluate(() => localStorage.getItem("suterm.hosts.v1"))).toBeNull();
   await card.getByRole("button", { name: `打开 ${configHost.alias} 终端`, exact: true }).click();
   await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
@@ -30,12 +185,12 @@ test("rescanning config updates the discovered list while keeping storage untouc
   const next = { ...configHost, alias: "config-build", address: "192.0.2.94", port: 2200 };
   await page.evaluate(next => { (window as any).__sshTest.controls.configHosts = [next]; }, next);
   await chooseApplicationAction(page, "SSH 设置");
-  const settings = page.getByRole("dialog", { name: "SSH 设置", exact: true });
+  const settings = page.getByRole("dialog", { name: "应用设置", exact: true });
   await settings.getByRole("button", { name: "重新检测", exact: true }).click();
   await expect(settings).toContainText("从 config 检测到 1 台主机");
-  await settings.getByRole("button", { name: "取消", exact: true }).click();
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
   await expect(page.getByRole("article", { name: configHost.alias, exact: true })).toHaveCount(0);
-  await expect(page.getByRole("article", { name: next.alias, exact: true })).toContainText("192.0.2.94:2200");
+  await expect(page.getByRole("button", { name: `打开 ${next.alias} 终端`, exact: true })).toHaveAccessibleDescription(/192\.0\.2\.94:2200/u);
   expect(await page.evaluate(() => localStorage.getItem("suterm.hosts.v1"))).toBeNull();
 });
 
@@ -49,9 +204,9 @@ test("saved config aliases use fresh detected previews without duplicate discove
   const raw = JSON.stringify([saved]);
   await page.evaluate(raw => localStorage.setItem("suterm.hosts.v1", raw), raw);
   await page.reload();
-  await expect(page.locator(".host-card")).toHaveCount(1);
-  await expect(page.getByRole("article", { name: "My mesh", exact: true }))
-    .toContainText("config-user@192.0.2.93:2222");
+  await expect(page.locator(".host-row")).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "打开 My mesh 终端", exact: true }))
+    .toHaveAccessibleDescription(/config-user@192\.0\.2\.93:2222/u);
   expect(await page.evaluate(() => localStorage.getItem("suterm.hosts.v1"))).toBe(raw);
 });
 
@@ -65,13 +220,13 @@ test("incomplete static config scans allow saved aliases to open and reconnect t
   await page.evaluate(saved => localStorage.setItem("suterm.hosts.v1", JSON.stringify([saved])), saved);
   await page.reload();
   await chooseApplicationAction(page, "SSH 设置");
-  const settings = page.getByRole("dialog", { name: "SSH 设置", exact: true });
+  const settings = page.getByRole("dialog", { name: "应用设置", exact: true });
   await expect(settings).toContainText("从 config 检测到 0 台主机");
   await page.evaluate(() => { (window as any).__sshTest.controls.configComplete = false; });
   const scans = (await sshCalls(page, "ssh_environment")).length;
   await settings.getByRole("button", { name: "重新检测", exact: true }).click();
   await expect.poll(async () => (await sshCalls(page, "ssh_environment")).length).toBe(scans + 1);
-  await settings.getByRole("button", { name: "取消", exact: true }).click();
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
   await page.getByRole("button", { name: `打开 ${saved.name} 终端`, exact: true }).click();
   await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
   expect((await sshCalls(page, "ssh_connect"))[0].args.host.sshAlias).toBe(saved.sshAlias);
@@ -83,39 +238,67 @@ test("incomplete static config scans allow saved aliases to open and reconnect t
   await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
 });
 
-test("a discovered alias can be saved locally and explicitly switched to manual parameters", async ({ page }) => {
-  await installSshMock(page, true, [{ ...configHost, user: "Windows User" }]);
+test("editing an alias preserves its internal identity and writes the selected key", async ({ page }) => {
+  await installSshMock(page, true, [configHost]);
   await page.goto("/");
-  await page.getByRole("button", { name: `保存 ${configHost.alias} 到本机`, exact: true }).click();
-  let dialog = page.getByRole("dialog", { name: "保存 config 主机", exact: true });
-  await expect(dialog.getByLabel("主机地址", { exact: true })).toBeDisabled();
-  await expect(dialog.getByLabel("端口", { exact: true })).toBeDisabled();
-  await expect(dialog.getByLabel("用户名", { exact: true })).toBeDisabled();
-  await expect(dialog.getByLabel("用户名", { exact: true })).toHaveValue("Windows User");
-  await dialog.getByRole("button", { name: "保存连接", exact: true }).click();
+  await chooseHostRowAction(page, configHost.alias, "编辑主机");
+  const dialog = page.getByRole("dialog",{name:"编辑主机",exact:true});
+  await dialog.getByLabel("SSH 别名",{exact:true}).fill("renamed-mesh");
+  await dialog.getByLabel("主机地址",{exact:true}).fill("192.0.2.99");
+  await dialog.getByLabel("端口",{exact:true}).fill("2209");
+  await dialog.getByLabel("IdentityFile 路径",{exact:true}).fill("C:/outside keys/another key");
+  await dialog.getByRole("button",{name:"保存连接",exact:true}).click();
   await expect(dialog).not.toBeVisible();
-  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("suterm.hosts.v1")!)[0]))
-    .toMatchObject({ id: "ssh-config:config-mesh", sshAlias: configHost.alias });
   await page.reload();
-  await expect(page.locator(".host-card")).toHaveCount(1);
-  await page.getByRole("button", { name: `编辑 ${configHost.alias}`, exact: true }).click();
-  dialog = page.getByRole("dialog", { name: "编辑连接", exact: true });
-  await dialog.getByRole("combobox", { name: "连接参数", exact: true }).click();
-  await page.getByRole("option", { name: "使用表单参数", exact: true }).click();
-  await dialog.getByLabel("主机地址", { exact: true }).fill("192.0.2.99");
-  await dialog.getByLabel("用户名", { exact: true }).fill("manual-user");
-  await dialog.getByLabel("端口", { exact: true }).fill("2209");
-  await dialog.getByRole("button", { name: "保存连接", exact: true }).click();
+  await expect(page.locator(".host-row")).toHaveCount(1);
+  await page.getByRole("button",{name:`打开 ${configHost.alias} 终端`,exact:true}).click();
+  await expect.poll(async () => (await sshCalls(page,"ssh_connect")).length).toBe(1);
+  expect((await sshCalls(page,"ssh_connect"))[0].args.host).toMatchObject({id:"ssh-config:config-mesh",sshAlias:"renamed-mesh",address:"192.0.2.99",port:2209,auth:"default"});
+});
+
+test("config write survives a failed local association and removal requires confirmation", async ({page}) => {
+  await installSshMock(page,true,[configHost]);
+  await page.goto("/");
+  await chooseHostRowAction(page,configHost.alias,"编辑主机");
+  const dialog=page.getByRole("dialog",{name:"编辑主机",exact:true});
+  await dialog.getByLabel("SSH 别名",{exact:true}).fill("retry-alias");
+  await page.evaluate(() => {
+    const set=Storage.prototype.setItem;
+    Storage.prototype.setItem=function(key,value) {
+      if (key==="suterm.hosts.v1") { Storage.prototype.setItem=set; throw new Error("quota"); }
+      return set.call(this,key,value);
+    };
+  });
+  await dialog.getByRole("button",{name:"保存连接"}).click();
+  await expect(dialog).toContainText("SSH 配置已写入");
+  const firstWrites=await sshCalls(page,"ssh_config_write");
+  expect(firstWrites).toHaveLength(1);
+  await dialog.getByRole("button",{name:"取消"}).click();
+  await page.reload();
+  await page.getByRole("button",{name:"继续补全本机关联"}).click();
+  await dialog.getByRole("button",{name:"重试本机关联"}).click();
   await expect(dialog).not.toBeVisible();
-  await expect(page.locator(".host-card")).toHaveCount(1);
-  const saved = await page.evaluate(() => JSON.parse(localStorage.getItem("suterm.hosts.v1")!)[0]);
-  expect(saved.sshAlias).toBeUndefined();
-  expect(saved).toMatchObject({ address: "192.0.2.99", user: "manual-user", port: 2209 });
-  await page.getByRole("button", { name: `打开 ${configHost.alias} 终端`, exact: true }).click();
-  await expect(page.locator('.session-tab-trigger[aria-pressed="true"]')).toHaveAttribute("aria-description", /^已连接/u);
-  const connection = (await sshCalls(page, "ssh_connect")).at(-1)!.args.host;
-  expect(connection.sshAlias).toBeUndefined();
-  expect(connection).toMatchObject({ address: "192.0.2.99", user: "manual-user", port: 2209 });
+  expect(await sshCalls(page,"ssh_config_write")).toHaveLength(0);
+  await chooseHostRowAction(page,configHost.alias,"移除主机");
+  const removal=page.getByRole("dialog",{name:"移除主机",exact:true});
+  await expect(removal).toContainText("Host retry-alias");
+  await expect(removal).toContainText(configHost.alias);
+  await expect(removal).toContainText("C:\\fixture-user\\.ssh\\config");
+  await removal.getByRole("button",{name:"确认从 SSH 配置删除"}).click();
+  await expect(page.locator(".host-row")).toHaveCount(0);
+});
+
+test("external file changes refresh the list and keep an open draft for comparison",async ({page})=>{
+  await installSshMock(page,true,[configHost]); await page.goto("/");
+  await chooseHostRowAction(page,configHost.alias,"编辑主机");
+  const dialog=page.getByRole("dialog",{name:"编辑主机",exact:true});
+  await dialog.getByLabel("端口",{exact:true}).fill("4400");
+  await page.evaluate(()=>{ (window as any).__sshTest.controls.configHosts[0].port=5500; window.dispatchEvent(new Event("focus")); });
+  await expect(dialog).toContainText("SSH 配置已在外部更改");
+  await expect(dialog).toContainText("5500");
+  await expect(dialog.getByLabel("端口",{exact:true})).toHaveValue("4400");
+  await dialog.getByRole("button",{name:"载入最新配置"}).click();
+  await expect(dialog.getByLabel("端口",{exact:true})).toHaveValue("5500");
 });
 
 for (const theme of ["dark", "light"]) {
@@ -127,10 +310,10 @@ for (const theme of ["dark", "light"]) {
       await page.getByRole("button", { name: "切换浅色模式", exact: true }).click();
     }
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-    await page.getByRole("button", { name: `保存 ${configHost.alias} 到本机`, exact: true }).click();
+    await chooseHostRowAction(page, configHost.alias, "编辑主机");
 
-    const dialog = page.getByRole("dialog", { name: "保存 config 主机", exact: true });
-    const title = dialog.getByRole("heading", { name: "保存 config 主机", exact: true });
+    const dialog = page.getByRole("dialog", { name: "编辑主机", exact: true });
+    const title = dialog.getByRole("heading", { name: "编辑主机", exact: true });
     const name = dialog.getByLabel("连接名称", { exact: true });
     const draftName = `Moved config ${theme}`;
     await expect(dialog).toHaveAttribute("data-draggable", "true");
@@ -143,14 +326,14 @@ for (const theme of ["dark", "light"]) {
     await expect(title).toHaveCSS("cursor", "default");
     const rootCursor = await page.evaluate(() => document.documentElement.style.cursor);
     await page.mouse.down();
-    await page.mouse.move(heading.x + heading.width / 2 + 120, heading.y + heading.height / 2 + 40, { steps: 8 });
+    await page.mouse.move(heading.x + heading.width / 2 + 120, heading.y + heading.height / 2 + 20, { steps: 8 });
     await expect(title).toHaveCSS("cursor", "default");
     expect(await page.evaluate(() => document.documentElement.style.cursor)).toBe(rootCursor);
     await page.mouse.up();
     await expect(title).toHaveCSS("cursor", "default");
     const moved = (await dialog.boundingBox())!;
     expect(moved.x).toBeCloseTo(original.x + 120, 0);
-    expect(moved.y).toBeCloseTo(original.y + 40, 0);
+    expect(moved.y).toBeCloseTo(original.y + 20, 0);
     await expect(name).toBeFocused();
     await expect(name).toHaveValue(draftName);
     expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("");
@@ -175,8 +358,8 @@ test("a damaged local archive preserves its bytes while discovered config hosts 
   await page.evaluate(raw => localStorage.setItem("suterm.hosts.v1", raw), raw);
   await page.reload();
   await expect(page.getByRole("article", { name: configHost.alias, exact: true })).toBeVisible();
-  await page.getByRole("button", { name: `保存 ${configHost.alias} 到本机`, exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "保存 config 主机", exact: true });
+  await chooseHostRowAction(page, configHost.alias, "编辑主机");
+  const dialog = page.getByRole("dialog", { name: "编辑主机", exact: true });
   await dialog.getByRole("button", { name: "保存连接", exact: true }).click();
   await expect(dialog).toContainText("本地主机存档格式异常");
   expect(await page.evaluate(() => localStorage.getItem("suterm.hosts.v1"))).toBe(raw);

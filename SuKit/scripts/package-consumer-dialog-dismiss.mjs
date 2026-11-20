@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-export async function checkDialogDismissConsumer(page){
+export async function checkDialogDismissConsumer(page, dialogContainerFocus = false){
  const sample=page.getByTestId('package-dialog-dismiss'),panel=(generation=1)=>page.getByRole('dialog',{name:`包内凭据 ${generation}`,exact:true});
  const requests=()=>sample.getByLabel('包内保护关闭请求').textContent();
  const outside=()=>page.locator('.ui-dialog-overlay[data-state="open"]').click({position:{x:8,y:8}});
@@ -8,6 +8,11 @@ export async function checkDialogDismissConsumer(page){
  const focused=async locator=>page.waitForFunction(element=>document.activeElement===element,await locator.elementHandle());
  const baseline=Number(await requests());
  await start();let generation=1;
+ if(dialogContainerFocus){
+  await focused(panel());
+  await page.keyboard.press('Enter');await page.keyboard.press('Space');
+  assert.equal(await requests(),String(baseline));await focused(panel());
+ }
  for(let cycle=0;cycle<2;cycle++){
   const input=panel(generation).getByLabel('包内保护草稿');await input.fill(`包内凭据 ${cycle}`);await outside();
   assert.equal(await panel(generation).getAttribute('data-state'),'open');assert.equal(await input.inputValue(),`包内凭据 ${cycle}`);await focused(input);

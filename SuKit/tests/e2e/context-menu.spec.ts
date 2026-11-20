@@ -31,7 +31,7 @@ test('right pointer, disabled item, native click and Escape are independent',asy
 test('right menu → Dialog enters focus; cancel returns to the actual region',async({page})=>{
  await page.goto(fixture('case=context'));await page.getByRole('textbox',{name:'区域外原生输入'}).focus();await rightClick(page);
  await menu(page).getByRole('menuitem',{name:'打开右键详情'}).click();const dialog=page.getByRole('dialog',{name:'右键详情',exact:true});
- await expect(dialog.getByRole('textbox')).toBeFocused();await expect(page.locator('.ui-context-menu')).toHaveCount(0);await expect(dialog.getByRole('textbox')).toBeFocused();
+ await expect(dialog).toBeFocused();await expect(page.locator('.ui-context-menu')).toHaveCount(0);await expect(dialog).toBeFocused();
  await page.keyboard.press('Tab');expect(await dialog.evaluate(el=>el.contains(document.activeElement))).toBe(true);
  await page.keyboard.press('Escape');await expect(region(page)).toBeFocused();await released(page);
  await rightClick(page);await menu(page).getByRole('menuitem',{name:'删除',exact:true}).click();await expect(page.getByRole('dialog',{name:'右键删除确认'})).toBeVisible();
@@ -40,7 +40,7 @@ test('right menu → Dialog enters focus; cancel returns to the actual region',a
 test('Dialog menu and nested Dialog close layer by layer and keep backdrop protection',async({page})=>{
  await page.goto(fixture('case=context'));const opener=page.getByRole('button',{name:'打开右键外层弹窗'});await opener.click();const parent=page.getByRole('dialog',{name:'右键外层弹窗',exact:true});
  await rightClick(page,true);await page.keyboard.press('Escape');await expect(parent).toBeVisible();await expect(page.getByTestId('inner-region')).toBeFocused();
- await rightClick(page,true);await menu(page).getByRole('menuitem',{name:'打开右键详情'}).click();const child=page.getByRole('dialog',{name:'右键详情',exact:true});await expect(child.getByRole('textbox')).toBeFocused();
+ await rightClick(page,true);await menu(page).getByRole('menuitem',{name:'打开右键详情'}).click();const child=page.getByRole('dialog',{name:'右键详情',exact:true});await expect(child).toBeFocused();
  await page.keyboard.press('Escape');await expect(child).toHaveCount(0);await expect(page.getByTestId('inner-region')).toBeFocused();await expect(parent).toBeVisible();
  await rightClick(page,true);await clickCenter(page,page.getByRole('button',{name:'右键背景操作',includeHidden:true}));await expect(menu(page)).toHaveCount(0);await expect(parent).toBeVisible();await expect(page.getByLabel('右键背景次数')).toHaveText('0');
  await page.keyboard.press('Escape');await expect(parent).toHaveCount(0);await expect(opener).toBeFocused();await released(page);
