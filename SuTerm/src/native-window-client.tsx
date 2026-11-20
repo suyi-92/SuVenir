@@ -458,17 +458,27 @@ function decode(value: NativeWireValue | undefined, context: RenderContext, path
   return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, decode(entry, context, `${path}/${key}`)]));
 }
 
+function isNewHostKeyConfirmation(promptText: string): boolean {
+  // OpenSSH prefixes remote keyboard-interactive prompts with the account and host.
+  const lines = promptText.trimEnd().split(/\r?\n/u);
+  const authenticity = /^The authenticity of host '[^\r\n]+' can't be established\.?$/u;
+  const fingerprint = /^[A-Z0-9][A-Z0-9-]* key fingerprint is:? (?:SHA(?:1|256|384|512):[A-Za-z0-9+/]+|MD5:(?:[0-9a-f]{2}:){15}[0-9a-f]{2})\.?$/u;
+  return lines.length >= 3 && authenticity.test(lines[0]) && fingerprint.test(lines[1])
+    && lines.at(-1) === "Are you sure you want to continue connecting (yes/no/[fingerprint])?";
+}
+
 function AuthenticationView({ node, context, path }: { node: NativeWireElement; context: RenderContext; path: string }) {
   const props = decode(node.props, context, path) as Record<string, unknown>;
   const shared = props.scope === "shared";
-  const [response, setResponse] = useState("");
+  const promptText = String(props.promptText ?? "");
+  const hostKeyConfirmation = shared && isNewHostKeyConfirmation(promptText);
+  const [response, setResponse] = useState(hostKeyConfirmation ? "yes" : "");
   const [visible, setVisible] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const ownerError = typeof props.error === "string" ? props.error : "";
   const pending = submitting || props.submitting === true;
   const clearEpoch = useRef(0);
-  useEffect(() => { setResponse(""); setVisible(false); setSubmitting(false); setError(""); }, [props.promptId]);
   useEffect(() => {
     const clear = (event: Event) => {
       if ((event as CustomEvent<{ lease?: unknown }>).detail?.lease !== context.lease) return;
@@ -493,10 +503,10 @@ function AuthenticationView({ node, context, path }: { node: NativeWireElement; 
   const toggleVisibility = () => setVisible(current => !current);
   return <div className={shared ? "native-authentication native-authentication--shared" : "native-authentication"}>
     <pre className="tool-authentication-prompt" tabIndex={shared ? 0 : undefined} role={shared ? "region" : undefined}
-      aria-label={shared ? "OpenSSH 提示" : undefined}>{String(props.promptText ?? "")}</pre>
+      aria-label={shared ? "OpenSSH 提示" : undefined}>{promptText}</pre>
     <form id="native-tool-authentication" onSubmit={event => void submit(event)}>
-      <TextField label="认证响应" type={visible ? "text" : "password"} value={response} autoComplete="off" disabled={pending} onChange={event => setResponse(event.target.value)}
-        trailing={shared && <Button type="button" size="sm" variant="ghost" disabled={pending} aria-label={revealLabel} title={revealLabel} aria-pressed={visible} onClick={toggleVisibility}>
+      <TextField label="认证响应" type={hostKeyConfirmation || visible ? "text" : "password"} value={response} autoComplete="off" disabled={pending} onChange={event => setResponse(event.target.value)}
+        trailing={shared && !hostKeyConfirmation && <Button type="button" size="sm" variant="ghost" disabled={pending} aria-label={revealLabel} title={revealLabel} aria-pressed={visible} onClick={toggleVisibility}>
           {visible ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
         </Button>} />
       {!shared && <Button type="button" size="sm" variant="ghost" aria-pressed={visible} onClick={toggleVisibility}>{revealLabel}</Button>}
