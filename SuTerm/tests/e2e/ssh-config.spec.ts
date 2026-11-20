@@ -6,6 +6,38 @@ const configHost = {
   user: "config-user", identityFile: "~/.ssh/mesh-key",
 };
 
+test("SSH settings opens the detected config root through the editor command", async ({ page }) => {
+  await installSshMock(page, true, [configHost]);
+  await page.goto("/");
+  await chooseApplicationAction(page, "SSH 设置");
+  const settings = page.getByRole("dialog", { name: "应用设置", exact: true });
+  await settings.getByRole("button", { name: "打开 SSH 配置", exact: true }).click();
+  expect(await sshCalls(page, "ssh_config_open_source")).toEqual([{
+    command: "ssh_config_open_source", args: { alias: null, source: "C:\\fixture-user\\.ssh\\config" },
+  }]);
+});
+
+test("the fixed 7890 proxy is an explicit SSH config preference separate from the app route", async ({ page }) => {
+  await installSshMock(page, true, [configHost]);
+  await page.goto("/");
+  const editor = page.getByRole("dialog", { name: "编辑主机", exact: true });
+  const proxy = editor.getByRole("checkbox", { name: "将本地 7890 代理写入 SSH 配置", exact: true });
+  for (const enabled of [true, false]) {
+    await chooseHostRowAction(page, configHost.alias, "编辑主机");
+    expect(await proxy.getAttribute("data-state")).toBe(enabled ? "unchecked" : "checked");
+    await proxy.click();
+    await editor.getByRole("button", { name: "保存连接", exact: true }).click();
+    await expect(editor).toBeHidden();
+    expect((await sshCalls(page, "ssh_config_write")).at(-1)?.args.edit).toMatchObject({
+      alias: configHost.alias, writeConfigProxy: enabled,
+    });
+  }
+  await page.getByRole("button", { name: `打开 ${configHost.alias} 终端`, exact: true }).click();
+  await expect.poll(async () => (await sshCalls(page, "ssh_connect"))[0]?.args.host).toMatchObject({
+    sshAlias: configHost.alias, useLocalProxy: false,
+  });
+});
+
 test("custom groups can organize discovered SSH aliases without rewriting OpenSSH", async ({page}) => {
   const other = { ...configHost, alias: "second-mesh", editable: true };
   await installSshMock(page, true, [{ ...configHost, editable: true }, other]);

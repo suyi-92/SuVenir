@@ -80,6 +80,7 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
               const next = {...previous,alias:edit.alias,address:edit.address,
                 port:edit.inheritPort ? controls.configDefaults.port : edit.port,
                 user:edit.inheritUser ? controls.configDefaults.user : edit.user,
+                localProxyConfigured:edit.writeConfigProxy ?? previous?.localProxyConfigured,
                 localIdentities:keys,identityFile:keys[0] ?? controls.configDefaults.identityFile};
               if (index >= 0) controls.configHosts[index] = next; else controls.configHosts.push(next);
             }

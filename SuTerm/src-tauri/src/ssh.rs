@@ -14,6 +14,9 @@ use tauri::State;
 #[path = "ssh_config.rs"]
 mod config;
 pub(crate) use config::selected_file as selected_config_file;
+#[cfg(windows)]
+#[path = "ssh_config_editor.rs"]
+mod config_editor;
 #[path = "ssh_config_preview.rs"]
 pub(crate) mod config_preview;
 #[cfg(windows)]
@@ -671,18 +674,27 @@ pub async fn ssh_config_prepare(edit: config::edit::Mutation) -> Result<config::
 }
 
 #[tauri::command]
-pub async fn ssh_config_open_source(alias: Option<String>, source: String) -> Result<(),String> {
+pub async fn ssh_config_open_source(alias: Option<String>, source: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         let config = config::discover(home_directory().as_deref());
-        let allowed = config.path.as_ref() == Some(&source) || config.hosts.iter().any(|host|
-            Some(&host.alias) == alias.as_ref() && host.source_paths.contains(&source));
-        if !allowed { return Err("配置来源已变化，请重新检测。".into()); }
+        let allowed = config.path.as_ref() == Some(&source)
+            || config.hosts.iter().any(|host| {
+                Some(&host.alias) == alias.as_ref() && host.source_paths.contains(&source)
+            });
+        if !allowed {
+            return Err("配置来源已变化，请重新检测。".into());
+        }
         #[cfg(windows)]
-        { std::process::Command::new(std::env::var_os("SystemRoot").map(PathBuf::from).ok_or("无法确定 Windows 目录")?.join("System32/notepad.exe"))
-            .arg(source.strip_prefix(r"\\?\").unwrap_or(&source)).spawn().map(|_|()).map_err(|e|e.to_string()) }
+        {
+            config_editor::open(&source)
+        }
         #[cfg(not(windows))]
-        { Err(format!("请在文本编辑器打开 {source}")) }
-    }).await.map_err(|e|e.to_string())?
+        {
+            Err(format!("请在文本编辑器打开 {source}"))
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

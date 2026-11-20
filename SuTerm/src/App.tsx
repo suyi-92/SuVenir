@@ -140,6 +140,7 @@ interface HostDraft {
   keyPath: string;
   route: SshRoute;
   sshAlias?: string;
+  writeConfigProxy?: boolean;
 }
 
 interface SshConfigWritePreview {
@@ -1584,6 +1585,8 @@ function Workbench() {
   const sourceHost = configBase.host;
   const sourcePaths = sourceHost?.sourcePaths?.length ? [...new Set(sourceHost.sourcePaths)] : sshEnvironment?.configPath ? [sshEnvironment.configPath] : [];
   const configLocked = writeConfig && !!sourceHost && !sourceHost.editable && !creatingOverride;
+  const localConfigProxy = !creatingOverride && sourceHost?.localProxyConfigured === true;
+  const configProxyChanged = draft.writeConfigProxy !== undefined && draft.writeConfigProxy !== localConfigProxy;
   const externalChange = writeConfig && !writtenHost && !fileRemoved && configBase.revision !== sshEnvironment?.configRevision;
   const latestSource = configHosts.find(item => item.alias === sourceHost?.alias);
   const hostFieldsDisabled = saving || !!writtenHost || !!overrideDiff;
@@ -1687,6 +1690,7 @@ function Workbench() {
       address: draft.address.trim() || alias, port: inheritPort ? 22 : Number(draft.port), user: draft.user.trim(),
       inheritUser, inheritPort,
       identityIndex, identity: draft.keyPath.trim() === originalKey ? null : draft.keyPath.trim(),
+      writeConfigProxy: configProxyChanged ? draft.writeConfigProxy : undefined,
     };
     const plan = overrideDiff ?? await invoke<SshConfigWritePreview>("ssh_config_prepare",{edit});
     if (creatingOverride && !overrideDiff) {setOverrideDiff(plan);return false;}
@@ -1765,7 +1769,7 @@ function Workbench() {
       const initialIdentity = identityIndex === null ? "" : sourceHost?.localIdentities?.[identityIndex]?.trim() ?? "";
       const configFieldsChanged = removingHost || creatingOverride || !sourceHost || alias !== sourceHost.alias
         || address !== sourceHost.address.trim() || port !== sourceHost.port || host.user !== sourceHost.user.trim()
-        || draft.keyPath.trim() !== initialIdentity;
+        || draft.keyPath.trim() !== initialIdentity || configProxyChanged;
       if (writeConfig && !fileDone && configFieldsChanged && (!configLocked || removingHost)) {
         if (externalChange) throw new Error("SSH 配置已在外部更改，当前草稿已保留。");
         const savedHost = await writeSshConfig(removingHost, host);
@@ -2870,6 +2874,9 @@ function Workbench() {
                 options={[{ value: "config", label: "沿用 SSH 配置" }, { value: "direct", label: "直连" }, { value: "local", label: "强制使用本地 7890" }]}
                 onValueChange={route => setDraft(current => ({ ...current, route: route as SshRoute }))} />
               <p className="ssh-hint">直连和本地 SOCKS5 将覆盖 SSH 配置中的代理和跳板。</p>
+              {writeConfig && !configLocked && <Checkbox label="将本地 7890 代理写入 SSH 配置"
+                checked={draft.writeConfigProxy ?? localConfigProxy}
+                onCheckedChange={checked => setDraft(current => ({ ...current, writeConfigProxy: checked === true }))} />}
             </div>
           </fieldset>}
           {configLocked && <p className="ssh-hint">{sourceHost?.editReason || "此配置由共享规则决定，请在来源文件中修改。"}</p>}
@@ -2974,7 +2981,14 @@ function Workbench() {
             <p>{sshEnvironment?.message}</p>
             {sshEnvironment?.configPath && <p>{sshEnvironment.configPath}</p>}
             {sshEnvironment?.configMessage && <p>{sshEnvironment.configMessage}</p>}
-            <Button size="sm" icon="refresh" loading={sshScanning} onClick={() => void scanSshEnvironment()}>重新检测</Button>
+            <div className="ssh-environment-actions">
+              <Button size="sm" icon="refresh" loading={sshScanning} onClick={() => void scanSshEnvironment()}>重新检测</Button>
+              {sshEnvironment?.configPath && <Button size="sm" variant="secondary" onClick={() => {
+                setSettingsError("");
+                void invoke("ssh_config_open_source", { alias: null, source: sshEnvironment.configPath })
+                  .catch(error => setSettingsError(String(error)));
+              }}>打开 SSH 配置</Button>}
+            </div>
           </div>
           {!!sshEnvironment?.keys.length && (
             <SelectField

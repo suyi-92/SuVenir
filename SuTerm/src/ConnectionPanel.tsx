@@ -61,8 +61,25 @@ interface HostGroup {
 }
 
 const noCollapsedGroups: ReadonlySet<string> = new Set();
+const hostSortPreferenceKey = "suterm.host-sort.v1";
+const hostSortOptions = [
+  { value: "name-asc", label: "名称升序" },
+  { value: "name-desc", label: "名称降序" },
+  { value: "original", label: "原始顺序" },
+] as const;
+type HostSortOrder = typeof hostSortOptions[number]["value"];
+const hostNameCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "accent" });
 
-function groupHosts(hosts: readonly Host[]) {
+function readHostSortOrder(): HostSortOrder {
+  try {
+    const saved = localStorage.getItem(hostSortPreferenceKey);
+    return hostSortOptions.find(option => option.value === saved)?.value ?? "name-asc";
+  } catch {
+    return "name-asc";
+  }
+}
+
+function groupHosts(hosts: readonly Host[], sortOrder: HostSortOrder = "original") {
   const groups = new Map<string, HostGroup>();
   for (const host of hosts) {
     let children = groups;
@@ -80,6 +97,16 @@ function groupHosts(hosts: readonly Host[]) {
       leaf = group;
     }
     leaf?.hosts.push(host);
+  }
+  if (sortOrder !== "original") {
+    const direction = sortOrder === "name-asc" ? 1 : -1;
+    function sortRows(groups: Iterable<HostGroup>) {
+      for (const group of groups) {
+        group.hosts.sort((first, second) => direction * hostNameCollator.compare(first.name, second.name));
+        sortRows(group.children.values());
+      }
+    }
+    sortRows(groups.values());
   }
   return groups;
 }
@@ -152,6 +179,7 @@ export function ConnectionPanel({
   onBackup,
 }: ConnectionPanelProps) {
   const [groupOpen, setGroupOpen] = useState(false);
+  const [sortOrder, setSortOrder] = useState(readHostSortOrder);
   const [submittedQuery, setSubmittedQuery] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(noCollapsedGroups);
   const [filteredCollapse, setFilteredCollapse] = useState<{ key: string; collapsed: ReadonlySet<string> }>();
@@ -174,7 +202,16 @@ export function ConnectionPanel({
   const filterKey = JSON.stringify([search, groupFilter, openedOnly]);
   const shownCollapsed = !filtering ? collapsed
     : filteredCollapse?.key === filterKey ? filteredCollapse.collapsed : noCollapsedGroups;
-  const hostGroups = useMemo(() => recentOnly ? [] : [...groupHosts(listedHosts).values()], [listedHosts, recentOnly]);
+  const hostGroups = useMemo(() => recentOnly ? [] : [...groupHosts(listedHosts, sortOrder).values()], [listedHosts, recentOnly, sortOrder]);
+
+  function changeSortOrder(value: string) {
+    const option = hostSortOptions.find(item => item.value === value);
+    if (!option) return;
+    setSortOrder(option.value);
+    try { localStorage.setItem(hostSortPreferenceKey, option.value); }
+    catch { /* Keep the selection for the current window if storage is unavailable. */ }
+    setGroupOpen(false);
+  }
 
   function toggleGroup(key: string) {
     const next = new Set(shownCollapsed);
@@ -247,15 +284,23 @@ export function ConnectionPanel({
               { value: "recent", label: "最近" },
             ]}
           />
-          <SelectField
-            label="主机分组"
-            value={selectedGroup === null ? "all" : `group:${selectedGroup}`}
-            onValueChange={value => {
-              onGroupChange(value === "all" ? null : value.slice(6));
-              setGroupOpen(false);
-            }}
-            options={groupOptions}
-          />
+          <div className="connection-filter-fields">
+            <SelectField
+              label="主机分组"
+              value={selectedGroup === null ? "all" : `group:${selectedGroup}`}
+              onValueChange={value => {
+                onGroupChange(value === "all" ? null : value.slice(6));
+                setGroupOpen(false);
+              }}
+              options={groupOptions}
+            />
+            {!recentOnly && <SelectField
+              label="排序方式"
+              value={sortOrder}
+              onValueChange={changeSortOrder}
+              options={hostSortOptions}
+            />}
+          </div>
           <p className="connection-source-summary">
             {hosts.length - discoveredCount} 台本机 · {discoveredCount} 台 config
           </p>

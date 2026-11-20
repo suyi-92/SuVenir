@@ -56,6 +56,7 @@ export interface SshConfigHost {
   sourcePaths?: string[];
   editReason?: string;
   localIdentities?: string[];
+  localProxyConfigured?: boolean;
   identityFiles?: {path: string; source: string}[];
   targetRevision?: string;
 }

@@ -14,7 +14,10 @@ pub(super) fn system_source(path: &Path, system: Option<&Path>) -> bool {
         .is_some_and(|directory| path.starts_with(directory))
 }
 
-pub(super) fn local_identities(files: &[ConfigFile], block: &Declaration) -> Vec<String> {
+pub(super) fn local_fields(
+    files: &[ConfigFile],
+    block: &Declaration,
+) -> Option<(Vec<String>, bool)> {
     for file in files {
         if file.path == block.path {
             let end = file
@@ -23,23 +26,25 @@ pub(super) fn local_identities(files: &[ConfigFile], block: &Declaration) -> Vec
                 .copied()
                 .find(|line| *line > block.line)
                 .unwrap_or(usize::MAX);
-            return file
+            let in_block = |line| line > block.line && line < end;
+            let identities = file
                 .identities
                 .iter()
-                .filter(|(line, _)| *line > block.line && *line < end)
+                .filter(|(line, _)| in_block(*line))
                 .map(|(_, value)| value.clone())
                 .collect();
+            let proxy = file.local_proxies.iter().copied().any(in_block);
+            return Some((identities, proxy));
         }
         for directive in &file.directives {
             if let Directive::Include(children) = directive {
-                let identities = local_identities(children, block);
-                if !identities.is_empty() {
-                    return identities;
+                if let Some(fields) = local_fields(children, block) {
+                    return Some(fields);
                 }
             }
         }
     }
-    Vec::new()
+    None
 }
 
 pub(super) fn has_match(file: &ConfigFile) -> bool {
@@ -105,6 +110,7 @@ pub(crate) struct Mutation {
     // An index selects an IdentityFile in this block. None appends a new identity.
     identity_index: Option<usize>,
     identity: Option<String>,
+    write_config_proxy: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -240,6 +246,76 @@ fn standalone_comment(line: &str) -> bool {
     line.trim_start().starts_with('#')
 }
 
+const LOCAL_PROXY_COMMAND: &str =
+    r#""C:/Program Files/Git/mingw64/bin/connect.exe" -S 127.0.0.1:7890 %h %p"#;
+
+pub(super) fn is_local_proxy_command(arguments: &str) -> bool {
+    arguments.trim_end_matches([' ', '\t', '\r', '\n', '\u{000c}']) == LOCAL_PROXY_COMMAND
+}
+
+fn update_config_proxy(lines: &mut [String], enabled: bool) -> Result<bool, String> {
+    let mut has_other_proxy = false;
+    for line in lines {
+        let Some((keyword, range)) = field(line) else {
+            continue;
+        };
+        if keyword == "proxycommand" && is_local_proxy_command(&line[range.start..]) {
+            if enabled {
+                return Ok(false);
+            }
+            line.clear();
+            continue;
+        }
+        has_other_proxy |= keyword == "proxycommand" || keyword == "proxyjump";
+    }
+    if enabled && has_other_proxy {
+        return Err(
+            "此 Host 块已设置其他 ProxyCommand 或 ProxyJump，请在来源文件中调整后重试。".into(),
+        );
+    }
+    Ok(enabled)
+}
+
+fn remove_host_block(lines: &mut [String], first: usize, end: usize) {
+    let mut at = first;
+    while at < end {
+        if field(&lines[at]).is_none() {
+            at += 1;
+            continue;
+        }
+        // Preserve standalone comments. Where a run of removed directives joins two
+        // separators, leave the larger original gap instead of combining both gaps.
+        let stop = (at + 1..end)
+            .find(|&i| !lines[i].trim().is_empty() && field(&lines[i]).is_none())
+            .unwrap_or(end);
+        let leading = lines[..at]
+            .iter()
+            .rev()
+            .take_while(|line| line.trim().is_empty())
+            .count();
+        let trailing = lines[at..stop]
+            .iter()
+            .rev()
+            .take_while(|line| line.trim().is_empty())
+            .count();
+        let start = at - leading;
+        let tail = stop - trailing;
+        let keep = match (start == 0, stop == lines.len()) {
+            (true, true) => 0..0,
+            (true, false) => start..at,
+            (false, true) => tail..stop,
+            (false, false) if leading >= trailing => start..at,
+            (false, false) => tail..stop,
+        };
+        for (offset, line) in lines[start..stop].iter_mut().enumerate() {
+            if !keep.contains(&(start + offset)) {
+                line.clear();
+            }
+        }
+        at = stop;
+    }
+}
+
 fn render(original: &str, old: Option<&ConfigHost>, edit: &Mutation) -> Result<String, String> {
     let body = original.trim_start_matches('\u{feff}');
     let bom = &original[..original.len() - body.len()];
@@ -259,17 +335,12 @@ fn render(original: &str, old: Option<&ConfigHost>, edit: &Mutation) -> Result<S
         if first >= lines.len() || field(&lines[first]).is_none_or(|(key, _)| key != "host") {
             return Err(CHANGED.into());
         }
-        let end = lines[first + 1..]
+        let mut end = lines[first + 1..]
             .iter()
             .position(|line| header(line))
             .map_or(lines.len(), |offset| first + 1 + offset);
         if edit.remove {
-            // Leave free-standing comments and blank lines in place, including section headings.
-            for line in &mut lines[first..end] {
-                if field(line).is_some() {
-                    line.clear();
-                }
-            }
+            remove_host_block(&mut lines, first, end);
         } else {
             if old.alias != edit.alias {
                 let (_, range) = field(&lines[first]).ok_or(CHANGED)?;
@@ -307,6 +378,10 @@ fn render(original: &str, old: Option<&ConfigHost>, edit: &Mutation) -> Result<S
                     insert.push_str(&format!("{indent}{key} {}{newline}", quote(value)));
                 }
             }
+            let add_proxy = match edit.write_config_proxy {
+                Some(enabled) => update_config_proxy(&mut lines[first + 1..end], enabled)?,
+                None => false,
+            };
             if let Some(value) = &edit.identity {
                 if let Some(index) = edit.identity_index {
                     let (line, range) = (first + 1..end)
@@ -333,6 +408,7 @@ fn render(original: &str, old: Option<&ConfigHost>, edit: &Mutation) -> Result<S
                         addition.insert_str(0, newline);
                     }
                     lines.insert(next, addition);
+                    end += 1;
                 }
             }
             if !insert.is_empty() {
@@ -340,6 +416,22 @@ fn render(original: &str, old: Option<&ConfigHost>, edit: &Mutation) -> Result<S
                     insert.insert_str(0, newline);
                 }
                 lines.insert(first + 1, insert);
+                end += 1;
+            }
+            if add_proxy {
+                let last = (first + 1..end)
+                    .rev()
+                    .find(|&index| field(&lines[index]).is_some())
+                    .unwrap_or(first);
+                let lead = if lines[last].ends_with('\n') {
+                    ""
+                } else {
+                    newline
+                };
+                lines.insert(
+                    last + 1,
+                    format!("{lead}{indent}ProxyCommand {LOCAL_PROXY_COMMAND}{newline}"),
+                );
             }
         }
     } else {
@@ -372,6 +464,9 @@ fn render(original: &str, old: Option<&ConfigHost>, edit: &Mutation) -> Result<S
         if !edit.inherit_user {
             block.push_str(&format!("    User {}{newline}", quote(&edit.user)));
         }
+        if edit.write_config_proxy == Some(true) {
+            block.push_str(&format!("    ProxyCommand {LOCAL_PROXY_COMMAND}{newline}"));
+        }
         if let Some(key) = edit.identity.as_ref().filter(|v| !v.is_empty()) {
             block.push_str(&format!("    IdentityFile {}{newline}", quote(key)));
         }
@@ -379,6 +474,17 @@ fn render(original: &str, old: Option<&ConfigHost>, edit: &Mutation) -> Result<S
             block.push_str(newline);
         }
         lines.insert(at, block);
+    }
+    if old.is_some() && (edit.remove || edit.write_config_proxy.is_some()) && !body.ends_with('\n')
+    {
+        if let Some(last) = lines.iter_mut().rfind(|line| !line.is_empty()) {
+            let content = last
+                .strip_suffix("\r\n")
+                .or_else(|| last.strip_suffix('\n'));
+            if let Some(content) = content {
+                last.truncate(content.len());
+            }
+        }
     }
     Ok(format!("{bom}{}", lines.concat()))
 }
@@ -711,7 +817,10 @@ fn change_file(
         return Err(format!("候选配置无法静态验证。{}", proposed.message));
     }
     let target = |config: &ConfigDiscovery| config.hosts.iter().position(|h| h.alias == edit.alias);
-    let sorted = if edit.remove || edit.create_override {
+    let sorted = if edit.remove
+        || edit.create_override
+        || edit.write_config_proxy.is_some() && old.is_some_and(|host| host.alias == edit.alias)
+    {
         None
     } else {
         target(proposed).and_then(|i| sort_host_section(&candidate, proposed, &proposed.hosts[i]))
@@ -754,6 +863,9 @@ fn change_file(
             return Err(
                 "较早的 Host、Include 或 Match 规则决定了有效值。请打开来源配置文件核对。".into(),
             );
+        }
+        if edit.write_config_proxy == Some(true) && !effective.local_proxy_effective {
+            return Err("较早的 Host、Include 或 Match 规则已设置 ProxyCommand 或 ProxyJump，请先核对来源文件。".into());
         }
         Some(effective)
     };

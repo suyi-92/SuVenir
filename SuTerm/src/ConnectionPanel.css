@@ -79,6 +79,11 @@
   white-space: nowrap;
 }
 
+.connection-filter-fields {
+  display: grid;
+  gap: 8px;
+}
+
 .connection-source-summary {
   margin: 12px 0 0;
   color: var(--ui-secondary);

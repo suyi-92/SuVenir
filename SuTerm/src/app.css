@@ -974,6 +974,12 @@ input {
   background: var(--ui-subtle);
   font-size: 13px;
 }
+
+.ssh-environment-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .ssh-environment p {
   color: var(--ui-secondary);
   line-height: 1.7;

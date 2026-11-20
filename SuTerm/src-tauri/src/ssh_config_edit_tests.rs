@@ -16,6 +16,7 @@ fn request(home: &Path, alias: &str) -> Mutation {
         inherit_port: false,
         identity_index: None,
         identity: None,
+        write_config_proxy: None,
     }
 }
 fn current<'a>(snapshot: &'a ConfigDiscovery, alias: &str) -> &'a ConfigHost {
@@ -393,6 +394,185 @@ fn deletion_respects_openssh_empty_keyword_retry() {
     let result = mutate(home, "tester", None, &edit).unwrap();
     assert_eq!(current(&result, "b").port, 2202);
     assert_eq!(fs::read_to_string(path).unwrap(), "=Host b\n Port 2202\n");
+}
+
+#[test]
+fn config_proxy_write_previews_the_exact_command_and_is_idempotent() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    let path = home.join(".ssh/config");
+    let original = "Host zug\r\n\tPort 22\r\n\r\nHost dev\r\n\tHostName example.test\r\n\tPort 2202\r\n\tUser login";
+    let command = r#""C:/Program Files/Git/mingw64/bin/connect.exe" -S 127.0.0.1:7890 %h %p"#;
+    fs::write(&path, original).unwrap();
+    let mut edit = request(home, "dev");
+    edit.original_alias = Some("dev".into());
+    edit.write_config_proxy = Some(true);
+    let mut output = None;
+    change(home, "tester", None, &edit, Some(&mut output)).unwrap();
+    let plan = output.unwrap();
+    assert!(plan.diff.contains(&format!("+\tProxyCommand {command}")));
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+
+    let saved = mutate(home, "tester", None, &edit).unwrap();
+    let expected = format!("{original}\r\n\tProxyCommand {command}");
+    assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+    assert_eq!(saved.source_digests[&plan.path], plan.digest);
+    assert_eq!(
+        serde_json::to_value(current(&saved, "dev")).unwrap()["localProxyConfigured"],
+        true
+    );
+    assert!(!current(&saved, "zug").local_proxy_configured);
+    assert!(effective_with_openssh(&path, "dev")
+        .lines()
+        .any(|line| line == format!("proxycommand {}", command.to_lowercase())));
+
+    edit.expected_revision = saved.revision.clone();
+    let repeated = mutate(home, "tester", None, &edit).unwrap();
+    assert_eq!(repeated.revision, saved.revision);
+    assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+    edit.write_config_proxy = Some(false);
+    let removed = mutate(home, "tester", None, &edit).unwrap();
+    assert!(!current(&removed, "dev").local_proxy_configured);
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+}
+
+#[test]
+fn config_proxy_can_be_written_for_new_hosts_and_leaves_fallbacks_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    let path = home.join(".ssh/config");
+    let fallback = "Host *\n ProxyJump example-fallback\n";
+    fs::write(&path, fallback).unwrap();
+    let mut edit = request(home, "dev");
+    edit.write_config_proxy = Some(true);
+    let saved = mutate(home, "tester", None, &edit).unwrap();
+    assert!(current(&saved, "dev").local_proxy_configured);
+    let candidate = fs::read_to_string(&path).unwrap();
+    assert!(candidate.starts_with("Host dev\n"));
+    assert!(candidate.ends_with(fallback));
+    let effective = effective_with_openssh(&path, "dev");
+    assert!(effective.contains("proxycommand "));
+    assert!(!effective.contains("proxyjump example-fallback"));
+}
+
+#[test]
+fn removing_config_proxy_preserves_comments_and_nonpreset_proxy_directives() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    let path = home.join(".ssh/config");
+    let original = format!(
+        "Host dev\n HostName example.test\n User login\n Port 2202\n\tProxyCommand={LOCAL_PROXY_COMMAND}\n ProxyCommand {LOCAL_PROXY_COMMAND}  # route note\n ProxyCommand {LOCAL_PROXY_COMMAND} --other\n ProxyJump example-fallback\n"
+    );
+    fs::write(&path, &original).unwrap();
+    let mut edit = request(home, "dev");
+    edit.original_alias = Some("dev".into());
+    let saved = mutate(home, "tester", None, &edit).unwrap();
+    assert!(current(&saved, "dev").local_proxy_configured);
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+
+    edit.write_config_proxy = Some(false);
+    let removed = mutate(home, "tester", None, &edit).unwrap();
+    let expected = original.replace(&format!("\tProxyCommand={LOCAL_PROXY_COMMAND}\n"), "");
+    assert!(!current(&removed, "dev").local_proxy_configured);
+    assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+    edit.expected_revision = removed.revision;
+    mutate(home, "tester", None, &edit).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+}
+
+#[test]
+fn config_proxy_conflicts_leave_existing_proxy_rules_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    let path = home.join(".ssh/config");
+    fs::write(home.join(".ssh/team.conf"), "ProxyJump included-route\n").unwrap();
+    let host = "Host dev\n HostName example.test\n User login\n Port 2202\n";
+    for (original, source) in [
+        (format!("{host} ProxyJump existing\n"), "此 Host 块"),
+        (
+            format!("{host} ProxyCommand existing %h %p\n"),
+            "此 Host 块",
+        ),
+        (format!("ProxyCommand earlier %h %p\n{host}"), "较早"),
+        (format!("Host *\n ProxyJump none\n\n{host}"), "较早"),
+        (
+            format!("Match originalhost dev\n ProxyJump team\n\n{host}"),
+            "较早",
+        ),
+        (format!("{host} Include team.conf\n"), "较早"),
+    ] {
+        fs::write(&path, &original).unwrap();
+        let mut edit = request(home, "dev");
+        edit.original_alias = Some("dev".into());
+        edit.write_config_proxy = Some(true);
+        let mut preview = None;
+        let error = change(home, "tester", None, &edit, Some(&mut preview))
+            .err()
+            .unwrap();
+        assert!(error.contains(source), "{error}");
+        assert!(preview.is_none());
+        assert!(mutate(home, "tester", None, &edit).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+}
+
+#[test]
+fn deleting_hosts_keeps_one_original_separator_and_preserves_eof() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    let path = home.join(".ssh/config");
+    let original = "Host first\r\n Port 22\r\n\r\nHost middle\r\n\r\n User middle\r\n\r\n# next\r\nHost last\r\n Port 1234";
+    fs::write(&path, original).unwrap();
+    for (alias, expected) in [
+        (
+            "middle",
+            "Host first\r\n Port 22\r\n\r\n# next\r\nHost last\r\n Port 1234",
+        ),
+        ("first", "# next\r\nHost last\r\n Port 1234"),
+        ("last", "# next"),
+    ] {
+        let mut edit = request(home, alias);
+        edit.original_alias = Some(alias.into());
+        edit.remove = true;
+        let mut output = None;
+        change(home, "tester", None, &edit, Some(&mut output)).unwrap();
+        let plan = output.unwrap();
+        let removed = mutate(home, "tester", None, &edit).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+        assert_eq!(removed.source_digests[&plan.path], plan.digest);
+    }
+}
+
+#[test]
+fn deleting_hosts_retains_comments_and_existing_wider_spacing() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    fs::create_dir(home.join(".ssh")).unwrap();
+    let path = home.join(".ssh/config");
+    let original = "# header\n\nHost first\n\n\nHost middle\n\t# standalone note\n\n Port 1234\n\n\nHost last\n\n";
+    fs::write(&path, original).unwrap();
+    for (alias, expected) in [
+        (
+            "middle",
+            "# header\n\nHost first\n\n\n\t# standalone note\n\n\nHost last\n\n",
+        ),
+        (
+            "last",
+            "# header\n\nHost first\n\n\n\t# standalone note\n\n",
+        ),
+        ("first", "# header\n\n\n\t# standalone note\n\n"),
+    ] {
+        let mut edit = request(home, alias);
+        edit.original_alias = Some(alias.into());
+        edit.remove = true;
+        mutate(home, "tester", None, &edit).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+    }
 }
 
 #[test]

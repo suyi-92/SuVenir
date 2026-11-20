@@ -29,9 +29,12 @@ pub(super) struct ConfigHost {
     pub edit_reason: String,
     pub identity_files: Vec<IdentitySource>,
     pub local_identities: Vec<String>,
+    pub local_proxy_configured: bool,
     pub target_revision: String,
     #[serde(skip)]
     block: Option<Declaration>,
+    #[serde(skip)]
+    local_proxy_effective: bool,
 }
 
 #[derive(Serialize)]
@@ -75,7 +78,11 @@ enum Directive {
     MatchStatic(Vec<MatchCondition>),
     MatchUnknown,
     Include(Vec<ConfigFile>),
-    Value(String, String),
+    Value {
+        keyword: String,
+        value: String,
+        local_proxy: bool,
+    },
 }
 
 struct MatchCondition {
@@ -87,6 +94,7 @@ struct MatchCondition {
 struct ConfigFile {
     path: PathBuf,
     identities: Vec<(usize, String)>,
+    local_proxies: Vec<usize>,
     headers: Vec<usize>,
     directives: Vec<Directive>,
 }
@@ -160,6 +168,7 @@ impl ConfigReader<'_> {
         stack.push(canonical.clone());
         let mut directives = Vec::new();
         let mut identities = Vec::new();
+        let mut local_proxies = Vec::new();
         let mut headers = Vec::new();
         for (line_number, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
             // readconf removes these ASCII characters before parsing, including FF only at EOL.
@@ -190,6 +199,7 @@ impl ConfigReader<'_> {
                 self.warn("部分配置行缺少参数，请检查 SSH config。连接时由 OpenSSH 校验配置。");
                 continue;
             }
+            let local_proxy = keyword == "proxycommand" && edit::is_local_proxy_command(arguments);
             let arguments = match split_arguments(arguments) {
                 Ok(arguments) if !arguments.is_empty() => arguments,
                 _ => {
@@ -200,6 +210,7 @@ impl ConfigReader<'_> {
             match keyword.as_str() {
                 "host" | "match" => headers.push(line_number),
                 "identityfile" => identities.push((line_number, arguments[0].clone())),
+                "proxycommand" if local_proxy => local_proxies.push(line_number),
                 _ => {}
             }
             match keyword.as_str() {
@@ -302,11 +313,19 @@ impl ConfigReader<'_> {
                     directives.push(Directive::Include(included));
                 }
                 "hostname" | "user" | "identityfile" => {
-                    directives.push(Directive::Value(keyword, arguments[0].clone()));
+                    directives.push(Directive::Value {
+                        keyword,
+                        value: arguments[0].clone(),
+                        local_proxy,
+                    });
                 }
                 "port" => {
                     if arguments[0].parse::<u16>().is_ok_and(|port| port > 0) {
-                        directives.push(Directive::Value(keyword, arguments[0].clone()));
+                        directives.push(Directive::Value {
+                            keyword,
+                            value: arguments[0].clone(),
+                            local_proxy,
+                        });
                     } else {
                         self.warn("配置含无效端口，请检查 SSH config，连接时由 OpenSSH 校验配置。");
                     }
@@ -316,7 +335,11 @@ impl ConfigReader<'_> {
                         "配置含动态主机解析，主机卡片显示静态预览，连接时由 OpenSSH 解析主机。",
                     );
                 }
-                _ => directives.push(Directive::Value(keyword, arguments.join("\0"))),
+                _ => directives.push(Directive::Value {
+                    keyword,
+                    value: arguments.join("\0"),
+                    local_proxy,
+                }),
             }
         }
         stack.pop();
@@ -324,6 +347,7 @@ impl ConfigReader<'_> {
             path: canonical,
             directives,
             identities,
+            local_proxies,
             headers,
         })
     }
@@ -649,6 +673,7 @@ struct HostValues {
     identities: Vec<IdentitySource>,
     fingerprint: Sha256,
     jumps: Vec<String>,
+    first_proxy_is_local: Option<bool>,
 }
 
 fn host_matches(patterns: &[String], alias: &str) -> bool {
@@ -700,7 +725,11 @@ fn evaluate(
                     evaluate(included, alias, values, active, local_user);
                 }
             }
-            Directive::Value(keyword, value) if active => {
+            Directive::Value {
+                keyword,
+                value,
+                local_proxy,
+            } if active => {
                 // OpenSSH expands these tokens using the name on the command line.
                 values.uses_original_name |= value.contains("%n") || value.contains("%k");
                 values
@@ -711,6 +740,10 @@ fn evaluate(
                     .fingerprint
                     .update((value.len() as u64).to_le_bytes());
                 values.fingerprint.update(value.as_bytes());
+                // ProxyCommand and ProxyJump share first-value precedence, even for "none".
+                if keyword == "proxycommand" || keyword == "proxyjump" {
+                    values.first_proxy_is_local.get_or_insert(*local_proxy);
+                }
                 match keyword.as_str() {
                     "proxycommand" if !value.eq_ignore_ascii_case("none") => {
                         values.jumps.push(String::new())
@@ -910,9 +943,9 @@ fn read_candidate(
             }
             _ => None,
         };
-        let local_identities = block
+        let (local_identities, local_proxy_configured) = block
             .as_ref()
-            .map(|b| edit::local_identities(&files, b))
+            .and_then(|b| edit::local_fields(&files, b))
             .unwrap_or_default();
         let edit_reason = if block.is_some() {
             String::new()
@@ -933,6 +966,8 @@ fn read_candidate(
             source_paths,
             edit_reason,
             local_identities,
+            local_proxy_configured,
+            local_proxy_effective: values.first_proxy_is_local.unwrap_or(false),
             identity_files: values.identities,
             target_revision: String::new(),
             alias: alias.clone(),
