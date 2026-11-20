@@ -472,12 +472,12 @@ function Workbench() {
   const shortcutHandler = useRef<(action: TerminalAction) => void>(() => undefined);
   const configHosts = sshEnvironment?.hosts ?? [];
   const hosts = useMemo(() => mergeConfigHosts(hostStorage.hosts, sshEnvironment?.hosts ?? [],sshEnvironment?.configTargetRevisions), [hostStorage.hosts, sshEnvironment?.hosts,sshEnvironment?.configTargetRevisions]);
-  const savedGroupOptions = useMemo(() => {
-    const names = new Set(hostStorage.hosts.filter(host => !host.removed).map(host => host.group.trim()));
+  const hostGroupOptions = useMemo(() => {
+    const names = new Set(hosts.map(host => host.group.trim()));
     names.delete(ungroupedHostGroup);
     names.delete("");
     return [...names].map(name => ({ value: name, label: name }));
-  }, [hostStorage.hosts]);
+  }, [hosts]);
   const hostLabels = useMemo(() => hostDisambiguators(hosts), [hosts]);
   const sftpHosts = useMemo(() => {
     const targets = new Map(hosts.map(host => [host.id, host]));
@@ -2816,7 +2816,7 @@ function Workbench() {
               <TextField label="连接名称" placeholder="例如 mesh-dev" value={draft.name} maxLength={80}
                 onChange={event => setDraft({...draft, name:event.target.value})} />
               <Combobox label="分组" value={draft.group || null} allowCustomValue maxLength={100}
-                disabled={hostFieldsDisabled} placeholder="输入或选择分组" options={savedGroupOptions}
+                disabled={hostFieldsDisabled} placeholder="" options={hostGroupOptions}
                 onValueChange={group => setDraft(current => ({ ...current, group: group ?? "" }))} />
             </div>
             <div className="host-form-address">
