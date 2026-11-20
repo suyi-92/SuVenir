@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { commandApplies, commandStorageKey, exportCommands, importCommands, isSavedCommand, parseCommandStorage, prepareCommand, quoteShellArgument, repairCommandStorage, saveCommands, searchCommands, type SavedCommand } from "../src/command-storage.ts";
+import { commandApplies, commandSortPreferenceKey, commandStorageKey, CommandRepositoryStore, exportCommands, importCommands, isSavedCommand, parseCommandStorage, prepareCommand, quoteShellArgument, repairCommandStorage, saveCommands, searchCommands, sortCommands, type SavedCommand } from "../src/command-storage.ts";
 
 const command: SavedCommand = { id: "cmd", name: "查找", group: "系统", description: "查找文件", template: "grep -- {{pattern}} {{file}}", pinned: false, hostIds: [], hostGroups: [], parameters: [
   { name: "pattern", label: "内容", kind: "secret", required: true }, { name: "file", label: "文件", kind: "text", required: true },
@@ -17,6 +17,10 @@ test("versioned repository keeps malformed, future and secret-default documents 
   }
   assert.ok(isSavedCommand(command));
   assert.equal(isSavedCommand({ ...command, password: "hidden" }), false);
+  for (const addedAt of ["123", null, -1, 0.1, Number.NaN, Infinity, Number.MAX_SAFE_INTEGER]) {
+    assert.equal(isSavedCommand({ ...command, addedAt }), false);
+    assert.equal(parseCommandStorage(JSON.stringify({ version: 1, commands: [{ ...command, addedAt }] })).status, "invalid");
+  }
 });
 test("repository CAS protects concurrent windows and retains drafts on failed writes", async () => {
   const store = fixture(); assert.ok((await saveCommands([command], null, store.access)).ok);
@@ -28,9 +32,78 @@ test("explicit repository repair backs up original bytes before replacing malfor
   const original = '{"version":99,broken'; const store = fixture(original);
   assert.equal((await repairCommandStorage(exportCommands([command]), "stale", store.access)).ok, false);
   assert.equal((await repairCommandStorage("invalid", original, store.access)).ok, false);
-  const repaired = await repairCommandStorage(exportCommands([command]), original, store.access); assert.ok(repaired.ok);
+  const restored = exportCommands([command]);
+  const repaired = await repairCommandStorage(restored, original, store.access); assert.ok(repaired.ok);
   assert.ok([...store.values].some(([key, value]) => key.startsWith(`${commandStorageKey}.recovery.`) && value === original));
-  assert.equal(parseCommandStorage(store.values.get(commandStorageKey)!).status, "ready");
+  assert.equal(store.values.get(commandStorageKey), restored);
+  assert.deepEqual(repaired.snapshot.commands, [command]);
+});
+test("command orders are stable, natural, and shared with filtered searches", () => {
+  const entries: Array<[id: string, number: number, group: string, addedAt?: number, pinned?: boolean]> = [
+    ["legacy10", 10, "Group 10"],
+    ["pin-new", 8, "", 20, true],
+    ["ungrouped", 1, " ", 25],
+    ["legacy3", 3, "Group 2"],
+    ["old", 2, "Group 2", 10],
+    ["new", 7, "Group 10", 20],
+    ["pin-old", 11, "Group 2", 1, true],
+    ["new-tie", 4, "Group 2", 20],
+  ];
+  const commands = entries.map(([id, number, group, addedAt, pinned = false]) => ({ ...command, id, name: `Task ${number}`, group, addedAt, pinned }));
+  const ids = (items: SavedCommand[]) => items.map(item => item.id);
+  assert.deepEqual(ids(sortCommands(commands)), ["pin-new", "pin-old", "ungrouped", "old", "legacy3", "new-tie", "new", "legacy10"]);
+  assert.deepEqual(ids(sortCommands(commands, "name-desc")), ["pin-old", "pin-new", "legacy10", "new", "new-tie", "legacy3", "old", "ungrouped"]);
+  assert.deepEqual(ids(sortCommands(commands, "added-newest")), ["pin-new", "pin-old", "ungrouped", "new", "new-tie", "old", "legacy10", "legacy3"]);
+  assert.deepEqual(ids(sortCommands(commands, "added-oldest")), ["pin-old", "pin-new", "legacy10", "legacy3", "old", "new", "new-tie", "ungrouped"]);
+  assert.deepEqual(ids(sortCommands(commands, "group")), ["pin-old", "pin-new", "old", "legacy3", "new-tie", "new", "legacy10", "ungrouped"]);
+  assert.deepEqual(ids(searchCommands(commands, "task", "Group 2", "added-newest")), ["pin-old", "new-tie", "old", "legacy3"]);
+  assert.deepEqual(ids(commands), entries.map(([id]) => id));
+});
+test("successful saves record additions and retain dates for edits, imports and copies", async (t) => {
+  let now = 1_000;
+  t.mock.method(Date, "now", () => now);
+  const store = fixture();
+  const initial = parseCommandStorage(null).commands;
+  const created = await saveCommands([...initial, command], null, store.access);
+  assert.ok(created.ok);
+  assert.deepEqual(created.snapshot.commands, [...initial, { ...command, addedAt: 1_000 }]);
+
+  now = 2_000;
+  const edited = await saveCommands([...initial, { ...command, name: "编辑" }], created.snapshot.raw, store.access);
+  assert.ok(edited.ok);
+  assert.equal(edited.snapshot.commands.at(-1)?.addedAt, 1_000);
+
+  const imported = importCommands(edited.snapshot.commands, exportCommands([
+    { ...command, name: "替换", addedAt: 100 },
+    { ...command, id: "known", addedAt: 500 },
+    { ...command, id: "undated" },
+  ]), "replace");
+  const withCopy = importCommands(imported, exportCommands([{ ...command, addedAt: 100 }]), "copy");
+  const saved = await saveCommands(withCopy, edited.snapshot.raw, store.access);
+  assert.ok(saved.ok);
+  assert.deepEqual(saved.snapshot.commands.slice(initial.length).map(item => item.addedAt), [1_000, 500, 2_000, 2_000]);
+  assert.equal(saved.snapshot.commands[initial.length].name, "替换");
+});
+test("repository sort preferences persist independently and notify subscribers", () => {
+  const store = fixture(exportCommands([command]));
+  const repository = new CommandRepositoryStore(store.access);
+  const snapshot = repository.getSnapshot();
+  assert.equal(repository.getSortOrder(), "name-asc");
+  const orders: string[] = [];
+  const unsubscribe = repository.subscribe(() => orders.push(repository.getSortOrder()));
+  repository.setSortOrder("group");
+  assert.equal(store.values.get(commandSortPreferenceKey), "group");
+  assert.equal(repository.getSnapshot(), snapshot);
+  const reopened = new CommandRepositoryStore(store.access);
+  assert.equal(reopened.getSortOrder(), "group");
+  reopened.dispose();
+
+  store.fail();
+  repository.setSortOrder("added-oldest");
+  assert.deepEqual(orders, ["group", "added-oldest"]);
+  assert.equal(store.values.get(commandSortPreferenceKey), "group");
+  unsubscribe();
+  repository.dispose();
 });
 test("import conflict modes, pinned search and host scopes use the shared model", () => {
   assert.throws(() => importCommands([command], exportCommands([command])), /冲突/u);

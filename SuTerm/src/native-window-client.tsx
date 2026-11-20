@@ -410,7 +410,7 @@ export class NativeWindowBridge {
 
 function isWireElement(value: unknown): value is NativeWireElement { return object(value) && value.$native === "element"; }
 function isWireHandler(value: unknown): value is NativeWireHandler { return object(value) && value.$native === "handler" && typeof value.id === "string" && typeof value.event === "string"; }
-interface RenderContext { send: SendEvent; revision: number; lease: string; kind: string; interactive: boolean; requireExplicitOpen: boolean }
+interface RenderContext { send: SendEvent; revision: number; lease: string; kind: string; interactive: boolean; entered: boolean; requireExplicitOpen: boolean }
 const transientTypes = new Set(["SelectField", "DropdownMenu", "Tooltip"]);
 function wireText(value: NativeWireValue | undefined): string {
   if (typeof value === "string" || typeof value === "number") return String(value);
@@ -433,6 +433,7 @@ function makeElement(node: NativeWireElement, context: RenderContext, path: stri
   const key = `${sourceLocal ? `${context.lease}:` : ""}${node.key ?? path}${transientTypes.has(node.type) ? `:interactive:${context.interactive}` : ""}`;
   if (["Combobox", "SelectField", "Toggle", "Tooltip", "SftpDirectoryTable", "SftpTextEditor"].includes(node.type)) props.disabled = props.disabled === true || !context.interactive;
   if (node.type === "DropdownMenu" && !context.interactive) props.open = false;
+  if (node.type === "ShellCommandEditorDialog" && (!context.interactive || !context.entered)) props.open = false;
   return type === Fragment ? createElement(Fragment, {key}, props.children as ReactNode) : createElement(type, {...props,key});
 }
 
@@ -586,7 +587,8 @@ export function NativeWindowSurface({ view, revision, send, onClose, onDisplayed
   const focusPending = useRef(true);
   const focusCurrent = useRef<() => void>(() => undefined);
   const initialLease = useRef(view.lease);
-  const context = { send, revision, lease: view.lease, kind:view.kind, interactive:!disabled&&!view.blocked, requireExplicitOpen:initialLease.current!==view.lease };
+  const context = { send, revision, lease: view.lease, kind:view.kind, interactive:!disabled&&!view.blocked,
+    entered: !awaitingEntry, requireExplicitOpen:initialLease.current!==view.lease };
   const titleInCaption = view.kind === "host" || view.kind === "host-support" || view.kind === "sftp-properties";
   useLayoutEffect(() => { onDisplayed?.(view.lease, revision); }, [view, revision, onDisplayed]);
   focusCurrent.current = () => {
@@ -612,6 +614,7 @@ export function NativeWindowSurface({ view, revision, send, onClose, onDisplayed
       && !candidate.matches(':disabled, [aria-disabled="true"]') && !candidate.closest('[inert], [hidden], [aria-hidden="true"]')
       && getComputedStyle(candidate).visibility !== "hidden";
     focusPending.current = false;
+    if (view.kind === "shell-commands" && document.activeElement?.closest('.ui-dialog[data-state="open"]')) return;
     if (usable(document.activeElement)) return;
     const key = rememberedOpening.current === opening ? rememberedFocusKey.current : null;
     const equivalent = key && [...surface.querySelectorAll('[data-native-focus-key]')].find(node => node.getAttribute('data-native-focus-key') === key && usable(node));
@@ -651,6 +654,7 @@ export function NativeWindowSurface({ view, revision, send, onClose, onDisplayed
         return;
       }
       if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || composing.current === event.target || document.querySelector('.ui-select-menu[data-state="open"], [data-ui-menu-content][data-state="open"], [data-ui-popover-content][data-state="open"], .ui-combobox-list[data-state="open"], .ui-tooltip[data-state="instant-open"], .ui-tooltip[data-state="delayed-open"]')) return;
+      if (view.kind === "shell-commands" && !root.current?.contains(event.target as Node)) return;
       event.preventDefault(); if (!view.busy) onClose(view.lease);
     }}>
     {(!titleInCaption || view.description) && <header className="native-window-header"><div>

@@ -1,15 +1,23 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Badge, Button, Checkbox, IconButton, Notice, SelectField, TextArea, TextField } from "@mono-ui/core";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
+import { Badge, Button, Checkbox, DropdownMenu, IconButton, Notice, SelectField, TextArea, TextField } from "@mono-ui/core";
 import { NativeDownload } from "./native-view-protocol";
 import { NativeSecretField } from "./NativeSecretField";
-import { ShellCommandCard, ShellCommandLibrary } from "./ShellCommandLibrary";
-import { commandApplies, exportCommands, importCommands, isSavedCommand, newSavedCommand, prepareCommand, searchCommands,
-  type CommandParameter, type CommandRepositoryStore, type PreparedCommand, type SavedCommand } from "./command-storage";
+import { ShellCommandCard, ShellCommandEditorDialog, ShellCommandLibrary } from "./ShellCommandLibrary";
+import { commandApplies, exportCommands, importCommands, isSavedCommand, newSavedCommand, prepareCommand, searchCommands, sortCommands,
+  type CommandParameter, type CommandRepositoryStore, type CommandSortOrder, type PreparedCommand, type SavedCommand } from "./command-storage";
 import { searchCommandHistory, type CommandHistoryStore } from "./command-history";
 import { shellKinds, shellKindLabels, type ShellIntegrationSnapshot, type ShellKind } from "./shell-integration";
 import { UnavailableTerminalAction } from "./TerminalToolbarTooltip";
 import { SuTermTooltipMenu } from "./SuTermTooltip";
 import "./shell-commands.css";
+
+const sortOptions: ReadonlyArray<[CommandSortOrder, string]> = [
+  ["name-asc", "名称（升序）"],
+  ["name-desc", "名称（降序）"],
+  ["added-newest", "加入时间（最新优先）"],
+  ["added-oldest", "加入时间（最早优先）"],
+  ["group", "分组"],
+];
 
 export interface ShellCommandTarget {
   hostId: string;
@@ -39,13 +47,14 @@ export function QuickCommandsMenu({ repository, target, disabled, workbenchInert
   onManage(): void;
 }) {
   const saved = useSyncExternalStore(repository.subscribe, repository.getSnapshot);
+  const sortOrder = useSyncExternalStore(repository.subscribe, repository.getSortOrder);
   const [open, setOpen] = useState(false);
   const openedTarget = useRef<QuickCommandTarget | null>(null);
   const returnTarget = useRef<QuickCommandTarget | null>(null);
   useEffect(() => { returnTarget.current = null; }, [disabled, target?.sessionId, target?.attempt, target?.paneId]);
   useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
-  const commands = target && saved.status === "ready"
-    ? saved.commands.filter(command => command.pinned && commandApplies(command, target))
+  const commands = open && target && saved.status === "ready"
+    ? sortCommands(saved.commands.filter(command => command.pinned && commandApplies(command, target)), sortOrder)
     : [];
   const manage = { id: "manage", label: "管理命令", onSelect: onManage };
   const emptyLabel = !target ? "请选择已连接的 SSH 分屏"
@@ -65,7 +74,7 @@ export function QuickCommandsMenu({ repository, target, disabled, workbenchInert
       setOpen(next);
     }}
     items={commands.length ? [
-      ...commands.map(command => ({ id: `command:${command.id}`, label: command.name, onSelect: () => {
+      ...commands.map(command => ({ id: `command:${command.id}`, label: `${command.name} · ${command.group || "未分组"}`, onSelect: () => {
         const destination = openedTarget.current;
         if (destination && onSelect(command, destination)) returnTarget.current = destination;
       } })),
@@ -84,20 +93,25 @@ export interface ShellCommandsProps {
   onOpenEnhancements?: () => void;
   broadcastTargets?: CommandBroadcastTarget[];
   broadcastLabel?: string;
+  libraryVisible?: boolean;
   quickFill?: { commandId: string; intent: string };
   onSend(command: PreparedCommand & { execute: boolean; sourceCommand?: SavedCommand; parameterValues?: Record<string, string>; broadcastTargets?: CommandBroadcastTarget[] }): Promise<void>;
 }
 const parseScope = (value: string) => [...new Set(value.split(/[\n,]/u).map(part => part.trim()).filter(Boolean))];
 
 /** Execute this hook in the owner. The result contains registered display nodes. */
-export function useShellCommandsView({ target, repository, history, integration, shellHookInstalled, onOpenEnhancements, broadcastTargets = [], broadcastLabel = "广播组", quickFill, onSend }: ShellCommandsProps): ReactNode {
+export function useShellCommandsView({ target, repository, history, integration, shellHookInstalled, onOpenEnhancements, broadcastTargets = [], broadcastLabel = "广播组", libraryVisible = true, quickFill, onSend }: ShellCommandsProps): ReactNode {
   const saved = useSyncExternalStore(repository.subscribe, repository.getSnapshot);
+  const sortOrder = useSyncExternalStore(repository.subscribe, repository.getSortOrder);
   const historical = useSyncExternalStore(history.subscribe, history.getSnapshot);
   const [tab, setTab] = useState<"commands" | "history">("commands");
   const [query, setQuery] = useState("");
   const [group, setGroup] = useState("");
   const [selectedId, setSelectedId] = useState("");
   const [draft, setDraft] = useState<SavedCommand | null>(null);
+  const editorOpen = libraryVisible && tab === "commands" && !quickFill && draft !== null;
+  const [editingExisting, setEditingExisting] = useState(false);
+  const [editorScope, setEditorScope] = useState({ hostIds: "", hostGroups: "" });
   const [sourceRaw, setSourceRaw] = useState<string | null>(null);
   const [parameterDraft, setParameterDraft] = useState<{ scope: string; values: Record<string, string> }>({ scope: "", values: {} });
   const [secretSerial, setSecretSerial] = useState(0);
@@ -119,7 +133,8 @@ export function useShellCommandsView({ target, repository, history, integration,
   useEffect(() => { setParameterDraft({scope: "", values: {}}); setSecretSerial(value => value + 1); setClearHistory(false); setShell(target?.shell ?? "bash"); }, [target?.channelId, target?.attempt, target?.shell, selectedId]);
   useEffect(() => { setMessage(""); setParameterDraft({scope: "", values: {}}); }, [quickFill?.intent]);
   const selected = saved.commands.find(command => command.id === activeCommandId);
-  const visibleCommands = tab === "commands" ? searchCommands(saved.commands, query, group) : [];
+  const visibleCommands = useMemo(() => tab === "commands" ? searchCommands(saved.commands, query, group, sortOrder) : [],
+    [saved.commands, tab, query, group, sortOrder]);
   const historyReady = Boolean(shellHookInstalled && integration?.ready);
   const showHistory = tab === "history" && !!target && (historyReady || historical.status !== "ready"
     || historical.records.some(record => record.connectionId === target.connectionId));
@@ -143,8 +158,9 @@ export function useShellCommandsView({ target, repository, history, integration,
   const sendIdentity = JSON.stringify([selected, shell, preview,
     broadcast ? broadcastKey : [target?.channelId, target?.attempt, integration?.binding.generation], broadcastPreviews]);
   const canSend = !!target?.connected && !!selected && applicable && !preparationError && !busy;
-  async function run(action: () => Promise<unknown>) {
-    if (busy) return;
+  async function run(action: () => Promise<unknown>, duringEdit = false) {
+    // A native background click may already be queued when the modal opens.
+    if (busy || editorOpen && !duringEdit) return;
     setBusy(true); setMessage("");
     try { const result = await action(); if (typeof result === "string") setMessage(result); }
     catch (error) { setMessage(error instanceof Error ? error.message : String(error)); }
@@ -156,7 +172,39 @@ export function useShellCommandsView({ target, repository, history, integration,
   }
   function edit(command?: SavedCommand) {
     if (draft) { setMessage("当前编辑稿已保留，请先保存或取消。 "); return; }
+    setEditingExisting(!!command);
+    setEditorScope({ hostIds: command?.hostIds.join(", ") ?? "", hostGroups: command?.hostGroups.join(", ") ?? "" });
     setSourceRaw(saved.raw); setDraft(command ? structuredClone(command) : newSavedCommand()); setMessage("");
+  }
+  function cancelEdit() {
+    if (busy) return;
+    setDraft(null);
+    setMessage("");
+  }
+  function saveDraft(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!draft) return;
+    void run(async () => {
+      const candidate = {
+        ...draft, name: draft.name.trim(),
+        hostIds: editorScope.hostIds === draft.hostIds.join(", ") ? draft.hostIds : parseScope(editorScope.hostIds),
+        hostGroups: editorScope.hostGroups === draft.hostGroups.join(", ") ? draft.hostGroups : parseScope(editorScope.hostGroups),
+      };
+      if (!isSavedCommand(candidate)) throw new Error("请核对名称、参数名称、选项及适用范围，secret 参数不能有默认值。 ");
+      const commands = editingExisting
+        ? saved.commands.map(command => command.id === candidate.id ? candidate : command)
+        : [...saved.commands, candidate];
+      await commit(commands, sourceRaw);
+      setDraft(null);
+      setSelectedId(candidate.id);
+    }, true);
+  }
+  function addParameter() {
+    if (!draft) return;
+    const parameter: CommandParameter = {
+      name: `arg${draft.parameters.length + 1}`, label: "参数", kind: "text", required: true,
+    };
+    setDraft({ ...draft, parameters: [...draft.parameters, parameter] });
   }
   async function send(execute: boolean) {
     if (!target?.connected || !selected || !commandApplies(selected, target)) throw new Error("当前终端已断开或不在此命令适用范围内。");
@@ -192,12 +240,12 @@ export function useShellCommandsView({ target, repository, history, integration,
     {!target?.connected && <Notice tone="warning">原 SSH 分屏已变化，请关闭后重新选择指令。</Notice>}
     {sendPreview ?? <Notice tone="warning">此指令已从仓库移除。</Notice>}
   </div>;
-  return <ShellCommandLibrary onClick={tab === "commands" && selectedId ? () => { setSelectedId(""); setToBroadcast(false); } : undefined}>
+  return <ShellCommandLibrary onClick={tab === "commands" && selectedId && !editorOpen ? () => { setSelectedId(""); setToBroadcast(false); } : undefined}>
     <div className="shell-command-toolbar" role="tablist" aria-label="命令工具">
       {(["commands", "history"] as const).map(value => <Button key={value} size="sm" variant={tab === value ? "secondary" : "ghost"}
-        role="tab" aria-selected={tab === value} onClick={() => { setTab(value); setQuery(""); }}>{value === "commands" ? "常用指令" : "执行历史"}</Button>)}
+        role="tab" aria-selected={tab === value} onClick={() => { if (!editorOpen) { setTab(value); setQuery(""); } }}>{value === "commands" ? "常用指令" : "执行历史"}</Button>)}
     </div>
-    {message && <Notice tone="warning">{message}</Notice>}
+    {message && !draft && <Notice tone="warning">{message}</Notice>}
     {tab === "commands" && <>
       {saved.message && <Notice tone="warning">{saved.message}{saved.raw !== null && <NativeDownload text={saved.raw} fileName="suterm-commands-original.json" label="导出仓库原文" />}</Notice>}
       <div className="shell-command-library-bar">
@@ -206,57 +254,81 @@ export function useShellCommandsView({ target, repository, history, integration,
           <SelectField label="命令分组" value={group} onValueChange={setGroup} options={[{ value: "", label: "全部分组" }, ...[...new Set(saved.commands.map(command => command.group).filter(Boolean))].map(value => ({ value, label: value }))]} />
         </div>
         <div className="shell-command-toolbar" role="group" aria-label="命令仓库操作">
+          <DropdownMenu trigger={<Button size="sm" variant="secondary" icon="arrow-down" aria-label="命令排序">排序</Button>}
+            items={sortOptions.map(([order, label]) => ({
+              id: order, label, icon: sortOrder === order ? "check" : undefined, onSelect: () => { if (!editorOpen) repository.setSortOrder(order); },
+            }))} />
           <Button size="sm" disabled={busy || saved.status !== "ready"} onClick={() => edit()}>新建命令</Button>
-          <Button size="sm" variant="secondary" disabled={busy || !!draft} onClick={() => repository.reload()}>重新读取</Button>
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => setShowImport(value => !value)}>导入</Button>
+          <Button size="sm" variant="secondary" disabled={busy} onClick={() => { if (!editorOpen) repository.reload(); }}>重新读取</Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => { if (!editorOpen) setShowImport(value => !value); }}>导入</Button>
           <NativeDownload text={exportCommands(saved.commands)} fileName="suterm-commands.json" label="导出命令" />
         </div>
       </div>
       {showImport && <section aria-label="导入命令">
         <TextArea label="粘贴版本化命令 JSON" value={importRaw} maxLength={8 * 1024 * 1024} rows={6} onChange={event => setImportRaw(event.target.value)} />
         <SelectField label="相同 ID 的处理" value={importMode} disabled={saved.status !== "ready"} onValueChange={value => setImportMode(value as typeof importMode)} options={[{ value: "reject", label: "发现冲突时停止" }, { value: "replace", label: "替换同 ID 命令" }, { value: "copy", label: "另存副本" }]} />
-        <Button disabled={busy || saved.status === "unavailable" || !importRaw || !!draft} onClick={() => void run(async () => {
+        <Button disabled={busy || saved.status === "unavailable" || !importRaw} onClick={() => void run(async () => {
           if (saved.status === "invalid" && saved.raw !== null) { const result = await repository.repair(importRaw, saved.raw); if (!result.ok) throw new Error(result.message); setMessage(result.message); }
           else await commit(importCommands(saved.commands, importRaw, importMode), saved.raw);
           setImportRaw(""); setShowImport(false);
         })}>{saved.status === "invalid" ? "备份原文并恢复仓库" : "合并并保存导入"}</Button>
       </section>}
-      {draft && <form aria-label="命令编辑" className="shell-command-editor" onSubmit={event => { event.preventDefault(); void run(async () => {
-        const candidate = { ...draft, name: draft.name.trim() };
-        if (!isSavedCommand(candidate)) throw new Error("请核对名称、参数名称、选项及适用范围，secret 参数不能有默认值。 ");
-        await commit([...saved.commands.filter(command => command.id !== candidate.id), candidate], sourceRaw);
-        setDraft(null); setSelectedId(candidate.id);
-      }); }}>
-        {sourceRaw !== saved.raw && <Notice tone="warning">仓库已在其他窗口改变，当前草稿已保留。保存将报告冲突，请保留草稿并核对最新仓库。</Notice>}
-        <TextField label="命令名称" value={draft.name} maxLength={256} onChange={event => setDraft({ ...draft, name: event.target.value })} />
-        <TextField label="分组" value={draft.group} maxLength={256} onChange={event => setDraft({ ...draft, group: event.target.value })} />
-        <TextField label="说明" value={draft.description} maxLength={4_096} onChange={event => setDraft({ ...draft, description: event.target.value })} />
-        <TextArea label="多行命令模板" value={draft.template} rows={6} maxLength={65_536} spellCheck={false} onChange={event => setDraft({ ...draft, template: event.target.value })} />
-        <p>参数使用 {"{{name}}"}，放在引号外作为完整参数，发送时按目标 Shell 转义。</p>
-        <TextField label="适用主机 ID，逗号分隔，留空覆盖全部" value={draft.hostIds.join(",")} onChange={event => setDraft({ ...draft, hostIds: parseScope(event.target.value) })} />
-        <TextField label="适用主机分组，逗号分隔" value={draft.hostGroups.join(",")} onChange={event => setDraft({ ...draft, hostGroups: parseScope(event.target.value) })} />
-        <Checkbox label="置顶" checked={draft.pinned} onCheckedChange={value => setDraft({ ...draft, pinned: value === true })} />
-        {draft.parameters.map((parameter, index) => <fieldset key={index} className="shell-command-parameter"><legend>{`参数 ${index + 1}`}</legend>
-          <TextField label="参数名" value={parameter.name} maxLength={64} onChange={event => updateParameter(index, { name: event.target.value })} />
-          <TextField label="显示名称" value={parameter.label} maxLength={256} onChange={event => updateParameter(index, { label: event.target.value })} />
-          <SelectField label="参数类型" value={parameter.kind} onValueChange={value => updateParameter(index, { kind: value as CommandParameter["kind"], choices: value === "choice" ? ["选项"] : undefined, defaultValue: undefined })} options={[{ value: "text", label: "文本" }, { value: "choice", label: "选项" }, { value: "secret", label: "Secret" }]} />
-          {parameter.kind === "choice" && <TextArea label="选项，每行一项" value={parameter.choices?.join("\n") ?? ""} rows={3} onChange={event => updateParameter(index, { choices: event.target.value.split("\n") })} />}
-          {parameter.kind !== "secret" && <TextField label="默认值" value={parameter.defaultValue ?? ""} onChange={event => updateParameter(index, { defaultValue: event.target.value || undefined })} />}
-          <Checkbox label="必填" checked={parameter.required} onCheckedChange={value => updateParameter(index, { required: value === true })} />
-          <Button type="button" size="sm" variant="ghost" onClick={() => setDraft({ ...draft, parameters: draft.parameters.filter((_, position) => position !== index) })}>移除此参数</Button>
-        </fieldset>)}
-        <div className="shell-command-toolbar"><Button type="button" size="sm" variant="secondary" disabled={draft.parameters.length >= 64} onClick={() => setDraft({ ...draft, parameters: [...draft.parameters, { name: `arg${draft.parameters.length + 1}`, label: "参数", kind: "text", required: true }] })}>添加参数</Button>
-          <Button type="submit" disabled={busy}>保存命令</Button><Button type="button" variant="secondary" disabled={busy} onClick={() => setDraft(null)}>取消编辑</Button></div>
-      </form>}
+      <ShellCommandEditorDialog open={editorOpen} title={editingExisting ? "编辑命令" : "新建命令"}
+        onOpenChange={open => { if (!open && editorOpen) cancelEdit(); }}
+        footer={<>
+          <Button type="button" variant="secondary" disabled={busy} onClick={cancelEdit}>取消编辑</Button>
+          <Button type="submit" variant="primary" form="shell-command-editor" disabled={busy}>保存命令</Button>
+        </>}>
+        {draft && <form id="shell-command-editor" aria-label="命令编辑" aria-disabled={busy} onSubmit={saveDraft}>
+          <fieldset className="shell-command-editor" disabled={busy}>
+            {message && <Notice tone="danger">{message}</Notice>}
+            {sourceRaw !== saved.raw && <Notice tone="warning">仓库已在其他窗口改变，当前草稿已保留。保存将报告冲突，请保留草稿并核对最新仓库。</Notice>}
+            <div className="shell-command-editor-fields">
+              <TextField label="命令名称" value={draft.name} maxLength={256} onChange={event => setDraft({ ...draft, name: event.target.value })} />
+              <TextField label="分组" value={draft.group} maxLength={256} onChange={event => setDraft({ ...draft, group: event.target.value })} />
+            </div>
+            <TextArea label="多行命令模板" value={draft.template} rows={6} maxLength={65_536} spellCheck={false} onChange={event => setDraft({ ...draft, template: event.target.value })} />
+            <TextField label="说明（可选）" value={draft.description} maxLength={4_096} onChange={event => setDraft({ ...draft, description: event.target.value })} />
+            <Checkbox label="置顶" checked={draft.pinned} onCheckedChange={value => setDraft({ ...draft, pinned: value === true })} />
+            <details className="shell-command-editor-options">
+              <summary>参数与适用范围</summary>
+              <div className="shell-command-editor-advanced">
+                <TextField label="适用主机 ID" placeholder="逗号分隔" value={editorScope.hostIds}
+                  onChange={event => setEditorScope(current => ({ ...current, hostIds: event.target.value }))} />
+                <TextField label="适用主机分组" placeholder="逗号分隔" value={editorScope.hostGroups}
+                  onChange={event => setEditorScope(current => ({ ...current, hostGroups: event.target.value }))} />
+                <p>主机范围留空时适用全部主机。参数使用 {"{{name}}"}，放在引号外作为完整参数。</p>
+                {draft.parameters.map((parameter, index) => <fieldset key={index} className="shell-command-parameter">
+                  <legend>参数 {index + 1}</legend>
+                  <TextField label="参数名" value={parameter.name} maxLength={64} onChange={event => updateParameter(index, { name: event.target.value })} />
+                  <TextField label="显示名称" value={parameter.label} maxLength={256} onChange={event => updateParameter(index, { label: event.target.value })} />
+                  <SelectField label="参数类型" value={parameter.kind}
+                    onValueChange={value => updateParameter(index, { kind: value as CommandParameter["kind"], choices: value === "choice" ? ["选项"] : undefined, defaultValue: undefined })}
+                    options={[{ value: "text", label: "文本" }, { value: "choice", label: "选项" }, { value: "secret", label: "Secret" }]} />
+                  {parameter.kind === "choice" && <TextArea label="选项，每行一项" value={parameter.choices?.join("\n") ?? ""} rows={3}
+                    onChange={event => updateParameter(index, { choices: event.target.value.split("\n") })} />}
+                  {parameter.kind !== "secret" && <TextField label="默认值" value={parameter.defaultValue ?? ""}
+                    onChange={event => updateParameter(index, { defaultValue: event.target.value || undefined })} />}
+                  <Checkbox label="必填" checked={parameter.required} onCheckedChange={value => updateParameter(index, { required: value === true })} />
+                  <Button type="button" size="sm" variant="ghost" onClick={() => setDraft({ ...draft, parameters: draft.parameters.filter((_, position) => position !== index) })}>移除此参数</Button>
+                </fieldset>)}
+                <div className="shell-command-toolbar">
+                  <Button type="button" size="sm" variant="secondary" disabled={draft.parameters.length >= 64} onClick={addParameter}>添加参数</Button>
+                </div>
+              </div>
+            </details>
+          </fieldset>
+        </form>}
+      </ShellCommandEditorDialog>
       <div className="shell-command-workspace" data-shell-command-background>
         <div className="shell-command-list" aria-label="已保存命令" data-shell-command-background>
           {visibleCommands.length === 0 && <p className="shell-command-empty" role="status">没有匹配的命令。</p>}
-          {visibleCommands.map(command => <ShellCommandCard key={command.id} data-selected={selectedId === command.id} onClick={() => setSelectedId(command.id)}>
+          {visibleCommands.map(command => <ShellCommandCard key={command.id} data-selected={selectedId === command.id} onClick={() => { if (!editorOpen) setSelectedId(command.id); }}>
             <div className="shell-command-toolbar shell-command-item-heading"><Button size="sm" variant="ghost" treatment="text" data-shell-command-select aria-pressed={selectedId === command.id}><span className="shell-command-title">{command.name}</span></Button>{command.pinned && <Badge>置顶</Badge>}{command.group && <span>{command.group}</span>}{target && !commandApplies(command, target) && <Badge>范围外</Badge>}</div>
             {command.description && <p>{command.description}</p>}<pre className="shell-command-summary">{command.template}</pre>
             <div className="shell-command-toolbar"><Button size="sm" variant="ghost" disabled={busy || saved.status !== "ready"} onClick={() => edit(command)}>编辑</Button>
-              <Button size="sm" variant="ghost" disabled={busy || !!draft || saved.status !== "ready"} onClick={() => void run(() => commit(saved.commands.map(item => item.id === command.id ? { ...item, pinned: !item.pinned } : item), saved.raw))}>{command.pinned ? "取消置顶" : "置顶"}</Button>
-              <Button size="sm" variant="ghost" disabled={busy || !!draft || saved.status !== "ready"} onClick={() => void run(async () => { await commit(saved.commands.filter(item => item.id !== command.id), saved.raw); if (selectedId === command.id) setSelectedId(""); })}>删除</Button></div>
+              <Button size="sm" variant="ghost" disabled={busy || saved.status !== "ready"} onClick={() => void run(() => commit(saved.commands.map(item => item.id === command.id ? { ...item, pinned: !item.pinned } : item), saved.raw))}>{command.pinned ? "取消置顶" : "置顶"}</Button>
+              <Button size="sm" variant="ghost" disabled={busy || saved.status !== "ready"} onClick={() => void run(async () => { await commit(saved.commands.filter(item => item.id !== command.id), saved.raw); if (selectedId === command.id) setSelectedId(""); })}>删除</Button></div>
           </ShellCommandCard>)}
         </div>
         {sendPreview ?? (visibleCommands.length > 0 && <p className="shell-command-empty">选择命令以查看参数和预览。</p>)}

@@ -2,6 +2,10 @@ import { expect, test, type Page } from "@playwright/test";
 import { activeBackendId, chooseTerminalAction, installSshMock, outputSsh, sshCalls, terminalShortcut } from "./ssh-fixture";
 
 const host = { id: "shared-entry", name: "Shared entry", address: "192.0.2.207", port: 22, user: "tester", group: "test", note: "Synthetic shared terminal entry" };
+async function connectSharedHost(page: Page) {
+  await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
+  await expect(page.locator(".session-tab-trigger[aria-pressed=true]")).toHaveAttribute("aria-description", /^已连接/u);
+}
 async function open(page: Page, template = "printf first\nprintf second", secret = false, pinned = false) {
   await installSshMock(page);
   await page.goto("/");
@@ -11,14 +15,13 @@ async function open(page: Page, template = "printf first\nprintf second", secret
       pinned, hostIds: [], hostGroups: [], parameters: secret ? [{ name: "value", label: "临时参数", kind: "secret", required: true }] : [] }] }));
   }, { host, template, secret, pinned });
   await page.reload();
-  await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).click();
-  await expect(page.locator(".session-tab-trigger[aria-pressed=true]")).toHaveAttribute("aria-description", /^已连接/u);
+  await connectSharedHost(page);
   return activeBackendId(page);
 }
 
 async function selectQuickCommand(page: Page) {
   await page.getByRole("button", { name: "常用指令", exact: true }).click();
-  await page.getByRole("menuitem", { name: "合成命令", exact: true }).click();
+  await page.getByRole("menuitem", { name: "合成命令 · test", exact: true }).click();
 }
 
 test("workbench actions can open a saved host from its address with no active session", async ({ page }) => {
@@ -88,7 +91,7 @@ test("a pinned instruction fills only the active SSH split and returns focus wit
   await expect(page.locator('.session-pane[data-primary="true"]:visible')).toContainText("fixture-local");
   await page.getByRole("button", { name: "常用指令", exact: true }).click();
   await expect(page.getByRole("menuitem", { name: "请选择已连接的 SSH 分屏" })).toBeDisabled();
-  await expect(page.getByRole("menuitem", { name: "合成命令", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("menuitem", { name: "合成命令 · test", exact: true })).toHaveCount(0);
   expect(await sshCalls(page, "ssh_write")).toHaveLength(1);
 });
 
@@ -118,6 +121,79 @@ test("a quick multiline preview fills via bracketed paste without Enter", async 
   await expect.poll(async () => (await sshCalls(page, "ssh_write")).length).toBe(1);
   expect((await sshCalls(page, "ssh_write"))[0].args).toMatchObject({ sessionId: backend, data: "\x1b[200~printf first\rprintf second\x1b[201~" });
 });
+
+test("command sorting persists across the library and quick menu while editing uses dialogs", async ({ page }) => {
+  await installSshMock(page);
+  await page.goto("/");
+  await page.evaluate(host => {
+    const fields = { description: "", template: "printf fixture", pinned: true, hostIds: [], hostGroups: [], parameters: [] };
+    const commands = [
+      { ...fields, id: "ten", name: "指令 10", group: "Beta", addedAt: 1_000 },
+      { ...fields, id: "two", name: "指令 2", group: "Alpha", addedAt: 2_000 },
+      { ...fields, id: "one", name: "指令 1", group: "" },
+      { ...fields, id: "zero", name: "指令 0", group: "Alpha", addedAt: 3_000, pinned: false },
+      { ...fields, id: "three", name: "指令 3", group: "Alpha", addedAt: 4_000, hostIds: ["other-host"] },
+    ];
+    localStorage.setItem("suterm.hosts.v1", JSON.stringify([host]));
+    localStorage.setItem("suterm.commands.v1", JSON.stringify({ version: 1, commands }));
+  }, host);
+  await page.reload();
+  await connectSharedHost(page);
+  await chooseTerminalAction(page, "命令片段");
+
+  const library = page.getByRole("dialog", { name: "命令", exact: true });
+  const commandNames = library.getByLabel("已保存命令").locator("[data-shell-command-select]");
+  const expectLibraryOrder = (order: number[]) => expect(commandNames).toHaveText(order.map(number => `指令 ${number}`));
+  async function expectQuickOrder(labels: string[]) {
+    await page.getByRole("button", { name: "常用指令", exact: true }).click();
+    await expect(page.getByRole("menuitem")).toHaveText([...labels, "管理命令"]);
+  }
+
+  await expectLibraryOrder([1, 2, 3, 10, 0]);
+  const sorts: [string, number[]][] = [
+    ["名称（降序）", [10, 3, 2, 1, 0]],
+    ["加入时间（最新优先）", [3, 2, 10, 1, 0]],
+    ["加入时间（最早优先）", [1, 10, 2, 3, 0]],
+    ["分组", [2, 3, 10, 1, 0]],
+  ];
+  for (const [label, order] of sorts) {
+    await library.getByRole("button", { name: "命令排序", exact: true }).click();
+    await page.getByRole("menuitem", { name: label, exact: true }).click();
+    await expectLibraryOrder(order);
+  }
+  await library.getByRole("button", { name: "关闭命令窗口", exact: true }).click();
+  await expectQuickOrder(["指令 2 · Alpha", "指令 10 · Beta", "指令 1 · 未分组"]);
+  await page.getByRole("menuitem", { name: "管理命令", exact: true }).click();
+  await expectLibraryOrder([2, 3, 10, 1, 0]);
+
+  await library.getByRole("button", { name: "新建命令", exact: true }).click();
+  const create = page.getByRole("dialog", { name: "新建命令", exact: true });
+  await create.getByRole("textbox", { name: "命令名称", exact: true }).fill("指令 4");
+  await create.getByRole("textbox", { name: "多行命令模板", exact: true }).fill("printf created");
+  await create.getByRole("button", { name: "保存命令", exact: true }).click();
+  await expect(create).toBeHidden();
+  await expectLibraryOrder([2, 3, 10, 1, 0, 4]);
+
+  const card = library.locator(".shell-command-card").filter({
+    has: page.getByRole("button", { name: "指令 10", exact: true }),
+  });
+  await card.getByRole("button", { name: "编辑", exact: true }).click();
+  const edit = page.getByRole("dialog", { name: "编辑命令", exact: true });
+  const name = edit.getByRole("textbox", { name: "命令名称", exact: true });
+  await expect(name).toHaveValue("指令 10");
+  await name.fill("指令 11");
+  await edit.getByRole("textbox", { name: "分组", exact: true }).fill("Gamma");
+  await edit.getByRole("button", { name: "保存命令", exact: true }).click();
+  await expect(edit).toBeHidden();
+  await expectLibraryOrder([2, 3, 11, 1, 0, 4]);
+
+  await page.reload();
+  await connectSharedHost(page);
+  await expectQuickOrder(["指令 2 · Alpha", "指令 11 · Gamma", "指令 1 · 未分组"]);
+  await page.getByRole("menuitem", { name: "管理命令", exact: true }).click();
+  await expectLibraryOrder([2, 3, 11, 1, 0, 4]);
+});
+
 async function selectCommand(page: Page) {
   await chooseTerminalAction(page, "命令片段");
   const dialog = page.getByRole("dialog", { name: "命令", exact: true });

@@ -693,6 +693,7 @@ function Workbench() {
   const quickRuntime = quickFill && getQuickCommandRuntime(quickFill);
   const shellCommandsView = useShellCommandsView({
     quickFill: quickFill ?? undefined,
+    libraryVisible: commandsOpen && !modalToolBlocked,
     target: quickFill ? { hostId: quickFill.hostId, group: quickFill.group, connectionId: quickFill.hostId,
       channelId: quickFill.sessionId, attempt: String(quickFill.attempt), connected: !!quickRuntime,
       shell: quickRuntime?.getPaneShellKind(quickFill.paneId) ?? "bash" }

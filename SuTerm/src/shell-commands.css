@@ -9,6 +9,12 @@
 .shell-command-filters > * { min-width: 0; }
 .shell-command-workspace { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); align-items: start; gap: 1rem; }
 .shell-command-editor, .shell-command-send { display: grid; gap: .75rem; }
+.shell-command-editor { border: 0; padding: 0; margin: 0; min-inline-size: 0; }
+.shell-command-editor-fields { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: .75rem; }
+.shell-command-editor-options { border-top: 1px solid var(--ui-border); padding-top: .75rem; }
+.shell-command-editor-options summary { width: fit-content; cursor: pointer; }
+.shell-command-editor-advanced { display: grid; gap: .75rem; margin-top: .75rem; }
+.shell-command-editor-advanced p { margin: 0; color: var(--ui-secondary); }
 .shell-command-list { display: grid; gap: .75rem; }
 .shell-command-item { display: grid; gap: .5rem; padding-block: .75rem; border-bottom: 1px solid var(--border-subtle, var(--border)); }
 .shell-command-item p, .shell-commands > p { margin: 0; }
@@ -41,4 +47,8 @@
 
 @container (max-width: 24rem) {
   .shell-command-filters { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 480px) {
+  .shell-command-editor-fields { grid-template-columns: minmax(0, 1fr); }
 }

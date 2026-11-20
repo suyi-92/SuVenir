@@ -47,7 +47,8 @@ test("local preview rejects executable metadata, invalid placeholders, and overs
   assert.throws(() => removeBundledExtension(parsed, installed), /命令库/u);
 });
 
-test("catalog merges save atomically through the existing command repository", async () => {
+test("catalog merges save atomically through the existing command repository", async (t) => {
+  t.mock.method(Date, "now", () => 1_000);
   const values = new Map<string, string>();
   const repository = new CommandRepositoryStore({ storage: {
     getItem: key => values.get(key) ?? null,
@@ -57,7 +58,11 @@ test("catalog merges save atomically through the existing command repository", a
   const pack = extensionCatalog[0];
   const next = installExtension(pack, base.commands);
   assert.ok((await repository.save(next, base.raw)).ok);
-  assert.deepEqual(repository.getSnapshot().commands, next);
+  assert.deepEqual(repository.getSnapshot().commands, [
+    ...base.commands,
+    ...next.slice(base.commands.length).map(command => ({ ...command, addedAt: 1_000 })),
+  ]);
+  assert.equal(extensionEntries(pack, repository.getSnapshot().commands).modified, 0);
   const stale = repository.getSnapshot();
   const custom: SavedCommand = { ...next[0], name: "另一个窗口刚编辑" };
   const external = exportCommands([custom, ...next.slice(1)]);

@@ -1,4 +1,5 @@
 import { useRef, type ReactNode } from "react";
+import { Dialog, type DialogProps } from "@mono-ui/core";
 
 function hasTextSelection(surface: Element) {
   const selection = surface.ownerDocument.getSelection();
@@ -33,4 +34,9 @@ export function ShellCommandCard({ children, "data-selected": selected, onClick 
     card.querySelector<HTMLButtonElement>("[data-shell-command-select]")?.focus({ preventScroll: true });
     onClick();
   }}>{children}</section>;
+}
+
+/** The library may live in its own webview. Open the editor in that same surface. */
+export function ShellCommandEditorDialog(props: Pick<DialogProps, "open" | "onOpenChange" | "title" | "children" | "footer">) {
+  return <Dialog {...props} draggable={false} dismissOnOutsidePointer={false} />;
 }

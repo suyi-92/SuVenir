@@ -1,7 +1,12 @@
 import type { ShellKind } from "./shell-integration.ts";
 
 export const commandStorageKey = "suterm.commands.v1";
+export const commandSortPreferenceKey = "suterm.command-sort.v1";
 export const commandRepositoryLimit = 2_000;
+const commandSortOrders = ["name-asc", "name-desc", "added-newest", "added-oldest", "group"] as const;
+export type CommandSortOrder = typeof commandSortOrders[number];
+const defaultCommandSortOrder: CommandSortOrder = "name-asc";
+const commandCollator = new Intl.Collator(undefined, { numeric: true });
 export interface CommandParameter {
   name: string;
   label: string;
@@ -17,6 +22,7 @@ export interface SavedCommand {
   description: string;
   template: string;
   pinned: boolean;
+  addedAt?: number;
   hostIds: string[];
   hostGroups: string[];
   parameters: CommandParameter[];
@@ -50,10 +56,11 @@ export function isCommandParameter(value: unknown): value is CommandParameter {
 export function isSavedCommand(value: unknown): value is SavedCommand {
   if (!value || typeof value !== "object") return false;
   const command = value as SavedCommand;
-  return Object.keys(command).every(key => ["id", "name", "group", "description", "template", "pinned", "hostIds", "hostGroups", "parameters"].includes(key))
+  return Object.keys(command).every(key => ["id", "name", "group", "description", "template", "pinned", "addedAt", "hostIds", "hostGroups", "parameters"].includes(key))
     && boundedText(command.id, 256) && !!command.id && boundedText(command.name, 256) && !!command.name.trim()
     && boundedText(command.group, 256) && boundedText(command.description, 4_096)
     && boundedText(command.template, 65_536) && !!command.template.trim() && typeof command.pinned === "boolean"
+    && (command.addedAt === undefined || Number.isInteger(command.addedAt) && command.addedAt >= 0 && command.addedAt <= 8_640_000_000_000_000)
     && uniqueStrings(command.hostIds) && uniqueStrings(command.hostGroups)
     && Array.isArray(command.parameters) && command.parameters.length <= 64 && command.parameters.every(isCommandParameter)
     && new Set(command.parameters.map(parameter => parameter.name)).size === command.parameters.length;
@@ -86,7 +93,15 @@ export async function saveCommands(commands: SavedCommand[], sourceRaw: string |
     const fail = (message: string) => ({ ok: false, snapshot: current, message });
     if (current.status !== "ready") return fail(current.message);
     if (current.raw !== sourceRaw) return fail("命令仓库已在其他窗口改变。当前草稿已保留，请重新读取后合并。 ");
-    const next = parseCommandStorage(exportCommands(commands));
+    const previous = new Map(current.commands.map(command => [command.id, command]));
+    const now = Date.now();
+    const dated = commands.map(command => {
+      if (!command || command.addedAt !== undefined) return command;
+      const existing = previous.get(command.id);
+      const addedAt = existing ? existing.addedAt : now;
+      return addedAt === undefined ? command : { ...command, addedAt };
+    });
+    const next = parseCommandStorage(exportCommands(dated));
     if (next.status !== "ready") return fail("命令字段无效、ID 重复或数量超过 2,000，草稿尚未保存。 ");
     try { (access.storage ?? localStorage).setItem(commandStorageKey, next.raw!); }
     catch { return fail("命令保存失败，当前草稿已保留，请检查空间或存储权限后重试。 "); }
@@ -128,11 +143,19 @@ export function importCommands(current: readonly SavedCommand[], raw: string, co
   if (imported.status !== "ready") throw new Error(imported.message);
   const merged = new Map(current.map(command => [command.id, command]));
   for (const command of imported.commands) {
-    if (merged.has(command.id)) {
-      if (conflicts === "reject") throw new Error(`命令 ID 冲突 ${command.name}，请选择替换或另存副本。`);
-      if (conflicts === "copy") { const copy = { ...command, id: crypto.randomUUID() }; merged.set(copy.id, copy); continue; }
+    const existing = merged.get(command.id);
+    if (!existing) {
+      merged.set(command.id, command);
+      continue;
     }
-    merged.set(command.id, command);
+    if (conflicts === "reject") throw new Error(`命令 ID 冲突 ${command.name}，请选择替换或另存副本。`);
+    const { addedAt, ...fields } = command;
+    if (conflicts === "copy") {
+      const copy = { ...fields, id: crypto.randomUUID() };
+      merged.set(copy.id, copy);
+    } else {
+      merged.set(command.id, existing.addedAt === undefined ? fields : { ...fields, addedAt: existing.addedAt });
+    }
   }
   if (merged.size > commandRepositoryLimit) throw new Error("导入后超过 2,000 条命令，尚未保存。 ");
   return [...merged.values()];
@@ -143,11 +166,30 @@ export function commandApplies(command: SavedCommand, target: { hostId: string; 
     || command.hostIds.includes(target.hostId) || command.hostGroups.includes(target.group);
 }
 
-export function searchCommands(commands: readonly SavedCommand[], query: string, group = ""): SavedCommand[] {
+export function sortCommands(commands: readonly SavedCommand[], order: CommandSortOrder = defaultCommandSortOrder): SavedCommand[] {
+  return [...commands].sort((left, right) => {
+    if (left.pinned !== right.pinned) return Number(right.pinned) - Number(left.pinned);
+    if (order === "added-newest" || order === "added-oldest") {
+      // Undated commands share one position and keep their storage order.
+      const chronology = (left.addedAt ?? -1) - (right.addedAt ?? -1);
+      return order === "added-oldest" ? chronology : -chronology;
+    }
+    if (order === "group") {
+      const leftGroup = left.group.trim(), rightGroup = right.group.trim();
+      if (leftGroup !== rightGroup) {
+        if (!leftGroup || !rightGroup) return leftGroup ? -1 : 1;
+        return commandCollator.compare(leftGroup, rightGroup) || (leftGroup < rightGroup ? -1 : 1);
+      }
+    }
+    const names = commandCollator.compare(left.name, right.name);
+    return order === "name-desc" ? -names : names;
+  });
+}
+
+export function searchCommands(commands: readonly SavedCommand[], query: string, group = "", order?: CommandSortOrder): SavedCommand[] {
   const words = query.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean);
-  return commands.filter(command => (!group || command.group === group)
-    && words.every(word => `${command.name}\n${command.description}\n${command.group}\n${command.template}`.toLocaleLowerCase().includes(word)))
-    .sort((left, right) => Number(right.pinned) - Number(left.pinned) || left.name.localeCompare(right.name));
+  return sortCommands(commands.filter(command => (!group || command.group === group)
+    && words.every(word => `${command.name}\n${command.description}\n${command.group}\n${command.template}`.toLocaleLowerCase().includes(word))), order);
 }
 
 export function quoteShellArgument(value: string, shell: ShellKind): string {
@@ -222,25 +264,48 @@ function defaultCommands(): SavedCommand[] {
 
 export class CommandRepositoryStore {
   private snapshot: CommandRepository;
+  private sortOrder: CommandSortOrder;
   private listeners = new Set<() => void>();
-  private changed = (event: StorageEvent) => { if (event.key === null || event.key === commandStorageKey) this.reload(); };
+  private changed = (event: StorageEvent) => {
+    if (event.key === null || event.key === commandSortPreferenceKey) this.sortOrder = this.readSortOrder();
+    if (event.key === null || event.key === commandStorageKey) this.reload();
+    else if (event.key === commandSortPreferenceKey) this.notify();
+  };
   private readonly access: CommandStorageAccess;
   constructor(access: CommandStorageAccess = {}) {
     this.access = access;
     this.snapshot = readCommandStorage(access);
+    this.sortOrder = this.readSortOrder();
     if (typeof window !== "undefined") window.addEventListener("storage", this.changed);
   }
   getSnapshot = () => this.snapshot;
+  getSortOrder = () => this.sortOrder;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
-  reload() { this.snapshot = readCommandStorage(this.access); for (const listener of this.listeners) listener(); }
+  private notify() { for (const listener of this.listeners) listener(); }
+  private readSortOrder(): CommandSortOrder {
+    try {
+      const value = (this.access.storage ?? localStorage).getItem(commandSortPreferenceKey);
+      return commandSortOrders.find(order => order === value) ?? defaultCommandSortOrder;
+    } catch {
+      return defaultCommandSortOrder;
+    }
+  }
+  setSortOrder(order: CommandSortOrder) {
+    if (order === this.sortOrder || !commandSortOrders.includes(order)) return;
+    this.sortOrder = order;
+    try { (this.access.storage ?? localStorage).setItem(commandSortPreferenceKey, order); }
+    catch { /* Keep the selected order in the current window. */ }
+    this.notify();
+  }
+  reload() { this.snapshot = readCommandStorage(this.access); this.notify(); }
   async save(commands: SavedCommand[], sourceRaw: string | null) {
     const result = await saveCommands(commands, sourceRaw, this.access);
-    if (result.ok) { this.snapshot = result.snapshot; for (const listener of this.listeners) listener(); }
+    if (result.ok) { this.snapshot = result.snapshot; this.notify(); }
     return result;
   }
   async repair(raw: string, sourceRaw: string) {
     const result = await repairCommandStorage(raw, sourceRaw, this.access);
-    if (result.ok) { this.snapshot = result.snapshot; for (const listener of this.listeners) listener(); }
+    if (result.ok) { this.snapshot = result.snapshot; this.notify(); }
     return result;
   }
   dispose() {

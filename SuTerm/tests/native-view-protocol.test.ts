@@ -47,7 +47,7 @@ test("stable field capabilities call the latest callback, while keyed targets an
   encoder.reset(); assert.equal(encoder.handlers.size, 0);
 });
 
-test("the native command library selects card content and clears selection only on blank space", { timeout: 30_000 }, async () => {
+test("the native command library sorts cards and keeps editing in a separate modal", { timeout: 30_000 }, async () => {
   const { chromium, expect } = await import("@playwright/test");
   const bundle = await build({
     stdin: { resolveDir: project, sourcefile: "command-library-fixture.tsx", loader: "tsx", contents: `
@@ -64,10 +64,11 @@ test("the native command library selects card content and clears selection only 
       const base = { group: 'Fixture group', description: 'Synthetic test command', pinned: false, hostIds: [], hostGroups: [] };
       localStorage.setItem(commandStorageKey, exportCommands([
         { ...base, id: 'first', name: 'First command', template: 'echo {{arg}}\\necho second line', parameters: [{ name: 'arg', label: 'Fixture argument', kind: 'text', required: false }] },
-        { ...base, id: 'second', name: 'Second command', template: 'echo selectable fixture', parameters: [] },
+        { ...base, id: 'second', name: 'Second command', template: 'echo selectable fixture', hostGroups: ['legacy,group'], parameters: [] },
       ]));
       const repository = new CommandRepositoryStore(), history = new CommandHistoryStore();
       const encoder = createViewEncoder(), sends = window.__commandSends = [];
+      window.__commandClosed = false;
       function View() {
         const revision = useRef(0);
         const tree = ShellCommands({ repository, history,
@@ -78,7 +79,7 @@ test("the native command library selects card content and clears selection only 
         const encoded = encoder.encodeView({ tree });
         return <div className="native-window-client"><NativeWindowSurface revision={++revision.current}
           view={{ kind: 'shell-commands', lease: 'fixture', title: 'Command library fixture', tree: encoded.tree, modal: false, blocked: false }}
-          onClose={() => {}} send={async (id, args) => ({ result: await encoder.handlers.get(id)(...decodeNativeEventArgs(encodeNativeEventArgs(args))) })} />
+          onClose={() => { window.__commandClosed = true; }} send={async (id, args) => ({ result: await encoder.handlers.get(id)(...decodeNativeEventArgs(encodeNativeEventArgs(args))) })} />
         </div>;
       }
       createRoot(document.getElementById('root')).render(<TooltipProvider delayDuration={0}><View /></TooltipProvider>);
@@ -108,6 +109,14 @@ test("the native command library selects card content and clears selection only 
     const fill = page.getByRole("button", { name: "填入终端", exact: true });
     const execute = page.getByRole("button", { name: "执行命令", exact: true });
     await expect(firstTitle).toBeVisible();
+    const sort = page.getByRole("button", { name: "命令排序", exact: true });
+    const cardNames = cards.locator(".shell-command-title");
+    await sort.click();
+    await page.getByRole("menuitem", { name: "名称（降序）", exact: true }).click();
+    await expect(cardNames).toHaveText(["Second command", "First command"]);
+    await sort.click();
+    await page.getByRole("menuitem", { name: "名称（升序）", exact: true }).click();
+    await expect(cardNames).toHaveText(["First command", "Second command"]);
     const initialBounds = await cards.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
     await first.getByText("Synthetic test command", { exact: true }).click();
     await expect(firstTitle).toHaveAttribute("aria-pressed", "true");
@@ -126,10 +135,29 @@ test("the native command library selects card content and clears selection only 
     assert.match(await page.evaluate(() => getSelection()?.toString() ?? ""), /select/);
     await expect(firstTitle).toHaveAttribute("aria-pressed", "true");
 
+    const disabledBeforeEditing = await cards.locator("button").evaluateAll(buttons => buttons.map(button => button.hasAttribute("disabled")));
     await second.getByRole("button", { name: "编辑", exact: true }).click();
-    await expect(page.getByRole("form", { name: "命令编辑" })).toBeVisible();
+    const editor = page.getByRole("dialog", { name: "编辑命令", exact: true });
+    await expect(editor.getByRole("form", { name: "命令编辑" })).toBeVisible();
+    assert.deepEqual(await cards.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON())), initialBounds);
+    assert.deepEqual(await cards.locator("button").evaluateAll(buttons => buttons.map(button => button.hasAttribute("disabled"))), disabledBeforeEditing);
+    await cards.nth(1).locator("button").filter({ hasText: /^删除$/u }).dispatchEvent("click");
+    await editor.getByText("参数与适用范围", { exact: true }).click();
+    await editor.getByRole("textbox", { name: "适用主机分组", exact: true }).fill("scope1, ");
+    await expect(editor.getByRole("textbox", { name: "适用主机分组", exact: true })).toHaveValue("scope1, ");
+    await page.keyboard.press("Escape");
+    await expect(editor).toBeHidden();
+    assert.equal(await page.evaluate(() => (window as Window & { __commandClosed?: boolean }).__commandClosed), false);
     await expect(secondTitle).toHaveAttribute("aria-pressed", "false");
-    await page.getByRole("button", { name: "取消编辑" }).click();
+    await second.getByRole("button", { name: "编辑", exact: true }).click();
+    await editor.getByRole("textbox", { name: "说明（可选）" }).fill("Edited fixture");
+    await editor.getByRole("button", { name: "保存命令", exact: true }).click();
+    await expect(editor).toBeHidden();
+    await expect(second).toContainText("Edited fixture");
+    const stored = await page.evaluate(() => JSON.parse(localStorage.getItem("suterm.commands.v1")!));
+    assert.deepEqual(stored.commands.find((item: { id: string }) => item.id === "second").hostGroups, ["legacy,group"]);
+    await firstTitle.click();
+    await expect(firstTitle).toHaveAttribute("aria-pressed", "true");
     await second.getByRole("button", { name: "置顶", exact: true }).click();
     await expect(second.getByRole("button", { name: "取消置顶" })).toBeVisible();
     await expect(firstTitle).toHaveAttribute("aria-pressed", "true");
