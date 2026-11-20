@@ -2,6 +2,7 @@ import type { ShellKind } from "./shell-integration.ts";
 
 export const commandStorageKey = "suterm.commands.v1";
 export const commandSortPreferenceKey = "suterm.command-sort.v1";
+export const commandPreviewPreferenceKey = "suterm.quick-command-preview.v1";
 export const commandRepositoryLimit = 2_000;
 const commandSortOrders = ["name-asc", "name-desc", "added-newest", "added-oldest", "group", "manual"] as const;
 export type CommandSortOrder = typeof commandSortOrders[number];
@@ -290,21 +291,25 @@ function defaultCommands(): SavedCommand[] {
 export class CommandRepositoryStore {
   private snapshot: CommandRepository;
   private sortOrder: CommandSortOrder;
+  private previewBeforeFill: boolean;
   private listeners = new Set<() => void>();
   private changed = (event: StorageEvent) => {
     if (event.key === null || event.key === commandSortPreferenceKey) this.sortOrder = this.readSortOrder();
+    if (event.key === null || event.key === commandPreviewPreferenceKey) this.previewBeforeFill = this.readPreviewBeforeFill();
     if (event.key === null || event.key === commandStorageKey) this.reload();
-    else if (event.key === commandSortPreferenceKey) this.notify();
+    else if (event.key === commandSortPreferenceKey || event.key === commandPreviewPreferenceKey) this.notify();
   };
   private readonly access: CommandStorageAccess;
   constructor(access: CommandStorageAccess = {}) {
     this.access = access;
     this.snapshot = readCommandStorage(access);
     this.sortOrder = this.readSortOrder();
+    this.previewBeforeFill = this.readPreviewBeforeFill();
     if (typeof window !== "undefined") window.addEventListener("storage", this.changed);
   }
   getSnapshot = () => this.snapshot;
   getSortOrder = () => this.sortOrder;
+  getPreviewBeforeFill = () => this.previewBeforeFill;
   subscribe = (listener: () => void) => { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; };
   private notify() { for (const listener of this.listeners) listener(); }
   private readSortOrder(): CommandSortOrder {
@@ -321,6 +326,18 @@ export class CommandRepositoryStore {
     try { (this.access.storage ?? localStorage).setItem(commandSortPreferenceKey, order); }
     catch { /* Keep the selected order in the current window. */ }
     this.notify();
+  }
+  private readPreviewBeforeFill(): boolean {
+    try { return (this.access.storage ?? localStorage).getItem(commandPreviewPreferenceKey) === "true"; }
+    catch { return false; }
+  }
+  setPreviewBeforeFill(enabled: boolean): boolean {
+    if (enabled === this.previewBeforeFill) return true;
+    try { (this.access.storage ?? localStorage).setItem(commandPreviewPreferenceKey, String(enabled)); }
+    catch { return false; }
+    this.previewBeforeFill = enabled;
+    this.notify();
+    return true;
   }
   reload() { this.snapshot = readCommandStorage(this.access); this.notify(); }
   async save(commands: SavedCommand[], sourceRaw: string | null) {

@@ -2,7 +2,7 @@ import { Children, useLayoutEffect, useRef, useState, type ReactNode } from "rea
 import { Button, TextField } from "@mono-ui/core";
 import "./settings-center.css";
 
-const categories = ["终端外观", "SSH 与主机", "终端增强", "终端录制", "帮助"] as const;
+const categories = ["终端外观", "SSH 与主机", "终端增强", "常用指令", "终端录制", "帮助"] as const;
 const catalog = [
   ["终端外观", "界面主题", "应用 外观 深色 浅色", "theme"],
   ["终端外观", "终端配色", "配色 主题 跟随界面 深色 浅色", "scheme"],
@@ -13,6 +13,7 @@ const catalog = [
   ["SSH 与主机", "已保存的 SSH 密码", "记住密码 凭据 认证", "ssh-passwords"],
   ["SSH 与主机", "连接备份与迁移", "导入 导出 恢复 CSV PuTTY WebDAV 同步", "connection-backup"],
   ["终端增强", "终端增强", "Shell 集成 执行历史 命令历史 SFTP 目录跟随 鼠标 粘贴", "terminal-enhancement"],
+  ["常用指令", "填入前预览", "命令 置顶 确认 多行 参数", "quick-command-preview"],
   ["终端录制", "单条录制限额", "容量 MiB", "file-cap"],
   ["终端录制", "全局录制限额", "容量 MiB", "total-cap"],
   ["终端录制", "录制轮转", "容量 分段", "rotate"],

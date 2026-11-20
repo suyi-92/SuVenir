@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { commandApplies, commandSortPreferenceKey, commandStorageKey, CommandRepositoryStore, exportCommands, importCommands, isSavedCommand, parseCommandStorage, prepareCommand, quoteShellArgument, repairCommandStorage, reorderVisibleCommands, saveCommands, searchCommands, sortCommands, type SavedCommand } from "../src/command-storage.ts";
+import { commandApplies, commandPreviewPreferenceKey, commandSortPreferenceKey, commandStorageKey, CommandRepositoryStore, exportCommands, importCommands, isSavedCommand, parseCommandStorage, prepareCommand, quoteShellArgument, repairCommandStorage, reorderVisibleCommands, saveCommands, searchCommands, sortCommands, type SavedCommand } from "../src/command-storage.ts";
 
 const command: SavedCommand = { id: "cmd", name: "查找", group: "系统", description: "查找文件", template: "grep -- {{pattern}} {{file}}", pinned: false, hostIds: [], hostGroups: [], parameters: [
   { name: "pattern", label: "内容", kind: "secret", required: true }, { name: "file", label: "文件", kind: "text", required: true },
@@ -125,6 +125,53 @@ test("repository sort preferences persist independently and notify subscribers",
   assert.deepEqual(orders, ["group", "added-oldest"]);
   assert.equal(store.values.get(commandSortPreferenceKey), "group");
   unsubscribe();
+  repository.dispose();
+});
+test("pinned command preview defaults off when its preference is missing or malformed", () => {
+  const store = fixture();
+  const missing = new CommandRepositoryStore(store.access);
+  assert.equal(missing.getPreviewBeforeFill(), false);
+  missing.dispose();
+
+  store.values.set(commandPreviewPreferenceKey, "invalid");
+  const malformed = new CommandRepositoryStore(store.access);
+  assert.equal(malformed.getPreviewBeforeFill(), false);
+  assert.equal(store.values.get(commandPreviewPreferenceKey), "invalid");
+  malformed.dispose();
+});
+test("pinned command preview changes persist independently of saved commands", () => {
+  const raw = exportCommands([command]);
+  const store = fixture(raw);
+  const repository = new CommandRepositoryStore(store.access);
+  const snapshot = repository.getSnapshot();
+  const changes: boolean[] = [];
+  repository.subscribe(() => changes.push(repository.getPreviewBeforeFill()));
+
+  assert.ok(repository.setPreviewBeforeFill(true));
+  assert.equal(store.values.get(commandPreviewPreferenceKey), "true");
+  const reopened = new CommandRepositoryStore(store.access);
+  assert.equal(reopened.getPreviewBeforeFill(), true);
+  reopened.dispose();
+
+  assert.ok(repository.setPreviewBeforeFill(false));
+  assert.equal(store.values.get(commandPreviewPreferenceKey), "false");
+  assert.deepEqual(changes, [true, false]);
+  assert.equal(store.values.get(commandStorageKey), raw);
+  assert.equal(repository.getSnapshot(), snapshot);
+  repository.dispose();
+});
+test("a failed pinned command preview write retains the saved preference without notifying", () => {
+  const store = fixture();
+  store.values.set(commandPreviewPreferenceKey, "true");
+  const repository = new CommandRepositoryStore(store.access);
+  let notifications = 0;
+  repository.subscribe(() => { notifications++; });
+
+  store.fail();
+  assert.equal(repository.setPreviewBeforeFill(false), false);
+  assert.equal(repository.getPreviewBeforeFill(), true);
+  assert.equal(store.values.get(commandPreviewPreferenceKey), "true");
+  assert.equal(notifications, 0);
   repository.dispose();
 });
 test("import conflict modes, pinned search and host scopes use the shared model", () => {

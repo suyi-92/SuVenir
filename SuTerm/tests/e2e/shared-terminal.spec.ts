@@ -24,6 +24,17 @@ async function selectQuickCommand(page: Page) {
   await page.getByRole("menuitem", { name: "合成命令", exact: true }).click();
 }
 
+async function openQuickCommandSettings(page: Page) {
+  await page.getByRole("button", { name: "应用设置", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "应用设置", exact: true });
+  const search = settings.getByRole("textbox", { name: "搜索设置", exact: true });
+  await search.fill("填入前预览");
+  await search.press("Enter");
+  const preview = settings.getByRole("checkbox", { name: "填入前预览", exact: true });
+  await expect(preview).toBeFocused();
+  return { settings, preview };
+}
+
 test("workbench actions can open a saved host from its address with no active session", async ({ page }) => {
   await installSshMock(page);
   await page.goto("/");
@@ -135,6 +146,10 @@ test("a pinned instruction fills only the active SSH split and returns focus wit
 
 test("quick multiline preview cannot retarget after focus changes to another connected split", async ({ page }) => {
   await open(page, "printf first\nprintf second", false, true);
+  const { settings, preview: setting } = await openQuickCommandSettings(page);
+  await setting.click();
+  await expect(setting).toBeChecked();
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
   await terminalShortcut(page, "Control+Shift+E");
   await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(2);
   const second = (await sshCalls(page, "ssh_connect"))[1].args.sessionId;
@@ -149,15 +164,66 @@ test("quick multiline preview cannot retarget after focus changes to another con
   expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
 });
 
-test("a quick multiline preview fills via bracketed paste without Enter", async ({ page }) => {
-  const backend = await open(page, "printf first\nprintf second", false, true);
+test("a quick multiline command fills only the current split without preview or Enter by default", async ({ page }) => {
+  await open(page, "printf first\nprintf second", false, true);
+  await terminalShortcut(page, "Control+Shift+E");
+  await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(2);
+  const backend = (await sshCalls(page, "ssh_connect"))[1].args.sessionId;
   await outputSsh(page, backend, "\x1b[?2004h");
   await selectQuickCommand(page);
   const preview = page.getByRole("dialog", { name: "填入常用指令", exact: true });
-  await preview.getByRole("button", { name: "填入终端", exact: true }).click();
   await expect(preview).toBeHidden();
   await expect.poll(async () => (await sshCalls(page, "ssh_write")).length).toBe(1);
   expect((await sshCalls(page, "ssh_write"))[0].args).toMatchObject({ sessionId: backend, data: "\x1b[200~printf first\rprintf second\x1b[201~" });
+  await expect(page.locator('.session-pane[data-primary="true"]:visible textarea.xterm-helper-textarea')).toBeFocused();
+});
+
+test("quick command preview defaults off and the setting survives reload", async ({ page }) => {
+  await open(page, "printf fixture", false, true);
+  const { settings, preview: setting } = await openQuickCommandSettings(page);
+  await expect(setting).not.toBeChecked();
+  await setting.click();
+  await expect(setting).toBeChecked();
+  await page.reload();
+  await connectSharedHost(page);
+  await selectQuickCommand(page);
+  const preview = page.getByRole("dialog", { name: "填入常用指令", exact: true });
+  await expect(preview).toBeVisible();
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+  await preview.getByRole("button", { name: "填入终端", exact: true }).click();
+  await expect(preview).toBeHidden();
+  await expect.poll(async () => (await sshCalls(page, "ssh_write")).map(call => call.args.data)).toEqual(["printf fixture"]);
+
+  await openQuickCommandSettings(page);
+  await expect(setting).toBeChecked();
+  await setting.click();
+  await expect(setting).not.toBeChecked();
+  await settings.getByRole("button", { name: "关闭", exact: true }).click();
+  await selectQuickCommand(page);
+  await expect(preview).toBeHidden();
+  await expect.poll(async () => (await sshCalls(page, "ssh_write")).map(call => call.args.data)).toEqual(["printf fixture", "printf fixture"]);
+});
+
+test("quick fill still prompts for required parameters with preview disabled", async ({ page }) => {
+  await open(page, "printf '%s' {{value}}", true, true);
+  await selectQuickCommand(page);
+  const dialog = page.getByRole("dialog", { name: "填入常用指令", exact: true });
+  const fill = dialog.getByRole("button", { name: "填入终端", exact: true });
+  await expect(fill).toBeDisabled();
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+  await dialog.getByLabel("临时参数", { exact: true }).fill("fixture");
+  await expect(dialog.getByLabel("脱敏命令预览", { exact: true })).toContainText("<secret>");
+  await fill.click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(async () => (await sshCalls(page, "ssh_write")).map(call => call.args.data)).toEqual(["printf '%s' 'fixture'"]);
+});
+
+test("quick multiline fill sends nothing if the active shell lacks bracketed paste", async ({ page }) => {
+  await open(page, "printf first\nprintf second", false, true);
+  await selectQuickCommand(page);
+  await expect(page.getByRole("dialog", { name: "填入常用指令", exact: true })).toBeHidden();
+  await expect(page.locator(".ui-toast-message")).toContainText("当前Shell尚未启用括号粘贴");
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
 });
 
 test("command sorting persists across the library and quick menu while editing uses dialogs", async ({ page }) => {

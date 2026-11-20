@@ -219,6 +219,7 @@ function Workbench() {
   const [sessionManager] = useState(() => new SessionManager(theme));
   const [toolManager] = useState(() => new ToolJobManager());
   const [commandRepository] = useState(() => new CommandRepositoryStore());
+  const previewBeforeFill = useSyncExternalStore(commandRepository.subscribe, commandRepository.getPreviewBeforeFill);
   const [terminalWorkflow] = useState(() => new TerminalWorkflow(sessionManager));
   const workflowState = useSyncExternalStore(terminalWorkflow.subscribe, terminalWorkflow.getSnapshot);
   const automationRunning = workflowState.broadcast || workflowState.triggersEnabled || workflowState.running > 0;
@@ -327,6 +328,7 @@ function Workbench() {
   const terminalSettingsOpening = useRef(0);
   const [terminalSettingsDraft, setTerminalSettingsDraft] = useState({ fontSize: "14", lineHeight: "1.55", scrollback: "3000", colorScheme: "follow" });
   const [terminalSettingsError, setTerminalSettingsError] = useState("");
+  const [commandPreviewError, setCommandPreviewError] = useState("");
   const [reloadWorkspaceOpen, setReloadWorkspaceOpen] = useState(false);
   const [replacementId, setReplacementId] = useState<string | null>(null);
   const [replacementHostId, setReplacementHostId] = useState("");
@@ -626,7 +628,7 @@ function Workbench() {
       toast("当前 SSH 分屏已变化，请重新选择指令。");
       return false;
     }
-    if (command.parameters.length || /[\t\r\n]/u.test(command.template)) {
+    if (command.parameters.length || commandRepository.getPreviewBeforeFill()) {
       setQuickCommandDraft({ ...target, commandId: command.id, intent: crypto.randomUUID() });
       setCommandsOpen(true);
       return false;
@@ -930,6 +932,7 @@ function Workbench() {
     captureEnhancementTarget();
     setSettingsNavigation(current => ({ page: page ?? "终端外观", request: current.request + 1 }));
     setTerminalSettingsOpen(true);
+    setCommandPreviewError("");
     setHostHistoryMessage(null); setTerminalFeedback(""); setSshFeedback("");
     loadSshSettings();
     setTerminalInitializing(true);
@@ -3043,6 +3046,15 @@ function Workbench() {
           </div>
           </div>
           {enhancements.view}
+          <div data-setting-item="quick-command-preview" tabIndex={-1}>
+            <SettingRow label="填入前预览" description="开启后，从顶部菜单选择置顶指令时先显示预览。带参数的指令始终先填写参数。">
+              <div className="settings-control"><Checkbox hideLabel label="填入前预览" checked={previewBeforeFill} onCheckedChange={value => {
+                const saved = commandRepository.setPreviewBeforeFill(value === true);
+                setCommandPreviewError(saved ? "" : "无法保存预览设置，请检查存储权限后重试。");
+              }} /></div>
+            </SettingRow>
+            {commandPreviewError && <Notice tone="danger">{commandPreviewError}</Notice>}
+          </div>
           <div><p className="settings-scope">应用到全部录制</p>{recordingPolicy.view}</div>
           <div data-setting-item="help" tabIndex={-1}><Button variant="secondary" onClick={() => setHelpOpen(true)}>使用帮助</Button></div>
         </SettingsCenter>
