@@ -123,8 +123,8 @@ input {
   top: 12px;
 }
 .workbench-titlebar {
-  --workbench-titlebar-top-padding: max(0px, calc(var(--workbench-caption-top-inset, 0px) - 2px));
-  --workbench-titlebar-height: calc(var(--workbench-titlebar-top-padding) + max(calc(var(--ui-control-sm) + 4px), var(--workbench-caption-height, 0px)));
+  --workbench-caption-top-inset: 0px;
+  --workbench-titlebar-height: calc(var(--workbench-caption-top-inset) + max(calc(var(--ui-control-sm) + 4px), var(--workbench-caption-height, 0px)));
   --workbench-caption-gutter: max(12px, var(--workbench-caption-reserve, 0px));
   --workbench-command-width: min(440px, calc(100vw - 2 * var(--workbench-caption-gutter)));
   position: relative;
@@ -132,13 +132,14 @@ input {
   flex: none;
   place-items: center;
   height: var(--workbench-titlebar-height);
-  padding-block-start: var(--workbench-titlebar-top-padding);
+  /* Start the layout below the visible window frame. */
+  padding-block-start: var(--workbench-caption-top-inset);
   background: var(--app-canvas);
 }
 .workbench-titlebar[data-drag] { -webkit-app-region: drag; app-region: drag; }
 .workbench-titlebar-brand {
   position: absolute;
-  inset-block-start: calc((100% + var(--workbench-titlebar-top-padding)) / 2);
+  inset-block-start: calc((100% + var(--workbench-caption-top-inset)) / 2);
   inset-inline-start: 8px;
   transform: translateY(-50%);
   display: flex;

@@ -158,8 +158,9 @@ for (const theme of ["dark", "light"]) {
     const group = dialog.getByRole("combobox", { name: "分组", exact: true });
     const groups = page.getByRole("listbox", { name: "分组候选" });
     await group.click();
-    await groups.getByRole("option", { name: "计算节点", exact: true }).click();
-    await expect(group).toHaveValue("计算节点");
+    await expect(groups.getByRole("option")).toHaveCount(1);
+    await groups.getByRole("option", { name: host.group, exact: true }).click();
+    await expect(group).toHaveValue(host.group);
     await expect(group).toBeFocused();
     await group.press("ArrowDown");
     await expect(groups).toBeVisible();

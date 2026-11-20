@@ -172,7 +172,7 @@
   min-inline-size: 20px;
   margin-inline-start: auto;
   padding-inline: 4px;
-  border-radius: var(--ui-radius-sm);
+  color: var(--app-muted);
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
@@ -181,9 +181,6 @@
 }
 .connection-group-heading button:hover .connection-group-label {
   color: var(--app-text);
-}
-.connection-group-heading button:hover .connection-group-label > small {
-  background: var(--app-border);
 }
 
 .connection-config {
@@ -279,7 +276,6 @@
 .host-row .session-dot[data-status="disconnected"] { border-color: var(--app-muted); }
 .host-row-tooltip { display: block; }
 @media (forced-colors: active) {
-  .connection-group-heading button:hover .connection-group-label > small { outline: 1px solid Highlight; }
   .host-row:hover { outline: 1px solid Highlight; outline-offset: -1px; }
   .host-row[aria-current="true"] { border-inline-start-color: Highlight; }
 }

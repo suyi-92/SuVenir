@@ -16,11 +16,12 @@ export function WorkbenchTitlebar({ children, dragEnabled }: { children: ReactNo
         const request = ++revision;
         void invoke<[number, number, number] | null>("workbench_titlebar_bounds").then(bounds => {
           if (!active || request !== revision || !bounds) return;
-          const [height, reserve, top] = bounds.map(pixels => Math.ceil(pixels / window.devicePixelRatio));
+          const [height, reserve, top] = bounds;
+          const scale = window.devicePixelRatio;
           setCaptionStyle({
-            "--workbench-caption-height": `${height}px`,
-            "--workbench-caption-reserve": `${reserve + 8}px`,
-            "--workbench-caption-top-inset": `${top}px`,
+            "--workbench-caption-height": `${height / scale}px`,
+            "--workbench-caption-reserve": `${Math.ceil(reserve / scale) + 8}px`,
+            "--workbench-caption-top-inset": `${top / scale}px`,
           } as CSSProperties);
         }).catch(error => console.warn("SuTerm titlebar bounds could not be read.", error));
       });

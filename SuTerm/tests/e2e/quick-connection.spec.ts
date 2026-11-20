@@ -50,11 +50,19 @@ test("host search reveals collapsed descendants and direct edit keeps the curren
   await expect(panel.getByRole("button", { name: "未分组", exact: true })).toBeVisible();
   await expect(page.getByRole("region", { name: "可连接主机" })).toBeVisible();
   await expect(child).toHaveAttribute("aria-expanded", "true");
-  await group.hover();
-  await expect(group).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-  await expect(group.locator("small")).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-  await page.emulateMedia({ forcedColors: "active" });
-  await expect(group.locator("small")).toHaveCSS("outline-style", "solid");
+  const countStyle = () => group.locator("small").evaluate(element => {
+    const { backgroundColor, color, outlineStyle } = getComputedStyle(element);
+    return { backgroundColor, color, outlineStyle };
+  });
+  for (const forcedColors of ["none", "active"] as const) {
+    await page.emulateMedia({ forcedColors });
+    await search.hover();
+    const countAtRest = await countStyle();
+    const groupAtRest = await group.evaluate(element => getComputedStyle(element).backgroundColor);
+    await group.hover();
+    await expect(group).toHaveCSS("background-color", groupAtRest);
+    expect(await countStyle()).toEqual(countAtRest);
+  }
   await page.emulateMedia({ forcedColors: "none" });
 
   await group.press("Enter");
@@ -101,7 +109,14 @@ test("host discovery distinguishes scanning from an empty result", async ({ page
   await page.setViewportSize({ width: 920, height: 620 });
   await page.getByRole("button", { name: "新建连接", exact: true }).click();
   const form = page.getByRole("dialog", { name: "新建连接", exact: true });
-  await expect(form.getByRole("combobox", { name: "分组", exact: true })).toHaveValue("未分组");
+  const group = form.getByRole("combobox", { name: "分组", exact: true });
+  await expect(group).toHaveValue("");
+  await expect(group).not.toHaveAttribute("aria-required");
+  await group.click();
+  const choices = page.getByRole("listbox", { name: "分组候选", exact: true });
+  await expect(choices).toBeVisible();
+  await expect(choices.getByRole("option")).toHaveCount(0);
+  await group.press("Escape");
   const port = form.getByRole("textbox", { name: "端口", exact: true });
   await expect(port).toHaveAttribute("placeholder", "沿用配置");
   expect(await port.evaluate((input: HTMLInputElement) => {
@@ -112,4 +127,10 @@ test("host discovery distinguishes scanning from an empty result", async ({ page
     return input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
       - measure.measureText(input.placeholder).width;
   })).toBeGreaterThanOrEqual(0);
+  await form.getByRole("textbox", { name: "连接名称", exact: true }).fill("no-group");
+  await form.getByRole("textbox", { name: "主机地址", exact: true }).fill("192.0.2.10");
+  await form.getByRole("button", { name: "保存连接", exact: true }).click();
+  await expect(form).toBeHidden();
+  await expect(panel.getByRole("button", { name: "未分组", exact: true })).toBeVisible();
+  await expect(panel.getByRole("article", { name: "no-group", exact: true })).toBeVisible();
 });

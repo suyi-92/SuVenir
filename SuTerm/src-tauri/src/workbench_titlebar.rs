@@ -5,7 +5,7 @@ use windows::Win32::{
     Graphics::{
         Dwm::{
             DwmDefWindowProc, DwmExtendFrameIntoClientArea, DwmGetWindowAttribute,
-            DWMWA_CAPTION_BUTTON_BOUNDS,
+            DWMWA_CAPTION_BUTTON_BOUNDS, DWMWA_VISIBLE_FRAME_BORDER_THICKNESS,
         },
         Gdi::{
             ClientToScreen, CreatePolygonRgn, DeleteObject, FillRect, GetMonitorInfoW,
@@ -255,11 +255,21 @@ pub fn caption_bounds(window: &tauri::WebviewWindow) -> Option<[i32; 3]> {
     }
     unsafe {
         let [height, reserve] = caption_size(hwnd);
-        let mut outer = RECT::default();
-        let top = if IsZoomed(hwnd).as_bool() && GetWindowRect(hwnd, &mut outer).is_ok() {
-            monitor_work_area(&outer).map_or(0, |work| (work.top - outer.top).max(0))
+        let top = if IsZoomed(hwnd).as_bool() {
+            let mut outer = RECT::default();
+            GetWindowRect(hwnd, &mut outer)
+                .ok()
+                .and_then(|_| monitor_work_area(&outer))
+                .map_or(0, |work| (work.top - outer.top).max(0))
         } else {
-            0
+            let mut border = 0u32;
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_VISIBLE_FRAME_BORDER_THICKNESS,
+                (&raw mut border).cast(),
+                size_of::<u32>() as u32,
+            )
+            .map_or(0, |_| border as i32)
         };
         Some([height.saturating_sub(top), reserve, top])
     }

@@ -10,6 +10,13 @@ test("custom groups can organize discovered SSH aliases without rewriting OpenSS
   const other = { ...configHost, alias: "second-mesh", editable: true };
   await installSshMock(page, true, [{ ...configHost, editable: true }, other]);
   await page.goto("/");
+  await page.getByRole("button", { name: "新建连接", exact: true }).click();
+  const newHost = page.getByRole("dialog", { name: "新建连接", exact: true });
+  await newHost.getByRole("combobox", { name: "分组", exact: true }).click();
+  const suggestions = page.getByRole("listbox", { name: "分组候选", exact: true });
+  await expect(suggestions).toBeVisible();
+  await expect(suggestions.getByRole("option")).toHaveCount(0);
+  await newHost.getByRole("button", { name: "取消", exact: true }).click();
   const form = page.getByRole("dialog", { name: "编辑主机" });
   const groupInput = form.getByRole("combobox", { name: "分组", exact: true });
   for (const alias of [configHost.alias, other.alias]) {

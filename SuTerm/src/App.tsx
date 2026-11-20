@@ -155,7 +155,7 @@ const blankHost: HostDraft = {
   address: "",
   port: "22",
   user: "root",
-  group: ungroupedHostGroup,
+  group: "",
   tagsInput: "",
   note: "",
   auth: "default",
@@ -165,7 +165,8 @@ const blankHost: HostDraft = {
 
 function draftForHost(host: Host, keyPath: string): HostDraft {
   const { sshRoute: _sshRoute, useLocalProxy: _useLocalProxy, ...fields } = host;
-  return { ...fields, tagsInput: host.tags?.join("，") ?? "", port: String(host.port),
+  return { ...fields, group: host.group === ungroupedHostGroup ? "" : host.group,
+    tagsInput: host.tags?.join("，") ?? "", port: String(host.port),
     auth: host.auth ?? "default", keyPath, route: sshRoute(host) };
 }
 
@@ -471,6 +472,12 @@ function Workbench() {
   const shortcutHandler = useRef<(action: TerminalAction) => void>(() => undefined);
   const configHosts = sshEnvironment?.hosts ?? [];
   const hosts = useMemo(() => mergeConfigHosts(hostStorage.hosts, sshEnvironment?.hosts ?? [],sshEnvironment?.configTargetRevisions), [hostStorage.hosts, sshEnvironment?.hosts,sshEnvironment?.configTargetRevisions]);
+  const savedGroupOptions = useMemo(() => {
+    const names = new Set(hostStorage.hosts.filter(host => !host.removed).map(host => host.group.trim()));
+    names.delete(ungroupedHostGroup);
+    names.delete("");
+    return [...names].map(name => ({ value: name, label: name }));
+  }, [hostStorage.hosts]);
   const hostLabels = useMemo(() => hostDisambiguators(hosts), [hosts]);
   const sftpHosts = useMemo(() => {
     const targets = new Map(hosts.map(host => [host.id, host]));
@@ -1703,9 +1710,9 @@ function Workbench() {
     const port = inheritPort ? 22 : Number(draft.port);
     const alias = (draft.sshAlias || draft.name).trim();
     const address = draft.address.trim() || (writeConfig || draft.sshAlias ? alias : "");
-    const group = draft.group.trim();
+    const group = draft.group.trim() || ungroupedHostGroup;
     const tags = [...new Set(draft.tagsInput.split(/[,，]/u).map(tag => tag.trim()).filter(Boolean))];
-    if (!removingHost && (!group || /[\u0000-\u001f\u007f]/u.test(group))) {
+    if (!removingHost && /[\u0000-\u001f\u007f]/u.test(group)) {
       setFormError("请输入有效的主机分组名称。"); return;
     }
     if (!removingHost && (tags.length > 12 || tags.some(tag => tag.length > 32 || /[\u0000-\u001f\u007f]/u.test(tag)))) {
@@ -2808,9 +2815,8 @@ function Workbench() {
             <div className="host-editor-pair">
               <TextField label="连接名称" placeholder="例如 mesh-dev" value={draft.name} maxLength={80}
                 onChange={event => setDraft({...draft, name:event.target.value})} />
-              <Combobox label="分组" value={draft.group || null} required allowCustomValue clearable={false} maxLength={100}
-                disabled={hostFieldsDisabled} placeholder="输入或选择分组"
-                options={[...new Set([ungroupedHostGroup, "开发环境", "计算节点", "其他", ...hosts.map(host => host.group)])].map(group => ({ value: group, label: group }))}
+              <Combobox label="分组" value={draft.group || null} allowCustomValue maxLength={100}
+                disabled={hostFieldsDisabled} placeholder="输入或选择分组" options={savedGroupOptions}
                 onValueChange={group => setDraft(current => ({ ...current, group: group ?? "" }))} />
             </div>
             <div className="host-form-address">
