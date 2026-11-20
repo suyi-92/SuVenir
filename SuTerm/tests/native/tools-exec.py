@@ -376,6 +376,7 @@ def main():
     global helper_path, target_port
     parser = argparse.ArgumentParser()
     parser.add_argument("--probe", action="store_true")
+    parser.add_argument("--saved-passwords", action="store_true")
     parser.add_argument(
         "--helper",
         type=Path,
@@ -442,7 +443,8 @@ def main():
     trust = (
         f'Host trust\n UserKnownHostsFile "{(RUN / "new_known_hosts").as_posix()}"\n'
     )
-    config.write_text(trust + text, encoding="utf-8")
+    limit = "Host *\n NumberOfPasswordPrompts 1\n" if args.saved_passwords else ""
+    config.write_text(limit + trust + text, encoding="utf-8")
     identity = subprocess.run(
         ["whoami"], capture_output=True, text=True, check=True
     ).stdout.strip()
@@ -453,6 +455,26 @@ def main():
             check=True,
         )
     try:
+        if args.saved_passwords:
+            plan = RUN / "saved-passwords.json"
+            plan.write_text(json.dumps({
+                "config": str(config),
+                "known_hosts": str(known),
+                "port": port,
+                "password": PASSWORD,
+                "host": case("saved-passwords")["host"],
+            }), encoding="utf-8")
+            subprocess.run(
+                ["cargo", "test", "--manifest-path", "src-tauri/Cargo.toml", "--lib",
+                 "shared_native_saved_passwords", "--", "--ignored", "--nocapture"],
+                cwd=ROOT,
+                env=os.environ | {"SUTERM_SAVED_PASSWORD_FIXTURE": str(plan),
+                                  "SUTERM_NATIVE_HELPER": str(helper_path)},
+                check=True,
+            )
+            authentications = [event["accepted"] for event in records if event["event"] == "password"]
+            assert authentications == [False, True, True, True, False, True, True], authentications
+            return
         probe = run_group(
             "authentication",
             [
@@ -465,7 +487,8 @@ def main():
         for name in ["password", "encrypted", "trust"]:
             own = [item["event"] for item in probe if item["jobId"] == name]
             assert own[-1]["reason"] == "completed" and own[-1]["exitCode"] == 0, own
-            assert any(event["type"] == "prompt" for event in own), own
+            expected = {"password": [True], "encrypted": [False], "trust": [False, True]}
+            assert [event["canRememberPassword"] for event in own if event["type"] == "prompt"] == expected[name], own
             assert any(
                 event["type"] == "output" and event["stream"] == "stdout"
                 for event in own

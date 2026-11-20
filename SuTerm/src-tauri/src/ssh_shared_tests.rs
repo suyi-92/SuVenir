@@ -454,7 +454,8 @@ fn shared_native_auth_cancel_is_per_consumer_and_ends_user_cancelled_transport()
     assert!(matches!(cancelled, Err(ref message) if message.contains("[SUTERM_CONSUMER_CANCELLED]")));
     let remaining = auth_state().into_iter().find(|item| item.transport_id == prompt.transport_id).unwrap();
     assert_eq!(remaining.waiting_consumers.len(), 1);
-    auth_respond(&prompt.transport_id, &prompt.prompt_id, plan["linux"]["password"].as_str().unwrap().into()).unwrap();
+    assert!(remaining.can_remember_password);
+    auth_respond(&prompt.transport_id, &prompt.prompt_id, plan["linux"]["password"].as_str().unwrap().into(), false).unwrap();
     let opened = second.join().unwrap().unwrap();
     event(&opened.channel, 102);
     let transport_id = opened.channel.transport_id().to_owned();
@@ -465,6 +466,90 @@ fn shared_native_auth_cancel_is_per_consumer_and_ends_user_cancelled_transport()
     assert!(auth_state().iter().all(|prompt| prompt.transport_id != transport_id));
     assert!(transport_state().iter().all(|state| state.transport_id != transport_id || state.state == "closed"));
     println!("shared authentication cancelled one waiter independently and user cancellation ended the transport without a new prompt");
+}
+
+#[test]
+#[ignore = "Run with tests/native/tools-exec.py --saved-passwords"]
+fn shared_native_saved_passwords() {
+    let plan_path = std::env::var_os("SUTERM_SAVED_PASSWORD_FIXTURE").unwrap();
+    let plan: serde_json::Value = serde_json::from_slice(&std::fs::read(plan_path).unwrap()).unwrap();
+    let port = plan["port"].as_u64().unwrap() as u16;
+    let password = plan["password"].as_str().unwrap();
+    let host: SshHost = serde_json::from_value(plan["host"].clone()).unwrap();
+    let config = std::path::PathBuf::from(plan["config"].as_str().unwrap());
+    let known_hosts = std::path::PathBuf::from(plan["known_hosts"].as_str().unwrap());
+    let spawn = |label: &'static str| {
+        let mut host = host.clone();
+        host.id = Some(format!("password-regression:{label}"));
+        let files = crate::tool_jobs::ConnectionFiles {
+            config: config.clone(),
+            known_hosts: Some(known_hosts.clone()),
+            fail_after_spawn: false,
+        };
+        thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            open(&host, None, None, Some(&files), label, 2, "cat", 2, 0, || Instant::now() > deadline)
+        })
+    };
+    let prompt = |label: &str| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(prompt) = auth_state().into_iter().find(|prompt| prompt.consumer_labels.values().any(|value| value == label)) {
+                assert!(prompt.can_remember_password);
+                return prompt;
+            }
+            assert!(Instant::now() < deadline, "{label} prompt timed out");
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let reply = |prompt: SharedAuthPrompt, text: &str, remember: bool| {
+        auth_respond(&prompt.transport_id, &prompt.prompt_id, text.into(), remember).unwrap();
+    };
+    let entry = || {
+        list_saved_passwords().unwrap().into_iter().find(|entry| {
+            (entry.host.as_str(), entry.port, entry.user.as_str()) == ("127.0.0.1", port, "synthetic")
+        })
+    };
+    let rejected = spawn("remember-wrong");
+    reply(prompt("remember-wrong"), "synthetic-incorrect", true);
+    assert!(rejected.join().unwrap().is_err());
+    assert!(entry().is_none());
+    let unchecked = spawn("remember-unchecked");
+    reply(prompt("remember-unchecked"), password, false);
+    drop(unchecked.join().unwrap().unwrap());
+    assert!(entry().is_none());
+
+    let requested = spawn("remember-success");
+    reply(prompt("remember-success"), password, true);
+    drop(requested.join().unwrap().unwrap());
+    let id = entry().unwrap().id;
+    struct Cleanup(String);
+    impl Drop for Cleanup {
+        fn drop(&mut self) { let _ = forget_saved_password(&self.0); }
+    }
+    let _cleanup = Cleanup(id.clone());
+    let reused = spawn("remember-reused").join().unwrap().unwrap();
+    event(&reused.channel, 102);
+
+    // Rotate the fixture's vault value to stand in for a server password change.
+    {
+        let auth = reused.channel.transport.password_auth.lock().unwrap();
+        let endpoint = auth.endpoint.as_ref().unwrap();
+        let previous = endpoint.revision().unwrap().unwrap();
+        endpoint.save(Some(&previous), "synthetic-stale").unwrap();
+    }
+    drop(reused);
+    let stale = spawn("remember-stale");
+    let fallback = prompt("remember-stale");
+    assert!(entry().is_none(), "the rejected revision must be removed before manual fallback");
+    reply(fallback, password, true);
+    drop(stale.join().unwrap().unwrap());
+    assert!(entry().is_some());
+    forget_saved_password(&id).unwrap();
+    let forgotten = spawn("remember-forgotten");
+    reply(prompt("remember-forgotten"), password, false);
+    drop(forgotten.join().unwrap().unwrap());
+    assert!(entry().is_none());
 }
 
 #[test]
@@ -724,7 +809,8 @@ fn shared_matrix_two_factor_and_host_certificate() {
         assert!(Instant::now() < deadline, "two-factor password prompt timed out");
         thread::sleep(Duration::from_millis(20));
     };
-    auth_respond(&prompt.transport_id, &prompt.prompt_id, base["linux"]["password"].as_str().unwrap().into()).unwrap();
+    assert!(!prompt.can_remember_password, "a password prompt after partial public-key auth is ineligible");
+    auth_respond(&prompt.transport_id, &prompt.prompt_id, base["linux"]["password"].as_str().unwrap().into(), false).unwrap();
     let mut mfa = worker.join().unwrap();
     event(&mfa.channel, 102);
     mfa.input.as_mut().unwrap().write_all(b"two-factor-ok\n").unwrap();

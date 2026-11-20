@@ -1359,7 +1359,7 @@ diff --git a/suterm_broker.h b/suterm_broker.h
 new file mode 100644
 --- /dev/null
 +++ b/suterm_broker.h
-@@ -0,0 +1,846 @@
+@@ -0,0 +1,906 @@
 +/* SuTerm private in-process channel broker. All SSH state stays on the client loop. */
 +#ifdef WINDOWS
 +#include <sys/un.h>
@@ -1387,6 +1387,8 @@ new file mode 100644
 +static char *suterm_broker_endpoint, *suterm_broker_cap, *suterm_broker_epoch;
 +static DWORD suterm_broker_owner;
 +static u_int suterm_broker_inseq, suterm_broker_outseq;
++static u_int suterm_password_sequence;
++static int suterm_password_identity;
 +static struct suterm_channel suterm_channels[SUTERM_BROKER_MAX];
 +struct suterm_config_group {
 + int references, pending, failed, tunnel_id, cleaned;
@@ -1420,6 +1422,61 @@ new file mode 100644
 +     !WriteFile(suterm_broker_events, sshbuf_ptr(b), len, &written, NULL) || written != len)
 +  fatal("broker controller disconnected");
 + sshbuf_free(b);
++}
++
++/* The root command and event handles are private to the verified controller.
++ * Passwords never pass through an inheritable ASKPASS endpoint. */
++void
++suterm_broker_password_identity(const char *host, const char *user, u_int port,
++    const char *key)
++{
++ char *identity;
++ if (!suterm_broker_enabled() || !key || !host[0] || !user[0] ||
++     strlen(host) > 1024 || strlen(user) > 1024 || !port || port > 65535 ||
++     strpbrk(host, "\t\r\n") || strpbrk(user, "\t\r\n")) return;
++ xasprintf(&identity, "%s\t%s\t%s", host, user, key);
++ suterm_broker_event(120, 0, port, identity);
++ free(identity);
++ suterm_password_identity = 1;
++}
++
++char *
++suterm_broker_password(const char *prompt, u_int *attempt, int *automatic)
++{
++ DWORD got;
++ u_int len, seq, op, consumer, id, mode;
++ u_char header[4], payload[152 + 1023];
++ char cap[64], epoch[64], *password;
++ struct sshbuf *frame;
++ if (!suterm_password_identity) return NULL;
++ if (++suterm_password_sequence == 0) fatal("password attempt sequence exhausted");
++ *attempt = suterm_password_sequence;
++ suterm_broker_event(121, 0, *attempt, prompt);
++ if (!ReadFile(suterm_broker_pipe, header, sizeof(header), &got, NULL) || got != sizeof(header))
++  fatal("password controller disconnected");
++ len = PEEK_U32(header);
++ if (len < 152 || len > sizeof(payload) ||
++     !ReadFile(suterm_broker_pipe, payload, len, &got, NULL) || got != len)
++  fatal("invalid password response length");
++ frame = sshbuf_from(payload, len);
++ if (!frame || sshbuf_get(frame, cap, sizeof(cap)) || sshbuf_get(frame, epoch, sizeof(epoch)) ||
++     timingsafe_bcmp(cap, suterm_broker_cap, sizeof(cap)) ||
++     timingsafe_bcmp(epoch, suterm_broker_epoch, sizeof(epoch)) ||
++     sshbuf_get_u32(frame, &seq) || seq != ++suterm_broker_inseq ||
++     sshbuf_get_u32(frame, &op) || op != 9 || sshbuf_get_u32(frame, &consumer) || consumer ||
++     sshbuf_get_u32(frame, &id) || id != *attempt || sshbuf_get_u32(frame, &mode) || mode > 1 ||
++     sshbuf_get_cstring(frame, &password, NULL) || sshbuf_len(frame))
++  fatal("invalid password response frame");
++ sshbuf_free(frame);
++ explicit_bzero(payload, sizeof(payload));
++ *automatic = mode == 1;
++ return password;
++}
++
++void
++suterm_broker_password_result(u_int attempt, const char *result)
++{
++ if (attempt) suterm_broker_event(122, 0, attempt, result);
 +}
 +
 +int suterm_source_enabled(void) { return suterm_source_pipe != INVALID_HANDLE_VALUE; }
@@ -2194,6 +2251,9 @@ new file mode 100644
 +u_int suterm_broker_terminal_forward_owner(void) { return 0; }
 +int suterm_broker_enabled(void) { return 0; }
 +void suterm_broker_init(void) {}
++void suterm_broker_password_identity(const char *host, const char *user, u_int port, const char *key) {}
++char *suterm_broker_password(const char *prompt, u_int *attempt, int *automatic) { return NULL; }
++void suterm_broker_password_result(u_int attempt, const char *result) {}
 +int suterm_source_enabled(void) { return 0; }
 +void suterm_source_init(void) {}
 +void suterm_source_before_proxy(void) {}
@@ -2206,3 +2266,98 @@ new file mode 100644
 +int suterm_broker_exit(int id, u_int value) { return 0; }
 +void suterm_broker_status(int id, int success, const char *request) {}
 +#endif
+diff --git a/sshconnect2.c b/sshconnect2.c
+--- a/sshconnect2.c
++++ b/sshconnect2.c
+@@ -55,6 +55,7 @@
+ #include "compat.h"
+ #include "cipher.h"
+ #include "sshkey.h"
++#include "digest.h"
+ #include "kex.h"
+ #include "sshconnect.h"
+ #include "authfile.h"
+@@ -85,6 +86,10 @@
+ 
+ /* import */
+ extern Options options;
++int suterm_broker_enabled(void);
++void suterm_broker_password_identity(const char *, const char *, u_int, const char *);
++char *suterm_broker_password(const char *, u_int *, int *);
++void suterm_broker_password_result(u_int, const char *);
+ 
+ /*
+  * SSH2 key exchange
+@@ -339,6 +344,9 @@
+ 	int attempt_kbdint;
+ 	/* password */
+ 	int attempt_passwd;
++	u_int suterm_password_attempt;
++	int suterm_password_automatic;
++	int suterm_prior_partial;
+ 	/* generic */
+ 	void *methoddata;
+ };
+@@ -433,6 +441,14 @@
+ 	if (options.preferred_authentications == NULL)
+ 		options.preferred_authentications = authmethods_get();
+ 
++	/* Key exchange has verified the initial server key and signature. */
++	if (suterm_broker_enabled() && ssh->kex->initial_hostkey != NULL) {
++		char *fingerprint = sshkey_fingerprint(ssh->kex->initial_hostkey,
++		    SSH_DIGEST_SHA256, SSH_FP_DEFAULT);
++		suterm_broker_password_identity(host, server_user, options.port, fingerprint);
++		free(fingerprint);
++	}
++
+ 	/* setup authentication context */
+ 	memset(&authctxt, 0, sizeof(authctxt));
+ 	authctxt.server_user = server_user;
+@@ -604,6 +620,8 @@
+ 		authctxt->method->cleanup(ssh);
+ 	free(authctxt->methoddata);
+ 	authctxt->methoddata = NULL;
++	suterm_broker_password_result(authctxt->suterm_password_attempt, "accepted");
++	authctxt->suterm_password_attempt = 0;
+ 	authctxt->success = 1;			/* break out */
+ 	ssh_dispatch_set(ssh, SSH2_MSG_EXT_INFO, dispatch_protocol_error);
+ 	return 0;
+@@ -639,7 +657,16 @@
+ 	    sshpkt_get_end(ssh) != 0)
+ 		goto out;
+ 
++	if (authctxt->suterm_password_attempt) {
++		suterm_broker_password_result(authctxt->suterm_password_attempt,
++		    partial ? "partial" : "rejected");
++		/* A rejected automatic response leaves all manual prompts available. */
++		if (!partial && authctxt->suterm_password_automatic)
++			authctxt->attempt_passwd--;
++		authctxt->suterm_password_attempt = 0;
++	}
+ 	if (partial != 0) {
++		authctxt->suterm_prior_partial = 1;
+ 		verbose("Authenticated using \"%s\" with partial success.",
+ 		    authctxt->method->name);
+ 		/* reset state */
+@@ -1080,7 +1107,11 @@
+ 		error("Permission denied, please try again.");
+ 
+ 	xasprintf(&prompt, "%s@%s's password: ", authctxt->server_user, host);
+-	password = read_passphrase(prompt, 0);
++	password = authctxt->suterm_prior_partial ? NULL :
++	    suterm_broker_password(prompt, &authctxt->suterm_password_attempt,
++	    &authctxt->suterm_password_automatic);
++	if (password == NULL)
++		password = read_passphrase(prompt, 0);
+ 	if ((r = sshpkt_start(ssh, SSH2_MSG_USERAUTH_REQUEST)) != 0 ||
+ 	    (r = sshpkt_put_cstring(ssh, authctxt->server_user)) != 0 ||
+ 	    (r = sshpkt_put_cstring(ssh, authctxt->service)) != 0 ||
+@@ -1123,6 +1154,8 @@
+ 	if ((r = sshpkt_get_cstring(ssh, &info, NULL)) != 0 ||
+ 	    (r = sshpkt_get_cstring(ssh, &lang, NULL)) != 0)
+ 		goto out;
++	suterm_broker_password_result(authctxt->suterm_password_attempt, "change-required");
++	authctxt->suterm_password_attempt = 0;
+ 	if (strlen(info) > 0)
+ 		logit("%s", info);
+ 	if ((r = sshpkt_start(ssh, SSH2_MSG_USERAUTH_REQUEST)) != 0 ||

@@ -122,6 +122,8 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            #[cfg(windows)]
+            ssh_shared::register_app(app.handle().clone());
             let root = std::env::var_os("SUTERM_SFTP_JOURNAL_DIR").map(std::path::PathBuf::from)
                 .map(Ok).unwrap_or_else(|| app.path().app_data_dir().map(|p|p.join("sftp-history-v1")).map_err(|e|e.to_string()));
             app.state::<tool_jobs::ToolJobs>().configure_journal(root.and_then(sftp_journal::Store::open));
@@ -217,6 +219,8 @@ pub fn run() {
             ssh_shared::ssh_shared_new_generation,
             ssh_shared::ssh_shared_transport_expire,
             ssh_shared::ssh_shared_auth_respond,
+            ssh_shared::ssh_saved_passwords_list,
+            ssh_shared::ssh_saved_password_forget,
             ssh_shared::ssh_shared_auth_cancel,
             ssh_shared::ssh_shared_auth_cancel_consumer,
             terminal_transfer::terminal_transfer_begin,

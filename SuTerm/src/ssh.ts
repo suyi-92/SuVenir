@@ -54,6 +54,7 @@ export interface SharedAuthPrompt {
   promptId: string;
   text: string;
   target: string;
+  canRememberPassword?: boolean;
   waitingConsumers: string[];
   consumerLabels: Record<string, string>;
   waitingToolJobIds?: string[];
@@ -62,13 +63,28 @@ export interface SharedAuthPrompt {
 export function newSharedConnectionGeneration(hostId: string): Promise<string> { return invoke("ssh_shared_new_generation", { hostId }); }
 
 export function sharedAuthState(): Promise<SharedAuthPrompt[]> { return invoke("ssh_shared_auth_state"); }
-export function sharedAuthRespond(transportId: string, promptId: string, response: string): Promise<void> {
-  return invoke("ssh_shared_auth_respond", { transportId, promptId, response });
+export function sharedAuthRespond(transportId: string, promptId: string, response: string, rememberPassword = false): Promise<void> {
+  return invoke("ssh_shared_auth_respond", { transportId, promptId, response, rememberPassword });
 }
 export function sharedAuthCancel(transportId: string): Promise<void> { return invoke("ssh_shared_auth_cancel", { transportId }); }
 
 export function sharedAuthCancelConsumer(transportId: string, consumerId: string): Promise<SharedAuthPrompt[]> {
   return invoke("ssh_shared_auth_cancel_consumer", { transportId, consumerId });
+}
+
+export interface SavedSshPassword {
+  id: string;
+  host: string;
+  port: number;
+  user: string;
+}
+
+export function listSavedSshPasswords(): Promise<SavedSshPassword[]> {
+  return invoke("ssh_saved_passwords_list");
+}
+
+export function forgetSavedSshPassword(id: string): Promise<void> {
+  return invoke("ssh_saved_password_forget", { id });
 }
 
 export const desktopRequiredMessage = "真实 SSH 连接需要使用 SuTerm 桌面应用。";

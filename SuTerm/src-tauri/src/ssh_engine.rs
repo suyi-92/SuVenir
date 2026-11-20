@@ -62,6 +62,7 @@ fn verify_embedded_runtime() -> Result<(), String> {
         || manifest["brokerProtocol"]["version"] != 3
         || manifest["brokerProtocol"]["outputSources"]["version"] != 1
         || manifest["brokerProtocol"]["localInput"]["version"] != 1
+        || manifest["brokerProtocol"]["passwordAuthentication"]["version"] != 1
     {
         return Err("内置 OpenSSH 协议版本不匹配，请重新构建固定引擎资源".into());
     }

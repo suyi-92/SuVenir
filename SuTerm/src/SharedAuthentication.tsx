@@ -1,11 +1,25 @@
 import { useEffect, useState } from "react";
-import { Button, Notice } from "@mono-ui/core";
+import { Button, Notice, useToast } from "@mono-ui/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { NativeAuthentication } from "./native-view-protocol";
 import { NativeDialog, useNativeWindows } from "./native-windows";
 import { isDesktop, sharedAuthState, sharedAuthRespond, sharedAuthCancel, sharedAuthCancelConsumer, type SharedAuthPrompt } from "./ssh";
 
 export function useSharedAuthentication(): readonly SharedAuthPrompt[] {
   const [prompts, setPrompts] = useState<SharedAuthPrompt[]>([]);
+  const { toast } = useToast();
+  useEffect(() => {
+    if (!isDesktop()) return;
+    let active = true;
+    let cleanup: UnlistenFn | undefined;
+    void listen<{ message: string }>("ssh-saved-password-error", ({ payload }) => {
+      if (active && typeof payload?.message === "string") toast(payload.message);
+    }).then(unlisten => {
+      if (active) cleanup = unlisten;
+      else unlisten();
+    }).catch(() => undefined);
+    return () => { active = false; cleanup?.(); };
+  }, [toast]);
   useEffect(() => {
     if (!isDesktop()) return;
     let active = true;
@@ -35,6 +49,14 @@ export function SharedAuthentication({ prompt }: { prompt?: SharedAuthPrompt }) 
     try { await sharedAuthCancel(prompt.transportId); }
     catch (reason) { setError(String(reason)); }
   };
+  const respond = async (response: string, rememberPassword = false) => {
+    if (submitting) throw new Error("认证响应正在提交。");
+    if (new TextEncoder().encode(response).length > 1023 || /[\0\r\n]/u.test(response)) throw new Error("认证响应超出允许范围。");
+    setSubmitting(true); setError("");
+    try { await sharedAuthRespond(prompt.transportId, prompt.promptId, response, rememberPassword); }
+    catch (reason) { setError(String(reason)); throw reason; }
+    finally { setSubmitting(false); }
+  };
   return <NativeDialog nativeKind="auth" nativeSource={identity} nativeAuthOwner="shared"
     open dismissOnOutsidePointer={false} title="共享 SSH 认证" description={prompt.target}
     onOpenChange={open => { if (!open) void cancel(); }}>
@@ -54,14 +76,8 @@ export function SharedAuthentication({ prompt }: { prompt?: SharedAuthPrompt }) 
       </section>}
       {!desktop && error && <Notice tone="danger">{error}</Notice>}
       <NativeAuthentication scope="shared" promptId={identity} promptText={prompt.text} submitting={submitting} error={error}
-        onCancel={cancel} onRespond={async response => {
-          if (submitting) throw new Error("认证响应正在提交。");
-          if (new TextEncoder().encode(response).length > 1023 || /[\0\r\n]/u.test(response)) throw new Error("认证响应超出允许范围。");
-          setSubmitting(true); setError("");
-          try { await sharedAuthRespond(prompt.transportId, prompt.promptId, response); }
-          catch (reason) { setError(String(reason)); throw reason; }
-          finally { setSubmitting(false); }
-        }} />
+        onCancel={cancel} onRespond={respond}
+        onRememberAndRespond={prompt.canRememberPassword ? response => respond(response, true) : undefined} />
     </div>
   </NativeDialog>;
 }

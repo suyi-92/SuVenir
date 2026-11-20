@@ -1,5 +1,5 @@
 import { Component, Fragment, createElement, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ElementType, type ReactNode } from "react";
-import { Button, Notice, TextField, ThemeProvider, ToastProvider, TooltipProvider, useTheme, type ThemeMode } from "@mono-ui/core";
+import { Button, Checkbox, Notice, TextField, ThemeProvider, ToastProvider, TooltipProvider, useTheme, type ThemeMode } from "@mono-ui/core";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { Eye, EyeOff } from "lucide-react";
@@ -472,7 +472,9 @@ function AuthenticationView({ node, context, path }: { node: NativeWireElement; 
   const shared = props.scope === "shared";
   const promptText = String(props.promptText ?? "");
   const hostKeyConfirmation = shared && isNewHostKeyConfirmation(promptText);
+  const canRemember = shared && !hostKeyConfirmation && Object.hasOwn(node.props, "onRememberAndRespond");
   const [response, setResponse] = useState(hostKeyConfirmation ? "yes" : "");
+  const [remember, setRemember] = useState(false);
   const [visible, setVisible] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
@@ -482,7 +484,7 @@ function AuthenticationView({ node, context, path }: { node: NativeWireElement; 
   useEffect(() => {
     const clear = (event: Event) => {
       if ((event as CustomEvent<{ lease?: unknown }>).detail?.lease !== context.lease) return;
-      clearEpoch.current++; setResponse(""); setVisible(false); setError("");
+      clearEpoch.current++; setResponse(""); setRemember(false); setVisible(false); setError("");
     };
     window.addEventListener("native-auth-clear", clear);
     return () => window.removeEventListener("native-auth-clear", clear);
@@ -493,9 +495,10 @@ function AuthenticationView({ node, context, path }: { node: NativeWireElement; 
     if (new TextEncoder().encode(response).length > 1023 || /[\0\r\n]/u.test(response)) { setError("响应最多 1023 个 UTF-8 字节，不能包含换行或空字符。"); return; }
     setSubmitting(true); setError("");
     const submittedEpoch = clearEpoch.current;
-    const secret = response; setResponse("");
+    const respond = canRemember && remember ? props.onRememberAndRespond : props.onRespond;
+    const secret = response; setResponse(""); setRemember(false);
     if (shared) setVisible(false);
-    try { await (props.onRespond as (value: string) => Promise<unknown>)(secret); }
+    try { await (respond as (value: string) => Promise<unknown>)(secret); }
     catch (cause) { if (clearEpoch.current === submittedEpoch) setError(String(cause)); }
     finally { if (clearEpoch.current === submittedEpoch) setSubmitting(false); }
   }
@@ -509,6 +512,8 @@ function AuthenticationView({ node, context, path }: { node: NativeWireElement; 
         trailing={shared && !hostKeyConfirmation && <Button type="button" size="sm" variant="ghost" disabled={pending} aria-label={revealLabel} title={revealLabel} aria-pressed={visible} onClick={toggleVisibility}>
           {visible ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
         </Button>} />
+      {canRemember && <Checkbox label="记住密码" description="保存在 Windows 凭据管理器" checked={remember} disabled={pending}
+        onCheckedChange={value => setRemember(value === true)} />}
       {!shared && <Button type="button" size="sm" variant="ghost" aria-pressed={visible} onClick={toggleVisibility}>{revealLabel}</Button>}
       {(error || ownerError) && <Notice tone="danger">
         {error || ownerError}
@@ -516,7 +521,7 @@ function AuthenticationView({ node, context, path }: { node: NativeWireElement; 
       </Notice>}
       <div className="native-authentication-actions">
         <Button variant="secondary" type="button" onClick={() => {
-          setResponse("");
+          setResponse(""); setRemember(false);
           if (shared) setVisible(false);
           void (props.onCancel as () => Promise<unknown>)().catch(() => undefined);
         }}>{shared ? "取消共享认证" : "取消此工具作业"}</Button>

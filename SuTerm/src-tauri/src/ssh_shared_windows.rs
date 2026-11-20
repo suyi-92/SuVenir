@@ -1,9 +1,15 @@
-use super::{SharedAuthPrompt, SharedTransportState};
+use super::{SavedSshPassword, SharedAuthPrompt, SharedTransportState};
 use crate::{ssh::{self, SshHost}, tool_jobs::process::NativeProcess};
 use serde::{Deserialize, Serialize};
 use std::{collections::{HashMap, HashSet, VecDeque}, ffi::OsString, fs::File, io::{BufRead, BufReader, Read, Write}, net::{TcpListener, TcpStream},  sync::{atomic::{AtomicBool, AtomicU32, Ordering}, Arc, Condvar, Mutex, OnceLock, Weak}, thread, time::Duration};
+use zeroize::Zeroizing;
 #[path = "ssh_shared_pipe.rs"]
 mod pipe;
+#[path = "ssh_saved_passwords.rs"]
+mod passwords;
+
+pub(super) fn list_saved_passwords() -> Result<Vec<SavedSshPassword>, String> { passwords::list() }
+pub(super) fn forget_saved_password(id: &str) -> Result<(), String> { passwords::forget(id) }
 
 const MAX_TRANSPORTS: usize = 16;
 const MAX_CHANNELS: usize = 128;
@@ -99,7 +105,54 @@ impl ConnectionSources {
         })
     }
 }
-struct Prompt { id: String, text: String, response: Option<String> }
+struct Prompt {
+    id: String,
+    text: String,
+    password_attempt: Option<u32>,
+    response: Option<Zeroizing<String>>,
+}
+
+struct PendingPassword {
+    password: Zeroizing<String>,
+    previous_revision: Option<String>,
+}
+
+enum PasswordSubmission {
+    Manual,
+    Remember(PendingPassword),
+    Stored(String),
+}
+
+#[derive(Default)]
+struct PasswordAuth {
+    endpoint: Option<passwords::VerifiedEndpoint>,
+    attempt: u32,
+    checked_vault: bool,
+    submission: Option<PasswordSubmission>,
+    accepted: Option<PendingPassword>,
+}
+
+impl PasswordAuth {
+    fn result(&mut self, attempt: u32, result: &str) -> Result<(), String> {
+        let submission = self.submission.take().filter(|_| self.attempt == attempt)
+            .ok_or("SSH 密码认证结果与请求不匹配")?;
+        match result {
+            "accepted" => {
+                if let PasswordSubmission::Remember(password) = submission {
+                    self.accepted = Some(password);
+                }
+            }
+            "rejected" | "change-required" => {
+                if let (PasswordSubmission::Stored(revision), Some(endpoint)) = (submission, &self.endpoint) {
+                    let _ = endpoint.discard_rejected(&revision);
+                }
+            }
+            "partial" => {}
+            _ => return Err("SSH 密码认证结果无效".into()),
+        }
+        Ok(())
+    }
+}
 #[derive(Default)]
 struct SourceState { connected: bool, root_ready: bool, expected: HashSet<u32>, sealed: HashSet<u32> }
 struct Controller { writer: Option<File>, sequence: u32 }
@@ -117,6 +170,7 @@ struct Transport {
     users: Mutex<HashMap<u32, Consumer>>,
     prompt: Mutex<Option<Prompt>>,
     prompt_ready: Condvar,
+    password_auth: Mutex<PasswordAuth>,
     alive: AtomicBool,
     closing: AtomicBool,
     connected: AtomicBool,
@@ -155,7 +209,7 @@ impl Transport {
         if !self.connected.load(Ordering::Acquire) { return Err("SSH broker 尚未连接".into()); }
         let mut control = self.controller.lock().map_err(|_| "SSH broker 控制状态不可用")?;
         control.sequence = control.sequence.checked_add(1).ok_or("SSH broker 序号达到上限")?;
-        let mut payload = Vec::with_capacity(156 + text.len());
+        let mut payload = Zeroizing::new(Vec::with_capacity(156 + text.len()));
         payload.extend_from_slice(self.capability.as_bytes()); payload.extend_from_slice(self.epoch.as_bytes());
         for value in [control.sequence, op, consumer, a, b, text.len() as u32] { payload.extend_from_slice(&value.to_be_bytes()); }
         payload.extend_from_slice(text.as_bytes());
@@ -197,7 +251,49 @@ impl Transport {
         if !state.connected || !state.root_ready || !state.expected.is_subset(&state.sealed) { return Ok(()); }
         drop(state);
         if !self.security_sources_current() { return Err("SSH 身份或配置在认证期间发生变化".into()); }
+        let mut password_auth = self.password_auth.lock().map_err(|_| "SSH 密码认证状态不可用")?;
+        if !self.alive.load(Ordering::Acquire) || self.authenticated.load(Ordering::Acquire) { return Ok(()); }
+        if let (Some(pending), Some(endpoint)) = (password_auth.accepted.take(), &password_auth.endpoint) {
+            if let Err(error) = endpoint.save(pending.previous_revision.as_deref(), &pending.password) {
+                super::report_save_error(error);
+            }
+        }
         self.authenticated.store(true, Ordering::Release);
+        Ok(())
+    }
+    fn wait_prompt_slot(&self) -> Result<std::sync::MutexGuard<'_, Option<Prompt>>, String> {
+        let prompt = self.prompt.lock().map_err(|_| "SSH 认证提示状态不可用")?;
+        self.prompt_ready.wait_while(prompt, |slot| {
+            slot.is_some() && self.alive.load(Ordering::Acquire)
+        }).map_err(|_| "SSH 认证提示状态不可用".into())
+    }
+    fn password_prompt(&self, attempt: u32, text: String) -> Result<(), String> {
+        let mut prompt = self.wait_prompt_slot()?;
+        if !self.alive.load(Ordering::Acquire) { return Ok(()); }
+        let mut auth = self.password_auth.lock().map_err(|_| "SSH 密码认证状态不可用")?;
+        if self.authenticated.load(Ordering::Acquire)
+            || auth.attempt.checked_add(1) != Some(attempt)
+            || auth.submission.is_some()
+            || auth.accepted.is_some()
+        {
+            return Err("SSH 密码认证提示过期或乱序".into());
+        }
+        auth.attempt = attempt;
+        let checked_vault = std::mem::replace(&mut auth.checked_vault, true);
+        let endpoint = auth.endpoint.as_ref().ok_or("SSH 密码认证缺少有效主机身份")?;
+        let stored = if checked_vault { None } else { endpoint.stored_password().ok().flatten() };
+        if let Some(stored) = stored {
+            self.send(9, 0, attempt, 1, &stored.password)?;
+            auth.submission = Some(PasswordSubmission::Stored(stored.revision));
+        } else {
+            *prompt = Some(Prompt {
+                id: crate::tool_jobs::process::capability().map_err(|error| error.to_string())?,
+                text,
+                password_attempt: Some(attempt),
+                response: None,
+            });
+        }
+        self.prompt_ready.notify_all();
         Ok(())
     }
     fn proxy_scope(&self, text: &str) {
@@ -244,6 +340,8 @@ impl Transport {
         self.closing.store(true, Ordering::Release);
         if !self.alive.swap(false, Ordering::AcqRel) { return; }
         if let Ok(process) = self.process.lock() { if let Some(process) = process.as_ref() { process.terminate(); } }
+        if let Ok(mut prompt) = self.prompt.lock() { *prompt = None; }
+        if let Ok(mut auth) = self.password_auth.lock() { *auth = PasswordAuth::default(); }
         self.prompt_ready.notify_all();
         let failure = self.failure();
         if let Ok(users) = self.users.lock() { for consumer in users.values() { if let Ok(mut state) = consumer.state.lock() { state.error = Some(failure.clone()); state.closed = true; consumer.output_source_ready.notify_all(); } } }
@@ -527,7 +625,7 @@ fn spawn_transport(host: &SshHost, identity: Option<&std::path::Path>, connectio
     let transport = Arc::new(Transport {
         id: epoch[..24].into(), epoch, capability, source_capability, source_state: Mutex::new(SourceState::default()), target, endpoint,
         process: Mutex::new(Some(process)), pid, controller: Mutex::new(Controller { writer: Some(controller.reader().map_err(|e| e.to_string())?), sequence: 0 }),
-        users: Mutex::new(HashMap::new()), prompt: Mutex::new(None), prompt_ready: Condvar::new(), alive: AtomicBool::new(true), closing: AtomicBool::new(false), connected: AtomicBool::new(false), authenticated: AtomicBool::new(false), suspect_since: Mutex::new(None), next_channel: AtomicU32::new(1), diagnostics: Mutex::new(Vec::new()), effective_config: Mutex::new(Default::default()), proxy_configs: Mutex::new(Vec::new()), security_sources: Mutex::new(Vec::new()), scoped_revision, local_proxy, direct_route: host.direct_route(), _directory: directory,
+        users: Mutex::new(HashMap::new()), prompt: Mutex::new(None), prompt_ready: Condvar::new(), password_auth: Mutex::new(PasswordAuth::default()), alive: AtomicBool::new(true), closing: AtomicBool::new(false), connected: AtomicBool::new(false), authenticated: AtomicBool::new(false), suspect_since: Mutex::new(None), next_channel: AtomicU32::new(1), diagnostics: Mutex::new(Vec::new()), effective_config: Mutex::new(Default::default()), proxy_configs: Mutex::new(Vec::new()), security_sources: Mutex::new(Vec::new()), scoped_revision, local_proxy, direct_route: host.direct_route(), _directory: directory,
     });
     let mut startup = TransportStartup(Some(transport.clone()));
     let reader_transport = transport.clone();
@@ -586,6 +684,27 @@ fn receive(transport: &Arc<Transport>, controller: &pipe::Pipe) -> Result<(), St
         if &bytes[..64] != transport.capability.as_bytes() || &bytes[64..128] != transport.epoch.as_bytes() || u32_at(128) != expected || u32_at(144) as usize + 148 != length { return Err("SSH broker 事件身份或顺序无效".into()); }
         let op = u32_at(132); let consumer = u32_at(136); let value = u32_at(140);
         let text = String::from_utf8(bytes[148..].to_vec()).map_err(|_| "SSH broker 事件编码无效")?;
+        match (op, consumer) {
+            (120, 0) => {
+                let mut auth = transport.password_auth.lock().map_err(|_| "SSH 密码认证状态不可用")?;
+                if auth.endpoint.is_some() || transport.authenticated.load(Ordering::Acquire) {
+                    return Err("SSH 密码认证主机身份重复".into());
+                }
+                auth.endpoint = Some(passwords::VerifiedEndpoint::from_broker(value, &text)
+                    .ok_or("SSH 密码认证主机身份无效")?);
+                continue;
+            }
+            (121, 0) => {
+                transport.password_prompt(value, text)?;
+                continue;
+            }
+            (122, 0) => {
+                transport.password_auth.lock().map_err(|_| "SSH 密码认证状态不可用")?.result(value, &text)?;
+                continue;
+            }
+            (120..=122, _) => return Err("SSH 密码认证事件必须属于根连接".into()),
+            _ => {}
+        }
         if op == 111 {
             if let Ok(mut since) = transport.suspect_since.lock() {
                 if value == 0 { *since = None; } else if since.is_none() { *since = Some(std::time::Instant::now()); }
@@ -695,7 +814,7 @@ fn receive_sources(transport: &Arc<Transport>, sources: &pipe::Pipe) -> Result<(
 #[derive(Deserialize)]
 struct AskpassRequest { token: String, prompt: String }
 #[derive(Serialize)]
-struct AskpassResponse { response: String }
+struct AskpassResponse<'a> { response: &'a str }
 fn serve_prompt(mut stream: TcpStream, transport: &Arc<Transport>, token: &str) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let mut text = String::new();
@@ -703,14 +822,16 @@ fn serve_prompt(mut stream: TcpStream, transport: &Arc<Transport>, token: &str) 
     let Ok(request) = serde_json::from_str::<AskpassRequest>(&text) else { return; };
     if request.token != token || request.prompt.len() > 32768 { return; }
     let Ok(id) = crate::tool_jobs::process::capability() else { return; };
-    let Ok(mut prompt) = transport.prompt.lock() else { return; };
-    *prompt = Some(Prompt { id, text: request.prompt, response: None });
-    while transport.alive.load(Ordering::Acquire) && prompt.as_ref().is_some_and(|p| p.response.is_none()) {
+    let Ok(mut prompt) = transport.wait_prompt_slot() else { return; };
+    if !transport.alive.load(Ordering::Acquire) { return; }
+    *prompt = Some(Prompt { id: id.clone(), text: request.prompt, password_attempt: None, response: None });
+    while transport.alive.load(Ordering::Acquire) && prompt.as_ref().is_some_and(|p| p.id == id && p.response.is_none()) {
         let Ok(waited) = transport.prompt_ready.wait_timeout(prompt, Duration::from_millis(100)) else { return; }; prompt = waited.0;
     }
-    let response = prompt.take().and_then(|p| p.response);
+    let response = prompt.take_if(|p| p.id == id).and_then(|p| p.response);
     drop(prompt);
-    if let Some(response) = response { let _ = stream.set_write_timeout(Some(Duration::from_secs(2))); let _ = serde_json::to_writer(&mut stream, &AskpassResponse { response }); let _ = stream.write_all(b"\n"); }
+    transport.prompt_ready.notify_all();
+    if let Some(response) = response { let _ = stream.set_write_timeout(Some(Duration::from_secs(2))); let _ = serde_json::to_writer(&mut stream, &AskpassResponse { response: &response }); let _ = stream.write_all(b"\n"); }
 }
 
 pub(super) fn auth_state() -> Vec<SharedAuthPrompt> {
@@ -728,15 +849,35 @@ pub(super) fn auth_state() -> Vec<SharedAuthPrompt> {
         }
         waiting_tool_job_ids.sort_unstable();
         let waiting_consumers = consumer_labels.keys().cloned().collect();
-        Some(SharedAuthPrompt { transport_id: t.id.clone(), epoch: t.epoch.clone(), prompt_id: p.id.clone(), text: p.text.clone(), target: t.target.clone(), waiting_consumers, consumer_labels, waiting_tool_job_ids })
+        Some(SharedAuthPrompt { transport_id: t.id.clone(), epoch: t.epoch.clone(), prompt_id: p.id.clone(), text: p.text.clone(), target: t.target.clone(), can_remember_password: p.password_attempt.is_some(), waiting_consumers, consumer_labels, waiting_tool_job_ids })
     }).collect()
 }
-pub(super) fn auth_respond(id: &str, prompt_id: &str, response: String) -> Result<(), String> {
+pub(super) fn auth_respond(id: &str, prompt_id: &str, response: String, remember_password: bool) -> Result<(), String> {
+    let response = Zeroizing::new(response);
     if response.len() > 1023 || response.contains(['\0', '\r', '\n']) { return Err("SSH 认证响应无效".into()); }
     let transport = pool().lock().map_err(|_| "SSH pool 不可用")?.values().filter_map(Weak::upgrade).find(|t| t.id == id).ok_or("SSH 认证尝试已结束")?;
     let mut prompt = transport.prompt.lock().map_err(|_| "SSH 认证状态不可用")?;
-    let prompt = prompt.as_mut().filter(|p| p.id == prompt_id && p.response.is_none()).ok_or("SSH 认证提示已过期")?;
-    prompt.response = Some(response); transport.prompt_ready.notify_all(); Ok(())
+    let active = prompt.as_mut().filter(|p| p.id == prompt_id && p.response.is_none()).ok_or("SSH 认证提示已过期")?;
+    if let Some(attempt) = active.password_attempt {
+        let mut auth = transport.password_auth.lock().map_err(|_| "SSH 密码认证状态不可用")?;
+        if auth.attempt != attempt || auth.submission.is_some() { return Err("SSH 认证提示已过期".into()); }
+        let revision = if remember_password {
+            Some(auth.endpoint.as_ref().ok_or("SSH 密码认证缺少有效主机身份")?.revision()?)
+        } else {
+            None
+        };
+        transport.send(9, 0, attempt, 0, &response)?;
+        auth.submission = Some(match revision {
+            Some(previous_revision) => PasswordSubmission::Remember(PendingPassword { password: response, previous_revision }),
+            None => PasswordSubmission::Manual,
+        });
+        *prompt = None;
+        transport.prompt_ready.notify_all();
+    } else {
+        active.response = Some(response);
+        transport.prompt_ready.notify_all();
+    }
+    Ok(())
 }
 pub(super) fn auth_cancel(id: &str) {
     if let Ok(pool) = pool().lock() {

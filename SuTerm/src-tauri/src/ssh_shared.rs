@@ -9,9 +9,18 @@ pub struct SharedAuthPrompt {
     pub prompt_id: String,
     pub text: String,
     pub target: String,
+    pub can_remember_password: bool,
     pub waiting_consumers: Vec<String>,
     pub consumer_labels: std::collections::BTreeMap<String, String>,
     pub waiting_tool_job_ids: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct SavedSshPassword {
+    id: String,
+    host: String,
+    port: u16,
+    user: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -38,15 +47,43 @@ mod native;
 #[cfg(windows)]
 pub(crate) use native::*;
 
+#[cfg(windows)]
+static APP: std::sync::OnceLock<tauri::AppHandle> = std::sync::OnceLock::new();
+
+#[cfg(windows)]
+pub(crate) fn register_app(app: tauri::AppHandle) {
+    let _ = APP.set(app);
+}
+
+#[cfg(windows)]
+fn report_save_error(message: String) {
+    use tauri::Emitter;
+    if let Some(app) = APP.get() {
+        let _ = app.emit_to("main", "ssh-saved-password-error", serde_json::json!({ "message": message }));
+    }
+}
+
 #[tauri::command]
 pub fn ssh_shared_auth_state() -> Vec<SharedAuthPrompt> {
     #[cfg(windows)] { native::auth_state() }
     #[cfg(not(windows))] { Vec::new() }
 }
 #[tauri::command]
-pub fn ssh_shared_auth_respond(transport_id: String, prompt_id: String, response: String) -> Result<(), String> {
-    #[cfg(windows)] { native::auth_respond(&transport_id, &prompt_id, response) }
-    #[cfg(not(windows))] { let _ = (transport_id, prompt_id, response); Err("共享 OpenSSH 连接当前需要 Windows 桌面应用".into()) }
+pub fn ssh_shared_auth_respond(transport_id: String, prompt_id: String, response: String, remember_password: Option<bool>) -> Result<(), String> {
+    #[cfg(windows)] { native::auth_respond(&transport_id, &prompt_id, response, remember_password.unwrap_or(false)) }
+    #[cfg(not(windows))] { let _ = (transport_id, prompt_id, response, remember_password); Err("共享 OpenSSH 连接当前需要 Windows 桌面应用".into()) }
+}
+
+#[tauri::command]
+pub fn ssh_saved_passwords_list() -> Result<Vec<SavedSshPassword>, String> {
+    #[cfg(windows)] { native::list_saved_passwords() }
+    #[cfg(not(windows))] { Ok(Vec::new()) }
+}
+
+#[tauri::command]
+pub fn ssh_saved_password_forget(id: String) -> Result<(), String> {
+    #[cfg(windows)] { native::forget_saved_password(&id) }
+    #[cfg(not(windows))] { let _ = id; Err("SSH 密码管理当前需要 Windows 桌面应用".into()) }
 }
 #[tauri::command]
 pub fn ssh_shared_auth_cancel(transport_id: String) {

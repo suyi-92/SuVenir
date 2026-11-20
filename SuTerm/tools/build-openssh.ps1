@@ -217,6 +217,11 @@ $manifest = [ordered]@{
             lifetime = 'Active parent and local input handle verified before enqueue and each credited write; expired replies discarded without remote fallback'
             budget = [ordered]@{ queuedBytesPerConsumer = 4096; writeBytes = 1024 }
         }
+        passwordAuthentication = [ordered]@{
+            version = 1
+            records = 'Root-only op120 effective host, account, port and initial verified host key fingerprint, op121 per-attempt password prompt and op122 method result'
+            response = 'Private command op9 binds the password response to the request sequence; the inherited ASKPASS endpoint has no access'
+        }
         outputSources = [ordered]@{
             version = 1
             records = 'Private op119 reports independent stdout/stderr continuous absolute start/end offsets and remote/LocalCommand origin after actual raw writes'

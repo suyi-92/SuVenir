@@ -42,6 +42,7 @@ import { TerminalActionMenu } from "./TerminalActionMenu";
 import { CommandInput, stripClipboardFence, editablePasteLimit } from "./CommandInput";
 import { TerminalRecordingManager } from "./terminal-recording";
 import { SettingsCenter } from "./SettingsCenter";
+import { useSavedSshPasswordsView } from "./SavedSshPasswords";
 import { isTerminalEnhancementConnectionCurrent,
   resolveTerminalEnhancementTarget, useTerminalEnhancementsView, type TerminalEnhancementTarget } from "./TerminalEnhancements";
 import { TerminalEnhancementButton } from "./TerminalShellActions";
@@ -506,6 +507,7 @@ function Workbench() {
   }
   const editHostEncoding = useHostDefaultEncoding(editingHost, hostStillExists, hostDialog && !removingHost);
   const recordingPolicy = useRecordingPolicyView(recordingManager, terminalSettingsOpen);
+  const savedSshPasswordsView = useSavedSshPasswordsView(terminalSettingsOpen);
   function historySetting(host: Host | null) {
     return (<div data-setting-item="history" tabIndex={-1}>
               <Checkbox label="为此主机持久保存命令历史" disabled={!host || historyPreferences.status !== "ready"} checked={!!host && historyPreferences.persistentConnections.includes(host.id)} onCheckedChange={async value => {
@@ -3032,6 +3034,7 @@ function Workbench() {
           <div className="setting-actions"><ActionButton action="save" loading={sshSaving} label="保存设置" type="submit" /></div>
           </fieldset>
         </form>
+          {savedSshPasswordsView}
           <div className="setting-actions settings-ssh-actions">
             <span data-setting-item="connection-backup" tabIndex={-1}>
               <Button variant="secondary" aria-haspopup="dialog" onClick={openBackupFromSettings} disabled={settingsBusy}>连接备份与迁移</Button>

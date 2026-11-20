@@ -512,6 +512,19 @@ test("authentication snapshot carries only prompt and submit capabilities, and r
   assert.equal(ids(pending.tree).length, 1);
   assert.equal((pending.tree as { props: Record<string, unknown> }).props.onRespond, null);
   assert.equal((pending.tree as { props: Record<string, unknown> }).props.onCancel.$native, "handler");
+  const remembered: string[] = [];
+  const password = { scope: "shared", promptId: "password", promptText: "Password:",
+    onRespond: () => {}, onCancel: () => {}, onRememberAndRespond: (response: string) => remembered.push(response) };
+  const eligible = encoder.encodeView({ tree: h(NativeAuthentication, password) });
+  const rememberHandler = eligible.tree.props.onRememberAndRespond;
+  assert.equal(ids(eligible.tree).length, 3);
+  assert.throws(() => encoder.handlers.get(rememberHandler.id)("invalid\nresponse"), /窗口事件参数/);
+  assert.throws(() => encoder.handlers.get(rememberHandler.id)("synthetic", true), /窗口事件参数/);
+  encoder.handlers.get(rememberHandler.id)("synthetic");
+  assert.deepEqual(remembered, ["synthetic"]);
+  encoder.encodeView({ tree: h(NativeAuthentication, { ...password, submitting: true }) });
+  assert.equal(encoder.handlers.has(rememberHandler.id), false);
+  assert.throws(() => encoder.encodeView({ tree: h(NativeAuthentication, { ...password, scope: undefined }) }), /共享认证上下文/);
 });
 
 test("maintenance cancellation is a zero-argument capability retired with its job", () => {
@@ -1622,8 +1635,8 @@ test("real React windows start at their named surface and preserve deliberate fo
       const session={ownerEpoch:1,clientEpoch:1,windowId:'app-'+kind};
       let sequence=0, revision=0, value='', focusouts=0,lease=mode+'-source-1',leaseNumber=1,connected=false,operations=0,holdReady=false,busy=false;
       const readyResolvers=[],wireSnapshots=[],closeSnapshots=[],focusEvents=[];
-      let authPromptId=1, authPromptText='Synthetic password prompt';
-      const authResponses=[];
+      let authPromptId=1, authPromptText='Synthetic password prompt', authCanRemember=false;
+      const authResponses=[], authSaves=[];
       document.addEventListener('focusin',ev=>focusEvents.push(ev.target.matches('.native-window-surface')?'panel':ev.target.tagName),true);
       let rejectClose=false;
       document.addEventListener('focusout',event=>{if(event.target instanceof HTMLInputElement)focusouts++;});
@@ -1637,7 +1650,9 @@ test("real React windows start at their named surface and preserve deliberate fo
           <div className="close-scroll-inner" style={{height:100,overflow:'auto'}}><div style={{height:900}}>Inner scroll content</div></div>
           <div style={{height:1000}}>Outer scroll content</div>
         </div>;
-        const tree=auth?<NativeAuthentication scope={mode==='shared-auth'?'shared':undefined} promptId={String(authPromptId)} promptText={authPromptText} onRespond={response=>authResponses.push(response)} onCancel={()=>{}}/>:mode==='details'?<Button onClick={()=>{operations++;connected=!connected;newLease();}}>{connected?'断开连接':'重新连接'}</Button>:kind==='sftp'||kind==='forward'?retainedScrollTree:field;
+        const tree=auth?<NativeAuthentication scope={mode==='shared-auth'?'shared':undefined} promptId={String(authPromptId)} promptText={authPromptText}
+          onRespond={response=>authResponses.push(response)} onRememberAndRespond={authCanRemember?response=>authSaves.push(response):undefined} onCancel={()=>{}}/>
+          :mode==='details'?<Button onClick={()=>{operations++;connected=!connected;newLease();}}>{connected?'断开连接':'重新连接'}</Button>:kind==='sftp'||kind==='forward'?retainedScrollTree:field;
         const encoded=encoder.encodeView({tree});
         const frame={type:'view',revision:++revision,view:{kind,lease,opening:mode==='details'?'details-open':lease,title:'隔离焦点检查',tree:encoded.tree,description:null,footer:null,modal:true,blocked:false,busy}};
         wireSnapshots.push(JSON.stringify(frame));
@@ -1666,7 +1681,7 @@ test("real React windows start at their named surface and preserve deliberate fo
       });
       function Host(){const state=useSyncExternalStore(bridge.subscribe,bridge.getSnapshot);useEffect(()=>{bridge.connect().then(publish);return()=>bridge.dispose();},[]);return state.view?<NativeWindowSurface view={state.view} revision={state.revision} send={bridge.event} onClose={lease=>{void bridge.close(lease).catch(()=>{});}} onDisplayed={bridge.ackDisplayed} disabled={!state.ready}/>:null;}
       window.__nativeFocus={bridge,focusEvents,echo:publish,newLease,setBusy(value){busy=value;publish();},closeIntent(){listeners.get('native-window-close-intent')?.({payload:{lease}});},rejectNextClose(){rejectClose=true;},get closeSnapshots(){return closeSnapshots;},clear(targetLease=lease){listeners.get('native-window-auth-clear')?.({payload:{lease:targetLease}});},revoke(){listeners.get('native-window-revoked')?.({payload:null});},fault(){emit({type:'fault',message:'Synthetic transport failure'});},holdNextAck(){holdReady=true;},releaseAcks(){holdReady=false;for(const resolve of readyResolvers.splice(0))resolve();},get lease(){return lease;},get wireSnapshots(){return wireSnapshots;},get pendingAcks(){return readyResolvers.length;},get value(){return value;},get focusouts(){return focusouts;},get operations(){return operations;}};
-      Object.assign(window.__nativeFocus,{authResponses,setAuthPrompt(text){authPromptText=text;authPromptId++;publish();}});
+      Object.assign(window.__nativeFocus,{authResponses,authSaves,setAuthPrompt(text,remember){authPromptText=text;authCanRemember=remember;authPromptId++;publish();}});
       createRoot(document.getElementById('root')).render(<Host/>);
     ` },
     bundle: true, platform: "browser", format: "esm", write: false,
@@ -1764,8 +1779,8 @@ test("real React windows start at their named surface and preserve deliberate fo
     const question = "Are you sure you want to continue connecting (yes/no/[fingerprint])? ";
     const newHostPrompt = [authenticity, `ED25519 key fingerprint is ${shaFingerprint}.`,
       "This key is not known by any other names.", question].join("\n");
-    const setAuthPrompt = async (text: string) => {
-      await page.evaluate(text => (window as any).__nativeFocus.setAuthPrompt(text), text);
+    const setAuthPrompt = async (text: string, remember = false) => {
+      await page.evaluate(({ text, remember }) => (window as any).__nativeFocus.setAuthPrompt(text, remember), { text, remember });
       await page.waitForFunction(text => document.querySelector(".tool-authentication-prompt")?.textContent === text, text);
       await waitReady();
     };
@@ -1778,6 +1793,7 @@ test("real React windows start at their named surface and preserve deliberate fo
     await page.goto("http://localhost/__native_focus__/?mode=shared-auth"); await waitReady();
     await setAuthPrompt(newHostPrompt);
     const submitAuth = page.getByRole("button", { name: "提交响应", exact: true });
+    const remember = page.getByRole("checkbox", { name: "记住密码", exact: true });
     const readResponses = () => page.evaluate(() => (window as any).__nativeFocus.authResponses);
     assert.equal(await auth.getAttribute("type"), "text");
     assert.equal(await auth.inputValue(), "yes");
@@ -1823,8 +1839,26 @@ test("real React windows start at their named surface and preserve deliberate fo
       assert.equal(await auth.getAttribute("type"), "password", text);
       assert.equal(await auth.inputValue(), "", text);
       assert.equal(await page.getByRole("button", { name: "显示输入", exact: true }).count(), 1, text);
+      assert.equal(await remember.count(), 0, text);
     }
     assert.deepEqual(await readResponses(), ["no", md5Fingerprint, "yes"]);
+    await setAuthPrompt("fixture@example's password:", true);
+    assert.equal(await auth.getAttribute("type"), "password");
+    assert.equal(await remember.getAttribute("aria-checked"), "false");
+    await remember.check();
+    await page.evaluate(() => (window as any).__nativeFocus.clear());
+    await page.waitForFunction(() => document.querySelector('[role="checkbox"]')?.getAttribute("aria-checked") === "false");
+    await auth.fill("only-once-fixture");
+    await auth.press("Enter");
+    assert.deepEqual(await readResponses(), ["no", md5Fingerprint, "yes", "only-once-fixture"]);
+    await setAuthPrompt("fixture@example's password: retry", true);
+    await remember.check();
+    await auth.fill(syntheticSecret);
+    await auth.press("Enter");
+    assert.deepEqual(await page.evaluate(() => (window as any).__nativeFocus.authSaves), [syntheticSecret]);
+    assert.equal(await auth.inputValue(), "");
+    assert.equal(await remember.getAttribute("aria-checked"), "false");
+    assert.equal(await page.evaluate(secret => (window as any).__nativeFocus.wireSnapshots.every((wire: string) => !wire.includes(secret)), syntheticSecret), true);
     await page.goto("http://localhost/__native_focus__/?mode=mkdir"); await waitReady();
     const mkdirField = page.getByRole("textbox", { name: "新的远端名称", exact: true });
     assert.equal(await panel.evaluate(element => document.activeElement === element), true);

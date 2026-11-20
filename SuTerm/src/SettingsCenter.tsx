@@ -10,6 +10,7 @@ const catalog = [
   ["终端外观", "行距", "行高 排版", "height"],
   ["终端外观", "回滚行数", "输出 历史 缓冲", "scrollback"],
   ["SSH 与主机", "通用私钥路径", "通用密钥 认证 OpenSSH", "keypath"],
+  ["SSH 与主机", "已保存的 SSH 密码", "记住密码 凭据 认证", "ssh-passwords"],
   ["SSH 与主机", "连接备份与迁移", "导入 导出 恢复 CSV PuTTY WebDAV 同步", "connection-backup"],
   ["终端增强", "终端增强", "Shell 集成 执行历史 命令历史 SFTP 目录跟随 鼠标 粘贴", "terminal-enhancement"],
   ["终端录制", "单条录制限额", "容量 MiB", "file-cap"],

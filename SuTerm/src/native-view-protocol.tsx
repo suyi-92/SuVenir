@@ -86,6 +86,7 @@ export interface NativeAuthenticationProps {
   promptId: string;
   promptText: string;
   onRespond(response: string): unknown;
+  onRememberAndRespond?(response: string): unknown;
   onCancel(): unknown;
   submitting?: boolean;
   error?: string;
@@ -116,7 +117,7 @@ const components = new Map<unknown, string>([
   [Fragment, "Fragment"], [NativeAuthentication, "NativeAuthentication"],
 ]);
 const htmlTags = new Set(("a abbr address article aside b blockquote br button caption circle code col colgroup datalist dd defs details div dl dt em fieldset figcaption figure footer form g h1 h2 h3 h4 h5 h6 header hr i img input label legend li line main mark nav ol optgroup option p path polygon polyline pre progress rect section select small span strong sub summary sup svg table tbody td text textarea th thead time tr u ul").split(" "));
-const eventNames = new Set(["onClick", "onSubmit", "onChange", "onValueChange", "onCheckedChange", "onKeyDown", "onKeyUp", "onBlur", "onFocus", "onToggle", "onSelect", "onOpenChange", "onPointerDown", "onPointerUp", "onRespond", "onCancel"]);
+const eventNames = new Set(["onClick", "onSubmit", "onChange", "onValueChange", "onCheckedChange", "onKeyDown", "onKeyUp", "onBlur", "onFocus", "onToggle", "onSelect", "onOpenChange", "onPointerDown", "onPointerUp", "onRespond", "onRememberAndRespond", "onCancel"]);
 const directoryEvents = new Set(["onToggleEntry", "onEnterEntry"]);
 const directoryProps = new Set(["entries", "selectedNames", "disabled", "onToggleEntry", "onEnterEntry"]);
 const directoryEntryFields = new Set(["name", "kind", "size", "modified", "permissions"]);
@@ -172,7 +173,7 @@ function validateHandlerArgs(event: string, values: unknown[], component?: strin
     return;
   }
   if (event === "onOpenChange") { if (typeof single() !== "boolean") invalid(); return; }
-  if (event === "onRespond") {
+  if (event === "onRespond" || event === "onRememberAndRespond") {
     const value = single();
     if (typeof value !== "string" || new TextEncoder().encode(value).length > 1023 || /[\0\r\n]/u.test(value)) invalid();
     return;
@@ -368,9 +369,10 @@ export class NativeViewEncoder {
           type === "SelectField" && key === "scrollButtons" || type === "Combobox" && (key === "allowCustomValue" || key === "clearable")
         );
         if (!allowedDisplayProp(key) && !selectionBehavior) throw new Error(`原生窗口含未登记属性：${key}`);
+        if (key === "onRememberAndRespond" && (type !== "NativeAuthentication" || p.scope !== "shared" || typeof item !== "function")) throw new Error("记住密码操作缺少共享认证上下文。");
         if (key === "start" && (type !== "ol" || !Number.isSafeInteger(item))) throw new Error("原生有序列表起始序号无效。");
         const disabledSubmit = key === "onSubmit" && type === "form" && typeof p.id === "string" && this.disabledForms.has(p.id);
-        const responding = type === "NativeAuthentication" && key === "onRespond" && p.submitting === true;
+        const responding = type === "NativeAuthentication" && (key === "onRespond" || key === "onRememberAndRespond") && p.submitting === true;
         props[key] = this.encode(item, `${path}/${identity}/${key}`, key, depth + 1, disabled || disabledSubmit || responding, type, typeof p.type === "string" ? p.type : undefined);
       }
       return { $native: "element", type, key: value.key == null ? null : String(value.key), props };
