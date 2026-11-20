@@ -69,7 +69,7 @@ import {
 } from "./tmux-control-runtime";
 import { TmuxControlPrelude } from "./tmux-control";
 import { BashReadlineCursor } from "./bash-readline";
-import { ReadlinePasteEcho, singleLineBracketedPaste } from "./readline-paste-echo";
+import { ReadlinePasteEcho, bracketedPasteText } from "./readline-paste-echo";
 import { canRearmShellPrompt, shellEchoFingerprint, visibleShellPrompt,
   type ForegroundShell, type ForegroundShellEvidence } from "./foreground-shell";
 
@@ -2124,7 +2124,7 @@ export class SessionRuntime {
     const column = buffer.cursorX;
     const row = buffer.baseY + buffer.cursorY;
     const line = buffer.getLine(row);
-    const paste = singleLineBracketedPaste(frame, cols - column);
+    const paste = bracketedPasteText(frame, cols - column);
     const beforeCursor = line?.translateToString(false, 0, column) ?? "";
     const prompt = visibleShellPrompt(beforeCursor, false);
     if (!paste || buffer.type !== "normal" || !this.terminal.modes.bracketedPasteMode

@@ -4,18 +4,27 @@ const inverse = "\x1b[7m";
 const normal = "\x1b[27m";
 const eraseToEnd = "\x1b[K";
 const ascii = /^[\x20-\x7e]+$/u;
+const lineEnding = /[\r\n]/u;
 const pasteLimit = 512;
 
-export function singleLineBracketedPaste(frame: string, availableCells: number): string | undefined {
+export function bracketedPasteText(frame: string, availableCells: number): string | undefined {
   if (availableCells <= 0 || !frame.startsWith(pasteStart) || !frame.endsWith(pasteEnd)) return;
   const text = frame.slice(pasteStart.length, -pasteEnd.length);
-  if (!text || text.length > pasteLimit || /[\u0000-\u001f\u007f-\u009f\p{Surrogate}]/u.test(text)) return;
+  if (!text || text.length > pasteLimit || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\p{Surrogate}]/u.test(text)) return;
+  if (/^[\r\n]+$/u.test(text) || (text.includes("\t") && !lineEnding.test(text))) return;
   return text;
 }
 
 interface Echo {
   marked: string;
   plain: string;
+}
+
+interface ExpectedPaste {
+  text: string;
+  singleLineAscii: boolean;
+  echoes: Echo[];
+  replayAdvance?: number;
 }
 
 // Readline uses the shell locale's wcwidth. An exact echo match is still
@@ -32,7 +41,7 @@ interface Glyph {
   cells: number;
 }
 
-function wrappedEcho(glyphs: Glyph[], availableCells: number, columns: number, replay: boolean): Echo {
+function wrappedEcho(glyphs: Glyph[], availableCells: number, columns: number, replay: boolean, hardBreak = false): Echo {
   let marked = "";
   let plain = "";
   const write = (text: string, highlight = false) => {
@@ -45,6 +54,7 @@ function wrappedEcho(glyphs: Glyph[], availableCells: number, columns: number, r
   };
   let offset = 0;
   let available = availableCells;
+  let consumedWrapGlyph = false;
   do {
     let part = "";
     while (available > 0 && offset < glyphs.length && glyphs[offset].cells <= available) {
@@ -54,14 +64,18 @@ function wrappedEcho(glyphs: Glyph[], availableCells: number, columns: number, r
     }
     const next = glyphs[offset];
     const pad = available > 0 && next !== undefined;
-    if (part || pad) write(part + (pad ? " " : ""), true);
+    // Multibyte Readline can print a NUL at the end of a wrapped hard line
+    // after writing its first glyph separately. Keep it in both streams.
+    const wrapEnd = hardBreak && consumedWrapGlyph && available > 0 && !next;
+    if (part || pad || wrapEnd) write(part + (pad ? " " : wrapEnd ? "\0" : ""), true);
     if (pad) write(eraseToEnd);
     else if (available > 0) break;
 
     available = columns;
+    consumedWrapGlyph = false;
     if (!next?.cells) {
       // A blank enters the next row when there is no printable glyph to wrap it.
-      write(" \r");
+      write(!next && hardBreak ? " " : " \r");
       continue;
     }
     write(next.text, true);
@@ -71,23 +85,69 @@ function wrappedEcho(glyphs: Glyph[], availableCells: number, columns: number, r
     } else {
       offset++;
       available -= next.cells;
+      consumedWrapGlyph = true;
     }
-  } while (offset < glyphs.length || available === 0);
+  } while (offset < glyphs.length || available === 0 || (hardBreak && consumedWrapGlyph));
   return { marked, plain };
 }
 
-function expectedPaste(text: string, availableCells: number, columns: number) {
-  const isAscii = ascii.test(text);
-  const glyphs = Array.from(text, character => ({ text: character, cells: isAscii ? 1 : readlineCells(character) }));
+function multilinePaste(text: string, availableCells: number, columns: number): ExpectedPaste {
+  const lines = text.split(lineEnding).map((line, index) => {
+    const available = index === 0 ? availableCells : columns;
+    let column = columns - available;
+    const glyphs: Glyph[] = [];
+    for (const character of line) {
+      if (character === "\t") {
+        // Readline expands a tab at the physical column before soft wrapping.
+        const spaces = 8 - column % 8;
+        for (let count = 0; count < spaces; count++) glyphs.push({ text: " ", cells: 1 });
+        column = (column + spaces) % columns;
+      } else {
+        const cells = readlineCells(character);
+        if (column + cells > columns) column = 0;
+        glyphs.push({ text: character, cells });
+        column = (column + cells) % columns;
+      }
+    }
+    return { glyphs, available };
+  });
+  const echo = (replay: boolean): Echo => {
+    let marked = "", plain = "";
+    for (const [index, { glyphs, available }] of lines.entries()) {
+      // Consecutive hard breaks share the carriage return across the blank row.
+      const separator = index === 0 ? "" : marked.endsWith("\r") ? "\n\r" : "\r\n\r";
+      const part = wrappedEcho(glyphs, available, columns, replay, index < lines.length - 1);
+      marked += separator + part.marked;
+      plain += separator + part.plain;
+    }
+    return { marked, plain };
+  };
+  const echoes = [echo(false)];
+  let replayAdvance: number | undefined;
+  if (/^[\x20-\x7e\t\r\n]+$/u.test(text) && lines.some(({ glyphs, available }) => glyphs.length > available)) {
+    echoes.unshift(echo(true));
+    // Only the ASCII replay can extend an already complete UTF-8 match.
+    // An exact-width hard line emits a soft wrap before the explicit break.
+    replayAdvance = lines.reduce((cells, { glyphs, available }, index) => cells + (
+      index === lines.length - 1 ? glyphs.length : available + Math.floor((columns - available + glyphs.length) / columns) * columns
+    ), 0);
+  }
+  return { text, singleLineAscii: false, echoes, replayAdvance };
+}
+
+function expectedPaste(text: string, availableCells: number, columns: number): ExpectedPaste {
+  if (lineEnding.test(text)) return multilinePaste(text, availableCells, columns);
+  const singleLineAscii = ascii.test(text);
+  const glyphs = Array.from(text, character => ({ text: character, cells: singleLineAscii ? 1 : readlineCells(character) }));
   const echoes = [wrappedEcho(glyphs, availableCells, columns, false)];
-  if (isAscii && text.length > availableCells) echoes.unshift(wrappedEcho(glyphs, availableCells, columns, true));
-  return { text, isAscii, echoes };
+  if (singleLineAscii && text.length > availableCells) echoes.unshift(wrappedEcho(glyphs, availableCells, columns, true));
+  return { text, singleLineAscii, echoes };
 }
 
 /** Match only the next exact Readline paste echo while the original prompt is still visible. */
 export class ReadlinePasteEcho {
   private pending?: {
-    pastes: ReturnType<typeof expectedPaste>[];
+    pastes: ExpectedPaste[];
     availableCells: number;
     columns: number;
     commandTail: string;
@@ -116,7 +176,7 @@ export class ReadlinePasteEcho {
   append(text: string): boolean {
     const pending = this.pending;
     if (!pending || !pending.current() || pending.pastes.length >= 32
-      || !pending.pastes.every(paste => paste.isAscii) || !ascii.test(text)) return false;
+      || !pending.pastes.every(paste => paste.singleLineAscii) || !ascii.test(text)) return false;
     const used = pending.pastes.reduce((sum, paste) => sum + paste.text.length, 0);
     // An already wrapped paste can move its prior repaint off the prompt row.
     if (used >= pending.availableCells || used + text.length > pasteLimit) return false;
@@ -154,7 +214,7 @@ export class ReadlinePasteEcho {
         // Readline's insert-mode optimization may shift the old region right
         // by precisely the new ASCII paste width before repainting that region.
         const repaints = [repaint];
-        if (repaint && paste.isAscii)
+        if (repaint && paste.singleLineAscii)
           repaints.push("\b".repeat(backspaces) + `\x1b[${paste.text.length}@` + commandTail.slice(-backspaces));
         const echoes = repaints.flatMap(prefix => paste.echoes.map(echo => ({ marked: prefix + echo.marked, plain: prefix + echo.plain })));
         const matched = echoes.find(echo => output.startsWith(echo.marked));
@@ -174,7 +234,7 @@ export class ReadlinePasteEcho {
         if (partial && partial.marked.startsWith(matched.marked)) {
           // When the last row contains one cell, the C-locale replay can arrive
           // after the complete UTF-8-locale echo. Display the proven part now.
-          const advance = used;
+          const advance = paste.replayAdvance ?? used;
           this.pending = undefined;
           this.followup = { marked: partial.marked.slice(matched.marked.length), plain: partial.plain.slice(matched.plain.length),
             buffered: output, current: () => pending.current(advance), timer: pending.timer };

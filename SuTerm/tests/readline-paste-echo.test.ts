@@ -1,18 +1,29 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ReadlinePasteEcho, singleLineBracketedPaste } from "../src/readline-paste-echo.ts";
+import { ReadlinePasteEcho, bracketedPasteText } from "../src/readline-paste-echo.ts";
 
-test("single-line bracketed paste accepts soft wraps and excludes control characters", () => {
-  const wrap = (text: string) => `\x1b[200~${text}\x1b[201~`;
-  assert.equal(singleLineBracketedPaste(wrap("中文 paste"), 15), "中文 paste");
-  for (const input of ["abc", wrap(""), wrap("x\ry"), wrap("x\ty"), wrap("x\x1by"), wrap("\ud800"), wrap("x").concat("\r")]) {
-    assert.equal(singleLineBracketedPaste(input, 15), undefined);
+const wrap = (text: string) => `\x1b[200~${text}\x1b[201~`;
+
+test("bracketed paste text accepts soft wraps and excludes unsafe frame content", () => {
+  assert.equal(bracketedPasteText(wrap("中文 paste"), 15), "中文 paste");
+  for (const input of ["abc", wrap(""), wrap("x\ty"), wrap("x\x1by"), wrap("\ud800"), wrap("x").concat("\r")]) {
+    assert.equal(bracketedPasteText(input, 15), undefined);
   }
-  assert.equal(singleLineBracketedPaste(wrap("边界"), 4), "边界");
-  assert.equal(singleLineBracketedPaste(wrap("折行，𠮷"), 1), "折行，𠮷");
-  assert.equal(singleLineBracketedPaste(wrap("abc"), 2), "abc");
-  assert.equal(singleLineBracketedPaste(wrap("abc"), 0), undefined);
-  assert.equal(singleLineBracketedPaste(wrap("a".repeat(513)), 100), undefined);
+  assert.equal(bracketedPasteText(wrap("边界"), 4), "边界");
+  assert.equal(bracketedPasteText(wrap("折行，𠮷"), 1), "折行，𠮷");
+  assert.equal(bracketedPasteText(wrap("abc"), 2), "abc");
+  assert.equal(bracketedPasteText(wrap("abc"), 0), undefined);
+  assert.equal(bracketedPasteText(wrap("a".repeat(513)), 100), undefined);
+});
+
+test("the bracketed frame must contain the entire multiline paste without a submit key", () => {
+  for (const pasted of ["first\rsecond", "first\nsecond", "\rfirst\r\tsecond\r", "first\r\nsecond"]) {
+    assert.equal(bracketedPasteText(wrap(pasted), 15), pasted);
+    assert.equal(bracketedPasteText(wrap(pasted) + "\r", 15), undefined);
+  }
+  for (const pasted of ["\r\n", "x\ny\x00", "x\n\x1b[7my", "x\n" + "x".repeat(511)]) {
+    assert.equal(bracketedPasteText(wrap(pasted), 15), undefined);
+  }
 });
 
 test("an exact split paste echo loses only its opening reverse attribute", () => {
@@ -232,5 +243,64 @@ test("a same-row paste burst can cross the margin on its last echo", () => {
     assert.equal(matcher.append(" fallback"), false);
     assert.equal(matcher.display(raw.slice(0, offset)), "");
     assert.equal(matcher.display(raw.slice(offset)), raw.replaceAll(inverse, ""));
+  }
+});
+
+test("multiline Readline echo strips only inverse across hard breaks, soft wraps and tabs", () => {
+  // Bash 5.2.21 in an xterm-256color PTY, 40 columns and a 21-cell prompt.
+  const hardBreak = "\r\n\r";
+  const edge = "a".repeat(19);
+  const wideEdge = "a".repeat(18);
+  const unrelated = highlighted("program output");
+  for (const [pasted, raw] of [
+    ["foo\rbar", highlighted("foo") + hardBreak + highlighted("bar")],
+    ["\nfoo\r\nbar\n", hardBreak + highlighted("foo") + "\r\n\r\n\r" + highlighted("bar") + hardBreak],
+    ["中文\n试样", highlighted("中文") + hardBreak + highlighted("试样")],
+    [edge + "\nz", highlighted(edge) + " " + hardBreak + highlighted("z")],
+    [edge + "b\nz", highlighted(edge) + highlighted("b") + highlighted("\0") + hardBreak + highlighted("z")],
+    [edge + "b\nz", highlighted(edge) + highlighted("b") + "\r" + highlighted("b") + hardBreak + highlighted("z")],
+    [wideEdge + "中\n字", highlighted(wideEdge + " ") + "\x1b[K" + highlighted("中") + highlighted("\0") + hardBreak + highlighted("字")],
+    [edge + "\u0301z\nq", highlighted(edge) + " \r" + highlighted("\u0301z") + hardBreak + highlighted("q")],
+    ["\ta\n\tb", highlighted("   a") + hardBreak + highlighted("        b")],
+    [edge + "\t\nz", highlighted(edge) + highlighted(" ") + highlighted("       \0") + hardBreak + highlighted("z")],
+  ]) {
+    const bytes = new TextEncoder().encode(raw);
+    for (let offset = 1; offset < bytes.length; offset++) {
+      const decoder = new TextDecoder();
+      const matcher = new ReadlinePasteEcho(() => assert.fail("Unexpected unfiltered output"));
+      matcher.expect(pasted, () => true, "", 19, 40);
+      assert.equal(matcher.display(decoder.decode(bytes.subarray(0, offset), { stream: true })), "");
+      assert.equal(matcher.display(decoder.decode(bytes.subarray(offset)) + unrelated), raw.replaceAll(inverse, "") + unrelated);
+    }
+  }
+});
+
+test("a multiline echo preserves a prior repaint and rejects a wrong line or cursor", () => {
+  const repaint = "\b".repeat(5) + "prior";
+  const raw = repaint + highlighted("foo") + "\r\n\r" + highlighted("bar");
+  const matcher = new ReadlinePasteEcho(() => assert.fail("Unexpected unfiltered output"));
+  matcher.expect("foo\rbar", () => true, "prior", 14, 40);
+  assert.equal(matcher.append(" "), false);
+  assert.equal(matcher.display(raw), raw.replaceAll(inverse, ""));
+  for (const [output, current] of [
+    [raw.replace("bar", "bad"), true],
+    [raw.replace("\r\n\r", "\r\r"), true],
+    [raw, false],
+  ] as const) {
+    matcher.expect("foo\rbar", () => current, "prior", 14, 40);
+    assert.equal(matcher.display(output), output);
+  }
+});
+
+test("an optional replay after a multiline echo checks the cursor after hard and soft wraps", () => {
+  const edge = "a".repeat(19);
+  const fullRow = "b".repeat(40);
+  const raw = highlighted(edge) + " \r\n\r" + highlighted(fullRow) + highlighted("z");
+  const replay = "\r" + highlighted("z");
+  for (const [cursorAdvance, expected] of [[100, replay.replaceAll(inverse, "")], [19, replay]] as const) {
+    const matcher = new ReadlinePasteEcho(() => assert.fail("Unexpected unfiltered output"));
+    matcher.expect(edge + "\r" + fullRow + "z", advance => advance === undefined || advance === cursorAdvance, "", 19, 40);
+    assert.equal(matcher.display(raw), raw.replaceAll(inverse, ""));
+    assert.equal(matcher.display(replay), expected);
   }
 });

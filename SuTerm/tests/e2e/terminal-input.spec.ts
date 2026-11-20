@@ -136,13 +136,8 @@ async function writes(page: Page, sessionId: string) {
     .join("");
 }
 
-test("normal Bash paste suppresses only its matching reverse-video echo without enhancement", async ({ page }) => {
-  const pane = await openTerminal(page);
-  const backend = await activeBackendId(page);
-  await emitSsh(page, backend, { type: "transport", transportId: "paste-echo-test", epoch: "1", pid: 1,
-    channelId: 1, backend: "raw", securityContext: "isolated" });
-  await outputSsh(page, backend, "\r\n\x1b[7mprior output\x1b[27m\r\n\x1b[?2004hroot@suyelle:~# ");
-  const inverse = () => pane.evaluate(element => {
+function inverseTerminalText(pane: Locator) {
+  return pane.evaluate(element => {
     const buffer = (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!].buffer.active;
     const cells: string[] = [];
     for (let row = 0; row < buffer.length; row++) {
@@ -154,6 +149,15 @@ test("normal Bash paste suppresses only its matching reverse-video echo without 
     }
     return cells.join("");
   });
+}
+
+test("normal Bash paste suppresses only its matching reverse-video echo without enhancement", async ({ page }) => {
+  const pane = await openTerminal(page);
+  const backend = await activeBackendId(page);
+  await emitSsh(page, backend, { type: "transport", transportId: "paste-echo-test", epoch: "1", pid: 1,
+    channelId: 1, backend: "raw", securityContext: "isolated" });
+  await outputSsh(page, backend, "\r\n\x1b[7mprior output\x1b[27m\r\n\x1b[?2004hroot@suyelle:~# ");
+  const inverse = () => inverseTerminalText(pane);
   await expect.poll(inverse).toBe("prior output");
   await expect.poll(async () => (await sshCalls(page, "ssh_ack")).length).toBeGreaterThan(0);
   const typed = "uptime";
@@ -174,6 +178,34 @@ test("normal Bash paste suppresses only its matching reverse-video echo without 
   await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("root@suyelle:~# uptimeuptime");
   await expect.poll(inverse).toBe("prior outputnext output");
   expect((await sshCalls(page, "ssh_write")).map(call => call.args.data)).toEqual([frame, frame]);
+});
+
+test("multiline quick fill removes only the exact Bash inverse echo without executing", async ({ page }) => {
+  const lines = ["printf first", "printf second"];
+  await page.addInitScript(template => localStorage.setItem("suterm.commands.v1", JSON.stringify({ version: 1, commands: [{
+    id: "multiline-echo", name: "多行回显测试", group: "", description: "", pinned: true, hostIds: [], hostGroups: [], parameters: [], template,
+  }] })), lines.join("\n"));
+  const pane = await openTerminal(page);
+  const backend = await activeBackendId(page);
+  await emitSsh(page, backend, { type: "transport", transportId: "multiline-echo-test", epoch: "1", pid: 1,
+    channelId: 1, backend: "raw", securityContext: "isolated" });
+  const prompt = "fixture@node:~$ ";
+  await outputSsh(page, backend, `\r\n\x1b[7mprior output\x1b[27m\r\n\x1b[?2004h${prompt}`);
+  await expect.poll(() => inverseTerminalText(pane)).toBe("prior output");
+  await expect.poll(async () => (await sshCalls(page, "ssh_ack")).length).toBeGreaterThan(0);
+
+  await page.getByRole("button", { name: "常用指令", exact: true }).click();
+  await page.getByRole("menuitem", { name: "多行回显测试", exact: true }).click();
+  const frame = Array.from(new TextEncoder().encode(`\x1b[200~${lines.join("\r")}\x1b[201~`));
+  await expect.poll(async () => (await sshCalls(page, "ssh_write")).map(call => call.args.data)).toEqual([frame]);
+  // Readline 8.2 emits CR LF CR for a pasted hard break, with an inverse segment on each line.
+  await outputSsh(page, backend, `\x1b[7m${lines[0]}\x1b[27m\r\n`);
+  await outputSsh(page, backend, `\r\x1b[7m${lines[1]}\x1b[27m\r\n\x1b[7mnext output\x1b[27m`);
+  await expect.poll(async () => (await terminalBuffer(pane)).text).toContain(`${prompt}${lines[0]}\n${lines[1]}\nnext output`);
+  await expect.poll(() => inverseTerminalText(pane)).toBe("prior outputnext output");
+  expect(await pane.evaluate(element =>
+    (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!].hasSelection())).toBe(false);
+  expect((await sshCalls(page, "ssh_write")).map(call => call.args.data)).toEqual([frame]);
 });
 
 for (const transport of ["raw", "legacy"] as const) {
