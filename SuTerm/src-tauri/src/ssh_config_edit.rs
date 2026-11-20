@@ -614,7 +614,11 @@ fn sort_host_section(text: &str, config: &ConfigDiscovery, host: &ConfigHost) ->
 }
 
 #[cfg(windows)]
-fn replace(file: tempfile::NamedTempFile, path: &Path, exists: bool) -> std::io::Result<()> {
+pub(in crate::ssh) fn replace_existing(
+    file: tempfile::NamedTempFile,
+    path: &Path,
+    backup: Option<&Path>,
+) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "Kernel32")]
     extern "system" {
@@ -627,12 +631,6 @@ fn replace(file: tempfile::NamedTempFile, path: &Path, exists: bool) -> std::io:
             reserved: *mut std::ffi::c_void,
         ) -> i32;
     }
-    if !exists {
-        return file
-            .persist_noclobber(path)
-            .map(|_| ())
-            .map_err(|e| e.error);
-    }
     let wide = |path: &Path| {
         path.as_os_str()
             .encode_wide()
@@ -640,12 +638,13 @@ fn replace(file: tempfile::NamedTempFile, path: &Path, exists: bool) -> std::io:
             .collect::<Vec<_>>()
     };
     let name = file.into_temp_path();
+    let backup = backup.map(wide);
     // ReplaceFileW preserves the original file's DACL and attributes.
     let result = unsafe {
         ReplaceFileW(
             wide(path).as_ptr(),
             wide(&name).as_ptr(),
-            std::ptr::null(),
+            backup.as_ref().map_or(std::ptr::null(), |path| path.as_ptr()),
             0,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
@@ -658,8 +657,21 @@ fn replace(file: tempfile::NamedTempFile, path: &Path, exists: bool) -> std::io:
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(windows)]
 fn replace(file: tempfile::NamedTempFile, path: &Path, exists: bool) -> std::io::Result<()> {
+    if exists {
+        replace_existing(file, path, None)
+    } else {
+        file.persist_noclobber(path).map(|_| ()).map_err(|e| e.error)
+    }
+}
+
+#[cfg(not(windows))]
+pub(in crate::ssh) fn replace(
+    file: tempfile::NamedTempFile,
+    path: &Path,
+    exists: bool,
+) -> std::io::Result<()> {
     if exists {
         file.persist(path)
     } else {

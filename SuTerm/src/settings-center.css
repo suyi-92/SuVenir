@@ -13,6 +13,10 @@
 .settings-content h3 { font-size:14px; margin:16px 0 6px; }
 .settings-content [data-setting-item] { display:grid; gap:4px; min-width:0; margin:6px 0; }
 .settings-content .setting-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:10px; }
+.settings-content .settings-ssh-actions > [data-setting-item] { margin:0; }
+.settings-content .settings-known-hosts { margin-top:12px; padding:12px; border:1px solid var(--ui-border); border-radius:var(--ui-radius-md); }
+.settings-known-hosts .ssh-hint, .settings-known-hosts ul { margin:0; }
+.settings-content .settings-known-hosts .setting-actions { margin-top:0; }
 .settings-content .recording-policy { display:grid; gap:6px; border:0; margin:0; padding:0; min-inline-size:0; }
 .settings-scope { margin:-8px 0 14px; color:var(--ui-secondary); font-size:var(--ui-help-font); }
 .settings-content .settings-control { width:clamp(88px,14vw,150px); max-width:100%; }

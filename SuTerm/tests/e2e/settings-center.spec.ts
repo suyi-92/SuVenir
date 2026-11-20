@@ -5,6 +5,78 @@ const hosts = ["left", "right"].map((id, index) => ({
   id, name: "dev-api", address: `192.0.2.${10 + index}`, port: 22, user: "demo", group: "开发", note: "",
 }));
 
+test("forget host previews an IP and only clears all ports after explicit confirmation", async ({ page }) => {
+  await installSshMock(page);
+  await page.addInitScript(hosts => localStorage.setItem("suterm.hosts.v1", JSON.stringify(hosts)), hosts);
+  await page.goto("/");
+  await page.evaluate(() => {
+    const runtime = (window as any).__TAURI_INTERNALS__;
+    const original = runtime.invoke;
+    const calls: Array<{ command: string; args: Record<string, string> }> = [];
+    const fixture = { calls, revision: "revision-1", count: 3 };
+    (window as any).__forgetHost = fixture;
+    runtime.invoke = async (command: string, args: Record<string, string>) => {
+      if (command === "ssh_known_hosts_preview") {
+        calls.push({ command, args });
+        if (!["192.0.2.10", "2001:db8::41"].includes(args.ip)) throw new Error("请输入不带端口的 IPv4 或 IPv6 地址。");
+        return { ip: args.ip, count: fixture.count, revision: fixture.revision };
+      }
+      if (command === "ssh_known_hosts_forget") {
+        calls.push({ command, args });
+        if (args.revision !== fixture.revision) throw new Error("主机指纹文件已被修改，请重新查找。");
+        const count = fixture.count;
+        fixture.count = 0;
+        return { count, errors: [] };
+      }
+      return original(command, args);
+    };
+  });
+
+  await page.getByRole("button", { name: "应用设置", exact: true }).click();
+  const center = page.getByRole("dialog", { name: "应用设置", exact: true });
+  const search = center.getByRole("textbox", { name: "搜索设置" });
+  await search.fill("忘记主机");
+  await search.press("Enter");
+  const entry = center.getByRole("button", { name: "忘记主机", exact: true });
+  await expect(entry).toBeFocused();
+  await entry.press("Enter");
+  const ip = center.getByRole("textbox", { name: "主机 IP", exact: true });
+  const forget = center.getByRole("button", { name: "忘记所有端口", exact: true });
+  const lookUp = center.getByRole("button", { name: "查找指纹", exact: true });
+  const writes = () => page.evaluate(() => (window as any).__forgetHost.calls.filter((call: any) => call.command === "ssh_known_hosts_forget"));
+  await expect(ip).toHaveValue("");
+  await ip.fill("192.0.2.10:2222");
+  await lookUp.click();
+  await expect(center.getByText(/请输入不带端口的 IPv4 或 IPv6 地址/)).toBeVisible();
+  await expect(forget).toHaveCount(0);
+
+  await ip.fill("192.0.2.10");
+  await ip.press("Enter");
+  await expect(center.getByText(/找到 192\.0\.2\.10 的 3 条主机指纹记录/)).toBeVisible();
+  expect(await writes()).toHaveLength(0);
+  await ip.fill("2001:db8::41");
+  await expect(forget).toHaveCount(0);
+  await lookUp.click();
+  await expect(forget).toBeVisible();
+  await page.evaluate(() => { (window as any).__forgetHost.revision = "revision-2"; });
+  await forget.click();
+  await expect(center.getByText(/主机指纹文件已被修改，请重新查找/)).toBeVisible();
+  await expect(forget).toHaveCount(0);
+
+  await lookUp.click();
+  await forget.click();
+  await expect(center.getByRole("status").filter({ hasText: "已清除 3 条主机指纹记录" })).toBeVisible();
+  expect(await writes()).toEqual([
+    { command: "ssh_known_hosts_forget", args: { ip: "2001:db8::41", revision: "revision-1" } },
+    { command: "ssh_known_hosts_forget", args: { ip: "2001:db8::41", revision: "revision-2" } },
+  ]);
+  await lookUp.click();
+  await expect(center.getByText("未找到 2001:db8::41 的主机指纹记录。", { exact: true })).toBeVisible();
+  await expect(forget).toHaveCount(0);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("suterm.hosts.v1")!))).toEqual(hosts);
+  expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
+});
+
 test("recording settings can be saved offline, compare the read revision and keep a conflicting draft", async ({ page }) => {
   await installSshMock(page);
   await page.goto("/");

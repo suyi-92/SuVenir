@@ -19,6 +19,8 @@ pub(crate) use config::selected_file as selected_config_file;
 mod config_editor;
 #[path = "ssh_config_preview.rs"]
 pub(crate) mod config_preview;
+#[path = "ssh_known_hosts.rs"]
+pub(crate) mod known_hosts;
 #[cfg(windows)]
 #[path = "ssh_engine.rs"]
 pub(crate) mod engine;

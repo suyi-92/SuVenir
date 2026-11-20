@@ -42,6 +42,7 @@ import { TerminalActionMenu } from "./TerminalActionMenu";
 import { CommandInput, stripClipboardFence, editablePasteLimit } from "./CommandInput";
 import { TerminalRecordingManager } from "./terminal-recording";
 import { SettingsCenter } from "./SettingsCenter";
+import { useKnownHostsSettings } from "./KnownHostsSettings";
 import { isTerminalEnhancementConnectionCurrent,
   resolveTerminalEnhancementTarget, useTerminalEnhancementsView, type TerminalEnhancementTarget } from "./TerminalEnhancements";
 import { TerminalEnhancementButton } from "./TerminalShellActions";
@@ -504,6 +505,7 @@ function Workbench() {
   }
   const editHostEncoding = useHostDefaultEncoding(editingHost, hostStillExists, hostDialog && !removingHost);
   const recordingPolicy = useRecordingPolicyView(recordingManager, terminalSettingsOpen);
+  const knownHosts = useKnownHostsSettings(isDesktop());
   function historySetting(host: Host | null) {
     return (<div data-setting-item="history" tabIndex={-1}>
               <Checkbox label="为此主机持久保存命令历史" disabled={!host || historyPreferences.status !== "ready"} checked={!!host && historyPreferences.persistentConnections.includes(host.id)} onCheckedChange={async value => {
@@ -515,11 +517,12 @@ function Workbench() {
             </div>);
   }
   function closeSettings() {
-    if (terminalSavingRef.current || sshSavingRef.current || recordingPolicy.busy || enhancements.installationPending()) return false;
+    if (terminalSavingRef.current || sshSavingRef.current || recordingPolicy.busy || enhancements.installationPending() || knownHosts.isBusy()) return false;
     terminalSettingsOpening.current++;
     enhancementTargetRef.current?.lifetime.abort();
     enhancementTargetRef.current = null;
     setEnhancementTarget(null);
+    knownHosts.reset();
     setTerminalSettingsOpen(false);
     return true;
   }
@@ -579,6 +582,7 @@ function Workbench() {
   const active = activeId ? sessionsById.get(activeId) ?? null : null;
   const activeRuntime = active && sessionManager.get(active.id);
   const enhancements = useTerminalEnhancementsView(enhancementTarget, activeRuntime === enhancementTarget?.runtime, sessionManager, toolManager);
+  const settingsBusy = terminalSaving || sshSaving || recordingPolicy.busy || enhancements.installationBusy || knownHosts.busy;
   useLayoutEffect(() => {
     const target = enhancementTarget;
     if (!target) return;
@@ -2955,9 +2959,9 @@ function Workbench() {
         </div> : <div className="host-editor-support-content">{editHostEncoding}{historySetting(editingHost)}</div>}
       </Dialog>
 
-      <Dialog nativeKind="terminal-settings" nativeBusy={terminalSaving || sshSaving || recordingPolicy.busy || enhancements.installationBusy} open={terminalSettingsOpen}
+      <Dialog nativeKind="terminal-settings" nativeBusy={settingsBusy} open={terminalSettingsOpen}
         onOpenChange={open => { if (!open) closeSettings(); }}
-        title="应用设置" size="wide" footer={<Button variant="secondary" disabled={terminalSaving || sshSaving || recordingPolicy.busy || enhancements.installationBusy} onClick={closeSettings}>关闭</Button>}>
+        title="应用设置" size="wide" footer={<Button variant="secondary" disabled={settingsBusy} onClick={closeSettings}>关闭</Button>}>
         <SettingsCenter key={settingsNavigation.request} value={settingsNavigation.page} disabled={enhancements.installationBusy}>
           <div><p className="settings-scope">应用到全部终端</p><form id="terminal-settings-form" className="host-form" onSubmit={saveTerminalSettings}>
           <fieldset className="host-form-fields" disabled={terminalSaving || terminalInitializing}>
@@ -3026,10 +3030,13 @@ function Workbench() {
           <div className="setting-actions"><ActionButton action="save" loading={sshSaving} label="保存设置" type="submit" /></div>
           </fieldset>
         </form>
-          <div className="setting-actions" data-setting-item="connection-backup" tabIndex={-1}>
-            <Button variant="secondary" aria-haspopup="dialog" onClick={openBackupFromSettings}
-              disabled={terminalSaving || sshSaving || recordingPolicy.busy || enhancements.installationBusy}>连接备份与迁移</Button>
+          <div className="setting-actions settings-ssh-actions">
+            <span data-setting-item="connection-backup" tabIndex={-1}>
+              <Button variant="secondary" aria-haspopup="dialog" onClick={openBackupFromSettings} disabled={settingsBusy}>连接备份与迁移</Button>
+            </span>
+            {knownHosts.entry}
           </div>
+          {knownHosts.view}
           </div>
           {enhancements.view}
           <div><p className="settings-scope">应用到全部录制</p>{recordingPolicy.view}</div>

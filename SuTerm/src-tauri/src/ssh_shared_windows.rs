@@ -95,7 +95,7 @@ impl ConnectionSources {
         }
         Ok(Self {
             config: ssh::selected_config_file()?,
-            known_hosts: std::env::var_os("SUTERM_SSH_KNOWN_HOSTS").filter(|path| !path.is_empty()).map(Into::into),
+            known_hosts: crate::ssh::known_hosts::selected_file(),
         })
     }
 }
