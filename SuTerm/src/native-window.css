@@ -12,6 +12,30 @@
 .native-window-failure { padding: 24px; overflow: auto; }
 .native-authentication { min-width: 0; }
 .native-authentication-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
+.shared-authentication { display: grid; gap: 16px; }
+.shared-authentication h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--ui-secondary); }
+.shared-authentication-requests {
+  max-height: 132px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-md);
+}
+.shared-authentication-requests > li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 4px 8px 4px 12px;
+  overflow-wrap: anywhere;
+}
+.shared-authentication-requests > li + li { border-top: 1px solid var(--ui-border); }
+.native-authentication--shared .tool-authentication-prompt { max-height: clamp(96px, 40vh, 220px); margin: 0 0 14px; }
+.native-authentication--shared form { display: grid; gap: 12px; }
+.native-authentication--shared .native-authentication-actions { margin-top: 4px; }
+.native-authentication--shared input::-ms-reveal { display: none; }
 .native-local-action { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .native-window-surface .sftp-files { min-height: 0; }
 @media (max-width: 600px) { .native-window-header, .native-window-body, .native-window-footer { padding: 14px 16px; } }

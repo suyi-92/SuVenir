@@ -413,8 +413,8 @@ export class NativeWindowsOwner {
           throw new Error("主机编辑窗口未就绪，请重新打开。");
         }
         await invoke("native_windows_show", { kind, lease, opening: record.opening, ownerEpoch, title: d.title, ownerKind:this.ownerKind(kind,d),
-          width: kind === "sftp-properties" || kind === "host-support" ? undefined : d.size === "wide" || kind === "sftp" ? 1200 : 760,
-          height: kind === "sftp-properties" || kind === "host-support" ? undefined : kind === "sftp" ? 820 : 720 });
+          width: kind === "sftp-properties" || kind === "host-support" || kind === "auth" ? undefined : d.size === "wide" || kind === "sftp" ? 1200 : 760,
+          height: kind === "sftp-properties" || kind === "host-support" || kind === "auth" ? undefined : kind === "sftp" ? 820 : 720 });
         this.nativeLeases.set(kind,lease);
       });
       if (this.records.get(kind) !== record || record.lease !== lease || !record.descriptor.open) return;

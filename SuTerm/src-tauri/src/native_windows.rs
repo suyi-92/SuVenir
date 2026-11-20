@@ -62,6 +62,7 @@ impl Kind {
             Self::TerminalSettings => (960., 740.),
             Self::Host | Self::SshSettings | Self::Details => (760., 740.),
             Self::HostSupport => (560., 460.),
+            Self::Auth => (640., 520.),
             Self::SftpProperties => (520., 380.),
             _ => (720., 580.),
         }

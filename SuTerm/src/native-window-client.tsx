@@ -2,6 +2,7 @@ import { Component, Fragment, createElement, useEffect, useLayoutEffect, useRef,
 import { Button, Notice, TextField, ThemeProvider, ToastProvider, TooltipProvider, useTheme, type ThemeMode } from "@mono-ui/core";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
+import { Eye, EyeOff } from "lucide-react";
 import { WindowTheme } from "./WindowTheme";
 import { encodeNativeEventArgs, nativeElementType, type NativeWireValue, type NativeWireElement, type NativeWireHandler } from "./native-view-protocol";
 import { decodeNativeWindowPayload, type NativeWindowPayloadEncoding } from "./native-window-payload";
@@ -459,10 +460,13 @@ function decode(value: NativeWireValue | undefined, context: RenderContext, path
 
 function AuthenticationView({ node, context, path }: { node: NativeWireElement; context: RenderContext; path: string }) {
   const props = decode(node.props, context, path) as Record<string, unknown>;
+  const shared = props.scope === "shared";
   const [response, setResponse] = useState("");
   const [visible, setVisible] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const ownerError = typeof props.error === "string" ? props.error : "";
+  const pending = submitting || props.submitting === true;
   const clearEpoch = useRef(0);
   useEffect(() => { setResponse(""); setVisible(false); setSubmitting(false); setError(""); }, [props.promptId]);
   useEffect(() => {
@@ -475,22 +479,39 @@ function AuthenticationView({ node, context, path }: { node: NativeWireElement; 
   }, [context.lease]);
   async function submit(event: { preventDefault(): void }) {
     event.preventDefault();
-    if (submitting || props.submitting) return;
+    if (pending) return;
     if (new TextEncoder().encode(response).length > 1023 || /[\0\r\n]/u.test(response)) { setError("响应最多 1023 个 UTF-8 字节，不能包含换行或空字符。"); return; }
     setSubmitting(true); setError("");
     const submittedEpoch = clearEpoch.current;
     const secret = response; setResponse("");
+    if (shared) setVisible(false);
     try { await (props.onRespond as (value: string) => Promise<unknown>)(secret); }
     catch (cause) { if (clearEpoch.current === submittedEpoch) setError(String(cause)); }
     finally { if (clearEpoch.current === submittedEpoch) setSubmitting(false); }
   }
-  return <div className="native-authentication">
-    <pre className="tool-authentication-prompt">{String(props.promptText ?? "")}</pre>
+  const revealLabel = visible ? "隐藏输入" : "显示输入";
+  const toggleVisibility = () => setVisible(current => !current);
+  return <div className={shared ? "native-authentication native-authentication--shared" : "native-authentication"}>
+    <pre className="tool-authentication-prompt" tabIndex={shared ? 0 : undefined} role={shared ? "region" : undefined}
+      aria-label={shared ? "OpenSSH 提示" : undefined}>{String(props.promptText ?? "")}</pre>
     <form id="native-tool-authentication" onSubmit={event => void submit(event)}>
-      <TextField label="认证响应" type={visible ? "text" : "password"} value={response} autoComplete="off" disabled={submitting || props.submitting === true} onChange={event => setResponse(event.target.value)} />
-      <Button type="button" size="sm" variant="ghost" aria-pressed={visible} onClick={() => setVisible(current => !current)}>{visible ? "隐藏输入" : "显示输入"}</Button>
-      {!!(error || props.error) && <Notice tone="danger">{error || String(props.error)}</Notice>}
-      <div className="native-authentication-actions"><Button variant="secondary" type="button" onClick={() => { setResponse(""); void (props.onCancel as () => Promise<unknown>)().catch(() => undefined); }}>取消此工具作业</Button><Button type="submit" disabled={submitting || props.submitting === true}>提交响应</Button></div>
+      <TextField label="认证响应" type={visible ? "text" : "password"} value={response} autoComplete="off" disabled={pending} onChange={event => setResponse(event.target.value)}
+        trailing={shared && <Button type="button" size="sm" variant="ghost" disabled={pending} aria-label={revealLabel} title={revealLabel} aria-pressed={visible} onClick={toggleVisibility}>
+          {visible ? <EyeOff size={16} aria-hidden="true" /> : <Eye size={16} aria-hidden="true" />}
+        </Button>} />
+      {!shared && <Button type="button" size="sm" variant="ghost" aria-pressed={visible} onClick={toggleVisibility}>{revealLabel}</Button>}
+      {(error || ownerError) && <Notice tone="danger">
+        {error || ownerError}
+        {shared && error && ownerError && error !== ownerError && <div>{ownerError}</div>}
+      </Notice>}
+      <div className="native-authentication-actions">
+        <Button variant="secondary" type="button" onClick={() => {
+          setResponse("");
+          if (shared) setVisible(false);
+          void (props.onCancel as () => Promise<unknown>)().catch(() => undefined);
+        }}>{shared ? "取消共享认证" : "取消此工具作业"}</Button>
+        <Button variant={shared ? "primary" : "secondary"} type="submit" disabled={pending}>提交响应</Button>
+      </div>
     </form>
   </div>;
 }

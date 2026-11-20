@@ -81,6 +81,7 @@ export function downloadText(text: string, fileName: string, mime = "application
 }
 
 export interface NativeAuthenticationProps {
+  scope?: "shared";
   promptId: string;
   promptText: string;
   onRespond(response: string): unknown;
