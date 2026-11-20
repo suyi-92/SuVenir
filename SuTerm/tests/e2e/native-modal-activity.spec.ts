@@ -52,6 +52,10 @@ async function installNativeModalFixture(page: Page) {
     }
     runtime.__nativeModalTest = {
       hasView: (kind: string) => views.has(kind),
+      hostFormAutocomplete() {
+        const form = views.get("host")?.view.tree;
+        return form?.type === "form" && form.props.id === "host-form" ? form.props.autoComplete : null;
+      },
       hostSupportIsOpen: () => views.get("host")?.view.blockedByHostSupport === true,
       shown,
       hides,
@@ -132,6 +136,7 @@ for (const theme of ["light", "dark"]) {
     expect(baseline.length).toBeGreaterThanOrEqual(6);
     await edit.click();
     await waitForView("host");
+    expect(await page.evaluate(() => (window as any).__nativeModalTest.hostFormAutocomplete())).toBe("off");
     await expect(shell).toHaveAttribute("inert", "");
     expect(await measureButtons()).toEqual(baseline);
 

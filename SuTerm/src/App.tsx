@@ -2817,7 +2817,7 @@ function Workbench() {
             loading={saving} type="submit" form="host-form" />}
         </>}
       >
-        <form id="host-form" className="host-form host-editor-form" onSubmit={saveHost}>
+        <form id="host-form" className="host-form host-editor-form" autoComplete="off" onSubmit={saveHost}>
           {(formError || externalChange) && <Notice tone="danger" title="连接尚未保存">
             <p>{formError || "SSH 配置已在外部更改，草稿已保留。"}</p>
             {(saveConflict || externalChange) && <>

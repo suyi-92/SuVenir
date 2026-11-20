@@ -44,6 +44,7 @@ test("custom groups can organize discovered SSH aliases without rewriting OpenSS
   await page.goto("/");
   await page.getByRole("button", { name: "新建连接", exact: true }).click();
   const newHost = page.getByRole("dialog", { name: "新建连接", exact: true });
+  await expect(newHost.locator("form#host-form")).toHaveAttribute("autocomplete", "off");
   const newGroup = newHost.getByRole("combobox", { name: "分组", exact: true });
   await expect(newGroup).toHaveValue("");
   await newGroup.click();

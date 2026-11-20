@@ -941,6 +941,7 @@ pub async fn native_windows_show(window: WebviewWindow, state: State<'_, Broker>
         let navigation_app = app.clone();
         let navigation_label = label.clone();
         let builder = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App(format!("index.html?appWindow={}",kind.name()).into()))
+            .general_autofill_enabled(false)
             .on_navigation(move |_| allow_editor_navigation(&navigation_app,&navigation_label))
             .title(&title).inner_size(w.max(240.),h.max(180.)).min_inner_size(320.,220.)
             .decorations(true).resizable(true).visible(false);

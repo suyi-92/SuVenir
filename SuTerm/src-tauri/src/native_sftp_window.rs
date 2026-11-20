@@ -222,6 +222,7 @@ pub async fn native_sftp_show(window: WebviewWindow) -> Result<(), String> {
     // Creating a WebView from a synchronous command can deadlock on Windows.
     let child = if let Some(child) = app.get_webview_window("sftp") { child } else {
         tauri::WebviewWindowBuilder::new(&app, "sftp", tauri::WebviewUrl::App("index.html?sftpWindow=1".into()))
+            .general_autofill_enabled(false)
             .title("SuTerm · SFTP 文件管理").inner_size(1200.0, 820.0)
             .min_inner_size(920.0, 620.0).visible(false).build().map_err(|e|e.to_string())?
     };

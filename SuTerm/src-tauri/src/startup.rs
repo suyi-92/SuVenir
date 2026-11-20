@@ -47,6 +47,8 @@ pub fn create_main_window(app: &tauri::AppHandle) -> tauri::Result<WebviewWindow
     let navigation_target = pending_target.clone();
 
     WebviewWindowBuilder::from_config(app, config)?
+        // WebView2 shares this setting with the native child windows in SuTerm's profile.
+        .general_autofill_enabled(false)
         .on_navigation(move |url| {
             if url.as_str() == CLOSE_URL {
                 let handle = navigation_handle.clone();
