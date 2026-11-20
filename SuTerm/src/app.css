@@ -55,6 +55,8 @@ input {
 }
 .workbench {
   --sidebar-default: clamp(180px, calc(16vw - 44px), 226px);
+  --workbench-command-height: calc(var(--ui-control-sm) + 10px);
+  --workbench-command-width: min(440px, calc(100vw - 24px));
   --app-canvas: #f4f5f7;
   --app-sidebar: #fafbfd;
   --app-panel: #ffffff;
@@ -121,6 +123,25 @@ input {
 }
 .skip-link:focus {
   top: 12px;
+}
+.workbench-command-bar {
+  display: grid;
+  flex: none;
+  place-items: center;
+  height: var(--workbench-command-height);
+  background: var(--app-canvas);
+}
+.workbench-command-entry { width: var(--workbench-command-width); }
+.workbench-command-label { display: flex; flex: 1; min-width: 0; align-items: center; gap: 8px; text-align: start; }
+.workbench-command-label > span { overflow: hidden; text-overflow: ellipsis; }
+.workbench-command-label kbd {
+  flex: none;
+  margin-inline-start: auto;
+  padding: 0 4px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--ui-radius-sm);
+  color: var(--app-muted);
+  font: 11px/16px var(--ui-font);
 }
 .workbench-body {
   --sidebar-width: clamp(180px, var(--sidebar-preferred, var(--sidebar-default)), var(--sidebar-limit, 840px));
@@ -1000,7 +1021,25 @@ input {
 .terminal-tool-pages p { margin-block: 0; }
 .terminal-rule-editor { border-top: 1px solid var(--ui-border); padding-top: 12px; }
 
-.terminal-command-picker { display: grid; gap: 8px; min-width: 0; }
+.terminal-command-dialog {
+  position: fixed;
+  inset: calc(var(--workbench-command-height) + 4px) 0 auto;
+  width: var(--workbench-command-width);
+  max-height: calc(100dvh - var(--workbench-command-height) - 12px);
+  margin: 0 auto;
+  padding: 0;
+  overflow: auto;
+  color: var(--app-text);
+  background: var(--app-panel);
+  border: 1px solid var(--ui-border-strong);
+  border-radius: var(--ui-radius-md);
+  box-shadow: var(--ui-menu-shadow);
+}
+.terminal-command-dialog::backdrop { background: transparent; }
+.terminal-command-picker { display: grid; gap: 6px; min-width: 0; padding: 8px; }
+.terminal-command-search { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px; }
+.terminal-command-target, .terminal-command-empty { margin: 0 8px; color: var(--app-muted); font-size: 12px; }
+.terminal-command-target { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .terminal-command-results { display: grid; max-height: min(52vh, 340px); overflow-y: auto; }
 .terminal-command-results button { justify-content: flex-start; text-align: start; }
 .terminal-command-results [aria-selected="true"] { background: var(--app-selected); }

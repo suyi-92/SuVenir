@@ -240,6 +240,8 @@ function Workbench() {
   const [toolRequests,setToolRequests]=useState<Partial<Record<ToolKind,ToolRequest>>>({});
   const [fileConfirmationOpen,setFileConfirmationOpen]=useState(false);
   const modalToolBlocked = nativeWindows.toolsBlocked || fileConfirmationOpen || sharedAuthentication.length > 0 || hasToolPrompt;
+  const nativeWorkbenchBlocked = nativeWindows.desktop && nativeWindows.mainBlocked;
+  const workbenchControlsDisabled = modalToolBlocked && !nativeWorkbenchBlocked;
   function openTool(kind: ToolKind, target: ToolTarget, entry: HTMLElement | null) {
     if (modalToolBlocked) { toast("请先完成工具认证或文件确认，再重新打开工具。"); return; }
     if (target.jobId) {
@@ -323,19 +325,30 @@ function Workbench() {
   const [quickCommandDraft, setQuickCommandDraft] = useState<(QuickCommandTarget & { commandId: string; intent: string }) | null>(null);
   const quickFill = commandsOpen ? quickCommandDraft : null;
   useEffect(() => { if (!commandsOpen) setQuickCommandDraft(null); }, [commandsOpen]);
-  const [terminalMenuOpen, setTerminalMenuOpen] = useState(false);
+  const [commandMenu, setCommandMenu] = useState<{ sessionId: string | null } | null>(null);
   const [tabsForActiveHost, setTabsForActiveHost] = useState(false);
   const [commandInput, setCommandInput] = useState<{ sessionId: string; attempt: number; paneId?: string; docked: boolean } | null>(null);
   const commandSource = useRef<HTMLElement | null>(null);
-  function openTerminalCommands() {
-    if (modalToolBlocked) return;
-    commandSource.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    setTerminalMenuOpen(true);
+  const commandTrigger = useRef<HTMLButtonElement>(null);
+  function openTerminalCommands(source = document.activeElement) {
+    if (commandMenu || modalToolBlocked || nativeWorkbenchBlocked || nativeWindows.isBlocked("shell-commands")
+      || document.querySelector(':is([role="dialog"], [role="alertdialog"])[aria-modal="true"]:not([inert])')) return;
+    commandSource.current = source instanceof HTMLElement && source !== document.body && source !== document.documentElement ? source : null;
+    cancelAnimationFrame(pendingFocus.current);
+    setCommandMenu({ sessionId: activeId });
   }
   function closeTerminalCommands() {
-    flushSync(() => setTerminalMenuOpen(false));
+    flushSync(() => setCommandMenu(null));
     const source = commandSource.current;
-    if (source?.isConnected && !source.closest("[hidden],[inert]")) source.focus({preventScroll:true});
+    if (source?.isConnected && source !== document.body && !source.matches(':disabled, [aria-disabled="true"]')
+      && !source.closest('[hidden], [inert], [aria-hidden="true"]') && source.getClientRects().length
+      && getComputedStyle(source).visibility === "visible") source.focus({ preventScroll: true });
+    if (document.activeElement !== source) commandTrigger.current?.focus({ preventScroll: true });
+  }
+  function selectTerminalCommand(action: () => void) {
+    if (!terminalMenuOpen || nativeWindows.isBlocked("shell-commands")) return;
+    closeTerminalCommands();
+    action();
   }
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [detailsSessionId, setDetailsSessionId] = useState<string | null>(null);
@@ -519,6 +532,10 @@ function Workbench() {
   const activeTab = activeWorkspaceTab(workspace);
   const visiblePanes = useMemo(() => activeTab ? panesInNode(activeTab.root) : [], [activeTab?.root]);
   const activeId = visiblePanes.find(pane => pane.id === activeTab?.activePaneId)?.sessionId ?? null;
+  const terminalMenuOpen = commandMenu?.sessionId === activeId && !modalToolBlocked && !nativeWorkbenchBlocked;
+  useLayoutEffect(() => {
+    if (commandMenu && !terminalMenuOpen) setCommandMenu(null);
+  }, [commandMenu, terminalMenuOpen]);
   const isSplit = visiblePanes.length > 1;
   const layout = activeTab && stageSize.width > 0 && stageSize.height > 0
     ? layoutWorkspaceNode(activeTab.root, stageSize.width, stageSize.height) : null;
@@ -952,20 +969,27 @@ function Workbench() {
   }), [workspace, sessionsById, tabsForActiveHost, active]);
 
   shortcutHandler.current = action => { if (!nativeWindows.mainBlocked) runTerminalAction(action, activeId); };
-  useEffect(() => {
-    const shell = document.querySelector<HTMLElement>(".workbench");
-    if (shell) shell.inert = nativeWindows.desktop && nativeWindows.mainBlocked;
-    return () => { if (shell) shell.inert = false; };
-  }, [nativeWindows.desktop, nativeWindows.mainBlocked]);
-  useEffect(() => {
-    if (!nativeWindows.desktop || !nativeWindows.mainBlocked) return;
+  useLayoutEffect(() => {
+    if (!nativeWorkbenchBlocked) return;
+    const isRecallControl = (target: EventTarget | null) => target instanceof Element
+      && target.closest(".native-window-recall, .native-window-owner-error");
     const block = (event: Event) => {
-      if (event.target instanceof Element && event.target.closest('.native-window-recall, .native-window-owner-error')) return;
+      if (isRecallControl(event.target)) return;
       event.preventDefault(); event.stopImmediatePropagation();
     };
-    for (const name of ["pointerdown", "click", "keydown", "submit"]) document.addEventListener(name, block, true);
-    return () => { for (const name of ["pointerdown", "click", "keydown", "submit"]) document.removeEventListener(name, block, true); };
-  }, [nativeWindows.desktop, nativeWindows.mainBlocked]);
+    const blockFocus = (event: FocusEvent) => {
+      if (isRecallControl(event.target)) return;
+      if (event.target instanceof HTMLElement) event.target.blur();
+      event.stopImmediatePropagation();
+    };
+    const blockedEvents = ["pointerdown", "click", "auxclick", "contextmenu", "keydown", "keyup", "submit"];
+    for (const name of blockedEvents) document.addEventListener(name, block, true);
+    document.addEventListener("focusin", blockFocus, true);
+    return () => {
+      for (const name of blockedEvents) document.removeEventListener(name, block, true);
+      document.removeEventListener("focusin", blockFocus, true);
+    };
+  }, [nativeWorkbenchBlocked]);
   useEffect(() => {
     const handle = (event: KeyboardEvent) => {
       const target = event.target;
@@ -2060,22 +2084,110 @@ function Workbench() {
       closeCommandInput();
     }} />;
 
+  const commandPicker = terminalMenuOpen && <TerminalActionMenu
+    target={active?.host.name}
+    onDismiss={closeTerminalCommands} onSelect={selectTerminalCommand}
+  groups={[...(active ? [{ label: "会话与连接", items: [
+    { id: "compose", label: "编辑命令", disabled: active.status !== "connected", reason: "终端连接后可用", onSelect: () => openCommandInput(active.id) },
+    { id: "compose-dock", label: "打开底部命令栏", disabled: active.status !== "connected", reason: "终端连接后可用", onSelect: () => openCommandInput(active.id, true) },
+    { id: "assistant", label: "AI 助手", onSelect: () => setAssistantTarget({ sessionId: active.id, attempt: active.attempt, paneId: activeRuntime?.getActivePaneId() }) },
+    { id: "extensions", label: "扩展市场", onSelect: () => setExtensionCatalogOpen(true) },
+    { id: "tab-scope", label: tabsForActiveHost ? "显示全部会话" : "只显示当前主机的会话", onSelect: () => setTabsForActiveHost(!tabsForActiveHost) },
+    { id: "snippets", label: "命令片段", onSelect: openCommandLibrary },
+    { id: "session-recovery", label: "终端现场恢复", disabled: active.source !== "saved-ssh" || Boolean(active.localShell), onSelect: () => openTool("recovery", { hostId: active.host.id }, commandSource.current) },
+    { id: "new", label: active.source === "local-powershell" ? `打开新的${active.host.name}` : "打开新的 SSH 会话", onSelect: () => duplicateSession(active) },
+    ...additionalSessionActions(active.id),
+    { id: "new-transport", label: "新建物理 SSH 连接", disabled: active.source === "local-powershell" || Boolean(active.localShell), onSelect: () => {
+      void newSharedConnectionGeneration(active.host.id).then(() => duplicateSession(active)).catch(error => toast(String(error)));
+    } },
+    { id: "details", label: "连接信息", disabled: active.source === "local-powershell", onSelect: () => { setDetailsSessionId(active.id); setDetailsOpen(true); } },
+    { id: "remote-desktop", label: "远程桌面", onSelect: () => setRemoteDesktop({ host: active.effectiveConfig?.hostname?.[0] ?? active.host.address }) },
+    { id: "text-log", label: "导出终端文本日志", onSelect: () => {
+      try {
+        const text = sessionManager.get(active.id)?.readTextLog();
+        if (!text) { toast("当前终端没有可导出的文本。"); return; }
+        downloadText(text, `suterm-${new Date().toISOString().slice(0, 10)}.txt`, "text/plain");
+      } catch (error) { toast(error instanceof Error ? error.message : String(error)); }
+    } },
+    { id: "copy-command", label: active.host.useLocalProxy ? "复制 OpenSSH 命令" : "复制 SSH 命令", disabled: active.source === "local-powershell", onSelect: copyConnection },
+    { id: "shared-recovery", label: "连接状态与恢复", disabled: active.source === "local-powershell", onSelect: () => openReconnectSettings("all", `terminal:${active.id}`) },
+    { id: "replace", label: "更换主机", disabled: active.source !== "saved-ssh" || active.attempt >= 0, onSelect: () => {
+      if (active) { setReplacementId(active.id); setReplacementHostId(""); }
+    } },
+  ] }, { label: "字号与布局", items: [
+    { id: "unsplit", label: "退出分屏", disabled: !isSplit, onSelect: separateSplit },
+    { id: "font-increase", label: "增大终端字号", disabled: !active || active.fontSize >= 24, onSelect: () => runTerminalAction("font-increase", activeId) },
+    { id: "font-decrease", label: "减小终端字号", disabled: !active || active.fontSize <= 10, onSelect: () => runTerminalAction("font-decrease", activeId) },
+    { id: "font-reset", label: "重置终端字号", onSelect: () => runTerminalAction("font-reset", activeId) },
+    ...(terminalMenuOpen && activeTab ? sessions.filter(session => !visiblePanes.some(pane => pane.sessionId === session.id))
+      .flatMap(target => paneDropPositions.map(({ side, label }) => ({
+        id: `dock-tab-${target.id}-${side}`,
+        label: `将当前标签放到 ${target.host.name} 会话 ${target.number} ${label}`,
+        disabled: typeof planTabMove(activeTab.id, target.id, side) === "string",
+        onSelect: () => {
+          const error = moveTab(activeTab.id, target.id, side); if (error) toast(error);
+        },
+      }))) : []),
+  ] }, { label: "输入与自动化", items: [
+    { id: "broadcast", label: "广播输入", onSelect: () => openWorkflowSettings("broadcast") },
+    { id: "encoding", label: "当前终端编码", disabled: active.source === "local-powershell", onSelect: () => openWorkflowSettings("encoding") },
+    { id: "triggers", label: "输出触发规则", onSelect: () => openWorkflowSettings("triggers") },
+    { id: "ssh-signal", label: "发送 SSH INT 信号", disabled: active.source === "local-powershell" || Boolean(active.localShell) || active.status !== "connected", onSelect: () => {
+      if (active) void sessionManager.get(active.id)?.sendSignal("INT").catch(error => toast(String(error)));
+    } },
+    { id: "ssh-break", label: "发送 SSH break", disabled: active.source === "local-powershell" || Boolean(active.localShell) || active.status !== "connected", onSelect: () => {
+      if (active) void sessionManager.get(active.id)?.sendBreak().catch(error => toast(String(error)));
+    } },
+  ] }, { label: "输出、传输与录制", items: [
+    { id: "commands", label: "命令输出", onSelect: () => openWorkflowSettings("commands") },
+    { id: "transfer", label: "终端文件传输", disabled: active.source === "local-powershell", onSelect: () => openWorkflowSettings("transfer") },
+    { id: "terminal-recordings", label: "终端录制与回放", onSelect: () => { setRecordingSession(active?.id ?? null); setRecordingsOpen(true); } },
+  ] }] : []), { label: "工具", items: (["sftp", "monitor", "forward"] as const).map(kind => ({
+    id: `host-tool-${kind}`, label: toolNames[kind], disabled: modalToolBlocked,
+    onSelect: () => openForegroundTool(kind, commandSource.current)
+  })) }, { label: "工作台", items: [
+    { id: "workbench-quick", label: "快速连接 SSH", onSelect: () => chooseHost() },
+    { id: "workbench-host", label: "新建主机", onSelect: () => openHost() },
+    { id: "workbench-shell", label: "本地 PowerShell", onSelect: () => openLocalShell() },
+    { id: "workbench-ssh-route", label: "SSH 连接路径与有效配置", keywords: "主机拓扑 ProxyJump ProxyCommand 跳板 代理",
+      onSelect: () => { setConfigPreviewHost(active?.source === "saved-ssh" ? active.host : null); setConfigPreviewOrigin("check"); setConfigPreviewOpen(true); } },
+    { id: "workbench-backup", label: "连接备份与迁移", onSelect: () => setConfigBackupOpen(true) },
+    { id: "workbench-settings", label: "应用设置", onSelect: () => void openTerminalSettings() },
+  ] }, { label: "已保存的主机", initialLimit: 8, items: hosts.map(host => ({
+    id: `saved-host-${host.id}`,
+    label: hostLabels.has(host.id) ? `${host.name} · ${hostLabels.get(host.id)}` : host.name,
+    keywords: `${host.address} ${host.user} ${host.group} ${host.sshAlias ?? ""} ${host.tags?.join(" ") ?? ""}`,
+    onSelect: () => {
+      const existing = hostSessions.get(host.id);
+      if (existing) selectSession(existing.id);
+      else connect(host);
+    },
+  })) }]}
+  />;
+
   return (
-    <div className="workbench" data-sidebar={sidebar ?? undefined} data-files-wide={filesWorkspaceActive || undefined}>
+    <div className="workbench" data-sidebar={sidebar ?? undefined} data-files-wide={filesWorkspaceActive || undefined} inert={nativeWorkbenchBlocked}>
       <a className="skip-link" href={filesWorkspaceActive ? "#sftp-panel" : "#workspace-main"}>
         跳到工作区
       </a>
+      <div className="workbench-command-bar">
+        <div className="workbench-command-entry">
+          <Button ref={commandTrigger} icon="search" variant="secondary" size="sm" fullWidth
+            aria-label="工作台命令" aria-haspopup="dialog" aria-expanded={terminalMenuOpen}
+            aria-controls={terminalMenuOpen ? "workbench-command-dialog" : undefined} aria-keyshortcuts="Alt+F10"
+            disabled={workbenchControlsDisabled} onClick={event => openTerminalCommands(event.currentTarget)}>
+            <span className="workbench-command-label"><span>工作台命令</span><kbd aria-hidden="true">Alt+F10</kbd></span>
+          </Button>
+          {commandPicker}
+        </div>
+      </div>
       <div className="workbench-body">
         <nav className="activity-bar" aria-label="活动栏">
           <div className="activity-group">
             <Tooltip content="主机" side="right">
               <IconButton ref={connectionsTrigger} icon="layout" label="主机" aria-controls="connection-panel"
-                aria-expanded={connectionsOpen} aria-pressed={connectionsOpen} disabled={modalToolBlocked} onClick={() => chooseSidebar(connectionsOpen ? null : "hosts")} />
+                aria-expanded={connectionsOpen} aria-pressed={connectionsOpen} disabled={workbenchControlsDisabled} onClick={() => chooseSidebar(connectionsOpen ? null : "hosts")} />
             </Tooltip>
-            {(!active || filesWorkspaceActive) && <Tooltip content="工作台命令（Alt+F10）" side="right">
-              <IconButton icon="search" label="工作台命令" aria-haspopup="dialog" disabled={modalToolBlocked}
-                onClick={openTerminalCommands} />
-            </Tooltip>}
             {filesWorkspaceActive && automationRunning && <Tooltip content="停止广播与触发动作" side="right">
               <IconButton icon="close" label="停止广播与触发动作"
                 onClick={() => terminalWorkflow.emergencyStop()} />
@@ -2086,22 +2198,22 @@ function Workbench() {
               <Tooltip key={kind} content={toolNames[kind]} side="right">
                 <IconButton icon={({ sftp: "folder", monitor: "monitor", forward: "link" } as const)[kind]} label={toolNames[kind]}
                   aria-controls={`${kind}-panel`} aria-expanded={sidebar === kind} aria-pressed={sidebar === kind}
-                  disabled={modalToolBlocked} onClick={event => {
+                  disabled={workbenchControlsDisabled} onClick={event => {
                     if (sidebar === kind) { chooseSidebar(null); return; }
                     openForegroundTool(kind, event.currentTarget);
                   }} />
               </Tooltip>
             ))}
             {diagnosticJob && <Tooltip content="主机诊断" side="right">
-              <IconButton icon="search" label="主机诊断" aria-haspopup="dialog" disabled={modalToolBlocked}
+              <IconButton icon="search" label="主机诊断" aria-haspopup="dialog" disabled={workbenchControlsDisabled}
                 onClick={event => openTool("check", { hostId: diagnosticJob.host.id, jobId: diagnosticJob.id }, event.currentTarget)} />
             </Tooltip>}
             {recoveryJob && <Tooltip content="终端现场恢复" side="right">
-              <IconButton icon="clock" label="终端现场恢复" aria-haspopup="dialog" disabled={modalToolBlocked}
+              <IconButton icon="clock" label="终端现场恢复" aria-haspopup="dialog" disabled={workbenchControlsDisabled}
                 onClick={event => openTool("recovery", { hostId: recoveryJob.host.id, jobId: recoveryJob.id }, event.currentTarget)} />
             </Tooltip>}
             {tmuxRecovery && <Tooltip content="连接状态与恢复" side="right">
-              <IconButton icon="link" label="连接状态与恢复" aria-haspopup="dialog" disabled={modalToolBlocked}
+              <IconButton icon="link" label="连接状态与恢复" aria-haspopup="dialog" disabled={workbenchControlsDisabled}
                 onClick={() => openReconnectSettings("all", tmuxRecovery.id, tmuxRecovery.intentId)} />
             </Tooltip>}
           </div>
@@ -2193,7 +2305,7 @@ function Workbench() {
                   { id: "vertical", label: "上下分屏", disabled: !canSplit("vertical", tab.sessionId), onSelect: () => splitSession("vertical", tab.sessionId), onFocusAfterSelect: focusCurrentPane },
                   ...additionalSessionActions(tab.sessionId),
                   { id: "reconnect", label: sessionManager.get(tab.sessionId)?.getSnapshot().source === "local-powershell" ? "重新启动" : "重连", onSelect: () => runTerminalAction("reconnect", tab.sessionId) },
-                  { id: "commands", label: "终端命令", onSelect: openTerminalCommands },
+                  { id: "commands", label: "终端命令", onSelect: () => openTerminalCommands(tabButtons.current.get(tab.id)) },
                   { id: "close", label: "关闭标签", onSelect: () => closeTab(tab.id) },
                 ]}
                 draggedTabId={paneDocking.draggedTabId}
@@ -2201,7 +2313,7 @@ function Workbench() {
                 onDragStart={paneDocking.startTab}
                 onReorder={reorderTab}
                 onFocusTab={focusTabControl}
-                newSessionAction={<NewSessionMenu disabled={modalToolBlocked} onChooseHost={() => chooseHost()} onLocalShell={openLocalShell} />}
+                newSessionAction={<NewSessionMenu disabled={modalToolBlocked} workbenchInert={nativeWorkbenchBlocked} onChooseHost={() => chooseHost()} onLocalShell={openLocalShell} />}
               />
             </div>}
             {active && <div className="workspace-terminal-actions" role="group" aria-label="终端工具">
@@ -2209,16 +2321,12 @@ function Workbench() {
                 <IconButton icon="layers" label="显示全部会话" size="sm" variant="ghost" aria-pressed="true"
                   onClick={() => setTabsForActiveHost(false)} />
               </Tooltip>}
-              <Tooltip content="终端命令">
-                <IconButton icon="search" label="终端命令" size="sm" variant="ghost" aria-haspopup="dialog"
-                  disabled={modalToolBlocked} onClick={openTerminalCommands} />
-              </Tooltip>
-              <QuickCommandsMenu repository={commandRepository} target={quickCommandTarget} disabled={modalToolBlocked}
+              <QuickCommandsMenu repository={commandRepository} target={quickCommandTarget} disabled={modalToolBlocked} workbenchInert={nativeWorkbenchBlocked}
                 onSelect={selectQuickCommand} onReturnFocus={focusQuickCommandTarget} onManage={openCommandLibrary} />
-              <TerminalEnhancementButton runtime={activeRuntime} sessions={sessionManager} tools={toolManager} disabled={modalToolBlocked}
+              <TerminalEnhancementButton runtime={activeRuntime} sessions={sessionManager} tools={toolManager} disabled={modalToolBlocked} workbenchInert={nativeWorkbenchBlocked}
                 onFocus={focusSession} notice={toast} />
-              <LocalSshMenu target={`${active.id}:${active.attempt}`} current={active.localShell}
-                disabledReason={modalToolBlocked ? "请先完成当前认证或确认"
+              <LocalSshMenu target={`${active.id}:${active.attempt}`} current={active.localShell} blocked={modalToolBlocked}
+                disabledReason={workbenchControlsDisabled ? "请先完成当前认证或确认"
                   : !isDesktop() ? "请在 Windows 桌面应用中切换 SSH 终端"
                   : active.source === "local-powershell" || !active.host.address ? "请选择一个 SSH 主机会话" : undefined}
                 onSelect={shell => openSshWithTerminal(shell, active)} />
@@ -2227,86 +2335,6 @@ function Workbench() {
               <Button size="sm" variant="secondary" onClick={() => terminalWorkflow.emergencyStop()}>停止广播与触发动作</Button>
             </div>}
           </header>}
-            {terminalMenuOpen && <TerminalActionMenu
-                target={active?.host.name}
-                onClose={closeTerminalCommands} onCancel={closeTerminalCommands}
-                groups={[...(active ? [{ label: "会话与连接", items: [
-                  { id: "compose", label: "编辑命令", disabled: active.status !== "connected", reason: "终端连接后可用", onSelect: () => openCommandInput(active.id) },
-                  { id: "compose-dock", label: "打开底部命令栏", disabled: active.status !== "connected", reason: "终端连接后可用", onSelect: () => openCommandInput(active.id, true) },
-                  { id: "assistant", label: "AI 助手", onSelect: () => setAssistantTarget({ sessionId: active.id, attempt: active.attempt, paneId: activeRuntime?.getActivePaneId() }) },
-                  { id: "extensions", label: "扩展市场", onSelect: () => setExtensionCatalogOpen(true) },
-                  { id: "tab-scope", label: tabsForActiveHost ? "显示全部会话" : "只显示当前主机的会话", onSelect: () => setTabsForActiveHost(!tabsForActiveHost) },
-                  { id: "snippets", label: "命令片段", onSelect: openCommandLibrary },
-                  { id: "session-recovery", label: "终端现场恢复", disabled: active.source !== "saved-ssh" || Boolean(active.localShell), onSelect: () => openTool("recovery", { hostId: active.host.id }, commandSource.current) },
-                  { id: "new", label: active.source === "local-powershell" ? `打开新的${active.host.name}` : "打开新的 SSH 会话", onSelect: () => duplicateSession(active) },
-                  ...additionalSessionActions(active.id),
-                  { id: "new-transport", label: "新建物理 SSH 连接", disabled: active.source === "local-powershell" || Boolean(active.localShell), onSelect: () => {
-                    void newSharedConnectionGeneration(active.host.id).then(() => duplicateSession(active)).catch(error => toast(String(error)));
-                  } },
-                  { id: "details", label: "连接信息", disabled: active.source === "local-powershell", onSelect: () => { setDetailsSessionId(active.id); setDetailsOpen(true); } },
-                  { id: "remote-desktop", label: "远程桌面", onSelect: () => setRemoteDesktop({ host: active.effectiveConfig?.hostname?.[0] ?? active.host.address }) },
-                  { id: "text-log", label: "导出终端文本日志", onSelect: () => {
-                    try {
-                      const text = sessionManager.get(active.id)?.readTextLog();
-                      if (!text) { toast("当前终端没有可导出的文本。"); return; }
-                      downloadText(text, `suterm-${new Date().toISOString().slice(0, 10)}.txt`, "text/plain");
-                    } catch (error) { toast(error instanceof Error ? error.message : String(error)); }
-                  } },
-                  { id: "copy-command", label: active.host.useLocalProxy ? "复制 OpenSSH 命令" : "复制 SSH 命令", disabled: active.source === "local-powershell", onSelect: copyConnection },
-                  { id: "shared-recovery", label: "连接状态与恢复", disabled: active.source === "local-powershell", onSelect: () => openReconnectSettings("all", `terminal:${active.id}`) },
-                  { id: "replace", label: "更换主机", disabled: active.source !== "saved-ssh" || active.attempt >= 0, onSelect: () => {
-                    if (active) { setReplacementId(active.id); setReplacementHostId(""); }
-                  } },
-                ] }, { label: "字号与布局", items: [
-                  { id: "unsplit", label: "退出分屏", disabled: !isSplit, onSelect: separateSplit },
-                  { id: "font-increase", label: "增大终端字号", disabled: !active || active.fontSize >= 24, onSelect: () => runTerminalAction("font-increase", activeId) },
-                  { id: "font-decrease", label: "减小终端字号", disabled: !active || active.fontSize <= 10, onSelect: () => runTerminalAction("font-decrease", activeId) },
-                  { id: "font-reset", label: "重置终端字号", onSelect: () => runTerminalAction("font-reset", activeId) },
-                  ...(terminalMenuOpen && activeTab ? sessions.filter(session => !visiblePanes.some(pane => pane.sessionId === session.id))
-                    .flatMap(target => paneDropPositions.map(({ side, label }) => ({
-                      id: `dock-tab-${target.id}-${side}`,
-                      label: `将当前标签放到 ${target.host.name} 会话 ${target.number} ${label}`,
-                      disabled: typeof planTabMove(activeTab.id, target.id, side) === "string",
-                      onSelect: () => {
-                        const error = moveTab(activeTab.id, target.id, side); if (error) toast(error);
-                      },
-                    }))) : []),
-                ] }, { label: "输入与自动化", items: [
-                  { id: "broadcast", label: "广播输入", onSelect: () => openWorkflowSettings("broadcast") },
-                  { id: "encoding", label: "当前终端编码", disabled: active.source === "local-powershell", onSelect: () => openWorkflowSettings("encoding") },
-                  { id: "triggers", label: "输出触发规则", onSelect: () => openWorkflowSettings("triggers") },
-                  { id: "ssh-signal", label: "发送 SSH INT 信号", disabled: active.source === "local-powershell" || Boolean(active.localShell) || active.status !== "connected", onSelect: () => {
-                    if (active) void sessionManager.get(active.id)?.sendSignal("INT").catch(error => toast(String(error)));
-                  } },
-                  { id: "ssh-break", label: "发送 SSH break", disabled: active.source === "local-powershell" || Boolean(active.localShell) || active.status !== "connected", onSelect: () => {
-                    if (active) void sessionManager.get(active.id)?.sendBreak().catch(error => toast(String(error)));
-                  } },
-                ] }, { label: "输出、传输与录制", items: [
-                  { id: "commands", label: "命令输出", onSelect: () => openWorkflowSettings("commands") },
-                  { id: "transfer", label: "终端文件传输", disabled: active.source === "local-powershell", onSelect: () => openWorkflowSettings("transfer") },
-                  { id: "terminal-recordings", label: "终端录制与回放", onSelect: () => { setRecordingSession(active?.id ?? null); setRecordingsOpen(true); } },
-                ] }] : []), { label: "工具", items: (["sftp", "monitor", "forward"] as const).map(kind => ({
-                  id: `host-tool-${kind}`, label: toolNames[kind], disabled: modalToolBlocked,
-                  onSelect: () => openForegroundTool(kind, commandSource.current)
-                })) }, { label: "工作台", items: [
-                  { id: "workbench-quick", label: "快速连接 SSH", onSelect: () => chooseHost() },
-                  { id: "workbench-host", label: "新建主机", onSelect: () => openHost() },
-                  { id: "workbench-shell", label: "本地 PowerShell", onSelect: () => openLocalShell() },
-                  { id: "workbench-ssh-route", label: "SSH 连接路径与有效配置", keywords: "主机拓扑 ProxyJump ProxyCommand 跳板 代理",
-                    onSelect: () => { setConfigPreviewHost(active?.source === "saved-ssh" ? active.host : null); setConfigPreviewOrigin("check"); setConfigPreviewOpen(true); } },
-                  { id: "workbench-backup", label: "连接备份与迁移", onSelect: () => setConfigBackupOpen(true) },
-                  { id: "workbench-settings", label: "应用设置", onSelect: () => void openTerminalSettings() },
-                ] }, { label: "已保存的主机", initialLimit: 8, items: hosts.map(host => ({
-                  id: `saved-host-${host.id}`,
-                  label: hostLabels.has(host.id) ? `${host.name} · ${hostLabels.get(host.id)}` : host.name,
-                  keywords: `${host.address} ${host.user} ${host.group} ${host.sshAlias ?? ""} ${host.tags?.join(" ") ?? ""}`,
-                  onSelect: () => {
-                    const existing = hostSessions.get(host.id);
-                    if (existing) selectSession(existing.id);
-                    else connect(host);
-                  },
-                })) }]}
-              />}
           {workspaceStorage.message && (
             <div className="storage-notice">
               <Notice tone="warning" title="工作区保存已暂停">
@@ -2987,7 +3015,7 @@ function Workbench() {
           <p>打开左下角“应用设置”可搜索字号、配色和录制策略。默认编码在主机编辑器保存。当前会话编码可从终端命令中搜索。</p>
           <details><summary>终端增强第三方许可</summary><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", maxHeight: "420px", overflow: "auto" }}>{terminalThirdPartyNotices}</pre></details>
           <h3>终端快捷键</h3>
-          <p>按 Alt+F10 搜索终端命令。聚焦主机或标签后，按 Shift+F10 打开操作菜单。广播或触发规则启用时，顶栏可直接停止。</p>
+          <p>点击顶部“工作台命令”或按 Alt+F10 搜索命令。聚焦主机或标签后，按 Shift+F10 打开操作菜单。广播或触发规则启用时，顶栏可直接停止。</p>
           <p>Ctrl+Shift+F 打开浮动搜索框，Enter / Shift+Enter 查找下一项 / 上一项，Esc 关闭并返回原终端。Ctrl+C 有选择时复制，没有选择时发送中断，Ctrl+Shift+C 复制。右键有选区时复制并清除选区，无选区时粘贴。Ctrl+V、Ctrl+Shift+V 或 Shift+Insert 均可粘贴。多行粘贴需确认，命令片段只填入，回车执行。</p>
           <p>Ctrl++ / Ctrl+- 调整当前面板字号，Ctrl+0 重置。Ctrl+Shift+E 左右分屏，Ctrl+Shift+O 上下分屏，Ctrl+Shift+W 关闭面板，Ctrl+Shift+R 重连，Ctrl+Tab / Ctrl+Shift+Tab 切换标签，Ctrl+Shift+T 选择主机。编辑表单时保留表单快捷键。</p>
           <p>

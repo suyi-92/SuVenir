@@ -906,7 +906,7 @@ test("small multiline clipboard can be edited and strips fences only on request"
 test("command editor suggests locally and fills the captured SSH session without Enter", async ({ page }) => {
   await openTerminal(page);
   const backendId = await activeBackendId(page);
-  await page.getByRole("button", { name: "终端命令", exact: true }).click();
+  await page.getByRole("button", { name: "工作台命令", exact: true }).click();
   await page.getByRole("option", { name: "编辑命令", exact: true }).click();
   const editor = page.getByRole("dialog", { name: "编辑命令" });
   const field = editor.getByRole("textbox", { name: "命令内容" });

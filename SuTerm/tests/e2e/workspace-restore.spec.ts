@@ -591,7 +591,9 @@ test("capacity failures preserve explicitly reread layout and create no connecti
   expect(await sshCalls(page, "ssh_disconnect")).toHaveLength(0);
   await expect(page.getByText("工作区保存已暂停", { exact: true })).toHaveCount(0);
 
-  await page.getByRole("button", { name: `切换到 ${host.name} 会话 ${MAX_WORKSPACE_TABS}`, exact: true }).hover();
+  await page.getByRole("button", { name: "更多会话", exact: true }).click();
+  await page.getByRole("menuitem", { name: `${host.name} · 会话 ${MAX_WORKSPACE_TABS} · 等待连接`, exact: true }).click();
+  await expect(page.getByRole("button", { name: `切换到 ${host.name} 会话 ${MAX_WORKSPACE_TABS}`, exact: true })).toHaveAttribute("aria-pressed", "true");
   await page.getByRole("button", { name: `关闭 ${host.name} 会话 ${MAX_WORKSPACE_TABS}`, exact: true }).click();
   await expect.poll(async () => (await storedWorkspace(page))?.workspace.tabs.length).toBe(MAX_WORKSPACE_TABS - 1);
   await openAdditionalSession(page, host.name);

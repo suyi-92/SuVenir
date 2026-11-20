@@ -28,33 +28,41 @@ export interface QuickCommandTarget {
   group: string;
 }
 
-export function QuickCommandsMenu({ repository, target, disabled, onSelect, onReturnFocus, onManage }: {
+export function QuickCommandsMenu({ repository, target, disabled, workbenchInert, onSelect, onReturnFocus, onManage }: {
   repository: CommandRepositoryStore;
   target: QuickCommandTarget | null;
   disabled: boolean;
+  workbenchInert: boolean;
   onSelect(command: SavedCommand, target: QuickCommandTarget): boolean;
   onReturnFocus(target: QuickCommandTarget): void;
   onManage(): void;
 }) {
   const saved = useSyncExternalStore(repository.subscribe, repository.getSnapshot);
+  const [open, setOpen] = useState(false);
   const openedTarget = useRef<QuickCommandTarget | null>(null);
   const returnTarget = useRef<QuickCommandTarget | null>(null);
   useEffect(() => { returnTarget.current = null; }, [disabled, target?.sessionId, target?.attempt, target?.paneId]);
+  useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
   const commands = target && saved.status === "ready"
     ? saved.commands.filter(command => command.pinned && commandApplies(command, target))
     : [];
   const manage = { id: "manage", label: "管理命令", onSelect: onManage };
   const emptyLabel = !target ? "请选择已连接的 SSH 分屏"
     : saved.status !== "ready" ? "命令仓库不可用" : "没有适用的置顶指令";
-  if (disabled) return <UnavailableTerminalAction icon="code" label="常用指令" reason="请先完成当前认证或确认" />;
+  if (disabled && !workbenchInert) return <UnavailableTerminalAction icon="code" label="常用指令" reason="请先完成当前认证或确认" />;
   return <SuTermTooltipMenu
+    open={open && !disabled}
     tooltip={target ? "常用指令 · 填入置顶指令或管理命令" : "常用指令 · 连接 SSH 后可填入指令，也可管理命令"}
     trigger={<IconButton size="sm" variant="ghost" icon="code" label="常用指令" onFocus={() => {
       const destination = returnTarget.current;
       returnTarget.current = null;
       if (destination) queueMicrotask(() => onReturnFocus(destination));
     }} />}
-    onOpenChange={open => { if (open) { openedTarget.current = target; returnTarget.current = null; } }}
+    onOpenChange={next => {
+      if (next && disabled) return;
+      if (next) { openedTarget.current = target; returnTarget.current = null; }
+      setOpen(next);
+    }}
     items={commands.length ? [
       ...commands.map(command => ({ id: `command:${command.id}`, label: command.name, onSelect: () => {
         const destination = openedTarget.current;

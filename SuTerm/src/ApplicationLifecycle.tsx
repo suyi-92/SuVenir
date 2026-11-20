@@ -61,6 +61,7 @@ export function ApplicationLifecycle({ documents, flushHistory }: {
     const reload = (event: KeyboardEvent) => {
       if (event.key !== "F5" && !((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "r" && !event.shiftKey)) return;
       event.preventDefault();
+      if (latest.current.windows.mainBlocked) return;
       void invoke("lifecycle_request", { action: "reload" });
     };
     window.addEventListener("keydown", reload, true);

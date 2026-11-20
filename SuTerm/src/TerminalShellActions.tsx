@@ -10,11 +10,12 @@ import { UnavailableTerminalAction } from "./TerminalToolbarTooltip";
 
 type EnhancementAction = { kind: "enable" } | { kind: "disable"; binding: ShellBinding };
 
-export function TerminalEnhancementButton({ runtime, sessions, tools, disabled, onFocus, notice }: {
+export function TerminalEnhancementButton({ runtime, sessions, tools, disabled, workbenchInert, onFocus, notice }: {
   runtime: SessionRuntime | null | undefined;
   sessions: SessionManager;
   tools: ToolJobManager;
   disabled: boolean;
+  workbenchInert: boolean;
   onFocus: (id: string) => void;
   notice: (message: string) => void;
 }) {
@@ -117,7 +118,7 @@ export function TerminalEnhancementButton({ runtime, sessions, tools, disabled, 
   const acknowledged = requested && snapshot.shellIntegration?.ready === true;
   const pressed = acknowledged || (requested ? "mixed" : false);
   const waiting = requested && !acknowledged && !snapshot.shellIntegration?.timedOut;
-  const unavailable = disabled ? "请先完成当前认证或确认"
+  const unavailable = disabled && !workbenchInert ? "请先完成当前认证或确认"
     : snapshot?.source === "local-powershell" ? "SSH 终端增强仅适用于 SSH 会话"
     : snapshot?.localShell ? "本机终端启动的 SSH 可在应用设置中手动启停增强"
     : snapshot?.status !== "connected" ? "请先连接 SSH 终端"
@@ -128,7 +129,7 @@ export function TerminalEnhancementButton({ runtime, sessions, tools, disabled, 
     : runtime?.getForegroundEnhancementBinding() ? "在空闲提示符处点击停用" : "请在应用设置中停用"}`;
 
   function toggleEnhancement() {
-    if (unavailable || checking) return;
+    if (disabled || unavailable || checking) return;
     if (!requested) { void apply({ kind: "enable" }); return; }
     const binding = runtime?.getForegroundEnhancementBinding();
     if (binding) void apply({ kind: "disable", binding });

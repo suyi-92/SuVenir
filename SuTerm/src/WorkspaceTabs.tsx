@@ -31,8 +31,9 @@ function unavailableShellReason(installed: LocalShellAvailability, shell: Detect
   return availability?.available ? undefined : `不可用：${availability?.reason || "未检测到可启动的终端"}`;
 }
 
-export function NewSessionMenu({ disabled, onChooseHost, onLocalShell }: {
+export function NewSessionMenu({ disabled, workbenchInert, onChooseHost, onLocalShell }: {
   disabled: boolean;
+  workbenchInert?: boolean;
   onChooseHost?: () => void;
   onLocalShell: (shell?: DetectedLocalSshShell) => void;
 }) {
@@ -61,10 +62,11 @@ export function NewSessionMenu({ disabled, onChooseHost, onLocalShell }: {
   );
   return <DropdownMenu align="start" open={open && !disabled}
     onOpenChange={next => {
+      if (next && disabled) return;
       if (next) { pending.current = null; refresh(true); }
       setOpen(next);
     }}
-    trigger={onChooseHost ? <IconButton icon="plus" size="sm" label="新建终端" disabled={disabled} onFocus={runPending} />
+    trigger={onChooseHost ? <IconButton icon="plus" size="sm" label="新建终端" disabled={disabled && !workbenchInert} onFocus={runPending} />
       : <Button variant="secondary" size="sm" disabled={disabled} onFocus={runPending}>选择本地终端</Button>}
     items={items} />;
 }
@@ -75,13 +77,14 @@ const sshTerminalLabels: Record<SshTerminalMode, string> = {
   builtin: "SuTerm 内置 SSH",
 };
 
-export function LocalSshMenu({ target, current, disabledReason, onSelect }: {
+export function LocalSshMenu({ target, current, blocked, disabledReason, onSelect }: {
   target: string;
   current?: LocalSshShell;
+  blocked: boolean;
   disabledReason?: string;
   onSelect: (shell: LocalSshShell | undefined) => void;
 }) {
-  const disabled = !!disabledReason;
+  const disabled = blocked || Boolean(disabledReason);
   const currentMode = current ?? "builtin";
   const [openTarget, setOpenTarget] = useState<string | null>(null);
   const { installed, refresh } = useLocalShellAvailability();
@@ -108,8 +111,9 @@ export function LocalSshMenu({ target, current, disabledReason, onSelect }: {
 
   if (disabledReason) return <UnavailableTerminalAction icon="layers" label="切换终端" reason={disabledReason} />;
   return <SuTermTooltipMenu open={open} tooltip={`切换终端 · 当前为 ${sshTerminalLabels[currentMode]}，可为同一主机另开标签`} onOpenChange={next => {
+    if (next && disabled) return;
     if (next) { selection.current = null; refresh(); }
-    setOpenTarget(next && !disabled ? target : null);
+    setOpenTarget(next ? target : null);
   }} trigger={<IconButton size="sm" variant="ghost" icon="layers" label="切换终端" onFocus={() => {
     const chosen = selection.current;
     if (chosen) queueMicrotask(() => {

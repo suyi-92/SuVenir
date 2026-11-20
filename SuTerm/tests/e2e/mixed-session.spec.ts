@@ -171,13 +171,12 @@ test("terminal toolbar uses square icon buttons and explains enabled and disable
   await emitSsh(page, terminal, { type: "transport", transportId: "toolbar-fixture", epoch: "toolbar-epoch", channelId: 3,
     securityContext: "toolbar-context", pid: 10, backend: "raw" });
   const actions = page.getByRole("group", { name: "终端工具", exact: true });
-  const commands = actions.getByRole("button", { name: "终端命令", exact: true });
   const quick = actions.getByRole("button", { name: "常用指令", exact: true });
   const enhancement = actions.getByRole("button", { name: "终端增强", exact: true });
   const switchTerminal = actions.getByRole("button", { name: "切换终端", exact: true });
   await expect(enhancement).toBeEnabled();
-  await expect(actions.getByRole("button")).toHaveCount(4);
-  for (const button of [commands, quick, enhancement, switchTerminal]) {
+  await expect(actions.getByRole("button")).toHaveCount(3);
+  for (const button of [quick, enhancement, switchTerminal]) {
     await expect(button).toBeInViewport({ ratio: 1 });
     await expect(button).toHaveAttribute("data-icon-only", "true");
     await expect(button).toHaveAttribute("data-size", "sm");

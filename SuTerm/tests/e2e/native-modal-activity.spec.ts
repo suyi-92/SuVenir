@@ -1,0 +1,140 @@
+import { expect, test, type Page } from "@playwright/test";
+import { installSshMock, sshCalls } from "./ssh-fixture";
+
+async function installNativeModalFixture(page: Page) {
+  await page.addInitScript(() => {
+    const runtime = window as any;
+    runtime.ipc = {};
+    runtime.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener() {} };
+    const events = new Map<string, number>();
+    const views = new Map<string, { revision: number; view: any }>();
+    const shown: string[] = [];
+    const pending = new Map<number, { claim: unknown; complete(value: unknown): void }>();
+    let requestId = 0;
+    const session = (kind: string) => ({ ownerEpoch: 1, clientEpoch: 1, windowId: `app-${kind}` });
+    const emit = (event: string, payload: unknown) => runtime.__sshTest.dispatchEvent(events.get(event), payload);
+    const originalInvoke = runtime.__TAURI_INTERNALS__.invoke;
+    runtime.__TAURI_INTERNALS__.invoke = async (command: string, args: any = {}) => {
+      if (command === "plugin:event|listen") {
+        events.set(args.event, args.handler);
+        return args.handler;
+      }
+      if (command === "native_windows_owner_register") return 1;
+      if (command === "native_windows_owner_status") return session(args.kind);
+      if (command === "native_windows_show") { shown.push(args.kind); return; }
+      if (command === "native_windows_owner_publish" && args.frame.type === "view") {
+        views.set(args.frame.view.kind, args.frame);
+        emit("native-window-displayed", { session: args.expected, lease: args.frame.view.lease, revision: args.frame.revision });
+        return;
+      }
+      if (command === "native_windows_owner_claim") return pending.get(args.id)?.claim ?? null;
+      if (command === "native_windows_owner_respond") {
+        pending.get(args.id)?.complete(args.error);
+        pending.delete(args.id);
+        return;
+      }
+      return originalInvoke(command, args);
+    };
+
+    function buttonCapability(node: any, label: string): string | undefined {
+      if (Array.isArray(node)) return node.map(child => buttonCapability(child, label)).find(Boolean);
+      if (node?.$native !== "element") return;
+      if (node.type === "Button" && node.props.children === label) return node.props.onClick?.id;
+      return buttonCapability(node.props.children, label);
+    }
+    runtime.__nativeModalTest = {
+      hasView: (kind: string) => views.has(kind),
+      hostSupportIsOpen: () => views.get("host")?.view.blockedByHostSupport === true,
+      shown,
+      press(kind: string, label: string) {
+        const frame = views.get(kind);
+        const handlerId = buttonCapability(frame?.view.tree, label);
+        if (!frame || !handlerId) throw new Error(`No native action ${kind}/${label}`);
+        const id = ++requestId;
+        const target = session(kind);
+        return new Promise(resolve => {
+          pending.set(id, { complete: resolve, claim: { session: target, command: { operation: "event", args: {
+            lease: frame.view.lease, revision: frame.revision, handlerId, values: [],
+          } } } });
+          emit("native-window-request", { windowId: target.windowId, id });
+        });
+      },
+      close(kind: string) {
+        emit("native-window-close", { kind, lease: views.get(kind)?.view.lease });
+      },
+    };
+  });
+}
+
+for (const theme of ["light", "dark"]) {
+  test(`native host modals keep background activity buttons stable in ${theme}`, async ({ page }) => {
+    const host = { alias: "modal-fixture", address: "192.0.2.53", port: 22, user: "fixture" };
+    await installSshMock(page, true, [host]);
+    await installNativeModalFixture(page);
+    await page.addInitScript(theme => {
+      localStorage.setItem("suterm.design.v3", "1");
+      localStorage.setItem("mono-theme", theme);
+    }, theme);
+    await page.goto("/");
+    const edit = page.getByRole("button", { name: `编辑 ${host.alias}`, exact: true });
+    const shell = page.locator(".workbench");
+    if (theme === "dark") {
+      await page.getByRole("button", { name: `打开 ${host.alias} 终端`, exact: true }).click();
+      await expect(shell.locator(".terminal-emulator")).toContainText("fixture-remote");
+    }
+    const workbenchButtons = shell.locator(".activity-bar button, .workbench-command-bar button, .workspace-terminal-actions button, .workspace-navigation [aria-label='新建终端']");
+    const measureButtons = () => workbenchButtons.evaluateAll(buttons => buttons.map(button => {
+      const box = button.getBoundingClientRect();
+      const style = getComputedStyle(button);
+      return {
+        label: button.getAttribute("aria-label"),
+        box: [box.x, box.y, box.width, box.height],
+        background: style.backgroundColor, border: style.border, color: style.color, opacity: style.opacity,
+        pressed: button.getAttribute("aria-pressed"), expanded: button.getAttribute("aria-expanded"),
+      };
+    }));
+    const waitForView = async (kind: string) => expect.poll(() => page.evaluate(kind =>
+      (window as any).__nativeModalTest.hasView(kind), kind)).toBe(true);
+
+    await expect(edit).toBeVisible();
+    const baseline = await measureButtons();
+    expect(baseline.length).toBeGreaterThanOrEqual(6);
+    await edit.click();
+    await waitForView("host");
+    await expect(shell).toHaveAttribute("inert", "");
+    expect(await measureButtons()).toEqual(baseline);
+
+    const files = shell.locator('button[aria-controls="sftp-panel"]');
+    await files.evaluate(element => (element as HTMLElement).focus());
+    await expect(files).not.toBeFocused();
+    const fileBox = await files.boundingBox();
+    expect(fileBox).not.toBeNull();
+    await page.mouse.click(fileBox!.x + fileBox!.width / 2, fileBox!.y + fileBox!.height / 2);
+    await page.keyboard.press("Alt+F10");
+    await page.keyboard.press("F5");
+    await page.keyboard.press("Control+r");
+    await expect(shell).toHaveAttribute("data-sidebar", "hosts");
+    await expect(page.getByRole("dialog", { name: /^(工作台|终端)命令$/u })).toHaveCount(0);
+    expect(await sshCalls(page, "lifecycle_request")).toHaveLength(0);
+
+    const recall = page.getByRole("button", { name: "找回当前窗口", exact: true });
+    await expect(recall).toBeVisible();
+    await recall.click();
+    await expect.poll(() => page.evaluate(() => (window as any).__nativeModalTest.shown.filter((kind: string) => kind === "host").length)).toBe(2);
+    await recall.evaluate(element => (element as HTMLElement).blur());
+
+    const actionError = await page.evaluate(() => (window as any).__nativeModalTest.press("host", "SSH 配置来源"));
+    expect(actionError).toBeNull();
+    await waitForView("host-support");
+    await expect.poll(() => page.evaluate(() => (window as any).__nativeModalTest.hostSupportIsOpen())).toBe(true);
+    await expect(shell).toHaveAttribute("inert", "");
+    expect(await measureButtons()).toEqual(baseline);
+    await page.evaluate(() => (window as any).__nativeModalTest.close("host-support"));
+    await expect.poll(() => page.evaluate(() => (window as any).__nativeModalTest.hostSupportIsOpen())).toBe(false);
+    await expect(shell).toHaveAttribute("inert", "");
+    await page.evaluate(() => (window as any).__nativeModalTest.close("host"));
+    await expect(shell).not.toHaveAttribute("inert", "");
+    await expect(edit).toBeFocused();
+    expect(await measureButtons()).toEqual(baseline);
+  });
+}
