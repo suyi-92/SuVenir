@@ -70,30 +70,26 @@
   .shell-command-editor-fields { grid-template-columns: minmax(0, 1fr); }
 }
 
-.shell-command-card[data-command-id] { padding-inline-start: 1.875rem; }
-.shell-command-reorder {
+.shell-command-card:has(> [data-shell-command-reorder]) { padding-inline-start: calc(var(--ui-control-sm) + .5rem); }
+button[data-shell-command-reorder] {
   position: absolute;
   z-index: 1;
   inset-block-start: 50%;
   inset-inline-start: .25rem;
   transform: translateY(-50%);
-  display: grid;
-  place-items: center;
-  inline-size: 1.375rem;
-  block-size: 1.875rem;
-  padding: 0;
-  border: 0;
-  border-radius: .25rem;
-  background: transparent;
-  color: inherit;
   opacity: .5;
-  cursor: default;
   touch-action: none;
   user-select: none;
 }
-.shell-command-reorder:hover, .shell-command-reorder:focus-visible, [data-command-drag-source] > .shell-command-reorder { opacity: 1; }
-.shell-command-reorder:focus { outline: none; }
-:root:not([data-ui-input-modality="pointer"]) .shell-command-list:not([data-command-dragging]) .shell-command-reorder:focus-visible > svg {
+button[data-shell-command-reorder]:hover,
+button[data-shell-command-reorder]:focus-visible,
+[data-command-drag-source] > button[data-shell-command-reorder] { opacity: 1; }
+:root .shell-command-card > button[data-shell-command-reorder]:focus-visible {
+  outline: none;
+  border-color: transparent;
+  box-shadow: none;
+}
+:root:not([data-ui-input-modality="pointer"]) .shell-command-list:not([data-command-dragging]) button[data-shell-command-reorder]:focus-visible svg {
   color: var(--ui-accent);
   stroke-width: 3;
 }

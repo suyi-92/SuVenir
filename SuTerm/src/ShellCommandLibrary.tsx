@@ -1,6 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
-import { Dialog, type DialogProps } from "@mono-ui/core";
-import { GripVertical } from "lucide-react";
+import { Dialog, IconButton, type DialogProps } from "@mono-ui/core";
 
 type CommandDropPosition = "before" | "after";
 interface ShellCommandListProps {
@@ -46,7 +45,7 @@ interface CommandDrag {
 }
 
 const commandCardSelector = ".shell-command-card[data-command-id]";
-const reorderHandleSelector = ".shell-command-reorder";
+const reorderHandleSelector = "button[data-shell-command-reorder]";
 const dragOffsetProperty = "--shell-command-drag-offset";
 const CommandReorder = createContext<"absent" | "enabled" | "disabled">("absent");
 
@@ -274,10 +273,11 @@ export function ShellCommandList({ children, className = "shell-command-list", "
       onPointerDownCapture={event => { if (event.isPrimary) gesturePointer.current = null; }}
       onPointerDown={event => {
         if (reorder !== "enabled" || drag.current || landing.current || event.button !== 0 || !event.isPrimary || !(event.target instanceof Element)) return;
-        const handle = event.target.closest<HTMLButtonElement>(reorderHandleSelector);
-        const card = handle?.closest<HTMLElement>(commandCardSelector);
+        const handle = event.target.closest(reorderHandleSelector);
+        if (!(handle instanceof HTMLButtonElement)) return;
+        const card = handle.closest<HTMLElement>(commandCardSelector);
         const root = event.currentTarget;
-        if (!handle || !card || card.parentElement !== root) return;
+        if (!card || card.parentElement !== root) return;
         const { pointerId, clientX: x, clientY: y } = event;
         handle.setPointerCapture(pointerId);
         gesturePointer.current = pointerId;
@@ -348,7 +348,7 @@ export function ShellCommandList({ children, className = "shell-command-list", "
       onKeyDown={event => {
         if (reorder !== "enabled" || !onReorder || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
           || (event.key !== "ArrowUp" && event.key !== "ArrowDown")
-          || !(event.target instanceof HTMLElement) || !event.target.matches(reorderHandleSelector)) return;
+          || !(event.target instanceof HTMLButtonElement) || !event.target.matches(reorderHandleSelector)) return;
         const card = event.target.closest<HTMLElement>(commandCardSelector);
         if (!card || card.parentElement !== event.currentTarget) return;
         event.preventDefault();
@@ -393,11 +393,10 @@ export function ShellCommandCard({ children, "data-selected": selected, "data-co
     card.querySelector<HTMLButtonElement>("[data-shell-command-select]")?.focus({ preventScroll: true });
     onClick();
   }}>
-    {reorder !== "absent" && id && <button type="button" className="shell-command-reorder" aria-disabled={reorder === "disabled" || undefined}
-      aria-label={name ? `调整「${name}」的顺序` : "调整命令顺序"} aria-keyshortcuts="ArrowUp ArrowDown"
-      onClick={event => event.stopPropagation()}>
-      <GripVertical size={16} aria-hidden="true" />
-    </button>}
+    {reorder !== "absent" && id && <IconButton icon="grip" size="sm" data-shell-command-reorder
+      label={name ? `调整「${name}」的顺序` : "调整命令顺序"}
+      aria-disabled={reorder === "disabled" || undefined} aria-keyshortcuts="ArrowUp ArrowDown"
+      onClick={event => event.stopPropagation()} />}
     {children}
   </section>;
 }

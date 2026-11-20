@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { activeBackendId, chooseTerminalAction, installSshMock, outputSsh, sshCalls, terminalShortcut } from "./ssh-fixture";
 
 const host = { id: "shared-entry", name: "Shared entry", address: "192.0.2.207", port: 22, user: "tester", group: "test", note: "Synthetic shared terminal entry" };
@@ -244,6 +244,20 @@ test("command sorting persists across the library and quick menu while editing u
   }, host);
   await page.reload();
   await connectSharedHost(page);
+
+  const handleAppearance = (handle: Locator) => handle.evaluate(async button => {
+    const style = getComputedStyle(button);
+    // Resolve the hover transition before comparing two handles.
+    const cursor = style.cursor;
+    await Promise.allSettled(button.getAnimations().map(animation => animation.finished));
+    return { cursor, width: style.width, height: style.height, radius: style.borderRadius,
+      background: style.backgroundColor, color: style.color, dots: button.querySelector("svg")?.innerHTML };
+  });
+  await page.locator(".pane-heading:visible").hover();
+  const paneGrip = page.getByRole("button", { name: `拖动 ${host.name} 会话 1`, exact: true });
+  await paneGrip.hover();
+  const paneGripAppearance = await handleAppearance(paneGrip);
+  expect(paneGripAppearance.cursor).toBe("pointer");
   await chooseTerminalAction(page, "命令片段");
 
   const library = page.getByRole("dialog", { name: "命令", exact: true });
@@ -341,12 +355,17 @@ test("command sorting persists across the library and quick menu while editing u
   await search.fill("Alpha");
   await expectLibraryOrder([2, 3, 12, 0]);
   const grip = library.getByRole("button", { name: "调整「指令 12」的顺序", exact: true });
+  await grip.hover();
+  await expect.poll(() => handleAppearance(grip)).toEqual(paneGripAppearance);
   const from = await grip.boundingBox();
   const to = await library.locator('[data-command-id="two"]').boundingBox();
-  if (!from || !to) throw new Error("The command grips and cards must be visible");
+  const summary = await library.locator('[data-command-id="twelve"] .shell-command-summary').boundingBox();
+  if (!from || !to || !summary) throw new Error("The command grips and cards must be visible");
+  expect(from.x + from.width).toBeLessThan(summary.x);
   await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
   await page.mouse.down();
   await page.mouse.move(to.x + 16, to.y + 8, { steps: 10 });
+  await expect(grip).toHaveCSS("cursor", "default");
   await page.mouse.up();
   await expectLibraryOrder([12, 2, 3, 0]);
   await expect.poll(() => page.evaluate(() => localStorage.getItem("suterm.command-sort.v1"))).toBe("manual");
