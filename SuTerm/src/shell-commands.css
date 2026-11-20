@@ -13,10 +13,17 @@
 .ui-dialog-body:has(> .shell-command-library) { padding: 0; }
 .ui-dialog-body > .shell-command-library { padding: 24px; }
 .shell-command-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
-.shell-commands > [role="tablist"] { padding-bottom: .75rem; border-bottom: 1px solid var(--ui-border); }
-.shell-command-library-bar { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem 1rem; }
-.shell-command-filters { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); flex: 1 1 20rem; gap: .75rem; min-width: 0; }
-.shell-command-filters > * { min-width: 0; }
+.shell-command-header, .shell-command-library-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: .5rem 1rem;
+}
+.shell-command-header { padding-bottom: .75rem; border-bottom: 1px solid var(--ui-border); }
+.shell-command-search { flex: 0 1 18rem; min-width: 0; }
+.shell-command-group-filter { flex: 1 1 9rem; max-width: 13rem; min-width: 0; }
+.shell-command-library-bar .shell-command-toolbar { gap: .25rem; }
 .shell-command-workspace { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); align-items: start; gap: 1rem; }
 .shell-command-editor, .shell-command-send { display: grid; gap: .75rem; }
 .shell-command-editor { border: 0; padding: 0; margin: 0; min-inline-size: 0; }
@@ -56,9 +63,51 @@
 }
 
 @container (max-width: 24rem) {
-  .shell-command-filters { grid-template-columns: minmax(0, 1fr); }
+  .shell-command-search { flex-basis: 100%; }
 }
 
 @media (max-width: 480px) {
   .shell-command-editor-fields { grid-template-columns: minmax(0, 1fr); }
+}
+
+.shell-command-card[data-command-id] { padding-inline-start: 1.875rem; }
+.shell-command-reorder {
+  position: absolute;
+  z-index: 1;
+  inset-block-start: 50%;
+  inset-inline-start: .25rem;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  inline-size: 1.375rem;
+  block-size: 1.875rem;
+  padding: 0;
+  border: 0;
+  border-radius: .25rem;
+  background: transparent;
+  color: inherit;
+  opacity: .5;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.shell-command-reorder:hover, .shell-command-reorder:focus-visible, [data-command-drag-source] > .shell-command-reorder { opacity: 1; }
+.shell-command-reorder:focus-visible { outline: 2px solid var(--ui-accent); outline-offset: -1px; }
+.shell-command-reorder[aria-disabled="true"] { cursor: default; }
+.shell-command-list[data-command-dragging] { cursor: grabbing; user-select: none; }
+.shell-command-list[data-command-dragging] .shell-command-reorder { cursor: grabbing; }
+.shell-command-list[data-command-dragging] > .shell-command-card::after {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  inset: -.1875rem 0;
+  cursor: grabbing;
+}
+.shell-command-list[data-command-dragging] > .shell-command-card[data-command-drop="before"]::after { border-block-start: 2px solid var(--ui-accent); }
+.shell-command-list[data-command-dragging] > .shell-command-card[data-command-drop="after"]::after { border-block-end: 2px solid var(--ui-accent); }
+.shell-command-card[data-command-drag-source] { border-style: dashed; }
+
+@media (forced-colors: active) {
+  .shell-command-reorder:focus-visible { outline-color: Highlight; }
+  .shell-command-list[data-command-dragging] > .shell-command-card[data-command-drop]::after { border-block-color: Highlight; }
 }

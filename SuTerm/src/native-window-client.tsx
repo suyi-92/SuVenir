@@ -411,7 +411,8 @@ export class NativeWindowBridge {
 function isWireElement(value: unknown): value is NativeWireElement { return object(value) && value.$native === "element"; }
 function isWireHandler(value: unknown): value is NativeWireHandler { return object(value) && value.$native === "handler" && typeof value.id === "string" && typeof value.event === "string"; }
 interface RenderContext { send: SendEvent; revision: number; lease: string; kind: string; interactive: boolean; entered: boolean; requireExplicitOpen: boolean }
-const transientTypes = new Set(["SelectField", "DropdownMenu", "Tooltip"]);
+const menuTypes = new Set(["DropdownMenu", "SuTermTooltipMenu"]);
+const transientTypes = new Set(["SelectField", "Tooltip", "SuTermTooltip", ...menuTypes]);
 function wireText(value: NativeWireValue | undefined): string {
   if (typeof value === "string" || typeof value === "number") return String(value);
   if (Array.isArray(value)) return value.map(wireText).join("");
@@ -431,8 +432,8 @@ function makeElement(node: NativeWireElement, context: RenderContext, path: stri
   const type = nativeElementType(node.type) as ElementType;
   const sourceLocal = transientTypes.has(node.type) || ["NativeClipboardCopy","NativeDownload","SettingsCenter"].includes(node.type);
   const key = `${sourceLocal ? `${context.lease}:` : ""}${node.key ?? path}${transientTypes.has(node.type) ? `:interactive:${context.interactive}` : ""}`;
-  if (["Combobox", "SelectField", "Toggle", "Tooltip", "SftpDirectoryTable", "SftpTextEditor"].includes(node.type)) props.disabled = props.disabled === true || !context.interactive;
-  if (node.type === "DropdownMenu" && !context.interactive) props.open = false;
+  if (["Combobox", "SelectField", "Toggle", "Tooltip", "SuTermTooltip", "SftpDirectoryTable", "SftpTextEditor"].includes(node.type)) props.disabled = props.disabled === true || !context.interactive;
+  if (menuTypes.has(node.type) && !context.interactive) props.open = false;
   if (node.type === "ShellCommandEditorDialog" && (!context.interactive || !context.entered)) props.open = false;
   return type === Fragment ? createElement(Fragment, {key}, props.children as ReactNode) : createElement(type, {...props,key});
 }
@@ -446,7 +447,7 @@ function decode(value: NativeWireValue | undefined, context: RenderContext, path
     const props = decodedProps(value,context,path);
     const controlled = (Object.hasOwn(props,"value") || Object.hasOwn(props,"checked")) && ["onChange","onValueChange","onCheckedChange"].some(name=>typeof props[name] === "function");
     if (controlled) return createElement(ControlledElement,{node:value,context,path,props,key});
-    if (value.type === "DropdownMenu" && typeof props.open === "boolean") return createElement(ControlledTransient,{node:value,context,path,props,key});
+    if (menuTypes.has(value.type) && typeof props.open === "boolean") return createElement(ControlledTransient,{node:value,context,path,props,key});
     return makeElement(value,context,path,props);
   }
   if (isWireHandler(value)) return (...args: unknown[]) => {

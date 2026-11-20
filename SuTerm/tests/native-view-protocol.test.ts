@@ -47,13 +47,32 @@ test("stable field capabilities call the latest callback, while keyed targets an
   encoder.reset(); assert.equal(encoder.handlers.size, 0);
 });
 
-test("the native command library sorts cards and keeps editing in a separate modal", { timeout: 30_000 }, async () => {
+test("command reordering has a scoped capability with three validated arguments", () => {
+  const encoder = createViewEncoder();
+  const { ShellCommandList } = protocol.nativeViewComponents;
+  const calls: unknown[][] = [];
+  const view = (scope: string) => ({ tree: h(ShellCommandList, { "data-reorder-scope": scope, onReorder: (...args: unknown[]) => calls.push(args) }) });
+  const [id] = ids(encoder.encodeView(view("initial")).tree);
+  assert.equal(ids(encoder.encodeView(view("initial")).tree)[0], id);
+  const reorder = encoder.handlers.get(id);
+  for (const args of [["one", "two"], ["one", "two", "inside"], ["one", "one", "before"], ["", "two", "before"], [25, "two", "before"]]) {
+    assert.throws(() => reorder(...args), /onReorder/);
+  }
+  reorder("one", "two", "after");
+  assert.deepEqual(calls, [["one", "two", "after"]]);
+  const [next] = ids(encoder.encodeView(view("changed")).tree);
+  assert.notEqual(next, id);
+  assert.equal(encoder.handlers.has(id), false);
+  assert.throws(() => encoder.encodeView({ tree: h("div", { onReorder: () => undefined }) }), /未登记属性/);
+});
+
+test("the native command library sorts cards and Escape cancels drags in both display surfaces", { timeout: 30_000 }, async () => {
   const { chromium, expect } = await import("@playwright/test");
   const bundle = await build({
     stdin: { resolveDir: project, sourcefile: "command-library-fixture.tsx", loader: "tsx", contents: `
-      import React, { useRef } from 'react';
+      import React, { useRef, useState } from 'react';
       import { createRoot } from 'react-dom/client';
-      import { TooltipProvider } from '@mono-ui/core';
+      import { Dialog, TooltipProvider } from '@mono-ui/core';
       import '@mono-ui/core/styles.css';
       import { ShellCommands } from './src/ShellCommands';
       import { CommandRepositoryStore, commandStorageKey, exportCommands } from './src/command-storage';
@@ -68,18 +87,25 @@ test("the native command library sorts cards and keeps editing in a separate mod
       ]));
       const repository = new CommandRepositoryStore(), history = new CommandHistoryStore();
       const encoder = createViewEncoder(), sends = window.__commandSends = [];
+      const reorders = window.__commandReorders = [];
+      const embedded = new URLSearchParams(location.search).has('embedded');
       window.__commandClosed = false;
       function View() {
         const revision = useRef(0);
+        const [open, setOpen] = useState(true);
         const tree = ShellCommands({ repository, history,
           target: { hostId: 'fixture', group: '', connectionId: 'fixture', channelId: 'fixture', attempt: '1', connected: true, shell: 'bash' },
           broadcastTargets: [{ sessionId: 'broadcast-fixture', attempt: 1, label: 'Broadcast fixture', shell: 'bash', hostId: 'fixture', group: '' }],
           onSend: async ({ execute }) => { sends.push(execute); },
         });
+        if (embedded) return <Dialog open={open} modal={false} title="Command library fixture" onOpenChange={setOpen}>{tree}</Dialog>;
         const encoded = encoder.encodeView({ tree });
         return <div className="native-window-client"><NativeWindowSurface revision={++revision.current}
           view={{ kind: 'shell-commands', lease: 'fixture', title: 'Command library fixture', tree: encoded.tree, modal: false, blocked: false }}
-          onClose={() => { window.__commandClosed = true; }} send={async (id, args) => ({ result: await encoder.handlers.get(id)(...decodeNativeEventArgs(encodeNativeEventArgs(args))) })} />
+          onClose={() => { window.__commandClosed = true; }} send={async (id, args) => {
+            if (args.length === 3) reorders.push(args);
+            return { result: await encoder.handlers.get(id)(...decodeNativeEventArgs(encodeNativeEventArgs(args))) };
+          }} />
         </div>;
       }
       createRoot(document.getElementById('root')).render(<TooltipProvider delayDuration={0}><View /></TooltipProvider>);
@@ -117,6 +143,56 @@ test("the native command library sorts cards and keeps editing in a separate mod
     await sort.click();
     await page.getByRole("menuitem", { name: "名称（升序）", exact: true }).click();
     await expect(cardNames).toHaveText(["First command", "Second command"]);
+    const firstGrip = first.getByRole("button", { name: "调整「First command」的顺序" });
+    const secondGrip = second.getByRole("button", { name: "调整「Second command」的顺序" });
+    const reorders = () => page.evaluate(() => (window as Window & { __commandReorders?: unknown[][] }).__commandReorders);
+    const dragFrom = async (grip: typeof firstGrip) => {
+      const box = await grip.boundingBox();
+      assert.ok(box);
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      await expect(grip).toHaveCSS("opacity", "1");
+      await page.mouse.down();
+    };
+    const dragAfter = async (card: typeof first) => {
+      const box = await card.boundingBox();
+      assert.ok(box);
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height * .8, { steps: 6 });
+    };
+    await expect(firstGrip).toHaveCSS("opacity", "0.5");
+    await dragFrom(firstGrip);
+    await dragAfter(second);
+    await expect(second).toHaveAttribute("data-command-drop", "after");
+    await expect(firstGrip).toHaveCSS("opacity", "1");
+    assert.deepEqual(await reorders(), []);
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    await expect(second).not.toHaveAttribute("data-command-drop");
+    assert.equal(await page.evaluate(() => (window as Window & { __commandClosed?: boolean }).__commandClosed), false);
+    assert.deepEqual(await reorders(), []);
+    await dragFrom(firstGrip);
+    await dragAfter(second);
+    await page.mouse.move(990, 800);
+    await page.mouse.up();
+    await expect(second).not.toHaveAttribute("data-command-drop");
+    assert.deepEqual(await reorders(), []);
+    await dragFrom(firstGrip);
+    await dragAfter(second);
+    await page.mouse.up();
+    await expect(cardNames).toHaveText(["Second command", "First command"]);
+    await expect(firstTitle).toHaveAttribute("aria-pressed", "false");
+    await expect(secondTitle).toHaveAttribute("aria-pressed", "false");
+    assert.deepEqual(await reorders(), [["first", "second", "after"]]);
+    await firstGrip.press("ArrowUp");
+    await expect(cardNames).toHaveText(["First command", "Second command"]);
+    await expect(firstGrip).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(cardNames).toHaveText(["Second command", "First command"]);
+    await expect(firstGrip).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await expect(cardNames).toHaveText(["First command", "Second command"]);
+    await expect(firstGrip).toBeFocused();
+    const expectedReorders = [["first", "second", "after"], ["first", "second", "before"], ["first", "second", "after"], ["first", "second", "before"]];
+    assert.deepEqual(await reorders(), expectedReorders);
     const initialBounds = await cards.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
     await first.getByText("Synthetic test command", { exact: true }).click();
     await expect(firstTitle).toHaveAttribute("aria-pressed", "true");
@@ -160,6 +236,11 @@ test("the native command library sorts cards and keeps editing in a separate mod
     await expect(firstTitle).toHaveAttribute("aria-pressed", "true");
     await second.getByRole("button", { name: "置顶", exact: true }).click();
     await expect(second.getByRole("button", { name: "取消置顶" })).toBeVisible();
+    await dragFrom(secondGrip);
+    await dragAfter(first);
+    await expect(first).not.toHaveAttribute("data-command-drop");
+    await page.mouse.up();
+    assert.deepEqual(await reorders(), expectedReorders);
     await expect(firstTitle).toHaveAttribute("aria-pressed", "true");
     await secondTitle.press("Space");
     await expect(secondTitle).toHaveAttribute("aria-pressed", "true");
@@ -193,6 +274,20 @@ test("the native command library sorts cards and keeps editing in a separate mod
     await expect.poll(sent).toEqual([false]);
     await execute.click();
     await expect.poll(sent).toEqual([false, true]);
+
+    await page.goto("http://localhost/command-library/?embedded");
+    const embeddedLibrary = page.getByRole("dialog", { name: "Command library fixture" });
+    await expect(firstGrip).toBeVisible();
+    await dragFrom(firstGrip);
+    await dragAfter(second);
+    await expect(second).toHaveAttribute("data-command-drop", "after");
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    await expect(embeddedLibrary).toBeVisible();
+    await expect(second).not.toHaveAttribute("data-command-drop");
+    await expect(cardNames).toHaveText(["First command", "Second command"]);
+    await page.keyboard.press("Escape");
+    await expect(embeddedLibrary).toBeHidden();
     assert.deepEqual(errors, []);
   } finally {
     await browser.close();

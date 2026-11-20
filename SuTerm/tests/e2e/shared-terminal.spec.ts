@@ -263,6 +263,36 @@ test("command sorting persists across the library and quick menu while editing u
   await expectQuickGroups([["Alpha", [2, 12]], ["Gamma", [11]], ["未分组", [1]]]);
   await manage.click();
   await expectLibraryOrder([2, 3, 12, 11, 1, 0, 4]);
+
+  const tools = library.getByRole("group", { name: "命令仓库操作" });
+  for (const label of ["命令排序", "新建命令", "重新读取", "导入命令", "导出命令"]) {
+    const button = tools.getByRole("button", { name: label, exact: true });
+    await expect(button).toHaveAttribute("data-icon-only", "true");
+    await button.hover();
+    await expect.poll(() => page.getByRole("tooltip").allTextContents(), { timeout: 750 }).toEqual([label]);
+  }
+  const search = library.getByRole("textbox", { name: "搜索命令", exact: true });
+  await search.fill("Alpha");
+  await expectLibraryOrder([2, 3, 12, 0]);
+  const grip = library.getByRole("button", { name: "调整「指令 12」的顺序", exact: true });
+  const from = await grip.boundingBox();
+  const to = await library.locator('[data-command-id="two"]').boundingBox();
+  if (!from || !to) throw new Error("The command grips and cards must be visible");
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + 16, to.y + 8, { steps: 10 });
+  await page.mouse.up();
+  await expectLibraryOrder([12, 2, 3, 0]);
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("suterm.command-sort.v1"))).toBe("manual");
+  await search.fill("");
+  await expectLibraryOrder([12, 2, 3, 11, 1, 0, 4]);
+  await library.getByRole("button", { name: "关闭命令窗口", exact: true }).click();
+  await page.reload();
+  await connectSharedHost(page);
+  await quick.click();
+  await expectQuickGroups([["Alpha", [12, 2]], ["Gamma", [11]], ["未分组", [1]]]);
+  await manage.click();
+  await expectLibraryOrder([12, 2, 3, 11, 1, 0, 4]);
 });
 
 async function selectCommand(page: Page) {

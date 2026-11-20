@@ -3,8 +3,9 @@ import type { ShellKind } from "./shell-integration.ts";
 export const commandStorageKey = "suterm.commands.v1";
 export const commandSortPreferenceKey = "suterm.command-sort.v1";
 export const commandRepositoryLimit = 2_000;
-const commandSortOrders = ["name-asc", "name-desc", "added-newest", "added-oldest", "group"] as const;
+const commandSortOrders = ["name-asc", "name-desc", "added-newest", "added-oldest", "group", "manual"] as const;
 export type CommandSortOrder = typeof commandSortOrders[number];
+export type CommandDropPosition = "before" | "after";
 const defaultCommandSortOrder: CommandSortOrder = "name-asc";
 const commandCollator = new Intl.Collator(undefined, { numeric: true });
 export interface CommandParameter {
@@ -169,6 +170,7 @@ export function commandApplies(command: SavedCommand, target: { hostId: string; 
 export function sortCommands(commands: readonly SavedCommand[], order: CommandSortOrder = defaultCommandSortOrder): SavedCommand[] {
   return [...commands].sort((left, right) => {
     if (left.pinned !== right.pinned) return Number(right.pinned) - Number(left.pinned);
+    if (order === "manual") return 0;
     if (order === "added-newest" || order === "added-oldest") {
       // Undated commands share one position and keep their storage order.
       const chronology = (left.addedAt ?? -1) - (right.addedAt ?? -1);
@@ -184,6 +186,29 @@ export function sortCommands(commands: readonly SavedCommand[], order: CommandSo
     const names = commandCollator.compare(left.name, right.name);
     return order === "name-desc" ? -names : names;
   });
+}
+
+export function reorderVisibleCommands(
+  commands: readonly SavedCommand[], order: CommandSortOrder, visibleIds: ReadonlySet<string>,
+  sourceId: string, targetId: string, position: CommandDropPosition,
+): SavedCommand[] | null {
+  if (sourceId === targetId || !visibleIds.has(sourceId) || !visibleIds.has(targetId)) return null;
+  const sorted = sortCommands(commands, order);
+  const source = sorted.find(command => command.id === sourceId);
+  if (!source) return null;
+
+  // Hidden commands keep their slots. A move also preserves the pinned tier.
+  const inLane = (command: SavedCommand) => command.pinned === source.pinned && visibleIds.has(command.id);
+  const lane = sorted.filter(inLane);
+  const previous = lane.findIndex(command => command.id === sourceId);
+  lane.splice(previous, 1);
+  const target = lane.findIndex(command => command.id === targetId);
+  if (target < 0) return null;
+  const next = target + Number(position === "after");
+  if (previous === next) return null;
+  lane.splice(next, 0, source);
+  let index = 0;
+  return sorted.map(command => inLane(command) ? lane[index++] : command);
 }
 
 export function searchCommands(commands: readonly SavedCommand[], query: string, group = "", order?: CommandSortOrder): SavedCommand[] {

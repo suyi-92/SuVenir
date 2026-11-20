@@ -7,10 +7,11 @@ import { Command, Server, Terminal } from "lucide-react";
 import { TerminalRecordingPlayer } from "./TerminalRecordingPlayer";
 import { NativeSecretField } from "./NativeSecretField";
 import { SettingsCenter } from "./SettingsCenter";
-import { ShellCommandCard, ShellCommandEditorDialog, ShellCommandLibrary } from "./ShellCommandLibrary";
+import { ShellCommandCard, ShellCommandEditorDialog, ShellCommandLibrary, ShellCommandList } from "./ShellCommandLibrary";
 import { SftpDirectoryTable } from "./SftpDirectoryTable";
 import { SftpTextEditor } from "./SftpTextEditor";
 import { editorNewlineEditsValid } from "./sftp-editor-model";
+import { SuTermTooltip, SuTermTooltipMenu } from "./SuTermTooltip";
 
 /** The wire vocabulary contains shared UI and registered pure display
  * components. Their operations use opaque capabilities and closed argument data. */
@@ -18,7 +19,8 @@ export const nativeViewComponents = {
   ActionButton, Badge, Button, Checkbox, Collapsible, Combobox, DropdownMenu, IconButton,
   Notice, Progress, SelectField, SettingRow, TextField, TextArea, Tabs, Toggle, Tooltip, Command, Server, Terminal,
   TerminalRecordingPlayer, NativeSecretField, SettingsCenter, NativeAsyncAction, NativeClipboardCopy, NativeDownload, NativeSftpMaintenanceCancel, NativeSftpMaintenanceAction,
-  ShellCommandCard, ShellCommandEditorDialog, ShellCommandLibrary, SftpDirectoryTable, SftpTextEditor,
+  ShellCommandCard, ShellCommandEditorDialog, ShellCommandLibrary, ShellCommandList, SftpDirectoryTable, SftpTextEditor,
+  SuTermTooltip, SuTermTooltipMenu,
 };
 
 export function NativeAsyncAction({ actionId: _id, label, disabled, onExecute }: {
@@ -28,7 +30,7 @@ export function NativeAsyncAction({ actionId: _id, label, disabled, onExecute }:
 }
 
 export interface NativeClipboardCopyProps { text: string; label?: string }
-export interface NativeDownloadProps { text: string; fileName: string; label?: string }
+export interface NativeDownloadProps { text: string; fileName: string; label?: string; iconOnly?: boolean }
 
 export function NativeSftpMaintenanceCancel({ onCancel }: { onCancel(): unknown }) {
   return <Button type="button" variant="secondary" onClick={() => onCancel()}>取消后续维护操作</Button>;
@@ -47,16 +49,21 @@ export function NativeSftpMaintenanceAction({ action, disabled, onExecute }: Nat
     disabled={disabled} onClick={() => onExecute()}>{action === "planMirror" ? "选择本地根并预览镜像" : "确认执行已预览计划"}</Button>;
 }
 
-function NativeLocalAction({ label, action }: { label: string; action(): void | Promise<void> }) {
+function NativeLocalAction({ label, action, iconOnly }: { label: string; action(): void | Promise<void>; iconOnly?: boolean }) {
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
   const [pending, setPending] = useState(false);
-  return <div className="native-local-action"><Button type="button" disabled={pending} onClick={() => {
+  const execute = () => {
     setPending(true); setFeedback(null);
     try {
       const result = action();
       void Promise.resolve(result).then(() => setFeedback({ ok: true, text: "已完成" }), error => setFeedback({ ok: false, text: String(error) })).finally(() => setPending(false));
     } catch (error) { setFeedback({ ok: false, text: String(error) }); setPending(false); }
-  }}>{label}</Button>{feedback && <Notice tone={feedback.ok ? "positive" : "danger"}>{feedback.text}</Notice>}</div>;
+  };
+  return <div className="native-local-action">
+    {iconOnly ? <SuTermTooltip content={label}><IconButton type="button" icon="download" size="sm" variant="ghost" label={label} disabled={pending} onClick={execute} /></SuTermTooltip>
+      : <Button type="button" disabled={pending} onClick={execute}>{label}</Button>}
+    {feedback && (!iconOnly || !feedback.ok) && <Notice tone={feedback.ok ? "positive" : "danger"}>{feedback.text}</Notice>}
+  </div>;
 }
 
 /** User-activated browser capabilities must run in the window receiving the
@@ -69,8 +76,8 @@ export function NativeClipboardCopy({ text, label = "复制" }: NativeClipboardC
   }} />;
 }
 
-export function NativeDownload({ text, fileName, label = "导出原始存档" }: NativeDownloadProps) {
-  return <NativeLocalAction label={label} action={() => downloadText(text, fileName)} />;
+export function NativeDownload({ text, fileName, label = "导出原始存档", iconOnly }: NativeDownloadProps) {
+  return <NativeLocalAction label={label} iconOnly={iconOnly} action={() => downloadText(text, fileName)} />;
 }
 
 export function downloadText(text: string, fileName: string, mime = "application/json"): void {
@@ -134,6 +141,12 @@ function validateHandlerArgs(event: string, values: unknown[], component?: strin
   const invalid = () => { throw new Error(`窗口事件参数不符合 ${event} 的约定。`); };
   const single = () => { if (values.length !== 1) invalid(); return values[0]; };
   const narrowEvent = (value: unknown) => plainObject(value) && value.$native === "event" && plainObject(value.target) && typeof value.preventDefault === "function";
+  if (component === "ShellCommandList" && event === "onReorder") {
+    const [source, target, position] = values;
+    const commandId = (id: unknown) => typeof id === "string" && id.length > 0 && id.length <= 256 && !id.includes("\0");
+    if (values.length !== 3 || !commandId(source) || !commandId(target) || source === target || position !== "before" && position !== "after") invalid();
+    return;
+  }
   if (component === "TerminalRecordingPlayer" && event === "onRequestPage") {
     const after = single();
     if (!Number.isSafeInteger(after) || (after as number) < 0) invalid();
@@ -280,7 +293,7 @@ export class NativeViewEncoder {
     if (typeof value === "string") return value;
     if (typeof value === "number") { if (!Number.isFinite(value)) throw new Error("原生窗口内容含无效数字。"); return value; }
     if (typeof value === "function") {
-      if (!event || !eventNames.has(event) && !(component === "SftpDirectoryTable" && directoryEvents.has(event)) && !(component === "SftpTextEditor" && editorEvents.has(event)) && !(component === "TerminalRecordingPlayer" && event === "onRequestPage") && !((component === "NativeSftpMaintenanceAction" || component === "NativeAsyncAction") && event === "onExecute")) throw new Error(`原生窗口不支持函数属性：${event ?? path}`);
+      if (!event || !eventNames.has(event) && !(component === "SftpDirectoryTable" && directoryEvents.has(event)) && !(component === "SftpTextEditor" && editorEvents.has(event)) && !(component === "TerminalRecordingPlayer" && event === "onRequestPage") && !((component === "NativeSftpMaintenanceAction" || component === "NativeAsyncAction") && event === "onExecute") && !(component === "ShellCommandList" && event === "onReorder")) throw new Error(`原生窗口不支持函数属性：${event ?? path}`);
       if (blocked) return null;
       this.active.add(path);
       let id = this.ids.get(path);
@@ -368,12 +381,15 @@ export class NativeViewEncoder {
         const selectionBehavior = typeof item === "boolean" && (
           type === "SelectField" && key === "scrollButtons" || type === "Combobox" && (key === "allowCustomValue" || key === "clearable")
         );
-        if (!allowedDisplayProp(key) && !selectionBehavior) throw new Error(`原生窗口含未登记属性：${key}`);
+        const reorder = type === "ShellCommandList" && key === "onReorder" && typeof item === "function";
+        const downloadIcon = type === "NativeDownload" && key === "iconOnly" && typeof item === "boolean";
+        if (!allowedDisplayProp(key) && !selectionBehavior && !reorder && !downloadIcon) throw new Error(`原生窗口含未登记属性：${key}`);
         if (key === "onRememberAndRespond" && (type !== "NativeAuthentication" || p.scope !== "shared" || typeof item !== "function")) throw new Error("记住密码操作缺少共享认证上下文。");
         if (key === "start" && (type !== "ol" || !Number.isSafeInteger(item))) throw new Error("原生有序列表起始序号无效。");
         const disabledSubmit = key === "onSubmit" && type === "form" && typeof p.id === "string" && this.disabledForms.has(p.id);
         const responding = type === "NativeAuthentication" && (key === "onRespond" || key === "onRememberAndRespond") && p.submitting === true;
-        props[key] = this.encode(item, `${path}/${identity}/${key}`, key, depth + 1, disabled || disabledSubmit || responding, type, typeof p.type === "string" ? p.type : undefined);
+        const propPath = reorder ? `${key}/${JSON.stringify(p["data-reorder-scope"] ?? null)}` : key;
+        props[key] = this.encode(item, `${path}/${identity}/${propPath}`, key, depth + 1, disabled || disabledSubmit || responding, type, typeof p.type === "string" ? p.type : undefined);
       }
       return { $native: "element", type, key: value.key == null ? null : String(value.key), props };
     }

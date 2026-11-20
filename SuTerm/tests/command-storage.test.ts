@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { commandApplies, commandSortPreferenceKey, commandStorageKey, CommandRepositoryStore, exportCommands, importCommands, isSavedCommand, parseCommandStorage, prepareCommand, quoteShellArgument, repairCommandStorage, saveCommands, searchCommands, sortCommands, type SavedCommand } from "../src/command-storage.ts";
+import { commandApplies, commandSortPreferenceKey, commandStorageKey, CommandRepositoryStore, exportCommands, importCommands, isSavedCommand, parseCommandStorage, prepareCommand, quoteShellArgument, repairCommandStorage, reorderVisibleCommands, saveCommands, searchCommands, sortCommands, type SavedCommand } from "../src/command-storage.ts";
 
 const command: SavedCommand = { id: "cmd", name: "查找", group: "系统", description: "查找文件", template: "grep -- {{pattern}} {{file}}", pinned: false, hostIds: [], hostGroups: [], parameters: [
   { name: "pattern", label: "内容", kind: "secret", required: true }, { name: "file", label: "文件", kind: "text", required: true },
@@ -83,6 +83,28 @@ test("successful saves record additions and retain dates for edits, imports and 
   assert.ok(saved.ok);
   assert.deepEqual(saved.snapshot.commands.slice(initial.length).map(item => item.addedAt), [1_000, 500, 2_000, 2_000]);
   assert.equal(saved.snapshot.commands[initial.length].name, "替换");
+});
+test("manual moves preserve pinned tiers, hidden slots and saved metadata", async () => {
+  const commands = [5, 3, 1, 4, 2].map(id => ({ ...command, id: String(id), name: `Command ${id}`, pinned: id <= 3, addedAt: id }));
+  const visible = new Set(["1", "3", "4", "5"]);
+  const move = (from: string, to: string, position: "before" | "after") =>
+    reorderVisibleCommands(commands, "name-asc", visible, from, to, position);
+  assert.equal(move("1", "4", "after"), null);
+  assert.equal(move("3", "2", "before"), null);
+  assert.equal(move("1", "3", "before"), null);
+  const reordered = move("3", "1", "before");
+  assert.ok(reordered);
+  assert.deepEqual(reordered.map(item => item.id), ["3", "2", "1", "4", "5"]);
+  const store = fixture(exportCommands(commands));
+  const repository = new CommandRepositoryStore(store.access);
+  assert.ok((await repository.save(reordered, repository.getSnapshot().raw)).ok);
+  repository.setSortOrder("manual");
+  const reopened = new CommandRepositoryStore(store.access);
+  assert.equal(reopened.getSortOrder(), "manual");
+  assert.deepEqual(sortCommands(reopened.getSnapshot().commands, "manual").filter(item => item.pinned).map(item => item.addedAt), [3, 2, 1]);
+  assert.deepEqual(commands.map(item => item.id), ["5", "3", "1", "4", "2"]);
+  repository.dispose();
+  reopened.dispose();
 });
 test("repository sort preferences persist independently and notify subscribers", () => {
   const store = fixture(exportCommands([command]));

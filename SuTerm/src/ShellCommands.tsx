@@ -1,18 +1,19 @@
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
-import { Badge, Button, Checkbox, DropdownMenu, IconButton, Notice, SelectField, TextArea, TextField } from "@mono-ui/core";
+import { Badge, Button, Checkbox, IconButton, Notice, SelectField, TextArea, TextField } from "@mono-ui/core";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { NativeDownload } from "./native-view-protocol";
 import { NativeSecretField } from "./NativeSecretField";
-import { ShellCommandCard, ShellCommandEditorDialog, ShellCommandLibrary } from "./ShellCommandLibrary";
-import { commandApplies, exportCommands, importCommands, isSavedCommand, newSavedCommand, prepareCommand, searchCommands, sortCommands,
-  type CommandParameter, type CommandRepositoryStore, type CommandSortOrder, type PreparedCommand, type SavedCommand } from "./command-storage";
+import { ShellCommandCard, ShellCommandEditorDialog, ShellCommandLibrary, ShellCommandList } from "./ShellCommandLibrary";
+import { commandApplies, exportCommands, importCommands, isSavedCommand, newSavedCommand, prepareCommand, reorderVisibleCommands, searchCommands, sortCommands,
+  type CommandDropPosition, type CommandParameter, type CommandRepositoryStore, type CommandSortOrder, type PreparedCommand, type SavedCommand } from "./command-storage";
 import { searchCommandHistory, type CommandHistoryStore } from "./command-history";
 import { shellKinds, shellKindLabels, type ShellIntegrationSnapshot, type ShellKind } from "./shell-integration";
 import { UnavailableTerminalAction } from "./TerminalToolbarTooltip";
-import { SuTermTooltip } from "./SuTermTooltip";
+import { SuTermTooltip, SuTermTooltipMenu } from "./SuTermTooltip";
 import "./shell-commands.css";
 
 const sortOptions: ReadonlyArray<[CommandSortOrder, string]> = [
+  ["manual", "手动排序"],
   ["name-asc", "名称（升序）"],
   ["name-desc", "名称（降序）"],
   ["added-newest", "加入时间（最新优先）"],
@@ -191,6 +192,8 @@ export function useShellCommandsView({ target, repository, history, integration,
   const selected = saved.commands.find(command => command.id === activeCommandId);
   const visibleCommands = useMemo(() => tab === "commands" ? searchCommands(saved.commands, query, group, sortOrder) : [],
     [saved.commands, tab, query, group, sortOrder]);
+  // A drop may only apply to the repository and visual order where the gesture began.
+  const reorderScope = useMemo(() => crypto.randomUUID(), [visibleCommands]);
   const historyReady = Boolean(shellHookInstalled && integration?.ready);
   const showHistory = tab === "history" && !!target && (historyReady || historical.status !== "ready"
     || historical.records.some(record => record.connectionId === target.connectionId));
@@ -225,6 +228,16 @@ export function useShellCommandsView({ target, repository, history, integration,
   async function commit(commands: SavedCommand[], raw: string | null) {
     const result = await repository.save(commands, raw);
     if (!result.ok) throw new Error(result.message);
+  }
+  function reorder(sourceId: string, targetId: string, position: CommandDropPosition) {
+    if (busy || editorOpen || !libraryVisible || saved.status !== "ready") return;
+    const ids = new Set(visibleCommands.map(command => command.id));
+    const next = reorderVisibleCommands(saved.commands, sortOrder, ids, sourceId, targetId, position);
+    if (!next) return;
+    return run(async () => {
+      await commit(next, saved.raw);
+      repository.setSortOrder("manual");
+    });
   }
   function edit(command?: SavedCommand) {
     if (draft) { setMessage("当前编辑稿已保留，请先保存或取消。 "); return; }
@@ -297,27 +310,36 @@ export function useShellCommandsView({ target, repository, history, integration,
     {sendPreview ?? <Notice tone="warning">此指令已从仓库移除。</Notice>}
   </div>;
   return <ShellCommandLibrary onClick={tab === "commands" && selectedId && !editorOpen ? () => { setSelectedId(""); setToBroadcast(false); } : undefined}>
-    <div className="shell-command-toolbar" role="tablist" aria-label="命令工具">
-      {(["commands", "history"] as const).map(value => <Button key={value} size="sm" variant={tab === value ? "secondary" : "ghost"}
-        role="tab" aria-selected={tab === value} onClick={() => { if (!editorOpen) { setTab(value); setQuery(""); } }}>{value === "commands" ? "常用指令" : "执行历史"}</Button>)}
+    <div className="shell-command-header">
+      <div className="shell-command-toolbar" role="tablist" aria-label="命令工具">
+        {(["commands", "history"] as const).map(value => <Button key={value} size="sm" variant={tab === value ? "secondary" : "ghost"}
+          role="tab" aria-selected={tab === value} onClick={() => { if (!editorOpen) { setTab(value); setQuery(""); } }}>{value === "commands" ? "常用指令" : "执行历史"}</Button>)}
+      </div>
+      {tab === "commands" && <div className="shell-command-search">
+        <TextField label="搜索命令" hideLabel icon="search" placeholder="搜索命令" value={query}
+          onChange={event => { if (!editorOpen) setQuery(event.target.value); }} />
+      </div>}
     </div>
     {message && !draft && <Notice tone="warning">{message}</Notice>}
     {tab === "commands" && <>
       {saved.message && <Notice tone="warning">{saved.message}{saved.raw !== null && <NativeDownload text={saved.raw} fileName="suterm-commands-original.json" label="导出仓库原文" />}</Notice>}
       <div className="shell-command-library-bar">
-        <div className="shell-command-filters">
-          <TextField label="搜索命令" value={query} onChange={event => setQuery(event.target.value)} />
-          <SelectField label="命令分组" value={group} onValueChange={setGroup} options={[{ value: "", label: "全部分组" }, ...[...new Set(saved.commands.map(command => command.group).filter(Boolean))].map(value => ({ value, label: value }))]} />
+        <div className="shell-command-group-filter">
+          <SelectField label="命令分组" hideLabel value={group} onValueChange={value => { if (!editorOpen) setGroup(value); }}
+            options={[{ value: "", label: "全部分组" }, ...[...new Set(saved.commands.map(command => command.group).filter(Boolean))].map(value => ({ value, label: value }))]} />
         </div>
         <div className="shell-command-toolbar" role="group" aria-label="命令仓库操作">
-          <DropdownMenu trigger={<Button size="sm" variant="secondary" icon="arrow-down" aria-label="命令排序">排序</Button>}
+          <SuTermTooltipMenu tooltip="命令排序" trigger={<IconButton size="sm" variant="ghost" icon="arrow-down" label="命令排序" />}
             items={sortOptions.map(([order, label]) => ({
               id: order, label, icon: sortOrder === order ? "check" : undefined, onSelect: () => { if (!editorOpen) repository.setSortOrder(order); },
             }))} />
-          <Button size="sm" disabled={busy || saved.status !== "ready"} onClick={() => edit()}>新建命令</Button>
-          <Button size="sm" variant="secondary" disabled={busy} onClick={() => { if (!editorOpen) repository.reload(); }}>重新读取</Button>
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => { if (!editorOpen) setShowImport(value => !value); }}>导入</Button>
-          <NativeDownload text={exportCommands(saved.commands)} fileName="suterm-commands.json" label="导出命令" />
+          <SuTermTooltip content="新建命令"><IconButton size="sm" variant="ghost" icon="plus" label="新建命令"
+            disabled={busy || saved.status !== "ready"} onClick={() => edit()} /></SuTermTooltip>
+          <SuTermTooltip content="重新读取"><IconButton size="sm" variant="ghost" icon="refresh" label="重新读取"
+            disabled={busy} onClick={() => { if (!editorOpen) repository.reload(); }} /></SuTermTooltip>
+          <SuTermTooltip content="导入命令"><IconButton size="sm" variant="ghost" icon="folder" label="导入命令"
+            disabled={busy} aria-expanded={showImport} onClick={() => { if (!editorOpen) setShowImport(value => !value); }} /></SuTermTooltip>
+          <NativeDownload text={exportCommands(saved.commands)} fileName="suterm-commands.json" label="导出命令" iconOnly />
         </div>
       </div>
       {showImport && <section aria-label="导入命令">
@@ -377,16 +399,18 @@ export function useShellCommandsView({ target, repository, history, integration,
         </form>}
       </ShellCommandEditorDialog>
       <div className="shell-command-workspace" data-shell-command-background>
-        <div className="shell-command-list" aria-label="已保存命令" data-shell-command-background>
+        <ShellCommandList data-reorder-scope={reorderScope} data-reorder-disabled={busy || editorOpen || saved.status !== "ready"} onReorder={reorder}>
           {visibleCommands.length === 0 && <p className="shell-command-empty" role="status">没有匹配的命令。</p>}
-          {visibleCommands.map(command => <ShellCommandCard key={command.id} data-selected={selectedId === command.id} onClick={() => { if (!editorOpen) setSelectedId(command.id); }}>
+          {visibleCommands.map(command => <ShellCommandCard key={command.id} data-selected={selectedId === command.id}
+            data-command-id={command.id} data-command-name={command.name} data-command-pinned={command.pinned}
+            onClick={() => { if (!editorOpen) setSelectedId(command.id); }}>
             <div className="shell-command-toolbar shell-command-item-heading"><Button size="sm" variant="ghost" treatment="text" data-shell-command-select aria-pressed={selectedId === command.id}><span className="shell-command-title">{command.name}</span></Button>{command.pinned && <Badge>置顶</Badge>}{command.group && <span>{command.group}</span>}{target && !commandApplies(command, target) && <Badge>范围外</Badge>}</div>
             {command.description && <p>{command.description}</p>}<pre className="shell-command-summary">{command.template}</pre>
             <div className="shell-command-toolbar"><Button size="sm" variant="ghost" disabled={busy || saved.status !== "ready"} onClick={() => edit(command)}>编辑</Button>
               <Button size="sm" variant="ghost" disabled={busy || saved.status !== "ready"} onClick={() => void run(() => commit(saved.commands.map(item => item.id === command.id ? { ...item, pinned: !item.pinned } : item), saved.raw))}>{command.pinned ? "取消置顶" : "置顶"}</Button>
               <Button size="sm" variant="ghost" disabled={busy || saved.status !== "ready"} onClick={() => void run(async () => { await commit(saved.commands.filter(item => item.id !== command.id), saved.raw); if (selectedId === command.id) setSelectedId(""); })}>删除</Button></div>
           </ShellCommandCard>)}
-        </div>
+        </ShellCommandList>
         {sendPreview ?? (visibleCommands.length > 0 && <p className="shell-command-empty">选择命令以查看参数和预览。</p>)}
       </div>
     </>}
