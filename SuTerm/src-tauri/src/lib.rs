@@ -29,6 +29,8 @@ mod remote_desktop;
 mod terminal_ime;
 #[cfg(windows)]
 mod context_menu;
+#[cfg(windows)]
+mod workbench_titlebar;
 pub use tool_jobs::askpass_mode as tool_askpass_mode;
 #[cfg(windows)]
 pub use ssh_local_proxy::helper_mode as ssh_local_proxy_mode;
@@ -133,6 +135,10 @@ pub fn run() {
             #[cfg(windows)]
             context_menu::install(&_main);
             #[cfg(windows)]
+            if let Err(error) = workbench_titlebar::install(&_main) {
+                eprintln!("无法扩展工作台标题栏：{error}");
+            }
+            #[cfg(windows)]
             if let Err(error) = terminal_ime::install(&_main) {
                 eprintln!("无法读取终端输入法窗口状态：{error}");
             }
@@ -148,6 +154,7 @@ pub fn run() {
             }
             let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             startup::workbench_caption,
+            startup::workbench_titlebar_bounds,
             config_webdav::config_webdav_fetch,
             config_webdav::config_webdav_publish,
             ai_assistant::assistant_chat_complete,

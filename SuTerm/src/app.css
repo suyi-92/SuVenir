@@ -55,8 +55,6 @@ input {
 }
 .workbench {
   --sidebar-default: clamp(180px, calc(16vw - 44px), 226px);
-  --workbench-command-height: calc(var(--ui-control-sm) + 10px);
-  --workbench-command-width: min(440px, calc(100vw - 24px));
   --app-canvas: #f4f5f7;
   --app-sidebar: #fafbfd;
   --app-panel: #ffffff;
@@ -124,25 +122,41 @@ input {
 .skip-link:focus {
   top: 12px;
 }
-.workbench-command-bar {
+.workbench-titlebar {
+  --workbench-titlebar-top-padding: max(0px, calc(var(--workbench-caption-top-inset, 0px) - 2px));
+  --workbench-titlebar-height: calc(var(--workbench-titlebar-top-padding) + max(calc(var(--ui-control-sm) + 4px), var(--workbench-caption-height, 0px)));
+  --workbench-caption-gutter: max(12px, var(--workbench-caption-reserve, 0px));
+  --workbench-command-width: min(440px, calc(100vw - 2 * var(--workbench-caption-gutter)));
+  position: relative;
   display: grid;
   flex: none;
   place-items: center;
-  height: var(--workbench-command-height);
+  height: var(--workbench-titlebar-height);
+  padding-block-start: var(--workbench-titlebar-top-padding);
   background: var(--app-canvas);
 }
-.workbench-command-entry { width: var(--workbench-command-width); }
-.workbench-command-label { display: flex; flex: 1; min-width: 0; align-items: center; gap: 8px; text-align: start; }
-.workbench-command-label > span { overflow: hidden; text-overflow: ellipsis; }
-.workbench-command-label kbd {
-  flex: none;
-  margin-inline-start: auto;
-  padding: 0 4px;
-  border: 1px solid var(--app-border);
-  border-radius: var(--ui-radius-sm);
-  color: var(--app-muted);
-  font: 11px/16px var(--ui-font);
+.workbench-titlebar[data-drag] { -webkit-app-region: drag; app-region: drag; }
+.workbench-titlebar-brand {
+  position: absolute;
+  inset-block-start: calc((100% + var(--workbench-titlebar-top-padding)) / 2);
+  inset-inline-start: 8px;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  pointer-events: none;
 }
+.workbench-titlebar-brand img { width: 16px; height: 16px; }
+.workbench-command-entry {
+  width: var(--workbench-command-width);
+  outline: 1px solid var(--app-border);
+  outline-offset: -1px;
+  border-radius: var(--ui-radius-sm);
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+.workbench-command-entry > button { justify-content: flex-start; }
 .workbench-body {
   --sidebar-width: clamp(180px, var(--sidebar-preferred, var(--sidebar-default)), var(--sidebar-limit, 840px));
   border-block-start: 1px solid var(--app-border);
@@ -1023,9 +1037,9 @@ input {
 
 .terminal-command-dialog {
   position: fixed;
-  inset: calc(var(--workbench-command-height) + 4px) 0 auto;
+  inset: calc(var(--workbench-titlebar-height) + 4px) 0 auto;
   width: var(--workbench-command-width);
-  max-height: calc(100dvh - var(--workbench-command-height) - 12px);
+  max-height: calc(100dvh - var(--workbench-titlebar-height) - 12px);
   margin: 0 auto;
   padding: 0;
   overflow: auto;

@@ -124,6 +124,16 @@ pub fn workbench_caption(window: tauri::WebviewWindow, background: Option<u32>, 
     Ok(())
 }
 
+#[tauri::command]
+pub fn workbench_titlebar_bounds(window: tauri::WebviewWindow) -> Option<[i32; 3]> {
+    #[cfg(windows)]
+    if window.label() == "main" {
+        return crate::workbench_titlebar::caption_bounds(&window);
+    }
+    let _ = window;
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -82,7 +82,7 @@ for (const theme of ["light", "dark"]) {
       await page.getByRole("button", { name: `打开 ${host.alias} 终端`, exact: true }).click();
       await expect(shell.locator(".terminal-emulator")).toContainText("fixture-remote");
     }
-    const workbenchButtons = shell.locator(".activity-bar button, .workbench-command-bar button, .workspace-terminal-actions button, .workspace-navigation [aria-label='新建终端']");
+    const workbenchButtons = shell.locator(".activity-bar button, .workbench-titlebar button, .workspace-terminal-actions button, .workspace-navigation [aria-label='新建终端']");
     const measureButtons = () => workbenchButtons.evaluateAll(buttons => buttons.map(button => {
       const box = button.getBoundingClientRect();
       const style = getComputedStyle(button);

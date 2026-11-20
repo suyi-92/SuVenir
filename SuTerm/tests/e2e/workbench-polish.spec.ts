@@ -1,11 +1,12 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import type { Terminal } from "@xterm/xterm";
 import { terminalThemes } from "../../src/terminal-theme";
-import { activeBackendId, chooseTerminalAction, installSshMock, outputSsh, sshCalls } from "./ssh-fixture";
+import { activeBackendId, chooseTerminalAction, hostRowConnect, installSshMock, outputSsh, sshCalls } from "./ssh-fixture";
 
-const hosts = Array.from({ length: 40 }, (_, index) => ({
-  id: `polish-host-${index}`, name: `Polish host ${String(index + 1).padStart(2, "0")}`,
-  address: `192.0.2.${index + 10}`, port: 22, user: "fixture", group: "fixture",
+const longHostName = `Polish host ${"nested-name-".repeat(8)}fixture`;
+const hosts = Array.from({ length: 43 }, (_, index) => ({
+  id: `polish-host-${index}`, name: index === 1 ? longHostName : `Polish host ${String(index + 1).padStart(2, "0")}`,
+  address: `192.0.2.${index + 10}`, port: 22, user: "fixture", group: index === 1 ? "fixture/nested/deeper" : "fixture",
   note: "Synthetic scrollbar and pane focus fixture",
 }));
 type PolishWindow = Window & { __polishTerminals: Record<string, Terminal> };
@@ -35,29 +36,109 @@ async function seed(page: Page, theme: string) {
   await page.goto("/");
 }
 
-test("the host list frame has equal side spacing with and without overflow", async ({ page }) => {
+test("host rows and their list frame have equal side spacing with and without overflow", async ({ page }) => {
   await seed(page, "dark");
   const panel = page.getByRole("complementary", { name: "连接面板", exact: true });
   const frame = panel.locator(".connection-list-frame[data-framed]");
   const list = frame.locator(".connection-browser-list");
-  const insets = () => frame.evaluate(element => {
+  const rows = list.getByRole("article");
+  const frameInsets = () => frame.evaluate(element => {
     const frameBounds = element.getBoundingClientRect();
     const browser = element.closest(".connection-browser")!;
     const panelBounds = browser.getBoundingClientRect();
     const divider = parseFloat(getComputedStyle(browser).borderRightWidth);
     return [frameBounds.left - panelBounds.left, panelBounds.right - divider - frameBounds.right];
   });
+  const rowInsets = () => rows.evaluateAll(elements => elements.map(element => {
+    const frame = element.closest(".connection-list-frame")!.getBoundingClientRect();
+    const row = element.getBoundingClientRect();
+    return [row.left - frame.left, frame.right - row.right];
+  }));
+  await expect(rows).toHaveCount(hosts.length);
   expect(await list.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
-  const overflowingInsets = await insets();
-  expect(overflowingInsets[0]).toBeGreaterThan(0);
-  expect(overflowingInsets[0]).toBeCloseTo(overflowingInsets[1]);
+  const overflowingFrame = await frameInsets();
+  const overflowingRows = await rowInsets();
+  expect(overflowingFrame[0]).toBeGreaterThan(0);
+  expect(overflowingFrame[0]).toBeCloseTo(overflowingFrame[1]);
+  for (const [start, end] of overflowingRows) {
+    expect(start).toBeGreaterThan(0);
+    expect(start).toBeCloseTo(end);
+    expect(start).toBeCloseTo(overflowingRows[0][0]);
+  }
 
   await panel.getByRole("button", { name: "搜索主机", exact: true }).click();
-  await panel.getByRole("searchbox").fill(hosts[0].name);
-  await expect(list.getByRole("article")).toHaveCount(1);
+  await panel.getByRole("searchbox").fill(longHostName);
+  await expect(rows).toHaveCount(1);
   expect(await list.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(false);
-  expect(await insets()).toEqual(overflowingInsets);
+  expect(await frameInsets()).toEqual(overflowingFrame);
+  expect(await rowInsets()).toEqual([overflowingRows[0]]);
+  const name = rows.locator(".host-row-name");
+  await expect(name).toHaveCSS("text-overflow", "ellipsis");
+  expect(await name.evaluate(element => element.scrollWidth > element.clientWidth)).toBe(true);
+  await expect(hostRowConnect(rows)).toHaveAccessibleName(`打开 ${longHostName} 终端`);
 });
+
+for (const theme of ["light", "dark"] as const) {
+  test(`a host row uses one highlight and retains separate actions in ${theme} mode`, async ({ page }) => {
+    await seed(page, theme);
+    const row = page.getByRole("complementary", { name: "连接面板", exact: true })
+      .getByRole("article", { name: hosts[0].name, exact: true });
+    const open = hostRowConnect(row);
+    const edit = row.getByRole("button", { name: `编辑 ${hosts[0].name}`, exact: true });
+    const rowBackground = () => row.evaluate(element => getComputedStyle(element).backgroundColor);
+    const idle = await rowBackground();
+    const expectClearActions = async () => {
+      await expect(open).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      await expect(edit).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    };
+
+    await open.hover();
+    const highlighted = await rowBackground();
+    expect(highlighted).not.toBe(idle);
+    await expectClearActions();
+    await edit.hover();
+    await expect(row).toHaveCSS("background-color", highlighted);
+    await page.mouse.down();
+    await expectClearActions();
+    await page.mouse.up();
+    const dialog = page.getByRole("dialog", { name: "编辑主机", exact: true });
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(edit).toBeFocused();
+
+    await page.mouse.move(0, 0);
+    await page.keyboard.press("Shift+Tab");
+    await expect(open).toBeFocused();
+    await expect(open).not.toHaveCSS("box-shadow", "none");
+    await expect(row).toHaveCSS("background-color", highlighted);
+    for (const openMenu of [() => open.press("Shift+F10"), () => open.click({ button: "right" })]) {
+      await openMenu();
+      await expect(page.getByRole("menuitem", { name: "编辑主机", exact: true })).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(open).toBeFocused();
+    }
+    expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
+
+    await open.press("Enter");
+    await expect(row).toHaveAttribute("aria-current", "true");
+    const selected = await rowBackground();
+    expect(selected).not.toBe(highlighted);
+    await edit.hover();
+    await expect(row).toHaveCSS("background-color", selected);
+    await expectClearActions();
+    expect(await sshCalls(page, "ssh_connect")).toHaveLength(1);
+
+    await page.emulateMedia({ forcedColors: "active" });
+    await expect(row).toHaveCSS("outline-style", "solid");
+    expect(await row.evaluate(element => {
+      const style = getComputedStyle(element);
+      return style.borderInlineStartColor === style.outlineColor;
+    })).toBe(true);
+    await page.keyboard.press("Tab");
+    await open.focus();
+    await expect(open).toHaveCSS("outline-style", "solid");
+  });
+}
 
 test("remote desktop passes the selected protocol and endpoint to Windows", async ({ page }) => {
   await installSshMock(page);
@@ -273,10 +354,11 @@ for (const theme of ["dark", "light"] as const) {
     const list = page.locator(".connection-browser-list");
     await expect(list).toHaveClass(/ui-scroll-area/);
     expect(await list.evaluate(element => ({
-      track: element.offsetWidth - element.clientWidth,
+      oppositeGutter: element.clientLeft,
+      track: element.offsetWidth - element.clientWidth - element.clientLeft,
       arrow: getComputedStyle(element, "::-webkit-scrollbar-button").display,
       radius: getComputedStyle(element, "::-webkit-scrollbar-thumb").borderRadius,
-    }))).toEqual({ track: 10, arrow: "none", radius: "6px" });
+    }))).toEqual({ oppositeGutter: 10, track: 10, arrow: "none", radius: "6px" });
     await list.hover();
     await page.mouse.wheel(0, 460);
     await expect.poll(() => list.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
@@ -285,8 +367,10 @@ for (const theme of ["dark", "light"] as const) {
       const bounds = element.getBoundingClientRect();
       const thumbHeight = element.clientHeight * element.clientHeight / element.scrollHeight;
       const thumbTop = element.scrollTop * element.clientHeight / element.scrollHeight;
-      return { x: bounds.right - 5, y: bounds.top + thumbTop + thumbHeight / 2, before: element.scrollTop };
+      return { x: bounds.right - 5, oppositeX: bounds.left + 5, y: bounds.top + thumbTop + thumbHeight / 2, before: element.scrollTop };
     });
+    await page.mouse.move(native.oppositeX, native.y);
+    await expect(list).not.toHaveAttribute("data-scrollbar-hover");
     await page.mouse.move(native.x, native.y);
     await expect(list).toHaveAttribute("data-scrollbar-hover", "true");
     await page.mouse.down();

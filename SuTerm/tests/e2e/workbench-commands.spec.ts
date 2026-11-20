@@ -11,14 +11,20 @@ for (const width of [1280, 920]) test(`commands stay centered above homepage, te
   const workbench = page.locator(".workbench");
   const geometry = () => workbench.evaluate(root => {
     const rect = (selector: string) => root.querySelector(selector)!.getBoundingClientRect().toJSON();
-    return { root: rect(".workbench-body"), launcher: rect(".workbench-command-entry > button") };
+    return { body: rect(".workbench-body"), row: rect(".workbench-titlebar"),
+      launcher: rect(".workbench-command-entry > button"), label: rect(".workbench-command-entry .ui-button-label") };
   });
   await expect(trigger).toBeVisible();
+  await expect(trigger).toHaveText("工作台命令");
+  await expect(trigger).toHaveAttribute("aria-keyshortcuts", "Alt+F10");
   const baseline = await geometry();
   expect(baseline.launcher.x + baseline.launcher.width / 2).toBe(width / 2);
+  expect(baseline.row.top).toBe(0);
   expect(baseline.launcher.top).toBeGreaterThan(0);
-  expect(baseline.launcher.bottom).toBeLessThan(baseline.root.top);
-  expect(baseline.root.top).toBeLessThanOrEqual(44);
+  expect(baseline.launcher.bottom).toBeLessThan(baseline.row.bottom);
+  expect(baseline.label.left - baseline.launcher.left).toBeLessThan(40);
+  expect(baseline.row.bottom).toBe(baseline.body.top);
+  expect(baseline.body.top).toBeLessThanOrEqual(34);
 
   async function checkOverlay(name: string) {
     await expect(trigger).toHaveCount(1);
@@ -53,6 +59,34 @@ for (const width of [1280, 920]) test(`commands stay centered above homepage, te
   await expect(files.getByRole("button", { name: "返回终端工作台" })).toBeVisible();
   await expect(tabs).toBeHidden();
   await checkOverlay("终端命令");
+});
+
+test("the titlebar applies desktop caption bounds and clears its drag region for the palette", async ({ page }) => {
+  await page.setViewportSize({ width: 920, height: 620 });
+  await installSshMock(page, true, [host]);
+  await page.goto("/");
+  const titlebar = page.locator(".workbench-titlebar");
+  const trigger = page.getByRole("button", { name: "工作台命令", exact: true });
+  await expect(trigger).toBeVisible();
+  await page.evaluate(() => {
+    const runtime = (window as any).__TAURI_INTERNALS__;
+    const invoke = runtime.invoke;
+    runtime.invoke = (command: string, args: unknown) => command === "workbench_titlebar_bounds"
+      ? Promise.resolve([42, 292, 8].map(pixels => pixels * window.devicePixelRatio))
+      : invoke(command, args);
+    window.dispatchEvent(new Event("resize"));
+  });
+  await expect(titlebar).toHaveCSS("height", "48px");
+  await expect(titlebar).toHaveAttribute("data-drag", "true");
+  await expect(trigger).toHaveCSS("width", "320px");
+  await trigger.click();
+  const palette = page.getByRole("dialog", { name: "工作台命令", exact: true });
+  await expect(palette).toHaveCSS("width", "320px");
+  await expect(titlebar).not.toHaveAttribute("data-drag", "true");
+  await page.mouse.click(45, 20);
+  await expect(palette).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await expect(titlebar).toHaveAttribute("data-drag", "true");
 });
 
 test("the command chooser keeps IME keys and held Enter out of the terminal", async ({ page }) => {

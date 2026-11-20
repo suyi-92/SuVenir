@@ -63,6 +63,7 @@ import { usePaneDocking } from "./use-pane-docking";
 import { SplitSeparators } from "./SplitSeparators";
 import { SidebarResizeHandle } from "./SidebarResizeHandle";
 import { WindowTheme } from "./WindowTheme";
+import { WorkbenchTitlebar } from "./WorkbenchTitlebar";
 import { SessionManager, type SessionSnapshot } from "./session-runtime";
 import { ToolJobManager } from "./tool-runtime";
 import { ToolConnectionCheck, ToolAuthenticationQueue } from "./ToolConnectionCheck";
@@ -2170,17 +2171,17 @@ function Workbench() {
       <a className="skip-link" href={filesWorkspaceActive ? "#sftp-panel" : "#workspace-main"}>
         跳到工作区
       </a>
-      <div className="workbench-command-bar">
+      <WorkbenchTitlebar dragEnabled={!terminalMenuOpen && !modalToolBlocked && !nativeWorkbenchBlocked}>
         <div className="workbench-command-entry">
-          <Button ref={commandTrigger} icon="search" variant="secondary" size="sm" fullWidth
+          <Button ref={commandTrigger} icon="search" variant="ghost" size="sm" fullWidth
             aria-label="工作台命令" aria-haspopup="dialog" aria-expanded={terminalMenuOpen}
             aria-controls={terminalMenuOpen ? "workbench-command-dialog" : undefined} aria-keyshortcuts="Alt+F10"
             disabled={workbenchControlsDisabled} onClick={event => openTerminalCommands(event.currentTarget)}>
-            <span className="workbench-command-label"><span>工作台命令</span><kbd aria-hidden="true">Alt+F10</kbd></span>
+            工作台命令
           </Button>
           {commandPicker}
         </div>
-      </div>
+      </WorkbenchTitlebar>
       <div className="workbench-body">
         <nav className="activity-bar" aria-label="活动栏">
           <div className="activity-group">
