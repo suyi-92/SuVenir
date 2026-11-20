@@ -42,7 +42,6 @@ import { TerminalActionMenu } from "./TerminalActionMenu";
 import { CommandInput, stripClipboardFence, editablePasteLimit } from "./CommandInput";
 import { TerminalRecordingManager } from "./terminal-recording";
 import { SettingsCenter } from "./SettingsCenter";
-import { useKnownHostsSettings } from "./KnownHostsSettings";
 import { isTerminalEnhancementConnectionCurrent,
   resolveTerminalEnhancementTarget, useTerminalEnhancementsView, type TerminalEnhancementTarget } from "./TerminalEnhancements";
 import { TerminalEnhancementButton } from "./TerminalShellActions";
@@ -505,7 +504,6 @@ function Workbench() {
   }
   const editHostEncoding = useHostDefaultEncoding(editingHost, hostStillExists, hostDialog && !removingHost);
   const recordingPolicy = useRecordingPolicyView(recordingManager, terminalSettingsOpen);
-  const knownHosts = useKnownHostsSettings(isDesktop());
   function historySetting(host: Host | null) {
     return (<div data-setting-item="history" tabIndex={-1}>
               <Checkbox label="为此主机持久保存命令历史" disabled={!host || historyPreferences.status !== "ready"} checked={!!host && historyPreferences.persistentConnections.includes(host.id)} onCheckedChange={async value => {
@@ -517,12 +515,11 @@ function Workbench() {
             </div>);
   }
   function closeSettings() {
-    if (terminalSavingRef.current || sshSavingRef.current || recordingPolicy.busy || enhancements.installationPending() || knownHosts.isBusy()) return false;
+    if (terminalSavingRef.current || sshSavingRef.current || recordingPolicy.busy || enhancements.installationPending()) return false;
     terminalSettingsOpening.current++;
     enhancementTargetRef.current?.lifetime.abort();
     enhancementTargetRef.current = null;
     setEnhancementTarget(null);
-    knownHosts.reset();
     setTerminalSettingsOpen(false);
     return true;
   }
@@ -582,7 +579,7 @@ function Workbench() {
   const active = activeId ? sessionsById.get(activeId) ?? null : null;
   const activeRuntime = active && sessionManager.get(active.id);
   const enhancements = useTerminalEnhancementsView(enhancementTarget, activeRuntime === enhancementTarget?.runtime, sessionManager, toolManager);
-  const settingsBusy = terminalSaving || sshSaving || recordingPolicy.busy || enhancements.installationBusy || knownHosts.busy;
+  const settingsBusy = terminalSaving || sshSaving || recordingPolicy.busy || enhancements.installationBusy;
   useLayoutEffect(() => {
     const target = enhancementTarget;
     if (!target) return;
@@ -2289,6 +2286,7 @@ function Workbench() {
         </nav>
         <ConnectionPanel
           open={connectionsOpen}
+          forgetHostBlocked={modalToolBlocked || nativeWorkbenchBlocked}
           hosts={hosts}
           visibleHosts={visibleHosts}
           disambiguators={hostLabels}
@@ -3034,9 +3032,7 @@ function Workbench() {
             <span data-setting-item="connection-backup" tabIndex={-1}>
               <Button variant="secondary" aria-haspopup="dialog" onClick={openBackupFromSettings} disabled={settingsBusy}>连接备份与迁移</Button>
             </span>
-            {knownHosts.entry}
           </div>
-          {knownHosts.view}
           </div>
           {enhancements.view}
           <div><p className="settings-scope">应用到全部录制</p>{recordingPolicy.view}</div>

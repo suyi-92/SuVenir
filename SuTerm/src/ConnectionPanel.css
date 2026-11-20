@@ -180,17 +180,29 @@
   color: var(--app-text);
 }
 
-.connection-config {
+.connection-config-strip {
+  display: grid;
+  grid-template: minmax(0, auto) / minmax(0, 1fr);
   flex-shrink: 0;
   max-height: 30%;
-  overflow-y: auto;
   border-top: 1px solid var(--app-border);
+}
+
+.connection-config {
+  grid-area: 1 / 1;
+  overflow-y: auto;
   color: var(--app-muted);
   font-size: 12px;
 }
 
 .connection-config summary {
-  padding: 6px 10px;
+  margin-inline-end: calc(4 * var(--ui-control-font) + 24px);
+  padding-block: calc((var(--ui-control-sm) - 18px) / 2);
+  padding-inline-start: 8px;
+  line-height: 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -207,6 +219,28 @@
   margin: 0 0 8px;
   overflow-wrap: anywhere;
   line-height: 1.5;
+}
+
+.connection-config-strip > button {
+  grid-area: 1 / 1;
+  align-self: start;
+  justify-self: end;
+  margin-inline-end: 4px;
+}
+
+.forget-host-form {
+  display: grid;
+  gap: 10px;
+}
+
+.forget-host-form ul {
+  margin: 0;
+}
+
+.forget-host-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .connection-browser .hosts-page-footer {
@@ -227,10 +261,6 @@
 }
 
 @media (max-width: 1000px) {
-  .connection-config summary {
-    padding-block: 5px;
-  }
-
   .connection-browser .hosts-page-footer {
     padding-block: 6px;
   }

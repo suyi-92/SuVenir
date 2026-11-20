@@ -1,11 +1,11 @@
 import { expect, test } from "@playwright/test";
-import { activeBackendId, emitSsh, hostRowConnect, installSshMock, sshCalls } from "./ssh-fixture";
+import { activeBackendId, emitSsh, hostRowConnect, installSshMock, setConnectionPanelOpen, sshCalls } from "./ssh-fixture";
 
 const hosts = ["left", "right"].map((id, index) => ({
   id, name: "dev-api", address: `192.0.2.${10 + index}`, port: 22, user: "demo", group: "开发", note: "",
 }));
 
-test("forget host previews an IP and only clears all ports after explicit confirmation", async ({ page }) => {
+test("the host sidebar previews an IP and only forgets all ports after explicit confirmation", async ({ page }) => {
   await installSshMock(page);
   await page.addInitScript(hosts => localStorage.setItem("suterm.hosts.v1", JSON.stringify(hosts)), hosts);
   await page.goto("/");
@@ -13,17 +13,21 @@ test("forget host previews an IP and only clears all ports after explicit confir
     const runtime = (window as any).__TAURI_INTERNALS__;
     const original = runtime.invoke;
     const calls: Array<{ command: string; args: Record<string, string> }> = [];
-    const fixture = { calls, revision: "revision-1", count: 3 };
+    const fixture = { calls, revision: "revision-1", count: 3, holdPreview: false, holdForget: false,
+      finishPreview: null as (() => void) | null, finishForget: null as (() => void) | null };
     (window as any).__forgetHost = fixture;
     runtime.invoke = async (command: string, args: Record<string, string>) => {
       if (command === "ssh_known_hosts_preview") {
         calls.push({ command, args });
-        if (!["192.0.2.10", "2001:db8::41"].includes(args.ip)) throw new Error("请输入不带端口的 IPv4 或 IPv6 地址。");
-        return { ip: args.ip, count: fixture.count, revision: fixture.revision };
+        const ip = args.ip === "2001:0DB8:0:0:0:0:0:0041" ? "2001:db8::41" : args.ip;
+        if (!["192.0.2.10", "2001:db8::41"].includes(ip)) throw new Error("请输入不带端口的 IPv4 或 IPv6 地址。");
+        if (fixture.holdPreview) await new Promise<void>(resolve => { fixture.finishPreview = resolve; });
+        return { ip, count: fixture.count, revision: fixture.revision };
       }
       if (command === "ssh_known_hosts_forget") {
         calls.push({ command, args });
         if (args.revision !== fixture.revision) throw new Error("主机指纹文件已被修改，请重新查找。");
+        if (fixture.holdForget) await new Promise<void>(resolve => { fixture.finishForget = resolve; });
         const count = fixture.count;
         fixture.count = 0;
         return { count, errors: [] };
@@ -32,46 +36,102 @@ test("forget host previews an IP and only clears all ports after explicit confir
     };
   });
 
-  await page.getByRole("button", { name: "应用设置", exact: true }).click();
-  const center = page.getByRole("dialog", { name: "应用设置", exact: true });
-  const search = center.getByRole("textbox", { name: "搜索设置" });
-  await search.fill("忘记主机");
-  await search.press("Enter");
-  const entry = center.getByRole("button", { name: "忘记主机", exact: true });
-  await expect(entry).toBeFocused();
-  await entry.press("Enter");
-  const ip = center.getByRole("textbox", { name: "主机 IP", exact: true });
-  const forget = center.getByRole("button", { name: "忘记所有端口", exact: true });
-  const lookUp = center.getByRole("button", { name: "查找指纹", exact: true });
+  const panel = page.getByRole("complementary", { name: "连接面板", exact: true });
+  const entry = panel.getByRole("button", { name: "忘记主机", exact: true });
+  const popup = page.getByRole("dialog", { name: "忘记主机", exact: true });
+  const ip = popup.getByRole("textbox", { name: "主机 IP", exact: true });
+  const forget = popup.getByRole("button", { name: "忘记所有端口", exact: true });
+  const lookUp = popup.getByRole("button", { name: "查找指纹", exact: true });
   const writes = () => page.evaluate(() => (window as any).__forgetHost.calls.filter((call: any) => call.command === "ssh_known_hosts_forget"));
+  const listArea = panel.locator(".connection-browser-results-area");
+  await expect(entry).toBeVisible();
+  await expect(panel.getByText("SSH config 主机", { exact: true })).toBeVisible();
+  const listBounds = await listArea.boundingBox();
+  await entry.press("Enter");
+  await expect(ip).toBeFocused();
+  await expect(popup).toHaveAttribute("data-side", "top");
+  await expect(popup).toHaveAttribute("aria-modal", "false");
+  expect(await listArea.boundingBox()).toEqual(listBounds);
   await expect(ip).toHaveValue("");
   await ip.fill("192.0.2.10:2222");
   await lookUp.click();
-  await expect(center.getByText(/请输入不带端口的 IPv4 或 IPv6 地址/)).toBeVisible();
+  await expect(popup.getByText(/请输入不带端口的 IPv4 或 IPv6 地址/)).toBeVisible();
   await expect(forget).toHaveCount(0);
 
   await ip.fill("192.0.2.10");
   await ip.press("Enter");
-  await expect(center.getByText(/找到 192\.0\.2\.10 的 3 条主机指纹记录/)).toBeVisible();
+  await expect(popup.getByText(/找到 192\.0\.2\.10 的 3 条主机指纹记录/)).toBeVisible();
   expect(await writes()).toHaveLength(0);
+  await ip.press("Escape");
+  await expect(popup).toBeHidden();
+  await expect(panel).toBeVisible();
+  await expect(entry).toBeFocused();
+  await entry.press("Enter");
+  await expect(ip).toHaveValue("");
+  await expect(forget).toHaveCount(0);
+  await ip.fill("2001:0DB8:0:0:0:0:0:0041");
+  await lookUp.click();
+  await expect(popup.getByText(/找到 2001:db8::41 的 3 条主机指纹记录/)).toBeVisible();
   await ip.fill("2001:db8::41");
   await expect(forget).toHaveCount(0);
+  await ip.fill("2001:0DB8:0:0:0:0:0:0041");
   await lookUp.click();
   await expect(forget).toBeVisible();
   await page.evaluate(() => { (window as any).__forgetHost.revision = "revision-2"; });
   await forget.click();
-  await expect(center.getByText(/主机指纹文件已被修改，请重新查找/)).toBeVisible();
+  await expect(popup.getByText(/主机指纹文件已被修改，请重新查找/)).toBeVisible();
   await expect(forget).toHaveCount(0);
 
+  await page.evaluate(() => { (window as any).__forgetHost.holdPreview = true; });
   await lookUp.click();
+  await expect.poll(() => page.evaluate(() => Boolean((window as any).__forgetHost.finishPreview))).toBe(true);
+  await setConnectionPanelOpen(page, false);
+  await expect(popup).toBeHidden();
+  await setConnectionPanelOpen(page, true);
+  await expect(popup).toBeHidden();
+  await entry.click();
+  await expect(ip).toHaveValue("");
+  await expect(ip).not.toBeEditable();
+  await page.evaluate(() => {
+    const fixture = (window as any).__forgetHost;
+    fixture.holdPreview = false;
+    fixture.finishPreview();
+  });
+  await expect(ip).toBeEditable();
+  await expect(forget).toHaveCount(0);
+
+  await ip.fill("2001:0DB8:0:0:0:0:0:0041");
+  await lookUp.click();
+  await page.evaluate(() => { (window as any).__forgetHost.holdForget = true; });
   await forget.click();
-  await expect(center.getByRole("status").filter({ hasText: "已清除 3 条主机指纹记录" })).toBeVisible();
+  await expect.poll(() => page.evaluate(() => Boolean((window as any).__forgetHost.finishForget))).toBe(true);
+  const settings = page.getByRole("button", { name: "应用设置", exact: true });
+  await settings.evaluate((button: HTMLButtonElement) => button.click());
+  const center = page.getByRole("dialog", { name: "应用设置", exact: true });
+  await expect(center).toBeVisible();
+  await expect(popup).toBeHidden();
+  await center.getByRole("textbox", { name: "搜索设置" }).fill("忘记主机");
+  await expect(center.getByText("没有匹配设置")).toBeVisible();
+  await center.getByRole("button", { name: "关闭", exact: true }).click();
+  await expect(popup).toBeHidden();
+  await entry.click();
+  await expect(ip).toHaveValue("");
+  await expect(forget).toHaveCount(0);
+  await expect(popup.getByRole("status").filter({ hasText: "正在清除 2001:db8::41 的主机指纹记录" })).toBeVisible();
+  await ip.press("Escape");
+  await expect(popup).toBeHidden();
+  await page.evaluate(() => (window as any).__forgetHost.finishForget());
+  await setConnectionPanelOpen(page, false);
+  await setConnectionPanelOpen(page, true);
+  await entry.click();
+  await expect(popup.getByRole("status").filter({ hasText: "2001:db8::41 · 已清除 3 条主机指纹记录" })).toBeVisible();
   expect(await writes()).toEqual([
     { command: "ssh_known_hosts_forget", args: { ip: "2001:db8::41", revision: "revision-1" } },
     { command: "ssh_known_hosts_forget", args: { ip: "2001:db8::41", revision: "revision-2" } },
   ]);
+  await ip.fill("2001:db8::41");
   await lookUp.click();
-  await expect(center.getByText("未找到 2001:db8::41 的主机指纹记录。", { exact: true })).toBeVisible();
+  await expect(popup.getByText("未找到 2001:db8::41 的主机指纹记录。", { exact: true })).toBeVisible();
   await expect(forget).toHaveCount(0);
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem("suterm.hosts.v1")!))).toEqual(hosts);
   expect(await sshCalls(page, "ssh_connect")).toHaveLength(0);
