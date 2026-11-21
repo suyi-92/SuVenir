@@ -194,7 +194,7 @@ test("multiline quick fill removes only the exact Bash inverse echo without exec
   await expect.poll(() => inverseTerminalText(pane)).toBe("prior output");
   await expect.poll(async () => (await sshCalls(page, "ssh_ack")).length).toBeGreaterThan(0);
 
-  await page.getByRole("button", { name: "常用指令", exact: true }).click();
+  await page.getByRole("button", { name: "快捷指令", exact: true }).click();
   await page.getByRole("menuitem", { name: "多行回显测试", exact: true }).click();
   const frame = Array.from(new TextEncoder().encode(`\x1b[200~${lines.join("\r")}\x1b[201~`));
   await expect.poll(async () => (await sshCalls(page, "ssh_write")).map(call => call.args.data)).toEqual([frame]);

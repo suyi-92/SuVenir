@@ -20,8 +20,16 @@ async function open(page: Page, template = "printf first\nprintf second", secret
 }
 
 async function selectQuickCommand(page: Page) {
-  await page.getByRole("button", { name: "常用指令", exact: true }).click();
+  await page.getByRole("button", { name: "快捷指令", exact: true }).click();
   await page.getByRole("menuitem", { name: "合成命令", exact: true }).click();
+}
+
+async function openCommandSidebar(page: Page) {
+  const toggle = page.getByRole("navigation", { name: "活动栏", exact: true }).getByRole("button", { name: "常用指令", exact: true });
+  if (await toggle.getAttribute("aria-expanded") !== "true") await toggle.click();
+  const sidebar = page.getByRole("complementary", { name: "常用指令面板", exact: true });
+  await expect(sidebar).toBeVisible();
+  return sidebar;
 }
 
 async function openQuickCommandSettings(page: Page) {
@@ -92,22 +100,13 @@ test("a pinned instruction fills only the active SSH split and returns focus wit
   const right = page.locator('.session-pane[data-primary="true"]:visible textarea.xterm-helper-textarea');
   await expect(right).toBeFocused();
   await expect(page.locator(".session-pane:visible")).toHaveCount(2);
-  const quick = page.getByRole("button", { name: "常用指令", exact: true });
-  const menu = page.getByRole("menu", { name: "常用指令", exact: true });
+  const quick = page.getByRole("button", { name: "快捷指令", exact: true });
+  const menu = page.getByRole("menu", { name: "快捷指令", exact: true });
   const instruction = menu.getByRole("menuitem", { name: "合成命令", exact: true });
   await quick.focus();
   await page.keyboard.down("Enter");
   await expect(instruction).toBeFocused();
   await page.keyboard.down("Enter");
-  await page.keyboard.up("Enter");
-  await expect(menu).toBeVisible();
-  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
-
-  await page.keyboard.down("Enter");
-  await page.keyboard.press("ArrowDown");
-  await expect(menu.getByRole("menuitem", { name: "管理命令", exact: true })).toBeFocused();
-  await page.keyboard.press("ArrowUp");
-  await expect(instruction).toBeFocused();
   await page.keyboard.up("Enter");
   await expect(menu).toBeVisible();
   expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
@@ -127,19 +126,11 @@ test("a pinned instruction fills only the active SSH split and returns focus wit
   await expect(page.locator('.session-pane[data-primary="true"]:visible')).toContainText("fixture-local");
   await quick.press("ArrowDown");
   await expect(menu.getByRole("menuitem", { name: "请选择已连接的 SSH 分屏" })).toBeDisabled();
-  await expect(menu.getByRole("menuitem", { name: "合成命令", exact: true })).toHaveCount(0);
-  await expect(menu.getByRole("menuitem", { name: "管理命令", exact: true })).toBeFocused();
+  await expect(menu.getByRole("menuitem")).toHaveCount(1);
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
   await expect(quick).toBeFocused();
-  const manageWithoutConnection = menu.getByRole("menuitem", { name: "管理命令", exact: true });
-  await page.keyboard.down("Enter");
-  await expect(manageWithoutConnection).toBeFocused();
-  await page.keyboard.down("Enter");
-  await page.keyboard.up("Enter");
-  await expect(manageWithoutConnection).toBeFocused();
-  await page.keyboard.press("Enter");
-  await expect(menu).toBeHidden();
+  await (await openCommandSidebar(page)).getByRole("button", { name: "管理命令", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "命令", exact: true })).toBeVisible();
   expect(await sshCalls(page, "ssh_write")).toHaveLength(1);
 });
@@ -248,6 +239,119 @@ test("a saved one-line command with outer line breaks fills without bracketed pa
   await expect.poll(async () => (await sshCalls(page, "ssh_write")).map(call => call.args.data)).toEqual([text, text]);
 });
 
+test("the command sidebar merges and collapses groups, edits offline, and controls the pinned shortcut order", async ({ page }) => {
+  await installSshMock(page);
+  await page.addInitScript(host => {
+    localStorage.setItem("suterm.hosts.v1", JSON.stringify([host]));
+    localStorage.setItem("suterm.sidebar-width.v1.commands-panel", "180");
+    if (localStorage.getItem("suterm.commands.v1")) return;
+    const bundle = [
+      { id: "one", name: "指令 1", group: "操作", pinned: false, template: "printf one" },
+      { id: "two", name: "指令 2", group: "例行", pinned: false, template: "printf two" },
+      { id: "ten", name: "指令 10", group: " 操作 ", pinned: true, template: "printf ten" },
+      ...Array.from({ length: 38 }, (_, index) => ({ id: `archive-${index}`, name: `历史指令 ${index + 1}`,
+        group: "归档", pinned: false, template: "printf archived" })),
+    ].map(row => ({ ...row, description: "", hostIds: [], hostGroups: [], parameters: [] }));
+    localStorage.setItem("suterm.commands.v1", JSON.stringify({ version: 1, commands: bundle }));
+  }, host);
+  await page.goto("/");
+  const sidebar = await openCommandSidebar(page);
+  const names = (name: string) => sidebar.getByRole("button", { name, exact: true });
+  const category = names("操作");
+  await expect(sidebar).toHaveCSS("width", "180px");
+  expect(await sidebar.locator("header").evaluate(header => header.scrollWidth <= header.clientWidth)).toBe(true);
+  await expect(category).toHaveCount(1);
+  await expect(category).toHaveAttribute("aria-expanded", "true");
+  await expect(names("指令 10")).toBeVisible();
+  await expect(names("指令 1")).toBeVisible();
+  const list = sidebar.locator(".connection-browser-list");
+  await expect.poll(() => list.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
+  await list.evaluate(element => { element.scrollTop = 350; });
+  await expect.poll(() => list.evaluate(element => element.scrollTop)).toBe(350);
+  await page.getByRole("navigation", { name: "活动栏", exact: true }).getByRole("button", { name: "常用指令", exact: true }).click();
+  await expect(sidebar).toBeHidden();
+  await openCommandSidebar(page);
+  await expect.poll(() => list.evaluate(element => element.scrollTop)).toBe(350);
+  await names("归档").click();
+  await category.click();
+  await expect(names("指令 1")).toBeHidden();
+  const search = sidebar.getByRole("searchbox", { name: "搜索命令", exact: true });
+  await search.fill("指令 1");
+  await expect(names("指令 1")).toBeVisible();
+  await search.clear();
+  await expect(category).toHaveAttribute("aria-expanded", "false");
+  await category.click();
+  await names("置顶「指令 1」").click();
+  await expect(names("取消置顶「指令 1」")).toBeVisible();
+
+  await names("新建命令").click();
+  const create = page.getByRole("dialog", { name: "新建命令", exact: true });
+  await create.getByRole("textbox", { name: "命令名称", exact: true }).fill("离线创建");
+  await create.getByRole("textbox", { name: "分组", exact: true }).fill("操作");
+  await create.getByRole("textbox", { name: "多行命令模板", exact: true }).fill("printf created");
+  await create.getByRole("button", { name: "保存命令", exact: true }).click();
+  await expect(create).toBeHidden();
+  await expect(names("新建命令")).toBeFocused();
+  await expect(names("离线创建")).toBeVisible();
+  await names("编辑「离线创建」").click();
+  const edit = page.getByRole("dialog", { name: "编辑命令", exact: true });
+  await expect(edit.getByRole("textbox", { name: "命令名称", exact: true })).toHaveValue("离线创建");
+  await edit.getByRole("button", { name: "取消编辑", exact: true }).click();
+  await expect(edit).toBeHidden();
+  await expect(names("编辑「离线创建」")).toBeFocused();
+  await names("管理命令").click();
+  await page.getByRole("dialog", { name: "命令", exact: true }).getByRole("button", { name: "关闭命令窗口", exact: true }).click();
+  await expect(names("管理命令")).toBeFocused();
+
+  await names("排序命令").click();
+  await page.getByRole("menuitemradio", { name: "名称（降序）", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("suterm.command-sort.v1"))).toBe("name-desc");
+  await page.getByRole("navigation", { name: "活动栏", exact: true }).getByRole("button", { name: "主机", exact: true }).click();
+  await connectSharedHost(page);
+  await openCommandSidebar(page);
+  const quick = page.getByRole("button", { name: "快捷指令", exact: true });
+  const menu = page.getByRole("menu", { name: "快捷指令", exact: true });
+  await quick.click();
+  await expect(menu.getByRole("menuitem")).toHaveText(["指令 10", "指令 1"]);
+  await page.keyboard.press("Escape");
+
+  await names("指令 2").focus();
+  await page.keyboard.down("Enter");
+  await page.keyboard.down("Enter");
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+  await page.keyboard.up("Enter");
+  await expect.poll(async () => (await sshCalls(page, "ssh_write")).map(call => call.args.data)).toEqual(["printf two"]);
+  await expect(page.locator(".session-pane:visible textarea.xterm-helper-textarea")).toBeFocused();
+
+  await names("取消置顶「指令 1」").click();
+  await quick.click();
+  await expect(menu.getByRole("menuitem")).toHaveText(["指令 10"]);
+  await page.keyboard.press("Escape");
+  await page.reload();
+  await expect(sidebar).toBeVisible();
+  await expect(names("置顶「指令 1」")).toBeVisible();
+});
+
+test("an unpinned sidebar command can request parameters without entering the terminal early", async ({ page }) => {
+  await open(page, "printf '%s' {{value}}", true);
+  const sidebar = await openCommandSidebar(page);
+  const command = sidebar.getByRole("button", { name: "合成命令", exact: true });
+  await command.click();
+  const preview = page.getByRole("dialog", { name: "填入常用指令", exact: true });
+  await preview.getByRole("button", { name: "关闭命令窗口", exact: true }).click();
+  await expect(command).toBeFocused();
+  await command.click();
+  await preview.getByLabel("临时参数", { exact: true }).fill("fixture");
+  const fill = preview.getByRole("button", { name: "填入终端", exact: true });
+  await fill.focus();
+  await page.keyboard.down("Enter");
+  await page.keyboard.down("Enter");
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+  await page.keyboard.up("Enter");
+  await expect(preview).toBeHidden();
+  await expect.poll(async () => (await sshCalls(page, "ssh_write")).map(call => call.args.data)).toEqual(["printf '%s' 'fixture'"]);
+});
+
 test("command sorting persists across the library and quick menu while editing uses dialogs", async ({ page }) => {
   await installSshMock(page);
   await page.goto("/");
@@ -284,9 +388,8 @@ test("command sorting persists across the library and quick menu while editing u
 
   const library = page.getByRole("dialog", { name: "命令", exact: true });
   const commandNames = library.getByLabel("已保存命令").locator("[data-shell-command-select]");
-  const quick = page.getByRole("button", { name: "常用指令", exact: true });
-  const menu = page.getByRole("menu", { name: "常用指令", exact: true });
-  const manage = menu.getByRole("menuitem", { name: "管理命令", exact: true });
+  const quick = page.getByRole("button", { name: "快捷指令", exact: true });
+  const menu = page.getByRole("menu", { name: "快捷指令", exact: true });
   const commandLabels = (order: number[]) => order.map(number => `指令 ${number}`);
   const expectLibraryOrder = (order: number[]) => expect(commandNames).toHaveText(commandLabels(order));
   async function expectQuickGroups(sections: Array<[string, number[]]>) {
@@ -298,8 +401,8 @@ test("command sorting persists across the library and quick menu while editing u
       await expect(group.getByText(caption, { exact: true })).toBeVisible();
       await expect(group.getByRole("menuitem")).toHaveText(commandLabels(order));
     }
-    await expect(menu.getByRole("menuitem")).toHaveText([...commandLabels(sections.flatMap(([, order]) => order)), "管理命令"]);
-    await expect(menu.getByRole("separator")).toHaveCount(1);
+    await expect(menu.getByRole("menuitem")).toHaveText(commandLabels(sections.flatMap(([, order]) => order)));
+    await expect(menu.getByRole("separator")).toHaveCount(0);
   }
 
   await expectLibraryOrder([1, 2, 3, 10, 12, 0]);
@@ -308,16 +411,19 @@ test("command sorting persists across the library and quick menu while editing u
   await quick.press("ArrowDown");
   await expectQuickGroups([["未分组", [1]], ["Alpha", [2]], ["Beta", [10]], ["Alpha", [12]]]);
   await expect(menu.getByRole("menuitem", { name: "指令 1", exact: true })).toBeFocused();
+  await page.keyboard.down("Enter");
   await page.keyboard.press("ArrowDown");
   await expect(menu.getByRole("menuitem", { name: "指令 2", exact: true })).toBeFocused();
   await page.keyboard.press("ArrowUp");
   await expect(menu.getByRole("menuitem", { name: "指令 1", exact: true })).toBeFocused();
+  await page.keyboard.up("Enter");
+  await expect(menu).toBeVisible();
   await page.keyboard.press("ArrowUp");
-  await expect(manage).toBeFocused();
-  await expect.poll(() => menu.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
-  await page.keyboard.press("Space");
+  await expect(menu.getByRole("menuitem", { name: "指令 12", exact: true })).toBeFocused();
+  await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
   await page.setViewportSize({ width: 1280, height: 880 });
+  await chooseTerminalAction(page, "命令片段");
   await expectLibraryOrder([1, 2, 3, 10, 12, 0]);
   expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
 
@@ -335,7 +441,8 @@ test("command sorting persists across the library and quick menu while editing u
   await library.getByRole("button", { name: "关闭命令窗口", exact: true }).click();
   await quick.click();
   await expectQuickGroups([["Alpha", [2, 12]], ["Beta", [10]], ["未分组", [1]]]);
-  await manage.click();
+  await page.keyboard.press("Escape");
+  await chooseTerminalAction(page, "命令片段");
   await expectLibraryOrder([2, 3, 12, 10, 1, 0]);
 
   await library.getByRole("button", { name: "新建命令", exact: true }).click();
@@ -363,7 +470,8 @@ test("command sorting persists across the library and quick menu while editing u
   await connectSharedHost(page);
   await quick.click();
   await expectQuickGroups([["Alpha", [2, 12]], ["Gamma", [11]], ["未分组", [1]]]);
-  await manage.click();
+  await page.keyboard.press("Escape");
+  await chooseTerminalAction(page, "命令片段");
   await expectLibraryOrder([2, 3, 12, 11, 1, 0, 4]);
 
   const tools = library.getByRole("group", { name: "命令仓库操作" });
@@ -398,7 +506,8 @@ test("command sorting persists across the library and quick menu while editing u
   await connectSharedHost(page);
   await quick.click();
   await expectQuickGroups([["Alpha", [12, 2]], ["Gamma", [11]], ["未分组", [1]]]);
-  await manage.click();
+  await page.keyboard.press("Escape");
+  await chooseTerminalAction(page, "命令片段");
   await expectLibraryOrder([12, 2, 3, 11, 1, 0, 4]);
 });
 

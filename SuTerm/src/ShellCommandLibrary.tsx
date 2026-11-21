@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
-import { Dialog, IconButton, type DialogProps } from "@mono-ui/core";
+import { Button, Dialog, IconButton, type DialogProps } from "@mono-ui/core";
 
 type CommandDropPosition = "before" | "after";
 interface ShellCommandListProps {
@@ -404,4 +404,33 @@ export function ShellCommandCard({ children, "data-selected": selected, "data-co
 /** The library may live in its own webview. Open the editor in that same surface. */
 export function ShellCommandEditorDialog(props: Pick<DialogProps, "open" | "onOpenChange" | "title" | "children" | "footer">) {
   return <Dialog {...props} draggable={false} dismissOnOutsidePointer={false} />;
+}
+
+export function ShellCommandFillButton({ disabled, onClick, "data-native-focus-key": focusKey }: {
+  disabled: boolean;
+  onClick(): void;
+  "data-native-focus-key"?: string;
+}) {
+  const armed = useRef(false);
+  useEffect(() => {
+    function disarm() { armed.current = false; }
+    window.addEventListener("blur", disarm);
+    return () => window.removeEventListener("blur", disarm);
+  }, []);
+
+  return <Button type="button" disabled={disabled} onClick={onClick} data-native-focus-key={focusKey}
+    onBlur={() => { armed.current = false; }}
+    onKeyDown={event => {
+      if (event.key !== "Enter") return;
+      // Hold focus here until keyup so repeated Enter cannot reach the terminal.
+      event.preventDefault();
+      if (!event.repeat && !event.nativeEvent.isComposing && event.keyCode !== 229) armed.current = true;
+    }}
+    onKeyUp={event => {
+      if (event.key !== "Enter") return;
+      const wasArmed = armed.current;
+      armed.current = false;
+      event.preventDefault();
+      if (wasArmed && !disabled && !event.nativeEvent.isComposing && event.keyCode !== 229) event.currentTarget.click();
+    }}>填入终端</Button>;
 }

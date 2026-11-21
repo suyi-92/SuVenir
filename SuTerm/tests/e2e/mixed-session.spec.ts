@@ -171,7 +171,7 @@ test("terminal toolbar uses square icon buttons and explains enabled and disable
   await emitSsh(page, terminal, { type: "transport", transportId: "toolbar-fixture", epoch: "toolbar-epoch", channelId: 3,
     securityContext: "toolbar-context", pid: 10, backend: "raw" });
   const actions = page.getByRole("group", { name: "终端工具", exact: true });
-  const quick = actions.getByRole("button", { name: "常用指令", exact: true });
+  const quick = actions.getByRole("button", { name: "快捷指令", exact: true });
   const enhancement = actions.getByRole("button", { name: "终端增强", exact: true });
   const switchTerminal = actions.getByRole("button", { name: "切换终端", exact: true });
   await expect(enhancement).toBeEnabled();
@@ -198,10 +198,10 @@ test("terminal toolbar uses square icon buttons and explains enabled and disable
   for (const name of ["主机", "文件", "Linux 主机监控", "端口转发"]) {
     await moveTo(activity.getByRole("button", { name, exact: true }), name);
   }
-  await moveTo(quick, "常用指令 · 填入置顶指令或管理命令");
+  await moveTo(quick, "快捷指令 · 填入置顶指令");
   await moveTo(enhancement, "终端增强 · 未开启，在空闲提示符处点击开启");
   await moveTo(switchTerminal, "切换终端 · 当前为 SuTerm 内置 SSH，可为同一主机另开标签");
-  await moveTo(quick, "常用指令 · 填入置顶指令或管理命令");
+  await moveTo(quick, "快捷指令 · 填入置顶指令");
   await quick.focus();
   await page.keyboard.press("Tab");
   await expect(enhancement).toBeFocused();

@@ -1,11 +1,13 @@
 import { expect, test } from "@playwright/test";
 import { activeBackendId, installSshMock, outputSsh, sshCalls } from "./ssh-fixture";
 
-test("the shared sidebar edge drags, remembers its width and leaves room for the terminal", async ({ page }) => {
+test("the shared resize handle remembers each sidebar's width and leaves room for the terminal", async ({ page }) => {
   await page.setViewportSize({ width: 1400, height: 900 });
   await page.goto("/");
   const edge = page.getByRole("separator", { name: "调整侧栏宽度" });
   const width = () => edge.evaluate(el => Number(el.getAttribute("aria-valuenow")));
+  const rail = page.getByRole("navigation", { name: "活动栏" });
+  const openSidebar = (name: string) => rail.getByRole("button", { name, exact: true }).click();
   await expect(edge).toHaveAttribute("aria-controls", "connection-panel");
   const initial = await width();
   const rect = (await edge.boundingBox())!;
@@ -14,8 +16,23 @@ test("the shared sidebar edge drags, remembers its width and leaves room for the
   await page.mouse.move(rect.x + 182, rect.y + 120, { steps: 10 });
   await page.mouse.up();
   await expect.poll(width).toBe(initial + 180);
-  await page.getByRole("button", { name: "文件", exact: true }).click();
+  await openSidebar("文件");
   await expect(edge).toHaveAttribute("aria-controls", "sftp-panel");
+  await expect.poll(width).not.toBe(initial + 180);
+  const filesWidth = await width();
+  await openSidebar("常用指令");
+  await expect(edge).toHaveAttribute("aria-controls", "commands-panel");
+  await edge.press("Home");
+  await edge.press("ArrowRight");
+  await expect.poll(width).toBe(196);
+  await openSidebar("文件");
+  await expect(edge).toHaveAttribute("aria-controls", "sftp-panel");
+  await expect.poll(width).toBe(filesWidth);
+  await openSidebar("常用指令");
+  await expect(edge).toHaveAttribute("aria-controls", "commands-panel");
+  await expect.poll(width).toBe(196);
+  await openSidebar("主机");
+  await expect(edge).toHaveAttribute("aria-controls", "connection-panel");
   await expect.poll(width).toBe(initial + 180);
   await page.reload();
   await expect.poll(width).toBe(initial + 180);

@@ -1,0 +1,33 @@
+.command-sidebar .connection-browser-heading > h1 {
+  flex: 1;
+  white-space: nowrap;
+}
+
+.command-sidebar .hosts-page-footer {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 7px;
+  font-variant-numeric: tabular-nums;
+}
+
+.command-sidebar .connection-host-list[hidden] {
+  display: none;
+}
+
+.command-sidebar .command-sidebar-row > button[aria-pressed="true"] svg {
+  color: var(--app-accent);
+  fill: color-mix(in srgb, currentColor 22%, transparent);
+}
+
+.command-sidebar-sort-indicator {
+  display: inline-flex;
+  flex: 0 0 14px;
+}
+
+.command-sidebar-error {
+  margin: 0 0 4px;
+  padding: 4px;
+  color: var(--ui-danger);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}

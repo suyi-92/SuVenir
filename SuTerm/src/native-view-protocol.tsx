@@ -7,7 +7,7 @@ import { Command, Server, Terminal } from "lucide-react";
 import { TerminalRecordingPlayer } from "./TerminalRecordingPlayer";
 import { NativeSecretField } from "./NativeSecretField";
 import { SettingsCenter } from "./SettingsCenter";
-import { ShellCommandCard, ShellCommandEditorDialog, ShellCommandLibrary, ShellCommandList } from "./ShellCommandLibrary";
+import { ShellCommandCard, ShellCommandEditorDialog, ShellCommandFillButton, ShellCommandLibrary, ShellCommandList } from "./ShellCommandLibrary";
 import { SftpDirectoryTable } from "./SftpDirectoryTable";
 import { SftpTextEditor } from "./SftpTextEditor";
 import { editorNewlineEditsValid } from "./sftp-editor-model";
@@ -19,7 +19,7 @@ export const nativeViewComponents = {
   ActionButton, Badge, Button, Checkbox, Collapsible, Combobox, DropdownMenu, IconButton,
   Notice, Progress, SelectField, SettingRow, TextField, TextArea, Tabs, Toggle, Tooltip, Command, Server, Terminal,
   TerminalRecordingPlayer, NativeSecretField, SettingsCenter, NativeAsyncAction, NativeClipboardCopy, NativeDownload, NativeSftpMaintenanceCancel, NativeSftpMaintenanceAction,
-  ShellCommandCard, ShellCommandEditorDialog, ShellCommandLibrary, ShellCommandList, SftpDirectoryTable, SftpTextEditor,
+  ShellCommandCard, ShellCommandEditorDialog, ShellCommandFillButton, ShellCommandLibrary, ShellCommandList, SftpDirectoryTable, SftpTextEditor,
   SuTermTooltip, SuTermTooltipMenu,
 };
 

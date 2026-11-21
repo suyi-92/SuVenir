@@ -35,6 +35,7 @@ import {
 } from "lucide-react";
 import { TerminalPane } from "./TerminalPane";
 import { TerminalSearch } from "./TerminalTools";
+import { CommandSidebar } from "./CommandSidebar";
 import { QuickCommandsMenu, useShellCommandsView, type QuickCommandTarget } from "./ShellCommands";
 import { TerminalWorkflow } from "./terminal-workflow";
 import { useTerminalWorkflowView, type WorkflowPage } from "./TerminalWorkflow";
@@ -204,6 +205,7 @@ export function App() {
 }
 
 type SidebarView = WorkbenchSidebar | Exclude<ToolKind, "check" | "recovery">;
+type CommandFillOrigin = "sidebar" | "quick-menu";
 
 function Workbench() {
   const { mode: themeMode, resolved: theme, changeMode: setTheme, toggle: toggleTheme } = useThemeTransition();
@@ -356,9 +358,13 @@ function Workbench() {
   const filesWorkspaceActive = sidebar === "sftp" && filesWide;
   const [splitHostSource, setSplitHostSource] = useState<string | null>(null);
   const connectionsOpen = sidebar === "hosts";
+  const commandSidebarOpen = sidebar === "commands";
   const [groupFilter, setGroupFilter] = useState<string | null>(null);
   const [commandsOpen, setCommandsOpen] = useState(false);
-  const [quickCommandDraft, setQuickCommandDraft] = useState<(QuickCommandTarget & { commandId: string; intent: string }) | null>(null);
+  const commandWindowRef = useRef<DialogHandle>(null);
+  const commandWindowSidebarSource = useRef<{ button: HTMLButtonElement; fromEditor: boolean } | null>(null);
+  const commandSidebarTrigger = useRef<HTMLButtonElement>(null);
+  const [quickCommandDraft, setQuickCommandDraft] = useState<(QuickCommandTarget & { command: SavedCommand; origin: CommandFillOrigin; intent: string }) | null>(null);
   const quickFill = commandsOpen ? quickCommandDraft : null;
   useEffect(() => { if (!commandsOpen) setQuickCommandDraft(null); }, [commandsOpen]);
   const [commandMenu, setCommandMenu] = useState<{ sessionId: string | null } | null>(null);
@@ -622,31 +628,38 @@ function Workbench() {
     const runtime = sessionManager.get(target.sessionId);
     const snapshot = runtime?.getSnapshot();
     return target.sessionId === activeId && runtime && snapshot?.status === "connected" && snapshot.source !== "local-powershell"
-      && snapshot.attempt === target.attempt && runtime.getActivePaneId() === target.paneId ? runtime : null;
+      && snapshot.attempt === target.attempt && runtime.getActivePaneId() === target.paneId
+      && snapshot.host.id === target.hostId && snapshot.host.group === target.group ? runtime : null;
   }
-  function sendQuickCommand(command: SavedCommand, target: QuickCommandTarget, values: Record<string, string> = {}) {
+  function resolveCommandFill(command: SavedCommand, target: QuickCommandTarget, origin: CommandFillOrigin) {
     const runtime = getQuickCommandRuntime(target);
     if (!runtime || modalToolBlocked || nativeWindows.isBlocked("shell-commands")) throw new Error("当前 SSH 分屏已变化，请重新选择指令。");
     const saved = commandRepository.getSnapshot();
     const current = saved.commands.find(item => item.id === command.id);
-    const host = runtime.getSnapshot().host;
-    if (saved.status !== "ready" || current !== command || !current.pinned || !commandApplies(current, { hostId: host.id, group: host.group })) {
+    if (saved.status !== "ready" || current !== command || (origin === "quick-menu" && !current.pinned) || !commandApplies(current, target)) {
       throw new Error("此指令或适用范围已变化，请重新选择。");
     }
-    runtime.sendPrepared(prepareQuickCommand(current, values, runtime.getPaneShellKind(target.paneId) ?? "bash"), false, target.paneId);
+    return runtime;
   }
-  function selectQuickCommand(command: SavedCommand, target: QuickCommandTarget) {
-    if (!getQuickCommandRuntime(target) || modalToolBlocked || nativeWindows.isBlocked("shell-commands")) {
-      toast("当前 SSH 分屏已变化，请重新选择指令。");
-      return false;
-    }
-    if (command.parameters.length || commandRepository.getPreviewBeforeFill()) {
-      setQuickCommandDraft({ ...target, commandId: command.id, intent: crypto.randomUUID() });
-      setCommandsOpen(true);
+  function fillSavedCommand(command: SavedCommand, target: QuickCommandTarget, origin: CommandFillOrigin, values: Record<string, string> = {}) {
+    const runtime = resolveCommandFill(command, target, origin);
+    const prepared = prepareQuickCommand(command, values, runtime.getPaneShellKind(target.paneId) ?? "bash");
+    runtime.sendPrepared(prepared, false, target.paneId);
+  }
+  function selectSavedCommand(command: SavedCommand, target: QuickCommandTarget, origin: CommandFillOrigin, source?: HTMLButtonElement) {
+    if (commandEditor) {
+      void nativeWindows.show("shell-commands");
       return false;
     }
     try {
-      sendQuickCommand(command, target);
+      if (command.parameters.length || commandRepository.getPreviewBeforeFill()) {
+        resolveCommandFill(command, target, origin);
+        commandWindowSidebarSource.current = source ? { button: source, fromEditor: false } : null;
+        setQuickCommandDraft({ ...target, command, origin, intent: crypto.randomUUID() });
+        setCommandsOpen(true);
+        return false;
+      }
+      fillSavedCommand(command, target, origin);
       return true;
     } catch (error) {
       toast(`未填入「${command.name}」。${error instanceof Error ? error.message : String(error)}`);
@@ -656,7 +669,10 @@ function Workbench() {
   function focusQuickCommandTarget(target: QuickCommandTarget) {
     if (getQuickCommandRuntime(target) && !modalToolBlocked && !nativeWindows.isBlocked("shell-commands")) focusSession(target.sessionId);
   }
-  function openCommandLibrary() {
+  function openCommandLibrary(source?: HTMLButtonElement) {
+    if (commandEditor) { void nativeWindows.show("shell-commands"); return; }
+    commandWindowSidebarSource.current = source ? { button: source, fromEditor: false } : null;
+    if (commandsOpen) activateCommandWindow();
     setQuickCommandDraft(null);
     setCommandsOpen(true);
   }
@@ -705,7 +721,7 @@ function Workbench() {
     });
   }, [terminalWorkflow, commandRepository]);
   const quickRuntime = quickFill && getQuickCommandRuntime(quickFill);
-  const shellCommandsView = useShellCommandsView({
+  const shellCommands = useShellCommandsView({
     quickFill: quickFill ?? undefined,
     libraryVisible: commandsOpen && !modalToolBlocked,
     target: quickFill ? { hostId: quickFill.hostId, group: quickFill.group, connectionId: quickFill.hostId,
@@ -725,10 +741,11 @@ function Workbench() {
     }),
     onSend: async command => {
       if (quickFill) {
-        if (command.execute || command.broadcastTargets || !command.sourceCommand || command.sourceCommand.id !== quickFill.commandId) {
+        if (command.execute || command.broadcastTargets || command.sourceCommand !== quickFill.command) {
           throw new Error("请选择一条要填入的指令。");
         }
-        sendQuickCommand(command.sourceCommand, quickFill, command.parameterValues);
+        fillSavedCommand(quickFill.command, quickFill, quickFill.origin, command.parameterValues);
+        commandWindowSidebarSource.current = null;
         setCommandsOpen(false);
         focusSession(quickFill.sessionId);
         return;
@@ -751,10 +768,74 @@ function Workbench() {
           catch (error) { throw new Error(`已受理 ${accepted.join("、") || "0 个目标"}。其余目标请核实后重新发送。${String(error)}`); }
         }
       } else await runtime.sendPrepared(command, command.execute);
+      commandWindowSidebarSource.current = null;
       setCommandsOpen(false);
       focusSession(active.id);
     },
   });
+  const commandEditor = shellCommands.sidebarEditor;
+  const commandPopupIntent = commandEditor ? `edit:${commandEditor.id}` : quickFill?.intent;
+  const commandWindowOpen = Boolean(commandEditor || commandsOpen);
+  const commandWindowVisible = commandWindowOpen && !modalToolBlocked;
+  function activateCommandWindow() {
+    const source = commandWindowSidebarSource.current?.button;
+    if (source) {
+      commandWindowRef.current?.activate({ returnFocus: source, fallbackFocus: commandSidebarTrigger.current });
+    } else if (nativeWindows.desktop) void nativeWindows.show("shell-commands");
+  }
+  useEffect(() => {
+    if (commandWindowVisible && (commandPopupIntent || commandWindowSidebarSource.current)) activateCommandWindow();
+  }, [commandPopupIntent, commandWindowVisible, nativeWindows.desktop]);
+  useEffect(() => {
+    const source = commandWindowSidebarSource.current;
+    if (commandWindowOpen || modalToolBlocked || !source) return;
+    commandWindowSidebarSource.current = null;
+    if (nativeWindows.desktop) return;
+    const fallback = commandSidebarTrigger.current;
+    const modalBlocker = '[inert], [aria-hidden="true"]';
+    function canFocus(target: Element | null): target is HTMLElement {
+      return target instanceof HTMLElement && target.isConnected && !target.matches(':disabled, [aria-disabled="true"]')
+        && !target.closest('[hidden], ' + modalBlocker) && target.getClientRects().length > 0
+        && getComputedStyle(target).visibility === "visible";
+    }
+    let frame = 0;
+    let observer: MutationObserver | undefined;
+    const restore = () => {
+      frame = requestAnimationFrame(() => {
+        const active = document.activeElement;
+        if (!source.fromEditor && canFocus(active) && workbenchBody.current?.parentElement?.contains(active)) return;
+        for (const target of [source.button, fallback]) {
+          if (canFocus(target)) {
+            target.focus({ preventScroll: true });
+            if (document.activeElement === target) return;
+          }
+        }
+      });
+    };
+    if (fallback?.closest(modalBlocker)) {
+      // The embedded modal keeps the workbench aria-hidden until its exit completes.
+      observer = new MutationObserver(() => {
+        if (fallback.closest(modalBlocker)) return;
+        observer?.disconnect();
+        restore();
+      });
+      for (let node: HTMLElement | null = fallback; node; node = node.parentElement) {
+        observer.observe(node, { attributes: true, attributeFilter: ["inert", "aria-hidden"] });
+      }
+    } else {
+      restore();
+    }
+    return () => { observer?.disconnect(); cancelAnimationFrame(frame); };
+  }, [commandWindowOpen, modalToolBlocked, nativeWindows.desktop]);
+  function openCommandSidebarEditor(command: SavedCommand | undefined, source: HTMLButtonElement) {
+    if (modalToolBlocked || nativeWindows.isBlocked("shell-commands")) return;
+    if (commandEditor) { void nativeWindows.show("shell-commands"); return; }
+    const message = shellCommands.openSidebarEditor(command);
+    if (message) { toast(message); return; }
+    commandWindowSidebarSource.current = { button: source, fromEditor: true };
+    setQuickCommandDraft(null);
+    setCommandsOpen(false);
+  }
   const terminalColorScheme = resolveTerminalColorScheme(terminalSettings.colorScheme, theme);
   const workspaceDocument = createWorkspaceDocument(workspace, sessionSnapshots, recentHostIds, terminalSettings, {
     connectionsOpen, commandsOpen,
@@ -894,8 +975,11 @@ function Workbench() {
     setTerminalSettings(snapshot.document.terminalSettings);
     const { preferences, workspace: savedWorkspace } = snapshot.document;
     const preferredSidebar = readSidebarPreference();
-    if (!savedWorkspace.tabs.length && preferredSidebar === undefined) setSidebar(null);
+    if (preferredSidebar === "commands") setSidebar("commands");
+    else if (!savedWorkspace.tabs.length && preferredSidebar === undefined) setSidebar(null);
     else setSidebar(preferences.connectionsOpen || preferredSidebar === "hosts" ? "hosts" : null);
+    commandWindowSidebarSource.current = null;
+    setQuickCommandDraft(null);
     setCommandsOpen(snapshot.document.preferences.commandsOpen);
     setTerminalSearchId(null);
     setPasteDraft(null);
@@ -1056,7 +1140,7 @@ function Workbench() {
         || target.closest('.terminal-emulator, [role="dialog"], [role="alertdialog"], [data-ui-popover-content], [role="listbox"], [role="option"], [role="menu"], [role="menuitem"]')) return;
       const action = resolveTerminalShortcut(event);
       if (!action || action === "paste" || action === "copy") return;
-      if (action !== "focus-actions" && target.closest('.tool-sidebar, input, textarea, select, [contenteditable="true"], [role="combobox"]')) return;
+      if (action !== "focus-actions" && target.closest('.tool-sidebar, .command-sidebar, input, textarea, select, [contenteditable="true"], [role="combobox"]')) return;
       event.preventDefault();
       shortcutHandler.current(action);
     };
@@ -2012,7 +2096,7 @@ function Workbench() {
 
   function closeCommandWindow() {
     setCommandsOpen(false);
-    if (activeId) focusSession(activeId);
+    if (activeId && !commandWindowSidebarSource.current) focusSession(activeId);
   }
 
   function cancelPaste() {
@@ -2259,6 +2343,10 @@ function Workbench() {
               <IconButton ref={connectionsTrigger} icon="layout" label="主机" aria-controls="connection-panel"
                 aria-expanded={connectionsOpen} aria-pressed={connectionsOpen} disabled={workbenchControlsDisabled} onClick={() => chooseSidebar(connectionsOpen ? null : "hosts")} />
             </Tooltip>
+            <Tooltip content="常用指令" side="right">
+              <IconButton ref={commandSidebarTrigger} icon="code" label="常用指令" aria-controls="commands-panel" aria-expanded={commandSidebarOpen}
+                aria-pressed={commandSidebarOpen} disabled={workbenchControlsDisabled} onClick={() => chooseSidebar(commandSidebarOpen ? null : "commands")} />
+            </Tooltip>
             {filesWorkspaceActive && automationRunning && <Tooltip content="停止广播与触发动作" side="right">
               <IconButton icon="close" label="停止广播与触发动作"
                 onClick={() => terminalWorkflow.emergencyStop()} />
@@ -2339,6 +2427,9 @@ function Workbench() {
           onEdit={openHost}
           onCreate={() => openHost()}
         />
+        <CommandSidebar open={commandSidebarOpen} disabled={modalToolBlocked || !!commandEditor} repository={commandRepository} target={quickCommandTarget}
+          onSelect={(command, target, source) => { if (selectSavedCommand(command, target, "sidebar", source)) focusQuickCommandTarget(target); }}
+          onEdit={openCommandSidebarEditor} onManage={openCommandLibrary} />
         <LinuxHostMonitor reconnectControl={toolReconnectControl} open={sidebar === "monitor"} onOpenChange={() => closeToolSidebar("monitor")}
           hosts={hosts} manager={monitorManager} tools={toolManager} configRevision={sshEnvironment?.configRevision}
           hostMessage={missingHostMessage} request={toolRequests.monitor} blocked={modalToolBlocked} onPresented={toolPresented}/>
@@ -2397,7 +2488,7 @@ function Workbench() {
                   onClick={() => setTabsForActiveHost(false)} />
               </Tooltip>}
               <QuickCommandsMenu repository={commandRepository} target={quickCommandTarget} disabled={modalToolBlocked} workbenchInert={nativeWorkbenchBlocked}
-                onSelect={selectQuickCommand} onReturnFocus={focusQuickCommandTarget} onManage={openCommandLibrary} />
+                onSelect={(command, target) => selectSavedCommand(command, target, "quick-menu")} onReturnFocus={focusQuickCommandTarget} />
               <TerminalEnhancementButton runtime={activeRuntime} sessions={sessionManager} tools={toolManager} disabled={modalToolBlocked} workbenchInert={nativeWorkbenchBlocked}
                 onFocus={focusSession} notice={toast} />
               <LocalSshMenu target={`${active.id}:${active.attempt}`} current={active.localShell} blocked={modalToolBlocked}
@@ -2614,11 +2705,13 @@ function Workbench() {
             return runtime.readAssistantTail();
           }} />}
       </Suspense>
-      <Dialog nativeKind="shell-commands" nativeSource={quickFill ? quickFill.intent : active ? `${active.id}:${active.attempt}:${activeRuntime?.getActivePaneId() ?? ""}:${active.shellIntegration?.binding.channelId ?? active.channelId ?? ""}:${active.shellIntegration?.binding.generation ?? ""}` : ""}
-        open={commandsOpen && !modalToolBlocked} onOpenChange={open => { if (!open) closeCommandWindow(); }}
-        title={quickFill ? "填入常用指令" : "命令"} description={quickFill ? "核对指令后填入原 SSH 分屏，由你按回车执行。" : active?.host.name}
-        modal={false} dismissOnOutsidePointer={false} draggable size="wide" footer={<Button variant="secondary" onClick={closeCommandWindow}>关闭命令窗口</Button>}>
-        {shellCommandsView}
+      <Dialog ref={commandWindowRef} nativeKind="shell-commands" nativeSource={commandPopupIntent ?? (active ? `${active.id}:${active.attempt}:${activeRuntime?.getActivePaneId() ?? ""}:${active.shellIntegration?.binding.channelId ?? active.channelId ?? ""}:${active.shellIntegration?.binding.generation ?? ""}` : "")}
+        open={commandWindowVisible} onOpenChange={open => { if (!open) (commandEditor?.close ?? closeCommandWindow)(); }}
+        title={commandEditor?.title ?? (quickFill ? "填入常用指令" : "命令")}
+        description={commandEditor ? undefined : quickFill ? "核对指令后填入原 SSH 分屏，由你按回车执行。" : active?.host.name}
+        modal={!!commandEditor} nativeBusy={commandEditor?.busy} dismissOnOutsidePointer={false} draggable
+        size={commandEditor ? undefined : "wide"} footer={commandEditor?.footer ?? <Button variant="secondary" onClick={closeCommandWindow}>关闭命令窗口</Button>}>
+        {commandEditor ? commandEditor.content : shellCommands.content}
       </Dialog>
       {commandInput && !commandInput.docked && commandInputView}
       <Dialog nativeKind="paste" nativeSource={pasteDraft ? `${pasteDraft.sessionId}:${pasteDraft.attempt}:${pasteDraft.intent}` : ""} open={pasteDraft !== null} onOpenChange={open => { if (!open) cancelPaste(); }}

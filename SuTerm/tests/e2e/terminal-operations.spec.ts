@@ -865,7 +865,7 @@ test("toolbar enhancement exposes its keyboard state and toggles the matching Sh
   await expect(trigger).toHaveAccessibleDescription(/未开启/u);
   await expect(trigger).toHaveAttribute("aria-pressed", "false");
   await expect(pane.locator("textarea.xterm-helper-textarea")).toBeFocused();
-  await page.getByRole("button", { name: "常用指令", exact: true }).hover();
+  await page.getByRole("button", { name: "快捷指令", exact: true }).hover();
   await trigger.hover();
   await expect(tooltip).toContainText("未开启，在空闲提示符处点击开启");
 
@@ -1029,7 +1029,7 @@ test("toolbar enhancement reports timeout without claiming activation", async ({
   await trigger.click();
   await returnForegroundProbe(page);
   await expect.poll(() => foregroundWrites(page, backendId)).toEqual([expect.stringContaining("SUTERM_TOKEN=")]);
-  await page.getByRole("button", { name: "常用指令", exact: true }).hover();
+  await page.getByRole("button", { name: "快捷指令", exact: true }).hover();
   await trigger.hover();
   await expect(page.getByRole("tooltip")).toContainText("等待 Shell 回应");
   await page.clock.fastForward(10_001);
