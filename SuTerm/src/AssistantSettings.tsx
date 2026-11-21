@@ -1,10 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
-import { Button, Checkbox, Notice, TextField } from "@mono-ui/core";
+import { Button, Checkbox, Combobox, Notice, TextField } from "@mono-ui/core";
 import { NativeSecretField } from "./NativeSecretField";
-import { assistantErrorText, refreshAssistantProfile, saveAssistantProfile, testAssistantProfile, useAssistantProfile } from "./assistant-profile";
+import {
+  assistantErrorText, queryAssistantModels, refreshAssistantProfile, saveAssistantProfile, testAssistantProfile, useAssistantProfile,
+  type AssistantModelQuery,
+} from "./assistant-profile";
 
 interface ProfileDraft { endpoint: string; model: string; revision: string | null }
+interface ModelRequest { revision: string | null; hasKey: boolean }
+type ModelQuery = { request: ModelRequest } & (
+  { phase: "loading" } | { phase: "ready"; models: string[] } | { phase: "error"; error: string }
+);
 
 /** The settings window receives field and status props. The key stays out of the view tree. */
 export function useAssistantSettings(open: boolean) {
@@ -16,13 +23,24 @@ export function useAssistantSettings(open: boolean) {
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<"save" | "test" | null>(null);
+  const [modelQuery, setModelQuery] = useState<ModelQuery | null>(null);
   const pending = useRef(false);
+  const modelRequest = useRef<{ source: ModelRequest; pending: boolean } | null>(null);
   const key = useRef("");
   const generation = useRef(0);
   const saved = { endpoint: profile?.endpoint ?? "", model: profile?.model ?? "", revision: profile?.revision ?? null };
+  const hasSavedKey = profile?.hasKey ?? false;
   const fields = draft ?? saved;
   const changed = fields.endpoint.trim() !== saved.endpoint || fields.model.trim() !== saved.model || replaceKey || removeKey;
   const blocked = busy !== null || loading || Boolean(readError);
+  const query = modelQuery?.request.revision === saved.revision && modelQuery.request.hasKey === hasSavedKey ? modelQuery : null;
+  const models = query?.phase === "ready" ? query.models : [];
+  const queryError = query?.phase === "error" ? query.error : "";
+
+  function clearModelQuery() {
+    modelRequest.current = null;
+    setModelQuery(null);
+  }
 
   function clearKey() {
     key.current = "";
@@ -33,6 +51,7 @@ export function useAssistantSettings(open: boolean) {
   useEffect(() => {
     if (open) { void refreshAssistantProfile(); return; }
     generation.current++;
+    clearModelQuery();
     setDraft(null);
     clearKey();
     setRemoveKey(false);
@@ -40,7 +59,10 @@ export function useAssistantSettings(open: boolean) {
     setError("");
   }, [open]);
 
+  useEffect(() => { clearModelQuery(); }, [saved.revision, hasSavedKey]);
+
   function reloadSettings() {
+    clearModelQuery();
     setDraft(null);
     clearKey();
     setRemoveKey(false);
@@ -50,9 +72,33 @@ export function useAssistantSettings(open: boolean) {
   }
 
   function edit(values: Partial<Pick<ProfileDraft, "endpoint" | "model">>) {
+    if (values.endpoint !== undefined && values.endpoint.trim() !== fields.endpoint.trim()) clearModelQuery();
     setDraft(current => ({ ...(current ?? saved), ...values }));
     setStatus("");
     setError("");
+  }
+
+  function connectionInput(): AssistantModelQuery {
+    const apiKey = key.current.trim();
+    return {
+      endpoint: fields.endpoint.trim(), expectedRevision: fields.revision,
+      keyAction: apiKey ? "replace" : removeKey ? "remove" : "keep", ...(apiKey && { apiKey }),
+    };
+  }
+
+  async function discoverModels() {
+    if (!open || pending.current || blocked || modelRequest.current?.pending || !fields.endpoint.trim()) return;
+    const request = { revision: saved.revision, hasKey: hasSavedKey };
+    modelRequest.current = { source: request, pending: true };
+    setModelQuery({ request, phase: "loading" });
+    try {
+      const models = await queryAssistantModels(connectionInput());
+      if (modelRequest.current?.source === request) setModelQuery({ request, phase: "ready", models });
+    } catch (reason) {
+      if (modelRequest.current?.source === request) setModelQuery({ request, phase: "error", error: assistantErrorText(reason) });
+    } finally {
+      if (modelRequest.current?.source === request) modelRequest.current.pending = false;
+    }
   }
 
   async function run(action: "save" | "test") {
@@ -65,9 +111,8 @@ export function useAssistantSettings(open: boolean) {
     setStatus("");
     try {
       if (action === "save") {
-        const input = key.current.trim();
-        await saveAssistantProfile({ endpoint: fields.endpoint.trim(), model: fields.model.trim(), expectedRevision: fields.revision,
-          keyAction: input ? "replace" : removeKey ? "remove" : "keep", ...(input && { apiKey: input }) });
+        clearModelQuery();
+        await saveAssistantProfile({ ...connectionInput(), model: fields.model.trim() });
         if (current !== generation.current) return;
         setDraft(null);
         clearKey();
@@ -91,25 +136,40 @@ export function useAssistantSettings(open: boolean) {
       <TextField label="AI 服务地址" name="assistant-endpoint" type="url" required maxLength={2048}
         placeholder="https://api.example.net/v1" value={fields.endpoint} onChange={event => edit({ endpoint: event.target.value })} />
       <p className="ssh-hint">填写 HTTPS 基础地址或完整的 Chat Completions 地址。</p>
-      <TextField label="模型名称" name="assistant-model" required maxLength={128}
-        value={fields.model} onChange={event => edit({ model: event.target.value })} />
       <NativeSecretField label="API 密钥（可选）" name={`assistant-key-${keyField}`} disabled={blocked}
         onValueChange={value => {
+          if (value.trim() !== key.current.trim()) clearModelQuery();
           key.current = value;
           setReplaceKey(Boolean(value.trim()));
-          if (value) setRemoveKey(false);
+          if (value.trim()) setRemoveKey(false);
           setStatus("");
           setError("");
         }} />
-      {profile?.hasKey && <>
+      {hasSavedKey && <>
         <p className="ssh-hint">已在 Windows 凭据管理器保存密钥。更换服务地址时，请输入新密钥或移除已有密钥。</p>
         <Checkbox label="移除已保存的密钥" checked={removeKey} onCheckedChange={value => {
+          clearModelQuery();
           if (value === true) clearKey();
           setRemoveKey(value === true);
           setStatus("");
           setError("");
         }} />
       </>}
+      <div className="assistant-model-field">
+        <TextField label="模型名称" name="assistant-model" required maxLength={128}
+          value={fields.model} onChange={event => edit({ model: event.target.value })} />
+        <Button type="button" variant="secondary" loading={query?.phase === "loading"} disabled={blocked || !fields.endpoint.trim()}
+          onClick={() => void discoverModels()}>查询模型</Button>
+      </div>
+      {query?.phase === "ready" && (models.length ? <>
+        <Combobox label="选择已查询的模型" value={models.includes(fields.model) ? fields.model : null}
+          options={models.map(id => ({ value: id, label: id }))} clearable={false} disabled={blocked}
+          onValueChange={value => {
+            if (value !== null && modelRequest.current?.source === query.request && models.includes(value)) edit({ model: value });
+          }} />
+        <p role="status" className="ssh-hint">已查询到 {models.length} 个模型。</p>
+      </> : <p role="status" className="ssh-hint">服务未返回可用模型，请手动填写模型名称。</p>)}
+      {queryError && <Notice tone="danger" announce>{queryError}</Notice>}
       <div className="setting-actions">
         <Button type="submit" loading={busy === "save"} disabled={!changed}>保存 AI 设置</Button>
         <Button type="button" variant="secondary" loading={busy === "test"} disabled={!profile || changed}
@@ -118,7 +178,8 @@ export function useAssistantSettings(open: boolean) {
     </fieldset>
     {loading && <p role="status" className="ssh-hint">正在读取助手设置…</p>}
     {(readError || error) && <Notice tone="danger" announce>{readError || error}</Notice>}
-    {(readError || error.startsWith("助手配置已变更")) && <Button type="button" variant="secondary" onClick={reloadSettings}>重新读取</Button>}
+    {(readError || error.startsWith("助手配置已变更") || queryError.startsWith("助手配置已变更"))
+      && <Button type="button" variant="secondary" onClick={reloadSettings}>重新读取</Button>}
     {status && <p role="status" className="ssh-hint">{status}</p>}
   </form>;
 }

@@ -1,14 +1,22 @@
-use reqwest::{header, Client, Response, StatusCode, Url};
+use super::profile::valid_model;
+use reqwest::{header, Client, RequestBuilder, Response, StatusCode, Url};
 use serde::Deserialize;
-use std::{future::Future, time::Duration};
+use serde_json::Value;
+use std::{collections::HashSet, future::Future, time::Duration};
 use tokio::time::{timeout_at, Instant};
 
 const MAX_JSON_BYTES: usize = 128 * 1024;
+const MAX_MODELS_BYTES: usize = 2 * 1024 * 1024;
+const MAX_MODELS: usize = 1024;
+const MIN_KEY_SUBSTRING_BYTES: usize = 12;
 const MAX_STREAM_BYTES: usize = 512 * 1024;
 const MAX_EVENT_BYTES: usize = 64 * 1024;
 const MAX_ANSWER_BYTES: usize = 32 * 1024;
 const CHANNEL_TEXT_BYTES: usize = 1024;
 const INVALID_FORMAT: &str = "助手服务返回的格式不兼容。";
+const RESPONSE_TOO_LARGE: &str = "助手回复超过大小上限。";
+const MODELS_TOO_LARGE: &str = "助手模型列表超过大小上限，请手动填写模型名称。";
+const UNSUPPORTED_MODELS: &str = "助手服务未提供可用的模型列表，请手动填写模型名称。";
 
 #[derive(Clone, Copy)]
 pub(super) struct Limits {
@@ -97,6 +105,7 @@ pub(super) struct Transport {
     deadlines: Deadlines,
     received: usize,
     max_bytes: usize,
+    size_error: &'static str,
     is_sse: bool,
 }
 
@@ -109,24 +118,17 @@ impl Transport {
         stream: bool,
         limits: Limits,
     ) -> Result<Self, String> {
-        let deadlines = Deadlines::new(limits);
         let accept = if stream {
             "text/event-stream, application/json"
         } else {
             "application/json"
         };
-        let mut request = client
+        let request = client
             .post(endpoint)
             .header(header::ACCEPT, accept)
             .header(header::CONTENT_TYPE, "application/json")
             .body(body);
-        if let Some(key) = api_key {
-            request = request.bearer_auth(key);
-        }
-        let response = deadlines
-            .wait(true, request.send())
-            .await?
-            .map_err(|_| "未收到助手服务回复，请核对 HTTPS 连接。")?;
+        let (response, deadlines) = Self::send(request, api_key, limits).await?;
         if response.status() != StatusCode::OK {
             return Err(status_error(response.status()));
         }
@@ -142,17 +144,83 @@ impl Transport {
         } else {
             MAX_JSON_BYTES
         };
+        Self::bounded(response, deadlines, max_bytes, RESPONSE_TOO_LARGE, is_sse)
+    }
+
+    pub(super) async fn list_models(
+        client: &Client,
+        endpoint: Url,
+        api_key: Option<&str>,
+        limits: Limits,
+    ) -> Result<Vec<String>, String> {
+        let request = client
+            .get(endpoint)
+            .header(header::ACCEPT, "application/json");
+        let (response, deadlines) = Self::send(request, api_key, limits).await?;
+        let status = response.status();
+        if status != StatusCode::OK {
+            return Err(match status {
+                StatusCode::UNAUTHORIZED
+                | StatusCode::FORBIDDEN
+                | StatusCode::TOO_MANY_REQUESTS => status_error(status),
+                StatusCode::NOT_IMPLEMENTED => UNSUPPORTED_MODELS.into(),
+                status if status.is_redirection() => {
+                    "助手模型列表返回重定向，请核对 HTTPS 网址或手动填写模型名称。".into()
+                }
+                status if status.is_server_error() => format!(
+                    "助手服务返回 HTTP {}。请稍后重试或手动填写模型名称。",
+                    status.as_u16()
+                ),
+                _ => UNSUPPORTED_MODELS.into(),
+            });
+        }
+        let body = Self::bounded(
+            response,
+            deadlines,
+            MAX_MODELS_BYTES,
+            MODELS_TOO_LARGE,
+            false,
+        )?
+        .read_body()
+        .await?;
+        model_ids(&body, api_key)
+    }
+
+    async fn send(
+        mut request: RequestBuilder,
+        api_key: Option<&str>,
+        limits: Limits,
+    ) -> Result<(Response, Deadlines), String> {
+        let deadlines = Deadlines::new(limits);
+        if let Some(key) = api_key {
+            request = request.bearer_auth(key);
+        }
+        let response = deadlines
+            .wait(true, request.send())
+            .await?
+            .map_err(|_| "未收到助手服务回复，请核对 HTTPS 连接。")?;
+        Ok((response, deadlines))
+    }
+
+    fn bounded(
+        response: Response,
+        deadlines: Deadlines,
+        max_bytes: usize,
+        size_error: &'static str,
+        is_sse: bool,
+    ) -> Result<Self, String> {
         if response
             .content_length()
             .is_some_and(|length| length > max_bytes as u64)
         {
-            return Err("助手回复超过大小上限。".into());
+            return Err(size_error.into());
         }
         Ok(Self {
             response,
             deadlines,
             received: 0,
             max_bytes,
+            size_error,
             is_sse,
         })
     }
@@ -165,19 +233,23 @@ impl Transport {
             .map_err(|_| "助手回复读取未完成。")?;
         if let Some(chunk) = &chunk {
             if chunk.len() > self.max_bytes - self.received {
-                return Err("助手回复超过大小上限。".into());
+                return Err(self.size_error.into());
             }
             self.received += chunk.len();
         }
         Ok(chunk)
     }
 
-    async fn read_json(mut self) -> Result<Completion, String> {
+    async fn read_body(mut self) -> Result<Vec<u8>, String> {
         let mut body = Vec::new();
         while let Some(chunk) = self.next().await? {
             body.extend_from_slice(&chunk);
         }
-        serde_json::from_slice(&body).map_err(|_| INVALID_FORMAT.into())
+        Ok(body)
+    }
+
+    async fn read_json(self) -> Result<Completion, String> {
+        serde_json::from_slice(&self.read_body().await?).map_err(|_| INVALID_FORMAT.into())
     }
 
     pub(super) async fn check(self) -> Result<(), String> {
@@ -205,6 +277,35 @@ impl Transport {
         }
         answer.finish()
     }
+}
+
+fn model_ids(body: &[u8], api_key: Option<&str>) -> Result<Vec<String>, String> {
+    let list: Value = serde_json::from_slice(body).map_err(|_| UNSUPPORTED_MODELS)?;
+    let entries = list
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or(UNSUPPORTED_MODELS)?;
+    let mut seen = HashSet::new();
+    let mut ids = Vec::new();
+    for entry in entries {
+        let Some(id) = entry.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        // Short placeholder keys can occur by coincidence within real model IDs.
+        let echoes_key = api_key.is_some_and(|key| {
+            id == key || (key.len() >= MIN_KEY_SUBSTRING_BYTES && id.contains(key))
+        });
+        if valid_model(id) && !echoes_key && seen.insert(id) {
+            if ids.len() == MAX_MODELS {
+                return Err("助手模型数量超过上限，请手动填写模型名称。".into());
+            }
+            ids.push(id.to_owned());
+        }
+    }
+    if ids.is_empty() {
+        return Err(UNSUPPORTED_MODELS.into());
+    }
+    Ok(ids)
 }
 
 #[derive(Deserialize)]
@@ -394,6 +495,43 @@ impl Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_lists_require_data_objects_and_a_usable_id() {
+        for body in [
+            r#"{"models":[{"id":"provider/model"}]}"#,
+            r#"[[{"id":"provider/model"}]]"#,
+            r#"{"data":[["provider/model"],{"id":null},{"id":123},{"id":"two words"}]}"#,
+            r#"{"data":[]}"#,
+            "<html>unexpected service response</html>",
+        ] {
+            assert_eq!(
+                model_ids(body.as_bytes(), None).unwrap_err(),
+                UNSUPPORTED_MODELS
+            );
+        }
+        assert_eq!(
+            model_ids(
+                br#"{"data":[{"id":"ollama/llama3.2"},{"id":"ollama"}]}"#,
+                Some("ollama")
+            )
+            .unwrap(),
+            ["ollama/llama3.2"]
+        );
+    }
+
+    #[test]
+    fn model_lists_cap_only_unique_usable_ids() {
+        let mut data: Vec<_> = (0..MAX_MODELS)
+            .map(|index| serde_json::json!({ "id": format!("model-{index}") }))
+            .collect();
+        data.push(data[0].clone());
+        let list = serde_json::to_vec(&serde_json::json!({ "data": data })).unwrap();
+        assert_eq!(model_ids(&list, None).unwrap().len(), MAX_MODELS);
+        data.push(serde_json::json!({ "id": "one-too-many" }));
+        let list = serde_json::to_vec(&serde_json::json!({ "data": data })).unwrap();
+        assert!(model_ids(&list, None).unwrap_err().contains("数量超过上限"));
+    }
 
     #[test]
     fn event_parser_handles_utf8_multiline_and_mixed_line_endings() {

@@ -9,11 +9,14 @@ type Profile = typeof seeded;
 type Message = { role: "user" | "assistant"; content: string };
 type ChatCall = { requestId: string; revision: string; messages: Message[] };
 type StreamMessage = { text: string } | { done: true };
+type ModelQuery = { endpoint: string; expectedRevision: string | null; keyAction: string; keyProvided: boolean };
 type AssistantFixture = {
   chats: ChatCall[];
   cancelled: string[];
   tests: string[];
   saves: Array<{ keyAction: string; keyProvided: boolean; expectedRevision: string | null }>;
+  modelQueries: ModelQuery[];
+  finishModelQuery(models: string[]): void;
   receive(index: number, message: StreamMessage): void;
   finish(index: number): void;
 };
@@ -29,8 +32,10 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
     localStorage.setItem("suterm.hosts.v1", JSON.stringify(hosts));
     const getProfile = () => JSON.parse(localStorage.getItem(storageKey) ?? "null") as Profile | null;
     const channels: Array<{ onmessage: (message: StreamMessage) => void; resolve(): void; reject(reason: string): void }> = [];
+    let resolveModels: ((models: string[]) => void) | undefined;
     const fixture: AssistantFixture = {
-      chats: [], tests: [], cancelled: [], saves: [],
+      chats: [], tests: [], cancelled: [], saves: [], modelQueries: [],
+      finishModelQuery(models) { resolveModels?.(models); },
       receive(index, message) { channels[index]?.onmessage(message); },
       finish(index) { channels[index]?.resolve(); },
     };
@@ -39,6 +44,17 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
       if (!command.startsWith("assistant_")) return fallback(command, args);
       const previous = getProfile();
       if (command === "assistant_profile_get") return previous;
+      if (command === "assistant_profile_models") {
+        const { endpoint, expectedRevision, keyAction, apiKey } = args.input;
+        fixture.modelQueries.push({ endpoint, expectedRevision, keyAction, keyProvided: Boolean(apiKey) });
+        const url = new URL(endpoint);
+        if (previous?.hasKey && keyAction === "keep" && url.href !== previous.endpoint) {
+          throw "服务地址已变化，请重新输入密钥或选择移除已保存的密钥。";
+        }
+        if (url.hostname === "unsupported.example.test") throw "该服务未提供兼容的模型列表，请手动填写模型名称。";
+        if (url.hostname === "delayed.example.test") return new Promise<string[]>(resolve => { resolveModels = resolve; });
+        return ["fixture-model", "vendor/reasoning:latest", "vendor/chat:fast"];
+      }
       if (command === "assistant_profile_save") {
         const input = args.profile;
         fixture.saves.push({ keyAction: input.keyAction, keyProvided: Boolean(input.apiKey), expectedRevision: input.expectedRevision });
@@ -75,8 +91,8 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
 }
 
 const getFixture = (page: Page) => page.evaluate(() => {
-  const { chats, cancelled, tests, saves } = (window as any).__assistantFixture as AssistantFixture;
-  return { chats, cancelled, tests, saves };
+  const { chats, cancelled, tests, saves, modelQueries } = (window as any).__assistantFixture as AssistantFixture;
+  return { chats, cancelled, tests, saves, modelQueries };
 });
 const panel = (page: Page) => page.getByRole("complementary", { name: "AI 助手面板", exact: true });
 const toggle = (page: Page) => page.getByRole("button", { name: "AI 助手", exact: true }).first();
@@ -98,6 +114,67 @@ async function openSettings(page: Page) {
   await page.getByRole("button", { name: "应用设置", exact: true }).click();
   await settings(page).getByRole("button", { name: "AI 助手", exact: true }).click();
 }
+
+test("queries models before saving and searches provider IDs for the manually editable field", async ({ page }) => {
+  await installAssistantMock(page, null);
+  await page.goto("/");
+  await openSettings(page);
+  const view = settings(page);
+  const endpoint = "https://assistant.example.test/gateway/v1/";
+  const model = view.getByLabel("模型名称", { exact: true });
+  const query = view.getByRole("button", { name: "查询模型", exact: true });
+  const picker = view.getByRole("combobox", { name: "选择已查询的模型", exact: true });
+  await expect(query).toBeDisabled();
+  await view.getByLabel("AI 服务地址", { exact: true }).fill(endpoint);
+  await expect(model).toHaveValue("");
+  expect((await getFixture(page)).modelQueries).toHaveLength(0);
+  await query.click();
+  await expect(picker).toBeVisible();
+  expect((await getFixture(page)).modelQueries).toEqual([{ endpoint, expectedRevision: null, keyAction: "keep", keyProvided: false }]);
+
+  await view.getByLabel("API 密钥（可选）", { exact: true }).fill("synthetic-discovery-key");
+  await expect(picker).toHaveCount(0);
+  await query.click();
+  await picker.fill("reasoning");
+  const option = page.getByRole("option", { name: "vendor/reasoning:latest", exact: true });
+  await expect(option).toBeVisible();
+  await expect(page.getByRole("option", { name: "vendor/chat:fast", exact: true })).toHaveCount(0);
+  await expect(model).toHaveValue("");
+  await option.click();
+  await expect(model).toHaveValue("vendor/reasoning:latest");
+  await model.fill("manual-model");
+  const fixture = await getFixture(page);
+  expect(fixture.modelQueries[1]).toEqual({ endpoint, expectedRevision: null, keyAction: "replace", keyProvided: true });
+  expect(fixture.saves).toHaveLength(0);
+  expect(fixture.tests).toHaveLength(0);
+  expect(fixture.chats).toHaveLength(0);
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain("synthetic-discovery-key");
+});
+
+test("keeps a manually entered model on discovery failure and drops results after changing the address", async ({ page }) => {
+  await installAssistantMock(page, null);
+  await page.goto("/");
+  await openSettings(page);
+  const view = settings(page);
+  const endpoint = view.getByLabel("AI 服务地址", { exact: true });
+  const model = view.getByLabel("模型名称", { exact: true });
+  const query = view.getByRole("button", { name: "查询模型", exact: true });
+  await endpoint.fill("https://unsupported.example.test/v1");
+  await model.fill("custom-id");
+  await query.click();
+  await expect(view.getByText(/请手动填写模型名称/u)).toBeVisible();
+  await expect(model).toHaveValue("custom-id");
+
+  await endpoint.fill("https://delayed.example.test/v1");
+  await query.click();
+  await expect.poll(async () => (await getFixture(page)).modelQueries.length).toBe(2);
+  await endpoint.fill("https://different.example.test/v1");
+  await page.evaluate(() => ((window as any).__assistantFixture as AssistantFixture).finishModelQuery(["stale-id"]));
+  await expect(model).toHaveValue("custom-id");
+  await expect(view.getByRole("combobox", { name: "选择已查询的模型", exact: true })).toHaveCount(0);
+  await query.click();
+  await expect(view.getByText("已查询到 3 个模型。", { exact: true })).toBeVisible();
+});
 
 test("an offline assistant can configure and test HTTPS and keeps only saved profile metadata", async ({ page }) => {
   await installAssistantMock(page, null);
@@ -127,6 +204,9 @@ test("an offline assistant can configure and test HTTPS and keeps only saved pro
   await openSettings(page);
   await expect(endpoint).toHaveValue(seeded.endpoint);
   await expect(key).toHaveValue("");
+  await view.getByRole("button", { name: "查询模型", exact: true }).click();
+  await expect(view.getByText("已查询到 3 个模型。", { exact: true })).toBeVisible();
+  expect((await getFixture(page)).modelQueries[0]).toMatchObject({ endpoint: seeded.endpoint, keyAction: "keep", keyProvided: false });
   await endpoint.fill("https://different.example.test/v1/chat/completions");
   await save.click();
   await expect(view.getByText(/服务地址已变化/u)).toBeVisible();

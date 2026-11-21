@@ -175,6 +175,91 @@ fn redirects_and_http_errors_never_return_provider_body() {
     );
 }
 
+#[test]
+fn model_discovery_gets_only_the_sibling_resource_and_filters_ids() {
+    let (mut url, server) = loopback(|socket| {
+        let body = serde_json::json!({"object": "list", "data": [
+            {"id": "provider/model:free", "description": "m".repeat(150 * 1024)},
+            {"id": "provider/model:free"},
+            {"id": "provider/synthetic-fixture-key"},
+            {"id": "invalid model"},
+            {"id": "x".repeat(129)},
+            {"id": 1},
+            {"id": "another-model"}
+        ]});
+        let body = serde_json::to_string(&body).unwrap();
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    });
+    url.set_path("/custom/v1/models");
+    let ids = tauri::async_runtime::block_on(async {
+        Transport::list_models(
+            &client(false).unwrap(),
+            url,
+            Some("synthetic-fixture-key"),
+            TEST_LIMITS,
+        )
+        .await
+        .unwrap()
+    });
+    assert_eq!(ids, ["provider/model:free", "another-model"]);
+    let (headers, body) = server.join().unwrap();
+    assert!(headers.starts_with("GET /custom/v1/models HTTP/1.1\r\n"));
+    assert!(headers.contains("authorization: Bearer synthetic-fixture-key"));
+    assert!(body.is_empty());
+}
+
+#[test]
+fn model_discovery_keeps_http_errors_sanitized_and_refuses_redirects() {
+    let target = TcpListener::bind("127.0.0.1:0").unwrap();
+    target.set_nonblocking(true).unwrap();
+    for (status, headers, api_key, expected) in [
+        (
+            "307 Temporary Redirect",
+            format!(
+                "Location: http://{}/unrelated\r\n",
+                target.local_addr().unwrap()
+            ),
+            Some("synthetic-fixture-key"),
+            "重定向",
+        ),
+        (
+            "401 Unauthorized",
+            String::new(),
+            Some("synthetic-fixture-key"),
+            "拒绝访问",
+        ),
+        ("429 Too Many Requests", String::new(), None, "限制"),
+        ("404 Not Found", String::new(), None, "手动填写"),
+    ] {
+        let (mut url, server) = loopback(move |socket| {
+            let _ = write!(
+                socket,
+                "HTTP/1.1 {status}\r\n{headers}Content-Length: 7\r\nConnection: close\r\n\r\nPRIVATE"
+            );
+        });
+        url.set_path("/v1/models");
+        let error = tauri::async_runtime::block_on(async {
+            Transport::list_models(&client(false).unwrap(), url, api_key, TEST_LIMITS)
+                .await
+                .unwrap_err()
+        });
+        assert!(error.contains(expected), "{error}");
+        assert!(!error.contains("PRIVATE") && !error.contains("synthetic-fixture-key"));
+        let (request, body) = server.join().unwrap();
+        assert_eq!(request.contains("authorization:"), api_key.is_some());
+        assert!(body.is_empty());
+    }
+    assert_eq!(
+        target.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
 const SSE_HEADERS: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=UTF-8\r\nConnection: close\r\n\r\n";
 const SSE_DELTA: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"第一段\"}}]}\r\n\r\n";
 

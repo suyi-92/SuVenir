@@ -11,6 +11,7 @@ use zeroize::Zeroizing;
 
 const MAX_PROFILE_BYTES: u64 = 8 * 1024;
 const MAX_KEY_BYTES: usize = 2560;
+const CHAT_COMPLETIONS_PATH: &str = "/chat/completions";
 const VAULT_NAMESPACE: &str = "SuTerm/AI/chat-completions/v1";
 const READ_ERROR: &str = "无法读取已保存的助手配置。";
 const WRITE_ERROR: &str = "无法保存助手配置。";
@@ -22,6 +23,16 @@ const MISSING_KEY: &str = "保存的 API 密钥不可用，请在应用设置中
 pub struct ProfileInput {
     endpoint: String,
     model: String,
+    expected_revision: Option<Uuid>,
+    key_action: KeyAction,
+    #[serde(default, deserialize_with = "deserialize_key")]
+    api_key: Option<Zeroizing<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ModelsInput {
+    endpoint: String,
     expected_revision: Option<Uuid>,
     key_action: KeyAction,
     #[serde(default, deserialize_with = "deserialize_key")]
@@ -124,10 +135,10 @@ pub(super) fn parse_endpoint(raw: &str) -> Result<Url, String> {
     let path = url.path().trim_end_matches('/');
     let path = if path.is_empty() {
         "/v1/chat/completions".to_owned()
-    } else if path.ends_with("/chat/completions") {
+    } else if path.ends_with(CHAT_COMPLETIONS_PATH) {
         path.to_owned()
     } else {
-        format!("{path}/chat/completions")
+        format!("{path}{CHAT_COMPLETIONS_PATH}")
     };
     url.set_path(&path);
     if url.as_str().len() > 2048 {
@@ -136,7 +147,7 @@ pub(super) fn parse_endpoint(raw: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-fn valid_model(model: &str) -> bool {
+pub(super) fn valid_model(model: &str) -> bool {
     !model.is_empty()
         && model.len() <= 128
         && !model.chars().any(|c| c.is_whitespace() || c.is_control())
@@ -193,6 +204,14 @@ impl Store {
         Ok(Some(profile))
     }
 
+    fn read_expected(&self, revision: Option<Uuid>) -> Result<Option<Profile>, String> {
+        let profile = self.read()?;
+        if profile.as_ref().map(|profile| profile.revision) != revision {
+            return Err(REVISION_ERROR.into());
+        }
+        Ok(profile)
+    }
+
     fn commit(&self, profile: &Profile) -> Result<(), String> {
         let parent = self.path.parent().ok_or(WRITE_ERROR)?;
         fs::create_dir_all(parent).map_err(|_| WRITE_ERROR)?;
@@ -205,8 +224,37 @@ impl Store {
 
     fn key(&self, profile: &Profile) -> Result<Option<Zeroizing<String>>, String> {
         match profile.credential_slot {
-            Some(slot) => platform::read(&self.vault_namespace, slot, profile),
+            Some(slot) => platform::read(&self.vault_namespace, slot, profile)?
+                .map(Some)
+                .ok_or_else(|| MISSING_KEY.into()),
             None => Ok(None),
+        }
+    }
+
+    fn resolve_key(
+        &self,
+        profile: Option<&Profile>,
+        endpoint: &Url,
+        action: KeyAction,
+        api_key: Option<Zeroizing<String>>,
+    ) -> Result<Option<Zeroizing<String>>, String> {
+        match (action, api_key) {
+            (KeyAction::Keep, None) => match profile {
+                Some(profile)
+                    if profile.credential_slot.is_some()
+                        && profile.endpoint != endpoint.as_str() =>
+                {
+                    Err("更换助手地址时，请重新填写或移除 API 密钥。".into())
+                }
+                Some(profile) => self.key(profile),
+                None => Ok(None),
+            },
+            (KeyAction::Replace, Some(key)) if valid_key(&key) => Ok(Some(key)),
+            (KeyAction::Replace, _) => Err(format!(
+                "API 密钥须为 1–{MAX_KEY_BYTES} 字节的可见 ASCII 字符。"
+            )),
+            (KeyAction::Remove, None) => Ok(None),
+            _ => Err("API 密钥操作无效。".into()),
         }
     }
 
@@ -228,51 +276,30 @@ impl Store {
     }
 
     pub(super) fn save(&self, input: ProfileInput) -> Result<(ProfileMetadata, bool), String> {
-        let endpoint = parse_endpoint(&input.endpoint)?.to_string();
+        let endpoint = parse_endpoint(&input.endpoint)?;
         let model = input.model.trim().to_owned();
         if !valid_model(&model) {
             return Err("请输入有效的模型名称。".into());
         }
-        let previous = self.read()?;
-        if previous.as_ref().map(|profile| profile.revision) != input.expected_revision {
-            return Err(REVISION_ERROR.into());
-        }
+        let previous = self.read_expected(input.expected_revision)?;
         let active = previous
             .as_ref()
             .and_then(|profile| profile.credential_slot);
-        let same_endpoint = previous
-            .as_ref()
-            .is_none_or(|profile| profile.endpoint == endpoint);
-        let key = match (input.key_action, input.api_key) {
-            (KeyAction::Keep, None) if same_endpoint || active.is_none() => match &previous {
-                Some(profile) => {
-                    let key = self.key(profile)?;
-                    if active.is_some() && key.is_none() {
-                        return Err(MISSING_KEY.into());
-                    }
-                    if same_endpoint && profile.model == model {
-                        let has_key = key.is_some();
-                        self.clean_inactive(active);
-                        return Ok((profile.metadata(has_key), false));
-                    }
-                    key
-                }
-                None => None,
-            },
-            (KeyAction::Keep, None) => {
-                return Err("更换助手地址时，请重新填写或移除 API 密钥。".into());
-            }
-            (KeyAction::Replace, Some(key)) if valid_key(&key) => Some(key),
-            (KeyAction::Replace, _) => {
-                return Err(format!(
-                    "API 密钥须为 1–{MAX_KEY_BYTES} 字节的可见 ASCII 字符。"
-                ));
-            }
-            (KeyAction::Remove, None) => None,
-            _ => return Err("API 密钥操作无效。".into()),
-        };
+        let keep = matches!(input.key_action, KeyAction::Keep);
+        let key = self.resolve_key(
+            previous.as_ref(),
+            &endpoint,
+            input.key_action,
+            input.api_key,
+        )?;
+        if let Some(profile) = previous.as_ref().filter(|profile| {
+            keep && profile.endpoint == endpoint.as_str() && profile.model == model
+        }) {
+            self.clean_inactive(active);
+            return Ok((profile.metadata(key.is_some()), false));
+        }
         let candidate = Profile {
-            endpoint,
+            endpoint: endpoint.to_string(),
             model,
             revision: Uuid::new_v4(),
             credential_slot: key.as_ref().map(|_| {
@@ -294,15 +321,25 @@ impl Store {
         Ok((candidate.metadata(key.is_some()), true))
     }
 
+    pub(super) fn models_request(
+        &self,
+        input: ModelsInput,
+    ) -> Result<(Url, Option<Zeroizing<String>>), String> {
+        let mut endpoint = parse_endpoint(&input.endpoint)?;
+        let profile = self.read_expected(input.expected_revision)?;
+        let api_key =
+            self.resolve_key(profile.as_ref(), &endpoint, input.key_action, input.api_key)?;
+        let prefix = endpoint
+            .path()
+            .strip_suffix(CHAT_COMPLETIONS_PATH)
+            .ok_or("无法定位模型列表接口。")?;
+        endpoint.set_path(&format!("{prefix}/models"));
+        Ok((endpoint, api_key))
+    }
+
     pub(super) fn snapshot(&self, revision: Uuid) -> Result<Snapshot, String> {
-        let profile = self
-            .read()?
-            .filter(|profile| profile.revision == revision)
-            .ok_or(REVISION_ERROR)?;
+        let profile = self.read_expected(Some(revision))?.ok_or(REVISION_ERROR)?;
         let api_key = self.key(&profile)?;
-        if profile.credential_slot.is_some() && api_key.is_none() {
-            return Err(MISSING_KEY.into());
-        }
         Ok(Snapshot {
             endpoint: parse_endpoint(&profile.endpoint)?,
             model: profile.model,
@@ -483,6 +520,19 @@ mod tests {
         }
     }
 
+    fn models_input(
+        endpoint: &str,
+        expected_revision: Option<Uuid>,
+        key_action: KeyAction,
+    ) -> ModelsInput {
+        ModelsInput {
+            endpoint: endpoint.into(),
+            expected_revision,
+            key_action,
+            api_key: None,
+        }
+    }
+
     #[test]
     fn canonical_endpoints_only_accept_credentialless_https() {
         for (input, expected) in [
@@ -519,6 +569,50 @@ mod tests {
         ] {
             assert!(parse_endpoint(invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn model_discovery_uses_the_sibling_url_and_needs_no_saved_profile() {
+        let root = tempfile::tempdir().unwrap();
+        let store = store(&root);
+        for (draft, expected) in [
+            (
+                " HTTPS://EXAMPLE.INVALID:443 ",
+                "https://example.invalid/v1/models",
+            ),
+            (
+                "https://example.invalid/v1/",
+                "https://example.invalid/v1/models",
+            ),
+            (
+                "https://example.invalid:8443/custom/%2f/v2",
+                "https://example.invalid:8443/custom/%2f/v2/models",
+            ),
+            (
+                "https://example.invalid/custom/chat/completions/chat/completions/",
+                "https://example.invalid/custom/chat/completions/models",
+            ),
+        ] {
+            let (url, api_key) = store
+                .models_request(models_input(draft, None, KeyAction::Keep))
+                .unwrap();
+            assert_eq!(url.as_str(), expected);
+            assert!(api_key.is_none());
+        }
+        let (url, api_key) = store
+            .models_request(
+                serde_json::from_value(serde_json::json!({
+                    "endpoint": "https://example.invalid/v1",
+                    "expectedRevision": null,
+                    "keyAction": "replace",
+                    "apiKey": "synthetic-draft-key"
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(url.as_str(), "https://example.invalid/v1/models");
+        assert_eq!(api_key.unwrap().as_str(), "synthetic-draft-key");
+        assert!(!store.path.exists());
     }
 
     #[test]
@@ -589,6 +683,51 @@ mod tests {
         let (first, _) = store.save(create).unwrap();
         let original = store.read().unwrap().unwrap();
         assert!(first.has_key);
+        let (_, key) = store
+            .models_request(models_input(
+                "https://one.invalid/v1/",
+                Some(first.revision),
+                KeyAction::Keep,
+            ))
+            .unwrap();
+        assert_eq!(key.unwrap().as_str(), "synthetic-fixture-key");
+        assert_eq!(
+            store
+                .models_request(models_input(
+                    "https://one.invalid/v1/",
+                    Some(Uuid::new_v4()),
+                    KeyAction::Keep,
+                ))
+                .unwrap_err(),
+            REVISION_ERROR
+        );
+        let changed = "https://one.invalid/another/v1";
+        assert!(store
+            .models_request(models_input(changed, Some(first.revision), KeyAction::Keep))
+            .unwrap_err()
+            .contains("重新填写或移除"));
+        let (_, key) = store
+            .models_request(models_input(
+                changed,
+                Some(first.revision),
+                KeyAction::Remove,
+            ))
+            .unwrap();
+        assert!(key.is_none());
+        let mut replacement = models_input(changed, Some(first.revision), KeyAction::Replace);
+        replacement.api_key = Some(Zeroizing::new("synthetic-draft-key".into()));
+        let (_, key) = store.models_request(replacement).unwrap();
+        assert_eq!(key.unwrap().as_str(), "synthetic-draft-key");
+        assert_eq!(store.read().unwrap().unwrap().revision, first.revision);
+        assert_eq!(
+            store
+                .snapshot(first.revision)
+                .unwrap()
+                .api_key
+                .unwrap()
+                .as_str(),
+            "synthetic-fixture-key"
+        );
         assert!(!fs::read_to_string(&store.path)
             .unwrap()
             .contains("synthetic-fixture-key"));

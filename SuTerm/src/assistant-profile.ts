@@ -16,6 +16,8 @@ export interface AssistantProfileUpdate {
   apiKey?: string;
 }
 
+export type AssistantModelQuery = Omit<AssistantProfileUpdate, "model">;
+
 const listeners = new Set<() => void>();
 let snapshot: { profile: AssistantProfile | null; loading: boolean; error: string } = { profile: null, loading: false, error: "" };
 let pendingRead: Promise<void> | null = null;
@@ -67,4 +69,8 @@ export async function saveAssistantProfile(profile: AssistantProfileUpdate) {
 
 export function testAssistantProfile(revision: string) {
   return invoke<void>("assistant_profile_test", { revision });
+}
+
+export function queryAssistantModels(input: AssistantModelQuery) {
+  return invoke<string[]>("assistant_profile_models", { input });
 }

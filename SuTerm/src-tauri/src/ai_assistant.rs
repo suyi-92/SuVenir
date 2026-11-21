@@ -4,7 +4,7 @@ mod profile;
 mod wire;
 
 use futures_util::future::{select, Either};
-use profile::{ProfileInput, ProfileMetadata, Snapshot, Store};
+use profile::{ModelsInput, ProfileInput, ProfileMetadata, Snapshot, Store};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
@@ -238,6 +238,24 @@ pub async fn assistant_profile_save(
         requests.cancel_all();
     }
     Ok(metadata)
+}
+
+#[tauri::command]
+pub async fn assistant_profile_models(
+    app: AppHandle,
+    input: ModelsInput,
+) -> Result<Vec<String>, String> {
+    let (endpoint, api_key) = {
+        let _lock = Store::lock()?;
+        Store::for_app(&app)?.models_request(input)?
+    };
+    Transport::list_models(
+        &client(true)?,
+        endpoint,
+        api_key.as_ref().map(|key| key.as_str()),
+        TEST_LIMITS,
+    )
+    .await
 }
 
 #[tauri::command]

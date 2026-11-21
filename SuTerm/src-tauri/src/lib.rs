@@ -165,6 +165,7 @@ pub fn run() {
             config_webdav::config_webdav_publish,
             ai_assistant::assistant_profile_get,
             ai_assistant::assistant_profile_save,
+            ai_assistant::assistant_profile_models,
             ai_assistant::assistant_profile_test,
             ai_assistant::assistant_chat_stream,
             ai_assistant::assistant_chat_cancel,
