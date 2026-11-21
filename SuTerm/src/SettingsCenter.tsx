@@ -15,7 +15,7 @@ const catalog = [
   ["终端输入", "多行粘贴确认", "剪贴板 换行 括号粘贴 Ctrl+V", "multiline-paste-confirmation"],
   ["终端增强", "终端增强", "Shell 集成 执行历史 命令历史 SFTP 目录跟随 鼠标 粘贴", "terminal-enhancement"],
   ["常用指令", "填入前预览", "命令 置顶 确认 多行 参数", "quick-command-preview"],
-  ["AI 助手", "AI 服务设置", "模型 密钥 API Chat Completions 服务地址 流式", "assistant-profile"],
+  ["AI 助手", "AI 服务设置", "配置 默认 预设 OpenRouter DeepSeek 模型 密钥 API Chat Completions 服务地址 流式", "assistant-profile"],
   ["终端录制", "单条录制限额", "容量 MiB", "file-cap"],
   ["终端录制", "全局录制限额", "容量 MiB", "total-cap"],
   ["终端录制", "录制轮转", "容量 分段", "rotate"],

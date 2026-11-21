@@ -26,6 +26,15 @@
 .settings-content .settings-control:has([type=checkbox]), .settings-content .settings-control:has([role=checkbox]) { width:auto; }
 .settings-content [data-setting-item]:has(.settings-control) { margin:0; padding:4px 0; border-bottom:1px solid var(--ui-border); }
 .settings-content .recording-policy, .settings-content .host-form-fields { gap:7px; }
+.settings-content .assistant-settings { gap:10px; }
+.assistant-profile-list { list-style:none; margin:0; padding:0; max-height:170px; overflow:auto; border:1px solid var(--ui-border); border-radius:var(--ui-radius-md); }
+.assistant-profile-list > li { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:4px 8px 4px 12px; }
+.assistant-profile-list > li + li { border-top:1px solid var(--ui-border); }
+.assistant-profile-summary { min-width:0; overflow-wrap:anywhere; }
+.assistant-profile-name, .assistant-profile-actions { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+.assistant-profile-list > li > button { flex:none; }
+.assistant-profile-editor legend { margin-bottom:6px; padding:0; font-weight:600; overflow-wrap:anywhere; }
+.assistant-delete-confirmation { display:grid; gap:6px; overflow-wrap:anywhere; }
 .assistant-model-field { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:end; gap:8px; }
 .settings-content fieldset.recording-policy { min-inline-size:0; margin:0; padding:0; border:0; }
 .settings-content .terminal-enhancement { gap:12px; }

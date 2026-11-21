@@ -14,38 +14,76 @@ fn question() -> Vec<Message> {
     }]
 }
 
-fn loopback(
-    respond: impl FnOnce(&mut TcpStream) + Send + 'static,
-) -> (Url, JoinHandle<(String, Vec<u8>)>) {
+type CapturedRequest = (String, Vec<u8>);
+
+fn fixture_listener() -> (Url, TcpListener) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
     let url = Url::parse(&format!(
         "http://{}/v1/chat/completions",
         listener.local_addr().unwrap()
     ))
     .unwrap();
-    let worker = thread::spawn(move || {
-        let (mut socket, _) = listener.accept().unwrap();
-        socket
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let mut reader = BufReader::new(&mut socket);
-        let mut headers = String::new();
-        let mut length = 0;
-        loop {
-            let mut line = String::new();
-            assert!(reader.read_line(&mut line).unwrap() > 0);
-            if line == "\r\n" {
-                break;
+    (url, listener)
+}
+
+fn capture_request(
+    listener: &TcpListener,
+    respond: impl FnOnce(&mut TcpStream),
+) -> CapturedRequest {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut socket = loop {
+        match listener.accept() {
+            Ok((socket, _)) => break socket,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "missing fixture request");
+                thread::sleep(Duration::from_millis(5));
             }
-            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                length = value.trim().parse().unwrap();
-            }
-            headers.push_str(&line);
+            Err(error) => panic!("fixture accept failed: {error}"),
         }
-        let mut body = vec![0; length];
-        reader.read_exact(&mut body).unwrap();
-        respond(&mut socket);
-        (headers, body)
+    };
+    socket.set_nonblocking(false).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    socket
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut reader = BufReader::new(&mut socket);
+    let mut headers = String::new();
+    let mut length = 0;
+    loop {
+        let mut line = String::new();
+        assert!(reader.read_line(&mut line).unwrap() > 0);
+        if line == "\r\n" {
+            break;
+        }
+        if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+            length = value.trim().parse().unwrap();
+        }
+        headers.push_str(&line);
+    }
+    let mut body = vec![0; length];
+    reader.read_exact(&mut body).unwrap();
+    respond(&mut socket);
+    (headers, body)
+}
+
+fn loopback(
+    respond: impl FnOnce(&mut TcpStream) + Send + 'static,
+) -> (Url, JoinHandle<CapturedRequest>) {
+    let (url, listener) = fixture_listener();
+    let worker = thread::spawn(move || capture_request(&listener, respond));
+    (url, worker)
+}
+
+#[cfg(windows)]
+pub(super) fn loopback_json_responses(count: usize) -> (Url, JoinHandle<Vec<CapturedRequest>>) {
+    let (url, listener) = fixture_listener();
+    let worker = thread::spawn(move || {
+        (0..count)
+            .map(|_| capture_request(&listener, json_response))
+            .collect()
     });
     (url, worker)
 }
@@ -263,8 +301,29 @@ fn model_discovery_keeps_http_errors_sanitized_and_refuses_redirects() {
 const SSE_HEADERS: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=UTF-8\r\nConnection: close\r\n\r\n";
 const SSE_DELTA: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"第一段\"}}]}\r\n\r\n";
 
+fn profiles(default: Option<Uuid>, entries: &[(Uuid, Uuid)]) -> Profiles {
+    let profiles: Vec<_> = entries
+        .iter()
+        .map(|(id, revision)| {
+            serde_json::json!({
+                "id": id,
+                "name": "Fixture",
+                "endpoint": "https://fixture.invalid/v1/chat/completions",
+                "model": "fixture-model",
+                "revision": Uuid::new_v4(),
+                "connectionRevision": revision,
+                "credentialSlot": null,
+            })
+        })
+        .collect();
+    serde_json::from_value(
+        serde_json::json!({"version": 2, "defaultId": default, "profiles": profiles}),
+    )
+    .unwrap()
+}
+
 #[test]
-fn sse_delta_arrives_before_done_and_transport_is_dropped_on_cancel() {
+fn sse_delta_arrives_before_done_and_transport_is_dropped_on_profile_switch() {
     let (url, server) = loopback(|socket| {
         write!(socket, "{SSE_HEADERS}{SSE_DELTA}").unwrap();
         let mut one = [0u8; 1];
@@ -272,14 +331,18 @@ fn sse_delta_arrives_before_done_and_transport_is_dropped_on_cancel() {
         assert_eq!(socket.read(&mut one).unwrap(), 0);
     });
     let requests = Requests::default();
+    let a = Uuid::new_v4();
+    let b = Uuid::new_v4();
+    let profiles = profiles(Some(a), &[(a, Uuid::new_v4()), (b, Uuid::new_v4())]);
+    let before_switch = requests.collection(&profiles).active.unwrap();
     let id = Uuid::new_v4();
-    let (guard, cancelled) = requests.register(id).unwrap();
+    let (guard, cancelled) = requests.register(id, before_switch).unwrap();
     let error = tauri::async_runtime::block_on(cancellable(cancelled, async {
         open(url, true, CHAT_LIMITS, None)
             .await?
             .chat(|text| {
                 assert_eq!(text, "第一段");
-                requests.cancel(id);
+                requests.activate(&profiles, b)?;
                 Ok(())
             })
             .await
@@ -289,24 +352,83 @@ fn sse_delta_arrives_before_done_and_transport_is_dropped_on_cancel() {
     drop(guard);
     assert!(lock(&requests.0).active.is_empty());
     server.join().unwrap();
+    requests.activate(&profiles, a).unwrap();
+    let after_switch = requests.collection(&profiles).active.unwrap();
+    assert_ne!(before_switch.epoch, after_switch.epoch);
+    assert_eq!(
+        requests
+            .register(Uuid::new_v4(), before_switch)
+            .err()
+            .unwrap(),
+        ACTIVATION_ERROR
+    );
+    assert!(requests.register(Uuid::new_v4(), after_switch).is_ok());
+    assert_eq!(requests.collection(&profiles).default_id, Some(a));
+}
+
+#[test]
+fn default_and_unrelated_edits_preserve_the_active_request() {
+    let requests = Requests::default();
+    let a = Uuid::new_v4();
+    let b = Uuid::new_v4();
+    let a_rev = Uuid::new_v4();
+    let b_rev = Uuid::new_v4();
+    let initial = profiles(Some(a), &[(a, a_rev), (b, b_rev)]);
+    let activation = requests.collection(&initial).active.unwrap();
+    assert_eq!(activation.profile_id, a);
+    let request = Uuid::new_v4();
+    let (_guard, mut cancelled) = requests.register(request, activation).unwrap();
+
+    // This collection also assigns different metadata revisions (a rename).
+    let updated_default = profiles(Some(b), &[(a, a_rev), (b, Uuid::new_v4())]);
+    let current = requests.collection(&updated_default);
+    assert!(current.active == Some(activation));
+    assert_eq!(current.default_id, Some(b));
+    assert!(matches!(
+        cancelled.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+
+    let updated_active = profiles(Some(b), &[(a, Uuid::new_v4()), (b, b_rev)]);
+    assert!(requests.collection(&updated_active).active == Some(activation));
+    assert_eq!(cancelled.try_recv(), Ok(()));
+    let (_guard, mut cancelled) = requests.register(Uuid::new_v4(), activation).unwrap();
+    let deleted = profiles(Some(b), &[(b, b_rev)]);
+    assert!(requests.collection(&deleted).active.is_none());
+    assert_eq!(cancelled.try_recv(), Ok(()));
+    assert!(requests.collection(&deleted).active.is_none());
+    assert_eq!(
+        Requests::default()
+            .collection(&deleted)
+            .active
+            .unwrap()
+            .profile_id,
+        b
+    );
 }
 
 #[test]
 fn request_ids_isolate_cancel_before_start_and_reject_duplicate_registration() {
     let requests = Requests::default();
+    let a = Uuid::new_v4();
+    let profiles = profiles(Some(a), &[(a, Uuid::new_v4())]);
+    let activation = requests.collection(&profiles).active.unwrap();
     let stopped = Uuid::new_v4();
     let other = Uuid::new_v4();
     requests.cancel(stopped);
-    assert_eq!(requests.register(stopped).err().unwrap(), CANCELLED);
-    let (first, mut pending) = requests.register(other).unwrap();
-    assert!(requests.register(other).is_err());
+    assert_eq!(
+        requests.register(stopped, activation).err().unwrap(),
+        CANCELLED
+    );
+    let (first, mut pending) = requests.register(other, activation).unwrap();
+    assert!(requests.register(other, activation).is_err());
     requests.cancel(stopped);
     assert!(matches!(
         pending.try_recv(),
         Err(oneshot::error::TryRecvError::Empty)
     ));
     drop(first);
-    assert!(requests.register(other).is_err());
+    assert!(requests.register(other, activation).is_err());
     assert!(lock(&requests.0).active.is_empty());
 }
 

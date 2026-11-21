@@ -1,6 +1,6 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
-import { Button, IconButton, Notice, TextArea } from "@mono-ui/core";
+import { Badge, Button, DropdownMenu, IconButton, Notice, TextArea } from "@mono-ui/core";
 import { AssistantMarkdown } from "./AssistantMarkdown";
 import { SuTermTooltip } from "./SuTermTooltip";
 import {
@@ -8,7 +8,10 @@ import {
   sameAssistantTarget, type AssistantAttachment, type AssistantAttachmentKind, type AssistantTerminalTarget,
   type AssistantTurn,
 } from "./ai-assistant";
-import { assistantErrorText, refreshAssistantProfile, useAssistantProfile, type AssistantProfile } from "./assistant-profile";
+import {
+  activateAssistantProfile, assistantErrorText, refreshAssistantProfiles, useAssistantProfiles,
+  type AssistantActivation, type AssistantProfile,
+} from "./assistant-profile";
 import "./ai-assistant.css";
 
 interface Props {
@@ -40,6 +43,7 @@ interface ActiveRequest {
 const attachmentLabel = { selection: "终端选区", tail: "终端摘录" } as const;
 const transcriptTurnLimit = 8;
 const profileChangedMessage = "助手配置已变更，请重新读取后再试。";
+const activationChangedMessage = "当前助手配置已切换，请重新选择后再试。";
 
 function cancelRequest(requestId: string) {
   return invoke<void>("assistant_chat_cancel", { requestId });
@@ -75,23 +79,36 @@ function TurnView({ turn, outcome, target, onDraftCommand }: {
   </article>;
 }
 
-function Conversation({ profile, profileLoading, profileError, visible, terminalTarget, captureTerminal, validateTerminalTarget, onDraftCommand }: Pick<Props,
+function Conversation({ profile, activationEpoch, profileLoading, profileError, switching, draftPresent,
+  visible, terminalTarget, captureTerminal, validateTerminalTarget, onDraftCommand }: Pick<Props,
   "visible" | "terminalTarget" | "captureTerminal" | "validateTerminalTarget" | "onDraftCommand"
-> & { profile: AssistantProfile; profileLoading: boolean; profileError: string }) {
+> & {
+  profile: AssistantProfile;
+  activationEpoch: AssistantActivation["epoch"];
+  profileLoading: boolean;
+  profileError: string;
+  switching: boolean;
+  draftPresent: RefObject<boolean>;
+}) {
   const [turns, setTurns] = useState<Array<DisplayTurn & { outcome: TurnOutcome }>>([]);
   const [pending, setPending] = useState<DisplayTurn | null>(null);
   const [question, setQuestion] = useState("");
   const [attachment, setAttachment] = useState<AttachmentPreview | null>(null);
   const [error, setError] = useState("");
-  const [revisionRejected, setRevisionRejected] = useState(false);
+  const [scopeError, setScopeError] = useState("");
   const active = useRef<ActiveRequest | null>(null);
   const latestRequestId = useRef<string | null>(null);
   const transcript = useRef<HTMLDivElement>(null);
   const followReply = useRef(true);
-  const destination = new URL(profile.endpoint).host;
   const stale = attachment !== null && !sameAssistantTarget(attachment.target, terminalTarget);
-  const profileIssue = profileError || (revisionRejected ? profileChangedMessage : "");
+  const profileIssue = profileError || scopeError;
   const profileUnavailable = profileLoading || !!profileIssue;
+  const hasDraft = !pending && (!!question.trim() || attachment !== null);
+
+  useLayoutEffect(() => {
+    draftPresent.current = hasDraft;
+    return () => { draftPresent.current = false; };
+  }, [draftPresent, hasDraft]);
 
   useLayoutEffect(() => () => {
     const request = active.current;
@@ -140,18 +157,18 @@ function Conversation({ profile, profileLoading, profileError, visible, terminal
   }
 
   async function send() {
-    if (active.current || stale || profileUnavailable) return;
+    if (active.current || stale || profileUnavailable || switching) return;
     setError("");
     let request: ActiveRequest | null = null;
     try {
       const excerpt = assistantSummary(attachment?.text ?? "");
       const source = attachment && excerpt ? { kind: attachment.kind, target: attachment.target } : null;
       const displayedQuestion = assistantQuestion(question);
-      const messages = assistantMessages(turns.filter(turn => turn.outcome === "complete"), displayedQuestion, excerpt, profile.revision);
+      const messages = assistantMessages(turns.filter(turn => turn.outcome === "complete"), displayedQuestion, excerpt, profile.connectionRevision);
       const requestId = crypto.randomUUID();
       const stream: ActiveRequest = { done: false, resolved: false, turn: {
         id: requestId, question: displayedQuestion, answer: "", source,
-        attachedTerminal: source !== null, profileRevision: profile.revision,
+        attachedTerminal: source !== null, profileRevision: profile.connectionRevision,
       } };
       if (attachment) validateTerminalTarget(attachment.target);
       const onEvent = new Channel<StreamEvent>(event => {
@@ -169,14 +186,16 @@ function Conversation({ profile, profileLoading, profileError, visible, terminal
       latestRequestId.current = requestId;
       followReply.current = true;
       setPending(stream.turn);
-      await invoke<void>("assistant_chat_stream", { request: { requestId, revision: profile.revision, messages }, onEvent });
+      await invoke<void>("assistant_chat_stream", {
+        request: { requestId, profileId: profile.id, revision: profile.connectionRevision, activationEpoch, messages }, onEvent,
+      });
       stream.resolved = true;
       complete(stream);
     } catch (reason) {
       const message = assistantErrorText(reason);
       if (!request) setError(message);
-      else if (active.current === request && message === profileChangedMessage) {
-        setRevisionRejected(true);
+      else if (active.current === request && (message === profileChangedMessage || message === activationChangedMessage)) {
+        setScopeError(message);
         finish(request, "failed");
       } else finish(request, "failed", message);
     }
@@ -192,16 +211,12 @@ function Conversation({ profile, profileLoading, profileError, visible, terminal
   }
 
   return <>
-    <div className="ai-assistant-provider" title={profile.endpoint}>
-      <strong>{profile.model}</strong>
-      <span>发送目标 {destination}</span>
-    </div>
     {profileUnavailable && <div className="ai-assistant-unavailable">
       <Notice tone={profileLoading ? "info" : "danger"} announce>
         {profileLoading ? "正在读取 AI 助手配置…" : profileIssue}
       </Notice>
       {!profileLoading && <Button size="sm" variant="secondary"
-        onClick={() => void refreshAssistantProfile().then(() => setRevisionRejected(false))}>重试读取配置</Button>}
+        onClick={() => void refreshAssistantProfiles().then(() => setScopeError(""))}>重试读取配置</Button>}
     </div>}
     <div ref={transcript} className="ai-assistant-transcript ui-scroll-area" role="log" aria-label="助手对话"
       aria-busy={!!pending} tabIndex={turns.length || pending ? 0 : undefined} onScroll={event => {
@@ -248,7 +263,7 @@ function Conversation({ profile, profileLoading, profileError, visible, terminal
             event.preventDefault();
             stop();
           }}>停止生成</Button>
-          : <Button key="send" type="submit" size="sm" disabled={!assistantQuestion(question) || stale || profileUnavailable}>
+          : <Button key="send" type="submit" size="sm" disabled={!assistantQuestion(question) || stale || profileUnavailable || switching}>
             发送给助手
           </Button>}
       </div>
@@ -257,16 +272,51 @@ function Conversation({ profile, profileLoading, profileError, visible, terminal
 }
 
 export function AiAssistant({ onClose, onOpenSettings, ...conversationProps }: Props) {
-  const { profile, loading, error } = useAssistantProfile(conversationProps.visible);
+  const { collection: { profiles, defaultId, active }, loading, error } = useAssistantProfiles(conversationProps.visible);
   const [conversationId, setConversationId] = useState(0);
+  const [switchConfirmation, setSwitchConfirmation] = useState<{ conversationKey: string; targetId: string } | null>(null);
+  const [activating, setActivating] = useState(false);
+  const [activationError, setActivationError] = useState("");
+  const draftPresent = useRef(false);
+  const profileTrigger = useRef<HTMLButtonElement>(null);
   const desktop = isTauri();
+  const profile = active && profiles.find(candidate => candidate.id === active.profileId);
+  const conversationKey = profile && active ? `${profile.id}:${profile.connectionRevision}:${active.epoch}:${conversationId}` : "";
+  const switchTarget = switchConfirmation?.conversationKey === conversationKey
+    ? profiles.find(candidate => candidate.id === switchConfirmation.targetId) : undefined;
+  const switching = activating || !!switchTarget;
+  const canChooseProfile = profiles.length > 0 && !loading && !error;
+
+  async function activate(profileId: string) {
+    setActivationError("");
+    setActivating(true);
+    try {
+      await activateAssistantProfile(profileId);
+      setSwitchConfirmation(null);
+    } catch (reason) {
+      setActivationError(assistantErrorText(reason));
+    } finally {
+      setActivating(false);
+    }
+  }
+
+  function chooseProfile(profileId: string) {
+    if (activating || loading || error || profileId === profile?.id) return;
+    setActivationError("");
+    if (draftPresent.current) {
+      setSwitchConfirmation({ conversationKey, targetId: profileId });
+    } else {
+      void activate(profileId);
+    }
+  }
+
   return <div className="ai-assistant">
     <header className="ai-assistant-heading">
       <h2>AI 助手</h2>
       <div className="ai-assistant-heading-actions">
         {desktop && <>
           <SuTermTooltip content="新对话">
-            <IconButton label="新对话" icon="plus" size="sm" variant="ghost" disabled={!profile}
+            <IconButton label="新对话" icon="plus" size="sm" variant="ghost" disabled={!profile || switching}
               onClick={() => setConversationId(previous => previous + 1)} />
           </SuTermTooltip>
           <SuTermTooltip content="AI 助手设置">
@@ -278,14 +328,55 @@ export function AiAssistant({ onClose, onOpenSettings, ...conversationProps }: P
         </SuTermTooltip>
       </div>
     </header>
-    {desktop && profile ? <Conversation key={`${profile.revision}:${conversationId}`} profile={profile}
-      profileLoading={loading} profileError={error} {...conversationProps} />
-      : <div className="ai-assistant-unavailable">
+    {desktop && (profile || canChooseProfile) && <div className="ai-assistant-provider">
+      <div className="ai-assistant-provider-name">
+        {profile ? <>
+          <strong title={profile.name}>{profile.name}</strong>
+          {profile.id === defaultId && <Badge>默认</Badge>}
+        </> : <strong>请选择要使用的 AI 配置</strong>}
+      </div>
+      <DropdownMenu align="end" trigger={<Button ref={profileTrigger} type="button" size="sm" variant="secondary"
+        disabled={!canChooseProfile} aria-busy={activating || undefined}>
+        {profile ? "切换 AI 配置" : "选择 AI 配置"}
+      </Button>} items={profiles.map(candidate => {
+        const isDefault = candidate.id === defaultId;
+        const isCurrent = candidate.id === profile?.id;
+        const state = isDefault ? isCurrent ? "（默认 · 当前）" : "（默认）" : isCurrent ? "（当前）" : "";
+        return { id: candidate.id, label: `${candidate.name}${state}`, disabled: isCurrent || activating,
+          onSelect: () => chooseProfile(candidate.id) };
+      })} />
+      {profile && <>
+        <span className="ai-assistant-provider-detail" title={profile.model}>{profile.model}</span>
+        <span className="ai-assistant-provider-detail ai-assistant-provider-address" tabIndex={0}>
+          发送目标 {profile.endpoint}
+        </span>
+      </>}
+    </div>}
+    {switchTarget && <div className="ai-assistant-switch" role="group" aria-label="确认切换 AI 配置">
+      <Notice tone="warning" announce>切换到「{switchTarget.name}」将开启新对话，并清除未发送的问题和终端附件。</Notice>
+      <div className="ai-assistant-switch-actions">
+        <Button type="button" size="sm" variant="secondary" disabled={activating}
+          onClick={() => {
+            setSwitchConfirmation(null);
+            setActivationError("");
+            profileTrigger.current?.focus({ preventScroll: true });
+          }}>取消切换</Button>
+        <Button type="button" size="sm" disabled={activating || loading || !!error}
+          onClick={() => {
+            profileTrigger.current?.focus({ preventScroll: true });
+            void activate(switchTarget.id);
+          }}>确认切换</Button>
+      </div>
+    </div>}
+    {activationError && <div className="ai-assistant-unavailable"><Notice tone="danger" announce>{activationError}</Notice></div>}
+    {desktop && profile && active ? <Conversation key={conversationKey} profile={profile} activationEpoch={active.epoch}
+      profileLoading={loading} profileError={error} switching={switching} draftPresent={draftPresent} {...conversationProps} />
+      : (!desktop || !canChooseProfile) && <div className="ai-assistant-unavailable">
         {!desktop ? <Notice tone="info">请在 SuTerm 桌面应用中使用 AI 助手。</Notice>
           : loading ? <Notice tone="info" announce>正在读取 AI 助手配置…</Notice>
           : error ? <>
             <Notice tone="danger" announce>{error}</Notice>
-            <Button size="sm" variant="secondary" onClick={() => void refreshAssistantProfile()}>重试读取配置</Button>
+            <Button size="sm" variant="secondary" onClick={() => void refreshAssistantProfiles()}>重试读取配置</Button>
           </> : <>
             <p>配置服务地址和模型后开始对话。</p>
             <Button size="sm" onClick={onOpenSettings}>配置 AI 助手</Button>

@@ -63,6 +63,7 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
         async invoke(command: string, args: Record<string, any> = {}) {
           const { onEvent, ...record } = args;
           calls.push({ command, args: JSON.parse(JSON.stringify(record)) });
+          if (command === "assistant_profiles_get") return { profiles: [], defaultId: null, active: null };
           if (command === "ssh_shared_new_generation") return "mock-generation";
           if (command === "terminal_action_epoch") return 1;
           if (command === "terminal_read_clipboard") return navigator.clipboard.readText();

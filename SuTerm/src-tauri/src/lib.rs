@@ -128,6 +128,7 @@ pub fn run() {
         .setup(|app| {
             #[cfg(windows)]
             ssh_shared::register_app(app.handle().clone());
+            let _ = ai_assistant::initialize_profiles(app.handle(), &app.state::<ai_assistant::Requests>());
             let root = std::env::var_os("SUTERM_SFTP_JOURNAL_DIR").map(std::path::PathBuf::from)
                 .map(Ok).unwrap_or_else(|| app.path().app_data_dir().map(|p|p.join("sftp-history-v1")).map_err(|e|e.to_string()));
             app.state::<tool_jobs::ToolJobs>().configure_journal(root.and_then(sftp_journal::Store::open));
@@ -163,8 +164,11 @@ pub fn run() {
             startup::workbench_titlebar_bounds,
             config_webdav::config_webdav_fetch,
             config_webdav::config_webdav_publish,
-            ai_assistant::assistant_profile_get,
+            ai_assistant::assistant_profiles_get,
             ai_assistant::assistant_profile_save,
+            ai_assistant::assistant_profile_delete,
+            ai_assistant::assistant_profile_set_default,
+            ai_assistant::assistant_profile_activate,
             ai_assistant::assistant_profile_models,
             ai_assistant::assistant_profile_test,
             ai_assistant::assistant_chat_stream,

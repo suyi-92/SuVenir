@@ -9,8 +9,7 @@
   color: var(--app-text);
 }
 
-.ai-assistant-heading,
-.ai-assistant-provider {
+.ai-assistant-heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -32,14 +31,70 @@
 }
 
 .ai-assistant-provider {
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 3px 6px;
+  flex: none;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--app-border);
   font-size: 12px;
   color: var(--app-muted);
+}
+
+.ai-assistant-provider-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ai-assistant-provider-name strong,
+.ai-assistant-provider-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-assistant-provider-name strong {
+  color: var(--app-text);
+}
+
+.ai-assistant-provider-detail {
+  grid-column: 1 / -1;
+}
+
+.ai-assistant-provider-address {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
   overflow-wrap: anywhere;
 }
 
-.ai-assistant-provider strong {
-  color: var(--app-text);
+.ai-assistant-provider-address:focus {
+  display: block;
+  -webkit-line-clamp: unset;
+  max-height: 9em;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.ai-assistant-switch {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--app-border);
+  overflow-wrap: anywhere;
+}
+
+.ai-assistant-switch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
 }
 
 .ai-assistant-unavailable {
@@ -72,6 +127,7 @@
   flex: 1 1 0;
 }
 
+.ai-assistant-provider-address:focus-visible,
 .ai-assistant-transcript:focus-visible,
 .ai-assistant-code pre:focus-visible {
   outline: 1px solid var(--app-accent);

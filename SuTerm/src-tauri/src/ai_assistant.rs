@@ -4,7 +4,7 @@ mod profile;
 mod wire;
 
 use futures_util::future::{select, Either};
-use profile::{ModelsInput, ProfileInput, ProfileMetadata, Snapshot, Store};
+use profile::{ModelsInput, ProfileInput, ProfileMetadata, Profiles, Snapshot, Store, TestInput};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
@@ -24,13 +24,31 @@ const MAX_ACTIVE_REQUESTS: usize = 4;
 const MAX_RECENT_REQUESTS: usize = 1024;
 const RECENT_REQUEST_AGE: Duration = Duration::from_secs(180);
 const CANCELLED: &str = "助手请求已停止。";
+const ACTIVATION_ERROR: &str = "当前助手配置已切换，请重新选择后再试。";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatRequest {
     request_id: Uuid,
+    profile_id: Uuid,
     revision: Uuid,
+    activation_epoch: Uuid,
     messages: Vec<Message>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Activation {
+    profile_id: Uuid,
+    epoch: Uuid,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileCollection {
+    profiles: Vec<ProfileMetadata>,
+    default_id: Option<Uuid>,
+    active: Option<Activation>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -96,16 +114,67 @@ pub struct Requests(Mutex<Registry>);
 struct Registry {
     active: HashMap<Uuid, Arc<RequestControl>>,
     recent: VecDeque<(Uuid, Instant)>,
+    profiles_initialized: bool,
+    selection: Option<(Activation, Uuid)>,
 }
 
-#[derive(Default)]
-struct RequestControl(Mutex<Option<oneshot::Sender<()>>>);
+struct RequestControl {
+    profile_id: Uuid,
+    sender: Mutex<Option<oneshot::Sender<()>>>,
+}
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
 impl Registry {
+    fn cancel_profile(&self, id: Uuid) {
+        for control in self
+            .active
+            .values()
+            .filter(|request| request.profile_id == id)
+        {
+            control.cancel();
+        }
+    }
+
+    fn select(&mut self, selection: Option<(Uuid, Uuid)>) {
+        if let Some((active, _)) = self.selection {
+            self.cancel_profile(active.profile_id);
+        }
+        self.selection = selection.map(|(profile_id, revision)| {
+            (
+                Activation {
+                    profile_id,
+                    epoch: Uuid::new_v4(),
+                },
+                revision,
+            )
+        });
+    }
+
+    fn reconcile(&mut self, profiles: &Profiles) {
+        if !self.profiles_initialized {
+            self.profiles_initialized = true;
+            let initial = profiles.default_id().and_then(|id| {
+                profiles
+                    .connection_revision(id)
+                    .map(|revision| (id, revision))
+            });
+            self.select(initial);
+        }
+        if let Some((active, previous_revision)) = self.selection {
+            match profiles.connection_revision(active.profile_id) {
+                None => self.select(None),
+                Some(revision) if revision != previous_revision => {
+                    self.cancel_profile(active.profile_id);
+                    self.selection = Some((active, revision));
+                }
+                Some(_) => (),
+            }
+        }
+    }
+
     fn purge_recent(&mut self) {
         let now = Instant::now();
         while self
@@ -133,11 +202,49 @@ impl Registry {
 }
 
 impl Requests {
-    fn register(&self, id: Uuid) -> Result<(Request<'_>, oneshot::Receiver<()>), String> {
+    fn synchronize(&self, profiles: &Profiles) {
+        lock(&self.0).reconcile(profiles);
+    }
+
+    fn collection(&self, profiles: &Profiles) -> ProfileCollection {
+        let mut registry = lock(&self.0);
+        registry.reconcile(profiles);
+        ProfileCollection {
+            profiles: profiles.metadata(),
+            default_id: profiles.default_id(),
+            active: registry.selection.map(|(active, _)| active),
+        }
+    }
+
+    fn activate(&self, profiles: &Profiles, profile_id: Uuid) -> Result<(), String> {
+        let revision = profiles
+            .connection_revision(profile_id)
+            .ok_or(ACTIVATION_ERROR)?;
+        let mut registry = lock(&self.0);
+        if !registry
+            .selection
+            .is_some_and(|(active, _)| active.profile_id == profile_id)
+        {
+            registry.select(Some((profile_id, revision)));
+        }
+        Ok(())
+    }
+
+    fn register(
+        &self,
+        id: Uuid,
+        activation: Activation,
+    ) -> Result<(Request<'_>, oneshot::Receiver<()>), String> {
         let mut registry = lock(&self.0);
         registry.purge_recent();
         if registry.was_closed(id) {
             return Err(CANCELLED.into());
+        }
+        if !registry
+            .selection
+            .is_some_and(|(active, _)| active == activation)
+        {
+            return Err(ACTIVATION_ERROR.into());
         }
         if registry.active.contains_key(&id) {
             return Err("助手请求标识已在使用。".into());
@@ -146,7 +253,10 @@ impl Requests {
             return Err("同时运行的助手请求过多。".into());
         }
         let (sender, receiver) = oneshot::channel();
-        let control = Arc::new(RequestControl(Mutex::new(Some(sender))));
+        let control = Arc::new(RequestControl {
+            profile_id: activation.profile_id,
+            sender: Mutex::new(Some(sender)),
+        });
         registry.active.insert(id, control.clone());
         Ok((
             Request {
@@ -178,7 +288,7 @@ impl Requests {
 
 impl RequestControl {
     fn cancel(&self) {
-        if let Some(sender) = lock(&self.0).take() {
+        if let Some(sender) = lock(&self.sender).take() {
             let _ = sender.send(());
         }
     }
@@ -192,7 +302,7 @@ struct Request<'a> {
 
 impl Request<'_> {
     fn emit(&self, channel: &Channel<ChatEvent>, event: ChatEvent) -> Result<(), String> {
-        let sender = lock(&self.control.0);
+        let sender = lock(&self.control.sender);
         if sender.is_none() {
             return Err(CANCELLED.into());
         }
@@ -220,10 +330,21 @@ async fn cancellable<T>(
     }
 }
 
-#[tauri::command]
-pub async fn assistant_profile_get(app: AppHandle) -> Result<Option<ProfileMetadata>, String> {
+pub fn initialize_profiles(app: &AppHandle, requests: &Requests) -> Result<(), String> {
     let _lock = Store::lock()?;
-    Store::for_app(&app)?.get()
+    let profiles = Store::for_app(app)?.load()?;
+    requests.synchronize(&profiles);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn assistant_profiles_get(
+    app: AppHandle,
+    requests: State<'_, Requests>,
+) -> Result<ProfileCollection, String> {
+    let _lock = Store::lock()?;
+    let profiles = Store::for_app(&app)?.load()?;
+    Ok(requests.collection(&profiles))
 }
 
 #[tauri::command]
@@ -231,13 +352,56 @@ pub async fn assistant_profile_save(
     app: AppHandle,
     requests: State<'_, Requests>,
     profile: ProfileInput,
-) -> Result<ProfileMetadata, String> {
+) -> Result<ProfileCollection, String> {
     let _lock = Store::lock()?;
-    let (metadata, changed) = Store::for_app(&app)?.save(profile)?;
-    if changed {
-        requests.cancel_all();
-    }
-    Ok(metadata)
+    let store = Store::for_app(&app)?;
+    let mut profiles = store.load()?;
+    requests.synchronize(&profiles);
+    store.save(&mut profiles, profile)?;
+    Ok(requests.collection(&profiles))
+}
+
+#[tauri::command]
+pub async fn assistant_profile_delete(
+    app: AppHandle,
+    requests: State<'_, Requests>,
+    profile_id: Uuid,
+    expected_revision: Uuid,
+) -> Result<ProfileCollection, String> {
+    let _lock = Store::lock()?;
+    let store = Store::for_app(&app)?;
+    let mut profiles = store.load()?;
+    requests.synchronize(&profiles);
+    store.delete(&mut profiles, profile_id, expected_revision)?;
+    Ok(requests.collection(&profiles))
+}
+
+#[tauri::command]
+pub async fn assistant_profile_set_default(
+    app: AppHandle,
+    requests: State<'_, Requests>,
+    profile_id: Uuid,
+    expected_revision: Uuid,
+) -> Result<ProfileCollection, String> {
+    let _lock = Store::lock()?;
+    let store = Store::for_app(&app)?;
+    let mut profiles = store.load()?;
+    requests.synchronize(&profiles);
+    store.set_default(&mut profiles, profile_id, expected_revision)?;
+    Ok(requests.collection(&profiles))
+}
+
+#[tauri::command]
+pub async fn assistant_profile_activate(
+    app: AppHandle,
+    requests: State<'_, Requests>,
+    profile_id: Uuid,
+) -> Result<ProfileCollection, String> {
+    let _lock = Store::lock()?;
+    let profiles = Store::for_app(&app)?.load()?;
+    requests.synchronize(&profiles);
+    requests.activate(&profiles, profile_id)?;
+    Ok(requests.collection(&profiles))
 }
 
 #[tauri::command]
@@ -247,7 +411,8 @@ pub async fn assistant_profile_models(
 ) -> Result<Vec<String>, String> {
     let (endpoint, api_key) = {
         let _lock = Store::lock()?;
-        Store::for_app(&app)?.models_request(input)?
+        let store = Store::for_app(&app)?;
+        store.models_request(&store.load()?, input)?
     };
     Transport::list_models(
         &client(true)?,
@@ -259,14 +424,15 @@ pub async fn assistant_profile_models(
 }
 
 #[tauri::command]
-pub async fn assistant_profile_test(app: AppHandle, revision: Uuid) -> Result<(), String> {
+pub async fn assistant_profile_test(app: AppHandle, input: TestInput) -> Result<(), String> {
     let Snapshot {
         endpoint,
         model,
         api_key,
     } = {
         let _lock = Store::lock()?;
-        Store::for_app(&app)?.snapshot(revision)?
+        let store = Store::for_app(&app)?;
+        store.test_request(&store.load()?, input)?
     };
     let messages = [Message {
         role: Role::User,
@@ -295,8 +461,15 @@ pub async fn assistant_chat_stream(
 ) -> Result<(), String> {
     let (snapshot, active, cancelled) = {
         let _lock = Store::lock()?;
-        let (active, cancelled) = requests.register(request.request_id)?;
-        let snapshot = Store::for_app(&app)?.snapshot(request.revision)?;
+        let store = Store::for_app(&app)?;
+        let profiles = store.load()?;
+        requests.synchronize(&profiles);
+        let activation = Activation {
+            profile_id: request.profile_id,
+            epoch: request.activation_epoch,
+        };
+        let (active, cancelled) = requests.register(request.request_id, activation)?;
+        let snapshot = store.snapshot(&profiles, request.profile_id, request.revision)?;
         (snapshot, active, cancelled)
     };
     let body = request_body(&snapshot.model, &request.messages, true)?;
