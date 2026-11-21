@@ -1,19 +1,35 @@
-use reqwest::{header, Client, StatusCode, Url};
+#[path = "ai_assistant_profile.rs"]
+mod profile;
+#[path = "ai_assistant_wire.rs"]
+mod wire;
+
+use futures_util::future::{select, Either};
+use profile::{ProfileInput, ProfileMetadata, Snapshot, Store};
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::{
+    collections::{HashMap, VecDeque},
+    pin::pin,
+    sync::{Arc, Mutex, MutexGuard},
+    time::{Duration, Instant},
+};
+use tauri::{ipc::Channel, AppHandle, State};
+use tokio::sync::oneshot;
+use uuid::Uuid;
+use wire::{client, text_control, Transport, CHAT_LIMITS, TEST_LIMITS};
 
 const MAX_MESSAGES: usize = 9;
 const MAX_MESSAGE_BYTES: usize = 48 * 1024;
 const MAX_HISTORY_BYTES: usize = 64 * 1024;
-const MAX_RESPONSE_BYTES: usize = 128 * 1024;
-const MAX_ANSWER_BYTES: usize = 32 * 1024;
+const MAX_ACTIVE_REQUESTS: usize = 4;
+const MAX_RECENT_REQUESTS: usize = 1024;
+const RECENT_REQUEST_AGE: Duration = Duration::from_secs(180);
+const CANCELLED: &str = "助手请求已停止。";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ChatRequest {
-    endpoint: String,
-    model: String,
-    api_key: Option<String>,
+    request_id: Uuid,
+    revision: Uuid,
     messages: Vec<Message>,
 }
 
@@ -32,6 +48,13 @@ enum Role {
 }
 
 #[derive(Serialize)]
+#[serde(untagged)]
+pub enum ChatEvent {
+    Delta { text: String },
+    Done { done: bool },
+}
+
+#[derive(Serialize)]
 struct CompletionBody<'a> {
     model: &'a str,
     messages: &'a [Message],
@@ -39,58 +62,7 @@ struct CompletionBody<'a> {
     max_tokens: u32,
 }
 
-#[derive(Deserialize)]
-struct Completion {
-    choices: Vec<Choice>,
-}
-
-#[derive(Deserialize)]
-struct Choice {
-    message: Reply,
-}
-
-#[derive(Deserialize)]
-struct Reply {
-    content: Option<String>,
-}
-
-fn parse_endpoint(raw: &str) -> Result<Url, String> {
-    let invalid =
-        || "请输入完整的 HTTPS Chat Completions 网址，路径以 /chat/completions 结尾。".to_string();
-    if raw.len() > 2048
-        || !raw.starts_with("https://")
-        || raw.chars().any(|c| c.is_whitespace() || c.is_control())
-    {
-        return Err(invalid());
-    }
-    let url = Url::parse(raw).map_err(|_| invalid())?;
-    if !url.username().is_empty()
-        || url.password().is_some()
-        || url.host_str().is_none()
-        || url.query().is_some()
-        || url.fragment().is_some()
-        || !url.path().ends_with("/chat/completions")
-    {
-        return Err(invalid());
-    }
-    Ok(url)
-}
-
-fn text_control(character: char) -> bool {
-    character.is_control() && !matches!(character, '\n' | '\r' | '\t')
-}
-
-fn request_body(request: &ChatRequest) -> Result<Vec<u8>, String> {
-    if request.model.is_empty()
-        || request.model.len() > 128
-        || request
-            .model
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control())
-    {
-        return Err("请输入有效的模型名称。".into());
-    }
-    let messages = &request.messages;
+fn request_body(model: &str, messages: &[Message], stream: bool) -> Result<Vec<u8>, String> {
     if messages.is_empty()
         || messages.len() > MAX_MESSAGES
         || messages.len() % 2 == 0
@@ -109,220 +81,234 @@ fn request_body(request: &ChatRequest) -> Result<Vec<u8>, String> {
         return Err("助手问题或对话历史超过预算，或包含无效内容。".into());
     }
     serde_json::to_vec(&CompletionBody {
-        model: &request.model,
+        model,
         messages,
-        stream: false,
-        max_tokens: 1024,
+        stream,
+        max_tokens: if stream { 1024 } else { 1 },
     })
     .map_err(|_| "无法编码助手请求。".into())
 }
 
-fn client(https_only: bool) -> Result<Client, String> {
-    Client::builder()
-        .https_only(https_only)
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .no_proxy()
-        .min_tls_version(reqwest::tls::Version::TLS_1_2)
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(30))
-        .pool_max_idle_per_host(0)
-        .build()
-        .map_err(|_| "助手连接初始化失败。".into())
+#[derive(Default)]
+pub struct Requests(Mutex<Registry>);
+
+#[derive(Default)]
+struct Registry {
+    active: HashMap<Uuid, Arc<RequestControl>>,
+    recent: VecDeque<(Uuid, Instant)>,
 }
 
-fn status_error(status: StatusCode) -> String {
-    match status {
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-            "助手服务拒绝访问，请核对 API 密钥和权限。".into()
-        }
-        StatusCode::TOO_MANY_REQUESTS => "助手服务限制了本次请求，请稍后再试。".into(),
-        status if status.is_redirection() => "助手服务返回重定向，请填写最终 HTTPS 网址。".into(),
-        status => format!(
-            "助手服务返回 HTTP {}。请核对网址、模型和服务格式。",
-            status.as_u16()
-        ),
-    }
+#[derive(Default)]
+struct RequestControl(Mutex<Option<oneshot::Sender<()>>>);
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
-async fn complete(client: &Client, url: Url, request: ChatRequest) -> Result<String, String> {
-    let body = request_body(&request)?;
-    let mut http = client
-        .post(url)
-        .header(header::ACCEPT, "application/json")
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(body);
-    if let Some(key) = request.api_key {
-        if key.is_empty()
-            || key.len() > 4096
-            || !key.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+impl Registry {
+    fn purge_recent(&mut self) {
+        let now = Instant::now();
+        while self
+            .recent
+            .front()
+            .is_some_and(|(_, started)| now.duration_since(*started) >= RECENT_REQUEST_AGE)
         {
-            return Err("API 密钥格式无效。".into());
+            self.recent.pop_front();
         }
-        http = http.bearer_auth(key);
     }
-    let mut response = http
-        .send()
-        .await
-        .map_err(|_| "未收到助手服务回复，请核对 HTTPS 连接。")?;
-    if response.status() != StatusCode::OK {
-        return Err(status_error(response.status()));
+
+    fn was_closed(&self, id: Uuid) -> bool {
+        self.recent.iter().any(|(closed, _)| *closed == id)
     }
-    if response
-        .content_length()
-        .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
-    {
-        return Err("助手回复超过大小上限。".into());
-    }
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| "助手回复读取未完成。")? {
-        if chunk.len() > MAX_RESPONSE_BYTES - body.len() {
-            return Err("助手回复超过大小上限。".into());
+
+    fn remember_closed(&mut self, id: Uuid) {
+        self.purge_recent();
+        if !self.was_closed(id) {
+            if self.recent.len() == MAX_RECENT_REQUESTS {
+                self.recent.pop_front();
+            }
+            self.recent.push_back((id, Instant::now()));
         }
-        body.extend_from_slice(&chunk);
     }
-    let completion: Completion =
-        serde_json::from_slice(&body).map_err(|_| "助手服务返回的格式不兼容。")?;
-    let answer = completion
-        .choices
-        .into_iter()
-        .next()
-        .and_then(|choice| choice.message.content)
-        .ok_or("助手服务没有返回可显示的文本。")?;
-    if answer.len() > MAX_ANSWER_BYTES {
-        return Err("助手回复超过文本上限。".into());
+}
+
+impl Requests {
+    fn register(&self, id: Uuid) -> Result<(Request<'_>, oneshot::Receiver<()>), String> {
+        let mut registry = lock(&self.0);
+        registry.purge_recent();
+        if registry.was_closed(id) {
+            return Err(CANCELLED.into());
+        }
+        if registry.active.contains_key(&id) {
+            return Err("助手请求标识已在使用。".into());
+        }
+        if registry.active.len() >= MAX_ACTIVE_REQUESTS {
+            return Err("同时运行的助手请求过多。".into());
+        }
+        let (sender, receiver) = oneshot::channel();
+        let control = Arc::new(RequestControl(Mutex::new(Some(sender))));
+        registry.active.insert(id, control.clone());
+        Ok((
+            Request {
+                registry: self,
+                id,
+                control,
+            },
+            receiver,
+        ))
     }
-    let answer: String = answer.chars().filter(|c| !text_control(*c)).collect();
-    if answer.trim().is_empty() {
-        return Err("助手服务没有返回可显示的文本。".into());
+
+    fn cancel(&self, id: Uuid) {
+        let mut registry = lock(&self.0);
+        if let Some(control) = registry.active.get(&id) {
+            control.cancel();
+        } else {
+            // IPC cancellation can arrive before the async stream command has
+            // been polled. Remember that UUID before either can start I/O.
+            registry.remember_closed(id);
+        }
     }
-    Ok(answer)
+
+    pub fn cancel_all(&self) {
+        for control in lock(&self.0).active.values() {
+            control.cancel();
+        }
+    }
+}
+
+impl RequestControl {
+    fn cancel(&self) {
+        if let Some(sender) = lock(&self.0).take() {
+            let _ = sender.send(());
+        }
+    }
+}
+
+struct Request<'a> {
+    registry: &'a Requests,
+    id: Uuid,
+    control: Arc<RequestControl>,
+}
+
+impl Request<'_> {
+    fn emit(&self, channel: &Channel<ChatEvent>, event: ChatEvent) -> Result<(), String> {
+        let sender = lock(&self.control.0);
+        if sender.is_none() {
+            return Err(CANCELLED.into());
+        }
+        channel
+            .send(event)
+            .map_err(|_| "助手回复窗口已关闭。".into())
+    }
+}
+
+impl Drop for Request<'_> {
+    fn drop(&mut self) {
+        let mut registry = lock(&self.registry.0);
+        registry.active.remove(&self.id);
+        registry.remember_closed(self.id);
+    }
+}
+
+async fn cancellable<T>(
+    cancelled: oneshot::Receiver<()>,
+    work: impl std::future::Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    match select(cancelled, pin!(work)).await {
+        Either::Left(_) => Err(CANCELLED.into()),
+        Either::Right((result, _)) => result,
+    }
 }
 
 #[tauri::command]
-pub async fn assistant_chat_complete(request: ChatRequest) -> Result<String, String> {
-    let url = parse_endpoint(&request.endpoint)?;
-    complete(&client(true)?, url, request).await
+pub async fn assistant_profile_get(app: AppHandle) -> Result<Option<ProfileMetadata>, String> {
+    let _lock = Store::lock()?;
+    Store::for_app(&app)?.get()
+}
+
+#[tauri::command]
+pub async fn assistant_profile_save(
+    app: AppHandle,
+    requests: State<'_, Requests>,
+    profile: ProfileInput,
+) -> Result<ProfileMetadata, String> {
+    let _lock = Store::lock()?;
+    let (metadata, changed) = Store::for_app(&app)?.save(profile)?;
+    if changed {
+        requests.cancel_all();
+    }
+    Ok(metadata)
+}
+
+#[tauri::command]
+pub async fn assistant_profile_test(app: AppHandle, revision: Uuid) -> Result<(), String> {
+    let Snapshot {
+        endpoint,
+        model,
+        api_key,
+    } = {
+        let _lock = Store::lock()?;
+        Store::for_app(&app)?.snapshot(revision)?
+    };
+    let messages = [Message {
+        role: Role::User,
+        content: "ping".into(),
+    }];
+    let body = request_body(&model, &messages, false)?;
+    Transport::open(
+        &client(true)?,
+        endpoint,
+        api_key.as_ref().map(|key| key.as_str()),
+        body,
+        false,
+        TEST_LIMITS,
+    )
+    .await?
+    .check()
+    .await
+}
+
+#[tauri::command]
+pub async fn assistant_chat_stream(
+    app: AppHandle,
+    requests: State<'_, Requests>,
+    request: ChatRequest,
+    on_event: Channel<ChatEvent>,
+) -> Result<(), String> {
+    let (snapshot, active, cancelled) = {
+        let _lock = Store::lock()?;
+        let (active, cancelled) = requests.register(request.request_id)?;
+        let snapshot = Store::for_app(&app)?.snapshot(request.revision)?;
+        (snapshot, active, cancelled)
+    };
+    let body = request_body(&snapshot.model, &request.messages, true)?;
+    let Snapshot {
+        endpoint, api_key, ..
+    } = snapshot;
+    cancellable(cancelled, async {
+        let transport = Transport::open(
+            &client(true)?,
+            endpoint,
+            api_key.as_ref().map(|key| key.as_str()),
+            body,
+            true,
+            CHAT_LIMITS,
+        )
+        .await?;
+        drop(api_key);
+        transport
+            .chat(|text| active.emit(&on_event, ChatEvent::Delta { text }))
+            .await?;
+        active.emit(&on_event, ChatEvent::Done { done: true })
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn assistant_chat_cancel(requests: State<'_, Requests>, request_id: Uuid) {
+    requests.cancel(request_id);
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{
-        io::{BufRead, BufReader, Read, Write},
-        net::TcpListener,
-        thread::{self, JoinHandle},
-    };
-
-    fn question() -> ChatRequest {
-        ChatRequest {
-            endpoint: "https://api.example.net/v1/chat/completions".into(),
-            model: "example-model".into(),
-            api_key: Some("synthetic-fixture-key".into()),
-            messages: vec![Message {
-                role: Role::User,
-                content: "How does this work?".into(),
-            }],
-        }
-    }
-
-    fn loopback(reply: String) -> (Url, JoinHandle<(String, Vec<u8>)>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = Url::parse(&format!(
-            "http://{}/v1/chat/completions",
-            listener.local_addr().unwrap()
-        ))
-        .unwrap();
-        let worker = thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            socket
-                .set_read_timeout(Some(Duration::from_secs(5)))
-                .unwrap();
-            let mut reader = BufReader::new(&mut socket);
-            let mut headers = String::new();
-            let mut length = 0;
-            loop {
-                let mut line = String::new();
-                assert!(reader.read_line(&mut line).unwrap() > 0);
-                if line == "\r\n" {
-                    break;
-                }
-                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
-                    length = value.trim().parse().unwrap();
-                }
-                headers.push_str(&line);
-            }
-            let mut body = vec![0; length];
-            reader.read_exact(&mut body).unwrap();
-            let _ = socket.write_all(reply.as_bytes());
-            (headers, body)
-        });
-        (url, worker)
-    }
-
-    #[test]
-    fn endpoint_and_history_have_strict_budgets() {
-        assert!(parse_endpoint("https://api.example.net/v1/chat/completions").is_ok());
-        for bad in [
-            "http://127.0.0.1/v1/chat/completions",
-            "https://key@api.example.net/v1/chat/completions",
-            "https://api.example.net/v1/chat/completions?token=a",
-            "https://api.example.net/v1/models",
-        ] {
-            assert!(parse_endpoint(bad).is_err());
-        }
-        let mut request = question();
-        request.messages[0].content = "a".repeat(MAX_MESSAGE_BYTES + 1);
-        assert!(request_body(&request).is_err());
-        request.messages[0].content = "invalid\x1b[0m".into();
-        assert!(request_body(&request).is_err());
-        request.messages[0].content = "accepted".into();
-        request.messages.push(Message {
-            role: Role::Assistant,
-            content: "if no user follows".into(),
-        });
-        assert!(request_body(&request).is_err());
-    }
-
-    #[test]
-    fn sends_a_single_chat_request_with_plain_text_reply_and_no_tools() {
-        let body = r#"{"choices":[{"message":{"content":"<script>plain text</script>\u001b\nsecond line","tool_calls":[{"id":"ignored"}]}}]}"#;
-        let (url, server) = loopback(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()));
-        let answer = tauri::async_runtime::block_on(async {
-            complete(&client(false).unwrap(), url, question())
-                .await
-                .unwrap()
-        });
-        assert_eq!(answer, "<script>plain text</script>\nsecond line");
-        let (headers, body) = server.join().unwrap();
-        assert!(headers.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"));
-        assert!(headers.contains("authorization: Bearer synthetic-fixture-key"));
-        let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(
-            body,
-            serde_json::json!({"model":"example-model","stream":false,"max_tokens":1024,
-            "messages":[{"role":"user","content":"How does this work?"}]})
-        );
-    }
-
-    #[test]
-    fn redirects_and_oversize_replies_never_return_provider_body() {
-        let target = TcpListener::bind("127.0.0.1:0").unwrap();
-        target.set_nonblocking(true).unwrap();
-        for (response, expected) in [
-            (format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{}/unrelated\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", target.local_addr().unwrap()), "重定向"),
-            (format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", MAX_RESPONSE_BYTES + 1), "大小上限"),
-            ("HTTP/1.1 401 Unauthorized\r\nContent-Length: 7\r\nConnection: close\r\n\r\nPRIVATE".into(), "拒绝访问"),
-        ] {
-            let (url, server) = loopback(response);
-            let error = tauri::async_runtime::block_on(async { complete(&client(false).unwrap(), url, question()).await.unwrap_err() });
-            assert!(error.contains(expected));
-            assert!(!error.contains("PRIVATE") && !error.contains("synthetic-fixture-key"));
-            server.join().unwrap();
-        }
-        assert_eq!(
-            target.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
-    }
-}
+#[path = "ai_assistant_tests.rs"]
+mod tests;

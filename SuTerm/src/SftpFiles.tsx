@@ -1,5 +1,5 @@
 import { NativeDialog as Dialog, useNativeWindows } from "./native-windows";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type DragEvent, type FormEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type DragEvent, type FormEvent, type ReactNode } from "react";
 import { Badge, Button, Checkbox, ContextMenu, Dialog as EmbeddedDialog, DropdownMenu, IconButton, type ContextMenuItem, type DialogHandle, Notice, Progress, SelectField, TextField } from "@mono-ui/core";
 import { invoke as invokeNative } from "@tauri-apps/api/core";
 import { Maximize2, Minimize2 } from "lucide-react";
@@ -98,7 +98,7 @@ function sftpConnectionErrors(connection?: SftpConnection): string[] {
   ].filter((message): message is string => !!message))];
 }
 
-export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=false,onPresented=()=>{},onModalChange,presentation="sidebar",invokePort=invokeNative,externalBusyJobs=[],interactionBlocked=false,terminalDirectory,reconnectControl,activeSessionId,authenticatingJobIds, expanded=false, onExpandChange }: {
+export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=false,onPresented=()=>{},onModalChange,presentation="sidebar",invokePort=invokeNative,externalBusyJobs=[],interactionBlocked=false,terminalDirectory,reconnectControl,activeSessionId,authenticatingJobIds, expanded=false, onExpandChange, workspaceAction }: {
   open: boolean; onOpenChange: (open: boolean) => void; hosts: readonly Host[]; manager: SftpFilesPort;
   request?:ToolRequest;blocked?:boolean;onPresented?:(request:ToolRequest,error?:string)=>void;onModalChange?:(open:boolean)=>void;
   terminalDirectory?: ShellDirectorySource;
@@ -106,6 +106,7 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
   authenticatingJobIds?: ReadonlySet<string>;
   expanded?: boolean;
   onExpandChange?(expanded: boolean): void;
+  workspaceAction?: ReactNode;
   reconnectControl?: import("./SharedRecovery").ToolReconnectControl;
   presentation?: "sidebar" | "window"; invokePort?: SftpInvoke; externalBusyJobs?: readonly string[]; interactionBlocked?: boolean;
 }) {
@@ -979,7 +980,7 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
             if (!expanded) { setView("files"); setLocalWorkspaceOpen(true); }
             onExpandChange(!expanded);
           }}>{expanded ? <Minimize2 size={15} aria-hidden="true" /> : <Maximize2 size={15} aria-hidden="true" />}</Button>}
-        {fileSettings}</>}
+        {fileSettings}{workspaceAction}</>}
       footer={nativeSurface && <Button variant="secondary" onClick={() => onOpenChange(false)}>隐藏文件窗口</Button>}>
       <div className="sftp-files" data-sftp-files data-workspace={workspaceFiles || undefined} onDragEnd={clearWorkspaceDrag}>
         <div className={nativeSurface ? "sftp-explorer-toolbar sftp-native-toolbar" : "sftp-explorer-toolbar"}>

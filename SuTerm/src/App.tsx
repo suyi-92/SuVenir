@@ -9,7 +9,7 @@ import { SessionRecovery } from "./SessionRecovery";
 import { managedSessionFor, readRecoveryStorage, saveRecoveryRecords, targetMatchesRecord,
   type ManagedSession, type RecoveryLayout, type RecoveryRecord } from "./session-recovery";
 import { flushSync } from "react-dom";
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ChangeEvent, type CSSProperties, type FormEvent } from "react";
 import {
   ActionButton,
   Badge,
@@ -41,6 +41,9 @@ import { TerminalWorkflow } from "./terminal-workflow";
 import { useTerminalWorkflowView, type WorkflowPage } from "./TerminalWorkflow";
 import { TerminalActionMenu } from "./TerminalActionMenu";
 import { CommandInput, stripClipboardFence, editablePasteLimit } from "./CommandInput";
+import { AssistantResizeHandle, assistantMinimumWidth, assistantDefaultWidth, assistantMaximumWidth } from "./AssistantResizeHandle";
+import { useAssistantSettings } from "./AssistantSettings";
+import { assistantSummary, assistantSummaryLimit, type AssistantAttachment, type AssistantTerminalTarget } from "./ai-assistant";
 import { TerminalRecordingManager } from "./terminal-recording";
 import { SettingsCenter } from "./SettingsCenter";
 import { useSavedSshPasswordsView } from "./SavedSshPasswords";
@@ -63,7 +66,7 @@ import { availableSshAlias, localShellDisplay, localSshShellLabels, sameQuickTar
 import { paneDropPositions, PaneDockingGuide, PaneDockingPreview, PaneDragHandle, TabReorderIndicator } from "./PaneDocking";
 import { usePaneDocking } from "./use-pane-docking";
 import { SplitSeparators } from "./SplitSeparators";
-import { SidebarResizeHandle } from "./SidebarResizeHandle";
+import { SidebarResizeHandle, workbenchMainReserve } from "./SidebarResizeHandle";
 import { WindowTheme } from "./WindowTheme";
 import { WorkbenchTitlebar } from "./WorkbenchTitlebar";
 import { useThemeTransition } from "./use-theme-transition";
@@ -210,6 +213,7 @@ type CommandFillOrigin = "sidebar" | "quick-menu";
 function Workbench() {
   const { mode: themeMode, resolved: theme, changeMode: setTheme, toggle: toggleTheme } = useThemeTransition();
   const workbenchBody = useRef<HTMLDivElement>(null);
+  const workspaceContent = useRef<HTMLDivElement>(null);
   const desktop = isDesktop();
   const nativeWindows = useNativeWindows();
   const sharedAuthentication = useSharedAuthentication();
@@ -320,6 +324,7 @@ function Workbench() {
   const [recentHostIds, setRecentHostIds] = useState(initialWorkspaceStorage.document.recentHostIds);
   const [terminalSettings, setTerminalSettings] = useState(initialWorkspaceStorage.document.terminalSettings);
   const [terminalSettingsOpen, setTerminalSettingsOpen] = useState(false);
+  const assistantSettings = useAssistantSettings(terminalSettingsOpen);
   const settingsTrigger = useRef<HTMLButtonElement>(null);
   const [settingsTipSuppressed, setSettingsTipSuppressed] = useState(false);
   const [terminalInitializing, setTerminalInitializing] = useState(false);
@@ -369,7 +374,7 @@ function Workbench() {
   useEffect(() => { if (!commandsOpen) setQuickCommandDraft(null); }, [commandsOpen]);
   const [commandMenu, setCommandMenu] = useState<{ sessionId: string | null } | null>(null);
   const [tabsForActiveHost, setTabsForActiveHost] = useState(false);
-  const [commandInput, setCommandInput] = useState<{ sessionId: string; attempt: number; paneId?: string; docked: boolean } | null>(null);
+  const [commandInput, setCommandInput] = useState<{ sessionId: string; attempt: number; paneId?: string; docked: boolean; initialText?: string } | null>(null);
   const commandSource = useRef<HTMLElement | null>(null);
   const commandTrigger = useRef<HTMLButtonElement>(null);
   function openTerminalCommands(source = document.activeElement) {
@@ -399,7 +404,13 @@ function Workbench() {
   const [hostDialog, setHostDialog] = useState(false);
   const [configBackupEntry, setConfigBackupEntry] = useState<HTMLElement | null>(null);
   const [remoteDesktop, setRemoteDesktop] = useState<{ host: string } | null>(null);
-  const [assistantTarget, setAssistantTarget] = useState<{ sessionId: string; attempt: number; paneId?: string } | null>(null);
+  const [assistantOpen, setAssistantOpen] = useState(false);
+  const [assistantLoaded, setAssistantLoaded] = useState(false);
+  const [assistantWidth, setAssistantWidth] = useState(assistantDefaultWidth);
+  const [assistantSpace, setAssistantSpace] = useState(0);
+  const assistantTrigger = useRef<HTMLButtonElement>(null);
+  const assistantPanel = useRef<HTMLElement>(null);
+  const assistantReturnFocus = useRef<HTMLElement | null>(null);
   const [extensionCatalogOpen, setExtensionCatalogOpen] = useState(false);
   const [hostDetails, setHostDetails] = useState<"sources" | "preferences" | null>(null);
   const [hostSourceError, setHostSourceError] = useState("");
@@ -602,6 +613,21 @@ function Workbench() {
   const activePaneLayout = layout?.panes.find(item => item.pane.sessionId === activeId);
   const active = activeId ? sessionsById.get(activeId) ?? null : null;
   const activeRuntime = active && sessionManager.get(active.id);
+  const assistantSession = active && active.source !== "local-powershell"
+    && !filesWorkspaceActive && !modalToolBlocked && !nativeWorkbenchBlocked ? active.id : null;
+  const assistantSessionRef = useRef(assistantSession);
+  useLayoutEffect(() => { assistantSessionRef.current = assistantSession; }, [assistantSession]);
+  const assistantPaneId = activeRuntime?.getActivePaneId();
+  const assistantTarget: AssistantTerminalTarget | null = assistantSession && active?.status === "connected"
+    && (!active.managedSession?.controlMode || assistantPaneId) ? {
+      sessionId: assistantSession, attempt: active.attempt, paneId: assistantPaneId,
+      label: `${active.host.name} · 面板 ${active.number}${assistantPaneId ? ` · tmux ${assistantPaneId}` : ""}`,
+    } : null;
+  const assistantDockLimit = Math.min(assistantMaximumWidth, assistantSpace - workbenchMainReserve - 1);
+  const assistantOverlay = assistantDockLimit < assistantMinimumWidth;
+  const assistantPanelWidth = Math.min(assistantWidth, assistantOverlay
+    ? Math.min(assistantSpace, Math.max(assistantMinimumWidth, assistantSpace - 200))
+    : assistantDockLimit);
   const enhancements = useTerminalEnhancementsView(enhancementTarget, activeRuntime === enhancementTarget?.runtime, sessionManager, toolManager);
   const settingsBusy = terminalSaving || sshSaving || recordingPolicy.busy || enhancements.installationBusy;
   useLayoutEffect(() => {
@@ -1153,6 +1179,40 @@ function Workbench() {
       setTerminalSearchId(null);
     }
   }, [terminalSearchId, workspace]);
+
+  useLayoutEffect(() => {
+    if (!assistantOpen) return;
+    const body = workbenchBody.current;
+    const content = workspaceContent.current;
+    const rail = body?.querySelector(".activity-bar");
+    if (!body || !content || !rail) return;
+    const measure = () => {
+      const left = filesWorkspaceActive ? rail.getBoundingClientRect().right : content.getBoundingClientRect().left;
+      setAssistantSpace(Math.max(0, Math.floor(body.getBoundingClientRect().right - left)));
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(body);
+    observer.observe(content);
+    const leftPanelId = sidebar === "hosts" ? "connection-panel" : sidebar && sidebar + "-panel";
+    const leftPanel = leftPanelId && document.getElementById(leftPanelId);
+    if (leftPanel) observer.observe(leftPanel);
+    measure();
+    return () => observer.disconnect();
+  }, [assistantOpen, filesWorkspaceActive, sidebar]);
+
+  useLayoutEffect(() => {
+    if (assistantOpen) {
+      assistantPanel.current?.focus({ preventScroll: true });
+      return;
+    }
+    const source = assistantReturnFocus.current;
+    assistantReturnFocus.current = null;
+    if (!source) return;
+    if (source.isConnected && !source.matches(':disabled, [aria-disabled="true"]')
+      && !source.closest('[hidden], [inert], [aria-hidden="true"]') && source.getClientRects().length
+      && getComputedStyle(source).visibility === "visible") source.focus({ preventScroll: true });
+    if (document.activeElement !== source) assistantTrigger.current?.focus({ preventScroll: true });
+  }, [assistantOpen]);
 
   useLayoutEffect(() => {
     const viewport = stageViewport.current;
@@ -2159,6 +2219,47 @@ function Workbench() {
     if (commandInput && activeId === commandInput.sessionId) focusSession(commandInput.sessionId);
   }
 
+  function openAssistant(source: HTMLElement | null) {
+    if (modalToolBlocked || nativeWorkbenchBlocked) return;
+    cancelAnimationFrame(pendingFocus.current);
+    assistantReturnFocus.current = source ?? assistantTrigger.current;
+    if (assistantOpen) assistantPanel.current?.focus({ preventScroll: true });
+    else {
+      setAssistantLoaded(true);
+      setAssistantOpen(true);
+    }
+  }
+
+  function assistantRuntimeFor(target: AssistantTerminalTarget) {
+    const runtime = sessionManager.get(target.sessionId);
+    const snapshot = runtime?.getSnapshot();
+    if (target.sessionId !== assistantSessionRef.current || !runtime || snapshot?.status !== "connected" || snapshot.source === "local-powershell"
+      || snapshot.attempt !== target.attempt || runtime.getActivePaneId() !== target.paneId
+      || (target.paneId ? !runtime.hasPane(target.paneId) : snapshot.managedSession?.controlMode)) {
+      throw new Error("原终端连接或分屏已变化，请核对当前终端后重试。");
+    }
+    return runtime;
+  }
+
+  function captureAssistantTerminal(kind: "selection" | "tail"): AssistantAttachment {
+    if (!assistantTarget) throw new Error("请先选择已连接的终端。");
+    const runtime = assistantRuntimeFor(assistantTarget);
+    const raw = kind === "selection" ? runtime.getSelection() : runtime.readAssistantTail();
+    if (kind === "selection" && raw.length > assistantSummaryLimit)
+      throw new Error(`选区超过 ${assistantSummaryLimit} 个字符，请缩小选区再添加。`);
+    const text = assistantSummary(raw);
+    if (!text.trim()) throw new Error(kind === "selection" ? "请先在当前终端选择文本。" : "当前终端没有可附加的摘录。");
+    return { target: assistantTarget, text, sourceNote: !assistantTarget.paneId && assistantTarget.attempt > 0
+      ? "终端保留了重连前的历史输出，请核对附加内容。" : undefined };
+  }
+
+  function openAssistantCommandDraft(text: string, target: AssistantTerminalTarget) {
+    assistantRuntimeFor(target);
+    if (!text.trim() || text.length > editablePasteLimit) throw new Error(`命令草稿需为 1–${editablePasteLimit} 个字符。`);
+    if (commandInput) throw new Error("命令编辑器中已有草稿，请先完成或关闭它。");
+    setCommandInput({ sessionId: target.sessionId, attempt: target.attempt, paneId: target.paneId, docked: false, initialText: text });
+  }
+
   function runTerminalAction(action: TerminalAction, sessionId: string | null) {
     if (nativeWindows.mainBlocked) return;
     if (action === "new-session") { chooseHost(); return; }
@@ -2224,6 +2325,7 @@ function Workbench() {
     host={commandInputSession?.host}
     shell={commandInputRuntime?.getPaneShellKind(commandInput.paneId)}
     repository={commandRepository} history={sessionManager.history} docked={commandInput.docked}
+    initialText={commandInput.initialText}
     disabledReason={commandInputDisabled || undefined}
     onClose={closeCommandInput}
     onFill={text => {
@@ -2242,7 +2344,6 @@ function Workbench() {
   groups={[...(active ? [{ label: "会话与连接", items: [
     { id: "compose", label: "编辑命令", disabled: active.status !== "connected", reason: "终端连接后可用", onSelect: () => openCommandInput(active.id) },
     { id: "compose-dock", label: "打开底部命令栏", disabled: active.status !== "connected", reason: "终端连接后可用", onSelect: () => openCommandInput(active.id, true) },
-    { id: "assistant", label: "AI 助手", onSelect: () => setAssistantTarget({ sessionId: active.id, attempt: active.attempt, paneId: activeRuntime?.getActivePaneId() }) },
     { id: "extensions", label: "扩展市场", onSelect: () => setExtensionCatalogOpen(true) },
     { id: "tab-scope", label: tabsForActiveHost ? "显示全部会话" : "只显示当前主机的会话", onSelect: () => setTabsForActiveHost(!tabsForActiveHost) },
     { id: "snippets", label: "命令片段", onSelect: openCommandLibrary },
@@ -2298,6 +2399,7 @@ function Workbench() {
     id: `host-tool-${kind}`, label: toolNames[kind], disabled: modalToolBlocked,
     onSelect: () => openForegroundTool(kind, commandSource.current)
   })) }, { label: "工作台", items: [
+    { id: "assistant", label: "AI 助手", onSelect: () => openAssistant(commandSource.current ?? commandTrigger.current) },
     { id: "workbench-quick", label: "快速连接 SSH", onSelect: () => chooseHost() },
     { id: "workbench-host", label: "新建主机", onSelect: () => openHost() },
     { id: "workbench-shell", label: "本地 PowerShell", onSelect: () => openLocalShell() },
@@ -2320,6 +2422,12 @@ function Workbench() {
   })) }]}
   />;
 
+  const assistantToggle = <Button ref={assistantTrigger} size="sm" variant={assistantOpen ? "secondary" : "ghost"}
+    aria-expanded={assistantOpen} aria-controls="ai-assistant-panel" disabled={workbenchControlsDisabled}
+    onClick={event => { if (assistantOpen) setAssistantOpen(false); else openAssistant(event.currentTarget); }}>
+    AI 助手
+  </Button>;
+
   return (
     <div className="workbench" data-sidebar={sidebar ?? undefined} data-files-wide={filesWorkspaceActive || undefined} inert={nativeWorkbenchBlocked}>
       <a className="skip-link" href={filesWorkspaceActive ? "#sftp-panel" : "#workspace-main"}>
@@ -2336,7 +2444,7 @@ function Workbench() {
           {commandPicker}
         </div>
       </WorkbenchTitlebar>
-      <div className="workbench-body" ref={workbenchBody}>
+      <div className="workbench-body" data-assistant-open={assistantOpen || undefined} ref={workbenchBody}>
         <nav className="activity-bar" aria-label="活动栏">
           <div className="activity-group">
             <Tooltip content="主机" side="right">
@@ -2433,7 +2541,7 @@ function Workbench() {
         <LinuxHostMonitor reconnectControl={toolReconnectControl} open={sidebar === "monitor"} onOpenChange={() => closeToolSidebar("monitor")}
           hosts={hosts} manager={monitorManager} tools={toolManager} configRevision={sshEnvironment?.configRevision}
           hostMessage={missingHostMessage} request={toolRequests.monitor} blocked={modalToolBlocked} onPresented={toolPresented}/>
-        <SftpFiles expanded={filesWorkspaceActive} onExpandChange={expanded => {
+        <SftpFiles expanded={filesWorkspaceActive} workspaceAction={filesWorkspaceActive ? assistantToggle : undefined} onExpandChange={expanded => {
           if (modalToolBlocked || sidebar !== "sftp") return;
           setFilesWide(expanded);
           if (!expanded && activeId) focusSession(activeId);
@@ -2451,9 +2559,10 @@ function Workbench() {
             return missingHostMessage(id);
           }} onScan={() => void scanSshEnvironment()} />
         {sidebar && !filesWorkspaceActive && <SidebarResizeHandle key={sidebar} panelId={sidebar === "hosts" ? "connection-panel" : sidebar + "-panel"}
+          extraWorkspaceReserve={assistantOpen ? assistantMinimumWidth + 1 : 0}
           onResizingChange={resizing => sessionManager.setResizing(resizing, "sidebar")} />}
-        <div className="workspace-content" hidden={filesWorkspaceActive}>
-          {(active || automationRunning) && <header className="workspace-topbar" data-automation-running={automationRunning || undefined}>
+        <div className="workspace-content" ref={workspaceContent} hidden={filesWorkspaceActive}>
+          <header className="workspace-topbar" data-automation-running={automationRunning || undefined}>
             {active && <div className="workspace-navigation" role="group" aria-label="主机与会话">
               <WorkspaceTabs
                 tabs={workspaceTabs}
@@ -2500,7 +2609,8 @@ function Workbench() {
             {automationRunning && <div className="workspace-emergency-action">
               <Button size="sm" variant="secondary" onClick={() => terminalWorkflow.emergencyStop()}>停止广播与触发动作</Button>
             </div>}
-          </header>}
+            {!filesWorkspaceActive && <div className="workspace-assistant-action">{assistantToggle}</div>}
+          </header>
           {workspaceStorage.message && (
             <div className="storage-notice">
               <Notice tone="warning" title="工作区保存已暂停">
@@ -2691,19 +2801,29 @@ function Workbench() {
             {commandInput?.docked && commandInputView}
           </main>
         </div>
+        {assistantOpen && !assistantOverlay && <AssistantResizeHandle width={assistantPanelWidth} maximum={assistantDockLimit}
+          onWidthChange={setAssistantWidth} onResizingChange={resizing => sessionManager.setResizing(resizing, "assistant")} />}
+        <aside id="ai-assistant-panel" ref={assistantPanel} className="assistant-workbench-panel" aria-label="AI 助手面板"
+          tabIndex={-1} hidden={!assistantOpen} inert={workbenchControlsDisabled} data-overlay={assistantOverlay || undefined}
+          style={{ "--assistant-width": `${assistantPanelWidth}px` } as CSSProperties}
+          onKeyDown={event => {
+            if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+              event.preventDefault();
+              setAssistantOpen(false);
+            }
+          }}>
+          {assistantLoaded && <Suspense fallback={null}>
+            <AiAssistant visible={assistantOpen} onClose={() => setAssistantOpen(false)} onOpenSettings={() => void openTerminalSettings("AI 助手")}
+              terminalTarget={assistantTarget} captureTerminal={captureAssistantTerminal}
+              validateTerminalTarget={target => { assistantRuntimeFor(target); }} onDraftCommand={openAssistantCommandDraft} />
+          </Suspense>}
+        </aside>
       </div>
       <Suspense fallback={null}>
         {configBackupEntry && <ConfigBackup open onOpenChange={open => { if (!open) closeConfigBackup(); }} onRestored={setHostStorage} />}
         {remoteDesktop && <RemoteDesktop initialHost={remoteDesktop.host} onClose={() => setRemoteDesktop(null)} />}
         {extensionCatalogOpen && <ExtensionCatalog repository={commandRepository} onClose={() => setExtensionCatalogOpen(false)}
           onOpenCommands={() => { setExtensionCatalogOpen(false); openCommandLibrary(); }} />}
-        {assistantTarget && <AiAssistant open onOpenChange={open => { if (!open) setAssistantTarget(null); }}
-          readTerminalSummary={() => {
-            const runtime = sessionManager.get(assistantTarget.sessionId);
-            if (!runtime || runtime.getSnapshot().attempt !== assistantTarget.attempt
-              || runtime.getActivePaneId() !== assistantTarget.paneId) throw new Error("原终端已变化，请重新打开助手。");
-            return runtime.readAssistantTail();
-          }} />}
       </Suspense>
       <Dialog ref={commandWindowRef} nativeKind="shell-commands" nativeSource={commandPopupIntent ?? (active ? `${active.id}:${active.attempt}:${activeRuntime?.getActivePaneId() ?? ""}:${active.shellIntegration?.binding.channelId ?? active.channelId ?? ""}:${active.shellIntegration?.binding.generation ?? ""}` : "")}
         open={commandWindowVisible} onOpenChange={open => { if (!open) (commandEditor?.close ?? closeCommandWindow)(); }}
@@ -3173,6 +3293,7 @@ function Workbench() {
             </SettingRow>
             {commandPreviewError && <Notice tone="danger">{commandPreviewError}</Notice>}
           </div>
+          {assistantSettings}
           <div><p className="settings-scope">应用到全部录制</p>{recordingPolicy.view}</div>
           <div data-setting-item="help" tabIndex={-1}><Button variant="secondary" onClick={() => setHelpOpen(true)}>使用帮助</Button></div>
         </SettingsCenter>

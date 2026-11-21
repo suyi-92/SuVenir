@@ -2311,7 +2311,7 @@ export class SessionRuntime {
     if (
       event.target instanceof Element &&
       event.target.closest(
-        '[data-terminal-action="copy"], [data-terminal-search]',
+        '[data-terminal-action="copy"], [data-terminal-action="attach"], [data-terminal-search]',
       )
     )
       return;
@@ -2371,7 +2371,7 @@ export class SessionManager {
   private readonly listeners = new Set<() => void>();
   private snapshots: readonly SessionSnapshot[] = [];
   private interfaceTheme: TerminalColorScheme;
-  private resizeSources = new Set<"split" | "sidebar">();
+  private resizeSources = new Set<"split" | "sidebar" | "assistant">();
   private defaultTransferPicker: TerminalTransferPicker = (operation) =>
     operation();
 
@@ -2477,7 +2477,7 @@ export class SessionManager {
       runtime.setInterfaceTheme(theme);
   }
 
-  setResizing(resizing: boolean, source: "split" | "sidebar" = "split"): void {
+  setResizing(resizing: boolean, source: "split" | "sidebar" | "assistant" = "split"): void {
     const wasResizing = this.resizeSources.size > 0;
     if (resizing) this.resizeSources.add(source);
     else this.resizeSources.delete(source);

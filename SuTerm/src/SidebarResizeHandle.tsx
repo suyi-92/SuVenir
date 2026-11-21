@@ -3,13 +3,19 @@ import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEven
 const preference = "suterm.sidebar-width.v1";
 const minimum = 180;
 const maximum = 840;
-const mainReserve = 320;
+export const workbenchMainReserve = 320;
 
-export function SidebarResizeHandle({ panelId, onResizingChange }: { panelId: string; onResizingChange(resizing: boolean): void }) {
+export function SidebarResizeHandle({ panelId, extraWorkspaceReserve = 0, onResizingChange }: {
+  panelId: string;
+  extraWorkspaceReserve?: number;
+  onResizingChange(resizing: boolean): void;
+}) {
   const handle = useRef<HTMLDivElement>(null);
   const panelPreference = `${preference}.${panelId}`;
   const resizing = useRef(onResizingChange);
   resizing.current = onResizingChange;
+  const reserve = useRef(extraWorkspaceReserve);
+  reserve.current = extraWorkspaceReserve;
   const drag = useRef<{ pointer: number; x: number; start: number; previous: string } | null>(null);
   const [range, setRange] = useState({ value: minimum, max: maximum });
 
@@ -18,7 +24,8 @@ export function SidebarResizeHandle({ panelId, onResizingChange }: { panelId: st
     const panel = document.getElementById(panelId);
     if (!element?.parentElement || !panel) return;
     const rail = element.parentElement.querySelector(".activity-bar");
-    const max = Math.max(minimum, Math.min(maximum, element.parentElement.clientWidth - (rail?.getBoundingClientRect().width ?? 44) - element.offsetWidth - mainReserve));
+    const max = Math.max(minimum, Math.min(maximum, element.parentElement.clientWidth - (rail?.getBoundingClientRect().width ?? 44)
+      - element.offsetWidth - workbenchMainReserve - reserve.current));
     element.parentElement.style.setProperty("--sidebar-limit", max + "px");
     const value = Math.round(panel.getBoundingClientRect().width);
     setRange(old => old.value === value && old.max === max ? old : { value, max });
@@ -62,6 +69,8 @@ export function SidebarResizeHandle({ panelId, onResizingChange }: { panelId: st
       delete parent.dataset.sidebarResizing;
     };
   }, [panelId, panelPreference]);
+
+  useLayoutEffect(measure, [extraWorkspaceReserve]);
 
   function setWidth(value: number) {
     const width = Math.round(Math.min(range.max, Math.max(minimum, value)));

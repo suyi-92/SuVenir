@@ -31,12 +31,14 @@ sha1 = "=0.10.6"
 sha2 = "=0.10.9"
 rusqlite = { version = "=0.37.0", features = ["bundled"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["native-tls-no-alpn"] }
+futures-util = { version = "=0.3.34", default-features = false }
+uuid = { version = "=1.29.2", features = ["v4", "serde"] }
+zeroize = "=1.9.1"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "=0.39.1"
 windows = { version = "=0.62.2", features = ["Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security_Credentials", "Win32_System_Com", "Win32_System_Ole", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-core = "=0.62.2"
-zeroize = "=1.9.1"
 
 [patch.crates-io]
 openssh-sftp-protocol = { path = "../vendor/openssh-sftp-protocol" }

@@ -1,108 +1,295 @@
-import { useRef, useState } from "react";
-import { invoke, isTauri } from "@tauri-apps/api/core";
-import { Button, Dialog, Notice, TextArea, TextField } from "@mono-ui/core";
-import { assistantEndpoint, assistantMessages, assistantProviderFingerprint, assistantQuestionLimit,
-  assistantSummary, assistantSummaryLimit, type AssistantTurn } from "./ai-assistant";
+import { useLayoutEffect, useRef, useState } from "react";
+import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import { Button, IconButton, Notice, TextArea } from "@mono-ui/core";
+import { AssistantMarkdown } from "./AssistantMarkdown";
+import { SuTermTooltip } from "./SuTermTooltip";
+import {
+  assistantMessages, assistantQuestion, assistantQuestionLimit, assistantSummary, assistantSummaryLimit,
+  sameAssistantTarget, type AssistantAttachment, type AssistantAttachmentKind, type AssistantTerminalTarget,
+  type AssistantTurn,
+} from "./ai-assistant";
+import { assistantErrorText, refreshAssistantProfile, useAssistantProfile, type AssistantProfile } from "./assistant-profile";
+import "./ai-assistant.css";
 
 interface Props {
-  open: boolean;
-  onOpenChange(open: boolean): void;
-  readTerminalSummary?: () => string | Promise<string>;
+  visible: boolean;
+  onClose(): void;
+  onOpenSettings(): void;
+  captureTerminal(kind: AssistantAttachmentKind): AssistantAttachment;
+  terminalTarget: AssistantTerminalTarget | null;
+  validateTerminalTarget(target: AssistantTerminalTarget): void;
+  onDraftCommand(text: string, target: AssistantTerminalTarget): void;
 }
 
-function reasonText(reason: unknown): string {
-  return reason instanceof Error ? reason.message : typeof reason === "string" ? reason : "助手操作未完成。";
+type AttachmentPreview = AssistantAttachment & { kind: AssistantAttachmentKind };
+type AttachmentSource = Pick<AttachmentPreview, "kind" | "target">;
+type TurnOutcome = "complete" | "stopped" | "failed";
+type StreamEvent = { text: string } | { done: true };
+
+interface DisplayTurn extends AssistantTurn {
+  id: string;
+  source: AttachmentSource | null;
 }
 
-function AssistantForm({ busy, setBusy, readTerminalSummary }: {
-  busy: boolean;
-  setBusy(value: boolean): void;
-  readTerminalSummary?: Props["readTerminalSummary"];
+interface ActiveRequest {
+  turn: DisplayTurn;
+  done: boolean;
+  resolved: boolean;
+}
+
+const attachmentLabel = { selection: "终端选区", tail: "终端摘录" } as const;
+const transcriptTurnLimit = 8;
+const profileChangedMessage = "助手配置已变更，请重新读取后再试。";
+
+function cancelRequest(requestId: string) {
+  return invoke<void>("assistant_chat_cancel", { requestId });
+}
+
+function TurnView({ turn, outcome, target, onDraftCommand }: {
+  turn: DisplayTurn;
+  outcome?: TurnOutcome;
+  target: AssistantTerminalTarget | null;
+  onDraftCommand: Props["onDraftCommand"];
 }) {
-  const [turns, setTurns] = useState<AssistantTurn[]>([]);
-  const [question, setQuestion] = useState("");
-  const [summary, setSummary] = useState<string | null>(null);
-  const [error, setError] = useState("");
-  const [destination, setDestination] = useState("");
-  const operation = useRef(false);
-  const form = useRef<HTMLFormElement>(null);
-
-  async function run(action: () => Promise<void>) {
-    if (operation.current) return;
-    operation.current = true;
-    setBusy(true);
-    setError("");
-    try { await action(); }
-    catch (reason) { setError(reasonText(reason)); }
-    finally { operation.current = false; setBusy(false); }
-  }
-
-  function readSummary() {
-    if (!readTerminalSummary) return;
-    void run(async () => {
-      const text = assistantSummary(await readTerminalSummary());
-      if (!text.trim()) throw new Error("当前终端没有可用的文本摘要。");
-      setSummary(text);
-    });
-  }
-
-  function send() {
-    if (!form.current?.reportValidity()) return;
-    const fields = new FormData(form.current);
-    const endpoint = assistantEndpoint(String(fields.get("endpoint") ?? "").trim());
-    const model = String(fields.get("model") ?? "").trim();
-    const apiKey = String(fields.get("apiKey") ?? "").trim();
-    void run(async () => {
-      if (!endpoint) throw new Error("请输入完整的 HTTPS Chat Completions 网址，路径以 /chat/completions 结尾。");
-      if (assistantSummary(summary ?? "") && destination !== endpoint.host) {
-        setDestination(endpoint.host);
-        throw new Error("发送目标已更新，请核对目标和终端摘要后再次发送。");
-      }
-      const provider = await assistantProviderFingerprint(endpoint, model, apiKey);
-      const messages = assistantMessages(turns, question, summary ?? "", provider);
-      const answer = await invoke<string>("assistant_chat_complete", { request: { endpoint: endpoint.href, model, ...(apiKey && { apiKey }), messages } });
-      if (typeof answer !== "string" || !answer.trim()) throw new Error("助手没有返回可显示的文本。");
-      const displayedQuestion = assistantMessages([], question, "", provider)[0].content;
-      setTurns(previous => [...previous.slice(-7), { question: displayedQuestion, answer,
-        attachedTerminal: !!assistantSummary(summary ?? ""), providerFingerprint: provider }]);
-      setQuestion("");
-      setSummary(null);
-    });
-  }
-
-  return <form ref={form} className="host-form repair-preview" autoComplete="off" onSubmit={event => event.preventDefault()}>
-    <div className="host-form-fields">
-      <TextField label="Chat Completions 网址" name="endpoint" type="url" placeholder="https://api.example.net/v1/chat/completions"
-        required disabled={busy} maxLength={2048} autoComplete="off"
-        onChange={event => setDestination(assistantEndpoint(event.target.value.trim())?.host ?? "")} />
-      <TextField label="模型名称" name="model" required disabled={busy} maxLength={128} autoComplete="off" />
-      <TextField label="API 密钥（可选）" name="apiKey" type="password" maxLength={4096} disabled={busy} autoComplete="off" />
+  const draftTarget = turn.source?.target ?? target;
+  const canDraft = draftTarget && sameAssistantTarget(draftTarget, target);
+  const draftDescription = canDraft ? `放入命令草稿 · ${draftTarget.label}`
+    : draftTarget ? "请切回回复关联的终端" : "当前没有可用的终端";
+  return <article className="ai-assistant-turn">
+    <div className="ai-assistant-question">
+      <strong className="ai-assistant-speaker">你</strong>
+      <p>{turn.question}</p>
+      {turn.source && <div className="ai-assistant-source">
+        {attachmentLabel[turn.source.kind]} · {turn.source.target.label}
+      </div>}
     </div>
-    {!!turns.length && <div role="log" aria-label="助手对话" style={{ maxHeight: "16rem", overflowY: "auto", whiteSpace: "pre-wrap" }}>
-      {turns.map((turn, index) => <div key={index}>
-        <p><strong>你</strong><br />{turn.question}</p>
-        <p><strong>助手</strong><br />{turn.answer}</p>
-      </div>)}
-    </div>}
-    <TextArea label="要发送的问题" rows={3} required disabled={busy} value={question}
-      maxLength={assistantQuestionLimit} onChange={event => setQuestion(event.target.value)} />
-    {summary !== null && <TextArea label="发送前核对终端摘要" rows={5} disabled={busy} value={summary}
-      maxLength={assistantSummaryLimit} onChange={event => setSummary(event.target.value)} />}
-    {destination && <p className="ssh-hint">发送目标 {destination}</p>}
-    {error && <Notice tone="danger" announce>{error}</Notice>}
-    <div className="setting-actions">
-      {readTerminalSummary && <Button type="button" variant="secondary" disabled={busy} onClick={readSummary}>读取终端摘要</Button>}
-      {summary !== null && <Button type="button" variant="secondary" disabled={busy} onClick={() => setSummary(null)}>移除终端摘要</Button>}
-      <Button type="button" loading={busy} disabled={!question.trim()} onClick={send}>发送给助手</Button>
+    <div className="ai-assistant-answer">
+      <div className="ai-assistant-answer-heading">
+        <strong className="ai-assistant-speaker">助手</strong>
+        {outcome !== "complete" && <span>{outcome === "stopped" ? "已停止"
+          : outcome === "failed" ? "生成失败" : "正在生成…"}</span>}
+      </div>
+      {turn.answer && <AssistantMarkdown text={turn.answer} allowActions={outcome === "complete"}
+        draftDescription={draftDescription} onDraft={canDraft ? text => onDraftCommand(text, draftTarget) : undefined} />}
     </div>
-  </form>;
+  </article>;
 }
 
-export function AiAssistant({ open, onOpenChange, readTerminalSummary }: Props) {
-  const [busy, setBusy] = useState(false);
-  return <Dialog open={open} onOpenChange={next => { if (!busy) onOpenChange(next); }} title="AI 助手" size="wide"
-    dismissOnOutsidePointer={false} footer={<Button variant="secondary" disabled={busy} onClick={() => onOpenChange(false)}>关闭</Button>}>
-    {open && (isTauri() ? <AssistantForm busy={busy} setBusy={setBusy} readTerminalSummary={readTerminalSummary} />
-      : <Notice tone="info">在 SuTerm 桌面应用中配置 HTTPS 助手服务。</Notice>)}
-  </Dialog>;
+function Conversation({ profile, profileLoading, profileError, visible, terminalTarget, captureTerminal, validateTerminalTarget, onDraftCommand }: Pick<Props,
+  "visible" | "terminalTarget" | "captureTerminal" | "validateTerminalTarget" | "onDraftCommand"
+> & { profile: AssistantProfile; profileLoading: boolean; profileError: string }) {
+  const [turns, setTurns] = useState<Array<DisplayTurn & { outcome: TurnOutcome }>>([]);
+  const [pending, setPending] = useState<DisplayTurn | null>(null);
+  const [question, setQuestion] = useState("");
+  const [attachment, setAttachment] = useState<AttachmentPreview | null>(null);
+  const [error, setError] = useState("");
+  const [revisionRejected, setRevisionRejected] = useState(false);
+  const active = useRef<ActiveRequest | null>(null);
+  const latestRequestId = useRef<string | null>(null);
+  const transcript = useRef<HTMLDivElement>(null);
+  const followReply = useRef(true);
+  const destination = new URL(profile.endpoint).host;
+  const stale = attachment !== null && !sameAssistantTarget(attachment.target, terminalTarget);
+  const profileIssue = profileError || (revisionRejected ? profileChangedMessage : "");
+  const profileUnavailable = profileLoading || !!profileIssue;
+
+  useLayoutEffect(() => () => {
+    const request = active.current;
+    active.current = null;
+    latestRequestId.current = null;
+    if (request) void cancelRequest(request.turn.id).catch(() => undefined);
+  }, []);
+
+  useLayoutEffect(() => {
+    const view = transcript.current;
+    if (visible && view && followReply.current) view.scrollTop = view.scrollHeight;
+  }, [visible, pending, turns]);
+
+  function readTerminal(kind: AssistantAttachmentKind) {
+    if (active.current) return;
+    setError("");
+    try {
+      const captured = captureTerminal(kind);
+      const text = assistantSummary(captured.text);
+      if (!text.trim()) throw new Error(kind === "selection" ? "请先在当前终端选择文本。" : "当前终端没有可用的文本摘录。");
+      setAttachment({ ...captured, text, kind });
+    } catch (reason) {
+      setError(assistantErrorText(reason));
+    }
+  }
+
+  function finish(request: ActiveRequest, outcome: TurnOutcome, message = "") {
+    if (active.current !== request) return;
+    active.current = null;
+    setPending(null);
+    setTurns(previous => [...previous.slice(1 - transcriptTurnLimit), { ...request.turn, outcome }]);
+    if (outcome === "complete") {
+      setQuestion("");
+      setAttachment(null);
+    }
+    setError(message);
+  }
+
+  function complete(request: ActiveRequest) {
+    if (!request.done || !request.resolved) return;
+    if (!request.turn.answer.trim()) {
+      finish(request, "failed", "助手没有返回可显示的文本。");
+    } else {
+      finish(request, "complete");
+    }
+  }
+
+  async function send() {
+    if (active.current || stale || profileUnavailable) return;
+    setError("");
+    let request: ActiveRequest | null = null;
+    try {
+      const excerpt = assistantSummary(attachment?.text ?? "");
+      const source = attachment && excerpt ? { kind: attachment.kind, target: attachment.target } : null;
+      const displayedQuestion = assistantQuestion(question);
+      const messages = assistantMessages(turns.filter(turn => turn.outcome === "complete"), displayedQuestion, excerpt, profile.revision);
+      const requestId = crypto.randomUUID();
+      const stream: ActiveRequest = { done: false, resolved: false, turn: {
+        id: requestId, question: displayedQuestion, answer: "", source,
+        attachedTerminal: source !== null, profileRevision: profile.revision,
+      } };
+      if (attachment) validateTerminalTarget(attachment.target);
+      const onEvent = new Channel<StreamEvent>(event => {
+        if (active.current !== stream) return;
+        if ("done" in event) {
+          stream.done = true;
+          complete(stream);
+        } else {
+          stream.turn = { ...stream.turn, answer: stream.turn.answer + event.text };
+          setPending(stream.turn);
+        }
+      });
+      request = stream;
+      active.current = stream;
+      latestRequestId.current = requestId;
+      followReply.current = true;
+      setPending(stream.turn);
+      await invoke<void>("assistant_chat_stream", { request: { requestId, revision: profile.revision, messages }, onEvent });
+      stream.resolved = true;
+      complete(stream);
+    } catch (reason) {
+      const message = assistantErrorText(reason);
+      if (!request) setError(message);
+      else if (active.current === request && message === profileChangedMessage) {
+        setRevisionRejected(true);
+        finish(request, "failed");
+      } else finish(request, "failed", message);
+    }
+  }
+
+  function stop() {
+    const request = active.current;
+    if (!request) return;
+    finish(request, "stopped");
+    void cancelRequest(request.turn.id).catch(reason => {
+      if (latestRequestId.current === request.turn.id) setError(assistantErrorText(reason));
+    });
+  }
+
+  return <>
+    <div className="ai-assistant-provider" title={profile.endpoint}>
+      <strong>{profile.model}</strong>
+      <span>发送目标 {destination}</span>
+    </div>
+    {profileUnavailable && <div className="ai-assistant-unavailable">
+      <Notice tone={profileLoading ? "info" : "danger"} announce>
+        {profileLoading ? "正在读取 AI 助手配置…" : profileIssue}
+      </Notice>
+      {!profileLoading && <Button size="sm" variant="secondary"
+        onClick={() => void refreshAssistantProfile().then(() => setRevisionRejected(false))}>重试读取配置</Button>}
+    </div>}
+    <div ref={transcript} className="ai-assistant-transcript ui-scroll-area" role="log" aria-label="助手对话"
+      aria-busy={!!pending} tabIndex={turns.length || pending ? 0 : undefined} onScroll={event => {
+        const view = event.currentTarget;
+        if (visible) followReply.current = view.scrollHeight - view.scrollTop - view.clientHeight < 24;
+      }}>
+      {!turns.length && !pending && <p className="ai-assistant-empty">输入问题开始对话。</p>}
+      {turns.map(turn => <TurnView key={turn.id} turn={turn} outcome={turn.outcome}
+        target={terminalTarget} onDraftCommand={onDraftCommand} />)}
+      {pending && <TurnView turn={pending} target={terminalTarget} onDraftCommand={onDraftCommand} />}
+    </div>
+    <form className="ai-assistant-compose ui-scroll-area" autoComplete="off" onSubmit={event => {
+      event.preventDefault();
+      void send();
+    }}>
+      {attachment && <div className="ai-assistant-attachment">
+        <div className="ai-assistant-attachment-heading">
+          <strong>{attachmentLabel[attachment.kind]} · {attachment.target.label}</strong>
+          <SuTermTooltip content="移除终端附件">
+            <IconButton type="button" icon="close" size="sm" variant="ghost" label="移除终端附件"
+              disabled={!!pending} onClick={() => { setAttachment(null); setError(""); }} />
+          </SuTermTooltip>
+        </div>
+        <TextArea label="发送前核对终端附件" hideLabel rows={3} spellCheck={false} disabled={!!pending}
+          value={attachment.text} maxLength={assistantSummaryLimit} onChange={event => {
+            const text = event.target.value;
+            setAttachment(previous => previous && { ...previous, text });
+          }} />
+        {attachment.sourceNote && <p className="ai-assistant-source">{attachment.sourceNote}</p>}
+        {stale && <Notice tone="warning" announce>终端或连接已变化。请移除附件，或从当前终端重新获取。</Notice>}
+      </div>}
+      <TextArea label="要发送的问题" hideLabel placeholder="输入问题" rows={3} value={question} disabled={!!pending}
+        maxLength={assistantQuestionLimit} onChange={event => setQuestion(event.target.value)} />
+      {error && <Notice tone="danger" announce>{error}</Notice>}
+      <div className="ai-assistant-compose-actions">
+        {terminalTarget && (!attachment || stale) && <div className="ai-assistant-capture-actions">
+          <Button type="button" size="sm" variant="ghost" disabled={!!pending} data-terminal-action="attach"
+            onClick={() => readTerminal("selection")}>添加终端选区</Button>
+          <Button type="button" size="sm" variant="ghost" disabled={!!pending}
+            onClick={() => readTerminal("tail")}>添加终端摘录</Button>
+        </div>}
+        {pending
+          ? <Button key="stop" type="button" size="sm" variant="secondary" onClick={event => {
+            event.preventDefault();
+            stop();
+          }}>停止生成</Button>
+          : <Button key="send" type="submit" size="sm" disabled={!assistantQuestion(question) || stale || profileUnavailable}>
+            发送给助手
+          </Button>}
+      </div>
+    </form>
+  </>;
+}
+
+export function AiAssistant({ onClose, onOpenSettings, ...conversationProps }: Props) {
+  const { profile, loading, error } = useAssistantProfile(conversationProps.visible);
+  const [conversationId, setConversationId] = useState(0);
+  const desktop = isTauri();
+  return <div className="ai-assistant">
+    <header className="ai-assistant-heading">
+      <h2>AI 助手</h2>
+      <div className="ai-assistant-heading-actions">
+        {desktop && <>
+          <SuTermTooltip content="新对话">
+            <IconButton label="新对话" icon="plus" size="sm" variant="ghost" disabled={!profile}
+              onClick={() => setConversationId(previous => previous + 1)} />
+          </SuTermTooltip>
+          <SuTermTooltip content="AI 助手设置">
+            <IconButton label="AI 助手设置" icon="settings" size="sm" variant="ghost" onClick={onOpenSettings} />
+          </SuTermTooltip>
+        </>}
+        <SuTermTooltip content="收起 AI 助手">
+          <IconButton label="收起 AI 助手" icon="close" size="sm" variant="ghost" onClick={onClose} />
+        </SuTermTooltip>
+      </div>
+    </header>
+    {desktop && profile ? <Conversation key={`${profile.revision}:${conversationId}`} profile={profile}
+      profileLoading={loading} profileError={error} {...conversationProps} />
+      : <div className="ai-assistant-unavailable">
+        {!desktop ? <Notice tone="info">请在 SuTerm 桌面应用中使用 AI 助手。</Notice>
+          : loading ? <Notice tone="info" announce>正在读取 AI 助手配置…</Notice>
+          : error ? <>
+            <Notice tone="danger" announce>{error}</Notice>
+            <Button size="sm" variant="secondary" onClick={() => void refreshAssistantProfile()}>重试读取配置</Button>
+          </> : <>
+            <p>配置服务地址和模型后开始对话。</p>
+            <Button size="sm" onClick={onOpenSettings}>配置 AI 助手</Button>
+          </>}
+      </div>}
+  </div>;
 }

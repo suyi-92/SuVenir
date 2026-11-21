@@ -63,6 +63,7 @@ fn begin_shutdown(app: &tauri::AppHandle, started: &AtomicBool, complete: &Arc<A
         return;
     }
     native_windows::shutdown(app);
+    app.state::<ai_assistant::Requests>().cancel_all();
     let sessions = app.state::<ssh::SshSessions>().inner().clone();
     let tools = app.state::<tool_jobs::ToolJobs>().inner().clone();
     let handle = app.clone();
@@ -90,6 +91,7 @@ fn begin_shutdown(app: &tauri::AppHandle, started: &AtomicBool, complete: &Arc<A
 pub fn run() {
     let app = tauri::Builder::default()
         .manage(ssh::SshSessions::default())
+        .manage(ai_assistant::Requests::default())
         .manage(tool_jobs::ToolJobs::default())
         .manage(sftp_drop::Drops::default())
         .manage(sftp_files::workspace::LocalWorkspace::default())
@@ -109,6 +111,7 @@ pub fn run() {
                 && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
             {
                 webview.state::<lifecycle::Lifecycle>().reset();
+                webview.state::<ai_assistant::Requests>().cancel_all();
                 webview.state::<sftp_drop::Drops>().reset();
                 webview.state::<sftp_files::workspace::LocalWorkspace>().reset();
                 native_sftp_window::reset_owner(webview.app_handle());
@@ -160,7 +163,11 @@ pub fn run() {
             startup::workbench_titlebar_bounds,
             config_webdav::config_webdav_fetch,
             config_webdav::config_webdav_publish,
-            ai_assistant::assistant_chat_complete,
+            ai_assistant::assistant_profile_get,
+            ai_assistant::assistant_profile_save,
+            ai_assistant::assistant_profile_test,
+            ai_assistant::assistant_chat_stream,
+            ai_assistant::assistant_chat_cancel,
             terminal_clipboard::terminal_read_clipboard,
             terminal_links::open_terminal_link,
             remote_desktop::pick_vnc_viewer,

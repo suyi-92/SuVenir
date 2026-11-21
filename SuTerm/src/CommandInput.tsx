@@ -19,7 +19,7 @@ const sshCommands = [...bashCommands, "free -h", "systemctl status ", "journalct
 const powerShellCommands = ["Get-ChildItem", "Get-Location", "Get-Process", "Get-Service"];
 const cmdCommands = ["dir", "where ", "tasklist", "ipconfig"];
 
-export function CommandInput({ target, localShell, host, shell, repository, history, disabledReason, docked, onClose, onFill }: {
+export function CommandInput({ target, localShell, host, shell, repository, history, disabledReason, docked, initialText = "", onClose, onFill }: {
   target: string;
   localShell?: LocalSshShell;
   host?: Host;
@@ -28,10 +28,11 @@ export function CommandInput({ target, localShell, host, shell, repository, hist
   history: CommandHistoryStore;
   disabledReason?: string;
   docked?: boolean;
+  initialText?: string;
   onClose(): void;
   onFill(text: string): void;
 }) {
-  const [text, setText] = useState("");
+  const [text, setText] = useState(initialText);
   const [error, setError] = useState("");
   const [suggestion, setSuggestion] = useState(-1);
   const surface = useRef<HTMLDivElement>(null);

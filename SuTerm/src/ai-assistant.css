@@ -1,0 +1,230 @@
+.ai-assistant {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--app-sidebar);
+  color: var(--app-text);
+}
+
+.ai-assistant-heading,
+.ai-assistant-provider {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex: none;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--app-border);
+}
+
+.ai-assistant-heading h2 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.ai-assistant-heading-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.ai-assistant-provider {
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--app-muted);
+  overflow-wrap: anywhere;
+}
+
+.ai-assistant-provider strong {
+  color: var(--app-text);
+}
+
+.ai-assistant-unavailable {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.ai-assistant-unavailable p {
+  margin: 0;
+}
+
+.ai-assistant-transcript,
+.ai-assistant-compose {
+  min-width: 0;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 10px;
+  overflow-wrap: anywhere;
+}
+
+.ai-assistant-transcript {
+  flex: 1 1 0;
+}
+
+.ai-assistant-transcript:focus-visible,
+.ai-assistant-code pre:focus-visible {
+  outline: 1px solid var(--app-accent);
+  outline-offset: -1px;
+}
+
+.ai-assistant-empty {
+  margin: 18px 0;
+  color: var(--app-muted);
+  text-align: center;
+}
+
+.ai-assistant-turn {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 14px;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.ai-assistant-turn > * {
+  min-width: 0;
+}
+
+.ai-assistant-turn p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.ai-assistant-question {
+  border: 1px solid var(--app-border);
+  border-radius: var(--ui-radius-md);
+  background: var(--app-soft);
+  padding: 7px 9px;
+}
+
+.ai-assistant-answer {
+  padding: 0 3px;
+}
+
+.ai-assistant-speaker {
+  font-size: 12px;
+}
+
+.ai-assistant-answer-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.ai-assistant-answer-heading span,
+.ai-assistant-source,
+.ai-assistant-code-status {
+  margin: 0;
+  font-size: 12px;
+  color: var(--app-muted);
+}
+
+.ai-assistant-source {
+  margin-top: 4px;
+}
+
+.ai-assistant-markdown > * {
+  min-width: 0;
+  margin: 6px 0 0;
+}
+
+.ai-assistant-markdown :is(h3, h4, h5, h6) {
+  font-size: 1em;
+}
+
+.ai-assistant-markdown :is(ul, ol) {
+  padding-inline-start: 20px;
+}
+
+.ai-assistant-markdown :not(pre) > code {
+  padding: 1px 3px;
+  border-radius: var(--ui-radius-sm);
+  background: var(--app-soft);
+  font-family: var(--ui-font-mono, monospace);
+}
+
+.ai-assistant-code {
+  overflow: hidden;
+  border: 1px solid var(--app-border);
+  border-radius: var(--ui-radius-md);
+  background: var(--app-soft);
+}
+
+.ai-assistant-code-heading,
+.ai-assistant-code-actions,
+.ai-assistant-attachment-heading,
+.ai-assistant-compose-actions,
+.ai-assistant-capture-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ai-assistant-code-heading {
+  padding: 3px 5px 3px 8px;
+  border-bottom: 1px solid var(--app-border);
+  color: var(--app-muted);
+  font-family: var(--ui-font-mono, monospace);
+  font-size: 12px;
+}
+
+.ai-assistant-code-actions,
+.ai-assistant-attachment-heading > :last-child,
+.ai-assistant-compose-actions > :last-child {
+  margin-inline-start: auto;
+}
+
+.ai-assistant-code-status {
+  padding: 2px 8px 5px;
+}
+
+.ai-assistant-code pre {
+  margin: 0;
+  padding: 8px;
+  overflow: auto;
+  white-space: pre;
+}
+
+.ai-assistant-code code {
+  font-family: var(--ui-font-mono, monospace);
+}
+
+.ai-assistant-compose {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 66%;
+  border-top: 1px solid var(--app-border);
+}
+
+.ai-assistant-compose > * {
+  flex: none;
+}
+
+.ai-assistant-attachment {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.ai-assistant-attachment-heading {
+  flex-wrap: nowrap;
+  justify-content: space-between;
+}
+
+.ai-assistant-attachment-heading strong {
+  min-width: 0;
+}
