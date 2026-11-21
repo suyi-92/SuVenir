@@ -30,6 +30,7 @@ import {
   type DialogHandle,
 } from "@mono-ui/core";
 import {
+  MessageSquareMore,
   Server,
   Terminal,
 } from "lucide-react";
@@ -2422,11 +2423,13 @@ function Workbench() {
   })) }]}
   />;
 
-  const assistantToggle = <Button ref={assistantTrigger} size="sm" variant={assistantOpen ? "secondary" : "ghost"}
-    aria-expanded={assistantOpen} aria-controls="ai-assistant-panel" disabled={workbenchControlsDisabled}
-    onClick={event => { if (assistantOpen) setAssistantOpen(false); else openAssistant(event.currentTarget); }}>
-    AI 助手
-  </Button>;
+  const assistantToggle = <Tooltip content="AI 助手">
+    <Button ref={assistantTrigger} size="sm" variant={assistantOpen ? "secondary" : "ghost"} data-icon-only
+      aria-label="AI 助手" aria-expanded={assistantOpen} aria-controls="ai-assistant-panel" disabled={workbenchControlsDisabled}
+      onClick={event => { if (assistantOpen) setAssistantOpen(false); else openAssistant(event.currentTarget); }}>
+      <MessageSquareMore size={17} aria-hidden="true" />
+    </Button>
+  </Tooltip>;
 
   return (
     <div className="workbench" data-sidebar={sidebar ?? undefined} data-files-wide={filesWorkspaceActive || undefined} inert={nativeWorkbenchBlocked}>

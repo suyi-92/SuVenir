@@ -1,6 +1,7 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
-import { Badge, Button, DropdownMenu, IconButton, Notice, TextArea } from "@mono-ui/core";
+import { Button, DropdownMenu, IconButton, Notice, Popover, TextArea } from "@mono-ui/core";
+import { ArrowUp, ChevronDown, MessageSquareMore, ScrollText, Square, TextCursorInput } from "lucide-react";
 import { AssistantMarkdown } from "./AssistantMarkdown";
 import { SuTermTooltip } from "./SuTermTooltip";
 import {
@@ -42,11 +43,20 @@ interface ActiveRequest {
 
 const attachmentLabel = { selection: "终端选区", tail: "终端摘录" } as const;
 const transcriptTurnLimit = 8;
+const connectionDetailsLabel = "AI 连接详情";
 const profileChangedMessage = "助手配置已变更，请重新读取后再试。";
 const activationChangedMessage = "当前助手配置已切换，请重新选择后再试。";
 
 function cancelRequest(requestId: string) {
   return invoke<void>("assistant_chat_cancel", { requestId });
+}
+
+function ConnectionDetailsTrigger({ tipDisabled, ...props }: Omit<ComponentProps<typeof IconButton>, "icon" | "label"> & {
+  tipDisabled: boolean;
+}) {
+  return <SuTermTooltip content={connectionDetailsLabel} disabled={tipDisabled}>
+    <IconButton {...props} type="button" size="sm" icon="info" label={connectionDetailsLabel} />
+  </SuTermTooltip>;
 }
 
 function TurnView({ turn, outcome, target, onDraftCommand }: {
@@ -61,7 +71,7 @@ function TurnView({ turn, outcome, target, onDraftCommand }: {
     : draftTarget ? "请切回回复关联的终端" : "当前没有可用的终端";
   return <article className="ai-assistant-turn">
     <div className="ai-assistant-question">
-      <strong className="ai-assistant-speaker">你</strong>
+      <strong className="ui-sr-only">你</strong>
       <p>{turn.question}</p>
       {turn.source && <div className="ai-assistant-source">
         {attachmentLabel[turn.source.kind]} · {turn.source.target.label}
@@ -79,7 +89,7 @@ function TurnView({ turn, outcome, target, onDraftCommand }: {
   </article>;
 }
 
-function Conversation({ profile, activationEpoch, profileLoading, profileError, switching, draftPresent,
+function Conversation({ profile, activationEpoch, profileLoading, profileError, switching, draftPresent, profilePicker, profileFeedback,
   visible, terminalTarget, captureTerminal, validateTerminalTarget, onDraftCommand }: Pick<Props,
   "visible" | "terminalTarget" | "captureTerminal" | "validateTerminalTarget" | "onDraftCommand"
 > & {
@@ -89,6 +99,8 @@ function Conversation({ profile, activationEpoch, profileLoading, profileError, 
   profileError: string;
   switching: boolean;
   draftPresent: RefObject<boolean>;
+  profilePicker: ReactNode;
+  profileFeedback: ReactNode;
 }) {
   const [turns, setTurns] = useState<Array<DisplayTurn & { outcome: TurnOutcome }>>([]);
   const [pending, setPending] = useState<DisplayTurn | null>(null);
@@ -103,6 +115,7 @@ function Conversation({ profile, activationEpoch, profileLoading, profileError, 
   const stale = attachment !== null && !sameAssistantTarget(attachment.target, terminalTarget);
   const profileIssue = profileError || scopeError;
   const profileUnavailable = profileLoading || !!profileIssue;
+  const sendLabel = pending ? "停止生成" : "发送给助手";
   const hasDraft = !pending && (!!question.trim() || attachment !== null);
 
   useLayoutEffect(() => {
@@ -223,7 +236,10 @@ function Conversation({ profile, activationEpoch, profileLoading, profileError, 
         const view = event.currentTarget;
         if (visible) followReply.current = view.scrollHeight - view.scrollTop - view.clientHeight < 24;
       }}>
-      {!turns.length && !pending && <p className="ai-assistant-empty">输入问题开始对话。</p>}
+      {!turns.length && !pending && <div className="ai-assistant-empty">
+        <MessageSquareMore size={26} aria-hidden="true" />
+        <p>{terminalTarget ? "可直接提问，也可以附加终端选区或摘录。" : "在下方输入问题，开始对话。"}</p>
+      </div>}
       {turns.map(turn => <TurnView key={turn.id} turn={turn} outcome={turn.outcome}
         target={terminalTarget} onDraftCommand={onDraftCommand} />)}
       {pending && <TurnView turn={pending} target={terminalTarget} onDraftCommand={onDraftCommand} />}
@@ -248,25 +264,42 @@ function Conversation({ profile, activationEpoch, profileLoading, profileError, 
         {attachment.sourceNote && <p className="ai-assistant-source">{attachment.sourceNote}</p>}
         {stale && <Notice tone="warning" announce>终端或连接已变化。请移除附件，或从当前终端重新获取。</Notice>}
       </div>}
-      <TextArea label="要发送的问题" hideLabel placeholder="输入问题" rows={3} value={question} disabled={!!pending}
-        maxLength={assistantQuestionLimit} onChange={event => setQuestion(event.target.value)} />
       {error && <Notice tone="danger" announce>{error}</Notice>}
-      <div className="ai-assistant-compose-actions">
-        {terminalTarget && (!attachment || stale) && <div className="ai-assistant-capture-actions">
-          <Button type="button" size="sm" variant="ghost" disabled={!!pending} data-terminal-action="attach"
-            onClick={() => readTerminal("selection")}>添加终端选区</Button>
-          <Button type="button" size="sm" variant="ghost" disabled={!!pending}
-            onClick={() => readTerminal("tail")}>添加终端摘录</Button>
-        </div>}
-        {pending
-          ? <Button key="stop" type="button" size="sm" variant="secondary" onClick={event => {
-            event.preventDefault();
-            stop();
-          }}>停止生成</Button>
-          : <Button key="send" type="submit" size="sm" disabled={!assistantQuestion(question) || stale || profileUnavailable || switching}>
-            发送给助手
-          </Button>}
+      <div className="ai-assistant-editor">
+        <textarea className="ai-assistant-editor-input" aria-label="要发送的问题" placeholder="输入问题"
+          rows={2} value={question} disabled={!!pending} maxLength={assistantQuestionLimit}
+          onChange={event => setQuestion(event.target.value)} />
+        <div className="ai-assistant-editor-toolbar">
+          {terminalTarget && (!attachment || stale) && <div className="ai-assistant-capture-actions">
+            <SuTermTooltip content="添加终端选区">
+              <Button type="button" size="sm" variant="ghost" data-icon-only aria-label="添加终端选区"
+                disabled={!!pending} data-terminal-action="attach" onClick={() => readTerminal("selection")}>
+                <TextCursorInput size={16} aria-hidden="true" />
+              </Button>
+            </SuTermTooltip>
+            <SuTermTooltip content="添加终端摘录">
+              <Button type="button" size="sm" variant="ghost" data-icon-only aria-label="添加终端摘录"
+                disabled={!!pending} onClick={() => readTerminal("tail")}>
+                <ScrollText size={16} aria-hidden="true" />
+              </Button>
+            </SuTermTooltip>
+          </div>}
+          {profilePicker}
+          <SuTermTooltip content={sendLabel}>
+            <Button type={pending ? "button" : "submit"} size="sm" variant={pending ? "secondary" : "primary"}
+              data-icon-only aria-label={sendLabel}
+              disabled={!pending && (!assistantQuestion(question) || stale || profileUnavailable || switching)}
+              onClick={event => {
+                // A second click at the same position must not act on the newly changed action.
+                if (event.detail > 1 || pending) event.preventDefault();
+                if (pending && event.detail <= 1) stop();
+              }}>
+              {pending ? <Square size={12} fill="currentColor" aria-hidden="true" /> : <ArrowUp size={17} aria-hidden="true" />}
+            </Button>
+          </SuTermTooltip>
+        </div>
       </div>
+      {profileFeedback}
     </form>
   </>;
 }
@@ -277,8 +310,11 @@ export function AiAssistant({ onClose, onOpenSettings, ...conversationProps }: P
   const [switchConfirmation, setSwitchConfirmation] = useState<{ conversationKey: string; targetId: string } | null>(null);
   const [activating, setActivating] = useState(false);
   const [activationError, setActivationError] = useState("");
+  const [connectionDetailsOpen, setConnectionDetailsOpen] = useState(false);
   const draftPresent = useRef(false);
   const profileTrigger = useRef<HTMLButtonElement>(null);
+  const profileFeedbackRef = useRef<HTMLDivElement>(null);
+  const focusAfterActivation = useRef(false);
   const desktop = isTauri();
   const profile = active && profiles.find(candidate => candidate.id === active.profileId);
   const conversationKey = profile && active ? `${profile.id}:${profile.connectionRevision}:${active.epoch}:${conversationId}` : "";
@@ -287,9 +323,29 @@ export function AiAssistant({ onClose, onOpenSettings, ...conversationProps }: P
   const switching = activating || !!switchTarget;
   const canChooseProfile = profiles.length > 0 && !loading && !error;
 
+  useLayoutEffect(() => {
+    if (!conversationProps.visible) setConnectionDetailsOpen(false);
+  }, [conversationProps.visible]);
+
+  useLayoutEffect(() => {
+    if (activating || !focusAfterActivation.current) return;
+    focusAfterActivation.current = false;
+    if (conversationProps.visible && document.activeElement === document.body) {
+      profileTrigger.current?.focus({ preventScroll: true });
+    }
+  }, [activating, conversationProps.visible]);
+
+  useLayoutEffect(() => {
+    if (conversationProps.visible && (switchTarget || activationError)) {
+      profileFeedbackRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }, [switchTarget, activationError, conversationProps.visible]);
+
   async function activate(profileId: string) {
     setActivationError("");
     setActivating(true);
+    setConnectionDetailsOpen(false);
+    focusAfterActivation.current = true;
     try {
       await activateAssistantProfile(profileId);
       setSwitchConfirmation(null);
@@ -310,6 +366,52 @@ export function AiAssistant({ onClose, onOpenSettings, ...conversationProps }: P
     }
   }
 
+  const profilePicker = <div className="ai-assistant-profile-picker">
+    <DropdownMenu side="top" align="start" trigger={<Button ref={profileTrigger} type="button" size="sm" variant="ghost"
+      disabled={!canChooseProfile} aria-label={profile ? "切换 AI 配置" : "选择 AI 配置"}
+      aria-description={profile ? `${profile.name} · ${profile.model}` : undefined}>
+      <span className="ai-assistant-profile-label">
+        <ChevronDown size={13} aria-hidden="true" />
+        <span className="ai-assistant-profile-name">{profile ? profile.name : "选择 AI 配置"}</span>
+        {profile && <span className="ai-assistant-profile-model">{profile.model}</span>}
+      </span>
+    </Button>} items={profiles.map(candidate => {
+      const isDefault = candidate.id === defaultId;
+      const isCurrent = candidate.id === profile?.id;
+      const state = isDefault ? isCurrent ? "（默认 · 当前）" : "（默认）" : isCurrent ? "（当前）" : "";
+      return { id: candidate.id, label: `${candidate.name}${state}`, disabled: isCurrent || activating,
+        onSelect: () => chooseProfile(candidate.id) };
+    })} />
+    {profile && <Popover title={connectionDetailsLabel} side="top" align="end"
+      open={connectionDetailsOpen && conversationProps.visible} onOpenChange={setConnectionDetailsOpen}
+      trigger={<ConnectionDetailsTrigger tipDisabled={connectionDetailsOpen} />}>
+      <dl className="ai-assistant-profile-details">
+        <dt>配置</dt><dd>{profile.name}</dd>
+        <dt>模型</dt><dd>{profile.model}</dd>
+        <dt>发送目标</dt><dd>{profile.endpoint}</dd>
+      </dl>
+    </Popover>}
+  </div>;
+  const profileFeedback = (switchTarget || activationError) && <div ref={profileFeedbackRef} className="ai-assistant-profile-feedback">
+    {switchTarget && <div className="ai-assistant-switch" role="group" aria-label="确认切换 AI 配置">
+      <Notice tone="warning" announce>切换到「{switchTarget.name}」将开启新对话，并清除未发送的问题和终端附件。</Notice>
+      <div className="ai-assistant-switch-actions">
+        <Button type="button" size="sm" variant="secondary" disabled={activating}
+          onClick={() => {
+            setSwitchConfirmation(null);
+            setActivationError("");
+            profileTrigger.current?.focus({ preventScroll: true });
+          }}>取消切换</Button>
+        <Button type="button" size="sm" disabled={activating || loading || !!error}
+          onClick={() => {
+            profileTrigger.current?.focus({ preventScroll: true });
+            void activate(switchTarget.id);
+          }}>确认切换</Button>
+      </div>
+    </div>}
+    {activationError && <Notice tone="danger" announce>{activationError}</Notice>}
+  </div>;
+
   return <div className="ai-assistant">
     <header className="ai-assistant-heading">
       <h2>AI 助手</h2>
@@ -328,50 +430,11 @@ export function AiAssistant({ onClose, onOpenSettings, ...conversationProps }: P
         </SuTermTooltip>
       </div>
     </header>
-    {desktop && (profile || canChooseProfile) && <div className="ai-assistant-provider">
-      <div className="ai-assistant-provider-name">
-        {profile ? <>
-          <strong title={profile.name}>{profile.name}</strong>
-          {profile.id === defaultId && <Badge>默认</Badge>}
-        </> : <strong>请选择要使用的 AI 配置</strong>}
-      </div>
-      <DropdownMenu align="end" trigger={<Button ref={profileTrigger} type="button" size="sm" variant="secondary"
-        disabled={!canChooseProfile} aria-busy={activating || undefined}>
-        {profile ? "切换 AI 配置" : "选择 AI 配置"}
-      </Button>} items={profiles.map(candidate => {
-        const isDefault = candidate.id === defaultId;
-        const isCurrent = candidate.id === profile?.id;
-        const state = isDefault ? isCurrent ? "（默认 · 当前）" : "（默认）" : isCurrent ? "（当前）" : "";
-        return { id: candidate.id, label: `${candidate.name}${state}`, disabled: isCurrent || activating,
-          onSelect: () => chooseProfile(candidate.id) };
-      })} />
-      {profile && <>
-        <span className="ai-assistant-provider-detail" title={profile.model}>{profile.model}</span>
-        <span className="ai-assistant-provider-detail ai-assistant-provider-address" tabIndex={0}>
-          发送目标 {profile.endpoint}
-        </span>
-      </>}
-    </div>}
-    {switchTarget && <div className="ai-assistant-switch" role="group" aria-label="确认切换 AI 配置">
-      <Notice tone="warning" announce>切换到「{switchTarget.name}」将开启新对话，并清除未发送的问题和终端附件。</Notice>
-      <div className="ai-assistant-switch-actions">
-        <Button type="button" size="sm" variant="secondary" disabled={activating}
-          onClick={() => {
-            setSwitchConfirmation(null);
-            setActivationError("");
-            profileTrigger.current?.focus({ preventScroll: true });
-          }}>取消切换</Button>
-        <Button type="button" size="sm" disabled={activating || loading || !!error}
-          onClick={() => {
-            profileTrigger.current?.focus({ preventScroll: true });
-            void activate(switchTarget.id);
-          }}>确认切换</Button>
-      </div>
-    </div>}
-    {activationError && <div className="ai-assistant-unavailable"><Notice tone="danger" announce>{activationError}</Notice></div>}
     {desktop && profile && active ? <Conversation key={conversationKey} profile={profile} activationEpoch={active.epoch}
-      profileLoading={loading} profileError={error} switching={switching} draftPresent={draftPresent} {...conversationProps} />
-      : (!desktop || !canChooseProfile) && <div className="ai-assistant-unavailable">
+      profileLoading={loading} profileError={error} switching={switching} draftPresent={draftPresent}
+      profilePicker={profilePicker} profileFeedback={profileFeedback} {...conversationProps} />
+      : desktop && canChooseProfile ? <div className="ai-assistant-profile-empty">{profilePicker}{profileFeedback}</div>
+      : <div className="ai-assistant-unavailable">
         {!desktop ? <Notice tone="info">请在 SuTerm 桌面应用中使用 AI 助手。</Notice>
           : loading ? <Notice tone="info" announce>正在读取 AI 助手配置…</Notice>
           : error ? <>
