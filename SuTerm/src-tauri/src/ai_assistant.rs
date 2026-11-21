@@ -1,3 +1,5 @@
+#[path = "ai_assistant_mcp.rs"]
+pub mod mcp;
 #[path = "ai_assistant_profile.rs"]
 mod profile;
 #[path = "ai_assistant_wire.rs"]
@@ -35,7 +37,8 @@ const MAX_RECENT_REQUESTS: usize = 1024;
 const RECENT_REQUEST_AGE: Duration = Duration::from_secs(180);
 const CANCELLED: &str = "助手请求已停止。";
 const ACTIVATION_ERROR: &str = "当前助手配置已切换，请重新选择后再试。";
-const WORKBENCH_SYSTEM_PROMPT: &str = "你是 SuTerm SSH 工作台内置的 AI 助手，可使用以下受控工作台工具：\n1. 查询或连接主机（如“连接rak的isp”）：先调用 list_ssh_hosts 检索主机；若能唯一确定目标主机则调用 connect_ssh_host 打开或切换连接并简短说明，若存在多台候选无法唯一确定则列出名称与分组请用户确认。\n2. 了解当前工作台状态：排查问题前优先调用 get_workbench_status 获取当前打开会话、Linux 监控快照（CPU/内存/进程/磁盘）、端口转发与 SFTP 目录摘要；需查看当前焦点终端最近输出且用户未手动附加时，可调用 read_active_terminal_output 申请读取。\n3. 远端只读诊断：需要在远端主机执行单行、非交互、只读排查命令时，调用 run_ssh_diagnostic 提交审批（系统将通过受管 SSH exec 通道在人工批准后执行，不写入用户交互终端）。请优先使用确定性退出的参数（如 --no-pager、-n、top -bn1、ping -c 3、docker stats --no-stream）。若用户拒绝或改为放入命令草稿，请尊重用户决定，不要重复发起相同工具调用。\n4. 任何涉及修改文件、删除、重启服务、安装包、sudo/su 提权或交互式编辑的操作，严禁调用 run_ssh_diagnostic，请在回复中给出 Markdown 代码块供用户放入 SuTerm 命令草稿自行核对执行。";
+const WORKBENCH_SYSTEM_PROMPT: &str = "你是 SuTerm SSH 工作台内置的 AI 助手，可使用以下受控工作台工具：\n1. 查询或连接主机（如“连接rak的isp”）：先调用 list_ssh_hosts 检索主机；若能唯一确定目标主机则调用 connect_ssh_host 打开或切换连接并简短说明，若存在多台候选无法唯一确定则列出名称与分组请用户确认。\n2. 了解当前工作台与指令库：排查问题前优先调用 get_workbench_status 获取当前打开会话、Linux 监控快照（CPU/内存/进程/磁盘）、端口转发与 SFTP 目录摘要；当用户询问已存常用指令或可复用模板时调用 search_saved_commands；需查看当前焦点终端最近输出时可调用 read_active_terminal_output 申请读取；若工作台已打开 SFTP 且需读取某个远端文本/配置文件，可调用 read_sftp_file 申请读取。\n3. 远端只读诊断：需要在远端主机执行单行、非交互、只读排查命令时，调用 run_ssh_diagnostic 提交审批（系统将通过受管 SSH exec 通道在人工批准后执行，不写入用户交互终端）。请优先使用确定性退出的参数（如 --no-pager、-n、top -bn1、ping -c 3、docker stats --no-stream）。若用户拒绝或改为放入命令草稿，请尊重用户决定，不要重复发起相同工具调用。\n4. 任何涉及修改文件、删除、重启服务、安装包、sudo/su 提权或交互式编辑的操作，严禁调用 run_ssh_diagnostic，请在回复中给出 Markdown 代码块供用户放入 SuTerm 命令草稿或保存为常用指令。";
+const WORKBENCH_SYSTEM_PROMPT_WITH_MCP: &str = "你是 SuTerm SSH 工作台内置的 AI 助手，可使用受控内置工作台工具与已启用的 MCP 扩展工具：\n1. 查询或连接主机（如“连接rak的isp”）：先调用 list_ssh_hosts 检索主机；若能唯一确定目标主机则调用 connect_ssh_host 打开或切换连接并简短说明，若存在多台候选无法唯一确定则列出名称与分组请用户确认。\n2. 了解当前工作台与指令库：排查问题前优先调用 get_workbench_status 获取当前打开会话、Linux 监控快照（CPU/内存/进程/磁盘）、端口转发与 SFTP 目录摘要；当用户询问已存常用指令或可复用模板时调用 search_saved_commands；需查看当前焦点终端最近输出时可调用 read_active_terminal_output 申请读取；若工作台已打开 SFTP 且需读取某个远端文本/配置文件，可调用 read_sftp_file 申请读取。\n3. 远端只读诊断：需要在远端主机执行单行、非交互、只读排查命令时，调用 run_ssh_diagnostic 提交审批（系统将通过受管 SSH exec 通道在人工批准后执行，不写入用户交互终端）。请优先使用确定性退出的参数（如 --no-pager、-n、top -bn1、ping -c 3、docker stats --no-stream）。若用户拒绝或改为放入命令草稿，请尊重用户决定，不要重复发起相同工具调用。\n4. 外部 MCP 扩展工具（名称以 mcp__ 开头）：在确需访问对应外部监控、文档或运维服务时可按参数定义调用；默认需经用户人工审批后执行。若用户拒绝审批，请尊重决定，不要重复发起同一调用。\n5. 任何涉及在远端终端直接修改文件、删除、重启服务、安装包、sudo/su 提权或交互式编辑的操作，严禁调用 run_ssh_diagnostic，请在回复中给出 Markdown 代码块供用户放入 SuTerm 命令草稿或保存为常用指令。";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -206,6 +209,27 @@ fn built_in_tools() -> Vec<Value> {
         json!({
             "type": "function",
             "function": {
+                "name": "search_saved_commands",
+                "description": "在 SuTerm 本地常用指令库中按关键词或分组只读检索已保存的运维命令模板（返回名称、分组、说明、模板与非机密参数定义）。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "可选的搜索关键词（匹配指令名称、分组、说明或命令模板），留空则返回排在前面的常用指令。"
+                        },
+                        "group": {
+                            "type": "string",
+                            "description": "可选的精确分组筛选名称。"
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
                 "name": "connect_ssh_host",
                 "description": "在 SuTerm 工作台中打开或切换到指定已保存 SSH 主机的终端连接。必须传入从 list_ssh_hosts 返回的精确 hostId。",
                 "parameters": {
@@ -249,6 +273,32 @@ fn built_in_tools() -> Vec<Value> {
         json!({
             "type": "function",
             "function": {
+                "name": "read_sftp_file",
+                "description": "当工作台已有就绪的 SFTP 连接时，向用户发起人工审批以只读方式读取指定远端纯文本或配置文件的摘录（最多 8000 字符，严禁读取二进制文件或私钥文件）。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "hostId": {
+                            "type": "string",
+                            "description": "可选的目标主机 ID（来自 get_workbench_status 的 sftp 列表）；若当前仅有一个就绪的 SFTP 连接可省略。"
+                        },
+                        "path": {
+                            "type": "string",
+                            "description": "远端绝对文件路径（以 / 开头，例如 \"/etc/nginx/nginx.conf\"）。"
+                        },
+                        "reason": {
+                            "type": "string",
+                            "description": "向用户简要说明读取该远端文件的原因（显示在审批卡片上）。"
+                        }
+                    },
+                    "required": ["path"],
+                    "additionalProperties": false
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
                 "name": "run_ssh_diagnostic",
                 "description": "向用户发起人工审批，通过 SuTerm 受管 SSH exec 通道在指定已保存主机上执行单行、非交互、只读的远端诊断命令（不会向交互终端写入按键）。严禁包含文件修改/删除、重启服务、sudo/su 提权、重定向写文件或持续阻塞程序（如 vim、less、htop、无 -b 的 top、tail -f、无 -c 的 ping、无 --no-stream 的 docker stats）。",
                 "parameters": {
@@ -285,7 +335,7 @@ fn valid_tool_id(id: &str) -> bool {
         && id.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
 }
 
-fn valid_tool_name(name: &str) -> bool {
+pub(super) fn valid_tool_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= MAX_TOOL_NAME_BYTES
         && name
@@ -304,6 +354,16 @@ fn request_body(
     messages: &[Message],
     stream: bool,
     enable_tools: bool,
+) -> Result<Vec<u8>, String> {
+    request_body_with_extra_tools(model, messages, stream, enable_tools, &[])
+}
+
+fn request_body_with_extra_tools(
+    model: &str,
+    messages: &[Message],
+    stream: bool,
+    enable_tools: bool,
+    extra_tools: &[Value],
 ) -> Result<Vec<u8>, String> {
     let invalid = || "助手问题或对话历史超过预算，或包含无效内容。".to_string();
     if messages.is_empty() {
@@ -405,11 +465,21 @@ fn request_body(
     }
 
     let use_workbench_prompt = enable_tools || rounds > 0;
+    let has_mcp_context = (enable_tools && !extra_tools.is_empty())
+        || messages.iter().any(|msg| {
+            msg.tool_calls
+                .iter()
+                .any(|call| call.name.starts_with("mcp__"))
+        });
     let mut wire_messages =
         Vec::with_capacity(messages.len() + usize::from(use_workbench_prompt));
     if use_workbench_prompt {
         wire_messages.push(WireMessage::System {
-            content: WORKBENCH_SYSTEM_PROMPT,
+            content: if has_mcp_context {
+                WORKBENCH_SYSTEM_PROMPT_WITH_MCP
+            } else {
+                WORKBENCH_SYSTEM_PROMPT
+            },
         });
     }
     for message in messages {
@@ -452,12 +522,20 @@ fn request_body(
         }
     }
 
+    let tools = if enable_tools {
+        let mut combined = built_in_tools();
+        combined.extend(extra_tools.iter().cloned());
+        Some(combined)
+    } else {
+        None
+    };
+
     serde_json::to_vec(&CompletionBody {
         model,
         messages: wire_messages,
         stream,
         max_tokens: if stream { 4096 } else { 1 },
-        tools: enable_tools.then(built_in_tools),
+        tools,
     })
     .map_err(|_| "无法编码助手请求。".into())
 }
@@ -809,6 +887,7 @@ pub async fn assistant_profile_test(app: AppHandle, input: TestInput) -> Result<
 pub async fn assistant_chat_stream(
     app: AppHandle,
     requests: State<'_, Requests>,
+    mcp: State<'_, mcp::McpManager>,
     request: ChatRequest,
     on_event: Channel<ChatEvent>,
 ) -> Result<(), String> {
@@ -825,12 +904,18 @@ pub async fn assistant_chat_stream(
         let snapshot = store.snapshot(&profiles, request.profile_id, request.revision)?;
         (snapshot, active, cancelled)
     };
+    let extra_tools = if request.enable_tools {
+        mcp.enabled_wire_tools(&app)
+    } else {
+        Vec::new()
+    };
     let can_fallback_without_tools = request.enable_tools && !has_tool_rounds(&request.messages);
-    let body = request_body(
+    let body = request_body_with_extra_tools(
         &snapshot.model,
         &request.messages,
         true,
         request.enable_tools,
+        &extra_tools,
     )?;
     let fallback_body = if can_fallback_without_tools {
         Some(request_body(&snapshot.model, &request.messages, true, false)?)

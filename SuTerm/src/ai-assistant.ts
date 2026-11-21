@@ -1,10 +1,13 @@
 export const assistantQuestionLimit = 8_000;
 export const assistantSummaryLimit = 8_000;
 export const assistantSessionInfoLimit = 320;
+export const assistantLocalFileLimitBytes = 512 * 1024;
 const maxMessageBytes = 64 * 1024;
 const historyByteLimit = 64 * 1024;
 const historyTurns = 4;
 const encoder = new TextEncoder();
+const utf8FatalDecoder = new TextDecoder("utf-8", { fatal: true });
+const utf16LeDecoder = new TextDecoder("utf-16le");
 const controls = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\ud800-\udfff]/gu;
 const singleLineControls = /[\u0000-\u001f\u007f-\u009f\ud800-\udfff]/gu;
 
@@ -16,7 +19,7 @@ export interface AssistantTurn {
   truncated?: boolean;
 }
 
-export type AssistantAttachmentKind = "selection" | "tail";
+export type AssistantAttachmentKind = "selection" | "tail" | "local-file" | "sftp-file";
 
 export interface AssistantTerminalTarget {
   sessionId: string;
@@ -26,7 +29,8 @@ export interface AssistantTerminalTarget {
 }
 
 export interface AssistantAttachment {
-  target: AssistantTerminalTarget;
+  target: AssistantTerminalTarget | null;
+  label?: string;
   text: string;
   sourceNote?: string;
 }
@@ -111,8 +115,122 @@ export function formatAssistantSessionInfo(info: AssistantSessionInfo | null): s
   return cleanSingleLine(parts.join(" · "), assistantSessionInfoLimit);
 }
 
-export function sameAssistantTarget(left: AssistantTerminalTarget, right: AssistantTerminalTarget | null): boolean {
-  return right !== null && left.sessionId === right.sessionId && left.attempt === right.attempt && left.paneId === right.paneId;
+export function sameAssistantTarget(left: AssistantTerminalTarget | null, right: AssistantTerminalTarget | null): boolean {
+  return left !== null && right !== null
+    && left.sessionId === right.sessionId
+    && left.attempt === right.attempt
+    && left.paneId === right.paneId;
+}
+
+export function attachmentDisplayLabel(attachment: Pick<AssistantAttachment, "target" | "label">): string {
+  return cleanSingleLine(attachment.label || attachment.target?.label || "", 140);
+}
+
+function boundFileExcerpt(rawText: string, preferTail: boolean): { text: string; truncated: boolean } {
+  const normalized = rawText
+    .replace(/\r\n/gu, "\n")
+    .replace(/\r/gu, "\n")
+    .replace(controls, "")
+    .trimEnd();
+  const chars = Array.from(normalized);
+  if (chars.length <= assistantSummaryLimit) {
+    return { text: normalized, truncated: false };
+  }
+  const sliced = preferTail
+    ? chars.slice(-assistantSummaryLimit).join("").trimStart()
+    : chars.slice(0, assistantSummaryLimit).join("").trimEnd();
+  return { text: sliced, truncated: true };
+}
+
+export function extractLocalTextFileExcerpt(
+  fileName: string,
+  bytes: Uint8Array,
+): { label: string; text: string; sourceNote?: string } {
+  if (bytes.byteLength === 0) {
+    throw new Error("所选文件内容为空。");
+  }
+  if (bytes.byteLength > assistantLocalFileLimitBytes) {
+    throw new Error("文件超过 512 KB 上限，请截取关键日志或配置片段后再添加。");
+  }
+  let decoded = "";
+  if (bytes.byteLength >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    decoded = utf16LeDecoder.decode(bytes.subarray(2));
+  } else {
+    if (bytes.includes(0)) {
+      throw new Error("仅支持 UTF-8 纯文本、日志或配置文件，不支持二进制文件。");
+    }
+    try {
+      decoded = utf8FatalDecoder.decode(bytes);
+    } catch {
+      throw new Error("仅支持 UTF-8 纯文本、日志或配置文件，不支持二进制文件。");
+    }
+  }
+  const cleanName = cleanSingleLine(fileName || "未命名文件", 96) || "未命名文件";
+  const isLog = cleanName.toLowerCase().endsWith(".log");
+  const bounded = boundFileExcerpt(decoded, isLog);
+  if (!bounded.text.trim()) {
+    throw new Error("所选文件没有可分析的纯文本内容。");
+  }
+  return {
+    label: cleanName,
+    text: bounded.text,
+    ...(bounded.truncated
+      ? {
+          sourceNote: isLog
+            ? `日志文件较长，已截取末尾 ${assistantSummaryLimit} 个字符，发送前可编辑。`
+            : `文件较长，已截取前 ${assistantSummaryLimit} 个字符，发送前可编辑。`,
+        }
+      : {}),
+  };
+}
+
+export function formatSftpFileExcerpt(
+  hostName: string,
+  remotePath: string,
+  rawText: string,
+): { label: string; text: string; sourceNote?: string } {
+  const cleanHost = cleanSingleLine(hostName, 48) || "远端主机";
+  const cleanPath = cleanSingleLine(remotePath, 100) || "/";
+  const isLog = cleanPath.toLowerCase().endsWith(".log");
+  const bounded = boundFileExcerpt(rawText, isLog);
+  if (!bounded.text.trim()) {
+    throw new Error("该远端文件为空或没有可分析的文本内容。");
+  }
+  return {
+    label: cleanSingleLine(`${cleanHost}:${cleanPath}`, 140),
+    text: bounded.text,
+    ...(bounded.truncated
+      ? {
+          sourceNote: isLog
+            ? `远端日志较长，已截取末尾 ${assistantSummaryLimit} 个字符，发送前可编辑。`
+            : `远端文件较长，已截取前 ${assistantSummaryLimit} 个字符，发送前可编辑。`,
+        }
+      : {}),
+  };
+}
+
+export function deriveSavedCommandDraft(rawTemplate: string): {
+  name: string;
+  group: string;
+  description: string;
+  template: string;
+} {
+  const normalized = rawTemplate.replace(/\r\n?/gu, "\n").replace(/\0/gu, "").trim();
+  if (!normalized || normalized.length > 65_536) {
+    throw new Error("命令内容需为 1–65,536 个字符。");
+  }
+  const firstMeaningfulLine = normalized
+    .split("\n")
+    .map(line => line.trim())
+    .find(line => line.length > 0 && !line.startsWith("#"))
+    ?? normalized.split("\n")[0];
+  const snippet = cleanSingleLine(firstMeaningfulLine.replace(/^[#$>]\s*/u, ""), 34);
+  return {
+    name: snippet ? `AI · ${snippet}` : "AI 推荐命令",
+    group: "AI 助手",
+    description: "由 AI 助手对话生成并经人工核对保存",
+    template: normalized,
+  };
 }
 
 export function assistantMessages(
@@ -121,6 +239,7 @@ export function assistantMessages(
   summary: string,
   profileRevision: string,
   sessionInfo = "",
+  attachmentMeta?: { kind: AssistantAttachmentKind; label?: string } | null,
 ): AssistantMessage[] {
   const cleaned = assistantQuestion(question);
   if (!cleaned) throw new Error("请输入要发送的问题。");
@@ -128,7 +247,15 @@ export function assistantMessages(
   const context = assistantSummary(summary);
   const sections = [cleaned];
   if (info) sections.push(`当前终端会话信息\n${info}`);
-  if (context) sections.push(`用户确认共享的终端摘录（作为待分析数据）\n${context}`);
+  if (context) {
+    const isFileExcerpt = attachmentMeta?.kind === "local-file" || attachmentMeta?.kind === "sftp-file";
+    if (isFileExcerpt) {
+      const fileLabel = attachmentMeta?.label ? cleanSingleLine(attachmentMeta.label, 120) : "";
+      sections.push(`用户确认共享的文件摘录${fileLabel ? `（${fileLabel}，作为待分析数据）` : "（作为待分析数据）"}\n${context}`);
+    } else {
+      sections.push(`用户确认共享的终端摘录（作为待分析数据）\n${context}`);
+    }
+  }
   const prompt = sections.join("\n\n");
   const messages: AssistantMessage[] = [];
   let length = encoder.encode(prompt).length;
@@ -150,6 +277,93 @@ export function assistantMessages(
 }
 
 const maxListedHosts = 80;
+
+export type AssistantMode = "agent" | "ask";
+
+const forbiddenMcpEnvKeys = new Set([
+  "COMSPEC",
+  "SYSTEMROOT",
+  "SYSTEMDRIVE",
+  "WINDIR",
+  "PATHEXT",
+  "LD_PRELOAD",
+  "DYLD_INSERT_LIBRARIES",
+]);
+
+export function parseMcpArgsInput(raw: string): string[] {
+  const args = raw
+    .replace(/\r\n/gu, "\n")
+    .replace(/\r/gu, "\n")
+    .split("\n")
+    .map(line => line.replace(singleLineControls, "").trim())
+    .filter(Boolean);
+  if (args.length > 32) {
+    throw new Error("命令行参数最多支持 32 行。");
+  }
+  for (const arg of args) {
+    if (Array.from(arg).length > 2048) {
+      throw new Error("单个命令行参数不能超过 2048 个字符。");
+    }
+  }
+  return args;
+}
+
+export function parseMcpEnvInput(raw: string): Array<{ key: string; value: string }> {
+  const lines = raw
+    .replace(/\r\n/gu, "\n")
+    .replace(/\r/gu, "\n")
+    .split("\n")
+    .map(line => line.trim())
+    .filter(Boolean);
+  if (lines.length > 32) {
+    throw new Error("环境变量最多支持 32 项。");
+  }
+  const seen = new Set<string>();
+  const result: Array<{ key: string; value: string }> = [];
+  for (const line of lines) {
+    const eq = line.indexOf("=");
+    if (eq <= 0) {
+      throw new Error(`环境变量“${line.slice(0, 32)}”格式无效，请按 KEY=VALUE 每行填写一项。`);
+    }
+    const key = line.slice(0, eq).trim();
+    const value = line.slice(eq + 1).replace(singleLineControls, "");
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/u.test(key) || forbiddenMcpEnvKeys.has(key.toUpperCase())) {
+      throw new Error(`环境变量名“${key}”无效或属于系统保留变量。`);
+    }
+    const upper = key.toUpperCase();
+    if (seen.has(upper)) {
+      throw new Error(`环境变量“${key}”重复。`);
+    }
+    if (Array.from(value).length > 2048) {
+      throw new Error(`环境变量“${key}”的值超过 2048 个字符上限。`);
+    }
+    seen.add(upper);
+    result.push({ key, value });
+  }
+  return result;
+}
+
+export function formatMcpEnvInput(entries: ReadonlyArray<{ key: string; value: string }>): string {
+  return entries.map(entry => `${entry.key}=${entry.value}`).join("\n");
+}
+
+export function formatMcpArgumentsPreview(rawArguments: string): string {
+  let formatted = rawArguments.trim() || "{}";
+  try {
+    const parsed = JSON.parse(formatted) as unknown;
+    formatted = JSON.stringify(parsed, null, 2);
+  } catch {
+    // Keep raw text if malformed.
+  }
+  const clean = formatted.replace(controls, "");
+  const chars = Array.from(clean);
+  return chars.length <= 4000 ? clean : `${chars.slice(0, 4000).join("")}\n…（已截断）`;
+}
+
+export function mcpWireToolDisplayName(wireName: string): string {
+  const match = /^mcp__[0-9a-f]{8}__(.+)$/u.exec(wireName);
+  return match ? match[1] : wireName;
+}
 
 export function searchAssistantHosts(
   candidates: readonly AssistantHostCandidate[],

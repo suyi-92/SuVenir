@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  assistantMessages, assistantQuestionLimit, assistantSessionInfoLimit, assistantSummary,
-  assistantSummaryLimit, formatAssistantSessionInfo, sameAssistantTarget, searchAssistantHosts,
+  assistantLocalFileLimitBytes, assistantMessages, assistantQuestionLimit, assistantSessionInfoLimit,
+  assistantSummary, assistantSummaryLimit, deriveSavedCommandDraft, extractLocalTextFileExcerpt,
+  formatAssistantSessionInfo, formatMcpArgumentsPreview, formatMcpEnvInput, formatSftpFileExcerpt,
+  mcpWireToolDisplayName, parseMcpArgsInput, parseMcpEnvInput, sameAssistantTarget, searchAssistantHosts,
   type AssistantTurn,
 } from "../src/ai-assistant.ts";
 import {
   clampDiagnosticTimeoutSec, encodeAssistantToolJson, inspectDiagnosticCommand,
-  maxToolResultBytes, runManagedSshDiagnostic, stripAnsiAndControls, summarizeWorkbenchStatus,
+  maxToolResultBytes, runManagedSshDiagnostic, stripAnsiAndControls,
+  summarizeSavedCommands, summarizeWorkbenchStatus, validateRemoteTextPath,
 } from "../src/assistant-tools.ts";
 
 test("terminal preview uses a bounded suffix without dropped surrogate pairs or escape bytes", () => {
@@ -333,4 +336,97 @@ test("runManagedSshDiagnostic streams output under ai-diagnostic owner and cance
   assert.equal(aborted.ok, false);
   assert.equal(aborted.reason, "cancelled");
   assert.match(cancelledJobId, /^ai-diag-/u);
+});
+
+test("extractLocalTextFileExcerpt, formatSftpFileExcerpt, and file attachment prompts enforce size, UTF-8, and log tail rules", () => {
+  const encoder = new TextEncoder();
+
+  // Config files keep the head when exceeding limit
+  const longConf = Array.from({ length: 1_200 }, (_, idx) => `worker_line_${idx} = on;`).join("\n");
+  const confExcerpt = extractLocalTextFileExcerpt("nginx.conf", encoder.encode(longConf));
+  assert.equal(confExcerpt.label, "nginx.conf");
+  assert.ok(confExcerpt.text.startsWith("worker_line_0 = on;"));
+  assert.ok(Array.from(confExcerpt.text).length <= assistantSummaryLimit);
+  assert.match(confExcerpt.sourceNote ?? "", /前 8000 个字符/u);
+
+  // .log files keep the tail when exceeding limit
+  const longLog = Array.from({ length: 1_200 }, (_, idx) => `2026-11-21 line_${idx}`).join("\n");
+  const logExcerpt = extractLocalTextFileExcerpt("error.log", encoder.encode(longLog));
+  assert.ok(logExcerpt.text.endsWith("2026-11-21 line_1199"));
+  assert.match(logExcerpt.sourceNote ?? "", /末尾 8000 个字符/u);
+
+  // Binary NUL bytes and oversized files are rejected
+  assert.throws(() => extractLocalTextFileExcerpt("app.bin", new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 0x00])), /不支持二进制文件/u);
+  assert.throws(() => extractLocalTextFileExcerpt("huge.log", new Uint8Array(assistantLocalFileLimitBytes + 1)), /512 KB/u);
+
+  // SFTP file excerpt & prompt labeling
+  const sftpExcerpt = formatSftpFileExcerpt("生产网关", "/etc/nginx/nginx.conf", "user www-data;\r\nworker_processes auto;\n");
+  assert.equal(sftpExcerpt.label, "生产网关:/etc/nginx/nginx.conf");
+  const msgs = assistantMessages([], "检查配置", sftpExcerpt.text, "rev-1", "", {
+    kind: "sftp-file",
+    label: sftpExcerpt.label,
+  });
+  assert.match(msgs[0].content, /用户确认共享的文件摘录（生产网关:\/etc\/nginx\/nginx\.conf，作为待分析数据）/u);
+});
+
+test("validateRemoteTextPath, summarizeSavedCommands, and deriveSavedCommandDraft protect sensitive paths and secrets", () => {
+  assert.deepEqual(validateRemoteTextPath("/etc/nginx/nginx.conf"), { ok: true, path: "/etc/nginx/nginx.conf" });
+  assert.equal(validateRemoteTextPath("relative/path.conf").ok, false);
+  assert.equal(validateRemoteTextPath("/etc/../etc/passwd").ok, false);
+  assert.equal(validateRemoteTextPath("/root/.ssh/id_ed25519").ok, false);
+  assert.equal(validateRemoteTextPath("/etc/shadow").ok, false);
+  assert.equal(validateRemoteTextPath("/etc/ssl/private/server.key").ok, false);
+
+  const cmdSummary = summarizeSavedCommands([
+    {
+      id: "cmd-1",
+      name: "重载 Nginx",
+      group: "Web 运维",
+      description: "先测试语法再平滑重载",
+      template: "nginx -t && systemctl reload nginx",
+      pinned: true,
+      hostIds: ["host-web"],
+      hostGroups: ["生产"],
+      parameters: [
+        { name: "token", label: "管理口令", kind: "secret", required: true },
+        { name: "env", label: "环境", kind: "text", required: false, defaultValue: "prod" },
+      ],
+    },
+  ], {
+    query: "nginx",
+    hostNamesById: new Map([["host-web", "华东网关"]]),
+  });
+  assert.equal(cmdSummary.matchedCount, 1);
+  assert.deepEqual(cmdSummary.commands[0].applicableHosts, ["华东网关"]);
+  assert.ok(!JSON.stringify(cmdSummary).includes("host-web"));
+
+  const seeded = deriveSavedCommandDraft("# comment\nss -tulpn && df -h\n");
+  assert.equal(seeded.group, "AI 助手");
+  assert.equal(seeded.name, "AI · ss -tulpn && df -h");
+  assert.equal(seeded.template, "# comment\nss -tulpn && df -h");
+});
+
+test("MCP argument/env parsers and wire tool helpers preserve paths with spaces and block reserved env keys", () => {
+  assert.deepEqual(
+    parseMcpArgsInput(" -y \r\n@modelcontextprotocol/server-filesystem\nC:\\Ops Logs\\Prod \n\n"),
+    ["-y", "@modelcontextprotocol/server-filesystem", "C:\\Ops Logs\\Prod"],
+  );
+
+  const parsedEnv = parseMcpEnvInput("LOG_LEVEL=ERROR\nAPI_BASE=https://ops.example.net/v1?x=1\n");
+  assert.deepEqual(parsedEnv, [
+    { key: "LOG_LEVEL", value: "ERROR" },
+    { key: "API_BASE", value: "https://ops.example.net/v1?x=1" },
+  ]);
+  assert.equal(formatMcpEnvInput(parsedEnv), "LOG_LEVEL=ERROR\nAPI_BASE=https://ops.example.net/v1?x=1");
+
+  assert.throws(() => parseMcpEnvInput("SystemRoot=C:\\Bad"), /系统保留变量/u);
+  assert.throws(() => parseMcpEnvInput("DUP=1\ndup=2"), /重复/u);
+  assert.throws(() => parseMcpEnvInput("NO_EQUALS_LINE"), /KEY=VALUE/u);
+
+  assert.equal(
+    formatMcpArgumentsPreview('{"expr":"up == 0","step":"1m"}'),
+    '{\n  "expr": "up == 0",\n  "step": "1m"\n}',
+  );
+  assert.equal(mcpWireToolDisplayName("mcp__550e8400__prom_query"), "prom_query");
+  assert.equal(mcpWireToolDisplayName("list_ssh_hosts"), "list_ssh_hosts");
 });

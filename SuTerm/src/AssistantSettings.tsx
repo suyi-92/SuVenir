@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
-import { Badge, Button, Checkbox, Combobox, Notice, SelectField, TextField } from "@mono-ui/core";
+import { Badge, Button, Checkbox, Combobox, Notice, SelectField, TextArea, TextField } from "@mono-ui/core";
 import { NativeSecretField } from "./NativeSecretField";
+import { formatMcpEnvInput, parseMcpArgsInput, parseMcpEnvInput } from "./ai-assistant";
+import {
+  deleteAssistantMcpServer, probeAssistantMcpServer, refreshAssistantMcpServers, saveAssistantMcpServer, useAssistantMcpServers,
+  type AssistantMcpServer, type AssistantMcpServerInput, type AssistantMcpToolInfo, type AssistantMcpTransport,
+} from "./assistant-mcp";
 import {
   assistantErrorText, deleteAssistantProfile, queryAssistantModels, refreshAssistantProfiles, saveAssistantProfile,
   setDefaultAssistantProfile, testAssistantProfile, useAssistantProfiles,
@@ -32,6 +37,21 @@ const proxyOptions = [
   { value: "local", label: "本地 7890 (SOCKS5)" },
   { value: "direct", label: "直连（不使用代理）" },
 ];
+const mcpTransportOptions = [
+  { value: "stdio", label: "本地进程 (stdio)" },
+  { value: "http", label: "远程流式 HTTP (HTTPS)" },
+];
+
+type McpFields = {
+  name: string;
+  enabled: boolean;
+  transport: AssistantMcpTransport;
+  command: string;
+  argsText: string;
+  envText: string;
+  endpoint: string;
+  proxyMode: AssistantProxyMode;
+};
 
 type ProfileFields = {
   name: string;
@@ -74,6 +94,7 @@ function useDraftPreview<T>(scope: string) {
 /** The settings window receives field and status props. The key stays out of the view tree. */
 export function useAssistantSettings(open: boolean) {
   const { collection, loading, error: readError } = useAssistantProfiles(open);
+  const mcp = useAssistantMcpServers(open);
   const history = useAssistantHistoryStatus(open);
   const [editing, setEditing] = useState<AssistantProfile | null | undefined>();
   const [draft, setDraft] = useState<ProfileFields | null>(null);
@@ -88,6 +109,21 @@ export function useAssistantSettings(open: boolean) {
   const [historyStatusText, setHistoryStatusText] = useState("");
   const [historyError, setHistoryError] = useState("");
   const [clearingHistory, setClearingHistory] = useState(false);
+  const [mcpEditing, setMcpEditing] = useState<AssistantMcpServer | null | undefined>();
+  const [mcpDraft, setMcpDraft] = useState<McpFields | null>(null);
+  const [mcpReplaceToken, setMcpReplaceToken] = useState(false);
+  const [mcpRemoveToken, setMcpRemoveToken] = useState(false);
+  const [mcpTokenField, setMcpTokenField] = useState(0);
+  const [mcpDeleting, setMcpDeleting] = useState<AssistantMcpServer | null>(null);
+  const [mcpBusy, setMcpBusy] = useState<"save" | "delete" | null>(null);
+  const [mcpProbing, setMcpProbing] = useState(false);
+  const [mcpProbeTools, setMcpProbeTools] = useState<{ tools: AssistantMcpToolInfo[]; persisted: boolean } | null>(null);
+  const [mcpStatus, setMcpStatus] = useState("");
+  const [mcpError, setMcpError] = useState("");
+  const mcpToken = useRef("");
+  const mcpTokenVersion = useRef(0);
+  const mcpGeneration = useRef(0);
+  const mcpPending = useRef(false);
   const historyPending = useRef(false);
   const historyGeneration = useRef(0);
   const pendingMutation = useRef(false);
@@ -148,13 +184,191 @@ export function useAssistantSettings(open: boolean) {
     clearStatus();
   }
 
+  function clearMcpToken() {
+    mcpToken.current = "";
+    setMcpReplaceToken(false);
+    setMcpTokenField(++mcpTokenVersion.current);
+  }
+
+  function resetMcpEditor(target: AssistantMcpServer | null | undefined) {
+    mcpGeneration.current++;
+    setMcpEditing(target);
+    setMcpDraft(null);
+    clearMcpToken();
+    setMcpRemoveToken(false);
+    setMcpDeleting(null);
+    setMcpProbeTools(null);
+    setMcpStatus("");
+    setMcpError("");
+  }
+
+  const mcpTarget = mcpEditing === undefined
+    ? undefined
+    : mcpEditing === null
+      ? null
+      : mcp.servers.find(item => item.id === mcpEditing.id) ?? mcpEditing;
+  const mcpSavedFields: McpFields = mcpTarget
+    ? {
+        name: mcpTarget.name,
+        enabled: mcpTarget.enabled,
+        transport: mcpTarget.transport,
+        command: mcpTarget.command,
+        argsText: mcpTarget.args.join("\n"),
+        envText: formatMcpEnvInput(mcpTarget.env),
+        endpoint: mcpTarget.endpoint,
+        proxyMode: mcpTarget.proxyMode ?? "system",
+      }
+    : {
+        name: "",
+        enabled: true,
+        transport: "stdio",
+        command: "",
+        argsText: "",
+        envText: "",
+        endpoint: "",
+        proxyMode: "system",
+      };
+  const mcpFields = mcpDraft ?? mcpSavedFields;
+  const mcpBlocked = mcpBusy !== null || mcpProbing || mcp.loading || Boolean(mcp.error);
+  const mcpTargetValid = mcpFields.transport === "stdio"
+    ? Boolean(mcpFields.command.trim())
+    : Boolean(mcpFields.endpoint.trim());
+  const mcpChanged = mcpTarget === null
+    ? Boolean(mcpFields.name.trim()) && mcpTargetValid
+    : Boolean(mcpTarget) && (
+        mcpFields.name.trim() !== mcpSavedFields.name
+        || mcpFields.enabled !== mcpSavedFields.enabled
+        || mcpFields.transport !== mcpSavedFields.transport
+        || mcpFields.command.trim() !== mcpSavedFields.command
+        || mcpFields.argsText.trim() !== mcpSavedFields.argsText.trim()
+        || mcpFields.envText.trim() !== mcpSavedFields.envText.trim()
+        || mcpFields.endpoint.trim() !== mcpSavedFields.endpoint
+        || mcpFields.proxyMode !== mcpSavedFields.proxyMode
+        || mcpReplaceToken
+        || mcpRemoveToken
+      );
+  const canSaveMcp = Boolean(mcpFields.name.trim()) && mcpTargetValid && mcpChanged;
+
+  function editMcp(values: Partial<McpFields>) {
+    if (!open || mcpPending.current || mcpBlocked) return;
+    setMcpProbeTools(null);
+    setMcpStatus("");
+    setMcpError("");
+    setMcpDraft(current => ({
+      ...(current ?? mcpSavedFields),
+      ...values,
+    }));
+  }
+
+  function buildMcpInput(): AssistantMcpServerInput {
+    const token = mcpToken.current.trim();
+    if (mcpFields.transport === "stdio") {
+      return {
+        id: mcpTarget?.id ?? null,
+        name: mcpFields.name.trim() || "未命名 MCP",
+        enabled: mcpFields.enabled,
+        transport: "stdio",
+        command: mcpFields.command.trim(),
+        args: parseMcpArgsInput(mcpFields.argsText),
+        env: parseMcpEnvInput(mcpFields.envText),
+        expectedRevision: mcpTarget?.revision ?? null,
+      };
+    }
+    return {
+      id: mcpTarget?.id ?? null,
+      name: mcpFields.name.trim() || "未命名 MCP",
+      enabled: mcpFields.enabled,
+      transport: "http",
+      endpoint: mcpFields.endpoint.trim(),
+      proxyMode: mcpFields.proxyMode,
+      expectedRevision: mcpTarget?.revision ?? null,
+      tokenAction: token ? "replace" : mcpRemoveToken ? "remove" : "keep",
+      ...(token ? { bearerToken: token } : {}),
+    };
+  }
+
+  async function saveMcpServer() {
+    if (!open || mcpPending.current || mcpBlocked || !canSaveMcp) return;
+    const gen = mcpGeneration.current;
+    mcpPending.current = true;
+    setMcpBusy("save");
+    setMcpStatus("");
+    setMcpError("");
+    try {
+      const payload = { ...buildMcpInput(), name: mcpFields.name.trim() };
+      const nextServers = await saveAssistantMcpServer(payload);
+      if (mcpGeneration.current === gen) {
+        const savedServer = mcpTarget
+          ? nextServers.find(item => item.id === mcpTarget.id)
+          : nextServers.find(item => item.name === payload.name);
+        resetMcpEditor(savedServer ?? undefined);
+        setMcpStatus("MCP 服务配置已保存。可点击“探测工具”刷新可用工具列表。");
+      }
+    } catch (reason) {
+      if (mcpGeneration.current === gen) setMcpError(assistantErrorText(reason));
+    } finally {
+      mcpPending.current = false;
+      setMcpBusy(null);
+    }
+  }
+
+  async function probeMcpServer() {
+    if (!open || mcpPending.current || mcpBlocked || !mcpTargetValid) return;
+    const gen = mcpGeneration.current;
+    mcpPending.current = true;
+    setMcpProbing(true);
+    setMcpProbeTools(null);
+    setMcpStatus("");
+    setMcpError("");
+    try {
+      const result = await probeAssistantMcpServer(buildMcpInput());
+      if (mcpGeneration.current === gen) {
+        setMcpProbeTools({ tools: result.tools, persisted: result.persisted });
+        setMcpStatus(
+          result.persisted
+            ? `连接成功，已发现并缓存 ${result.tools.length} 个 MCP 工具。`
+            : `连接成功，已发现 ${result.tools.length} 个 MCP 工具（保存配置后再次探测即可缓存启用）。`,
+        );
+      }
+    } catch (reason) {
+      if (mcpGeneration.current === gen) setMcpError(assistantErrorText(reason));
+    } finally {
+      mcpPending.current = false;
+      setMcpProbing(false);
+    }
+  }
+
+  async function confirmDeleteMcpServer() {
+    if (!open || mcpPending.current || !mcpDeleting) return;
+    const target = mcpDeleting;
+    const gen = mcpGeneration.current;
+    mcpPending.current = true;
+    setMcpBusy("delete");
+    setMcpStatus("");
+    setMcpError("");
+    try {
+      await deleteAssistantMcpServer(target.id, target.revision);
+      if (mcpGeneration.current === gen) {
+        resetMcpEditor(undefined);
+        setMcpStatus(`已删除 MCP 服务“${target.name}”。`);
+      }
+    } catch (reason) {
+      if (mcpGeneration.current === gen) setMcpError(assistantErrorText(reason));
+    } finally {
+      mcpPending.current = false;
+      setMcpBusy(null);
+    }
+  }
+
   useEffect(() => {
     if (open) {
       void refreshAssistantProfiles();
+      void refreshAssistantMcpServers();
       void refreshAssistantHistoryStatus();
     } else {
       historyGeneration.current++;
       resetEditor(undefined);
+      resetMcpEditor(undefined);
       setClearingHistory(false);
       setHistoryStatusText("");
       setHistoryError("");
@@ -399,6 +613,114 @@ export function useAssistantSettings(open: boolean) {
       <Button type="button" variant="secondary" size="sm" disabled={loading || busy !== null} onClick={reloadSettings}>重新读取</Button>
     </div>}
     {status && <p role="status" className="ssh-hint">{status}</p>}
+    <div className="assistant-mcp-settings" data-setting-item="assistant-mcp">
+      <h3>MCP 工具服务</h3>
+      <p className="ssh-hint">
+        注册受管的外部 MCP 工具服务（本地无窗口 stdio 子进程或 HTTPS Streamable HTTP）。排障助手模式下调用外部工具默认均需人工审批。
+      </p>
+      <div className="assistant-profile-actions">
+        <Button type="button" variant="secondary" size="sm" disabled={mcpBlocked}
+          onClick={() => resetMcpEditor(null)}>新增 MCP 服务</Button>
+      </div>
+      {mcp.servers.length > 0 ? <ul className="assistant-profile-list" role="list" aria-label="已保存的 MCP 服务">
+        {mcp.servers.map(server => <li key={server.id}>
+          <div className="assistant-profile-summary">
+            <div className="assistant-profile-name">
+              <strong>{server.name}</strong>
+              <Badge tone={server.enabled ? "positive" : "neutral"}>{server.enabled ? "已启用" : "已停用"}</Badge>
+              <Badge tone="neutral">{server.transport === "stdio" ? "stdio" : "HTTPS"}</Badge>
+            </div>
+            <span className="ssh-hint">
+              {server.tools.length > 0 ? `已缓存 ${server.tools.length} 个工具` : "尚未缓存工具（请点击编辑并探测工具）"}
+            </span>
+          </div>
+          <Button type="button" variant="secondary" size="sm" disabled={mcpBlocked}
+            aria-label={`编辑 MCP ${server.name}`}
+            aria-pressed={server.id === mcpTarget?.id}
+            onClick={() => resetMcpEditor(server)}>编辑</Button>
+        </li>)}
+      </ul> : !mcp.loading && !mcp.error && <p className="ssh-hint">还没有配置外部 MCP 服务。</p>}
+      {mcpTarget !== undefined && <form key={mcpGeneration.current} id="assistant-mcp-form"
+        className="host-form assistant-profile-editor" autoComplete="off"
+        onSubmit={event => { event.preventDefault(); void saveMcpServer(); }}>
+        <fieldset className="host-form-fields" disabled={mcpBlocked}>
+          <legend>{mcpTarget ? `编辑 MCP 服务“${mcpTarget.name}”` : "新建 MCP 服务"}</legend>
+          <TextField label="MCP 服务名称" name="assistant-mcp-name" required maxLength={64}
+            value={mcpFields.name} onChange={event => editMcp({ name: event.target.value })} />
+          <Checkbox label="启用此 MCP 服务" checked={mcpFields.enabled}
+            onCheckedChange={value => editMcp({ enabled: value === true })} />
+          <SelectField label="传输方式" value={mcpFields.transport} options={mcpTransportOptions}
+            onValueChange={value => editMcp({ transport: value as AssistantMcpTransport })} />
+          {mcpFields.transport === "stdio" ? <>
+            <TextField label="启动命令" name="assistant-mcp-command" required maxLength={512}
+              placeholder="例如 npx、uvx、node 或可执行文件完整路径"
+              value={mcpFields.command} onChange={event => editMcp({ command: event.target.value })} />
+            <TextArea label="命令参数（每行一项）" rows={3} spellCheck={false}
+              placeholder={"-y\n@modelcontextprotocol/server-filesystem\nD:\\Logs"}
+              value={mcpFields.argsText} onChange={event => editMcp({ argsText: event.target.value })} />
+            <TextArea label="环境变量（可选，每行 KEY=VALUE）" rows={2} spellCheck={false}
+              placeholder="LOG_LEVEL=ERROR"
+              value={mcpFields.envText} onChange={event => editMcp({ envText: event.target.value })} />
+            <p className="ssh-hint">本地进程通过无窗口 Job Object 隔离启动，关闭应用或停用时自动回收，请勿在明文环境变量中保存高敏私钥。</p>
+          </> : <>
+            <TextField label="MCP 服务地址" name="assistant-mcp-endpoint" type="url" required maxLength={2048}
+              placeholder="https://mcp.example.net/mcp"
+              value={mcpFields.endpoint} onChange={event => editMcp({ endpoint: event.target.value })} />
+            <SelectField label="MCP 网络代理" value={mcpFields.proxyMode} options={proxyOptions}
+              onValueChange={value => editMcp({ proxyMode: value as AssistantProxyMode })} />
+            <NativeSecretField key={mcpTokenField} label="MCP 访问令牌（可选）"
+              name={`assistant-mcp-token-${mcpTokenField}`} disabled={mcpBlocked}
+              onValueChange={value => {
+                if (!open || mcpPending.current || mcpBlocked || mcpTokenField !== mcpTokenVersion.current) return;
+                mcpToken.current = value;
+                setMcpProbeTools(null);
+                setMcpReplaceToken(Boolean(value.trim()));
+                if (value.trim()) setMcpRemoveToken(false);
+                setMcpStatus("");
+                setMcpError("");
+              }} />
+            {mcpTarget?.hasToken && <>
+              <p className="ssh-hint">已在 Windows 凭据管理器保存访问令牌。更换服务地址时请重新输入或移除令牌。</p>
+              <Checkbox label="移除已保存的访问令牌" checked={mcpRemoveToken}
+                onCheckedChange={value => {
+                  if (!open || mcpPending.current || mcpBlocked) return;
+                  setMcpProbeTools(null);
+                  if (value === true) clearMcpToken();
+                  setMcpRemoveToken(value === true);
+                  setMcpStatus("");
+                  setMcpError("");
+                }} />
+            </>}
+          </>}
+          <div className="setting-actions">
+            <Button type="submit" loading={mcpBusy === "save"} disabled={!canSaveMcp}>保存 MCP 服务</Button>
+            <Button type="button" variant="secondary" loading={mcpProbing} disabled={!mcpTargetValid}
+              onClick={() => void probeMcpServer()}>探测工具</Button>
+            <Button type="button" variant="ghost" onClick={() => resetMcpEditor(undefined)}>收起编辑</Button>
+          </div>
+          {(mcpProbeTools?.tools ?? mcpTarget?.tools ?? []).length > 0 && <ul className="assistant-mcp-tools-preview" aria-label="MCP 可用工具">
+            {(mcpProbeTools?.tools ?? mcpTarget?.tools ?? []).slice(0, 12).map(tool => <li key={tool.wireName}>
+              <code>{tool.name}</code>{tool.description ? ` — ${tool.description}` : ""}
+            </li>)}
+          </ul>}
+        </fieldset>
+      </form>}
+      {mcpTarget && !mcpDeleting && <div className="assistant-profile-actions">
+        <Button type="button" variant="secondary" size="sm" disabled={mcpBlocked}
+          onClick={() => setMcpDeleting(mcpTarget)}>删除 MCP 服务</Button>
+      </div>}
+      {mcpDeleting && <div className="assistant-delete-confirmation">
+        <Notice tone="warning">确认删除 MCP 服务“{mcpDeleting.name}”{mcpDeleting.hasToken ? "及其保存的访问令牌" : ""}？</Notice>
+        <div className="assistant-profile-actions">
+          <Button type="button" variant="secondary" size="sm" disabled={mcpBlocked}
+            onClick={() => setMcpDeleting(null)}>取消删除 MCP</Button>
+          <Button type="button" variant="danger" size="sm" loading={mcpBusy === "delete"}
+            onClick={() => void confirmDeleteMcpServer()}>确认删除 MCP</Button>
+        </div>
+      </div>}
+      {(mcp.error || mcpError) && <Notice tone="danger">{mcp.error || mcpError}</Notice>}
+      {mcpStatus && <p role="status" className="ssh-hint">{mcpStatus}</p>}
+    </div>
     <div className="assistant-history-settings" data-setting-item="assistant-history">
       <h3>会话历史</h3>
       <Checkbox label="保存 AI 会话历史" checked={history.status.enabled}

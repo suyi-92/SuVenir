@@ -16,6 +16,7 @@ const catalog = [
   ["终端增强", "终端增强", "Shell 集成 执行历史 命令历史 SFTP 目录跟随 鼠标 粘贴", "terminal-enhancement"],
   ["常用指令", "填入前预览", "命令 置顶 确认 多行 参数", "quick-command-preview"],
   ["AI 助手", "AI 服务设置", "配置 默认 预设 OpenRouter DeepSeek 模型 密钥 API Chat Completions 服务地址 流式 代理 7890 SOCKS5 直连", "assistant-profile"],
+  ["AI 助手", "MCP 工具服务", "MCP 工具 Server 扩展 stdio Streamable HTTP 权限 探测 令牌", "assistant-mcp"],
   ["AI 助手", "AI 会话历史", "历史 记录 持久化 SQLite 保留 清除 隐私", "assistant-history"],
   ["终端录制", "单条录制限额", "容量 MiB", "file-cap"],
   ["终端录制", "全局录制限额", "容量 MiB", "total-cap"],

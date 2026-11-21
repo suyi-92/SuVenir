@@ -20,10 +20,12 @@ type StreamMessage =
   | { type: "toolCalls"; calls: ToolCallPayload[] }
   | { type: "done"; truncated?: boolean };
 type ModelQuery = { id: string | null; endpoint: string; expectedRevision: string | null; keyAction: string; keyProvided: boolean };
+type ToolAuditRecord = { id: string; summary: string; tone: "neutral" | "success" | "warning"; command?: string };
 type HistoryTurnRecord = {
   sessionId: string; turnId: string; titleHint?: string; question: string; answer: string;
   outcome: "complete" | "stopped" | "failed"; truncated: boolean; profileId: string; profileRevision: string;
-  attachedTerminal: boolean; attachmentKind?: "selection" | "tail" | null; attachmentLabel?: string | null;
+  attachedTerminal: boolean; attachmentKind?: "selection" | "tail" | "local-file" | "sftp-file" | null;
+  attachmentLabel?: string | null; toolAudit?: ToolAuditRecord[];
 };
 type StoredHistoryState = {
   enabled: boolean;
@@ -33,7 +35,8 @@ type StoredHistoryState = {
     turns: Array<{
       id: string; question: string; answer: string; outcome: "complete" | "stopped" | "failed"; truncated: boolean;
       profileId: string; profileRevision: string; attachedTerminal: boolean;
-      attachmentKind: "selection" | "tail" | null; attachmentLabel: string | null; createdAt: number;
+      attachmentKind: "selection" | "tail" | "local-file" | "sftp-file" | null; attachmentLabel: string | null;
+      toolAudit?: ToolAuditRecord[]; createdAt: number;
     }>;
   }>;
 };
@@ -45,6 +48,8 @@ type AssistantFixture = {
   saves: Array<{ keyAction: string; keyProvided: boolean; expectedRevision: string | null }>;
   modelQueries: ModelQuery[];
   historyWrites: HistoryTurnRecord[];
+  mcpProbes: Array<{ name: string; transport: string; tokenProvided: boolean }>;
+  mcpCalls: Array<{ callId: string; serverId: string; toolName: string; arguments: Record<string, unknown> }>;
   finishModelQuery(models: string[]): void;
   finishProbe(): void;
   receive(index: number, message: StreamMessage): void;
@@ -64,6 +69,12 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
     let historyStore: StoredHistoryState = (JSON.parse(localStorage.getItem(historyStorageKey) ?? "null") as StoredHistoryState | null)
       ?? { enabled: true, retentionDays: 30, sessions: [] };
     localStorage.setItem(historyStorageKey, JSON.stringify(historyStore));
+    const mcpStorageKey = "e2e.assistant-mcp";
+    let mcpServers: Array<Record<string, any>> = JSON.parse(localStorage.getItem(mcpStorageKey) ?? "[]");
+    const persistMcp = (next: Array<Record<string, any>>) => {
+      mcpServers = next;
+      localStorage.setItem(mcpStorageKey, JSON.stringify(next));
+    };
     const persistHistory = (next: StoredHistoryState) => {
       historyStore = next;
       localStorage.setItem(historyStorageKey, JSON.stringify(next));
@@ -84,6 +95,7 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
     let resolveProbe: (() => void) | undefined;
     const fixture: AssistantFixture = {
       chats: [], tests: [], cancelled: [], nativeCancelled: [], saves: [], modelQueries: [], historyWrites: [],
+      mcpProbes: [], mcpCalls: [],
       finishModelQuery(models) { resolveModels?.(models); },
       finishProbe() { resolveProbe?.(); },
       receive(index, message) { channels[index]?.onmessage(message); },
@@ -218,6 +230,7 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
           truncated: Boolean(input.truncated), profileId: input.profileId, profileRevision: input.profileRevision,
           attachedTerminal: Boolean(input.attachedTerminal),
           attachmentKind: input.attachmentKind ?? null, attachmentLabel: input.attachmentLabel ?? null,
+          toolAudit: input.toolAudit ?? [],
           createdAt: now,
         };
         if (existing) {
@@ -251,14 +264,103 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
         persistHistory({ ...historyStore, sessions: [] });
         return;
       }
+      if (command === "assistant_mcp_servers_get") {
+        return { servers: structuredClone(mcpServers) };
+      }
+      if (command === "assistant_mcp_server_save") {
+        const input = args.server as Record<string, any>;
+        const existing = input.id ? mcpServers.find(item => item.id === input.id) : null;
+        if (input.id && (!existing || existing.revision !== input.expectedRevision)) {
+          throw "MCP 服务配置已变更，请重新读取后再试。";
+        }
+        const id = existing?.id ?? crypto.randomUUID();
+        const connectionChanged = !existing
+          || existing.transport !== input.transport
+          || (existing.command ?? "") !== (input.command ?? "")
+          || JSON.stringify(existing.args ?? []) !== JSON.stringify(input.args ?? [])
+          || JSON.stringify(existing.env ?? []) !== JSON.stringify(input.env ?? [])
+          || (existing.endpoint ?? "") !== (input.endpoint ?? "")
+          || (existing.proxyMode ?? "system") !== (input.proxyMode ?? "system")
+          || (input.tokenAction && input.tokenAction !== "keep");
+        const updated = {
+          id,
+          name: String(input.name).trim(),
+          enabled: Boolean(input.enabled),
+          transport: input.transport,
+          command: input.transport === "stdio" ? String(input.command ?? "").trim() : "",
+          args: input.transport === "stdio" ? [...(input.args ?? [])] : [],
+          env: input.transport === "stdio" ? [...(input.env ?? [])] : [],
+          endpoint: input.transport === "http" ? String(input.endpoint ?? "").trim() : "",
+          proxyMode: input.transport === "http" ? (input.proxyMode ?? "system") : "system",
+          hasToken: input.transport === "http"
+            && (input.tokenAction === "replace" || (input.tokenAction !== "remove" && Boolean(existing?.hasToken))),
+          revision: crypto.randomUUID(),
+          connectionRevision: connectionChanged ? crypto.randomUUID() : existing!.connectionRevision,
+          tools: connectionChanged ? [] : [...(existing?.tools ?? [])],
+        };
+        persistMcp(existing ? mcpServers.map(item => item.id === id ? updated : item) : [...mcpServers, updated]);
+        return { servers: structuredClone(mcpServers) };
+      }
+      if (command === "assistant_mcp_server_delete") {
+        persistMcp(mcpServers.filter(item => item.id !== args.serverId));
+        return { servers: structuredClone(mcpServers) };
+      }
+      if (command === "assistant_mcp_server_probe") {
+        const input = args.input as Record<string, any>;
+        fixture.mcpProbes.push({
+          name: String(input.name ?? ""),
+          transport: String(input.transport ?? ""),
+          tokenProvided: Boolean(input.bearerToken),
+        });
+        const existing = input.id ? mcpServers.find(item => item.id === input.id) : null;
+        const targetId: string = existing?.id ?? crypto.randomUUID();
+        const tag = targetId.replace(/-/gu, "").slice(0, 8);
+        const tools = [
+          {
+            name: "prom.query",
+            wireName: `mcp__${tag}__prom_query_1a2b3c`,
+            description: "查询 Prometheus 即时指标向量",
+            inputSchema: { type: "object", properties: { expr: { type: "string" } }, required: ["expr"] },
+          },
+        ];
+        let persisted = false;
+        if (existing && existing.revision === input.expectedRevision) {
+          persisted = true;
+          persistMcp(mcpServers.map(item => item.id === existing.id ? { ...item, tools } : item));
+        }
+        return {
+          serverInfoName: "MockPromMcp",
+          protocolVersion: "2025-03-26",
+          tools,
+          persisted,
+          servers: persisted ? structuredClone(mcpServers) : null,
+        };
+      }
+      if (command === "assistant_mcp_call_tool") {
+        const req = args.request as { callId: string; serverId: string; toolName: string; arguments: Record<string, unknown> };
+        const srv = mcpServers.find(item => item.id === req.serverId);
+        if (!srv || !srv.enabled) throw "MCP 服务不可用或已停用。";
+        fixture.mcpCalls.push(structuredClone(req));
+        return {
+          serverId: srv.id,
+          serverName: srv.name,
+          toolName: req.toolName,
+          isError: false,
+          output: `expr=${String(req.arguments.expr ?? "")} => healthy(value=1) SECRET_MCP_RAW_OUTPUT`,
+          truncated: false,
+        };
+      }
+      if (command === "assistant_mcp_cancel_call") {
+        return;
+      }
       throw new Error("Unexpected assistant command");
     };
   }, { initial: { profiles: [...(profile ? [profile] : []), ...extras], defaultId: profile?.id ?? null }, hosts: [host, otherHost] });
 }
 
 const getFixture = (page: Page) => page.evaluate(() => {
-  const { chats, cancelled, nativeCancelled, tests, saves, modelQueries, historyWrites } = (window as any).__assistantFixture as AssistantFixture;
-  return { chats, cancelled, nativeCancelled, tests, saves, modelQueries, historyWrites };
+  const { chats, cancelled, nativeCancelled, tests, saves, modelQueries, historyWrites, mcpProbes, mcpCalls } = (window as any).__assistantFixture as AssistantFixture;
+  return { chats, cancelled, nativeCancelled, tests, saves, modelQueries, historyWrites, mcpProbes, mcpCalls };
 });
 const panel = (page: Page) => page.getByRole("complementary", { name: "AI 助手面板", exact: true });
 const toggle = (page: Page) => page.getByRole("button", { name: "AI 助手", exact: true }).first();
@@ -1049,4 +1151,225 @@ test("Phase 2 streams toolCallDelta, enforces static read-only policy, and execu
   // Expand collapsible output details and verify captured stdout is displayed
   await log(page).locator("summary", { hasText: "查看命令与输出" }).click();
   await expect(log(page)).toContainText("apache2");
+});
+
+test("Phase 3 attaches local config files, searches and saves workbench commands, and restores persisted tool audit trails from history", async ({ page }) => {
+  await installAssistantMock(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "打开 " + host.name + " 终端", exact: true }).first().click();
+  await activeBackendId(page);
+
+  await toggle(page).click();
+
+  // 1. Attach a local config file via hidden file input and edit/verify preview
+  const fileInput = panel(page).locator('input[type="file"]');
+  await fileInput.setInputFiles({
+    name: "nginx-vhost.conf",
+    mimeType: "text/plain",
+    buffer: Buffer.from("server {\n  listen 8080;\n  # LOCAL-SECRET-TOKEN\n}\n", "utf-8"),
+  });
+  await expect(panel(page)).toContainText("本地文件 · nginx-vhost.conf");
+  const preview = panel(page).getByLabel("发送前核对终端附件", { exact: true });
+  await expect(preview).toHaveValue(/listen 8080/u);
+
+  await question(page).fill("结合我的常用指令检查这份 nginx 配置，并跑一次端口检查");
+  await send(page).click();
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(1);
+  expect((await getFixture(page)).chats[0].messages[0].content).toContain("用户确认共享的文件摘录（nginx-vhost.conf，作为待分析数据）");
+
+  // 2. AI calls search_saved_commands + run_ssh_diagnostic
+  await emit(page, 0, { type: "toolCallDelta", index: 0, id: "call_cmds_1", name: "search_saved_commands" });
+  await expect(log(page)).toContainText("正在准备工具：检索常用指令库…");
+  await emit(page, 0, {
+    type: "toolCalls",
+    calls: [
+      { id: "call_cmds_1", name: "search_saved_commands", arguments: JSON.stringify({ query: "" }) },
+      { id: "call_diag_p3", name: "run_ssh_diagnostic", arguments: JSON.stringify({ hostId: "assistant-fixture", command: "ss -lntp" }) },
+    ],
+  });
+  await finish(page, 0);
+
+  const approvalCard = log(page).getByRole("region", { name: "工具执行审批", exact: true });
+  await expect(approvalCard).toContainText("ss -lntp");
+  await approvalCard.getByRole("button", { name: "批准执行", exact: true }).click();
+  await expect.poll(async () => (await sshCalls(page, "tool_start")).length).toBe(1);
+  const jobId = (await sshCalls(page, "tool_start"))[0].args.request.jobId as string;
+  await emitSsh(page, jobId, {
+    type: "output",
+    stream: "stdout",
+    data: Array.from(new TextEncoder().encode("LISTEN 0 511 0.0.0.0:8080\n")),
+  });
+  await emitSsh(page, jobId, { type: "finished", reason: "completed", exitCode: 0, message: "" });
+
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(2);
+  const cmdToolReply = JSON.parse(
+    (await getFixture(page)).chats[1].messages.find(m => m.toolCallId === "call_cmds_1")?.content ?? "{}",
+  );
+  expect(cmdToolReply.ok).toBe(true);
+  expect(Array.isArray(cmdToolReply.commands)).toBe(true);
+
+  const fence = String.fromCharCode(96).repeat(3);
+  await emit(page, 1, {
+    type: "delta",
+    text: `8080 端口正常监听。如需平滑重载可使用：\n${fence}bash\nnginx -t && systemctl reload nginx\n${fence}`,
+  });
+  await finish(page, 1);
+
+  // 3. Click "保存为指令" on the Markdown code block -> opens prefilled 新建命令 dialog -> saves to repository!
+  await log(page).locator(".ai-assistant-code").getByRole("button", { name: "保存为指令", exact: true }).click();
+  const cmdDialog = page.getByRole("dialog", { name: "新建命令", exact: true });
+  await expect(cmdDialog).toBeVisible();
+  await expect(cmdDialog.getByLabel("分组", { exact: true })).toHaveValue("AI 助手");
+  await expect(cmdDialog.getByLabel("多行命令模板", { exact: true })).toHaveValue("nginx -t && systemctl reload nginx");
+  await cmdDialog.getByRole("button", { name: "保存命令", exact: true }).click();
+  await expect(cmdDialog).toHaveCount(0);
+
+  const storedCommands = await page.evaluate(() => JSON.parse(localStorage.getItem("suterm.commands.v1") ?? "{}"));
+  expect(storedCommands.commands.some((c: any) => c.group === "AI 助手" && c.template === "nginx -t && systemctl reload nginx")).toBe(true);
+
+  // 4. Verify historyWrites persisted toolAudit metadata WITHOUT raw file attachment content or raw diagnostic stdout
+  await expect.poll(async () => (await getFixture(page)).historyWrites.length).toBe(1);
+  const historyWrite = (await getFixture(page)).historyWrites[0];
+  expect(historyWrite.attachmentKind).toBe("local-file");
+  expect(historyWrite.attachmentLabel).toBe("nginx-vhost.conf");
+  expect(JSON.stringify(historyWrite)).not.toContain("LOCAL-SECRET-TOKEN");
+  expect(JSON.stringify(historyWrite)).not.toContain("LISTEN 0 511");
+  expect(historyWrite.toolAudit).toEqual([
+    expect.objectContaining({ id: "call_cmds_1", tone: "neutral" }),
+    expect.objectContaining({
+      id: "call_diag_p3",
+      summary: "已执行远端诊断：助手测试主机（退出码 0）",
+      tone: "success",
+      command: "ss -lntp",
+    }),
+  ]);
+
+  // 5. Start a fresh chat, reopen session from History, and verify the tool & approval audit trail renders!
+  await panel(page).getByRole("button", { name: "新对话", exact: true }).click();
+  await expect(log(page)).not.toContainText("已执行远端诊断");
+  await panel(page).getByRole("button", { name: "历史会话", exact: true }).click();
+  await panel(page).locator(".ai-assistant-history-open").first().click();
+
+  await expect(log(page)).toContainText("本地文件 · nginx-vhost.conf");
+  await expect(log(page)).toContainText("已执行远端诊断：助手测试主机（退出码 0）");
+  await log(page).locator("summary", { hasText: "查看当时诊断命令" }).click();
+  await expect(log(page)).toContainText("$ ss -lntp");
+});
+
+test("MCP server discovery, sidebar mode switching (ask vs agent), and session-scoped MCP tool approval work end-to-end", async ({ page }) => {
+  await installAssistantMock(page);
+  await page.goto("/");
+
+  // 1. Register & probe an HTTPS Streamable HTTP MCP Server in Settings -> AI 助手
+  await openSettings(page);
+  const view = settings(page);
+  await view.getByRole("button", { name: "新增 MCP 服务", exact: true }).click();
+  await view.getByLabel("MCP 服务名称", { exact: true }).fill("Prometheus 监控");
+  await view.getByRole("combobox", { name: "传输方式", exact: true }).click();
+  await page.getByRole("option", { name: "远程流式 HTTP (HTTPS)", exact: true }).click();
+  await view.getByLabel("MCP 服务地址", { exact: true }).fill("https://mcp.prom.example.test/mcp");
+  await view.getByLabel("MCP 访问令牌（可选）", { exact: true }).fill("mcp-secret-bearer-token-value");
+  await view.getByRole("button", { name: "保存 MCP 服务", exact: true }).click();
+  await expect(view.getByText(/MCP 服务配置已保存/u)).toBeVisible();
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain("mcp-secret-bearer-token-value");
+
+  await view.getByRole("button", { name: "探测工具", exact: true }).click();
+  await expect(view.getByText("连接成功，已发现并缓存 1 个 MCP 工具。", { exact: true })).toBeVisible();
+  await expect(view.getByRole("list", { name: "MCP 可用工具", exact: true })).toContainText("prom.query");
+  await view.getByRole("button", { name: "关闭", exact: true }).last().click();
+
+  const wireName = await page.evaluate(() => {
+    const servers = JSON.parse(localStorage.getItem("e2e.assistant-mcp") ?? "[]");
+    return servers[0]?.tools?.[0]?.wireName as string;
+  });
+  expect(wireName).toMatch(/^mcp__[0-9a-f]{8}__prom_query/u);
+
+  // 2. Open AI sidebar -> verify default mode is 排障助手 with 1 MCP tool in Connection Details -> switch to 仅问答
+  await toggle(page).click();
+  const modeButton = panel(page).getByRole("button", { name: "切换助手模式", exact: true });
+  await expect(modeButton).toContainText("排障助手");
+  await panel(page).getByRole("button", { name: "AI 连接详情", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "AI 连接详情", exact: true })).toContainText("排障助手（内置 + 1 个 MCP 工具）");
+  await panel(page).getByRole("button", { name: "AI 连接详情", exact: true }).click();
+
+  await modeButton.click();
+  await page.getByRole("menuitem", { name: /仅问答/u }).click();
+  await expect(modeButton).toContainText("仅问答");
+
+  await question(page).fill("写一条查看磁盘占用前十目录的命令");
+  await send(page).click();
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(1);
+  expect((await getFixture(page)).chats[0].enableTools).toBeUndefined();
+  await emit(page, 0, { type: "delta", text: "可使用 `du -xh / | sort -rh | head -n 10`。" });
+  await finish(page, 0);
+  await expect(log(page)).toContainText("du -xh /");
+
+  // 3. Switch back to 排障助手 -> invoke MCP tool -> verify Approval Card -> click 本次会话允许 -> verify second call auto-runs!
+  await modeButton.click();
+  await page.getByRole("menuitem", { name: /排障助手/u }).click();
+  await expect(modeButton).toContainText("排障助手");
+
+  await question(page).fill("检查 Prometheus 节点状态并对比两个表达式");
+  await send(page).click();
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(2);
+  expect((await getFixture(page)).chats[1].enableTools).toBe(true);
+
+  await emit(page, 1, { type: "toolCallDelta", index: 0, id: "call_mcp_1", name: wireName });
+  await expect(log(page)).toContainText("正在准备 MCP 工具：");
+  await emit(page, 1, {
+    type: "toolCalls",
+    calls: [{ id: "call_mcp_1", name: wireName, arguments: JSON.stringify({ expr: "up == 0" }) }],
+  });
+  await finish(page, 1);
+
+  const mcpCard = log(page).getByRole("region", { name: "工具执行审批", exact: true });
+  await expect(mcpCard).toContainText("待审批 · MCP 扩展工具");
+  await expect(mcpCard).toContainText("Prometheus 监控 · prom.query");
+  await expect(mcpCard).toContainText('"expr": "up == 0"');
+  expect((await getFixture(page)).mcpCalls).toHaveLength(0);
+
+  await mcpCard.getByRole("button", { name: "本次会话允许", exact: true }).click();
+  await expect.poll(async () => (await getFixture(page)).mcpCalls.length).toBe(1);
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(3);
+
+  // Second call to the same MCP tool in the same conversation auto-executes without showing another approval prompt!
+  await emit(page, 2, {
+    type: "toolCalls",
+    calls: [{ id: "call_mcp_2", name: wireName, arguments: JSON.stringify({ expr: "node_load1" }) }],
+  });
+  await finish(page, 2);
+  await expect.poll(async () => (await getFixture(page)).mcpCalls.length).toBe(2);
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(4);
+  await emit(page, 3, { type: "delta", text: "两项 Prometheus 指标均正常。" });
+  await finish(page, 3);
+  await expect(log(page)).toContainText("已调用 MCP 工具：Prometheus 监控 · prom.query");
+
+  // Verify history audit records MCP summary without leaking raw MCP output or raw query arguments
+  await expect.poll(async () => (await getFixture(page)).historyWrites.length).toBe(2);
+  const mcpTurnAudit = (await getFixture(page)).historyWrites[1];
+  expect(JSON.stringify(mcpTurnAudit)).not.toContain("SECRET_MCP_RAW_OUTPUT");
+  expect(mcpTurnAudit.toolAudit).toEqual([
+    expect.objectContaining({ id: "call_mcp_1", summary: "已调用 MCP 工具：Prometheus 监控 · prom.query", tone: "success" }),
+    expect.objectContaining({ id: "call_mcp_2", summary: "已调用 MCP 工具：Prometheus 监控 · prom.query", tone: "success" }),
+  ]);
+
+  // 4. Starting a 新对话 resets session-scoped MCP trust so approval is required again!
+  await panel(page).getByRole("button", { name: "新对话", exact: true }).click();
+  await question(page).fill("在新会话再次查询 Prometheus");
+  await send(page).click();
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(5);
+  await emit(page, 4, {
+    type: "toolCalls",
+    calls: [{ id: "call_mcp_3", name: wireName, arguments: JSON.stringify({ expr: "up" }) }],
+  });
+  await finish(page, 4);
+
+  const freshCard = log(page).getByRole("region", { name: "工具执行审批", exact: true });
+  await expect(freshCard).toContainText("待审批 · MCP 扩展工具");
+  expect((await getFixture(page)).mcpCalls).toHaveLength(2);
+  await freshCard.getByRole("button", { name: "拒绝", exact: true }).click();
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(6);
+  await emit(page, 5, { type: "delta", text: "已按你的决定跳过外部查询。" });
+  await finish(page, 5);
+  await expect(log(page)).toContainText("已拒绝 MCP 工具：Prometheus 监控 · prom.query");
 });

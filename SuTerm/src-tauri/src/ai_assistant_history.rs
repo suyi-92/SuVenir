@@ -29,6 +29,10 @@ const MAX_LABEL_CHARS: usize = 160;
 const MAX_QUESTION_BYTES: usize = 32 * 1024;
 const MAX_ANSWER_BYTES: usize = 64 * 1024;
 const MAX_DELETED_TOMBSTONES: usize = 512;
+const MAX_TOOL_AUDITS_PER_TURN: usize = 24;
+const MAX_AUDIT_ID_CHARS: usize = 128;
+const MAX_AUDIT_SUMMARY_CHARS: usize = 240;
+const MAX_AUDIT_COMMAND_CHARS: usize = 512;
 
 #[derive(Default, Clone)]
 pub struct AssistantHistory(Arc<Mutex<HistoryState>>);
@@ -89,6 +93,16 @@ pub struct SessionSummary {
     pub updated_at: i64,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ToolAuditEntry {
+    pub id: String,
+    pub summary: String,
+    pub tone: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredTurn {
@@ -102,6 +116,7 @@ pub struct StoredTurn {
     pub attached_terminal: bool,
     pub attachment_kind: Option<String>,
     pub attachment_label: Option<String>,
+    pub tool_audit: Vec<ToolAuditEntry>,
     pub created_at: i64,
 }
 
@@ -132,6 +147,8 @@ pub struct RecordTurnInput {
     pub attachment_kind: Option<String>,
     #[serde(default)]
     pub attachment_label: Option<String>,
+    #[serde(default)]
+    pub tool_audit: Vec<ToolAuditEntry>,
 }
 
 fn failure(error: impl std::fmt::Display) -> String {
@@ -204,7 +221,61 @@ fn valid_outcome(value: &str) -> bool {
 }
 
 fn valid_attachment_kind(value: &str) -> bool {
-    matches!(value, "selection" | "tail")
+    matches!(value, "selection" | "tail" | "local-file" | "sftp-file")
+}
+
+fn valid_audit_tone(value: &str) -> bool {
+    matches!(value, "neutral" | "success" | "warning")
+}
+
+fn sanitize_tool_audit(entries: Vec<ToolAuditEntry>) -> Result<Option<String>, String> {
+    if entries.is_empty() {
+        return Ok(None);
+    }
+    let mut cleaned = Vec::with_capacity(entries.len().min(MAX_TOOL_AUDITS_PER_TURN));
+    for entry in entries.into_iter().take(MAX_TOOL_AUDITS_PER_TURN) {
+        if !valid_audit_tone(&entry.tone) {
+            return Err("会话工具审计状态无效。".into());
+        }
+        let id = sanitize_single_line(&entry.id, MAX_AUDIT_ID_CHARS);
+        let summary = sanitize_single_line(&entry.summary, MAX_AUDIT_SUMMARY_CHARS);
+        if id.is_empty() || summary.is_empty() {
+            continue;
+        }
+        let command = entry
+            .command
+            .as_deref()
+            .map(|raw| sanitize_single_line(raw, MAX_AUDIT_COMMAND_CHARS))
+            .filter(|value| !value.is_empty());
+        cleaned.push(ToolAuditEntry {
+            id,
+            summary,
+            tone: entry.tone,
+            command,
+        });
+    }
+    if cleaned.is_empty() {
+        return Ok(None);
+    }
+    serde_json::to_string(&cleaned)
+        .map(Some)
+        .map_err(|_| "无法编码工具审计摘要。".into())
+}
+
+fn decode_tool_audit(raw: Option<String>) -> Vec<ToolAuditEntry> {
+    let Some(raw) = raw else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<ToolAuditEntry>>(&raw)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|entry| {
+            valid_audit_tone(&entry.tone)
+                && !entry.id.trim().is_empty()
+                && !entry.summary.trim().is_empty()
+        })
+        .take(MAX_TOOL_AUDITS_PER_TURN)
+        .collect()
 }
 
 fn disk_bytes(path: &Path) -> u64 {
@@ -344,14 +415,14 @@ impl Store {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(failure)?;
         }
-        let connection = Connection::open(&path).map_err(failure)?;
+        let mut connection = Connection::open(&path).map_err(failure)?;
         connection
             .busy_timeout(Duration::from_secs(2))
             .map_err(failure)?;
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(failure)?;
-        if version != 0 && version != 1 {
+        if !matches!(version, 0..=2) {
             return Err("AI 会话历史版本较新，已保留原库并停止写入。".into());
         }
         let existing_tables: i64 = connection
@@ -414,13 +485,29 @@ impl Store {
                      attached_terminal INTEGER NOT NULL,
                      attachment_kind TEXT,
                      attachment_label TEXT,
+                     tool_audit_json TEXT,
                      created_at INTEGER NOT NULL
                  );
                  CREATE INDEX IF NOT EXISTS turns_session_seq ON turns(session_id, seq ASC);
-                 PRAGMA user_version=1;
                  COMMIT;",
             )
             .map_err(failure)?;
+        if version < 2 {
+            let has_audit_col: i64 = connection
+                .query_row(
+                    "SELECT count(*) FROM pragma_table_info('turns') WHERE name = 'tool_audit_json'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(failure)?;
+            let tx = connection.transaction().map_err(failure)?;
+            if has_audit_col == 0 {
+                tx.execute_batch("ALTER TABLE turns ADD COLUMN tool_audit_json TEXT;")
+                    .map_err(failure)?;
+            }
+            tx.execute_batch("PRAGMA user_version=2;").map_err(failure)?;
+            tx.commit().map_err(failure)?;
+        }
         Ok(Self { connection, path })
     }
 
@@ -561,7 +648,7 @@ impl Store {
             .connection
             .prepare(
                 "SELECT id, question, answer, outcome, truncated, profile_id, profile_revision,
-                        attached_terminal, attachment_kind, attachment_label, created_at
+                        attached_terminal, attachment_kind, attachment_label, tool_audit_json, created_at
                  FROM turns
                  WHERE session_id = ?1
                  ORDER BY seq ASC",
@@ -580,7 +667,8 @@ impl Store {
                     attached_terminal: row.get::<_, i64>(7)? != 0,
                     attachment_kind: row.get(8)?,
                     attachment_label: row.get(9)?,
-                    created_at: row.get(10)?,
+                    tool_audit: decode_tool_audit(row.get(10)?),
+                    created_at: row.get(11)?,
                 })
             })
             .map_err(failure)?;
@@ -622,6 +710,8 @@ impl Store {
             }
             (None, None)
         };
+
+        let tool_audit_json = sanitize_tool_audit(input.tool_audit)?;
 
         let session_id = input.session_id.to_string();
         let turn_id = input.turn_id.to_string();
@@ -671,8 +761,8 @@ impl Store {
         tx.execute(
             "INSERT OR REPLACE INTO turns (
                  id, session_id, seq, question, answer, outcome, truncated,
-                 profile_id, profile_revision, attached_terminal, attachment_kind, attachment_label, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                 profile_id, profile_revision, attached_terminal, attachment_kind, attachment_label, tool_audit_json, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 turn_id,
                 session_id,
@@ -686,6 +776,7 @@ impl Store {
                 i64::from(input.attached_terminal),
                 attachment_kind,
                 attachment_label,
+                tool_audit_json,
                 clock,
             ],
         )
@@ -948,6 +1039,7 @@ mod tests {
             attached_terminal: false,
             attachment_kind: None,
             attachment_label: None,
+            tool_audit: Vec::new(),
         }
     }
 
@@ -1117,5 +1209,85 @@ mod tests {
             .access(|store| store.list(50, clock + 3000))
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn migrates_v1_schema_and_persists_tool_audit_without_raw_outputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("legacy-v1.sqlite3");
+        let legacy_session = Uuid::new_v4();
+        let legacy_turn = Uuid::new_v4();
+        let profile = Uuid::new_v4();
+        let rev = Uuid::new_v4();
+        let clock = 1_750_000_000_000i64;
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL, retention_days INTEGER NOT NULL);
+                 INSERT INTO settings VALUES (1, 1, 30);
+                 CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL, profile_id TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+                 CREATE TABLE turns (
+                     id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                     seq INTEGER NOT NULL, question TEXT NOT NULL, answer TEXT NOT NULL, outcome TEXT NOT NULL,
+                     truncated INTEGER NOT NULL, profile_id TEXT NOT NULL, profile_revision TEXT NOT NULL,
+                     attached_terminal INTEGER NOT NULL, attachment_kind TEXT, attachment_label TEXT, created_at INTEGER NOT NULL
+                 );
+                 PRAGMA user_version=1;",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO sessions VALUES (?1, '旧版会话', ?2, ?3, ?3)",
+                params![legacy_session.to_string(), profile.to_string(), clock],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO turns VALUES (?1, ?2, 1, '旧问题', '旧回复', 'complete', 0, ?3, ?4, 0, NULL, NULL, ?5)",
+                params![legacy_turn.to_string(), legacy_session.to_string(), profile.to_string(), rev.to_string(), clock],
+            )
+            .unwrap();
+        }
+
+        let mut store = Store::open(db_path).unwrap();
+        let old_detail = store.get(legacy_session, clock + 1000).unwrap().unwrap();
+        assert_eq!(old_detail.turns.len(), 1);
+        assert!(old_detail.turns[0].tool_audit.is_empty());
+
+        let mut next = turn(legacy_session, "排查 SFTP 配置", "已完成只读诊断");
+        next.attached_terminal = true;
+        next.attachment_kind = Some("sftp-file".into());
+        next.attachment_label = Some("prod-web:/etc/nginx/nginx.conf".into());
+        next.tool_audit = vec![
+            ToolAuditEntry {
+                id: "call_1".into(),
+                summary: "已执行远端诊断：prod-web（退出码 0）".into(),
+                tone: "success".into(),
+                command: Some("nginx -T 2>/dev/null | head -n 40".into()),
+            },
+            ToolAuditEntry {
+                id: "call_2".into(),
+                summary: "已拒绝远端诊断：prod-web".into(),
+                tone: "warning".into(),
+                command: Some("ps aux".into()),
+            },
+        ];
+        assert!(store.record_turn(next, clock + 2000).unwrap());
+
+        let updated = store.get(legacy_session, clock + 3000).unwrap().unwrap();
+        assert_eq!(updated.turns.len(), 2);
+        assert_eq!(updated.turns[1].attachment_kind.as_deref(), Some("sftp-file"));
+        assert_eq!(updated.turns[1].tool_audit.len(), 2);
+        assert_eq!(
+            updated.turns[1].tool_audit[0].command.as_deref(),
+            Some("nginx -T 2>/dev/null | head -n 40")
+        );
+
+        // Raw stdout/stderr inside toolAudit must be rejected by serde deny_unknown_fields.
+        let leaked = serde_json::json!({
+            "id": "call_bad",
+            "summary": "bad",
+            "tone": "success",
+            "stdout": "SECRET-OUTPUT"
+        });
+        assert!(serde_json::from_value::<ToolAuditEntry>(leaked).is_err());
     }
 }

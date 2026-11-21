@@ -1,3 +1,4 @@
+import { searchCommands, type CommandSortOrder, type SavedCommand } from "./command-storage.ts";
 import { hostGroupPath, type Host } from "./hosts.ts";
 import type { LinuxMonitorSnapshot } from "./linux-monitor-runtime.ts";
 import { forwardActive, type ForwardAttempt } from "./port-forwarding.ts";
@@ -651,5 +652,75 @@ export function summarizeWorkbenchStatus(options: {
     monitors,
     portForwards,
     sftp,
+  };
+}
+
+export function validateRemoteTextPath(rawPath: unknown): { ok: true; path: string } | { ok: false; reason: string } {
+  if (typeof rawPath !== "string") {
+    return { ok: false, reason: "请提供字符串格式的远端文件路径。" };
+  }
+  if (/[\0\r\n]/u.test(rawPath) || singleLineControls.test(rawPath)) {
+    return { ok: false, reason: "远端文件路径不能包含换行或控制字符。" };
+  }
+  const path = rawPath.trim();
+  if (!path.startsWith("/") || path === "/") {
+    return { ok: false, reason: "远端文件路径须是以 / 开头的具体文件绝对路径。" };
+  }
+  if (path.length > 512) {
+    return { ok: false, reason: "远端文件路径长度不能超过 512 个字符。" };
+  }
+  if (/(?:^|\/)\.\.(?:\/|$)/u.test(path)) {
+    return { ok: false, reason: "远端文件路径禁止包含 .. 上级目录跳转。" };
+  }
+  if (/(?:\/\.ssh\/(?:id_[a-z0-9_]+|authorized_keys)|\/etc\/(?:shadow|gshadow)|\.pem$|\.key$)/iu.test(path)) {
+    return { ok: false, reason: "出于安全保护，禁止通过 AI 工具读取私钥文件或系统口令影子文件。" };
+  }
+  return { ok: true, path };
+}
+
+export function summarizeSavedCommands(
+  commands: readonly SavedCommand[],
+  options: {
+    query?: string;
+    group?: string;
+    sortOrder?: CommandSortOrder;
+    hostNamesById?: ReadonlyMap<string, string>;
+  } = {},
+) {
+  const query = typeof options.query === "string" ? cleanLine(options.query, 128) : "";
+  const group = typeof options.group === "string" ? cleanLine(options.group, 128) : "";
+  const sortOrder = options.sortOrder ?? "name-asc";
+  const matched = searchCommands(commands, query, group, sortOrder);
+  const hostNames = options.hostNamesById;
+
+  return {
+    totalCommands: commands.length,
+    matchedCount: matched.length,
+    commands: matched.slice(0, 30).map(command => {
+      const resolvedHosts = command.hostIds
+        .map(id => hostNames?.get(id))
+        .filter((name): name is string => Boolean(name));
+      return {
+        name: cleanLine(command.name, 96),
+        group: cleanLine(command.group, 64),
+        ...(command.description ? { description: cleanLine(command.description, 200) } : {}),
+        pinned: command.pinned,
+        template: stripAnsiAndControls(command.template, 1_200).text,
+        ...(resolvedHosts.length ? { applicableHosts: resolvedHosts.slice(0, 12) } : {}),
+        ...(command.hostGroups.length ? { applicableGroups: command.hostGroups.slice(0, 12).map(g => cleanLine(g, 64)) } : {}),
+        ...(command.parameters.length
+          ? {
+              parameters: command.parameters.slice(0, 16).map(param => ({
+                name: param.name,
+                label: cleanLine(param.label, 64),
+                kind: param.kind,
+                required: param.required,
+                ...(param.kind === "choice" && param.choices?.length ? { choices: param.choices.slice(0, 16) } : {}),
+                ...(param.kind !== "secret" && param.defaultValue ? { defaultValue: cleanLine(param.defaultValue, 120) } : {}),
+              })),
+            }
+          : {}),
+      };
+    }),
   };
 }

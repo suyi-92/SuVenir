@@ -173,9 +173,9 @@ fn credential_binding(id: Option<Uuid>, revision: Uuid, endpoint: &str, model: &
     format!("{:x}", digest.finalize())
 }
 
-#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
-enum Slot {
+pub(in crate::ai_assistant) enum Slot {
     A,
     B,
 }
@@ -317,7 +317,7 @@ pub(super) fn valid_model(model: &str) -> bool {
         && !model.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-fn valid_key(key: &str) -> bool {
+pub(in crate::ai_assistant) fn valid_key(key: &str) -> bool {
     !key.is_empty()
         && key.len() <= MAX_KEY_BYTES
         && key.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
@@ -342,7 +342,7 @@ fn draft_model(raw: &str) -> Result<String, String> {
     Ok(model.to_owned())
 }
 
-fn read_json<T: DeserializeOwned>(
+pub(in crate::ai_assistant) fn read_json<T: DeserializeOwned>(
     path: &Path,
     limit: u64,
     error_message: &str,
@@ -744,7 +744,7 @@ impl Store {
 }
 
 #[cfg(windows)]
-mod platform {
+pub(in crate::ai_assistant) mod platform {
     use super::*;
     use std::{ffi::c_void, os::windows::ffi::OsStrExt, ptr, slice};
     use windows::{
@@ -789,7 +789,7 @@ mod platform {
         }
     }
 
-    pub(super) fn read(
+    pub(in crate::ai_assistant) fn read(
         namespace: &str,
         slot: Slot,
         binding: &str,
@@ -832,7 +832,7 @@ mod platform {
         Ok(key)
     }
 
-    pub(super) fn write(
+    pub(in crate::ai_assistant) fn write(
         namespace: &str,
         slot: Slot,
         binding: &str,
@@ -853,7 +853,7 @@ mod platform {
         unsafe { CredWriteW(&credential, 0) }.map_err(|_| VAULT_ERROR.into())
     }
 
-    pub(super) fn delete(namespace: &str, slot: Slot) -> Result<(), String> {
+    pub(in crate::ai_assistant) fn delete(namespace: &str, slot: Slot) -> Result<(), String> {
         let name = target(namespace, slot);
         match unsafe { CredDeleteW(PCWSTR(name.as_ptr()), CRED_TYPE_GENERIC, None) } {
             Ok(()) => Ok(()),
@@ -862,7 +862,7 @@ mod platform {
         }
     }
 
-    pub(super) fn persist(stage: tempfile::NamedTempFile, path: &Path) -> Result<(), String> {
+    pub(in crate::ai_assistant) fn persist(stage: tempfile::NamedTempFile, path: &Path) -> Result<(), String> {
         let stage = stage.into_temp_path();
         let source: Vec<u16> = stage.as_os_str().encode_wide().chain([0]).collect();
         let destination: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
@@ -905,12 +905,12 @@ mod platform {
 }
 
 #[cfg(test)]
+pub(in crate::ai_assistant) static TEST_VAULT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Mutex, MutexGuard};
-
-    // Serialize Windows Credential Manager test operations across cargo test threads.
-    static TEST_VAULT_LOCK: Mutex<()> = Mutex::new(());
+    use std::sync::MutexGuard;
 
     struct Fixture {
         store: Store,
@@ -1506,7 +1506,7 @@ mod tests {
 }
 
 #[cfg(not(windows))]
-mod platform {
+pub(in crate::ai_assistant) mod platform {
     use super::*;
     use std::sync::{Mutex, MutexGuard};
 
@@ -1518,19 +1518,19 @@ mod platform {
             .map_err(|_| "助手配置暂时忙碌，请稍后再试。".into())
     }
 
-    pub(super) fn read(_: &str, _: Slot, _: &str) -> Result<Option<Zeroizing<String>>, String> {
+    pub(in crate::ai_assistant) fn read(_: &str, _: Slot, _: &str) -> Result<Option<Zeroizing<String>>, String> {
         Err("本系统无法读取 Windows 凭据管理器。".into())
     }
 
-    pub(super) fn write(_: &str, _: Slot, _: &str, _: &str) -> Result<(), String> {
+    pub(in crate::ai_assistant) fn write(_: &str, _: Slot, _: &str, _: &str) -> Result<(), String> {
         Err("本系统无法使用 Windows 凭据管理器保存 API 密钥。".into())
     }
 
-    pub(super) fn delete(_: &str, _: Slot) -> Result<(), String> {
+    pub(in crate::ai_assistant) fn delete(_: &str, _: Slot) -> Result<(), String> {
         Ok(())
     }
 
-    pub(super) fn persist(stage: tempfile::NamedTempFile, path: &Path) -> Result<(), String> {
+    pub(in crate::ai_assistant) fn persist(stage: tempfile::NamedTempFile, path: &Path) -> Result<(), String> {
         stage
             .persist(path)
             .map(|_| ())

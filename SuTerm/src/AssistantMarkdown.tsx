@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useState, type MouseEvent } from "react";
 import { Button, Notice } from "@mono-ui/core";
 import { SuTermTooltip } from "./SuTermTooltip";
 
@@ -78,11 +78,12 @@ function inline(text: string) {
   });
 }
 
-function CodeBlock({ block, allowActions, draftDescription, onDraft }: {
+function CodeBlock({ block, allowActions, draftDescription, onDraft, onSaveCommand }: {
   block: Extract<Block, { kind: "code" }>;
   allowActions: boolean;
   draftDescription: string;
   onDraft?: (text: string) => void;
+  onSaveCommand?: (text: string, sourceButton: HTMLButtonElement) => void;
 }) {
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
@@ -106,12 +107,23 @@ function CodeBlock({ block, allowActions, draftDescription, onDraft }: {
       setError(reason instanceof Error ? reason.message : "无法放入命令草稿。");
     }
   }
+  function saveCommand(event: MouseEvent<HTMLButtonElement>) {
+    setStatus("");
+    setError("");
+    try {
+      onSaveCommand?.(block.text, event.currentTarget);
+      setStatus("已打开新建命令");
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "无法打开命令编辑器。");
+    }
+  }
   const actions = allowActions && block.closed && !!block.text;
   return <div className="ai-assistant-code">
     {(block.language || actions) && <div className="ai-assistant-code-heading">
       {block.language && <span>{block.language}</span>}
       {actions && <div className="ai-assistant-code-actions">
         <Button type="button" size="sm" variant="ghost" onClick={() => void copy()}>复制</Button>
+        {onSaveCommand && <Button type="button" size="sm" variant="ghost" onClick={saveCommand}>保存为指令</Button>}
         <SuTermTooltip content={draftDescription}>
           <Button type="button" size="sm" variant="ghost" disabled={!onDraft}
             aria-description={draftDescription} onClick={draft}>放入命令草稿</Button>
@@ -124,17 +136,18 @@ function CodeBlock({ block, allowActions, draftDescription, onDraft }: {
   </div>;
 }
 
-export function AssistantMarkdown({ text, allowActions, draftDescription, onDraft }: {
+export function AssistantMarkdown({ text, allowActions, draftDescription, onDraft, onSaveCommand }: {
   text: string;
   allowActions: boolean;
   draftDescription: string;
   onDraft?: (text: string) => void;
+  onSaveCommand?: (text: string, sourceButton: HTMLButtonElement) => void;
 }) {
   const blocks = useMemo(() => markdownBlocks(text), [text]);
   // Render each supported Markdown element as React text or fixed elements.
   return <div className="ai-assistant-markdown">{blocks.map((block, index) => {
     if (block.kind === "code") return <CodeBlock key={index} block={block}
-      allowActions={allowActions} draftDescription={draftDescription} onDraft={onDraft} />;
+      allowActions={allowActions} draftDescription={draftDescription} onDraft={onDraft} onSaveCommand={onSaveCommand} />;
     if (block.kind === "heading") {
       const Title = (["h3", "h4", "h5", "h6"] as const)[Math.min(3, block.level - 1)];
       return <Title key={index}>{inline(block.text)}</Title>;

@@ -65,6 +65,7 @@ fn begin_shutdown(app: &tauri::AppHandle, started: &AtomicBool, complete: &Arc<A
     }
     native_windows::shutdown(app);
     app.state::<ai_assistant::Requests>().cancel_all();
+    app.state::<ai_assistant::mcp::McpManager>().shutdown();
     let sessions = app.state::<ssh::SshSessions>().inner().clone();
     let tools = app.state::<tool_jobs::ToolJobs>().inner().clone();
     let handle = app.clone();
@@ -93,6 +94,7 @@ pub fn run() {
     let app = tauri::Builder::default()
         .manage(ssh::SshSessions::default())
         .manage(ai_assistant::Requests::default())
+        .manage(ai_assistant::mcp::McpManager::default())
         .manage(ai_assistant_history::AssistantHistory::default())
         .manage(tool_jobs::ToolJobs::default())
         .manage(sftp_drop::Drops::default())
@@ -114,6 +116,7 @@ pub fn run() {
             {
                 webview.state::<lifecycle::Lifecycle>().reset();
                 webview.state::<ai_assistant::Requests>().cancel_all();
+                webview.state::<ai_assistant::mcp::McpManager>().shutdown();
                 webview.state::<sftp_drop::Drops>().reset();
                 webview.state::<sftp_files::workspace::LocalWorkspace>().reset();
                 native_sftp_window::reset_owner(webview.app_handle());
@@ -178,6 +181,12 @@ pub fn run() {
             ai_assistant::assistant_profile_test,
             ai_assistant::assistant_chat_stream,
             ai_assistant::assistant_chat_cancel,
+            ai_assistant::mcp::assistant_mcp_servers_get,
+            ai_assistant::mcp::assistant_mcp_server_save,
+            ai_assistant::mcp::assistant_mcp_server_delete,
+            ai_assistant::mcp::assistant_mcp_server_probe,
+            ai_assistant::mcp::assistant_mcp_call_tool,
+            ai_assistant::mcp::assistant_mcp_cancel_call,
             ai_assistant_history::assistant_history_status,
             ai_assistant_history::assistant_history_settings_update,
             ai_assistant_history::assistant_history_list,

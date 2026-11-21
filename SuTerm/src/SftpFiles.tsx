@@ -98,7 +98,7 @@ function sftpConnectionErrors(connection?: SftpConnection): string[] {
   ].filter((message): message is string => !!message))];
 }
 
-export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=false,onPresented=()=>{},onModalChange,presentation="sidebar",invokePort=invokeNative,externalBusyJobs=[],interactionBlocked=false,terminalDirectory,reconnectControl,activeSessionId,authenticatingJobIds, expanded=false, onExpandChange, workspaceAction }: {
+export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=false,onPresented=()=>{},onModalChange,presentation="sidebar",invokePort=invokeNative,externalBusyJobs=[],interactionBlocked=false,terminalDirectory,reconnectControl,activeSessionId,authenticatingJobIds, expanded=false, onExpandChange, workspaceAction, onSendFileToAssistant }: {
   open: boolean; onOpenChange: (open: boolean) => void; hosts: readonly Host[]; manager: SftpFilesPort;
   request?:ToolRequest;blocked?:boolean;onPresented?:(request:ToolRequest,error?:string)=>void;onModalChange?:(open:boolean)=>void;
   terminalDirectory?: ShellDirectorySource;
@@ -107,6 +107,7 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
   expanded?: boolean;
   onExpandChange?(expanded: boolean): void;
   workspaceAction?: ReactNode;
+  onSendFileToAssistant?: (request: { jobId: string; hostName: string; path: string }) => void;
   reconnectControl?: import("./SharedRecovery").ToolReconnectControl;
   presentation?: "sidebar" | "window"; invokePort?: SftpInvoke; externalBusyJobs?: readonly string[]; interactionBlocked?: boolean;
 }) {
@@ -716,6 +717,9 @@ export function SftpFiles({ open, onOpenChange, hosts, manager,request,blocked=f
       performAction();
     } });
     if (single?.kind === "file" && maintenance.available && manager.openEditor) action("edit","内置文本编辑",() => openEntry(single));
+    if (!nativeSurface && single?.kind === "file" && onSendFileToAssistant) {
+      action("send-to-assistant", "发送文件摘录到 AI 助手", () => onSendFileToAssistant({ jobId: job, hostName: connection.host.name, path: single.path }));
+    }
     if (single?.kind === "symlink") action("link","进入符号链接",() => openEntry(single));
     if ((!items.length && directoryAt(connection, directory)?.directoryValid || single?.kind === "directory")) {
       action("upload","上传文件",() => void perform(job, () => manager.upload(job, directory), true));

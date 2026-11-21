@@ -46,12 +46,16 @@ import { AssistantResizeHandle, assistantMinimumWidth, assistantDefaultWidth, as
 import { useAssistantSettings } from "./AssistantSettings";
 import type { AssistantToolExecution, PendingAssistantAttachment } from "./AiAssistant";
 import {
-  assistantSummary, assistantSummaryLimit, searchAssistantHosts,
-  type AssistantAttachment, type AssistantSessionInfo, type AssistantTerminalTarget, type AssistantToolCall,
+  assistantSummary, assistantSummaryLimit, deriveSavedCommandDraft, formatMcpArgumentsPreview,
+  formatSftpFileExcerpt, searchAssistantHosts, type AssistantAttachment, type AssistantSessionInfo,
+  type AssistantTerminalTarget, type AssistantToolCall,
 } from "./ai-assistant";
 import {
+  callAssistantMcpTool, cancelAssistantMcpCall, resolveAssistantMcpWireTool, useAssistantMcpServers,
+} from "./assistant-mcp";
+import {
   clampDiagnosticTimeoutSec, encodeAssistantToolJson, inspectDiagnosticCommand,
-  runManagedSshDiagnostic, summarizeWorkbenchStatus,
+  runManagedSshDiagnostic, summarizeSavedCommands, summarizeWorkbenchStatus, validateRemoteTextPath,
 } from "./assistant-tools";
 import { TerminalRecordingManager } from "./terminal-recording";
 import { SettingsCenter } from "./SettingsCenter";
@@ -87,7 +91,7 @@ import { LinuxHostMonitor } from "./LinuxHostMonitor";
 import { PortForwardManager } from "./port-forwarding";
 import { PortForwarding } from "./PortForwarding";
 import { forwardStorageKey, readForwardStorage } from "./port-forward-storage";
-import { sftpActive, SftpFilesManager } from "./sftp-files";
+import { sftpActive, sftpConnected, SftpFilesManager } from "./sftp-files";
 import { SftpFiles } from "./SftpFiles";
 import { NativeDialog as Dialog, NativeWindowsProvider, useNativeWindows } from "./native-windows";
 import { invoke } from "@tauri-apps/api/core";
@@ -651,6 +655,13 @@ function Workbench() {
   const assistantPanelWidth = Math.min(assistantWidth, assistantOverlay
     ? Math.min(assistantSpace, Math.max(assistantMinimumWidth, assistantSpace - 200))
     : assistantDockLimit);
+  const mcpServersState = useAssistantMcpServers(assistantLoaded || terminalSettingsOpen);
+  const enabledMcpToolCount = useMemo(
+    () => mcpServersState.servers
+      .filter(server => server.enabled)
+      .reduce((sum, server) => sum + server.tools.length, 0),
+    [mcpServersState.servers],
+  );
   const enhancements = useTerminalEnhancementsView(enhancementTarget, activeRuntime === enhancementTarget?.runtime, sessionManager, toolManager);
   const settingsBusy = terminalSaving || sshSaving || recordingPolicy.busy || enhancements.installationBusy;
   useLayoutEffect(() => {
@@ -2287,6 +2298,63 @@ function Workbench() {
     setCommandInput({ sessionId: target.sessionId, attempt: target.attempt, paneId: target.paneId, docked: false, initialText: text });
   }
 
+  function saveAssistantCommandToLibrary(rawTemplate: string, sourceButton?: HTMLButtonElement | null) {
+    if (modalToolBlocked || nativeWindows.isBlocked("shell-commands")) {
+      throw new Error("请先处理当前模态确认窗口后再保存指令。");
+    }
+    if (commandEditor) {
+      void nativeWindows.show("shell-commands");
+      throw new Error("命令编辑器中已有未保存草稿，请先保存或取消。");
+    }
+    const seeded = deriveSavedCommandDraft(rawTemplate);
+    const message = shellCommands.openSidebarEditor(undefined, seeded);
+    if (message) throw new Error(message);
+    const returnButton = sourceButton && sourceButton.isConnected ? sourceButton : assistantTrigger.current;
+    commandWindowSidebarSource.current = returnButton ? { button: returnButton, fromEditor: true } : null;
+    setQuickCommandDraft(null);
+    setCommandsOpen(false);
+  }
+
+  async function readRemoteTextFromSftp(jobId: string, hostName: string, remotePath: string) {
+    const validated = validateRemoteTextPath(remotePath);
+    if (!validated.ok) throw new Error(validated.reason);
+    const currentConn = sftpManager.getSnapshot().find(conn => conn.jobId === jobId && sftpConnected(conn));
+    if (!currentConn) throw new Error("SFTP 连接已断开或尚未就绪，请核对文件侧栏连接状态。");
+    const openDoc = sftpManager.editorDocuments
+      .getSnapshot()
+      .find(doc => doc.jobId === jobId && doc.path === validated.path && !doc.restored);
+    let rawText: string;
+    if (openDoc) {
+      rawText = sftpManager.editorDocuments.read(openDoc.docId).text;
+    } else {
+      const opened = await sftpManager.maintenance<{ path: string; text: string }>(jobId, {
+        type: "open",
+        path: validated.path,
+      });
+      rawText = opened.text;
+    }
+    return formatSftpFileExcerpt(hostName, validated.path, rawText);
+  }
+
+  async function sendSftpFileToAssistant(request: { jobId: string; hostName: string; path: string }) {
+    try {
+      const excerpt = await readRemoteTextFromSftp(request.jobId, request.hostName, request.path);
+      setPendingAssistantAttachment({
+        id: crypto.randomUUID(),
+        attachment: {
+          kind: "sftp-file",
+          target: null,
+          label: excerpt.label,
+          text: excerpt.text,
+          sourceNote: excerpt.sourceNote,
+        },
+      });
+      openAssistant(assistantTrigger.current);
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error));
+    }
+  }
+
   function sendTerminalToAssistant(kind: "selection" | "tail", source: HTMLElement | null) {
     try {
       const captured = captureAssistantTerminal(kind);
@@ -2463,6 +2531,36 @@ function Workbench() {
       };
     }
 
+    if (call.name === "search_saved_commands") {
+      const repo = commandRepository.getSnapshot();
+      if (repo.status !== "ready") {
+        return {
+          kind: "immediate",
+          resultJson: encodeAssistantToolJson({ ok: false, error: repo.message || "常用指令库当前不可用。" }),
+          summary: "常用指令库不可用",
+          tone: "warning",
+        };
+      }
+      const query = typeof parsed.query === "string" ? parsed.query : "";
+      const group = typeof parsed.group === "string" ? parsed.group : "";
+      const hostNamesById = new Map(hosts.map(item => [item.id, item.name]));
+      const result = summarizeSavedCommands(repo.commands, {
+        query,
+        group,
+        sortOrder: commandRepository.getSortOrder(),
+        hostNamesById,
+      });
+      const summary = query.trim() || group.trim()
+        ? `已检索常用指令库（匹配 ${result.matchedCount} / 共 ${result.totalCommands} 条）`
+        : `已列出常用指令库（共 ${result.totalCommands} 条）`;
+      return {
+        kind: "immediate",
+        resultJson: encodeAssistantToolJson({ ok: true, ...result }),
+        summary,
+        tone: "neutral",
+      };
+    }
+
     if (call.name === "connect_ssh_host") {
       const hostId = typeof parsed.hostId === "string" ? parsed.hostId.trim() : "";
       const forceNewTab = parsed.newTab === true;
@@ -2571,6 +2669,57 @@ function Workbench() {
       };
     }
 
+    if (call.name === "read_sftp_file") {
+      const validated = validateRemoteTextPath(parsed.path);
+      if (!validated.ok) {
+        return {
+          kind: "immediate",
+          resultJson: encodeAssistantToolJson({ ok: false, status: "policy_rejected", error: validated.reason }),
+          summary: `已拦截 SFTP 路径：${validated.reason}`,
+          tone: "warning",
+        };
+      }
+      const savedHostIds = new Set(hosts.map(item => item.id));
+      const readySftp = sftpConnections.filter(conn => savedHostIds.has(conn.host.id) && sftpConnected(conn));
+      if (!readySftp.length) {
+        return {
+          kind: "immediate",
+          resultJson: encodeAssistantToolJson({ ok: false, error: "当前没有已连接的已保存主机 SFTP 会话，请提示用户先在文件侧栏连接目标主机。" }),
+          summary: "当前无可用 SFTP 连接",
+          tone: "warning",
+        };
+      }
+      const requestedHostId = typeof parsed.hostId === "string" ? parsed.hostId.trim() : "";
+      const matchedConn = requestedHostId
+        ? readySftp.find(conn => conn.host.id === requestedHostId)
+        : readySftp.length === 1
+          ? readySftp[0]
+          : readySftp.find(conn => active?.source === "saved-ssh" && conn.host.id === active.host.id);
+      if (!matchedConn) {
+        return {
+          kind: "immediate",
+          resultJson: encodeAssistantToolJson({
+            ok: false,
+            error: requestedHostId
+              ? "指定主机当前没有已就绪的 SFTP 连接，请先调用 get_workbench_status 核实。"
+              : "当前有多个已连接的 SFTP 会话，请传入明确的 hostId。",
+          }),
+          summary: "未匹配到唯一就绪的 SFTP 连接",
+          tone: "warning",
+        };
+      }
+      const reason = typeof parsed.reason === "string" ? parsed.reason.trim().slice(0, 200) : "";
+      const targetJobId = matchedConn.jobId;
+      const targetHostName = matchedConn.host.name;
+      return {
+        kind: "approve_sftp_read",
+        hostName: targetHostName,
+        path: validated.path,
+        ...(reason ? { reason } : {}),
+        readFile: () => readRemoteTextFromSftp(targetJobId, targetHostName, validated.path),
+      };
+    }
+
     if (call.name === "run_ssh_diagnostic") {
       const rawCommand = typeof parsed.command === "string" ? parsed.command : "";
       const validation = inspectDiagnosticCommand(rawCommand);
@@ -2654,11 +2803,64 @@ function Workbench() {
       };
     }
 
+    if (call.name.startsWith("mcp__")) {
+      const resolvedMcp = resolveAssistantMcpWireTool(mcpServersState.servers, call.name);
+      if (!resolvedMcp) {
+        return {
+          kind: "immediate",
+          resultJson: encodeAssistantToolJson({
+            ok: false,
+            error: "未找到已启用的对应 MCP 工具，请在 AI 助手设置中核对 MCP 服务启用状态并探测工具。",
+          }),
+          summary: `未找到已启用的 MCP 工具：${call.name}`,
+          tone: "warning",
+        };
+      }
+      const targetServerId = resolvedMcp.server.id;
+      const targetServerName = resolvedMcp.server.name;
+      const targetToolName = resolvedMcp.tool.name;
+      const callArgs = { ...parsed };
+      return {
+        kind: "approve_mcp_tool",
+        serverId: targetServerId,
+        serverName: targetServerName,
+        toolName: targetToolName,
+        wireName: resolvedMcp.tool.wireName,
+        ...(resolvedMcp.tool.description ? { description: resolvedMcp.tool.description } : {}),
+        argumentsPreview: formatMcpArgumentsPreview(call.arguments || "{}"),
+        execute: async signal => {
+          if (signal.aborted) {
+            throw new Error("已取消 MCP 工具调用。");
+          }
+          const callId = crypto.randomUUID();
+          const onAbort = () => {
+            void cancelAssistantMcpCall(callId).catch(() => undefined);
+          };
+          signal.addEventListener("abort", onAbort, { once: true });
+          try {
+            const outcome = await callAssistantMcpTool({
+              callId,
+              serverId: targetServerId,
+              toolName: targetToolName,
+              arguments: callArgs,
+            });
+            return {
+              isError: outcome.isError,
+              output: outcome.output,
+              truncated: outcome.truncated,
+            };
+          } finally {
+            signal.removeEventListener("abort", onAbort);
+          }
+        },
+      };
+    }
+
     return {
       kind: "immediate",
       resultJson: encodeAssistantToolJson({
         ok: false,
-        error: "不支持该工具，仅支持 list_ssh_hosts、get_workbench_status、connect_ssh_host、read_active_terminal_output 与 run_ssh_diagnostic。",
+        error: "不支持该工具，仅支持 list_ssh_hosts、get_workbench_status、search_saved_commands、connect_ssh_host、read_active_terminal_output、read_sftp_file 与 run_ssh_diagnostic。",
       }),
       summary: `未识别的工具：${call.name}`,
       tone: "warning",
@@ -2966,7 +3168,7 @@ function Workbench() {
           if (modalToolBlocked || sidebar !== "sftp") return;
           setFilesWide(expanded);
           if (!expanded && activeId) focusSession(activeId);
-        }} activeSessionId={active?.id} authenticatingJobIds={authenticatingToolJobIds} reconnectControl={toolReconnectControl} terminalDirectory={active?.status === "connected" && active.shellIntegration?.ready && active.channelId && active.transportId && active.epoch ? {
+        }} onSendFileToAssistant={request => void sendSftpFileToAssistant(request)} activeSessionId={active?.id} authenticatingJobIds={authenticatingToolJobIds} reconnectControl={toolReconnectControl} terminalDirectory={active?.status === "connected" && active.shellIntegration?.ready && active.channelId && active.transportId && active.epoch ? {
           sessionId: active.sessionId, hostId: active.host.id, attempt: active.attempt, channelId: active.shellIntegration.binding.channelId, generation: active.shellIntegration.binding.generation,
           transportId: active.transportId, epoch: active.epoch, cwd: active.shellIntegration.cwd,
         } : undefined} open={sidebar === "sftp"} onOpenChange={() => closeToolSidebar("sftp")} hosts={sftpHosts} manager={sftpManager} request={toolRequests.sftp} blocked={modalToolBlocked} onPresented={toolPresented} onModalChange={setFileConfirmationOpen} interactionBlocked={nativeWindows.fileInterrupted} />
@@ -3237,7 +3439,9 @@ function Workbench() {
             <AiAssistant visible={assistantOpen} onClose={() => setAssistantOpen(false)} onOpenSettings={() => void openTerminalSettings("AI 助手")}
               terminalTarget={assistantTarget} sessionInfo={assistantSessionInfo} captureTerminal={captureAssistantTerminal}
               validateTerminalTarget={target => { assistantRuntimeFor(target); }} onDraftCommand={openAssistantCommandDraft}
+              onSaveCommand={saveAssistantCommandToLibrary}
               onRunTool={runAssistantTool} onConfirmConnectHost={confirmAssistantConnectHost}
+              enabledMcpToolCount={enabledMcpToolCount}
               pendingAttachment={pendingAssistantAttachment}
               onConsumePendingAttachment={id => setPendingAssistantAttachment(current => current?.id === id ? null : current)} />
           </Suspense>}

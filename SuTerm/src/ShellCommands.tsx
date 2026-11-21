@@ -250,7 +250,10 @@ export function useShellCommandsView({ target, repository, history, integration,
     setDraft(null);
     setMessage("");
   }
-  function openSidebarEditor(command?: SavedCommand): string | undefined {
+  function openSidebarEditor(
+    command?: SavedCommand,
+    initialDraft?: Partial<Pick<SavedCommand, "name" | "group" | "description" | "template" | "hostIds" | "hostGroups">>,
+  ): string | undefined {
     if (busy) return "请等待当前命令操作完成。";
     if (draft) {
       setEditorOrigin("sidebar");
@@ -260,7 +263,17 @@ export function useShellCommandsView({ target, repository, history, integration,
     const latest = repository.getSnapshot();
     if (latest.status !== "ready") return latest.message || "命令仓库不可用。";
     if (command && !latest.commands.includes(command)) return "此指令已变化，请重新选择。";
-    edit(command, "sidebar", latest.raw);
+    if (command || !initialDraft) {
+      edit(command, "sidebar", latest.raw);
+      return;
+    }
+    const seeded = { ...newSavedCommand(), ...initialDraft };
+    setEditingExisting(false);
+    setEditorOrigin("sidebar");
+    setEditorScope({ hostIds: seeded.hostIds.join(", "), hostGroups: seeded.hostGroups.join(", ") });
+    setSourceRaw(latest.raw);
+    setDraft(seeded);
+    setMessage("");
   }
   function saveDraft(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();

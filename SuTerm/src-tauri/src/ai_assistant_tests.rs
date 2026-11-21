@@ -584,7 +584,7 @@ fn tool_calling_streams_split_arguments_and_encodes_followup_rounds() {
     let sent: serde_json::Value = serde_json::from_slice(&raw_body).unwrap();
     assert_eq!(sent["messages"][0]["role"], "system");
     assert_eq!(sent["messages"][1]["content"], "连接rak的isp");
-    assert_eq!(sent["tools"].as_array().unwrap().len(), 5);
+    assert_eq!(sent["tools"].as_array().unwrap().len(), 7);
     assert_eq!(
         streamed_previews,
         vec![wire::ToolCallPreview {
@@ -696,4 +696,40 @@ fn local_socks5h_proxy_forwards_domain_name_without_local_dns_leak() {
     });
     let headers = proxy_worker.join().unwrap();
     assert!(headers.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"));
+}
+
+#[test]
+fn mode_switch_and_extra_mcp_tools_toggle_wire_tools_cleanly() {
+    let msgs = vec![Message::user("查询集群状态")];
+    let mcp_tool = json!({
+        "type": "function",
+        "function": {
+            "name": "mcp__550e8400__prom_query",
+            "description": "[MCP · Prometheus] Query instant vector",
+            "parameters": { "type": "object", "properties": { "expr": { "type": "string" } } }
+        }
+    });
+
+    // Agent mode with MCP tools merges 7 built-in + 1 MCP tool and uses MCP-aware system prompt
+    let agent_raw =
+        request_body_with_extra_tools("gpt-6.2-sol", &msgs, true, true, &[mcp_tool.clone()])
+            .unwrap();
+    let agent_json: Value = serde_json::from_slice(&agent_raw).unwrap();
+    assert_eq!(agent_json["tools"].as_array().unwrap().len(), 8);
+    assert_eq!(
+        agent_json["tools"][7]["function"]["name"],
+        "mcp__550e8400__prom_query"
+    );
+    assert!(agent_json["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("mcp__"));
+
+    // Ask-only mode (enable_tools == false) sends zero tools and zero system prompt overhead
+    let ask_raw =
+        request_body_with_extra_tools("gpt-6.2-sol", &msgs, true, false, &[mcp_tool]).unwrap();
+    let ask_json: Value = serde_json::from_slice(&ask_raw).unwrap();
+    assert!(ask_json.get("tools").is_none());
+    assert_eq!(ask_json["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(ask_json["messages"][0]["role"], "user");
 }

@@ -20,6 +20,13 @@ export interface AssistantHistorySessionSummary {
   updatedAt: number;
 }
 
+export interface AssistantToolAuditEntry {
+  id: string;
+  summary: string;
+  tone: "neutral" | "success" | "warning";
+  command?: string;
+}
+
 export interface AssistantStoredTurn {
   id: string;
   question: string;
@@ -31,6 +38,7 @@ export interface AssistantStoredTurn {
   attachedTerminal: boolean;
   attachmentKind: AssistantAttachmentKind | null;
   attachmentLabel: string | null;
+  toolAudit?: AssistantToolAuditEntry[];
   createdAt: number;
 }
 
@@ -52,6 +60,7 @@ export interface RecordAssistantTurnInput {
   attachedTerminal: boolean;
   attachmentKind?: AssistantAttachmentKind | null;
   attachmentLabel?: string | null;
+  toolAudit?: AssistantToolAuditEntry[];
 }
 
 const defaultStatus: AssistantHistoryStatus = {

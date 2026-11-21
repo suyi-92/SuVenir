@@ -1,19 +1,20 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ComponentProps, type ReactNode, type RefObject } from "react";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { Button, DropdownMenu, IconButton, Notice, Popover, TextArea } from "@mono-ui/core";
-import { ArrowUp, ChevronDown, History, MessageSquareMore, ScrollText, Square, TextCursorInput } from "lucide-react";
+import { ArrowUp, ChevronDown, FileText, History, MessageSquareMore, ScrollText, Square, TextCursorInput } from "lucide-react";
 import { AssistantHistoryList } from "./AssistantHistoryList";
 import { AssistantMarkdown } from "./AssistantMarkdown";
 import { SuTermTooltip } from "./SuTermTooltip";
 import {
-  assistantMessages, assistantQuestion, assistantQuestionLimit, assistantSummary, assistantSummaryLimit,
-  formatAssistantSessionInfo, sameAssistantTarget, type AssistantAttachment, type AssistantAttachmentKind,
-  type AssistantRequestMessage, type AssistantSessionInfo, type AssistantTerminalTarget, type AssistantToolCall,
-  type AssistantTurn,
+  assistantLocalFileLimitBytes, assistantMessages, assistantQuestion, assistantQuestionLimit, assistantSummary,
+  assistantSummaryLimit, attachmentDisplayLabel, extractLocalTextFileExcerpt, formatAssistantSessionInfo,
+  mcpWireToolDisplayName, sameAssistantTarget, type AssistantAttachment, type AssistantAttachmentKind,
+  type AssistantMode, type AssistantRequestMessage, type AssistantSessionInfo, type AssistantTerminalTarget,
+  type AssistantToolCall, type AssistantTurn,
 } from "./ai-assistant";
 import {
   getAssistantHistorySession, recordAssistantHistoryTurn, useAssistantHistoryStatus,
-  type AssistantHistorySessionDetail,
+  type AssistantHistorySessionDetail, type AssistantToolAuditEntry,
 } from "./assistant-history";
 import {
   activateAssistantProfile, assistantErrorText, assistantProxyLabels, refreshAssistantProfiles, useAssistantProfiles,
@@ -65,31 +66,54 @@ export interface AssistantTerminalReadApprovalPlan {
   sourceNote?: string;
 }
 
+export interface AssistantSftpReadApprovalPlan {
+  kind: "approve_sftp_read";
+  hostName: string;
+  path: string;
+  reason?: string;
+  readFile(): Promise<{ text: string; sourceNote?: string }>;
+}
+
+export interface AssistantMcpToolApprovalPlan {
+  kind: "approve_mcp_tool";
+  serverId: string;
+  serverName: string;
+  toolName: string;
+  wireName: string;
+  description?: string;
+  argumentsPreview: string;
+  execute(signal: AbortSignal): Promise<{ isError: boolean; output: string; truncated: boolean }>;
+}
+
 export type AssistantToolExecution =
   | AssistantImmediateToolResult
   | AssistantDiagnosticApprovalPlan
-  | AssistantTerminalReadApprovalPlan;
+  | AssistantTerminalReadApprovalPlan
+  | AssistantSftpReadApprovalPlan
+  | AssistantMcpToolApprovalPlan;
 
 interface Props {
   visible: boolean;
   onClose(): void;
   onOpenSettings(): void;
-  captureTerminal(kind: AssistantAttachmentKind): AssistantAttachment;
+  captureTerminal(kind: "selection" | "tail"): AssistantAttachment;
   terminalTarget: AssistantTerminalTarget | null;
   sessionInfo: AssistantSessionInfo | null;
   validateTerminalTarget(target: AssistantTerminalTarget): void;
   onDraftCommand(text: string, target: AssistantTerminalTarget): void;
+  onSaveCommand?: (text: string, sourceButton?: HTMLButtonElement | null) => void;
   onRunTool?: (
     call: AssistantToolCall,
     options: { attachedTerminal: boolean },
   ) => Promise<AssistantToolExecution> | AssistantToolExecution;
   onConfirmConnectHost?: (hostId: string) => { ok: boolean; summary: string };
+  enabledMcpToolCount?: number;
   pendingAttachment?: PendingAssistantAttachment | null;
   onConsumePendingAttachment?: (id: string) => void;
 }
 
 type AttachmentPreview = AssistantAttachment & { kind: AssistantAttachmentKind };
-type AttachmentSource = Pick<AttachmentPreview, "kind" | "target">;
+type AttachmentSource = { kind: AssistantAttachmentKind; target: AssistantTerminalTarget | null; label: string };
 type AttachmentMeta = { kind: AssistantAttachmentKind; label: string };
 type TurnOutcome = "complete" | "stopped" | "failed";
 type StreamEvent =
@@ -98,7 +122,7 @@ type StreamEvent =
   | { type: "toolCalls"; calls: AssistantToolCall[] }
   | { type: "done"; truncated?: boolean };
 
-type ApprovalDecision = "approve" | "draft" | "reject";
+type ApprovalDecision = "approve" | "allow_session" | "draft" | "reject";
 
 type ToolActionApproval =
   | {
@@ -119,6 +143,21 @@ type ToolActionApproval =
       reason?: string;
       previewText: string;
       sourceNote?: string;
+    }
+  | {
+      type: "sftp_read";
+      state: "pending" | "running";
+      hostName: string;
+      path: string;
+      reason?: string;
+    }
+  | {
+      type: "mcp_tool";
+      state: "pending" | "running";
+      serverName: string;
+      toolName: string;
+      description?: string;
+      argumentsPreview: string;
     };
 
 interface StreamingToolSlot {
@@ -151,19 +190,37 @@ interface ActiveRequest {
   abortWait?: () => void;
 }
 
-const attachmentLabel = { selection: "终端选区", tail: "终端摘录" } as const;
+const attachmentLabel: Record<AssistantAttachmentKind, string> = {
+  selection: "终端选区",
+  tail: "终端摘录",
+  "local-file": "本地文件",
+  "sftp-file": "SFTP 文件",
+};
+const localFileAccept = ".txt,.log,.conf,.cfg,.ini,.yaml,.yml,.json,.toml,.md,.csv,.env,.sh,.bash,.zsh,.fish,.ps1,.py,.rs,.ts,.tsx,.js,.css,.xml,.sql,.service";
 const transcriptTurnLimit = 100;
 const maxToolRounds = 6;
+const modePreferenceKey = "suterm.ai.mode.v1";
 const connectionDetailsLabel = "AI 连接详情";
 const profileChangedMessage = "助手配置已变更，请重新读取后再试。";
 const activationChangedMessage = "当前助手配置已切换，请重新选择后再试。";
 
+function readInitialAssistantMode(): AssistantMode {
+  try {
+    return localStorage.getItem(modePreferenceKey) === "ask" ? "ask" : "agent";
+  } catch {
+    return "agent";
+  }
+}
+
 function streamingToolLabel(name: string): string {
   if (name === "list_ssh_hosts") return "正在准备工具：检索 SSH 主机…";
   if (name === "get_workbench_status") return "正在准备工具：读取工作台状态…";
+  if (name === "search_saved_commands") return "正在准备工具：检索常用指令库…";
   if (name === "connect_ssh_host") return "正在准备工具：打开 SSH 主机连接…";
   if (name === "read_active_terminal_output") return "正在准备工具：读取当前终端输出…";
+  if (name === "read_sftp_file") return "正在准备工具：读取 SFTP 远端文件…";
   if (name === "run_ssh_diagnostic") return "正在准备工具：生成远端只读诊断命令…";
+  if (name.startsWith("mcp__")) return `正在准备 MCP 工具：${mcpWireToolDisplayName(name)}…`;
   return `正在准备工具：${name}…`;
 }
 
@@ -180,13 +237,14 @@ function ConnectionDetailsTrigger({ tipDisabled, ...props }: Omit<ComponentProps
 }
 
 function TurnView({
-  turn, outcome, target, currentProfileRevision, onDraftCommand, onConfirmConnect, onResolveApproval, onCancelDiagnostic,
+  turn, outcome, target, currentProfileRevision, onDraftCommand, onSaveCommand, onConfirmConnect, onResolveApproval, onCancelDiagnostic,
 }: {
   turn: DisplayTurn;
   outcome?: TurnOutcome;
   target: AssistantTerminalTarget | null;
   currentProfileRevision: string;
   onDraftCommand: Props["onDraftCommand"];
+  onSaveCommand?: Props["onSaveCommand"];
   onConfirmConnect?: (turnId: string, actionId: string, hostId: string) => void;
   onResolveApproval?: (actionId: string, decision: ApprovalDecision, approval?: ToolActionApproval) => void;
   onCancelDiagnostic?: (actionId: string) => void;
@@ -196,14 +254,14 @@ function TurnView({
   const draftDescription = canDraft ? `放入命令草稿 · ${draftTarget.label}`
     : draftTarget ? "请切回回复关联的终端" : "当前没有可用的终端";
   const sourceKind = turn.source?.kind ?? turn.attachmentMeta?.kind ?? null;
-  const sourceTargetLabel = turn.source?.target.label ?? turn.attachmentMeta?.label ?? "";
+  const sourceTargetLabel = turn.source?.label ?? turn.attachmentMeta?.label ?? "";
   const foreignRevision = outcome !== undefined && turn.profileRevision !== currentProfileRevision;
   const streamingSlots = outcome === undefined ? (turn.streamingTools ?? []) : [];
   const hasToolItems = Boolean(turn.toolActions?.length || streamingSlots.length);
   const waitingApproval = outcome === undefined && turn.toolActions?.some(action =>
     action.approval && (action.approval.type === "terminal_read" || action.approval.state === "pending"));
   const runningDiagnostic = outcome === undefined && turn.toolActions?.some(action =>
-    action.approval?.type === "ssh_diagnostic" && action.approval.state === "running");
+    action.approval && (action.approval.type !== "terminal_read" && action.approval.state === "running"));
 
   return <article className="ai-assistant-turn">
     <div className="ai-assistant-question">
@@ -219,7 +277,7 @@ function TurnView({
         {outcome !== "complete" && <span>{outcome === "stopped" ? "已停止"
           : outcome === "failed" ? "生成失败"
           : waitingApproval ? "等待人工审批…"
-          : runningDiagnostic ? "正在执行远端诊断…"
+          : runningDiagnostic ? "正在执行只读操作…"
           : "正在生成…"}</span>}
         {foreignRevision && <span className="ai-assistant-foreign-turn">其他配置记录（仅显示）</span>}
       </div>
@@ -249,6 +307,49 @@ function TurnView({
                       onClick={() => onResolveApproval?.(action.id, "reject", approval)}>拒绝</Button>
                     {canDraftDiag && <Button type="button" size="sm" variant="secondary"
                       onClick={() => onResolveApproval?.(action.id, "draft", approval)}>放入命令草稿</Button>}
+                    <Button type="button" size="sm" variant="primary"
+                      onClick={() => onResolveApproval?.(action.id, "approve", approval)}>批准执行</Button>
+                  </> : <Button type="button" size="sm" variant="secondary"
+                    onClick={() => onCancelDiagnostic?.(action.id)}>取消执行</Button>}
+                </div>
+              </li>;
+            }
+            if (approval.type === "sftp_read") {
+              return <li key={action.id} className="ai-assistant-approval-card" role="region" aria-label="工具执行审批">
+                <div className="ai-assistant-approval-header">
+                  <strong className="ai-assistant-approval-title">
+                    {approval.state === "running" ? "正在读取 · SFTP 远端文件" : "待审批 · 读取 SFTP 远端文件"}
+                  </strong>
+                  <span className="ai-assistant-approval-target">{approval.hostName}</span>
+                </div>
+                {approval.reason && <p className="ai-assistant-approval-reason">{approval.reason}</p>}
+                <pre className="ai-assistant-approval-command"><code>{approval.path}</code></pre>
+                <p className="ai-assistant-approval-meta">SFTP 只读读取 · 最多 8000 字符摘录 · 不修改远端文件</p>
+                {approval.state === "pending" && <div className="ai-assistant-approval-actions">
+                  <Button type="button" size="sm" variant="ghost"
+                    onClick={() => onResolveApproval?.(action.id, "reject", approval)}>拒绝</Button>
+                  <Button type="button" size="sm" variant="primary"
+                    onClick={() => onResolveApproval?.(action.id, "approve", approval)}>批准读取</Button>
+                </div>}
+              </li>;
+            }
+            if (approval.type === "mcp_tool") {
+              return <li key={action.id} className="ai-assistant-approval-card" role="region" aria-label="工具执行审批">
+                <div className="ai-assistant-approval-header">
+                  <strong className="ai-assistant-approval-title">
+                    {approval.state === "running" ? "正在调用 · MCP 扩展工具" : "待审批 · MCP 扩展工具"}
+                  </strong>
+                  <span className="ai-assistant-approval-target">{approval.serverName} · {approval.toolName}</span>
+                </div>
+                {approval.description && <p className="ai-assistant-approval-reason">{approval.description}</p>}
+                <pre className="ai-assistant-approval-command"><code>{approval.argumentsPreview}</code></pre>
+                <p className="ai-assistant-approval-meta">外部受管 MCP 工具 · 需经人工批准后调用 · 支持随时中止</p>
+                <div className="ai-assistant-approval-actions">
+                  {approval.state === "pending" ? <>
+                    <Button type="button" size="sm" variant="ghost"
+                      onClick={() => onResolveApproval?.(action.id, "reject", approval)}>拒绝</Button>
+                    <Button type="button" size="sm" variant="secondary"
+                      onClick={() => onResolveApproval?.(action.id, "allow_session", approval)}>本次会话允许</Button>
                     <Button type="button" size="sm" variant="primary"
                       onClick={() => onResolveApproval?.(action.id, "approve", approval)}>批准执行</Button>
                   </> : <Button type="button" size="sm" variant="secondary"
@@ -286,7 +387,13 @@ function TurnView({
             </div>
             {action.details && <details className="ai-assistant-tool-details">
               <summary>{action.details.summaryLabel}</summary>
-              {action.details.command && <pre className="ai-assistant-tool-command"><code>$ {action.details.command}</code></pre>}
+              {action.details.command && <div className="ai-assistant-tool-command-wrap">
+                <pre className="ai-assistant-tool-command"><code>$ {action.details.command}</code></pre>
+                {outcome === "complete" && onSaveCommand && <div className="ai-assistant-tool-command-actions">
+                  <Button type="button" size="sm" variant="ghost"
+                    onClick={event => onSaveCommand(action.details!.command!, event.currentTarget)}>保存为指令</Button>
+                </div>}
+              </div>}
               {action.details.previewText !== undefined && <pre className="ai-assistant-tool-output"><code>{action.details.previewText}</code></pre>}
               {(action.details.stdout !== undefined || action.details.stderr !== undefined) && <>
                 {action.details.stdout ? <pre className="ai-assistant-tool-output"><code>{action.details.stdout}</code></pre>
@@ -303,7 +410,9 @@ function TurnView({
         </li>)}
       </ul>}
       {turn.answer && <AssistantMarkdown text={turn.answer} allowActions={outcome === "complete"}
-        draftDescription={draftDescription} onDraft={canDraft ? text => onDraftCommand(text, draftTarget) : undefined} />}
+        draftDescription={draftDescription}
+        onDraft={canDraft && draftTarget ? text => onDraftCommand(text, draftTarget) : undefined}
+        onSaveCommand={onSaveCommand ? (text, button) => onSaveCommand(text, button) : undefined} />}
       {outcome === "complete" && turn.truncated && <p className="ai-assistant-truncated" role="status">
         回复已达到长度上限，可输入“继续”接着生成。
       </p>}
@@ -312,15 +421,16 @@ function TurnView({
 }
 
 function Conversation({
-  sessionId, profile, activationEpoch, profileLoading, profileError, switching, draftPresent, activeSessionIdRef,
+  sessionId, assistantMode, profile, activationEpoch, profileLoading, profileError, switching, draftPresent, activeSessionIdRef,
   hasRecordedTurnRef, activeTurnPresentRef, initialSession, hidden, profilePicker, profileFeedback, visible,
-  terminalTarget, sessionInfo, captureTerminal, validateTerminalTarget, onDraftCommand, onRunTool, onConfirmConnectHost,
+  terminalTarget, sessionInfo, captureTerminal, validateTerminalTarget, onDraftCommand, onSaveCommand, onRunTool, onConfirmConnectHost,
   pendingAttachment, onConsumePendingAttachment,
 }: Pick<Props,
-  "visible" | "terminalTarget" | "sessionInfo" | "captureTerminal" | "validateTerminalTarget" | "onDraftCommand"
+  "visible" | "terminalTarget" | "sessionInfo" | "captureTerminal" | "validateTerminalTarget" | "onDraftCommand" | "onSaveCommand"
   | "onRunTool" | "onConfirmConnectHost" | "pendingAttachment" | "onConsumePendingAttachment"
 > & {
   sessionId: string;
+  assistantMode: AssistantMode;
   profile: AssistantProfile;
   activationEpoch: AssistantActivation["epoch"];
   profileLoading: boolean;
@@ -349,6 +459,12 @@ function Conversation({
       attachmentMeta: stored.attachedTerminal && stored.attachmentKind
         ? { kind: stored.attachmentKind, label: stored.attachmentLabel ?? "" }
         : null,
+      toolActions: stored.toolAudit?.map(entry => ({
+        id: entry.id,
+        summary: entry.summary,
+        tone: entry.tone,
+        ...(entry.command ? { details: { summaryLabel: "查看当时诊断命令", command: entry.command } } : {}),
+      })),
     })),
   );
   const [pending, setPending] = useState<DisplayTurn | null>(null);
@@ -361,9 +477,11 @@ function Conversation({
   const latestRequestId = useRef<string | null>(null);
   const approvalResolverRef = useRef<{ actionId: string; resolve: (choice: ApprovalDecision | "aborted") => void } | null>(null);
   const diagnosticCancelRef = useRef<{ actionId: string; cancel: () => void } | null>(null);
+  const sessionTrustedMcpToolsRef = useRef<Set<string>>(new Set());
+  const localFileInputRef = useRef<HTMLInputElement>(null);
   const transcript = useRef<HTMLDivElement>(null);
   const followReply = useRef(true);
-  const stale = attachment !== null && !sameAssistantTarget(attachment.target, terminalTarget);
+  const stale = attachment !== null && attachment.target !== null && !sameAssistantTarget(attachment.target, terminalTarget);
   const profileIssue = profileError || scopeError;
   const profileUnavailable = profileLoading || !!profileIssue;
   const sendLabel = pending ? "停止生成" : "发送给助手";
@@ -418,7 +536,7 @@ function Conversation({
     setError("");
   }, [pendingAttachment, onConsumePendingAttachment]);
 
-  function readTerminal(kind: AssistantAttachmentKind) {
+  function readTerminal(kind: "selection" | "tail") {
     if (active.current) return;
     setError("");
     try {
@@ -426,6 +544,30 @@ function Conversation({
       const text = assistantSummary(captured.text);
       if (!text.trim()) throw new Error(kind === "selection" ? "请先在当前终端选择文本。" : "当前终端没有可用的文本摘录。");
       setAttachment({ ...captured, text, kind });
+    } catch (reason) {
+      setError(assistantErrorText(reason));
+    }
+  }
+
+  async function handleLocalFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || active.current) return;
+    setError("");
+    try {
+      if (file.size > assistantLocalFileLimitBytes) {
+        throw new Error("文件超过 512 KB 上限，请截取关键日志或配置片段后再添加。");
+      }
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (active.current) return;
+      const excerpt = extractLocalTextFileExcerpt(file.name, bytes);
+      setAttachment({
+        kind: "local-file",
+        target: null,
+        label: excerpt.label,
+        text: excerpt.text,
+        sourceNote: excerpt.sourceNote,
+      });
     } catch (reason) {
       setError(assistantErrorText(reason));
     }
@@ -445,6 +587,18 @@ function Conversation({
     setError(message);
     if (persist && isTauri() && finalized.question.trim()) {
       const currentSessionId = sessionIdRef.current;
+      const toolAudit: AssistantToolAuditEntry[] | undefined = finalized.toolActions?.length
+        ? finalized.toolActions.map(action => ({
+            id: action.id,
+            summary: action.confirmedSummary ?? action.summary,
+            tone: action.confirmedSummary
+              ? "success"
+              : action.tone === "running"
+                ? "neutral"
+                : action.tone,
+            ...(action.details?.command ? { command: action.details.command } : {}),
+          }))
+        : undefined;
       void recordAssistantHistoryTurn({
         sessionId: currentSessionId,
         turnId: finalized.id,
@@ -456,7 +610,8 @@ function Conversation({
         profileRevision: finalized.profileRevision,
         attachedTerminal: finalized.attachedTerminal,
         attachmentKind: finalized.source?.kind ?? null,
-        attachmentLabel: finalized.source?.target.label ?? null,
+        attachmentLabel: finalized.source?.label || null,
+        ...(toolAudit ? { toolAudit } : {}),
       }).then(saved => {
         if (saved && activeSessionIdRef.current === currentSessionId) hasRecordedTurnRef.current = true;
       }, () => undefined);
@@ -466,9 +621,12 @@ function Conversation({
   function runningToolLabel(name: string): string {
     if (name === "list_ssh_hosts") return "正在检索 SSH 主机列表…";
     if (name === "get_workbench_status") return "正在读取工作台状态…";
+    if (name === "search_saved_commands") return "正在检索常用指令库…";
     if (name === "connect_ssh_host") return "正在打开 SSH 主机连接…";
     if (name === "read_active_terminal_output") return "正在准备终端摘录审批…";
+    if (name === "read_sftp_file") return "正在准备 SFTP 文件读取审批…";
     if (name === "run_ssh_diagnostic") return "正在校验远端只读诊断命令…";
+    if (name.startsWith("mcp__")) return `正在准备 MCP 工具调用：${mcpWireToolDisplayName(name)}…`;
     return `正在执行 ${name}…`;
   }
 
@@ -595,7 +753,9 @@ function Conversation({
     let request: ActiveRequest | null = null;
     try {
       const excerpt = assistantSummary(attachment?.text ?? "");
-      const source = attachment && excerpt ? { kind: attachment.kind, target: attachment.target } : null;
+      const source: AttachmentSource | null = attachment && excerpt
+        ? { kind: attachment.kind, target: attachment.target, label: attachmentDisplayLabel(attachment) }
+        : null;
       const displayedQuestion = assistantQuestion(question);
       const baseMessages = assistantMessages(
         turns.filter(turn => turn.outcome === "complete"),
@@ -603,6 +763,7 @@ function Conversation({
         excerpt,
         profile.connectionRevision,
         activeSessionInfoText,
+        source ? { kind: source.kind, label: source.label } : null,
       );
       const turnId = crypto.randomUUID();
       const stream: ActiveRequest = {
@@ -618,7 +779,7 @@ function Conversation({
           toolActions: [],
         },
       };
-      if (attachment) validateTerminalTarget(attachment.target);
+      if (attachment?.target) validateTerminalTarget(attachment.target);
       request = stream;
       active.current = stream;
       latestRequestId.current = turnId;
@@ -627,7 +788,7 @@ function Conversation({
 
       const stepMessages: AssistantRequestMessage[] = [...baseMessages];
       for (let round = 0; round <= maxToolRounds; round++) {
-        const enableTools = Boolean(onRunTool) && round < maxToolRounds;
+        const enableTools = assistantMode === "agent" && Boolean(onRunTool) && round < maxToolRounds;
         const stepId = round === 0 ? turnId : crypto.randomUUID();
         const result = await runStep(stream, stepId, stepMessages, enableTools);
         if (!result || active.current !== stream) return;
@@ -723,6 +884,91 @@ function Conversation({
                   ok: false,
                   status: "rejected_by_user",
                   message: "用户拒绝发送当前终端输出，请根据已有信息回答或提示用户手动选择文本附加。",
+                }),
+              });
+            }
+            continue;
+          }
+
+          if (executed.kind === "approve_sftp_read") {
+            const sftpApproval: Extract<ToolActionApproval, { type: "sftp_read" }> = {
+              type: "sftp_read",
+              state: "pending",
+              hostName: executed.hostName,
+              path: executed.path,
+              reason: executed.reason,
+            };
+            updateToolBadge(stream, {
+              id: call.id,
+              summary: `待审批 · 读取 SFTP 文件：${executed.hostName}:${executed.path}`,
+              tone: "running",
+              approval: sftpApproval,
+            });
+            followReply.current = true;
+            const decision = await waitForUserApproval(stream, call.id);
+            if (decision === "aborted" || active.current !== stream) return;
+            if (decision !== "approve") {
+              updateToolBadge(stream, {
+                id: call.id,
+                summary: `已拒绝读取 SFTP 文件：${executed.hostName}:${executed.path}`,
+                tone: "warning",
+              });
+              stepMessages.push({
+                role: "tool",
+                toolCallId: call.id,
+                content: encodeAssistantToolJson({
+                  ok: false,
+                  status: "rejected_by_user",
+                  path: executed.path,
+                  message: "用户拒绝读取该 SFTP 远端文件，请勿重复请求同一路径。",
+                }),
+              });
+              continue;
+            }
+            updateToolBadge(stream, {
+              id: call.id,
+              summary: `正在读取 SFTP 文件：${executed.hostName}:${executed.path}…`,
+              tone: "running",
+              approval: { ...sftpApproval, state: "running" },
+            });
+            try {
+              const readResult = await executed.readFile();
+              if (active.current !== stream) return;
+              updateToolBadge(stream, {
+                id: call.id,
+                summary: `已读取 SFTP 文件：${executed.hostName}:${executed.path}`,
+                tone: "success",
+                details: {
+                  summaryLabel: `查看已读取的文件内容${readResult.sourceNote ? "（已截取）" : ""}`,
+                  previewText: readResult.text,
+                },
+              });
+              stepMessages.push({
+                role: "tool",
+                toolCallId: call.id,
+                content: encodeAssistantToolJson({
+                  ok: true,
+                  hostName: executed.hostName,
+                  path: executed.path,
+                  ...(readResult.sourceNote ? { sourceNote: readResult.sourceNote } : {}),
+                  content: readResult.text,
+                }),
+              });
+            } catch (reason) {
+              if (active.current !== stream) return;
+              const errMsg = assistantErrorText(reason);
+              updateToolBadge(stream, {
+                id: call.id,
+                summary: `读取 SFTP 文件失败：${errMsg}`,
+                tone: "warning",
+              });
+              stepMessages.push({
+                role: "tool",
+                toolCallId: call.id,
+                content: encodeAssistantToolJson({
+                  ok: false,
+                  path: executed.path,
+                  error: errMsg,
                 }),
               });
             }
@@ -851,6 +1097,126 @@ function Conversation({
             continue;
           }
 
+          if (executed.kind === "approve_mcp_tool") {
+            const trustKey = `${executed.serverId}:${executed.toolName}`;
+            const mcpApproval: Extract<ToolActionApproval, { type: "mcp_tool" }> = {
+              type: "mcp_tool",
+              state: "pending",
+              serverName: executed.serverName,
+              toolName: executed.toolName,
+              description: executed.description,
+              argumentsPreview: executed.argumentsPreview,
+            };
+
+            if (!sessionTrustedMcpToolsRef.current.has(trustKey)) {
+              updateToolBadge(stream, {
+                id: call.id,
+                summary: `待审批 · MCP 工具：${executed.serverName} · ${executed.toolName}`,
+                tone: "running",
+                approval: mcpApproval,
+              });
+              followReply.current = true;
+              const decision = await waitForUserApproval(stream, call.id);
+              if (decision === "aborted" || active.current !== stream) return;
+
+              if (decision === "reject" || (decision !== "approve" && decision !== "allow_session")) {
+                updateToolBadge(stream, {
+                  id: call.id,
+                  summary: `已拒绝 MCP 工具：${executed.serverName} · ${executed.toolName}`,
+                  tone: "warning",
+                  details: {
+                    summaryLabel: "查看已拒绝的调用参数",
+                    previewText: executed.argumentsPreview,
+                  },
+                });
+                stepMessages.push({
+                  role: "tool",
+                  toolCallId: call.id,
+                  content: encodeAssistantToolJson({
+                    ok: false,
+                    status: "rejected_by_user",
+                    serverName: executed.serverName,
+                    toolName: executed.toolName,
+                    message: "用户拒绝了本次外部 MCP 工具调用，请勿重复发起相同调用。",
+                  }),
+                });
+                continue;
+              }
+              if (decision === "allow_session") {
+                sessionTrustedMcpToolsRef.current.add(trustKey);
+              }
+            }
+
+            updateToolBadge(stream, {
+              id: call.id,
+              summary: `正在调用 MCP 工具：${executed.serverName} · ${executed.toolName}…`,
+              tone: "running",
+              approval: { ...mcpApproval, state: "running" },
+            });
+            const mcpAbort = new AbortController();
+            diagnosticCancelRef.current = { actionId: call.id, cancel: () => mcpAbort.abort() };
+            stream.abortWait = () => mcpAbort.abort();
+            try {
+              const mcpRes = await executed.execute(mcpAbort.signal);
+              if (diagnosticCancelRef.current?.actionId === call.id) {
+                diagnosticCancelRef.current = null;
+              }
+              stream.abortWait = undefined;
+              if (active.current !== stream) return;
+
+              const detailText = `调用参数:\n${executed.argumentsPreview}\n\n返回结果:\n${mcpRes.output}`;
+              updateToolBadge(stream, {
+                id: call.id,
+                summary: mcpRes.isError
+                  ? `MCP 工具返回错误：${executed.serverName} · ${executed.toolName}`
+                  : `已调用 MCP 工具：${executed.serverName} · ${executed.toolName}`,
+                tone: mcpRes.isError ? "warning" : "success",
+                details: {
+                  summaryLabel: `查看调用参数与返回结果${mcpRes.truncated ? "（已截断）" : ""}`,
+                  previewText: detailText,
+                },
+              });
+              stepMessages.push({
+                role: "tool",
+                toolCallId: call.id,
+                content: encodeAssistantToolJson({
+                  ok: !mcpRes.isError,
+                  serverName: executed.serverName,
+                  toolName: executed.toolName,
+                  truncated: mcpRes.truncated,
+                  output: mcpRes.output,
+                }),
+              });
+            } catch (reason) {
+              if (diagnosticCancelRef.current?.actionId === call.id) {
+                diagnosticCancelRef.current = null;
+              }
+              stream.abortWait = undefined;
+              if (active.current !== stream) return;
+              const errMsg = assistantErrorText(reason);
+              updateToolBadge(stream, {
+                id: call.id,
+                summary: `调用 MCP 工具失败：${executed.serverName} · ${executed.toolName}（${errMsg}）`,
+                tone: "warning",
+                details: {
+                  summaryLabel: "查看调用参数",
+                  previewText: executed.argumentsPreview,
+                },
+              });
+              stepMessages.push({
+                role: "tool",
+                toolCallId: call.id,
+                content: encodeAssistantToolJson({
+                  ok: false,
+                  serverName: executed.serverName,
+                  toolName: executed.toolName,
+                  error: errMsg,
+                }),
+              });
+            }
+            continue;
+          }
+
           updateToolBadge(stream, {
             id: call.id,
             summary: executed.summary,
@@ -903,11 +1269,17 @@ function Conversation({
               id: item.id,
               summary: item.approval.type === "ssh_diagnostic"
                 ? `已停止远端诊断：${item.approval.hostName}`
-                : `已停止读取终端输出：${item.approval.targetLabel}`,
+                : item.approval.type === "sftp_read"
+                  ? `已停止读取 SFTP 文件：${item.approval.hostName}:${item.approval.path}`
+                  : item.approval.type === "mcp_tool"
+                    ? `已停止 MCP 工具调用：${item.approval.serverName} · ${item.approval.toolName}`
+                    : `已停止读取终端输出：${item.approval.targetLabel}`,
               tone: "warning",
               details: item.approval.type === "ssh_diagnostic"
                 ? { summaryLabel: "查看未执行的命令", command: item.approval.command }
-                : undefined,
+                : item.approval.type === "mcp_tool"
+                  ? { summaryLabel: "查看未完成的调用参数", previewText: item.approval.argumentsPreview }
+                  : undefined,
             }
           : item,
       ),
@@ -950,21 +1322,24 @@ function Conversation({
       }}>
       {!turns.length && !pending && <div className="ai-assistant-empty">
         <MessageSquareMore size={26} aria-hidden="true" />
-        <p>{terminalTarget ? "可直接提问，也可以附加终端选区或摘录。" : "在下方输入问题，开始对话。"}</p>
+        <p>{terminalTarget ? "可直接提问，也可以附加终端选区、摘录或本地文本文件。" : "在下方输入问题或附加本地日志/配置文件，开始对话。"}</p>
       </div>}
       {turns.map(turn => <TurnView key={turn.id} turn={turn} outcome={turn.outcome}
         target={terminalTarget} currentProfileRevision={profile.connectionRevision}
-        onDraftCommand={onDraftCommand} onConfirmConnect={handleConfirmConnect} />)}
+        onDraftCommand={onDraftCommand} onSaveCommand={onSaveCommand} onConfirmConnect={handleConfirmConnect} />)}
       {pending && <TurnView turn={pending} target={terminalTarget} currentProfileRevision={profile.connectionRevision}
-        onDraftCommand={onDraftCommand} onResolveApproval={handleResolveApproval} onCancelDiagnostic={handleCancelDiagnostic} />}
+        onDraftCommand={onDraftCommand} onSaveCommand={onSaveCommand}
+        onResolveApproval={handleResolveApproval} onCancelDiagnostic={handleCancelDiagnostic} />}
     </div>
     <form className="ai-assistant-compose ui-scroll-area" autoComplete="off" onSubmit={event => {
       event.preventDefault();
       void send();
     }}>
+      <input ref={localFileInputRef} type="file" hidden accept={localFileAccept}
+        onChange={event => void handleLocalFileChange(event)} />
       {attachment && <div className="ai-assistant-attachment">
         <div className="ai-assistant-attachment-heading">
-          <strong>{attachmentLabel[attachment.kind]} · {attachment.target.label}</strong>
+          <strong>{attachmentLabel[attachment.kind]}{attachmentDisplayLabel(attachment) ? ` · ${attachmentDisplayLabel(attachment)}` : ""}</strong>
           <SuTermTooltip content="移除终端附件">
             <IconButton type="button" icon="close" size="sm" variant="ghost" label="移除终端附件"
               disabled={!!pending} onClick={() => { setAttachment(null); setError(""); }} />
@@ -995,19 +1370,27 @@ function Conversation({
           rows={2} value={question} disabled={!!pending} maxLength={assistantQuestionLimit}
           onChange={event => setQuestion(event.target.value)} />
         <div className="ai-assistant-editor-toolbar">
-          {terminalTarget && (!attachment || stale) && <div className="ai-assistant-capture-actions">
-            <SuTermTooltip content="添加终端选区">
-              <Button type="button" size="sm" variant="ghost" data-icon-only aria-label="添加终端选区"
-                disabled={!!pending} data-terminal-action="attach" onClick={() => readTerminal("selection")}>
-                <TextCursorInput size={16} aria-hidden="true" />
+          {(!attachment || stale) && <div className="ai-assistant-capture-actions">
+            <SuTermTooltip content="添加本地文本文件">
+              <Button type="button" size="sm" variant="ghost" data-icon-only aria-label="添加本地文本文件"
+                disabled={!!pending} onClick={() => localFileInputRef.current?.click()}>
+                <FileText size={16} aria-hidden="true" />
               </Button>
             </SuTermTooltip>
-            <SuTermTooltip content="添加终端摘录">
-              <Button type="button" size="sm" variant="ghost" data-icon-only aria-label="添加终端摘录"
-                disabled={!!pending} onClick={() => readTerminal("tail")}>
-                <ScrollText size={16} aria-hidden="true" />
-              </Button>
-            </SuTermTooltip>
+            {terminalTarget && <>
+              <SuTermTooltip content="添加终端选区">
+                <Button type="button" size="sm" variant="ghost" data-icon-only aria-label="添加终端选区"
+                  disabled={!!pending} data-terminal-action="attach" onClick={() => readTerminal("selection")}>
+                  <TextCursorInput size={16} aria-hidden="true" />
+                </Button>
+              </SuTermTooltip>
+              <SuTermTooltip content="添加终端摘录">
+                <Button type="button" size="sm" variant="ghost" data-icon-only aria-label="添加终端摘录"
+                  disabled={!!pending} onClick={() => readTerminal("tail")}>
+                  <ScrollText size={16} aria-hidden="true" />
+                </Button>
+              </SuTermTooltip>
+            </>}
           </div>}
           {profilePicker}
           <SuTermTooltip content={sendLabel}>
@@ -1029,9 +1412,10 @@ function Conversation({
   </div>;
 }
 
-export function AiAssistant({ onClose, onOpenSettings, ...conversationProps }: Props) {
+export function AiAssistant({ onClose, onOpenSettings, enabledMcpToolCount = 0, ...conversationProps }: Props) {
   const { collection: { profiles, defaultId, active }, loading, loaded: profilesLoaded, error } = useAssistantProfiles(conversationProps.visible);
   const historyState = useAssistantHistoryStatus(conversationProps.visible);
+  const [assistantMode, setAssistantMode] = useState<AssistantMode>(readInitialAssistantMode);
   const [conversationId, setConversationId] = useState(0);
   const [draftSessionId, setDraftSessionId] = useState(() => crypto.randomUUID());
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -1065,6 +1449,15 @@ export function AiAssistant({ onClose, onOpenSettings, ...conversationProps }: P
     ? profiles.find(candidate => candidate.id === switchConfirmation.targetId) : undefined;
   const switching = activating || !!switchTarget || historyOpening;
   const canChooseProfile = profiles.length > 0 && !loading && !error;
+
+  function selectAssistantMode(nextMode: AssistantMode) {
+    setAssistantMode(nextMode);
+    try {
+      localStorage.setItem(modePreferenceKey, nextMode);
+    } catch {
+      // Ignore storage quota errors; mode still applies to active conversation.
+    }
+  }
 
   function resetToFreshConversation() {
     setLoadedSession(null);
@@ -1184,6 +1577,10 @@ export function AiAssistant({ onClose, onOpenSettings, ...conversationProps }: P
       <dl className="ai-assistant-profile-details">
         <dt>配置</dt><dd>{profile.name}</dd>
         <dt>模型</dt><dd>{profile.model}</dd>
+        <dt>对话模式</dt>
+        <dd>{assistantMode === "agent"
+          ? (enabledMcpToolCount > 0 ? `排障助手（内置 + ${enabledMcpToolCount} 个 MCP 工具）` : "排障助手（内置工作台工具）")
+          : "仅问答（不调用工具）"}</dd>
         <dt>网络代理</dt><dd>{assistantProxyLabels[profile.proxyMode ?? "system"]}</dd>
         <dt>发送目标</dt><dd>{profile.endpoint}</dd>
       </dl>
@@ -1217,7 +1614,32 @@ export function AiAssistant({ onClose, onOpenSettings, ...conversationProps }: P
     }
   }}>
     <header className="ai-assistant-heading">
-      <h2>{historyOpen ? "历史会话" : "AI 助手"}</h2>
+      <div className="ai-assistant-heading-title">
+        <h2>{historyOpen ? "历史会话" : "AI 助手"}</h2>
+        {desktop && profile && !historyOpen && <div className="ai-assistant-mode-picker"><DropdownMenu side="bottom" align="start" trigger={
+          <Button type="button" size="sm" variant="ghost"
+            disabled={switching} aria-label="切换助手模式"
+            aria-description={assistantMode === "agent" ? "排障助手（启用工具）" : "仅问答（不调用工具）"}>
+            <span className="ai-assistant-mode-label">
+              <span>{assistantMode === "agent" ? "排障助手" : "仅问答"}</span>
+              <ChevronDown size={12} aria-hidden="true" />
+            </span>
+          </Button>
+        } items={[
+          {
+            id: "agent",
+            label: assistantMode === "agent" ? "排障助手（当前 · 工作台与 MCP 工具）" : "排障助手（工作台与 MCP 工具）",
+            disabled: assistantMode === "agent",
+            onSelect: () => selectAssistantMode("agent"),
+          },
+          {
+            id: "ask",
+            label: assistantMode === "ask" ? "仅问答（当前 · 纯问答与命令草稿）" : "仅问答（纯问答与命令草稿）",
+            disabled: assistantMode === "ask",
+            onSelect: () => selectAssistantMode("ask"),
+          },
+        ]} /></div>}
+      </div>
       <div className="ai-assistant-heading-actions">
         {desktop && <>
           <SuTermTooltip content={historyOpen ? "返回对话" : "历史会话"}>
@@ -1267,7 +1689,7 @@ export function AiAssistant({ onClose, onOpenSettings, ...conversationProps }: P
           }}
         />
       </>}
-      <Conversation key={conversationKey} sessionId={currentSessionId} profile={profile} activationEpoch={active.epoch}
+      <Conversation key={conversationKey} sessionId={currentSessionId} assistantMode={assistantMode} profile={profile} activationEpoch={active.epoch}
         profileLoading={loading} profileError={error} switching={switching} draftPresent={draftPresent}
         activeSessionIdRef={activeSessionIdRef} hasRecordedTurnRef={hasRecordedTurnRef}
         activeTurnPresentRef={activeTurnPresentRef} initialSession={activeLoadedSession} hidden={historyOpen}
