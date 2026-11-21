@@ -156,6 +156,66 @@ async function setClipboard(page: Page, text: string) {
   await page.evaluate(text => { (window as OperationsWindow).__operationsClipboard.text = text; }, text);
 }
 
+test("Ctrl+left opens terminal web links without opening on clicks, drags or other schemes", async ({ page }) => {
+  const { pane, backendId } = await openTerminal(page);
+  const report = "https://example.invalid/report?id=1#summary";
+  const destination = "http://example.invalid/osc8";
+  const linkedLabel = "Open archived report";
+  const fileLabel = "Open local file";
+  const oscLink = (url: string, label: string) => `\x1b]8;;${url}\x1b\\${label}\x1b]8;;\x1b\\`;
+  await outputSsh(page, backendId, `\r\nReport: ${report}\r\n${oscLink(destination, linkedLabel)}\r\n${oscLink("file:///C:/ignored", fileLabel)}\r\n`);
+  await expect.poll(() => bufferText(pane)).toContain(fileLabel);
+
+  const pointAt = (text: string, offset: number) => pane.evaluate((element, { text, offset }) => {
+    const terminal = (window as OperationsWindow).__operationsTerminals[element.getAttribute("data-session-id")!];
+    const buffer = terminal.buffer.active;
+    const screen = element.querySelector(".xterm-screen")!.getBoundingClientRect();
+    for (let row = 0; row < terminal.rows; row++) {
+      const column = buffer.getLine(buffer.viewportY + row)?.translateToString(false).indexOf(text) ?? -1;
+      if (column >= 0) return { x: screen.x + (column + offset + .5) * screen.width / terminal.cols,
+        y: screen.y + (row + .5) * screen.height / terminal.rows };
+    }
+    throw new Error(`Terminal text is outside the viewport: ${text}`);
+  }, { text, offset });
+  const urlsOpened = async () => (await sshCalls(page, "open_terminal_link")).map(call => call.args.url);
+  const plain = await pointAt(report, 12);
+  const anotherCell = await pointAt(report, 23);
+  const osc = await pointAt(linkedLabel, 4);
+  const file = await pointAt(fileLabel, 4);
+
+  await page.mouse.click(plain.x, plain.y);
+  await page.mouse.click(osc.x, osc.y);
+  expect(await urlsOpened()).toEqual([]);
+  await page.keyboard.down("Control");
+  await page.mouse.click(plain.x, plain.y, { button: "right" });
+  await page.mouse.move(plain.x, plain.y);
+  await page.mouse.down();
+  await page.mouse.move(anotherCell.x, anotherCell.y, { steps: 4 });
+  await page.mouse.up();
+  await expect.poll(() => selection(pane)).not.toBe("");
+  expect(await urlsOpened()).toEqual([]);
+  await page.keyboard.up("Control");
+
+  await page.keyboard.down("Control");
+  await page.mouse.click(plain.x, plain.y);
+  await expect.poll(urlsOpened).toEqual([report]);
+  await page.mouse.click(osc.x, osc.y);
+  await expect.poll(urlsOpened).toEqual([report, destination]);
+  await page.mouse.click(file.x, file.y);
+  await page.keyboard.up("Control");
+  expect(await urlsOpened()).toEqual([report, destination]);
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+
+  await outputSsh(page, backendId, "\x1b[?1000h\x1b[?1006h");
+  await expect.poll(() => pane.evaluate(element =>
+    (window as OperationsWindow).__operationsTerminals[element.getAttribute("data-session-id")!].modes.mouseTrackingMode)).toBe("vt200");
+  await page.keyboard.down("Control");
+  await page.mouse.click(plain.x, plain.y);
+  await page.keyboard.up("Control");
+  await expect.poll(() => writes(page, backendId)).toMatch(/\x1b\[<16;\d+;\d+M/u);
+  expect(await urlsOpened()).toEqual([report, destination]);
+});
+
 test("host group combobox and its portaled options retain terminal shortcuts", async ({ page }) => {
   const { pane, backendId } = await openTerminal(page);
   await setClipboard(page, "GROUP_CLIPBOARD_TEXT");
@@ -1007,6 +1067,7 @@ test("toolbar script load cannot write after the original terminal reconnects", 
 
 test("folded output copies its visible projection selection and pastes once into the underlying terminal", async ({ page }) => {
   const { pane, backendId } = await openTerminal(page);
+  const report = "https://example.invalid/projected-report";
   const binding = await pane.evaluate(async element => {
     const runtime = (window as OperationsWindow).__operationsRuntimes[element.getAttribute("data-session-id")!];
     await runtime.enableShell("bash");
@@ -1016,7 +1077,7 @@ test("folded output copies its visible projection selection and pastes once into
   const osc = (sequence: number, kind: string, text: string) =>
     `\x1b]777;suterm;1;${binding.token};${binding.generation};${sequence};${kind};${Buffer.from(text).toString("base64")}\x07`;
   await outputSsh(page, backendId, "\x1b[2J\x1b[H\x1b[3J" + osc(1, "ready", "bash") + osc(2, "command", "status")
-    + "HIDDEN_FIRST\r\nHIDDEN_SECOND\r\n" + osc(3, "finished", "0") + "fixture$ ");
+    + "HIDDEN_FIRST\r\nHIDDEN_SECOND\r\n" + osc(3, "finished", "0") + `${report}\r\nfixture$ `);
   await expect.poll(() => bufferText(pane)).toContain("HIDDEN_SECOND");
 
   await chooseTerminalAction(page, "命令输出");
@@ -1050,6 +1111,12 @@ test("folded output copies its visible projection selection and pastes once into
   await click();
   await expect.poll(async () => (await sshCalls(page, "ssh_write")).slice(before).map(call => [call.args.sessionId, call.args.data]))
     .toEqual([[backendId, "folded"]]);
+  const projectedLink = screen.locator(".xterm-rows > div").filter({ hasText: report });
+  const linkBox = (await projectedLink.boundingBox())!;
+  await page.keyboard.down("Control");
+  await page.mouse.click(linkBox.x + 3 * cell, linkBox.y + linkBox.height / 2);
+  await page.keyboard.up("Control");
+  await expect.poll(async () => (await sshCalls(page, "open_terminal_link")).map(call => call.args.url)).toEqual([report]);
 });
 
 test("paste shortcuts on a host row never send clipboard data to an open terminal", async ({ page }) => {

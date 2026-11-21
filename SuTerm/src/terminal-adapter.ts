@@ -10,6 +10,7 @@ import {
   type TerminalAction,
 } from "./terminal-actions";
 import type { TerminalGraphicsProjection } from "./terminal-graphics";
+import { installTerminalLinks } from "./terminal-links";
 
 export type TerminalInputOrigin =
   | "input"
@@ -381,6 +382,7 @@ export class TerminalCommandFolding implements IDisposable {
     onProjectionChange?: (
       projection: TerminalGraphicsProjection | null,
     ) => void;
+    onLinkError?: (message: string) => void;
   };
 
   constructor(
@@ -388,12 +390,7 @@ export class TerminalCommandFolding implements IDisposable {
     host: HTMLElement,
     send: (data: string | Uint8Array, origin: TerminalInputOrigin) => void,
     changed: () => void,
-    options: {
-      onAction?: (action: TerminalAction) => void;
-      onProjectionChange?: (
-        projection: TerminalGraphicsProjection | null,
-      ) => void;
-    } = {},
+    options: TerminalCommandFolding["options"] = {},
   ) {
     this.terminal = terminal;
     this.host = host;
@@ -530,6 +527,15 @@ export class TerminalCommandFolding implements IDisposable {
       this.hideProjection();
       return;
     }
+    const {
+      cols: _cols,
+      rows: _rows,
+      linkHandler: _linkHandler,
+      ...options
+    } = this.terminal.options as ITerminalOptions & {
+      cols: number;
+      rows: number;
+    };
     if (!this.projection) {
       this.projectionHost = document.createElement("div");
       Object.assign(this.projectionHost.style, {
@@ -540,11 +546,12 @@ export class TerminalCommandFolding implements IDisposable {
       this.host.style.position = "relative";
       this.host.append(this.projectionHost);
       this.projection = new Terminal({
-        ...this.terminal.options,
+        ...options,
         cols: this.terminal.cols,
         rows: this.terminal.rows,
       });
       this.projection.open(this.projectionHost);
+      installTerminalLinks(this.projection, this.options.onLinkError);
       this.projectionInput = new TerminalInputAdapter(this.projection);
       this.projectionInput.bindComposition();
       this.projectionEvents.push(
@@ -576,14 +583,6 @@ export class TerminalCommandFolding implements IDisposable {
       if (focused) this.projection.focus();
     }
     const projected = this.projection;
-    const {
-      cols: _cols,
-      rows: _rows,
-      ...options
-    } = this.terminal.options as ITerminalOptions & {
-      cols: number;
-      rows: number;
-    };
     projected.options = options;
     const previousCols = projected.cols;
     const previousSelectionText = projected.getSelection();

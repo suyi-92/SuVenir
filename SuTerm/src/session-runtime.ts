@@ -47,6 +47,7 @@ import {
 import { TerminalVtPrefix } from "./terminal-protocols-vt-prefix";
 import { readHostEncoding, saveHostEncoding } from "./host-encoding";
 import { installTerminalGraphics } from "./terminal-graphics";
+import { installTerminalLinks } from "./terminal-links";
 import {
   TerminalTransferController,
   NativeTransferFiles,
@@ -346,6 +347,7 @@ export class SessionRuntime {
         onAction: (action) => this.actionHandler?.(action),
         onProjectionChange: (projection) =>
           this.graphics?.setProjection(projection),
+        onLinkError: (message) => this.update({ terminalIssue: message }),
       },
     );
     this.terminal.parser.registerOscHandler(
@@ -601,6 +603,7 @@ export class SessionRuntime {
       const terminal = this.terminal;
       const element = this.element;
       terminal.open(element);
+      installTerminalLinks(terminal, (message) => this.update({ terminalIssue: message }));
       this.inputAdapter.bindComposition();
       this.graphics = installTerminalGraphics(terminal, {
         sendRaw: (bytes) => {
@@ -1828,11 +1831,12 @@ export class SessionRuntime {
     this.element.style.position = "relative";
     if (this.terminal.element)
       this.terminal.element.style.visibility = "hidden";
+    const { linkHandler: _linkHandler, ...terminalOptions } = this.terminal.options;
     const tmux = new TmuxManagedTerminal({
       sessionId: this.sessionId,
       attempt,
       encoding: this.snapshot.encoding,
-      terminalOptions: { ...this.terminal.options, disableStdin: false },
+      terminalOptions: { ...terminalOptions, disableStdin: false },
       sendRaw: async (bytes) => {
         if (!this.isCurrent(connection) || !this.send(bytes, "tmux"))
           throw new Error("tmux控制通道已失效或队列已满");
@@ -1920,6 +1924,7 @@ export class SessionRuntime {
               onAction: (action) => this.actionHandler?.(action),
               onProjectionChange: (projection) =>
                 tmux.getPaneGraphics(paneId)?.setProjection(projection),
+              onLinkError: (message) => this.update({ terminalIssue: message }),
             },
           ),
         };

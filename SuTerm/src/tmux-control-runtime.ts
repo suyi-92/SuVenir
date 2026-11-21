@@ -33,6 +33,7 @@ import {
   type TmuxPane,
 } from "./tmux-control";
 import { TmuxControlView } from "./tmux-control-view";
+import { installTerminalLinks } from "./terminal-links";
 import "./tmux-control.css";
 
 export interface TmuxManagedSnapshot extends TmuxControlSnapshot {
@@ -334,6 +335,7 @@ export class TmuxManagedTerminal {
     const search = new SearchAddon();
     terminal.loadAddon(search);
     terminal.open(element);
+    installTerminalLinks(terminal, this.error);
     input.bindComposition();
     let surface: Surface;
     const graphics = installTerminalGraphics(terminal, {

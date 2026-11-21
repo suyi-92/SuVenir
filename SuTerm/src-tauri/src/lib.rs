@@ -24,6 +24,7 @@ mod terminal_transfer;
 mod terminal_recording;
 mod terminal_actions;
 mod terminal_clipboard;
+mod terminal_links;
 mod remote_desktop;
 #[cfg(windows)]
 mod terminal_ime;
@@ -161,6 +162,7 @@ pub fn run() {
             config_webdav::config_webdav_publish,
             ai_assistant::assistant_chat_complete,
             terminal_clipboard::terminal_read_clipboard,
+            terminal_links::open_terminal_link,
             remote_desktop::pick_vnc_viewer,
             remote_desktop::launch_remote_desktop,
             native_windows::native_windows_owner_register,
