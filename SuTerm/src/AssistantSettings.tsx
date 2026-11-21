@@ -5,8 +5,19 @@ import { NativeSecretField } from "./NativeSecretField";
 import {
   assistantErrorText, deleteAssistantProfile, queryAssistantModels, refreshAssistantProfiles, saveAssistantProfile,
   setDefaultAssistantProfile, testAssistantProfile, useAssistantProfiles,
-  type AssistantModelQuery, type AssistantProfile, type AssistantProfileCollection,
+  type AssistantModelQuery, type AssistantProfile, type AssistantProfileCollection, type AssistantProxyMode,
 } from "./assistant-profile";
+import {
+  clearAssistantHistory, formatHistoryBytes, refreshAssistantHistoryStatus, retryAssistantHistory,
+  updateAssistantHistorySettings, useAssistantHistoryStatus,
+} from "./assistant-history";
+
+const retentionOptions = [
+  { value: "7", label: "7 天" },
+  { value: "30", label: "30 天" },
+  { value: "90", label: "90 天" },
+  { value: "365", label: "365 天" },
+];
 
 const providerPresets = [
   { value: "openrouter", label: "OpenRouter", endpoint: "https://openrouter.ai/api/v1" },
@@ -16,8 +27,18 @@ const providerOptions = [
   { value: "custom", label: "自定义 HTTPS" },
   ...providerPresets.map(({ value, label }) => ({ value, label })),
 ];
+const proxyOptions = [
+  { value: "system", label: "系统代理（默认）" },
+  { value: "local", label: "本地 7890 (SOCKS5)" },
+  { value: "direct", label: "直连（不使用代理）" },
+];
 
-type ProfileFields = Pick<AssistantProfile, "name" | "endpoint" | "model">;
+type ProfileFields = {
+  name: string;
+  endpoint: string;
+  model: string;
+  proxyMode: AssistantProxyMode;
+};
 type Mutation = "save" | "default" | "delete";
 type Preview<T> = { phase: "loading" } | { phase: "ready"; value: T } | { phase: "error"; error: string };
 type DeleteConfirmation = { profile: AssistantProfile; activeEpoch: string | null };
@@ -53,6 +74,7 @@ function useDraftPreview<T>(scope: string) {
 /** The settings window receives field and status props. The key stays out of the view tree. */
 export function useAssistantSettings(open: boolean) {
   const { collection, loading, error: readError } = useAssistantProfiles(open);
+  const history = useAssistantHistoryStatus(open);
   const [editing, setEditing] = useState<AssistantProfile | null | undefined>();
   const [draft, setDraft] = useState<ProfileFields | null>(null);
   const [replaceKey, setReplaceKey] = useState(false);
@@ -62,6 +84,12 @@ export function useAssistantSettings(open: boolean) {
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState<Mutation | null>(null);
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const [historyStatusText, setHistoryStatusText] = useState("");
+  const [historyError, setHistoryError] = useState("");
+  const [clearingHistory, setClearingHistory] = useState(false);
+  const historyPending = useRef(false);
+  const historyGeneration = useRef(0);
   const pendingMutation = useRef(false);
   const key = useRef("");
   const keyVersion = useRef(0);
@@ -70,7 +98,9 @@ export function useAssistantSettings(open: boolean) {
 
   const { profiles, defaultId, active } = collection;
   const profile = editing === undefined ? profiles.find(item => item.id === defaultId) ?? profiles[0] ?? null : editing;
-  const saved = profile ?? { name: "", endpoint: "", model: "" };
+  const saved: ProfileFields = profile
+    ? { name: profile.name, endpoint: profile.endpoint, model: profile.model, proxyMode: profile.proxyMode ?? "system" }
+    : { name: "", endpoint: "", model: "", proxyMode: "system" };
   const fields = draft ?? saved;
   const hasSavedKey = profile?.hasKey ?? false;
   const currentProfile = profile && profiles.find(item => item.id === profile.id);
@@ -82,7 +112,7 @@ export function useAssistantSettings(open: boolean) {
   const hasEndpoint = Boolean(fields.endpoint.trim());
   const hasModel = Boolean(fields.model.trim());
   const changed = fields.name.trim() !== saved.name || fields.endpoint.trim() !== saved.endpoint
-    || fields.model.trim() !== saved.model || replaceKey || removeKey;
+    || fields.model.trim() !== saved.model || fields.proxyMode !== saved.proxyMode || replaceKey || removeKey;
   const blocked = busy !== null || loading || Boolean(readError);
   const formBlocked = blocked || stale;
   const canSave = hasEndpoint && hasModel && Boolean(fields.name.trim()) && changed;
@@ -119,9 +149,52 @@ export function useAssistantSettings(open: boolean) {
   }
 
   useEffect(() => {
-    if (open) void refreshAssistantProfiles();
-    else resetEditor(undefined);
+    if (open) {
+      void refreshAssistantProfiles();
+      void refreshAssistantHistoryStatus();
+    } else {
+      historyGeneration.current++;
+      resetEditor(undefined);
+      setClearingHistory(false);
+      setHistoryStatusText("");
+      setHistoryError("");
+    }
   }, [open]);
+
+  async function runHistoryAction(operation: () => Promise<unknown>, successText?: string) {
+    if (!open || historyPending.current) return;
+    const current = historyGeneration.current;
+    historyPending.current = true;
+    setHistoryBusy(true);
+    setHistoryStatusText("");
+    setHistoryError("");
+    try {
+      await operation();
+      if (historyGeneration.current === current) {
+        if (successText) setHistoryStatusText(successText);
+      }
+    } catch (reason) {
+      if (historyGeneration.current === current) setHistoryError(assistantErrorText(reason));
+    } finally {
+      historyPending.current = false;
+      setHistoryBusy(false);
+    }
+  }
+
+  function saveHistorySettings(enabled: boolean, retentionDays?: number) {
+    void runHistoryAction(() => updateAssistantHistorySettings({ enabled, retentionDays }), "会话历史设置已保存。");
+  }
+
+  function confirmClearHistory() {
+    void runHistoryAction(async () => {
+      await clearAssistantHistory();
+      setClearingHistory(false);
+    }, "已清除全部 AI 会话历史。");
+  }
+
+  function retryHistory() {
+    void runHistoryAction(() => retryAssistantHistory());
+  }
 
   function reloadSettings() {
     resetEditor(undefined);
@@ -134,21 +207,29 @@ export function useAssistantSettings(open: boolean) {
 
   function edit(values: Partial<ProfileFields>) {
     if (!editorReady()) return;
-    if (values.endpoint !== undefined && values.endpoint !== fields.endpoint) {
+    if ((values.endpoint !== undefined && values.endpoint !== fields.endpoint)
+      || (values.proxyMode !== undefined && values.proxyMode !== fields.proxyMode)) {
       query.clear();
       test.clear();
     }
     if (values.model !== undefined && values.model !== fields.model) test.clear();
     setEditing(profile);
-    setDraft(current => ({ ...(current ?? { name: saved.name, endpoint: saved.endpoint, model: saved.model }), ...values }));
+    setDraft(current => ({
+      ...(current ?? { name: saved.name, endpoint: saved.endpoint, model: saved.model, proxyMode: saved.proxyMode }),
+      ...values,
+    }));
     clearStatus();
   }
 
   function connectionInput(): AssistantModelQuery {
     const apiKey = key.current.trim();
     return {
-      id: profile?.id ?? null, endpoint: fields.endpoint.trim(), expectedRevision: profile?.revision ?? null,
-      keyAction: apiKey ? "replace" : removeKey ? "remove" : "keep", ...(apiKey && { apiKey }),
+      id: profile?.id ?? null,
+      endpoint: fields.endpoint.trim(),
+      proxyMode: fields.proxyMode,
+      expectedRevision: profile?.revision ?? null,
+      keyAction: apiKey ? "replace" : removeKey ? "remove" : "keep",
+      ...(apiKey && { apiKey }),
     };
   }
 
@@ -245,6 +326,8 @@ export function useAssistantSettings(open: boolean) {
         <TextField label="AI 服务地址" name="assistant-endpoint" type="url" required maxLength={2048}
           placeholder="https://api.example.net/v1" value={fields.endpoint} onChange={event => edit({ endpoint: event.target.value })} />
         <p className="ssh-hint">填写 HTTPS 基础地址或完整的 Chat Completions 地址。</p>
+        <SelectField label="网络代理" value={fields.proxyMode} options={proxyOptions}
+          onValueChange={value => edit({ proxyMode: value as AssistantProxyMode })} />
         <NativeSecretField key={keyField} label="API 密钥（可选）" name={`assistant-key-${keyField}`} disabled={formBlocked}
           onValueChange={value => {
             if (!editorReady() || keyField !== keyVersion.current) return;
@@ -316,5 +399,44 @@ export function useAssistantSettings(open: boolean) {
       <Button type="button" variant="secondary" size="sm" disabled={loading || busy !== null} onClick={reloadSettings}>重新读取</Button>
     </div>}
     {status && <p role="status" className="ssh-hint">{status}</p>}
+    <div className="assistant-history-settings" data-setting-item="assistant-history">
+      <h3>会话历史</h3>
+      <Checkbox label="保存 AI 会话历史" checked={history.status.enabled}
+        disabled={historyBusy || history.loading || Boolean(history.error)}
+        onCheckedChange={value => { void saveHistorySettings(value === true, history.status.retentionDays); }} />
+      <p className="ssh-hint">仅保存问答文本与附件标签，不保存终端附件原文、会话信息原文和 API 密钥。</p>
+      <div className="assistant-history-retention">
+        <SelectField label="历史保留期限" value={String(history.status.retentionDays)} options={retentionOptions}
+          disabled={historyBusy || history.loading || Boolean(history.error)}
+          onValueChange={value => {
+            const days = Number(value);
+            if (Number.isInteger(days)) void saveHistorySettings(history.status.enabled, days);
+          }} />
+      </div>
+      <p className="ssh-hint">
+        已保存 {history.status.sessionCount} 个会话 · {formatHistoryBytes(history.status.databaseBytes)} / {formatHistoryBytes(history.status.budgetBytes)}
+      </p>
+      {!clearingHistory ? <div className="assistant-profile-actions">
+        <Button type="button" variant="secondary" size="sm"
+          disabled={historyBusy || history.loading || Boolean(history.error) || history.status.sessionCount === 0}
+          onClick={() => { setClearingHistory(true); setHistoryStatusText(""); setHistoryError(""); }}>清除全部会话历史</Button>
+      </div> : <div className="assistant-delete-confirmation">
+        <Notice tone="warning">将永久删除全部 {history.status.sessionCount} 个已保存的 AI 会话历史，且无法恢复。</Notice>
+        <div className="assistant-profile-actions">
+          <Button type="button" variant="secondary" size="sm" disabled={historyBusy}
+            onClick={() => setClearingHistory(false)}>取消清除</Button>
+          <Button type="button" variant="danger" size="sm" loading={historyBusy}
+            onClick={() => void confirmClearHistory()}>确认清除</Button>
+        </div>
+      </div>}
+      {(history.error || historyError) && <>
+        <Notice tone="danger">{history.error || historyError}</Notice>
+        <div className="assistant-profile-actions">
+          <Button type="button" variant="secondary" size="sm" disabled={historyBusy}
+            onClick={() => void retryHistory()}>重试读取历史</Button>
+        </div>
+      </>}
+      {historyStatusText && <p role="status" className="ssh-hint">{historyStatusText}</p>}
+    </div>
   </div>;
 }

@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assistantMessages, assistantQuestionLimit, assistantSummary, assistantSummaryLimit, sameAssistantTarget,
-  type AssistantTurn } from "../src/ai-assistant.ts";
+import {
+  assistantMessages, assistantQuestionLimit, assistantSessionInfoLimit, assistantSummary,
+  assistantSummaryLimit, formatAssistantSessionInfo, sameAssistantTarget, searchAssistantHosts,
+  type AssistantTurn,
+} from "../src/ai-assistant.ts";
+import {
+  clampDiagnosticTimeoutSec, encodeAssistantToolJson, inspectDiagnosticCommand,
+  maxToolResultBytes, runManagedSshDiagnostic, stripAnsiAndControls, summarizeWorkbenchStatus,
+} from "../src/assistant-tools.ts";
 
 test("terminal preview uses a bounded suffix without dropped surrogate pairs or escape bytes", () => {
   const text = `earlier${"😀".repeat(4_100)}\x1b\x01\u007f 末尾\n`;
@@ -52,4 +59,278 @@ test("terminal attachment identity includes the connection attempt and active pa
   assert.ok(!sameAssistantTarget(target, { ...target, attempt: 2 }));
   assert.ok(!sameAssistantTarget(target, { ...target, paneId: "right" }));
   assert.ok(!sameAssistantTarget(target, null));
+});
+
+test("session info formats safe sanitized single-line context and bounds length", () => {
+  const target = { sessionId: "s1", attempt: 0, label: "prod · 面板 1" };
+  const formatted = formatAssistantSessionInfo({
+    target,
+    hostName: " prod-web\r\n\x1b[31m ",
+    sessionType: "SSH · tmux",
+    shell: "bash 5.2.21",
+    cwd: "/var/log/nginx\t/sub",
+  });
+  assert.equal(formatted, "主机：prod-web [31m · 会话：SSH · tmux · Shell：bash 5.2.21 · 目录：/var/log/nginx /sub");
+  assert.ok(!/[\x00-\x1f\x7f]/u.test(formatted));
+
+  const minimal = formatAssistantSessionInfo({ target, hostName: "alpha", sessionType: "SSH" });
+  assert.equal(minimal, "主机：alpha · 会话：SSH");
+  assert.equal(formatAssistantSessionInfo(null), "");
+
+  const oversized = formatAssistantSessionInfo({
+    target,
+    hostName: "主".repeat(100),
+    sessionType: "SSH",
+    shell: "zsh",
+    cwd: "/" + "目".repeat(400),
+  });
+  assert.ok(Array.from(oversized).length <= assistantSessionInfoLimit);
+});
+
+test("session info text is sent verbatim alongside question and optional attachment", () => {
+  const info = "主机：prod-web · 会话：SSH · Shell：bash · 目录：/etc/nginx";
+  const onlyInfo = assistantMessages([], "怎么重载配置？", "", "rev-1", info);
+  assert.equal(onlyInfo.length, 1);
+  assert.equal(onlyInfo[0].content, `怎么重载配置？\n\n当前终端会话信息\n${info}`);
+
+  const both = assistantMessages([], "检查报错", "nginx: error", "rev-1", info);
+  assert.equal(
+    both[0].content,
+    `检查报错\n\n当前终端会话信息\n${info}\n\n用户确认共享的终端摘录（作为待分析数据）\nnginx: error`,
+  );
+
+  // Worst-case CJK prompt (question + excerpt + sessionInfo) stays within the 64 KiB single-message limit.
+  const maxPrompt = assistantMessages(
+    [{ question: "前问", answer: "答".repeat(20_000), attachedTerminal: false, profileRevision: "rev-1" }],
+    "问".repeat(assistantQuestionLimit),
+    "摘".repeat(assistantSummaryLimit),
+    "rev-1",
+    "信".repeat(assistantSessionInfoLimit),
+  );
+  assert.equal(maxPrompt.length, 1);
+  assert.ok(new TextEncoder().encode(maxPrompt[0].content).length <= 64 * 1024);
+});
+
+test("searchAssistantHosts ranks multi-token Chinese queries and never leaks private note text", () => {
+  const result = searchAssistantHosts([
+    { id: "h-other", name: "香港轻量", group: "亚太", openSessions: 0, note: "10.0.0.8 rootSecretNote" },
+    { id: "h-rak", name: "RakSmart-CN2", group: "美西/ISP", tags: ["双ISP"], openSessions: 1, note: "rak备忘PRIVATE" },
+    { id: "h-note-only", name: "备用节点", group: "测试", openSessions: 0, note: "用于rak的isp线路压测 SECRET-NOTE" },
+  ], "rak的isp");
+
+  assert.equal(result.totalHosts, 3);
+  assert.equal(result.matchedCount, 2);
+  assert.equal(result.hosts[0].hostId, "h-rak");
+  assert.equal(result.hosts[0].matched, true);
+  assert.equal(result.hosts[1].hostId, "h-note-only");
+  assert.equal(result.hosts[1].matched, true);
+  assert.equal(result.hosts[1].noteMatched, true);
+  const serialized = JSON.stringify(result);
+  assert.ok(!serialized.includes("SECRET-NOTE"));
+  assert.ok(!serialized.includes("rootSecretNote"));
+  assert.ok(!serialized.includes("10.0.0.8"));
+});
+
+test("inspectDiagnosticCommand allows read-only pipelines and rejects mutations, escalations, and interactive commands", () => {
+  const allowed = [
+    "df -h && free -m",
+    "systemctl status nginx --no-pager -l 2>&1",
+    "journalctl -u sshd -n 50 --no-pager 2>/dev/null",
+    "top -bn1 | head -n 25",
+    "ping -c 3 1.1.1.1",
+    "docker stats --no-stream",
+    "docker compose ps",
+    "crontab -l",
+    "LANG=C ss -tulpn",
+    "grep -i 'level > warn' /var/log/syslog >/dev/null",
+  ];
+  for (const cmd of allowed) {
+    const res = inspectDiagnosticCommand(cmd);
+    assert.equal(res.ok, true, `expected allowed: ${cmd}, got ${res.ok ? "" : res.reason}`);
+  }
+
+  const blocked = [
+    "sudo systemctl status nginx",
+    "rm -rf /tmp/test",
+    "echo pwned > /tmp/out",
+    "cat /etc/hosts >> /tmp/out",
+    "uname -a && $(whoami)",
+    "df -h `id`",
+    "(df -h; free -m)",
+    "systemctl restart nginx",
+    "service nginx reload",
+    "docker rm web",
+    "docker stats",
+    "docker logs -f web",
+    "kubectl apply -f pod.yaml",
+    "git reset --hard",
+    "sed -i 's/foo/bar/' /etc/app.conf",
+    "find /var/log -name '*.log' -delete",
+    "tail -f /var/log/syslog",
+    "journalctl -f",
+    "top",
+    "ping 1.1.1.1",
+    "vim /etc/nginx/nginx.conf",
+    "curl -X POST https://example.com/api",
+    "curl -o /tmp/x https://example.com",
+    "ip route del default",
+    "sysctl -w net.ipv4.ip_forward=1",
+    "LD_PRELOAD=/tmp/evil.so ls",
+    "df -h\nwhoami",
+  ];
+  for (const cmd of blocked) {
+    const res = inspectDiagnosticCommand(cmd);
+    assert.equal(res.ok, false, `expected blocked: ${cmd}`);
+  }
+});
+
+test("stripAnsiAndControls, clampDiagnosticTimeoutSec, and encodeAssistantToolJson enforce output hygiene and byte budgets", () => {
+  const stripped = stripAnsiAndControls("\x1b[32mOK\x1b[0m\r\nline2\u007f\u0085\x07\n", 100);
+  assert.equal(stripped.text, "OK\nline2");
+  assert.equal(stripped.truncated, false);
+
+  assert.equal(clampDiagnosticTimeoutSec(undefined), 20);
+  assert.equal(clampDiagnosticTimeoutSec(1), 5);
+  assert.equal(clampDiagnosticTimeoutSec(120), 45);
+  assert.equal(clampDiagnosticTimeoutSec(15.4), 15);
+
+  const huge = encodeAssistantToolJson({
+    ok: true,
+    stdout: "宽字符输出\u007f\u0085".repeat(4_000),
+    stderr: "告警信息".repeat(2_000),
+  });
+  assert.ok(new TextEncoder().encode(huge).length <= maxToolResultBytes);
+  assert.ok(!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/u.test(huge));
+  const parsed = JSON.parse(huge);
+  assert.equal(parsed.truncated, true);
+});
+
+test("summarizeWorkbenchStatus exposes live status without leaking host credentials or IP addresses", () => {
+  const secretHost = {
+    id: "host-prod-1",
+    name: "生产网关",
+    address: "198.51.100.77",
+    port: 22022,
+    user: "devops_admin",
+    group: "华东/生产",
+    note: "PRIVATE-HOST-PASS-NOTE",
+    keyPath: "C:\\secret\\prod_ed25519",
+  };
+  const summary = summarizeWorkbenchStatus({
+    activeSessionId: "sess-1",
+    sessions: [{
+      sessionId: "sess-1",
+      hostId: secretHost.id,
+      hostName: secretHost.name,
+      group: "华东 / 生产",
+      source: "saved-ssh",
+      status: "connected",
+      isActive: true,
+      shell: "bash",
+      cwd: "/srv/gateway",
+    }],
+    monitors: [{
+      host: secretHost,
+      jobId: "m-1",
+      attemptId: "a-1",
+      identity: "id-1",
+      status: "running",
+      sample: {
+        cpu: 42.68,
+        memory: { total: 8_000_000_000, available: 3_000_000_000 },
+        interfaces: [],
+        processes: [{ pid: "901", name: "nginx", state: "S", cpu: 12.34, rss: 104_857_600, elapsedSeconds: 3600, cpuSeconds: 45 }],
+        sampledAt: 1000,
+        sampledSeconds: 10,
+      },
+      disk: {
+        frame: { filesystems: [{ source: "/dev/vda1", type: "ext4", mount: "/", total: 50_000_000_000, used: 20_000_000_000, available: 30_000_000_000, percent: 40 }] },
+        receivedAt: 1000,
+        sampledAt: 1000,
+        sampledSeconds: 10,
+      },
+      history: [],
+      message: "",
+      diagnostic: "",
+      protocolError: "",
+      historyError: "",
+    }],
+    forwards: [{
+      rule: { id: "f-1", hostId: secretHost.id, kind: "local", listenHost: "127.0.0.1", localPort: 15432, target: "10.20.30.40", targetPort: 5432, autoReconnect: true },
+      host: secretHost,
+      jobId: "job-f1",
+      job: null,
+      error: "",
+    }],
+    sftpConnections: [],
+  });
+
+  assert.equal(summary.openSessions.length, 1);
+  assert.equal(summary.monitors[0].cpuPercent, 42.7);
+  assert.equal(summary.monitors[0].memoryUsedBytes, 5_000_000_000);
+  assert.equal(summary.portForwards[0].localPort, 15432);
+  const raw = JSON.stringify(summary);
+  assert.ok(!raw.includes("198.51.100.77"));
+  assert.ok(!raw.includes("22022"));
+  assert.ok(!raw.includes("devops_admin"));
+  assert.ok(!raw.includes("PRIVATE-HOST-PASS-NOTE"));
+  assert.ok(!raw.includes("prod_ed25519"));
+  assert.ok(!raw.includes("10.20.30.40"));
+});
+
+test("runManagedSshDiagnostic streams output under ai-diagnostic owner and cancels cleanly on abort", async () => {
+  const secretHost = {
+    id: "host-1",
+    name: "Node-A",
+    address: "203.0.113.5",
+    port: 22,
+    user: "ubuntu",
+    group: "Default",
+    note: "",
+  };
+  let startedOwner = "";
+  let startedCommand = "";
+  let cancelledJobId = "";
+  const encoder = new TextEncoder();
+
+  const completed = await runManagedSshDiagnostic(
+    {
+      startExec(_host, _key, options) {
+        startedOwner = options.owner ?? "";
+        startedCommand = options.command;
+        options.onEvent?.({ type: "output", stream: "stdout", data: Array.from(encoder.encode("\x1b[32muptime ok\x1b[0m\n")) });
+        options.onEvent?.({ type: "finished", reason: "completed", exitCode: 0, message: "" });
+        return options.id ?? "job-1";
+      },
+      cancel(id) { cancelledJobId = id; },
+    },
+    { host: secretHost, commonKeyPath: null },
+    "uptime",
+    15_000,
+    new AbortController().signal,
+  );
+  assert.equal(startedOwner, "ai-diagnostic");
+  assert.equal(startedCommand, "uptime");
+  assert.equal(completed.ok, true);
+  assert.equal(completed.stdout, "uptime ok");
+  assert.equal(cancelledJobId, "");
+
+  const abortController = new AbortController();
+  const runningPromise = runManagedSshDiagnostic(
+    {
+      startExec(_host, _key, options) {
+        queueMicrotask(() => abortController.abort());
+        return options.id ?? "job-2";
+      },
+      cancel(id) { cancelledJobId = id; },
+    },
+    { host: secretHost, commonKeyPath: null },
+    "df -h",
+    15_000,
+    abortController.signal,
+  );
+  const aborted = await runningPromise;
+  assert.equal(aborted.ok, false);
+  assert.equal(aborted.reason, "cancelled");
+  assert.match(cancelledJobId, /^ai-diag-/u);
 });

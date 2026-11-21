@@ -36,6 +36,9 @@
 .assistant-profile-editor legend { margin-bottom:6px; padding:0; font-weight:600; overflow-wrap:anywhere; }
 .assistant-delete-confirmation { display:grid; gap:6px; overflow-wrap:anywhere; }
 .assistant-model-field { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:end; gap:8px; }
+.settings-content .assistant-history-settings { gap:8px; margin-top:14px; padding-top:12px; border-top:1px solid var(--ui-border); }
+.settings-content .assistant-history-settings h3 { margin:0; }
+.assistant-history-retention { width:clamp(140px,20vw,180px); max-width:100%; }
 .settings-content fieldset.recording-policy { min-inline-size:0; margin:0; padding:0; border:0; }
 .settings-content .terminal-enhancement { gap:12px; }
 .terminal-enhancement-target { display:grid; gap:2px; overflow-wrap:anywhere; }

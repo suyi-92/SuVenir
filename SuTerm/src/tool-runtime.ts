@@ -39,7 +39,7 @@ export interface ToolSnapshot {
   effectiveConfig?: Record<string, string[]>;
   securityContext?: string;
   id: string;
-  owner: "check" | "tmux-verification" | "recovery" | "monitor" | "linux-services" | "forward" | "forward-discovery" | "sftp";
+  owner: "check" | "tmux-verification" | "recovery" | "monitor" | "linux-services" | "forward" | "forward-discovery" | "sftp" | "ai-diagnostic";
   host: Host;
   label?: string;
   status: "starting" | "running" | "cancelling" | "finished";
@@ -131,7 +131,7 @@ export class ToolJobManager {
     const active = [...this.jobs.values()].filter(
       (job) => job.snapshot.owner === options.owner && job.snapshot.status !== "finished",
     );
-    if (options.owner === "check" && active.length >= 4)
+    if ((options.owner === "check" || options.owner === "ai-diagnostic") && active.length >= 4)
       throw new Error("最多同时运行 4 项工具检查，请等待完成或取消已有作业。");
     for (const [id, job] of this.jobs) {
       if (this.jobs.size < 8) break;

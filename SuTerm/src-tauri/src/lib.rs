@@ -3,6 +3,7 @@ mod ssh;
 mod startup;
 mod config_webdav;
 mod ai_assistant;
+mod ai_assistant_history;
 mod sftp_protocol;
 mod sftp_files;
 mod sftp_drop;
@@ -92,6 +93,7 @@ pub fn run() {
     let app = tauri::Builder::default()
         .manage(ssh::SshSessions::default())
         .manage(ai_assistant::Requests::default())
+        .manage(ai_assistant_history::AssistantHistory::default())
         .manage(tool_jobs::ToolJobs::default())
         .manage(sftp_drop::Drops::default())
         .manage(sftp_files::workspace::LocalWorkspace::default())
@@ -129,6 +131,9 @@ pub fn run() {
             #[cfg(windows)]
             ssh_shared::register_app(app.handle().clone());
             let _ = ai_assistant::initialize_profiles(app.handle(), &app.state::<ai_assistant::Requests>());
+            let ai_history_path = std::env::var_os("SUTERM_AI_HISTORY_PATH").map(std::path::PathBuf::from)
+                .map(Ok).unwrap_or_else(|| app.path().app_data_dir().map(|p| p.join("ai-assistant-history-v1.sqlite3")).map_err(|e| e.to_string()));
+            app.state::<ai_assistant_history::AssistantHistory>().configure(ai_history_path);
             let root = std::env::var_os("SUTERM_SFTP_JOURNAL_DIR").map(std::path::PathBuf::from)
                 .map(Ok).unwrap_or_else(|| app.path().app_data_dir().map(|p|p.join("sftp-history-v1")).map_err(|e|e.to_string()));
             app.state::<tool_jobs::ToolJobs>().configure_journal(root.and_then(sftp_journal::Store::open));
@@ -173,6 +178,15 @@ pub fn run() {
             ai_assistant::assistant_profile_test,
             ai_assistant::assistant_chat_stream,
             ai_assistant::assistant_chat_cancel,
+            ai_assistant_history::assistant_history_status,
+            ai_assistant_history::assistant_history_settings_update,
+            ai_assistant_history::assistant_history_list,
+            ai_assistant_history::assistant_history_get,
+            ai_assistant_history::assistant_history_record_turn,
+            ai_assistant_history::assistant_history_rename,
+            ai_assistant_history::assistant_history_delete,
+            ai_assistant_history::assistant_history_clear,
+            ai_assistant_history::assistant_history_retry,
             terminal_clipboard::terminal_read_clipboard,
             terminal_links::open_terminal_link,
             remote_desktop::pick_vnc_viewer,

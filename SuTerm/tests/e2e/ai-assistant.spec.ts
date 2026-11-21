@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { activeBackendId, chooseTerminalAction, installSshMock, outputSsh, sshCalls, terminalShortcut } from "./ssh-fixture";
+import { activeBackendId, chooseTerminalAction, emitSsh, installSshMock, outputSsh, sshCalls, terminalShortcut } from "./ssh-fixture";
 
 const host = { id: "assistant-fixture", name: "助手测试主机", address: "192.0.2.42", user: "tester",
   port: 22, group: "测试", note: "" };
@@ -8,13 +8,35 @@ const seeded = { id: "fixture-a", name: "服务 A", endpoint: "https://assistant
   model: "fixture-model", revision: "fixture-profile", connectionRevision: "fixture-connection-a", hasKey: true };
 const another = { ...seeded, id: "fixture-b", name: "服务 B", endpoint: "https://assistant.example.test/another/v1/chat/completions",
   model: "other-model", revision: "fixture-other-profile", connectionRevision: "fixture-connection-b" };
-type Profile = typeof seeded;
+type Profile = typeof seeded & { proxyMode?: "system" | "local" | "direct" };
 type SavedProfiles = { profiles: Profile[]; defaultId: string | null };
 type Activation = { profileId: string; epoch: string };
-type Message = { role: "user" | "assistant"; content: string };
-type ChatCall = { requestId: string; profileId: string; revision: string; activationEpoch: string; messages: Message[] };
-type StreamMessage = { text: string } | { done: true };
+type ToolCallPayload = { id: string; name: string; arguments: string };
+type Message = { role: "user" | "assistant" | "tool"; content: string | null; toolCalls?: ToolCallPayload[]; toolCallId?: string };
+type ChatCall = { requestId: string; profileId: string; revision: string; activationEpoch: string; messages: Message[]; enableTools?: boolean };
+type StreamMessage =
+  | { type: "delta"; text: string }
+  | { type: "toolCallDelta"; index: number; id?: string; name: string }
+  | { type: "toolCalls"; calls: ToolCallPayload[] }
+  | { type: "done"; truncated?: boolean };
 type ModelQuery = { id: string | null; endpoint: string; expectedRevision: string | null; keyAction: string; keyProvided: boolean };
+type HistoryTurnRecord = {
+  sessionId: string; turnId: string; titleHint?: string; question: string; answer: string;
+  outcome: "complete" | "stopped" | "failed"; truncated: boolean; profileId: string; profileRevision: string;
+  attachedTerminal: boolean; attachmentKind?: "selection" | "tail" | null; attachmentLabel?: string | null;
+};
+type StoredHistoryState = {
+  enabled: boolean;
+  retentionDays: number;
+  sessions: Array<{
+    id: string; title: string; profileId: string; createdAt: number; updatedAt: number;
+    turns: Array<{
+      id: string; question: string; answer: string; outcome: "complete" | "stopped" | "failed"; truncated: boolean;
+      profileId: string; profileRevision: string; attachedTerminal: boolean;
+      attachmentKind: "selection" | "tail" | null; attachmentLabel: string | null; createdAt: number;
+    }>;
+  }>;
+};
 type AssistantFixture = {
   chats: ChatCall[];
   cancelled: string[];
@@ -22,6 +44,7 @@ type AssistantFixture = {
   tests: Array<ModelQuery & { model: string }>;
   saves: Array<{ keyAction: string; keyProvided: boolean; expectedRevision: string | null }>;
   modelQueries: ModelQuery[];
+  historyWrites: HistoryTurnRecord[];
   finishModelQuery(models: string[]): void;
   finishProbe(): void;
   receive(index: number, message: StreamMessage): void;
@@ -35,8 +58,23 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
       __assistantFixture: AssistantFixture };
     const fallback = globals.__TAURI_INTERNALS__.invoke;
     const storageKey = "e2e.assistant-profiles";
+    const historyStorageKey = "e2e.assistant-history";
     let saved = (JSON.parse(localStorage.getItem(storageKey) ?? "null") as SavedProfiles | null) ?? initial;
     localStorage.setItem(storageKey, JSON.stringify(saved));
+    let historyStore: StoredHistoryState = (JSON.parse(localStorage.getItem(historyStorageKey) ?? "null") as StoredHistoryState | null)
+      ?? { enabled: true, retentionDays: 30, sessions: [] };
+    localStorage.setItem(historyStorageKey, JSON.stringify(historyStore));
+    const persistHistory = (next: StoredHistoryState) => {
+      historyStore = next;
+      localStorage.setItem(historyStorageKey, JSON.stringify(next));
+    };
+    const historyStatus = () => ({
+      enabled: historyStore.enabled,
+      retentionDays: historyStore.retentionDays,
+      sessionCount: historyStore.sessions.length,
+      databaseBytes: JSON.stringify(historyStore).length,
+      budgetBytes: 32 * 1024 * 1024,
+    });
     let active: Activation | null = saved.defaultId ? { profileId: saved.defaultId, epoch: crypto.randomUUID() } : null;
     localStorage.setItem("suterm.hosts.v1", JSON.stringify(hosts));
     const collection = () => structuredClone({ ...saved, active });
@@ -45,7 +83,7 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
     let resolveModels: ((models: string[]) => void) | undefined;
     let resolveProbe: (() => void) | undefined;
     const fixture: AssistantFixture = {
-      chats: [], tests: [], cancelled: [], nativeCancelled: [], saves: [], modelQueries: [],
+      chats: [], tests: [], cancelled: [], nativeCancelled: [], saves: [], modelQueries: [], historyWrites: [],
       finishModelQuery(models) { resolveModels?.(models); },
       finishProbe() { resolveProbe?.(); },
       receive(index, message) { channels[index]?.onmessage(message); },
@@ -92,8 +130,11 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
         const input = args.profile;
         fixture.saves.push({ keyAction: input.keyAction, keyProvided: Boolean(input.apiKey), expectedRevision: input.expectedRevision });
         const { prior, endpoint } = draft(input);
-        const connectionChanged = !prior || endpoint !== prior.endpoint || input.model !== prior.model || input.keyAction !== "keep";
-        const updated = { id: prior?.id ?? crypto.randomUUID(), name: input.name, endpoint, model: input.model, revision: crypto.randomUUID(),
+        const nextProxy = input.proxyMode ?? "system";
+        const connectionChanged = !prior || endpoint !== prior.endpoint || input.model !== prior.model
+          || nextProxy !== (prior.proxyMode ?? "system") || input.keyAction !== "keep";
+        const updated: Profile = { id: prior?.id ?? crypto.randomUUID(), name: input.name, endpoint, model: input.model,
+          proxyMode: nextProxy, revision: crypto.randomUUID(),
           connectionRevision: !prior || connectionChanged ? crypto.randomUUID() : prior.connectionRevision,
           hasKey: input.keyAction === "replace" || input.keyAction === "keep" && prior?.hasKey === true };
         if (connectionChanged && active?.profileId === updated.id) stopNative(updated.id);
@@ -137,14 +178,87 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
         if (channel) { channel.finished = true; channel.reject("已停止生成。"); }
         return;
       }
+      if (command === "assistant_history_status" || command === "assistant_history_retry") return historyStatus();
+      if (command === "assistant_history_settings_update") {
+        persistHistory({
+          ...historyStore,
+          enabled: Boolean(args.settings.enabled),
+          retentionDays: args.settings.retentionDays ?? historyStore.retentionDays,
+        });
+        return historyStatus();
+      }
+      if (command === "assistant_history_list") {
+        return historyStore.sessions
+          .slice()
+          .sort((left, right) => right.updatedAt - left.updatedAt)
+          .map(item => ({
+            id: item.id, title: item.title, profileId: item.profileId,
+            turnCount: item.turns.length, createdAt: item.createdAt, updatedAt: item.updatedAt,
+          }));
+      }
+      if (command === "assistant_history_get") {
+        const found = historyStore.sessions.find(item => item.id === args.sessionId);
+        if (!found) return null;
+        return structuredClone({
+          summary: {
+            id: found.id, title: found.title, profileId: found.profileId,
+            turnCount: found.turns.length, createdAt: found.createdAt, updatedAt: found.updatedAt,
+          },
+          turns: found.turns,
+        });
+      }
+      if (command === "assistant_history_record_turn") {
+        const input = args.input as HistoryTurnRecord;
+        fixture.historyWrites.push(structuredClone(input));
+        if (!historyStore.enabled) return false;
+        const now = Date.now();
+        const existing = historyStore.sessions.find(item => item.id === input.sessionId);
+        const turnEntry = {
+          id: input.turnId, question: input.question, answer: input.answer, outcome: input.outcome,
+          truncated: Boolean(input.truncated), profileId: input.profileId, profileRevision: input.profileRevision,
+          attachedTerminal: Boolean(input.attachedTerminal),
+          attachmentKind: input.attachmentKind ?? null, attachmentLabel: input.attachmentLabel ?? null,
+          createdAt: now,
+        };
+        if (existing) {
+          existing.profileId = input.profileId;
+          existing.updatedAt = now;
+          existing.turns.push(turnEntry);
+        } else {
+          const title = (input.titleHint ?? input.question).replace(/\s+/gu, " ").trim().slice(0, 60) || "新对话";
+          historyStore.sessions.push({
+            id: input.sessionId, title, profileId: input.profileId, createdAt: now, updatedAt: now, turns: [turnEntry],
+          });
+        }
+        persistHistory(historyStore);
+        return true;
+      }
+      if (command === "assistant_history_rename") {
+        const found = historyStore.sessions.find(item => item.id === args.sessionId);
+        if (!found) throw "未找到要重命名的历史会话。";
+        found.title = String(args.title).trim();
+        persistHistory(historyStore);
+        return {
+          id: found.id, title: found.title, profileId: found.profileId,
+          turnCount: found.turns.length, createdAt: found.createdAt, updatedAt: found.updatedAt,
+        };
+      }
+      if (command === "assistant_history_delete") {
+        persistHistory({ ...historyStore, sessions: historyStore.sessions.filter(item => item.id !== args.sessionId) });
+        return;
+      }
+      if (command === "assistant_history_clear") {
+        persistHistory({ ...historyStore, sessions: [] });
+        return;
+      }
       throw new Error("Unexpected assistant command");
     };
   }, { initial: { profiles: [...(profile ? [profile] : []), ...extras], defaultId: profile?.id ?? null }, hosts: [host, otherHost] });
 }
 
 const getFixture = (page: Page) => page.evaluate(() => {
-  const { chats, cancelled, nativeCancelled, tests, saves, modelQueries } = (window as any).__assistantFixture as AssistantFixture;
-  return { chats, cancelled, nativeCancelled, tests, saves, modelQueries };
+  const { chats, cancelled, nativeCancelled, tests, saves, modelQueries, historyWrites } = (window as any).__assistantFixture as AssistantFixture;
+  return { chats, cancelled, nativeCancelled, tests, saves, modelQueries, historyWrites };
 });
 const panel = (page: Page) => page.getByRole("complementary", { name: "AI 助手面板", exact: true });
 const toggle = (page: Page) => page.getByRole("button", { name: "AI 助手", exact: true }).first();
@@ -157,8 +271,8 @@ async function emit(page: Page, index: number, message: StreamMessage) {
   await page.evaluate(({ index, message }) => ((window as any).__assistantFixture as AssistantFixture).receive(index, message), { index, message });
 }
 
-async function finish(page: Page, index: number) {
-  await emit(page, index, { done: true });
+async function finish(page: Page, index: number, truncated = false) {
+  await emit(page, index, { type: "done", truncated });
   await page.evaluate(index => ((window as any).__assistantFixture as AssistantFixture).finish(index), index);
 }
 
@@ -283,7 +397,7 @@ test("an offline assistant can configure and test HTTPS and keeps only saved pro
   await send(page).click();
   await expect.poll(async () => (await getFixture(page)).chats.length).toBe(1);
   expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
-  await emit(page, 0, { text: "离线对话已回复" });
+  await emit(page, 0, { type: "delta", text: "离线对话已回复" });
   await finish(page, 0);
   await expect(log(page)).toContainText("离线对话已回复");
 });
@@ -297,16 +411,18 @@ test("streams safe replies, shares only an edited attachment, and previews a com
   await expect(page.locator(".xterm-rows:visible")).toContainText("TERMINAL-FIXTURE-PRIVATE");
   await chooseTerminalAction(page, "AI 助手");
   await expect(panel(page)).toBeVisible();
+  await expect(panel(page).getByRole("region", { name: "当前会话信息", exact: true })).toContainText(`主机：${host.name} · 会话：SSH`);
+  await panel(page).getByRole("button", { name: "取消本次会话信息", exact: true }).click();
   await question(page).fill("普通问题");
   await send(page).click();
   await expect.poll(async () => (await getFixture(page)).chats.length).toBe(1);
   expect((await getFixture(page)).chats[0]).toMatchObject({ profileId: seeded.id, revision: seeded.connectionRevision, messages: [{ role: "user", content: "普通问题" }] });
   expect((await getFixture(page)).chats[0]).not.toHaveProperty("apiKey");
-  await emit(page, 0, { text: "<img src=fixture-inert>第一段文字\n" });
+  await emit(page, 0, { type: "delta", text: "<img src=fixture-inert>第一段文字\n" });
   await expect(log(page)).toContainText("第一段文字");
   await expect(panel(page).getByRole("button", { name: "停止生成", exact: true })).toBeVisible();
   const fence = String.fromCharCode(96).repeat(3);
-  await emit(page, 0, { text: "\n" + fence + "bash\nprintf assistant-fixture\n" + fence });
+  await emit(page, 0, { type: "delta", text: "\n" + fence + "bash\nprintf assistant-fixture\n" + fence });
   await finish(page, 0);
   await expect(log(page)).toContainText("<img src=fixture-inert>");
   await expect(panel(page).locator("img")).toHaveCount(0);
@@ -326,7 +442,7 @@ test("streams safe replies, shares only an edited attachment, and previews a com
   const second = (await getFixture(page)).chats[1].messages;
   expect(second.at(-1)?.content).toContain("明确同意共享的编辑摘录");
   expect(JSON.stringify(second)).not.toContain("TERMINAL-FIXTURE-PRIVATE");
-  await emit(page, 1, { text: "仅属于摘要的一次回复" });
+  await emit(page, 1, { type: "delta", text: "仅属于摘要的一次回复" });
   await finish(page, 1);
   await expect(log(page)).toContainText("仅属于摘要的一次回复");
 
@@ -336,7 +452,7 @@ test("streams safe replies, shares only an edited attachment, and previews a com
   const third = (await getFixture(page)).chats[2].messages;
   expect(third.map(entry => entry.role)).toEqual(["user", "assistant", "user"]);
   expect(JSON.stringify(third)).not.toMatch(/编辑摘录|仅属于摘要的一次回复/u);
-  await emit(page, 2, { text: "后续回答" });
+  await emit(page, 2, { type: "delta", text: "后续回答" });
   await finish(page, 2);
 
   await add.click();
@@ -372,7 +488,7 @@ test("collapse keeps a draft, Stop cancels native work, and late chunks stay out
   await expect(question(page)).toHaveValue("草稿问题");
   await send(page).click();
   await expect.poll(async () => (await getFixture(page)).chats.length).toBe(1);
-  await emit(page, 0, { text: "停止前的文本" });
+  await emit(page, 0, { type: "delta", text: "停止前的文本" });
   await expect(log(page)).toContainText("停止前的文本");
   await panel(page).getByRole("button", { name: "停止生成", exact: true }).click();
   const initial = await getFixture(page);
@@ -383,8 +499,8 @@ test("collapse keeps a draft, Stop cancels native work, and late chunks stay out
   await send(page).click();
   await expect.poll(async () => (await getFixture(page)).chats.length).toBe(2);
   expect((await getFixture(page)).chats[1].messages).toEqual([{ role: "user", content: "新对话问题" }]);
-  await emit(page, 0, { text: "旧请求的迟到片段" });
-  await emit(page, 1, { text: "新对话的回复" });
+  await emit(page, 0, { type: "delta", text: "旧请求的迟到片段" });
+  await emit(page, 1, { type: "delta", text: "新对话的回复" });
   await finish(page, 1);
   await expect(log(page)).toContainText("新对话的回复");
   await expect(log(page)).not.toContainText("旧请求的迟到片段");
@@ -439,8 +555,9 @@ test("clicking Attach Selection captures only the selection, then a split or pro
   await expect.poll(async () => (await getFixture(page)).chats.length).toBe(1);
   const request = (await getFixture(page)).chats[0];
   expect(request.revision).not.toBe(seeded.connectionRevision);
-  expect(request.messages).toEqual([{ role: "user", content: "配置更新后的问题" }]);
-  await emit(page, 0, { text: "新配置已回复" });
+  expect(request.messages).toEqual([{ role: "user", content: `配置更新后的问题\n\n当前终端会话信息\n主机：${host.name} · 会话：SSH` }]);
+  expect(JSON.stringify(request.messages)).not.toMatch(/192\.0\.2\.42|tester|SELECTED-TEXT/u);
+  await emit(page, 0, { type: "delta", text: "新配置已回复" });
   await finish(page, 0);
   expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
 });
@@ -501,21 +618,22 @@ test("sidebar switches named profiles with new activation and isolates both unse
   const first = (await getFixture(page)).chats[0];
   expect(first.profileId).toBe(seeded.id);
   expect(first.messages.at(-1)?.content).toContain("PROFILE-A-TERMINAL");
-  await emit(page, 0, { text: "第一套流式回复" });
+  await emit(page, 0, { type: "delta", text: "第一套流式回复" });
   await expect(log(page)).toContainText("第一套流式回复");
   await chooseAssistantProfile(page, another.name);
   await expect(question(page)).toHaveValue("");
   await expect(attachment).toHaveCount(0);
   await expect.poll(async () => (await getFixture(page)).nativeCancelled).toEqual([first.requestId]);
-  await emit(page, 0, { text: "第一套迟到内容" });
+  await emit(page, 0, { type: "delta", text: "第一套迟到内容" });
   await question(page).fill("服务 B 的全新问题");
   await send(page).click();
   await expect.poll(async () => (await getFixture(page)).chats.length).toBe(2);
   const second = (await getFixture(page)).chats[1];
   expect(second).toMatchObject({ profileId: another.id, revision: another.connectionRevision,
-    messages: [{ role: "user", content: "服务 B 的全新问题" }] });
+    messages: [{ role: "user", content: `服务 B 的全新问题\n\n当前终端会话信息\n主机：${host.name} · 会话：SSH` }] });
+  expect(JSON.stringify(second.messages)).not.toMatch(/PROFILE-A-TERMINAL|192\.0\.2\.42|tester/u);
   expect(second.activationEpoch).not.toBe(first.activationEpoch);
-  await emit(page, 1, { text: "第二套流式回复" });
+  await emit(page, 1, { type: "delta", text: "第二套流式回复" });
   await expect(log(page)).toContainText("第二套流式回复");
   await expect(log(page)).not.toContainText("第一套迟到内容");
 
@@ -563,4 +681,372 @@ test("deleting the current default profile leaves selection explicit and future 
   await expect(panel(page).getByText(another.model, { exact: true })).toBeVisible();
   await expect(question(page)).toHaveValue("");
   expect((await getFixture(page)).chats).toHaveLength(0);
+});
+
+test("displays truncation guidance and persists truncated turns across reload without storing raw context", async ({ page }) => {
+  await installAssistantMock(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "打开 " + host.name + " 终端", exact: true }).first().click();
+  const active = await activeBackendId(page);
+  await outputSsh(page, active, "\r\nSECRET-LOG-LINE\r\n");
+  await expect(page.locator(".xterm-rows:visible")).toContainText("SECRET-LOG-LINE");
+  await toggle(page).click();
+  const contextChip = panel(page).getByRole("region", { name: "当前会话信息", exact: true });
+  await expect(contextChip).toContainText(`主机：${host.name} · 会话：SSH`);
+  await panel(page).getByRole("button", { name: "添加终端摘录", exact: true }).click();
+  await question(page).fill("分析长输出");
+  await send(page).click();
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(1);
+  const sent = (await getFixture(page)).chats[0].messages[0].content;
+  const beforeAttachment = sent.split("用户确认共享的终端摘录")[0];
+  expect(beforeAttachment).toContain(`当前终端会话信息\n主机：${host.name} · 会话：SSH`);
+  expect(beforeAttachment).not.toMatch(/192\.0\.2\.42|tester/u);
+  expect(sent).toContain("SECRET-LOG-LINE");
+  await emit(page, 0, { type: "delta", text: "这是一段被长度截断的回复" });
+  await finish(page, 0, true);
+  await expect(log(page)).toContainText("回复已达到长度上限");
+
+  await expect.poll(async () => (await getFixture(page)).historyWrites.length).toBe(1);
+  const written = (await getFixture(page)).historyWrites[0];
+  expect(written).toMatchObject({
+    question: "分析长输出",
+    answer: "这是一段被长度截断的回复",
+    outcome: "complete",
+    truncated: true,
+    attachedTerminal: true,
+    attachmentKind: "tail",
+  });
+  expect(JSON.stringify(written)).not.toMatch(/SECRET-LOG-LINE|当前终端会话信息|192\.0\.2\.42|tester/u);
+
+  await page.reload();
+  await toggle(page).click();
+  await panel(page).getByRole("button", { name: "历史会话", exact: true }).click();
+  await panel(page).getByRole("button", { name: /^分析长输出/u }).click();
+  await expect(log(page)).toContainText("这是一段被长度截断的回复");
+  await expect(log(page)).toContainText("回复已达到长度上限");
+  await expect(log(page)).toContainText("终端摘录");
+});
+
+test("session info chip updates on terminal switch, can be dismissed per turn, and terminal command opens editable attachment", async ({ page }) => {
+  await installAssistantMock(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "打开 " + host.name + " 终端", exact: true }).first().click();
+  const active = await activeBackendId(page);
+  await outputSsh(page, active, "\r\nQUICK-ATTACH-TAIL\r\n");
+  await expect(page.locator(".xterm-rows:visible")).toContainText("QUICK-ATTACH-TAIL");
+  await chooseTerminalAction(page, "发送终端摘录到 AI 助手");
+  await expect(panel(page)).toBeVisible();
+  const preview = panel(page).getByLabel("发送前核对终端附件", { exact: true });
+  await expect(preview).toHaveValue(/QUICK-ATTACH-TAIL/u);
+  expect((await getFixture(page)).chats).toHaveLength(0);
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+  await panel(page).getByRole("button", { name: "移除终端附件", exact: true }).click();
+
+  const chip = panel(page).getByRole("region", { name: "当前会话信息", exact: true });
+  await expect(chip).toContainText(`主机：${host.name} · 会话：SSH`);
+  await panel(page).getByRole("button", { name: "取消本次会话信息", exact: true }).click();
+  await expect(chip).toHaveCount(0);
+  await panel(page).getByRole("button", { name: "恢复", exact: true }).click();
+  await expect(chip).toContainText(`主机：${host.name} · 会话：SSH`);
+
+  await page.getByRole("button", { name: "打开 " + otherHost.name + " 终端", exact: true }).first().click();
+  await expect(chip).toContainText(`主机：${otherHost.name} · 会话：SSH`);
+  await question(page).fill("检查第二台主机");
+  await send(page).click();
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(1);
+  expect((await getFixture(page)).chats[0].messages[0].content).toBe(
+    `检查第二台主机\n\n当前终端会话信息\n主机：${otherHost.name} · 会话：SSH`,
+  );
+  await emit(page, 0, { type: "delta", text: "收到第二台主机信息" });
+  await finish(page, 0);
+});
+
+test("history list supports continuing chats with foreign revision isolation, rename, delete, settings disable, and clear all", async ({ page }) => {
+  await installAssistantMock(page, seeded, [another]);
+  await page.goto("/");
+  await toggle(page).click();
+  await question(page).fill("服务 A 的首轮问题");
+  await send(page).click();
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(1);
+  await emit(page, 0, { type: "delta", text: "服务 A 的首轮回答" });
+  await finish(page, 0);
+  await expect.poll(async () => (await getFixture(page)).historyWrites.length).toBe(1);
+
+  await chooseAssistantProfile(page, another.name);
+  await panel(page).getByRole("button", { name: "历史会话", exact: true }).click();
+  await panel(page).getByRole("button", { name: /^服务 A 的首轮问题/u }).click();
+  await expect(log(page)).toContainText("服务 A 的首轮回答");
+  await expect(log(page)).toContainText("其他配置记录（仅显示）");
+
+  await question(page).fill("在历史中用服务 B 续聊");
+  await send(page).click();
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(2);
+  expect((await getFixture(page)).chats[1].messages).toEqual([{ role: "user", content: "在历史中用服务 B 续聊" }]);
+  await emit(page, 1, { type: "delta", text: "服务 B 续聊回复" });
+  await finish(page, 1);
+
+  await panel(page).getByRole("button", { name: "新对话", exact: true }).click();
+  await question(page).fill("待单独删除的会话");
+  await send(page).click();
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(3);
+  await emit(page, 2, { type: "delta", text: "待删除回复" });
+  await finish(page, 2);
+
+  await panel(page).getByRole("button", { name: "历史会话", exact: true }).click();
+  await panel(page).getByRole("button", { name: "重命名 服务 A 的首轮问题", exact: true }).click();
+  const renameField = panel(page).getByLabel("重命名会话", { exact: true });
+  await renameField.fill("已归档排查记录");
+  await panel(page).getByRole("button", { name: "保存标题", exact: true }).click();
+  await expect(panel(page).getByRole("button", { name: /^已归档排查记录/u })).toBeVisible();
+
+  await panel(page).getByRole("button", { name: "删除 待单独删除的会话", exact: true }).click();
+  await panel(page).getByRole("button", { name: "确认删除", exact: true }).click();
+  await expect(panel(page).getByRole("button", { name: /^待单独删除的会话/u })).toHaveCount(0);
+
+  await openSettings(page);
+  const view = settings(page);
+  await expect(view.getByText(/已保存 1 个会话/u)).toBeVisible();
+  await view.getByRole("checkbox", { name: "保存 AI 会话历史", exact: true }).uncheck();
+  await expect(view.getByText("会话历史设置已保存。", { exact: true })).toBeVisible();
+  await view.getByRole("button", { name: "关闭", exact: true }).last().click();
+
+  await expect(panel(page).getByText(/已关闭保存新会话历史/u)).toBeVisible();
+  await panel(page).getByRole("button", { name: "新对话", exact: true }).click();
+  await question(page).fill("关闭历史后的临时问题");
+  await send(page).click();
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(4);
+  await emit(page, 3, { type: "delta", text: "临时回答" });
+  await finish(page, 3);
+
+  await panel(page).getByRole("button", { name: "历史会话", exact: true }).click();
+  await expect(panel(page).getByRole("button", { name: /^关闭历史后的临时问题/u })).toHaveCount(0);
+  await expect(panel(page).getByRole("button", { name: /^已归档排查记录/u })).toBeVisible();
+
+  await openSettings(page);
+  await view.getByRole("button", { name: "清除全部会话历史", exact: true }).click();
+  await view.getByRole("button", { name: "确认清除", exact: true }).click();
+  await expect(view.getByText("已清除全部 AI 会话历史。", { exact: true })).toBeVisible();
+  await expect(view.getByText(/已保存 0 个会话/u)).toBeVisible();
+  await view.getByRole("button", { name: "关闭", exact: true }).last().click();
+  await expect(panel(page).getByText("暂无已保存的历史会话。", { exact: true })).toBeVisible();
+});
+
+test("connects a matched SSH host via tool calling, supports proxy mode selection, and gates connection when terminal logs are attached", async ({ page }) => {
+  await installAssistantMock(page);
+  await page.addInitScript(() => {
+    localStorage.setItem("suterm.hosts.v1", JSON.stringify([
+      { id: "host-hk", name: "香港轻量", address: "198.51.100.10", user: "ubuntu", port: 22, group: "亚太", note: "hk-private-note" },
+      { id: "host-rak-isp", name: "RakSmart-ISP", address: "203.0.113.88", user: "root", port: 2222, group: "Rak", tags: ["ISP"], note: "SECRET-HOST-NOTE" },
+    ]));
+  });
+  await page.goto("/");
+
+  // Verify proxy mode can be updated in Settings without re-entering saved API key, and shows in Connection Details.
+  await openSettings(page);
+  const view = settings(page);
+  await view.getByRole("combobox", { name: "网络代理", exact: true }).click();
+  await page.getByRole("option", { name: "本地 7890 (SOCKS5)", exact: true }).click();
+  await view.getByRole("button", { name: "保存 AI 设置", exact: true }).click();
+  await expect(view.getByText("助手设置已保存。", { exact: true })).toBeVisible();
+  await view.getByRole("button", { name: "关闭", exact: true }).last().click();
+
+  await toggle(page).click();
+  await panel(page).getByRole("button", { name: "AI 连接详情", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "AI 连接详情", exact: true })).toContainText("本地 7890 (SOCKS5)");
+  await panel(page).getByRole("button", { name: "AI 连接详情", exact: true }).click();
+
+  // Direct natural-language request: "连接rak的isp" -> list_ssh_hosts -> connect_ssh_host -> opens SSH terminal!
+  await question(page).fill("连接rak的isp");
+  await send(page).click();
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(1);
+  expect((await getFixture(page)).chats[0].enableTools).toBe(true);
+
+  await emit(page, 0, {
+    type: "toolCalls",
+    calls: [{ id: "call_list_1", name: "list_ssh_hosts", arguments: JSON.stringify({ query: "rak的isp" }) }],
+  });
+  await finish(page, 0);
+
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(2);
+  const round2Messages = (await getFixture(page)).chats[1].messages;
+  expect(round2Messages.map(m => m.role)).toEqual(["user", "assistant", "tool"]);
+  const toolReply = JSON.parse(round2Messages[2].content ?? "{}");
+  expect(toolReply.ok).toBe(true);
+  expect(toolReply.hosts[0]).toMatchObject({ hostId: "host-rak-isp", name: "RakSmart-ISP", group: "Rak", matched: true });
+  expect(JSON.stringify(toolReply)).not.toMatch(/203\.0\.113\.88|198\.51\.100\.10|SECRET-HOST-NOTE|hk-private-note|2222/u);
+
+  await emit(page, 1, {
+    type: "toolCalls",
+    calls: [{ id: "call_conn_1", name: "connect_ssh_host", arguments: JSON.stringify({ hostId: "host-rak-isp" }) }],
+  });
+  await finish(page, 1);
+
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(3);
+  const connReply = JSON.parse((await getFixture(page)).chats[2].messages.at(-1)?.content ?? "{}");
+  expect(connReply).toMatchObject({ ok: true, action: "opened_connection", hostName: "RakSmart-ISP" });
+
+  await emit(page, 2, { type: "delta", text: "已为你打开 RakSmart-ISP 的 SSH 连接。" });
+  await finish(page, 2);
+  await expect(log(page)).toContainText("已打开 SSH 连接：RakSmart-ISP");
+  await expect(log(page)).toContainText("已为你打开 RakSmart-ISP 的 SSH 连接。");
+  await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(1);
+
+  // When untrusted terminal output is attached in the same turn, connecting another host requires 1-click user confirmation.
+  const active = await activeBackendId(page);
+  await outputSsh(page, active, "\r\nLOG-PROMPT-INJECTION-TEST\r\n");
+  await expect(page.locator(".xterm-rows:visible")).toContainText("LOG-PROMPT-INJECTION-TEST");
+  await panel(page).getByRole("button", { name: "添加终端摘录", exact: true }).click();
+  await question(page).fill("分析日志");
+  await send(page).click();
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(4);
+  await emit(page, 3, {
+    type: "toolCalls",
+    calls: [{ id: "call_conn_hk", name: "connect_ssh_host", arguments: JSON.stringify({ hostId: "host-hk" }) }],
+  });
+  await finish(page, 3);
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(5);
+  const gatedReply = JSON.parse((await getFixture(page)).chats[4].messages.at(-1)?.content ?? "{}");
+  expect(gatedReply.status).toBe("confirmation_required");
+  expect((await sshCalls(page, "ssh_connect")).length).toBe(1);
+
+  await emit(page, 4, { type: "delta", text: "如需连接香港轻量，请点击上方确认按钮。" });
+  await finish(page, 4);
+  const confirmBtn = log(page).getByRole("button", { name: "连接「香港轻量」", exact: true });
+  await expect(confirmBtn).toBeVisible();
+  await confirmBtn.click();
+  await expect.poll(async () => (await sshCalls(page, "ssh_connect")).length).toBe(2);
+  await expect(log(page)).toContainText("已打开 SSH 连接：香港轻量");
+});
+
+test("Phase 2 streams toolCallDelta, enforces static read-only policy, and executes approved SSH diagnostics via managed exec", async ({ page }) => {
+  await installAssistantMock(page);
+  await page.goto("/");
+
+  // Connect to saved host so active terminal + workbench session exist.
+  await page.getByRole("button", { name: "打开 " + host.name + " 终端", exact: true }).first().click();
+  const activeSession = await activeBackendId(page);
+  await outputSsh(page, activeSession, "\r\nnginx: [emerg] bind() to 0.0.0.0:80 failed (98: Address already in use)\r\n");
+  await expect(page.locator(".xterm-rows:visible")).toContainText("Address already in use");
+
+  await toggle(page).click();
+  await question(page).fill("帮我排查这台机器为什么 80 端口起不来，并检查磁盘内存");
+  await send(page).click();
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(1);
+
+  // 1. Live streaming toolCallDelta indicator before toolCalls finishes
+  await emit(page, 0, { type: "toolCallDelta", index: 0, id: "call_wb_1", name: "get_workbench_status" });
+  await expect(log(page)).toContainText("正在准备工具：读取工作台状态…");
+  await emit(page, 0, {
+    type: "toolCalls",
+    calls: [
+      { id: "call_wb_1", name: "get_workbench_status", arguments: "{}" },
+      { id: "call_bad_1", name: "run_ssh_diagnostic", arguments: JSON.stringify({ command: "rm -rf /var/log/nginx" }) },
+    ],
+  });
+  await finish(page, 0);
+
+  // Layer 1 static policy rejects rm -rf immediately without rendering an approval card
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(2);
+  await expect(log(page)).toContainText("已拦截非只读命令");
+  expect((await sshCalls(page, "tool_start")).length).toBe(0);
+  const round2Msgs = (await getFixture(page)).chats[1].messages;
+  const wbResult = JSON.parse(round2Msgs.find(m => m.toolCallId === "call_wb_1")?.content ?? "{}");
+  expect(wbResult.ok).toBe(true);
+  expect(wbResult.openSessions[0]).toMatchObject({ hostId: "assistant-fixture", hostName: "助手测试主机", status: "connected" });
+  expect(JSON.stringify(wbResult)).not.toContain("192.0.2.42");
+  const blockedResult = JSON.parse(round2Msgs.find(m => m.toolCallId === "call_bad_1")?.content ?? "{}");
+  expect(blockedResult.status).toBe("policy_rejected");
+
+  // 2. read_active_terminal_output + run_ssh_diagnostic trigger Human Approval Cards
+  await emit(page, 1, { type: "toolCallDelta", index: 0, id: "call_term_1", name: "read_active_terminal_output" });
+  await expect(log(page)).toContainText("正在准备工具：读取当前终端输出…");
+  await emit(page, 1, {
+    type: "toolCalls",
+    calls: [
+      {
+        id: "call_term_1",
+        name: "read_active_terminal_output",
+        arguments: JSON.stringify({ maxLines: 20, reason: "查看当前终端报错详情" }),
+      },
+      {
+        id: "call_diag_1",
+        name: "run_ssh_diagnostic",
+        arguments: JSON.stringify({
+          hostId: "assistant-fixture",
+          command: "ss -tulpn && df -h 2>/dev/null",
+          reason: "查看监听端口与磁盘空间",
+          timeoutSec: 15,
+        }),
+      },
+    ],
+  });
+  await finish(page, 1);
+
+  // Approve terminal read first
+  const approvalCard = log(page).getByRole("region", { name: "工具执行审批", exact: true });
+  await expect(approvalCard).toContainText("待审批 · 读取当前终端输出");
+  await expect(approvalCard).toContainText("查看当前终端报错详情");
+  await approvalCard.getByRole("button", { name: "批准发送", exact: true }).click();
+
+  // Next, SSH diagnostic approval card appears with exact command + 批准执行 / 放入命令草稿 / 拒绝
+  await expect(approvalCard).toContainText("待审批 · 远端只读诊断");
+  await expect(approvalCard).toContainText("ss -tulpn && df -h 2>/dev/null");
+  await expect(approvalCard.getByRole("button", { name: "放入命令草稿", exact: true })).toBeVisible();
+  expect((await sshCalls(page, "tool_start")).length).toBe(0);
+
+  await approvalCard.getByRole("button", { name: "批准执行", exact: true }).click();
+  await expect.poll(async () => (await sshCalls(page, "tool_start")).length).toBe(1);
+  // Zero interactive terminal writes!
+  expect((await sshCalls(page, "ssh_write")).length).toBe(0);
+
+  const startedTool = (await sshCalls(page, "tool_start"))[0];
+  expect(startedTool.args.request).toMatchObject({
+    command: "ss -tulpn && df -h 2>/dev/null",
+    forward: null,
+    timeoutMs: 15000,
+  });
+  await expect(approvalCard).toContainText("正在执行 · 远端只读诊断");
+  await expect(approvalCard.getByRole("button", { name: "取消执行", exact: true })).toBeVisible();
+
+  const diagJobId = startedTool.args.request.jobId as string;
+  const diagStdout = Array.from(new TextEncoder().encode("tcp LISTEN 0 511 0.0.0.0:80 users:((\"apache2\",pid=812))\n/dev/vda1 40G 12G 28G 30% /\n"));
+  await emitSsh(page, diagJobId, { type: "output", stream: "stdout", data: diagStdout });
+  await emitSsh(page, diagJobId, { type: "finished", reason: "completed", exitCode: 0, message: "" });
+
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(3);
+  const round3Msgs = (await getFixture(page)).chats[2].messages;
+  const termSent = JSON.parse(round3Msgs.find(m => m.toolCallId === "call_term_1")?.content ?? "{}");
+  expect(termSent.ok).toBe(true);
+  expect(termSent.output).toContain("Address already in use");
+  const diagSent = JSON.parse(round3Msgs.find(m => m.toolCallId === "call_diag_1")?.content ?? "{}");
+  expect(diagSent).toMatchObject({ ok: true, status: "completed", exitCode: 0 });
+  expect(diagSent.stdout).toContain("apache2");
+
+  // 3. Test user clicking 拒绝 on a follow-up diagnostic call
+  await emit(page, 2, {
+    type: "toolCalls",
+    calls: [{
+      id: "call_diag_reject",
+      name: "run_ssh_diagnostic",
+      arguments: JSON.stringify({ hostId: "assistant-fixture", command: "ps aux" }),
+    }],
+  });
+  await finish(page, 2);
+  await expect(approvalCard).toContainText("ps aux");
+  await approvalCard.getByRole("button", { name: "拒绝", exact: true }).click();
+  expect((await sshCalls(page, "tool_start")).length).toBe(1);
+
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(4);
+  const rejectReply = JSON.parse((await getFixture(page)).chats[3].messages.at(-1)?.content ?? "{}");
+  expect(rejectReply.status).toBe("rejected_by_user");
+
+  await emit(page, 3, { type: "delta", text: "80 端口已被 PID 812 (apache2) 占用，磁盘空间充足（已用 30%）。" });
+  await finish(page, 3);
+  await expect(log(page)).toContainText("已执行远端诊断：助手测试主机（退出码 0）");
+  await expect(log(page)).toContainText("已拒绝远端诊断：助手测试主机");
+  await expect(log(page)).toContainText("80 端口已被 PID 812 (apache2) 占用");
+
+  // Expand collapsible output details and verify captured stdout is displayed
+  await log(page).locator("summary", { hasText: "查看命令与输出" }).click();
+  await expect(log(page)).toContainText("apache2");
 });

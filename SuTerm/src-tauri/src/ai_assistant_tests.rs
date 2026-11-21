@@ -8,10 +8,7 @@ use std::{
 use wire::Limits;
 
 fn question() -> Vec<Message> {
-    vec![Message {
-        role: Role::User,
-        content: "How does this work?".into(),
-    }]
+    vec![Message::user("How does this work?")]
 }
 
 type CapturedRequest = (String, Vec<u8>);
@@ -104,10 +101,10 @@ async fn open(
     key: Option<&str>,
 ) -> Result<Transport, String> {
     Transport::open(
-        &client(false)?,
+        &client(false, ProxyMode::Direct)?,
         url,
         key,
-        request_body("example-model", &question(), stream)?,
+        request_body("example-model", &question(), stream, false)?,
         stream,
         limits,
     )
@@ -117,16 +114,18 @@ async fn open(
 #[test]
 fn request_limits_still_apply_to_streaming_chat() {
     let mut request = question();
-    request[0].content = "a".repeat(MAX_MESSAGE_BYTES + 1);
-    assert!(request_body("example-model", &request, true).is_err());
-    request[0].content = "invalid\x1b[0m".into();
-    assert!(request_body("example-model", &request, true).is_err());
-    request[0].content = "accepted".into();
+    request[0].content = Some("a".repeat(MAX_MESSAGE_BYTES + 1));
+    assert!(request_body("example-model", &request, true, false).is_err());
+    request[0].content = Some("invalid\x1b[0m".into());
+    assert!(request_body("example-model", &request, true, false).is_err());
+    request[0].content = Some("accepted".into());
     request.push(Message {
         role: Role::Assistant,
-        content: "if no user follows".into(),
+        content: Some("if no user follows".into()),
+        tool_calls: Vec::new(),
+        tool_call_id: None,
     });
-    assert!(request_body("example-model", &request, true).is_err());
+    assert!(request_body("example-model", &request, true, false).is_err());
 }
 
 #[test]
@@ -151,24 +150,82 @@ fn stream_request_accepts_full_json_and_keeps_key_in_authorization() {
     let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(
         body,
-        serde_json::json!({"model":"example-model","stream":true,"max_tokens":1024,
+        serde_json::json!({"model":"example-model","stream":true,"max_tokens":4096,
         "messages":[{"role":"user","content":"How does this work?"}]})
     );
 }
 
 #[test]
+fn chat_events_serialize_with_explicit_type_tag_and_report_truncation() {
+    assert_eq!(
+        serde_json::to_value(ChatEvent::Delta { text: "hi".into() }).unwrap(),
+        serde_json::json!({"type": "delta", "text": "hi"})
+    );
+    assert_eq!(
+        serde_json::to_value(ChatEvent::ToolCallDelta {
+            index: 0,
+            id: Some("call_1".into()),
+            name: "run_ssh_diagnostic".into(),
+        })
+        .unwrap(),
+        serde_json::json!({
+            "type": "toolCallDelta",
+            "index": 0,
+            "id": "call_1",
+            "name": "run_ssh_diagnostic"
+        })
+    );
+    assert_eq!(
+        serde_json::to_value(ChatEvent::Done { truncated: true }).unwrap(),
+        serde_json::json!({"type": "done", "truncated": true})
+    );
+    let (url, server) = loopback(|socket| {
+        let body = r#"{"choices":[{"message":{"content":"partial"},"finish_reason":"length"}]}"#;
+        let _ = write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+    });
+    let truncated = tauri::async_runtime::block_on(async {
+        open(url, true, CHAT_LIMITS, None)
+            .await
+            .unwrap()
+            .chat(|_| Ok(()))
+            .await
+            .unwrap()
+    });
+    assert!(truncated);
+    server.join().unwrap();
+
+    let (url, server) = loopback(|socket| {
+        let _ = write!(
+            socket,
+            "{SSE_HEADERS}data: {{\"choices\":[{{\"delta\":{{\"content\":\"cut\"}},\"finish_reason\":\"length\"}}]}}\r\n\r\ndata: [DONE]\r\n\r\n"
+        );
+    });
+    let truncated = tauri::async_runtime::block_on(async {
+        open(url, true, CHAT_LIMITS, None)
+            .await
+            .unwrap()
+            .chat(|_| Ok(()))
+            .await
+            .unwrap()
+    });
+    assert!(truncated);
+    server.join().unwrap();
+}
+
+#[test]
 fn check_uses_a_small_fixed_prompt_and_can_run_without_key() {
     let (url, server) = loopback(json_response);
-    let ping = [Message {
-        role: Role::User,
-        content: "ping".into(),
-    }];
+    let ping = [Message::user("ping")];
     tauri::async_runtime::block_on(async {
         Transport::open(
-            &client(false).unwrap(),
+            &client(false, ProxyMode::Direct).unwrap(),
             url,
             None,
-            request_body("example-model", &ping, false).unwrap(),
+            request_body("example-model", &ping, false, false).unwrap(),
             false,
             TEST_LIMITS,
         )
@@ -193,7 +250,7 @@ fn redirects_and_http_errors_never_return_provider_body() {
     target.set_nonblocking(true).unwrap();
     for (response, expected) in [
         (format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{}/unrelated\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", target.local_addr().unwrap()), "重定向"),
-        ("HTTP/1.1 200 OK\r\nContent-Length: 524289\r\nConnection: close\r\n\r\n".into(), "大小上限"),
+        ("HTTP/1.1 200 OK\r\nContent-Length: 2097153\r\nConnection: close\r\n\r\n".into(), "大小上限"),
         ("HTTP/1.1 401 Unauthorized\r\nContent-Length: 7\r\nConnection: close\r\n\r\nPRIVATE".into(), "拒绝访问"),
         ("HTTP/1.1 429 Too Many Requests\r\nContent-Length: 7\r\nConnection: close\r\n\r\nPRIVATE".into(), "限制"),
     ] {
@@ -236,7 +293,7 @@ fn model_discovery_gets_only_the_sibling_resource_and_filters_ids() {
     url.set_path("/custom/v1/models");
     let ids = tauri::async_runtime::block_on(async {
         Transport::list_models(
-            &client(false).unwrap(),
+            &client(false, ProxyMode::Direct).unwrap(),
             url,
             Some("synthetic-fixture-key"),
             TEST_LIMITS,
@@ -282,9 +339,14 @@ fn model_discovery_keeps_http_errors_sanitized_and_refuses_redirects() {
         });
         url.set_path("/v1/models");
         let error = tauri::async_runtime::block_on(async {
-            Transport::list_models(&client(false).unwrap(), url, api_key, TEST_LIMITS)
-                .await
-                .unwrap_err()
+            Transport::list_models(
+                &client(false, ProxyMode::Direct).unwrap(),
+                url,
+                api_key,
+                TEST_LIMITS,
+            )
+            .await
+            .unwrap_err()
         });
         assert!(error.contains(expected), "{error}");
         assert!(!error.contains("PRIVATE") && !error.contains("synthetic-fixture-key"));
@@ -346,6 +408,7 @@ fn sse_delta_arrives_before_done_and_transport_is_dropped_on_profile_switch() {
                 Ok(())
             })
             .await
+            .map(|_| ())
     }))
     .unwrap_err();
     assert_eq!(error, CANCELLED);
@@ -477,4 +540,160 @@ fn first_body_idle_and_total_deadlines_are_distinct() {
         assert!(error.contains(expected), "{error}");
         server.join().unwrap();
     }
+}
+
+#[test]
+fn tool_calling_streams_split_arguments_and_encodes_followup_rounds() {
+    let sse = concat!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+        "data: {\"id\":\"chunk-0\",\"usage\":{\"prompt_tokens\":12}}\r\n\r\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_hosts_1\",\"type\":\"function\",\"function\":{\"name\":\"list_ssh_hosts\",\"arguments\":\"{\\\"query\\\":\"}}]}}]}\r\n\r\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"rak isp\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}]}\r\n\r\n",
+        "data: [DONE]\r\n\r\n"
+    );
+    let (url, server) = loopback(move |socket| {
+        let _ = socket.write_all(sse.as_bytes());
+    });
+    let initial = vec![Message::user("连接rak的isp")];
+    let body = request_body("gpt-6.2-sol", &initial, true, true).unwrap();
+    let mut streamed_previews = Vec::new();
+    let outcome = tauri::async_runtime::block_on(async {
+        Transport::open(
+            &client(false, ProxyMode::Direct).unwrap(),
+            url,
+            Some("synthetic-fixture-key"),
+            body,
+            true,
+            CHAT_LIMITS,
+        )
+        .await
+        .unwrap()
+        .chat_with_tools(
+            true,
+            |_| Ok(()),
+            |preview| {
+                streamed_previews.push(preview);
+                Ok(())
+            },
+        )
+        .await
+        .unwrap()
+    });
+    let (headers, raw_body) = server.join().unwrap();
+    assert!(headers.to_ascii_lowercase().contains("user-agent: suterm/"));
+    let sent: serde_json::Value = serde_json::from_slice(&raw_body).unwrap();
+    assert_eq!(sent["messages"][0]["role"], "system");
+    assert_eq!(sent["messages"][1]["content"], "连接rak的isp");
+    assert_eq!(sent["tools"].as_array().unwrap().len(), 5);
+    assert_eq!(
+        streamed_previews,
+        vec![wire::ToolCallPreview {
+            index: 0,
+            id: Some("call_hosts_1".into()),
+            name: "list_ssh_hosts".into(),
+        }]
+    );
+    assert!(!outcome.truncated);
+    assert_eq!(outcome.tool_calls.len(), 1);
+    assert_eq!(outcome.tool_calls[0].id, "call_hosts_1");
+    assert_eq!(outcome.tool_calls[0].name, "list_ssh_hosts");
+    assert_eq!(outcome.tool_calls[0].arguments, "{\"query\":\"rak isp\"}");
+
+    let mut followup = initial;
+    followup.push(Message {
+        role: Role::Assistant,
+        content: None,
+        tool_calls: vec![ToolCall {
+            id: "call_hosts_1".into(),
+            name: "list_ssh_hosts".into(),
+            arguments: "{\"query\":\"rak isp\"}".into(),
+        }],
+        tool_call_id: None,
+    });
+    followup.push(Message {
+        role: Role::Tool,
+        content: Some("{\"hosts\":[{\"hostId\":\"rak-1\",\"name\":\"RakSmart ISP\"}]}".into()),
+        tool_calls: Vec::new(),
+        tool_call_id: Some("call_hosts_1".into()),
+    });
+    let encoded: serde_json::Value =
+        serde_json::from_slice(&request_body("gpt-6.2-sol", &followup, true, true).unwrap())
+            .unwrap();
+    assert_eq!(encoded["messages"][2]["role"], "assistant");
+    assert!(encoded["messages"][2]["content"].is_null());
+    assert_eq!(
+        encoded["messages"][2]["tool_calls"][0]["function"]["name"],
+        "list_ssh_hosts"
+    );
+    assert_eq!(encoded["messages"][3]["role"], "tool");
+    assert_eq!(encoded["messages"][3]["tool_call_id"], "call_hosts_1");
+
+    // Mismatched tool_call_id must be rejected.
+    followup[2].tool_call_id = Some("wrong_id".into());
+    assert!(request_body("gpt-6.2-sol", &followup, true, true).is_err());
+}
+
+#[test]
+fn local_socks5h_proxy_forwards_domain_name_without_local_dns_leak() {
+    let socks_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let socks_addr = socks_listener.local_addr().unwrap();
+    let proxy_worker = thread::spawn(move || {
+        let (mut sock, _) = socks_listener.accept().unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        sock.set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut greeting = [0u8; 2];
+        sock.read_exact(&mut greeting).unwrap();
+        assert_eq!(greeting[0], 0x05);
+        let mut methods = vec![0u8; greeting[1] as usize];
+        sock.read_exact(&mut methods).unwrap();
+        sock.write_all(&[0x05, 0x00]).unwrap();
+
+        let mut req_head = [0u8; 4];
+        sock.read_exact(&mut req_head).unwrap();
+        assert_eq!(req_head, [0x05, 0x01, 0x00, 0x03]); // CONNECT with ATYP=DOMAINNAME (socks5h)
+        let mut len = [0u8; 1];
+        sock.read_exact(&mut len).unwrap();
+        let mut domain = vec![0u8; len[0] as usize];
+        sock.read_exact(&mut domain).unwrap();
+        assert_eq!(std::str::from_utf8(&domain).unwrap(), "supenai.fixture.invalid");
+        let mut port = [0u8; 2];
+        sock.read_exact(&mut port).unwrap();
+        sock.write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0x00, 0x50])
+            .unwrap();
+
+        let mut reader = BufReader::new(&mut sock);
+        let mut headers = String::new();
+        let mut content_length = 0usize;
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(val) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                content_length = val.trim().parse().unwrap();
+            }
+            headers.push_str(&line);
+        }
+        let mut body = vec![0u8; content_length];
+        reader.read_exact(&mut body).unwrap();
+        json_response(reader.into_inner());
+        headers
+    });
+
+    let proxy_url = format!("socks5h://{socks_addr}");
+    let proxied_client = wire::client_with_proxy(false, ProxyMode::Local, &proxy_url).unwrap();
+    let endpoint = Url::parse("http://supenai.fixture.invalid/v1/chat/completions").unwrap();
+    let body = request_body("gpt-6.2-sol", &question(), false, false).unwrap();
+    tauri::async_runtime::block_on(async {
+        Transport::open(&proxied_client, endpoint, Some("synthetic-key"), body, false, TEST_LIMITS)
+            .await
+            .unwrap()
+            .check()
+            .await
+            .unwrap();
+    });
+    let headers = proxy_worker.join().unwrap();
+    assert!(headers.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"));
 }

@@ -27,6 +27,21 @@ const LEGACY_READ_ERROR: &str = "无法读取旧版助手配置。请修复原�
 const LEGACY_KEY_ERROR: &str = "无法读取旧版助手配置的 API 密钥。请修复 Windows 凭据后重试。";
 const MIGRATION_ERROR: &str = "无法迁移助手配置。原配置及凭据已保留，请重试。";
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProxyMode {
+    #[default]
+    System,
+    Local,
+    Direct,
+}
+
+impl ProxyMode {
+    fn is_default(&self) -> bool {
+        matches!(self, Self::System)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProfileInput {
@@ -34,6 +49,8 @@ pub struct ProfileInput {
     name: String,
     endpoint: String,
     model: String,
+    #[serde(default)]
+    proxy_mode: ProxyMode,
     expected_revision: Option<Uuid>,
     key_action: KeyAction,
     #[serde(default, deserialize_with = "deserialize_key")]
@@ -45,6 +62,8 @@ pub struct ProfileInput {
 pub struct ModelsInput {
     id: Option<Uuid>,
     endpoint: String,
+    #[serde(default)]
+    proxy_mode: ProxyMode,
     expected_revision: Option<Uuid>,
     key_action: KeyAction,
     #[serde(default, deserialize_with = "deserialize_key")]
@@ -57,6 +76,8 @@ pub struct TestInput {
     id: Option<Uuid>,
     endpoint: String,
     model: String,
+    #[serde(default)]
+    proxy_mode: ProxyMode,
     expected_revision: Option<Uuid>,
     key_action: KeyAction,
     #[serde(default, deserialize_with = "deserialize_key")]
@@ -84,6 +105,7 @@ pub struct ProfileMetadata {
     name: String,
     endpoint: String,
     model: String,
+    proxy_mode: ProxyMode,
     revision: Uuid,
     connection_revision: Uuid,
     has_key: bool,
@@ -107,6 +129,8 @@ struct Profile {
     name: String,
     endpoint: String,
     model: String,
+    #[serde(default, skip_serializing_if = "ProxyMode::is_default")]
+    proxy_mode: ProxyMode,
     revision: Uuid,
     connection_revision: Uuid,
     credential_slot: Option<Slot>,
@@ -119,6 +143,7 @@ impl Profile {
             name: self.name.clone(),
             endpoint: self.endpoint.clone(),
             model: self.model.clone(),
+            proxy_mode: self.proxy_mode,
             revision: self.revision,
             connection_revision: self.connection_revision,
             // Settings can replace or remove an unavailable vault entry.
@@ -243,6 +268,7 @@ impl Profiles {
 pub(super) struct Snapshot {
     pub(super) endpoint: Url,
     pub(super) model: String,
+    pub(super) proxy_mode: ProxyMode,
     pub(super) api_key: Option<Zeroizing<String>>,
 }
 
@@ -410,6 +436,7 @@ impl Store {
             name: "原有配置".into(),
             endpoint: legacy.endpoint,
             model: legacy.model,
+            proxy_mode: ProxyMode::default(),
             revision: legacy.revision,
             connection_revision: legacy.revision,
             credential_slot: legacy.credential_slot.map(|_| Slot::A),
@@ -557,6 +584,7 @@ impl Store {
         let unchanged_connection = previous.filter(|profile| {
             profile.endpoint == endpoint.as_str()
                 && profile.model == model
+                && profile.proxy_mode == input.proxy_mode
                 && input.api_key.is_none()
                 && (matches!(input.key_action, KeyAction::Keep)
                     || matches!(input.key_action, KeyAction::Remove)
@@ -584,6 +612,7 @@ impl Store {
             name: name.to_owned(),
             endpoint: endpoint.to_string(),
             model,
+            proxy_mode: input.proxy_mode,
             revision: Uuid::new_v4(),
             connection_revision: Uuid::new_v4(),
             credential_slot: key.as_ref().map(|_| {
@@ -665,7 +694,7 @@ impl Store {
         &self,
         profiles: &Profiles,
         input: ModelsInput,
-    ) -> Result<(Url, Option<Zeroizing<String>>), String> {
+    ) -> Result<(Url, ProxyMode, Option<Zeroizing<String>>), String> {
         let mut endpoint = parse_endpoint(&input.endpoint)?;
         let profile = profiles.expected(input.id, input.expected_revision)?;
         let api_key = self.resolve_key(profile, &endpoint, input.key_action, input.api_key)?;
@@ -674,7 +703,7 @@ impl Store {
             .strip_suffix(CHAT_COMPLETIONS_PATH)
             .ok_or("无法定位模型列表接口。")?;
         endpoint.set_path(&format!("{prefix}/models"));
-        Ok((endpoint, api_key))
+        Ok((endpoint, input.proxy_mode, api_key))
     }
 
     pub(super) fn test_request(
@@ -689,6 +718,7 @@ impl Store {
         Ok(Snapshot {
             endpoint,
             model,
+            proxy_mode: input.proxy_mode,
             api_key,
         })
     }
@@ -707,6 +737,7 @@ impl Store {
         Ok(Snapshot {
             endpoint: parse_endpoint(&profile.endpoint)?,
             model: profile.model.clone(),
+            proxy_mode: profile.proxy_mode,
             api_key,
         })
     }
@@ -876,17 +907,29 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Mutex, MutexGuard};
+
+    // Serialize Windows Credential Manager test operations across cargo test threads.
+    static TEST_VAULT_LOCK: Mutex<()> = Mutex::new(());
 
     struct Fixture {
         store: Store,
         _root: tempfile::TempDir,
+        _vault_guard: MutexGuard<'static, ()>,
     }
 
     impl Fixture {
         fn new() -> Self {
+            let vault_guard = TEST_VAULT_LOCK
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
             let root = tempfile::tempdir().unwrap();
             let store = Store::new(root.path(), format!("SuTerm/AI/test/{}", Uuid::new_v4()));
-            Self { store, _root: root }
+            Self {
+                store,
+                _root: root,
+                _vault_guard: vault_guard,
+            }
         }
     }
 
@@ -916,6 +959,7 @@ mod tests {
             name: "配置 A".into(),
             endpoint: endpoint.into(),
             model: model.into(),
+            proxy_mode: current.map_or(ProxyMode::System, |profile| profile.proxy_mode),
             expected_revision: current.map(|profile| profile.revision),
             key_action: KeyAction::Keep,
             api_key: None,
@@ -926,6 +970,7 @@ mod tests {
         ModelsInput {
             id: current.map(|profile| profile.id),
             endpoint: endpoint.into(),
+            proxy_mode: current.map_or(ProxyMode::System, |profile| profile.proxy_mode),
             expected_revision: current.map(|profile| profile.revision),
             key_action: KeyAction::Keep,
             api_key: None,
@@ -1002,10 +1047,11 @@ mod tests {
                 "https://example.invalid/custom/chat/completions/models",
             ),
         ] {
-            let (url, api_key) = store
+            let (url, mode, api_key) = store
                 .models_request(&profiles, models_input(draft, None))
                 .unwrap();
             assert_eq!(url.as_str(), expected);
+            assert_eq!(mode, ProxyMode::System);
             assert!(api_key.is_none());
         }
         let mut raw = serde_json::json!({
@@ -1015,10 +1061,11 @@ mod tests {
             "keyAction": "replace",
             "apiKey": "synthetic-draft-key"
         });
-        let (url, api_key) = store
+        let (url, mode, api_key) = store
             .models_request(&profiles, serde_json::from_value(raw.clone()).unwrap())
             .unwrap();
         assert_eq!(url.as_str(), "https://example.invalid/v1/models");
+        assert_eq!(mode, ProxyMode::System);
         assert_eq!(api_key.unwrap().as_str(), "synthetic-draft-key");
         raw["model"] = " draft-model ".into();
         let probe = store
@@ -1233,6 +1280,7 @@ mod tests {
             id: Some(first.id),
             endpoint: changed_path.into(),
             model: "draft-model".into(),
+            proxy_mode: ProxyMode::System,
             expected_revision: Some(first.revision),
             key_action: KeyAction::Keep,
             api_key: None,
@@ -1262,7 +1310,7 @@ mod tests {
         let mut replacement = models_input(changed_path, Some(&first));
         replacement.key_action = KeyAction::Replace;
         replacement.api_key = Some(Zeroizing::new("synthetic-draft-key".into()));
-        let (_, key) = store.models_request(&profiles, replacement).unwrap();
+        let (_, _, key) = store.models_request(&profiles, replacement).unwrap();
         assert_eq!(key.unwrap().as_str(), "synthetic-draft-key");
         assert_eq!(store.load().unwrap().metadata()[0].revision, first.revision);
 
@@ -1374,8 +1422,7 @@ mod tests {
     #[test]
     fn saved_profiles_send_their_own_authorization_on_shared_and_distinct_paths() {
         use super::super::{
-            client, request_body, tests::loopback_json_responses, Message, Role, Transport,
-            TEST_LIMITS,
+            client, request_body, tests::loopback_json_responses, Message, Transport, TEST_LIMITS,
         };
 
         let fixture = Fixture::new();
@@ -1406,21 +1453,19 @@ mod tests {
                 mut endpoint,
                 model,
                 api_key,
+                ..
             } = store
                 .snapshot(profiles, profile.id, profile.connection_revision)
                 .unwrap();
             // Keep the saved address and path. The local fixture serves HTTP.
             endpoint.set_scheme("http").unwrap();
-            let messages = [Message {
-                role: Role::User,
-                content: "ping".into(),
-            }];
+            let messages = [Message::user("ping")];
             tauri::async_runtime::block_on(async move {
                 Transport::open(
-                    &client(false).unwrap(),
+                    &client(false, ProxyMode::Direct).unwrap(),
                     endpoint,
                     api_key.as_deref().map(String::as_str),
-                    request_body(&model, &messages, false).unwrap(),
+                    request_body(&model, &messages, false, false).unwrap(),
                     false,
                     TEST_LIMITS,
                 )

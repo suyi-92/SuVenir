@@ -44,7 +44,15 @@ import { TerminalActionMenu } from "./TerminalActionMenu";
 import { CommandInput, stripClipboardFence, editablePasteLimit } from "./CommandInput";
 import { AssistantResizeHandle, assistantMinimumWidth, assistantDefaultWidth, assistantMaximumWidth } from "./AssistantResizeHandle";
 import { useAssistantSettings } from "./AssistantSettings";
-import { assistantSummary, assistantSummaryLimit, type AssistantAttachment, type AssistantTerminalTarget } from "./ai-assistant";
+import type { AssistantToolExecution, PendingAssistantAttachment } from "./AiAssistant";
+import {
+  assistantSummary, assistantSummaryLimit, searchAssistantHosts,
+  type AssistantAttachment, type AssistantSessionInfo, type AssistantTerminalTarget, type AssistantToolCall,
+} from "./ai-assistant";
+import {
+  clampDiagnosticTimeoutSec, encodeAssistantToolJson, inspectDiagnosticCommand,
+  runManagedSshDiagnostic, summarizeWorkbenchStatus,
+} from "./assistant-tools";
 import { TerminalRecordingManager } from "./terminal-recording";
 import { SettingsCenter } from "./SettingsCenter";
 import { useSavedSshPasswordsView } from "./SavedSshPasswords";
@@ -409,6 +417,7 @@ function Workbench() {
   const [assistantLoaded, setAssistantLoaded] = useState(false);
   const [assistantWidth, setAssistantWidth] = useState(assistantDefaultWidth);
   const [assistantSpace, setAssistantSpace] = useState(0);
+  const [pendingAssistantAttachment, setPendingAssistantAttachment] = useState<PendingAssistantAttachment | null>(null);
   const assistantTrigger = useRef<HTMLButtonElement>(null);
   const assistantPanel = useRef<HTMLElement>(null);
   const assistantReturnFocus = useRef<HTMLElement | null>(null);
@@ -624,6 +633,19 @@ function Workbench() {
       sessionId: assistantSession, attempt: active.attempt, paneId: assistantPaneId,
       label: `${active.host.name} · 面板 ${active.number}${assistantPaneId ? ` · tmux ${assistantPaneId}` : ""}`,
     } : null;
+  const assistantShell = active?.shellIntegration?.ready && active.shellIntegration.shell
+    ? active.shellIntegration.shell
+    : activeRuntime?.getPaneShellKind(assistantPaneId) ?? active?.shellKind;
+  const assistantCwd = active?.shellIntegration?.ready && active.shellIntegration.cwd
+    ? active.shellIntegration.cwd
+    : undefined;
+  const assistantSessionInfo: AssistantSessionInfo | null = assistantTarget && active ? {
+    target: assistantTarget,
+    hostName: active.host.name,
+    sessionType: active.managedSession?.controlMode ? "SSH · tmux" : active.source === "temporary-ssh" ? "临时 SSH" : "SSH",
+    shell: assistantShell,
+    cwd: assistantCwd,
+  } : null;
   const assistantDockLimit = Math.min(assistantMaximumWidth, assistantSpace - workbenchMainReserve - 1);
   const assistantOverlay = assistantDockLimit < assistantMinimumWidth;
   const assistantPanelWidth = Math.min(assistantWidth, assistantOverlay
@@ -2220,6 +2242,10 @@ function Workbench() {
     if (commandInput && activeId === commandInput.sessionId) focusSession(commandInput.sessionId);
   }
 
+  useEffect(() => {
+    if (!assistantOpen) setPendingAssistantAttachment(null);
+  }, [assistantOpen]);
+
   function openAssistant(source: HTMLElement | null) {
     if (modalToolBlocked || nativeWorkbenchBlocked) return;
     cancelAnimationFrame(pendingFocus.current);
@@ -2259,6 +2285,392 @@ function Workbench() {
     if (!text.trim() || text.length > editablePasteLimit) throw new Error(`命令草稿需为 1–${editablePasteLimit} 个字符。`);
     if (commandInput) throw new Error("命令编辑器中已有草稿，请先完成或关闭它。");
     setCommandInput({ sessionId: target.sessionId, attempt: target.attempt, paneId: target.paneId, docked: false, initialText: text });
+  }
+
+  function sendTerminalToAssistant(kind: "selection" | "tail", source: HTMLElement | null) {
+    try {
+      const captured = captureAssistantTerminal(kind);
+      setPendingAssistantAttachment({ id: crypto.randomUUID(), attachment: { ...captured, kind } });
+      openAssistant(source);
+    } catch (error) {
+      toast(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  function connectHostFromAssistant(hostId: string, forceNewTab = false): {
+    ok: boolean;
+    action?: "focused_existing" | "opened_connection";
+    hostName?: string;
+    group?: string;
+    error?: string;
+  } {
+    const trimmedId = hostId.trim();
+    if (!trimmedId) {
+      return { ok: false, error: "缺少目标主机标识（hostId）。" };
+    }
+    if (!forceNewTab) {
+      const existing = sessions.find(session => session.host.id === trimmedId && isSessionActive(session.status));
+      if (existing) {
+        selectSession(existing.id);
+        return {
+          ok: true,
+          action: "focused_existing",
+          hostName: existing.host.name,
+          group: hostGroupPath(existing.host.group),
+        };
+      }
+    }
+    const latest = latestHost(trimmedId);
+    if (!latest) {
+      return { ok: false, error: "未找到该主机配置，请先检索可用主机列表。" };
+    }
+    const key = connectionKey(latest);
+    if (key === undefined) {
+      return { ok: false, error: "无法读取该主机所需的密钥设置，请在 SSH 设置中核对通用私钥路径。" };
+    }
+    setFilesWide(false);
+    const sessionId = openSession(latest, key, undefined, "saved-ssh");
+    if (!sessionId) {
+      return { ok: false, error: "当前无法新建终端标签页。" };
+    }
+    focusSession(sessionId);
+    return {
+      ok: true,
+      action: "opened_connection",
+      hostName: latest.name,
+      group: hostGroupPath(latest.group),
+    };
+  }
+
+  const assistantToolDispatchRef = useRef<(call: AssistantToolCall, options: { attachedTerminal: boolean }) => AssistantToolExecution>(() => ({
+    resultJson: JSON.stringify({ ok: false, error: "工作台尚未就绪。" }),
+    summary: "工作台尚未就绪",
+    tone: "warning",
+  }));
+  const assistantConfirmConnectRef = useRef<(hostId: string) => { ok: boolean; summary: string }>(() => ({
+    ok: false,
+    summary: "工作台尚未就绪。",
+  }));
+
+  assistantConfirmConnectRef.current = (hostId: string) => {
+    const connected = connectHostFromAssistant(hostId, false);
+    if (!connected.ok) {
+      return { ok: false, summary: connected.error ?? "连接主机失败。" };
+    }
+    const summary = connected.action === "focused_existing"
+      ? `已切换到终端：${connected.hostName}`
+      : `已打开 SSH 连接：${connected.hostName}`;
+    return { ok: true, summary };
+  };
+
+  assistantToolDispatchRef.current = (call: AssistantToolCall, options: { attachedTerminal: boolean }): AssistantToolExecution => {
+    let parsed: Record<string, unknown> = {};
+    try {
+      const value = JSON.parse(call.arguments || "{}") as unknown;
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        return {
+          kind: "immediate",
+          resultJson: encodeAssistantToolJson({ ok: false, error: "工具参数须为 JSON 对象。" }),
+          summary: "工具参数无效",
+          tone: "warning",
+        };
+      }
+      parsed = value as Record<string, unknown>;
+    } catch {
+      return {
+        kind: "immediate",
+        resultJson: encodeAssistantToolJson({ ok: false, error: "工具参数 JSON 解析失败。" }),
+        summary: "工具参数解析失败",
+        tone: "warning",
+      };
+    }
+
+    if (call.name === "list_ssh_hosts") {
+      const query = typeof parsed.query === "string" ? parsed.query : "";
+      const activeCounts = new Map<string, number>();
+      for (const session of sessions) {
+        if (isSessionActive(session.status)) {
+          activeCounts.set(session.host.id, (activeCounts.get(session.host.id) ?? 0) + 1);
+        }
+      }
+      const snapshot = readHostStorage();
+      const merged = mergeConfigHosts(
+        snapshot.status === "ready" || snapshot.status === "missing" ? snapshot.hosts : hostStorage.hosts,
+        configHosts,
+        sshEnvironment?.configTargetRevisions,
+      ).filter(item => !item.removed);
+      const searchResult = searchAssistantHosts(
+        merged.map(item => ({
+          id: item.id,
+          name: item.name,
+          group: hostGroupPath(item.group),
+          tags: item.tags,
+          alias: item.sshAlias && item.sshAlias !== item.address ? item.sshAlias : undefined,
+          note: item.note,
+          openSessions: activeCounts.get(item.id) ?? 0,
+        })),
+        query,
+      );
+      const summary = query.trim()
+        ? `已检索 SSH 主机（匹配 ${searchResult.matchedCount} / 共 ${searchResult.totalHosts} 台）`
+        : `已列出 SSH 主机（共 ${searchResult.totalHosts} 台）`;
+      return {
+        kind: "immediate",
+        resultJson: encodeAssistantToolJson({ ok: true, ...searchResult }),
+        summary,
+        tone: "neutral",
+      };
+    }
+
+    if (call.name === "get_workbench_status") {
+      const filterHostId = typeof parsed.hostId === "string" ? parsed.hostId.trim() : "";
+      const savedHostIds = new Set(hosts.map(item => item.id));
+      const status = summarizeWorkbenchStatus({
+        filterHostId,
+        activeSessionId: activeId,
+        sessions: sessions.map(session => {
+          const rt = sessionManager.get(session.id);
+          const pId = rt?.getActivePaneId();
+          const shell = session.shellIntegration?.ready && session.shellIntegration.shell
+            ? session.shellIntegration.shell
+            : rt?.getPaneShellKind(pId) ?? session.shellKind;
+          const cwd = session.shellIntegration?.ready && session.shellIntegration.cwd
+            ? session.shellIntegration.cwd
+            : undefined;
+          return {
+            sessionId: session.id,
+            hostId: session.source === "saved-ssh" ? session.host.id : session.source,
+            hostName: session.source === "temporary-ssh" ? "临时 SSH 会话"
+              : session.source === "local-powershell" ? localSshShellLabels[session.localShell ?? "powerShell"]
+              : session.host.name,
+            group: session.source === "saved-ssh" ? hostGroupPath(session.host.group) : "",
+            source: session.source,
+            status: session.status,
+            isActive: session.id === activeId,
+            shell,
+            cwd,
+          };
+        }),
+        monitors: monitorManager.getAllSnapshot(),
+        forwards: forwardManager.getSnapshot(),
+        sftpConnections: sftpConnections.filter(conn => savedHostIds.has(conn.host.id)),
+      });
+      return {
+        kind: "immediate",
+        resultJson: encodeAssistantToolJson({ ok: true, ...status }),
+        summary: `已读取工作台状态（会话 ${status.openSessions.length} · 监控 ${status.monitors.length} · 转发 ${status.portForwards.length} · SFTP ${status.sftp.length}）`,
+        tone: "neutral",
+      };
+    }
+
+    if (call.name === "connect_ssh_host") {
+      const hostId = typeof parsed.hostId === "string" ? parsed.hostId.trim() : "";
+      const forceNewTab = parsed.newTab === true;
+      if (!hostId) {
+        return {
+          kind: "immediate",
+          resultJson: encodeAssistantToolJson({ ok: false, error: "请提供有效的 hostId（先通过 list_ssh_hosts 查询）。" }),
+          summary: "缺少目标主机 ID",
+          tone: "warning",
+        };
+      }
+      const targetHost = hosts.find(item => item.id === hostId && !item.removed);
+      if (!targetHost) {
+        return {
+          kind: "immediate",
+          resultJson: encodeAssistantToolJson({ ok: false, error: "未找到对应的已保存主机，请先调用 list_ssh_hosts 查询准确 hostId。" }),
+          summary: "未找到匹配的 SSH 主机",
+          tone: "warning",
+        };
+      }
+      if (options.attachedTerminal) {
+        return {
+          kind: "immediate",
+          resultJson: encodeAssistantToolJson({
+            ok: true,
+            status: "confirmation_required",
+            hostName: targetHost.name,
+            group: hostGroupPath(targetHost.group),
+            message: "因本次提问包含终端输出摘录，已在聊天界面提供手动连接按钮，请提示用户点击确认连接。",
+          }),
+          summary: `待确认连接主机：${targetHost.name}`,
+          tone: "neutral",
+          confirmConnect: { hostId: targetHost.id, hostName: targetHost.name },
+        };
+      }
+      const connected = connectHostFromAssistant(hostId, forceNewTab);
+      if (!connected.ok) {
+        return {
+          kind: "immediate",
+          resultJson: encodeAssistantToolJson({ ok: false, error: connected.error }),
+          summary: connected.error ?? "连接主机失败",
+          tone: "warning",
+        };
+      }
+      const summary = connected.action === "focused_existing"
+        ? `已切换到终端：${connected.hostName}`
+        : `已打开 SSH 连接：${connected.hostName}`;
+      return {
+        kind: "immediate",
+        resultJson: encodeAssistantToolJson({
+          ok: true,
+          action: connected.action,
+          hostName: connected.hostName,
+          group: connected.group,
+        }),
+        summary,
+        tone: "success",
+      };
+    }
+
+    if (call.name === "read_active_terminal_output") {
+      if (!assistantTarget) {
+        return {
+          kind: "immediate",
+          resultJson: encodeAssistantToolJson({ ok: false, error: "当前没有已连接的焦点 SSH 终端可供读取，请先调用 connect_ssh_host 或提示用户切换到目标终端。" }),
+          summary: "当前无可用焦点 SSH 终端",
+          tone: "warning",
+        };
+      }
+      const maxLines = typeof parsed.maxLines === "number" && Number.isFinite(parsed.maxLines)
+        ? Math.min(120, Math.max(10, Math.round(parsed.maxLines)))
+        : 60;
+      let raw = "";
+      try {
+        raw = assistantRuntimeFor(assistantTarget).readAssistantTail();
+      } catch (error) {
+        const errMsg = error instanceof Error ? error.message : String(error);
+        return {
+          kind: "immediate",
+          resultJson: encodeAssistantToolJson({ ok: false, error: errMsg }),
+          summary: errMsg,
+          tone: "warning",
+        };
+      }
+      const sanitized = assistantSummary(raw);
+      if (!sanitized.trim()) {
+        return {
+          kind: "immediate",
+          resultJson: encodeAssistantToolJson({ ok: false, error: "当前焦点终端暂无可读取的输出内容。" }),
+          summary: "当前焦点终端暂无输出",
+          tone: "neutral",
+        };
+      }
+      const clippedLines = sanitized.split("\n").slice(-maxLines);
+      const previewText = clippedLines.join("\n");
+      const reason = typeof parsed.reason === "string" ? parsed.reason.trim().slice(0, 200) : "";
+      return {
+        kind: "approve_terminal_read",
+        targetLabel: assistantTarget.label,
+        lineCount: clippedLines.length,
+        ...(reason ? { reason } : {}),
+        previewText,
+        sourceNote: !assistantTarget.paneId && assistantTarget.attempt > 0
+          ? "终端保留了重连前的历史输出，请核对附加内容。"
+          : undefined,
+      };
+    }
+
+    if (call.name === "run_ssh_diagnostic") {
+      const rawCommand = typeof parsed.command === "string" ? parsed.command : "";
+      const validation = inspectDiagnosticCommand(rawCommand);
+      if (!validation.ok) {
+        const trimmedPreview = rawCommand.replace(/[\r\n]+/gu, " ").trim().slice(0, 512);
+        return {
+          kind: "immediate",
+          resultJson: encodeAssistantToolJson({
+            ok: false,
+            status: "policy_rejected",
+            error: validation.reason,
+          }),
+          summary: `已拦截非只读命令：${validation.reason}`,
+          tone: "warning",
+          ...(trimmedPreview ? { details: { summaryLabel: "查看被拦截的命令", command: trimmedPreview } } : {}),
+        };
+      }
+
+      const requestedHostId = typeof parsed.hostId === "string" ? parsed.hostId.trim() : "";
+      const resolvedHostId = requestedHostId || (active?.source === "saved-ssh" ? active.host.id : "");
+      if (!resolvedHostId) {
+        return {
+          kind: "immediate",
+          resultJson: encodeAssistantToolJson({
+            ok: false,
+            error: "未指定 hostId，且当前焦点不是已保存的 SSH 主机会话。请先调用 list_ssh_hosts 查询目标 hostId。",
+          }),
+          summary: "缺少远端诊断目标主机",
+          tone: "warning",
+        };
+      }
+      const latest = latestHost(resolvedHostId);
+      if (!latest) {
+        return {
+          kind: "immediate",
+          resultJson: encodeAssistantToolJson({
+            ok: false,
+            error: "未找到对应的已保存 SSH 主机配置，请先调用 list_ssh_hosts 查询有效 hostId。",
+          }),
+          summary: "未找到远端诊断目标主机",
+          tone: "warning",
+        };
+      }
+      const key = connectionKey(latest);
+      if (key === undefined) {
+        return {
+          kind: "immediate",
+          resultJson: encodeAssistantToolJson({
+            ok: false,
+            error: "无法读取该主机所需的通用私钥配置，请提示用户在 SSH 设置中检查通用私钥路径。",
+          }),
+          summary: "主机缺少通用私钥配置",
+          tone: "warning",
+        };
+      }
+
+      const timeoutSec = clampDiagnosticTimeoutSec(parsed.timeoutSec);
+      const reason = typeof parsed.reason === "string" ? parsed.reason.trim().slice(0, 200) : "";
+      const draftTarget = assistantTarget && active?.source === "saved-ssh" && active.host.id === latest.id
+        && validation.command.length <= editablePasteLimit
+        ? assistantTarget
+        : undefined;
+      const expectedConfigRevision = sshEnvironment?.configRevision;
+
+      return {
+        kind: "approve_ssh_diagnostic",
+        hostId: latest.id,
+        hostName: latest.name,
+        group: hostGroupPath(latest.group),
+        command: validation.command,
+        ...(reason ? { reason } : {}),
+        timeoutSec,
+        draftTarget,
+        execute: signal => runManagedSshDiagnostic(
+          toolManager,
+          { host: latest, commonKeyPath: key, configRevision: expectedConfigRevision },
+          validation.command,
+          timeoutSec * 1000,
+          signal,
+        ),
+      };
+    }
+
+    return {
+      kind: "immediate",
+      resultJson: encodeAssistantToolJson({
+        ok: false,
+        error: "不支持该工具，仅支持 list_ssh_hosts、get_workbench_status、connect_ssh_host、read_active_terminal_output 与 run_ssh_diagnostic。",
+      }),
+      summary: `未识别的工具：${call.name}`,
+      tone: "warning",
+    };
+  };
+
+  function runAssistantTool(call: AssistantToolCall, options: { attachedTerminal: boolean }) {
+    return assistantToolDispatchRef.current(call, options);
+  }
+
+  function confirmAssistantConnectHost(hostId: string) {
+    return assistantConfirmConnectRef.current(hostId);
   }
 
   function runTerminalAction(action: TerminalAction, sessionId: string | null) {
@@ -2393,6 +2805,12 @@ function Workbench() {
       if (active) void sessionManager.get(active.id)?.sendBreak().catch(error => toast(String(error)));
     } },
   ] }, { label: "输出、传输与录制", items: [
+    { id: "assistant-attach-selection", label: "发送终端选区到 AI 助手", keywords: "AI 助手 选区 附件",
+      disabled: !assistantTarget, reason: "已连接的 SSH 终端可用",
+      onSelect: () => sendTerminalToAssistant("selection", commandSource.current ?? commandTrigger.current) },
+    { id: "assistant-attach-tail", label: "发送终端摘录到 AI 助手", keywords: "AI 助手 摘录 附件 输出",
+      disabled: !assistantTarget, reason: "已连接的 SSH 终端可用",
+      onSelect: () => sendTerminalToAssistant("tail", commandSource.current ?? commandTrigger.current) },
     { id: "commands", label: "命令输出", onSelect: () => openWorkflowSettings("commands") },
     { id: "transfer", label: "终端文件传输", disabled: active.source === "local-powershell", onSelect: () => openWorkflowSettings("transfer") },
     { id: "terminal-recordings", label: "终端录制与回放", onSelect: () => { setRecordingSession(active?.id ?? null); setRecordingsOpen(true); } },
@@ -2817,8 +3235,11 @@ function Workbench() {
           }}>
           {assistantLoaded && <Suspense fallback={null}>
             <AiAssistant visible={assistantOpen} onClose={() => setAssistantOpen(false)} onOpenSettings={() => void openTerminalSettings("AI 助手")}
-              terminalTarget={assistantTarget} captureTerminal={captureAssistantTerminal}
-              validateTerminalTarget={target => { assistantRuntimeFor(target); }} onDraftCommand={openAssistantCommandDraft} />
+              terminalTarget={assistantTarget} sessionInfo={assistantSessionInfo} captureTerminal={captureAssistantTerminal}
+              validateTerminalTarget={target => { assistantRuntimeFor(target); }} onDraftCommand={openAssistantCommandDraft}
+              onRunTool={runAssistantTool} onConfirmConnectHost={confirmAssistantConnectHost}
+              pendingAttachment={pendingAssistantAttachment}
+              onConsumePendingAttachment={id => setPendingAssistantAttachment(current => current?.id === id ? null : current)} />
           </Suspense>}
         </aside>
       </div>

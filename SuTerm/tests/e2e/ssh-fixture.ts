@@ -64,6 +64,13 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
           const { onEvent, ...record } = args;
           calls.push({ command, args: JSON.parse(JSON.stringify(record)) });
           if (command === "assistant_profiles_get") return { profiles: [], defaultId: null, active: null };
+          if (command === "assistant_history_status" || command === "assistant_history_retry") {
+            return { enabled: true, retentionDays: 30, sessionCount: 0, databaseBytes: 0, budgetBytes: 32 * 1024 * 1024 };
+          }
+          if (command === "assistant_history_list") return [];
+          if (command === "assistant_history_get") return null;
+          if (command === "assistant_history_record_turn") return false;
+          if (command === "assistant_history_delete" || command === "assistant_history_clear") return undefined;
           if (command === "ssh_shared_new_generation") return "mock-generation";
           if (command === "terminal_action_epoch") return 1;
           if (command === "terminal_read_clipboard") return navigator.clipboard.readText();

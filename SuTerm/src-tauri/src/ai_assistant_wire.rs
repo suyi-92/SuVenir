@@ -1,22 +1,52 @@
-use super::profile::valid_model;
+use super::profile::{ valid_model, ProxyMode };
 use reqwest::{header, Client, RequestBuilder, Response, StatusCode, Url};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{collections::HashSet, future::Future, time::Duration};
 use tokio::time::{timeout_at, Instant};
 
-const MAX_JSON_BYTES: usize = 128 * 1024;
+const MAX_JSON_BYTES: usize = 256 * 1024;
 const MAX_MODELS_BYTES: usize = 2 * 1024 * 1024;
 const MAX_MODELS: usize = 1024;
 const MIN_KEY_SUBSTRING_BYTES: usize = 12;
-const MAX_STREAM_BYTES: usize = 512 * 1024;
+const MAX_STREAM_BYTES: usize = 2 * 1024 * 1024;
 const MAX_EVENT_BYTES: usize = 64 * 1024;
-const MAX_ANSWER_BYTES: usize = 32 * 1024;
+const MAX_ANSWER_BYTES: usize = 64 * 1024;
+const MAX_RAW_TOOL_CALLS: usize = 8;
+const MAX_TOOL_ID_BYTES: usize = 128;
+const MAX_TOOL_NAME_BYTES: usize = 128;
+const MAX_TOOL_ARG_BYTES: usize = 8 * 1024;
 const CHANNEL_TEXT_BYTES: usize = 1024;
+const LOCAL_SOCKS5_PROXY: &str = "socks5h://127.0.0.1:7890";
 const INVALID_FORMAT: &str = "助手服务返回的格式不兼容。";
 const RESPONSE_TOO_LARGE: &str = "助手回复超过大小上限。";
 const MODELS_TOO_LARGE: &str = "助手模型列表超过大小上限，请手动填写模型名称。";
 const UNSUPPORTED_MODELS: &str = "助手服务未提供可用的模型列表，请手动填写模型名称。";
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) struct ChatOutcome {
+    pub(super) truncated: bool,
+    pub(super) tool_calls: Vec<RawToolCall>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct RawToolCall {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) arguments: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct ToolCallPreview {
+    pub(super) index: usize,
+    pub(super) id: Option<String>,
+    pub(super) name: String,
+}
+
+pub(super) struct OpenFailure {
+    pub(super) message: String,
+    pub(super) status: Option<StatusCode>,
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Limits {
@@ -26,8 +56,8 @@ pub(super) struct Limits {
 }
 
 pub(super) const CHAT_LIMITS: Limits = Limits {
-    first: Duration::from_secs(20),
-    idle: Duration::from_secs(20),
+    first: Duration::from_secs(30),
+    idle: Duration::from_secs(30),
     total: Duration::from_secs(120),
 };
 
@@ -73,17 +103,31 @@ impl Deadlines {
     }
 }
 
-pub(super) fn client(https_only: bool) -> Result<Client, String> {
-    Client::builder()
+pub(super) fn client(https_only: bool, proxy_mode: ProxyMode) -> Result<Client, String> {
+    client_with_proxy(https_only, proxy_mode, LOCAL_SOCKS5_PROXY)
+}
+
+pub(super) fn client_with_proxy(
+    https_only: bool,
+    proxy_mode: ProxyMode,
+    local_proxy_url: &str,
+) -> Result<Client, String> {
+    let mut builder = Client::builder()
         .https_only(https_only)
+        .user_agent(concat!("SuTerm/", env!("CARGO_PKG_VERSION")))
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
-        .no_proxy()
         .min_tls_version(reqwest::tls::Version::TLS_1_2)
-        .connect_timeout(Duration::from_secs(5))
-        .pool_max_idle_per_host(0)
-        .build()
-        .map_err(|_| "助手连接初始化失败。".into())
+        .connect_timeout(Duration::from_secs(12))
+        .pool_max_idle_per_host(0);
+    builder = match proxy_mode {
+        ProxyMode::System => builder,
+        ProxyMode::Direct => builder.no_proxy(),
+        ProxyMode::Local => builder.no_proxy().proxy(
+            reqwest::Proxy::all(local_proxy_url).map_err(|_| "助手本地代理初始化失败。")?,
+        ),
+    };
+    builder.build().map_err(|_| "助手连接初始化失败。".into())
 }
 
 fn status_error(status: StatusCode) -> String {
@@ -118,6 +162,19 @@ impl Transport {
         stream: bool,
         limits: Limits,
     ) -> Result<Self, String> {
+        Self::open_checked(client, endpoint, api_key, body, stream, limits)
+            .await
+            .map_err(|failure| failure.message)
+    }
+
+    pub(super) async fn open_checked(
+        client: &Client,
+        endpoint: Url,
+        api_key: Option<&str>,
+        body: Vec<u8>,
+        stream: bool,
+        limits: Limits,
+    ) -> Result<Self, OpenFailure> {
         let accept = if stream {
             "text/event-stream, application/json"
         } else {
@@ -128,9 +185,18 @@ impl Transport {
             .header(header::ACCEPT, accept)
             .header(header::CONTENT_TYPE, "application/json")
             .body(body);
-        let (response, deadlines) = Self::send(request, api_key, limits).await?;
-        if response.status() != StatusCode::OK {
-            return Err(status_error(response.status()));
+        let (response, deadlines) = Self::send(request, api_key, limits)
+            .await
+            .map_err(|message| OpenFailure {
+                message,
+                status: None,
+            })?;
+        let status = response.status();
+        if status != StatusCode::OK {
+            return Err(OpenFailure {
+                message: status_error(status),
+                status: Some(status),
+            });
         }
         let is_sse = stream
             && response
@@ -144,7 +210,12 @@ impl Transport {
         } else {
             MAX_JSON_BYTES
         };
-        Self::bounded(response, deadlines, max_bytes, RESPONSE_TOO_LARGE, is_sse)
+        Self::bounded(response, deadlines, max_bytes, RESPONSE_TOO_LARGE, is_sse).map_err(
+            |message| OpenFailure {
+                message,
+                status: None,
+            },
+        )
     }
 
     pub(super) async fn list_models(
@@ -198,7 +269,15 @@ impl Transport {
         let response = deadlines
             .wait(true, request.send())
             .await?
-            .map_err(|_| "未收到助手服务回复，请核对 HTTPS 连接。")?;
+            .map_err(|error| {
+                if error.is_timeout() {
+                    "连接助手服务超时，请核对网络或在 AI 设置中调整代理（如系统代理 / 本地 7890）。"
+                } else if error.is_connect() {
+                    "无法连接助手服务，请核对网址或在 AI 设置中调整代理（如系统代理 / 本地 7890）。"
+                } else {
+                    "未收到助手服务回复，请核对 HTTPS 连接或在 AI 设置中调整代理。"
+                }
+            })?;
         Ok((response, deadlines))
     }
 
@@ -256,26 +335,57 @@ impl Transport {
         self.read_json().await?.first_choice().map(|_| ())
     }
 
+    #[cfg(test)]
     pub(super) async fn chat(
+        self,
+        emit: impl FnMut(String) -> Result<(), String>,
+    ) -> Result<bool, String> {
+        self.chat_with_tools(false, emit, |_| Ok(()))
+            .await
+            .map(|outcome| outcome.truncated)
+    }
+
+    pub(super) async fn chat_with_tools(
         mut self,
+        allow_tools: bool,
         mut emit: impl FnMut(String) -> Result<(), String>,
-    ) -> Result<(), String> {
+        mut emit_tool_delta: impl FnMut(ToolCallPreview) -> Result<(), String>,
+    ) -> Result<ChatOutcome, String> {
         let mut answer = Answer::default();
         let mut write = |text: &str| answer.push(text, &mut emit);
-        if self.is_sse {
-            let mut events = EventStream::default();
+        let outcome = if self.is_sse {
+            let mut events = EventStream::with_tools(allow_tools);
+            let mut completed = false;
             while let Some(chunk) = self.next().await? {
-                if events.feed(&chunk, &mut write)? {
-                    return answer.finish();
+                if events.feed(&chunk, &mut write, &mut emit_tool_delta)? {
+                    completed = true;
+                    break;
                 }
             }
-            if !events.finished_at_eof() {
+            if !completed && !events.finished_at_eof() {
                 return Err("助手回复在结束前中断。".into());
             }
-        } else if let Some(text) = self.read_json().await?.first_choice()?.content {
-            write(&text)?;
-        }
-        answer.finish()
+            ChatOutcome {
+                truncated: events.truncated(),
+                tool_calls: events.take_tool_calls(),
+            }
+        } else {
+            let choice = self.read_json().await?.first_choice()?;
+            if let Some(text) = choice.message.content {
+                write(&text)?;
+            }
+            let tool_calls = if allow_tools {
+                extract_json_tool_calls(choice.message.tool_calls.unwrap_or_default())?
+            } else {
+                Vec::new()
+            };
+            ChatOutcome {
+                truncated: choice.finish_reason.as_deref() == Some("length"),
+                tool_calls,
+            }
+        };
+        answer.finish(!outcome.tool_calls.is_empty())?;
+        Ok(outcome)
     }
 }
 
@@ -314,11 +424,10 @@ struct Completion {
 }
 
 impl Completion {
-    fn first_choice(self) -> Result<Reply, String> {
+    fn first_choice(self) -> Result<Choice, String> {
         self.choices
             .into_iter()
             .next()
-            .map(|choice| choice.message)
             .ok_or_else(|| INVALID_FORMAT.into())
     }
 }
@@ -326,16 +435,92 @@ impl Completion {
 #[derive(Deserialize)]
 struct Choice {
     message: Reply,
+    #[serde(default)]
+    finish_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct Reply {
     content: Option<String>,
+    #[serde(default)]
+    tool_calls: Option<Vec<JsonToolCall>>,
+}
+
+#[derive(Deserialize)]
+struct JsonToolCall {
+    id: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    function: Option<JsonFunctionCall>,
+}
+
+#[derive(Deserialize)]
+struct JsonFunctionCall {
+    name: Option<String>,
+    arguments: Option<Value>,
+}
+
+fn extract_json_tool_calls(calls: Vec<JsonToolCall>) -> Result<Vec<RawToolCall>, String> {
+    let mut out = Vec::new();
+    for (idx, call) in calls.into_iter().enumerate() {
+        if call
+            .kind
+            .as_deref()
+            .is_some_and(|kind| !kind.is_empty() && kind != "function")
+        {
+            continue;
+        }
+        let Some(function) = call.function else {
+            continue;
+        };
+        let Some(name) = function.name.map(|name| name.trim().to_owned()) else {
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        if name.len() > MAX_TOOL_NAME_BYTES {
+            return Err(INVALID_FORMAT.into());
+        }
+        if out.len() == MAX_RAW_TOOL_CALLS {
+            return Err("助手返回的工具调用数量超过上限。".into());
+        }
+        let id = call
+            .id
+            .map(|id| id.trim().to_owned())
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| format!("call_{}", idx + 1));
+        if id.len() > MAX_TOOL_ID_BYTES {
+            return Err(INVALID_FORMAT.into());
+        }
+        let arguments = match function.arguments {
+            None | Some(Value::Null) => "{}".to_owned(),
+            Some(Value::String(raw)) => {
+                if raw.trim().is_empty() {
+                    "{}".to_owned()
+                } else {
+                    raw
+                }
+            }
+            Some(other) => other.to_string(),
+        };
+        if arguments.len() > MAX_TOOL_ARG_BYTES {
+            return Err("助手工具参数超过大小上限。".into());
+        }
+        out.push(RawToolCall {
+            id,
+            name,
+            arguments,
+        });
+    }
+    Ok(out)
 }
 
 #[derive(Deserialize)]
 struct StreamEvent {
-    choices: Vec<StreamChoice>,
+    #[serde(default)]
+    choices: Option<Vec<StreamChoice>>,
+    #[serde(default)]
     error: Option<serde_json::Value>,
 }
 
@@ -343,25 +528,175 @@ struct StreamEvent {
 struct StreamChoice {
     #[serde(default)]
     index: usize,
-    delta: Option<Reply>,
+    delta: Option<StreamDelta>,
     finish_reason: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct StreamDelta {
+    content: Option<String>,
+    #[serde(default)]
+    tool_calls: Option<Vec<StreamToolCallDelta>>,
+}
+
+#[derive(Deserialize)]
+struct StreamToolCallDelta {
+    index: Option<usize>,
+    id: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    function: Option<StreamFunctionDelta>,
+}
+
+#[derive(Deserialize)]
+struct StreamFunctionDelta {
+    name: Option<String>,
+    arguments: Option<String>,
+}
+
+#[derive(Default)]
+struct ToolCallBuilder {
+    id: String,
+    name: String,
+    arguments: String,
+    announced_name_len: usize,
+    ignored: bool,
 }
 
 #[derive(Default)]
 struct EventStream {
+    allow_tools: bool,
     line: Vec<u8>,
     data: String,
     skip_lf: bool,
     seen_line: bool,
     error_event: bool,
-    finish_reason: bool,
+    finish_reason: Option<String>,
+    tool_calls: Vec<ToolCallBuilder>,
 }
 
 impl EventStream {
+    fn with_tools(allow_tools: bool) -> Self {
+        Self {
+            allow_tools,
+            ..Self::default()
+        }
+    }
+
+    fn record_tool_deltas(
+        &mut self,
+        deltas: Vec<StreamToolCallDelta>,
+        emit_tool_delta: &mut impl FnMut(ToolCallPreview) -> Result<(), String>,
+    ) -> Result<(), String> {
+        for delta in deltas {
+            let slot_index = if let Some(idx) = delta.index {
+                if idx >= MAX_RAW_TOOL_CALLS {
+                    return Err("助手返回的工具调用数量超过上限。".into());
+                }
+                while self.tool_calls.len() <= idx {
+                    self.tool_calls.push(ToolCallBuilder::default());
+                }
+                idx
+            } else if delta.id.as_deref().is_some_and(|id| !id.is_empty())
+                && self.tool_calls.last().is_some_and(|last| {
+                    !last.id.is_empty() && Some(last.id.as_str()) != delta.id.as_deref()
+                })
+            {
+                if self.tool_calls.len() >= MAX_RAW_TOOL_CALLS {
+                    return Err("助手返回的工具调用数量超过上限。".into());
+                }
+                self.tool_calls.push(ToolCallBuilder::default());
+                self.tool_calls.len() - 1
+            } else {
+                if self.tool_calls.is_empty() {
+                    self.tool_calls.push(ToolCallBuilder::default());
+                }
+                self.tool_calls.len() - 1
+            };
+
+            let slot = &mut self.tool_calls[slot_index];
+            if delta
+                .kind
+                .as_deref()
+                .is_some_and(|kind| !kind.is_empty() && kind != "function")
+            {
+                slot.ignored = true;
+                continue;
+            }
+            if let Some(id) = delta.id {
+                let id = id.trim();
+                if !id.is_empty() {
+                    if id.len() > MAX_TOOL_ID_BYTES {
+                        return Err(INVALID_FORMAT.into());
+                    }
+                    if slot.id.is_empty() {
+                        slot.id.push_str(id);
+                    }
+                }
+            }
+            if let Some(function) = delta.function {
+                if let Some(name) = function.name {
+                    if slot.name.len() + name.len() > MAX_TOOL_NAME_BYTES {
+                        return Err(INVALID_FORMAT.into());
+                    }
+                    slot.name.push_str(&name);
+                }
+                if let Some(arguments) = function.arguments {
+                    if slot.arguments.len() + arguments.len() > MAX_TOOL_ARG_BYTES {
+                        return Err("助手工具参数超过大小上限。".into());
+                    }
+                    slot.arguments.push_str(&arguments);
+                }
+            }
+            let trimmed_name = slot.name.trim();
+            if !slot.ignored && !trimmed_name.is_empty() && slot.name.len() != slot.announced_name_len {
+                slot.announced_name_len = slot.name.len();
+                emit_tool_delta(ToolCallPreview {
+                    index: slot_index,
+                    id: (!slot.id.is_empty()).then(|| slot.id.clone()),
+                    name: trimmed_name.to_owned(),
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    fn take_tool_calls(&mut self) -> Vec<RawToolCall> {
+        std::mem::take(&mut self.tool_calls)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(idx, slot)| {
+                if slot.ignored {
+                    return None;
+                }
+                let name = slot.name.trim().to_owned();
+                if name.is_empty() {
+                    return None;
+                }
+                let id = if slot.id.trim().is_empty() {
+                    format!("call_{}", idx + 1)
+                } else {
+                    slot.id.trim().to_owned()
+                };
+                let arguments = if slot.arguments.trim().is_empty() {
+                    "{}".to_owned()
+                } else {
+                    slot.arguments
+                };
+                Some(RawToolCall {
+                    id,
+                    name,
+                    arguments,
+                })
+            })
+            .collect()
+    }
+
     fn feed(
         &mut self,
         chunk: &[u8],
         emit: &mut impl FnMut(&str) -> Result<(), String>,
+        emit_tool_delta: &mut impl FnMut(ToolCallPreview) -> Result<(), String>,
     ) -> Result<bool, String> {
         for &byte in chunk {
             if std::mem::take(&mut self.skip_lf) && byte == b'\n' {
@@ -369,7 +704,7 @@ impl EventStream {
             }
             if matches!(byte, b'\r' | b'\n') {
                 self.skip_lf = byte == b'\r';
-                let done = self.finish_line(emit)?;
+                let done = self.finish_line(emit, emit_tool_delta)?;
                 self.line.clear();
                 if done {
                     return Ok(true);
@@ -387,6 +722,7 @@ impl EventStream {
     fn finish_line(
         &mut self,
         emit: &mut impl FnMut(&str) -> Result<(), String>,
+        emit_tool_delta: &mut impl FnMut(ToolCallPreview) -> Result<(), String>,
     ) -> Result<bool, String> {
         let line = std::str::from_utf8(&self.line).map_err(|_| INVALID_FORMAT)?;
         let line = if std::mem::replace(&mut self.seen_line, true) {
@@ -395,7 +731,7 @@ impl EventStream {
             line.strip_prefix('\u{feff}').unwrap_or(line)
         };
         if line.is_empty() {
-            return self.dispatch(emit);
+            return self.dispatch(emit, emit_tool_delta);
         }
         let (field, value) = line.split_once(':').unwrap_or((line, ""));
         let value = value.strip_prefix(' ').unwrap_or(value);
@@ -416,6 +752,7 @@ impl EventStream {
     fn dispatch(
         &mut self,
         emit: &mut impl FnMut(&str) -> Result<(), String>,
+        emit_tool_delta: &mut impl FnMut(ToolCallPreview) -> Result<(), String>,
     ) -> Result<bool, String> {
         let error_event = std::mem::take(&mut self.error_event);
         let Some(data) = self.data.strip_suffix('\n') else {
@@ -429,20 +766,38 @@ impl EventStream {
         }
         let event: StreamEvent = serde_json::from_str(data).map_err(|_| INVALID_FORMAT)?;
         self.data.clear();
-        if event.error.is_some() {
+        if event.error.as_ref().is_some_and(|value| !value.is_null()) {
             return Err(INVALID_FORMAT.into());
         }
-        if let Some(choice) = event.choices.into_iter().find(|choice| choice.index == 0) {
-            if let Some(text) = choice.delta.and_then(|delta| delta.content) {
-                emit(&text)?;
+        if let Some(choice) = event
+            .choices
+            .unwrap_or_default()
+            .into_iter()
+            .find(|choice| choice.index == 0)
+        {
+            if let Some(delta) = choice.delta {
+                if let Some(text) = delta.content {
+                    emit(&text)?;
+                }
+                if self.allow_tools {
+                    if let Some(tool_calls) = delta.tool_calls {
+                        self.record_tool_deltas(tool_calls, emit_tool_delta)?;
+                    }
+                }
             }
-            self.finish_reason |= choice.finish_reason.is_some();
+            if let Some(reason) = choice.finish_reason {
+                self.finish_reason = Some(reason);
+            }
         }
         Ok(false)
     }
 
     fn finished_at_eof(&self) -> bool {
-        self.finish_reason && self.line.is_empty() && self.data.is_empty()
+        self.finish_reason.is_some() && self.line.is_empty() && self.data.is_empty()
+    }
+
+    fn truncated(&self) -> bool {
+        self.finish_reason.as_deref() == Some("length")
     }
 }
 
@@ -485,8 +840,8 @@ impl Answer {
         Ok(())
     }
 
-    fn finish(&self) -> Result<(), String> {
-        self.visible
+    fn finish(&self, has_tool_calls: bool) -> Result<(), String> {
+        (self.visible || has_tool_calls)
             .then_some(())
             .ok_or_else(|| "助手服务没有返回可显示的文本。".into())
     }
@@ -546,7 +901,7 @@ mod tests {
         };
         let mut done = false;
         for byte in reply.as_bytes() {
-            done |= parser.feed(&[*byte], &mut emit).unwrap();
+            done |= parser.feed(&[*byte], &mut emit, &mut |_| Ok(())).unwrap();
         }
         assert!(done);
         assert_eq!(answer, "中文🙂末尾");
@@ -559,19 +914,38 @@ mod tests {
         assert!(!parser
             .feed(
                 b"data:{\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n",
-                &mut emit
+                &mut emit,
+                &mut |_| Ok(())
             )
             .unwrap());
         assert!(!parser.finished_at_eof());
         assert!(!parser
             .feed(
                 b"data:{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
-                &mut emit
+                &mut emit,
+                &mut |_| Ok(())
             )
             .unwrap());
         assert!(parser.finished_at_eof());
-        assert!(!parser.feed(b"data: [DO", &mut emit).unwrap());
+        assert!(!parser.truncated());
+        assert!(!parser.feed(b"data: [DO", &mut emit, &mut |_| Ok(())).unwrap());
         assert!(!parser.finished_at_eof());
+    }
+
+    #[test]
+    fn event_parser_tracks_length_truncation() {
+        let mut emit = |_: &str| Ok(());
+        let mut parser = EventStream::default();
+        assert!(!parser
+            .feed(
+                b"data:{\"choices\":[{\"delta\":{\"content\":\"part\"},\"finish_reason\":\"length\"}]}\n\n",
+                &mut emit,
+                &mut |_| Ok(())
+            )
+            .unwrap());
+        assert!(parser.truncated());
+        assert!(parser.feed(b"data: [DONE]\n\n", &mut emit, &mut |_| Ok(())).unwrap());
+        assert!(parser.truncated());
     }
 
     #[test]
@@ -583,15 +957,15 @@ mod tests {
             &b"data: {\"choices\":[],\"error\":{\"message\":\"private\n\n"[..],
         ] {
             let error = EventStream::default()
-                .feed(invalid, &mut |_| Ok(()))
+                .feed(invalid, &mut |_| Ok(()), &mut |_| Ok(()))
                 .unwrap_err();
             assert_eq!(error, INVALID_FORMAT);
         }
         assert!(EventStream::default()
-            .feed(&vec![b'a'; MAX_EVENT_BYTES + 1], &mut |_| Ok(()))
+            .feed(&vec![b'a'; MAX_EVENT_BYTES + 1], &mut |_| Ok(()), &mut |_| Ok(()))
             .is_err());
         assert!(EventStream::default()
-            .feed(&b"data: {\r\n".repeat(MAX_EVENT_BYTES), &mut |_| Ok(()))
+            .feed(&b"data: {\r\n".repeat(MAX_EVENT_BYTES), &mut |_| Ok(()), &mut |_| Ok(()))
             .is_err());
     }
 
@@ -612,7 +986,9 @@ mod tests {
             })
             .unwrap();
         assert_eq!(emitted, text);
-        assert!(answer.finish().is_ok());
+        assert!(answer.finish(false).is_ok());
+        assert!(Answer::default().finish(false).is_err());
+        assert!(Answer::default().finish(true).is_ok());
         assert!(answer
             .push(&"a".repeat(MAX_ANSWER_BYTES), &mut |_| Ok(()))
             .is_err());

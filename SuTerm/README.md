@@ -86,9 +86,11 @@ Windows 首次导航先显示本地深色启动引导，再打开内置工作台
 
 终端命令中的「扩展市场」提供内置命令包和本地 JSON 扩展导入。预览命令后安装到命令仓库，卸载会保留已自行修改的命令。
 
-工作台右侧的「AI 助手」可以边用终端边聊天，收起后保留本次运行中的对话和草稿。「应用设置 → AI 助手」可以保存多套命名配置、设置启动默认项，并选择 OpenRouter、DeepSeek 或自定义 HTTPS Chat Completions。填写服务地址和可选密钥后可查询模型或手工填写模型，再用当前表单测试连接。每套密钥分别存入 Windows 凭据管理器。侧栏切换配置会开始新对话并停止原回复，启动默认项由设置单独管理。
+工作台右侧的「AI 助手」可以边用终端边聊天，收起后保留本次运行中的对话和草稿。「应用设置 → AI 助手」可以保存多套命名配置、设置启动默认项，选择 OpenRouter、DeepSeek 或自定义 HTTPS Chat Completions，并按配置切换网络代理（系统代理、本地 7890 SOCKS5 或直连）。填写服务地址和可选密钥后可查询模型或手工填写模型，再用当前表单测试连接。每套密钥分别存入 Windows 凭据管理器，单独调整代理模式时保留已保存密钥。侧栏切换配置会开始新对话并停止原回复，启动默认项由设置单独管理。
 
-回复支持流式显示和停止。使用「添加终端选区」或「添加终端摘录」可先核对、编辑或移除本次附加内容，再发送给界面显示的服务。回复里的代码块可以复制或放入命令草稿，打开草稿时无需向 SSH 发送内容。
+回复支持流式显示（单次回复上限 4096 tokens，触发长度截断时界面提示可继续生成）、流式工具准备状态提示（`toolCallDelta`）、随时停止，以及 5 项内置只读与连接工具：检索已配置主机（`list_ssh_hosts`）、读取当前工作台实时状态摘要（`get_workbench_status`，含已打开会话、Linux 监控快照、端口转发与 SFTP 目录概览，不向服务端暴露主机 IP、端口、账号、私钥路径或备注原文）、打开或切换主机连接（`connect_ssh_host`，附带终端摘录提问时需手动确认连接）、经人工审批读取当前焦点终端最近输出（`read_active_terminal_output`），以及经静态只读策略校验与人工审批卡片确认后通过受管 SSH `exec` 通道执行单行非交互远端只读诊断命令（`run_ssh_diagnostic`，支持批准执行、执行中途取消、转为命令草稿或拒绝，不向交互终端注入按键）。有已连接的 SSH 终端时，输入区上方显示当前会话信息标签（主机显示名、会话类型、已识别 Shell 与当前目录，不含地址、账号、密钥和终端输出），所见即所发且可逐次取消。使用「添加终端选区」、「添加终端摘录」或终端命令中的「发送终端选区/摘录到 AI 助手」可先核对、编辑或移除本次附加内容，再发送给界面显示的服务。回复里的代码块可以复制或放入命令草稿，打开草稿时无需向 SSH 发送内容。
+
+AI 会话历史默认通过本地 SQLite WAL 有界保存（仅保存问答文本与附件类别/标签，不保存终端附件原文、会话信息原文和 API 密钥）。可通过侧栏顶部「历史会话」查看、打开续聊、重命名或删除记录；历史中属于其他配置修订的轮次仅显示而不进入当前模型的上下文。「应用设置 → AI 助手」提供保存开关、保留期限与全部清除。
 
 在“应用设置 → 终端增强”可在空闲提示符处点击“开启当前会话”。若当前 Shell 尚未识别，请先选择终端实际使用的 Bash、Zsh、Fish、Nushell 或 PowerShell。Shell 响应后会显示“已就绪”。也可从“命令 → 执行历史”直接打开终端增强设置。展开“高级”可手动查看远端可用的 Shell，或在核对主机与账户并确认后安装、升级或卸载该账户的 Shell 集成。Bash 保留原历史过滤策略，过滤命令显示文本不可用。SFTP 提供手动前往和显式只读目录跟随。更换终端、tmux pane 或重新开启集成后重新确认跟随。
 
@@ -333,7 +335,7 @@ npm run desktop:build
 
 NSIS 安装包位于 `src-tauri/target/release/bundle/nsis/`，默认安装到当前 Windows 用户。升级前先正常退出 SuTerm。向导识别到同一应用的较低版本和现有安装位置时默认选中就地升级，沿用原安装目录。就地升级继续使用同一账户的主机、偏好、命令和运行历史数据。
 
-隔离桌面验收可为专用进程指定 `SUTERM_SSH_CONFIG`、`SUTERM_SSH_KNOWN_HOSTS`、`SUTERM_SFTP_JOURNAL_DIR`、`SUTERM_MONITOR_HISTORY_PATH`、`SUTERM_RECORDING_PATH` 与 `SUTERM_TERMINAL_TRANSFER_DIR`，分别限定 SSH 配置、信任和各功能持久目录。专用 WebView profile 与这些路径共同隔离测试数据。
+隔离桌面验收可为专用进程指定 `SUTERM_SSH_CONFIG`、`SUTERM_SSH_KNOWN_HOSTS`、`SUTERM_SFTP_JOURNAL_DIR`、`SUTERM_MONITOR_HISTORY_PATH`、`SUTERM_RECORDING_PATH`、`SUTERM_AI_HISTORY_PATH` 与 `SUTERM_TERMINAL_TRANSFER_DIR`，分别限定 SSH 配置、信任和各功能持久目录。专用 WebView profile 与这些路径共同隔离测试数据。
 
 原生 SSH 回归在 Windows 执行。先在测试 Python 环境安装 `tests/native/requirements.txt` 中的依赖，再运行 `npm run test:native`。测试使用内置 OpenSSH、真实 ConPTY、回环 SSH 服务和显式指定的合成配置与信任文件，覆盖认证、Unicode、原始鼠标字节与尺寸同步，输出位于 `.local/native-results/`。
 

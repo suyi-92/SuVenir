@@ -1,11 +1,20 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
+export type AssistantProxyMode = "system" | "local" | "direct";
+
+export const assistantProxyLabels: Record<AssistantProxyMode, string> = {
+  system: "系统代理",
+  local: "本地 7890 (SOCKS5)",
+  direct: "直连",
+};
+
 export interface AssistantProfile {
   id: string;
   name: string;
   endpoint: string;
   model: string;
+  proxyMode?: AssistantProxyMode;
   revision: string;
   connectionRevision: string;
   hasKey: boolean;
@@ -25,6 +34,7 @@ export interface AssistantProfileCollection {
 export interface AssistantModelQuery {
   id: string | null;
   endpoint: string;
+  proxyMode?: AssistantProxyMode;
   expectedRevision: string | null;
   keyAction: "keep" | "replace" | "remove";
   apiKey?: string;
@@ -39,7 +49,7 @@ export interface AssistantProfileUpdate extends AssistantConnectionProbe {
 }
 
 const listeners = new Set<() => void>();
-let snapshot = { collection: { profiles: [], defaultId: null, active: null } as AssistantProfileCollection, loading: false, error: "" };
+let snapshot = { collection: { profiles: [], defaultId: null, active: null } as AssistantProfileCollection, loading: false, loaded: false, error: "" };
 let pendingRead: Promise<void> | null = null;
 let mutationQueue = Promise.resolve();
 let loaded = false;
@@ -73,10 +83,12 @@ export function refreshAssistantProfiles() {
   const version = writes;
   publish({ ...snapshot, loading: true, error: "" });
   pendingRead = readNativeCollection("assistant_profiles_get").then(collection => {
-    if (writes === version) publish({ collection, loading: false, error: "" });
+    loaded = true;
+    if (writes === version) publish({ collection, loading: false, loaded: true, error: "" });
   }, reason => {
-    if (writes === version) publish({ ...snapshot, loading: false, error: assistantErrorText(reason) });
-  }).finally(() => { pendingRead = null; loaded = true; });
+    loaded = true;
+    if (writes === version) publish({ ...snapshot, loading: false, loaded: true, error: assistantErrorText(reason) });
+  }).finally(() => { pendingRead = null; });
   return pendingRead;
 }
 
@@ -92,7 +104,7 @@ function updateCollection(command: string, args: Record<string, unknown>) {
     const collection = await readNativeCollection(command, args);
     writes++;
     loaded = true;
-    publish({ collection, loading: false, error: "" });
+    publish({ collection, loading: false, loaded: true, error: "" });
     return collection;
   });
   mutationQueue = operation.then(() => undefined, () => undefined);

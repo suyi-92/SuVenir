@@ -5,7 +5,11 @@ mod wire;
 
 use futures_util::future::{select, Either};
 use profile::{ModelsInput, ProfileInput, ProfileMetadata, Profiles, Snapshot, Store, TestInput};
+#[cfg(test)]
+use profile::ProxyMode;
+use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::{
     collections::{HashMap, VecDeque},
     pin::pin,
@@ -17,14 +21,21 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 use wire::{client, text_control, Transport, CHAT_LIMITS, TEST_LIMITS};
 
-const MAX_MESSAGES: usize = 9;
-const MAX_MESSAGE_BYTES: usize = 48 * 1024;
-const MAX_HISTORY_BYTES: usize = 64 * 1024;
+const MAX_PLAIN_MESSAGES: usize = 9;
+const MAX_TOOL_ROUNDS: usize = 6;
+const MAX_TOOL_CALLS_PER_ROUND: usize = 4;
+const MAX_TOOL_ID_BYTES: usize = 128;
+const MAX_TOOL_NAME_BYTES: usize = 64;
+const MAX_TOOL_ARG_BYTES: usize = 8 * 1024;
+const MAX_TOOL_RESULT_BYTES: usize = 48 * 1024;
+const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+const MAX_HISTORY_BYTES: usize = 256 * 1024;
 const MAX_ACTIVE_REQUESTS: usize = 4;
 const MAX_RECENT_REQUESTS: usize = 1024;
 const RECENT_REQUEST_AGE: Duration = Duration::from_secs(180);
 const CANCELLED: &str = "助手请求已停止。";
 const ACTIVATION_ERROR: &str = "当前助手配置已切换，请重新选择后再试。";
+const WORKBENCH_SYSTEM_PROMPT: &str = "你是 SuTerm SSH 工作台内置的 AI 助手，可使用以下受控工作台工具：\n1. 查询或连接主机（如“连接rak的isp”）：先调用 list_ssh_hosts 检索主机；若能唯一确定目标主机则调用 connect_ssh_host 打开或切换连接并简短说明，若存在多台候选无法唯一确定则列出名称与分组请用户确认。\n2. 了解当前工作台状态：排查问题前优先调用 get_workbench_status 获取当前打开会话、Linux 监控快照（CPU/内存/进程/磁盘）、端口转发与 SFTP 目录摘要；需查看当前焦点终端最近输出且用户未手动附加时，可调用 read_active_terminal_output 申请读取。\n3. 远端只读诊断：需要在远端主机执行单行、非交互、只读排查命令时，调用 run_ssh_diagnostic 提交审批（系统将通过受管 SSH exec 通道在人工批准后执行，不写入用户交互终端）。请优先使用确定性退出的参数（如 --no-pager、-n、top -bn1、ping -c 3、docker stats --no-stream）。若用户拒绝或改为放入命令草稿，请尊重用户决定，不要重复发起相同工具调用。\n4. 任何涉及修改文件、删除、重启服务、安装包、sudo/su 提权或交互式编辑的操作，严禁调用 run_ssh_diagnostic，请在回复中给出 Markdown 代码块供用户放入 SuTerm 命令草稿自行核对执行。";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -34,6 +45,8 @@ pub struct ChatRequest {
     revision: Uuid,
     activation_epoch: Uuid,
     messages: Vec<Message>,
+    #[serde(default)]
+    enable_tools: bool,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Serialize)]
@@ -51,58 +64,400 @@ pub struct ProfileCollection {
     active: Option<Activation>,
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Message {
-    role: Role,
-    content: String,
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
 }
 
-#[derive(Deserialize, Serialize, Eq, PartialEq)]
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Message {
+    role: Role,
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    tool_calls: Vec<ToolCall>,
+    #[serde(default)]
+    tool_call_id: Option<String>,
+}
+
+impl Message {
+    fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: Role::User,
+            content: Some(content.into()),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum Role {
     User,
     Assistant,
+    Tool,
 }
 
 #[derive(Serialize)]
-#[serde(untagged)]
+#[serde(tag = "type", rename_all = "camelCase")]
 pub enum ChatEvent {
-    Delta { text: String },
-    Done { done: bool },
+    Delta {
+        text: String,
+    },
+    ToolCallDelta {
+        index: usize,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        name: String,
+    },
+    ToolCalls {
+        calls: Vec<ToolCall>,
+    },
+    Done {
+        truncated: bool,
+    },
+}
+
+#[derive(Serialize)]
+struct WireFunctionCall<'a> {
+    name: &'a str,
+    arguments: &'a str,
+}
+
+#[derive(Serialize)]
+struct WireToolCall<'a> {
+    id: &'a str,
+    #[serde(rename = "type")]
+    kind: &'static str,
+    function: WireFunctionCall<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "role", rename_all = "lowercase")]
+enum WireMessage<'a> {
+    System {
+        content: &'a str,
+    },
+    User {
+        content: &'a str,
+    },
+    Assistant {
+        content: Option<&'a str>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        tool_calls: Vec<WireToolCall<'a>>,
+    },
+    Tool {
+        content: &'a str,
+        tool_call_id: &'a str,
+    },
 }
 
 #[derive(Serialize)]
 struct CompletionBody<'a> {
     model: &'a str,
-    messages: &'a [Message],
+    messages: Vec<WireMessage<'a>>,
     stream: bool,
     max_tokens: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tools: Option<Vec<Value>>,
 }
 
-fn request_body(model: &str, messages: &[Message], stream: bool) -> Result<Vec<u8>, String> {
-    if messages.is_empty()
-        || messages.len() > MAX_MESSAGES
-        || messages.len() % 2 == 0
-        || messages.iter().enumerate().any(|(index, message)| {
-            (index % 2 == 0) != (message.role == Role::User)
-                || message.content.trim().is_empty()
-                || message.content.len() > MAX_MESSAGE_BYTES
-                || message.content.chars().any(text_control)
-        })
-        || messages
-            .iter()
-            .map(|message| message.content.len())
-            .sum::<usize>()
-            > MAX_HISTORY_BYTES
-    {
-        return Err("助手问题或对话历史超过预算，或包含无效内容。".into());
+fn built_in_tools() -> Vec<Value> {
+    vec![
+        json!({
+            "type": "function",
+            "function": {
+                "name": "list_ssh_hosts",
+                "description": "列出或搜索 SuTerm 中已配置的 SSH 主机（返回 hostId、主机显示名称、分组、标签、别名及当前已打开会话数）。当用户询问有哪些主机或要求连接某台主机时，先调用此工具。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "可选的搜索关键词（例如 \"rak isp\"），留空或未完全命中时也会返回可用主机列表供语义匹配。"
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "get_workbench_status",
+                "description": "读取当前 SuTerm 工作台的实时只读状态摘要，包括已打开的终端会话、Linux 主机监控快照（CPU、内存、高占用进程、磁盘挂载点）、端口转发状态及已打开的 SFTP 目录摘要。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "hostId": {
+                            "type": "string",
+                            "description": "可选的目标主机 ID（来自 list_ssh_hosts），留空则返回当前工作台全部活动状态。"
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "connect_ssh_host",
+                "description": "在 SuTerm 工作台中打开或切换到指定已保存 SSH 主机的终端连接。必须传入从 list_ssh_hosts 返回的精确 hostId。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "hostId": {
+                            "type": "string",
+                            "description": "目标主机 ID（来自 list_ssh_hosts 返回的 hostId）。"
+                        },
+                        "newTab": {
+                            "type": "boolean",
+                            "description": "若该主机已有已连接的终端，是否强制新建标签页（默认 false：优先切换到已连接的终端，无已连接终端则新建连接）。"
+                        }
+                    },
+                    "required": ["hostId"],
+                    "additionalProperties": false
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "read_active_terminal_output",
+                "description": "申请读取用户当前焦点 SSH 终端最近的屏幕输出摘录（经用户审批同意后返回纯文本）。当需要查看当前终端报错、命令回显或上下文且用户尚未手动附加摘录时调用。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "maxLines": {
+                            "type": "integer",
+                            "description": "读取最近多少行（10–120，默认 60）。"
+                        },
+                        "reason": {
+                            "type": "string",
+                            "description": "向用户简要说明读取当前终端输出的原因（显示在审批卡片上）。"
+                        }
+                    },
+                    "additionalProperties": false
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "run_ssh_diagnostic",
+                "description": "向用户发起人工审批，通过 SuTerm 受管 SSH exec 通道在指定已保存主机上执行单行、非交互、只读的远端诊断命令（不会向交互终端写入按键）。严禁包含文件修改/删除、重启服务、sudo/su 提权、重定向写文件或持续阻塞程序（如 vim、less、htop、无 -b 的 top、tail -f、无 -c 的 ping、无 --no-stream 的 docker stats）。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "hostId": {
+                            "type": "string",
+                            "description": "目标主机 ID（来自 list_ssh_hosts 或 get_workbench_status）；若省略且当前焦点为已保存 SSH 会话，则默认针对当前会话主机。"
+                        },
+                        "command": {
+                            "type": "string",
+                            "description": "待审批执行的单行 POSIX 只读诊断命令，例如 \"df -h && free -m\"、\"systemctl status nginx --no-pager -l\"、\"journalctl -u nginx -n 50 --no-pager\"、\"top -bn1 | head -n 25\"。"
+                        },
+                        "reason": {
+                            "type": "string",
+                            "description": "向用户简要说明执行该诊断命令的目的（显示在审批卡片上）。"
+                        },
+                        "timeoutSec": {
+                            "type": "integer",
+                            "description": "命令超时秒数（5–45，默认 20）。"
+                        }
+                    },
+                    "required": ["command"],
+                    "additionalProperties": false
+                }
+            }
+        }),
+    ]
+}
+
+fn valid_tool_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_TOOL_ID_BYTES
+        && id.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
+}
+
+fn valid_tool_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_TOOL_NAME_BYTES
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+fn has_tool_rounds(messages: &[Message]) -> bool {
+    messages
+        .iter()
+        .any(|message| message.role == Role::Tool || !message.tool_calls.is_empty())
+}
+
+fn request_body(
+    model: &str,
+    messages: &[Message],
+    stream: bool,
+    enable_tools: bool,
+) -> Result<Vec<u8>, String> {
+    let invalid = || "助手问题或对话历史超过预算，或包含无效内容。".to_string();
+    if messages.is_empty() {
+        return Err(invalid());
     }
+
+    let first_tool_assistant = messages
+        .iter()
+        .position(|message| message.role == Role::Assistant && !message.tool_calls.is_empty());
+    let plain_end = first_tool_assistant.unwrap_or(messages.len());
+    let plain = &messages[..plain_end];
+
+    if plain.is_empty()
+        || plain.len() > MAX_PLAIN_MESSAGES
+        || plain.len() % 2 == 0
+        || plain.iter().enumerate().any(|(index, message)| {
+            let expected = if index % 2 == 0 {
+                Role::User
+            } else {
+                Role::Assistant
+            };
+            let Some(content) = message.content.as_deref() else {
+                return true;
+            };
+            message.role != expected
+                || !message.tool_calls.is_empty()
+                || message.tool_call_id.is_some()
+                || content.trim().is_empty()
+                || content.len() > MAX_MESSAGE_BYTES
+                || content.chars().any(text_control)
+        })
+    {
+        return Err(invalid());
+    }
+
+    let mut total_bytes: usize = plain
+        .iter()
+        .map(|message| message.content.as_deref().map_or(0, str::len))
+        .sum();
+    let mut cursor = plain_end;
+    let mut rounds = 0usize;
+
+    while cursor < messages.len() {
+        rounds += 1;
+        if rounds > MAX_TOOL_ROUNDS {
+            return Err(invalid());
+        }
+        let assistant = &messages[cursor];
+        if assistant.role != Role::Assistant
+            || assistant.tool_call_id.is_some()
+            || assistant.tool_calls.is_empty()
+            || assistant.tool_calls.len() > MAX_TOOL_CALLS_PER_ROUND
+        {
+            return Err(invalid());
+        }
+        if let Some(content) = assistant.content.as_deref() {
+            if content.len() > MAX_MESSAGE_BYTES || content.chars().any(text_control) {
+                return Err(invalid());
+            }
+            total_bytes = total_bytes.saturating_add(content.len());
+        }
+        cursor += 1;
+        if cursor + assistant.tool_calls.len() > messages.len() {
+            return Err(invalid());
+        }
+        for (offset, call) in assistant.tool_calls.iter().enumerate() {
+            if !valid_tool_id(&call.id)
+                || !valid_tool_name(&call.name)
+                || call.arguments.len() > MAX_TOOL_ARG_BYTES
+                || call.arguments.chars().any(text_control)
+            {
+                return Err(invalid());
+            }
+            total_bytes = total_bytes
+                .saturating_add(call.id.len())
+                .saturating_add(call.name.len())
+                .saturating_add(call.arguments.len());
+
+            let tool_reply = &messages[cursor + offset];
+            let Some(tool_content) = tool_reply.content.as_deref() else {
+                return Err(invalid());
+            };
+            if tool_reply.role != Role::Tool
+                || !tool_reply.tool_calls.is_empty()
+                || tool_reply.tool_call_id.as_deref() != Some(call.id.as_str())
+                || tool_content.trim().is_empty()
+                || tool_content.len() > MAX_TOOL_RESULT_BYTES
+                || tool_content.chars().any(text_control)
+            {
+                return Err(invalid());
+            }
+            total_bytes = total_bytes.saturating_add(tool_content.len());
+        }
+        cursor += assistant.tool_calls.len();
+    }
+
+    if total_bytes > MAX_HISTORY_BYTES {
+        return Err(invalid());
+    }
+
+    let use_workbench_prompt = enable_tools || rounds > 0;
+    let mut wire_messages =
+        Vec::with_capacity(messages.len() + usize::from(use_workbench_prompt));
+    if use_workbench_prompt {
+        wire_messages.push(WireMessage::System {
+            content: WORKBENCH_SYSTEM_PROMPT,
+        });
+    }
+    for message in messages {
+        match message.role {
+            Role::User => wire_messages.push(WireMessage::User {
+                content: message.content.as_deref().unwrap_or_default(),
+            }),
+            Role::Assistant if message.tool_calls.is_empty() => {
+                wire_messages.push(WireMessage::Assistant {
+                    content: Some(message.content.as_deref().unwrap_or_default()),
+                    tool_calls: Vec::new(),
+                });
+            }
+            Role::Assistant => {
+                let content = message
+                    .content
+                    .as_deref()
+                    .filter(|text| !text.trim().is_empty());
+                let tool_calls = message
+                    .tool_calls
+                    .iter()
+                    .map(|call| WireToolCall {
+                        id: &call.id,
+                        kind: "function",
+                        function: WireFunctionCall {
+                            name: &call.name,
+                            arguments: &call.arguments,
+                        },
+                    })
+                    .collect();
+                wire_messages.push(WireMessage::Assistant {
+                    content,
+                    tool_calls,
+                });
+            }
+            Role::Tool => wire_messages.push(WireMessage::Tool {
+                content: message.content.as_deref().unwrap_or_default(),
+                tool_call_id: message.tool_call_id.as_deref().unwrap_or_default(),
+            }),
+        }
+    }
+
     serde_json::to_vec(&CompletionBody {
         model,
-        messages,
+        messages: wire_messages,
         stream,
-        max_tokens: if stream { 1024 } else { 1 },
+        max_tokens: if stream { 4096 } else { 1 },
+        tools: enable_tools.then(built_in_tools),
     })
     .map_err(|_| "无法编码助手请求。".into())
 }
@@ -409,13 +764,13 @@ pub async fn assistant_profile_models(
     app: AppHandle,
     input: ModelsInput,
 ) -> Result<Vec<String>, String> {
-    let (endpoint, api_key) = {
+    let (endpoint, proxy_mode, api_key) = {
         let _lock = Store::lock()?;
         let store = Store::for_app(&app)?;
         store.models_request(&store.load()?, input)?
     };
     Transport::list_models(
-        &client(true)?,
+        &client(true, proxy_mode)?,
         endpoint,
         api_key.as_ref().map(|key| key.as_str()),
         TEST_LIMITS,
@@ -428,19 +783,17 @@ pub async fn assistant_profile_test(app: AppHandle, input: TestInput) -> Result<
     let Snapshot {
         endpoint,
         model,
+        proxy_mode,
         api_key,
     } = {
         let _lock = Store::lock()?;
         let store = Store::for_app(&app)?;
         store.test_request(&store.load()?, input)?
     };
-    let messages = [Message {
-        role: Role::User,
-        content: "ping".into(),
-    }];
-    let body = request_body(&model, &messages, false)?;
+    let messages = [Message::user("ping")];
+    let body = request_body(&model, &messages, false, false)?;
     Transport::open(
-        &client(true)?,
+        &client(true, proxy_mode)?,
         endpoint,
         api_key.as_ref().map(|key| key.as_str()),
         body,
@@ -472,25 +825,97 @@ pub async fn assistant_chat_stream(
         let snapshot = store.snapshot(&profiles, request.profile_id, request.revision)?;
         (snapshot, active, cancelled)
     };
-    let body = request_body(&snapshot.model, &request.messages, true)?;
+    let can_fallback_without_tools = request.enable_tools && !has_tool_rounds(&request.messages);
+    let body = request_body(
+        &snapshot.model,
+        &request.messages,
+        true,
+        request.enable_tools,
+    )?;
+    let fallback_body = if can_fallback_without_tools {
+        Some(request_body(&snapshot.model, &request.messages, true, false)?)
+    } else {
+        None
+    };
     let Snapshot {
-        endpoint, api_key, ..
+        endpoint,
+        proxy_mode,
+        api_key,
+        ..
     } = snapshot;
+    let http_client = client(true, proxy_mode)?;
     cancellable(cancelled, async {
-        let transport = Transport::open(
-            &client(true)?,
-            endpoint,
-            api_key.as_ref().map(|key| key.as_str()),
+        let key_ref = api_key.as_ref().map(|key| key.as_str());
+        let (transport, allow_tools) = match Transport::open_checked(
+            &http_client,
+            endpoint.clone(),
+            key_ref,
             body,
             true,
             CHAT_LIMITS,
         )
-        .await?;
+        .await
+        {
+            Ok(transport) => (transport, request.enable_tools),
+            Err(failure)
+                if fallback_body.is_some()
+                    && matches!(
+                        failure.status,
+                        Some(
+                            StatusCode::BAD_REQUEST
+                                | StatusCode::UNPROCESSABLE_ENTITY
+                                | StatusCode::NOT_IMPLEMENTED
+                        )
+                    ) =>
+            {
+                let transport = Transport::open(
+                    &http_client,
+                    endpoint,
+                    key_ref,
+                    fallback_body.unwrap_or_default(),
+                    true,
+                    CHAT_LIMITS,
+                )
+                .await?;
+                (transport, false)
+            }
+            Err(failure) => return Err(failure.message),
+        };
         drop(api_key);
-        transport
-            .chat(|text| active.emit(&on_event, ChatEvent::Delta { text }))
+        let outcome = transport
+            .chat_with_tools(
+                allow_tools,
+                |text| active.emit(&on_event, ChatEvent::Delta { text }),
+                |preview| {
+                    active.emit(
+                        &on_event,
+                        ChatEvent::ToolCallDelta {
+                            index: preview.index,
+                            id: preview.id,
+                            name: preview.name,
+                        },
+                    )
+                },
+            )
             .await?;
-        active.emit(&on_event, ChatEvent::Done { done: true })
+        if !outcome.tool_calls.is_empty() {
+            let calls = outcome
+                .tool_calls
+                .into_iter()
+                .map(|call| ToolCall {
+                    id: call.id,
+                    name: call.name,
+                    arguments: call.arguments,
+                })
+                .collect();
+            active.emit(&on_event, ChatEvent::ToolCalls { calls })?;
+        }
+        active.emit(
+            &on_event,
+            ChatEvent::Done {
+                truncated: outcome.truncated,
+            },
+        )
     })
     .await
 }
