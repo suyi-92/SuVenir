@@ -13,7 +13,8 @@ test("bracketed paste text accepts soft wraps and excludes unsafe frame content"
   assert.equal(bracketedPasteText(wrap("折行，𠮷"), 1), "折行，𠮷");
   assert.equal(bracketedPasteText(wrap("abc"), 2), "abc");
   assert.equal(bracketedPasteText(wrap("abc"), 0), undefined);
-  assert.equal(bracketedPasteText(wrap("a".repeat(513)), 100), undefined);
+  assert.equal(bracketedPasteText(wrap("a".repeat(16_384)), 100), "a".repeat(16_384));
+  assert.equal(bracketedPasteText(wrap("a".repeat(16_385)), 100), undefined);
 });
 
 test("the bracketed frame must contain the entire multiline paste without a submit key", () => {
@@ -21,7 +22,7 @@ test("the bracketed frame must contain the entire multiline paste without a subm
     assert.equal(bracketedPasteText(wrap(pasted), 15), pasted);
     assert.equal(bracketedPasteText(wrap(pasted) + "\r", 15), undefined);
   }
-  for (const pasted of ["\r\n", "x\ny\x00", "x\n\x1b[7my", "x\n" + "x".repeat(511)]) {
+  for (const pasted of ["\r\n", "x\ny\x00", "x\n\x1b[7my", "x\n" + "x".repeat(16_383)]) {
     assert.equal(bracketedPasteText(wrap(pasted), 15), undefined);
   }
 });
@@ -302,5 +303,99 @@ test("an optional replay after a multiline echo checks the cursor after hard and
     matcher.expect(edge + "\r" + fullRow + "z", advance => advance === undefined || advance === cursorAdvance, "", 19, 40);
     assert.equal(matcher.display(raw), raw.replaceAll(inverse, ""));
     assert.equal(matcher.display(replay), expected);
+  }
+});
+
+test("long multiline pastes over 512 chars strip inverse in both UTF-8 and C locales", () => {
+  // Captured from Bash 5.2 in a 115x30 PTY with a 22-cell prompt (582 chars total).
+  const longScript = [
+    "# 1. 检查 qemu-ga 是否在运行，以及是否禁用了 guest-exec 等高危 RPC",
+    "ps aux | grep -i '[q]emu-ga'",
+    "systemctl status qemu-guest-agent --no-pager",
+    "",
+    "# 2. 检查 11 月 18 日以来的 qemu-ga 与系统日志（重点看 guest-exec 及关键词）",
+    'journalctl -u qemu-guest-agent --since "2026-11-18" --no-pager | grep -Ei \'guest-exec|guest-file|\\.i3p|\\.i5q|epusdt|linghu|lhadmin|apkworkspace|base64\'',
+    "grep -Eai 'qemu-ga|guest-exec|\\.i3p|\\.i5q|pay_linux' /var/log/qemu-ga* /var/log/syslog* /var/log/messages* 2>/dev/null | tail -n 50",
+    "",
+    "# 3. 检查临时目录隐藏文件残留与 SHA-256",
+    "ls -la /dev/shm /tmp /var/tmp",
+    "sha256sum /dev/shm/.i3p /tmp/.i3p /dev/shm/.i5q 2>/dev/null",
+    "",
+  ].join("\r");
+  assert.ok(longScript.length > 512);
+  assert.equal(bracketedPasteText(wrap(longScript), 93), longScript);
+
+  const utf8Raw =
+    highlighted("# 1. 检查 qemu-ga 是否在运行，以及是否禁用了 guest-exec 等高危 RPC") + "\r\n\r"
+    + highlighted("ps aux | grep -i '[q]emu-ga'") + "\r\n\r"
+    + highlighted("systemctl status qemu-guest-agent --no-pager") + "\r\n\r\n\r"
+    + highlighted("# 2. 检查 11 月 18 日以来的 qemu-ga 与系统日志（重点看 guest-exec 及关键词）") + "\r\n\r"
+    + highlighted('journalctl -u qemu-guest-agent --since "2026-11-18" --no-pager | grep -Ei \'guest-exec|guest-file|\\.i3p|\\.i5q|epusdt')
+    + highlighted("|") + highlighted("linghu|lhadmin|apkworkspace|base64'\0") + "\r\n\r"
+    + highlighted("grep -Eai 'qemu-ga|guest-exec|\\.i3p|\\.i5q|pay_linux' /var/log/qemu-ga* /var/log/syslog* /var/log/messages* 2>/dev/n")
+    + highlighted("u") + highlighted("ll | tail -n 50\0") + "\r\n\r\n\r"
+    + highlighted("# 3. 检查临时目录隐藏文件残留与 SHA-256") + "\r\n\r"
+    + highlighted("ls -la /dev/shm /tmp /var/tmp") + "\r\n\r"
+    + highlighted("sha256sum /dev/shm/.i3p /tmp/.i3p /dev/shm/.i5q 2>/dev/null") + "\r\n\r";
+
+  const cLocaleRaw =
+    highlighted("# 1. 检查 qemu-ga 是否在运行，以及是否禁用了 guest-exec 等高危 RPC") + "\r\n\r"
+    + highlighted("ps aux | grep -i '[q]emu-ga'") + "\r\n\r"
+    + highlighted("systemctl status qemu-guest-agent --no-pager") + "\r\n\r\n\r"
+    + highlighted("# 2. 检查 11 月 18 日以来的 qemu-ga 与系统日志（重点看 guest-exec 及关键词）") + "\r\n\r"
+    + highlighted('journalctl -u qemu-guest-agent --since "2026-11-18" --no-pager | grep -Ei \'guest-exec|guest-file|\\.i3p|\\.i5q|epusdt')
+    + highlighted("|") + "\r" + highlighted("|linghu|lhadmin|apkworkspace|base64'") + "\r\n\r"
+    + highlighted("grep -Eai 'qemu-ga|guest-exec|\\.i3p|\\.i5q|pay_linux' /var/log/qemu-ga* /var/log/syslog* /var/log/messages* 2>/dev/n")
+    + highlighted("u") + "\r" + highlighted("ull | tail -n 50") + "\r\n\r\n\r"
+    + highlighted("# 3. 检查临时目录隐藏文件残留与 SHA-256") + "\r\n\r"
+    + highlighted("ls -la /dev/shm /tmp /var/tmp") + "\r\n\r"
+    + highlighted("sha256sum /dev/shm/.i3p /tmp/.i3p /dev/shm/.i5q 2>/dev/null") + "\r\n\r";
+
+  const unrelated = highlighted("program output");
+  for (const raw of [utf8Raw, cLocaleRaw]) {
+    const matcher = new ReadlinePasteEcho(() => assert.fail("Unexpected unfiltered output"));
+    matcher.expect(longScript, () => true, "", 93, 115, 30);
+    // Split into realistic SSH chunks.
+    const step = 97;
+    let out = "";
+    for (let offset = 0; offset < raw.length; offset += step) {
+      out += matcher.display(raw.slice(offset, offset + step));
+    }
+    out += matcher.display(unrelated);
+    assert.equal(out, raw.replaceAll(inverse, "") + unrelated);
+  }
+});
+
+test("multiline paste exceeding viewport height matches plain scrolled rows and CR separators", () => {
+  // Captured from Bash 5.2 when pasted lines overflow terminal rows.
+  const unrelated = highlighted("program output");
+  const cases: Array<[string, number, number, number, string]> = [
+    [
+      Array.from({ length: 15 }, (_, index) => `echo line_${index}`).join("\r"),
+      18, 40, 8,
+      "echo line_0\r\n\recho line_1\r\n\recho line_2\r\n\recho line_3\r\n\recho line_4\r\n\recho line_5\r\n\recho line_6\r\n\r"
+      + highlighted("echo line_7") + "\r\n\r"
+      + highlighted("echo line_8") + "\r"
+      + highlighted("echo line_9") + "\r"
+      + highlighted("echo line_10") + "\r"
+      + highlighted("echo line_11") + "\r"
+      + highlighted("echo line_12") + "\r"
+      + highlighted("echo line_13") + "\r"
+      + highlighted("echo line_14"),
+    ],
+    [
+      ["echo 1", "echo " + "z".repeat(45), "echo 3", "echo 4"].join("\r"),
+      27, 40, 3,
+      "echo 1\r\n\recho " + "z".repeat(35)
+      + highlighted("z") + highlighted("z".repeat(9) + "\0") + "\r\n\r"
+      + highlighted("echo 3") + "\r"
+      + highlighted("echo 4"),
+    ],
+  ];
+  for (const [pasted, avail, cols, rows, raw] of cases) {
+    const matcher = new ReadlinePasteEcho(() => assert.fail("Unexpected unfiltered output"));
+    matcher.expect(pasted, () => true, "", avail, cols, rows);
+    const out = matcher.display(raw.slice(0, 25)) + matcher.display(raw.slice(25) + unrelated);
+    assert.equal(out, raw.replaceAll(inverse, "") + unrelated);
   }
 });
