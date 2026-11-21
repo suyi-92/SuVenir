@@ -71,12 +71,14 @@
 }
 
 .shell-command-card:has(> [data-shell-command-reorder]) { padding-inline-start: calc(var(--ui-control-sm) + .5rem); }
-button[data-shell-command-reorder] {
+.shell-command-card > button[data-shell-command-reorder] {
   position: absolute;
   z-index: 1;
   inset-block-start: 50%;
   inset-inline-start: .25rem;
   transform: translateY(-50%);
+}
+button[data-shell-command-reorder] {
   opacity: .5;
   touch-action: none;
   user-select: none;
@@ -93,16 +95,16 @@ button[data-shell-command-reorder]:focus-visible,
   color: var(--ui-accent);
   stroke-width: 3;
 }
-.shell-command-list[data-command-dragging] { user-select: none; }
-:root:has(.shell-command-list[data-command-dragging]),
-:root:has(.shell-command-list[data-command-dragging]) * { cursor: default !important; }
-.shell-command-list:is([data-command-dragging], [data-command-drag-landing]) { overflow-anchor: none; }
-.shell-command-list:is([data-command-dragging], [data-command-drag-landing]) > .shell-command-card {
+[data-command-reorder-list][data-command-dragging] { user-select: none; }
+:root:has([data-command-reorder-list][data-command-dragging]),
+:root:has([data-command-reorder-list][data-command-dragging]) * { cursor: default !important; }
+[data-command-reorder-list]:is([data-command-dragging], [data-command-drag-landing]) { overflow-anchor: none; }
+[data-command-reorder-list]:is([data-command-dragging], [data-command-drag-landing]) > [data-command-id] {
   translate: var(--shell-command-drag-offset, none);
   transition: translate 160ms cubic-bezier(.2, .75, .25, 1);
 }
-.shell-command-list[data-command-dragging] > .shell-command-card[data-command-drag-source] { transition: none; }
-.shell-command-card[data-command-drag-source] {
+[data-command-reorder-list][data-command-dragging] > [data-command-drag-source] { transition: none; }
+[data-command-reorder-list] > [data-command-drag-source] {
   z-index: 2;
   background: var(--ui-surface);
   border-color: var(--ui-border-strong);
@@ -110,9 +112,9 @@ button[data-shell-command-reorder]:focus-visible,
 }
 
 @media (forced-colors: active) {
-  .shell-command-card[data-command-drag-source] { border-color: Highlight; }
+  [data-command-reorder-list] > [data-command-drag-source] { border-color: Highlight; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .shell-command-list:is([data-command-dragging], [data-command-drag-landing]) > .shell-command-card { transition: none; }
+  [data-command-reorder-list]:is([data-command-dragging], [data-command-drag-landing]) > [data-command-id] { transition: none; }
 }

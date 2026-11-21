@@ -14,6 +14,33 @@
   display: none;
 }
 
+.command-sidebar .command-sidebar-row {
+  position: relative;
+}
+
+.command-sidebar .command-sidebar-row:not([data-command-drag-source]) {
+  background: transparent;
+}
+
+.command-sidebar .command-sidebar-row:not([data-command-drag-source]):hover,
+:root:not([data-ui-input-modality="pointer"]) .command-sidebar .command-sidebar-row:not([data-command-drag-source]):has(:focus-visible) {
+  background: var(--app-soft);
+}
+
+.command-sidebar .command-sidebar-row > button[data-shell-command-reorder] {
+  cursor: default;
+}
+
+.command-sidebar-reorder-spacer {
+  flex: 0 0 var(--ui-control-sm);
+}
+
+.command-sidebar-label {
+  display: block;
+  padding-inline: 10px;
+  color: var(--app-text);
+}
+
 .command-sidebar .command-sidebar-row > button[aria-pressed="true"] svg {
   color: var(--app-accent);
   fill: color-mix(in srgb, currentColor 22%, transparent);

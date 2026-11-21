@@ -257,13 +257,16 @@ test("the command sidebar merges and collapses groups, edits offline, and contro
   await page.goto("/");
   const sidebar = await openCommandSidebar(page);
   const names = (name: string) => sidebar.getByRole("button", { name, exact: true });
+  const label = (name: string) => sidebar.getByText(name, { exact: true });
   const category = names("操作");
   await expect(sidebar).toHaveCSS("width", "180px");
   expect(await sidebar.locator("header").evaluate(header => header.scrollWidth <= header.clientWidth)).toBe(true);
   await expect(category).toHaveCount(1);
   await expect(category).toHaveAttribute("aria-expanded", "true");
-  await expect(names("指令 10")).toBeVisible();
-  await expect(names("指令 1")).toBeVisible();
+  await expect(label("指令 10")).toBeVisible();
+  await expect(label("指令 1")).toBeVisible();
+  await expect(names("指令 1")).toHaveCount(0);
+  expect(await label("指令 1").evaluate(element => element.closest("button") === null)).toBe(true);
   const list = sidebar.locator(".connection-browser-list");
   await expect.poll(() => list.evaluate(element => element.scrollHeight > element.clientHeight)).toBe(true);
   await list.evaluate(element => { element.scrollTop = 350; });
@@ -274,10 +277,10 @@ test("the command sidebar merges and collapses groups, edits offline, and contro
   await expect.poll(() => list.evaluate(element => element.scrollTop)).toBe(350);
   await names("归档").click();
   await category.click();
-  await expect(names("指令 1")).toBeHidden();
+  await expect(label("指令 1")).toBeHidden();
   const search = sidebar.getByRole("searchbox", { name: "搜索命令", exact: true });
   await search.fill("指令 1");
-  await expect(names("指令 1")).toBeVisible();
+  await expect(label("指令 1")).toBeVisible();
   await search.clear();
   await expect(category).toHaveAttribute("aria-expanded", "false");
   await category.click();
@@ -292,7 +295,7 @@ test("the command sidebar merges and collapses groups, edits offline, and contro
   await create.getByRole("button", { name: "保存命令", exact: true }).click();
   await expect(create).toBeHidden();
   await expect(names("新建命令")).toBeFocused();
-  await expect(names("离线创建")).toBeVisible();
+  await expect(label("离线创建")).toBeVisible();
   await names("编辑「离线创建」").click();
   const edit = page.getByRole("dialog", { name: "编辑命令", exact: true });
   await expect(edit.getByRole("textbox", { name: "命令名称", exact: true })).toHaveValue("离线创建");
@@ -330,6 +333,86 @@ test("the command sidebar merges and collapses groups, edits offline, and contro
   await page.reload();
   await expect(sidebar).toBeVisible();
   await expect(names("置顶「指令 1」")).toBeVisible();
+});
+
+test("right-click and Escape leave no persistent command focus while Tab still reaches the command", async ({ page }) => {
+  await open(page, "printf pointer");
+  const sidebar = await openCommandSidebar(page);
+  const command = sidebar.getByRole("button", { name: "合成命令", exact: true });
+  await command.click({ button: "right" });
+  await page.keyboard.press("Escape");
+  await expect(command).not.toBeFocused();
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+
+  await sidebar.getByRole("button", { name: "test", exact: true }).focus();
+  await page.keyboard.press("Tab");
+  if (!await command.evaluate(element => element === document.activeElement)) await page.keyboard.press("Tab");
+  await expect(command).toBeFocused();
+  expect(await command.evaluate(element => element.matches(":focus-visible"))).toBe(true);
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await sshCalls(page, "ssh_write")).map(call => call.args.data)).toEqual(["printf pointer"]);
+});
+
+test("sidebar grips sort only matching commands in their group and share order with shortcuts", async ({ page }) => {
+  await installSshMock(page);
+  await page.addInitScript(host => {
+    localStorage.setItem("suterm.hosts.v1", JSON.stringify([host]));
+    if (localStorage.getItem("suterm.commands.v1")) return;
+    const commands = [
+      { id: "one", name: "运维 1", group: "操作", pinned: true, description: "筛选词" },
+      { id: "hidden", name: "运维 2", group: "操作", pinned: true, description: "" },
+      { id: "other", name: "运维 4", group: "例行", pinned: true, description: "筛选词" },
+      { id: "three", name: "运维 3", group: " 操作 ", pinned: true, description: "筛选词" },
+      { id: "unpinned", name: "运维 5", group: "操作", pinned: false, description: "筛选词" },
+    ].map(command => ({ ...command, template: "printf synthetic", hostIds: [], hostGroups: [], parameters: [] }));
+    localStorage.setItem("suterm.commands.v1", JSON.stringify({ version: 1, commands }));
+  }, host);
+  await page.goto("/");
+  const sidebar = await openCommandSidebar(page);
+  const grip = sidebar.getByRole("button", { name: "调整「运维 3」的顺序", exact: true });
+  await expect(grip).toHaveCount(0);
+  await sidebar.getByRole("button", { name: "排序命令", exact: true }).click();
+  await page.getByRole("menuitemradio", { name: "手动排序", exact: true }).click();
+  const search = sidebar.getByRole("searchbox", { name: "搜索命令", exact: true });
+  await search.fill("筛选词");
+  await expect(sidebar.getByRole("button", { name: "调整「运维 5」的顺序", exact: true })).toHaveCount(0);
+  await expect(grip).toHaveCSS("cursor", "default");
+  await expect(grip).toHaveCSS("opacity", "0.5");
+  const source = await grip.boundingBox();
+  const first = sidebar.locator('[data-command-id="one"]');
+  const target = await first.boundingBox();
+  if (!source || !target) throw new Error("Command grips and rows must be visible");
+  const x = source.x + source.width / 2;
+  const y = source.y + source.height / 2;
+  const readOrder = () => page.evaluate(() => JSON.parse(localStorage.getItem("suterm.commands.v1") ?? "{}").commands.map((command: { id: string }) => command.id));
+  const original = ["one", "hidden", "other", "three", "unpinned"];
+  async function startDrag() {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x, target!.y + target!.height / 4, { steps: 10 });
+    await expect(first).toHaveAttribute("data-command-drop", "before");
+    await expect.poll(async () => (await first.boundingBox())?.y ?? 0).toBeGreaterThan(target!.y + 10);
+  }
+  await startDrag();
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await expect(first).not.toHaveAttribute("data-command-drop");
+  expect(await readOrder()).toEqual(original);
+  await expect.poll(async () => Math.round((await first.boundingBox())?.y ?? 0)).toBe(Math.round(target.y));
+  await startDrag();
+  await page.mouse.up();
+  await expect.poll(readOrder).toEqual(["three", "hidden", "other", "one", "unpinned"]);
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("suterm.command-sort.v1"))).toBe("manual");
+  await grip.press("ArrowDown");
+  await expect.poll(readOrder).toEqual(original);
+  await grip.press("ArrowUp");
+  await expect.poll(readOrder).toEqual(["three", "hidden", "other", "one", "unpinned"]);
+  expect(await sshCalls(page, "ssh_write")).toHaveLength(0);
+
+  await page.getByRole("navigation", { name: "活动栏" }).getByRole("button", { name: "主机", exact: true }).click();
+  await connectSharedHost(page);
+  await page.getByRole("button", { name: "快捷指令", exact: true }).click();
+  await expect(page.getByRole("menu", { name: "快捷指令", exact: true }).getByRole("menuitem")).toHaveText(["运维 3", "运维 2", "运维 4", "运维 1"]);
 });
 
 test("an unpinned sidebar command can request parameters without entering the terminal early", async ({ page }) => {

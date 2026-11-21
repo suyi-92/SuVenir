@@ -192,13 +192,14 @@ export function sortCommands(commands: readonly SavedCommand[], order: CommandSo
 export function reorderVisibleCommands(
   commands: readonly SavedCommand[], order: CommandSortOrder, visibleIds: ReadonlySet<string>,
   sourceId: string, targetId: string, position: CommandDropPosition,
+  { keepStoredSlots = false }: { keepStoredSlots?: boolean } = {},
 ): SavedCommand[] | null {
   if (sourceId === targetId || !visibleIds.has(sourceId) || !visibleIds.has(targetId)) return null;
   const sorted = sortCommands(commands, order);
   const source = sorted.find(command => command.id === sourceId);
   if (!source) return null;
 
-  // Hidden commands keep their slots. A move also preserves the pinned tier.
+  // Hidden commands keep their slots in the selected baseline. A move also preserves the pinned tier.
   const inLane = (command: SavedCommand) => command.pinned === source.pinned && visibleIds.has(command.id);
   const lane = sorted.filter(inLane);
   const previous = lane.findIndex(command => command.id === sourceId);
@@ -209,7 +210,7 @@ export function reorderVisibleCommands(
   if (previous === next) return null;
   lane.splice(next, 0, source);
   let index = 0;
-  return sorted.map(command => inLane(command) ? lane[index++] : command);
+  return (keepStoredSlots ? commands : sorted).map(command => inLane(command) ? lane[index++] : command);
 }
 
 export function searchCommands(commands: readonly SavedCommand[], query: string, group = "", order?: CommandSortOrder): SavedCommand[] {

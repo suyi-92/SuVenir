@@ -1,10 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { Button, Dialog, IconButton, type DialogProps } from "@mono-ui/core";
+import type { CommandDropPosition } from "./command-storage";
 
-type CommandDropPosition = "before" | "after";
 interface ShellCommandListProps {
   children: ReactNode;
+  as?: "div" | "ul";
   className?: string;
+  id?: string;
+  hidden?: boolean;
   "aria-label"?: string;
   "data-shell-command-background"?: boolean;
   "data-reorder-scope"?: string;
@@ -29,7 +32,7 @@ interface CommandMotion {
 }
 
 interface CommandDrag {
-  list: HTMLDivElement;
+  list: HTMLElement;
   card: HTMLElement;
   handle: HTMLButtonElement;
   pointerId: number;
@@ -44,7 +47,7 @@ interface CommandDrag {
   motion: CommandMotion | null;
 }
 
-const commandCardSelector = ".shell-command-card[data-command-id]";
+const commandCardSelector = "[data-command-id]";
 const reorderHandleSelector = "button[data-shell-command-reorder]";
 const dragOffsetProperty = "--shell-command-drag-offset";
 const CommandReorder = createContext<"absent" | "enabled" | "disabled">("absent");
@@ -62,7 +65,7 @@ function scrollContainer(element: HTMLElement): Element | null {
   return doc.scrollingElement;
 }
 
-function commandLane(list: HTMLDivElement, card: HTMLElement) {
+function commandLane(list: HTMLElement, card: HTMLElement) {
   return Array.from(list.children).filter((child): child is HTMLElement => child instanceof HTMLElement
     && child.matches(commandCardSelector) && child.dataset.commandPinned === card.dataset.commandPinned);
 }
@@ -196,9 +199,10 @@ async function requestReorder(onReorder: NonNullable<ShellCommandListProps["onRe
 }
 
 /** Reorder gestures use display DOM geometry. Only the final move crosses the native window bridge. */
-export function ShellCommandList({ children, className = "shell-command-list", "aria-label": label = "已保存命令",
+export function ShellCommandList({ children, as: List = "div", className = "shell-command-list", id, hidden, "aria-label": label = "已保存命令",
   "data-shell-command-background": background = true, "data-reorder-scope": scope, "data-reorder-disabled": disabled, onReorder }: ShellCommandListProps) {
-  const list = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLElement | null>(null);
+  const bindList = useCallback((element: HTMLElement | null) => { list.current = element; }, []);
   const drag = useRef<CommandDrag | null>(null);
   const landing = useRef<CommandDrag | null>(null);
   const animations = useRef<Animation[]>([]);
@@ -269,7 +273,8 @@ export function ShellCommandList({ children, className = "shell-command-list", "
   };
 
   return <CommandReorder.Provider value={reorder}>
-    <div ref={list} className={className} aria-label={label} data-shell-command-background={background || undefined}
+    <List ref={bindList} className={className} id={id} hidden={hidden} aria-label={label}
+      data-command-reorder-list data-shell-command-background={background || undefined}
       onPointerDownCapture={event => { if (event.isPrimary) gesturePointer.current = null; }}
       onPointerDown={event => {
         if (reorder !== "enabled" || drag.current || landing.current || event.button !== 0 || !event.isPrimary || !(event.target instanceof Element)) return;
@@ -359,7 +364,7 @@ export function ShellCommandList({ children, className = "shell-command-list", "
           void requestReorder(onReorder, card, neighbor, up ? "before" : "after").catch(() => undefined);
         }
       }}
-    >{children}</div>
+    >{children}</List>
   </CommandReorder.Provider>;
 }
 
@@ -378,11 +383,19 @@ export function ShellCommandLibrary({ children, onClick }: { children: ReactNode
     }}>{children}</div>;
 }
 
+export function ShellCommandReorderHandle({ name }: { name?: string }) {
+  const reorder = useContext(CommandReorder);
+  if (reorder === "absent") return null;
+  return <IconButton icon="grip" size="sm" data-shell-command-reorder
+    label={name ? `调整「${name}」的顺序` : "调整命令顺序"}
+    aria-disabled={reorder === "disabled" || undefined} aria-keyshortcuts="ArrowUp ArrowDown"
+    onClick={event => event.stopPropagation()} />;
+}
+
 export function ShellCommandCard({ children, "data-selected": selected, "data-command-id": id,
   "data-command-pinned": pinned, "data-command-name": name, onClick }: {
   children: ReactNode; "data-selected": boolean; "data-command-id"?: string; "data-command-pinned"?: boolean; "data-command-name"?: string; onClick?(): void;
 }) {
-  const reorder = useContext(CommandReorder);
   return <section className="shell-command-item shell-command-card" data-selected={selected} data-command-id={id} data-command-pinned={pinned} onClick={event => {
     const card = event.currentTarget;
     const target = event.target;
@@ -393,10 +406,7 @@ export function ShellCommandCard({ children, "data-selected": selected, "data-co
     card.querySelector<HTMLButtonElement>("[data-shell-command-select]")?.focus({ preventScroll: true });
     onClick();
   }}>
-    {reorder !== "absent" && id && <IconButton icon="grip" size="sm" data-shell-command-reorder
-      label={name ? `调整「${name}」的顺序` : "调整命令顺序"}
-      aria-disabled={reorder === "disabled" || undefined} aria-keyshortcuts="ArrowUp ArrowDown"
-      onClick={event => event.stopPropagation()} />}
+    {id && <ShellCommandReorderHandle name={name} />}
     {children}
   </section>;
 }
