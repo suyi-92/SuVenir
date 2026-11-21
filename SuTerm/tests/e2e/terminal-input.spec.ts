@@ -208,6 +208,75 @@ test("multiline quick fill removes only the exact Bash inverse echo without exec
   expect((await sshCalls(page, "ssh_write")).map(call => call.args.data)).toEqual([frame]);
 });
 
+test("long multiline clipboard paste over 512 chars strips Bash Readline inverse across wraps and blank lines", async ({ page }) => {
+  const pane = await openTerminal(page);
+  const backend = await activeBackendId(page);
+  await emitSsh(page, backend, { type: "transport", transportId: "long-multiline-paste-test", epoch: "1", pid: 1,
+    channelId: 1, backend: "raw", securityContext: "isolated" });
+  const prompt = "root@RakSmartUSCN2:~# ";
+  await outputSsh(page, backend, `\r\n\x1b[7mprior output\x1b[27m\r\n\x1b[?2004h${prompt}`);
+  await expect.poll(() => inverseTerminalText(pane)).toBe("prior output");
+  await expect.poll(async () => (await sshCalls(page, "ssh_ack")).length).toBeGreaterThan(0);
+
+  const cols = await pane.evaluate(element => (window as TestWindow).__testTerminals[element.getAttribute("data-session-id")!].cols);
+  const longLine = "journalctl -u qemu-guest-agent --since \"2026-11-18\" --no-pager | grep -Ei " + "x".repeat(Math.max(cols + 18, 96));
+  const lines = [
+    "# 1. 检查 qemu-ga 运行状态",
+    "ps aux | grep -i '[q]emu-ga'",
+    "systemctl status qemu-guest-agent --no-pager",
+    "",
+    "# 2. 检查日志与关键词（包含长行自动折行）",
+    longLine,
+    "grep -Eai 'qemu-ga|guest-exec' /var/log/syslog* 2>/dev/null | tail -n 50",
+    "",
+    "# 3. 检查临时目录隐藏文件残留与 SHA-256",
+    "ls -la /dev/shm /tmp /var/tmp",
+    "sha256sum /dev/shm/.i3p /tmp/.i3p /dev/shm/.i5q 2>/dev/null " + "a".repeat(220),
+    "",
+  ];
+  const clipboard = lines.join("\n");
+  expect(clipboard.length).toBeGreaterThan(512);
+  const accepted = await pane.evaluate((element, text) =>
+    (window as TestWindow).__testRuntimes[element.getAttribute("data-session-id")!].pasteText(text), clipboard);
+  expect(accepted).toBe(true);
+  const frame = Array.from(new TextEncoder().encode(`\x1b[200~${lines.join("\r")}\x1b[201~`));
+  await expect.poll(async () => (await sshCalls(page, "ssh_write")).map(call => call.args.data)).toEqual([frame]);
+
+  // Simulate Bash 5.2 Readline echo with wrapped segments + NUL terminator on wrapped hard breaks.
+  const wrapLine = (text: string, hardBreak: boolean) => {
+    const out: string[] = [];
+    let pos = 0;
+    let available = cols;
+    let wrapped = false;
+    while (pos < text.length) {
+      const part = text.slice(pos, pos + available);
+      pos += part.length;
+      if (pos < text.length) {
+        out.push(`\x1b[7m${part}\x1b[27m\x1b[7m${text[pos]}\x1b[27m`);
+        pos += 1;
+        available = cols - 1;
+        wrapped = true;
+        if (pos === text.length && hardBreak) out.push("\x1b[7m\0\x1b[27m");
+      } else {
+        out.push(`\x1b[7m${part}${hardBreak && wrapped ? "\0" : ""}\x1b[27m`);
+      }
+    }
+    return out.join("");
+  };
+  const parts = lines.map((line, index) => {
+    const sep = index === 0 ? "" : lines[index - 1] === "" ? "\n\r" : "\r\n\r";
+    if (!line) return sep;
+    const hardBreak = index < lines.length - 1;
+    const body = index > 0 && line.length > cols ? wrapLine(line, hardBreak) : `\x1b[7m${line}\x1b[27m`;
+    return sep + body;
+  });
+  const echoed = parts.join("");
+  await outputSsh(page, backend, echoed.slice(0, 180));
+  await outputSsh(page, backend, echoed.slice(180) + "\r\n\x1b[7mnext output\x1b[27m");
+  await expect.poll(async () => (await terminalBuffer(pane)).text).toContain("next output");
+  await expect.poll(() => inverseTerminalText(pane)).toBe("prior outputnext output");
+});
+
 for (const transport of ["raw", "legacy"] as const) {
   test(`wrapped Bash paste keeps cursor and input through split ${transport} output at full scrollback`, async ({ page }) => {
     const pane = await openTerminal(page);

@@ -2153,7 +2153,7 @@ export class SessionRuntime {
           // Legacy output can queue both writes before xterm parses the first.
           || (!connection.raw && advance > 0 && active.cursorX === column && nextRow === row)
         );
-    }, prompt.command, cols - column, cols);
+    }, prompt.command, cols - column, cols, this.terminal.rows);
     return true;
   }
 
