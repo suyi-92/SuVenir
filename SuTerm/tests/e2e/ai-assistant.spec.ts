@@ -50,6 +50,8 @@ type AssistantFixture = {
   historyWrites: HistoryTurnRecord[];
   mcpProbes: Array<{ name: string; transport: string; tokenProvided: boolean }>;
   mcpCalls: Array<{ callId: string; serverId: string; toolName: string; arguments: Record<string, unknown> }>;
+  knowledgeSearches: Array<{ query: string; topK: number; docId?: string }>;
+  attachmentExtractions: string[];
   finishModelQuery(models: string[]): void;
   finishProbe(): void;
   receive(index: number, message: StreamMessage): void;
@@ -75,6 +77,87 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
       mcpServers = next;
       localStorage.setItem(mcpStorageKey, JSON.stringify(next));
     };
+    const knowledgeStorageKey = "e2e.assistant-knowledge";
+    type MockKnowledgeDoc = {
+      id: string;
+      title: string;
+      fileName: string;
+      fileType: string;
+      enabled: boolean;
+      content: string;
+      chunks: Array<{ sectionTitle: string; content: string }>;
+      createdAt: number;
+      updatedAt: number;
+    };
+    let knowledgeStore: { autoRag: boolean; documents: MockKnowledgeDoc[] } =
+      JSON.parse(localStorage.getItem(knowledgeStorageKey) ?? "null") ?? { autoRag: true, documents: [] };
+    const persistKnowledge = (next: typeof knowledgeStore) => {
+      knowledgeStore = next;
+      localStorage.setItem(knowledgeStorageKey, JSON.stringify(next));
+    };
+    const detectDocType = (fileName: string) => {
+      const lower = fileName.toLowerCase();
+      if (lower.endsWith(".pdf")) return "pdf";
+      if (lower.endsWith(".docx")) return "docx";
+      if (lower.endsWith(".xlsx")) return "xlsx";
+      if (lower.endsWith(".csv") || lower.endsWith(".tsv")) return "csv";
+      if (lower.endsWith(".md") || lower.endsWith(".markdown")) return "markdown";
+      return "text";
+    };
+    const splitDocChunks = (raw: string, fallbackSection = "正文") => {
+      const normalized = raw.replace(/\r\n?/gu, "\n").trim();
+      const lines = normalized.split("\n");
+      const sections: Array<{ sectionTitle: string; content: string }> = [];
+      let currentTitle = fallbackSection;
+      let buf: string[] = [];
+      for (const line of lines) {
+        const heading = /^#{1,4}\s+(.+)$/u.exec(line.trim());
+        if (heading) {
+          if (buf.join("\n").trim()) sections.push({ sectionTitle: currentTitle, content: buf.join("\n").trim() });
+          currentTitle = heading[1].trim();
+          buf = [line];
+        } else {
+          buf.push(line);
+        }
+      }
+      if (buf.join("\n").trim()) sections.push({ sectionTitle: currentTitle, content: buf.join("\n").trim() });
+      return sections.length ? sections : [{ sectionTitle: fallbackSection, content: normalized }];
+    };
+    const docSummary = (doc: MockKnowledgeDoc) => ({
+      id: doc.id,
+      title: doc.title,
+      fileName: doc.fileName,
+      fileType: doc.fileType,
+      enabled: doc.enabled,
+      charCount: Array.from(doc.content).length,
+      chunkCount: doc.chunks.length,
+      createdAt: doc.createdAt,
+      updatedAt: doc.updatedAt,
+    });
+    const knowledgeStatus = () => {
+      const docs = knowledgeStore.documents.slice().sort((a, b) => b.updatedAt - a.updatedAt);
+      return {
+        autoRag: knowledgeStore.autoRag,
+        documentCount: docs.length,
+        enabledCount: docs.filter(d => d.enabled).length,
+        chunkCount: docs.reduce((acc, d) => acc + d.chunks.length, 0),
+        databaseBytes: JSON.stringify(knowledgeStore).length,
+        budgetBytes: 64 * 1024 * 1024,
+        documents: docs.map(docSummary),
+      };
+    };
+    const tokenizeRag = (text: string) => {
+      const lower = text.toLowerCase();
+      const words = lower.match(/[a-z0-9_./:-]{2,}/gu) ?? [];
+      const cjkRuns = lower.match(/[\u4e00-\u9fff]+/gu) ?? [];
+      const bigrams: string[] = [];
+      for (const run of cjkRuns) {
+        const chars = Array.from(run);
+        if (chars.length === 1) bigrams.push(chars[0]);
+        for (let i = 0; i + 1 < chars.length; i++) bigrams.push(chars[i] + chars[i + 1]);
+      }
+      return Array.from(new Set([...words, ...bigrams]));
+    };
     const persistHistory = (next: StoredHistoryState) => {
       historyStore = next;
       localStorage.setItem(historyStorageKey, JSON.stringify(next));
@@ -95,7 +178,7 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
     let resolveProbe: (() => void) | undefined;
     const fixture: AssistantFixture = {
       chats: [], tests: [], cancelled: [], nativeCancelled: [], saves: [], modelQueries: [], historyWrites: [],
-      mcpProbes: [], mcpCalls: [],
+      mcpProbes: [], mcpCalls: [], knowledgeSearches: [], attachmentExtractions: [],
       finishModelQuery(models) { resolveModels?.(models); },
       finishProbe() { resolveProbe?.(); },
       receive(index, message) { channels[index]?.onmessage(message); },
@@ -353,14 +436,153 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
       if (command === "assistant_mcp_cancel_call") {
         return;
       }
+      if (command === "assistant_knowledge_status") {
+        return knowledgeStatus();
+      }
+      if (command === "assistant_knowledge_settings_update") {
+        persistKnowledge({ ...knowledgeStore, autoRag: Boolean(args.autoRag) });
+        return knowledgeStatus();
+      }
+      if (command === "assistant_knowledge_import_file") {
+        const input = args.input as { fileName: string; bytes: number[]; title?: string };
+        const text = new TextDecoder().decode(new Uint8Array(input.bytes)).trim();
+        if (!text) throw "未能从文档中提取到可读文本。";
+        const fileType = detectDocType(input.fileName);
+        const stem = input.fileName.replace(/\.[^.]+$/u, "");
+        const title = (input.title ?? stem).trim() || input.fileName;
+        const now = Date.now();
+        const doc: MockKnowledgeDoc = {
+          id: crypto.randomUUID(),
+          title,
+          fileName: input.fileName,
+          fileType,
+          enabled: true,
+          content: text,
+          chunks: splitDocChunks(text, fileType === "pdf" ? "第 1 页" : "正文"),
+          createdAt: now,
+          updatedAt: now,
+        };
+        persistKnowledge({ ...knowledgeStore, documents: [...knowledgeStore.documents, doc] });
+        return { document: docSummary(doc), status: knowledgeStatus() };
+      }
+      if (command === "assistant_knowledge_save_note") {
+        const input = args.input as { id?: string; title: string; content: string };
+        const title = String(input.title ?? "").trim();
+        const content = String(input.content ?? "").trim();
+        if (!title || !content) throw "笔记标题与正文不能为空。";
+        const now = Date.now();
+        const existing = input.id ? knowledgeStore.documents.find(d => d.id === input.id) : null;
+        const doc: MockKnowledgeDoc = {
+          id: existing?.id ?? crypto.randomUUID(),
+          title,
+          fileName: `${title}.md`,
+          fileType: "markdown",
+          enabled: existing ? existing.enabled : true,
+          content,
+          chunks: splitDocChunks(content, "正文"),
+          createdAt: existing?.createdAt ?? now,
+          updatedAt: now,
+        };
+        const nextDocs = existing
+          ? knowledgeStore.documents.map(d => d.id === doc.id ? doc : d)
+          : [...knowledgeStore.documents, doc];
+        persistKnowledge({ ...knowledgeStore, documents: nextDocs });
+        return { document: docSummary(doc), status: knowledgeStatus() };
+      }
+      if (command === "assistant_knowledge_get_document") {
+        const found = knowledgeStore.documents.find(d => d.id === args.docId);
+        if (!found) return null;
+        const limit = typeof args.maxChars === "number" ? args.maxChars : 16_000;
+        const chars = Array.from(found.content);
+        const truncated = chars.length > limit;
+        return {
+          summary: docSummary(found),
+          content: truncated ? chars.slice(0, limit).join("") : found.content,
+          truncated,
+        };
+      }
+      if (command === "assistant_knowledge_toggle_document") {
+        persistKnowledge({
+          ...knowledgeStore,
+          documents: knowledgeStore.documents.map(d => d.id === args.docId ? { ...d, enabled: Boolean(args.enabled) } : d),
+        });
+        return knowledgeStatus();
+      }
+      if (command === "assistant_knowledge_delete_document") {
+        persistKnowledge({
+          ...knowledgeStore,
+          documents: knowledgeStore.documents.filter(d => d.id !== args.docId),
+        });
+        return knowledgeStatus();
+      }
+      if (command === "assistant_knowledge_clear") {
+        persistKnowledge({ ...knowledgeStore, documents: [] });
+        return knowledgeStatus();
+      }
+      if (command === "assistant_knowledge_search") {
+        const input = args.input as { query: string; topK?: number; docId?: string };
+        const topK = input.topK ?? 5;
+        fixture.knowledgeSearches.push({ query: input.query, topK, ...(input.docId ? { docId: input.docId } : {}) });
+        const tokens = tokenizeRag(input.query);
+        if (!tokens.length) return [];
+        const hits: Array<Record<string, any>> = [];
+        let seq = 1;
+        for (const doc of knowledgeStore.documents) {
+          if (!doc.enabled) continue;
+          if (input.docId && doc.id !== input.docId) continue;
+          doc.chunks.forEach((chunk, chunkIndex) => {
+            const hay = `${doc.title} ${chunk.sectionTitle} ${chunk.content}`.toLowerCase();
+            let score = 0;
+            for (const tok of tokens) {
+              if (doc.title.toLowerCase().includes(tok)) score += 4;
+              else if (chunk.sectionTitle.toLowerCase().includes(tok)) score += 2.5;
+              else if (hay.includes(tok)) score += 1;
+            }
+            if (score > 0) {
+              hits.push({
+                chunkId: seq++,
+                docId: doc.id,
+                docTitle: doc.title,
+                fileName: doc.fileName,
+                fileType: doc.fileType,
+                chunkIndex,
+                sectionTitle: chunk.sectionTitle,
+                snippet: chunk.content.slice(0, 720),
+                score,
+              });
+            }
+          });
+        }
+        hits.sort((a, b) => b.score - a.score);
+        return hits.slice(0, topK);
+      }
+      if (command === "assistant_knowledge_extract_attachment") {
+        const fileName = String(args.fileName ?? "document.pdf");
+        fixture.attachmentExtractions.push(fileName);
+        const text = new TextDecoder().decode(new Uint8Array(args.bytes ?? [])).trim();
+        const fileType = detectDocType(fileName);
+        const labelMap: Record<string, string> = { pdf: "PDF 文档", docx: "Word 文档", xlsx: "Excel 表格" };
+        return {
+          label: fileName,
+          fileType,
+          text: text.slice(0, 8_000),
+          sourceNote: `已从 ${labelMap[fileType] ?? "文档"}提取纯文本（1 节 / 页）。`,
+        };
+      }
       throw new Error("Unexpected assistant command");
     };
   }, { initial: { profiles: [...(profile ? [profile] : []), ...extras], defaultId: profile?.id ?? null }, hosts: [host, otherHost] });
 }
 
 const getFixture = (page: Page) => page.evaluate(() => {
-  const { chats, cancelled, nativeCancelled, tests, saves, modelQueries, historyWrites, mcpProbes, mcpCalls } = (window as any).__assistantFixture as AssistantFixture;
-  return { chats, cancelled, nativeCancelled, tests, saves, modelQueries, historyWrites, mcpProbes, mcpCalls };
+  const {
+    chats, cancelled, nativeCancelled, tests, saves, modelQueries, historyWrites,
+    mcpProbes, mcpCalls, knowledgeSearches, attachmentExtractions,
+  } = (window as any).__assistantFixture as AssistantFixture;
+  return {
+    chats, cancelled, nativeCancelled, tests, saves, modelQueries, historyWrites,
+    mcpProbes, mcpCalls, knowledgeSearches, attachmentExtractions,
+  };
 });
 const panel = (page: Page) => page.getByRole("complementary", { name: "AI 助手面板", exact: true });
 const toggle = (page: Page) => page.getByRole("button", { name: "AI 助手", exact: true }).first();
@@ -1372,4 +1594,143 @@ test("MCP server discovery, sidebar mode switching (ask vs agent), and session-s
   await emit(page, 5, { type: "delta", text: "已按你的决定跳过外部查询。" });
   await finish(page, 5);
   await expect(log(page)).toContainText("已拒绝 MCP 工具：Prometheus 监控 · prom.query");
+});
+
+test("Stage 4 parses PDF chat attachments, manages knowledge base documents and notes, injects Auto-RAG citations, and supports agent knowledge tools", async ({ page }) => {
+  await installAssistantMock(page);
+  await page.goto("/");
+  await toggle(page).click();
+
+  // 1. Attach a local PDF file in chat -> verify native extraction populates preview & sourceNote, then remove
+  await panel(page).locator(".ai-assistant-compose input[type='file']").setInputFiles({
+    name: "incident-postmortem.pdf",
+    mimeType: "application/pdf",
+    buffer: Buffer.from("第 1 页\n网关 TLS 证书续期失败根因：ACME 验证端口被安全组拦截。"),
+  });
+  await expect(panel(page).getByText("本地文件 · incident-postmortem.pdf", { exact: true })).toBeVisible();
+  await expect(panel(page).getByLabel("发送前核对终端附件", { exact: true })).toContainText("ACME 验证端口被安全组拦截");
+  await expect(panel(page).getByText("已从 PDF 文档提取纯文本（1 节 / 页）。", { exact: true })).toBeVisible();
+  expect((await getFixture(page)).attachmentExtractions).toEqual(["incident-postmortem.pdf"]);
+  await panel(page).getByRole("button", { name: "移除终端附件", exact: true }).click();
+
+  // 2. Open inline Knowledge Base view -> import a .docx SOP + create a Markdown ops note -> test inline search & preview
+  await panel(page).getByRole("button", { name: "知识库", exact: true }).click();
+  const kbView = panel(page).getByRole("region", { name: "本地知识库", exact: true });
+  await expect(kbView).toBeVisible();
+
+  await kbView.getByTestId("knowledge-file-input").setInputFiles({
+    name: "gateway-502-sop.docx",
+    mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    buffer: Buffer.from("# 排查步骤\n当网关返回 502 Bad Gateway 时，优先检查 upstream 8080 端口健康状态与 CONF_DOC_RAW_SECRET_TOKEN。"),
+  });
+  await expect(kbView.getByText("已成功解析并索引 1 篇文档。", { exact: true })).toBeVisible();
+  await expect(kbView.getByRole("list", { name: "知识库文档列表", exact: true })).toContainText("gateway-502-sop");
+
+  await kbView.getByRole("button", { name: "新建笔记", exact: true }).click();
+  await kbView.getByLabel("笔记标题", { exact: true }).fill("核心数据库切换手册");
+  await kbView.getByLabel("笔记内容（支持 Markdown # 标题分节）", { exact: true }).fill(
+    "# 切换前检查\n确认主从复制延迟小于 1 秒且无长事务阻塞。\n\n# 回滚预案\n恢复 VIP 指向原主库。",
+  );
+  await kbView.getByRole("button", { name: "保存笔记", exact: true }).click();
+  await expect(kbView.getByText("知识笔记已保存并更新全文索引。", { exact: true })).toBeVisible();
+  await expect(kbView.getByText(/已启用 2\/2 篇/u)).toBeVisible();
+
+  // Inline retrieval test & document preview inside Knowledge Base panel
+  await kbView.getByLabel("检索知识库", { exact: true }).fill("复制延迟");
+  await kbView.getByRole("button", { name: "检索", exact: true }).click();
+  const hitRegion = kbView.getByRole("region", { name: "知识库检索结果", exact: true });
+  await expect(hitRegion).toContainText("《核心数据库切换手册》");
+  await expect(hitRegion).toContainText("切换前检查");
+
+  await kbView.getByRole("button", { name: "预览 核心数据库切换手册", exact: true }).click();
+  const previewRegion = kbView.getByRole("region", { name: "预览 核心数据库切换手册", exact: true });
+  await expect(previewRegion).toContainText("# 回滚预案");
+  await previewRegion.getByRole("button", { name: "关闭预览", exact: true }).click();
+
+  // 3. Return to chat -> switch to 仅问答 mode -> verify Auto-RAG prompt injection, citation UI, and sanitized history audit
+  await panel(page).getByRole("button", { name: "知识库", exact: true }).click();
+  await panel(page).getByRole("button", { name: "AI 连接详情", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "AI 连接详情", exact: true })).toContainText("已启用 2 篇（自动检索开启）");
+  await panel(page).getByRole("button", { name: "AI 连接详情", exact: true }).click();
+
+  const modeButton = panel(page).getByRole("button", { name: "切换助手模式", exact: true });
+  await modeButton.click();
+  await page.getByRole("menuitem", { name: /仅问答/u }).click();
+
+  await question(page).fill("网关 502 如何排查 8080 端口？");
+  await send(page).click();
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(1);
+  const ragChat = (await getFixture(page)).chats[0];
+  expect(ragChat.enableTools).toBeUndefined();
+  expect(ragChat.messages[0].content).toContain("本地知识库检索参考片段");
+  expect(ragChat.messages[0].content).toContain("《gateway-502-sop》 · 排查步骤");
+  await emit(page, 0, { type: "delta", text: "请参考《gateway-502-sop》· 排查步骤检查 8080 端口健康状态。" });
+  await finish(page, 0);
+
+  await expect(log(page)).toContainText("已引用知识库：《gateway-502-sop》（1 处片段）");
+  await log(page).getByText("查看引用的知识库片段（1 处）", { exact: true }).click();
+  await expect(log(page)).toContainText("[1] 《gateway-502-sop》 · 排查步骤");
+
+  await expect.poll(async () => (await getFixture(page)).historyWrites.length).toBe(1);
+  const firstAudit = (await getFixture(page)).historyWrites[0];
+  expect(firstAudit.attachedTerminal).toBe(false);
+  expect(JSON.stringify(firstAudit)).not.toContain("CONF_DOC_RAW_SECRET_TOKEN");
+  expect(firstAudit.toolAudit).toEqual([
+    expect.objectContaining({ summary: "已引用知识库：《gateway-502-sop》（1 处片段）", tone: "neutral" }),
+  ]);
+
+  // 4. Switch to 排障助手 mode, disable Auto-RAG, and test Agent built-in tools search_knowledge_base + read_knowledge_document
+  await modeButton.click();
+  await page.getByRole("menuitem", { name: /排障助手/u }).click();
+  await openSettings(page);
+  const view = settings(page);
+  await expect(view.getByText(/已收录 2 篇文档/u)).toBeVisible();
+  await view.getByRole("checkbox", { name: "提问时自动检索知识库并注入引用", exact: true }).click();
+  await view.getByRole("button", { name: "关闭", exact: true }).last().click();
+
+  const noteDocId = await page.evaluate(() => {
+    const store = JSON.parse(localStorage.getItem("e2e.assistant-knowledge") ?? "{}");
+    return store.documents.find((d: any) => d.title === "核心数据库切换手册")?.id as string;
+  });
+  expect(noteDocId).toBeTruthy();
+
+  await question(page).fill("查询数据库切换的复制延迟要求并核对回滚预案");
+  await send(page).click();
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(2);
+  // Previous turn question & answer are preserved cleanly without leaking raw RAG text from turn 1
+  expect((await getFixture(page)).chats[1].messages).toHaveLength(3);
+  expect(JSON.stringify((await getFixture(page)).chats[1].messages)).not.toContain("CONF_DOC_RAW_SECRET_TOKEN");
+
+  await emit(page, 1, {
+    type: "toolCalls",
+    calls: [{ id: "call_kb_search", name: "search_knowledge_base", arguments: JSON.stringify({ query: "复制延迟", topK: 3 }) }],
+  });
+  await finish(page, 1);
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(3);
+  const searchToolMsg = JSON.parse((await getFixture(page)).chats[2].messages.at(-1)!.content!);
+  expect(searchToolMsg.ok).toBe(true);
+  expect(searchToolMsg.matchedCount).toBe(1);
+  expect(searchToolMsg.hits[0].docId).toBe(noteDocId);
+
+  await emit(page, 2, {
+    type: "toolCalls",
+    calls: [{ id: "call_kb_read", name: "read_knowledge_document", arguments: JSON.stringify({ docId: noteDocId }) }],
+  });
+  await finish(page, 2);
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(4);
+  const readToolMsg = JSON.parse((await getFixture(page)).chats[3].messages.at(-1)!.content!);
+  expect(readToolMsg.ok).toBe(true);
+  expect(readToolMsg.content).toContain("恢复 VIP 指向原主库");
+
+  await emit(page, 3, { type: "delta", text: "复制延迟需小于 1 秒，回滚时恢复 VIP 指向原主库。" });
+  await finish(page, 3);
+  await expect(log(page)).toContainText("已引用知识库：《核心数据库切换手册》（1 处片段）");
+  await expect(log(page)).toContainText("已读取知识库文档：《核心数据库切换手册》");
+
+  // 5. Clear Knowledge Base in Settings -> AI 助手
+  await openSettings(page);
+  await settings(page).getByRole("button", { name: "清空本地知识库", exact: true }).click();
+  await settings(page).getByRole("button", { name: "确认清空知识库", exact: true }).click();
+  await expect(settings(page).getByText("已清空全部本地知识库文档与索引。", { exact: true })).toBeVisible();
+  await expect(settings(page).getByText(/已收录 0 篇文档/u)).toBeVisible();
 });

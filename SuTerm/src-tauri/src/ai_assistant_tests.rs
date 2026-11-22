@@ -584,7 +584,7 @@ fn tool_calling_streams_split_arguments_and_encodes_followup_rounds() {
     let sent: serde_json::Value = serde_json::from_slice(&raw_body).unwrap();
     assert_eq!(sent["messages"][0]["role"], "system");
     assert_eq!(sent["messages"][1]["content"], "连接rak的isp");
-    assert_eq!(sent["tools"].as_array().unwrap().len(), 7);
+    assert_eq!(sent["tools"].as_array().unwrap().len(), 9);
     assert_eq!(
         streamed_previews,
         vec![wire::ToolCallPreview {
@@ -710,14 +710,14 @@ fn mode_switch_and_extra_mcp_tools_toggle_wire_tools_cleanly() {
         }
     });
 
-    // Agent mode with MCP tools merges 7 built-in + 1 MCP tool and uses MCP-aware system prompt
+    // Agent mode with MCP tools merges 9 built-in + 1 MCP tool and uses MCP-aware system prompt
     let agent_raw =
         request_body_with_extra_tools("gpt-6.2-sol", &msgs, true, true, &[mcp_tool.clone()])
             .unwrap();
     let agent_json: Value = serde_json::from_slice(&agent_raw).unwrap();
-    assert_eq!(agent_json["tools"].as_array().unwrap().len(), 8);
+    assert_eq!(agent_json["tools"].as_array().unwrap().len(), 10);
     assert_eq!(
-        agent_json["tools"][7]["function"]["name"],
+        agent_json["tools"][9]["function"]["name"],
         "mcp__550e8400__prom_query"
     );
     assert!(agent_json["messages"][0]["content"]

@@ -2,6 +2,8 @@ export const assistantQuestionLimit = 8_000;
 export const assistantSummaryLimit = 8_000;
 export const assistantSessionInfoLimit = 320;
 export const assistantLocalFileLimitBytes = 512 * 1024;
+export const assistantRichDocumentLimitBytes = 16 * 1024 * 1024;
+const maxKnowledgeRagChars = 6_000;
 const maxMessageBytes = 64 * 1024;
 const historyByteLimit = 64 * 1024;
 const historyTurns = 4;
@@ -233,6 +235,58 @@ export function deriveSavedCommandDraft(rawTemplate: string): {
   };
 }
 
+export interface AssistantKnowledgeCitation {
+  docId: string;
+  docTitle: string;
+  sectionTitle: string;
+  snippet: string;
+  fileType?: string;
+}
+
+export function isBinaryOfficeOrPdfFileName(fileName: string): boolean {
+  const lower = fileName.trim().toLowerCase();
+  return lower.endsWith(".pdf") || lower.endsWith(".docx") || lower.endsWith(".xlsx");
+}
+
+export function formatKnowledgeRagPromptBlock(hits: readonly AssistantKnowledgeCitation[]): string {
+  if (!hits.length) return "";
+  const blocks: string[] = [];
+  let totalChars = 0;
+  for (let i = 0; i < hits.length && i < 4; i++) {
+    const hit = hits[i];
+    const title = cleanSingleLine(hit.docTitle, 80) || "未命名文档";
+    const section = cleanSingleLine(hit.sectionTitle, 80);
+    const rawSnippet = hit.snippet.replace(controls, "").trim();
+    if (!rawSnippet) continue;
+    const header = section && section !== "正文" && section !== "概览"
+      ? `[${blocks.length + 1}] 《${title}》 · ${section}`
+      : `[${blocks.length + 1}] 《${title}》`;
+    const remaining = maxKnowledgeRagChars - totalChars - header.length - 4;
+    if (remaining < 80) break;
+    const snippetChars = Array.from(rawSnippet);
+    const boundedSnippet = snippetChars.length <= remaining
+      ? rawSnippet
+      : `${snippetChars.slice(0, remaining).join("").trimEnd()}…`;
+    const entry = `${header}\n${boundedSnippet}`;
+    blocks.push(entry);
+    totalChars += entry.length;
+  }
+  if (!blocks.length) return "";
+  return `本地知识库检索参考片段（若与问题相关请结合参考，并在回答中注明引用来源如「《文档标题》· 章节/页码」）：\n${blocks.join("\n\n")}`;
+}
+
+export function formatCitationAuditSummary(hits: readonly AssistantKnowledgeCitation[]): string {
+  const titles: string[] = [];
+  for (const hit of hits) {
+    const clean = cleanSingleLine(hit.docTitle, 40);
+    if (clean && !titles.includes(clean)) {
+      titles.push(clean);
+    }
+  }
+  const shown = titles.slice(0, 3).map(t => `《${t}》`).join("、");
+  return `已引用知识库：${shown || "本地文档"}${titles.length > 3 ? "等" : ""}（${hits.length} 处片段）`;
+}
+
 export function assistantMessages(
   turns: readonly AssistantTurn[],
   question: string,
@@ -240,13 +294,16 @@ export function assistantMessages(
   profileRevision: string,
   sessionInfo = "",
   attachmentMeta?: { kind: AssistantAttachmentKind; label?: string } | null,
+  knowledgeContext = "",
 ): AssistantMessage[] {
   const cleaned = assistantQuestion(question);
   if (!cleaned) throw new Error("请输入要发送的问题。");
   const info = cleanSingleLine(sessionInfo, assistantSessionInfoLimit);
   const context = assistantSummary(summary);
+  const rag = knowledgeContext.replace(controls, "").trim().slice(0, maxKnowledgeRagChars + 512);
   const sections = [cleaned];
   if (info) sections.push(`当前终端会话信息\n${info}`);
+  if (rag) sections.push(rag);
   if (context) {
     const isFileExcerpt = attachmentMeta?.kind === "local-file" || attachmentMeta?.kind === "sftp-file";
     if (isFileExcerpt) {

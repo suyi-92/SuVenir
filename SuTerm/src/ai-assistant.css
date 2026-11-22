@@ -778,3 +778,114 @@
   font-size: 11.5px;
   color: var(--app-muted);
 }
+
+.ai-assistant-knowledge {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+  padding: 10px 12px 14px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.ai-assistant-knowledge-toolbar,
+.ai-assistant-knowledge-editor,
+.ai-assistant-knowledge-hits,
+.ai-assistant-knowledge-preview {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--app-border);
+  border-radius: var(--ui-radius-md, 8px);
+  background: var(--app-panel);
+  font-size: 12px;
+}
+
+.ai-assistant-knowledge-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ai-assistant-knowledge-meta {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--app-muted);
+  overflow-wrap: anywhere;
+}
+
+.ai-assistant-knowledge-feedback {
+  margin: 0;
+  font-size: 12px;
+  color: var(--app-text);
+}
+
+.ai-assistant-knowledge-search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 6px;
+  align-items: center;
+}
+
+.ai-assistant-knowledge-hits-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ai-assistant-knowledge-hit-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.ai-assistant-knowledge-hit {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ai-assistant-knowledge-hit-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 8px;
+  font-size: 11.5px;
+}
+
+.ai-assistant-knowledge-hit-title span {
+  color: var(--app-muted);
+}
+
+.ai-assistant-knowledge-doc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  min-width: 0;
+}
+
+.ai-assistant-knowledge-doc-main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ai-assistant-knowledge-doc-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}

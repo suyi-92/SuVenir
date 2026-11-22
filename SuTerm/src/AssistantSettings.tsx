@@ -16,6 +16,9 @@ import {
   clearAssistantHistory, formatHistoryBytes, refreshAssistantHistoryStatus, retryAssistantHistory,
   updateAssistantHistorySettings, useAssistantHistoryStatus,
 } from "./assistant-history";
+import {
+  clearAssistantKnowledge, refreshAssistantKnowledge, setAssistantKnowledgeAutoRag, useAssistantKnowledge,
+} from "./assistant-knowledge";
 
 const retentionOptions = [
   { value: "7", label: "7 天" },
@@ -95,6 +98,7 @@ function useDraftPreview<T>(scope: string) {
 export function useAssistantSettings(open: boolean) {
   const { collection, loading, error: readError } = useAssistantProfiles(open);
   const mcp = useAssistantMcpServers(open);
+  const knowledge = useAssistantKnowledge(open);
   const history = useAssistantHistoryStatus(open);
   const [editing, setEditing] = useState<AssistantProfile | null | undefined>();
   const [draft, setDraft] = useState<ProfileFields | null>(null);
@@ -109,6 +113,10 @@ export function useAssistantSettings(open: boolean) {
   const [historyStatusText, setHistoryStatusText] = useState("");
   const [historyError, setHistoryError] = useState("");
   const [clearingHistory, setClearingHistory] = useState(false);
+  const [clearingKnowledge, setClearingKnowledge] = useState(false);
+  const [knowledgeBusy, setKnowledgeBusy] = useState(false);
+  const [knowledgeStatusText, setKnowledgeStatusText] = useState("");
+  const [knowledgeError, setKnowledgeError] = useState("");
   const [mcpEditing, setMcpEditing] = useState<AssistantMcpServer | null | undefined>();
   const [mcpDraft, setMcpDraft] = useState<McpFields | null>(null);
   const [mcpReplaceToken, setMcpReplaceToken] = useState(false);
@@ -364,16 +372,51 @@ export function useAssistantSettings(open: boolean) {
     if (open) {
       void refreshAssistantProfiles();
       void refreshAssistantMcpServers();
+      void refreshAssistantKnowledge();
       void refreshAssistantHistoryStatus();
     } else {
       historyGeneration.current++;
       resetEditor(undefined);
       resetMcpEditor(undefined);
       setClearingHistory(false);
+      setClearingKnowledge(false);
+      setKnowledgeStatusText("");
+      setKnowledgeError("");
       setHistoryStatusText("");
       setHistoryError("");
     }
   }, [open]);
+
+  async function saveKnowledgeAutoRag(autoRag: boolean) {
+    if (!open || knowledgeBusy) return;
+    setKnowledgeBusy(true);
+    setKnowledgeStatusText("");
+    setKnowledgeError("");
+    try {
+      await setAssistantKnowledgeAutoRag(autoRag);
+      setKnowledgeStatusText("知识库自动检索设置已保存。");
+    } catch (reason) {
+      setKnowledgeError(assistantErrorText(reason));
+    } finally {
+      setKnowledgeBusy(false);
+    }
+  }
+
+  async function confirmClearKnowledge() {
+    if (!open || knowledgeBusy) return;
+    setKnowledgeBusy(true);
+    setKnowledgeStatusText("");
+    setKnowledgeError("");
+    try {
+      await clearAssistantKnowledge();
+      setClearingKnowledge(false);
+      setKnowledgeStatusText("已清空全部本地知识库文档与索引。");
+    } catch (reason) {
+      setKnowledgeError(assistantErrorText(reason));
+    } finally {
+      setKnowledgeBusy(false);
+    }
+  }
 
   async function runHistoryAction(operation: () => Promise<unknown>, successText?: string) {
     if (!open || historyPending.current) return;
@@ -720,6 +763,33 @@ export function useAssistantSettings(open: boolean) {
       </div>}
       {(mcp.error || mcpError) && <Notice tone="danger">{mcp.error || mcpError}</Notice>}
       {mcpStatus && <p role="status" className="ssh-hint">{mcpStatus}</p>}
+    </div>
+    <div className="assistant-knowledge-settings" data-setting-item="assistant-knowledge">
+      <h3>本地知识库 (RAG)</h3>
+      <Checkbox label="提问时自动检索知识库并注入引用" checked={knowledge.status.autoRag}
+        disabled={knowledgeBusy || knowledge.loading || Boolean(knowledge.error)}
+        onCheckedChange={value => { void saveKnowledgeAutoRag(value === true); }} />
+      <p className="ssh-hint">
+        可在 AI 助手侧栏顶部点击「知识库」按钮导入 PDF、Word (.docx)、Excel (.xlsx)、CSV、Markdown 文档或新建运维笔记。
+      </p>
+      <p className="ssh-hint">
+        已收录 {knowledge.status.documentCount} 篇文档（启用 {knowledge.status.enabledCount} 篇 · {knowledge.status.chunkCount} 个检索分块） · {formatHistoryBytes(knowledge.status.databaseBytes)} / {formatHistoryBytes(knowledge.status.budgetBytes)}
+      </p>
+      {!clearingKnowledge ? <div className="assistant-profile-actions">
+        <Button type="button" variant="secondary" size="sm"
+          disabled={knowledgeBusy || knowledge.loading || Boolean(knowledge.error) || knowledge.status.documentCount === 0}
+          onClick={() => { setClearingKnowledge(true); setKnowledgeStatusText(""); setKnowledgeError(""); }}>清空本地知识库</Button>
+      </div> : <div className="assistant-delete-confirmation">
+        <Notice tone="warning">确认永久删除全部 {knowledge.status.documentCount} 篇本地知识库文档及其全文索引？</Notice>
+        <div className="assistant-profile-actions">
+          <Button type="button" variant="secondary" size="sm" disabled={knowledgeBusy}
+            onClick={() => setClearingKnowledge(false)}>取消清空知识库</Button>
+          <Button type="button" variant="danger" size="sm" loading={knowledgeBusy}
+            onClick={() => void confirmClearKnowledge()}>确认清空知识库</Button>
+        </div>
+      </div>}
+      {(knowledge.error || knowledgeError) && <Notice tone="danger">{knowledge.error || knowledgeError}</Notice>}
+      {knowledgeStatusText && <p role="status" className="ssh-hint">{knowledgeStatusText}</p>}
     </div>
     <div className="assistant-history-settings" data-setting-item="assistant-history">
       <h3>会话历史</h3>

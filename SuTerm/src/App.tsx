@@ -46,10 +46,13 @@ import { AssistantResizeHandle, assistantMinimumWidth, assistantDefaultWidth, as
 import { useAssistantSettings } from "./AssistantSettings";
 import type { AssistantToolExecution, PendingAssistantAttachment } from "./AiAssistant";
 import {
-  assistantSummary, assistantSummaryLimit, deriveSavedCommandDraft, formatMcpArgumentsPreview,
-  formatSftpFileExcerpt, searchAssistantHosts, type AssistantAttachment, type AssistantSessionInfo,
-  type AssistantTerminalTarget, type AssistantToolCall,
+  assistantSummary, assistantSummaryLimit, deriveSavedCommandDraft, formatCitationAuditSummary,
+  formatMcpArgumentsPreview, formatSftpFileExcerpt, searchAssistantHosts, type AssistantAttachment,
+  type AssistantSessionInfo, type AssistantTerminalTarget, type AssistantToolCall,
 } from "./ai-assistant";
+import {
+  getAssistantKnowledgeDocument, searchAssistantKnowledge,
+} from "./assistant-knowledge";
 import {
   callAssistantMcpTool, cancelAssistantMcpCall, resolveAssistantMcpWireTool, useAssistantMcpServers,
 } from "./assistant-mcp";
@@ -2410,7 +2413,9 @@ function Workbench() {
     };
   }
 
-  const assistantToolDispatchRef = useRef<(call: AssistantToolCall, options: { attachedTerminal: boolean }) => AssistantToolExecution>(() => ({
+  const assistantToolDispatchRef = useRef<
+    (call: AssistantToolCall, options: { attachedTerminal: boolean }) => Promise<AssistantToolExecution> | AssistantToolExecution
+  >(() => ({
     resultJson: JSON.stringify({ ok: false, error: "工作台尚未就绪。" }),
     summary: "工作台尚未就绪",
     tone: "warning",
@@ -2431,7 +2436,10 @@ function Workbench() {
     return { ok: true, summary };
   };
 
-  assistantToolDispatchRef.current = (call: AssistantToolCall, options: { attachedTerminal: boolean }): AssistantToolExecution => {
+  assistantToolDispatchRef.current = (
+    call: AssistantToolCall,
+    options: { attachedTerminal: boolean },
+  ): Promise<AssistantToolExecution> | AssistantToolExecution => {
     let parsed: Record<string, unknown> = {};
     try {
       const value = JSON.parse(call.arguments || "{}") as unknown;
@@ -2559,6 +2567,101 @@ function Workbench() {
         summary,
         tone: "neutral",
       };
+    }
+
+    if (call.name === "search_knowledge_base") {
+      const query = typeof parsed.query === "string" ? parsed.query.trim() : "";
+      if (!query) {
+        return {
+          kind: "immediate",
+          resultJson: encodeAssistantToolJson({ ok: false, error: "缺少检索关键词 query。" }),
+          summary: "知识库检索参数缺少关键词",
+          tone: "warning",
+        };
+      }
+      const topK = typeof parsed.topK === "number" && Number.isFinite(parsed.topK)
+        ? Math.min(8, Math.max(1, Math.round(parsed.topK)))
+        : 5;
+      const docId = typeof parsed.docId === "string" && parsed.docId.trim() ? parsed.docId.trim() : undefined;
+      return searchAssistantKnowledge(query, topK, docId).then((hits): AssistantToolExecution => {
+        if (!hits.length) {
+          return {
+            kind: "immediate",
+            resultJson: encodeAssistantToolJson({
+              ok: true,
+              matchedCount: 0,
+              hits: [],
+              message: "本地知识库中未检索到匹配分块。",
+            }),
+            summary: `已检索本地知识库（关键词“${query.slice(0, 24)}”未命中）`,
+            tone: "neutral",
+          };
+        }
+        return {
+          kind: "immediate",
+          resultJson: encodeAssistantToolJson({
+            ok: true,
+            matchedCount: hits.length,
+            hits: hits.map(hit => ({
+              docId: hit.docId,
+              docTitle: hit.docTitle,
+              fileType: hit.fileType,
+              sectionTitle: hit.sectionTitle,
+              snippet: hit.snippet,
+            })),
+          }),
+          summary: formatCitationAuditSummary(hits),
+          tone: "success",
+          details: {
+            summaryLabel: `查看命中的知识库引用片段（${hits.length} 处）`,
+            previewText: hits
+              .map((hit, idx) => `[${idx + 1}] 《${hit.docTitle}》 · ${hit.sectionTitle}\n${hit.snippet}`)
+              .join("\n\n"),
+          },
+        };
+      });
+    }
+
+    if (call.name === "read_knowledge_document") {
+      const docId = typeof parsed.docId === "string" ? parsed.docId.trim() : "";
+      if (!docId) {
+        return {
+          kind: "immediate",
+          resultJson: encodeAssistantToolJson({ ok: false, error: "缺少知识库文档标识 docId。" }),
+          summary: "缺少知识库文档 ID",
+          tone: "warning",
+        };
+      }
+      const maxChars = typeof parsed.maxChars === "number" && Number.isFinite(parsed.maxChars)
+        ? Math.min(20_000, Math.max(1_000, Math.round(parsed.maxChars)))
+        : 12_000;
+      return getAssistantKnowledgeDocument(docId, maxChars).then((detail): AssistantToolExecution => {
+        if (!detail) {
+          return {
+            kind: "immediate",
+            resultJson: encodeAssistantToolJson({ ok: false, error: "未找到对应的本地知识库文档。" }),
+            summary: "未找到指定的知识库文档",
+            tone: "warning",
+          };
+        }
+        return {
+          kind: "immediate",
+          resultJson: encodeAssistantToolJson({
+            ok: true,
+            docId: detail.summary.id,
+            title: detail.summary.title,
+            fileType: detail.summary.fileType,
+            truncated: detail.truncated,
+            content: detail.content,
+          }),
+          summary: `已读取知识库文档：《${detail.summary.title}》`,
+          tone: "success",
+          details: {
+            summaryLabel: `查看文档摘录${detail.truncated ? "（已截断）" : ""}`,
+            previewText: detail.content,
+          },
+        };
+      });
     }
 
     if (call.name === "connect_ssh_host") {

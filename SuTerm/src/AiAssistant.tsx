@@ -1,14 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ComponentProps, type ReactNode, type RefObject } from "react";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { Button, DropdownMenu, IconButton, Notice, Popover, TextArea } from "@mono-ui/core";
-import { ArrowUp, ChevronDown, FileText, History, MessageSquareMore, ScrollText, Square, TextCursorInput } from "lucide-react";
+import { ArrowUp, BookOpen, ChevronDown, FileText, History, MessageSquareMore, ScrollText, Square, TextCursorInput } from "lucide-react";
 import { AssistantHistoryList } from "./AssistantHistoryList";
+import { AssistantKnowledgePanel } from "./AssistantKnowledgePanel";
 import { AssistantMarkdown } from "./AssistantMarkdown";
 import { SuTermTooltip } from "./SuTermTooltip";
 import {
-  assistantLocalFileLimitBytes, assistantMessages, assistantQuestion, assistantQuestionLimit, assistantSummary,
-  assistantSummaryLimit, attachmentDisplayLabel, extractLocalTextFileExcerpt, formatAssistantSessionInfo,
-  mcpWireToolDisplayName, sameAssistantTarget, type AssistantAttachment, type AssistantAttachmentKind,
+  assistantLocalFileLimitBytes, assistantMessages, assistantQuestion, assistantQuestionLimit,
+  assistantRichDocumentLimitBytes, assistantSummary, assistantSummaryLimit, attachmentDisplayLabel,
+  extractLocalTextFileExcerpt, formatAssistantSessionInfo, formatCitationAuditSummary,
+  formatKnowledgeRagPromptBlock, isBinaryOfficeOrPdfFileName, mcpWireToolDisplayName, sameAssistantTarget,
+  type AssistantAttachment, type AssistantAttachmentKind, type AssistantKnowledgeCitation,
   type AssistantMode, type AssistantRequestMessage, type AssistantSessionInfo, type AssistantTerminalTarget,
   type AssistantToolCall, type AssistantTurn,
 } from "./ai-assistant";
@@ -16,6 +19,9 @@ import {
   getAssistantHistorySession, recordAssistantHistoryTurn, useAssistantHistoryStatus,
   type AssistantHistorySessionDetail, type AssistantToolAuditEntry,
 } from "./assistant-history";
+import {
+  extractAssistantDocumentAttachment, searchAssistantKnowledge, useAssistantKnowledge,
+} from "./assistant-knowledge";
 import {
   activateAssistantProfile, assistantErrorText, assistantProxyLabels, refreshAssistantProfiles, useAssistantProfiles,
   type AssistantActivation, type AssistantProfile,
@@ -196,7 +202,7 @@ const attachmentLabel: Record<AssistantAttachmentKind, string> = {
   "local-file": "本地文件",
   "sftp-file": "SFTP 文件",
 };
-const localFileAccept = ".txt,.log,.conf,.cfg,.ini,.yaml,.yml,.json,.toml,.md,.csv,.env,.sh,.bash,.zsh,.fish,.ps1,.py,.rs,.ts,.tsx,.js,.css,.xml,.sql,.service";
+const localFileAccept = ".pdf,.docx,.xlsx,.csv,.tsv,.txt,.log,.conf,.cfg,.ini,.yaml,.yml,.json,.toml,.md,.markdown,.env,.sh,.bash,.zsh,.fish,.ps1,.py,.rs,.ts,.tsx,.js,.css,.xml,.sql,.service";
 const transcriptTurnLimit = 100;
 const maxToolRounds = 6;
 const modePreferenceKey = "suterm.ai.mode.v1";
@@ -216,6 +222,8 @@ function streamingToolLabel(name: string): string {
   if (name === "list_ssh_hosts") return "正在准备工具：检索 SSH 主机…";
   if (name === "get_workbench_status") return "正在准备工具：读取工作台状态…";
   if (name === "search_saved_commands") return "正在准备工具：检索常用指令库…";
+  if (name === "search_knowledge_base") return "正在准备工具：检索本地知识库…";
+  if (name === "read_knowledge_document") return "正在准备工具：读取知识库文档…";
   if (name === "connect_ssh_host") return "正在准备工具：打开 SSH 主机连接…";
   if (name === "read_active_terminal_output") return "正在准备工具：读取当前终端输出…";
   if (name === "read_sftp_file") return "正在准备工具：读取 SFTP 远端文件…";
@@ -421,7 +429,7 @@ function TurnView({
 }
 
 function Conversation({
-  sessionId, assistantMode, profile, activationEpoch, profileLoading, profileError, switching, draftPresent, activeSessionIdRef,
+  sessionId, assistantMode, autoRagEnabled, profile, activationEpoch, profileLoading, profileError, switching, draftPresent, activeSessionIdRef,
   hasRecordedTurnRef, activeTurnPresentRef, initialSession, hidden, profilePicker, profileFeedback, visible,
   terminalTarget, sessionInfo, captureTerminal, validateTerminalTarget, onDraftCommand, onSaveCommand, onRunTool, onConfirmConnectHost,
   pendingAttachment, onConsumePendingAttachment,
@@ -431,6 +439,7 @@ function Conversation({
 > & {
   sessionId: string;
   assistantMode: AssistantMode;
+  autoRagEnabled: boolean;
   profile: AssistantProfile;
   activationEpoch: AssistantActivation["epoch"];
   profileLoading: boolean;
@@ -555,12 +564,21 @@ function Conversation({
     if (!file || active.current) return;
     setError("");
     try {
-      if (file.size > assistantLocalFileLimitBytes) {
-        throw new Error("文件超过 512 KB 上限，请截取关键日志或配置片段后再添加。");
+      const richDoc = isBinaryOfficeOrPdfFileName(file.name);
+      const byteLimit = richDoc ? assistantRichDocumentLimitBytes : assistantLocalFileLimitBytes;
+      if (file.size > byteLimit) {
+        throw new Error(
+          richDoc
+            ? "PDF / Office 文档超过 16 MB 上限，请拆分后再添加。"
+            : "文本文件超过 512 KB 上限，请截取关键片段或导入本地知识库。",
+        );
       }
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (active.current) return;
-      const excerpt = extractLocalTextFileExcerpt(file.name, bytes);
+      const excerpt = richDoc && isTauri()
+        ? await extractAssistantDocumentAttachment(file.name, bytes)
+        : extractLocalTextFileExcerpt(file.name, bytes);
+      if (active.current) return;
       setAttachment({
         kind: "local-file",
         target: null,
@@ -622,6 +640,8 @@ function Conversation({
     if (name === "list_ssh_hosts") return "正在检索 SSH 主机列表…";
     if (name === "get_workbench_status") return "正在读取工作台状态…";
     if (name === "search_saved_commands") return "正在检索常用指令库…";
+    if (name === "search_knowledge_base") return "正在检索本地知识库…";
+    if (name === "read_knowledge_document") return "正在读取知识库文档…";
     if (name === "connect_ssh_host") return "正在打开 SSH 主机连接…";
     if (name === "read_active_terminal_output") return "正在准备终端摘录审批…";
     if (name === "read_sftp_file") return "正在准备 SFTP 文件读取审批…";
@@ -757,6 +777,25 @@ function Conversation({
         ? { kind: attachment.kind, target: attachment.target, label: attachmentDisplayLabel(attachment) }
         : null;
       const displayedQuestion = assistantQuestion(question);
+      if (!displayedQuestion) throw new Error("请输入要发送的问题。");
+      if (attachment?.target) validateTerminalTarget(attachment.target);
+
+      let ragCitations: AssistantKnowledgeCitation[] = [];
+      if (autoRagEnabled && isTauri()) {
+        try {
+          const hits = await searchAssistantKnowledge(displayedQuestion, 4);
+          ragCitations = hits.map(hit => ({
+            docId: hit.docId,
+            docTitle: hit.docTitle,
+            sectionTitle: hit.sectionTitle,
+            snippet: hit.snippet,
+            fileType: hit.fileType,
+          }));
+        } catch {
+          // Non-fatal: proceed without RAG chunks if local search fails.
+        }
+      }
+      const knowledgeContext = formatKnowledgeRagPromptBlock(ragCitations);
       const baseMessages = assistantMessages(
         turns.filter(turn => turn.outcome === "complete"),
         displayedQuestion,
@@ -764,7 +803,21 @@ function Conversation({
         profile.connectionRevision,
         activeSessionInfoText,
         source ? { kind: source.kind, label: source.label } : null,
+        knowledgeContext,
       );
+      const initialBadges: ToolActionBadge[] = ragCitations.length > 0
+        ? [{
+            id: `rag-${crypto.randomUUID().slice(0, 8)}`,
+            summary: formatCitationAuditSummary(ragCitations),
+            tone: "neutral",
+            details: {
+              summaryLabel: `查看引用的知识库片段（${ragCitations.length} 处）`,
+              previewText: ragCitations
+                .map((c, idx) => `[${idx + 1}] 《${c.docTitle}》${c.sectionTitle ? ` · ${c.sectionTitle}` : ""}\n${c.snippet}`)
+                .join("\n\n"),
+            },
+          }]
+        : [];
       const turnId = crypto.randomUUID();
       const stream: ActiveRequest = {
         currentRequestId: turnId,
@@ -776,10 +829,9 @@ function Conversation({
           attachedTerminal: source !== null,
           profileRevision: profile.connectionRevision,
           truncated: false,
-          toolActions: [],
+          toolActions: initialBadges,
         },
       };
-      if (attachment?.target) validateTerminalTarget(attachment.target);
       request = stream;
       active.current = stream;
       latestRequestId.current = turnId;
@@ -1371,7 +1423,7 @@ function Conversation({
           onChange={event => setQuestion(event.target.value)} />
         <div className="ai-assistant-editor-toolbar">
           {(!attachment || stale) && <div className="ai-assistant-capture-actions">
-            <SuTermTooltip content="添加本地文本文件">
+            <SuTermTooltip content="添加本地文件（支持文本、PDF、Word、Excel、CSV）">
               <Button type="button" size="sm" variant="ghost" data-icon-only aria-label="添加本地文本文件"
                 disabled={!!pending} onClick={() => localFileInputRef.current?.click()}>
                 <FileText size={16} aria-hidden="true" />
@@ -1415,10 +1467,12 @@ function Conversation({
 export function AiAssistant({ onClose, onOpenSettings, enabledMcpToolCount = 0, ...conversationProps }: Props) {
   const { collection: { profiles, defaultId, active }, loading, loaded: profilesLoaded, error } = useAssistantProfiles(conversationProps.visible);
   const historyState = useAssistantHistoryStatus(conversationProps.visible);
+  const knowledgeState = useAssistantKnowledge(conversationProps.visible);
   const [assistantMode, setAssistantMode] = useState<AssistantMode>(readInitialAssistantMode);
   const [conversationId, setConversationId] = useState(0);
   const [draftSessionId, setDraftSessionId] = useState(() => crypto.randomUUID());
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [knowledgeOpen, setKnowledgeOpen] = useState(false);
   const [historyLoadError, setHistoryLoadError] = useState("");
   const [historyOpening, setHistoryOpening] = useState(false);
   const [loadedSession, setLoadedSession] = useState<{ scopeKey: string; detail: AssistantHistorySessionDetail } | null>(null);
@@ -1435,6 +1489,7 @@ export function AiAssistant({ onClose, onOpenSettings, enabledMcpToolCount = 0, 
   clearedVersionRef.current = historyState.clearedVersion;
   const baseScopeKeyRef = useRef("");
   const historyTriggerRef = useRef<HTMLButtonElement>(null);
+  const knowledgeTriggerRef = useRef<HTMLButtonElement>(null);
   const profileTrigger = useRef<HTMLButtonElement>(null);
   const profileFeedbackRef = useRef<HTMLDivElement>(null);
   const focusAfterActivation = useRef(false);
@@ -1476,6 +1531,7 @@ export function AiAssistant({ onClose, onOpenSettings, enabledMcpToolCount = 0, 
       return;
     }
     setHistoryOpen(false);
+    setKnowledgeOpen(false);
   }, [conversationProps.pendingAttachment, conversationProps.visible, conversationProps.onConsumePendingAttachment, desktop, profilesLoaded, loading, profile, active]);
 
   useEffect(() => {
@@ -1511,6 +1567,7 @@ export function AiAssistant({ onClose, onOpenSettings, enabledMcpToolCount = 0, 
       setLoadedSession(null);
       setDraftSessionId(crypto.randomUUID());
       setHistoryOpen(false);
+      setKnowledgeOpen(false);
     } catch (reason) {
       setActivationError(assistantErrorText(reason));
     } finally {
@@ -1546,6 +1603,7 @@ export function AiAssistant({ onClose, onOpenSettings, enabledMcpToolCount = 0, 
       setConversationId(nextConversationId);
       setLoadedSession(nextScope ? { scopeKey: nextScope, detail } : null);
       setHistoryOpen(false);
+      setKnowledgeOpen(false);
     } catch (reason) {
       if (baseScopeKeyRef.current === expectedScope && clearedVersionRef.current === expectedCleared) {
         setHistoryLoadError(assistantErrorText(reason));
@@ -1572,7 +1630,7 @@ export function AiAssistant({ onClose, onOpenSettings, enabledMcpToolCount = 0, 
         onSelect: () => chooseProfile(candidate.id) };
     })} />
     {profile && <Popover title={connectionDetailsLabel} side="top" align="end"
-      open={connectionDetailsOpen && conversationProps.visible && !historyOpen} onOpenChange={setConnectionDetailsOpen}
+      open={connectionDetailsOpen && conversationProps.visible && !historyOpen && !knowledgeOpen} onOpenChange={setConnectionDetailsOpen}
       trigger={<ConnectionDetailsTrigger tipDisabled={connectionDetailsOpen} />}>
       <dl className="ai-assistant-profile-details">
         <dt>配置</dt><dd>{profile.name}</dd>
@@ -1581,6 +1639,10 @@ export function AiAssistant({ onClose, onOpenSettings, enabledMcpToolCount = 0, 
         <dd>{assistantMode === "agent"
           ? (enabledMcpToolCount > 0 ? `排障助手（内置 + ${enabledMcpToolCount} 个 MCP 工具）` : "排障助手（内置工作台工具）")
           : "仅问答（不调用工具）"}</dd>
+        <dt>本地知识库</dt>
+        <dd>{knowledgeState.status.enabledCount > 0
+          ? `已启用 ${knowledgeState.status.enabledCount} 篇（${knowledgeState.status.autoRag ? "自动检索开启" : "仅工具按需检索"}）`
+          : "暂无启用文档"}</dd>
         <dt>网络代理</dt><dd>{assistantProxyLabels[profile.proxyMode ?? "system"]}</dd>
         <dt>发送目标</dt><dd>{profile.endpoint}</dd>
       </dl>
@@ -1606,17 +1668,25 @@ export function AiAssistant({ onClose, onOpenSettings, enabledMcpToolCount = 0, 
     {activationError && <Notice tone="danger" announce>{activationError}</Notice>}
   </div>;
 
+  const subviewOpen = historyOpen || knowledgeOpen;
+  const autoRagEnabled = knowledgeState.status.autoRag && knowledgeState.status.enabledCount > 0;
+
   return <div className="ai-assistant" onKeyDown={event => {
-    if (historyOpen && event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+    if (subviewOpen && event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing && event.keyCode !== 229) {
       event.preventDefault();
-      setHistoryOpen(false);
-      historyTriggerRef.current?.focus({ preventScroll: true });
+      if (historyOpen) {
+        setHistoryOpen(false);
+        historyTriggerRef.current?.focus({ preventScroll: true });
+      } else if (knowledgeOpen) {
+        setKnowledgeOpen(false);
+        knowledgeTriggerRef.current?.focus({ preventScroll: true });
+      }
     }
   }}>
     <header className="ai-assistant-heading">
       <div className="ai-assistant-heading-title">
-        <h2>{historyOpen ? "历史会话" : "AI 助手"}</h2>
-        {desktop && profile && !historyOpen && <div className="ai-assistant-mode-picker"><DropdownMenu side="bottom" align="start" trigger={
+        <h2>{historyOpen ? "历史会话" : knowledgeOpen ? "本地知识库" : "AI 助手"}</h2>
+        {desktop && profile && !subviewOpen && <div className="ai-assistant-mode-picker"><DropdownMenu side="bottom" align="start" trigger={
           <Button type="button" size="sm" variant="ghost"
             disabled={switching} aria-label="切换助手模式"
             aria-description={assistantMode === "agent" ? "排障助手（启用工具）" : "仅问答（不调用工具）"}>
@@ -1642,11 +1712,23 @@ export function AiAssistant({ onClose, onOpenSettings, enabledMcpToolCount = 0, 
       </div>
       <div className="ai-assistant-heading-actions">
         {desktop && <>
+          <SuTermTooltip content={knowledgeOpen ? "返回对话" : "本地知识库"}>
+            <Button ref={knowledgeTriggerRef} type="button" size="sm" variant={knowledgeOpen ? "secondary" : "ghost"} data-icon-only
+              aria-label="知识库" aria-pressed={knowledgeOpen} disabled={!profile || switching}
+              onClick={() => {
+                setConnectionDetailsOpen(false);
+                setHistoryOpen(false);
+                setKnowledgeOpen(previous => !previous);
+              }}>
+              <BookOpen size={15} aria-hidden="true" />
+            </Button>
+          </SuTermTooltip>
           <SuTermTooltip content={historyOpen ? "返回对话" : "历史会话"}>
             <Button ref={historyTriggerRef} type="button" size="sm" variant={historyOpen ? "secondary" : "ghost"} data-icon-only
               aria-label="历史会话" aria-pressed={historyOpen} disabled={!profile || switching}
               onClick={() => {
                 setConnectionDetailsOpen(false);
+                setKnowledgeOpen(false);
                 setHistoryLoadError("");
                 setHistoryOpen(previous => !previous);
               }}>
@@ -1657,6 +1739,7 @@ export function AiAssistant({ onClose, onOpenSettings, enabledMcpToolCount = 0, 
             <IconButton label="新对话" icon="plus" size="sm" variant="ghost" disabled={!profile || switching}
               onClick={() => {
                 setHistoryOpen(false);
+                setKnowledgeOpen(false);
                 setHistoryLoadError("");
                 resetToFreshConversation();
               }} />
@@ -1671,6 +1754,7 @@ export function AiAssistant({ onClose, onOpenSettings, enabledMcpToolCount = 0, 
       </div>
     </header>
     {desktop && profile && active ? <>
+      {knowledgeOpen && <AssistantKnowledgePanel visible={knowledgeOpen && conversationProps.visible} disabled={switching} />}
       {historyOpen && <>
         {historyLoadError && <div className="ai-assistant-history-banner">
           <Notice tone="danger" announce>{historyLoadError}</Notice>
@@ -1689,10 +1773,11 @@ export function AiAssistant({ onClose, onOpenSettings, enabledMcpToolCount = 0, 
           }}
         />
       </>}
-      <Conversation key={conversationKey} sessionId={currentSessionId} assistantMode={assistantMode} profile={profile} activationEpoch={active.epoch}
+      <Conversation key={conversationKey} sessionId={currentSessionId} assistantMode={assistantMode}
+        autoRagEnabled={autoRagEnabled} profile={profile} activationEpoch={active.epoch}
         profileLoading={loading} profileError={error} switching={switching} draftPresent={draftPresent}
         activeSessionIdRef={activeSessionIdRef} hasRecordedTurnRef={hasRecordedTurnRef}
-        activeTurnPresentRef={activeTurnPresentRef} initialSession={activeLoadedSession} hidden={historyOpen}
+        activeTurnPresentRef={activeTurnPresentRef} initialSession={activeLoadedSession} hidden={subviewOpen}
         profilePicker={profilePicker} profileFeedback={profileFeedback} {...conversationProps} />
     </> : desktop && canChooseProfile ? <div className="ai-assistant-profile-empty">{profilePicker}{profileFeedback}</div>
       : <div className="ai-assistant-unavailable">

@@ -37,8 +37,8 @@ const MAX_RECENT_REQUESTS: usize = 1024;
 const RECENT_REQUEST_AGE: Duration = Duration::from_secs(180);
 const CANCELLED: &str = "助手请求已停止。";
 const ACTIVATION_ERROR: &str = "当前助手配置已切换，请重新选择后再试。";
-const WORKBENCH_SYSTEM_PROMPT: &str = "你是 SuTerm SSH 工作台内置的 AI 助手，可使用以下受控工作台工具：\n1. 查询或连接主机（如“连接rak的isp”）：先调用 list_ssh_hosts 检索主机；若能唯一确定目标主机则调用 connect_ssh_host 打开或切换连接并简短说明，若存在多台候选无法唯一确定则列出名称与分组请用户确认。\n2. 了解当前工作台与指令库：排查问题前优先调用 get_workbench_status 获取当前打开会话、Linux 监控快照（CPU/内存/进程/磁盘）、端口转发与 SFTP 目录摘要；当用户询问已存常用指令或可复用模板时调用 search_saved_commands；需查看当前焦点终端最近输出时可调用 read_active_terminal_output 申请读取；若工作台已打开 SFTP 且需读取某个远端文本/配置文件，可调用 read_sftp_file 申请读取。\n3. 远端只读诊断：需要在远端主机执行单行、非交互、只读排查命令时，调用 run_ssh_diagnostic 提交审批（系统将通过受管 SSH exec 通道在人工批准后执行，不写入用户交互终端）。请优先使用确定性退出的参数（如 --no-pager、-n、top -bn1、ping -c 3、docker stats --no-stream）。若用户拒绝或改为放入命令草稿，请尊重用户决定，不要重复发起相同工具调用。\n4. 任何涉及修改文件、删除、重启服务、安装包、sudo/su 提权或交互式编辑的操作，严禁调用 run_ssh_diagnostic，请在回复中给出 Markdown 代码块供用户放入 SuTerm 命令草稿或保存为常用指令。";
-const WORKBENCH_SYSTEM_PROMPT_WITH_MCP: &str = "你是 SuTerm SSH 工作台内置的 AI 助手，可使用受控内置工作台工具与已启用的 MCP 扩展工具：\n1. 查询或连接主机（如“连接rak的isp”）：先调用 list_ssh_hosts 检索主机；若能唯一确定目标主机则调用 connect_ssh_host 打开或切换连接并简短说明，若存在多台候选无法唯一确定则列出名称与分组请用户确认。\n2. 了解当前工作台与指令库：排查问题前优先调用 get_workbench_status 获取当前打开会话、Linux 监控快照（CPU/内存/进程/磁盘）、端口转发与 SFTP 目录摘要；当用户询问已存常用指令或可复用模板时调用 search_saved_commands；需查看当前焦点终端最近输出时可调用 read_active_terminal_output 申请读取；若工作台已打开 SFTP 且需读取某个远端文本/配置文件，可调用 read_sftp_file 申请读取。\n3. 远端只读诊断：需要在远端主机执行单行、非交互、只读排查命令时，调用 run_ssh_diagnostic 提交审批（系统将通过受管 SSH exec 通道在人工批准后执行，不写入用户交互终端）。请优先使用确定性退出的参数（如 --no-pager、-n、top -bn1、ping -c 3、docker stats --no-stream）。若用户拒绝或改为放入命令草稿，请尊重用户决定，不要重复发起相同工具调用。\n4. 外部 MCP 扩展工具（名称以 mcp__ 开头）：在确需访问对应外部监控、文档或运维服务时可按参数定义调用；默认需经用户人工审批后执行。若用户拒绝审批，请尊重决定，不要重复发起同一调用。\n5. 任何涉及在远端终端直接修改文件、删除、重启服务、安装包、sudo/su 提权或交互式编辑的操作，严禁调用 run_ssh_diagnostic，请在回复中给出 Markdown 代码块供用户放入 SuTerm 命令草稿或保存为常用指令。";
+const WORKBENCH_SYSTEM_PROMPT: &str = "你是 SuTerm SSH 工作台内置的 AI 助手，可使用以下受控工作台工具：\n1. 查询或连接主机（如“连接rak的isp”）：先调用 list_ssh_hosts 检索主机；若能唯一确定目标主机则调用 connect_ssh_host 打开或切换连接并简短说明，若存在多台候选无法唯一确定则列出名称与分组请用户确认。\n2. 了解当前工作台、指令库与本地知识库：排查问题前可调用 get_workbench_status 获取当前打开会话、Linux 监控快照、端口转发与 SFTP 目录摘要；查询已存常用指令时调用 search_saved_commands；需查阅本地运维手册、SOP、端口台账或故障案例（PDF/DOCX/XLSX/Markdown/CSV）时调用 search_knowledge_base 检索分块，或调用 read_knowledge_document 读取指定文档全文并在回复中明确注明引用的文档标题与章节/页码；需查看当前焦点终端最近输出时调用 read_active_terminal_output 申请读取；若工作台已打开 SFTP 且需读取远端文本/配置文件，调用 read_sftp_file 申请读取。\n3. 远端只读诊断：需要在远端主机执行单行、非交互、只读排查命令时，调用 run_ssh_diagnostic 提交审批（系统将通过受管 SSH exec 通道在人工批准后执行，不写入用户交互终端）。请优先使用确定性退出的参数（如 --no-pager、-n、top -bn1、ping -c 3、docker stats --no-stream）。若用户拒绝或改为放入命令草稿，请尊重用户决定，不要重复发起相同工具调用。\n4. 任何涉及修改文件、删除、重启服务、安装包、sudo/su 提权或交互式编辑的操作，严禁调用 run_ssh_diagnostic，请在回复中给出 Markdown 代码块供用户放入 SuTerm 命令草稿或保存为常用指令。";
+const WORKBENCH_SYSTEM_PROMPT_WITH_MCP: &str = "你是 SuTerm SSH 工作台内置的 AI 助手，可使用受控内置工作台工具与已启用的 MCP 扩展工具：\n1. 查询或连接主机（如“连接rak的isp”）：先调用 list_ssh_hosts 检索主机；若能唯一确定目标主机则调用 connect_ssh_host 打开或切换连接并简短说明，若存在多台候选无法唯一确定则列出名称与分组请用户确认。\n2. 了解当前工作台、指令库与本地知识库：排查问题前可调用 get_workbench_status 获取当前打开会话、Linux 监控快照、端口转发与 SFTP 目录摘要；查询已存常用指令时调用 search_saved_commands；需查阅本地运维手册、SOP、端口台账或故障案例（PDF/DOCX/XLSX/Markdown/CSV）时调用 search_knowledge_base 检索分块，或调用 read_knowledge_document 读取指定文档全文并在回复中明确注明引用的文档标题与章节/页码；需查看当前焦点终端最近输出时调用 read_active_terminal_output 申请读取；若工作台已打开 SFTP 且需读取远端文本/配置文件，调用 read_sftp_file 申请读取。\n3. 远端只读诊断：需要在远端主机执行单行、非交互、只读排查命令时，调用 run_ssh_diagnostic 提交审批（系统将通过受管 SSH exec 通道在人工批准后执行，不写入用户交互终端）。请优先使用确定性退出的参数（如 --no-pager、-n、top -bn1、ping -c 3、docker stats --no-stream）。若用户拒绝或改为放入命令草稿，请尊重用户决定，不要重复发起相同工具调用。\n4. 外部 MCP 扩展工具（名称以 mcp__ 开头）：在确需访问对应外部监控、文档或运维服务时可按参数定义调用；默认需经用户人工审批后执行。若用户拒绝审批，请尊重决定，不要重复发起同一调用。\n5. 任何涉及在远端终端直接修改文件、删除、重启服务、安装包、sudo/su 提权或交互式编辑的操作，严禁调用 run_ssh_diagnostic，请在回复中给出 Markdown 代码块供用户放入 SuTerm 命令草稿或保存为常用指令。";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -223,6 +223,54 @@ fn built_in_tools() -> Vec<Value> {
                             "description": "可选的精确分组筛选名称。"
                         }
                     },
+                    "additionalProperties": false
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "search_knowledge_base",
+                "description": "在 SuTerm 本地知识库（支持已导入的 PDF、Word DOCX、Excel XLSX、CSV、Markdown 与运维笔记）中执行 BM25 全文检索，返回匹配的文档 ID、标题、章节/页码与原文参考片段。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "检索关键词、错误码或问题短语（支持中英文与技术标识符，例如 \"502 ERR_UPSTREAM_TIMEOUT\" 或 \"数据库连接池\"）。"
+                        },
+                        "topK": {
+                            "type": "integer",
+                            "description": "返回最相关的分块数量（1–8，默认 5）。"
+                        },
+                        "docId": {
+                            "type": "string",
+                            "description": "可选的限定文档 ID。"
+                        }
+                    },
+                    "required": ["query"],
+                    "additionalProperties": false
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "read_knowledge_document",
+                "description": "按 docId 读取 SuTerm 本地知识库中某篇文档的完整章节摘录（最多 12000 字符），适用于 search_knowledge_base 命中后需要查看完整上下文的场景。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "docId": {
+                            "type": "string",
+                            "description": "知识库文档 ID（来自 search_knowledge_base 返回的 docId）。"
+                        },
+                        "maxChars": {
+                            "type": "integer",
+                            "description": "最大读取字符数（1000–20000，默认 12000）。"
+                        }
+                    },
+                    "required": ["docId"],
                     "additionalProperties": false
                 }
             }

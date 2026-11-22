@@ -4,6 +4,7 @@ mod startup;
 mod config_webdav;
 mod ai_assistant;
 mod ai_assistant_history;
+mod ai_assistant_knowledge;
 mod sftp_protocol;
 mod sftp_files;
 mod sftp_drop;
@@ -96,6 +97,7 @@ pub fn run() {
         .manage(ai_assistant::Requests::default())
         .manage(ai_assistant::mcp::McpManager::default())
         .manage(ai_assistant_history::AssistantHistory::default())
+        .manage(ai_assistant_knowledge::AssistantKnowledge::default())
         .manage(tool_jobs::ToolJobs::default())
         .manage(sftp_drop::Drops::default())
         .manage(sftp_files::workspace::LocalWorkspace::default())
@@ -137,6 +139,9 @@ pub fn run() {
             let ai_history_path = std::env::var_os("SUTERM_AI_HISTORY_PATH").map(std::path::PathBuf::from)
                 .map(Ok).unwrap_or_else(|| app.path().app_data_dir().map(|p| p.join("ai-assistant-history-v1.sqlite3")).map_err(|e| e.to_string()));
             app.state::<ai_assistant_history::AssistantHistory>().configure(ai_history_path);
+            let ai_knowledge_path = std::env::var_os("SUTERM_AI_KNOWLEDGE_PATH").map(std::path::PathBuf::from)
+                .map(Ok).unwrap_or_else(|| app.path().app_data_dir().map(|p| p.join("ai-assistant-knowledge-v1.sqlite3")).map_err(|e| e.to_string()));
+            app.state::<ai_assistant_knowledge::AssistantKnowledge>().configure(ai_knowledge_path);
             let root = std::env::var_os("SUTERM_SFTP_JOURNAL_DIR").map(std::path::PathBuf::from)
                 .map(Ok).unwrap_or_else(|| app.path().app_data_dir().map(|p|p.join("sftp-history-v1")).map_err(|e|e.to_string()));
             app.state::<tool_jobs::ToolJobs>().configure_journal(root.and_then(sftp_journal::Store::open));
@@ -196,6 +201,16 @@ pub fn run() {
             ai_assistant_history::assistant_history_delete,
             ai_assistant_history::assistant_history_clear,
             ai_assistant_history::assistant_history_retry,
+            ai_assistant_knowledge::assistant_knowledge_status,
+            ai_assistant_knowledge::assistant_knowledge_settings_update,
+            ai_assistant_knowledge::assistant_knowledge_import_file,
+            ai_assistant_knowledge::assistant_knowledge_save_note,
+            ai_assistant_knowledge::assistant_knowledge_get_document,
+            ai_assistant_knowledge::assistant_knowledge_toggle_document,
+            ai_assistant_knowledge::assistant_knowledge_delete_document,
+            ai_assistant_knowledge::assistant_knowledge_clear,
+            ai_assistant_knowledge::assistant_knowledge_search,
+            ai_assistant_knowledge::assistant_knowledge_extract_attachment,
             terminal_clipboard::terminal_read_clipboard,
             terminal_links::open_terminal_link,
             remote_desktop::pick_vnc_viewer,

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  assistantLocalFileLimitBytes, assistantMessages, assistantQuestionLimit, assistantSessionInfoLimit,
-  assistantSummary, assistantSummaryLimit, deriveSavedCommandDraft, extractLocalTextFileExcerpt,
-  formatAssistantSessionInfo, formatMcpArgumentsPreview, formatMcpEnvInput, formatSftpFileExcerpt,
+  assistantLocalFileLimitBytes, assistantMessages, assistantQuestionLimit, assistantRichDocumentLimitBytes,
+  assistantSessionInfoLimit, assistantSummary, assistantSummaryLimit, deriveSavedCommandDraft,
+  extractLocalTextFileExcerpt, formatAssistantSessionInfo, formatCitationAuditSummary, formatKnowledgeRagPromptBlock,
+  formatMcpArgumentsPreview, formatMcpEnvInput, formatSftpFileExcerpt, isBinaryOfficeOrPdfFileName,
   mcpWireToolDisplayName, parseMcpArgsInput, parseMcpEnvInput, sameAssistantTarget, searchAssistantHosts,
   type AssistantTurn,
 } from "../src/ai-assistant.ts";
@@ -429,4 +430,61 @@ test("MCP argument/env parsers and wire tool helpers preserve paths with spaces 
   );
   assert.equal(mcpWireToolDisplayName("mcp__550e8400__prom_query"), "prom_query");
   assert.equal(mcpWireToolDisplayName("list_ssh_hosts"), "list_ssh_hosts");
+});
+
+test("Stage 4 rich document detection, RAG prompt formatting, and citation summaries stay bounded and isolated per turn", () => {
+  assert.equal(assistantRichDocumentLimitBytes, 16 * 1024 * 1024);
+  assert.equal(isBinaryOfficeOrPdfFileName("网关应急手册.PDF"), true);
+  assert.equal(isBinaryOfficeOrPdfFileName("ops-runbook.docx"), true);
+  assert.equal(isBinaryOfficeOrPdfFileName("inventory.xlsx"), true);
+  assert.equal(isBinaryOfficeOrPdfFileName("inventory.csv"), false);
+  assert.equal(isBinaryOfficeOrPdfFileName("notes.md"), false);
+
+  const hits = [
+    {
+      docId: "doc-1",
+      docTitle: "网关 502 应急手册",
+      sectionTitle: "第 2 页",
+      snippet: "检查 upstream keepalive\x07 与后端健康探测端口 8080。",
+      fileType: "pdf",
+    },
+    {
+      docId: "doc-1",
+      docTitle: "网关 502 应急手册",
+      sectionTitle: "正文",
+      snippet: "若连接池耗尽，平滑重载 nginx。",
+      fileType: "pdf",
+    },
+    {
+      docId: "doc-2",
+      docTitle: "核心数据库主从切换 SOP",
+      sectionTitle: "切换前核查",
+      snippet: "确认复制延迟小于 1 秒。".repeat(600),
+      fileType: "docx",
+    },
+  ];
+  const ragBlock = formatKnowledgeRagPromptBlock(hits);
+  assert.match(ragBlock, /本地知识库检索参考片段/u);
+  assert.match(ragBlock, /\[1\] 《网关 502 应急手册》 · 第 2 页/u);
+  assert.match(ragBlock, /\[2\] 《网关 502 应急手册》\n若连接池耗尽/u);
+  assert.ok(ragBlock.endsWith("…"));
+  assert.ok(!ragBlock.includes("\x07"));
+  assert.ok(Array.from(ragBlock).length <= 6_200);
+
+  const citationSummary = formatCitationAuditSummary(hits);
+  assert.equal(citationSummary, "已引用知识库：《网关 502 应急手册》、《核心数据库主从切换 SOP》（3 处片段）");
+
+  const firstTurnMessages = assistantMessages([], "502 如何排查？", "", "rev-rag", "", null, ragBlock);
+  assert.equal(firstTurnMessages.length, 1);
+  assert.match(firstTurnMessages[0].content, /502 如何排查？\n\n本地知识库检索参考片段/u);
+
+  const secondTurnMessages = assistantMessages(
+    [{ question: "502 如何排查？", answer: "请先检查 8080 端口（参考《网关 502 应急手册》）。", attachedTerminal: false, profileRevision: "rev-rag" }],
+    "还需要看什么日志？",
+    "",
+    "rev-rag",
+  );
+  assert.equal(secondTurnMessages.length, 3);
+  assert.equal(secondTurnMessages[0].content, "502 如何排查？");
+  assert.ok(!JSON.stringify(secondTurnMessages).includes("检查 upstream keepalive"));
 });
