@@ -24,6 +24,24 @@ RUN = ROOT / ".local" / "openssh-tools" / ("native-" + time.strftime("%Y%m%d-%H%
 RUN.mkdir(parents=True)
 PASSWORD = "synthetic-中文-😀"
 PASSPHRASE = "key-口令-😀"
+KBDINT_OTP = "654321"
+KBDINT_NEG_MODES = [
+    "seed-vault",
+    "otp-code",
+    "otp-password",
+    "zh-otp",
+    "zh-tw-otp",
+    "zh-privkey",
+    "new-password",
+    "verify-password",
+    "privkey-password",
+    "passphrase-word",
+    "echo-on",
+    "multi-prompt",
+    "pubkey-partial",
+    "two-step-mfa",
+    "two-step-tacacs",
+]
 host_key = paramiko.RSAKey.generate(2048)
 client_key = paramiko.RSAKey.generate(2048)
 jump_key = paramiko.RSAKey.generate(2048)
@@ -152,6 +170,17 @@ class Authentication(paramiko.ServerInterface):
         self.exec_ready = threading.Event()
         self.command = ""
         self.destinations = {}
+        self.kbdint_user = ""
+        self.kbdint_step = 0
+        self.kbdint_banner_pending = False
+        self.neg_mode = None
+        self.pubkey_calls = 0
+
+    def _ensure_neg_mode(self):
+        if self.neg_mode is None:
+            with record_lock:
+                self.neg_mode = KBDINT_NEG_MODES.pop(0)
+        return self.neg_mode
 
     def check_auth_password(self, username, password):
         accepted = username == "synthetic" and password == PASSWORD
@@ -159,6 +188,18 @@ class Authentication(paramiko.ServerInterface):
         return paramiko.AUTH_SUCCESSFUL if accepted else paramiko.AUTH_FAILED
 
     def check_auth_publickey(self, username, key):
+        if (
+            username == "synthetic-kbdint-neg"
+            and self._ensure_neg_mode() == "pubkey-partial"
+        ):
+            accepted = key.asbytes() == client_key.asbytes()
+            self.pubkey_calls += 1
+            record(event="key-partial", accepted=accepted, call=self.pubkey_calls)
+            return (
+                paramiko.AUTH_PARTIALLY_SUCCESSFUL
+                if accepted
+                else paramiko.AUTH_FAILED
+            )
         keys = {
             "synthetic-key": client_key,
             "synthetic-jump": jump_key,
@@ -168,12 +209,144 @@ class Authentication(paramiko.ServerInterface):
         record(event="key", accepted=accepted)
         return paramiko.AUTH_SUCCESSFUL if accepted else paramiko.AUTH_FAILED
 
+    def check_auth_interactive(self, username, submethods):
+        self.kbdint_user = username
+        self.kbdint_step = 1
+        self.kbdint_banner_pending = False
+        if username == "synthetic-kbdint":
+            return paramiko.InteractiveQuery("", "", ("Password: ", False))
+        if username == "synthetic-kbdint-zh":
+            return paramiko.InteractiveQuery("", "", ("密码：", False))
+        if username == "synthetic-kbdint-bsd":
+            return paramiko.InteractiveQuery(
+                "", "", ("Password for alpine@coder: ", False)
+            )
+        if username == "synthetic-kbdint-neg":
+            mode = self._ensure_neg_mode()
+            if mode in [
+                "seed-vault",
+                "pubkey-partial",
+                "two-step-mfa",
+                "two-step-tacacs",
+            ]:
+                return paramiko.InteractiveQuery("", "", ("Password: ", False))
+            if mode == "otp-code":
+                return paramiko.InteractiveQuery("", "", ("Verification code: ", False))
+            if mode == "otp-password":
+                return paramiko.InteractiveQuery("", "", ("One-time password: ", False))
+            if mode == "zh-otp":
+                return paramiko.InteractiveQuery("", "", ("动态口令：", False))
+            if mode == "zh-tw-otp":
+                return paramiko.InteractiveQuery("", "", ("動態口令：", False))
+            if mode == "zh-privkey":
+                return paramiko.InteractiveQuery("", "", ("私钥密码：", False))
+            if mode == "new-password":
+                return paramiko.InteractiveQuery("", "", ("New password: ", False))
+            if mode == "verify-password":
+                return paramiko.InteractiveQuery("", "", ("Verify password: ", False))
+            if mode == "privkey-password":
+                return paramiko.InteractiveQuery(
+                    "", "", ("Private key password: ", False)
+                )
+            if mode == "passphrase-word":
+                return paramiko.InteractiveQuery(
+                    "", "", ("Passphrase or password: ", False)
+                )
+            if mode == "echo-on":
+                return paramiko.InteractiveQuery("", "", ("Password: ", True))
+            if mode == "multi-prompt":
+                return paramiko.InteractiveQuery(
+                    "",
+                    "",
+                    ("Password: ", False),
+                    ("Verification code: ", False),
+                )
+        return paramiko.AUTH_FAILED
+
+    def check_auth_interactive_response(self, responses):
+        if self.kbdint_user == "synthetic-kbdint":
+            if self.kbdint_banner_pending:
+                self.kbdint_banner_pending = False
+                assert responses == [], responses
+                return paramiko.AUTH_SUCCESSFUL
+            if self.kbdint_step == 1 and responses == ["synthetic-stale-in-conv"]:
+                record(
+                    event="kbdint",
+                    accepted=False,
+                    step=self.kbdint_step,
+                    in_conv_retry=True,
+                )
+                self.kbdint_step = 2
+                return paramiko.InteractiveQuery("", "", ("Password: ", False))
+            accepted = responses == [PASSWORD]
+            record(event="kbdint", accepted=accepted, step=self.kbdint_step)
+            if accepted:
+                self.kbdint_banner_pending = True
+                return paramiko.InteractiveQuery("", "Last login: synthetic PAM info")
+            return paramiko.AUTH_FAILED
+        if self.kbdint_user == "synthetic-kbdint-zh":
+            accepted = responses == [PASSWORD]
+            record(event="kbdint-zh", accepted=accepted)
+            return paramiko.AUTH_SUCCESSFUL if accepted else paramiko.AUTH_FAILED
+        if self.kbdint_user == "synthetic-kbdint-bsd":
+            accepted = responses == [PASSWORD]
+            record(event="kbdint-bsd", accepted=accepted)
+            return paramiko.AUTH_SUCCESSFUL if accepted else paramiko.AUTH_FAILED
+        if self.kbdint_user == "synthetic-kbdint-neg":
+            mode = self.neg_mode
+            if mode in ["seed-vault", "pubkey-partial"]:
+                accepted = responses == [PASSWORD]
+                record(event="kbdint-neg", mode=mode, accepted=accepted)
+                return paramiko.AUTH_SUCCESSFUL if accepted else paramiko.AUTH_FAILED
+            if mode in [
+                "otp-code",
+                "otp-password",
+                "zh-otp",
+                "zh-tw-otp",
+                "zh-privkey",
+                "new-password",
+                "verify-password",
+                "privkey-password",
+                "passphrase-word",
+                "echo-on",
+            ]:
+                accepted = responses == [KBDINT_OTP]
+                record(event="kbdint-neg", mode=mode, accepted=accepted)
+                return paramiko.AUTH_SUCCESSFUL if accepted else paramiko.AUTH_FAILED
+            if mode == "multi-prompt":
+                accepted = responses == [PASSWORD, KBDINT_OTP]
+                record(event="kbdint-neg", mode=mode, accepted=accepted)
+                return paramiko.AUTH_SUCCESSFUL if accepted else paramiko.AUTH_FAILED
+            if mode in ["two-step-mfa", "two-step-tacacs"]:
+                if self.kbdint_step == 1:
+                    accepted = responses == [PASSWORD]
+                    record(event="kbdint-neg", mode=mode, step=1, accepted=accepted)
+                    if not accepted:
+                        return paramiko.AUTH_FAILED
+                    self.kbdint_step = 2
+                    second_prompt = (
+                        "TACACS password: "
+                        if mode == "two-step-tacacs"
+                        else "Verification code: "
+                    )
+                    return paramiko.InteractiveQuery("", "", (second_prompt, False))
+                accepted = responses == [KBDINT_OTP]
+                record(event="kbdint-neg", mode=mode, step=2, accepted=accepted)
+                return paramiko.AUTH_SUCCESSFUL if accepted else paramiko.AUTH_FAILED
+        return paramiko.AUTH_FAILED
+
     def get_allowed_auths(self, username):
-        return (
-            "publickey"
-            if username in ["synthetic-key", "synthetic-jump", "synthetic-agent"]
-            else "password"
-        )
+        if username in ["synthetic-key", "synthetic-jump", "synthetic-agent"]:
+            return "publickey"
+        if username == "synthetic-kbdint":
+            return "publickey,keyboard-interactive,password"
+        if username in ["synthetic-kbdint-zh", "synthetic-kbdint-bsd"]:
+            return "keyboard-interactive"
+        if username == "synthetic-kbdint-neg":
+            if self._ensure_neg_mode() == "pubkey-partial" and self.pubkey_calls < 2:
+                return "publickey,keyboard-interactive"
+            return "keyboard-interactive"
+        return "password"
 
     def check_channel_direct_tcpip_request(self, channel_id, origin, destination):
         if destination != ("127.0.0.1", target_port):
@@ -427,11 +600,23 @@ def main():
         "Host through-jump\n ProxyJump jump\n"
         "Host mode\n RemoteCommand forbidden-command\n SessionType none\n"
         " ForkAfterAuthentication yes\n LocalForward 127.0.0.1:1 127.0.0.1:2\n"
+        "Host kbdint\n User synthetic-kbdint\n PubkeyAuthentication no\n"
+        " PreferredAuthentications keyboard-interactive,password\n"
+        "Host kbdint-zh\n User synthetic-kbdint-zh\n PubkeyAuthentication no\n"
+        " PreferredAuthentications keyboard-interactive\n"
+        "Host kbdint-bsd\n User synthetic-kbdint-bsd\n PubkeyAuthentication no\n"
+        " PreferredAuthentications keyboard-interactive\n"
+        "Host kbdint-neg\n User synthetic-kbdint-neg\n PubkeyAuthentication no\n"
+        " PreferredAuthentications keyboard-interactive\n"
+        "Host kbdint-partial\n User synthetic-kbdint-neg\n PubkeyAuthentication yes\n"
+        " IdentitiesOnly yes\n PreferredAuthentications publickey,keyboard-interactive\n"
         "Host *\n HostName 127.0.0.1\n"
         f" Port {port}\n User synthetic\n GlobalKnownHostsFile NUL\n"
         " IdentityAgent none\n IdentityFile none\n ConnectTimeout 5\n"
         f' UserKnownHostsFile "{known.as_posix()}"\n'
         "Host password trust\n PubkeyAuthentication no\n PreferredAuthentications password\n"
+        "Host kbdint-partial\n"
+        f' IdentityFile "{plain_key.as_posix()}"\n'
         "Host key\n User synthetic-key\n PasswordAuthentication no\n IdentitiesOnly yes\n"
         f' IdentityFile "{encrypted_key.as_posix()}"\n'
         "Host trust\n"
@@ -462,7 +647,13 @@ def main():
                 "known_hosts": str(known),
                 "port": port,
                 "password": PASSWORD,
+                "otp": KBDINT_OTP,
                 "host": case("saved-passwords")["host"],
+                "kbdint_host": case("saved-kbdint", "kbdint")["host"],
+                "kbdint_zh_host": case("saved-kbdint-zh", "kbdint-zh")["host"],
+                "kbdint_bsd_host": case("saved-kbdint-bsd", "kbdint-bsd")["host"],
+                "kbdint_neg_host": case("saved-kbdint-neg", "kbdint-neg")["host"],
+                "kbdint_partial_host": case("saved-kbdint-partial", "kbdint-partial")["host"],
             }), encoding="utf-8")
             subprocess.run(
                 ["cargo", "test", "--manifest-path", "src-tauri/Cargo.toml", "--lib",
@@ -474,20 +665,35 @@ def main():
             )
             authentications = [event["accepted"] for event in records if event["event"] == "password"]
             assert authentications == [False, True, True, True, False, True, True], authentications
+            kbdint_events = [event["accepted"] for event in records if event["event"] == "kbdint"]
+            assert kbdint_events == [False, True, True, True, False, True, False, True], kbdint_events
+            kbdint_zh_events = [event["accepted"] for event in records if event["event"] == "kbdint-zh"]
+            assert kbdint_zh_events == [True, True], kbdint_zh_events
+            kbdint_bsd_events = [event["accepted"] for event in records if event["event"] == "kbdint-bsd"]
+            assert kbdint_bsd_events == [True, True], kbdint_bsd_events
+            neg_events = [event for event in records if event["event"] == "kbdint-neg"]
+            assert not KBDINT_NEG_MODES, KBDINT_NEG_MODES
+            assert len(neg_events) == 17 and all(event["accepted"] for event in neg_events), neg_events
             return
         probe = run_group(
             "authentication",
             [
                 case("password"),
+                case("kbdint", "kbdint"),
                 case("encrypted", "key", answers=[PASSPHRASE]),
                 case("trust", "trust", answers=["yes", PASSWORD]),
             ],
             config,
         )
-        for name in ["password", "encrypted", "trust"]:
+        for name in ["password", "kbdint", "encrypted", "trust"]:
             own = [item["event"] for item in probe if item["jobId"] == name]
             assert own[-1]["reason"] == "completed" and own[-1]["exitCode"] == 0, own
-            expected = {"password": [True], "encrypted": [False], "trust": [False, True]}
+            expected = {
+                "password": [True],
+                "kbdint": [True],
+                "encrypted": [False],
+                "trust": [False, True],
+            }
             assert [event["canRememberPassword"] for event in own if event["type"] == "prompt"] == expected[name], own
             assert any(
                 event["type"] == "output" and event["stream"] == "stdout"

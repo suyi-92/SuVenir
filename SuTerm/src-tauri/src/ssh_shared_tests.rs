@@ -475,11 +475,17 @@ fn shared_native_saved_passwords() {
     let plan: serde_json::Value = serde_json::from_slice(&std::fs::read(plan_path).unwrap()).unwrap();
     let port = plan["port"].as_u64().unwrap() as u16;
     let password = plan["password"].as_str().unwrap();
+    let otp = plan["otp"].as_str().unwrap();
     let host: SshHost = serde_json::from_value(plan["host"].clone()).unwrap();
+    let kbdint_host: SshHost = serde_json::from_value(plan["kbdint_host"].clone()).unwrap();
+    let kbdint_zh_host: SshHost = serde_json::from_value(plan["kbdint_zh_host"].clone()).unwrap();
+    let kbdint_bsd_host: SshHost = serde_json::from_value(plan["kbdint_bsd_host"].clone()).unwrap();
+    let kbdint_neg_host: SshHost = serde_json::from_value(plan["kbdint_neg_host"].clone()).unwrap();
+    let kbdint_partial_host: SshHost = serde_json::from_value(plan["kbdint_partial_host"].clone()).unwrap();
     let config = std::path::PathBuf::from(plan["config"].as_str().unwrap());
     let known_hosts = std::path::PathBuf::from(plan["known_hosts"].as_str().unwrap());
-    let spawn = |label: &'static str| {
-        let mut host = host.clone();
+    let spawn_for = |target: &SshHost, label: &'static str| {
+        let mut host = target.clone();
         host.id = Some(format!("password-regression:{label}"));
         let files = crate::tool_jobs::ConnectionFiles {
             config: config.clone(),
@@ -491,25 +497,38 @@ fn shared_native_saved_passwords() {
             open(&host, None, None, Some(&files), label, 2, "cat", 2, 0, || Instant::now() > deadline)
         })
     };
-    let prompt = |label: &str| {
+    let spawn = |label: &'static str| spawn_for(&host, label);
+    let seen_prompts = std::cell::RefCell::new(std::collections::HashSet::<String>::new());
+    let wait_prompt = |label: &str, expected_remember: bool| {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            if let Some(prompt) = auth_state().into_iter().find(|prompt| prompt.consumer_labels.values().any(|value| value == label)) {
-                assert!(prompt.can_remember_password);
+            if let Some(prompt) = auth_state().into_iter().find(|prompt| {
+                !seen_prompts.borrow().contains(&prompt.prompt_id)
+                    && prompt.consumer_labels.values().any(|value| value == label)
+            }) {
+                seen_prompts.borrow_mut().insert(prompt.prompt_id.clone());
+                assert_eq!(prompt.can_remember_password, expected_remember, "unexpected can_remember_password for {label}: {}", prompt.text);
                 return prompt;
             }
             assert!(Instant::now() < deadline, "{label} prompt timed out");
             thread::sleep(Duration::from_millis(20));
         }
     };
+    let prompt = |label: &str| wait_prompt(label, true);
     let reply = |prompt: SharedAuthPrompt, text: &str, remember: bool| {
         auth_respond(&prompt.transport_id, &prompt.prompt_id, text.into(), remember).unwrap();
     };
-    let entry = || {
+    let entry_for = |account: &str| {
         list_saved_passwords().unwrap().into_iter().find(|entry| {
-            (entry.host.as_str(), entry.port, entry.user.as_str()) == ("127.0.0.1", port, "synthetic")
+            (entry.host.as_str(), entry.port, entry.user.as_str()) == ("127.0.0.1", port, account)
         })
     };
+    let entry = || entry_for("synthetic");
+    struct Cleanup(String);
+    impl Drop for Cleanup {
+        fn drop(&mut self) { let _ = forget_saved_password(&self.0); }
+    }
+
     let rejected = spawn("remember-wrong");
     reply(prompt("remember-wrong"), "synthetic-incorrect", true);
     assert!(rejected.join().unwrap().is_err());
@@ -523,10 +542,6 @@ fn shared_native_saved_passwords() {
     reply(prompt("remember-success"), password, true);
     drop(requested.join().unwrap().unwrap());
     let id = entry().unwrap().id;
-    struct Cleanup(String);
-    impl Drop for Cleanup {
-        fn drop(&mut self) { let _ = forget_saved_password(&self.0); }
-    }
     let _cleanup = Cleanup(id.clone());
     let reused = spawn("remember-reused").join().unwrap().unwrap();
     event(&reused.channel, 102);
@@ -550,6 +565,165 @@ fn shared_native_saved_passwords() {
     reply(prompt("remember-forgotten"), password, false);
     drop(forgotten.join().unwrap().unwrap());
     assert!(entry().is_none());
+
+    // Scenario A: keyboard-interactive single-prompt non-echo login password lifecycle.
+    let kbdint_entry = || entry_for("synthetic-kbdint");
+    let kbdint_wrong = spawn_for(&kbdint_host, "kbdint-wrong");
+    let first_kbdint = prompt("kbdint-wrong");
+    assert_eq!(first_kbdint.text, "(synthetic-kbdint@127.0.0.1) Password: ");
+    reply(first_kbdint, "synthetic-incorrect", true);
+    assert!(kbdint_wrong.join().unwrap().is_err());
+    assert!(kbdint_entry().is_none());
+
+    let kbdint_unchecked = spawn_for(&kbdint_host, "kbdint-unchecked");
+    reply(prompt("kbdint-unchecked"), password, false);
+    drop(kbdint_unchecked.join().unwrap().unwrap());
+    assert!(kbdint_entry().is_none());
+
+    let kbdint_remember = spawn_for(&kbdint_host, "kbdint-remember");
+    reply(prompt("kbdint-remember"), password, true);
+    drop(kbdint_remember.join().unwrap().unwrap());
+    let kbdint_id = kbdint_entry().unwrap().id;
+    let _kbdint_cleanup = Cleanup(kbdint_id.clone());
+
+    let kbdint_reused = spawn_for(&kbdint_host, "kbdint-reused").join().unwrap().unwrap();
+    event(&kbdint_reused.channel, 102);
+    {
+        let auth = kbdint_reused.channel.transport.password_auth.lock().unwrap();
+        let endpoint = auth.endpoint.as_ref().unwrap();
+        let previous = endpoint.revision().unwrap().unwrap();
+        endpoint.save(Some(&previous), "synthetic-stale").unwrap();
+    }
+    drop(kbdint_reused);
+
+    // Rejected automatic keyboard-interactive attempt must preserve manual prompt under NumberOfPasswordPrompts=1.
+    let kbdint_stale = spawn_for(&kbdint_host, "kbdint-stale-failure");
+    let kbdint_fallback = prompt("kbdint-stale-failure");
+    assert!(kbdint_entry().is_none(), "stale keyboard-interactive credential must be discarded on USERAUTH_FAILURE");
+    reply(kbdint_fallback, password, true);
+    let kbdint_recovered = kbdint_stale.join().unwrap().unwrap();
+    event(&kbdint_recovered.channel, 102);
+    assert!(kbdint_entry().is_some());
+    {
+        let auth = kbdint_recovered.channel.transport.password_auth.lock().unwrap();
+        let endpoint = auth.endpoint.as_ref().unwrap();
+        let previous = endpoint.revision().unwrap().unwrap();
+        endpoint.save(Some(&previous), "synthetic-stale-in-conv").unwrap();
+    }
+    drop(kbdint_recovered);
+
+    // PAM in-conversation password retry (second INFO_REQUEST without USERAUTH_FAILURE) must also discard stale vault entry and prompt manually.
+    let kbdint_in_conv = spawn_for(&kbdint_host, "kbdint-stale-in-conv");
+    let in_conv_fallback = prompt("kbdint-stale-in-conv");
+    assert!(kbdint_entry().is_none(), "stale keyboard-interactive credential must be discarded on repeated password INFO_REQUEST");
+    reply(in_conv_fallback, password, true);
+    drop(kbdint_in_conv.join().unwrap().unwrap());
+    assert!(kbdint_entry().is_some());
+    forget_saved_password(&kbdint_id).unwrap();
+    assert!(kbdint_entry().is_none());
+
+    // Localized UTF-8 password prompt ("密码：") support.
+    let zh_entry = || entry_for("synthetic-kbdint-zh");
+    let zh_remember = spawn_for(&kbdint_zh_host, "kbdint-zh-remember");
+    let zh_prompt = prompt("kbdint-zh-remember");
+    assert_eq!(zh_prompt.text, "(synthetic-kbdint-zh@127.0.0.1) 密码：");
+    reply(zh_prompt, password, true);
+    drop(zh_remember.join().unwrap().unwrap());
+    let zh_id = zh_entry().unwrap().id;
+    let _zh_cleanup = Cleanup(zh_id.clone());
+    let zh_reused = spawn_for(&kbdint_zh_host, "kbdint-zh-reused").join().unwrap().unwrap();
+    event(&zh_reused.channel, 102);
+    drop(zh_reused);
+    forget_saved_password(&zh_id).unwrap();
+    assert!(zh_entry().is_none());
+
+    // FreeBSD-style prompt with embedded user@host ("Password for alpine@coder: ") must not trigger short-word false positives ("pin", "code").
+    let bsd_entry = || entry_for("synthetic-kbdint-bsd");
+    let bsd_remember = spawn_for(&kbdint_bsd_host, "kbdint-bsd-remember");
+    let bsd_prompt = prompt("kbdint-bsd-remember");
+    assert_eq!(bsd_prompt.text, "(synthetic-kbdint-bsd@127.0.0.1) Password for alpine@coder: ");
+    reply(bsd_prompt, password, true);
+    drop(bsd_remember.join().unwrap().unwrap());
+    let bsd_id = bsd_entry().unwrap().id;
+    let _bsd_cleanup = Cleanup(bsd_id.clone());
+    let bsd_reused = spawn_for(&kbdint_bsd_host, "kbdint-bsd-reused").join().unwrap().unwrap();
+    event(&bsd_reused.channel, 102);
+    drop(bsd_reused);
+    forget_saved_password(&bsd_id).unwrap();
+    assert!(bsd_entry().is_none());
+
+    // Scenario B: negative security boundaries with an active saved password in Credential Manager.
+    let neg_entry = || entry_for("synthetic-kbdint-neg");
+    let neg_seed = spawn_for(&kbdint_neg_host, "kbdint-neg-seed");
+    reply(prompt("kbdint-neg-seed"), password, true);
+    drop(neg_seed.join().unwrap().unwrap());
+    let neg_id = neg_entry().unwrap().id;
+    let _neg_cleanup = Cleanup(neg_id.clone());
+
+    for label in [
+        "kbdint-neg-otp-code",
+        "kbdint-neg-otp-password",
+        "kbdint-neg-zh-otp",
+        "kbdint-neg-zh-tw-otp",
+        "kbdint-neg-zh-privkey",
+        "kbdint-neg-new-password",
+        "kbdint-neg-verify-password",
+        "kbdint-neg-privkey-password",
+        "kbdint-neg-passphrase-word",
+        "kbdint-neg-echo-on",
+    ] {
+        let worker = spawn_for(&kbdint_neg_host, label);
+        let ineligible = wait_prompt(label, false);
+        reply(ineligible, otp, false);
+        let opened = worker.join().unwrap().unwrap();
+        event(&opened.channel, 102);
+        drop(opened);
+        assert!(neg_entry().is_some(), "{label} must neither auto-send nor discard saved password");
+    }
+
+    let multi = spawn_for(&kbdint_neg_host, "kbdint-neg-multi");
+    let multi_first = wait_prompt("kbdint-neg-multi", false);
+    assert!(multi_first.text.ends_with("Password: "));
+    reply(multi_first, password, false);
+    let multi_second = wait_prompt("kbdint-neg-multi", false);
+    assert!(multi_second.text.ends_with("Verification code: "));
+    reply(multi_second, otp, false);
+    let multi_opened = multi.join().unwrap().unwrap();
+    event(&multi_opened.channel, 102);
+    drop(multi_opened);
+    assert!(neg_entry().is_some());
+
+    let partial = spawn_for(&kbdint_partial_host, "kbdint-neg-pubkey-partial");
+    let partial_prompt = wait_prompt("kbdint-neg-pubkey-partial", false);
+    assert_eq!(partial_prompt.text, "(synthetic-kbdint-neg@127.0.0.1) Password: ");
+    reply(partial_prompt, password, false);
+    let partial_opened = partial.join().unwrap().unwrap();
+    event(&partial_opened.channel, 102);
+    drop(partial_opened);
+    assert!(neg_entry().is_some());
+
+    // Two-step PAM MFA: step 1 auto-fills saved password, step 2 OTP marks partial without deleting saved password.
+    let two_step = spawn_for(&kbdint_neg_host, "kbdint-neg-two-step-mfa");
+    let second_step = wait_prompt("kbdint-neg-two-step-mfa", false);
+    assert_eq!(second_step.text, "(synthetic-kbdint-neg@127.0.0.1) Verification code: ");
+    reply(second_step, otp, false);
+    let two_step_opened = two_step.join().unwrap().unwrap();
+    event(&two_step_opened.channel, 102);
+    drop(two_step_opened);
+    assert!(neg_entry().is_some());
+
+    // Two-step different "*password*" prompt ("Password: " -> "TACACS password: ") must treat step 1 as partial, keeping the saved password intact.
+    let tacacs = spawn_for(&kbdint_neg_host, "kbdint-neg-two-step-tacacs");
+    let tacacs_step = wait_prompt("kbdint-neg-two-step-tacacs", false);
+    assert_eq!(tacacs_step.text, "(synthetic-kbdint-neg@127.0.0.1) TACACS password: ");
+    reply(tacacs_step, otp, false);
+    let tacacs_opened = tacacs.join().unwrap().unwrap();
+    event(&tacacs_opened.channel, 102);
+    drop(tacacs_opened);
+    assert!(neg_entry().is_some(), "different second-step password prompt must not discard saved login password");
+
+    forget_saved_password(&neg_id).unwrap();
+    assert!(neg_entry().is_none());
 }
 
 #[test]
