@@ -3,7 +3,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+#[cfg(test)]
 const INPUT_ESCAPE: char = '\u{e100}';
+#[cfg(test)]
 const BYTE_BASE: u32 = 0xe000;
 
 const ENGINE_FILES: &[(&str, &[u8])] = &[
@@ -91,6 +93,7 @@ fn verify_embedded_runtime() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 pub fn encode_text(text: String) -> Vec<u8> {
     // ConPTY asks the frontend for a cursor position while initializing. Its
     // complete CPR response must reach the console input parser. Other escape
@@ -113,6 +116,7 @@ pub fn encode_text(text: String) -> Vec<u8> {
     }
 }
 
+#[cfg(test)]
 pub fn encode_binary(data: Vec<u8>) -> Vec<u8> {
     let mut encoded = String::with_capacity(data.len() * 6);
     for byte in data {

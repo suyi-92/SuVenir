@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ForwardKind { #[default] Local, Remote, Dynamic }
+#[cfg(test)]
 impl ForwardKind {
     pub fn name(self) -> &'static str { match self { Self::Local => "local", Self::Remote => "remote", Self::Dynamic => "dynamic" } }
     pub fn flag(self) -> &'static str { match self { Self::Local => "-L", Self::Remote => "-R", Self::Dynamic => "-D" } }
@@ -44,6 +45,7 @@ impl ForwardSpec {
         Ok(())
     }
     pub fn reserves_local_port(&self) -> Option<u16> { (self.kind != ForwardKind::Remote).then_some(self.local_port) }
+    #[cfg(test)]
     pub fn argument(&self) -> String {
         if self.kind == ForwardKind::Dynamic { format!("127.0.0.1:{}", self.local_port) }
         else { format!("127.0.0.1:{}:[{}]:{}", self.local_port, self.target, self.target_port) }
@@ -55,7 +57,9 @@ impl ForwardSpec {
 }
 
 /// stdout belongs exclusively to the root -N client's nonce-bound protocol.
+#[cfg(test)]
 pub struct ReadyParser { spec: ForwardSpec, nonce: String, pending: Vec<u8>, complete: bool }
+#[cfg(test)]
 impl ReadyParser {
     pub fn new(spec: &ForwardSpec, nonce: &str) -> Self { Self { spec: spec.clone(), nonce: nonce.into(), pending: Vec::new(), complete: false } }
     pub fn feed(&mut self, bytes: &[u8]) -> Result<Option<ForwardReady>, String> {

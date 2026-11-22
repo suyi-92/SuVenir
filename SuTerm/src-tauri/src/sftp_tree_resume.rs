@@ -1316,6 +1316,7 @@ impl Store {
         }
         Err("活动目录批次正在封存计划，请稍后重试创建新批次".into())
     }
+    #[cfg(test)]
     pub fn create(
         self: &Arc<Self>,
         context: &Context,

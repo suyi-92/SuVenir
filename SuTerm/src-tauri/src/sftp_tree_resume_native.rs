@@ -58,7 +58,6 @@ fn pump(running: &Running, case: &Case, output: &mut BufWriter<File>) -> Option<
         ToolEvent::Sftp { sequence, .. } | ToolEvent::Output { sequence, .. } if *sequence > 0 => {
             running.jobs.ack(&running.id, *sequence).unwrap();
         }
-        ToolEvent::Prompt { .. } => panic!("unexpected synthetic-host authentication prompt"),
         _ => {}
     }
     Some(event)
@@ -104,6 +103,12 @@ fn start(plan: &Plan, case: &Case, suffix: &str, output: &mut BufWriter<File>) -
     };
     let began = Instant::now();
     loop {
+        if crate::ssh_shared::ssh_shared_auth_state()
+            .iter()
+            .any(|prompt| prompt.waiting_tool_job_ids.contains(&running.id))
+        {
+            panic!("unexpected synthetic-host authentication prompt");
+        }
         match pump(&running, case, output) {
             Some(ToolEvent::Sftp {
                 event: Event::Ready { .. },

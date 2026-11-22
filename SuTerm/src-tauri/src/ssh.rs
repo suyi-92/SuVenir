@@ -1,4 +1,8 @@
-use portable_pty::{native_pty_system, Child, ChildKiller, CommandBuilder, MasterPty, PtySize};
+use portable_pty::{ChildKiller, PtySize};
+#[cfg(any(test, not(windows)))]
+use portable_pty::CommandBuilder;
+#[cfg(not(windows))]
+use portable_pty::{native_pty_system, Child, MasterPty};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
@@ -283,21 +287,8 @@ impl SshSession {
         }
     }
 
+    #[cfg(not(windows))]
     fn close_terminal(&self) {
-        // RunningSession calls this after waiting for the SSH child. ConPTY
-        // can still be waiting for its initial inherited-cursor response when
-        // cancellation happened before a frontend terminal could answer it.
-        #[cfg(windows)]
-        if self.cancelled.load(Ordering::Acquire) {
-            if let Ok(mut writer) = self.writer.lock() {
-                if let Some(writer) = writer.as_mut() {
-                    let _ = writer.write_all(b"\x1b[1;1R");
-                    let _ = writer.flush();
-                }
-            }
-        }
-        // Keep the input pipe open while ClosePseudoConsole finishes. No
-        // writer lock is held across that potentially blocking native call.
         if let Ok(mut master) = self.master.lock() {
             master.take();
         }
@@ -510,6 +501,7 @@ fn trusted_progress(channel: &Channel<SshEvent>, state: &str, phase: &str, messa
         .is_ok()
 }
 
+#[cfg(any(test, not(windows)))]
 fn process_started_status() -> (&'static str, &'static str) {
     #[cfg(windows)]
     {
@@ -939,6 +931,7 @@ fn ssh_command(host: &SshHost, key: Option<&Path>, log: &Path) -> Result<Command
     ssh_command_with_session(host, key, log, None)
 }
 
+#[cfg(any(test, not(windows)))]
 fn ssh_command_with_session(
     host: &SshHost,
     key: Option<&Path>,
@@ -1393,6 +1386,7 @@ fn start_session_internal(
     Ok(())
 }
 
+#[cfg(any(test, not(windows)))]
 fn forward_output(
     reader: Box<dyn Read + Send>,
     session: Arc<SshSession>,

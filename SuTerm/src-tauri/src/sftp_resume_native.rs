@@ -56,9 +56,6 @@ fn pump(running: &Running, case: &Case, output: &mut BufWriter<File>) -> Option<
         ToolEvent::Sftp { sequence, .. } | ToolEvent::Output { sequence, .. } if *sequence > 0 => {
             running.jobs.ack(&running.job_id, *sequence).unwrap();
         }
-        ToolEvent::Prompt { .. } => {
-            panic!("Unexpected authentication prompt in synthetic key fixture")
-        }
         _ => {}
     }
     Some(event)
@@ -105,6 +102,12 @@ fn start(plan: &Plan, case: &Case, suffix: &str, output: &mut BufWriter<File>) -
     };
     let began = Instant::now();
     loop {
+        if crate::ssh_shared::ssh_shared_auth_state()
+            .iter()
+            .any(|prompt| prompt.waiting_tool_job_ids.contains(&running.job_id))
+        {
+            panic!("Unexpected authentication prompt in synthetic key fixture");
+        }
         assert!(
             began.elapsed() < Duration::from_secs(20),
             "{} did not negotiate SFTP",

@@ -57,7 +57,7 @@ struct Declaration {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ConfigDiscovery {
     pub path: Option<String>,
-    pub hosts: Vec<ConfigHost>,
+    pub(super) hosts: Vec<ConfigHost>,
     pub message: String,
     pub complete: bool,
     pub revision: String,
@@ -809,6 +809,7 @@ fn read_config(home: &Path, default_user: &str) -> ConfigDiscovery {
     read_config_with_system(home, default_user, None)
 }
 
+#[cfg(test)]
 fn read_config_with_system(
     home: &Path,
     default_user: &str,
