@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
-import {ActionButton,Badge,Button,CardGrid,Checkbox,CodeBlock,ConfirmDialog,DataTable,DetailList,Dialog,Divider,EmptyState,Inline,ItemIdentity,LogView,Notice,NumberField,Page,PathField,RadioGroup,ResizablePanels,SearchField,SegmentedControl,SelectField,Slider,Stack,TabBar,TaskList,Text,TextArea,TextField,TreeView,useToast,type Column,type DataTableSort,type LogEntry,type TreeViewNode} from '@mono-ui/core';
+import {ActionButton,Badge,Button,CardGrid,Checkbox,CodeBlock,ConfirmDialog,DataTable,DetailList,Dialog,Divider,EmptyState,Inline,ItemIdentity,LogView,Notice,NumberField,Page,PathField,RadioGroup,ResizablePanels,SearchField,SegmentedControl,SelectField,Slider,Stack,TabBar,TaskList,Text,TextArea,TextField,TreeView,useToast,type Column,type DataTableSort,type LogEntry,type TreeViewNode} from '@sukit/core';
 import type {ProjectRecord} from './model.mjs';
 import type {createWorkspaceModel,WorkspaceSnapshot,ProjectWorkspace,WorkspaceResource as Resource,ProcessingConfig} from './workspace-model.mjs';
 import './integrated-workspace.css';

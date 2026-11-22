@@ -4,7 +4,7 @@
 
 ## 接口
 
-从 `@mono-ui/core` 导入 `Slider`、`SliderProps` 并加载公开样式。必填 `label: string`、`value: number`、`onValueChange(value: number): void`。可选 `onValueCommit(value: number): void`、`min=0/max=100/step=1`、`unit: string`、`description/error/hideLabel/id/aria-describedby`、`disabled/name/form`。始终显示当前数值及可选单位；unit 仅参与展示与可访问值说明，不换算数值。
+从 `@sukit/core` 导入 `Slider`、`SliderProps` 并加载公开样式。必填 `label: string`、`value: number`、`onValueChange(value: number): void`。可选 `onValueCommit(value: number): void`、`min=0/max=100/step=1`、`unit: string`、`description/error/hideLabel/id/aria-describedby`、`disabled/name/form`。始终显示当前数值及可选单位；unit 仅参与展示与可访问值说明，不换算数值。
 
 只接受有效 number，与可空 NumberField 的映射由调用方负责，参见 [NumberField](NumberField.md) 的受控组合。空值时显示“未设置”并禁用滑块是示例策略；渲染不把 null 转成 0 通知父组件。
 

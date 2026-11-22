@@ -1,8 +1,8 @@
 /** Maintained public-component fixture. No path is resolved or read. */
 import React,{StrictMode,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Button,Dialog,Inline,Page,Panel,PathField,Stack,TextField,ThemeProvider,type PathFieldProps} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {Button,Dialog,Inline,Page,Panel,PathField,Stack,TextField,ThemeProvider,type PathFieldProps} from '@sukit/core';
+import '@sukit/core/styles.css';
 
 const params=new URLSearchParams(location.search);
 const initial=params.has('empty')?'':String.raw`  \\合成服务器\资源\中文 O'Neil "原图".png  `;

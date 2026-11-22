@@ -1,5 +1,5 @@
 import React,{useEffect,useState} from 'react';
-import {Button,Dialog,DropdownMenu,Stack,TextField,type DialogProps} from '@mono-ui/core';
+import {Button,Dialog,DropdownMenu,Stack,TextField,type DialogProps} from '@sukit/core';
 
 export function DialogDismissSample(){
  const [kind,setKind]=useState<'closed'|'default'|'protected'|'modeless'>('closed'),[generation,setGeneration]=useState(1),[draft,setDraft]=useState('');

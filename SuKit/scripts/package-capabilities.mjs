@@ -2,8 +2,8 @@
 // silently be treated as the latest source merely because it is not 0.3.0.
 export function fixedReleaseLibraryBrand(version) {
   if (['0.2.0', '0.3.0', '0.4.0'].includes(version)) return 'Mono UI';
-  if (['0.4.1', '0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.14', '0.4.15', '0.4.16', '0.4.17', '0.4.18', '0.4.19', '0.4.20', '0.4.21', '0.4.22', '0.4.23', '0.4.24', '0.4.25', '0.4.26', '0.4.27', '0.4.28'].includes(version)) return 'SuKit';
-  throw new Error(`Unsupported fixed release brand for version ${JSON.stringify(version)}. Expected a supported exact release from 0.2.0 through 0.4.28.`);
+  if (['0.4.1', '0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.14', '0.4.15', '0.4.16', '0.4.17', '0.4.18', '0.4.19', '0.4.20', '0.4.21', '0.4.22', '0.4.23', '0.4.24', '0.4.25', '0.4.26', '0.4.27', '0.4.28', '0.4.29'].includes(version)) return 'SuKit';
+  throw new Error(`Unsupported fixed release brand for version ${JSON.stringify(version)}. Expected a supported exact release from 0.2.0 through 0.4.29.`);
 }
 
 export function packageCapabilities({suppliedArchive, version}) {
@@ -74,6 +74,10 @@ export function packageCapabilities({suppliedArchive, version}) {
     round7Capabilities: true, round8Capabilities: true, round9Capabilities: true,
     consistencyCapabilities: true, compactLogCapabilities: true, logToolbarCapabilities: true, stablePathBusyCapabilities: true, panelFillCapabilities: true, workbenchSizingCapabilities: true,
   };
+  if (version === '0.4.29') return {
+    ...packageCapabilities({suppliedArchive: true, version: '0.4.28'}),
+    capabilityScope: 'fixed-0.4.29-through-round9-and-sukit-core-identity',
+  };
   if (['0.4.25', '0.4.26', '0.4.27', '0.4.28'].includes(version)) return {
     ...packageCapabilities({suppliedArchive: true, version: '0.4.24'}),
     capabilityScope: `fixed-${version}-through-round9-and-dialog-container-focus`, dialogContainerFocus: true,
@@ -131,5 +135,5 @@ export function packageCapabilities({suppliedArchive, version}) {
     round7Capabilities: true, round8Capabilities: true, round9Capabilities: true,
     consistencyCapabilities: true, compactLogCapabilities: true, logToolbarCapabilities: true, stablePathBusyCapabilities: true, panelFillCapabilities: true, workbenchSizingCapabilities: true, modelessDialogCapabilities: true,
   };
-  throw new Error(`Unsupported supplied archive version ${JSON.stringify(version)}. This consumer supports exact fixed releases 0.3.0 through 0.4.28 with their original capabilities, or the no-argument current-source synthetic check.`);
+  throw new Error(`Unsupported supplied archive version ${JSON.stringify(version)}. This consumer supports exact fixed releases 0.3.0 through 0.4.29 with their original capabilities, or the no-argument current-source synthetic check.`);
 }

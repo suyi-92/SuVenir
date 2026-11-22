@@ -7,7 +7,7 @@
 
 ## 接口
 
-从 `@mono-ui/core` 导入 `Pagination` 和 `PaginationProps`，同时加载 `@mono-ui/core/styles.css`。
+从 `@sukit/core` 导入 `Pagination` 和 `PaginationProps`，同时加载 `@sukit/core/styles.css`。
 
 | 参数 | 说明 |
 | --- | --- |
@@ -31,7 +31,7 @@
 
 ```tsx
 import {useState} from 'react';
-import {Pagination} from '@mono-ui/core';
+import {Pagination} from '@sukit/core';
 
 const [page, setPage] = useState(1);
 const [pageSize, setPageSize] = useState(10);

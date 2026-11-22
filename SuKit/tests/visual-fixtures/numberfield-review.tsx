@@ -1,8 +1,8 @@
 /** Maintained NumberField regressions using the actual public React control. */
 import React,{StrictMode,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Button,Dialog,NumberField,Page,Panel,Stack,ThemeProvider} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {Button,Dialog,NumberField,Page,Panel,Stack,ThemeProvider} from '@sukit/core';
+import '@sukit/core/styles.css';
 
 const params=new URLSearchParams(location.search);
 function NumberFieldReview(){

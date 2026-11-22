@@ -4,7 +4,7 @@
 
 ## 接口和尺寸
 
-从 `@mono-ui/core` 导入 `ResizablePanels`、`ResizablePanelsProps`、`ResizablePanelsSize`，加载公开样式。必填 `primary/secondary: ReactNode` 和 `primaryLabel: string`；可选 `secondaryLabel='副栏'`、`minSize=20`、`maxSize=80`、`disabled=false`、`onSizeCommit(size)`。
+从 `@sukit/core` 导入 `ResizablePanels`、`ResizablePanelsProps`、`ResizablePanelsSize`，加载公开样式。必填 `primary/secondary: ReactNode` 和 `primaryLabel: string`；可选 `secondaryLabel='副栏'`、`minSize=20`、`maxSize=80`、`disabled=false`、`onSizeCommit(size)`。
 
 两种模式互斥，挂载后不能切换：
 

@@ -202,7 +202,7 @@ test('invalid IDs show recoverable text without rows, callbacks, duplicate keys 
 });
 
 test('external Dialog focus and outer page scroll survive automatic append, resize and filtering',async({page})=>{
- await page.goto(fixture());await button(page,'打开外围弹窗').click();await expect(page.getByLabel('外围弹窗字段',{exact:true})).toBeFocused();const outer=await page.evaluate(()=>scrollY);
+ await page.goto(fixture());await button(page,'打开外围弹窗').click();const dialog=page.getByRole('dialog');await expect(dialog).toBeFocused();await page.getByLabel('外围弹窗字段',{exact:true}).focus();await expect(page.getByLabel('外围弹窗字段',{exact:true})).toBeFocused();const outer=await page.evaluate(()=>scrollY);
  await retained(page,'追加二十条');await retained(page,'切换宽度');await retained(page,'过滤偶数位置');await expect(page.getByLabel('外围弹窗字段',{exact:true})).toBeFocused();expect(await page.evaluate(()=>scrollY)).toBe(outer);
  await page.keyboard.press('Escape');await expect(page.getByRole('dialog')).toHaveCount(0);await expect(button(page,'打开外围弹窗')).toBeFocused();
 });

@@ -1,5 +1,5 @@
 import React,{useRef,useState} from 'react';
-import {Button,Dialog,DropdownMenu,SelectField,Stack,Text,TextField,Tooltip} from '@mono-ui/core';
+import {Button,Dialog,DropdownMenu,SelectField,Stack,Text,TextField,Tooltip} from '@sukit/core';
 
 /** Real installed package contracts, gated by the exact release capabilities. */
 export function InputFocusSample({formFocus}:{formFocus:boolean}){

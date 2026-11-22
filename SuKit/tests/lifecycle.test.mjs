@@ -8,18 +8,25 @@ test('create, refuse overwrite, dry-run, apply and rollback preserve pinned vers
  try{
   await fs.cp(path.join(root,'templates/desktop'),path.join(temp,'templates/desktop'),{recursive:true});
   await fs.mkdir(path.join(temp,'scripts'));for(const file of ['create-app.mjs','update-app.mjs','file-updates.mjs','lib.mjs'])await fs.copyFile(path.join(root,'scripts',file),path.join(temp,'scripts',file));
-  await writeJson(path.join(temp,'packages/core/package.json'),{version:'0.1.0'});
-  const archives=[];for(const version of ['0.1.0','0.1.1']){const file=path.join(temp,`mono-ui-core-${version}.tgz`);await fs.writeFile(file,`checksum fixture ${version}: no executable code`);await writeJson(file+'.json',{name:'@mono-ui/core',version,sha256:await hash(file)});archives.push(file);}
+  await writeJson(path.join(temp,'packages/core/package.json'),{name:'@sukit/core',version:'0.4.29'});
+  const oldFile=path.join(temp,'mono-ui-core-0.1.0.tgz');await fs.writeFile(oldFile,'checksum fixture 0.1.0: no executable code');await writeJson(oldFile+'.json',{name:'@mono-ui/core',version:'0.1.0',sha256:await hash(oldFile)});
+  const newFile=path.join(temp,'sukit-core-0.4.29.tgz');await fs.writeFile(newFile,'checksum fixture 0.4.29: no executable code');await writeJson(newFile+'.json',{name:'@sukit/core',version:'0.4.29',sha256:await hash(newFile)});
+  const archives=[oldFile,newFile];
   let result=execute('create-app.mjs',[name,archives[0],'--display-name','回退工作台','--identifier','cn.example.lifecycle']);assert.equal(result.status,0,result.stderr);
   const namingFiles=['src-tauri/tauri.conf.json','src-tauri/Cargo.toml','src-tauri/src/main.rs','src/app-config.ts','index.html'];
   const namingBefore=await Promise.all(namingFiles.map(file=>fs.readFile(path.join(project,file))));
   assert.equal((await readJson(path.join(project,'ui-system.json'))).version,'0.1.0');
+  assert.equal((await readJson(path.join(project,'ui-system.json'))).package,'@mono-ui/core');
   result=execute('create-app.mjs',[name,archives[0]]);assert.notEqual(result.status,0);
   const before=await fs.readFile(path.join(project,'package.json'),'utf8');
   result=execute('update-app.mjs',[project,archives[1]]);assert.equal(result.status,0,result.stderr);assert.equal(await fs.readFile(path.join(project,'package.json'),'utf8'),before);
-  result=execute('update-app.mjs',[project,archives[1],'--apply']);assert.equal(result.status,0,result.stderr);assert.equal((await readJson(path.join(project,'ui-system.json'))).version,'0.1.1');
+  result=execute('update-app.mjs',[project,archives[1],'--apply']);assert.equal(result.status,0,result.stderr);
+  assert.equal((await readJson(path.join(project,'ui-system.json'))).version,'0.4.29');
+  assert.equal((await readJson(path.join(project,'ui-system.json'))).package,'@sukit/core');
+  assert.match(await fs.readFile(path.join(project,'src/App.tsx'),'utf8'),/from '@sukit\/core'/);
   result=execute('update-app.mjs',[project,archives[0],'--apply']);assert.equal(result.status,0,result.stderr);
-  const end=await readJson(path.join(project,'ui-system.json'));assert.equal(end.version,'0.1.0');assert.equal(end.history.length,2);
+  const end=await readJson(path.join(project,'ui-system.json'));assert.equal(end.version,'0.1.0');assert.equal(end.package,'@mono-ui/core');assert.equal(end.history.length,2);
+  assert.match(await fs.readFile(path.join(project,'src/App.tsx'),'utf8'),/from '@mono-ui\/core'/);
   assert.equal((await readJson(path.join(project,'package.json'))).name,name);
   assert.deepEqual(await Promise.all(namingFiles.map(file=>fs.readFile(path.join(project,file)))),namingBefore);
  }finally{await fs.rm(temp,{recursive:true,force:true});}

@@ -1,5 +1,5 @@
 import React,{useState} from 'react';
-import {ActionButton,AppShell,Dialog,EmptyState,Notice,Page,PageHeader,Stack,TextField,ThemeProvider,uiVersion} from '@mono-ui/core';
+import {ActionButton,AppShell,Dialog,EmptyState,Notice,Page,PageHeader,Stack,TextField,ThemeProvider,uiVersion} from '@sukit/core';
 import {appName} from './app-config';
 export function App(){return <ThemeProvider><Home/></ThemeProvider>;}
 function Home(){

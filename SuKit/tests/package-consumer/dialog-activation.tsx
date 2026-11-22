@@ -1,5 +1,5 @@
 import React,{useRef,useState} from 'react';
-import {Button,Dialog,Stack,TextField,type DialogHandle} from '@mono-ui/core';
+import {Button,Dialog,Stack,TextField,type DialogHandle} from '@sukit/core';
 export function DialogActivationSample(){
  const [a,setA]=useState(false),[b,setB]=useState(false),first=useRef<DialogHandle>(null),entry=useRef<HTMLButtonElement>(null);
  return <section data-testid="package-dialog-activation"><Stack>

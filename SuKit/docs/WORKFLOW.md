@@ -8,7 +8,7 @@
 
 先明确此次要交付的应用、入口和用户操作结果，再检查该应用的 `package.json`、vendor 归档及元数据、`ui-system.json`、锁文件、实际安装包和运行 `uiVersion`。版本与 SHA-256 应相互对应；尚待安装、身份冲突或能力未知时先查清，不以相邻开发源码替代证据。
 
-独立消费者读取自身 `node_modules/@mono-ui/core/docs/API.md`、公开类型和 `dist/guidelines/`。已有接口能满足需求时，直接用该版本公开 Props、回调和正式 ref 接入；开发源码新增的能力须经过明确升级才能使用。UI Lab 的源码 alias 只用于共享库开发。源码补充 `docs/LIMITATIONS.md` 便于查边界，不替代固定包 API。
+独立消费者读取自身 `node_modules/@sukit/core/docs/API.md`、公开类型和 `dist/guidelines/`（消费 0.4.28 及更早历史归档时对应 `node_modules/@mono-ui/core/...`）。已有接口能满足需求时，直接用该版本公开 Props、回调和正式 ref 接入；开发源码新增的能力须经过明确升级才能使用。UI Lab 的源码 alias 只用于共享库开发。源码补充 `docs/LIMITATIONS.md` 便于查边界，不替代固定包 API。
 
 ### 2. 判断实现归属
 
@@ -79,7 +79,7 @@
 
 ## 创建项目
 
-正式交付并校验归档后，直接使用固定包：`npm.cmd run app:create -- my-desktop-app ./releases/mono-ui-core-0.4.1.tgz`。命令在 `SuKit` 工程根执行；每次创建应用无需重新运行 `ui:release`。只有组件维护者交付新版本时才按 [版本流程](VERSIONING.md) 发布新归档，不能覆盖已存在的版本。
+正式交付并校验归档后，直接使用固定包：`npm.cmd run app:create -- my-desktop-app ./releases/sukit-core-0.4.29.tgz`。命令在 `SuKit` 工程根执行；每次创建应用无需重新运行 `ui:release`。只有组件维护者交付新版本时才按 [版本流程](VERSIONING.md) 发布新归档，不能覆盖已存在的版本。
 生成在 `projects/my-desktop-app`，不自动加入源码联动工作区。
 后续正式业务项目可与 `SuKit` 放在 SuVenir 总根下的同级目录；当前脚本没有输出目录参数。如需迁移生成项目，完整保留 vendor、ui-system.json、源码和已有锁文件，再检查配置路径与运行，不把生成位置误写成已支持同级输出。
 它复制的是项目骨架与固定组件发布包，不复制 core 的实现源文件。

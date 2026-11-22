@@ -1,4 +1,4 @@
-﻿# SuVenir
+# SuVenir
 
 <p><img src="docs/assets/suvenir.png" alt="SuVenir 图标" width="96" height="96"></p>
 
@@ -14,7 +14,7 @@ SuVenir 是项目与共享库的总根目录。当前包含 SuKit 共享组件�
 
 | 位置 | 用途 |
 | --- | --- |
-| [SuKit/](SuKit/README.md) | 共享 UI 工程；真正供应用引用的组件包是 `@mono-ui/core`，另含 UI Lab、桌面模板及发布、升级工具。 |
+| [SuKit/](SuKit/README.md) | 共享 UI 工程；真正供应用引用的组件包是 `@sukit/core`（`0.4.28` 及更早历史归档保留 `@mono-ui/core`），另含 UI Lab、桌面模板及发布、升级工具。 |
 | [SuTerm/](SuTerm/README.md) | SSH 桌面工作台，包含主机管理、真实 OpenSSH 终端、通用与专用密钥登录、多会话与分屏，提供浏览器配置页和 Windows 桌面入口。 |
 | [awesome-design-md/](awesome-design-md/README.md) | Git 子模块，来自 [suyi-92/awesome-design-md](https://github.com/suyi-92/awesome-design-md)，提供网站 DESIGN.md 设计参考；内容位于 `design-md/`。 |
 | `SuKit/packages/core/` | UI 的唯一公共实现：组件、语义动作、主题参数与页面模式。 |

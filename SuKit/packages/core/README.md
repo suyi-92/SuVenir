@@ -1,11 +1,11 @@
-# @mono-ui/core
+# @sukit/core
 
-SuKit 的内部共享 React UI 组件、语义操作、桌面布局模式。工程品牌改名后，包身份仍为 `@mono-ui/core`，已有固定归档与消费方式继续保留。
-导入 `@mono-ui/core` 和 `@mono-ui/core/styles.css`，不要深层导入源码文件。
+SuKit 的内部共享 React UI 组件、语义操作、桌面布局模式。0.4.29 起包身份统一为 `@sukit/core`（0.4.28 及更早历史固定归档保留 `@mono-ui/core` 原字节不变）。
+导入 `@sukit/core` 和 `@sukit/core/styles.css`，不要深层导入源码文件。
 API 见 docs/API.md；构建后的版本规范快照在 dist/guidelines。
 此包 private=true；通过内部 .tgz 使用，不向公共注册表发布。
 
-当前版本 **0.4.27** 将 Dialog、ConfirmDialog 首次打开和关闭后重开的焦点放在具名面板。Tab 与 Shift+Tab 可进入控件，已有窗口找回时保留仍有效的用户焦点。
+当前版本 **0.4.29** 统一包身份为 `@sukit/core`（正式归档 `sukit-core-0.4.29.tgz`），完整保留 0.4.28 的 SelectField `scrollButtons={false}`、Combobox `allowCustomValue` 与菜单淡入。0.4.27 将 Dialog、ConfirmDialog 首次打开和关闭后重开的焦点放在具名面板。Tab 与 Shift+Tab 可进入控件，已有窗口找回时保留仍有效的用户焦点。
 
 0.4.24 公开 CSS utility `ui-reduced-motion`，应用可在自己拥有的容器上选择局部减少动态效果，覆盖自身、实际 DOM 后代及伪元素。主题切换期间该范围直接更新颜色。通过公开 styles.css 使用，完整合同见 [公共 API](docs/API.md#局部减少动态效果)。
 
@@ -38,8 +38,8 @@ API 见 docs/API.md；构建后的版本规范快照在 dist/guidelines。
 0.4.0 汇总第七轮 PathField/ResizablePanels、第八轮 [TreeView](docs/components/TreeView.md) 和第九轮 [TaskList](docs/components/TaskList.md)/[LogView](docs/components/LogView.md)。树的展开/单选、任务快照/操作请求与日志数据/自动跟随均有清楚的受控边界。任务执行、500 条等容量策略、筛选、复制、持久化和平台适配由应用管理；本包不包含 scheduler、终端、ANSI 或虚拟化。LogView 的输入须有界，以 500 条代表规模验收，不承诺无限日志性能。
 
 ```tsx
-import {TaskList, LogView, type TaskListItem, type LogEntry} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {TaskList, LogView, type TaskListItem, type LogEntry} from '@sukit/core';
+import '@sukit/core/styles.css';
 // 这些快照由应用持有；接到请求后由应用决定是否接受。
 const tasks: readonly TaskListItem[] = [{id:'build', title:'生成预览', status:'running', progress:{value:null}, actions:['cancel','view']}];
 const entries: readonly LogEntry[] = [{id:'build:1', timestamp:'10:00:00', level:'info', message:'准备中'}];

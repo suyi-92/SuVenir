@@ -1,4 +1,4 @@
-import type {TaskListItem,TaskAction,LogEntry} from '@mono-ui/core';
+import type {TaskListItem,TaskAction,LogEntry} from '@sukit/core';
 export interface SimulatedTaskRecord extends TaskListItem {attempt:number;entries:readonly LogEntry[];discardedCount:number;sequence:number;}
 export interface TaskLogSnapshot {tasks:SimulatedTaskRecord[];selectedId:string;started:boolean;announcement:string;streamRevision:number;copyPending:boolean;copyError:string;}
 export type LogFilter='all'|LogEntry['level'];

@@ -1,8 +1,8 @@
 /** Maintained real React/Radix consumer; no product-only test route. */
 import React,{StrictMode,forwardRef,useRef,useState,type CSSProperties} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Button,Checkbox,ContextMenu,Dialog,DropdownMenu,Inline,NumberField,Page,Panel,Popover,SelectField,Slider,Stack,Text,TextField,ThemeProvider,type ButtonProps} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {Button,Checkbox,ContextMenu,Dialog,DropdownMenu,Inline,NumberField,Page,Panel,Popover,SelectField,Slider,Stack,Text,TextField,ThemeProvider,type ButtonProps} from '@sukit/core';
+import '@sukit/core/styles.css';
 
 // The same Popover remains mounted while its consumer removes the rendered
 // trigger. Whenever present, the trigger is the actual shared Button.

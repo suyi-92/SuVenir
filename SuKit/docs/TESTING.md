@@ -1,5 +1,7 @@
 # 检查命令
 
+0.4.29 起组件包与调试台身份统一为 `@sukit/core` / `@sukit/lab`，正式包检查命令为 `npm.cmd run test:package -- ./releases/sukit-core-0.4.29.tgz`、`npm.cmd run test:template -- ./releases/sukit-core-0.4.29.tgz` 与 `npm.cmd run test:release-upgrade -- ./releases/sukit-core-0.4.29.tgz`；其中历史升级回退继续默认验证真实固定 `0.2.0`（`@mono-ui/core`）→ `0.4.29`（`@sukit/core`）→ `0.2.0`（`@mono-ui/core`），所有旧归档保持原字节不变。
+
 当前固定包门禁按精确版本选择能力：0.4.15 新增真实指针/键盘输入、程序回焦后的 Tooltip 检查；0.4.16 再增加 SelectField 校验可见焦点/取消重置与 DropdownMenu 入口卸载回焦。`tests/package-consumer/input-focus.tsx` 只从公共包入口导入，`scripts/package-consumer-input-focus.mjs` 在明暗主题、实际安装/升级/回退阶段检查对应能力。旧版不启用未发布合同，未知正式版本拒绝；Node 回归校验当前 core 版本已登记，避免正式版本再次被消费工具遗漏。
 
 0.4.17 的菜单工具窗焦点由 `menu-modeless-focus.spec.ts` 检查 DropdownMenu/ContextMenu 打开非模态工具窗的鼠标与键盘焦点交接、入口卸载及同一工具内的普通关闭。`select-form-owner.spec.ts` 检查同 ID 外部表单替换、旧节点 reset、待处理重置期间替换、迟挂载表单、嵌套重置取消与受控拒绝，以及空值选项变化后的监听身份。后者还通过真实点击重置按钮，检查捕获/冒泡阶段同步更新受控值、取消重置及下一次正常重置，防止监听重绑重新接受同一次旧事件。默认拖动及显式关闭由 `dialog-drag.spec.ts` 覆盖。包消费的展开按钮样式检查等待真实 CSS 过渡结束，继续要求入口保持展开且背景不透明。

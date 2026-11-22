@@ -1,7 +1,7 @@
 import React,{StrictMode,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Button,Checkbox,Combobox,DropdownMenu,IconButton,Inline,Page,Panel,Popover,SelectField,Stack,Text,ThemeProvider,TooltipProvider} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {Button,Checkbox,Combobox,DropdownMenu,IconButton,Inline,Page,Panel,Popover,SelectField,Stack,Text,ThemeProvider,TooltipProvider} from '@sukit/core';
+import '@sukit/core/styles.css';
 
 const params=new URLSearchParams(location.search);
 const options=[{value:'one',label:'第一项'},{value:'two',label:'第二项'}];

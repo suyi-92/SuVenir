@@ -1,8 +1,8 @@
 /** Pure in-memory log snapshots; controls simulate a caller accepting/rejecting requests. */
 import React,{StrictMode,useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Button,Dialog,IconButton,Inline,LogView,Page,Panel,ResizablePanels,Stack,TextField,ThemeProvider,Tooltip,TooltipProvider,type LogEntry,type LogViewProps} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {Button,Dialog,IconButton,Inline,LogView,Page,Panel,ResizablePanels,Stack,TextField,ThemeProvider,Tooltip,TooltipProvider,type LogEntry,type LogViewProps} from '@sukit/core';
+import '@sukit/core/styles.css';
 
 const params=new URLSearchParams(location.search);
 const entry=(n:number):LogEntry=>Object.freeze({id:`line-${n}`,timestamp:`T${String(n).padStart(4,'0')}`,level:(['debug','info','progress','warning','error'] as const)[n%5]!,message:`日志 ${n} · 中文与 LongUnbrokenEnglishMessageThatMustWrapWithoutPageOverflow `.repeat(n%3===0?4:1)});

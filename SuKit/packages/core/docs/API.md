@@ -122,7 +122,7 @@ PatternCard 是模板入口的结构缩略图，不是产品截图。CodeBlock/S
 
 ## 局部减少动态效果
 
-0.4.24 起，导入公开 `@mono-ui/core/styles.css` 后，可在应用拥有的容器添加 `ui-reduced-motion`，为该元素、实际 DOM 后代及其 `::before` / `::after` 使用共享的减少动态效果规则。范围内的 transition 关闭，animation-duration 缩短为 `.001ms`，scroll-behavior 为 auto。Spinner、不确定 Progress、Toast 和 Skeleton 停止动画。静态颜色、尺寸、状态、焦点与交互合同继续由共享组件提供。
+0.4.24 起，导入公开 `@sukit/core/styles.css` 后，可在应用拥有的容器添加 `ui-reduced-motion`，为该元素、实际 DOM 后代及其 `::before` / `::after` 使用共享的减少动态效果规则。范围内的 transition 关闭，animation-duration 缩短为 `.001ms`，scroll-behavior 为 auto。Spinner、不确定 Progress、Toast 和 Skeleton 停止动画。静态颜色、尺寸、状态、焦点与交互合同继续由共享组件提供。
 
 ```tsx
 <section className="ui-reduced-motion">
@@ -170,7 +170,7 @@ DataTable 兼容增加可选的单列受控排序：`Column<T>.sortable?: boolea
 比较、筛选与数据转换由调用方负责：UI Lab 对筛选结果的副本整体稳定排序，名称使用支持中文与数字的比较，日期按时间值比较，相同值保留输入相对顺序；清除排序恢复 records 的默认顺序，不写入存档。新建后恢复默认排序以保留新记录置顶。隐藏可排序列时，调用方须在可见区域持续提供当前状态及清除入口，UI Lab 的列表工具栏负责这一点；空 rows 仍沿用 EmptyState，清除入口也保留在表格外。
 
 ```tsx
-import {DataTable, type Column, type DataTableSort} from '@mono-ui/core';
+import {DataTable, type Column, type DataTableSort} from '@sukit/core';
 
 const [sort, setSort] = useState<DataTableSort | null>(null);
 const columns: Column<Project>[] = [

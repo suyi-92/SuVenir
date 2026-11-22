@@ -5,8 +5,8 @@ export default defineConfig({
   plugins: [react()],
   base: './',
   resolve: { alias: [
-    { find: '@mono-ui/core/styles.css', replacement: fileURLToPath(new URL('../../packages/core/src/styles.css', import.meta.url)) },
-    { find: /^@mono-ui\/core$/, replacement: fileURLToPath(new URL('../../packages/core/src/index.ts', import.meta.url)) },
+    { find: '@sukit/core/styles.css', replacement: fileURLToPath(new URL('../../packages/core/src/styles.css', import.meta.url)) },
+    { find: /^@sukit\/core$/, replacement: fileURLToPath(new URL('../../packages/core/src/index.ts', import.meta.url)) },
   ], dedupe: ['react', 'react-dom'] },
   server: { port: 5173, strictPort: true, host: '127.0.0.1', watch: { ignored: ['**/src-tauri/**'] } },
   build: { target: 'es2022' },

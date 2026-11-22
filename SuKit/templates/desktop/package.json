@@ -1,5 +1,5 @@
 {
-  "name": "mono-desktop-template",
+  "name": "sukit-desktop-template",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -15,7 +15,7 @@
     "desktop:build:exe": "node scripts/build-desktop.mjs --no-bundle"
   },
   "dependencies": {
-    "@mono-ui/core": "file:vendor/mono-ui-core-0.3.0.tgz",
+    "@sukit/core": "file:vendor/sukit-core-0.4.29.tgz",
     "react": "19.1.1",
     "react-dom": "19.1.1"
   },

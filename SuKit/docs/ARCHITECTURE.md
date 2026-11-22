@@ -4,7 +4,7 @@
 
 SuVenir 是 Git 总根，SuKit 是其中的共享 UI 工程。后续应用、其他库可以与 `SuKit` 同级；它们不自动进入本工程 `package.json` 声明的 `packages/*`、`apps/*` workspace。
 
-公共组件实现集中在 `packages/core`，UI Lab 是源码联动的开发使用者，`templates/desktop` 是固定依赖的应用骨架。独立应用负责自己的业务、数据和平台宿主，通过 `@mono-ui/core` 公开入口消费明确版本；不反向让组件库依赖应用，也不把 UI Lab 当作所有业务的承载目录。
+公共组件实现集中在 `packages/core`，UI Lab 是源码联动的开发使用者，`templates/desktop` 是固定依赖的应用骨架。独立应用负责自己的业务、数据和平台宿主，通过 `@sukit/core` 公开入口消费明确版本（`0.4.28` 及更早历史固定包为 `@mono-ui/core`）；不反向让组件库依赖应用，也不把 UI Lab 当作所有业务的承载目录。
 
 目录清单见 [工程 README](../README.md)，工具输出、测试材料与清理边界见 [FILES.md](FILES.md)。当前 `app:create` 仍生成在本工程 `projects/`，这是脚手架现有行为，不是总根所有未来应用的位置约束。
 

@@ -10,16 +10,16 @@ async function fixture(t) {
   const projectRoot = await fs.mkdtemp(path.join(root, '.local', 'release-test-'));
   t.after(() => fs.rm(projectRoot, {recursive: true, force: true}));
   const workspace = {name: 'release-fixture', version: '3.4.5'};
-  const core = {name: '@mono-ui/core', version: '0.2.0'};
-  const lab = {name: '@mono-ui/lab', version: '0.1.0', dependencies: {'@mono-ui/core': '0.2.0'}};
+  const core = {name: '@sukit/core', version: '0.4.29'};
+  const lab = {name: '@sukit/lab', version: '0.1.0', dependencies: {'@sukit/core': '0.4.29'}};
   const lock = {...workspace, lockfileVersion: 3, packages: {'': {...workspace}, 'packages/core': {...core}, 'apps/ui-lab': structuredClone(lab)}};
   await writeJson(path.join(projectRoot, 'package.json'), workspace);
   await writeJson(path.join(projectRoot, 'packages/core/package.json'), core);
   await writeJson(path.join(projectRoot, 'apps/ui-lab/package.json'), lab);
   await writeJson(path.join(projectRoot, 'package-lock.json'), lock);
   await fs.mkdir(path.join(projectRoot, 'packages/core/src'));
-  await fs.writeFile(path.join(projectRoot, 'packages/core/src/version.ts'), "export const uiVersion = '0.2.0' as const;\n");
-  return {projectRoot, archive: path.join(projectRoot, 'releases/mono-ui-core-0.2.0.tgz')};
+  await fs.writeFile(path.join(projectRoot, 'packages/core/src/version.ts'), "export const uiVersion = '0.4.29' as const;\n");
+  return {projectRoot, archive: path.join(projectRoot, 'releases/sukit-core-0.4.29.tgz')};
 }
 
 async function changeJson(projectRoot, relative, change) {
@@ -47,15 +47,15 @@ test('release refuses either existing archive or metadata before npm and preserv
 
 test('release version mismatches stop before npm or release directory creation', async t => {
   const cases = [
-    ['source constant', 'version.ts uiVersion', projectRoot => fs.writeFile(path.join(projectRoot, 'packages/core/src/version.ts'), "// Expected release '0.2.0'\nexport const uiVersion = '0.1.1' as const;\n")],
-    ['commented export', 'version.ts uiVersion', projectRoot => fs.writeFile(path.join(projectRoot, 'packages/core/src/version.ts'), "/* export const uiVersion = '0.2.0' as const; */\nconst uiVersion = '0.2.0';\n")],
-    ['Lab version range', 'apps/ui-lab/package.json dependencies', projectRoot => changeJson(projectRoot, 'apps/ui-lab/package.json', data => {data.dependencies['@mono-ui/core'] = '^0.2.0';})],
-    ['workspace lock version', 'package-lock.json version', projectRoot => changeJson(projectRoot, 'package-lock.json', data => {data.version = '0.2.0';})],
-    ['workspace lock entry', 'packages[""] version', projectRoot => changeJson(projectRoot, 'package-lock.json', data => {data.packages[''].version = '0.2.0';})],
+    ['source constant', 'version.ts uiVersion', projectRoot => fs.writeFile(path.join(projectRoot, 'packages/core/src/version.ts'), "// Expected release '0.4.29'\nexport const uiVersion = '0.1.1' as const;\n")],
+    ['commented export', 'version.ts uiVersion', projectRoot => fs.writeFile(path.join(projectRoot, 'packages/core/src/version.ts'), "/* export const uiVersion = '0.4.29' as const; */\nconst uiVersion = '0.4.29';\n")],
+    ['Lab version range', 'apps/ui-lab/package.json dependencies', projectRoot => changeJson(projectRoot, 'apps/ui-lab/package.json', data => {data.dependencies['@sukit/core'] = '^0.4.29';})],
+    ['workspace lock version', 'package-lock.json version', projectRoot => changeJson(projectRoot, 'package-lock.json', data => {data.version = '0.4.29';})],
+    ['workspace lock entry', 'packages[""] version', projectRoot => changeJson(projectRoot, 'package-lock.json', data => {data.packages[''].version = '0.4.29';})],
     ['core lock entry', 'packages/core version', projectRoot => changeJson(projectRoot, 'package-lock.json', data => {data.packages['packages/core'].version = '0.1.1';})],
     ['missing core lock entry', 'packages/core version', projectRoot => changeJson(projectRoot, 'package-lock.json', data => {delete data.packages['packages/core'];})],
-    ['Lab dependency lock', 'apps/ui-lab dependencies', projectRoot => changeJson(projectRoot, 'package-lock.json', data => {data.packages['apps/ui-lab'].dependencies['@mono-ui/core'] = '0.1.1';})],
-    ['Lab own version lock', 'apps/ui-lab version', projectRoot => changeJson(projectRoot, 'package-lock.json', data => {data.packages['apps/ui-lab'].version = '0.2.0';})],
+    ['Lab dependency lock', 'apps/ui-lab dependencies', projectRoot => changeJson(projectRoot, 'package-lock.json', data => {data.packages['apps/ui-lab'].dependencies['@sukit/core'] = '0.1.1';})],
+    ['Lab own version lock', 'apps/ui-lab version', projectRoot => changeJson(projectRoot, 'package-lock.json', data => {data.packages['apps/ui-lab'].version = '0.4.29';})],
   ];
   for (const [name, message, change] of cases) {
     await t.test(name, async child => {
@@ -79,11 +79,11 @@ test('aligned independent workspace and application versions preserve release ch
     calls.push(args.slice(0, args[0] === 'pack' ? 3 : args.length));
     if (args[0] === 'pack') await fs.writeFile(path.join(args.at(-1), path.basename(archive)), contents);
   }});
-  assert.deepEqual(calls, [['run', 'ui:check', '--', '--strict'], ['run', 'typecheck'], ['test'], ['run', 'build:ui'], ['pack', '--workspace', '@mono-ui/core']]);
+  assert.deepEqual(calls, [['run', 'ui:check', '--', '--strict'], ['run', 'typecheck'], ['test'], ['run', 'build:ui'], ['pack', '--workspace', '@sukit/core']]);
   assert.deepEqual(await fs.readFile(archive), contents);
   const metadata = await readJson(archive + '.json');
-  assert.equal(metadata.name, '@mono-ui/core');
-  assert.equal(metadata.version, '0.2.0');
+  assert.equal(metadata.name, '@sukit/core');
+  assert.equal(metadata.version, '0.4.29');
   assert.equal(metadata.sha256, await hash(archive));
   assert.equal(metadata.visualApproval, 'not-implied');
   assert.ok(Number.isFinite(Date.parse(metadata.createdAt)));

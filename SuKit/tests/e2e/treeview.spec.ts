@@ -142,7 +142,7 @@ test('external fields or Dialog that receive focus before a delayed removal are 
  await freeze(page);await page.goto(fixture());await item(page,'nested').focus();await retainedAction(page,'延迟清空数据');await output(page,'树外字段').focus();await page.clock.runFor(150);
  await expect(output(page,'树外字段')).toBeFocused();await expect(page.getByRole('group',{name:'契约资源树',exact:true})).not.toBeFocused();
  await button(page,'恢复数据').click();await item(page,'nested').focus();await retainedAction(page,'延迟外部收起');await output(page,'树后只读路径').focus();await page.clock.runFor(150);await expect(output(page,'树后只读路径')).toBeFocused();
- await button(page,'外部展开全部').click();await item(page,'nested').focus();await retainedAction(page,'延迟清空数据');await button(page,'打开独立外层弹窗').click();await expect(output(page,'独立弹窗字段')).toBeFocused();await page.clock.runFor(150);await expect(output(page,'独立弹窗字段')).toBeFocused();
+ await button(page,'外部展开全部').click();await item(page,'nested').focus();await retainedAction(page,'延迟清空数据');await button(page,'打开独立外层弹窗').click();const externalDialog=page.getByRole('dialog',{name:'独立外层弹窗',exact:true});await expect(externalDialog).toBeFocused();await page.clock.runFor(150);await expect(externalDialog).toBeFocused();
  await page.keyboard.press('Escape');await expect(page.getByRole('dialog',{name:'独立外层弹窗',exact:true})).toHaveCount(0);await page.clock.runFor(1500);await expect(button(page,'打开独立外层弹窗')).toBeFocused();
 });
 

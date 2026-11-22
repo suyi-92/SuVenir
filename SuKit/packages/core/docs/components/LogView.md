@@ -1,4 +1,4 @@
-﻿# LogView
+# LogView
 
 状态：第九轮公共文本日志视图；视觉仍待真实页面确认。
 
@@ -44,8 +44,8 @@
 正文使用有 `label` 名称、可 Tab 聚焦的 `role="region"`，默认高度 320px（可通过 `viewportHeight` 明确调整）、局部滚动。工具栏位于滚动区外；只有本区域滚动，不调用 `focus` 或滚动外层 Page。状态、时间与级别均有文字；正文没有隐式 live、逐行 alert 或 `role="log"` 的高频播报。任务离散结果由应用的一处稳定 `role="status"` 统一宣布，复制成功由 Toast 反馈。
 
 ```tsx
-import {LogView, type LogEntry} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {LogView, type LogEntry} from '@sukit/core';
+import '@sukit/core/styles.css';
 
 // entries/stream/follow 来自应用；调用方将缓存限制到最近500条。
 const entries: readonly LogEntry[] = [
@@ -59,7 +59,7 @@ const entries: readonly LogEntry[] = [
 仅图标工具栏组合使用已有公共组件：
 
 ```tsx
-import {IconButton, LogView, Tooltip, TooltipProvider} from '@mono-ui/core';
+import {IconButton, LogView, Tooltip, TooltipProvider} from '@sukit/core';
 
 <TooltipProvider>
   <LogView label="当前任务日志" streamKey={attemptId} density="compact"

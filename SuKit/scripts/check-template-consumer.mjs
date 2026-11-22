@@ -41,7 +41,7 @@ async function stopServer(server) {
 
 /** Verify a supplied real tgz using unchanged generator/template inputs in an isolated workspace. */
 export async function checkTemplateConsumer({archive,npmCli=process.env.npm_execpath,expectedLibraryBrand}={}) {
- if(!archive)throw new Error('Usage: npm run test:template -- <path/to/mono-ui-core-X.Y.Z.tgz>');
+ if(!archive)throw new Error('Usage: npm run test:template -- <path/to/sukit-core-X.Y.Z.tgz>');
  if(!npmCli||!path.isAbsolute(npmCli))throw new Error('Run this check through npm run test:template or npm run test:package.');
  await fs.access(npmCli);
  archive=path.resolve(archive);
@@ -80,7 +80,7 @@ export async function checkTemplateConsumer({archive,npmCli=process.env.npm_exec
   const templateTauri=await readJson(path.join(sourceTemplate,'src-tauri/tauri.conf.json'));
   const sourceManifest=await readJson(path.join(root,'packages/core/package.json'));
   // The default archive lookup is tested against the supplied version, including synthetic test versions.
-  await writeJson(path.join(workspace,'packages/core/package.json'),{...sourceManifest,version:meta.version});
+  await writeJson(path.join(workspace,'packages/core/package.json'),{...sourceManifest,name:meta.name,version:meta.version});
   await fs.mkdir(path.join(workspace,'releases'),{recursive:true});
   for(const suffix of ['', '.json'])await fs.copyFile(archive+suffix,path.join(workspace,'releases',path.basename(archive)+suffix));
   const generator=path.join(workspace,'scripts/create-app.mjs');
@@ -92,7 +92,7 @@ export async function checkTemplateConsumer({archive,npmCli=process.env.npm_exec
   // Preserve the no-archive legacy command as well as the explicit archive form used below.
   await run('generate-default-archive',process.execPath,[generator,'default-workbench']);
   const defaultManifest=await readJson(path.join(workspace,'projects/default-workbench/package.json'));
-  assert.equal(defaultManifest.dependencies['@mono-ui/core'],`file:vendor/${path.basename(archive)}`);
+  assert.equal(defaultManifest.dependencies[meta.name],`file:vendor/${path.basename(archive)}`);
   assert.equal((await readJson(path.join(workspace,'projects/default-workbench/ui-system.json'))).sha256,meta.sha256);
   const invalidLog=await run('reject-invalid-display-name',process.execPath,[generator,'invalid-workbench',archive,'--display-name','Invalid <name>'],workspace,{reject:true});
   assert.match(invalidLog,/display|product|name|名称/i);
@@ -136,19 +136,19 @@ export async function checkTemplateConsumer({archive,npmCli=process.env.npm_exec
    await run(`ownership-${label}`,process.execPath,[path.join(project,'scripts/check-ui.mjs'),'--strict'],project);
 
    const pinned=`file:vendor/${path.basename(archive)}`;
-   const installedPath=path.join(project,'node_modules/@mono-ui/core');
+   const installedPath=path.join(project,'node_modules',meta.name);
    const installed=await readJson(path.join(installedPath,'package.json'));
    const lock=await readJson(path.join(project,'package-lock.json'));
    const state=await readJson(path.join(project,'ui-system.json'));
    const vendor=path.join(project,'vendor',path.basename(archive));
    const vendorMeta=await verifyArchive(vendor);
-   assert.equal(manifest.dependencies['@mono-ui/core'],pinned);
-   assert.equal(lock.packages[''].dependencies['@mono-ui/core'],pinned);
-   assert.equal(lock.packages['node_modules/@mono-ui/core'].resolved,pinned);
-   assert.equal(lock.packages['node_modules/@mono-ui/core'].version,meta.version);
-   assert.equal(lock.packages['node_modules/@mono-ui/core'].integrity,'sha512-'+crypto.createHash('sha512').update(await fs.readFile(archive)).digest('base64'));
+   assert.equal(manifest.dependencies[meta.name],pinned);
+   assert.equal(lock.packages[''].dependencies[meta.name],pinned);
+   assert.equal(lock.packages[`node_modules/${meta.name}`].resolved,pinned);
+   assert.equal(lock.packages[`node_modules/${meta.name}`].version,meta.version);
+   assert.equal(lock.packages[`node_modules/${meta.name}`].integrity,'sha512-'+crypto.createHash('sha512').update(await fs.readFile(archive)).digest('base64'));
    assert.equal(installed.version,meta.version);assert.equal((await fs.lstat(installedPath)).isSymbolicLink(),false);
-   assert.equal(state.package,'@mono-ui/core');assert.equal(state.version,meta.version);
+   assert.equal(state.package,meta.name);assert.equal(state.version,meta.version);
    assert.equal(state.archive,`vendor/${path.basename(archive)}`);assert.equal(state.sha256,meta.sha256);
    assert.deepEqual(state.history,[]);assert.equal(state.visualBaseline,'pending-review');
    assert.deepEqual(vendorMeta,meta);assert.equal(await hash(vendor),meta.sha256);

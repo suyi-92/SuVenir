@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
-import {Collapsible,ActionButton,Button,Checkbox,CodeBlock,Dialog,Inline,Panel,PathField,RadioGroup,ResizablePanels,SelectField,Stack,Text,TextField} from '@mono-ui/core';
+import {Collapsible,ActionButton,Button,Checkbox,CodeBlock,Dialog,Inline,Panel,PathField,RadioGroup,ResizablePanels,SelectField,Stack,Text,TextField} from '@sukit/core';
 
 type Outcome='success'|'cancel'|'failure';
 export const resourcePaths={

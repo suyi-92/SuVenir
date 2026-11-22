@@ -16,7 +16,7 @@
 | `packages/core/dist/`、`apps/ui-lab/dist/` | 组件与浏览器构建输出，忽略 | 源码、依赖齐全且不被当前流程使用时可再生成。 |
 | `apps/ui-lab/src-tauri/target/` | Rust 缓存、debug/release 程序及桌面打包输出，忽略 | 可能包含正在运行或桌面快捷方式指向的 EXE；不能直接整目录清空。 |
 | `apps/ui-lab/src-tauri/gen/schemas/` | 当前已跟踪的 Tauri schema | 按实际生成关系维护，不因名为 gen 就批量解除跟踪。 |
-| `releases/mono-ui-core-X.Y.Z.tgz` 与对应 `.json` | 内部固定组件发布包和校验元数据，按明确发布需要纳入版本管理 | 同版本不可覆盖；先检查消费项目、回退及交付需求。 |
+| `releases/sukit-core-X.Y.Z.tgz`（及历史 `mono-ui-core-X.Y.Z.tgz`）与对应 `.json` | 内部固定组件发布包和校验元数据，按明确发布需要纳入版本管理 | 同版本不可覆盖；先检查消费项目、回退及交付需求。 |
 | `projects/` | 现有脚手架生成的完整应用，不属于 npm workspace | 可能已经有真实开发内容，不能全局忽略或按缓存删除。 |
 | 消费项目的 `vendor/`、`ui-system.json`、锁文件 | 固定 UI 依赖与可重现安装所需材料 | 通常随消费项目版本管理；不能当成 node_modules 的替代缓存清理。 |
 | 消费项目的 `.ui-history/` | 升级脚本保存的 manifest、锁文件与版本记录备份 | 核对回退需要后再定保留范围，不随普通测试输出一起删。 |

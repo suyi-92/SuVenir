@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
-import {Collapsible,ActionButton,Badge,Button,Checkbox,ConfirmDialog,DetailHeader,DetailList,Dialog,Divider,EmptyState,Inline,Notice,Pagination,Popover,SearchField,SelectField,SplitView,Stack,TabBar,Text,TextArea,TextField,Toolbar,uiVersion,useToast,type DataTableSort} from '@mono-ui/core';
+import {Collapsible,ActionButton,Badge,Button,Checkbox,ConfirmDialog,DetailHeader,DetailList,Dialog,Divider,EmptyState,Inline,Notice,Pagination,Popover,SearchField,SelectField,SplitView,Stack,TabBar,Text,TextArea,TextField,Toolbar,uiVersion,useToast,type DataTableSort} from '@sukit/core';
 import {filterRecords,paginateProjectRecords,sortProjectRecords,validateName,type ProjectRecord} from './model.mjs';
 import {ProjectList,optionalProjectColumns,statusLabel,statusTone,type ProjectColumnVisibility} from './ProjectList.js';
 import './showcase-projects.css';

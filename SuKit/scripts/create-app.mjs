@@ -7,6 +7,8 @@ const ignoredDirectories = new Set(['node_modules', 'dist', 'target', 'gen', '.l
 const ignoredFiles = new Set(['package-lock.json', 'Cargo.lock', 'ui-system.json']);
 const json = value => JSON.stringify(value, null, 2) + '\n';
 const html = value => value.replace(/[&<>"']/g, character => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[character]));
+const escapeRegExp = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const packagePattern = pkg => new RegExp(`${escapeRegExp(pkg)}(?![\\w-])`, 'g');
 
 export function parseAppArguments(args) {
   const options = {}, positional = [];
@@ -62,14 +64,25 @@ export async function createApp(args, {projectRoot = root} = {}) {
     if (error.code !== 'ENOENT') throw error;
   }
   const pkg = await readJson(path.join(projectRoot, 'packages/core/package.json'));
-  const source = path.resolve(archive ?? path.join(projectRoot, 'releases', pinnedArchive(pkg.version)));
+  const source = path.resolve(archive ?? path.join(projectRoot, 'releases', pinnedArchive(pkg.version, pkg.name ?? '@sukit/core')));
   const meta = await verifyArchive(source);
   const fileName = path.basename(source);
   const files = await readTemplate(path.join(projectRoot, 'templates/desktop'));
   const manifest = JSON.parse(files.get('package.json').toString());
   manifest.name = name;
-  manifest.dependencies['@mono-ui/core'] = `file:vendor/${fileName}`;
+  delete manifest.dependencies['@sukit/core'];
+  delete manifest.dependencies['@mono-ui/core'];
+  manifest.dependencies = {[meta.name]: `file:vendor/${fileName}`, ...manifest.dependencies};
   files.set('package.json', json(manifest));
+  const otherPackage = meta.name === '@sukit/core' ? '@mono-ui/core' : '@sukit/core';
+  const otherPattern = packagePattern(otherPackage);
+  for (const [key, buffer] of files) {
+    if ((key.startsWith('src/') || key === 'vite.config.ts') && /\.(?:ts|tsx|css|mts|cts|js|jsx)$/.test(key)) {
+      const text = buffer.toString('utf8');
+      const updated = text.replace(otherPattern, meta.name);
+      if (updated !== text) files.set(key, Buffer.from(updated, 'utf8'));
+    }
+  }
   const tauri = JSON.parse(files.get('src-tauri/tauri.conf.json').toString());
   tauri.productName = displayName;
   tauri.mainBinaryName = name;
@@ -85,7 +98,7 @@ export async function createApp(args, {projectRoot = root} = {}) {
   files.set('src-tauri/src/main.rs', `#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]\nfn main() { ${library}::run(); }\n`);
   files.set(`vendor/${fileName}`, await fs.readFile(source));
   files.set(`vendor/${fileName}.json`, await fs.readFile(source + '.json'));
-  files.set('ui-system.json', json({schemaVersion: 1, package: '@mono-ui/core', version: meta.version, archive: `vendor/${fileName}`, sha256: meta.sha256, visualBaseline: 'pending-review', history: []}));
+  files.set('ui-system.json', json({schemaVersion: 1, package: meta.name, version: meta.version, archive: `vendor/${fileName}`, sha256: meta.sha256, visualBaseline: 'pending-review', history: []}));
 
   // Validate and prepare everything before claiming the target. mkdir also refuses a concurrent creator.
   await fs.mkdir(path.dirname(target), {recursive: true});

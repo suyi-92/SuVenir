@@ -21,7 +21,7 @@ test.describe('Select touch handoff',()=>{
 async function createDialog(page:Page){
  await page.getByRole('button',{name:'新建项目',exact:true}).click();
  const dialog=dialogOf(page);
- await expect(dialog.locator('#project-name')).toBeFocused();
+ await expect(dialog).toBeFocused();
  await dialog.evaluate(async el=>{await Promise.all(el.getAnimations().map(animation=>animation.finished));});
  return dialog;
 }

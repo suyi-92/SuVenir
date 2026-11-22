@@ -1,7 +1,7 @@
 import React,{StrictMode,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Notice,Page,Panel,Stack,ThemeProvider,type NoticeTone} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {Notice,Page,Panel,Stack,ThemeProvider,type NoticeTone} from '@sukit/core';
+import '@sukit/core/styles.css';
 
 const tones:NoticeTone[]=['neutral','info','positive','warning','danger'];
 function NoticeTones(){

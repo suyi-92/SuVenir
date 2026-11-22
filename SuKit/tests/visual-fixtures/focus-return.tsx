@@ -1,8 +1,8 @@
 import React,{StrictMode,useCallback,useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Button,ConfirmDialog,Dialog,DropdownMenu,IconButton,Inline,Notice,Page,SegmentedControl,Stack,Text,ThemeProvider,Tooltip,TooltipProvider} from '@mono-ui/core';
-import type {DialogHandle} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {Button,ConfirmDialog,Dialog,DropdownMenu,IconButton,Inline,Notice,Page,SegmentedControl,Stack,Text,ThemeProvider,Tooltip,TooltipProvider} from '@sukit/core';
+import type {DialogHandle} from '@sukit/core';
+import '@sukit/core/styles.css';
 
 function EagerField(){
  const input=useRef<HTMLInputElement>(null);

@@ -1,8 +1,8 @@
 /** Maintained real React/browser fixture, served through Vite /@fs only. */
 import React,{StrictMode,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Button,Inline,NumberField,Page,Panel,Slider,Stack,ThemeProvider} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {Button,Inline,NumberField,Page,Panel,Slider,Stack,ThemeProvider} from '@sukit/core';
+import '@sukit/core/styles.css';
 
 const params=new URLSearchParams(location.search);
 const readNumber=(name:string,fallback:number)=>params.has(name)?Number(params.get(name)):fallback;

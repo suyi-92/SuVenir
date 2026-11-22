@@ -1,4 +1,4 @@
-import type {DataTableSort} from '@mono-ui/core';
+import type {DataTableSort} from '@sukit/core';
 
 export interface ProjectRecord {id:string;name:string;description:string;kind:string;status:'active'|'draft'|'archived';updated:string;version:string;}
 export const initialRecords: ProjectRecord[];

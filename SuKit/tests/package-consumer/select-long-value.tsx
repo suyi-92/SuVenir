@@ -1,5 +1,5 @@
 import {useState} from 'react';
-import {Button,Dialog,SelectField,Stack} from '@mono-ui/core';
+import {Button,Dialog,SelectField,Stack} from '@sukit/core';
 
 // Shared by source and physically installed archive checks. Labels and submitted
 // values stay complete; the public component owns all truncation and wrapping.

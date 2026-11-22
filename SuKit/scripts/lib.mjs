@@ -17,11 +17,17 @@ export function runNpm(args,cwd=root){
  if(r.error)throw r.error;if(r.status!==0)throw new Error(`npm ${args.join(' ')} failed (${r.status})`);
 }
 export function assertName(value){if(!/^[a-z][a-z0-9-]{1,48}$/.test(value??''))throw new Error('Project name must use 2–49 lowercase letters, digits or hyphens; start with a letter.');return value;}
-export function pinnedArchive(version){if(!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(version))throw new Error('Invalid exact version');return `mono-ui-core-${version}.tgz`;}
+export const SUPPORTED_UI_PACKAGES=['@sukit/core','@mono-ui/core'];
+export function pinnedArchive(version,pkgName='@sukit/core'){
+ if(!/^\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(version))throw new Error('Invalid exact version');
+ if(pkgName==='@sukit/core')return `sukit-core-${version}.tgz`;
+ if(pkgName==='@mono-ui/core')return `mono-ui-core-${version}.tgz`;
+ throw new Error(`Unsupported UI package identity: ${JSON.stringify(pkgName)}`);
+}
 export async function verifyArchive(file){
  if(!file.endsWith('.tgz'))throw new Error('Expected a .tgz UI release.');
  const meta=await readJson(file+'.json');
- if(meta.name!=='@mono-ui/core'||path.basename(file)!==pinnedArchive(meta.version))throw new Error('Release name/version does not match archive filename.');
+ if(!SUPPORTED_UI_PACKAGES.includes(meta.name)||path.basename(file)!==pinnedArchive(meta.version,meta.name))throw new Error('Release name/version does not match archive filename.');
  const sha256=await hash(file);if(sha256!==meta.sha256)throw new Error('Release checksum does not match. Do not install this file.');
  return meta;
 }

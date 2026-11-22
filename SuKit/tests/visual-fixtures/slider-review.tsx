@@ -1,8 +1,8 @@
 /** Real controlled Slider fixture; query state belongs to this consumer. */
 import React,{StrictMode,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Button,Dialog,Inline,Page,Panel,Slider,Stack,ThemeProvider} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {Button,Dialog,Inline,Page,Panel,Slider,Stack,ThemeProvider} from '@sukit/core';
+import '@sukit/core/styles.css';
 
 function SliderReview(){
  const [value,setValue]=useState(0.2),[changes,setChanges]=useState<number[]>([]),[commits,setCommits]=useState<number[]>([]);

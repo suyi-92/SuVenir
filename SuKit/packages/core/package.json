@@ -1,6 +1,6 @@
 {
-  "name": "@mono-ui/core",
-  "version": "0.4.28",
+  "name": "@sukit/core",
+  "version": "0.4.29",
   "private": true,
   "type": "module",
   "license": "UNLICENSED",

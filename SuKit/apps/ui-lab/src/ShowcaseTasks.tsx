@@ -1,5 +1,5 @@
 import React,{useState} from 'react';
-import {Collapsible,Notice,Stack,TaskList,Text,type TaskListItem} from '@mono-ui/core';
+import {Collapsible,Notice,Stack,TaskList,Text,type TaskListItem} from '@sukit/core';
 import {TaskLogExamples} from './TaskLogExamples.js';
 import {SimulatedContent,type ContentOutcome} from './SimulatedContent.js';
 

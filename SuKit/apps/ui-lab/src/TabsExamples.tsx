@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
-import {Collapsible,ActionButton,Button,Checkbox,CodeBlock,Combobox,Inline,NumberField,Panel,Stack,Tabs,Text,TextField} from '@mono-ui/core';
+import {Collapsible,ActionButton,Button,Checkbox,CodeBlock,Combobox,Inline,NumberField,Panel,Stack,Tabs,Text,TextField} from '@sukit/core';
 
 const configurations=[
  {value:'compact',label:'简洁配置'},

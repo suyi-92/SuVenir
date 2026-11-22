@@ -4,7 +4,7 @@ import {Collapsible,
  Inline,ItemIdentity,Notice,Page,PageHeader,Pagination,Panel,Progress,SearchField,SegmentedControl,SelectField,SettingRow,
  RadioGroup,Skeleton,Spinner,SplitView,Stack,SwatchGrid,TabBar,Text,TextArea,TextField,ThemeToggle,Toggle,Toolbar,Tooltip,uiVersion,useTheme,useToast,
  type ActionKind,type ButtonVariant,type CheckboxState,type Column,type DataTableSort,type IconName,type ThemeMode,
-} from '@mono-ui/core';
+} from '@sukit/core';
 import {initialRecords,sortProjectRecords,type ProjectRecord} from './model.mjs';
 import {SimulatedTask} from './SimulatedTask.js';
 import {NumericParameters,useNumericParameters} from './NumericParameters.js';
@@ -308,7 +308,7 @@ export function ComponentsPage({feedback,notice,jumpRequest,onJumpConsumed,onRet
     </Dialog>
    </section>}
    {category==='display'&&<section id="lab-display" className="lab-section" aria-label="文字与图标示例"><Stack gap={5}>
-    <LabExample id="text"><Panel title="Text / 文字层级"><div className="lab-text-samples"><Text size="label">分组标题 Label</Text><Text>正文内容 Body · SuKit 组件示例</Text><Text size="small" tone="secondary">说明文字 Small · 解释操作与内容。</Text><Text size="small" tone="muted">辅助文字 Muted · 用于次要信息。</Text><Text size="mono">Monospace · @mono-ui/core {uiVersion}</Text></div></Panel></LabExample>
+    <LabExample id="text"><Panel title="Text / 文字层级"><div className="lab-text-samples"><Text size="label">分组标题 Label</Text><Text>正文内容 Body · SuKit 组件示例</Text><Text size="small" tone="secondary">说明文字 Small · 解释操作与内容。</Text><Text size="small" tone="muted">辅助文字 Muted · 用于次要信息。</Text><Text size="mono">Monospace · @sukit/core {uiVersion}</Text></div></Panel></LabExample>
     <LabExample id="icons"><Panel title="Icon / 图标" description={`当前全部 ${icons.length} 个图标，按钮中的图标使用统一控件描边。`}><div className="lab-icon-grid">{icons.map(name=><div key={name}><Icon name={name} size={24}/><Text size="mono" tone="secondary">{name}</Text></div>)}</div></Panel></LabExample>
     <LabExample id="swatches"><Panel title="SwatchGrid / 语义配色"><SwatchGrid items={[{name:'画布',token:'bg'},{name:'表面',token:'surface'},{name:'弱背景',token:'subtle'},{name:'分隔线',token:'border'},{name:'主要文字',token:'text'},{name:'辅助文字',token:'secondary'},{name:'主要操作',token:'primary'},{name:'成功状态',token:'positive'}]}/></Panel></LabExample>
    </Stack></section>}

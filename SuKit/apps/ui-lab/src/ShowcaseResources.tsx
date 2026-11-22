@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
-import {ActionButton,Badge,Button,Checkbox,Collapsible,DetailList,Divider,EmptyState,Inline,Notice,Panel,PathField,RadioGroup,ResizablePanels,Stack,Text,TextField,TreeView,type TreeViewNode} from '@mono-ui/core';
+import {ActionButton,Badge,Button,Checkbox,Collapsible,DetailList,Divider,EmptyState,Inline,Notice,Panel,PathField,RadioGroup,ResizablePanels,Stack,Text,TextField,TreeView,type TreeViewNode} from '@sukit/core';
 import {resourcePaths} from './ResourceExamples.js';
 import './showcase-resources.css';
 

@@ -2,7 +2,7 @@ import React, {useState} from 'react';
 import {
   Button, Checkbox, PathField, ResizablePanels, Stack, Text, TreeView,
   type TreeViewNode, type TreeViewProps,
-} from '@mono-ui/core';
+} from '@sukit/core';
 
 // Compiled only in the physically installed current-source archive consumer.
 // Stable identity is independent of display names and literal resource paths.

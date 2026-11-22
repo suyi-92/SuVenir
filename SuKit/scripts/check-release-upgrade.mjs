@@ -109,9 +109,9 @@ export async function checkReleaseUpgrade({archive,from,npmCli=process.env.npm_e
    const dry=await run(`${label}-dry-run`,process.execPath,[path.join(root,'scripts/update-app.mjs'),project,release]);assert.match(dry,/Dry run only/);
    assert.deepEqual(await snapshot(project),beforeDry,'Upgrade preview created or changed project files');
    const apply=await run(`${label}-apply`,process.execPath,[path.join(root,'scripts/update-app.mjs'),project,release,'--apply']);assert.match(apply,/installation and review are pending/);
-   assert.equal((await readJson(path.join(project,'node_modules/@mono-ui/core/package.json'))).version,from.version);
-   assert.equal((await readJson(path.join(project,'package-lock.json'))).packages['node_modules/@mono-ui/core'].version,from.version);
-   const state=await readJson(path.join(project,'ui-system.json')),entry=state.history.at(-1);assert.equal(entry.from,from.version);assert.equal(entry.to,to.version);assert.equal(entry.status,'dependency-edited-pending-install-and-review');
+   assert.equal((await readJson(path.join(project,'node_modules',from.name,'package.json'))).version,from.version);
+   assert.equal((await readJson(path.join(project,'package-lock.json'))).packages[`node_modules/${from.name}`].version,from.version);
+   const state=await readJson(path.join(project,'ui-system.json')),entry=state.history.at(-1);assert.equal(state.package,to.name);assert.equal(entry.from,from.version);assert.equal(entry.to,to.version);assert.equal(entry.status,'dependency-edited-pending-install-and-review');
    const backup=path.resolve(project,entry.backup);assert.ok(backup.startsWith(path.join(project,'.ui-history')+path.sep));
    assert.deepEqual(await Promise.all(manifests.map(async file=>[file,await hash(path.join(backup,file))])),before);
    await fs.access(path.join(backup,'recovery.json'));historyBackups.push({backup,files:before});

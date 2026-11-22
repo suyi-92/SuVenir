@@ -1,8 +1,8 @@
 import React,{useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {flushSync} from 'react-dom';
-import {Button,Page,SelectField,Stack,ThemeProvider} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {Button,Page,SelectField,Stack,ThemeProvider} from '@sukit/core';
+import '@sukit/core/styles.css';
 
 const params=new URLSearchParams(location.search);
 function Fixture(){

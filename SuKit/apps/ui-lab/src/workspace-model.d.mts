@@ -1,4 +1,4 @@
-import type {TaskListItem,TaskAction,LogEntry} from '@mono-ui/core';
+import type {TaskListItem,TaskAction,LogEntry} from '@sukit/core';
 export interface WorkspaceResource {id:string;name:string;path:string;kind:'text'|'json';content:string;description:string;note:string;}
 export interface ProcessingConfig {prefix:string;format:'json'|'markdown';includeSummary:boolean;mode:'preserve'|'trim';concurrency:number;}
 export interface WorkspaceTask extends TaskListItem {resourceId:string;attempt:number;attemptId:string;entries:readonly LogEntry[];discardedCount:number;sequence:number;result:Record<string,unknown>|null;operationError:string;}

@@ -1,7 +1,7 @@
 import React,{StrictMode,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Button,Inline,Notice,Page,Panel,Progress,Stack,Text,TextField,ThemeProvider} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {Button,Inline,Notice,Page,Panel,Progress,Stack,Text,TextField,ThemeProvider} from '@sukit/core';
+import '@sukit/core/styles.css';
 
 function PageFill(){
  const [height,setHeight]=useState(500),[long,setLong]=useState(false);

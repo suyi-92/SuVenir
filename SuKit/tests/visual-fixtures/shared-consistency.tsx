@@ -1,7 +1,7 @@
 import React,{StrictMode,useEffect,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {ActionButton,Button,Collapsible,Combobox,ConfirmDialog,ContextMenu,Dialog,DropdownMenu,Inline,NumberField,Page,Panel,Popover,SelectField,Stack,Text,TextArea,TextField,ThemeProvider,ToastProvider,useToast} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {ActionButton,Button,Collapsible,Combobox,ConfirmDialog,ContextMenu,Dialog,DropdownMenu,Inline,NumberField,Page,Panel,Popover,SelectField,Stack,Text,TextArea,TextField,ThemeProvider,ToastProvider,useToast} from '@sukit/core';
+import '@sukit/core/styles.css';
 
 declare global {interface Window {consistency:{open:(target:string)=>void;update:(target:string)=>void;close:()=>void;requestClose:()=>void;busy:(busy:boolean)=>void;error:(error:string)=>void;fold:(open:boolean)=>void;requestFold:()=>void;reject:(reject:boolean)=>void;rejectChild:(reject:boolean)=>void;rejectOpening:(reject:boolean)=>void;entrance:(state:'normal'|'disabled'|'removed'|'hidden')=>void}}}
 function AsyncChild(){

@@ -1,5 +1,5 @@
 import React,{useLayoutEffect,useRef,useState} from 'react';
-import {Accordion,ActionButton,Badge,Button,Checkbox,Collapsible,Combobox,DetailList,Divider,Inline,Notice,NumberField,Panel,RadioGroup,SegmentedControl,SelectField,SettingRow,Slider,Stack,Tabs,Text,TextArea,TextField,Toggle,useToast} from '@mono-ui/core';
+import {Accordion,ActionButton,Badge,Button,Checkbox,Collapsible,Combobox,DetailList,Divider,Inline,Notice,NumberField,Panel,RadioGroup,SegmentedControl,SelectField,SettingRow,Slider,Stack,Tabs,Text,TextArea,TextField,Toggle,useToast} from '@sukit/core';
 import './showcase-settings.css';
 
 const presets=[

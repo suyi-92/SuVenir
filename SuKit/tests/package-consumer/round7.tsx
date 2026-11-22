@@ -2,7 +2,7 @@ import React, {useState} from 'react';
 import {
   Button, Checkbox, PathField, ResizablePanels, Stack, Text, TextField,
   type PathFieldProps, type ResizablePanelsProps,
-} from '@mono-ui/core';
+} from '@sukit/core';
 
 const initialPath = 'C:\\合成资源\\已接受.txt';
 const selectedPath = '\\\\合成服务器\\共享 目录\\模拟选择.txt';

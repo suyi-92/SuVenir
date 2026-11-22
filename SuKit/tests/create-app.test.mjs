@@ -13,14 +13,17 @@ async function fixture(t) {
   await fs.cp(path.join(root, 'templates/desktop'), path.join(workspace, 'templates/desktop'), {recursive: true});
   await fs.mkdir(path.join(workspace, 'scripts'));
   for (const file of ['create-app.mjs', 'lib.mjs']) await fs.copyFile(path.join(root, 'scripts', file), path.join(workspace, 'scripts', file));
-  await writeJson(path.join(workspace, 'packages/core/package.json'), {version: '0.2.0'});
-  const archive = path.join(workspace, 'releases/mono-ui-core-0.2.0.tgz');
+  await writeJson(path.join(workspace, 'packages/core/package.json'), {name: '@sukit/core', version: '0.4.29'});
+  const archive = path.join(workspace, 'releases/sukit-core-0.4.29.tgz');
   await fs.mkdir(path.dirname(archive));
   // Only naming and dependency-file lifecycle are tested here. test:package installs real archives.
   await fs.writeFile(archive, 'Checksum fixture, not an installable npm package.');
-  await writeJson(archive + '.json', {name: '@mono-ui/core', version: '0.2.0', sha256: await hash(archive)});
+  await writeJson(archive + '.json', {name: '@sukit/core', version: '0.4.29', sha256: await hash(archive)});
+  const legacyArchive = path.join(workspace, 'releases/mono-ui-core-0.2.0.tgz');
+  await fs.writeFile(legacyArchive, 'Historical checksum fixture, not an installable npm package.');
+  await writeJson(legacyArchive + '.json', {name: '@mono-ui/core', version: '0.2.0', sha256: await hash(legacyArchive)});
   const execute = args => spawnSync(process.execPath, [path.join(workspace, 'scripts/create-app.mjs'), ...args], {cwd: workspace, encoding: 'utf8'});
-  return {workspace, archive, execute, project: name => path.join(workspace, 'projects', name)};
+  return {workspace, archive, legacyArchive, execute, project: name => path.join(workspace, 'projects', name)};
 }
 
 async function tree(directory) {
@@ -54,7 +57,7 @@ async function assertNames(project, machine, display, identifier) {
 }
 
 test('legacy positional and default archive calls generate complete, consistently named applications', async t => {
-  const {archive, execute, project} = await fixture(t);
+  const {archive, legacyArchive, execute, project} = await fixture(t);
   for (const [name, args] of [['workbench', ['workbench', archive]], ['report-tool2', ['report-tool2']]]) {
     const result = execute(args);
     assert.equal(result.status, 0, result.stderr);
@@ -63,8 +66,11 @@ test('legacy positional and default archive calls generate complete, consistentl
     assert.match(await fs.readFile(path.join(project(name), 'index.html'), 'utf8'), new RegExp(`<title>${name}</title>`));
     const state = await readJson(path.join(project(name), 'ui-system.json'));
     const manifest = await readJson(path.join(project(name), 'package.json'));
-    assert.equal(state.version, '0.2.0');
-    assert.equal(manifest.dependencies['@mono-ui/core'], `file:${state.archive}`);
+    assert.equal(state.package, '@sukit/core');
+    assert.equal(state.version, '0.4.29');
+    assert.equal(manifest.dependencies['@sukit/core'], `file:${state.archive}`);
+    assert.equal(manifest.dependencies['@mono-ui/core'], undefined);
+    assert.match(await fs.readFile(path.join(project(name), 'src/App.tsx'), 'utf8'), /from '@sukit\/core'/);
     assert.equal(state.sha256, await hash(archive));
     assert.equal(state.sha256, await hash(path.join(project(name), state.archive)));
     assert.deepEqual(await readJson(path.join(project(name), state.archive + '.json')), await readJson(archive + '.json'));
@@ -72,6 +78,15 @@ test('legacy positional and default archive calls generate complete, consistentl
     await fs.access(path.join(project(name), 'scripts/check-ui.mjs'));
     assert.match(result.stdout, new RegExp(`${name}\\.exe`));
   }
+  const legacyResult = execute(['legacy-app', legacyArchive]);
+  assert.equal(legacyResult.status, 0, legacyResult.stderr);
+  const legacyState = await readJson(path.join(project('legacy-app'), 'ui-system.json'));
+  const legacyManifest = await readJson(path.join(project('legacy-app'), 'package.json'));
+  assert.equal(legacyState.package, '@mono-ui/core');
+  assert.equal(legacyManifest.dependencies['@mono-ui/core'], `file:${legacyState.archive}`);
+  assert.equal(legacyManifest.dependencies['@sukit/core'], undefined);
+  assert.match(await fs.readFile(path.join(project('legacy-app'), 'src/App.tsx'), 'utf8'), /from '@mono-ui\/core'/);
+  assert.match(await fs.readFile(path.join(project('legacy-app'), 'src/main.tsx'), 'utf8'), /'@mono-ui\/core\/styles\.css'/);
 });
 
 test('display and identifier options preserve Chinese, quotes, ampersands and replacement metacharacters', async t => {
@@ -154,7 +169,7 @@ test('bad release checksum and malformed template fail before creating the targe
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /checksum/);
   await assert.rejects(fs.access(path.join(workspace, 'projects')), {code: 'ENOENT'});
-  await writeJson(archive + '.json', {name: '@mono-ui/core', version: '0.2.0', sha256: await hash(archive)});
+  await writeJson(archive + '.json', {name: '@sukit/core', version: '0.4.29', sha256: await hash(archive)});
   await fs.writeFile(path.join(workspace, 'templates/desktop/src-tauri/tauri.conf.json'), '{broken');
   result = execute(['bad-template', archive]);
   assert.notEqual(result.status, 0);

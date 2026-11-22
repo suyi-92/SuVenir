@@ -35,7 +35,7 @@
 | 任务与结果 | TaskList 的运行、取消、失败与重试状态；执行中显示 Spinner，Progress 保留执行与终态的实际进度，LogView 查看对应尝试；SelectField 切批次/任务/日志级别，SegmentedControl 切日志或 CodeBlock 结果，ActionButton 复制完整文本。 |
 | 设置 / 持续反馈 | Panel、SettingRow、TextField、Toggle 与 SegmentedControl 管理现有偏好。成功后出现 Toast；保存失败、受保护存档、执行错误或部分结果出现 Notice；无资源、空筛选及尚无批次出现 EmptyState。 |
 
-当前五个业务页面尚未自然使用的能力：Combobox、Collapsible、Accordion、Skeleton、Tabs、SplitView、DetailHeader、SwatchGrid；仍可从既有实验室或图鉴对应示例体验。PatternCard 保留在原“界面模板/图鉴”的结构入口。未为补齐这些能力新增业务控件、页面或流程；非可视 Provider/Hook 与运行时 API 不伪造画面。实现仍唯一位于 `packages/core/src`，页面只从 `@mono-ui/core` 公开入口接入。
+当前五个业务页面尚未自然使用的能力：Combobox、Collapsible、Accordion、Skeleton、Tabs、SplitView、DetailHeader、SwatchGrid；仍可从既有实验室或图鉴对应示例体验。PatternCard 保留在原“界面模板/图鉴”的结构入口。未为补齐这些能力新增业务控件、页面或流程；非可视 Provider/Hook 与运行时 API 不伪造画面。实现仍唯一位于 `packages/core/src`，页面只从 `@sukit/core` 公开入口接入。
 
 ## 组件展厅 · 2026-10-24（保留的隔离开发工具）
 

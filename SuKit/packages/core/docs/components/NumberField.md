@@ -6,7 +6,7 @@ NumberField 是可空、受控的精确数值输入。它使用文本输入保�
 
 ## 接口与组合
 
-从 `@mono-ui/core` 导入 `NumberField`、`NumberFieldProps`，同时加载公开 `@mono-ui/core/styles.css`。
+从 `@sukit/core` 导入 `NumberField`、`NumberFieldProps`，同时加载公开 `@sukit/core/styles.css`。
 
 必填 `label: string`、`value: number | null`、`onValueChange(value: number | null): void`。可选 `min/max/step`、`size: 'sm' | 'md'`（默认 md）、`showStepper`（默认 false）、`description/error/hideLabel/id/required/aria-describedby`、`disabled/readOnly/name/form/placeholder/autoFocus`。不开放任意样式覆盖，不提供格式化货币、地区分隔符或单位换算。
 

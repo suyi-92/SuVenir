@@ -1,4 +1,4 @@
-/* Page composition only; shared control appearance stays in @mono-ui/core. */
+/* Page composition only; shared control appearance stays in @sukit/core. */
 .lab-project-controls { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px 24px; margin-bottom:16px; }
 .lab-project-toolbar { margin-left:auto; }
 .lab-project-search { width:220px; max-width:100%; }

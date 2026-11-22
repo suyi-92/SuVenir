@@ -19,8 +19,8 @@
 ## 最小消费
 
 ```tsx
-import {TaskList, type TaskListItem} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {TaskList, type TaskListItem} from '@sukit/core';
+import '@sukit/core/styles.css';
 
 const tasks: readonly TaskListItem[] = [
   {id:'batch-a', title:'合成批处理', status:'running',
