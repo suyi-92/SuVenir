@@ -13,7 +13,7 @@ type SavedProfiles = { profiles: Profile[]; defaultId: string | null };
 type Activation = { profileId: string; epoch: string };
 type ToolCallPayload = { id: string; name: string; arguments: string };
 type Message = { role: "user" | "assistant" | "tool"; content: string | null; toolCalls?: ToolCallPayload[]; toolCallId?: string };
-type ChatCall = { requestId: string; profileId: string; revision: string; activationEpoch: string; messages: Message[]; enableTools?: boolean };
+type ChatCall = { requestId: string; profileId: string; revision: string; activationEpoch: string; messages: Message[]; enableTools?: boolean; agentRole?: string };
 type StreamMessage =
   | { type: "delta"; text: string }
   | { type: "toolCallDelta"; index: number; id?: string; name: string }
@@ -56,6 +56,7 @@ type AssistantFixture = {
   finishProbe(): void;
   receive(index: number, message: StreamMessage): void;
   finish(index: number): void;
+  fail(index: number, reason: string): void;
 };
 
 async function installAssistantMock(page: Page, profile: Profile | null = seeded, extras: Profile[] = []) {
@@ -183,6 +184,7 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
       finishProbe() { resolveProbe?.(); },
       receive(index, message) { channels[index]?.onmessage(message); },
       finish(index) { const channel = channels[index]; if (channel) { channel.finished = true; channel.resolve(); } },
+      fail(index, reason) { const channel = channels[index]; if (channel) { channel.finished = true; channel.reject(reason); } },
     };
     const getProfile = (id: string | null) => saved.profiles.find(profile => profile.id === id) ?? null;
     const canonical = (endpoint: string) => {
@@ -598,6 +600,10 @@ async function emit(page: Page, index: number, message: StreamMessage) {
 async function finish(page: Page, index: number, truncated = false) {
   await emit(page, index, { type: "done", truncated });
   await page.evaluate(index => ((window as any).__assistantFixture as AssistantFixture).finish(index), index);
+}
+
+async function failStream(page: Page, index: number, reason: string) {
+  await page.evaluate(({ index, reason }) => ((window as any).__assistantFixture as AssistantFixture).fail(index, reason), { index, reason });
 }
 
 async function openSettings(page: Page) {
@@ -1733,4 +1739,182 @@ test("Stage 4 parses PDF chat attachments, manages knowledge base documents and 
   await settings(page).getByRole("button", { name: "确认清空知识库", exact: true }).click();
   await expect(settings(page).getByText("已清空全部本地知识库文档与索引。", { exact: true })).toBeVisible();
   await expect(settings(page).getByText(/已收录 0 篇文档/u)).toBeVisible();
+});
+
+test("Stage 5 multi-agent supervisor dispatches parallel subagents, shares task board state, gates SSH diagnostics, and recovers from subagent failure", async ({ page }) => {
+  await installAssistantMock(page);
+  await page.goto("/");
+  await toggle(page).click();
+
+  // 1. Seed a local SOP note and disable Auto-RAG so knowledge_researcher invokes search_knowledge_base explicitly
+  await panel(page).getByRole("button", { name: "知识库", exact: true }).click();
+  const kbView = panel(page).getByRole("region", { name: "本地知识库", exact: true });
+  await kbView.getByRole("checkbox", { name: "提问时自动检索知识库并注入引用", exact: true }).click();
+  await kbView.getByRole("button", { name: "新建笔记", exact: true }).click();
+  await kbView.getByLabel("笔记标题", { exact: true }).fill("网关 502 应急手册");
+  await kbView.getByLabel("笔记内容（支持 Markdown # 标题分节）", { exact: true }).fill(
+    "# 磁盘与连接池排查\n当网关节点磁盘满载导致日志写阻塞时，清理 /var/log/nginx 归档并检查 8080 upstream。",
+  );
+  await kbView.getByRole("button", { name: "保存笔记", exact: true }).click();
+  await expect(kbView.getByText("知识笔记已保存并更新全文索引。", { exact: true })).toBeVisible();
+  await panel(page).getByRole("button", { name: "知识库", exact: true }).click();
+
+  // 2. Switch sidebar mode to 多智能体 and verify Connection Details
+  const modeButton = panel(page).getByRole("button", { name: "切换助手模式", exact: true });
+  await modeButton.click();
+  await page.getByRole("menuitem", { name: /多智能体/u }).click();
+  await expect(modeButton).toContainText("多智能体");
+
+  await panel(page).getByRole("button", { name: "AI 连接详情", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "AI 连接详情", exact: true })).toContainText(
+    "多智能体协同（Supervisor + 4 类专职子智能体）",
+  );
+  await panel(page).getByRole("button", { name: "AI 连接详情", exact: true }).click();
+
+  // 3. Submit complex troubleshooting request -> Supervisor (chats[0]) dispatches 3 parallel subagents
+  await question(page).fill("并发排查助手测试主机磁盘、查阅 502 应急手册并给出修复方案");
+  await send(page).click();
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(1);
+  expect((await getFixture(page)).chats[0].agentRole).toBe("supervisor");
+  expect((await getFixture(page)).chats[0].enableTools).toBe(true);
+
+  await emit(page, 0, { type: "toolCallDelta", index: 0, id: "call_sup_dispatch", name: "dispatch_subagents" });
+  await expect(log(page)).toContainText("正在准备多智能体任务拆分与并行派发…");
+  await emit(page, 0, {
+    type: "toolCalls",
+    calls: [{
+      id: "call_sup_dispatch",
+      name: "dispatch_subagents",
+      arguments: JSON.stringify({
+        planSummary: "三路并行：查阅本地 502 手册、巡检测试主机磁盘、拉取外部监控指标",
+        tasks: [
+          { taskId: "kb-sop", title: "查阅本地 502 手册", role: "knowledge_researcher", objective: "检索 502 与磁盘阻塞 SOP" },
+          { taskId: "host-disk", title: "检查主机磁盘使用率", role: "host_inspector", hostId: "assistant-fixture", objective: "执行 df -h 检查根分区" },
+          { taskId: "ext-prom", title: "查询外部监控告警", role: "mcp_specialist", objective: "查询外部 Prometheus 5xx 曲线" },
+        ],
+      }),
+    }],
+  });
+  await finish(page, 0);
+
+  // All 3 subagents start concurrently (chats[1], chats[2], chats[3])!
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(4);
+  const initialSubChats = (await getFixture(page)).chats.slice(1, 4);
+  expect(initialSubChats.map(c => c.agentRole)).toEqual([
+    "knowledge_researcher",
+    "host_inspector",
+    "mcp_specialist",
+  ]);
+
+  const boardRegion = log(page).getByRole("region", { name: "多智能体任务看板", exact: true });
+  await expect(boardRegion).toBeVisible();
+  await expect(boardRegion).toContainText("并行执行中 · 已完成 0/3");
+  await expect(boardRegion).toContainText("目标：助手测试主机");
+
+  // 4a. Subagent 1 (knowledge_researcher, chat index 1) calls search_knowledge_base and finishes
+  await emit(page, 1, {
+    type: "toolCalls",
+    calls: [{ id: "sub_kb_call", name: "search_knowledge_base", arguments: JSON.stringify({ query: "502 磁盘" }) }],
+  });
+  await finish(page, 1);
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(5);
+  const kbFollowupIdx = 4;
+  expect((await getFixture(page)).chats[kbFollowupIdx].agentRole).toBe("knowledge_researcher");
+  await emit(page, kbFollowupIdx, {
+    type: "delta",
+    text: "《网关 502 应急手册》指出日志写阻塞需清理 /var/log/nginx 归档并核查 8080。",
+  });
+  await finish(page, kbFollowupIdx);
+  await expect(boardRegion).toContainText("并行执行中 · 已完成 1/3");
+
+  // 4b. Subagent 3 (mcp_specialist, chat index 3) fails mid-stream -> fault isolation keeps Subagent 2 running!
+  await failStream(page, 3, "外部监控网关连接超时");
+  await expect(boardRegion).toContainText("失败原因：外部监控网关连接超时");
+
+  // 4c. Subagent 2 (host_inspector, chat index 2) requests SSH diagnostic approval -> user approves -> completes
+  await emit(page, 2, {
+    type: "toolCalls",
+    calls: [{
+      id: "sub_ssh_call",
+      name: "run_ssh_diagnostic",
+      arguments: JSON.stringify({ hostId: "assistant-fixture", command: "df -h", reason: "检查根分区与日志目录空间" }),
+    }],
+  });
+  await finish(page, 2);
+
+  const subApproval = log(page).getByRole("region", { name: "工具执行审批", exact: true });
+  await expect(subApproval).toContainText("子智能体：主机巡检员 · 检查主机磁盘使用率");
+  await expect(subApproval).toContainText("df -h");
+  await expect(boardRegion).toContainText("等待审批");
+
+  await subApproval.getByRole("button", { name: "批准执行", exact: true }).click();
+  await expect.poll(async () => (await sshCalls(page, "tool_start")).length).toBe(1);
+  const diagJobId = (await sshCalls(page, "tool_start"))[0].args.request.jobId as string;
+  const diagOut = Array.from(new TextEncoder().encode("/dev/vda1 50G 47G 3G 94% / SUBAGENT_RAW_SSH_SECRET\n"));
+  await emitSsh(page, diagJobId, { type: "output", stream: "stdout", data: diagOut });
+  await emitSsh(page, diagJobId, { type: "finished", reason: "completed", exitCode: 0, message: "" });
+
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(6);
+  const hostFollowupIdx = 5;
+  expect((await getFixture(page)).chats[hostFollowupIdx].agentRole).toBe("host_inspector");
+  await emit(page, hostFollowupIdx, { type: "delta", text: "主机根分区占用已达 94%，仅剩 3G 可用空间。" });
+  await finish(page, hostFollowupIdx);
+
+  // 5. Parallel wave settles -> Supervisor receives board state (2 completed, 1 failed) in chats[6]
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(7);
+  const supAfterWave = (await getFixture(page)).chats[6];
+  expect(supAfterWave.agentRole).toBe("supervisor");
+  const waveResult = JSON.parse(supAfterWave.messages.at(-1)!.content!);
+  expect(waveResult).toMatchObject({ totalTasks: 3, completedCount: 2, failedCount: 1 });
+  expect(waveResult.tasks.find((t: any) => t.taskId === "ext-prom").canRetry).toBe(true);
+
+  // 6. Failure Recovery: Supervisor calls retry_subagent_task switching failed ext-prom to command_architect
+  await emit(page, 6, {
+    type: "toolCalls",
+    calls: [{
+      id: "call_sup_retry",
+      name: "retry_subagent_task",
+      arguments: JSON.stringify({
+        taskId: "ext-prom",
+        fallbackRole: "command_architect",
+        revisedObjective: "外部监控不可达，请基于已完成的主机巡检与 SOP 拟定安全清理与恢复命令方案",
+      }),
+    }],
+  });
+  await finish(page, 6);
+
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(8);
+  const retrySubChat = (await getFixture(page)).chats[7];
+  expect(retrySubChat.agentRole).toBe("command_architect");
+  // Verify Shared Task State: retry subagent receives both completed peers' findings!
+  expect(retrySubChat.messages[0].content).toContain("共享任务看板已完成同伴结论");
+  expect(retrySubChat.messages[0].content).toContain("清理 /var/log/nginx 归档");
+  expect(retrySubChat.messages[0].content).toContain("主机根分区占用已达 94%");
+
+  await emit(page, 7, { type: "delta", text: "建议先清理 7 天前归档日志，再执行 nginx -t 校验配置。" });
+  await finish(page, 7);
+
+  await expect(boardRegion).toContainText("已完成 3/3 · 含 1 次恢复");
+  await expect(boardRegion).toContainText("重试 #2");
+
+  // 7. Supervisor (chats[8]) streams final synthesized answer
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(9);
+  await emit(page, 8, {
+    type: "delta",
+    text: "综合巡检结论：助手测试主机根分区已达 94%（参考《网关 502 应急手册》· 磁盘与连接池排查），请清理历史归档日志并验证 8080 端口：\n```bash\nfind /var/log/nginx -name '*.gz' -mtime +7 -delete && nginx -t\n```",
+  });
+  await finish(page, 8);
+
+  await expect(log(page)).toContainText("综合巡检结论：助手测试主机根分区已达 94%");
+  await boardRegion.getByText("查看主机巡检员汇报", { exact: true }).click();
+  await expect(boardRegion).toContainText("主机根分区占用已达 94%");
+
+  // 8. Verify history audit records sanitized multi-agent & recovery trail without raw SSH stdout
+  await expect.poll(async () => (await getFixture(page)).historyWrites.length).toBe(1);
+  const historyTurn = (await getFixture(page)).historyWrites[0];
+  expect(JSON.stringify(historyTurn)).not.toContain("SUBAGENT_RAW_SSH_SECRET");
+  expect(historyTurn.toolAudit).toEqual(expect.arrayContaining([
+    expect.objectContaining({ summary: "[主机巡检员] 已执行远端诊断：助手测试主机（退出码 0）", command: "df -h", tone: "success" }),
+    expect.objectContaining({ summary: "已完成失败恢复重试：《查询外部监控告警》（方案架构师）", tone: "success" }),
+  ]));
 });

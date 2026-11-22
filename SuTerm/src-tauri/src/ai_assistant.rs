@@ -32,13 +32,28 @@ const MAX_TOOL_ARG_BYTES: usize = 8 * 1024;
 const MAX_TOOL_RESULT_BYTES: usize = 48 * 1024;
 const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 const MAX_HISTORY_BYTES: usize = 256 * 1024;
-const MAX_ACTIVE_REQUESTS: usize = 4;
+const MAX_ACTIVE_REQUESTS: usize = 8;
 const MAX_RECENT_REQUESTS: usize = 1024;
 const RECENT_REQUEST_AGE: Duration = Duration::from_secs(180);
 const CANCELLED: &str = "助手请求已停止。";
 const ACTIVATION_ERROR: &str = "当前助手配置已切换，请重新选择后再试。";
 const WORKBENCH_SYSTEM_PROMPT: &str = "你是 SuTerm SSH 工作台内置的 AI 助手，可使用以下受控工作台工具：\n1. 查询或连接主机（如“连接rak的isp”）：先调用 list_ssh_hosts 检索主机；若能唯一确定目标主机则调用 connect_ssh_host 打开或切换连接并简短说明，若存在多台候选无法唯一确定则列出名称与分组请用户确认。\n2. 了解当前工作台、指令库与本地知识库：排查问题前可调用 get_workbench_status 获取当前打开会话、Linux 监控快照、端口转发与 SFTP 目录摘要；查询已存常用指令时调用 search_saved_commands；需查阅本地运维手册、SOP、端口台账或故障案例（PDF/DOCX/XLSX/Markdown/CSV）时调用 search_knowledge_base 检索分块，或调用 read_knowledge_document 读取指定文档全文并在回复中明确注明引用的文档标题与章节/页码；需查看当前焦点终端最近输出时调用 read_active_terminal_output 申请读取；若工作台已打开 SFTP 且需读取远端文本/配置文件，调用 read_sftp_file 申请读取。\n3. 远端只读诊断：需要在远端主机执行单行、非交互、只读排查命令时，调用 run_ssh_diagnostic 提交审批（系统将通过受管 SSH exec 通道在人工批准后执行，不写入用户交互终端）。请优先使用确定性退出的参数（如 --no-pager、-n、top -bn1、ping -c 3、docker stats --no-stream）。若用户拒绝或改为放入命令草稿，请尊重用户决定，不要重复发起相同工具调用。\n4. 任何涉及修改文件、删除、重启服务、安装包、sudo/su 提权或交互式编辑的操作，严禁调用 run_ssh_diagnostic，请在回复中给出 Markdown 代码块供用户放入 SuTerm 命令草稿或保存为常用指令。";
 const WORKBENCH_SYSTEM_PROMPT_WITH_MCP: &str = "你是 SuTerm SSH 工作台内置的 AI 助手，可使用受控内置工作台工具与已启用的 MCP 扩展工具：\n1. 查询或连接主机（如“连接rak的isp”）：先调用 list_ssh_hosts 检索主机；若能唯一确定目标主机则调用 connect_ssh_host 打开或切换连接并简短说明，若存在多台候选无法唯一确定则列出名称与分组请用户确认。\n2. 了解当前工作台、指令库与本地知识库：排查问题前可调用 get_workbench_status 获取当前打开会话、Linux 监控快照、端口转发与 SFTP 目录摘要；查询已存常用指令时调用 search_saved_commands；需查阅本地运维手册、SOP、端口台账或故障案例（PDF/DOCX/XLSX/Markdown/CSV）时调用 search_knowledge_base 检索分块，或调用 read_knowledge_document 读取指定文档全文并在回复中明确注明引用的文档标题与章节/页码；需查看当前焦点终端最近输出时调用 read_active_terminal_output 申请读取；若工作台已打开 SFTP 且需读取远端文本/配置文件，调用 read_sftp_file 申请读取。\n3. 远端只读诊断：需要在远端主机执行单行、非交互、只读排查命令时，调用 run_ssh_diagnostic 提交审批（系统将通过受管 SSH exec 通道在人工批准后执行，不写入用户交互终端）。请优先使用确定性退出的参数（如 --no-pager、-n、top -bn1、ping -c 3、docker stats --no-stream）。若用户拒绝或改为放入命令草稿，请尊重用户决定，不要重复发起相同工具调用。\n4. 外部 MCP 扩展工具（名称以 mcp__ 开头）：在确需访问对应外部监控、文档或运维服务时可按参数定义调用；默认需经用户人工审批后执行。若用户拒绝审批，请尊重决定，不要重复发起同一调用。\n5. 任何涉及在远端终端直接修改文件、删除、重启服务、安装包、sudo/su 提权或交互式编辑的操作，严禁调用 run_ssh_diagnostic，请在回复中给出 Markdown 代码块供用户放入 SuTerm 命令草稿或保存为常用指令。";
+const SUPERVISOR_SYSTEM_PROMPT: &str = "你是 SuTerm 多智能体协同模式的主控编排官（Supervisor），负责复杂运维排障与分析任务的拆分、并行派发、失败恢复与最终汇总：\n1. 先导探查：若需先确认可用主机 ID 或当前工作台活动状态，可先调用 list_ssh_hosts 或 get_workbench_status。\n2. 任务拆分与并行分配：调用 dispatch_subagents 将复杂问题拆分为 1–4 个职责明确的子任务并行执行，按专长分配给四类子智能体：\n   - host_inspector（主机巡检员）：负责工作台监控摘要、终端输出读取、SFTP 配置文件读取与受管 SSH 只读诊断（run_ssh_diagnostic）；涉及多台主机时可同时派发多个 host_inspector 并行巡检不同 hostId。\n   - knowledge_researcher（知识研究员）：负责检索本地知识库（PDF/DOCX/XLSX/Markdown/CSV）与常用指令库，提炼 SOP 步骤、阈值与文档引用来源。\n   - command_architect（方案架构师）：结合环境与已完成的巡检线索，设计安全幂等的排查/修复命令草稿、前置核查与回滚预案。\n   - mcp_specialist（MCP 专员）：负责调用已启用的外部 MCP 监控/资产/工单服务工具获取外部上下文。\n3. 共享状态与失败恢复：dispatch_subagents 返回共享任务看板结果。若个别子任务失败（status 为 failed 且 canRetry 为 true），可调用 retry_subagent_task 调整指令或切换 fallbackRole 重试（每个子任务最多重试 1 次），或在已有充分线索时基于已完成子任务优雅降级汇总并说明未覆盖项。\n4. 结果汇总：交叉核对各子智能体结论后输出结构清晰的最终报告，保留知识库引用来源（如《文档标题》· 章节/页码），并将需人工执行的变更命令整理为 Markdown 代码块供用户放入命令草稿或保存为常用指令。";
+const SUBAGENT_HOST_INSPECTOR_PROMPT: &str = "你是 SuTerm 多智能体团队中的「主机巡检员」（host_inspector）。你只专注于分配给你的目标主机或当前工作台会话的状态检查、终端输出摘录、SFTP 配置文件读取及单行只读诊断（run_ssh_diagnostic，优先附带 --no-pager、-n、top -bn1、ping -c 3 等确定性退出参数）。若用户拒绝某项审批，尊重决定并基于已有信息给出客观精炼的巡检发现、关键指标与异常线索，不要虚构未执行的数据。";
+const SUBAGENT_KNOWLEDGE_RESEARCHER_PROMPT: &str = "你是 SuTerm 多智能体团队中的「知识研究员」（knowledge_researcher）。请专注使用 search_knowledge_base、read_knowledge_document 与 search_saved_commands 查阅本地运维知识库和常用指令库，提炼与当前任务直接相关的标准排查步骤、端口/阈值定义及既有命令模板，并准确标注引用来源（如《文档标题》· 章节/页码）。若知识库无匹配内容请如实说明。";
+const SUBAGENT_COMMAND_ARCHITECT_PROMPT: &str = "你是 SuTerm 多智能体团队中的「方案架构师」（command_architect）。请结合共享任务看板中已完成子智能体的发现、工作台环境与常用指令库，设计安全、可验证的排查或处置方案，输出可直接复用的命令草稿、风险提示与回滚步骤。严禁伪造执行结果。";
+const SUBAGENT_MCP_SPECIALIST_PROMPT: &str = "你是 SuTerm 多智能体团队中的「MCP 专员」（mcp_specialist）。请按需调用已启用的外部 MCP 扩展工具（名称以 mcp__ 开头）及工作台状态查询，获取与任务相关的外部监控指标、拓扑或文档数据；若无可用 MCP 工具或用户拒绝审批，请如实向 Supervisor 汇报以便降级处理。";
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRole {
+    Supervisor,
+    HostInspector,
+    KnowledgeResearcher,
+    CommandArchitect,
+    McpSpecialist,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -50,6 +65,8 @@ pub struct ChatRequest {
     messages: Vec<Message>,
     #[serde(default)]
     enable_tools: bool,
+    #[serde(default)]
+    agent_role: Option<AgentRole>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Serialize)]
@@ -377,6 +394,161 @@ fn built_in_tools() -> Vec<Value> {
     ]
 }
 
+fn supervisor_orchestration_tools() -> Vec<Value> {
+    vec![
+        json!({
+            "type": "function",
+            "function": {
+                "name": "dispatch_subagents",
+                "description": "将复杂任务拆分为 1–4 个独立子任务并行派发给专职子智能体执行，并在全部子任务收束后返回共享任务看板状态与各子智能体结论摘要。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "planSummary": {
+                            "type": "string",
+                            "description": "可选的本次协同编排计划简述（显示在多智能体任务看板顶部）。"
+                        },
+                        "tasks": {
+                            "type": "array",
+                            "description": "本批次并行执行的子任务列表（1–4 项）。",
+                            "minItems": 1,
+                            "maxItems": 4,
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "taskId": {
+                                        "type": "string",
+                                        "description": "可选的短任务标识（如 \"inspect-gw\"、\"kb-sop\"）。"
+                                    },
+                                    "title": {
+                                        "type": "string",
+                                        "description": "子任务简短标题（显示在任务看板上，如“巡检网关主机负载与 8080 端口”）。"
+                                    },
+                                    "role": {
+                                        "type": "string",
+                                        "enum": ["host_inspector", "knowledge_researcher", "command_architect", "mcp_specialist"],
+                                        "description": "子智能体专职角色。"
+                                    },
+                                    "objective": {
+                                        "type": "string",
+                                        "description": "给该子智能体的明确执行目标、关注重点与输出要求。"
+                                    },
+                                    "hostId": {
+                                        "type": "string",
+                                        "description": "可选的目标主机 ID（适用于 host_inspector 针对特定主机巡检）。"
+                                    }
+                                },
+                                "required": ["title", "role", "objective"],
+                                "additionalProperties": false
+                            }
+                        }
+                    },
+                    "required": ["tasks"],
+                    "additionalProperties": false
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "retry_subagent_task",
+                "description": "对共享任务看板中执行失败（status 为 failed）的子任务发起受控失败恢复重试（可调整任务指令或切换备选子智能体角色，单任务最多重试 1 次）。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "taskId": {
+                            "type": "string",
+                            "description": "待恢复重试的子任务 taskId（来自共享任务看板）。"
+                        },
+                        "revisedObjective": {
+                            "type": "string",
+                            "description": "可选的修正后执行目标（例如缩小查询范围或改用替代排查思路）。"
+                        },
+                        "fallbackRole": {
+                            "type": "string",
+                            "enum": ["host_inspector", "knowledge_researcher", "command_architect", "mcp_specialist"],
+                            "description": "可选的降级/替代子智能体角色（例如外部 MCP 失败时切换为 knowledge_researcher 或 command_architect）。"
+                        }
+                    },
+                    "required": ["taskId"],
+                    "additionalProperties": false
+                }
+            }
+        }),
+    ]
+}
+
+fn filter_built_in_tools(allowed_names: &[&str]) -> Vec<Value> {
+    built_in_tools()
+        .into_iter()
+        .filter(|entry| {
+            entry
+                .get("function")
+                .and_then(|f| f.get("name"))
+                .and_then(Value::as_str)
+                .is_some_and(|name| allowed_names.contains(&name))
+        })
+        .collect()
+}
+
+fn tools_for_role(role: Option<AgentRole>, extra_tools: &[Value]) -> Vec<Value> {
+    match role {
+        None => {
+            let mut combined = built_in_tools();
+            combined.extend(extra_tools.iter().cloned());
+            combined
+        }
+        Some(AgentRole::Supervisor) => {
+            let mut tools = supervisor_orchestration_tools();
+            tools.extend(filter_built_in_tools(&[
+                "list_ssh_hosts",
+                "get_workbench_status",
+                "connect_ssh_host",
+            ]));
+            tools
+        }
+        Some(AgentRole::HostInspector) => filter_built_in_tools(&[
+            "list_ssh_hosts",
+            "get_workbench_status",
+            "read_active_terminal_output",
+            "read_sftp_file",
+            "run_ssh_diagnostic",
+        ]),
+        Some(AgentRole::KnowledgeResearcher) => filter_built_in_tools(&[
+            "search_knowledge_base",
+            "read_knowledge_document",
+            "search_saved_commands",
+        ]),
+        Some(AgentRole::CommandArchitect) => filter_built_in_tools(&[
+            "search_saved_commands",
+            "search_knowledge_base",
+            "get_workbench_status",
+        ]),
+        Some(AgentRole::McpSpecialist) => {
+            let mut tools = filter_built_in_tools(&["list_ssh_hosts", "get_workbench_status"]);
+            tools.extend(extra_tools.iter().cloned());
+            tools
+        }
+    }
+}
+
+fn system_prompt_for_role(role: Option<AgentRole>, has_mcp_context: bool) -> &'static str {
+    match role {
+        None => {
+            if has_mcp_context {
+                WORKBENCH_SYSTEM_PROMPT_WITH_MCP
+            } else {
+                WORKBENCH_SYSTEM_PROMPT
+            }
+        }
+        Some(AgentRole::Supervisor) => SUPERVISOR_SYSTEM_PROMPT,
+        Some(AgentRole::HostInspector) => SUBAGENT_HOST_INSPECTOR_PROMPT,
+        Some(AgentRole::KnowledgeResearcher) => SUBAGENT_KNOWLEDGE_RESEARCHER_PROMPT,
+        Some(AgentRole::CommandArchitect) => SUBAGENT_COMMAND_ARCHITECT_PROMPT,
+        Some(AgentRole::McpSpecialist) => SUBAGENT_MCP_SPECIALIST_PROMPT,
+    }
+}
+
 fn valid_tool_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= MAX_TOOL_ID_BYTES
@@ -403,15 +575,27 @@ fn request_body(
     stream: bool,
     enable_tools: bool,
 ) -> Result<Vec<u8>, String> {
-    request_body_with_extra_tools(model, messages, stream, enable_tools, &[])
+    request_body_with_role(model, messages, stream, enable_tools, &[], None)
 }
 
+#[cfg(test)]
 fn request_body_with_extra_tools(
     model: &str,
     messages: &[Message],
     stream: bool,
     enable_tools: bool,
     extra_tools: &[Value],
+) -> Result<Vec<u8>, String> {
+    request_body_with_role(model, messages, stream, enable_tools, extra_tools, None)
+}
+
+fn request_body_with_role(
+    model: &str,
+    messages: &[Message],
+    stream: bool,
+    enable_tools: bool,
+    extra_tools: &[Value],
+    agent_role: Option<AgentRole>,
 ) -> Result<Vec<u8>, String> {
     let invalid = || "助手问题或对话历史超过预算，或包含无效内容。".to_string();
     if messages.is_empty() {
@@ -512,7 +696,7 @@ fn request_body_with_extra_tools(
         return Err(invalid());
     }
 
-    let use_workbench_prompt = enable_tools || rounds > 0;
+    let use_system_prompt = enable_tools || rounds > 0 || agent_role.is_some();
     let has_mcp_context = (enable_tools && !extra_tools.is_empty())
         || messages.iter().any(|msg| {
             msg.tool_calls
@@ -520,14 +704,10 @@ fn request_body_with_extra_tools(
                 .any(|call| call.name.starts_with("mcp__"))
         });
     let mut wire_messages =
-        Vec::with_capacity(messages.len() + usize::from(use_workbench_prompt));
-    if use_workbench_prompt {
+        Vec::with_capacity(messages.len() + usize::from(use_system_prompt));
+    if use_system_prompt {
         wire_messages.push(WireMessage::System {
-            content: if has_mcp_context {
-                WORKBENCH_SYSTEM_PROMPT_WITH_MCP
-            } else {
-                WORKBENCH_SYSTEM_PROMPT
-            },
+            content: system_prompt_for_role(agent_role, has_mcp_context),
         });
     }
     for message in messages {
@@ -571,9 +751,12 @@ fn request_body_with_extra_tools(
     }
 
     let tools = if enable_tools {
-        let mut combined = built_in_tools();
-        combined.extend(extra_tools.iter().cloned());
-        Some(combined)
+        let scoped = tools_for_role(agent_role, extra_tools);
+        if scoped.is_empty() {
+            None
+        } else {
+            Some(scoped)
+        }
     } else {
         None
     };
@@ -952,21 +1135,31 @@ pub async fn assistant_chat_stream(
         let snapshot = store.snapshot(&profiles, request.profile_id, request.revision)?;
         (snapshot, active, cancelled)
     };
-    let extra_tools = if request.enable_tools {
+    let extra_tools = if request.enable_tools
+        && matches!(request.agent_role, None | Some(AgentRole::McpSpecialist))
+    {
         mcp.enabled_wire_tools(&app)
     } else {
         Vec::new()
     };
     let can_fallback_without_tools = request.enable_tools && !has_tool_rounds(&request.messages);
-    let body = request_body_with_extra_tools(
+    let body = request_body_with_role(
         &snapshot.model,
         &request.messages,
         true,
         request.enable_tools,
         &extra_tools,
+        request.agent_role,
     )?;
     let fallback_body = if can_fallback_without_tools {
-        Some(request_body(&snapshot.model, &request.messages, true, false)?)
+        Some(request_body_with_role(
+            &snapshot.model,
+            &request.messages,
+            true,
+            false,
+            &[],
+            request.agent_role,
+        )?)
     } else {
         None
     };

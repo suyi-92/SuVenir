@@ -3544,6 +3544,7 @@ function Workbench() {
               validateTerminalTarget={target => { assistantRuntimeFor(target); }} onDraftCommand={openAssistantCommandDraft}
               onSaveCommand={saveAssistantCommandToLibrary}
               onRunTool={runAssistantTool} onConfirmConnectHost={confirmAssistantConnectHost}
+              resolveHostName={hostId => hosts.find(item => item.id === hostId && !item.removed)?.name}
               enabledMcpToolCount={enabledMcpToolCount}
               pendingAttachment={pendingAssistantAttachment}
               onConsumePendingAttachment={id => setPendingAssistantAttachment(current => current?.id === id ? null : current)} />

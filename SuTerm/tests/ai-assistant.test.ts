@@ -13,6 +13,11 @@ import {
   maxToolResultBytes, runManagedSshDiagnostic, stripAnsiAndControls,
   summarizeSavedCommands, summarizeWorkbenchStatus, validateRemoteTextPath,
 } from "../src/assistant-tools.ts";
+import {
+  buildSubagentPrompt, formatMultiAgentAuditSummary, isToolAllowedForSubagent,
+  parseDispatchSubagentsInput, parseRetrySubagentInput, summarizeSubagentBoardResult,
+  type SubagentBoardState,
+} from "../src/assistant-multi-agent.ts";
 
 test("terminal preview uses a bounded suffix without dropped surrogate pairs or escape bytes", () => {
   const text = `earlier${"😀".repeat(4_100)}\x1b\x01\u007f 末尾\n`;
@@ -487,4 +492,98 @@ test("Stage 4 rich document detection, RAG prompt formatting, and citation summa
   assert.equal(secondTurnMessages.length, 3);
   assert.equal(secondTurnMessages[0].content, "502 如何排查？");
   assert.ok(!JSON.stringify(secondTurnMessages).includes("检查 upstream keepalive"));
+});
+
+test("Stage 5 multi-agent parser, capability allowlists, shared board context, and failure recovery enforce boundaries", () => {
+  assert.equal(isToolAllowedForSubagent("host_inspector", "run_ssh_diagnostic"), true);
+  assert.equal(isToolAllowedForSubagent("host_inspector", "dispatch_subagents"), false);
+  assert.equal(isToolAllowedForSubagent("host_inspector", "connect_ssh_host"), false);
+  assert.equal(isToolAllowedForSubagent("knowledge_researcher", "search_knowledge_base"), true);
+  assert.equal(isToolAllowedForSubagent("knowledge_researcher", "run_ssh_diagnostic"), false);
+  assert.equal(isToolAllowedForSubagent("mcp_specialist", "mcp__a1b2c3d4__prom_query"), true);
+  assert.equal(isToolAllowedForSubagent("command_architect", "mcp__a1b2c3d4__prom_query"), false);
+
+  const invalidBatch = parseDispatchSubagentsInput(JSON.stringify({ tasks: [] }), null);
+  assert.equal(invalidBatch.ok, false);
+
+  const validBatch = parseDispatchSubagentsInput(JSON.stringify({
+    planSummary: "并行检查主机负载与本地 SOP",
+    tasks: [
+      { taskId: "inspect gw", title: "巡检网关节点", role: "host_inspector", objective: "检查磁盘与内存", hostId: "host-1" },
+      { taskId: "inspect gw", title: "检索 502 手册", role: "knowledge_researcher", objective: "提取排查步骤" },
+    ],
+  }), null);
+  assert.equal(validBatch.ok, true);
+  if (!validBatch.ok) throw new Error("expected valid batch");
+  assert.equal(validBatch.tasks[0].taskId, "inspect-gw");
+  assert.equal(validBatch.tasks[1].taskId, "inspect-gw-2");
+
+  const board: SubagentBoardState = {
+    planSummary: validBatch.planSummary,
+    tasks: [
+      {
+        ...validBatch.tasks[0],
+        hostName: "生产网关",
+        status: "completed",
+        attempts: 1,
+        toolSteps: ["已执行远端诊断：生产网关（退出码 0）"],
+        livePreview: "",
+        resultSummary: "根分区使用率 94%，nginx worker 正常。",
+      },
+      {
+        ...validBatch.tasks[1],
+        status: "failed",
+        attempts: 1,
+        toolSteps: [],
+        livePreview: "",
+        resultSummary: "",
+        error: "上游请求超时",
+      },
+    ],
+  };
+
+  const retryOk = parseRetrySubagentInput(JSON.stringify({
+    taskId: "inspect-gw-2",
+    fallbackRole: "command_architect",
+    revisedObjective: "结合网关磁盘告警输出清理方案",
+  }), board);
+  assert.deepEqual(retryOk, {
+    ok: true,
+    taskId: "inspect-gw-2",
+    fallbackRole: "command_architect",
+    revisedObjective: "结合网关磁盘告警输出清理方案",
+  });
+
+  // Cannot retry an already completed task or a task that reached maxSubagentAttempts (2)
+  assert.equal(parseRetrySubagentInput(JSON.stringify({ taskId: "inspect-gw" }), board).ok, false);
+  const exhaustedBoard: SubagentBoardState = {
+    ...board,
+    tasks: board.tasks.map(t => t.taskId === "inspect-gw-2" ? { ...t, attempts: 2 } : t),
+  };
+  assert.equal(parseRetrySubagentInput(JSON.stringify({ taskId: "inspect-gw-2" }), exhaustedBoard).ok, false);
+
+  // Recovered task prompt includes failure recovery note AND completed peer findings from shared board
+  const retriedTask = {
+    ...board.tasks[1],
+    role: "command_architect" as const,
+    objective: "结合网关磁盘告警输出清理方案",
+    attempts: 2,
+  };
+  const prompt = buildSubagentPrompt(retriedTask, board, "主机: 生产网关 | 目录: /var/log");
+  assert.match(prompt, /第 2 次执行（上次失败原因：上游请求超时）/u);
+  assert.match(prompt, /共享任务看板已完成同伴结论/u);
+  assert.match(prompt, /根分区使用率 94%/u);
+
+  const recoveredBoard: SubagentBoardState = {
+    ...board,
+    tasks: [
+      board.tasks[0],
+      { ...retriedTask, status: "completed", resultSummary: "建议清理 /var/log/nginx 历史归档。", error: undefined },
+    ],
+  };
+  const summary = summarizeSubagentBoardResult(recoveredBoard);
+  assert.equal(summary.completedCount, 2);
+  assert.equal(summary.failedCount, 0);
+  assert.equal(summary.recoveredCount, 1);
+  assert.equal(formatMultiAgentAuditSummary(recoveredBoard), "已完成多智能体协同：2/2 项子任务完成（含 1 次失败恢复）");
 });

@@ -335,7 +335,7 @@ export function assistantMessages(
 
 const maxListedHosts = 80;
 
-export type AssistantMode = "agent" | "ask";
+export type AssistantMode = "agent" | "multi" | "ask";
 
 const forbiddenMcpEnvKeys = new Set([
   "COMSPEC",

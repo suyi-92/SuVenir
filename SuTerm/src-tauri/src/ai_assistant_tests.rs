@@ -733,3 +733,102 @@ fn mode_switch_and_extra_mcp_tools_toggle_wire_tools_cleanly() {
     assert_eq!(ask_json["messages"].as_array().unwrap().len(), 1);
     assert_eq!(ask_json["messages"][0]["role"], "user");
 }
+
+#[test]
+fn multi_agent_roles_scope_system_prompts_and_prevent_recursive_subagent_tools() {
+    let msgs = [Message::user("并发巡检两台网关节点并核对 502 手册")];
+    let mcp_tool = json!({
+        "type": "function",
+        "function": {
+            "name": "mcp__deadbeef__prom_query",
+            "description": "Prometheus query",
+            "parameters": { "type": "object", "properties": {} }
+        }
+    });
+
+    let tool_names = |role: AgentRole| -> Vec<String> {
+        let raw = request_body_with_role(
+            "gpt-6.2-sol",
+            &msgs,
+            true,
+            true,
+            std::slice::from_ref(&mcp_tool),
+            Some(role),
+        )
+        .unwrap();
+        let parsed: Value = serde_json::from_slice(&raw).unwrap();
+        parsed["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["function"]["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    let sup_raw = request_body_with_role(
+        "gpt-6.2-sol",
+        &msgs,
+        true,
+        true,
+        std::slice::from_ref(&mcp_tool),
+        Some(AgentRole::Supervisor),
+    )
+    .unwrap();
+    let sup_json: Value = serde_json::from_slice(&sup_raw).unwrap();
+    assert!(sup_json["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("Supervisor"));
+    let sup_tools = tool_names(AgentRole::Supervisor);
+    assert!(sup_tools.contains(&"dispatch_subagents".to_string()));
+    assert!(sup_tools.contains(&"retry_subagent_task".to_string()));
+    assert!(sup_tools.contains(&"list_ssh_hosts".to_string()));
+    assert!(!sup_tools.contains(&"run_ssh_diagnostic".to_string()));
+    assert!(!sup_tools.contains(&"mcp__deadbeef__prom_query".to_string()));
+
+    let host_tools = tool_names(AgentRole::HostInspector);
+    assert!(host_tools.contains(&"run_ssh_diagnostic".to_string()));
+    assert!(host_tools.contains(&"read_sftp_file".to_string()));
+    assert!(!host_tools.contains(&"dispatch_subagents".to_string()));
+    assert!(!host_tools.contains(&"retry_subagent_task".to_string()));
+    assert!(!host_tools.contains(&"connect_ssh_host".to_string()));
+    assert!(!host_tools.contains(&"mcp__deadbeef__prom_query".to_string()));
+
+    let kb_tools = tool_names(AgentRole::KnowledgeResearcher);
+    assert_eq!(
+        kb_tools,
+        vec![
+            "search_saved_commands".to_string(),
+            "search_knowledge_base".to_string(),
+            "read_knowledge_document".to_string(),
+        ]
+    );
+
+    let arch_tools = tool_names(AgentRole::CommandArchitect);
+    assert!(arch_tools.contains(&"search_saved_commands".to_string()));
+    assert!(!arch_tools.contains(&"run_ssh_diagnostic".to_string()));
+    assert!(!arch_tools.contains(&"dispatch_subagents".to_string()));
+
+    let mcp_tools = tool_names(AgentRole::McpSpecialist);
+    assert!(mcp_tools.contains(&"mcp__deadbeef__prom_query".to_string()));
+    assert!(!mcp_tools.contains(&"dispatch_subagents".to_string()));
+    assert!(!mcp_tools.contains(&"run_ssh_diagnostic".to_string()));
+
+    // Fallback without tools still preserves role system prompt for subagents
+    let fallback_raw = request_body_with_role(
+        "gpt-6.2-sol",
+        &msgs,
+        true,
+        false,
+        &[],
+        Some(AgentRole::CommandArchitect),
+    )
+    .unwrap();
+    let fallback_json: Value = serde_json::from_slice(&fallback_raw).unwrap();
+    assert!(fallback_json.get("tools").is_none());
+    assert_eq!(fallback_json["messages"][0]["role"], "system");
+    assert!(fallback_json["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("方案架构师"));
+}

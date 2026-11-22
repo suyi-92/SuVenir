@@ -23,6 +23,11 @@ import {
   extractAssistantDocumentAttachment, searchAssistantKnowledge, useAssistantKnowledge,
 } from "./assistant-knowledge";
 import {
+  buildSubagentPrompt, formatMultiAgentAuditSummary, isToolAllowedForSubagent, maxSubagentRounds,
+  parseDispatchSubagentsInput, parseRetrySubagentInput, subagentRoleLabels, summarizeSubagentBoardResult,
+  type AssistantAgentRole, type SubagentBoardState, type SubagentTaskItem, type SubagentTaskStatus,
+} from "./assistant-multi-agent";
+import {
   activateAssistantProfile, assistantErrorText, assistantProxyLabels, refreshAssistantProfiles, useAssistantProfiles,
   type AssistantActivation, type AssistantProfile,
 } from "./assistant-profile";
@@ -113,6 +118,7 @@ interface Props {
     options: { attachedTerminal: boolean },
   ) => Promise<AssistantToolExecution> | AssistantToolExecution;
   onConfirmConnectHost?: (hostId: string) => { ok: boolean; summary: string };
+  resolveHostName?: (hostId: string) => string | undefined;
   enabledMcpToolCount?: number;
   pendingAttachment?: PendingAssistantAttachment | null;
   onConsumePendingAttachment?: (id: string) => void;
@@ -176,6 +182,7 @@ interface ToolActionBadge {
   id: string;
   summary: string;
   tone: "neutral" | "success" | "warning" | "running";
+  agentLabel?: string;
   confirmConnect?: { hostId: string; hostName: string };
   confirmedSummary?: string;
   details?: AssistantToolDetails;
@@ -188,12 +195,14 @@ interface DisplayTurn extends AssistantTurn {
   attachmentMeta?: AttachmentMeta | null;
   streamingTools?: StreamingToolSlot[];
   toolActions?: ToolActionBadge[];
+  subagentBoard?: SubagentBoardState;
 }
 
 interface ActiveRequest {
   turn: DisplayTurn;
   currentRequestId: string;
-  abortWait?: () => void;
+  activeRequestIds: Set<string>;
+  abortCallbacks: Set<() => void>;
 }
 
 const attachmentLabel: Record<AssistantAttachmentKind, string> = {
@@ -212,13 +221,17 @@ const activationChangedMessage = "当前助手配置已切换，请重新选择�
 
 function readInitialAssistantMode(): AssistantMode {
   try {
-    return localStorage.getItem(modePreferenceKey) === "ask" ? "ask" : "agent";
+    const stored = localStorage.getItem(modePreferenceKey);
+    if (stored === "ask" || stored === "multi") return stored;
+    return "agent";
   } catch {
     return "agent";
   }
 }
 
 function streamingToolLabel(name: string): string {
+  if (name === "dispatch_subagents") return "正在准备多智能体任务拆分与并行派发…";
+  if (name === "retry_subagent_task") return "正在准备子智能体失败恢复重试…";
   if (name === "list_ssh_hosts") return "正在准备工具：检索 SSH 主机…";
   if (name === "get_workbench_status") return "正在准备工具：读取工作台状态…";
   if (name === "search_saved_commands") return "正在准备工具：检索常用指令库…";
@@ -230,6 +243,61 @@ function streamingToolLabel(name: string): string {
   if (name === "run_ssh_diagnostic") return "正在准备工具：生成远端只读诊断命令…";
   if (name.startsWith("mcp__")) return `正在准备 MCP 工具：${mcpWireToolDisplayName(name)}…`;
   return `正在准备工具：${name}…`;
+}
+
+function subagentStatusLabel(status: SubagentTaskStatus): string {
+  switch (status) {
+    case "running": return "执行中";
+    case "waiting_approval": return "等待审批";
+    case "completed": return "已完成";
+    case "failed": return "失败";
+    case "cancelled": return "已取消";
+  }
+}
+
+function SubagentBoardView({ board }: { board: SubagentBoardState }) {
+  const total = board.tasks.length;
+  const completedCount = board.tasks.filter(t => t.status === "completed").length;
+  const failedCount = board.tasks.filter(t => t.status === "failed").length;
+  const recoveredCount = board.tasks.filter(t => t.status === "completed" && t.attempts > 1).length;
+  const activeCount = board.tasks.filter(t => t.status === "running" || t.status === "waiting_approval").length;
+  const summaryParts: string[] = [];
+  if (activeCount > 0) {
+    summaryParts.push(`并行执行中 · 已完成 ${completedCount}/${total}`);
+  } else {
+    summaryParts.push(`已完成 ${completedCount}/${total}`);
+  }
+  if (recoveredCount > 0) summaryParts.push(`含 ${recoveredCount} 次恢复`);
+  if (failedCount > 0) summaryParts.push(`${failedCount} 项失败`);
+
+  return <section className="ai-assistant-subagent-board" role="region" aria-label="多智能体任务看板">
+    <div className="ai-assistant-subagent-board-head">
+      <strong>多智能体协同看板</strong>
+      <span className="ai-assistant-subagent-board-meta">{summaryParts.join(" · ")}</span>
+    </div>
+    {board.planSummary && <p className="ai-assistant-subagent-plan">{board.planSummary}</p>}
+    <ul className="ai-assistant-subagent-list" role="list" aria-label="子智能体任务列表">
+      {board.tasks.map(task => <li key={task.taskId} className="ai-assistant-subagent-item" data-status={task.status}>
+        <div className="ai-assistant-subagent-row">
+          <div className="ai-assistant-subagent-badges">
+            <span className="ai-assistant-subagent-status" data-status={task.status}>{subagentStatusLabel(task.status)}</span>
+            <span className="ai-assistant-subagent-role">{subagentRoleLabels[task.role]}</span>
+            {task.attempts > 1 && <span className="ai-assistant-subagent-attempt">重试 #{task.attempts}</span>}
+          </div>
+          {(task.hostName || task.hostId) && <span className="ai-assistant-subagent-host">
+            目标：{task.hostName ?? task.hostId}
+          </span>}
+        </div>
+        <strong className="ai-assistant-subagent-title">{task.title}</strong>
+        {task.status === "failed" && task.error && <p className="ai-assistant-subagent-error">失败原因：{task.error}</p>}
+        {task.toolSteps.length > 0 && <p className="ai-assistant-subagent-steps">{task.toolSteps.join(" · ")}</p>}
+        {(task.resultSummary || task.livePreview) && <details className="ai-assistant-tool-details">
+          <summary>{task.status === "completed" ? `查看${subagentRoleLabels[task.role]}汇报` : "查看实时执行进展"}</summary>
+          <pre className="ai-assistant-tool-output"><code>{task.resultSummary || task.livePreview}</code></pre>
+        </details>}
+      </li>)}
+    </ul>
+  </section>;
 }
 
 function cancelRequest(requestId: string) {
@@ -266,10 +334,14 @@ function TurnView({
   const foreignRevision = outcome !== undefined && turn.profileRevision !== currentProfileRevision;
   const streamingSlots = outcome === undefined ? (turn.streamingTools ?? []) : [];
   const hasToolItems = Boolean(turn.toolActions?.length || streamingSlots.length);
-  const waitingApproval = outcome === undefined && turn.toolActions?.some(action =>
-    action.approval && (action.approval.type === "terminal_read" || action.approval.state === "pending"));
+  const waitingApproval = outcome === undefined && (
+    turn.toolActions?.some(action =>
+      action.approval && (action.approval.type === "terminal_read" || action.approval.state === "pending"))
+    || turn.subagentBoard?.tasks.some(t => t.status === "waiting_approval")
+  );
   const runningDiagnostic = outcome === undefined && turn.toolActions?.some(action =>
     action.approval && (action.approval.type !== "terminal_read" && action.approval.state === "running"));
+  const runningSubagents = outcome === undefined && turn.subagentBoard?.tasks.some(t => t.status === "running");
 
   return <article className="ai-assistant-turn">
     <div className="ai-assistant-question">
@@ -286,9 +358,11 @@ function TurnView({
           : outcome === "failed" ? "生成失败"
           : waitingApproval ? "等待人工审批…"
           : runningDiagnostic ? "正在执行只读操作…"
+          : runningSubagents ? "正在并行协同子智能体…"
           : "正在生成…"}</span>}
         {foreignRevision && <span className="ai-assistant-foreign-turn">其他配置记录（仅显示）</span>}
       </div>
+      {turn.subagentBoard && turn.subagentBoard.tasks.length > 0 && <SubagentBoardView board={turn.subagentBoard} />}
       {hasToolItems && <ul className="ai-assistant-tool-list" aria-label="助手工具操作">
         {turn.toolActions?.map(action => {
           if (outcome === undefined && action.approval) {
@@ -296,6 +370,7 @@ function TurnView({
             if (approval.type === "ssh_diagnostic") {
               const canDraftDiag = Boolean(approval.draftTarget && sameAssistantTarget(approval.draftTarget, target));
               return <li key={action.id} className="ai-assistant-approval-card" role="region" aria-label="工具执行审批">
+                {action.agentLabel && <span className="ai-assistant-approval-agent">子智能体：{action.agentLabel}</span>}
                 <div className="ai-assistant-approval-header">
                   <strong className="ai-assistant-approval-title">
                     {approval.state === "running" ? "正在执行 · 远端只读诊断" : "待审批 · 远端只读诊断"}
@@ -324,6 +399,7 @@ function TurnView({
             }
             if (approval.type === "sftp_read") {
               return <li key={action.id} className="ai-assistant-approval-card" role="region" aria-label="工具执行审批">
+                {action.agentLabel && <span className="ai-assistant-approval-agent">子智能体：{action.agentLabel}</span>}
                 <div className="ai-assistant-approval-header">
                   <strong className="ai-assistant-approval-title">
                     {approval.state === "running" ? "正在读取 · SFTP 远端文件" : "待审批 · 读取 SFTP 远端文件"}
@@ -343,6 +419,7 @@ function TurnView({
             }
             if (approval.type === "mcp_tool") {
               return <li key={action.id} className="ai-assistant-approval-card" role="region" aria-label="工具执行审批">
+                {action.agentLabel && <span className="ai-assistant-approval-agent">子智能体：{action.agentLabel}</span>}
                 <div className="ai-assistant-approval-header">
                   <strong className="ai-assistant-approval-title">
                     {approval.state === "running" ? "正在调用 · MCP 扩展工具" : "待审批 · MCP 扩展工具"}
@@ -366,6 +443,7 @@ function TurnView({
               </li>;
             }
             return <li key={action.id} className="ai-assistant-approval-card" role="region" aria-label="工具执行审批">
+              {action.agentLabel && <span className="ai-assistant-approval-agent">子智能体：{action.agentLabel}</span>}
               <div className="ai-assistant-approval-header">
                 <strong className="ai-assistant-approval-title">待审批 · 读取当前终端输出</strong>
                 <span className="ai-assistant-approval-target">{approval.targetLabel} · 最近 {approval.lineCount} 行</span>
@@ -432,10 +510,10 @@ function Conversation({
   sessionId, assistantMode, autoRagEnabled, profile, activationEpoch, profileLoading, profileError, switching, draftPresent, activeSessionIdRef,
   hasRecordedTurnRef, activeTurnPresentRef, initialSession, hidden, profilePicker, profileFeedback, visible,
   terminalTarget, sessionInfo, captureTerminal, validateTerminalTarget, onDraftCommand, onSaveCommand, onRunTool, onConfirmConnectHost,
-  pendingAttachment, onConsumePendingAttachment,
+  resolveHostName, pendingAttachment, onConsumePendingAttachment,
 }: Pick<Props,
   "visible" | "terminalTarget" | "sessionInfo" | "captureTerminal" | "validateTerminalTarget" | "onDraftCommand" | "onSaveCommand"
-  | "onRunTool" | "onConfirmConnectHost" | "pendingAttachment" | "onConsumePendingAttachment"
+  | "onRunTool" | "onConfirmConnectHost" | "resolveHostName" | "pendingAttachment" | "onConsumePendingAttachment"
 > & {
   sessionId: string;
   assistantMode: AssistantMode;
@@ -484,8 +562,8 @@ function Conversation({
   const [scopeError, setScopeError] = useState("");
   const active = useRef<ActiveRequest | null>(null);
   const latestRequestId = useRef<string | null>(null);
-  const approvalResolverRef = useRef<{ actionId: string; resolve: (choice: ApprovalDecision | "aborted") => void } | null>(null);
-  const diagnosticCancelRef = useRef<{ actionId: string; cancel: () => void } | null>(null);
+  const approvalResolversRef = useRef<Map<string, (choice: ApprovalDecision | "aborted") => void>>(new Map());
+  const diagnosticCancelsRef = useRef<Map<string, () => void>>(new Map());
   const sessionTrustedMcpToolsRef = useRef<Set<string>>(new Set());
   const localFileInputRef = useRef<HTMLInputElement>(null);
   const transcript = useRef<HTMLDivElement>(null);
@@ -525,8 +603,15 @@ function Conversation({
     const request = active.current;
     active.current = null;
     latestRequestId.current = null;
-    request?.abortWait?.();
-    if (request) void cancelRequest(request.currentRequestId).catch(() => undefined);
+    if (request) {
+      const ids = [...request.activeRequestIds];
+      for (const abortFn of [...request.abortCallbacks]) abortFn();
+      for (const reqId of ids) {
+        void cancelRequest(reqId).catch(() => undefined);
+      }
+    }
+    approvalResolversRef.current.clear();
+    diagnosticCancelsRef.current.clear();
   }, []);
 
   useLayoutEffect(() => {
@@ -637,6 +722,8 @@ function Conversation({
   }
 
   function runningToolLabel(name: string): string {
+    if (name === "dispatch_subagents") return "正在并行协调子智能体执行子任务…";
+    if (name === "retry_subagent_task") return "正在执行子智能体失败恢复重试…";
     if (name === "list_ssh_hosts") return "正在检索 SSH 主机列表…";
     if (name === "get_workbench_status") return "正在读取工作台状态…";
     if (name === "search_saved_commands") return "正在检索常用指令库…";
@@ -652,21 +739,20 @@ function Conversation({
 
   function waitForUserApproval(stream: ActiveRequest, actionId: string): Promise<ApprovalDecision | "aborted"> {
     return new Promise(resolve => {
+      const abortFn = () => done("aborted");
       const done = (choice: ApprovalDecision | "aborted") => {
-        if (approvalResolverRef.current?.actionId === actionId) {
-          approvalResolverRef.current = null;
-        }
-        stream.abortWait = undefined;
+        approvalResolversRef.current.delete(actionId);
+        stream.abortCallbacks.delete(abortFn);
         resolve(choice);
       };
-      approvalResolverRef.current = { actionId, resolve: done };
-      stream.abortWait = () => done("aborted");
+      approvalResolversRef.current.set(actionId, done);
+      stream.abortCallbacks.add(abortFn);
     });
   }
 
   function handleResolveApproval(actionId: string, decision: ApprovalDecision, approval?: ToolActionApproval) {
-    const pendingResolver = approvalResolverRef.current;
-    if (!pendingResolver || pendingResolver.actionId !== actionId) return;
+    const pendingResolver = approvalResolversRef.current.get(actionId);
+    if (!pendingResolver) return;
     if (decision === "draft" && approval?.type === "ssh_diagnostic") {
       if (!approval.draftTarget || !sameAssistantTarget(approval.draftTarget, terminalTarget)) {
         setError("当前终端已切换或断开，请切回对应主机终端后再放入命令草稿。");
@@ -680,49 +766,49 @@ function Conversation({
       }
     }
     setError("");
-    pendingResolver.resolve(decision);
+    pendingResolver(decision);
   }
 
   function handleCancelDiagnostic(actionId: string) {
-    const running = diagnosticCancelRef.current;
-    if (running && running.actionId === actionId) {
-      running.cancel();
-    }
+    diagnosticCancelsRef.current.get(actionId)?.();
   }
 
-  async function runStep(
+  async function runModelStream(
     stream: ActiveRequest,
     stepRequestId: string,
     stepMessages: AssistantRequestMessage[],
     enableTools: boolean,
+    agentRole: AssistantAgentRole | undefined,
+    callbacks: {
+      onDelta(text: string): void;
+      onToolCallDelta?(slot: StreamingToolSlot): void;
+      onSettled?(): void;
+    },
   ): Promise<{ stepText: string; toolCalls: AssistantToolCall[]; truncated: boolean } | null> {
+    if (active.current !== stream) return null;
     let stepText = "";
     let stepToolCalls: AssistantToolCall[] = [];
     let stepTruncated = false;
     let channelDone = false;
     let invokeResolved = false;
+    let aborted = false;
     let settleStep: (() => void) | null = null;
     const bothDone = new Promise<void>(resolve => { settleStep = resolve; });
     const checkDone = () => {
       if (channelDone && invokeResolved) settleStep?.();
     };
-    const baseAnswer = stream.turn.answer;
-    const prefix = baseAnswer && !baseAnswer.endsWith("\n") ? `${baseAnswer}\n\n` : baseAnswer;
+    const abortThisStep = () => {
+      aborted = true;
+      settleStep?.();
+    };
 
     const onEvent = new Channel<StreamEvent>(event => {
-      if (active.current !== stream || stream.currentRequestId !== stepRequestId) return;
+      if (aborted || active.current !== stream || !stream.activeRequestIds.has(stepRequestId)) return;
       if (event.type === "delta") {
         stepText += event.text;
-        stream.turn = { ...stream.turn, answer: prefix + stepText };
-        setPending(stream.turn);
+        callbacks.onDelta(stepText);
       } else if (event.type === "toolCallDelta") {
-        const currentSlots = stream.turn.streamingTools ?? [];
-        const nextSlot: StreamingToolSlot = { index: event.index, id: event.id, name: event.name };
-        const streamingTools = currentSlots.some(slot => slot.index === event.index)
-          ? currentSlots.map(slot => slot.index === event.index ? nextSlot : slot)
-          : [...currentSlots, nextSlot];
-        stream.turn = { ...stream.turn, streamingTools };
-        setPending(stream.turn);
+        callbacks.onToolCallDelta?.({ index: event.index, id: event.id, name: event.name });
       } else if (event.type === "toolCalls") {
         stepToolCalls = event.calls;
       } else if (event.type === "done") {
@@ -732,39 +818,694 @@ function Conversation({
       }
     });
 
-    stream.currentRequestId = stepRequestId;
-    stream.abortWait = () => settleStep?.();
+    stream.activeRequestIds.add(stepRequestId);
+    stream.abortCallbacks.add(abortThisStep);
     latestRequestId.current = stepRequestId;
-    await invoke<void>("assistant_chat_stream", {
-      request: {
-        requestId: stepRequestId,
-        profileId: profile.id,
-        revision: profile.connectionRevision,
-        activationEpoch,
-        messages: stepMessages,
-        ...(enableTools ? { enableTools: true } : {}),
-      },
-      onEvent,
-    });
-    if (active.current !== stream || stream.currentRequestId !== stepRequestId) return null;
-    invokeResolved = true;
-    checkDone();
-    await bothDone;
-    stream.abortWait = undefined;
-    if (active.current !== stream || stream.currentRequestId !== stepRequestId) return null;
-    if (stream.turn.streamingTools?.length) {
-      stream.turn = { ...stream.turn, streamingTools: undefined };
-      setPending(stream.turn);
+    try {
+      await invoke<void>("assistant_chat_stream", {
+        request: {
+          requestId: stepRequestId,
+          profileId: profile.id,
+          revision: profile.connectionRevision,
+          activationEpoch,
+          messages: stepMessages,
+          ...(enableTools ? { enableTools: true } : {}),
+          ...(agentRole ? { agentRole } : {}),
+        },
+        onEvent,
+      });
+      if (aborted || active.current !== stream) return null;
+      invokeResolved = true;
+      checkDone();
+      await bothDone;
+      if (aborted || active.current !== stream) return null;
+      callbacks.onSettled?.();
+      return { stepText, toolCalls: stepToolCalls, truncated: stepTruncated };
+    } finally {
+      stream.activeRequestIds.delete(stepRequestId);
+      stream.abortCallbacks.delete(abortThisStep);
     }
-    return { stepText, toolCalls: stepToolCalls, truncated: stepTruncated };
   }
 
-  function updateToolBadge(stream: ActiveRequest, badge: ToolActionBadge) {
+  async function runStep(
+    stream: ActiveRequest,
+    stepRequestId: string,
+    stepMessages: AssistantRequestMessage[],
+    enableTools: boolean,
+    agentRole?: AssistantAgentRole,
+  ): Promise<{ stepText: string; toolCalls: AssistantToolCall[]; truncated: boolean } | null> {
+    const baseAnswer = stream.turn.answer;
+    const prefix = baseAnswer && !baseAnswer.endsWith("\n") ? `${baseAnswer}\n\n` : baseAnswer;
+    stream.currentRequestId = stepRequestId;
+    return runModelStream(stream, stepRequestId, stepMessages, enableTools, agentRole, {
+      onDelta(accumulatedStepText) {
+        stream.turn = { ...stream.turn, answer: prefix + accumulatedStepText };
+        setPending(stream.turn);
+      },
+      onToolCallDelta(nextSlot) {
+        const currentSlots = stream.turn.streamingTools ?? [];
+        const streamingTools = currentSlots.some(slot => slot.index === nextSlot.index)
+          ? currentSlots.map(slot => slot.index === nextSlot.index ? nextSlot : slot)
+          : [...currentSlots, nextSlot];
+        stream.turn = { ...stream.turn, streamingTools };
+        setPending(stream.turn);
+      },
+      onSettled() {
+        if (stream.turn.streamingTools?.length) {
+          stream.turn = { ...stream.turn, streamingTools: undefined };
+          setPending(stream.turn);
+        }
+      },
+    });
+  }
+
+  function upsertToolBadge(stream: ActiveRequest, badge: ToolActionBadge) {
+    const existing = stream.turn.toolActions ?? [];
+    const found = existing.some(item => item.id === badge.id);
     stream.turn = {
       ...stream.turn,
-      toolActions: (stream.turn.toolActions ?? []).map(item => item.id === badge.id ? badge : item),
+      toolActions: found
+        ? existing.map(item => item.id === badge.id ? badge : item)
+        : [...existing, badge],
     };
     setPending(stream.turn);
+  }
+
+  function removeToolBadge(stream: ActiveRequest, badgeId: string) {
+    stream.turn = {
+      ...stream.turn,
+      toolActions: (stream.turn.toolActions ?? []).filter(item => item.id !== badgeId),
+    };
+    setPending(stream.turn);
+  }
+
+  function updateSubagentBoard(
+    stream: ActiveRequest,
+    updater: (board: SubagentBoardState) => SubagentBoardState,
+  ) {
+    const current = stream.turn.subagentBoard ?? { planSummary: "", tasks: [] };
+    stream.turn = { ...stream.turn, subagentBoard: updater(current) };
+    setPending(stream.turn);
+  }
+
+  function updateSubagentTask(
+    stream: ActiveRequest,
+    taskId: string,
+    updater: (task: SubagentTaskItem) => SubagentTaskItem,
+  ) {
+    updateSubagentBoard(stream, board => ({
+      ...board,
+      tasks: board.tasks.map(task => task.taskId === taskId ? updater(task) : task),
+    }));
+  }
+
+  async function executeSingleToolCall(
+    stream: ActiveRequest,
+    call: AssistantToolCall,
+    badgeId: string,
+    attachedTerminal: boolean,
+    options?: {
+      subagent?: { roleLabel: string; agentLabel: string; onWaitingApproval(waiting: boolean): void };
+    },
+  ): Promise<{ resultJson: string; summary: string; tone: "neutral" | "success" | "warning" } | null> {
+    if (!onRunTool || active.current !== stream) return null;
+    const subagent = options?.subagent;
+    const prefixSummary = (text: string) => (subagent ? `[${subagent.roleLabel}] ${text}` : text);
+
+    if (!subagent) {
+      upsertToolBadge(stream, {
+        id: badgeId,
+        summary: runningToolLabel(call.name),
+        tone: "running",
+      });
+    }
+
+    let executed: AssistantToolExecution;
+    try {
+      executed = await onRunTool(call, { attachedTerminal });
+    } catch (reason) {
+      const errText = assistantErrorText(reason);
+      executed = {
+        kind: "immediate",
+        resultJson: encodeAssistantToolJson({ ok: false, error: errText }),
+        summary: `工具执行失败：${errText}`,
+        tone: "warning",
+      };
+    }
+    if (active.current !== stream) return null;
+
+    if (executed.kind === "approve_terminal_read") {
+      upsertToolBadge(stream, {
+        id: badgeId,
+        agentLabel: subagent?.agentLabel,
+        summary: prefixSummary(`待审批 · 读取当前终端输出：${executed.targetLabel}`),
+        tone: "running",
+        approval: {
+          type: "terminal_read",
+          targetLabel: executed.targetLabel,
+          lineCount: executed.lineCount,
+          reason: executed.reason,
+          previewText: executed.previewText,
+          sourceNote: executed.sourceNote,
+        },
+      });
+      subagent?.onWaitingApproval(true);
+      followReply.current = true;
+      const decision = await waitForUserApproval(stream, badgeId);
+      subagent?.onWaitingApproval(false);
+      if (decision === "aborted" || active.current !== stream) return null;
+      if (decision === "approve") {
+        const cleanSummary = `已读取终端输出：${executed.targetLabel}（${executed.lineCount} 行）`;
+        upsertToolBadge(stream, {
+          id: badgeId,
+          summary: prefixSummary(cleanSummary),
+          tone: "success",
+          details: {
+            summaryLabel: `查看已发送的终端摘录（${executed.lineCount} 行）`,
+            previewText: executed.previewText,
+          },
+        });
+        return {
+          summary: cleanSummary,
+          tone: "success",
+          resultJson: encodeAssistantToolJson({
+            ok: true,
+            target: executed.targetLabel,
+            lineCount: executed.lineCount,
+            ...(executed.sourceNote ? { sourceNote: executed.sourceNote } : {}),
+            output: executed.previewText,
+          }),
+        };
+      }
+      const rejectedSummary = `已拒绝读取终端输出：${executed.targetLabel}`;
+      upsertToolBadge(stream, {
+        id: badgeId,
+        summary: prefixSummary(rejectedSummary),
+        tone: "warning",
+      });
+      return {
+        summary: rejectedSummary,
+        tone: "warning",
+        resultJson: encodeAssistantToolJson({
+          ok: false,
+          status: "rejected_by_user",
+          message: "用户拒绝发送当前终端输出，请根据已有信息回答或提示用户手动选择文本附加。",
+        }),
+      };
+    }
+
+    if (executed.kind === "approve_sftp_read") {
+      const sftpApproval: Extract<ToolActionApproval, { type: "sftp_read" }> = {
+        type: "sftp_read",
+        state: "pending",
+        hostName: executed.hostName,
+        path: executed.path,
+        reason: executed.reason,
+      };
+      upsertToolBadge(stream, {
+        id: badgeId,
+        agentLabel: subagent?.agentLabel,
+        summary: prefixSummary(`待审批 · 读取 SFTP 文件：${executed.hostName}:${executed.path}`),
+        tone: "running",
+        approval: sftpApproval,
+      });
+      subagent?.onWaitingApproval(true);
+      followReply.current = true;
+      const decision = await waitForUserApproval(stream, badgeId);
+      subagent?.onWaitingApproval(false);
+      if (decision === "aborted" || active.current !== stream) return null;
+      if (decision !== "approve") {
+        const rejectedSummary = `已拒绝读取 SFTP 文件：${executed.hostName}:${executed.path}`;
+        upsertToolBadge(stream, {
+          id: badgeId,
+          summary: prefixSummary(rejectedSummary),
+          tone: "warning",
+        });
+        return {
+          summary: rejectedSummary,
+          tone: "warning",
+          resultJson: encodeAssistantToolJson({
+            ok: false,
+            status: "rejected_by_user",
+            path: executed.path,
+            message: "用户拒绝读取该 SFTP 远端文件，请勿重复请求同一路径。",
+          }),
+        };
+      }
+      upsertToolBadge(stream, {
+        id: badgeId,
+        agentLabel: subagent?.agentLabel,
+        summary: prefixSummary(`正在读取 SFTP 文件：${executed.hostName}:${executed.path}…`),
+        tone: "running",
+        approval: { ...sftpApproval, state: "running" },
+      });
+      try {
+        const readResult = await executed.readFile();
+        if (active.current !== stream) return null;
+        const okSummary = `已读取 SFTP 文件：${executed.hostName}:${executed.path}`;
+        upsertToolBadge(stream, {
+          id: badgeId,
+          summary: prefixSummary(okSummary),
+          tone: "success",
+          details: {
+            summaryLabel: `查看已读取的文件内容${readResult.sourceNote ? "（已截取）" : ""}`,
+            previewText: readResult.text,
+          },
+        });
+        return {
+          summary: okSummary,
+          tone: "success",
+          resultJson: encodeAssistantToolJson({
+            ok: true,
+            hostName: executed.hostName,
+            path: executed.path,
+            ...(readResult.sourceNote ? { sourceNote: readResult.sourceNote } : {}),
+            content: readResult.text,
+          }),
+        };
+      } catch (reason) {
+        if (active.current !== stream) return null;
+        const errMsg = assistantErrorText(reason);
+        const failSummary = `读取 SFTP 文件失败：${errMsg}`;
+        upsertToolBadge(stream, {
+          id: badgeId,
+          summary: prefixSummary(failSummary),
+          tone: "warning",
+        });
+        return {
+          summary: failSummary,
+          tone: "warning",
+          resultJson: encodeAssistantToolJson({
+            ok: false,
+            path: executed.path,
+            error: errMsg,
+          }),
+        };
+      }
+    }
+
+    if (executed.kind === "approve_ssh_diagnostic") {
+      const approvalInfo: Extract<ToolActionApproval, { type: "ssh_diagnostic" }> = {
+        type: "ssh_diagnostic",
+        state: "pending",
+        hostId: executed.hostId,
+        hostName: executed.hostName,
+        group: executed.group,
+        command: executed.command,
+        reason: executed.reason,
+        timeoutSec: executed.timeoutSec,
+        draftTarget: executed.draftTarget,
+      };
+      upsertToolBadge(stream, {
+        id: badgeId,
+        agentLabel: subagent?.agentLabel,
+        summary: prefixSummary(`待审批 · 远端只读诊断：${executed.hostName}`),
+        tone: "running",
+        approval: approvalInfo,
+      });
+      subagent?.onWaitingApproval(true);
+      followReply.current = true;
+      const decision = await waitForUserApproval(stream, badgeId);
+      subagent?.onWaitingApproval(false);
+      if (decision === "aborted" || active.current !== stream) return null;
+
+      if (decision === "draft") {
+        const draftSummary = `已放入命令草稿：${executed.hostName}`;
+        upsertToolBadge(stream, {
+          id: badgeId,
+          summary: prefixSummary(draftSummary),
+          tone: "neutral",
+          details: { summaryLabel: "查看诊断命令", command: executed.command },
+        });
+        return {
+          summary: draftSummary,
+          tone: "neutral",
+          resultJson: encodeAssistantToolJson({
+            ok: false,
+            status: "moved_to_draft",
+            hostId: executed.hostId,
+            hostName: executed.hostName,
+            command: executed.command,
+            message: "用户选择将该命令放入交互终端的命令草稿自行核对执行，无需重复发起执行。",
+          }),
+        };
+      }
+
+      if (decision === "reject") {
+        const rejectSummary = `已拒绝远端诊断：${executed.hostName}`;
+        upsertToolBadge(stream, {
+          id: badgeId,
+          summary: prefixSummary(rejectSummary),
+          tone: "warning",
+          details: { summaryLabel: "查看已拒绝的命令", command: executed.command },
+        });
+        return {
+          summary: rejectSummary,
+          tone: "warning",
+          resultJson: encodeAssistantToolJson({
+            ok: false,
+            status: "rejected_by_user",
+            hostId: executed.hostId,
+            hostName: executed.hostName,
+            command: executed.command,
+            message: "用户拒绝了本次远端诊断命令执行，请勿重复发起相同命令。",
+          }),
+        };
+      }
+
+      upsertToolBadge(stream, {
+        id: badgeId,
+        agentLabel: subagent?.agentLabel,
+        summary: prefixSummary(`正在远端执行诊断：${executed.hostName}…`),
+        tone: "running",
+        approval: { ...approvalInfo, state: "running" },
+      });
+      const execAbort = new AbortController();
+      const abortExec = () => execAbort.abort();
+      diagnosticCancelsRef.current.set(badgeId, abortExec);
+      stream.abortCallbacks.add(abortExec);
+      let diagResult: DiagnosticExecResult;
+      try {
+        diagResult = await executed.execute(execAbort.signal);
+      } finally {
+        diagnosticCancelsRef.current.delete(badgeId);
+        stream.abortCallbacks.delete(abortExec);
+      }
+      if (active.current !== stream) return null;
+
+      const okZero = diagResult.reason === "completed" && diagResult.exitCode === 0;
+      const summary = okZero
+        ? `已执行远端诊断：${executed.hostName}（退出码 0）`
+        : diagResult.reason === "completed"
+          ? `远端诊断已结束：${executed.hostName}（退出码 ${diagResult.exitCode ?? "未知"}）`
+          : diagResult.reason === "timedOut"
+            ? `远端诊断超时（${executed.timeoutSec}s）：${executed.hostName}`
+            : diagResult.reason === "cancelled"
+              ? `已取消远端诊断：${executed.hostName}`
+              : `远端诊断失败：${executed.hostName}${diagResult.message ? `（${diagResult.message}）` : ""}`;
+      const tone = okZero ? "success" : "warning";
+      upsertToolBadge(stream, {
+        id: badgeId,
+        summary: prefixSummary(summary),
+        tone,
+        details: {
+          summaryLabel: `查看命令与输出${diagResult.truncated ? "（已截断）" : ""}`,
+          command: executed.command,
+          stdout: diagResult.stdout,
+          stderr: diagResult.stderr,
+        },
+      });
+      return {
+        summary,
+        tone,
+        resultJson: encodeAssistantToolJson({
+          ok: diagResult.reason === "completed",
+          status: diagResult.reason,
+          hostId: executed.hostId,
+          hostName: executed.hostName,
+          command: executed.command,
+          exitCode: diagResult.exitCode,
+          stdout: diagResult.stdout,
+          stderr: diagResult.stderr,
+          truncated: diagResult.truncated,
+          ...(diagResult.message ? { message: diagResult.message } : {}),
+        }),
+      };
+    }
+
+    if (executed.kind === "approve_mcp_tool") {
+      const trustKey = `${executed.serverId}:${executed.toolName}`;
+      const mcpApproval: Extract<ToolActionApproval, { type: "mcp_tool" }> = {
+        type: "mcp_tool",
+        state: "pending",
+        serverName: executed.serverName,
+        toolName: executed.toolName,
+        description: executed.description,
+        argumentsPreview: executed.argumentsPreview,
+      };
+
+      if (!sessionTrustedMcpToolsRef.current.has(trustKey)) {
+        upsertToolBadge(stream, {
+          id: badgeId,
+          agentLabel: subagent?.agentLabel,
+          summary: prefixSummary(`待审批 · MCP 工具：${executed.serverName} · ${executed.toolName}`),
+          tone: "running",
+          approval: mcpApproval,
+        });
+        subagent?.onWaitingApproval(true);
+        followReply.current = true;
+        const decision = await waitForUserApproval(stream, badgeId);
+        subagent?.onWaitingApproval(false);
+        if (decision === "aborted" || active.current !== stream) return null;
+
+        if (decision === "reject" || (decision !== "approve" && decision !== "allow_session")) {
+          const rejectSummary = `已拒绝 MCP 工具：${executed.serverName} · ${executed.toolName}`;
+          upsertToolBadge(stream, {
+            id: badgeId,
+            summary: prefixSummary(rejectSummary),
+            tone: "warning",
+            details: {
+              summaryLabel: "查看已拒绝的调用参数",
+              previewText: executed.argumentsPreview,
+            },
+          });
+          return {
+            summary: rejectSummary,
+            tone: "warning",
+            resultJson: encodeAssistantToolJson({
+              ok: false,
+              status: "rejected_by_user",
+              serverName: executed.serverName,
+              toolName: executed.toolName,
+              message: "用户拒绝了本次外部 MCP 工具调用，请勿重复发起相同调用。",
+            }),
+          };
+        }
+        if (decision === "allow_session") {
+          sessionTrustedMcpToolsRef.current.add(trustKey);
+        }
+      }
+
+      upsertToolBadge(stream, {
+        id: badgeId,
+        agentLabel: subagent?.agentLabel,
+        summary: prefixSummary(`正在调用 MCP 工具：${executed.serverName} · ${executed.toolName}…`),
+        tone: "running",
+        approval: { ...mcpApproval, state: "running" },
+      });
+      const mcpAbort = new AbortController();
+      const abortMcp = () => mcpAbort.abort();
+      diagnosticCancelsRef.current.set(badgeId, abortMcp);
+      stream.abortCallbacks.add(abortMcp);
+      try {
+        const mcpRes = await executed.execute(mcpAbort.signal);
+        if (active.current !== stream) return null;
+
+        const detailText = `调用参数:\n${executed.argumentsPreview}\n\n返回结果:\n${mcpRes.output}`;
+        const mcpSummary = mcpRes.isError
+          ? `MCP 工具返回错误：${executed.serverName} · ${executed.toolName}`
+          : `已调用 MCP 工具：${executed.serverName} · ${executed.toolName}`;
+        const tone = mcpRes.isError ? "warning" : "success";
+        upsertToolBadge(stream, {
+          id: badgeId,
+          summary: prefixSummary(mcpSummary),
+          tone,
+          details: {
+            summaryLabel: `查看调用参数与返回结果${mcpRes.truncated ? "（已截断）" : ""}`,
+            previewText: detailText,
+          },
+        });
+        return {
+          summary: mcpSummary,
+          tone,
+          resultJson: encodeAssistantToolJson({
+            ok: !mcpRes.isError,
+            serverName: executed.serverName,
+            toolName: executed.toolName,
+            truncated: mcpRes.truncated,
+            output: mcpRes.output,
+          }),
+        };
+      } catch (reason) {
+        if (active.current !== stream) return null;
+        const errMsg = assistantErrorText(reason);
+        const failSummary = `调用 MCP 工具失败：${executed.serverName} · ${executed.toolName}（${errMsg}）`;
+        upsertToolBadge(stream, {
+          id: badgeId,
+          summary: prefixSummary(failSummary),
+          tone: "warning",
+          details: {
+            summaryLabel: "查看调用参数",
+            previewText: executed.argumentsPreview,
+          },
+        });
+        return {
+          summary: failSummary,
+          tone: "warning",
+          resultJson: encodeAssistantToolJson({
+            ok: false,
+            serverName: executed.serverName,
+            toolName: executed.toolName,
+            error: errMsg,
+          }),
+        };
+      } finally {
+        diagnosticCancelsRef.current.delete(badgeId);
+        stream.abortCallbacks.delete(abortMcp);
+      }
+    }
+
+    const tone = executed.tone ?? "neutral";
+    if (!subagent) {
+      upsertToolBadge(stream, {
+        id: badgeId,
+        summary: executed.summary,
+        tone,
+        confirmConnect: executed.confirmConnect,
+        details: executed.details,
+      });
+    } else {
+      removeToolBadge(stream, badgeId);
+    }
+    return {
+      resultJson: executed.resultJson,
+      summary: executed.summary,
+      tone,
+    };
+  }
+
+  async function runSubagentTask(
+    stream: ActiveRequest,
+    taskId: string,
+    attachedTerminal: boolean,
+  ): Promise<void> {
+    const boardSnap = stream.turn.subagentBoard;
+    const initialTask = boardSnap?.tasks.find(t => t.taskId === taskId);
+    if (!boardSnap || !initialTask || active.current !== stream) return;
+
+    const prompt = buildSubagentPrompt(initialTask, boardSnap, activeSessionInfoText);
+    const subMessages: AssistantRequestMessage[] = [{ role: "user", content: prompt }];
+    const roleLabel = subagentRoleLabels[initialTask.role];
+    const agentLabel = `${roleLabel} · ${initialTask.title}`;
+    let collectedText = "";
+
+    try {
+      for (let round = 0; round <= maxSubagentRounds; round++) {
+        if (active.current !== stream) return;
+        const enableTools = Boolean(onRunTool) && round < maxSubagentRounds;
+        const subStepId = crypto.randomUUID();
+        const basePreview = collectedText;
+        const stepPrefix = basePreview && !basePreview.endsWith("\n") ? `${basePreview}\n\n` : basePreview;
+
+        const stepResult = await runModelStream(
+          stream,
+          subStepId,
+          subMessages,
+          enableTools,
+          initialTask.role,
+          {
+            onDelta(accumulatedStep) {
+              updateSubagentTask(stream, taskId, t => ({
+                ...t,
+                livePreview: stepPrefix + accumulatedStep,
+              }));
+            },
+          },
+        );
+        if (!stepResult || active.current !== stream) return;
+        if (stepResult.stepText.trim()) {
+          collectedText = stepPrefix + stepResult.stepText;
+        }
+        if (!enableTools || !onRunTool || stepResult.toolCalls.length === 0) {
+          break;
+        }
+
+        subMessages.push({
+          role: "assistant",
+          content: stepResult.stepText.trim() ? stepResult.stepText : null,
+          toolCalls: stepResult.toolCalls,
+        });
+
+        for (const call of stepResult.toolCalls) {
+          if (active.current !== stream) return;
+          if (!isToolAllowedForSubagent(initialTask.role, call.name)) {
+            const deniedMsg = `子智能体角色“${roleLabel}”无权调用工具 ${call.name}。`;
+            updateSubagentTask(stream, taskId, t => ({
+              ...t,
+              toolSteps: [...t.toolSteps, `已拦截越权工具：${call.name}`],
+            }));
+            subMessages.push({
+              role: "tool",
+              toolCallId: call.id,
+              content: encodeAssistantToolJson({ ok: false, error: deniedMsg }),
+            });
+            continue;
+          }
+
+          const outcome = await executeSingleToolCall(
+            stream,
+            call,
+            `${taskId}:${call.id}`,
+            attachedTerminal,
+            {
+              subagent: {
+                roleLabel,
+                agentLabel,
+                onWaitingApproval(waiting) {
+                  updateSubagentTask(stream, taskId, t => ({
+                    ...t,
+                    status: waiting ? "waiting_approval" : "running",
+                  }));
+                },
+              },
+            },
+          );
+          if (!outcome || active.current !== stream) return;
+
+          updateSubagentTask(stream, taskId, t => ({
+            ...t,
+            toolSteps: [...t.toolSteps, outcome.summary],
+          }));
+          subMessages.push({
+            role: "tool",
+            toolCallId: call.id,
+            content: outcome.resultJson,
+          });
+        }
+      }
+
+      if (active.current !== stream) return;
+      const latestTask = stream.turn.subagentBoard?.tasks.find(t => t.taskId === taskId);
+      const finalSummary = collectedText.trim() || latestTask?.toolSteps.join("；") || "";
+      if (!finalSummary) {
+        updateSubagentTask(stream, taskId, t => ({
+          ...t,
+          status: "failed",
+          livePreview: "",
+          error: "子智能体未返回有效结论。",
+        }));
+        return;
+      }
+      updateSubagentTask(stream, taskId, t => ({
+        ...t,
+        status: "completed",
+        livePreview: "",
+        resultSummary: finalSummary,
+        error: undefined,
+      }));
+    } catch (reason) {
+      if (active.current !== stream) return;
+      const errMsg = assistantErrorText(reason);
+      if (errMsg === profileChangedMessage || errMsg === activationChangedMessage) {
+        throw reason;
+      }
+      updateSubagentTask(stream, taskId, t => ({
+        ...t,
+        status: "failed",
+        livePreview: "",
+        error: errMsg,
+      }));
+    }
   }
 
   async function send() {
@@ -821,6 +1562,8 @@ function Conversation({
       const turnId = crypto.randomUUID();
       const stream: ActiveRequest = {
         currentRequestId: turnId,
+        activeRequestIds: new Set<string>(),
+        abortCallbacks: new Set<() => void>(),
         turn: {
           id: turnId,
           question: displayedQuestion,
@@ -838,11 +1581,13 @@ function Conversation({
       followReply.current = true;
       setPending(stream.turn);
 
+      const isMultiAgent = assistantMode === "multi";
+      const mainAgentRole: AssistantAgentRole | undefined = isMultiAgent ? "supervisor" : undefined;
       const stepMessages: AssistantRequestMessage[] = [...baseMessages];
       for (let round = 0; round <= maxToolRounds; round++) {
-        const enableTools = assistantMode === "agent" && Boolean(onRunTool) && round < maxToolRounds;
+        const enableTools = (assistantMode === "agent" || isMultiAgent) && Boolean(onRunTool) && round < maxToolRounds;
         const stepId = round === 0 ? turnId : crypto.randomUUID();
-        const result = await runStep(stream, stepId, stepMessages, enableTools);
+        const result = await runStep(stream, stepId, stepMessages, enableTools, mainAgentRole);
         if (!result || active.current !== stream) return;
         if (result.truncated) {
           stream.turn = { ...stream.turn, truncated: true };
@@ -860,426 +1605,156 @@ function Conversation({
 
         for (const call of result.toolCalls) {
           if (active.current !== stream) return;
-          const pendingBadge: ToolActionBadge = {
-            id: call.id,
-            summary: runningToolLabel(call.name),
-            tone: "running",
-          };
-          stream.turn = {
-            ...stream.turn,
-            toolActions: [...(stream.turn.toolActions ?? []), pendingBadge],
-          };
-          setPending(stream.turn);
 
-          let executed: AssistantToolExecution;
-          try {
-            executed = await onRunTool(call, { attachedTerminal: source !== null });
-          } catch (reason) {
-            const errText = assistantErrorText(reason);
-            executed = {
-              kind: "immediate",
-              resultJson: encodeAssistantToolJson({ ok: false, error: errText }),
-              summary: `工具执行失败：${errText}`,
-              tone: "warning",
-            };
-          }
-          if (active.current !== stream) return;
-
-          if (executed.kind === "approve_terminal_read") {
-            updateToolBadge(stream, {
-              id: call.id,
-              summary: `待审批 · 读取当前终端输出：${executed.targetLabel}`,
-              tone: "running",
-              approval: {
-                type: "terminal_read",
-                targetLabel: executed.targetLabel,
-                lineCount: executed.lineCount,
-                reason: executed.reason,
-                previewText: executed.previewText,
-                sourceNote: executed.sourceNote,
-              },
-            });
-            followReply.current = true;
-            const decision = await waitForUserApproval(stream, call.id);
-            if (decision === "aborted" || active.current !== stream) return;
-            if (decision === "approve") {
-              updateToolBadge(stream, {
+          if (isMultiAgent && call.name === "dispatch_subagents") {
+            const parsedDispatch = parseDispatchSubagentsInput(
+              call.arguments,
+              stream.turn.subagentBoard ?? null,
+            );
+            if (!parsedDispatch.ok) {
+              upsertToolBadge(stream, {
                 id: call.id,
-                summary: `已读取终端输出：${executed.targetLabel}（${executed.lineCount} 行）`,
-                tone: "success",
-                details: {
-                  summaryLabel: `查看已发送的终端摘录（${executed.lineCount} 行）`,
-                  previewText: executed.previewText,
-                },
-              });
-              stepMessages.push({
-                role: "tool",
-                toolCallId: call.id,
-                content: encodeAssistantToolJson({
-                  ok: true,
-                  target: executed.targetLabel,
-                  lineCount: executed.lineCount,
-                  ...(executed.sourceNote ? { sourceNote: executed.sourceNote } : {}),
-                  output: executed.previewText,
-                }),
-              });
-            } else {
-              updateToolBadge(stream, {
-                id: call.id,
-                summary: `已拒绝读取终端输出：${executed.targetLabel}`,
+                summary: `子任务拆分参数无效：${parsedDispatch.error}`,
                 tone: "warning",
               });
               stepMessages.push({
                 role: "tool",
                 toolCallId: call.id,
-                content: encodeAssistantToolJson({
-                  ok: false,
-                  status: "rejected_by_user",
-                  message: "用户拒绝发送当前终端输出，请根据已有信息回答或提示用户手动选择文本附加。",
-                }),
-              });
-            }
-            continue;
-          }
-
-          if (executed.kind === "approve_sftp_read") {
-            const sftpApproval: Extract<ToolActionApproval, { type: "sftp_read" }> = {
-              type: "sftp_read",
-              state: "pending",
-              hostName: executed.hostName,
-              path: executed.path,
-              reason: executed.reason,
-            };
-            updateToolBadge(stream, {
-              id: call.id,
-              summary: `待审批 · 读取 SFTP 文件：${executed.hostName}:${executed.path}`,
-              tone: "running",
-              approval: sftpApproval,
-            });
-            followReply.current = true;
-            const decision = await waitForUserApproval(stream, call.id);
-            if (decision === "aborted" || active.current !== stream) return;
-            if (decision !== "approve") {
-              updateToolBadge(stream, {
-                id: call.id,
-                summary: `已拒绝读取 SFTP 文件：${executed.hostName}:${executed.path}`,
-                tone: "warning",
-              });
-              stepMessages.push({
-                role: "tool",
-                toolCallId: call.id,
-                content: encodeAssistantToolJson({
-                  ok: false,
-                  status: "rejected_by_user",
-                  path: executed.path,
-                  message: "用户拒绝读取该 SFTP 远端文件，请勿重复请求同一路径。",
-                }),
-              });
-              continue;
-            }
-            updateToolBadge(stream, {
-              id: call.id,
-              summary: `正在读取 SFTP 文件：${executed.hostName}:${executed.path}…`,
-              tone: "running",
-              approval: { ...sftpApproval, state: "running" },
-            });
-            try {
-              const readResult = await executed.readFile();
-              if (active.current !== stream) return;
-              updateToolBadge(stream, {
-                id: call.id,
-                summary: `已读取 SFTP 文件：${executed.hostName}:${executed.path}`,
-                tone: "success",
-                details: {
-                  summaryLabel: `查看已读取的文件内容${readResult.sourceNote ? "（已截取）" : ""}`,
-                  previewText: readResult.text,
-                },
-              });
-              stepMessages.push({
-                role: "tool",
-                toolCallId: call.id,
-                content: encodeAssistantToolJson({
-                  ok: true,
-                  hostName: executed.hostName,
-                  path: executed.path,
-                  ...(readResult.sourceNote ? { sourceNote: readResult.sourceNote } : {}),
-                  content: readResult.text,
-                }),
-              });
-            } catch (reason) {
-              if (active.current !== stream) return;
-              const errMsg = assistantErrorText(reason);
-              updateToolBadge(stream, {
-                id: call.id,
-                summary: `读取 SFTP 文件失败：${errMsg}`,
-                tone: "warning",
-              });
-              stepMessages.push({
-                role: "tool",
-                toolCallId: call.id,
-                content: encodeAssistantToolJson({
-                  ok: false,
-                  path: executed.path,
-                  error: errMsg,
-                }),
-              });
-            }
-            continue;
-          }
-
-          if (executed.kind === "approve_ssh_diagnostic") {
-            const approvalInfo: Extract<ToolActionApproval, { type: "ssh_diagnostic" }> = {
-              type: "ssh_diagnostic",
-              state: "pending",
-              hostId: executed.hostId,
-              hostName: executed.hostName,
-              group: executed.group,
-              command: executed.command,
-              reason: executed.reason,
-              timeoutSec: executed.timeoutSec,
-              draftTarget: executed.draftTarget,
-            };
-            updateToolBadge(stream, {
-              id: call.id,
-              summary: `待审批 · 远端只读诊断：${executed.hostName}`,
-              tone: "running",
-              approval: approvalInfo,
-            });
-            followReply.current = true;
-            const decision = await waitForUserApproval(stream, call.id);
-            if (decision === "aborted" || active.current !== stream) return;
-
-            if (decision === "draft") {
-              updateToolBadge(stream, {
-                id: call.id,
-                summary: `已放入命令草稿：${executed.hostName}`,
-                tone: "neutral",
-                details: { summaryLabel: "查看诊断命令", command: executed.command },
-              });
-              stepMessages.push({
-                role: "tool",
-                toolCallId: call.id,
-                content: encodeAssistantToolJson({
-                  ok: false,
-                  status: "moved_to_draft",
-                  hostId: executed.hostId,
-                  hostName: executed.hostName,
-                  command: executed.command,
-                  message: "用户选择将该命令放入交互终端的命令草稿自行核对执行，无需重复发起执行。",
-                }),
+                content: encodeAssistantToolJson({ ok: false, error: parsedDispatch.error }),
               });
               continue;
             }
 
-            if (decision === "reject") {
-              updateToolBadge(stream, {
-                id: call.id,
-                summary: `已拒绝远端诊断：${executed.hostName}`,
-                tone: "warning",
-                details: { summaryLabel: "查看已拒绝的命令", command: executed.command },
-              });
-              stepMessages.push({
-                role: "tool",
-                toolCallId: call.id,
-                content: encodeAssistantToolJson({
-                  ok: false,
-                  status: "rejected_by_user",
-                  hostId: executed.hostId,
-                  hostName: executed.hostName,
-                  command: executed.command,
-                  message: "用户拒绝了本次远端诊断命令执行，请勿重复发起相同命令。",
-                }),
-              });
-              continue;
-            }
+            const newTasks: SubagentTaskItem[] = parsedDispatch.tasks.map(spec => ({
+              taskId: spec.taskId,
+              title: spec.title,
+              role: spec.role,
+              objective: spec.objective,
+              ...(spec.hostId ? { hostId: spec.hostId } : {}),
+              ...(spec.hostId && resolveHostName?.(spec.hostId)
+                ? { hostName: resolveHostName(spec.hostId) }
+                : {}),
+              status: "running",
+              attempts: 1,
+              toolSteps: [],
+              livePreview: "",
+              resultSummary: "",
+            }));
 
-            updateToolBadge(stream, {
+            updateSubagentBoard(stream, board => ({
+              planSummary: parsedDispatch.planSummary || board.planSummary,
+              tasks: [...board.tasks, ...newTasks],
+            }));
+            upsertToolBadge(stream, {
               id: call.id,
-              summary: `正在远端执行诊断：${executed.hostName}…`,
+              summary: `正在并行执行 ${newTasks.length} 项子智能体任务…`,
               tone: "running",
-              approval: { ...approvalInfo, state: "running" },
             });
-            const execAbort = new AbortController();
-            diagnosticCancelRef.current = { actionId: call.id, cancel: () => execAbort.abort() };
-            stream.abortWait = () => execAbort.abort();
-            const diagResult = await executed.execute(execAbort.signal);
-            if (diagnosticCancelRef.current?.actionId === call.id) {
-              diagnosticCancelRef.current = null;
-            }
-            stream.abortWait = undefined;
+            followReply.current = true;
+
+            await Promise.all(
+              newTasks.map(task => runSubagentTask(stream, task.taskId, source !== null)),
+            );
             if (active.current !== stream) return;
 
-            const okZero = diagResult.reason === "completed" && diagResult.exitCode === 0;
-            const summary = okZero
-              ? `已执行远端诊断：${executed.hostName}（退出码 0）`
-              : diagResult.reason === "completed"
-                ? `远端诊断已结束：${executed.hostName}（退出码 ${diagResult.exitCode ?? "未知"}）`
-                : diagResult.reason === "timedOut"
-                  ? `远端诊断超时（${executed.timeoutSec}s）：${executed.hostName}`
-                  : diagResult.reason === "cancelled"
-                    ? `已取消远端诊断：${executed.hostName}`
-                    : `远端诊断失败：${executed.hostName}${diagResult.message ? `（${diagResult.message}）` : ""}`;
-            updateToolBadge(stream, {
+            const finalBoard = stream.turn.subagentBoard!;
+            const boardSummary = summarizeSubagentBoardResult(
+              finalBoard,
+              newTasks.map(t => t.taskId),
+            );
+            const auditText = formatMultiAgentAuditSummary(finalBoard);
+            upsertToolBadge(stream, {
               id: call.id,
-              summary,
-              tone: okZero ? "success" : "warning",
+              summary: auditText,
+              tone: boardSummary.failedCount > 0 ? "warning" : "success",
               details: {
-                summaryLabel: `查看命令与输出${diagResult.truncated ? "（已截断）" : ""}`,
-                command: executed.command,
-                stdout: diagResult.stdout,
-                stderr: diagResult.stderr,
+                summaryLabel: `查看本批并行子任务汇总（${newTasks.length} 项）`,
+                previewText: finalBoard.tasks
+                  .filter(t => newTasks.some(n => n.taskId === t.taskId))
+                  .map(t => `[${t.taskId}] ${subagentRoleLabels[t.role]}《${t.title}》（${subagentStatusLabel(t.status)}）\n${t.status === "completed" ? t.resultSummary : (t.error ?? "")}`)
+                  .join("\n\n"),
               },
             });
             stepMessages.push({
               role: "tool",
               toolCallId: call.id,
-              content: encodeAssistantToolJson({
-                ok: diagResult.reason === "completed",
-                status: diagResult.reason,
-                hostId: executed.hostId,
-                hostName: executed.hostName,
-                command: executed.command,
-                exitCode: diagResult.exitCode,
-                stdout: diagResult.stdout,
-                stderr: diagResult.stderr,
-                truncated: diagResult.truncated,
-                ...(diagResult.message ? { message: diagResult.message } : {}),
-              }),
+              content: encodeAssistantToolJson(boardSummary),
             });
             continue;
           }
 
-          if (executed.kind === "approve_mcp_tool") {
-            const trustKey = `${executed.serverId}:${executed.toolName}`;
-            const mcpApproval: Extract<ToolActionApproval, { type: "mcp_tool" }> = {
-              type: "mcp_tool",
-              state: "pending",
-              serverName: executed.serverName,
-              toolName: executed.toolName,
-              description: executed.description,
-              argumentsPreview: executed.argumentsPreview,
-            };
-
-            if (!sessionTrustedMcpToolsRef.current.has(trustKey)) {
-              updateToolBadge(stream, {
+          if (isMultiAgent && call.name === "retry_subagent_task") {
+            const parsedRetry = parseRetrySubagentInput(
+              call.arguments,
+              stream.turn.subagentBoard ?? null,
+            );
+            if (!parsedRetry.ok) {
+              upsertToolBadge(stream, {
                 id: call.id,
-                summary: `待审批 · MCP 工具：${executed.serverName} · ${executed.toolName}`,
-                tone: "running",
-                approval: mcpApproval,
-              });
-              followReply.current = true;
-              const decision = await waitForUserApproval(stream, call.id);
-              if (decision === "aborted" || active.current !== stream) return;
-
-              if (decision === "reject" || (decision !== "approve" && decision !== "allow_session")) {
-                updateToolBadge(stream, {
-                  id: call.id,
-                  summary: `已拒绝 MCP 工具：${executed.serverName} · ${executed.toolName}`,
-                  tone: "warning",
-                  details: {
-                    summaryLabel: "查看已拒绝的调用参数",
-                    previewText: executed.argumentsPreview,
-                  },
-                });
-                stepMessages.push({
-                  role: "tool",
-                  toolCallId: call.id,
-                  content: encodeAssistantToolJson({
-                    ok: false,
-                    status: "rejected_by_user",
-                    serverName: executed.serverName,
-                    toolName: executed.toolName,
-                    message: "用户拒绝了本次外部 MCP 工具调用，请勿重复发起相同调用。",
-                  }),
-                });
-                continue;
-              }
-              if (decision === "allow_session") {
-                sessionTrustedMcpToolsRef.current.add(trustKey);
-              }
-            }
-
-            updateToolBadge(stream, {
-              id: call.id,
-              summary: `正在调用 MCP 工具：${executed.serverName} · ${executed.toolName}…`,
-              tone: "running",
-              approval: { ...mcpApproval, state: "running" },
-            });
-            const mcpAbort = new AbortController();
-            diagnosticCancelRef.current = { actionId: call.id, cancel: () => mcpAbort.abort() };
-            stream.abortWait = () => mcpAbort.abort();
-            try {
-              const mcpRes = await executed.execute(mcpAbort.signal);
-              if (diagnosticCancelRef.current?.actionId === call.id) {
-                diagnosticCancelRef.current = null;
-              }
-              stream.abortWait = undefined;
-              if (active.current !== stream) return;
-
-              const detailText = `调用参数:\n${executed.argumentsPreview}\n\n返回结果:\n${mcpRes.output}`;
-              updateToolBadge(stream, {
-                id: call.id,
-                summary: mcpRes.isError
-                  ? `MCP 工具返回错误：${executed.serverName} · ${executed.toolName}`
-                  : `已调用 MCP 工具：${executed.serverName} · ${executed.toolName}`,
-                tone: mcpRes.isError ? "warning" : "success",
-                details: {
-                  summaryLabel: `查看调用参数与返回结果${mcpRes.truncated ? "（已截断）" : ""}`,
-                  previewText: detailText,
-                },
-              });
-              stepMessages.push({
-                role: "tool",
-                toolCallId: call.id,
-                content: encodeAssistantToolJson({
-                  ok: !mcpRes.isError,
-                  serverName: executed.serverName,
-                  toolName: executed.toolName,
-                  truncated: mcpRes.truncated,
-                  output: mcpRes.output,
-                }),
-              });
-            } catch (reason) {
-              if (diagnosticCancelRef.current?.actionId === call.id) {
-                diagnosticCancelRef.current = null;
-              }
-              stream.abortWait = undefined;
-              if (active.current !== stream) return;
-              const errMsg = assistantErrorText(reason);
-              updateToolBadge(stream, {
-                id: call.id,
-                summary: `调用 MCP 工具失败：${executed.serverName} · ${executed.toolName}（${errMsg}）`,
+                summary: `子任务恢复重试被拒绝：${parsedRetry.error}`,
                 tone: "warning",
-                details: {
-                  summaryLabel: "查看调用参数",
-                  previewText: executed.argumentsPreview,
-                },
               });
               stepMessages.push({
                 role: "tool",
                 toolCallId: call.id,
-                content: encodeAssistantToolJson({
-                  ok: false,
-                  serverName: executed.serverName,
-                  toolName: executed.toolName,
-                  error: errMsg,
-                }),
+                content: encodeAssistantToolJson({ ok: false, error: parsedRetry.error }),
               });
+              continue;
             }
+
+            updateSubagentTask(stream, parsedRetry.taskId, task => ({
+              ...task,
+              role: parsedRetry.fallbackRole ?? task.role,
+              objective: parsedRetry.revisedObjective ?? task.objective,
+              status: "running",
+              attempts: task.attempts + 1,
+              livePreview: "",
+            }));
+            upsertToolBadge(stream, {
+              id: call.id,
+              summary: `正在恢复重试子任务：${parsedRetry.taskId}…`,
+              tone: "running",
+            });
+            followReply.current = true;
+
+            await runSubagentTask(stream, parsedRetry.taskId, source !== null);
+            if (active.current !== stream) return;
+
+            const finalBoard = stream.turn.subagentBoard!;
+            const retriedTask = finalBoard.tasks.find(t => t.taskId === parsedRetry.taskId)!;
+            const recovered = retriedTask.status === "completed";
+            upsertToolBadge(stream, {
+              id: call.id,
+              summary: recovered
+                ? `已完成失败恢复重试：《${retriedTask.title}》（${subagentRoleLabels[retriedTask.role]}）`
+                : `子任务重试仍失败：《${retriedTask.title}》（${retriedTask.error ?? "未知原因"}）`,
+              tone: recovered ? "success" : "warning",
+              details: {
+                summaryLabel: "查看恢复重试结果",
+                previewText: recovered ? retriedTask.resultSummary : (retriedTask.error ?? ""),
+              },
+            });
+            stepMessages.push({
+              role: "tool",
+              toolCallId: call.id,
+              content: encodeAssistantToolJson(
+                summarizeSubagentBoardResult(finalBoard, [parsedRetry.taskId]),
+              ),
+            });
             continue;
           }
 
-          updateToolBadge(stream, {
-            id: call.id,
-            summary: executed.summary,
-            tone: executed.tone ?? "neutral",
-            confirmConnect: executed.confirmConnect,
-            details: executed.details,
-          });
+          const singleOutcome = await executeSingleToolCall(
+            stream,
+            call,
+            call.id,
+            source !== null,
+          );
+          if (!singleOutcome || active.current !== stream) return;
           stepMessages.push({
             role: "tool",
             toolCallId: call.id,
-            content: executed.resultJson,
+            content: singleOutcome.resultJson,
           });
         }
       }
@@ -1310,11 +1785,27 @@ function Conversation({
   function stop() {
     const request = active.current;
     if (!request) return;
-    const requestId = request.currentRequestId;
-    request.abortWait?.();
+    const activeIds = request.activeRequestIds.size > 0
+      ? [...request.activeRequestIds]
+      : [request.currentRequestId];
+    for (const abortFn of [...request.abortCallbacks]) {
+      abortFn();
+    }
+    approvalResolversRef.current.clear();
+    diagnosticCancelsRef.current.clear();
     request.turn = {
       ...request.turn,
       streamingTools: undefined,
+      subagentBoard: request.turn.subagentBoard
+        ? {
+            ...request.turn.subagentBoard,
+            tasks: request.turn.subagentBoard.tasks.map(task =>
+              task.status === "running" || task.status === "waiting_approval"
+                ? { ...task, status: "cancelled", livePreview: "" }
+                : task,
+            ),
+          }
+        : undefined,
       toolActions: request.turn.toolActions?.map(item =>
         item.approval
           ? {
@@ -1333,13 +1824,17 @@ function Conversation({
                   ? { summaryLabel: "查看未完成的调用参数", previewText: item.approval.argumentsPreview }
                   : undefined,
             }
-          : item,
+          : item.tone === "running"
+            ? { ...item, summary: `${item.summary.replace(/…$/u, "")}（已停止）`, tone: "warning" }
+            : item,
       ),
     };
     finish(request, "stopped");
-    void cancelRequest(requestId).catch(reason => {
-      if (latestRequestId.current === requestId) setError(assistantErrorText(reason));
-    });
+    for (const reqId of activeIds) {
+      void cancelRequest(reqId).catch(reason => {
+        if (latestRequestId.current === reqId) setError(assistantErrorText(reason));
+      });
+    }
   }
 
   function handleConfirmConnect(turnId: string, actionId: string, hostId: string) {
@@ -1638,7 +2133,9 @@ export function AiAssistant({ onClose, onOpenSettings, enabledMcpToolCount = 0, 
         <dt>对话模式</dt>
         <dd>{assistantMode === "agent"
           ? (enabledMcpToolCount > 0 ? `排障助手（内置 + ${enabledMcpToolCount} 个 MCP 工具）` : "排障助手（内置工作台工具）")
-          : "仅问答（不调用工具）"}</dd>
+          : assistantMode === "multi"
+            ? `多智能体协同（Supervisor + 4 类专职子智能体${enabledMcpToolCount > 0 ? ` · ${enabledMcpToolCount} 个 MCP 工具` : ""}）`
+            : "仅问答（不调用工具）"}</dd>
         <dt>本地知识库</dt>
         <dd>{knowledgeState.status.enabledCount > 0
           ? `已启用 ${knowledgeState.status.enabledCount} 篇（${knowledgeState.status.autoRag ? "自动检索开启" : "仅工具按需检索"}）`
@@ -1689,9 +2186,13 @@ export function AiAssistant({ onClose, onOpenSettings, enabledMcpToolCount = 0, 
         {desktop && profile && !subviewOpen && <div className="ai-assistant-mode-picker"><DropdownMenu side="bottom" align="start" trigger={
           <Button type="button" size="sm" variant="ghost"
             disabled={switching} aria-label="切换助手模式"
-            aria-description={assistantMode === "agent" ? "排障助手（启用工具）" : "仅问答（不调用工具）"}>
+            aria-description={assistantMode === "agent"
+              ? "排障助手（启用工具）"
+              : assistantMode === "multi"
+                ? "多智能体（Supervisor 拆分与并行子智能体）"
+                : "仅问答（不调用工具）"}>
             <span className="ai-assistant-mode-label">
-              <span>{assistantMode === "agent" ? "排障助手" : "仅问答"}</span>
+              <span>{assistantMode === "agent" ? "排障助手" : assistantMode === "multi" ? "多智能体" : "仅问答"}</span>
               <ChevronDown size={12} aria-hidden="true" />
             </span>
           </Button>
@@ -1701,6 +2202,12 @@ export function AiAssistant({ onClose, onOpenSettings, enabledMcpToolCount = 0, 
             label: assistantMode === "agent" ? "排障助手（当前 · 工作台与 MCP 工具）" : "排障助手（工作台与 MCP 工具）",
             disabled: assistantMode === "agent",
             onSelect: () => selectAssistantMode("agent"),
+          },
+          {
+            id: "multi",
+            label: assistantMode === "multi" ? "多智能体（当前 · Supervisor 与并行子智能体）" : "多智能体（Supervisor 与并行子智能体）",
+            disabled: assistantMode === "multi",
+            onSelect: () => selectAssistantMode("multi"),
           },
           {
             id: "ask",
