@@ -1,5 +1,5 @@
 import { useState, useSyncExternalStore } from "react";
-import { Badge, Button, Checkbox, Notice, SelectField } from "@mono-ui/core";
+import { Badge, Button, Checkbox, Notice, SelectField } from "@sukit/core";
 import type { SharedRecoveryCoordinator, SharedRecoveryEntry } from "./shared-recovery";
 
 export type ReconnectScope = "all" | "monitor" | "sftp";

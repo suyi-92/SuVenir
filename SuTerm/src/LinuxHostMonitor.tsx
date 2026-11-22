@@ -1,6 +1,6 @@
 import { ToolSidebar } from "./ToolSidebar";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Badge, Button, Collapsible, Dialog, Icon, IconButton, Notice, Popover, Progress, SearchField, SelectField, Tabs } from "@mono-ui/core";
+import { Badge, Button, Collapsible, Dialog, Icon, IconButton, Notice, Popover, Progress, SearchField, SelectField, Tabs } from "@sukit/core";
 import { hostPickerOptions, type Host } from "./hosts";
 import { isDesktop } from "./ssh";
 import type { MonitorHistoryPoint } from "./linux-monitor";

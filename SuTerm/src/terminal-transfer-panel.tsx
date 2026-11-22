@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { Button } from "@mono-ui/core";
+import { Button } from "@sukit/core";
 import type { TerminalTransferController } from "./terminal-transfer";
 
 export function TerminalTransferPanel({

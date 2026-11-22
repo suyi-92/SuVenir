@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type DragEvent } from "react";
-import { Button, IconButton, Notice } from "@mono-ui/core";
+import { Button, IconButton, Notice } from "@sukit/core";
 import { ArrowUp, File, Folder } from "lucide-react";
 import type { SftpInvoke } from "./SftpFiles";
 import { displayRemote } from "./sftp-display";

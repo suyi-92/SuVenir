@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { flushSync } from "react-dom";
-import { useTheme, type ThemeMode } from "@mono-ui/core";
+import { useTheme, type ThemeMode } from "@sukit/core";
 
 const systemDarkQuery = "(prefers-color-scheme: dark)";
 const disableMotionQuery = "(prefers-reduced-motion: reduce), (forced-colors: active)";

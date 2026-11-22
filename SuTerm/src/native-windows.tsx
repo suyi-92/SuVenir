@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Button, Dialog as EmbeddedDialog, Notice, useTheme, type DialogProps, type DialogHandle, type ThemeMode } from "@mono-ui/core";
+import { Button, Dialog as EmbeddedDialog, Notice, useTheme, type DialogProps, type DialogHandle, type ThemeMode } from "@sukit/core";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { createPortal, flushSync } from "react-dom";

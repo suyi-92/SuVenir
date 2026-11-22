@@ -1,5 +1,5 @@
 import { useRef, useState, type ChangeEvent } from "react";
-import { Badge, Button, Checkbox, Notice, TextArea, TextField } from "@mono-ui/core";
+import { Badge, Button, Checkbox, Notice, TextArea, TextField } from "@sukit/core";
 import { BookOpen, Eye, FileUp, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import { SuTermTooltip } from "./SuTermTooltip";
 import { assistantRichDocumentLimitBytes, knowledgeMatchSourceLabel } from "./ai-assistant";
@@ -27,7 +27,10 @@ function fileTypeLabel(fileType: string): string {
 
 export function AssistantKnowledgePanel({ visible, disabled }: { visible: boolean; disabled?: boolean }) {
   const knowledge = useAssistantKnowledge(visible);
+  const containerRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const newNoteTriggerRef = useRef<HTMLButtonElement>(null);
+  const previewCloseRef = useRef<HTMLButtonElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [feedback, setFeedback] = useState("");
@@ -44,6 +47,19 @@ export function AssistantKnowledgePanel({ visible, disabled }: { visible: boolea
   const [searching, setSearching] = useState(false);
 
   const controlsDisabled = Boolean(disabled || busy || knowledge.rebuildingVectors || knowledge.loading);
+
+  function focusKnowledgeControl(target: "new-note" | { docId: string; role: "preview" | "edit" | "delete" }) {
+    requestAnimationFrame(() => {
+      if (target === "new-note") {
+        (newNoteTriggerRef.current ?? containerRef.current)?.focus({ preventScroll: true });
+        return;
+      }
+      const el = containerRef.current?.querySelector<HTMLElement>(
+        `[data-kb-focus="${target.docId}:${target.role}"]`,
+      ) ?? newNoteTriggerRef.current ?? containerRef.current;
+      el?.focus({ preventScroll: true });
+    });
+  }
 
   async function handleImportFiles(event: ChangeEvent<HTMLInputElement>) {
     const fileList = event.target.files;
@@ -145,6 +161,7 @@ export function AssistantKnowledgePanel({ visible, disabled }: { visible: boolea
   async function togglePreview(item: AssistantKnowledgeDocumentSummary) {
     if (previewDoc?.id === item.id) {
       setPreviewDoc(null);
+      focusKnowledgeControl({ docId: item.id, role: "preview" });
       return;
     }
     if (controlsDisabled) return;
@@ -159,6 +176,9 @@ export function AssistantKnowledgePanel({ visible, disabled }: { visible: boolea
         title: detail.summary.title,
         content: detail.content,
         truncated: detail.truncated,
+      });
+      requestAnimationFrame(() => {
+        previewCloseRef.current?.focus({ preventScroll: true });
       });
     } catch (reason) {
       setError(assistantErrorText(reason));
@@ -218,7 +238,7 @@ export function AssistantKnowledgePanel({ visible, disabled }: { visible: boolea
 
   const { status } = knowledge;
 
-  return <div className="ai-assistant-knowledge ui-scroll-area" role="region" aria-label="本地知识库" tabIndex={-1}>
+  return <div ref={containerRef} className="ai-assistant-knowledge ui-scroll-area" role="region" aria-label="本地知识库" tabIndex={-1}>
     <input ref={fileInputRef} type="file" hidden multiple accept={knowledgeFileAccept}
       data-testid="knowledge-file-input"
       onChange={event => void handleImportFiles(event)} />
@@ -235,7 +255,7 @@ export function AssistantKnowledgePanel({ visible, disabled }: { visible: boolea
           onClick={() => fileInputRef.current?.click()}>
           <FileUp size={14} aria-hidden="true" />导入文档
         </Button>
-        <Button type="button" size="sm" variant="secondary" disabled={controlsDisabled}
+        <Button ref={newNoteTriggerRef} type="button" size="sm" variant="secondary" disabled={controlsDisabled}
           onClick={() => void openNoteEditorFor()}>
           <Plus size={14} aria-hidden="true" />新建笔记
         </Button>
@@ -262,10 +282,19 @@ export function AssistantKnowledgePanel({ visible, disabled }: { visible: boolea
     {noteEditor && <form className="ai-assistant-knowledge-editor" onSubmit={event => {
       event.preventDefault();
       void submitNote();
+    }} onKeyDown={event => {
+      if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (controlsDisabled) return;
+        const editDocId = noteEditor.id;
+        setNoteEditor(null);
+        focusKnowledgeControl(editDocId ? { docId: editDocId, role: "edit" } : "new-note");
+      }
     }}>
       <strong>{noteEditor.id ? "编辑知识笔记" : "新建知识笔记"}</strong>
       <TextField label="笔记标题" required maxLength={100} placeholder="例如：核心网关 502 应急手册"
-        value={noteEditor.title} disabled={controlsDisabled}
+        autoFocus value={noteEditor.title} disabled={controlsDisabled}
         onChange={event => setNoteEditor(cur => cur && { ...cur, title: event.target.value })} />
       <TextArea label="笔记内容（支持 Markdown # 标题分节）" rows={5} spellCheck={false}
         placeholder={"# 故障现象\n...\n\n# 排查步骤\n..."}
@@ -273,7 +302,11 @@ export function AssistantKnowledgePanel({ visible, disabled }: { visible: boolea
         onChange={event => setNoteEditor(cur => cur && { ...cur, content: event.target.value })} />
       <div className="ai-assistant-history-inline-actions">
         <Button type="button" size="sm" variant="secondary" disabled={controlsDisabled}
-          onClick={() => setNoteEditor(null)}>取消</Button>
+          onClick={() => {
+            const editDocId = noteEditor.id;
+            setNoteEditor(null);
+            focusKnowledgeControl(editDocId ? { docId: editDocId, role: "edit" } : "new-note");
+          }}>取消</Button>
         <Button type="submit" size="sm" loading={busy}
           disabled={controlsDisabled || !noteEditor.title.trim() || !noteEditor.content.trim()}>保存笔记</Button>
       </div>
@@ -317,10 +350,25 @@ export function AssistantKnowledgePanel({ visible, disabled }: { visible: boolea
         </ul>}
     </div>}
 
-    {previewDoc && <div className="ai-assistant-knowledge-preview" role="region" aria-label={`预览 ${previewDoc.title}`}>
+    {previewDoc && <div className="ai-assistant-knowledge-preview" role="region" aria-label={`预览 ${previewDoc.title}`}
+      tabIndex={-1} onKeyDown={event => {
+        if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (controlsDisabled) return;
+          const docId = previewDoc.id;
+          setPreviewDoc(null);
+          focusKnowledgeControl({ docId, role: "preview" });
+        }
+      }}>
       <div className="ai-assistant-knowledge-hits-head">
         <strong>预览：《{previewDoc.title}》{previewDoc.truncated ? "（前 8000 字）" : ""}</strong>
-        <Button type="button" size="sm" variant="ghost" onClick={() => setPreviewDoc(null)}>关闭预览</Button>
+        <Button ref={previewCloseRef} type="button" size="sm" variant="ghost" disabled={controlsDisabled}
+          onClick={() => {
+            const docId = previewDoc.id;
+            setPreviewDoc(null);
+            focusKnowledgeControl({ docId, role: "preview" });
+          }}>关闭预览</Button>
       </div>
       <pre className="ai-assistant-tool-output"><code>{previewDoc.content}</code></pre>
     </div>}
@@ -349,6 +397,7 @@ export function AssistantKnowledgePanel({ visible, disabled }: { visible: boolea
               <div className="ai-assistant-history-actions">
                 <SuTermTooltip content="预览解析内容">
                   <Button type="button" size="sm" variant="ghost" data-icon-only
+                    data-kb-focus={`${doc.id}:preview`}
                     aria-label={`预览 ${doc.title}`} disabled={controlsDisabled}
                     onClick={() => void togglePreview(doc)}>
                     <Eye size={14} aria-hidden="true" />
@@ -356,6 +405,7 @@ export function AssistantKnowledgePanel({ visible, disabled }: { visible: boolea
                 </SuTermTooltip>
                 {doc.fileType === "markdown" && <SuTermTooltip content="编辑笔记">
                   <Button type="button" size="sm" variant="ghost" data-icon-only
+                    data-kb-focus={`${doc.id}:edit`}
                     aria-label={`编辑 ${doc.title}`} disabled={controlsDisabled}
                     onClick={() => void openNoteEditorFor(doc)}>
                     <Pencil size={14} aria-hidden="true" />
@@ -363,6 +413,7 @@ export function AssistantKnowledgePanel({ visible, disabled }: { visible: boolea
                 </SuTermTooltip>}
                 <SuTermTooltip content="删除文档">
                   <Button type="button" size="sm" variant="ghost" data-icon-only
+                    data-kb-focus={`${doc.id}:delete`}
                     aria-label={`删除知识文档 ${doc.title}`} disabled={controlsDisabled}
                     onClick={() => setDeletingId(doc.id)}>
                     <Trash2 size={14} aria-hidden="true" />
@@ -370,12 +421,24 @@ export function AssistantKnowledgePanel({ visible, disabled }: { visible: boolea
                 </SuTermTooltip>
               </div>
             </div>
-            {isDeleting && <div className="ai-assistant-history-confirm" role="group" aria-label={`确认删除 ${doc.title}`}>
+            {isDeleting && <div className="ai-assistant-history-confirm" role="group" aria-label={`确认删除 ${doc.title}`}
+              onKeyDown={event => {
+                if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                  event.preventDefault();
+                  event.stopPropagation();
+                  if (controlsDisabled) return;
+                  setDeletingId(null);
+                  focusKnowledgeControl({ docId: doc.id, role: "delete" });
+                }
+              }}>
               <span>从知识库删除「{doc.title}」？</span>
               <div className="ai-assistant-history-inline-actions">
-                <Button type="button" size="sm" variant="secondary" disabled={controlsDisabled}
-                  onClick={() => setDeletingId(null)}>取消</Button>
-                <Button type="button" size="sm" variant="danger" loading={busy}
+                <Button type="button" size="sm" variant="secondary" autoFocus disabled={controlsDisabled}
+                  onClick={() => {
+                    setDeletingId(null);
+                    focusKnowledgeControl({ docId: doc.id, role: "delete" });
+                  }}>取消</Button>
+                <Button type="button" size="sm" variant="danger" loading={busy} disabled={controlsDisabled}
                   onClick={() => void confirmDelete(doc.id)}>确认删除文档</Button>
               </div>
             </div>}

@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { Button } from "@mono-ui/core";
+import { Button } from "@sukit/core";
 import { Pencil } from "lucide-react";
 import type { Host } from "./hosts";
 import { WorkbenchContextMenu } from "./WorkbenchContextMenu";

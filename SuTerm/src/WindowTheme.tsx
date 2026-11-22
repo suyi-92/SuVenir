@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from "react";
-import { useTheme } from "@mono-ui/core";
+import { useTheme } from "@sukit/core";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 

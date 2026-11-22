@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Button, Notice, TextField } from "@mono-ui/core";
+import { Button, Notice, TextField } from "@sukit/core";
 import { History, Pencil, Trash2 } from "lucide-react";
 import { SuTermTooltip } from "./SuTermTooltip";
 import { assistantErrorText } from "./assistant-profile";
@@ -151,9 +151,10 @@ export function AssistantHistoryList({
               event.preventDefault();
               void commitRename(item.id);
             }} onKeyDown={event => {
-              if (event.key === "Escape" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+              if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing && event.keyCode !== 229) {
                 event.preventDefault();
                 event.stopPropagation();
+                if (anyBusy) return;
                 setRenamingId(null);
                 setRenameDraft("");
                 focusRowControl(item.id, "rename");
@@ -205,9 +206,10 @@ export function AssistantHistoryList({
               </div>
               {isDeleting && <div className="ai-assistant-history-confirm" role="group" aria-label={`确认删除 ${item.title}`}
                 onKeyDown={event => {
-                  if (event.key === "Escape" && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                  if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing && event.keyCode !== 229) {
                     event.preventDefault();
                     event.stopPropagation();
+                    if (anyBusy) return;
                     setDeletingId(null);
                     focusRowControl(item.id, "delete");
                   }

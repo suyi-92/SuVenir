@@ -8,7 +8,7 @@ import {
   SearchField,
   SegmentedControl,
   SelectField,
-} from "@mono-ui/core";
+} from "@sukit/core";
 import { HostRow, type HostRowSession } from "./HostRow";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { hostGroupMatches, hostGroupPath, hostRowQualifiers, type Host } from "./hosts";

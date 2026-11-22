@@ -1,5 +1,5 @@
 import { cloneElement, useRef, type HTMLAttributes, type KeyboardEvent, type ReactElement } from "react";
-import { ContextMenu, type ContextMenuItem } from "@mono-ui/core";
+import { ContextMenu, type ContextMenuItem } from "@sukit/core";
 import { flushSync } from "react-dom";
 
 export type WorkbenchMenuItem = ContextMenuItem & { onFocusAfterSelect?: () => void };

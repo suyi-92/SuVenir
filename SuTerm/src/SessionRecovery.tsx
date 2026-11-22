@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Badge, Button, Notice, SelectField, TextField } from "@mono-ui/core";
+import { Badge, Button, Notice, SelectField, TextField } from "@sukit/core";
 import { NativeDialog as Dialog } from "./native-windows";
 import { NativeDownload } from "./native-view-protocol";
 import type { Host } from "./hosts";

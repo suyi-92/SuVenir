@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Badge, Button, ConfirmDialog, Notice, SearchField } from "@mono-ui/core";
+import { Badge, Button, ConfirmDialog, Notice, SearchField } from "@sukit/core";
 import type { Host } from "./hosts";
 import {
   actionForLinuxServiceRow, displayLinuxServiceText, followLinuxServiceLog, linuxServiceActions, linuxServiceActionNames as actionNames,

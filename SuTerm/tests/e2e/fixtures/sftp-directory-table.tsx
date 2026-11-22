@@ -1,9 +1,9 @@
 import React, { useLayoutEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Button, Checkbox, TextField, ThemeProvider, useTheme } from "@mono-ui/core";
+import { Button, Checkbox, TextField, ThemeProvider, useTheme } from "@sukit/core";
 import { SftpDirectoryTable } from "../../../src/SftpDirectoryTable";
 import type { SftpEntry } from "../../../src/sftp-files";
-import "@mono-ui/core/styles.css";
+import "@sukit/core/styles.css";
 import "../../../src/sftp-files.css";
 
 const originalDateFormat = Date.prototype.toLocaleString;

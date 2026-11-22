@@ -2759,3 +2759,190 @@ test("Stage 5+ Task 5 configures hybrid vector RAG, rebuilds chunk embeddings, r
   await log(page).getByText("查看引用的知识库片段（1 处）", { exact: true }).click();
   await expect(log(page)).toContainText("[1] 《linux-oom-runbook》 · 异常退出定位（语义向量）");
 });
+
+test("Phase 1 shell back navigation, scenario welcome cards, monospace code font, and 280px narrow layout", async ({ page }) => {
+  await installAssistantMock(page);
+  await page.goto("/");
+  await toggle(page).click();
+
+  // 1. No-terminal welcome state: quick-start prompt card & slash menu card
+  await expect(log(page).getByRole("heading", { name: "运维与连接助手已就绪", exact: true })).toBeVisible();
+  const welcomeGroup = log(page).getByRole("group", { name: "快捷启动建议", exact: true });
+  await expect(welcomeGroup.getByRole("button")).toHaveCount(3);
+
+  await welcomeGroup.getByRole("button", { name: /排查 SSH 连接或配置问题/u }).click();
+  await expect(question(page)).toHaveValue(/排查 SSH 连接超时/u);
+  await expect(question(page)).toBeFocused();
+
+  await welcomeGroup.getByRole("button", { name: /浏览 \/ 快捷提示词模板/u }).click();
+  await expect(question(page)).toHaveValue("/");
+  await expect(question(page)).toBeFocused();
+  await expect(panel(page).getByRole("listbox", { name: "快捷提示词模板列表", exact: true })).toBeVisible();
+  await question(page).fill("");
+
+  // 2. Layered Escape inside Knowledge Base (note editor -> KB -> chat) & `返回对话` button focus return
+  const kbTrigger = panel(page).getByRole("button", { name: "知识库", exact: true });
+  await kbTrigger.click();
+  const kbView = panel(page).getByRole("region", { name: "本地知识库", exact: true });
+  await expect(kbView).toBeVisible();
+  await expect(panel(page).getByRole("heading", { name: "本地知识库", exact: true })).toBeVisible();
+
+  const newNoteBtn = kbView.getByRole("button", { name: "新建笔记", exact: true });
+  await newNoteBtn.click();
+  const noteTitleInput = kbView.getByLabel("笔记标题", { exact: true });
+  await noteTitleInput.fill("未保存草稿测试");
+  await page.keyboard.press("Escape");
+  await expect(noteTitleInput).toHaveCount(0);
+  await expect(kbView).toBeVisible();
+  await expect(newNoteBtn).toBeFocused();
+
+  await page.keyboard.press("Escape");
+  await expect(kbView).toHaveCount(0);
+  await expect(kbTrigger).toBeFocused();
+
+  await kbTrigger.click();
+  await expect(kbView).toBeVisible();
+  await newNoteBtn.click();
+  await kbView.getByLabel("笔记标题", { exact: true }).fill("终端输出异常排障手册");
+  await kbView.getByLabel("笔记内容（支持 Markdown # 标题分节）", { exact: true }).fill("# 端口监听排查\n终端异常时先使用 ss -lntp 检查监听队列。");
+  await kbView.getByRole("button", { name: "保存笔记", exact: true }).click();
+  await expect(kbView.getByText("知识笔记已保存并更新全文索引。", { exact: true })).toBeVisible();
+
+  const backBtn = panel(page).getByRole("button", { name: "返回对话", exact: true });
+  await expect(backBtn).toBeVisible();
+  await backBtn.click();
+  await expect(kbView).toHaveCount(0);
+  await expect(kbTrigger).toBeFocused();
+
+  const historyTrigger = panel(page).getByRole("button", { name: "历史会话", exact: true });
+  await historyTrigger.click();
+  await expect(panel(page).getByRole("heading", { name: "历史会话", exact: true })).toBeVisible();
+  await expect(backBtn).toBeVisible();
+  await backBtn.click();
+  await expect(panel(page).getByRole("heading", { name: "AI 助手", exact: true })).toBeVisible();
+  await expect(historyTrigger).toBeFocused();
+
+  // 3. Active terminal + ready knowledge badges & terminal tail quick-start card
+  await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).first().click();
+  const backend = await activeBackendId(page);
+  await outputSsh(page, backend, "nginx: [emerg] bind() to 0.0.0.0:80 failed (98: Address already in use)\r\n");
+
+  await expect(log(page).getByRole("heading", { name: "终端排障助手已就绪", exact: true })).toBeVisible();
+  const statusBadges = log(page).locator(".ai-assistant-welcome-badges");
+  await expect(statusBadges).toContainText(`已关联 · ${host.name}`);
+  await expect(statusBadges).toContainText("知识库 · 1 篇就绪");
+  await expect(welcomeGroup.getByRole("button")).toHaveCount(4);
+
+  await welcomeGroup.getByRole("button", { name: /分析最近终端输出/u }).click();
+  await expect(panel(page).getByLabel("发送前核对终端附件", { exact: true })).toHaveValue(/bind\(\) to 0\.0\.0\.0:80 failed/u);
+  await expect(question(page)).toHaveValue(/分析最近终端输出/u);
+  await expect(question(page)).toBeFocused();
+
+  // 4. Verify monospace code font (`Cascadia Code` / `Consolas`) on inline, fenced & tool/citation pre>code
+  await send(page).click();
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(1);
+  await emit(page, 0, {
+    type: "delta",
+    text: "请先运行行内 `ss -lntp` 核对占用进程：\n\n```bash\nss -lntp '( sport = :80 )'\n```",
+  });
+  await finish(page, 0);
+  await log(page).getByText(/查看引用的知识库片段/u).click();
+
+  const codeFonts = await log(page).evaluate(root => {
+    const blockCode = root.querySelector(".ai-assistant-code code");
+    const inlineCode = root.querySelector(".ai-assistant-markdown :not(pre) > code");
+    const toolPreCode = root.querySelector(".ai-assistant-tool-output code");
+    return {
+      blockFont: blockCode ? getComputedStyle(blockCode).fontFamily : "",
+      inlineFont: inlineCode ? getComputedStyle(inlineCode).fontFamily : "",
+      toolFont: toolPreCode ? getComputedStyle(toolPreCode).fontFamily : "",
+    };
+  });
+  expect(codeFonts.blockFont).toMatch(/Cascadia Code|Consolas/i);
+  expect(codeFonts.inlineFont).toMatch(/Cascadia Code|Consolas/i);
+  expect(codeFonts.toolFont).toMatch(/Cascadia Code|Consolas/i);
+
+  // 5. Narrow 280px sidebar & 920x620 short viewport: single-line title, unclipped mode pill, visible profile picker, zero overflow
+  const resize = page.getByRole("separator", { name: "调整 AI 助手宽度", exact: true });
+  await resize.press("Home");
+  await expect(resize).toHaveAttribute("aria-valuenow", "280");
+
+  const checkNarrowLayout = async () => {
+    const metrics = await panel(page).evaluate(aside => {
+      const root = aside.querySelector(".ai-assistant") as HTMLElement;
+      const heading = aside.querySelector(".ai-assistant-heading") as HTMLElement;
+      const h2 = heading.querySelector("h2") as HTMLElement;
+      const modeBtn = heading.querySelector('[aria-label="切换助手模式"]') as HTMLElement;
+      const modeLabel = modeBtn.querySelector(".ui-button-label") as HTMLElement | null;
+      const transcriptEl = aside.querySelector(".ai-assistant-transcript") as HTMLElement;
+      const toolbarEl = aside.querySelector(".ai-assistant-editor-toolbar") as HTMLElement;
+      const profileBtn = aside.querySelector('[aria-label="切换 AI 配置"]') as HTMLElement;
+      return {
+        rootOverflow: root.scrollWidth - root.clientWidth,
+        headingOverflow: heading.scrollWidth - heading.clientWidth,
+        transcriptOverflow: transcriptEl.scrollWidth - transcriptEl.clientWidth,
+        toolbarOverflow: toolbarEl.scrollWidth - toolbarEl.clientWidth,
+        h2Height: h2.getBoundingClientRect().height,
+        h2Overflow: h2.scrollWidth - h2.clientWidth,
+        modeClipped: modeLabel ? modeLabel.scrollWidth > modeLabel.clientWidth + 1 : false,
+        modeWidth: modeBtn.getBoundingClientRect().width,
+        profileWidth: profileBtn.getBoundingClientRect().width,
+      };
+    });
+    expect(metrics.rootOverflow).toBeLessThanOrEqual(1);
+    expect(metrics.headingOverflow).toBeLessThanOrEqual(1);
+    expect(metrics.transcriptOverflow).toBeLessThanOrEqual(1);
+    expect(metrics.toolbarOverflow).toBeLessThanOrEqual(1);
+    expect(metrics.h2Height).toBeLessThan(26);
+    expect(metrics.h2Overflow).toBeLessThanOrEqual(1);
+    expect(metrics.modeClipped).toBe(false);
+    expect(metrics.modeWidth).toBeGreaterThan(60);
+    expect(metrics.profileWidth).toBeGreaterThan(80);
+  };
+
+  await checkNarrowLayout();
+
+  // Also verify Knowledge Base subview header at 336px and 280px: zero horizontal overflow, unclipped close button, left-aligned title
+  const checkSubviewHeader = async () => {
+    const subviewMetrics = await panel(page).evaluate(aside => {
+      const heading = aside.querySelector(".ai-assistant-heading") as HTMLElement;
+      const backButton = heading.querySelector('[aria-label="返回对话"]') as HTMLElement;
+      const h2 = heading.querySelector("h2") as HTMLElement;
+      const closeBtn = heading.querySelector('[aria-label="收起 AI 助手"]') as HTMLElement;
+      const headingRect = heading.getBoundingClientRect();
+      const backRect = backButton.getBoundingClientRect();
+      const h2Rect = h2.getBoundingClientRect();
+      const closeRect = closeBtn.getBoundingClientRect();
+      return {
+        headingOverflow: heading.scrollWidth - heading.clientWidth,
+        closeVisibleInHeader: closeRect.right <= headingRect.right + 1 && closeRect.left >= headingRect.left - 1,
+        titleGapFromBack: h2Rect.left - backRect.right,
+      };
+    });
+    expect(subviewMetrics.headingOverflow).toBeLessThanOrEqual(1);
+    expect(subviewMetrics.closeVisibleInHeader).toBe(true);
+    expect(subviewMetrics.titleGapFromBack).toBeLessThanOrEqual(12);
+  };
+
+  await kbTrigger.click();
+  await expect(kbView).toBeVisible();
+  await checkSubviewHeader(); // at 280px
+
+  const sepBox = (await resize.boundingBox())!;
+  await page.mouse.move(sepBox.x, sepBox.y + 40);
+  await page.mouse.down();
+  await page.mouse.move(sepBox.x - 56, sepBox.y + 40);
+  await page.mouse.up();
+  await expect(resize).toHaveAttribute("aria-valuenow", "336");
+  await checkSubviewHeader(); // at 336px
+
+  await resize.press("Home");
+  await expect(resize).toHaveAttribute("aria-valuenow", "280");
+  await backBtn.click();
+  await expect(kbTrigger).toBeFocused();
+
+  await page.setViewportSize({ width: 920, height: 620 });
+  await panel(page).getByRole("button", { name: "新对话", exact: true }).click();
+  await expect(log(page).getByRole("heading", { name: "终端排障助手已就绪", exact: true })).toBeVisible();
+  await checkNarrowLayout();
+});

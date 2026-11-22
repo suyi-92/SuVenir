@@ -1,4 +1,4 @@
-import type {DialogActivationOptions} from '@mono-ui/core';
+import type {DialogActivationOptions} from '@sukit/core';
 import type {SharedRecoveryEntry} from './shared-recovery';
 import type {ToolSnapshot} from './tool-runtime';
 import type {SftpBatch,SftpConnection} from './sftp-files';

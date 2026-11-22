@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
-import { Badge, Button, Checkbox, Combobox, Notice, SelectField, TextArea, TextField } from "@mono-ui/core";
+import { Badge, Button, Checkbox, Combobox, Notice, SelectField, TextArea, TextField } from "@sukit/core";
 import { NativeSecretField } from "./NativeSecretField";
 import { formatMcpEnvInput, isLoopbackHttpEndpoint, parseMcpArgsInput, parseMcpEnvInput } from "./ai-assistant";
 import {

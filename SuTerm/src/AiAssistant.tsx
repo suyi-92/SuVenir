@@ -1,10 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type ComponentProps, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
-import { Button, DropdownMenu, IconButton, Notice, Popover, TextArea } from "@mono-ui/core";
-import { ArrowUp, BookOpen, ChevronDown, FileText, History, ImagePlus, MessageSquareMore, ScrollText, Slash, Square, TextCursorInput } from "lucide-react";
+import { Button, DropdownMenu, IconButton, Notice, Popover, TextArea } from "@sukit/core";
+import { Activity, ArrowUp, ChevronDown, FileSearch, FileText, ImagePlus, ScrollText, Slash, Square, Terminal, TextCursorInput } from "lucide-react";
 import { AssistantHistoryList } from "./AssistantHistoryList";
 import { AssistantKnowledgePanel } from "./AssistantKnowledgePanel";
 import { AssistantMarkdown } from "./AssistantMarkdown";
+import { AssistantShell, type AssistantShellSubview } from "./AssistantShell";
+import { AssistantWelcome, type AssistantWelcomeSuggestion } from "./AssistantWelcome";
 import { SuTermTooltip } from "./SuTermTooltip";
 import {
   assistantDefaultImagePrompt, assistantLocalFileLimitBytes, assistantMaxImageCount,
@@ -526,7 +528,7 @@ function TurnView({
 }
 
 function Conversation({
-  sessionId, assistantMode, autoRagEnabled, memorySnapshot, profile, activationEpoch, profileLoading, profileError, switching, draftPresent, activeSessionIdRef,
+  sessionId, assistantMode, autoRagEnabled, enabledKnowledgeCount, memorySnapshot, profile, activationEpoch, profileLoading, profileError, switching, draftPresent, activeSessionIdRef,
   hasRecordedTurnRef, activeTurnPresentRef, initialSession, hidden, profilePicker, profileFeedback, visible,
   terminalTarget, sessionInfo, captureTerminal, validateTerminalTarget, onDraftCommand, onSaveCommand, onRunTool, onConfirmConnectHost,
   resolveHostName, pendingAttachment, onConsumePendingAttachment,
@@ -537,6 +539,7 @@ function Conversation({
   sessionId: string;
   assistantMode: AssistantMode;
   autoRagEnabled: boolean;
+  enabledKnowledgeCount: number;
   memorySnapshot: AssistantMemorySnapshot;
   profile: AssistantProfile;
   activationEpoch: AssistantActivation["epoch"];
@@ -694,6 +697,7 @@ function Conversation({
     setSlashDismissedInput(null);
     setActiveSlashIndex(0);
     setError("");
+    editorInputRef.current?.focus({ preventScroll: true });
     requestAnimationFrame(() => {
       const input = editorInputRef.current;
       if (!input) return;
@@ -722,6 +726,7 @@ function Conversation({
     } else if (leadingSlashQuery === null) {
       setSlashMenuForcedOpen(true);
     }
+    editorInputRef.current?.focus({ preventScroll: true });
     requestAnimationFrame(() => {
       const input = editorInputRef.current;
       if (!input) return;
@@ -2124,6 +2129,118 @@ function Conversation({
     }));
   }
 
+  function focusEditorAtEnd() {
+    editorInputRef.current?.focus({ preventScroll: true });
+    requestAnimationFrame(() => {
+      const input = editorInputRef.current;
+      if (!input) return;
+      input.focus({ preventScroll: true });
+      const end = input.value.length;
+      input.setSelectionRange(end, end);
+    });
+  }
+
+  function prefillWelcomePrompt(nextPrompt: string) {
+    if (pending || switching || profileUnavailable) return;
+    setQuestion(nextPrompt);
+    setSlashMenuForcedOpen(false);
+    setSlashDismissedInput(null);
+    setError("");
+    focusEditorAtEnd();
+  }
+
+  function openSlashMenuFromWelcome() {
+    if (pending || switching || profileUnavailable) return;
+    setActiveSlashIndex(0);
+    setSlashDismissedInput(null);
+    setSlashMenuForcedOpen(false);
+    setQuestion("/");
+    setError("");
+    focusEditorAtEnd();
+  }
+
+  function startAnalyzeRecentTerminal() {
+    if (pending || switching || profileUnavailable) return;
+    setError("");
+    if (terminalTarget && (!attachment || stale)) {
+      try {
+        const captured = captureTerminal("tail");
+        const text = assistantSummary(captured.text);
+        if (text.trim()) {
+          setAttachment({ ...captured, text, kind: "tail" });
+        }
+      } catch {
+        // Keep quick-start smooth even when terminal scrollback is currently empty.
+      }
+    }
+    prefillWelcomePrompt("请分析最近终端输出中的关键信息或异常，并给出排查建议。");
+  }
+
+  const welcomeStatusBadges: string[] = [];
+  if (terminalTarget) {
+    welcomeStatusBadges.push(
+      terminalTarget.label ? `已关联 · ${terminalTarget.label}` : "已关联当前终端",
+    );
+  }
+  if (enabledKnowledgeCount > 0) {
+    welcomeStatusBadges.push(`知识库 · ${enabledKnowledgeCount} 篇就绪`);
+  }
+
+  const welcomeSuggestions: AssistantWelcomeSuggestion[] = terminalTarget
+    ? [
+        {
+          id: "analyze-tail",
+          icon: <ScrollText size={15} />,
+          title: "分析最近终端输出",
+          description: "自动附带当前终端摘录并定位异常线索",
+          onSelect: startAnalyzeRecentTerminal,
+        },
+        {
+          id: "check-network",
+          icon: <Activity size={15} />,
+          title: "排查连接与端口监听",
+          description: "梳理连通性、监听队列与防火墙检查步骤",
+          onSelect: () => prefillWelcomePrompt("请帮我排查当前主机的网络连接、服务端口监听与防火墙状态。"),
+        },
+        {
+          id: "explain-errors",
+          icon: <FileSearch size={15} />,
+          title: "解释报错与日志",
+          description: "解析错误堆栈、退出码或系统日志含义",
+          onSelect: () => prefillWelcomePrompt("请帮我解释以下报错或日志的根本原因，并给出安全的只读验证命令："),
+        },
+        {
+          id: "browse-slash",
+          icon: <Slash size={15} />,
+          title: "浏览 / 快捷模板",
+          description: "呼出内置与自定义运维提示词模板",
+          onSelect: openSlashMenuFromWelcome,
+        },
+      ]
+    : [
+        {
+          id: "ssh-config",
+          icon: <Terminal size={15} />,
+          title: "排查 SSH 连接或配置问题",
+          description: "定位超时、密钥权限、跳板机或 sshd 配置异常",
+          onSelect: () => prefillWelcomePrompt("请帮我排查 SSH 连接超时、密钥认证或 sshd 配置问题，并列出检查步骤。"),
+        },
+        {
+          id: "local-doc",
+          icon: <FileText size={15} />,
+          title: "分析本地日志或配置文档",
+          description: "填入排障提示，可配合下方按钮附加本地文档",
+          onSelect: () => prefillWelcomePrompt("请帮我分析所附配置文件或日志中的异常项与优化建议。"),
+        },
+        {
+          id: "browse-slash",
+          icon: <Slash size={15} />,
+          title: "浏览 / 快捷提示词模板",
+          description: "呼出内置与自定义运维排障提示词模板",
+          onSelect: openSlashMenuFromWelcome,
+        },
+      ];
+
   return <div className="ai-assistant-body" hidden={hidden}>
     {profileUnavailable && <div className="ai-assistant-unavailable">
       <Notice tone={profileLoading ? "info" : "danger"} announce>
@@ -2137,10 +2254,15 @@ function Conversation({
         const view = event.currentTarget;
         if (visible && !hidden) followReply.current = view.scrollHeight - view.scrollTop - view.clientHeight < 24;
       }}>
-      {!turns.length && !pending && <div className="ai-assistant-empty">
-        <MessageSquareMore size={26} aria-hidden="true" />
-        <p>{terminalTarget ? "可直接提问，也可以附加终端选区、摘录或本地文本文件。" : "在下方输入问题或附加本地日志/配置文件，开始对话。"}</p>
-      </div>}
+      {!turns.length && !pending && <AssistantWelcome
+        title={terminalTarget ? "终端排障助手已就绪" : "运维与连接助手已就绪"}
+        subtitle={terminalTarget
+          ? "可直接提问，或附加终端选区、摘录、截图与本地文档协同诊断。"
+          : "在下方输入问题，或附加本地日志、配置文件与截图开始排查。"}
+        disabled={switching || profileUnavailable || !!pending}
+        statusBadges={welcomeStatusBadges}
+        suggestions={welcomeSuggestions}
+      />}
       {turns.map(turn => <TurnView key={turn.id} turn={turn} outcome={turn.outcome}
         target={terminalTarget} currentProfileRevision={profile.connectionRevision}
         onDraftCommand={onDraftCommand} onSaveCommand={onSaveCommand} onConfirmConnect={handleConfirmConnect} />)}
@@ -2150,7 +2272,17 @@ function Conversation({
     </div>
     <input ref={imageFileInputRef} type="file" hidden multiple accept={imageFileAccept}
       data-testid="assistant-image-input" onChange={event => void handleImageFileChange(event)} />
-    <form className="ai-assistant-compose ui-scroll-area" autoComplete="off" onSubmit={event => {
+    <form className="ai-assistant-compose ui-scroll-area" autoComplete="off" onKeyDown={event => {
+      if (slashMenuOpen && event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+        event.preventDefault();
+        event.stopPropagation();
+        setSlashMenuForcedOpen(false);
+        if (leadingSlashQuery !== null) {
+          setSlashDismissedInput(question);
+        }
+        editorInputRef.current?.focus({ preventScroll: true });
+      }
+    }} onSubmit={event => {
       event.preventDefault();
       void send();
     }}>
@@ -2516,100 +2648,77 @@ export function AiAssistant({ onClose, onOpenSettings, enabledMcpToolCount = 0, 
   </div>;
 
   const subviewOpen = historyOpen || knowledgeOpen;
+  const activeSubview: AssistantShellSubview = historyOpen
+    ? "history"
+    : knowledgeOpen
+      ? "knowledge"
+      : "chat";
   const autoRagEnabled = knowledgeState.status.autoRag && knowledgeState.status.enabledCount > 0;
 
-  return <div className="ai-assistant" onKeyDown={event => {
-    if (subviewOpen && event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing && event.keyCode !== 229) {
-      event.preventDefault();
-      if (historyOpen) {
-        setHistoryOpen(false);
-        historyTriggerRef.current?.focus({ preventScroll: true });
-      } else if (knowledgeOpen) {
-        setKnowledgeOpen(false);
-        knowledgeTriggerRef.current?.focus({ preventScroll: true });
-      }
+  function returnToChatFromSubview() {
+    if (historyOpen) {
+      setHistoryOpen(false);
+      historyTriggerRef.current?.focus({ preventScroll: true });
+    } else if (knowledgeOpen) {
+      setKnowledgeOpen(false);
+      knowledgeTriggerRef.current?.focus({ preventScroll: true });
     }
-  }}>
-    <header className="ai-assistant-heading">
-      <div className="ai-assistant-heading-title">
-        <h2>{historyOpen ? "历史会话" : knowledgeOpen ? "本地知识库" : "AI 助手"}</h2>
-        {desktop && profile && !subviewOpen && <div className="ai-assistant-mode-picker"><DropdownMenu side="bottom" align="start" trigger={
-          <Button type="button" size="sm" variant="ghost"
-            disabled={switching} aria-label="切换助手模式"
-            aria-description={assistantMode === "agent"
-              ? "排障助手（启用工具）"
-              : assistantMode === "multi"
-                ? "多智能体（Supervisor 拆分与并行子智能体）"
-                : "仅问答（不调用工具）"}>
-            <span className="ai-assistant-mode-label">
-              <span>{assistantMode === "agent" ? "排障助手" : assistantMode === "multi" ? "多智能体" : "仅问答"}</span>
-              <ChevronDown size={12} aria-hidden="true" />
-            </span>
-          </Button>
-        } items={[
-          {
-            id: "agent",
-            label: assistantMode === "agent" ? "排障助手（当前 · 工作台与 MCP 工具）" : "排障助手（工作台与 MCP 工具）",
-            disabled: assistantMode === "agent",
-            onSelect: () => selectAssistantMode("agent"),
-          },
-          {
-            id: "multi",
-            label: assistantMode === "multi" ? "多智能体（当前 · Supervisor 与并行子智能体）" : "多智能体（Supervisor 与并行子智能体）",
-            disabled: assistantMode === "multi",
-            onSelect: () => selectAssistantMode("multi"),
-          },
-          {
-            id: "ask",
-            label: assistantMode === "ask" ? "仅问答（当前 · 纯问答与命令草稿）" : "仅问答（纯问答与命令草稿）",
-            disabled: assistantMode === "ask",
-            onSelect: () => selectAssistantMode("ask"),
-          },
-        ]} /></div>}
-      </div>
-      <div className="ai-assistant-heading-actions">
-        {desktop && <>
-          <SuTermTooltip content={knowledgeOpen ? "返回对话" : "本地知识库"}>
-            <Button ref={knowledgeTriggerRef} type="button" size="sm" variant={knowledgeOpen ? "secondary" : "ghost"} data-icon-only
-              aria-label="知识库" aria-pressed={knowledgeOpen} disabled={!profile || switching}
-              onClick={() => {
-                setConnectionDetailsOpen(false);
-                setHistoryOpen(false);
-                setKnowledgeOpen(previous => !previous);
-              }}>
-              <BookOpen size={15} aria-hidden="true" />
-            </Button>
-          </SuTermTooltip>
-          <SuTermTooltip content={historyOpen ? "返回对话" : "历史会话"}>
-            <Button ref={historyTriggerRef} type="button" size="sm" variant={historyOpen ? "secondary" : "ghost"} data-icon-only
-              aria-label="历史会话" aria-pressed={historyOpen} disabled={!profile || switching}
-              onClick={() => {
-                setConnectionDetailsOpen(false);
-                setKnowledgeOpen(false);
-                setHistoryLoadError("");
-                setHistoryOpen(previous => !previous);
-              }}>
-              <History size={15} aria-hidden="true" />
-            </Button>
-          </SuTermTooltip>
-          <SuTermTooltip content="新对话">
-            <IconButton label="新对话" icon="plus" size="sm" variant="ghost" disabled={!profile || switching}
-              onClick={() => {
-                setHistoryOpen(false);
-                setKnowledgeOpen(false);
-                setHistoryLoadError("");
-                resetToFreshConversation();
-              }} />
-          </SuTermTooltip>
-          <SuTermTooltip content="AI 助手设置">
-            <IconButton label="AI 助手设置" icon="settings" size="sm" variant="ghost" onClick={onOpenSettings} />
-          </SuTermTooltip>
-        </>}
-        <SuTermTooltip content="收起 AI 助手">
-          <IconButton label="收起 AI 助手" icon="close" size="sm" variant="ghost" onClick={onClose} />
-        </SuTermTooltip>
-      </div>
-    </header>
+  }
+
+  return <AssistantShell
+    title="AI 助手"
+    subview={activeSubview}
+    onBackToChat={returnToChatFromSubview}
+    mode={desktop && profile ? {
+      value: assistantMode,
+      disabled: switching,
+      onChange: selectAssistantMode,
+      options: [
+        {
+          id: "agent",
+          shortLabel: "排障助手",
+          menuLabel: assistantMode === "agent" ? "排障助手（当前 · 工作台与 MCP 工具）" : "排障助手（工作台与 MCP 工具）",
+          description: "排障助手（启用工具）",
+        },
+        {
+          id: "multi",
+          shortLabel: "多智能体",
+          menuLabel: assistantMode === "multi" ? "多智能体（当前 · Supervisor 与并行子智能体）" : "多智能体（Supervisor 与并行子智能体）",
+          description: "多智能体（Supervisor 拆分与并行子智能体）",
+        },
+        {
+          id: "ask",
+          shortLabel: "仅问答",
+          menuLabel: assistantMode === "ask" ? "仅问答（当前 · 纯问答与命令草稿）" : "仅问答（纯问答与命令草稿）",
+          description: "仅问答（不调用工具）",
+        },
+      ],
+    } : null}
+    showDesktopActions={desktop}
+    actionsDisabled={!profile || switching}
+    knowledgeTriggerRef={knowledgeTriggerRef}
+    historyTriggerRef={historyTriggerRef}
+    onToggleKnowledge={() => {
+      setConnectionDetailsOpen(false);
+      setHistoryOpen(false);
+      setKnowledgeOpen(previous => !previous);
+    }}
+    onToggleHistory={() => {
+      setConnectionDetailsOpen(false);
+      setKnowledgeOpen(false);
+      setHistoryLoadError("");
+      setHistoryOpen(previous => !previous);
+    }}
+    onNewConversation={() => {
+      setHistoryOpen(false);
+      setKnowledgeOpen(false);
+      setHistoryLoadError("");
+      resetToFreshConversation();
+    }}
+    onOpenSettings={onOpenSettings}
+    onClose={onClose}
+    renderTooltip={(content, child) => <SuTermTooltip content={content}>{child}</SuTermTooltip>}
+  >
     {desktop && profile && active ? <>
       {knowledgeOpen && <AssistantKnowledgePanel visible={knowledgeOpen && conversationProps.visible} disabled={switching} />}
       {historyOpen && <>
@@ -2631,7 +2740,8 @@ export function AiAssistant({ onClose, onOpenSettings, enabledMcpToolCount = 0, 
         />
       </>}
       <Conversation key={conversationKey} sessionId={currentSessionId} assistantMode={assistantMode}
-        autoRagEnabled={autoRagEnabled} memorySnapshot={memoryState.snapshot} profile={profile} activationEpoch={active.epoch}
+        autoRagEnabled={autoRagEnabled} enabledKnowledgeCount={knowledgeState.status.enabledCount}
+        memorySnapshot={memoryState.snapshot} profile={profile} activationEpoch={active.epoch}
         profileLoading={loading} profileError={error} switching={switching} draftPresent={draftPresent}
         activeSessionIdRef={activeSessionIdRef} hasRecordedTurnRef={hasRecordedTurnRef}
         activeTurnPresentRef={activeTurnPresentRef} initialSession={activeLoadedSession} hidden={subviewOpen}
@@ -2648,5 +2758,5 @@ export function AiAssistant({ onClose, onOpenSettings, enabledMcpToolCount = 0, 
             <Button size="sm" onClick={onOpenSettings}>配置 AI 助手</Button>
           </>}
       </div>}
-  </div>;
+  </AssistantShell>;
 }

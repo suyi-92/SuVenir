@@ -1,5 +1,5 @@
 import { useMemo, useState, type MouseEvent } from "react";
-import { Button, Notice } from "@mono-ui/core";
+import { Button, Notice } from "@sukit/core";
 import { SuTermTooltip } from "./SuTermTooltip";
 
 type Block =

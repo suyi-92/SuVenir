@@ -1,9 +1,9 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
-import { Button } from "@mono-ui/core";
+import { Button } from "@sukit/core";
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import "@mono-ui/core/styles.css";
+import "@sukit/core/styles.css";
 import "./app.css";
 
 const root = document.getElementById("root");

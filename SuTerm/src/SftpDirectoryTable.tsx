@@ -1,5 +1,5 @@
 import { memo, useCallback, useMemo, useRef, type ComponentProps } from "react";
-import { Button, Checkbox } from "@mono-ui/core";
+import { Button, Checkbox } from "@sukit/core";
 import type { SftpEntry } from "./sftp-files";
 import { displayRemote, sftpBytes, sftpEntryKinds } from "./sftp-display";
 

@@ -1,6 +1,6 @@
 import { NativeDialog as Dialog, useNativeWindows } from "./native-windows";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type DragEvent, type FormEvent, type ReactNode } from "react";
-import { Badge, Button, Checkbox, ContextMenu, Dialog as EmbeddedDialog, DropdownMenu, IconButton, type ContextMenuItem, type DialogHandle, Notice, Progress, SelectField, TextField } from "@mono-ui/core";
+import { Badge, Button, Checkbox, ContextMenu, Dialog as EmbeddedDialog, DropdownMenu, IconButton, type ContextMenuItem, type DialogHandle, Notice, Progress, SelectField, TextField } from "@sukit/core";
 import { invoke as invokeNative } from "@tauri-apps/api/core";
 import { Maximize2, Minimize2 } from "lucide-react";
 import { hostPickerOptions, type Host } from "./hosts";

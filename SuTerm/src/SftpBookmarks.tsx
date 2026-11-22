@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Button, IconButton, Notice, Popover } from "@mono-ui/core";
+import { Button, IconButton, Notice, Popover } from "@sukit/core";
 import { Bookmark } from "lucide-react";
 import { displayRemote } from "./sftp-display";
 import { readRemoteBookmarks, updateRemoteBookmark, type RemoteBookmark } from "./sftp-path-navigation";

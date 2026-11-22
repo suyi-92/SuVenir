@@ -1,5 +1,5 @@
 import { useRef, useState, type FormEvent } from "react";
-import { Button, Dialog, Notice, Tabs, TextField } from "@mono-ui/core";
+import { Button, Dialog, Notice, Tabs, TextField } from "@sukit/core";
 import { backupFileLimit, backupPassphraseMaximum, backupPassphraseMinimum, decryptHostBackup,
   encryptHostBackup, previewHostBackup, restoreHostBackup, type HostBackupPreview } from "./config-backup";
 import { readHostStorage, type HostStorageSnapshot } from "./host-storage";

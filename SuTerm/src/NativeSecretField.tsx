@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { TextField } from "@mono-ui/core";
+import { TextField } from "@sukit/core";
 
 /** Password contents stay in the input window and never appear as view props. */
 export function NativeSecretField({ label, name, disabled, onValueChange }: {

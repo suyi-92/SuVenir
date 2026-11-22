@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Button, Notice, SettingRow } from "@mono-ui/core";
+import { Button, Notice, SettingRow } from "@sukit/core";
 import { forgetSavedSshPassword, isDesktop, listSavedSshPasswords, type SavedSshPassword } from "./ssh";
 
 /** Keep credential management in the owner. Only endpoint metadata goes to the settings window. */

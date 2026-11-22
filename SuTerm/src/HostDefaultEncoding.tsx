@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Button, Notice, SelectField } from "@mono-ui/core";
+import { Button, Notice, SelectField } from "@sukit/core";
 import { readHostEncoding, saveHostEncoding } from "./host-encoding";
 import { terminalEncodings, type TerminalEncoding } from "./terminal-protocols";
 import type { Host } from "./hosts";

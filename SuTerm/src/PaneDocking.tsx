@@ -1,6 +1,6 @@
 import { useRef, useState, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
-import { DropdownMenu, IconButton, type MenuItem } from "@mono-ui/core";
+import { DropdownMenu, IconButton, type MenuItem } from "@sukit/core";
 import type { PaneDropSide } from "./workspace";
 import { dockingGuideLayouts, type PaneDockingGuideState, type PaneDragPreview, type TabReorderTarget } from "./use-pane-docking";
 import "./pane-docking.css";

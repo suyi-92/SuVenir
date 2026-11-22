@@ -7,7 +7,7 @@ import {
   Notice,
   SelectField,
   TextField,
-} from "@mono-ui/core";
+} from "@sukit/core";
 import { hostPickerOptions, type Host } from "./hosts";
 import { isDesktop } from "./ssh";
 import {

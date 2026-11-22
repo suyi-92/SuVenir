@@ -1,5 +1,5 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { Button, Notice, ThemeProvider, ToastProvider, TooltipProvider, useTheme } from "@mono-ui/core";
+import { Button, Notice, ThemeProvider, ToastProvider, TooltipProvider, useTheme } from "@sukit/core";
 import { NativeSftpClient } from "./native-sftp-window";
 import { SftpFiles } from "./SftpFiles";
 import { ToolAuthentication } from "./ToolConnectionCheck";

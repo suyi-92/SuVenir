@@ -1,4 +1,4 @@
-import { DropdownMenu, Tooltip, TooltipProvider } from "@mono-ui/core";
+import { DropdownMenu, Tooltip, TooltipProvider } from "@sukit/core";
 import type { ComponentProps } from "react";
 
 // Keep each tooltip's pointer grace area from blocking the next trigger.

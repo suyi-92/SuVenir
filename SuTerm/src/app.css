@@ -1,4 +1,4 @@
-@import "@mono-ui/core/styles.css";
+@import "@sukit/core/styles.css";
 
 * {
   box-sizing: border-box;
@@ -108,6 +108,19 @@ input {
   --app-muted: #a3adbc;
   --app-accent: #abc2ef;
   --app-selected: #242f42;
+}
+.workbench .ai-assistant {
+  --ai-bg: var(--app-sidebar);
+  --ai-surface: var(--app-panel);
+  --ai-subtle: var(--app-soft);
+  --ai-hover: color-mix(in srgb, var(--app-text) 6%, var(--app-panel));
+  --ai-selected: var(--app-selected);
+  --ai-border: var(--app-border);
+  --ai-border-strong: color-mix(in srgb, var(--app-text) 16%, var(--app-border));
+  --ai-text: var(--app-text);
+  --ai-secondary: color-mix(in srgb, var(--app-text) 72%, var(--app-muted));
+  --ai-muted: var(--app-muted);
+  --ai-accent: var(--app-accent);
 }
 .skip-link {
   position: fixed;
