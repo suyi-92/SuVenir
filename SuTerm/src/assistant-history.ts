@@ -2,6 +2,12 @@ import { useEffect, useSyncExternalStore } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { assistantErrorText } from "./assistant-profile";
 import type { AssistantAttachmentKind } from "./ai-assistant";
+import type {
+  AssistantStoredSubagentBoard,
+  AssistantStoredSubagentTask,
+} from "./assistant-multi-agent";
+
+export type { AssistantStoredSubagentBoard, AssistantStoredSubagentTask };
 
 export interface AssistantHistoryStatus {
   enabled: boolean;
@@ -39,6 +45,7 @@ export interface AssistantStoredTurn {
   attachmentKind: AssistantAttachmentKind | null;
   attachmentLabel: string | null;
   toolAudit?: AssistantToolAuditEntry[];
+  subagentBoard?: AssistantStoredSubagentBoard;
   createdAt: number;
 }
 
@@ -61,6 +68,7 @@ export interface RecordAssistantTurnInput {
   attachmentKind?: AssistantAttachmentKind | null;
   attachmentLabel?: string | null;
   toolAudit?: AssistantToolAuditEntry[];
+  subagentBoard?: AssistantStoredSubagentBoard;
 }
 
 const defaultStatus: AssistantHistoryStatus = {

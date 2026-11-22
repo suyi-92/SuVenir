@@ -33,6 +33,26 @@ export interface SubagentBoardState {
   tasks: SubagentTaskItem[];
 }
 
+export type StoredSubagentTaskStatus = "completed" | "failed" | "cancelled";
+
+export interface AssistantStoredSubagentTask {
+  taskId: string;
+  title: string;
+  role: SubagentRole;
+  hostId?: string;
+  hostName?: string;
+  status: StoredSubagentTaskStatus;
+  attempts: number;
+  toolSteps: string[];
+  resultSummary: string;
+  error?: string;
+}
+
+export interface AssistantStoredSubagentBoard {
+  planSummary: string;
+  tasks: AssistantStoredSubagentTask[];
+}
+
 export interface ParsedSubagentSpec {
   taskId: string;
   title: string;
@@ -345,4 +365,102 @@ export function formatMultiAgentAuditSummary(board: SubagentBoardState): string 
   return completed === total && total > 0
     ? `已完成多智能体协同：${completed}/${total} 项子任务完成${suffix}`
     : `多智能体协同结束：${completed}/${total} 项子任务完成${suffix}`;
+}
+
+function cleanStoredMultiline(text: string, maxChars: number): string {
+  const cleaned = text.replace(/\r\n?/gu, "\n").replace(controls, "").trim();
+  const chars = Array.from(cleaned);
+  return chars.length <= maxChars ? cleaned : chars.slice(0, maxChars).join("").trimEnd();
+}
+
+export function toStoredSubagentBoard(
+  board: SubagentBoardState | null | undefined,
+): AssistantStoredSubagentBoard | undefined {
+  if (!board || !Array.isArray(board.tasks) || board.tasks.length === 0) {
+    return undefined;
+  }
+  const tasks: AssistantStoredSubagentTask[] = [];
+  for (const rawTask of board.tasks.slice(0, maxTotalBoardTasks)) {
+    if (!isSubagentRole(rawTask.role)) continue;
+    const taskId = cleanLine(rawTask.taskId, 64);
+    const title = cleanLine(rawTask.title, 80);
+    if (!taskId || !title) continue;
+    const status: StoredSubagentTaskStatus =
+      rawTask.status === "completed" || rawTask.status === "failed"
+        ? rawTask.status
+        : "cancelled";
+    const hostId = rawTask.hostId ? cleanLine(rawTask.hostId, 128) : "";
+    const hostName = rawTask.hostName ? cleanLine(rawTask.hostName, 80) : "";
+    const attempts = Math.min(maxSubagentAttempts, Math.max(1, Math.trunc(rawTask.attempts || 1)));
+    const toolSteps = (rawTask.toolSteps ?? [])
+      .map(step => cleanLine(step, 200))
+      .filter(Boolean)
+      .slice(0, 6);
+    const resultSummary = cleanStoredMultiline(rawTask.resultSummary ?? "", 2_200);
+    const error = rawTask.error ? cleanLine(rawTask.error, 260) : "";
+    tasks.push({
+      taskId,
+      title,
+      role: rawTask.role,
+      ...(hostId ? { hostId } : {}),
+      ...(hostName ? { hostName } : {}),
+      status,
+      attempts,
+      toolSteps,
+      resultSummary,
+      ...(error ? { error } : {}),
+    });
+  }
+  if (tasks.length === 0) return undefined;
+  return {
+    planSummary: cleanLine(board.planSummary ?? "", 160),
+    tasks,
+  };
+}
+
+export function restoreSubagentBoard(
+  stored: AssistantStoredSubagentBoard | null | undefined,
+): SubagentBoardState | undefined {
+  if (!stored || !Array.isArray(stored.tasks) || stored.tasks.length === 0) {
+    return undefined;
+  }
+  const tasks: SubagentTaskItem[] = [];
+  for (const rawTask of stored.tasks.slice(0, maxTotalBoardTasks)) {
+    if (!isSubagentRole(rawTask.role)) continue;
+    const taskId = cleanLine(rawTask.taskId ?? "", 64);
+    const title = cleanLine(rawTask.title ?? "", 80);
+    if (!taskId || !title) continue;
+    const rawStatus = rawTask.status as string;
+    const status: StoredSubagentTaskStatus =
+      rawStatus === "completed" || rawStatus === "failed"
+        ? rawStatus
+        : "cancelled";
+    const hostId = rawTask.hostId ? cleanLine(rawTask.hostId, 128) : "";
+    const hostName = rawTask.hostName ? cleanLine(rawTask.hostName, 80) : "";
+    const attempts = Math.min(maxSubagentAttempts, Math.max(1, Math.trunc(rawTask.attempts || 1)));
+    const toolSteps = Array.isArray(rawTask.toolSteps)
+      ? rawTask.toolSteps.map(step => cleanLine(String(step), 200)).filter(Boolean).slice(0, 6)
+      : [];
+    const resultSummary = cleanStoredMultiline(rawTask.resultSummary ?? "", 2_200);
+    const error = rawTask.error ? cleanLine(rawTask.error, 260) : "";
+    tasks.push({
+      taskId,
+      title,
+      role: rawTask.role,
+      objective: "",
+      ...(hostId ? { hostId } : {}),
+      ...(hostName ? { hostName } : {}),
+      status,
+      attempts,
+      toolSteps,
+      livePreview: "",
+      resultSummary,
+      ...(error ? { error } : {}),
+    });
+  }
+  if (tasks.length === 0) return undefined;
+  return {
+    planSummary: cleanLine(stored.planSummary ?? "", 160),
+    tasks,
+  };
 }

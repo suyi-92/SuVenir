@@ -103,8 +103,15 @@ impl Deadlines {
     }
 }
 
+const POOL_MAX_IDLE_PER_HOST: usize = 4;
+const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+
 pub(super) fn client(https_only: bool, proxy_mode: ProxyMode) -> Result<Client, String> {
     client_with_proxy(https_only, proxy_mode, LOCAL_SOCKS5_PROXY)
+}
+
+pub(super) fn pooled_client(https_only: bool, proxy_mode: ProxyMode) -> Result<Client, String> {
+    client_with_proxy_and_pool(https_only, proxy_mode, LOCAL_SOCKS5_PROXY, true)
 }
 
 pub(super) fn client_with_proxy(
@@ -112,14 +119,29 @@ pub(super) fn client_with_proxy(
     proxy_mode: ProxyMode,
     local_proxy_url: &str,
 ) -> Result<Client, String> {
+    client_with_proxy_and_pool(https_only, proxy_mode, local_proxy_url, false)
+}
+
+pub(super) fn client_with_proxy_and_pool(
+    https_only: bool,
+    proxy_mode: ProxyMode,
+    local_proxy_url: &str,
+    pooled: bool,
+) -> Result<Client, String> {
     let mut builder = Client::builder()
         .https_only(https_only)
         .user_agent(concat!("SuTerm/", env!("CARGO_PKG_VERSION")))
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .min_tls_version(reqwest::tls::Version::TLS_1_2)
-        .connect_timeout(Duration::from_secs(12))
-        .pool_max_idle_per_host(0);
+        .connect_timeout(Duration::from_secs(12));
+    builder = if pooled {
+        builder
+            .pool_max_idle_per_host(POOL_MAX_IDLE_PER_HOST)
+            .pool_idle_timeout(POOL_IDLE_TIMEOUT)
+    } else {
+        builder.pool_max_idle_per_host(0)
+    };
     builder = match proxy_mode {
         ProxyMode::System => builder,
         ProxyMode::Direct => builder.no_proxy(),

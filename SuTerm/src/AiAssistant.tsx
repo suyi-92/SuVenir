@@ -24,7 +24,8 @@ import {
 } from "./assistant-knowledge";
 import {
   buildSubagentPrompt, formatMultiAgentAuditSummary, isToolAllowedForSubagent, maxSubagentRounds,
-  parseDispatchSubagentsInput, parseRetrySubagentInput, subagentRoleLabels, summarizeSubagentBoardResult,
+  parseDispatchSubagentsInput, parseRetrySubagentInput, restoreSubagentBoard, subagentRoleLabels,
+  summarizeSubagentBoardResult, toStoredSubagentBoard,
   type AssistantAgentRole, type SubagentBoardState, type SubagentTaskItem, type SubagentTaskStatus,
 } from "./assistant-multi-agent";
 import {
@@ -292,7 +293,7 @@ function SubagentBoardView({ board }: { board: SubagentBoardState }) {
         {task.status === "failed" && task.error && <p className="ai-assistant-subagent-error">失败原因：{task.error}</p>}
         {task.toolSteps.length > 0 && <p className="ai-assistant-subagent-steps">{task.toolSteps.join(" · ")}</p>}
         {(task.resultSummary || task.livePreview) && <details className="ai-assistant-tool-details">
-          <summary>{task.status === "completed" ? `查看${subagentRoleLabels[task.role]}汇报` : "查看实时执行进展"}</summary>
+          <summary>{task.status === "completed" || !task.livePreview ? `查看${subagentRoleLabels[task.role]}汇报` : "查看实时执行进展"}</summary>
           <pre className="ai-assistant-tool-output"><code>{task.resultSummary || task.livePreview}</code></pre>
         </details>}
       </li>)}
@@ -534,25 +535,29 @@ function Conversation({
 }) {
   const sessionIdRef = useRef<string>(sessionId);
   const [turns, setTurns] = useState<Array<DisplayTurn & { outcome: TurnOutcome }>>(() =>
-    (initialSession?.turns ?? []).map(stored => ({
-      id: stored.id,
-      question: stored.question,
-      answer: stored.answer,
-      outcome: stored.outcome,
-      truncated: stored.truncated,
-      attachedTerminal: stored.attachedTerminal,
-      profileRevision: stored.profileRevision,
-      source: null,
-      attachmentMeta: stored.attachedTerminal && stored.attachmentKind
-        ? { kind: stored.attachmentKind, label: stored.attachmentLabel ?? "" }
-        : null,
-      toolActions: stored.toolAudit?.map(entry => ({
-        id: entry.id,
-        summary: entry.summary,
-        tone: entry.tone,
-        ...(entry.command ? { details: { summaryLabel: "查看当时诊断命令", command: entry.command } } : {}),
-      })),
-    })),
+    (initialSession?.turns ?? []).map(stored => {
+      const subagentBoard = restoreSubagentBoard(stored.subagentBoard);
+      return {
+        id: stored.id,
+        question: stored.question,
+        answer: stored.answer,
+        outcome: stored.outcome,
+        truncated: stored.truncated,
+        attachedTerminal: stored.attachedTerminal,
+        profileRevision: stored.profileRevision,
+        source: null,
+        attachmentMeta: stored.attachedTerminal && stored.attachmentKind
+          ? { kind: stored.attachmentKind, label: stored.attachmentLabel ?? "" }
+          : null,
+        toolActions: stored.toolAudit?.map(entry => ({
+          id: entry.id,
+          summary: entry.summary,
+          tone: entry.tone,
+          ...(entry.command ? { details: { summaryLabel: "查看当时诊断命令", command: entry.command } } : {}),
+        })),
+        ...(subagentBoard ? { subagentBoard } : {}),
+      };
+    }),
   );
   const [pending, setPending] = useState<DisplayTurn | null>(null);
   const [question, setQuestion] = useState("");
@@ -702,6 +707,7 @@ function Conversation({
             ...(action.details?.command ? { command: action.details.command } : {}),
           }))
         : undefined;
+      const subagentBoard = toStoredSubagentBoard(finalized.subagentBoard);
       void recordAssistantHistoryTurn({
         sessionId: currentSessionId,
         turnId: finalized.id,
@@ -715,6 +721,7 @@ function Conversation({
         attachmentKind: finalized.source?.kind ?? null,
         attachmentLabel: finalized.source?.label || null,
         ...(toolAudit ? { toolAudit } : {}),
+        ...(subagentBoard ? { subagentBoard } : {}),
       }).then(saved => {
         if (saved && activeSessionIdRef.current === currentSessionId) hasRecordedTurnRef.current = true;
       }, () => undefined);

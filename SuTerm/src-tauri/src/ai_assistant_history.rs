@@ -1,6 +1,8 @@
 //! Bounded SQLite WAL storage for AI assistant conversations.
-//! Persists only question/answer text and attachment metadata labels — never
-//! raw terminal attachments, session info text, or API credentials.
+//! Persists only question/answer text, attachment metadata labels, sanitized tool
+//! audit summaries, and bounded multi-agent task boards (schema v3) — never raw
+//! terminal attachments, live streaming previews, raw command outputs, session
+//! info text, or API credentials.
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -33,6 +35,16 @@ const MAX_TOOL_AUDITS_PER_TURN: usize = 24;
 const MAX_AUDIT_ID_CHARS: usize = 128;
 const MAX_AUDIT_SUMMARY_CHARS: usize = 240;
 const MAX_AUDIT_COMMAND_CHARS: usize = 512;
+const MAX_BOARD_PLAN_CHARS: usize = 160;
+const MAX_BOARD_TASKS: usize = 8;
+const MAX_SUBAGENT_TASK_ID_CHARS: usize = 64;
+const MAX_SUBAGENT_TITLE_CHARS: usize = 80;
+const MAX_SUBAGENT_HOST_ID_CHARS: usize = 128;
+const MAX_SUBAGENT_HOST_NAME_CHARS: usize = 80;
+const MAX_SUBAGENT_TOOL_STEPS: usize = 6;
+const MAX_SUBAGENT_TOOL_STEP_CHARS: usize = 200;
+const MAX_SUBAGENT_RESULT_CHARS: usize = 2_200;
+const MAX_SUBAGENT_ERROR_CHARS: usize = 260;
 
 #[derive(Default, Clone)]
 pub struct AssistantHistory(Arc<Mutex<HistoryState>>);
@@ -103,6 +115,34 @@ pub struct ToolAuditEntry {
     pub command: Option<String>,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StoredSubagentTask {
+    pub task_id: String,
+    pub title: String,
+    pub role: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_name: Option<String>,
+    pub status: String,
+    pub attempts: u32,
+    #[serde(default)]
+    pub tool_steps: Vec<String>,
+    #[serde(default)]
+    pub result_summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StoredSubagentBoard {
+    #[serde(default)]
+    pub plan_summary: String,
+    pub tasks: Vec<StoredSubagentTask>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StoredTurn {
@@ -117,6 +157,8 @@ pub struct StoredTurn {
     pub attachment_kind: Option<String>,
     pub attachment_label: Option<String>,
     pub tool_audit: Vec<ToolAuditEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagent_board: Option<StoredSubagentBoard>,
     pub created_at: i64,
 }
 
@@ -149,6 +191,8 @@ pub struct RecordTurnInput {
     pub attachment_label: Option<String>,
     #[serde(default)]
     pub tool_audit: Vec<ToolAuditEntry>,
+    #[serde(default)]
+    pub subagent_board: Option<StoredSubagentBoard>,
 }
 
 fn failure(error: impl std::fmt::Display) -> String {
@@ -226,6 +270,193 @@ fn valid_attachment_kind(value: &str) -> bool {
 
 fn valid_audit_tone(value: &str) -> bool {
     matches!(value, "neutral" | "success" | "warning")
+}
+
+fn valid_subagent_role(value: &str) -> bool {
+    matches!(
+        value,
+        "host_inspector" | "knowledge_researcher" | "command_architect" | "mcp_specialist"
+    )
+}
+
+fn normalize_subagent_status(value: &str) -> Result<&'static str, String> {
+    match value {
+        "completed" => Ok("completed"),
+        "failed" => Ok("failed"),
+        "cancelled" | "running" | "waiting_approval" => Ok("cancelled"),
+        _ => Err("子智能体任务状态无效。".into()),
+    }
+}
+
+fn sanitize_multiline_chars(raw: &str, max_chars: usize) -> String {
+    let trimmed = raw.trim();
+    let mut out = String::new();
+    let mut count = 0usize;
+    let mut prev_cr = false;
+    for ch in trimmed.chars() {
+        if ch == '\r' {
+            if count >= max_chars {
+                break;
+            }
+            out.push('\n');
+            count += 1;
+            prev_cr = true;
+            continue;
+        }
+        if ch == '\n' && prev_cr {
+            prev_cr = false;
+            continue;
+        }
+        prev_cr = false;
+        if text_control(ch) {
+            continue;
+        }
+        if count >= max_chars {
+            break;
+        }
+        out.push(ch);
+        count += 1;
+    }
+    out.trim().to_owned()
+}
+
+fn sanitize_subagent_board(
+    board: Option<StoredSubagentBoard>,
+) -> Result<Option<String>, String> {
+    let Some(board) = board else {
+        return Ok(None);
+    };
+    if board.tasks.is_empty() {
+        return Ok(None);
+    }
+    let plan_summary = sanitize_single_line(&board.plan_summary, MAX_BOARD_PLAN_CHARS);
+    let mut tasks = Vec::with_capacity(board.tasks.len().min(MAX_BOARD_TASKS));
+    for task in board.tasks.into_iter().take(MAX_BOARD_TASKS) {
+        if !valid_subagent_role(&task.role) {
+            return Err("子智能体角色无效。".into());
+        }
+        let status = normalize_subagent_status(&task.status)?.to_owned();
+        let task_id = sanitize_single_line(&task.task_id, MAX_SUBAGENT_TASK_ID_CHARS);
+        let title = sanitize_single_line(&task.title, MAX_SUBAGENT_TITLE_CHARS);
+        if task_id.is_empty() || title.is_empty() {
+            return Err("子智能体任务标识或标题不能为空。".into());
+        }
+        let host_id = task
+            .host_id
+            .as_deref()
+            .map(|raw| sanitize_single_line(raw, MAX_SUBAGENT_HOST_ID_CHARS))
+            .filter(|value| !value.is_empty());
+        let host_name = task
+            .host_name
+            .as_deref()
+            .map(|raw| sanitize_single_line(raw, MAX_SUBAGENT_HOST_NAME_CHARS))
+            .filter(|value| !value.is_empty());
+        let attempts = task.attempts.clamp(1, 2);
+        let tool_steps = task
+            .tool_steps
+            .into_iter()
+            .take(64)
+            .map(|step| sanitize_single_line(&step, MAX_SUBAGENT_TOOL_STEP_CHARS))
+            .filter(|step| !step.is_empty())
+            .take(MAX_SUBAGENT_TOOL_STEPS)
+            .collect();
+        let result_summary =
+            sanitize_multiline_chars(&task.result_summary, MAX_SUBAGENT_RESULT_CHARS);
+        let error = task
+            .error
+            .as_deref()
+            .map(|raw| sanitize_single_line(raw, MAX_SUBAGENT_ERROR_CHARS))
+            .filter(|value| !value.is_empty());
+        tasks.push(StoredSubagentTask {
+            task_id,
+            title,
+            role: task.role,
+            host_id,
+            host_name,
+            status,
+            attempts,
+            tool_steps,
+            result_summary,
+            error,
+        });
+    }
+    if tasks.is_empty() {
+        return Ok(None);
+    }
+    serde_json::to_string(&StoredSubagentBoard {
+        plan_summary,
+        tasks,
+    })
+    .map(Some)
+    .map_err(|_| "无法编码多智能体任务看板摘要。".into())
+}
+
+fn decode_subagent_board(raw: Option<String>) -> Option<StoredSubagentBoard> {
+    let raw = raw?;
+    let parsed = serde_json::from_str::<StoredSubagentBoard>(&raw).ok()?;
+    let plan_summary = sanitize_single_line(&parsed.plan_summary, MAX_BOARD_PLAN_CHARS);
+    let tasks: Vec<StoredSubagentTask> = parsed
+        .tasks
+        .into_iter()
+        .filter_map(|task| {
+            if !valid_subagent_role(&task.role) {
+                return None;
+            }
+            let status = normalize_subagent_status(&task.status).ok()?.to_owned();
+            let task_id = sanitize_single_line(&task.task_id, MAX_SUBAGENT_TASK_ID_CHARS);
+            let title = sanitize_single_line(&task.title, MAX_SUBAGENT_TITLE_CHARS);
+            if task_id.is_empty() || title.is_empty() {
+                return None;
+            }
+            let host_id = task
+                .host_id
+                .as_deref()
+                .map(|raw| sanitize_single_line(raw, MAX_SUBAGENT_HOST_ID_CHARS))
+                .filter(|value| !value.is_empty());
+            let host_name = task
+                .host_name
+                .as_deref()
+                .map(|raw| sanitize_single_line(raw, MAX_SUBAGENT_HOST_NAME_CHARS))
+                .filter(|value| !value.is_empty());
+            let attempts = task.attempts.clamp(1, 2);
+            let tool_steps = task
+                .tool_steps
+                .into_iter()
+                .take(64)
+                .map(|step| sanitize_single_line(&step, MAX_SUBAGENT_TOOL_STEP_CHARS))
+                .filter(|step| !step.is_empty())
+                .take(MAX_SUBAGENT_TOOL_STEPS)
+                .collect();
+            let result_summary =
+                sanitize_multiline_chars(&task.result_summary, MAX_SUBAGENT_RESULT_CHARS);
+            let error = task
+                .error
+                .as_deref()
+                .map(|raw| sanitize_single_line(raw, MAX_SUBAGENT_ERROR_CHARS))
+                .filter(|value| !value.is_empty());
+            Some(StoredSubagentTask {
+                task_id,
+                title,
+                role: task.role,
+                host_id,
+                host_name,
+                status,
+                attempts,
+                tool_steps,
+                result_summary,
+                error,
+            })
+        })
+        .take(MAX_BOARD_TASKS)
+        .collect();
+    if tasks.is_empty() {
+        None
+    } else {
+        Some(StoredSubagentBoard {
+            plan_summary,
+            tasks,
+        })
+    }
 }
 
 fn sanitize_tool_audit(entries: Vec<ToolAuditEntry>) -> Result<Option<String>, String> {
@@ -422,7 +653,7 @@ impl Store {
         let version: i64 = connection
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(failure)?;
-        if !matches!(version, 0..=2) {
+        if !matches!(version, 0..=3) {
             return Err("AI 会话历史版本较新，已保留原库并停止写入。".into());
         }
         let existing_tables: i64 = connection
@@ -486,6 +717,7 @@ impl Store {
                      attachment_kind TEXT,
                      attachment_label TEXT,
                      tool_audit_json TEXT,
+                     subagent_board_json TEXT,
                      created_at INTEGER NOT NULL
                  );
                  CREATE INDEX IF NOT EXISTS turns_session_seq ON turns(session_id, seq ASC);
@@ -506,6 +738,22 @@ impl Store {
                     .map_err(failure)?;
             }
             tx.execute_batch("PRAGMA user_version=2;").map_err(failure)?;
+            tx.commit().map_err(failure)?;
+        }
+        if version < 3 {
+            let has_board_col: i64 = connection
+                .query_row(
+                    "SELECT count(*) FROM pragma_table_info('turns') WHERE name = 'subagent_board_json'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(failure)?;
+            let tx = connection.transaction().map_err(failure)?;
+            if has_board_col == 0 {
+                tx.execute_batch("ALTER TABLE turns ADD COLUMN subagent_board_json TEXT;")
+                    .map_err(failure)?;
+            }
+            tx.execute_batch("PRAGMA user_version=3;").map_err(failure)?;
             tx.commit().map_err(failure)?;
         }
         Ok(Self { connection, path })
@@ -648,7 +896,8 @@ impl Store {
             .connection
             .prepare(
                 "SELECT id, question, answer, outcome, truncated, profile_id, profile_revision,
-                        attached_terminal, attachment_kind, attachment_label, tool_audit_json, created_at
+                        attached_terminal, attachment_kind, attachment_label, tool_audit_json,
+                        subagent_board_json, created_at
                  FROM turns
                  WHERE session_id = ?1
                  ORDER BY seq ASC",
@@ -668,7 +917,8 @@ impl Store {
                     attachment_kind: row.get(8)?,
                     attachment_label: row.get(9)?,
                     tool_audit: decode_tool_audit(row.get(10)?),
-                    created_at: row.get(11)?,
+                    subagent_board: decode_subagent_board(row.get(11)?),
+                    created_at: row.get(12)?,
                 })
             })
             .map_err(failure)?;
@@ -712,6 +962,7 @@ impl Store {
         };
 
         let tool_audit_json = sanitize_tool_audit(input.tool_audit)?;
+        let subagent_board_json = sanitize_subagent_board(input.subagent_board)?;
 
         let session_id = input.session_id.to_string();
         let turn_id = input.turn_id.to_string();
@@ -761,8 +1012,9 @@ impl Store {
         tx.execute(
             "INSERT OR REPLACE INTO turns (
                  id, session_id, seq, question, answer, outcome, truncated,
-                 profile_id, profile_revision, attached_terminal, attachment_kind, attachment_label, tool_audit_json, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                 profile_id, profile_revision, attached_terminal, attachment_kind, attachment_label,
+                 tool_audit_json, subagent_board_json, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
             params![
                 turn_id,
                 session_id,
@@ -777,6 +1029,7 @@ impl Store {
                 attachment_kind,
                 attachment_label,
                 tool_audit_json,
+                subagent_board_json,
                 clock,
             ],
         )
@@ -1040,6 +1293,7 @@ mod tests {
             attachment_kind: None,
             attachment_label: None,
             tool_audit: Vec::new(),
+            subagent_board: None,
         }
     }
 
@@ -1249,8 +1503,14 @@ mod tests {
 
         let mut store = Store::open(db_path).unwrap();
         let old_detail = store.get(legacy_session, clock + 1000).unwrap().unwrap();
+        let migrated_ver: i64 = store
+            .connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(migrated_ver, 3);
         assert_eq!(old_detail.turns.len(), 1);
         assert!(old_detail.turns[0].tool_audit.is_empty());
+        assert!(old_detail.turns[0].subagent_board.is_none());
 
         let mut next = turn(legacy_session, "排查 SFTP 配置", "已完成只读诊断");
         next.attached_terminal = true;
@@ -1289,5 +1549,245 @@ mod tests {
             "stdout": "SECRET-OUTPUT"
         });
         assert!(serde_json::from_value::<ToolAuditEntry>(leaked).is_err());
+    }
+
+    #[test]
+    fn migrates_v2_to_v3_and_persists_bounded_sanitized_subagent_board() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("legacy-v2.sqlite3");
+        let v4_path = dir.path().join("future-v4.sqlite3");
+        {
+            let conn = Connection::open(&v4_path).unwrap();
+            conn.pragma_update(None, "user_version", 4).unwrap();
+        }
+        assert!(Store::open(v4_path).err().unwrap().contains("版本较新"));
+
+        let session_id = Uuid::new_v4();
+        let v2_turn_id = Uuid::new_v4();
+        let profile = Uuid::new_v4();
+        let rev = Uuid::new_v4();
+        let clock = 1_750_000_000_000i64;
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE settings (id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL, retention_days INTEGER NOT NULL);
+                 INSERT INTO settings VALUES (1, 1, 30);
+                 CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL, profile_id TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+                 CREATE TABLE turns (
+                     id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                     seq INTEGER NOT NULL, question TEXT NOT NULL, answer TEXT NOT NULL, outcome TEXT NOT NULL,
+                     truncated INTEGER NOT NULL, profile_id TEXT NOT NULL, profile_revision TEXT NOT NULL,
+                     attached_terminal INTEGER NOT NULL, attachment_kind TEXT, attachment_label TEXT,
+                     tool_audit_json TEXT, created_at INTEGER NOT NULL
+                 );
+                 PRAGMA user_version=2;",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO sessions VALUES (?1, 'v2 既有会话', ?2, ?3, ?3)",
+                params![session_id.to_string(), profile.to_string(), clock],
+            )
+            .unwrap();
+            let audit_json = serde_json::to_string(&vec![ToolAuditEntry {
+                id: "call_v2".into(),
+                summary: "已引用知识库：《网关 502 手册》（1 处片段）".into(),
+                tone: "neutral".into(),
+                command: None,
+            }])
+            .unwrap();
+            conn.execute(
+                "INSERT INTO turns VALUES (?1, ?2, 1, 'v2 问题', 'v2 回复', 'complete', 0, ?3, ?4, 0, NULL, NULL, ?5, ?6)",
+                params![
+                    v2_turn_id.to_string(),
+                    session_id.to_string(),
+                    profile.to_string(),
+                    rev.to_string(),
+                    audit_json,
+                    clock,
+                ],
+            )
+            .unwrap();
+        }
+
+        let mut store = Store::open(db_path).unwrap();
+        let ver: i64 = store
+            .connection
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        assert_eq!(ver, 3);
+
+        // Existing v2 session & tool_audit are preserved intact, with subagent_board == None
+        let migrated = store.get(session_id, clock + 500).unwrap().unwrap();
+        assert_eq!(migrated.turns.len(), 1);
+        assert_eq!(migrated.turns[0].tool_audit.len(), 1);
+        assert!(migrated.turns[0].subagent_board.is_none());
+
+        // Empty tasks vector must store NULL and read back as None
+        let mut empty_board_turn = turn(session_id, "普通单智能体问题", "普通回复");
+        empty_board_turn.subagent_board = Some(StoredSubagentBoard {
+            plan_summary: "空看板不应落盘".into(),
+            tasks: Vec::new(),
+        });
+        let empty_turn_id = empty_board_turn.turn_id.to_string();
+        assert!(store.record_turn(empty_board_turn, clock + 1000).unwrap());
+        let raw_null: Option<String> = store
+            .connection
+            .query_row(
+                "SELECT subagent_board_json FROM turns WHERE id = ?1",
+                params![empty_turn_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(raw_null.is_none());
+
+        // Oversized fields are truncated, running/waiting_approval normalize to cancelled, tasks cap at 8
+        let mut tasks = vec![
+            StoredSubagentTask {
+                task_id: format!("  id\n{}  ", "a".repeat(80)),
+                title: format!("巡检\t{}", "标".repeat(90)),
+                role: "host_inspector".into(),
+                host_id: Some("h".repeat(150)),
+                host_name: Some("机".repeat(100)),
+                status: "completed".into(),
+                attempts: 0,
+                tool_steps: (0..10)
+                    .map(|idx| format!("步骤{idx} {}", "步".repeat(220)))
+                    .collect(),
+                result_summary: format!("第一行\r\n\x07第二行{}", "结".repeat(2_300)),
+                error: None,
+            },
+            StoredSubagentTask {
+                task_id: "t-running".into(),
+                title: "执行中被中断".into(),
+                role: "knowledge_researcher".into(),
+                host_id: None,
+                host_name: None,
+                status: "running".into(),
+                attempts: 9,
+                tool_steps: Vec::new(),
+                result_summary: String::new(),
+                error: None,
+            },
+            StoredSubagentTask {
+                task_id: "t-waiting".into(),
+                title: "等待审批时停止".into(),
+                role: "mcp_specialist".into(),
+                host_id: None,
+                host_name: None,
+                status: "waiting_approval".into(),
+                attempts: 1,
+                tool_steps: Vec::new(),
+                result_summary: String::new(),
+                error: None,
+            },
+            StoredSubagentTask {
+                task_id: "t-failed".into(),
+                title: "方案生成失败".into(),
+                role: "command_architect".into(),
+                host_id: None,
+                host_name: None,
+                status: "failed".into(),
+                attempts: 2,
+                tool_steps: vec!["已检索常用指令".into()],
+                result_summary: String::new(),
+                error: Some(format!("错误\n{}", "错".repeat(300))),
+            },
+        ];
+        for extra in 0..6 {
+            tasks.push(StoredSubagentTask {
+                task_id: format!("extra-{extra}"),
+                title: format!("额外任务 {extra}"),
+                role: "host_inspector".into(),
+                host_id: None,
+                host_name: None,
+                status: "cancelled".into(),
+                attempts: 1,
+                tool_steps: Vec::new(),
+                result_summary: String::new(),
+                error: None,
+            });
+        }
+        let mut multi_turn = turn(session_id, "多智能体排查", "综合结论");
+        multi_turn.outcome = "stopped".into();
+        multi_turn.subagent_board = Some(StoredSubagentBoard {
+            plan_summary: format!("计划\r\n{}", "计".repeat(180)),
+            tasks,
+        });
+        assert!(store.record_turn(multi_turn, clock + 2000).unwrap());
+
+        let detail = store.get(session_id, clock + 3000).unwrap().unwrap();
+        assert_eq!(detail.turns.len(), 3);
+        assert!(detail.turns[1].subagent_board.is_none());
+        let board = detail.turns[2].subagent_board.as_ref().unwrap();
+        assert_eq!(board.plan_summary.chars().count(), MAX_BOARD_PLAN_CHARS);
+        assert_eq!(board.tasks.len(), MAX_BOARD_TASKS);
+        assert_eq!(board.tasks[0].task_id.chars().count(), MAX_SUBAGENT_TASK_ID_CHARS);
+        assert_eq!(board.tasks[0].title.chars().count(), MAX_SUBAGENT_TITLE_CHARS);
+        assert_eq!(
+            board.tasks[0].host_id.as_deref().unwrap().chars().count(),
+            MAX_SUBAGENT_HOST_ID_CHARS
+        );
+        assert_eq!(
+            board.tasks[0].host_name.as_deref().unwrap().chars().count(),
+            MAX_SUBAGENT_HOST_NAME_CHARS
+        );
+        assert_eq!(board.tasks[0].attempts, 1);
+        assert_eq!(board.tasks[0].tool_steps.len(), MAX_SUBAGENT_TOOL_STEPS);
+        assert_eq!(
+            board.tasks[0].tool_steps[0].chars().count(),
+            MAX_SUBAGENT_TOOL_STEP_CHARS
+        );
+        assert_eq!(
+            board.tasks[0].result_summary.chars().count(),
+            MAX_SUBAGENT_RESULT_CHARS
+        );
+        assert!(board.tasks[0].result_summary.starts_with("第一行\n第二行"));
+        assert!(!board.tasks[0].result_summary.contains('\x07'));
+        assert_eq!(board.tasks[1].status, "cancelled");
+        assert_eq!(board.tasks[1].attempts, 2);
+        assert_eq!(board.tasks[2].status, "cancelled");
+        assert_eq!(board.tasks[3].status, "failed");
+        assert_eq!(
+            board.tasks[3].error.as_deref().unwrap().chars().count(),
+            MAX_SUBAGENT_ERROR_CHARS
+        );
+
+        // Invalid role or invalid status must be rejected
+        for (bad_role, bad_status) in [
+            ("supervisor", "completed"),
+            ("arbitrary_agent", "completed"),
+            ("host_inspector", "in_progress"),
+        ] {
+            let mut bad_turn = turn(session_id, "bad", "bad");
+            bad_turn.subagent_board = Some(StoredSubagentBoard {
+                plan_summary: "bad".into(),
+                tasks: vec![StoredSubagentTask {
+                    task_id: "t1".into(),
+                    title: "标题".into(),
+                    role: bad_role.into(),
+                    host_id: None,
+                    host_name: None,
+                    status: bad_status.into(),
+                    attempts: 1,
+                    tool_steps: Vec::new(),
+                    result_summary: String::new(),
+                    error: None,
+                }],
+            });
+            assert!(store.record_turn(bad_turn, clock + 4000).is_err());
+        }
+
+        // livePreview / stdout / stderr must be rejected by serde deny_unknown_fields
+        for forbidden_key in ["livePreview", "stdout", "stderr", "objective"] {
+            let mut obj = serde_json::json!({
+                "taskId": "t1",
+                "title": "标题",
+                "role": "host_inspector",
+                "status": "completed",
+                "attempts": 1
+            });
+            obj[forbidden_key] = serde_json::json!("FORBIDDEN_SECRET");
+            assert!(serde_json::from_value::<StoredSubagentTask>(obj).is_err());
+        }
     }
 }

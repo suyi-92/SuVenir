@@ -832,3 +832,170 @@ fn multi_agent_roles_scope_system_prompts_and_prevent_recursive_subagent_tools()
         .unwrap()
         .contains("方案架构师"));
 }
+
+#[test]
+fn shared_http_client_hits_cache_across_concurrent_subagents_and_evicts_on_lifecycle_changes() {
+    let requests = Arc::new(Requests::default());
+    let a = Uuid::new_v4();
+    let b = Uuid::new_v4();
+    let a_rev_1 = Uuid::new_v4();
+    let a_rev_2 = Uuid::new_v4();
+    let b_rev = Uuid::new_v4();
+    let initial = profiles(Some(a), &[(a, a_rev_1), (b, b_rev)]);
+    assert_eq!(requests.collection(&initial).active.unwrap().profile_id, a);
+    assert!(lock(&requests.0).cached_client.is_none());
+
+    // First call builds pooled client; subsequent sequential + 4 concurrent calls reuse the exact cached entry
+    let _first = requests
+        .shared_http_client(a, a_rev_1, ProxyMode::System)
+        .unwrap();
+    assert_eq!(lock(&requests.0).client_build_count, 1);
+    assert_eq!(
+        lock(&requests.0).cached_client.as_ref().unwrap().generation,
+        1
+    );
+
+    thread::scope(|scope| {
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let reqs = Arc::clone(&requests);
+                scope.spawn(move || {
+                    reqs.shared_http_client(a, a_rev_1, ProxyMode::System)
+                        .unwrap()
+                })
+            })
+            .collect();
+        for handle in handles {
+            let _client = handle.join().unwrap();
+        }
+    });
+    assert_eq!(lock(&requests.0).client_build_count, 1);
+
+    // Changing ProxyMode replaces cached client immediately
+    let _local = requests
+        .shared_http_client(a, a_rev_1, ProxyMode::Local)
+        .unwrap();
+    assert_eq!(lock(&requests.0).client_build_count, 2);
+    assert_eq!(
+        lock(&requests.0).cached_client.as_ref().unwrap().generation,
+        2
+    );
+
+    // Changing connection_revision replaces cached client immediately
+    let _rev2 = requests
+        .shared_http_client(a, a_rev_2, ProxyMode::Local)
+        .unwrap();
+    assert_eq!(lock(&requests.0).client_build_count, 3);
+
+    // Registry::reconcile evicts cached_client immediately when active profile's connection_revision changes
+    let updated_active = profiles(Some(a), &[(a, a_rev_2), (b, b_rev)]);
+    let _ = requests.collection(&updated_active);
+    assert!(lock(&requests.0).cached_client.is_none());
+
+    // Re-cache on active profile a, then switch to profile b -> Registry::select evicts cached_client
+    let _ = requests
+        .shared_http_client(a, a_rev_2, ProxyMode::Direct)
+        .unwrap();
+    assert!(lock(&requests.0).cached_client.is_some());
+    requests.activate(&updated_active, b).unwrap();
+    assert!(lock(&requests.0).cached_client.is_none());
+
+    // Re-cache on active profile b, then delete profile b -> Registry::reconcile evicts cached_client
+    let _ = requests
+        .shared_http_client(b, b_rev, ProxyMode::Direct)
+        .unwrap();
+    assert!(lock(&requests.0).cached_client.is_some());
+    let deleted_b = profiles(Some(a), &[(a, a_rev_2)]);
+    assert!(requests.collection(&deleted_b).active.is_none());
+    assert!(lock(&requests.0).cached_client.is_none());
+
+    // Re-cache, then call cancel_all() (page reload / app shutdown) -> evicts cached_client
+    requests.activate(&deleted_b, a).unwrap();
+    let _ = requests
+        .shared_http_client(a, a_rev_2, ProxyMode::Direct)
+        .unwrap();
+    assert!(lock(&requests.0).cached_client.is_some());
+    requests.cancel_all();
+    assert!(lock(&requests.0).cached_client.is_none());
+
+    // Verify actual TCP keep-alive socket reuse across multiple rounds with pooled client
+    let (url, listener) = fixture_listener();
+    let server = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let socket = loop {
+            match listener.accept() {
+                Ok((socket, _)) => break socket,
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "missing pooled connection");
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(err) => panic!("accept failed: {err}"),
+            }
+        };
+        socket.set_nonblocking(false).unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        socket
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = BufReader::new(socket);
+        for round in 0..2 {
+            let mut content_len = 0usize;
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(val) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    content_len = val.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0u8; content_len];
+            reader.read_exact(&mut body).unwrap();
+            let reply = format!(
+                "{{\"choices\":[{{\"message\":{{\"content\":\"round-{round}\"}}}}]}}"
+            );
+            write!(
+                reader.get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+            reader.get_mut().flush().unwrap();
+        }
+        // Confirm no second TCP socket was opened for the two rounds
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    });
+
+    let profile_id = Uuid::new_v4();
+    let conn_rev = Uuid::new_v4();
+    tauri::async_runtime::block_on(async {
+        for expected in ["round-0", "round-1"] {
+            let pooled = requests
+                .shared_http_client_inner(profile_id, conn_rev, ProxyMode::Direct, false)
+                .unwrap();
+            let mut got = String::new();
+            Transport::open(
+                &pooled,
+                url.clone(),
+                Some("pool-key"),
+                request_body("example-model", &question(), true, false).unwrap(),
+                true,
+                CHAT_LIMITS,
+            )
+            .await
+            .unwrap()
+            .chat(|text| {
+                got.push_str(&text);
+                Ok(())
+            })
+            .await
+            .unwrap();
+            assert_eq!(got, expected);
+        }
+    });
+    server.join().unwrap();
+}

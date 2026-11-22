@@ -15,7 +15,8 @@ import {
 } from "../src/assistant-tools.ts";
 import {
   buildSubagentPrompt, formatMultiAgentAuditSummary, isToolAllowedForSubagent,
-  parseDispatchSubagentsInput, parseRetrySubagentInput, summarizeSubagentBoardResult,
+  parseDispatchSubagentsInput, parseRetrySubagentInput, restoreSubagentBoard,
+  summarizeSubagentBoardResult, toStoredSubagentBoard,
   type SubagentBoardState,
 } from "../src/assistant-multi-agent.ts";
 
@@ -586,4 +587,43 @@ test("Stage 5 multi-agent parser, capability allowlists, shared board context, a
   assert.equal(summary.failedCount, 0);
   assert.equal(summary.recoveredCount, 1);
   assert.equal(formatMultiAgentAuditSummary(recoveredBoard), "已完成多智能体协同：2/2 项子任务完成（含 1 次失败恢复）");
+
+  // Stored history board strips livePreview & objective, normalizes running/waiting_approval -> cancelled, and round-trips 1:1
+  assert.equal(toStoredSubagentBoard({ planSummary: "空", tasks: [] }), undefined);
+  const storedBoard = toStoredSubagentBoard({
+    planSummary: "并行排障计划\n第二行",
+    tasks: [
+      {
+        ...recoveredBoard.tasks[0],
+        livePreview: "STREAMING_LIVE_SECRET",
+      },
+      {
+        taskId: "mid-stop",
+        title: "审批中被停止",
+        role: "mcp_specialist",
+        objective: "PRIVATE_OBJECTIVE",
+        status: "waiting_approval",
+        attempts: 5,
+        toolSteps: ["步骤 A"],
+        livePreview: "PARTIAL_PREVIEW_SECRET",
+        resultSummary: "",
+      },
+    ],
+  });
+  assert.ok(storedBoard);
+  assert.equal(storedBoard.planSummary, "并行排障计划 第二行");
+  assert.ok(!("livePreview" in storedBoard.tasks[0]));
+  assert.ok(!("objective" in storedBoard.tasks[0]));
+  assert.ok(!JSON.stringify(storedBoard).includes("STREAMING_LIVE_SECRET"));
+  assert.ok(!JSON.stringify(storedBoard).includes("PARTIAL_PREVIEW_SECRET"));
+  assert.equal(storedBoard.tasks[1].status, "cancelled");
+  assert.equal(storedBoard.tasks[1].attempts, 2);
+
+  const replayed = restoreSubagentBoard(storedBoard);
+  assert.ok(replayed);
+  assert.equal(replayed.tasks.length, 2);
+  assert.equal(replayed.tasks[0].livePreview, "");
+  assert.equal(replayed.tasks[0].objective, "");
+  assert.equal(replayed.tasks[0].resultSummary, "根分区使用率 94%，nginx worker 正常。");
+  assert.equal(replayed.tasks[1].status, "cancelled");
 });

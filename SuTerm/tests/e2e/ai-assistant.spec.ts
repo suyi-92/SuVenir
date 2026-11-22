@@ -21,11 +21,19 @@ type StreamMessage =
   | { type: "done"; truncated?: boolean };
 type ModelQuery = { id: string | null; endpoint: string; expectedRevision: string | null; keyAction: string; keyProvided: boolean };
 type ToolAuditRecord = { id: string; summary: string; tone: "neutral" | "success" | "warning"; command?: string };
+type SubagentTaskRecord = {
+  taskId: string; title: string;
+  role: "host_inspector" | "knowledge_researcher" | "command_architect" | "mcp_specialist";
+  hostId?: string; hostName?: string;
+  status: "completed" | "failed" | "cancelled";
+  attempts: number; toolSteps: string[]; resultSummary: string; error?: string;
+};
+type SubagentBoardRecord = { planSummary: string; tasks: SubagentTaskRecord[] };
 type HistoryTurnRecord = {
   sessionId: string; turnId: string; titleHint?: string; question: string; answer: string;
   outcome: "complete" | "stopped" | "failed"; truncated: boolean; profileId: string; profileRevision: string;
   attachedTerminal: boolean; attachmentKind?: "selection" | "tail" | "local-file" | "sftp-file" | null;
-  attachmentLabel?: string | null; toolAudit?: ToolAuditRecord[];
+  attachmentLabel?: string | null; toolAudit?: ToolAuditRecord[]; subagentBoard?: SubagentBoardRecord;
 };
 type StoredHistoryState = {
   enabled: boolean;
@@ -36,7 +44,7 @@ type StoredHistoryState = {
       id: string; question: string; answer: string; outcome: "complete" | "stopped" | "failed"; truncated: boolean;
       profileId: string; profileRevision: string; attachedTerminal: boolean;
       attachmentKind: "selection" | "tail" | "local-file" | "sftp-file" | null; attachmentLabel: string | null;
-      toolAudit?: ToolAuditRecord[]; createdAt: number;
+      toolAudit?: ToolAuditRecord[]; subagentBoard?: SubagentBoardRecord; createdAt: number;
     }>;
   }>;
 };
@@ -316,6 +324,7 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
           attachedTerminal: Boolean(input.attachedTerminal),
           attachmentKind: input.attachmentKind ?? null, attachmentLabel: input.attachmentLabel ?? null,
           toolAudit: input.toolAudit ?? [],
+          ...(input.subagentBoard?.tasks?.length ? { subagentBoard: structuredClone(input.subagentBoard) } : {}),
           createdAt: now,
         };
         if (existing) {
@@ -1909,12 +1918,28 @@ test("Stage 5 multi-agent supervisor dispatches parallel subagents, shares task 
   await boardRegion.getByText("查看主机巡检员汇报", { exact: true }).click();
   await expect(boardRegion).toContainText("主机根分区占用已达 94%");
 
-  // 8. Verify history audit records sanitized multi-agent & recovery trail without raw SSH stdout
+  // 8. Verify history audit records sanitized multi-agent & recovery trail without raw SSH stdout or livePreview
   await expect.poll(async () => (await getFixture(page)).historyWrites.length).toBe(1);
   const historyTurn = (await getFixture(page)).historyWrites[0];
   expect(JSON.stringify(historyTurn)).not.toContain("SUBAGENT_RAW_SSH_SECRET");
+  expect(JSON.stringify(historyTurn)).not.toContain("livePreview");
+  expect(historyTurn.subagentBoard?.tasks).toHaveLength(3);
   expect(historyTurn.toolAudit).toEqual(expect.arrayContaining([
     expect.objectContaining({ summary: "[主机巡检员] 已执行远端诊断：助手测试主机（退出码 0）", command: "df -h", tone: "success" }),
     expect.objectContaining({ summary: "已完成失败恢复重试：《查询外部监控告警》（方案架构师）", tone: "success" }),
   ]));
+
+  // 9. Start a fresh conversation, then reopen from History to verify 1:1 SubagentBoardView replay
+  await panel(page).getByRole("button", { name: "新对话", exact: true }).click();
+  await expect(log(page).getByRole("region", { name: "多智能体任务看板", exact: true })).toHaveCount(0);
+
+  await panel(page).getByRole("button", { name: "历史会话", exact: true }).click();
+  await panel(page).getByRole("button", { name: /^并发排查助手测试主机磁盘/u }).click();
+
+  const replayedBoard = log(page).getByRole("region", { name: "多智能体任务看板", exact: true });
+  await expect(replayedBoard).toBeVisible();
+  await expect(replayedBoard).toContainText("已完成 3/3 · 含 1 次恢复");
+  await expect(replayedBoard).toContainText("重试 #2");
+  await replayedBoard.getByText("查看主机巡检员汇报", { exact: true }).click();
+  await expect(replayedBoard).toContainText("主机根分区占用已达 94%");
 });

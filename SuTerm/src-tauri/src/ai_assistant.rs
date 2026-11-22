@@ -6,9 +6,9 @@ mod profile;
 mod wire;
 
 use futures_util::future::{select, Either};
-use profile::{ModelsInput, ProfileInput, ProfileMetadata, Profiles, Snapshot, Store, TestInput};
-#[cfg(test)]
-use profile::ProxyMode;
+use profile::{
+    ModelsInput, ProfileInput, ProfileMetadata, Profiles, ProxyMode, Snapshot, Store, TestInput,
+};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -21,7 +21,7 @@ use std::{
 use tauri::{ipc::Channel, AppHandle, State};
 use tokio::sync::oneshot;
 use uuid::Uuid;
-use wire::{client, text_control, Transport, CHAT_LIMITS, TEST_LIMITS};
+use wire::{client, pooled_client, text_control, Transport, CHAT_LIMITS, TEST_LIMITS};
 
 const MAX_PLAIN_MESSAGES: usize = 9;
 const MAX_TOOL_ROUNDS: usize = 6;
@@ -771,6 +771,17 @@ fn request_body_with_role(
     .map_err(|_| "无法编码助手请求。".into())
 }
 
+struct CachedHttpClient {
+    profile_id: Uuid,
+    connection_revision: Uuid,
+    proxy_mode: ProxyMode,
+    #[cfg(test)]
+    https_only: bool,
+    #[cfg(test)]
+    generation: u64,
+    client: reqwest::Client,
+}
+
 #[derive(Default)]
 pub struct Requests(Mutex<Registry>);
 
@@ -780,6 +791,9 @@ struct Registry {
     recent: VecDeque<(Uuid, Instant)>,
     profiles_initialized: bool,
     selection: Option<(Activation, Uuid)>,
+    cached_client: Option<CachedHttpClient>,
+    #[cfg(test)]
+    client_build_count: u64,
 }
 
 struct RequestControl {
@@ -803,6 +817,7 @@ impl Registry {
     }
 
     fn select(&mut self, selection: Option<(Uuid, Uuid)>) {
+        self.cached_client = None;
         if let Some((active, _)) = self.selection {
             self.cancel_profile(active.profile_id);
         }
@@ -831,6 +846,7 @@ impl Registry {
             match profiles.connection_revision(active.profile_id) {
                 None => self.select(None),
                 Some(revision) if revision != previous_revision => {
+                    self.cached_client = None;
                     self.cancel_profile(active.profile_id);
                     self.selection = Some((active, revision));
                 }
@@ -932,6 +948,55 @@ impl Requests {
         ))
     }
 
+    fn shared_http_client(
+        &self,
+        profile_id: Uuid,
+        connection_revision: Uuid,
+        proxy_mode: ProxyMode,
+    ) -> Result<reqwest::Client, String> {
+        self.shared_http_client_inner(profile_id, connection_revision, proxy_mode, true)
+    }
+
+    fn shared_http_client_inner(
+        &self,
+        profile_id: Uuid,
+        connection_revision: Uuid,
+        proxy_mode: ProxyMode,
+        https_only: bool,
+    ) -> Result<reqwest::Client, String> {
+        let mut registry = lock(&self.0);
+        if let Some(cached) = &registry.cached_client {
+            #[cfg(test)]
+            let same_scheme = cached.https_only == https_only;
+            #[cfg(not(test))]
+            let same_scheme = true;
+            if same_scheme
+                && cached.profile_id == profile_id
+                && cached.connection_revision == connection_revision
+                && cached.proxy_mode == proxy_mode
+            {
+                return Ok(cached.client.clone());
+            }
+        }
+        let built = pooled_client(https_only, proxy_mode)?;
+        #[cfg(test)]
+        let generation = {
+            registry.client_build_count += 1;
+            registry.client_build_count
+        };
+        registry.cached_client = Some(CachedHttpClient {
+            profile_id,
+            connection_revision,
+            proxy_mode,
+            #[cfg(test)]
+            https_only,
+            #[cfg(test)]
+            generation,
+            client: built.clone(),
+        });
+        Ok(built)
+    }
+
     fn cancel(&self, id: Uuid) {
         let mut registry = lock(&self.0);
         if let Some(control) = registry.active.get(&id) {
@@ -944,7 +1009,9 @@ impl Requests {
     }
 
     pub fn cancel_all(&self) {
-        for control in lock(&self.0).active.values() {
+        let mut registry = lock(&self.0);
+        registry.cached_client = None;
+        for control in registry.active.values() {
             control.cancel();
         }
     }
@@ -1122,7 +1189,7 @@ pub async fn assistant_chat_stream(
     request: ChatRequest,
     on_event: Channel<ChatEvent>,
 ) -> Result<(), String> {
-    let (snapshot, active, cancelled) = {
+    let (snapshot, http_client, active, cancelled) = {
         let _lock = Store::lock()?;
         let store = Store::for_app(&app)?;
         let profiles = store.load()?;
@@ -1133,7 +1200,12 @@ pub async fn assistant_chat_stream(
         };
         let (active, cancelled) = requests.register(request.request_id, activation)?;
         let snapshot = store.snapshot(&profiles, request.profile_id, request.revision)?;
-        (snapshot, active, cancelled)
+        let http_client = requests.shared_http_client(
+            request.profile_id,
+            request.revision,
+            snapshot.proxy_mode,
+        )?;
+        (snapshot, http_client, active, cancelled)
     };
     let extra_tools = if request.enable_tools
         && matches!(request.agent_role, None | Some(AgentRole::McpSpecialist))
@@ -1165,11 +1237,9 @@ pub async fn assistant_chat_stream(
     };
     let Snapshot {
         endpoint,
-        proxy_mode,
         api_key,
         ..
     } = snapshot;
-    let http_client = client(true, proxy_mode)?;
     cancellable(cancelled, async {
         let key_ref = api_key.as_ref().map(|key| key.as_str());
         let (transport, allow_tools) = match Transport::open_checked(
