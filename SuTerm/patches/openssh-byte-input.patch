@@ -2288,8 +2288,12 @@ diff --git a/sshconnect2.c b/sshconnect2.c
  
  /*
   * SSH2 key exchange
-@@ -339,6 +344,9 @@
+@@ -337,8 +342,13 @@ struct cauthctxt {
+ 	/* kbd-interactive */
+ 	int info_req_seen;
  	int attempt_kbdint;
++	int suterm_kbdint_ineligible;
++	char suterm_kbdint_prompt[513];
  	/* password */
  	int attempt_passwd;
 +	u_int suterm_password_attempt;
@@ -2298,7 +2302,7 @@ diff --git a/sshconnect2.c b/sshconnect2.c
  	/* generic */
  	void *methoddata;
  };
-@@ -433,6 +441,14 @@
+@@ -433,6 +443,14 @@ ssh_userauth2(struct ssh *ssh, const char *local_user,
  	if (options.preferred_authentications == NULL)
  		options.preferred_authentications = authmethods_get();
  
@@ -2313,16 +2317,17 @@ diff --git a/sshconnect2.c b/sshconnect2.c
  	/* setup authentication context */
  	memset(&authctxt, 0, sizeof(authctxt));
  	authctxt.server_user = server_user;
-@@ -604,6 +620,8 @@
+@@ -604,6 +622,9 @@ input_userauth_success(int type, u_int32_t seq, struct ssh *ssh)
  		authctxt->method->cleanup(ssh);
  	free(authctxt->methoddata);
  	authctxt->methoddata = NULL;
 +	suterm_broker_password_result(authctxt->suterm_password_attempt, "accepted");
 +	authctxt->suterm_password_attempt = 0;
++	authctxt->suterm_password_automatic = 0;
  	authctxt->success = 1;			/* break out */
  	ssh_dispatch_set(ssh, SSH2_MSG_EXT_INFO, dispatch_protocol_error);
  	return 0;
-@@ -639,7 +657,16 @@
+@@ -639,7 +660,24 @@ input_userauth_failure(int type, u_int32_t seq, struct ssh *ssh)
  	    sshpkt_get_end(ssh) != 0)
  		goto out;
  
@@ -2330,16 +2335,24 @@ diff --git a/sshconnect2.c b/sshconnect2.c
 +		suterm_broker_password_result(authctxt->suterm_password_attempt,
 +		    partial ? "partial" : "rejected");
 +		/* A rejected automatic response leaves all manual prompts available. */
-+		if (!partial && authctxt->suterm_password_automatic)
-+			authctxt->attempt_passwd--;
++		if (!partial && authctxt->suterm_password_automatic &&
++		    authctxt->method != NULL) {
++			if (strcmp(authctxt->method->name, "keyboard-interactive") == 0 &&
++			    authctxt->attempt_kbdint > 0)
++				authctxt->attempt_kbdint--;
++			else if (strcmp(authctxt->method->name, "password") == 0 &&
++			    authctxt->attempt_passwd > 0)
++				authctxt->attempt_passwd--;
++		}
 +		authctxt->suterm_password_attempt = 0;
++		authctxt->suterm_password_automatic = 0;
 +	}
  	if (partial != 0) {
 +		authctxt->suterm_prior_partial = 1;
  		verbose("Authenticated using \"%s\" with partial success.",
  		    authctxt->method->name);
  		/* reset state */
-@@ -1080,7 +1107,11 @@
+@@ -1080,7 +1118,11 @@ userauth_passwd(struct ssh *ssh)
  		error("Permission denied, please try again.");
  
  	xasprintf(&prompt, "%s@%s's password: ", authctxt->server_user, host);
@@ -2352,12 +2365,287 @@ diff --git a/sshconnect2.c b/sshconnect2.c
  	if ((r = sshpkt_start(ssh, SSH2_MSG_USERAUTH_REQUEST)) != 0 ||
  	    (r = sshpkt_put_cstring(ssh, authctxt->server_user)) != 0 ||
  	    (r = sshpkt_put_cstring(ssh, authctxt->service)) != 0 ||
-@@ -1123,6 +1154,8 @@
+@@ -1123,6 +1165,9 @@ input_userauth_passwd_changereq(int type, u_int32_t seqnr, struct ssh *ssh)
  	if ((r = sshpkt_get_cstring(ssh, &info, NULL)) != 0 ||
  	    (r = sshpkt_get_cstring(ssh, &lang, NULL)) != 0)
  		goto out;
 +	suterm_broker_password_result(authctxt->suterm_password_attempt, "change-required");
 +	authctxt->suterm_password_attempt = 0;
++	authctxt->suterm_password_automatic = 0;
  	if (strlen(info) > 0)
  		logit("%s", info);
  	if ((r = sshpkt_start(ssh, SSH2_MSG_USERAUTH_REQUEST)) != 0 ||
+@@ -1943,6 +1988,194 @@ userauth_pubkey(struct ssh *ssh)
+ 	return (0);
+ }
+ 
++static int
++suterm_valid_utf8(const char *s, size_t max_len)
++{
++	const unsigned char *p = (const unsigned char *)s;
++	size_t len = 0;
++
++	if (p == NULL)
++		return 0;
++	while (*p != '\0') {
++		if (*p < 0x80) {
++			if (++len > max_len)
++				return 0;
++			p++;
++		} else if (*p >= 0xC2 && *p <= 0xDF) {
++			if (p[1] < 0x80 || p[1] > 0xBF || (len += 2) > max_len)
++				return 0;
++			p += 2;
++		} else if (*p == 0xE0) {
++			if (p[1] < 0xA0 || p[1] > 0xBF ||
++			    p[2] < 0x80 || p[2] > 0xBF || (len += 3) > max_len)
++				return 0;
++			p += 3;
++		} else if ((*p >= 0xE1 && *p <= 0xEC) || (*p >= 0xEE && *p <= 0xEF)) {
++			if (p[1] < 0x80 || p[1] > 0xBF ||
++			    p[2] < 0x80 || p[2] > 0xBF || (len += 3) > max_len)
++				return 0;
++			p += 3;
++		} else if (*p == 0xED) {
++			if (p[1] < 0x80 || p[1] > 0x9F ||
++			    p[2] < 0x80 || p[2] > 0xBF || (len += 3) > max_len)
++				return 0;
++			p += 3;
++		} else if (*p == 0xF0) {
++			if (p[1] < 0x90 || p[1] > 0xBF ||
++			    p[2] < 0x80 || p[2] > 0xBF ||
++			    p[3] < 0x80 || p[3] > 0xBF || (len += 4) > max_len)
++				return 0;
++			p += 4;
++		} else if (*p >= 0xF1 && *p <= 0xF3) {
++			if (p[1] < 0x80 || p[1] > 0xBF ||
++			    p[2] < 0x80 || p[2] > 0xBF ||
++			    p[3] < 0x80 || p[3] > 0xBF || (len += 4) > max_len)
++				return 0;
++			p += 4;
++		} else if (*p == 0xF4) {
++			if (p[1] < 0x80 || p[1] > 0x8F ||
++			    p[2] < 0x80 || p[2] > 0xBF ||
++			    p[3] < 0x80 || p[3] > 0xBF || (len += 4) > max_len)
++				return 0;
++			p += 4;
++		} else {
++			return 0;
++		}
++	}
++	return 1;
++}
++
++static int
++suterm_ascii_tolower(unsigned char c)
++{
++	return (c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c;
++}
++
++static int
++suterm_is_ascii_alnum(unsigned char c)
++{
++	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
++	    (c >= '0' && c <= '9');
++}
++
++static int
++suterm_contains_ascii_icase(const char *haystack, const char *needle,
++    int word_boundary)
++{
++	size_t i, nlen = strlen(needle);
++
++	if (nlen == 0)
++		return 0;
++	for (i = 0; haystack[i] != '\0'; i++) {
++		size_t j = 0;
++		while (j < nlen && haystack[i + j] != '\0' &&
++		    suterm_ascii_tolower((unsigned char)haystack[i + j]) ==
++		    suterm_ascii_tolower((unsigned char)needle[j]))
++			j++;
++		if (j == nlen) {
++			if (!word_boundary)
++				return 1;
++			if ((i == 0 || !suterm_is_ascii_alnum(
++			    (unsigned char)haystack[i - 1])) &&
++			    !suterm_is_ascii_alnum(
++			    (unsigned char)haystack[i + nlen]))
++				return 1;
++		}
++	}
++	return 0;
++}
++
++static int
++suterm_is_kbdint_password_prompt(const char *raw_prompt)
++{
++	static const char * const disallow_ascii_word[] = {
++		"new", "old", "pin", "code", "sms", "key", "duo", NULL
++	};
++	static const char * const disallow_ascii_substr[] = {
++		"current", "retype", "repeat", "again", "confirm", "verify",
++		"change", "expired", "one-time", "onetime", "otp", "totp",
++		"hotp", "passcode", "pincode", "token", "2fa", "mfa",
++		"second", "challenge", "verification", "authenticator",
++		"passphrase", "yubi", "radius", NULL
++	};
++	static const char * const disallow_utf8[] = {
++		/* UTF-8 change/confirm terms (Simplified & Traditional):
++		 * xin, dangqian, jiu, yuan, zaici, chongshu, queren, xiugai,
++		 * guoqi */
++		"\xe6\x96\xb0",
++		"\xe5\xbd\x93\xe5\x89\x8d",
++		"\xe7\x95\xb6\xe5\x89\x8d",
++		"\xe6\x97\xa7",
++		"\xe8\x88\x8a",
++		"\xe5\x8e\x9f",
++		"\xe5\x86\x8d\xe6\xac\xa1",
++		"\xe9\x87\x8d\xe8\xbe\x93",
++		"\xe9\x87\x8d\xe8\xbc\xb8",
++		"\xe7\xa1\xae\xe8\xae\xa4",
++		"\xe7\xa2\xba\xe8\xaa\x8d",
++		"\xe4\xbf\xae\xe6\x94\xb9",
++		"\xe8\xbf\x87\xe6\x9c\x9f",
++		"\xe9\x81\x8e\xe6\x9c\x9f",
++		/* UTF-8 OTP/MFA/key terms (Simplified & Traditional):
++		 * yicixing, dongtai, yanzhengma, lingpai, duanxin, jianxun,
++		 * shuangyinsu, shuangyinzi, erci, liangbu, linshi, suiji,
++		 * yao (Simplified & Traditional) */
++		"\xe4\xb8\x80\xe6\xac\xa1\xe6\x80\xa7",
++		"\xe5\x8a\xa8\xe6\x80\x81",
++		"\xe5\x8b\x95\xe6\x85\x8b",
++		"\xe9\xaa\x8c\xe8\xaf\x81\xe7\xa0\x81",
++		"\xe9\xa9\x97\xe8\xad\x89\xe7\xa2\xbc",
++		"\xe4\xbb\xa4\xe7\x89\x8c",
++		"\xe7\x9f\xad\xe4\xbf\xa1",
++		"\xe7\xb0\xa1\xe8\xa8\x8a",
++		"\xe5\x8f\x8c\xe5\x9b\xa0\xe7\xb4\xa0",
++		"\xe9\x9b\x99\xe5\x9b\xa0\xe7\xb4\xa0",
++		"\xe5\x8f\x8c\xe5\x9b\xa0\xe5\xad\x90",
++		"\xe9\x9b\x99\xe5\x9b\xa0\xe5\xad\x90",
++		"\xe4\xba\x8c\xe6\xac\xa1",
++		"\xe4\xb8\xa4\xe6\xad\xa5",
++		"\xe5\x85\xa9\xe6\xad\xa5",
++		"\xe4\xb8\xb4\xe6\x97\xb6",
++		"\xe8\x87\xa8\xe6\x99\x82",
++		"\xe9\x9a\x8f\xe6\x9c\xba",
++		"\xe9\x9a\xa8\xe6\xa9\x9f",
++		"\xe9\x92\xa5",
++		"\xe9\x91\xb0",
++		NULL
++	};
++	size_t i;
++
++	if (raw_prompt == NULL || raw_prompt[0] == '\0' ||
++	    !suterm_valid_utf8(raw_prompt, 512))
++		return 0;
++	for (i = 0; raw_prompt[i] != '\0'; i++) {
++		unsigned char c = (unsigned char)raw_prompt[i];
++		if ((c < 0x20 && c != '\t' && c != '\r' && c != '\n') ||
++		    c == 0x7f)
++			return 0;
++	}
++	/* Match ASCII "password" at word boundaries, or UTF-8 mima / kouling. */
++	if (!suterm_contains_ascii_icase(raw_prompt, "password", 1) &&
++	    strstr(raw_prompt, "\xe5\xaf\x86\xe7\xa0\x81") == NULL &&
++	    strstr(raw_prompt, "\xe5\x8f\xa3\xe4\xbb\xa4") == NULL)
++		return 0;
++	for (i = 0; disallow_ascii_word[i] != NULL; i++) {
++		if (suterm_contains_ascii_icase(raw_prompt,
++		    disallow_ascii_word[i], 1))
++			return 0;
++	}
++	for (i = 0; disallow_ascii_substr[i] != NULL; i++) {
++		if (suterm_contains_ascii_icase(raw_prompt,
++		    disallow_ascii_substr[i], 0))
++			return 0;
++	}
++	for (i = 0; disallow_utf8[i] != NULL; i++) {
++		if (strstr(raw_prompt, disallow_utf8[i]) != NULL)
++			return 0;
++	}
++	return 1;
++}
++
+ /*
+  * Send userauth request message specifying keyboard-interactive method.
+  */
+@@ -1962,6 +2195,8 @@ userauth_kbdint(struct ssh *ssh)
+ 	}
+ 
+ 	debug2("userauth_kbdint");
++	authctxt->suterm_kbdint_ineligible = 0;
++	authctxt->suterm_kbdint_prompt[0] = '\0';
+ 	if ((r = sshpkt_start(ssh, SSH2_MSG_USERAUTH_REQUEST)) != 0 ||
+ 	    (r = sshpkt_put_cstring(ssh, authctxt->server_user)) != 0 ||
+ 	    (r = sshpkt_put_cstring(ssh, authctxt->service)) != 0 ||
+@@ -2018,7 +2253,19 @@ input_userauth_info_req(int type, u_int32_t seq, struct ssh *ssh)
+ 		goto out;
+ 
+ 	debug2_f("num_prompts %d", num_prompts);
++	if (num_prompts > 1) {
++		if (authctxt->suterm_password_attempt != 0) {
++			suterm_broker_password_result(
++			    authctxt->suterm_password_attempt, "partial");
++			authctxt->suterm_password_attempt = 0;
++			authctxt->suterm_password_automatic = 0;
++		}
++		authctxt->suterm_kbdint_ineligible = 1;
++		authctxt->suterm_kbdint_prompt[0] = '\0';
++	}
+ 	for (i = 0; i < num_prompts; i++) {
++		int can_broker_password = 0;
++
+ 		if ((r = sshpkt_get_cstring(ssh, &prompt, NULL)) != 0 ||
+ 		    (r = sshpkt_get_u8(ssh, &echo)) != 0)
+ 			goto out;
+@@ -2026,7 +2273,48 @@ input_userauth_info_req(int type, u_int32_t seq, struct ssh *ssh)
+ 		    authctxt->server_user, options.host_key_alias ?
+ 		    options.host_key_alias : authctxt->host, prompt) == -1)
+ 			fatal_f("asmprintf failed");
+-		response = read_passphrase(display_prompt, echo ? RP_ECHO : 0);
++		can_broker_password = !authctxt->suterm_prior_partial &&
++		    !authctxt->suterm_kbdint_ineligible &&
++		    num_prompts == 1 && !echo &&
++		    suterm_is_kbdint_password_prompt(prompt) &&
++		    suterm_valid_utf8(display_prompt, 4096);
++		if (authctxt->suterm_password_attempt != 0) {
++			if (authctxt->suterm_password_automatic &&
++			    can_broker_password &&
++			    authctxt->suterm_kbdint_prompt[0] != '\0' &&
++			    strcmp(prompt, authctxt->suterm_kbdint_prompt) == 0) {
++				suterm_broker_password_result(
++				    authctxt->suterm_password_attempt,
++				    "rejected");
++				authctxt->suterm_password_attempt = 0;
++				authctxt->suterm_password_automatic = 0;
++			} else {
++				suterm_broker_password_result(
++				    authctxt->suterm_password_attempt,
++				    "partial");
++				authctxt->suterm_password_attempt = 0;
++				authctxt->suterm_password_automatic = 0;
++				authctxt->suterm_kbdint_ineligible = 1;
++				authctxt->suterm_kbdint_prompt[0] = '\0';
++				can_broker_password = 0;
++			}
++		}
++		if (can_broker_password) {
++			strlcpy(authctxt->suterm_kbdint_prompt, prompt,
++			    sizeof(authctxt->suterm_kbdint_prompt));
++			response = suterm_broker_password(display_prompt,
++			    &authctxt->suterm_password_attempt,
++			    &authctxt->suterm_password_automatic);
++			if (response == NULL) {
++				authctxt->suterm_kbdint_prompt[0] = '\0';
++				response = read_passphrase(display_prompt, 0);
++			}
++		} else {
++			authctxt->suterm_kbdint_ineligible = 1;
++			authctxt->suterm_kbdint_prompt[0] = '\0';
++			response = read_passphrase(display_prompt,
++			    echo ? RP_ECHO : 0);
++		}
+ 		if ((r = sshpkt_put_cstring(ssh, response)) != 0)
+ 			goto out;
+ 		freezero(response, strlen(response));

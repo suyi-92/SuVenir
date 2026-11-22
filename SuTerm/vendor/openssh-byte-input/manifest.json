@@ -58,7 +58,7 @@
     ],
     "recipe": "tools/build-openssh.ps1",
     "patch": "patches/openssh-byte-input.patch",
-    "patchSha256": "6221e01f720862ca9e5398f494185916be992f8c79b36f12324b6bf233a1ccb7"
+    "patchSha256": "76abd7d3d4b98c7c5c15325679cc2d9b098e39f53ca166429b93292266e5b7ff"
   },
   "dependencies": [
     {
@@ -89,8 +89,8 @@
   "files": [
     {
       "name": "ssh.exe",
-      "bytes": 1401344,
-      "sha256": "8f810e0ed4795a6a75fd9c8bb9d254c5ade2ee3927fb6f71987c898d6be94ffe"
+      "bytes": 1404928,
+      "sha256": "08e9777466e18acd15c2bdc35d6bf169eb8586076592740bc608ed89d2d25488"
     },
     {
       "name": "libcrypto.dll",
@@ -105,7 +105,7 @@
     {
       "name": "ssh-pkcs11-helper.exe",
       "bytes": 525312,
-      "sha256": "77cba90cb6c6e3a379a12302e9ce9256c1dfbe56bd8ad94c680a918e258e871b"
+      "sha256": "a50499c4bb4c6502f1f49e1aef860163f35b60f0f4bdf527fdf2a794e75122c4"
     },
     {
       "name": "LICENSE.txt",
@@ -177,7 +177,7 @@
     },
     "passwordAuthentication": {
       "version": 1,
-      "records": "Root-only op120 effective host, account, port and initial verified host key fingerprint, op121 per-attempt password prompt and op122 method result",
+      "records": "Root-only op120 effective host, account, port and initial verified host key fingerprint, op121 per-attempt password or eligible single-prompt non-echo keyboard-interactive login password prompt and op122 method result",
       "response": "Private command op9 binds the password response to the request sequence; the inherited ASKPASS endpoint has no access"
     }
   }
