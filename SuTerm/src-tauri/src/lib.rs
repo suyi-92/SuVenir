@@ -208,6 +208,8 @@ pub fn run() {
             ai_assistant_history::assistant_history_retry,
             ai_assistant_knowledge::assistant_knowledge_status,
             ai_assistant_knowledge::assistant_knowledge_settings_update,
+            ai_assistant_knowledge::assistant_knowledge_embedding_settings_update,
+            ai_assistant_knowledge::assistant_knowledge_rebuild_embeddings,
             ai_assistant_knowledge::assistant_knowledge_import_file,
             ai_assistant_knowledge::assistant_knowledge_save_note,
             ai_assistant_knowledge::assistant_knowledge_get_document,

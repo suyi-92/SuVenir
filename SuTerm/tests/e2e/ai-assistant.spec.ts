@@ -97,12 +97,24 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
       fileType: string;
       enabled: boolean;
       content: string;
-      chunks: Array<{ sectionTitle: string; content: string }>;
+      chunks: Array<{ sectionTitle: string; content: string; embeddedModels?: string[] }>;
       createdAt: number;
       updatedAt: number;
     };
-    let knowledgeStore: { autoRag: boolean; documents: MockKnowledgeDoc[] } =
-      JSON.parse(localStorage.getItem(knowledgeStorageKey) ?? "null") ?? { autoRag: true, documents: [] };
+    let knowledgeStore: {
+      autoRag: boolean;
+      embeddingEnabled: boolean;
+      embeddingProfileId: string | null;
+      embeddingModel: string;
+      documents: MockKnowledgeDoc[];
+    } = {
+      autoRag: true,
+      embeddingEnabled: false,
+      embeddingProfileId: null,
+      embeddingModel: "",
+      documents: [],
+      ...(JSON.parse(localStorage.getItem(knowledgeStorageKey) ?? "null") ?? {}),
+    };
     const persistKnowledge = (next: typeof knowledgeStore) => {
       knowledgeStore = next;
       localStorage.setItem(knowledgeStorageKey, JSON.stringify(next));
@@ -188,8 +200,16 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
     });
     const knowledgeStatus = () => {
       const docs = knowledgeStore.documents.slice().sort((a, b) => b.updatedAt - a.updatedAt);
+      const activeModel = (knowledgeStore.embeddingModel ?? "").trim();
+      const embeddedChunkCount = activeModel
+        ? docs.reduce((acc, d) => acc + d.chunks.filter(c => c.embeddedModels?.includes(activeModel)).length, 0)
+        : 0;
       return {
         autoRag: knowledgeStore.autoRag,
+        embeddingEnabled: Boolean(knowledgeStore.embeddingEnabled),
+        embeddingProfileId: knowledgeStore.embeddingProfileId ?? null,
+        embeddingModel: activeModel,
+        embeddedChunkCount,
         documentCount: docs.length,
         enabledCount: docs.filter(d => d.enabled).length,
         chunkCount: docs.reduce((acc, d) => acc + d.chunks.length, 0),
@@ -197,6 +217,17 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
         budgetBytes: 64 * 1024 * 1024,
         documents: docs.map(docSummary),
       };
+    };
+    const computeMockSemanticVector = (text: string): number[] | null => {
+      const raw = [
+        /out of memory|killed process|oom_score_adj|内存溢出|内存限额|强杀|被杀|莫名退出/iu.test(text) ? 1 : 0,
+        /502|bad gateway|upstream|连接池|反向代理|后端无响应/iu.test(text) ? 1 : 0,
+        /tls|ssl|acme|证书|握手/iu.test(text) ? 1 : 0,
+        /磁盘|满载|空间不足|归档|inode/iu.test(text) ? 1 : 0,
+        0, 0, 0, 0,
+      ];
+      const norm = Math.hypot(...raw);
+      return norm > 1e-6 ? raw.map(v => v / norm) : null;
     };
     const tokenizeRag = (text: string) => {
       const lower = text.toLowerCase();
@@ -536,6 +567,51 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
         persistKnowledge({ ...knowledgeStore, autoRag: Boolean(args.autoRag) });
         return knowledgeStatus();
       }
+      if (command === "assistant_knowledge_embedding_settings_update") {
+        const input = args.input as { embeddingEnabled: boolean; embeddingProfileId?: string | null; embeddingModel?: string };
+        const enabled = Boolean(input.embeddingEnabled);
+        const model = String(input.embeddingModel ?? "").trim();
+        if (enabled && (!model || model.length > 128 || /\s/u.test(model))) {
+          throw "启用语义向量检索时请填写有效的 Embedding 模型名称（如 text-embedding-3-small 或 nomic-embed-text）。";
+        }
+        const pid = typeof input.embeddingProfileId === "string" && input.embeddingProfileId.trim()
+          ? input.embeddingProfileId.trim()
+          : null;
+        persistKnowledge({
+          ...knowledgeStore,
+          embeddingEnabled: enabled,
+          embeddingProfileId: pid,
+          embeddingModel: model,
+        });
+        return knowledgeStatus();
+      }
+      if (command === "assistant_knowledge_rebuild_embeddings") {
+        const forceAll = Boolean(args.forceAll);
+        const activeModel = (knowledgeStore.embeddingModel ?? "").trim();
+        if (!activeModel) {
+          throw "请先在知识库设置中填写并保存有效的 Embedding 模型名称。";
+        }
+        if (activeModel === "offline-fail-embed") {
+          throw "无法连接助手服务，请核对网址或在 AI 设置中调整代理（如系统代理 / 本地 7890）。";
+        }
+        let embeddedChunks = 0;
+        let totalChunks = 0;
+        const nextDocs = knowledgeStore.documents.map(doc => ({
+          ...doc,
+          chunks: doc.chunks.map(chunk => {
+            totalChunks++;
+            const existing = chunk.embeddedModels ?? [];
+            if (forceAll || !existing.includes(activeModel)) {
+              embeddedChunks++;
+              const nextModels = existing.includes(activeModel) ? existing : [...existing, activeModel];
+              return { ...chunk, embeddedModels: nextModels };
+            }
+            return chunk;
+          }),
+        }));
+        persistKnowledge({ ...knowledgeStore, documents: nextDocs });
+        return { embeddedChunks, totalChunks, status: knowledgeStatus() };
+      }
       if (command === "assistant_knowledge_import_file") {
         const input = args.input as { fileName: string; bytesBase64?: string; bytes?: number[]; title?: string };
         const { raw, usedBase64, usedLegacyBytes } = decodeBinaryPayload(input);
@@ -546,6 +622,9 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
         const stem = input.fileName.replace(/\.[^.]+$/u, "");
         const title = (input.title ?? stem).trim() || input.fileName;
         const now = Date.now();
+        const activeModel = knowledgeStore.embeddingEnabled ? (knowledgeStore.embeddingModel ?? "").trim() : "";
+        const simulateFail = activeModel === "offline-fail-embed";
+        const baseChunks = splitDocChunks(text, fileType === "pdf" ? "第 1 页" : "正文");
         const doc: MockKnowledgeDoc = {
           id: crypto.randomUUID(),
           title,
@@ -553,12 +632,21 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
           fileType,
           enabled: true,
           content: text,
-          chunks: splitDocChunks(text, fileType === "pdf" ? "第 1 页" : "正文"),
+          chunks: baseChunks.map(c => ({
+            ...c,
+            ...(activeModel && !simulateFail ? { embeddedModels: [activeModel] } : {}),
+          })),
           createdAt: now,
           updatedAt: now,
         };
         persistKnowledge({ ...knowledgeStore, documents: [...knowledgeStore.documents, doc] });
-        return { document: docSummary(doc), status: knowledgeStatus() };
+        return {
+          document: docSummary(doc),
+          status: knowledgeStatus(),
+          ...(simulateFail
+            ? { embeddingWarning: "文档已入库并建立全文索引，但生成语义向量未完成（无法连接向量服务），稍后可点击“补全向量”重试。" }
+            : {}),
+        };
       }
       if (command === "assistant_knowledge_save_note") {
         const input = args.input as { id?: string; title: string; content: string };
@@ -567,6 +655,9 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
         if (!title || !content) throw "笔记标题与正文不能为空。";
         const now = Date.now();
         const existing = input.id ? knowledgeStore.documents.find(d => d.id === input.id) : null;
+        const activeModel = knowledgeStore.embeddingEnabled ? (knowledgeStore.embeddingModel ?? "").trim() : "";
+        const simulateFail = activeModel === "offline-fail-embed";
+        const baseChunks = splitDocChunks(content, "正文");
         const doc: MockKnowledgeDoc = {
           id: existing?.id ?? crypto.randomUUID(),
           title,
@@ -574,7 +665,10 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
           fileType: "markdown",
           enabled: existing ? existing.enabled : true,
           content,
-          chunks: splitDocChunks(content, "正文"),
+          chunks: baseChunks.map(c => ({
+            ...c,
+            ...(activeModel && !simulateFail ? { embeddedModels: [activeModel] } : {}),
+          })),
           createdAt: existing?.createdAt ?? now,
           updatedAt: now,
         };
@@ -582,7 +676,13 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
           ? knowledgeStore.documents.map(d => d.id === doc.id ? doc : d)
           : [...knowledgeStore.documents, doc];
         persistKnowledge({ ...knowledgeStore, documents: nextDocs });
-        return { document: docSummary(doc), status: knowledgeStatus() };
+        return {
+          document: docSummary(doc),
+          status: knowledgeStatus(),
+          ...(simulateFail
+            ? { embeddingWarning: "文档已入库并建立全文索引，但生成语义向量未完成（无法连接向量服务），稍后可点击“补全向量”重试。" }
+            : {}),
+        };
       }
       if (command === "assistant_knowledge_get_document") {
         const found = knowledgeStore.documents.find(d => d.id === args.docId);
@@ -619,37 +719,102 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
         const topK = input.topK ?? 5;
         fixture.knowledgeSearches.push({ query: input.query, topK, ...(input.docId ? { docId: input.docId } : {}) });
         const tokens = tokenizeRag(input.query);
-        if (!tokens.length) return [];
-        const hits: Array<Record<string, any>> = [];
+        const activeModel = knowledgeStore.embeddingEnabled ? (knowledgeStore.embeddingModel ?? "").trim() : "";
+        const queryVec = activeModel && activeModel !== "offline-fail-embed"
+          ? computeMockSemanticVector(input.query)
+          : null;
+        if (!tokens.length && !queryVec) return [];
+
+        const bm25Hits: Array<Record<string, any>> = [];
+        const vecHits: Array<{ hit: Record<string, any>; cos: number }> = [];
         let seq = 1;
         for (const doc of knowledgeStore.documents) {
           if (!doc.enabled) continue;
           if (input.docId && doc.id !== input.docId) continue;
           doc.chunks.forEach((chunk, chunkIndex) => {
-            const hay = `${doc.title} ${chunk.sectionTitle} ${chunk.content}`.toLowerCase();
-            let score = 0;
+            const chunkId = seq++;
+            const fullText = `${doc.title}\n${chunk.sectionTitle}\n${chunk.content}`;
+            const hay = fullText.toLowerCase();
+            let bm25Score = 0;
             for (const tok of tokens) {
-              if (doc.title.toLowerCase().includes(tok)) score += 4;
-              else if (chunk.sectionTitle.toLowerCase().includes(tok)) score += 2.5;
-              else if (hay.includes(tok)) score += 1;
+              if (doc.title.toLowerCase().includes(tok)) bm25Score += 4;
+              else if (chunk.sectionTitle.toLowerCase().includes(tok)) bm25Score += 2.5;
+              else if (hay.includes(tok)) bm25Score += 1;
             }
-            if (score > 0) {
-              hits.push({
-                chunkId: seq++,
-                docId: doc.id,
-                docTitle: doc.title,
-                fileName: doc.fileName,
-                fileType: doc.fileType,
-                chunkIndex,
-                sectionTitle: chunk.sectionTitle,
-                snippet: chunk.content.slice(0, 720),
-                score,
-              });
+            const baseHit = {
+              chunkId,
+              docId: doc.id,
+              docTitle: doc.title,
+              fileName: doc.fileName,
+              fileType: doc.fileType,
+              chunkIndex,
+              sectionTitle: chunk.sectionTitle,
+              snippet: chunk.content.slice(0, 720),
+              score: bm25Score,
+              matchSource: "bm25",
+            };
+            if (bm25Score > 0) {
+              bm25Hits.push(baseHit);
+            }
+            if (queryVec && chunk.embeddedModels?.includes(activeModel)) {
+              const docVec = computeMockSemanticVector(fullText);
+              if (docVec) {
+                const cos = queryVec.reduce((sum, q, idx) => sum + q * docVec[idx], 0);
+                if (cos >= 0.22) {
+                  vecHits.push({ hit: { ...baseHit, matchSource: "vector" }, cos });
+                }
+              }
             }
           });
         }
-        hits.sort((a, b) => b.score - a.score);
-        return hits.slice(0, topK);
+        bm25Hits.sort((a, b) => b.score - a.score);
+        vecHits.sort((a, b) => b.cos - a.cos);
+
+        if (vecHits.length === 0) {
+          return bm25Hits.slice(0, topK);
+        }
+
+        const merged = new Map<number, {
+          hit: Record<string, any>;
+          rawBm25Score: number;
+          bm25Rank?: number;
+          vecRank?: number;
+          cos?: number;
+        }>();
+        bm25Hits.slice(0, 24).forEach((hit, idx) => {
+          merged.set(hit.chunkId, { hit, rawBm25Score: hit.score, bm25Rank: idx });
+        });
+        vecHits.slice(0, 24).forEach(({ hit, cos }, idx) => {
+          const cur = merged.get(hit.chunkId);
+          if (cur) {
+            cur.vecRank = idx;
+            cur.cos = cos;
+          } else {
+            merged.set(hit.chunkId, { hit, rawBm25Score: 0, vecRank: idx, cos });
+          }
+        });
+
+        const fused = Array.from(merged.values()).map(entry => {
+          const bm25Weight = entry.rawBm25Score >= 4.0 ? 1.15 : 1.0;
+          const vecWeight = 0.45 + 0.65 * (entry.cos ?? 0);
+          const rrf = (entry.bm25Rank !== undefined ? bm25Weight / (60 + entry.bm25Rank + 1) : 0)
+            + (entry.vecRank !== undefined ? vecWeight / (60 + entry.vecRank + 1) : 0);
+          const matchSource = entry.bm25Rank !== undefined && entry.vecRank !== undefined
+            ? "hybrid"
+            : entry.vecRank !== undefined
+              ? "vector"
+              : "bm25";
+          return {
+            rrf,
+            hit: {
+              ...entry.hit,
+              score: Math.round(rrf * 1000) / 100,
+              matchSource,
+            },
+          };
+        });
+        fused.sort((a, b) => b.rrf - a.rrf);
+        return fused.slice(0, topK).map(item => item.hit);
       }
       if (command === "assistant_knowledge_extract_attachment") {
         const fileName = String(args.fileName ?? "document.pdf");
@@ -2481,4 +2646,116 @@ test("Stage 5+ Task 4 manages bounded ops preferences and custom slash templates
   expect(JSON.stringify(secondChatMessages)).not.toContain(savedPreference);
   await emit(page, 1, { type: "delta", text: "请执行 kubectl get svc,ep 核对后端 Endpoints。" });
   await finish(page, 1);
+});
+
+test("Stage 5+ Task 5 configures hybrid vector RAG, rebuilds chunk embeddings, recalls pure semantic & hybrid hits, and cites in Auto-RAG", async ({ page }) => {
+  await installAssistantMock(page);
+  await page.goto("/");
+  await toggle(page).click();
+
+  // 1. Open Knowledge Base panel and import an ops runbook BEFORE enabling embeddings
+  await panel(page).getByRole("button", { name: "知识库", exact: true }).click();
+  const kbView = panel(page).getByRole("region", { name: "本地知识库", exact: true });
+  await expect(kbView).toBeVisible();
+
+  await kbView.getByTestId("knowledge-file-input").setInputFiles({
+    name: "linux-oom-runbook.md",
+    mimeType: "text/markdown",
+    buffer: Buffer.from(
+      "# 异常退出定位\ndmesg 出现 Out of memory: Killed process，需调整 oom_score_adj 与内存限额。",
+      "utf-8",
+    ),
+  });
+  await expect(kbView.getByText("已成功解析并索引 1 篇文档。", { exact: true })).toBeVisible();
+
+  // Lexical BM25 alone returns 0 hits for a purely semantic query with zero overlapping tokens/bigrams
+  const semanticOnlyQuery = "应用实例莫名被宿主强杀怎么查";
+  await kbView.getByLabel("检索知识库", { exact: true }).fill(semanticOnlyQuery);
+  await kbView.getByRole("button", { name: "检索", exact: true }).click();
+  const hitRegion = kbView.getByRole("region", { name: "知识库检索结果", exact: true });
+  await expect(hitRegion).toContainText("未命中已启用的知识库分块。");
+
+  // 2. Open Settings -> AI 助手 -> 本地知识库 (RAG), enable hybrid vector search, validate empty model rejection, save `nomic-embed-text`, and rebuild index
+  await openSettings(page);
+  const view = settings(page);
+  await expect(view.getByText(/已建立向量分块 0 \/ 1/u)).toBeVisible();
+
+  await view.getByRole("checkbox", { name: "启用语义向量混合检索 (Embeddings + BM25)", exact: true }).click();
+  await expect(view.getByRole("button", { name: "补全向量索引", exact: true })).toBeDisabled();
+  await view.getByRole("button", { name: "保存向量设置", exact: true }).click();
+  await expect(
+    view.getByText("启用语义向量检索时请填写有效的 Embedding 模型名称（如 text-embedding-3-small 或 nomic-embed-text）。", { exact: true }),
+  ).toBeVisible();
+
+  await view.getByLabel("Embedding 模型名称", { exact: true }).fill("nomic-embed-text");
+  await expect(view.getByText(/待保存新 Embedding 模型/u)).toBeVisible();
+  await expect(view.getByRole("button", { name: "补全向量索引", exact: true })).toBeEnabled();
+  await view.getByRole("button", { name: "保存向量设置", exact: true }).click();
+  await expect(view.getByText("知识库语义向量混合检索设置已保存。", { exact: true })).toBeVisible();
+  await expect(view.getByText(/已建立向量分块 0 \/ 1/u)).toBeVisible();
+
+  await view.getByRole("button", { name: "补全向量索引", exact: true }).click();
+  await expect(view.getByText("已成功补全 1 个分块的语义向量索引。", { exact: true })).toBeVisible();
+  await expect(view.getByText(/已建立向量分块 1 \/ 1/u)).toBeVisible();
+
+  // Temporarily test graceful warning when importing while remote embedding endpoint is unreachable
+  await view.getByLabel("Embedding 模型名称", { exact: true }).fill("offline-fail-embed");
+  await expect(view.getByText(/待保存新 Embedding 模型/u)).toBeVisible();
+  await view.getByRole("button", { name: "保存向量设置", exact: true }).click();
+  await view.getByRole("button", { name: "关闭", exact: true }).last().click();
+
+  await kbView.getByRole("button", { name: "新建笔记", exact: true }).click();
+  await kbView.getByLabel("笔记标题", { exact: true }).fill("网关连接池调优笔记");
+  await kbView.getByLabel("笔记内容（支持 Markdown # 标题分节）", { exact: true }).fill(
+    "# 上游连接池\n当 502 Bad Gateway 激增时核查 upstream keepalive 阈值。",
+  );
+  await kbView.getByRole("button", { name: "保存笔记", exact: true }).click();
+  await expect(kbView.getByText(/文档已入库并建立全文索引，但生成语义向量未完成/u)).toBeVisible();
+
+  // Restore `nomic-embed-text` -> Knowledge Base panel shows `混合检索 · 向量 1/2` + convenient `补全向量` button -> click to complete `2/2`!
+  await openSettings(page);
+  await settings(page).getByLabel("Embedding 模型名称", { exact: true }).fill("nomic-embed-text");
+  await settings(page).getByRole("button", { name: "保存向量设置", exact: true }).click();
+  await settings(page).getByRole("button", { name: "关闭", exact: true }).last().click();
+
+  await expect(kbView.getByText("混合检索 · 向量 1/2", { exact: true })).toBeVisible();
+  await kbView.getByRole("button", { name: "补全向量", exact: true }).click();
+  await expect(kbView.getByText("混合检索 · 向量 2/2", { exact: true })).toBeVisible();
+
+  // 3. Re-run the pure semantic query inside Knowledge Base panel -> recalls OOM runbook with `语义向量` badge!
+  await kbView.getByLabel("检索知识库", { exact: true }).fill(semanticOnlyQuery);
+  await kbView.getByRole("button", { name: "检索", exact: true }).click();
+  await expect(hitRegion).toContainText("《linux-oom-runbook》");
+  await expect(hitRegion).toContainText("语义向量");
+
+  // Run a combined lexical + semantic query -> recalls OOM runbook with `混合命中` badge!
+  await kbView.getByLabel("检索知识库", { exact: true }).fill("Killed process 被宿主强杀");
+  await kbView.getByRole("button", { name: "检索", exact: true }).click();
+  await expect(hitRegion).toContainText("《linux-oom-runbook》");
+  await expect(hitRegion).toContainText("混合命中");
+
+  // 4. Return to chat, verify Connection Details, and ask a pure semantic question with Auto-RAG enabled
+  await panel(page).getByRole("button", { name: "知识库", exact: true }).click();
+  await panel(page).getByRole("button", { name: "AI 连接详情", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "AI 连接详情", exact: true })).toContainText(
+    "已启用 2 篇（自动检索开启 · 混合检索 2/2）",
+  );
+  await panel(page).getByRole("button", { name: "AI 连接详情", exact: true }).click();
+
+  await question(page).fill("生产应用实例莫名被宿主强杀怎么查？");
+  await send(page).click();
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(1);
+  const autoRagMsg = (await getFixture(page)).chats[0].messages[0].content ?? "";
+  expect(autoRagMsg).toContain("本地知识库检索参考片段");
+  expect(autoRagMsg).toContain("《linux-oom-runbook》 · 异常退出定位");
+  expect(autoRagMsg).toContain("Out of memory: Killed process");
+
+  await emit(page, 0, {
+    type: "delta",
+    text: "请先执行 `dmesg -T | grep -i oom` 检查是否触发内核 OOM Killer（参考《linux-oom-runbook》· 异常退出定位）。",
+  });
+  await finish(page, 0);
+  await expect(log(page)).toContainText("已引用知识库：《linux-oom-runbook》（1 处片段）");
+  await log(page).getByText("查看引用的知识库片段（1 处）", { exact: true }).click();
+  await expect(log(page)).toContainText("[1] 《linux-oom-runbook》 · 异常退出定位（语义向量）");
 });

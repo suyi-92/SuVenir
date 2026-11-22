@@ -17,7 +17,8 @@ import {
   updateAssistantHistorySettings, useAssistantHistoryStatus,
 } from "./assistant-history";
 import {
-  clearAssistantKnowledge, refreshAssistantKnowledge, setAssistantKnowledgeAutoRag, useAssistantKnowledge,
+  clearAssistantKnowledge, rebuildAssistantKnowledgeEmbeddings, refreshAssistantKnowledge,
+  setAssistantKnowledgeAutoRag, updateAssistantKnowledgeEmbeddingSettings, useAssistantKnowledge,
 } from "./assistant-knowledge";
 import {
   clearAssistantMemoryItems, deleteAssistantMemoryItem, deleteAssistantSlashTemplate, refreshAssistantMemory,
@@ -131,6 +132,12 @@ export function useAssistantSettings(open: boolean) {
   const [clearingHistory, setClearingHistory] = useState(false);
   const [clearingKnowledge, setClearingKnowledge] = useState(false);
   const [knowledgeBusy, setKnowledgeBusy] = useState(false);
+  const [knowledgeAction, setKnowledgeAction] = useState<"auto" | "embedding_save" | "embedding_rebuild" | "clear" | null>(null);
+  const [embeddingDraft, setEmbeddingDraft] = useState<{
+    embeddingEnabled: boolean;
+    embeddingProfileId: string;
+    embeddingModel: string;
+  } | null>(null);
   const [knowledgeStatusText, setKnowledgeStatusText] = useState("");
   const [knowledgeError, setKnowledgeError] = useState("");
   const [mcpEditing, setMcpEditing] = useState<AssistantMcpServer | null | undefined>();
@@ -418,6 +425,7 @@ export function useAssistantSettings(open: boolean) {
       setSlashError("");
       setClearingHistory(false);
       setClearingKnowledge(false);
+      setEmbeddingDraft(null);
       setKnowledgeStatusText("");
       setKnowledgeError("");
       setHistoryStatusText("");
@@ -592,9 +600,46 @@ export function useAssistantSettings(open: boolean) {
     }
   }
 
+  const savedEmbeddingProfileId = knowledge.status.embeddingProfileId
+    && profiles.some(item => item.id === knowledge.status.embeddingProfileId)
+    ? knowledge.status.embeddingProfileId
+    : "";
+  const embeddingSaved = {
+    embeddingEnabled: knowledge.status.embeddingEnabled,
+    embeddingProfileId: savedEmbeddingProfileId,
+    embeddingModel: knowledge.status.embeddingModel,
+  };
+  const embeddingFields = embeddingDraft ?? embeddingSaved;
+  const embeddingProfileOptions = [
+    { value: "", label: "跟随当前/默认 AI 配置" },
+    ...profiles.map(item => ({ value: item.id, label: item.name })),
+  ];
+  const safeEmbeddingProfileValue = embeddingProfileOptions.some(
+    opt => opt.value === embeddingFields.embeddingProfileId,
+  )
+    ? embeddingFields.embeddingProfileId
+    : "";
+  const hasUnsavedEmbeddingModel = embeddingDraft !== null
+    && embeddingFields.embeddingModel.trim() !== knowledge.status.embeddingModel;
+  const knowledgeBlocked = knowledgeBusy
+    || knowledge.rebuildingVectors
+    || knowledge.loading
+    || Boolean(knowledge.error);
+
+  function editEmbeddingFields(patch: Partial<typeof embeddingSaved>) {
+    if (!open || knowledgeBlocked) return;
+    setKnowledgeStatusText("");
+    setKnowledgeError("");
+    setEmbeddingDraft(cur => ({
+      ...(cur ?? embeddingSaved),
+      ...patch,
+    }));
+  }
+
   async function saveKnowledgeAutoRag(autoRag: boolean) {
     if (!open || knowledgeBusy) return;
     setKnowledgeBusy(true);
+    setKnowledgeAction("auto");
     setKnowledgeStatusText("");
     setKnowledgeError("");
     try {
@@ -604,12 +649,65 @@ export function useAssistantSettings(open: boolean) {
       setKnowledgeError(assistantErrorText(reason));
     } finally {
       setKnowledgeBusy(false);
+      setKnowledgeAction(null);
+    }
+  }
+
+  async function saveKnowledgeEmbeddingSettings() {
+    if (!open || knowledgeBusy) return;
+    setKnowledgeBusy(true);
+    setKnowledgeAction("embedding_save");
+    setKnowledgeStatusText("");
+    setKnowledgeError("");
+    try {
+      await updateAssistantKnowledgeEmbeddingSettings({
+        embeddingEnabled: embeddingFields.embeddingEnabled,
+        embeddingProfileId: safeEmbeddingProfileValue || null,
+        embeddingModel: embeddingFields.embeddingModel.trim(),
+      });
+      setEmbeddingDraft(null);
+      setKnowledgeStatusText("知识库语义向量混合检索设置已保存。");
+    } catch (reason) {
+      setKnowledgeError(assistantErrorText(reason));
+    } finally {
+      setKnowledgeBusy(false);
+      setKnowledgeAction(null);
+    }
+  }
+
+  async function handleRebuildKnowledgeEmbeddings() {
+    if (!open || knowledgeBusy || knowledge.rebuildingVectors) return;
+    setKnowledgeBusy(true);
+    setKnowledgeAction("embedding_rebuild");
+    setKnowledgeStatusText("");
+    setKnowledgeError("");
+    try {
+      if (embeddingDraft !== null) {
+        await updateAssistantKnowledgeEmbeddingSettings({
+          embeddingEnabled: embeddingFields.embeddingEnabled,
+          embeddingProfileId: safeEmbeddingProfileValue || null,
+          embeddingModel: embeddingFields.embeddingModel.trim(),
+        });
+        setEmbeddingDraft(null);
+      }
+      const res = await rebuildAssistantKnowledgeEmbeddings(false);
+      setKnowledgeStatusText(
+        res.embeddedChunks > 0
+          ? `已成功补全 ${res.embeddedChunks} 个分块的语义向量索引。`
+          : "当前全部分块均已建立语义向量索引。",
+      );
+    } catch (reason) {
+      setKnowledgeError(assistantErrorText(reason));
+    } finally {
+      setKnowledgeBusy(false);
+      setKnowledgeAction(null);
     }
   }
 
   async function confirmClearKnowledge() {
     if (!open || knowledgeBusy) return;
     setKnowledgeBusy(true);
+    setKnowledgeAction("clear");
     setKnowledgeStatusText("");
     setKnowledgeError("");
     try {
@@ -620,6 +718,7 @@ export function useAssistantSettings(open: boolean) {
       setKnowledgeError(assistantErrorText(reason));
     } finally {
       setKnowledgeBusy(false);
+      setKnowledgeAction(null);
     }
   }
 
@@ -1126,7 +1225,7 @@ export function useAssistantSettings(open: boolean) {
     <div className="assistant-knowledge-settings" data-setting-item="assistant-knowledge">
       <h3>本地知识库 (RAG)</h3>
       <Checkbox label="提问时自动检索知识库并注入引用" checked={knowledge.status.autoRag}
-        disabled={knowledgeBusy || knowledge.loading || Boolean(knowledge.error)}
+        disabled={knowledgeBlocked}
         onCheckedChange={value => { void saveKnowledgeAutoRag(value === true); }} />
       <p className="ssh-hint">
         可在 AI 助手侧栏顶部点击「知识库」按钮导入 PDF、Word (.docx)、Excel (.xlsx)、CSV、Markdown 文档或新建运维笔记。
@@ -1134,16 +1233,46 @@ export function useAssistantSettings(open: boolean) {
       <p className="ssh-hint">
         已收录 {knowledge.status.documentCount} 篇文档（启用 {knowledge.status.enabledCount} 篇 · {knowledge.status.chunkCount} 个检索分块） · {formatHistoryBytes(knowledge.status.databaseBytes)} / {formatHistoryBytes(knowledge.status.budgetBytes)}
       </p>
+      <form className="host-form assistant-profile-editor" autoComplete="off"
+        onSubmit={event => { event.preventDefault(); void saveKnowledgeEmbeddingSettings(); }}>
+        <fieldset className="host-form-fields" disabled={knowledgeBlocked}>
+          <legend>语义向量混合检索（可选）</legend>
+          <Checkbox label="启用语义向量混合检索 (Embeddings + BM25)"
+            checked={embeddingFields.embeddingEnabled}
+            onCheckedChange={value => editEmbeddingFields({ embeddingEnabled: value === true })} />
+          <SelectField label="向量服务配置" value={safeEmbeddingProfileValue}
+            options={embeddingProfileOptions}
+            onValueChange={value => editEmbeddingFields({ embeddingProfileId: value })} />
+          <TextField label="Embedding 模型名称" name="assistant-embedding-model" maxLength={128}
+            placeholder="例如 text-embedding-3-small、BAAI/bge-m3 或 nomic-embed-text"
+            value={embeddingFields.embeddingModel}
+            onChange={event => editEmbeddingFields({ embeddingModel: event.target.value })} />
+          <p className="ssh-hint">
+            {hasUnsavedEmbeddingModel
+              ? `待保存新 Embedding 模型（保存后可点击“补全向量索引”重新构建全部 ${knowledge.status.chunkCount} 个分块向量）。`
+              : `已建立向量分块 ${knowledge.status.embeddedChunkCount} / ${knowledge.status.chunkCount}（复用所选配置的 /embeddings 接口与代理策略；离线或超时时自动无感回退本地 BM25 全文检索）。`}
+          </p>
+          <div className="setting-actions">
+            <Button type="submit" size="sm" variant="secondary"
+              loading={knowledgeAction === "embedding_save"}
+              disabled={knowledgeBlocked}>保存向量设置</Button>
+            <Button type="button" size="sm" variant="secondary"
+              loading={knowledgeAction === "embedding_rebuild" || knowledge.rebuildingVectors}
+              disabled={knowledgeBlocked || knowledge.rebuildingVectors || !(embeddingFields.embeddingEnabled && Boolean(embeddingFields.embeddingModel.trim()) && knowledge.status.chunkCount > 0)}
+              onClick={() => void handleRebuildKnowledgeEmbeddings()}>补全向量索引</Button>
+          </div>
+        </fieldset>
+      </form>
       {!clearingKnowledge ? <div className="assistant-profile-actions">
         <Button type="button" variant="secondary" size="sm"
-          disabled={knowledgeBusy || knowledge.loading || Boolean(knowledge.error) || knowledge.status.documentCount === 0}
+          disabled={knowledgeBlocked || knowledge.status.documentCount === 0}
           onClick={() => { setClearingKnowledge(true); setKnowledgeStatusText(""); setKnowledgeError(""); }}>清空本地知识库</Button>
       </div> : <div className="assistant-delete-confirmation">
-        <Notice tone="warning">确认永久删除全部 {knowledge.status.documentCount} 篇本地知识库文档及其全文索引？</Notice>
+        <Notice tone="warning">确认永久删除全部 {knowledge.status.documentCount} 篇本地知识库文档、全文索引及向量数据？</Notice>
         <div className="assistant-profile-actions">
           <Button type="button" variant="secondary" size="sm" disabled={knowledgeBusy}
             onClick={() => setClearingKnowledge(false)}>取消清空知识库</Button>
-          <Button type="button" variant="danger" size="sm" loading={knowledgeBusy}
+          <Button type="button" variant="danger" size="sm" loading={knowledgeAction === "clear"}
             onClick={() => void confirmClearKnowledge()}>确认清空知识库</Button>
         </div>
       </div>}

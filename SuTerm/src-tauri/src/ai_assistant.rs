@@ -8,7 +8,8 @@ mod wire;
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use futures_util::future::{select, Either};
 use profile::{
-    ModelsInput, ProfileInput, ProfileMetadata, Profiles, ProxyMode, Snapshot, Store, TestInput,
+    valid_model, EmbeddingsTarget, ModelsInput, ProfileInput, ProfileMetadata, Profiles, ProxyMode,
+    Snapshot, Store, TestInput,
 };
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -22,7 +23,10 @@ use std::{
 use tauri::{ipc::Channel, AppHandle, State};
 use tokio::sync::oneshot;
 use uuid::Uuid;
-use wire::{client, pooled_client, text_control, Transport, CHAT_LIMITS, TEST_LIMITS};
+use wire::{
+    client, pooled_client, text_control, Transport, CHAT_LIMITS, EMBED_INDEX_LIMITS,
+    EMBED_QUERY_LIMITS, TEST_LIMITS,
+};
 
 const MAX_PLAIN_MESSAGES: usize = 9;
 const MAX_TOOL_ROUNDS: usize = 6;
@@ -288,7 +292,7 @@ fn built_in_tools() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "search_knowledge_base",
-                "description": "在 SuTerm 本地知识库（支持已导入的 PDF、Word DOCX、Excel XLSX、CSV、Markdown 与运维笔记）中执行 BM25 全文检索，返回匹配的文档 ID、标题、章节/页码与原文参考片段。",
+                "description": "在 SuTerm 本地知识库（支持已导入的 PDF、Word DOCX、Excel XLSX、CSV、Markdown 与运维笔记）中执行 BM25 全文与可选语义向量混合检索，返回匹配的文档 ID、标题、章节/页码与原文参考片段。",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1031,6 +1035,12 @@ impl Requests {
         lock(&self.0).reconcile(profiles);
     }
 
+    fn active_profile_id(&self, profiles: &Profiles) -> Option<Uuid> {
+        let mut registry = lock(&self.0);
+        registry.reconcile(profiles);
+        registry.selection.map(|(active, _)| active.profile_id)
+    }
+
     fn collection(&self, profiles: &Profiles) -> ProfileCollection {
         let mut registry = lock(&self.0);
         registry.reconcile(profiles);
@@ -1197,6 +1207,78 @@ pub fn initialize_profiles(app: &AppHandle, requests: &Requests) -> Result<(), S
     let profiles = Store::for_app(app)?.load()?;
     requests.synchronize(&profiles);
     Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum EmbedMode {
+    Query,
+    Index,
+}
+
+pub(crate) fn valid_embedding_model(model: &str) -> bool {
+    valid_model(model)
+}
+
+pub(crate) async fn embed_texts(
+    app: &AppHandle,
+    requests: &Requests,
+    embedding_profile_id: Option<&str>,
+    embedding_model: &str,
+    inputs: Vec<String>,
+    mode: EmbedMode,
+) -> Result<Vec<Vec<f32>>, String> {
+    if inputs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let model = embedding_model.trim();
+    if !valid_model(model) {
+        return Err(
+            "启用语义向量检索时请填写有效的 Embedding 模型名称（如 text-embedding-3-small 或 nomic-embed-text）。"
+                .into(),
+        );
+    }
+    let preferred_id = match embedding_profile_id.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw_id) => Some(
+            Uuid::parse_str(raw_id)
+                .map_err(|_| "所选向量服务配置标识无效，请在设置中重新选择。".to_string())?,
+        ),
+        None => None,
+    };
+    let (endpoint, api_key, http_client) = {
+        let _lock = Store::lock()?;
+        let store = Store::for_app(app)?;
+        let profiles = store.load()?;
+        let active_id = requests.active_profile_id(&profiles);
+        let EmbeddingsTarget {
+            profile_id,
+            connection_revision,
+            endpoint,
+            proxy_mode,
+            api_key,
+        } = store.embeddings_request(&profiles, preferred_id, active_id)?;
+        let (https_only, effective_proxy_mode) =
+            effective_transport_policy(&endpoint, proxy_mode);
+        let http_client = requests.shared_http_client(
+            profile_id,
+            connection_revision,
+            effective_proxy_mode,
+            https_only,
+        )?;
+        (endpoint, api_key, http_client)
+    };
+    let limits = match mode {
+        EmbedMode::Query => EMBED_QUERY_LIMITS,
+        EmbedMode::Index => EMBED_INDEX_LIMITS,
+    };
+    Transport::embeddings(
+        &http_client,
+        endpoint,
+        api_key.as_ref().map(|key| key.as_str()),
+        model,
+        &inputs,
+        limits,
+    )
+    .await
 }
 
 #[tauri::command]

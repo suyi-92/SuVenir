@@ -2,12 +2,12 @@ import { useRef, useState, type ChangeEvent } from "react";
 import { Badge, Button, Checkbox, Notice, TextArea, TextField } from "@mono-ui/core";
 import { BookOpen, Eye, FileUp, Pencil, Plus, Search, Trash2 } from "lucide-react";
 import { SuTermTooltip } from "./SuTermTooltip";
-import { assistantRichDocumentLimitBytes } from "./ai-assistant";
+import { assistantRichDocumentLimitBytes, knowledgeMatchSourceLabel } from "./ai-assistant";
 import { formatHistoryBytes } from "./assistant-history";
 import {
   deleteAssistantKnowledgeDocument, getAssistantKnowledgeDocument, importAssistantKnowledgeFile,
-  refreshAssistantKnowledge, saveAssistantKnowledgeNote, searchAssistantKnowledge,
-  setAssistantKnowledgeAutoRag, toggleAssistantKnowledgeDocument, useAssistantKnowledge,
+  rebuildAssistantKnowledgeEmbeddings, refreshAssistantKnowledge, saveAssistantKnowledgeNote,
+  searchAssistantKnowledge, setAssistantKnowledgeAutoRag, toggleAssistantKnowledgeDocument, useAssistantKnowledge,
   type AssistantKnowledgeDocumentSummary, type AssistantKnowledgeHit,
 } from "./assistant-knowledge";
 import { assistantErrorText } from "./assistant-profile";
@@ -43,7 +43,7 @@ export function AssistantKnowledgePanel({ visible, disabled }: { visible: boolea
   const [searchHits, setSearchHits] = useState<AssistantKnowledgeHit[] | null>(null);
   const [searching, setSearching] = useState(false);
 
-  const controlsDisabled = Boolean(disabled || busy || knowledge.loading);
+  const controlsDisabled = Boolean(disabled || busy || knowledge.rebuildingVectors || knowledge.loading);
 
   async function handleImportFiles(event: ChangeEvent<HTMLInputElement>) {
     const fileList = event.target.files;
@@ -55,16 +55,22 @@ export function AssistantKnowledgePanel({ visible, disabled }: { visible: boolea
     setError("");
     setFeedback("");
     let importedCount = 0;
+    const warnings: string[] = [];
     try {
       for (const file of files) {
         if (file.size > assistantRichDocumentLimitBytes) {
           throw new Error(`文件“${file.name}”超过 16 MB 上限。`);
         }
         const bytes = new Uint8Array(await file.arrayBuffer());
-        await importAssistantKnowledgeFile({ fileName: file.name, bytes });
+        const res = await importAssistantKnowledgeFile({ fileName: file.name, bytes });
+        if (res.embeddingWarning) warnings.push(res.embeddingWarning);
         importedCount++;
       }
-      setFeedback(`已成功解析并索引 ${importedCount} 篇文档。`);
+      setFeedback(
+        warnings.length > 0
+          ? `已成功解析并索引 ${importedCount} 篇文档（${warnings[0]}）`
+          : `已成功解析并索引 ${importedCount} 篇文档。`,
+      );
       if (searchQuery.trim()) void runSearch(searchQuery);
     } catch (reason) {
       setError(assistantErrorText(reason));
@@ -104,18 +110,35 @@ export function AssistantKnowledgePanel({ visible, disabled }: { visible: boolea
     setError("");
     setFeedback("");
     try {
-      await saveAssistantKnowledgeNote({
+      const res = await saveAssistantKnowledgeNote({
         id: noteEditor.id,
         title,
         content,
       });
       setNoteEditor(null);
-      setFeedback("知识笔记已保存并更新全文索引。");
+      setFeedback(res.embeddingWarning ?? "知识笔记已保存并更新全文索引。");
       if (searchQuery.trim()) void runSearch(searchQuery);
     } catch (reason) {
       setError(assistantErrorText(reason));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function handleRebuildVectors() {
+    if (controlsDisabled) return;
+    setError("");
+    setFeedback("");
+    try {
+      const res = await rebuildAssistantKnowledgeEmbeddings(false);
+      setFeedback(
+        res.embeddedChunks > 0
+          ? `已补全 ${res.embeddedChunks} 个分块的向量索引（${res.status.embeddedChunkCount}/${res.status.chunkCount}）。`
+          : `全部分块均已建立向量索引（${res.status.embeddedChunkCount}/${res.status.chunkCount}）。`,
+      );
+      if (searchQuery.trim()) void runSearch(searchQuery);
+    } catch (reason) {
+      setError(assistantErrorText(reason));
     }
   }
 
@@ -220,6 +243,13 @@ export function AssistantKnowledgePanel({ visible, disabled }: { visible: boolea
       <p className="ai-assistant-knowledge-meta">
         支持 PDF、Word (.docx)、Excel (.xlsx)、CSV、Markdown 与纯文本 · 已启用 {status.enabledCount}/{status.documentCount} 篇（{status.chunkCount} 分块 · {formatHistoryBytes(status.databaseBytes)}）
       </p>
+      {status.embeddingEnabled && <div className="ai-assistant-knowledge-hybrid-bar">
+        <Badge tone="positive">混合检索 · 向量 {status.embeddedChunkCount}/{status.chunkCount}</Badge>
+        {Boolean(status.embeddingModel.trim()) && <span className="ai-assistant-knowledge-meta">{status.embeddingModel}</span>}
+        {status.embeddedChunkCount < status.chunkCount && <Button type="button" size="sm" variant="secondary"
+          loading={knowledge.rebuildingVectors} disabled={controlsDisabled}
+          onClick={() => void handleRebuildVectors()}>补全向量</Button>}
+      </div>}
     </div>
 
     {(knowledge.error || error) && <div className="ai-assistant-history-error">
@@ -274,7 +304,12 @@ export function AssistantKnowledgePanel({ visible, disabled }: { visible: boolea
         : <ul className="ai-assistant-knowledge-hit-list" role="list">
           {searchHits.map(hit => <li key={hit.chunkId} className="ai-assistant-knowledge-hit">
             <div className="ai-assistant-knowledge-hit-title">
-              <strong>《{hit.docTitle}》</strong>
+              <div className="ai-assistant-knowledge-hit-heading">
+                <strong>《{hit.docTitle}》</strong>
+                <Badge tone={hit.matchSource === "hybrid" ? "positive" : hit.matchSource === "vector" ? "accent" : "neutral"}>
+                  {knowledgeMatchSourceLabel(hit.matchSource)}
+                </Badge>
+              </div>
               <span>{hit.sectionTitle}</span>
             </div>
             <pre className="ai-assistant-tool-output"><code>{hit.snippet}</code></pre>

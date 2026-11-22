@@ -47,8 +47,8 @@ import { useAssistantSettings } from "./AssistantSettings";
 import type { AssistantToolExecution, PendingAssistantAttachment } from "./AiAssistant";
 import {
   assistantSummary, assistantSummaryLimit, deriveSavedCommandDraft, formatCitationAuditSummary,
-  formatMcpArgumentsPreview, formatSftpFileExcerpt, searchAssistantHosts, type AssistantAttachment,
-  type AssistantSessionInfo, type AssistantTerminalTarget, type AssistantToolCall,
+  formatMcpArgumentsPreview, formatSftpFileExcerpt, knowledgeMatchSourceLabel, searchAssistantHosts,
+  type AssistantAttachment, type AssistantSessionInfo, type AssistantTerminalTarget, type AssistantToolCall,
 } from "./ai-assistant";
 import {
   getAssistantKnowledgeDocument, searchAssistantKnowledge,
@@ -2608,6 +2608,7 @@ function Workbench() {
               fileType: hit.fileType,
               sectionTitle: hit.sectionTitle,
               snippet: hit.snippet,
+              ...(hit.matchSource ? { matchSource: hit.matchSource } : {}),
             })),
           }),
           summary: formatCitationAuditSummary(hits),
@@ -2615,7 +2616,7 @@ function Workbench() {
           details: {
             summaryLabel: `查看命中的知识库引用片段（${hits.length} 处）`,
             previewText: hits
-              .map((hit, idx) => `[${idx + 1}] 《${hit.docTitle}》 · ${hit.sectionTitle}\n${hit.snippet}`)
+              .map((hit, idx) => `[${idx + 1}] 《${hit.docTitle}》 · ${hit.sectionTitle}${hit.matchSource ? `（${knowledgeMatchSourceLabel(hit.matchSource)}）` : ""}\n${hit.snippet}`)
               .join("\n\n"),
           },
         };

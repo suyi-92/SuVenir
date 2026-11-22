@@ -262,6 +262,16 @@ export interface AssistantKnowledgeCitation {
   sectionTitle: string;
   snippet: string;
   fileType?: string;
+  matchSource?: "bm25" | "vector" | "hybrid";
+  score?: number;
+}
+
+export function knowledgeMatchSourceLabel(
+  matchSource?: "bm25" | "vector" | "hybrid",
+): "混合命中" | "语义向量" | "关键词" {
+  if (matchSource === "hybrid") return "混合命中";
+  if (matchSource === "vector") return "语义向量";
+  return "关键词";
 }
 
 export function isBinaryOfficeOrPdfFileName(fileName: string): boolean {

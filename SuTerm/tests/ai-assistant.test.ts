@@ -9,8 +9,8 @@ import {
   formatAssistantSessionInfo, formatCitationAuditSummary,
   formatImageAttachmentLabel, formatKnowledgeRagPromptBlock, formatMcpArgumentsPreview,
   formatMcpEnvInput, formatMixedAttachmentLabel, formatSftpFileExcerpt, formatUserMemoryPromptBlock,
-  isBinaryOfficeOrPdfFileName, isImageFileName, isLoopbackHttpEndpoint, maxUserMemoryPromptChars,
-  mcpWireToolDisplayName, parseMcpArgsInput, parseMcpEnvInput,
+  isBinaryOfficeOrPdfFileName, isImageFileName, isLoopbackHttpEndpoint, knowledgeMatchSourceLabel,
+  maxUserMemoryPromptChars, mcpWireToolDisplayName, parseMcpArgsInput, parseMcpEnvInput,
   prepareAssistantImageAttachment, sameAssistantTarget, searchAssistantHosts, uint8ArrayToBase64,
   type AssistantTurn,
 } from "../src/ai-assistant.ts";
@@ -946,4 +946,42 @@ test("Stage 5+ Task 4 slash query path guard, template ranking, and user memory 
   assert.ok(stressContent.includes("用户长期运维偏好"));
   assert.ok(stressContent.includes("本地知识库检索参考片段"));
   assert.ok(stressContent.includes("用户确认共享的文件摘录"));
+});
+
+test("Stage 5+ Task 5 hybrid RAG matchSource labels and citation formatting compatibility", () => {
+  assert.equal(knowledgeMatchSourceLabel("hybrid"), "混合命中");
+  assert.equal(knowledgeMatchSourceLabel("vector"), "语义向量");
+  assert.equal(knowledgeMatchSourceLabel("bm25"), "关键词");
+  assert.equal(knowledgeMatchSourceLabel(undefined), "关键词");
+
+  const hybridHits = [
+    {
+      docId: "doc-oom",
+      docTitle: "Linux 内核 OOM 排障手册",
+      sectionTitle: "异常退出定位",
+      snippet: "dmesg 出现 Out of memory: Killed process，需调整 oom_score_adj 与内存限额。",
+      fileType: "markdown",
+      matchSource: "vector" as const,
+      score: 0.19,
+    },
+    {
+      docId: "doc-gw",
+      docTitle: "网关 502 应急手册",
+      sectionTitle: "排查步骤",
+      snippet: "检查 upstream 8080 健康状态。",
+      fileType: "docx",
+      matchSource: "hybrid" as const,
+      score: 0.35,
+    },
+  ];
+  const block = formatKnowledgeRagPromptBlock(hybridHits);
+  assert.match(block, /\[1\] 《Linux 内核 OOM 排障手册》 · 异常退出定位/u);
+  assert.match(block, /\[2\] 《网关 502 应急手册》 · 排查步骤/u);
+  assert.equal(
+    formatCitationAuditSummary(hybridHits),
+    "已引用知识库：《Linux 内核 OOM 排障手册》、《网关 502 应急手册》（2 处片段）",
+  );
+  const msgs = assistantMessages([], "应用实例莫名被宿主强杀怎么查？", "", "rev-h", "", null, block);
+  assert.equal(msgs.length, 1);
+  assert.match(msgs[0].content, /应用实例莫名被宿主强杀怎么查？\n\n本地知识库检索参考片段/u);
 });

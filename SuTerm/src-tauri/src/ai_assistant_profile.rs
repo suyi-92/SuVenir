@@ -272,6 +272,14 @@ pub(super) struct Snapshot {
     pub(super) api_key: Option<Zeroizing<String>>,
 }
 
+pub(super) struct EmbeddingsTarget {
+    pub(super) profile_id: Uuid,
+    pub(super) connection_revision: Uuid,
+    pub(super) endpoint: Url,
+    pub(super) proxy_mode: ProxyMode,
+    pub(super) api_key: Option<Zeroizing<String>>,
+}
+
 pub(in crate::ai_assistant) fn is_loopback_http(url: &Url) -> bool {
     if url.scheme() != "http" {
         return false;
@@ -777,6 +785,45 @@ impl Store {
             api_key,
         })
     }
+
+    pub(super) fn embeddings_request(
+        &self,
+        profiles: &Profiles,
+        preferred_profile_id: Option<Uuid>,
+        active_profile_id: Option<Uuid>,
+    ) -> Result<EmbeddingsTarget, String> {
+        let profile = if let Some(target_id) = preferred_profile_id {
+            profiles
+                .profiles
+                .iter()
+                .find(|p| p.id == target_id)
+                .ok_or_else(|| "所选的向量检索 AI 配置不存在或已被删除，请在设置中重新选择。".to_string())?
+        } else {
+            active_profile_id
+                .and_then(|id| profiles.profiles.iter().find(|p| p.id == id))
+                .or_else(|| {
+                    profiles
+                        .default_id
+                        .and_then(|id| profiles.profiles.iter().find(|p| p.id == id))
+                })
+                .or_else(|| profiles.profiles.first())
+                .ok_or_else(|| "请先在 AI 助手设置中保存并选择用于向量检索的服务配置。".to_string())?
+        };
+        let mut endpoint = parse_endpoint(&profile.endpoint)?;
+        let prefix = endpoint
+            .path()
+            .strip_suffix(CHAT_COMPLETIONS_PATH)
+            .ok_or("无法定位向量嵌入接口。")?;
+        endpoint.set_path(&format!("{prefix}/embeddings"));
+        let api_key = self.key(profile)?;
+        Ok(EmbeddingsTarget {
+            profile_id: profile.id,
+            connection_revision: profile.connection_revision,
+            endpoint,
+            proxy_mode: profile.proxy_mode,
+            api_key,
+        })
+    }
 }
 
 #[cfg(windows)]
@@ -1155,6 +1202,74 @@ mod tests {
         assert_eq!(probe.model, "draft-model");
         assert_eq!(probe.api_key.unwrap().as_str(), "synthetic-draft-key");
         assert!(!store.path.exists());
+    }
+
+    #[test]
+    fn embeddings_request_resolves_profile_precedence_and_sibling_endpoint() {
+        let fixture = Fixture::new();
+        let store = &fixture.store;
+        let mut profiles = store.load().unwrap();
+
+        // Empty profiles -> clear prompt message
+        assert_eq!(
+            store.embeddings_request(&profiles, None, None).err().unwrap(),
+            "请先在 AI 助手设置中保存并选择用于向量检索的服务配置。"
+        );
+
+        let mut p1 = input("https://openrouter.ai/api/v1", "gpt-4o", None);
+        p1.name = "OpenRouter".into();
+        p1.proxy_mode = ProxyMode::Local;
+        store.save(&mut profiles, p1).unwrap();
+
+        let mut p2 = input("http://127.0.0.1:11434/v1", "qwen2.5:7b", None);
+        p2.name = "Ollama 本地".into();
+        p2.proxy_mode = ProxyMode::Direct;
+        store.save(&mut profiles, p2).unwrap();
+
+        let mut p3 = input("https://api.deepseek.com/v1", "deepseek-chat", None);
+        p3.name = "DeepSeek".into();
+        store.save(&mut profiles, p3).unwrap();
+
+        let meta = profiles.metadata();
+        let (id1, id2, id3) = (meta[0].id, meta[1].id, meta[2].id);
+
+        // 1. No default, no active -> falls back to first saved profile (id1)
+        let first_target = store.embeddings_request(&profiles, None, None).unwrap();
+        assert_eq!(first_target.profile_id, id1);
+        assert_eq!(
+            first_target.endpoint.as_str(),
+            "https://openrouter.ai/api/v1/embeddings"
+        );
+        assert_eq!(first_target.proxy_mode, ProxyMode::Local);
+
+        // 2. Default set to id2 -> falls back to default_id when active is None
+        store
+            .set_default(&mut profiles, id2, meta[1].revision)
+            .unwrap();
+        let def_target = store.embeddings_request(&profiles, None, None).unwrap();
+        assert_eq!(def_target.profile_id, id2);
+        assert_eq!(
+            def_target.endpoint.as_str(),
+            "http://127.0.0.1:11434/v1/embeddings"
+        );
+        assert!(is_loopback_http(&def_target.endpoint));
+
+        // 3. Active set to id3 -> prefers active over default when preferred is None
+        let active_target = store.embeddings_request(&profiles, None, Some(id3)).unwrap();
+        assert_eq!(active_target.profile_id, id3);
+        assert_eq!(
+            active_target.endpoint.as_str(),
+            "https://api.deepseek.com/v1/embeddings"
+        );
+
+        // 4. Explicit preferred_profile_id overrides active & default
+        let explicit_target = store
+            .embeddings_request(&profiles, Some(id2), Some(id3))
+            .unwrap();
+        assert_eq!(explicit_target.profile_id, id2);
+        assert!(store
+            .embeddings_request(&profiles, Some(Uuid::new_v4()), Some(id3))
+            .is_err());
     }
 
     #[test]

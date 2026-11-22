@@ -10,10 +10,10 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::State;
+use tauri::{AppHandle, State};
 use uuid::Uuid;
 
-const SCHEMA_VERSION: i32 = 1;
+const SCHEMA_VERSION: i32 = 2;
 const MAX_KNOWLEDGE_DOCS: usize = 200;
 const MAX_RAW_FILE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_BASE64_PAYLOAD_CHARS: usize = ((MAX_RAW_FILE_BYTES + 2) / 3) * 4 + 64;
@@ -26,6 +26,13 @@ const MAX_CHUNKS_PER_DOC: usize = 500;
 const ATTACHMENT_EXCERPT_CHARS: usize = 8_000;
 const DEFAULT_DOC_READ_CHARS: usize = 12_000;
 const MAX_DB_BUDGET_BYTES: u64 = 64 * 1024 * 1024;
+
+pub const MIN_EMBEDDING_DIMS: usize = 8;
+pub const MAX_EMBEDDING_DIMS: usize = 4096;
+const EMBEDDING_BATCH_SIZE: usize = 16;
+const MAX_EMBEDDING_INPUT_CHARS: usize = 2_000;
+const MIN_VECTOR_COSINE: f32 = 0.22;
+const RRF_K: f64 = 60.0;
 
 const OPEN_ERROR: &str = "无法打开本地知识库存储。";
 const SCHEMA_ERROR: &str = "本地知识库数据库版本不兼容。";
@@ -91,6 +98,10 @@ pub struct KnowledgeDocumentDetail {
 #[serde(rename_all = "camelCase")]
 pub struct KnowledgeStatus {
     pub auto_rag: bool,
+    pub embedding_enabled: bool,
+    pub embedding_profile_id: Option<String>,
+    pub embedding_model: String,
+    pub embedded_chunk_count: usize,
     pub document_count: usize,
     pub enabled_count: usize,
     pub chunk_count: usize,
@@ -103,6 +114,16 @@ pub struct KnowledgeStatus {
 #[serde(rename_all = "camelCase")]
 pub struct KnowledgeImportResult {
     pub document: KnowledgeDocumentSummary,
+    pub status: KnowledgeStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub embedding_warning: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KnowledgeRebuildResult {
+    pub embedded_chunks: usize,
+    pub total_chunks: usize,
     pub status: KnowledgeStatus,
 }
 
@@ -118,6 +139,7 @@ pub struct KnowledgeHit {
     pub section_title: String,
     pub snippet: String,
     pub score: f64,
+    pub match_source: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -128,6 +150,16 @@ pub struct ExtractedAttachment {
     pub text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_note: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct KnowledgeEmbeddingSettingsInput {
+    pub embedding_enabled: bool,
+    #[serde(default)]
+    pub embedding_profile_id: Option<String>,
+    #[serde(default)]
+    pub embedding_model: String,
 }
 
 #[derive(Deserialize)]
@@ -1897,6 +1929,99 @@ impl Default for AssistantKnowledge {
     }
 }
 
+#[derive(Clone, Debug)]
+struct EmbeddingSettingsSnapshot {
+    embedding_enabled: bool,
+    embedding_profile_id: Option<String>,
+    embedding_model: String,
+}
+
+#[derive(Clone, Debug)]
+struct DocEmbeddingPlan {
+    profile_id: Option<String>,
+    model: String,
+    chunks: Vec<(i64, String)>,
+}
+
+pub fn normalize_query_vector(raw: &[f32]) -> Result<Vec<f32>, String> {
+    if !(MIN_EMBEDDING_DIMS..=MAX_EMBEDDING_DIMS).contains(&raw.len()) {
+        return Err(format!(
+            "Embedding 向量维度（{}）超出受支持范围（{MIN_EMBEDDING_DIMS}–{MAX_EMBEDDING_DIMS}）。",
+            raw.len()
+        ));
+    }
+    if !raw.iter().all(|v| v.is_finite()) {
+        return Err("Embedding 向量包含无效数值（NaN 或 Infinity）。".into());
+    }
+    let norm_sq: f64 = raw.iter().map(|&v| (v as f64) * (v as f64)).sum();
+    let norm = norm_sq.sqrt();
+    if !(norm > 1e-6 && norm.is_finite()) {
+        return Err("Embedding 向量范数过小，无法执行余弦归一化。".into());
+    }
+    let inv = (1.0 / norm) as f32;
+    Ok(raw.iter().map(|&v| v * inv).collect())
+}
+
+pub fn normalize_and_encode_embedding(raw: &[f32]) -> Result<(usize, Vec<u8>), String> {
+    let normalized = normalize_query_vector(raw)?;
+    let dims = normalized.len();
+    let mut blob = Vec::with_capacity(dims * 4);
+    for val in normalized {
+        blob.extend_from_slice(&val.to_le_bytes());
+    }
+    Ok((dims, blob))
+}
+
+fn dot_product_le_blob(query_norm: &[f32], blob: &[u8]) -> Option<f32> {
+    if blob.len() != query_norm.len().checked_mul(4)? {
+        return None;
+    }
+    let mut sum = 0.0f32;
+    for (&q, bytes) in query_norm.iter().zip(blob.chunks_exact(4)) {
+        let v = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        if !v.is_finite() {
+            return None;
+        }
+        sum += q * v;
+    }
+    sum.is_finite().then_some(sum)
+}
+
+fn format_chunk_for_embedding(doc_title: &str, section_title: &str, content: &str) -> String {
+    let combined = format!("{doc_title}\n{section_title}\n{content}");
+    let chars: Vec<char> = combined.chars().collect();
+    if chars.len() <= MAX_EMBEDDING_INPUT_CHARS {
+        combined
+    } else {
+        chars[..MAX_EMBEDDING_INPUT_CHARS].iter().collect()
+    }
+}
+
+fn read_embedding_settings(conn: &Connection) -> EmbeddingSettingsSnapshot {
+    conn.query_row(
+        "SELECT embedding_enabled, embedding_profile_id, embedding_model FROM kb_settings WHERE id = 1",
+        [],
+        |row| {
+            let enabled = row.get::<_, i32>(0)? != 0;
+            let raw_pid: Option<String> = row.get(1)?;
+            let profile_id = raw_pid
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty());
+            let raw_model: String = row.get(2)?;
+            Ok(EmbeddingSettingsSnapshot {
+                embedding_enabled: enabled,
+                embedding_profile_id: profile_id,
+                embedding_model: raw_model.trim().to_owned(),
+            })
+        },
+    )
+    .unwrap_or(EmbeddingSettingsSnapshot {
+        embedding_enabled: false,
+        embedding_profile_id: None,
+        embedding_model: String::new(),
+    })
+}
+
 fn init_database(path: &Path) -> Result<Connection, String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|_| OPEN_ERROR.to_string())?;
@@ -1911,16 +2036,20 @@ fn init_database(path: &Path) -> Result<Connection, String> {
     let version: i32 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|_| OPEN_ERROR.to_string())?;
-    if version > SCHEMA_VERSION {
+    if !(0..=SCHEMA_VERSION).contains(&version) {
         return Err(SCHEMA_ERROR.into());
     }
     if version == 0 {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS kb_settings (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
-                auto_rag INTEGER NOT NULL DEFAULT 1
+                auto_rag INTEGER NOT NULL DEFAULT 1,
+                embedding_enabled INTEGER NOT NULL DEFAULT 0,
+                embedding_profile_id TEXT,
+                embedding_model TEXT NOT NULL DEFAULT ''
             );
-            INSERT OR IGNORE INTO kb_settings (id, auto_rag) VALUES (1, 1);
+            INSERT OR IGNORE INTO kb_settings (id, auto_rag, embedding_enabled, embedding_profile_id, embedding_model)
+            VALUES (1, 1, 0, NULL, '');
 
             CREATE TABLE IF NOT EXISTS kb_documents (
                 id TEXT PRIMARY KEY,
@@ -1950,9 +2079,38 @@ fn init_database(path: &Path) -> Result<Connection, String> {
                 tokenize = 'unicode61'
             );
 
-            PRAGMA user_version = 1;",
+            CREATE TABLE IF NOT EXISTS kb_chunk_embeddings (
+                chunk_id INTEGER PRIMARY KEY REFERENCES kb_chunks(id) ON DELETE CASCADE,
+                model TEXT NOT NULL,
+                dims INTEGER NOT NULL,
+                vector_blob BLOB NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_kb_chunk_embeddings_model ON kb_chunk_embeddings(model);
+
+            PRAGMA user_version = 2;",
         )
         .map_err(|_| OPEN_ERROR.to_string())?;
+    } else if version == 1 {
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|_| OPEN_ERROR.to_string())?;
+        tx.execute_batch(
+            "ALTER TABLE kb_settings ADD COLUMN embedding_enabled INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE kb_settings ADD COLUMN embedding_profile_id TEXT;
+             ALTER TABLE kb_settings ADD COLUMN embedding_model TEXT NOT NULL DEFAULT '';
+             INSERT OR IGNORE INTO kb_settings (id, auto_rag, embedding_enabled, embedding_profile_id, embedding_model)
+             VALUES (1, 1, 0, NULL, '');
+             CREATE TABLE IF NOT EXISTS kb_chunk_embeddings (
+                 chunk_id INTEGER PRIMARY KEY REFERENCES kb_chunks(id) ON DELETE CASCADE,
+                 model TEXT NOT NULL,
+                 dims INTEGER NOT NULL,
+                 vector_blob BLOB NOT NULL
+             );
+             CREATE INDEX IF NOT EXISTS idx_kb_chunk_embeddings_model ON kb_chunk_embeddings(model);
+             PRAGMA user_version = 2;",
+        )
+        .map_err(|_| OPEN_ERROR.to_string())?;
+        tx.commit().map_err(|_| OPEN_ERROR.to_string())?;
     }
     Ok(conn)
 }
@@ -1987,26 +2145,266 @@ impl AssistantKnowledge {
         Ok((path, conn))
     }
 
+    fn with_locked_conn<T>(
+        &self,
+        f: impl FnOnce(&Path, &mut Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let guard = lock_sync(&self.state);
+        let path = match &*guard {
+            StoreState::Ready(p) => p.clone(),
+            StoreState::Failed { error } => return Err(error.clone()),
+            StoreState::Unconfigured => return Err(OPEN_ERROR.into()),
+        };
+        let mut conn = init_database(&path)?;
+        f(&path, &mut conn)
+    }
+
     pub fn status(&self) -> Result<KnowledgeStatus, String> {
         let (path, conn) = self.open()?;
         read_status(&path, &conn)
     }
 
     pub fn set_auto_rag(&self, auto_rag: bool) -> Result<KnowledgeStatus, String> {
-        let (path, conn) = self.open()?;
-        conn.execute(
-            "INSERT INTO kb_settings (id, auto_rag) VALUES (1, ?1)
-             ON CONFLICT(id) DO UPDATE SET auto_rag = excluded.auto_rag",
-            params![i32::from(auto_rag)],
-        )
-        .map_err(|_| "保存知识库自动检索设置失败。".to_string())?;
-        read_status(&path, &conn)
+        self.with_locked_conn(|path, conn| {
+            conn.execute(
+                "INSERT INTO kb_settings (id, auto_rag) VALUES (1, ?1)
+                 ON CONFLICT(id) DO UPDATE SET auto_rag = excluded.auto_rag",
+                params![i32::from(auto_rag)],
+            )
+            .map_err(|_| "保存知识库自动检索设置失败。".to_string())?;
+            read_status(path, conn)
+        })
     }
 
-    fn commit_prepared_document(
+    pub fn set_embedding_settings(
+        &self,
+        input: KnowledgeEmbeddingSettingsInput,
+    ) -> Result<KnowledgeStatus, String> {
+        let trimmed_model = input.embedding_model.trim();
+        if input.embedding_enabled {
+            if !crate::ai_assistant::valid_embedding_model(trimmed_model) {
+                return Err(
+                    "启用语义向量检索时请填写有效的 Embedding 模型名称（如 text-embedding-3-small 或 nomic-embed-text）。"
+                        .into(),
+                );
+            }
+        } else if !trimmed_model.is_empty()
+            && !crate::ai_assistant::valid_embedding_model(trimmed_model)
+        {
+            return Err(
+                "Embedding 模型名称不能超过 128 个字符，且不能包含空白或控制字符。".into(),
+            );
+        }
+        let normalized_profile_id = match input
+            .embedding_profile_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw_id) => Some(
+                Uuid::parse_str(raw_id)
+                    .map(|u| u.to_string())
+                    .map_err(|_| "所选向量服务配置标识无效。".to_string())?,
+            ),
+            None => None,
+        };
+
+        self.with_locked_conn(|path, conn| {
+            conn.execute(
+                "INSERT INTO kb_settings (id, auto_rag, embedding_enabled, embedding_profile_id, embedding_model)
+                 VALUES (1, 1, ?1, ?2, ?3)
+                 ON CONFLICT(id) DO UPDATE SET
+                    embedding_enabled = excluded.embedding_enabled,
+                    embedding_profile_id = excluded.embedding_profile_id,
+                    embedding_model = excluded.embedding_model",
+                params![
+                    i32::from(input.embedding_enabled),
+                    normalized_profile_id,
+                    trimmed_model,
+                ],
+            )
+            .map_err(|_| "保存知识库语义向量设置失败。".to_string())?;
+            read_status(path, conn)
+        })
+    }
+
+    #[cfg(test)]
+    pub fn store_raw_embeddings(
+        &self,
+        model: &str,
+        entries: &[(i64, Vec<f32>)],
+    ) -> Result<usize, String> {
+        let trimmed_model = model.trim();
+        if !crate::ai_assistant::valid_embedding_model(trimmed_model) {
+            return Err("Embedding 模型名称无效。".into());
+        }
+        let mut encoded = Vec::with_capacity(entries.len());
+        for (chunk_id, raw_vec) in entries {
+            let (dims, blob) = normalize_and_encode_embedding(raw_vec)?;
+            encoded.push((*chunk_id, dims, blob));
+        }
+        self.store_encoded_embeddings(trimmed_model, &encoded, false)
+    }
+
+    fn store_encoded_embeddings(
+        &self,
+        model: &str,
+        items: &[(i64, usize, Vec<u8>)],
+        require_matching_setting: bool,
+    ) -> Result<usize, String> {
+        if items.is_empty() {
+            return Ok(0);
+        }
+        self.with_locked_conn(|path, conn| {
+            if db_file_bytes(path) >= MAX_DB_BUDGET_BYTES {
+                return Err("本地知识库已达 64 MB 容量上限，无法继续写入向量索引。".into());
+            }
+            let tx = conn
+                .transaction()
+                .map_err(|_| "写入知识库向量索引事务失败。".to_string())?;
+            if require_matching_setting {
+                let current = read_embedding_settings(&tx);
+                if current.embedding_model != model {
+                    return Err("Embedding 模型配置已变更，已停止旧模型的向量构建。".into());
+                }
+            }
+            let mut written = 0usize;
+            for (chunk_id, dims, blob) in items {
+                let changed = tx
+                    .execute(
+                        "INSERT INTO kb_chunk_embeddings (chunk_id, model, dims, vector_blob)
+                         SELECT ?1, ?2, ?3, ?4
+                         WHERE EXISTS (SELECT 1 FROM kb_chunks WHERE id = ?1)
+                         ON CONFLICT(chunk_id) DO UPDATE SET
+                            model = excluded.model,
+                            dims = excluded.dims,
+                            vector_blob = excluded.vector_blob",
+                        params![chunk_id, model, *dims as i64, blob],
+                    )
+                    .map_err(|_| "保存知识库分块向量失败。".to_string())?;
+                written += changed;
+            }
+            tx.commit()
+                .map_err(|_| "提交知识库向量索引失败。".to_string())?;
+            Ok(written)
+        })
+    }
+
+    fn collect_rebuild_plan(
+        &self,
+        force_all: bool,
+    ) -> Result<(Option<String>, String, usize, Vec<(i64, String)>), String> {
+        let (_path, conn) = self.open()?;
+        let settings = read_embedding_settings(&conn);
+        if !crate::ai_assistant::valid_embedding_model(&settings.embedding_model) {
+            return Err(
+                "请先在知识库设置中填写并保存有效的 Embedding 模型名称。".into(),
+            );
+        }
+        let total_chunks: usize = conn
+            .query_row(
+                "SELECT COUNT(*)
+                 FROM kb_chunks c
+                 JOIN kb_documents d ON d.id = c.doc_id",
+                [],
+                |row| Ok(row.get::<_, i64>(0)? as usize),
+            )
+            .unwrap_or(0);
+
+        let mut pending = Vec::new();
+        if force_all {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT c.id, d.title, c.section_title, c.content
+                     FROM kb_chunks c
+                     JOIN kb_documents d ON d.id = c.doc_id
+                     ORDER BY d.updated_at DESC, c.chunk_index ASC",
+                )
+                .map_err(|_| OPEN_ERROR.to_string())?;
+            let rows = stmt
+                .query_map([], |row| {
+                    let cid: i64 = row.get(0)?;
+                    let doc_title: String = row.get(1)?;
+                    let sec_title: String = row.get(2)?;
+                    let body: String = row.get(3)?;
+                    Ok((cid, format_chunk_for_embedding(&doc_title, &sec_title, &body)))
+                })
+                .map_err(|_| OPEN_ERROR.to_string())?;
+            for item in rows.flatten() {
+                pending.push(item);
+            }
+        } else {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT c.id, d.title, c.section_title, c.content
+                     FROM kb_chunks c
+                     JOIN kb_documents d ON d.id = c.doc_id
+                     LEFT JOIN kb_chunk_embeddings e
+                       ON e.chunk_id = c.id AND e.model = ?1
+                     WHERE e.chunk_id IS NULL
+                     ORDER BY d.updated_at DESC, c.chunk_index ASC",
+                )
+                .map_err(|_| OPEN_ERROR.to_string())?;
+            let rows = stmt
+                .query_map(params![&settings.embedding_model], |row| {
+                    let cid: i64 = row.get(0)?;
+                    let doc_title: String = row.get(1)?;
+                    let sec_title: String = row.get(2)?;
+                    let body: String = row.get(3)?;
+                    Ok((cid, format_chunk_for_embedding(&doc_title, &sec_title, &body)))
+                })
+                .map_err(|_| OPEN_ERROR.to_string())?;
+            for item in rows.flatten() {
+                pending.push(item);
+            }
+        }
+
+        Ok((
+            settings.embedding_profile_id,
+            settings.embedding_model,
+            total_chunks,
+            pending,
+        ))
+    }
+
+    fn search_vector_context(
+        &self,
+        doc_id: Option<&str>,
+    ) -> Result<Option<(Option<String>, String)>, String> {
+        let (_path, conn) = self.open()?;
+        let settings = read_embedding_settings(&conn);
+        if !settings.embedding_enabled || settings.embedding_model.is_empty() {
+            return Ok(None);
+        }
+        let doc_filter = doc_id.map(str::trim).filter(|s| !s.is_empty());
+        let has_vectors: bool = conn
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1
+                    FROM kb_chunk_embeddings e
+                    JOIN kb_chunks c ON c.id = e.chunk_id
+                    JOIN kb_documents d ON d.id = c.doc_id
+                    WHERE d.enabled = 1
+                      AND (?1 IS NULL OR d.id = ?1)
+                      AND e.model = ?2
+                )",
+                params![doc_filter, &settings.embedding_model],
+                |row| Ok(row.get::<_, i32>(0)? != 0),
+            )
+            .unwrap_or(false);
+        if !has_vectors {
+            return Ok(None);
+        }
+        Ok(Some((
+            settings.embedding_profile_id,
+            settings.embedding_model,
+        )))
+    }
+
+    fn commit_prepared_document_with_plan(
         &self,
         prepared: PreparedKnowledgeDocument,
-    ) -> Result<KnowledgeImportResult, String> {
+    ) -> Result<(KnowledgeImportResult, Option<DocEmbeddingPlan>), String> {
         // Stage 2: acquire the knowledge Mutex only for fast quota checks + single SQLite write transaction.
         let guard = lock_sync(&self.state);
         let path = match &*guard {
@@ -2027,7 +2425,7 @@ impl AssistantKnowledge {
 
         let doc_id = Uuid::new_v4().to_string();
         let now = now_millis();
-        upsert_prepared_document_with_chunks(
+        let inserted_chunks = upsert_prepared_document_with_chunks(
             &mut conn,
             &doc_id,
             &prepared.title,
@@ -2040,6 +2438,19 @@ impl AssistantKnowledge {
             now,
             now,
         )?;
+        let emb_settings = read_embedding_settings(&conn);
+        let plan = if emb_settings.embedding_enabled
+            && !emb_settings.embedding_model.is_empty()
+            && !inserted_chunks.is_empty()
+        {
+            Some(DocEmbeddingPlan {
+                profile_id: emb_settings.embedding_profile_id,
+                model: emb_settings.embedding_model,
+                chunks: inserted_chunks,
+            })
+        } else {
+            None
+        };
         let status = read_status(&path, &conn)?;
         let document = status
             .documents
@@ -2047,15 +2458,43 @@ impl AssistantKnowledge {
             .find(|d| d.id == doc_id)
             .cloned()
             .ok_or("读取新导入的知识库文档失败。")?;
-        Ok(KnowledgeImportResult { document, status })
+        Ok((
+            KnowledgeImportResult {
+                document,
+                status,
+                embedding_warning: None,
+            },
+            plan,
+        ))
     }
 
+    #[cfg(test)]
+    fn commit_prepared_document(
+        &self,
+        prepared: PreparedKnowledgeDocument,
+    ) -> Result<KnowledgeImportResult, String> {
+        self.commit_prepared_document_with_plan(prepared)
+            .map(|(res, _)| res)
+    }
+
+    #[cfg(test)]
     pub fn import_file(&self, input: KnowledgeImportInput) -> Result<KnowledgeImportResult, String> {
         let prepared = prepare_knowledge_document(input)?;
         self.commit_prepared_document(prepared)
     }
 
-    pub fn save_note(&self, input: KnowledgeNoteInput) -> Result<KnowledgeImportResult, String> {
+    fn import_file_with_plan(
+        &self,
+        input: KnowledgeImportInput,
+    ) -> Result<(KnowledgeImportResult, Option<DocEmbeddingPlan>), String> {
+        let prepared = prepare_knowledge_document(input)?;
+        self.commit_prepared_document_with_plan(prepared)
+    }
+
+    fn save_note_with_plan(
+        &self,
+        input: KnowledgeNoteInput,
+    ) -> Result<(KnowledgeImportResult, Option<DocEmbeddingPlan>), String> {
         let title = clean_single_line(&input.title, 100);
         if title.is_empty() {
             return Err("请输入知识笔记标题。".into());
@@ -2112,7 +2551,7 @@ impl AssistantKnowledge {
         };
 
         let file_name = format!("{title}.md");
-        upsert_prepared_document_with_chunks(
+        let inserted_chunks = upsert_prepared_document_with_chunks(
             &mut conn,
             &doc_id,
             &title,
@@ -2125,6 +2564,19 @@ impl AssistantKnowledge {
             created_at,
             now,
         )?;
+        let emb_settings = read_embedding_settings(&conn);
+        let plan = if emb_settings.embedding_enabled
+            && !emb_settings.embedding_model.is_empty()
+            && !inserted_chunks.is_empty()
+        {
+            Some(DocEmbeddingPlan {
+                profile_id: emb_settings.embedding_profile_id,
+                model: emb_settings.embedding_model,
+                chunks: inserted_chunks,
+            })
+        } else {
+            None
+        };
         let status = read_status(&path, &conn)?;
         let document = status
             .documents
@@ -2132,7 +2584,19 @@ impl AssistantKnowledge {
             .find(|d| d.id == doc_id)
             .cloned()
             .ok_or("读取保存后的知识笔记失败。")?;
-        Ok(KnowledgeImportResult { document, status })
+        Ok((
+            KnowledgeImportResult {
+                document,
+                status,
+                embedding_warning: None,
+            },
+            plan,
+        ))
+    }
+
+    #[cfg(test)]
+    pub fn save_note(&self, input: KnowledgeNoteInput) -> Result<KnowledgeImportResult, String> {
+        self.save_note_with_plan(input).map(|(res, _)| res)
     }
 
     pub fn get_document(
@@ -2211,58 +2675,84 @@ impl AssistantKnowledge {
     }
 
     pub fn toggle_document(&self, doc_id: &str, enabled: bool) -> Result<KnowledgeStatus, String> {
-        let (path, conn) = self.open()?;
-        let changed = conn
-            .execute(
-                "UPDATE kb_documents SET enabled = ?1, updated_at = ?2 WHERE id = ?3",
-                params![i32::from(enabled), now_millis(), doc_id],
-            )
-            .map_err(|_| "更新知识库文档状态失败。".to_string())?;
-        if changed == 0 {
-            return Err("未找到对应的知识库文档。".into());
-        }
-        read_status(&path, &conn)
+        self.with_locked_conn(|path, conn| {
+            let changed = conn
+                .execute(
+                    "UPDATE kb_documents SET enabled = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![i32::from(enabled), now_millis(), doc_id],
+                )
+                .map_err(|_| "更新知识库文档状态失败。".to_string())?;
+            if changed == 0 {
+                return Err("未找到对应的知识库文档。".into());
+            }
+            read_status(path, conn)
+        })
     }
 
     pub fn delete_document(&self, doc_id: &str) -> Result<KnowledgeStatus, String> {
-        let (path, mut conn) = self.open()?;
-        let tx = conn
-            .transaction()
-            .map_err(|_| "删除知识库文档失败。".to_string())?;
-        tx.execute(
-            "DELETE FROM kb_chunks_fts WHERE rowid IN (SELECT id FROM kb_chunks WHERE doc_id = ?1)",
-            params![doc_id],
-        )
-        .map_err(|_| "删除知识库索引失败。".to_string())?;
-        tx.execute("DELETE FROM kb_documents WHERE id = ?1", params![doc_id])
-            .map_err(|_| "删除知识库文档失败。".to_string())?;
-        tx.commit().map_err(|_| "提交删除知识库文档失败。".to_string())?;
-        read_status(&path, &conn)
+        self.with_locked_conn(|path, conn| {
+            let tx = conn
+                .transaction()
+                .map_err(|_| "删除知识库文档失败。".to_string())?;
+            tx.execute(
+                "DELETE FROM kb_chunk_embeddings WHERE chunk_id IN (SELECT id FROM kb_chunks WHERE doc_id = ?1)",
+                params![doc_id],
+            )
+            .map_err(|_| "删除知识库向量索引失败。".to_string())?;
+            tx.execute(
+                "DELETE FROM kb_chunks_fts WHERE rowid IN (SELECT id FROM kb_chunks WHERE doc_id = ?1)",
+                params![doc_id],
+            )
+            .map_err(|_| "删除知识库索引失败。".to_string())?;
+            tx.execute("DELETE FROM kb_documents WHERE id = ?1", params![doc_id])
+                .map_err(|_| "删除知识库文档失败。".to_string())?;
+            tx.commit().map_err(|_| "提交删除知识库文档失败。".to_string())?;
+            read_status(path, conn)
+        })
     }
 
     pub fn clear(&self) -> Result<KnowledgeStatus, String> {
-        let (path, mut conn) = self.open()?;
-        let tx = conn
-            .transaction()
-            .map_err(|_| "清空知识库失败。".to_string())?;
-        tx.execute("DELETE FROM kb_chunks_fts", [])
-            .map_err(|_| "清空知识库索引失败。".to_string())?;
-        tx.execute("DELETE FROM kb_documents", [])
-            .map_err(|_| "清空知识库失败。".to_string())?;
-        tx.commit().map_err(|_| "提交清空知识库失败。".to_string())?;
-        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;");
-        read_status(&path, &conn)
+        self.with_locked_conn(|path, conn| {
+            let tx = conn
+                .transaction()
+                .map_err(|_| "清空知识库失败。".to_string())?;
+            tx.execute("DELETE FROM kb_chunk_embeddings", [])
+                .map_err(|_| "清空知识库向量索引失败。".to_string())?;
+            tx.execute("DELETE FROM kb_chunks_fts", [])
+                .map_err(|_| "清空知识库索引失败。".to_string())?;
+            tx.execute("DELETE FROM kb_documents", [])
+                .map_err(|_| "清空知识库失败。".to_string())?;
+            tx.commit().map_err(|_| "提交清空知识库失败。".to_string())?;
+            let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;");
+            read_status(path, conn)
+        })
     }
 
+    #[cfg(test)]
     pub fn search(&self, input: KnowledgeSearchInput) -> Result<Vec<KnowledgeHit>, String> {
+        self.search_hybrid(input, None, "")
+    }
+
+    pub fn search_hybrid(
+        &self,
+        input: KnowledgeSearchInput,
+        query_vec: Option<&[f32]>,
+        model_name: &str,
+    ) -> Result<Vec<KnowledgeHit>, String> {
         let trimmed_query = clean_single_line(&input.query, 400);
         if trimmed_query.is_empty() {
             return Ok(Vec::new());
         }
         let top_k = input.top_k.unwrap_or(5).clamp(1, 8);
-        let Some(fts_expr) = build_fts_match_query(&trimmed_query) else {
+        let fts_expr = build_fts_match_query(&trimmed_query);
+        let normalized_q = query_vec
+            .filter(|_| !model_name.trim().is_empty())
+            .and_then(|raw| normalize_query_vector(raw).ok());
+
+        if fts_expr.is_none() && normalized_q.is_none() {
             return Ok(Vec::new());
-        };
+        }
+
         let (_path, conn) = self.open()?;
         let doc_filter = input
             .doc_id
@@ -2271,75 +2761,228 @@ impl AssistantKnowledge {
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
 
-        let mut stmt = conn
-            .prepare(
-                "SELECT
-                    c.id,
-                    d.id,
-                    d.title,
-                    d.file_name,
-                    d.file_type,
-                    c.chunk_index,
-                    c.section_title,
-                    c.content,
-                    bm25(kb_chunks_fts, 4.0, 2.5, 1.0) AS raw_bm25
-                 FROM kb_chunks_fts
-                 JOIN kb_chunks c ON c.id = kb_chunks_fts.rowid
-                 JOIN kb_documents d ON d.id = c.doc_id
-                 WHERE d.enabled = 1
-                   AND (?1 IS NULL OR d.id = ?1)
-                   AND kb_chunks_fts MATCH ?2
-                 ORDER BY raw_bm25 ASC
-                 LIMIT 24",
-            )
-            .map_err(|_| "执行知识库检索失败。".to_string())?;
+        let mut bm25_hits: Vec<KnowledgeHit> = Vec::new();
+        if let Some(ref expr) = fts_expr {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT
+                        c.id,
+                        d.id,
+                        d.title,
+                        d.file_name,
+                        d.file_type,
+                        c.chunk_index,
+                        c.section_title,
+                        c.content,
+                        bm25(kb_chunks_fts, 4.0, 2.5, 1.0) AS raw_bm25
+                     FROM kb_chunks_fts
+                     JOIN kb_chunks c ON c.id = kb_chunks_fts.rowid
+                     JOIN kb_documents d ON d.id = c.doc_id
+                     WHERE d.enabled = 1
+                       AND (?1 IS NULL OR d.id = ?1)
+                       AND kb_chunks_fts MATCH ?2
+                     ORDER BY raw_bm25 ASC
+                     LIMIT 24",
+                )
+                .map_err(|_| "执行知识库检索失败。".to_string())?;
 
-        let lower_q = trimmed_query.to_lowercase();
-        let rows = stmt
-            .query_map(params![doc_filter, fts_expr], |row| {
-                let chunk_id: i64 = row.get(0)?;
-                let doc_id: String = row.get(1)?;
-                let doc_title: String = row.get(2)?;
-                let file_name: String = row.get(3)?;
-                let file_type: String = row.get(4)?;
-                let chunk_index: i64 = row.get(5)?;
-                let section_title: String = row.get(6)?;
-                let content: String = row.get(7)?;
-                let raw_bm25: f64 = row.get(8)?;
+            let lower_q = trimmed_query.to_lowercase();
+            let rows = stmt
+                .query_map(params![doc_filter.as_deref(), expr], |row| {
+                    let chunk_id: i64 = row.get(0)?;
+                    let doc_id: String = row.get(1)?;
+                    let doc_title: String = row.get(2)?;
+                    let file_name: String = row.get(3)?;
+                    let file_type: String = row.get(4)?;
+                    let chunk_index: i64 = row.get(5)?;
+                    let section_title: String = row.get(6)?;
+                    let content: String = row.get(7)?;
+                    let raw_bm25: f64 = row.get(8)?;
 
-                let mut score = (-raw_bm25).max(0.01);
-                if doc_title.to_lowercase().contains(&lower_q) {
-                    score += 8.0;
-                }
-                if section_title.to_lowercase().contains(&lower_q) {
-                    score += 5.0;
-                }
-                if content.to_lowercase().contains(&lower_q) {
-                    score += 4.0;
-                }
+                    let mut score = (-raw_bm25).max(0.01);
+                    if doc_title.to_lowercase().contains(&lower_q) {
+                        score += 8.0;
+                    }
+                    if section_title.to_lowercase().contains(&lower_q) {
+                        score += 5.0;
+                    }
+                    if content.to_lowercase().contains(&lower_q) {
+                        score += 4.0;
+                    }
 
-                Ok(KnowledgeHit {
-                    chunk_id,
-                    doc_id,
-                    doc_title,
-                    file_name,
-                    file_type,
-                    chunk_index: chunk_index as usize,
-                    section_title,
-                    snippet: content,
-                    score: (score * 100.0).round() / 100.0,
+                    Ok(KnowledgeHit {
+                        chunk_id,
+                        doc_id,
+                        doc_title,
+                        file_name,
+                        file_type,
+                        chunk_index: chunk_index as usize,
+                        section_title,
+                        snippet: content,
+                        score: (score * 100.0).round() / 100.0,
+                        match_source: "bm25".into(),
+                    })
                 })
-            })
-            .map_err(|_| "读取知识库检索结果失败。".to_string())?;
+                .map_err(|_| "读取知识库检索结果失败。".to_string())?;
 
-        let mut hits: Vec<KnowledgeHit> = rows.filter_map(Result::ok).collect();
-        hits.sort_by(|a, b| {
-            b.score
-                .partial_cmp(&a.score)
+            bm25_hits = rows.filter_map(Result::ok).collect();
+            bm25_hits.sort_by(|a, b| {
+                b.score
+                    .partial_cmp(&a.score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.chunk_id.cmp(&b.chunk_id))
+            });
+        }
+
+        let mut vector_hits: Vec<(KnowledgeHit, f32)> = Vec::new();
+        if let Some(ref q_vec) = normalized_q {
+            let trimmed_model = model_name.trim();
+            let dims = q_vec.len() as i64;
+            let mut stmt = conn
+                .prepare(
+                    "SELECT
+                        c.id,
+                        d.id,
+                        d.title,
+                        d.file_name,
+                        d.file_type,
+                        c.chunk_index,
+                        c.section_title,
+                        c.content,
+                        e.vector_blob
+                     FROM kb_chunk_embeddings e
+                     JOIN kb_chunks c ON c.id = e.chunk_id
+                     JOIN kb_documents d ON d.id = c.doc_id
+                     WHERE d.enabled = 1
+                       AND (?1 IS NULL OR d.id = ?1)
+                       AND e.model = ?2
+                       AND e.dims = ?3",
+                )
+                .map_err(|_| "执行知识库语义向量检索失败。".to_string())?;
+
+            let rows = stmt
+                .query_map(params![doc_filter.as_deref(), trimmed_model, dims], |row| {
+                    let chunk_id: i64 = row.get(0)?;
+                    let doc_id: String = row.get(1)?;
+                    let doc_title: String = row.get(2)?;
+                    let file_name: String = row.get(3)?;
+                    let file_type: String = row.get(4)?;
+                    let chunk_index: i64 = row.get(5)?;
+                    let section_title: String = row.get(6)?;
+                    let content: String = row.get(7)?;
+                    let blob: Vec<u8> = row.get(8)?;
+                    Ok((
+                        KnowledgeHit {
+                            chunk_id,
+                            doc_id,
+                            doc_title,
+                            file_name,
+                            file_type,
+                            chunk_index: chunk_index as usize,
+                            section_title,
+                            snippet: content,
+                            score: 0.0,
+                            match_source: "vector".into(),
+                        },
+                        blob,
+                    ))
+                })
+                .map_err(|_| "读取知识库向量检索结果失败。".to_string())?;
+
+            for (hit, blob) in rows.flatten() {
+                if let Some(cos) = dot_product_le_blob(q_vec, &blob) {
+                    if cos >= MIN_VECTOR_COSINE {
+                        vector_hits.push((hit, cos));
+                    }
+                }
+            }
+            vector_hits.sort_by(|(hit_a, cos_a), (hit_b, cos_b)| {
+                cos_b
+                    .partial_cmp(cos_a)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| hit_a.chunk_id.cmp(&hit_b.chunk_id))
+            });
+            vector_hits.truncate(24);
+        }
+
+        if vector_hits.is_empty() {
+            bm25_hits.truncate(top_k);
+            return Ok(bm25_hits);
+        }
+
+        struct FusedEntry {
+            hit: KnowledgeHit,
+            raw_bm25_score: f64,
+            bm25_rank: Option<usize>,
+            vec_rank_cos: Option<(usize, f32)>,
+        }
+
+        let mut merged: BTreeMap<i64, FusedEntry> = BTreeMap::new();
+        for (rank, hit) in bm25_hits.into_iter().enumerate() {
+            let raw_bm25_score = hit.score;
+            merged.insert(
+                hit.chunk_id,
+                FusedEntry {
+                    hit,
+                    raw_bm25_score,
+                    bm25_rank: Some(rank),
+                    vec_rank_cos: None,
+                },
+            );
+        }
+        for (rank, (hit, cos)) in vector_hits.into_iter().enumerate() {
+            if let Some(existing) = merged.get_mut(&hit.chunk_id) {
+                existing.vec_rank_cos = Some((rank, cos));
+            } else {
+                merged.insert(
+                    hit.chunk_id,
+                    FusedEntry {
+                        hit,
+                        raw_bm25_score: 0.0,
+                        bm25_rank: None,
+                        vec_rank_cos: Some((rank, cos)),
+                    },
+                );
+            }
+        }
+
+        let mut scored: Vec<(f64, KnowledgeHit)> = merged
+            .into_values()
+            .map(|mut entry| {
+                let bm25_part = entry
+                    .bm25_rank
+                    .map(|r| {
+                        let bm25_weight = if entry.raw_bm25_score >= 4.0 { 1.15 } else { 1.0 };
+                        bm25_weight / (RRF_K + (r as f64) + 1.0)
+                    })
+                    .unwrap_or(0.0);
+                let vec_part = entry
+                    .vec_rank_cos
+                    .map(|(r, cos)| {
+                        let vec_weight = 0.45 + 0.65 * (cos as f64);
+                        vec_weight / (RRF_K + (r as f64) + 1.0)
+                    })
+                    .unwrap_or(0.0);
+                let rrf = bm25_part + vec_part;
+                entry.hit.match_source = match (entry.bm25_rank.is_some(), entry.vec_rank_cos.is_some())
+                {
+                    (true, true) => "hybrid".into(),
+                    (false, true) => "vector".into(),
+                    _ => "bm25".into(),
+                };
+                entry.hit.score = (rrf * 1000.0).round() / 100.0;
+                (rrf, entry.hit)
+            })
+            .collect();
+
+        scored.sort_by(|(rrf_a, hit_a), (rrf_b, hit_b)| {
+            rrf_b
+                .partial_cmp(rrf_a)
                 .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| hit_a.chunk_id.cmp(&hit_b.chunk_id))
         });
-        hits.truncate(top_k);
-        Ok(hits)
+        scored.truncate(top_k);
+        Ok(scored.into_iter().map(|(_, hit)| hit).collect())
     }
 }
 
@@ -2415,10 +3058,15 @@ fn upsert_prepared_document_with_chunks(
     chunks: &[PreparedKnowledgeChunk],
     created_at: i64,
     updated_at: i64,
-) -> Result<(), String> {
+) -> Result<Vec<(i64, String)>, String> {
     let tx = conn
         .transaction()
         .map_err(|_| "写入本地知识库事务失败。".to_string())?;
+    tx.execute(
+        "DELETE FROM kb_chunk_embeddings WHERE chunk_id IN (SELECT id FROM kb_chunks WHERE doc_id = ?1)",
+        params![doc_id],
+    )
+    .map_err(|_| "更新知识库向量索引失败。".to_string())?;
     tx.execute(
         "DELETE FROM kb_chunks_fts WHERE rowid IN (SELECT id FROM kb_chunks WHERE doc_id = ?1)",
         params![doc_id],
@@ -2452,6 +3100,7 @@ fn upsert_prepared_document_with_chunks(
     )
     .map_err(|_| "保存知识库文档元数据失败。".to_string())?;
 
+    let mut inserted = Vec::with_capacity(chunks.len());
     for (idx, chunk) in chunks.iter().enumerate() {
         tx.execute(
             "INSERT INTO kb_chunks (doc_id, chunk_index, section_title, content)
@@ -2471,10 +3120,15 @@ fn upsert_prepared_document_with_chunks(
             ],
         )
         .map_err(|_| "写入知识库全文检索索引失败。".to_string())?;
+        inserted.push((
+            rowid,
+            format_chunk_for_embedding(title, &chunk.section_title, &chunk.content),
+        ));
     }
 
     tx.commit()
-        .map_err(|_| "提交本地知识库写入失败。".to_string())
+        .map_err(|_| "提交本地知识库写入失败。".to_string())?;
+    Ok(inserted)
 }
 
 fn read_status(path: &Path, conn: &Connection) -> Result<KnowledgeStatus, String> {
@@ -2483,6 +3137,21 @@ fn read_status(path: &Path, conn: &Connection) -> Result<KnowledgeStatus, String
             Ok(r.get::<_, i32>(0)? != 0)
         })
         .unwrap_or(true);
+    let emb = read_embedding_settings(conn);
+    let embedded_chunk_count = if !emb.embedding_model.is_empty() {
+        conn.query_row(
+            "SELECT COUNT(*)
+             FROM kb_chunk_embeddings e
+             JOIN kb_chunks c ON c.id = e.chunk_id
+             JOIN kb_documents d ON d.id = c.doc_id
+             WHERE e.model = ?1",
+            params![&emb.embedding_model],
+            |row| Ok(row.get::<_, i64>(0)? as usize),
+        )
+        .unwrap_or(0)
+    } else {
+        0
+    };
 
     let mut stmt = conn
         .prepare(
@@ -2515,6 +3184,10 @@ fn read_status(path: &Path, conn: &Connection) -> Result<KnowledgeStatus, String
 
     Ok(KnowledgeStatus {
         auto_rag,
+        embedding_enabled: emb.embedding_enabled,
+        embedding_profile_id: emb.embedding_profile_id,
+        embedding_model: emb.embedding_model,
+        embedded_chunk_count,
         document_count,
         enabled_count,
         chunk_count,
@@ -2608,6 +3281,79 @@ pub fn extract_attachment_payload(
     extract_attachment_excerpt(&label, &raw_bytes)
 }
 
+async fn embed_and_store_batches(
+    app: &AppHandle,
+    requests: &crate::ai_assistant::Requests,
+    kb: &AssistantKnowledge,
+    profile_id: Option<&str>,
+    model: &str,
+    chunks: Vec<(i64, String)>,
+) -> Result<usize, String> {
+    let mut total_written = 0usize;
+    for batch in chunks.chunks(EMBEDDING_BATCH_SIZE) {
+        let texts: Vec<String> = batch.iter().map(|(_, text)| text.clone()).collect();
+        let vectors = crate::ai_assistant::embed_texts(
+            app,
+            requests,
+            profile_id,
+            model,
+            texts,
+            crate::ai_assistant::EmbedMode::Index,
+        )
+        .await?;
+        if vectors.len() != batch.len() {
+            return Err("向量服务返回的向量数量与分块不一致。".into());
+        }
+        let mut encoded = Vec::with_capacity(batch.len());
+        for ((chunk_id, _), raw_vec) in batch.iter().zip(vectors.into_iter()) {
+            let (dims, blob) = normalize_and_encode_embedding(&raw_vec)?;
+            encoded.push((*chunk_id, dims, blob));
+        }
+        let kb_clone = kb.clone();
+        let model_owned = model.to_owned();
+        let written = tauri::async_runtime::spawn_blocking(move || {
+            kb_clone.store_encoded_embeddings(&model_owned, &encoded, true)
+        })
+        .await
+        .map_err(|_| "后台保存知识库向量索引异常中断。".to_string())??;
+        total_written += written;
+    }
+    Ok(total_written)
+}
+
+async fn finalize_import_embeddings(
+    app: &AppHandle,
+    requests: &crate::ai_assistant::Requests,
+    kb: &AssistantKnowledge,
+    mut result: KnowledgeImportResult,
+    plan: Option<DocEmbeddingPlan>,
+) -> KnowledgeImportResult {
+    let Some(plan) = plan else {
+        return result;
+    };
+    let embed_res = embed_and_store_batches(
+        app,
+        requests,
+        kb,
+        plan.profile_id.as_deref(),
+        &plan.model,
+        plan.chunks,
+    )
+    .await;
+    let kb_refresh = kb.clone();
+    if let Ok(Ok(fresh_status)) =
+        tauri::async_runtime::spawn_blocking(move || kb_refresh.status()).await
+    {
+        result.status = fresh_status;
+    }
+    if let Err(err) = embed_res {
+        result.embedding_warning = Some(format!(
+            "文档已入库并建立全文索引，但生成语义向量未完成（{err}），稍后可点击“补全向量”重试。"
+        ));
+    }
+    result
+}
+
 // ---------- Tauri Commands ----------
 
 #[tauri::command]
@@ -2626,22 +3372,84 @@ pub fn assistant_knowledge_settings_update(
 }
 
 #[tauri::command]
+pub fn assistant_knowledge_embedding_settings_update(
+    knowledge: State<'_, AssistantKnowledge>,
+    input: KnowledgeEmbeddingSettingsInput,
+) -> Result<KnowledgeStatus, String> {
+    knowledge.set_embedding_settings(input)
+}
+
+#[tauri::command]
+pub async fn assistant_knowledge_rebuild_embeddings(
+    app: AppHandle,
+    requests: State<'_, crate::ai_assistant::Requests>,
+    knowledge: State<'_, AssistantKnowledge>,
+    force_all: Option<bool>,
+) -> Result<KnowledgeRebuildResult, String> {
+    let kb = knowledge.inner().clone();
+    let force = force_all.unwrap_or(false);
+    let kb_plan = kb.clone();
+    let (profile_id, model, total_chunks, pending_chunks) =
+        tauri::async_runtime::spawn_blocking(move || kb_plan.collect_rebuild_plan(force))
+            .await
+            .map_err(|_| "后台读取知识库分块任务异常中断。".to_string())??;
+
+    let embedded_chunks = if pending_chunks.is_empty() {
+        0
+    } else {
+        embed_and_store_batches(
+            &app,
+            requests.inner(),
+            &kb,
+            profile_id.as_deref(),
+            &model,
+            pending_chunks,
+        )
+        .await?
+    };
+
+    let kb_status = kb.clone();
+    let status = tauri::async_runtime::spawn_blocking(move || kb_status.status())
+        .await
+        .map_err(|_| "后台刷新知识库状态异常中断。".to_string())??;
+
+    Ok(KnowledgeRebuildResult {
+        embedded_chunks,
+        total_chunks,
+        status,
+    })
+}
+
+#[tauri::command]
 pub async fn assistant_knowledge_import_file(
+    app: AppHandle,
+    requests: State<'_, crate::ai_assistant::Requests>,
     knowledge: State<'_, AssistantKnowledge>,
     input: KnowledgeImportInput,
 ) -> Result<KnowledgeImportResult, String> {
     let kb = knowledge.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || kb.import_file(input))
-        .await
-        .map_err(|_| "后台导入知识库文档任务异常中断。".to_string())?
+    let kb_import = kb.clone();
+    let (result, plan) =
+        tauri::async_runtime::spawn_blocking(move || kb_import.import_file_with_plan(input))
+            .await
+            .map_err(|_| "后台导入知识库文档任务异常中断。".to_string())??;
+    Ok(finalize_import_embeddings(&app, requests.inner(), &kb, result, plan).await)
 }
 
 #[tauri::command]
-pub fn assistant_knowledge_save_note(
+pub async fn assistant_knowledge_save_note(
+    app: AppHandle,
+    requests: State<'_, crate::ai_assistant::Requests>,
     knowledge: State<'_, AssistantKnowledge>,
     input: KnowledgeNoteInput,
 ) -> Result<KnowledgeImportResult, String> {
-    knowledge.save_note(input)
+    let kb = knowledge.inner().clone();
+    let kb_note = kb.clone();
+    let (result, plan) =
+        tauri::async_runtime::spawn_blocking(move || kb_note.save_note_with_plan(input))
+            .await
+            .map_err(|_| "后台保存知识笔记任务异常中断。".to_string())??;
+    Ok(finalize_import_embeddings(&app, requests.inner(), &kb, result, plan).await)
 }
 
 #[tauri::command]
@@ -2678,11 +3486,52 @@ pub fn assistant_knowledge_clear(
 }
 
 #[tauri::command]
-pub fn assistant_knowledge_search(
+pub async fn assistant_knowledge_search(
+    app: AppHandle,
+    requests: State<'_, crate::ai_assistant::Requests>,
     knowledge: State<'_, AssistantKnowledge>,
     input: KnowledgeSearchInput,
 ) -> Result<Vec<KnowledgeHit>, String> {
-    knowledge.search(input)
+    let trimmed_query = clean_single_line(&input.query, 400);
+    if trimmed_query.is_empty() {
+        return Ok(Vec::new());
+    }
+    let kb = knowledge.inner().clone();
+    let doc_id_clone = input.doc_id.clone();
+    let kb_ctx = kb.clone();
+    let vector_ctx = tauri::async_runtime::spawn_blocking(move || {
+        kb_ctx.search_vector_context(doc_id_clone.as_deref())
+    })
+    .await
+    .map_err(|_| "后台读取知识库检索配置异常中断。".to_string())??;
+
+    let mut query_vec: Option<Vec<f32>> = None;
+    let mut model_name = String::new();
+    if let Some((profile_id, model)) = vector_ctx {
+        if let Ok(mut vecs) = crate::ai_assistant::embed_texts(
+            &app,
+            requests.inner(),
+            profile_id.as_deref(),
+            &model,
+            vec![trimmed_query],
+            crate::ai_assistant::EmbedMode::Query,
+        )
+        .await
+        {
+            if let Some(first) = vecs.pop() {
+                if let Ok(normalized) = normalize_query_vector(&first) {
+                    query_vec = Some(normalized);
+                    model_name = model;
+                }
+            }
+        }
+    }
+
+    tauri::async_runtime::spawn_blocking(move || {
+        kb.search_hybrid(input, query_vec.as_deref(), &model_name)
+    })
+    .await
+    .map_err(|_| "后台执行知识库检索任务异常中断。".to_string())?
 }
 
 #[tauri::command]
@@ -3052,5 +3901,334 @@ mod tests {
         assert!(extract_attachment_payload("slightly-over.txt", Some(&slightly_over_raw), None)
             .unwrap_err()
             .contains("16 MB"));
+    }
+
+    #[test]
+    fn sqlite_v1_to_v2_migration_preserves_documents_fts_and_enables_vector_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("kb-legacy-v1.sqlite3");
+
+        // Hand-craft a legacy user_version = 1 SQLite knowledge base with real document + FTS5 entries
+        {
+            let legacy_conn = Connection::open(&db_path).unwrap();
+            legacy_conn
+                .execute_batch(
+                    "PRAGMA journal_mode = WAL;
+                     PRAGMA foreign_keys = ON;
+                     CREATE TABLE kb_settings (
+                         id INTEGER PRIMARY KEY CHECK (id = 1),
+                         auto_rag INTEGER NOT NULL DEFAULT 1
+                     );
+                     INSERT INTO kb_settings (id, auto_rag) VALUES (1, 0);
+
+                     CREATE TABLE kb_documents (
+                         id TEXT PRIMARY KEY,
+                         title TEXT NOT NULL,
+                         file_name TEXT NOT NULL,
+                         file_type TEXT NOT NULL,
+                         enabled INTEGER NOT NULL DEFAULT 1,
+                         char_count INTEGER NOT NULL,
+                         chunk_count INTEGER NOT NULL,
+                         created_at INTEGER NOT NULL,
+                         updated_at INTEGER NOT NULL
+                     );
+
+                     CREATE TABLE kb_chunks (
+                         id INTEGER PRIMARY KEY AUTOINCREMENT,
+                         doc_id TEXT NOT NULL REFERENCES kb_documents(id) ON DELETE CASCADE,
+                         chunk_index INTEGER NOT NULL,
+                         section_title TEXT NOT NULL,
+                         content TEXT NOT NULL
+                     );
+
+                     CREATE VIRTUAL TABLE kb_chunks_fts USING fts5(
+                         doc_title,
+                         section_title,
+                         segmented_text,
+                         tokenize = 'unicode61'
+                     );
+
+                     PRAGMA user_version = 1;",
+                )
+                .unwrap();
+
+            let doc_title = "旧版网关升级基线手册";
+            let section_title = "TLS 握手异常";
+            let body = "当 Nginx 报错 SSL_do_handshake() failed 时，核对上游证书链与 SNI 配置。";
+            legacy_conn
+                .execute(
+                    "INSERT INTO kb_documents (id, title, file_name, file_type, enabled, char_count, chunk_count, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, 'markdown', 1, ?4, 1, 1700000000000, 1700000000000)",
+                    params![
+                        "legacy-doc-1",
+                        doc_title,
+                        "legacy-tls.md",
+                        body.chars().count() as i64
+                    ],
+                )
+                .unwrap();
+            legacy_conn
+                .execute(
+                    "INSERT INTO kb_chunks (id, doc_id, chunk_index, section_title, content)
+                     VALUES (101, 'legacy-doc-1', 0, ?1, ?2)",
+                    params![section_title, body],
+                )
+                .unwrap();
+            legacy_conn
+                .execute(
+                    "INSERT INTO kb_chunks_fts (rowid, doc_title, section_title, segmented_text)
+                     VALUES (101, ?1, ?2, ?3)",
+                    params![
+                        rag_tokenize(doc_title).join(" "),
+                        rag_tokenize(section_title).join(" "),
+                        rag_tokenize(body).join(" "),
+                    ],
+                )
+                .unwrap();
+        }
+
+        // Configure AssistantKnowledge on the v1 DB -> atomically upgrades to v2
+        let kb = AssistantKnowledge::default();
+        kb.configure(Ok(db_path.clone()));
+
+        let upgraded_version: i32 = Connection::open(&db_path)
+            .unwrap()
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(upgraded_version, 2);
+
+        let status = kb.status().unwrap();
+        assert!(!status.auto_rag); // Preserved legacy auto_rag = 0!
+        assert!(!status.embedding_enabled);
+        assert!(status.embedding_profile_id.is_none());
+        assert_eq!(status.embedding_model, "");
+        assert_eq!(status.embedded_chunk_count, 0);
+        assert_eq!(status.document_count, 1);
+        assert_eq!(status.chunk_count, 1);
+        assert_eq!(status.documents[0].title, "旧版网关升级基线手册");
+
+        // Legacy FTS5 search remains 100% intact with match_source == "bm25"
+        let hits = kb
+            .search(KnowledgeSearchInput {
+                query: "SSL_do_handshake 证书链".into(),
+                top_k: Some(4),
+                doc_id: None,
+            })
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].doc_id, "legacy-doc-1");
+        assert_eq!(hits[0].match_source, "bm25");
+
+        // Enable v2 embedding settings and store compact f32 LE vector for legacy chunk 101
+        let pid = Uuid::new_v4().to_string();
+        let updated_status = kb
+            .set_embedding_settings(KnowledgeEmbeddingSettingsInput {
+                embedding_enabled: true,
+                embedding_profile_id: Some(pid.clone()),
+                embedding_model: "nomic-embed-text".into(),
+            })
+            .unwrap();
+        assert!(updated_status.embedding_enabled);
+        assert_eq!(updated_status.embedding_profile_id.as_deref(), Some(pid.as_str()));
+        assert_eq!(updated_status.embedding_model, "nomic-embed-text");
+        assert_eq!(updated_status.embedded_chunk_count, 0);
+
+        let (_, pending) = {
+            let (_, _, _, p) = kb.collect_rebuild_plan(false).unwrap();
+            (0, p)
+        };
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].0, 101);
+
+        let written = kb
+            .store_raw_embeddings("nomic-embed-text", &[(101, vec![3.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])])
+            .unwrap();
+        assert_eq!(written, 1);
+        assert_eq!(kb.status().unwrap().embedded_chunk_count, 1);
+        assert!(kb.collect_rebuild_plan(false).unwrap().3.is_empty());
+
+        // Deleting document cascades / cleans up kb_chunk_embeddings
+        let after_del = kb.delete_document("legacy-doc-1").unwrap();
+        assert_eq!(after_del.document_count, 0);
+        assert_eq!(after_del.embedded_chunk_count, 0);
+        let leftover_vecs: i64 = Connection::open(&db_path)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM kb_chunk_embeddings", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(leftover_vecs, 0);
+    }
+
+    #[test]
+    fn semantic_vector_recall_rrf_hybrid_fusion_and_offline_bm25_fallback() {
+        // 1. Validate vector bounds, finiteness, zero-norm rejection, and compact LE byte encoding
+        assert!(normalize_and_encode_embedding(&[1.0; 7]).is_err());
+        assert!(normalize_and_encode_embedding(&vec![1.0; 4097]).is_err());
+        assert!(normalize_and_encode_embedding(&[0.0; 8]).is_err());
+        assert!(normalize_and_encode_embedding(&[f32::NAN, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]).is_err());
+        assert!(normalize_and_encode_embedding(&[f32::INFINITY, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]).is_err());
+
+        let (dims, blob) = normalize_and_encode_embedding(&[3.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]).unwrap();
+        assert_eq!(dims, 8);
+        assert_eq!(blob.len(), 32); // 8 * 4 bytes
+        let c0 = f32::from_le_bytes(blob[0..4].try_into().unwrap());
+        let c1 = f32::from_le_bytes(blob[4..8].try_into().unwrap());
+        assert!((c0 - 0.6).abs() < 1e-5);
+        assert!((c1 - 0.8).abs() < 1e-5);
+
+        // 2. Setup KB with two distinct documents
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("kb-hybrid-rrf.sqlite3");
+        let kb = AssistantKnowledge::default();
+        kb.configure(Ok(db_path));
+
+        let oom_doc = kb
+            .save_note(KnowledgeNoteInput {
+                id: None,
+                title: "内核内存保护排障指南".into(),
+                content: "# 异常退出定位\ndmesg 出现 Out of memory: Killed process，需调整 oom_score_adj 与内存限额。".into(),
+            })
+            .unwrap();
+        let routine_doc = kb
+            .save_note(KnowledgeNoteInput {
+                id: None,
+                title: "守护服务常规巡检清单".into(),
+                content: "# 日志轮转检查\n容器进程标准输出按日归档，定期核查普通重启次数。".into(),
+            })
+            .unwrap();
+
+        kb.set_embedding_settings(KnowledgeEmbeddingSettingsInput {
+            embedding_enabled: true,
+            embedding_profile_id: None,
+            embedding_model: "text-embedding-3-small".into(),
+        })
+        .unwrap();
+
+        let (_, _, total_chunks, all_chunks) = kb.collect_rebuild_plan(true).unwrap();
+        assert_eq!(total_chunks, 2);
+        let oom_chunk_id = all_chunks
+            .iter()
+            .find(|(_, text)| text.contains("Out of memory"))
+            .unwrap()
+            .0;
+        let routine_chunk_id = all_chunks
+            .iter()
+            .find(|(_, text)| text.contains("按日归档"))
+            .unwrap()
+            .0;
+
+        // Assign orthogonal 8-dim semantic embeddings:
+        // oom_chunk -> [1, 0, 0, ...], routine_chunk -> [0, 1, 0, ...]
+        kb.store_raw_embeddings(
+            "text-embedding-3-small",
+            &[
+                (oom_chunk_id, vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+                (routine_chunk_id, vec![0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            ],
+        )
+        .unwrap();
+        assert_eq!(kb.status().unwrap().embedded_chunk_count, 2);
+
+        // Case A: Pure semantic query with ZERO lexical / bigram overlap against OOM doc!
+        let semantic_only_query = "应用实例莫名被宿主强杀怎么查";
+        assert!(
+            kb.search(KnowledgeSearchInput {
+                query: semantic_only_query.into(),
+                top_k: Some(4),
+                doc_id: None,
+            })
+            .unwrap()
+            .is_empty(),
+            "BM25 alone must return 0 hits when zero bigrams/tokens overlap"
+        );
+
+        let semantic_hits = kb
+            .search_hybrid(
+                KnowledgeSearchInput {
+                    query: semantic_only_query.into(),
+                    top_k: Some(4),
+                    doc_id: None,
+                },
+                Some(&[0.92, 0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+                "text-embedding-3-small",
+            )
+            .unwrap();
+        assert_eq!(semantic_hits.len(), 1);
+        assert_eq!(semantic_hits[0].doc_id, oom_doc.document.id);
+        assert_eq!(semantic_hits[0].match_source, "vector");
+
+        // Case B: Hybrid query hitting BOTH lexical ("容器进程" -> routine_doc, "Killed process" -> oom_doc) AND vector (-> oom_doc)
+        let hybrid_hits = kb
+            .search_hybrid(
+                KnowledgeSearchInput {
+                    query: "容器进程 Killed process 强杀".into(),
+                    top_k: Some(4),
+                    doc_id: None,
+                },
+                Some(&[0.95, 0.10, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+                "text-embedding-3-small",
+            )
+            .unwrap();
+        assert_eq!(hybrid_hits.len(), 2);
+        assert_eq!(hybrid_hits[0].doc_id, oom_doc.document.id);
+        assert_eq!(hybrid_hits[0].match_source, "hybrid");
+        assert_eq!(hybrid_hits[1].doc_id, routine_doc.document.id);
+        assert_eq!(hybrid_hits[1].match_source, "bm25");
+        assert!(hybrid_hits[0].score > hybrid_hits[1].score);
+
+        // Case C: Query vector is None (simulating offline / timeout fallback) -> cleanly returns BM25 results without error!
+        let fallback_hits = kb
+            .search_hybrid(
+                KnowledgeSearchInput {
+                    query: "oom_score_adj 内存限额".into(),
+                    top_k: Some(4),
+                    doc_id: None,
+                },
+                None,
+                "text-embedding-3-small",
+            )
+            .unwrap();
+        assert_eq!(fallback_hits.len(), 1);
+        assert_eq!(fallback_hits[0].doc_id, oom_doc.document.id);
+        assert_eq!(fallback_hits[0].match_source, "bm25");
+
+        // Case D: Exact BM25 hit (chunk A, cos = 0 < 0.22) MUST outrank a weak/marginal pure-vector hit (chunk B, cos = 0.35)!
+        // Query "oom_score_adj" hits ONLY oom_doc via exact BM25 (score > 4.0 -> weight 1.15),
+        // while query vector [0.0, 0.35, 0.93675, 0...] has cos = 0.0 with oom_doc and cos = 0.35 with routine_doc!
+        let calibrated_hits = kb
+            .search_hybrid(
+                KnowledgeSearchInput {
+                    query: "oom_score_adj".into(),
+                    top_k: Some(4),
+                    doc_id: None,
+                },
+                Some(&[0.0, 0.35, 0.936_749_7, 0.0, 0.0, 0.0, 0.0, 0.0]),
+                "text-embedding-3-small",
+            )
+            .unwrap();
+        assert_eq!(calibrated_hits.len(), 2);
+        assert_eq!(calibrated_hits[0].doc_id, oom_doc.document.id);
+        assert_eq!(calibrated_hits[0].match_source, "bm25");
+        assert_eq!(calibrated_hits[1].doc_id, routine_doc.document.id);
+        assert_eq!(calibrated_hits[1].match_source, "vector");
+        assert!(calibrated_hits[0].score > calibrated_hits[1].score);
+
+        // Case E: Model-switch race guard blocks in-flight batch writes from an outdated embedding_model!
+        kb.set_embedding_settings(KnowledgeEmbeddingSettingsInput {
+            embedding_enabled: true,
+            embedding_profile_id: None,
+            embedding_model: "BAAI/bge-m3".into(),
+        })
+        .unwrap();
+        let (stale_dims, stale_blob) =
+            normalize_and_encode_embedding(&[0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]).unwrap();
+        let race_err = kb
+            .store_encoded_embeddings(
+                "text-embedding-3-small",
+                &[(oom_chunk_id, stale_dims, stale_blob)],
+                true,
+            )
+            .unwrap_err();
+        assert!(race_err.contains("配置已变更"), "{race_err}");
+        assert_eq!(kb.status().unwrap().embedded_chunk_count, 0);
     }
 }

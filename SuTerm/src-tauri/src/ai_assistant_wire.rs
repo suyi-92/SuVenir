@@ -1,13 +1,16 @@
 use super::profile::{ valid_model, ProxyMode };
 use reqwest::{header, Client, RequestBuilder, Response, StatusCode, Url};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::HashSet, future::Future, time::Duration};
 use tokio::time::{timeout_at, Instant};
 
 const MAX_JSON_BYTES: usize = 256 * 1024;
 const MAX_MODELS_BYTES: usize = 2 * 1024 * 1024;
+const MAX_EMBEDDINGS_BYTES: usize = 8 * 1024 * 1024;
 const MAX_MODELS: usize = 1024;
+const MIN_EMBED_DIMS: usize = 8;
+const MAX_EMBED_DIMS: usize = 4096;
 const MIN_KEY_SUBSTRING_BYTES: usize = 12;
 const MAX_STREAM_BYTES: usize = 2 * 1024 * 1024;
 const MAX_EVENT_BYTES: usize = 64 * 1024;
@@ -22,6 +25,8 @@ const INVALID_FORMAT: &str = "助手服务返回的格式不兼容。";
 const RESPONSE_TOO_LARGE: &str = "助手回复超过大小上限。";
 const MODELS_TOO_LARGE: &str = "助手模型列表超过大小上限，请手动填写模型名称。";
 const UNSUPPORTED_MODELS: &str = "助手服务未提供可用的模型列表，请手动填写模型名称。";
+const EMBEDDINGS_TOO_LARGE: &str = "向量服务响应超过大小上限。";
+const INVALID_EMBEDDINGS: &str = "向量服务返回的格式不兼容，请确认所选模型为 Embedding 向量模型。";
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct ChatOutcome {
@@ -65,6 +70,18 @@ pub(super) const TEST_LIMITS: Limits = Limits {
     first: Duration::from_secs(15),
     idle: Duration::from_secs(15),
     total: Duration::from_secs(30),
+};
+
+pub(super) const EMBED_QUERY_LIMITS: Limits = Limits {
+    first: Duration::from_secs(8),
+    idle: Duration::from_secs(8),
+    total: Duration::from_secs(12),
+};
+
+pub(super) const EMBED_INDEX_LIMITS: Limits = Limits {
+    first: Duration::from_secs(25),
+    idle: Duration::from_secs(25),
+    total: Duration::from_secs(60),
 };
 
 struct Deadlines {
@@ -167,6 +184,38 @@ fn status_error(status: StatusCode) -> String {
         status if status.is_redirection() => "助手服务返回重定向，请填写最终 HTTPS 网址。".into(),
         status => format!(
             "助手服务返回 HTTP {}。请核对网址、模型和服务格式。",
+            status.as_u16()
+        ),
+    }
+}
+
+pub(super) fn scrub(mut message: String, api_key: Option<&str>) -> String {
+    if let Some(key) = api_key
+        .map(str::trim)
+        .filter(|k| k.len() >= MIN_KEY_SUBSTRING_BYTES)
+    {
+        if message.contains(key) {
+            message = message.replace(key, "[REDACTED]");
+        }
+    }
+    message
+}
+
+fn embeddings_status_error(status: StatusCode) -> String {
+    match status {
+        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+            "向量服务拒绝访问，请核对 API 密钥和权限。".into()
+        }
+        StatusCode::TOO_MANY_REQUESTS => "向量服务限制了本次请求，请稍后再试。".into(),
+        StatusCode::BAD_REQUEST
+        | StatusCode::NOT_FOUND
+        | StatusCode::UNPROCESSABLE_ENTITY => format!(
+            "向量服务返回 HTTP {}。请核对服务是否支持 /embeddings 接口及 Embedding 模型名称。",
+            status.as_u16()
+        ),
+        status if status.is_redirection() => "向量服务返回重定向，请填写最终 HTTPS 网址。".into(),
+        status => format!(
+            "向量服务返回 HTTP {}。请稍后重试或核对 Embedding 模型服务。",
             status.as_u16()
         ),
     }
@@ -283,6 +332,48 @@ impl Transport {
         .read_body()
         .await?;
         model_ids(&body, api_key)
+    }
+
+    pub(super) async fn embeddings(
+        client: &Client,
+        endpoint: Url,
+        api_key: Option<&str>,
+        model: &str,
+        inputs: &[String],
+        limits: Limits,
+    ) -> Result<Vec<Vec<f32>>, String> {
+        if inputs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let payload = serde_json::to_vec(&EmbeddingsRequest {
+            model,
+            input: inputs,
+        })
+        .map_err(|_| "无法编码向量请求。".to_string())?;
+        let request = client
+            .post(endpoint)
+            .header(header::ACCEPT, "application/json")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(payload);
+        let (response, deadlines) = Self::send(request, api_key, limits)
+            .await
+            .map_err(|err| scrub(err, api_key))?;
+        let status = response.status();
+        if status != StatusCode::OK {
+            return Err(scrub(embeddings_status_error(status), api_key));
+        }
+        let body = Self::bounded(
+            response,
+            deadlines,
+            MAX_EMBEDDINGS_BYTES,
+            EMBEDDINGS_TOO_LARGE,
+            false,
+        )
+        .map_err(|err| scrub(err, api_key))?
+        .read_body()
+        .await
+        .map_err(|err| scrub(err, api_key))?;
+        parse_embeddings_body(&body, inputs.len(), api_key)
     }
 
     async fn send(
@@ -415,6 +506,76 @@ impl Transport {
         answer.finish(!outcome.tool_calls.is_empty())?;
         Ok(outcome)
     }
+}
+
+#[derive(Serialize)]
+struct EmbeddingsRequest<'a> {
+    model: &'a str,
+    input: &'a [String],
+}
+
+#[derive(Deserialize)]
+struct EmbeddingsResponse {
+    data: Vec<EmbeddingDataItem>,
+}
+
+#[derive(Deserialize)]
+struct EmbeddingDataItem {
+    index: usize,
+    embedding: Vec<f32>,
+}
+
+fn parse_embeddings_body(
+    body: &[u8],
+    expected_count: usize,
+    api_key: Option<&str>,
+) -> Result<Vec<Vec<f32>>, String> {
+    let parsed: EmbeddingsResponse =
+        serde_json::from_slice(body).map_err(|_| scrub(INVALID_EMBEDDINGS.into(), api_key))?;
+    if parsed.data.len() != expected_count {
+        return Err(scrub(
+            "向量服务返回的条目数与请求不一致。".into(),
+            api_key,
+        ));
+    }
+    let mut ordered: Vec<Option<Vec<f32>>> = vec![None; expected_count];
+    let mut batch_dims: Option<usize> = None;
+    for item in parsed.data {
+        if item.index >= expected_count || ordered[item.index].is_some() {
+            return Err(scrub(
+                "向量服务返回的索引顺序无效或存在重复。".into(),
+                api_key,
+            ));
+        }
+        let dims = item.embedding.len();
+        if !(MIN_EMBED_DIMS..=MAX_EMBED_DIMS).contains(&dims) {
+            return Err(scrub(
+                format!("Embedding 向量维度（{dims}）超出受支持范围（{MIN_EMBED_DIMS}–{MAX_EMBED_DIMS}）。"),
+                api_key,
+            ));
+        }
+        if !item.embedding.iter().all(|v| v.is_finite()) {
+            return Err(scrub(
+                "向量服务返回的浮点数包含无效值（NaN 或 Infinity）。".into(),
+                api_key,
+            ));
+        }
+        match batch_dims {
+            None => batch_dims = Some(dims),
+            Some(expected_dims) if expected_dims != dims => {
+                return Err(scrub(
+                    "向量服务返回的同批次向量维度不一致。".into(),
+                    api_key,
+                ));
+            }
+            Some(_) => {}
+        }
+        ordered[item.index] = Some(item.embedding);
+    }
+    ordered
+        .into_iter()
+        .collect::<Option<Vec<Vec<f32>>>>()
+        .ok_or_else(|| scrub(INVALID_EMBEDDINGS.into(), api_key))
 }
 
 fn model_ids(body: &[u8], api_key: Option<&str>) -> Result<Vec<String>, String> {

@@ -968,6 +968,22 @@
   overflow-wrap: anywhere;
 }
 
+.ai-assistant-knowledge-hybrid-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ai-assistant-knowledge-hit-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
 .ai-assistant-knowledge-feedback {
   margin: 0;
   font-size: 12px;

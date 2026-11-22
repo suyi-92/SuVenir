@@ -13,7 +13,7 @@ import {
   attachmentDisplayLabel, detectAssistantImageMimeType, extractLeadingSlashQuery, extractLocalTextFileExcerpt,
   filterSlashTemplates, formatAssistantSessionInfo, formatCitationAuditSummary, formatImageAttachmentLabel, formatImageByteSize,
   formatKnowledgeRagPromptBlock, formatMixedAttachmentLabel, formatUserMemoryPromptBlock, isBinaryOfficeOrPdfFileName, isImageFileName,
-  isLoopbackHttpEndpoint, mcpWireToolDisplayName, prepareAssistantImageAttachment, sameAssistantTarget,
+  isLoopbackHttpEndpoint, knowledgeMatchSourceLabel, mcpWireToolDisplayName, prepareAssistantImageAttachment, sameAssistantTarget,
   type AssistantAttachment, type AssistantAttachmentKind, type AssistantImageAttachment,
   type AssistantKnowledgeCitation, type AssistantMode, type AssistantRequestMessage,
   type AssistantSessionInfo, type AssistantTerminalTarget, type AssistantToolCall, type AssistantTurn,
@@ -1779,6 +1779,8 @@ function Conversation({
             sectionTitle: hit.sectionTitle,
             snippet: hit.snippet,
             fileType: hit.fileType,
+            matchSource: hit.matchSource,
+            score: hit.score,
           }));
         } catch {
           // Non-fatal: proceed without RAG chunks if local search fails.
@@ -1820,7 +1822,7 @@ function Conversation({
             details: {
               summaryLabel: `查看引用的知识库片段（${ragCitations.length} 处）`,
               previewText: ragCitations
-                .map((c, idx) => `[${idx + 1}] 《${c.docTitle}》${c.sectionTitle ? ` · ${c.sectionTitle}` : ""}\n${c.snippet}`)
+                .map((c, idx) => `[${idx + 1}] 《${c.docTitle}》${c.sectionTitle ? ` · ${c.sectionTitle}` : ""}${c.matchSource ? `（${knowledgeMatchSourceLabel(c.matchSource)}）` : ""}\n${c.snippet}`)
                 .join("\n\n"),
             },
           }]
@@ -2480,8 +2482,8 @@ export function AiAssistant({ onClose, onOpenSettings, enabledMcpToolCount = 0, 
             : "仅问答（不调用工具）"}</dd>
         <dt>本地知识库</dt>
         <dd>{knowledgeState.status.enabledCount > 0
-          ? `已启用 ${knowledgeState.status.enabledCount} 篇（${knowledgeState.status.autoRag ? "自动检索开启" : "仅工具按需检索"}）`
-          : "暂无启用文档"}</dd>
+          ? `已启用 ${knowledgeState.status.enabledCount} 篇（${knowledgeState.status.autoRag ? "自动检索开启" : "仅工具按需检索"}${knowledgeState.status.embeddingEnabled ? ` · 混合检索 ${knowledgeState.status.embeddedChunkCount}/${knowledgeState.status.chunkCount}` : ""}）`
+          : (knowledgeState.status.embeddingEnabled ? "暂无启用文档（已开启混合检索）" : "暂无启用文档")}</dd>
         <dt>长期偏好记忆</dt>
         <dd>{memoryState.snapshot.memoryEnabled
           ? (enabledMemoryCount > 0 ? `已启用 ${enabledMemoryCount} 条偏好` : "已开启（暂无条目）")

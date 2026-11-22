@@ -1413,3 +1413,134 @@ fn vision_messages_validate_magic_bytes_budgets_and_followup_tool_rounds() {
     assert!(second_json.get("tools").is_none());
     assert!(second_json["messages"][0]["content"].is_array());
 }
+
+#[test]
+fn embeddings_transport_reorders_out_of_order_indices_validates_dims_and_scrubs_secrets() {
+    let secret_key = "sk-embed-super-secret-token-9988";
+
+    // 1. Out-of-order `data` indices ([1, 0]) are reordered strictly to [0, 1],
+    //    request body contains ONLY standard {"model", "input"}, and loopback HTTP forces Direct policy.
+    let (mut ok_url, ok_server) = loopback(|socket| {
+        let reply = serde_json::json!({
+            "object": "list",
+            "data": [
+                { "object": "embedding", "index": 1, "embedding": [0.0, 3.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
+                { "object": "embedding", "index": 0, "embedding": [6.0, 8.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] }
+            ],
+            "model": "nomic-embed-text"
+        });
+        let raw = serde_json::to_string(&reply).unwrap();
+        let _ = write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{raw}",
+            raw.len()
+        );
+    });
+    ok_url.set_path("/v1/embeddings");
+    let (https_only, effective_proxy) = effective_transport_policy(&ok_url, ProxyMode::Local);
+    assert!(!https_only);
+    assert_eq!(effective_proxy, ProxyMode::Direct);
+
+    let inputs = vec!["第一段文本".to_string(), "第二段文本".to_string()];
+    let vectors = tauri::async_runtime::block_on(async {
+        Transport::embeddings(
+            &client(https_only, effective_proxy).unwrap(),
+            ok_url,
+            Some(secret_key),
+            "nomic-embed-text",
+            &inputs,
+            EMBED_QUERY_LIMITS,
+        )
+        .await
+        .unwrap()
+    });
+    let (headers, req_body) = ok_server.join().unwrap();
+    assert!(headers.starts_with("POST /v1/embeddings HTTP/1.1\r\n"));
+    assert!(headers.contains(&format!("authorization: Bearer {secret_key}")));
+    let sent_json: Value = serde_json::from_slice(&req_body).unwrap();
+    assert_eq!(
+        sent_json,
+        json!({
+            "model": "nomic-embed-text",
+            "input": ["第一段文本", "第二段文本"]
+        })
+    );
+    assert_eq!(vectors.len(), 2);
+    assert_eq!(vectors[0], vec![6.0, 8.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(vectors[1], vec![0.0, 3.0, 4.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+
+    // Verify L2 normalization via knowledge store helper
+    let (dims, blob) = crate::ai_assistant_knowledge::normalize_and_encode_embedding(&vectors[0]).unwrap();
+    assert_eq!(dims, 8);
+    assert_eq!(blob.len(), 32);
+    assert!((f32::from_le_bytes(blob[0..4].try_into().unwrap()) - 0.6).abs() < 1e-5);
+    assert!((f32::from_le_bytes(blob[4..8].try_into().unwrap()) - 0.8).abs() < 1e-5);
+
+    // 2. HTTP 500 error (even when upstream body echoes API key & internal details) never leaks key or body
+    let err_500_payload = format!("{{\"error\":\"upstream crash with key {secret_key} INTERNAL_TRACE\"}}");
+    let (mut url_500, server_500) = loopback(move |socket| {
+        let _ = write!(
+            socket,
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{err_500_payload}",
+            err_500_payload.len()
+        );
+    });
+    url_500.set_path("/v1/embeddings");
+    let err_500 = tauri::async_runtime::block_on(async {
+        Transport::embeddings(
+            &client(false, ProxyMode::Direct).unwrap(),
+            url_500,
+            Some(secret_key),
+            "nomic-embed-text",
+            &inputs[..1],
+            EMBED_QUERY_LIMITS,
+        )
+        .await
+        .unwrap_err()
+    });
+    assert!(err_500.contains("HTTP 500"), "{err_500}");
+    assert!(!err_500.contains(secret_key));
+    assert!(!err_500.contains("INTERNAL_TRACE"));
+    server_500.join().unwrap();
+
+    // 3. Mismatched dimensions within the same batch are rejected safely without leaking key
+    let (mut url_mismatch, server_mismatch) = loopback(|socket| {
+        let reply = serde_json::json!({
+            "data": [
+                { "index": 0, "embedding": [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] },
+                { "index": 1, "embedding": [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] }
+            ]
+        });
+        let raw = serde_json::to_string(&reply).unwrap();
+        let _ = write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{raw}",
+            raw.len()
+        );
+    });
+    url_mismatch.set_path("/v1/embeddings");
+    let err_dim = tauri::async_runtime::block_on(async {
+        Transport::embeddings(
+            &client(false, ProxyMode::Direct).unwrap(),
+            url_mismatch,
+            Some(secret_key),
+            "nomic-embed-text",
+            &inputs,
+            EMBED_INDEX_LIMITS,
+        )
+        .await
+        .unwrap_err()
+    });
+    assert!(err_dim.contains("维度不一致"), "{err_dim}");
+    assert!(!err_dim.contains(secret_key));
+    server_mismatch.join().unwrap();
+
+    // Verify wire::scrub redacts >= 12-byte keys without corrupting normal prompts on short placeholder keys (e.g. "http" / "ollama")
+    let msg_404 = "向量服务返回 HTTP 404（http://127.0.0.1:11434）。请核对服务是否支持 /embeddings 接口。".to_string();
+    assert_eq!(wire::scrub(msg_404.clone(), Some("http")), msg_404);
+    assert_eq!(wire::scrub(msg_404.clone(), Some("ollama")), msg_404);
+    assert_eq!(
+        wire::scrub(format!("failed auth: {secret_key}"), Some(secret_key)),
+        "failed auth: [REDACTED]"
+    );
+}
