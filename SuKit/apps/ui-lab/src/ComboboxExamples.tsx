@@ -1,5 +1,5 @@
 import React,{useState} from 'react';
-import {Collapsible,ActionButton,Button,Checkbox,CodeBlock,Combobox,Dialog,Divider,Inline,NumberField,Panel,Stack,Text,TextField,type ComboboxOption} from '@mono-ui/core';
+import {Collapsible,ActionButton,Button,Checkbox,CodeBlock,Combobox,Dialog,Divider,Inline,NumberField,Panel,Stack,Text,TextField,type ComboboxOption} from '@sukit/core';
 
 const initialProject='project-ui';
 const sampleOptions:readonly ComboboxOption[]=[

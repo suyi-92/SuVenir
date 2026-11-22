@@ -22,7 +22,7 @@ dismiss(id);
 
 进场使用轻微上移与淡入，Provider 管理的手动、接口及自动关闭使用轻微下移与淡出，沿用公共 motion tokens（当前进入 180ms、退出 120ms）。关闭请求立即生效：退出项不可点击、不可聚焦、不参与活动消息去重；仅保留视觉退出过程，Radix Presence 完成或取消动画后卸载。关闭幂等，动画结束不重复回焦。连续新通知仍遵守三条上限，容量不足时可提前淘汰最旧项；Provider 卸载立即清理。`prefers-reduced-motion: reduce` 下不播放 Toast 动画，也不等待退出时长。没有新增公开参数或第二个寿命计时器。
 
-公开的 `Toast` 是 Provider 使用的单条展示，`ToastProps` 为 `message`、`onClose()`、可选 `id/tone`。常规应用通过 useToast 调用，无需自行管理 Radix Root 或第二套容器。所有相关组件、Props、ToastOptions 和 ToastApi 从 `@mono-ui/core` 公开导出。
+公开的 `Toast` 是 Provider 使用的单条展示，`ToastProps` 为 `message`、`onClose()`、可选 `id/tone`。常规应用通过 useToast 调用，无需自行管理 Radix Root 或第二套容器。所有相关组件、Props、ToastOptions 和 ToastApi 从 `@sukit/core` 公开导出。
 
 ## 生命周期、焦点与播报
 

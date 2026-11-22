@@ -1,8 +1,8 @@
 /** Contract fixture: in-memory nodes only; no file access or application storage. */
 import React,{StrictMode,useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Button,Dialog,Inline,Page,Panel,PathField,Stack,TextField,ThemeProvider,TreeView,type TreeViewNode,type TreeViewProps} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {Button,Dialog,Inline,Page,Panel,PathField,Stack,TextField,ThemeProvider,TreeView,type TreeViewNode,type TreeViewProps} from '@sukit/core';
+import '@sukit/core/styles.css';
 
 const params=new URLSearchParams(location.search);
 function freeze(nodes:TreeViewNode[]):readonly TreeViewNode[]{

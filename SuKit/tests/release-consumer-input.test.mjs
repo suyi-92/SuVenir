@@ -22,36 +22,39 @@ test('historical inputs use verified old metadata, preserve 0.2.0 default, and r
   const releases = path.join(projectRoot, 'releases');
   await fs.mkdir(releases);
   const archives = {};
-  for (const version of ['0.2.0', '0.3.0', '0.4.0']) {
-    const file = path.join(releases, `mono-ui-core-${version}.tgz`);
+  for (const [version, pkgName] of [['0.2.0', '@mono-ui/core'], ['0.3.0', '@mono-ui/core'], ['0.4.29', '@sukit/core']]) {
+    const prefix = pkgName === '@sukit/core' ? 'sukit-core' : 'mono-ui-core';
+    const file = path.join(releases, `${prefix}-${version}.tgz`);
     await fs.writeFile(file, `Identity-only fixture ${version}; not an installable package.\n`);
-    await writeJson(file + '.json', {name: '@mono-ui/core', version, sha256: await hash(file)});
+    await writeJson(file + '.json', {name: pkgName, version, sha256: await hash(file)});
     archives[version] = file;
   }
   const before = await fs.readdir(projectRoot);
-  const defaults = await resolveReleaseUpgradeInput({projectRoot, archive: archives['0.4.0']});
+  const defaults = await resolveReleaseUpgradeInput({projectRoot, archive: archives['0.4.29']});
   assert.equal(defaults.oldMeta.version, '0.2.0');
-  const explicit = await resolveReleaseUpgradeInput({projectRoot, archive: archives['0.4.0'], from: archives['0.3.0']});
-  assert.equal(explicit.oldMeta.version, '0.3.0'); assert.equal(explicit.newMeta.version, '0.4.0');
+  assert.equal(defaults.oldMeta.name, '@mono-ui/core');
+  assert.equal(defaults.newMeta.name, '@sukit/core');
+  const explicit = await resolveReleaseUpgradeInput({projectRoot, archive: archives['0.4.29'], from: archives['0.3.0']});
+  assert.equal(explicit.oldMeta.version, '0.3.0'); assert.equal(explicit.newMeta.version, '0.4.29');
   await assert.rejects(resolveReleaseUpgradeInput({projectRoot, archive: archives['0.3.0'], from: archives['0.3.0']}), /different release versions/);
   await assert.rejects(resolveReleaseUpgradeInput({projectRoot, archive: path.join(projectRoot, 'outside.tgz')}), /formal archives/);
-  await assert.rejects(resolveReleaseUpgradeInput({projectRoot, archive: archives['0.4.0'], from: path.join(projectRoot, 'outside.tgz')}), /formal archives/);
+  await assert.rejects(resolveReleaseUpgradeInput({projectRoot, archive: archives['0.4.29'], from: path.join(projectRoot, 'outside.tgz')}), /formal archives/);
   await fs.appendFile(archives['0.3.0'], 'changed');
-  await assert.rejects(resolveReleaseUpgradeInput({projectRoot, archive: archives['0.4.0'], from: archives['0.3.0']}), /checksum/);
+  await assert.rejects(resolveReleaseUpgradeInput({projectRoot, archive: archives['0.4.29'], from: archives['0.3.0']}), /checksum/);
   await writeJson(archives['0.3.0'] + '.json', {name: '@mono-ui/core', version: '0.3.1', sha256: await hash(archives['0.3.0'])});
-  await assert.rejects(resolveReleaseUpgradeInput({projectRoot, archive: archives['0.4.0'], from: archives['0.3.0']}), /name\/version/);
+  await assert.rejects(resolveReleaseUpgradeInput({projectRoot, archive: archives['0.4.29'], from: archives['0.3.0']}), /name\/version/);
   assert.deepEqual(await fs.readdir(projectRoot), before);
 });
 
 test('historical library brand is exact for each fixed archive and remains strict across upgrade and rollback', () => {
   for (const version of ['0.2.0', '0.3.0', '0.4.0']) assert.equal(fixedReleaseLibraryBrand(version), 'Mono UI');
-  for (const version of ['0.4.1', '0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.14', '0.4.15', '0.4.16', '0.4.17', '0.4.18', '0.4.19', '0.4.20', '0.4.21', '0.4.22', '0.4.23', '0.4.24', '0.4.25', '0.4.26', '0.4.27', '0.4.28']) assert.equal(fixedReleaseLibraryBrand(version), 'SuKit');
+  for (const version of ['0.4.1', '0.4.2', '0.4.3', '0.4.4', '0.4.5', '0.4.6', '0.4.7', '0.4.8', '0.4.9', '0.4.10', '0.4.11', '0.4.12', '0.4.13', '0.4.14', '0.4.15', '0.4.16', '0.4.17', '0.4.18', '0.4.19', '0.4.20', '0.4.21', '0.4.22', '0.4.23', '0.4.24', '0.4.25', '0.4.26', '0.4.27', '0.4.28', '0.4.29']) assert.equal(fixedReleaseLibraryBrand(version), 'SuKit');
   assert.deepEqual(['0.4.0', '0.4.1', '0.4.0'].map(fixedReleaseLibraryBrand), ['Mono UI', 'SuKit', 'Mono UI']);
   assert.deepEqual(['0.4.1', '0.4.2', '0.4.1'].map(fixedReleaseLibraryBrand), ['SuKit', 'SuKit', 'SuKit']);
   assert.deepEqual(['0.4.2', '0.4.3', '0.4.2'].map(fixedReleaseLibraryBrand), ['SuKit', 'SuKit', 'SuKit']);
   assert.deepEqual(['0.4.3', '0.4.4', '0.4.3'].map(fixedReleaseLibraryBrand), ['SuKit', 'SuKit', 'SuKit']);
   assert.deepEqual(['0.4.4', '0.4.5', '0.4.4'].map(fixedReleaseLibraryBrand), ['SuKit', 'SuKit', 'SuKit']);
-  for (const version of ['0.3.1', '0.4.0-consumer-a', '0.4.1-consumer-a', '0.4.1+local', '0.4.2-consumer-a', '0.4.2+local', '0.4.3-consumer-a', '0.4.3+local', '0.4.4-consumer-a', '0.4.4+local', '0.4.5-consumer-a', '0.4.5+local', '0.4.6-consumer-a', '0.4.6+local', '0.4.7-consumer-a', '0.4.7+local', '0.4.8-consumer-a', '0.4.8+local', '0.4.9-consumer-a', '0.4.9+local', '0.4.10-consumer-a', '0.4.10+local', '0.4.11-consumer-a', '0.4.11+local', '0.4.12-consumer-a', '0.4.12+local', '0.4.13-consumer-a', '0.4.13+local', '0.4.14+local', '0.4.15-consumer-a', '0.4.15+local', '0.4.16-consumer-a', '0.4.16+local', '0.4.17-consumer-a', '0.4.17+local', '0.4.21-consumer-a', '0.4.21+local', '0.4.22-consumer-a', '0.4.22+local', '0.4.23-consumer-a', '0.4.23+local', '0.4.24-consumer-a', '0.4.24+local', '0.4.25-consumer-a', '0.4.25+local', '0.4.26-consumer-a', '0.4.26+local', '0.4.27-consumer-a', '0.4.27+local', '0.4.28-consumer-a', '0.4.28+local', '0.4.29', '0.5.0', undefined]) {
+  for (const version of ['0.3.1', '0.4.0-consumer-a', '0.4.1-consumer-a', '0.4.1+local', '0.4.2-consumer-a', '0.4.2+local', '0.4.3-consumer-a', '0.4.3+local', '0.4.4-consumer-a', '0.4.4+local', '0.4.5-consumer-a', '0.4.5+local', '0.4.6-consumer-a', '0.4.6+local', '0.4.7-consumer-a', '0.4.7+local', '0.4.8-consumer-a', '0.4.8+local', '0.4.9-consumer-a', '0.4.9+local', '0.4.10-consumer-a', '0.4.10+local', '0.4.11-consumer-a', '0.4.11+local', '0.4.12-consumer-a', '0.4.12+local', '0.4.13-consumer-a', '0.4.13+local', '0.4.14+local', '0.4.15-consumer-a', '0.4.15+local', '0.4.16-consumer-a', '0.4.16+local', '0.4.17-consumer-a', '0.4.17+local', '0.4.21-consumer-a', '0.4.21+local', '0.4.22-consumer-a', '0.4.22+local', '0.4.23-consumer-a', '0.4.23+local', '0.4.24-consumer-a', '0.4.24+local', '0.4.25-consumer-a', '0.4.25+local', '0.4.26-consumer-a', '0.4.26+local', '0.4.27-consumer-a', '0.4.27+local', '0.4.28-consumer-a', '0.4.28+local', '0.4.29-consumer-a', '0.4.29+local', '0.4.30', '0.5.0', undefined]) {
     assert.throws(() => fixedReleaseLibraryBrand(version), /Unsupported fixed release brand/);
   }
 });
@@ -69,7 +72,8 @@ test('package capability scope distinguishes synthetic source, exact formal rele
   assert.equal(current.selectLongValueCapabilities,true);
   assert.equal(current.dialogDismissCapabilities,true);
   assert.equal(current.dialogContainerFocus,true);
-  for (const version of ['0.4.25', '0.4.26', '0.4.27', '0.4.28']) assert.equal(packageCapabilities({suppliedArchive:true, version}).dialogContainerFocus, true);
+  for (const version of ['0.4.25', '0.4.26', '0.4.27', '0.4.28', '0.4.29']) assert.equal(packageCapabilities({suppliedArchive:true, version}).dialogContainerFocus, true);
+  assert.equal(packageCapabilities({suppliedArchive:true, version:'0.4.29'}).capabilityScope, 'fixed-0.4.29-through-round9-and-sukit-core-identity');
   assert.equal(packageCapabilities({suppliedArchive:true,version:'0.4.24'}).dialogContainerFocus,undefined);
   const reducedMotion = packageCapabilities({suppliedArchive: true, version: '0.4.24'});
   assert.equal(reducedMotion.capabilityScope, 'fixed-0.4.24-through-round9-and-local-reduced-motion');
@@ -153,7 +157,7 @@ test('package capability scope distinguishes synthetic source, exact formal rele
   assert.equal(Boolean(fillingPanels.workbenchSizingCapabilities), false);
   assert.equal(fillingPanels.capabilityScope, 'fixed-0.4.9-through-round9-and-panel-fill');
   assert.deepEqual([fillingPanels.round7Capabilities, fillingPanels.round8Capabilities, fillingPanels.round9Capabilities, fillingPanels.consistencyCapabilities, fillingPanels.compactLogCapabilities, fillingPanels.logToolbarCapabilities, fillingPanels.stablePathBusyCapabilities, fillingPanels.panelFillCapabilities], [true,true,true,true,true,true,true,true]);
-  for (const version of ['0.2.0', '0.3.1', '0.4.0-consumer-a', '0.4.1-consumer-a', '0.4.1+local', '0.4.2-consumer-a', '0.4.2+local', '0.4.3-consumer-a', '0.4.3+local', '0.4.4-consumer-a', '0.4.4+local', '0.4.5-consumer-a', '0.4.5+local', '0.4.6-consumer-a', '0.4.6+local', '0.4.7-consumer-a', '0.4.7+local', '0.4.8-consumer-a', '0.4.8+local', '0.4.9-consumer-a', '0.4.9+local', '0.4.10-consumer-a', '0.4.10+local', '0.4.11-consumer-a', '0.4.11+local', '0.4.12-consumer-a', '0.4.12+local', '0.4.13-consumer-a', '0.4.13+local', '0.4.14+local', '0.4.15-consumer-a', '0.4.15+local', '0.4.16-consumer-a', '0.4.16+local', '0.4.17-consumer-a', '0.4.17+local', '0.4.21-consumer-a', '0.4.21+local', '0.4.22-consumer-a', '0.4.22+local', '0.4.23-consumer-a', '0.4.23+local', '0.4.24-consumer-a', '0.4.24+local', '0.4.25-consumer-a', '0.4.25+local', '0.4.26-consumer-a', '0.4.26+local', '0.4.27-consumer-a', '0.4.27+local', '0.4.28-consumer-a', '0.4.28+local', '0.4.29', '0.5.0', undefined]) {
+  for (const version of ['0.2.0', '0.3.1', '0.4.0-consumer-a', '0.4.1-consumer-a', '0.4.1+local', '0.4.2-consumer-a', '0.4.2+local', '0.4.3-consumer-a', '0.4.3+local', '0.4.4-consumer-a', '0.4.4+local', '0.4.5-consumer-a', '0.4.5+local', '0.4.6-consumer-a', '0.4.6+local', '0.4.7-consumer-a', '0.4.7+local', '0.4.8-consumer-a', '0.4.8+local', '0.4.9-consumer-a', '0.4.9+local', '0.4.10-consumer-a', '0.4.10+local', '0.4.11-consumer-a', '0.4.11+local', '0.4.12-consumer-a', '0.4.12+local', '0.4.13-consumer-a', '0.4.13+local', '0.4.14+local', '0.4.15-consumer-a', '0.4.15+local', '0.4.16-consumer-a', '0.4.16+local', '0.4.17-consumer-a', '0.4.17+local', '0.4.21-consumer-a', '0.4.21+local', '0.4.22-consumer-a', '0.4.22+local', '0.4.23-consumer-a', '0.4.23+local', '0.4.24-consumer-a', '0.4.24+local', '0.4.25-consumer-a', '0.4.25+local', '0.4.26-consumer-a', '0.4.26+local', '0.4.27-consumer-a', '0.4.27+local', '0.4.28-consumer-a', '0.4.28+local', '0.4.29-consumer-a', '0.4.29+local', '0.4.30', '0.5.0', undefined]) {
     assert.throws(() => packageCapabilities({suppliedArchive: true, version}), /Unsupported supplied archive/);
   }
 });

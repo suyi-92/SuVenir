@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
-import {Accordion,ActionButton,Button,Checkbox,CodeBlock,Collapsible,Combobox,Inline,NumberField,Panel,Stack,Text,TextField} from '@mono-ui/core';
+import {Accordion,ActionButton,Button,Checkbox,CodeBlock,Collapsible,Combobox,Inline,NumberField,Panel,Stack,Text,TextField} from '@sukit/core';
 
 const options=[
  {value:'compact',label:'简洁说明'},

@@ -15,7 +15,7 @@ export type LabExampleId=keyof typeof labExampleTargets;
 export const labExampleDomId=(id:string)=>`lab-example-${id}`;
 export const showcaseGroups=['基础动作','基础字段','基础选择与切换','基础浮层与反馈','文字、基础布局与主题','扩展组件','页面模式','图标'] as const;
 export type ShowcaseGroup=typeof showcaseGroups[number];
-type PublicExport=keyof typeof import('@mono-ui/core');
+type PublicExport=keyof typeof import('@sukit/core');
 export const visualExportNames=[
  'Button','ActionButton','IconButton','TextField','SearchField','TextArea','SelectField','Toggle','SegmentedControl','TabBar','Dialog','Notice','EmptyState',
  'Badge','Text','Stack','Inline','Divider','Panel','ThemeToggle','Checkbox','RadioGroup','Tooltip','DropdownMenu','ContextMenu','Spinner','Progress','Toast',

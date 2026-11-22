@@ -15,8 +15,8 @@
 触发器须传递 ref、事件与 aria 属性；现有 Button/IconButton/ActionButton 在 React 19 中直接透传 `ref`。IconButton 的 `label` 必须独立说明操作；Tooltip 只补充 aria-describedby，不代替名称。关键错误、必读说明保留在页面或字段 description/error。
 
 ```tsx
-import {ThemeProvider,TooltipProvider,Tooltip,IconButton} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {ThemeProvider,TooltipProvider,Tooltip,IconButton} from '@sukit/core';
+import '@sukit/core/styles.css';
 
 <ThemeProvider><TooltipProvider delayDuration={500}>
   <Tooltip content="查看当前项目的补充说明" side="top">

@@ -8,8 +8,8 @@
 
 ```tsx
 import {useState} from 'react';
-import {TreeView, type TreeViewNode} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {TreeView, type TreeViewNode} from '@sukit/core';
+import '@sukit/core/styles.css';
 
 const nodes: readonly TreeViewNode[] = [
   {id:'assets',label:'资源',selectable:false,children:[

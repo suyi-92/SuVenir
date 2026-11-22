@@ -1,7 +1,7 @@
 import React,{StrictMode,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Button,Checkbox,Dialog,Inline,Page,Panel,ResizablePanels,Stack,Text,TextField,ThemeProvider,type ResizablePanelsProps} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {Button,Checkbox,Dialog,Inline,Page,Panel,ResizablePanels,Stack,Text,TextField,ThemeProvider,type ResizablePanelsProps} from '@sukit/core';
+import '@sukit/core/styles.css';
 
 function PersistentContent(){
  const [count,setCount]=useState(0),[selected,setSelected]=useState(false);

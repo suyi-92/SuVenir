@@ -1,7 +1,7 @@
 import React,{StrictMode,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Icon,IconButton,Inline,Notice,Page,Panel,Stack,ThemeProvider} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {Icon,IconButton,Inline,Notice,Page,Panel,Stack,ThemeProvider} from '@sukit/core';
+import '@sukit/core/styles.css';
 
 function NoticeAlignment(){
  const [requests,setRequests]=useState(0);

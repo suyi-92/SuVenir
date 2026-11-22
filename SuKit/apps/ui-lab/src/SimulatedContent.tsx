@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
-import {Collapsible,ActionButton,Button,CodeBlock,EmptyState,Icon,Inline,Notice,Panel,RadioGroup,Skeleton,Stack,Text} from '@mono-ui/core';
+import {Collapsible,ActionButton,Button,CodeBlock,EmptyState,Icon,Inline,Notice,Panel,RadioGroup,Skeleton,Stack,Text} from '@sukit/core';
 
 export type ContentOutcome='success'|'empty'|'failed';
 type Phase='idle'|'loading'|ContentOutcome;

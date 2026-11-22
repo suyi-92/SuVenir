@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.29 — 组件包身份统一为 @sukit/core（2026-11-22）
+
+- 公共组件包身份统一为 `@sukit/core`（UI Lab 调试台同步为 `@sukit/lab`），`npm pack` 正式归档名统一为 `sukit-core-0.4.29.tgz`；公开导出、类型、样式入口（`@sukit/core/styles.css`、`@sukit/core/tokens.css`）及全部交互合同保持兼容。
+- 历史 `0.2.0` 至 `0.4.28` 的 `mono-ui-core-*.tgz` 及对应 `.json` 归档保持原字节不变；`app:create`、`app:upgrade` 与 `ui:check` 同步支持 `@sukit/core` 主身份及历史 `@mono-ui/core` 消费项目的平滑升级与回退。
+
 ## 0.4.28 — 选择字段与动作菜单（2026-11-19）
 
 - SelectField 可用 `scrollButtons={false}` 隐藏候选上下自动滚动按钮，保留滚轮、滚动条和键盘导航。

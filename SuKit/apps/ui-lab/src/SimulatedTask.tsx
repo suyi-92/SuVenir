@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
-import {Collapsible,ActionButton,Button,Checkbox,CodeBlock,Inline,Notice,Panel,Progress,Spinner,Stack,Text,useToast} from '@mono-ui/core';
+import {Collapsible,ActionButton,Button,Checkbox,CodeBlock,Inline,Notice,Panel,Progress,Spinner,Stack,Text,useToast} from '@sukit/core';
 
 type Phase='idle'|'preparing'|'running'|'success'|'failed'|'cancelled';
 /** Lab-only timers. No download, scan, file operation or business persistence. */

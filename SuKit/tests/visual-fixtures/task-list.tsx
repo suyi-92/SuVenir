@@ -1,8 +1,8 @@
 /** Real public components; only the caller simulates request acceptance. */
 import React,{StrictMode,useEffect,useLayoutEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Button,Dialog,Inline,Page,Panel,Stack,TaskList,TextField,ThemeProvider,type TaskAction,type TaskListItem,type TaskListProps} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {Button,Dialog,Inline,Page,Panel,Stack,TaskList,TextField,ThemeProvider,type TaskAction,type TaskListItem,type TaskListProps} from '@sukit/core';
+import '@sukit/core/styles.css';
 
 const params=new URLSearchParams(location.search);
 const actions=Object.freeze(['cancel','retry','view'] as const);

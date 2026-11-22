@@ -1,7 +1,7 @@
 // Optional real archive regression. Synthetic projects stay in a unique ignored task directory.
 import fs from 'node:fs/promises';import path from 'node:path';import crypto from 'node:crypto';
 import {spawn,spawnSync} from 'node:child_process';import {chromium} from 'playwright';import assert from 'node:assert/strict';
-import {root,verifyArchive} from './lib.mjs';
+import {root,verifyArchive,pinnedArchive} from './lib.mjs';
 import {checkInstalledArchive} from './consumer-archive.mjs';
 import {checkGuidelineLinks} from './guideline-links.mjs';
 import {checkTemplateConsumer} from './check-template-consumer.mjs';
@@ -17,7 +17,7 @@ const npmCli=process.env.npm_execpath;
 const previewPort=Number(process.env.SUKIT_CONSUMER_PORT??5186);
 if(!Number.isInteger(previewPort)||previewPort<1024||previewPort>65535)throw new Error('SUKIT_CONSUMER_PORT must be an integer from 1024 to 65535.');
 const previewUrl=`http://127.0.0.1:${previewPort}`;
-if(process.argv.length>3)throw new Error('Usage: npm run test:package -- [path/to/mono-ui-core-X.Y.Z.tgz]');
+if(process.argv.length>3)throw new Error('Usage: npm run test:package -- [path/to/sukit-core-X.Y.Z.tgz]');
 const suppliedArchive=process.argv[2]?path.resolve(process.argv[2]):null;
 if(!npmCli||!path.isAbsolute(npmCli))throw new Error('Run this check with npm run test:package.');
 await fs.access(npmCli);
@@ -72,45 +72,47 @@ try{
   for(const file of ['styles.css','tokens.css'])await fs.copyFile(path.join(copy,'src',file),path.join(copy,'dist',file));
   await fs.cp(path.join(root,'packages/core/dist/guidelines'),path.join(copy,'dist/guidelines'),{recursive:true});
   await npm(`pack-${version}`,['pack',copy,'--ignore-scripts','--workspaces=false','--pack-destination',packages],base);
-  const archive=path.join(packages,`mono-ui-core-${version}.tgz`),meta={name:'@mono-ui/core',version,sha256:await hash(archive),notes:'Isolated test package from current modified source. Not a historical or official release.'};
+  const archive=path.join(packages,pinnedArchive(version,manifest.name)),meta={name:manifest.name,version,sha256:await hash(archive),notes:'Isolated test package from current modified source. Not a historical or official release.'};
   await write(archive+'.json',meta);archives.push({archive,meta});
  }
  }
  const {capabilityScope,round7Capabilities,round8Capabilities,round9Capabilities,consistencyCapabilities,compactLogCapabilities=false,logToolbarCapabilities=false,stablePathBusyCapabilities=false,panelFillCapabilities=false,workbenchSizingCapabilities=false,modelessDialogCapabilities=false,inlineCheckboxCapabilities=false,logToneCapabilities=false,inputModalityCapabilities=false,formFocusCapabilities=false,defaultDialogDragCapabilities=false,dialogActivationCapabilities=false,selectLongValueCapabilities=false,dialogDismissCapabilities=false,dialogContainerFocus=false}=packageCapabilities({suppliedArchive,version:versions[0]});
  console.log(`Consumer capability scope: ${capabilityScope}`);
+ const first=archives[0],pkgName=first.meta.name;
+ const adaptPkg=text=>pkgName==='@sukit/core'?text:text.replaceAll('@sukit/core',pkgName);
  await fs.mkdir(path.join(consumer,'src'),{recursive:true});await fs.mkdir(path.join(consumer,'vendor'),{recursive:true});
  // Current source and exact fixed 0.4.1 share this contract; older archives do not.
  await write(path.join(consumer,'src/input-focus.tsx'),inputModalityCapabilities
-  ?await fs.readFile(path.join(root,'tests/package-consumer/input-focus.tsx'),'utf8')
+  ?adaptPkg(await fs.readFile(path.join(root,'tests/package-consumer/input-focus.tsx'),'utf8'))
   :'export function InputFocusSample(_props:{formFocus:boolean}){return null;}\n');
  await write(path.join(consumer,'src/consistency.tsx'),consistencyCapabilities
-  ?await fs.readFile(path.join(root,'tests/package-consumer/consistency.tsx'),'utf8')
+  ?adaptPkg(await fs.readFile(path.join(root,'tests/package-consumer/consistency.tsx'),'utf8'))
   :'// Fixed archives keep their original API contract.\nexport function ConsistencySample(){return null;}\n');
  await write(path.join(consumer,'src/round7.tsx'),round7Capabilities
-  ?await fs.readFile(path.join(root,'tests/package-consumer/round7.tsx'),'utf8')
+  ?adaptPkg(await fs.readFile(path.join(root,'tests/package-consumer/round7.tsx'),'utf8'))
   :'// Fixed 0.3.0 predates PathField and ResizablePanels; all existing fixtures remain active.\nexport function Round7Sample(){return null;}\n');
  await write(path.join(consumer,'src/round8.tsx'),round8Capabilities
-  ?await fs.readFile(path.join(root,'tests/package-consumer/round8.tsx'),'utf8')
+  ?adaptPkg(await fs.readFile(path.join(root,'tests/package-consumer/round8.tsx'),'utf8'))
   :'// Fixed 0.3.0 predates TreeView, PathField and ResizablePanels; the complete previous suite stays active.\nexport function Round8Sample(){return null;}\n');
  await write(path.join(consumer,'src/round9.tsx'),round9Capabilities
-  ?(await fs.readFile(path.join(root,'tests/package-consumer/round9.tsx'),'utf8')).replace('/* COMPACT_LOG_PROPS */',compactLogCapabilities?"density: 'compact',":'').replace('/* LOG_TOOLBAR_PROPS */',logToolbarCapabilities?"followControl: 'icon', actions: <IconButton icon=\"download\" label=\"请求包内日志导出\" size=\"sm\" onClick={() => setActionRequests(count => count + 1)}/>,":'')
+  ?adaptPkg(await fs.readFile(path.join(root,'tests/package-consumer/round9.tsx'),'utf8')).replace('/* COMPACT_LOG_PROPS */',compactLogCapabilities?"density: 'compact',":'').replace('/* LOG_TOOLBAR_PROPS */',logToolbarCapabilities?"followControl: 'icon', actions: <IconButton icon=\"download\" label=\"请求包内日志导出\" size=\"sm\" onClick={() => setActionRequests(count => count + 1)}/>,":'')
   :'// Fixed 0.3.0 predates TaskList and LogView; the complete Rounds 1–6 suite stays active.\nexport function Round9Sample(){return null;}\n');
- await write(path.join(consumer,'src/select-long-value.tsx'),selectLongValueCapabilities?await fs.readFile(path.join(root,'tests/package-consumer/select-long-value.tsx'),'utf8'):'export function SelectLongValueSample(){return null;}\n');
- await write(path.join(consumer,'src/dialog-activation.tsx'),dialogActivationCapabilities?await fs.readFile(path.join(root,'tests/package-consumer/dialog-activation.tsx'),'utf8'):'export function DialogActivationSample(){return null;}\n');
- await write(path.join(consumer,'src/dialog-dismiss.tsx'),dialogDismissCapabilities?await fs.readFile(path.join(root,'tests/package-consumer/dialog-dismiss.tsx'),'utf8'):'export function DialogDismissSample(){return null;}\n');
- const first=archives[0];for(const suffix of ['', '.json'])await fs.copyFile(first.archive+suffix,path.join(consumer,'vendor',path.basename(first.archive)+suffix));
+ await write(path.join(consumer,'src/select-long-value.tsx'),selectLongValueCapabilities?adaptPkg(await fs.readFile(path.join(root,'tests/package-consumer/select-long-value.tsx'),'utf8')):'export function SelectLongValueSample(){return null;}\n');
+ await write(path.join(consumer,'src/dialog-activation.tsx'),dialogActivationCapabilities?adaptPkg(await fs.readFile(path.join(root,'tests/package-consumer/dialog-activation.tsx'),'utf8')):'export function DialogActivationSample(){return null;}\n');
+ await write(path.join(consumer,'src/dialog-dismiss.tsx'),dialogDismissCapabilities?adaptPkg(await fs.readFile(path.join(root,'tests/package-consumer/dialog-dismiss.tsx'),'utf8')):'export function DialogDismissSample(){return null;}\n');
+ for(const suffix of ['', '.json'])await fs.copyFile(first.archive+suffix,path.join(consumer,'vendor',path.basename(first.archive)+suffix));
  await write(path.join(consumer,'package.json'),{
-  name:'mono-isolated-consumer',version:'0.0.0',private:true,type:'module',
-  scripts:{build:'tsc --noEmit && vite build'},dependencies:{'@mono-ui/core':`file:vendor/${path.basename(first.archive)}`,react:'19.1.1','react-dom':'19.1.1'},
+  name:'sukit-isolated-consumer',version:'0.0.0',private:true,type:'module',
+  scripts:{build:'tsc --noEmit && vite build'},dependencies:{[pkgName]:`file:vendor/${path.basename(first.archive)}`,react:'19.1.1','react-dom':'19.1.1'},
   devDependencies:{'@types/react':'19.1.10','@types/react-dom':'19.1.9','@types/node':'22.15.30',typescript:'5.8.3',vite:'7.3.6','@vitejs/plugin-react':'5.0.4'},
  });
- await write(path.join(consumer,'ui-system.json'),{schemaVersion:1,package:'@mono-ui/core',version:first.meta.version,archive:`vendor/${path.basename(first.archive)}`,sha256:first.meta.sha256,history:[]});
+ await write(path.join(consumer,'ui-system.json'),{schemaVersion:1,package:pkgName,version:first.meta.version,archive:`vendor/${path.basename(first.archive)}`,sha256:first.meta.sha256,history:[]});
  const config=await json(path.join(root,'tsconfig.base.json'));config.compilerOptions.noEmit=true;config.include=['src','vite.config.ts'];await write(path.join(consumer,'tsconfig.json'),config);
  await write(path.join(consumer,'vite.config.ts'),`import {defineConfig} from 'vite';import react from '@vitejs/plugin-react';export default defineConfig({plugins:[react()],base:'./',build:{target:'es2022'}});\n`);
  await write(path.join(consumer,'index.html'),'<!doctype html><html lang="zh-CN"><head><meta charset="UTF-8"/><title>隔离真实包消费测试（非完整应用）</title></head><body><div id="root"></div><script type="module" src="/src/main.tsx"></script></body></html>');
  await write(path.join(consumer,'src/main.tsx'),`import React,{StrictMode,useRef,useState} from 'react';import {createRoot} from 'react-dom/client';
-import {Accordion,ActionButton,Badge,Button,Checkbox,Collapsible,Combobox,ConfirmDialog,ContextMenu,DataTable,Dialog,DropdownMenu,IconButton,${workbenchSizingCapabilities?'LogView,':''}Notice,NumberField,Page,Pagination,Panel,Popover,Progress,RadioGroup,SelectField,Skeleton,Slider,Spinner,Stack,Tabs,Text,TextField,ThemeProvider,ThemeToggle,Toast,ToastProvider,Tooltip,TooltipProvider,useToast,uiVersion,type AccordionItem,type AccordionProps,type CollapsibleProps,type Column,type ComboboxOption,type ComboboxProps,type ConfirmDialogProps,type DataTableProps,type DataTableSort,type DataTableSorting,type PaginationProps,type PopoverProps,type SelectFieldProps,type CheckboxProps,type CheckboxState,type RadioGroupProps,type TabsItem,type TabsProps,type TooltipProps,type DropdownMenuProps,type ContextMenuProps,type ContextMenuItem,type MenuItem,type NoticeProps,type NumberFieldProps,type SkeletonProps,type SliderProps,type SpinnerProps,type ProgressProps,type ToastProps,type ToastProviderProps,type ToastOptions,type ToastApi} from '@mono-ui/core';
-import packageInfo from '@mono-ui/core/package.json';import '@mono-ui/core/styles.css';import '@mono-ui/core/tokens.css';
+import {Accordion,ActionButton,Badge,Button,Checkbox,Collapsible,Combobox,ConfirmDialog,ContextMenu,DataTable,Dialog,DropdownMenu,IconButton,${workbenchSizingCapabilities?'LogView,':''}Notice,NumberField,Page,Pagination,Panel,Popover,Progress,RadioGroup,SelectField,Skeleton,Slider,Spinner,Stack,Tabs,Text,TextField,ThemeProvider,ThemeToggle,Toast,ToastProvider,Tooltip,TooltipProvider,useToast,uiVersion,type AccordionItem,type AccordionProps,type CollapsibleProps,type Column,type ComboboxOption,type ComboboxProps,type ConfirmDialogProps,type DataTableProps,type DataTableSort,type DataTableSorting,type PaginationProps,type PopoverProps,type SelectFieldProps,type CheckboxProps,type CheckboxState,type RadioGroupProps,type TabsItem,type TabsProps,type TooltipProps,type DropdownMenuProps,type ContextMenuProps,type ContextMenuItem,type MenuItem,type NoticeProps,type NumberFieldProps,type SkeletonProps,type SliderProps,type SpinnerProps,type ProgressProps,type ToastProps,type ToastProviderProps,type ToastOptions,type ToastApi} from '${pkgName}';
+import packageInfo from '${pkgName}/package.json';import '${pkgName}/styles.css';import '${pkgName}/tokens.css';
 import {Round7Sample} from './round7';
 import {Round8Sample} from './round8';
 import {Round9Sample} from './round9';
@@ -230,9 +232,9 @@ createRoot(document.getElementById('root')!).render(<StrictMode><ThemeProvider><
 
  const install=label=>npm(`install-${label}`,['install','--prefer-offline','--ignore-scripts','--no-audit','--no-fund','--workspaces=false'],consumer);
  const build=label=>npm(`build-${label}`,['run','build'],consumer);
- const installed=async()=>json(path.join(consumer,'node_modules/@mono-ui/core/package.json'));
+ const installed=async()=>json(path.join(consumer,'node_modules',pkgName,'package.json'));
  const checks=async(expected,label)=>{
-  const location=path.join(consumer,'node_modules/@mono-ui/core'),manifest=await installed();assert.equal(manifest.version,expected);assert.equal((await fs.lstat(location)).isSymbolicLink(),false);
+  const location=path.join(consumer,'node_modules',pkgName),manifest=await installed();assert.equal(manifest.version,expected);assert.equal((await fs.lstat(location)).isSymbolicLink(),false);
   const archive=archives.find(entry=>entry.meta.version===expected).archive;
   records.push({label:`installed-archive-${label}`,...await checkInstalledArchive(consumer,archive)});
   for(const file of [manifest.exports['.'].import,manifest.exports['.'].types,manifest.exports['./styles.css'],manifest.exports['./tokens.css'],'README.md','docs/API.md','docs/components/Collapsible.md','docs/components/Accordion.md','docs/components/Skeleton.md','docs/components/Tabs.md','docs/components/ConfirmDialog.md','dist/guidelines/DESIGN.md'])await fs.access(path.join(location,file));

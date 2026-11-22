@@ -6,7 +6,7 @@
 
 ## 接口与身份
 
-从 `@mono-ui/core` 导入 `Tabs`、`TabsProps` 和 `TabsItem`，并加载公开 CSS。
+从 `@sukit/core` 导入 `Tabs`、`TabsProps` 和 `TabsItem`，并加载公开 CSS。
 
 ```tsx
 const [value,setValue]=useState<string|null>('parameters');

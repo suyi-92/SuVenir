@@ -1,5 +1,5 @@
 import React,{useLayoutEffect,useRef,useState} from 'react';
-import {ActionButton,Collapsible,Page,PageHeader,Stack,TabBar,Text} from '@mono-ui/core';
+import {ActionButton,Collapsible,Page,PageHeader,Stack,TabBar,Text} from '@sukit/core';
 import {ShowcaseProjects} from './ShowcaseProjects.js';
 import {ShowcaseSettings} from './ShowcaseSettings.js';
 import {ShowcaseResources} from './ShowcaseResources.js';

@@ -1,6 +1,16 @@
 # 当前验证状态
 
-## 2026-11-17 · 局部减少动态效果与固定包 0.4.24（最新实际执行）
+## 2026-11-22 · 包身份统一至 `@sukit/core` / `@sukit/lab` 与固定包 0.4.29（最新实际执行）
+
+0.4.29 将当前组件库与工作区调试台包身份统一为 `@sukit/core`（归档 `sukit-core-0.4.29.tgz`）和 `@sukit/lab`，公开组件 API、CSS 令牌与运行时行为保持兼容；`releases/mono-ui-core-0.2.0.tgz` 至 `0.4.28.tgz` 及其 `.json` 历史归档逐字节保留不变，`create-app.mjs`、`update-app.mjs`、`consumer-archive.mjs` 与 `ui-ownership.mjs` 同时支持 `@sukit/core` 与历史 `@mono-ui/core` 跨包身份升级、备份与回退。同步补齐 7 个遗漏 `0.4.25` 弹窗面板初始焦点契约的既有工作区 E2E 用例断言。
+
+- `node scripts/check-ui.mjs --strict` 与 `npm.cmd run verify` 退出 0：严格 UI 归属、TypeScript 检查、Node **155/155**、组件构建、**29** 个包内规范链接核对与 `@sukit/lab` 生产构建全部通过。
+- 正式 `ui:release` 生成 `releases/sukit-core-0.4.29.tgz`（**126** 个发运文件，SHA-256 为 `9ecef0da7b8100c6a7255f6bb14ee156338fd44a596feffbdaa839a4486fd94e`）及元数据，原 `0.2.0`–`0.4.28` 历史归档与元数据未改动。
+- 工作区全量 `npm.cmd run test:e2e` **1086/1086** 退出 0（首轮暴露 7 个未同步 0.4.25 弹窗面板开场焦点的旧测试断言，同步为断言具名 Dialog 面板获焦后复跑 1086/1086 全绿，未改 `packages/core` 发布输入）。
+- 正式包物理安装消费 `npm.cmd run test:package -- ./releases/sukit-core-0.4.29.tgz` 退出 0（[结果](../.local/package-consumer-rp3N9h/output/package-result.json)）；完整模板生成/安装/校验/浏览器预览 `npm.cmd run test:template -- ./releases/sukit-core-0.4.29.tgz` 退出 0（[结果](../.local/template-consumer-ONgdUR/output/template-result.json)）；真实跨包身份历史升级与回退 `npm.cmd run test:release-upgrade -- ./releases/sukit-core-0.4.29.tgz`（`mono-ui-core-0.2.0.tgz → sukit-core-0.4.29.tgz → mono-ui-core-0.2.0.tgz`）退出 0（[结果](../.local/release-upgrade-BDcYnI/output/release-upgrade-result.json)）。
+- SuTerm 已通过 `app:upgrade -- ../SuTerm ./releases/sukit-core-0.4.29.tgz --apply` 与 `npm install` 显式升级至 `@sukit/core@0.4.29` 并保留 `vendor/mono-ui-core-*.tgz*` 及 `.ui-history/` 回退材料。两工程正式 `desktop:build`（`sukit.exe` / `suterm.exe`）及原生窗口验收待独立审阅通过后由主窗统一执行。
+
+## 2026-11-17 · 局部减少动态效果与固定包 0.4.24（历史实际执行）
 
 公开 CSS 标记 `ui-reduced-motion` 在应用自有容器、实际 DOM 后代和伪元素上提供局部减少动态效果。SuTerm 在目录达到 1000 项时显式启用，用于大量控件同步更新。
 

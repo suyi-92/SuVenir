@@ -1,5 +1,5 @@
 import React,{useState} from 'react';
-import {Collapsible,Button,Checkbox,CodeBlock,Dialog,Inline,NumberField,Panel,Popover,SelectField,Slider,Stack,Text,TextField} from '@mono-ui/core';
+import {Collapsible,Button,Checkbox,CodeBlock,Dialog,Inline,NumberField,Panel,Popover,SelectField,Slider,Stack,Text,TextField} from '@sukit/core';
 
 // Example values belong to the Lab session; open layers belong to their mounted
 // category so switching categories always removes temporary interaction state.

@@ -4,7 +4,7 @@
 
 ## 接口
 
-`NoticeProps` 与 `NoticeTone` 从 `@mono-ui/core` 公开导出。
+`NoticeProps` 与 `NoticeTone` 从 `@sukit/core` 公开导出。
 
 | 参数 | 说明 |
 | --- | --- |
@@ -23,7 +23,7 @@
 
 ```tsx
 import {useRef, useState} from 'react';
-import {Button, Notice, Stack} from '@mono-ui/core';
+import {Button, Notice, Stack} from '@sukit/core';
 
 function NoticeExample() {
   const [visible, setVisible] = useState(false);

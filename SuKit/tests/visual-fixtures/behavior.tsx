@@ -1,8 +1,8 @@
 /** Real React/Radix contract fixture. Served by Vite only in tests; not a product route. */
 import React,{StrictMode,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {ActionButton,AppShell,Button,Checkbox,Combobox,ContextMenu,DataTable,Dialog,DropdownMenu,IconButton,Inline,Notice,NumberField,Page,Pagination,Panel,PathField,Progress,RadioGroup,SearchField,SelectField,Spinner,Stack,Text,TextArea,TextField,ThemeProvider,ToastProvider,Tooltip,TooltipProvider,useToast,type CheckboxState,type DataTableSort,type DataTableSorting,type MenuItem} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {ActionButton,AppShell,Button,Checkbox,Combobox,ContextMenu,DataTable,Dialog,DropdownMenu,IconButton,Inline,Notice,NumberField,Page,Pagination,Panel,PathField,Progress,RadioGroup,SearchField,SelectField,Spinner,Stack,Text,TextArea,TextField,ThemeProvider,ToastProvider,Tooltip,TooltipProvider,useToast,type CheckboxState,type DataTableSort,type DataTableSorting,type MenuItem} from '@sukit/core';
+import '@sukit/core/styles.css';
 
 const options=[{value:'alpha',label:'Alpha'},{value:'beta',label:'Beta'},{value:'locked',label:'Locked',disabled:true}];
 const params=new URLSearchParams(location.search);

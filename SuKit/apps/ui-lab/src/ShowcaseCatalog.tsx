@@ -1,5 +1,5 @@
 import React,{useEffect,useRef} from 'react';
-import {Collapsible,ActionButton,Badge,Button,CardGrid,CodeBlock,Divider,EmptyState,Icon,Inline,Page,PageHeader,Panel,PatternCard,SearchField,SelectField,Stack,Text,ThemeToggle,Toolbar,Tooltip,uiVersion,useToast} from '@mono-ui/core';
+import {Collapsible,ActionButton,Badge,Button,CardGrid,CodeBlock,Divider,EmptyState,Icon,Inline,Page,PageHeader,Panel,PatternCard,SearchField,SelectField,Stack,Text,ThemeToggle,Toolbar,Tooltip,uiVersion,useToast} from '@sukit/core';
 import {labExampleTargets,showcaseGroups,showcaseRegistry,supportApis,type ShowcaseEntry,type ShowcaseExampleRequest} from './showcase-registry.js';
 import './showcase-catalog.css';
 
@@ -55,7 +55,7 @@ export function ShowcaseCatalog({query,onQueryChange,group,onGroupChange,onOpenE
   </Stack></div>
   <div id="catalog-example-code" tabIndex={-1} className="catalog-example" role="region" aria-label="页面与代码真实小样"><Panel title="Page · PageHeader · CodeBlock" description="小范围展示页面骨架与只读调用文本；当前展厅本身也使用这套骨架。">
    <Page narrow><PageHeader title="页面结构小样" description="Page 中的标题、说明和语义操作。" actions={<ActionButton action="confirm" label="查看完整实验室" onClick={()=>onOpenPage('components')}/>}/>
-    <CodeBlock>{`import {Page, PageHeader, ActionButton} from '@mono-ui/core';\n<Page>\n  <PageHeader title="批处理参数" actions={<ActionButton action="save" />} />\n</Page>`}</CodeBlock>
+    <CodeBlock>{`import {Page, PageHeader, ActionButton} from '@sukit/core';\n<Page>\n  <PageHeader title="批处理参数" actions={<ActionButton action="save" />} />\n</Page>`}</CodeBlock>
    </Page>
   </Panel></div>
   <div id="catalog-example-theme" tabIndex={-1} className="catalog-example" role="region" aria-label="主题与支撑API真实小样"><Panel title="主题、提示与通知" description="真实主题切换作用于整个应用；提示与通知使用应用根部已有 Provider。"><Stack gap={4}>

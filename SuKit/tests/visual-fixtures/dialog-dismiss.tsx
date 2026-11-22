@@ -1,7 +1,7 @@
 import React,{StrictMode,useEffect,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Button,Dialog,DropdownMenu,Inline,Page,Panel,Popover,SelectField,Stack,TextField,ThemeProvider} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {Button,Dialog,DropdownMenu,Inline,Page,Panel,Popover,SelectField,Stack,TextField,ThemeProvider} from '@sukit/core';
+import '@sukit/core/styles.css';
 import {DialogDismissSample} from '../package-consumer/dialog-dismiss';
 
 function Contract(){

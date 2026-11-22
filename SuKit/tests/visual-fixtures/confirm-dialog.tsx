@@ -1,8 +1,8 @@
 /** Maintained real React/Radix fixture, served through Vite /@fs only. */
 import React,{StrictMode,useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {ActionButton,Button,Combobox,ConfirmDialog,ContextMenu,Dialog,DropdownMenu,Inline,Page,Panel,Popover,SelectField,Stack,Text,TextField,ThemeProvider,ToastProvider,useToast,type ConfirmDialogProps} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {ActionButton,Button,Combobox,ConfirmDialog,ContextMenu,Dialog,DropdownMenu,Inline,Page,Panel,Popover,SelectField,Stack,Text,TextField,ThemeProvider,ToastProvider,useToast,type ConfirmDialogProps} from '@sukit/core';
+import '@sukit/core/styles.css';
 
 const params=new URLSearchParams(location.search);
 declare global {interface Window {confirmFixture:{close:()=>void;target:()=>void;unmount:()=>void;finish:()=>void;rerender:()=>void}}}

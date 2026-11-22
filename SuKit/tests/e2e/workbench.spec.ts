@@ -13,10 +13,10 @@ test('create validation and persistent sample record',async({page})=>{
 });
 test('Escape closes modal and focus stays in the dialog',async({page})=>{
  const trigger=page.getByRole('button',{name:'新建项目',exact:true});await trigger.click();
- await expect(page.getByRole('dialog').getByLabel('项目名称',{exact:true})).toBeFocused();
+ await expect(page.getByRole('dialog')).toBeFocused();
  for(let i=0;i<12;i++){await page.keyboard.press('Tab');expect(await page.getByRole('dialog').evaluate(dialog=>dialog.contains(document.activeElement))).toBe(true);}
  await page.keyboard.press('Escape');await expect(page.getByRole('dialog')).not.toBeVisible();await expect(trigger).toBeFocused();
- await trigger.click();await expect(page.getByRole('dialog').getByLabel('项目名称',{exact:true})).toBeFocused();
+ await trigger.click();await expect(page.getByRole('dialog')).toBeFocused();
  await page.keyboard.press('Escape');await expect(trigger).toBeFocused();
 });
 test('authored buttons and primitive selection triggers have explicit shared ownership',async({page})=>{

@@ -1,8 +1,8 @@
 /** Maintained public React consumer; browser events exercise the real component. */
 import React,{StrictMode,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Button,Combobox,Dialog,Inline,Page,Panel,Stack,TextField,ThemeProvider,type ComboboxOption} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {Button,Combobox,Dialog,Inline,Page,Panel,Stack,TextField,ThemeProvider,type ComboboxOption} from '@sukit/core';
+import '@sukit/core/styles.css';
 
 const params=new URLSearchParams(location.search);
 const initial=params.has('empty')?null:params.has('missing')?'gone':params.has('disabledSelected')?'locked':'alpha';

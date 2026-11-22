@@ -121,5 +121,5 @@ test('closing overlays then switching categories leaves no stale layer, lock or 
  await choose(page,'数据展示').click();await choose(page,'提示与浮层').click();
  await expect(page.getByRole('dialog')).toHaveCount(0);await expect(page.getByRole('listbox')).toHaveCount(0);
  await expect(page.locator('body')).not.toHaveCSS('pointer-events','none');await expect(choose(page,'提示与浮层')).toBeFocused();
- await trigger.click();await expect(page.getByRole('textbox',{name:'示例名称',exact:true})).toBeFocused();
+ await trigger.click();await expect(page.getByRole('dialog',{name:'操作弹窗',exact:true})).toBeFocused();
 });

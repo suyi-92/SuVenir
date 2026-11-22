@@ -3,7 +3,7 @@ import {
   Button, Checkbox, IconButton, LogView, ResizablePanels, Stack, TaskList, Text,
   type LogEntry, type LogViewProps, type TaskAction, type TaskListItem,
   type TaskListProps, type TaskStatus,
-} from '@mono-ui/core';
+} from '@sukit/core';
 
 const statuses: readonly TaskStatus[] = Object.freeze(['queued', 'running', 'succeeded', 'failed', 'cancelled']);
 const allActions: readonly TaskAction[] = Object.freeze(['cancel', 'retry', 'view']);
@@ -18,7 +18,7 @@ const logs = (count: number, prefix = 'a'): readonly LogEntry[] => Object.freeze
   message: index === 0 ? rawText : `包内日志 ${prefix}-${index}：合成记录与连续EnglishTextWithoutBreak0123456789，用于真实局部滚动和换行。`,
 })));
 
-// The only component source is the physically installed @mono-ui/core archive.
+// The only component source is the physically installed @sukit/core archive.
 // Frozen snapshots ensure public rendering never mutates consumer-owned data.
 export function Round9Sample() {
   const [tasks, setTasks] = useState(initialTasks);

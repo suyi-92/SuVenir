@@ -1,5 +1,5 @@
 import React,{useRef,useState} from 'react';
-import {Button,Collapsible,ConfirmDialog,Dialog,ItemIdentity,Popover,SelectField,SettingRow,Stack,Text,TextArea,TextField,Toolbar,type CollapsibleProps} from '@mono-ui/core';
+import {Button,Collapsible,ConfirmDialog,Dialog,ItemIdentity,Popover,SelectField,SettingRow,Stack,Text,TextArea,TextField,Toolbar,type CollapsibleProps} from '@sukit/core';
 
 declare global {interface Window {packageLifecycle:{fold:()=>void;close:()=>void;reopen:()=>void}}}
 function TransientControls({choice,onChoice}:{choice:string;onChoice:(value:string)=>void}){

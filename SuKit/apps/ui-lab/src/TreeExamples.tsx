@@ -1,5 +1,5 @@
 import React,{useState} from 'react';
-import {Collapsible,Button,Checkbox,CodeBlock,EmptyState,Inline,Panel,PathField,ResizablePanels,Stack,Text,TextField,TreeView,type TreeViewNode} from '@mono-ui/core';
+import {Collapsible,Button,Checkbox,CodeBlock,EmptyState,Inline,Panel,PathField,ResizablePanels,Stack,Text,TextField,TreeView,type TreeViewNode} from '@sukit/core';
 import {resourcePaths} from './ResourceExamples.js';
 
 // Identity, display text and literal paths are intentionally separate.

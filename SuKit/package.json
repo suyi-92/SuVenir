@@ -1,6 +1,6 @@
 {
   "name": "sukit-workspace",
-  "version": "0.4.28",
+  "version": "0.4.29",
   "private": true,
   "type": "module",
   "workspaces": [
@@ -11,8 +11,8 @@
     "node": ">=22.12.0"
   },
   "scripts": {
-    "dev": "npm run dev -w @mono-ui/lab",
-    "build": "npm run build:ui && npm run build -w @mono-ui/lab",
+    "dev": "npm run dev -w @sukit/lab",
+    "build": "npm run build:ui && npm run build -w @sukit/lab",
     "build:ui": "node scripts/build-ui.mjs",
     "typecheck": "tsc -p packages/core/tsconfig.json && tsc -p apps/ui-lab/tsconfig.json",
     "ui:check": "node scripts/check-ui.mjs",
@@ -21,8 +21,8 @@
     "test:package": "npm run build:ui && node scripts/check-package-consumer.mjs",
     "test:template": "node scripts/check-template-consumer.mjs",
     "verify": "npm run ui:check && npm run typecheck && npm test && npm run build",
-    "desktop:dev": "npm run desktop:dev -w @mono-ui/lab",
-    "desktop:build": "npm run desktop:build -w @mono-ui/lab",
+    "desktop:dev": "npm run desktop:dev -w @sukit/lab",
+    "desktop:build": "npm run desktop:build -w @sukit/lab",
     "ui:release": "node scripts/release.mjs",
     "app:create": "node scripts/create-app.mjs",
     "app:upgrade": "node scripts/update-app.mjs",

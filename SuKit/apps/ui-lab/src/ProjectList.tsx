@@ -1,5 +1,5 @@
 import React from 'react';
-import {Badge,ContextMenu,DataTable,DropdownMenu,IconButton,ItemIdentity,Text,type Column,type DataTableSorting,type MenuItem} from '@mono-ui/core';
+import {Badge,ContextMenu,DataTable,DropdownMenu,IconButton,ItemIdentity,Text,type Column,type DataTableSorting,type MenuItem} from '@sukit/core';
 import type {ProjectRecord} from './model.mjs';
 export type ProjectOptionalColumn='status'|'kind'|'updated';
 export type ProjectColumnVisibility=Record<ProjectOptionalColumn,boolean>;

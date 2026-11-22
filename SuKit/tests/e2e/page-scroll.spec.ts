@@ -32,7 +32,7 @@ for(const shell of [false,true]){
    for(const closeWithEscape of [true,false]){
     await opener.click();
     const dialog=page.getByRole('dialog',{name:'长内容滚动弹窗',exact:true});
-    await expect(page.getByLabel('弹窗初始字段')).toBeFocused();
+    await expect(dialog).toBeFocused();
     await expect(page.locator('body')).toHaveAttribute('data-scroll-locked','1');
     await expect(page.locator('body')).toHaveCSS('overflow','hidden');
     const before=await scrollTop(page,shell);

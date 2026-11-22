@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
-import {Collapsible,Button,Checkbox,CodeBlock,ConfirmDialog,Inline,Panel,SelectField,Stack,Text} from '@mono-ui/core';
+import {Collapsible,Button,Checkbox,CodeBlock,ConfirmDialog,Inline,Panel,SelectField,Stack,Text} from '@sukit/core';
 
 type Intent='confirm'|'delete';
 type Outcome='success'|'retry'|'failure';

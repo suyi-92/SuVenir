@@ -1,6 +1,6 @@
 # UI 使用入口
-本项目由 SuKit 模板生成，组件依赖记录在 ui-system.json，实际依赖固定在 package.json 与 lockfile；SuKit 的公共组件包身份仍为 `@mono-ui/core`。
-安装后的 node_modules/@mono-ui/core/dist/guidelines 是这个发布包携带的规范快照；API 在其 docs/API.md。
+本项目由 SuKit 模板生成，组件依赖记录在 ui-system.json，实际依赖固定在 package.json 与 lockfile；0.4.29 起公共组件包身份统一为 `@sukit/core`（回退或显式使用 0.4.28 及更早历史归档时兼容 `@mono-ui/core`）。
+安装后的 node_modules/@sukit/core/dist/guidelines 是这个发布包携带的规范快照；API 在其 docs/API.md。
 不要从开发仓库复制最新文档覆盖旧版本说明。
 修改业务页面使用公开组件。需要共享新能力，回组件库开发/验证/发布，再显式升级本项目。
 未经过用户确认的界面仍为草案；不自行记为 approved。
@@ -34,4 +34,4 @@ AppShell 从 `src/app-config.ts` 读取 `appName`。生成后重命名显示名�
 
 含 ASCII 单引号的显示名会原样保留并在生成时警告。当前 Tauri CLI 2.8.4 的 Windows NSIS 快捷方式宏仍不支持该名称；`npm run desktop:build` 在前端/Rust 编译前拒绝这类完整安装包构建。网页使用 `npm run verify`，仅编译 EXE 使用 `npm run desktop:build:exe`，但 EXE 的 Windows 产品资源名仍可能有额外反斜线。这些提示没有修复底层限制，也不代表安装或原生窗口已验收。需要完整 Windows 交付时，由应用维护者自行选择支持的显示名并同步上述位置；机器名和应用标识无需随显示名修改。
 
-应用 npm/Cargo/Tauri 版本从 `0.1.0` 开始自行管理，组件运行版本由 `@mono-ui/core` 的 `uiVersion` 显示在工作台说明中。确认固定依赖时，同时核对 `package.json`、锁文件、`ui-system.json`、vendor 校验元数据与 `.tgz` 的 SHA-256；升级组件不自动提升应用版本。
+应用 npm/Cargo/Tauri 版本从 `0.1.0` 开始自行管理，组件运行版本由 `@sukit/core` 的 `uiVersion` 显示在工作台说明中。确认固定依赖时，同时核对 `package.json`、锁文件、`ui-system.json`、vendor 校验元数据与 `.tgz` 的 SHA-256；升级组件不自动提升应用版本。

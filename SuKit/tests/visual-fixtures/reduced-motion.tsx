@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Button, Checkbox, Progress, Skeleton, Spinner, TextField, ThemeProvider, ThemeToggle } from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import { Button, Checkbox, Progress, Skeleton, Spinner, TextField, ThemeProvider, ThemeToggle } from '@sukit/core';
+import '@sukit/core/styles.css';
 
 function MotionSample({ prefix, reduced = false }: { prefix: string; reduced?: boolean }) {
   const [checked, setChecked] = useState(false);

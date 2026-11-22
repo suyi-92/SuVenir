@@ -107,7 +107,7 @@ test('conditional unmount and re-open release Portal, focus guards and pointer/s
 
 test('closing Popover to open a new Dialog preserves the new field focus',async({page})=>{
  await open(page);await panel(page).getByRole('button',{name:'打开新详情弹窗'}).click();const details=page.getByRole('dialog',{name:'新详情弹窗',exact:true});
- await expect(panel(page)).toHaveCount(0);await expect(details.getByRole('textbox',{name:'详情焦点字段'})).toBeFocused();await page.waitForTimeout(220);await expect(details.getByRole('textbox',{name:'详情焦点字段'})).toBeFocused();
+ await expect(panel(page)).toHaveCount(0);await expect(details).toBeFocused();await page.waitForTimeout(220);await expect(details).toBeFocused();
  await page.keyboard.press('Tab');expect(await details.evaluate(el=>el.contains(document.activeElement))).toBe(true);
  await page.keyboard.press('Escape');await expect(details).toHaveCount(0);await released(page);
 });

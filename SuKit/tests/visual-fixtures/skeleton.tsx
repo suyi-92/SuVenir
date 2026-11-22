@@ -1,7 +1,7 @@
 import React,{StrictMode} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Button,Page,Panel,Skeleton,Stack,ThemeProvider,type SkeletonProps} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {Button,Page,Panel,Skeleton,Stack,ThemeProvider,type SkeletonProps} from '@sukit/core';
+import '@sukit/core/styles.css';
 
 const samples:readonly {id:string;props:SkeletonProps}[]=[
  {id:'defaults',props:{}},{id:'lower',props:{lines:0}},{id:'upper',props:{lines:99}},

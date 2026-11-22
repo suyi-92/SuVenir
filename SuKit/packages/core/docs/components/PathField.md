@@ -6,7 +6,7 @@ PathField 用共享 TextField、Field 和 IconButton 组合原始路径文本与
 
 ## 接口
 
-从 `@mono-ui/core` 导入 `PathField` 和 `PathFieldProps`，加载公开的 `@mono-ui/core/styles.css`。
+从 `@sukit/core` 导入 `PathField` 和 `PathFieldProps`，加载公开的 `@sukit/core/styles.css`。
 
 | 参数 | 约定 |
 | --- | --- |

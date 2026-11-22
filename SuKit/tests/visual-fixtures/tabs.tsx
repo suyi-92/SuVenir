@@ -1,7 +1,7 @@
 import React,{StrictMode,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Button,Combobox,Inline,NumberField,Page,Panel,Stack,Tabs,Text,TextField,ThemeProvider,type TabsItem} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {Button,Combobox,Inline,NumberField,Page,Panel,Stack,Tabs,Text,TextField,ThemeProvider,type TabsItem} from '@sukit/core';
+import '@sukit/core/styles.css';
 
 const params=new URLSearchParams(location.search);
 function ChangingContent(){

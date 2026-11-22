@@ -1,5 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
-import {Collapsible,ActionButton,Button,Checkbox,CodeBlock,Dialog,IconButton,Inline,LogView,Notice,Panel,RadioGroup,ResizablePanels,SelectField,Stack,TaskList,Text,TextField,Tooltip,useToast} from '@mono-ui/core';
+import {Collapsible,ActionButton,Button,Checkbox,CodeBlock,Dialog,IconButton,Inline,LogView,Notice,Panel,RadioGroup,ResizablePanels,SelectField,Stack,TaskList,Text,TextField,Tooltip,useToast} from '@sukit/core';
 import {createTaskLogModel,filterTaskLogs,type LogFilter} from './task-log-model.mjs';
 import './task-log-examples.css';
 

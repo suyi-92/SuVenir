@@ -1,12 +1,12 @@
 # SuKit
 
-SuVenir 总根下的内部共享 UI 工程，包含 React / TypeScript 组件包、Windows 桌面 UI Lab 和可复用桌面项目模板。其他应用引用的包是 `@mono-ui/core`；整个工程不是供业务项目复制的源码模板。当前沿用 React、Vite、Radix 和 Tauri 2 的结构。
+SuVenir 总根下的内部共享 UI 工程，包含 React / TypeScript 组件包、Windows 桌面 UI Lab 和可复用桌面项目模板。其他应用引用的包是 `@sukit/core`；整个工程不是供业务项目复制的源码模板。当前沿用 React、Vite、Radix 和 Tauri 2 的结构。
 
-工程品牌与桌面显示名统一为 **SuKit**，目录为 `SuKit/`，Windows 程序为 `sukit.exe`。组件包身份 `@mono-ui/core`、Lab 包身份 `@mono-ui/lab`、已有归档名、Tauri identifier 和本地存储键继续保留，维持固定依赖与已有数据的兼容性。历史记录、原始截图和固定提交链接中的旧名称及路径保持原样；总根旧任务文档的恢复位置见 [文件与清理](docs/FILES.md#2026-10-28-总根任务文档整理)。
+工程品牌与桌面显示名统一为 **SuKit**，目录为 `SuKit/`，Windows 程序为 `sukit.exe`。**0.4.29** 起组件包身份与调试台包身份统一为 `@sukit/core` 与 `@sukit/lab`，正式发布归档为 `sukit-core-X.Y.Z.tgz`；历史 `0.4.28` 及更早归档（`mono-ui-core-*.tgz`）、Tauri identifier 和本地存储键继续保留，维持不可变归档与升级回退兼容性。历史记录、原始截图和固定提交链接中的旧名称及路径保持原样；总根旧任务文档的恢复位置见 [文件与清理](docs/FILES.md#2026-10-28-总根任务文档整理)。
 
 上层组织见 [SuVenir README](../README.md)，开发约定见 [AGENTS.md](AGENTS.md)。当前阶段看 [START_HERE.md](START_HERE.md)；能力边界与接入责任见 [docs/LIMITATIONS.md](docs/LIMITATIONS.md)，实际执行过的检查及未覆盖范围在 [docs/VALIDATION.md](docs/VALIDATION.md) 维护，不在本页重复列通过状态。
 
-当前版本 **0.4.28** 支持隐藏 SelectField 上下自动滚动按钮、开启 Combobox 自由输入，并为普通和右键菜单加入共享淡入。Dialog、ConfirmDialog 首次打开和关闭后重开仍把焦点放在具名面板。Tab 与 Shift+Tab 可进入控件，已有窗口找回时保留仍有效的用户焦点。
+当前版本 **0.4.29** 将公共组件包与 UI Lab 包身份统一为 `@sukit/core` / `@sukit/lab`（公开导出、样式与主题参数兼容），创建、升级与归属检查脚本支持 `@sukit/core` 主身份与历史 `@mono-ui/core` 归档平滑迁移和回退。0.4.28 支持隐藏 SelectField 上下自动滚动按钮、开启 Combobox 自由输入，并为普通和右键菜单加入共享淡入。Dialog、ConfirmDialog 首次打开和关闭后重开仍把焦点放在具名面板。Tab 与 Shift+Tab 可进入控件，已有窗口找回时保留仍有效的用户焦点。
 
 0.4.24 公开 CSS utility `ui-reduced-motion`，应用可在自己拥有的容器上选择局部减少动态效果，覆盖自身、实际 DOM 后代及伪元素。主题切换期间该范围直接更新颜色。通过公开 styles.css 使用，完整合同见 [公共 API](packages/core/docs/API.md#局部减少动态效果)。
 
@@ -42,7 +42,7 @@ SuVenir 总根下的内部共享 UI 工程，包含 React / TypeScript 组件包
 
 ## 复用与依赖方式
 
-公共控件从 `@mono-ui/core` 和其公开 CSS 入口使用。同类组件共用一份实现，已登记的新建、保存、删除等动作使用 `ActionButton`，业务函数由页面传入。差异使用既有公开变体和尺寸，缺少共性能力时在共享层做最小兼容扩展。
+公共控件从 `@sukit/core` 和其公开 CSS 入口使用。同类组件共用一份实现，已登记的新建、保存、删除等动作使用 `ActionButton`，业务函数由页面传入。差异使用既有公开变体和尺寸，缺少共性能力时在共享层做最小兼容扩展。
 
 UI Lab 的 Vite alias 联动 core 源码，便于开发。独立业务项目固定 `vendor/` 中的组件 `.tgz`，保留 `ui-system.json`、校验信息和锁文件；不复制组件实现、不深层导入源码，也不自动跟随本地最新修改。
 

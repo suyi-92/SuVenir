@@ -1,5 +1,5 @@
 import React,{useState} from 'react';
-import {Collapsible,Button,Checkbox,CodeBlock,Divider,Inline,NumberField,Panel,Slider,Stack,Text} from '@mono-ui/core';
+import {Collapsible,Button,Checkbox,CodeBlock,Divider,Inline,NumberField,Panel,Slider,Stack,Text} from '@sukit/core';
 
 // The Lab owns sample values; nothing here persists or executes a business task.
 export function useNumericParameters(){

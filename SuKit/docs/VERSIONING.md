@@ -9,7 +9,11 @@ SuVenir 总根可以容纳多个应用和库，它们分别管理自己的版本
 
 已有可用归档时，创建应用直接使用该归档，无需先发布新版本。第九轮目标为内部固定 `releases/mono-ui-core-0.4.0.tgz` 及对应元数据，生成器核对文件名、版本与 SHA-256；旧 `0.2.0`、`0.3.0` 归档及元数据保留。是否已完成正式归档和验收以源码 VALIDATION 记录为准，不以版本标记或界面文案推定。创建步骤见下文“创建独立应用”。
 
-## 当前维护版本 0.4.27
+## 当前维护版本 0.4.29
+
+0.4.29 将组件包与调试台包身份统一为 `@sukit/core` 与 `@sukit/lab`（公开导出、类型与 CSS 兼容，保留 0.4.28 选择字段与动作菜单能力及 0.4.27 具名面板键盘导航）。用 `npm.cmd run ui:release` 生成 `releases/sukit-core-0.4.29.tgz` 与校验元数据；历史 `0.2.0`–`0.4.28` 的 `mono-ui-core-*.tgz` 归档及元数据保持原字节不变。通过 `npm.cmd run app:upgrade -- ../SuTerm ./releases/sukit-core-0.4.29.tgz` 查看跨包身份升级计划，再加 `--apply` 备份原文件至 `.ui-history/` 并更新依赖与导入名，随后在消费项目安装依赖与验证。
+
+## 0.4.27
 
 Dialog 和 ConfirmDialog 统一从具名面板开始键盘导航。SuTerm 的原生 WebView2 窗口单独实现同一行为。用 `npm.cmd run ui:release` 生成 `releases/mono-ui-core-0.4.27.tgz` 与校验元数据。通过 `npm.cmd run app:upgrade -- ../SuTerm ./releases/mono-ui-core-0.4.27.tgz` 查看计划，再加 `--apply` 更新消费项目并安装依赖。
 
@@ -72,7 +76,7 @@ npm.cmd run test:release-upgrade -- ./releases/mono-ui-core-0.4.20.tgz --from ./
 1. 以 `packages/core/package.json` 为组件版本来源，保持 `packages/core/src/version.ts`、UI Lab 的 core 依赖和受影响的 workspace/锁文件信息一致。应用自身版本、Tauri 产品版本和模板示例版本分别判断，不批量替换所有版本号。
 2. 更新 CHANGELOG，写清 API 与视觉变化。
 3. `npm run ui:release`：复用边界严格检查、类型检查、纯逻辑测试、组件编译与 npm pack。
-4. 产物 `releases/mono-ui-core-X.Y.Z.tgz` 和对应 `.json`。命令不向公共 npm 发布。
+4. 产物 `releases/sukit-core-X.Y.Z.tgz` 和对应 `.json`（0.4.28 及更早历史归档保留 `mono-ui-core-X.Y.Z.tgz`）。命令不向公共 npm 发布。
 5. 构建成功不代表视觉/安全已确认。版本发布和视觉批准分开记录。
 
 第六轮固定组件版本为 `@mono-ui/core 0.3.0`，私有 workspace、uiVersion、Lab 精确组件依赖与锁文件一致。Lab 自身 npm/Cargo/Tauri 产品版本及模板应用初始产品版本仍为 `0.1.0`。完整门禁通过后才能生成新归档；已有 `.tgz` 或 `.tgz.json` 任一文件即拒绝同版本发布，归档及元数据均不可覆盖。
@@ -119,11 +123,11 @@ npm.cmd run test:release-upgrade -- ./releases/mono-ui-core-0.4.0.tgz --from ./r
 
 ## 创建独立应用
 
-保留旧调用 `npm run app:create -- my-desktop-app [组件包路径]`；不传组件包时使用当前 core 版本对应的 `releases/mono-ui-core-X.Y.Z.tgz`。输出固定为本工程 `projects/<机器项目名>`，已有文件或目录拒绝覆盖。可选名称参数如下（PowerShell 用 `npm.cmd` 转发参数）：
+保留旧调用 `npm run app:create -- my-desktop-app [组件包路径]`；不传组件包时使用当前 core 版本对应的 `releases/sukit-core-X.Y.Z.tgz`（显式传入历史 `mono-ui-core-*.tgz` 时按归档元数据适配包名）。输出固定为本工程 `projects/<机器项目名>`，已有文件或目录拒绝覆盖。可选名称参数如下（PowerShell 用 `npm.cmd` 转发参数）：
 
 ```powershell
 # 工作目录：SuKit 工程根；直接消费已有归档
-npm.cmd run app:create -- memo-desk ./releases/mono-ui-core-0.4.0.tgz --display-name "SuVenir 笔记" --identifier cn.suvenir.memo
+npm.cmd run app:create -- memo-desk ./releases/sukit-core-0.4.29.tgz --display-name "SuVenir 笔记" --identifier cn.suvenir.memo
 # 此后的命令在生成应用目录执行
 cd projects/memo-desk
 # 首次无锁文件；保存生成的 package-lock.json，后续使用 npm.cmd ci
@@ -156,8 +160,8 @@ npm.cmd run desktop:build
 下面以总根下与 `SuKit` 同级的业务项目为例，目录与版本号替换为实际目标及已有发布包。当前脚手架输出在本工程 `projects/`，升级那里的项目时将目标改为 `./projects/<名称>`；升级脚本支持显式项目路径。
 
 ```powershell
-npm run app:upgrade -- ../my-desktop-app ./releases/mono-ui-core-0.4.0.tgz
-npm run app:upgrade -- ../my-desktop-app ./releases/mono-ui-core-0.4.0.tgz --apply
+npm run app:upgrade -- ../my-desktop-app ./releases/sukit-core-0.4.29.tgz
+npm run app:upgrade -- ../my-desktop-app ./releases/sukit-core-0.4.29.tgz --apply
 ```
 默认只展示计划，不创建目录或备份。只有 ui-system.json 的版本、archive、SHA-256，package.json 中精确的 `file:vendor/...` 依赖，以及目标 vendor 包和元数据全部一致，才报告已经固定到目标版本；缺失、损坏或路径不一致都会逐项列出。
 

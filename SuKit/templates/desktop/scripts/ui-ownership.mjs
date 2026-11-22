@@ -3,8 +3,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 const readJson=async file=>JSON.parse(await fs.readFile(file,'utf8'));
-const unknown=reason=>({scrollArea:'unknown',identity:'@mono-ui/core',reason});
-const fixedVersion=spec=>typeof spec==='string'?(spec.match(/^(\d+\.\d+\.\d+(?:-[\w.-]+)?)$/)?.[1]??spec.match(/(?:^|\/)mono-ui-core-(\d+\.\d+\.\d+(?:-[\w.-]+)?)\.tgz$/)?.[1]):undefined;
+const unknown=(reason,pkg='@sukit/core')=>({scrollArea:'unknown',identity:pkg,reason});
+const fixedVersion=spec=>typeof spec==='string'?(spec.match(/^(\d+\.\d+\.\d+(?:-[\w.-]+)?)$/)?.[1]??spec.match(/(?:^|\/)(?:sukit|mono-ui)-core-(\d+\.\d+\.\d+(?:-[\w.-]+)?)\.tgz$/)?.[1]):undefined;
 const legacy=version=>['0.2.0','0.3.0','0.4.0'].includes(version);
 
 /** Read only this consumer's declared/local installed identity. A surrounding
@@ -14,28 +14,35 @@ const legacy=version=>['0.2.0','0.3.0','0.4.0'].includes(version);
 export async function resolveUiCapabilities(project){
  try{
   const manifest=await readJson(path.join(project,'package.json'));
-  let spec=manifest.dependencies?.['@mono-ui/core'],location=path.join(project,'node_modules/@mono-ui/core'),source=false;
+  let pkgName='@sukit/core',spec,location,source=false;
   if(['sukit-workspace','mono-ui-workspace'].includes(manifest.name)&&manifest.workspaces?.includes('packages/*')&&manifest.workspaces?.includes('apps/*')){
-   const core=path.join(project,'packages/core'),lab=await readJson(path.join(project,'apps/ui-lab/package.json')),lock=await readJson(path.join(project,'package-lock.json'));
+   const core=path.join(project,'packages/core'),coreManifest=await readJson(path.join(core,'package.json')),lab=await readJson(path.join(project,'apps/ui-lab/package.json')),lock=await readJson(path.join(project,'package-lock.json'));
+   if(!['@sukit/core','@mono-ui/core'].includes(coreManifest.name))return unknown('workspace core package identity is unsupported');
+   pkgName=coreManifest.name;location=path.join(project,'node_modules',pkgName);
    const installed=await fs.realpath(location);
-   if(installed!==await fs.realpath(core)||lock.packages?.['node_modules/@mono-ui/core']?.resolved!=='packages/core'||!lock.packages['node_modules/@mono-ui/core'].link)return unknown('workspace core link/lock identity does not match');
-   spec=lab.dependencies?.['@mono-ui/core'];location=core;source=true;
+   if(installed!==await fs.realpath(core)||lock.packages?.[`node_modules/${pkgName}`]?.resolved!=='packages/core'||!lock.packages[`node_modules/${pkgName}`].link)return unknown('workspace core link/lock identity does not match',pkgName);
+   spec=lab.dependencies?.[pkgName];location=core;source=true;
+  }else{
+   const hasSukit=Object.hasOwn(manifest.dependencies??{},'@sukit/core'),hasLegacy=Object.hasOwn(manifest.dependencies??{},'@mono-ui/core');
+   if(hasSukit&&hasLegacy)return unknown('conflicting @sukit/core and @mono-ui/core dependencies declared');
+   pkgName=hasSukit?'@sukit/core':(hasLegacy?'@mono-ui/core':'@sukit/core');
+   spec=manifest.dependencies?.[pkgName];location=path.join(project,'node_modules',pkgName);
   }
-  if(!spec)return unknown('no declared @mono-ui/core dependency');
+  if(!spec)return unknown(`no declared ${pkgName} dependency`,pkgName);
   const declared=fixedVersion(spec);
   let installed;
   try{installed=await readJson(path.join(location,'package.json'));}catch(error){
-   if(error.code!=='ENOENT')return unknown(`declared ${spec}; local installed package manifest cannot be ${error instanceof SyntaxError?'parsed':'read'}: ${error.name}: ${error.message}`);
-   if(legacy(declared))return {scrollArea:'unsupported',identity:`@mono-ui/core ${declared} (declared ${spec}; not installed)`,reason:'this fixed archive predates ui-scroll-area'};
-   return unknown(`declared ${spec}; no local installed package to verify`);
+   if(error.code!=='ENOENT')return unknown(`declared ${spec}; local installed package manifest cannot be ${error instanceof SyntaxError?'parsed':'read'}: ${error.name}: ${error.message}`,pkgName);
+   if(legacy(declared))return {scrollArea:'unsupported',identity:`${pkgName} ${declared} (declared ${spec}; not installed)`,reason:'this fixed archive predates ui-scroll-area'};
+   return unknown(`declared ${spec}; no local installed package to verify`,pkgName);
   }
-  if(installed.name!=='@mono-ui/core'||typeof installed.version!=='string'||declared&&declared!==installed.version)return unknown(`declared ${spec}; installed identity ${installed.name}@${installed.version} does not match`);
-  const identity=`@mono-ui/core ${installed.version} (${source?'workspace source':`installed for ${spec}`})`;
+  if(installed.name!==pkgName||typeof installed.version!=='string'||declared&&declared!==installed.version)return unknown(`declared ${spec}; installed identity ${installed.name}@${installed.version} does not match`,pkgName);
+  const identity=`${pkgName} ${installed.version} (${source?'workspace source':`installed for ${spec}`})`;
   if(!source){
-   let lock;try{lock=await readJson(path.join(project,'package-lock.json'));}catch(error){if(error.code!=='ENOENT')return unknown(`consumer lockfile cannot be read: ${error.message}`);}
+   let lock;try{lock=await readJson(path.join(project,'package-lock.json'));}catch(error){if(error.code!=='ENOENT')return unknown(`consumer lockfile cannot be read: ${error.message}`,pkgName);}
    if(lock){
-    const entry=lock.packages?.['node_modules/@mono-ui/core'];
-    if(!entry||entry.version!==installed.version||lock.packages?.['']?.dependencies?.['@mono-ui/core']!==spec||spec.startsWith('file:')&&entry.resolved!==spec)return unknown(`declared ${spec}, local installed ${installed.version} and consumer lockfile disagree`);
+    const entry=lock.packages?.[`node_modules/${pkgName}`];
+    if(!entry||entry.version!==installed.version||lock.packages?.['']?.dependencies?.[pkgName]!==spec||spec.startsWith('file:')&&entry.resolved!==spec)return unknown(`declared ${spec}, local installed ${installed.version} and consumer lockfile disagree`,pkgName);
    }
   }
   if(legacy(installed.version))return {scrollArea:'unsupported',identity,reason:'this fixed archive predates ui-scroll-area'};
@@ -71,8 +78,8 @@ export function inspectOwnership(entries,capabilities=unknown('consumer identity
   const literal=node=>node&&(ts.isStringLiteral(node)||ts.isNoSubstitutionTemplateLiteral(node))?node.text:undefined;
   for(const statement of source.statements)if(ts.isImportDeclaration(statement)&&ts.isStringLiteral(statement.moduleSpecifier)){
    const id=statement.moduleSpecifier.text;
-   if(id==='@mono-ui/core'&&statement.importClause?.namedBindings&&ts.isNamedImports(statement.importClause.namedBindings))for(const item of statement.importClause.namedBindings.elements)managed.add(item.name.text);
-   if(/packages\/(core|ui)\/src|@mono-ui\/core\/(src|dist)\/.+\.(t|j)sx?$/.test(id))at(statement,'Import the public @mono-ui/core API, not component source internals.');
+   if((id==='@sukit/core'||id==='@mono-ui/core')&&statement.importClause?.namedBindings&&ts.isNamedImports(statement.importClause.namedBindings))for(const item of statement.importClause.namedBindings.elements)managed.add(item.name.text);
+   if(/packages\/(core|ui)\/src|@(?:sukit|mono-ui)\/core\/(src|dist)\/.+\.(t|j)sx?$/.test(id))at(statement,'Import the public @sukit/core API, not component source internals.');
   }
   function privateTarget(node){
    if(!node)return false;

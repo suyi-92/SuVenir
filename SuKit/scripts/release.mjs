@@ -19,9 +19,9 @@ function sourceVersion(text) {
 
 export function assertReleaseVersions({core, workspace, lab, lock, versionSource}) {
   const checks = [
-    ['packages/core/package.json name', core.name, '@mono-ui/core'],
+    ['packages/core/package.json name', core.name, '@sukit/core'],
     ['packages/core/src/version.ts uiVersion', sourceVersion(versionSource), core.version],
-    ['apps/ui-lab/package.json dependencies.@mono-ui/core', lab.dependencies?.['@mono-ui/core'], core.version],
+    ['apps/ui-lab/package.json dependencies.@sukit/core', lab.dependencies?.['@sukit/core'], core.version],
     ['package-lock.json name', lock.name, workspace.name],
     ['package-lock.json version', lock.version, workspace.version],
     ['package-lock.json packages[""] name', lock.packages?.['']?.name, workspace.name],
@@ -30,7 +30,7 @@ export function assertReleaseVersions({core, workspace, lab, lock, versionSource
     ['package-lock.json packages/core version', lock.packages?.['packages/core']?.version, core.version],
     ['package-lock.json apps/ui-lab name', lock.packages?.['apps/ui-lab']?.name, lab.name],
     ['package-lock.json apps/ui-lab version', lock.packages?.['apps/ui-lab']?.version, lab.version],
-    ['package-lock.json apps/ui-lab dependencies.@mono-ui/core', lock.packages?.['apps/ui-lab']?.dependencies?.['@mono-ui/core'], core.version],
+    ['package-lock.json apps/ui-lab dependencies.@sukit/core', lock.packages?.['apps/ui-lab']?.dependencies?.['@sukit/core'], core.version],
   ];
   const failures = checks.filter(([, actual, expected]) => actual !== expected);
   if (failures.length) {
@@ -74,7 +74,7 @@ export async function releaseCore({projectRoot = root, npm = runNpm, log = conso
   await npm(['run', 'build:ui'], projectRoot);
   const temp = await fs.mkdtemp(path.join(destination, '.pack-'));
   try {
-    await npm(['pack', '--workspace', '@mono-ui/core', '--pack-destination', temp], projectRoot);
+    await npm(['pack', '--workspace', '@sukit/core', '--pack-destination', temp], projectRoot);
     const packed = path.join(temp, path.basename(archive));
     if (!await exists(packed)) throw new Error('npm pack did not produce the expected archive.');
     await fs.copyFile(packed, archive, fs.constants.COPYFILE_EXCL);

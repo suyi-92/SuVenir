@@ -1,8 +1,8 @@
 import React,{StrictMode,useEffect,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Button,ConfirmDialog,ContextMenu,Dialog,DropdownMenu,IconButton,Inline,Page,Panel,Popover,SelectField,Stack,TextField,ThemeProvider,Tooltip,TooltipProvider} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
-import type {DialogHandle} from '@mono-ui/core';
+import {Button,ConfirmDialog,ContextMenu,Dialog,DropdownMenu,IconButton,Inline,Page,Panel,Popover,SelectField,Stack,TextField,ThemeProvider,Tooltip,TooltipProvider} from '@sukit/core';
+import '@sukit/core/styles.css';
+import type {DialogHandle} from '@sukit/core';
 function ActivationContract(){
  const [a,setA]=useState(false),[b,setB]=useState(false),[modal,setModal]=useState(false),[result,setResult]=useState('');
  const first=useRef<DialogHandle>(null),second=useRef<DialogHandle>(null),entry=useRef<HTMLButtonElement>(null);

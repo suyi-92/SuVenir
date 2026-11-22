@@ -4,7 +4,7 @@
  * an attempted Select/Dialog render throws, so this fixture cannot verify those layers.
  */
 import React,{useState} from 'react';
-import {AppShell,Page,PageHeader,Toolbar,SearchField,ActionButton,ThemeProvider,TooltipProvider,Button,IconButton,TextField,TextArea,Toggle,Badge,Stack,Inline,Panel,Text,TabBar} from '@mono-ui/core';
+import {AppShell,Page,PageHeader,Toolbar,SearchField,ActionButton,ThemeProvider,TooltipProvider,Button,IconButton,TextField,TextArea,Toggle,Badge,Stack,Inline,Panel,Text,TabBar} from '@sukit/core';
 import {SettingsPage,ProjectList} from '../../apps/ui-lab/src/App.js';
 import {initialRecords,filterRecords} from '../../apps/ui-lab/src/model.mjs';
 const items=[{id:'projects',label:'所有项目',icon:'grid' as const,count:7},{id:'controls',label:'现有控件',icon:'layers' as const},{id:'settings',label:'设置',icon:'settings' as const}];

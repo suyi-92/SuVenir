@@ -1,8 +1,8 @@
 /** Public consumer fixture: accepted values outlive every folded subtree. */
 import React,{StrictMode,useState} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Accordion,Button,Checkbox,Collapsible,Combobox,Inline,NumberField,Page,Panel,Stack,Text,TextField,ThemeProvider,type AccordionItem} from '@mono-ui/core';
-import '@mono-ui/core/styles.css';
+import {Accordion,Button,Checkbox,Collapsible,Combobox,Inline,NumberField,Page,Panel,Stack,Text,TextField,ThemeProvider,type AccordionItem} from '@sukit/core';
+import '@sukit/core/styles.css';
 
 const params=new URLSearchParams(location.search);
 function FoldingContract(){
