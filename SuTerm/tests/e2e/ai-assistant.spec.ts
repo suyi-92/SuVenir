@@ -2946,3 +2946,174 @@ test("Phase 1 shell back navigation, scenario welcome cards, monospace code font
   await expect(log(page).getByRole("heading", { name: "终端排障助手已就绪", exact: true })).toBeVisible();
   await checkNarrowLayout();
 });
+
+test("Phase 2 compact composer rail, collapsible privacy drawer, floating slash menu, quiet pending toolbar, and 280px multi-chip layout", async ({ page }) => {
+  await installAssistantMock(page);
+  await page.setViewportSize({ width: 1320, height: 860 });
+  await page.goto("/");
+
+  await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).first().click();
+  const backend = await activeBackendId(page);
+  await outputSsh(
+    page,
+    backend,
+    "\r\nRAW-SECRET-LINE\r\n2026/11/22 18:20:11 [error] connect() failed (111: Connection refused)\r\n",
+  );
+  await expect(page.locator(".xterm-rows:visible")).toContainText("Connection refused");
+
+  await toggle(page).click();
+  const aside = panel(page);
+  const compose = aside.locator(".ai-assistant-compose");
+  const slashListbox = aside.getByRole("listbox", { name: "快捷提示词模板列表", exact: true });
+
+  // 1. Mount context chip + terminal tail attachment + 2 image pills simultaneously
+  await expect(aside.getByRole("region", { name: "当前会话信息", exact: true })).toContainText(`主机：${host.name} · 会话：SSH`);
+  await aside.getByRole("button", { name: "添加终端摘录", exact: true }).click();
+  const preview = aside.getByLabel("发送前核对终端附件", { exact: true });
+  await expect(preview).toBeVisible();
+  await expect(preview).toHaveValue(/RAW-SECRET-LINE/u);
+  await preview.fill("已脱敏终端摘录：connect() failed (111: Connection refused)");
+
+  const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const pngBuffer = Buffer.from(pngBase64, "base64");
+  await aside.getByTestId("assistant-image-input").setInputFiles([
+    { name: "grafana-502-spike.png", mimeType: "image/png", buffer: pngBuffer },
+    { name: "tcp-retrans-panel.png", mimeType: "image/png", buffer: pngBuffer },
+  ]);
+  const imageStrip = aside.getByRole("region", { name: "待发送图片附件", exact: true });
+  await expect(imageStrip).toContainText("图片附件 · 已选 2/4 张");
+
+  // 2. Measure compose height BEFORE opening `/` floating menu, then open `/` menu and verify zero layout push + <= 36% panel ratio
+  const beforeSlashBox = (await compose.boundingBox())!;
+  const panelBox = (await aside.boundingBox())!;
+  await question(page).fill("/");
+  await expect(slashListbox).toBeVisible();
+  const afterSlashBox = (await compose.boundingBox())!;
+  expect(Math.abs(afterSlashBox.height - beforeSlashBox.height)).toBeLessThanOrEqual(2);
+  expect(afterSlashBox.height / panelBox.height).toBeLessThanOrEqual(0.36);
+
+  // 2b. Short viewport `920 x 560` with attachment + 2 images + `/` menu: transcript retains >= 120px and `/` menu top is never clipped
+  await page.setViewportSize({ width: 920, height: 560 });
+  await expect.poll(async () => {
+    const bounds = await aside.evaluate(el => {
+      const body = el.querySelector(".ai-assistant-body") as HTMLElement;
+      const transcriptEl = el.querySelector(".ai-assistant-transcript") as HTMLElement;
+      const menu = el.querySelector(".ai-assistant-slash-menu") as HTMLElement;
+      const firstOption = menu?.querySelector('[role="option"]') as HTMLElement | null;
+      const bodyRect = body.getBoundingClientRect();
+      const transcriptRect = transcriptEl.getBoundingClientRect();
+      const menuRect = menu.getBoundingClientRect();
+      const firstOptRect = firstOption?.getBoundingClientRect();
+      return {
+        transcriptHeight: transcriptRect.height,
+        menuTopClearance: menuRect.top - bodyRect.top,
+        firstOptUnclipped: firstOptRect ? firstOptRect.top >= menuRect.top - 1 : false,
+      };
+    });
+    return (
+      bounds.transcriptHeight >= 120
+      && bounds.menuTopClearance >= 0
+      && bounds.firstOptUnclipped
+    );
+  }).toBe(true);
+  await page.setViewportSize({ width: 1320, height: 860 });
+
+  // 2c. Forced-open `/` menu closes when clicking `AI 连接详情` inside `<form>` (no dual popover) and when clicking outside
+  await question(page).fill("结合监控与日志定位 502 根因");
+  await expect(slashListbox).toHaveCount(0);
+  await aside.getByRole("button", { name: "快捷提示词模板", exact: true }).click();
+  await expect(slashListbox).toBeVisible();
+  await aside.getByRole("button", { name: "AI 连接详情", exact: true }).click();
+  await expect(slashListbox).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "AI 连接详情", exact: true })).toBeVisible();
+  await aside.getByRole("button", { name: "AI 连接详情", exact: true }).click();
+
+  await aside.getByRole("button", { name: "快捷提示词模板", exact: true }).click();
+  await expect(slashListbox).toBeVisible();
+  await log(page).click({ position: { x: 24, y: 24 } });
+  await expect(slashListbox).toHaveCount(0);
+
+  // 2d. Repeated `stale` transitions: collapse -> switch host (auto-expands) -> switch back (stays expanded) -> collapse -> switch host again (auto-expands 2nd time!)
+  await aside.getByRole("button", { name: "收起附件预览", exact: true }).click();
+  await expect(preview).toHaveCount(0);
+  await page.getByRole("button", { name: `打开 ${otherHost.name} 终端`, exact: true }).first().click();
+  await expect(preview).toBeVisible();
+  await page.getByRole("button", { name: `切换到 ${host.name} 会话 1`, exact: true }).click();
+  await expect(preview).toBeVisible();
+  await aside.getByRole("button", { name: "收起附件预览", exact: true }).click();
+  await expect(preview).toHaveCount(0);
+  await page.getByRole("button", { name: `切换到 ${otherHost.name} 会话 1`, exact: true }).click();
+  await expect(preview).toBeVisible();
+  await page.getByRole("button", { name: `切换到 ${host.name} 会话 1`, exact: true }).click();
+  await expect(preview).toBeVisible();
+
+  // 3. Test 280px narrow sidebar with context chip + attachment chip + 2 image pills (both expanded & collapsed)
+  const resize = page.getByRole("separator", { name: "调整 AI 助手宽度", exact: true });
+  await resize.press("Home");
+  await expect(resize).toHaveAttribute("aria-valuenow", "280");
+
+  const measureNarrowComposerOverflow = () => aside.evaluate(el => {
+    const root = el.querySelector(".ai-assistant") as HTMLElement;
+    const form = el.querySelector(".ai-assistant-compose") as HTMLElement;
+    const editor = el.querySelector(".ai-assistant-editor") as HTMLElement;
+    const rail = el.querySelector(".ai-assistant-composer-rail") as HTMLElement;
+    const toolbar = el.querySelector(".ai-assistant-editor-toolbar") as HTMLElement;
+    return {
+      rootOverflow: root.scrollWidth - root.clientWidth,
+      formOverflow: form.scrollWidth - form.clientWidth,
+      editorOverflow: editor.scrollWidth - editor.clientWidth,
+      railOverflow: rail.scrollWidth - rail.clientWidth,
+      toolbarOverflow: toolbar.scrollWidth - toolbar.clientWidth,
+    };
+  });
+
+  const expandedNarrow = await measureNarrowComposerOverflow();
+  expect(expandedNarrow.rootOverflow).toBeLessThanOrEqual(1);
+  expect(expandedNarrow.formOverflow).toBeLessThanOrEqual(1);
+  expect(expandedNarrow.editorOverflow).toBeLessThanOrEqual(1);
+  expect(expandedNarrow.railOverflow).toBeLessThanOrEqual(1);
+  expect(expandedNarrow.toolbarOverflow).toBeLessThanOrEqual(1);
+
+  // 4. Collapse privacy drawer -> verify drawer hides, re-expand -> verify edited text intact, collapse again -> send preserves edited text!
+  await aside.getByRole("button", { name: "收起附件预览", exact: true }).click();
+  await expect(preview).toHaveCount(0);
+
+  const collapsedNarrow = await measureNarrowComposerOverflow();
+  expect(collapsedNarrow.railOverflow).toBeLessThanOrEqual(1);
+
+  const expandBtn = aside.getByRole("button", { name: "展开附件预览", exact: true });
+  await expect(expandBtn).toBeVisible();
+  await expandBtn.click();
+  await expect(preview).toHaveValue("已脱敏终端摘录：connect() failed (111: Connection refused)");
+
+  await aside.getByRole("button", { name: "收起附件预览", exact: true }).click();
+  await expect(preview).toHaveCount(0);
+
+  await send(page).click();
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(1);
+  const sentUserContent = (await getFixture(page)).chats[0].messages[0].content ?? "";
+  expect(sentUserContent).toContain("已脱敏终端摘录：connect() failed (111: Connection refused)");
+  expect(sentUserContent).not.toContain("RAW-SECRET-LINE");
+  expect((await getFixture(page)).chats[0].messages[0].images).toHaveLength(2);
+
+  // 5. During `pending` reply generation, left disabled capture buttons stay transparent and borderless (quiet state)
+  await expect(aside.getByRole("button", { name: "停止生成", exact: true })).toBeVisible();
+  const disabledCaptureStyles = await aside.locator(".ai-assistant-capture-actions button:disabled").evaluateAll(buttons =>
+    buttons.map(btn => {
+      const style = getComputedStyle(btn);
+      return {
+        bg: style.backgroundColor,
+        borderTop: style.borderTopColor,
+      };
+    }),
+  );
+  expect(disabledCaptureStyles.length).toBeGreaterThanOrEqual(2);
+  for (const item of disabledCaptureStyles) {
+    expect(item.bg).toBe("rgba(0, 0, 0, 0)");
+    expect(item.borderTop).toBe("rgba(0, 0, 0, 0)");
+  }
+
+  await emit(page, 0, { type: "delta", text: "已确认上游 111 拒绝连接。" });
+  await finish(page, 0);
+  await expect(log(page)).toContainText("已确认上游 111 拒绝连接。");
+});

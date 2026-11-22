@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type ComponentProps, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type ComponentProps, type ReactNode, type RefObject } from "react";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
-import { Button, DropdownMenu, IconButton, Notice, Popover, TextArea } from "@sukit/core";
-import { Activity, ArrowUp, ChevronDown, FileSearch, FileText, ImagePlus, ScrollText, Slash, Square, Terminal, TextCursorInput } from "lucide-react";
+import { Button, DropdownMenu, IconButton, Notice, Popover } from "@sukit/core";
+import { Activity, ChevronDown, FileSearch, FileText, ImagePlus, ScrollText, Slash, Terminal, TextCursorInput } from "lucide-react";
+import { AssistantComposer, type AssistantComposerAction, type AssistantComposerHandle } from "./AssistantComposer";
 import { AssistantHistoryList } from "./AssistantHistoryList";
 import { AssistantKnowledgePanel } from "./AssistantKnowledgePanel";
 import { AssistantMarkdown } from "./AssistantMarkdown";
@@ -132,7 +133,16 @@ interface Props {
   onConsumePendingAttachment?: (id: string) => void;
 }
 
-type AttachmentPreview = AssistantAttachment & { kind: AssistantAttachmentKind };
+type AttachmentPreview = AssistantAttachment & { id: string; kind: AssistantAttachmentKind };
+
+function formatAttachmentMetrics(text: string): string {
+  const normalized = text.replace(/\r\n?/gu, "\n");
+  const charCount = Array.from(normalized.trim()).length;
+  if (charCount <= 0) return "0 字";
+  const trimmed = normalized.replace(/\n+$/u, "");
+  const lineCount = trimmed ? trimmed.split("\n").length : 1;
+  return `${Math.max(1, lineCount)} 行 · ${charCount} 字`;
+}
 type AttachmentSource = { kind: AssistantAttachmentKind; target: AssistantTerminalTarget | null; label: string };
 type AttachmentMeta = { kind: AssistantAttachmentKind; label: string };
 type TurnOutcome = "complete" | "stopped" | "failed";
@@ -600,7 +610,7 @@ function Conversation({
   const sessionTrustedMcpToolsRef = useRef<Set<string>>(new Set());
   const localFileInputRef = useRef<HTMLInputElement>(null);
   const imageFileInputRef = useRef<HTMLInputElement>(null);
-  const editorInputRef = useRef<HTMLTextAreaElement>(null);
+  const composerRef = useRef<AssistantComposerHandle>(null);
   const transcript = useRef<HTMLDivElement>(null);
   const followReply = useRef(true);
   const leadingSlashQuery = extractLeadingSlashQuery(question);
@@ -617,7 +627,6 @@ function Conversation({
   const stale = attachment !== null && attachment.target !== null && !sameAssistantTarget(attachment.target, terminalTarget);
   const profileIssue = profileError || scopeError;
   const profileUnavailable = profileLoading || !!profileIssue;
-  const sendLabel = pending ? "停止生成" : "发送给助手";
   const hasDraft = !pending && (!!question.trim() || attachment !== null || images.length > 0);
   const sessionInfoKey = sessionInfo
     ? `${sessionInfo.target.sessionId}:${sessionInfo.target.attempt}:${sessionInfo.target.paneId ?? ""}`
@@ -672,7 +681,7 @@ function Conversation({
       setError("助手正在生成回复，请停止或等待完成后再附加终端内容。");
       return;
     }
-    setAttachment(pendingAttachment.attachment);
+    setAttachment({ ...pendingAttachment.attachment, id: pendingAttachment.id });
     setError("");
   }, [pendingAttachment, onConsumePendingAttachment]);
 
@@ -697,14 +706,17 @@ function Conversation({
     setSlashDismissedInput(null);
     setActiveSlashIndex(0);
     setError("");
-    editorInputRef.current?.focus({ preventScroll: true });
-    requestAnimationFrame(() => {
-      const input = editorInputRef.current;
-      if (!input) return;
-      input.focus({ preventScroll: true });
-      const end = input.value.length;
-      input.setSelectionRange(end, end);
-    });
+    composerRef.current?.focusEditor({ moveCursorToEnd: true });
+  }
+
+  function dismissSlashMenu(options?: { restoreFocus?: boolean }) {
+    setSlashMenuForcedOpen(false);
+    if (leadingSlashQuery !== null) {
+      setSlashDismissedInput(question);
+    }
+    if (options?.restoreFocus) {
+      composerRef.current?.focusEditor();
+    }
   }
 
   function toggleSlashTemplateMenu() {
@@ -715,7 +727,7 @@ function Conversation({
         if (question === "/") setQuestion("");
         else setSlashDismissedInput(question);
       }
-      editorInputRef.current?.focus({ preventScroll: true });
+      composerRef.current?.focusEditor();
       return;
     }
     setActiveSlashIndex(0);
@@ -726,53 +738,7 @@ function Conversation({
     } else if (leadingSlashQuery === null) {
       setSlashMenuForcedOpen(true);
     }
-    editorInputRef.current?.focus({ preventScroll: true });
-    requestAnimationFrame(() => {
-      const input = editorInputRef.current;
-      if (!input) return;
-      input.focus({ preventScroll: true });
-      const end = input.value.length;
-      input.setSelectionRange(end, end);
-    });
-  }
-
-  function handleEditorKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (!slashMenuOpen || event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (event.key === "ArrowDown") {
-      event.preventDefault();
-      const nextIdx = (safeSlashIndex + 1) % slashOptions.length;
-      setActiveSlashIndex(nextIdx);
-      const nextCmd = slashOptions[nextIdx]?.command;
-      if (nextCmd) document.getElementById(slashOptionId(nextCmd))?.scrollIntoView({ block: "nearest" });
-      return;
-    }
-    if (event.key === "ArrowUp") {
-      event.preventDefault();
-      const nextIdx = (safeSlashIndex + slashOptions.length - 1) % slashOptions.length;
-      setActiveSlashIndex(nextIdx);
-      const nextCmd = slashOptions[nextIdx]?.command;
-      if (nextCmd) document.getElementById(slashOptionId(nextCmd))?.scrollIntoView({ block: "nearest" });
-      return;
-    }
-    if (
-      (event.key === "Enter" || event.key === "Tab")
-      && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey
-    ) {
-      const selected = slashOptions[safeSlashIndex];
-      if (selected) {
-        event.preventDefault();
-        applySlashTemplate(selected);
-      }
-      return;
-    }
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      setSlashMenuForcedOpen(false);
-      if (leadingSlashQuery !== null) {
-        setSlashDismissedInput(question);
-      }
-    }
+    composerRef.current?.focusEditor({ moveCursorToEnd: true });
   }
 
   function readTerminal(kind: "selection" | "tail") {
@@ -782,7 +748,7 @@ function Conversation({
       const captured = captureTerminal(kind);
       const text = assistantSummary(captured.text);
       if (!text.trim()) throw new Error(kind === "selection" ? "请先在当前终端选择文本。" : "当前终端没有可用的文本摘录。");
-      setAttachment({ ...captured, text, kind });
+      setAttachment({ ...captured, id: crypto.randomUUID(), text, kind });
     } catch (reason) {
       setError(assistantErrorText(reason));
     }
@@ -907,6 +873,7 @@ function Conversation({
         : extractLocalTextFileExcerpt(file.name, bytes);
       if (active.current) return;
       setAttachment({
+        id: crypto.randomUUID(),
         kind: "local-file",
         target: null,
         label: excerpt.label,
@@ -1760,6 +1727,7 @@ function Conversation({
 
   async function send() {
     if (active.current || stale || profileUnavailable || switching) return;
+    setSlashMenuForcedOpen(false);
     setError("");
     let request: ActiveRequest | null = null;
     try {
@@ -2130,14 +2098,7 @@ function Conversation({
   }
 
   function focusEditorAtEnd() {
-    editorInputRef.current?.focus({ preventScroll: true });
-    requestAnimationFrame(() => {
-      const input = editorInputRef.current;
-      if (!input) return;
-      input.focus({ preventScroll: true });
-      const end = input.value.length;
-      input.setSelectionRange(end, end);
-    });
+    composerRef.current?.focusEditor({ moveCursorToEnd: true });
   }
 
   function prefillWelcomePrompt(nextPrompt: string) {
@@ -2167,7 +2128,7 @@ function Conversation({
         const captured = captureTerminal("tail");
         const text = assistantSummary(captured.text);
         if (text.trim()) {
-          setAttachment({ ...captured, text, kind: "tail" });
+          setAttachment({ ...captured, id: crypto.randomUUID(), text, kind: "tail" });
         }
       } catch {
         // Keep quick-start smooth even when terminal scrollback is currently empty.
@@ -2272,164 +2233,118 @@ function Conversation({
     </div>
     <input ref={imageFileInputRef} type="file" hidden multiple accept={imageFileAccept}
       data-testid="assistant-image-input" onChange={event => void handleImageFileChange(event)} />
-    <form className="ai-assistant-compose ui-scroll-area" autoComplete="off" onKeyDown={event => {
-      if (slashMenuOpen && event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing && event.keyCode !== 229) {
-        event.preventDefault();
-        event.stopPropagation();
-        setSlashMenuForcedOpen(false);
-        if (leadingSlashQuery !== null) {
-          setSlashDismissedInput(question);
-        }
-        editorInputRef.current?.focus({ preventScroll: true });
+    <AssistantComposer
+      ref={composerRef}
+      value={question}
+      placeholder={images.length > 0 ? "输入问题（留空则直接分析所附图片）" : "输入问题（输入 / 调用快捷提示词）"}
+      maxLength={assistantQuestionLimit}
+      pending={Boolean(pending)}
+      submitDisabled={(!assistantQuestion(question) && images.length === 0) || stale || profileUnavailable || switching}
+      error={error}
+      hiddenInputs={
+        <input ref={localFileInputRef} type="file" hidden accept={localFileAccept}
+          onChange={event => void handleLocalFileChange(event)} />
       }
-    }} onSubmit={event => {
-      event.preventDefault();
-      void send();
-    }}>
-      <input ref={localFileInputRef} type="file" hidden accept={localFileAccept}
-        onChange={event => void handleLocalFileChange(event)} />
-      {attachment && <div className="ai-assistant-attachment">
-        <div className="ai-assistant-attachment-heading">
-          <strong>{attachmentLabel[attachment.kind]}{attachmentDisplayLabel(attachment) ? ` · ${attachmentDisplayLabel(attachment)}` : ""}</strong>
-          <SuTermTooltip content="移除终端附件">
-            <IconButton type="button" icon="close" size="sm" variant="ghost" label="移除终端附件"
-              disabled={!!pending} onClick={() => { setAttachment(null); setError(""); }} />
-          </SuTermTooltip>
-        </div>
-        <TextArea label="发送前核对终端附件" hideLabel rows={3} spellCheck={false} disabled={!!pending}
-          value={attachment.text} maxLength={assistantSummaryLimit} onChange={event => {
-            const text = event.target.value;
-            setAttachment(previous => previous && { ...previous, text });
-          }} />
-        {attachment.sourceNote && <p className="ai-assistant-source">{attachment.sourceNote}</p>}
-        {stale && <Notice tone="warning" announce>终端或连接已变化。请移除附件，或从当前终端重新获取。</Notice>}
-      </div>}
-      {images.length > 0 && <div className="ai-assistant-image-strip" role="region" aria-label="待发送图片附件">
-        <div className="ai-assistant-attachment-heading">
-          <strong>图片附件 · 已选 {images.length}/{assistantMaxImageCount} 张</strong>
-        </div>
-        <ul className="ai-assistant-image-list" role="list">
-          {images.map(img => <li key={img.id} className="ai-assistant-image-item">
-            <img className="ai-assistant-image-thumb" src={img.dataUrl} alt={img.name} />
-            <div className="ai-assistant-image-meta">
-              <span className="ai-assistant-image-name" title={img.name}>{img.name}</span>
-              <span className="ai-assistant-image-size">{formatImageByteSize(img.byteLength)}</span>
-            </div>
-            <SuTermTooltip content={`移除图片 ${img.name}`}>
-              <IconButton type="button" icon="close" size="sm" variant="ghost" label={`移除图片 ${img.name}`}
-                disabled={!!pending} onClick={() => {
-                  const next = images.filter(item => item.id !== img.id);
-                  imagesRef.current = next;
-                  setImages(next);
-                  setError("");
-                }} />
-            </SuTermTooltip>
-          </li>)}
-        </ul>
-      </div>}
-      {error && <Notice tone="danger" announce>{error}</Notice>}
-      {sessionInfoText && (!sessionInfoDismissed ? <div className="ai-assistant-context" role="region" aria-label="当前会话信息">
-        <span className="ai-assistant-context-text" title={sessionInfoText}>{sessionInfoText}</span>
-        <SuTermTooltip content="取消本次会话信息">
-          <IconButton type="button" icon="close" size="sm" variant="ghost" label="取消本次会话信息"
-            disabled={!!pending} onClick={() => setDismissedInfoKey(sessionInfoKey)} />
-        </SuTermTooltip>
-      </div> : <div className="ai-assistant-context-dismissed">
-        <span>本次不附带会话信息</span>
-        <button type="button" className="ai-assistant-context-restore" disabled={!!pending}
-          onClick={() => setDismissedInfoKey(null)}>恢复</button>
-      </div>)}
-      {slashMenuOpen && <div id={slashListboxId} className="ai-assistant-slash-menu" role="listbox" aria-label="快捷提示词模板列表">
-        {slashOptions.map((item, idx) => {
-          const isActive = idx === safeSlashIndex;
-          return <div key={`${item.builtIn ? "builtin" : "custom"}:${item.id}`}
-            id={slashOptionId(item.command)}
-            role="option"
-            aria-selected={isActive}
-            className="ai-assistant-slash-option"
-            data-active={isActive || undefined}
-            onMouseEnter={() => setActiveSlashIndex(idx)}
-            onMouseDown={event => event.preventDefault()}
-            onClick={() => applySlashTemplate(item)}>
-            <div className="ai-assistant-slash-option-head">
-              <code className="ai-assistant-slash-cmd">/{item.command}</code>
-              <strong className="ai-assistant-slash-title">{item.title}</strong>
-              <span className="ai-assistant-slash-badge" data-builtin={item.builtIn ? "true" : "false"}>
-                {item.builtIn ? "内置" : "自定义"}
-              </span>
-            </div>
-            {item.description && <span className="ai-assistant-slash-desc">{item.description}</span>}
-          </div>;
-        })}
-      </div>}
-      <div className="ai-assistant-editor">
-        <textarea ref={editorInputRef} className="ai-assistant-editor-input" aria-label="要发送的问题"
-          aria-controls={slashMenuOpen ? slashListboxId : undefined}
-          aria-activedescendant={activeSlashOptionId}
-          placeholder={images.length > 0 ? "输入问题（留空则直接分析所附图片）" : "输入问题（输入 / 调用快捷提示词）"}
-          rows={2} value={question} disabled={!!pending} maxLength={assistantQuestionLimit}
-          onKeyDown={handleEditorKeyDown}
-          onPaste={handleEditorPaste}
-          onChange={event => {
-            const nextVal = event.target.value;
-            setQuestion(nextVal);
-            setSlashMenuForcedOpen(false);
-            setSlashDismissedInput(null);
-          }} />
-        <div className="ai-assistant-editor-toolbar">
-          <div className="ai-assistant-capture-actions">
-            <SuTermTooltip content="插入 / 快捷提示词模板">
-              <Button type="button" size="sm" variant={slashMenuOpen ? "secondary" : "ghost"} data-icon-only
-                aria-label="快捷提示词模板" aria-haspopup="listbox" aria-expanded={slashMenuOpen}
-                aria-controls={slashMenuOpen ? slashListboxId : undefined}
-                disabled={!!pending} onClick={toggleSlashTemplateMenu}>
-                <Slash size={15} aria-hidden="true" />
-              </Button>
-            </SuTermTooltip>
-            {(!attachment || stale) && <SuTermTooltip content="添加本地文件（支持文本、PDF、Word、Excel、CSV）">
-              <Button type="button" size="sm" variant="ghost" data-icon-only aria-label="添加本地文本文件"
-                disabled={!!pending} onClick={() => localFileInputRef.current?.click()}>
-                <FileText size={16} aria-hidden="true" />
-              </Button>
-            </SuTermTooltip>}
-            {images.length < assistantMaxImageCount && <SuTermTooltip content="添加或粘贴图片（PNG / JPEG / WebP，最多 4 张）">
-              <Button type="button" size="sm" variant="ghost" data-icon-only aria-label="添加图片"
-                disabled={!!pending} onClick={() => imageFileInputRef.current?.click()}>
-                <ImagePlus size={16} aria-hidden="true" />
-              </Button>
-            </SuTermTooltip>}
-            {(!attachment || stale) && terminalTarget && <>
-              <SuTermTooltip content="添加终端选区">
-                <Button type="button" size="sm" variant="ghost" data-icon-only aria-label="添加终端选区"
-                  disabled={!!pending} data-terminal-action="attach" onClick={() => readTerminal("selection")}>
-                  <TextCursorInput size={16} aria-hidden="true" />
-                </Button>
-              </SuTermTooltip>
-              <SuTermTooltip content="添加终端摘录">
-                <Button type="button" size="sm" variant="ghost" data-icon-only aria-label="添加终端摘录"
-                  disabled={!!pending} onClick={() => readTerminal("tail")}>
-                  <ScrollText size={16} aria-hidden="true" />
-                </Button>
-              </SuTermTooltip>
-            </>}
-          </div>
-          {profilePicker}
-          <SuTermTooltip content={sendLabel}>
-            <Button type={pending ? "button" : "submit"} size="sm" variant={pending ? "secondary" : "primary"}
-              data-icon-only aria-label={sendLabel}
-              disabled={!pending && ((!assistantQuestion(question) && images.length === 0) || stale || profileUnavailable || switching)}
-              onClick={event => {
-                // A second click at the same position must not act on the newly changed action.
-                if (event.detail > 1 || pending) event.preventDefault();
-                if (pending && event.detail <= 1) stop();
-              }}>
-              {pending ? <Square size={12} fill="currentColor" aria-hidden="true" /> : <ArrowUp size={17} aria-hidden="true" />}
-            </Button>
-          </SuTermTooltip>
-        </div>
-      </div>
-      {profileFeedback}
-    </form>
+      contextChip={sessionInfoText ? {
+        text: sessionInfoText,
+        dismissed: sessionInfoDismissed,
+        onDismiss: () => setDismissedInfoKey(sessionInfoKey),
+        onRestore: () => setDismissedInfoKey(null),
+      } : null}
+      attachment={attachment ? {
+        key: attachment.id,
+        title: `${attachmentLabel[attachment.kind]}${attachmentDisplayLabel(attachment) ? ` · ${attachmentDisplayLabel(attachment)}` : ""}`,
+        meta: formatAttachmentMetrics(attachment.text),
+        text: attachment.text,
+        maxLength: assistantSummaryLimit,
+        sourceNote: attachment.sourceNote,
+        stale,
+        onChangeText: text => setAttachment(previous => previous && { ...previous, text }),
+        onRemove: () => {
+          setAttachment(null);
+          setError("");
+        },
+      } : null}
+      images={images.map(img => ({
+        id: img.id,
+        name: img.name,
+        sizeLabel: formatImageByteSize(img.byteLength),
+        dataUrl: img.dataUrl,
+      }))}
+      maxImages={assistantMaxImageCount}
+      onRemoveImage={id => {
+        const next = images.filter(item => item.id !== id);
+        imagesRef.current = next;
+        setImages(next);
+        setError("");
+      }}
+      slashMenu={{
+        open: slashMenuOpen,
+        listboxId: slashListboxId,
+        activeIndex: safeSlashIndex,
+        activeOptionId: activeSlashOptionId,
+        options: slashOptions.map(item => ({
+          key: `${item.builtIn ? "builtin" : "custom"}:${item.id}`,
+          optionId: slashOptionId(item.command),
+          command: item.command,
+          title: item.title,
+          badge: item.builtIn ? "内置" : "自定义",
+          builtIn: item.builtIn,
+          description: item.description,
+        })),
+        onActiveIndexChange: setActiveSlashIndex,
+        onSelect: idx => {
+          const chosen = slashOptions[idx];
+          if (chosen) applySlashTemplate(chosen);
+        },
+        onToggle: toggleSlashTemplateMenu,
+        onDismiss: dismissSlashMenu,
+      }}
+      captureActions={[
+        ...((!attachment || stale) ? [{
+          id: "local-file",
+          label: "添加本地文本文件",
+          tooltip: "添加本地文件（支持文本、PDF、Word、Excel、CSV）",
+          icon: <FileText size={16} aria-hidden="true" />,
+          onClick: () => localFileInputRef.current?.click(),
+        } satisfies AssistantComposerAction] : []),
+        ...(images.length < assistantMaxImageCount ? [{
+          id: "image",
+          label: "添加图片",
+          tooltip: "添加或粘贴图片（PNG / JPEG / WebP，最多 4 张）",
+          icon: <ImagePlus size={16} aria-hidden="true" />,
+          onClick: () => imageFileInputRef.current?.click(),
+        } satisfies AssistantComposerAction] : []),
+        ...(((!attachment || stale) && terminalTarget) ? [
+          {
+            id: "terminal-selection",
+            label: "添加终端选区",
+            tooltip: "添加终端选区",
+            icon: <TextCursorInput size={16} aria-hidden="true" />,
+            dataAttributes: { "data-terminal-action": "attach" },
+            onClick: () => readTerminal("selection"),
+          } satisfies AssistantComposerAction,
+          {
+            id: "terminal-tail",
+            label: "添加终端摘录",
+            tooltip: "添加终端摘录",
+            icon: <ScrollText size={16} aria-hidden="true" />,
+            onClick: () => readTerminal("tail"),
+          } satisfies AssistantComposerAction,
+        ] : []),
+      ]}
+      profilePicker={profilePicker}
+      footerFeedback={profileFeedback}
+      renderTooltip={(content, child) => <SuTermTooltip content={content}>{child}</SuTermTooltip>}
+      onChange={nextVal => {
+        setQuestion(nextVal);
+        setSlashMenuForcedOpen(false);
+        setSlashDismissedInput(null);
+      }}
+      onPaste={handleEditorPaste}
+      onSubmit={() => void send()}
+      onStop={stop}
+    />
   </div>;
 }
 
