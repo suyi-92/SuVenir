@@ -1,20 +1,22 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ComponentProps, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type ComponentProps, type ReactNode, type RefObject } from "react";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { Button, DropdownMenu, IconButton, Notice, Popover, TextArea } from "@mono-ui/core";
-import { ArrowUp, BookOpen, ChevronDown, FileText, History, MessageSquareMore, ScrollText, Square, TextCursorInput } from "lucide-react";
+import { ArrowUp, BookOpen, ChevronDown, FileText, History, ImagePlus, MessageSquareMore, ScrollText, Square, TextCursorInput } from "lucide-react";
 import { AssistantHistoryList } from "./AssistantHistoryList";
 import { AssistantKnowledgePanel } from "./AssistantKnowledgePanel";
 import { AssistantMarkdown } from "./AssistantMarkdown";
 import { SuTermTooltip } from "./SuTermTooltip";
 import {
-  assistantLocalFileLimitBytes, assistantMessages, assistantQuestion, assistantQuestionLimit,
-  assistantRichDocumentLimitBytes, assistantSummary, assistantSummaryLimit, attachmentDisplayLabel,
-  extractLocalTextFileExcerpt, formatAssistantSessionInfo, formatCitationAuditSummary,
-  formatKnowledgeRagPromptBlock, isBinaryOfficeOrPdfFileName, isLoopbackHttpEndpoint,
-  mcpWireToolDisplayName, sameAssistantTarget,
-  type AssistantAttachment, type AssistantAttachmentKind, type AssistantKnowledgeCitation,
-  type AssistantMode, type AssistantRequestMessage, type AssistantSessionInfo, type AssistantTerminalTarget,
-  type AssistantToolCall, type AssistantTurn,
+  assistantDefaultImagePrompt, assistantLocalFileLimitBytes, assistantMaxImageCount,
+  assistantMaxSingleImageBytes, assistantMaxTotalImageBytes, assistantMessages, assistantQuestion,
+  assistantQuestionLimit, assistantRichDocumentLimitBytes, assistantSummary, assistantSummaryLimit,
+  attachmentDisplayLabel, detectAssistantImageMimeType, extractLocalTextFileExcerpt,
+  formatAssistantSessionInfo, formatCitationAuditSummary, formatImageAttachmentLabel, formatImageByteSize,
+  formatKnowledgeRagPromptBlock, formatMixedAttachmentLabel, isBinaryOfficeOrPdfFileName, isImageFileName,
+  isLoopbackHttpEndpoint, mcpWireToolDisplayName, prepareAssistantImageAttachment, sameAssistantTarget,
+  type AssistantAttachment, type AssistantAttachmentKind, type AssistantImageAttachment,
+  type AssistantKnowledgeCitation, type AssistantMode, type AssistantRequestMessage,
+  type AssistantSessionInfo, type AssistantTerminalTarget, type AssistantToolCall, type AssistantTurn,
 } from "./ai-assistant";
 import {
   getAssistantHistorySession, recordAssistantHistoryTurn, useAssistantHistoryStatus,
@@ -191,10 +193,18 @@ interface ToolActionBadge {
   approval?: ToolActionApproval;
 }
 
+interface SentImagePreview {
+  id: string;
+  name: string;
+  byteLength: number;
+  dataUrl: string;
+}
+
 interface DisplayTurn extends AssistantTurn {
   id: string;
   source: AttachmentSource | null;
   attachmentMeta?: AttachmentMeta | null;
+  images?: SentImagePreview[];
   streamingTools?: StreamingToolSlot[];
   toolActions?: ToolActionBadge[];
   subagentBoard?: SubagentBoardState;
@@ -212,8 +222,10 @@ const attachmentLabel: Record<AssistantAttachmentKind, string> = {
   tail: "终端摘录",
   "local-file": "本地文件",
   "sftp-file": "SFTP 文件",
+  image: "图片附件",
 };
-const localFileAccept = ".pdf,.docx,.xlsx,.csv,.tsv,.txt,.log,.conf,.cfg,.ini,.yaml,.yml,.json,.toml,.md,.markdown,.env,.sh,.bash,.zsh,.fish,.ps1,.py,.rs,.ts,.tsx,.js,.css,.xml,.sql,.service";
+const imageFileAccept = "image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp";
+const localFileAccept = ".pdf,.docx,.xlsx,.csv,.tsv,.txt,.log,.conf,.cfg,.ini,.yaml,.yml,.json,.toml,.md,.markdown,.env,.sh,.bash,.zsh,.fish,.ps1,.py,.rs,.ts,.tsx,.js,.css,.xml,.sql,.service,.png,.jpg,.jpeg,.webp";
 const transcriptTurnLimit = 100;
 const maxToolRounds = 6;
 const modePreferenceKey = "suterm.ai.mode.v1";
@@ -331,8 +343,8 @@ function TurnView({
   const canDraft = draftTarget && sameAssistantTarget(draftTarget, target);
   const draftDescription = canDraft ? `放入命令草稿 · ${draftTarget.label}`
     : draftTarget ? "请切回回复关联的终端" : "当前没有可用的终端";
-  const sourceKind = turn.source?.kind ?? turn.attachmentMeta?.kind ?? null;
-  const sourceTargetLabel = turn.source?.label ?? turn.attachmentMeta?.label ?? "";
+  const sourceKind = turn.attachmentMeta?.kind ?? turn.source?.kind ?? null;
+  const sourceTargetLabel = turn.attachmentMeta?.label ?? turn.source?.label ?? "";
   const foreignRevision = outcome !== undefined && turn.profileRevision !== currentProfileRevision;
   const streamingSlots = outcome === undefined ? (turn.streamingTools ?? []) : [];
   const hasToolItems = Boolean(turn.toolActions?.length || streamingSlots.length);
@@ -349,6 +361,9 @@ function TurnView({
     <div className="ai-assistant-question">
       <strong className="ui-sr-only">你</strong>
       <p>{turn.question}</p>
+      {turn.images && turn.images.length > 0 && <div className="ai-assistant-turn-images">
+        {turn.images.map(img => <img key={img.id} className="ai-assistant-turn-thumb" src={img.dataUrl} alt={img.name} title={`${img.name} (${formatImageByteSize(img.byteLength)})`} />)}
+      </div>}
       {sourceKind && <div className="ai-assistant-source">
         {attachmentLabel[sourceKind]}{sourceTargetLabel ? ` · ${sourceTargetLabel}` : ""}
       </div>}
@@ -563,22 +578,26 @@ function Conversation({
   const [pending, setPending] = useState<DisplayTurn | null>(null);
   const [question, setQuestion] = useState("");
   const [attachment, setAttachment] = useState<AttachmentPreview | null>(null);
+  const [images, setImages] = useState<AssistantImageAttachment[]>([]);
   const [dismissedInfoKey, setDismissedInfoKey] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [scopeError, setScopeError] = useState("");
   const active = useRef<ActiveRequest | null>(null);
   const latestRequestId = useRef<string | null>(null);
+  const imagesRef = useRef<AssistantImageAttachment[]>([]);
+  imagesRef.current = images;
   const approvalResolversRef = useRef<Map<string, (choice: ApprovalDecision | "aborted") => void>>(new Map());
   const diagnosticCancelsRef = useRef<Map<string, () => void>>(new Map());
   const sessionTrustedMcpToolsRef = useRef<Set<string>>(new Set());
   const localFileInputRef = useRef<HTMLInputElement>(null);
+  const imageFileInputRef = useRef<HTMLInputElement>(null);
   const transcript = useRef<HTMLDivElement>(null);
   const followReply = useRef(true);
   const stale = attachment !== null && attachment.target !== null && !sameAssistantTarget(attachment.target, terminalTarget);
   const profileIssue = profileError || scopeError;
   const profileUnavailable = profileLoading || !!profileIssue;
   const sendLabel = pending ? "停止生成" : "发送给助手";
-  const hasDraft = !pending && (!!question.trim() || attachment !== null);
+  const hasDraft = !pending && (!!question.trim() || attachment !== null || images.length > 0);
   const sessionInfoKey = sessionInfo
     ? `${sessionInfo.target.sessionId}:${sessionInfo.target.attempt}:${sessionInfo.target.paneId ?? ""}`
     : "";
@@ -649,10 +668,107 @@ function Conversation({
     }
   }
 
+  async function addImageFiles(files: readonly File[]) {
+    if (!files.length) return;
+    if (active.current) {
+      setError("助手正在生成回复，请停止或等待完成后再添加图片。");
+      return;
+    }
+    setError("");
+    const snapshot = [...imagesRef.current];
+    let runningBytes = snapshot.reduce((sum, item) => sum + item.byteLength, 0);
+    try {
+      const preparedBatch: AssistantImageAttachment[] = [];
+      for (const file of files) {
+        if (snapshot.length + preparedBatch.length >= assistantMaxImageCount) {
+          throw new Error("单次提问最多附加 4 张图片。");
+        }
+        if (file.size === 0) {
+          throw new Error("所选图片文件为空。");
+        }
+        if (file.size > assistantMaxSingleImageBytes) {
+          throw new Error("单张图片超过 4 MB 上限，请压缩或裁剪后再添加。");
+        }
+        if (runningBytes + file.size > assistantMaxTotalImageBytes) {
+          throw new Error("单次附加图片总大小超过 8 MB 上限。");
+        }
+        const rawBytes = new Uint8Array(await file.arrayBuffer());
+        if (active.current) return;
+        const prepared = prepareAssistantImageAttachment(
+          file.name,
+          rawBytes,
+          snapshot.length + preparedBatch.length,
+          runningBytes,
+        );
+        preparedBatch.push(prepared);
+        runningBytes += prepared.byteLength;
+      }
+      if (active.current || !preparedBatch.length) return;
+      const nextImages = [...imagesRef.current];
+      let verifyBytes = nextImages.reduce((sum, item) => sum + item.byteLength, 0);
+      for (const item of preparedBatch) {
+        if (nextImages.length >= assistantMaxImageCount) {
+          throw new Error("单次提问最多附加 4 张图片。");
+        }
+        if (verifyBytes + item.byteLength > assistantMaxTotalImageBytes) {
+          throw new Error("单次附加图片总大小超过 8 MB 上限。");
+        }
+        nextImages.push(item);
+        verifyBytes += item.byteLength;
+      }
+      imagesRef.current = nextImages;
+      setImages(nextImages);
+    } catch (reason) {
+      setError(assistantErrorText(reason));
+    }
+  }
+
+  async function handleImageFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const selected = event.target.files ? Array.from(event.target.files) : [];
+    event.target.value = "";
+    if (!selected.length) return;
+    await addImageFiles(selected);
+  }
+
+  function handleEditorPaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    if (event.clipboardData?.getData("text/plain")) return;
+    const pastedFiles: File[] = [];
+    const items = event.clipboardData?.items;
+    if (items) {
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.kind === "file" && item.type.startsWith("image/")) {
+          const file = item.getAsFile();
+          if (file) pastedFiles.push(file);
+        }
+      }
+    }
+    if (pastedFiles.length === 0 && event.clipboardData?.files?.length) {
+      for (const file of Array.from(event.clipboardData.files)) {
+        if (file.type.startsWith("image/")) pastedFiles.push(file);
+      }
+    }
+    if (pastedFiles.length === 0) return;
+    event.preventDefault();
+    void addImageFiles(pastedFiles);
+  }
+
   async function handleLocalFileChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
     event.target.value = "";
     if (!file || active.current) return;
+    if (isImageFileName(file.name)) {
+      await addImageFiles([file]);
+      return;
+    }
+    if (file.size > 0) {
+      const head = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+      if (active.current) return;
+      if (detectAssistantImageMimeType(head) !== null) {
+        await addImageFiles([file]);
+        return;
+      }
+    }
     setError("");
     try {
       const richDoc = isBinaryOfficeOrPdfFileName(file.name);
@@ -691,6 +807,8 @@ function Conversation({
     if (outcome === "complete") {
       setQuestion("");
       setAttachment(null);
+      imagesRef.current = [];
+      setImages([]);
       setDismissedInfoKey(null);
     }
     setError(message);
@@ -709,6 +827,8 @@ function Conversation({
           }))
         : undefined;
       const subagentBoard = toStoredSubagentBoard(finalized.subagentBoard);
+      const finalizedMeta = finalized.attachmentMeta
+        ?? (finalized.source ? { kind: finalized.source.kind, label: finalized.source.label } : null);
       void recordAssistantHistoryTurn({
         sessionId: currentSessionId,
         turnId: finalized.id,
@@ -719,8 +839,8 @@ function Conversation({
         profileId: profile.id,
         profileRevision: finalized.profileRevision,
         attachedTerminal: finalized.attachedTerminal,
-        attachmentKind: finalized.source?.kind ?? null,
-        attachmentLabel: finalized.source?.label || null,
+        attachmentKind: finalizedMeta?.kind ?? null,
+        attachmentLabel: finalizedMeta?.label || null,
         ...(toolAudit ? { toolAudit } : {}),
         ...(subagentBoard ? { subagentBoard } : {}),
       }).then(saved => {
@@ -1525,14 +1645,17 @@ function Conversation({
       const source: AttachmentSource | null = attachment && excerpt
         ? { kind: attachment.kind, target: attachment.target, label: attachmentDisplayLabel(attachment) }
         : null;
-      const displayedQuestion = assistantQuestion(question);
+      const sentImages = [...images];
+      const hasAttachedContext = source !== null || sentImages.length > 0;
+      const typedQuestion = assistantQuestion(question);
+      const displayedQuestion = typedQuestion || (sentImages.length > 0 ? assistantDefaultImagePrompt : "");
       if (!displayedQuestion) throw new Error("请输入要发送的问题。");
       if (attachment?.target) validateTerminalTarget(attachment.target);
 
       let ragCitations: AssistantKnowledgeCitation[] = [];
       if (autoRagEnabled && isTauri()) {
         try {
-          const hits = await searchAssistantKnowledge(displayedQuestion, 4);
+          const hits = await searchAssistantKnowledge(typedQuestion || displayedQuestion, 4);
           ragCitations = hits.map(hit => ({
             docId: hit.docId,
             docTitle: hit.docTitle,
@@ -1553,7 +1676,20 @@ function Conversation({
         activeSessionInfoText,
         source ? { kind: source.kind, label: source.label } : null,
         knowledgeContext,
+        sentImages.length > 0
+          ? sentImages.map(img => ({ mimeType: img.mimeType, dataBase64: img.dataBase64 }))
+          : undefined,
       );
+      const attachmentMeta: AttachmentMeta | null = source && sentImages.length > 0
+        ? { kind: source.kind, label: formatMixedAttachmentLabel(source.label, sentImages.length) }
+        : source
+          ? { kind: source.kind, label: source.label }
+          : sentImages.length > 0
+            ? { kind: "image", label: formatImageAttachmentLabel(sentImages) }
+            : null;
+      const sentThumbnails: SentImagePreview[] | undefined = sentImages.length > 0
+        ? sentImages.map(({ id, name, byteLength, dataUrl }) => ({ id, name, byteLength, dataUrl }))
+        : undefined;
       const initialBadges: ToolActionBadge[] = ragCitations.length > 0
         ? [{
             id: `rag-${crypto.randomUUID().slice(0, 8)}`,
@@ -1577,7 +1713,9 @@ function Conversation({
           question: displayedQuestion,
           answer: "",
           source,
-          attachedTerminal: source !== null,
+          attachmentMeta,
+          ...(sentThumbnails ? { images: sentThumbnails } : {}),
+          attachedTerminal: hasAttachedContext,
           profileRevision: profile.connectionRevision,
           truncated: false,
           toolActions: initialBadges,
@@ -1661,7 +1799,7 @@ function Conversation({
             followReply.current = true;
 
             await Promise.all(
-              newTasks.map(task => runSubagentTask(stream, task.taskId, source !== null)),
+              newTasks.map(task => runSubagentTask(stream, task.taskId, hasAttachedContext)),
             );
             if (active.current !== stream) return;
 
@@ -1725,7 +1863,7 @@ function Conversation({
             });
             followReply.current = true;
 
-            await runSubagentTask(stream, parsedRetry.taskId, source !== null);
+            await runSubagentTask(stream, parsedRetry.taskId, hasAttachedContext);
             if (active.current !== stream) return;
 
             const finalBoard = stream.turn.subagentBoard!;
@@ -1756,7 +1894,7 @@ function Conversation({
             stream,
             call,
             call.id,
-            source !== null,
+            hasAttachedContext,
           );
           if (!singleOutcome || active.current !== stream) return;
           stepMessages.push({
@@ -1886,6 +2024,8 @@ function Conversation({
         onDraftCommand={onDraftCommand} onSaveCommand={onSaveCommand}
         onResolveApproval={handleResolveApproval} onCancelDiagnostic={handleCancelDiagnostic} />}
     </div>
+    <input ref={imageFileInputRef} type="file" hidden multiple accept={imageFileAccept}
+      data-testid="assistant-image-input" onChange={event => void handleImageFileChange(event)} />
     <form className="ai-assistant-compose ui-scroll-area" autoComplete="off" onSubmit={event => {
       event.preventDefault();
       void send();
@@ -1908,6 +2048,29 @@ function Conversation({
         {attachment.sourceNote && <p className="ai-assistant-source">{attachment.sourceNote}</p>}
         {stale && <Notice tone="warning" announce>终端或连接已变化。请移除附件，或从当前终端重新获取。</Notice>}
       </div>}
+      {images.length > 0 && <div className="ai-assistant-image-strip" role="region" aria-label="待发送图片附件">
+        <div className="ai-assistant-attachment-heading">
+          <strong>图片附件 · 已选 {images.length}/{assistantMaxImageCount} 张</strong>
+        </div>
+        <ul className="ai-assistant-image-list" role="list">
+          {images.map(img => <li key={img.id} className="ai-assistant-image-item">
+            <img className="ai-assistant-image-thumb" src={img.dataUrl} alt={img.name} />
+            <div className="ai-assistant-image-meta">
+              <span className="ai-assistant-image-name" title={img.name}>{img.name}</span>
+              <span className="ai-assistant-image-size">{formatImageByteSize(img.byteLength)}</span>
+            </div>
+            <SuTermTooltip content={`移除图片 ${img.name}`}>
+              <IconButton type="button" icon="close" size="sm" variant="ghost" label={`移除图片 ${img.name}`}
+                disabled={!!pending} onClick={() => {
+                  const next = images.filter(item => item.id !== img.id);
+                  imagesRef.current = next;
+                  setImages(next);
+                  setError("");
+                }} />
+            </SuTermTooltip>
+          </li>)}
+        </ul>
+      </div>}
       {error && <Notice tone="danger" announce>{error}</Notice>}
       {sessionInfoText && (!sessionInfoDismissed ? <div className="ai-assistant-context" role="region" aria-label="当前会话信息">
         <span className="ai-assistant-context-text" title={sessionInfoText}>{sessionInfoText}</span>
@@ -1921,18 +2084,25 @@ function Conversation({
           onClick={() => setDismissedInfoKey(null)}>恢复</button>
       </div>)}
       <div className="ai-assistant-editor">
-        <textarea className="ai-assistant-editor-input" aria-label="要发送的问题" placeholder="输入问题"
+        <textarea className="ai-assistant-editor-input" aria-label="要发送的问题" placeholder={images.length > 0 ? "输入问题（留空则直接分析所附图片）" : "输入问题"}
           rows={2} value={question} disabled={!!pending} maxLength={assistantQuestionLimit}
+          onPaste={handleEditorPaste}
           onChange={event => setQuestion(event.target.value)} />
         <div className="ai-assistant-editor-toolbar">
-          {(!attachment || stale) && <div className="ai-assistant-capture-actions">
-            <SuTermTooltip content="添加本地文件（支持文本、PDF、Word、Excel、CSV）">
+          {((!attachment || stale) || images.length < assistantMaxImageCount) && <div className="ai-assistant-capture-actions">
+            {(!attachment || stale) && <SuTermTooltip content="添加本地文件（支持文本、PDF、Word、Excel、CSV）">
               <Button type="button" size="sm" variant="ghost" data-icon-only aria-label="添加本地文本文件"
                 disabled={!!pending} onClick={() => localFileInputRef.current?.click()}>
                 <FileText size={16} aria-hidden="true" />
               </Button>
-            </SuTermTooltip>
-            {terminalTarget && <>
+            </SuTermTooltip>}
+            {images.length < assistantMaxImageCount && <SuTermTooltip content="添加或粘贴图片（PNG / JPEG / WebP，最多 4 张）">
+              <Button type="button" size="sm" variant="ghost" data-icon-only aria-label="添加图片"
+                disabled={!!pending} onClick={() => imageFileInputRef.current?.click()}>
+                <ImagePlus size={16} aria-hidden="true" />
+              </Button>
+            </SuTermTooltip>}
+            {(!attachment || stale) && terminalTarget && <>
               <SuTermTooltip content="添加终端选区">
                 <Button type="button" size="sm" variant="ghost" data-icon-only aria-label="添加终端选区"
                   disabled={!!pending} data-terminal-action="attach" onClick={() => readTerminal("selection")}>
@@ -1951,7 +2121,7 @@ function Conversation({
           <SuTermTooltip content={sendLabel}>
             <Button type={pending ? "button" : "submit"} size="sm" variant={pending ? "secondary" : "primary"}
               data-icon-only aria-label={sendLabel}
-              disabled={!pending && (!assistantQuestion(question) || stale || profileUnavailable || switching)}
+              disabled={!pending && ((!assistantQuestion(question) && images.length === 0) || stale || profileUnavailable || switching)}
               onClick={event => {
                 // A second click at the same position must not act on the newly changed action.
                 if (event.detail > 1 || pending) event.preventDefault();

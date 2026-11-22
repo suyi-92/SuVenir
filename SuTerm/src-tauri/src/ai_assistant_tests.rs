@@ -122,6 +122,7 @@ fn request_limits_still_apply_to_streaming_chat() {
     request.push(Message {
         role: Role::Assistant,
         content: Some("if no user follows".into()),
+        images: Vec::new(),
         tool_calls: Vec::new(),
         tool_call_id: None,
     });
@@ -603,6 +604,7 @@ fn tool_calling_streams_split_arguments_and_encodes_followup_rounds() {
     followup.push(Message {
         role: Role::Assistant,
         content: None,
+        images: Vec::new(),
         tool_calls: vec![ToolCall {
             id: "call_hosts_1".into(),
             name: "list_ssh_hosts".into(),
@@ -613,6 +615,7 @@ fn tool_calling_streams_split_arguments_and_encodes_followup_rounds() {
     followup.push(Message {
         role: Role::Tool,
         content: Some("{\"hosts\":[{\"hostId\":\"rak-1\",\"name\":\"RakSmart ISP\"}]}".into()),
+        images: Vec::new(),
         tool_calls: Vec::new(),
         tool_call_id: Some("call_hosts_1".into()),
     });
@@ -1124,4 +1127,289 @@ fn loopback_http_bypasses_configured_socks5_proxy_while_https_preserves_proxy_mo
     let (proxied_host, proxied_port) = socks_worker.join().unwrap();
     assert_eq!(proxied_host, "supenai.fixture.invalid");
     assert_eq!(proxied_port, 443);
+}
+
+#[test]
+fn vision_messages_validate_magic_bytes_budgets_and_followup_tool_rounds() {
+    let png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01".to_vec();
+    let jpeg_bytes = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01".to_vec();
+    let webp_bytes = b"RIFF\x18\x00\x00\x00WEBPVP8 \x0c\x00\x00\x00".to_vec();
+
+    let png_b64 = BASE64_STANDARD.encode(&png_bytes);
+    let jpeg_b64 = BASE64_STANDARD.encode(&jpeg_bytes);
+    let webp_b64 = BASE64_STANDARD.encode(&webp_bytes);
+
+    // 1. Plain text messages still serialize content as plain JSON string
+    let plain_msgs = vec![
+        Message::user("先前的文本问题"),
+        Message {
+            role: Role::Assistant,
+            content: Some("先前的文本回答".into()),
+            images: Vec::new(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        },
+        Message::user("本轮纯文本提问"),
+    ];
+    let plain_encoded: Value =
+        serde_json::from_slice(&request_body("gpt-4o", &plain_msgs, true, false).unwrap()).unwrap();
+    assert_eq!(plain_encoded["messages"][0]["content"], "先前的文本问题");
+    assert_eq!(plain_encoded["messages"][2]["content"], "本轮纯文本提问");
+
+    // 2. Latest User message with PNG + JPEG + WebP (including surrounding whitespace in input base64)
+    //    serializes as OpenAI Vision content array, while historical turns remain plain strings,
+    //    AND preserves Vision array across multi-step tool follow-up rounds!
+    let mut vision_msgs = plain_msgs.clone();
+    vision_msgs[2].content = Some("请结合这三张监控截图排查".into());
+    vision_msgs[2].images = vec![
+        ImageInput {
+            mime_type: "image/png".into(),
+            data_base64: format!("  {png_b64}\n "),
+        },
+        ImageInput {
+            mime_type: "image/jpeg".into(),
+            data_base64: jpeg_b64.clone(),
+        },
+        ImageInput {
+            mime_type: "image/webp".into(),
+            data_base64: webp_b64.clone(),
+        },
+    ];
+    let vision_encoded: Value =
+        serde_json::from_slice(&request_body("gpt-4o", &vision_msgs, true, true).unwrap()).unwrap();
+    assert_eq!(vision_encoded["messages"][0]["role"], "system");
+    assert_eq!(vision_encoded["messages"][1]["content"], "先前的文本问题");
+    assert_eq!(vision_encoded["messages"][2]["content"], "先前的文本回答");
+    assert_eq!(
+        vision_encoded["messages"][3],
+        json!({
+            "role": "user",
+            "content": [
+                { "type": "text", "text": "请结合这三张监控截图排查" },
+                { "type": "image_url", "image_url": { "url": format!("data:image/png;base64,{png_b64}"), "detail": "auto" } },
+                { "type": "image_url", "image_url": { "url": format!("data:image/jpeg;base64,{jpeg_b64}"), "detail": "auto" } },
+                { "type": "image_url", "image_url": { "url": format!("data:image/webp;base64,{webp_b64}"), "detail": "auto" } }
+            ]
+        })
+    );
+
+    // Multi-step tool round continuation keeps current_user Vision array intact
+    vision_msgs.push(Message {
+        role: Role::Assistant,
+        content: None,
+        images: Vec::new(),
+        tool_calls: vec![ToolCall {
+            id: "call_wb_v1".into(),
+            name: "get_workbench_status".into(),
+            arguments: "{}".into(),
+        }],
+        tool_call_id: None,
+    });
+    vision_msgs.push(Message {
+        role: Role::Tool,
+        content: Some("{\"ok\":true}".into()),
+        images: Vec::new(),
+        tool_calls: Vec::new(),
+        tool_call_id: Some("call_wb_v1".into()),
+    });
+    let followup_encoded: Value =
+        serde_json::from_slice(&request_body("gpt-4o", &vision_msgs, true, true).unwrap()).unwrap();
+    assert!(followup_encoded["messages"][3]["content"].is_array());
+    assert_eq!(
+        followup_encoded["messages"][3]["content"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    assert_eq!(followup_encoded["messages"][5]["role"], "tool");
+
+    // 3. Reject images attached to historical User, plain Assistant, tool-round Assistant, or Tool messages
+    let sample_img = ImageInput {
+        mime_type: "image/png".into(),
+        data_base64: png_b64.clone(),
+    };
+    let mut bad_hist_user = vision_msgs.clone();
+    bad_hist_user[0].images = vec![sample_img.clone()];
+    assert!(request_body("gpt-4o", &bad_hist_user, true, true).is_err());
+
+    let mut bad_plain_assistant = vision_msgs.clone();
+    bad_plain_assistant[1].images = vec![sample_img.clone()];
+    assert!(request_body("gpt-4o", &bad_plain_assistant, true, true).is_err());
+
+    let mut bad_tool_assistant = vision_msgs.clone();
+    bad_tool_assistant[3].images = vec![sample_img.clone()];
+    assert!(request_body("gpt-4o", &bad_tool_assistant, true, true).is_err());
+
+    let mut bad_tool_reply = vision_msgs.clone();
+    bad_tool_reply[4].images = vec![sample_img.clone()];
+    assert!(request_body("gpt-4o", &bad_tool_reply, true, true).is_err());
+
+    // 4. Reject > 4 images, > 4 MiB single image, > 8 MiB cumulative images, forged magic bytes, and disallowed MIME
+    let mut five_imgs = vec![Message::user("五张图")];
+    five_imgs[0].images = vec![sample_img.clone(); 5];
+    let five_err = request_body("gpt-4o", &five_imgs, true, false).unwrap_err();
+    assert_eq!(five_err, "单次提问最多附加 4 张图片。");
+
+    // Single image > 4 MiB (4 MiB + 1 byte)
+    let mut over_single = vec![0u8; MAX_SINGLE_IMAGE_BYTES + 1];
+    over_single[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    let mut single_msg = vec![Message::user("单张超限")];
+    single_msg[0].images = vec![ImageInput {
+        mime_type: "image/png".into(),
+        data_base64: BASE64_STANDARD.encode(&over_single),
+    }];
+    let single_err = request_body("gpt-4o", &single_msg, true, false).unwrap_err();
+    assert!(single_err.contains("4 MB") && single_err.contains("8 MB"), "{single_err}");
+
+    // Valid 3 MiB PNG succeeds (proving image bytes are budgeted separately from 256 KiB MAX_HISTORY_BYTES)
+    let mut valid_3mb = vec![0u8; 3 * 1024 * 1024];
+    valid_3mb[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+    let b64_3mb = BASE64_STANDARD.encode(&valid_3mb);
+    let mut ok_6mb = vec![Message::user("两张 3MB 图片共 6MB")];
+    ok_6mb[0].images = vec![
+        ImageInput {
+            mime_type: "image/png".into(),
+            data_base64: b64_3mb.clone(),
+        },
+        ImageInput {
+            mime_type: "image/png".into(),
+            data_base64: b64_3mb.clone(),
+        },
+    ];
+    assert!(request_body("gpt-4o", &ok_6mb, true, false).is_ok());
+
+    // Cumulative 3 * 3 MiB = 9 MiB > 8 MiB fails
+    let mut over_total = ok_6mb;
+    over_total[0].images.push(ImageInput {
+        mime_type: "image/png".into(),
+        data_base64: b64_3mb,
+    });
+    let total_err = request_body("gpt-4o", &over_total, true, false).unwrap_err();
+    assert!(total_err.contains("8 MB"), "{total_err}");
+
+    // Disallowed MIME & mismatched/forged magic bytes
+    for (bad_mime, bad_b64) in [
+        ("image/gif", BASE64_STANDARD.encode(b"GIF89a\x01\x00\x01\x00")),
+        ("image/svg+xml", BASE64_STANDARD.encode(b"<svg xmlns='http://www.w3.org/2000/svg'/>")),
+        ("image/png", jpeg_b64.clone()),
+        ("image/jpeg", png_b64.clone()),
+        ("image/webp", BASE64_STANDARD.encode(b"RIFF\x10\x00\x00\x00WAVEfmt ")),
+        ("image/png", BASE64_STANDARD.encode(b"NOT_AN_IMAGE_AT_ALL")),
+        ("image/png", "%%%not-valid-base64%%%".into()),
+        ("image/png", String::new()),
+    ] {
+        let mut msg = vec![Message::user("校验非法图片")];
+        msg[0].images = vec![ImageInput {
+            mime_type: bad_mime.into(),
+            data_base64: bad_b64,
+        }];
+        let err = request_body("gpt-4o", &msg, true, false).unwrap_err();
+        assert!(err.contains("PNG、JPEG、WebP"), "unexpected error for {bad_mime}: {err}");
+    }
+
+    // 5. HTTP 400 / 415 / 422 from non-vision models returns friendly Chinese hint without leaking upstream body
+    for status_line in [
+        "400 Bad Request",
+        "415 Unsupported Media Type",
+        "422 Unprocessable Entity",
+    ] {
+        let resp = format!("HTTP/1.1 {status_line}\r\nContent-Length: 14\r\nConnection: close\r\n\r\nUPSTREAM_ERROR");
+        let (url, server) = loopback(move |socket| {
+            let _ = socket.write_all(resp.as_bytes());
+        });
+        let err = tauri::async_runtime::block_on(async {
+            open(url, true, CHAT_LIMITS, None).await.err().unwrap()
+        });
+        assert!(err.contains("支持图片与工具"), "{err}");
+        assert!(!err.contains("UPSTREAM_ERROR"));
+        server.join().unwrap();
+    }
+
+    // 6. open_chat_transport does NOT retransmit on 415 Unsupported Media Type even when enable_tools=true,
+    //    while still lazily building fallback_body on 400 Bad Request for vision models that lack tool support
+    let (url_415, listener_415) = fixture_listener();
+    let server_415 = thread::spawn(move || {
+        let (_, first_body) = capture_request(&listener_415, |socket| {
+            let _ = socket.write_all(
+                b"HTTP/1.1 415 Unsupported Media Type\r\nContent-Length: 14\r\nConnection: close\r\n\r\nUPSTREAM_ERROR",
+            );
+        });
+        // Give client a brief window to confirm no second fallback request is sent
+        thread::sleep(Duration::from_millis(40));
+        assert_eq!(
+            listener_415.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+        first_body
+    });
+    let mut vision_tool_req = vec![Message::user("分析截图")];
+    vision_tool_req[0].images = vec![ImageInput {
+        mime_type: "image/png".into(),
+        data_base64: png_b64.clone(),
+    }];
+    let initial_body_415 = request_body("llava:latest", &vision_tool_req, true, true).unwrap();
+    let err_415 = tauri::async_runtime::block_on(async {
+        open_chat_transport(
+            &client(false, ProxyMode::Direct).unwrap(),
+            url_415,
+            None,
+            "llava:latest",
+            vision_tool_req.clone(),
+            initial_body_415,
+            true,
+            true,
+            None,
+        )
+        .await
+        .err()
+        .unwrap()
+    });
+    assert!(err_415.contains("HTTP 415") && err_415.contains("支持图片与工具"), "{err_415}");
+    let sent_415: Value = serde_json::from_slice(&server_415.join().unwrap()).unwrap();
+    assert!(sent_415.get("tools").is_some());
+
+    let (url_400, listener_400) = fixture_listener();
+    let server_400 = thread::spawn(move || {
+        let (_, first) = capture_request(&listener_400, |socket| {
+            let _ = socket.write_all(
+                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 14\r\nConnection: close\r\n\r\nNO_TOOLS_MODEL",
+            );
+        });
+        let (_, second) = capture_request(&listener_400, json_response);
+        (first, second)
+    });
+    let initial_body_400 = request_body("llava:latest", &vision_tool_req, true, true).unwrap();
+    let allow_tools_after_fallback = tauri::async_runtime::block_on(async {
+        let (transport, allow_tools) = open_chat_transport(
+            &client(false, ProxyMode::Direct).unwrap(),
+            url_400,
+            None,
+            "llava:latest",
+            vision_tool_req,
+            initial_body_400,
+            true,
+            true,
+            None,
+        )
+        .await
+        .unwrap();
+        let mut got = String::new();
+        transport
+            .chat(|text| {
+                got.push_str(&text);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(got.contains("plain text"));
+        allow_tools
+    });
+    assert!(!allow_tools_after_fallback);
+    let (first_raw, second_raw) = server_400.join().unwrap();
+    let first_json: Value = serde_json::from_slice(&first_raw).unwrap();
+    let second_json: Value = serde_json::from_slice(&second_raw).unwrap();
+    assert!(first_json.get("tools").is_some());
+    assert!(second_json.get("tools").is_none());
+    assert!(second_json["messages"][0]["content"].is_array());
 }

@@ -158,6 +158,12 @@ fn status_error(status: StatusCode) -> String {
             "助手服务拒绝访问，请核对 API 密钥和权限。".into()
         }
         StatusCode::TOO_MANY_REQUESTS => "助手服务限制了本次请求，请稍后再试。".into(),
+        StatusCode::BAD_REQUEST
+        | StatusCode::UNSUPPORTED_MEDIA_TYPE
+        | StatusCode::UNPROCESSABLE_ENTITY => format!(
+            "助手服务返回 HTTP {}。请核对网址、模型名称，或确认当前模型是否支持图片与工具。",
+            status.as_u16()
+        ),
         status if status.is_redirection() => "助手服务返回重定向，请填写最终 HTTPS 网址。".into(),
         status => format!(
             "助手服务返回 HTTP {}。请核对网址、模型和服务格式。",

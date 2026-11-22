@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  assistantLocalFileLimitBytes, assistantMessages, assistantQuestionLimit, assistantRichDocumentLimitBytes,
-  assistantSessionInfoLimit, assistantSummary, assistantSummaryLimit, deriveSavedCommandDraft,
-  extractLocalTextFileExcerpt, formatAssistantSessionInfo, formatCitationAuditSummary, formatKnowledgeRagPromptBlock,
-  formatMcpArgumentsPreview, formatMcpEnvInput, formatSftpFileExcerpt, isBinaryOfficeOrPdfFileName,
-  isLoopbackHttpEndpoint, mcpWireToolDisplayName, parseMcpArgsInput, parseMcpEnvInput, sameAssistantTarget,
-  searchAssistantHosts, uint8ArrayToBase64,
+  assistantDefaultImagePrompt, assistantLocalFileLimitBytes, assistantMaxImageCount,
+  assistantMaxSingleImageBytes, assistantMaxTotalImageBytes, assistantMessages,
+  assistantQuestionLimit, assistantRichDocumentLimitBytes, assistantSessionInfoLimit,
+  assistantSummary, assistantSummaryLimit, deriveSavedCommandDraft,
+  extractLocalTextFileExcerpt, formatAssistantSessionInfo, formatCitationAuditSummary,
+  formatImageAttachmentLabel, formatKnowledgeRagPromptBlock, formatMcpArgumentsPreview,
+  formatMcpEnvInput, formatMixedAttachmentLabel, formatSftpFileExcerpt,
+  isBinaryOfficeOrPdfFileName, isImageFileName, isLoopbackHttpEndpoint,
+  mcpWireToolDisplayName, parseMcpArgsInput, parseMcpEnvInput,
+  prepareAssistantImageAttachment, sameAssistantTarget, searchAssistantHosts, uint8ArrayToBase64,
   type AssistantTurn,
 } from "../src/ai-assistant.ts";
 import {
@@ -671,4 +675,124 @@ test("uint8ArrayToBase64 encodes multi-megabyte binary buffers without stack ove
   ]) {
     assert.equal(isLoopbackHttpEndpoint(rejected), false, `expected rejected: ${rejected}`);
   }
+});
+
+test("Stage 5+ Task 3 Vision image preparation enforces magic bytes, 4-image & 4MB/8MB limits, and turn-scoped message payloads", () => {
+  assert.equal(assistantMaxImageCount, 4);
+  assert.equal(assistantMaxSingleImageBytes, 4 * 1024 * 1024);
+  assert.equal(assistantMaxTotalImageBytes, 8 * 1024 * 1024);
+  assert.equal(isImageFileName("screen.PNG"), true);
+  assert.equal(isImageFileName("photo.jpeg"), true);
+  assert.equal(isImageFileName("top.webp"), true);
+  assert.equal(isImageFileName("anim.gif"), false);
+
+  const validPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+  const validJpeg = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+  const validWebp = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20]);
+
+  // Real magic bytes determine mimeType regardless of misleading file extension, and empty clipboard name auto-generates clean name
+  const pngItem = prepareAssistantImageAttachment("  wrong-ext.jpg\r\n ", validPng, 0, 0);
+  assert.equal(pngItem.mimeType, "image/png");
+  assert.equal(pngItem.name, "wrong-ext.jpg");
+  assert.equal(pngItem.byteLength, validPng.byteLength);
+  assert.equal(pngItem.dataBase64, Buffer.from(validPng).toString("base64"));
+  assert.equal(pngItem.dataUrl, `data:image/png;base64,${pngItem.dataBase64}`);
+
+  const pastedJpeg = prepareAssistantImageAttachment("", validJpeg, 1, pngItem.byteLength);
+  assert.equal(pastedJpeg.mimeType, "image/jpeg");
+  assert.equal(pastedJpeg.name, "粘贴图片-2.jpg");
+
+  const webpItem = prepareAssistantImageAttachment("", validWebp, 2, pngItem.byteLength + pastedJpeg.byteLength);
+  assert.equal(webpItem.mimeType, "image/webp");
+  assert.equal(webpItem.name, "粘贴图片-3.webp");
+
+  // Forged extensions / invalid magic bytes (GIF, SVG, RIFF WAVE, plain text) are strictly rejected
+  assert.throws(
+    () => prepareAssistantImageAttachment("empty.png", new Uint8Array(0), 0, 0),
+    /所选图片文件为空/u,
+  );
+  for (const forged of [
+    Buffer.from("GIF89a\x01\x00\x01\x00", "latin1"),
+    Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'></svg>", "utf-8"),
+    Buffer.from("RIFF\x10\x00\x00\x00WAVEfmt ", "latin1"),
+    Buffer.from("plain text pretending to be png", "utf-8"),
+  ]) {
+    assert.throws(
+      () => prepareAssistantImageAttachment("forged.png", new Uint8Array(forged), 0, 0),
+      /仅支持有效的 PNG、JPEG 或 WebP 图片文件/u,
+    );
+  }
+
+  // Count limit (4), single image limit (4 MiB), and cumulative limit (8 MiB)
+  assert.throws(
+    () => prepareAssistantImageAttachment("fifth.png", validPng, 4, 1024),
+    /最多附加 4 张图片/u,
+  );
+  const over4Mb = new Uint8Array(assistantMaxSingleImageBytes + 1);
+  over4Mb.set(validPng, 0);
+  assert.throws(
+    () => prepareAssistantImageAttachment("huge.png", over4Mb, 0, 0),
+    /单张图片超过 4 MB 上限/u,
+  );
+  const exactly3Mb = new Uint8Array(3 * 1024 * 1024);
+  exactly3Mb.set(validPng, 0);
+  assert.throws(
+    () => prepareAssistantImageAttachment("third-3mb.png", exactly3Mb, 2, 6 * 1024 * 1024),
+    /总大小超过 8 MB 上限/u,
+  );
+
+  // Label formatting stays single-line and bounded <= 140 chars
+  assert.equal(formatImageAttachmentLabel([{ name: "err.png", byteLength: 128 * 1024 }]), "err.png (128 KB)");
+  assert.equal(
+    formatImageAttachmentLabel([
+      { name: "err.png", byteLength: 128 * 1024 },
+      { name: "top.webp", byteLength: 64 * 1024 },
+    ]),
+    "2 张（err.png、top.webp）",
+  );
+  const longMultiLabel = formatImageAttachmentLabel([
+    { name: `${"超长截图名称A".repeat(8)}.png`, byteLength: 1024 },
+    { name: `${"超长截图名称B".repeat(8)}.png`, byteLength: 1024 },
+    { name: `${"超长截图名称C".repeat(8)}.png`, byteLength: 1024 },
+    { name: `${"超长截图名称D".repeat(8)}.png`, byteLength: 1024 },
+  ]);
+  assert.ok(Array.from(longMultiLabel).length <= 140);
+  assert.equal(formatMixedAttachmentLabel("prod-web · 面板 1", 2), "prod-web · 面板 1 · 含 2 张图片");
+  assert.ok(Array.from(formatMixedAttachmentLabel("主机".repeat(90), 3)).length <= 140);
+
+  // assistantMessages attaches images ONLY to the final user message, falls back to assistantDefaultImagePrompt when question is empty,
+  // omits images property when empty, and never re-sends image bytes in subsequent turns
+  const history: AssistantTurn[] = [
+    { question: "首轮普通问题", answer: "首轮普通回答", attachedTerminal: false, profileRevision: "rev-v" },
+  ];
+  const withDefaultPrompt = assistantMessages(
+    history,
+    "   ",
+    "",
+    "rev-v",
+    "主机：prod-gw · 会话：SSH",
+    null,
+    "",
+    [{ mimeType: pngItem.mimeType, dataBase64: pngItem.dataBase64 }],
+  );
+  assert.equal(withDefaultPrompt.length, 3);
+  assert.equal("images" in withDefaultPrompt[0], false);
+  assert.equal("images" in withDefaultPrompt[1], false);
+  assert.ok(withDefaultPrompt[2].content.startsWith(assistantDefaultImagePrompt));
+  assert.equal(withDefaultPrompt[2].role, "user");
+  if (withDefaultPrompt[2].role === "user") {
+    assert.deepEqual(withDefaultPrompt[2].images, [
+      { mimeType: "image/png", dataBase64: pngItem.dataBase64 },
+    ]);
+  }
+
+  // Subsequent turn after an image turn (attachedTerminal: true) carries zero image bytes and no `images` property
+  const followupHistory: AssistantTurn[] = [
+    ...history,
+    { question: assistantDefaultImagePrompt, answer: "截图中显示 502 错误。", attachedTerminal: true, profileRevision: "rev-v" },
+  ];
+  const nextTurn = assistantMessages(followupHistory, "继续看日志怎么查？", "", "rev-v");
+  assert.equal(nextTurn.length, 3);
+  assert.equal("images" in nextTurn[2], false);
+  assert.ok(!JSON.stringify(nextTurn).includes(pngItem.dataBase64));
 });

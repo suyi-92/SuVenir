@@ -5,6 +5,7 @@ mod profile;
 #[path = "ai_assistant_wire.rs"]
 mod wire;
 
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use futures_util::future::{select, Either};
 use profile::{
     ModelsInput, ProfileInput, ProfileMetadata, Profiles, ProxyMode, Snapshot, Store, TestInput,
@@ -32,6 +33,10 @@ const MAX_TOOL_ARG_BYTES: usize = 8 * 1024;
 const MAX_TOOL_RESULT_BYTES: usize = 48 * 1024;
 const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 const MAX_HISTORY_BYTES: usize = 256 * 1024;
+const MAX_IMAGES_PER_MESSAGE: usize = 4;
+const MAX_SINGLE_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_TOTAL_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_SINGLE_IMAGE_BASE64_CHARS: usize = ((MAX_SINGLE_IMAGE_BYTES + 2) / 3) * 4 + 64;
 const MAX_ACTIVE_REQUESTS: usize = 8;
 const MAX_RECENT_REQUESTS: usize = 1024;
 const RECENT_REQUEST_AGE: Duration = Duration::from_secs(180);
@@ -92,12 +97,22 @@ pub struct ToolCall {
     pub arguments: String,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImageInput {
+    pub mime_type: String,
+    pub data_base64: String,
+}
+
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(Clone))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Message {
     role: Role,
     #[serde(default)]
     content: Option<String>,
+    #[serde(default)]
+    images: Vec<ImageInput>,
     #[serde(default)]
     tool_calls: Vec<ToolCall>,
     #[serde(default)]
@@ -109,6 +124,7 @@ impl Message {
         Self {
             role: Role::User,
             content: Some(content.into()),
+            images: Vec::new(),
             tool_calls: Vec::new(),
             tool_call_id: None,
         }
@@ -158,13 +174,37 @@ struct WireToolCall<'a> {
 }
 
 #[derive(Serialize)]
+struct WireImageUrl {
+    url: String,
+    detail: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum WireContentPart<'a> {
+    Text {
+        text: &'a str,
+    },
+    ImageUrl {
+        image_url: WireImageUrl,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum WireUserContent<'a> {
+    Text(&'a str),
+    Parts(Vec<WireContentPart<'a>>),
+}
+
+#[derive(Serialize)]
 #[serde(tag = "role", rename_all = "lowercase")]
 enum WireMessage<'a> {
     System {
         content: &'a str,
     },
     User {
-        content: &'a str,
+        content: WireUserContent<'a>,
     },
     Assistant {
         content: Option<&'a str>,
@@ -589,6 +629,18 @@ fn request_body_with_extra_tools(
     request_body_with_role(model, messages, stream, enable_tools, extra_tools, None)
 }
 
+fn detect_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
 fn request_body_with_role(
     model: &str,
     messages: &[Message],
@@ -598,6 +650,10 @@ fn request_body_with_role(
     agent_role: Option<AgentRole>,
 ) -> Result<Vec<u8>, String> {
     let invalid = || "助手问题或对话历史超过预算，或包含无效内容。".to_string();
+    let misplaced_images = || "仅当前提问的用户消息可携带图片附件。".to_string();
+    let size_limit_err = || "单张图片超过 4 MB 上限，或单轮图片总大小超过 8 MB。".to_string();
+    let format_err =
+        || "图片附件格式无效或不受支持，仅支持有效的 PNG、JPEG、WebP 图片。".to_string();
     if messages.is_empty() {
         return Err(invalid());
     }
@@ -631,6 +687,59 @@ fn request_body_with_role(
         return Err(invalid());
     }
 
+    let current_user_index = plain.len() - 1;
+    if plain[..current_user_index]
+        .iter()
+        .any(|message| !message.images.is_empty())
+    {
+        return Err(misplaced_images());
+    }
+
+    let current_user = &plain[current_user_index];
+    let mut canonical_image_urls: Vec<String> = Vec::new();
+    if !current_user.images.is_empty() {
+        if current_user.images.len() > MAX_IMAGES_PER_MESSAGE {
+            return Err("单次提问最多附加 4 张图片。".to_string());
+        }
+        let mut total_image_bytes = 0usize;
+        canonical_image_urls.reserve(current_user.images.len());
+        for image in &current_user.images {
+            let declared_mime = image.mime_type.trim();
+            if !matches!(declared_mime, "image/png" | "image/jpeg" | "image/webp") {
+                return Err(format_err());
+            }
+            let trimmed_b64 = image.data_base64.trim();
+            if trimmed_b64.len() > MAX_SINGLE_IMAGE_BASE64_CHARS {
+                return Err(size_limit_err());
+            }
+            let decoded = BASE64_STANDARD
+                .decode(trimmed_b64)
+                .map_err(|_| format_err())?;
+            if decoded.is_empty() {
+                return Err(format_err());
+            }
+            if decoded.len() > MAX_SINGLE_IMAGE_BYTES {
+                return Err(size_limit_err());
+            }
+            total_image_bytes = total_image_bytes.saturating_add(decoded.len());
+            if total_image_bytes > MAX_TOTAL_IMAGE_BYTES {
+                return Err(size_limit_err());
+            }
+            let Some(detected_mime) = detect_image_mime(&decoded) else {
+                return Err(format_err());
+            };
+            if declared_mime != detected_mime {
+                return Err(format_err());
+            }
+            let mut data_url = String::with_capacity(24 + ((decoded.len() + 2) / 3) * 4);
+            data_url.push_str("data:");
+            data_url.push_str(detected_mime);
+            data_url.push_str(";base64,");
+            BASE64_STANDARD.encode_string(&decoded, &mut data_url);
+            canonical_image_urls.push(data_url);
+        }
+    }
+
     let mut total_bytes: usize = plain
         .iter()
         .map(|message| message.content.as_deref().map_or(0, str::len))
@@ -644,6 +753,9 @@ fn request_body_with_role(
             return Err(invalid());
         }
         let assistant = &messages[cursor];
+        if !assistant.images.is_empty() {
+            return Err(misplaced_images());
+        }
         if assistant.role != Role::Assistant
             || assistant.tool_call_id.is_some()
             || assistant.tool_calls.is_empty()
@@ -675,6 +787,9 @@ fn request_body_with_role(
                 .saturating_add(call.arguments.len());
 
             let tool_reply = &messages[cursor + offset];
+            if !tool_reply.images.is_empty() {
+                return Err(misplaced_images());
+            }
             let Some(tool_content) = tool_reply.content.as_deref() else {
                 return Err(invalid());
             };
@@ -710,11 +825,31 @@ fn request_body_with_role(
             content: system_prompt_for_role(agent_role, has_mcp_context),
         });
     }
-    for message in messages {
+    let mut image_urls_slot = Some(canonical_image_urls);
+    for (index, message) in messages.iter().enumerate() {
         match message.role {
-            Role::User => wire_messages.push(WireMessage::User {
-                content: message.content.as_deref().unwrap_or_default(),
-            }),
+            Role::User => {
+                let text = message.content.as_deref().unwrap_or_default();
+                let content = if index == current_user_index
+                    && image_urls_slot.as_ref().is_some_and(|urls| !urls.is_empty())
+                {
+                    let urls = image_urls_slot.take().unwrap_or_default();
+                    let mut parts = Vec::with_capacity(1 + urls.len());
+                    parts.push(WireContentPart::Text { text });
+                    for url in urls {
+                        parts.push(WireContentPart::ImageUrl {
+                            image_url: WireImageUrl {
+                                url,
+                                detail: "auto",
+                            },
+                        });
+                    }
+                    WireUserContent::Parts(parts)
+                } else {
+                    WireUserContent::Text(text)
+                };
+                wire_messages.push(WireMessage::User { content });
+            }
             Role::Assistant if message.tool_calls.is_empty() => {
                 wire_messages.push(WireMessage::Assistant {
                     content: Some(message.content.as_deref().unwrap_or_default()),
@@ -1179,6 +1314,63 @@ pub async fn assistant_profile_test(app: AppHandle, input: TestInput) -> Result<
     .await
 }
 
+async fn open_chat_transport(
+    http_client: &reqwest::Client,
+    endpoint: reqwest::Url,
+    api_key: Option<&str>,
+    model: &str,
+    messages: Vec<Message>,
+    body: Vec<u8>,
+    enable_tools: bool,
+    can_fallback_without_tools: bool,
+    agent_role: Option<AgentRole>,
+) -> Result<(Transport, bool), String> {
+    match Transport::open_checked(
+        http_client,
+        endpoint.clone(),
+        api_key,
+        body,
+        true,
+        CHAT_LIMITS,
+    )
+    .await
+    {
+        Ok(transport) => {
+            drop(messages);
+            Ok((transport, enable_tools))
+        }
+        Err(failure)
+            if can_fallback_without_tools
+                && matches!(
+                    failure.status,
+                    Some(
+                        StatusCode::BAD_REQUEST
+                            | StatusCode::UNPROCESSABLE_ENTITY
+                            | StatusCode::NOT_IMPLEMENTED
+                    )
+                ) =>
+        {
+            let fallback_body =
+                request_body_with_role(model, &messages, true, false, &[], agent_role)?;
+            drop(messages);
+            let transport = Transport::open(
+                http_client,
+                endpoint,
+                api_key,
+                fallback_body,
+                true,
+                CHAT_LIMITS,
+            )
+            .await?;
+            Ok((transport, false))
+        }
+        Err(failure) => {
+            drop(messages);
+            Err(failure.message)
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn assistant_chat_stream(
     app: AppHandle,
@@ -1187,97 +1379,72 @@ pub async fn assistant_chat_stream(
     request: ChatRequest,
     on_event: Channel<ChatEvent>,
 ) -> Result<(), String> {
+    let ChatRequest {
+        request_id,
+        profile_id,
+        revision,
+        activation_epoch,
+        messages,
+        enable_tools,
+        agent_role,
+    } = request;
     let (snapshot, http_client, active, cancelled) = {
         let _lock = Store::lock()?;
         let store = Store::for_app(&app)?;
         let profiles = store.load()?;
         requests.synchronize(&profiles);
         let activation = Activation {
-            profile_id: request.profile_id,
-            epoch: request.activation_epoch,
+            profile_id,
+            epoch: activation_epoch,
         };
-        let (active, cancelled) = requests.register(request.request_id, activation)?;
-        let snapshot = store.snapshot(&profiles, request.profile_id, request.revision)?;
+        let (active, cancelled) = requests.register(request_id, activation)?;
+        let snapshot = store.snapshot(&profiles, profile_id, revision)?;
         let (https_only, effective_proxy_mode) =
             effective_transport_policy(&snapshot.endpoint, snapshot.proxy_mode);
         let http_client = requests.shared_http_client(
-            request.profile_id,
-            request.revision,
+            profile_id,
+            revision,
             effective_proxy_mode,
             https_only,
         )?;
         (snapshot, http_client, active, cancelled)
     };
-    let extra_tools = if request.enable_tools
-        && matches!(request.agent_role, None | Some(AgentRole::McpSpecialist))
+    let extra_tools = if enable_tools
+        && matches!(agent_role, None | Some(AgentRole::McpSpecialist))
     {
         mcp.enabled_wire_tools(&app)
     } else {
         Vec::new()
     };
-    let can_fallback_without_tools = request.enable_tools && !has_tool_rounds(&request.messages);
+    let can_fallback_without_tools = enable_tools && !has_tool_rounds(&messages);
     let body = request_body_with_role(
         &snapshot.model,
-        &request.messages,
+        &messages,
         true,
-        request.enable_tools,
+        enable_tools,
         &extra_tools,
-        request.agent_role,
+        agent_role,
     )?;
-    let fallback_body = if can_fallback_without_tools {
-        Some(request_body_with_role(
-            &snapshot.model,
-            &request.messages,
-            true,
-            false,
-            &[],
-            request.agent_role,
-        )?)
-    } else {
-        None
-    };
     let Snapshot {
         endpoint,
+        model,
         api_key,
         ..
     } = snapshot;
     cancellable(cancelled, async {
         let key_ref = api_key.as_ref().map(|key| key.as_str());
-        let (transport, allow_tools) = match Transport::open_checked(
+        let (transport, allow_tools) = open_chat_transport(
             &http_client,
-            endpoint.clone(),
+            endpoint,
             key_ref,
+            &model,
+            messages,
             body,
-            true,
-            CHAT_LIMITS,
+            enable_tools,
+            can_fallback_without_tools,
+            agent_role,
         )
-        .await
-        {
-            Ok(transport) => (transport, request.enable_tools),
-            Err(failure)
-                if fallback_body.is_some()
-                    && matches!(
-                        failure.status,
-                        Some(
-                            StatusCode::BAD_REQUEST
-                                | StatusCode::UNPROCESSABLE_ENTITY
-                                | StatusCode::NOT_IMPLEMENTED
-                        )
-                    ) =>
-            {
-                let transport = Transport::open(
-                    &http_client,
-                    endpoint,
-                    key_ref,
-                    fallback_body.unwrap_or_default(),
-                    true,
-                    CHAT_LIMITS,
-                )
-                .await?;
-                (transport, false)
-            }
-            Err(failure) => return Err(failure.message),
-        };
+        .await?;
         drop(api_key);
         let outcome = transport
             .chat_with_tools(

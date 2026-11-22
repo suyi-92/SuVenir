@@ -1,8 +1,8 @@
 //! Bounded SQLite WAL storage for AI assistant conversations.
 //! Persists only question/answer text, attachment metadata labels, sanitized tool
 //! audit summaries, and bounded multi-agent task boards (schema v3) — never raw
-//! terminal attachments, live streaming previews, raw command outputs, session
-//! info text, or API credentials.
+//! terminal attachments, image Base64 payloads, live streaming previews, raw
+//! command outputs, session info text, or API credentials.
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -265,7 +265,7 @@ fn valid_outcome(value: &str) -> bool {
 }
 
 fn valid_attachment_kind(value: &str) -> bool {
-    matches!(value, "selection" | "tail" | "local-file" | "sftp-file")
+    matches!(value, "selection" | "tail" | "local-file" | "sftp-file" | "image")
 }
 
 fn valid_audit_tone(value: &str) -> bool {
@@ -1788,6 +1788,65 @@ mod tests {
             });
             obj[forbidden_key] = serde_json::json!("FORBIDDEN_SECRET");
             assert!(serde_json::from_value::<StoredSubagentTask>(obj).is_err());
+        }
+    }
+
+    #[test]
+    fn persists_image_attachment_metadata_on_reopen_without_accepting_raw_image_payloads() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("vision-history.sqlite3");
+        let session_id = Uuid::new_v4();
+        let clock = 1_750_000_000_000i64;
+
+        {
+            let mut store = Store::open(db_path.clone()).unwrap();
+            let mut img_only = turn(
+                session_id,
+                "请分析所附图片中的界面、报错或监控信息并给出排查建议。",
+                "图中显示 502 Bad Gateway。",
+            );
+            img_only.attached_terminal = true;
+            img_only.attachment_kind = Some("image".into());
+            img_only.attachment_label = Some("err.png (128 KB)".into());
+            assert!(store.record_turn(img_only, clock).unwrap());
+
+            let mut mixed = turn(session_id, "结合终端日志与截图分析", "已定位 upstream 超时。");
+            mixed.attached_terminal = true;
+            mixed.attachment_kind = Some("tail".into());
+            mixed.attachment_label = Some("prod-web · 含 2 张图片".into());
+            assert!(store.record_turn(mixed, clock + 1000).unwrap());
+        }
+
+        let reopened = Store::open(db_path).unwrap();
+        let detail = reopened.get(session_id, clock + 2000).unwrap().unwrap();
+        assert_eq!(detail.turns.len(), 2);
+        assert!(detail.turns[0].attached_terminal);
+        assert_eq!(detail.turns[0].attachment_kind.as_deref(), Some("image"));
+        assert_eq!(
+            detail.turns[0].attachment_label.as_deref(),
+            Some("err.png (128 KB)")
+        );
+        assert_eq!(detail.turns[1].attachment_kind.as_deref(), Some("tail"));
+        assert_eq!(
+            detail.turns[1].attachment_label.as_deref(),
+            Some("prod-web · 含 2 张图片")
+        );
+
+        for forbidden_key in ["images", "dataBase64", "dataUrl"] {
+            let mut payload = serde_json::json!({
+                "sessionId": Uuid::new_v4(),
+                "turnId": Uuid::new_v4(),
+                "question": "q",
+                "answer": "a",
+                "outcome": "complete",
+                "profileId": Uuid::new_v4(),
+                "profileRevision": Uuid::new_v4(),
+                "attachedTerminal": true,
+                "attachmentKind": "image",
+                "attachmentLabel": "err.png (128 KB)"
+            });
+            payload[forbidden_key] = serde_json::json!("RAW_IMAGE_SECRET");
+            assert!(serde_json::from_value::<RecordTurnInput>(payload).is_err());
         }
     }
 }

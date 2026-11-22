@@ -12,7 +12,8 @@ type Profile = typeof seeded & { proxyMode?: "system" | "local" | "direct" };
 type SavedProfiles = { profiles: Profile[]; defaultId: string | null };
 type Activation = { profileId: string; epoch: string };
 type ToolCallPayload = { id: string; name: string; arguments: string };
-type Message = { role: "user" | "assistant" | "tool"; content: string | null; toolCalls?: ToolCallPayload[]; toolCallId?: string };
+type ImagePayload = { mimeType: "image/png" | "image/jpeg" | "image/webp"; dataBase64: string };
+type Message = { role: "user" | "assistant" | "tool"; content: string | null; images?: ImagePayload[]; toolCalls?: ToolCallPayload[]; toolCallId?: string };
 type ChatCall = { requestId: string; profileId: string; revision: string; activationEpoch: string; messages: Message[]; enableTools?: boolean; agentRole?: string };
 type StreamMessage =
   | { type: "delta"; text: string }
@@ -32,7 +33,7 @@ type SubagentBoardRecord = { planSummary: string; tasks: SubagentTaskRecord[] };
 type HistoryTurnRecord = {
   sessionId: string; turnId: string; titleHint?: string; question: string; answer: string;
   outcome: "complete" | "stopped" | "failed"; truncated: boolean; profileId: string; profileRevision: string;
-  attachedTerminal: boolean; attachmentKind?: "selection" | "tail" | "local-file" | "sftp-file" | null;
+  attachedTerminal: boolean; attachmentKind?: "selection" | "tail" | "local-file" | "sftp-file" | "image" | null;
   attachmentLabel?: string | null; toolAudit?: ToolAuditRecord[]; subagentBoard?: SubagentBoardRecord;
 };
 type StoredHistoryState = {
@@ -43,7 +44,7 @@ type StoredHistoryState = {
     turns: Array<{
       id: string; question: string; answer: string; outcome: "complete" | "stopped" | "failed"; truncated: boolean;
       profileId: string; profileRevision: string; attachedTerminal: boolean;
-      attachmentKind: "selection" | "tail" | "local-file" | "sftp-file" | null; attachmentLabel: string | null;
+      attachmentKind: "selection" | "tail" | "local-file" | "sftp-file" | "image" | null; attachmentLabel: string | null;
       toolAudit?: ToolAuditRecord[]; subagentBoard?: SubagentBoardRecord; createdAt: number;
     }>;
   }>;
@@ -1446,7 +1447,7 @@ test("Phase 3 attaches local config files, searches and saves workbench commands
   await toggle(page).click();
 
   // 1. Attach a local config file via hidden file input and edit/verify preview
-  const fileInput = panel(page).locator('input[type="file"]');
+  const fileInput = panel(page).locator('.ai-assistant-compose input[type="file"]');
   await fileInput.setInputFiles({
     name: "nginx-vhost.conf",
     mimeType: "text/plain",
@@ -2080,4 +2081,164 @@ test("Stage 5+ Task 2 configures local Ollama HTTP preset without API key and im
   await emit(page, 0, { type: "delta", text: "本机 Ollama 仅监听 127.0.0.1:11434 回环接口，并已预留 2 GiB KV Cache。" });
   await finish(page, 0);
   await expect(log(page)).toContainText("本机 Ollama 仅监听 127.0.0.1:11434 回环接口");
+});
+
+test("Stage 5+ Task 3 pastes and uploads screenshots with magic-byte checks, sends default or mixed multimodal Vision payloads, and persists metadata-only history", async ({ page }) => {
+  await installAssistantMock(page);
+  await page.goto("/");
+  await page.getByRole("button", { name: "打开 " + host.name + " 终端", exact: true }).first().click();
+  const activeSession = await activeBackendId(page);
+  await outputSsh(page, activeSession, "\r\nerror: upstream timed out (110: Connection timed out)\r\n");
+  await expect(page.locator(".xterm-rows:visible")).toContainText("upstream timed out");
+  await toggle(page).click();
+
+  const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+  const webpBase64 = "UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=";
+  const pngBuffer = Buffer.from(pngBase64, "base64");
+  const webpBuffer = Buffer.from(webpBase64, "base64");
+
+  const imageInput = panel(page).getByTestId("assistant-image-input");
+
+  // 1. Forged .png with invalid magic bytes is rejected before entering draft strip
+  await imageInput.setInputFiles({
+    name: "forged-not-png.png",
+    mimeType: "image/png",
+    buffer: Buffer.from("NOT_A_REAL_PNG_HEADER", "utf-8"),
+  });
+  await expect(panel(page).getByText("仅支持有效的 PNG、JPEG 或 WebP 图片文件。", { exact: true })).toBeVisible();
+  await expect(panel(page).getByRole("region", { name: "待发送图片附件", exact: true })).toHaveCount(0);
+
+  // Mixed clipboard (Excel / WPS / Word cell copy carrying both text/plain and image/png) must NOT intercept native text paste or attach cell bitmap
+  const mixedPastePrevented = await question(page).evaluate((textarea, b64) => {
+    const binary = atob(b64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const dt = new DataTransfer();
+    dt.setData("text/plain", "kubectl get pods -A");
+    dt.items.add(new File([bytes], "cell.png", { type: "image/png" }));
+    const pasteEvent = new ClipboardEvent("paste", {
+      bubbles: true,
+      cancelable: true,
+      clipboardData: dt,
+    });
+    textarea.dispatchEvent(pasteEvent);
+    return pasteEvent.defaultPrevented;
+  }, pngBase64);
+  expect(mixedPastePrevented).toBe(false);
+  await expect(panel(page).getByRole("region", { name: "待发送图片附件", exact: true })).toHaveCount(0);
+
+  // Extensionless > 4 MB image selected via local file picker detects magic bytes from first 12 bytes and reports accurate 4 MB image limit
+  const hugeExtensionlessPng = Buffer.alloc(4 * 1024 * 1024 + 16);
+  pngBuffer.copy(hugeExtensionlessPng, 0, 0, 8);
+  await panel(page).locator('.ai-assistant-compose input[type="file"]').setInputFiles({
+    name: "raw_screenshot_blob",
+    mimeType: "application/octet-stream",
+    buffer: hugeExtensionlessPng,
+  });
+  await expect(panel(page).getByText("单张图片超过 4 MB 上限，请压缩或裁剪后再添加。", { exact: true })).toBeVisible();
+
+  // 2. Simulate pasting an unnamed PNG screenshot into the textarea + uploading a WebP screenshot
+  await question(page).evaluate((textarea, b64) => {
+    const binary = atob(b64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    const dt = new DataTransfer();
+    dt.items.add(new File([bytes], "", { type: "image/png" }));
+    const pasteEvent = new ClipboardEvent("paste", {
+      bubbles: true,
+      cancelable: true,
+      clipboardData: dt,
+    });
+    textarea.dispatchEvent(pasteEvent);
+  }, pngBase64);
+
+  const imageStrip = panel(page).getByRole("region", { name: "待发送图片附件", exact: true });
+  await expect(imageStrip).toContainText("图片附件 · 已选 1/4 张");
+  await expect(imageStrip.getByRole("img", { name: "粘贴图片-1.png", exact: true })).toBeVisible();
+
+  await imageInput.setInputFiles({
+    name: "grafana-502.webp",
+    mimeType: "image/webp",
+    buffer: webpBuffer,
+  });
+  await expect(imageStrip).toContainText("图片附件 · 已选 2/4 张");
+  await expect(imageStrip.getByRole("img", { name: "grafana-502.webp", exact: true })).toBeVisible();
+
+  // Remove the first pasted image and send WITHOUT typing text -> triggers default Vision prompt!
+  await imageStrip.getByRole("button", { name: "移除图片 粘贴图片-1.png", exact: true }).click();
+  await expect(imageStrip).toContainText("图片附件 · 已选 1/4 张");
+  await expect(question(page)).toHaveValue("");
+  await expect(send(page)).toBeEnabled();
+  await send(page).click();
+
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(1);
+  const firstVisionMsg = (await getFixture(page)).chats[0].messages[0];
+  expect(firstVisionMsg.role).toBe("user");
+  expect(firstVisionMsg.content).toContain("请分析所附图片中的界面、报错或监控信息并给出排查建议。");
+  expect(firstVisionMsg.images).toEqual([
+    { mimeType: "image/webp", dataBase64: webpBase64 },
+  ]);
+
+  await emit(page, 0, { type: "delta", text: "截图中 Grafana 面板显示网关 502 突增，请核对后端连接超时。" });
+  await finish(page, 0);
+
+  // Preview strip is cleared after completion, while in-memory turn displays thumbnail + source label
+  await expect(imageStrip).toHaveCount(0);
+  await expect(log(page).getByRole("img", { name: "grafana-502.webp", exact: true })).toBeVisible();
+  await expect(log(page)).toContainText("图片附件 · grafana-502.webp");
+
+  await expect.poll(async () => (await getFixture(page)).historyWrites.length).toBe(1);
+  const firstHistoryWrite = (await getFixture(page)).historyWrites[0];
+  expect(firstHistoryWrite).toMatchObject({
+    question: "请分析所附图片中的界面、报错或监控信息并给出排查建议。",
+    attachedTerminal: true,
+    attachmentKind: "image",
+  });
+  expect(firstHistoryWrite.attachmentLabel).toContain("grafana-502.webp");
+  expect(JSON.stringify(firstHistoryWrite)).not.toContain(webpBase64);
+
+  // 3. Mixed send: attach terminal tail AND verify "添加图片" remains available -> attach PNG + type question
+  await panel(page).getByRole("button", { name: "添加终端摘录", exact: true }).click();
+  await expect(panel(page).getByLabel("发送前核对终端附件", { exact: true })).toHaveValue(/upstream timed out/u);
+  const addImageBtn = panel(page).getByRole("button", { name: "添加图片", exact: true });
+  await expect(addImageBtn).toBeVisible();
+
+  await imageInput.setInputFiles({
+    name: "top-load.png",
+    mimeType: "image/png",
+    buffer: pngBuffer,
+  });
+  await expect(imageStrip).toContainText("图片附件 · 已选 1/4 张");
+  await question(page).fill("结合终端报错和这张负载截图给出排查建议");
+  await send(page).click();
+
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(2);
+  const secondMessages = (await getFixture(page)).chats[1].messages;
+  expect(secondMessages).toHaveLength(1);
+  expect(secondMessages[0].content).toContain("结合终端报错和这张负载截图给出排查建议");
+  expect(secondMessages[0].content).toContain("upstream timed out");
+  expect(secondMessages[0].images).toEqual([
+    { mimeType: "image/png", dataBase64: pngBase64 },
+  ]);
+  expect(JSON.stringify(secondMessages)).not.toContain(webpBase64);
+
+  await emit(page, 1, { type: "delta", text: "结合终端 110 超时与负载截图，建议检查上游服务线程池。" });
+  await finish(page, 1);
+
+  await expect.poll(async () => (await getFixture(page)).historyWrites.length).toBe(2);
+  const mixedHistoryWrite = (await getFixture(page)).historyWrites[1];
+  expect(mixedHistoryWrite.attachedTerminal).toBe(true);
+  expect(mixedHistoryWrite.attachmentKind).toBe("tail");
+  expect(mixedHistoryWrite.attachmentLabel).toContain("含 1 张图片");
+  expect(JSON.stringify(mixedHistoryWrite)).not.toContain(pngBase64);
+
+  // 4. Reopen session from History -> metadata labels restore cleanly without persisted Base64 images
+  await panel(page).getByRole("button", { name: "新对话", exact: true }).click();
+  await expect(log(page).locator("img")).toHaveCount(0);
+
+  await panel(page).getByRole("button", { name: "历史会话", exact: true }).click();
+  await panel(page).getByRole("button", { name: /^请分析所附图片中的界面/u }).click();
+  await expect(log(page)).toContainText("图片附件 · grafana-502.webp");
+  await expect(log(page)).toContainText("含 1 张图片");
+  await expect(log(page).locator("img")).toHaveCount(0);
 });

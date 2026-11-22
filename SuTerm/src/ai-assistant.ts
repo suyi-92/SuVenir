@@ -3,6 +3,10 @@ export const assistantSummaryLimit = 8_000;
 export const assistantSessionInfoLimit = 320;
 export const assistantLocalFileLimitBytes = 512 * 1024;
 export const assistantRichDocumentLimitBytes = 16 * 1024 * 1024;
+export const assistantMaxImageCount = 4;
+export const assistantMaxSingleImageBytes = 4 * 1024 * 1024;
+export const assistantMaxTotalImageBytes = 8 * 1024 * 1024;
+export const assistantDefaultImagePrompt = "请分析所附图片中的界面、报错或监控信息并给出排查建议。";
 const maxKnowledgeRagChars = 6_000;
 const maxMessageBytes = 64 * 1024;
 const historyByteLimit = 64 * 1024;
@@ -21,7 +25,23 @@ export interface AssistantTurn {
   truncated?: boolean;
 }
 
-export type AssistantAttachmentKind = "selection" | "tail" | "local-file" | "sftp-file";
+export type AssistantImageMimeType = "image/png" | "image/jpeg" | "image/webp";
+
+export type AssistantAttachmentKind = "selection" | "tail" | "local-file" | "sftp-file" | "image";
+
+export interface AssistantImageInput {
+  mimeType: AssistantImageMimeType;
+  dataBase64: string;
+}
+
+export interface AssistantImageAttachment {
+  id: string;
+  name: string;
+  mimeType: AssistantImageMimeType;
+  byteLength: number;
+  dataBase64: string;
+  dataUrl: string;
+}
 
 export interface AssistantTerminalTarget {
   sessionId: string;
@@ -45,10 +65,9 @@ export interface AssistantSessionInfo {
   cwd?: string;
 }
 
-export interface AssistantMessage {
-  role: "user" | "assistant";
-  content: string;
-}
+export type AssistantMessage =
+  | { role: "user"; content: string; images?: AssistantImageInput[] }
+  | { role: "assistant"; content: string };
 
 export interface AssistantToolCall {
   id: string;
@@ -57,7 +76,7 @@ export interface AssistantToolCall {
 }
 
 export type AssistantRequestMessage =
-  | { role: "user"; content: string }
+  | { role: "user"; content: string; images?: AssistantImageInput[] }
   | { role: "assistant"; content: string | null; toolCalls?: AssistantToolCall[] }
   | { role: "tool"; toolCallId: string; content: string };
 
@@ -248,6 +267,126 @@ export function isBinaryOfficeOrPdfFileName(fileName: string): boolean {
   return lower.endsWith(".pdf") || lower.endsWith(".docx") || lower.endsWith(".xlsx");
 }
 
+export function isImageFileName(fileName: string): boolean {
+  const lower = fileName.trim().toLowerCase();
+  return lower.endsWith(".png")
+    || lower.endsWith(".jpg")
+    || lower.endsWith(".jpeg")
+    || lower.endsWith(".webp");
+}
+
+export function detectAssistantImageMimeType(bytes: Uint8Array): AssistantImageMimeType | null {
+  if (
+    bytes.byteLength >= 8
+    && bytes[0] === 0x89
+    && bytes[1] === 0x50
+    && bytes[2] === 0x4e
+    && bytes[3] === 0x47
+    && bytes[4] === 0x0d
+    && bytes[5] === 0x0a
+    && bytes[6] === 0x1a
+    && bytes[7] === 0x0a
+  ) {
+    return "image/png";
+  }
+  if (bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (
+    bytes.byteLength >= 12
+    && bytes[0] === 0x52
+    && bytes[1] === 0x49
+    && bytes[2] === 0x46
+    && bytes[3] === 0x46
+    && bytes[8] === 0x57
+    && bytes[9] === 0x45
+    && bytes[10] === 0x42
+    && bytes[11] === 0x50
+  ) {
+    return "image/webp";
+  }
+  return null;
+}
+
+export function formatImageByteSize(bytes: number): string {
+  if (bytes < 1024) return `${Math.max(0, Math.trunc(bytes))} B`;
+  if (bytes < 1024 * 1024) {
+    const kb = bytes / 1024;
+    return `${kb >= 10 || Number.isInteger(kb) ? Math.round(kb) : kb.toFixed(1)} KB`;
+  }
+  const mb = bytes / (1024 * 1024);
+  return `${Number.isInteger(mb) ? mb : mb.toFixed(2).replace(/\.?0+$/u, "")} MB`;
+}
+
+export function prepareAssistantImageAttachment(
+  fileName: string,
+  rawBytes: Uint8Array,
+  existingCount: number,
+  existingTotalBytes: number,
+): AssistantImageAttachment {
+  if (existingCount >= assistantMaxImageCount) {
+    throw new Error("单次提问最多附加 4 张图片。");
+  }
+  if (rawBytes.byteLength === 0) {
+    throw new Error("所选图片文件为空。");
+  }
+  if (rawBytes.byteLength > assistantMaxSingleImageBytes) {
+    throw new Error("单张图片超过 4 MB 上限，请压缩或裁剪后再添加。");
+  }
+  if (existingTotalBytes + rawBytes.byteLength > assistantMaxTotalImageBytes) {
+    throw new Error("单次附加图片总大小超过 8 MB 上限。");
+  }
+  const mimeType = detectAssistantImageMimeType(rawBytes);
+  if (!mimeType) {
+    throw new Error("仅支持有效的 PNG、JPEG 或 WebP 图片文件。");
+  }
+  const ext = mimeType === "image/png" ? "png" : mimeType === "image/jpeg" ? "jpg" : "webp";
+  const cleanedName = cleanSingleLine(fileName, 96);
+  const name = cleanedName || `粘贴图片-${existingCount + 1}.${ext}`;
+  const dataBase64 = uint8ArrayToBase64(rawBytes);
+  return {
+    id: crypto.randomUUID(),
+    name,
+    mimeType,
+    byteLength: rawBytes.byteLength,
+    dataBase64,
+    dataUrl: `data:${mimeType};base64,${dataBase64}`,
+  };
+}
+
+export function formatImageAttachmentLabel(
+  images: ReadonlyArray<{ name: string; byteLength: number }>,
+): string {
+  if (images.length === 0) return "";
+  if (images.length === 1) {
+    const first = images[0];
+    const cleanName = cleanSingleLine(first.name || "图片", 96) || "图片";
+    return cleanSingleLine(`${cleanName} (${formatImageByteSize(first.byteLength)})`, 140);
+  }
+  const names = images
+    .map(img => cleanSingleLine(img.name || "图片", 40) || "图片")
+    .join("、");
+  const prefix = `${images.length} 张（`;
+  const suffix = "）";
+  const full = `${prefix}${names}${suffix}`;
+  if (Array.from(full).length <= 140) return full;
+  const budget = Math.max(1, 140 - Array.from(prefix).length - Array.from(suffix).length - 1);
+  return `${prefix}${Array.from(names).slice(0, budget).join("").trimEnd()}…${suffix}`;
+}
+
+export function formatMixedAttachmentLabel(sourceLabel: string, imageCount: number): string {
+  const suffix = `含 ${imageCount} 张图片`;
+  const cleaned = cleanSingleLine(sourceLabel, 140);
+  if (!cleaned) return suffix;
+  const sep = " · ";
+  const maxBase = Math.max(1, 140 - Array.from(sep).length - Array.from(suffix).length);
+  const chars = Array.from(cleaned);
+  const boundedBase = chars.length <= maxBase
+    ? cleaned
+    : `${chars.slice(0, Math.max(1, maxBase - 1)).join("").trimEnd()}…`;
+  return `${boundedBase}${sep}${suffix}`;
+}
+
 export function formatKnowledgeRagPromptBlock(hits: readonly AssistantKnowledgeCitation[]): string {
   if (!hits.length) return "";
   const blocks: string[] = [];
@@ -295,8 +434,12 @@ export function assistantMessages(
   sessionInfo = "",
   attachmentMeta?: { kind: AssistantAttachmentKind; label?: string } | null,
   knowledgeContext = "",
+  currentImages?: readonly AssistantImageInput[],
 ): AssistantMessage[] {
-  const cleaned = assistantQuestion(question);
+  const imagePayload: AssistantImageInput[] | undefined = currentImages && currentImages.length > 0
+    ? currentImages.map(item => ({ mimeType: item.mimeType, dataBase64: item.dataBase64 }))
+    : undefined;
+  const cleaned = assistantQuestion(question) || (imagePayload ? assistantDefaultImagePrompt : "");
   if (!cleaned) throw new Error("请输入要发送的问题。");
   const info = cleanSingleLine(sessionInfo, assistantSessionInfoLimit);
   const context = assistantSummary(summary);
@@ -329,7 +472,11 @@ export function assistantMessages(
     messages.unshift(user, assistant);
     length += combined;
   }
-  messages.push({ role: "user", content: prompt });
+  messages.push(
+    imagePayload
+      ? { role: "user", content: prompt, images: imagePayload }
+      : { role: "user", content: prompt },
+  );
   return messages;
 }
 
