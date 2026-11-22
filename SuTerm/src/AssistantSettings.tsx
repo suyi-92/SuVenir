@@ -19,6 +19,11 @@ import {
 import {
   clearAssistantKnowledge, refreshAssistantKnowledge, setAssistantKnowledgeAutoRag, useAssistantKnowledge,
 } from "./assistant-knowledge";
+import {
+  clearAssistantMemoryItems, deleteAssistantMemoryItem, deleteAssistantSlashTemplate, refreshAssistantMemory,
+  saveAssistantMemoryItem, saveAssistantSlashTemplate, setAssistantMemoryEnabled, useAssistantMemory,
+  type CustomSlashTemplateItem, type UserMemoryItem,
+} from "./assistant-memory";
 
 const retentionOptions = [
   { value: "7", label: "7 天" },
@@ -56,6 +61,14 @@ type McpFields = {
   envText: string;
   endpoint: string;
   proxyMode: AssistantProxyMode;
+};
+
+type SlashTemplateFields = {
+  id: string | null;
+  command: string;
+  title: string;
+  description: string;
+  prompt: string;
 };
 
 type ProfileFields = {
@@ -100,6 +113,7 @@ function useDraftPreview<T>(scope: string) {
 export function useAssistantSettings(open: boolean) {
   const { collection, loading, error: readError } = useAssistantProfiles(open);
   const mcp = useAssistantMcpServers(open);
+  const memory = useAssistantMemory(open);
   const knowledge = useAssistantKnowledge(open);
   const history = useAssistantHistoryStatus(open);
   const [editing, setEditing] = useState<AssistantProfile | null | undefined>();
@@ -130,6 +144,16 @@ export function useAssistantSettings(open: boolean) {
   const [mcpProbeTools, setMcpProbeTools] = useState<{ tools: AssistantMcpToolInfo[]; persisted: boolean } | null>(null);
   const [mcpStatus, setMcpStatus] = useState("");
   const [mcpError, setMcpError] = useState("");
+  const [editingMemory, setEditingMemory] = useState<UserMemoryItem | null>(null);
+  const [memoryContent, setMemoryContent] = useState("");
+  const [clearingMemory, setClearingMemory] = useState(false);
+  const [memoryBusy, setMemoryBusy] = useState<"toggle" | "save" | "item" | "clear" | null>(null);
+  const [memoryStatus, setMemoryStatus] = useState("");
+  const [memoryError, setMemoryError] = useState("");
+  const [slashEditor, setSlashEditor] = useState<SlashTemplateFields | null>(null);
+  const [slashBusy, setSlashBusy] = useState<"save" | "delete" | null>(null);
+  const [slashStatus, setSlashStatus] = useState("");
+  const [slashError, setSlashError] = useState("");
   const mcpToken = useRef("");
   const mcpTokenVersion = useRef(0);
   const mcpGeneration = useRef(0);
@@ -377,12 +401,21 @@ export function useAssistantSettings(open: boolean) {
     if (open) {
       void refreshAssistantProfiles();
       void refreshAssistantMcpServers();
+      void refreshAssistantMemory();
       void refreshAssistantKnowledge();
       void refreshAssistantHistoryStatus();
     } else {
       historyGeneration.current++;
       resetEditor(undefined);
       resetMcpEditor(undefined);
+      setEditingMemory(null);
+      setMemoryContent("");
+      setClearingMemory(false);
+      setMemoryStatus("");
+      setMemoryError("");
+      setSlashEditor(null);
+      setSlashStatus("");
+      setSlashError("");
       setClearingHistory(false);
       setClearingKnowledge(false);
       setKnowledgeStatusText("");
@@ -391,6 +424,173 @@ export function useAssistantSettings(open: boolean) {
       setHistoryError("");
     }
   }, [open]);
+
+  const memoryBlocked = memoryBusy !== null || slashBusy !== null || memory.loading || Boolean(memory.error);
+  const slashBlocked = slashBusy !== null || memoryBusy !== null || memory.loading || Boolean(memory.error);
+
+  async function toggleMemoryEnabled(nextEnabled: boolean) {
+    if (!open || memoryBlocked) return;
+    setMemoryBusy("toggle");
+    setMemoryStatus("");
+    setMemoryError("");
+    try {
+      await setAssistantMemoryEnabled(nextEnabled);
+      setMemoryStatus(nextEnabled ? "已开启长期运维偏好记忆。" : "已关闭长期运维偏好记忆。");
+    } catch (reason) {
+      setMemoryError(assistantErrorText(reason));
+    } finally {
+      setMemoryBusy(null);
+    }
+  }
+
+  async function submitMemoryItem() {
+    if (!open || memoryBlocked || !memoryContent.trim()) return;
+    setMemoryBusy("save");
+    setMemoryStatus("");
+    setMemoryError("");
+    try {
+      const isEditing = Boolean(editingMemory);
+      await saveAssistantMemoryItem({
+        id: editingMemory?.id ?? null,
+        content: memoryContent,
+        enabled: editingMemory ? editingMemory.enabled : true,
+      });
+      setEditingMemory(null);
+      setMemoryContent("");
+      setClearingMemory(false);
+      setMemoryStatus(isEditing ? "运维偏好已更新。" : "已添加长期运维偏好。");
+    } catch (reason) {
+      setMemoryError(assistantErrorText(reason));
+    } finally {
+      setMemoryBusy(null);
+    }
+  }
+
+  async function toggleMemoryItem(item: UserMemoryItem) {
+    if (!open || memoryBlocked) return;
+    setMemoryBusy("item");
+    setMemoryStatus("");
+    setMemoryError("");
+    try {
+      await saveAssistantMemoryItem({
+        id: item.id,
+        content: item.content,
+        enabled: !item.enabled,
+      });
+      if (editingMemory?.id === item.id) {
+        setEditingMemory({ ...item, enabled: !item.enabled });
+      }
+      setMemoryStatus(!item.enabled ? "已启用该运维偏好。" : "已停用该运维偏好。");
+    } catch (reason) {
+      setMemoryError(assistantErrorText(reason));
+    } finally {
+      setMemoryBusy(null);
+    }
+  }
+
+  async function handleDeleteMemoryItem(item: UserMemoryItem) {
+    if (!open || memoryBlocked) return;
+    setMemoryBusy("item");
+    setMemoryStatus("");
+    setMemoryError("");
+    try {
+      const nextSnapshot = await deleteAssistantMemoryItem(item.id);
+      if (editingMemory?.id === item.id) {
+        setEditingMemory(null);
+        setMemoryContent("");
+      }
+      if (nextSnapshot.memories.length === 0) {
+        setClearingMemory(false);
+      }
+      setMemoryStatus("已删除该运维偏好。");
+    } catch (reason) {
+      setMemoryError(assistantErrorText(reason));
+    } finally {
+      setMemoryBusy(null);
+    }
+  }
+
+  async function confirmClearMemories() {
+    if (!open || memoryBlocked) return;
+    setMemoryBusy("clear");
+    setMemoryStatus("");
+    setMemoryError("");
+    try {
+      await clearAssistantMemoryItems();
+      setClearingMemory(false);
+      setEditingMemory(null);
+      setMemoryContent("");
+      setMemoryStatus("已清空全部长期运维偏好。");
+    } catch (reason) {
+      setMemoryError(assistantErrorText(reason));
+    } finally {
+      setMemoryBusy(null);
+    }
+  }
+
+  function openSlashEditor(target: CustomSlashTemplateItem | null) {
+    if (!open || slashBlocked) return;
+    setSlashStatus("");
+    setSlashError("");
+    if (target) {
+      setSlashEditor({
+        id: target.id,
+        command: target.command,
+        title: target.title,
+        description: target.description,
+        prompt: target.prompt,
+      });
+    } else {
+      setSlashEditor({
+        id: null,
+        command: "",
+        title: "",
+        description: "",
+        prompt: "",
+      });
+    }
+  }
+
+  async function submitSlashTemplate() {
+    if (!open || slashBlocked || !slashEditor) return;
+    setSlashBusy("save");
+    setSlashStatus("");
+    setSlashError("");
+    try {
+      const isEditing = Boolean(slashEditor.id);
+      await saveAssistantSlashTemplate({
+        id: slashEditor.id,
+        command: slashEditor.command,
+        title: slashEditor.title,
+        description: slashEditor.description,
+        prompt: slashEditor.prompt,
+      });
+      setSlashEditor(null);
+      setSlashStatus(isEditing ? "自定义快捷模板已更新。" : "自定义快捷模板已保存。");
+    } catch (reason) {
+      setSlashError(assistantErrorText(reason));
+    } finally {
+      setSlashBusy(null);
+    }
+  }
+
+  async function handleDeleteSlashTemplate(tpl: CustomSlashTemplateItem) {
+    if (!open || slashBlocked) return;
+    setSlashBusy("delete");
+    setSlashStatus("");
+    setSlashError("");
+    try {
+      await deleteAssistantSlashTemplate(tpl.id);
+      if (slashEditor?.id === tpl.id) {
+        setSlashEditor(null);
+      }
+      setSlashStatus(`已删除快捷模板 /${tpl.command}。`);
+    } catch (reason) {
+      setSlashError(assistantErrorText(reason));
+    } finally {
+      setSlashBusy(null);
+    }
+  }
 
   async function saveKnowledgeAutoRag(autoRag: boolean) {
     if (!open || knowledgeBusy) return;
@@ -773,6 +973,155 @@ export function useAssistantSettings(open: boolean) {
       </div>}
       {(mcp.error || mcpError) && <Notice tone="danger">{mcp.error || mcpError}</Notice>}
       {mcpStatus && <p role="status" className="ssh-hint">{mcpStatus}</p>}
+    </div>
+    <div className="assistant-memory-settings" data-setting-item="assistant-memory">
+      <h3>长期运维偏好记忆</h3>
+      <Checkbox label="启用长期运维偏好记忆" checked={memory.snapshot.memoryEnabled}
+        disabled={memoryBlocked}
+        onCheckedChange={value => { void toggleMemoryEnabled(value === true); }} />
+      <p className="ssh-hint">
+        保存非敏感的长期环境与排障偏好（最多 20 条），提问时自动注入当前上下文且不重复写入历史会话库。请勿填入密码、私钥或访问令牌。
+      </p>
+      <form className="host-form assistant-profile-editor" autoComplete="off"
+        onSubmit={event => { event.preventDefault(); void submitMemoryItem(); }}>
+        <fieldset className="host-form-fields" disabled={memoryBlocked}>
+          <TextField label="运维偏好内容" name="assistant-memory-content" maxLength={240}
+            placeholder="例如：目标服务器主要为 Rocky Linux 9，给出排查命令时优先附带回滚步骤"
+            value={memoryContent}
+            onChange={event => {
+              setMemoryContent(event.target.value);
+              setMemoryStatus("");
+              setMemoryError("");
+            }} />
+          <div className="setting-actions">
+            <Button type="submit" size="sm" variant="secondary" loading={memoryBusy === "save"}
+              disabled={memoryBlocked || !memoryContent.trim()}>
+              {editingMemory ? "保存修改" : "添加偏好"}
+            </Button>
+            {editingMemory && <Button type="button" size="sm" variant="ghost" disabled={memoryBlocked}
+              onClick={() => { setEditingMemory(null); setMemoryContent(""); setMemoryError(""); }}>取消编辑</Button>}
+          </div>
+        </fieldset>
+      </form>
+      {memory.snapshot.memories.length > 0 ? <ul className="assistant-profile-list" role="list" aria-label="已保存的运维偏好">
+        {memory.snapshot.memories.map(item => <li key={item.id}>
+          <div className="assistant-profile-summary">
+            <div className="assistant-profile-name">
+              <span>{item.content}</span>
+              <Badge tone={item.enabled ? "positive" : "neutral"}>{item.enabled ? "已启用" : "已停用"}</Badge>
+            </div>
+          </div>
+          <div className="assistant-profile-actions">
+            <Button type="button" variant="ghost" size="sm" disabled={memoryBlocked}
+              onClick={() => void toggleMemoryItem(item)}>{item.enabled ? "停用" : "启用"}</Button>
+            <Button type="button" variant="secondary" size="sm" disabled={memoryBlocked}
+              aria-pressed={editingMemory?.id === item.id}
+              onClick={() => {
+                setEditingMemory(item);
+                setMemoryContent(item.content);
+                setMemoryStatus("");
+                setMemoryError("");
+              }}>编辑</Button>
+            <Button type="button" variant="ghost" size="sm" disabled={memoryBlocked}
+              onClick={() => void handleDeleteMemoryItem(item)}>删除</Button>
+          </div>
+        </li>)}
+      </ul> : !memory.loading && !memory.error && <p className="ssh-hint">还没有保存的长期运维偏好。</p>}
+      {!(clearingMemory && memory.snapshot.memories.length > 0) ? <div className="assistant-profile-actions">
+        <Button type="button" variant="secondary" size="sm"
+          disabled={memoryBlocked || memory.snapshot.memories.length === 0}
+          onClick={() => { setClearingMemory(true); setMemoryStatus(""); setMemoryError(""); }}>清空全部偏好</Button>
+      </div> : <div className="assistant-delete-confirmation">
+        <Notice tone="warning">确认永久清空全部 {memory.snapshot.memories.length} 条已保存的长期运维偏好？</Notice>
+        <div className="assistant-profile-actions">
+          <Button type="button" variant="secondary" size="sm" disabled={memoryBlocked}
+            onClick={() => setClearingMemory(false)}>取消清空偏好</Button>
+          <Button type="button" variant="danger" size="sm" loading={memoryBusy === "clear"}
+            onClick={() => void confirmClearMemories()}>确认清空偏好</Button>
+        </div>
+      </div>}
+      {(memory.error || memoryError) && <Notice tone="danger">{memory.error || memoryError}</Notice>}
+      {memoryStatus && <p role="status" className="ssh-hint">{memoryStatus}</p>}
+    </div>
+    <div className="assistant-slash-settings" data-setting-item="assistant-slash-templates">
+      <h3>快捷提示词模板 (/)</h3>
+      <p className="ssh-hint">
+        在 AI 助手对话框直接输入 <code>/</code> 即可调用内置快捷模板（<code>/diagnose</code>、<code>/explain</code>、<code>/port</code>、<code>/disk</code>、<code>/systemd</code>、<code>/harden</code>）及下方自定义模板。
+      </p>
+      <div className="assistant-profile-actions">
+        <Button type="button" variant="secondary" size="sm" disabled={slashBlocked}
+          onClick={() => openSlashEditor(null)}>新增快捷模板</Button>
+      </div>
+      {memory.snapshot.templates.length > 0 ? <ul className="assistant-profile-list" role="list" aria-label="已保存的自定义快捷模板">
+        {memory.snapshot.templates.map(tpl => <li key={tpl.id}>
+          <div className="assistant-profile-summary">
+            <div className="assistant-profile-name">
+              <code>/{tpl.command}</code>
+              <strong>{tpl.title}</strong>
+            </div>
+            {tpl.description && <span className="ssh-hint">{tpl.description}</span>}
+          </div>
+          <div className="assistant-profile-actions">
+            <Button type="button" variant="secondary" size="sm" disabled={slashBlocked}
+              aria-pressed={slashEditor?.id === tpl.id}
+              onClick={() => openSlashEditor(tpl)}>编辑</Button>
+            <Button type="button" variant="ghost" size="sm" disabled={slashBlocked}
+              onClick={() => void handleDeleteSlashTemplate(tpl)}>删除</Button>
+          </div>
+        </li>)}
+      </ul> : !memory.loading && !memory.error && <p className="ssh-hint">还没有自定义快捷模板。</p>}
+      {slashEditor !== null && <form className="host-form assistant-profile-editor" autoComplete="off"
+        onSubmit={event => { event.preventDefault(); void submitSlashTemplate(); }}>
+        <fieldset className="host-form-fields" disabled={slashBlocked}>
+          <legend>{slashEditor.id ? `编辑快捷模板 /${slashEditor.command}` : "新建快捷模板"}</legend>
+          <TextField label="快捷指令标识" name="assistant-slash-command" required maxLength={25}
+            placeholder="无需带 /，例如 k8s-pod"
+            value={slashEditor.command}
+            onChange={event => {
+              const command = event.target.value;
+              setSlashEditor(cur => cur && { ...cur, command });
+              setSlashStatus("");
+              setSlashError("");
+            }} />
+          <TextField label="模板标题" name="assistant-slash-title" required maxLength={40}
+            placeholder="例如：K8s Pod 异常排查"
+            value={slashEditor.title}
+            onChange={event => {
+              const title = event.target.value;
+              setSlashEditor(cur => cur && { ...cur, title });
+              setSlashStatus("");
+              setSlashError("");
+            }} />
+          <TextField label="模板说明（可选）" name="assistant-slash-desc" maxLength={80}
+            placeholder="例如：核查 Pod 事件、重启原因与容器日志"
+            value={slashEditor.description}
+            onChange={event => {
+              const description = event.target.value;
+              setSlashEditor(cur => cur && { ...cur, description });
+              setSlashStatus("");
+              setSlashError("");
+            }} />
+          <TextArea label="提示词内容" rows={3} maxLength={1200} spellCheck={false}
+            placeholder="输入选择该指令后填入输入框的提示词模板…"
+            value={slashEditor.prompt}
+            onChange={event => {
+              const prompt = event.target.value;
+              setSlashEditor(cur => cur && { ...cur, prompt });
+              setSlashStatus("");
+              setSlashError("");
+            }} />
+          <div className="setting-actions">
+            <Button type="submit" size="sm" loading={slashBusy === "save"}
+              disabled={slashBlocked || !slashEditor.command.trim() || !slashEditor.title.trim() || !slashEditor.prompt.trim()}>
+              保存快捷模板
+            </Button>
+            <Button type="button" size="sm" variant="ghost" disabled={slashBlocked}
+              onClick={() => { setSlashEditor(null); setSlashError(""); }}>收起编辑</Button>
+          </div>
+        </fieldset>
+      </form>}
+      {slashError && <Notice tone="danger">{slashError}</Notice>}
+      {slashStatus && <p role="status" className="ssh-hint">{slashStatus}</p>}
     </div>
     <div className="assistant-knowledge-settings" data-setting-item="assistant-knowledge">
       <h3>本地知识库 (RAG)</h3>

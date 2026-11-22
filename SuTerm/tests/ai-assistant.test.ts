@@ -4,11 +4,12 @@ import {
   assistantDefaultImagePrompt, assistantLocalFileLimitBytes, assistantMaxImageCount,
   assistantMaxSingleImageBytes, assistantMaxTotalImageBytes, assistantMessages,
   assistantQuestionLimit, assistantRichDocumentLimitBytes, assistantSessionInfoLimit,
-  assistantSummary, assistantSummaryLimit, deriveSavedCommandDraft,
-  extractLocalTextFileExcerpt, formatAssistantSessionInfo, formatCitationAuditSummary,
+  assistantSummary, assistantSummaryLimit, builtInSlashTemplates, deriveSavedCommandDraft,
+  extractLeadingSlashQuery, extractLocalTextFileExcerpt, filterSlashTemplates,
+  formatAssistantSessionInfo, formatCitationAuditSummary,
   formatImageAttachmentLabel, formatKnowledgeRagPromptBlock, formatMcpArgumentsPreview,
-  formatMcpEnvInput, formatMixedAttachmentLabel, formatSftpFileExcerpt,
-  isBinaryOfficeOrPdfFileName, isImageFileName, isLoopbackHttpEndpoint,
+  formatMcpEnvInput, formatMixedAttachmentLabel, formatSftpFileExcerpt, formatUserMemoryPromptBlock,
+  isBinaryOfficeOrPdfFileName, isImageFileName, isLoopbackHttpEndpoint, maxUserMemoryPromptChars,
   mcpWireToolDisplayName, parseMcpArgsInput, parseMcpEnvInput,
   prepareAssistantImageAttachment, sameAssistantTarget, searchAssistantHosts, uint8ArrayToBase64,
   type AssistantTurn,
@@ -795,4 +796,154 @@ test("Stage 5+ Task 3 Vision image preparation enforces magic bytes, 4-image & 4
   assert.equal(nextTurn.length, 3);
   assert.equal("images" in nextTurn[2], false);
   assert.ok(!JSON.stringify(nextTurn).includes(pngItem.dataBase64));
+});
+
+test("Stage 5+ Task 4 slash query path guard, template ranking, and user memory prompt block ordering & isolation", () => {
+  assert.deepEqual(
+    builtInSlashTemplates.map(item => item.command),
+    ["diagnose", "explain", "port", "disk", "systemd", "harden"],
+  );
+  assert.ok(builtInSlashTemplates.every(item => item.builtIn === true));
+
+  // Leading slash query matches ONLY single `/` + 0..24 [a-zA-Z0-9_-] and never hijacks Linux paths or args
+  assert.equal(extractLeadingSlashQuery("/"), "");
+  assert.equal(extractLeadingSlashQuery("/di"), "di");
+  assert.equal(extractLeadingSlashQuery("/K8S-pod_1"), "k8s-pod_1");
+  for (const nonSlash of [
+    "",
+    "/etc/nginx/nginx.conf",
+    "/etc/nginx.conf",
+    "/var/log/messages",
+    "//double",
+    "/port 8080",
+    " /port",
+    "/port\n",
+    "/too-long-command-identifier-over-24",
+    "检查 /etc/fstab 配置",
+  ]) {
+    assert.equal(extractLeadingSlashQuery(nonSlash), null, `expected null for: ${nonSlash}`);
+  }
+
+  // Custom templates rank ahead of built-ins on empty/prefix match, and command prefix ranks ahead of substring
+  const customTemplates = [
+    {
+      id: "tpl-k8s",
+      command: "k8s-pod",
+      title: "K8s Pod 异常排查",
+      description: "核查 Pod 重启事件与容器端口日志",
+      prompt: "请排查异常 Pod 状态与事件：",
+    },
+    {
+      id: "tpl-diag-db",
+      command: "diag-db",
+      title: "数据库慢查询巡检",
+      description: "检查连接池与慢日志",
+      prompt: "请只读检查数据库连接数与慢查询状态：",
+    },
+  ];
+  const allTemplates = filterSlashTemplates("", customTemplates);
+  assert.equal(allTemplates.length, 8);
+  assert.equal(allTemplates[0].command, "k8s-pod");
+  assert.equal(allTemplates[0].builtIn, false);
+  assert.equal(allTemplates[1].command, "diag-db");
+  assert.equal(allTemplates[2].command, "diagnose");
+  assert.equal(allTemplates[2].builtIn, true);
+
+  const diagFiltered = filterSlashTemplates("di", customTemplates);
+  assert.deepEqual(diagFiltered.map(item => item.command), ["diag-db", "diagnose", "disk"]);
+
+  // `po` matches `port` by command prefix ahead of `k8s-pod` (command substring)
+  const poFiltered = filterSlashTemplates("po", customTemplates);
+  assert.equal(poFiltered[0].command, "port");
+  assert.equal(poFiltered[1].command, "k8s-pod");
+
+  // Chinese title/description substring filtering
+  const titleFiltered = filterSlashTemplates("基线", customTemplates);
+  assert.deepEqual(titleFiltered.map(item => item.command), ["harden"]);
+
+  // Memory prompt block formatting & <= 2400 char cap & toggle isolation
+  const memories = [
+    { content: "  目标服务器均为 Rocky Linux 9，\r\n附带回滚步骤  ", enabled: true },
+    { content: "已停用的旧偏好条目不应出现", enabled: false },
+    { content: "排查 SSH 时优先核查 PasswordAuthentication", enabled: true },
+  ];
+  assert.equal(formatUserMemoryPromptBlock(memories, false), "");
+  assert.equal(formatUserMemoryPromptBlock([{ content: "仅停用项", enabled: false }], true), "");
+  const memBlock = formatUserMemoryPromptBlock(memories, true);
+  assert.equal(
+    memBlock,
+    "用户长期运维偏好（请在不违背安全只读与审批策略的前提下遵循）\n"
+      + "- 目标服务器均为 Rocky Linux 9， 附带回滚步骤\n"
+      + "- 排查 SSH 时优先核查 PasswordAuthentication",
+  );
+
+  const oversizedMemories = Array.from({ length: 20 }, (_, idx) => ({
+    content: `偏好-${idx}-${"优".repeat(200)}`,
+    enabled: true,
+  }));
+  const cappedBlock = formatUserMemoryPromptBlock(oversizedMemories, true);
+  assert.ok(Array.from(cappedBlock).length <= maxUserMemoryPromptChars);
+
+  // Prompt section ordering: question -> sessionInfo -> userMemory -> RAG -> terminal excerpt,
+  // while historical turns stay clean without duplicating memory blocks
+  const priorTurns: AssistantTurn[] = [
+    { question: "上一轮问题", answer: "上一轮回答", attachedTerminal: false, profileRevision: "rev-m" },
+  ];
+  const orderedMessages = assistantMessages(
+    priorTurns,
+    "当前排障问题",
+    "error: port 8080 refused",
+    "rev-m",
+    "主机：prod-rocky · 会话：SSH",
+    null,
+    "本地知识库检索参考片段：\n[1] 《网关手册》\n核对 upstream",
+    undefined,
+    memBlock,
+  );
+  assert.equal(orderedMessages.length, 3);
+  assert.equal(orderedMessages[0].content, "上一轮问题");
+  assert.ok(!orderedMessages[0].content.includes("用户长期运维偏好"));
+  const finalPrompt = orderedMessages[2].content;
+  const idxQuestion = finalPrompt.indexOf("当前排障问题");
+  const idxSession = finalPrompt.indexOf("当前终端会话信息");
+  const idxMemory = finalPrompt.indexOf("用户长期运维偏好");
+  const idxRag = finalPrompt.indexOf("本地知识库检索参考片段");
+  const idxExcerpt = finalPrompt.indexOf("用户确认共享的终端摘录");
+  assert.ok(idxQuestion >= 0 && idxQuestion < idxSession);
+  assert.ok(idxSession < idxMemory);
+  assert.ok(idxMemory < idxRag);
+  assert.ok(idxRag < idxExcerpt);
+
+  // When memory is disabled (empty string passed), prompt omits memory block completely
+  const withoutMemory = assistantMessages(priorTurns, "关闭记忆后的问题", "", "rev-m", "", null, "", undefined, "");
+  assert.ok(!withoutMemory.at(-1)!.content.includes("用户长期运维偏好"));
+
+  // Worst-case full-CJK max-budget stress test: 8000 CJK question + 320 CJK sessionInfo + 20 full CJK preferences
+  // + full CJK RAG + 8000 CJK file excerpt strictly respects `maxMessageBytes = 64 KiB` while preserving question intact
+  const maxCjkQuestion = "问".repeat(assistantQuestionLimit);
+  const maxCjkSession = "信".repeat(assistantSessionInfoLimit);
+  const maxCjkRag = formatKnowledgeRagPromptBlock([
+    { docId: "d1", docTitle: "生产网关手册", sectionTitle: "第 1 节", snippet: "知".repeat(2_000) },
+    { docId: "d2", docTitle: "数据库恢复手册", sectionTitle: "第 2 节", snippet: "识".repeat(2_000) },
+    { docId: "d3", docTitle: "内核调优手册", sectionTitle: "第 3 节", snippet: "库".repeat(2_000) },
+  ]);
+  const maxCjkExcerpt = "摘".repeat(assistantSummaryLimit);
+  const maxStressResult = assistantMessages(
+    priorTurns,
+    maxCjkQuestion,
+    maxCjkExcerpt,
+    "rev-m",
+    maxCjkSession,
+    { kind: "local-file", label: "生产网关全量错误日志归档.log" },
+    maxCjkRag,
+    undefined,
+    cappedBlock,
+  );
+  const stressContent = maxStressResult.at(-1)!.content;
+  assert.ok(Buffer.byteLength(stressContent, "utf8") <= 64 * 1024);
+  assert.ok(stressContent.startsWith(maxCjkQuestion));
+  assert.ok(stressContent.includes(`当前终端会话信息\n${maxCjkSession}`));
+  assert.ok(stressContent.includes("用户长期运维偏好"));
+  assert.ok(stressContent.includes("本地知识库检索参考片段"));
+  assert.ok(stressContent.includes("用户确认共享的文件摘录"));
 });

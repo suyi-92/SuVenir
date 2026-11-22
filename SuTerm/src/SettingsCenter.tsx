@@ -17,6 +17,8 @@ const catalog = [
   ["常用指令", "填入前预览", "命令 置顶 确认 多行 参数", "quick-command-preview"],
   ["AI 助手", "AI 服务设置", "配置 默认 预设 OpenRouter DeepSeek 模型 密钥 API Chat Completions 服务地址 流式 代理 7890 SOCKS5 直连", "assistant-profile"],
   ["AI 助手", "MCP 工具服务", "MCP 工具 Server 扩展 stdio Streamable HTTP 权限 探测 令牌", "assistant-mcp"],
+  ["AI 助手", "长期运维偏好记忆", "长期 记忆 运维 偏好 上下文 Memory 习惯", "assistant-memory"],
+  ["AI 助手", "快捷提示词模板 (/)", "快捷 提示词 模板 斜杠 Slash 指令 diagnose explain port disk systemd harden", "assistant-slash-templates"],
   ["AI 助手", "本地知识库 (RAG)", "知识库 文档 PDF DOCX Word Excel XLSX CSV Markdown 检索 引用 RAG", "assistant-knowledge"],
   ["AI 助手", "AI 会话历史", "历史 记录 持久化 SQLite 保留 清除 隐私", "assistant-history"],
   ["终端录制", "单条录制限额", "容量 MiB", "file-cap"],

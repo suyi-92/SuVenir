@@ -98,11 +98,12 @@ export function refreshAssistantKnowledge() {
   if (pendingRead) return pendingRead;
   const version = writes;
   publish({ ...snapshot, loading: true, error: "" });
-  pendingRead = invoke<AssistantKnowledgeStatus>("assistant_knowledge_status")
+  pendingRead = invoke<AssistantKnowledgeStatus | null>("assistant_knowledge_status")
     .then(
       status => {
         loaded = true;
-        if (writes === version) publish({ status, loading: false, loaded: true, error: "" });
+        const safeStatus = status && typeof status === "object" ? status : defaultStatus;
+        if (writes === version) publish({ status: safeStatus, loading: false, loaded: true, error: "" });
       },
       reason => {
         loaded = true;

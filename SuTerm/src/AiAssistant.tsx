@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type ComponentProps, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type ComponentProps, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { Button, DropdownMenu, IconButton, Notice, Popover, TextArea } from "@mono-ui/core";
-import { ArrowUp, BookOpen, ChevronDown, FileText, History, ImagePlus, MessageSquareMore, ScrollText, Square, TextCursorInput } from "lucide-react";
+import { ArrowUp, BookOpen, ChevronDown, FileText, History, ImagePlus, MessageSquareMore, ScrollText, Slash, Square, TextCursorInput } from "lucide-react";
 import { AssistantHistoryList } from "./AssistantHistoryList";
 import { AssistantKnowledgePanel } from "./AssistantKnowledgePanel";
 import { AssistantMarkdown } from "./AssistantMarkdown";
@@ -10,13 +10,14 @@ import {
   assistantDefaultImagePrompt, assistantLocalFileLimitBytes, assistantMaxImageCount,
   assistantMaxSingleImageBytes, assistantMaxTotalImageBytes, assistantMessages, assistantQuestion,
   assistantQuestionLimit, assistantRichDocumentLimitBytes, assistantSummary, assistantSummaryLimit,
-  attachmentDisplayLabel, detectAssistantImageMimeType, extractLocalTextFileExcerpt,
-  formatAssistantSessionInfo, formatCitationAuditSummary, formatImageAttachmentLabel, formatImageByteSize,
-  formatKnowledgeRagPromptBlock, formatMixedAttachmentLabel, isBinaryOfficeOrPdfFileName, isImageFileName,
+  attachmentDisplayLabel, detectAssistantImageMimeType, extractLeadingSlashQuery, extractLocalTextFileExcerpt,
+  filterSlashTemplates, formatAssistantSessionInfo, formatCitationAuditSummary, formatImageAttachmentLabel, formatImageByteSize,
+  formatKnowledgeRagPromptBlock, formatMixedAttachmentLabel, formatUserMemoryPromptBlock, isBinaryOfficeOrPdfFileName, isImageFileName,
   isLoopbackHttpEndpoint, mcpWireToolDisplayName, prepareAssistantImageAttachment, sameAssistantTarget,
   type AssistantAttachment, type AssistantAttachmentKind, type AssistantImageAttachment,
   type AssistantKnowledgeCitation, type AssistantMode, type AssistantRequestMessage,
   type AssistantSessionInfo, type AssistantTerminalTarget, type AssistantToolCall, type AssistantTurn,
+  type SlashTemplateOption,
 } from "./ai-assistant";
 import {
   getAssistantHistorySession, recordAssistantHistoryTurn, useAssistantHistoryStatus,
@@ -25,6 +26,7 @@ import {
 import {
   extractAssistantDocumentAttachment, searchAssistantKnowledge, useAssistantKnowledge,
 } from "./assistant-knowledge";
+import { useAssistantMemory, type AssistantMemorySnapshot } from "./assistant-memory";
 import {
   buildSubagentPrompt, formatMultiAgentAuditSummary, isToolAllowedForSubagent, maxSubagentRounds,
   parseDispatchSubagentsInput, parseRetrySubagentInput, restoreSubagentBoard, subagentRoleLabels,
@@ -524,7 +526,7 @@ function TurnView({
 }
 
 function Conversation({
-  sessionId, assistantMode, autoRagEnabled, profile, activationEpoch, profileLoading, profileError, switching, draftPresent, activeSessionIdRef,
+  sessionId, assistantMode, autoRagEnabled, memorySnapshot, profile, activationEpoch, profileLoading, profileError, switching, draftPresent, activeSessionIdRef,
   hasRecordedTurnRef, activeTurnPresentRef, initialSession, hidden, profilePicker, profileFeedback, visible,
   terminalTarget, sessionInfo, captureTerminal, validateTerminalTarget, onDraftCommand, onSaveCommand, onRunTool, onConfirmConnectHost,
   resolveHostName, pendingAttachment, onConsumePendingAttachment,
@@ -535,6 +537,7 @@ function Conversation({
   sessionId: string;
   assistantMode: AssistantMode;
   autoRagEnabled: boolean;
+  memorySnapshot: AssistantMemorySnapshot;
   profile: AssistantProfile;
   activationEpoch: AssistantActivation["epoch"];
   profileLoading: boolean;
@@ -580,6 +583,9 @@ function Conversation({
   const [attachment, setAttachment] = useState<AttachmentPreview | null>(null);
   const [images, setImages] = useState<AssistantImageAttachment[]>([]);
   const [dismissedInfoKey, setDismissedInfoKey] = useState<string | null>(null);
+  const [slashMenuForcedOpen, setSlashMenuForcedOpen] = useState(false);
+  const [slashDismissedInput, setSlashDismissedInput] = useState<string | null>(null);
+  const [activeSlashIndex, setActiveSlashIndex] = useState(0);
   const [error, setError] = useState("");
   const [scopeError, setScopeError] = useState("");
   const active = useRef<ActiveRequest | null>(null);
@@ -591,8 +597,20 @@ function Conversation({
   const sessionTrustedMcpToolsRef = useRef<Set<string>>(new Set());
   const localFileInputRef = useRef<HTMLInputElement>(null);
   const imageFileInputRef = useRef<HTMLInputElement>(null);
+  const editorInputRef = useRef<HTMLTextAreaElement>(null);
   const transcript = useRef<HTMLDivElement>(null);
   const followReply = useRef(true);
+  const leadingSlashQuery = extractLeadingSlashQuery(question);
+  const autoSlashOpen = !pending && leadingSlashQuery !== null && slashDismissedInput !== question;
+  const slashQuery = autoSlashOpen ? leadingSlashQuery : (slashMenuForcedOpen && !pending ? "" : null);
+  const slashOptions = slashQuery !== null ? filterSlashTemplates(slashQuery, memorySnapshot.templates) : [];
+  const slashMenuOpen = slashQuery !== null && slashOptions.length > 0;
+  const safeSlashIndex = slashOptions.length > 0 ? Math.min(activeSlashIndex, slashOptions.length - 1) : 0;
+  const slashListboxId = `ai-slash-listbox-${sessionId}`;
+  const slashOptionId = (cmd: string) => `ai-slash-opt-${sessionId}-${cmd}`;
+  const activeSlashOptionId = slashMenuOpen && slashOptions[safeSlashIndex]
+    ? slashOptionId(slashOptions[safeSlashIndex].command)
+    : undefined;
   const stale = attachment !== null && attachment.target !== null && !sameAssistantTarget(attachment.target, terminalTarget);
   const profileIssue = profileError || scopeError;
   const profileUnavailable = profileLoading || !!profileIssue;
@@ -654,6 +672,103 @@ function Conversation({
     setAttachment(pendingAttachment.attachment);
     setError("");
   }, [pendingAttachment, onConsumePendingAttachment]);
+
+  useEffect(() => {
+    setActiveSlashIndex(0);
+  }, [slashQuery]);
+
+  function applySlashTemplate(template: SlashTemplateOption) {
+    const replaceWholeInput = leadingSlashQuery !== null || !question.trim();
+    const rawNext = replaceWholeInput
+      ? template.prompt
+      : `${question.replace(/\s+$/u, "")}\n${template.prompt}`;
+    let nextText = rawNext.slice(0, assistantQuestionLimit);
+    if (rawNext.length > assistantQuestionLimit) {
+      const lastCode = nextText.charCodeAt(nextText.length - 1);
+      if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+        nextText = nextText.slice(0, -1);
+      }
+    }
+    setQuestion(nextText);
+    setSlashMenuForcedOpen(false);
+    setSlashDismissedInput(null);
+    setActiveSlashIndex(0);
+    setError("");
+    requestAnimationFrame(() => {
+      const input = editorInputRef.current;
+      if (!input) return;
+      input.focus({ preventScroll: true });
+      const end = input.value.length;
+      input.setSelectionRange(end, end);
+    });
+  }
+
+  function toggleSlashTemplateMenu() {
+    if (pending) return;
+    if (slashMenuOpen) {
+      setSlashMenuForcedOpen(false);
+      if (leadingSlashQuery !== null) {
+        if (question === "/") setQuestion("");
+        else setSlashDismissedInput(question);
+      }
+      editorInputRef.current?.focus({ preventScroll: true });
+      return;
+    }
+    setActiveSlashIndex(0);
+    setSlashDismissedInput(null);
+    if (!question.trim()) {
+      setSlashMenuForcedOpen(false);
+      setQuestion("/");
+    } else if (leadingSlashQuery === null) {
+      setSlashMenuForcedOpen(true);
+    }
+    requestAnimationFrame(() => {
+      const input = editorInputRef.current;
+      if (!input) return;
+      input.focus({ preventScroll: true });
+      const end = input.value.length;
+      input.setSelectionRange(end, end);
+    });
+  }
+
+  function handleEditorKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (!slashMenuOpen || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      const nextIdx = (safeSlashIndex + 1) % slashOptions.length;
+      setActiveSlashIndex(nextIdx);
+      const nextCmd = slashOptions[nextIdx]?.command;
+      if (nextCmd) document.getElementById(slashOptionId(nextCmd))?.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      const nextIdx = (safeSlashIndex + slashOptions.length - 1) % slashOptions.length;
+      setActiveSlashIndex(nextIdx);
+      const nextCmd = slashOptions[nextIdx]?.command;
+      if (nextCmd) document.getElementById(slashOptionId(nextCmd))?.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (
+      (event.key === "Enter" || event.key === "Tab")
+      && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey
+    ) {
+      const selected = slashOptions[safeSlashIndex];
+      if (selected) {
+        event.preventDefault();
+        applySlashTemplate(selected);
+      }
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      setSlashMenuForcedOpen(false);
+      if (leadingSlashQuery !== null) {
+        setSlashDismissedInput(question);
+      }
+    }
+  }
 
   function readTerminal(kind: "selection" | "tail") {
     if (active.current) return;
@@ -806,6 +921,8 @@ function Conversation({
     setTurns(previous => [...previous.slice(1 - transcriptTurnLimit), finalized]);
     if (outcome === "complete") {
       setQuestion("");
+      setSlashMenuForcedOpen(false);
+      setSlashDismissedInput(null);
       setAttachment(null);
       imagesRef.current = [];
       setImages([]);
@@ -1668,6 +1785,10 @@ function Conversation({
         }
       }
       const knowledgeContext = formatKnowledgeRagPromptBlock(ragCitations);
+      const userMemoryBlock = formatUserMemoryPromptBlock(
+        memorySnapshot.memories,
+        memorySnapshot.memoryEnabled,
+      );
       const baseMessages = assistantMessages(
         turns.filter(turn => turn.outcome === "complete"),
         displayedQuestion,
@@ -1679,6 +1800,7 @@ function Conversation({
         sentImages.length > 0
           ? sentImages.map(img => ({ mimeType: img.mimeType, dataBase64: img.dataBase64 }))
           : undefined,
+        userMemoryBlock,
       );
       const attachmentMeta: AttachmentMeta | null = source && sentImages.length > 0
         ? { kind: source.kind, label: formatMixedAttachmentLabel(source.label, sentImages.length) }
@@ -2083,13 +2205,53 @@ function Conversation({
         <button type="button" className="ai-assistant-context-restore" disabled={!!pending}
           onClick={() => setDismissedInfoKey(null)}>恢复</button>
       </div>)}
+      {slashMenuOpen && <div id={slashListboxId} className="ai-assistant-slash-menu" role="listbox" aria-label="快捷提示词模板列表">
+        {slashOptions.map((item, idx) => {
+          const isActive = idx === safeSlashIndex;
+          return <div key={`${item.builtIn ? "builtin" : "custom"}:${item.id}`}
+            id={slashOptionId(item.command)}
+            role="option"
+            aria-selected={isActive}
+            className="ai-assistant-slash-option"
+            data-active={isActive || undefined}
+            onMouseEnter={() => setActiveSlashIndex(idx)}
+            onMouseDown={event => event.preventDefault()}
+            onClick={() => applySlashTemplate(item)}>
+            <div className="ai-assistant-slash-option-head">
+              <code className="ai-assistant-slash-cmd">/{item.command}</code>
+              <strong className="ai-assistant-slash-title">{item.title}</strong>
+              <span className="ai-assistant-slash-badge" data-builtin={item.builtIn ? "true" : "false"}>
+                {item.builtIn ? "内置" : "自定义"}
+              </span>
+            </div>
+            {item.description && <span className="ai-assistant-slash-desc">{item.description}</span>}
+          </div>;
+        })}
+      </div>}
       <div className="ai-assistant-editor">
-        <textarea className="ai-assistant-editor-input" aria-label="要发送的问题" placeholder={images.length > 0 ? "输入问题（留空则直接分析所附图片）" : "输入问题"}
+        <textarea ref={editorInputRef} className="ai-assistant-editor-input" aria-label="要发送的问题"
+          aria-controls={slashMenuOpen ? slashListboxId : undefined}
+          aria-activedescendant={activeSlashOptionId}
+          placeholder={images.length > 0 ? "输入问题（留空则直接分析所附图片）" : "输入问题（输入 / 调用快捷提示词）"}
           rows={2} value={question} disabled={!!pending} maxLength={assistantQuestionLimit}
+          onKeyDown={handleEditorKeyDown}
           onPaste={handleEditorPaste}
-          onChange={event => setQuestion(event.target.value)} />
+          onChange={event => {
+            const nextVal = event.target.value;
+            setQuestion(nextVal);
+            setSlashMenuForcedOpen(false);
+            setSlashDismissedInput(null);
+          }} />
         <div className="ai-assistant-editor-toolbar">
-          {((!attachment || stale) || images.length < assistantMaxImageCount) && <div className="ai-assistant-capture-actions">
+          <div className="ai-assistant-capture-actions">
+            <SuTermTooltip content="插入 / 快捷提示词模板">
+              <Button type="button" size="sm" variant={slashMenuOpen ? "secondary" : "ghost"} data-icon-only
+                aria-label="快捷提示词模板" aria-haspopup="listbox" aria-expanded={slashMenuOpen}
+                aria-controls={slashMenuOpen ? slashListboxId : undefined}
+                disabled={!!pending} onClick={toggleSlashTemplateMenu}>
+                <Slash size={15} aria-hidden="true" />
+              </Button>
+            </SuTermTooltip>
             {(!attachment || stale) && <SuTermTooltip content="添加本地文件（支持文本、PDF、Word、Excel、CSV）">
               <Button type="button" size="sm" variant="ghost" data-icon-only aria-label="添加本地文本文件"
                 disabled={!!pending} onClick={() => localFileInputRef.current?.click()}>
@@ -2116,7 +2278,7 @@ function Conversation({
                 </Button>
               </SuTermTooltip>
             </>}
-          </div>}
+          </div>
           {profilePicker}
           <SuTermTooltip content={sendLabel}>
             <Button type={pending ? "button" : "submit"} size="sm" variant={pending ? "secondary" : "primary"}
@@ -2141,6 +2303,8 @@ export function AiAssistant({ onClose, onOpenSettings, enabledMcpToolCount = 0, 
   const { collection: { profiles, defaultId, active }, loading, loaded: profilesLoaded, error } = useAssistantProfiles(conversationProps.visible);
   const historyState = useAssistantHistoryStatus(conversationProps.visible);
   const knowledgeState = useAssistantKnowledge(conversationProps.visible);
+  const memoryState = useAssistantMemory(conversationProps.visible);
+  const enabledMemoryCount = memoryState.snapshot.memories.filter(item => item.enabled).length;
   const [assistantMode, setAssistantMode] = useState<AssistantMode>(readInitialAssistantMode);
   const [conversationId, setConversationId] = useState(0);
   const [draftSessionId, setDraftSessionId] = useState(() => crypto.randomUUID());
@@ -2318,6 +2482,10 @@ export function AiAssistant({ onClose, onOpenSettings, enabledMcpToolCount = 0, 
         <dd>{knowledgeState.status.enabledCount > 0
           ? `已启用 ${knowledgeState.status.enabledCount} 篇（${knowledgeState.status.autoRag ? "自动检索开启" : "仅工具按需检索"}）`
           : "暂无启用文档"}</dd>
+        <dt>长期偏好记忆</dt>
+        <dd>{memoryState.snapshot.memoryEnabled
+          ? (enabledMemoryCount > 0 ? `已启用 ${enabledMemoryCount} 条偏好` : "已开启（暂无条目）")
+          : "已关闭"}</dd>
         <dt>网络代理</dt><dd>{isLoopbackHttpEndpoint(profile.endpoint)
           ? "本机回环直连（跳过代理）"
           : assistantProxyLabels[profile.proxyMode ?? "system"]}</dd>
@@ -2461,7 +2629,7 @@ export function AiAssistant({ onClose, onOpenSettings, enabledMcpToolCount = 0, 
         />
       </>}
       <Conversation key={conversationKey} sessionId={currentSessionId} assistantMode={assistantMode}
-        autoRagEnabled={autoRagEnabled} profile={profile} activationEpoch={active.epoch}
+        autoRagEnabled={autoRagEnabled} memorySnapshot={memoryState.snapshot} profile={profile} activationEpoch={active.epoch}
         profileLoading={loading} profileError={error} switching={switching} draftPresent={draftPresent}
         activeSessionIdRef={activeSessionIdRef} hasRecordedTurnRef={hasRecordedTurnRef}
         activeTurnPresentRef={activeTurnPresentRef} initialSession={activeLoadedSession} hidden={subviewOpen}

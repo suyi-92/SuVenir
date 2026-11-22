@@ -107,6 +107,46 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
       knowledgeStore = next;
       localStorage.setItem(knowledgeStorageKey, JSON.stringify(next));
     };
+    const memoryStorageKey = "e2e.assistant-memory";
+    type MockMemoryItem = { id: string; content: string; enabled: boolean; updatedAt: number };
+    type MockSlashTemplate = { id: string; command: string; title: string; description: string; prompt: string; updatedAt: number };
+    let memoryStore: { memoryEnabled: boolean; memories: MockMemoryItem[]; templates: MockSlashTemplate[] } =
+      JSON.parse(localStorage.getItem(memoryStorageKey) ?? "null") ?? { memoryEnabled: true, memories: [], templates: [] };
+    const persistMemory = (next: typeof memoryStore) => {
+      memoryStore = next;
+      localStorage.setItem(memoryStorageKey, JSON.stringify(next));
+    };
+    const secretRejectMessage = "长期记忆与快捷模板仅用于保存非敏感运维偏好或指令提示，请勿填入密钥、令牌或密码。";
+    const builtInSlashNames = new Set(["diagnose", "explain", "port", "disk", "systemd", "harden"]);
+    const mockIsPlaceholderVal = (val: string) => {
+      if (val.length < 4) return true;
+      if (!/^[!-~]+$/u.test(val)) return true;
+      if (/^[<${%]|^[xX*._?-]+$/u.test(val)) return true;
+      return /^(true|false|null|none|empty|unset|redacted|placeholder|your_api_key|your_password|your_token|your_secret|changeme|example)$/iu.test(val);
+    };
+    const mockContainsSecret = (text: string) => {
+      if (!text) return false;
+      if (/-----BEGIN |PRIVATE KEY/iu.test(text)) return true;
+      if (/(?<![A-Za-z0-9])(sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9_-]{8,}|github_pat_[A-Za-z0-9_-]{8,}|glpat-[A-Za-z0-9_-]{8,}|xoxb-[A-Za-z0-9_-]{8,})/iu.test(text)) return true;
+      if (/(?<![A-Za-z0-9])AKIA[A-Z0-9]{12,}/u.test(text)) return true;
+      for (const m of text.matchAll(/(?<![A-Za-z0-9])bearer[ \t]+([^\s"';,\])]+)/giu)) {
+        const ascii = /^[\x21-\x7e]+/u.exec(m[1])?.[0]?.replace(/["',;)\]}]+$/u, "") ?? "";
+        if (ascii.length >= 12 && !mockIsPlaceholderVal(ascii)) return true;
+      }
+      for (const m of text.matchAll(/(?<![A-Za-z0-9])(?:api_key|apikey|password|passwd|secret|access_token)["']?[ \t]{0,2}[=:][ \t]{0,4}(.+)/giu)) {
+        let rest = m[1];
+        if (rest.startsWith('"') || rest.startsWith("'")) {
+          const q = rest[0];
+          const inner = rest.slice(1);
+          const qEnd = inner.indexOf(q);
+          rest = (qEnd >= 0 ? inner.slice(0, qEnd) : inner).replace(/^[ \t]+/u, "");
+        }
+        if (/^[<${%]/u.test(rest)) continue;
+        const asciiPrefix = /^[\x21-\x7e]+/u.exec(rest)?.[0]?.replace(/["',;)\]}].*$/u, "") ?? "";
+        if (asciiPrefix.length >= 4 && !mockIsPlaceholderVal(asciiPrefix)) return true;
+      }
+      return false;
+    };
     const detectDocType = (fileName: string) => {
       const lower = fileName.toLowerCase();
       if (lower.endsWith(".pdf")) return "pdf";
@@ -625,6 +665,75 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
           text: text.slice(0, 8_000),
           sourceNote: `已从 ${labelMap[fileType] ?? "文档"}提取纯文本（1 节 / 页）。`,
         };
+      }
+      if (command === "assistant_memory_get") {
+        return structuredClone(memoryStore);
+      }
+      if (command === "assistant_memory_set_enabled") {
+        persistMemory({ ...memoryStore, memoryEnabled: Boolean(args.enabled) });
+        return structuredClone(memoryStore);
+      }
+      if (command === "assistant_memory_save_item") {
+        const input = args.input as { id?: string; content: string; enabled: boolean };
+        const content = String(input.content ?? "").replace(/[\u0000-\u001f\u007f-\u009f\s]+/gu, " ").trim();
+        if (!content) throw "请输入运维偏好内容。";
+        if (Array.from(content).length > 240) throw "单条运维偏好不能超过 240 个字符。";
+        if (mockContainsSecret(content)) throw secretRejectMessage;
+        const targetId = input.id ? String(input.id).trim() : "";
+        if (!targetId && memoryStore.memories.length >= 20) {
+          throw "长期运维偏好最多保存 20 条，请先删除不再需要的条目。";
+        }
+        if (memoryStore.memories.some(m => m.id !== targetId && m.content.toLowerCase() === content.toLowerCase())) {
+          throw "该运维偏好已存在。";
+        }
+        const now = Date.now();
+        const nextMemories = targetId
+          ? memoryStore.memories.map(m => m.id === targetId ? { ...m, content, enabled: Boolean(input.enabled), updatedAt: now } : m)
+          : [...memoryStore.memories, { id: crypto.randomUUID(), content, enabled: Boolean(input.enabled), updatedAt: now }];
+        persistMemory({ ...memoryStore, memories: nextMemories });
+        return structuredClone(memoryStore);
+      }
+      if (command === "assistant_memory_delete_item") {
+        persistMemory({ ...memoryStore, memories: memoryStore.memories.filter(m => m.id !== args.id) });
+        return structuredClone(memoryStore);
+      }
+      if (command === "assistant_memory_clear_items") {
+        persistMemory({ ...memoryStore, memories: [] });
+        return structuredClone(memoryStore);
+      }
+      if (command === "assistant_slash_template_save") {
+        const input = args.input as { id?: string; command: string; title: string; description?: string; prompt: string };
+        const rawCmd = String(input.command ?? "").trim();
+        const strippedCmd = rawCmd.startsWith("/") ? rawCmd.slice(1) : rawCmd;
+        const normCmd = strippedCmd.toLowerCase();
+        if (!/^[a-z][a-z0-9_-]{1,23}$/u.test(normCmd)) {
+          throw "快捷指令标识需以英文字母开头，仅含小写字母、数字、连字符或下划线（2–24 位）。";
+        }
+        if (builtInSlashNames.has(normCmd)) {
+          throw "该指令标识已被内置快捷模板占用，请更换名称。";
+        }
+        const title = String(input.title ?? "").replace(/[\u0000-\u001f\u007f-\u009f\s]+/gu, " ").trim();
+        if (!title) throw "请输入快捷模板标题。";
+        const description = String(input.description ?? "").replace(/[\u0000-\u001f\u007f-\u009f\s]+/gu, " ").trim();
+        const prompt = String(input.prompt ?? "").replace(/\r\n?/gu, "\n").trim();
+        if (!prompt) throw "请输入快捷模板提示词内容。";
+        if (mockContainsSecret(title) || mockContainsSecret(description) || mockContainsSecret(prompt)) {
+          throw secretRejectMessage;
+        }
+        const targetId = input.id ? String(input.id).trim() : "";
+        if (memoryStore.templates.some(t => t.id !== targetId && t.command === normCmd)) {
+          throw "已存在同名的自定义快捷指令。";
+        }
+        const now = Date.now();
+        const nextTemplates = targetId
+          ? memoryStore.templates.map(t => t.id === targetId ? { ...t, command: normCmd, title, description, prompt, updatedAt: now } : t)
+          : [...memoryStore.templates, { id: crypto.randomUUID(), command: normCmd, title, description, prompt, updatedAt: now }];
+        persistMemory({ ...memoryStore, templates: nextTemplates });
+        return structuredClone(memoryStore);
+      }
+      if (command === "assistant_slash_template_delete") {
+        persistMemory({ ...memoryStore, templates: memoryStore.templates.filter(t => t.id !== args.id) });
+        return structuredClone(memoryStore);
       }
       throw new Error("Unexpected assistant command");
     };
@@ -2241,4 +2350,135 @@ test("Stage 5+ Task 3 pastes and uploads screenshots with magic-byte checks, sen
   await expect(log(page)).toContainText("图片附件 · grafana-502.webp");
   await expect(log(page)).toContainText("含 1 张图片");
   await expect(log(page).locator("img")).toHaveCount(0);
+});
+
+test("Stage 5+ Task 4 manages bounded ops preferences and custom slash templates, avoids path false triggers, and isolates memory from stored history", async ({ page }) => {
+  await installAssistantMock(page);
+  await page.goto("/");
+  await openSettings(page);
+  const view = settings(page);
+
+  // 1. Secret-like preferences (`sk-...` and `password=Secret123!@#，切勿修改`) are blocked, while benign ops preference saves cleanly
+  const memInput = view.getByLabel("运维偏好内容", { exact: true });
+  for (const secretInput of [
+    "测试调用密钥 sk-1234567890abcdef",
+    "数据库连接参数 password=Secret123!@#，切勿修改",
+  ]) {
+    await memInput.fill(secretInput);
+    await view.getByRole("button", { name: "添加偏好", exact: true }).click();
+    await expect(
+      view.getByText("长期记忆与快捷模板仅用于保存非敏感运维偏好或指令提示，请勿填入密钥、令牌或密码。", { exact: true }),
+    ).toBeVisible();
+  }
+  await expect(view.getByRole("list", { name: "已保存的运维偏好", exact: true })).toHaveCount(0);
+
+  const savedPreference = "目标主机均为 Rocky Linux 9，排查 SSH 时优先核查 PasswordAuthentication 并附带回滚步骤";
+  await memInput.fill(savedPreference);
+  await view.getByRole("button", { name: "添加偏好", exact: true }).click();
+  await expect(view.getByText("已添加长期运维偏好。", { exact: true })).toBeVisible();
+  const memList = view.getByRole("list", { name: "已保存的运维偏好", exact: true });
+  await expect(memList).toContainText(savedPreference);
+  await expect(memList).toContainText("已启用");
+
+  // Built-in command name conflict (`/diagnose`) is rejected, then custom `/k8s-pod` saves cleanly
+  await view.getByRole("button", { name: "新增快捷模板", exact: true }).click();
+  await view.getByLabel("快捷指令标识", { exact: true }).fill("/diagnose");
+  await view.getByLabel("模板标题", { exact: true }).fill("冲突指令");
+  await view.getByLabel("提示词内容", { exact: true }).fill("测试冲突提示词");
+  await view.getByRole("button", { name: "保存快捷模板", exact: true }).click();
+  await expect(view.getByText("该指令标识已被内置快捷模板占用，请更换名称。", { exact: true })).toBeVisible();
+
+  const customPrompt = "请排查当前 K8s 命名空间中 CrashLoopBackOff 的 Pod 事件与最近容器日志：";
+  await view.getByLabel("快捷指令标识", { exact: true }).fill("/K8s-Pod");
+  await view.getByLabel("模板标题", { exact: true }).fill("K8s Pod 异常排查");
+  await view.getByLabel("模板说明（可选）", { exact: true }).fill("核查 Pod 事件、重启原因与日志");
+  await view.getByLabel("提示词内容", { exact: true }).fill(customPrompt);
+  await view.getByRole("button", { name: "保存快捷模板", exact: true }).click();
+  await expect(view.getByText("自定义快捷模板已保存。", { exact: true })).toBeVisible();
+  const tplList = view.getByRole("list", { name: "已保存的自定义快捷模板", exact: true });
+  await expect(tplList).toContainText("/k8s-pod");
+  await expect(tplList).toContainText("K8s Pod 异常排查");
+
+  await view.getByRole("button", { name: "关闭", exact: true }).last().click();
+
+  // 2. Verify sidebar Connection Details displays `已启用 1 条偏好`
+  await toggle(page).click();
+  await panel(page).getByRole("button", { name: "AI 连接详情", exact: true }).click();
+  const detailsDialog = page.getByRole("dialog", { name: "AI 连接详情", exact: true });
+  await expect(detailsDialog).toContainText("长期偏好记忆");
+  await expect(detailsDialog).toContainText("已启用 1 条偏好");
+  await panel(page).getByRole("button", { name: "AI 连接详情", exact: true }).click();
+
+  // 3. Typing a Linux path `/etc/nginx.conf` must NOT pop up the slash template listbox
+  const slashListbox = panel(page).getByRole("listbox", { name: "快捷提示词模板列表", exact: true });
+  await question(page).fill("/etc/nginx.conf");
+  await expect(slashListbox).toHaveCount(0);
+
+  // Clear and type `/k8s` -> listbox pops up with scoped ARIA bindings -> press Enter -> fills prompt without sending!
+  await question(page).fill("/k8s");
+  await expect(slashListbox).toBeVisible();
+  await expect(slashListbox.getByRole("option")).toHaveCount(1);
+  await expect(slashListbox).toContainText("/k8s-pod");
+  await expect(slashListbox).toContainText("自定义");
+  const listboxId = await slashListbox.getAttribute("id");
+  const activeOptionId = await slashListbox.getByRole("option").first().getAttribute("id");
+  expect(listboxId).toMatch(/^ai-slash-listbox-/u);
+  expect(activeOptionId).toMatch(/^ai-slash-opt-.*-k8s-pod$/u);
+  await expect(question(page)).toHaveAttribute("aria-controls", listboxId!);
+  await expect(question(page)).toHaveAttribute("aria-activedescendant", activeOptionId!);
+  await expect(panel(page).getByRole("button", { name: "快捷提示词模板", exact: true })).toHaveAttribute("aria-haspopup", "listbox");
+  await expect(panel(page).getByRole("button", { name: "快捷提示词模板", exact: true })).toHaveAttribute("aria-controls", listboxId!);
+
+  await question(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(slashListbox).toHaveCount(0);
+  await expect(question(page)).toHaveValue(customPrompt);
+  expect((await getFixture(page)).chats).toHaveLength(0);
+
+  // Append extra context and send
+  const fullSentQuestion = `${customPrompt} billing-api-7f8c9`;
+  await question(page).fill(fullSentQuestion);
+  await send(page).click();
+
+  // 4. Verify `assistant_chat_stream` receives user memory block + template prompt, while `historyWrites` question omits memory block
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(1);
+  const firstTurnPayload = (await getFixture(page)).chats[0].messages[0].content ?? "";
+  expect(firstTurnPayload).toContain(fullSentQuestion);
+  expect(firstTurnPayload).toContain("用户长期运维偏好（请在不违背安全只读与审批策略的前提下遵循）");
+  expect(firstTurnPayload).toContain(`- ${savedPreference}`);
+
+  await emit(page, 0, { type: "delta", text: "请先执行 kubectl describe pod billing-api-7f8c9 查看退出码，变更前备份 Deployment。" });
+  await finish(page, 0);
+
+  await expect.poll(async () => (await getFixture(page)).historyWrites.length).toBe(1);
+  const recordedTurn = (await getFixture(page)).historyWrites[0];
+  expect(recordedTurn.question).toBe(fullSentQuestion);
+  expect(recordedTurn.question).not.toContain("用户长期运维偏好");
+  expect(recordedTurn.question).not.toContain(savedPreference);
+
+  // Disable global memory toggle -> send another turn -> verify neither turn 1 nor turn 2 carries user memory block
+  await openSettings(page);
+  await settings(page).getByRole("checkbox", { name: "启用长期运维偏好记忆", exact: true }).click();
+  await expect(settings(page).getByText("已关闭长期运维偏好记忆。", { exact: true })).toBeVisible();
+  await settings(page).getByRole("button", { name: "关闭", exact: true }).last().click();
+
+  await panel(page).getByRole("button", { name: "AI 连接详情", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "AI 连接详情", exact: true })).toContainText("已关闭");
+  await panel(page).getByRole("button", { name: "AI 连接详情", exact: true }).click();
+
+  // Also verify toolbar `/` button opens built-in + custom templates and Escape dismisses cleanly
+  await panel(page).getByRole("button", { name: "快捷提示词模板", exact: true }).click();
+  await expect(slashListbox).toBeVisible();
+  await expect(slashListbox).toContainText("/port");
+  await page.keyboard.press("Escape");
+  await expect(slashListbox).toHaveCount(0);
+
+  await question(page).fill("继续核查 Pod 对应的 Service 端口映射");
+  await send(page).click();
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(2);
+  const secondChatMessages = (await getFixture(page)).chats[1].messages;
+  expect(JSON.stringify(secondChatMessages)).not.toContain("用户长期运维偏好");
+  expect(JSON.stringify(secondChatMessages)).not.toContain(savedPreference);
+  await emit(page, 1, { type: "delta", text: "请执行 kubectl get svc,ep 核对后端 Endpoints。" });
+  await finish(page, 1);
 });

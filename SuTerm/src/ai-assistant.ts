@@ -7,6 +7,8 @@ export const assistantMaxImageCount = 4;
 export const assistantMaxSingleImageBytes = 4 * 1024 * 1024;
 export const assistantMaxTotalImageBytes = 8 * 1024 * 1024;
 export const assistantDefaultImagePrompt = "请分析所附图片中的界面、报错或监控信息并给出排查建议。";
+export const maxUserMemoryPromptChars = 2_400;
+const userMemoryPromptHeader = "用户长期运维偏好（请在不违背安全只读与审批策略的前提下遵循）";
 const maxKnowledgeRagChars = 6_000;
 const maxMessageBytes = 64 * 1024;
 const historyByteLimit = 64 * 1024;
@@ -426,6 +428,166 @@ export function formatCitationAuditSummary(hits: readonly AssistantKnowledgeCita
   return `已引用知识库：${shown || "本地文档"}${titles.length > 3 ? "等" : ""}（${hits.length} 处片段）`;
 }
 
+export interface CustomSlashTemplateItem {
+  id: string;
+  command: string;
+  title: string;
+  description: string;
+  prompt: string;
+  updatedAt?: number;
+}
+
+export interface SlashTemplateOption {
+  id: string;
+  command: string;
+  title: string;
+  description: string;
+  prompt: string;
+  builtIn: boolean;
+}
+
+export const builtInSlashTemplates: readonly SlashTemplateOption[] = [
+  {
+    id: "builtin-diagnose",
+    command: "diagnose",
+    title: "主机快速巡检",
+    description: "非侵入式检查负载、高占用进程、磁盘与近期错误日志",
+    prompt: "请对当前主机进行非侵入式快速巡检：依次核查系统负载（uptime/load）、CPU 与内存高占用进程、各分区磁盘与 inode 使用率，以及近期关键错误日志，汇总异常点并给出下一步排查建议。",
+    builtIn: true,
+  },
+  {
+    id: "builtin-explain",
+    command: "explain",
+    title: "解释报错与日志",
+    description: "解析终端报错或配置含义并给出定位修复步骤",
+    prompt: "请详细解析所附或下方补充的报错输出、日志片段或配置项含义，说明触发根因、影响范围，并给出安全的验证方法与分步修复建议（附回滚注意项）：",
+    builtIn: true,
+  },
+  {
+    id: "builtin-port",
+    command: "port",
+    title: "端口与监听排查",
+    description: "核查监听进程、连接状态、防火墙与反向代理链路",
+    prompt: "请协助排查目标端口与网络监听异常：只读核查监听进程（ss -tulpn）、TCP 连接状态统计、防火墙规则及反向代理转发链路，定位端口不通或连接超时的原因。",
+    builtIn: true,
+  },
+  {
+    id: "builtin-disk",
+    command: "disk",
+    title: "磁盘与大文件分析",
+    description: "分析分区容量、inode 占用与高占用目录清理方案",
+    prompt: "请协助分析当前主机磁盘空间或 inode 告警：只读核查各挂载点使用率（df -h / df -i）、高占用目录分布与已删除未释放文件句柄，并给出安全可回滚的归档清理方案。",
+    builtIn: true,
+  },
+  {
+    id: "builtin-systemd",
+    command: "systemd",
+    title: "服务状态与日志",
+    description: "排查 systemd 单元状态、重启原因与 journalctl 日志",
+    prompt: "请协助排查目标 systemd 服务异常：只读检查单元运行状态（systemctl status --no-pager）、最近异常退出原因（journalctl -u <服务名> -n 100 --no-pager）及依赖配置，给出修复与验证步骤。",
+    builtIn: true,
+  },
+  {
+    id: "builtin-harden",
+    command: "harden",
+    title: "安全基线核查",
+    description: "只读核查 SSH 配置、特权账户、暴露端口与权限基线",
+    prompt: "请对当前 Linux 主机执行只读安全基线核查：检查 sshd_config 关键认证项、UID 0 与可登录特权账户、公网监听端口、计划任务及关键系统文件权限，列出风险项与加固建议（修改前需说明回退方式）。",
+    builtIn: true,
+  },
+];
+
+export function extractLeadingSlashQuery(inputText: string): string | null {
+  const match = /^\/([a-zA-Z0-9_-]{0,24})$/u.exec(inputText);
+  return match ? match[1].toLowerCase() : null;
+}
+
+export function filterSlashTemplates(
+  query: string,
+  customTemplates: readonly CustomSlashTemplateItem[] = [],
+): SlashTemplateOption[] {
+  const normalizedQuery = query.trim().replace(/^\/+/u, "").toLowerCase();
+  const customOptions: SlashTemplateOption[] = customTemplates
+    .map(item => ({
+      id: item.id,
+      command: cleanSingleLine(item.command, 24).replace(/^\/+/u, "").toLowerCase(),
+      title: cleanSingleLine(item.title, 40),
+      description: cleanSingleLine(item.description ?? "", 80),
+      prompt: item.prompt.replace(controls, "").trim(),
+      builtIn: false,
+    }))
+    .filter(item => Boolean(item.command && item.title && item.prompt));
+
+  const merged: SlashTemplateOption[] = [...customOptions, ...builtInSlashTemplates];
+  if (!normalizedQuery) return merged;
+
+  const scored: Array<{ item: SlashTemplateOption; tier: number; order: number }> = [];
+  merged.forEach((item, order) => {
+    const cmdLower = item.command.toLowerCase();
+    const titleLower = item.title.toLowerCase();
+    const descLower = item.description.toLowerCase();
+    if (cmdLower.startsWith(normalizedQuery)) {
+      scored.push({ item, tier: item.builtIn ? 1 : 0, order });
+    } else if (
+      cmdLower.includes(normalizedQuery)
+      || titleLower.includes(normalizedQuery)
+      || descLower.includes(normalizedQuery)
+    ) {
+      scored.push({ item, tier: item.builtIn ? 3 : 2, order });
+    }
+  });
+  scored.sort((a, b) => a.tier - b.tier || a.order - b.order);
+  return scored.map(entry => entry.item);
+}
+
+export function formatUserMemoryPromptBlock(
+  memories: ReadonlyArray<{ content: string; enabled: boolean }>,
+  memoryEnabled: boolean,
+): string {
+  if (!memoryEnabled || !memories.length) return "";
+  const bullets: string[] = [];
+  let usedChars = Array.from(userMemoryPromptHeader).length;
+  for (const entry of memories) {
+    if (!entry.enabled) continue;
+    const cleaned = cleanSingleLine(entry.content, 240);
+    if (!cleaned) continue;
+    const line = `- ${cleaned}`;
+    const lineChars = Array.from(line).length;
+    if (usedChars + 1 + lineChars <= maxUserMemoryPromptChars) {
+      bullets.push(line);
+      usedChars += 1 + lineChars;
+    } else {
+      const remaining = maxUserMemoryPromptChars - usedChars - 4;
+      if (remaining >= 12) {
+        bullets.push(`- ${Array.from(cleaned).slice(0, remaining).join("").trimEnd()}…`);
+      }
+      break;
+    }
+  }
+  if (!bullets.length) return "";
+  return `${userMemoryPromptHeader}\n${bullets.join("\n")}`;
+}
+
+function truncateUtf8(text: string, maxBytes: number): string {
+  if (maxBytes <= 0 || !text) return "";
+  if (encoder.encode(text).length <= maxBytes) return text;
+  const ellipsis = "…";
+  const ellipsisBytes = 3;
+  if (maxBytes <= ellipsisBytes) return "";
+  const targetBytes = maxBytes - ellipsisBytes;
+  let usedBytes = 0;
+  const kept: string[] = [];
+  for (const ch of text) {
+    const cp = ch.codePointAt(0)!;
+    const chBytes = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    if (usedBytes + chBytes > targetBytes) break;
+    kept.push(ch);
+    usedBytes += chBytes;
+  }
+  const prefix = kept.join("").trimEnd();
+  return prefix ? `${prefix}${ellipsis}` : "";
+}
+
 export function assistantMessages(
   turns: readonly AssistantTurn[],
   question: string,
@@ -435,6 +597,7 @@ export function assistantMessages(
   attachmentMeta?: { kind: AssistantAttachmentKind; label?: string } | null,
   knowledgeContext = "",
   currentImages?: readonly AssistantImageInput[],
+  userMemoryContext = "",
 ): AssistantMessage[] {
   const imagePayload: AssistantImageInput[] | undefined = currentImages && currentImages.length > 0
     ? currentImages.map(item => ({ mimeType: item.mimeType, dataBase64: item.dataBase64 }))
@@ -442,21 +605,66 @@ export function assistantMessages(
   const cleaned = assistantQuestion(question) || (imagePayload ? assistantDefaultImagePrompt : "");
   if (!cleaned) throw new Error("请输入要发送的问题。");
   const info = cleanSingleLine(sessionInfo, assistantSessionInfoLimit);
+  const memory = Array.from(userMemoryContext.replace(controls, "").trim())
+    .slice(0, maxUserMemoryPromptChars)
+    .join("");
   const context = assistantSummary(summary);
   const rag = knowledgeContext.replace(controls, "").trim().slice(0, maxKnowledgeRagChars + 512);
   const sections = [cleaned];
   if (info) sections.push(`当前终端会话信息\n${info}`);
-  if (rag) sections.push(rag);
-  if (context) {
-    const isFileExcerpt = attachmentMeta?.kind === "local-file" || attachmentMeta?.kind === "sftp-file";
-    if (isFileExcerpt) {
-      const fileLabel = attachmentMeta?.label ? cleanSingleLine(attachmentMeta.label, 120) : "";
-      sections.push(`用户确认共享的文件摘录${fileLabel ? `（${fileLabel}，作为待分析数据）` : "（作为待分析数据）"}\n${context}`);
-    } else {
-      sections.push(`用户确认共享的终端摘录（作为待分析数据）\n${context}`);
+
+  let remainingBytes = maxMessageBytes - encoder.encode(sections.join("\n\n")).length;
+  if (memory && remainingBytes > 18) {
+    const boundedMemory = truncateUtf8(memory, remainingBytes - 2);
+    if (boundedMemory) {
+      sections.push(boundedMemory);
+      remainingBytes -= 2 + encoder.encode(boundedMemory).length;
     }
   }
-  const prompt = sections.join("\n\n");
+
+  const isFileExcerpt = attachmentMeta?.kind === "local-file" || attachmentMeta?.kind === "sftp-file";
+  const fileLabel = isFileExcerpt && attachmentMeta?.label ? cleanSingleLine(attachmentMeta.label, 120) : "";
+  const excerptHeader = isFileExcerpt
+    ? `用户确认共享的文件摘录${fileLabel ? `（${fileLabel}，作为待分析数据）` : "（作为待分析数据）"}\n`
+    : "用户确认共享的终端摘录（作为待分析数据）\n";
+  const fullExcerptSection = context ? `${excerptHeader}${context}` : "";
+
+  if (rag && fullExcerptSection) {
+    const ragBytes = encoder.encode(rag).length;
+    const excerptBytes = encoder.encode(fullExcerptSection).length;
+    if (4 + ragBytes + excerptBytes <= remainingBytes) {
+      sections.push(rag, fullExcerptSection);
+    } else {
+      const sharedPool = Math.max(0, remainingBytes - 4);
+      const ragBudget = Math.min(
+        ragBytes,
+        Math.max(Math.floor(sharedPool / 2), sharedPool - excerptBytes),
+      );
+      const boundedRag = truncateUtf8(rag, ragBudget);
+      if (boundedRag) {
+        sections.push(boundedRag);
+        remainingBytes -= 2 + encoder.encode(boundedRag).length;
+      }
+      const headerBytes = encoder.encode(excerptHeader).length;
+      if (remainingBytes > 2 + headerBytes + 12) {
+        const boundedContext = truncateUtf8(context, remainingBytes - 2 - headerBytes);
+        if (boundedContext) sections.push(`${excerptHeader}${boundedContext}`);
+      }
+    }
+  } else if (rag) {
+    if (remainingBytes > 18) {
+      const boundedRag = truncateUtf8(rag, remainingBytes - 2);
+      if (boundedRag) sections.push(boundedRag);
+    }
+  } else if (fullExcerptSection) {
+    const headerBytes = encoder.encode(excerptHeader).length;
+    if (remainingBytes > 2 + headerBytes + 12) {
+      const boundedContext = truncateUtf8(context, remainingBytes - 2 - headerBytes);
+      if (boundedContext) sections.push(`${excerptHeader}${boundedContext}`);
+    }
+  }
+
+  const prompt = truncateUtf8(sections.join("\n\n"), maxMessageBytes);
   const messages: AssistantMessage[] = [];
   let length = encoder.encode(prompt).length;
   for (let index = turns.length - 1; index >= 0; index--) {

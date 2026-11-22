@@ -5,6 +5,7 @@ mod config_webdav;
 mod ai_assistant;
 mod ai_assistant_history;
 mod ai_assistant_knowledge;
+mod ai_assistant_memory;
 mod sftp_protocol;
 mod sftp_files;
 mod sftp_drop;
@@ -98,6 +99,7 @@ pub fn run() {
         .manage(ai_assistant::mcp::McpManager::default())
         .manage(ai_assistant_history::AssistantHistory::default())
         .manage(ai_assistant_knowledge::AssistantKnowledge::default())
+        .manage(ai_assistant_memory::AssistantMemory::default())
         .manage(tool_jobs::ToolJobs::default())
         .manage(sftp_drop::Drops::default())
         .manage(sftp_files::workspace::LocalWorkspace::default())
@@ -142,6 +144,9 @@ pub fn run() {
             let ai_knowledge_path = std::env::var_os("SUTERM_AI_KNOWLEDGE_PATH").map(std::path::PathBuf::from)
                 .map(Ok).unwrap_or_else(|| app.path().app_data_dir().map(|p| p.join("ai-assistant-knowledge-v1.sqlite3")).map_err(|e| e.to_string()));
             app.state::<ai_assistant_knowledge::AssistantKnowledge>().configure(ai_knowledge_path);
+            let ai_memory_path = std::env::var_os("SUTERM_AI_MEMORY_PATH").map(std::path::PathBuf::from)
+                .map(Ok).unwrap_or_else(|| app.path().app_data_dir().map(|p| p.join("ai-assistant-memory-v1.json")).map_err(|e| e.to_string()));
+            app.state::<ai_assistant_memory::AssistantMemory>().configure(ai_memory_path);
             let root = std::env::var_os("SUTERM_SFTP_JOURNAL_DIR").map(std::path::PathBuf::from)
                 .map(Ok).unwrap_or_else(|| app.path().app_data_dir().map(|p|p.join("sftp-history-v1")).map_err(|e|e.to_string()));
             app.state::<tool_jobs::ToolJobs>().configure_journal(root.and_then(sftp_journal::Store::open));
@@ -211,6 +216,13 @@ pub fn run() {
             ai_assistant_knowledge::assistant_knowledge_clear,
             ai_assistant_knowledge::assistant_knowledge_search,
             ai_assistant_knowledge::assistant_knowledge_extract_attachment,
+            ai_assistant_memory::assistant_memory_get,
+            ai_assistant_memory::assistant_memory_set_enabled,
+            ai_assistant_memory::assistant_memory_save_item,
+            ai_assistant_memory::assistant_memory_delete_item,
+            ai_assistant_memory::assistant_memory_clear_items,
+            ai_assistant_memory::assistant_slash_template_save,
+            ai_assistant_memory::assistant_slash_template_delete,
             terminal_clipboard::terminal_read_clipboard,
             terminal_links::open_terminal_link,
             remote_desktop::pick_vnc_viewer,
