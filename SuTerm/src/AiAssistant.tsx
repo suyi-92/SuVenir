@@ -1,12 +1,18 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type ComponentProps, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ChangeEvent, type ClipboardEvent, type ComponentProps, type ReactElement, type ReactNode, type RefObject } from "react";
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { Button, DropdownMenu, IconButton, Notice, Popover } from "@sukit/core";
-import { Activity, ChevronDown, FileSearch, FileText, ImagePlus, ScrollText, Slash, Terminal, TextCursorInput } from "lucide-react";
+import { Activity, BookmarkPlus, ChevronDown, FileSearch, FileText, ImagePlus, ScrollText, Slash, Terminal, TerminalSquare, TextCursorInput } from "lucide-react";
 import { AssistantComposer, type AssistantComposerAction, type AssistantComposerHandle } from "./AssistantComposer";
 import { AssistantHistoryList } from "./AssistantHistoryList";
 import { AssistantKnowledgePanel } from "./AssistantKnowledgePanel";
-import { AssistantMarkdown } from "./AssistantMarkdown";
+import { type AssistantCodeBlockAction } from "./AssistantMarkdown";
 import { AssistantShell, type AssistantShellSubview } from "./AssistantShell";
+import {
+  AssistantTurnView,
+  type AssistantApprovalDescriptor,
+  type AssistantSubagentBoardData,
+  type AssistantTraceEntry,
+} from "./AssistantTurnView";
 import { AssistantWelcome, type AssistantWelcomeSuggestion } from "./AssistantWelcome";
 import { SuTermTooltip } from "./SuTermTooltip";
 import {
@@ -283,7 +289,7 @@ function subagentStatusLabel(status: SubagentTaskStatus): string {
   }
 }
 
-function SubagentBoardView({ board }: { board: SubagentBoardState }) {
+function toSubagentBoardData(board: SubagentBoardState): AssistantSubagentBoardData {
   const total = board.tasks.length;
   const completedCount = board.tasks.filter(t => t.status === "completed").length;
   const failedCount = board.tasks.filter(t => t.status === "failed").length;
@@ -298,34 +304,188 @@ function SubagentBoardView({ board }: { board: SubagentBoardState }) {
   if (recoveredCount > 0) summaryParts.push(`含 ${recoveredCount} 次恢复`);
   if (failedCount > 0) summaryParts.push(`${failedCount} 项失败`);
 
-  return <section className="ai-assistant-subagent-board" role="region" aria-label="多智能体任务看板">
-    <div className="ai-assistant-subagent-board-head">
-      <strong>多智能体协同看板</strong>
-      <span className="ai-assistant-subagent-board-meta">{summaryParts.join(" · ")}</span>
-    </div>
-    {board.planSummary && <p className="ai-assistant-subagent-plan">{board.planSummary}</p>}
-    <ul className="ai-assistant-subagent-list" role="list" aria-label="子智能体任务列表">
-      {board.tasks.map(task => <li key={task.taskId} className="ai-assistant-subagent-item" data-status={task.status}>
-        <div className="ai-assistant-subagent-row">
-          <div className="ai-assistant-subagent-badges">
-            <span className="ai-assistant-subagent-status" data-status={task.status}>{subagentStatusLabel(task.status)}</span>
-            <span className="ai-assistant-subagent-role">{subagentRoleLabels[task.role]}</span>
-            {task.attempts > 1 && <span className="ai-assistant-subagent-attempt">重试 #{task.attempts}</span>}
-          </div>
-          {(task.hostName || task.hostId) && <span className="ai-assistant-subagent-host">
-            目标：{task.hostName ?? task.hostId}
-          </span>}
-        </div>
-        <strong className="ai-assistant-subagent-title">{task.title}</strong>
-        {task.status === "failed" && task.error && <p className="ai-assistant-subagent-error">失败原因：{task.error}</p>}
-        {task.toolSteps.length > 0 && <p className="ai-assistant-subagent-steps">{task.toolSteps.join(" · ")}</p>}
-        {(task.resultSummary || task.livePreview) && <details className="ai-assistant-tool-details">
-          <summary>{task.status === "completed" || !task.livePreview ? `查看${subagentRoleLabels[task.role]}汇报` : "查看实时执行进展"}</summary>
-          <pre className="ai-assistant-tool-output"><code>{task.resultSummary || task.livePreview}</code></pre>
-        </details>}
-      </li>)}
-    </ul>
-  </section>;
+  return {
+    summaryText: summaryParts.join(" · "),
+    planSummary: board.planSummary,
+    tasks: board.tasks.map(task => {
+      const reportText = task.resultSummary || task.livePreview;
+      return {
+        taskId: task.taskId,
+        title: task.title,
+        roleLabel: subagentRoleLabels[task.role],
+        status: task.status,
+        statusLabel: subagentStatusLabel(task.status),
+        attempts: task.attempts,
+        targetLabel: task.hostName ?? task.hostId,
+        error: task.error,
+        toolSteps: task.toolSteps,
+        ...(reportText
+          ? {
+              reportText,
+              reportToggleLabel:
+                task.status === "completed" || !task.livePreview
+                  ? `查看${subagentRoleLabels[task.role]}汇报`
+                  : "查看实时执行进展",
+            }
+          : {}),
+      };
+    }),
+  };
+}
+
+function toApprovalDescriptor(
+  actionId: string,
+  agentLabel: string | undefined,
+  approval: ToolActionApproval,
+  target: AssistantTerminalTarget | null,
+  onResolveApproval?: (actionId: string, decision: ApprovalDecision, approval?: ToolActionApproval) => void,
+  onCancelDiagnostic?: (actionId: string) => void,
+): AssistantApprovalDescriptor {
+  const agentBadge = agentLabel ? `子智能体：${agentLabel}` : undefined;
+
+  if (approval.type === "ssh_diagnostic") {
+    const canDraftDiag = Boolean(approval.draftTarget && sameAssistantTarget(approval.draftTarget, target));
+    return {
+      agentBadge,
+      state: approval.state,
+      title: approval.state === "running" ? "正在执行 · 远端只读诊断" : "待审批 · 远端只读诊断",
+      target: `${approval.hostName}${approval.group ? ` · ${approval.group}` : ""}`,
+      reason: approval.reason,
+      codePreview: approval.command,
+      meta: `受管 SSH exec · 只读策略已校验 · 超时 ${approval.timeoutSec}s · 不写入交互终端`,
+      actions: approval.state === "pending"
+        ? [
+            {
+              id: "reject",
+              label: "拒绝",
+              variant: "ghost",
+              onClick: () => onResolveApproval?.(actionId, "reject", approval),
+            },
+            ...(canDraftDiag
+              ? [{
+                  id: "draft",
+                  label: "放入命令草稿",
+                  variant: "secondary" as const,
+                  onClick: () => onResolveApproval?.(actionId, "draft", approval),
+                }]
+              : []),
+            {
+              id: "approve",
+              label: "批准执行",
+              variant: "primary",
+              onClick: () => onResolveApproval?.(actionId, "approve", approval),
+            },
+          ]
+        : [
+            {
+              id: "cancel",
+              label: "取消执行",
+              variant: "secondary",
+              onClick: () => onCancelDiagnostic?.(actionId),
+            },
+          ],
+    };
+  }
+
+  if (approval.type === "sftp_read") {
+    return {
+      agentBadge,
+      state: approval.state,
+      title: approval.state === "running" ? "正在读取 · SFTP 远端文件" : "待审批 · 读取 SFTP 远端文件",
+      target: approval.hostName,
+      reason: approval.reason,
+      codePreview: approval.path,
+      meta: "SFTP 只读读取 · 最多 8000 字符摘录 · 不修改远端文件",
+      actions: approval.state === "pending"
+        ? [
+            {
+              id: "reject",
+              label: "拒绝",
+              variant: "ghost",
+              onClick: () => onResolveApproval?.(actionId, "reject", approval),
+            },
+            {
+              id: "approve",
+              label: "批准读取",
+              variant: "primary",
+              onClick: () => onResolveApproval?.(actionId, "approve", approval),
+            },
+          ]
+        : [],
+    };
+  }
+
+  if (approval.type === "mcp_tool") {
+    return {
+      agentBadge,
+      state: approval.state,
+      title: approval.state === "running" ? "正在调用 · MCP 扩展工具" : "待审批 · MCP 扩展工具",
+      target: `${approval.serverName} · ${approval.toolName}`,
+      reason: approval.description,
+      codePreview: approval.argumentsPreview,
+      meta: "外部受管 MCP 工具 · 需经人工批准后调用 · 支持随时中止",
+      actions: approval.state === "pending"
+        ? [
+            {
+              id: "reject",
+              label: "拒绝",
+              variant: "ghost",
+              onClick: () => onResolveApproval?.(actionId, "reject", approval),
+            },
+            {
+              id: "allow_session",
+              label: "本次会话允许",
+              variant: "secondary",
+              onClick: () => onResolveApproval?.(actionId, "allow_session", approval),
+            },
+            {
+              id: "approve",
+              label: "批准执行",
+              variant: "primary",
+              onClick: () => onResolveApproval?.(actionId, "approve", approval),
+            },
+          ]
+        : [
+            {
+              id: "cancel",
+              label: "取消执行",
+              variant: "secondary",
+              onClick: () => onCancelDiagnostic?.(actionId),
+            },
+          ],
+    };
+  }
+
+  return {
+    agentBadge,
+    state: "pending",
+    title: "待审批 · 读取当前终端输出",
+    target: `${approval.targetLabel} · 最近 ${approval.lineCount} 行`,
+    reason: approval.reason,
+    collapsiblePreview: {
+      label: `查看待发送的终端摘录（${approval.lineCount} 行）`,
+      text: approval.previewText,
+    },
+    meta: approval.sourceNote,
+    actions: [
+      {
+        id: "reject",
+        label: "拒绝",
+        variant: "ghost",
+        onClick: () => onResolveApproval?.(actionId, "reject", approval),
+      },
+      {
+        id: "approve",
+        label: "批准发送",
+        variant: "primary",
+        onClick: () => onResolveApproval?.(actionId, "approve", approval),
+      },
+    ],
+  };
+}
+
+function renderSuTermTooltip(content: string, child: ReactElement): ReactNode {
+  return <SuTermTooltip content={content}>{child}</SuTermTooltip>;
 }
 
 function cancelRequest(requestId: string) {
@@ -354,14 +514,16 @@ function TurnView({
   onCancelDiagnostic?: (actionId: string) => void;
 }) {
   const draftTarget = turn.source?.target ?? target;
-  const canDraft = draftTarget && sameAssistantTarget(draftTarget, target);
-  const draftDescription = canDraft ? `放入命令草稿 · ${draftTarget.label}`
+  const canDraft = Boolean(draftTarget && sameAssistantTarget(draftTarget, target));
+  const draftDescription = canDraft && draftTarget ? `放入命令草稿 · ${draftTarget.label}`
     : draftTarget ? "请切回回复关联的终端" : "当前没有可用的终端";
   const sourceKind = turn.attachmentMeta?.kind ?? turn.source?.kind ?? null;
   const sourceTargetLabel = turn.attachmentMeta?.label ?? turn.source?.label ?? "";
+  const sourceLabel = sourceKind
+    ? `${attachmentLabel[sourceKind]}${sourceTargetLabel ? ` · ${sourceTargetLabel}` : ""}`
+    : undefined;
   const foreignRevision = outcome !== undefined && turn.profileRevision !== currentProfileRevision;
   const streamingSlots = outcome === undefined ? (turn.streamingTools ?? []) : [];
-  const hasToolItems = Boolean(turn.toolActions?.length || streamingSlots.length);
   const waitingApproval = outcome === undefined && (
     turn.toolActions?.some(action =>
       action.approval && (action.approval.type === "terminal_read" || action.approval.state === "pending"))
@@ -371,170 +533,141 @@ function TurnView({
     action.approval && (action.approval.type !== "terminal_read" && action.approval.state === "running"));
   const runningSubagents = outcome === undefined && turn.subagentBoard?.tasks.some(t => t.status === "running");
 
-  return <article className="ai-assistant-turn">
-    <div className="ai-assistant-question">
-      <strong className="ui-sr-only">你</strong>
-      <p>{turn.question}</p>
-      {turn.images && turn.images.length > 0 && <div className="ai-assistant-turn-images">
-        {turn.images.map(img => <img key={img.id} className="ai-assistant-turn-thumb" src={img.dataUrl} alt={img.name} title={`${img.name} (${formatImageByteSize(img.byteLength)})`} />)}
-      </div>}
-      {sourceKind && <div className="ai-assistant-source">
-        {attachmentLabel[sourceKind]}{sourceTargetLabel ? ` · ${sourceTargetLabel}` : ""}
-      </div>}
-    </div>
-    <div className="ai-assistant-answer">
-      <div className="ai-assistant-answer-heading">
-        <strong className="ai-assistant-speaker">助手</strong>
-        {outcome !== "complete" && <span>{outcome === "stopped" ? "已停止"
-          : outcome === "failed" ? "生成失败"
-          : waitingApproval ? "等待人工审批…"
-          : runningDiagnostic ? "正在执行只读操作…"
-          : runningSubagents ? "正在并行协同子智能体…"
-          : "正在生成…"}</span>}
-        {foreignRevision && <span className="ai-assistant-foreign-turn">其他配置记录（仅显示）</span>}
-      </div>
-      {turn.subagentBoard && turn.subagentBoard.tasks.length > 0 && <SubagentBoardView board={turn.subagentBoard} />}
-      {hasToolItems && <ul className="ai-assistant-tool-list" aria-label="助手工具操作">
-        {turn.toolActions?.map(action => {
-          if (outcome === undefined && action.approval) {
-            const approval = action.approval;
-            if (approval.type === "ssh_diagnostic") {
-              const canDraftDiag = Boolean(approval.draftTarget && sameAssistantTarget(approval.draftTarget, target));
-              return <li key={action.id} className="ai-assistant-approval-card" role="region" aria-label="工具执行审批">
-                {action.agentLabel && <span className="ai-assistant-approval-agent">子智能体：{action.agentLabel}</span>}
-                <div className="ai-assistant-approval-header">
-                  <strong className="ai-assistant-approval-title">
-                    {approval.state === "running" ? "正在执行 · 远端只读诊断" : "待审批 · 远端只读诊断"}
-                  </strong>
-                  <span className="ai-assistant-approval-target">
-                    {approval.hostName}{approval.group ? ` · ${approval.group}` : ""}
-                  </span>
-                </div>
-                {approval.reason && <p className="ai-assistant-approval-reason">{approval.reason}</p>}
-                <pre className="ai-assistant-approval-command"><code>{approval.command}</code></pre>
-                <p className="ai-assistant-approval-meta">
-                  受管 SSH exec · 只读策略已校验 · 超时 {approval.timeoutSec}s · 不写入交互终端
-                </p>
-                <div className="ai-assistant-approval-actions">
-                  {approval.state === "pending" ? <>
-                    <Button type="button" size="sm" variant="ghost"
-                      onClick={() => onResolveApproval?.(action.id, "reject", approval)}>拒绝</Button>
-                    {canDraftDiag && <Button type="button" size="sm" variant="secondary"
-                      onClick={() => onResolveApproval?.(action.id, "draft", approval)}>放入命令草稿</Button>}
-                    <Button type="button" size="sm" variant="primary"
-                      onClick={() => onResolveApproval?.(action.id, "approve", approval)}>批准执行</Button>
-                  </> : <Button type="button" size="sm" variant="secondary"
-                    onClick={() => onCancelDiagnostic?.(action.id)}>取消执行</Button>}
-                </div>
-              </li>;
-            }
-            if (approval.type === "sftp_read") {
-              return <li key={action.id} className="ai-assistant-approval-card" role="region" aria-label="工具执行审批">
-                {action.agentLabel && <span className="ai-assistant-approval-agent">子智能体：{action.agentLabel}</span>}
-                <div className="ai-assistant-approval-header">
-                  <strong className="ai-assistant-approval-title">
-                    {approval.state === "running" ? "正在读取 · SFTP 远端文件" : "待审批 · 读取 SFTP 远端文件"}
-                  </strong>
-                  <span className="ai-assistant-approval-target">{approval.hostName}</span>
-                </div>
-                {approval.reason && <p className="ai-assistant-approval-reason">{approval.reason}</p>}
-                <pre className="ai-assistant-approval-command"><code>{approval.path}</code></pre>
-                <p className="ai-assistant-approval-meta">SFTP 只读读取 · 最多 8000 字符摘录 · 不修改远端文件</p>
-                {approval.state === "pending" && <div className="ai-assistant-approval-actions">
-                  <Button type="button" size="sm" variant="ghost"
-                    onClick={() => onResolveApproval?.(action.id, "reject", approval)}>拒绝</Button>
-                  <Button type="button" size="sm" variant="primary"
-                    onClick={() => onResolveApproval?.(action.id, "approve", approval)}>批准读取</Button>
-                </div>}
-              </li>;
-            }
-            if (approval.type === "mcp_tool") {
-              return <li key={action.id} className="ai-assistant-approval-card" role="region" aria-label="工具执行审批">
-                {action.agentLabel && <span className="ai-assistant-approval-agent">子智能体：{action.agentLabel}</span>}
-                <div className="ai-assistant-approval-header">
-                  <strong className="ai-assistant-approval-title">
-                    {approval.state === "running" ? "正在调用 · MCP 扩展工具" : "待审批 · MCP 扩展工具"}
-                  </strong>
-                  <span className="ai-assistant-approval-target">{approval.serverName} · {approval.toolName}</span>
-                </div>
-                {approval.description && <p className="ai-assistant-approval-reason">{approval.description}</p>}
-                <pre className="ai-assistant-approval-command"><code>{approval.argumentsPreview}</code></pre>
-                <p className="ai-assistant-approval-meta">外部受管 MCP 工具 · 需经人工批准后调用 · 支持随时中止</p>
-                <div className="ai-assistant-approval-actions">
-                  {approval.state === "pending" ? <>
-                    <Button type="button" size="sm" variant="ghost"
-                      onClick={() => onResolveApproval?.(action.id, "reject", approval)}>拒绝</Button>
-                    <Button type="button" size="sm" variant="secondary"
-                      onClick={() => onResolveApproval?.(action.id, "allow_session", approval)}>本次会话允许</Button>
-                    <Button type="button" size="sm" variant="primary"
-                      onClick={() => onResolveApproval?.(action.id, "approve", approval)}>批准执行</Button>
-                  </> : <Button type="button" size="sm" variant="secondary"
-                    onClick={() => onCancelDiagnostic?.(action.id)}>取消执行</Button>}
-                </div>
-              </li>;
-            }
-            return <li key={action.id} className="ai-assistant-approval-card" role="region" aria-label="工具执行审批">
-              {action.agentLabel && <span className="ai-assistant-approval-agent">子智能体：{action.agentLabel}</span>}
-              <div className="ai-assistant-approval-header">
-                <strong className="ai-assistant-approval-title">待审批 · 读取当前终端输出</strong>
-                <span className="ai-assistant-approval-target">{approval.targetLabel} · 最近 {approval.lineCount} 行</span>
-              </div>
-              {approval.reason && <p className="ai-assistant-approval-reason">{approval.reason}</p>}
-              <details className="ai-assistant-tool-details">
-                <summary>查看待发送的终端摘录（{approval.lineCount} 行）</summary>
-                <pre className="ai-assistant-tool-output"><code>{approval.previewText}</code></pre>
-              </details>
-              {approval.sourceNote && <p className="ai-assistant-approval-meta">{approval.sourceNote}</p>}
-              <div className="ai-assistant-approval-actions">
-                <Button type="button" size="sm" variant="ghost"
-                  onClick={() => onResolveApproval?.(action.id, "reject", approval)}>拒绝</Button>
-                <Button type="button" size="sm" variant="primary"
-                  onClick={() => onResolveApproval?.(action.id, "approve", approval)}>批准发送</Button>
-              </div>
-            </li>;
-          }
+  const statusText = outcome === "complete"
+    ? undefined
+    : outcome === "stopped"
+      ? "已停止"
+      : outcome === "failed"
+        ? "生成失败"
+        : waitingApproval
+          ? "等待人工审批…"
+          : runningDiagnostic
+            ? "正在执行只读操作…"
+            : runningSubagents
+              ? "正在并行协同子智能体…"
+              : "正在生成…";
+  const statusTone = outcome === "stopped" || outcome === "failed"
+    ? "warning"
+    : waitingApproval
+      ? "approval"
+      : "running";
 
-          return <li key={action.id} className="ai-assistant-tool-item" data-tone={action.confirmedSummary ? "success" : action.tone}>
-            <div className="ai-assistant-tool-row">
-              <span className="ai-assistant-tool-summary">{action.confirmedSummary ?? action.summary}</span>
-              {action.confirmConnect && !action.confirmedSummary && onConfirmConnect && <Button type="button" size="sm" variant="secondary"
-                onClick={() => onConfirmConnect(turn.id, action.id, action.confirmConnect!.hostId)}>
-                连接「{action.confirmConnect.hostName}」
-              </Button>}
-            </div>
-            {action.details && <details className="ai-assistant-tool-details">
-              <summary>{action.details.summaryLabel}</summary>
-              {action.details.command && <div className="ai-assistant-tool-command-wrap">
-                <pre className="ai-assistant-tool-command"><code>$ {action.details.command}</code></pre>
-                {outcome === "complete" && onSaveCommand && <div className="ai-assistant-tool-command-actions">
-                  <Button type="button" size="sm" variant="ghost"
-                    onClick={event => onSaveCommand(action.details!.command!, event.currentTarget)}>保存为指令</Button>
-                </div>}
-              </div>}
-              {action.details.previewText !== undefined && <pre className="ai-assistant-tool-output"><code>{action.details.previewText}</code></pre>}
-              {(action.details.stdout !== undefined || action.details.stderr !== undefined) && <>
-                {action.details.stdout ? <pre className="ai-assistant-tool-output"><code>{action.details.stdout}</code></pre>
-                  : !action.details.stderr && <p className="ai-assistant-tool-empty">（无标准输出）</p>}
-                {action.details.stderr && <pre className="ai-assistant-tool-output" data-stream="stderr"><code>{action.details.stderr}</code></pre>}
-              </>}
-            </details>}
-          </li>;
-        })}
-        {streamingSlots.map(slot => <li key={`streaming-${slot.index}`} className="ai-assistant-tool-item" data-tone="running">
-          <div className="ai-assistant-tool-row">
-            <span className="ai-assistant-tool-summary">{streamingToolLabel(slot.name)}</span>
-          </div>
-        </li>)}
-      </ul>}
-      {turn.answer && <AssistantMarkdown text={turn.answer} allowActions={outcome === "complete"}
-        draftDescription={draftDescription}
-        onDraft={canDraft && draftTarget ? text => onDraftCommand(text, draftTarget) : undefined}
-        onSaveCommand={onSaveCommand ? (text, button) => onSaveCommand(text, button) : undefined} />}
-      {outcome === "complete" && turn.truncated && <p className="ai-assistant-truncated" role="status">
-        回复已达到长度上限，可输入“继续”接着生成。
-      </p>}
-    </div>
-  </article>;
+  const traceEntries: AssistantTraceEntry[] = [];
+  if (turn.toolActions) {
+    for (const action of turn.toolActions) {
+      if (outcome === undefined && action.approval) {
+        traceEntries.push({
+          id: action.id,
+          kind: "approval",
+          approval: toApprovalDescriptor(
+            action.id,
+            action.agentLabel,
+            action.approval,
+            target,
+            onResolveApproval,
+            onCancelDiagnostic,
+          ),
+        });
+        continue;
+      }
+      traceEntries.push({
+        id: action.id,
+        kind: "step",
+        summary: action.confirmedSummary ?? action.summary,
+        tone: action.confirmedSummary ? "success" : action.tone,
+        ...(action.confirmConnect && !action.confirmedSummary && onConfirmConnect
+          ? {
+              inlineAction: {
+                label: `连接「${action.confirmConnect.hostName}」`,
+                onClick: () => onConfirmConnect(turn.id, action.id, action.confirmConnect!.hostId),
+              },
+            }
+          : {}),
+        ...(action.details
+          ? {
+              details: {
+                summaryLabel: action.details.summaryLabel,
+                command: action.details.command,
+                ...(outcome === "complete" && action.details.command && onSaveCommand
+                  ? { onSaveCommand: (cmd: string, btn: HTMLButtonElement) => onSaveCommand(cmd, btn) }
+                  : {}),
+                previewText: action.details.previewText,
+                stdout: action.details.stdout,
+                stderr: action.details.stderr,
+              },
+            }
+          : {}),
+      });
+    }
+  }
+  for (const slot of streamingSlots) {
+    traceEntries.push({
+      id: `streaming-${slot.index}`,
+      kind: "step",
+      summary: streamingToolLabel(slot.name),
+      tone: "running",
+    });
+  }
+
+  const codeActions: AssistantCodeBlockAction[] = [
+    ...(onSaveCommand
+      ? [{
+          id: "save-command",
+          label: "保存为指令",
+          tooltip: "保存为常用指令",
+          icon: <BookmarkPlus size={14} aria-hidden="true" />,
+          statusText: "已打开新建命令",
+          onRun: (code: string, sourceButton: HTMLButtonElement) => {
+            onSaveCommand(code, sourceButton);
+          },
+        }]
+      : []),
+    {
+      id: "draft-command",
+      label: "放入命令草稿",
+      tooltip: draftDescription,
+      description: draftDescription,
+      icon: <TerminalSquare size={14} aria-hidden="true" />,
+      disabled: !(canDraft && draftTarget),
+      statusText: "已放入命令草稿",
+      onRun: (code: string) => {
+        if (canDraft && draftTarget) {
+          onDraftCommand(code, draftTarget);
+        }
+      },
+    },
+  ];
+
+  return (
+    <AssistantTurnView
+      question={turn.question}
+      images={turn.images?.map(img => ({
+        id: img.id,
+        name: img.name,
+        title: `${img.name} (${formatImageByteSize(img.byteLength)})`,
+        dataUrl: img.dataUrl,
+      }))}
+      sourceLabel={sourceLabel}
+      statusText={statusText}
+      statusTone={statusTone}
+      foreignTurnLabel={foreignRevision ? "其他配置记录（仅显示）" : undefined}
+      subagentBoard={
+        turn.subagentBoard && turn.subagentBoard.tasks.length > 0
+          ? toSubagentBoardData(turn.subagentBoard)
+          : null
+      }
+      traceEntries={traceEntries}
+      answer={turn.answer}
+      allowCodeActions={outcome === "complete"}
+      codeActions={codeActions}
+      truncatedNotice={
+        outcome === "complete" && turn.truncated
+          ? "回复已达到长度上限，可输入“继续”接着生成。"
+          : undefined
+      }
+      renderTooltip={renderSuTermTooltip}
+    />
+  );
 }
 
 function Conversation({
@@ -2224,12 +2357,23 @@ function Conversation({
         statusBadges={welcomeStatusBadges}
         suggestions={welcomeSuggestions}
       />}
-      {turns.map(turn => <TurnView key={turn.id} turn={turn} outcome={turn.outcome}
-        target={terminalTarget} currentProfileRevision={profile.connectionRevision}
-        onDraftCommand={onDraftCommand} onSaveCommand={onSaveCommand} onConfirmConnect={handleConfirmConnect} />)}
-      {pending && <TurnView turn={pending} target={terminalTarget} currentProfileRevision={profile.connectionRevision}
-        onDraftCommand={onDraftCommand} onSaveCommand={onSaveCommand}
-        onResolveApproval={handleResolveApproval} onCancelDiagnostic={handleCancelDiagnostic} />}
+      {(pending ? [...turns, pending] : turns).map((turn: DisplayTurn & { outcome?: TurnOutcome }) => {
+        const isPendingTurn = pending?.id === turn.id;
+        return (
+          <TurnView
+            key={turn.id}
+            turn={turn}
+            outcome={isPendingTurn ? undefined : turn.outcome}
+            target={terminalTarget}
+            currentProfileRevision={profile.connectionRevision}
+            onDraftCommand={onDraftCommand}
+            onSaveCommand={onSaveCommand}
+            onConfirmConnect={isPendingTurn ? undefined : handleConfirmConnect}
+            onResolveApproval={isPendingTurn ? handleResolveApproval : undefined}
+            onCancelDiagnostic={isPendingTurn ? handleCancelDiagnostic : undefined}
+          />
+        );
+      })}
     </div>
     <input ref={imageFileInputRef} type="file" hidden multiple accept={imageFileAccept}
       data-testid="assistant-image-input" onChange={event => void handleImageFileChange(event)} />

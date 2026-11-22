@@ -1708,7 +1708,7 @@ test("Phase 2 streams toolCallDelta, enforces static read-only policy, and execu
   await expect(log(page)).toContainText("80 端口已被 PID 812 (apache2) 占用");
 
   // Expand collapsible output details and verify captured stdout is displayed
-  await log(page).locator("summary", { hasText: "查看命令与输出" }).click();
+  await log(page).getByRole("button", { name: "查看命令与输出", exact: true }).click();
   await expect(log(page)).toContainText("apache2");
 });
 
@@ -1811,7 +1811,7 @@ test("Phase 3 attaches local config files, searches and saves workbench commands
 
   await expect(log(page)).toContainText("本地文件 · nginx-vhost.conf");
   await expect(log(page)).toContainText("已执行远端诊断：助手测试主机（退出码 0）");
-  await log(page).locator("summary", { hasText: "查看当时诊断命令" }).click();
+  await log(page).getByRole("button", { name: "查看当时诊断命令", exact: true }).click();
   await expect(log(page)).toContainText("$ ss -lntp");
 });
 
@@ -3116,4 +3116,250 @@ test("Phase 2 compact composer rail, collapsible privacy drawer, floating slash 
   await emit(page, 0, { type: "delta", text: "已确认上游 111 拒绝连接。" });
   await finish(page, 0);
   await expect(log(page)).toContainText("已确认上游 111 拒绝连接。");
+});
+
+test("Phase 3 flat subagent board, timeline trace, GFM table/blockquote/hr, 24x24 code icon actions, spotlight approval, and 280px table scroll", async ({ page }) => {
+  await installAssistantMock(page);
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          (window as any).__copiedMarkdownCode = text;
+        },
+      },
+    });
+  });
+  await page.setViewportSize({ width: 1320, height: 860 });
+  await page.goto("/");
+
+  await page.getByRole("button", { name: `打开 ${host.name} 终端`, exact: true }).first().click();
+  const backend = await activeBackendId(page);
+  await outputSsh(page, backend, "\r\nlistenOverflows: 428\r\n");
+  await expect(page.locator(".xterm-rows:visible")).toContainText("listenOverflows: 428");
+
+  await toggle(page).click();
+  const aside = panel(page);
+
+  // Switch to 多智能体 mode to exercise flattened SubagentBoard + timeline trace + GFM Markdown
+  const modeButton = aside.getByRole("button", { name: "切换助手模式", exact: true });
+  await modeButton.click();
+  await page.getByRole("menuitem", { name: /多智能体/u }).click();
+
+  await question(page).fill("协同核查网关内核连接队列并输出基线对比表");
+  await send(page).click();
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(1);
+
+  await emit(page, 0, {
+    type: "toolCalls",
+    calls: [{
+      id: "p3_sup_dispatch",
+      name: "dispatch_subagents",
+      arguments: JSON.stringify({
+        planSummary: "并行核查主机监听队列与手册调优基线",
+        tasks: [
+          { taskId: "insp-1", title: "采集监听队列参数", role: "host_inspector", hostId: "assistant-fixture", objective: "核查 somaxconn" },
+          { taskId: "kb-1", title: "提取手册推荐阈值", role: "knowledge_researcher", objective: "查阅 502 手册" },
+        ],
+      }),
+    }],
+  });
+  await finish(page, 0);
+
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(3);
+  await emit(page, 1, { type: "delta", text: "当前主机 somaxconn=128，8080 端口存在溢出。" });
+  await finish(page, 1);
+  await emit(page, 2, { type: "delta", text: "手册要求生产网关 somaxconn >= 4096。" });
+  await finish(page, 2);
+
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(4);
+
+  // Expand subagent report AND tool summary WHILE the turn is still streaming (pending -> turns state preservation!)
+  const board = log(page).getByRole("region", { name: "多智能体任务看板", exact: true });
+  await expect(board).toContainText("已完成 2/2");
+  const reportBtn = board.getByRole("button", { name: "查看主机巡检员汇报", exact: true });
+  const waveDetailsBtn = log(page).getByRole("button", { name: "查看本批并行子任务汇总（2 项）", exact: true });
+  await expect(reportBtn).toHaveAttribute("aria-expanded", "false");
+  await expect(waveDetailsBtn).toHaveAttribute("aria-expanded", "false");
+  await reportBtn.click();
+  await waveDetailsBtn.click();
+  await expect(reportBtn).toHaveAttribute("aria-expanded", "true");
+  await expect(waveDetailsBtn).toHaveAttribute("aria-expanded", "true");
+
+  const fence = "`".repeat(3);
+  const richMarkdown = [
+    "### 网关内核基线对比",
+    "",
+    "> **风险提示**：当前队列上限 ~~128~~ 偏低，突发流量下易触发 ***半连接丢弃***（<img src=fixture-inert>）。",
+    "",
+    "| 内核指标与检查项 | 采样命令 | 当前值 | 评估状态 |",
+    "| :--- | :--- | ---: | :---: |",
+    "| 全连接队列上限 `somaxconn` | `ss -lnt | grep :8080` | 128 | 需调优 |",
+    "| SYN 半连接队列 `tcp_max_syn_backlog` | `sysctl net.ipv4.tcp_max_syn_backlog` | 4096 | 正常 |",
+    "",
+    "---",
+    "",
+    "1. 先执行只读核验",
+    "   - 对比 `:80` 与 `:8080` 当前 `Send-Q`",
+    "   - 核查 `TcpExtListenOverflows` 增量",
+    "",
+    `${fence}bash`,
+    "sysctl -n net.core.somaxconn net.ipv4.tcp_max_syn_backlog",
+    fence,
+  ].join("\n");
+  await emit(page, 3, { type: "delta", text: richMarkdown });
+  await finish(page, 3);
+
+  // 1. Verify zero raw <details>/<summary>, preserved expanded state across pending->complete transition, and keyboard focus rings
+  await expect(aside.locator("details, summary")).toHaveCount(0);
+  await expect(aside.locator("img")).toHaveCount(0);
+  await expect(log(page)).toContainText("<img src=fixture-inert>");
+
+  await expect(reportBtn).toHaveAttribute("aria-expanded", "true");
+  await expect(waveDetailsBtn).toHaveAttribute("aria-expanded", "true");
+  await expect(board).toContainText("当前主机 somaxconn=128");
+  await reportBtn.click();
+  await waveDetailsBtn.click();
+  await expect(reportBtn).toHaveAttribute("aria-expanded", "false");
+  await expect(waveDetailsBtn).toHaveAttribute("aria-expanded", "false");
+
+  // Enter keyboard input modality and verify visible focus ring on DisclosureToggle button
+  await page.keyboard.press("Tab");
+  await reportBtn.focus();
+  await expect(reportBtn).toBeFocused();
+  expect(await reportBtn.evaluate(el => getComputedStyle(el).outlineStyle)).not.toBe("none");
+
+  const boardCollapseBtn = board.getByRole("button", { name: "收起子任务列表", exact: true });
+  await boardCollapseBtn.click();
+  await expect(board.getByRole("list", { name: "子智能体任务列表", exact: true })).toHaveCount(0);
+  await board.getByRole("button", { name: "展开子任务列表", exact: true }).click();
+  await expect(board.getByRole("list", { name: "子智能体任务列表", exact: true })).toBeVisible();
+
+  // Verify flat borderless timeline step & flat top-divider subagent items (no nested cards)
+  const borderGeometry = await log(page).evaluate(root => {
+    const subItem = root.querySelector(".ai-assistant-subagent-item") as HTMLElement;
+    const toolItem = root.querySelector(".ai-assistant-tool-item") as HTMLElement;
+    const subStyle = getComputedStyle(subItem);
+    const toolStyle = getComputedStyle(toolItem);
+    return {
+      subTop: subStyle.borderTopWidth,
+      subLeft: subStyle.borderLeftWidth,
+      subRight: subStyle.borderRightWidth,
+      subBottom: subStyle.borderBottomWidth,
+      toolTop: toolStyle.borderTopWidth,
+      toolLeft: toolStyle.borderLeftWidth,
+    };
+  });
+  expect(borderGeometry).toEqual({
+    subTop: "1px",
+    subLeft: "0px",
+    subRight: "0px",
+    subBottom: "0px",
+    toolTop: "0px",
+    toolLeft: "0px",
+  });
+
+  // 2. Verify GFM table, blockquote, hr, nested list, strikethrough & bold-italic rendering
+  await expect(log(page).locator("blockquote.ai-assistant-blockquote")).toContainText("风险提示");
+  await expect(log(page).locator(".ai-assistant-markdown del")).toHaveText("128");
+  await expect(log(page).locator(".ai-assistant-markdown strong > em")).toHaveText("半连接丢弃");
+  await expect(log(page).locator("hr.ai-assistant-hr")).toBeVisible();
+  await expect(log(page).locator(".ai-assistant-markdown ol > li > ul > li")).toHaveCount(2);
+
+  const tableWrap = log(page).locator(".ai-assistant-table-wrap.ui-scroll-area");
+  await expect(tableWrap).toBeVisible();
+  await expect(tableWrap).toHaveAttribute("tabindex", "0");
+  await log(page).locator(".ai-assistant-code").getByRole("button", { name: "复制", exact: true }).focus();
+  await page.keyboard.press("Shift+Tab");
+  await expect(tableWrap).toBeFocused();
+  expect(await tableWrap.evaluate(el => getComputedStyle(el).outlineStyle)).not.toBe("none");
+  await expect(tableWrap.locator("thead th")).toHaveCount(4);
+  await expect(tableWrap.locator("tbody tr")).toHaveCount(2);
+  await expect(tableWrap).toContainText("ss -lnt | grep :8080");
+  await expect(tableWrap.locator('th[data-align="right"]')).toHaveText("当前值");
+  await expect(tableWrap.locator('th[data-align="center"]')).toHaveText("评估状态");
+
+  // 3. Verify compact 24x24 icon buttons on code block (Copy -> Check + status, Save Command, Draft Command)
+  const codeBlock = log(page).locator(".ai-assistant-code");
+  const copyBtn = codeBlock.getByRole("button", { name: "复制", exact: true });
+  const saveBtn = codeBlock.getByRole("button", { name: "保存为指令", exact: true });
+  const draftBtn = codeBlock.getByRole("button", { name: "放入命令草稿", exact: true });
+  await expect(saveBtn).toBeVisible();
+  await expect(draftBtn).toBeEnabled();
+  await copyBtn.click();
+  await expect(codeBlock.getByRole("status")).toHaveText("已复制");
+  await expect(codeBlock.locator('.ai-assistant-code-action-slot[data-copied="true"]')).toHaveCount(1);
+  expect(await page.evaluate(() => (window as any).__copiedMarkdownCode)).toBe(
+    "sysctl -n net.core.somaxconn net.ipv4.tcp_max_syn_backlog",
+  );
+
+  // 4. Resize to 280px narrow sidebar: verify internal table scroll, single-row 24x24 code actions, and spotlight approval card with zero overflow
+  const resize = page.getByRole("separator", { name: "调整 AI 助手宽度", exact: true });
+  await resize.press("Home");
+  await expect(resize).toHaveAttribute("aria-valuenow", "280");
+
+  const narrowMetrics = await aside.evaluate(el => {
+    const root = el.querySelector(".ai-assistant") as HTMLElement;
+    const transcriptEl = el.querySelector(".ai-assistant-transcript") as HTMLElement;
+    const tblWrap = el.querySelector(".ai-assistant-table-wrap") as HTMLElement;
+    const codeActions = Array.from(
+      el.querySelectorAll(".ai-assistant-code-actions button"),
+    ) as HTMLElement[];
+    const rects = codeActions.map(btn => btn.getBoundingClientRect());
+    return {
+      rootOverflow: root.scrollWidth - root.clientWidth,
+      transcriptOverflow: transcriptEl.scrollWidth - transcriptEl.clientWidth,
+      tableScrollsInternally: tblWrap.scrollWidth > tblWrap.clientWidth,
+      actionCount: rects.length,
+      all24x24: rects.every(r => Math.abs(r.width - 24) <= 1 && Math.abs(r.height - 24) <= 1),
+      singleRowActions: rects.every(r => Math.abs(r.top - rects[0].top) <= 1),
+    };
+  });
+  expect(narrowMetrics.rootOverflow).toBeLessThanOrEqual(1);
+  expect(narrowMetrics.transcriptOverflow).toBeLessThanOrEqual(1);
+  expect(narrowMetrics.tableScrollsInternally).toBe(true);
+  expect(narrowMetrics.actionCount).toBe(3);
+  expect(narrowMetrics.all24x24).toBe(true);
+  expect(narrowMetrics.singleRowActions).toBe(true);
+
+  // Trigger terminal_read approval at 280px and verify controlled excerpt disclosure + spotlight card zero overflow
+  await modeButton.click();
+  await page.getByRole("menuitem", { name: /排障助手/u }).click();
+  await question(page).fill("读取当前终端确认溢出计数");
+  await send(page).click();
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(5);
+  await emit(page, 4, {
+    type: "toolCalls",
+    calls: [{
+      id: "p3_term_read",
+      name: "read_active_terminal_output",
+      arguments: JSON.stringify({ maxLines: 15, reason: "核对实时 listenOverflows 计数" }),
+    }],
+  });
+  await finish(page, 4);
+
+  const approvalCard = log(page).getByRole("region", { name: "工具执行审批", exact: true });
+  await expect(approvalCard).toContainText("待审批 · 读取当前终端输出");
+  await expect(aside.locator("details, summary")).toHaveCount(0);
+  const excerptToggle = approvalCard.getByRole("button", { name: /查看待发送的终端摘录/u });
+  await expect(excerptToggle).toHaveAttribute("aria-expanded", "false");
+  await excerptToggle.click();
+  await expect(excerptToggle).toHaveAttribute("aria-expanded", "true");
+  await expect(approvalCard).toContainText("listenOverflows: 428");
+
+  const approvalOverflow = await aside.evaluate(el => {
+    const transcriptEl = el.querySelector(".ai-assistant-transcript") as HTMLElement;
+    const card = el.querySelector(".ai-assistant-approval-card") as HTMLElement;
+    return {
+      transcriptOverflow: transcriptEl.scrollWidth - transcriptEl.clientWidth,
+      cardOverflow: card.scrollWidth - card.clientWidth,
+    };
+  });
+  expect(approvalOverflow.transcriptOverflow).toBeLessThanOrEqual(1);
+  expect(approvalOverflow.cardOverflow).toBeLessThanOrEqual(1);
+
+  await approvalCard.getByRole("button", { name: "拒绝", exact: true }).click();
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(6);
+  await emit(page, 5, { type: "delta", text: "已跳过读取。" });
+  await finish(page, 5);
 });

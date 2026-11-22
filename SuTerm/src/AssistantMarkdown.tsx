@@ -1,161 +1,301 @@
-import { useMemo, useState, type MouseEvent } from "react";
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { Button, Notice } from "@sukit/core";
-import { SuTermTooltip } from "./SuTermTooltip";
+import { Check, Copy } from "lucide-react";
+import {
+  parseAssistantMarkdownBlocks,
+  parseAssistantMarkdownInline,
+  type AssistantMarkdownBlock,
+  type AssistantMarkdownInlineToken,
+  type AssistantMarkdownListItem,
+  type AssistantMarkdownSublist,
+  type AssistantMarkdownTableAlign,
+} from "./assistant-markdown";
 
-type Block =
-  | { kind: "code"; text: string; language: string; closed: boolean }
-  | { kind: "heading"; text: string; level: number }
-  | { kind: "list"; items: string[]; start?: number }
-  | { kind: "paragraph"; text: string };
+export {
+  parseAssistantMarkdownBlocks,
+  parseAssistantMarkdownInline,
+  type AssistantMarkdownBlock,
+  type AssistantMarkdownInlineToken,
+  type AssistantMarkdownListItem,
+  type AssistantMarkdownSublist,
+  type AssistantMarkdownTableAlign,
+};
 
-const fence = /^ {0,3}(`{3,}|~{3,})[ \t]*([^\n]*)$/u;
-const heading = /^ {0,3}(#{1,6})[ \t]+([^\n]+)$/u;
-const listItem = /^ {0,3}(?:[-*+]|(\d{1,9})[.)])[ \t]+([^\n]+)$/u;
-
-function openingFence(line: string) {
-  const match = fence.exec(line);
-  return match && (match[1][0] !== "`" || !match[2].includes("`")) ? match : null;
+export interface AssistantCodeBlockAction {
+  id: string;
+  label: string;
+  tooltip?: string;
+  description?: string;
+  icon: ReactNode;
+  disabled?: boolean;
+  statusText?: string;
+  onRun(code: string, sourceButton: HTMLButtonElement): void | Promise<void>;
 }
 
-function markdownBlocks(text: string): Block[] {
-  const lines = text.replace(/\r\n?/gu, "\n").split("\n");
-  const blocks: Block[] = [];
-  let index = 0;
-  while (index < lines.length) {
-    const line = lines[index++];
-    if (!line.trim()) continue;
-
-    const opener = openingFence(line);
-    if (opener) {
-      const [, marker, info] = opener;
-      const start = index;
-      while (index < lines.length) {
-        const closer = fence.exec(lines[index]);
-        if (closer && closer[1][0] === marker[0] && closer[1].length >= marker.length && !closer[2].trim()) break;
-        index++;
-      }
-      const closed = index < lines.length;
-      const language = info.trim().split(/\s/u, 1)[0].slice(0, 32);
-      const code = lines.slice(start, index).join("\n");
-      blocks.push({ kind: "code", text: code, language, closed });
-      if (closed) index++;
-      continue;
-    }
-
-    const title = heading.exec(line);
-    if (title) {
-      blocks.push({ kind: "heading", text: title[2].replace(/[ \t]+#+[ \t]*$/u, ""), level: title[1].length });
-      continue;
-    }
-
-    const item = listItem.exec(line);
-    if (item) {
-      const items = [item[2]];
-      const ordered = item[1] !== undefined;
-      for (; index < lines.length; index++) {
-        const next = listItem.exec(lines[index]);
-        if (!next || ordered !== (next[1] !== undefined)) break;
-        items.push(next[2]);
-      }
-      blocks.push({ kind: "list", items, start: ordered ? Number(item[1]) : undefined });
-      continue;
-    }
-
-    const start = index - 1;
-    while (index < lines.length && lines[index].trim()
-      && !openingFence(lines[index]) && !heading.test(lines[index]) && !listItem.test(lines[index])) index++;
-    blocks.push({ kind: "paragraph", text: lines.slice(start, index).join("\n") });
-  }
-  return blocks;
+export interface AssistantMarkdownProps {
+  text: string;
+  allowActions?: boolean;
+  codeActions?: readonly AssistantCodeBlockAction[];
+  renderTooltip?: (content: string, child: ReactElement) => ReactNode;
 }
 
-function inline(text: string) {
-  return text.split(/(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/gu).map((part, index) => {
-    if (index % 2 === 0) return part;
-    if (part.startsWith("`")) return <code key={index}>{part.slice(1, -1)}</code>;
-    if (part.startsWith("**")) return <strong key={index}>{part.slice(2, -2)}</strong>;
-    return <em key={index}>{part.slice(1, -1)}</em>;
+function renderInlineTokens(tokens: readonly AssistantMarkdownInlineToken[]): ReactNode {
+  return tokens.map((token, index) => {
+    switch (token.kind) {
+      case "text":
+        return <Fragment key={index}>{token.text}</Fragment>;
+      case "code":
+        return <code key={index}>{token.text}</code>;
+      case "bold_italic":
+        return <strong key={index}><em>{renderInlineTokens(token.children)}</em></strong>;
+      case "bold":
+        return <strong key={index}>{renderInlineTokens(token.children)}</strong>;
+      case "italic":
+        return <em key={index}>{renderInlineTokens(token.children)}</em>;
+      case "strike":
+        return <del key={index}>{renderInlineTokens(token.children)}</del>;
+    }
   });
 }
 
-function CodeBlock({ block, allowActions, draftDescription, onDraft, onSaveCommand }: {
-  block: Extract<Block, { kind: "code" }>;
+function renderInline(text: string): ReactNode {
+  return renderInlineTokens(parseAssistantMarkdownInline(text));
+}
+
+function CodeBlock({
+  block,
+  allowActions,
+  codeActions,
+  renderTooltip,
+}: {
+  block: Extract<AssistantMarkdownBlock, { kind: "code" }>;
   allowActions: boolean;
-  draftDescription: string;
-  onDraft?: (text: string) => void;
-  onSaveCommand?: (text: string, sourceButton: HTMLButtonElement) => void;
+  codeActions?: readonly AssistantCodeBlockAction[];
+  renderTooltip?: (content: string, child: ReactElement) => ReactNode;
 }) {
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
-  async function copy() {
+  const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const wrapTip = (content: string, element: ReactElement): ReactNode =>
+    renderTooltip ? renderTooltip(content, element) : element;
+
+  async function handleCopy() {
     setStatus("");
     setError("");
     try {
       await navigator.clipboard.writeText(block.text);
+      setCopied(true);
       setStatus("已复制");
+      if (copyTimerRef.current !== null) {
+        clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopied(false);
+      }, 1800);
     } catch {
+      setCopied(false);
       setError("无法写入剪贴板。");
     }
   }
-  function draft() {
+
+  async function handleRunAction(
+    action: AssistantCodeBlockAction,
+    event: MouseEvent<HTMLButtonElement>,
+  ) {
     setStatus("");
     setError("");
+    const button = event.currentTarget;
     try {
-      onDraft?.(block.text);
-      setStatus("已放入命令草稿");
+      await action.onRun(block.text, button);
+      if (action.statusText) {
+        setStatus(action.statusText);
+      }
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "无法放入命令草稿。");
+      setError(reason instanceof Error ? reason.message : `无法执行「${action.label}」。`);
     }
   }
-  function saveCommand(event: MouseEvent<HTMLButtonElement>) {
-    setStatus("");
-    setError("");
-    try {
-      onSaveCommand?.(block.text, event.currentTarget);
-      setStatus("已打开新建命令");
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "无法打开命令编辑器。");
-    }
-  }
-  const actions = allowActions && block.closed && !!block.text;
-  return <div className="ai-assistant-code">
-    {(block.language || actions) && <div className="ai-assistant-code-heading">
-      {block.language && <span>{block.language}</span>}
-      {actions && <div className="ai-assistant-code-actions">
-        <Button type="button" size="sm" variant="ghost" onClick={() => void copy()}>复制</Button>
-        {onSaveCommand && <Button type="button" size="sm" variant="ghost" onClick={saveCommand}>保存为指令</Button>}
-        <SuTermTooltip content={draftDescription}>
-          <Button type="button" size="sm" variant="ghost" disabled={!onDraft}
-            aria-description={draftDescription} onClick={draft}>放入命令草稿</Button>
-        </SuTermTooltip>
-      </div>}
-    </div>}
-    <pre className="ui-scroll-area" tabIndex={0}><code>{block.text}</code></pre>
-    {status && <div className="ai-assistant-code-status" role="status">{status}</div>}
-    {error && <Notice tone="danger" announce>{error}</Notice>}
-  </div>;
+
+  const actionsVisible = allowActions && block.closed && !!block.text;
+  const headingLabel = block.language || (actionsVisible ? "code" : "");
+
+  return (
+    <div className="ai-assistant-code">
+      {(headingLabel || actionsVisible) && (
+        <div className="ai-assistant-code-heading">
+          {headingLabel && <span className="ai-assistant-code-lang">{headingLabel}</span>}
+          {status && (
+            <span className="ai-assistant-code-status" role="status">
+              {status}
+            </span>
+          )}
+          {actionsVisible && (
+            <div className="ai-assistant-code-actions">
+              <span className="ai-assistant-code-action-slot" data-copied={copied ? "true" : undefined}>
+                {wrapTip(
+                  copied ? "已复制" : "复制代码",
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    data-icon-only
+                    aria-label="复制"
+                    onClick={() => void handleCopy()}
+                  >
+                    {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                  </Button>,
+                )}
+              </span>
+              {codeActions?.map(action => (
+                <span key={action.id} className="ai-assistant-code-action-slot">
+                  {wrapTip(
+                    action.tooltip ?? action.label,
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      data-icon-only
+                      aria-label={action.label}
+                      aria-description={action.description}
+                      disabled={action.disabled}
+                      onClick={event => void handleRunAction(action, event)}
+                    >
+                      {action.icon}
+                    </Button>,
+                  )}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      <pre className="ui-scroll-area" tabIndex={0}><code>{block.text}</code></pre>
+      {error && <Notice tone="danger" announce>{error}</Notice>}
+    </div>
+  );
 }
 
-export function AssistantMarkdown({ text, allowActions, draftDescription, onDraft, onSaveCommand }: {
-  text: string;
-  allowActions: boolean;
-  draftDescription: string;
-  onDraft?: (text: string) => void;
-  onSaveCommand?: (text: string, sourceButton: HTMLButtonElement) => void;
-}) {
-  const blocks = useMemo(() => markdownBlocks(text), [text]);
-  // Render each supported Markdown element as React text or fixed elements.
-  return <div className="ai-assistant-markdown">{blocks.map((block, index) => {
-    if (block.kind === "code") return <CodeBlock key={index} block={block}
-      allowActions={allowActions} draftDescription={draftDescription} onDraft={onDraft} onSaveCommand={onSaveCommand} />;
-    if (block.kind === "heading") {
-      const Title = (["h3", "h4", "h5", "h6"] as const)[Math.min(3, block.level - 1)];
-      return <Title key={index}>{inline(block.text)}</Title>;
+function renderListItems(items: readonly AssistantMarkdownListItem[]): ReactNode {
+  return items.map((item, itemIndex) => (
+    <li key={itemIndex}>
+      {renderInline(item.text)}
+      {item.children.map((sublist, subIndex) => {
+        const subItems = sublist.items.map((subText, subItemIndex) => (
+          <li key={subItemIndex}>{renderInline(subText)}</li>
+        ));
+        return sublist.ordered ? (
+          <ol key={subIndex} start={sublist.start}>{subItems}</ol>
+        ) : (
+          <ul key={subIndex}>{subItems}</ul>
+        );
+      })}
+    </li>
+  ));
+}
+
+function renderBlocks(
+  blocks: readonly AssistantMarkdownBlock[],
+  options: {
+    allowActions: boolean;
+    codeActions?: readonly AssistantCodeBlockAction[];
+    renderTooltip?: (content: string, child: ReactElement) => ReactNode;
+  },
+): ReactNode {
+  return blocks.map((block, index) => {
+    switch (block.kind) {
+      case "code":
+        return (
+          <CodeBlock
+            key={index}
+            block={block}
+            allowActions={options.allowActions}
+            codeActions={options.codeActions}
+            renderTooltip={options.renderTooltip}
+          />
+        );
+      case "heading": {
+        const Title = (["h3", "h4", "h5", "h6"] as const)[Math.min(3, block.level - 1)];
+        return <Title key={index} data-level={block.level}>{renderInline(block.text)}</Title>;
+      }
+      case "hr":
+        return <hr key={index} className="ai-assistant-hr" />;
+      case "blockquote":
+        return (
+          <blockquote key={index} className="ai-assistant-blockquote">
+            {renderBlocks(block.blocks, options)}
+          </blockquote>
+        );
+      case "table":
+        return (
+          <div key={index} className="ai-assistant-table-wrap ui-scroll-area" tabIndex={0}>
+            <table>
+              <thead>
+                <tr>
+                  {block.headers.map((header, colIndex) => (
+                    <th key={colIndex} scope="col" data-align={block.alignments[colIndex]}>
+                      {renderInline(header)}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {block.rows.map((row, rowIndex) => (
+                  <tr key={rowIndex}>
+                    {row.map((cell, colIndex) => (
+                      <td key={colIndex} data-align={block.alignments[colIndex]}>
+                        {renderInline(cell)}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+      case "list": {
+        const children = renderListItems(block.items);
+        return block.ordered ? (
+          <ol key={index} start={block.start}>{children}</ol>
+        ) : (
+          <ul key={index}>{children}</ul>
+        );
+      }
+      case "paragraph":
+        return <p key={index}>{renderInline(block.text)}</p>;
     }
-    if (block.kind === "list") {
-      const items = block.items.map((item, itemIndex) => <li key={itemIndex}>{inline(item)}</li>);
-      return block.start === undefined ? <ul key={index}>{items}</ul> : <ol key={index} start={block.start}>{items}</ol>;
-    }
-    return <p key={index}>{inline(block.text)}</p>;
-  })}</div>;
+  });
+}
+
+export function AssistantMarkdown({
+  text,
+  allowActions = false,
+  codeActions,
+  renderTooltip,
+}: AssistantMarkdownProps) {
+  const blocks = useMemo(() => parseAssistantMarkdownBlocks(text), [text]);
+  // Render each supported Markdown element as pure React text or fixed elements (never raw HTML).
+  return (
+    <div className="ai-assistant-markdown">
+      {renderBlocks(blocks, { allowActions, codeActions, renderTooltip })}
+    </div>
+  );
 }
