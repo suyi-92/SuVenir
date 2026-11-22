@@ -847,7 +847,7 @@ fn shared_http_client_hits_cache_across_concurrent_subagents_and_evicts_on_lifec
 
     // First call builds pooled client; subsequent sequential + 4 concurrent calls reuse the exact cached entry
     let _first = requests
-        .shared_http_client(a, a_rev_1, ProxyMode::System)
+        .shared_http_client(a, a_rev_1, ProxyMode::System, true)
         .unwrap();
     assert_eq!(lock(&requests.0).client_build_count, 1);
     assert_eq!(
@@ -860,7 +860,7 @@ fn shared_http_client_hits_cache_across_concurrent_subagents_and_evicts_on_lifec
             .map(|_| {
                 let reqs = Arc::clone(&requests);
                 scope.spawn(move || {
-                    reqs.shared_http_client(a, a_rev_1, ProxyMode::System)
+                    reqs.shared_http_client(a, a_rev_1, ProxyMode::System, true)
                         .unwrap()
                 })
             })
@@ -873,7 +873,7 @@ fn shared_http_client_hits_cache_across_concurrent_subagents_and_evicts_on_lifec
 
     // Changing ProxyMode replaces cached client immediately
     let _local = requests
-        .shared_http_client(a, a_rev_1, ProxyMode::Local)
+        .shared_http_client(a, a_rev_1, ProxyMode::Local, true)
         .unwrap();
     assert_eq!(lock(&requests.0).client_build_count, 2);
     assert_eq!(
@@ -881,11 +881,17 @@ fn shared_http_client_hits_cache_across_concurrent_subagents_and_evicts_on_lifec
         2
     );
 
-    // Changing connection_revision replaces cached client immediately
-    let _rev2 = requests
-        .shared_http_client(a, a_rev_2, ProxyMode::Local)
+    // Changing https_only replaces cached client immediately
+    let _http_loopback = requests
+        .shared_http_client(a, a_rev_1, ProxyMode::Local, false)
         .unwrap();
     assert_eq!(lock(&requests.0).client_build_count, 3);
+
+    // Changing connection_revision replaces cached client immediately
+    let _rev2 = requests
+        .shared_http_client(a, a_rev_2, ProxyMode::Local, true)
+        .unwrap();
+    assert_eq!(lock(&requests.0).client_build_count, 4);
 
     // Registry::reconcile evicts cached_client immediately when active profile's connection_revision changes
     let updated_active = profiles(Some(a), &[(a, a_rev_2), (b, b_rev)]);
@@ -894,7 +900,7 @@ fn shared_http_client_hits_cache_across_concurrent_subagents_and_evicts_on_lifec
 
     // Re-cache on active profile a, then switch to profile b -> Registry::select evicts cached_client
     let _ = requests
-        .shared_http_client(a, a_rev_2, ProxyMode::Direct)
+        .shared_http_client(a, a_rev_2, ProxyMode::Direct, true)
         .unwrap();
     assert!(lock(&requests.0).cached_client.is_some());
     requests.activate(&updated_active, b).unwrap();
@@ -902,7 +908,7 @@ fn shared_http_client_hits_cache_across_concurrent_subagents_and_evicts_on_lifec
 
     // Re-cache on active profile b, then delete profile b -> Registry::reconcile evicts cached_client
     let _ = requests
-        .shared_http_client(b, b_rev, ProxyMode::Direct)
+        .shared_http_client(b, b_rev, ProxyMode::Direct, true)
         .unwrap();
     assert!(lock(&requests.0).cached_client.is_some());
     let deleted_b = profiles(Some(a), &[(a, a_rev_2)]);
@@ -912,7 +918,7 @@ fn shared_http_client_hits_cache_across_concurrent_subagents_and_evicts_on_lifec
     // Re-cache, then call cancel_all() (page reload / app shutdown) -> evicts cached_client
     requests.activate(&deleted_b, a).unwrap();
     let _ = requests
-        .shared_http_client(a, a_rev_2, ProxyMode::Direct)
+        .shared_http_client(a, a_rev_2, ProxyMode::Direct, true)
         .unwrap();
     assert!(lock(&requests.0).cached_client.is_some());
     requests.cancel_all();
@@ -975,7 +981,7 @@ fn shared_http_client_hits_cache_across_concurrent_subagents_and_evicts_on_lifec
     tauri::async_runtime::block_on(async {
         for expected in ["round-0", "round-1"] {
             let pooled = requests
-                .shared_http_client_inner(profile_id, conn_rev, ProxyMode::Direct, false)
+                .shared_http_client(profile_id, conn_rev, ProxyMode::Direct, false)
                 .unwrap();
             let mut got = String::new();
             Transport::open(
@@ -998,4 +1004,124 @@ fn shared_http_client_hits_cache_across_concurrent_subagents_and_evicts_on_lifec
         }
     });
     server.join().unwrap();
+}
+
+#[test]
+fn loopback_http_bypasses_configured_socks5_proxy_while_https_preserves_proxy_mode() {
+    let fake_socks = TcpListener::bind("127.0.0.1:0").unwrap();
+    fake_socks.set_nonblocking(true).unwrap();
+    let fake_socks_url = format!("socks5h://{}", fake_socks.local_addr().unwrap());
+
+    // 1. Loopback HTTP endpoint configured with ProxyMode::Local MUST force (https_only=false, Direct)
+    //    and connect directly to 127.0.0.1 without touching the SOCKS5 listener at all.
+    let (loopback_url, server) = loopback(json_response);
+    assert!(profile::is_loopback_http(&loopback_url));
+    let (https_only, effective_proxy) = effective_transport_policy(&loopback_url, ProxyMode::Local);
+    assert!(!https_only);
+    assert_eq!(effective_proxy, ProxyMode::Direct);
+
+    let (_, sys_effective_proxy) = effective_transport_policy(&loopback_url, ProxyMode::System);
+    assert_eq!(sys_effective_proxy, ProxyMode::Direct);
+
+    let direct_client =
+        wire::client_with_proxy_and_pool(https_only, effective_proxy, &fake_socks_url, true)
+            .unwrap();
+    let mut answer = String::new();
+    tauri::async_runtime::block_on(async {
+        Transport::open(
+            &direct_client,
+            loopback_url,
+            None,
+            request_body("qwen2.5-coder:7b", &question(), true, false).unwrap(),
+            true,
+            CHAT_LIMITS,
+        )
+        .await
+        .unwrap()
+        .chat(|text| {
+            answer.push_str(&text);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    });
+    assert!(answer.contains("plain text"));
+    server.join().unwrap();
+    // Confirm zero proxy connections were made during loopback HTTP communication
+    assert_eq!(
+        fake_socks.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+
+    // 2. Remote HTTPS endpoint configured with ProxyMode::Local MUST preserve (https_only=true, Local)
+    //    and route through the configured SOCKS5 proxy while rejecting plain HTTP on that client.
+    let https_endpoint = Url::parse("https://supenai.fixture.invalid/v1/chat/completions").unwrap();
+    assert!(!profile::is_loopback_http(&https_endpoint));
+    let (remote_https_only, remote_proxy) =
+        effective_transport_policy(&https_endpoint, ProxyMode::Local);
+    assert!(remote_https_only);
+    assert_eq!(remote_proxy, ProxyMode::Local);
+
+    let socks_worker = thread::spawn(move || {
+        fake_socks.set_nonblocking(false).unwrap();
+        let (mut sock, _) = fake_socks.accept().unwrap();
+        sock.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        sock.set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut greeting = [0u8; 2];
+        sock.read_exact(&mut greeting).unwrap();
+        assert_eq!(greeting[0], 0x05);
+        let mut methods = vec![0u8; greeting[1] as usize];
+        sock.read_exact(&mut methods).unwrap();
+        sock.write_all(&[0x05, 0x00]).unwrap();
+
+        let mut req_head = [0u8; 4];
+        sock.read_exact(&mut req_head).unwrap();
+        assert_eq!(req_head, [0x05, 0x01, 0x00, 0x03]);
+        let mut len = [0u8; 1];
+        sock.read_exact(&mut len).unwrap();
+        let mut domain = vec![0u8; len[0] as usize];
+        sock.read_exact(&mut domain).unwrap();
+        let mut port = [0u8; 2];
+        sock.read_exact(&mut port).unwrap();
+        // Reject SOCKS5 connect cleanly so no TLS handshake is needed
+        let _ = sock.write_all(&[0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0]);
+        (
+            String::from_utf8(domain).unwrap(),
+            u16::from_be_bytes(port),
+        )
+    });
+
+    let remote_client =
+        wire::client_with_proxy(remote_https_only, remote_proxy, &fake_socks_url).unwrap();
+    tauri::async_runtime::block_on(async {
+        // Plain HTTP on remote client is blocked locally by https_only=true before hitting proxy
+        let plain_remote =
+            Url::parse("http://supenai.fixture.invalid/v1/chat/completions").unwrap();
+        assert!(Transport::open(
+            &remote_client,
+            plain_remote,
+            None,
+            request_body("gpt-6.2-sol", &question(), false, false).unwrap(),
+            false,
+            TEST_LIMITS,
+        )
+        .await
+        .is_err());
+
+        // HTTPS on remote client routes through the configured SOCKS5 proxy
+        let _ = Transport::open(
+            &remote_client,
+            https_endpoint,
+            Some("synthetic-key"),
+            request_body("gpt-6.2-sol", &question(), false, false).unwrap(),
+            false,
+            TEST_LIMITS,
+        )
+        .await;
+    });
+
+    let (proxied_host, proxied_port) = socks_worker.join().unwrap();
+    assert_eq!(proxied_host, "supenai.fixture.invalid");
+    assert_eq!(proxied_port, 443);
 }

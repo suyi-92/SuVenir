@@ -771,11 +771,21 @@ fn request_body_with_role(
     .map_err(|_| "无法编码助手请求。".into())
 }
 
+fn effective_transport_policy(
+    endpoint: &reqwest::Url,
+    configured_proxy: ProxyMode,
+) -> (bool, ProxyMode) {
+    if profile::is_loopback_http(endpoint) {
+        (false, ProxyMode::Direct)
+    } else {
+        (true, configured_proxy)
+    }
+}
+
 struct CachedHttpClient {
     profile_id: Uuid,
     connection_revision: Uuid,
     proxy_mode: ProxyMode,
-    #[cfg(test)]
     https_only: bool,
     #[cfg(test)]
     generation: u64,
@@ -953,24 +963,11 @@ impl Requests {
         profile_id: Uuid,
         connection_revision: Uuid,
         proxy_mode: ProxyMode,
-    ) -> Result<reqwest::Client, String> {
-        self.shared_http_client_inner(profile_id, connection_revision, proxy_mode, true)
-    }
-
-    fn shared_http_client_inner(
-        &self,
-        profile_id: Uuid,
-        connection_revision: Uuid,
-        proxy_mode: ProxyMode,
         https_only: bool,
     ) -> Result<reqwest::Client, String> {
         let mut registry = lock(&self.0);
         if let Some(cached) = &registry.cached_client {
-            #[cfg(test)]
-            let same_scheme = cached.https_only == https_only;
-            #[cfg(not(test))]
-            let same_scheme = true;
-            if same_scheme
+            if cached.https_only == https_only
                 && cached.profile_id == profile_id
                 && cached.connection_revision == connection_revision
                 && cached.proxy_mode == proxy_mode
@@ -988,7 +985,6 @@ impl Requests {
             profile_id,
             connection_revision,
             proxy_mode,
-            #[cfg(test)]
             https_only,
             #[cfg(test)]
             generation,
@@ -1145,8 +1141,9 @@ pub async fn assistant_profile_models(
         let store = Store::for_app(&app)?;
         store.models_request(&store.load()?, input)?
     };
+    let (https_only, effective_proxy_mode) = effective_transport_policy(&endpoint, proxy_mode);
     Transport::list_models(
-        &client(true, proxy_mode)?,
+        &client(https_only, effective_proxy_mode)?,
         endpoint,
         api_key.as_ref().map(|key| key.as_str()),
         TEST_LIMITS,
@@ -1166,10 +1163,11 @@ pub async fn assistant_profile_test(app: AppHandle, input: TestInput) -> Result<
         let store = Store::for_app(&app)?;
         store.test_request(&store.load()?, input)?
     };
+    let (https_only, effective_proxy_mode) = effective_transport_policy(&endpoint, proxy_mode);
     let messages = [Message::user("ping")];
     let body = request_body(&model, &messages, false, false)?;
     Transport::open(
-        &client(true, proxy_mode)?,
+        &client(https_only, effective_proxy_mode)?,
         endpoint,
         api_key.as_ref().map(|key| key.as_str()),
         body,
@@ -1200,10 +1198,13 @@ pub async fn assistant_chat_stream(
         };
         let (active, cancelled) = requests.register(request.request_id, activation)?;
         let snapshot = store.snapshot(&profiles, request.profile_id, request.revision)?;
+        let (https_only, effective_proxy_mode) =
+            effective_transport_policy(&snapshot.endpoint, snapshot.proxy_mode);
         let http_client = requests.shared_http_client(
             request.profile_id,
             request.revision,
-            snapshot.proxy_mode,
+            effective_proxy_mode,
+            https_only,
         )?;
         (snapshot, http_client, active, cancelled)
     };

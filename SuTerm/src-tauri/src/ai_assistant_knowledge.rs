@@ -1,3 +1,4 @@
+use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine as _};
 use flate2::read::{DeflateDecoder, ZlibDecoder};
 use quick_xml::events::Event;
 use quick_xml::Reader;
@@ -7,7 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::State;
 use uuid::Uuid;
@@ -15,6 +16,7 @@ use uuid::Uuid;
 const SCHEMA_VERSION: i32 = 1;
 const MAX_KNOWLEDGE_DOCS: usize = 200;
 const MAX_RAW_FILE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_BASE64_PAYLOAD_CHARS: usize = ((MAX_RAW_FILE_BYTES + 2) / 3) * 4 + 64;
 const MAX_ZIP_ENTRIES: usize = 512;
 const MAX_INFLATED_TOTAL_BYTES: usize = 12 * 1024 * 1024;
 const MAX_EXTRACTED_CHARS: usize = 240_000;
@@ -132,7 +134,10 @@ pub struct ExtractedAttachment {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct KnowledgeImportInput {
     pub file_name: String,
-    pub bytes: Vec<u8>,
+    #[serde(default)]
+    pub bytes_base64: Option<String>,
+    #[serde(default)]
+    pub bytes: Option<Vec<u8>>,
     #[serde(default)]
     pub title: Option<String>,
 }
@@ -166,6 +171,61 @@ struct DocumentSection {
 struct DocumentChunk {
     section_title: String,
     content: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PreparedKnowledgeChunk {
+    section_title: String,
+    content: String,
+    segmented_section: String,
+    segmented_body: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct PreparedKnowledgeDocument {
+    title: String,
+    file_name: String,
+    file_type: String,
+    char_count: usize,
+    segmented_doc_title: String,
+    chunks: Vec<PreparedKnowledgeChunk>,
+}
+
+fn decode_document_payload(
+    bytes_base64: Option<&str>,
+    legacy_bytes: Option<Vec<u8>>,
+) -> Result<Vec<u8>, String> {
+    if let Some(raw_b64) = bytes_base64 {
+        let trimmed = raw_b64.trim();
+        if trimmed.is_empty() {
+            return Err("所选文件内容为空。".into());
+        }
+        if trimmed.len() > MAX_BASE64_PAYLOAD_CHARS {
+            return Err("文件超过 16 MB 上限，请拆分后再导入。".into());
+        }
+        let decoded = BASE64_STANDARD
+            .decode(trimmed)
+            .map_err(|_| "文档 Base64 编码数据无效。".to_string())?;
+        if decoded.is_empty() {
+            return Err("所选文件内容为空。".into());
+        }
+        if decoded.len() > MAX_RAW_FILE_BYTES {
+            return Err("文件超过 16 MB 上限，请拆分后再导入。".into());
+        }
+        return Ok(decoded);
+    }
+    match legacy_bytes {
+        Some(bytes) => {
+            if bytes.is_empty() {
+                return Err("所选文件内容为空。".into());
+            }
+            if bytes.len() > MAX_RAW_FILE_BYTES {
+                return Err("文件超过 16 MB 上限，请拆分后再导入。".into());
+            }
+            Ok(bytes)
+        }
+        None => Err("所选文件内容为空。".into()),
+    }
 }
 
 // ---------- XML & OOXL (DOCX / XLSX) Parser ----------
@@ -1824,14 +1884,15 @@ enum StoreState {
     Failed { error: String },
 }
 
+#[derive(Clone)]
 pub struct AssistantKnowledge {
-    state: Mutex<StoreState>,
+    state: Arc<Mutex<StoreState>>,
 }
 
 impl Default for AssistantKnowledge {
     fn default() -> Self {
         Self {
-            state: Mutex::new(StoreState::Unconfigured),
+            state: Arc::new(Mutex::new(StoreState::Unconfigured)),
         }
     }
 }
@@ -1942,30 +2003,18 @@ impl AssistantKnowledge {
         read_status(&path, &conn)
     }
 
-    pub fn import_file(&self, input: KnowledgeImportInput) -> Result<KnowledgeImportResult, String> {
-        let raw_name = clean_single_line(&input.file_name, 140);
-        if raw_name.is_empty() {
-            return Err("缺少文件名。".into());
-        }
-        let (file_type, sections) = extract_document(&raw_name, &input.bytes)?;
-        let (chunks, char_count) = chunk_sections(&sections);
-        if chunks.is_empty() {
-            return Err("未能从文档中提取到可索引的有效内容。".into());
-        }
-        let default_title = Path::new(&raw_name)
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .map(|s| clean_single_line(s, 100))
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| raw_name.clone());
-        let title = input
-            .title
-            .as_deref()
-            .map(|t| clean_single_line(t, 100))
-            .filter(|t| !t.is_empty())
-            .unwrap_or(default_title);
-
-        let (path, mut conn) = self.open()?;
+    fn commit_prepared_document(
+        &self,
+        prepared: PreparedKnowledgeDocument,
+    ) -> Result<KnowledgeImportResult, String> {
+        // Stage 2: acquire the knowledge Mutex only for fast quota checks + single SQLite write transaction.
+        let guard = lock_sync(&self.state);
+        let path = match &*guard {
+            StoreState::Ready(p) => p.clone(),
+            StoreState::Failed { error } => return Err(error.clone()),
+            StoreState::Unconfigured => return Err(OPEN_ERROR.into()),
+        };
+        let mut conn = init_database(&path)?;
         if db_file_bytes(&path) >= MAX_DB_BUDGET_BYTES {
             return Err("本地知识库已达 64 MB 容量上限，请清理部分旧文档后再导入。".into());
         }
@@ -1978,15 +2027,16 @@ impl AssistantKnowledge {
 
         let doc_id = Uuid::new_v4().to_string();
         let now = now_millis();
-        upsert_document_with_chunks(
+        upsert_prepared_document_with_chunks(
             &mut conn,
             &doc_id,
-            &title,
-            &raw_name,
-            &file_type,
+            &prepared.title,
+            &prepared.file_name,
+            &prepared.file_type,
             true,
-            char_count,
-            &chunks,
+            prepared.char_count,
+            &prepared.segmented_doc_title,
+            &prepared.chunks,
             now,
             now,
         )?;
@@ -1998,6 +2048,11 @@ impl AssistantKnowledge {
             .cloned()
             .ok_or("读取新导入的知识库文档失败。")?;
         Ok(KnowledgeImportResult { document, status })
+    }
+
+    pub fn import_file(&self, input: KnowledgeImportInput) -> Result<KnowledgeImportResult, String> {
+        let prepared = prepare_knowledge_document(input)?;
+        self.commit_prepared_document(prepared)
     }
 
     pub fn save_note(&self, input: KnowledgeNoteInput) -> Result<KnowledgeImportResult, String> {
@@ -2013,12 +2068,19 @@ impl AssistantKnowledge {
             return Err("知识笔记内容超过上限。".into());
         }
         let sections = parse_markdown_sections(&cleaned_body);
-        let (chunks, char_count) = chunk_sections(&sections);
-        if chunks.is_empty() {
+        let (raw_chunks, char_count) = chunk_sections(&sections);
+        if raw_chunks.is_empty() {
             return Err("知识笔记内容为空。".into());
         }
+        let (segmented_doc_title, prepared_chunks) = tokenize_document_chunks(&title, raw_chunks);
 
-        let (path, mut conn) = self.open()?;
+        let guard = lock_sync(&self.state);
+        let path = match &*guard {
+            StoreState::Ready(p) => p.clone(),
+            StoreState::Failed { error } => return Err(error.clone()),
+            StoreState::Unconfigured => return Err(OPEN_ERROR.into()),
+        };
+        let mut conn = init_database(&path)?;
         let now = now_millis();
         let (doc_id, enabled, created_at) = if let Some(existing_id) = input
             .id
@@ -2050,7 +2112,7 @@ impl AssistantKnowledge {
         };
 
         let file_name = format!("{title}.md");
-        upsert_document_with_chunks(
+        upsert_prepared_document_with_chunks(
             &mut conn,
             &doc_id,
             &title,
@@ -2058,7 +2120,8 @@ impl AssistantKnowledge {
             "markdown",
             enabled,
             char_count,
-            &chunks,
+            &segmented_doc_title,
+            &prepared_chunks,
             created_at,
             now,
         )?;
@@ -2280,8 +2343,67 @@ impl AssistantKnowledge {
     }
 }
 
+fn tokenize_document_chunks(
+    title: &str,
+    raw_chunks: Vec<DocumentChunk>,
+) -> (String, Vec<PreparedKnowledgeChunk>) {
+    let segmented_doc_title = rag_tokenize(title).join(" ");
+    let mut chunks = Vec::with_capacity(raw_chunks.len());
+
+    for chunk in raw_chunks {
+        let segmented_section = rag_tokenize(&chunk.section_title).join(" ");
+        let segmented_body = rag_tokenize(&chunk.content).join(" ");
+        chunks.push(PreparedKnowledgeChunk {
+            section_title: chunk.section_title,
+            content: chunk.content,
+            segmented_section,
+            segmented_body,
+        });
+    }
+
+    (segmented_doc_title, chunks)
+}
+
+// Stage 1: lock-free pure CPU preprocessing (Base64 decode, PKZIP/zlib inflate, CMap/XML/CSV parse, chunking, FTS tokenization).
+fn prepare_knowledge_document(input: KnowledgeImportInput) -> Result<PreparedKnowledgeDocument, String> {
+    let raw_name = clean_single_line(&input.file_name, 140);
+    if raw_name.is_empty() {
+        return Err("缺少文件名。".into());
+    }
+    let raw_bytes = decode_document_payload(input.bytes_base64.as_deref(), input.bytes)?;
+    let (file_type, sections) = extract_document(&raw_name, &raw_bytes)?;
+    drop(raw_bytes);
+
+    let (raw_chunks, char_count) = chunk_sections(&sections);
+    if raw_chunks.is_empty() {
+        return Err("未能从文档中提取到可索引的有效内容。".into());
+    }
+    let default_title = Path::new(&raw_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(|s| clean_single_line(s, 100))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| raw_name.clone());
+    let title = input
+        .title
+        .as_deref()
+        .map(|t| clean_single_line(t, 100))
+        .filter(|t| !t.is_empty())
+        .unwrap_or(default_title);
+    let (segmented_doc_title, chunks) = tokenize_document_chunks(&title, raw_chunks);
+
+    Ok(PreparedKnowledgeDocument {
+        title,
+        file_name: raw_name,
+        file_type,
+        char_count,
+        segmented_doc_title,
+        chunks,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
-fn upsert_document_with_chunks(
+fn upsert_prepared_document_with_chunks(
     conn: &mut Connection,
     doc_id: &str,
     title: &str,
@@ -2289,7 +2411,8 @@ fn upsert_document_with_chunks(
     file_type: &str,
     enabled: bool,
     char_count: usize,
-    chunks: &[DocumentChunk],
+    segmented_doc_title: &str,
+    chunks: &[PreparedKnowledgeChunk],
     created_at: i64,
     updated_at: i64,
 ) -> Result<(), String> {
@@ -2329,7 +2452,6 @@ fn upsert_document_with_chunks(
     )
     .map_err(|_| "保存知识库文档元数据失败。".to_string())?;
 
-    let seg_doc_title = rag_tokenize(title).join(" ");
     for (idx, chunk) in chunks.iter().enumerate() {
         tx.execute(
             "INSERT INTO kb_chunks (doc_id, chunk_index, section_title, content)
@@ -2338,12 +2460,15 @@ fn upsert_document_with_chunks(
         )
         .map_err(|_| "写入知识库文本分块失败。".to_string())?;
         let rowid = tx.last_insert_rowid();
-        let seg_section = rag_tokenize(&chunk.section_title).join(" ");
-        let seg_body = rag_tokenize(&chunk.content).join(" ");
         tx.execute(
             "INSERT INTO kb_chunks_fts (rowid, doc_title, section_title, segmented_text)
              VALUES (?1, ?2, ?3, ?4)",
-            params![rowid, seg_doc_title, seg_section, seg_body],
+            params![
+                rowid,
+                segmented_doc_title,
+                chunk.segmented_section,
+                chunk.segmented_body
+            ],
         )
         .map_err(|_| "写入知识库全文检索索引失败。".to_string())?;
     }
@@ -2470,6 +2595,19 @@ pub fn extract_attachment_excerpt(file_name: &str, bytes: &[u8]) -> Result<Extra
     })
 }
 
+pub fn extract_attachment_payload(
+    file_name: &str,
+    bytes_base64: Option<&str>,
+    legacy_bytes: Option<Vec<u8>>,
+) -> Result<ExtractedAttachment, String> {
+    let label = clean_single_line(file_name, 140);
+    if label.is_empty() {
+        return Err("缺少文件名。".into());
+    }
+    let raw_bytes = decode_document_payload(bytes_base64, legacy_bytes)?;
+    extract_attachment_excerpt(&label, &raw_bytes)
+}
+
 // ---------- Tauri Commands ----------
 
 #[tauri::command]
@@ -2492,7 +2630,10 @@ pub async fn assistant_knowledge_import_file(
     knowledge: State<'_, AssistantKnowledge>,
     input: KnowledgeImportInput,
 ) -> Result<KnowledgeImportResult, String> {
-    knowledge.import_file(input)
+    let kb = knowledge.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || kb.import_file(input))
+        .await
+        .map_err(|_| "后台导入知识库文档任务异常中断。".to_string())?
 }
 
 #[tauri::command]
@@ -2547,9 +2688,14 @@ pub fn assistant_knowledge_search(
 #[tauri::command]
 pub async fn assistant_knowledge_extract_attachment(
     file_name: String,
-    bytes: Vec<u8>,
+    bytes_base64: Option<String>,
+    bytes: Option<Vec<u8>>,
 ) -> Result<ExtractedAttachment, String> {
-    extract_attachment_excerpt(&file_name, &bytes)
+    tauri::async_runtime::spawn_blocking(move || {
+        extract_attachment_payload(&file_name, bytes_base64.as_deref(), bytes)
+    })
+    .await
+    .map_err(|_| "后台解析文档附件任务异常中断。".to_string())?
 }
 
 #[cfg(test)]
@@ -2735,7 +2881,8 @@ mod tests {
         let csv_doc = kb
             .import_file(KnowledgeImportInput {
                 file_name: "ports.csv".into(),
-                bytes: b"service,port,owner\nredis-sentinel,26379,cache-team\n".to_vec(),
+                bytes_base64: None,
+                bytes: Some(b"service,port,owner\nredis-sentinel,26379,cache-team\n".to_vec()),
                 title: Some("端口台账".into()),
             })
             .unwrap();
@@ -2787,5 +2934,123 @@ mod tests {
         let after_clear = kb.clear().unwrap();
         assert_eq!(after_clear.document_count, 0);
         assert_eq!(after_clear.chunk_count, 0);
+    }
+
+    #[test]
+    fn base64_payload_import_attachment_bounds_and_lock_free_preparation_consistency() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("kb-base64-test.sqlite3");
+        let kb = AssistantKnowledge::default();
+        kb.configure(Ok(db_path));
+
+        // 1. Build a DOCX archive and encode as compact Base64
+        let doc_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+        <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+          <w:body>
+            <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>离线模型与网关排障 SOP</w:t></w:r></w:p>
+            <w:p><w:r><w:t>当本机 Ollama 11434 响应缓慢时，检查显存与上下文窗口。</w:t></w:r></w:p>
+            <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>端口核查</w:t></w:r></w:p>
+            <w:p><w:r><w:t>使用 ss -lntp 核对 127.0.0.1:11434 监听状态。</w:t></w:r></w:p>
+          </w:body>
+        </w:document>"#;
+        let docx_bytes = build_test_zip(&[("word/document.xml", doc_xml.as_bytes())]);
+        let docx_b64 = BASE64_STANDARD.encode(&docx_bytes);
+
+        // Attachment extraction via Base64 (no KB mutex needed)
+        let attachment =
+            extract_attachment_payload("local-ollama-sop.docx", Some(&docx_b64), None).unwrap();
+        assert_eq!(attachment.file_type, "docx");
+        assert!(attachment.text.contains("11434 响应缓慢"));
+        assert!(attachment.text.contains("ss -lntp"));
+
+        // Stage 1 lock-free preparation MUST succeed even while kb.state Mutex is actively held!
+        let held_guard = kb.state.lock().unwrap();
+        let prepared = prepare_knowledge_document(KnowledgeImportInput {
+            file_name: "local-ollama-sop.docx".into(),
+            bytes_base64: Some(docx_b64),
+            bytes: None,
+            title: Some("离线模型排障手册".into()),
+        })
+        .unwrap();
+        assert_eq!(prepared.title, "离线模型排障手册");
+        assert_eq!(prepared.file_type, "docx");
+        assert_eq!(prepared.chunks.len(), 2);
+        assert!(!prepared.segmented_doc_title.is_empty());
+        assert!(prepared.chunks.iter().all(|c| !c.segmented_body.is_empty()));
+        drop(held_guard);
+
+        // Stage 2 fast commit produces persisted document 100% consistent with PreparedKnowledgeDocument
+        let expected_full_content = {
+            let mut out = String::new();
+            let mut last_sec = String::new();
+            for c in &prepared.chunks {
+                if c.section_title != last_sec
+                    && c.section_title != "正文"
+                    && c.section_title != "概览"
+                {
+                    last_sec = c.section_title.clone();
+                    out.push_str(&format!("### {}\n{}\n\n", c.section_title, c.content));
+                } else {
+                    out.push_str(&format!("{}\n\n", c.content));
+                }
+            }
+            out.trim_end().to_owned()
+        };
+        let expected_char_count = prepared.char_count;
+        let expected_chunk_count = prepared.chunks.len();
+        let imported = kb.commit_prepared_document(prepared).unwrap();
+        assert_eq!(imported.document.title, "离线模型排障手册");
+        assert_eq!(imported.document.file_type, "docx");
+        assert_eq!(imported.document.char_count, expected_char_count);
+        assert_eq!(imported.document.chunk_count, expected_chunk_count);
+
+        let detail = kb
+            .get_document(&imported.document.id, Some(20_000))
+            .unwrap()
+            .unwrap();
+        assert!(!detail.truncated);
+        assert_eq!(detail.content, expected_full_content);
+
+        let hits = kb
+            .search(KnowledgeSearchInput {
+                query: "11434 监听状态".into(),
+                top_k: Some(4),
+                doc_id: None,
+            })
+            .unwrap();
+        assert!(!hits.is_empty());
+        assert_eq!(hits[0].doc_id, imported.document.id);
+        assert_eq!(hits[0].section_title, "端口核查");
+
+        // 2. Empty payload, malformed Base64, and >16 MB Base64 pre-decode rejection
+        assert!(extract_attachment_payload("empty.pdf", Some("   "), None)
+            .unwrap_err()
+            .contains("为空"));
+        assert!(extract_attachment_payload("empty.pdf", None, None)
+            .unwrap_err()
+            .contains("为空"));
+        assert!(extract_attachment_payload("empty.pdf", None, Some(Vec::new()))
+            .unwrap_err()
+            .contains("为空"));
+        assert!(extract_attachment_payload("bad.pdf", Some("%%%not-valid-base64%%%"), None)
+            .unwrap_err()
+            .contains("Base64"));
+
+        // Oversized Base64 string rejected BEFORE Base64 decode by MAX_BASE64_PAYLOAD_CHARS guard
+        let oversized_b64_guard = "A".repeat(MAX_BASE64_PAYLOAD_CHARS + 4);
+        assert!(prepare_knowledge_document(KnowledgeImportInput {
+            file_name: "huge.pdf".into(),
+            bytes_base64: Some(oversized_b64_guard),
+            bytes: None,
+            title: None,
+        })
+        .unwrap_err()
+        .contains("16 MB"));
+
+        // Exact (MAX_RAW_FILE_BYTES + 1) raw bytes encoded in Base64 (within string guard +64 slack, caught by decoded byte limit)
+        let slightly_over_raw = BASE64_STANDARD.encode(vec![b'x'; MAX_RAW_FILE_BYTES + 1]);
+        assert!(extract_attachment_payload("slightly-over.txt", Some(&slightly_over_raw), None)
+            .unwrap_err()
+            .contains("16 MB"));
     }
 }

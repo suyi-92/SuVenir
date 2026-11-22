@@ -10,7 +10,8 @@ import {
   assistantLocalFileLimitBytes, assistantMessages, assistantQuestion, assistantQuestionLimit,
   assistantRichDocumentLimitBytes, assistantSummary, assistantSummaryLimit, attachmentDisplayLabel,
   extractLocalTextFileExcerpt, formatAssistantSessionInfo, formatCitationAuditSummary,
-  formatKnowledgeRagPromptBlock, isBinaryOfficeOrPdfFileName, mcpWireToolDisplayName, sameAssistantTarget,
+  formatKnowledgeRagPromptBlock, isBinaryOfficeOrPdfFileName, isLoopbackHttpEndpoint,
+  mcpWireToolDisplayName, sameAssistantTarget,
   type AssistantAttachment, type AssistantAttachmentKind, type AssistantKnowledgeCitation,
   type AssistantMode, type AssistantRequestMessage, type AssistantSessionInfo, type AssistantTerminalTarget,
   type AssistantToolCall, type AssistantTurn,
@@ -2147,7 +2148,9 @@ export function AiAssistant({ onClose, onOpenSettings, enabledMcpToolCount = 0, 
         <dd>{knowledgeState.status.enabledCount > 0
           ? `已启用 ${knowledgeState.status.enabledCount} 篇（${knowledgeState.status.autoRag ? "自动检索开启" : "仅工具按需检索"}）`
           : "暂无启用文档"}</dd>
-        <dt>网络代理</dt><dd>{assistantProxyLabels[profile.proxyMode ?? "system"]}</dd>
+        <dt>网络代理</dt><dd>{isLoopbackHttpEndpoint(profile.endpoint)
+          ? "本机回环直连（跳过代理）"
+          : assistantProxyLabels[profile.proxyMode ?? "system"]}</dd>
         <dt>发送目标</dt><dd>{profile.endpoint}</dd>
       </dl>
     </Popover>}

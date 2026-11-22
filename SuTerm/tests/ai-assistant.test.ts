@@ -5,7 +5,8 @@ import {
   assistantSessionInfoLimit, assistantSummary, assistantSummaryLimit, deriveSavedCommandDraft,
   extractLocalTextFileExcerpt, formatAssistantSessionInfo, formatCitationAuditSummary, formatKnowledgeRagPromptBlock,
   formatMcpArgumentsPreview, formatMcpEnvInput, formatSftpFileExcerpt, isBinaryOfficeOrPdfFileName,
-  mcpWireToolDisplayName, parseMcpArgsInput, parseMcpEnvInput, sameAssistantTarget, searchAssistantHosts,
+  isLoopbackHttpEndpoint, mcpWireToolDisplayName, parseMcpArgsInput, parseMcpEnvInput, sameAssistantTarget,
+  searchAssistantHosts, uint8ArrayToBase64,
   type AssistantTurn,
 } from "../src/ai-assistant.ts";
 import {
@@ -626,4 +627,48 @@ test("Stage 5 multi-agent parser, capability allowlists, shared board context, a
   assert.equal(replayed.tasks[0].objective, "");
   assert.equal(replayed.tasks[0].resultSummary, "根分区使用率 94%，nginx worker 正常。");
   assert.equal(replayed.tasks[1].status, "cancelled");
+});
+
+test("uint8ArrayToBase64 encodes multi-megabyte binary buffers without stack overflow and isLoopbackHttpEndpoint enforces loopback boundaries", () => {
+  assert.equal(uint8ArrayToBase64(new Uint8Array(0)), "");
+  for (const len of [1, 2, 3, 4, 255, 256, 0x8000 - 1, 0x8000, 0x8000 + 1]) {
+    const sample = new Uint8Array(len);
+    for (let i = 0; i < len; i++) sample[i] = i & 0xff;
+    assert.equal(uint8ArrayToBase64(sample), Buffer.from(sample).toString("base64"), `mismatch at length ${len}`);
+  }
+
+  // Multi-megabyte binary payload (> 3 MiB, ~100 chunks, unaligned tail, full 0x00..0xff byte range)
+  const multiMbLength = 3 * 1024 * 1024 + 19;
+  const multiMb = new Uint8Array(multiMbLength);
+  for (let i = 0; i < multiMbLength; i++) {
+    multiMb[i] = (i * 131 + (i >>> 8)) & 0xff;
+  }
+  const encoded = uint8ArrayToBase64(multiMb);
+  assert.equal(encoded, Buffer.from(multiMb).toString("base64"));
+  assert.equal(Buffer.from(encoded, "base64").compare(Buffer.from(multiMb)), 0);
+
+  // Loopback HTTP helper checks
+  for (const allowed of [
+    "http://127.0.0.1:11434/v1",
+    " HTTP://127.0.0.1:1234/v1/chat/completions ",
+    "http://[::1]:11434",
+    "http://localhost:11434/v1",
+    "http://LOCALHOST:8000/v1",
+  ]) {
+    assert.equal(isLoopbackHttpEndpoint(allowed), true, `expected allowed: ${allowed}`);
+  }
+  for (const rejected of [
+    "https://127.0.0.1:11434/v1",
+    "https://api.deepseek.com/v1",
+    "http://192.168.1.10:11434/v1",
+    "http://10.0.0.1/v1",
+    "http://0.0.0.0:11434/v1",
+    "http://[::]:11434/v1",
+    "http://localhost.example.com/v1",
+    "http://my-localhost:11434/v1",
+    "http://user@127.0.0.1:11434/v1",
+    "http://127.0.0.1:0/v1",
+  ]) {
+    assert.equal(isLoopbackHttpEndpoint(rejected), false, `expected rejected: ${rejected}`);
+  }
 });

@@ -272,27 +272,63 @@ pub(super) struct Snapshot {
     pub(super) api_key: Option<Zeroizing<String>>,
 }
 
+pub(in crate::ai_assistant) fn is_loopback_http(url: &Url) -> bool {
+    if url.scheme() != "http" {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if host.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    if let Some(ipv6) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        return ipv6
+            .parse::<std::net::Ipv6Addr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    }
+    host.parse::<std::net::Ipv4Addr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
+
 pub(super) fn parse_endpoint(raw: &str) -> Result<Url, String> {
-    let invalid = || "请输入 HTTPS 基础地址或 Chat Completions 网址。".to_string();
+    let invalid =
+        || "请输入 HTTPS 基础地址或本机回环 HTTP（127.0.0.1 / [::1] / localhost）网址。".to_string();
     let raw = raw.trim();
     if raw.len() > 2048
-        || !raw
-            .get(..8)
-            .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
         || raw.chars().any(|c| c.is_whitespace() || c.is_control())
         || raw.contains('\\')
     {
         return Err(invalid());
     }
-    let authority = raw[8..].split(['/', '?', '#']).next().unwrap_or_default();
+    let scheme_len = if raw
+        .get(..8)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+    {
+        8
+    } else if raw
+        .get(..7)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("http://"))
+    {
+        7
+    } else {
+        return Err(invalid());
+    };
+    let authority = raw[scheme_len..]
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
     let mut url = Url::parse(raw).map_err(|_| invalid())?;
     if authority.is_empty()
         || authority.contains('@')
+        || authority.ends_with(':')
         || !url.username().is_empty()
         || url.password().is_some()
         || url.host_str().is_none()
+        || url.port() == Some(0)
         || url.query().is_some()
         || url.fragment().is_some()
+        || (scheme_len == 7 && !is_loopback_http(&url))
     {
         return Err(invalid());
     }
@@ -987,31 +1023,72 @@ mod tests {
     }
 
     #[test]
-    fn canonical_endpoints_only_accept_credentialless_https() {
-        for (input, expected) in [
+    fn canonical_endpoints_only_accept_credentialless_https_or_loopback_http() {
+        for (input, expected, expected_loopback_http) in [
             (
                 " HTTPS://EXAMPLE.INVALID:443 ",
                 "https://example.invalid/v1/chat/completions",
+                false,
             ),
             (
                 "https://example.invalid/v1/",
                 "https://example.invalid/v1/chat/completions",
+                false,
             ),
             (
                 "https://example.invalid/custom/%2f/v2",
                 "https://example.invalid/custom/%2f/v2/chat/completions",
+                false,
             ),
             (
                 "https://example.invalid/v2/chat/completions/",
                 "https://example.invalid/v2/chat/completions",
+                false,
+            ),
+            (
+                " http://127.0.0.1:11434/v1 ",
+                "http://127.0.0.1:11434/v1/chat/completions",
+                true,
+            ),
+            (
+                "HTTP://[::1]:11434",
+                "http://[::1]:11434/v1/chat/completions",
+                true,
+            ),
+            (
+                "http://localhost:1234/v1/chat/completions",
+                "http://localhost:1234/v1/chat/completions",
+                true,
+            ),
+            (
+                "http://LOCALHOST:8000/v1/",
+                "http://localhost:8000/v1/chat/completions",
+                true,
             ),
         ] {
             let endpoint = parse_endpoint(input).unwrap();
             assert_eq!(endpoint.as_str(), expected);
+            assert_eq!(is_loopback_http(&endpoint), expected_loopback_http);
             assert_eq!(endpoint, parse_endpoint(endpoint.as_str()).unwrap());
         }
         for invalid in [
-            "http://127.0.0.1/v1",
+            "http://example.invalid/v1",
+            "http://192.168.1.10:11434/v1",
+            "http://10.0.0.1/v1",
+            "http://0.0.0.0:11434/v1",
+            "http://[::]:11434/v1",
+            "http://[::ffff:127.0.0.1]:11434/v1",
+            "http://[::ffff:192.168.1.1]:11434/v1",
+            "http://localhost.example.com/v1",
+            "http://my-localhost:11434/v1",
+            "http://localhost.:11434/v1",
+            "http://127.0.0.1@evil.com/v1",
+            "http://user@127.0.0.1:11434/v1",
+            "http://@127.0.0.1:11434/v1",
+            "http:///user@127.0.0.1:11434/v1",
+            "http://127.0.0.1:0/v1",
+            "http://127.0.0.1:/v1",
+            "https://example.invalid:0/v1",
             "https://key@api.example.invalid/v1",
             "https://@api.example.invalid/v1",
             "https:///key@api.example.invalid/v1",
@@ -1154,6 +1231,29 @@ mod tests {
         assert_eq!(
             store.models_request(&profiles, stale_query).unwrap_err(),
             REVISION_ERROR
+        );
+
+        // Changing only proxy_mode (with identical name, endpoint, model, and key) MUST bump connection_revision.
+        let mut proxy_only = input("https://two.invalid", "larger", Some(&changed));
+        proxy_only.name = changed.name.clone();
+        proxy_only.proxy_mode = ProxyMode::Local;
+        store.save(&mut profiles, proxy_only).unwrap();
+        let proxy_updated = profiles.metadata().remove(0);
+        assert_eq!(proxy_updated.id, changed.id);
+        assert_eq!(proxy_updated.endpoint, changed.endpoint);
+        assert_eq!(proxy_updated.model, changed.model);
+        assert_eq!(proxy_updated.proxy_mode, ProxyMode::Local);
+        assert_ne!(proxy_updated.revision, changed.revision);
+        assert_ne!(proxy_updated.connection_revision, changed.connection_revision);
+        assert!(store
+            .snapshot(&profiles, first.id, changed.connection_revision)
+            .is_err());
+        assert_eq!(
+            store
+                .snapshot(&profiles, first.id, proxy_updated.connection_revision)
+                .unwrap()
+                .proxy_mode,
+            ProxyMode::Local
         );
     }
 

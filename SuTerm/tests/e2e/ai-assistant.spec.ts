@@ -60,6 +60,8 @@ type AssistantFixture = {
   mcpCalls: Array<{ callId: string; serverId: string; toolName: string; arguments: Record<string, unknown> }>;
   knowledgeSearches: Array<{ query: string; topK: number; docId?: string }>;
   attachmentExtractions: string[];
+  knowledgeImports: Array<{ fileName: string; usedBase64: boolean; usedLegacyBytes: boolean; byteLength: number }>;
+  attachmentExtractionPayloads: Array<{ fileName: string; usedBase64: boolean; usedLegacyBytes: boolean; byteLength: number }>;
   finishModelQuery(models: string[]): void;
   finishProbe(): void;
   receive(index: number, message: StreamMessage): void;
@@ -188,6 +190,7 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
     const fixture: AssistantFixture = {
       chats: [], tests: [], cancelled: [], nativeCancelled: [], saves: [], modelQueries: [], historyWrites: [],
       mcpProbes: [], mcpCalls: [], knowledgeSearches: [], attachmentExtractions: [],
+      knowledgeImports: [], attachmentExtractionPayloads: [],
       finishModelQuery(models) { resolveModels?.(models); },
       finishProbe() { resolveProbe?.(); },
       receive(index, message) { channels[index]?.onmessage(message); },
@@ -195,8 +198,45 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
       fail(index, reason) { const channel = channels[index]; if (channel) { channel.finished = true; channel.reject(reason); } },
     };
     const getProfile = (id: string | null) => saved.profiles.find(profile => profile.id === id) ?? null;
-    const canonical = (endpoint: string) => {
-      const url = new URL(endpoint);
+    const isLoopbackHost = (hostname: string) => {
+      const lower = hostname.toLowerCase();
+      if (lower === "localhost" || lower === "[::1]" || lower === "::1") return true;
+      const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u.exec(lower);
+      if (!ipv4) return false;
+      const octets = ipv4.slice(1).map(Number);
+      return octets.every(n => n >= 0 && n <= 255) && octets[0] === 127;
+    };
+    const decodeBinaryPayload = (payload: { bytesBase64?: unknown; bytes?: unknown }) => {
+      const usedBase64 = typeof payload.bytesBase64 === "string";
+      const usedLegacyBytes = Array.isArray(payload.bytes);
+      if (usedBase64) {
+        const binary = atob((payload.bytesBase64 as string).trim());
+        const out = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+        return { raw: out, usedBase64, usedLegacyBytes };
+      }
+      if (usedLegacyBytes) {
+        return { raw: new Uint8Array(payload.bytes as number[]), usedBase64, usedLegacyBytes };
+      }
+      throw "所选文件内容为空。";
+    };
+    const canonical = (rawEndpoint: string) => {
+      const invalidMsg = "请输入 HTTPS 基础地址或本机回环 HTTP（127.0.0.1 / [::1] / localhost）网址。";
+      const trimmed = rawEndpoint.trim();
+      let url: URL;
+      try {
+        url = new URL(trimmed);
+      } catch {
+        throw invalidMsg;
+      }
+      if (url.username || url.password || url.search || url.hash || url.port === "0") {
+        throw invalidMsg;
+      }
+      if (url.protocol === "http:") {
+        if (!isLoopbackHost(url.hostname)) throw invalidMsg;
+      } else if (url.protocol !== "https:") {
+        throw invalidMsg;
+      }
       const path = url.pathname.replace(/\/+$/u, "");
       url.pathname = path.endsWith("/chat/completions") ? path : (path || "/v1") + "/chat/completions";
       return url.href;
@@ -229,6 +269,7 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
         const url = new URL(endpoint);
         if (url.hostname === "unsupported.example.test") throw "该服务未提供兼容的模型列表，请手动填写模型名称。";
         if (url.hostname === "delayed.example.test") return new Promise<string[]>(resolve => { resolveModels = resolve; });
+        if (url.protocol === "http:" && isLoopbackHost(url.hostname)) return ["qwen2.5-coder:7b", "llama3.2:latest"];
         return ["fixture-model", "vendor/reasoning:latest", "vendor/chat:fast"];
       }
       if (command === "assistant_profile_save") {
@@ -455,8 +496,10 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
         return knowledgeStatus();
       }
       if (command === "assistant_knowledge_import_file") {
-        const input = args.input as { fileName: string; bytes: number[]; title?: string };
-        const text = new TextDecoder().decode(new Uint8Array(input.bytes)).trim();
+        const input = args.input as { fileName: string; bytesBase64?: string; bytes?: number[]; title?: string };
+        const { raw, usedBase64, usedLegacyBytes } = decodeBinaryPayload(input);
+        fixture.knowledgeImports.push({ fileName: input.fileName, usedBase64, usedLegacyBytes, byteLength: raw.byteLength });
+        const text = new TextDecoder().decode(raw).trim();
         if (!text) throw "未能从文档中提取到可读文本。";
         const fileType = detectDocType(input.fileName);
         const stem = input.fileName.replace(/\.[^.]+$/u, "");
@@ -569,8 +612,10 @@ async function installAssistantMock(page: Page, profile: Profile | null = seeded
       }
       if (command === "assistant_knowledge_extract_attachment") {
         const fileName = String(args.fileName ?? "document.pdf");
+        const { raw, usedBase64, usedLegacyBytes } = decodeBinaryPayload(args);
         fixture.attachmentExtractions.push(fileName);
-        const text = new TextDecoder().decode(new Uint8Array(args.bytes ?? [])).trim();
+        fixture.attachmentExtractionPayloads.push({ fileName, usedBase64, usedLegacyBytes, byteLength: raw.byteLength });
+        const text = new TextDecoder().decode(raw).trim();
         const fileType = detectDocType(fileName);
         const labelMap: Record<string, string> = { pdf: "PDF 文档", docx: "Word 文档", xlsx: "Excel 表格" };
         return {
@@ -589,10 +634,12 @@ const getFixture = (page: Page) => page.evaluate(() => {
   const {
     chats, cancelled, nativeCancelled, tests, saves, modelQueries, historyWrites,
     mcpProbes, mcpCalls, knowledgeSearches, attachmentExtractions,
+    knowledgeImports, attachmentExtractionPayloads,
   } = (window as any).__assistantFixture as AssistantFixture;
   return {
     chats, cancelled, nativeCancelled, tests, saves, modelQueries, historyWrites,
     mcpProbes, mcpCalls, knowledgeSearches, attachmentExtractions,
+    knowledgeImports, attachmentExtractionPayloads,
   };
 });
 const panel = (page: Page) => page.getByRole("complementary", { name: "AI 助手面板", exact: true });
@@ -1942,4 +1989,95 @@ test("Stage 5 multi-agent supervisor dispatches parallel subagents, shares task 
   await expect(replayedBoard).toContainText("重试 #2");
   await replayedBoard.getByText("查看主机巡检员汇报", { exact: true }).click();
   await expect(replayedBoard).toContainText("主机根分区占用已达 94%");
+});
+
+test("Stage 5+ Task 2 configures local Ollama HTTP preset without API key and imports rich documents via compact Base64 IPC", async ({ page }) => {
+  await installAssistantMock(page, null);
+  await page.goto("/");
+  await openSettings(page);
+  const view = settings(page);
+
+  // 1. Non-loopback HTTP address is strictly rejected even when manually typed
+  const endpointField = view.getByLabel("AI 服务地址", { exact: true });
+  await endpointField.fill("http://192.168.1.10:11434/v1");
+  await view.getByRole("button", { name: "查询模型", exact: true }).click();
+  await expect(view.getByText(/本机回环 HTTP/u)).toBeVisible();
+
+  // 2. Choose Ollama（本地）preset -> auto-fills name, loopback endpoint, and defaults draft proxyMode to direct
+  await view.getByRole("combobox", { name: "服务预设", exact: true }).click();
+  await page.getByRole("option", { name: "Ollama（本地）", exact: true }).click();
+  await expect(view.getByLabel("配置名称", { exact: true })).toHaveValue("Ollama（本地）");
+  await expect(endpointField).toHaveValue("http://127.0.0.1:11434/v1");
+  await expect(view.getByText("本机回环 HTTP 将自动直连，不经过外部代理。", { exact: true })).toBeVisible();
+  const proxySelect = view.getByRole("combobox", { name: "网络代理", exact: true });
+  await expect(proxySelect).toContainText("直连（不使用代理）");
+
+  // Even if user switches form proxy dropdown to 本地 7890 (SOCKS5), loopback HTTP still shows & enforces direct bypass!
+  await proxySelect.click();
+  await page.getByRole("option", { name: "本地 7890 (SOCKS5)", exact: true }).click();
+
+  // 3. Query local models and save WITHOUT entering any API key
+  await view.getByRole("button", { name: "查询模型", exact: true }).click();
+  const modelPicker = view.getByRole("combobox", { name: "选择已查询的模型", exact: true });
+  await expect(modelPicker).toBeVisible();
+  await modelPicker.click();
+  await page.getByRole("option", { name: "qwen2.5-coder:7b", exact: true }).click();
+  await expect(view.getByLabel("模型名称", { exact: true })).toHaveValue("qwen2.5-coder:7b");
+
+  await view.getByRole("button", { name: "测试连接", exact: true }).click();
+  await expect(view.getByText(/连接成功/u)).toBeVisible();
+  await view.getByRole("button", { name: "保存 AI 设置", exact: true }).click();
+  await expect(view.getByText("助手设置已保存。", { exact: true })).toBeVisible();
+  await view.getByRole("button", { name: "设为默认", exact: true }).click();
+  expect((await getFixture(page)).saves).toEqual([{ keyAction: "keep", keyProvided: false, expectedRevision: null }]);
+  await view.getByRole("button", { name: "关闭", exact: true }).last().click();
+
+  // 4. Activate local Ollama profile in sidebar and verify Connection Details shows 本机回环直连（跳过代理）
+  await toggle(page).click();
+  await chooseAssistantProfile(page, "Ollama（本地）", false);
+  await panel(page).getByRole("button", { name: "AI 连接详情", exact: true }).click();
+  const detailsDialog = page.getByRole("dialog", { name: "AI 连接详情", exact: true });
+  await expect(detailsDialog).toContainText("本机回环直连（跳过代理）");
+  await expect(detailsDialog).toContainText("http://127.0.0.1:11434/v1/chat/completions");
+  await panel(page).getByRole("button", { name: "AI 连接详情", exact: true }).click();
+
+  // 5. Verify both chat PDF attachment extraction and Knowledge Base rich document import transmit compact bytesBase64 (NOT number[] bytes!)
+  const pdfBuffer = Buffer.from("第 1 页\n离线推理节点 GPU 显存水线：预留 2 GiB 给 KV Cache。", "utf-8");
+  await panel(page).locator(".ai-assistant-compose input[type='file']").setInputFiles({
+    name: "gpu-kvcache-guide.pdf",
+    mimeType: "application/pdf",
+    buffer: pdfBuffer,
+  });
+  await expect(panel(page).getByText("本地文件 · gpu-kvcache-guide.pdf", { exact: true })).toBeVisible();
+  await expect(panel(page).getByLabel("发送前核对终端附件", { exact: true })).toContainText("预留 2 GiB 给 KV Cache");
+
+  await panel(page).getByRole("button", { name: "知识库", exact: true }).click();
+  const kbView = panel(page).getByRole("region", { name: "本地知识库", exact: true });
+  const xlsxBuffer = Buffer.from("# 端口矩阵\nollama-local | 127.0.0.1:11434 | 仅本机回环监听", "utf-8");
+  await kbView.getByTestId("knowledge-file-input").setInputFiles({
+    name: "local-ai-ports.xlsx",
+    mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    buffer: xlsxBuffer,
+  });
+  await expect(kbView.getByText("已成功解析并索引 1 篇文档。", { exact: true })).toBeVisible();
+  await panel(page).getByRole("button", { name: "知识库", exact: true }).click();
+
+  const ipcSnapshot = await getFixture(page);
+  expect(ipcSnapshot.attachmentExtractionPayloads).toEqual([
+    { fileName: "gpu-kvcache-guide.pdf", usedBase64: true, usedLegacyBytes: false, byteLength: pdfBuffer.byteLength },
+  ]);
+  expect(ipcSnapshot.knowledgeImports).toEqual([
+    { fileName: "local-ai-ports.xlsx", usedBase64: true, usedLegacyBytes: false, byteLength: xlsxBuffer.byteLength },
+  ]);
+
+  // 6. Complete a keyless local Ollama chat turn with both attachment and Auto-RAG active
+  await question(page).fill("核对本机 Ollama 监听地址与显存预留建议");
+  await send(page).click();
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(1);
+  const sentContent = (await getFixture(page)).chats[0].messages[0].content ?? "";
+  expect(sentContent).toContain("预留 2 GiB 给 KV Cache");
+  expect(sentContent).toContain("127.0.0.1:11434");
+  await emit(page, 0, { type: "delta", text: "本机 Ollama 仅监听 127.0.0.1:11434 回环接口，并已预留 2 GiB KV Cache。" });
+  await finish(page, 0);
+  await expect(log(page)).toContainText("本机 Ollama 仅监听 127.0.0.1:11434 回环接口");
 });

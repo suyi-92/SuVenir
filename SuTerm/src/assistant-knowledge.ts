@@ -1,6 +1,9 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { uint8ArrayToBase64 } from "./ai-assistant";
 import { assistantErrorText } from "./assistant-profile";
+
+export { uint8ArrayToBase64 };
 
 export interface AssistantKnowledgeDocumentSummary {
   id: string;
@@ -145,11 +148,12 @@ export async function importAssistantKnowledgeFile(input: {
   bytes: Uint8Array;
   title?: string;
 }) {
+  const bytesBase64 = uint8ArrayToBase64(input.bytes);
   const op = mutationQueue.then(async () => {
     const result = await invoke<AssistantKnowledgeImportResult>("assistant_knowledge_import_file", {
       input: {
         fileName: input.fileName,
-        bytes: Array.from(input.bytes),
+        bytesBase64,
         ...(input.title ? { title: input.title } : {}),
       },
     });
@@ -222,6 +226,6 @@ export function searchAssistantKnowledge(query: string, topK = 5, docId?: string
 export function extractAssistantDocumentAttachment(fileName: string, bytes: Uint8Array) {
   return invoke<AssistantExtractedAttachment>("assistant_knowledge_extract_attachment", {
     fileName,
-    bytes: Array.from(bytes),
+    bytesBase64: uint8ArrayToBase64(bytes),
   });
 }

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { isTauri } from "@tauri-apps/api/core";
 import { Badge, Button, Checkbox, Combobox, Notice, SelectField, TextArea, TextField } from "@mono-ui/core";
 import { NativeSecretField } from "./NativeSecretField";
-import { formatMcpEnvInput, parseMcpArgsInput, parseMcpEnvInput } from "./ai-assistant";
+import { formatMcpEnvInput, isLoopbackHttpEndpoint, parseMcpArgsInput, parseMcpEnvInput } from "./ai-assistant";
 import {
   deleteAssistantMcpServer, probeAssistantMcpServer, refreshAssistantMcpServers, saveAssistantMcpServer, useAssistantMcpServers,
   type AssistantMcpServer, type AssistantMcpServerInput, type AssistantMcpToolInfo, type AssistantMcpTransport,
@@ -28,11 +28,13 @@ const retentionOptions = [
 ];
 
 const providerPresets = [
-  { value: "openrouter", label: "OpenRouter", endpoint: "https://openrouter.ai/api/v1" },
-  { value: "deepseek", label: "DeepSeek", endpoint: "https://api.deepseek.com/v1" },
+  { value: "openrouter", label: "OpenRouter", endpoint: "https://openrouter.ai/api/v1", localLoopback: false },
+  { value: "deepseek", label: "DeepSeek", endpoint: "https://api.deepseek.com/v1", localLoopback: false },
+  { value: "ollama", label: "Ollama（本地）", endpoint: "http://127.0.0.1:11434/v1", localLoopback: true },
+  { value: "lmstudio", label: "LM Studio（本地）", endpoint: "http://127.0.0.1:1234/v1", localLoopback: true },
 ];
 const providerOptions = [
-  { value: "custom", label: "自定义 HTTPS" },
+  { value: "custom", label: "自定义地址" },
   ...providerPresets.map(({ value, label }) => ({ value, label })),
 ];
 const proxyOptions = [
@@ -164,8 +166,11 @@ export function useAssistantSettings(open: boolean) {
   const confirmation = deleting?.profile.id === profile?.id && deleting?.profile.revision === profile?.revision
     && deleting?.activeEpoch === activeEpoch ? deleting : null;
   const endpoint = fields.endpoint.trim();
+  const isLoopbackHttp = isLoopbackHttpEndpoint(endpoint);
   const preset = providerPresets.find(item => endpoint === item.endpoint || endpoint === `${item.endpoint}/chat/completions`
-    || (item.value === "deepseek" && endpoint === "https://api.deepseek.com"));
+    || (item.value === "deepseek" && endpoint === "https://api.deepseek.com")
+    || (item.value === "ollama" && endpoint === "http://127.0.0.1:11434")
+    || (item.value === "lmstudio" && endpoint === "http://127.0.0.1:1234"));
   const needsReload = stale || [error, query.result?.phase === "error" ? query.result.error : "",
     test.result?.phase === "error" ? test.result.error : ""].some(message => message.startsWith("助手配置已变更"));
 
@@ -578,13 +583,18 @@ export function useAssistantSettings(open: boolean) {
         <SelectField label="服务预设" value={preset?.value ?? "custom"} options={providerOptions}
           onValueChange={value => {
             const selected = providerPresets.find(item => item.value === value);
-            edit({ endpoint: selected?.endpoint ?? "", ...(selected && !fields.name.trim() && { name: selected.label }) });
+            edit({
+              endpoint: selected?.endpoint ?? "",
+              ...(selected && !fields.name.trim() && { name: selected.label }),
+              ...(selected?.localLoopback && !profile && { proxyMode: "direct" }),
+            });
           }} />
         <TextField label="AI 服务地址" name="assistant-endpoint" type="url" required maxLength={2048}
           placeholder="https://api.example.net/v1" value={fields.endpoint} onChange={event => edit({ endpoint: event.target.value })} />
-        <p className="ssh-hint">填写 HTTPS 基础地址或完整的 Chat Completions 地址。</p>
+        <p className="ssh-hint">填写远端 HTTPS 地址，或本机 http://127.0.0.1 / localhost 离线模型地址。</p>
         <SelectField label="网络代理" value={fields.proxyMode} options={proxyOptions}
           onValueChange={value => edit({ proxyMode: value as AssistantProxyMode })} />
+        {isLoopbackHttp && <p className="ssh-hint">本机回环 HTTP 将自动直连，不经过外部代理。</p>}
         <NativeSecretField key={keyField} label="API 密钥（可选）" name={`assistant-key-${keyField}`} disabled={formBlocked}
           onValueChange={value => {
             if (!editorReady() || keyField !== keyVersion.current) return;

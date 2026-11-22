@@ -422,6 +422,36 @@ export function mcpWireToolDisplayName(wireName: string): string {
   return match ? match[1] : wireName;
 }
 
+const base64ChunkBytes = 0x8000;
+
+export function uint8ArrayToBase64(bytes: Uint8Array): string {
+  if (bytes.byteLength === 0) return "";
+  const chunks: string[] = [];
+  for (let offset = 0; offset < bytes.length; offset += base64ChunkBytes) {
+    const slice = bytes.subarray(offset, Math.min(offset + base64ChunkBytes, bytes.length));
+    chunks.push(String.fromCharCode(...slice));
+  }
+  return btoa(chunks.join(""));
+}
+
+export function isLoopbackHttpEndpoint(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!/^http:\/\//iu.test(trimmed)) return false;
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== "http:") return false;
+    if (url.username || url.password || url.search || url.hash || url.port === "0") return false;
+    const host = url.hostname.toLowerCase();
+    if (host === "localhost" || host === "[::1]" || host === "::1") return true;
+    const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u.exec(host);
+    if (!ipv4) return false;
+    const octets = ipv4.slice(1).map(Number);
+    return octets.every(octet => octet >= 0 && octet <= 255) && octets[0] === 127;
+  } catch {
+    return false;
+  }
+}
+
 export function searchAssistantHosts(
   candidates: readonly AssistantHostCandidate[],
   rawQuery?: string,
