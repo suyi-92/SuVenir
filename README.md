@@ -56,6 +56,7 @@ npm run dev
 正式测试、被文档引用的截图、固定组件包和用户数据各有用途。一次性探针放 `.local/`；工具默认的 `node_modules`、`dist`、Rust `target` 和测试输出按所属工程规则管理，不能仅凭忽略状态删除。
 
 - [总根开发约定](AGENTS.md)：职责、复用、本地文件、清理与 Git 授权。
+- [SuTerm 入口](SuTerm/README.md)、[SuTerm 开发约定](SuTerm/AGENTS.md)：SSH 桌面工作台说明、`src-tauri/target/stable/` 稳定版封存约束与日常构建边界。
 - [SuKit 入口](SuKit/README.md)：工程目录、运行和文档导航。
 - [SuKit 文件与清理](SuKit/docs/FILES.md)：正式测试、缓存、截图、发布包和回退材料的具体区别。
 - [SuKit 当前交接](SuKit/START_HERE.md)、[实际验证记录](SuKit/docs/VALIDATION.md)：阶段信息与已执行范围；总根不重复维护测试通过状态。

@@ -63,9 +63,10 @@
 
 ## SuTerm 桌面更新
 
-- 用户已持续授权，构建、更新或替换新版 EXE 前，直接通过命令行关闭本工程运行中的 SuTerm 实例，无需再次确认。范围包含本工程的正式、开发及临时构建实例。
-- 操作前核对 PID、可执行文件绝对路径及工程归属，优先正常关闭并等待所属 SSH 子进程退出。正常退出受阻或文件持续占用时，可终止已核实属于本工程的 SuTerm 实例及其所属子进程。
-- 关闭完成后，在 `SuTerm/` 目录执行 `npm.cmd run desktop:build`，核对正式产物 `SuTerm/src-tauri/target/release/suterm.exe` 的构建结果、修改时间及替换情况，交付新版 EXE 路径。
+- **`SuTerm/src-tauri/target/stable/` 稳定版封存（硬性约束）**：`SuTerm/src-tauri/target/stable/`（含 `suterm.exe`）是受 Git 跟踪的封存稳定版程序目录。**除非用户当次明确要求修改或更新 `stable`，否则主代理、子代理及任何构建、同步、清理脚本严禁覆盖、修改、删除、重命名或触碰 `SuTerm/src-tauri/target/stable/` 下的任何内容。** 工程细则见 [SuTerm 开发约定](SuTerm/AGENTS.md)。
+- 日常构建与更新仅针对 `SuTerm/src-tauri/target/release/suterm.exe`（或 `debug`）。用户已持续授权，构建、更新或替换新版开发/构建 EXE 前，直接通过命令行关闭本工程运行中的对应 `SuTerm` 实例，无需再次确认。通过命令行关闭运行中 `SuTerm` 实例时，必须先核对 PID、可执行文件绝对路径及工程归属：**仅关闭 `release` / `debug` 及临时开发构建实例；除非用户当次明确要求更新 `stable`，严禁关闭正在运行的 `SuTerm/src-tauri/target/stable/suterm.exe` 稳定版实例**，以免中断用户日常 SSH 会话。
+- 关闭允许范围内的实例时，优先正常关闭并等待所属 SSH 子进程退出。正常退出受阻或文件持续占用时，可终止已核实属于本工程上述允许范围（非 `stable`）的 `SuTerm` 实例及其所属子进程。
+- 关闭完成后，在 `SuTerm/` 目录执行 `npm.cmd run desktop:build`，核对日常构建产物 `SuTerm/src-tauri/target/release/suterm.exe` 的构建结果、修改时间及替换情况，交付新版 EXE 路径。
 
 ## 验证与交付
 
