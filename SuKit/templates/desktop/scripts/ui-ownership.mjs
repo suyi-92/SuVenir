@@ -1,11 +1,28 @@
 import ts from 'typescript';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import crypto from 'node:crypto';
+
+export const CHECKER_VERSION = '1.1.0';
 
 const readJson=async file=>JSON.parse(await fs.readFile(file,'utf8'));
+const sha256Bytes=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
+const sha512Base64=bytes=>'sha512-'+crypto.createHash('sha512').update(bytes).digest('base64');
+const toPosix=value=>value.split(path.sep).join('/').replaceAll('\\','/');
+const escapesRoot=rel=>rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel);
 const unknown=(reason,pkg='@sukit/core')=>({scrollArea:'unknown',identity:pkg,reason});
 const fixedVersion=spec=>typeof spec==='string'?(spec.match(/^(\d+\.\d+\.\d+(?:-[\w.-]+)?)$/)?.[1]??spec.match(/(?:^|\/)(?:sukit|mono-ui)-core-(\d+\.\d+\.\d+(?:-[\w.-]+)?)\.tgz$/)?.[1]):undefined;
 const legacy=version=>['0.2.0','0.3.0','0.4.0'].includes(version);
+const isSourceWorkspaceManifest=manifest=>Boolean(manifest&&['sukit-workspace','mono-ui-workspace'].includes(manifest.name)&&Array.isArray(manifest.workspaces)&&manifest.workspaces.includes('packages/*')&&manifest.workspaces.includes('apps/*'));
+const expectedArchiveName=(version,pkgName)=>pkgName==='@mono-ui/core'?`mono-ui-core-${version}.tgz`:`sukit-core-${version}.tgz`;
+
+async function existingPath(target,kind){
+ try{
+  const stat=await fs.stat(target);
+  if(kind==='dir'?stat.isDirectory():stat.isFile())return path.resolve(target);
+ }catch{}
+ return null;
+}
 
 /** Read only this consumer's declared/local installed identity. A surrounding
  * repository's node_modules is never a substitute for a fixed consumer package.
@@ -15,7 +32,7 @@ export async function resolveUiCapabilities(project){
  try{
   const manifest=await readJson(path.join(project,'package.json'));
   let pkgName='@sukit/core',spec,location,source=false;
-  if(['sukit-workspace','mono-ui-workspace'].includes(manifest.name)&&manifest.workspaces?.includes('packages/*')&&manifest.workspaces?.includes('apps/*')){
+  if(isSourceWorkspaceManifest(manifest)){
    const core=path.join(project,'packages/core'),coreManifest=await readJson(path.join(core,'package.json')),lab=await readJson(path.join(project,'apps/ui-lab/package.json')),lock=await readJson(path.join(project,'package-lock.json'));
    if(!['@sukit/core','@mono-ui/core'].includes(coreManifest.name))return unknown('workspace core package identity is unsupported');
    pkgName=coreManifest.name;location=path.join(project,'node_modules',pkgName);
@@ -51,6 +68,204 @@ export async function resolveUiCapabilities(project){
   if(api.includes('ui-scroll-area')&&api.includes('ThemeProvider')&&/\.ui-scroll-area\s*\{/.test(css)&&/retainScrollAreas\(document\)/.test(provider)&&bindsMarker)return {scrollArea:'supported',identity,reason:'local API, CSS and ThemeProvider scroll controller verified'};
   return {scrollArea:'unknown',identity,reason:'local API/CSS/ThemeProvider scroll controller support is not confirmed'};
  }catch(error){return unknown(`cannot verify consumer identity: ${error.message}`);}
+}
+
+/** Statically inspect a target project's UI package dependency, lockfile, archive, ui-system.json and local docs/types paths. */
+export async function inspectUiDependency(project){
+ const projectRoot=path.resolve(project);
+ const capabilities=await resolveUiCapabilities(projectRoot);
+ let manifest=null;
+ try{manifest=await readJson(path.join(projectRoot,'package.json'));}catch{}
+ const sourceWorkspace=isSourceWorkspaceManifest(manifest);
+ let packageName='@sukit/core',declaredSpec=null,declaredVersion=null,conflictingDeps=false;
+ let docsRootCandidate=null;
+ if(sourceWorkspace){
+  const coreDir=path.join(projectRoot,'packages/core');
+  let coreManifest=null,labManifest=null;
+  try{coreManifest=await readJson(path.join(coreDir,'package.json'));}catch{}
+  try{labManifest=await readJson(path.join(projectRoot,'apps/ui-lab/package.json'));}catch{}
+  packageName=coreManifest?.name==='@mono-ui/core'?'@mono-ui/core':'@sukit/core';
+  declaredSpec=typeof labManifest?.dependencies?.[packageName]==='string'?labManifest.dependencies[packageName]:null;
+  declaredVersion=fixedVersion(declaredSpec)??(typeof coreManifest?.version==='string'?coreManifest.version:null);
+  docsRootCandidate=coreDir;
+ }else{
+  const deps=manifest?.dependencies&&typeof manifest.dependencies==='object'&&!Array.isArray(manifest.dependencies)?manifest.dependencies:{};
+  const hasSukit=Object.hasOwn(deps,'@sukit/core'),hasLegacy=Object.hasOwn(deps,'@mono-ui/core');
+  conflictingDeps=hasSukit&&hasLegacy;
+  packageName=hasSukit?'@sukit/core':(hasLegacy?'@mono-ui/core':'@sukit/core');
+  declaredSpec=!conflictingDeps&&typeof deps[packageName]==='string'?deps[packageName]:null;
+  declaredVersion=declaredSpec?(fixedVersion(declaredSpec)??null):null;
+  docsRootCandidate=path.join(projectRoot,'node_modules',packageName);
+ }
+
+ const nodeModulesPkgDir=path.join(projectRoot,'node_modules',packageName);
+ let installedSymbolicLink=null,installedVersion=null,installedNameMatches=false,installedEscapesRoot=false;
+ try{
+  const stat=await fs.lstat(nodeModulesPkgDir);
+  let linkDetected=stat.isSymbolicLink();
+  if(!sourceWorkspace){
+   const nmDir=path.join(projectRoot,'node_modules');
+   try{if((await fs.lstat(nmDir)).isSymbolicLink())linkDetected=true;}catch{}
+   const scopePart=packageName.includes('/')?packageName.split('/')[0]:null;
+   if(scopePart){
+    try{if((await fs.lstat(path.join(nmDir,scopePart))).isSymbolicLink())linkDetected=true;}catch{}
+   }
+   try{
+    const [realProjectRoot,realInstalledDir]=await Promise.all([fs.realpath(projectRoot),fs.realpath(nodeModulesPkgDir)]);
+    const relReal=path.relative(realProjectRoot,realInstalledDir);
+    if(escapesRoot(relReal)){
+     installedEscapesRoot=true;
+     linkDetected=true;
+    }
+   }catch{
+    installedEscapesRoot=true;
+    linkDetected=true;
+   }
+  }
+  installedSymbolicLink=linkDetected;
+  const installedManifest=await readJson(path.join(nodeModulesPkgDir,'package.json'));
+  if(typeof installedManifest?.version==='string')installedVersion=installedManifest.version;
+  installedNameMatches=installedManifest?.name===packageName;
+ }catch{}
+
+ let archive={path:null,sha256:null,verified:false};
+ let archiveBytes=null;
+ if(!sourceWorkspace&&typeof declaredSpec==='string'&&declaredSpec.startsWith('file:')){
+  const rawRel=declaredSpec.slice('file:'.length);
+  const resolvedArchive=path.resolve(projectRoot,rawRel);
+  const relCheck=path.relative(projectRoot,resolvedArchive);
+  if(!relCheck||escapesRoot(relCheck)){
+   archive={path:resolvedArchive,sha256:null,verified:false,reason:'declared archive path escapes project root'};
+  }else if(!resolvedArchive.endsWith('.tgz')){
+   archive={path:resolvedArchive,sha256:null,verified:false,reason:'declared file dependency is not a .tgz archive'};
+  }else{
+   try{
+    const aStat=await fs.lstat(resolvedArchive);
+    if(aStat.isSymbolicLink()||!aStat.isFile())throw new Error('archive is not a regular file');
+    const [realProjectRoot,realArchive]=await Promise.all([fs.realpath(projectRoot),fs.realpath(resolvedArchive)]);
+    if(escapesRoot(path.relative(realProjectRoot,realArchive)))throw new Error('archive realpath escapes project root');
+    archiveBytes=await fs.readFile(resolvedArchive);
+    const actualSha=sha256Bytes(archiveBytes);
+    let meta;
+    try{
+     const mStat=await fs.lstat(resolvedArchive+'.json');
+     if(mStat.isSymbolicLink()||!mStat.isFile())throw new Error('archive metadata is not a regular file');
+     const realMeta=await fs.realpath(resolvedArchive+'.json');
+     if(escapesRoot(path.relative(realProjectRoot,realMeta)))throw new Error('archive metadata realpath escapes project root');
+     meta=await readJson(resolvedArchive+'.json');
+    }catch(error){
+     archive={path:resolvedArchive,sha256:actualSha,verified:false,reason:`archive metadata (.tgz.json) cannot be verified: ${error.message}`};
+    }
+    if(meta){
+     if(meta.name!==packageName||typeof meta.version!=='string'||(declaredVersion&&meta.version!==declaredVersion)||path.basename(resolvedArchive)!==expectedArchiveName(meta.version,packageName)){
+      archive={path:resolvedArchive,sha256:actualSha,verified:false,reason:'archive metadata name/version does not match filename or declared package'};
+     }else if(meta.sha256!==actualSha){
+      archive={path:resolvedArchive,sha256:actualSha,verified:false,reason:'archive sha256 checksum does not match metadata'};
+     }else{
+      archive={path:resolvedArchive,sha256:actualSha,verified:true};
+     }
+    }
+   }catch(error){
+    archive={path:resolvedArchive,sha256:null,verified:false,reason:error.code==='ENOENT'?'declared archive file is missing':`declared archive cannot be read: ${error.message}`};
+   }
+  }
+ }
+
+ let lockfileStatus='missing';
+ try{
+  const lock=await readJson(path.join(projectRoot,'package-lock.json'));
+  const entry=lock?.packages?.[`node_modules/${packageName}`];
+  if(sourceWorkspace){
+   let linkRealMatches=false;
+   try{
+    linkRealMatches=(await fs.realpath(nodeModulesPkgDir))===(await fs.realpath(path.join(projectRoot,'packages/core')));
+   }catch{}
+   lockfileStatus=Boolean(entry&&entry.resolved==='packages/core'&&entry.link&&linkRealMatches)?'verified':'mismatch';
+  }else if(conflictingDeps||!declaredSpec){
+   lockfileStatus='mismatch';
+  }else{
+   const rootDep=lock?.packages?.['']?.dependencies?.[packageName];
+   const expectedVer=installedVersion??declaredVersion;
+   const isFileSpec=declaredSpec.startsWith('file:');
+   const resolvedOk=!isFileSpec||entry?.resolved===declaredSpec;
+   const integrityOk=isFileSpec
+    ?(Boolean(archiveBytes)&&typeof entry?.integrity==='string'&&entry.integrity===sha512Base64(archiveBytes))
+    :(!archiveBytes||typeof entry?.integrity!=='string'||entry.integrity===sha512Base64(archiveBytes));
+   lockfileStatus=Boolean(entry&&!entry.link&&rootDep===declaredSpec&&expectedVer&&entry.version===expectedVer&&resolvedOk&&integrityOk)?'verified':'mismatch';
+  }
+ }catch(error){
+  lockfileStatus=error.code==='ENOENT'?'missing':'unreadable';
+ }
+
+ const installedVerified=sourceWorkspace
+  ?(capabilities.scrollArea==='supported'&&lockfileStatus==='verified'&&installedNameMatches&&Boolean(installedVersion)&&(!declaredVersion||installedVersion===declaredVersion))
+  :(!conflictingDeps&&Boolean(declaredSpec)&&Boolean(declaredVersion)&&installedNameMatches&&installedVersion===declaredVersion&&installedSymbolicLink===false&&!installedEscapesRoot&&lockfileStatus==='verified'&&(!declaredSpec.startsWith('file:')||archive.verified));
+
+ let uiSystem={present:false};
+ try{
+  const rawState=await readJson(path.join(projectRoot,'ui-system.json'));
+  const history=Array.isArray(rawState?.history)?rawState.history:[];
+  const lastEntry=history.length?history[history.length-1]:null;
+  const lastHistoryStatus=typeof lastEntry?.status==='string'?lastEntry.status:null;
+  const isFileSpec=typeof declaredSpec==='string'&&declaredSpec.startsWith('file:');
+  const archiveStateMatches=isFileSpec
+   ?Boolean(
+    archive.verified&&
+    typeof rawState?.sha256==='string'&&
+    rawState.sha256===archive.sha256&&
+    typeof rawState?.archive==='string'&&
+    toPosix(rawState.archive).replace(/^\.\//,'')===toPosix(declaredSpec.slice('file:'.length)).replace(/^\.\//,'')
+   )
+   :(!archive.sha256||(typeof rawState?.sha256==='string'&&rawState.sha256===archive.sha256));
+  const matchesInstalled=Boolean(
+   installedNameMatches&&
+   installedVersion&&
+   (!declaredVersion||installedVersion===declaredVersion)&&
+   (sourceWorkspace||(installedSymbolicLink===false&&!installedEscapesRoot))&&
+   rawState?.package===packageName&&
+   rawState?.version===installedVersion&&
+   archiveStateMatches
+  );
+  uiSystem={
+   present:true,
+   ...(typeof rawState?.package==='string'?{package:rawState.package}:{}),
+   ...(typeof rawState?.version==='string'?{version:rawState.version}:{}),
+   ...(typeof rawState?.archive==='string'?{archive:rawState.archive}:{}),
+   ...(typeof rawState?.sha256==='string'?{sha256:rawState.sha256}:{}),
+   ...(typeof rawState?.visualBaseline==='string'?{visualBaseline:rawState.visualBaseline}:{}),
+   lastHistoryStatus,
+   matchesInstalled,
+  };
+ }catch(error){
+  if(error.code!=='ENOENT')uiSystem={present:true,lastHistoryStatus:null,matchesInstalled:false};
+ }
+
+ const packageRoot=(docsRootCandidate&&!installedEscapesRoot)?await existingPath(docsRootCandidate,'dir'):null;
+ const paths={
+  packageRoot,
+  apiDoc:packageRoot?await existingPath(path.join(packageRoot,'docs/API.md'),'file'):null,
+  componentDocsDir:packageRoot?await existingPath(path.join(packageRoot,'docs/components'),'dir'):null,
+  declarations:packageRoot?await existingPath(path.join(packageRoot,'dist/index.d.ts'),'file'):null,
+  guidelinesDir:packageRoot?await existingPath(path.join(packageRoot,'dist/guidelines'),'dir'):null,
+ };
+
+ return {
+  projectRoot,
+  sourceWorkspace,
+  packageName,
+  declaredSpec,
+  declaredVersion,
+  installedVersion,
+  installedSymbolicLink,
+  installedVerified,
+  lockfileStatus,
+  archive,
+  uiSystem,
+  paths,
+  scrollArea:capabilities.scrollArea,
+  identity:capabilities.identity,
+  reason:capabilities.reason,
+ };
 }
 
 /** Deliberately bounded checks; source strings and read-only DOM observations are not violations. */

@@ -32,6 +32,7 @@ SuVenir 总根下的内部共享 UI 工程，包含 React / TypeScript 组件包
 | `apps/ui-lab/` | 真实组件使用与开发验证、示例数据、页面组合和自身桌面宿主 | 不另建一套控件，也不承接未来各产品的业务源码。 |
 | `templates/desktop/` | 独立应用骨架，生成后使用固定组件发布包 | 不作为运行中的产品修改，不直连 core 源码。 |
 | `scripts/` | 持续维护的检查、构建辅助、组件脚手架、打包和升级工具 | 一次性验证代码不堆在这里。 |
+| `skills/sukit-ui/SKILL.md` | 消费 `@sukit/core` 工程的界面取证、所有权边界与门禁验收标准工作流 | 指导消费端按已安装固定包合同开发，不替代固定包 API。 |
 | `tests/` | 正式逻辑测试、脚本生命周期、E2E 与视觉夹具源码 | 与一次性探针、测试运行输出分开。 |
 | `docs/` | 架构、设计、API 之外的公共规范、文件生命周期和验证记录 | 专题只维护一份；入口文档负责导航。 |
 | `preview/` | 必要行为证据、历史视觉对比与实际检查日志，统一从 index.html 查阅 | 早期重复截图站已外部归档；保留的历史画面不代替当前完整程序。 |
@@ -64,6 +65,7 @@ npm run dev
 | `npm run verify` | UI 复用报告、类型检查、Node 测试及组件与应用构建。 |
 | `npm run test:e2e` | 实际 Vite 应用的浏览器交互回归；首次缺浏览器时执行 `npx playwright install chromium`。 |
 | `node scripts/check-ui.mjs --strict` | 将可定位的复用边界问题作为失败；不评判审美，直接调用避免 npm 参数转发差异。 |
+| `node scripts/check-ui.mjs --project <工程目录> --strict --format json` | 对指定消费工程执行依赖身份与所有权严格门禁并输出结构化 JSON；可配合 `--files <路径...>` 对改动文件执行零容忍检查（自动关联项目 `src/` 下 CSS `overflow` 上下文），或配合 `--baseline <基线.json>` 对存量债务做棘轮门禁。 |
 | `npm run test:package` | 可选：隔离真实测试包安装、生产构建、浏览器及升级回退；不创建正式发布物。 |
 | `npm run desktop:build` | Tauri 桌面构建与配置中的 NSIS 打包；是否成功以完整命令和实际产物为准。 |
 | `npm run preview:offline` | 端口 4173 的截图与历史样片索引，不是完整应用。 |

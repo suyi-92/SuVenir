@@ -14,7 +14,7 @@
 
 `shared-consistency.spec.ts` 覆盖本轮确定风险：普通/图鉴进入 LogView 的 Tab 顺序；TextArea 与 TextField/NumberField 的过渡和状态组合；项目详情/删除/归档及资源删除在真实退出动画里的 DOM/帧采样；共享弹层实时换目标、快速重开、退出动作、busy/error、减少动态效果、Select/Popover/Toast；折叠保留/卸载模式的草稿和 FormData；ThemeProvider 单独接入及已知路由的实际 scroll owner。保留资源编辑逐帧回归和完整工作台执行/存档回归。原生 details 的旧定位断言改为公共按钮及 aria-expanded，目标、状态和业务断言不放宽。
 
-`ui-ownership.test.mjs` 检查有限 TSX/CSS 规则的正反例与工程/模板脚本逐字一致性，并隔离验证已支持、旧固定与未知/身份不一致三类消费环境。门禁只读取声明/锁/本地安装及能力文件，不修改依赖或归档；模板不误用相邻源码版本。静态检查能定位简单 overflow 类漏接或能力未确认/不支持、原生折叠、私有 CSS 与可追踪的内部 DOM 修改；动态 class、复杂选择器、未知内容和任意语义仍需审查和渲染验证。代码字符串、只读测试观察、页面自己的 id/ref、公开 ui-scroll-area 与主题变量正确区分。
+`ui-ownership.test.mjs` 检查有限 TSX/CSS 规则的正反例与工程/模板脚本逐字一致性，并隔离验证已支持、旧固定与未知/身份不一致三类消费环境，同时覆盖 `inspectUiDependency` 消费身份诊断与 `check-ui.mjs` 的 `--project`、`--files`（含跨文件 CSS `overflow` 上下文与越界拒绝）、`--baseline` 存量棘轮及 `--format json` 严格门禁；消费端协作流程见源码工程 `skills/sukit-ui/SKILL.md`。门禁只读取声明/锁/本地安装及能力文件，不修改依赖或归档；模板不误用相邻源码版本。静态检查能定位简单 overflow 类漏接或能力未确认/不支持、原生折叠、私有 CSS 与可追踪的内部 DOM 修改；动态 class、复杂选择器、未知内容和任意语义仍需审查和渲染验证。代码字符串、只读测试观察、页面自己的 id/ref、公开 ui-scroll-area 与主题变量正确区分。
 
 安装清单真正缺失（ENOENT）时，明确已知旧固定声明仍可判断不支持并注明未安装；损坏 JSON 或读取失败则返回 unknown 与解析/读取原因。回归用损坏 JSON 和清单路径为目录的稳定读取错误验证分类，不依赖权限变更；旧固定正常/未安装、支持、未知和锁冲突的原断言均保留。
 
