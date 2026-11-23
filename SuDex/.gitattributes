@@ -1,0 +1,5 @@
+* text=auto eol=crlf
+vendor/*.tgz -text -whitespace
+vendor/*.tgz.json -text -whitespace
+apps/desktop/src-tauri/icons/*.png -text -whitespace
+apps/desktop/src-tauri/icons/*.ico -text -whitespace

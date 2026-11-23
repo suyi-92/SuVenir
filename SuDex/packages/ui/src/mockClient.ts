@@ -1,0 +1,888 @@
+import type {
+  ConversationItem,
+  CreateThreadInput,
+  HistoryGroup,
+  HistoryOverview,
+  HistorySearchHit,
+  HistorySearchResult,
+  ModelSelection,
+  ProviderProfile,
+  ProviderTestResult,
+  RuntimeEvent,
+  RuntimeEventPayload,
+  SaveProviderInput,
+  SelectModelInput,
+  SelectModelResult,
+  StartTurnInput,
+  StartTurnOutcome,
+  SubscribeOptions,
+  SuDexClient,
+  ThreadSnapshot,
+  ThreadSummary,
+  TurnRecord,
+} from './types.ts';
+
+export interface MockClientOptions {
+  chunkDelayMs?: number;
+  seedSampleHistory?: boolean;
+}
+
+interface InternalThread {
+  id: string;
+  title: string;
+  scopeLabel: string | null;
+  activeProviderId: string;
+  activeModelId: string;
+  pendingModelSwitch: ModelSelection | null;
+  hasLocalHistory: boolean;
+  turns: TurnRecord[];
+  items: ConversationItem[];
+  updatedAt: number;
+}
+
+function validateMockEndpoint(raw: string): { normalized: string; isLocalLoopback: boolean } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error('接口地址不能为空');
+  }
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    throw new Error('接口地址格式无效');
+  }
+  const host = url.hostname.toLowerCase();
+  const isLocalLoopback =
+    host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLocalLoopback)) {
+    throw new Error(
+      '公网接口强制要求 https://；http:// 仅允许 localhost / 127.0.0.1 / [::1] 本地回环地址',
+    );
+  }
+  return { normalized: trimmed, isLocalLoopback };
+}
+
+function buildSnippet(text: string, needle: string, radius = 28): string {
+  const clean = text.replace(/[\r\n\t]+/g, ' ');
+  const lower = clean.toLowerCase();
+  const idx = lower.indexOf(needle.toLowerCase());
+  if (idx === -1) {
+    return clean.length > radius * 2 ? `${clean.slice(0, radius * 2)}…` : clean;
+  }
+  const start = Math.max(0, idx - radius);
+  const end = Math.min(clean.length, idx + needle.length + radius);
+  return `${start > 0 ? '…' : ''}${clean.slice(start, end)}${end < clean.length ? '…' : ''}`;
+}
+
+export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDexClient {
+  const chunkDelayMs = options.chunkDelayMs ?? 35;
+  const nowBase = Date.now();
+  let seq = 0;
+  let idSeq = 1;
+
+  const secrets = new Map<string, string>([
+    ['openai', 'sk-demo-openai'],
+    ['anthropic', 'sk-demo-anthropic'],
+    ['deepseek', 'sk-demo-deepseek'],
+  ]);
+
+  const providers: ProviderProfile[] = [
+    {
+      id: 'openai',
+      name: 'OpenAI',
+      protocol: 'openAiResponses',
+      endpoint: 'https://api.openai.com/v1/responses',
+      hasApiKey: true,
+      isLocalLoopback: false,
+      models: [
+        { id: 'gpt-5.4', label: 'GPT-5.4' },
+        { id: 'gpt-5.4-mini', label: 'GPT-5.4 Mini' },
+        { id: 'o4-mini', label: 'o4-mini' },
+      ],
+      defaultModel: 'gpt-5.4',
+      externalConsentGranted: false,
+      verifiedAt: nowBase - 60_000,
+      capabilities: {
+        supportsTools: true,
+        supportsVision: true,
+        supportsReasoning: true,
+        contextWindow: 400_000,
+      },
+    },
+    {
+      id: 'anthropic',
+      name: 'Anthropic Claude',
+      protocol: 'anthropicMessages',
+      endpoint: 'https://api.anthropic.com/v1/messages',
+      hasApiKey: true,
+      isLocalLoopback: false,
+      models: [
+        { id: 'claude-sonnet-4-5', label: 'Claude Sonnet 4.5' },
+        { id: 'claude-opus-4-5', label: 'Claude Opus 4.5' },
+      ],
+      defaultModel: 'claude-sonnet-4-5',
+      externalConsentGranted: false,
+      verifiedAt: nowBase - 60_000,
+      capabilities: {
+        supportsTools: true,
+        supportsVision: true,
+        supportsReasoning: true,
+        contextWindow: 200_000,
+      },
+    },
+    {
+      id: 'deepseek',
+      name: 'DeepSeek / OpenAI 兼容',
+      protocol: 'openAiChatCompletions',
+      endpoint: 'https://api.deepseek.com/chat/completions',
+      hasApiKey: true,
+      isLocalLoopback: false,
+      models: [
+        { id: 'deepseek-chat', label: 'DeepSeek V3' },
+        { id: 'deepseek-reasoner', label: 'DeepSeek R1' },
+      ],
+      defaultModel: 'deepseek-chat',
+      externalConsentGranted: false,
+      verifiedAt: nowBase - 60_000,
+      capabilities: {
+        supportsTools: true,
+        supportsVision: false,
+        supportsReasoning: true,
+        contextWindow: 128_000,
+      },
+    },
+    {
+      id: 'ollama',
+      name: 'Ollama 本地',
+      protocol: 'openAiChatCompletions',
+      endpoint: 'http://127.0.0.1:11434/v1/chat/completions',
+      hasApiKey: false,
+      isLocalLoopback: true,
+      models: [
+        { id: 'qwen2.5-coder:14b', label: 'Qwen 2.5 Coder 14B' },
+        { id: 'deepseek-r1:14b', label: 'DeepSeek R1 14B (本地)' },
+      ],
+      defaultModel: 'qwen2.5-coder:14b',
+      externalConsentGranted: true,
+      verifiedAt: nowBase - 60_000,
+      capabilities: {
+        supportsTools: true,
+        supportsVision: false,
+        supportsReasoning: true,
+        contextWindow: 32_768,
+      },
+    },
+  ];
+
+  const threads = new Map<string, InternalThread>();
+  const runningTimers = new Map<string, { turnId: string; cancel: () => void }>();
+  const eventLog: RuntimeEvent[] = [];
+  const listeners = new Set<SubscribeOptions>();
+
+  if (options.seedSampleHistory !== false) {
+    const yesterday = nowBase - 86_400_000 - 3_600_000;
+    const earlierToday = nowBase - 7_200_000;
+
+    threads.set('thread-seed-cert', {
+      id: 'thread-seed-cert',
+      title: '网关 TLS 证书续期与 443 端口排查',
+      scopeLabel: 'SuTerm · prod-gateway',
+      activeProviderId: 'anthropic',
+      activeModelId: 'claude-sonnet-4-5',
+      pendingModelSwitch: null,
+      hasLocalHistory: false,
+      updatedAt: earlierToday,
+      turns: [
+        {
+          id: 'turn-seed-1',
+          threadId: 'thread-seed-cert',
+          clientCommandId: 'seed-cmd-1',
+          providerId: 'anthropic',
+          modelId: 'claude-sonnet-4-5',
+          status: 'completed',
+          error: null,
+          startedAt: earlierToday - 10_000,
+          finishedAt: earlierToday,
+        },
+      ],
+      items: [
+        {
+          kind: 'userMessage',
+          id: 'item-seed-u1',
+          turnId: 'turn-seed-1',
+          text: '线上反向代理 443 端口握手偶发超时，请帮我核对 TLS 证书链与续期配置。',
+          contextLabel: '@工作区',
+          createdAt: earlierToday - 9_000,
+        },
+        {
+          kind: 'action',
+          id: 'item-seed-act1',
+          turnId: 'turn-seed-1',
+          toolCallId: 'call-seed-1',
+          verb: '检查配置',
+          targetLabel: '/etc/nginx/conf.d/gateway.conf',
+          detail: '已读取 ssl_certificate 与 OCSP stapling 配置段',
+          state: 'succeeded',
+          operationId: 'op-seed-1',
+          artifactRef: null,
+          createdAt: earlierToday - 6_000,
+        },
+        {
+          kind: 'assistantMessage',
+          id: 'item-seed-a1',
+          turnId: 'turn-seed-1',
+          text: [
+            '### 排查结论',
+            '- 443 端口使用的中级**证书**缺少完整链拼接，部分客户端会额外触发 AIA 拉取。',
+            '- 建议将 `fullchain.pem` 配置为唯一证书入口并执行平滑重载：',
+            '```bash',
+            'nginx -t && systemctl reload nginx',
+            '```',
+          ].join('\n'),
+          providerId: 'anthropic',
+          modelId: 'claude-sonnet-4-5',
+          streaming: false,
+          interrupted: false,
+          createdAt: earlierToday - 2_000,
+        },
+      ],
+    });
+
+    threads.set('thread-seed-lock', {
+      id: 'thread-seed-lock',
+      title: '异步运行时互斥锁顺序审查',
+      scopeLabel: 'SuDex · crates/runtime',
+      activeProviderId: 'openai',
+      activeModelId: 'gpt-5.4',
+      pendingModelSwitch: null,
+      hasLocalHistory: false,
+      updatedAt: yesterday,
+      turns: [
+        {
+          id: 'turn-seed-2',
+          threadId: 'thread-seed-lock',
+          clientCommandId: 'seed-cmd-2',
+          providerId: 'openai',
+          modelId: 'gpt-5.4',
+          status: 'completed',
+          error: null,
+          startedAt: yesterday - 5_000,
+          finishedAt: yesterday,
+        },
+      ],
+      items: [
+        {
+          kind: 'userMessage',
+          id: 'item-seed-u2',
+          turnId: 'turn-seed-2',
+          text: '为什么跨 await 持有标准库互斥锁会导致工作线程饥饿？',
+          contextLabel: null,
+          createdAt: yesterday - 4_000,
+        },
+        {
+          kind: 'assistantMessage',
+          id: 'item-seed-a2',
+          turnId: 'turn-seed-2',
+          text: '同步锁在 `await` 挂起前必须先释放作用域，将磁盘写入收敛在短临界区内，避免死锁与调度阻塞。',
+          providerId: 'openai',
+          modelId: 'gpt-5.4',
+          streaming: false,
+          interrupted: false,
+          createdAt: yesterday,
+        },
+      ],
+    });
+  }
+
+  function nextId(prefix: string): string {
+    idSeq += 1;
+    return `${prefix}-${Date.now()}-${idSeq}`;
+  }
+
+  function emit(threadId: string, payload: RuntimeEventPayload): RuntimeEvent {
+    seq += 1;
+    const ev: RuntimeEvent = {
+      seq,
+      threadId,
+      timestamp: Date.now(),
+      payload,
+    };
+    eventLog.push(ev);
+    if (eventLog.length > 1000) {
+      eventLog.shift();
+    }
+    for (const sub of listeners) {
+      if (!sub.threadId || sub.threadId === threadId) {
+        sub.onEvent(ev);
+      }
+    }
+    return ev;
+  }
+
+  function toSummary(t: InternalThread): ThreadSummary {
+    return {
+      id: t.id,
+      title: t.title,
+      scopeLabel: t.scopeLabel,
+      activeProviderId: t.activeProviderId,
+      activeModelId: t.activeModelId,
+      pendingModelSwitch: t.pendingModelSwitch ? { ...t.pendingModelSwitch } : null,
+      hasLocalHistory: t.hasLocalHistory,
+      runningTurnId: runningTimers.get(t.id)?.turnId ?? null,
+      updatedAt: t.updatedAt,
+    };
+  }
+
+  function toSnapshot(t: InternalThread): ThreadSnapshot {
+    return {
+      id: t.id,
+      title: t.title,
+      scopeLabel: t.scopeLabel,
+      activeProviderId: t.activeProviderId,
+      activeModelId: t.activeModelId,
+      pendingModelSwitch: t.pendingModelSwitch ? { ...t.pendingModelSwitch } : null,
+      hasLocalHistory: t.hasLocalHistory,
+      turns: t.turns.map((tr) => ({ ...tr })),
+      items: t.items.map((it) => structuredClone(it)),
+      latestSeq: seq,
+      updatedAt: t.updatedAt,
+    };
+  }
+
+  function formatModelLabel(providerId: string, modelId: string): string {
+    const p = providers.find((item) => item.id === providerId);
+    if (!p) return modelId;
+    const m = p.models.find((opt) => opt.id === modelId);
+    return `${p.name} · ${m ? m.label : modelId}`;
+  }
+
+  return {
+    async listThreads() {
+      return [...threads.values()]
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .map(toSummary);
+    },
+
+    async historyOverview(): Promise<HistoryOverview> {
+      const summaries = [...threads.values()]
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+        .map(toSummary);
+      const dayMs = 86_400_000;
+      const now = Date.now();
+      const todayStart = now - (now % dayMs);
+      const yesterdayStart = todayStart - dayMs;
+      const weekStart = todayStart - 7 * dayMs;
+
+      const buckets: Record<HistoryGroup['bucket'], ThreadSummary[]> = {
+        today: [],
+        yesterday: [],
+        previous7Days: [],
+        older: [],
+      };
+
+      for (const s of summaries) {
+        if (s.updatedAt >= todayStart) buckets.today.push(s);
+        else if (s.updatedAt >= yesterdayStart) buckets.yesterday.push(s);
+        else if (s.updatedAt >= weekStart) buckets.previous7Days.push(s);
+        else buckets.older.push(s);
+      }
+
+      const defs: Array<{ bucket: HistoryGroup['bucket']; label: string }> = [
+        { bucket: 'today', label: '今天' },
+        { bucket: 'yesterday', label: '昨天' },
+        { bucket: 'previous7Days', label: '近 7 天' },
+        { bucket: 'older', label: '更早' },
+      ];
+
+      return {
+        groups: defs
+          .filter((d) => buckets[d.bucket].length > 0)
+          .map((d) => ({
+            bucket: d.bucket,
+            label: d.label,
+            threads: buckets[d.bucket],
+          })),
+      };
+    },
+
+    async searchHistory(query: string): Promise<HistorySearchResult> {
+      const trimmed = query.trim();
+      if (!trimmed) {
+        const list = [...threads.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+        return {
+          query: '',
+          matchStrategy: 'recentOverview',
+          hits: list.map((t) => ({
+            threadId: t.id,
+            threadTitle: t.title,
+            itemId: null,
+            snippet: t.title,
+            scopeLabel: t.scopeLabel,
+            updatedAt: t.updatedAt,
+          })),
+        };
+      }
+
+      const lower = trimmed.toLowerCase();
+      const hits: HistorySearchHit[] = [];
+      const sorted = [...threads.values()].sort((a, b) => b.updatedAt - a.updatedAt);
+
+      for (const t of sorted) {
+        let matchedItem = false;
+        for (const item of [...t.items].reverse()) {
+          let body = '';
+          if (item.kind === 'userMessage' || item.kind === 'assistantMessage') {
+            body = item.text;
+          } else if (item.kind === 'action') {
+            body = `${item.verb} ${item.targetLabel} ${item.detail ?? ''}`;
+          }
+          if (body && body.toLowerCase().includes(lower)) {
+            hits.push({
+              threadId: t.id,
+              threadTitle: t.title,
+              itemId: item.id,
+              snippet: buildSnippet(body, trimmed),
+              scopeLabel: t.scopeLabel,
+              updatedAt: t.updatedAt,
+            });
+            matchedItem = true;
+          }
+        }
+        if (!matchedItem && t.title.toLowerCase().includes(lower)) {
+          hits.push({
+            threadId: t.id,
+            threadTitle: t.title,
+            itemId: null,
+            snippet: buildSnippet(t.title, trimmed),
+            scopeLabel: t.scopeLabel,
+            updatedAt: t.updatedAt,
+          });
+        }
+      }
+
+      return {
+        query: trimmed,
+        matchStrategy: [...trimmed].length >= 3 ? 'fts5Trigram' : 'substringFallback',
+        hits,
+      };
+    },
+
+    async createThread(input: CreateThreadInput = {}): Promise<ThreadSnapshot> {
+      const chosenProvider =
+        providers.find((p) => p.id === input.providerId) ??
+        providers.find((p) => p.hasApiKey) ??
+        providers[0];
+      const chosenModel =
+        chosenProvider.models.find((m) => m.id === input.modelId)?.id ??
+        chosenProvider.defaultModel;
+      const now = Date.now();
+      const thread: InternalThread = {
+        id: nextId('thread'),
+        title: input.title?.trim() || '新对话',
+        scopeLabel: input.scopeLabel ?? null,
+        activeProviderId: chosenProvider.id,
+        activeModelId: chosenModel,
+        pendingModelSwitch: null,
+        hasLocalHistory: false,
+        turns: [],
+        items: [],
+        updatedAt: now,
+      };
+      threads.set(thread.id, thread);
+      emit(thread.id, { type: 'threadSummaryUpdated', summary: toSummary(thread) });
+      return toSnapshot(thread);
+    },
+
+    async openThread(threadId: string): Promise<ThreadSnapshot> {
+      const t = threads.get(threadId);
+      if (!t) {
+        throw new Error(`未找到对话：${threadId}`);
+      }
+      return toSnapshot(t);
+    },
+
+    async deleteThread(threadId: string): Promise<void> {
+      runningTimers.get(threadId)?.cancel();
+      runningTimers.delete(threadId);
+      threads.delete(threadId);
+    },
+
+    async selectModel(input: SelectModelInput): Promise<SelectModelResult> {
+      const t = threads.get(input.threadId);
+      if (!t) throw new Error(`未找到会话：${input.threadId}`);
+      const p = providers.find((item) => item.id === input.providerId);
+      if (!p) throw new Error(`未找到服务商：${input.providerId}`);
+
+      if (runningTimers.has(t.id)) {
+        t.pendingModelSwitch = {
+          providerId: input.providerId,
+          modelId: input.modelId,
+        };
+        t.updatedAt = Date.now();
+        emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+        return {
+          appliedImmediately: false,
+          note: '当前正在生成回复，所选模型将在下一轮自动生效',
+          snapshot: toSnapshot(t),
+        };
+      }
+
+      if (t.activeProviderId !== input.providerId || t.activeModelId !== input.modelId) {
+        const fromLabel = formatModelLabel(t.activeProviderId, t.activeModelId);
+        const toLabel = formatModelLabel(input.providerId, input.modelId);
+        t.activeProviderId = input.providerId;
+        t.activeModelId = input.modelId;
+        t.pendingModelSwitch = null;
+        t.updatedAt = Date.now();
+
+        if (t.items.length > 0) {
+          const swItem: ConversationItem = {
+            kind: 'modelSwitch',
+            id: nextId('item'),
+            turnId: null,
+            fromLabel,
+            toLabel,
+            note: '后续轮次将按可移植消息上下文编译请求',
+            createdAt: t.updatedAt,
+          };
+          t.items.push(swItem);
+          emit(t.id, { type: 'itemUpserted', item: swItem });
+        }
+        emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+        return {
+          appliedImmediately: true,
+          note: `已切换至 ${toLabel}`,
+          snapshot: toSnapshot(t),
+        };
+      }
+
+      return {
+        appliedImmediately: true,
+        note: '保持当前模型',
+        snapshot: toSnapshot(t),
+      };
+    },
+
+    async grantExternalDestination(providerId: string): Promise<ProviderProfile> {
+      const p = providers.find((item) => item.id === providerId);
+      if (!p) throw new Error(`未找到服务商：${providerId}`);
+      p.externalConsentGranted = true;
+      return structuredClone(p);
+    },
+
+    async startTurn(input: StartTurnInput): Promise<StartTurnOutcome> {
+      const t = threads.get(input.threadId);
+      if (!t) throw new Error(`未找到会话：${input.threadId}`);
+      const text = input.text.trim();
+      if (!text) throw new Error('发送内容不能为空');
+
+      const existing = t.turns.find((tr) => tr.clientCommandId === input.clientCommandId);
+      if (existing) {
+        return {
+          status: 'deduplicated',
+          turn: { ...existing },
+          snapshot: toSnapshot(t),
+        };
+      }
+
+      if (runningTimers.has(t.id)) {
+        throw new Error('当前对话正在生成中，请先等待完成或点击停止');
+      }
+
+      const provider = providers.find((p) => p.id === t.activeProviderId);
+      if (!provider) throw new Error('未找到当前服务商');
+
+      if (t.hasLocalHistory && !provider.isLocalLoopback && !provider.externalConsentGranted) {
+        emit(t.id, {
+          type: 'destinationConsentRequired',
+          providerId: provider.id,
+          providerName: provider.name,
+          endpoint: provider.endpoint,
+        });
+        return {
+          status: 'destinationConsentRequired',
+          threadId: t.id,
+          providerId: provider.id,
+          providerName: provider.name,
+          endpoint: provider.endpoint,
+        };
+      }
+
+      if (!provider.isLocalLoopback && !provider.hasApiKey) {
+        throw new Error(`服务商「${provider.name}」尚未配置 API 密钥，请在设置页填写密钥`);
+      }
+
+      const now = Date.now();
+      if (t.items.length === 0 && t.title === '新对话') {
+        const firstLine = text.split('\n')[0].trim();
+        t.title = firstLine.length > 26 ? `${firstLine.slice(0, 26)}…` : firstLine;
+      }
+      if (provider.isLocalLoopback) {
+        t.hasLocalHistory = true;
+      }
+
+      const turn: TurnRecord = {
+        id: nextId('turn'),
+        threadId: t.id,
+        clientCommandId: input.clientCommandId,
+        providerId: provider.id,
+        modelId: t.activeModelId,
+        status: 'running',
+        error: null,
+        startedAt: now,
+        finishedAt: null,
+      };
+      t.turns.push(turn);
+
+      const userItem: ConversationItem = {
+        kind: 'userMessage',
+        id: nextId('item'),
+        turnId: turn.id,
+        text,
+        contextLabel: input.contextLabel ?? null,
+        createdAt: now,
+      };
+      const assistantId = nextId('item');
+      const assistantItem: ConversationItem = {
+        kind: 'assistantMessage',
+        id: assistantId,
+        turnId: turn.id,
+        text: '',
+        providerId: provider.id,
+        modelId: t.activeModelId,
+        streaming: true,
+        interrupted: false,
+        createdAt: now + 1,
+      };
+      t.items.push(userItem, assistantItem);
+      t.updatedAt = now + 1;
+
+      emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+      emit(t.id, { type: 'itemUpserted', item: structuredClone(userItem) });
+      emit(t.id, { type: 'itemUpserted', item: structuredClone(assistantItem) });
+      emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+
+      const chunks = [
+        `已使用 **${provider.name} (${t.activeModelId})** 处理你的请求：\n\n`,
+        `- 通信协议：\`${provider.protocol}\`\n`,
+        `- 提问摘要：${text.slice(0, 36)}\n\n`,
+        '```ts\n',
+        'export function verifyContextIsolation() {\n',
+        '  return "portable-items-only";\n',
+        '}\n',
+        '```\n\n',
+        '如需对比其他模型结论，可直接从左下角模型菜单切换后继续追问。',
+      ];
+
+      let chunkIdx = 0;
+      let timerId: ReturnType<typeof setTimeout> | null = null;
+      let cancelled = false;
+
+      const finalizePendingSwitch = () => {
+        if (t.pendingModelSwitch) {
+          const fromLabel = formatModelLabel(t.activeProviderId, t.activeModelId);
+          const toLabel = formatModelLabel(
+            t.pendingModelSwitch.providerId,
+            t.pendingModelSwitch.modelId,
+          );
+          t.activeProviderId = t.pendingModelSwitch.providerId;
+          t.activeModelId = t.pendingModelSwitch.modelId;
+          t.pendingModelSwitch = null;
+          const swItem: ConversationItem = {
+            kind: 'modelSwitch',
+            id: nextId('item'),
+            turnId: null,
+            fromLabel,
+            toLabel,
+            note: '上一轮已结束，预约切换的模型现已生效',
+            createdAt: Date.now(),
+          };
+          t.items.push(swItem);
+          emit(t.id, { type: 'itemUpserted', item: swItem });
+        }
+      };
+
+      const step = () => {
+        if (cancelled) return;
+        const target = t.items.find(
+          (it): it is Extract<ConversationItem, { kind: 'assistantMessage' }> =>
+            it.kind === 'assistantMessage' && it.id === assistantId,
+        );
+        if (!target) return;
+
+        if (chunkIdx < chunks.length) {
+          const delta = chunks[chunkIdx];
+          chunkIdx += 1;
+          target.text += delta;
+          t.updatedAt = Date.now();
+          emit(t.id, {
+            type: 'assistantDelta',
+            turnId: turn.id,
+            itemId: assistantId,
+            delta,
+            text: target.text,
+          });
+          timerId = setTimeout(step, chunkDelayMs);
+        } else {
+          target.streaming = false;
+          turn.status = 'completed';
+          turn.finishedAt = Date.now();
+          t.updatedAt = turn.finishedAt;
+          runningTimers.delete(t.id);
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(target) });
+          emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+          finalizePendingSwitch();
+          emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+        }
+      };
+
+      runningTimers.set(t.id, {
+        turnId: turn.id,
+        cancel: () => {
+          cancelled = true;
+          if (timerId !== null) clearTimeout(timerId);
+          const target = t.items.find(
+            (it): it is Extract<ConversationItem, { kind: 'assistantMessage' }> =>
+              it.kind === 'assistantMessage' && it.id === assistantId,
+          );
+          if (target) {
+            target.streaming = false;
+            target.interrupted = true;
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(target) });
+          }
+          turn.status = 'cancelled';
+          turn.error = '用户已停止生成';
+          turn.finishedAt = Date.now();
+          t.updatedAt = turn.finishedAt;
+          runningTimers.delete(t.id);
+          emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+          finalizePendingSwitch();
+          emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+        },
+      });
+
+      timerId = setTimeout(step, chunkDelayMs);
+
+      return {
+        status: 'started',
+        turn: { ...turn },
+        snapshot: toSnapshot(t),
+      };
+    },
+
+    async interruptTurn(threadId: string): Promise<ThreadSnapshot> {
+      runningTimers.get(threadId)?.cancel();
+      const t = threads.get(threadId);
+      if (!t) throw new Error(`未找到会话：${threadId}`);
+      return toSnapshot(t);
+    },
+
+    async listProviders(): Promise<ProviderProfile[]> {
+      return providers.map((p) => structuredClone(p));
+    },
+
+    async saveProvider(input: SaveProviderInput): Promise<ProviderProfile> {
+      const name = input.name.trim();
+      if (!name) throw new Error('服务商名称不能为空');
+      const checked = validateMockEndpoint(input.endpoint);
+      const cleanedModels = input.models
+        .map((m) => ({ id: m.id.trim(), label: m.label.trim() || m.id.trim() }))
+        .filter((m) => m.id.length > 0);
+      if (cleanedModels.length === 0) {
+        throw new Error('请至少保留一个可用模型');
+      }
+
+      const id = input.id?.trim() || nextId('provider');
+      if (input.clearApiKey) {
+        secrets.delete(id);
+      } else if (input.apiKey && input.apiKey.trim()) {
+        secrets.set(id, input.apiKey.trim());
+      }
+
+      const defaultModel = cleanedModels.some((m) => m.id === input.defaultModel)
+        ? input.defaultModel
+        : cleanedModels[0].id;
+
+      const existingIdx = providers.findIndex((p) => p.id === id);
+      const existing = existingIdx >= 0 ? providers[existingIdx] : null;
+      const updated: ProviderProfile = {
+        id,
+        name,
+        protocol: input.protocol,
+        endpoint: checked.normalized,
+        hasApiKey: secrets.has(id),
+        isLocalLoopback: checked.isLocalLoopback,
+        models: cleanedModels,
+        defaultModel,
+        externalConsentGranted: checked.isLocalLoopback
+          ? true
+          : existing?.endpoint === checked.normalized
+            ? existing.externalConsentGranted
+            : false,
+        verifiedAt: existing?.verifiedAt ?? null,
+        capabilities: input.capabilities ??
+          existing?.capabilities ?? {
+            supportsTools: true,
+            supportsVision: false,
+            supportsReasoning: false,
+            contextWindow: 128_000,
+          },
+      };
+
+      if (existingIdx >= 0) {
+        providers[existingIdx] = updated;
+      } else {
+        providers.push(updated);
+      }
+      return structuredClone(updated);
+    },
+
+    async deleteProvider(providerId: string): Promise<void> {
+      if (providers.length <= 1) {
+        throw new Error('至少需要保留一个服务商配置');
+      }
+      const idx = providers.findIndex((p) => p.id === providerId);
+      if (idx >= 0) {
+        providers.splice(idx, 1);
+        secrets.delete(providerId);
+      }
+    },
+
+    async testProvider(providerId: string): Promise<ProviderTestResult> {
+      const p = providers.find((item) => item.id === providerId);
+      if (!p) throw new Error(`未找到服务商：${providerId}`);
+      if (!p.isLocalLoopback && !p.hasApiKey) {
+        return {
+          ok: false,
+          providerId,
+          latencyMs: 0,
+          message: '公网服务商尚未配置 API 密钥',
+          verifiedAt: null,
+        };
+      }
+      const now = Date.now();
+      p.verifiedAt = now;
+      return {
+        ok: true,
+        providerId,
+        latencyMs: 18,
+        message: `连接成功（${p.protocol} 协议握手正常，耗时 18 ms）`,
+        verifiedAt: now,
+      };
+    },
+
+    subscribe(sub: SubscribeOptions): () => void {
+      if (typeof sub.afterSeq === 'number') {
+        for (const ev of eventLog) {
+          if (ev.seq > sub.afterSeq && (!sub.threadId || ev.threadId === sub.threadId)) {
+            sub.onEvent(ev);
+          }
+        }
+      }
+      listeners.add(sub);
+      return () => {
+        listeners.delete(sub);
+      };
+    },
+  };
+}

@@ -1,0 +1,24 @@
+[package]
+name = "sudex-desktop"
+version.workspace = true
+edition.workspace = true
+description = "SuDex minimal native AI workbench"
+
+[[bin]]
+name = "sudex"
+path = "src/main.rs"
+
+[lib]
+name = "sudex_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build.workspace = true
+
+[dependencies]
+sudex-protocol = { path = "../../../crates/protocol" }
+sudex-runtime = { path = "../../../crates/runtime" }
+serde.workspace = true
+serde_json.workspace = true
+tauri.workspace = true
+tokio.workspace = true

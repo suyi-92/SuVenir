@@ -1,0 +1,9 @@
+node_modules/
+dist/
+apps/desktop/dist/
+target/
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
+.local/
+playwright-report/
+test-results/

@@ -1,0 +1,1758 @@
+import React from 'react';
+import {
+  ActionButton,
+  Badge,
+  Button,
+  Collapsible,
+  Divider,
+  DropdownMenu,
+  EmptyState,
+  IconButton,
+  Inline,
+  Notice,
+  Panel,
+  SelectField,
+  Spinner,
+  Stack,
+  TabBar,
+  Text,
+  TextArea,
+  TextField,
+  Tooltip,
+  useToast,
+  type DropdownMenuItem,
+} from '@sukit/core';
+import { isImeComposing, shouldSubmitComposerKey } from './ime.ts';
+import { MarkdownContent } from './markdown.tsx';
+import type {
+  ActionState,
+  ConversationItem,
+  HistoryOverview,
+  HistorySearchResult,
+  NoticeTone,
+  ProviderProfile,
+  RuntimeEvent,
+  SuDexClient,
+  ThreadSnapshot,
+  WireProtocol,
+} from './types.ts';
+
+export type SuDexView = 'chat' | 'history' | 'settings';
+
+export interface SuDexPanelProps {
+  client: SuDexClient;
+  presentation?: 'sidebar' | 'workspace';
+  activeThreadId?: string | null;
+  onActiveThreadChange?: (threadId: string) => void;
+  onThreadsChanged?: () => void;
+  defaultScopeLabel?: string;
+}
+
+const STARTER_PROMPTS = [
+  '分析项目结构与模块职责边界',
+  '解释报错日志并定位根因',
+  '对比两种技术方案的取舍',
+] as const;
+
+const PROTOCOL_OPTIONS: ReadonlyArray<{ value: WireProtocol; label: string }> = [
+  { value: 'openAiResponses', label: 'OpenAI Responses (/v1/responses)' },
+  { value: 'anthropicMessages', label: 'Anthropic Messages (/v1/messages)' },
+  { value: 'openAiChatCompletions', label: 'OpenAI Chat Completions 兼容' },
+];
+
+function formatActionStateLabel(state: ActionState): string {
+  switch (state) {
+    case 'proposed':
+      return '准备中';
+    case 'awaitingApproval':
+      return '待审批';
+    case 'queued':
+      return '排队中';
+    case 'running':
+      return '运行中';
+    case 'succeeded':
+      return '已完成';
+    case 'failed':
+      return '执行失败';
+    case 'cancelled':
+      return '已取消';
+    case 'unknown':
+      return '待核实';
+  }
+}
+
+function actionBadgeTone(
+  state: ActionState,
+): 'neutral' | 'positive' | 'accent' | 'danger' {
+  switch (state) {
+    case 'succeeded':
+      return 'positive';
+    case 'running':
+    case 'queued':
+    case 'awaitingApproval':
+      return 'accent';
+    case 'failed':
+      return 'danger';
+    default:
+      return 'neutral';
+  }
+}
+
+function formatRelativeTime(epochMs: number): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - epochMs) / 1000));
+  if (diffSec < 60) return '刚刚';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} 分钟前`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `${diffHour} 小时前`;
+  const d = new Date(epochMs);
+  return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+export function SuDexPanel({
+  client,
+  presentation = 'workspace',
+  activeThreadId: controlledThreadId,
+  onActiveThreadChange,
+  onThreadsChanged,
+  defaultScopeLabel = '@工作区',
+}: SuDexPanelProps) {
+  const { toast } = useToast();
+  const [view, setView] = React.useState<SuDexView>('chat');
+  const [providers, setProviders] = React.useState<ProviderProfile[]>([]);
+  const [snapshot, setSnapshot] = React.useState<ThreadSnapshot | null>(null);
+  const [draft, setDraft] = React.useState('');
+  const [contextChipActive, setContextChipActive] = React.useState<boolean>(
+    Boolean(defaultScopeLabel),
+  );
+  const [statusBanner, setStatusBanner] = React.useState<{
+    tone: NoticeTone;
+    text: string;
+  } | null>(null);
+  const [pendingConsent, setPendingConsent] = React.useState<{
+    providerId: string;
+    providerName: string;
+    endpoint: string;
+    queuedText: string;
+    queuedCommandId: string;
+    queuedContext: string | null;
+  } | null>(null);
+
+  // Scroll & follow state
+  const transcriptRef = React.useRef<HTMLDivElement | null>(null);
+  const [userPausedFollow, setUserPausedFollow] = React.useState(false);
+  const userPausedRef = React.useRef(false);
+  const programmaticScrollRef = React.useRef(false);
+  const [highlightedItemId, setHighlightedItemId] = React.useState<string | null>(null);
+
+  // IME state
+  const composingRef = React.useRef(false);
+  const historyComposingRef = React.useRef(false);
+
+  // History view state
+  const [historyQuery, setHistoryQuery] = React.useState('');
+  const [historyOverview, setHistoryOverview] = React.useState<HistoryOverview>({
+    groups: [],
+  });
+  const [searchResult, setSearchResult] = React.useState<HistorySearchResult | null>(null);
+
+  // Settings view state
+  const [selectedSettingsId, setSelectedSettingsId] = React.useState<string>('openai');
+  const [isCreatingProvider, setIsCreatingProvider] = React.useState(false);
+  const [formName, setFormName] = React.useState('');
+  const [formProtocol, setFormProtocol] =
+    React.useState<WireProtocol>('openAiResponses');
+  const [formEndpoint, setFormEndpoint] = React.useState('');
+  const [formApiKey, setFormApiKey] = React.useState('');
+  const [formClearKey, setFormClearKey] = React.useState(false);
+  const [formModels, setFormModels] = React.useState<
+    Array<{ id: string; label: string }>
+  >([]);
+  const [formDefaultModel, setFormDefaultModel] = React.useState('');
+  const [newModelId, setNewModelId] = React.useState('');
+  const [newModelLabel, setNewModelLabel] = React.useState('');
+  const [settingsFeedback, setSettingsFeedback] = React.useState<{
+    tone: NoticeTone;
+    text: string;
+  } | null>(null);
+  const [savingProvider, setSavingProvider] = React.useState(false);
+  const [testingProvider, setTestingProvider] = React.useState(false);
+
+  const latestSeqRef = React.useRef<number>(0);
+  const activeThreadIdRef = React.useRef<string | null>(null);
+  const onThreadsChangedRef = React.useRef(onThreadsChanged);
+
+  React.useEffect(() => {
+    onThreadsChangedRef.current = onThreadsChanged;
+  }, [onThreadsChanged]);
+
+  const syncSettingsDraftFromProvider = React.useCallback((p: ProviderProfile) => {
+    setIsCreatingProvider(false);
+    setSelectedSettingsId(p.id);
+    setFormName(p.name);
+    setFormProtocol(p.protocol);
+    setFormEndpoint(p.endpoint);
+    setFormApiKey('');
+    setFormClearKey(false);
+    setFormModels(p.models.map((m) => ({ ...m })));
+    setFormDefaultModel(p.defaultModel);
+    setNewModelId('');
+    setNewModelLabel('');
+    setSettingsFeedback(null);
+  }, []);
+
+  // Initial bootstrap
+  React.useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const loadedProviders = await client.listProviders();
+        if (cancelled) return;
+        setProviders(loadedProviders);
+        if (loadedProviders.length > 0) {
+          syncSettingsDraftFromProvider(loadedProviders[0]);
+        }
+
+        const threads = await client.listThreads();
+        if (cancelled) return;
+
+        const preferredId =
+          controlledThreadId && threads.some((t) => t.id === controlledThreadId)
+            ? controlledThreadId
+            : threads[0]?.id;
+
+        if (preferredId) {
+          const snap = await client.openThread(preferredId);
+          if (cancelled) return;
+          activeThreadIdRef.current = snap.id;
+          latestSeqRef.current = snap.latestSeq;
+          setSnapshot(snap);
+          onActiveThreadChange?.(snap.id);
+        } else {
+          const created = await client.createThread({
+            scopeLabel: defaultScopeLabel || null,
+          });
+          if (cancelled) return;
+          activeThreadIdRef.current = created.id;
+          latestSeqRef.current = created.latestSeq;
+          setSnapshot(created);
+          onActiveThreadChange?.(created.id);
+          onThreadsChanged?.();
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setStatusBanner({
+            tone: 'danger',
+            text: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [client]);
+
+  // Respond to external controlledThreadId switches (e.g. left rail in workspace mode)
+  React.useEffect(() => {
+    if (!controlledThreadId || controlledThreadId === activeThreadIdRef.current) {
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const snap = await client.openThread(controlledThreadId);
+        if (cancelled) return;
+        activeThreadIdRef.current = snap.id;
+        latestSeqRef.current = Math.max(latestSeqRef.current, snap.latestSeq);
+        setSnapshot(snap);
+        setPendingConsent(null);
+        setUserPausedFollow(false);
+        userPausedRef.current = false;
+        setView('chat');
+      } catch (err) {
+        if (!cancelled) {
+          setStatusBanner({
+            tone: 'danger',
+            text: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [client, controlledThreadId]);
+
+  const scrollToBottomImmediate = React.useCallback(() => {
+    const el = transcriptRef.current;
+    if (!el) return;
+    programmaticScrollRef.current = true;
+    el.scrollTop = el.scrollHeight;
+    requestAnimationFrame(() => {
+      programmaticScrollRef.current = false;
+    });
+  }, []);
+
+  // Subscribe to runtime streaming events
+  React.useEffect(() => {
+    const unsubscribe = client.subscribe({
+      afterSeq: latestSeqRef.current,
+      onEvent: (ev: RuntimeEvent) => {
+        if (ev.seq > latestSeqRef.current) {
+          latestSeqRef.current = ev.seq;
+        }
+        if (ev.payload.type === 'threadSummaryUpdated') {
+          onThreadsChangedRef.current?.();
+        }
+        if (ev.threadId !== activeThreadIdRef.current) {
+          return;
+        }
+
+        const payload = ev.payload;
+        if (payload.type === 'assistantDelta') {
+          setSnapshot((prev) => {
+            if (!prev || prev.id !== ev.threadId) return prev;
+            const nextItems = prev.items.map((item) => {
+              if (item.kind === 'assistantMessage' && item.id === payload.itemId) {
+                return {
+                  ...item,
+                  text: payload.text,
+                  streaming: true,
+                };
+              }
+              return item;
+            });
+            return { ...prev, items: nextItems, latestSeq: ev.seq };
+          });
+          if (!userPausedRef.current) {
+            requestAnimationFrame(() => {
+              if (!userPausedRef.current) {
+                scrollToBottomImmediate();
+              }
+            });
+          }
+        } else if (payload.type === 'itemUpserted') {
+          setSnapshot((prev) => {
+            if (!prev || prev.id !== ev.threadId) return prev;
+            const idx = prev.items.findIndex((it) => it.id === payload.item.id);
+            const nextItems =
+              idx >= 0
+                ? prev.items.map((it, i) => (i === idx ? payload.item : it))
+                : [...prev.items, payload.item];
+            return { ...prev, items: nextItems, latestSeq: ev.seq };
+          });
+          if (!userPausedRef.current) {
+            requestAnimationFrame(() => {
+              if (!userPausedRef.current) {
+                scrollToBottomImmediate();
+              }
+            });
+          }
+        } else if (payload.type === 'turnUpdated') {
+          setSnapshot((prev) => {
+            if (!prev || prev.id !== ev.threadId) return prev;
+            const idx = prev.turns.findIndex((tr) => tr.id === payload.turn.id);
+            const nextTurns =
+              idx >= 0
+                ? prev.turns.map((tr, i) => (i === idx ? payload.turn : tr))
+                : [...prev.turns, payload.turn];
+            return { ...prev, turns: nextTurns, latestSeq: ev.seq };
+          });
+        } else if (payload.type === 'threadSummaryUpdated') {
+          setSnapshot((prev) => {
+            if (!prev || prev.id !== ev.threadId) return prev;
+            return {
+              ...prev,
+              title: payload.summary.title,
+              activeProviderId: payload.summary.activeProviderId,
+              activeModelId: payload.summary.activeModelId,
+              pendingModelSwitch: payload.summary.pendingModelSwitch,
+              hasLocalHistory: payload.summary.hasLocalHistory,
+              updatedAt: payload.summary.updatedAt,
+            };
+          });
+        }
+      },
+    });
+    return unsubscribe;
+  }, [client, scrollToBottomImmediate]);
+
+  // Jump & highlight item when opening from History Search
+  React.useEffect(() => {
+    if (view !== 'chat' || !highlightedItemId) return;
+    const container = transcriptRef.current;
+    if (!container) return;
+    const target = container.querySelector<HTMLElement>(
+      `[data-sudex-item-id="${CSS.escape(highlightedItemId)}"]`,
+    );
+    if (target) {
+      programmaticScrollRef.current = true;
+      target.scrollIntoView({ block: 'center' });
+      requestAnimationFrame(() => {
+        programmaticScrollRef.current = false;
+      });
+    }
+    const timer = setTimeout(() => {
+      setHighlightedItemId(null);
+    }, 2600);
+    return () => clearTimeout(timer);
+  }, [view, highlightedItemId, snapshot?.id]);
+
+  // Load history overview & debounced search when in history view
+  React.useEffect(() => {
+    if (view !== 'history') return;
+    let cancelled = false;
+    const trimmed = historyQuery.trim();
+
+    if (!trimmed) {
+      setSearchResult(null);
+      void client.historyOverview().then((ov) => {
+        if (!cancelled) setHistoryOverview(ov);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const timer = setTimeout(() => {
+      void client.searchHistory(trimmed).then((res) => {
+        if (!cancelled) setSearchResult(res);
+      });
+    }, 60);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [client, view, historyQuery]);
+
+  const openHistoryView = React.useCallback(() => {
+    setHistoryQuery('');
+    setSearchResult(null);
+    setView((cur) => (cur === 'history' ? 'chat' : 'history'));
+  }, []);
+
+  const handlePanelKeyDown = React.useCallback(
+    (e: React.KeyboardEvent<HTMLElement>) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'h') {
+        e.preventDefault();
+        setHistoryQuery('');
+        setSearchResult(null);
+        setView('history');
+      }
+    },
+    [],
+  );
+
+  const isStreaming = React.useMemo(() => {
+    if (!snapshot) return false;
+    return (
+      snapshot.turns.some((t) => t.status === 'running') ||
+      snapshot.items.some((it) => it.kind === 'assistantMessage' && it.streaming)
+    );
+  }, [snapshot]);
+
+  const activeProvider = React.useMemo(
+    () => providers.find((p) => p.id === snapshot?.activeProviderId) ?? providers[0] ?? null,
+    [providers, snapshot?.activeProviderId],
+  );
+
+  const currentModelDisplay = React.useMemo(() => {
+    if (!activeProvider) return '选择模型';
+    const modelId = snapshot?.activeModelId ?? activeProvider.defaultModel;
+    const found = activeProvider.models.find((m) => m.id === modelId);
+    const label = found ? found.label : modelId;
+    return presentation === 'sidebar' ? label : `${activeProvider.name} · ${label}`;
+  }, [activeProvider, presentation, snapshot?.activeModelId]);
+
+  const handleNewThread = React.useCallback(async () => {
+    try {
+      const created = await client.createThread({
+        scopeLabel: defaultScopeLabel || null,
+        providerId: snapshot?.activeProviderId ?? null,
+        modelId: snapshot?.activeModelId ?? null,
+      });
+      activeThreadIdRef.current = created.id;
+      latestSeqRef.current = Math.max(latestSeqRef.current, created.latestSeq);
+      setSnapshot(created);
+      setPendingConsent(null);
+      setStatusBanner(null);
+      setUserPausedFollow(false);
+      userPausedRef.current = false;
+      setView('chat');
+      onActiveThreadChange?.(created.id);
+      onThreadsChanged?.();
+    } catch (err) {
+      setStatusBanner({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }, [
+    client,
+    defaultScopeLabel,
+    onActiveThreadChange,
+    onThreadsChanged,
+    snapshot?.activeModelId,
+    snapshot?.activeProviderId,
+  ]);
+
+  const submitPrompt = React.useCallback(
+    async (textToSend: string, existingCommandId?: string) => {
+      const trimmed = textToSend.trim();
+      if (!trimmed || !snapshot) return;
+      const targetThreadId = snapshot.id;
+      setStatusBanner(null);
+
+      const commandId =
+        existingCommandId ??
+        `cmd-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const contextLabel = contextChipActive && defaultScopeLabel ? defaultScopeLabel : null;
+
+      try {
+        const outcome = await client.startTurn({
+          threadId: targetThreadId,
+          clientCommandId: commandId,
+          text: trimmed,
+          contextLabel,
+        });
+
+        onThreadsChangedRef.current?.();
+        if (activeThreadIdRef.current !== targetThreadId) {
+          return;
+        }
+
+        if (outcome.status === 'destinationConsentRequired') {
+          setPendingConsent({
+            providerId: outcome.providerId,
+            providerName: outcome.providerName,
+            endpoint: outcome.endpoint,
+            queuedText: trimmed,
+            queuedCommandId: commandId,
+            queuedContext: contextLabel,
+          });
+          return;
+        }
+
+        setPendingConsent(null);
+        setDraft('');
+        setUserPausedFollow(false);
+        userPausedRef.current = false;
+        latestSeqRef.current = Math.max(latestSeqRef.current, outcome.snapshot.latestSeq);
+        setSnapshot(outcome.snapshot);
+        requestAnimationFrame(() => {
+          if (activeThreadIdRef.current === targetThreadId) {
+            scrollToBottomImmediate();
+          }
+        });
+      } catch (err) {
+        if (activeThreadIdRef.current === targetThreadId) {
+          setStatusBanner({
+            tone: 'danger',
+            text: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    },
+    [client, contextChipActive, defaultScopeLabel, scrollToBottomImmediate, snapshot],
+  );
+
+  const handleConfirmExternalConsent = React.useCallback(async () => {
+    if (!pendingConsent) return;
+    try {
+      const updatedProvider = await client.grantExternalDestination(
+        pendingConsent.providerId,
+      );
+      setProviders((prev) =>
+        prev.map((p) => (p.id === updatedProvider.id ? updatedProvider : p)),
+      );
+      const queued = pendingConsent;
+      setPendingConsent(null);
+      await submitPrompt(queued.queuedText, queued.queuedCommandId);
+    } catch (err) {
+      setStatusBanner({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }, [client, pendingConsent, submitPrompt]);
+
+  const handleInterrupt = React.useCallback(async () => {
+    if (!snapshot) return;
+    const targetThreadId = snapshot.id;
+    try {
+      const next = await client.interruptTurn(targetThreadId);
+      if (activeThreadIdRef.current !== targetThreadId) {
+        return;
+      }
+      latestSeqRef.current = Math.max(latestSeqRef.current, next.latestSeq);
+      setSnapshot(next);
+    } catch (err) {
+      if (activeThreadIdRef.current === targetThreadId) {
+        setStatusBanner({
+          tone: 'danger',
+          text: err instanceof Error ? err.message : String(err),
+        });
+      }
+    }
+  }, [client, snapshot]);
+
+  const handleSelectModel = React.useCallback(
+    async (providerId: string, modelId: string) => {
+      if (!snapshot) return;
+      const targetThreadId = snapshot.id;
+      try {
+        const res = await client.selectModel({
+          threadId: targetThreadId,
+          providerId,
+          modelId,
+        });
+        onThreadsChangedRef.current?.();
+        if (activeThreadIdRef.current !== targetThreadId) {
+          return;
+        }
+        latestSeqRef.current = Math.max(latestSeqRef.current, res.snapshot.latestSeq);
+        setSnapshot(res.snapshot);
+        setPendingConsent(null);
+        toast(res.note, { tone: res.appliedImmediately ? 'positive' : 'neutral' });
+      } catch (err) {
+        if (activeThreadIdRef.current === targetThreadId) {
+          setStatusBanner({
+            tone: 'danger',
+            text: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    },
+    [client, snapshot, toast],
+  );
+
+  const modelMenuItems = React.useMemo<DropdownMenuItem[]>(() => {
+    const items: DropdownMenuItem[] = [];
+    for (const p of providers) {
+      for (const m of p.models) {
+        const isCurrent =
+          snapshot?.activeProviderId === p.id && snapshot?.activeModelId === m.id;
+        items.push({
+          id: `model:${p.id}:${m.id}`,
+          label: `${p.name} · ${m.label}`,
+          icon: isCurrent ? 'check' : undefined,
+          onSelect: () => {
+            void handleSelectModel(p.id, m.id);
+          },
+        });
+      }
+    }
+    if (items.length > 0) {
+      items.push({ id: 'sep-settings', type: 'separator' });
+    }
+    items.push({
+      id: 'open-settings',
+      label: 'API 与模型设置…',
+      icon: 'settings',
+      onSelect: () => {
+        if (activeProvider) {
+          syncSettingsDraftFromProvider(activeProvider);
+        }
+        setView('settings');
+      },
+    });
+    return items;
+  }, [
+    activeProvider,
+    handleSelectModel,
+    providers,
+    snapshot?.activeModelId,
+    snapshot?.activeProviderId,
+    syncSettingsDraftFromProvider,
+  ]);
+
+  const handleTranscriptScroll = React.useCallback(() => {
+    if (programmaticScrollRef.current) return;
+    const el = transcriptRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceFromBottom > 40) {
+      if (!userPausedRef.current) {
+        userPausedRef.current = true;
+        setUserPausedFollow(true);
+      }
+    } else if (distanceFromBottom <= 8 && userPausedRef.current) {
+      userPausedRef.current = false;
+      setUserPausedFollow(false);
+    }
+  }, []);
+
+  const handleResumeFollow = React.useCallback(() => {
+    userPausedRef.current = false;
+    setUserPausedFollow(false);
+    scrollToBottomImmediate();
+  }, [scrollToBottomImmediate]);
+
+  const handleComposerKeyDown = React.useCallback(
+    (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+      const legacyKeyCode = (e.nativeEvent as KeyboardEvent & { keyCode?: number }).keyCode;
+      if (
+        shouldSubmitComposerKey({
+          key: e.key,
+          shiftKey: e.shiftKey,
+          ctrlKey: e.ctrlKey,
+          altKey: e.altKey,
+          metaKey: e.metaKey,
+          isComposing: e.nativeEvent.isComposing,
+          keyCode: legacyKeyCode,
+          composingTracked: composingRef.current,
+        })
+      ) {
+        e.preventDefault();
+        if (!isStreaming && draft.trim()) {
+          void submitPrompt(draft);
+        }
+      }
+    },
+    [draft, isStreaming, submitPrompt],
+  );
+
+  const handleHistorySearchKeyDown = React.useCallback(
+    (e: React.KeyboardEvent<HTMLInputElement>) => {
+      const legacyKeyCode = (e.nativeEvent as KeyboardEvent & { keyCode?: number }).keyCode;
+      if (
+        isImeComposing({
+          isComposing: e.nativeEvent.isComposing,
+          keyCode: legacyKeyCode,
+          composingTracked: historyComposingRef.current,
+        })
+      ) {
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (historyQuery.length > 0) {
+          setHistoryQuery('');
+        } else {
+          setView('chat');
+        }
+      }
+    },
+    [historyQuery],
+  );
+
+  const handleOpenHistoryHit = React.useCallback(
+    async (threadId: string, itemId: string | null) => {
+      try {
+        const opened = await client.openThread(threadId);
+        activeThreadIdRef.current = opened.id;
+        latestSeqRef.current = Math.max(latestSeqRef.current, opened.latestSeq);
+        setSnapshot(opened);
+        setHighlightedItemId(itemId);
+        setUserPausedFollow(Boolean(itemId));
+        userPausedRef.current = Boolean(itemId);
+        setView('chat');
+        onActiveThreadChange?.(opened.id);
+      } catch (err) {
+        setStatusBanner({
+          tone: 'danger',
+          text: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+    [client, onActiveThreadChange],
+  );
+
+  const handleDeleteHistoryThread = React.useCallback(
+    async (threadId: string) => {
+      try {
+        await client.deleteThread(threadId);
+        onThreadsChanged?.();
+        const ov = await client.historyOverview();
+        setHistoryOverview(ov);
+        if (historyQuery.trim()) {
+          const sr = await client.searchHistory(historyQuery.trim());
+          setSearchResult(sr);
+        }
+        if (activeThreadIdRef.current === threadId) {
+          const remaining = await client.listThreads();
+          if (remaining.length > 0) {
+            const next = await client.openThread(remaining[0].id);
+            activeThreadIdRef.current = next.id;
+            latestSeqRef.current = Math.max(latestSeqRef.current, next.latestSeq);
+            setSnapshot(next);
+            onActiveThreadChange?.(next.id);
+          } else {
+            const created = await client.createThread({
+              scopeLabel: defaultScopeLabel || null,
+            });
+            activeThreadIdRef.current = created.id;
+            latestSeqRef.current = Math.max(latestSeqRef.current, created.latestSeq);
+            setSnapshot(created);
+            onActiveThreadChange?.(created.id);
+          }
+        }
+      } catch (err) {
+        setStatusBanner({
+          tone: 'danger',
+          text: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+    [
+      client,
+      defaultScopeLabel,
+      historyQuery,
+      onActiveThreadChange,
+      onThreadsChanged,
+      snapshot?.id,
+    ],
+  );
+
+  const handleCopyCode = React.useCallback(
+    (code: string) => {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(code);
+      }
+      toast('代码已复制到剪贴板', { tone: 'positive' });
+    },
+    [toast],
+  );
+
+  // Settings view handlers
+  const selectedSavedProvider = React.useMemo(
+    () =>
+      isCreatingProvider
+        ? null
+        : providers.find((p) => p.id === selectedSettingsId) ?? null,
+    [isCreatingProvider, providers, selectedSettingsId],
+  );
+
+  const handleStartCreateProvider = React.useCallback(() => {
+    setIsCreatingProvider(true);
+    setFormName('自定义 OpenAI 兼容');
+    setFormProtocol('openAiChatCompletions');
+    setFormEndpoint('https://api.example.com/v1/chat/completions');
+    setFormApiKey('');
+    setFormClearKey(false);
+    setFormModels([{ id: 'custom-model', label: 'Custom Model' }]);
+    setFormDefaultModel('custom-model');
+    setNewModelId('');
+    setNewModelLabel('');
+    setSettingsFeedback(null);
+  }, []);
+
+  const handleAddModelOption = React.useCallback(() => {
+    const id = newModelId.trim();
+    if (!id) return;
+    const label = newModelLabel.trim() || id;
+    if (formModels.some((m) => m.id === id)) {
+      setSettingsFeedback({ tone: 'warning', text: `模型 ${id} 已存在` });
+      return;
+    }
+    const next = [...formModels, { id, label }];
+    setFormModels(next);
+    if (!formDefaultModel) {
+      setFormDefaultModel(id);
+    }
+    setNewModelId('');
+    setNewModelLabel('');
+  }, [formDefaultModel, formModels, newModelId, newModelLabel]);
+
+  const handleRemoveModelOption = React.useCallback(
+    (id: string) => {
+      if (formModels.length <= 1) {
+        setSettingsFeedback({ tone: 'warning', text: '至少保留一个模型条目' });
+        return;
+      }
+      const next = formModels.filter((m) => m.id !== id);
+      setFormModels(next);
+      if (formDefaultModel === id) {
+        setFormDefaultModel(next[0]?.id ?? '');
+      }
+    },
+    [formDefaultModel, formModels],
+  );
+
+  const handleSaveProvider = React.useCallback(async () => {
+    setSavingProvider(true);
+    setSettingsFeedback(null);
+    try {
+      const saved = await client.saveProvider({
+        id: isCreatingProvider ? null : selectedSettingsId,
+        name: formName,
+        protocol: formProtocol,
+        endpoint: formEndpoint,
+        apiKey: formApiKey.trim() ? formApiKey.trim() : null,
+        clearApiKey: formClearKey,
+        models: formModels,
+        defaultModel: formDefaultModel,
+      });
+      const nextList = await client.listProviders();
+      setProviders(nextList);
+      syncSettingsDraftFromProvider(saved);
+      setSettingsFeedback({
+        tone: 'positive',
+        text: `已保存服务商「${saved.name}」配置`,
+      });
+      toast(`已保存 ${saved.name}`, { tone: 'positive' });
+    } catch (err) {
+      setSettingsFeedback({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setSavingProvider(false);
+    }
+  }, [
+    client,
+    formApiKey,
+    formClearKey,
+    formDefaultModel,
+    formEndpoint,
+    formModels,
+    formName,
+    formProtocol,
+    isCreatingProvider,
+    selectedSettingsId,
+    syncSettingsDraftFromProvider,
+    toast,
+  ]);
+
+  const handleTestProvider = React.useCallback(async () => {
+    if (isCreatingProvider) {
+      setSettingsFeedback({
+        tone: 'info',
+        text: '请先保存新增服务商，再执行连接测试',
+      });
+      return;
+    }
+    setTestingProvider(true);
+    setSettingsFeedback(null);
+    try {
+      const res = await client.testProvider(selectedSettingsId);
+      const nextList = await client.listProviders();
+      setProviders(nextList);
+      setSettingsFeedback({
+        tone: res.ok ? 'positive' : 'danger',
+        text: res.message,
+      });
+    } catch (err) {
+      setSettingsFeedback({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setTestingProvider(false);
+    }
+  }, [client, isCreatingProvider, selectedSettingsId]);
+
+  const handleDeleteCurrentProvider = React.useCallback(async () => {
+    if (isCreatingProvider || providers.length <= 1) return;
+    try {
+      await client.deleteProvider(selectedSettingsId);
+      const nextList = await client.listProviders();
+      setProviders(nextList);
+      if (nextList.length > 0) {
+        syncSettingsDraftFromProvider(nextList[0]);
+      }
+      toast('已移除服务商配置', { tone: 'neutral' });
+    } catch (err) {
+      setSettingsFeedback({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }, [
+    client,
+    isCreatingProvider,
+    providers.length,
+    selectedSettingsId,
+    syncSettingsDraftFromProvider,
+    toast,
+  ]);
+
+  const needsApiKeySetup = Boolean(
+    activeProvider && !activeProvider.isLocalLoopback && !activeProvider.hasApiKey,
+  );
+
+  const headerTitle =
+    view === 'history'
+      ? '历史对话与搜索'
+      : view === 'settings'
+        ? '模型与 API 设置'
+        : snapshot?.title || '新对话';
+
+  return (
+    <section
+      className="sudex-panel"
+      data-presentation={presentation}
+      aria-label="SuDex 智能助手面板"
+      onKeyDown={handlePanelKeyDown}
+    >
+      <header className="sudex-panel-header">
+        <div className="sudex-panel-header-main">
+          {view !== 'chat' ? (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => setView('chat')}
+              data-testid="sudex-back-to-chat"
+            >
+              返回对话
+            </Button>
+          ) : null}
+          <div className="sudex-header-title" title={headerTitle}>
+            {headerTitle}
+          </div>
+          {view === 'chat' && isStreaming ? <Spinner size="sm" decorative /> : null}
+        </div>
+        <div className="sudex-panel-header-actions">
+          <Tooltip content="新建对话">
+            <IconButton
+              icon="plus"
+              label="新建对话"
+              variant="ghost"
+              size="sm"
+              onClick={() => void handleNewThread()}
+              data-testid="sudex-new-thread-btn"
+            />
+          </Tooltip>
+          <Tooltip content="历史对话与搜索 (Ctrl+H)">
+            <IconButton
+              icon="clock"
+              label="历史对话与搜索"
+              variant={view === 'history' ? 'secondary' : 'ghost'}
+              size="sm"
+              onClick={openHistoryView}
+              data-testid="sudex-history-btn"
+            />
+          </Tooltip>
+          <Tooltip content="模型与 API 设置">
+            <IconButton
+              icon="settings"
+              label="模型与 API 设置"
+              variant={view === 'settings' ? 'secondary' : 'ghost'}
+              size="sm"
+              onClick={() => {
+                if (view !== 'settings' && activeProvider) {
+                  syncSettingsDraftFromProvider(activeProvider);
+                }
+                setView((cur) => (cur === 'settings' ? 'chat' : 'settings'));
+              }}
+              data-testid="sudex-settings-btn"
+            />
+          </Tooltip>
+        </div>
+      </header>
+
+      {view === 'chat' ? (
+        <div className="sudex-chat-stage">
+          <div
+            ref={transcriptRef}
+            className="sudex-transcript ui-scroll-area"
+            onScroll={handleTranscriptScroll}
+            data-testid="sudex-transcript"
+          >
+            <div className="sudex-transcript-inner">
+              {statusBanner ? (
+                <Notice
+                  tone={statusBanner.tone}
+                  onDismiss={() => setStatusBanner(null)}
+                >
+                  {statusBanner.text}
+                </Notice>
+              ) : null}
+
+              {!snapshot || snapshot.items.length === 0 ? (
+                <div className="sudex-empty-welcome">
+                  <Stack gap={4}>
+                    <Stack gap={2}>
+                      <Inline gap={2} wrap>
+                        <Text size="label">SuDex</Text>
+                        <Badge tone="neutral">{currentModelDisplay}</Badge>
+                      </Inline>
+                      <Text tone="secondary">
+                        安静、克制的双协议原生工作台助手。支持同会话无缝切换 Claude、OpenAI 与本地模型，历史对话毫秒级中文检索。
+                      </Text>
+                    </Stack>
+
+                    {needsApiKeySetup ? (
+                      <Notice tone="info" title="当前服务商尚未填写 API 密钥">
+                        <Stack gap={2}>
+                          <Text size="small" tone="secondary">
+                            可前往设置将密钥安全存入系统凭据箱，或直接切换至本地免密钥 Ollama 模型。
+                          </Text>
+                          <Inline gap={2} wrap>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              icon="settings"
+                              onClick={() => setView('settings')}
+                            >
+                              配置 API 密钥
+                            </Button>
+                          </Inline>
+                        </Stack>
+                      </Notice>
+                    ) : null}
+
+                    <div className="sudex-starter-grid">
+                      {STARTER_PROMPTS.map((prompt) => (
+                        <Button
+                          key={prompt}
+                          variant="secondary"
+                          size="sm"
+                          onClick={() => setDraft(prompt)}
+                        >
+                          {prompt}
+                        </Button>
+                      ))}
+                    </div>
+                  </Stack>
+                </div>
+              ) : (
+                <div className="sudex-message-list">
+                  {snapshot.items.map((item) => (
+                    <ConversationItemRow
+                      key={item.id}
+                      item={item}
+                      highlighted={highlightedItemId === item.id}
+                      onCopyCode={handleCopyCode}
+                    />
+                  ))}
+                </div>
+              )}
+
+              {pendingConsent ? (
+                <div
+                  className="sudex-consent-box"
+                  data-testid="sudex-destination-consent"
+                >
+                  <Notice
+                    tone="warning"
+                    title={`确认向公网服务商「${pendingConsent.providerName}」发送本地历史上下文？`}
+                  >
+                    <Stack gap={3}>
+                      <Text size="small" tone="secondary">
+                        当前会话包含本地回环模型对话记录。确认后将向目标接口{' '}
+                        {pendingConsent.endpoint} 发送可移植上下文，并记住该服务商授权。
+                      </Text>
+                      <Inline gap={2} wrap>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          onClick={() => void handleConfirmExternalConsent()}
+                          data-testid="sudex-consent-confirm"
+                        >
+                          确认并继续发送
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setPendingConsent(null)}
+                        >
+                          取消
+                        </Button>
+                      </Inline>
+                    </Stack>
+                  </Notice>
+                </div>
+              ) : null}
+            </div>
+          </div>
+
+          {userPausedFollow ? (
+            <div className="sudex-follow-pill" data-testid="sudex-JumpToLatest">
+              <Button
+                variant="secondary"
+                size="sm"
+                icon="arrow-down"
+                onClick={handleResumeFollow}
+              >
+                回到最新
+              </Button>
+            </div>
+          ) : null}
+
+          <footer className="sudex-composer">
+            {defaultScopeLabel ? (
+              <div className="sudex-composer-context">
+                {contextChipActive ? (
+                  <Inline gap={1} wrap>
+                    <Badge tone="neutral">{defaultScopeLabel}</Badge>
+                    <Tooltip content="移除本轮上下文标签">
+                      <IconButton
+                        icon="close"
+                        label="移除上下文标签"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setContextChipActive(false)}
+                      />
+                    </Tooltip>
+                  </Inline>
+                ) : (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    icon="plus"
+                    onClick={() => setContextChipActive(true)}
+                  >
+                    附加上下文 {defaultScopeLabel}
+                  </Button>
+                )}
+              </div>
+            ) : null}
+
+            <TextArea
+              hideLabel
+              label="输入对话消息"
+              placeholder="输入问题，Enter 发送，Shift+Enter 换行…"
+              rows={presentation === 'sidebar' ? 2 : 3}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onCompositionStart={() => {
+                composingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                composingRef.current = false;
+              }}
+              onKeyDown={handleComposerKeyDown}
+              data-testid="sudex-composer-input"
+            />
+
+            <div className="sudex-composer-bar">
+              <div className="sudex-composer-bar-left">
+                <DropdownMenu
+                  side="top"
+                  align="start"
+                  tooltip="切换模型或配置 API"
+                  trigger={
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon="layers"
+                      data-testid="sudex-model-selector"
+                    >
+                      {currentModelDisplay}
+                    </Button>
+                  }
+                  items={modelMenuItems}
+                />
+                {snapshot?.pendingModelSwitch ? (
+                  <Badge tone="accent">下轮生效</Badge>
+                ) : null}
+              </div>
+
+              <div className="sudex-composer-bar-right">
+                {isStreaming ? (
+                  <Tooltip content="停止生成">
+                    <IconButton
+                      icon="pause"
+                      label="停止生成"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => void handleInterrupt()}
+                      data-testid="sudex-stop-btn"
+                    />
+                  </Tooltip>
+                ) : (
+                  <Tooltip content="发送消息 (Enter)">
+                    <IconButton
+                      icon="arrow"
+                      label="发送消息"
+                      variant="primary"
+                      size="sm"
+                      disabled={!draft.trim()}
+                      onClick={() => void submitPrompt(draft)}
+                      data-testid="sudex-send-btn"
+                    />
+                  </Tooltip>
+                )}
+              </div>
+            </div>
+          </footer>
+        </div>
+      ) : null}
+
+      {view === 'history' ? (
+        <div className="sudex-subview" data-testid="sudex-history-view">
+          <div className="sudex-history-searchbar">
+            <TextField
+              hideLabel
+              label="搜索历史对话"
+              icon="search"
+              type="search"
+              autoFocus
+              placeholder="输入中文短词（如 证书、端口）或片段秒搜…"
+              value={historyQuery}
+              onChange={(e) => setHistoryQuery(e.target.value)}
+              onCompositionStart={() => {
+                historyComposingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                historyComposingRef.current = false;
+              }}
+              onKeyDown={handleHistorySearchKeyDown}
+              data-testid="sudex-history-search-input"
+              trailing={
+                historyQuery ? (
+                  <IconButton
+                    icon="close"
+                    label="清空搜索词"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setHistoryQuery('')}
+                  />
+                ) : undefined
+              }
+            />
+          </div>
+
+          <div className="sudex-history-body ui-scroll-area">
+            {historyQuery.trim() ? (
+              searchResult && searchResult.hits.length > 0 ? (
+                <Stack gap={2}>
+                  <Text size="small" tone="muted">
+                    找到 {searchResult.hits.length} 条匹配（
+                    {searchResult.matchStrategy === 'fts5Trigram'
+                      ? 'FTS5 全文索引'
+                      : '中文短词精准匹配'}
+                    ）
+                  </Text>
+                  {searchResult.hits.map((hit, idx) => (
+                    <div
+                      key={`${hit.threadId}-${hit.itemId ?? idx}`}
+                      className="sudex-history-card"
+                    >
+                      <div className="sudex-history-card-top">
+                        <Button
+                          variant="ghost"
+                          treatment="text"
+                          onClick={() => void handleOpenHistoryHit(hit.threadId, hit.itemId)}
+                          data-testid={`sudex-search-hit-${idx}`}
+                        >
+                          {hit.threadTitle}
+                        </Button>
+                        <Text size="small" tone="muted">
+                          {formatRelativeTime(hit.updatedAt)}
+                        </Text>
+                      </div>
+                      <Text size="small" tone="secondary">
+                        {hit.snippet}
+                      </Text>
+                    </div>
+                  ))}
+                </Stack>
+              ) : (
+                <EmptyState
+                  icon="search"
+                  title="未找到匹配的历史记录"
+                  description="可尝试更短的关键词（支持 1～2 字中文短词检索）或清空搜索词浏览全部会话。"
+                />
+              )
+            ) : historyOverview.groups.length > 0 ? (
+              <Stack gap={4}>
+                {historyOverview.groups.map((group) => (
+                  <div key={group.bucket} className="sudex-history-group">
+                    <div className="sudex-history-group-title">
+                      <Text size="small" tone="muted">
+                        {group.label}
+                      </Text>
+                    </div>
+                    <Stack gap={2}>
+                      {group.threads.map((th) => (
+                        <div key={th.id} className="sudex-history-row">
+                          <div className="sudex-history-row-main">
+                            <Button
+                              variant="ghost"
+                              treatment="text"
+                              onClick={() => void handleOpenHistoryHit(th.id, null)}
+                            >
+                              {th.title}
+                            </Button>
+                            <Text size="small" tone="muted">
+                              {formatRelativeTime(th.updatedAt)}
+                            </Text>
+                          </div>
+                          <Tooltip content="删除此会话">
+                            <IconButton
+                              icon="trash"
+                              label={`删除会话 ${th.title}`}
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => void handleDeleteHistoryThread(th.id)}
+                            />
+                          </Tooltip>
+                        </div>
+                      ))}
+                    </Stack>
+                  </div>
+                ))}
+              </Stack>
+            ) : (
+              <EmptyState
+                icon="clock"
+                title="暂无历史会话"
+                description="发起提问后，所有对话会自动保存在本地 SQLite 数据库中。"
+              />
+            )}
+          </div>
+        </div>
+      ) : null}
+
+      {view === 'settings' ? (
+        <div className="sudex-subview" data-testid="sudex-settings-view">
+          <div className="sudex-settings-body ui-scroll-area">
+            <Stack gap={4}>
+              <div className="sudex-settings-provider-bar">
+                <TabBar
+                  label="选择模型服务商"
+                  value={isCreatingProvider ? '__new__' : selectedSettingsId}
+                  onValueChange={(val) => {
+                    if (val === '__new__') {
+                      handleStartCreateProvider();
+                      return;
+                    }
+                    const found = providers.find((p) => p.id === val);
+                    if (found) {
+                      syncSettingsDraftFromProvider(found);
+                    }
+                  }}
+                  items={[
+                    ...providers.map((p) => ({
+                      value: p.id,
+                      label: p.name,
+                    })),
+                    ...(isCreatingProvider
+                      ? [{ value: '__new__', label: '新增服务商' }]
+                      : []),
+                  ]}
+                />
+                {!isCreatingProvider ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    icon="plus"
+                    onClick={handleStartCreateProvider}
+                  >
+                    新增自定义服务商
+                  </Button>
+                ) : null}
+              </div>
+
+              {settingsFeedback ? (
+                <Notice
+                  tone={settingsFeedback.tone}
+                  onDismiss={() => setSettingsFeedback(null)}
+                >
+                  {settingsFeedback.text}
+                </Notice>
+              ) : null}
+
+              <Panel
+                title={isCreatingProvider ? '新增自定义服务商' : `配置 ${formName}`}
+                description="API 密钥仅保存在操作系统凭据箱，绝不写入明文配置文件或对话数据库。"
+              >
+                <Stack gap={4}>
+                  <TextField
+                    label="服务商名称"
+                    value={formName}
+                    onChange={(e) => setFormName(e.target.value)}
+                    data-testid="sudex-provider-name-input"
+                  />
+
+                  <SelectField
+                    label="通信协议"
+                    value={formProtocol}
+                    onValueChange={(val) => setFormProtocol(val as WireProtocol)}
+                    options={PROTOCOL_OPTIONS}
+                  />
+
+                  <TextField
+                    label="接口地址 (Endpoint)"
+                    description="公网接口强制要求 https://；http:// 仅允许 localhost / 127.0.0.1 / [::1]"
+                    value={formEndpoint}
+                    onChange={(e) => setFormEndpoint(e.target.value)}
+                    data-testid="sudex-provider-endpoint-input"
+                  />
+
+                  <Stack gap={2}>
+                    <Inline justify="between" wrap>
+                      <Text size="small" tone="secondary">
+                        密钥保管状态
+                      </Text>
+                      {selectedSavedProvider?.hasApiKey && !formClearKey ? (
+                        <Badge tone="positive">密钥已存入系统凭据箱</Badge>
+                      ) : selectedSavedProvider?.isLocalLoopback ? (
+                        <Badge tone="neutral">本地回环免密钥</Badge>
+                      ) : (
+                        <Badge tone="neutral">尚未存入密钥</Badge>
+                      )}
+                    </Inline>
+
+                    <TextField
+                      label="API 密钥"
+                      type="password"
+                      placeholder={
+                        selectedSavedProvider?.hasApiKey && !formClearKey
+                          ? '留空保存不覆盖原密钥；输入新密钥将更新'
+                          : '输入 API Key（本地回环可留空）'
+                      }
+                      value={formApiKey}
+                      onChange={(e) => {
+                        setFormApiKey(e.target.value);
+                        if (e.target.value.trim()) {
+                          setFormClearKey(false);
+                        }
+                      }}
+                      data-testid="sudex-provider-apikey-input"
+                    />
+
+                    {selectedSavedProvider?.hasApiKey && !formClearKey ? (
+                      <Inline gap={2}>
+                        <Button
+                          variant="danger"
+                          size="sm"
+                          onClick={() => {
+                            setFormClearKey(true);
+                            setFormApiKey('');
+                          }}
+                        >
+                          清除已存密钥
+                        </Button>
+                      </Inline>
+                    ) : null}
+                  </Stack>
+
+                  <Divider />
+
+                  <Stack gap={3}>
+                    <Text size="label">可用模型列表</Text>
+                    <Stack gap={2}>
+                      {formModels.map((m) => (
+                        <div key={m.id} className="sudex-model-item-row">
+                          <div className="sudex-model-item-meta">
+                            <Text size="small">{m.label}</Text>
+                            <Text size="mono" tone="muted">
+                              {m.id}
+                            </Text>
+                          </div>
+                          <Tooltip content="移除此模型">
+                            <IconButton
+                              icon="trash"
+                              label={`移除模型 ${m.id}`}
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => handleRemoveModelOption(m.id)}
+                            />
+                          </Tooltip>
+                        </div>
+                      ))}
+                    </Stack>
+
+                    <div className="sudex-add-model-grid">
+                      <TextField
+                        label="新增模型 ID"
+                        placeholder="如 gpt-5.4-mini"
+                        value={newModelId}
+                        onChange={(e) => setNewModelId(e.target.value)}
+                      />
+                      <TextField
+                        label="显示名称（可选）"
+                        placeholder="如 GPT-5.4 Mini"
+                        value={newModelLabel}
+                        onChange={(e) => setNewModelLabel(e.target.value)}
+                      />
+                      <div className="sudex-add-model-action">
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          icon="plus"
+                          disabled={!newModelId.trim()}
+                          onClick={handleAddModelOption}
+                        >
+                          添加模型
+                        </Button>
+                      </div>
+                    </div>
+
+                    <SelectField
+                      label="默认模型"
+                      value={formDefaultModel}
+                      onValueChange={setFormDefaultModel}
+                      options={formModels.map((m) => ({
+                        value: m.id,
+                        label: `${m.label} (${m.id})`,
+                      }))}
+                    />
+                  </Stack>
+
+                  <Inline justify="between" wrap>
+                    <Inline gap={2} wrap>
+                      <ActionButton
+                        action="save"
+                        label="保存配置"
+                        loading={savingProvider}
+                        onClick={() => void handleSaveProvider()}
+                        data-testid="sudex-save-provider-btn"
+                      />
+                      <Button
+                        variant="secondary"
+                        icon="refresh"
+                        loading={testingProvider}
+                        onClick={() => void handleTestProvider()}
+                        data-testid="sudex-test-provider-btn"
+                      >
+                        测试连接
+                      </Button>
+                    </Inline>
+                    {!isCreatingProvider && providers.length > 1 ? (
+                      <ActionButton
+                        action="delete"
+                        label="删除服务商"
+                        emphasis="subtle"
+                        onClick={() => void handleDeleteCurrentProvider()}
+                      />
+                    ) : null}
+                  </Inline>
+                </Stack>
+              </Panel>
+            </Stack>
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function ConversationItemRow({
+  item,
+  highlighted,
+  onCopyCode,
+}: {
+  item: ConversationItem;
+  highlighted: boolean;
+  onCopyCode: (code: string) => void;
+}) {
+  if (item.kind === 'userMessage') {
+    return (
+      <div
+        className="sudex-item-wrap sudex-item-user"
+        data-sudex-item-id={item.id}
+        data-highlighted={highlighted ? 'true' : undefined}
+      >
+        <div className="sudex-user-bubble">
+          {item.contextLabel ? (
+            <div className="sudex-user-context">
+              <Badge tone="neutral">{item.contextLabel}</Badge>
+            </div>
+          ) : null}
+          <div className="sudex-user-text">{item.text}</div>
+        </div>
+      </div>
+    );
+  }
+
+  if (item.kind === 'assistantMessage') {
+    return (
+      <div
+        className="sudex-item-wrap sudex-item-assistant"
+        data-sudex-item-id={item.id}
+        data-highlighted={highlighted ? 'true' : undefined}
+      >
+        {item.text ? (
+          <MarkdownContent text={item.text} onCopyCode={onCopyCode} />
+        ) : item.streaming ? (
+          <div className="sudex-thinking-placeholder">
+            <Spinner size="sm" label="正在生成回复" />
+            <Text size="small" tone="muted">
+              正在生成…
+            </Text>
+          </div>
+        ) : null}
+        {item.interrupted ? (
+          <div className="sudex-assistant-meta">
+            <Badge tone="neutral">已中断</Badge>
+          </div>
+        ) : null}
+      </div>
+    );
+  }
+
+  if (item.kind === 'action') {
+    const stateLabel = formatActionStateLabel(item.state);
+    return (
+      <div
+        className="sudex-item-wrap sudex-item-action"
+        data-sudex-item-id={item.id}
+        data-highlighted={highlighted ? 'true' : undefined}
+      >
+        <Collapsible title={`${stateLabel} · ${item.verb} ${item.targetLabel}`}>
+          <Stack gap={2}>
+            <Inline gap={2} wrap>
+              <Badge tone={actionBadgeTone(item.state)}>{stateLabel}</Badge>
+              {item.operationId ? (
+                <Text size="mono" tone="muted">
+                  ID: {item.operationId}
+                </Text>
+              ) : null}
+            </Inline>
+            {item.detail ? (
+              <Text size="small" tone="secondary">
+                {item.detail}
+              </Text>
+            ) : null}
+          </Stack>
+        </Collapsible>
+      </div>
+    );
+  }
+
+  if (item.kind === 'approval') {
+    return (
+      <div
+        className="sudex-item-wrap"
+        data-sudex-item-id={item.id}
+        data-highlighted={highlighted ? 'true' : undefined}
+      >
+        <Panel title={item.title} description={`影响范围：${item.scopeLabel}`}>
+          <Stack gap={2}>
+            {item.steps.length > 0 ? (
+              <ul className="sudex-md-list">
+                {item.steps.map((step, idx) => (
+                  <li key={idx}>{step}</li>
+                ))}
+              </ul>
+            ) : null}
+            <Text size="mono" tone="muted">
+              计划摘要：{item.planDigest}
+            </Text>
+          </Stack>
+        </Panel>
+      </div>
+    );
+  }
+
+  if (item.kind === 'modelSwitch') {
+    return (
+      <div
+        className="sudex-model-switch-line"
+        data-sudex-item-id={item.id}
+        data-testid="sudex-model-switch-notice"
+      >
+        <span className="sudex-model-switch-rule" aria-hidden="true" />
+        <span className="sudex-model-switch-text">
+          已切换至 {item.toLabel}
+        </span>
+        <span className="sudex-model-switch-rule" aria-hidden="true" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="sudex-item-wrap" data-sudex-item-id={item.id}>
+      <Notice tone={item.tone} announce={false}>
+        {item.text}
+      </Notice>
+    </div>
+  );
+}

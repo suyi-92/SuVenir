@@ -1,0 +1,545 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WireProtocol {
+    OpenAiResponses,
+    OpenAiChatCompletions,
+    AnthropicMessages,
+}
+
+impl WireProtocol {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenAiResponses => "openAiResponses",
+            Self::OpenAiChatCompletions => "openAiChatCompletions",
+            Self::AnthropicMessages => "anthropicMessages",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Option<Self> {
+        match value {
+            "openAiResponses" => Some(Self::OpenAiResponses),
+            "openAiChatCompletions" => Some(Self::OpenAiChatCompletions),
+            "anthropicMessages" => Some(Self::AnthropicMessages),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelOption {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelCapabilities {
+    pub supports_tools: bool,
+    pub supports_vision: bool,
+    pub supports_reasoning: bool,
+    pub context_window: Option<u32>,
+}
+
+impl Default for ModelCapabilities {
+    fn default() -> Self {
+        Self {
+            supports_tools: true,
+            supports_vision: false,
+            supports_reasoning: false,
+            context_window: Some(128_000),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderProfile {
+    pub id: String,
+    pub name: String,
+    pub protocol: WireProtocol,
+    pub endpoint: String,
+    pub has_api_key: bool,
+    pub is_local_loopback: bool,
+    pub models: Vec<ModelOption>,
+    pub default_model: String,
+    pub external_consent_granted: bool,
+    pub verified_at: Option<i64>,
+    pub capabilities: ModelCapabilities,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveProviderInput {
+    pub id: Option<String>,
+    pub name: String,
+    pub protocol: WireProtocol,
+    pub endpoint: String,
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub clear_api_key: bool,
+    pub models: Vec<ModelOption>,
+    pub default_model: String,
+    pub capabilities: Option<ModelCapabilities>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderTestResult {
+    pub ok: bool,
+    pub provider_id: String,
+    pub latency_ms: u64,
+    pub message: String,
+    pub verified_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelSelection {
+    pub provider_id: String,
+    pub model_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TurnStatus {
+    Running,
+    Completed,
+    Cancelled,
+    Interrupted,
+    Failed,
+}
+
+impl TurnStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
+            Self::Interrupted => "interrupted",
+            Self::Failed => "failed",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value {
+            "running" => Self::Running,
+            "completed" => Self::Completed,
+            "cancelled" => Self::Cancelled,
+            "interrupted" => Self::Interrupted,
+            _ => Self::Failed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OperationState {
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+    Unknown,
+}
+
+impl OperationState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Running => "running",
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value {
+            "queued" => Self::Queued,
+            "running" => Self::Running,
+            "succeeded" => Self::Succeeded,
+            "failed" => Self::Failed,
+            "cancelled" => Self::Cancelled,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ActionState {
+    Proposed,
+    AwaitingApproval,
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ApprovalChoice {
+    ApproveOnce,
+    ApproveForThread,
+    Reject,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NoticeTone {
+    Neutral,
+    Info,
+    Positive,
+    Warning,
+    Danger,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnRecord {
+    pub id: String,
+    pub thread_id: String,
+    pub client_command_id: String,
+    pub provider_id: String,
+    pub model_id: String,
+    pub status: TurnStatus,
+    pub error: Option<String>,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum ConversationItem {
+    UserMessage {
+        id: String,
+        turn_id: String,
+        text: String,
+        context_label: Option<String>,
+        created_at: i64,
+    },
+    AssistantMessage {
+        id: String,
+        turn_id: String,
+        text: String,
+        provider_id: String,
+        model_id: String,
+        streaming: bool,
+        interrupted: bool,
+        created_at: i64,
+    },
+    Action {
+        id: String,
+        turn_id: String,
+        tool_call_id: String,
+        verb: String,
+        target_label: String,
+        detail: Option<String>,
+        state: ActionState,
+        operation_id: Option<String>,
+        artifact_ref: Option<String>,
+        created_at: i64,
+    },
+    Approval {
+        id: String,
+        turn_id: String,
+        approval_id: String,
+        title: String,
+        scope_label: String,
+        steps: Vec<String>,
+        plan_digest: String,
+        decision: Option<ApprovalChoice>,
+        created_at: i64,
+    },
+    ModelSwitch {
+        id: String,
+        turn_id: Option<String>,
+        from_label: String,
+        to_label: String,
+        note: String,
+        created_at: i64,
+    },
+    SystemNotice {
+        id: String,
+        turn_id: Option<String>,
+        tone: NoticeTone,
+        text: String,
+        created_at: i64,
+    },
+}
+
+impl ConversationItem {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::UserMessage { id, .. }
+            | Self::AssistantMessage { id, .. }
+            | Self::Action { id, .. }
+            | Self::Approval { id, .. }
+            | Self::ModelSwitch { id, .. }
+            | Self::SystemNotice { id, .. } => id,
+        }
+    }
+
+    pub fn kind_str(&self) -> &'static str {
+        match self {
+            Self::UserMessage { .. } => "userMessage",
+            Self::AssistantMessage { .. } => "assistantMessage",
+            Self::Action { .. } => "action",
+            Self::Approval { .. } => "approval",
+            Self::ModelSwitch { .. } => "modelSwitch",
+            Self::SystemNotice { .. } => "systemNotice",
+        }
+    }
+
+    pub fn created_at(&self) -> i64 {
+        match self {
+            Self::UserMessage { created_at, .. }
+            | Self::AssistantMessage { created_at, .. }
+            | Self::Action { created_at, .. }
+            | Self::Approval { created_at, .. }
+            | Self::ModelSwitch { created_at, .. }
+            | Self::SystemNotice { created_at, .. } => *created_at,
+        }
+    }
+
+    pub fn turn_id(&self) -> Option<&str> {
+        match self {
+            Self::UserMessage { turn_id, .. }
+            | Self::AssistantMessage { turn_id, .. }
+            | Self::Action { turn_id, .. }
+            | Self::Approval { turn_id, .. } => Some(turn_id),
+            Self::ModelSwitch { turn_id, .. } | Self::SystemNotice { turn_id, .. } => {
+                turn_id.as_deref()
+            }
+        }
+    }
+
+    pub fn search_body(&self) -> String {
+        match self {
+            Self::UserMessage { text, .. } => text.clone(),
+            Self::AssistantMessage { text, .. } => text.clone(),
+            Self::Action {
+                verb,
+                target_label,
+                detail,
+                ..
+            } => match detail {
+                Some(extra) if !extra.trim().is_empty() => format!("{verb} {target_label} {extra}"),
+                _ => format!("{verb} {target_label}"),
+            },
+            Self::Approval {
+                title, scope_label, ..
+            } => format!("{title} {scope_label}"),
+            Self::ModelSwitch { .. } | Self::SystemNotice { .. } => String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadSummary {
+    pub id: String,
+    pub title: String,
+    pub scope_label: Option<String>,
+    pub active_provider_id: String,
+    pub active_model_id: String,
+    pub pending_model_switch: Option<ModelSelection>,
+    pub has_local_history: bool,
+    pub running_turn_id: Option<String>,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadSnapshot {
+    pub id: String,
+    pub title: String,
+    pub scope_label: Option<String>,
+    pub active_provider_id: String,
+    pub active_model_id: String,
+    pub pending_model_switch: Option<ModelSelection>,
+    pub has_local_history: bool,
+    pub turns: Vec<TurnRecord>,
+    pub items: Vec<ConversationItem>,
+    pub latest_seq: u64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateThreadInput {
+    pub title: Option<String>,
+    pub scope_label: Option<String>,
+    pub provider_id: Option<String>,
+    pub model_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartTurnInput {
+    pub thread_id: String,
+    pub client_command_id: String,
+    pub text: String,
+    pub context_label: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum StartTurnOutcome {
+    Started {
+        turn: TurnRecord,
+        snapshot: ThreadSnapshot,
+    },
+    Deduplicated {
+        turn: TurnRecord,
+        snapshot: ThreadSnapshot,
+    },
+    DestinationConsentRequired {
+        thread_id: String,
+        provider_id: String,
+        provider_name: String,
+        endpoint: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectModelInput {
+    pub thread_id: String,
+    pub provider_id: String,
+    pub model_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SelectModelResult {
+    pub applied_immediately: bool,
+    pub note: String,
+    pub snapshot: ThreadSnapshot,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum RuntimeEventPayload {
+    AssistantDelta {
+        turn_id: String,
+        item_id: String,
+        delta: String,
+        text: String,
+    },
+    ItemUpserted {
+        item: ConversationItem,
+    },
+    TurnUpdated {
+        turn: TurnRecord,
+    },
+    ThreadSummaryUpdated {
+        summary: ThreadSummary,
+    },
+    DestinationConsentRequired {
+        provider_id: String,
+        provider_name: String,
+        endpoint: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeEvent {
+    pub seq: u64,
+    pub thread_id: String,
+    pub timestamp: i64,
+    pub payload: RuntimeEventPayload,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum HistoryBucket {
+    Today,
+    Yesterday,
+    Previous7Days,
+    Older,
+}
+
+impl HistoryBucket {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Today => "今天",
+            Self::Yesterday => "昨天",
+            Self::Previous7Days => "近 7 天",
+            Self::Older => "更早",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryGroup {
+    pub bucket: HistoryBucket,
+    pub label: String,
+    pub threads: Vec<ThreadSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryOverview {
+    pub groups: Vec<HistoryGroup>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SearchStrategy {
+    Fts5Trigram,
+    SubstringFallback,
+    RecentOverview,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistorySearchHit {
+    pub thread_id: String,
+    pub thread_title: String,
+    pub item_id: Option<String>,
+    pub snippet: String,
+    pub scope_label: Option<String>,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistorySearchResult {
+    pub query: String,
+    pub match_strategy: SearchStrategy,
+    pub hits: Vec<HistorySearchHit>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tagged_conversation_item_uses_camel_case_fields() {
+        let item = ConversationItem::AssistantMessage {
+            id: "item-1".into(),
+            turn_id: "turn-1".into(),
+            text: "你好".into(),
+            provider_id: "openai".into(),
+            model_id: "gpt-5.4".into(),
+            streaming: false,
+            interrupted: false,
+            created_at: 1234,
+        };
+        let json = serde_json::to_value(&item).unwrap();
+        assert_eq!(json["kind"], "assistantMessage");
+        assert_eq!(json["turnId"], "turn-1");
+        assert_eq!(json["providerId"], "openai");
+        assert_eq!(json["modelId"], "gpt-5.4");
+        assert_eq!(json["createdAt"], 1234);
+    }
+}

@@ -1,0 +1,150 @@
+export type InlineToken =
+  | { type: 'text'; value: string }
+  | { type: 'code'; value: string }
+  | { type: 'strong'; value: string };
+
+export type MarkdownBlock =
+  | { type: 'code'; language: string; code: string }
+  | { type: 'heading'; level: 1 | 2 | 3; tokens: InlineToken[] }
+  | { type: 'ul'; items: InlineToken[][] }
+  | { type: 'ol'; items: InlineToken[][] }
+  | { type: 'paragraph'; tokens: InlineToken[] };
+
+export function parseInlineTokens(line: string): InlineToken[] {
+  const tokens: InlineToken[] = [];
+  let cursor = 0;
+
+  while (cursor < line.length) {
+    const nextBacktick = line.indexOf('`', cursor);
+    const nextBold = line.indexOf('**', cursor);
+
+    let pick: 'code' | 'strong' | null = null;
+    let startIdx = -1;
+
+    if (nextBacktick !== -1 && (nextBold === -1 || nextBacktick < nextBold)) {
+      pick = 'code';
+      startIdx = nextBacktick;
+    } else if (nextBold !== -1) {
+      pick = 'strong';
+      startIdx = nextBold;
+    }
+
+    if (!pick || startIdx === -1) {
+      tokens.push({ type: 'text', value: line.slice(cursor) });
+      break;
+    }
+
+    if (startIdx > cursor) {
+      tokens.push({ type: 'text', value: line.slice(cursor, startIdx) });
+    }
+
+    if (pick === 'code') {
+      const closeIdx = line.indexOf('`', startIdx + 1);
+      if (closeIdx === -1) {
+        tokens.push({ type: 'text', value: line.slice(startIdx) });
+        break;
+      }
+      tokens.push({ type: 'code', value: line.slice(startIdx + 1, closeIdx) });
+      cursor = closeIdx + 1;
+    } else {
+      const closeIdx = line.indexOf('**', startIdx + 2);
+      if (closeIdx === -1) {
+        tokens.push({ type: 'text', value: line.slice(startIdx) });
+        break;
+      }
+      tokens.push({ type: 'strong', value: line.slice(startIdx + 2, closeIdx) });
+      cursor = closeIdx + 2;
+    }
+  }
+
+  return tokens;
+}
+
+export function parseMarkdownBlocks(raw: string): MarkdownBlock[] {
+  const normalized = raw.replace(/\r\n/g, '\n');
+  const lines = normalized.split('\n');
+  const blocks: MarkdownBlock[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    const fenceMatch = line.match(/^```([\w.+-]*)\s*$/);
+    if (fenceMatch) {
+      const language = fenceMatch[1] || 'text';
+      const codeLines: string[] = [];
+      i += 1;
+      while (i < lines.length && !/^```\s*$/.test(lines[i])) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length) {
+        i += 1;
+      }
+      blocks.push({
+        type: 'code',
+        language,
+        code: codeLines.join('\n'),
+      });
+      continue;
+    }
+
+    if (!line.trim()) {
+      i += 1;
+      continue;
+    }
+
+    const headingMatch = line.match(/^(#{1,3})\s+(.+)$/);
+    if (headingMatch) {
+      const level = Math.min(3, headingMatch[1].length) as 1 | 2 | 3;
+      blocks.push({
+        type: 'heading',
+        level,
+        tokens: parseInlineTokens(headingMatch[2].trim()),
+      });
+      i += 1;
+      continue;
+    }
+
+    if (/^\s*[-*]\s+/.test(line)) {
+      const items: InlineToken[][] = [];
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) {
+        const content = lines[i].replace(/^\s*[-*]\s+/, '');
+        items.push(parseInlineTokens(content));
+        i += 1;
+      }
+      blocks.push({ type: 'ul', items });
+      continue;
+    }
+
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items: InlineToken[][] = [];
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        const content = lines[i].replace(/^\s*\d+\.\s+/, '');
+        items.push(parseInlineTokens(content));
+        i += 1;
+      }
+      blocks.push({ type: 'ol', items });
+      continue;
+    }
+
+    const paragraphLines: string[] = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() !== '' &&
+      !/^```/.test(lines[i]) &&
+      !/^(#{1,3})\s+/.test(lines[i]) &&
+      !/^\s*[-*]\s+/.test(lines[i]) &&
+      !/^\s*\d+\.\s+/.test(lines[i])
+    ) {
+      paragraphLines.push(lines[i]);
+      i += 1;
+    }
+    blocks.push({
+      type: 'paragraph',
+      tokens: parseInlineTokens(paragraphLines.join('\n')),
+    });
+  }
+
+  return blocks;
+}

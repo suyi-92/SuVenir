@@ -1,0 +1,480 @@
+use std::collections::HashMap;
+use std::sync::Mutex;
+use sudex_protocol::{ModelCapabilities, ModelOption, ProviderProfile, WireProtocol};
+use zeroize::Zeroizing;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValidatedEndpoint {
+    pub normalized: String,
+    pub is_local_loopback: bool,
+}
+
+pub fn validate_endpoint(raw: &str) -> Result<ValidatedEndpoint, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("接口地址不能为空".into());
+    }
+    if trimmed.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
+        return Err("接口地址不能包含空白或控制字符".into());
+    }
+
+    let (scheme, rest) = if let Some(rest) = trimmed.strip_prefix("https://") {
+        ("https", rest)
+    } else if let Some(rest) = trimmed.strip_prefix("http://") {
+        ("http", rest)
+    } else {
+        return Err("接口地址必须以 https:// 或本地回环 http:// 开头".into());
+    };
+
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty() {
+        return Err("接口地址缺少主机名".into());
+    }
+    if authority.contains('@') {
+        return Err("接口地址不允许包含用户信息段 (@)".into());
+    }
+
+    let host = if authority.starts_with('[') {
+        let close = authority
+            .find(']')
+            .ok_or_else(|| "IPv6 地址缺少闭合右括号 ]".to_string())?;
+        let after = &authority[close + 1..];
+        if !after.is_empty() {
+            let port_str = after
+                .strip_prefix(':')
+                .ok_or_else(|| "IPv6 地址端口格式无效".to_string())?;
+            let port: u16 = port_str
+                .parse()
+                .map_err(|_| "接口地址端口号无效".to_string())?;
+            if port == 0 {
+                return Err("接口地址端口号不能为 0".into());
+            }
+        }
+        &authority[..=close]
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, port_str)) => {
+                if h.contains(':') {
+                    return Err("IPv6 地址请使用方括号包裹，例如 [::1]".into());
+                }
+                let port: u16 = port_str
+                    .parse()
+                    .map_err(|_| "接口地址端口号无效".to_string())?;
+                if port == 0 {
+                    return Err("接口地址端口号不能为 0".into());
+                }
+                h
+            }
+            None => authority,
+        }
+    };
+
+    if host.is_empty() {
+        return Err("接口地址主机名不能为空".into());
+    }
+
+    let host_lower = host.to_ascii_lowercase();
+    let is_local_loopback = matches!(host_lower.as_str(), "localhost" | "127.0.0.1" | "[::1]");
+
+    if scheme == "http" && !is_local_loopback {
+        return Err(
+            "公网接口强制要求 https://；http:// 仅允许 localhost / 127.0.0.1 / [::1] 本地回环地址"
+                .into(),
+        );
+    }
+
+    Ok(ValidatedEndpoint {
+        normalized: trimmed.to_string(),
+        is_local_loopback,
+    })
+}
+
+pub trait SecretStore: Send + Sync {
+    fn get_api_key(&self, provider_id: &str) -> Result<Option<Zeroizing<String>>, String>;
+    fn set_api_key(&self, provider_id: &str, api_key: &str) -> Result<(), String>;
+    fn delete_api_key(&self, provider_id: &str) -> Result<(), String>;
+    fn has_api_key(&self, provider_id: &str) -> Result<bool, String> {
+        Ok(self.get_api_key(provider_id)?.is_some())
+    }
+}
+
+#[derive(Default)]
+pub struct MemorySecretStore {
+    entries: Mutex<HashMap<String, Zeroizing<String>>>,
+}
+
+impl MemorySecretStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+fn validate_provider_id(provider_id: &str) -> Result<(), String> {
+    let trimmed = provider_id.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 || trimmed.contains(['\0', '\r', '\n']) {
+        return Err("服务商标识无效".into());
+    }
+    Ok(())
+}
+
+fn validate_secret_value(api_key: &str) -> Result<&str, String> {
+    let trimmed = api_key.trim();
+    if trimmed.is_empty() {
+        return Err("API 密钥不能为空".into());
+    }
+    if trimmed.len() > 2048 || trimmed.contains(['\0', '\r', '\n']) {
+        return Err("API 密钥长度或字符无效".into());
+    }
+    Ok(trimmed)
+}
+
+impl SecretStore for MemorySecretStore {
+    fn get_api_key(&self, provider_id: &str) -> Result<Option<Zeroizing<String>>, String> {
+        validate_provider_id(provider_id)?;
+        let guard = self
+            .entries
+            .lock()
+            .map_err(|_| "内存密钥仓锁异常".to_string())?;
+        Ok(guard.get(provider_id).cloned())
+    }
+
+    fn set_api_key(&self, provider_id: &str, api_key: &str) -> Result<(), String> {
+        validate_provider_id(provider_id)?;
+        let clean = validate_secret_value(api_key)?;
+        let mut guard = self
+            .entries
+            .lock()
+            .map_err(|_| "内存密钥仓锁异常".to_string())?;
+        guard.insert(provider_id.to_string(), Zeroizing::new(clean.to_string()));
+        Ok(())
+    }
+
+    fn delete_api_key(&self, provider_id: &str) -> Result<(), String> {
+        validate_provider_id(provider_id)?;
+        let mut guard = self
+            .entries
+            .lock()
+            .map_err(|_| "内存密钥仓锁异常".to_string())?;
+        guard.remove(provider_id);
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+mod wincred {
+    use super::{validate_provider_id, validate_secret_value, SecretStore};
+    use std::{ffi::c_void, ptr, slice};
+    use windows::{
+        core::{w, HRESULT, PCWSTR, PWSTR},
+        Win32::{
+            Foundation::{CloseHandle, ERROR_NOT_FOUND, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0},
+            Security::Credentials::{
+                CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW,
+                CRED_MAX_CREDENTIAL_BLOB_SIZE, CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
+            },
+            System::Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject},
+        },
+    };
+    use zeroize::{Zeroize, Zeroizing};
+
+    #[cfg(not(test))]
+    const TARGET_PREFIX: &str = "SuDex/provider-key/v1/";
+    #[cfg(test)]
+    const TARGET_PREFIX: &str = "SuDex/test-provider-key/v1/";
+
+    #[derive(Default)]
+    pub struct WinCredSecretStore;
+
+    impl WinCredSecretStore {
+        pub fn new() -> Self {
+            Self
+        }
+
+        fn encode_target(provider_id: &str) -> Result<Vec<u16>, String> {
+            validate_provider_id(provider_id)?;
+            let hex_id: String = provider_id
+                .bytes()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            let target = format!("{TARGET_PREFIX}{hex_id}");
+            Ok(target.encode_utf16().chain([0]).collect())
+        }
+    }
+
+    impl SecretStore for WinCredSecretStore {
+        fn get_api_key(&self, provider_id: &str) -> Result<Option<Zeroizing<String>>, String> {
+            let target = Self::encode_target(provider_id)?;
+            let _lock = VaultLock::acquire()?;
+            let mut entry = ptr::null_mut();
+            match unsafe {
+                CredReadW(
+                    PCWSTR(target.as_ptr()),
+                    CRED_TYPE_GENERIC,
+                    None,
+                    &mut entry,
+                )
+            } {
+                Ok(()) => (),
+                Err(err) if is_not_found(&err) => return Ok(None),
+                Err(err) => return Err(vault_error(err)),
+            }
+            let _buffer = CredentialBuffer(entry.cast());
+            let maybe_bytes = unsafe { entry.as_mut().and_then(|cred| blob_bytes(cred)) };
+            Ok(maybe_bytes.and_then(|bytes| {
+                let parsed = std::str::from_utf8(bytes)
+                    .ok()
+                    .map(|text| Zeroizing::new(text.to_owned()));
+                bytes.zeroize();
+                parsed
+            }))
+        }
+
+        fn set_api_key(&self, provider_id: &str, api_key: &str) -> Result<(), String> {
+            let mut target = Self::encode_target(provider_id)?;
+            let clean = validate_secret_value(api_key)?;
+            if clean.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize {
+                return Err("API 密钥超出 Windows 凭据箱容量上限".into());
+            }
+            let _lock = VaultLock::acquire()?;
+            let mut blob = Zeroizing::new(clean.to_owned());
+            let credential = CREDENTIALW {
+                Type: CRED_TYPE_GENERIC,
+                TargetName: PWSTR(target.as_mut_ptr()),
+                CredentialBlobSize: blob.len() as u32,
+                CredentialBlob: unsafe { blob.as_mut_vec().as_mut_ptr() },
+                Persist: CRED_PERSIST_LOCAL_MACHINE,
+                ..Default::default()
+            };
+            unsafe { CredWriteW(&credential, 0) }.map_err(vault_error)
+        }
+
+        fn delete_api_key(&self, provider_id: &str) -> Result<(), String> {
+            let target = Self::encode_target(provider_id)?;
+            let _lock = VaultLock::acquire()?;
+            match unsafe { CredDeleteW(PCWSTR(target.as_ptr()), CRED_TYPE_GENERIC, None) } {
+                Ok(()) => Ok(()),
+                Err(err) if is_not_found(&err) => Ok(()),
+                Err(err) => Err(vault_error(err)),
+            }
+        }
+    }
+
+    unsafe fn blob_bytes(credential: &mut CREDENTIALW) -> Option<&mut [u8]> {
+        let len = credential.CredentialBlobSize;
+        if credential.CredentialBlob.is_null() || len == 0 || len > CRED_MAX_CREDENTIAL_BLOB_SIZE {
+            return None;
+        }
+        Some(slice::from_raw_parts_mut(
+            credential.CredentialBlob,
+            len as usize,
+        ))
+    }
+
+    fn is_not_found(error: &windows::core::Error) -> bool {
+        error.code() == HRESULT::from_win32(ERROR_NOT_FOUND.0)
+    }
+
+    fn vault_error(error: windows::core::Error) -> String {
+        format!("无法访问 Windows 凭据管理器：{}", error.code())
+    }
+
+    struct CredentialBuffer(*mut c_void);
+
+    impl Drop for CredentialBuffer {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CredFree(self.0) };
+            }
+        }
+    }
+
+    struct VaultLock(HANDLE);
+
+    impl VaultLock {
+        fn acquire() -> Result<Self, String> {
+            let handle =
+                unsafe { CreateMutexW(None, false, w!(r"Local\SuDex.ProviderCredential.v1")) }
+                    .map_err(vault_error)?;
+            let wait = unsafe { WaitForSingleObject(handle, 1500) };
+            if matches!(wait, WAIT_OBJECT_0 | WAIT_ABANDONED) {
+                return Ok(Self(handle));
+            }
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
+            Err("Windows 凭据管理器暂时忙碌".into())
+        }
+    }
+
+    impl Drop for VaultLock {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = ReleaseMutex(self.0);
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+pub use wincred::WinCredSecretStore;
+
+pub fn default_provider_templates() -> Vec<ProviderProfile> {
+    vec![
+        ProviderProfile {
+            id: "openai".into(),
+            name: "OpenAI".into(),
+            protocol: WireProtocol::OpenAiResponses,
+            endpoint: "https://api.openai.com/v1/responses".into(),
+            has_api_key: false,
+            is_local_loopback: false,
+            models: vec![
+                ModelOption {
+                    id: "gpt-5.4".into(),
+                    label: "GPT-5.4".into(),
+                },
+                ModelOption {
+                    id: "gpt-5.4-mini".into(),
+                    label: "GPT-5.4 Mini".into(),
+                },
+                ModelOption {
+                    id: "o4-mini".into(),
+                    label: "o4-mini".into(),
+                },
+            ],
+            default_model: "gpt-5.4".into(),
+            external_consent_granted: false,
+            verified_at: None,
+            capabilities: ModelCapabilities {
+                supports_tools: true,
+                supports_vision: true,
+                supports_reasoning: true,
+                context_window: Some(400_000),
+            },
+        },
+        ProviderProfile {
+            id: "anthropic".into(),
+            name: "Anthropic Claude".into(),
+            protocol: WireProtocol::AnthropicMessages,
+            endpoint: "https://api.anthropic.com/v1/messages".into(),
+            has_api_key: false,
+            is_local_loopback: false,
+            models: vec![
+                ModelOption {
+                    id: "claude-sonnet-4-5".into(),
+                    label: "Claude Sonnet 4.5".into(),
+                },
+                ModelOption {
+                    id: "claude-opus-4-5".into(),
+                    label: "Claude Opus 4.5".into(),
+                },
+            ],
+            default_model: "claude-sonnet-4-5".into(),
+            external_consent_granted: false,
+            verified_at: None,
+            capabilities: ModelCapabilities {
+                supports_tools: true,
+                supports_vision: true,
+                supports_reasoning: true,
+                context_window: Some(200_000),
+            },
+        },
+        ProviderProfile {
+            id: "deepseek".into(),
+            name: "DeepSeek / OpenAI 兼容".into(),
+            protocol: WireProtocol::OpenAiChatCompletions,
+            endpoint: "https://api.deepseek.com/chat/completions".into(),
+            has_api_key: false,
+            is_local_loopback: false,
+            models: vec![
+                ModelOption {
+                    id: "deepseek-chat".into(),
+                    label: "DeepSeek V3".into(),
+                },
+                ModelOption {
+                    id: "deepseek-reasoner".into(),
+                    label: "DeepSeek R1".into(),
+                },
+            ],
+            default_model: "deepseek-chat".into(),
+            external_consent_granted: false,
+            verified_at: None,
+            capabilities: ModelCapabilities {
+                supports_tools: true,
+                supports_vision: false,
+                supports_reasoning: true,
+                context_window: Some(128_000),
+            },
+        },
+        ProviderProfile {
+            id: "ollama".into(),
+            name: "Ollama 本地".into(),
+            protocol: WireProtocol::OpenAiChatCompletions,
+            endpoint: "http://127.0.0.1:11434/v1/chat/completions".into(),
+            has_api_key: false,
+            is_local_loopback: true,
+            models: vec![
+                ModelOption {
+                    id: "qwen2.5-coder:14b".into(),
+                    label: "Qwen 2.5 Coder 14B".into(),
+                },
+                ModelOption {
+                    id: "deepseek-r1:14b".into(),
+                    label: "DeepSeek R1 14B (本地)".into(),
+                },
+            ],
+            default_model: "qwen2.5-coder:14b".into(),
+            external_consent_granted: true,
+            verified_at: None,
+            capabilities: ModelCapabilities {
+                supports_tools: true,
+                supports_vision: false,
+                supports_reasoning: true,
+                context_window: Some(32_768),
+            },
+        },
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn endpoint_validation_enforces_https_except_loopback() {
+        assert!(validate_endpoint("https://api.openai.com/v1/responses").is_ok());
+        assert!(!validate_endpoint("https://api.openai.com/v1/responses")
+            .unwrap()
+            .is_local_loopback);
+        assert!(validate_endpoint("http://127.0.0.1:11434/v1/chat/completions")
+            .unwrap()
+            .is_local_loopback);
+        assert!(validate_endpoint("http://localhost:8080/v1")
+            .unwrap()
+            .is_local_loopback);
+        assert!(validate_endpoint("http://[::1]:8080/v1")
+            .unwrap()
+            .is_local_loopback);
+        assert!(validate_endpoint("http://api.openai.com/v1/responses").is_err());
+        assert!(validate_endpoint("http://localhost.evil.com/v1").is_err());
+        assert!(validate_endpoint("http://localhost@evil.com/v1").is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wincred_roundtrip_and_cleanup() {
+        let store = WinCredSecretStore::new();
+        let pid = format!("unit-test-{}", std::process::id());
+        let _ = store.delete_api_key(&pid);
+        assert!(!store.has_api_key(&pid).unwrap());
+        store.set_api_key(&pid, "sk-test-密钥-123").unwrap();
+        assert!(store.has_api_key(&pid).unwrap());
+        assert_eq!(
+            store.get_api_key(&pid).unwrap().unwrap().as_str(),
+            "sk-test-密钥-123"
+        );
+        store.delete_api_key(&pid).unwrap();
+        assert!(!store.has_api_key(&pid).unwrap());
+    }
+}

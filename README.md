@@ -16,6 +16,7 @@ SuVenir 是项目与共享库的总根目录。当前包含 SuKit 共享组件�
 | --- | --- |
 | [SuKit/](SuKit/README.md) | 共享 UI 工程；真正供应用引用的组件包是 `@sukit/core`（`0.4.28` 及更早历史归档保留 `@mono-ui/core`），另含 UI Lab、桌面模板及发布、升级工具。 |
 | [SuTerm/](SuTerm/README.md) | SSH 桌面工作台，包含主机管理、真实 OpenSSH 终端、通用与专用密钥登录、多会话与分屏，提供浏览器配置页和 Windows 桌面入口。 |
+| [SuDex/](SuDex/README.md) | 原生双协议智能对话与工作台助手，包含多协议流式会话内核、中文历史秒搜、可嵌入 UI 包 `@sudex/ui` 与 Windows 独立桌面端。 |
 | [awesome-design-md/](awesome-design-md/README.md) | Git 子模块，来自 [suyi-92/awesome-design-md](https://github.com/suyi-92/awesome-design-md)，提供网站 DESIGN.md 设计参考；内容位于 `design-md/`。 |
 | `SuKit/packages/core/` | UI 的唯一公共实现：组件、语义动作、主题参数与页面模式。 |
 | `SuKit/apps/ui-lab/` | 组件的开发与实际组合验证应用，包含自己的 Tauri 桌面宿主。 |
@@ -57,6 +58,7 @@ npm run dev
 
 - [总根开发约定](AGENTS.md)：职责、复用、本地文件、清理与 Git 授权。
 - [SuTerm 入口](SuTerm/README.md)、[SuTerm 开发约定](SuTerm/AGENTS.md)：SSH 桌面工作台说明、`src-tauri/target/stable/` 稳定版封存约束与日常构建边界。
+- [SuDex 入口](SuDex/README.md)、[SuDex 开发约定](SuDex/AGENTS.md)：双协议对话助手、协议续接隔离与 `@sudex/ui` 组件边界。
 - [SuKit 入口](SuKit/README.md)：工程目录、运行和文档导航。
 - [SuKit 文件与清理](SuKit/docs/FILES.md)：正式测试、缓存、截图、发布包和回退材料的具体区别。
 - [SuKit 当前交接](SuKit/START_HERE.md)、[实际验证记录](SuKit/docs/VALIDATION.md)：阶段信息与已执行范围；总根不重复维护测试通过状态。

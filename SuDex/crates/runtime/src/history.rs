@@ -1,0 +1,1417 @@
+use crate::context::{ContinuationData, StoredContinuation};
+use crate::credentials::{default_provider_templates, validate_endpoint, SecretStore};
+use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashSet;
+use std::path::Path;
+use sudex_protocol::{
+    ActionState, ConversationItem, HistoryBucket, HistoryGroup, HistoryOverview, HistorySearchHit,
+    HistorySearchResult, ModelCapabilities, ModelOption, ModelSelection, NoticeTone,
+    OperationState, ProviderProfile, SearchStrategy, ThreadSnapshot, ThreadSummary, TurnRecord,
+    TurnStatus, WireProtocol,
+};
+
+#[derive(Debug, Clone)]
+pub struct ThreadRow {
+    pub id: String,
+    pub title: String,
+    pub scope_label: Option<String>,
+    pub active_provider_id: String,
+    pub active_model_id: String,
+    pub pending_model_switch: Option<ModelSelection>,
+    pub has_local_history: bool,
+    pub active_segment_id: String,
+    pub updated_at: i64,
+}
+
+pub struct HistoryStore {
+    conn: Connection,
+}
+
+impl HistoryStore {
+    pub fn open(path: &Path, secrets: &dyn SecretStore, now_ms: i64) -> Result<Self, String> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("无法创建数据库目录 {}：{e}", parent.display()))?;
+            }
+        }
+        let conn =
+            Connection::open(path).map_err(|e| format!("无法打开 SQLite 数据库：{e}"))?;
+        Self::init(conn, secrets, now_ms)
+    }
+
+    pub fn open_in_memory(secrets: &dyn SecretStore, now_ms: i64) -> Result<Self, String> {
+        let conn =
+            Connection::open_in_memory().map_err(|e| format!("无法创建内存 SQLite：{e}"))?;
+        Self::init(conn, secrets, now_ms)
+    }
+
+    fn init(conn: Connection, secrets: &dyn SecretStore, now_ms: i64) -> Result<Self, String> {
+        conn.execute_batch(
+            "
+            PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA foreign_keys = ON;
+
+            CREATE TABLE IF NOT EXISTS providers (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                protocol TEXT NOT NULL,
+                endpoint TEXT NOT NULL,
+                models_json TEXT NOT NULL,
+                default_model TEXT NOT NULL,
+                external_consent_granted INTEGER NOT NULL DEFAULT 0,
+                verified_at INTEGER,
+                capabilities_json TEXT NOT NULL,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS threads (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                scope_label TEXT,
+                active_provider_id TEXT NOT NULL,
+                active_model_id TEXT NOT NULL,
+                pending_switch_json TEXT,
+                has_local_history INTEGER NOT NULL DEFAULT 0,
+                active_segment_id TEXT NOT NULL,
+                updated_at INTEGER NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS turns (
+                id TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                client_command_id TEXT NOT NULL,
+                provider_id TEXT NOT NULL,
+                model_id TEXT NOT NULL,
+                segment_id TEXT NOT NULL,
+                status TEXT NOT NULL,
+                error TEXT,
+                started_at INTEGER NOT NULL,
+                finished_at INTEGER,
+                UNIQUE(thread_id, client_command_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS items (
+                id TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                turn_id TEXT,
+                seq_order INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                search_body TEXT NOT NULL,
+                streaming INTEGER NOT NULL DEFAULT 0,
+                interrupted INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_items_thread_seq ON items(thread_id, seq_order);
+
+            CREATE TABLE IF NOT EXISTS operations (
+                id TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                turn_id TEXT NOT NULL,
+                item_id TEXT NOT NULL,
+                state TEXT NOT NULL,
+                note TEXT,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS provider_continuations (
+                id TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                turn_id TEXT NOT NULL,
+                assistant_item_id TEXT,
+                segment_id TEXT NOT NULL,
+                provider_id TEXT NOT NULL,
+                endpoint TEXT NOT NULL,
+                protocol TEXT NOT NULL,
+                model_id TEXT NOT NULL,
+                adapter_version TEXT NOT NULL,
+                history_prefix_hash TEXT NOT NULL,
+                continuation_json TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_continuations_thread ON provider_continuations(thread_id, created_at);
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS history_fts USING fts5(
+                thread_id UNINDEXED,
+                item_id UNINDEXED,
+                title,
+                body,
+                tokenize = 'trigram'
+            );
+            ",
+        )
+        .map_err(|e| format!("初始化 SQLite 表结构失败：{e}"))?;
+
+        let mut store = Self { conn };
+        store.seed_default_providers_if_empty(secrets, now_ms)?;
+        store.recover_unfinished_state(now_ms)?;
+        Ok(store)
+    }
+
+    fn seed_default_providers_if_empty(
+        &mut self,
+        _secrets: &dyn SecretStore,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM providers", [], |row| row.get(0))
+            .map_err(|e| format!("读取服务商数量失败：{e}"))?;
+        if count > 0 {
+            return Ok(());
+        }
+        for (idx, tpl) in default_provider_templates().into_iter().enumerate() {
+            self.upsert_provider_row(&tpl, idx as i64, now_ms)?;
+        }
+        Ok(())
+    }
+
+    /// Reconciles lingering running turns, streaming assistant messages, and
+    /// in-flight operations left behind by a previous unexpected termination.
+    /// Never replays network requests or re-executes side-effectful tools.
+    pub fn recover_unfinished_state(&mut self, now_ms: i64) -> Result<(), String> {
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| format!("开启崩溃恢复事务失败：{e}"))?;
+
+        // 1. Finalize any streaming assistant items -> streaming=false, interrupted=true
+        {
+            let mut stmt = tx
+                .prepare("SELECT id, thread_id, payload_json FROM items WHERE streaming = 1")
+                .map_err(|e| format!("查询残留流式消息失败：{e}"))?;
+            let streaming_rows: Vec<(String, String, String)> = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .map_err(|e| format!("遍历残留流式消息失败：{e}"))?
+                .collect::<Result<_, _>>()
+                .map_err(|e| format!("读取残留流式消息失败：{e}"))?;
+            drop(stmt);
+
+            for (item_id, thread_id, payload_json) in streaming_rows {
+                if let Ok(mut item) = serde_json::from_str::<ConversationItem>(&payload_json) {
+                    if let ConversationItem::AssistantMessage {
+                        streaming,
+                        interrupted,
+                        ..
+                    } = &mut item
+                    {
+                        *streaming = false;
+                        *interrupted = true;
+                    }
+                    let updated_json = serde_json::to_string(&item)
+                        .map_err(|e| format!("序列化恢复消息失败：{e}"))?;
+                    let body = item.search_body();
+                    tx.execute(
+                        "UPDATE items SET payload_json = ?1, search_body = ?2, streaming = 0, interrupted = 1 WHERE id = ?3",
+                        params![updated_json, body, item_id],
+                    )
+                    .map_err(|e| format!("更新恢复消息失败：{e}"))?;
+                    sync_fts_item_in_tx(&tx, &thread_id, &item_id, &body)?;
+                }
+            }
+        }
+
+        // 2. Reconcile queued/running operations -> unknown ("上次运行中断，结果待核实")
+        {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id, thread_id, item_id FROM operations WHERE state IN ('queued', 'running')",
+                )
+                .map_err(|e| format!("查询残留操作失败：{e}"))?;
+            let op_rows: Vec<(String, String, String)> = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .map_err(|e| format!("遍历残留操作失败：{e}"))?
+                .collect::<Result<_, _>>()
+                .map_err(|e| format!("读取残留操作失败：{e}"))?;
+            drop(stmt);
+
+            for (op_id, thread_id, item_id) in op_rows {
+                let recovery_note = "上次运行中断，结果待核实";
+                tx.execute(
+                    "UPDATE operations SET state = ?1, note = ?2, updated_at = ?3 WHERE id = ?4",
+                    params![OperationState::Unknown.as_str(), recovery_note, now_ms, op_id],
+                )
+                .map_err(|e| format!("更新恢复操作状态失败：{e}"))?;
+
+                let existing_payload: Option<String> = tx
+                    .query_row(
+                        "SELECT payload_json FROM items WHERE id = ?1",
+                        params![item_id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| format!("读取关联动作消息失败：{e}"))?;
+
+                if let Some(raw_json) = existing_payload {
+                    if let Ok(mut item) = serde_json::from_str::<ConversationItem>(&raw_json) {
+                        if let ConversationItem::Action { state, detail, .. } = &mut item {
+                            *state = ActionState::Unknown;
+                            *detail = Some(match detail.take() {
+                                Some(prev) if !prev.trim().is_empty() => {
+                                    format!("{prev} · {recovery_note}")
+                                }
+                                _ => recovery_note.to_string(),
+                            });
+                        }
+                        let updated_json = serde_json::to_string(&item)
+                            .map_err(|e| format!("序列化恢复动作失败：{e}"))?;
+                        let body = item.search_body();
+                        tx.execute(
+                            "UPDATE items SET payload_json = ?1, search_body = ?2, interrupted = 1 WHERE id = ?3",
+                            params![updated_json, body, item_id],
+                        )
+                        .map_err(|e| format!("写回恢复动作失败：{e}"))?;
+                        sync_fts_item_in_tx(&tx, &thread_id, &item_id, &body)?;
+                    }
+                }
+            }
+        }
+
+        // 3. Reconcile running turns -> interrupted
+        {
+            let mut stmt = tx
+                .prepare("SELECT id, thread_id FROM turns WHERE status = 'running'")
+                .map_err(|e| format!("查询残留轮次失败：{e}"))?;
+            let turn_rows: Vec<(String, String)> = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(|e| format!("遍历残留轮次失败：{e}"))?
+                .collect::<Result<_, _>>()
+                .map_err(|e| format!("读取残留轮次失败：{e}"))?;
+            drop(stmt);
+
+            for (turn_id, thread_id) in turn_rows {
+                tx.execute(
+                    "UPDATE turns SET status = ?1, error = ?2, finished_at = ?3 WHERE id = ?4",
+                    params![
+                        TurnStatus::Interrupted.as_str(),
+                        "上次运行中断，已安全收口且未自动重放请求",
+                        now_ms,
+                        turn_id
+                    ],
+                )
+                .map_err(|e| format!("收口残留轮次失败：{e}"))?;
+
+                let next_seq: i64 = tx
+                    .query_row(
+                        "SELECT COALESCE(MAX(seq_order), 0) + 1 FROM items WHERE thread_id = ?1",
+                        params![thread_id],
+                        |row| row.get(0),
+                    )
+                    .map_err(|e| format!("读取消息序号失败：{e}"))?;
+
+                let notice_id = format!("item-recovery-{turn_id}");
+                let notice = ConversationItem::SystemNotice {
+                    id: notice_id.clone(),
+                    turn_id: Some(turn_id),
+                    tone: NoticeTone::Warning,
+                    text: "上次运行中断，未完成流式回复与工具状态已标记为待核实，不会自动重放请求。"
+                        .into(),
+                    created_at: now_ms,
+                };
+                let payload_json = serde_json::to_string(&notice)
+                    .map_err(|e| format!("序列化恢复提示失败：{e}"))?;
+                tx.execute(
+                    "INSERT OR IGNORE INTO items (id, thread_id, turn_id, seq_order, kind, payload_json, search_body, streaming, interrupted, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, '', 0, 1, ?7)",
+                    params![
+                        notice_id,
+                        thread_id,
+                        notice.turn_id(),
+                        next_seq,
+                        notice.kind_str(),
+                        payload_json,
+                        now_ms
+                    ],
+                )
+                .map_err(|e| format!("写入恢复提示失败：{e}"))?;
+            }
+        }
+
+        tx.commit()
+            .map_err(|e| format!("提交崩溃恢复事务失败：{e}"))?;
+        Ok(())
+    }
+
+    pub fn upsert_provider_row(
+        &self,
+        profile: &ProviderProfile,
+        sort_order: i64,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        let models_json = serde_json::to_string(&profile.models)
+            .map_err(|e| format!("序列化模型列表失败：{e}"))?;
+        let caps_json = serde_json::to_string(&profile.capabilities)
+            .map_err(|e| format!("序列化模型能力失败：{e}"))?;
+        self.conn
+            .execute(
+                "INSERT INTO providers (id, name, protocol, endpoint, models_json, default_model, external_consent_granted, verified_at, capabilities_json, sort_order, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                 ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    protocol = excluded.protocol,
+                    endpoint = excluded.endpoint,
+                    models_json = excluded.models_json,
+                    default_model = excluded.default_model,
+                    external_consent_granted = excluded.external_consent_granted,
+                    verified_at = excluded.verified_at,
+                    capabilities_json = excluded.capabilities_json,
+                    updated_at = excluded.updated_at",
+                params![
+                    profile.id,
+                    profile.name,
+                    profile.protocol.as_str(),
+                    profile.endpoint,
+                    models_json,
+                    profile.default_model,
+                    i32::from(profile.external_consent_granted),
+                    profile.verified_at,
+                    caps_json,
+                    sort_order,
+                    now_ms,
+                ],
+            )
+            .map_err(|e| format!("保存服务商配置失败：{e}"))?;
+        Ok(())
+    }
+
+    pub fn next_provider_sort_order(&self) -> Result<i64, String> {
+        self.conn
+            .query_row(
+                "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM providers",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("读取服务商排序失败：{e}"))
+    }
+
+    pub fn list_providers(&self, secrets: &dyn SecretStore) -> Result<Vec<ProviderProfile>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, name, protocol, endpoint, models_json, default_model, external_consent_granted, verified_at, capabilities_json
+                 FROM providers ORDER BY sort_order ASC, id ASC",
+            )
+            .map_err(|e| format!("查询服务商列表失败：{e}"))?;
+        let raw_rows: Vec<(
+            String,
+            String,
+            String,
+            String,
+            String,
+            String,
+            i32,
+            Option<i64>,
+            String,
+        )> = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                ))
+            })
+            .map_err(|e| format!("遍历服务商列表失败：{e}"))?
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("读取服务商记录失败：{e}"))?;
+
+        let mut list = Vec::with_capacity(raw_rows.len());
+        for (id, name, proto_str, endpoint, models_json, default_model, consent, verified_at, caps_json) in raw_rows {
+            let protocol = WireProtocol::from_db(&proto_str)
+                .ok_or_else(|| format!("未知协议类型：{proto_str}"))?;
+            let models: Vec<ModelOption> = serde_json::from_str(&models_json)
+                .map_err(|e| format!("解析模型列表失败：{e}"))?;
+            let capabilities: ModelCapabilities =
+                serde_json::from_str(&caps_json).unwrap_or_default();
+            let is_local_loopback = validate_endpoint(&endpoint)
+                .map(|v| v.is_local_loopback)
+                .unwrap_or(false);
+            let has_api_key = secrets.has_api_key(&id)?;
+            list.push(ProviderProfile {
+                id,
+                name,
+                protocol,
+                endpoint,
+                has_api_key,
+                is_local_loopback,
+                models,
+                default_model,
+                external_consent_granted: consent != 0,
+                verified_at,
+                capabilities,
+            });
+        }
+        Ok(list)
+    }
+
+    pub fn get_provider(
+        &self,
+        provider_id: &str,
+        secrets: &dyn SecretStore,
+    ) -> Result<Option<ProviderProfile>, String> {
+        let all = self.list_providers(secrets)?;
+        Ok(all.into_iter().find(|p| p.id == provider_id))
+    }
+
+    pub fn delete_provider(&self, provider_id: &str) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM providers WHERE id = ?1", params![provider_id])
+            .map_err(|e| format!("删除服务商失败：{e}"))?;
+        Ok(())
+    }
+
+    pub fn set_provider_verified(&self, provider_id: &str, verified_at: i64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE providers SET verified_at = ?1, updated_at = ?1 WHERE id = ?2",
+                params![verified_at, provider_id],
+            )
+            .map_err(|e| format!("更新服务商验证时间失败：{e}"))?;
+        Ok(())
+    }
+
+    pub fn set_external_consent(
+        &self,
+        provider_id: &str,
+        granted: bool,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE providers SET external_consent_granted = ?1, updated_at = ?2 WHERE id = ?3",
+                params![i32::from(granted), now_ms, provider_id],
+            )
+            .map_err(|e| format!("更新服务商外发授权失败：{e}"))?;
+        Ok(())
+    }
+
+    pub fn create_thread(
+        &mut self,
+        id: &str,
+        title: &str,
+        scope_label: Option<&str>,
+        provider_id: &str,
+        model_id: &str,
+        segment_id: &str,
+        now_ms: i64,
+    ) -> Result<ThreadRow, String> {
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| format!("开启创建会话事务失败：{e}"))?;
+        tx.execute(
+            "INSERT INTO threads (id, title, scope_label, active_provider_id, active_model_id, pending_switch_json, has_local_history, active_segment_id, updated_at, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, NULL, 0, ?6, ?7, ?7)",
+            params![id, title, scope_label, provider_id, model_id, segment_id, now_ms],
+        )
+        .map_err(|e| format!("写入新会话失败：{e}"))?;
+        tx.execute(
+            "INSERT INTO history_fts (thread_id, item_id, title, body) VALUES (?1, '', ?2, '')",
+            params![id, title],
+        )
+        .map_err(|e| format!("写入会话标题索引失败：{e}"))?;
+        tx.commit()
+            .map_err(|e| format!("提交创建会话事务失败：{e}"))?;
+
+        Ok(ThreadRow {
+            id: id.to_string(),
+            title: title.to_string(),
+            scope_label: scope_label.map(str::to_string),
+            active_provider_id: provider_id.to_string(),
+            active_model_id: model_id.to_string(),
+            pending_model_switch: None,
+            has_local_history: false,
+            active_segment_id: segment_id.to_string(),
+            updated_at: now_ms,
+        })
+    }
+
+    pub fn get_thread_row(&self, thread_id: &str) -> Result<Option<ThreadRow>, String> {
+        self.conn
+            .query_row(
+                "SELECT id, title, scope_label, active_provider_id, active_model_id, pending_switch_json, has_local_history, active_segment_id, updated_at
+                 FROM threads WHERE id = ?1",
+                params![thread_id],
+                |row| {
+                    let pending_raw: Option<String> = row.get(5)?;
+                    let pending_model_switch = pending_raw
+                        .as_deref()
+                        .and_then(|s| serde_json::from_str::<ModelSelection>(s).ok());
+                    Ok(ThreadRow {
+                        id: row.get(0)?,
+                        title: row.get(1)?,
+                        scope_label: row.get(2)?,
+                        active_provider_id: row.get(3)?,
+                        active_model_id: row.get(4)?,
+                        pending_model_switch,
+                        has_local_history: row.get::<_, i32>(6)? != 0,
+                        active_segment_id: row.get(7)?,
+                        updated_at: row.get(8)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| format!("查询会话记录失败：{e}"))
+    }
+
+    pub fn list_thread_summaries(
+        &self,
+        running_threads: &HashSet<String>,
+    ) -> Result<Vec<ThreadSummary>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT t.id, t.title, t.scope_label, t.active_provider_id, t.active_model_id, t.pending_switch_json, t.has_local_history, t.updated_at,
+                        (SELECT id FROM turns WHERE thread_id = t.id AND status = 'running' LIMIT 1)
+                 FROM threads t
+                 ORDER BY t.updated_at DESC, t.rowid DESC",
+            )
+            .map_err(|e| format!("查询会话列表失败：{e}"))?;
+        let rows = stmt
+            .query_map([], |row| {
+                let id: String = row.get(0)?;
+                let pending_raw: Option<String> = row.get(5)?;
+                let pending_model_switch = pending_raw
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str::<ModelSelection>(s).ok());
+                let db_running: Option<String> = row.get(8)?;
+                let running_turn_id = if running_threads.contains(&id) {
+                    db_running.or_else(|| Some("running".into()))
+                } else {
+                    db_running
+                };
+                Ok(ThreadSummary {
+                    id,
+                    title: row.get(1)?,
+                    scope_label: row.get(2)?,
+                    active_provider_id: row.get(3)?,
+                    active_model_id: row.get(4)?,
+                    pending_model_switch,
+                    has_local_history: row.get::<_, i32>(6)? != 0,
+                    running_turn_id,
+                    updated_at: row.get(7)?,
+                })
+            })
+            .map_err(|e| format!("遍历会话列表失败：{e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("读取会话摘要失败：{e}"))?;
+        Ok(rows)
+    }
+
+    pub fn get_thread_summary(
+        &self,
+        thread_id: &str,
+        running_turn_id: Option<String>,
+    ) -> Result<Option<ThreadSummary>, String> {
+        let Some(row) = self.get_thread_row(thread_id)? else {
+            return Ok(None);
+        };
+        Ok(Some(ThreadSummary {
+            id: row.id,
+            title: row.title,
+            scope_label: row.scope_label,
+            active_provider_id: row.active_provider_id,
+            active_model_id: row.active_model_id,
+            pending_model_switch: row.pending_model_switch,
+            has_local_history: row.has_local_history,
+            running_turn_id,
+            updated_at: row.updated_at,
+        }))
+    }
+
+    pub fn update_thread_title(
+        &mut self,
+        thread_id: &str,
+        title: &str,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| format!("开启更新标题事务失败：{e}"))?;
+        tx.execute(
+            "UPDATE threads SET title = ?1, updated_at = ?2 WHERE id = ?3",
+            params![title, now_ms, thread_id],
+        )
+        .map_err(|e| format!("更新会话标题失败：{e}"))?;
+        tx.execute(
+            "UPDATE history_fts SET title = ?1 WHERE thread_id = ?2",
+            params![title, thread_id],
+        )
+        .map_err(|e| format!("同步 FTS 会话标题失败：{e}"))?;
+        tx.commit()
+            .map_err(|e| format!("提交更新标题事务失败：{e}"))
+    }
+
+    pub fn update_thread_model_state(
+        &self,
+        thread_id: &str,
+        active_provider_id: &str,
+        active_model_id: &str,
+        active_segment_id: &str,
+        pending: Option<&ModelSelection>,
+        has_local_history: bool,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        let pending_json = pending
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|e| format!("序列化预约切换模型失败：{e}"))?;
+        self.conn
+            .execute(
+                "UPDATE threads
+                 SET active_provider_id = ?1,
+                     active_model_id = ?2,
+                     active_segment_id = ?3,
+                     pending_switch_json = ?4,
+                     has_local_history = ?5,
+                     updated_at = ?6
+                 WHERE id = ?7",
+                params![
+                    active_provider_id,
+                    active_model_id,
+                    active_segment_id,
+                    pending_json,
+                    i32::from(has_local_history),
+                    now_ms,
+                    thread_id,
+                ],
+            )
+            .map_err(|e| format!("更新会话模型状态失败：{e}"))?;
+        Ok(())
+    }
+
+    pub fn delete_thread(&mut self, thread_id: &str) -> Result<(), String> {
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| format!("开启删除会话事务失败：{e}"))?;
+        tx.execute(
+            "DELETE FROM history_fts WHERE thread_id = ?1",
+            params![thread_id],
+        )
+        .map_err(|e| format!("清理会话搜索索引失败：{e}"))?;
+        tx.execute("DELETE FROM threads WHERE id = ?1", params![thread_id])
+            .map_err(|e| format!("删除会话记录失败：{e}"))?;
+        tx.commit()
+            .map_err(|e| format!("提交删除会话事务失败：{e}"))
+    }
+
+    pub fn find_turn_by_command_id(
+        &self,
+        thread_id: &str,
+        client_command_id: &str,
+    ) -> Result<Option<TurnRecord>, String> {
+        self.conn
+            .query_row(
+                "SELECT id, thread_id, client_command_id, provider_id, model_id, status, error, started_at, finished_at
+                 FROM turns WHERE thread_id = ?1 AND client_command_id = ?2",
+                params![thread_id, client_command_id],
+                |row| {
+                    Ok(TurnRecord {
+                        id: row.get(0)?,
+                        thread_id: row.get(1)?,
+                        client_command_id: row.get(2)?,
+                        provider_id: row.get(3)?,
+                        model_id: row.get(4)?,
+                        status: TurnStatus::from_db(&row.get::<_, String>(5)?),
+                        error: row.get(6)?,
+                        started_at: row.get(7)?,
+                        finished_at: row.get(8)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| format!("按命令标识查询轮次失败：{e}"))
+    }
+
+    pub fn insert_turn(&self, turn: &TurnRecord, segment_id: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO turns (id, thread_id, client_command_id, provider_id, model_id, segment_id, status, error, started_at, finished_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    turn.id,
+                    turn.thread_id,
+                    turn.client_command_id,
+                    turn.provider_id,
+                    turn.model_id,
+                    segment_id,
+                    turn.status.as_str(),
+                    turn.error,
+                    turn.started_at,
+                    turn.finished_at,
+                ],
+            )
+            .map_err(|e| format!("写入轮次记录失败：{e}"))?;
+        Ok(())
+    }
+
+    pub fn update_turn(
+        &self,
+        turn_id: &str,
+        status: TurnStatus,
+        error: Option<&str>,
+        finished_at: Option<i64>,
+    ) -> Result<TurnRecord, String> {
+        self.conn
+            .execute(
+                "UPDATE turns SET status = ?1, error = ?2, finished_at = ?3 WHERE id = ?4",
+                params![status.as_str(), error, finished_at, turn_id],
+            )
+            .map_err(|e| format!("更新轮次状态失败：{e}"))?;
+        self.conn
+            .query_row(
+                "SELECT id, thread_id, client_command_id, provider_id, model_id, status, error, started_at, finished_at
+                 FROM turns WHERE id = ?1",
+                params![turn_id],
+                |row| {
+                    Ok(TurnRecord {
+                        id: row.get(0)?,
+                        thread_id: row.get(1)?,
+                        client_command_id: row.get(2)?,
+                        provider_id: row.get(3)?,
+                        model_id: row.get(4)?,
+                        status: TurnStatus::from_db(&row.get::<_, String>(5)?),
+                        error: row.get(6)?,
+                        started_at: row.get(7)?,
+                        finished_at: row.get(8)?,
+                    })
+                },
+            )
+            .map_err(|e| format!("读取更新后轮次失败：{e}"))
+    }
+
+    pub fn upsert_item(&mut self, thread_id: &str, item: &ConversationItem) -> Result<(), String> {
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| format!("开启消息写入事务失败：{e}"))?;
+        let payload_json =
+            serde_json::to_string(item).map_err(|e| format!("序列化消息失败：{e}"))?;
+        let search_body = item.search_body();
+        let (streaming, interrupted) = match item {
+            ConversationItem::AssistantMessage {
+                streaming,
+                interrupted,
+                ..
+            } => (i32::from(*streaming), i32::from(*interrupted)),
+            _ => (0, 0),
+        };
+
+        let existing_seq: Option<i64> = tx
+            .query_row(
+                "SELECT seq_order FROM items WHERE id = ?1",
+                params![item.id()],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("检查消息是否存在失败：{e}"))?;
+
+        let seq_order = match existing_seq {
+            Some(seq) => seq,
+            None => tx
+                .query_row(
+                    "SELECT COALESCE(MAX(seq_order), 0) + 1 FROM items WHERE thread_id = ?1",
+                    params![thread_id],
+                    |row| row.get(0),
+                )
+                .map_err(|e| format!("分配消息顺序号失败：{e}"))?,
+        };
+
+        tx.execute(
+            "INSERT INTO items (id, thread_id, turn_id, seq_order, kind, payload_json, search_body, streaming, interrupted, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             ON CONFLICT(id) DO UPDATE SET
+                payload_json = excluded.payload_json,
+                search_body = excluded.search_body,
+                streaming = excluded.streaming,
+                interrupted = excluded.interrupted",
+            params![
+                item.id(),
+                thread_id,
+                item.turn_id(),
+                seq_order,
+                item.kind_str(),
+                payload_json,
+                search_body,
+                streaming,
+                interrupted,
+                item.created_at(),
+            ],
+        )
+        .map_err(|e| format!("写入消息表失败：{e}"))?;
+
+        tx.execute(
+            "UPDATE threads SET updated_at = MAX(updated_at, ?1) WHERE id = ?2",
+            params![item.created_at(), thread_id],
+        )
+        .map_err(|e| format!("更新会话活跃时间失败：{e}"))?;
+
+        if !search_body.trim().is_empty() {
+            sync_fts_item_in_tx(&tx, thread_id, item.id(), &search_body)?;
+        }
+
+        tx.commit()
+            .map_err(|e| format!("提交消息写入事务失败：{e}"))
+    }
+
+    pub fn upsert_operation(
+        &self,
+        op_id: &str,
+        thread_id: &str,
+        turn_id: &str,
+        item_id: &str,
+        state: OperationState,
+        note: Option<&str>,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO operations (id, thread_id, turn_id, item_id, state, note, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(id) DO UPDATE SET
+                    state = excluded.state,
+                    note = excluded.note,
+                    updated_at = excluded.updated_at",
+                params![op_id, thread_id, turn_id, item_id, state.as_str(), note, now_ms],
+            )
+            .map_err(|e| format!("保存工具操作状态失败：{e}"))?;
+        Ok(())
+    }
+
+    pub fn insert_continuation(&self, cont: &StoredContinuation) -> Result<(), String> {
+        if cont.data.is_empty() {
+            return Ok(());
+        }
+        let json = serde_json::to_string(&cont.data)
+            .map_err(|e| format!("序列化续接元数据失败：{e}"))?;
+        self.conn
+            .execute(
+                "INSERT INTO provider_continuations (
+                    id, thread_id, turn_id, assistant_item_id, segment_id,
+                    provider_id, endpoint, protocol, model_id, adapter_version,
+                    history_prefix_hash, continuation_json, created_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![
+                    cont.id,
+                    cont.thread_id,
+                    cont.turn_id,
+                    cont.assistant_item_id,
+                    cont.segment_id,
+                    cont.provider_id,
+                    cont.endpoint,
+                    cont.protocol.as_str(),
+                    cont.model_id,
+                    cont.adapter_version,
+                    cont.history_prefix_hash,
+                    json,
+                    cont.created_at,
+                ],
+            )
+            .map_err(|e| format!("写入原生续接表失败：{e}"))?;
+        Ok(())
+    }
+
+    pub fn list_continuations(&self, thread_id: &str) -> Result<Vec<StoredContinuation>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT id, thread_id, turn_id, assistant_item_id, segment_id, provider_id, endpoint, protocol, model_id, adapter_version, history_prefix_hash, continuation_json, created_at
+                 FROM provider_continuations WHERE thread_id = ?1 ORDER BY rowid ASC",
+            )
+            .map_err(|e| format!("查询续接记录失败：{e}"))?;
+        let rows = stmt
+            .query_map(params![thread_id], |row| {
+                let proto_str: String = row.get(7)?;
+                let cont_raw: String = row.get(11)?;
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    proto_str,
+                    row.get::<_, String>(8)?,
+                    row.get::<_, String>(9)?,
+                    row.get::<_, String>(10)?,
+                    cont_raw,
+                    row.get::<_, i64>(12)?,
+                ))
+            })
+            .map_err(|e| format!("遍历续接记录失败：{e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("读取续接记录失败：{e}"))?;
+
+        let mut list = Vec::with_capacity(rows.len());
+        for (
+            id,
+            thread_id,
+            turn_id,
+            assistant_item_id,
+            segment_id,
+            provider_id,
+            endpoint,
+            proto_str,
+            model_id,
+            adapter_version,
+            history_prefix_hash,
+            cont_raw,
+            created_at,
+        ) in rows
+        {
+            let Some(protocol) = WireProtocol::from_db(&proto_str) else {
+                continue;
+            };
+            let Ok(data) = serde_json::from_str::<ContinuationData>(&cont_raw) else {
+                continue;
+            };
+            list.push(StoredContinuation {
+                id,
+                thread_id,
+                turn_id,
+                assistant_item_id,
+                segment_id,
+                provider_id,
+                endpoint,
+                protocol,
+                model_id,
+                adapter_version,
+                history_prefix_hash,
+                data,
+                created_at,
+            });
+        }
+        Ok(list)
+    }
+
+    pub fn load_snapshot(
+        &self,
+        thread_id: &str,
+        latest_seq: u64,
+    ) -> Result<Option<ThreadSnapshot>, String> {
+        let Some(row) = self.get_thread_row(thread_id)? else {
+            return Ok(None);
+        };
+
+        let mut turn_stmt = self
+            .conn
+            .prepare(
+                "SELECT id, thread_id, client_command_id, provider_id, model_id, status, error, started_at, finished_at
+                 FROM turns WHERE thread_id = ?1 ORDER BY started_at ASC, rowid ASC",
+            )
+            .map_err(|e| format!("查询会话轮次失败：{e}"))?;
+        let turns = turn_stmt
+            .query_map(params![thread_id], |r| {
+                Ok(TurnRecord {
+                    id: r.get(0)?,
+                    thread_id: r.get(1)?,
+                    client_command_id: r.get(2)?,
+                    provider_id: r.get(3)?,
+                    model_id: r.get(4)?,
+                    status: TurnStatus::from_db(&r.get::<_, String>(5)?),
+                    error: r.get(6)?,
+                    started_at: r.get(7)?,
+                    finished_at: r.get(8)?,
+                })
+            })
+            .map_err(|e| format!("遍历会话轮次失败：{e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("读取会话轮次失败：{e}"))?;
+
+        let mut item_stmt = self
+            .conn
+            .prepare("SELECT payload_json FROM items WHERE thread_id = ?1 ORDER BY seq_order ASC")
+            .map_err(|e| format!("查询会话消息失败：{e}"))?;
+        let raw_items = item_stmt
+            .query_map(params![thread_id], |r| r.get::<_, String>(0))
+            .map_err(|e| format!("遍历会话消息失败：{e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("读取会话消息失败：{e}"))?;
+
+        let mut items = Vec::with_capacity(raw_items.len());
+        for raw in raw_items {
+            let parsed: ConversationItem =
+                serde_json::from_str(&raw).map_err(|e| format!("反序列化消息失败：{e}"))?;
+            items.push(parsed);
+        }
+
+        Ok(Some(ThreadSnapshot {
+            id: row.id,
+            title: row.title,
+            scope_label: row.scope_label,
+            active_provider_id: row.active_provider_id,
+            active_model_id: row.active_model_id,
+            pending_model_switch: row.pending_model_switch,
+            has_local_history: row.has_local_history,
+            turns,
+            items,
+            latest_seq,
+            updated_at: row.updated_at,
+        }))
+    }
+
+    pub fn build_history_overview(
+        &self,
+        running_threads: &HashSet<String>,
+        now_ms: i64,
+    ) -> Result<HistoryOverview, String> {
+        let summaries = self.list_thread_summaries(running_threads)?;
+        const DAY_MS: i64 = 86_400_000;
+        let today_start = now_ms - (now_ms.rem_euclid(DAY_MS));
+        let yesterday_start = today_start - DAY_MS;
+        let week_start = today_start - 7 * DAY_MS;
+
+        let mut today = Vec::new();
+        let mut yesterday = Vec::new();
+        let mut prev7 = Vec::new();
+        let mut older = Vec::new();
+
+        for s in summaries {
+            if s.updated_at >= today_start {
+                today.push(s);
+            } else if s.updated_at >= yesterday_start {
+                yesterday.push(s);
+            } else if s.updated_at >= week_start {
+                prev7.push(s);
+            } else {
+                older.push(s);
+            }
+        }
+
+        let mut groups = Vec::new();
+        for (bucket, threads) in [
+            (HistoryBucket::Today, today),
+            (HistoryBucket::Yesterday, yesterday),
+            (HistoryBucket::Previous7Days, prev7),
+            (HistoryBucket::Older, older),
+        ] {
+            if !threads.is_empty() {
+                groups.push(HistoryGroup {
+                    bucket,
+                    label: bucket.label().to_string(),
+                    threads,
+                });
+            }
+        }
+
+        Ok(HistoryOverview { groups })
+    }
+
+    pub fn search_history(&self, query: &str, limit: usize) -> Result<HistorySearchResult, String> {
+        let trimmed = query.trim();
+        let max_hits = limit.clamp(1, 100);
+        if trimmed.is_empty() {
+            let summaries = self.list_thread_summaries(&HashSet::new())?;
+            let hits = summaries
+                .into_iter()
+                .take(max_hits)
+                .map(|t| HistorySearchHit {
+                    thread_id: t.id,
+                    thread_title: t.title.clone(),
+                    item_id: None,
+                    snippet: t.title,
+                    scope_label: t.scope_label,
+                    updated_at: t.updated_at,
+                })
+                .collect();
+            return Ok(HistorySearchResult {
+                query: String::new(),
+                match_strategy: SearchStrategy::RecentOverview,
+                hits,
+            });
+        }
+
+        let char_count = trimmed.chars().count();
+        let has_like_wildcards = trimmed.contains(['%', '_', '\\']);
+
+        if char_count >= 3 && !has_like_wildcards {
+            if let Ok(hits) = self.search_via_fts5(trimmed, max_hits) {
+                if !hits.is_empty() {
+                    return Ok(HistorySearchResult {
+                        query: trimmed.to_string(),
+                        match_strategy: SearchStrategy::Fts5Trigram,
+                        hits,
+                    });
+                }
+            }
+        }
+
+        let hits = self.search_via_like_fallback(trimmed, max_hits)?;
+        Ok(HistorySearchResult {
+            query: trimmed.to_string(),
+            match_strategy: SearchStrategy::SubstringFallback,
+            hits,
+        })
+    }
+
+    fn search_via_fts5(
+        &self,
+        needle: &str,
+        max_hits: usize,
+    ) -> Result<Vec<HistorySearchHit>, String> {
+        let escaped_phrase = format!("\"{}\"", needle.replace('"', "\"\""));
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT f.thread_id, f.item_id, t.title, f.body, t.scope_label, t.updated_at
+                 FROM history_fts f
+                 JOIN threads t ON t.id = f.thread_id
+                 WHERE history_fts MATCH ?1
+                 ORDER BY t.updated_at DESC, CASE WHEN f.item_id != '' THEN 0 ELSE 1 END ASC
+                 LIMIT ?2",
+            )
+            .map_err(|e| format!("准备 FTS5 查询失败：{e}"))?;
+
+        let raw = stmt
+            .query_map(params![escaped_phrase, max_hits as i64 * 2], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, i64>(5)?,
+                ))
+            })
+            .map_err(|e| format!("执行 FTS5 查询失败：{e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("读取 FTS5 查询结果失败：{e}"))?;
+
+        let mut hits = Vec::new();
+        let mut seen = HashSet::new();
+        for (thread_id, item_id_raw, title, body, scope_label, updated_at) in raw {
+            let source_text = if !body.is_empty() && contains_ignore_case(&body, needle) {
+                &body
+            } else if contains_ignore_case(&title, needle) {
+                &title
+            } else {
+                continue;
+            };
+            let key = format!("{thread_id}:{item_id_raw}");
+            if !seen.insert(key) {
+                continue;
+            }
+            let snippet = build_snippet(source_text, needle, 28);
+            hits.push(HistorySearchHit {
+                thread_id,
+                thread_title: title,
+                item_id: (!item_id_raw.is_empty()).then_some(item_id_raw),
+                snippet,
+                scope_label,
+                updated_at,
+            });
+            if hits.len() >= max_hits {
+                break;
+            }
+        }
+        Ok(hits)
+    }
+
+    fn search_via_like_fallback(
+        &self,
+        needle: &str,
+        max_hits: usize,
+    ) -> Result<Vec<HistorySearchHit>, String> {
+        let pattern = format!("%{}%", escape_like(needle));
+        let mut hits = Vec::new();
+        let mut seen = HashSet::new();
+
+        // 1. Match conversation items first for precise message jump (`item_id`)
+        let mut item_stmt = self
+            .conn
+            .prepare(
+                "SELECT i.thread_id, i.id, t.title, i.search_body, t.scope_label, t.updated_at
+                 FROM items i
+                 JOIN threads t ON t.id = i.thread_id
+                 WHERE i.search_body != '' AND i.search_body LIKE ?1 ESCAPE '\\'
+                 ORDER BY t.updated_at DESC, i.seq_order DESC
+                 LIMIT ?2",
+            )
+            .map_err(|e| format!("准备短词消息检索失败：{e}"))?;
+
+        let item_rows = item_stmt
+            .query_map(params![pattern, max_hits as i64], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, i64>(5)?,
+                ))
+            })
+            .map_err(|e| format!("执行短词消息检索失败：{e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("读取短词消息检索结果失败：{e}"))?;
+
+        for (thread_id, item_id, title, body, scope_label, updated_at) in item_rows {
+            if !contains_ignore_case(&body, needle) {
+                continue;
+            }
+            let key = format!("{thread_id}:{item_id}");
+            if seen.insert(key) {
+                hits.push(HistorySearchHit {
+                    thread_id,
+                    thread_title: title,
+                    item_id: Some(item_id),
+                    snippet: build_snippet(&body, needle, 28),
+                    scope_label,
+                    updated_at,
+                });
+                if hits.len() >= max_hits {
+                    return Ok(hits);
+                }
+            }
+        }
+
+        // 2. Also match thread titles
+        let mut title_stmt = self
+            .conn
+            .prepare(
+                "SELECT id, title, scope_label, updated_at
+                 FROM threads
+                 WHERE title LIKE ?1 ESCAPE '\\'
+                 ORDER BY updated_at DESC
+                 LIMIT ?2",
+            )
+            .map_err(|e| format!("准备短词标题检索失败：{e}"))?;
+
+        let title_rows = title_stmt
+            .query_map(params![pattern, max_hits as i64], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })
+            .map_err(|e| format!("执行短词标题检索失败：{e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("读取短词标题结果失败：{e}"))?;
+
+        for (thread_id, title, scope_label, updated_at) in title_rows {
+            if !contains_ignore_case(&title, needle) {
+                continue;
+            }
+            let has_thread_hit = hits.iter().any(|h| h.thread_id == thread_id);
+            if !has_thread_hit {
+                hits.push(HistorySearchHit {
+                    thread_id,
+                    thread_title: title.clone(),
+                    item_id: None,
+                    snippet: build_snippet(&title, needle, 28),
+                    scope_label,
+                    updated_at,
+                });
+                if hits.len() >= max_hits {
+                    break;
+                }
+            }
+        }
+
+        Ok(hits)
+    }
+}
+
+fn sync_fts_item_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    thread_id: &str,
+    item_id: &str,
+    body: &str,
+) -> Result<(), String> {
+    let title: String = tx
+        .query_row(
+            "SELECT title FROM threads WHERE id = ?1",
+            params![thread_id],
+            |row| row.get(0),
+        )
+        .unwrap_or_default();
+    tx.execute(
+        "DELETE FROM history_fts WHERE thread_id = ?1 AND item_id = ?2",
+        params![thread_id, item_id],
+    )
+    .map_err(|e| format!("清理旧 FTS 条目失败：{e}"))?;
+    tx.execute(
+        "INSERT INTO history_fts (thread_id, item_id, title, body) VALUES (?1, ?2, ?3, ?4)",
+        params![thread_id, item_id, title, body],
+    )
+    .map_err(|e| format!("写入 FTS 条目失败：{e}"))?;
+    Ok(())
+}
+
+fn escape_like(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 4);
+    for ch in input.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '%' => out.push_str("\\%"),
+            '_' => out.push_str("\\_"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn find_char_match_ignore_case(haystack: &str, needle: &str) -> Option<(usize, usize)> {
+    let hay_chars: Vec<char> = haystack.chars().collect();
+    let needle_lower: Vec<String> = needle.chars().map(|c| c.to_lowercase().collect()).collect();
+    if needle_lower.is_empty() || needle_lower.len() > hay_chars.len() {
+        return None;
+    }
+    for start in 0..=(hay_chars.len() - needle_lower.len()) {
+        let matched = hay_chars[start..start + needle_lower.len()]
+            .iter()
+            .zip(needle_lower.iter())
+            .all(|(hc, nl)| hc.to_lowercase().collect::<String>() == *nl);
+        if matched {
+            return Some((start, needle_lower.len()));
+        }
+    }
+    None
+}
+
+fn contains_ignore_case(haystack: &str, needle: &str) -> bool {
+    find_char_match_ignore_case(haystack, needle).is_some()
+}
+
+pub fn build_snippet(text: &str, needle: &str, radius_chars: usize) -> String {
+    let normalized: String = text
+        .chars()
+        .map(|c| if matches!(c, '\r' | '\n' | '\t') { ' ' } else { c })
+        .collect();
+    let chars: Vec<char> = normalized.chars().collect();
+    let Some((match_start, match_len)) = find_char_match_ignore_case(&normalized, needle) else {
+        let preview: String = chars.iter().take(radius_chars * 2).collect();
+        return if chars.len() > radius_chars * 2 {
+            format!("{preview}…")
+        } else {
+            preview
+        };
+    };
+
+    let slice_start = match_start.saturating_sub(radius_chars);
+    let slice_end = (match_start + match_len + radius_chars).min(chars.len());
+    let mut snippet = String::new();
+    if slice_start > 0 {
+        snippet.push('…');
+    }
+    snippet.extend(chars[slice_start..slice_end].iter());
+    if slice_end < chars.len() {
+        snippet.push('…');
+    }
+    snippet
+}
