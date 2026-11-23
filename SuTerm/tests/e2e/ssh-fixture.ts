@@ -52,6 +52,7 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
     };
     Object.assign(window, {
       isTauri: true,
+      __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener() {} },
       __TAURI_INTERNALS__: {
         metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
         transformCallback(callback: (value: unknown) => void) {
