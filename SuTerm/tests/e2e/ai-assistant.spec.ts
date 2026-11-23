@@ -3363,3 +3363,299 @@ test("Phase 3 flat subagent board, timeline trace, GFM table/blockquote/hr, 24x2
   await emit(page, 5, { type: "delta", text: "已跳过读取。" });
   await finish(page, 5);
 });
+
+test("Phase 4 single-row knowledge document headers at 400px/280px, scrollable pre regions, and history instant filter with layered Escape and focus ring", async ({ page }) => {
+  await installAssistantMock(page);
+  await page.setViewportSize({ width: 1320, height: 860 });
+  await page.goto("/");
+  await toggle(page).click();
+
+  const aside = panel(page);
+  const resize = page.getByRole("separator", { name: "调整 AI 助手宽度", exact: true });
+  await expect(resize).toHaveAttribute("aria-valuenow", "400");
+
+  // 1. Seed 2 conversation sessions so History has multiple items + an active session
+  await question(page).fill("网关 502 Bad Gateway 与上游连接池耗尽排查");
+  await send(page).click();
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(1);
+  await emit(page, 0, { type: "delta", text: "请核查 upstream 8080 端口健康状态与 somaxconn。" });
+  await finish(page, 0);
+  await expect.poll(async () => (await getFixture(page)).historyWrites.length).toBe(1);
+
+  await aside.getByRole("button", { name: "新对话", exact: true }).click();
+  await question(page).fill("容器实例 OOM Killed 内核日志分析");
+  await send(page).click();
+  await expect.poll(async () => (await getFixture(page)).chats.length).toBe(2);
+  await emit(page, 1, { type: "delta", text: "请检查 dmesg 与 cgroup memory.max 限额。" });
+  await finish(page, 1);
+  await expect.poll(async () => (await getFixture(page)).historyWrites.length).toBe(2);
+
+  // 2. Open Knowledge Base subview -> import DOCX + create Markdown note + pause DOCX -> verify single-row header geometry at 400px & 280px
+  const kbTrigger = aside.getByRole("button", { name: "知识库", exact: true });
+  await kbTrigger.click();
+  const kbView = aside.getByRole("region", { name: "本地知识库", exact: true });
+  await expect(kbView).toBeVisible();
+
+  await kbView.getByTestId("knowledge-file-input").setInputFiles({
+    name: "legacy-backup-archive-policy-runbook.docx",
+    mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    buffer: Buffer.from("# 旧版归档策略\n每周日凌晨 03:00 执行冷备压缩并校验归档哈希。"),
+  });
+  await expect(kbView.getByText("已成功解析并索引 1 篇文档。", { exact: true })).toBeVisible();
+
+  await kbView.getByRole("button", { name: "新建笔记", exact: true }).click();
+  await kbView.getByLabel("笔记标题", { exact: true }).fill("核心网关 Nginx 502 与连接池排障手册");
+  await kbView.getByLabel("笔记内容（支持 Markdown # 标题分节）", { exact: true }).fill(
+    "# 上游连接队列基线\n当 502 激增时核查 net.core.somaxconn 与 upstream keepalive 64。",
+  );
+  await kbView.getByRole("button", { name: "保存笔记", exact: true }).click();
+  await expect(kbView.getByText("知识笔记已保存并更新全文索引。", { exact: true })).toBeVisible();
+  await expect(kbView.getByRole("button", { name: "新建笔记", exact: true })).toBeFocused();
+  expect(await page.evaluate(() => document.activeElement?.tagName)).not.toBe("BODY");
+  await page.keyboard.press("Escape");
+  await expect(kbView).toHaveCount(0);
+  await expect(kbTrigger).toBeFocused();
+  await kbTrigger.click();
+  await expect(kbView).toBeVisible();
+
+  // Pause the DOCX document to exercise disabled visual state (`data-disabled="true"`)
+  await kbView
+    .getByRole("checkbox", { name: "启用 legacy-backup-archive-policy-runbook", exact: true })
+    .click();
+  await expect(kbView.getByText(/已启用 1\/2 篇/u)).toBeVisible();
+  await expect(kbView.locator('.ai-assistant-knowledge-item[data-disabled="true"]')).toHaveCount(1);
+
+  // Verify search hit & document preview `<pre>` carry `ui-scroll-area` and `tabindex="0"`, plus `清除结果` focus retention & Escape
+  await kbView.getByLabel("检索知识库", { exact: true }).fill("somaxconn");
+  await kbView.getByRole("button", { name: "检索", exact: true }).click();
+  const hitRegion = kbView.getByRole("region", { name: "知识库检索结果", exact: true });
+  const hitPre = hitRegion.locator("pre.ai-assistant-tool-output.ui-scroll-area");
+  await expect(hitPre).toBeVisible();
+  await expect(hitPre).toHaveAttribute("tabindex", "0");
+  await hitRegion.getByRole("button", { name: "清除结果", exact: true }).click();
+  await expect(hitRegion).toHaveCount(0);
+  await expect(kbView.getByLabel("检索知识库", { exact: true })).toBeFocused();
+  expect(await page.evaluate(() => document.activeElement?.tagName)).not.toBe("BODY");
+  await page.keyboard.press("Escape");
+  await expect(kbView).toHaveCount(0);
+  await expect(kbTrigger).toBeFocused();
+  await kbTrigger.click();
+  await expect(kbView).toBeVisible();
+
+  await kbView.getByRole("button", { name: "预览 核心网关 Nginx 502 与连接池排障手册", exact: true }).click();
+  const previewRegion = kbView.getByRole("region", { name: "预览 核心网关 Nginx 502 与连接池排障手册", exact: true });
+  const previewPre = previewRegion.locator("pre.ai-assistant-tool-output.ui-scroll-area");
+  await expect(previewPre).toBeVisible();
+  await expect(previewPre).toHaveAttribute("tabindex", "0");
+  await expect(kbView.locator('.ai-assistant-row-action-slot[data-active="true"]')).toHaveCount(1);
+  // Panel-level Escape closes preview even when focus moves to toolbar search box
+  await kbView.getByLabel("检索知识库", { exact: true }).focus();
+  await page.keyboard.press("Escape");
+  await expect(previewRegion).toHaveCount(0);
+  await expect(kbView).toBeVisible();
+  await expect(kbView.getByRole("button", { name: "预览 核心网关 Nginx 502 与连接池排障手册", exact: true })).toBeFocused();
+
+  const inspectKnowledgeCardGeometry = () =>
+    kbView.evaluate(region => {
+      const root = region.closest(".ai-assistant") as HTMLElement;
+      const items = Array.from(
+        region.querySelectorAll(".ai-assistant-knowledge-item"),
+      ) as HTMLElement[];
+      return {
+        rootOverflow: root.scrollWidth - root.clientWidth,
+        kbOverflow: region.scrollWidth - region.clientWidth,
+        cards: items.map(item => {
+          const checkbox = item.querySelector('[data-ui-primitive="checkbox"]') as HTMLElement;
+          const title = item.querySelector(".ai-assistant-knowledge-doc-title") as HTMLElement;
+          const badge = item.querySelector(".ai-assistant-doc-type-badge") as HTMLElement;
+          const actions = Array.from(
+            item.querySelectorAll(".ai-assistant-row-actions button"),
+          ) as HTMLElement[];
+          const cbRect = checkbox.getBoundingClientRect();
+          const titleRect = title.getBoundingClientRect();
+          const badgeRect = badge.getBoundingClientRect();
+          const actionRects = actions.map(btn => btn.getBoundingClientRect());
+          const cbCenterY = cbRect.top + cbRect.height / 2;
+          const titleCenterY = titleRect.top + titleRect.height / 2;
+          const badgeCenterY = badgeRect.top + badgeRect.height / 2;
+          return {
+            badgeText: badge.textContent?.trim() ?? "",
+            cardOverflow: item.scrollWidth - item.clientWidth,
+            cbTitleDeltaY: Math.abs(cbCenterY - titleCenterY),
+            badgeTitleDeltaY: Math.abs(badgeCenterY - titleCenterY),
+            orderedHorizontally:
+              cbRect.right <= titleRect.left + 1 && titleRect.right <= badgeRect.left + 1,
+            titleSingleLine: titleRect.height <= 24,
+            actionsSingleRow: actionRects.every(r => Math.abs(r.top - actionRects[0].top) <= 1),
+            actionWidths: actionRects.map(r => Math.round(r.width)),
+          };
+        }),
+      };
+    });
+
+  // Verify at 400px default sidebar width
+  const kbAt400 = await inspectKnowledgeCardGeometry();
+  expect(kbAt400.rootOverflow).toBeLessThanOrEqual(1);
+  expect(kbAt400.kbOverflow).toBeLessThanOrEqual(1);
+  expect(kbAt400.cards).toHaveLength(2);
+  expect(kbAt400.cards.map(c => c.badgeText).sort()).toEqual(["DOCX", "MD"]);
+  for (const card of kbAt400.cards) {
+    expect(card.cardOverflow).toBeLessThanOrEqual(1);
+    expect(card.cbTitleDeltaY).toBeLessThanOrEqual(4);
+    expect(card.badgeTitleDeltaY).toBeLessThanOrEqual(4);
+    expect(card.orderedHorizontally).toBe(true);
+    expect(card.titleSingleLine).toBe(true);
+    expect(card.actionsSingleRow).toBe(true);
+    expect(card.actionWidths.every(w => Math.abs(w - 24) <= 1)).toBe(true);
+  }
+
+  // Verify at 280px narrow sidebar width
+  await resize.press("Home");
+  await expect(resize).toHaveAttribute("aria-valuenow", "280");
+  const kbAt280 = await inspectKnowledgeCardGeometry();
+  expect(kbAt280.rootOverflow).toBeLessThanOrEqual(1);
+  expect(kbAt280.kbOverflow).toBeLessThanOrEqual(1);
+  for (const card of kbAt280.cards) {
+    expect(card.cardOverflow).toBeLessThanOrEqual(1);
+    expect(card.cbTitleDeltaY).toBeLessThanOrEqual(4);
+    expect(card.badgeTitleDeltaY).toBeLessThanOrEqual(4);
+    expect(card.orderedHorizontally).toBe(true);
+    expect(card.titleSingleLine).toBe(true);
+    expect(card.actionsSingleRow).toBe(true);
+    expect(card.actionWidths.every(w => Math.abs(w - 22) <= 1)).toBe(true);
+  }
+
+  // Restore to 400px, verify `确认删除文档` focus retention off BODY + Escape back to Chat
+  await resize.dblclick();
+  await expect(resize).toHaveAttribute("aria-valuenow", "400");
+
+  await kbView
+    .getByRole("button", { name: "删除知识文档 legacy-backup-archive-policy-runbook", exact: true })
+    .click();
+  await kbView.getByRole("button", { name: "确认删除文档", exact: true }).click();
+  await expect(kbView.getByText(/已启用 1\/1 篇/u)).toBeVisible();
+  expect(await page.evaluate(() => document.activeElement?.tagName)).not.toBe("BODY");
+  expect(
+    await aside.evaluate(el => el.contains(document.activeElement)),
+  ).toBe(true);
+  await page.keyboard.press("Escape");
+  await expect(kbView).toHaveCount(0);
+  await expect(kbTrigger).toBeFocused();
+
+  const historyTrigger = aside.getByRole("button", { name: "历史会话", exact: true });
+  await historyTrigger.click();
+  const historyRegion = aside.getByRole("region", { name: "历史会话列表", exact: true });
+  await expect(historyRegion).toBeVisible();
+
+  // 3. Verify @sukit/core Button ownership, title-first accessible name with `当前` badge, and keyboard focus ring
+  const activeOpenBtn = historyRegion.getByRole("button", { name: /^容器实例 OOM Killed 内核日志分析/u });
+  const olderOpenBtn = historyRegion.getByRole("button", { name: /^网关 502 Bad Gateway/u });
+  await expect(activeOpenBtn).toBeVisible();
+  await expect(activeOpenBtn).toHaveAttribute("aria-current", "true");
+  await expect(activeOpenBtn.locator(".ai-assistant-history-current-badge")).toHaveText("当前");
+  await expect(olderOpenBtn).toBeVisible();
+
+  // Enter keyboard modality and verify visible focus ring (normal + forced-colors)
+  await page.keyboard.press("Tab");
+  await activeOpenBtn.focus();
+  await expect(activeOpenBtn).toBeFocused();
+  expect(await activeOpenBtn.evaluate(el => getComputedStyle(el).outlineStyle)).not.toBe("none");
+
+  await page.emulateMedia({ forcedColors: "active" });
+  await expect(activeOpenBtn).toHaveCSS("outline-style", "solid");
+  await page.emulateMedia({ forcedColors: "none" });
+
+  // 4. Verify instant filter, no-match status, 280px zero overflow, and 3-tier root Escape priority
+  const filterInput = historyRegion.getByLabel("筛选历史会话", { exact: true });
+  await expect(filterInput).toBeVisible();
+  await filterInput.fill("OOM");
+  await expect(historyRegion.getByRole("button", { name: "清除筛选", exact: true })).toBeVisible();
+  await expect(activeOpenBtn).toBeVisible();
+  await expect(olderOpenBtn).toHaveCount(0);
+
+  await filterInput.fill("不存在的历史关键词");
+  await expect(
+    historyRegion.getByText("未找到匹配「不存在的历史关键词」的历史会话。", { exact: true }),
+  ).toBeVisible();
+  await expect(historyRegion.getByText("暂无已保存的历史会话。", { exact: true })).toHaveCount(0);
+
+  // Narrow 280px History layout check with active filter
+  await resize.press("Home");
+  await expect(resize).toHaveAttribute("aria-valuenow", "280");
+  await filterInput.fill("网关");
+  await expect(olderOpenBtn).toBeVisible();
+  const historyNarrowOverflow = await historyRegion.evaluate(region => {
+    const root = region.closest(".ai-assistant") as HTMLElement;
+    const item = region.querySelector(".ai-assistant-history-item") as HTMLElement;
+    return {
+      rootOverflow: root.scrollWidth - root.clientWidth,
+      regionOverflow: region.scrollWidth - region.clientWidth,
+      itemOverflow: item.scrollWidth - item.clientWidth,
+    };
+  });
+  expect(historyNarrowOverflow.rootOverflow).toBeLessThanOrEqual(1);
+  expect(historyNarrowOverflow.regionOverflow).toBeLessThanOrEqual(1);
+  expect(historyNarrowOverflow.itemOverflow).toBeLessThanOrEqual(1);
+
+  await resize.dblclick();
+  await expect(resize).toHaveAttribute("aria-valuenow", "400");
+
+  // 5. 3-tier Escape priority: filter `"网关"` + open inline rename + focus moved back to filter box:
+  //    1st Escape closes rename & keeps `"网关"` -> 2nd Escape from row button clears `"网关"` & focuses filter -> 3rd Escape returns to Chat
+  const olderRenameBtn = historyRegion.getByRole("button", {
+    name: "重命名 网关 502 Bad Gateway 与上游连接池耗尽排查",
+    exact: true,
+  });
+  await olderRenameBtn.click();
+  const renameInput = historyRegion.getByLabel("重命名会话", { exact: true });
+  await expect(renameInput).toBeVisible();
+
+  await filterInput.focus();
+  await expect(filterInput).toBeFocused();
+
+  await page.keyboard.press("Escape"); // 1st Escape: closes inline rename without clearing filterQuery
+  await expect(renameInput).toHaveCount(0);
+  await expect(filterInput).toHaveValue("网关");
+  await expect(historyRegion).toBeVisible();
+  await expect(olderRenameBtn).toBeFocused();
+
+  await page.keyboard.press("Escape"); // 2nd Escape (from row button outside toolbar): clears filter & focuses filterInput
+  await expect(filterInput).toHaveValue("");
+  await expect(filterInput).toBeFocused();
+  await expect(historyRegion).toBeVisible();
+  await expect(activeOpenBtn).toBeVisible();
+  await expect(olderOpenBtn).toBeVisible();
+
+  await page.keyboard.press("Escape"); // 3rd Escape: returns to Chat
+  await expect(historyRegion).toHaveCount(0);
+  await expect(aside.getByRole("heading", { name: "AI 助手", exact: true })).toBeVisible();
+  await expect(historyTrigger).toBeFocused();
+
+  // 6. Deleting the sole matching session while filtering keeps focus off BODY, then 2-step Escape clears filter & returns to Chat
+  await historyTrigger.click();
+  await expect(historyRegion).toBeVisible();
+  const reopenedFilter = historyRegion.getByLabel("筛选历史会话", { exact: true });
+  await reopenedFilter.fill("502");
+  await expect(olderOpenBtn).toBeVisible();
+  await expect(activeOpenBtn).toHaveCount(0);
+
+  await historyRegion
+    .getByRole("button", { name: "删除 网关 502 Bad Gateway 与上游连接池耗尽排查", exact: true })
+    .click();
+  await historyRegion.getByRole("button", { name: "确认删除", exact: true }).click();
+  await expect(
+    historyRegion.getByText("未找到匹配「502」的历史会话。", { exact: true }),
+  ).toBeVisible();
+  expect(await page.evaluate(() => document.activeElement?.tagName)).not.toBe("BODY");
+  await expect(reopenedFilter).toBeFocused();
+
+  await page.keyboard.press("Escape"); // 1st Escape: clears `"502"` filter, remaining session reappears
+  await expect(reopenedFilter).toHaveValue("");
+  await expect(reopenedFilter).toBeFocused();
+  await expect(activeOpenBtn).toBeVisible();
+
+  await page.keyboard.press("Escape"); // 2nd Escape: returns to Chat
+  await expect(historyRegion).toHaveCount(0);
+  await expect(aside.getByRole("heading", { name: "AI 助手", exact: true })).toBeVisible();
+  await expect(historyTrigger).toBeFocused();
+});
