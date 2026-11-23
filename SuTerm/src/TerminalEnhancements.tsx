@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Badge, Button, Notice, SelectField } from "@mono-ui/core";
+import { Badge, Button, Notice, SelectField } from "@sukit/core";
 import type { SessionManager, SessionRuntime } from "./session-runtime";
 import { terminalEndpoint } from "./session-source";
 import { createShellExecutor } from "./shell-execution";

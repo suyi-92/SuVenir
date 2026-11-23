@@ -1,5 +1,5 @@
 import { Children, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { Button, TextField } from "@mono-ui/core";
+import { Button, TextField } from "@sukit/core";
 import "./settings-center.css";
 
 const categories = ["终端外观", "SSH 与主机", "终端增强", "终端输入", "常用指令", "终端录制", "帮助"] as const;

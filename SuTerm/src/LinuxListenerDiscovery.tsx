@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ActionButton, Badge, Button, Notice, SelectField } from "@mono-ui/core";
+import { ActionButton, Badge, Button, Notice, SelectField } from "@sukit/core";
 import type { Host } from "./hosts";
 import { discoverLinuxListeners, listenerDiscoveryTarget, type LinuxListener, type ListenerDiscovery } from "./linux-listeners";
 import { discoveredForward, discoveredForwardAddress, forwardActive, type ForwardAttempt, type PortForwardManager } from "./port-forwarding";

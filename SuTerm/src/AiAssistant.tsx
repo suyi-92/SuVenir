@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { Button, Dialog, Notice, TextArea, TextField } from "@mono-ui/core";
+import { Button, Dialog, Notice, TextArea, TextField } from "@sukit/core";
 import { assistantEndpoint, assistantMessages, assistantProviderFingerprint, assistantQuestionLimit,
   assistantSummary, assistantSummaryLimit, type AssistantTurn } from "./ai-assistant";
 

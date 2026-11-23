@@ -1,5 +1,5 @@
 import { useImperativeHandle, useRef, type KeyboardEvent, type ReactNode, type Ref } from "react";
-import { IconButton, type DialogProps } from "@mono-ui/core";
+import { IconButton, type DialogProps } from "@sukit/core";
 import "./tool-sidebar.css";
 
 type Props = Pick<DialogProps, "ref" | "open" | "onOpenChange" | "title" | "children" | "footer"> & {

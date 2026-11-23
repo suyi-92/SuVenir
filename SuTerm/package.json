@@ -23,8 +23,8 @@
     "desktop:bundle": "tauri build"
   },
   "dependencies": {
-    "@mono-ui/core": "file:vendor/mono-ui-core-0.4.28.tgz",
     "@radix-ui/react-dropdown-menu": "2.2.1",
+    "@sukit/core": "file:vendor/sukit-core-0.4.29.tgz",
     "@tauri-apps/api": "2.12.4",
     "@vscode/iconv-lite-umd": "0.7.1",
     "@xterm/addon-fit": "0.11.0",

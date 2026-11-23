@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Button, Notice } from "@mono-ui/core";
+import { Button, Notice } from "@sukit/core";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { NativeDialog as Dialog, useNativeWindows, type NativeInputFlushHandle } from "./native-windows";

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Button, Notice, SelectField, TextField, useTheme } from "@mono-ui/core";
+import { Button, Notice, SelectField, TextField, useTheme } from "@sukit/core";
 import { RecordingDisplay } from "./terminal-recording-display";
 import { terminalThemes } from "./terminal-theme";
 import { RecordingPlayback, type PlaybackSnapshot, type RecordingFrame } from "./terminal-recording-model";

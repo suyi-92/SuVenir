@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Button, Dialog, Notice, SelectField, TextField } from "@mono-ui/core";
+import { Button, Dialog, Notice, SelectField, TextField } from "@sukit/core";
 import { isDesktop } from "./ssh";
 
 type Protocol = "rdp" | "vnc";

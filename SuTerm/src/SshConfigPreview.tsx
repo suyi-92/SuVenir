@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Button, Notice, SelectField } from "@mono-ui/core";
+import { Button, Notice, SelectField } from "@sukit/core";
 import { NativeDialog as Dialog } from "./native-windows";
 import type { Host } from "./hosts";
 import { terminalEndpoint } from "./session-source";

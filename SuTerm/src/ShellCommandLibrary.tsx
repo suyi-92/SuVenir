@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
-import { Button, Dialog, IconButton, type DialogProps } from "@mono-ui/core";
+import { Button, Dialog, IconButton, type DialogProps } from "@sukit/core";
 import type { CommandDropPosition } from "./command-storage";
 
 interface ShellCommandListProps {

@@ -1,4 +1,4 @@
-import { IconButton } from "@mono-ui/core";
+import { IconButton } from "@sukit/core";
 import type { ComponentProps } from "react";
 import { SuTermTooltip as Tooltip } from "./SuTermTooltip";
 

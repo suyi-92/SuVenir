@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ComponentProps } from "react";
-import { ActionButton, Button, IconButton, Notice, Popover, TextField } from "@mono-ui/core";
+import { ActionButton, Button, IconButton, Notice, Popover, TextField } from "@sukit/core";
 import { invoke } from "@tauri-apps/api/core";
 import { SuTermTooltip } from "./SuTermTooltip";
 

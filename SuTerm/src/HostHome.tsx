@@ -1,5 +1,5 @@
 import type { Ref } from "react";
-import { Button } from "@mono-ui/core";
+import { Button } from "@sukit/core";
 import { ChevronRight, Server } from "lucide-react";
 import type { Host } from "./hosts";
 import type { DetectedLocalSshShell } from "./session-source";

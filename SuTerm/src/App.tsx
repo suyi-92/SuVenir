@@ -28,7 +28,7 @@ import {
   TooltipProvider,
   useToast,
   type DialogHandle,
-} from "@mono-ui/core";
+} from "@sukit/core";
 import {
   Server,
   Terminal,

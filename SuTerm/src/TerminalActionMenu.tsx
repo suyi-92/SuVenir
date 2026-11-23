@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { Button, IconButton, TextField } from "@mono-ui/core";
+import { Button, IconButton, TextField } from "@sukit/core";
 
 export interface TerminalCommand {
   id: string;

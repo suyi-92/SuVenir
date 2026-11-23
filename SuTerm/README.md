@@ -297,11 +297,11 @@ ProxyCommand "C:/Program Files/Git/mingw64/bin/connect.exe" -S 127.0.0.1:7890 %h
 - Windows x64 内置 OpenSSH 10.0p2 受管共享扩展。终端输出在字符解码前进入原始字节协议管线，每通道持有独立编码、尺寸、背压与取消。`src-tauri/src/ssh_engine.rs` 将运行文件与许可嵌入应用，在每条物理 transport 的临时目录中解出，最后一个消费者释放后随 transport 清理。共享 broker 通过私有 command/event/source 管道核实控制与来源，通过受管 ASKPASS 端点统一认证，各通道分别使用 raw stdin/stdout/stderr 管道，继续使用原有配置、Agent、密钥、主机信任与尺寸同步路径。客户端保留原 Windows OpenSSH 8.6 已允许的 RSA-SHA1、SHA1-MAC 默认算法及可显式配置的 DSA 能力，用户的算法配置继续优先。
 - `vendor/openssh-byte-input/` 保存定版运行文件、上游版本与校验信息和第三方许可。`patches/openssh-byte-input.patch` 保存对应源码补丁，`tools/build-openssh.ps1` 从校验过的固定上游源码、LibreSSL 与 zlib 依赖重建该运行包，构建材料位于 `src-tauri/target/openssh-build/`。普通桌面构建直接使用已固定的运行包。
 - 桌面 CSP 保留 `style-src 'self' 'unsafe-inline'`，仅对 `style-src` 停用 Tauri 自动 nonce 改写，允许 xterm 动态生成等宽字形、字号和选区样式；其他指令继续使用 Tauri 的 CSP 处理。
-- `vendor/` 固定使用 `@mono-ui/core` 0.4.28 发布包与校验元数据，版本身份见 `ui-system.json`。文件主机选择器支持滚轮、滚动条和键盘。已选长主机标签单行省略，展开候选完整换行。主机表单的分组支持输入新值和选择已有组。分屏与面板拖动把手使用共享的 `columns`、`rows`、`grip` 图标入口，把手采用方形图标按钮，六点图形居中，上下分屏使用相同尺寸与交互反馈。居中弹窗默认支持拖动标题移动、双击标题居中，重新打开时归中。标题悬浮与拖动使用普通箭头，表单草稿与焦点随拖动保留。
-- 通用控件从 `@mono-ui/core` 的公开入口复用，终端由 xterm.js 渲染。
+- `vendor/` 固定使用 `@sukit/core` 0.4.29 发布包与校验元数据，版本身份见 `ui-system.json`。文件主机选择器支持滚轮、滚动条和键盘。已选长主机标签单行省略，展开候选完整换行。主机表单的分组支持输入新值和选择已有组。分屏与面板拖动把手使用共享的 `columns`、`rows`、`grip` 图标入口，把手采用方形图标按钮，六点图形居中，上下分屏使用相同尺寸与交互反馈。居中弹窗默认支持拖动标题移动、双击标题居中，重新打开时归中。标题悬浮与拖动使用普通箭头，表单草稿与焦点随拖动保留。
+- 通用控件从 `@sukit/core` 的公开入口复用，终端由 xterm.js 渲染。
 - 本应用维护自己的 npm 锁文件与 Cargo 锁文件，未加入 SuKit 的 npm workspace。
 
-保留旧 0.4.14、0.4.16、0.4.17、0.4.18、0.4.19、0.4.20、0.4.21、0.4.22、0.4.23、0.4.24 归档及 `.ui-history/` 中的升级前依赖、锁文件和版本记录，用于组件依赖回退；备份路径见 `ui-system.json`。恢复备份中的 `package.json`、`package-lock.json` 和 `ui-system.json` 后执行 `npm ci`，再验证并重建桌面程序。本轮源码使用 0.4.23 的 Dialog 防背景误关闭策略与 DialogHandle 激活接口，以及 0.4.24 的局部减少动态效果公共样式，回退至更旧组件包时须同时回退相关源码或适配调用，单独恢复依赖不构成可运行回退。该回退不修改主机存档，也不恢复终端会话；`history` 中的 pending 状态记录升级脚本执行当时的阶段，安装及验收另行执行。
+保留旧 0.4.14–0.4.28 的历史 `mono-ui-core-*.tgz` 归档及 `.ui-history/` 中的升级前依赖、源码导入备份、锁文件和版本记录，用于组件依赖回退；备份路径见 `ui-system.json`。恢复备份中的工程文件（或执行 `SuKit` 的 `app:upgrade` 指定目标历史归档）后执行 `npm ci`，再验证并重建桌面程序。本轮源码已统一至 `0.4.29` 的 `@sukit/core` 包身份，并使用 0.4.23 的 Dialog 防背景误关闭策略与 DialogHandle 激活接口及 0.4.24 的局部减少动态效果公共样式，回退至更旧 `@mono-ui/core` 组件包时须同时回退相关源码导入或适配调用，单独恢复依赖不构成可运行回退。该回退不修改主机存档，也不恢复终端会话；`history` 中的 pending 状态记录升级脚本执行当时的阶段，安装及验收另行执行。
 
 ## 运行与检查
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { Button, EmptyState, IconButton, SearchField } from "@mono-ui/core";
+import { Button, EmptyState, IconButton, SearchField } from "@sukit/core";
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { Check, ChevronDown, ChevronRight, ListOrdered, Pencil, Pin } from "lucide-react";
 import { commandApplies, reorderVisibleCommands, searchCommands, type CommandDropPosition, type CommandRepositoryStore, type SavedCommand } from "./command-storage";

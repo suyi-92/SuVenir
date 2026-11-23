@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type RefObject } from "react";
-import { ContextMenu, type ContextMenuItem } from "@mono-ui/core";
+import { ContextMenu, type ContextMenuItem } from "@sukit/core";
 import { ChevronDown, ChevronRight, Eye, File, Folder, FolderOpen, Link2 } from "lucide-react";
 import { directoryAt, displayRemote, remoteJoin, remoteParent, type SftpConnection, type SftpEntry } from "./sftp-files";
 

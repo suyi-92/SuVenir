@@ -2,7 +2,7 @@ import { NativeDownload } from "./native-view-protocol";
 import { LinuxListenerDiscovery } from "./LinuxListenerDiscovery";
 import { ToolSidebar } from "./ToolSidebar";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
-import { ActionButton, Badge, Button, Checkbox, Collapsible, Notice, SelectField, TextField } from "@mono-ui/core";
+import { ActionButton, Badge, Button, Checkbox, Collapsible, Notice, SelectField, TextField } from "@sukit/core";
 import { hostPickerOptions, type Host } from "./hosts";
 import { isDesktop } from "./ssh";
 import { discoveredForwardAddress, forwardActive, forwardRoute, isForwardRule, PortForwardManager, type ForwardAttempt, type ForwardRule } from "./port-forwarding";

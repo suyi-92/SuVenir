@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Badge, Button, Checkbox, Notice, SelectField, TextField } from "@mono-ui/core";
+import { Badge, Button, Checkbox, Notice, SelectField, TextField } from "@sukit/core";
 import { NativeDialog as Dialog, useNativeWindows } from "./native-windows";
 import { NativeAsyncAction, NativeSftpMaintenanceAction, NativeSftpMaintenanceCancel } from "./native-view-protocol";
 import { SftpTextEditor } from "./SftpTextEditor";

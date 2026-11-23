@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { Button, Combobox, ContextMenu, type ContextMenuItem } from "@mono-ui/core";
+import { Button, Combobox, ContextMenu, type ContextMenuItem } from "@sukit/core";
 import { ArrowUp, Pencil } from "lucide-react";
 import { displayRemote, remoteParent } from "./sftp-files";
 

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Button, Notice, useToast } from "@mono-ui/core";
+import { Button, Notice, useToast } from "@sukit/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { NativeAuthentication } from "./native-view-protocol";
 import { NativeDialog, useNativeWindows } from "./native-windows";

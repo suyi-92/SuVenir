@@ -5,7 +5,7 @@ import { resolve, dirname, join } from "node:path";
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { createElement as h, Fragment } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Button, TextField } from "@mono-ui/core";
+import { Button, TextField } from "@sukit/core";
 import { nativeWindowKinds } from "../src/native-window-registry.ts";
 import ts from "typescript";
 import { build } from "esbuild";
@@ -17,7 +17,7 @@ const outputRoot = join(project, ".local", "native-view-protocol-tests");
 await mkdir(outputRoot, { recursive: true });
 const output = await mkdtemp(join(outputRoot, "run-"));
 const modulePath = join(output, "protocol.mjs");
-const protocolBundle = await build({ entryPoints: [join(project, "src", "native-view-protocol.tsx")], bundle: true, platform: "node", format: "esm", write: false, loader: { ".css": "empty" }, external: ["react", "react/*", "@mono-ui/core", "lucide-react"] });
+const protocolBundle = await build({ entryPoints: [join(project, "src", "native-view-protocol.tsx")], bundle: true, platform: "node", format: "esm", write: false, loader: { ".css": "empty" }, external: ["react", "react/*", "@sukit/core", "lucide-react"] });
 await writeFile(modulePath, protocolBundle.outputFiles[0].text);
 const protocol = await import(pathToFileURL(modulePath).href);
 const { createViewEncoder, NativeAuthentication, encodeNativeEventArgs, decodeNativeEventArgs } = protocol;
@@ -72,8 +72,8 @@ test("the command library previews live card collisions and Escape cancels drags
     stdin: { resolveDir: project, sourcefile: "command-library-fixture.tsx", loader: "tsx", contents: `
       import React, { useRef, useState } from 'react';
       import { createRoot } from 'react-dom/client';
-      import { Dialog, TooltipProvider } from '@mono-ui/core';
-      import '@mono-ui/core/styles.css';
+      import { Dialog, TooltipProvider } from '@sukit/core';
+      import '@sukit/core/styles.css';
       import { ShellCommands } from './src/ShellCommands';
       import { CommandRepositoryStore, commandStorageKey, exportCommands } from './src/command-storage';
       import { CommandHistoryStore } from './src/command-history';
@@ -587,7 +587,7 @@ test("actual SuKit triggers and transient portals follow native surface interact
   const {build}=await import("esbuild"),{chromium}=await import("@playwright/test");
   const bundle=await build({stdin:{resolveDir:project,sourcefile:"native-transient-fixture.tsx",loader:"tsx",contents:`
     import React,{useState} from 'react';import {createRoot} from 'react-dom/client';import {flushSync} from 'react-dom';
-    import {Button,TextField,SelectField,DropdownMenu,Tooltip,TooltipProvider,Collapsible} from '@mono-ui/core';
+    import {Button,TextField,SelectField,DropdownMenu,Tooltip,TooltipProvider,Collapsible} from '@sukit/core';
     import {NativeWindowSurface} from './src/native-window-client';import {createViewEncoder,encodeNativeEventArgs,decodeNativeEventArgs} from './src/native-view-protocol';
     const encoder=createViewEncoder(),q=window.__nativeTransient={events:[],closeCount:0};const controlled=new URL(location.href).searchParams.has('controlled');
     function App(){const[blocked,setBlocked]=useState(false),[lease,setLease]=useState('lease-a'),[value,setValue]=useState('one'),[draft,setDraft]=useState('kept draft'),[menuOpen,setMenuOpen]=useState(true),[shown,setShown]=useState(true);
@@ -1809,7 +1809,7 @@ test("real React windows start at their named surface and preserve deliberate fo
     stdin: { resolveDir: project, sourcefile: "native-focus-fixture.tsx", loader: "tsx", contents: `
       import React, {useEffect, useSyncExternalStore} from 'react';
       import {createRoot} from 'react-dom/client';
-      import {Button, TextField} from '@mono-ui/core';
+      import {Button, TextField} from '@sukit/core';
       import {NativeWindowBridge, NativeWindowSurface} from './src/native-window-client';
       import {createViewEncoder, decodeNativeEventArgs, NativeAuthentication} from './src/native-view-protocol';
       const listeners=new Map(), encoder=createViewEncoder();

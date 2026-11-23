@@ -1,5 +1,5 @@
 import { Component, Fragment, createElement, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ElementType, type ReactNode } from "react";
-import { Button, Checkbox, Notice, TextField, ThemeProvider, ToastProvider, TooltipProvider, useTheme, type ThemeMode } from "@mono-ui/core";
+import { Button, Checkbox, Notice, TextField, ThemeProvider, ToastProvider, TooltipProvider, useTheme, type ThemeMode } from "@sukit/core";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { Eye, EyeOff } from "lucide-react";

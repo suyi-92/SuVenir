@@ -1,5 +1,5 @@
 import { useImperativeHandle, useRef } from "react";
-import { IconButton, type DialogProps } from "@mono-ui/core";
+import { IconButton, type DialogProps } from "@sukit/core";
 
 /** A view inside the native SFTP window; jobs remain owned by the main window. */
 export function NativeSftpSurface({ ref, title, description, children, footer, onOpenChange }: DialogProps) {
