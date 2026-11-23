@@ -2,19 +2,39 @@ import React from 'react';
 import {
   Badge,
   Button,
+  Inline,
+  Notice,
+  Popover,
   SegmentedControl,
+  Stack,
   Text,
+  TextField,
   ThemeProvider,
   ThemeToggle,
   ToastProvider,
   TooltipProvider,
+  useToast,
 } from '@sukit/core';
-import { SuDexPanel, type SuDexClient, type ThreadSummary } from '@sudex/ui';
+import {
+  SuDexPanel,
+  type SuDexClient,
+  type ThreadSummary,
+  type WorkspaceInfo,
+} from '@sudex/ui';
 import { createDefaultDesktopClient } from './tauriClient.ts';
 
 type LayoutPreviewMode = 'workspace' | 'sidebar';
 
+const EMPTY_WORKSPACE: WorkspaceInfo = {
+  rootPath: null,
+  displayName: null,
+  isGitRepo: false,
+  hasSukitSkill: false,
+  hasSukitChecker: false,
+};
+
 function DesktopShell({ client }: { client: SuDexClient }) {
+  const { toast } = useToast();
   const [layoutMode, setLayoutMode] = React.useState<LayoutPreviewMode>(() => {
     if (typeof window !== 'undefined') {
       const mode = new URLSearchParams(window.location.search).get('mode');
@@ -24,6 +44,11 @@ function DesktopShell({ client }: { client: SuDexClient }) {
   });
   const [threads, setThreads] = React.useState<ThreadSummary[]>([]);
   const [activeThreadId, setActiveThreadId] = React.useState<string | null>(null);
+  const [workspace, setWorkspace] = React.useState<WorkspaceInfo>(EMPTY_WORKSPACE);
+  const [wsPopoverOpen, setWsPopoverOpen] = React.useState(false);
+  const [wsDraftPath, setWsDraftPath] = React.useState('');
+  const [wsError, setWsError] = React.useState<string | null>(null);
+  const [savingWs, setSavingWs] = React.useState(false);
 
   const refreshThreads = React.useCallback(async () => {
     try {
@@ -40,13 +65,72 @@ function DesktopShell({ client }: { client: SuDexClient }) {
 
   React.useEffect(() => {
     void refreshThreads();
-  }, [refreshThreads]);
+    if (client.getWorkspace) {
+      void client.getWorkspace().then((info) => {
+        setWorkspace(info);
+        setWsDraftPath(info.rootPath ?? '');
+      });
+    }
+    const unsub = client.subscribe({
+      onEvent: (ev) => {
+        if (ev.payload.type === 'workspaceUpdated') {
+          setWorkspace(ev.payload.workspace);
+          setWsDraftPath(ev.payload.workspace.rootPath ?? '');
+        }
+      },
+    });
+    return unsub;
+  }, [client, refreshThreads]);
+
+  const handleSaveWorkspace = React.useCallback(async () => {
+    if (!client.setWorkspace) return;
+    const trimmed = wsDraftPath.trim();
+    if (!trimmed) return;
+    setSavingWs(true);
+    setWsError(null);
+    try {
+      const next = await client.setWorkspace({ rootPath: trimmed });
+      setWorkspace(next);
+      setWsDraftPath(next.rootPath ?? '');
+      setWsPopoverOpen(false);
+      if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      toast(`已绑定工作区 ${next.displayName ?? trimmed}`, { tone: 'positive' });
+    } catch (err) {
+      setWsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingWs(false);
+    }
+  }, [client, toast, wsDraftPath]);
+
+  const handleClearWorkspace = React.useCallback(async () => {
+    if (!client.setWorkspace) return;
+    setSavingWs(true);
+    setWsError(null);
+    try {
+      const next = await client.setWorkspace({ rootPath: null });
+      setWorkspace(next);
+      setWsDraftPath('');
+      setWsPopoverOpen(false);
+      if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+      toast('已解除工作区绑定', { tone: 'neutral' });
+    } catch (err) {
+      setWsError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingWs(false);
+    }
+  }, [client, toast]);
+
+  const scopeLabel = workspace.displayName ? `@${workspace.displayName}` : '@工作区';
 
   const handleRailNewThread = React.useCallback(async () => {
-    const created = await client.createThread({ scopeLabel: '@工作区' });
+    const created = await client.createThread({ scopeLabel });
     setActiveThreadId(created.id);
     await refreshThreads();
-  }, [client, refreshThreads]);
+  }, [client, refreshThreads, scopeLabel]);
 
   return (
     <div className="sudex-app-shell" data-layout-mode={layoutMode}>
@@ -60,7 +144,101 @@ function DesktopShell({ client }: { client: SuDexClient }) {
             className="sudex-app-logo"
           />
           <Text size="label">SuDex</Text>
-          <Badge tone="neutral">Stage 1</Badge>
+          <Badge tone="neutral">Stage 2</Badge>
+          {client.setWorkspace ? (
+            <Popover
+              open={wsPopoverOpen}
+              onOpenChange={(nextOpen) => {
+                setWsPopoverOpen(nextOpen);
+                if (nextOpen) {
+                  setWsError(null);
+                  setWsDraftPath(workspace.rootPath ?? '');
+                }
+              }}
+              title="本地编码工作区"
+              description="绑定本地工程目录后，SuDex 可检索代码、查阅 SuKit 规范并在审批后原子修改文件。"
+              side="bottom"
+              align="start"
+              trigger={
+                <Button
+                  variant={workspace.rootPath ? 'secondary' : 'ghost'}
+                  size="sm"
+                  icon="folder"
+                  data-testid="sudex-workspace-trigger"
+                >
+                  {workspace.displayName
+                    ? `工作区 · ${workspace.displayName}`
+                    : '绑定工作区'}
+                </Button>
+              }
+            >
+              <div
+                className="sudex-workspace-popover-body"
+                data-testid="sudex-workspace-popover"
+              >
+                <Stack gap={3}>
+                  {workspace.rootPath ? (
+                    <Inline gap={1} wrap>
+                      <Badge tone="positive">已绑定</Badge>
+                      {workspace.isGitRepo ? <Badge tone="neutral">Git</Badge> : null}
+                      {workspace.hasSukitSkill ? (
+                        <Badge tone="accent">SuKit Skill</Badge>
+                      ) : null}
+                      {workspace.hasSukitChecker ? (
+                        <Badge tone="accent">UI 门禁</Badge>
+                      ) : null}
+                    </Inline>
+                  ) : null}
+
+                  {wsError ? (
+                    <div data-testid="sudex-workspace-error">
+                      <Notice tone="danger" onDismiss={() => setWsError(null)}>
+                        {wsError}
+                      </Notice>
+                    </div>
+                  ) : null}
+
+                  <TextField
+                    label="本地工程目录路径"
+                    placeholder="例如 D:\SuMeshing\SuVenir\SuTerm"
+                    value={wsDraftPath}
+                    onChange={(e) => setWsDraftPath(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleSaveWorkspace();
+                      }
+                    }}
+                    data-testid="sudex-workspace-input"
+                  />
+
+                  <Inline gap={2} wrap>
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      loading={savingWs}
+                      disabled={!wsDraftPath.trim()}
+                      onClick={() => void handleSaveWorkspace()}
+                      data-testid="sudex-workspace-save-btn"
+                    >
+                      绑定目录
+                    </Button>
+                    {workspace.rootPath ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={savingWs}
+                        onClick={() => void handleClearWorkspace()}
+                        data-testid="sudex-workspace-clear-btn"
+                      >
+                        解除绑定
+                      </Button>
+                    ) : null}
+                  </Inline>
+                </Stack>
+              </div>
+            </Popover>
+          ) : null}
         </div>
 
         <div className="sudex-app-controls">
@@ -121,7 +299,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
               activeThreadId={activeThreadId}
               onActiveThreadChange={setActiveThreadId}
               onThreadsChanged={handleThreadsChanged}
-              defaultScopeLabel="@工作区"
+              defaultScopeLabel={scopeLabel}
             />
           </div>
         </main>
@@ -139,7 +317,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
               activeThreadId={activeThreadId}
               onActiveThreadChange={setActiveThreadId}
               onThreadsChanged={handleThreadsChanged}
-              defaultScopeLabel="@SuTerm"
+              defaultScopeLabel={workspace.displayName ? `@${workspace.displayName}` : '@SuTerm'}
             />
           </div>
         </main>

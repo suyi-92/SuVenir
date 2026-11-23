@@ -1,4 +1,5 @@
 import type {
+  ApprovalChoice,
   ConversationItem,
   CreateThreadInput,
   HistoryGroup,
@@ -8,11 +9,13 @@ import type {
   ModelSelection,
   ProviderProfile,
   ProviderTestResult,
+  RespondApprovalInput,
   RuntimeEvent,
   RuntimeEventPayload,
   SaveProviderInput,
   SelectModelInput,
   SelectModelResult,
+  SetWorkspaceInput,
   StartTurnInput,
   StartTurnOutcome,
   SubscribeOptions,
@@ -20,11 +23,13 @@ import type {
   ThreadSnapshot,
   ThreadSummary,
   TurnRecord,
+  WorkspaceInfo,
 } from './types.ts';
 
 export interface MockClientOptions {
   chunkDelayMs?: number;
   seedSampleHistory?: boolean;
+  initialWorkspacePath?: string | null;
 }
 
 interface InternalThread {
@@ -176,8 +181,45 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
 
   const threads = new Map<string, InternalThread>();
   const runningTimers = new Map<string, { turnId: string; cancel: () => void }>();
+  const pendingApprovals = new Map<
+    string,
+    {
+      approvalId: string;
+      planDigest: string;
+      category: string;
+      workspaceRoot: string | null;
+      resolve: (choice: ApprovalChoice) => void;
+    }
+  >();
+  const threadApprovals = new Set<string>();
   const eventLog: RuntimeEvent[] = [];
   const listeners = new Set<SubscribeOptions>();
+
+  function buildMockWorkspaceInfo(rawPath: string | null | undefined): WorkspaceInfo {
+    const cleaned = rawPath?.trim() ?? '';
+    if (!cleaned) {
+      return {
+        rootPath: null,
+        displayName: null,
+        isGitRepo: false,
+        hasSukitSkill: false,
+        hasSukitChecker: false,
+      };
+    }
+    const parts = cleaned.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean);
+    const displayName = parts[parts.length - 1] ?? cleaned;
+    return {
+      rootPath: cleaned,
+      displayName,
+      isGitRepo: true,
+      hasSukitSkill: true,
+      hasSukitChecker: true,
+    };
+  }
+
+  let workspaceInfo: WorkspaceInfo = buildMockWorkspaceInfo(
+    options.initialWorkspacePath ?? null,
+  );
 
   if (options.seedSampleHistory !== false) {
     const yesterday = nowBase - 86_400_000 - 3_600_000;
@@ -662,19 +704,6 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       emit(t.id, { type: 'itemUpserted', item: structuredClone(assistantItem) });
       emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
 
-      const chunks = [
-        `已使用 **${provider.name} (${t.activeModelId})** 处理你的请求：\n\n`,
-        `- 通信协议：\`${provider.protocol}\`\n`,
-        `- 提问摘要：${text.slice(0, 36)}\n\n`,
-        '```ts\n',
-        'export function verifyContextIsolation() {\n',
-        '  return "portable-items-only";\n',
-        '}\n',
-        '```\n\n',
-        '如需对比其他模型结论，可直接从左下角模型菜单切换后继续追问。',
-      ];
-
-      let chunkIdx = 0;
       let timerId: ReturnType<typeof setTimeout> | null = null;
       let cancelled = false;
 
@@ -701,6 +730,325 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           emit(t.id, { type: 'itemUpserted', item: swItem });
         }
       };
+
+      const isCodingBootstrapPrompt =
+        text.includes('[coding]') ||
+        text.includes('SessionLatencyHint') ||
+        text.includes('StatusBadge') ||
+        text.includes('自举开发');
+
+      if (isCodingBootstrapPrompt) {
+        const finalizeAssistantStep = (itemId: string, fullText: string) => {
+          const msg = t.items.find(
+            (it): it is Extract<ConversationItem, { kind: 'assistantMessage' }> =>
+              it.kind === 'assistantMessage' && it.id === itemId,
+          );
+          if (msg) {
+            msg.text = fullText;
+            msg.streaming = false;
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(msg) });
+          }
+        };
+
+        const sampleDiff = [
+          '--- a/src/SessionLatencyHint.tsx',
+          '+++ b/src/SessionLatencyHint.tsx',
+          '@@ -1,7 +1,14 @@',
+          " import React from 'react';",
+          "+import { Badge, Button, Inline } from '@sukit/core';",
+          ' ',
+          ' export function SessionLatencyHint({ latencyMs, onRefresh }: { latencyMs: number; onRefresh: () => void }) {',
+          '-  return <button className="raw-latency-pill" onClick={onRefresh}>{latencyMs} ms</button>;',
+          '+  return (',
+          '+    <Inline gap={2} wrap>',
+          '+      <Badge tone={latencyMs < 80 ? "positive" : "neutral"}>延迟 {latencyMs} ms</Badge>',
+          '+      <Button variant="ghost" size="sm" icon="refresh" onClick={onRefresh}>探测延迟并刷新状态参数验证窄栏横向滚动边界</Button>',
+          '+    </Inline>',
+          '+  );',
+          ' }',
+        ].join('\n');
+
+        const runPostDecision = (decision: ApprovalChoice, editActionId: string) => {
+          if (cancelled) return;
+          const editAct = t.items.find(
+            (it): it is Extract<ConversationItem, { kind: 'action' }> =>
+              it.kind === 'action' && it.id === editActionId,
+          );
+
+          if (decision === 'reject') {
+            if (editAct) {
+              editAct.state = 'cancelled';
+              editAct.detail = '用户已拒绝执行该操作';
+              editAct.outputText = '用户拒绝执行修改';
+              emit(t.id, { type: 'itemUpserted', item: structuredClone(editAct) });
+            }
+            const replyId = nextId('item');
+            const replyItem: ConversationItem = {
+              kind: 'assistantMessage',
+              id: replyId,
+              turnId: turn.id,
+              text: '已按你的选择取消文件修改，`src/SessionLatencyHint.tsx` 保持原样未变动。',
+              providerId: provider.id,
+              modelId: t.activeModelId,
+              streaming: false,
+              interrupted: false,
+              createdAt: Date.now(),
+            };
+            t.items.push(replyItem);
+            turn.status = 'completed';
+            turn.finishedAt = Date.now();
+            t.updatedAt = turn.finishedAt;
+            runningTimers.delete(t.id);
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(replyItem) });
+            emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+            finalizePendingSwitch();
+            emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+            return;
+          }
+
+          if (editAct) {
+            editAct.state = 'succeeded';
+            editAct.detail = '+8 / -1 行 · 新 sha256 9f2c8d41b30a';
+            editAct.outputText = JSON.stringify(
+              {
+                ok: true,
+                path: 'src/SessionLatencyHint.tsx',
+                newSha256: '9f2c8d41b30a77e12904bc8812ef0034aa91bc228833445566778899aabbccdd',
+                addedLines: 8,
+                removedLines: 1,
+              },
+              null,
+              2,
+            );
+            editAct.exitCode = 0;
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(editAct) });
+          }
+
+          const checkAct: ConversationItem = {
+            kind: 'action',
+            id: nextId('item'),
+            turnId: turn.id,
+            toolCallId: nextId('call'),
+            toolName: 'sukit_check',
+            argumentsJson: '{"project_path":"."}',
+            verb: 'SuKit 门禁检查',
+            targetLabel: `${workspaceInfo.displayName ?? 'SuTerm'} (0 违例)`,
+            detail: '通过 · @sukit/core@0.4.30 已校验 · activeFindingsCount = 0',
+            outputText: JSON.stringify(
+              {
+                ok: true,
+                status: 'passed',
+                exitCode: 0,
+                installedVersion: '0.4.30',
+                installedVerified: true,
+                activeFindingsCount: 0,
+                findings: [],
+              },
+              null,
+              2,
+            ),
+            diffPreview: null,
+            exitCode: 0,
+            state: 'succeeded',
+            operationId: nextId('op'),
+            artifactRef: 'SuTerm',
+            createdAt: Date.now(),
+          };
+          t.items.push(checkAct);
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(checkAct) });
+
+          const doneReply: ConversationItem = {
+            kind: 'assistantMessage',
+            id: nextId('item'),
+            turnId: turn.id,
+            text: '已完成 `src/SessionLatencyHint.tsx` 的 SuKit 合规重构，改用 `@sukit/core` 的 `Badge` 与 `Button`，并通过 `check-ui.mjs --strict` 门禁校验（`activeFindingsCount === 0`）。',
+            providerId: provider.id,
+            modelId: t.activeModelId,
+            streaming: false,
+            interrupted: false,
+            createdAt: Date.now(),
+          };
+          t.items.push(doneReply);
+          turn.status = 'completed';
+          turn.finishedAt = Date.now();
+          t.updatedAt = turn.finishedAt;
+          runningTimers.delete(t.id);
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(doneReply) });
+          emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+          finalizePendingSwitch();
+          emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+        };
+
+        runningTimers.set(t.id, {
+          turnId: turn.id,
+          cancel: () => {
+            cancelled = true;
+            if (timerId !== null) clearTimeout(timerId);
+            pendingApprovals.delete(t.id);
+            for (const it of t.items) {
+              if (it.kind === 'assistantMessage' && it.turnId === turn.id && it.streaming) {
+                it.streaming = false;
+                it.interrupted = true;
+                emit(t.id, { type: 'itemUpserted', item: structuredClone(it) });
+              }
+              if (it.kind === 'action' && it.turnId === turn.id && it.state === 'awaitingApproval') {
+                it.state = 'cancelled';
+                it.detail = '用户已停止轮次，待审批操作已取消';
+                it.outputText = '操作已随轮次取消';
+                emit(t.id, { type: 'itemUpserted', item: structuredClone(it) });
+              }
+              if (
+                it.kind === 'approval' &&
+                it.turnId === turn.id &&
+                it.decision === null &&
+                !it.cancelled
+              ) {
+                it.cancelled = true;
+                emit(t.id, { type: 'itemUpserted', item: structuredClone(it) });
+              }
+            }
+            turn.status = 'cancelled';
+            turn.error = '用户已停止生成';
+            turn.finishedAt = Date.now();
+            t.updatedAt = turn.finishedAt;
+            runningTimers.delete(t.id);
+            emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+            finalizePendingSwitch();
+            emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+          },
+        });
+
+        timerId = setTimeout(() => {
+          if (cancelled) return;
+          finalizeAssistantStep(assistantId, '');
+
+          const ctxAct: ConversationItem = {
+            kind: 'action',
+            id: nextId('item'),
+            turnId: turn.id,
+            toolCallId: nextId('call'),
+            toolName: 'sukit_context',
+            argumentsJson: '{"topic":"components","component_filter":"Button,Badge"}',
+            verb: '查阅 SuKit 规范',
+            targetLabel: 'components · Button,Badge',
+            detail: '已加载 @sukit/core@0.4.30 公开组件合同与所有权红线',
+            outputText: '禁止裸 <button>，使用 Button / Badge 公开语义属性。',
+            diffPreview: null,
+            exitCode: 0,
+            state: 'succeeded',
+            operationId: nextId('op'),
+            artifactRef: null,
+            createdAt: Date.now(),
+          };
+          const readAct: ConversationItem = {
+            kind: 'action',
+            id: nextId('item'),
+            turnId: turn.id,
+            toolCallId: nextId('call'),
+            toolName: 'file_read',
+            argumentsJson: '{"path":"src/SessionLatencyHint.tsx"}',
+            verb: '读取文件',
+            targetLabel: 'src/SessionLatencyHint.tsx',
+            detail: '共 7 行 · sha256 4a18e0b2991c',
+            outputText: 'path: src/SessionLatencyHint.tsx\nsha256: 4a18e0b2991c',
+            diffPreview: null,
+            exitCode: 0,
+            state: 'succeeded',
+            operationId: nextId('op'),
+            artifactRef: 'src/SessionLatencyHint.tsx',
+            createdAt: Date.now(),
+          };
+          t.items.push(ctxAct, readAct);
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(ctxAct) });
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(readAct) });
+
+          const editActionId = nextId('item');
+          const sessionGrantKey = `${t.id}::${workspaceInfo.rootPath ?? ''}::file_edit`;
+          const autoApproved = threadApprovals.has(sessionGrantKey);
+
+          const editAct: ConversationItem = {
+            kind: 'action',
+            id: editActionId,
+            turnId: turn.id,
+            toolCallId: nextId('call'),
+            toolName: 'file_edit',
+            argumentsJson: '{"path":"src/SessionLatencyHint.tsx"}',
+            verb: '修改文件',
+            targetLabel: 'src/SessionLatencyHint.tsx',
+            detail: '+8 / -1 行 · 原摘要 4a18e0b2991c',
+            outputText: null,
+            diffPreview: sampleDiff,
+            exitCode: null,
+            state: autoApproved ? 'running' : 'awaitingApproval',
+            operationId: nextId('op'),
+            artifactRef: 'src/SessionLatencyHint.tsx',
+            createdAt: Date.now(),
+          };
+          t.items.push(editAct);
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(editAct) });
+
+          if (autoApproved) {
+            runPostDecision('approveForThread', editActionId);
+            return;
+          }
+
+          const approvalId = nextId('approval');
+          const planDigest = `digest-${Date.now()}`;
+          const lockedWorkspaceRoot = workspaceInfo.rootPath ?? null;
+          const stepTargetPath = lockedWorkspaceRoot
+            ? `${lockedWorkspaceRoot}\\src\\SessionLatencyHint.tsx`
+            : 'src/SessionLatencyHint.tsx';
+          const approvalItem: ConversationItem = {
+            kind: 'approval',
+            id: nextId('item'),
+            turnId: turn.id,
+            approvalId,
+            title: '确认修改文件 src/SessionLatencyHint.tsx',
+            scopeLabel: 'src/SessionLatencyHint.tsx',
+            steps: [
+              `修改工作区文件 \`${stepTargetPath}\`（+8 / -1 行）`,
+              '写入前二次校验磁盘 SHA-256 仍为 `4a18e0b2991c`',
+            ],
+            planDigest,
+            diffPreview: sampleDiff,
+            decision: null,
+            cancelled: false,
+            createdAt: Date.now(),
+          };
+          t.items.push(approvalItem);
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(approvalItem) });
+
+          pendingApprovals.set(t.id, {
+            approvalId,
+            planDigest,
+            category: 'file_edit',
+            workspaceRoot: lockedWorkspaceRoot,
+            resolve: (choice) => {
+              runPostDecision(choice, editActionId);
+            },
+          });
+        }, chunkDelayMs);
+
+        return {
+          status: 'started',
+          turn: { ...turn },
+          snapshot: toSnapshot(t),
+        };
+      }
+
+      const chunks = [
+        `已使用 **${provider.name} (${t.activeModelId})** 处理你的请求：\n\n`,
+        `- 通信协议：\`${provider.protocol}\`\n`,
+        `- 提问摘要：${text.slice(0, 36)}\n\n`,
+        '```ts\n',
+        'export function verifyContextIsolation() {\n',
+        '  return "portable-items-only";\n',
+        '}\n',
+        '```\n\n',
+        '如需对比其他模型结论，可直接从左下角模型菜单切换后继续追问。',
+      ];
+
+      let chunkIdx = 0;
 
       const step = () => {
         if (cancelled) return;
@@ -775,6 +1123,59 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       const t = threads.get(threadId);
       if (!t) throw new Error(`未找到会话：${threadId}`);
       return toSnapshot(t);
+    },
+
+    async respondApproval(input: RespondApprovalInput): Promise<ThreadSnapshot> {
+      const t = threads.get(input.threadId);
+      if (!t) throw new Error(`未找到会话：${input.threadId}`);
+      const pending = pendingApprovals.get(input.threadId);
+      if (!pending || pending.approvalId !== input.approvalId) {
+        throw new Error('该审批请求不存在或已处理');
+      }
+      if (
+        input.expectedPlanDigest &&
+        input.expectedPlanDigest.trim() &&
+        input.expectedPlanDigest !== pending.planDigest
+      ) {
+        throw new Error('审批计划摘要不匹配，目标状态已变化');
+      }
+      if ((workspaceInfo.rootPath ?? null) !== pending.workspaceRoot) {
+        throw new Error('工作区目录已变更，原审批计划已失效，请停止后重试');
+      }
+      pendingApprovals.delete(input.threadId);
+      if (input.decision === 'approveForThread') {
+        threadApprovals.add(
+          `${input.threadId}::${workspaceInfo.rootPath ?? ''}::${pending.category}`,
+        );
+      }
+      for (const it of t.items) {
+        if (it.kind === 'approval' && it.approvalId === input.approvalId) {
+          it.decision = input.decision;
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(it) });
+          break;
+        }
+      }
+      pending.resolve(input.decision);
+      return toSnapshot(t);
+    },
+
+    async getWorkspace(): Promise<WorkspaceInfo> {
+      return structuredClone(workspaceInfo);
+    },
+
+    async setWorkspace(input: SetWorkspaceInput): Promise<WorkspaceInfo> {
+      if (runningTimers.size > 0) {
+        throw new Error(
+          '当前有正在运行或等待审批的对话轮次，请先等待完成或点击停止后再切换工作区',
+        );
+      }
+      const raw = input.rootPath?.trim() ?? '';
+      if (raw && raw.includes('__nonexistent__')) {
+        throw new Error(`指定的工作区目录不存在：${raw}`);
+      }
+      workspaceInfo = buildMockWorkspaceInfo(raw || null);
+      emit('', { type: 'workspaceUpdated', workspace: structuredClone(workspaceInfo) });
+      return structuredClone(workspaceInfo);
     },
 
     async listProviders(): Promise<ProviderProfile[]> {

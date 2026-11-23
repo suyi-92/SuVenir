@@ -177,3 +177,147 @@ test('ReplayEventSequencer buffers live seq=10 until replay [8,9,10] resolves wi
   seq.pushLive(makeEv(11));
   assert.deepEqual(delivered, [8, 9, 10, 11]);
 });
+
+test('InMemorySuDexClient supports workspace binding, inline approval decisions, and session-level ApproveForThread', async () => {
+  const client = createInMemorySuDexClient({ chunkDelayMs: 10, seedSampleHistory: false });
+  const ws = await client.setWorkspace!({ rootPath: 'D:\\SuMeshing\\SuVenir\\SuTerm' });
+  assert.equal(ws.displayName, 'SuTerm');
+  assert.equal(ws.hasSukitSkill, true);
+  assert.equal(ws.hasSukitChecker, true);
+
+  const th = await client.createThread({ scopeLabel: '@SuTerm' });
+
+  // 1) ApproveForThread grants session-level approval for subsequent edits in the same thread
+  const waitApproval1 = new Promise<{ approvalId: string; planDigest: string }>((resolve) => {
+    const unsub = client.subscribe({
+      threadId: th.id,
+      onEvent: (ev) => {
+        if (
+          ev.payload.type === 'itemUpserted' &&
+          ev.payload.item.kind === 'approval' &&
+          ev.payload.item.decision === null
+        ) {
+          unsub();
+          resolve({
+            approvalId: ev.payload.item.approvalId,
+            planDigest: ev.payload.item.planDigest,
+          });
+        }
+      },
+    });
+  });
+
+  const waitTurn1Done = new Promise<void>((resolve) => {
+    const unsub = client.subscribe({
+      threadId: th.id,
+      onEvent: (ev) => {
+        if (ev.payload.type === 'turnUpdated' && ev.payload.turn.status === 'completed') {
+          unsub();
+          resolve();
+        }
+      },
+    });
+  });
+
+  await client.startTurn({
+    threadId: th.id,
+    clientCommandId: 'cmd-code-1',
+    text: '[coding] 重构 SessionLatencyHint 组件',
+  });
+
+  const app1 = await waitApproval1;
+  await client.respondApproval({
+    threadId: th.id,
+    approvalId: app1.approvalId,
+    decision: 'approveForThread',
+    expectedPlanDigest: app1.planDigest,
+  });
+  await waitTurn1Done;
+
+  // 2) Second coding turn in the same thread + workspace auto-executes without prompting a new Approval
+  let sawSecondPrompt = false;
+  const waitTurn2Done = new Promise<void>((resolve) => {
+    const unsub = client.subscribe({
+      threadId: th.id,
+      onEvent: (ev) => {
+        if (
+          ev.payload.type === 'itemUpserted' &&
+          ev.payload.item.kind === 'approval' &&
+          ev.payload.item.decision === null
+        ) {
+          sawSecondPrompt = true;
+        }
+        if (ev.payload.type === 'turnUpdated' && ev.payload.turn.status === 'completed') {
+          unsub();
+          resolve();
+        }
+      },
+    });
+  });
+
+  await client.startTurn({
+    threadId: th.id,
+    clientCommandId: 'cmd-code-2',
+    text: '[coding] 继续优化 SessionLatencyHint 组件',
+  });
+  await waitTurn2Done;
+  assert.equal(sawSecondPrompt, false);
+});
+
+test('InMemorySuDexClient cancels undecided Approval on interruptTurn and blocks setWorkspace during active turn', async () => {
+  const client = createInMemorySuDexClient({ chunkDelayMs: 10, seedSampleHistory: false });
+  await client.setWorkspace!({ rootPath: 'D:\\SuMeshing\\SuVenir\\SuTerm' });
+  const th = await client.createThread({ scopeLabel: '@SuTerm' });
+
+  const waitPendingApproval = new Promise<string>((resolve) => {
+    const unsub = client.subscribe({
+      threadId: th.id,
+      onEvent: (ev) => {
+        if (
+          ev.payload.type === 'itemUpserted' &&
+          ev.payload.item.kind === 'approval' &&
+          ev.payload.item.decision === null &&
+          !ev.payload.item.cancelled
+        ) {
+          unsub();
+          resolve(ev.payload.item.approvalId);
+        }
+      },
+    });
+  });
+
+  await client.startTurn({
+    threadId: th.id,
+    clientCommandId: 'cmd-interrupt-approval',
+    text: '[coding] 修改 SessionLatencyHint 并在审批阶段点击停止',
+  });
+
+  const approvalId = await waitPendingApproval;
+
+  // Switching workspace while awaiting approval must reject
+  await assert.rejects(
+    () => client.setWorkspace!({ rootPath: 'D:\\SuMeshing\\SuVenir\\SuDex' }),
+    /当前有正在运行或等待审批的对话轮次/,
+  );
+
+  // Interrupting turn cancels both the turn and the undecided Approval
+  const afterCancel = await client.interruptTurn(th.id);
+  assert.equal(afterCancel.turns[0].status, 'cancelled');
+  const cancelledApproval = afterCancel.items.find(
+    (it) => it.kind === 'approval' && it.approvalId === approvalId,
+  );
+  assert.ok(cancelledApproval && cancelledApproval.kind === 'approval');
+  assert.equal(cancelledApproval.decision, null);
+  assert.equal(cancelledApproval.cancelled, true);
+
+  // Switching workspace and starting a follow-up turn now succeed immediately
+  const switched = await client.setWorkspace!({ rootPath: 'D:\\SuMeshing\\SuVenir\\SuDex' });
+  assert.equal(switched.displayName, 'SuDex');
+
+  const nextTurn = await client.startTurn({
+    threadId: th.id,
+    clientCommandId: 'cmd-after-cancel',
+    text: '取消审批后继续普通对话',
+  });
+  assert.equal(nextTurn.status, 'started');
+});

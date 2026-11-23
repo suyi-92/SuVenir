@@ -6,11 +6,14 @@ pub mod sse;
 pub mod tools;
 
 use crate::context::{
-    compile_provider_request, compute_portable_history_hash, StoredContinuation, ADAPTER_VERSION,
+    compile_provider_request_for_segment, compute_portable_history_hash, StoredContinuation,
+    ADAPTER_VERSION,
 };
 use crate::credentials::{validate_endpoint, SecretStore};
 use crate::history::HistoryStore;
-use crate::providers::{probe_provider, stream_provider_response, StreamTermination};
+use crate::providers::{
+    probe_provider, stream_provider_response, CompletedToolCall, StreamTermination,
+};
 use crate::tools::{ExecutionPermit, NoopToolProvider, ToolCallRequest, ToolProvider};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -20,28 +23,42 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sudex_protocol::{
     ActionState, ApprovalChoice, ConversationItem, CreateThreadInput, HistoryOverview,
     HistorySearchResult, ModelSelection, NoticeTone, OperationState, ProviderProfile,
-    ProviderTestResult, RuntimeEvent, RuntimeEventPayload, SaveProviderInput, SelectModelInput,
-    SelectModelResult, StartTurnInput, StartTurnOutcome, ThreadSnapshot, ThreadSummary, TurnRecord,
-    TurnStatus,
+    ProviderTestResult, RespondApprovalInput, RuntimeEvent, RuntimeEventPayload, SaveProviderInput,
+    SelectModelInput, SelectModelResult, SetWorkspaceInput, StartTurnInput, StartTurnOutcome,
+    ThreadSnapshot, ThreadSummary, TurnRecord, TurnStatus, WorkspaceInfo,
 };
-use tokio::sync::{broadcast, watch, Notify};
+use tokio::sync::{broadcast, oneshot, watch, Notify};
 
 const EVENT_RING_CAPACITY: usize = 2048;
+pub const MAX_TOOL_ROUNDS: usize = 16;
+const MAX_ACTION_OUTPUT_TEXT_BYTES: usize = 32 * 1024;
+
+struct PendingApprovalGate {
+    approval_item_id: String,
+    approval_id: String,
+    plan_digest: String,
+    approval_category: String,
+    workspace_root: Option<String>,
+    tx: oneshot::Sender<ApprovalChoice>,
+}
 
 struct ActiveTurnState {
     turn_id: String,
-    assistant_item_id: String,
+    assistant_item_id: Option<String>,
     cancel_tx: watch::Sender<bool>,
     live_text: Arc<Mutex<String>>,
+    pending_approval: Option<PendingApprovalGate>,
 }
 
 /// Unified coordination lock holding both persistent SQLite store and in-memory
 /// running turn handles so all turn start, idempotency deduplication, model
-/// switching, and turn teardown transitions execute atomically with zero lock
-/// inversion or TOCTOU gaps.
+/// switching, approval gates, and turn teardown transitions execute atomically
+/// with zero lock inversion or TOCTOU gaps.
 struct RuntimeCoordState {
     store: HistoryStore,
     running_turns: HashMap<String, ActiveTurnState>,
+    /// `(thread_id, workspace_root, approval_category)` session-level grants
+    thread_approvals: HashSet<(String, Option<String>, String)>,
 }
 
 impl RuntimeCoordState {
@@ -58,18 +75,20 @@ impl RuntimeCoordState {
             return Ok(None);
         };
         if let Some(active) = self.running_turns.get(thread_id) {
-            if let Ok(live_buf) = active.live_text.lock() {
-                for item in &mut snapshot.items {
-                    if let ConversationItem::AssistantMessage {
-                        id,
-                        text,
-                        streaming,
-                        ..
-                    } = item
-                    {
-                        if *id == active.assistant_item_id {
-                            *text = live_buf.clone();
-                            *streaming = true;
+            if let Some(active_item_id) = active.assistant_item_id.as_deref() {
+                if let Ok(live_buf) = active.live_text.lock() {
+                    for item in &mut snapshot.items {
+                        if let ConversationItem::AssistantMessage {
+                            id,
+                            text,
+                            streaming,
+                            ..
+                        } = item
+                        {
+                            if *id == active_item_id {
+                                *text = live_buf.clone();
+                                *streaming = true;
+                            }
                         }
                     }
                 }
@@ -115,6 +134,12 @@ impl SuDexRuntime {
         secrets: Arc<dyn SecretStore>,
         tools: Arc<dyn ToolProvider>,
     ) -> Result<Arc<Self>, String> {
+        if let Ok(Some(saved_ws)) = store.get_metadata("workspace_root") {
+            let trimmed = saved_ws.trim();
+            if !trimmed.is_empty() {
+                let _ = tools.set_workspace(Some(trimmed.to_string()));
+            }
+        }
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
             .build()
@@ -124,6 +149,7 @@ impl SuDexRuntime {
             state: Mutex::new(RuntimeCoordState {
                 store,
                 running_turns: HashMap::new(),
+                thread_approvals: HashSet::new(),
             }),
             secrets,
             tools,
@@ -134,6 +160,47 @@ impl SuDexRuntime {
             event_tx,
             turn_done_notify: Notify::new(),
         }))
+    }
+
+    pub fn get_workspace(&self) -> WorkspaceInfo {
+        self.tools.workspace_info()
+    }
+
+    pub fn set_workspace(&self, input: SetWorkspaceInput) -> Result<WorkspaceInfo, String> {
+        let cleaned = input
+            .root_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let info = {
+            let guard = self
+                .state
+                .lock()
+                .map_err(|_| "运行态存储锁异常".to_string())?;
+            if !guard.running_turns.is_empty() {
+                return Err(
+                    "当前有正在运行或等待审批的对话轮次，请先等待完成或点击停止后再切换工作区"
+                        .into(),
+                );
+            }
+            let updated = self.tools.set_workspace(cleaned)?;
+            let _ = guard.store.set_metadata(
+                "workspace_root",
+                updated.root_path.as_deref(),
+                now_millis(),
+            );
+            updated
+        };
+
+        self.emit_event(
+            "",
+            RuntimeEventPayload::WorkspaceUpdated {
+                workspace: info.clone(),
+            },
+        );
+        Ok(info)
     }
 
     fn next_id(&self, prefix: &str) -> String {
@@ -442,6 +509,9 @@ impl SuDexRuntime {
         if let Some(active) = guard.running_turns.get(thread_id) {
             let _ = active.cancel_tx.send(true);
         }
+        guard
+            .thread_approvals
+            .retain(|(tid, _, _)| tid != thread_id);
         guard.store.delete_thread(thread_id)
     }
 
@@ -797,9 +867,10 @@ impl SuDexRuntime {
                 input.thread_id.clone(),
                 ActiveTurnState {
                     turn_id,
-                    assistant_item_id: assistant_item_id.clone(),
+                    assistant_item_id: Some(assistant_item_id.clone()),
                     cancel_tx,
                     live_text: Arc::clone(&live_text),
+                    pending_approval: None,
                 },
             );
 
@@ -875,6 +946,88 @@ impl SuDexRuntime {
             .ok_or_else(|| format!("未找到对话：{thread_id}"))
     }
 
+    pub fn respond_approval(&self, input: RespondApprovalInput) -> Result<ThreadSnapshot, String> {
+        let (gate, updated_approval_opt, mut snapshot) = {
+            let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            let Some(active) = guard.running_turns.get_mut(&input.thread_id) else {
+                return Err("当前对话没有正在等待审批的操作".into());
+            };
+            let Some(pending) = active.pending_approval.as_ref() else {
+                return Err("该审批请求不存在或已处理".into());
+            };
+            if pending.approval_id != input.approval_id {
+                return Err("审批标识不匹配或已过期".into());
+            }
+            let current_ws_root = self.tools.workspace_info().root_path;
+            if current_ws_root != pending.workspace_root {
+                return Err(
+                    "当前工作区目录已变更，原待决审批请求已失效，请拒绝后在当前工作区重新发起"
+                        .into(),
+                );
+            }
+            if let Some(expected) = input
+                .expected_plan_digest
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if expected != pending.plan_digest {
+                    return Err(
+                        "审批计划摘要不匹配，目标文件或命令状态已变化，请拒绝后重试".into(),
+                    );
+                }
+            }
+
+            let gate = active.pending_approval.take().unwrap();
+            if input.decision == ApprovalChoice::ApproveForThread {
+                guard.thread_approvals.insert((
+                    input.thread_id.clone(),
+                    gate.workspace_root.clone(),
+                    gate.approval_category.clone(),
+                ));
+            }
+
+            let mut updated_approval_opt = None;
+            if let Some(snap_before) = guard
+                .store
+                .load_snapshot(&input.thread_id, self.current_seq())?
+            {
+                for mut item in snap_before.items {
+                    if let ConversationItem::Approval {
+                        ref id,
+                        ref mut decision,
+                        ..
+                    } = item
+                    {
+                        if *id == gate.approval_item_id {
+                            *decision = Some(input.decision);
+                            guard.store.upsert_item(&input.thread_id, &item)?;
+                            updated_approval_opt = Some(item);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            let snapshot = guard
+                .load_snapshot_with_live_overlay(&input.thread_id, self.current_seq())?
+                .ok_or_else(|| format!("未找到对话：{}", input.thread_id))?;
+            (gate, updated_approval_opt, snapshot)
+        };
+
+        if let Some(updated_approval) = updated_approval_opt {
+            let ev = self.emit_event(
+                &input.thread_id,
+                RuntimeEventPayload::ItemUpserted {
+                    item: updated_approval,
+                },
+            );
+            snapshot.latest_seq = ev.seq;
+        }
+        let _ = gate.tx.send(input.decision);
+        Ok(snapshot)
+    }
+
     pub async fn wait_for_turn(&self, turn_id: &str) -> Result<TurnRecord, String> {
         loop {
             let notified = self.turn_done_notify.notified();
@@ -900,175 +1053,477 @@ impl SuDexRuntime {
         self: Arc<Self>,
         thread_id: String,
         turn_id: String,
-        assistant_item_id: String,
+        initial_assistant_item_id: String,
         provider: ProviderProfile,
         model_id: String,
         segment_id: String,
         mut cancel_rx: watch::Receiver<bool>,
         live_text: Arc<Mutex<String>>,
     ) {
-        let prep = {
-            let guard = match self.state.lock() {
-                Ok(g) => g,
-                Err(_) => return,
-            };
-            let snap = match guard.store.load_snapshot(&thread_id, self.current_seq()) {
-                Ok(Some(s)) => s,
-                _ => return,
-            };
-            let continuations = guard.store.list_continuations(&thread_id).unwrap_or_default();
-            let api_key = self.secrets.get_api_key(&provider.id).ok().flatten();
-            (snap.items, continuations, api_key)
-        };
+        let mut had_any_local_tool_calls = false;
 
-        let (all_items, continuations, api_key) = prep;
-        let mut prior_items = Vec::new();
-        let mut current_turn_items = Vec::new();
-        let mut assistant_created_at = now_millis();
-
-        for item in all_items {
-            if item.id() == assistant_item_id {
-                assistant_created_at = item.created_at();
-                continue;
-            }
-            if item.turn_id() == Some(turn_id.as_str()) {
-                current_turn_items.push(item);
+        'turn_loop: for round in 0..MAX_TOOL_ROUNDS {
+            let step_assistant_id = if round == 0 {
+                initial_assistant_item_id.clone()
             } else {
-                prior_items.push(item);
-            }
-        }
-
-        let tool_specs = self.tools.tools();
-        let compiled = compile_provider_request(
-            &provider,
-            &model_id,
-            &segment_id,
-            &prior_items,
-            &current_turn_items,
-            &continuations,
-            &tool_specs,
-        );
-
-        let stream_outcome = stream_provider_response(
-            &self.http,
-            &provider,
-            api_key.as_deref().map(String::as_str),
-            &compiled.body,
-            &mut cancel_rx,
-            |delta| {
-                let updated = if let Ok(mut buf) = live_text.lock() {
-                    buf.push_str(delta);
-                    buf.clone()
-                } else {
-                    String::new()
+                let next_aid = self.next_id("item");
+                let created_at = now_millis();
+                let step_placeholder = ConversationItem::AssistantMessage {
+                    id: next_aid.clone(),
+                    turn_id: turn_id.clone(),
+                    text: String::new(),
+                    provider_id: provider.id.clone(),
+                    model_id: model_id.clone(),
+                    streaming: true,
+                    interrupted: false,
+                    created_at,
                 };
+                if let Ok(mut buf) = live_text.lock() {
+                    buf.clear();
+                }
+                if let Ok(mut guard) = self.state.lock() {
+                    let _ = guard.store.upsert_item(&thread_id, &step_placeholder);
+                    if let Some(active) = guard.running_turns.get_mut(&thread_id) {
+                        active.assistant_item_id = Some(next_aid.clone());
+                    }
+                }
                 self.emit_event(
                     &thread_id,
-                    RuntimeEventPayload::AssistantDelta {
-                        turn_id: turn_id.clone(),
-                        item_id: assistant_item_id.clone(),
-                        delta: delta.to_string(),
-                        text: updated,
+                    RuntimeEventPayload::ItemUpserted {
+                        item: step_placeholder,
                     },
                 );
-            },
-        )
-        .await;
+                next_aid
+            };
 
-        match stream_outcome {
-            Ok(res) => match res.termination {
-                StreamTermination::Completed => {
-                    let final_assistant = ConversationItem::AssistantMessage {
-                        id: assistant_item_id.clone(),
-                        turn_id: turn_id.clone(),
-                        text: res.full_text.clone(),
-                        provider_id: provider.id.clone(),
-                        model_id: model_id.clone(),
-                        streaming: false,
-                        interrupted: false,
-                        created_at: assistant_created_at,
+            let prep = {
+                let guard = match self.state.lock() {
+                    Ok(g) => g,
+                    Err(_) => break 'turn_loop,
+                };
+                let snap = match guard.store.load_snapshot(&thread_id, self.current_seq()) {
+                    Ok(Some(s)) => s,
+                    _ => break 'turn_loop,
+                };
+                let continuations = guard.store.list_continuations(&thread_id).unwrap_or_default();
+                let seg_turns = guard
+                    .store
+                    .turn_ids_for_segment(&thread_id, &segment_id)
+                    .unwrap_or_default();
+                let api_key = self.secrets.get_api_key(&provider.id).ok().flatten();
+                (snap.items, continuations, seg_turns, api_key)
+            };
+
+            let (all_items, continuations, seg_turns, api_key) = prep;
+            let mut prior_items = Vec::new();
+            let mut current_turn_items = Vec::new();
+            let mut assistant_created_at = now_millis();
+
+            for item in all_items {
+                if item.id() == step_assistant_id {
+                    assistant_created_at = item.created_at();
+                    continue;
+                }
+                if item.turn_id() == Some(turn_id.as_str()) {
+                    current_turn_items.push(item);
+                } else {
+                    prior_items.push(item);
+                }
+            }
+
+            let tool_specs = self.tools.tools();
+            let compiled = compile_provider_request_for_segment(
+                &provider,
+                &model_id,
+                &segment_id,
+                &prior_items,
+                &current_turn_items,
+                &continuations,
+                &tool_specs,
+                Some(&seg_turns),
+            );
+
+            let delta_item_id = step_assistant_id.clone();
+            let stream_outcome = stream_provider_response(
+                &self.http,
+                &provider,
+                api_key.as_deref().map(String::as_str),
+                &compiled.body,
+                &mut cancel_rx,
+                |delta| {
+                    let updated = if let Ok(mut buf) = live_text.lock() {
+                        buf.push_str(delta);
+                        buf.clone()
+                    } else {
+                        String::new()
                     };
-                    if let Ok(mut guard) = self.state.lock() {
-                        let _ = guard.store.upsert_item(&thread_id, &final_assistant);
-                    }
                     self.emit_event(
                         &thread_id,
-                        RuntimeEventPayload::ItemUpserted {
-                            item: final_assistant,
+                        RuntimeEventPayload::AssistantDelta {
+                            turn_id: turn_id.clone(),
+                            item_id: delta_item_id.clone(),
+                            delta: delta.to_string(),
+                            text: updated,
                         },
                     );
+                },
+            )
+            .await;
 
-                    let had_local_tool_calls = !res.tool_calls.is_empty();
-
-                    // Execute completed, well-formed tool calls through three-phase ToolProvider
-                    for tc in res.tool_calls {
-                        let req = ToolCallRequest {
-                            thread_id: thread_id.clone(),
+            match stream_outcome {
+                Ok(res) => match res.termination {
+                    StreamTermination::Completed => {
+                        let final_assistant = ConversationItem::AssistantMessage {
+                            id: step_assistant_id.clone(),
                             turn_id: turn_id.clone(),
-                            tool_call_id: tc.call_id.clone(),
-                            name: tc.name.clone(),
-                            arguments: tc.arguments.clone(),
+                            text: res.full_text.clone(),
+                            provider_id: provider.id.clone(),
+                            model_id: model_id.clone(),
+                            streaming: false,
+                            interrupted: false,
+                            created_at: assistant_created_at,
                         };
-                        match self.tools.prepare(&req).await {
-                            Ok(prepared) => {
-                                let action_item_id = self.next_id("item");
-                                let op_id = self.next_id("op");
-                                if prepared.requires_approval {
-                                    let awaiting_action = ConversationItem::Action {
-                                        id: action_item_id.clone(),
+                        if let Ok(mut guard) = self.state.lock() {
+                            let _ = guard.store.upsert_item(&thread_id, &final_assistant);
+                            if let Some(active) = guard.running_turns.get_mut(&thread_id) {
+                                active.assistant_item_id = None;
+                            }
+                        }
+                        self.emit_event(
+                            &thread_id,
+                            RuntimeEventPayload::ItemUpserted {
+                                item: final_assistant,
+                            },
+                        );
+
+                        if !res.tool_calls.is_empty() {
+                            had_any_local_tool_calls = true;
+                        }
+
+                        let mut continuation_data = res.continuation;
+                        if had_any_local_tool_calls {
+                            continuation_data.response_id = None;
+                        }
+                        if !continuation_data.is_empty() {
+                            if let Ok(guard) = self.state.lock() {
+                                if let Ok(Some(snap)) =
+                                    guard.store.load_snapshot(&thread_id, self.current_seq())
+                                {
+                                    let prefix_hash = compute_portable_history_hash(&snap.items);
+                                    let cont = StoredContinuation {
+                                        id: self.next_id("cont"),
+                                        thread_id: thread_id.clone(),
                                         turn_id: turn_id.clone(),
-                                        tool_call_id: tc.call_id.clone(),
-                                        verb: prepared.verb,
-                                        target_label: prepared.target_label.clone(),
-                                        detail: prepared.detail,
-                                        state: ActionState::AwaitingApproval,
-                                        operation_id: Some(op_id),
-                                        artifact_ref: None,
+                                        assistant_item_id: Some(step_assistant_id.clone()),
+                                        segment_id: segment_id.clone(),
+                                        provider_id: provider.id.clone(),
+                                        endpoint: provider.endpoint.clone(),
+                                        protocol: provider.protocol,
+                                        model_id: model_id.clone(),
+                                        adapter_version: ADAPTER_VERSION.to_string(),
+                                        history_prefix_hash: prefix_hash,
+                                        data: continuation_data,
                                         created_at: now_millis(),
                                     };
-                                    let approval_item = ConversationItem::Approval {
-                                        id: self.next_id("item"),
-                                        turn_id: turn_id.clone(),
-                                        approval_id: self.next_id("approval"),
-                                        title: prepared
-                                            .approval_title
-                                            .unwrap_or_else(|| format!("确认执行 {}", tc.name)),
-                                        scope_label: prepared.target_label,
-                                        steps: prepared.approval_steps,
-                                        plan_digest: prepared
+                                    let _ = guard.store.insert_continuation(&cont);
+                                }
+                            }
+                        }
+
+                        // Natural turn completion when no tool calls were requested
+                        if res.tool_calls.is_empty() {
+                            let updated_turn_opt = self
+                                .state
+                                .lock()
+                                .ok()
+                                .and_then(|g| {
+                                    g.store
+                                        .update_turn(
+                                            &turn_id,
+                                            TurnStatus::Completed,
+                                            None,
+                                            Some(now_millis()),
+                                        )
+                                        .ok()
+                                });
+                            if let Some(updated_turn) = updated_turn_opt {
+                                self.emit_event(
+                                    &thread_id,
+                                    RuntimeEventPayload::TurnUpdated { turn: updated_turn },
+                                );
+                            }
+                            break 'turn_loop;
+                        }
+
+                        // Execute completed, well-formed tool calls sequentially through three-phase ToolProvider
+                        let total_tool_calls = res.tool_calls;
+                        for (tc_idx, tc) in total_tool_calls.iter().cloned().enumerate() {
+                            let remaining_after_this = &total_tool_calls[tc_idx + 1..];
+                            let args_json_str = serde_json::to_string(&tc.arguments)
+                                .unwrap_or_else(|_| "{}".to_string());
+                            let req = ToolCallRequest {
+                                thread_id: thread_id.clone(),
+                                turn_id: turn_id.clone(),
+                                tool_call_id: tc.call_id.clone(),
+                                name: tc.name.clone(),
+                                arguments: tc.arguments.clone(),
+                            };
+
+                            match self.tools.prepare(&req).await {
+                                Ok(prepared) => {
+                                    let action_item_id = self.next_id("item");
+                                    let op_id = self.next_id("op");
+                                    let action_created_at = now_millis();
+                                    let category = prepared
+                                        .approval_category
+                                        .clone()
+                                        .unwrap_or_else(|| tc.name.clone());
+                                    let ws_root = self.tools.workspace_info().root_path;
+
+                                    let already_approved_for_thread = self
+                                        .state
+                                        .lock()
+                                        .ok()
+                                        .map(|g| {
+                                            g.thread_approvals.contains(&(
+                                                thread_id.clone(),
+                                                ws_root.clone(),
+                                                category.clone(),
+                                            ))
+                                        })
+                                        .unwrap_or(false);
+
+                                    if prepared.requires_approval && !already_approved_for_thread {
+                                        let approval_item_id = self.next_id("item");
+                                        let approval_id = self.next_id("approval");
+                                        let plan_digest = prepared
                                             .plan_digest
-                                            .unwrap_or_else(|| "digest-pending".into()),
-                                        decision: None as Option<ApprovalChoice>,
-                                        created_at: now_millis(),
-                                    };
-                                    if let Ok(mut guard) = self.state.lock() {
-                                        let _ = guard.store.upsert_item(&thread_id, &awaiting_action);
-                                        let _ = guard.store.upsert_item(&thread_id, &approval_item);
+                                            .clone()
+                                            .unwrap_or_else(|| "digest-pending".into());
+                                        let approval_title_val = prepared
+                                            .approval_title
+                                            .clone()
+                                            .unwrap_or_else(|| format!("确认执行 {}", tc.name));
+                                        let approval_created_at = action_created_at + 1;
+                                        let (approval_tx, approval_rx) = oneshot::channel();
+
+                                        let awaiting_action = ConversationItem::Action {
+                                            id: action_item_id.clone(),
+                                            turn_id: turn_id.clone(),
+                                            assistant_item_id: Some(step_assistant_id.clone()),
+                                            tool_call_id: tc.call_id.clone(),
+                                            tool_name: Some(tc.name.clone()),
+                                            arguments_json: Some(args_json_str.clone()),
+                                            verb: prepared.verb.clone(),
+                                            target_label: prepared.target_label.clone(),
+                                            detail: prepared.detail.clone(),
+                                            output_text: None,
+                                            diff_preview: prepared.diff_preview.clone(),
+                                            exit_code: None,
+                                            state: ActionState::AwaitingApproval,
+                                            operation_id: Some(op_id.clone()),
+                                            artifact_ref: None,
+                                            created_at: action_created_at,
+                                        };
+                                        let approval_item = ConversationItem::Approval {
+                                            id: approval_item_id.clone(),
+                                            turn_id: turn_id.clone(),
+                                            approval_id: approval_id.clone(),
+                                            title: approval_title_val.clone(),
+                                            scope_label: prepared.target_label.clone(),
+                                            steps: prepared.approval_steps.clone(),
+                                            plan_digest: plan_digest.clone(),
+                                            diff_preview: prepared.diff_preview.clone(),
+                                            decision: None,
+                                            cancelled: false,
+                                            created_at: approval_created_at,
+                                        };
+
+                                        {
+                                            let mut guard = match self.state.lock() {
+                                                Ok(g) => g,
+                                                Err(_) => break 'turn_loop,
+                                            };
+                                            let _ = guard.store.upsert_item(&thread_id, &awaiting_action);
+                                            let _ = guard.store.upsert_item(&thread_id, &approval_item);
+                                            if let Some(active) = guard.running_turns.get_mut(&thread_id) {
+                                                active.pending_approval = Some(PendingApprovalGate {
+                                                    approval_item_id: approval_item_id.clone(),
+                                                    approval_id: approval_id.clone(),
+                                                    plan_digest: plan_digest.clone(),
+                                                    approval_category: category,
+                                                    workspace_root: ws_root,
+                                                    tx: approval_tx,
+                                                });
+                                            }
+                                        }
+                                        self.emit_event(
+                                            &thread_id,
+                                            RuntimeEventPayload::ItemUpserted {
+                                                item: awaiting_action,
+                                            },
+                                        );
+                                        self.emit_event(
+                                            &thread_id,
+                                            RuntimeEventPayload::ItemUpserted {
+                                                item: approval_item,
+                                            },
+                                        );
+
+                                        let approval_decision = tokio::select! {
+                                            _ = wait_turn_cancelled(&mut cancel_rx) => None,
+                                            res_choice = approval_rx => res_choice.ok(),
+                                        };
+
+                                        match approval_decision {
+                                            None => {
+                                                let cancelled_approval = ConversationItem::Approval {
+                                                    id: approval_item_id,
+                                                    turn_id: turn_id.clone(),
+                                                    approval_id,
+                                                    title: approval_title_val,
+                                                    scope_label: prepared.target_label.clone(),
+                                                    steps: prepared.approval_steps,
+                                                    plan_digest,
+                                                    diff_preview: prepared.diff_preview.clone(),
+                                                    decision: None,
+                                                    cancelled: true,
+                                                    created_at: approval_created_at,
+                                                };
+                                                let cancelled_action = ConversationItem::Action {
+                                                    id: action_item_id,
+                                                    turn_id: turn_id.clone(),
+                                                    assistant_item_id: Some(step_assistant_id.clone()),
+                                                    tool_call_id: tc.call_id,
+                                                    tool_name: Some(tc.name),
+                                                    arguments_json: Some(args_json_str),
+                                                    verb: prepared.verb,
+                                                    target_label: prepared.target_label,
+                                                    detail: Some("用户已停止轮次，待审批操作已取消".into()),
+                                                    output_text: Some("操作已取消".into()),
+                                                    diff_preview: prepared.diff_preview,
+                                                    exit_code: None,
+                                                    state: ActionState::Cancelled,
+                                                    operation_id: Some(op_id),
+                                                    artifact_ref: None,
+                                                    created_at: action_created_at,
+                                                };
+                                                if let Ok(mut guard) = self.state.lock() {
+                                                    if let Some(active) =
+                                                        guard.running_turns.get_mut(&thread_id)
+                                                    {
+                                                        active.pending_approval = None;
+                                                    }
+                                                    let _ = guard
+                                                        .store
+                                                        .upsert_item(&thread_id, &cancelled_approval);
+                                                    let _ = guard
+                                                        .store
+                                                        .upsert_item(&thread_id, &cancelled_action);
+                                                }
+                                                self.emit_event(
+                                                    &thread_id,
+                                                    RuntimeEventPayload::ItemUpserted {
+                                                        item: cancelled_approval,
+                                                    },
+                                                );
+                                                self.emit_event(
+                                                    &thread_id,
+                                                    RuntimeEventPayload::ItemUpserted {
+                                                        item: cancelled_action,
+                                                    },
+                                                );
+
+                                                self.cancel_remaining_tool_calls(
+                                                    &thread_id,
+                                                    &turn_id,
+                                                    &step_assistant_id,
+                                                    remaining_after_this,
+                                                );
+
+                                                let updated_turn_opt = self
+                                                    .state
+                                                    .lock()
+                                                    .ok()
+                                                    .and_then(|g| {
+                                                        g.store
+                                                            .update_turn(
+                                                                &turn_id,
+                                                                TurnStatus::Cancelled,
+                                                                Some("用户已停止生成"),
+                                                                Some(now_millis()),
+                                                            )
+                                                            .ok()
+                                                    });
+                                                if let Some(updated_turn) = updated_turn_opt {
+                                                    self.emit_event(
+                                                        &thread_id,
+                                                        RuntimeEventPayload::TurnUpdated {
+                                                            turn: updated_turn,
+                                                        },
+                                                    );
+                                                }
+                                                break 'turn_loop;
+                                            }
+                                            Some(ApprovalChoice::Reject) => {
+                                                let rejected_action = ConversationItem::Action {
+                                                    id: action_item_id,
+                                                    turn_id: turn_id.clone(),
+                                                    assistant_item_id: Some(step_assistant_id.clone()),
+                                                    tool_call_id: tc.call_id,
+                                                    tool_name: Some(tc.name),
+                                                    arguments_json: Some(args_json_str),
+                                                    verb: prepared.verb,
+                                                    target_label: prepared.target_label,
+                                                    detail: Some("用户已拒绝执行该操作".into()),
+                                                    output_text: Some(
+                                                        "用户拒绝执行该操作。请勿重复提交该修改，直接向用户说明情况或提供替代方案。"
+                                                            .into(),
+                                                    ),
+                                                    diff_preview: prepared.diff_preview,
+                                                    exit_code: None,
+                                                    state: ActionState::Cancelled,
+                                                    operation_id: Some(op_id),
+                                                    artifact_ref: None,
+                                                    created_at: action_created_at,
+                                                };
+                                                if let Ok(mut guard) = self.state.lock() {
+                                                    let _ = guard
+                                                        .store
+                                                        .upsert_item(&thread_id, &rejected_action);
+                                                }
+                                                self.emit_event(
+                                                    &thread_id,
+                                                    RuntimeEventPayload::ItemUpserted {
+                                                        item: rejected_action,
+                                                    },
+                                                );
+                                                continue;
+                                            }
+                                            Some(
+                                                ApprovalChoice::ApproveOnce
+                                                | ApprovalChoice::ApproveForThread,
+                                            ) => {}
+                                        }
                                     }
-                                    self.emit_event(
-                                        &thread_id,
-                                        RuntimeEventPayload::ItemUpserted {
-                                            item: awaiting_action,
-                                        },
-                                    );
-                                    self.emit_event(
-                                        &thread_id,
-                                        RuntimeEventPayload::ItemUpserted {
-                                            item: approval_item,
-                                        },
-                                    );
-                                } else {
+
                                     let running_action = ConversationItem::Action {
                                         id: action_item_id.clone(),
                                         turn_id: turn_id.clone(),
+                                        assistant_item_id: Some(step_assistant_id.clone()),
                                         tool_call_id: tc.call_id.clone(),
+                                        tool_name: Some(tc.name.clone()),
+                                        arguments_json: Some(args_json_str.clone()),
                                         verb: prepared.verb.clone(),
                                         target_label: prepared.target_label.clone(),
                                         detail: prepared.detail.clone(),
+                                        output_text: None,
+                                        diff_preview: prepared.diff_preview.clone(),
+                                        exit_code: None,
                                         state: ActionState::Running,
                                         operation_id: Some(op_id.clone()),
                                         artifact_ref: None,
-                                        created_at: now_millis(),
+                                        created_at: action_created_at,
                                     };
                                     if let Ok(mut guard) = self.state.lock() {
                                         let _ = guard.store.upsert_item(&thread_id, &running_action);
@@ -1090,10 +1545,26 @@ impl SuDexRuntime {
                                     );
 
                                     let permit = ExecutionPermit::mint(&turn_id, &tc.call_id);
-                                    let (final_state, op_state, detail_out, artifact_out) =
-                                        match self.tools.execute(&req, permit).await {
-                                            Ok(out) => {
-                                                let a_state = match out.state {
+                                    let exec_res =
+                                        self.tools.execute(&req, permit, &mut cancel_rx).await;
+
+                                    let turn_was_cancelled = *cancel_rx.borrow();
+                                    let (
+                                        final_state,
+                                        op_state,
+                                        bounded_output,
+                                        detail_out,
+                                        diff_out,
+                                        exit_out,
+                                        artifact_out,
+                                    ) = match exec_res {
+                                        Ok(out) => {
+                                            let a_state = if turn_was_cancelled
+                                                || out.state == OperationState::Cancelled
+                                            {
+                                                ActionState::Cancelled
+                                            } else {
+                                                match out.state {
                                                     OperationState::Queued => ActionState::Queued,
                                                     OperationState::Running => ActionState::Running,
                                                     OperationState::Succeeded => {
@@ -1104,33 +1575,78 @@ impl SuDexRuntime {
                                                         ActionState::Cancelled
                                                     }
                                                     OperationState::Unknown => ActionState::Unknown,
-                                                };
+                                                }
+                                            };
+                                            let effective_op_state = if turn_was_cancelled {
+                                                OperationState::Cancelled
+                                            } else {
+                                                out.state
+                                            };
+                                            let clipped_out = truncate_tool_output_utf8(
+                                                &out.output_text,
+                                                MAX_ACTION_OUTPUT_TEXT_BYTES,
+                                            );
+                                            let d_out = out.detail.or_else(|| {
+                                                let preview: String =
+                                                    clipped_out.chars().take(160).collect();
+                                                (!preview.trim().is_empty()).then_some(preview)
+                                            });
+                                            (
+                                                a_state,
+                                                effective_op_state,
+                                                Some(clipped_out),
+                                                d_out,
+                                                out.diff_preview.or(prepared.diff_preview),
+                                                out.exit_code,
+                                                out.artifact_ref,
+                                            )
+                                        }
+                                        Err(err) => {
+                                            if turn_was_cancelled {
                                                 (
-                                                    a_state,
-                                                    out.state,
-                                                    out.detail.or(Some(out.output_text)),
-                                                    out.artifact_ref,
+                                                    ActionState::Cancelled,
+                                                    OperationState::Cancelled,
+                                                    Some("用户已停止，执行已中断".into()),
+                                                    Some("用户已停止，执行已中断".into()),
+                                                    prepared.diff_preview,
+                                                    None,
+                                                    None,
+                                                )
+                                            } else {
+                                                let formatted_err = format!("工具执行失败：{err}");
+                                                (
+                                                    ActionState::Failed,
+                                                    OperationState::Failed,
+                                                    Some(truncate_tool_output_utf8(
+                                                        &formatted_err,
+                                                        MAX_ACTION_OUTPUT_TEXT_BYTES,
+                                                    )),
+                                                    Some(err),
+                                                    prepared.diff_preview,
+                                                    None,
+                                                    None,
                                                 )
                                             }
-                                            Err(err) => (
-                                                ActionState::Failed,
-                                                OperationState::Failed,
-                                                Some(err),
-                                                None,
-                                            ),
-                                        };
+                                        }
+                                    };
 
                                     let done_action = ConversationItem::Action {
                                         id: action_item_id.clone(),
                                         turn_id: turn_id.clone(),
+                                        assistant_item_id: Some(step_assistant_id.clone()),
                                         tool_call_id: tc.call_id,
+                                        tool_name: Some(tc.name),
+                                        arguments_json: Some(args_json_str),
                                         verb: prepared.verb,
                                         target_label: prepared.target_label,
                                         detail: detail_out.clone(),
+                                        output_text: bounded_output,
+                                        diff_preview: diff_out,
+                                        exit_code: exit_out,
                                         state: final_state,
                                         operation_id: Some(op_id.clone()),
                                         artifact_ref: artifact_out,
-                                        created_at: now_millis(),
+                                        created_at: action_created_at,
                                     };
                                     if let Ok(mut guard) = self.state.lock() {
                                         let _ = guard.store.upsert_item(&thread_id, &done_action);
@@ -1148,119 +1664,210 @@ impl SuDexRuntime {
                                         &thread_id,
                                         RuntimeEventPayload::ItemUpserted { item: done_action },
                                     );
+
+                                    if turn_was_cancelled || final_state == ActionState::Cancelled {
+                                        if turn_was_cancelled {
+                                            self.cancel_remaining_tool_calls(
+                                                &thread_id,
+                                                &turn_id,
+                                                &step_assistant_id,
+                                                remaining_after_this,
+                                            );
+                                            let updated_turn_opt = self
+                                                .state
+                                                .lock()
+                                                .ok()
+                                                .and_then(|g| {
+                                                    g.store
+                                                        .update_turn(
+                                                            &turn_id,
+                                                            TurnStatus::Cancelled,
+                                                            Some("用户已停止生成"),
+                                                            Some(now_millis()),
+                                                        )
+                                                        .ok()
+                                                });
+                                            if let Some(updated_turn) = updated_turn_opt {
+                                                self.emit_event(
+                                                    &thread_id,
+                                                    RuntimeEventPayload::TurnUpdated {
+                                                        turn: updated_turn,
+                                                    },
+                                                );
+                                            }
+                                            break 'turn_loop;
+                                        }
+                                    }
                                 }
-                            }
-                            Err(prep_err) => {
-                                let failed_action = ConversationItem::Action {
-                                    id: self.next_id("item"),
-                                    turn_id: turn_id.clone(),
-                                    tool_call_id: tc.call_id,
-                                    verb: "调用工具".into(),
-                                    target_label: tc.name,
-                                    detail: Some(prep_err),
-                                    state: ActionState::Failed,
-                                    operation_id: None,
-                                    artifact_ref: None,
-                                    created_at: now_millis(),
-                                };
-                                if let Ok(mut guard) = self.state.lock() {
-                                    let _ = guard.store.upsert_item(&thread_id, &failed_action);
+                                Err(prep_err) => {
+                                    let formatted_prep_err = format!("工具准备失败：{prep_err}");
+                                    let failed_action = ConversationItem::Action {
+                                        id: self.next_id("item"),
+                                        turn_id: turn_id.clone(),
+                                        assistant_item_id: Some(step_assistant_id.clone()),
+                                        tool_call_id: tc.call_id,
+                                        tool_name: Some(tc.name.clone()),
+                                        arguments_json: Some(args_json_str),
+                                        verb: "调用工具".into(),
+                                        target_label: tc.name,
+                                        detail: Some(prep_err),
+                                        output_text: Some(truncate_tool_output_utf8(
+                                            &formatted_prep_err,
+                                            MAX_ACTION_OUTPUT_TEXT_BYTES,
+                                        )),
+                                        diff_preview: None,
+                                        exit_code: None,
+                                        state: ActionState::Failed,
+                                        operation_id: None,
+                                        artifact_ref: None,
+                                        created_at: now_millis(),
+                                    };
+                                    if let Ok(mut guard) = self.state.lock() {
+                                        let _ = guard.store.upsert_item(&thread_id, &failed_action);
+                                    }
+                                    self.emit_event(
+                                        &thread_id,
+                                        RuntimeEventPayload::ItemUpserted {
+                                            item: failed_action,
+                                        },
+                                    );
                                 }
-                                self.emit_event(
-                                    &thread_id,
-                                    RuntimeEventPayload::ItemUpserted {
-                                        item: failed_action,
-                                    },
-                                );
                             }
                         }
-                    }
 
-                    // If this turn executed local tool Actions without sending a server-side
-                    // `function_call_output` continuation loop, do NOT store `response_id` as a
-                    // skip-prior-history continuation; next turn compiles portable history with Action summaries.
-                    let mut continuation_data = res.continuation;
-                    if had_local_tool_calls {
-                        continuation_data.response_id = None;
-                    }
-
-                    let mut updated_turn_opt = None;
-                    if let Ok(guard) = self.state.lock() {
-                        if let Ok(Some(snap)) =
-                            guard.store.load_snapshot(&thread_id, self.current_seq())
-                        {
-                            let prefix_hash = compute_portable_history_hash(&snap.items);
-                            let cont = StoredContinuation {
-                                id: self.next_id("cont"),
-                                thread_id: thread_id.clone(),
-                                turn_id: turn_id.clone(),
-                                assistant_item_id: Some(assistant_item_id.clone()),
-                                segment_id: segment_id.clone(),
-                                provider_id: provider.id.clone(),
-                                endpoint: provider.endpoint.clone(),
-                                protocol: provider.protocol,
-                                model_id: model_id.clone(),
-                                adapter_version: ADAPTER_VERSION.to_string(),
-                                history_prefix_hash: prefix_hash,
-                                data: continuation_data,
+                        if round + 1 == MAX_TOOL_ROUNDS {
+                            let budget_notice = ConversationItem::SystemNotice {
+                                id: self.next_id("item"),
+                                turn_id: Some(turn_id.clone()),
+                                tone: NoticeTone::Warning,
+                                text: format!(
+                                    "已达到单轮工具调用安全上限（{MAX_TOOL_ROUNDS} 步），已停止自动循环，请核对当前结果后继续追问。"
+                                ),
                                 created_at: now_millis(),
                             };
-                            let _ = guard.store.insert_continuation(&cont);
+                            let mut updated_turn_opt = None;
+                            if let Ok(mut guard) = self.state.lock() {
+                                let _ = guard.store.upsert_item(&thread_id, &budget_notice);
+                                updated_turn_opt = guard
+                                    .store
+                                    .update_turn(
+                                        &turn_id,
+                                        TurnStatus::Completed,
+                                        None,
+                                        Some(now_millis()),
+                                    )
+                                    .ok();
+                            }
+                            self.emit_event(
+                                &thread_id,
+                                RuntimeEventPayload::ItemUpserted {
+                                    item: budget_notice,
+                                },
+                            );
+                            if let Some(updated_turn) = updated_turn_opt {
+                                self.emit_event(
+                                    &thread_id,
+                                    RuntimeEventPayload::TurnUpdated { turn: updated_turn },
+                                );
+                            }
+                            break 'turn_loop;
                         }
-                        updated_turn_opt = guard
-                            .store
-                            .update_turn(&turn_id, TurnStatus::Completed, None, Some(now_millis()))
-                            .ok();
                     }
-                    if let Some(updated_turn) = updated_turn_opt {
+                    StreamTermination::Cancelled => {
+                        let cancelled_assistant = ConversationItem::AssistantMessage {
+                            id: step_assistant_id,
+                            turn_id: turn_id.clone(),
+                            text: res.full_text,
+                            provider_id: provider.id,
+                            model_id,
+                            streaming: false,
+                            interrupted: true,
+                            created_at: assistant_created_at,
+                        };
+                        let mut updated_turn_opt = None;
+                        if let Ok(mut guard) = self.state.lock() {
+                            let _ = guard.store.upsert_item(&thread_id, &cancelled_assistant);
+                            updated_turn_opt = guard
+                                .store
+                                .update_turn(
+                                    &turn_id,
+                                    TurnStatus::Cancelled,
+                                    Some("用户已停止生成"),
+                                    Some(now_millis()),
+                                )
+                                .ok();
+                        }
                         self.emit_event(
                             &thread_id,
-                            RuntimeEventPayload::TurnUpdated { turn: updated_turn },
+                            RuntimeEventPayload::ItemUpserted {
+                                item: cancelled_assistant,
+                            },
                         );
+                        if let Some(updated_turn) = updated_turn_opt {
+                            self.emit_event(
+                                &thread_id,
+                                RuntimeEventPayload::TurnUpdated { turn: updated_turn },
+                            );
+                        }
+                        break 'turn_loop;
                     }
-                }
-                StreamTermination::Cancelled => {
-                    let cancelled_assistant = ConversationItem::AssistantMessage {
-                        id: assistant_item_id,
-                        turn_id: turn_id.clone(),
-                        text: res.full_text,
-                        provider_id: provider.id,
-                        model_id,
-                        streaming: false,
-                        interrupted: true,
-                        created_at: assistant_created_at,
-                    };
-                    let mut updated_turn_opt = None;
-                    if let Ok(mut guard) = self.state.lock() {
-                        let _ = guard.store.upsert_item(&thread_id, &cancelled_assistant);
-                        updated_turn_opt = guard
-                            .store
-                            .update_turn(
-                                &turn_id,
-                                TurnStatus::Cancelled,
-                                Some("用户已停止生成"),
-                                Some(now_millis()),
-                            )
-                            .ok();
-                    }
-                    self.emit_event(
-                        &thread_id,
-                        RuntimeEventPayload::ItemUpserted {
-                            item: cancelled_assistant,
-                        },
-                    );
-                    if let Some(updated_turn) = updated_turn_opt {
+                    StreamTermination::Interrupted(reason) => {
+                        let interrupted_assistant = ConversationItem::AssistantMessage {
+                            id: step_assistant_id,
+                            turn_id: turn_id.clone(),
+                            text: res.full_text,
+                            provider_id: provider.id,
+                            model_id,
+                            streaming: false,
+                            interrupted: true,
+                            created_at: assistant_created_at,
+                        };
+                        let notice = ConversationItem::SystemNotice {
+                            id: self.next_id("item"),
+                            turn_id: Some(turn_id.clone()),
+                            tone: NoticeTone::Warning,
+                            text: reason.clone(),
+                            created_at: now_millis(),
+                        };
+                        let mut updated_turn_opt = None;
+                        if let Ok(mut guard) = self.state.lock() {
+                            let _ = guard.store.upsert_item(&thread_id, &interrupted_assistant);
+                            let _ = guard.store.upsert_item(&thread_id, &notice);
+                            updated_turn_opt = guard
+                                .store
+                                .update_turn(
+                                    &turn_id,
+                                    TurnStatus::Interrupted,
+                                    Some(&reason),
+                                    Some(now_millis()),
+                                )
+                                .ok();
+                        }
                         self.emit_event(
                             &thread_id,
-                            RuntimeEventPayload::TurnUpdated { turn: updated_turn },
+                            RuntimeEventPayload::ItemUpserted {
+                                item: interrupted_assistant,
+                            },
                         );
+                        self.emit_event(&thread_id, RuntimeEventPayload::ItemUpserted { item: notice });
+                        if let Some(updated_turn) = updated_turn_opt {
+                            self.emit_event(
+                                &thread_id,
+                                RuntimeEventPayload::TurnUpdated { turn: updated_turn },
+                            );
+                        }
+                        break 'turn_loop;
                     }
-                }
-                StreamTermination::Interrupted(reason) => {
-                    let interrupted_assistant = ConversationItem::AssistantMessage {
-                        id: assistant_item_id,
+                },
+                Err(err_msg) => {
+                    let partial = live_text
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
+                    let failed_assistant = ConversationItem::AssistantMessage {
+                        id: step_assistant_id,
                         turn_id: turn_id.clone(),
-                        text: res.full_text,
+                        text: partial,
                         provider_id: provider.id,
                         model_id,
                         streaming: false,
@@ -1270,20 +1877,20 @@ impl SuDexRuntime {
                     let notice = ConversationItem::SystemNotice {
                         id: self.next_id("item"),
                         turn_id: Some(turn_id.clone()),
-                        tone: NoticeTone::Warning,
-                        text: reason.clone(),
+                        tone: NoticeTone::Danger,
+                        text: err_msg.clone(),
                         created_at: now_millis(),
                     };
                     let mut updated_turn_opt = None;
                     if let Ok(mut guard) = self.state.lock() {
-                        let _ = guard.store.upsert_item(&thread_id, &interrupted_assistant);
+                        let _ = guard.store.upsert_item(&thread_id, &failed_assistant);
                         let _ = guard.store.upsert_item(&thread_id, &notice);
                         updated_turn_opt = guard
                             .store
                             .update_turn(
                                 &turn_id,
-                                TurnStatus::Interrupted,
-                                Some(&reason),
+                                TurnStatus::Failed,
+                                Some(&err_msg),
                                 Some(now_millis()),
                             )
                             .ok();
@@ -1291,7 +1898,7 @@ impl SuDexRuntime {
                     self.emit_event(
                         &thread_id,
                         RuntimeEventPayload::ItemUpserted {
-                            item: interrupted_assistant,
+                            item: failed_assistant,
                         },
                     );
                     self.emit_event(&thread_id, RuntimeEventPayload::ItemUpserted { item: notice });
@@ -1301,56 +1908,7 @@ impl SuDexRuntime {
                             RuntimeEventPayload::TurnUpdated { turn: updated_turn },
                         );
                     }
-                }
-            },
-            Err(err_msg) => {
-                let partial = live_text
-                    .lock()
-                    .map(|g| g.clone())
-                    .unwrap_or_default();
-                let failed_assistant = ConversationItem::AssistantMessage {
-                    id: assistant_item_id,
-                    turn_id: turn_id.clone(),
-                    text: partial,
-                    provider_id: provider.id,
-                    model_id,
-                    streaming: false,
-                    interrupted: true,
-                    created_at: assistant_created_at,
-                };
-                let notice = ConversationItem::SystemNotice {
-                    id: self.next_id("item"),
-                    turn_id: Some(turn_id.clone()),
-                    tone: NoticeTone::Danger,
-                    text: err_msg.clone(),
-                    created_at: now_millis(),
-                };
-                let mut updated_turn_opt = None;
-                if let Ok(mut guard) = self.state.lock() {
-                    let _ = guard.store.upsert_item(&thread_id, &failed_assistant);
-                    let _ = guard.store.upsert_item(&thread_id, &notice);
-                    updated_turn_opt = guard
-                        .store
-                        .update_turn(
-                            &turn_id,
-                            TurnStatus::Failed,
-                            Some(&err_msg),
-                            Some(now_millis()),
-                        )
-                        .ok();
-                }
-                self.emit_event(
-                    &thread_id,
-                    RuntimeEventPayload::ItemUpserted {
-                        item: failed_assistant,
-                    },
-                );
-                self.emit_event(&thread_id, RuntimeEventPayload::ItemUpserted { item: notice });
-                if let Some(updated_turn) = updated_turn_opt {
-                    self.emit_event(
-                        &thread_id,
-                        RuntimeEventPayload::TurnUpdated { turn: updated_turn },
-                    );
+                    break 'turn_loop;
                 }
             }
         }
@@ -1414,6 +1972,48 @@ impl SuDexRuntime {
 
         self.turn_done_notify.notify_waiters();
     }
+
+    fn cancel_remaining_tool_calls(
+        &self,
+        thread_id: &str,
+        turn_id: &str,
+        step_assistant_id: &str,
+        remaining: &[CompletedToolCall],
+    ) {
+        if remaining.is_empty() {
+            return;
+        }
+        let mut emitted = Vec::with_capacity(remaining.len());
+        for rem in remaining {
+            let rem_args_json =
+                serde_json::to_string(&rem.arguments).unwrap_or_else(|_| "{}".to_string());
+            let cancelled_sibling = ConversationItem::Action {
+                id: self.next_id("item"),
+                turn_id: turn_id.to_string(),
+                assistant_item_id: Some(step_assistant_id.to_string()),
+                tool_call_id: rem.call_id.clone(),
+                tool_name: Some(rem.name.clone()),
+                arguments_json: Some(rem_args_json),
+                verb: "调用工具".into(),
+                target_label: rem.name.clone(),
+                detail: Some("前序操作已取消，未执行后续工具调用".into()),
+                output_text: Some("操作已随轮次取消".into()),
+                diff_preview: None,
+                exit_code: None,
+                state: ActionState::Cancelled,
+                operation_id: None,
+                artifact_ref: None,
+                created_at: now_millis(),
+            };
+            if let Ok(mut guard) = self.state.lock() {
+                let _ = guard.store.upsert_item(thread_id, &cancelled_sibling);
+            }
+            emitted.push(cancelled_sibling);
+        }
+        for item in emitted {
+            self.emit_event(thread_id, RuntimeEventPayload::ItemUpserted { item });
+        }
+    }
 }
 
 fn format_model_label(providers: &[ProviderProfile], provider_id: &str, model_id: &str) -> String {
@@ -1450,6 +2050,25 @@ pub fn now_millis() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+async fn wait_turn_cancelled(rx: &mut watch::Receiver<bool>) {
+    while !*rx.borrow() {
+        if rx.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+fn truncate_tool_output_utf8(raw: &str, max_bytes: usize) -> String {
+    if raw.len() <= max_bytes {
+        return raw.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !raw.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n...[工具输出已截断]", &raw[..end])
 }
 
 #[cfg(test)]
@@ -1574,9 +2193,11 @@ mod tests {
                     target_label: target,
                     detail: None,
                     requires_approval: false,
+                    approval_category: None,
                     approval_title: None,
                     approval_steps: Vec::new(),
                     plan_digest: None,
+                    diff_preview: None,
                 })
             })
         }
@@ -1585,6 +2206,7 @@ mod tests {
             &'a self,
             _call: &'a ToolCallRequest,
             _permit: ExecutionPermit,
+            _cancel_rx: &'a mut watch::Receiver<bool>,
         ) -> BoxToolFuture<'a, ToolExecutionOutput> {
             self.execute_calls.fetch_add(1, Ordering::SeqCst);
             Box::pin(async {
@@ -1593,6 +2215,8 @@ mod tests {
                     state: OperationState::Succeeded,
                     output_text: "server { listen 443 ssl; }".into(),
                     detail: Some("已完成配置读取".into()),
+                    diff_preview: None,
+                    exit_code: None,
                     artifact_ref: None,
                 })
             })
@@ -2179,14 +2803,38 @@ mod tests {
                     &ConversationItem::Action {
                         id: "item-act-1".into(),
                         turn_id: "turn-crash-1".into(),
+                        assistant_item_id: Some("item-stream-1".into()),
                         tool_call_id: "tc-1".into(),
+                        tool_name: None,
+                        arguments_json: None,
                         verb: "重启服务".into(),
                         target_label: "nginx.service".into(),
                         detail: Some("正在执行 systemctl reload".into()),
+                        output_text: None,
+                        diff_preview: None,
+                        exit_code: None,
                         state: ActionState::Running,
                         operation_id: Some("op-1".into()),
                         artifact_ref: None,
                         created_at: 1_020,
+                    },
+                )
+                .unwrap();
+            store
+                .upsert_item(
+                    "th-1",
+                    &ConversationItem::Approval {
+                        id: "item-app-1".into(),
+                        turn_id: "turn-crash-1".into(),
+                        approval_id: "approval-crash-1".into(),
+                        title: "确认修改配置".into(),
+                        scope_label: "nginx.conf".into(),
+                        steps: vec!["写入配置".into()],
+                        plan_digest: "digest-1".into(),
+                        diff_preview: None,
+                        decision: None,
+                        cancelled: false,
+                        created_at: 1_025,
                     },
                 )
                 .unwrap();
@@ -2224,6 +2872,21 @@ mod tests {
             })
             .unwrap();
         assert_eq!(recovered_msg, (false, true, "生成到一半的回复"));
+
+        let recovered_approval_cancelled = snap
+            .items
+            .iter()
+            .find_map(|it| match it {
+                ConversationItem::Approval {
+                    id,
+                    decision,
+                    cancelled,
+                    ..
+                } if id == "item-app-1" => Some((decision.is_none(), *cancelled)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(recovered_approval_cancelled, (true, true));
 
         let recovered_action = snap
             .items
@@ -2697,7 +3360,7 @@ mod tests {
         let captured_clone = Arc::clone(&captured);
 
         let server = tokio::spawn(async move {
-            // Turn 1: OpenAI Responses emits a function_call -> executed locally into ConversationItem::Action
+            // Turn 1 Step 1: OpenAI Responses emits a function_call -> executed locally into ConversationItem::Action
             {
                 let (mut sock, _) = listener.accept().await.unwrap();
                 let req = read_http_request(&mut sock).await;
@@ -2712,7 +3375,20 @@ mod tests {
                 );
                 sock.write_all(sse.as_bytes()).await.unwrap();
             }
-            // Turn 2: Next user turn MUST NOT pass resp_unclosed_fn_1 and MUST include the Action summary in input
+            // Turn 1 Step 2: Multi-step loop feeds function_call + function_call_output back to close the tool turn
+            {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let req = read_http_request(&mut sock).await;
+                captured_clone.lock().unwrap().push(req);
+                write_sse_headers(&mut sock).await;
+                let sse = concat!(
+                    "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_step_2\",\"status\":\"in_progress\"}}\n\n",
+                    "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"配置已读取：监听 443 SSL。\"}\n\n",
+                    "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_step_2\",\"status\":\"completed\"}}\n\n"
+                );
+                sock.write_all(sse.as_bytes()).await.unwrap();
+            }
+            // Turn 2: Next user turn MUST NOT pass bare previous_response_id and MUST preserve aligned tool history
             {
                 let (mut sock, _) = listener.accept().await.unwrap();
                 let req = read_http_request(&mut sock).await;
@@ -2790,10 +3466,16 @@ mod tests {
         server.await.unwrap();
 
         let reqs = captured.lock().unwrap();
+        assert_eq!(reqs.len(), 3);
         assert!(reqs[1].body.get("previous_response_id").is_none());
-        let turn2_body_str = serde_json::to_string(&reqs[1].body["input"]).unwrap();
+        let step2_input_str = serde_json::to_string(&reqs[1].body["input"]).unwrap();
+        assert!(step2_input_str.contains("function_call_output"));
+        assert!(step2_input_str.contains("listen 443 ssl"));
+
+        assert!(reqs[2].body.get("previous_response_id").is_none());
+        let turn2_body_str = serde_json::to_string(&reqs[2].body["input"]).unwrap();
         assert!(turn2_body_str.contains("/etc/nginx/conf.d/app.conf"));
-        assert!(turn2_body_str.contains("已完成配置读取"));
+        assert!(turn2_body_str.contains("listen 443 ssl"));
     }
 
     #[tokio::test]
@@ -2924,5 +3606,257 @@ mod tests {
         assert_eq!(tool_counter.execute_calls.load(Ordering::SeqCst), 0);
 
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_11_interrupt_during_approval_cancels_approval_and_sibling_tools_and_blocks_workspace_switch() {
+        struct ApprovalMockToolProvider;
+
+        impl ToolProvider for ApprovalMockToolProvider {
+            fn tools(&self) -> Vec<ToolSpec> {
+                vec![ToolSpec {
+                    name: "file_edit".into(),
+                    description: "Edit file".into(),
+                    input_schema: json!({"type": "object"}),
+                }]
+            }
+
+            fn set_workspace(&self, root_path: Option<String>) -> Result<WorkspaceInfo, String> {
+                Ok(WorkspaceInfo {
+                    root_path,
+                    display_name: Some("MockWS".into()),
+                    is_git_repo: true,
+                    has_sukit_skill: false,
+                    has_sukit_checker: false,
+                })
+            }
+
+            fn prepare<'a>(&'a self, call: &'a ToolCallRequest) -> BoxToolFuture<'a, PreparedAction> {
+                let target = call
+                    .arguments
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_string();
+                Box::pin(async move {
+                    Ok(PreparedAction {
+                        verb: "修改文件".into(),
+                        target_label: target.clone(),
+                        detail: Some("+1 / -0 行".into()),
+                        requires_approval: true,
+                        approval_category: Some("file_edit".into()),
+                        approval_title: Some(format!("确认修改 {target}")),
+                        approval_steps: vec![format!("写入 {target}")],
+                        plan_digest: Some("digest-fixed".into()),
+                        diff_preview: Some("@@ -1 +1,2 @@".into()),
+                    })
+                })
+            }
+
+            fn execute<'a>(
+                &'a self,
+                _call: &'a ToolCallRequest,
+                _permit: ExecutionPermit,
+                _cancel_rx: &'a mut watch::Receiver<bool>,
+            ) -> BoxToolFuture<'a, ToolExecutionOutput> {
+                Box::pin(async {
+                    panic!("execute must never run when turn is interrupted at approval");
+                })
+            }
+
+            fn query<'a>(&'a self, _operation_id: &'a str) -> BoxToolFuture<'a, OperationState> {
+                Box::pin(async { Ok(OperationState::Unknown) })
+            }
+
+            fn cancel<'a>(&'a self, _operation_id: &'a str) -> BoxToolFuture<'a, ()> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            // Turn 1: emits TWO parallel file_edit calls -> first pauses at Approval -> interrupted!
+            {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let _ = read_http_request(&mut sock).await;
+                write_sse_headers(&mut sock).await;
+                let sse = concat!(
+                    "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m_app_cancel\"}}\n\n",
+                    "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"file_edit\",\"input\":{}}}\n\n",
+                    "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"a.tsx\\\"}\"}}\n\n",
+                    "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+                    "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_2\",\"name\":\"file_edit\",\"input\":{}}}\n\n",
+                    "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"b.tsx\\\"}\"}}\n\n",
+                    "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+                    "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n",
+                    "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+                );
+                sock.write_all(sse.as_bytes()).await.unwrap();
+            }
+            // Turn 2: after interrupt_turn, user can immediately send a fresh prompt cleanly!
+            {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let req = read_http_request(&mut sock).await;
+                let msgs = req.body["messages"].as_array().unwrap();
+                // Both cancelled tool_use calls from Turn 1 are closed with is_error=true tool_results!
+                assert_eq!(msgs[1]["role"], "assistant");
+                assert_eq!(msgs[1]["content"].as_array().unwrap().len(), 2);
+                assert_eq!(msgs[2]["role"], "user");
+                assert_eq!(msgs[2]["content"][0]["type"], "tool_result");
+                assert_eq!(msgs[2]["content"][0]["is_error"], true);
+                assert_eq!(msgs[2]["content"][1]["type"], "tool_result");
+                assert_eq!(msgs[2]["content"][1]["is_error"], true);
+
+                write_sse_headers(&mut sock).await;
+                let sse = concat!(
+                    "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m_next_ok\"}}\n\n",
+                    "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                    "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"已恢复正常对话。\"}}\n\n",
+                    "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+                    "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+                    "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+                );
+                sock.write_all(sse.as_bytes()).await.unwrap();
+            }
+        });
+
+        let secrets = Arc::new(MemorySecretStore::new());
+        let rt = SuDexRuntime::open_in_memory(
+            secrets,
+            Some(Arc::new(ApprovalMockToolProvider) as Arc<dyn ToolProvider>),
+        )
+        .unwrap();
+
+        let p = rt
+            .save_provider(SaveProviderInput {
+                id: Some("ant-cancel-test".into()),
+                name: "Claude Cancel Test".into(),
+                protocol: WireProtocol::AnthropicMessages,
+                endpoint: format!("http://{addr}/v1/messages"),
+                api_key: None,
+                clear_api_key: false,
+                models: vec![ModelOption {
+                    id: "claude".into(),
+                    label: "Claude".into(),
+                }],
+                default_model: "claude".into(),
+                capabilities: None,
+            })
+            .unwrap();
+
+        let th = rt
+            .create_thread(CreateThreadInput {
+                title: None,
+                scope_label: None,
+                provider_id: Some(p.id),
+                model_id: Some("claude".into()),
+            })
+            .unwrap();
+
+        let mut rx = rt.subscribe();
+        let StartTurnOutcome::Started { turn: t1, .. } = rt
+            .start_turn(StartTurnInput {
+                thread_id: th.id.clone(),
+                client_command_id: "cmd-app-cancel-1".into(),
+                text: "同时编辑两个文件".into(),
+                context_label: None,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+
+        // Wait until first Approval item arrives
+        loop {
+            let ev = rx.recv().await.unwrap();
+            if matches!(
+                ev.payload,
+                RuntimeEventPayload::ItemUpserted {
+                    item: ConversationItem::Approval {
+                        decision: None,
+                        cancelled: false,
+                        ..
+                    }
+                }
+            ) {
+                break;
+            }
+        }
+
+        // Switching workspace while turn is awaiting approval MUST be blocked (P1-2)!
+        let ws_switch_err = rt
+            .set_workspace(SetWorkspaceInput {
+                root_path: Some("D:\\OtherWorkspace".into()),
+            })
+            .unwrap_err();
+        assert!(ws_switch_err.contains("等待审批") || ws_switch_err.contains("正在运行"));
+
+        // Click Stop (`interrupt_turn`) while awaiting approval (P0-1)!
+        rt.interrupt_turn(&th.id).unwrap();
+        let finished_t1 = rt.wait_for_turn(&t1.id).await.unwrap();
+        assert_eq!(finished_t1.status, TurnStatus::Cancelled);
+
+        let snap_after_cancel = rt.open_thread(&th.id).unwrap();
+        // Approval must be marked cancelled=true!
+        let app_cancelled = snap_after_cancel
+            .items
+            .iter()
+            .find_map(|it| match it {
+                ConversationItem::Approval {
+                    decision,
+                    cancelled,
+                    ..
+                } => Some((decision.is_none(), *cancelled)),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(app_cancelled, (true, true));
+
+        // Both tu_1 and tu_2 Actions must be Cancelled!
+        let cancelled_actions: Vec<_> = snap_after_cancel
+            .items
+            .iter()
+            .filter(|it| {
+                matches!(
+                    it,
+                    ConversationItem::Action {
+                        state: ActionState::Cancelled,
+                        ..
+                    }
+                )
+            })
+            .collect();
+        assert_eq!(cancelled_actions.len(), 2);
+
+        // Workspace switch now succeeds once turn is stopped!
+        rt.set_workspace(SetWorkspaceInput {
+            root_path: Some("D:\\CleanWorkspace".into()),
+        })
+        .unwrap();
+
+        // Next user turn immediately starts and completes cleanly with 0 protocol errors!
+        let StartTurnOutcome::Started { turn: t2, .. } = rt
+            .start_turn(StartTurnInput {
+                thread_id: th.id.clone(),
+                client_command_id: "cmd-app-cancel-2".into(),
+                text: "继续对话".into(),
+                context_label: None,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        let finished_t2 = rt.wait_for_turn(&t2.id).await.unwrap();
+        if let Err(join_err) = server.await {
+            panic!("mock server panicked: {join_err:?} | t2 error: {:?}", finished_t2.error);
+        }
+        assert_eq!(
+            finished_t2.status,
+            TurnStatus::Completed,
+            "t2 error: {:?}",
+            finished_t2.error
+        );
     }
 }

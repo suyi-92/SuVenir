@@ -144,6 +144,12 @@ impl HistoryStore {
                 body,
                 tokenize = 'trigram'
             );
+
+            CREATE TABLE IF NOT EXISTS metadata (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
             ",
         )
         .map_err(|e| format!("初始化 SQLite 表结构失败：{e}"))?;
@@ -297,6 +303,86 @@ impl HistoryStore {
                 )
                 .map_err(|e| format!("收口残留轮次失败：{e}"))?;
 
+                // Also cancel any lingering AwaitingApproval / Proposed actions belonging to this interrupted turn
+                {
+                    let mut act_stmt = tx
+                        .prepare(
+                            "SELECT id, payload_json FROM items WHERE turn_id = ?1 AND kind = 'action'",
+                        )
+                        .map_err(|e| format!("查询残留待审批动作失败：{e}"))?;
+                    let act_rows: Vec<(String, String)> = act_stmt
+                        .query_map(params![turn_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                        .map_err(|e| format!("遍历残留待审批动作失败：{e}"))?
+                        .collect::<Result<_, _>>()
+                        .map_err(|e| format!("读取残留待审批动作失败：{e}"))?;
+                    drop(act_stmt);
+
+                    for (act_id, raw_json) in act_rows {
+                        if let Ok(mut item) = serde_json::from_str::<ConversationItem>(&raw_json) {
+                            let mut changed = false;
+                            if let ConversationItem::Action { state, detail, .. } = &mut item {
+                                if matches!(state, ActionState::Proposed | ActionState::AwaitingApproval) {
+                                    *state = ActionState::Cancelled;
+                                    *detail = Some("上次运行中断，待审批操作已自动取消".into());
+                                    changed = true;
+                                }
+                            }
+                            if changed {
+                                let updated_json = serde_json::to_string(&item)
+                                    .map_err(|e| format!("序列化取消动作失败：{e}"))?;
+                                let body = item.search_body();
+                                tx.execute(
+                                    "UPDATE items SET payload_json = ?1, search_body = ?2, interrupted = 1 WHERE id = ?3",
+                                    params![updated_json, body, act_id],
+                                )
+                                .map_err(|e| format!("更新残留待审批动作失败：{e}"))?;
+                                sync_fts_item_in_tx(&tx, &thread_id, &act_id, &body)?;
+                            }
+                        }
+                    }
+                }
+
+                // Reconcile any lingering undecided Approval items (`decision == null && !cancelled`) -> `cancelled = true`
+                {
+                    let mut app_stmt = tx
+                        .prepare(
+                            "SELECT id, payload_json FROM items WHERE turn_id = ?1 AND kind = 'approval'",
+                        )
+                        .map_err(|e| format!("查询残留待决审批失败：{e}"))?;
+                    let app_rows: Vec<(String, String)> = app_stmt
+                        .query_map(params![turn_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                        .map_err(|e| format!("遍历残留待决审批失败：{e}"))?
+                        .collect::<Result<_, _>>()
+                        .map_err(|e| format!("读取残留待决审批失败：{e}"))?;
+                    drop(app_stmt);
+
+                    for (app_id, raw_json) in app_rows {
+                        if let Ok(mut item) = serde_json::from_str::<ConversationItem>(&raw_json) {
+                            let mut changed = false;
+                            if let ConversationItem::Approval {
+                                decision,
+                                cancelled,
+                                ..
+                            } = &mut item
+                            {
+                                if decision.is_none() && !*cancelled {
+                                    *cancelled = true;
+                                    changed = true;
+                                }
+                            }
+                            if changed {
+                                let updated_json = serde_json::to_string(&item)
+                                    .map_err(|e| format!("序列化取消审批失败：{e}"))?;
+                                tx.execute(
+                                    "UPDATE items SET payload_json = ?1, interrupted = 1 WHERE id = ?2",
+                                    params![updated_json, app_id],
+                                )
+                                .map_err(|e| format!("更新残留审批状态失败：{e}"))?;
+                            }
+                        }
+                    }
+                }
+
                 let next_seq: i64 = tx
                     .query_row(
                         "SELECT COALESCE(MAX(seq_order), 0) + 1 FROM items WHERE thread_id = ?1",
@@ -336,6 +422,54 @@ impl HistoryStore {
         tx.commit()
             .map_err(|e| format!("提交崩溃恢复事务失败：{e}"))?;
         Ok(())
+    }
+
+    pub fn get_metadata(&self, key: &str) -> Result<Option<String>, String> {
+        self.conn
+            .query_row(
+                "SELECT value FROM metadata WHERE key = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("读取元数据 {key} 失败：{e}"))
+    }
+
+    pub fn set_metadata(&self, key: &str, value: Option<&str>, now_ms: i64) -> Result<(), String> {
+        match value {
+            Some(v) => {
+                self.conn
+                    .execute(
+                        "INSERT INTO metadata (key, value, updated_at) VALUES (?1, ?2, ?3)
+                         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                        params![key, v, now_ms],
+                    )
+                    .map_err(|e| format!("写入元数据 {key} 失败：{e}"))?;
+            }
+            None => {
+                self.conn
+                    .execute("DELETE FROM metadata WHERE key = ?1", params![key])
+                    .map_err(|e| format!("删除元数据 {key} 失败：{e}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn turn_ids_for_segment(
+        &self,
+        thread_id: &str,
+        segment_id: &str,
+    ) -> Result<HashSet<String>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM turns WHERE thread_id = ?1 AND segment_id = ?2")
+            .map_err(|e| format!("查询同段轮次失败：{e}"))?;
+        let ids = stmt
+            .query_map(params![thread_id, segment_id], |row| row.get::<_, String>(0))
+            .map_err(|e| format!("遍历同段轮次失败：{e}"))?
+            .collect::<Result<HashSet<_>, _>>()
+            .map_err(|e| format!("读取同段轮次失败：{e}"))?;
+        Ok(ids)
     }
 
     pub fn upsert_provider_row(

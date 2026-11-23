@@ -1,0 +1,18 @@
+[package]
+name = "sudex-local-tools"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+sudex-protocol = { path = "../protocol" }
+sudex-runtime = { path = "../runtime" }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+sha2.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

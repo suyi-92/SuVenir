@@ -83,6 +83,25 @@ export type ApprovalChoice = 'approveOnce' | 'approveForThread' | 'reject';
 
 export type NoticeTone = 'neutral' | 'info' | 'positive' | 'warning' | 'danger';
 
+export interface WorkspaceInfo {
+  rootPath: string | null;
+  displayName: string | null;
+  isGitRepo: boolean;
+  hasSukitSkill: boolean;
+  hasSukitChecker: boolean;
+}
+
+export interface SetWorkspaceInput {
+  rootPath?: string | null;
+}
+
+export interface RespondApprovalInput {
+  threadId: string;
+  approvalId: string;
+  decision: ApprovalChoice;
+  expectedPlanDigest?: string | null;
+}
+
 export interface TurnRecord {
   id: string;
   threadId: string;
@@ -119,10 +138,16 @@ export type ConversationItem =
       kind: 'action';
       id: string;
       turnId: string;
+      assistantItemId?: string | null;
       toolCallId: string;
+      toolName?: string | null;
+      argumentsJson?: string | null;
       verb: string;
       targetLabel: string;
       detail: string | null;
+      outputText?: string | null;
+      diffPreview?: string | null;
+      exitCode?: number | null;
       state: ActionState;
       operationId: string | null;
       artifactRef: string | null;
@@ -137,7 +162,9 @@ export type ConversationItem =
       scopeLabel: string;
       steps: string[];
       planDigest: string;
+      diffPreview?: string | null;
       decision: ApprovalChoice | null;
+      cancelled?: boolean;
       createdAt: number;
     }
   | {
@@ -254,6 +281,10 @@ export type RuntimeEventPayload =
       providerId: string;
       providerName: string;
       endpoint: string;
+    }
+  | {
+      type: 'workspaceUpdated';
+      workspace: WorkspaceInfo;
     };
 
 export interface RuntimeEvent {
@@ -307,6 +338,9 @@ export interface SuDexClient {
   deleteThread(threadId: string): Promise<void>;
   startTurn(input: StartTurnInput): Promise<StartTurnOutcome>;
   interruptTurn(threadId: string): Promise<ThreadSnapshot>;
+  respondApproval(input: RespondApprovalInput): Promise<ThreadSnapshot>;
+  getWorkspace?(): Promise<WorkspaceInfo>;
+  setWorkspace?(input: SetWorkspaceInput): Promise<WorkspaceInfo>;
   selectModel(input: SelectModelInput): Promise<SelectModelResult>;
   grantExternalDestination(providerId: string): Promise<ProviderProfile>;
   listProviders(): Promise<ProviderProfile[]>;

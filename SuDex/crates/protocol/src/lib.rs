@@ -214,6 +214,38 @@ pub struct TurnRecord {
     pub finished_at: Option<i64>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceInfo {
+    #[serde(default)]
+    pub root_path: Option<String>,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub is_git_repo: bool,
+    #[serde(default)]
+    pub has_sukit_skill: bool,
+    #[serde(default)]
+    pub has_sukit_checker: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetWorkspaceInput {
+    #[serde(default)]
+    pub root_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RespondApprovalInput {
+    pub thread_id: String,
+    pub approval_id: String,
+    pub decision: ApprovalChoice,
+    #[serde(default)]
+    pub expected_plan_digest: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum ConversationItem {
@@ -237,12 +269,27 @@ pub enum ConversationItem {
     Action {
         id: String,
         turn_id: String,
+        #[serde(default)]
+        assistant_item_id: Option<String>,
         tool_call_id: String,
+        #[serde(default)]
+        tool_name: Option<String>,
+        #[serde(default)]
+        arguments_json: Option<String>,
         verb: String,
         target_label: String,
+        #[serde(default)]
         detail: Option<String>,
+        #[serde(default)]
+        output_text: Option<String>,
+        #[serde(default)]
+        diff_preview: Option<String>,
+        #[serde(default)]
+        exit_code: Option<i32>,
         state: ActionState,
+        #[serde(default)]
         operation_id: Option<String>,
+        #[serde(default)]
         artifact_ref: Option<String>,
         created_at: i64,
     },
@@ -252,9 +299,15 @@ pub enum ConversationItem {
         approval_id: String,
         title: String,
         scope_label: String,
+        #[serde(default)]
         steps: Vec<String>,
         plan_digest: String,
+        #[serde(default)]
+        diff_preview: Option<String>,
+        #[serde(default)]
         decision: Option<ApprovalChoice>,
+        #[serde(default)]
+        cancelled: bool,
         created_at: i64,
     },
     ModelSwitch {
@@ -328,11 +381,22 @@ impl ConversationItem {
                 verb,
                 target_label,
                 detail,
+                tool_name,
                 ..
-            } => match detail {
-                Some(extra) if !extra.trim().is_empty() => format!("{verb} {target_label} {extra}"),
-                _ => format!("{verb} {target_label}"),
-            },
+            } => {
+                let mut parts = vec![verb.as_str(), target_label.as_str()];
+                if let Some(tn) = tool_name.as_deref() {
+                    if !tn.trim().is_empty() {
+                        parts.push(tn);
+                    }
+                }
+                if let Some(extra) = detail.as_deref() {
+                    if !extra.trim().is_empty() {
+                        parts.push(extra);
+                    }
+                }
+                parts.join(" ")
+            }
             Self::Approval {
                 title, scope_label, ..
             } => format!("{title} {scope_label}"),
@@ -447,6 +511,9 @@ pub enum RuntimeEventPayload {
         provider_name: String,
         endpoint: String,
     },
+    WorkspaceUpdated {
+        workspace: WorkspaceInfo,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -541,5 +608,69 @@ mod tests {
         assert_eq!(json["providerId"], "openai");
         assert_eq!(json["modelId"], "gpt-5.4");
         assert_eq!(json["createdAt"], 1234);
+    }
+
+    #[test]
+    fn legacy_stage1_action_and_approval_json_deserialize_cleanly() {
+        let legacy_action = r#"{
+            "kind": "action",
+            "id": "act-legacy-1",
+            "turnId": "turn-1",
+            "toolCallId": "call-1",
+            "verb": "读取配置",
+            "targetLabel": "nginx.conf",
+            "detail": "listen 443",
+            "state": "succeeded",
+            "operationId": "op-1",
+            "artifactRef": null,
+            "createdAt": 100
+        }"#;
+        let parsed_action: ConversationItem = serde_json::from_str(legacy_action).unwrap();
+        match parsed_action {
+            ConversationItem::Action {
+                tool_name,
+                arguments_json,
+                output_text,
+                diff_preview,
+                exit_code,
+                state,
+                ..
+            } => {
+                assert_eq!(state, ActionState::Succeeded);
+                assert!(tool_name.is_none());
+                assert!(arguments_json.is_none());
+                assert!(output_text.is_none());
+                assert!(diff_preview.is_none());
+                assert!(exit_code.is_none());
+            }
+            _ => panic!("expected Action"),
+        }
+
+        let legacy_approval = r#"{
+            "kind": "approval",
+            "id": "app-legacy-1",
+            "turnId": "turn-1",
+            "approvalId": "approval-1",
+            "title": "确认修改文件",
+            "scopeLabel": "src/App.tsx",
+            "steps": ["写入变更"],
+            "planDigest": "abc123",
+            "decision": null,
+            "createdAt": 200
+        }"#;
+        let parsed_approval: ConversationItem = serde_json::from_str(legacy_approval).unwrap();
+        match parsed_approval {
+            ConversationItem::Approval {
+                diff_preview,
+                decision,
+                cancelled,
+                ..
+            } => {
+                assert!(diff_preview.is_none());
+                assert!(decision.is_none());
+                assert!(!cancelled);
+            }
+            _ => panic!("expected Approval"),
+        }
     }
 }

@@ -200,6 +200,16 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.sudex-md-list li {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .sudex-inline-code {
@@ -210,6 +220,7 @@
   background: var(--ui-subtle);
   border: 1px solid var(--ui-border);
   overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .sudex-code-card {
@@ -441,4 +452,94 @@
   display: flex;
   align-items: center;
   padding-bottom: 2px;
+}
+
+.sudex-diff-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-sm);
+  background: var(--ui-subtle);
+  overflow: hidden;
+}
+
+.sudex-diff-scroll {
+  min-width: 0;
+  max-width: 100%;
+  max-height: 240px;
+  overflow: auto;
+  font-family: var(--ui-mono);
+  font-size: var(--ui-meta-font);
+  line-height: 19px;
+}
+
+.sudex-diff-lines {
+  display: inline-flex;
+  flex-direction: column;
+  min-width: 100%;
+  padding: 4px 0;
+}
+
+.sudex-diff-line {
+  white-space: pre;
+  padding: 1px 10px;
+}
+
+.sudex-diff-line[data-diff-kind="meta"] {
+  color: var(--ui-muted);
+  font-weight: 600;
+}
+
+.sudex-diff-line[data-diff-kind="hunk"] {
+  background: var(--ui-accent-bg);
+  color: var(--ui-text-secondary);
+}
+
+.sudex-diff-line[data-diff-kind="add"] {
+  background: rgba(22, 163, 74, 0.14);
+  color: var(--ui-text);
+}
+
+.sudex-diff-line[data-diff-kind="del"] {
+  background: rgba(220, 38, 38, 0.14);
+  color: var(--ui-text);
+}
+
+.sudex-cmd-output {
+  margin: 0;
+  padding: 8px 10px;
+  max-height: 220px;
+  min-width: 0;
+  max-width: 100%;
+  overflow: auto;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-sm);
+  background: var(--ui-subtle);
+  font-family: var(--ui-mono);
+  font-size: var(--ui-meta-font);
+  line-height: var(--ui-meta-line);
+  white-space: pre;
+}
+
+.sudex-approval-receipt {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+  min-width: 0;
+  max-width: 100%;
+  padding: 5px 10px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-sm);
+  background: var(--ui-surface);
+}
+
+.sudex-approval-receipt-text {
+  font-size: var(--ui-meta-font);
+  color: var(--ui-text-secondary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

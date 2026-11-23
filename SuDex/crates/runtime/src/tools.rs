@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::pin::Pin;
-use sudex_protocol::OperationState;
+use sudex_protocol::{OperationState, WorkspaceInfo};
+use tokio::sync::watch;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -28,9 +29,13 @@ pub struct PreparedAction {
     pub target_label: String,
     pub detail: Option<String>,
     pub requires_approval: bool,
+    #[serde(default)]
+    pub approval_category: Option<String>,
     pub approval_title: Option<String>,
     pub approval_steps: Vec<String>,
     pub plan_digest: Option<String>,
+    #[serde(default)]
+    pub diff_preview: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,6 +45,10 @@ pub struct ToolExecutionOutput {
     pub state: OperationState,
     pub output_text: String,
     pub detail: Option<String>,
+    #[serde(default)]
+    pub diff_preview: Option<String>,
+    #[serde(default)]
+    pub exit_code: Option<i32>,
     pub artifact_ref: Option<String>,
 }
 
@@ -77,12 +86,21 @@ pub type BoxToolFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> +
 pub trait ToolProvider: Send + Sync {
     fn tools(&self) -> Vec<ToolSpec>;
 
+    fn workspace_info(&self) -> WorkspaceInfo {
+        WorkspaceInfo::default()
+    }
+
+    fn set_workspace(&self, _root_path: Option<String>) -> Result<WorkspaceInfo, String> {
+        Err("当前工具提供方不支持绑定工作区目录".into())
+    }
+
     fn prepare<'a>(&'a self, call: &'a ToolCallRequest) -> BoxToolFuture<'a, PreparedAction>;
 
     fn execute<'a>(
         &'a self,
         call: &'a ToolCallRequest,
         permit: ExecutionPermit,
+        cancel_rx: &'a mut watch::Receiver<bool>,
     ) -> BoxToolFuture<'a, ToolExecutionOutput>;
 
     fn query<'a>(&'a self, operation_id: &'a str) -> BoxToolFuture<'a, OperationState>;
@@ -107,6 +125,7 @@ impl ToolProvider for NoopToolProvider {
         &'a self,
         call: &'a ToolCallRequest,
         _permit: ExecutionPermit,
+        _cancel_rx: &'a mut watch::Receiver<bool>,
     ) -> BoxToolFuture<'a, ToolExecutionOutput> {
         let name = call.name.clone();
         Box::pin(async move { Err(format!("当前未启用工具：{name}")) })

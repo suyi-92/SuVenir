@@ -1,11 +1,12 @@
 use std::sync::Arc;
+use sudex_local_tools::LocalCodingToolProvider;
 use sudex_protocol::{
     CreateThreadInput, HistoryOverview, HistorySearchResult, ProviderProfile, ProviderTestResult,
-    RuntimeEvent, SaveProviderInput, SelectModelInput, SelectModelResult, StartTurnInput,
-    StartTurnOutcome, ThreadSnapshot, ThreadSummary,
+    RespondApprovalInput, RuntimeEvent, SaveProviderInput, SelectModelInput, SelectModelResult,
+    SetWorkspaceInput, StartTurnInput, StartTurnOutcome, ThreadSnapshot, ThreadSummary,
+    WorkspaceInfo,
 };
 use sudex_runtime::credentials::SecretStore;
-use sudex_runtime::tools::NoopToolProvider;
 use sudex_runtime::SuDexRuntime;
 use tauri::{Emitter, Manager, State};
 
@@ -78,6 +79,27 @@ fn sudex_interrupt_turn(
 }
 
 #[tauri::command]
+fn sudex_respond_approval(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: RespondApprovalInput,
+) -> Result<ThreadSnapshot, String> {
+    runtime.respond_approval(input)
+}
+
+#[tauri::command]
+fn sudex_get_workspace(runtime: State<'_, Arc<SuDexRuntime>>) -> WorkspaceInfo {
+    runtime.get_workspace()
+}
+
+#[tauri::command]
+fn sudex_set_workspace(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: SetWorkspaceInput,
+) -> Result<WorkspaceInfo, String> {
+    runtime.set_workspace(input)
+}
+
+#[tauri::command]
 fn sudex_select_model(
     runtime: State<'_, Arc<SuDexRuntime>>,
     input: SelectModelInput,
@@ -144,7 +166,7 @@ pub fn run() {
             let runtime = SuDexRuntime::open(
                 &db_path,
                 default_secret_store(),
-                Arc::new(NoopToolProvider),
+                Arc::new(LocalCodingToolProvider::default()),
             )?;
 
             let mut rx = runtime.subscribe();
@@ -173,6 +195,9 @@ pub fn run() {
             sudex_delete_thread,
             sudex_start_turn,
             sudex_interrupt_turn,
+            sudex_respond_approval,
+            sudex_get_workspace,
+            sudex_set_workspace,
             sudex_select_model,
             sudex_grant_external_destination,
             sudex_list_providers,

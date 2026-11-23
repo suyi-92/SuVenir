@@ -26,7 +26,13 @@
 .sudex-app-brand {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--ui-space-2);
+  min-width: 0;
+}
+
+.sudex-workspace-popover-body {
+  width: min(300px, calc(100vw - 48px));
   min-width: 0;
 }
 
@@ -128,5 +134,24 @@
 @media (max-width: 720px) {
   .sudex-thread-rail {
     display: none;
+  }
+}
+
+@media (max-width: 400px) {
+  .sudex-sidebar-preview-stage {
+    padding: 0;
+    gap: 0;
+  }
+
+  .sudex-sidebar-host-caption {
+    display: none;
+  }
+
+  .sudex-sidebar-frame {
+    width: 100%;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+    border-radius: 0;
   }
 }

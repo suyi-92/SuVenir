@@ -8,16 +8,19 @@ import {
   type HistorySearchResult,
   type ProviderProfile,
   type ProviderTestResult,
+  type RespondApprovalInput,
   type RuntimeEvent,
   type SaveProviderInput,
   type SelectModelInput,
   type SelectModelResult,
+  type SetWorkspaceInput,
   type StartTurnInput,
   type StartTurnOutcome,
   type SubscribeOptions,
   type SuDexClient,
   type ThreadSnapshot,
   type ThreadSummary,
+  type WorkspaceInfo,
 } from '@sudex/ui';
 
 export function isTauriEnvironment(): boolean {
@@ -52,6 +55,15 @@ export function createTauriSuDexClient(): SuDexClient {
     },
     interruptTurn(threadId: string) {
       return invoke<ThreadSnapshot>('sudex_interrupt_turn', { threadId });
+    },
+    respondApproval(input: RespondApprovalInput) {
+      return invoke<ThreadSnapshot>('sudex_respond_approval', { input });
+    },
+    getWorkspace() {
+      return invoke<WorkspaceInfo>('sudex_get_workspace');
+    },
+    setWorkspace(input: SetWorkspaceInput) {
+      return invoke<WorkspaceInfo>('sudex_set_workspace', { input });
     },
     selectModel(input: SelectModelInput) {
       return invoke<SelectModelResult>('sudex_select_model', { input });
@@ -124,5 +136,10 @@ export function createDefaultDesktopClient(): SuDexClient {
       : new URLSearchParams();
   const rawDelay = Number(params.get('streamDelay'));
   const chunkDelayMs = Number.isFinite(rawDelay) && rawDelay >= 5 ? rawDelay : 35;
-  return createInMemorySuDexClient({ chunkDelayMs, seedSampleHistory: true });
+  const initialWorkspacePath = params.get('workspace');
+  return createInMemorySuDexClient({
+    chunkDelayMs,
+    seedSampleHistory: true,
+    initialWorkspacePath,
+  });
 }

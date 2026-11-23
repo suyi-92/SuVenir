@@ -26,6 +26,7 @@ import { isImeComposing, shouldSubmitComposerKey } from './ime.ts';
 import { MarkdownContent } from './markdown.tsx';
 import type {
   ActionState,
+  ApprovalChoice,
   ConversationItem,
   HistoryOverview,
   HistorySearchResult,
@@ -177,6 +178,8 @@ export function SuDexPanel({
   } | null>(null);
   const [savingProvider, setSavingProvider] = React.useState(false);
   const [testingProvider, setTestingProvider] = React.useState(false);
+  const [approvingId, setApprovingId] = React.useState<string | null>(null);
+  const approvingLockRef = React.useRef<string | null>(null);
 
   const latestSeqRef = React.useRef<number>(0);
   const activeThreadIdRef = React.useRef<string | null>(null);
@@ -445,6 +448,23 @@ export function SuDexPanel({
     [],
   );
 
+  const runningTurnIds = React.useMemo(() => {
+    if (!snapshot) return new Set<string>();
+    return new Set(
+      snapshot.turns.filter((t) => t.status === 'running').map((t) => t.id),
+    );
+  }, [snapshot]);
+
+  const isAwaitingApproval = React.useMemo(() => {
+    if (!snapshot || runningTurnIds.size === 0) return false;
+    return snapshot.items.some(
+      (it) =>
+        Boolean(it.turnId && runningTurnIds.has(it.turnId)) &&
+        ((it.kind === 'approval' && it.decision === null && !it.cancelled) ||
+          (it.kind === 'action' && it.state === 'awaitingApproval')),
+    );
+  }, [runningTurnIds, snapshot]);
+
   const isStreaming = React.useMemo(() => {
     if (!snapshot) return false;
     return (
@@ -598,6 +618,42 @@ export function SuDexPanel({
     }
   }, [client, snapshot]);
 
+  const handleRespondApproval = React.useCallback(
+    async (approvalId: string, decision: ApprovalChoice, planDigest: string) => {
+      if (!snapshot || approvingLockRef.current !== null) return;
+      approvingLockRef.current = approvalId;
+      const targetThreadId = snapshot.id;
+      setApprovingId(approvalId);
+      setStatusBanner(null);
+      try {
+        if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+          document.activeElement.blur();
+        }
+        const next = await client.respondApproval({
+          threadId: targetThreadId,
+          approvalId,
+          decision,
+          expectedPlanDigest: planDigest,
+        });
+        if (activeThreadIdRef.current === targetThreadId) {
+          latestSeqRef.current = Math.max(latestSeqRef.current, next.latestSeq);
+          setSnapshot(next);
+        }
+      } catch (err) {
+        if (activeThreadIdRef.current === targetThreadId) {
+          setStatusBanner({
+            tone: 'danger',
+            text: err instanceof Error ? err.message : String(err),
+          });
+        }
+      } finally {
+        approvingLockRef.current = null;
+        setApprovingId((cur) => (cur === approvalId ? null : cur));
+      }
+    },
+    [client, snapshot],
+  );
+
   const handleSelectModel = React.useCallback(
     async (providerId: string, modelId: string) => {
       if (!snapshot) return;
@@ -706,12 +762,12 @@ export function SuDexPanel({
         })
       ) {
         e.preventDefault();
-        if (!isStreaming && draft.trim()) {
+        if (!isStreaming && !isAwaitingApproval && draft.trim()) {
           void submitPrompt(draft);
         }
       }
     },
-    [draft, isStreaming, submitPrompt],
+    [draft, isAwaitingApproval, isStreaming, submitPrompt],
   );
 
   const handleHistorySearchKeyDown = React.useCallback(
@@ -1003,7 +1059,11 @@ export function SuDexPanel({
           <div className="sudex-header-title" title={headerTitle}>
             {headerTitle}
           </div>
-          {view === 'chat' && isStreaming ? <Spinner size="sm" decorative /> : null}
+          {view === 'chat' && isAwaitingApproval ? (
+            <Badge tone="accent">等待审批确认</Badge>
+          ) : view === 'chat' && isStreaming ? (
+            <Spinner size="sm" decorative />
+          ) : null}
         </div>
         <div className="sudex-panel-header-actions">
           <Tooltip content="新建对话">
@@ -1116,7 +1176,10 @@ export function SuDexPanel({
                       key={item.id}
                       item={item}
                       highlighted={highlightedItemId === item.id}
+                      isTurnRunning={Boolean(item.turnId && runningTurnIds.has(item.turnId))}
+                      approvingId={approvingId}
                       onCopyCode={handleCopyCode}
+                      onRespondApproval={handleRespondApproval}
                     />
                   ))}
                 </div>
@@ -1237,13 +1300,15 @@ export function SuDexPanel({
                   }
                   items={modelMenuItems}
                 />
-                {snapshot?.pendingModelSwitch ? (
+                {isAwaitingApproval ? (
+                  <Badge tone="accent">等待审批确认</Badge>
+                ) : snapshot?.pendingModelSwitch ? (
                   <Badge tone="accent">下轮生效</Badge>
                 ) : null}
               </div>
 
               <div className="sudex-composer-bar-right">
-                {isStreaming ? (
+                {isStreaming || isAwaitingApproval ? (
                   <Tooltip content="停止生成">
                     <IconButton
                       icon="pause"
@@ -1261,7 +1326,7 @@ export function SuDexPanel({
                       label="发送消息"
                       variant="primary"
                       size="sm"
-                      disabled={!draft.trim()}
+                      disabled={!draft.trim() || isAwaitingApproval}
                       onClick={() => void submitPrompt(draft)}
                       data-testid="sudex-send-btn"
                     />
@@ -1624,14 +1689,84 @@ export function SuDexPanel({
   );
 }
 
+function classifyDiffLine(
+  line: string,
+): 'meta' | 'hunk' | 'add' | 'del' | 'ctx' {
+  if (line.startsWith('--- ') || line.startsWith('+++ ') || line.startsWith('# ')) {
+    return 'meta';
+  }
+  if (line.startsWith('@@')) {
+    return 'hunk';
+  }
+  if (line.startsWith('+')) {
+    return 'add';
+  }
+  if (line.startsWith('-')) {
+    return 'del';
+  }
+  return 'ctx';
+}
+
+function DiffPreviewView({ diff }: { diff: string }) {
+  const lines = React.useMemo(() => {
+    const split = diff.replace(/\r\n/g, '\n').split('\n');
+    if (split.length > 1 && split[split.length - 1] === '') {
+      split.pop();
+    }
+    return split;
+  }, [diff]);
+
+  return (
+    <div className="sudex-diff-card" data-testid="sudex-diff-preview">
+      <div className="sudex-diff-scroll ui-scroll-area">
+        <div className="sudex-diff-lines">
+          {lines.map((line, idx) => (
+            <div
+              key={idx}
+              className="sudex-diff-line"
+              data-diff-kind={classifyDiffLine(line)}
+            >
+              {line || ' '}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function formatApprovalDecisionMeta(decision: ApprovalChoice): {
+  label: string;
+  tone: 'neutral' | 'positive' | 'accent' | 'danger';
+} {
+  switch (decision) {
+    case 'approveOnce':
+      return { label: '已允许执行', tone: 'positive' };
+    case 'approveForThread':
+      return { label: '本会话已授权', tone: 'positive' };
+    case 'reject':
+      return { label: '已拒绝', tone: 'neutral' };
+  }
+}
+
 function ConversationItemRow({
   item,
   highlighted,
+  isTurnRunning,
+  approvingId,
   onCopyCode,
+  onRespondApproval,
 }: {
   item: ConversationItem;
   highlighted: boolean;
+  isTurnRunning: boolean;
+  approvingId: string | null;
   onCopyCode: (code: string) => void;
+  onRespondApproval: (
+    approvalId: string,
+    decision: ApprovalChoice,
+    planDigest: string,
+  ) => Promise<void>;
 }) {
   if (item.kind === 'userMessage') {
     return (
@@ -1653,6 +1788,9 @@ function ConversationItemRow({
   }
 
   if (item.kind === 'assistantMessage') {
+    if (!item.text.trim() && !item.streaming && !item.interrupted) {
+      return null;
+    }
     return (
       <div
         className="sudex-item-wrap sudex-item-assistant"
@@ -1680,16 +1818,32 @@ function ConversationItemRow({
 
   if (item.kind === 'action') {
     const stateLabel = formatActionStateLabel(item.state);
+    const checkSuffix =
+      item.toolName === 'sukit_check' &&
+      typeof item.exitCode === 'number' &&
+      !item.targetLabel.includes('违例')
+        ? item.exitCode === 0
+          ? ' (0 违例)'
+          : ' (检出违例)'
+        : '';
+    const actionTitle = `${stateLabel} · ${item.verb} ${item.targetLabel}${checkSuffix}`;
+
     return (
       <div
         className="sudex-item-wrap sudex-item-action"
         data-sudex-item-id={item.id}
         data-highlighted={highlighted ? 'true' : undefined}
+        data-testid="sudex-action-row"
       >
-        <Collapsible title={`${stateLabel} · ${item.verb} ${item.targetLabel}`}>
+        <Collapsible title={actionTitle}>
           <Stack gap={2}>
             <Inline gap={2} wrap>
               <Badge tone={actionBadgeTone(item.state)}>{stateLabel}</Badge>
+              {typeof item.exitCode === 'number' ? (
+                <Badge tone={item.exitCode === 0 ? 'positive' : 'danger'}>
+                  {`退出码 ${item.exitCode}`}
+                </Badge>
+              ) : null}
               {item.operationId ? (
                 <Text size="mono" tone="muted">
                   ID: {item.operationId}
@@ -1701,6 +1855,15 @@ function ConversationItemRow({
                 {item.detail}
               </Text>
             ) : null}
+            {item.diffPreview ? <DiffPreviewView diff={item.diffPreview} /> : null}
+            {!item.diffPreview && item.outputText ? (
+              <pre
+                className="sudex-cmd-output ui-scroll-area"
+                data-testid="sudex-action-output"
+              >
+                <code>{item.outputText}</code>
+              </pre>
+            ) : null}
           </Stack>
         </Collapsible>
       </div>
@@ -1708,14 +1871,56 @@ function ConversationItemRow({
   }
 
   if (item.kind === 'approval') {
+    if (item.decision !== null) {
+      const meta = formatApprovalDecisionMeta(item.decision);
+      return (
+        <div
+          className="sudex-item-wrap sudex-approval-receipt"
+          data-sudex-item-id={item.id}
+          data-highlighted={highlighted ? 'true' : undefined}
+          data-testid="sudex-approval-receipt"
+        >
+          <Badge tone={meta.tone}>{meta.label}</Badge>
+          <span
+            className="sudex-approval-receipt-text"
+            title={`${item.title} · ${item.scopeLabel}`}
+          >
+            {item.title}
+          </span>
+        </div>
+      );
+    }
+
+    if (item.cancelled || !isTurnRunning) {
+      return (
+        <div
+          className="sudex-item-wrap sudex-approval-receipt"
+          data-sudex-item-id={item.id}
+          data-highlighted={highlighted ? 'true' : undefined}
+          data-testid="sudex-approval-receipt"
+        >
+          <Badge tone="neutral">已取消</Badge>
+          <span
+            className="sudex-approval-receipt-text"
+            title={`${item.title} · ${item.scopeLabel}`}
+          >
+            {item.title}
+          </span>
+        </div>
+      );
+    }
+
+    const busy = approvingId === item.approvalId;
+
     return (
       <div
         className="sudex-item-wrap"
         data-sudex-item-id={item.id}
         data-highlighted={highlighted ? 'true' : undefined}
+        data-testid="sudex-approval-card"
       >
         <Panel title={item.title} description={`影响范围：${item.scopeLabel}`}>
-          <Stack gap={2}>
+          <Stack gap={3}>
             {item.steps.length > 0 ? (
               <ul className="sudex-md-list">
                 {item.steps.map((step, idx) => (
@@ -1723,9 +1928,52 @@ function ConversationItemRow({
                 ))}
               </ul>
             ) : null}
-            <Text size="mono" tone="muted">
-              计划摘要：{item.planDigest}
-            </Text>
+
+            {item.diffPreview ? (
+              <Collapsible title="查看精确变更预览 / 待执行命令" defaultOpen>
+                <DiffPreviewView diff={item.diffPreview} />
+              </Collapsible>
+            ) : null}
+
+            <Inline gap={2} wrap>
+              <Button
+                variant="primary"
+                size="sm"
+                loading={busy}
+                onClick={() =>
+                  void onRespondApproval(item.approvalId, 'approveOnce', item.planDigest)
+                }
+                data-testid="sudex-approve-once-btn"
+              >
+                允许一次
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={busy}
+                onClick={() =>
+                  void onRespondApproval(
+                    item.approvalId,
+                    'approveForThread',
+                    item.planDigest,
+                  )
+                }
+                data-testid="sudex-approve-thread-btn"
+              >
+                本会话允许
+              </Button>
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={busy}
+                onClick={() =>
+                  void onRespondApproval(item.approvalId, 'reject', item.planDigest)
+                }
+                data-testid="sudex-approve-reject-btn"
+              >
+                拒绝
+              </Button>
+            </Inline>
           </Stack>
         </Panel>
       </div>

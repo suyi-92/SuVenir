@@ -2,8 +2,8 @@ use crate::tools::ToolSpec;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
-use sudex_protocol::{ConversationItem, ProviderProfile, WireProtocol};
+use std::collections::{HashMap, HashSet};
+use sudex_protocol::{ActionState, ConversationItem, ProviderProfile, WireProtocol};
 
 pub const ADAPTER_VERSION: &str = "sudex-adapter-v1";
 
@@ -100,6 +100,7 @@ pub fn compute_portable_history_hash(items: &[ConversationItem]) -> String {
                 verb,
                 target_label,
                 detail,
+                output_text,
                 state,
                 ..
             } => {
@@ -114,6 +115,10 @@ pub fn compute_portable_history_hash(items: &[ConversationItem]) -> String {
                 hasher.update(b":");
                 if let Some(d) = detail {
                     hasher.update(d.as_bytes());
+                }
+                hasher.update(b":");
+                if let Some(out) = output_text {
+                    hasher.update(out.as_bytes());
                 }
                 hasher.update(b":");
                 hasher.update(format!("{state:?}").as_bytes());
@@ -135,6 +140,273 @@ fn format_user_text(text: &str, context_label: Option<&str>) -> String {
     }
 }
 
+fn format_portable_action_summary(
+    verb: &str,
+    target_label: &str,
+    detail: Option<&str>,
+    output_text: Option<&str>,
+    state: ActionState,
+) -> String {
+    let chosen = detail
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| output_text.filter(|s| !s.trim().is_empty()));
+    match chosen {
+        Some(d) => {
+            let clipped: String = d.chars().take(480).collect();
+            format!("[动作 {state:?}] {verb} {target_label}: {clipped}")
+        }
+        None => format!("[动作 {state:?}] {verb} {target_label}"),
+    }
+}
+
+#[derive(Debug, Clone)]
+struct NativeToolAction<'a> {
+    tool_call_id: &'a str,
+    tool_name: &'a str,
+    arguments_json: &'a str,
+    parsed_args: Value,
+    result_text: String,
+    is_error: bool,
+}
+
+#[derive(Debug, Clone)]
+enum LogicalStep<'a> {
+    UserText(String),
+    AssistantPlain {
+        item_id: Option<&'a str>,
+        text: String,
+    },
+    AssistantToolStep {
+        item_id: Option<&'a str>,
+        text: String,
+        calls: Vec<NativeToolAction<'a>>,
+    },
+}
+
+fn try_extract_native_action<'a>(
+    item: &'a ConversationItem,
+    in_active_segment: bool,
+    has_tools_defined: bool,
+) -> Option<(&'a str, Option<&'a str>, NativeToolAction<'a>)> {
+    if !in_active_segment || !has_tools_defined {
+        return None;
+    }
+    let ConversationItem::Action {
+        turn_id,
+        assistant_item_id,
+        tool_call_id,
+        tool_name: Some(tool_name),
+        arguments_json: Some(arguments_json),
+        verb,
+        target_label,
+        detail,
+        output_text,
+        state,
+        ..
+    } = item
+    else {
+        return None;
+    };
+
+    if tool_call_id.trim().is_empty() || tool_name.trim().is_empty() {
+        return None;
+    }
+    if !matches!(
+        state,
+        ActionState::Succeeded | ActionState::Failed | ActionState::Cancelled
+    ) {
+        return None;
+    }
+    let parsed_args: Value = serde_json::from_str(arguments_json).ok()?;
+    if !parsed_args.is_object() {
+        return None;
+    }
+
+    let result_text = output_text
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .or_else(|| detail.as_deref().filter(|s| !s.is_empty()))
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{verb} {target_label}: {state:?}"));
+
+    Some((
+        turn_id.as_str(),
+        assistant_item_id.as_deref(),
+        NativeToolAction {
+            tool_call_id: tool_call_id.as_str(),
+            tool_name: tool_name.as_str(),
+            arguments_json: arguments_json.as_str(),
+            parsed_args,
+            result_text,
+            is_error: matches!(state, ActionState::Failed | ActionState::Cancelled),
+        },
+    ))
+}
+
+fn build_logical_steps<'a>(
+    items: &[&'a ConversationItem],
+    active_segment_turn_ids: Option<&HashSet<String>>,
+    has_tools_defined: bool,
+    strip_leading_non_user: bool,
+) -> Vec<LogicalStep<'a>> {
+    let last_switch_idx = items
+        .iter()
+        .rposition(|it| matches!(it, ConversationItem::ModelSwitch { .. }));
+
+    let is_idx_in_active_segment = |idx: usize, turn_id: &str| -> bool {
+        let after_switch = last_switch_idx.map(|sw| idx > sw).unwrap_or(true);
+        let in_turn_set = active_segment_turn_ids
+            .map(|set| set.contains(turn_id))
+            .unwrap_or(true);
+        after_switch && in_turn_set
+    };
+
+    let mut steps = Vec::new();
+    let mut idx = 0;
+
+    while idx < items.len() {
+        match items[idx] {
+            ConversationItem::UserMessage {
+                text,
+                context_label,
+                ..
+            } => {
+                let formatted = format_user_text(text, context_label.as_deref());
+                if !formatted.trim().is_empty() {
+                    steps.push(LogicalStep::UserText(formatted));
+                }
+                idx += 1;
+            }
+            ConversationItem::AssistantMessage {
+                id,
+                turn_id,
+                text,
+                ..
+            } => {
+                let mut calls = Vec::new();
+                let mut lookahead = idx + 1;
+                while lookahead < items.len() {
+                    if matches!(
+                        items[lookahead],
+                        ConversationItem::Approval { .. } | ConversationItem::SystemNotice { .. }
+                    ) {
+                        lookahead += 1;
+                        continue;
+                    }
+                    let in_seg = is_idx_in_active_segment(lookahead, turn_id);
+                    if let Some((act_turn_id, act_assistant_id, native_act)) =
+                        try_extract_native_action(items[lookahead], in_seg, has_tools_defined)
+                    {
+                        let same_step = act_turn_id == turn_id
+                            && act_assistant_id.map_or(true, |aid| aid == id.as_str());
+                        if same_step {
+                            calls.push(native_act);
+                            lookahead += 1;
+                            continue;
+                        }
+                    }
+                    break;
+                }
+
+                if !calls.is_empty() {
+                    steps.push(LogicalStep::AssistantToolStep {
+                        item_id: Some(id.as_str()),
+                        text: text.clone(),
+                        calls,
+                    });
+                    idx = lookahead;
+                } else {
+                    steps.push(LogicalStep::AssistantPlain {
+                        item_id: Some(id.as_str()),
+                        text: text.clone(),
+                    });
+                    idx += 1;
+                }
+            }
+            ConversationItem::Action {
+                turn_id,
+                verb,
+                target_label,
+                detail,
+                output_text,
+                state,
+                ..
+            } => {
+                let in_seg = is_idx_in_active_segment(idx, turn_id);
+                if let Some((first_turn_id, first_assistant_id, first_act)) =
+                    try_extract_native_action(items[idx], in_seg, has_tools_defined)
+                {
+                    let mut calls = vec![first_act];
+                    let mut lookahead = idx + 1;
+                    while lookahead < items.len() {
+                        if matches!(
+                            items[lookahead],
+                            ConversationItem::Approval { .. }
+                                | ConversationItem::SystemNotice { .. }
+                        ) {
+                            lookahead += 1;
+                            continue;
+                        }
+                        let next_in_seg = is_idx_in_active_segment(lookahead, first_turn_id);
+                        if let Some((act_turn_id, act_assistant_id, native_act)) =
+                            try_extract_native_action(
+                                items[lookahead],
+                                next_in_seg,
+                                has_tools_defined,
+                            )
+                        {
+                            let same_step = act_turn_id == first_turn_id
+                                && act_assistant_id == first_assistant_id;
+                            if same_step {
+                                calls.push(native_act);
+                                lookahead += 1;
+                                continue;
+                            }
+                        }
+                        break;
+                    }
+                    steps.push(LogicalStep::AssistantToolStep {
+                        item_id: first_assistant_id,
+                        text: String::new(),
+                        calls,
+                    });
+                    idx = lookahead;
+                } else {
+                    let summary = format_portable_action_summary(
+                        verb,
+                        target_label,
+                        detail.as_deref(),
+                        output_text.as_deref(),
+                        *state,
+                    );
+                    steps.push(LogicalStep::AssistantPlain {
+                        item_id: None,
+                        text: summary,
+                    });
+                    idx += 1;
+                }
+            }
+            ConversationItem::Approval { .. }
+            | ConversationItem::ModelSwitch { .. }
+            | ConversationItem::SystemNotice { .. } => {
+                idx += 1;
+            }
+        }
+    }
+
+    if strip_leading_non_user {
+        while steps
+            .first()
+            .map(|s| !matches!(s, LogicalStep::UserText(_)))
+            .unwrap_or(false)
+        {
+            steps.remove(0);
+        }
+    }
+
+    steps
+}
+
 #[derive(Debug, Clone)]
 pub struct CompiledProviderRequest {
     pub body: Value,
@@ -150,6 +422,29 @@ pub fn compile_provider_request(
     continuations: &[StoredContinuation],
     tools: &[ToolSpec],
 ) -> CompiledProviderRequest {
+    compile_provider_request_for_segment(
+        provider,
+        model_id,
+        active_segment_id,
+        prior_items,
+        current_turn_items,
+        continuations,
+        tools,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compile_provider_request_for_segment(
+    provider: &ProviderProfile,
+    model_id: &str,
+    active_segment_id: &str,
+    prior_items: &[ConversationItem],
+    current_turn_items: &[ConversationItem],
+    continuations: &[StoredContinuation],
+    tools: &[ToolSpec],
+    active_segment_turn_ids: Option<&HashSet<String>>,
+) -> CompiledProviderRequest {
     let prior_hash = compute_portable_history_hash(prior_items);
     let matching_latest = continuations.last().filter(|cont| {
         cont.segment_id == active_segment_id
@@ -161,6 +456,18 @@ pub fn compile_provider_request(
             && cont.history_prefix_hash == prior_hash
     });
 
+    // Multi-step current turns reuse continuations stored earlier within the same active segment
+    let segment_chain_valid = matching_latest.is_some()
+        || !current_turn_items.is_empty()
+            && continuations.iter().any(|cont| {
+                cont.segment_id == active_segment_id
+                    && cont.provider_id == provider.id
+                    && cont.endpoint == provider.endpoint
+                    && cont.protocol == provider.protocol
+                    && cont.model_id == model_id
+                    && cont.adapter_version == ADAPTER_VERSION
+            });
+
     match provider.protocol {
         WireProtocol::OpenAiResponses => compile_openai_responses(
             model_id,
@@ -168,6 +475,7 @@ pub fn compile_provider_request(
             current_turn_items,
             matching_latest,
             tools,
+            active_segment_turn_ids,
         ),
         WireProtocol::AnthropicMessages => compile_anthropic_messages(
             provider,
@@ -175,90 +483,23 @@ pub fn compile_provider_request(
             active_segment_id,
             prior_items,
             current_turn_items,
-            matching_latest.is_some(),
+            segment_chain_valid,
             continuations,
             tools,
+            active_segment_turn_ids,
         ),
-        WireProtocol::OpenAiChatCompletions => {
-            compile_chat_completions(model_id, prior_items, current_turn_items, tools)
-        }
+        WireProtocol::OpenAiChatCompletions => compile_chat_completions(
+            provider,
+            model_id,
+            active_segment_id,
+            prior_items,
+            current_turn_items,
+            segment_chain_valid,
+            continuations,
+            tools,
+            active_segment_turn_ids,
+        ),
     }
-}
-
-fn item_to_portable_role_text(item: &ConversationItem) -> Option<(&'static str, String)> {
-    match item {
-        ConversationItem::UserMessage {
-            text,
-            context_label,
-            ..
-        } => {
-            let formatted = format_user_text(text, context_label.as_deref());
-            if formatted.trim().is_empty() {
-                None
-            } else {
-                Some(("user", formatted))
-            }
-        }
-        ConversationItem::AssistantMessage { text, .. } => {
-            if text.trim().is_empty() {
-                None
-            } else {
-                Some(("assistant", text.clone()))
-            }
-        }
-        ConversationItem::Action {
-            verb,
-            target_label,
-            detail,
-            state,
-            ..
-        } => {
-            let summary = match detail {
-                Some(d) if !d.trim().is_empty() => {
-                    format!("[动作 {state:?}] {verb} {target_label}: {d}")
-                }
-                _ => format!("[动作 {state:?}] {verb} {target_label}"),
-            };
-            Some(("assistant", summary))
-        }
-        _ => None,
-    }
-}
-
-fn compile_alternating_role_messages<'a>(
-    items: impl Iterator<Item = &'a ConversationItem>,
-    strip_leading_non_user: bool,
-) -> Vec<Value> {
-    let mut merged: Vec<(&'static str, String)> = Vec::new();
-    for item in items {
-        let Some((role, content)) = item_to_portable_role_text(item) else {
-            continue;
-        };
-        if let Some((last_role, last_content)) = merged.last_mut() {
-            if *last_role == role {
-                last_content.push_str("\n\n");
-                last_content.push_str(&content);
-                continue;
-            }
-        }
-        merged.push((role, content));
-    }
-
-    if strip_leading_non_user {
-        while merged.first().map(|(r, _)| *r != "user").unwrap_or(false) {
-            merged.remove(0);
-        }
-    }
-
-    merged
-        .into_iter()
-        .map(|(role, content)| {
-            json!({
-                "role": role,
-                "content": content,
-            })
-        })
-        .collect()
 }
 
 fn compile_openai_responses(
@@ -267,13 +508,111 @@ fn compile_openai_responses(
     current_turn_items: &[ConversationItem],
     matching_latest: Option<&StoredContinuation>,
     tools: &[ToolSpec],
+    active_segment_turn_ids: Option<&HashSet<String>>,
 ) -> CompiledProviderRequest {
-    let prev_resp_id = matching_latest.and_then(|c| c.data.response_id.as_deref());
-    let input = if prev_resp_id.is_some() {
-        compile_alternating_role_messages(current_turn_items.iter(), false)
+    let has_any_action = prior_items
+        .iter()
+        .chain(current_turn_items.iter())
+        .any(|it| matches!(it, ConversationItem::Action { .. }));
+
+    // When local tool actions exist in the conversation, send full aligned input
+    // instead of skipping history via bare `previous_response_id`.
+    let prev_resp_id = if has_any_action {
+        None
     } else {
-        compile_alternating_role_messages(prior_items.iter().chain(current_turn_items.iter()), true)
+        matching_latest.and_then(|c| c.data.response_id.as_deref())
     };
+
+    let item_refs: Vec<&ConversationItem> = if prev_resp_id.is_some() {
+        current_turn_items.iter().collect()
+    } else {
+        prior_items.iter().chain(current_turn_items.iter()).collect()
+    };
+
+    let steps = build_logical_steps(
+        &item_refs,
+        active_segment_turn_ids,
+        !tools.is_empty(),
+        prev_resp_id.is_none(),
+    );
+
+    let mut input: Vec<Value> = Vec::new();
+    for step in steps {
+        match step {
+            LogicalStep::UserText(txt) => {
+                if let Some(last) = input.last_mut() {
+                    if last.get("role").and_then(Value::as_str) == Some("user") {
+                        if let Some(prev_txt) = last.get("content").and_then(Value::as_str) {
+                            last["content"] = json!(format!("{prev_txt}\n\n{txt}"));
+                            continue;
+                        }
+                    }
+                }
+                input.push(json!({
+                    "role": "user",
+                    "content": txt,
+                }));
+            }
+            LogicalStep::AssistantPlain { text, .. } => {
+                if text.trim().is_empty() {
+                    continue;
+                }
+                if let Some(last) = input.last_mut() {
+                    if last.get("role").and_then(Value::as_str) == Some("assistant") {
+                        if let Some(prev_txt) = last.get("content").and_then(Value::as_str) {
+                            last["content"] = json!(format!("{prev_txt}\n\n{text}"));
+                            continue;
+                        }
+                    }
+                }
+                input.push(json!({
+                    "role": "assistant",
+                    "content": text,
+                }));
+            }
+            LogicalStep::AssistantToolStep { text, calls, .. } => {
+                if !text.trim().is_empty() {
+                    if let Some(last) = input.last_mut() {
+                        if last.get("role").and_then(Value::as_str) == Some("assistant") {
+                            if let Some(prev_txt) = last.get("content").and_then(Value::as_str) {
+                                last["content"] = json!(format!("{prev_txt}\n\n{text}"));
+                            } else {
+                                input.push(json!({
+                                    "role": "assistant",
+                                    "content": text,
+                                }));
+                            }
+                        } else {
+                            input.push(json!({
+                                "role": "assistant",
+                                "content": text,
+                            }));
+                        }
+                    } else {
+                        input.push(json!({
+                            "role": "assistant",
+                            "content": text,
+                        }));
+                    }
+                }
+                for call in &calls {
+                    input.push(json!({
+                        "type": "function_call",
+                        "call_id": call.tool_call_id,
+                        "name": call.tool_name,
+                        "arguments": call.arguments_json,
+                    }));
+                }
+                for call in &calls {
+                    input.push(json!({
+                        "type": "function_call_output",
+                        "call_id": call.tool_call_id,
+                        "output": call.result_text,
+                    }));
+                }
+            }
+        }
+    }
 
     let mut body = json!({
         "model": model_id,
@@ -316,6 +655,7 @@ fn compile_anthropic_messages(
     segment_chain_valid: bool,
     continuations: &[StoredContinuation],
     tools: &[ToolSpec],
+    active_segment_turn_ids: Option<&HashSet<String>>,
 ) -> CompiledProviderRequest {
     let mut thinking_by_item: HashMap<&str, &[AnthropicThinkingBlock]> = HashMap::new();
     if segment_chain_valid {
@@ -335,34 +675,40 @@ fn compile_anthropic_messages(
         }
     }
 
+    let item_refs: Vec<&ConversationItem> =
+        prior_items.iter().chain(current_turn_items.iter()).collect();
+    let steps = build_logical_steps(
+        &item_refs,
+        active_segment_turn_ids,
+        !tools.is_empty(),
+        true,
+    );
+
     let mut reused = false;
     let mut merged_messages: Vec<(String, Vec<Value>)> = Vec::new();
 
-    for item in prior_items.iter().chain(current_turn_items.iter()) {
-        match item {
-            ConversationItem::UserMessage {
-                text,
-                context_label,
-                ..
-            } => {
-                let formatted = format_user_text(text, context_label.as_deref());
-                if formatted.trim().is_empty() {
-                    continue;
-                }
-                let block = json!({ "type": "text", "text": formatted });
-                push_anthropic_block(&mut merged_messages, "user", vec![block]);
+    for step in steps {
+        match step {
+            LogicalStep::UserText(txt) => {
+                push_anthropic_block(
+                    &mut merged_messages,
+                    "user",
+                    vec![json!({ "type": "text", "text": txt })],
+                );
             }
-            ConversationItem::AssistantMessage { id, text, .. } => {
+            LogicalStep::AssistantPlain { item_id, text } => {
                 let mut blocks = Vec::new();
-                if let Some(thinking_list) = thinking_by_item.get(id.as_str()) {
-                    for tb in *thinking_list {
-                        if !tb.thinking.is_empty() && !tb.signature.is_empty() {
-                            blocks.push(json!({
-                                "type": "thinking",
-                                "thinking": tb.thinking,
-                                "signature": tb.signature,
-                            }));
-                            reused = true;
+                if let Some(id) = item_id {
+                    if let Some(thinking_list) = thinking_by_item.get(id) {
+                        for tb in *thinking_list {
+                            if !tb.thinking.is_empty() && !tb.signature.is_empty() {
+                                blocks.push(json!({
+                                    "type": "thinking",
+                                    "thinking": tb.thinking,
+                                    "signature": tb.signature,
+                                }));
+                                reused = true;
+                            }
                         }
                     }
                 }
@@ -373,26 +719,52 @@ fn compile_anthropic_messages(
                     push_anthropic_block(&mut merged_messages, "assistant", blocks);
                 }
             }
-            ConversationItem::Action {
-                verb,
-                target_label,
-                detail,
-                state,
-                ..
+            LogicalStep::AssistantToolStep {
+                item_id,
+                text,
+                calls,
             } => {
-                let summary = match detail {
-                    Some(d) if !d.trim().is_empty() => {
-                        format!("[动作 {state:?}] {verb} {target_label}: {d}")
+                let mut assistant_blocks = Vec::new();
+                if let Some(id) = item_id {
+                    if let Some(thinking_list) = thinking_by_item.get(id) {
+                        for tb in *thinking_list {
+                            if !tb.thinking.is_empty() && !tb.signature.is_empty() {
+                                assistant_blocks.push(json!({
+                                    "type": "thinking",
+                                    "thinking": tb.thinking,
+                                    "signature": tb.signature,
+                                }));
+                                reused = true;
+                            }
+                        }
                     }
-                    _ => format!("[动作 {state:?}] {verb} {target_label}"),
-                };
-                push_anthropic_block(
-                    &mut merged_messages,
-                    "assistant",
-                    vec![json!({ "type": "text", "text": summary })],
-                );
+                }
+                if !text.trim().is_empty() {
+                    assistant_blocks.push(json!({ "type": "text", "text": text }));
+                }
+                for call in &calls {
+                    assistant_blocks.push(json!({
+                        "type": "tool_use",
+                        "id": call.tool_call_id,
+                        "name": call.tool_name,
+                        "input": call.parsed_args,
+                    }));
+                }
+                push_anthropic_block(&mut merged_messages, "assistant", assistant_blocks);
+
+                let tool_results: Vec<Value> = calls
+                    .iter()
+                    .map(|call| {
+                        json!({
+                            "type": "tool_result",
+                            "tool_use_id": call.tool_call_id,
+                            "content": call.result_text,
+                            "is_error": call.is_error,
+                        })
+                    })
+                    .collect();
+                push_anthropic_block(&mut merged_messages, "user", tool_results);
             }
-            _ => {}
         }
     }
 
@@ -455,16 +827,150 @@ fn push_anthropic_block(
     merged.push((role.to_string(), blocks));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compile_chat_completions(
+    provider: &ProviderProfile,
     model_id: &str,
+    active_segment_id: &str,
     prior_items: &[ConversationItem],
     current_turn_items: &[ConversationItem],
+    segment_chain_valid: bool,
+    continuations: &[StoredContinuation],
     tools: &[ToolSpec],
+    active_segment_turn_ids: Option<&HashSet<String>>,
 ) -> CompiledProviderRequest {
-    let messages = compile_alternating_role_messages(
-        prior_items.iter().chain(current_turn_items.iter()),
+    let mut reasoning_by_item: HashMap<&str, &str> = HashMap::new();
+    if segment_chain_valid {
+        for cont in continuations {
+            if cont.segment_id == active_segment_id
+                && cont.provider_id == provider.id
+                && cont.endpoint == provider.endpoint
+                && cont.protocol == WireProtocol::OpenAiChatCompletions
+                && cont.model_id == model_id
+                && cont.adapter_version == ADAPTER_VERSION
+            {
+                if let (Some(item_id), Some(rc)) = (
+                    cont.assistant_item_id.as_deref(),
+                    cont.data.reasoning_content.as_deref(),
+                ) {
+                    if !rc.is_empty() {
+                        reasoning_by_item.insert(item_id, rc);
+                    }
+                }
+            }
+        }
+    }
+
+    let item_refs: Vec<&ConversationItem> =
+        prior_items.iter().chain(current_turn_items.iter()).collect();
+    let steps = build_logical_steps(
+        &item_refs,
+        active_segment_turn_ids,
+        !tools.is_empty(),
         true,
     );
+
+    let mut messages: Vec<Value> = Vec::new();
+    let mut reused = false;
+
+    for step in steps {
+        match step {
+            LogicalStep::UserText(txt) => {
+                if let Some(last) = messages.last_mut() {
+                    if last.get("role").and_then(Value::as_str) == Some("user") {
+                        if let Some(prev_txt) = last.get("content").and_then(Value::as_str) {
+                            last["content"] = json!(format!("{prev_txt}\n\n{txt}"));
+                            continue;
+                        }
+                    }
+                }
+                messages.push(json!({
+                    "role": "user",
+                    "content": txt,
+                }));
+            }
+            LogicalStep::AssistantPlain { text, .. } => {
+                if text.trim().is_empty() {
+                    continue;
+                }
+                if let Some(last) = messages.last_mut() {
+                    if last.get("role").and_then(Value::as_str) == Some("assistant")
+                        && last.get("tool_calls").is_none()
+                    {
+                        if let Some(prev_txt) = last.get("content").and_then(Value::as_str) {
+                            last["content"] = json!(format!("{prev_txt}\n\n{text}"));
+                            continue;
+                        }
+                    }
+                }
+                messages.push(json!({
+                    "role": "assistant",
+                    "content": text,
+                }));
+            }
+            LogicalStep::AssistantToolStep {
+                item_id,
+                text,
+                calls,
+            } => {
+                let mut combined_text = if text.trim().is_empty() {
+                    String::new()
+                } else {
+                    text
+                };
+                if messages.last().is_some_and(|m| {
+                    m.get("role").and_then(Value::as_str) == Some("assistant")
+                        && m.get("tool_calls").is_none()
+                }) {
+                    if let Some(popped) = messages.pop() {
+                        if let Some(prev_txt) = popped.get("content").and_then(Value::as_str) {
+                            combined_text = if combined_text.is_empty() {
+                                prev_txt.to_string()
+                            } else {
+                                format!("{prev_txt}\n\n{combined_text}")
+                            };
+                        }
+                    }
+                }
+
+                let tool_calls_json: Vec<Value> = calls
+                    .iter()
+                    .map(|c| {
+                        json!({
+                            "id": c.tool_call_id,
+                            "type": "function",
+                            "function": {
+                                "name": c.tool_name,
+                                "arguments": c.arguments_json,
+                            }
+                        })
+                    })
+                    .collect();
+
+                let mut assistant_msg = json!({
+                    "role": "assistant",
+                    "content": combined_text,
+                    "tool_calls": tool_calls_json,
+                });
+
+                if let Some(id) = item_id {
+                    if let Some(rc) = reasoning_by_item.get(id) {
+                        assistant_msg["reasoning_content"] = json!(rc);
+                        reused = true;
+                    }
+                }
+                messages.push(assistant_msg);
+
+                for call in &calls {
+                    messages.push(json!({
+                        "role": "tool",
+                        "tool_call_id": call.tool_call_id,
+                        "content": call.result_text,
+                    }));
+                }
+            }
+        }
+    }
 
     let mut body = json!({
         "model": model_id,
@@ -491,14 +997,22 @@ fn compile_chat_completions(
 
     CompiledProviderRequest {
         body,
-        reused_continuation: false,
+        reused_continuation: reused,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sudex_protocol::{ActionState, ModelCapabilities};
+    use sudex_protocol::ModelCapabilities;
+
+    fn sample_tools() -> Vec<ToolSpec> {
+        vec![ToolSpec {
+            name: "file_read".into(),
+            description: "Read file".into(),
+            input_schema: json!({"type": "object"}),
+        }]
+    }
 
     #[test]
     fn chat_completions_merges_adjacent_same_role_and_strips_leading_assistant() {
@@ -517,7 +1031,6 @@ mod tests {
         };
 
         let prior = vec![
-            // Leading orphan assistant message -> stripped
             ConversationItem::AssistantMessage {
                 id: "a0".into(),
                 turn_id: "t0".into(),
@@ -535,7 +1048,6 @@ mod tests {
                 context_label: None,
                 created_at: 2,
             },
-            // Cancelled empty assistant reply -> skipped
             ConversationItem::AssistantMessage {
                 id: "a1-empty".into(),
                 turn_id: "t1".into(),
@@ -546,7 +1058,6 @@ mod tests {
                 interrupted: true,
                 created_at: 3,
             },
-            // Next user question -> merged with u1 so no two adjacent "user" messages
             ConversationItem::UserMessage {
                 id: "u2".into(),
                 turn_id: "t2".into(),
@@ -554,7 +1065,6 @@ mod tests {
                 context_label: None,
                 created_at: 4,
             },
-            // Assistant text + Action in same turn -> merged into one "assistant" message
             ConversationItem::AssistantMessage {
                 id: "a2".into(),
                 turn_id: "t2".into(),
@@ -568,10 +1078,16 @@ mod tests {
             ConversationItem::Action {
                 id: "act2".into(),
                 turn_id: "t2".into(),
+                assistant_item_id: Some("a2".into()),
                 tool_call_id: "c1".into(),
+                tool_name: None,
+                arguments_json: None,
                 verb: "读取文件".into(),
                 target_label: "nginx.conf".into(),
                 detail: Some("listen 443 ssl".into()),
+                output_text: None,
+                diff_preview: None,
+                exit_code: None,
                 state: ActionState::Succeeded,
                 operation_id: None,
                 artifact_ref: None,
@@ -587,16 +1103,412 @@ mod tests {
             created_at: 7,
         }];
 
-        let compiled =
-            compile_provider_request(&provider, "deepseek-reasoner", "seg-1", &prior, &current, &[], &[]);
+        let compiled = compile_provider_request(
+            &provider,
+            "deepseek-reasoner",
+            "seg-1",
+            &prior,
+            &current,
+            &[],
+            &[],
+        );
         let msgs = compiled.body["messages"].as_array().unwrap();
         assert_eq!(msgs.len(), 3);
         assert_eq!(msgs[0]["role"], "user");
         assert_eq!(msgs[0]["content"], "第一问\n\n补充第二问");
         assert_eq!(msgs[1]["role"], "assistant");
         assert!(msgs[1]["content"].as_str().unwrap().contains("我先检查一下配置。"));
-        assert!(msgs[1]["content"].as_str().unwrap().contains("[动作 Succeeded] 读取文件 nginx.conf"));
+        assert!(msgs[1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("[动作 Succeeded] 读取文件 nginx.conf"));
         assert_eq!(msgs[2]["role"], "user");
         assert_eq!(msgs[2]["content"], "继续总结");
+    }
+
+    #[test]
+    fn native_tool_calls_encode_across_all_three_protocols_and_degrade_across_segments() {
+        let tools = sample_tools();
+        let current_turn = vec![
+            ConversationItem::UserMessage {
+                id: "u1".into(),
+                turn_id: "turn-1".into(),
+                text: "读取两个文件".into(),
+                context_label: None,
+                created_at: 1,
+            },
+            ConversationItem::AssistantMessage {
+                id: "a1".into(),
+                turn_id: "turn-1".into(),
+                text: "我先读取它们".into(),
+                provider_id: "anthropic".into(),
+                model_id: "claude".into(),
+                streaming: false,
+                interrupted: false,
+                created_at: 2,
+            },
+            ConversationItem::Action {
+                id: "act1".into(),
+                turn_id: "turn-1".into(),
+                assistant_item_id: Some("a1".into()),
+                tool_call_id: "toolu_1".into(),
+                tool_name: Some("file_read".into()),
+                arguments_json: Some("{\"path\":\"a.ts\"}".into()),
+                verb: "读取文件".into(),
+                target_label: "a.ts".into(),
+                detail: Some("10 行".into()),
+                output_text: Some("L1: const a = 1;".into()),
+                diff_preview: None,
+                exit_code: None,
+                state: ActionState::Succeeded,
+                operation_id: None,
+                artifact_ref: None,
+                created_at: 3,
+            },
+            ConversationItem::Action {
+                id: "act2".into(),
+                turn_id: "turn-1".into(),
+                assistant_item_id: Some("a1".into()),
+                tool_call_id: "toolu_2".into(),
+                tool_name: Some("file_read".into()),
+                arguments_json: Some("{\"path\":\"b.ts\"}".into()),
+                verb: "读取文件".into(),
+                target_label: "b.ts".into(),
+                detail: Some("文件不存在".into()),
+                output_text: Some("错误：文件不存在".into()),
+                diff_preview: None,
+                exit_code: None,
+                state: ActionState::Failed,
+                operation_id: None,
+                artifact_ref: None,
+                created_at: 4,
+            },
+        ];
+
+        let mut seg1_turns = HashSet::new();
+        seg1_turns.insert("turn-1".to_string());
+
+        // 1) Anthropic Messages: both tool_use blocks in 1 assistant message, both tool_result blocks in 1 user message
+        let claude = ProviderProfile {
+            id: "anthropic".into(),
+            name: "Claude".into(),
+            protocol: WireProtocol::AnthropicMessages,
+            endpoint: "https://api.anthropic.com/v1/messages".into(),
+            has_api_key: true,
+            is_local_loopback: false,
+            models: Vec::new(),
+            default_model: "claude".into(),
+            external_consent_granted: true,
+            verified_at: None,
+            capabilities: ModelCapabilities::default(),
+        };
+        let compiled_claude = compile_provider_request_for_segment(
+            &claude,
+            "claude",
+            "seg-1",
+            &[],
+            &current_turn,
+            &[],
+            &tools,
+            Some(&seg1_turns),
+        );
+        let c_msgs = compiled_claude.body["messages"].as_array().unwrap();
+        assert_eq!(c_msgs.len(), 3);
+        assert_eq!(c_msgs[1]["role"], "assistant");
+        let a_blocks = c_msgs[1]["content"].as_array().unwrap();
+        assert_eq!(a_blocks.len(), 3); // text + tool_use_1 + tool_use_2
+        assert_eq!(a_blocks[1]["type"], "tool_use");
+        assert_eq!(a_blocks[2]["type"], "tool_use");
+        assert_eq!(c_msgs[2]["role"], "user");
+        let u_blocks = c_msgs[2]["content"].as_array().unwrap();
+        assert_eq!(u_blocks.len(), 2); // tool_result_1 + tool_result_2
+        assert_eq!(u_blocks[0]["is_error"], false);
+        assert_eq!(u_blocks[1]["is_error"], true);
+
+        // 2) OpenAI Chat Completions: assistant with tool_calls array + 2 role:"tool" messages
+        let chat = ProviderProfile {
+            protocol: WireProtocol::OpenAiChatCompletions,
+            ..claude.clone()
+        };
+        let compiled_chat = compile_provider_request_for_segment(
+            &chat,
+            "gpt-chat",
+            "seg-1",
+            &[],
+            &current_turn,
+            &[],
+            &tools,
+            Some(&seg1_turns),
+        );
+        let chat_msgs = compiled_chat.body["messages"].as_array().unwrap();
+        assert_eq!(chat_msgs.len(), 4);
+        assert_eq!(chat_msgs[1]["tool_calls"].as_array().unwrap().len(), 2);
+        assert_eq!(chat_msgs[2]["role"], "tool");
+        assert_eq!(chat_msgs[3]["role"], "tool");
+
+        // 3) OpenAI Responses: assistant text + 2 function_call + 2 function_call_output
+        let resp = ProviderProfile {
+            protocol: WireProtocol::OpenAiResponses,
+            ..claude.clone()
+        };
+        let compiled_resp = compile_provider_request_for_segment(
+            &resp,
+            "gpt-5.4",
+            "seg-1",
+            &[],
+            &current_turn,
+            &[],
+            &tools,
+            Some(&seg1_turns),
+        );
+        let resp_input = compiled_resp.body["input"].as_array().unwrap();
+        assert_eq!(resp_input.len(), 6);
+        assert_eq!(resp_input[2]["type"], "function_call");
+        assert_eq!(resp_input[4]["type"], "function_call_output");
+
+        // 4) Cross-segment switch: seg-2 has empty turn set -> zero toolu_* IDs leaked!
+        let mut prior_after_switch = current_turn.clone();
+        prior_after_switch.push(ConversationItem::ModelSwitch {
+            id: "sw-1".into(),
+            turn_id: None,
+            from_label: "Claude".into(),
+            to_label: "GPT-5.4".into(),
+            note: "switched".into(),
+            created_at: 5,
+        });
+        let turn2 = vec![ConversationItem::UserMessage {
+            id: "u2".into(),
+            turn_id: "turn-2".into(),
+            text: "现在总结".into(),
+            context_label: None,
+            created_at: 6,
+        }];
+        let mut seg2_turns = HashSet::new();
+        seg2_turns.insert("turn-2".to_string());
+
+        let switched_resp = compile_provider_request_for_segment(
+            &resp,
+            "gpt-5.4",
+            "seg-2",
+            &prior_after_switch,
+            &turn2,
+            &[],
+            &tools,
+            Some(&seg2_turns),
+        );
+        let raw_switched = serde_json::to_string(&switched_resp.body).unwrap();
+        assert!(!raw_switched.contains("toolu_1"));
+        assert!(!raw_switched.contains("function_call"));
+        assert!(raw_switched.contains("[动作 Succeeded] 读取文件 a.ts"));
+    }
+
+    #[test]
+    fn parallel_approved_actions_with_interleaved_approvals_stay_grouped_in_single_assistant_step() {
+        use sudex_protocol::ApprovalChoice;
+
+        let tools = vec![ToolSpec {
+            name: "file_edit".into(),
+            description: "Edit file".into(),
+            input_schema: json!({"type": "object"}),
+        }];
+
+        let step_items = vec![
+            ConversationItem::UserMessage {
+                id: "u1".into(),
+                turn_id: "turn-p1".into(),
+                text: "同时修改两个组件".into(),
+                context_label: None,
+                created_at: 1,
+            },
+            ConversationItem::AssistantMessage {
+                id: "asst-step-1".into(),
+                turn_id: "turn-p1".into(),
+                text: "我将并行更新两个文件。".into(),
+                provider_id: "p1".into(),
+                model_id: "m1".into(),
+                streaming: false,
+                interrupted: false,
+                created_at: 2,
+            },
+            ConversationItem::Action {
+                id: "act-edit-1".into(),
+                turn_id: "turn-p1".into(),
+                assistant_item_id: Some("asst-step-1".into()),
+                tool_call_id: "call_edit_1".into(),
+                tool_name: Some("file_edit".into()),
+                arguments_json: Some("{\"path\":\"src/A.tsx\"}".into()),
+                verb: "修改文件".into(),
+                target_label: "src/A.tsx".into(),
+                detail: Some("+2 / -1 行".into()),
+                output_text: Some("{\"ok\":true,\"path\":\"src/A.tsx\"}".into()),
+                diff_preview: Some("@@ -1 +1,2 @@".into()),
+                exit_code: Some(0),
+                state: ActionState::Succeeded,
+                operation_id: Some("op-1".into()),
+                artifact_ref: None,
+                created_at: 3,
+            },
+            ConversationItem::Approval {
+                id: "app-item-1".into(),
+                turn_id: "turn-p1".into(),
+                approval_id: "approval-1".into(),
+                title: "确认修改 src/A.tsx".into(),
+                scope_label: "src/A.tsx".into(),
+                steps: vec!["修改 src/A.tsx".into()],
+                plan_digest: "d1".into(),
+                diff_preview: Some("@@ -1 +1,2 @@".into()),
+                decision: Some(ApprovalChoice::ApproveOnce),
+                cancelled: false,
+                created_at: 4,
+            },
+            ConversationItem::Action {
+                id: "act-edit-2".into(),
+                turn_id: "turn-p1".into(),
+                assistant_item_id: Some("asst-step-1".into()),
+                tool_call_id: "call_edit_2".into(),
+                tool_name: Some("file_edit".into()),
+                arguments_json: Some("{\"path\":\"src/B.tsx\"}".into()),
+                verb: "修改文件".into(),
+                target_label: "src/B.tsx".into(),
+                detail: Some("+3 / -1 行".into()),
+                output_text: Some("{\"ok\":true,\"path\":\"src/B.tsx\"}".into()),
+                diff_preview: Some("@@ -1 +1,3 @@".into()),
+                exit_code: Some(0),
+                state: ActionState::Succeeded,
+                operation_id: Some("op-2".into()),
+                artifact_ref: None,
+                created_at: 5,
+            },
+            ConversationItem::Approval {
+                id: "app-item-2".into(),
+                turn_id: "turn-p1".into(),
+                approval_id: "approval-2".into(),
+                title: "确认修改 src/B.tsx".into(),
+                scope_label: "src/B.tsx".into(),
+                steps: vec!["修改 src/B.tsx".into()],
+                plan_digest: "d2".into(),
+                diff_preview: Some("@@ -1 +1,3 @@".into()),
+                decision: Some(ApprovalChoice::ApproveOnce),
+                cancelled: false,
+                created_at: 6,
+            },
+        ];
+
+        let mut seg_turns = HashSet::new();
+        seg_turns.insert("turn-p1".to_string());
+
+        // A) Anthropic Messages with signed thinking block: MUST emit 1 assistant message (thinking + text + 2 tool_use) and 1 user message (2 tool_result)
+        let claude = ProviderProfile {
+            id: "p1".into(),
+            name: "Claude".into(),
+            protocol: WireProtocol::AnthropicMessages,
+            endpoint: "https://api.anthropic.com/v1/messages".into(),
+            has_api_key: true,
+            is_local_loopback: false,
+            models: Vec::new(),
+            default_model: "m1".into(),
+            external_consent_granted: true,
+            verified_at: None,
+            capabilities: ModelCapabilities::default(),
+        };
+        let claude_cont = vec![StoredContinuation {
+            id: "c1".into(),
+            thread_id: "th1".into(),
+            turn_id: "turn-p1".into(),
+            assistant_item_id: Some("asst-step-1".into()),
+            segment_id: "seg-1".into(),
+            provider_id: "p1".into(),
+            endpoint: "https://api.anthropic.com/v1/messages".into(),
+            protocol: WireProtocol::AnthropicMessages,
+            model_id: "m1".into(),
+            adapter_version: ADAPTER_VERSION.into(),
+            history_prefix_hash: compute_portable_history_hash(&[]),
+            data: ContinuationData {
+                anthropic_thinking: vec![AnthropicThinkingBlock {
+                    thinking: "并行编辑两文件".into(),
+                    signature: "sig_parallel_1".into(),
+                }],
+                ..Default::default()
+            },
+            created_at: 2,
+        }];
+
+        let compiled_claude = compile_provider_request_for_segment(
+            &claude,
+            "m1",
+            "seg-1",
+            &[],
+            &step_items,
+            &claude_cont,
+            &tools,
+            Some(&seg_turns),
+        );
+        assert!(compiled_claude.reused_continuation);
+        let c_msgs = compiled_claude.body["messages"].as_array().unwrap();
+        assert_eq!(c_msgs.len(), 3, "must be [user, 1 assistant, 1 user]");
+        let c_asst_blocks = c_msgs[1]["content"].as_array().unwrap();
+        assert_eq!(c_asst_blocks.len(), 4); // thinking + text + tool_use_1 + tool_use_2
+        assert_eq!(c_asst_blocks[0]["type"], "thinking");
+        assert_eq!(c_asst_blocks[0]["signature"], "sig_parallel_1");
+        assert_eq!(c_asst_blocks[2]["id"], "call_edit_1");
+        assert_eq!(c_asst_blocks[3]["id"], "call_edit_2");
+        let c_user_blocks = c_msgs[2]["content"].as_array().unwrap();
+        assert_eq!(c_user_blocks.len(), 2);
+        assert_eq!(c_user_blocks[0]["tool_use_id"], "call_edit_1");
+        assert_eq!(c_user_blocks[1]["tool_use_id"], "call_edit_2");
+
+        // B) DeepSeek Reasoner (OpenAiChatCompletions) with reasoning_content: MUST emit 1 assistant message with reasoning_content + 2 tool_calls + 2 role:"tool"
+        let deepseek = ProviderProfile {
+            id: "p1".into(),
+            name: "DeepSeek".into(),
+            protocol: WireProtocol::OpenAiChatCompletions,
+            endpoint: "https://api.deepseek.com/chat/completions".into(),
+            has_api_key: true,
+            is_local_loopback: false,
+            models: Vec::new(),
+            default_model: "deepseek-reasoner".into(),
+            external_consent_granted: true,
+            verified_at: None,
+            capabilities: ModelCapabilities::default(),
+        };
+        let ds_cont = vec![StoredContinuation {
+            id: "c2".into(),
+            thread_id: "th1".into(),
+            turn_id: "turn-p1".into(),
+            assistant_item_id: Some("asst-step-1".into()),
+            segment_id: "seg-1".into(),
+            provider_id: "p1".into(),
+            endpoint: "https://api.deepseek.com/chat/completions".into(),
+            protocol: WireProtocol::OpenAiChatCompletions,
+            model_id: "deepseek-reasoner".into(),
+            adapter_version: ADAPTER_VERSION.into(),
+            history_prefix_hash: compute_portable_history_hash(&[]),
+            data: ContinuationData {
+                reasoning_content: Some("思考：同时修改 A 和 B".into()),
+                ..Default::default()
+            },
+            created_at: 2,
+        }];
+
+        let compiled_ds = compile_provider_request_for_segment(
+            &deepseek,
+            "deepseek-reasoner",
+            "seg-1",
+            &[],
+            &step_items,
+            &ds_cont,
+            &tools,
+            Some(&seg_turns),
+        );
+        assert!(compiled_ds.reused_continuation);
+        let ds_msgs = compiled_ds.body["messages"].as_array().unwrap();
+        assert_eq!(ds_msgs.len(), 4, "must be [user, 1 assistant, tool_1, tool_2]");
+        assert_eq!(ds_msgs[1]["role"], "assistant");
+        assert_eq!(ds_msgs[1]["reasoning_content"], "思考：同时修改 A 和 B");
+        assert_eq!(ds_msgs[1]["tool_calls"].as_array().unwrap().len(), 2);
+        assert_eq!(ds_msgs[2]["role"], "tool");
+        assert_eq!(ds_msgs[2]["tool_call_id"], "call_edit_1");
+        assert_eq!(ds_msgs[3]["role"], "tool");
+        assert_eq!(ds_msgs[3]["tool_call_id"], "call_edit_2");
     }
 }
