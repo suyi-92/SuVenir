@@ -156,8 +156,12 @@
 .monitor-table-frame {
   overflow-x: auto;
 }
-.monitor-table-frame:focus-visible,
-.monitor-diagnostic:focus-visible {
+.monitor-table-frame:focus,
+.monitor-diagnostic:focus {
+  outline: none;
+}
+:root:not([data-ui-input-modality="pointer"]) .monitor-table-frame:focus-visible:not([data-pointer-focus]),
+:root:not([data-ui-input-modality="pointer"]) .monitor-diagnostic:focus-visible:not([data-pointer-focus]) {
   outline: 2px solid var(--ui-focus);
   outline-offset: 2px;
 }

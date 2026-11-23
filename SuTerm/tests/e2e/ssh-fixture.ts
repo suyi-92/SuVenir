@@ -67,6 +67,10 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
           if (command === "ssh_shared_new_generation") return "mock-generation";
           if (command === "terminal_action_epoch") return 1;
           if (command === "terminal_read_clipboard") return navigator.clipboard.readText();
+          if (command === "terminal_write_clipboard") {
+            await navigator.clipboard.writeText(args.text);
+            return null;
+          }
           if (["ssh_shared_auth_state", "ssh_shared_transport_state", "terminal_recording_list"].includes(command)) return [];
           if (command === "ssh_pick_identity") return "C:\\fixture-user\\.ssh\\server-specific";
           if (command === "ssh_config_snapshot") return configSnapshot(args.targets ?? []);

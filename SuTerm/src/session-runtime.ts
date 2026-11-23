@@ -73,6 +73,8 @@ import { BashReadlineCursor } from "./bash-readline";
 import { ReadlinePasteEcho, bracketedPasteText } from "./readline-paste-echo";
 import { canRearmShellPrompt, shellEchoFingerprint, visibleShellPrompt,
   type ForegroundShell, type ForegroundShellEvidence } from "./foreground-shell";
+import { writeTerminalClipboard } from "./terminal-clipboard";
+import { parseOsc52CopyPayload } from "./terminal-osc52";
 
 export interface TerminalInputEvent {
   data: string | Uint8Array;
@@ -143,12 +145,40 @@ export interface TerminalSearchResult {
   error: string | null;
 }
 
+const MAX_OUTPUT_BATCH_BYTES = 256 * 1024;
+const THROTTLE_BURST_BYTES = 64 * 1024;
+const BACKGROUND_TAB_THROTTLE_MS = 60;
+const UNFOCUSED_WINDOW_THROTTLE_MS = 32;
+
+type QueuedOutputItem =
+  | {
+      kind: "data";
+      bytes: Uint8Array;
+      raw: boolean;
+      origin: "remote" | "localCommand";
+      sequence?: number;
+      legacyParsed?: Promise<void>;
+    }
+  | {
+      kind: "status";
+      status: SshStatus;
+      message?: string;
+    };
+
 interface ConnectionAttempt {
   backendId: string;
   decoder: TextDecoder;
   raw: boolean;
   controlMode: boolean;
   outputQueue: Promise<void>;
+  resolveOutputQueue?: () => void;
+  outputItems: QueuedOutputItem[];
+  queuedDataBytes: number;
+  statusQueuedCount: number;
+  outputConsumerRunning: boolean;
+  outputThrottleTimer?: ReturnType<typeof setTimeout>;
+  outputThrottleDelay: number;
+  flushImmediate: boolean;
   pipeline?: TerminalBytePipeline;
   transfer?: TerminalTransferController;
   tmux?: TmuxManagedTerminal;
@@ -234,6 +264,11 @@ export class SessionRuntime {
   private disposed = false;
   private opened = false;
   private visible = true;
+  private windowFocused =
+    typeof document !== "undefined" && typeof document.hasFocus === "function"
+      ? document.hasFocus()
+      : true;
+  private replayingOutput = false;
   private fitFrame = 0;
   private fitTimer: ReturnType<typeof setTimeout> | undefined;
   private fitRequestVersion = 0;
@@ -354,6 +389,23 @@ export class SessionRuntime {
       777,
       (payload) => this.shellSession?.acceptOsc(payload) ?? false,
     );
+    this.terminal.parser.registerOscHandler(52, (payload) => {
+      if (
+        this.disposed ||
+        this.replayingOutput ||
+        !this.connection ||
+        !this.isCurrent(this.connection)
+      ) {
+        return true;
+      }
+      const text = parseOsc52CopyPayload(payload);
+      if (text !== null) {
+        void writeTerminalClipboard(text).catch(() => {
+          this.update({ terminalIssue: "终端剪贴板同步失败，请手动选中复制。" });
+        });
+      }
+      return true;
+    });
     this.terminal.loadAddon(this.fitAddon);
     this.terminal.loadAddon(this.searchAddon);
     this.scrollbarVisibility = createTerminalScrollbarVisibility(
@@ -405,6 +457,13 @@ export class SessionRuntime {
       this.clearOutsideSelection,
       true,
     );
+    this.element.ownerDocument.addEventListener(
+      "visibilitychange",
+      this.onDocumentVisibilityChange,
+    );
+    const view = this.element.ownerDocument.defaultView;
+    view?.addEventListener("blur", this.onWindowBlur);
+    view?.addEventListener("focus", this.onWindowFocus);
     this.observer = new ResizeObserver(this.fit);
     this.observer.observe(this.element);
   }
@@ -443,7 +502,7 @@ export class SessionRuntime {
     const terminal = this.displayedTerminal();
     const text = terminal.getSelection();
     if (!text) return false;
-    await navigator.clipboard.writeText(text);
+    await writeTerminalClipboard(text);
     if (clearAfterCopy && !this.disposed && this.displayedTerminal() === terminal && terminal.getSelection() === text)
       terminal.clearSelection();
     return true;
@@ -631,6 +690,7 @@ export class SessionRuntime {
     this.scrollbarVisibility.setVisible(visible);
     if (visible) {
       if (this.snapshot.unreadOutput) this.update({ unreadOutput: false });
+      this.flushThrottledOutput();
       this.fit();
     }
     else this.terminal.clearSelection();
@@ -653,7 +713,7 @@ export class SessionRuntime {
     }, 100);
   }
 
-  private flushAndFit(requestVersion = this.fitRequestVersion): void {
+  private flushAndFit(requestVersion = this.fitRequestVersion, retries = 0): void {
     if (
       this.disposed ||
       this.resizeSuspended ||
@@ -673,8 +733,8 @@ export class SessionRuntime {
         requestVersion !== this.fitRequestVersion
       )
         return;
-      if (outputVersion !== this.outputVersion)
-        this.flushAndFit(requestVersion);
+      if (outputVersion !== this.outputVersion && retries < 2)
+        this.flushAndFit(requestVersion, retries + 1);
       else this.applyFit();
     });
   }
@@ -811,6 +871,12 @@ export class SessionRuntime {
       raw: false,
       controlMode: !!managedSession?.controlMode,
       outputQueue: Promise.resolve(),
+      outputItems: [],
+      queuedDataBytes: 0,
+      statusQueuedCount: 0,
+      outputConsumerRunning: false,
+      outputThrottleDelay: 0,
+      flushImmediate: false,
       started: Promise.resolve(),
       writeQueue: Promise.resolve(),
       pendingInputBytes: 0,
@@ -916,42 +982,30 @@ export class SessionRuntime {
         } else if (event.type === "data") {
           this.outputVersion++;
           connection.pendingOutput++;
+          const rawAtArrival = connection.raw;
+          const origin = event.origin === "localCommand" ? "localCommand" : "remote";
           const bytes = new Uint8Array(event.data);
-          if (!connection.raw && event.origin === "localCommand") this.pasteEcho.release();
+          if (!rawAtArrival && origin === "localCommand") this.pasteEcho.release();
+          if (!this.visible && !this.snapshot.unreadOutput && bytes.length && !connection.tmuxPrelude) {
+            this.update({ unreadOutput: true });
+          }
           // Legacy ConPTY delivery is committed to xterm synchronously, so a
           // reconnect reset stays behind already accepted VT and its queries.
-          const legacyParsed = !connection.raw
+          const legacyParsed = !rawAtArrival
             ? this.writeOutput(
                 connection.decoder.decode(bytes, {
                   stream: true,
                 }),
               )
             : undefined;
-          connection.outputQueue = connection.outputQueue
-            .then(async () => {
-              if (!this.isCurrent(connection)) return;
-              if (connection.raw && event.origin === "localCommand") {
-                this.pasteEcho.release();
-                await connection.pipeline?.feedDisplay(bytes);
-              } else if (connection.tmux)
-                await connection.tmux.feed(bytes);
-              else if (connection.tmuxPrelude)
-                connection.tmuxPrelude.append(bytes);
-              else if (connection.pipeline)
-                await connection.pipeline.feed(bytes);
-              else if (legacyParsed) await legacyParsed;
-              // Text and tmux feeds already wait for their xterm parse callbacks.
-              // A transfer status string can bypass the byte pipeline.
-              if (connection.transferDisplay) await connection.transferDisplay;
-              this.folding.update();
-              if (this.isCurrent(connection)) {
-                if (!this.visible && !this.snapshot.unreadOutput && bytes.length && !connection.tmuxPrelude)
-                  this.update({ unreadOutput: true });
-                if (event.sequence !== undefined) this.acknowledgeParsedOutput(connection, event.sequence);
-              }
-            })
-            .catch((error) => this.fail(connection, error))
-            .finally(() => { connection.pendingOutput--; });
+          this.enqueueOutputItem(connection, {
+            kind: "data",
+            bytes,
+            raw: rawAtArrival,
+            origin,
+            sequence: event.sequence,
+            legacyParsed,
+          });
         } else {
           if (event.phase) this.update({ phase: event.phase });
           if (event.windowsPty)
@@ -964,23 +1018,11 @@ export class SessionRuntime {
               (event.status !== "connected" &&
                 this.snapshot.phase !== "local-command");
           }
-          connection.outputQueue = connection.outputQueue
-            .then(async () => {
-              if (!this.isCurrent(connection)) return;
-              if (event.status === "error" || event.status === "disconnected") {
-                await connection.acknowledging;
-                if (!this.isCurrent(connection)) return;
-                if (connection.pipeline) connection.pipeline.reset();
-                else this.writeOutput(connection.decoder.decode());
-              }
-              this.report(connection, event.status, event.message);
-              if (connection.tmux && connection.tmuxPrelude) {
-                const bytes = connection.tmuxPrelude.take();
-                connection.tmuxPrelude = undefined;
-                if (bytes.length) await connection.tmux.feed(bytes);
-              }
-            })
-            .catch((error) => this.fail(connection, error));
+          this.enqueueOutputItem(connection, {
+            kind: "status",
+            status: event.status,
+            message: event.message,
+          });
         }
       },
     });
@@ -1049,6 +1091,13 @@ export class SessionRuntime {
       this.clearOutsideSelection,
       true,
     );
+    this.element.ownerDocument.removeEventListener(
+      "visibilitychange",
+      this.onDocumentVisibilityChange,
+    );
+    const view = this.element.ownerDocument.defaultView;
+    view?.removeEventListener("blur", this.onWindowBlur);
+    view?.removeEventListener("focus", this.onWindowFocus);
     this.shellDetach?.();
     this.shellSession?.dispose();
     this.graphics?.dispose();
@@ -1195,6 +1244,24 @@ export class SessionRuntime {
     this.terminal.options.disableStdin = true;
     if (!connection) return;
     connection.disposed = true;
+    if (connection.outputThrottleTimer !== undefined) {
+      clearTimeout(connection.outputThrottleTimer);
+      connection.outputThrottleTimer = undefined;
+      connection.outputThrottleDelay = 0;
+    }
+    let droppedData = 0;
+    for (const item of connection.outputItems) {
+      if (item.kind === "data") droppedData++;
+    }
+    connection.outputItems.length = 0;
+    connection.queuedDataBytes = 0;
+    connection.statusQueuedCount = 0;
+    connection.pendingOutput = Math.max(0, connection.pendingOutput - droppedData);
+    if (!connection.outputConsumerRunning) {
+      const resolve = connection.resolveOutputQueue;
+      connection.resolveOutputQueue = undefined;
+      resolve?.();
+    }
     connection.tmuxPrelude?.clear();
     connection.tmuxPrelude = undefined;
     connection.pipeline?.dispose();
@@ -1724,6 +1791,7 @@ export class SessionRuntime {
     if (!connection || !this.isCurrent(connection))
       throw new Error("录制所属连接已结束。");
     for (;;) {
+      this.flushThrottledOutput(connection);
       const version = this.outputVersion;
       const queue = connection.outputQueue;
       await queue;
@@ -1737,7 +1805,270 @@ export class SessionRuntime {
     }
   }
 
-  private writeOutput(text: string): Promise<void> {
+  private getOutputThrottleMs(connection: ConnectionAttempt): number {
+    if (
+      !this.isCurrent(connection) ||
+      connection.flushImmediate ||
+      connection.outputItems.length === 0 ||
+      connection.statusQueuedCount > 0
+    ) {
+      return 0;
+    }
+    const first = connection.outputItems[0]!;
+    if (first.kind !== "data" || !first.raw) return 0;
+    if (
+      connection.transfer?.isTransferring() ||
+      connection.tmux?.getTransfer()?.isTransferring()
+    ) {
+      return 0;
+    }
+    if (connection.queuedDataBytes >= THROTTLE_BURST_BYTES) return 0;
+    if (!this.visible) return BACKGROUND_TAB_THROTTLE_MS;
+    const doc = this.element.ownerDocument;
+    if (
+      doc.hidden ||
+      !this.windowFocused ||
+      (typeof doc.hasFocus === "function" && !doc.hasFocus())
+    ) {
+      return UNFOCUSED_WINDOW_THROTTLE_MS;
+    }
+    return 0;
+  }
+
+  private enqueueOutputItem(
+    connection: ConnectionAttempt,
+    item: QueuedOutputItem,
+  ): void {
+    connection.outputItems.push(item);
+    if (item.kind === "data") connection.queuedDataBytes += item.bytes.byteLength;
+    else connection.statusQueuedCount++;
+    if (!connection.resolveOutputQueue) {
+      connection.outputQueue = new Promise<void>((resolve) => {
+        connection.resolveOutputQueue = resolve;
+      });
+    }
+    this.scheduleOutputDrain(connection);
+  }
+
+  private scheduleOutputDrain(connection: ConnectionAttempt): void {
+    if (connection.outputConsumerRunning || connection.outputItems.length === 0)
+      return;
+    const delay = this.getOutputThrottleMs(connection);
+    if (delay <= 0) {
+      if (connection.outputThrottleTimer !== undefined) {
+        clearTimeout(connection.outputThrottleTimer);
+        connection.outputThrottleTimer = undefined;
+        connection.outputThrottleDelay = 0;
+      }
+      void this.runOutputConsumer(connection);
+      return;
+    }
+    if (
+      connection.outputThrottleTimer !== undefined &&
+      delay < connection.outputThrottleDelay
+    ) {
+      clearTimeout(connection.outputThrottleTimer);
+      connection.outputThrottleTimer = undefined;
+    }
+    if (connection.outputThrottleTimer === undefined) {
+      connection.outputThrottleDelay = delay;
+      connection.outputThrottleTimer = setTimeout(() => {
+        connection.outputThrottleTimer = undefined;
+        connection.outputThrottleDelay = 0;
+        void this.runOutputConsumer(connection);
+      }, delay);
+    }
+  }
+
+  private flushThrottledOutput(connection = this.connection): void {
+    if (!connection || connection.outputItems.length === 0) return;
+    connection.flushImmediate = true;
+    if (connection.outputThrottleTimer !== undefined) {
+      clearTimeout(connection.outputThrottleTimer);
+      connection.outputThrottleTimer = undefined;
+      connection.outputThrottleDelay = 0;
+    }
+    if (!connection.outputConsumerRunning) {
+      void this.runOutputConsumer(connection);
+    }
+  }
+
+  private async runOutputConsumer(connection: ConnectionAttempt): Promise<void> {
+    if (connection.outputConsumerRunning) return;
+    connection.outputConsumerRunning = true;
+    try {
+      while (connection.outputItems.length > 0) {
+        if (!this.isCurrent(connection)) {
+          let droppedData = 0;
+          for (const item of connection.outputItems) {
+            if (item.kind === "data") droppedData++;
+          }
+          connection.outputItems.length = 0;
+          connection.queuedDataBytes = 0;
+          connection.statusQueuedCount = 0;
+          connection.pendingOutput = Math.max(
+            0,
+            connection.pendingOutput - droppedData,
+          );
+          break;
+        }
+        const first = connection.outputItems[0]!;
+        if (first.kind === "status") {
+          connection.outputItems.shift();
+          connection.statusQueuedCount = Math.max(
+            0,
+            connection.statusQueuedCount - 1,
+          );
+          if (first.status === "error" || first.status === "disconnected") {
+            await connection.acknowledging;
+            if (!this.isCurrent(connection)) continue;
+            if (connection.pipeline) connection.pipeline.reset();
+            else await this.writeOutput(connection.decoder.decode());
+          }
+          this.report(connection, first.status, first.message);
+          if (connection.tmux && connection.tmuxPrelude) {
+            const bytes = connection.tmuxPrelude.take();
+            connection.tmuxPrelude = undefined;
+            if (bytes.length) await connection.tmux.feed(bytes);
+          }
+        } else if (!first.raw) {
+          connection.outputItems.shift();
+          connection.queuedDataBytes = Math.max(
+            0,
+            connection.queuedDataBytes - first.bytes.byteLength,
+          );
+          try {
+            if (first.legacyParsed) await first.legacyParsed;
+            if (connection.transferDisplay) await connection.transferDisplay;
+            this.folding.update();
+            if (this.isCurrent(connection)) {
+              if (
+                !this.visible &&
+                !this.snapshot.unreadOutput &&
+                first.bytes.length &&
+                !connection.tmuxPrelude
+              ) {
+                this.update({ unreadOutput: true });
+              }
+              if (first.sequence !== undefined)
+                this.acknowledgeParsedOutput(connection, first.sequence);
+            }
+          } finally {
+            connection.pendingOutput = Math.max(0, connection.pendingOutput - 1);
+          }
+        } else {
+          let count = 1;
+          let totalBytes = first.bytes.byteLength;
+          let maxSequence = first.sequence;
+          while (count < connection.outputItems.length) {
+            const next = connection.outputItems[count]!;
+            if (
+              next.kind !== "data" ||
+              !next.raw ||
+              next.origin !== first.origin ||
+              totalBytes + next.bytes.byteLength > MAX_OUTPUT_BATCH_BYTES
+            ) {
+              break;
+            }
+            totalBytes += next.bytes.byteLength;
+            if (next.sequence !== undefined) maxSequence = next.sequence;
+            count++;
+          }
+          let merged: Uint8Array;
+          if (count === 1) {
+            connection.outputItems.shift();
+            merged = first.bytes;
+          } else {
+            merged = new Uint8Array(totalBytes);
+            let offset = 0;
+            for (let i = 0; i < count; i++) {
+              const chunk = (
+                connection.outputItems[i] as { bytes: Uint8Array }
+              ).bytes;
+              merged.set(chunk, offset);
+              offset += chunk.byteLength;
+            }
+            connection.outputItems.splice(0, count);
+          }
+          connection.queuedDataBytes = Math.max(
+            0,
+            connection.queuedDataBytes - totalBytes,
+          );
+          try {
+            if (first.origin === "localCommand") {
+              this.pasteEcho.release();
+              await connection.pipeline?.feedDisplay(merged);
+            } else if (connection.tmux) {
+              await connection.tmux.feed(merged);
+            } else if (connection.tmuxPrelude) {
+              connection.tmuxPrelude.append(merged);
+            } else if (connection.pipeline) {
+              await connection.pipeline.feed(merged);
+            }
+            // Text and tmux feeds already wait for their xterm parse callbacks.
+            // A transfer status string can bypass the byte pipeline.
+            if (connection.transferDisplay) await connection.transferDisplay;
+            this.folding.update();
+            if (this.isCurrent(connection)) {
+              if (
+                !this.visible &&
+                !this.snapshot.unreadOutput &&
+                totalBytes > 0 &&
+                !connection.tmuxPrelude
+              ) {
+                this.update({ unreadOutput: true });
+              }
+              if (maxSequence !== undefined)
+                this.acknowledgeParsedOutput(connection, maxSequence);
+            }
+          } finally {
+            connection.pendingOutput = Math.max(
+              0,
+              connection.pendingOutput - count,
+            );
+          }
+        }
+
+        if (this.isCurrent(connection) && connection.outputItems.length > 0) {
+          const nextDelay = this.getOutputThrottleMs(connection);
+          if (nextDelay > 0) {
+            connection.outputThrottleDelay = nextDelay;
+            connection.outputThrottleTimer = setTimeout(() => {
+              connection.outputThrottleTimer = undefined;
+              connection.outputThrottleDelay = 0;
+              void this.runOutputConsumer(connection);
+            }, nextDelay);
+            return;
+          }
+        }
+      }
+      connection.flushImmediate = false;
+      const resolve = connection.resolveOutputQueue;
+      connection.resolveOutputQueue = undefined;
+      resolve?.();
+    } catch (error) {
+      let droppedData = 0;
+      for (const item of connection.outputItems) {
+        if (item.kind === "data") droppedData++;
+      }
+      connection.outputItems.length = 0;
+      connection.queuedDataBytes = 0;
+      connection.statusQueuedCount = 0;
+      connection.pendingOutput = Math.max(
+        0,
+        connection.pendingOutput - droppedData,
+      );
+      connection.flushImmediate = false;
+      const resolve = connection.resolveOutputQueue;
+      connection.resolveOutputQueue = undefined;
+      resolve?.();
+      this.fail(connection, error);
+    } finally {
+      connection.outputConsumerRunning = false;
+    }
+  }
+
+  private writeOutput(text: string, replay = false): Promise<void> {
     if (!text) return Promise.resolve();
     try {
       this.vtPrefix.feed(text);
@@ -1745,16 +2076,20 @@ export class SessionRuntime {
       this.vtIssue = messageText(error);
       this.update({ terminalIssue: this.vtIssue });
     }
-    for (const listener of this.outputListeners)
-      listener({ text, attempt: this.snapshot.attempt });
-    return this.writeDisplayedOutput(this.pasteEcho.display(text));
+    if (!replay) {
+      for (const listener of this.outputListeners)
+        listener({ text, attempt: this.snapshot.attempt });
+    }
+    return this.writeDisplayedOutput(this.pasteEcho.display(text), replay);
   }
 
-  private writeDisplayedOutput(text: string): Promise<void> {
+  private writeDisplayedOutput(text: string, replay = false): Promise<void> {
     if (!text) return Promise.resolve();
     this.readline.beforeOutput();
+    this.replayingOutput = replay;
     return new Promise((resolve) =>
       this.terminal.write(text, () => {
+        this.replayingOutput = false;
         this.readline.afterOutput();
         this.graphics?.enforceBudget();
         resolve();
@@ -1766,8 +2101,10 @@ export class SessionRuntime {
     const attempt = this.snapshot.attempt;
     const pipeline = new TerminalBytePipeline({
       encoding: this.snapshot.encoding,
-      onText: (text) =>
-        this.isCurrent(connection) ? this.writeOutput(text) : Promise.resolve(),
+      onText: (text, replay) =>
+        this.isCurrent(connection)
+          ? this.writeOutput(text, replay)
+          : Promise.resolve(),
       onIssue: (issue) => {
         if (this.isCurrent(connection))
           this.update({ terminalIssue: issue.message });
@@ -1906,7 +2243,7 @@ export class SessionRuntime {
             listener({ text, attempt, paneId });
         }
       },
-      configurePane: (paneId, terminal) => {
+      configurePane: (paneId, terminal, isReplaying) => {
         const context: PaneShellContext = {
           terminal,
           vtPrefix: new TerminalVtPrefix(),
@@ -1933,6 +2270,18 @@ export class SessionRuntime {
           777,
           (payload) => context.session?.acceptOsc(payload) ?? false,
         );
+        const osc52 = terminal.parser.registerOscHandler(52, (payload) => {
+          if (this.disposed || isReplaying() || !this.isCurrent(connection)) {
+            return true;
+          }
+          const text = parseOsc52CopyPayload(payload);
+          if (text !== null) {
+            void writeTerminalClipboard(text).catch(() => {
+              this.update({ terminalIssue: "终端剪贴板同步失败，请手动选中复制。" });
+            });
+          }
+          return true;
+        });
         const parsed = terminal.onWriteParsed(() => context.folding.update());
         const resized = terminal.onResize(({ cols, rows }) => {
           context.folding.update();
@@ -1942,6 +2291,7 @@ export class SessionRuntime {
         return {
           dispose: () => {
             osc.dispose();
+            osc52.dispose();
             parsed.dispose();
             resized.dispose();
             context.detach?.();
@@ -2204,6 +2554,26 @@ export class SessionRuntime {
   };
 
   private onFocus = (): void => this.focusCallback?.();
+
+  private onWindowBlur = (): void => {
+    this.windowFocused = false;
+  };
+
+  private onWindowFocus = (): void => {
+    this.windowFocused = true;
+    if (!this.element.ownerDocument.hidden && this.visible) {
+      this.flushThrottledOutput();
+    } else if (this.connection) {
+      this.scheduleOutputDrain(this.connection);
+    }
+  };
+
+  private onDocumentVisibilityChange = (): void => {
+    if (!this.element.ownerDocument.hidden) {
+      if (this.visible && this.windowFocused) this.flushThrottledOutput();
+      else if (this.connection) this.scheduleOutputDrain(this.connection);
+    }
+  };
 
   private beginComposition = (): void => {
     this.readline.reset();

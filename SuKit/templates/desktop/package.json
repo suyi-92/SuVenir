@@ -15,7 +15,7 @@
     "desktop:build:exe": "node scripts/build-desktop.mjs --no-bundle"
   },
   "dependencies": {
-    "@sukit/core": "file:vendor/sukit-core-0.4.29.tgz",
+    "@sukit/core": "file:vendor/sukit-core-0.4.30.tgz",
     "react": "19.1.1",
     "react-dom": "19.1.1"
   },

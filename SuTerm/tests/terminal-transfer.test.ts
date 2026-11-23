@@ -236,3 +236,43 @@ test("a journal failure preserves transfer evidence and exposes its durability e
     controller.dispose();
   }
 });
+
+test("feed zero-copy fast path forwards colon-heavy ordinary output and still detects split trzsz and zmodem headers", async context => {
+  context.mock.method(console, "debug", () => undefined);
+  const probe = transferProbe();
+  try {
+    const ordinary = Buffer.from(
+      "[22:30:01] vless://uuid@198.51.100.10:443?security=reality#SuRelay\r\nkey:value:::not-trzsz\r\n".repeat(8),
+      "utf8",
+    );
+    await probe.controller.feed(ordinary);
+    assert.equal(Buffer.concat(probe.displayed).toString("utf8"), ordinary.toString("utf8"));
+    assert.deepEqual(probe.selections, []);
+
+    probe.displayed.length = 0;
+    const prefixPart1 = Buffer.from("lead-text::TRZSZ:TRAN", "utf8");
+    const prefixPart2 = Buffer.from("SFER:S:1.1.7:1234567890300\r\n", "utf8");
+    await probe.controller.feed(prefixPart1);
+    assert.equal(Buffer.concat(probe.displayed).toString("utf8"), "lead-text");
+    await probe.controller.feed(prefixPart2);
+    await waitForCancelledSelection(probe, 1);
+    assert.deepEqual(probe.selections, ["download"]);
+  } finally {
+    probe.controller.dispose();
+  }
+
+  const zmodemProbe = transferProbe();
+  try {
+    const largeLead = Buffer.alloc(64, 0x41);
+    const splitPoint = 10;
+    await zmodemProbe.controller.feed(
+      Buffer.concat([largeLead, zrinitHeader.subarray(0, splitPoint)]),
+    );
+    await zmodemProbe.controller.feed(zrinitHeader.subarray(splitPoint));
+    await settleTransfer();
+    assert.deepEqual(zmodemProbe.selections, ["upload"]);
+  } finally {
+    zmodemProbe.controller.dispose();
+  }
+});
+

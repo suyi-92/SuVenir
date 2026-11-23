@@ -76,7 +76,7 @@ test('unknown, mismatched and future identities stay unconfirmed and independent
  }
  // Nested consumers must not inherit a neighboring repository's current source.
  const cap=await resolveUiCapabilities(fileURLToPath(new URL('../templates/desktop',import.meta.url)));
- assert.equal(cap.scrollArea,'unknown');assert.equal(cap.identity,'@sukit/core');assert.match(cap.reason,/sukit-core-0\.4\.29\.tgz.*no local installed package/);
+ assert.equal(cap.scrollArea,'unknown');assert.equal(cap.identity,'@sukit/core');assert.match(cap.reason,/sukit-core-0\.4\.30\.tgz.*no local installed package/);
 });
 
 test('a corrupt local installed manifest stays unconfirmed instead of claiming the known archive is not installed',async t=>{

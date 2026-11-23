@@ -64,7 +64,7 @@ interface DockingOptions {
   onReorder: (sourceId: string, targetId: string, placement: "before" | "after") => void;
   onPreviewTab: (tabId: string) => void;
   onFocus: (sessionId: string) => void;
-  onFocusTab: (tabId: string) => void;
+  onFocusTab: (tabId: string, pointerOrigin?: boolean) => void;
   onError: (error: string) => void;
 }
 interface PointerDrag {
@@ -307,7 +307,7 @@ export function usePaneDocking(options: DockingOptions) {
         if (target.side === "reorder") {
           if (drag.tabId) latest.current.onPreviewTab(drag.tabId);
           latest.current.onReorder(drag.sourceId, target.tabId, target.placement);
-          latest.current.onFocusTab(drag.sourceId);
+          latest.current.onFocusTab(drag.sourceId, true);
           return;
         }
         if (target.side === "tab") error = latest.current.onDetach(drag.sourceId, target.tabId, target.placement);
@@ -316,7 +316,7 @@ export function usePaneDocking(options: DockingOptions) {
         if (!error) return;
       }
       if (drag.tabId) latest.current.onPreviewTab(drag.tabId);
-      if (drag.kind === "tab") latest.current.onFocusTab(drag.sourceId);
+      if (drag.kind === "tab") latest.current.onFocusTab(drag.sourceId, true);
       else latest.current.onFocus(drag.sourceId);
       if (error) latest.current.onError(error);
     }

@@ -84,14 +84,14 @@ button[data-shell-command-reorder] {
   user-select: none;
 }
 button[data-shell-command-reorder]:hover,
-button[data-shell-command-reorder]:focus-visible,
+:root:not([data-ui-input-modality="pointer"]) button[data-shell-command-reorder]:focus-visible:not([data-pointer-focus]),
 [data-command-drag-source] > button[data-shell-command-reorder] { opacity: 1; }
 :root .shell-command-card > button[data-shell-command-reorder]:focus-visible {
   outline: none;
   border-color: transparent;
   box-shadow: none;
 }
-:root:not([data-ui-input-modality="pointer"]) .shell-command-list:not([data-command-dragging]) button[data-shell-command-reorder]:focus-visible svg {
+:root:not([data-ui-input-modality="pointer"]) .shell-command-list:not([data-command-dragging]) button[data-shell-command-reorder]:focus-visible:not([data-pointer-focus]) svg {
   color: var(--ui-accent);
   stroke-width: 3;
 }

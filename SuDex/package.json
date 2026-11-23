@@ -22,7 +22,7 @@
     "desktop:build": "npm run desktop:build -w sudex-desktop"
   },
   "dependencies": {
-    "@sukit/core": "file:vendor/sukit-core-0.4.29.tgz",
+    "@sukit/core": "file:vendor/sukit-core-0.4.30.tgz",
     "@tauri-apps/api": "2.12.4",
     "react": "19.1.1",
     "react-dom": "19.1.1"

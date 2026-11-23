@@ -1,5 +1,6 @@
 import React from 'react';
 import {Button,IconButton} from '../components.js';
+import {isPointerInteraction,retainInputModality,shouldClearPointerFocus} from '../input-modality.js';
 import {Tooltip} from './Tooltip.js';
 import {bindScrollArea} from '../scroll-area.js';
 
@@ -39,6 +40,8 @@ export class LogView extends React.Component<LogViewProps,State,Viewport|null> {
  state:State={readingHold:!this.props.follow};
  private region=React.createRef<HTMLDivElement>();
  private scrollCleanup:(()=>void)|undefined;
+ private modalityCleanup:(()=>void)|undefined;
+ private regionPointerFocus=false;
  private bindRegion=(node:HTMLDivElement|null)=>{
   this.scrollCleanup?.();this.scrollCleanup=undefined;this.region.current=node;
   if(node)this.scrollCleanup=bindScrollArea(node);
@@ -129,6 +132,8 @@ export class LogView extends React.Component<LogViewProps,State,Viewport|null> {
  private endPointer=()=>{this.pointerReading=false;};
  componentDidMount(){
   this.mounted=true;this.initialize();this.observe();this.diagnose();
+  const doc=this.region.current?.ownerDocument??(typeof document!=='undefined'?document:undefined);
+  if(doc)this.modalityCleanup=retainInputModality(doc);
   this.region.current?.ownerDocument.addEventListener('pointerup',this.endPointer,true);
   this.region.current?.ownerDocument.addEventListener('pointercancel',this.endPointer,true);
  }
@@ -146,6 +151,7 @@ export class LogView extends React.Component<LogViewProps,State,Viewport|null> {
  }
  componentWillUnmount(){
   this.mounted=false;this.generation++;this.cancelIntent();this.observer?.disconnect();
+  this.modalityCleanup?.();this.modalityCleanup=undefined;
   this.region.current?.ownerDocument.removeEventListener('pointerup',this.endPointer,true);
   this.region.current?.ownerDocument.removeEventListener('pointercancel',this.endPointer,true);
  }
@@ -190,7 +196,8 @@ export class LogView extends React.Component<LogViewProps,State,Viewport|null> {
   // pre-resize ID anchor before ResizeObserver has restored it.
   if(ownScroll||reading)this.lastView=this.capture();
  };
- private onKeyDown=(event:React.KeyboardEvent<HTMLDivElement>)=>{
+  private onKeyDown=(event:React.KeyboardEvent<HTMLDivElement>)=>{
+  if(shouldClearPointerFocus(event.nativeEvent)){this.regionPointerFocus=false;this.region.current?.removeAttribute('data-pointer-focus');}
   if(event.target!==event.currentTarget||event.altKey||event.ctrlKey||event.metaKey||event.nativeEvent.isComposing||event.nativeEvent.keyCode===229)return;
   if(event.shiftKey&&event.key!==' ')return;
   const region=this.region.current;if(!region)return;
@@ -223,8 +230,10 @@ export class LogView extends React.Component<LogViewProps,State,Viewport|null> {
      {followControl==='icon'?<Tooltip content={followLabel}><IconButton size="sm" icon={paused?'arrow-down':'pause'} label={followLabel} onClick={this.toggleFollow}/></Tooltip>:<Button size="sm" onClick={this.toggleFollow}>{followLabel}</Button>}
     </div>
    </div>
-   <div ref={this.bindRegion} role="region" aria-label={label} tabIndex={0} className="ui-log-region" style={{height}} onScroll={this.onScroll} onWheel={()=>this.beginIntent(true)} onKeyDown={this.onKeyDown}
-    onPointerDown={()=>{this.beginIntent();this.pointerReading=true;}} onPointerUp={()=>{this.pointerReading=false;}} onPointerCancel={()=>{this.pointerReading=false;}}>
+   <div ref={this.bindRegion} role="region" aria-label={label} tabIndex={0} className="ui-log-region" data-pointer-focus={this.regionPointerFocus?'':undefined} style={{height}} onScroll={this.onScroll} onWheel={()=>this.beginIntent(true)} onKeyDown={this.onKeyDown}
+    onFocus={event=>{if(isPointerInteraction(event.currentTarget.ownerDocument)){this.regionPointerFocus=true;event.currentTarget.setAttribute('data-pointer-focus','');}}}
+    onBlur={event=>{if(event.currentTarget.ownerDocument.activeElement!==event.currentTarget){this.regionPointerFocus=false;event.currentTarget.removeAttribute('data-pointer-focus');}}}
+    onPointerDown={event=>{this.regionPointerFocus=true;event.currentTarget.setAttribute('data-pointer-focus','');this.beginIntent();this.pointerReading=true;}} onPointerUp={()=>{this.pointerReading=false;}} onPointerCancel={()=>{this.pointerReading=false;}}>
     {invalid?<p className="ui-log-empty">日志数据无效，请提供唯一且非空的条目 ID。</p>:entries.length?<ol ref={this.content} className="ui-log-entries">{entries.map(entry=><li key={entry.id} data-log-id={entry.id} className="ui-log-entry" data-level={entry.level}>
      <div className="ui-log-metadata"><span className="ui-log-time">{entry.timestamp}</span><span className="ui-log-level">{levelLabel[entry.level]}</span></div><div className="ui-log-message">{entry.message}</div>
     </li>)}</ol>:<p className="ui-log-empty">{emptyMessage}</p>}

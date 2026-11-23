@@ -1,6 +1,7 @@
-import React,{useCallback,useRef,useState} from 'react';
+import React,{useCallback,useLayoutEffect,useRef,useState} from 'react';
 import * as MenuPrimitive from '@radix-ui/react-context-menu';
 import {Icon} from '../icons.js';
+import {retainInputModality} from '../input-modality.js';
 import {type MenuItem,resolveMenuAction} from '../menu-items.js';
 import {captureReturnFocus,focusEnteredAnotherDialog,registerMenuTrigger,restoreReturnFocus} from '../menu-focus.js';
 import {useScrollArea} from '../scroll-area.js';
@@ -17,6 +18,7 @@ export interface ContextMenuProps {
 const nativeEditing='input,textarea,select,[contenteditable]:not([contenteditable="false"])';
 /** One real trigger element (including a table row); never wraps it in another DOM node. */
 export function ContextMenu({trigger,label,items,disabled=false,onOpenChange}:ContextMenuProps){
+ useLayoutEffect(()=>(typeof document!=='undefined'?retainInputModality(document):undefined),[]);
  const [requestedOpen,setOpen]=useState(false);
  const {open,active,isActive,changeOpen}=useOwnedOpen(requestedOpen,next=>{setOpen(next);onOpenChange?.(next);},true),ownedPortal=useOwnedPortal();
  const triggerRef=useRef<HTMLElement>(null);

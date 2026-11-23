@@ -1,6 +1,7 @@
 import React,{useEffect,useId,useLayoutEffect,useRef,useState} from 'react';
 import {Text} from '../components.js';
 import {useEscapeCancellation} from '../escape-cancellation.js';
+import {usePointerFocus} from '../input-modality.js';
 import {useScrollArea} from '../scroll-area.js';
 
 export type ResizablePanelsSize = {
@@ -52,6 +53,7 @@ export function ResizablePanels({primary,secondary,primaryLabel,secondaryLabel='
  else if(controlled&&typeof onSizeChange!=='function')error='受控模式必须提供 onSizeChange。';
  const display=project(typeof source==='number'&&Number.isFinite(source)?source:50,minimum,maximum);
  const blocked=disabled||Boolean(error)||minimum===maximum||availableWidth<=0;
+ const pointer=usePointerFocus(blocked);
  const latest=useRef({display,source,blocked,onSizeChange,onSizeCommit,minimum,maximum});
  latest.current={display,source,blocked,onSizeChange,onSizeCommit,minimum,maximum};
  const measure=()=>Math.max(0,(root.current?.getBoundingClientRect().width??0)-(separator.current?.getBoundingClientRect().width??0));
@@ -107,10 +109,12 @@ export function ResizablePanels({primary,secondary,primaryLabel,secondaryLabel='
   <div ref={root} className="ui-resizable-panels" data-resizing={dragging||undefined} dir="ltr"
    style={{gridTemplateColumns:`minmax(0,${display}fr) var(--ui-resizable-gutter) minmax(0,${100-display}fr)`}}>
    <div ref={primaryScroll} id={primaryId} className="ui-resizable-panel" data-panel="primary" role="region" aria-label={primaryLabel||'主栏'}>{primary}</div>
-   <div ref={separator} className="ui-resizable-separator" role="separator" tabIndex={0}
+   <div ref={separator} className="ui-resizable-separator" role="separator" tabIndex={0} data-pointer-focus={pointer.pointerFocus||undefined}
     aria-label={primaryLabel||'主栏'} aria-orientation="vertical" aria-controls={primaryId}
     aria-valuemin={minimum} aria-valuemax={maximum} aria-valuenow={display} aria-valuetext={`${display}%`} aria-disabled={blocked||undefined}
+    onFocus={pointer.onFocus}
     onPointerDown={event=>{
+     pointer.onPointerDown(event);
      if(blocked||event.button!==0||!event.isPrimary)return;
      const width=measure();if(width<=0)return;
      event.preventDefault();cancel();event.currentTarget.focus({preventScroll:true});
@@ -134,6 +138,7 @@ export function ResizablePanels({primary,secondary,primaryLabel,secondaryLabel='
     }}
     onLostPointerCapture={event=>{if(operation.current?.kind==='pointer'&&operation.current.pointerId===event.pointerId)cancel();}}
     onKeyDown={event=>{
+     pointer.onKeyDown(event);
      if(event.key==='Escape'&&cancelEscape()){event.preventDefault();event.stopPropagation();return;}
      if(!adjustmentKeys.has(event.key)||event.altKey||event.ctrlKey||event.metaKey||event.nativeEvent.isComposing||event.nativeEvent.keyCode===229||blocked)return;
      event.preventDefault();if(operation.current?.kind==='pointer')return;
@@ -141,7 +146,7 @@ export function ResizablePanels({primary,secondary,primaryLabel,secondaryLabel='
      request(event.key==='Home'?minimum:event.key==='End'?maximum:latest.current.display+(event.key==='ArrowRight'?1:-1));
     }}
     onKeyUp={event=>{if(operation.current?.kind==='keyboard'&&operation.current.key===event.key)finish();}}
-    onBlur={()=>{if(operation.current?.kind==='pointer')cancel();else finish();}}/>
+    onBlur={event=>{pointer.onBlur(event);if(operation.current?.kind==='pointer')cancel();else finish();}}/>
    <div ref={secondaryScroll} id={secondaryId} className="ui-resizable-panel" data-panel="secondary" role="region" aria-label={secondaryLabel}>{secondary}</div>
   </div>
   {error&&<Text tone="secondary">ResizablePanels 配置错误：{error}</Text>}

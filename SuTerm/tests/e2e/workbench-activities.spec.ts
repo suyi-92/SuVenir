@@ -129,7 +129,10 @@ test("duplicate rows show their distinguishing detail below the full name at bot
   const expected = ["端口 54001", "账号 ops", "账号 qa-ime", "127.0.0.1", "localhost", "分组 运维", "别名 east", "别名 west", "端口 54002", "分组 研发"];
   await installSshMock(page);
   await page.goto("/");
-  await page.evaluate(hosts => localStorage.setItem("suterm.hosts.v1", JSON.stringify(hosts)), hosts);
+  await page.evaluate(hosts => {
+    localStorage.setItem("suterm.hosts.v1", JSON.stringify(hosts));
+    localStorage.setItem("suterm.host-sort.v1", "original");
+  }, hosts);
   await page.reload();
   for (const viewport of [{ width: 920, height: 620 }, { width: 1400, height: 900 }]) {
     await page.setViewportSize(viewport);

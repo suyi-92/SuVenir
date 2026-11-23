@@ -112,6 +112,8 @@ interface NativeTrzszAdapter {
 }
 interface NativeZmodemSentry {
   _cache: number[];
+  _zsession?: Session | null;
+  _parsed_session?: Session | null;
   _parse(bytes: number[]): Session | null;
 }
 
@@ -277,6 +279,7 @@ export interface TerminalTransferOptions {
   columns?: number;
 }
 const utf8 = new TextEncoder();
+const TRZSZ_TRIGGER_PREFIX = utf8.encode("::TRZSZ:TRANSFER:");
 const TrzszFilter =
   TrzszModule.TrzszFilter ??
   (Reflect.get(TrzszModule, "default")
@@ -323,7 +326,9 @@ export class TerminalTransferController {
     this.options = options;
     this.sentry = new Zmodem.Sentry({
       to_terminal: (bytes) =>
-        this.options.onTerminalBytes(Uint8Array.from(bytes)),
+        this.options.onTerminalBytes(
+          bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes),
+        ),
       sender: (bytes) => {
         const zrinit =
           bytes.length >= 6 &&
@@ -370,13 +375,13 @@ export class TerminalTransferController {
         if (typeof output === "string") {
           if (this.options.onDisplayText) this.options.onDisplayText(output);
           else this.options.onTerminalBytes(utf8.encode(output));
-        } else if (output instanceof Uint8Array) this.sentry.consume(output);
+        } else if (output instanceof Uint8Array) this.consumeOrdinary(output);
         else if (output instanceof ArrayBuffer)
-          this.sentry.consume(new Uint8Array(output));
+          this.consumeOrdinary(new Uint8Array(output));
         else
           void output
             .arrayBuffer()
-            .then((bytes) => this.sentry.consume(new Uint8Array(bytes)));
+            .then((bytes) => this.consumeOrdinary(new Uint8Array(bytes)));
       },
       sendToServer: (input) =>
         this.send(typeof input === "string" ? utf8.encode(input) : input),
@@ -419,8 +424,28 @@ export class TerminalTransferController {
     this.changed({});
   }
 
+  private consumeOrdinary(bytes: Uint8Array): void {
+    if (!bytes.length) return;
+    const sentry = this.sentry as unknown as NativeZmodemSentry;
+    if (
+      !this.zsession &&
+      !sentry._zsession &&
+      !sentry._parsed_session &&
+      bytes.length >= 21 &&
+      bytes.subarray(bytes.length - 21).indexOf(24) === -1
+    ) {
+      sentry._cache.length = 0;
+      for (let i = bytes.length - 21; i < bytes.length; i++) {
+        sentry._cache.push(bytes[i]);
+      }
+      this.options.onTerminalBytes(bytes);
+      return;
+    }
+    this.sentry.consume(bytes);
+  }
+
   feed(bytes: Uint8Array): Promise<void> {
-    if (this.disposed) return Promise.resolve();
+    if (this.disposed || !bytes.length) return this.disposed ? Promise.resolve() : this.writing;
     if (this.detecting) {
       this.detectionSize += bytes.length;
       if (this.detectionSize > 4 * 1024 * 1024) {
@@ -456,24 +481,64 @@ export class TerminalTransferController {
     // Upstream detection is chunk-local and asynchronous. Hold only possible
     // trigger prefixes, then feed the complete trigger and queue later bytes
     // until its native picker/protocol engine is ready.
-    const prefix = utf8.encode("::TRZSZ:TRANSFER:");
+    const prefix = TRZSZ_TRIGGER_PREFIX;
     const ordinary: number[] = [];
     const flush = () => {
       if (ordinary.length) {
-        this.sentry.consume(ordinary.splice(0));
+        this.consumeOrdinary(Uint8Array.from(ordinary.splice(0)));
       }
     };
-    for (let index = 0; index < bytes.length; index++) {
-      this.pending.push(bytes[index]);
+    let index = 0;
+    while (index < bytes.length) {
+      if (this.pending.length === 0) {
+        const sliceStart = index;
+        let scanFrom = index;
+        let matchPos = -1;
+        while (scanFrom < bytes.length) {
+          const colon = bytes.indexOf(58, scanFrom);
+          if (colon === -1) break;
+          const checkLen = Math.min(bytes.length - colon, prefix.length);
+          let matches = true;
+          for (let i = 1; i < checkLen; i++) {
+            if (bytes[colon + i] !== prefix[i]) {
+              matches = false;
+              break;
+            }
+          }
+          if (matches) {
+            matchPos = colon;
+            break;
+          }
+          scanFrom = colon + 1;
+        }
+        if (matchPos === -1) {
+          flush();
+          this.consumeOrdinary(
+            sliceStart === 0 ? bytes : bytes.subarray(sliceStart),
+          );
+          return this.writing;
+        }
+        if (matchPos > sliceStart) {
+          flush();
+          this.consumeOrdinary(bytes.subarray(sliceStart, matchPos));
+        }
+        index = matchPos;
+      }
+
+      const byte = bytes[index];
+      this.pending.push(byte);
       const isPrefix =
         this.pending.length <= prefix.length &&
-        this.pending.every((byte, index) => byte === prefix[index]);
-      if (isPrefix) continue;
+        this.pending.every((value, pos) => value === prefix[pos]);
+      if (isPrefix) {
+        index++;
+        continue;
+      }
       if (
         this.pending.length >= prefix.length &&
-        prefix.every((byte, index) => this.pending[index] === byte)
+        prefix.every((value, pos) => this.pending[pos] === value)
       ) {
-        if (bytes[index] === 10 || this.pending.length >= 256) {
+        if (byte === 10 || this.pending.length >= 256) {
           const trigger = Uint8Array.from(this.pending);
           const unshown = this.pending.slice(this.pendingDisplayed);
           this.pending = [];
@@ -482,7 +547,7 @@ export class TerminalTransferController {
           this.pendingTimer = undefined;
           flush();
           this.detecting = true;
-          if (unshown.length) this.sentry.consume(unshown);
+          if (unshown.length) this.consumeOrdinary(Uint8Array.from(unshown));
           this.triggerOutput = trigger;
           this.filter.processServerOutput(trigger);
           if (index + 1 < bytes.length) this.feed(bytes.subarray(index + 1));
@@ -490,19 +555,22 @@ export class TerminalTransferController {
           setTimeout(() => this.releaseDetection(), 20);
           return this.writing;
         }
+        index++;
         continue;
       }
       const shift = () => {
-        const byte = this.pending.shift()!;
+        const dropped = this.pending.shift()!;
         if (this.pendingDisplayed > 0) this.pendingDisplayed--;
-        else ordinary.push(byte);
+        else ordinary.push(dropped);
       };
       shift();
       while (
         this.pending.length &&
-        !this.pending.every((byte, index) => byte === prefix[index])
+        !this.pending.every((value, pos) => value === prefix[pos])
       )
         shift();
+      if (this.pending.length === 0) flush();
+      index++;
     }
     flush();
     if (this.pending.length && !this.pendingTimer)
@@ -511,7 +579,7 @@ export class TerminalTransferController {
         if (this.disposed) return;
         const unshown = this.pending.slice(this.pendingDisplayed);
         this.pendingDisplayed = this.pending.length;
-        if (unshown.length) this.sentry.consume(unshown);
+        if (unshown.length) this.consumeOrdinary(Uint8Array.from(unshown));
       }, 20);
     return this.writing;
   }

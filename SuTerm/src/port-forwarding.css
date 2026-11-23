@@ -45,7 +45,8 @@
 .forward-result { margin: 0; font-size: 12px; overflow-wrap: anywhere; }
 .forward-result > p { margin: 4px 0; }
 .forward-diagnostic { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; margin: 6px 0 0; font-size: 12px; }
-.forward-diagnostic:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: -2px; }
+.forward-diagnostic:focus { outline: none; }
+:root:not([data-ui-input-modality="pointer"]) .forward-diagnostic:focus-visible:not([data-pointer-focus]) { outline: 2px solid var(--ui-focus); outline-offset: -2px; }
 .forward-settings { display: grid; align-items: start; gap: 8px; font-size: 12px; }
 .forward-settings > p { margin: 0; }
 .forward-discovery {

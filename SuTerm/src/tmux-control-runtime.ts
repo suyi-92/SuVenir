@@ -60,7 +60,11 @@ export interface TmuxManagedOptions {
   onPaneReset?: (paneId: string) => void;
   onPaneRaw?: (paneId: string, bytes: Uint8Array, replay: boolean) => void;
   onPaneKitty?: (paneId: string, bytes: Uint8Array, replay: boolean) => void;
-  configurePane?: (paneId: string, terminal: Terminal) => void | IDisposable;
+  configurePane?: (
+    paneId: string,
+    terminal: Terminal,
+    isReplaying: () => boolean,
+  ) => void | IDisposable;
 }
 interface Surface {
   terminal: Terminal;
@@ -74,6 +78,7 @@ interface Surface {
   writing: Promise<void>;
   inputQueue: Promise<void>;
   inputBytes: number;
+  replaying: boolean;
   disposed: boolean;
   metadata: TmuxPane;
 }
@@ -361,8 +366,10 @@ export class TmuxManagedTerminal {
       transfer,
       onText: (text, replay) => {
         this.options.onPaneText?.(metadata.id, text, replay);
+        surface.replaying = replay;
         return new Promise<void>((resolve) =>
           terminal.write(text, () => {
+            surface.replaying = false;
             graphics.enforceBudget();
             resolve();
           }),
@@ -390,6 +397,7 @@ export class TmuxManagedTerminal {
       writing: Promise.resolve(),
       inputQueue: Promise.resolve(),
       inputBytes: 0,
+      replaying: false,
       disposed: false,
     };
     this.surfaces.set(metadata.id, surface);
@@ -436,7 +444,11 @@ export class TmuxManagedTerminal {
       else this.options.onAction?.(action);
       return false;
     });
-    const configured = this.options.configurePane?.(metadata.id, terminal);
+    const configured = this.options.configurePane?.(
+      metadata.id,
+      terminal,
+      () => surface.replaying,
+    );
     if (configured) surface.events.push(configured);
     this.resizeHandle(surface, "horizontal");
     this.resizeHandle(surface, "vertical");

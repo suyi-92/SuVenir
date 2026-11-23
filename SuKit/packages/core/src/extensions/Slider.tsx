@@ -2,6 +2,7 @@ import React,{useEffect,useLayoutEffect,useRef} from 'react';
 import {Field,type FieldProps} from '../field.js';
 import {normalizeNumber,numberRules,stepNumber} from '../number-rules.js';
 import {useEscapeCancellation} from '../escape-cancellation.js';
+import {usePointerFocus} from '../input-modality.js';
 
 export interface SliderProps extends Omit<FieldProps,'required'> {
  value:number;
@@ -23,6 +24,7 @@ export function Slider({value,onValueChange,onValueCommit,min=0,max=100,step=1,d
  const rules=numberRules({min,max,step}),current=normalizeNumber(value,rules);
  const maximum=normalizeNumber(max,rules);
  const blocked=disabled||!rules.valid||current===null||maximum===null||min===maximum;
+ const focusState=usePointerFocus(blocked);
  const input=useRef<HTMLInputElement>(null),operation=useRef<Operation|null>(null);
  const pointerCleanup=useRef<()=>void>(()=>{}),pointer=useRef<number|null>(null),ignorePointer=useRef(false),mounted=useRef(false),initial=useRef(value),resetVersion=useRef(0);
  const latest=useRef({current,onValueChange,onValueCommit,blocked,rules});
@@ -92,9 +94,12 @@ export function Slider({value,onValueChange,onValueCommit,min=0,max=100,step=1,d
   {name&&<input type="hidden" name={name} form={form} value={current??''} disabled={disabled||!rules.valid||current===null}/>}
   <div className="ui-slider-control" data-disabled={blocked||undefined}>
    <input {...attributes} ref={input} className="ui-slider" type="range" dir="ltr" form={form}
+    data-pointer-focus={focusState.pointerFocus||undefined}
     min={rules.valid?min:0} max={rules.valid&&maximum!==null?maximum:100} step={rules.valid?step:1}
     value={current??(rules.valid?min:0)} disabled={blocked} aria-orientation="horizontal" aria-valuetext={display}
+    onFocus={focusState.onFocus}
     onPointerDown={event=>{
+     focusState.onPointerDown(event);
      if(blocked||event.button!==0||!event.isPrimary||current===null)return;
      cancel();clearPointer();
      operation.current={kind:'pointer',start:current,accepted:current};
@@ -114,6 +119,7 @@ export function Slider({value,onValueChange,onValueCommit,min=0,max=100,step=1,d
      if(standalone)queueMicrotask(()=>{if(operation.current?.kind==='assistive')finish();});
     }}
     onKeyDown={event=>{
+     focusState.onKeyDown(event);
      if(event.key==='Escape'&&cancelEscape()){event.preventDefault();event.stopPropagation();return;}
      if(!adjustmentKeys.has(event.key)||event.altKey||event.ctrlKey||event.metaKey||blocked||current===null)return;
      event.preventDefault();
@@ -131,7 +137,7 @@ export function Slider({value,onValueChange,onValueCommit,min=0,max=100,step=1,d
      request(next);
     }}
     onKeyUp={event=>{if(operation.current?.kind==='keyboard'&&event.key===operation.current.key)finish();}}
-    onBlur={()=>finish()}/>
+    onBlur={event=>{focusState.onBlur(event);finish();}}/>
    <span className="ui-slider-value" aria-hidden="true">{display}</span>
   </div>
  </>}</Field>;

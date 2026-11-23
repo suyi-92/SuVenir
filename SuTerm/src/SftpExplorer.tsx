@@ -132,7 +132,22 @@ export function SftpExplorer({ connection, hidden, sort, showHidden, list, menu,
     else if (row.entry?.kind === "directory") expand(row);
     else if (row.entry) open(row.entry);
   }
+  const [pointerFocus, setPointerFocus] = useState(false);
+  const markPointerFocus = () => {
+    tree.current?.setAttribute("data-pointer-focus", "");
+    setPointerFocus(true);
+  };
   function keyboard(event: KeyboardEvent<HTMLDivElement>) {
+    if (!event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229
+      && (event.key === "ContextMenu"
+        || (event.key === "F10" && !event.ctrlKey && !event.metaKey)
+        || (event.key === "Enter" && event.ctrlKey && event.shiftKey)
+        || (!event.altKey && !event.metaKey && ["ArrowDown", "ArrowUp", "End", "Home"].includes(event.key))
+        || (!event.ctrlKey && !event.altKey && !event.metaKey
+          && ["ArrowLeft", "ArrowRight", "PageUp", "PageDown", "Enter", " ", "Spacebar", "Tab", "F6", "F8"].includes(event.key)))) {
+      tree.current?.removeAttribute("data-pointer-focus");
+      setPointerFocus(false);
+    }
     const row = rows[index];
     if (!row || event.nativeEvent.isComposing) return;
     if (event.key === "ContextMenu" || event.shiftKey && event.key === "F10") {
@@ -161,10 +176,25 @@ export function SftpExplorer({ connection, hidden, sort, showHidden, list, menu,
     else return;
     event.preventDefault(); event.stopPropagation();
   }
-  const trigger = <div ref={tree} role="tree" tabIndex={0} data-sftp-tree aria-label="远端文件树" aria-multiselectable="true"
+  const trigger = <div ref={tree} role="tree" tabIndex={0} data-sftp-tree data-pointer-focus={pointerFocus ? "" : undefined}
+    aria-label="远端文件树" aria-multiselectable="true"
     aria-keyshortcuts={onTransfer ? "Control+Shift+Enter" : undefined}
     aria-activedescendant={index >= start && index < start + visible.length ? "sftp-item-" + connection.jobId + "-" + index : undefined}
     className="sftp-explorer ui-scroll-area" onKeyDown={keyboard} onScroll={event => setScroll(event.currentTarget.scrollTop)}
+    onPointerDown={markPointerFocus}
+    onFocus={event => {
+      if (event.currentTarget.hasAttribute("data-pointer-focus")
+        || event.currentTarget.ownerDocument.documentElement.getAttribute("data-ui-input-modality") === "pointer") {
+        event.currentTarget.setAttribute("data-pointer-focus", "");
+        setPointerFocus(true);
+      }
+    }}
+    onBlur={event => {
+      if (event.currentTarget.ownerDocument.activeElement !== event.currentTarget) {
+        event.currentTarget.removeAttribute("data-pointer-focus");
+        setPointerFocus(false);
+      }
+    }}
     onClick={event => { if (!(event.target as HTMLElement).closest("[data-row-index]")) setSelected(new Set()); }}
     onContextMenuCapture={event => {
       const target = (event.target as HTMLElement).closest<HTMLElement>("[data-row-index]");
@@ -196,11 +226,12 @@ export function SftpExplorer({ connection, hidden, sort, showHidden, list, menu,
           className={"sftp-tree-row " + (!row.entry ? "sftp-tree-status" : "")} style={{ top: n * rowHeight, paddingInlineStart: 4 + (row.depth - 1) * 14 }}
           title={row.kind === "retry" ? `${displayRemote(row.path)} · ${row.message}` : undefined}
           onClick={event => {
+            markPointerFocus();
             tree.current?.focus({ preventScroll: true });
             if (row.kind === "retry" || row.kind === "more" || row.kind === "hidden") activate(row); else pick(row, event.shiftKey, event.ctrlKey || event.metaKey);
           }} onDoubleClick={() => { if (row.entry) activate(row); }}>
           {folder ? <button type="button" tabIndex={-1} className="sftp-disclosure" aria-label={(expanded.has(row.path) ? "收起 " : "展开 ") + displayRemote(row.entry!.name)}
-            onDoubleClick={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); tree.current?.focus(); focusRow(row); expand(row); }}>
+            onDoubleClick={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); markPointerFocus(); tree.current?.focus(); focusRow(row); expand(row); }}>
             {expanded.has(row.path) ? <ChevronDown size={13} /> : <ChevronRight size={13} />}</button> : <span className="sftp-disclosure" />}
           {row.kind === "hidden" ? <Eye size={15} aria-hidden="true" /> : row.entry && <Glyph size={15} aria-hidden="true" />}
           <span>{row.kind === "hidden" ? "仅有隐藏项 · 显示" : row.entry ? displayRemote(row.entry.name) : row.message}</span>

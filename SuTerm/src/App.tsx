@@ -111,6 +111,7 @@ import {
   type Workspace,
 } from "./workspace";
 import { newSharedConnectionGeneration, getSshEnvironment, configEnvironment, configTargets, resolveSshConfig, type ConfigSnapshot, isDesktop, isSessionActive, type SshEnvironment, type SshStatus } from "./ssh";
+import { readTerminalClipboard, writeTerminalClipboard } from "./terminal-clipboard";
 import { pendingHostKey, readPendingHost, stagePendingHost, finishPendingHost, type PendingConfigHost } from "./host-config-pending";
 import { hostDisambiguators, hostGroupMatches, hostGroupPath, hostStorageKey, mergeConfigHosts, sshCommand, sshRoute, sshRoutePreference, ungroupedHostGroup, type Host, type SshConfigHost, type SshRoute } from "./hosts";
 import {
@@ -1504,8 +1505,13 @@ function Workbench() {
     focusSession(id);
   }
 
-  function focusTabControl(id: string) {
-    scheduleFocus(() => tabButtons.current.get(id)?.focus());
+  function focusTabControl(id: string, pointerOrigin = false) {
+    scheduleFocus(() => {
+      const button = tabButtons.current.get(id);
+      if (!button) return;
+      if (pointerOrigin) button.setAttribute("data-pointer-focus", "");
+      button.focus();
+    });
   }
 
   function focusCurrentPane() {
@@ -2055,7 +2061,7 @@ function Workbench() {
   async function copyConnection() {
     if (!active) return;
     try {
-      await navigator.clipboard.writeText(sshCommand(active.host, active.commonKeyPath,sshEnvironment?.explicitConfigPath));
+      await writeTerminalClipboard(sshCommand(active.host, active.commonKeyPath,sshEnvironment?.explicitConfigPath));
       toast(sshRoute(active.host) === "local" ? "OpenSSH 命令已复制。本地代理设置仅在 SuTerm 生效。" : "SSH 命令已复制", { tone: "positive" });
     } catch {
       toast("复制未完成，可从连接信息中选中并复制 SSH 命令。");
@@ -2116,9 +2122,7 @@ function Workbench() {
     const paneId = sourcePaneId ?? runtime.tmux?.getSnapshot().activePaneId ?? null;
     let text: string;
     try {
-      const nativeText = suppliedText === undefined && isDesktop() && navigator.platform.startsWith("Win")
-        ? await invoke<string | null>("terminal_read_clipboard") : null;
-      text = suppliedText ?? nativeText ?? await navigator.clipboard.readText();
+      text = suppliedText ?? await readTerminalClipboard();
     } catch (error) {
       toast(typeof error === "string" ? error : "读取系统剪贴板失败，请检查剪贴板权限后重试。");
       return;

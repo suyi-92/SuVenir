@@ -169,3 +169,77 @@ test("one MiB unknown APC and Kitty without a handler preserve the following str
     assert.equal(text, input + "-after");
   }
 });
+
+test("feedDisplay zero-copy fast path preserves ANSI CSI, OSC 52, split ESC, and split multi-byte UTF-8/GB18030", async () => {
+  let output = "";
+  const pipeline = new TerminalBytePipeline({
+    encoding: "utf-8",
+    onText: (value) => {
+      output += value;
+    },
+  });
+  const sample =
+    "\x1b[38;5;39m[12:34:56]\x1b[0m 连接就绪 🚀 \x1b]52;c;YWJj\x07\r\n第二行 ANSI \x1b[1;32mOK\x1b[0m\r\n";
+  const encoded = new TextEncoder().encode(sample);
+  for (let i = 0; i < encoded.length; i += 5) {
+    await pipeline.feed(encoded.subarray(i, Math.min(i + 5, encoded.length)));
+  }
+  assert.equal(output, sample);
+
+  let gbOutput = "";
+  const gbPipeline = new TerminalBytePipeline({
+    encoding: "gb18030",
+    onText: (value) => {
+      gbOutput += value;
+    },
+  });
+  const gbCodec = new TerminalCodec("gb18030");
+  const gbSample = "\x1b[33m中文宽字符输出测试𠀀\x1b[0m:ok";
+  const gbBytes = gbCodec.encode(gbSample);
+  for (let i = 0; i < gbBytes.length; i += 3) {
+    await gbPipeline.feed(gbBytes.subarray(i, Math.min(i + 3, gbBytes.length)));
+  }
+  assert.equal(gbOutput, gbSample);
+});
+
+test("feedDisplay handles consecutive ESC before APC Kitty graphics and tmux DCS passthrough in single and split chunks", async () => {
+  const encode = (s: string) => new TextEncoder().encode(s);
+
+  for (const split of [false, true]) {
+    let text = "";
+    const kittyPayloads: string[] = [];
+    const pipeline = new TerminalBytePipeline({
+      onText: (value) => {
+        text += value;
+      },
+      onKitty: (payload) => {
+        kittyPayloads.push(new TextDecoder("ascii").decode(payload));
+      },
+    });
+    if (!split) {
+      await pipeline.feed(encode("pre\x1b\x1b_Gi=1;AAAA\x1b\\post"));
+    } else {
+      await pipeline.feed(encode("pre\x1b"));
+      await pipeline.feed(encode("\x1b_Gi=1;AAAA\x1b\\post"));
+    }
+    assert.equal(text, "pre\x1bpost");
+    assert.deepEqual(kittyPayloads, ["i=1;AAAA"]);
+  }
+
+  for (const split of [false, true]) {
+    let text = "";
+    const pipeline = new TerminalBytePipeline({
+      onText: (value) => {
+        text += value;
+      },
+    });
+    if (!split) {
+      await pipeline.feed(encode("lead\x1b\x1bPtmux;\x1b\x1b]52;c;YWJj\x07\x1b\\tail"));
+    } else {
+      await pipeline.feed(encode("lead\x1b"));
+      await pipeline.feed(encode("\x1bPtmux;\x1b\x1b]52;c;YWJj\x07\x1b\\tail"));
+    }
+    assert.equal(text, "lead\x1b\x1b]52;c;YWJj\x07tail");
+  }
+});
+

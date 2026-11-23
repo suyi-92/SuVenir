@@ -2,6 +2,7 @@ import React,{useCallback,useLayoutEffect,useRef,useState} from 'react';
 import * as TabsPrimitive from '@radix-ui/react-tabs';
 import {Button} from '../components.js';
 import {FoldingFocusBoundary} from '../folding-focus.js';
+import {retainInputModality,usePointerFocus} from '../input-modality.js';
 import {useScrollArea} from '../scroll-area.js';
 import {PresentationScopeContext,usePresentationScope} from '../presentation-scope.js';
 
@@ -17,6 +18,7 @@ export interface TabsProps {
 const primitiveValue=(value:string)=>`v${Array.from({length:value.length},(_,index)=>value.charCodeAt(index).toString(16)).join('-')}`;
 function Panel({item,active}:{item:TabsItem;active:boolean}){
  const ref=useRef<HTMLDivElement>(null),[hasControls,setHasControls]=useState(false);
+ const pointer=usePointerFocus(!active);
  const {scope,bindOwner}=usePresentationScope(active);
  const bindPanel=useCallback((node:HTMLDivElement|null)=>{ref.current=node;bindOwner(node);},[bindOwner]);
  useLayoutEffect(()=>{
@@ -32,10 +34,12 @@ function Panel({item,active}:{item:TabsItem;active:boolean}){
   return()=>observer.disconnect();
  },[active,item.content]);
  return <TabsPrimitive.Content ref={bindPanel} forceMount value={primitiveValue(item.value)} className="ui-content-tabs-panel"
+  data-pointer-focus={pointer.pointerFocus||undefined} onPointerDown={pointer.onPointerDown} onFocus={pointer.onFocus} onKeyDown={pointer.onKeyDown} onBlur={pointer.onBlur}
   hidden={!active} tabIndex={active&&!hasControls?0:-1} data-ui-tabs-panel={item.value}><PresentationScopeContext.Provider value={scope}>{active?item.content:null}</PresentationScopeContext.Provider></TabsPrimitive.Content>;
 }
 /** Controlled horizontal content tabs. Arrow navigation never activates. */
 export function Tabs({label,value,onValueChange,items}:TabsProps){
+ useLayoutEffect(()=>(typeof document!=='undefined'?retainInputModality(document):undefined),[]);
  const listScroll=useScrollArea<HTMLDivElement>();
  const counts=new Map<string,number>();
  for(const item of items)if(typeof item?.value==='string'&&item.value.trim()!=='')counts.set(item.value,(counts.get(item.value)??0)+1);

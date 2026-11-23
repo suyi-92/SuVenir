@@ -162,6 +162,7 @@ pub fn run() {
             config_webdav::config_webdav_publish,
             ai_assistant::assistant_chat_complete,
             terminal_clipboard::terminal_read_clipboard,
+            terminal_clipboard::terminal_write_clipboard,
             terminal_links::open_terminal_link,
             remote_desktop::pick_vnc_viewer,
             remote_desktop::launch_remote_desktop,

@@ -5,7 +5,7 @@ SuKit 的内部共享 React UI 组件、语义操作、桌面布局模式。0.4.
 API 见 docs/API.md；构建后的版本规范快照在 dist/guidelines。
 此包 private=true；通过内部 .tgz 使用，不向公共注册表发布。
 
-当前版本 **0.4.29** 统一包身份为 `@sukit/core`（正式归档 `sukit-core-0.4.29.tgz`），完整保留 0.4.28 的 SelectField `scrollButtons={false}`、Combobox `allowCustomValue` 与菜单淡入。0.4.27 将 Dialog、ConfirmDialog 首次打开和关闭后重开的焦点放在具名面板。Tab 与 Shift+Tab 可进入控件，已有窗口找回时保留仍有效的用户焦点。
+当前版本 **0.4.30**（正式归档 `sukit-core-0.4.30.tgz`）收敛输入模态键盘判定并补齐 `Button`、选择控件、标签与折叠触发器的指针焦点与切窗保焦抑制，消除鼠标点击、修饰键、编辑输入及窗口切换后的异常聚焦框留存；完整保留 0.4.29 的 `@sukit/core` 包身份、0.4.28 的 SelectField `scrollButtons={false}`、Combobox `allowCustomValue` 与菜单淡入，以及 0.4.27 的弹窗具名面板初始焦点。Tab 与 Shift+Tab 可进入控件，已有窗口找回时保留仍有效的用户焦点。
 
 0.4.24 公开 CSS utility `ui-reduced-motion`，应用可在自己拥有的容器上选择局部减少动态效果，覆盖自身、实际 DOM 后代及伪元素。主题切换期间该范围直接更新颜色。通过公开 styles.css 使用，完整合同见 [公共 API](docs/API.md#局部减少动态效果)。
 

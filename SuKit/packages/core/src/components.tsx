@@ -13,7 +13,7 @@ import {enterDialogTabOrder,useModalFocus} from './modal-focus.js';
 import {useDialogDrag} from './dialog-drag.js';
 import {useDialogActivation,type DialogHandle} from './dialog-activation.js';
 export type {DialogHandle,DialogActivationOptions} from './dialog-activation.js';
-import {retainInputModality} from './input-modality.js';
+import {isPointerInteraction,retainInputModality,shouldClearPointerFocus,usePointerFocus} from './input-modality.js';
 
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
 export type ButtonProps = Omit<React.ComponentPropsWithRef<'button'>, 'className' | 'style'> & {
@@ -21,9 +21,18 @@ export type ButtonProps = Omit<React.ComponentPropsWithRef<'button'>, 'className
   treatment?: 'control' | 'text';
 };
 /** Shared authored button primitive; semantic controls compose this implementation. */
-export function Button({variant='secondary', size='md', icon, loading=false, fullWidth=false, treatment='control', children, disabled, type='button', ...props}: ButtonProps) {
+export function Button({variant='secondary', size='md', icon, loading=false, fullWidth=false, treatment='control', children, disabled, type='button', onPointerDown, onFocus, onKeyDown, onBlur, ...props}: ButtonProps) {
+  const unavailable=Boolean(disabled||loading);
+  const pointer=usePointerFocus(unavailable);
+  const externalPointerFocus=(props as Record<string,unknown>)['data-pointer-focus'];
+  const hasPointerFocus=pointer.pointerFocus||(externalPointerFocus!==undefined&&externalPointerFocus!==false);
   return <button {...props} type={type} className="ui-button" data-variant={variant} data-treatment={treatment} data-size={size} data-full={fullWidth || undefined}
-    disabled={disabled || loading} data-loading={loading || undefined} aria-busy={loading || undefined}>
+    data-pointer-focus={hasPointerFocus||undefined}
+    disabled={unavailable} data-loading={loading || undefined} aria-busy={loading || undefined}
+    onPointerDown={event=>{pointer.onPointerDown(event);onPointerDown?.(event);}}
+    onFocus={event=>{pointer.onFocus(event);onFocus?.(event);}}
+    onKeyDown={event=>{pointer.onKeyDown(event);onKeyDown?.(event);}}
+    onBlur={event=>{pointer.onBlur(event);onBlur?.(event);}}>
     <span className="ui-button-content">{icon && <Icon name={icon} size={16}/>}{children!=null&&<span className="ui-button-label">{children}</span>}</span>
     {loading && <span className="ui-button-spinner"><Spinner decorative/></span>}
   </button>;
@@ -97,14 +106,16 @@ function getSelectPointerScopes(trigger:HTMLButtonElement|null,dialog:HTMLDivEle
  return scopes;
 }
 export function SelectField({label,description,error,hideLabel,id,required,value,onValueChange,options,placeholder='请选择…',disabled,name,form,autoFocus,scrollButtons=true,'aria-describedby':describedBy}:SelectFieldProps) {
+ useLayoutEffect(()=>retainInputModality(document),[]);
  const viewportScroll=useScrollArea<HTMLDivElement>();
  const dialogScope=useContext(ModalScopeContext);
  // Radix restores focus after selection; browsers can carry :focus-visible from
  // the focused option even for a pointer choice. Keep focus, but track its origin.
  const [pointerFocus,setPointerFocus]=useState(false);
  const [requestedOpen,setOpen]=useState(false);
+ useLayoutEffect(()=>(typeof document!=='undefined'?retainInputModality(document):undefined),[]);
  const {open,active,isActive,changeOpen}=useOwnedOpen(requestedOpen,setOpen,true),ownedPortal=useOwnedPortal();
- const trigger=useRef<HTMLButtonElement>(null),dismissedByPointer=useRef(false);
+ const trigger=useRef<HTMLButtonElement>(null),dismissedByPointer=useRef(false),invalidatingRef=useRef(false);
  const initialValue=useRef(value),resetEvents=useRef(new Set<Event>()),resetVersion=useRef(0);
  const resetTimers=useRef(new Set<ReturnType<typeof setTimeout>>());
  const latest=useRef({value,onValueChange,disabled});latest.current={value,onValueChange,disabled};
@@ -122,7 +133,7 @@ export function SelectField({label,description,error,hideLabel,id,required,value
   // reports validity; redirect focus only when the hidden select actually gets it.
   const focus=(event:Event)=>{
    if(event.target instanceof HTMLSelectElement&&event.target.getAttribute('aria-hidden')==='true'){
-    setPointerFocus(false);current.focus();
+    invalidatingRef.current=true;setPointerFocus(false);current.focus();invalidatingRef.current=false;
    }
   };
   field.addEventListener('focus',focus,true);
@@ -188,12 +199,15 @@ export function SelectField({label,description,error,hideLabel,id,required,value
    onValueChange(next===''?'':JSON.parse(next) as string);
   }} onOpenChange={next=>{if(next)dismissedByPointer.current=false;changeOpen(next);}} disabled={disabled} required={required} form={form}>
    <SelectPrimitive.Trigger {...attributes} ref={trigger} autoFocus={autoFocus} className="ui-input ui-select" data-ui-primitive="select-trigger" data-pointer-focus={pointerFocus||undefined}
-    onPointerDown={()=>setPointerFocus(true)} onKeyDown={()=>setPointerFocus(false)} onBlur={()=>setPointerFocus(false)}>
+    onPointerDown={()=>{if(!disabled)setPointerFocus(true);}}
+    onFocus={event=>{if(!disabled&&!invalidatingRef.current&&isPointerInteraction(event.currentTarget.ownerDocument))setPointerFocus(true);}}
+    onKeyDown={event=>{if(shouldClearPointerFocus(event.nativeEvent))setPointerFocus(false);}}
+    onBlur={event=>{if(event.currentTarget.ownerDocument.activeElement!==event.currentTarget)setPointerFocus(false);}}>
     <span className="ui-select-value"><SelectPrimitive.Value placeholder={placeholder}/></span>
     <SelectPrimitive.Icon className="ui-select-chevron"><Icon name="chevron" size={14}/></SelectPrimitive.Icon>
    </SelectPrimitive.Trigger>
    <SelectPrimitive.Portal><SelectPrimitive.Content key={active?'available':'hidden'} ref={menuRef} className="ui-select-menu" position="popper" side="bottom" align="start" sideOffset={6} collisionPadding={12}
-    onPointerDownCapture={()=>setPointerFocus(true)} onPointerUpCapture={()=>setPointerFocus(true)} onKeyDownCapture={()=>setPointerFocus(false)}
+    onPointerDownCapture={()=>setPointerFocus(true)} onPointerUpCapture={()=>setPointerFocus(true)} onKeyDownCapture={event=>{if(shouldClearPointerFocus(event.nativeEvent))setPointerFocus(false);}}
     onPointerDownOutside={()=>{dismissedByPointer.current=true;}}
     onCloseAutoFocus={event=>{if(!isActive())event.preventDefault();else if(dismissedByPointer.current){event.preventDefault();trigger.current?.blur();}}}>
     {scrollButtons&&<SelectPrimitive.ScrollUpButton className="ui-select-scroll" aria-label="向上滚动"><Icon name="chevron" size={14}/></SelectPrimitive.ScrollUpButton>}
@@ -209,7 +223,8 @@ export function SelectField({label,description,error,hideLabel,id,required,value
  </>}</Field>;
 }
 export function Toggle({label,checked,onCheckedChange,disabled=false}:{label:string;checked:boolean;onCheckedChange:(value:boolean)=>void;disabled?:boolean}) {
- return <label className="ui-toggle"><input type="checkbox" role="switch" aria-label={label} checked={checked} disabled={disabled} onChange={e=>onCheckedChange(e.target.checked)}/><span className="ui-toggle-track" aria-hidden="true"/></label>;
+ const pointer=usePointerFocus(disabled);
+ return <label className="ui-toggle" onPointerDown={pointer.onPointerDown}><input type="checkbox" role="switch" aria-label={label} checked={checked} disabled={disabled} data-pointer-focus={pointer.pointerFocus||undefined} onFocus={pointer.onFocus} onKeyDown={pointer.onKeyDown} onBlur={pointer.onBlur} onChange={e=>onCheckedChange(e.target.checked)}/><span className="ui-toggle-track" aria-hidden="true"/></label>;
 }
 export function SegmentedControl<T extends string>({label,options,value,onValueChange}:{label:string;options:ReadonlyArray<{value:T;label:string;icon?:IconName}>;value:T;onValueChange:(v:T)=>void}) {
  return <div className="ui-segmented" role="group" aria-label={label}>{options.map(o=><Button key={o.value} size="sm" variant="ghost" icon={o.icon} aria-pressed={value===o.value} onClick={()=>onValueChange(o.value)}>{o.label}</Button>)}</div>;

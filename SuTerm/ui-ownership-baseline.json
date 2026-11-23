@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
-  "description": "Ratchet baseline for pre-existing SuTerm UI ownership findings tracked at Stage 0 (@sukit/core 0.4.29). New violations fail strict checks; tighten counts as legacy files are migrated.",
+  "description": "Ratchet baseline for pre-existing SuTerm UI ownership findings tracked at Stage 0 (@sukit/core 0.4.30). New violations fail strict checks; tighten counts as legacy files are migrated.",
   "entries": [
     {
       "file": "src/App.tsx",
-      "message": "Declared CSS scroll owner (paste-preview) is missing the public ui-scroll-area marker (requires ThemeProvider; @sukit/core 0.4.29 (installed for file:vendor/sukit-core-0.4.29.tgz)).",
+      "message": "Declared CSS scroll owner (paste-preview) is missing the public ui-scroll-area marker (requires ThemeProvider; @sukit/core 0.4.30 (installed for file:vendor/sukit-core-0.4.30.tgz)).",
       "count": 1
     },
     {
@@ -24,7 +24,7 @@
     },
     {
       "file": "src/CommandInput.tsx",
-      "message": "Declared CSS scroll owner (terminal-command-dock) is missing the public ui-scroll-area marker (requires ThemeProvider; @sukit/core 0.4.29 (installed for file:vendor/sukit-core-0.4.29.tgz)).",
+      "message": "Declared CSS scroll owner (terminal-command-dock) is missing the public ui-scroll-area marker (requires ThemeProvider; @sukit/core 0.4.30 (installed for file:vendor/sukit-core-0.4.30.tgz)).",
       "count": 1
     },
     {
@@ -49,7 +49,7 @@
     },
     {
       "file": "src/SettingsCenter.tsx",
-      "message": "Declared CSS scroll owner (settings-results) is missing the public ui-scroll-area marker (requires ThemeProvider; @sukit/core 0.4.29 (installed for file:vendor/sukit-core-0.4.29.tgz)).",
+      "message": "Declared CSS scroll owner (settings-results) is missing the public ui-scroll-area marker (requires ThemeProvider; @sukit/core 0.4.30 (installed for file:vendor/sukit-core-0.4.30.tgz)).",
       "count": 1
     },
     {
@@ -74,7 +74,7 @@
     },
     {
       "file": "src/SftpMaintenance.tsx",
-      "message": "Declared CSS scroll owner (sftp-maintenance-plans) is missing the public ui-scroll-area marker (requires ThemeProvider; @sukit/core 0.4.29 (installed for file:vendor/sukit-core-0.4.29.tgz)).",
+      "message": "Declared CSS scroll owner (sftp-maintenance-plans) is missing the public ui-scroll-area marker (requires ThemeProvider; @sukit/core 0.4.30 (installed for file:vendor/sukit-core-0.4.30.tgz)).",
       "count": 1
     },
     {
@@ -109,7 +109,7 @@
     },
     {
       "file": "src/TerminalActionMenu.tsx",
-      "message": "Declared CSS scroll owner (terminal-command-dialog) is missing the public ui-scroll-area marker (requires ThemeProvider; @sukit/core 0.4.29 (installed for file:vendor/sukit-core-0.4.29.tgz)).",
+      "message": "Declared CSS scroll owner (terminal-command-dialog) is missing the public ui-scroll-area marker (requires ThemeProvider; @sukit/core 0.4.30 (installed for file:vendor/sukit-core-0.4.30.tgz)).",
       "count": 1
     },
     {
@@ -124,7 +124,7 @@
     },
     {
       "file": "src/TerminalTools.tsx",
-      "message": "Declared CSS scroll owner (terminal-search) is missing the public ui-scroll-area marker (requires ThemeProvider; @sukit/core 0.4.29 (installed for file:vendor/sukit-core-0.4.29.tgz)).",
+      "message": "Declared CSS scroll owner (terminal-search) is missing the public ui-scroll-area marker (requires ThemeProvider; @sukit/core 0.4.30 (installed for file:vendor/sukit-core-0.4.30.tgz)).",
       "count": 1
     },
     {
@@ -139,12 +139,12 @@
     },
     {
       "file": "src/ToolConnectionCheck.tsx",
-      "message": "Declared CSS scroll owner (tool-authentication-prompt) is missing the public ui-scroll-area marker (requires ThemeProvider; @sukit/core 0.4.29 (installed for file:vendor/sukit-core-0.4.29.tgz)).",
+      "message": "Declared CSS scroll owner (tool-authentication-prompt) is missing the public ui-scroll-area marker (requires ThemeProvider; @sukit/core 0.4.30 (installed for file:vendor/sukit-core-0.4.30.tgz)).",
       "count": 1
     },
     {
       "file": "src/ToolConnectionCheck.tsx",
-      "message": "Declared CSS scroll owner (tool-check-output) is missing the public ui-scroll-area marker (requires ThemeProvider; @sukit/core 0.4.29 (installed for file:vendor/sukit-core-0.4.29.tgz)).",
+      "message": "Declared CSS scroll owner (tool-check-output) is missing the public ui-scroll-area marker (requires ThemeProvider; @sukit/core 0.4.30 (installed for file:vendor/sukit-core-0.4.30.tgz)).",
       "count": 1
     },
     {
@@ -159,12 +159,12 @@
     },
     {
       "file": "src/native-window-client.tsx",
-      "message": "Declared CSS scroll owner (native-window-failure) is missing the public ui-scroll-area marker (requires ThemeProvider; @sukit/core 0.4.29 (installed for file:vendor/sukit-core-0.4.29.tgz)).",
+      "message": "Declared CSS scroll owner (native-window-failure) is missing the public ui-scroll-area marker (requires ThemeProvider; @sukit/core 0.4.30 (installed for file:vendor/sukit-core-0.4.30.tgz)).",
       "count": 1
     },
     {
       "file": "src/native-window-client.tsx",
-      "message": "Declared CSS scroll owner (tool-authentication-prompt) is missing the public ui-scroll-area marker (requires ThemeProvider; @sukit/core 0.4.29 (installed for file:vendor/sukit-core-0.4.29.tgz)).",
+      "message": "Declared CSS scroll owner (tool-authentication-prompt) is missing the public ui-scroll-area marker (requires ThemeProvider; @sukit/core 0.4.30 (installed for file:vendor/sukit-core-0.4.30.tgz)).",
       "count": 1
     },
     {
@@ -174,7 +174,7 @@
     },
     {
       "file": "src/native-windows.tsx",
-      "message": "Declared CSS scroll owner (native-window-owner-error) is missing the public ui-scroll-area marker (requires ThemeProvider; @sukit/core 0.4.29 (installed for file:vendor/sukit-core-0.4.29.tgz)).",
+      "message": "Declared CSS scroll owner (native-window-owner-error) is missing the public ui-scroll-area marker (requires ThemeProvider; @sukit/core 0.4.30 (installed for file:vendor/sukit-core-0.4.30.tgz)).",
       "count": 1
     },
     {
@@ -204,7 +204,7 @@
     },
     {
       "file": "src/tmux-control-view.tsx",
-      "message": "Declared CSS scroll owner (tmux-control-window-tabs) is missing the public ui-scroll-area marker (requires ThemeProvider; @sukit/core 0.4.29 (installed for file:vendor/sukit-core-0.4.29.tgz)).",
+      "message": "Declared CSS scroll owner (tmux-control-window-tabs) is missing the public ui-scroll-area marker (requires ThemeProvider; @sukit/core 0.4.30 (installed for file:vendor/sukit-core-0.4.30.tgz)).",
       "count": 1
     },
     {

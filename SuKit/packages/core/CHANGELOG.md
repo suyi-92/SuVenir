@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.30 — 输入模态收敛与指针聚焦留存修复（2026-11-23）
+
+- 收敛 `retainInputModality` 的键盘模态切换条件：忽略纯修饰键（`Control`、`Shift`、`Alt`、`Meta`、锁定键）、输入法组合态、普通 `Ctrl`/`Alt`/`Meta` 快捷键，以及在 `<input>`、`<textarea>`、`contenteditable` 等文本编辑表面中的普通输入、方向键与 `Escape`（仅保留 `Tab` / `F6` / `F8` 焦点跳转），同时原子支持非编辑目标的 `Ctrl+Shift+ArrowLeft/Right` 与 `Alt/Shift+F10` 复合键盘导航。
+- `Button`、`SelectField`（含指针模态下编程式 `.focus()` 跳转）、`DropdownMenu`、`Checkbox`、`RadioGroup`、`Toggle`、`Slider`、`TreeView`、`LogView`、`ResizablePanels`、`Tabs`、`Popover`、`TaskList` 与 `ContextMenu` 统一接入文档输入模态与元素级 `data-pointer-focus` 跟踪；仅在焦点真正离开控件（`ownerDocument.activeElement !== currentTarget`）或触发键盘导航/控件激活键时清除指针焦点标记，保证鼠标点击、修饰键按下及系统窗口切换（`Alt+Tab` / 任务栏失焦再回焦）后不冒出残留聚焦框。
+- 收紧 `styles.css` 全局 `:focus-visible` 基线及按钮全变体、`SelectField`、选择控件、`TreeView`、`LogView`、`ResizablePanels`、`Tabs`、`Popover`、`TaskList`、表格右键行与 `forced-colors` 下的 `:focus-visible` 守卫，保留真实键盘导航聚焦指示与既有浮层回焦合同。
+
 ## 0.4.29 — 组件包身份统一为 @sukit/core（2026-11-22）
 
 - 公共组件包身份统一为 `@sukit/core`（UI Lab 调试台同步为 `@sukit/lab`），`npm pack` 正式归档名统一为 `sukit-core-0.4.29.tgz`；公开导出、类型、样式入口（`@sukit/core/styles.css`、`@sukit/core/tokens.css`）及全部交互合同保持兼容。

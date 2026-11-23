@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "package": "@sukit/core",
-  "version": "0.4.29",
-  "archive": "vendor/sukit-core-0.4.29.tgz",
-  "sha256": "9ecef0da7b8100c6a7255f6bb14ee156338fd44a596feffbdaa839a4486fd94e",
+  "version": "0.4.30",
+  "archive": "vendor/sukit-core-0.4.30.tgz",
+  "sha256": "7359d7bfb0739e12e43593bb2cd2076217f0ceab57d4d0c647970235c66b415c",
   "visualBaseline": "pending-review",
   "history": [
     {
@@ -94,6 +94,13 @@
       "from": "0.4.28",
       "to": "0.4.29",
       "at": "2026-11-23T05-15-44-692Z",
+      "status": "dependency-edited-pending-install-and-review"
+    },
+    {
+      "from": "0.4.29",
+      "to": "0.4.30",
+      "at": "2026-11-23T16-16-57-615Z",
+      "backup": ".ui-history\\2026-11-23T16-16-57-615Z-TKimzE",
       "status": "dependency-edited-pending-install-and-review"
     }
   ]

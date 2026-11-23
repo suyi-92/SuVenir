@@ -149,15 +149,72 @@ export class TerminalBytePipeline {
   feedDisplay(bytes: Uint8Array, replay = this.replay): Promise<void> {
     if (this.disposed) return Promise.resolve();
     this.replay = replay;
-    let text: number[] = [];
-    const flush = () => {
-      if (text.length) {
-        const value = this.codec.decode(Uint8Array.from(text));
-        this.enqueueDisplay(() => this.options.onText(value, replay));
-        text = [];
+    const chunks: Uint8Array[] = [];
+    const pushSlice = (start: number, end: number) => {
+      if (end > start) {
+        chunks.push(
+          start === 0 && end === bytes.length
+            ? bytes
+            : bytes.subarray(start, end),
+        );
       }
     };
-    for (const byte of bytes) {
+    const pushBytes = (values: number[]) => {
+      if (values.length) chunks.push(Uint8Array.from(values));
+    };
+    const flush = () => {
+      if (!chunks.length) return;
+      let merged: Uint8Array;
+      if (chunks.length === 1) {
+        merged = chunks[0]!;
+      } else {
+        let total = 0;
+        for (const chunk of chunks) total += chunk.byteLength;
+        merged = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+          merged.set(chunk, offset);
+          offset += chunk.byteLength;
+        }
+      }
+      chunks.length = 0;
+      const value = this.codec.decode(merged);
+      this.enqueueDisplay(() => this.options.onText(value, replay));
+    };
+
+    let index = 0;
+    while (index < bytes.length) {
+      if (this.mode === "text") {
+        const sliceStart = index;
+        while (index < bytes.length) {
+          const esc = bytes.indexOf(27, index);
+          if (esc === -1) {
+            index = bytes.length;
+            break;
+          }
+          if (esc + 1 < bytes.length) {
+            const next = bytes[esc + 1];
+            if (next === 27) {
+              index = esc + 1;
+              continue;
+            }
+            if (next !== 95 && next !== 80) {
+              index = esc + 2;
+              continue;
+            }
+          }
+          index = esc;
+          break;
+        }
+        pushSlice(sliceStart, index);
+        if (index >= bytes.length) break;
+        this.pending = [27];
+        this.mode = "escape";
+        index++;
+        continue;
+      }
+
+      const byte = bytes[index++];
       if (this.mode === "discard") {
         const ended =
           byte === 92 &&
@@ -174,29 +231,29 @@ export class TerminalBytePipeline {
           this.discardEscape = byte === 27;
           this.discardEscapes = byte === 27 ? this.discardEscapes + 1 : 0;
         }
-      } else if (this.mode === "text") {
-        if (byte === 27) {
-          this.pending = [27];
-          this.mode = "escape";
-        } else text.push(byte);
       } else if (this.mode === "escape") {
-        this.pending.push(byte);
-        if (byte === 95) this.mode = "apc";
-        else if (byte === 80) this.mode = "dcs-prefix";
-        else {
-          text.push(...this.pending);
-          this.pending = [];
-          this.mode = "text";
+        if (byte === 27) {
+          pushBytes([27]);
+          this.pending = [27];
+        } else {
+          this.pending.push(byte);
+          if (byte === 95) this.mode = "apc";
+          else if (byte === 80) this.mode = "dcs-prefix";
+          else {
+            pushBytes(this.pending);
+            this.pending = [];
+            this.mode = "text";
+          }
         }
       } else if (this.mode === "dcs-prefix") {
         this.pending.push(byte);
         const prefix = "\x1bPtmux;";
         if (
           this.pending.some(
-            (value, index) => value !== prefix.charCodeAt(index),
+            (value, pos) => value !== prefix.charCodeAt(pos),
           )
         ) {
-          text.push(...this.pending);
+          pushBytes(this.pending);
           this.pending = [];
           this.mode = "text";
         } else if (this.pending.length === prefix.length) {
@@ -210,22 +267,23 @@ export class TerminalBytePipeline {
         if (byte === 92 && length >= 2 && this.pending[length - 2] === 27) {
           let escapeCount = 0;
           for (
-            let index = length - 2;
-            index >= 0 && this.pending[index] === 27;
-            index--
+            let pos = length - 2;
+            pos >= 0 && this.pending[pos] === 27;
+            pos--
           )
             escapeCount++;
           if (escapeCount % 2 === 1) {
-            const inner: number[] = [];
-            for (let index = 0; index < length - 2; index++) {
-              inner.push(this.pending[index]);
-              if (this.pending[index] === 27 && this.pending[index + 1] === 27)
-                index++;
+            const inner = new Uint8Array(length - 2);
+            let out = 0;
+            for (let pos = 0; pos < length - 2; pos++) {
+              inner[out++] = this.pending[pos];
+              if (this.pending[pos] === 27 && this.pending[pos + 1] === 27)
+                pos++;
             }
             this.pending = [];
             this.mode = "text";
             flush();
-            this.feedDisplay(Uint8Array.from(inner), replay);
+            this.feedDisplay(inner.subarray(0, out), replay);
           }
         }
       } else {
@@ -240,7 +298,7 @@ export class TerminalBytePipeline {
                 this.options.onKitty?.(payload, replay),
               );
             } else {
-              for (const value of this.pending) text.push(value);
+              pushBytes(this.pending);
             }
           }
           this.pending = [];
@@ -259,9 +317,9 @@ export class TerminalBytePipeline {
         this.discardTmux = this.mode === "passthrough";
         this.discardEscapes = 0;
         for (
-          let index = this.pending.length - 1;
-          index >= 0 && this.pending[index] === 27;
-          index--
+          let pos = this.pending.length - 1;
+          pos >= 0 && this.pending[pos] === 27;
+          pos--
         )
           this.discardEscapes++;
         this.pending = [];

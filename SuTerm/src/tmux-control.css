@@ -78,8 +78,11 @@
   height: 5px;
   cursor: row-resize;
 }
+.tmux-control-resize:focus {
+  outline: none;
+}
 .tmux-control-resize:hover,
-.tmux-control-resize:focus,
+:root:not([data-ui-input-modality="pointer"]) .tmux-control-resize:focus-visible,
 .tmux-control-resize[data-dragging="true"] {
   opacity: 1;
 }

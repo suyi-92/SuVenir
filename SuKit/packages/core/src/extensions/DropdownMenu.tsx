@@ -7,6 +7,7 @@ import {captureReturnFocus,focusEnteredAnotherDialog,isUsableFocusTarget,registe
 import {Tooltip} from './Tooltip.js';
 import {useScrollArea} from '../scroll-area.js';
 import {useOwnedOpen,useOwnedPortal} from '../presentation-scope.js';
+import {shouldClearPointerFocus} from '../input-modality.js';
 
 export type DropdownMenuItem = MenuItem;
 export interface DropdownMenuProps {
@@ -51,14 +52,16 @@ export function DropdownMenu({trigger,items,tooltip,side='bottom',align='end',op
  },[controlledOpen]);
  const triggerProps=trigger.props as ButtonProps;
  const button=<MenuPrimitive.Trigger ref={triggerRef} asChild data-ui-popup-trigger="" data-pointer-focus={pointerFocus||undefined} disabled={triggerProps.disabled||triggerProps.loading}
-  onPointerDown={()=>setPointerFocus(true)} onKeyDown={()=>setPointerFocus(false)} onBlur={()=>setPointerFocus(false)}
+  onPointerDown={()=>setPointerFocus(true)}
+  onKeyDown={event=>{if(shouldClearPointerFocus(event.nativeEvent))setPointerFocus(false);}}
+  onBlur={event=>{if(event.currentTarget.ownerDocument.activeElement!==event.currentTarget)setPointerFocus(false);}}
   onFocus={event=>{
    if(returningFocus.current){returningFocus.current=false;event.preventDefault();}
   }}>{trigger}</MenuPrimitive.Trigger>;
  return <MenuPrimitive.Root open={open} onOpenChange={changeOpen}>
   {tooltip?<Tooltip content={tooltip} disabled={open}>{button}</Tooltip>:button}
   {active&&<MenuPrimitive.Portal><MenuPrimitive.Content ref={bindContent} className="ui-action-menu ui-dropdown-menu" data-ui-menu-content="" data-ui-primitive="dropdown-menu" side={side} align={align} sideOffset={6} collisionPadding={12} loop
-   onPointerDownCapture={()=>setPointerFocus(true)} onKeyDownCapture={()=>setPointerFocus(false)}
+   onPointerDownCapture={()=>setPointerFocus(true)} onKeyDownCapture={event=>{if(shouldClearPointerFocus(event.nativeEvent))setPointerFocus(false);}}
    onPointerDownOutside={()=>{setPointerFocus(true);pointerDismiss.current=true;queueMicrotask(()=>{pointerDismiss.current=false;});}}
    onCloseAutoFocus={event=>{
     if(!isActive()){event.preventDefault();return;}

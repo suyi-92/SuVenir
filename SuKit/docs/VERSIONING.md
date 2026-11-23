@@ -9,7 +9,11 @@ SuVenir 总根可以容纳多个应用和库，它们分别管理自己的版本
 
 已有可用归档时，创建应用直接使用该归档，无需先发布新版本。第九轮目标为内部固定 `releases/mono-ui-core-0.4.0.tgz` 及对应元数据，生成器核对文件名、版本与 SHA-256；旧 `0.2.0`、`0.3.0` 归档及元数据保留。是否已完成正式归档和验收以源码 VALIDATION 记录为准，不以版本标记或界面文案推定。创建步骤见下文“创建独立应用”。
 
-## 当前维护版本 0.4.29
+## 当前维护版本 0.4.30
+
+0.4.30 收敛文档输入模态的键盘判定（忽略纯修饰键、`Ctrl`/`Alt`/`Meta` 快捷键与文本编辑表面内普通按键），为 `Button`、`SelectField`、`DropdownMenu`、`Checkbox`、`RadioGroup`、`Toggle`、`Slider` 及内容标签/折叠触发器补齐指针焦点标记与窗口级失焦保焦抑制，消除鼠标点击、快捷键和切窗返回后的异常聚焦框留存，同时完整保留键盘焦点导航与浮层回焦合同。用 `npm.cmd run ui:release` 生成 `releases/sukit-core-0.4.30.tgz` 与校验元数据；`0.4.29` 及更早历史归档与元数据保持原字节不变。
+
+## 0.4.29
 
 0.4.29 将组件包与调试台包身份统一为 `@sukit/core` 与 `@sukit/lab`（公开导出、类型与 CSS 兼容，保留 0.4.28 选择字段与动作菜单能力及 0.4.27 具名面板键盘导航）。用 `npm.cmd run ui:release` 生成 `releases/sukit-core-0.4.29.tgz` 与校验元数据；历史 `0.2.0`–`0.4.28` 的 `mono-ui-core-*.tgz` 归档及元数据保持原字节不变。通过 `npm.cmd run app:upgrade -- ../SuTerm ./releases/sukit-core-0.4.29.tgz` 查看跨包身份升级计划，再加 `--apply` 备份原文件至 `.ui-history/` 并更新依赖与导入名，随后在消费项目安装依赖与验证。
 

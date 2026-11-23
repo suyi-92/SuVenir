@@ -80,7 +80,25 @@ export function SettingsCenter({ children, value, disabled }: { children?: React
         <TextField label="搜索设置" hideLabel placeholder="搜索设置" value={query} disabled={disabled} onChange={event => { setQuery(event.target.value); setSelected(0); }} />
         {!disabled && term && <div className="settings-results" aria-label="设置搜索结果">
           {results.length ? results.map(([section, label,, id], index) =>
-            <button type="button" key={id} data-selected={index === selected || undefined} onClick={() => jump(index)}>{label}{section !== label && <small>{section}</small>}</button>) : <span role="status">没有匹配设置</span>}
+            <button type="button" key={id} data-selected={index === selected || undefined}
+              onPointerDown={event => event.currentTarget.setAttribute("data-pointer-focus", "")}
+              onFocus={event => {
+                if (event.currentTarget.ownerDocument.documentElement.getAttribute("data-ui-input-modality") === "pointer") {
+                  event.currentTarget.setAttribute("data-pointer-focus", "");
+                }
+              }}
+              onKeyDown={event => {
+                if (!event.ctrlKey && !event.altKey && !event.metaKey
+                  && ["Tab", "ArrowUp", "ArrowDown", "Enter", " "].includes(event.key)) {
+                  event.currentTarget.removeAttribute("data-pointer-focus");
+                }
+              }}
+              onBlur={event => {
+                if (event.currentTarget.ownerDocument.activeElement !== event.currentTarget) {
+                  event.currentTarget.removeAttribute("data-pointer-focus");
+                }
+              }}
+              onClick={() => jump(index)}>{label}{section !== label && <small>{section}</small>}</button>) : <span role="status">没有匹配设置</span>}
         </div>}
       </div>
       <nav ref={categoriesRef} aria-label="设置分类" onKeyDown={event => {

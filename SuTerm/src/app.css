@@ -16,6 +16,15 @@ body {
   color: var(--ui-text);
   background: var(--ui-bg);
 }
+summary:focus,
+summary[data-pointer-focus]:focus-visible,
+:root[data-ui-input-modality="pointer"] summary:focus-visible {
+  outline: none;
+}
+:root:not([data-ui-input-modality="pointer"]) summary:focus-visible:not([data-pointer-focus]) {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: -2px;
+}
 html:has(.startup-failure),
 body:has(.startup-failure) {
   color-scheme: dark;
@@ -204,7 +213,7 @@ input {
   inset: 0 -5px 0 -1px;
 }
 .sidebar-resizer:hover { background: var(--app-muted); }
-.sidebar-resizer:focus-visible, [data-sidebar-resizing] > .sidebar-resizer { background: var(--app-accent); }
+:root:not([data-ui-input-modality="pointer"]) .sidebar-resizer:focus-visible:not([data-pointer-focus]), [data-sidebar-resizing] > .sidebar-resizer { background: var(--app-accent); }
 .workbench-body[data-sidebar-resizing] { cursor: col-resize; user-select: none; }
 .connection-dot {
   display: inline-block;
@@ -253,6 +262,10 @@ input {
 }
 .workspace-terminal-actions > button[aria-pressed="true"] { background: var(--app-selected); color: var(--app-accent); }
 .workspace-terminal-action-unavailable { display: inline-flex; border-radius: var(--ui-radius-sm); }
+.workspace-terminal-action-unavailable:focus,
+.workspace-terminal-action-unavailable[data-pointer-focus]:focus-visible,
+:root[data-ui-input-modality="pointer"] .workspace-terminal-action-unavailable:focus-visible { outline: none; }
+:root:not([data-ui-input-modality="pointer"]) .workspace-terminal-action-unavailable:focus-visible:not([data-pointer-focus]) { outline: 2px solid var(--ui-focus); outline-offset: 1px; }
 .workspace-terminal-action-unavailable > button { pointer-events: none; }
 .workspace-topbar[data-automation-running] {
   height: auto;
@@ -351,7 +364,12 @@ input {
 .ssh-connection-route li { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .ssh-connection-route li + li::before { content: "→"; color: var(--app-muted); }
 .ssh-connection-route code { padding: 4px 8px; border: 1px solid var(--app-border); border-radius: var(--ui-radius-sm); overflow-wrap: anywhere; }
-.workspace-main:focus-visible {
+.workspace-main:focus,
+.workspace-main[data-pointer-focus]:focus-visible,
+:root[data-ui-input-modality="pointer"] .workspace-main:focus-visible {
+  outline: none;
+}
+:root:not([data-ui-input-modality="pointer"]) .workspace-main:focus-visible:not([data-pointer-focus]) {
   outline: 2px solid var(--ui-focus);
   outline-offset: -3px;
 }
@@ -501,12 +519,16 @@ input {
   cursor: default;
   touch-action: none;
 }
-.session-tab-trigger:focus-visible {
-  outline: 2px solid var(--ui-focus);
-  outline-offset: -2px;
-}
+.session-tab-trigger:focus,
+.session-tab-trigger[data-pointer-focus]:focus,
+.session-tab-trigger[data-pointer-focus]:focus-visible,
+:root[data-ui-input-modality="pointer"] .session-tab-trigger:focus-visible,
 .session-tab[data-tab-dragging] .session-tab-trigger:focus-visible {
   outline: none;
+}
+:root:not([data-ui-input-modality="pointer"]) .session-tab-trigger:focus-visible:not([data-pointer-focus]) {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: -2px;
 }
 .session-tab-label {
   display: inline-flex;
@@ -571,7 +593,7 @@ input {
 }
 .session-tab[data-active] .session-tab-close,
 .session-tab:hover .session-tab-close,
-.session-tab:focus-within .session-tab-close {
+.session-tab:focus-within:not(:has(.session-tab-trigger[data-pointer-focus])) .session-tab-close {
   visibility: visible;
 }
 .session-tabs-create,
@@ -609,7 +631,7 @@ input {
     outline: 1px solid Highlight;
     outline-offset: -1px;
   }
-  .session-tab-trigger:focus-visible {
+  :root:not([data-ui-input-modality="pointer"]) .session-tab-trigger:focus-visible:not([data-pointer-focus]) {
     outline-color: Highlight;
   }
   .session-dot {

@@ -122,3 +122,149 @@ test('forced colors retain keyboard outlines for ordinary, text, segmented and N
   expect(await control.evaluate(element=>getComputedStyle(element).outlineColor)).not.toBe('rgba(0, 0, 0, 0)');
  }
 });
+
+test('pointer clicks on Button, Tabs and Checkbox never show residual focus rings on modifiers, text input or window blur/refocus, then restore on Tab',async({page,context})=>{
+ await page.goto(fixture());
+ const button=page.getByRole('button',{name:'原生工具入口',exact:true});
+ const tab=page.getByRole('tab',{name:'高级参数',exact:true});
+ const checkbox=page.getByRole('checkbox',{name:'保持后台刷新',exact:true});
+ const input=page.getByRole('textbox',{name:'输入探针',exact:true});
+
+ const buttonOrdinary=await focusStyle(button);
+ await button.click();
+ await expect(button).toBeFocused();
+ await expect(button).toHaveCSS('outline-style','none');
+ expect(await focusStyle(button)).toEqual(buttonOrdinary);
+ await page.keyboard.press('Control');
+ await page.keyboard.press('Alt');
+ await page.keyboard.press('Shift');
+ await page.keyboard.press('Control+c');
+ expect(await focusStyle(button)).toEqual(buttonOrdinary);
+ const otherPage=await context.newPage();
+ await otherPage.goto('about:blank');
+ await otherPage.bringToFront();
+ await page.evaluate(()=>{
+  document.activeElement?.dispatchEvent(new FocusEvent('blur',{bubbles:false}));
+  window.dispatchEvent(new Event('blur'));
+ });
+ await otherPage.close();
+ await page.bringToFront();
+ await page.evaluate(()=>{
+  window.dispatchEvent(new Event('focus'));
+  document.activeElement?.dispatchEvent(new FocusEvent('focus',{bubbles:false}));
+ });
+ await expect(button).toBeFocused();
+ expect(await focusStyle(button)).toEqual(buttonOrdinary);
+
+ await tab.click();
+ await expect(tab).toBeFocused();
+ await expect(tab).toHaveCSS('outline-style','none');
+ await page.keyboard.press('Control');
+ await page.keyboard.press('Alt');
+ await page.evaluate(()=>{
+  document.activeElement?.dispatchEvent(new FocusEvent('blur',{bubbles:false}));
+  window.dispatchEvent(new Event('blur'));
+  window.dispatchEvent(new Event('focus'));
+  document.activeElement?.dispatchEvent(new FocusEvent('focus',{bubbles:false}));
+ });
+ await expect(tab).toHaveCSS('outline-style','none');
+
+ await checkbox.click();
+ await expect(checkbox).toBeChecked();
+ await expect(checkbox).toBeFocused();
+ await expect(checkbox).toHaveCSS('outline-style','none');
+ await expect(checkbox).toHaveCSS('box-shadow','none');
+ await page.keyboard.press('Control');
+ await page.keyboard.press('Alt');
+ await page.evaluate(()=>{
+  document.activeElement?.dispatchEvent(new FocusEvent('blur',{bubbles:false}));
+  window.dispatchEvent(new Event('blur'));
+  window.dispatchEvent(new Event('focus'));
+  document.activeElement?.dispatchEvent(new FocusEvent('focus',{bubbles:false}));
+ });
+ await expect(checkbox).toHaveCSS('outline-style','none');
+ await expect(checkbox).toHaveCSS('box-shadow','none');
+
+ await input.click();
+ await page.keyboard.type('hello world');
+ await page.keyboard.press('ArrowLeft');
+ await page.keyboard.press('Escape');
+ await expect(page.locator('html')).toHaveAttribute('data-ui-input-modality','pointer');
+
+ await checkbox.click();
+ await expect(checkbox).toHaveCSS('box-shadow','none');
+ await page.keyboard.press('Shift+Tab');
+ await expect(page.getByRole('tabpanel',{name:'高级参数',exact:true})).toBeFocused();
+ await page.keyboard.press('Shift+Tab');
+ await expect(tab).toBeFocused();
+ await expect(tab).toHaveCSS('outline-style','solid');
+ await page.keyboard.press('Tab');
+ await page.keyboard.press('Tab');
+ await expect(checkbox).toBeFocused();
+ expect((await focusStyle(checkbox)).shadow).not.toBe('none');
+});
+
+test('SelectField programmatic focus in pointer modality and pointer interactions on TreeView, LogView and ResizablePanels suppress residual rings until keyboard navigation',async({page})=>{
+ await page.goto(fixture());
+ const select=page.getByRole('combobox',{name:'运行模式',exact:true});
+ const selectResting=await focusStyle(select);
+ await page.getByRole('button',{name:'跳转选择框',exact:true}).click();
+ await expect(select).toBeFocused();
+ await expect(select).toHaveAttribute('data-pointer-focus');
+ expect(await focusStyle(select)).toEqual(selectResting);
+ await page.keyboard.press('Control');
+ await page.evaluate(()=>{
+  document.activeElement?.dispatchEvent(new FocusEvent('blur',{bubbles:false}));
+  window.dispatchEvent(new Event('blur'));
+  window.dispatchEvent(new Event('focus'));
+  document.activeElement?.dispatchEvent(new FocusEvent('focus',{bubbles:false}));
+ });
+ expect(await focusStyle(select)).toEqual(selectResting);
+
+ const tree=page.getByRole('tree',{name:'焦点树',exact:true});
+ const nodeA=tree.getByRole('treeitem',{name:'子节点 A',exact:true});
+ const rowA=nodeA.locator('.ui-tree-row').first();
+ await rowA.click();
+ await expect(nodeA).toBeFocused();
+ await expect(rowA).toHaveCSS('outline-style','none');
+ await page.keyboard.press('Control');
+ await page.evaluate(()=>{
+  document.activeElement?.dispatchEvent(new FocusEvent('blur',{bubbles:false}));
+  window.dispatchEvent(new Event('blur'));
+  window.dispatchEvent(new Event('focus'));
+  document.activeElement?.dispatchEvent(new FocusEvent('focus',{bubbles:false}));
+ });
+ await expect(rowA).toHaveCSS('outline-style','none');
+ await page.keyboard.press('ArrowDown');
+ const nodeB=tree.getByRole('treeitem',{name:'子节点 B',exact:true});
+ await expect(nodeB).toBeFocused();
+ await expect(nodeB.locator('.ui-tree-row').first()).toHaveCSS('outline-style','solid');
+
+ const logRegion=page.getByRole('region',{name:'焦点日志',exact:true});
+ await logRegion.click({position:{x:20,y:20}});
+ await expect(logRegion).toBeFocused();
+ await expect(logRegion).toHaveCSS('outline-style','none');
+ await page.keyboard.press('Control');
+ await page.evaluate(()=>{
+  document.activeElement?.dispatchEvent(new FocusEvent('blur',{bubbles:false}));
+  window.dispatchEvent(new Event('blur'));
+  window.dispatchEvent(new Event('focus'));
+  document.activeElement?.dispatchEvent(new FocusEvent('focus',{bubbles:false}));
+ });
+ await expect(logRegion).toHaveCSS('outline-style','none');
+ await page.keyboard.press('ArrowDown');
+ await expect(logRegion).toHaveCSS('outline-style','solid');
+
+ const separator=page.getByRole('separator',{name:'焦点分栏主区',exact:true});
+ const sepBox=(await separator.boundingBox())!;
+ await page.mouse.move(sepBox.x+sepBox.width/2,sepBox.y+24);
+ await page.mouse.down();
+ await page.mouse.move(sepBox.x+sepBox.width/2+16,sepBox.y+24);
+ await page.mouse.up();
+ await expect(separator).toBeFocused();
+ expect(await separator.evaluate(el=>getComputedStyle(el,'::before').outlineStyle)).toBe('none');
+ await page.keyboard.press('Control');
+ expect(await separator.evaluate(el=>getComputedStyle(el,'::before').outlineStyle)).toBe('none');
+ await page.keyboard.press('ArrowLeft');
+ expect(await separator.evaluate(el=>getComputedStyle(el,'::before').outlineStyle)).toBe('solid');
+});

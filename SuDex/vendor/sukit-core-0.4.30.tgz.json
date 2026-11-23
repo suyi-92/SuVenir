@@ -1,0 +1,8 @@
+{
+  "name": "@sukit/core",
+  "version": "0.4.30",
+  "sha256": "7359d7bfb0739e12e43593bb2cd2076217f0ceab57d4d0c647970235c66b415c",
+  "createdAt": "2026-11-23T16:11:56.742Z",
+  "visualApproval": "not-implied",
+  "notes": "A buildable source release is not visual or security certification."
+}

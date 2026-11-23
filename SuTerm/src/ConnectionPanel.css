@@ -195,7 +195,11 @@
   cursor: pointer;
 }
 
-.connection-config summary:focus-visible {
+.connection-config summary:focus {
+  outline: none;
+}
+
+:root:not([data-ui-input-modality="pointer"]) .connection-config summary:focus-visible {
   outline: 2px solid var(--ui-focus);
   outline-offset: -3px;
 }
@@ -245,7 +249,7 @@
   border-inline-start: 2px solid transparent;
   padding-inline: 1px 2px;
 }
-.host-row:hover, .host-row:focus-within { background: var(--app-soft); }
+.host-row:hover, :root:not([data-ui-input-modality="pointer"]) .host-row:has(:focus-visible:not([data-pointer-focus])) { background: var(--app-soft); }
 .host-row[aria-current="true"] {
   border-inline-start-color: var(--app-accent);
   background: var(--app-selected);

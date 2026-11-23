@@ -1,5 +1,6 @@
-import React,{useEffect,useId,useMemo,useRef,useState} from 'react';
+import React,{useEffect,useId,useLayoutEffect,useMemo,useRef,useState} from 'react';
 import {Icon} from '../icons.js';
+import {isPointerInteraction,retainInputModality,shouldClearPointerFocus} from '../input-modality.js';
 import {useScrollArea} from '../scroll-area.js';
 
 export interface TreeViewNode {
@@ -79,9 +80,10 @@ class TreeFocusBoundary extends React.Component<FocusProps,Record<string,never>,
 
 /** Controlled, single-select in-memory tree. Navigation never changes selection. */
 export function TreeView({label,nodes,expandedIds,onExpandedChange,selectedId,onSelectedChange,emptyMessage='暂无资源'}:TreeViewProps){
+ useLayoutEffect(()=>(typeof document!=='undefined'?retainInputModality(document):undefined),[]);
  const index=useMemo(()=>indexNodes(nodes),[nodes]),root=useRef<HTMLDivElement>(null),instance=useId();
  const scrollRef=useScrollArea(root);
- const [focusedId,setFocusedId]=useState<string|null>(null),composing=useRef(false);
+ const [focusedId,setFocusedId]=useState<string|null>(null),[pointerFocusedId,setPointerFocusedId]=useState<string|null>(null),[treePointerFocus,setTreePointerFocus]=useState(false),composing=useRef(false);
  const prefix=useRef(''),timer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined);
  const clearPrefix=()=>{prefix.current='';if(timer.current!==undefined)clearTimeout(timer.current);timer.current=undefined;};
  useEffect(()=>{clearPrefix();return clearPrefix;},[nodes]);
@@ -144,12 +146,12 @@ export function TreeView({label,nodes,expandedIds,onExpandedChange,selectedId,on
  };
  const renderNodes=(siblings:readonly TreeViewNode[]):React.ReactNode=>siblings.map(node=>{
   const entry=index.entries.get(node.id)!,branch=isBranch(entry),open=branch&&expanded.has(node.id),labelId=`${instance}-tree-${domKey(node.id)}`;
-  return <div key={node.id} className="ui-tree-item" role="treeitem" data-tree-id={node.id} tabIndex={tabId===node.id?0:-1}
+  return <div key={node.id} className="ui-tree-item" role="treeitem" data-tree-id={node.id} data-pointer-focus={pointerFocusedId===node.id?'':undefined} tabIndex={tabId===node.id?0:-1}
    aria-labelledby={labelId} aria-level={entry.level} aria-posinset={entry.position} aria-setsize={entry.count}
    aria-expanded={branch?open:undefined} aria-selected={node.selectable===false?undefined:acceptedSelection?.node.id===node.id}
    aria-disabled={entry.disabled||undefined} onKeyDown={event=>keyDown(event,entry)}>
-   <div className="ui-tree-row" onClick={event=>{event.stopPropagation();focus(node.id);activate(entry);}}>
-    <span className="ui-tree-toggle" data-tree-toggle={branch?'':undefined} aria-hidden="true" onClick={branch?event=>{event.stopPropagation();focus(node.id);toggle(entry);}:undefined}>
+   <div className="ui-tree-row" onClick={event=>{event.stopPropagation();setPointerFocusedId(node.id);focus(node.id);activate(entry);}}>
+    <span className="ui-tree-toggle" data-tree-toggle={branch?'':undefined} aria-hidden="true" onClick={branch?event=>{event.stopPropagation();setPointerFocusedId(node.id);focus(node.id);toggle(entry);}:undefined}>
      {branch&&<Icon name="chevron" size={14}/>}
     </span>
     <Icon name={branch?'folder':'file'} size={16}/><span id={labelId} className="ui-tree-label">{node.label}</span>
@@ -160,9 +162,36 @@ export function TreeView({label,nodes,expandedIds,onExpandedChange,selectedId,on
  const hasItems=visible.length>0,descriptionId=`${instance}-tree-empty`;
  return <TreeFocusBoundary root={root} index={index} visible={visible} entryId={entryId}>
   <div ref={scrollRef} className="ui-tree" role={hasItems?'tree':'group'} aria-label={label} dir="ltr"
+   data-pointer-focus={treePointerFocus?'':undefined}
    aria-describedby={hasItems?undefined:descriptionId} tabIndex={hasItems?-1:0}
-   onFocusCapture={event=>{if(event.target!==event.currentTarget)setFocusedId((event.target as HTMLElement).getAttribute('data-tree-id'));}}
-   onBlurCapture={event=>{if(!event.currentTarget.contains(event.relatedTarget as Node|null)){setFocusedId(null);clearPrefix();composing.current=false;}}}
+   onPointerDownCapture={event=>{
+    if(event.target===event.currentTarget){event.currentTarget.setAttribute('data-pointer-focus','');setTreePointerFocus(true);}
+    else{const item=(event.target as Element).closest<HTMLElement>('[data-tree-id]');if(item&&event.currentTarget.contains(item)){item.setAttribute('data-pointer-focus','');setPointerFocusedId(item.dataset.treeId??null);}}
+   }}
+   onKeyDownCapture={event=>{
+    if(shouldClearPointerFocus(event.nativeEvent)){
+     (event.target as HTMLElement).removeAttribute?.('data-pointer-focus');
+     event.currentTarget.removeAttribute('data-pointer-focus');
+     setPointerFocusedId(null);setTreePointerFocus(false);
+    }
+   }}
+   onFocusCapture={event=>{
+    if(event.target!==event.currentTarget){
+     const id=(event.target as HTMLElement).getAttribute('data-tree-id');
+     setFocusedId(id);
+     if(isPointerInteraction(event.currentTarget.ownerDocument)){(event.target as HTMLElement).setAttribute('data-pointer-focus','');setPointerFocusedId(id);}
+    }else if(isPointerInteraction(event.currentTarget.ownerDocument)){
+     event.currentTarget.setAttribute('data-pointer-focus','');setTreePointerFocus(true);
+    }
+   }}
+   onBlurCapture={event=>{
+    if(!event.currentTarget.contains(event.relatedTarget as Node|null)){setFocusedId(null);clearPrefix();composing.current=false;}
+    const doc=event.currentTarget.ownerDocument;
+    if(doc.activeElement!==event.target){
+     (event.target as HTMLElement).removeAttribute?.('data-pointer-focus');
+     if(!event.currentTarget.contains(doc.activeElement)){event.currentTarget.removeAttribute('data-pointer-focus');setPointerFocusedId(null);setTreePointerFocus(false);}
+    }
+   }}
    onCompositionStart={()=>{composing.current=true;clearPrefix();}} onCompositionEnd={()=>{composing.current=false;}}>
    {hasItems?renderNodes(nodes):<p id={descriptionId} className="ui-tree-empty">{index.invalid?'树数据无效':emptyMessage}</p>}
   </div>

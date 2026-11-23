@@ -59,6 +59,7 @@ export function PaneDragHandle({ session, sessions, actions = [], dragging, deta
               else if (placement) onMove(placement.targetId, placement.side);
             }}
             onPointerDown={event => {
+              event.currentTarget.setAttribute("data-pointer-focus", "");
               const wasOpen = open;
               setOpen(false);
               onStart(event, () => setOpen(!wasOpen));

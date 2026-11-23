@@ -93,6 +93,7 @@ export function SidebarResizeHandle({ panelId, onResizingChange }: { panelId: st
 
   function start(event: PointerEvent<HTMLDivElement>) {
     const element = event.currentTarget;
+    element.setAttribute("data-pointer-focus", "");
     if (!event.isPrimary || event.button !== 0 || !element.parentElement) return;
     drag.current = { pointer: event.pointerId, x: event.clientX, start: range.value,
       previous: element.parentElement.style.getPropertyValue("--sidebar-preferred") };
@@ -103,6 +104,10 @@ export function SidebarResizeHandle({ panelId, onResizingChange }: { panelId: st
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (!event.ctrlKey && !event.altKey && !event.metaKey
+      && ["Tab", "ArrowLeft", "ArrowRight", "Home", "End", "F6", "F8"].includes(event.key)) {
+      event.currentTarget.removeAttribute("data-pointer-focus");
+    }
     const step = event.shiftKey ? 48 : 16;
     const target = { ArrowLeft: range.value - step, ArrowRight: range.value + step, Home: minimum, End: range.max }[event.key];
     if (target === undefined) return;
@@ -114,6 +119,16 @@ export function SidebarResizeHandle({ panelId, onResizingChange }: { panelId: st
   return <div ref={handle} className="sidebar-resizer" role="separator" aria-orientation="vertical"
     aria-label="调整侧栏宽度" aria-controls={panelId} aria-valuemin={minimum} aria-valuemax={range.max}
     aria-valuenow={range.value} aria-valuetext={range.value + " 像素"} tabIndex={0}
+    onFocus={event => {
+      if (event.currentTarget.ownerDocument.documentElement.getAttribute("data-ui-input-modality") === "pointer") {
+        event.currentTarget.setAttribute("data-pointer-focus", "");
+      }
+    }}
+    onBlur={event => {
+      if (event.currentTarget.ownerDocument.activeElement !== event.currentTarget) {
+        event.currentTarget.removeAttribute("data-pointer-focus");
+      }
+    }}
     onKeyDown={onKeyDown} onPointerDown={start} onPointerMove={event => {
       const active = drag.current;
       if (active?.pointer === event.pointerId) setWidth(active.start + event.clientX - active.x);

@@ -1,5 +1,6 @@
-import React,{useEffect,useId,useRef} from 'react';
+import React,{useEffect,useId,useLayoutEffect,useRef} from 'react';
 import {ActionButton,Button,Notice,Text} from '../components.js';
+import {retainInputModality} from '../input-modality.js';
 import {Progress} from './Progress.js';
 import {Spinner} from './Spinner.js';
 
@@ -71,6 +72,7 @@ class TaskFocusBoundary extends React.Component<FocusProps,Record<string,never>,
 }
 /** Controlled task snapshots. Execution, request locks and attempt identities belong to the caller. */
 export function TaskList({label,tasks,onAction,emptyMessage='暂无任务'}:TaskListProps){
+ useLayoutEffect(()=>(typeof document!=='undefined'?retainInputModality(document):undefined),[]);
  const root=useRef<HTMLDivElement>(null),instance=useId(),invalid=!validIds(tasks),diagnostic=useRef(false);
  useEffect(()=>{
   if(invalid&&!diagnostic.current)console.warn('TaskList：任务数据无效，列表内 ID 必须是唯一的非空字符串。');

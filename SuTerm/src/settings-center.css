@@ -6,6 +6,8 @@
 .settings-search { position:relative; }
 .settings-results { position:absolute; top:100%; left:0; background:var(--ui-surface, Canvas); color:var(--ui-text,CanvasText); width:max(100%,220px); max-height:42vh; overflow:auto; border:1px solid #8490a466; border-radius:5px; padding:4px; z-index:2; box-shadow:0 4px 12px #0002; }
 .settings-results button { display:block; width:100%; padding:6px 8px; border:0; border-radius:4px; text-align:left; background:transparent; color:inherit; font:inherit; cursor:pointer; }
+.settings-results button:focus, .settings-results button[data-pointer-focus]:focus-visible, :root[data-ui-input-modality="pointer"] .settings-results button:focus-visible { outline:none; }
+:root:not([data-ui-input-modality="pointer"]) .settings-results button:focus-visible:not([data-pointer-focus]) { outline:2px solid var(--ui-focus); outline-offset:-2px; }
 .settings-results button small { display:block; opacity:.7; }
 .settings-content { min-width:0; padding:4px 2px 10px 20px; }
 .settings-content > section[hidden] { display:none; }

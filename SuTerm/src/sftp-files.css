@@ -175,14 +175,14 @@
 .sftp-batch-scroll > .ssh-hint { padding: 4px 8px; }
 .sftp-explorer { min-height: 160px; height: max(210px, calc(100dvh - 215px)); overflow: auto; outline: none; }
 .tool-sidebar .sftp-explorer { height: max(180px, calc(100dvh - 275px)); }
-.sftp-explorer:focus-visible { outline: 1px solid var(--ui-focus); outline-offset: -1px; }
+:root:not([data-ui-input-modality="pointer"]) .sftp-explorer:focus-visible:not([data-pointer-focus]) { outline: 1px solid var(--ui-focus); outline-offset: -1px; }
 .sftp-tree-row { position: absolute; inset-inline: 0; height: 26px; display: flex; align-items: center; gap: 5px; cursor: default; user-select: none; }
 .sftp-tree-row > svg { flex: none; color: var(--ui-muted); }
 .sftp-tree-row > span:last-child { overflow: hidden; white-space: pre; text-overflow: ellipsis; }
 .sftp-tree-row:hover { background: var(--ui-hover); }
 .sftp-tree-row[aria-selected="true"] { background: var(--ui-selected); }
 .sftp-tree-row[data-drop-active], .sftp-root-path[data-drop-active] { background: var(--ui-selected); outline: 1px solid var(--ui-focus); outline-offset: -1px; }
-.sftp-explorer:focus-visible .sftp-tree-row[data-current] { outline: 1px solid var(--ui-focus); outline-offset: -1px; }
+:root:not([data-ui-input-modality="pointer"]) .sftp-explorer:focus-visible:not([data-pointer-focus]) .sftp-tree-row[data-current] { outline: 1px solid var(--ui-focus); outline-offset: -1px; }
 .sftp-disclosure { width: 18px; height: 24px; display: inline-grid; place-items: center; flex: none; margin: 0; padding: 0; border: 0; background: transparent; color: inherit; }
 .sftp-tree-status { color: var(--ui-muted); }
 .sftp-tree-row[data-reveal-hidden] { color: var(--ui-text); cursor: pointer; }

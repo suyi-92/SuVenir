@@ -2,6 +2,7 @@ import React,{useCallback,useLayoutEffect,useRef} from 'react';
 import * as PopoverPrimitive from '@radix-ui/react-popover';
 import {IconButton,type ButtonProps} from '../components.js';
 import {cancelPendingEscape} from '../escape-cancellation.js';
+import {retainInputModality} from '../input-modality.js';
 import {captureReturnFocus,focusEnteredAnotherDialog,registerPopoverTrigger,restoreReturnFocus} from '../menu-focus.js';
 import {useScrollArea} from '../scroll-area.js';
 import {PresentationScopeContext,useOwnedOpen,useOwnedPortal,usePresentationScope,ownsPresentationFocus} from '../presentation-scope.js';
@@ -18,6 +19,7 @@ export interface PopoverProps {
 }
 /** A controlled, non-modal editor. Values and persistence belong to the caller. */
 export function Popover({trigger,open:requestedOpen,onOpenChange,title,description,children,side='bottom',align='end'}:PopoverProps){
+ useLayoutEffect(()=>(typeof document!=='undefined'?retainInputModality(document):undefined),[]);
  const triggerRef=useRef<HTMLButtonElement>(null),contentRef=useRef<HTMLDivElement>(null);
  const {open,active,isActive,changeOpen}=useOwnedOpen(requestedOpen,onOpenChange,true,contentRef),{scope,bindOwner}=usePresentationScope(open),ownedPortal=useOwnedPortal();
  const scrollRef=useScrollArea(contentRef);
