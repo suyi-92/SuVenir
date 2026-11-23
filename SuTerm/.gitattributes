@@ -7,3 +7,6 @@ src/terminal-third-party-notices.txt -text -whitespace
 
 # The remote shell hooks are embedded as source and require Unix line endings.
 src/shell-scripts/* text eol=lf
+
+# Preserve the tracked stable desktop binary verbatim.
+src-tauri/target/stable/** -text -whitespace
