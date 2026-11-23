@@ -397,6 +397,7 @@ impl NativeProcess {
     }
 
     /// Raw bidirectional pipes for a subsystem; never a terminal byte decoder.
+    #[allow(dead_code)]
     pub fn spawn_duplex(
         binary: &Path,
         arguments: &[OsString],

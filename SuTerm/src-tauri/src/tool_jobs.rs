@@ -1,5 +1,5 @@
 use crate::port_forward::{ForwardReady, ForwardSpec};
-use crate::ssh::{self, SshHost};
+use crate::ssh::SshHost;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -50,13 +50,6 @@ pub enum ToolEvent {
         stream: String,
         data: Vec<u8>,
         sequence: u64,
-    },
-    Prompt {
-        id: String,
-        text: String,
-    },
-    PromptClosed {
-        id: String,
     },
     Finished {
         reason: EndReason,
@@ -1065,22 +1058,6 @@ mod tests {
                 }
                 ToolEvent::Started { pid } => {
                     native_pids.insert(id.clone(), pid);
-                }
-                ToolEvent::Prompt { id: prompt, .. } => {
-                    if case.reset_on_prompt {
-                        jobs.reset_page();
-                        assert!(jobs.respond(&id, &prompt, "expired".into()).is_err());
-                    } else if case.shutdown_on_prompt {
-                        jobs.shutdown();
-                        assert!(jobs.respond(&id, &prompt, "expired".into()).is_err());
-                    } else if case.cancel_on_prompt {
-                        jobs.cancel(&id);
-                        assert!(jobs.respond(&id, &prompt, "expired".into()).is_err());
-                    } else if let Some(answer) = case.answers.get(*answer_index) {
-                        jobs.respond(&id, &prompt, answer.clone()).unwrap();
-                        *answer_index += 1;
-                        assert!(jobs.respond(&id, &prompt, "late duplicate".into()).is_err());
-                    }
                 }
                 ToolEvent::Output {
                     sequence,

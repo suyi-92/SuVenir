@@ -4228,7 +4228,25 @@ mod tests {
             let mut retried_download = false;
             let mut download_cleanup_cancelled = false;
             let mut download_guard: Option<File> = None;
+            let mut handled_prompts = HashSet::new();
             while began.elapsed() < Duration::from_secs(150) && !finished {
+                for prompt in crate::ssh_shared::ssh_shared_auth_state() {
+                    if prompt.waiting_tool_job_ids.contains(&case.job_id)
+                        && handled_prompts.insert(prompt.prompt_id.clone())
+                    {
+                        crate::ssh_shared::ssh_shared_auth_respond(
+                            prompt.transport_id,
+                            prompt.prompt_id,
+                            case.answers
+                                .get(answer)
+                                .expect("unexpected authentication prompt")
+                                .clone(),
+                            None,
+                        )
+                        .unwrap();
+                        answer += 1;
+                    }
+                }
                 if let Some((bytes, waiting)) = jobs.sftp_credit(&case.job_id) {
                     assert!(bytes <= 256 * 1024);
                     observed_backpressure |= waiting;
@@ -4298,18 +4316,6 @@ mod tests {
                     } => {
                         assert_eq!(stream, "stderr", "binary protocol entered text output");
                         jobs.ack(&case.job_id, sequence).unwrap();
-                    }
-                    ToolEvent::Prompt { id, .. } => {
-                        jobs.respond(
-                            &case.job_id,
-                            &id,
-                            case.answers
-                                .get(answer)
-                                .expect("unexpected authentication prompt")
-                                .clone(),
-                        )
-                        .unwrap();
-                        answer += 1;
                     }
                     ToolEvent::Sftp {
                         event: Event::Ready { path, .. },
@@ -4985,7 +4991,25 @@ mod tests {
             let mut protections = HashSet::new();
             let mut listed = false;
             let mut final_state = None;
+            let mut handled_prompts = HashSet::new();
             while began.elapsed() < Duration::from_secs(120) && !done {
+                for prompt in crate::ssh_shared::ssh_shared_auth_state() {
+                    if prompt.waiting_tool_job_ids.contains(&case.job_id)
+                        && handled_prompts.insert(prompt.prompt_id.clone())
+                    {
+                        crate::ssh_shared::ssh_shared_auth_respond(
+                            prompt.transport_id,
+                            prompt.prompt_id,
+                            case.answers
+                                .get(answer)
+                                .expect("unexpected tree auth")
+                                .clone(),
+                            None,
+                        )
+                        .unwrap();
+                        answer += 1;
+                    }
+                }
                 if let Ok(event) = receiver.recv_timeout(Duration::from_millis(10)) {
                     serde_json::to_writer(
                         &mut output,
@@ -4995,18 +5019,6 @@ mod tests {
                     writeln!(output).unwrap();
                     output.flush().unwrap();
                     match event {
-                        ToolEvent::Prompt { id, .. } => {
-                            jobs.respond(
-                                &case.job_id,
-                                &id,
-                                case.answers
-                                    .get(answer)
-                                    .expect("unexpected tree auth")
-                                    .clone(),
-                            )
-                            .unwrap();
-                            answer += 1;
-                        }
                         ToolEvent::Output {
                             sequence, stream, ..
                         } => {

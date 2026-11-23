@@ -43,7 +43,6 @@ fn pump(running: &Running, output: &mut BufWriter<File>) -> Option<ToolEvent> {
         ToolEvent::Sftp { sequence, .. } | ToolEvent::Output { sequence, .. } if *sequence > 0 => {
             running.jobs.ack(&running.id, *sequence).unwrap()
         }
-        ToolEvent::Prompt { .. } => panic!("unexpected auth prompt"),
         _ => {}
     }
     Some(event)
@@ -89,6 +88,12 @@ fn start(fixture: &Fixture, case: &Case, suffix: &str, output: &mut BufWriter<Fi
     };
     let began = Instant::now();
     loop {
+        if crate::ssh_shared::ssh_shared_auth_state()
+            .iter()
+            .any(|prompt| prompt.waiting_tool_job_ids.contains(&running.id))
+        {
+            panic!("unexpected auth prompt");
+        }
         assert!(
             began.elapsed() < Duration::from_secs(25),
             "{} readiness",
