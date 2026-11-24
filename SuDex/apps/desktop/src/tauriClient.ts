@@ -4,8 +4,11 @@ import {
   createInMemorySuDexClient,
   createReplayEventSequencer,
   type CreateThreadInput,
+  type FetchModelsResult,
+  type FetchProviderModelsInput,
   type HistoryOverview,
   type HistorySearchResult,
+  type ImportCodexConfigResult,
   type ProviderProfile,
   type ProviderTestResult,
   type RespondApprovalInput,
@@ -18,8 +21,10 @@ import {
   type StartTurnOutcome,
   type SubscribeOptions,
   type SuDexClient,
+  type TestProviderDraftInput,
   type ThreadSnapshot,
   type ThreadSummary,
+  type UpdateThreadSettingsInput,
   type WorkspaceInfo,
 } from '@sudex/ui';
 
@@ -65,8 +70,14 @@ export function createTauriSuDexClient(): SuDexClient {
     setWorkspace(input: SetWorkspaceInput) {
       return invoke<WorkspaceInfo>('sudex_set_workspace', { input });
     },
+    pickWorkspaceFolder() {
+      return invoke<string | null>('sudex_pick_workspace_folder');
+    },
     selectModel(input: SelectModelInput) {
       return invoke<SelectModelResult>('sudex_select_model', { input });
+    },
+    updateThreadSettings(input: UpdateThreadSettingsInput) {
+      return invoke<ThreadSnapshot>('sudex_update_thread_settings', { input });
     },
     grantExternalDestination(providerId: string) {
       return invoke<ProviderProfile>('sudex_grant_external_destination', {
@@ -84,6 +95,15 @@ export function createTauriSuDexClient(): SuDexClient {
     },
     testProvider(providerId: string) {
       return invoke<ProviderTestResult>('sudex_test_provider', { providerId });
+    },
+    testProviderDraft(input: TestProviderDraftInput) {
+      return invoke<ProviderTestResult>('sudex_test_provider_draft', { input });
+    },
+    fetchProviderModels(input: FetchProviderModelsInput) {
+      return invoke<FetchModelsResult>('sudex_fetch_provider_models', { input });
+    },
+    importCodexConfig() {
+      return invoke<ImportCodexConfigResult>('sudex_import_codex_config');
     },
     subscribe(options: SubscribeOptions) {
       let disposed = false;

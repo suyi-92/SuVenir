@@ -30,17 +30,24 @@ test('workspace binding, inline Unified Diff approval (ApproveOnce), expandable 
 }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto('/?streamDelay=15');
-  await expect(page.getByText('Stage 2')).toBeVisible();
+  await expect(page.getByText('Stage 2')).toHaveCount(0);
 
-  // 1. Bind local workspace via Popover
+  // 1. Bind local workspace via Popover (verify folder picker & recent workspaces list)
   await page.getByTestId('sudex-workspace-trigger').click();
   await expect(page.getByTestId('sudex-workspace-popover')).toBeVisible();
+  await expect(page.getByTestId('sudex-workspace-pick-btn')).toBeVisible();
 
   const wsInput = page.getByTestId('sudex-workspace-input');
   await wsInput.fill('D:\\SuMeshing\\SuVenir\\SuTerm');
   await page.getByTestId('sudex-workspace-save-btn').click();
 
   await expect(page.getByTestId('sudex-workspace-trigger')).toContainText('工作区 · SuTerm');
+  // Reopen workspace popover to verify recent workspace shortcut was recorded
+  await page.getByTestId('sudex-workspace-trigger').click();
+  await expect(page.getByTestId('sudex-recent-workspaces')).toBeVisible();
+  await expect(page.getByTestId('sudex-recent-ws-0')).toContainText('SuTerm');
+  await page.getByTestId('sudex-recent-ws-0').click();
+  await expect(page.getByTestId('sudex-workspace-popover')).toHaveCount(0);
   await assertZeroOverflowAndCleanFocus(page, true);
 
   // 2. Start a new thread and trigger coding bootstrap turn

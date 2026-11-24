@@ -9,6 +9,118 @@ pub struct ValidatedEndpoint {
     pub is_local_loopback: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedEndpoint {
+    pub url: String,
+    pub display_url: String,
+    pub is_local_loopback: bool,
+}
+
+pub fn sanitize_url_for_display(raw_url: &str) -> String {
+    let trimmed = raw_url.trim();
+    if let Ok(mut parsed) = reqwest::Url::parse(trimmed) {
+        let _ = parsed.set_username("");
+        let _ = parsed.set_password(None);
+        parsed.set_query(None);
+        parsed.set_fragment(None);
+        return parsed.to_string();
+    }
+    let no_frag = trimmed.split('#').next().unwrap_or(trimmed);
+    let no_query = no_frag.split('?').next().unwrap_or(no_frag);
+    if let Some((scheme, rest)) = no_query.split_once("://") {
+        let authority_end = rest.find('/').unwrap_or(rest.len());
+        let authority = &rest[..authority_end];
+        let path = &rest[authority_end..];
+        let clean_authority = authority.rsplit('@').next().unwrap_or(authority);
+        format!("{scheme}://{clean_authority}{path}")
+    } else if let Some(rest) = no_query.strip_prefix("//") {
+        let authority_end = rest.find('/').unwrap_or(rest.len());
+        let authority = &rest[..authority_end];
+        let path = &rest[authority_end..];
+        let clean_authority = authority.rsplit('@').next().unwrap_or(authority);
+        format!("//{clean_authority}{path}")
+    } else {
+        no_query.to_string()
+    }
+}
+
+fn strip_known_protocol_suffix(path_no_trailing_slash: &str) -> &str {
+    for suffix in ["/chat/completions", "/responses", "/messages", "/models"] {
+        if let Some(prefix) = path_no_trailing_slash.strip_suffix(suffix) {
+            return prefix;
+        }
+    }
+    path_no_trailing_slash
+}
+
+pub fn resolve_request_url(
+    raw_endpoint: &str,
+    protocol: WireProtocol,
+) -> Result<ResolvedEndpoint, String> {
+    let validated = validate_endpoint(raw_endpoint)?;
+    let mut parsed = reqwest::Url::parse(&validated.normalized)
+        .map_err(|e| format!("接口地址 URL 解析失败：{e}"))?;
+
+    let target_suffix = match protocol {
+        WireProtocol::OpenAiResponses => "/responses",
+        WireProtocol::OpenAiChatCompletions => "/chat/completions",
+        WireProtocol::AnthropicMessages => "/messages",
+    };
+
+    let raw_path = parsed.path().trim_end_matches('/');
+    let resolved_path = if raw_path.ends_with(target_suffix) {
+        raw_path.to_string()
+    } else {
+        let base_path = strip_known_protocol_suffix(raw_path).trim_end_matches('/');
+        if base_path.is_empty() {
+            format!("/v1{target_suffix}")
+        } else {
+            format!("{base_path}{target_suffix}")
+        }
+    };
+
+    parsed.set_path(&resolved_path);
+    let final_url = parsed.to_string();
+    let display_url = sanitize_url_for_display(&final_url);
+
+    Ok(ResolvedEndpoint {
+        url: final_url,
+        display_url,
+        is_local_loopback: validated.is_local_loopback,
+    })
+}
+
+pub fn resolve_models_url(
+    raw_endpoint: &str,
+    _protocol: WireProtocol,
+) -> Result<ResolvedEndpoint, String> {
+    let validated = validate_endpoint(raw_endpoint)?;
+    let mut parsed = reqwest::Url::parse(&validated.normalized)
+        .map_err(|e| format!("接口地址 URL 解析失败：{e}"))?;
+
+    let raw_path = parsed.path().trim_end_matches('/');
+    let resolved_path = if raw_path.ends_with("/models") {
+        raw_path.to_string()
+    } else {
+        let base_path = strip_known_protocol_suffix(raw_path).trim_end_matches('/');
+        if base_path.is_empty() {
+            "/v1/models".to_string()
+        } else {
+            format!("{base_path}/models")
+        }
+    };
+
+    parsed.set_path(&resolved_path);
+    let final_url = parsed.to_string();
+    let display_url = sanitize_url_for_display(&final_url);
+
+    Ok(ResolvedEndpoint {
+        url: final_url,
+        display_url,
+        is_local_loopback: validated.is_local_loopback,
+    })
+}
+
 pub fn validate_endpoint(raw: &str) -> Result<ValidatedEndpoint, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -355,7 +467,7 @@ pub fn default_provider_templates() -> Vec<ProviderProfile> {
             id: "openai".into(),
             name: "OpenAI".into(),
             protocol: WireProtocol::OpenAiResponses,
-            endpoint: "https://api.openai.com/v1/responses".into(),
+            endpoint: "https://api.openai.com/v1".into(),
             has_api_key: false,
             is_local_loopback: false,
             models: vec![
@@ -386,7 +498,7 @@ pub fn default_provider_templates() -> Vec<ProviderProfile> {
             id: "anthropic".into(),
             name: "Anthropic Claude".into(),
             protocol: WireProtocol::AnthropicMessages,
-            endpoint: "https://api.anthropic.com/v1/messages".into(),
+            endpoint: "https://api.anthropic.com/v1".into(),
             has_api_key: false,
             is_local_loopback: false,
             models: vec![
@@ -413,7 +525,7 @@ pub fn default_provider_templates() -> Vec<ProviderProfile> {
             id: "deepseek".into(),
             name: "DeepSeek / OpenAI 兼容".into(),
             protocol: WireProtocol::OpenAiChatCompletions,
-            endpoint: "https://api.deepseek.com/chat/completions".into(),
+            endpoint: "https://api.deepseek.com/v1".into(),
             has_api_key: false,
             is_local_loopback: false,
             models: vec![
@@ -437,10 +549,37 @@ pub fn default_provider_templates() -> Vec<ProviderProfile> {
             },
         },
         ProviderProfile {
+            id: "openrouter".into(),
+            name: "OpenRouter".into(),
+            protocol: WireProtocol::OpenAiChatCompletions,
+            endpoint: "https://openrouter.ai/api/v1".into(),
+            has_api_key: false,
+            is_local_loopback: false,
+            models: vec![
+                ModelOption {
+                    id: "openai/gpt-5.4".into(),
+                    label: "OpenRouter · GPT-5.4".into(),
+                },
+                ModelOption {
+                    id: "anthropic/claude-sonnet-4.5".into(),
+                    label: "OpenRouter · Claude Sonnet 4.5".into(),
+                },
+            ],
+            default_model: "openai/gpt-5.4".into(),
+            external_consent_granted: false,
+            verified_at: None,
+            capabilities: ModelCapabilities {
+                supports_tools: true,
+                supports_vision: true,
+                supports_reasoning: true,
+                context_window: Some(200_000),
+            },
+        },
+        ProviderProfile {
             id: "ollama".into(),
             name: "Ollama 本地".into(),
             protocol: WireProtocol::OpenAiChatCompletions,
-            endpoint: "http://127.0.0.1:11434/v1/chat/completions".into(),
+            endpoint: "http://127.0.0.1:11434/v1".into(),
             has_api_key: false,
             is_local_loopback: true,
             models: vec![
@@ -492,6 +631,186 @@ mod tests {
         assert!(validate_endpoint("https://evil.com\\@127.0.0.1/v1").is_err());
         assert!(validate_endpoint("https://api.openai.com\\v1\\responses").is_err());
         assert!(validate_endpoint("https://api.openai.com/v1?x=\x07").is_err());
+    }
+
+    #[test]
+    fn resolve_request_and_models_url_handles_base_full_and_cross_protocol_paths() {
+        // OpenAI Responses
+        assert_eq!(
+            resolve_request_url("https://zzz.suyi92.com/v1", WireProtocol::OpenAiResponses)
+                .unwrap()
+                .url,
+            "https://zzz.suyi92.com/v1/responses"
+        );
+        assert_eq!(
+            resolve_request_url("https://zzz.suyi92.com/v1/", WireProtocol::OpenAiResponses)
+                .unwrap()
+                .url,
+            "https://zzz.suyi92.com/v1/responses"
+        );
+        assert_eq!(
+            resolve_request_url("https://zzz.suyi92.com", WireProtocol::OpenAiResponses)
+                .unwrap()
+                .url,
+            "https://zzz.suyi92.com/v1/responses"
+        );
+        assert_eq!(
+            resolve_request_url("https://host.example/api/v1", WireProtocol::OpenAiResponses)
+                .unwrap()
+                .url,
+            "https://host.example/api/v1/responses"
+        );
+        assert_eq!(
+            resolve_request_url(
+                "https://api.openai.com/v1/responses",
+                WireProtocol::OpenAiResponses
+            )
+            .unwrap()
+            .url,
+            "https://api.openai.com/v1/responses"
+        );
+
+        // OpenAI Chat Completions
+        assert_eq!(
+            resolve_request_url(
+                "https://zzz.suyi92.com/v1",
+                WireProtocol::OpenAiChatCompletions
+            )
+            .unwrap()
+            .url,
+            "https://zzz.suyi92.com/v1/chat/completions"
+        );
+        assert_eq!(
+            resolve_request_url("https://api.deepseek.com", WireProtocol::OpenAiChatCompletions)
+                .unwrap()
+                .url,
+            "https://api.deepseek.com/v1/chat/completions"
+        );
+        assert_eq!(
+            resolve_request_url(
+                "https://api.deepseek.com/chat/completions",
+                WireProtocol::OpenAiChatCompletions
+            )
+            .unwrap()
+            .url,
+            "https://api.deepseek.com/chat/completions"
+        );
+
+        // Anthropic Messages
+        assert_eq!(
+            resolve_request_url("https://api.anthropic.com", WireProtocol::AnthropicMessages)
+                .unwrap()
+                .url,
+            "https://api.anthropic.com/v1/messages"
+        );
+        assert_eq!(
+            resolve_request_url("https://api.anthropic.com/v1", WireProtocol::AnthropicMessages)
+                .unwrap()
+                .url,
+            "https://api.anthropic.com/v1/messages"
+        );
+        assert_eq!(
+            resolve_request_url(
+                "https://api.anthropic.com/v1/messages",
+                WireProtocol::AnthropicMessages
+            )
+            .unwrap()
+            .url,
+            "https://api.anthropic.com/v1/messages"
+        );
+
+        // Cross-protocol switching replaces old trailing suffix cleanly
+        assert_eq!(
+            resolve_request_url(
+                "https://host.example/v1/chat/completions",
+                WireProtocol::OpenAiResponses
+            )
+            .unwrap()
+            .url,
+            "https://host.example/v1/responses"
+        );
+        assert_eq!(
+            resolve_request_url(
+                "https://host.example/v1/responses",
+                WireProtocol::OpenAiChatCompletions
+            )
+            .unwrap()
+            .url,
+            "https://host.example/v1/chat/completions"
+        );
+        assert_eq!(
+            resolve_request_url(
+                "https://host.example/v1/messages",
+                WireProtocol::OpenAiResponses
+            )
+            .unwrap()
+            .url,
+            "https://host.example/v1/responses"
+        );
+
+        // Models URL resolution
+        assert_eq!(
+            resolve_models_url("https://zzz.suyi92.com/v1", WireProtocol::OpenAiResponses)
+                .unwrap()
+                .url,
+            "https://zzz.suyi92.com/v1/models"
+        );
+        assert_eq!(
+            resolve_models_url(
+                "https://zzz.suyi92.com/v1/responses",
+                WireProtocol::OpenAiResponses
+            )
+            .unwrap()
+            .url,
+            "https://zzz.suyi92.com/v1/models"
+        );
+        assert_eq!(
+            resolve_models_url(
+                "https://api.deepseek.com/chat/completions",
+                WireProtocol::OpenAiChatCompletions
+            )
+            .unwrap()
+            .url,
+            "https://api.deepseek.com/v1/models"
+        );
+        assert_eq!(
+            resolve_models_url(
+                "https://openrouter.ai/api/v1",
+                WireProtocol::OpenAiChatCompletions
+            )
+            .unwrap()
+            .url,
+            "https://openrouter.ai/api/v1/models"
+        );
+        assert_eq!(
+            resolve_models_url(
+                "https://host.example/v1/models",
+                WireProtocol::OpenAiResponses
+            )
+            .unwrap()
+            .url,
+            "https://host.example/v1/models"
+        );
+
+        // Display URL sanitization strips query, fragment, userinfo (including protocol-relative)
+        assert_eq!(
+            sanitize_url_for_display("https://user:secret@host.example:8443/v1/responses?api_key=sk-123#frag"),
+            "https://host.example:8443/v1/responses"
+        );
+        assert_eq!(
+            sanitize_url_for_display("//user:pass@evil.example/v1/responses?api_key=sk-123#frag"),
+            "//evil.example/v1/responses"
+        );
+        assert_eq!(
+            resolve_request_url(
+                "https://host.example/v1?api-version=2025-04-01",
+                WireProtocol::OpenAiResponses
+            )
+            .unwrap()
+            .display_url,
+            "https://host.example/v1/responses"
+        );
+        assert!(resolve_request_url("http://evil.example/v1", WireProtocol::OpenAiResponses).is_err());
     }
 
     #[cfg(windows)]

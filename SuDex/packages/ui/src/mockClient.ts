@@ -1,14 +1,21 @@
+import { resolveEndpointPreview } from './endpointPreview.ts';
 import type {
   ApprovalChoice,
+  ApprovalMode,
   ConversationItem,
   CreateThreadInput,
+  FetchModelsResult,
+  FetchProviderModelsInput,
   HistoryGroup,
   HistoryOverview,
   HistorySearchHit,
   HistorySearchResult,
+  ImportCodexConfigResult,
+  ModelOption,
   ModelSelection,
   ProviderProfile,
   ProviderTestResult,
+  ReasoningEffort,
   RespondApprovalInput,
   RuntimeEvent,
   RuntimeEventPayload,
@@ -20,9 +27,11 @@ import type {
   StartTurnOutcome,
   SubscribeOptions,
   SuDexClient,
+  TestProviderDraftInput,
   ThreadSnapshot,
   ThreadSummary,
   TurnRecord,
+  UpdateThreadSettingsInput,
   WorkspaceInfo,
 } from './types.ts';
 
@@ -40,6 +49,8 @@ interface InternalThread {
   activeModelId: string;
   pendingModelSwitch: ModelSelection | null;
   hasLocalHistory: boolean;
+  reasoningEffort: ReasoningEffort;
+  approvalMode: ApprovalMode;
   turns: TurnRecord[];
   items: ConversationItem[];
   updatedAt: number;
@@ -89,6 +100,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
     ['openai', 'sk-demo-openai'],
     ['anthropic', 'sk-demo-anthropic'],
     ['deepseek', 'sk-demo-deepseek'],
+    ['openrouter', 'sk-demo-openrouter'],
   ]);
 
   const providers: ProviderProfile[] = [
@@ -96,7 +108,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       id: 'openai',
       name: 'OpenAI',
       protocol: 'openAiResponses',
-      endpoint: 'https://api.openai.com/v1/responses',
+      endpoint: 'https://api.openai.com/v1',
       hasApiKey: true,
       isLocalLoopback: false,
       models: [
@@ -118,7 +130,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       id: 'anthropic',
       name: 'Anthropic Claude',
       protocol: 'anthropicMessages',
-      endpoint: 'https://api.anthropic.com/v1/messages',
+      endpoint: 'https://api.anthropic.com/v1',
       hasApiKey: true,
       isLocalLoopback: false,
       models: [
@@ -139,7 +151,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       id: 'deepseek',
       name: 'DeepSeek / OpenAI 兼容',
       protocol: 'openAiChatCompletions',
-      endpoint: 'https://api.deepseek.com/chat/completions',
+      endpoint: 'https://api.deepseek.com/v1',
       hasApiKey: true,
       isLocalLoopback: false,
       models: [
@@ -157,10 +169,31 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       },
     },
     {
+      id: 'openrouter',
+      name: 'OpenRouter',
+      protocol: 'openAiChatCompletions',
+      endpoint: 'https://openrouter.ai/api/v1',
+      hasApiKey: true,
+      isLocalLoopback: false,
+      models: [
+        { id: 'openai/gpt-5.4', label: 'OpenRouter · GPT-5.4' },
+        { id: 'anthropic/claude-sonnet-4.5', label: 'OpenRouter · Claude Sonnet 4.5' },
+      ],
+      defaultModel: 'openai/gpt-5.4',
+      externalConsentGranted: false,
+      verifiedAt: nowBase - 60_000,
+      capabilities: {
+        supportsTools: true,
+        supportsVision: true,
+        supportsReasoning: true,
+        contextWindow: 200_000,
+      },
+    },
+    {
       id: 'ollama',
       name: 'Ollama 本地',
       protocol: 'openAiChatCompletions',
-      endpoint: 'http://127.0.0.1:11434/v1/chat/completions',
+      endpoint: 'http://127.0.0.1:11434/v1',
       hasApiKey: false,
       isLocalLoopback: true,
       models: [
@@ -180,6 +213,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
   ];
 
   const threads = new Map<string, InternalThread>();
+  const failOnceTriggered = new Set<string>();
   const runningTimers = new Map<string, { turnId: string; cancel: () => void }>();
   const pendingApprovals = new Map<
     string,
@@ -194,6 +228,16 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
   const threadApprovals = new Set<string>();
   const eventLog: RuntimeEvent[] = [];
   const listeners = new Set<SubscribeOptions>();
+  let recentWorkspaces: string[] = [];
+
+  function recordRecentWorkspace(rawPath: string) {
+    const cleaned = rawPath.trim();
+    if (!cleaned) return;
+    recentWorkspaces = [
+      cleaned,
+      ...recentWorkspaces.filter((p) => p.toLowerCase() !== cleaned.toLowerCase()),
+    ].slice(0, 8);
+  }
 
   function buildMockWorkspaceInfo(rawPath: string | null | undefined): WorkspaceInfo {
     const cleaned = rawPath?.trim() ?? '';
@@ -204,8 +248,10 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         isGitRepo: false,
         hasSukitSkill: false,
         hasSukitChecker: false,
+        recentWorkspaces: [...recentWorkspaces],
       };
     }
+    recordRecentWorkspace(cleaned);
     const parts = cleaned.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean);
     const displayName = parts[parts.length - 1] ?? cleaned;
     return {
@@ -214,6 +260,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       isGitRepo: true,
       hasSukitSkill: true,
       hasSukitChecker: true,
+      recentWorkspaces: [...recentWorkspaces],
     };
   }
 
@@ -233,6 +280,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       activeModelId: 'claude-sonnet-4-5',
       pendingModelSwitch: null,
       hasLocalHistory: false,
+      reasoningEffort: 'auto',
+      approvalMode: 'confirmWrites',
       updatedAt: earlierToday,
       turns: [
         {
@@ -298,6 +347,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       activeModelId: 'gpt-5.4',
       pendingModelSwitch: null,
       hasLocalHistory: false,
+      reasoningEffort: 'auto',
+      approvalMode: 'confirmWrites',
       updatedAt: yesterday,
       turns: [
         {
@@ -372,6 +423,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       hasLocalHistory: t.hasLocalHistory,
       runningTurnId: runningTimers.get(t.id)?.turnId ?? null,
       updatedAt: t.updatedAt,
+      reasoningEffort: t.reasoningEffort,
+      approvalMode: t.approvalMode,
     };
   }
 
@@ -388,6 +441,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       items: t.items.map((it) => structuredClone(it)),
       latestSeq: seq,
       updatedAt: t.updatedAt,
+      reasoningEffort: t.reasoningEffort,
+      approvalMode: t.approvalMode,
     };
   }
 
@@ -526,6 +581,8 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         activeModelId: chosenModel,
         pendingModelSwitch: null,
         hasLocalHistory: false,
+        reasoningEffort: input.reasoningEffort ?? 'auto',
+        approvalMode: input.approvalMode ?? 'confirmWrites',
         turns: [],
         items: [],
         updatedAt: now,
@@ -554,6 +611,12 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       if (!t) throw new Error(`未找到会话：${input.threadId}`);
       const p = providers.find((item) => item.id === input.providerId);
       if (!p) throw new Error(`未找到服务商：${input.providerId}`);
+      if (input.reasoningEffort) {
+        t.reasoningEffort = input.reasoningEffort;
+      }
+      if (input.approvalMode) {
+        t.approvalMode = input.approvalMode;
+      }
 
       if (runningTimers.has(t.id)) {
         t.pendingModelSwitch = {
@@ -605,6 +668,20 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       };
     },
 
+    async updateThreadSettings(input: UpdateThreadSettingsInput): Promise<ThreadSnapshot> {
+      const t = threads.get(input.threadId);
+      if (!t) throw new Error(`未找到会话：${input.threadId}`);
+      if (input.reasoningEffort) {
+        t.reasoningEffort = input.reasoningEffort;
+      }
+      if (input.approvalMode) {
+        t.approvalMode = input.approvalMode;
+      }
+      t.updatedAt = Date.now();
+      emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+      return toSnapshot(t);
+    },
+
     async grantExternalDestination(providerId: string): Promise<ProviderProfile> {
       const p = providers.find((item) => item.id === providerId);
       if (!p) throw new Error(`未找到服务商：${providerId}`);
@@ -629,6 +706,13 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
 
       if (runningTimers.has(t.id)) {
         throw new Error('当前对话正在生成中，请先等待完成或点击停止');
+      }
+
+      if (input.reasoningEffort) {
+        t.reasoningEffort = input.reasoningEffort;
+      }
+      if (input.approvalMode) {
+        t.approvalMode = input.approvalMode;
       }
 
       const provider = providers.find((p) => p.id === t.activeProviderId);
@@ -964,7 +1048,9 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
 
           const editActionId = nextId('item');
           const sessionGrantKey = `${t.id}::${workspaceInfo.rootPath ?? ''}::file_edit`;
-          const autoApproved = threadApprovals.has(sessionGrantKey);
+          const autoApproved =
+            threadApprovals.has(sessionGrantKey) ||
+            (t.approvalMode === 'workspaceAuto' && Boolean(workspaceInfo.rootPath));
 
           const editAct: ConversationItem = {
             kind: 'action',
@@ -1036,6 +1122,64 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         };
       }
 
+      // Simulated single failure for testing retry & "check API settings" UX
+      const failKey = `${t.id}::${text}`;
+      if (text.includes('[fail-once]') && !failOnceTriggered.has(failKey)) {
+        failOnceTriggered.add(failKey);
+        const failErr =
+          'POST https://zzz.suyi92.com/v1/responses 返回 HTTP 404（服务端未返回正文）。建议：请核对接口地址（Base URL）是否正确，或尝试切换 OpenAI Responses / Chat Completions 协议。';
+        const failTimer = setTimeout(() => {
+          if (cancelled) return;
+          const target = t.items.find(
+            (it): it is Extract<ConversationItem, { kind: 'assistantMessage' }> =>
+              it.kind === 'assistantMessage' && it.id === assistantId,
+          );
+          if (target) {
+            target.streaming = false;
+            target.interrupted = true;
+            emit(t.id, { type: 'itemUpserted', item: structuredClone(target) });
+          }
+          const notice: ConversationItem = {
+            kind: 'systemNotice',
+            id: nextId('item'),
+            turnId: turn.id,
+            tone: 'danger',
+            text: failErr,
+            createdAt: Date.now(),
+          };
+          t.items.push(notice);
+          turn.status = 'failed';
+          turn.error = failErr;
+          turn.finishedAt = Date.now();
+          t.updatedAt = turn.finishedAt;
+          runningTimers.delete(t.id);
+          emit(t.id, { type: 'itemUpserted', item: structuredClone(notice) });
+          emit(t.id, { type: 'turnUpdated', turn: { ...turn } });
+          emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+        }, Math.max(10, chunkDelayMs));
+        runningTimers.set(t.id, {
+          turnId: turn.id,
+          cancel: () => {
+            cancelled = true;
+            clearTimeout(failTimer);
+            runningTimers.delete(t.id);
+          },
+        });
+        return {
+          status: 'started',
+          turn: { ...turn },
+          snapshot: toSnapshot(t),
+        };
+      }
+
+      const reasoningChunks =
+        t.reasoningEffort !== 'auto' || text.includes('[think]')
+          ? [
+              `正在以思考强度「${t.reasoningEffort}」拆解问题边界…\n`,
+              '核对协议隔离约束与上下文压缩策略，准备输出结构化结论。',
+            ]
+          : [];
+
       const chunks = [
         `已使用 **${provider.name} (${t.activeModelId})** 处理你的请求：\n\n`,
         `- 通信协议：\`${provider.protocol}\`\n`,
@@ -1048,6 +1192,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         '如需对比其他模型结论，可直接从左下角模型菜单切换后继续追问。',
       ];
 
+      let reasoningIdx = 0;
       let chunkIdx = 0;
 
       const step = () => {
@@ -1058,7 +1203,20 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         );
         if (!target) return;
 
-        if (chunkIdx < chunks.length) {
+        if (reasoningIdx < reasoningChunks.length) {
+          const rDelta = reasoningChunks[reasoningIdx];
+          reasoningIdx += 1;
+          target.reasoningText = `${target.reasoningText ?? ''}${rDelta}`;
+          t.updatedAt = Date.now();
+          emit(t.id, {
+            type: 'assistantReasoningDelta',
+            turnId: turn.id,
+            itemId: assistantId,
+            delta: rDelta,
+            text: target.reasoningText,
+          });
+          timerId = setTimeout(step, chunkDelayMs);
+        } else if (chunkIdx < chunks.length) {
           const delta = chunks[chunkIdx];
           chunkIdx += 1;
           target.text += delta;
@@ -1178,6 +1336,10 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
       return structuredClone(workspaceInfo);
     },
 
+    async pickWorkspaceFolder(): Promise<string | null> {
+      return 'D:\\SuMeshing\\SuVenir\\SuTerm';
+    },
+
     async listProviders(): Promise<ProviderProfile[]> {
       return providers.map((p) => structuredClone(p));
     },
@@ -1239,19 +1401,55 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
     },
 
     async deleteProvider(providerId: string): Promise<void> {
+      for (const [tid] of runningTimers.entries()) {
+        const tr = threads.get(tid);
+        if (tr && tr.activeProviderId === providerId) {
+          throw new Error('该服务商正被运行中的对话使用，请先点击停止生成后再删除');
+        }
+      }
       if (providers.length <= 1) {
         throw new Error('至少需要保留一个服务商配置');
       }
       const idx = providers.findIndex((p) => p.id === providerId);
-      if (idx >= 0) {
-        providers.splice(idx, 1);
-        secrets.delete(providerId);
+      if (idx < 0) {
+        throw new Error('未找到指定服务商');
+      }
+      providers.splice(idx, 1);
+      secrets.delete(providerId);
+      const fallback = providers[0]!;
+      const fallbackModel = fallback.defaultModel || fallback.models[0]?.id || '';
+      for (const t of threads.values()) {
+        let changed = false;
+        if (t.activeProviderId === providerId) {
+          t.activeProviderId = fallback.id;
+          t.activeModelId = fallbackModel;
+          changed = true;
+        }
+        if (t.pendingModelSwitch?.providerId === providerId) {
+          t.pendingModelSwitch = null;
+          changed = true;
+        }
+        if (changed) {
+          t.updatedAt = Date.now();
+          emit(t.id, { type: 'threadSummaryUpdated', summary: toSummary(t) });
+        }
       }
     },
 
     async testProvider(providerId: string): Promise<ProviderTestResult> {
       const p = providers.find((item) => item.id === providerId);
       if (!p) throw new Error(`未找到服务商：${providerId}`);
+      const preview = resolveEndpointPreview(p.endpoint, p.protocol);
+      if (!preview.ok) {
+        return {
+          ok: false,
+          providerId,
+          latencyMs: 0,
+          message: preview.error,
+          verifiedAt: null,
+          resolvedUrl: null,
+        };
+      }
       if (!p.isLocalLoopback && !p.hasApiKey) {
         return {
           ok: false,
@@ -1259,6 +1457,7 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
           latencyMs: 0,
           message: '公网服务商尚未配置 API 密钥',
           verifiedAt: null,
+          resolvedUrl: preview.requestUrl,
         };
       }
       const now = Date.now();
@@ -1267,8 +1466,149 @@ export function createInMemorySuDexClient(options: MockClientOptions = {}): SuDe
         ok: true,
         providerId,
         latencyMs: 18,
-        message: `连接成功（${p.protocol} 协议握手正常，耗时 18 ms）`,
+        message: `连接成功（HTTP 200，耗时 18 ms · ${preview.requestUrl}）`,
         verifiedAt: now,
+        resolvedUrl: preview.requestUrl,
+      };
+    },
+
+    async testProviderDraft(input: TestProviderDraftInput): Promise<ProviderTestResult> {
+      const preview = resolveEndpointPreview(input.endpoint, input.protocol);
+      const pid = input.providerId?.trim() ?? '';
+      if (!preview.ok) {
+        return {
+          ok: false,
+          providerId: pid,
+          latencyMs: 0,
+          message: preview.error,
+          verifiedAt: null,
+          resolvedUrl: null,
+        };
+      }
+      const effectiveKey =
+        input.apiKey?.trim() ||
+        (!input.clearApiKey && pid ? secrets.get(pid) ?? '' : '');
+      if (!preview.isLocalLoopback && !effectiveKey) {
+        return {
+          ok: false,
+          providerId: pid,
+          latencyMs: 0,
+          message: '公网服务商尚未配置 API 密钥，请先填写 API Key 再测试连接',
+          verifiedAt: null,
+          resolvedUrl: preview.requestUrl,
+        };
+      }
+      if (input.endpoint.includes('404')) {
+        return {
+          ok: false,
+          providerId: pid,
+          latencyMs: 12,
+          message: `POST ${preview.requestUrl} 返回 HTTP 404（服务端未返回正文）。建议：请核对接口地址（Base URL）是否正确，或尝试切换 OpenAI Responses / Chat Completions 协议。`,
+          verifiedAt: null,
+          resolvedUrl: preview.requestUrl,
+        };
+      }
+      const now = Date.now();
+      const existing = pid ? providers.find((item) => item.id === pid) : undefined;
+      if (existing && existing.endpoint === preview.normalizedInput && existing.protocol === input.protocol) {
+        existing.verifiedAt = now;
+      }
+      return {
+        ok: true,
+        providerId: pid,
+        latencyMs: 21,
+        message: `连接成功（HTTP 200，耗时 21 ms · ${preview.requestUrl}）`,
+        verifiedAt: existing ? now : null,
+        resolvedUrl: preview.requestUrl,
+      };
+    },
+
+    async fetchProviderModels(input: FetchProviderModelsInput): Promise<FetchModelsResult> {
+      const preview = resolveEndpointPreview(input.endpoint, input.protocol);
+      if (!preview.ok) {
+        throw new Error(preview.error);
+      }
+      const pid = input.providerId?.trim() ?? '';
+      const effectiveKey =
+        input.apiKey?.trim() ||
+        (!input.clearApiKey && pid ? secrets.get(pid) ?? '' : '');
+      if (!preview.isLocalLoopback && !effectiveKey) {
+        throw new Error('公网服务商尚未配置 API 密钥，请先填写 API Key 再拉取模型列表');
+      }
+
+      let models: ModelOption[];
+      if (input.endpoint.includes('openrouter')) {
+        models = [
+          { id: 'anthropic/claude-sonnet-4.5', label: 'anthropic/claude-sonnet-4.5' },
+          { id: 'deepseek/deepseek-r1', label: 'deepseek/deepseek-r1' },
+          { id: 'openai/gpt-5.4', label: 'openai/gpt-5.4' },
+        ];
+      } else if (input.protocol === 'anthropicMessages') {
+        models = [
+          { id: 'claude-3-7-sonnet', label: 'Claude 3.7 Sonnet' },
+          { id: 'claude-opus-4-5', label: 'Claude Opus 4.5' },
+          { id: 'claude-sonnet-4-5', label: 'Claude Sonnet 4.5' },
+        ];
+      } else if (preview.isLocalLoopback) {
+        models = [
+          { id: 'deepseek-r1:14b', label: 'deepseek-r1:14b' },
+          { id: 'llama3.3:70b', label: 'llama3.3:70b' },
+          { id: 'qwen2.5-coder:14b', label: 'qwen2.5-coder:14b' },
+        ];
+      } else {
+        models = [
+          { id: 'gpt-5.4', label: 'gpt-5.4' },
+          { id: 'gpt-5.4-codex', label: 'gpt-5.4-codex' },
+          { id: 'gpt-5.4-mini', label: 'gpt-5.4-mini' },
+          { id: 'o4-mini', label: 'o4-mini' },
+        ];
+      }
+
+      return {
+        models,
+        resolvedUrl: preview.modelsUrl,
+        message: `已从 ${preview.modelsUrl} 拉取 ${models.length} 个可用模型`,
+      };
+    },
+
+    async importCodexConfig(): Promise<ImportCodexConfigResult> {
+      const id = 'codex-relay';
+      secrets.set(id, 'sk-mock-codex-imported');
+      const imported: ProviderProfile = {
+        id,
+        name: 'SuRelay (Codex)',
+        protocol: 'openAiResponses',
+        endpoint: 'https://zzz.suyi92.com/v1',
+        hasApiKey: true,
+        isLocalLoopback: false,
+        models: [
+          { id: 'gpt-5.4', label: 'gpt-5.4' },
+          { id: 'gpt-5.4-codex', label: 'gpt-5.4-codex' },
+        ],
+        defaultModel: 'gpt-5.4',
+        externalConsentGranted: false,
+        verifiedAt: null,
+        capabilities: {
+          supportsTools: true,
+          supportsVision: true,
+          supportsReasoning: true,
+          contextWindow: 400_000,
+        },
+      };
+      const idx = providers.findIndex((p) => p.id === id);
+      if (idx >= 0) {
+        providers[idx] = imported;
+      } else {
+        providers.push(imported);
+      }
+      return {
+        importedCount: 1,
+        importedProviderIds: [id],
+        importedProviderNames: [imported.name],
+        activeProviderId: id,
+        activeModelId: 'gpt-5.4',
+        reasoningEffort: 'high',
+        message: '已只读导入 1 个 Codex 服务商配置：SuRelay (Codex)（其中 1 项密钥已安全写入系统凭据箱）',
       };
     },
 

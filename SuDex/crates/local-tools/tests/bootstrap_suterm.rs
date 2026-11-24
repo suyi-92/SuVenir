@@ -675,6 +675,7 @@ async fn test_sudex_bootstraps_suterm_component_with_sukit_gate_self_healing_and
             scope_label: Some("@SuTerm".into()),
             provider_id: Some(claude_prov.id.clone()),
             model_id: Some("claude-sonnet-4-5".into()),
+            ..Default::default()
         })
         .unwrap();
 
@@ -730,6 +731,8 @@ async fn test_sudex_bootstraps_suterm_component_with_sukit_gate_self_healing_and
             client_command_id: "boot-turn-1".into(),
             text: "请为 SuTerm 重构 SessionLatencyHint 延迟提示组件并通过 SuKit 门禁".into(),
             context_label: Some("@SuTerm".into()),
+            reasoning_effort: None,
+            approval_mode: None,
         })
         .unwrap()
     else {
@@ -752,6 +755,8 @@ async fn test_sudex_bootstraps_suterm_component_with_sukit_gate_self_healing_and
             thread_id: thread.id.clone(),
             provider_id: oai_prov.id,
             model_id: "gpt-5.4".into(),
+            reasoning_effort: None,
+            approval_mode: None,
         })
         .unwrap();
     assert!(switched.applied_immediately);
@@ -762,6 +767,8 @@ async fn test_sudex_bootstraps_suterm_component_with_sukit_gate_self_healing_and
             client_command_id: "boot-turn-2".into(),
             text: "运行脚本验证组件代码".into(),
             context_label: Some("@SuTerm".into()),
+            reasoning_effort: None,
+            approval_mode: None,
         })
         .unwrap()
     else {
@@ -1042,6 +1049,7 @@ async fn test_security_boundaries_toctou_rejection_and_process_tree_interrupt() 
             scope_label: None,
             provider_id: Some(prov.id),
             model_id: Some("claude".into()),
+            ..Default::default()
         })
         .unwrap();
 
@@ -1053,6 +1061,8 @@ async fn test_security_boundaries_toctou_rejection_and_process_tree_interrupt() 
             client_command_id: "sec-toctou".into(),
             text: "测试审批期间外部修改冲突".into(),
             context_label: None,
+            reasoning_effort: None,
+            approval_mode: None,
         })
         .unwrap()
     else {
@@ -1101,6 +1111,8 @@ async fn test_security_boundaries_toctou_rejection_and_process_tree_interrupt() 
             client_command_id: "sec-reject".into(),
             text: "测试拒绝新建文件".into(),
             context_label: None,
+            reasoning_effort: None,
+            approval_mode: None,
         })
         .unwrap()
     else {
@@ -1144,6 +1156,8 @@ async fn test_security_boundaries_toctou_rejection_and_process_tree_interrupt() 
             client_command_id: "sec-kill-tree".into(),
             text: "运行长耗时子进程并测试中断".into(),
             context_label: None,
+            reasoning_effort: None,
+            approval_mode: None,
         })
         .unwrap()
     else {
@@ -1454,6 +1468,7 @@ async fn test_round1_review_regressions_bom_unc_cwd_and_workspace_toctou() {
             scope_label: None,
             provider_id: Some(prov.id),
             model_id: Some("claude".into()),
+            ..Default::default()
         })
         .unwrap();
 
@@ -1464,6 +1479,8 @@ async fn test_round1_review_regressions_bom_unc_cwd_and_workspace_toctou() {
             client_command_id: "reg-bom-1".into(),
             text: "更新 BOM 文件".into(),
             context_label: None,
+            reasoning_effort: None,
+            approval_mode: None,
         })
         .unwrap()
     else {
@@ -1526,6 +1543,8 @@ async fn test_round1_review_regressions_bom_unc_cwd_and_workspace_toctou() {
             client_command_id: "reg-ws-toctou".into(),
             text: "测试跨工作区审批失效".into(),
             context_label: None,
+            reasoning_effort: None,
+            approval_mode: None,
         })
         .unwrap()
     else {
@@ -1581,6 +1600,259 @@ async fn test_round1_review_regressions_bom_unc_cwd_and_workspace_toctou() {
     )));
 
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn workspace_auto_mode_executes_safe_edit_without_prompt_but_still_hard_blocks_target_stable() {
+    let ws_dir = tempfile::tempdir().unwrap();
+    let src_dir = ws_dir.path().join("src");
+    let stable_dir = ws_dir.path().join("target").join("stable");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::create_dir_all(&stable_dir).unwrap();
+    let app_file = src_dir.join("hello.ts");
+    let sealed_file = stable_dir.join("sealed.txt");
+    let app_content = "export const v = 1;\n";
+    let sealed_content = "SEALED_DO_NOT_TOUCH\n";
+    std::fs::write(&app_file, app_content).unwrap();
+    std::fs::write(&sealed_file, sealed_content).unwrap();
+    let app_sha: String = Sha256::digest(app_content.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let sealed_sha: String = Sha256::digest(sealed_content.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server = tokio::spawn(async move {
+        // Step 1: emits 2 tool calls: one safe edit (src/hello.ts) + one forbidden edit (target/stable/sealed.txt)
+        {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let _ = read_http_json_body(&mut sock).await;
+            let safe_args = serde_json::to_string(&json!({
+                "path": "src/hello.ts",
+                "expected_sha256": app_sha,
+                "edits": [{ "old_text": "v = 1", "new_text": "v = 2" }]
+            }))
+            .unwrap();
+            let sealed_args = serde_json::to_string(&json!({
+                "path": "target/stable/sealed.txt",
+                "expected_sha256": sealed_sha,
+                "edits": [{ "old_text": "SEALED_DO_NOT_TOUCH", "new_text": "TAMPERED" }]
+            }))
+            .unwrap();
+            let sse = format!(
+                concat!(
+                    "event: message_start\ndata: {{\"type\":\"message_start\",\"message\":{{\"id\":\"m_auto_1\"}}}}\n\n",
+                    "event: content_block_start\ndata: {{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{{\"type\":\"tool_use\",\"id\":\"tu_safe\",\"name\":\"file_edit\",\"input\":{{}}}}}}\n\n",
+                    "event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"input_json_delta\",\"partial_json\":{}}}}}\n\n",
+                    "event: content_block_stop\ndata: {{\"type\":\"content_block_stop\",\"index\":0}}\n\n",
+                    "event: content_block_start\ndata: {{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{{\"type\":\"tool_use\",\"id\":\"tu_sealed\",\"name\":\"file_edit\",\"input\":{{}}}}}}\n\n",
+                    "event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{{\"type\":\"input_json_delta\",\"partial_json\":{}}}}}\n\n",
+                    "event: content_block_stop\ndata: {{\"type\":\"content_block_stop\",\"index\":1}}\n\n",
+                    "event: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"tool_use\"}}}}\n\n",
+                    "event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
+                ),
+                serde_json::to_string(&safe_args).unwrap(),
+                serde_json::to_string(&sealed_args).unwrap(),
+            );
+            write_sse_response(&mut sock, &sse).await;
+        }
+        // Step 2: wrap up turn 1
+        {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let _ = read_http_json_body(&mut sock).await;
+            let sse = concat!(
+                "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m_auto_2\"}}\n\n",
+                "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"常规改动已自动完成，封存目录写入已被安全拦截。\"}}\n\n",
+                "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+                "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+                "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+            );
+            write_sse_response(&mut sock, sse).await;
+        }
+        // Step 3 (Turn 2): emits a `command_run` tool call under WorkspaceAuto -> MUST still prompt Approval!
+        {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let _ = read_http_json_body(&mut sock).await;
+            let cmd_args = serde_json::to_string(&json!({
+                "command": "Write-Output 'cmd-auto-guarded'"
+            }))
+            .unwrap();
+            let sse = format!(
+                concat!(
+                    "event: message_start\ndata: {{\"type\":\"message_start\",\"message\":{{\"id\":\"m_auto_3\"}}}}\n\n",
+                    "event: content_block_start\ndata: {{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{{\"type\":\"tool_use\",\"id\":\"tu_cmd_guard\",\"name\":\"command_run\",\"input\":{{}}}}}}\n\n",
+                    "event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"input_json_delta\",\"partial_json\":{}}}}}\n\n",
+                    "event: content_block_stop\ndata: {{\"type\":\"content_block_stop\",\"index\":0}}\n\n",
+                    "event: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"tool_use\"}}}}\n\n",
+                    "event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
+                ),
+                serde_json::to_string(&cmd_args).unwrap(),
+            );
+            write_sse_response(&mut sock, &sse).await;
+        }
+        // Step 4 (Turn 2): wrap up after user approves command_run
+        {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let _ = read_http_json_body(&mut sock).await;
+            let sse = concat!(
+                "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m_auto_4\"}}\n\n",
+                "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+                "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"命令经用户确认后已执行完成。\"}}\n\n",
+                "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+                "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+                "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+            );
+            write_sse_response(&mut sock, sse).await;
+        }
+    });
+
+    let tools = Arc::new(LocalCodingToolProvider::new(Some(ws_dir.path().to_path_buf())));
+    let rt = SuDexRuntime::open_in_memory(
+        Arc::new(MemorySecretStore::new()),
+        Some(tools as Arc<dyn sudex_runtime::tools::ToolProvider>),
+    )
+    .unwrap();
+    let prov = rt
+        .save_provider(SaveProviderInput {
+            id: Some("auto-claude".into()),
+            name: "Auto Claude".into(),
+            protocol: WireProtocol::AnthropicMessages,
+            endpoint: format!("http://{addr}/v1"),
+            api_key: None,
+            clear_api_key: false,
+            models: vec![ModelOption {
+                id: "claude".into(),
+                label: "Claude".into(),
+            }],
+            default_model: "claude".into(),
+            capabilities: None,
+        })
+        .unwrap();
+
+    let th = rt
+        .create_thread(CreateThreadInput {
+            provider_id: Some(prov.id),
+            model_id: Some("claude".into()),
+            approval_mode: Some(sudex_protocol::ApprovalMode::WorkspaceAuto),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(th.approval_mode, sudex_protocol::ApprovalMode::WorkspaceAuto);
+
+    let StartTurnOutcome::Started { turn, .. } = rt
+        .start_turn(StartTurnInput {
+            thread_id: th.id.clone(),
+            client_command_id: "cmd-auto-1".into(),
+            text: "自动修改 hello.ts 并尝试触碰 target/stable".into(),
+            context_label: None,
+            reasoning_effort: None,
+            approval_mode: Some(sudex_protocol::ApprovalMode::WorkspaceAuto),
+        })
+        .unwrap()
+    else {
+        panic!("expected Started");
+    };
+
+    let done = rt.wait_for_turn(&turn.id).await.unwrap();
+    assert_eq!(done.status, TurnStatus::Completed);
+
+    // Safe edit applied automatically with zero Approval prompts
+    assert_eq!(
+        std::fs::read_to_string(&app_file).unwrap(),
+        "export const v = 2;\n"
+    );
+    // Sealed directory MUST remain 100% untouched!
+    assert_eq!(
+        std::fs::read_to_string(&sealed_file).unwrap(),
+        "SEALED_DO_NOT_TOUCH\n"
+    );
+
+    let snap = rt.open_thread(&th.id).unwrap();
+    assert!(!snap
+        .items
+        .iter()
+        .any(|it| matches!(it, ConversationItem::Approval { .. })));
+    assert!(snap.items.iter().any(|it| matches!(
+        it,
+        ConversationItem::Action {
+            tool_call_id,
+            state: ActionState::Succeeded,
+            ..
+        } if tool_call_id == "tu_safe"
+    )));
+    assert!(snap.items.iter().any(|it| matches!(
+        it,
+        ConversationItem::Action {
+            tool_call_id,
+            state: ActionState::Failed,
+            ..
+        } if tool_call_id == "tu_sealed"
+    )));
+
+    // Turn 2: `command_run` MUST STILL trigger an inline Approval even under WorkspaceAuto!
+    let mut rx = rt.subscribe();
+    let StartTurnOutcome::Started { turn: turn2, .. } = rt
+        .start_turn(StartTurnInput {
+            thread_id: th.id.clone(),
+            client_command_id: "cmd-auto-2-shell".into(),
+            text: "运行一条工作区命令验证仍需审批".into(),
+            context_label: None,
+            reasoning_effort: None,
+            approval_mode: Some(sudex_protocol::ApprovalMode::WorkspaceAuto),
+        })
+        .unwrap()
+    else {
+        panic!("expected Started");
+    };
+
+    let (cmd_approval_id, cmd_plan_digest) = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(ev) = rx.recv().await {
+                if let RuntimeEventPayload::ItemUpserted {
+                    item:
+                        ConversationItem::Approval {
+                            approval_id,
+                            plan_digest,
+                            decision: None,
+                            cancelled: false,
+                            ..
+                        },
+                } = ev.payload
+                {
+                    return (approval_id, plan_digest);
+                }
+            }
+        }
+    })
+    .await
+    .expect("command_run must trigger Approval card even under WorkspaceAuto");
+
+    rt.respond_approval(RespondApprovalInput {
+        thread_id: th.id.clone(),
+        approval_id: cmd_approval_id,
+        decision: ApprovalChoice::ApproveOnce,
+        expected_plan_digest: Some(cmd_plan_digest),
+    })
+    .unwrap();
+
+    let done2 = rt.wait_for_turn(&turn2.id).await.unwrap();
+    assert_eq!(done2.status, TurnStatus::Completed);
+    server.await.unwrap();
+
+    let snap2 = rt.open_thread(&th.id).unwrap();
+    assert!(snap2.items.iter().any(|it| matches!(
+        it,
+        ConversationItem::Approval {
+            decision: Some(ApprovalChoice::ApproveOnce),
+            ..
+        }
+    )));
 }
 
 #[cfg(windows)]

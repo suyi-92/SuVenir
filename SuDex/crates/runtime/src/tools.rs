@@ -102,6 +102,20 @@ pub trait ToolProvider: Send + Sync {
         None
     }
 
+    /// Returns true ONLY when this tool provider explicitly certifies that the
+    /// already-prepared action is eligible for `ApprovalMode::WorkspaceAuto`
+    /// automatic approval (for example, workspace-scoped `file_edit` after path,
+    /// protected-path, and optimistic-lock checks). Defaults to `false` so
+    /// external hosts (such as `SuTermToolProvider`) and arbitrary shell
+    /// commands never bypass explicit user confirmation.
+    fn supports_workspace_auto(
+        &self,
+        _call: &ToolCallRequest,
+        _prepared: &PreparedAction,
+    ) -> bool {
+        false
+    }
+
     fn prepare<'a>(&'a self, call: &'a ToolCallRequest) -> BoxToolFuture<'a, PreparedAction>;
 
     fn execute<'a>(

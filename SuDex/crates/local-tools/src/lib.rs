@@ -621,6 +621,20 @@ impl ToolProvider for LocalCodingToolProvider {
         self.set_workspace_path(mapped)
     }
 
+    fn supports_workspace_auto(
+        &self,
+        call: &ToolCallRequest,
+        prepared: &PreparedAction,
+    ) -> bool {
+        // Only workspace-scoped `file_edit` that has already passed `prepare_file_edit`
+        // (path confinement, protected-path hard rejection, and SHA-256 optimistic lock)
+        // is eligible for WorkspaceAuto. PowerShell `command_run` ALWAYS requires user approval.
+        call.name == "file_edit"
+            && prepared.requires_approval
+            && prepared.approval_category.as_deref() == Some("file_edit")
+            && self.workspace_info().root_path.is_some()
+    }
+
     fn prepare<'a>(&'a self, call: &'a ToolCallRequest) -> BoxToolFuture<'a, PreparedAction> {
         Box::pin(async move {
             let root = self.require_workspace_root()?;
@@ -1129,6 +1143,7 @@ fn build_workspace_info(root_opt: Option<&Path>) -> WorkspaceInfo {
         is_git_repo,
         has_sukit_skill,
         has_sukit_checker,
+        recent_workspaces: Vec::new(),
     }
 }
 

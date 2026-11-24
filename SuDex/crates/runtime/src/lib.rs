@@ -1,19 +1,24 @@
+pub mod codex_import;
 pub mod context;
 pub mod credentials;
 pub mod history;
 pub mod providers;
+pub mod shared_providers;
 pub mod sse;
 pub mod tools;
 
+use crate::codex_import::{default_codex_dir, parse_codex_config_dir};
 use crate::context::{
-    compile_provider_request_with_context, compute_portable_history_hash, StoredContinuation,
-    ADAPTER_VERSION,
+    compile_provider_request_with_options, compute_portable_history_hash,
+    filter_pure_failed_turn_items, StoredContinuation, ADAPTER_VERSION,
 };
-use crate::credentials::{validate_endpoint, SecretStore};
+use crate::credentials::{resolve_request_url, validate_endpoint, SecretStore};
 use crate::history::HistoryStore;
 use crate::providers::{
-    probe_provider, stream_provider_response, CompletedToolCall, StreamTermination,
+    fetch_models_from_endpoint, probe_endpoint, stream_provider_response_with_reasoning,
+    CompletedToolCall, StreamTermination,
 };
+use crate::shared_providers::{providers_differ_from_defaults, SharedProvidersTracker};
 use crate::tools::{ExecutionPermit, NoopToolProvider, ToolCallRequest, ToolProvider};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -21,11 +26,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use sudex_protocol::{
-    ActionState, ApprovalChoice, ConversationItem, CreateThreadInput, HistoryOverview,
-    HistorySearchResult, ModelSelection, NoticeTone, OperationState, ProviderProfile,
-    ProviderTestResult, RespondApprovalInput, RuntimeEvent, RuntimeEventPayload, SaveProviderInput,
-    SelectModelInput, SelectModelResult, SetWorkspaceInput, StartTurnInput, StartTurnOutcome,
-    ThreadSnapshot, ThreadSummary, TurnRecord, TurnStatus, WorkspaceInfo,
+    ActionState, ApprovalChoice, ApprovalMode, ConversationItem, CreateThreadInput,
+    FetchModelsResult, FetchProviderModelsInput, HistoryOverview, HistorySearchResult,
+    ImportCodexConfigResult, ModelSelection, NoticeTone, OperationState, ProviderProfile,
+    ProviderTestResult, ReasoningEffort, RespondApprovalInput, RuntimeEvent, RuntimeEventPayload,
+    SaveProviderInput, SelectModelInput, SelectModelResult, SetWorkspaceInput, StartTurnInput,
+    StartTurnOutcome, TestProviderDraftInput, ThreadSnapshot, ThreadSummary, TurnRecord,
+    TurnStatus, UpdateThreadSettingsInput, WorkspaceInfo,
 };
 use tokio::sync::{broadcast, oneshot, watch, Notify};
 
@@ -44,9 +51,11 @@ struct PendingApprovalGate {
 
 struct ActiveTurnState {
     turn_id: String,
+    provider_id: String,
     assistant_item_id: Option<String>,
     cancel_tx: watch::Sender<bool>,
     live_text: Arc<Mutex<String>>,
+    live_reasoning: Arc<Mutex<String>>,
     pending_approval: Option<PendingApprovalGate>,
 }
 
@@ -56,6 +65,7 @@ struct ActiveTurnState {
 /// with zero lock inversion or TOCTOU gaps.
 struct RuntimeCoordState {
     store: HistoryStore,
+    shared_providers: Option<SharedProvidersTracker>,
     running_turns: HashMap<String, ActiveTurnState>,
     /// `(thread_id, workspace_root, approval_category)` session-level grants
     thread_approvals: HashSet<(String, Option<String>, String)>,
@@ -64,6 +74,84 @@ struct RuntimeCoordState {
 impl RuntimeCoordState {
     fn running_thread_ids(&self) -> HashSet<String> {
         self.running_turns.keys().cloned().collect()
+    }
+
+    fn sync_providers_from_shared(&mut self, secrets: &dyn SecretStore) -> Result<(), String> {
+        let Some(tracker) = self.shared_providers.as_mut() else {
+            return Ok(());
+        };
+        let records = match tracker.read_if_changed() {
+            Ok(Some(recs)) => recs,
+            Ok(None) => return Ok(()),
+            Err(_) => {
+                // Corrupt JSON, unsupported version, or empty providers: quarantine aside
+                // and degrade gracefully to local SQLite providers without blocking reads/saves.
+                let _ = tracker.quarantine_corrupt_file();
+                return Ok(());
+            }
+        };
+        let mut profiles = Vec::with_capacity(records.len());
+        for rec in &records {
+            let has_key = secrets.has_api_key(&rec.id).unwrap_or(false);
+            if let Ok(profile) = rec.to_provider_profile(has_key) {
+                profiles.push(profile);
+            }
+        }
+        if profiles.is_empty() {
+            let _ = tracker.quarantine_corrupt_file();
+            return Ok(());
+        }
+        self.store.replace_all_providers(&profiles, now_millis())?;
+        Ok(())
+    }
+
+    fn flush_providers_to_shared(&mut self, secrets: &dyn SecretStore) -> Result<(), String> {
+        let Some(tracker) = self.shared_providers.as_mut() else {
+            return Ok(());
+        };
+        let profiles = self.store.list_providers(secrets)?;
+        tracker.write_profiles(&profiles)
+    }
+
+    fn init_shared_providers(&mut self, secrets: &dyn SecretStore) -> Result<(), String> {
+        let Some(tracker) = self.shared_providers.as_mut() else {
+            return Ok(());
+        };
+        if tracker.path.exists() {
+            match tracker.read_if_changed() {
+                Ok(Some(records)) => {
+                    let mut profiles = Vec::with_capacity(records.len());
+                    for rec in &records {
+                        let has_key = secrets.has_api_key(&rec.id).unwrap_or(false);
+                        if let Ok(profile) = rec.to_provider_profile(has_key) {
+                            profiles.push(profile);
+                        }
+                    }
+                    if profiles.is_empty() {
+                        let _ = tracker.quarantine_corrupt_file();
+                    } else {
+                        self.store.replace_all_providers(&profiles, now_millis())?;
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    let _ = tracker.quarantine_corrupt_file();
+                }
+            }
+        } else {
+            let current = self.store.list_providers(secrets)?;
+            let to_write = if providers_differ_from_defaults(&current) {
+                current
+            } else {
+                crate::credentials::default_provider_templates()
+            };
+            if to_write != self.store.list_providers(secrets)? {
+                self.store.replace_all_providers(&to_write, now_millis())?;
+            }
+            let final_profiles = self.store.list_providers(secrets)?;
+            tracker.write_profiles(&final_profiles)?;
+        }
+        Ok(())
     }
 
     fn load_snapshot_with_live_overlay(
@@ -76,19 +164,27 @@ impl RuntimeCoordState {
         };
         if let Some(active) = self.running_turns.get(thread_id) {
             if let Some(active_item_id) = active.assistant_item_id.as_deref() {
-                if let Ok(live_buf) = active.live_text.lock() {
-                    for item in &mut snapshot.items {
-                        if let ConversationItem::AssistantMessage {
-                            id,
-                            text,
-                            streaming,
-                            ..
-                        } = item
-                        {
-                            if *id == active_item_id {
-                                *text = live_buf.clone();
-                                *streaming = true;
+                let live_txt = active.live_text.lock().ok().map(|g| g.clone());
+                let live_rsn = active.live_reasoning.lock().ok().map(|g| g.clone());
+                for item in &mut snapshot.items {
+                    if let ConversationItem::AssistantMessage {
+                        id,
+                        text,
+                        reasoning_text,
+                        streaming,
+                        ..
+                    } = item
+                    {
+                        if *id == active_item_id {
+                            if let Some(ref t) = live_txt {
+                                *text = t.clone();
                             }
+                            if let Some(ref r) = live_rsn {
+                                if !r.is_empty() {
+                                    *reasoning_text = Some(r.clone());
+                                }
+                            }
+                            *streaming = true;
                         }
                     }
                 }
@@ -117,8 +213,22 @@ impl SuDexRuntime {
         secrets: Arc<dyn SecretStore>,
         tools: Arc<dyn ToolProvider>,
     ) -> Result<Arc<Self>, String> {
+        Self::open_with_shared_providers(db_path, None, secrets, tools)
+    }
+
+    pub fn open_with_shared_providers(
+        db_path: &Path,
+        shared_providers_path: Option<&Path>,
+        secrets: Arc<dyn SecretStore>,
+        tools: Arc<dyn ToolProvider>,
+    ) -> Result<Arc<Self>, String> {
         let store = HistoryStore::open(db_path, secrets.as_ref(), now_millis())?;
-        Self::from_store(store, secrets, tools)
+        Self::from_store(
+            store,
+            shared_providers_path.map(|p| SharedProvidersTracker::new(p.to_path_buf())),
+            secrets,
+            tools,
+        )
     }
 
     pub fn open_in_memory(
@@ -127,18 +237,23 @@ impl SuDexRuntime {
     ) -> Result<Arc<Self>, String> {
         let tool_impl = tools.unwrap_or_else(|| Arc::new(NoopToolProvider));
         let store = HistoryStore::open_in_memory(secrets.as_ref(), now_millis())?;
-        Self::from_store(store, secrets, tool_impl)
+        Self::from_store(store, None, secrets, tool_impl)
     }
 
     fn from_store(
         store: HistoryStore,
+        shared_providers: Option<SharedProvidersTracker>,
         secrets: Arc<dyn SecretStore>,
         tools: Arc<dyn ToolProvider>,
     ) -> Result<Arc<Self>, String> {
         if let Ok(Some(saved_ws)) = store.get_metadata("workspace_root") {
             let trimmed = saved_ws.trim();
             if !trimmed.is_empty() {
-                let _ = tools.set_workspace(Some(trimmed.to_string()));
+                if let Ok(ws_info) = tools.set_workspace(Some(trimmed.to_string())) {
+                    if let Some(root) = ws_info.root_path.as_deref() {
+                        let _ = store.record_recent_workspace(root, now_millis());
+                    }
+                }
             }
         }
         let http = reqwest::Client::builder()
@@ -154,12 +269,17 @@ impl SuDexRuntime {
             .build()
             .map_err(|e| format!("初始化本地回环 HTTP 客户端失败：{e}"))?;
         let (event_tx, _) = broadcast::channel(512);
+
+        let mut coord = RuntimeCoordState {
+            store,
+            shared_providers,
+            running_turns: HashMap::new(),
+            thread_approvals: HashSet::new(),
+        };
+        coord.init_shared_providers(secrets.as_ref())?;
+
         Ok(Arc::new(Self {
-            state: Mutex::new(RuntimeCoordState {
-                store,
-                running_turns: HashMap::new(),
-                thread_approvals: HashSet::new(),
-            }),
+            state: Mutex::new(coord),
             secrets,
             tools,
             http,
@@ -172,8 +292,8 @@ impl SuDexRuntime {
         }))
     }
 
-    fn http_for(&self, provider: &ProviderProfile) -> &reqwest::Client {
-        let is_loopback = validate_endpoint(&provider.endpoint)
+    fn http_for_endpoint(&self, endpoint: &str) -> &reqwest::Client {
+        let is_loopback = validate_endpoint(endpoint)
             .map(|v| v.is_local_loopback)
             .unwrap_or(false);
         if is_loopback {
@@ -183,8 +303,16 @@ impl SuDexRuntime {
         }
     }
 
+    fn http_for(&self, provider: &ProviderProfile) -> &reqwest::Client {
+        self.http_for_endpoint(&provider.endpoint)
+    }
+
     pub fn get_workspace(&self) -> WorkspaceInfo {
-        self.tools.workspace_info()
+        let mut info = self.tools.workspace_info();
+        if let Ok(guard) = self.state.lock() {
+            info.recent_workspaces = guard.store.list_recent_workspaces();
+        }
+        info
     }
 
     pub fn set_workspace(&self, input: SetWorkspaceInput) -> Result<WorkspaceInfo, String> {
@@ -206,12 +334,18 @@ impl SuDexRuntime {
                         .into(),
                 );
             }
-            let updated = self.tools.set_workspace(cleaned)?;
-            let _ = guard.store.set_metadata(
-                "workspace_root",
-                updated.root_path.as_deref(),
-                now_millis(),
-            );
+            let mut updated = self.tools.set_workspace(cleaned)?;
+            let now_ms = now_millis();
+            let _ = guard
+                .store
+                .set_metadata("workspace_root", updated.root_path.as_deref(), now_ms);
+            if let Some(ref root) = updated.root_path {
+                if let Ok(recents) = guard.store.record_recent_workspace(root, now_ms) {
+                    updated.recent_workspaces = recents;
+                }
+            } else {
+                updated.recent_workspaces = guard.store.list_recent_workspaces();
+            }
             updated
         };
 
@@ -266,7 +400,8 @@ impl SuDexRuntime {
     }
 
     pub fn list_providers(&self) -> Result<Vec<ProviderProfile>, String> {
-        let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+        let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+        guard.sync_providers_from_shared(self.secrets.as_ref())?;
         guard.store.list_providers(self.secrets.as_ref())
     }
 
@@ -305,7 +440,8 @@ impl SuDexRuntime {
             cleaned_models[0].id.clone()
         };
 
-        let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+        let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+        guard.sync_providers_from_shared(self.secrets.as_ref())?;
         let id = match input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(existing_id) => existing_id.to_string(),
             None => self.next_id("provider"),
@@ -357,43 +493,85 @@ impl SuDexRuntime {
             models: cleaned_models,
             default_model,
             external_consent_granted,
-            verified_at: existing.and_then(|p| p.verified_at),
+            verified_at: existing.as_ref().and_then(|p| p.verified_at),
             capabilities: input
                 .capabilities
-                .or_else(|| {
-                    guard
-                        .store
-                        .get_provider(&id, self.secrets.as_ref())
-                        .ok()
-                        .flatten()
-                        .map(|p| p.capabilities)
-                })
+                .or_else(|| existing.map(|p| p.capabilities))
                 .unwrap_or_default(),
         };
 
         guard
             .store
             .upsert_provider_row(&profile, sort_order, now_millis())?;
+        guard.flush_providers_to_shared(self.secrets.as_ref())?;
         Ok(profile)
     }
 
     pub fn delete_provider(&self, provider_id: &str) -> Result<(), String> {
-        let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
-        let all = guard.store.list_providers(self.secrets.as_ref())?;
-        if all.len() <= 1 {
-            return Err("至少需要保留一个服务商配置".into());
+        let updated_summaries = {
+            let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            guard.sync_providers_from_shared(self.secrets.as_ref())?;
+            if guard
+                .running_turns
+                .values()
+                .any(|active| active.provider_id == provider_id)
+            {
+                return Err("该服务商正被运行中的对话使用，请先点击停止生成后再删除".into());
+            }
+            let all = guard.store.list_providers(self.secrets.as_ref())?;
+            if all.len() <= 1 {
+                return Err("至少需要保留一个服务商配置".into());
+            }
+            if !all.iter().any(|p| p.id == provider_id) {
+                return Err("未找到指定服务商".into());
+            }
+            let fallback = all
+                .iter()
+                .find(|p| p.id != provider_id)
+                .ok_or_else(|| "至少需要保留一个可用服务商配置".to_string())?;
+            let fallback_model = if !fallback.default_model.trim().is_empty() {
+                fallback.default_model.clone()
+            } else {
+                fallback
+                    .models
+                    .first()
+                    .map(|m| m.id.clone())
+                    .unwrap_or_default()
+            };
+
+            self.secrets.delete_api_key(provider_id)?;
+            guard.store.delete_provider(provider_id)?;
+            let new_seg_prefix = self.next_id("seg");
+            let affected_ids = guard.store.migrate_threads_from_deleted_provider(
+                provider_id,
+                &fallback.id,
+                &fallback_model,
+                &new_seg_prefix,
+                now_millis(),
+            )?;
+            guard.flush_providers_to_shared(self.secrets.as_ref())?;
+
+            let mut summaries = Vec::with_capacity(affected_ids.len());
+            for tid in affected_ids {
+                let running_turn_id = guard.running_turns.get(&tid).map(|a| a.turn_id.clone());
+                if let Ok(Some(summary)) = guard.store.get_thread_summary(&tid, running_turn_id) {
+                    summaries.push(summary);
+                }
+            }
+            summaries
+        };
+
+        for summary in updated_summaries {
+            let tid = summary.id.clone();
+            self.emit_event(tid, RuntimeEventPayload::ThreadSummaryUpdated { summary });
         }
-        if !all.iter().any(|p| p.id == provider_id) {
-            return Err("未找到指定服务商".into());
-        }
-        self.secrets.delete_api_key(provider_id)?;
-        guard.store.delete_provider(provider_id)?;
         Ok(())
     }
 
     pub async fn test_provider(&self, provider_id: &str) -> Result<ProviderTestResult, String> {
         let (provider, api_key) = {
-            let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            guard.sync_providers_from_shared(self.secrets.as_ref())?;
             let provider = guard
                 .store
                 .get_provider(provider_id, self.secrets.as_ref())?
@@ -402,24 +580,58 @@ impl SuDexRuntime {
             (provider, key)
         };
 
-        match probe_provider(
+        let model = if !provider.default_model.trim().is_empty() {
+            provider.default_model.clone()
+        } else {
+            provider
+                .models
+                .first()
+                .map(|m| m.id.clone())
+                .unwrap_or_default()
+        };
+
+        let resolved_preview = resolve_request_url(&provider.endpoint, provider.protocol)
+            .ok()
+            .map(|r| r.display_url);
+
+        match probe_endpoint(
             self.http_for(&provider),
-            &provider,
+            provider.protocol,
+            &provider.endpoint,
             api_key.as_deref().map(String::as_str),
+            &model,
         )
         .await
         {
-            Ok((latency_ms, message)) => {
-                let verified_at = now_millis();
-                if let Ok(guard) = self.state.lock() {
-                    let _ = guard.store.set_provider_verified(provider_id, verified_at);
+            Ok((latency_ms, message, resolved_url)) => {
+                let mut verified_at_out = None;
+                if let Ok(mut guard) = self.state.lock() {
+                    let _ = guard.sync_providers_from_shared(self.secrets.as_ref());
+                    if let Ok(Some(latest)) =
+                        guard.store.get_provider(provider_id, self.secrets.as_ref())
+                    {
+                        if latest.endpoint == provider.endpoint
+                            && latest.protocol == provider.protocol
+                        {
+                            let verified_at = now_millis();
+                            if guard
+                                .store
+                                .set_provider_verified(provider_id, verified_at)
+                                .is_ok()
+                            {
+                                let _ = guard.flush_providers_to_shared(self.secrets.as_ref());
+                                verified_at_out = Some(verified_at);
+                            }
+                        }
+                    }
                 }
                 Ok(ProviderTestResult {
                     ok: true,
                     provider_id: provider_id.to_string(),
                     latency_ms,
                     message,
-                    verified_at: Some(verified_at),
+                    verified_at: verified_at_out,
+                    resolved_url: Some(resolved_url),
                 })
             }
             Err(err_msg) => Ok(ProviderTestResult {
@@ -428,12 +640,293 @@ impl SuDexRuntime {
                 latency_ms: 0,
                 message: err_msg,
                 verified_at: None,
+                resolved_url: resolved_preview,
             }),
         }
     }
 
+    pub async fn test_provider_draft(
+        &self,
+        input: TestProviderDraftInput,
+    ) -> Result<ProviderTestResult, String> {
+        let provider_id_clean = input
+            .provider_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let (stored_provider, fallback_key) = {
+            let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            guard.sync_providers_from_shared(self.secrets.as_ref())?;
+            let stored = match provider_id_clean.as_deref() {
+                Some(pid) => guard.store.get_provider(pid, self.secrets.as_ref())?,
+                None => None,
+            };
+            let key = if input
+                .api_key
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty())
+            {
+                None
+            } else if !input.clear_api_key {
+                match provider_id_clean.as_deref() {
+                    Some(pid) => self.secrets.get_api_key(pid)?,
+                    None => None,
+                }
+            } else {
+                None
+            };
+            (stored, key)
+        };
+
+        let effective_key = input
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| fallback_key.as_deref().map(String::as_str));
+
+        let model_id = input
+            .model_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                stored_provider.as_ref().and_then(|p| {
+                    if !p.default_model.trim().is_empty() {
+                        Some(p.default_model.clone())
+                    } else {
+                        p.models.first().map(|m| m.id.clone())
+                    }
+                })
+            })
+            .unwrap_or_default();
+
+        let resolved_preview = resolve_request_url(&input.endpoint, input.protocol)
+            .ok()
+            .map(|r| r.display_url);
+
+        match probe_endpoint(
+            self.http_for_endpoint(&input.endpoint),
+            input.protocol,
+            &input.endpoint,
+            effective_key,
+            &model_id,
+        )
+        .await
+        {
+            Ok((latency_ms, message, resolved_url)) => {
+                let has_inline_key = input
+                    .api_key
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty());
+                let mut verified_at_out = None;
+                if !has_inline_key && !input.clear_api_key && stored_provider.is_some() {
+                    if let (Some(pid), Ok(validated)) = (
+                        provider_id_clean.as_deref(),
+                        validate_endpoint(&input.endpoint),
+                    ) {
+                        if let Ok(mut guard) = self.state.lock() {
+                            let _ = guard.sync_providers_from_shared(self.secrets.as_ref());
+                            if let Ok(Some(latest)) =
+                                guard.store.get_provider(pid, self.secrets.as_ref())
+                            {
+                                if latest.endpoint == validated.normalized
+                                    && latest.protocol == input.protocol
+                                {
+                                    let now = now_millis();
+                                    if guard.store.set_provider_verified(pid, now).is_ok() {
+                                        let _ =
+                                            guard.flush_providers_to_shared(self.secrets.as_ref());
+                                        verified_at_out = Some(now);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Ok(ProviderTestResult {
+                    ok: true,
+                    provider_id: provider_id_clean.unwrap_or_default(),
+                    latency_ms,
+                    message,
+                    verified_at: verified_at_out,
+                    resolved_url: Some(resolved_url),
+                })
+            }
+            Err(err_msg) => Ok(ProviderTestResult {
+                ok: false,
+                provider_id: provider_id_clean.unwrap_or_default(),
+                latency_ms: 0,
+                message: err_msg,
+                verified_at: None,
+                resolved_url: resolved_preview,
+            }),
+        }
+    }
+
+    pub async fn fetch_provider_models(
+        &self,
+        input: FetchProviderModelsInput,
+    ) -> Result<FetchModelsResult, String> {
+        let provider_id_clean = input
+            .provider_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let fallback_key = if input
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+        {
+            None
+        } else if !input.clear_api_key {
+            match provider_id_clean {
+                Some(pid) => self.secrets.get_api_key(pid)?,
+                None => None,
+            }
+        } else {
+            None
+        };
+
+        let effective_key = input
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| fallback_key.as_deref().map(String::as_str));
+
+        fetch_models_from_endpoint(
+            self.http_for_endpoint(&input.endpoint),
+            input.protocol,
+            &input.endpoint,
+            effective_key,
+        )
+        .await
+    }
+
+    pub fn import_codex_config(&self) -> Result<ImportCodexConfigResult, String> {
+        let dir = default_codex_dir()
+            .ok_or_else(|| "无法定位当前用户主目录以读取 ~/.codex/config.toml".to_string())?;
+        self.import_codex_config_from_dir(&dir)
+    }
+
+    pub fn import_codex_config_from_dir(
+        &self,
+        codex_dir: &Path,
+    ) -> Result<ImportCodexConfigResult, String> {
+        let parsed = parse_codex_config_dir(codex_dir)?;
+        let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+        guard.sync_providers_from_shared(self.secrets.as_ref())?;
+
+        let mut imported_ids = Vec::new();
+        let mut imported_names = Vec::new();
+        let mut imported_keys_count = 0usize;
+
+        for item in parsed.providers {
+            let existing = guard
+                .store
+                .get_provider(&item.sudex_id, self.secrets.as_ref())?;
+            let sort_order = if existing.is_some() {
+                guard
+                    .store
+                    .list_providers(self.secrets.as_ref())?
+                    .iter()
+                    .position(|p| p.id == item.sudex_id)
+                    .unwrap_or(0) as i64
+            } else {
+                guard.store.next_provider_sort_order()?
+            };
+
+            if let Some(ref key) = item.api_key {
+                self.secrets.set_api_key(&item.sudex_id, key.as_str())?;
+                imported_keys_count += 1;
+            }
+
+            let mut merged_models = existing
+                .as_ref()
+                .map(|p| p.models.clone())
+                .unwrap_or_default();
+            for m in item.models {
+                if !merged_models.iter().any(|ex| ex.id == m.id) {
+                    merged_models.push(m);
+                }
+            }
+            if merged_models.is_empty() {
+                merged_models.push(sudex_protocol::ModelOption {
+                    id: item.default_model.clone(),
+                    label: item.default_model.clone(),
+                });
+            }
+
+            let validated = validate_endpoint(&item.endpoint)?;
+            let has_api_key = self.secrets.has_api_key(&item.sudex_id)?;
+            let external_consent_granted = if validated.is_local_loopback {
+                true
+            } else {
+                existing
+                    .as_ref()
+                    .is_some_and(|prev| prev.endpoint == validated.normalized && prev.external_consent_granted)
+            };
+
+            let profile = ProviderProfile {
+                id: item.sudex_id.clone(),
+                name: item.name.clone(),
+                protocol: item.protocol,
+                endpoint: validated.normalized,
+                has_api_key,
+                is_local_loopback: validated.is_local_loopback,
+                models: merged_models,
+                default_model: item.default_model.clone(),
+                external_consent_granted,
+                verified_at: existing.as_ref().and_then(|p| p.verified_at),
+                capabilities: existing.map(|p| p.capabilities).unwrap_or_default(),
+            };
+            guard
+                .store
+                .upsert_provider_row(&profile, sort_order, now_millis())?;
+            imported_ids.push(profile.id);
+            imported_names.push(profile.name);
+        }
+
+        guard.flush_providers_to_shared(self.secrets.as_ref())?;
+
+        let count = imported_ids.len();
+        let key_note = if imported_keys_count > 0 {
+            format!("（其中 {imported_keys_count} 项密钥已安全写入系统凭据箱）")
+        } else {
+            "（未读取到明文密钥，请在表单内补充 API Key）".to_string()
+        };
+        let skip_note = if parsed.skipped_notices.is_empty() {
+            String::new()
+        } else {
+            format!("；{}", parsed.skipped_notices.join("；"))
+        };
+        let message = format!(
+            "已只读导入 {count} 个 Codex 服务商配置：{}{key_note}{skip_note}",
+            imported_names.join("、")
+        );
+
+        Ok(ImportCodexConfigResult {
+            imported_count: count,
+            imported_provider_ids: imported_ids,
+            imported_provider_names: imported_names,
+            active_provider_id: parsed.active_provider_id,
+            active_model_id: parsed.active_model_id,
+            reasoning_effort: parsed.reasoning_effort,
+            message,
+        })
+    }
+
     pub fn grant_external_destination(&self, provider_id: &str) -> Result<ProviderProfile, String> {
-        let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+        let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+        guard.sync_providers_from_shared(self.secrets.as_ref())?;
         let exists = guard.store.get_provider(provider_id, self.secrets.as_ref())?;
         if exists.is_none() {
             return Err(format!("未找到服务商：{provider_id}"));
@@ -441,6 +934,7 @@ impl SuDexRuntime {
         guard
             .store
             .set_external_consent(provider_id, true, now_millis())?;
+        guard.flush_providers_to_shared(self.secrets.as_ref())?;
         guard
             .store
             .get_provider(provider_id, self.secrets.as_ref())?
@@ -466,6 +960,7 @@ impl SuDexRuntime {
 
     pub fn create_thread(&self, input: CreateThreadInput) -> Result<ThreadSnapshot, String> {
         let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+        guard.sync_providers_from_shared(self.secrets.as_ref())?;
         let providers = guard.store.list_providers(self.secrets.as_ref())?;
         let chosen_provider = if let Some(pid) = input.provider_id.as_deref() {
             providers
@@ -494,6 +989,8 @@ impl SuDexRuntime {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("新对话");
+        let reasoning_effort = input.reasoning_effort.unwrap_or_default();
+        let approval_mode = input.approval_mode.unwrap_or_default();
         let now_ms = now_millis();
 
         guard.store.create_thread(
@@ -503,6 +1000,8 @@ impl SuDexRuntime {
             &chosen_provider.id,
             &chosen_model,
             &segment_id,
+            reasoning_effort,
+            approval_mode,
             now_ms,
         )?;
         let summary = guard
@@ -518,6 +1017,46 @@ impl SuDexRuntime {
 
         let ev = self.emit_event(
             &thread_id,
+            RuntimeEventPayload::ThreadSummaryUpdated { summary },
+        );
+        snapshot.latest_seq = ev.seq;
+        Ok(snapshot)
+    }
+
+    pub fn update_thread_settings(
+        &self,
+        input: UpdateThreadSettingsInput,
+    ) -> Result<ThreadSnapshot, String> {
+        let (summary, mut snapshot) = {
+            let guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            let row = guard
+                .store
+                .get_thread_row(&input.thread_id)?
+                .ok_or_else(|| format!("未找到会话：{}", input.thread_id))?;
+            let next_effort = input.reasoning_effort.unwrap_or(row.reasoning_effort);
+            let next_approval = input.approval_mode.unwrap_or(row.approval_mode);
+            guard.store.update_thread_settings(
+                &input.thread_id,
+                next_effort,
+                next_approval,
+                now_millis(),
+            )?;
+            let running_turn_id = guard
+                .running_turns
+                .get(&input.thread_id)
+                .map(|s| s.turn_id.clone());
+            let summary = guard
+                .store
+                .get_thread_summary(&input.thread_id, running_turn_id)?
+                .ok_or_else(|| "读取更新后会话摘要失败".to_string())?;
+            let snapshot = guard
+                .load_snapshot_with_live_overlay(&input.thread_id, self.current_seq())?
+                .ok_or_else(|| "读取更新后会话快照失败".to_string())?;
+            (summary, snapshot)
+        };
+
+        let ev = self.emit_event(
+            &input.thread_id,
             RuntimeEventPayload::ThreadSummaryUpdated { summary },
         );
         snapshot.latest_seq = ev.seq;
@@ -544,6 +1083,7 @@ impl SuDexRuntime {
 
     pub fn select_model(&self, input: SelectModelInput) -> Result<SelectModelResult, String> {
         let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+        guard.sync_providers_from_shared(self.secrets.as_ref())?;
         let running_turn_id = guard
             .running_turns
             .get(&input.thread_id)
@@ -566,6 +1106,16 @@ impl SuDexRuntime {
         }
 
         let now_ms = now_millis();
+        if input.reasoning_effort.is_some() || input.approval_mode.is_some() {
+            let next_effort = input.reasoning_effort.unwrap_or(row.reasoning_effort);
+            let next_approval = input.approval_mode.unwrap_or(row.approval_mode);
+            guard.store.update_thread_settings(
+                &input.thread_id,
+                next_effort,
+                next_approval,
+                now_ms,
+            )?;
+        }
 
         if running_turn_id.is_some() {
             let pending = ModelSelection {
@@ -698,6 +1248,7 @@ impl SuDexRuntime {
 
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let live_text = Arc::new(Mutex::new(String::new()));
+        let live_reasoning = Arc::new(Mutex::new(String::new()));
 
         // Atomic single-lock critical section covering:
         // 1) idempotency lookup -> 2) active-turn exclusion -> 3) destination consent ->
@@ -706,6 +1257,8 @@ impl SuDexRuntime {
             provider,
             active_model_id,
             active_segment_id,
+            reasoning_effort,
+            approval_mode,
             turn_record,
             user_item,
             assistant_item,
@@ -715,6 +1268,7 @@ impl SuDexRuntime {
             mut snapshot,
         ) = {
             let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+            guard.sync_providers_from_shared(self.secrets.as_ref())?;
 
             // 1. Idempotency check
             if let Some(existing_turn) =
@@ -739,6 +1293,16 @@ impl SuDexRuntime {
                 .store
                 .get_thread_row(&input.thread_id)?
                 .ok_or_else(|| format!("未找到会话：{}", input.thread_id))?;
+            if input.reasoning_effort.is_some() || input.approval_mode.is_some() {
+                row.reasoning_effort = input.reasoning_effort.unwrap_or(row.reasoning_effort);
+                row.approval_mode = input.approval_mode.unwrap_or(row.approval_mode);
+                guard.store.update_thread_settings(
+                    &row.id,
+                    row.reasoning_effort,
+                    row.approval_mode,
+                    now_millis(),
+                )?;
+            }
             let providers = guard.store.list_providers(self.secrets.as_ref())?;
 
             let mut switch_event_item = None;
@@ -883,6 +1447,7 @@ impl SuDexRuntime {
                 id: assistant_item_id.clone(),
                 turn_id: turn_id.clone(),
                 text: String::new(),
+                reasoning_text: None,
                 provider_id: provider.id.clone(),
                 model_id: row.active_model_id.clone(),
                 streaming: true,
@@ -905,9 +1470,11 @@ impl SuDexRuntime {
                 input.thread_id.clone(),
                 ActiveTurnState {
                     turn_id,
+                    provider_id: provider.id.clone(),
                     assistant_item_id: Some(assistant_item_id.clone()),
                     cancel_tx,
                     live_text: Arc::clone(&live_text),
+                    live_reasoning: Arc::clone(&live_reasoning),
                     pending_approval: None,
                 },
             );
@@ -916,6 +1483,8 @@ impl SuDexRuntime {
                 provider,
                 row.active_model_id,
                 row.active_segment_id,
+                row.reasoning_effort,
+                row.approval_mode,
                 turn_record,
                 user_item,
                 assistant_item,
@@ -962,8 +1531,11 @@ impl SuDexRuntime {
                 provider,
                 active_model_id,
                 active_segment_id,
+                reasoning_effort,
+                approval_mode,
                 cancel_rx,
                 live_text,
+                live_reasoning,
             )
             .await;
         });
@@ -1169,8 +1741,11 @@ impl SuDexRuntime {
         provider: ProviderProfile,
         model_id: String,
         segment_id: String,
+        reasoning_effort: ReasoningEffort,
+        approval_mode: ApprovalMode,
         mut cancel_rx: watch::Receiver<bool>,
         live_text: Arc<Mutex<String>>,
+        live_reasoning: Arc<Mutex<String>>,
     ) {
         let mut had_any_local_tool_calls = false;
 
@@ -1184,6 +1759,7 @@ impl SuDexRuntime {
                     id: next_aid.clone(),
                     turn_id: turn_id.clone(),
                     text: String::new(),
+                    reasoning_text: None,
                     provider_id: provider.id.clone(),
                     model_id: model_id.clone(),
                     streaming: true,
@@ -1192,6 +1768,9 @@ impl SuDexRuntime {
                 };
                 if let Ok(mut buf) = live_text.lock() {
                     buf.clear();
+                }
+                if let Ok(mut rbuf) = live_reasoning.lock() {
+                    rbuf.clear();
                 }
                 if let Ok(mut guard) = self.state.lock() {
                     let _ = guard.store.upsert_item(&thread_id, &step_placeholder);
@@ -1224,15 +1803,23 @@ impl SuDexRuntime {
                     .unwrap_or_default();
                 let turn_contexts = guard.store.list_turn_contexts(&thread_id).unwrap_or_default();
                 let api_key = self.secrets.get_api_key(&provider.id).ok().flatten();
-                (snap.items, continuations, seg_turns, turn_contexts, api_key)
+                (
+                    snap.items,
+                    snap.turns,
+                    continuations,
+                    seg_turns,
+                    turn_contexts,
+                    api_key,
+                )
             };
 
-            let (all_items, continuations, seg_turns, turn_contexts, api_key) = prep;
+            let (all_items, all_turns, continuations, seg_turns, turn_contexts, api_key) = prep;
+            let filtered_items = filter_pure_failed_turn_items(&all_items, &all_turns);
             let mut prior_items = Vec::new();
             let mut current_turn_items = Vec::new();
             let mut assistant_created_at = now_millis();
 
-            for item in all_items {
+            for item in filtered_items {
                 if item.id() == step_assistant_id {
                     assistant_created_at = item.created_at();
                     continue;
@@ -1246,7 +1833,7 @@ impl SuDexRuntime {
 
             let tool_specs = self.tools.tools();
             let sys_instructions = self.tools.system_instructions();
-            let compiled = compile_provider_request_with_context(
+            let compiled = compile_provider_request_with_options(
                 &provider,
                 &model_id,
                 &segment_id,
@@ -1257,10 +1844,12 @@ impl SuDexRuntime {
                 Some(&seg_turns),
                 sys_instructions.as_deref(),
                 Some(&turn_contexts),
+                reasoning_effort,
             );
 
             let delta_item_id = step_assistant_id.clone();
-            let stream_outcome = stream_provider_response(
+            let reasoning_item_id = step_assistant_id.clone();
+            let stream_outcome = stream_provider_response_with_reasoning(
                 self.http_for(&provider),
                 &provider,
                 api_key.as_deref().map(String::as_str),
@@ -1283,16 +1872,36 @@ impl SuDexRuntime {
                         },
                     );
                 },
+                |rdelta| {
+                    let updated = if let Ok(mut buf) = live_reasoning.lock() {
+                        buf.push_str(rdelta);
+                        buf.clone()
+                    } else {
+                        String::new()
+                    };
+                    self.emit_event(
+                        &thread_id,
+                        RuntimeEventPayload::AssistantReasoningDelta {
+                            turn_id: turn_id.clone(),
+                            item_id: reasoning_item_id.clone(),
+                            delta: rdelta.to_string(),
+                            text: updated,
+                        },
+                    );
+                },
             )
             .await;
 
             match stream_outcome {
                 Ok(res) => match res.termination {
                     StreamTermination::Completed => {
+                        let final_reasoning =
+                            (!res.reasoning_text.trim().is_empty()).then_some(res.reasoning_text);
                         let final_assistant = ConversationItem::AssistantMessage {
                             id: step_assistant_id.clone(),
                             turn_id: turn_id.clone(),
                             text: res.full_text.clone(),
+                            reasoning_text: final_reasoning,
                             provider_id: provider.id.clone(),
                             model_id: model_id.clone(),
                             streaming: false,
@@ -1325,7 +1934,10 @@ impl SuDexRuntime {
                                 if let Ok(Some(snap)) =
                                     guard.store.load_snapshot(&thread_id, self.current_seq())
                                 {
-                                    let prefix_hash = compute_portable_history_hash(&snap.items);
+                                    let effective_items =
+                                        filter_pure_failed_turn_items(&snap.items, &snap.turns);
+                                    let prefix_hash =
+                                        compute_portable_history_hash(&effective_items);
                                     let cont = StoredContinuation {
                                         id: self.next_id("cont"),
                                         thread_id: thread_id.clone(),
@@ -1409,7 +2021,15 @@ impl SuDexRuntime {
                                         })
                                         .unwrap_or(false);
 
-                                    if prepared.requires_approval && !already_approved_for_thread {
+                                    let auto_approved_by_mode =
+                                        approval_mode == ApprovalMode::WorkspaceAuto
+                                            && ws_root.is_some()
+                                            && self.tools.supports_workspace_auto(&req, &prepared);
+
+                                    if prepared.requires_approval
+                                        && !already_approved_for_thread
+                                        && !auto_approved_by_mode
+                                    {
                                         let approval_item_id = self.next_id("item");
                                         let approval_id = self.next_id("approval");
                                         let plan_digest = prepared
@@ -1919,10 +2539,13 @@ impl SuDexRuntime {
                         }
                     }
                     StreamTermination::Cancelled => {
+                        let partial_reasoning =
+                            (!res.reasoning_text.trim().is_empty()).then_some(res.reasoning_text);
                         let cancelled_assistant = ConversationItem::AssistantMessage {
                             id: step_assistant_id,
                             turn_id: turn_id.clone(),
                             text: res.full_text,
+                            reasoning_text: partial_reasoning,
                             provider_id: provider.id,
                             model_id,
                             streaming: false,
@@ -1957,10 +2580,13 @@ impl SuDexRuntime {
                         break 'turn_loop;
                     }
                     StreamTermination::Interrupted(reason) => {
+                        let partial_reasoning =
+                            (!res.reasoning_text.trim().is_empty()).then_some(res.reasoning_text);
                         let interrupted_assistant = ConversationItem::AssistantMessage {
                             id: step_assistant_id,
                             turn_id: turn_id.clone(),
                             text: res.full_text,
+                            reasoning_text: partial_reasoning,
                             provider_id: provider.id,
                             model_id,
                             streaming: false,
@@ -2009,10 +2635,16 @@ impl SuDexRuntime {
                         .lock()
                         .map(|g| g.clone())
                         .unwrap_or_default();
+                    let partial_reasoning = live_reasoning
+                        .lock()
+                        .ok()
+                        .map(|g| g.clone())
+                        .filter(|s| !s.trim().is_empty());
                     let failed_assistant = ConversationItem::AssistantMessage {
                         id: step_assistant_id,
                         turn_id: turn_id.clone(),
                         text: partial,
+                        reasoning_text: partial_reasoning,
                         provider_id: provider.id,
                         model_id,
                         streaming: false,
@@ -2433,6 +3065,7 @@ mod tests {
                 scope_label: Some("D:\\SuMeshing".into()),
                 provider_id: Some(p.id),
                 model_id: Some("qwen-local".into()),
+                ..Default::default()
             })
             .unwrap();
 
@@ -2442,6 +3075,8 @@ mod tests {
                 client_command_id: "cmd-utf8-1".into(),
                 text: "请检查证书状态".into(),
                 context_label: None,
+                reasoning_effort: None,
+                approval_mode: None,
             })
             .unwrap()
         else {
@@ -2598,6 +3233,7 @@ mod tests {
                 scope_label: None,
                 provider_id: Some(claude.id.clone()),
                 model_id: Some("claude-sonnet-4-5".into()),
+                ..Default::default()
             })
             .unwrap();
 
@@ -2608,6 +3244,8 @@ mod tests {
                 client_command_id: "c1".into(),
                 text: "第一问：请给出网关架构草案".into(),
                 context_label: None,
+                reasoning_effort: None,
+                approval_mode: None,
             })
             .unwrap()
         else {
@@ -2621,6 +3259,8 @@ mod tests {
                 thread_id: thread.id.clone(),
                 provider_id: gpt.id.clone(),
                 model_id: "gpt-5.4".into(),
+                reasoning_effort: None,
+                approval_mode: None,
             })
             .unwrap();
         assert!(sw1.applied_immediately);
@@ -2632,6 +3272,8 @@ mod tests {
                 client_command_id: "c2".into(),
                 text: "第二问：请补充高可用故障切换".into(),
                 context_label: None,
+                reasoning_effort: None,
+                approval_mode: None,
             })
             .unwrap()
         else {
@@ -2644,6 +3286,8 @@ mod tests {
             thread_id: thread.id.clone(),
             provider_id: deepseek.id.clone(),
             model_id: "deepseek-chat".into(),
+            reasoning_effort: None,
+            approval_mode: None,
         })
         .unwrap();
 
@@ -2654,6 +3298,8 @@ mod tests {
                 client_command_id: "c3".into(),
                 text: "第三问：给出连接池压测阈值".into(),
                 context_label: None,
+                reasoning_effort: None,
+                approval_mode: None,
             })
             .unwrap()
         else {
@@ -2666,6 +3312,8 @@ mod tests {
             thread_id: thread.id.clone(),
             provider_id: claude.id.clone(),
             model_id: "claude-sonnet-4-5".into(),
+            reasoning_effort: None,
+            approval_mode: None,
         })
         .unwrap();
 
@@ -2676,6 +3324,8 @@ mod tests {
                 client_command_id: "c4".into(),
                 text: "第四问：汇总三轮结论".into(),
                 context_label: None,
+                reasoning_effort: None,
+                approval_mode: None,
             })
             .unwrap()
         else {
@@ -2816,6 +3466,7 @@ mod tests {
                 scope_label: None,
                 provider_id: Some(p.id.clone()),
                 model_id: Some("m1".into()),
+                ..Default::default()
             })
             .unwrap();
 
@@ -2826,6 +3477,8 @@ mod tests {
                 client_command_id: "cmd-trunc-tool".into(),
                 text: "读取配置".into(),
                 context_label: None,
+                reasoning_effort: None,
+                approval_mode: None,
             })
             .unwrap()
         else {
@@ -2844,6 +3497,8 @@ mod tests {
                 client_command_id: "cmd-cancel".into(),
                 text: "开始长输出".into(),
                 context_label: None,
+                reasoning_effort: None,
+                approval_mode: None,
             })
             .unwrap()
         else {
@@ -2865,6 +3520,8 @@ mod tests {
                 thread_id: thread.id.clone(),
                 provider_id: p.id.clone(),
                 model_id: "m2".into(),
+                reasoning_effort: None,
+                approval_mode: None,
             })
             .unwrap();
         assert!(!sw.applied_immediately);
@@ -2909,7 +3566,17 @@ mod tests {
         {
             let mut store = HistoryStore::open(&db_path, secrets.as_ref(), 1_000).unwrap();
             store
-                .create_thread("th-1", "崩溃恢复测试", None, "ollama", "qwen2.5-coder:14b", "seg-1", 1_000)
+                .create_thread(
+                    "th-1",
+                    "崩溃恢复测试",
+                    None,
+                    "ollama",
+                    "qwen2.5-coder:14b",
+                    "seg-1",
+                    ReasoningEffort::Auto,
+                    ApprovalMode::ConfirmWrites,
+                    1_000,
+                )
                 .unwrap();
             store
                 .insert_turn(
@@ -2934,6 +3601,7 @@ mod tests {
                         id: "item-stream-1".into(),
                         turn_id: "turn-crash-1".into(),
                         text: "生成到一半的回复".into(),
+                        reasoning_text: None,
                         provider_id: "ollama".into(),
                         model_id: "qwen2.5-coder:14b".into(),
                         streaming: true,
@@ -3053,7 +3721,17 @@ mod tests {
         let mut store = HistoryStore::open_in_memory(&secrets, 10_000).unwrap();
 
         store
-            .create_thread("th-a", "网关证书与端口排查", Some("SuTerm"), "openai", "gpt-5.4", "seg-a", 10_000)
+            .create_thread(
+                "th-a",
+                "网关证书与端口排查",
+                Some("SuTerm"),
+                "openai",
+                "gpt-5.4",
+                "seg-a",
+                ReasoningEffort::Auto,
+                ApprovalMode::ConfirmWrites,
+                10_000,
+            )
             .unwrap();
         store
             .upsert_item(
@@ -3074,6 +3752,7 @@ mod tests {
                     id: "msg-a1".into(),
                     turn_id: "t-1".into(),
                     text: "已定位死锁原因：互斥锁顺序反转，同时采样率 100%命中 阈值且包含 user_token_key 字段。".into(),
+                    reasoning_text: Some("思考过程私有令牌翡翠词绝不可进检索索引".into()),
                     provider_id: "openai".into(),
                     model_id: "gpt-5.4".into(),
                     streaming: false,
@@ -3148,9 +3827,10 @@ mod tests {
         let r_under_miss = store.search_history("userXtokenYkey", 20).unwrap();
         assert!(r_under_miss.hits.is_empty());
 
-        // Private continuation blocks must NEVER be searchable
+        // Private continuation blocks & reasoning_text must NEVER be searchable
         assert!(store.search_history("琥珀词", 20).unwrap().hits.is_empty());
         assert!(store.search_history("珊瑚词", 20).unwrap().hits.is_empty());
+        assert!(store.search_history("翡翠词", 20).unwrap().hits.is_empty());
     }
 
     #[tokio::test]
@@ -3196,6 +3876,7 @@ mod tests {
                 scope_label: None,
                 provider_id: Some(local_ollama.id),
                 model_id: Some("qwen2.5-coder:14b".into()),
+                ..Default::default()
             })
             .unwrap();
 
@@ -3205,6 +3886,8 @@ mod tests {
                 client_command_id: "local-1".into(),
                 text: "本地包含内网拓扑说明".into(),
                 context_label: None,
+                reasoning_effort: None,
+                approval_mode: None,
             })
             .unwrap()
         else {
@@ -3213,11 +3896,13 @@ mod tests {
         assert_eq!(rt.wait_for_turn(&t1.id).await.unwrap().status, TurnStatus::Completed);
         server.await.unwrap();
 
-        // Switch to public cloud provider (`openai` -> https://api.openai.com/v1/responses, external_consent_granted == false)
+        // Switch to public cloud provider (`openai` -> https://api.openai.com/v1, external_consent_granted == false)
         rt.select_model(SelectModelInput {
             thread_id: thread.id.clone(),
             provider_id: "openai".into(),
             model_id: "gpt-5.4".into(),
+            reasoning_effort: None,
+            approval_mode: None,
         })
         .unwrap();
 
@@ -3228,6 +3913,8 @@ mod tests {
                 client_command_id: "pub-1".into(),
                 text: "继续总结拓扑".into(),
                 context_label: None,
+                reasoning_effort: None,
+                approval_mode: None,
             })
             .unwrap();
 
@@ -3238,7 +3925,7 @@ mod tests {
                 ..
             } => {
                 assert_eq!(provider_id, "openai");
-                assert_eq!(endpoint, "https://api.openai.com/v1/responses");
+                assert_eq!(endpoint, "https://api.openai.com/v1");
             }
             other => panic!("expected DestinationConsentRequired, got {other:?}"),
         }
@@ -3249,14 +3936,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_7_unbroken_same_segment_reuses_openai_response_id_and_claude_thinking() {
+    async fn test_7_stateless_openai_responses_sends_full_typed_history_and_store_false() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let captured = Arc::new(Mutex::new(Vec::<RecordedHttpRequest>::new()));
         let captured_clone = Arc::clone(&captured);
 
         let server = tokio::spawn(async move {
-            // Turn 1: OpenAI Responses produces resp_chain_1
+            // Turn 1: OpenAI Responses via Base URL (`/v1` -> `/v1/responses`)
             {
                 let (mut sock, _) = listener.accept().await.unwrap();
                 let req = read_http_request(&mut sock).await;
@@ -3269,7 +3956,7 @@ mod tests {
                 );
                 sock.write_all(sse.as_bytes()).await.unwrap();
             }
-            // Turn 2: Same model unbroken -> MUST reuse previous_response_id == resp_chain_1
+            // Turn 2: Stateless mode (`store: false`) sends full typed history without `previous_response_id`
             {
                 let (mut sock, _) = listener.accept().await.unwrap();
                 let req = read_http_request(&mut sock).await;
@@ -3277,7 +3964,7 @@ mod tests {
                 write_sse_headers(&mut sock).await;
                 let sse = concat!(
                     "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_chain_2\"}}\n\n",
-                    "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"二轮GPT续接回复\"}\n\n",
+                    "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"二轮GPT完整上下文回复\"}\n\n",
                     "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_chain_2\"}}\n\n"
                 );
                 sock.write_all(sse.as_bytes()).await.unwrap();
@@ -3291,7 +3978,7 @@ mod tests {
                 id: Some("chain-gpt".into()),
                 name: "Chain GPT".into(),
                 protocol: WireProtocol::OpenAiResponses,
-                endpoint: format!("http://{addr}/v1/responses"),
+                endpoint: format!("http://{addr}/v1"),
                 api_key: Some("sk-chain".into()),
                 clear_api_key: false,
                 models: vec![ModelOption {
@@ -3309,6 +3996,7 @@ mod tests {
                 scope_label: None,
                 provider_id: Some(gpt.id),
                 model_id: Some("gpt-5.4".into()),
+                ..Default::default()
             })
             .unwrap();
 
@@ -3318,6 +4006,8 @@ mod tests {
                 client_command_id: "chain-1".into(),
                 text: "第一问".into(),
                 context_label: None,
+                reasoning_effort: None,
+                approval_mode: None,
             })
             .unwrap()
         else {
@@ -3331,6 +4021,8 @@ mod tests {
                 client_command_id: "chain-2".into(),
                 text: "第二问".into(),
                 context_label: None,
+                reasoning_effort: None,
+                approval_mode: None,
             })
             .unwrap()
         else {
@@ -3340,12 +4032,20 @@ mod tests {
         server.await.unwrap();
 
         let reqs = captured.lock().unwrap();
+        assert_eq!(reqs[0].path, "/v1/responses");
+        assert_eq!(reqs[1].path, "/v1/responses");
+        assert_eq!(reqs[0].body["store"], false);
+        assert_eq!(reqs[1].body["store"], false);
+        assert!(reqs[0].body["instructions"].as_str().is_some_and(|s| !s.is_empty()));
         assert!(reqs[0].body.get("previous_response_id").is_none());
-        assert_eq!(
-            reqs[1].body.get("previous_response_id").and_then(Value::as_str),
-            Some("resp_chain_1")
-        );
-        assert_eq!(reqs[1].body["input"].as_array().unwrap().len(), 1);
+        assert!(reqs[1].body.get("previous_response_id").is_none());
+        let turn2_input = reqs[1].body["input"].as_array().unwrap();
+        assert_eq!(turn2_input.len(), 3);
+        assert_eq!(turn2_input[0]["content"][0]["type"], "input_text");
+        assert_eq!(turn2_input[0]["content"][0]["text"], "第一问");
+        assert_eq!(turn2_input[1]["content"][0]["type"], "output_text");
+        assert_eq!(turn2_input[1]["content"][0]["text"], "首轮GPT回复");
+        assert_eq!(turn2_input[2]["content"][0]["text"], "第二问");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3393,6 +4093,7 @@ mod tests {
                 scope_label: None,
                 provider_id: Some(p.id),
                 model_id: Some("m1".into()),
+                ..Default::default()
             })
             .unwrap();
 
@@ -3413,6 +4114,8 @@ mod tests {
                     client_command_id: "same-cmd-1".into(),
                     text: "并发同幂等号".into(),
                     context_label: None,
+                    reasoning_effort: None,
+                    approval_mode: None,
                 })
             }),
             tokio::task::spawn_blocking(move || {
@@ -3422,6 +4125,8 @@ mod tests {
                     client_command_id: "same-cmd-1".into(),
                     text: "并发同幂等号".into(),
                     context_label: None,
+                    reasoning_effort: None,
+                    approval_mode: None,
                 })
             }),
         );
@@ -3461,6 +4166,8 @@ mod tests {
                     client_command_id: "diff-cmd-1".into(),
                     text: "请求 A".into(),
                     context_label: None,
+                    reasoning_effort: None,
+                    approval_mode: None,
                 })
             }),
             tokio::task::spawn_blocking(move || {
@@ -3470,6 +4177,8 @@ mod tests {
                     client_command_id: "diff-cmd-2".into(),
                     text: "请求 B".into(),
                     context_label: None,
+                    reasoning_effort: None,
+                    approval_mode: None,
                 })
             }),
         );
@@ -3579,6 +4288,7 @@ mod tests {
                 scope_label: None,
                 provider_id: Some(gpt.id),
                 model_id: Some("gpt-5.4".into()),
+                ..Default::default()
             })
             .unwrap();
 
@@ -3588,6 +4298,8 @@ mod tests {
                 client_command_id: "oai-t1".into(),
                 text: "检查 app.conf".into(),
                 context_label: None,
+                reasoning_effort: None,
+                approval_mode: None,
             })
             .unwrap()
         else {
@@ -3602,6 +4314,8 @@ mod tests {
                 client_command_id: "oai-t2".into(),
                 text: "现在根据结果分析".into(),
                 context_label: None,
+                reasoning_effort: None,
+                approval_mode: None,
             })
             .unwrap()
         else {
@@ -3704,6 +4418,7 @@ mod tests {
                 scope_label: None,
                 provider_id: Some(chat_prov.id),
                 model_id: Some("m1".into()),
+                ..Default::default()
             })
             .unwrap();
 
@@ -3713,6 +4428,8 @@ mod tests {
                 client_command_id: "len-1".into(),
                 text: "触发 length 截断".into(),
                 context_label: None,
+                reasoning_effort: None,
+                approval_mode: None,
             })
             .unwrap()
         else {
@@ -3729,6 +4446,8 @@ mod tests {
             thread_id: th.id.clone(),
             provider_id: ant_prov.id,
             model_id: "claude-sonnet-4-5".into(),
+            reasoning_effort: None,
+            approval_mode: None,
         })
         .unwrap();
 
@@ -3738,6 +4457,8 @@ mod tests {
                 client_command_id: "max-tok-1".into(),
                 text: "触发 max_tokens 截断".into(),
                 context_label: None,
+                reasoning_effort: None,
+                approval_mode: None,
             })
             .unwrap()
         else {
@@ -3773,6 +4494,7 @@ mod tests {
                     is_git_repo: true,
                     has_sukit_skill: false,
                     has_sukit_checker: false,
+                    recent_workspaces: Vec::new(),
                 })
             }
 
@@ -3897,6 +4619,7 @@ mod tests {
                 scope_label: None,
                 provider_id: Some(p.id),
                 model_id: Some("claude".into()),
+                ..Default::default()
             })
             .unwrap();
 
@@ -3907,6 +4630,8 @@ mod tests {
                 client_command_id: "cmd-app-cancel-1".into(),
                 text: "同时编辑两个文件".into(),
                 context_label: None,
+                reasoning_effort: None,
+                approval_mode: None,
             })
             .unwrap()
         else {
@@ -3988,6 +4713,8 @@ mod tests {
                 client_command_id: "cmd-app-cancel-2".into(),
                 text: "继续对话".into(),
                 context_label: None,
+                reasoning_effort: None,
+                approval_mode: None,
             })
             .unwrap()
         else {
@@ -4054,6 +4781,7 @@ mod tests {
                 scope_label: None,
                 provider_id: Some(p.id),
                 model_id: Some("m1".into()),
+                ..Default::default()
             })
             .unwrap();
         let StartTurnOutcome::Started { turn, .. } = rt
@@ -4062,6 +4790,8 @@ mod tests {
                 client_command_id: "cmd-redir-307".into(),
                 text: "测试重定向拦截".into(),
                 context_label: None,
+                reasoning_effort: None,
+                approval_mode: None,
             })
             .unwrap()
         else {
@@ -4076,5 +4806,691 @@ mod tests {
             !target_hit.load(Ordering::SeqCst),
             "HTTP client must never follow 307 redirects"
         );
+    }
+
+    #[tokio::test]
+    async fn test_13_responses_reasoning_stream_effort_and_fts_exclusion() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(Mutex::new(Vec::<RecordedHttpRequest>::new()));
+        let captured_clone = Arc::clone(&captured);
+
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let req = read_http_request(&mut sock).await;
+            captured_clone.lock().unwrap().push(req);
+            write_sse_headers(&mut sock).await;
+            let sse = concat!(
+                "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_r1\"}}\n\n",
+                "event: response.reasoning_summary_text.delta\ndata: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"先分析需求：\"}\n\n",
+                "event: response.reasoning_summary_text.delta\ndata: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"专属推理暗语青金石\"}\n\n",
+                "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"最终公开答复内容\"}\n\n",
+                "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_r1\",\"status\":\"completed\"}}\n\n"
+            );
+            sock.write_all(sse.as_bytes()).await.unwrap();
+        });
+
+        let rt = SuDexRuntime::open_in_memory(Arc::new(MemorySecretStore::new()), None).unwrap();
+        let p = rt
+            .save_provider(SaveProviderInput {
+                id: Some("codex-relay".into()),
+                name: "Codex Relay".into(),
+                protocol: WireProtocol::OpenAiResponses,
+                endpoint: format!("http://{addr}/v1"),
+                api_key: Some("sk-relay".into()),
+                clear_api_key: false,
+                models: vec![ModelOption {
+                    id: "gpt-5.4".into(),
+                    label: "GPT-5.4".into(),
+                }],
+                default_model: "gpt-5.4".into(),
+                capabilities: None,
+            })
+            .unwrap();
+
+        let th = rt
+            .create_thread(CreateThreadInput {
+                provider_id: Some(p.id),
+                model_id: Some("gpt-5.4".into()),
+                reasoning_effort: Some(ReasoningEffort::High),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let mut rx = rt.subscribe();
+        let StartTurnOutcome::Started { turn, .. } = rt
+            .start_turn(StartTurnInput {
+                thread_id: th.id.clone(),
+                client_command_id: "cmd-reasoning-1".into(),
+                text: "请规划重构方案".into(),
+                context_label: None,
+                reasoning_effort: Some(ReasoningEffort::Xhigh),
+                approval_mode: None,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+
+        let mut saw_reasoning_delta = false;
+        let done = rt.wait_for_turn(&turn.id).await.unwrap();
+        assert_eq!(done.status, TurnStatus::Completed);
+        while let Ok(ev) = rx.try_recv() {
+            if matches!(ev.payload, RuntimeEventPayload::AssistantReasoningDelta { .. }) {
+                saw_reasoning_delta = true;
+            }
+        }
+        server.await.unwrap();
+
+        assert!(saw_reasoning_delta);
+        let reqs = captured.lock().unwrap();
+        assert_eq!(reqs[0].path, "/v1/responses");
+        assert_eq!(reqs[0].body["reasoning"]["effort"], "xhigh");
+        assert_eq!(reqs[0].body["store"], false);
+
+        let snap = rt.open_thread(&th.id).unwrap();
+        assert_eq!(snap.reasoning_effort, ReasoningEffort::Xhigh);
+        let asst = snap
+            .items
+            .iter()
+            .find_map(|it| match it {
+                ConversationItem::AssistantMessage {
+                    text,
+                    reasoning_text,
+                    ..
+                } => Some((text.as_str(), reasoning_text.as_deref())),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(asst.0, "最终公开答复内容");
+        assert_eq!(asst.1, Some("先分析需求：专属推理暗语青金石"));
+
+        // Reasoning text MUST NEVER appear in history search
+        assert!(rt.search_history("青金石").unwrap().hits.is_empty());
+        assert!(!rt.search_history("公开答复").unwrap().hits.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_14_draft_probe_model_fetch_and_clear_empty_404_diagnostics() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured = Arc::new(Mutex::new(Vec::<RecordedHttpRequest>::new()));
+        let captured_clone = Arc::clone(&captured);
+
+        let server = tokio::spawn(async move {
+            // 1. GET /v1/models
+            {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let req = read_http_request(&mut sock).await;
+                captured_clone.lock().unwrap().push(req);
+                let body = r#"{"data":[{"id":"gpt-5.4"},{"id":"gpt-5.4-mini"}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+            // 2. POST /v1/responses (draft test succeeds with stored vault key + default model)
+            {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let req = read_http_request(&mut sock).await;
+                captured_clone.lock().unwrap().push(req);
+                write_sse_headers(&mut sock).await;
+                sock.write_all(b"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"ok\"}}\n\n").await.unwrap();
+            }
+            // 3. POST /v1/responses returns empty 404 -> actionable Chinese error
+            {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let req = read_http_request(&mut sock).await;
+                captured_clone.lock().unwrap().push(req);
+                let resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                sock.write_all(resp.as_bytes()).await.unwrap();
+            }
+        });
+
+        let secrets = Arc::new(MemorySecretStore::new());
+        secrets.set_api_key("openai", "sk-vault-saved-key").unwrap();
+        let rt = SuDexRuntime::open_in_memory(secrets, None).unwrap();
+
+        // 1) Fetch models directly from unsaved draft Base URL (falling back to vault key for `openai`)
+        let fetched = rt
+            .fetch_provider_models(FetchProviderModelsInput {
+                provider_id: Some("openai".into()),
+                protocol: WireProtocol::OpenAiResponses,
+                endpoint: format!("http://{addr}/v1"),
+                api_key: None,
+                clear_api_key: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(fetched.models.len(), 2);
+        assert_eq!(fetched.models[0].id, "gpt-5.4");
+        assert!(fetched.resolved_url.ends_with("/v1/models"));
+
+        // 2) Test unsaved draft directly (no save_provider needed!)
+        let draft_ok = rt
+            .test_provider_draft(TestProviderDraftInput {
+                provider_id: Some("openai".into()),
+                protocol: WireProtocol::OpenAiResponses,
+                endpoint: format!("http://{addr}/v1"),
+                api_key: None,
+                clear_api_key: false,
+                model_id: Some("gpt-5.4-mini".into()),
+            })
+            .await
+            .unwrap();
+        assert!(draft_ok.ok, "unexpected failure: {}", draft_ok.message);
+        assert!(draft_ok.resolved_url.as_deref().unwrap().ends_with("/v1/responses"));
+
+        // 3) Empty HTTP 404 returns clear Chinese diagnosis
+        let draft_404 = rt
+            .test_provider_draft(TestProviderDraftInput {
+                provider_id: None,
+                protocol: WireProtocol::OpenAiResponses,
+                endpoint: format!("http://{addr}/v1"),
+                api_key: Some("sk-inline".into()),
+                clear_api_key: false,
+                model_id: Some("gpt-5.4".into()),
+            })
+            .await
+            .unwrap();
+        assert!(!draft_404.ok);
+        assert!(draft_404.message.contains("HTTP 404"));
+        assert!(draft_404.message.contains("服务端未返回正文"));
+        assert!(draft_404.message.contains("/v1/responses"));
+        assert!(!draft_404.message.contains("sk-inline"));
+
+        server.await.unwrap();
+        let reqs = captured.lock().unwrap();
+        assert_eq!(reqs[0].path, "/v1/models");
+        assert_eq!(
+            reqs[0].headers.get("authorization").map(String::as_str),
+            Some("Bearer sk-vault-saved-key")
+        );
+        assert_eq!(reqs[1].path, "/v1/responses");
+        assert_eq!(reqs[1].body["model"], "gpt-5.4-mini");
+        assert!(reqs[1].body.get("max_output_tokens").is_none());
+        assert_eq!(reqs[1].body["store"], false);
+    }
+
+    #[test]
+    fn test_15_shared_providers_file_syncs_across_runtimes_and_imports_codex_readonly() {
+        let dir = tempfile::tempdir().unwrap();
+        let db1 = dir.path().join("app1.sqlite3");
+        let db2 = dir.path().join("app2.sqlite3");
+        let shared = dir.path().join("SuDex").join("providers-v1.json");
+        let secrets = Arc::new(MemorySecretStore::new());
+
+        let rt1 = SuDexRuntime::open_with_shared_providers(
+            &db1,
+            Some(&shared),
+            Arc::clone(&secrets) as Arc<dyn SecretStore>,
+            Arc::new(NoopToolProvider),
+        )
+        .unwrap();
+        let rt2 = SuDexRuntime::open_with_shared_providers(
+            &db2,
+            Some(&shared),
+            Arc::clone(&secrets) as Arc<dyn SecretStore>,
+            Arc::new(NoopToolProvider),
+        )
+        .unwrap();
+
+        // Save custom provider on rt1 -> immediately visible on rt2 via shared providers-v1.json!
+        rt1.save_provider(SaveProviderInput {
+            id: Some("relay-shared".into()),
+            name: "共享中转站".into(),
+            protocol: WireProtocol::OpenAiResponses,
+            endpoint: "https://zzz.suyi92.com/v1".into(),
+            api_key: Some("sk-super-secret-do-not-write-json".into()),
+            clear_api_key: false,
+            models: vec![ModelOption {
+                id: "gpt-5.4".into(),
+                label: "GPT-5.4".into(),
+            }],
+            default_model: "gpt-5.4".into(),
+            capabilities: None,
+        })
+        .unwrap();
+
+        let shared_raw = std::fs::read_to_string(&shared).unwrap();
+        assert!(shared_raw.contains("https://zzz.suyi92.com/v1"));
+        assert!(!shared_raw.contains("sk-super-secret-do-not-write-json"));
+
+        let list2 = rt2.list_providers().unwrap();
+        let synced = list2.iter().find(|p| p.id == "relay-shared").unwrap();
+        assert_eq!(synced.name, "共享中转站");
+        assert!(synced.has_api_key);
+
+        // Read-only import from mocked ~/.codex directory
+        let codex_dir = dir.path().join("codex-home");
+        std::fs::create_dir_all(&codex_dir).unwrap();
+        let cfg_raw = "model = \"gpt-5.4\"\nmodel_provider = \"relay\"\nmodel_reasoning_effort = \"high\"\n\n[model_providers.relay]\nname = \"Codex Relay\"\nbase_url = \"https://zzz.suyi92.com/v1\"\nwire_api = \"responses\"\n";
+        let auth_raw = r#"{ "OPENAI_API_KEY": "sk-codex-readonly-key" }"#;
+        std::fs::write(codex_dir.join("config.toml"), cfg_raw).unwrap();
+        std::fs::write(codex_dir.join("auth.json"), auth_raw).unwrap();
+
+        let imported = rt1.import_codex_config_from_dir(&codex_dir).unwrap();
+        assert_eq!(imported.imported_count, 1);
+        assert_eq!(imported.active_provider_id.as_deref(), Some("codex-relay"));
+        assert_eq!(imported.reasoning_effort, Some(ReasoningEffort::High));
+        assert!(!imported.message.contains("sk-codex-readonly-key"));
+        assert_eq!(
+            secrets
+                .get_api_key("codex-relay")
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            "sk-codex-readonly-key"
+        );
+        // Source files untouched & shared file still zero plaintext keys
+        assert_eq!(
+            std::fs::read_to_string(codex_dir.join("config.toml")).unwrap(),
+            cfg_raw
+        );
+        assert!(!std::fs::read_to_string(&shared)
+            .unwrap()
+            .contains("sk-codex-readonly-key"));
+        assert!(rt2
+            .list_providers()
+            .unwrap()
+            .iter()
+            .any(|p| p.id == "codex-relay"));
+    }
+
+    #[test]
+    fn test_16_recent_workspaces_deduplicates_moves_to_top_and_caps_at_8() {
+        struct SimpleWsTool(Mutex<Option<String>>);
+        impl ToolProvider for SimpleWsTool {
+            fn tools(&self) -> Vec<ToolSpec> {
+                Vec::new()
+            }
+            fn workspace_info(&self) -> WorkspaceInfo {
+                let root = self.0.lock().unwrap().clone();
+                WorkspaceInfo {
+                    display_name: root.clone(),
+                    root_path: root,
+                    ..Default::default()
+                }
+            }
+            fn set_workspace(&self, root_path: Option<String>) -> Result<WorkspaceInfo, String> {
+                *self.0.lock().unwrap() = root_path.clone();
+                Ok(WorkspaceInfo {
+                    display_name: root_path.clone(),
+                    root_path,
+                    ..Default::default()
+                })
+            }
+            fn prepare<'a>(&'a self, _c: &'a ToolCallRequest) -> BoxToolFuture<'a, PreparedAction> {
+                Box::pin(async { Err("noop".into()) })
+            }
+            fn execute<'a>(
+                &'a self,
+                _c: &'a ToolCallRequest,
+                _p: ExecutionPermit,
+                _r: &'a mut watch::Receiver<bool>,
+            ) -> BoxToolFuture<'a, ToolExecutionOutput> {
+                Box::pin(async { Err("noop".into()) })
+            }
+            fn query<'a>(&'a self, _o: &'a str) -> BoxToolFuture<'a, OperationState> {
+                Box::pin(async { Ok(OperationState::Unknown) })
+            }
+            fn cancel<'a>(&'a self, _o: &'a str) -> BoxToolFuture<'a, ()> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        let rt = SuDexRuntime::open_in_memory(
+            Arc::new(MemorySecretStore::new()),
+            Some(Arc::new(SimpleWsTool(Mutex::new(None)))),
+        )
+        .unwrap();
+
+        for i in 1..=10 {
+            let ws = rt
+                .set_workspace(SetWorkspaceInput {
+                    root_path: Some(format!("D:\\Projects\\Repo{i}")),
+                })
+                .unwrap();
+            assert!(ws.recent_workspaces.len() <= 8);
+        }
+        let moved = rt
+            .set_workspace(SetWorkspaceInput {
+                root_path: Some("D:\\Projects\\Repo5".into()),
+            })
+            .unwrap();
+        assert_eq!(moved.recent_workspaces.len(), 8);
+        assert_eq!(moved.recent_workspaces[0], "D:\\Projects\\Repo5");
+        assert_eq!(
+            rt.get_workspace().recent_workspaces[0],
+            "D:\\Projects\\Repo5"
+        );
+    }
+
+    #[test]
+    fn test_17_corrupt_shared_providers_recovers_gracefully_with_corrupt_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("recover.sqlite3");
+        let shared = dir.path().join("providers-v1.json");
+        std::fs::write(&shared, "{ corrupt json !!!").unwrap();
+
+        let secrets = Arc::new(MemorySecretStore::new());
+        let rt = SuDexRuntime::open_with_shared_providers(
+            &db,
+            Some(&shared),
+            secrets,
+            Arc::new(NoopToolProvider),
+        )
+        .expect("corrupt providers-v1.json must NOT crash startup");
+
+        // Startup quarantined the corrupt file and kept SQLite defaults usable
+        let list = rt.list_providers().unwrap();
+        assert!(!list.is_empty());
+        assert!(!shared.exists());
+        let has_corrupt_backup = || {
+            std::fs::read_dir(dir.path())
+                .unwrap()
+                .filter_map(Result::ok)
+                .any(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with("providers-v1.json.corrupt.")
+                })
+        };
+        assert!(has_corrupt_backup());
+
+        // Write an unsupported version file later -> list_providers and save_provider still recover
+        std::fs::write(&shared, r#"{"version":99,"providers":[]}"#).unwrap();
+        let list2 = rt.list_providers().unwrap();
+        assert!(!list2.is_empty());
+
+        std::fs::write(&shared, "not-json-at-all").unwrap();
+        let saved = rt
+            .save_provider(SaveProviderInput {
+                id: Some("recovered-relay".into()),
+                name: "恢复中转".into(),
+                protocol: WireProtocol::OpenAiResponses,
+                endpoint: "https://zzz.suyi92.com/v1".into(),
+                api_key: Some("sk-recover-secret".into()),
+                clear_api_key: false,
+                models: vec![ModelOption {
+                    id: "gpt-5.4".into(),
+                    label: "GPT-5.4".into(),
+                }],
+                default_model: "gpt-5.4".into(),
+                capabilities: None,
+            })
+            .unwrap();
+        assert_eq!(saved.id, "recovered-relay");
+        assert!(shared.exists());
+        let raw_shared = std::fs::read_to_string(&shared).unwrap();
+        assert!(raw_shared.contains("recovered-relay"));
+        assert!(!raw_shared.contains("sk-recover-secret"));
+        assert!(has_corrupt_backup());
+    }
+
+    #[tokio::test]
+    async fn test_18_delete_provider_blocks_active_turn_and_migrates_affected_threads() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut req = [0u8; 4096];
+                let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut req).await;
+                let _ = tokio::io::AsyncWriteExt::write_all(
+                    &mut sock,
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n",
+                )
+                .await;
+                // Hold stream open until test cancels
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+
+        let rt = SuDexRuntime::open_in_memory(Arc::new(MemorySecretStore::new()), None).unwrap();
+        let removable = rt
+            .save_provider(SaveProviderInput {
+                id: Some("removable-local".into()),
+                name: "待删服务商".into(),
+                protocol: WireProtocol::OpenAiResponses,
+                endpoint: format!("http://{addr}/v1"),
+                api_key: None,
+                clear_api_key: false,
+                models: vec![ModelOption {
+                    id: "temp-model".into(),
+                    label: "Temp Model".into(),
+                }],
+                default_model: "temp-model".into(),
+                capabilities: None,
+            })
+            .unwrap();
+
+        let th = rt
+            .create_thread(CreateThreadInput {
+                provider_id: Some(removable.id.clone()),
+                model_id: Some("temp-model".into()),
+                ..Default::default()
+            })
+            .unwrap();
+
+        let mut rx = rt.subscribe();
+        let StartTurnOutcome::Started { turn, .. } = rt
+            .start_turn(StartTurnInput {
+                thread_id: th.id.clone(),
+                client_command_id: "cmd-del-guard".into(),
+                text: "测试删除保护".into(),
+                context_label: None,
+                reasoning_effort: None,
+                approval_mode: None,
+            })
+            .unwrap()
+        else {
+            panic!("expected Started");
+        };
+
+        // Deleting a provider with an active running turn MUST be rejected
+        let del_err = rt.delete_provider(&removable.id).unwrap_err();
+        assert!(del_err.contains("运行中"));
+
+        // Stop the turn, wait for cancellation, then delete succeeds & migrates thread cleanly
+        let _ = rt.interrupt_turn(&th.id).unwrap();
+        let cancelled = rt.wait_for_turn(&turn.id).await.unwrap();
+        assert_eq!(cancelled.status, TurnStatus::Cancelled);
+        server.abort();
+
+        rt.delete_provider(&removable.id).unwrap();
+
+        let migrated = rt.open_thread(&th.id).unwrap();
+        assert_ne!(migrated.active_provider_id, removable.id);
+        assert_ne!(migrated.active_model_id, "temp-model");
+        assert!(migrated.pending_model_switch.is_none());
+
+        // Verify a ThreadSummaryUpdated event was emitted for the migrated thread
+        let mut saw_migrated_event = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let RuntimeEventPayload::ThreadSummaryUpdated { summary } = ev.payload {
+                if summary.id == th.id && summary.active_provider_id != removable.id {
+                    saw_migrated_event = true;
+                }
+            }
+        }
+        assert!(saw_migrated_event);
+    }
+
+    #[tokio::test]
+    async fn test_19_retry_after_pure_failed_turn_sends_single_user_prompt_and_draft_inline_key_does_not_verify() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let captured_retry_body: Arc<Mutex<Option<serde_json::Value>>> = Arc::new(Mutex::new(None));
+        let cap_clone = Arc::clone(&captured_retry_body);
+
+        let server = tokio::spawn(async move {
+            // Request 1: pure failure (HTTP 404 empty body)
+            {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 8192];
+                let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut buf).await;
+                tokio::io::AsyncWriteExt::write_all(
+                    &mut sock,
+                    b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await
+                .unwrap();
+            }
+            // Request 2: retry succeeds; capture JSON body to assert user message is NOT duplicated
+            {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut raw = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut content_len = 0usize;
+                let mut header_end = None;
+                loop {
+                    let n = tokio::io::AsyncReadExt::read(&mut sock, &mut tmp)
+                        .await
+                        .unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&tmp[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            let hdr = String::from_utf8_lossy(&raw[..pos]);
+                            for line in hdr.lines() {
+                                if let Some((k, v)) = line.split_once(':') {
+                                    if k.eq_ignore_ascii_case("content-length") {
+                                        content_len = v.trim().parse().unwrap_or(0);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end {
+                        if raw.len() >= end + content_len {
+                            break;
+                        }
+                    }
+                }
+                let body_slice = &raw[header_end.unwrap_or(0)..];
+                *cap_clone.lock().unwrap() = serde_json::from_slice(body_slice).ok();
+
+                let sse = concat!(
+                    "data: {\"type\":\"response.output_text.delta\",\"delta\":\"重试成功\"}\n\n",
+                    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_retry_ok\"}}\n\n"
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{sse}"
+                );
+                tokio::io::AsyncWriteExt::write_all(&mut sock, resp.as_bytes())
+                    .await
+                    .unwrap();
+            }
+            // Request 3: draft test with temporary inline api_key -> succeeds but must NOT mark saved provider verified
+            {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let _ = tokio::io::AsyncReadExt::read(&mut sock, &mut buf).await;
+                let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n";
+                tokio::io::AsyncWriteExt::write_all(&mut sock, resp.as_bytes())
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let rt = SuDexRuntime::open_in_memory(Arc::new(MemorySecretStore::new()), None).unwrap();
+        let prov = rt
+            .save_provider(SaveProviderInput {
+                id: Some("retry-oai".into()),
+                name: "Retry OAI".into(),
+                protocol: WireProtocol::OpenAiResponses,
+                endpoint: format!("http://{addr}/v1"),
+                api_key: None,
+                clear_api_key: false,
+                models: vec![ModelOption {
+                    id: "gpt-5.4".into(),
+                    label: "GPT-5.4".into(),
+                }],
+                default_model: "gpt-5.4".into(),
+                capabilities: None,
+            })
+            .unwrap();
+
+        let th = rt
+            .create_thread(CreateThreadInput {
+                provider_id: Some(prov.id.clone()),
+                model_id: Some("gpt-5.4".into()),
+                ..Default::default()
+            })
+            .unwrap();
+
+        // Turn 1 fails purely (HTTP 404)
+        let StartTurnOutcome::Started { turn: t1, .. } = rt
+            .start_turn(StartTurnInput {
+                thread_id: th.id.clone(),
+                client_command_id: "retry-1".into(),
+                text: "你好，只发一次".into(),
+                context_label: None,
+                reasoning_effort: None,
+                approval_mode: None,
+            })
+            .unwrap()
+        else {
+            panic!("expected Started");
+        };
+        let done1 = rt.wait_for_turn(&t1.id).await.unwrap();
+        assert_eq!(done1.status, TurnStatus::Failed);
+
+        // Turn 2 retries same prompt -> succeeds
+        let StartTurnOutcome::Started { turn: t2, .. } = rt
+            .start_turn(StartTurnInput {
+                thread_id: th.id.clone(),
+                client_command_id: "retry-2".into(),
+                text: "你好，只发一次".into(),
+                context_label: None,
+                reasoning_effort: None,
+                approval_mode: None,
+            })
+            .unwrap()
+        else {
+            panic!("expected Started");
+        };
+        let done2 = rt.wait_for_turn(&t2.id).await.unwrap();
+        assert_eq!(done2.status, TurnStatus::Completed);
+
+        // Verify Request 2 only sent ONE copy of the user prompt (no "你好\n\n你好" duplication!)
+        let retry_body = captured_retry_body
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("retry request body captured");
+        let input_arr = retry_body["input"].as_array().unwrap();
+        assert_eq!(input_arr.len(), 1);
+        assert_eq!(input_arr[0]["content"][0]["text"], "你好，只发一次");
+
+        // Test draft with an unsaved inline api_key -> must NOT set saved provider's verified_at
+        let draft_inline = rt
+            .test_provider_draft(TestProviderDraftInput {
+                provider_id: Some(prov.id.clone()),
+                protocol: WireProtocol::OpenAiResponses,
+                endpoint: format!("http://{addr}/v1"),
+                api_key: Some("sk-unsaved-temp".into()),
+                clear_api_key: false,
+                model_id: Some("gpt-5.4".into()),
+            })
+            .await
+            .unwrap();
+        assert!(draft_inline.ok);
+        assert!(draft_inline.verified_at.is_none());
+        let saved_after = rt
+            .list_providers()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == prov.id)
+            .unwrap();
+        assert!(saved_after.verified_at.is_none());
+
+        server.await.unwrap();
     }
 }

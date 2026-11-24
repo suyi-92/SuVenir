@@ -318,16 +318,26 @@
 .sudex-composer-bar-left {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--ui-space-1);
   min-width: 0;
   flex: 1;
-  overflow: hidden;
+}
+
+.sudex-model-selector-wrap {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.sudex-panel[data-presentation='sidebar'] .sudex-model-selector-wrap {
+  max-width: 175px;
 }
 
 .sudex-composer-bar-right {
   display: flex;
   align-items: center;
   flex: none;
+  align-self: flex-end;
 }
 
 .sudex-subview {
@@ -542,4 +552,56 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.sudex-reasoning-wrap {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.sudex-reasoning-text {
+  font-size: var(--ui-meta-font);
+  line-height: var(--ui-body-line);
+  color: var(--ui-text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 2px 0;
+}
+
+.sudex-notice-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.sudex-endpoint-preview {
+  padding: 6px 10px;
+  border-radius: var(--ui-radius-sm);
+  border: 1px solid var(--ui-border);
+  background: var(--ui-subtle);
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.sudex-fetched-models-box {
+  padding: var(--ui-space-3);
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-sm);
+  background: var(--ui-subtle);
+  min-width: 0;
+}
+
+.sudex-fetched-model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px 2px;
+  min-width: 0;
+}
+
+.sudex-fetched-model-row {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }

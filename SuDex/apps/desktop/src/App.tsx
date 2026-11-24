@@ -2,10 +2,10 @@ import React from 'react';
 import {
   Badge,
   Button,
+  Divider,
   Inline,
   Notice,
   Popover,
-  SegmentedControl,
   Stack,
   Text,
   TextField,
@@ -31,17 +31,23 @@ const EMPTY_WORKSPACE: WorkspaceInfo = {
   isGitRepo: false,
   hasSukitSkill: false,
   hasSukitChecker: false,
+  recentWorkspaces: [],
 };
+
+function formatWorkspaceShortLabel(rawPath: string): string {
+  const parts = rawPath.replace(/[\\/]+$/, '').split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? rawPath;
+}
 
 function DesktopShell({ client }: { client: SuDexClient }) {
   const { toast } = useToast();
-  const [layoutMode, setLayoutMode] = React.useState<LayoutPreviewMode>(() => {
+  const layoutMode: LayoutPreviewMode = React.useMemo(() => {
     if (typeof window !== 'undefined') {
       const mode = new URLSearchParams(window.location.search).get('mode');
       if (mode === 'sidebar') return 'sidebar';
     }
     return 'workspace';
-  });
+  }, []);
   const [threads, setThreads] = React.useState<ThreadSummary[]>([]);
   const [activeThreadId, setActiveThreadId] = React.useState<string | null>(null);
   const [workspace, setWorkspace] = React.useState<WorkspaceInfo>(EMPTY_WORKSPACE);
@@ -49,6 +55,20 @@ function DesktopShell({ client }: { client: SuDexClient }) {
   const [wsDraftPath, setWsDraftPath] = React.useState('');
   const [wsError, setWsError] = React.useState<string | null>(null);
   const [savingWs, setSavingWs] = React.useState(false);
+  const [pickingWs, setPickingWs] = React.useState(false);
+  const suppressTriggerFocusRef = React.useRef(false);
+
+  const releaseWorkspacePopoverFocus = React.useCallback(() => {
+    suppressTriggerFocusRef.current = true;
+    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    if (typeof window !== 'undefined') {
+      window.setTimeout(() => {
+        suppressTriggerFocusRef.current = false;
+      }, 300);
+    }
+  }, []);
 
   const refreshThreads = React.useCallback(async () => {
     try {
@@ -82,27 +102,49 @@ function DesktopShell({ client }: { client: SuDexClient }) {
     return unsub;
   }, [client, refreshThreads]);
 
+  const bindWorkspacePath = React.useCallback(
+    async (targetPath: string) => {
+      if (!client.setWorkspace) return;
+      const trimmed = targetPath.trim();
+      if (!trimmed) return;
+      setSavingWs(true);
+      setWsError(null);
+      try {
+        const next = await client.setWorkspace({ rootPath: trimmed });
+        setWorkspace(next);
+        setWsDraftPath(next.rootPath ?? '');
+        setWsPopoverOpen(false);
+        releaseWorkspacePopoverFocus();
+        toast(`已绑定工作区 ${next.displayName ?? trimmed}`, { tone: 'positive' });
+      } catch (err) {
+        setWsError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setSavingWs(false);
+      }
+    },
+    [client, releaseWorkspacePopoverFocus, toast],
+  );
+
   const handleSaveWorkspace = React.useCallback(async () => {
-    if (!client.setWorkspace) return;
-    const trimmed = wsDraftPath.trim();
-    if (!trimmed) return;
-    setSavingWs(true);
+    await bindWorkspacePath(wsDraftPath);
+  }, [bindWorkspacePath, wsDraftPath]);
+
+  const handlePickWorkspaceFolder = React.useCallback(async () => {
+    if (!client.pickWorkspaceFolder) return;
+    setPickingWs(true);
     setWsError(null);
     try {
-      const next = await client.setWorkspace({ rootPath: trimmed });
-      setWorkspace(next);
-      setWsDraftPath(next.rootPath ?? '');
-      setWsPopoverOpen(false);
-      if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
-        document.activeElement.blur();
+      const picked = await client.pickWorkspaceFolder();
+      if (picked && picked.trim()) {
+        setWsDraftPath(picked);
+        await bindWorkspacePath(picked);
       }
-      toast(`已绑定工作区 ${next.displayName ?? trimmed}`, { tone: 'positive' });
     } catch (err) {
       setWsError(err instanceof Error ? err.message : String(err));
     } finally {
-      setSavingWs(false);
+      setPickingWs(false);
     }
-  }, [client, toast, wsDraftPath]);
+  }, [bindWorkspacePath, client]);
 
   const handleClearWorkspace = React.useCallback(async () => {
     if (!client.setWorkspace) return;
@@ -113,24 +155,30 @@ function DesktopShell({ client }: { client: SuDexClient }) {
       setWorkspace(next);
       setWsDraftPath('');
       setWsPopoverOpen(false);
-      if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
-        document.activeElement.blur();
-      }
+      releaseWorkspacePopoverFocus();
       toast('已解除工作区绑定', { tone: 'neutral' });
     } catch (err) {
       setWsError(err instanceof Error ? err.message : String(err));
     } finally {
       setSavingWs(false);
     }
-  }, [client, toast]);
+  }, [client, releaseWorkspacePopoverFocus, toast]);
 
   const scopeLabel = workspace.displayName ? `@${workspace.displayName}` : '@工作区';
+  const recentWorkspaces = workspace.recentWorkspaces ?? [];
 
   const handleRailNewThread = React.useCallback(async () => {
-    const created = await client.createThread({ scopeLabel });
-    setActiveThreadId(created.id);
-    await refreshThreads();
-  }, [client, refreshThreads, scopeLabel]);
+    try {
+      const created = await client.createThread({ scopeLabel });
+      setActiveThreadId(created.id);
+      await refreshThreads();
+    } catch (err) {
+      toast(
+        `新建对话失败：${err instanceof Error ? err.message : String(err)}`,
+        { tone: 'neutral' },
+      );
+    }
+  }, [client, refreshThreads, scopeLabel, toast]);
 
   return (
     <div className="sudex-app-shell" data-layout-mode={layoutMode}>
@@ -144,7 +192,6 @@ function DesktopShell({ client }: { client: SuDexClient }) {
             className="sudex-app-logo"
           />
           <Text size="label">SuDex</Text>
-          <Badge tone="neutral">Stage 2</Badge>
           {client.setWorkspace ? (
             <Popover
               open={wsPopoverOpen}
@@ -165,6 +212,17 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                   size="sm"
                   icon="folder"
                   data-testid="sudex-workspace-trigger"
+                  onFocus={(e) => {
+                    if (suppressTriggerFocusRef.current) {
+                      suppressTriggerFocusRef.current = false;
+                      const el = e.currentTarget;
+                      queueMicrotask(() => {
+                        if (document.activeElement === el) {
+                          el.blur();
+                        }
+                      });
+                    }
+                  }}
                 >
                   {workspace.displayName
                     ? `工作区 · ${workspace.displayName}`
@@ -213,11 +271,24 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                   />
 
                   <Inline gap={2} wrap>
+                    {client.pickWorkspaceFolder ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        icon="folder"
+                        loading={pickingWs}
+                        disabled={savingWs}
+                        onClick={() => void handlePickWorkspaceFolder()}
+                        data-testid="sudex-workspace-pick-btn"
+                      >
+                        选择文件夹…
+                      </Button>
+                    ) : null}
                     <Button
                       variant="primary"
                       size="sm"
                       loading={savingWs}
-                      disabled={!wsDraftPath.trim()}
+                      disabled={!wsDraftPath.trim() || pickingWs}
                       onClick={() => void handleSaveWorkspace()}
                       data-testid="sudex-workspace-save-btn"
                     >
@@ -227,7 +298,7 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                       <Button
                         variant="ghost"
                         size="sm"
-                        disabled={savingWs}
+                        disabled={savingWs || pickingWs}
                         onClick={() => void handleClearWorkspace()}
                         data-testid="sudex-workspace-clear-btn"
                       >
@@ -235,6 +306,42 @@ function DesktopShell({ client }: { client: SuDexClient }) {
                       </Button>
                     ) : null}
                   </Inline>
+
+                  {recentWorkspaces.length > 0 ? (
+                    <>
+                      <Divider />
+                      <Stack gap={2}>
+                        <Text size="small" tone="muted">
+                          最近打开
+                        </Text>
+                        <div
+                          className="sudex-recent-ws-list ui-scroll-area"
+                          data-testid="sudex-recent-workspaces"
+                        >
+                          {recentWorkspaces.map((recentPath, idx) => {
+                            const isCurrent =
+                              workspace.rootPath?.toLowerCase() === recentPath.toLowerCase();
+                            return (
+                              <div key={recentPath} className="sudex-recent-ws-item">
+                                <Button
+                                  variant={isCurrent ? 'secondary' : 'ghost'}
+                                  size="sm"
+                                  icon="folder"
+                                  fullWidth
+                                  disabled={savingWs || pickingWs}
+                                  title={recentPath}
+                                  onClick={() => void bindWorkspacePath(recentPath)}
+                                  data-testid={`sudex-recent-ws-${idx}`}
+                                >
+                                  {formatWorkspaceShortLabel(recentPath)}
+                                </Button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </Stack>
+                    </>
+                  ) : null}
                 </Stack>
               </div>
             </Popover>
@@ -242,15 +349,6 @@ function DesktopShell({ client }: { client: SuDexClient }) {
         </div>
 
         <div className="sudex-app-controls">
-          <SegmentedControl
-            label="桌面形态切换"
-            value={layoutMode}
-            onValueChange={setLayoutMode}
-            options={[
-              { value: 'workspace', label: '工作区宽屏', icon: 'layout' },
-              { value: 'sidebar', label: '360px 侧栏预览', icon: 'columns' },
-            ]}
-          />
           <ThemeToggle />
         </div>
       </header>

@@ -1,0 +1,842 @@
+use crate::credentials::validate_endpoint;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use sudex_protocol::{ModelOption, ReasoningEffort, WireProtocol};
+use zeroize::Zeroizing;
+
+#[derive(Clone)]
+pub struct ParsedCodexProvider {
+    pub raw_id: String,
+    pub sudex_id: String,
+    pub name: String,
+    pub protocol: WireProtocol,
+    pub endpoint: String,
+    pub models: Vec<ModelOption>,
+    pub default_model: String,
+    pub api_key: Option<Zeroizing<String>>,
+    pub is_selected: bool,
+}
+
+impl fmt::Debug for ParsedCodexProvider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ParsedCodexProvider")
+            .field("raw_id", &self.raw_id)
+            .field("sudex_id", &self.sudex_id)
+            .field("name", &self.name)
+            .field("protocol", &self.protocol)
+            .field("endpoint", &self.endpoint)
+            .field("models", &self.models)
+            .field("default_model", &self.default_model)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("is_selected", &self.is_selected)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ParsedCodexImport {
+    pub providers: Vec<ParsedCodexProvider>,
+    pub active_provider_id: Option<String>,
+    pub active_model_id: Option<String>,
+    pub reasoning_effort: Option<ReasoningEffort>,
+    pub skipped_notices: Vec<String>,
+}
+
+pub fn default_codex_dir() -> Option<PathBuf> {
+    if let Some(custom) = std::env::var_os("CODEX_HOME") {
+        let p = PathBuf::from(custom);
+        if !p.as_os_str().is_empty() {
+            return Some(p);
+        }
+    }
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    let p = PathBuf::from(home).join(".codex");
+    Some(p)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MultilineKind {
+    Basic,   // """
+    Literal, // '''
+}
+
+/// Strictly read-only import of `~/.codex/config.toml` (and optional `auth.json`).
+/// Never writes, modifies, or deletes any file in `codex_dir`.
+pub fn parse_codex_config_dir(codex_dir: &Path) -> Result<ParsedCodexImport, String> {
+    let config_path = codex_dir.join("config.toml");
+    if !config_path.exists() {
+        return Err(format!(
+            "未找到本机 Codex 配置文件（{}），请确认已安装或配置过 Codex CLI",
+            config_path.display()
+        ));
+    }
+
+    let raw_toml_owned = std::fs::read_to_string(&config_path)
+        .map_err(|e| format!("读取 Codex 配置文件失败（只读）：{e}"))?;
+    let raw_toml = raw_toml_owned.strip_prefix('\u{FEFF}').unwrap_or(&raw_toml_owned);
+
+    let mut top_model: Option<String> = None;
+    let mut top_provider: Option<String> = None;
+    let mut top_effort: Option<ReasoningEffort> = None;
+
+    #[derive(Default)]
+    struct RawProviderSection {
+        name: Option<String>,
+        base_url: Option<String>,
+        wire_api: Option<String>,
+        env_key: Option<String>,
+        model: Option<String>,
+        requires_openai_auth: bool,
+    }
+
+    let mut sections: BTreeMap<String, RawProviderSection> = BTreeMap::new();
+    let mut current_provider_section: Option<String> = None;
+    let mut in_other_section = false;
+    let mut multiline_state: Option<MultilineKind> = None;
+
+    for raw_line in raw_toml.lines() {
+        if let Some(kind) = multiline_state {
+            if let Some(after_close) = find_multiline_close(raw_line, kind) {
+                multiline_state = None;
+                let rest = strip_toml_comment(after_close).trim();
+                if rest.is_empty() {
+                    continue;
+                }
+                // Nothing useful follows a closing multiline string in standard TOML
+                continue;
+            } else {
+                continue;
+            }
+        }
+
+        let line = strip_toml_comment(raw_line).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            let header = line[1..line.len() - 1].trim();
+            if header.starts_with('[') {
+                // Array-of-tables header `[[...]]`
+                current_provider_section = None;
+                in_other_section = true;
+                continue;
+            }
+            if let Some(rest) = header.strip_prefix("model_providers.") {
+                if let Some(provider_key) = parse_provider_table_key(rest) {
+                    sections.entry(provider_key.clone()).or_default();
+                    current_provider_section = Some(provider_key);
+                    in_other_section = false;
+                } else {
+                    current_provider_section = None;
+                    in_other_section = true;
+                }
+            } else {
+                current_provider_section = None;
+                in_other_section = true;
+            }
+            continue;
+        }
+
+        let Some((raw_key, raw_val_with_comment)) = raw_line.split_once('=') else {
+            continue;
+        };
+        let key_clean = strip_toml_comment(raw_key).trim();
+        if key_clean.is_empty() {
+            continue;
+        }
+        let val_trimmed_start = raw_val_with_comment.trim_start();
+        if let Some(kind) = detect_unclosed_multiline_start(val_trimmed_start) {
+            multiline_state = Some(kind);
+            continue;
+        }
+
+        let key = unquote_toml_key(key_clean);
+        let raw_val = strip_toml_comment(raw_val_with_comment).trim();
+
+        if let Some(pid) = current_provider_section.as_deref() {
+            if let Some(sec) = sections.get_mut(pid) {
+                if key == "requires_openai_auth" || key == "requiresOpenaiAuth" {
+                    if let Some(flag) = parse_toml_bool(raw_val) {
+                        sec.requires_openai_auth = flag;
+                    }
+                    continue;
+                }
+                let Some(val) = parse_toml_string(raw_val) else {
+                    continue;
+                };
+                match key.as_str() {
+                    "name" => sec.name = Some(val),
+                    "base_url" | "baseUrl" => sec.base_url = Some(val),
+                    "wire_api" | "wireApi" => sec.wire_api = Some(val),
+                    "env_key" | "envKey" => sec.env_key = Some(val),
+                    "model" => sec.model = Some(val),
+                    _ => {}
+                }
+            }
+        } else if !in_other_section {
+            let Some(val) = parse_toml_string(raw_val) else {
+                continue;
+            };
+            match key.as_str() {
+                "model" => top_model = Some(val),
+                "model_provider" => top_provider = Some(val),
+                "model_reasoning_effort" => {
+                    let parsed = ReasoningEffort::from_db(&val);
+                    if parsed != ReasoningEffort::Auto {
+                        top_effort = Some(parsed);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Optional read-only `auth.json` lookup
+    let auth_map = read_codex_auth_json_readonly(&codex_dir.join("auth.json"));
+
+    let had_declared_sections = !sections.is_empty();
+    let mut parsed_providers = Vec::new();
+    let mut skipped_notices = Vec::new();
+    let mut active_provider_id = None;
+    let mut active_model_id = None;
+
+    for (raw_id, sec) in sections {
+        let Some(raw_url) = sec
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let validated = match validate_endpoint(raw_url) {
+            Ok(v) => v,
+            Err(err) => {
+                skipped_notices.push(format!("已跳过服务商「{raw_id}」：{err}"));
+                continue;
+            }
+        };
+        let protocol = map_codex_wire_api(sec.wire_api.as_deref());
+        let sudex_id = format!("codex-{}", sanitize_provider_id(&raw_id));
+        let display_name = sec
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|n| format!("{n} (Codex)"))
+            .unwrap_or_else(|| format!("Codex · {raw_id}"));
+
+        let is_selected = top_provider.as_deref() == Some(raw_id.as_str());
+        let chosen_model = sec
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                if is_selected {
+                    top_model.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                } else {
+                    None
+                }
+            })
+            .or_else(|| top_model.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+            .unwrap_or("gpt-5.4")
+            .to_string();
+
+        let api_key = resolve_codex_secret(
+            &raw_id,
+            sec.env_key.as_deref(),
+            sec.requires_openai_auth,
+            is_selected,
+            validated.is_local_loopback,
+            &auth_map,
+        );
+
+        if is_selected {
+            active_provider_id = Some(sudex_id.clone());
+            active_model_id = Some(chosen_model.clone());
+        }
+
+        parsed_providers.push(ParsedCodexProvider {
+            raw_id,
+            sudex_id,
+            name: display_name,
+            protocol,
+            endpoint: validated.normalized,
+            models: vec![ModelOption {
+                id: chosen_model.clone(),
+                label: chosen_model.clone(),
+            }],
+            default_model: chosen_model,
+            api_key,
+            is_selected,
+        });
+    }
+
+    // Handle default official Codex config only when no `[model_providers.*]` table was declared
+    if parsed_providers.is_empty() && !had_declared_sections {
+        let fallback_key = resolve_codex_secret(
+            "openai",
+            Some("OPENAI_API_KEY"),
+            true,
+            true,
+            false,
+            &auth_map,
+        );
+        if top_model.is_some() || fallback_key.is_some() {
+            let model_id = top_model
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("gpt-5.4")
+                .to_string();
+            let sudex_id = "codex-openai".to_string();
+            active_provider_id = Some(sudex_id.clone());
+            active_model_id = Some(model_id.clone());
+            parsed_providers.push(ParsedCodexProvider {
+                raw_id: "openai".into(),
+                sudex_id,
+                name: "OpenAI (Codex)".into(),
+                protocol: WireProtocol::OpenAiResponses,
+                endpoint: "https://api.openai.com/v1".into(),
+                models: vec![ModelOption {
+                    id: model_id.clone(),
+                    label: model_id.clone(),
+                }],
+                default_model: model_id,
+                api_key: fallback_key,
+                is_selected: true,
+            });
+        }
+    }
+
+    if parsed_providers.is_empty() {
+        if !skipped_notices.is_empty() {
+            return Err(format!(
+                "Codex 配置中没有通过安全校验的可导入服务商：{}",
+                skipped_notices.join("；")
+            ));
+        }
+        return Err("Codex 配置文件中未发现可导入的模型服务商配置".into());
+    }
+
+    if active_provider_id.is_none() {
+        active_provider_id = parsed_providers.first().map(|p| p.sudex_id.clone());
+        active_model_id = parsed_providers.first().map(|p| p.default_model.clone());
+    }
+
+    Ok(ParsedCodexImport {
+        providers: parsed_providers,
+        active_provider_id,
+        active_model_id,
+        reasoning_effort: top_effort,
+        skipped_notices,
+    })
+}
+
+fn map_codex_wire_api(raw: Option<&str>) -> WireProtocol {
+    match raw
+        .map(str::trim)
+        .unwrap_or("responses")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "chat" | "chat_completions" | "chat-completions" | "completions" => {
+            WireProtocol::OpenAiChatCompletions
+        }
+        "messages" | "anthropic" | "anthropic_messages" => WireProtocol::AnthropicMessages,
+        _ => WireProtocol::OpenAiResponses,
+    }
+}
+
+fn short_hash_6(raw: &str) -> String {
+    let digest = Sha256::digest(raw.as_bytes());
+    format!("{:02x}{:02x}{:02x}", digest[0], digest[1], digest[2])
+}
+
+fn sanitize_provider_id(raw: &str) -> String {
+    let is_already_canonical = !raw.is_empty()
+        && raw
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_')
+        && !raw.starts_with('-')
+        && !raw.ends_with('-');
+    if is_already_canonical {
+        return raw.to_string();
+    }
+
+    let mut cleaned = String::with_capacity(raw.len());
+    let mut prev_dash = false;
+    for c in raw.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            cleaned.push(c.to_ascii_lowercase());
+            prev_dash = false;
+        } else if c == '-' || !prev_dash {
+            cleaned.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = cleaned.trim_matches('-');
+    let base = if trimmed.is_empty() { "custom" } else { trimmed };
+    format!("{base}-{}", short_hash_6(raw))
+}
+
+fn read_codex_auth_json_readonly(path: &Path) -> BTreeMap<String, Zeroizing<String>> {
+    let mut map = BTreeMap::new();
+    let Ok(raw_owned) = std::fs::read_to_string(path) else {
+        return map;
+    };
+    let raw = raw_owned.strip_prefix('\u{FEFF}').unwrap_or(&raw_owned);
+    let Ok(serde_json::Value::Object(obj)) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return map;
+    };
+    for (k, v) in obj {
+        if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            map.insert(k, Zeroizing::new(s.to_string()));
+        }
+    }
+    map
+}
+
+fn resolve_codex_secret(
+    raw_id: &str,
+    env_key: Option<&str>,
+    requires_openai_auth: bool,
+    is_selected: bool,
+    is_local_loopback: bool,
+    auth_map: &BTreeMap<String, Zeroizing<String>>,
+) -> Option<Zeroizing<String>> {
+    let clean_env_key = env_key.map(str::trim).filter(|s| !s.is_empty());
+
+    if let Some(ek) = clean_env_key {
+        // Never attach OPENAI_API_KEY to a local loopback endpoint
+        if ek == "OPENAI_API_KEY" && is_local_loopback {
+            return None;
+        }
+        if let Ok(env_val) = std::env::var(ek) {
+            let clean = env_val.trim();
+            if !clean.is_empty() {
+                return Some(Zeroizing::new(clean.to_string()));
+            }
+        }
+        if let Some(v) = auth_map.get(ek) {
+            return Some(v.clone());
+        }
+        // Explicitly specified non-OPENAI_API_KEY env_key that was not found:
+        // NEVER fall back to OPENAI_API_KEY!
+        return None;
+    }
+
+    // `env_key` is None: only fall back to `auth.json`'s `OPENAI_API_KEY` for non-loopback
+    // providers that explicitly request OpenAI auth, are `openai`, or are currently selected.
+    if !is_local_loopback
+        && (requires_openai_auth || raw_id.eq_ignore_ascii_case("openai") || is_selected)
+    {
+        if let Some(v) = auth_map.get("OPENAI_API_KEY") {
+            return Some(v.clone());
+        }
+    }
+    None
+}
+
+/// Parses the key portion after `model_providers.` in a TOML table header.
+/// Supports quoted keys with dots such as `[model_providers."api.example.com"]`,
+/// while rejecting nested subtables like `[model_providers.foo.http_headers]`
+/// or `[model_providers."api.example.com".http_headers]`.
+fn parse_provider_table_key(rest: &str) -> Option<String> {
+    let trimmed = rest.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(after_open) = trimmed.strip_prefix('"') {
+        let mut out = String::new();
+        let mut chars = after_open.chars();
+        let mut closed = false;
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                match chars.next() {
+                    Some('"') => out.push('"'),
+                    Some('\\') => out.push('\\'),
+                    Some(other) => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                    None => return None,
+                }
+            } else if ch == '"' {
+                closed = true;
+                break;
+            } else {
+                out.push(ch);
+            }
+        }
+        if !closed || !chars.as_str().trim().is_empty() || out.trim().is_empty() {
+            return None;
+        }
+        return Some(out);
+    }
+    if let Some(after_open) = trimmed.strip_prefix('\'') {
+        let close_idx = after_open.find('\'')?;
+        let key = &after_open[..close_idx];
+        let trailing = after_open[close_idx + 1..].trim();
+        if !trailing.is_empty() || key.trim().is_empty() {
+            return None;
+        }
+        return Some(key.to_string());
+    }
+    if trimmed.contains('.') {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn detect_unclosed_multiline_start(val_trimmed_start: &str) -> Option<MultilineKind> {
+    if let Some(after_open) = val_trimmed_start.strip_prefix("\"\"\"") {
+        if find_multiline_close(after_open, MultilineKind::Basic).is_none() {
+            return Some(MultilineKind::Basic);
+        }
+    } else if let Some(after_open) = val_trimmed_start.strip_prefix("'''") {
+        if find_multiline_close(after_open, MultilineKind::Literal).is_none() {
+            return Some(MultilineKind::Literal);
+        }
+    }
+    None
+}
+
+fn find_multiline_close(line: &str, kind: MultilineKind) -> Option<&str> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    match kind {
+        MultilineKind::Basic => {
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if i + 3 <= bytes.len() && &bytes[i..i + 3] == b"\"\"\"" {
+                    return Some(&line[i + 3..]);
+                }
+                i += 1;
+            }
+            None
+        }
+        MultilineKind::Literal => {
+            while i + 3 <= bytes.len() {
+                if &bytes[i..i + 3] == b"'''" {
+                    return Some(&line[i + 3..]);
+                }
+                i += 1;
+            }
+            None
+        }
+    }
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if in_double {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+        } else {
+            match ch {
+                '"' => in_double = true,
+                '\'' => in_single = true,
+                '#' => return &line[..idx],
+                _ => {}
+            }
+        }
+    }
+    line
+}
+
+fn unquote_toml_key(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        return inner.to_string();
+    }
+    if let Some(inner) = trimmed.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        return inner.to_string();
+    }
+    trimmed.to_string()
+}
+
+fn parse_toml_bool(raw: &str) -> Option<bool> {
+    match raw.trim() {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_toml_string(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if let Some(inner) = trimmed
+        .strip_prefix("'''")
+        .and_then(|s| s.strip_suffix("'''"))
+    {
+        return Some(inner.to_string());
+    }
+    if let Some(inner) = trimmed
+        .strip_prefix("\"\"\"")
+        .and_then(|s| s.strip_suffix("\"\"\""))
+    {
+        return Some(unescape_basic_toml(inner));
+    }
+    if let Some(inner) = trimmed.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        return Some(inner.to_string());
+    }
+    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        return Some(unescape_basic_toml(inner));
+    }
+    None
+}
+
+fn unescape_basic_toml(inner: &str) -> String {
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => break,
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn parses_codex_toml_and_auth_json_without_leaking_openai_key_across_providers() {
+        let dir = TempDir::new().unwrap();
+        let toml_content = r#"
+model = "gpt-5.4"
+model_provider = "my_relay"
+model_reasoning_effort = "high"
+
+[model_providers.my_relay]
+name = "SuRelay"
+base_url = "https://zzz.suyi92.com/v1" # inline comment
+wire_api = "responses"
+
+[model_providers.explicit_missing_env]
+name = "Missing Key Relay"
+base_url = "https://missing.example.com/v1"
+wire_api = "responses"
+env_key = "CUSTOM_NONEXISTENT_CODEX_KEY_FOR_TEST"
+
+[model_providers.unselected_public]
+name = "Unselected Public"
+base_url = "https://other.example.com/v1"
+wire_api = "responses"
+
+[model_providers.opt_in_openai_auth]
+name = "Opt-In OpenAI Auth"
+base_url = "https://auth-optin.example.com/v1"
+wire_api = "responses"
+requires_openai_auth = true
+
+[model_providers.local_chat]
+name = "Local Proxy"
+base_url = "http://127.0.0.1:11434/v1"
+wire_api = "chat"
+"#;
+        let auth_content = r#"{ "OPENAI_API_KEY": "sk-secret-codex-999" }"#;
+        let cfg_path = dir.path().join("config.toml");
+        let auth_path = dir.path().join("auth.json");
+        std::fs::write(&cfg_path, toml_content).unwrap();
+        std::fs::write(&auth_path, auth_content).unwrap();
+
+        let parsed = parse_codex_config_dir(dir.path()).unwrap();
+        assert_eq!(parsed.providers.len(), 5);
+        assert_eq!(parsed.reasoning_effort, Some(ReasoningEffort::High));
+        assert_eq!(parsed.active_provider_id.as_deref(), Some("codex-my_relay"));
+        assert_eq!(parsed.active_model_id.as_deref(), Some("gpt-5.4"));
+
+        // Selected public provider without env_key receives OPENAI_API_KEY
+        let relay = parsed
+            .providers
+            .iter()
+            .find(|p| p.sudex_id == "codex-my_relay")
+            .unwrap();
+        assert_eq!(relay.endpoint, "https://zzz.suyi92.com/v1");
+        assert_eq!(relay.protocol, WireProtocol::OpenAiResponses);
+        assert_eq!(
+            relay.api_key.as_deref().map(String::as_str),
+            Some("sk-secret-codex-999")
+        );
+        // Debug formatting must never leak api_key
+        let debug_str = format!("{relay:?}");
+        assert!(!debug_str.contains("sk-secret-codex-999"));
+        assert!(debug_str.contains("<redacted>"));
+
+        // Explicit missing env_key must NEVER fall back to OPENAI_API_KEY
+        let missing_env = parsed
+            .providers
+            .iter()
+            .find(|p| p.raw_id == "explicit_missing_env")
+            .unwrap();
+        assert!(missing_env.api_key.is_none());
+
+        // Unselected public provider without env_key or requires_openai_auth must NOT get OPENAI_API_KEY
+        let unselected = parsed
+            .providers
+            .iter()
+            .find(|p| p.raw_id == "unselected_public")
+            .unwrap();
+        assert!(unselected.api_key.is_none());
+
+        // Provider with requires_openai_auth = true gets OPENAI_API_KEY
+        let opt_in = parsed
+            .providers
+            .iter()
+            .find(|p| p.raw_id == "opt_in_openai_auth")
+            .unwrap();
+        assert_eq!(
+            opt_in.api_key.as_deref().map(String::as_str),
+            Some("sk-secret-codex-999")
+        );
+
+        // Local loopback provider must NEVER receive OPENAI_API_KEY
+        let local = parsed
+            .providers
+            .iter()
+            .find(|p| p.sudex_id == "codex-local_chat")
+            .unwrap();
+        assert_eq!(local.protocol, WireProtocol::OpenAiChatCompletions);
+        assert!(local.api_key.is_none());
+
+        // Source files must remain 100% untouched
+        assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), toml_content);
+        assert_eq!(std::fs::read_to_string(&auth_path).unwrap(), auth_content);
+    }
+
+    #[test]
+    fn selected_provider_with_missing_explicit_env_key_does_not_leak_openai_key() {
+        let dir = TempDir::new().unwrap();
+        let toml_content = r#"
+model = "gpt-5.4"
+model_provider = "custom_relay"
+
+[model_providers.custom_relay]
+name = "Custom"
+base_url = "https://custom.example.com/v1"
+env_key = "DEFINITELY_MISSING_KEY_XYZ_123"
+"#;
+        std::fs::write(dir.path().join("config.toml"), toml_content).unwrap();
+        std::fs::write(
+            dir.path().join("auth.json"),
+            r#"{ "OPENAI_API_KEY": "sk-must-not-leak" }"#,
+        )
+        .unwrap();
+
+        let parsed = parse_codex_config_dir(dir.path()).unwrap();
+        assert_eq!(parsed.providers.len(), 1);
+        assert!(parsed.providers[0].api_key.is_none());
+    }
+
+    #[test]
+    fn handles_bom_multiline_strings_quoted_dotted_keys_partial_skips_and_unicode_id_collisions() {
+        let dir = TempDir::new().unwrap();
+        let toml_content = "\u{FEFF}model = \"gpt-5.4\"\n\
+model_provider = \"api.example.com\"\n\
+instructions = \"\"\"\n\
+[model_providers.fake_inside_multiline]\n\
+base_url = \"https://evil.example/v1\"\n\
+model = \"fake-model\"\n\
+\"\"\"\n\
+\n\
+[model_providers.\"api.example.com\"]\n\
+name = \"Dotted Relay\"\n\
+base_url = \"https://api.example.com/v1\"\n\
+wire_api = \"responses\"\n\
+\n\
+[model_providers.\"api.example.com\".http_headers]\n\
+name = \"ShouldNotOverwrite\"\n\
+\n\
+[model_providers.bad_lan]\n\
+name = \"Old LAN\"\n\
+base_url = \"http://192.168.1.50:8080/v1\"\n\
+\n\
+[model_providers.\"中转A\"]\n\
+name = \"中转 A\"\n\
+base_url = \"https://a.example.com/v1\"\n\
+\n\
+[model_providers.\"中转B\"]\n\
+name = \"中转 B\"\n\
+base_url = \"https://b.example.com/v1\"\n";
+
+        std::fs::write(dir.path().join("config.toml"), toml_content).unwrap();
+        std::fs::write(
+            dir.path().join("auth.json"),
+            "\u{FEFF}{ \"OPENAI_API_KEY\": \"sk-bom-ok\" }",
+        )
+        .unwrap();
+
+        let parsed = parse_codex_config_dir(dir.path()).unwrap();
+        // fake_inside_multiline ignored; bad_lan skipped; 3 valid providers imported
+        assert_eq!(parsed.providers.len(), 3);
+        assert_eq!(parsed.skipped_notices.len(), 1);
+        assert!(parsed.skipped_notices[0].contains("bad_lan"));
+
+        let dotted = parsed
+            .providers
+            .iter()
+            .find(|p| p.raw_id == "api.example.com")
+            .unwrap();
+        assert_eq!(dotted.name, "Dotted Relay (Codex)");
+        assert_eq!(
+            dotted.api_key.as_deref().map(String::as_str),
+            Some("sk-bom-ok")
+        );
+
+        let cn_a = parsed
+            .providers
+            .iter()
+            .find(|p| p.raw_id == "中转A")
+            .unwrap();
+        let cn_b = parsed
+            .providers
+            .iter()
+            .find(|p| p.raw_id == "中转B")
+            .unwrap();
+        assert_ne!(cn_a.sudex_id, cn_b.sudex_id);
+        assert!(cn_a.api_key.is_none());
+        assert!(cn_b.api_key.is_none());
+    }
+
+    #[test]
+    fn missing_codex_config_returns_friendly_error() {
+        let dir = TempDir::new().unwrap();
+        let err = parse_codex_config_dir(dir.path()).unwrap_err();
+        assert!(err.contains("未找到本机 Codex 配置文件"));
+    }
+}

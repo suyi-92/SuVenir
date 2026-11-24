@@ -3,9 +3,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
-use sudex_protocol::{ActionState, ConversationItem, ProviderProfile, WireProtocol};
+use sudex_protocol::{
+    ActionState, ConversationItem, ProviderProfile, ReasoningEffort, TurnRecord, TurnStatus,
+    WireProtocol,
+};
 
 pub const ADAPTER_VERSION: &str = "sudex-adapter-v1";
+pub const DEFAULT_RESPONSES_INSTRUCTIONS: &str = "你是 SuDex，安静、准确、务实的桌面智能助手。";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,6 +57,70 @@ pub struct StoredContinuation {
     pub history_prefix_hash: String,
     pub data: ContinuationData,
     pub created_at: i64,
+}
+
+/// Filters out items belonging to `TurnStatus::Failed` turns that produced neither
+/// non-empty assistant output nor any dispatched/executed tool action.
+/// Prevents failed-then-retried turns from duplicating the user prompt in model requests.
+pub fn filter_pure_failed_turn_items(
+    items: &[ConversationItem],
+    turns: &[TurnRecord],
+) -> Vec<ConversationItem> {
+    let failed_turn_ids: HashSet<&str> = turns
+        .iter()
+        .filter(|t| t.status == TurnStatus::Failed)
+        .map(|t| t.id.as_str())
+        .collect();
+    if failed_turn_ids.is_empty() {
+        return items.to_vec();
+    }
+
+    let mut failed_with_effective_output: HashSet<&str> = HashSet::new();
+    for item in items {
+        let Some(tid) = item.turn_id() else {
+            continue;
+        };
+        if !failed_turn_ids.contains(tid) {
+            continue;
+        }
+        match item {
+            ConversationItem::AssistantMessage { text, .. } if !text.trim().is_empty() => {
+                failed_with_effective_output.insert(tid);
+            }
+            ConversationItem::Action { state, .. }
+                if matches!(
+                    state,
+                    ActionState::Succeeded
+                        | ActionState::Failed
+                        | ActionState::Queued
+                        | ActionState::Running
+                        | ActionState::Unknown
+                ) =>
+            {
+                failed_with_effective_output.insert(tid);
+            }
+            _ => {}
+        }
+    }
+
+    let pure_failed_turns: HashSet<&str> = failed_turn_ids
+        .into_iter()
+        .filter(|tid| !failed_with_effective_output.contains(tid))
+        .collect();
+
+    if pure_failed_turns.is_empty() {
+        return items.to_vec();
+    }
+
+    items
+        .iter()
+        .filter(|item| {
+            item.turn_id()
+                .map(|tid| !pure_failed_turns.contains(tid))
+                .unwrap_or(true)
+        })
+        .cloned()
+        .collect()
 }
 
 pub fn compute_portable_history_hash(items: &[ConversationItem]) -> String {
@@ -492,6 +560,35 @@ pub fn compile_provider_request_with_context(
     system_instructions: Option<&str>,
     turn_contexts: Option<&HashMap<String, String>>,
 ) -> CompiledProviderRequest {
+    compile_provider_request_with_options(
+        provider,
+        model_id,
+        active_segment_id,
+        prior_items,
+        current_turn_items,
+        continuations,
+        tools,
+        active_segment_turn_ids,
+        system_instructions,
+        turn_contexts,
+        ReasoningEffort::Auto,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compile_provider_request_with_options(
+    provider: &ProviderProfile,
+    model_id: &str,
+    active_segment_id: &str,
+    prior_items: &[ConversationItem],
+    current_turn_items: &[ConversationItem],
+    continuations: &[StoredContinuation],
+    tools: &[ToolSpec],
+    active_segment_turn_ids: Option<&HashSet<String>>,
+    system_instructions: Option<&str>,
+    turn_contexts: Option<&HashMap<String, String>>,
+    reasoning_effort: ReasoningEffort,
+) -> CompiledProviderRequest {
     let prior_hash = compute_portable_history_hash(prior_items);
     let matching_latest = continuations.last().filter(|cont| {
         cont.segment_id == active_segment_id
@@ -519,14 +616,18 @@ pub fn compile_provider_request_with_context(
 
     match provider.protocol {
         WireProtocol::OpenAiResponses => compile_openai_responses(
+            provider,
             model_id,
+            active_segment_id,
             prior_items,
             current_turn_items,
-            matching_latest,
+            segment_chain_valid,
+            continuations,
             tools,
             active_segment_turn_ids,
             clean_system,
             turn_contexts,
+            reasoning_effort,
         ),
         WireProtocol::AnthropicMessages => compile_anthropic_messages(
             provider,
@@ -557,102 +658,135 @@ pub fn compile_provider_request_with_context(
     }
 }
 
+fn push_responses_typed_message(
+    input: &mut Vec<Value>,
+    role: &str,
+    content_type: &str,
+    text: &str,
+) {
+    if let Some(last) = input.last_mut() {
+        if last.get("type").and_then(Value::as_str) == Some("message")
+            && last.get("role").and_then(Value::as_str) == Some(role)
+        {
+            if let Some(first_part) = last
+                .get_mut("content")
+                .and_then(Value::as_array_mut)
+                .and_then(|arr| arr.last_mut())
+            {
+                if first_part.get("type").and_then(Value::as_str) == Some(content_type) {
+                    if let Some(prev_txt) = first_part.get("text").and_then(Value::as_str) {
+                        first_part["text"] = json!(format!("{prev_txt}\n\n{text}"));
+                        return;
+                    }
+                }
+            }
+        }
+    }
+    input.push(json!({
+        "type": "message",
+        "role": role,
+        "content": [{
+            "type": content_type,
+            "text": text,
+        }],
+    }));
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compile_openai_responses(
+    provider: &ProviderProfile,
     model_id: &str,
+    active_segment_id: &str,
     prior_items: &[ConversationItem],
     current_turn_items: &[ConversationItem],
-    matching_latest: Option<&StoredContinuation>,
+    segment_chain_valid: bool,
+    continuations: &[StoredContinuation],
     tools: &[ToolSpec],
     active_segment_turn_ids: Option<&HashSet<String>>,
     system_instructions: Option<&str>,
     turn_contexts: Option<&HashMap<String, String>>,
+    reasoning_effort: ReasoningEffort,
 ) -> CompiledProviderRequest {
-    let has_any_action = prior_items
-        .iter()
-        .chain(current_turn_items.iter())
-        .any(|it| matches!(it, ConversationItem::Action { .. }));
+    // Stateless Codex-compatible Responses mode (`store: false`):
+    // Always compile full portable context without relying on fragile server-side `previous_response_id`.
+    // Only replay same-segment encrypted reasoning items that are self-contained under `store: false`.
+    let mut reasoning_by_item: HashMap<&str, Vec<&Value>> = HashMap::new();
+    if segment_chain_valid {
+        for cont in continuations {
+            if cont.segment_id == active_segment_id
+                && cont.provider_id == provider.id
+                && cont.endpoint == provider.endpoint
+                && cont.protocol == WireProtocol::OpenAiResponses
+                && cont.model_id == model_id
+                && cont.adapter_version == ADAPTER_VERSION
+                && !cont.data.reasoning_items.is_empty()
+            {
+                if let Some(item_id) = cont.assistant_item_id.as_deref() {
+                    let encrypted: Vec<&Value> = cont
+                        .data
+                        .reasoning_items
+                        .iter()
+                        .filter(|ri| {
+                            ri.get("encrypted_content")
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| !s.is_empty())
+                        })
+                        .collect();
+                    if !encrypted.is_empty() {
+                        reasoning_by_item.insert(item_id, encrypted);
+                    }
+                }
+            }
+        }
+    }
 
-    // When local tool actions exist in the conversation, send full aligned input
-    // instead of skipping history via bare `previous_response_id`.
-    let prev_resp_id = if has_any_action {
-        None
-    } else {
-        matching_latest.and_then(|c| c.data.response_id.as_deref())
-    };
-
-    let item_refs: Vec<&ConversationItem> = if prev_resp_id.is_some() {
-        current_turn_items.iter().collect()
-    } else {
-        prior_items.iter().chain(current_turn_items.iter()).collect()
-    };
+    let item_refs: Vec<&ConversationItem> =
+        prior_items.iter().chain(current_turn_items.iter()).collect();
 
     let steps = build_logical_steps(
         &item_refs,
         active_segment_turn_ids,
         turn_contexts,
         !tools.is_empty(),
-        prev_resp_id.is_none(),
+        true,
     );
 
     let mut input: Vec<Value> = Vec::new();
+    let mut reused = false;
     for step in steps {
         match step {
             LogicalStep::UserText(txt) => {
-                if let Some(last) = input.last_mut() {
-                    if last.get("role").and_then(Value::as_str) == Some("user") {
-                        if let Some(prev_txt) = last.get("content").and_then(Value::as_str) {
-                            last["content"] = json!(format!("{prev_txt}\n\n{txt}"));
-                            continue;
+                push_responses_typed_message(&mut input, "user", "input_text", &txt);
+            }
+            LogicalStep::AssistantPlain { item_id, text } => {
+                if let Some(id) = item_id {
+                    if let Some(items) = reasoning_by_item.get(id) {
+                        for ri in items {
+                            input.push((*ri).clone());
+                            reused = true;
                         }
                     }
                 }
-                input.push(json!({
-                    "role": "user",
-                    "content": txt,
-                }));
-            }
-            LogicalStep::AssistantPlain { text, .. } => {
                 if text.trim().is_empty() {
                     continue;
                 }
-                if let Some(last) = input.last_mut() {
-                    if last.get("role").and_then(Value::as_str) == Some("assistant") {
-                        if let Some(prev_txt) = last.get("content").and_then(Value::as_str) {
-                            last["content"] = json!(format!("{prev_txt}\n\n{text}"));
-                            continue;
+                push_responses_typed_message(&mut input, "assistant", "output_text", &text);
+            }
+            LogicalStep::AssistantToolStep {
+                item_id,
+                text,
+                calls,
+            } => {
+                if let Some(id) = item_id {
+                    if let Some(items) = reasoning_by_item.get(id) {
+                        for ri in items {
+                            input.push((*ri).clone());
+                            reused = true;
                         }
                     }
                 }
-                input.push(json!({
-                    "role": "assistant",
-                    "content": text,
-                }));
-            }
-            LogicalStep::AssistantToolStep { text, calls, .. } => {
                 if !text.trim().is_empty() {
-                    if let Some(last) = input.last_mut() {
-                        if last.get("role").and_then(Value::as_str) == Some("assistant") {
-                            if let Some(prev_txt) = last.get("content").and_then(Value::as_str) {
-                                last["content"] = json!(format!("{prev_txt}\n\n{text}"));
-                            } else {
-                                input.push(json!({
-                                    "role": "assistant",
-                                    "content": text,
-                                }));
-                            }
-                        } else {
-                            input.push(json!({
-                                "role": "assistant",
-                                "content": text,
-                            }));
-                        }
-                    } else {
-                        input.push(json!({
-                            "role": "assistant",
-                            "content": text,
-                        }));
-                    }
+                    push_responses_typed_message(&mut input, "assistant", "output_text", &text);
                 }
                 for call in &calls {
                     input.push(json!({
@@ -673,18 +807,21 @@ fn compile_openai_responses(
         }
     }
 
+    let instructions = system_instructions.unwrap_or(DEFAULT_RESPONSES_INSTRUCTIONS);
     let mut body = json!({
         "model": model_id,
         "stream": true,
+        "store": false,
+        "instructions": instructions,
         "input": input,
     });
 
-    if let Some(sys) = system_instructions {
-        body["instructions"] = json!(sys);
-    }
-
-    if let Some(resp_id) = prev_resp_id {
-        body["previous_response_id"] = json!(resp_id);
+    if reasoning_effort != ReasoningEffort::Auto {
+        body["reasoning"] = json!({
+            "effort": reasoning_effort.as_str(),
+            "summary": "auto",
+        });
+        body["include"] = json!(["reasoning.encrypted_content"]);
     }
 
     if !tools.is_empty() {
@@ -704,7 +841,7 @@ fn compile_openai_responses(
 
     CompiledProviderRequest {
         body,
-        reused_continuation: prev_resp_id.is_some(),
+        reused_continuation: reused,
     }
 }
 
@@ -1114,6 +1251,7 @@ mod tests {
                 id: "a0".into(),
                 turn_id: "t0".into(),
                 text: "残留前言".into(),
+                reasoning_text: None,
                 provider_id: "deepseek".into(),
                 model_id: "deepseek-reasoner".into(),
                 streaming: false,
@@ -1131,6 +1269,7 @@ mod tests {
                 id: "a1-empty".into(),
                 turn_id: "t1".into(),
                 text: "   ".into(),
+                reasoning_text: None,
                 provider_id: "deepseek".into(),
                 model_id: "deepseek-reasoner".into(),
                 streaming: false,
@@ -1148,6 +1287,7 @@ mod tests {
                 id: "a2".into(),
                 turn_id: "t2".into(),
                 text: "我先检查一下配置。".into(),
+                reasoning_text: None,
                 provider_id: "deepseek".into(),
                 model_id: "deepseek-reasoner".into(),
                 streaming: false,
@@ -1220,6 +1360,7 @@ mod tests {
                 id: "a1".into(),
                 turn_id: "turn-1".into(),
                 text: "我先读取它们".into(),
+                reasoning_text: None,
                 provider_id: "anthropic".into(),
                 model_id: "claude".into(),
                 streaming: false,
@@ -1403,6 +1544,7 @@ mod tests {
                 id: "asst-step-1".into(),
                 turn_id: "turn-p1".into(),
                 text: "我将并行更新两个文件。".into(),
+                reasoning_text: None,
                 provider_id: "p1".into(),
                 model_id: "m1".into(),
                 streaming: false,
@@ -1613,6 +1755,7 @@ mod tests {
                 id: "asst-async".into(),
                 turn_id: "turn-async".into(),
                 text: "已提交三项任务".into(),
+                reasoning_text: None,
                 provider_id: "p1".into(),
                 model_id: "m1".into(),
                 streaming: false,
@@ -1780,5 +1923,212 @@ mod tests {
         let ch_msgs = ch_req.body["messages"].as_array().unwrap();
         assert_eq!(ch_msgs.len(), 5, "[user, 1 assistant, tool_q, tool_u, tool_r]");
         assert_eq!(ch_msgs[1]["tool_calls"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn openai_responses_uses_codex_typed_items_stateless_store_false_and_reasoning_effort() {
+        let provider = ProviderProfile {
+            id: "openai".into(),
+            name: "OpenAI".into(),
+            protocol: WireProtocol::OpenAiResponses,
+            endpoint: "https://zzz.suyi92.com/v1".into(),
+            has_api_key: true,
+            is_local_loopback: false,
+            models: Vec::new(),
+            default_model: "gpt-5.4".into(),
+            external_consent_granted: true,
+            verified_at: None,
+            capabilities: ModelCapabilities::default(),
+        };
+        let prior = vec![
+            ConversationItem::UserMessage {
+                id: "u1".into(),
+                turn_id: "t1".into(),
+                text: "第一问".into(),
+                context_label: None,
+                created_at: 1,
+            },
+            ConversationItem::AssistantMessage {
+                id: "a1".into(),
+                turn_id: "t1".into(),
+                text: "第一答".into(),
+                reasoning_text: Some("这是不应串协议下发的思考摘要".into()),
+                provider_id: "openai".into(),
+                model_id: "gpt-5.4".into(),
+                streaming: false,
+                interrupted: false,
+                created_at: 2,
+            },
+        ];
+        let current = vec![ConversationItem::UserMessage {
+            id: "u2".into(),
+            turn_id: "t2".into(),
+            text: "第二问".into(),
+            context_label: None,
+            created_at: 3,
+        }];
+
+        let compiled = compile_provider_request_with_options(
+            &provider,
+            "gpt-5.4",
+            "seg-1",
+            &prior,
+            &current,
+            &[],
+            &[],
+            None,
+            None,
+            None,
+            ReasoningEffort::High,
+        );
+        assert_eq!(compiled.body["store"], false);
+        assert!(compiled.body.get("previous_response_id").is_none());
+        assert_eq!(compiled.body["instructions"], DEFAULT_RESPONSES_INSTRUCTIONS);
+        assert_eq!(compiled.body["reasoning"]["effort"], "high");
+        assert_eq!(compiled.body["reasoning"]["summary"], "auto");
+        assert_eq!(
+            compiled.body["include"],
+            json!(["reasoning.encrypted_content"])
+        );
+
+        let input = compiled.body["input"].as_array().unwrap();
+        assert_eq!(input.len(), 3);
+        assert_eq!(input[0]["type"], "message");
+        assert_eq!(input[0]["role"], "user");
+        assert_eq!(input[0]["content"][0]["type"], "input_text");
+        assert_eq!(input[0]["content"][0]["text"], "第一问");
+        assert_eq!(input[1]["type"], "message");
+        assert_eq!(input[1]["role"], "assistant");
+        assert_eq!(input[1]["content"][0]["type"], "output_text");
+        assert_eq!(input[1]["content"][0]["text"], "第一答");
+        assert_eq!(input[2]["content"][0]["text"], "第二问");
+
+        // Auto effort omits `reasoning`, and Chat Completions never sends unknown `reasoning` field
+        let auto_compiled = compile_provider_request_with_options(
+            &provider,
+            "gpt-5.4",
+            "seg-1",
+            &prior,
+            &current,
+            &[],
+            &[],
+            None,
+            None,
+            None,
+            ReasoningEffort::Auto,
+        );
+        assert!(auto_compiled.body.get("reasoning").is_none());
+        assert!(auto_compiled.body.get("include").is_none());
+
+        let chat_provider = ProviderProfile {
+            protocol: WireProtocol::OpenAiChatCompletions,
+            ..provider
+        };
+        let chat_compiled = compile_provider_request_with_options(
+            &chat_provider,
+            "deepseek-chat",
+            "seg-2",
+            &prior,
+            &current,
+            &[],
+            &[],
+            None,
+            None,
+            None,
+            ReasoningEffort::Xhigh,
+        );
+        assert!(chat_compiled.body.get("reasoning").is_none());
+        assert!(!serde_json::to_string(&chat_compiled.body)
+            .unwrap()
+            .contains("这是不应串协议下发的思考摘要"));
+    }
+
+    #[test]
+    fn filter_pure_failed_turns_drops_empty_failures_but_keeps_partial_output_or_executed_actions() {
+        let turns = vec![
+            TurnRecord {
+                id: "t-fail-pure".into(),
+                thread_id: "th1".into(),
+                client_command_id: "c1".into(),
+                provider_id: "openai".into(),
+                model_id: "gpt-5.4".into(),
+                status: TurnStatus::Failed,
+                error: Some("HTTP 404".into()),
+                started_at: 1,
+                finished_at: Some(2),
+            },
+            TurnRecord {
+                id: "t-fail-partial".into(),
+                thread_id: "th1".into(),
+                client_command_id: "c2".into(),
+                provider_id: "openai".into(),
+                model_id: "gpt-5.4".into(),
+                status: TurnStatus::Failed,
+                error: Some("stream dropped".into()),
+                started_at: 3,
+                finished_at: Some(4),
+            },
+            TurnRecord {
+                id: "t-ok".into(),
+                thread_id: "th1".into(),
+                client_command_id: "c3".into(),
+                provider_id: "openai".into(),
+                model_id: "gpt-5.4".into(),
+                status: TurnStatus::Completed,
+                error: None,
+                started_at: 5,
+                finished_at: Some(6),
+            },
+        ];
+
+        let items = vec![
+            ConversationItem::UserMessage {
+                id: "u1".into(),
+                turn_id: "t-fail-pure".into(),
+                text: "纯失败提问".into(),
+                context_label: None,
+                created_at: 1,
+            },
+            ConversationItem::AssistantMessage {
+                id: "a1".into(),
+                turn_id: "t-fail-pure".into(),
+                text: String::new(),
+                reasoning_text: None,
+                provider_id: "openai".into(),
+                model_id: "gpt-5.4".into(),
+                streaming: false,
+                interrupted: true,
+                created_at: 2,
+            },
+            ConversationItem::UserMessage {
+                id: "u2".into(),
+                turn_id: "t-fail-partial".into(),
+                text: "半途失败提问".into(),
+                context_label: None,
+                created_at: 3,
+            },
+            ConversationItem::AssistantMessage {
+                id: "a2".into(),
+                turn_id: "t-fail-partial".into(),
+                text: "已经输出了一半有效内容".into(),
+                reasoning_text: None,
+                provider_id: "openai".into(),
+                model_id: "gpt-5.4".into(),
+                streaming: false,
+                interrupted: true,
+                created_at: 4,
+            },
+            ConversationItem::UserMessage {
+                id: "u3".into(),
+                turn_id: "t-ok".into(),
+                text: "重试成功提问".into(),
+                context_label: None,
+                created_at: 5,
+            },
+        ];
+
+        let filtered = filter_pure_failed_turn_items(&items, &turns);
+        let ids: Vec<&str> = filtered.iter().map(|i| i.id()).collect();
+        assert_eq!(ids, vec!["u2", "a2", "u3"]);
     }
 }

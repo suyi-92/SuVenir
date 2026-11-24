@@ -4,11 +4,13 @@ use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashSet;
 use std::path::Path;
 use sudex_protocol::{
-    ActionState, ConversationItem, HistoryBucket, HistoryGroup, HistoryOverview, HistorySearchHit,
-    HistorySearchResult, ModelCapabilities, ModelOption, ModelSelection, NoticeTone,
-    OperationState, ProviderProfile, SearchStrategy, ThreadSnapshot, ThreadSummary, TurnRecord,
-    TurnStatus, WireProtocol,
+    ActionState, ApprovalMode, ConversationItem, HistoryBucket, HistoryGroup, HistoryOverview,
+    HistorySearchHit, HistorySearchResult, ModelCapabilities, ModelOption, ModelSelection,
+    NoticeTone, OperationState, ProviderProfile, ReasoningEffort, SearchStrategy, ThreadSnapshot,
+    ThreadSummary, TurnRecord, TurnStatus, WireProtocol,
 };
+
+const MAX_RECENT_WORKSPACES: usize = 8;
 
 #[derive(Debug, Clone)]
 pub struct ThreadRow {
@@ -21,6 +23,8 @@ pub struct ThreadRow {
     pub has_local_history: bool,
     pub active_segment_id: String,
     pub updated_at: i64,
+    pub reasoning_effort: ReasoningEffort,
+    pub approval_mode: ApprovalMode,
 }
 
 pub struct HistoryStore {
@@ -161,9 +165,41 @@ impl HistoryStore {
         .map_err(|e| format!("初始化 SQLite 表结构失败：{e}"))?;
 
         let mut store = Self { conn };
+        store.migrate_schema()?;
         store.seed_default_providers_if_empty(secrets, now_ms)?;
         store.recover_unfinished_state(now_ms)?;
         Ok(store)
+    }
+
+    fn migrate_schema(&self) -> Result<(), String> {
+        let mut stmt = self
+            .conn
+            .prepare("PRAGMA table_info(threads)")
+            .map_err(|e| format!("检查会话表结构失败：{e}"))?;
+        let cols: HashSet<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|e| format!("遍历会话表字段失败：{e}"))?
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("读取会话表字段失败：{e}"))?;
+        drop(stmt);
+
+        if !cols.contains("reasoning_effort") {
+            self.conn
+                .execute(
+                    "ALTER TABLE threads ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT 'auto'",
+                    [],
+                )
+                .map_err(|e| format!("升级 threads.reasoning_effort 字段失败：{e}"))?;
+        }
+        if !cols.contains("approval_mode") {
+            self.conn
+                .execute(
+                    "ALTER TABLE threads ADD COLUMN approval_mode TEXT NOT NULL DEFAULT 'confirmWrites'",
+                    [],
+                )
+                .map_err(|e| format!("升级 threads.approval_mode 字段失败：{e}"))?;
+        }
+        Ok(())
     }
 
     fn seed_default_providers_if_empty(
@@ -461,6 +497,45 @@ impl HistoryStore {
         Ok(())
     }
 
+    pub fn list_recent_workspaces(&self) -> Vec<String> {
+        self.get_metadata("recent_workspaces")
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .take(MAX_RECENT_WORKSPACES)
+            .collect()
+    }
+
+    pub fn record_recent_workspace(&self, path: &str, now_ms: i64) -> Result<Vec<String>, String> {
+        let trimmed = path.trim();
+        if trimmed.is_empty() {
+            return Ok(self.list_recent_workspaces());
+        }
+        let existing = self.list_recent_workspaces();
+        let mut next = Vec::with_capacity(MAX_RECENT_WORKSPACES);
+        next.push(trimmed.to_string());
+        for item in existing {
+            #[cfg(windows)]
+            let is_same = item.eq_ignore_ascii_case(trimmed);
+            #[cfg(not(windows))]
+            let is_same = item == trimmed;
+            if !is_same {
+                next.push(item);
+                if next.len() >= MAX_RECENT_WORKSPACES {
+                    break;
+                }
+            }
+        }
+        let encoded = serde_json::to_string(&next)
+            .map_err(|e| format!("序列化最近工作区列表失败：{e}"))?;
+        self.set_metadata("recent_workspaces", Some(&encoded), now_ms)?;
+        Ok(next)
+    }
+
     pub fn turn_ids_for_segment(
         &self,
         thread_id: &str,
@@ -611,6 +686,130 @@ impl HistoryStore {
         Ok(())
     }
 
+    pub fn migrate_threads_from_deleted_provider(
+        &mut self,
+        deleted_provider_id: &str,
+        fallback_provider_id: &str,
+        fallback_model_id: &str,
+        new_segment_prefix: &str,
+        now_ms: i64,
+    ) -> Result<Vec<String>, String> {
+        let rows: Vec<(String, String, Option<String>)> = {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, active_provider_id, pending_switch_json FROM threads")
+                .map_err(|e| format!("查询待迁移会话失败：{e}"))?;
+            let mapped = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                })
+                .map_err(|e| format!("遍历待迁移会话失败：{e}"))?;
+            mapped
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("读取待迁移会话失败：{e}"))?
+        };
+
+        let mut affected = Vec::new();
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| format!("开启会话迁移事务失败：{e}"))?;
+        for (idx, (thread_id, active_provider_id, pending_json)) in rows.into_iter().enumerate() {
+            let active_hit = active_provider_id == deleted_provider_id;
+            let pending_hit = pending_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<ModelSelection>(s).ok())
+                .is_some_and(|sel| sel.provider_id == deleted_provider_id);
+
+            if active_hit {
+                let next_seg = format!("{new_segment_prefix}-{idx}");
+                if pending_hit {
+                    tx.execute(
+                        "UPDATE threads
+                         SET active_provider_id = ?1, active_model_id = ?2, pending_switch_json = NULL, active_segment_id = ?3, updated_at = ?4
+                         WHERE id = ?5",
+                        params![
+                            fallback_provider_id,
+                            fallback_model_id,
+                            next_seg,
+                            now_ms,
+                            thread_id
+                        ],
+                    )
+                    .map_err(|e| format!("迁移受影响会话失败：{e}"))?;
+                } else {
+                    tx.execute(
+                        "UPDATE threads
+                         SET active_provider_id = ?1, active_model_id = ?2, active_segment_id = ?3, updated_at = ?4
+                         WHERE id = ?5",
+                        params![
+                            fallback_provider_id,
+                            fallback_model_id,
+                            next_seg,
+                            now_ms,
+                            thread_id
+                        ],
+                    )
+                    .map_err(|e| format!("迁移受影响会话失败：{e}"))?;
+                }
+                affected.push(thread_id);
+            } else if pending_hit {
+                tx.execute(
+                    "UPDATE threads SET pending_switch_json = NULL, updated_at = ?1 WHERE id = ?2",
+                    params![now_ms, thread_id],
+                )
+                .map_err(|e| format!("清理失效待切换模型失败：{e}"))?;
+                affected.push(thread_id);
+            }
+        }
+        tx.commit()
+            .map_err(|e| format!("提交会话迁移事务失败：{e}"))?;
+        Ok(affected)
+    }
+
+    pub fn replace_all_providers(
+        &mut self,
+        profiles: &[ProviderProfile],
+        now_ms: i64,
+    ) -> Result<(), String> {
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| format!("开启同步共享服务商事务失败：{e}"))?;
+        tx.execute("DELETE FROM providers", [])
+            .map_err(|e| format!("清理旧服务商记录失败：{e}"))?;
+        for (idx, profile) in profiles.iter().enumerate() {
+            let models_json = serde_json::to_string(&profile.models)
+                .map_err(|e| format!("序列化模型列表失败：{e}"))?;
+            let caps_json = serde_json::to_string(&profile.capabilities)
+                .map_err(|e| format!("序列化模型能力失败：{e}"))?;
+            tx.execute(
+                "INSERT INTO providers (id, name, protocol, endpoint, models_json, default_model, external_consent_granted, verified_at, capabilities_json, sort_order, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    profile.id,
+                    profile.name,
+                    profile.protocol.as_str(),
+                    profile.endpoint,
+                    models_json,
+                    profile.default_model,
+                    i32::from(profile.external_consent_granted),
+                    profile.verified_at,
+                    caps_json,
+                    idx as i64,
+                    now_ms,
+                ],
+            )
+            .map_err(|e| format!("写入同步服务商失败：{e}"))?;
+        }
+        tx.commit()
+            .map_err(|e| format!("提交共享服务商同步事务失败：{e}"))
+    }
+
     pub fn set_provider_verified(&self, provider_id: &str, verified_at: i64) -> Result<(), String> {
         self.conn
             .execute(
@@ -636,6 +835,7 @@ impl HistoryStore {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn create_thread(
         &mut self,
         id: &str,
@@ -644,6 +844,8 @@ impl HistoryStore {
         provider_id: &str,
         model_id: &str,
         segment_id: &str,
+        reasoning_effort: ReasoningEffort,
+        approval_mode: ApprovalMode,
         now_ms: i64,
     ) -> Result<ThreadRow, String> {
         let tx = self
@@ -651,9 +853,19 @@ impl HistoryStore {
             .transaction()
             .map_err(|e| format!("开启创建会话事务失败：{e}"))?;
         tx.execute(
-            "INSERT INTO threads (id, title, scope_label, active_provider_id, active_model_id, pending_switch_json, has_local_history, active_segment_id, updated_at, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, NULL, 0, ?6, ?7, ?7)",
-            params![id, title, scope_label, provider_id, model_id, segment_id, now_ms],
+            "INSERT INTO threads (id, title, scope_label, active_provider_id, active_model_id, pending_switch_json, has_local_history, active_segment_id, updated_at, created_at, reasoning_effort, approval_mode)
+             VALUES (?1, ?2, ?3, ?4, ?5, NULL, 0, ?6, ?7, ?7, ?8, ?9)",
+            params![
+                id,
+                title,
+                scope_label,
+                provider_id,
+                model_id,
+                segment_id,
+                now_ms,
+                reasoning_effort.as_str(),
+                approval_mode.as_str(),
+            ],
         )
         .map_err(|e| format!("写入新会话失败：{e}"))?;
         tx.execute(
@@ -674,13 +886,15 @@ impl HistoryStore {
             has_local_history: false,
             active_segment_id: segment_id.to_string(),
             updated_at: now_ms,
+            reasoning_effort,
+            approval_mode,
         })
     }
 
     pub fn get_thread_row(&self, thread_id: &str) -> Result<Option<ThreadRow>, String> {
         self.conn
             .query_row(
-                "SELECT id, title, scope_label, active_provider_id, active_model_id, pending_switch_json, has_local_history, active_segment_id, updated_at
+                "SELECT id, title, scope_label, active_provider_id, active_model_id, pending_switch_json, has_local_history, active_segment_id, updated_at, reasoning_effort, approval_mode
                  FROM threads WHERE id = ?1",
                 params![thread_id],
                 |row| {
@@ -688,6 +902,8 @@ impl HistoryStore {
                     let pending_model_switch = pending_raw
                         .as_deref()
                         .and_then(|s| serde_json::from_str::<ModelSelection>(s).ok());
+                    let effort_raw: String = row.get(9)?;
+                    let approval_raw: String = row.get(10)?;
                     Ok(ThreadRow {
                         id: row.get(0)?,
                         title: row.get(1)?,
@@ -698,6 +914,8 @@ impl HistoryStore {
                         has_local_history: row.get::<_, i32>(6)? != 0,
                         active_segment_id: row.get(7)?,
                         updated_at: row.get(8)?,
+                        reasoning_effort: ReasoningEffort::from_db(&effort_raw),
+                        approval_mode: ApprovalMode::from_db(&approval_raw),
                     })
                 },
             )
@@ -713,7 +931,8 @@ impl HistoryStore {
             .conn
             .prepare(
                 "SELECT t.id, t.title, t.scope_label, t.active_provider_id, t.active_model_id, t.pending_switch_json, t.has_local_history, t.updated_at,
-                        (SELECT id FROM turns WHERE thread_id = t.id AND status = 'running' LIMIT 1)
+                        (SELECT id FROM turns WHERE thread_id = t.id AND status = 'running' LIMIT 1),
+                        t.reasoning_effort, t.approval_mode
                  FROM threads t
                  ORDER BY t.updated_at DESC, t.rowid DESC",
             )
@@ -731,6 +950,8 @@ impl HistoryStore {
                 } else {
                     db_running
                 };
+                let effort_raw: String = row.get(9)?;
+                let approval_raw: String = row.get(10)?;
                 Ok(ThreadSummary {
                     id,
                     title: row.get(1)?,
@@ -741,6 +962,8 @@ impl HistoryStore {
                     has_local_history: row.get::<_, i32>(6)? != 0,
                     running_turn_id,
                     updated_at: row.get(7)?,
+                    reasoning_effort: ReasoningEffort::from_db(&effort_raw),
+                    approval_mode: ApprovalMode::from_db(&approval_raw),
                 })
             })
             .map_err(|e| format!("遍历会话列表失败：{e}"))?
@@ -767,7 +990,30 @@ impl HistoryStore {
             has_local_history: row.has_local_history,
             running_turn_id,
             updated_at: row.updated_at,
+            reasoning_effort: row.reasoning_effort,
+            approval_mode: row.approval_mode,
         }))
+    }
+
+    pub fn update_thread_settings(
+        &self,
+        thread_id: &str,
+        reasoning_effort: ReasoningEffort,
+        approval_mode: ApprovalMode,
+        now_ms: i64,
+    ) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE threads SET reasoning_effort = ?1, approval_mode = ?2, updated_at = ?3 WHERE id = ?4",
+                params![
+                    reasoning_effort.as_str(),
+                    approval_mode.as_str(),
+                    now_ms,
+                    thread_id,
+                ],
+            )
+            .map_err(|e| format!("更新会话推理与审批策略失败：{e}"))?;
+        Ok(())
     }
 
     pub fn update_thread_title(
@@ -1275,6 +1521,8 @@ impl HistoryStore {
             items,
             latest_seq,
             updated_at: row.updated_at,
+            reasoning_effort: row.reasoning_effort,
+            approval_mode: row.approval_mode,
         }))
     }
 

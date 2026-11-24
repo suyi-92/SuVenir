@@ -21,6 +21,9 @@ test('zero horizontal overflow across workspace and 360px sidebar modes in both 
 }) => {
   await page.goto('/');
   await expect(page.getByTestId('sudex-workspace-frame')).toBeVisible();
+  // Verify debug shell remnants are removed from production topbar
+  await expect(page.getByText('Stage 2')).toHaveCount(0);
+  await expect(page.getByText('360px 侧栏预览')).toHaveCount(0);
   await assertNoHorizontalOverflow(page);
 
   // Toggle theme (ThemeToggle switches light/dark)
@@ -28,8 +31,8 @@ test('zero horizontal overflow across workspace and 360px sidebar modes in both 
   await themeBtn.click();
   await assertNoHorizontalOverflow(page);
 
-  // Switch to 360px sidebar preview mode
-  await page.getByText('360px 侧栏预览').click();
+  // Navigate to isolated 360px sidebar mode via query parameter `?mode=sidebar`
+  await page.goto('/?mode=sidebar');
   const sidebarFrame = page.getByTestId('sudex-sidebar-frame');
   await expect(sidebarFrame).toBeVisible();
 
@@ -39,7 +42,7 @@ test('zero horizontal overflow across workspace and 360px sidebar modes in both 
   await assertNoHorizontalOverflow(page);
 
   // Switch theme again in 360px mode
-  await themeBtn.click();
+  await page.locator('header.sudex-app-topbar button').last().click();
   await assertNoHorizontalOverflow(page);
 });
 
@@ -171,4 +174,105 @@ test('model selector switches models in-place and settings view saves provider c
   await nameInput.fill('DeepSeek 主力节点');
   await page.getByTestId('sudex-save-provider-btn').click();
   await expect(page.getByText('已保存服务商「DeepSeek 主力节点」配置')).toBeVisible();
+});
+
+test('settings supports Base URL live preview, draft test without saving, model fetch/filter/check, and Codex read-only import', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page.getByTestId('sudex-settings-btn').click();
+  await expect(page.getByTestId('sudex-settings-view')).toBeVisible();
+
+  // 1. Click OpenAI-compatible preset & type Base URL -> live resolved URL preview updates
+  await page.getByTestId('sudex-preset-openai-compat').click();
+  const endpointInput = page.getByTestId('sudex-provider-endpoint-input');
+  await endpointInput.fill('https://zzz.suyi92.com/v1');
+  await expect(page.getByTestId('sudex-resolved-endpoint-preview')).toContainText(
+    'https://zzz.suyi92.com/v1/responses',
+  );
+
+  // Fill inline API key -> test unsaved draft directly (WITHOUT clicking save!)
+  await page.getByTestId('sudex-provider-apikey-input').fill('sk-draft-live-check');
+  await page.getByTestId('sudex-test-provider-btn').click();
+  await expect(page.getByTestId('sudex-settings-feedback')).toContainText(
+    'https://zzz.suyi92.com/v1/responses',
+  );
+
+  // 2. Fetch models from draft Base URL, filter by keyword, and check a model into list
+  await page.getByTestId('sudex-fetch-models-btn').click();
+  const fetchedPanel = page.getByTestId('sudex-fetched-models-panel');
+  await expect(fetchedPanel).toBeVisible();
+
+  await page.getByTestId('sudex-fetched-models-filter').fill('codex');
+  const codexRow = page.getByTestId('sudex-fetched-model-gpt-5.4-codex');
+  await expect(codexRow).toBeVisible();
+  await codexRow.getByRole('checkbox').click();
+  await expect(page.locator('.sudex-model-item-row', { hasText: 'gpt-5.4-codex' })).toBeVisible();
+
+  // 3. Import local Codex config (read-only)
+  await page.getByTestId('sudex-import-codex-btn').click();
+  await expect(page.getByTestId('sudex-settings-feedback')).toContainText('SuRelay (Codex)');
+  await expect(page.getByTestId('sudex-provider-endpoint-input')).toHaveValue(
+    'https://zzz.suyi92.com/v1',
+  );
+  await assertNoHorizontalOverflow(page);
+});
+
+test('Codex composer controls (reasoning effort, approval mode), collapsible reasoning stream, and failed turn retry/settings actions', async ({
+  page,
+}) => {
+  await page.goto('/?streamDelay=15');
+  await page.getByTestId('sudex-new-thread-btn').click();
+
+  // 1. Switch reasoning effort to "高" and send a turn -> collapsible reasoning block renders
+  await page.getByTestId('sudex-reasoning-selector').click();
+  await page.getByRole('menuitem', { name: '思考强度：高' }).click();
+  await expect(page.getByTestId('sudex-reasoning-selector')).toContainText('高');
+
+  const composer = page.getByTestId('sudex-composer-input');
+  await composer.fill('验证可折叠思考过程');
+  await composer.press('Enter');
+
+  const reasoningBlock = page.getByTestId('sudex-reasoning-block').first();
+  await expect(reasoningBlock).toBeVisible();
+  await expect(page.locator('.sudex-item-assistant').first()).toContainText('portable-items-only');
+  await expect(page.getByTestId('sudex-stop-btn')).toHaveCount(0);
+  // Expand collapsible reasoning block
+  await reasoningBlock.getByText('思考过程').click();
+  await expect(reasoningBlock).toContainText('拆解问题边界');
+
+  // 2. Trigger a failed turn -> Retry & Check API Settings actions appear; Retry succeeds cleanly
+  await composer.fill('[fail-once] 测试接口 404 重试闭环');
+  await composer.press('Enter');
+
+  const failActions = page.getByTestId('sudex-failed-turn-actions');
+  await expect(failActions).toBeVisible();
+  await expect(page.getByText(/HTTP 404/)).toBeVisible();
+  // Failed empty assistant turn should NOT display an orphan "已中断" badge
+  await expect(page.getByText('已中断')).toHaveCount(0);
+
+  // Check API Settings jumps directly to settings view, then go back and click Retry while preserving user's unsent draft!
+  await page.getByTestId('sudex-check-api-settings-btn').click();
+  await expect(page.getByTestId('sudex-settings-view')).toBeVisible();
+  await page.getByTestId('sudex-back-to-chat').click();
+
+  await composer.fill('保留我新写的草稿');
+  await page.getByTestId('sudex-retry-turn-btn').click();
+  await expect(page.locator('.sudex-item-assistant').last()).toContainText('portable-items-only');
+  await expect(page.getByTestId('sudex-stop-btn')).toHaveCount(0);
+  // Retrying must NOT wipe user's active composer draft, and old Retry button hides once newer turn completes
+  await expect(composer).toHaveValue('保留我新写的草稿');
+  await expect(page.getByTestId('sudex-retry-turn-btn')).toHaveCount(0);
+
+  // 3. Switch approval mode to WorkspaceAuto in workspace mode; verify sidebar mode hides approval mode toggle!
+  await page.getByTestId('sudex-approval-mode-selector').click();
+  await page.getByRole('menuitem', { name: '工作区改文件自动批准（命令仍确认）' }).click();
+  await expect(page.getByTestId('sudex-approval-mode-selector')).toContainText('工作区自动改文件');
+  await assertNoHorizontalOverflow(page);
+
+  await page.setViewportSize({ width: 360, height: 760 });
+  await page.goto('/?mode=sidebar&streamDelay=15');
+  await expect(page.getByTestId('sudex-reasoning-selector')).toBeVisible();
+  await expect(page.getByTestId('sudex-approval-mode-selector')).toHaveCount(0);
+  await assertNoHorizontalOverflow(page);
 });

@@ -3,6 +3,10 @@ name = "sudex-runtime"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = []
+network-extras = ["reqwest/system-proxy", "reqwest/gzip", "reqwest/deflate"]
+
 [dependencies]
 sudex-protocol = { path = "../protocol" }
 serde.workspace = true

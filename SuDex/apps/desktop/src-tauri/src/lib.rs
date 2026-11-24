@@ -1,10 +1,11 @@
 use std::sync::Arc;
 use sudex_local_tools::LocalCodingToolProvider;
 use sudex_protocol::{
-    CreateThreadInput, HistoryOverview, HistorySearchResult, ProviderProfile, ProviderTestResult,
+    CreateThreadInput, FetchModelsResult, FetchProviderModelsInput, HistoryOverview,
+    HistorySearchResult, ImportCodexConfigResult, ProviderProfile, ProviderTestResult,
     RespondApprovalInput, RuntimeEvent, SaveProviderInput, SelectModelInput, SelectModelResult,
-    SetWorkspaceInput, StartTurnInput, StartTurnOutcome, ThreadSnapshot, ThreadSummary,
-    WorkspaceInfo,
+    SetWorkspaceInput, StartTurnInput, StartTurnOutcome, TestProviderDraftInput, ThreadSnapshot,
+    ThreadSummary, UpdateThreadSettingsInput, WorkspaceInfo,
 };
 use sudex_runtime::credentials::SecretStore;
 use sudex_runtime::SuDexRuntime;
@@ -147,6 +148,53 @@ async fn sudex_test_provider(
 }
 
 #[tauri::command]
+async fn sudex_test_provider_draft(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: TestProviderDraftInput,
+) -> Result<ProviderTestResult, String> {
+    runtime.test_provider_draft(input).await
+}
+
+#[tauri::command]
+async fn sudex_fetch_provider_models(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: FetchProviderModelsInput,
+) -> Result<FetchModelsResult, String> {
+    runtime.fetch_provider_models(input).await
+}
+
+#[tauri::command]
+fn sudex_import_codex_config(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+) -> Result<ImportCodexConfigResult, String> {
+    runtime.import_codex_config()
+}
+
+#[tauri::command]
+fn sudex_update_thread_settings(
+    runtime: State<'_, Arc<SuDexRuntime>>,
+    input: UpdateThreadSettingsInput,
+) -> Result<ThreadSnapshot, String> {
+    runtime.update_thread_settings(input)
+}
+
+#[tauri::command]
+async fn sudex_pick_workspace_folder(
+    window: tauri::WebviewWindow,
+) -> Result<Option<String>, String> {
+    let picker = rfd::FileDialog::new()
+        .set_parent(&window)
+        .set_title("选择本地工程目录");
+    tauri::async_runtime::spawn_blocking(move || {
+        picker
+            .pick_folder()
+            .map(|p| p.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("打开系统文件夹选择对话框失败：{e}"))
+}
+
+#[tauri::command]
 fn sudex_events_after(
     runtime: State<'_, Arc<SuDexRuntime>>,
     thread_id: Option<String>,
@@ -163,8 +211,14 @@ pub fn run() {
                 .app_local_data_dir()
                 .map_err(|e| format!("无法获取应用本地数据目录：{e}"))?;
             let db_path = data_dir.join("sudex-history.sqlite3");
-            let runtime = SuDexRuntime::open(
+            let shared_providers_path = data_dir
+                .parent()
+                .unwrap_or(data_dir.as_path())
+                .join("SuDex")
+                .join("providers-v1.json");
+            let runtime = SuDexRuntime::open_with_shared_providers(
                 &db_path,
+                Some(&shared_providers_path),
                 default_secret_store(),
                 Arc::new(LocalCodingToolProvider::default()),
             )?;
@@ -204,6 +258,11 @@ pub fn run() {
             sudex_save_provider,
             sudex_delete_provider,
             sudex_test_provider,
+            sudex_test_provider_draft,
+            sudex_fetch_provider_models,
+            sudex_import_codex_config,
+            sudex_update_thread_settings,
+            sudex_pick_workspace_folder,
             sudex_events_after,
         ])
         .run(tauri::generate_context!())

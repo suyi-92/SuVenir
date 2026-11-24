@@ -27,6 +27,63 @@ impl WireProtocol {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReasoningEffort {
+    #[default]
+    Auto,
+    Low,
+    Medium,
+    High,
+    Xhigh,
+}
+
+impl ReasoningEffort {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "low" => Self::Low,
+            "medium" => Self::Medium,
+            "high" => Self::High,
+            "xhigh" | "x-high" | "very_high" => Self::Xhigh,
+            _ => Self::Auto,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ApprovalMode {
+    #[default]
+    ConfirmWrites,
+    WorkspaceAuto,
+}
+
+impl ApprovalMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ConfirmWrites => "confirmWrites",
+            Self::WorkspaceAuto => "workspaceAuto",
+        }
+    }
+
+    pub fn from_db(value: &str) -> Self {
+        match value.trim() {
+            "workspaceAuto" => Self::WorkspaceAuto,
+            _ => Self::ConfirmWrites,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelOption {
@@ -93,6 +150,72 @@ pub struct ProviderTestResult {
     pub latency_ms: u64,
     pub message: String,
     pub verified_at: Option<i64>,
+    #[serde(default)]
+    pub resolved_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestProviderDraftInput {
+    #[serde(default)]
+    pub provider_id: Option<String>,
+    pub protocol: WireProtocol,
+    pub endpoint: String,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub clear_api_key: bool,
+    #[serde(default)]
+    pub model_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchProviderModelsInput {
+    #[serde(default)]
+    pub provider_id: Option<String>,
+    pub protocol: WireProtocol,
+    pub endpoint: String,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub clear_api_key: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchModelsResult {
+    pub models: Vec<ModelOption>,
+    pub resolved_url: String,
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportCodexConfigResult {
+    pub imported_count: usize,
+    #[serde(default)]
+    pub imported_provider_ids: Vec<String>,
+    #[serde(default)]
+    pub imported_provider_names: Vec<String>,
+    #[serde(default)]
+    pub active_provider_id: Option<String>,
+    #[serde(default)]
+    pub active_model_id: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<ReasoningEffort>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateThreadSettingsInput {
+    pub thread_id: String,
+    #[serde(default)]
+    pub reasoning_effort: Option<ReasoningEffort>,
+    #[serde(default)]
+    pub approval_mode: Option<ApprovalMode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,6 +350,8 @@ pub struct WorkspaceInfo {
     pub has_sukit_skill: bool,
     #[serde(default)]
     pub has_sukit_checker: bool,
+    #[serde(default)]
+    pub recent_workspaces: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -260,6 +385,8 @@ pub enum ConversationItem {
         id: String,
         turn_id: String,
         text: String,
+        #[serde(default)]
+        reasoning_text: Option<String>,
         provider_id: String,
         model_id: String,
         streaming: bool,
@@ -417,6 +544,10 @@ pub struct ThreadSummary {
     pub has_local_history: bool,
     pub running_turn_id: Option<String>,
     pub updated_at: i64,
+    #[serde(default)]
+    pub reasoning_effort: ReasoningEffort,
+    #[serde(default)]
+    pub approval_mode: ApprovalMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -433,15 +564,27 @@ pub struct ThreadSnapshot {
     pub items: Vec<ConversationItem>,
     pub latest_seq: u64,
     pub updated_at: i64,
+    #[serde(default)]
+    pub reasoning_effort: ReasoningEffort,
+    #[serde(default)]
+    pub approval_mode: ApprovalMode,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateThreadInput {
+    #[serde(default)]
     pub title: Option<String>,
+    #[serde(default)]
     pub scope_label: Option<String>,
+    #[serde(default)]
     pub provider_id: Option<String>,
+    #[serde(default)]
     pub model_id: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<ReasoningEffort>,
+    #[serde(default)]
+    pub approval_mode: Option<ApprovalMode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -450,7 +593,12 @@ pub struct StartTurnInput {
     pub thread_id: String,
     pub client_command_id: String,
     pub text: String,
+    #[serde(default)]
     pub context_label: Option<String>,
+    #[serde(default)]
+    pub reasoning_effort: Option<ReasoningEffort>,
+    #[serde(default)]
+    pub approval_mode: Option<ApprovalMode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -478,6 +626,10 @@ pub struct SelectModelInput {
     pub thread_id: String,
     pub provider_id: String,
     pub model_id: String,
+    #[serde(default)]
+    pub reasoning_effort: Option<ReasoningEffort>,
+    #[serde(default)]
+    pub approval_mode: Option<ApprovalMode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -492,6 +644,12 @@ pub struct SelectModelResult {
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum RuntimeEventPayload {
     AssistantDelta {
+        turn_id: String,
+        item_id: String,
+        delta: String,
+        text: String,
+    },
+    AssistantReasoningDelta {
         turn_id: String,
         item_id: String,
         delta: String,
@@ -596,6 +754,7 @@ mod tests {
             id: "item-1".into(),
             turn_id: "turn-1".into(),
             text: "你好".into(),
+            reasoning_text: Some("内部推理内容不应被全文检索".into()),
             provider_id: "openai".into(),
             model_id: "gpt-5.4".into(),
             streaming: false,
@@ -608,6 +767,41 @@ mod tests {
         assert_eq!(json["providerId"], "openai");
         assert_eq!(json["modelId"], "gpt-5.4");
         assert_eq!(json["createdAt"], 1234);
+        assert_eq!(json["reasoningText"], "内部推理内容不应被全文检索");
+        assert_eq!(item.search_body(), "你好");
+        assert!(!item.search_body().contains("内部推理"));
+    }
+
+    #[test]
+    fn legacy_assistant_and_inputs_deserialize_with_defaults() {
+        let legacy_assistant = r#"{
+            "kind": "assistantMessage",
+            "id": "a1",
+            "turnId": "t1",
+            "text": "ok",
+            "providerId": "openai",
+            "modelId": "gpt-5.4",
+            "streaming": false,
+            "interrupted": false,
+            "createdAt": 1
+        }"#;
+        let parsed: ConversationItem = serde_json::from_str(legacy_assistant).unwrap();
+        match parsed {
+            ConversationItem::AssistantMessage { reasoning_text, .. } => {
+                assert!(reasoning_text.is_none());
+            }
+            _ => panic!("expected AssistantMessage"),
+        }
+
+        let legacy_start = r#"{
+            "threadId": "th1",
+            "clientCommandId": "c1",
+            "text": "hello",
+            "contextLabel": null
+        }"#;
+        let start_input: StartTurnInput = serde_json::from_str(legacy_start).unwrap();
+        assert!(start_input.reasoning_effort.is_none());
+        assert!(start_input.approval_mode.is_none());
     }
 
     #[test]

@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {
+  resolveEndpointPreview,
+  sanitizeUrlForDisplay,
+} from '../packages/ui/src/endpointPreview.ts';
 import { shouldSubmitComposerKey, isImeComposing } from '../packages/ui/src/ime.ts';
 import { createReplayEventSequencer } from '../packages/ui/src/eventSequencer.ts';
 import { parseInlineTokens, parseMarkdownBlocks } from '../packages/ui/src/markdownParser.ts';
@@ -320,4 +324,139 @@ test('InMemorySuDexClient cancels undecided Approval on interruptTurn and blocks
     text: '取消审批后继续普通对话',
   });
   assert.equal(nextTurn.status, 'started');
+});
+
+test('resolveEndpointPreview matches backend URL resolution rules and sanitizes display URLs', () => {
+  const r1 = resolveEndpointPreview('https://zzz.suyi92.com/v1', 'openAiResponses');
+  assert.equal(r1.ok, true);
+  if (r1.ok) {
+    assert.equal(r1.requestUrl, 'https://zzz.suyi92.com/v1/responses');
+    assert.equal(r1.modelsUrl, 'https://zzz.suyi92.com/v1/models');
+  }
+
+  const r2 = resolveEndpointPreview(
+    'https://zzz.suyi92.com/v1/chat/completions',
+    'openAiResponses',
+  );
+  assert.equal(r2.ok, true);
+  if (r2.ok) {
+    assert.equal(r2.requestUrl, 'https://zzz.suyi92.com/v1/responses');
+  }
+
+  const r3 = resolveEndpointPreview('https://api.deepseek.com', 'openAiChatCompletions');
+  assert.equal(r3.ok, true);
+  if (r3.ok) {
+    assert.equal(r3.requestUrl, 'https://api.deepseek.com/v1/chat/completions');
+    assert.equal(r3.modelsUrl, 'https://api.deepseek.com/v1/models');
+  }
+
+  const r4 = resolveEndpointPreview(
+    'https://api.deepseek.com/chat/completions',
+    'openAiChatCompletions',
+  );
+  assert.equal(r4.ok, true);
+  if (r4.ok) {
+    assert.equal(r4.requestUrl, 'https://api.deepseek.com/chat/completions');
+  }
+
+  const r5 = resolveEndpointPreview('https://api.anthropic.com/v1', 'anthropicMessages');
+  assert.equal(r5.ok, true);
+  if (r5.ok) {
+    assert.equal(r5.requestUrl, 'https://api.anthropic.com/v1/messages');
+  }
+
+  const badHttp = resolveEndpointPreview('http://public.example.com/v1', 'openAiResponses');
+  assert.equal(badHttp.ok, false);
+
+  // Strict frontend/backend URL validation parity boundaries
+  assert.equal(resolveEndpointPreview('https://@host.example/v1', 'openAiResponses').ok, false);
+  assert.equal(resolveEndpointPreview('https://host.example:/v1', 'openAiResponses').ok, false);
+  assert.equal(resolveEndpointPreview('http://127.1:11434/v1', 'openAiResponses').ok, false);
+  assert.equal(resolveEndpointPreview('http://2130706433:11434/v1', 'openAiResponses').ok, false);
+  assert.equal(
+    resolveEndpointPreview('http://[0:0:0:0:0:0:0:1]:11434/v1', 'openAiResponses').ok,
+    false,
+  );
+  const okIpv6 = resolveEndpointPreview('http://[::1]:11434/v1', 'openAiResponses');
+  assert.equal(okIpv6.ok, true);
+  if (okIpv6.ok) {
+    assert.equal(okIpv6.isLocalLoopback, true);
+    assert.equal(okIpv6.requestUrl, 'http://[::1]:11434/v1/responses');
+  }
+
+  assert.equal(
+    sanitizeUrlForDisplay('https://u:p@host.example/v1/responses?api_key=sk-123#hash'),
+    'https://host.example/v1/responses',
+  );
+  assert.equal(
+    sanitizeUrlForDisplay('//user:pass@evil.example/v1/responses?api_key=sk-123#hash'),
+    '//evil.example/v1/responses',
+  );
+});
+
+test('InMemorySuDexClient supports draft probe, model fetch, codex import, reasoning stream, and workspaceAuto', async () => {
+  const client = createInMemorySuDexClient({ chunkDelayMs: 10, seedSampleHistory: false });
+
+  // Draft test & model fetch without saving first
+  const fetched = await client.fetchProviderModels!({
+    providerId: 'openai',
+    protocol: 'openAiResponses',
+    endpoint: 'https://zzz.suyi92.com/v1',
+  });
+  assert.ok(fetched.models.some((m) => m.id === 'gpt-5.4-codex'));
+  assert.equal(fetched.resolvedUrl, 'https://zzz.suyi92.com/v1/models');
+
+  const draftTest = await client.testProviderDraft!({
+    providerId: 'openai',
+    protocol: 'openAiResponses',
+    endpoint: 'https://zzz.suyi92.com/v1',
+    modelId: 'gpt-5.4',
+  });
+  assert.equal(draftTest.ok, true);
+  assert.equal(draftTest.resolvedUrl, 'https://zzz.suyi92.com/v1/responses');
+
+  // Read-only Codex import
+  const imported = await client.importCodexConfig!();
+  assert.equal(imported.importedCount, 1);
+  assert.equal(imported.activeProviderId, 'codex-relay');
+
+  // Recent workspaces & pick folder
+  const picked = await client.pickWorkspaceFolder!();
+  assert.ok(picked && picked.includes('SuTerm'));
+  await client.setWorkspace!({ rootPath: 'D:\\Projects\\Alpha' });
+  const wsBeta = await client.setWorkspace!({ rootPath: 'D:\\Projects\\Beta' });
+  assert.deepEqual(wsBeta.recentWorkspaces?.slice(0, 2), [
+    'D:\\Projects\\Beta',
+    'D:\\Projects\\Alpha',
+  ]);
+
+  // Reasoning effort + streaming reasoning delta
+  const th = await client.createThread({ reasoningEffort: 'high', approvalMode: 'workspaceAuto' });
+  assert.equal(th.reasoningEffort, 'high');
+  assert.equal(th.approvalMode, 'workspaceAuto');
+
+  let sawReasoningDelta = false;
+  const doneReasoning = new Promise<void>((resolve) => {
+    const unsub = client.subscribe({
+      threadId: th.id,
+      onEvent: (ev) => {
+        if (ev.payload.type === 'assistantReasoningDelta') {
+          sawReasoningDelta = true;
+        }
+        if (ev.payload.type === 'turnUpdated' && ev.payload.turn.status === 'completed') {
+          unsub();
+          resolve();
+        }
+      },
+    });
+  });
+
+  await client.startTurn({
+    threadId: th.id,
+    clientCommandId: 'cmd-think-1',
+    text: '测试推理流式摘要',
+    reasoningEffort: 'high',
+  });
+  await doneReasoning;
+  assert.equal(sawReasoningDelta, true);
 });

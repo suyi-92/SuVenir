@@ -17,8 +17,9 @@ tauri-build.workspace = true
 
 [dependencies]
 sudex-protocol = { path = "../../../crates/protocol" }
-sudex-runtime = { path = "../../../crates/runtime" }
+sudex-runtime = { path = "../../../crates/runtime", features = ["network-extras"] }
 sudex-local-tools = { path = "../../../crates/local-tools" }
+rfd = { version = "=0.15.4", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 tauri.workspace = true

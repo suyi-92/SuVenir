@@ -3,6 +3,7 @@ import {
   ActionButton,
   Badge,
   Button,
+  Checkbox,
   Collapsible,
   Divider,
   DropdownMenu,
@@ -22,16 +23,20 @@ import {
   useToast,
   type DropdownMenuItem,
 } from '@sukit/core';
+import { resolveEndpointPreview, sanitizeUrlForDisplay } from './endpointPreview.ts';
 import { isImeComposing, shouldSubmitComposerKey } from './ime.ts';
 import { MarkdownContent } from './markdown.tsx';
 import type {
   ActionState,
   ApprovalChoice,
+  ApprovalMode,
   ConversationItem,
   HistoryOverview,
   HistorySearchResult,
+  ModelOption,
   NoticeTone,
   ProviderProfile,
+  ReasoningEffort,
   RuntimeEvent,
   SuDexClient,
   ThreadSnapshot,
@@ -43,6 +48,8 @@ export type SuDexView = 'chat' | 'history' | 'settings';
 export interface SuDexPanelProps {
   client: SuDexClient;
   presentation?: 'sidebar' | 'workspace';
+  /** Explicitly opt in/out of the workspace auto-approve selector. Defaults to true only in `workspace` presentation so embedded sidebars (e.g. SuTerm) never expose it accidentally. */
+  allowApprovalModeToggle?: boolean;
   activeThreadId?: string | null;
   onActiveThreadChange?: (threadId: string) => void;
   onThreadsChanged?: () => void;
@@ -61,6 +68,72 @@ const PROTOCOL_OPTIONS: ReadonlyArray<{ value: WireProtocol; label: string }> = 
   { value: 'openAiResponses', label: 'OpenAI Responses (/v1/responses)' },
   { value: 'anthropicMessages', label: 'Anthropic Messages (/v1/messages)' },
   { value: 'openAiChatCompletions', label: 'OpenAI Chat Completions 兼容' },
+];
+
+const REASONING_EFFORT_OPTIONS: ReadonlyArray<{
+  value: ReasoningEffort;
+  label: string;
+  shortLabel: string;
+}> = [
+  { value: 'auto', label: '自动', shortLabel: '自动' },
+  { value: 'low', label: '低', shortLabel: '低' },
+  { value: 'medium', label: '中', shortLabel: '中' },
+  { value: 'high', label: '高', shortLabel: '高' },
+  { value: 'xhigh', label: '极高', shortLabel: '极高' },
+];
+
+const APPROVAL_MODE_OPTIONS: ReadonlyArray<{
+  value: ApprovalMode;
+  label: string;
+  buttonLabel: string;
+  shortLabel: string;
+}> = [
+  {
+    value: 'confirmWrites',
+    label: '写操作确认',
+    buttonLabel: '写操作确认',
+    shortLabel: '确认',
+  },
+  {
+    value: 'workspaceAuto',
+    label: '工作区改文件自动批准（命令仍确认）',
+    buttonLabel: '工作区自动改文件',
+    shortLabel: '改文件自动',
+  },
+];
+
+interface ProviderPreset {
+  id: string;
+  buttonLabel: string;
+  name: string;
+  protocol: WireProtocol;
+  endpoint: string;
+  models: ModelOption[];
+  defaultModel: string;
+}
+
+const PROVIDER_PRESETS: ReadonlyArray<ProviderPreset> = [
+  {
+    id: 'openai-compat',
+    buttonLabel: '新增 OpenAI 兼容',
+    name: 'OpenAI 兼容中转',
+    protocol: 'openAiResponses',
+    endpoint: 'https://api.openai.com/v1',
+    models: [{ id: 'gpt-5.4', label: 'GPT-5.4' }],
+    defaultModel: 'gpt-5.4',
+  },
+  {
+    id: 'openrouter-preset',
+    buttonLabel: 'OpenRouter 预设',
+    name: 'OpenRouter',
+    protocol: 'openAiChatCompletions',
+    endpoint: 'https://openrouter.ai/api/v1',
+    models: [
+      { id: 'openai/gpt-5.4', label: 'OpenRouter · GPT-5.4' },
+      { id: 'anthropic/claude-sonnet-4.5', label: 'OpenRouter · Claude Sonnet 4.5' },
+    ],
+    defaultModel: 'openai/gpt-5.4',
+  },
 ];
 
 function formatActionStateLabel(state: ActionState): string {
@@ -115,6 +188,7 @@ function formatRelativeTime(epochMs: number): string {
 export function SuDexPanel({
   client,
   presentation = 'workspace',
+  allowApprovalModeToggle,
   activeThreadId: controlledThreadId,
   onActiveThreadChange,
   onThreadsChanged,
@@ -196,6 +270,13 @@ export function SuDexPanel({
   } | null>(null);
   const [savingProvider, setSavingProvider] = React.useState(false);
   const [testingProvider, setTestingProvider] = React.useState(false);
+  const [fetchingModels, setFetchingModels] = React.useState(false);
+  const [importingCodex, setImportingCodex] = React.useState(false);
+  const [fetchedModels, setFetchedModels] = React.useState<ModelOption[] | null>(null);
+  const [fetchedModelsUrl, setFetchedModelsUrl] = React.useState<string | null>(null);
+  const [fetchedModelsFilter, setFetchedModelsFilter] = React.useState('');
+  const [reasoningEffort, setReasoningEffort] = React.useState<ReasoningEffort>('auto');
+  const [approvalMode, setApprovalMode] = React.useState<ApprovalMode>('confirmWrites');
   const [approvingId, setApprovingId] = React.useState<string | null>(null);
   const approvingLockRef = React.useRef<string | null>(null);
 
@@ -206,6 +287,31 @@ export function SuDexPanel({
   React.useEffect(() => {
     onThreadsChangedRef.current = onThreadsChanged;
   }, [onThreadsChanged]);
+
+  React.useEffect(() => {
+    if (!snapshot) return;
+    setReasoningEffort(snapshot.reasoningEffort ?? 'auto');
+    setApprovalMode(snapshot.approvalMode ?? 'confirmWrites');
+  }, [snapshot?.id, snapshot?.reasoningEffort, snapshot?.approvalMode]);
+
+  const refreshProvidersFromHost = React.useCallback(async (): Promise<ProviderProfile[] | null> => {
+    try {
+      const fresh = await client.listProviders();
+      setProviders(fresh);
+      return fresh;
+    } catch {
+      return null;
+    }
+  }, [client]);
+
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onFocus = () => {
+      void refreshProvidersFromHost();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [refreshProvidersFromHost]);
 
   const syncSettingsDraftFromProvider = React.useCallback((p: ProviderProfile) => {
     setIsCreatingProvider(false);
@@ -219,6 +325,9 @@ export function SuDexPanel({
     setFormDefaultModel(p.defaultModel);
     setNewModelId('');
     setNewModelLabel('');
+    setFetchedModels(null);
+    setFetchedModelsUrl(null);
+    setFetchedModelsFilter('');
     setSettingsFeedback(null);
   }, []);
 
@@ -353,6 +462,28 @@ export function SuDexPanel({
               }
             });
           }
+        } else if (payload.type === 'assistantReasoningDelta') {
+          setSnapshot((prev) => {
+            if (!prev || prev.id !== ev.threadId) return prev;
+            const nextItems = prev.items.map((item) => {
+              if (item.kind === 'assistantMessage' && item.id === payload.itemId) {
+                return {
+                  ...item,
+                  reasoningText: payload.text,
+                  streaming: true,
+                };
+              }
+              return item;
+            });
+            return { ...prev, items: nextItems, latestSeq: ev.seq };
+          });
+          if (!userPausedRef.current) {
+            requestAnimationFrame(() => {
+              if (!userPausedRef.current) {
+                scrollToBottomImmediate();
+              }
+            });
+          }
         } else if (payload.type === 'itemUpserted') {
           setSnapshot((prev) => {
             if (!prev || prev.id !== ev.threadId) return prev;
@@ -391,6 +522,8 @@ export function SuDexPanel({
               pendingModelSwitch: payload.summary.pendingModelSwitch,
               hasLocalHistory: payload.summary.hasLocalHistory,
               updatedAt: payload.summary.updatedAt,
+              reasoningEffort: payload.summary.reasoningEffort ?? prev.reasoningEffort,
+              approvalMode: payload.summary.approvalMode ?? prev.approvalMode,
             };
           });
         }
@@ -501,7 +634,10 @@ export function SuDexPanel({
     const modelId = snapshot?.activeModelId ?? activeProvider.defaultModel;
     const found = activeProvider.models.find((m) => m.id === modelId);
     const label = found ? found.label : modelId;
-    return presentation === 'sidebar' ? label : `${activeProvider.name} · ${label}`;
+    if (presentation === 'sidebar') {
+      return label.length > 16 ? `${label.slice(0, 15)}…` : label;
+    }
+    return `${activeProvider.name} · ${label}`;
   }, [activeProvider, presentation, snapshot?.activeModelId]);
 
   const handleNewThread = React.useCallback(async () => {
@@ -510,6 +646,8 @@ export function SuDexPanel({
         scopeLabel: defaultScopeLabel || null,
         providerId: snapshot?.activeProviderId ?? null,
         modelId: snapshot?.activeModelId ?? null,
+        reasoningEffort,
+        approvalMode,
       });
       activeThreadIdRef.current = created.id;
       latestSeqRef.current = Math.max(latestSeqRef.current, created.latestSeq);
@@ -528,16 +666,25 @@ export function SuDexPanel({
       });
     }
   }, [
+    approvalMode,
     client,
     defaultScopeLabel,
     onActiveThreadChange,
     onThreadsChanged,
+    reasoningEffort,
     snapshot?.activeModelId,
     snapshot?.activeProviderId,
   ]);
 
   const submitPrompt = React.useCallback(
-    async (textToSend: string, existingCommandId?: string) => {
+    async (
+      textToSend: string,
+      existingCommandId?: string,
+      options?: {
+        clearDraft?: boolean;
+        contextLabelOverride?: string | null;
+      },
+    ) => {
       const trimmed = textToSend.trim();
       if (!trimmed || !snapshot) return;
       const targetThreadId = snapshot.id;
@@ -546,7 +693,13 @@ export function SuDexPanel({
       const commandId =
         existingCommandId ??
         `cmd-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const contextLabel = contextChipActive && defaultScopeLabel ? defaultScopeLabel : null;
+      const contextLabel =
+        options && 'contextLabelOverride' in options
+          ? (options.contextLabelOverride ?? null)
+          : contextChipActive && defaultScopeLabel
+            ? defaultScopeLabel
+            : null;
+      const shouldClearDraft = options?.clearDraft ?? true;
 
       try {
         const outcome = await client.startTurn({
@@ -554,6 +707,8 @@ export function SuDexPanel({
           clientCommandId: commandId,
           text: trimmed,
           contextLabel,
+          reasoningEffort,
+          approvalMode,
         });
 
         onThreadsChangedRef.current?.();
@@ -574,7 +729,9 @@ export function SuDexPanel({
         }
 
         setPendingConsent(null);
-        setDraft('');
+        if (shouldClearDraft) {
+          setDraft('');
+        }
         setUserPausedFollow(false);
         userPausedRef.current = false;
         latestSeqRef.current = Math.max(latestSeqRef.current, outcome.snapshot.latestSeq);
@@ -593,7 +750,15 @@ export function SuDexPanel({
         }
       }
     },
-    [client, contextChipActive, defaultScopeLabel, scrollToBottomImmediate, snapshot],
+    [
+      approvalMode,
+      client,
+      contextChipActive,
+      defaultScopeLabel,
+      reasoningEffort,
+      scrollToBottomImmediate,
+      snapshot,
+    ],
   );
 
   const handleConfirmExternalConsent = React.useCallback(async () => {
@@ -607,7 +772,10 @@ export function SuDexPanel({
       );
       const queued = pendingConsent;
       setPendingConsent(null);
-      await submitPrompt(queued.queuedText, queued.queuedCommandId);
+      await submitPrompt(queued.queuedText, queued.queuedCommandId, {
+        clearDraft: true,
+        contextLabelOverride: queued.queuedContext,
+      });
     } catch (err) {
       setStatusBanner({
         tone: 'danger',
@@ -702,6 +870,200 @@ export function SuDexPanel({
     [client, snapshot, toast],
   );
 
+  const isOpenAiResponses = activeProvider?.protocol === 'openAiResponses';
+
+  const handleSelectReasoningEffort = React.useCallback(
+    async (nextEffort: ReasoningEffort) => {
+      const prevEffort = reasoningEffort;
+      setReasoningEffort(nextEffort);
+      if (snapshot && client.updateThreadSettings) {
+        try {
+          const updated = await client.updateThreadSettings({
+            threadId: snapshot.id,
+            reasoningEffort: nextEffort,
+          });
+          if (activeThreadIdRef.current === snapshot.id) {
+            latestSeqRef.current = Math.max(latestSeqRef.current, updated.latestSeq);
+            setSnapshot(updated);
+          }
+        } catch (err) {
+          setReasoningEffort(prevEffort);
+          setStatusBanner({
+            tone: 'danger',
+            text: err instanceof Error ? err.message : String(err),
+          });
+          return;
+        }
+      }
+      const label =
+        REASONING_EFFORT_OPTIONS.find((o) => o.value === nextEffort)?.label ?? nextEffort;
+      const protoNote =
+        !isOpenAiResponses && nextEffort !== 'auto'
+          ? '（思考强度在 OpenAI Responses 协议生效）'
+          : '';
+      toast(`思考强度已设为「${label}」${protoNote}`, { tone: 'neutral' });
+    },
+    [client, isOpenAiResponses, reasoningEffort, snapshot, toast],
+  );
+
+  const handleSelectApprovalMode = React.useCallback(
+    async (nextMode: ApprovalMode) => {
+      const prevMode = approvalMode;
+      setApprovalMode(nextMode);
+      if (snapshot && client.updateThreadSettings) {
+        try {
+          const updated = await client.updateThreadSettings({
+            threadId: snapshot.id,
+            approvalMode: nextMode,
+          });
+          if (activeThreadIdRef.current === snapshot.id) {
+            latestSeqRef.current = Math.max(latestSeqRef.current, updated.latestSeq);
+            setSnapshot(updated);
+          }
+        } catch (err) {
+          setApprovalMode(prevMode);
+          setStatusBanner({
+            tone: 'danger',
+            text: err instanceof Error ? err.message : String(err),
+          });
+          return;
+        }
+      }
+      const label =
+        APPROVAL_MODE_OPTIONS.find((o) => o.value === nextMode)?.label ?? nextMode;
+      toast(`审批策略已切换为「${label}」`, { tone: 'neutral' });
+    },
+    [approvalMode, client, snapshot, toast],
+  );
+
+  const reasoningMenuItems = React.useMemo<DropdownMenuItem[]>(() => {
+    const items: DropdownMenuItem[] = REASONING_EFFORT_OPTIONS.map((opt) => ({
+      id: `effort:${opt.value}`,
+      label: `思考强度：${opt.label}`,
+      icon: reasoningEffort === opt.value ? 'check' : undefined,
+      onSelect: () => {
+        void handleSelectReasoningEffort(opt.value);
+      },
+    }));
+    if (!isOpenAiResponses) {
+      items.push(
+        { id: 'effort-proto-sep', type: 'separator' },
+        {
+          id: 'effort-proto-hint',
+          label: '注：思考强度在 OpenAI Responses 协议生效',
+          disabled: true,
+          onSelect: () => {},
+        },
+      );
+    }
+    return items;
+  }, [handleSelectReasoningEffort, isOpenAiResponses, reasoningEffort]);
+
+  const approvalModeMenuItems = React.useMemo<DropdownMenuItem[]>(
+    () =>
+      APPROVAL_MODE_OPTIONS.map((opt) => ({
+        id: `approval-mode:${opt.value}`,
+        label: opt.label,
+        icon: approvalMode === opt.value ? 'check' : undefined,
+        onSelect: () => {
+          void handleSelectApprovalMode(opt.value);
+        },
+      })),
+    [approvalMode, handleSelectApprovalMode],
+  );
+
+  const supportsApprovalModeToggle =
+    allowApprovalModeToggle ?? presentation === 'workspace';
+
+  const reasoningButtonLabel = React.useMemo(() => {
+    const found = REASONING_EFFORT_OPTIONS.find((o) => o.value === reasoningEffort);
+    if (!found) return '思考 · 自动';
+    return presentation === 'sidebar'
+      ? `推理:${found.shortLabel}`
+      : `思考 · ${found.label}`;
+  }, [presentation, reasoningEffort]);
+
+  const approvalButtonLabel = React.useMemo(() => {
+    const found = APPROVAL_MODE_OPTIONS.find((o) => o.value === approvalMode);
+    if (!found) return '写操作确认';
+    return presentation === 'sidebar' ? found.shortLabel : found.buttonLabel;
+  }, [approvalMode, presentation]);
+
+  const failedTurnIds = React.useMemo(() => {
+    const set = new Set<string>();
+    if (!snapshot) return set;
+    for (const turn of snapshot.turns) {
+      if (turn.status === 'failed') {
+        set.add(turn.id);
+      }
+    }
+    return set;
+  }, [snapshot]);
+
+  const failedTurnRetryMap = React.useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        promptText: string;
+        contextLabel: string | null;
+        providerId: string;
+        canShowRetry: boolean;
+      }
+    >();
+    if (!snapshot) return map;
+    for (let idx = 0; idx < snapshot.turns.length; idx += 1) {
+      const turn = snapshot.turns[idx]!;
+      if (turn.status !== 'failed') continue;
+      const hasNewerNonFailedTurn = snapshot.turns
+        .slice(idx + 1)
+        .some((later) => later.status !== 'failed');
+      let lastPrompt: string | null = null;
+      let lastContextLabel: string | null = null;
+      for (const it of snapshot.items) {
+        if (it.kind === 'userMessage' && it.turnId === turn.id && it.text.trim()) {
+          lastPrompt = it.text;
+          lastContextLabel = it.contextLabel ?? null;
+        }
+      }
+      if (lastPrompt) {
+        map.set(turn.id, {
+          promptText: lastPrompt,
+          contextLabel: lastContextLabel,
+          providerId: turn.providerId,
+          canShowRetry: !hasNewerNonFailedTurn,
+        });
+      }
+    }
+    return map;
+  }, [snapshot]);
+
+  const handleOpenSettingsForProvider = React.useCallback(
+    async (providerId?: string | null) => {
+      const fresh = (await refreshProvidersFromHost()) ?? providers;
+      const target =
+        (providerId ? fresh.find((p) => p.id === providerId) : null) ??
+        fresh.find((p) => p.id === snapshot?.activeProviderId) ??
+        fresh[0] ??
+        null;
+      if (target) {
+        syncSettingsDraftFromProvider(target);
+      }
+      setView('settings');
+    },
+    [providers, refreshProvidersFromHost, snapshot?.activeProviderId, syncSettingsDraftFromProvider],
+  );
+
+  const handleRetryFailedTurn = React.useCallback(
+    async (promptText: string, contextLabel: string | null) => {
+      if (isStreaming || isAwaitingApproval) return;
+      await submitPrompt(promptText, undefined, {
+        clearDraft: false,
+        contextLabelOverride: contextLabel,
+      });
+    },
+    [isAwaitingApproval, isStreaming, submitPrompt],
+  );
+
   const modelMenuItems = React.useMemo<DropdownMenuItem[]>(() => {
     const items: DropdownMenuItem[] = [];
     for (const p of providers) {
@@ -726,20 +1088,17 @@ export function SuDexPanel({
       label: 'API 与模型设置…',
       icon: 'settings',
       onSelect: () => {
-        if (activeProvider) {
-          syncSettingsDraftFromProvider(activeProvider);
-        }
-        setView('settings');
+        void handleOpenSettingsForProvider(activeProvider?.id);
       },
     });
     return items;
   }, [
-    activeProvider,
+    activeProvider?.id,
+    handleOpenSettingsForProvider,
     handleSelectModel,
     providers,
     snapshot?.activeModelId,
     snapshot?.activeProviderId,
-    syncSettingsDraftFromProvider,
   ]);
 
   const handleTranscriptScroll = React.useCallback(() => {
@@ -900,19 +1259,143 @@ export function SuDexPanel({
     [isCreatingProvider, providers, selectedSettingsId],
   );
 
-  const handleStartCreateProvider = React.useCallback(() => {
-    setIsCreatingProvider(true);
-    setFormName('自定义 OpenAI 兼容');
-    setFormProtocol('openAiChatCompletions');
-    setFormEndpoint('https://api.example.com/v1/chat/completions');
-    setFormApiKey('');
-    setFormClearKey(false);
-    setFormModels([{ id: 'custom-model', label: 'Custom Model' }]);
-    setFormDefaultModel('custom-model');
-    setNewModelId('');
-    setNewModelLabel('');
+  const handleStartCreateProvider = React.useCallback(
+    (preset?: ProviderPreset) => {
+      const chosen = preset ?? PROVIDER_PRESETS[0];
+      setIsCreatingProvider(true);
+      setFormName(chosen.name);
+      setFormProtocol(chosen.protocol);
+      setFormEndpoint(chosen.endpoint);
+      setFormApiKey('');
+      setFormClearKey(false);
+      setFormModels(chosen.models.map((m) => ({ ...m })));
+      setFormDefaultModel(chosen.defaultModel);
+      setNewModelId('');
+      setNewModelLabel('');
+      setFetchedModels(null);
+      setFetchedModelsUrl(null);
+      setFetchedModelsFilter('');
+      setSettingsFeedback(null);
+    },
+    [],
+  );
+
+  const endpointPreview = React.useMemo(
+    () => resolveEndpointPreview(formEndpoint, formProtocol),
+    [formEndpoint, formProtocol],
+  );
+
+  const filteredFetchedModels = React.useMemo(() => {
+    if (!fetchedModels) return [];
+    const needle = fetchedModelsFilter.trim().toLowerCase();
+    if (!needle) return fetchedModels;
+    return fetchedModels.filter(
+      (m) =>
+        m.id.toLowerCase().includes(needle) ||
+        m.label.toLowerCase().includes(needle),
+    );
+  }, [fetchedModels, fetchedModelsFilter]);
+
+  const handleToggleFetchedModel = React.useCallback(
+    (model: ModelOption, checked: boolean) => {
+      if (checked) {
+        if (formModels.some((m) => m.id === model.id)) return;
+        const next = [...formModels, { id: model.id, label: model.label }];
+        setFormModels(next);
+        if (!formDefaultModel) {
+          setFormDefaultModel(model.id);
+        }
+      } else {
+        if (formModels.length <= 1) {
+          setSettingsFeedback({ tone: 'warning', text: '至少保留一个模型条目' });
+          return;
+        }
+        const next = formModels.filter((m) => m.id !== model.id);
+        setFormModels(next);
+        if (formDefaultModel === model.id) {
+          setFormDefaultModel(next[0]?.id ?? '');
+        }
+      }
+    },
+    [formDefaultModel, formModels],
+  );
+
+  const handleFetchProviderModels = React.useCallback(async () => {
+    if (!client.fetchProviderModels) return;
+    setFetchingModels(true);
     setSettingsFeedback(null);
-  }, []);
+    try {
+      const res = await client.fetchProviderModels({
+        providerId: isCreatingProvider ? null : selectedSettingsId,
+        protocol: formProtocol,
+        endpoint: formEndpoint,
+        apiKey: formApiKey.trim() ? formApiKey.trim() : null,
+        clearApiKey: formClearKey,
+      });
+      setFetchedModels(res.models);
+      setFetchedModelsUrl(res.resolvedUrl);
+      setFetchedModelsFilter('');
+      setSettingsFeedback({
+        tone: 'positive',
+        text: res.message ?? `已拉取 ${res.models.length} 个模型`,
+      });
+    } catch (err) {
+      setSettingsFeedback({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setFetchingModels(false);
+    }
+  }, [
+    client,
+    formApiKey,
+    formClearKey,
+    formEndpoint,
+    formProtocol,
+    isCreatingProvider,
+    selectedSettingsId,
+  ]);
+
+  const handleImportCodexConfig = React.useCallback(async () => {
+    if (!client.importCodexConfig) return;
+    setImportingCodex(true);
+    setSettingsFeedback(null);
+    try {
+      const res = await client.importCodexConfig();
+      const nextList = await client.listProviders();
+      setProviders(nextList);
+      const preferred =
+        (res.activeProviderId
+          ? nextList.find((p) => p.id === res.activeProviderId)
+          : null) ??
+        (res.importedProviderIds[0]
+          ? nextList.find((p) => p.id === res.importedProviderIds[0])
+          : null);
+      if (preferred) {
+        syncSettingsDraftFromProvider(preferred);
+      }
+      if (res.reasoningEffort && snapshot && client.updateThreadSettings) {
+        setReasoningEffort(res.reasoningEffort);
+        void client.updateThreadSettings({
+          threadId: snapshot.id,
+          reasoningEffort: res.reasoningEffort,
+        });
+      }
+      setSettingsFeedback({
+        tone: 'positive',
+        text: res.message,
+      });
+      toast(`已导入 ${res.importedCount} 个 Codex 服务商配置`, { tone: 'positive' });
+    } catch (err) {
+      setSettingsFeedback({
+        tone: 'danger',
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setImportingCodex(false);
+    }
+  }, [client, snapshot, syncSettingsDraftFromProvider, toast]);
 
   const handleAddModelOption = React.useCallback(() => {
     const id = newModelId.trim();
@@ -992,17 +1475,29 @@ export function SuDexPanel({
   ]);
 
   const handleTestProvider = React.useCallback(async () => {
-    if (isCreatingProvider) {
-      setSettingsFeedback({
-        tone: 'info',
-        text: '请先保存新增服务商，再执行连接测试',
-      });
-      return;
-    }
     setTestingProvider(true);
     setSettingsFeedback(null);
     try {
-      const res = await client.testProvider(selectedSettingsId);
+      let res;
+      if (client.testProviderDraft) {
+        res = await client.testProviderDraft({
+          providerId: isCreatingProvider ? null : selectedSettingsId,
+          protocol: formProtocol,
+          endpoint: formEndpoint,
+          apiKey: formApiKey.trim() ? formApiKey.trim() : null,
+          clearApiKey: formClearKey,
+          modelId: formDefaultModel || formModels[0]?.id || null,
+        });
+      } else {
+        if (isCreatingProvider) {
+          setSettingsFeedback({
+            tone: 'info',
+            text: '当前宿主未启用草稿直测，请先保存新增服务商后再执行连接测试',
+          });
+          return;
+        }
+        res = await client.testProvider(selectedSettingsId);
+      }
       const nextList = await client.listProviders();
       setProviders(nextList);
       setSettingsFeedback({
@@ -1017,17 +1512,40 @@ export function SuDexPanel({
     } finally {
       setTestingProvider(false);
     }
-  }, [client, isCreatingProvider, selectedSettingsId]);
+  }, [
+    client,
+    formApiKey,
+    formClearKey,
+    formDefaultModel,
+    formEndpoint,
+    formModels,
+    formProtocol,
+    isCreatingProvider,
+    selectedSettingsId,
+  ]);
 
   const handleDeleteCurrentProvider = React.useCallback(async () => {
     if (isCreatingProvider || providers.length <= 1) return;
+    const removedId = selectedSettingsId;
     try {
-      await client.deleteProvider(selectedSettingsId);
+      await client.deleteProvider(removedId);
       const nextList = await client.listProviders();
       setProviders(nextList);
       if (nextList.length > 0) {
         syncSettingsDraftFromProvider(nextList[0]);
       }
+      if (
+        snapshot &&
+        (snapshot.activeProviderId === removedId ||
+          snapshot.pendingModelSwitch?.providerId === removedId)
+      ) {
+        const refreshedSnap = await client.openThread(snapshot.id);
+        if (activeThreadIdRef.current === snapshot.id) {
+          latestSeqRef.current = Math.max(latestSeqRef.current, refreshedSnap.latestSeq);
+          setSnapshot(refreshedSnap);
+        }
+      }
+      onThreadsChangedRef.current?.();
       toast('已移除服务商配置', { tone: 'neutral' });
     } catch (err) {
       setSettingsFeedback({
@@ -1040,6 +1558,7 @@ export function SuDexPanel({
     isCreatingProvider,
     providers.length,
     selectedSettingsId,
+    snapshot,
     syncSettingsDraftFromProvider,
     toast,
   ]);
@@ -1111,10 +1630,11 @@ export function SuDexPanel({
               variant={view === 'settings' ? 'secondary' : 'ghost'}
               size="sm"
               onClick={() => {
-                if (view !== 'settings' && activeProvider) {
-                  syncSettingsDraftFromProvider(activeProvider);
+                if (view === 'settings') {
+                  setView('chat');
+                } else {
+                  void handleOpenSettingsForProvider(activeProvider?.id);
                 }
-                setView((cur) => (cur === 'settings' ? 'chat' : 'settings'));
               }}
               data-testid="sudex-settings-btn"
             />
@@ -1176,7 +1696,7 @@ export function SuDexPanel({
                               variant="secondary"
                               size="sm"
                               icon="settings"
-                              onClick={() => setView('settings')}
+                              onClick={() => void handleOpenSettingsForProvider(activeProvider?.id)}
                             >
                               配置 API 密钥
                             </Button>
@@ -1201,17 +1721,30 @@ export function SuDexPanel({
                 </div>
               ) : (
                 <div className="sudex-message-list">
-                  {snapshot.items.map((item) => (
-                    <ConversationItemRow
-                      key={item.id}
-                      item={item}
-                      highlighted={highlightedItemId === item.id}
-                      isTurnRunning={Boolean(item.turnId && runningTurnIds.has(item.turnId))}
-                      approvingId={approvingId}
-                      onCopyCode={handleCopyCode}
-                      onRespondApproval={handleRespondApproval}
-                    />
-                  ))}
+                  {snapshot.items.map((item) => {
+                    const failedRetryInfo =
+                      item.kind === 'systemNotice' &&
+                      item.tone === 'danger' &&
+                      item.turnId
+                        ? failedTurnRetryMap.get(item.turnId) ?? null
+                        : null;
+                    return (
+                      <ConversationItemRow
+                        key={item.id}
+                        item={item}
+                        highlighted={highlightedItemId === item.id}
+                        isTurnRunning={Boolean(item.turnId && runningTurnIds.has(item.turnId))}
+                        isFailedTurn={Boolean(item.turnId && failedTurnIds.has(item.turnId))}
+                        approvingId={approvingId}
+                        canRetry={!isStreaming && !isAwaitingApproval}
+                        failedRetryInfo={failedRetryInfo}
+                        onCopyCode={handleCopyCode}
+                        onRespondApproval={handleRespondApproval}
+                        onRetryTurn={handleRetryFailedTurn}
+                        onOpenProviderSettings={(pid) => void handleOpenSettingsForProvider(pid)}
+                      />
+                    );
+                  })}
                 </div>
               )}
 
@@ -1227,7 +1760,7 @@ export function SuDexPanel({
                     <Stack gap={3}>
                       <Text size="small" tone="secondary">
                         当前会话包含本地回环模型对话记录。确认后将向目标接口{' '}
-                        {pendingConsent.endpoint} 发送可移植上下文，并记住该服务商授权。
+                        {sanitizeUrlForDisplay(pendingConsent.endpoint)} 发送可移植上下文，并记住该服务商授权。
                       </Text>
                       <Inline gap={2} wrap>
                         <Button
@@ -1320,22 +1853,67 @@ export function SuDexPanel({
 
             <div className="sudex-composer-bar">
               <div className="sudex-composer-bar-left">
+                <div className="sudex-model-selector-wrap">
+                  <DropdownMenu
+                    side="top"
+                    align="start"
+                    tooltip="切换模型或配置 API"
+                    onOpenChange={(open) => {
+                      if (open) {
+                        void refreshProvidersFromHost();
+                      }
+                    }}
+                    trigger={
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        icon="layers"
+                        data-testid="sudex-model-selector"
+                      >
+                        {currentModelDisplay}
+                      </Button>
+                    }
+                    items={modelMenuItems}
+                  />
+                </div>
                 <DropdownMenu
                   side="top"
                   align="start"
-                  tooltip="切换模型或配置 API"
+                  tooltip={
+                    isOpenAiResponses
+                      ? '调整模型思考强度'
+                      : '思考强度在 OpenAI Responses 协议生效（当前协议将保持默认）'
+                  }
                   trigger={
                     <Button
                       variant="ghost"
                       size="sm"
-                      icon="layers"
-                      data-testid="sudex-model-selector"
+                      icon="sliders"
+                      data-testid="sudex-reasoning-selector"
                     >
-                      {currentModelDisplay}
+                      {reasoningButtonLabel}
                     </Button>
                   }
-                  items={modelMenuItems}
+                  items={reasoningMenuItems}
                 />
+                {supportsApprovalModeToggle ? (
+                  <DropdownMenu
+                    side="top"
+                    align="start"
+                    tooltip="写操作确认 / 工作区改文件自动批准（受保护路径与运行命令始终需确认）"
+                    trigger={
+                      <Button
+                        variant={approvalMode === 'workspaceAuto' ? 'secondary' : 'ghost'}
+                        size="sm"
+                        icon="check"
+                        data-testid="sudex-approval-mode-selector"
+                      >
+                        {approvalButtonLabel}
+                      </Button>
+                    }
+                    items={approvalModeMenuItems}
+                  />
+                ) : null}
                 {isAwaitingApproval ? (
                   <Badge tone="accent">等待审批确认</Badge>
                 ) : snapshot?.pendingModelSwitch ? (
@@ -1528,30 +2106,48 @@ export function SuDexPanel({
                       : []),
                   ]}
                 />
-                {!isCreatingProvider ? (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    icon="plus"
-                    onClick={handleStartCreateProvider}
-                  >
-                    新增自定义服务商
-                  </Button>
-                ) : null}
+                <Inline gap={2} wrap>
+                  {PROVIDER_PRESETS.map((preset) => (
+                    <Button
+                      key={preset.id}
+                      variant="secondary"
+                      size="sm"
+                      icon="plus"
+                      onClick={() => handleStartCreateProvider(preset)}
+                      data-testid={`sudex-preset-${preset.id}`}
+                    >
+                      {preset.buttonLabel}
+                    </Button>
+                  ))}
+                  {client.importCodexConfig ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon="download"
+                      loading={importingCodex}
+                      onClick={() => void handleImportCodexConfig()}
+                      data-testid="sudex-import-codex-btn"
+                    >
+                      导入本机 Codex 配置
+                    </Button>
+                  ) : null}
+                </Inline>
               </div>
 
               {settingsFeedback ? (
-                <Notice
-                  tone={settingsFeedback.tone}
-                  onDismiss={() => setSettingsFeedback(null)}
-                >
-                  {settingsFeedback.text}
-                </Notice>
+                <div data-testid="sudex-settings-feedback">
+                  <Notice
+                    tone={settingsFeedback.tone}
+                    onDismiss={() => setSettingsFeedback(null)}
+                  >
+                    {settingsFeedback.text}
+                  </Notice>
+                </div>
               ) : null}
 
               <Panel
                 title={isCreatingProvider ? '新增自定义服务商' : `配置 ${formName}`}
-                description="API 密钥仅保存在操作系统凭据箱，绝不写入明文配置文件或对话数据库。"
+                description="支持直接填写 Base URL（如 https://host/v1），API 密钥仅保存在操作系统凭据箱。"
               >
                 <Stack gap={4}>
                   <TextField
@@ -1564,17 +2160,46 @@ export function SuDexPanel({
                   <SelectField
                     label="通信协议"
                     value={formProtocol}
-                    onValueChange={(val) => setFormProtocol(val as WireProtocol)}
+                    onValueChange={(val) => {
+                      setFormProtocol(val as WireProtocol);
+                      setFetchedModels(null);
+                      setFetchedModelsUrl(null);
+                      setFetchedModelsFilter('');
+                    }}
                     options={PROTOCOL_OPTIONS}
                   />
 
-                  <TextField
-                    label="接口地址 (Endpoint)"
-                    description="公网接口强制要求 https://；http:// 仅允许 localhost / 127.0.0.1 / [::1]"
-                    value={formEndpoint}
-                    onChange={(e) => setFormEndpoint(e.target.value)}
-                    data-testid="sudex-provider-endpoint-input"
-                  />
+                  <Stack gap={2}>
+                    <TextField
+                      label="Base URL / 接口地址"
+                      description="可直接填写 Base URL（自动按协议补全路径）；公网强制 https://，http:// 仅允许本地回环"
+                      value={formEndpoint}
+                      onChange={(e) => {
+                        setFormEndpoint(e.target.value);
+                        setFetchedModels(null);
+                        setFetchedModelsUrl(null);
+                        setFetchedModelsFilter('');
+                      }}
+                      data-testid="sudex-provider-endpoint-input"
+                    />
+                    <div
+                      className="sudex-endpoint-preview"
+                      data-testid="sudex-resolved-endpoint-preview"
+                      data-valid={endpointPreview.ok ? 'true' : 'false'}
+                    >
+                      {endpointPreview.ok ? (
+                        <Stack gap={2}>
+                          <Text size="small" tone="secondary">
+                            实际请求地址：{endpointPreview.requestUrl}
+                          </Text>
+                        </Stack>
+                      ) : (
+                        <Text size="small" tone="muted">
+                          地址校验提示：{endpointPreview.error}
+                        </Text>
+                      )}
+                    </div>
+                  </Stack>
 
                   <Stack gap={2}>
                     <Inline justify="between" wrap>
@@ -1583,7 +2208,7 @@ export function SuDexPanel({
                       </Text>
                       {selectedSavedProvider?.hasApiKey && !formClearKey ? (
                         <Badge tone="positive">密钥已存入系统凭据箱</Badge>
-                      ) : selectedSavedProvider?.isLocalLoopback ? (
+                      ) : endpointPreview.ok && endpointPreview.isLocalLoopback ? (
                         <Badge tone="neutral">本地回环免密钥</Badge>
                       ) : (
                         <Badge tone="neutral">尚未存入密钥</Badge>
@@ -1627,7 +2252,83 @@ export function SuDexPanel({
                   <Divider />
 
                   <Stack gap={3}>
-                    <Text size="label">可用模型列表</Text>
+                    <Inline justify="between" wrap>
+                      <Text size="label">可用模型列表</Text>
+                      {client.fetchProviderModels ? (
+                        <Button
+                          variant="secondary"
+                          size="sm"
+                          icon="download"
+                          loading={fetchingModels}
+                          disabled={!endpointPreview.ok}
+                          onClick={() => void handleFetchProviderModels()}
+                          data-testid="sudex-fetch-models-btn"
+                        >
+                          拉取模型
+                        </Button>
+                      ) : null}
+                    </Inline>
+
+                    {fetchedModels ? (
+                      <div
+                        className="sudex-fetched-models-box"
+                        data-testid="sudex-fetched-models-panel"
+                      >
+                        <Stack gap={2}>
+                          <Inline justify="between" wrap>
+                            <Text size="small" tone="secondary">
+                              远端返回 {fetchedModels.length} 个模型
+                              {fetchedModelsUrl ? `（${fetchedModelsUrl}）` : ''}
+                            </Text>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setFetchedModels(null)}
+                            >
+                              收起
+                            </Button>
+                          </Inline>
+                          <TextField
+                            hideLabel
+                            label="筛选拉取的模型"
+                            icon="search"
+                            placeholder="输入关键词筛选远端模型…"
+                            value={fetchedModelsFilter}
+                            onChange={(e) => setFetchedModelsFilter(e.target.value)}
+                            data-testid="sudex-fetched-models-filter"
+                          />
+                          <div className="sudex-fetched-model-list ui-scroll-area">
+                            {filteredFetchedModels.length > 0 ? (
+                              filteredFetchedModels.map((m) => {
+                                const selected = formModels.some((x) => x.id === m.id);
+                                return (
+                                  <div
+                                    key={m.id}
+                                    className="sudex-fetched-model-row"
+                                    data-testid={`sudex-fetched-model-${m.id}`}
+                                  >
+                                    <Checkbox
+                                      label={
+                                        m.label !== m.id ? `${m.label} (${m.id})` : m.id
+                                      }
+                                      checked={selected}
+                                      onCheckedChange={(next) =>
+                                        handleToggleFetchedModel(m, next === true)
+                                      }
+                                    />
+                                  </div>
+                                );
+                              })
+                            ) : (
+                              <Text size="small" tone="muted">
+                                无匹配模型，可清空筛选词或手动添加。
+                              </Text>
+                            )}
+                          </div>
+                        </Stack>
+                      </div>
+                    ) : null}
+
                     <Stack gap={2}>
                       {formModels.map((m) => (
                         <div key={m.id} className="sudex-model-item-row">
@@ -1789,20 +2490,35 @@ function ConversationItemRow({
   item,
   highlighted,
   isTurnRunning,
+  isFailedTurn,
   approvingId,
+  canRetry,
+  failedRetryInfo,
   onCopyCode,
   onRespondApproval,
+  onRetryTurn,
+  onOpenProviderSettings,
 }: {
   item: ConversationItem;
   highlighted: boolean;
   isTurnRunning: boolean;
+  isFailedTurn: boolean;
   approvingId: string | null;
+  canRetry: boolean;
+  failedRetryInfo: {
+    promptText: string;
+    contextLabel: string | null;
+    providerId: string;
+    canShowRetry: boolean;
+  } | null;
   onCopyCode: (code: string) => void;
   onRespondApproval: (
     approvalId: string,
     decision: ApprovalChoice,
     planDigest: string,
   ) => Promise<void>;
+  onRetryTurn: (promptText: string, contextLabel: string | null) => Promise<void>;
+  onOpenProviderSettings: (providerId?: string | null) => void;
 }) {
   if (item.kind === 'userMessage') {
     return (
@@ -1824,22 +2540,34 @@ function ConversationItemRow({
   }
 
   if (item.kind === 'assistantMessage') {
-    if (!item.text.trim() && !item.streaming && !item.interrupted) {
-      return null;
+    const hasReasoning = Boolean(item.reasoningText && item.reasoningText.trim());
+    if (!item.text.trim() && !hasReasoning && !item.streaming) {
+      if (!item.interrupted || isFailedTurn) {
+        return null;
+      }
     }
+    const reasoningTitle =
+      item.streaming && !item.text.trim() ? '正在思考…' : '思考过程';
     return (
       <div
         className="sudex-item-wrap sudex-item-assistant"
         data-sudex-item-id={item.id}
         data-highlighted={highlighted ? 'true' : undefined}
       >
+        {hasReasoning ? (
+          <div className="sudex-reasoning-wrap" data-testid="sudex-reasoning-block">
+            <Collapsible title={reasoningTitle} defaultOpen={false}>
+              <div className="sudex-reasoning-text">{item.reasoningText}</div>
+            </Collapsible>
+          </div>
+        ) : null}
         {item.text ? (
           <MarkdownContent text={item.text} onCopyCode={onCopyCode} />
         ) : item.streaming ? (
           <div className="sudex-thinking-placeholder">
             <Spinner size="sm" label="正在生成回复" />
             <Text size="small" tone="muted">
-              正在生成…
+              {hasReasoning ? '正在整理最终回复…' : '正在生成…'}
             </Text>
           </div>
         ) : null}
@@ -2035,7 +2763,41 @@ function ConversationItemRow({
   return (
     <div className="sudex-item-wrap" data-sudex-item-id={item.id}>
       <Notice tone={item.tone} announce={false}>
-        {item.text}
+        <Stack gap={2}>
+          <div className="sudex-notice-text">{item.text}</div>
+          {failedRetryInfo ? (
+            <div data-testid="sudex-failed-turn-actions">
+              <Inline gap={2} wrap>
+                {failedRetryInfo.canShowRetry ? (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    icon="refresh"
+                    disabled={!canRetry}
+                    onClick={() =>
+                      void onRetryTurn(
+                        failedRetryInfo.promptText,
+                        failedRetryInfo.contextLabel,
+                      )
+                    }
+                    data-testid="sudex-retry-turn-btn"
+                  >
+                    重试
+                  </Button>
+                ) : null}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon="settings"
+                  onClick={() => onOpenProviderSettings(failedRetryInfo.providerId)}
+                  data-testid="sudex-check-api-settings-btn"
+                >
+                  检查 API 设置
+                </Button>
+              </Inline>
+            </div>
+          ) : null}
+        </Stack>
       </Notice>
     </div>
   );

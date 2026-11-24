@@ -32,7 +32,21 @@
 }
 
 .sudex-workspace-popover-body {
-  width: min(300px, calc(100vw - 48px));
+  width: min(320px, calc(100vw - 48px));
+  min-width: 0;
+}
+
+.sudex-recent-ws-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 168px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  min-width: 0;
+}
+
+.sudex-recent-ws-item {
   min-width: 0;
 }
 

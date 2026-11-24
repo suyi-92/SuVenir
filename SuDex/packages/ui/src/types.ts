@@ -3,6 +3,10 @@ export type WireProtocol =
   | 'openAiChatCompletions'
   | 'anthropicMessages';
 
+export type ReasoningEffort = 'auto' | 'low' | 'medium' | 'high' | 'xhigh';
+
+export type ApprovalMode = 'confirmWrites' | 'workspaceAuto';
+
 export interface ModelOption {
   id: string;
   label: string;
@@ -47,6 +51,46 @@ export interface ProviderTestResult {
   latencyMs: number;
   message: string;
   verifiedAt: number | null;
+  resolvedUrl?: string | null;
+}
+
+export interface TestProviderDraftInput {
+  providerId?: string | null;
+  protocol: WireProtocol;
+  endpoint: string;
+  apiKey?: string | null;
+  clearApiKey?: boolean;
+  modelId?: string | null;
+}
+
+export interface FetchProviderModelsInput {
+  providerId?: string | null;
+  protocol: WireProtocol;
+  endpoint: string;
+  apiKey?: string | null;
+  clearApiKey?: boolean;
+}
+
+export interface FetchModelsResult {
+  models: ModelOption[];
+  resolvedUrl: string;
+  message?: string | null;
+}
+
+export interface ImportCodexConfigResult {
+  importedCount: number;
+  importedProviderIds: string[];
+  importedProviderNames: string[];
+  activeProviderId?: string | null;
+  activeModelId?: string | null;
+  reasoningEffort?: ReasoningEffort | null;
+  message: string;
+}
+
+export interface UpdateThreadSettingsInput {
+  threadId: string;
+  reasoningEffort?: ReasoningEffort | null;
+  approvalMode?: ApprovalMode | null;
 }
 
 export interface ModelSelection {
@@ -89,6 +133,7 @@ export interface WorkspaceInfo {
   isGitRepo: boolean;
   hasSukitSkill: boolean;
   hasSukitChecker: boolean;
+  recentWorkspaces?: string[];
 }
 
 export interface SetWorkspaceInput {
@@ -128,6 +173,7 @@ export type ConversationItem =
       id: string;
       turnId: string;
       text: string;
+      reasoningText?: string | null;
       providerId: string;
       modelId: string;
       streaming: boolean;
@@ -195,6 +241,8 @@ export interface ThreadSummary {
   hasLocalHistory: boolean;
   runningTurnId: string | null;
   updatedAt: number;
+  reasoningEffort?: ReasoningEffort;
+  approvalMode?: ApprovalMode;
 }
 
 export interface ThreadSnapshot {
@@ -209,6 +257,8 @@ export interface ThreadSnapshot {
   items: ConversationItem[];
   latestSeq: number;
   updatedAt: number;
+  reasoningEffort?: ReasoningEffort;
+  approvalMode?: ApprovalMode;
 }
 
 export interface CreateThreadInput {
@@ -216,6 +266,8 @@ export interface CreateThreadInput {
   scopeLabel?: string | null;
   providerId?: string | null;
   modelId?: string | null;
+  reasoningEffort?: ReasoningEffort | null;
+  approvalMode?: ApprovalMode | null;
 }
 
 export interface StartTurnInput {
@@ -223,6 +275,8 @@ export interface StartTurnInput {
   clientCommandId: string;
   text: string;
   contextLabel?: string | null;
+  reasoningEffort?: ReasoningEffort | null;
+  approvalMode?: ApprovalMode | null;
 }
 
 export type StartTurnOutcome =
@@ -248,6 +302,8 @@ export interface SelectModelInput {
   threadId: string;
   providerId: string;
   modelId: string;
+  reasoningEffort?: ReasoningEffort | null;
+  approvalMode?: ApprovalMode | null;
 }
 
 export interface SelectModelResult {
@@ -259,6 +315,13 @@ export interface SelectModelResult {
 export type RuntimeEventPayload =
   | {
       type: 'assistantDelta';
+      turnId: string;
+      itemId: string;
+      delta: string;
+      text: string;
+    }
+  | {
+      type: 'assistantReasoningDelta';
       turnId: string;
       itemId: string;
       delta: string;
@@ -341,11 +404,16 @@ export interface SuDexClient {
   respondApproval(input: RespondApprovalInput): Promise<ThreadSnapshot>;
   getWorkspace?(): Promise<WorkspaceInfo>;
   setWorkspace?(input: SetWorkspaceInput): Promise<WorkspaceInfo>;
+  pickWorkspaceFolder?(): Promise<string | null>;
   selectModel(input: SelectModelInput): Promise<SelectModelResult>;
+  updateThreadSettings?(input: UpdateThreadSettingsInput): Promise<ThreadSnapshot>;
   grantExternalDestination(providerId: string): Promise<ProviderProfile>;
   listProviders(): Promise<ProviderProfile[]>;
   saveProvider(input: SaveProviderInput): Promise<ProviderProfile>;
   deleteProvider(providerId: string): Promise<void>;
   testProvider(providerId: string): Promise<ProviderTestResult>;
+  testProviderDraft?(input: TestProviderDraftInput): Promise<ProviderTestResult>;
+  fetchProviderModels?(input: FetchProviderModelsInput): Promise<FetchModelsResult>;
+  importCodexConfig?(): Promise<ImportCodexConfigResult>;
   subscribe(options: SubscribeOptions): () => void;
 }
