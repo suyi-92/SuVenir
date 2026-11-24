@@ -15,7 +15,7 @@ const key = (value: string, modifiers: Partial<TerminalShortcutEvent> = {}): Ter
 test("application shortcuts resolve independently of button and keyboard callers", () => {
   const actions: Record<string, TerminalAction> = {
     C: "copy", V: "paste", F: "search", W: "close-pane", R: "reconnect",
-    T: "new-session", E: "split-horizontal", O: "split-vertical",
+    T: "new-session", E: "split-horizontal", O: "split-vertical", I: "toggle-sudex",
   };
   for (const [letter, action] of Object.entries(actions)) {
     assert.equal(resolveTerminalShortcut(key(letter, { shiftKey: true })), action);
@@ -36,7 +36,7 @@ test("copy uses selection while ordinary shell controls and navigation remain av
   assert.equal(resolveTerminalShortcut(key("c"), true), "copy");
   assert.equal(resolveTerminalShortcut(key("c")), null);
   assert.equal(resolveTerminalShortcut(key("v")), "paste");
-  for (const letter of ["f", "w", "r", "t", "e", "o", "a", "d", "z"]) {
+  for (const letter of ["f", "w", "r", "t", "e", "o", "i", "a", "d", "z"]) {
     assert.equal(resolveTerminalShortcut(key(letter), true), null, `Ctrl+${letter}`);
   }
   for (const value of ["ArrowUp", "Enter", "Escape", "Insert"]) {

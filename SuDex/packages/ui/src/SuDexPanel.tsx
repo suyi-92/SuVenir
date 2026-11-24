@@ -47,6 +47,8 @@ export interface SuDexPanelProps {
   onActiveThreadChange?: (threadId: string) => void;
   onThreadsChanged?: () => void;
   defaultScopeLabel?: string;
+  onContextChipChange?: (active: boolean) => void;
+  onClose?: () => void;
 }
 
 const STARTER_PROMPTS = [
@@ -117,6 +119,8 @@ export function SuDexPanel({
   onActiveThreadChange,
   onThreadsChanged,
   defaultScopeLabel = '@工作区',
+  onContextChipChange,
+  onClose,
 }: SuDexPanelProps) {
   const { toast } = useToast();
   const [view, setView] = React.useState<SuDexView>('chat');
@@ -126,6 +130,20 @@ export function SuDexPanel({
   const [contextChipActive, setContextChipActive] = React.useState<boolean>(
     Boolean(defaultScopeLabel),
   );
+  const userDismissedContextRef = React.useRef(false);
+  const prevScopeLabelRef = React.useRef(defaultScopeLabel);
+
+  React.useEffect(() => {
+    const prev = prevScopeLabelRef.current;
+    prevScopeLabelRef.current = defaultScopeLabel;
+    if (!prev && defaultScopeLabel && !userDismissedContextRef.current) {
+      setContextChipActive(true);
+    }
+  }, [defaultScopeLabel]);
+
+  React.useEffect(() => {
+    onContextChipChange?.(Boolean(contextChipActive && defaultScopeLabel));
+  }, [contextChipActive, defaultScopeLabel, onContextChipChange]);
   const [statusBanner, setStatusBanner] = React.useState<{
     tone: NoticeTone;
     text: string;
@@ -1101,6 +1119,18 @@ export function SuDexPanel({
               data-testid="sudex-settings-btn"
             />
           </Tooltip>
+          {onClose ? (
+            <Tooltip content="收起 SuDex 助手 (Ctrl+Shift+I)">
+              <IconButton
+                icon="close"
+                label="收起 SuDex 助手"
+                variant="ghost"
+                size="sm"
+                onClick={onClose}
+                data-testid="sudex-close-btn"
+              />
+            </Tooltip>
+          ) : null}
         </div>
       </header>
 
@@ -1248,7 +1278,10 @@ export function SuDexPanel({
                         label="移除上下文标签"
                         variant="ghost"
                         size="sm"
-                        onClick={() => setContextChipActive(false)}
+                        onClick={() => {
+                          userDismissedContextRef.current = true;
+                          setContextChipActive(false);
+                        }}
                       />
                     </Tooltip>
                   </Inline>
@@ -1257,7 +1290,10 @@ export function SuDexPanel({
                     variant="ghost"
                     size="sm"
                     icon="plus"
-                    onClick={() => setContextChipActive(true)}
+                    onClick={() => {
+                      userDismissedContextRef.current = false;
+                      setContextChipActive(true);
+                    }}
                   >
                     附加上下文 {defaultScopeLabel}
                   </Button>

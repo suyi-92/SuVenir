@@ -22,7 +22,7 @@ Ctrl+Shift+F 在所属终端面板内打开浮动搜索框，使用 xterm 官方
 
 终端中按住 Ctrl 再用左键单击 HTTP(S) 链接，会在系统默认浏览器中打开。终端有选区时右键复制，复制成功清除选区，再右键粘贴。Ctrl+C 有选区复制、无选区中断；Ctrl+Shift+C 复制。Ctrl+V、Ctrl+Shift+V 和 Shift+Insert 粘贴到当前终端。含换行的文本默认直接粘贴，可在「应用设置 → 终端输入」开启「多行粘贴确认」。确认窗口中最多 12000 个字符可编辑或移除 Markdown 代码围栏，更长内容确认后完整发送。目标程序启用括号粘贴时沿用该模式，否则粘贴的换行可能提交输入。终端命令中的「编辑命令」和「打开底部命令栏」支持鼠标定位、输入法、命令仓库和同主机历史补全。Alt+上下键选择建议，Tab 接受，Ctrl+Enter 填入原终端。在底部命令栏切到其他分屏时，草稿留在原分屏并暂停发送。远端程序启用鼠标跟踪时，终端内的点击由远端程序处理。Ctrl+Shift+F 打开面板内搜索。
 
-Ctrl++ / Ctrl+- 调整字号，Ctrl+0 重置；Ctrl+Shift+E 左右分屏，Ctrl+Shift+O 上下分屏，Ctrl+Shift+W 关闭当前面板并聚焦剩余终端，Ctrl+Shift+R 重连，Ctrl+Tab / Ctrl+Shift+Tab 切换标签，Ctrl+Shift+T 打开主机选择。表单、对话框和输入法组合输入期间保留对应控件的键盘行为。每个面板的字号随工作区保存，重置字号遵循“应用设置 → 终端外观”中的默认字号。
+Ctrl++ / Ctrl+- 调整字号，Ctrl+0 重置；Ctrl+Shift+E 左右分屏，Ctrl+Shift+O 上下分屏，Ctrl+Shift+W 关闭当前面板并聚焦剩余终端，Ctrl+Shift+R 重连，Ctrl+Tab / Ctrl+Shift+Tab 切换标签，Ctrl+Shift+T 打开主机选择，Ctrl+Shift+I 展开或收起右侧 360px SuDex 助手侧栏。表单、对话框和输入法组合输入期间保留对应控件的键盘行为。每个面板的字号随工作区保存，重置字号遵循“应用设置 → 终端外观”中的默认字号。
 
 首页或终端命令中的「远程桌面」打开指定主机和端口。RDP 使用 Windows 远程桌面，VNC 可从本地磁盘选择 TightVNC 或 TigerVNC 查看器。使用 SSH 转发时填写转发后的本地地址及端口。
 
@@ -61,6 +61,7 @@ Windows 首次导航先显示本地深色启动引导，再打开内置工作台
 | 编辑主机、指定密钥、查看 SSH 有效配置或连接诊断 | 主机行右键 → 编辑主机 |
 | 分屏、重连、另开同主机会话 | 标签右键或 Shift+F10 |
 | 命令片段、字号、连接信息、终端录制、tmux 现场恢复 | 点击顶部「工作台命令」或按 Alt+F10，输入名称 |
+| SuDex 智能助手侧栏（多协议对话、只读终端观察、受权 SFTP 入队） | 标题栏右侧「SuDex 助手」、首页快捷按钮、「工作台命令」或 Ctrl+Shift+I |
 | 终端外观、通用密钥、终端增强与录制保留策略 | 活动栏左下齿轮 |
 | 文件浏览 | 左侧“文件”，从树节点右键打开适用操作 |
 | SFTP 传输、持久历史与中断记录 | 文件侧栏中的传输入口 |
@@ -84,7 +85,7 @@ Windows 首次导航先显示本地深色启动引导，再打开内置工作台
 
 命令库顶部右侧可搜索，列表工具栏左侧可按分组筛选。排序菜单可切换手动、名称升降序、加入时间先后或分组。拖动卡片左侧手柄，或聚焦手柄后按 ↑ / ↓，会保存顺序并切到手动排序。置顶与普通指令分别调整，筛选时只移动可见指令。旧命令缺少加入时间时按存档顺序排列。新建和编辑在命令窗口内打开弹窗，参数和适用范围可按需展开。
 
-终端命令中的「扩展市场」提供内置命令包和本地 JSON 扩展导入。预览命令后安装到命令仓库，卸载会保留已自行修改的命令。「AI 助手」使用用户填写的 HTTPS Chat Completions 地址和模型。点击「读取终端摘要」可先查看并编辑本次附加内容，点击发送后才提交给界面显示的服务。
+终端命令中的「扩展市场」提供内置命令包和本地 JSON 扩展导入。预览命令后安装到命令仓库，卸载会保留已自行修改的命令。右侧 360px「SuDex 助手」侧栏集成共享组件包 `@sudex/ui` 与 `sudex-runtime` 多协议会话内核，与独立端 `SuDex` 共享 Windows 凭据管理器中的 API 密钥命名空间（`SuDex/provider-key/v1/*`），支持同会话无缝切换 Anthropic Messages、OpenAI Responses 与 OpenAI Chat Completions 兼容模型及毫秒级中文短词历史检索。宿主通过 `src-tauri/src/sudex_host.rs` 提供受管专属工具集：仅当用户保留 `@<主机名>` 上下文标签或模型显式调用只读观察工具时才读取脱敏终端尾部摘录，任何情况下绝不调用 `ssh_write` 自动向远端注入命令，且不依赖 `sudex-local-tools` 开放任意本机文件读写或命令执行；SFTP 上传与下载必须校验当前已授权 `LocalWorkspace` 的 `(job_id, grant_id, revision)` 与文件 `Stamp`，经用户内联审批确认后排入原生 `ToolJobs` SFTP 传输队列，并在后台传输落定时实时回写对话流中的动作状态。抽屉开关偏好保存在独立键 `suterm.sudex-open.v1` 中。
 
 在“应用设置 → 终端增强”可在空闲提示符处点击“开启当前会话”。若当前 Shell 尚未识别，请先选择终端实际使用的 Bash、Zsh、Fish、Nushell 或 PowerShell。Shell 响应后会显示“已就绪”。也可从“命令 → 执行历史”直接打开终端增强设置。展开“高级”可手动查看远端可用的 Shell，或在核对主机与账户并确认后安装、升级或卸载该账户的 Shell 集成。Bash 保留原历史过滤策略，过滤命令显示文本不可用。SFTP 提供手动前往和显式只读目录跟随。更换终端、tmux pane 或重新开启集成后重新确认跟随。
 
@@ -329,7 +330,7 @@ npm run desktop:build
 
 NSIS 安装包位于 `src-tauri/target/release/bundle/nsis/`，默认安装到当前 Windows 用户。升级前先正常退出 SuTerm。向导识别到同一应用的较低版本和现有安装位置时默认选中就地升级，沿用原安装目录。就地升级继续使用同一账户的主机、偏好、命令和运行历史数据。
 
-隔离桌面验收可为专用进程指定 `SUTERM_SSH_CONFIG`、`SUTERM_SSH_KNOWN_HOSTS`、`SUTERM_SFTP_JOURNAL_DIR`、`SUTERM_MONITOR_HISTORY_PATH`、`SUTERM_RECORDING_PATH` 与 `SUTERM_TERMINAL_TRANSFER_DIR`，分别限定 SSH 配置、信任和各功能持久目录。专用 WebView profile 与这些路径共同隔离测试数据。
+隔离桌面验收可为专用进程指定 `SUTERM_SSH_CONFIG`、`SUTERM_SSH_KNOWN_HOSTS`、`SUTERM_SFTP_JOURNAL_DIR`、`SUTERM_MONITOR_HISTORY_PATH`、`SUTERM_RECORDING_PATH`、`SUTERM_TERMINAL_TRANSFER_DIR` 与 `SUTERM_SUDEX_DB_PATH`，分别限定 SSH 配置、信任和各功能持久目录。专用 WebView profile 与这些路径共同隔离测试数据。
 
 原生 SSH 回归在 Windows 执行。先在测试 Python 环境安装 `tests/native/requirements.txt` 中的依赖，再运行 `npm run test:native`。测试使用内置 OpenSSH、真实 ConPTY、回环 SSH 服务和显式指定的合成配置与信任文件，覆盖认证、Unicode、原始鼠标字节与尺寸同步，输出位于 `.local/native-results/`。
 

@@ -39,6 +39,100 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
     const pendingConnects = new Map<string, () => void>();
     const pendingWrites = new Map<string, () => void>();
     let nextCallback = 1;
+    let nextEventId = 1;
+    const eventListeners = new Map<number, { event: string; handler: number }>();
+    const emitTauriEvent = (eventName: string, payload: unknown) => {
+      for (const [eventId, entry] of eventListeners.entries()) {
+        if (entry.event === eventName) {
+          callbacks.get(entry.handler)?.({ event: eventName, id: eventId, payload });
+        }
+      }
+    };
+
+    // Stateful SuDex IPC mock mirroring SuTerm's Rust `sudex_host` runtime
+    let sudexSeq = 0;
+    let sudexIdCounter = 1;
+    const nextSudexId = (prefix: string) => `${prefix}-${sudexIdCounter++}`;
+    const sudexEvents: Array<{ seq: number; threadId: string; timestamp: number; payload: unknown }> = [];
+    const emitSudex = (threadId: string, payload: unknown) => {
+      const ev = { seq: ++sudexSeq, threadId, timestamp: Date.now(), payload };
+      sudexEvents.push(ev);
+      emitTauriEvent("sudex://runtime-event", ev);
+      return ev;
+    };
+    const sudexProviders: Array<Record<string, any>> = [
+      {
+        id: "anthropic",
+        name: "Anthropic Claude",
+        protocol: "anthropicMessages",
+        endpoint: "https://api.anthropic.com/v1/messages",
+        hasApiKey: true,
+        isLocalLoopback: false,
+        models: [{ id: "claude-sonnet-4-5", label: "Claude Sonnet 4.5" }],
+        defaultModel: "claude-sonnet-4-5",
+        externalConsentGranted: true,
+        verifiedAt: Date.now(),
+        capabilities: { supportsTools: true, supportsVision: false, supportsReasoning: true, contextWindow: 200000 },
+      },
+      {
+        id: "openai",
+        name: "OpenAI",
+        protocol: "openAiResponses",
+        endpoint: "https://api.openai.com/v1/responses",
+        hasApiKey: true,
+        isLocalLoopback: false,
+        models: [{ id: "gpt-5.4", label: "GPT-5.4" }],
+        defaultModel: "gpt-5.4",
+        externalConsentGranted: true,
+        verifiedAt: Date.now(),
+        capabilities: { supportsTools: true, supportsVision: false, supportsReasoning: true, contextWindow: 128000 },
+      },
+      {
+        id: "deepseek",
+        name: "DeepSeek",
+        protocol: "openAiChatCompletions",
+        endpoint: "https://api.deepseek.com/chat/completions",
+        hasApiKey: true,
+        isLocalLoopback: false,
+        models: [{ id: "deepseek-chat", label: "DeepSeek V3" }],
+        defaultModel: "deepseek-chat",
+        externalConsentGranted: true,
+        verifiedAt: Date.now(),
+        capabilities: { supportsTools: true, supportsVision: false, supportsReasoning: true, contextWindow: 128000 },
+      },
+    ];
+    const sudexThreads = new Map<string, Record<string, any>>();
+    const pendingTailResolvers = new Map<string, (resp: Record<string, any>) => void>();
+    const pendingApprovals = new Map<string, (decision: string) => void>();
+    const sudexTurns: Array<Record<string, any>> = [];
+    let syncedWorkbench: Record<string, any> = {
+      activeSessionId: null,
+      contextAttached: false,
+      sessions: [],
+      activeSftpJobId: null,
+      sftpViews: [],
+    };
+    const modelLabelOf = (providerId: string, modelId: string) => {
+      const p = sudexProviders.find(item => item.id === providerId);
+      const m = p?.models?.find((item: any) => item.id === modelId);
+      return m ? `${p!.name} · ${m.label}` : modelId;
+    };
+    const snapshotOf = (thread: Record<string, any>) => JSON.parse(JSON.stringify({
+      ...thread,
+      latestSeq: sudexSeq,
+    }));
+    const summaryOf = (thread: Record<string, any>) => ({
+      id: thread.id,
+      title: thread.title,
+      scopeLabel: thread.scopeLabel,
+      activeProviderId: thread.activeProviderId,
+      activeModelId: thread.activeModelId,
+      pendingModelSwitch: thread.pendingModelSwitch,
+      hasLocalHistory: thread.hasLocalHistory,
+      runningTurnId: thread.turns.find((t: any) => t.status === "running")?.id ?? null,
+      updatedAt: thread.updatedAt,
+    });
+
     const emit = (sessionId: string, event: unknown) => {
       const channel = channels.get(sessionId);
       if (!channel) return;
@@ -166,11 +260,453 @@ export async function installSshMock(page: Page, autoConnect = true, configHosts
           if (command === "ssh_disconnect") {
             emit(args.sessionId, { type: "status", status: "disconnected" });
           }
+          if (command === "plugin:event|listen") {
+            const eventId = nextEventId++;
+            if (typeof args.event === "string" && typeof args.handler === "number") {
+              eventListeners.set(eventId, { event: args.event, handler: args.handler });
+            }
+            return eventId;
+          }
+          if (command === "plugin:event|unlisten") {
+            if (typeof args.eventId === "number") {
+              eventListeners.delete(args.eventId);
+            }
+            return null;
+          }
+          if (command === "sudex_sync_workbench_context") {
+            const incoming = JSON.parse(JSON.stringify(args.context ?? {}));
+            if (Array.isArray(incoming.sessions)) {
+              for (const sess of incoming.sessions) {
+                const isActiveConnected =
+                  Boolean(incoming.contextAttached) &&
+                  incoming.activeSessionId === sess.sessionId &&
+                  sess.status === "connected" &&
+                  (sess.attempt ?? 0) >= 0;
+                if (!isActiveConnected) {
+                  sess.recentTail = null;
+                  sess.selectionText = null;
+                }
+              }
+            }
+            syncedWorkbench = incoming;
+            return null;
+          }
+          if (command === "sudex_provide_terminal_tail") {
+            const resp = args.response ?? {};
+            pendingTailResolvers.get(resp.requestId)?.(resp);
+            pendingTailResolvers.delete(resp.requestId);
+            return null;
+          }
+          if (command === "sudex_get_workspace") {
+            return {
+              rootPath: null,
+              displayName: "SuTerm 工作台",
+              isGitRepo: false,
+              hasSukitSkill: false,
+              hasSukitChecker: false,
+            };
+          }
+          if (command === "sudex_set_workspace") {
+            throw new Error("SuTerm 宿主不开放任意本机目录读写工作区；文件传输请通过已授权 SFTP 目录完成。");
+          }
+          if (command === "sudex_list_providers") {
+            return JSON.parse(JSON.stringify(sudexProviders));
+          }
+          if (command === "sudex_save_provider") {
+            const input = args.input;
+            const id = input.id || nextSudexId("provider");
+            const existingIdx = sudexProviders.findIndex(p => p.id === id);
+            const savedProvider = {
+              id,
+              name: input.name,
+              protocol: input.protocol,
+              endpoint: input.endpoint,
+              hasApiKey: input.clearApiKey ? false : Boolean(input.apiKey || sudexProviders[existingIdx]?.hasApiKey),
+              isLocalLoopback: /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])/iu.test(input.endpoint),
+              models: input.models,
+              defaultModel: input.defaultModel,
+              externalConsentGranted: true,
+              verifiedAt: Date.now(),
+              capabilities: input.capabilities ?? { supportsTools: true, supportsVision: false, supportsReasoning: false, contextWindow: 128000 },
+            };
+            if (existingIdx >= 0) sudexProviders[existingIdx] = savedProvider;
+            else sudexProviders.push(savedProvider);
+            return JSON.parse(JSON.stringify(savedProvider));
+          }
+          if (command === "sudex_test_provider") {
+            return { ok: true, providerId: args.providerId, latencyMs: 12, message: "连接成功（HTTP 200）", verifiedAt: Date.now() };
+          }
+          if (command === "sudex_grant_external_destination") {
+            const p = sudexProviders.find(item => item.id === args.providerId);
+            if (!p) throw new Error("未找到服务商");
+            p.externalConsentGranted = true;
+            return JSON.parse(JSON.stringify(p));
+          }
+          if (command === "sudex_list_threads") {
+            return [...sudexThreads.values()]
+              .sort((a, b) => b.updatedAt - a.updatedAt)
+              .map(summaryOf);
+          }
+          if (command === "sudex_history_overview") {
+            const list = [...sudexThreads.values()]
+              .sort((a, b) => b.updatedAt - a.updatedAt)
+              .map(summaryOf);
+            return { groups: list.length ? [{ bucket: "today", label: "今天", threads: list }] : [] };
+          }
+          if (command === "sudex_search_history") {
+            const kw = String(args.query ?? "").trim();
+            if (!kw) return { query: "", matchStrategy: "none", hits: [] };
+            const hits: Array<Record<string, any>> = [];
+            for (const thread of sudexThreads.values()) {
+              for (const item of thread.items) {
+                const text = item.kind === "userMessage" || item.kind === "assistantMessage" ? item.text : "";
+                if (text && text.includes(kw)) {
+                  hits.push({
+                    threadId: thread.id,
+                    threadTitle: thread.title,
+                    itemId: item.id,
+                    snippet: text.slice(0, 80),
+                    updatedAt: item.createdAt ?? thread.updatedAt,
+                  });
+                }
+              }
+            }
+            return {
+              query: kw,
+              matchStrategy: [...kw].length <= 2 ? "substringFallback" : "fts5",
+              hits,
+            };
+          }
+          if (command === "sudex_create_thread") {
+            const input = args.input ?? {};
+            const provider = sudexProviders.find(p => p.id === input.providerId) ?? sudexProviders[0];
+            const id = nextSudexId("thread");
+            const now = Date.now();
+            const thread = {
+              id,
+              title: input.title || "新对话",
+              scopeLabel: input.scopeLabel ?? null,
+              activeProviderId: provider.id,
+              activeModelId: input.modelId || provider.defaultModel,
+              pendingModelSwitch: null,
+              hasLocalHistory: false,
+              turns: [],
+              items: [],
+              updatedAt: now,
+            };
+            sudexThreads.set(id, thread);
+            return snapshotOf(thread);
+          }
+          if (command === "sudex_open_thread") {
+            const thread = sudexThreads.get(args.threadId);
+            if (!thread) throw new Error("未找到会话");
+            return snapshotOf(thread);
+          }
+          if (command === "sudex_delete_thread") {
+            sudexThreads.delete(args.threadId);
+            return null;
+          }
+          if (command === "sudex_events_after") {
+            const afterSeq = Number(args.afterSeq ?? 0);
+            const filterThread = args.threadId;
+            return sudexEvents.filter(ev => ev.seq > afterSeq && (!filterThread || ev.threadId === filterThread));
+          }
+          if (command === "sudex_select_model") {
+            const { threadId, providerId, modelId } = args.input;
+            const thread = sudexThreads.get(threadId);
+            if (!thread) throw new Error("未找到会话");
+            const fromLabel = modelLabelOf(thread.activeProviderId, thread.activeModelId);
+            const toLabel = modelLabelOf(providerId, modelId);
+            thread.activeProviderId = providerId;
+            thread.activeModelId = modelId;
+            thread.updatedAt = Date.now();
+            const switchItem = {
+              kind: "modelSwitch",
+              id: nextSudexId("item"),
+              turnId: null,
+              fromLabel,
+              toLabel,
+              note: `已切换至 ${toLabel}`,
+              createdAt: Date.now(),
+            };
+            thread.items.push(switchItem);
+            emitSudex(thread.id, { type: "itemUpserted", item: switchItem });
+            return {
+              appliedImmediately: true,
+              note: `已切换至 ${toLabel}`,
+              snapshot: snapshotOf(thread),
+            };
+          }
+          if (command === "sudex_interrupt_turn") {
+            const thread = sudexThreads.get(args.threadId);
+            if (!thread) throw new Error("未找到会话");
+            for (const turn of thread.turns) {
+              if (turn.status === "running") {
+                turn.status = "cancelled";
+                turn.finishedAt = Date.now();
+                emitSudex(thread.id, { type: "turnUpdated", turn });
+              }
+            }
+            return snapshotOf(thread);
+          }
+          if (command === "sudex_respond_approval") {
+            const { threadId, approvalId, decision } = args.input;
+            const thread = sudexThreads.get(threadId);
+            if (!thread) throw new Error("未找到会话");
+            const approvalItem = thread.items.find(
+              (it: any) => it.kind === "approval" && it.approvalId === approvalId,
+            );
+            if (approvalItem) {
+              approvalItem.decision = decision;
+              emitSudex(threadId, { type: "itemUpserted", item: { ...approvalItem } });
+            }
+            const resolver = pendingApprovals.get(approvalId);
+            if (resolver) {
+              pendingApprovals.delete(approvalId);
+              setTimeout(() => resolver(decision), 5);
+            }
+            return snapshotOf(thread);
+          }
+          if (command === "sudex_start_turn") {
+            const { threadId, clientCommandId, text, contextLabel } = args.input;
+            const thread = sudexThreads.get(threadId);
+            if (!thread) throw new Error("未找到会话");
+            const now = Date.now();
+            if (thread.title === "新对话") {
+              thread.title = String(text).trim().slice(0, 24) || "新对话";
+            }
+            const turn = {
+              id: nextSudexId("turn"),
+              threadId,
+              clientCommandId,
+              providerId: thread.activeProviderId,
+              modelId: thread.activeModelId,
+              status: "running",
+              error: null,
+              startedAt: now,
+              finishedAt: null,
+            };
+            thread.turns.push(turn);
+            const activeSess = Array.isArray(syncedWorkbench.sessions) && syncedWorkbench.activeSessionId
+              ? syncedWorkbench.sessions.find((s: any) => s.sessionId === syncedWorkbench.activeSessionId) ?? null
+              : null;
+            const targetHost = typeof contextLabel === "string" && contextLabel.startsWith("@")
+              ? contextLabel.slice(1).trim()
+              : "";
+            const canAttachTail =
+              Boolean(targetHost) &&
+              Boolean(syncedWorkbench.contextAttached) &&
+              Boolean(activeSess) &&
+              activeSess.status === "connected" &&
+              (activeSess.attempt ?? 0) >= 0 &&
+              (activeSess.hostName === targetHost || targetHost === "工作台");
+            const attachedTail = canAttachTail ? (activeSess?.recentTail ?? null) : null;
+            const turnLog: Record<string, any> = {
+              threadId,
+              turnId: turn.id,
+              providerId: turn.providerId,
+              modelId: turn.modelId,
+              text,
+              contextLabel: contextLabel ?? null,
+              attachedTerminalTail: attachedTail,
+              toolObservedTail: null,
+            };
+            sudexTurns.push(turnLog);
+
+            const userItem = {
+              kind: "userMessage",
+              id: nextSudexId("item"),
+              turnId: turn.id,
+              text,
+              contextLabel: contextLabel ?? null,
+              createdAt: now,
+            };
+            const assistantItem = {
+              kind: "assistantMessage",
+              id: nextSudexId("item"),
+              turnId: turn.id,
+              text: "",
+              providerId: turn.providerId,
+              modelId: turn.modelId,
+              streaming: true,
+              interrupted: false,
+              createdAt: now + 1,
+            };
+            thread.items.push(userItem, assistantItem);
+            thread.updatedAt = now;
+            emitSudex(threadId, { type: "turnUpdated", turn: { ...turn } });
+            emitSudex(threadId, { type: "itemUpserted", item: { ...userItem } });
+            emitSudex(threadId, { type: "itemUpserted", item: { ...assistantItem } });
+
+            setTimeout(() => {
+              void (async () => {
+                const promptStr = String(text);
+                if (promptStr.includes("只读观察终端")) {
+                  const targetSessionId = activeSess?.sessionId ?? "";
+                  const reqId = nextSudexId("tail-req");
+                  const tailPromise = new Promise<Record<string, any>>(resolve => {
+                    pendingTailResolvers.set(reqId, resolve);
+                    setTimeout(() => {
+                      if (pendingTailResolvers.has(reqId)) {
+                        pendingTailResolvers.delete(reqId);
+                        resolve({ recentTail: null });
+                      }
+                    }, 1500);
+                  });
+                  emitTauriEvent("sudex://request-terminal-tail", {
+                    requestId: reqId,
+                    sessionId: targetSessionId,
+                    attempt: activeSess?.attempt ?? 0,
+                    epoch: activeSess?.epoch ?? null,
+                    paneId: activeSess?.paneId ?? null,
+                    maxLines: 50,
+                  });
+                  const liveResp = await tailPromise;
+                  const tailText = liveResp.recentTail ?? null;
+                  turnLog.toolObservedTail = tailText;
+                  const readAction = {
+                    kind: "action",
+                    id: nextSudexId("item"),
+                    turnId: turn.id,
+                    assistantItemId: assistantItem.id,
+                    toolCallId: nextSudexId("tc"),
+                    toolName: "suterm_terminal_read",
+                    verb: "读取终端输出",
+                    targetLabel: activeSess?.hostName ?? "当前终端",
+                    detail: "已只读读取最新屏幕尾部",
+                    outputText: tailText ?? "",
+                    state: "succeeded",
+                    operationId: null,
+                    artifactRef: null,
+                    createdAt: Date.now(),
+                  };
+                  thread.items.push(readAction);
+                  emitSudex(threadId, { type: "itemUpserted", item: readAction });
+
+                  const finalText = `已通过只读工具观察终端：${tailText ? "成功定位输出摘录" : "空输出"}`;
+                  assistantItem.text = finalText;
+                  assistantItem.streaming = false;
+                  emitSudex(threadId, { type: "assistantDelta", turnId: turn.id, itemId: assistantItem.id, delta: finalText, text: finalText });
+                  emitSudex(threadId, { type: "itemUpserted", item: { ...assistantItem } });
+                  turn.status = "completed";
+                  turn.finishedAt = Date.now();
+                  emitSudex(threadId, { type: "turnUpdated", turn: { ...turn } });
+                  return;
+                }
+
+                if (promptStr.includes("SFTP上传") || promptStr.includes("SFTP下载")) {
+                  const isDownload = promptStr.includes("SFTP下载");
+                  const actionItem: Record<string, any> = {
+                    kind: "action",
+                    id: nextSudexId("item"),
+                    turnId: turn.id,
+                    assistantItemId: assistantItem.id,
+                    toolCallId: nextSudexId("tc"),
+                    toolName: isDownload ? "suterm_sftp_download" : "suterm_sftp_upload",
+                    verb: isDownload ? "下载远端文件" : "上传本地文件",
+                    targetLabel: isDownload
+                      ? "助手测试主机:/opt/releases/remote-log.txt → 本地受权目录"
+                      : "release.tar.gz → 助手测试主机:/opt/releases",
+                    detail: "等待用户确认传输计划",
+                    outputText: null,
+                    state: "awaitingApproval",
+                    operationId: null,
+                    artifactRef: null,
+                    createdAt: Date.now(),
+                  };
+                  const approvalId = nextSudexId("approval");
+                  const approvalItem: Record<string, any> = {
+                    kind: "approval",
+                    id: nextSudexId("item"),
+                    turnId: turn.id,
+                    approvalId,
+                    title: isDownload
+                      ? "从 助手测试主机 下载 1 项至本地受权目录"
+                      : "上传 1 个文件至 助手测试主机:/opt/releases",
+                    scopeLabel: "SFTP 受权传输队列 (rev=1)",
+                    steps: [
+                      isDownload
+                        ? "远端源路径：/opt/releases/remote-log.txt"
+                        : "本地受权文件：release.tar.gz (16 B)",
+                      "同名文件不会覆盖，提交至 SuTerm 原生 SFTP 队列执行",
+                    ],
+                    planDigest: "digest-sftp-fixture-1",
+                    decision: null,
+                    cancelled: false,
+                    createdAt: Date.now() + 1,
+                  };
+                  thread.items.push(actionItem, approvalItem);
+                  emitSudex(threadId, { type: "itemUpserted", item: { ...actionItem } });
+                  emitSudex(threadId, { type: "itemUpserted", item: { ...approvalItem } });
+
+                  const decision = await new Promise<string>(resolve => {
+                    pendingApprovals.set(approvalId, resolve);
+                  });
+
+                  if (decision === "reject") {
+                    actionItem.state = "cancelled";
+                    actionItem.detail = "用户已拒绝本次传输";
+                    emitSudex(threadId, { type: "itemUpserted", item: { ...actionItem } });
+                    assistantItem.text = "已按您的决定取消 SFTP 传输。";
+                    assistantItem.streaming = false;
+                    emitSudex(threadId, { type: "itemUpserted", item: { ...assistantItem } });
+                    turn.status = "completed";
+                    turn.finishedAt = Date.now();
+                    emitSudex(threadId, { type: "turnUpdated", turn: { ...turn } });
+                    return;
+                  }
+
+                  const opId = nextSudexId("sftp-op");
+                  actionItem.operationId = opId;
+                  actionItem.state = "queued";
+                  actionItem.detail = "已排入 SuTerm SFTP 队列，等待传输完成";
+                  actionItem.outputText = "已提交至 SuTerm SFTP 传输队列，task_ids=[task-fixture-1]";
+                  emitSudex(threadId, { type: "itemUpserted", item: { ...actionItem } });
+
+                  const reply = isDownload
+                    ? "下载批次已排入 SuTerm SFTP 受权队列。"
+                    : "上传文件已排入 SuTerm SFTP 受权队列。";
+                  assistantItem.text = reply;
+                  assistantItem.streaming = false;
+                  emitSudex(threadId, { type: "assistantDelta", turnId: turn.id, itemId: assistantItem.id, delta: reply, text: reply });
+                  emitSudex(threadId, { type: "itemUpserted", item: { ...assistantItem } });
+                  turn.status = "completed";
+                  turn.finishedAt = Date.now();
+                  emitSudex(threadId, { type: "turnUpdated", turn: { ...turn } });
+
+                  setTimeout(() => {
+                    actionItem.state = "succeeded";
+                    actionItem.detail = "已完成 SFTP 传输 (1/1)";
+                    emitSudex(threadId, { type: "itemUpserted", item: { ...actionItem } });
+                  }, 120);
+                  return;
+                }
+
+                const modelDisplay = modelLabelOf(turn.providerId, turn.modelId);
+                const replyText = promptStr.includes("排查证书")
+                  ? `[${modelDisplay}] 网关证书链正常，未发现死锁异常。`
+                  : `[${modelDisplay}] 回复：${promptStr}${attachedTail ? "（已含终端上下文）" : "（无终端上下文）"}`;
+                assistantItem.text = replyText;
+                assistantItem.streaming = false;
+                emitSudex(threadId, { type: "assistantDelta", turnId: turn.id, itemId: assistantItem.id, delta: replyText, text: replyText });
+                emitSudex(threadId, { type: "itemUpserted", item: { ...assistantItem } });
+                turn.status = "completed";
+                turn.finishedAt = Date.now();
+                emitSudex(threadId, { type: "turnUpdated", turn: { ...turn } });
+              })();
+            }, 10);
+
+            return {
+              status: "started",
+              turn: { ...turn },
+              snapshot: snapshotOf(thread),
+            };
+          }
           return null;
         },
       },
       __sshTest: {
-        calls, emit, output, controls,
+        calls, emit, output, controls, sudexTurns,
         dispatchEvent: (handler: number, payload: unknown) => callbacks.get(handler)?.({ payload }),
         releaseConnect: (sessionId: string) => pendingConnects.get(sessionId)?.(),
         releaseWrite: (sessionId: string) => pendingWrites.get(sessionId)?.(),

@@ -94,6 +94,14 @@ pub trait ToolProvider: Send + Sync {
         Err("当前工具提供方不支持绑定工作区目录".into())
     }
 
+    fn system_instructions(&self) -> Option<String> {
+        None
+    }
+
+    fn resolve_turn_context(&self, _context_label: &str) -> Option<String> {
+        None
+    }
+
     fn prepare<'a>(&'a self, call: &'a ToolCallRequest) -> BoxToolFuture<'a, PreparedAction>;
 
     fn execute<'a>(

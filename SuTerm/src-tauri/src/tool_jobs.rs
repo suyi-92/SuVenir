@@ -466,6 +466,53 @@ impl ToolJobs {
             .or_else(|| registry.sftp_completed.iter().rev().find(|(key,_)| key == id).map(|(_,c)| c.clone()))
             .ok_or_else(|| "SFTP_BATCH_RELEASED: 此连接的目录批次快照已释放".into())
     }
+    pub(crate) fn sftp_queue_overview(
+        &self,
+        id: &str,
+    ) -> Result<(Vec<crate::sftp_files::TaskView>, String, Option<crate::sftp_files::tree::View>), String> {
+        let registry = self.registry.lock().map_err(|_| "工具状态不可用")?;
+        let control = registry
+            .jobs
+            .get(id)
+            .and_then(|j| j.sftp.clone())
+            .or_else(|| {
+                registry
+                    .sftp_completed
+                    .iter()
+                    .rev()
+                    .find(|(key, _)| key == id)
+                    .map(|(_, c)| c.clone())
+            })
+            .ok_or("此连接的任务快照已释放")?;
+        Ok(control.all_tasks())
+    }
+    pub(crate) fn active_sftp_job_ids(&self) -> Vec<String> {
+        let Ok(registry) = self.registry.lock() else {
+            return Vec::new();
+        };
+        registry
+            .jobs
+            .iter()
+            .filter_map(|(id, job)| (!job.cancelled() && job.sftp.is_some()).then_some(id.clone()))
+            .collect()
+    }
+    #[cfg(test)]
+    pub(crate) fn register_sftp_for_test(&self, id: &str) -> Arc<crate::sftp_files::Control> {
+        let control = Arc::new(crate::sftp_files::Control::default());
+        let job = Job::sftp_for_test(control.clone());
+        self.registry.lock().unwrap().jobs.insert(id.to_string(), job);
+        control
+    }
+    #[cfg(test)]
+    pub(crate) fn finish_sftp_for_test(&self, id: &str) {
+        let mut registry = self.registry.lock().unwrap();
+        if let Some(job) = registry.jobs.remove(id) {
+            if let Some(ctrl) = job.sftp.clone() {
+                ctrl.invalidate();
+                registry.sftp_completed.push_back((id.to_string(), ctrl));
+            }
+        }
+    }
     #[cfg(test)]
     pub(crate) fn sftp_credit(&self,id:&str)->Option<(usize,bool)> { let registry=self.registry.lock().ok()?; let job=registry.jobs.get(id)?; let credit=job.credit.lock().ok()?; Some((credit.bytes,credit.waiting_bytes.is_some())) }
 

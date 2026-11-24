@@ -6,7 +6,7 @@ pub mod sse;
 pub mod tools;
 
 use crate::context::{
-    compile_provider_request_for_segment, compute_portable_history_hash, StoredContinuation,
+    compile_provider_request_with_context, compute_portable_history_hash, StoredContinuation,
     ADAPTER_VERSION,
 };
 use crate::credentials::{validate_endpoint, SecretStore};
@@ -103,6 +103,7 @@ pub struct SuDexRuntime {
     secrets: Arc<dyn SecretStore>,
     tools: Arc<dyn ToolProvider>,
     http: reqwest::Client,
+    http_loopback: reqwest::Client,
     seq_counter: AtomicU64,
     id_counter: AtomicU64,
     event_ring: Mutex<VecDeque<RuntimeEvent>>,
@@ -141,9 +142,17 @@ impl SuDexRuntime {
             }
         }
         let http = reqwest::Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .build()
             .map_err(|e| format!("初始化 HTTP 客户端失败：{e}"))?;
+        let http_loopback = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|e| format!("初始化本地回环 HTTP 客户端失败：{e}"))?;
         let (event_tx, _) = broadcast::channel(512);
         Ok(Arc::new(Self {
             state: Mutex::new(RuntimeCoordState {
@@ -154,12 +163,24 @@ impl SuDexRuntime {
             secrets,
             tools,
             http,
+            http_loopback,
             seq_counter: AtomicU64::new(0),
             id_counter: AtomicU64::new(1),
             event_ring: Mutex::new(VecDeque::with_capacity(EVENT_RING_CAPACITY)),
             event_tx,
             turn_done_notify: Notify::new(),
         }))
+    }
+
+    fn http_for(&self, provider: &ProviderProfile) -> &reqwest::Client {
+        let is_loopback = validate_endpoint(&provider.endpoint)
+            .map(|v| v.is_local_loopback)
+            .unwrap_or(false);
+        if is_loopback {
+            &self.http_loopback
+        } else {
+            &self.http
+        }
     }
 
     pub fn get_workspace(&self) -> WorkspaceInfo {
@@ -381,7 +402,13 @@ impl SuDexRuntime {
             (provider, key)
         };
 
-        match probe_provider(&self.http, &provider, api_key.as_deref().map(String::as_str)).await {
+        match probe_provider(
+            self.http_for(&provider),
+            &provider,
+            api_key.as_deref().map(String::as_str),
+        )
+        .await
+        {
             Ok((latency_ms, message)) => {
                 let verified_at = now_millis();
                 if let Ok(guard) = self.state.lock() {
@@ -826,16 +853,27 @@ impl SuDexRuntime {
             };
             guard.store.insert_turn(&turn_record, &row.active_segment_id)?;
 
+            let clean_context_label = input
+                .context_label
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string);
+            if let Some(ref ctx_lbl) = clean_context_label {
+                if let Some(resolved_ctx) = self.tools.resolve_turn_context(ctx_lbl) {
+                    if !resolved_ctx.trim().is_empty() {
+                        guard
+                            .store
+                            .upsert_turn_context(&row.id, &turn_id, &resolved_ctx)?;
+                    }
+                }
+            }
+
             let user_item = ConversationItem::UserMessage {
                 id: self.next_id("item"),
                 turn_id: turn_id.clone(),
                 text: prompt_text.to_string(),
-                context_label: input
-                    .context_label
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string),
+                context_label: clean_context_label,
                 created_at: now_ms,
             };
             guard.store.upsert_item(&row.id, &user_item)?;
@@ -944,6 +982,80 @@ impl SuDexRuntime {
         guard
             .load_snapshot_with_live_overlay(thread_id, self.current_seq())?
             .ok_or_else(|| format!("未找到对话：{thread_id}"))
+    }
+
+    pub fn interrupt_all_running_turns(&self) {
+        if let Ok(mut guard) = self.state.lock() {
+            for active in guard.running_turns.values() {
+                let _ = active.cancel_tx.send(true);
+            }
+            guard.thread_approvals.clear();
+        }
+    }
+
+    pub fn update_action_operation_status(
+        &self,
+        operation_id: &str,
+        state: OperationState,
+        detail: Option<String>,
+        output_text: Option<String>,
+    ) -> Result<bool, String> {
+        let mut guard = self.state.lock().map_err(|_| "运行态存储锁异常".to_string())?;
+        let Some((thread_id, turn_id, item_id)) = guard.store.get_operation_binding(operation_id)?
+        else {
+            return Ok(false);
+        };
+        let Some(mut item) = guard.store.get_item(&item_id)? else {
+            return Ok(false);
+        };
+        let mapped_state = match state {
+            OperationState::Queued => ActionState::Queued,
+            OperationState::Running => ActionState::Running,
+            OperationState::Succeeded => ActionState::Succeeded,
+            OperationState::Failed => ActionState::Failed,
+            OperationState::Cancelled => ActionState::Cancelled,
+            OperationState::Unknown => ActionState::Unknown,
+        };
+        if let ConversationItem::Action {
+            state: ref mut item_state,
+            detail: ref mut item_detail,
+            output_text: ref mut item_output,
+            ..
+        } = item
+        {
+            // Never allow a stale non-terminal tick to resurrect an already-cancelled/terminal action.
+            if matches!(
+                *item_state,
+                ActionState::Cancelled | ActionState::Succeeded | ActionState::Failed
+            ) && matches!(mapped_state, ActionState::Queued | ActionState::Running)
+            {
+                return Ok(true);
+            }
+            *item_state = mapped_state;
+            if let Some(ref d) = detail {
+                *item_detail = Some(d.clone());
+            }
+            if let Some(ref out) = output_text {
+                *item_output = Some(truncate_tool_output_utf8(out, MAX_ACTION_OUTPUT_TEXT_BYTES));
+            }
+        } else {
+            return Ok(false);
+        }
+        let now_ms = now_millis();
+        guard.store.upsert_item(&thread_id, &item)?;
+        guard.store.upsert_operation(
+            operation_id,
+            &thread_id,
+            &turn_id,
+            &item_id,
+            state,
+            detail.as_deref(),
+            now_ms,
+        )?;
+        // Allocate monotonic `seq` and append to leaf `event_ring` before releasing `self.state`
+        // so SQLite state and `RuntimeEvent` ordering are strictly serialized.
+        self.emit_event(&thread_id, RuntimeEventPayload::ItemUpserted { item });
+        Ok(true)
     }
 
     pub fn respond_approval(&self, input: RespondApprovalInput) -> Result<ThreadSnapshot, String> {
@@ -1110,11 +1222,12 @@ impl SuDexRuntime {
                     .store
                     .turn_ids_for_segment(&thread_id, &segment_id)
                     .unwrap_or_default();
+                let turn_contexts = guard.store.list_turn_contexts(&thread_id).unwrap_or_default();
                 let api_key = self.secrets.get_api_key(&provider.id).ok().flatten();
-                (snap.items, continuations, seg_turns, api_key)
+                (snap.items, continuations, seg_turns, turn_contexts, api_key)
             };
 
-            let (all_items, continuations, seg_turns, api_key) = prep;
+            let (all_items, continuations, seg_turns, turn_contexts, api_key) = prep;
             let mut prior_items = Vec::new();
             let mut current_turn_items = Vec::new();
             let mut assistant_created_at = now_millis();
@@ -1132,7 +1245,8 @@ impl SuDexRuntime {
             }
 
             let tool_specs = self.tools.tools();
-            let compiled = compile_provider_request_for_segment(
+            let sys_instructions = self.tools.system_instructions();
+            let compiled = compile_provider_request_with_context(
                 &provider,
                 &model_id,
                 &segment_id,
@@ -1141,11 +1255,13 @@ impl SuDexRuntime {
                 &continuations,
                 &tool_specs,
                 Some(&seg_turns),
+                sys_instructions.as_deref(),
+                Some(&turn_contexts),
             );
 
             let delta_item_id = step_assistant_id.clone();
             let stream_outcome = stream_provider_response(
-                &self.http,
+                self.http_for(&provider),
                 &provider,
                 api_key.as_deref().map(String::as_str),
                 &compiled.body,
@@ -1550,6 +1666,7 @@ impl SuDexRuntime {
 
                                     let turn_was_cancelled = *cancel_rx.borrow();
                                     let (
+                                        effective_op_id,
                                         final_state,
                                         op_state,
                                         bounded_output,
@@ -1559,6 +1676,23 @@ impl SuDexRuntime {
                                         artifact_out,
                                     ) = match exec_res {
                                         Ok(out) => {
+                                            let had_host_op = out
+                                                .operation_id
+                                                .as_deref()
+                                                .is_some_and(|s| !s.trim().is_empty());
+                                            let chosen_op_id = out
+                                                .operation_id
+                                                .as_deref()
+                                                .map(str::trim)
+                                                .filter(|s| !s.is_empty())
+                                                .map(str::to_string)
+                                                .unwrap_or_else(|| op_id.clone());
+                                            if turn_was_cancelled
+                                                && had_host_op
+                                                && out.state != OperationState::Cancelled
+                                            {
+                                                let _ = self.tools.cancel(&chosen_op_id).await;
+                                            }
                                             let a_state = if turn_was_cancelled
                                                 || out.state == OperationState::Cancelled
                                             {
@@ -1592,6 +1726,7 @@ impl SuDexRuntime {
                                                 (!preview.trim().is_empty()).then_some(preview)
                                             });
                                             (
+                                                chosen_op_id,
                                                 a_state,
                                                 effective_op_state,
                                                 Some(clipped_out),
@@ -1604,6 +1739,7 @@ impl SuDexRuntime {
                                         Err(err) => {
                                             if turn_was_cancelled {
                                                 (
+                                                    op_id.clone(),
                                                     ActionState::Cancelled,
                                                     OperationState::Cancelled,
                                                     Some("用户已停止，执行已中断".into()),
@@ -1615,6 +1751,7 @@ impl SuDexRuntime {
                                             } else {
                                                 let formatted_err = format!("工具执行失败：{err}");
                                                 (
+                                                    op_id.clone(),
                                                     ActionState::Failed,
                                                     OperationState::Failed,
                                                     Some(truncate_tool_output_utf8(
@@ -1644,14 +1781,17 @@ impl SuDexRuntime {
                                         diff_preview: diff_out,
                                         exit_code: exit_out,
                                         state: final_state,
-                                        operation_id: Some(op_id.clone()),
+                                        operation_id: Some(effective_op_id.clone()),
                                         artifact_ref: artifact_out,
                                         created_at: action_created_at,
                                     };
                                     if let Ok(mut guard) = self.state.lock() {
+                                        if effective_op_id != op_id {
+                                            let _ = guard.store.delete_operation(&op_id);
+                                        }
                                         let _ = guard.store.upsert_item(&thread_id, &done_action);
                                         let _ = guard.store.upsert_operation(
-                                            &op_id,
+                                            &effective_op_id,
                                             &thread_id,
                                             &turn_id,
                                             &action_item_id,
@@ -1659,11 +1799,16 @@ impl SuDexRuntime {
                                             detail_out.as_deref(),
                                             now_millis(),
                                         );
+                                        self.emit_event(
+                                            &thread_id,
+                                            RuntimeEventPayload::ItemUpserted { item: done_action },
+                                        );
+                                    } else {
+                                        self.emit_event(
+                                            &thread_id,
+                                            RuntimeEventPayload::ItemUpserted { item: done_action },
+                                        );
                                     }
-                                    self.emit_event(
-                                        &thread_id,
-                                        RuntimeEventPayload::ItemUpserted { item: done_action },
-                                    );
 
                                     if turn_was_cancelled || final_state == ActionState::Cancelled {
                                         if turn_was_cancelled {
@@ -3857,6 +4002,79 @@ mod tests {
             TurnStatus::Completed,
             "t2 error: {:?}",
             finished_t2.error
+        );
+    }
+
+    #[tokio::test]
+    async fn test_12_http_redirect_307_is_never_followed() {
+        use std::sync::atomic::AtomicBool;
+        let target_hit = Arc::new(AtomicBool::new(false));
+        let target_hit_clone = Arc::clone(&target_hit);
+
+        let target_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = target_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if target_listener.accept().await.is_ok() {
+                target_hit_clone.store(true, Ordering::SeqCst);
+            }
+        });
+
+        let redirect_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redirect_addr = redirect_listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut s, _) = redirect_listener.accept().await.unwrap();
+            let _ = read_http_request(&mut s).await;
+            let resp = format!(
+                "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{target_addr}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            s.write_all(resp.as_bytes()).await.unwrap();
+            let _ = s.shutdown().await;
+        });
+
+        let rt = SuDexRuntime::open_in_memory(Arc::new(MemorySecretStore::new()), None).unwrap();
+        let p = rt
+            .save_provider(SaveProviderInput {
+                id: Some("loop-redirect".into()),
+                name: "Loop Redirect".into(),
+                protocol: WireProtocol::OpenAiChatCompletions,
+                endpoint: format!("http://{redirect_addr}/v1/chat/completions"),
+                api_key: None,
+                clear_api_key: false,
+                models: vec![sudex_protocol::ModelOption {
+                    id: "m1".into(),
+                    label: "M1".into(),
+                }],
+                default_model: "m1".into(),
+                capabilities: None,
+            })
+            .unwrap();
+        let th = rt
+            .create_thread(CreateThreadInput {
+                title: None,
+                scope_label: None,
+                provider_id: Some(p.id),
+                model_id: Some("m1".into()),
+            })
+            .unwrap();
+        let StartTurnOutcome::Started { turn, .. } = rt
+            .start_turn(StartTurnInput {
+                thread_id: th.id,
+                client_command_id: "cmd-redir-307".into(),
+                text: "测试重定向拦截".into(),
+                context_label: None,
+            })
+            .unwrap()
+        else {
+            panic!("expected started");
+        };
+
+        let done = rt.wait_for_turn(&turn.id).await.unwrap();
+        assert_eq!(done.status, TurnStatus::Failed);
+        assert!(done.error.unwrap_or_default().contains("307"));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            !target_hit.load(Ordering::SeqCst),
+            "HTTP client must never follow 307 redirects"
         );
     }
 }

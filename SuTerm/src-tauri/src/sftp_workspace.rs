@@ -40,6 +40,67 @@ pub(crate) struct Directory {
     skipped: usize,
 }
 
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WorkspaceEntrySummary {
+    pub name: String,
+    pub kind: &'static str,
+    pub size: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WorkspaceGrantSummary {
+    pub job_id: String,
+    pub grant_id: String,
+    pub revision: u64,
+    pub path_label: String,
+    pub at_root: bool,
+    pub limited: bool,
+    pub skipped: usize,
+    pub entries: Vec<WorkspaceEntrySummary>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UploadFilePreview {
+    pub name: String,
+    pub size: u64,
+    pub local_label: String,
+    pub remote_path: String,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct UploadPreview {
+    pub job_id: String,
+    pub grant_id: String,
+    pub revision: u64,
+    pub local_directory_label: String,
+    pub remote_directory: String,
+    pub files: Vec<UploadFilePreview>,
+    pub total_bytes: u64,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DownloadPreview {
+    pub job_id: String,
+    pub grant_id: String,
+    pub revision: u64,
+    pub local_directory_label: String,
+    pub remote_paths: Vec<String>,
+    pub recoverable: bool,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DownloadEnqueuedReceipt {
+    pub batch_id: String,
+    pub local_directory_label: String,
+    pub remote_paths: Vec<String>,
+}
+
 #[derive(Clone)]
 struct Scope {
     job_id: String,
@@ -54,8 +115,8 @@ struct Slot {
     current: Option<Scope>,
 }
 
-#[derive(Default)]
-pub(crate) struct LocalWorkspace(Mutex<Slot>);
+#[derive(Clone, Default)]
+pub(crate) struct LocalWorkspace(Arc<Mutex<Slot>>);
 
 impl LocalWorkspace {
     pub(crate) fn reset(&self) {
@@ -78,6 +139,271 @@ impl LocalWorkspace {
             })
             .cloned()
             .ok_or_else(|| "本地目录已变化，请重新选择或刷新。".into())
+    }
+
+    pub(crate) fn inspect_current(
+        &self,
+        job_id: Option<&str>,
+    ) -> Result<Option<WorkspaceGrantSummary>, String> {
+        let slot = self.0.lock().map_err(|_| "本地目录授权不可用")?;
+        let Some(scope) = slot.current.as_ref() else {
+            return Ok(None);
+        };
+        if let Some(expected_job) = job_id.map(str::trim).filter(|s| !s.is_empty()) {
+            if scope.job_id != expected_job {
+                return Ok(None);
+            }
+        }
+        Ok(Some(summarize_scope(scope)))
+    }
+
+    pub(crate) fn preview_upload(
+        &self,
+        jobs: &ToolJobs,
+        job_id: &str,
+        grant_id: &str,
+        revision: u64,
+        names: &[String],
+        remote_directory: &str,
+    ) -> Result<UploadPreview, String> {
+        protocol::path(remote_directory)?;
+        if !remote_directory.starts_with('/') || names.is_empty() || names.len() > QUEUE_LIMIT {
+            return Err("请选择当前目录中1至64个普通文件和远端绝对目录。".into());
+        }
+        let scope = self.scope(job_id, grant_id, revision)?;
+        let control = jobs.sftp_control(job_id)?;
+        control.ensure_queue_ready(names.len())?;
+
+        let mut unique = HashSet::new();
+        let mut files = Vec::with_capacity(names.len());
+        let mut total_bytes: u64 = 0;
+
+        for name in names {
+            if !unique.insert(name.clone()) {
+                return Err("不能重复选择同一文件。".into());
+            }
+            let entry = scope
+                .directory
+                .entries
+                .iter()
+                .find(|entry| entry.name == *name && entry.kind == Kind::File)
+                .ok_or("请选择当前列表中的普通文件。")?;
+            let relative = join(&scope.relative, name);
+            scope
+                .grant
+                .file_unchanged(&relative, &entry.stamp)
+                .map_err(|error| error.to_string())?;
+            let remote_path = protocol::join(remote_directory, name)?;
+            let size = entry.stamp.size();
+            total_bytes = total_bytes.saturating_add(size);
+            files.push(UploadFilePreview {
+                name: name.clone(),
+                size,
+                local_label: scope.grant.label.join(&relative).display().to_string(),
+                remote_path,
+            });
+        }
+
+        Ok(UploadPreview {
+            job_id: job_id.to_owned(),
+            grant_id: grant_id.to_owned(),
+            revision,
+            local_directory_label: scope.directory.path_label.clone(),
+            remote_directory: remote_directory.to_owned(),
+            files,
+            total_bytes,
+        })
+    }
+
+    pub(crate) fn enqueue_upload(
+        &self,
+        jobs: &ToolJobs,
+        job_id: &str,
+        grant_id: &str,
+        revision: u64,
+        names: Vec<String>,
+        remote_directory: String,
+    ) -> Result<Vec<String>, String> {
+        protocol::path(&remote_directory)?;
+        if !remote_directory.starts_with('/') || names.is_empty() || names.len() > QUEUE_LIMIT {
+            return Err("请选择当前目录中1至64个普通文件和远端绝对目录。".into());
+        }
+        let scope = self.scope(job_id, grant_id, revision)?;
+        let selecting = Selecting::new(jobs.sftp_control(job_id)?)?;
+        let mut unique = HashSet::new();
+        let mut tasks = Vec::with_capacity(names.len());
+        let mut task_ids = Vec::with_capacity(names.len());
+        for name in names {
+            if !unique.insert(name.clone()) {
+                return Err("不能重复选择同一文件。".into());
+            }
+            let entry = scope
+                .directory
+                .entries
+                .iter()
+                .find(|entry| entry.name == name && entry.kind == Kind::File)
+                .ok_or("请选择当前列表中的普通文件。")?;
+            let relative = join(&scope.relative, &name);
+            let file = scope
+                .grant
+                .file(&relative, &entry.stamp)
+                .map_err(|error| error.to_string())?;
+            let mut task = Task::new(
+                protocol::join(&remote_directory, &name)?,
+                "upload",
+                Local::Upload(file),
+                Some(entry.stamp.size()),
+            );
+            task.source_label = Some(scope.grant.label.join(&relative).display().to_string());
+            task_ids.push(task.view.id.clone());
+            tasks.push(task);
+        }
+        selecting.0.files(tasks)?;
+        Ok(task_ids)
+    }
+
+    pub(crate) fn preview_download(
+        &self,
+        jobs: &ToolJobs,
+        job_id: &str,
+        grant_id: &str,
+        revision: u64,
+        remote_paths: &[String],
+        recoverable: bool,
+    ) -> Result<DownloadPreview, String> {
+        if remote_paths.is_empty() || remote_paths.len() > QUEUE_LIMIT {
+            return Err("请选择1至64个远端文件或目录。".into());
+        }
+        let scope = self.scope(job_id, grant_id, revision)?;
+        let control = jobs.sftp_control(job_id)?;
+        control.ensure_batch_ready()?;
+        scope
+            .grant
+            .verify_directory(&scope.relative, None)
+            .map_err(|error| error.to_string())?;
+
+        let mut seen_remote = HashSet::new();
+        let mut seen_local_upper = HashSet::new();
+        let mut validated_paths = Vec::with_capacity(remote_paths.len());
+        for remote in remote_paths {
+            protocol::path(remote)?;
+            if !remote.starts_with('/')
+                || remote == "/"
+                || remote.split('/').any(|v| v == "." || v == "..")
+            {
+                return Err("请选择具体远端绝对路径。".into());
+            }
+            let name = protocol::filename(remote);
+            protocol::name(name)?;
+            Grant::components(name).map_err(|error| error.to_string())?;
+            if !seen_remote.insert(remote.clone()) {
+                return Err("不能重复选择同一远端路径。".into());
+            }
+            if !seen_local_upper.insert(name.to_uppercase()) {
+                return Err("目标文件名在 Windows 下存在大小写冲突。".into());
+            }
+            let target_rel = join(&scope.relative, name);
+            if scope.grant.metadata(&target_rel).is_ok() {
+                return Err(format!(
+                    "本地受权目录中已存在同名条目「{name}」，不会覆盖已有文件或目录。"
+                ));
+            }
+            validated_paths.push(remote.clone());
+        }
+
+        Ok(DownloadPreview {
+            job_id: job_id.to_owned(),
+            grant_id: grant_id.to_owned(),
+            revision,
+            local_directory_label: scope.directory.path_label.clone(),
+            remote_paths: validated_paths,
+            recoverable,
+        })
+    }
+
+    pub(crate) fn enqueue_download(
+        &self,
+        jobs: &ToolJobs,
+        job_id: &str,
+        grant_id: &str,
+        revision: u64,
+        remote_paths: Vec<String>,
+        recoverable: bool,
+    ) -> Result<DownloadEnqueuedReceipt, String> {
+        let preview =
+            self.preview_download(jobs, job_id, grant_id, revision, &remote_paths, recoverable)?;
+        let scope = self.scope(job_id, grant_id, revision)?;
+        let selecting = Selecting::new(jobs.sftp_control(job_id)?)?;
+        let batch = tree::Batch::download_in_workspace(
+            preview.remote_paths.clone(),
+            scope.grant,
+            &scope.relative,
+            recoverable,
+        )?;
+        let batch_id = batch
+            .shared
+            .lock()
+            .map_err(|_| "目录批次状态不可用")?
+            .view
+            .id
+            .clone();
+        selecting.0.submit_batch(batch)?;
+        Ok(DownloadEnqueuedReceipt {
+            batch_id,
+            local_directory_label: preview.local_directory_label,
+            remote_paths: preview.remote_paths,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bind_for_test(
+        &self,
+        job_id: String,
+        path: std::path::PathBuf,
+        grant_id: String,
+        revision: u64,
+    ) -> Result<WorkspaceGrantSummary, String> {
+        let grant = Arc::new(Grant::open(path).map_err(|e| e.to_string())?);
+        let directory = Arc::new(scan(&grant, "", grant_id, revision)?);
+        let scope = Scope {
+            job_id,
+            grant,
+            relative: String::new(),
+            directory,
+        };
+        let summary = summarize_scope(&scope);
+        self.0.lock().unwrap().current = Some(scope);
+        Ok(summary)
+    }
+}
+
+fn summarize_scope(scope: &Scope) -> WorkspaceGrantSummary {
+    let entries = scope
+        .directory
+        .entries
+        .iter()
+        .map(|entry| {
+            let (kind, size) = match entry.kind {
+                Kind::Directory => ("directory", None),
+                Kind::File => ("file", Some(entry.stamp.size())),
+                Kind::Other => ("other", None),
+            };
+            WorkspaceEntrySummary {
+                name: entry.name.clone(),
+                kind,
+                size,
+            }
+        })
+        .collect();
+    WorkspaceGrantSummary {
+        job_id: scope.job_id.clone(),
+        grant_id: scope.directory.grant_id.clone(),
+        revision: scope.directory.revision,
+        path_label: scope.directory.path_label.clone(),
+        at_root: scope.directory.at_root,
+        limited: scope.directory.limited,
+        skipped: scope.directory.skipped,
+        entries,
     }
 }
 

@@ -11,6 +11,7 @@ interface HostHomeProps {
   recentIds: readonly string[];
   disambiguators: ReadonlyMap<string, string>;
   browseRef: Ref<HTMLButtonElement>;
+  assistantRef?: Ref<HTMLButtonElement>;
   onConnect: (host: Host) => void;
   sidebarOpen: boolean;
   browseBlocked: boolean;
@@ -19,10 +20,11 @@ interface HostHomeProps {
   onQuickConnect: () => void;
   onLocalShell: (shell?: DetectedLocalSshShell) => void;
   onRemoteDesktop: () => void;
+  onOpenAssistant?: () => void;
   onRecover?: () => void;
 }
 
-export function HostHome({ hosts, recentIds, disambiguators, browseRef, sidebarOpen, browseBlocked, onConnect, onBrowse, onCreate, onQuickConnect, onLocalShell, onRemoteDesktop, onRecover }: HostHomeProps) {
+export function HostHome({ hosts, recentIds, disambiguators, browseRef, assistantRef, sidebarOpen, browseBlocked, onConnect, onBrowse, onCreate, onQuickConnect, onLocalShell, onRemoteDesktop, onOpenAssistant, onRecover }: HostHomeProps) {
   const byId = new Map(hosts.map(host => [host.id, host]));
   const recent = recentIds.map(id => byId.get(id)).filter((host): host is Host => !!host).slice(0, 4);
   const suggested = recent.length ? recent : hosts.slice(0, 4);
@@ -42,6 +44,7 @@ export function HostHome({ hosts, recentIds, disambiguators, browseRef, sidebarO
             <Button variant="secondary" size="sm" disabled={browseBlocked} onClick={() => onLocalShell()}>本地 PowerShell</Button>
             <NewSessionMenu disabled={browseBlocked} onLocalShell={onLocalShell} />
             <Button variant="secondary" size="sm" disabled={browseBlocked} onClick={onRemoteDesktop}>远程桌面</Button>
+            {onOpenAssistant && <Button ref={assistantRef} variant="secondary" size="sm" icon="columns" disabled={browseBlocked} onClick={onOpenAssistant}>SuDex 助手</Button>}
             {!sidebarOpen && <Button ref={browseRef} disabled={browseBlocked} variant="secondary" size="sm" icon="folder" onClick={onBrowse}>浏览全部主机</Button>}
             {onRecover && <Button variant="secondary" size="sm" icon="clock" onClick={onRecover}>终端恢复</Button>}
           </div>

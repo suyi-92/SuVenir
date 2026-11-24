@@ -9,7 +9,11 @@
     "skipLibCheck": true,
     "esModuleInterop": true,
     "noEmit": true,
-    "allowImportingTsExtensions": true
+    "allowImportingTsExtensions": true,
+    "paths": {
+      "@sudex/ui": ["../SuDex/packages/ui/src/index.ts"],
+      "@sudex/ui/styles.css": ["../SuDex/packages/ui/src/styles.css"]
+    }
   },
   "include": ["src", "vite.config.ts"]
 }

@@ -150,6 +150,12 @@ impl HistoryStore {
                 value TEXT NOT NULL,
                 updated_at INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS turn_contexts (
+                turn_id TEXT PRIMARY KEY REFERENCES turns(id) ON DELETE CASCADE,
+                thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                context_text TEXT NOT NULL
+            );
             ",
         )
         .map_err(|e| format!("初始化 SQLite 表结构失败：{e}"))?;
@@ -1023,6 +1029,80 @@ impl HistoryStore {
             )
             .map_err(|e| format!("保存工具操作状态失败：{e}"))?;
         Ok(())
+    }
+
+    pub fn get_operation_binding(
+        &self,
+        op_id: &str,
+    ) -> Result<Option<(String, String, String)>, String> {
+        self.conn
+            .query_row(
+                "SELECT thread_id, turn_id, item_id FROM operations WHERE id = ?1",
+                params![op_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| format!("查询后台操作关联失败：{e}"))
+    }
+
+    pub fn delete_operation(&self, op_id: &str) -> Result<(), String> {
+        self.conn
+            .execute("DELETE FROM operations WHERE id = ?1", params![op_id])
+            .map_err(|e| format!("删除临时操作记录失败：{e}"))?;
+        Ok(())
+    }
+
+    pub fn get_item(&self, item_id: &str) -> Result<Option<ConversationItem>, String> {
+        let raw: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT payload_json FROM items WHERE id = ?1",
+                params![item_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("读取消息条目失败：{e}"))?;
+        match raw {
+            Some(json_str) => serde_json::from_str::<ConversationItem>(&json_str)
+                .map(Some)
+                .map_err(|e| format!("解析消息条目失败：{e}")),
+            None => Ok(None),
+        }
+    }
+
+    pub fn upsert_turn_context(
+        &self,
+        thread_id: &str,
+        turn_id: &str,
+        context_text: &str,
+    ) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO turn_contexts (turn_id, thread_id, context_text)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(turn_id) DO UPDATE SET context_text = excluded.context_text",
+                params![turn_id, thread_id, context_text],
+            )
+            .map_err(|e| format!("保存轮次上下文摘录失败：{e}"))?;
+        Ok(())
+    }
+
+    pub fn list_turn_contexts(
+        &self,
+        thread_id: &str,
+    ) -> Result<std::collections::HashMap<String, String>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT turn_id, context_text FROM turn_contexts WHERE thread_id = ?1")
+            .map_err(|e| format!("查询轮次上下文摘录失败：{e}"))?;
+        let rows = stmt
+            .query_map(params![thread_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|e| format!("遍历轮次上下文摘录失败：{e}"))?
+            .collect::<Result<std::collections::HashMap<_, _>, _>>()
+            .map_err(|e| format!("读取轮次上下文摘录失败：{e}"))?;
+        Ok(rows)
     }
 
     pub fn insert_continuation(&self, cont: &StoredContinuation) -> Result<(), String> {

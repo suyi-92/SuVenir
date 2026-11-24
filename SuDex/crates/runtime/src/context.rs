@@ -133,10 +133,17 @@ pub fn compute_portable_history_hash(items: &[ConversationItem]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn format_user_text(text: &str, context_label: Option<&str>) -> String {
-    match context_label {
-        Some(ctx) if !ctx.trim().is_empty() => format!("[上下文: {}]\n{}", ctx.trim(), text),
-        _ => text.to_string(),
+fn format_user_text(
+    text: &str,
+    context_label: Option<&str>,
+    context_attachment: Option<&str>,
+) -> String {
+    match context_label.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(ctx) => match context_attachment.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(att) => format!("[上下文: {ctx}]\n{att}\n\n{text}"),
+            None => format!("[上下文: {ctx}]\n{text}"),
+        },
+        None => text.to_string(),
     }
 }
 
@@ -213,7 +220,12 @@ fn try_extract_native_action<'a>(
     }
     if !matches!(
         state,
-        ActionState::Succeeded | ActionState::Failed | ActionState::Cancelled
+        ActionState::Succeeded
+            | ActionState::Failed
+            | ActionState::Cancelled
+            | ActionState::Queued
+            | ActionState::Running
+            | ActionState::Unknown
     ) {
         return None;
     }
@@ -227,7 +239,12 @@ fn try_extract_native_action<'a>(
         .filter(|s| !s.is_empty())
         .or_else(|| detail.as_deref().filter(|s| !s.is_empty()))
         .map(str::to_string)
-        .unwrap_or_else(|| format!("{verb} {target_label}: {state:?}"));
+        .unwrap_or_else(|| match state {
+            ActionState::Unknown => {
+                format!("{verb} {target_label}：执行结果待人工核实（连接或状态未确认）")
+            }
+            _ => format!("{verb} {target_label}: {state:?}"),
+        });
 
     Some((
         turn_id.as_str(),
@@ -246,6 +263,7 @@ fn try_extract_native_action<'a>(
 fn build_logical_steps<'a>(
     items: &[&'a ConversationItem],
     active_segment_turn_ids: Option<&HashSet<String>>,
+    turn_contexts: Option<&HashMap<String, String>>,
     has_tools_defined: bool,
     strip_leading_non_user: bool,
 ) -> Vec<LogicalStep<'a>> {
@@ -267,11 +285,13 @@ fn build_logical_steps<'a>(
     while idx < items.len() {
         match items[idx] {
             ConversationItem::UserMessage {
+                turn_id,
                 text,
                 context_label,
                 ..
             } => {
-                let formatted = format_user_text(text, context_label.as_deref());
+                let attachment = turn_contexts.and_then(|m| m.get(turn_id.as_str()).map(String::as_str));
+                let formatted = format_user_text(text, context_label.as_deref(), attachment);
                 if !formatted.trim().is_empty() {
                     steps.push(LogicalStep::UserText(formatted));
                 }
@@ -445,6 +465,33 @@ pub fn compile_provider_request_for_segment(
     tools: &[ToolSpec],
     active_segment_turn_ids: Option<&HashSet<String>>,
 ) -> CompiledProviderRequest {
+    compile_provider_request_with_context(
+        provider,
+        model_id,
+        active_segment_id,
+        prior_items,
+        current_turn_items,
+        continuations,
+        tools,
+        active_segment_turn_ids,
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compile_provider_request_with_context(
+    provider: &ProviderProfile,
+    model_id: &str,
+    active_segment_id: &str,
+    prior_items: &[ConversationItem],
+    current_turn_items: &[ConversationItem],
+    continuations: &[StoredContinuation],
+    tools: &[ToolSpec],
+    active_segment_turn_ids: Option<&HashSet<String>>,
+    system_instructions: Option<&str>,
+    turn_contexts: Option<&HashMap<String, String>>,
+) -> CompiledProviderRequest {
     let prior_hash = compute_portable_history_hash(prior_items);
     let matching_latest = continuations.last().filter(|cont| {
         cont.segment_id == active_segment_id
@@ -468,6 +515,8 @@ pub fn compile_provider_request_for_segment(
                     && cont.adapter_version == ADAPTER_VERSION
             });
 
+    let clean_system = system_instructions.map(str::trim).filter(|s| !s.is_empty());
+
     match provider.protocol {
         WireProtocol::OpenAiResponses => compile_openai_responses(
             model_id,
@@ -476,6 +525,8 @@ pub fn compile_provider_request_for_segment(
             matching_latest,
             tools,
             active_segment_turn_ids,
+            clean_system,
+            turn_contexts,
         ),
         WireProtocol::AnthropicMessages => compile_anthropic_messages(
             provider,
@@ -487,6 +538,8 @@ pub fn compile_provider_request_for_segment(
             continuations,
             tools,
             active_segment_turn_ids,
+            clean_system,
+            turn_contexts,
         ),
         WireProtocol::OpenAiChatCompletions => compile_chat_completions(
             provider,
@@ -498,10 +551,13 @@ pub fn compile_provider_request_for_segment(
             continuations,
             tools,
             active_segment_turn_ids,
+            clean_system,
+            turn_contexts,
         ),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compile_openai_responses(
     model_id: &str,
     prior_items: &[ConversationItem],
@@ -509,6 +565,8 @@ fn compile_openai_responses(
     matching_latest: Option<&StoredContinuation>,
     tools: &[ToolSpec],
     active_segment_turn_ids: Option<&HashSet<String>>,
+    system_instructions: Option<&str>,
+    turn_contexts: Option<&HashMap<String, String>>,
 ) -> CompiledProviderRequest {
     let has_any_action = prior_items
         .iter()
@@ -532,6 +590,7 @@ fn compile_openai_responses(
     let steps = build_logical_steps(
         &item_refs,
         active_segment_turn_ids,
+        turn_contexts,
         !tools.is_empty(),
         prev_resp_id.is_none(),
     );
@@ -620,6 +679,10 @@ fn compile_openai_responses(
         "input": input,
     });
 
+    if let Some(sys) = system_instructions {
+        body["instructions"] = json!(sys);
+    }
+
     if let Some(resp_id) = prev_resp_id {
         body["previous_response_id"] = json!(resp_id);
     }
@@ -656,6 +719,8 @@ fn compile_anthropic_messages(
     continuations: &[StoredContinuation],
     tools: &[ToolSpec],
     active_segment_turn_ids: Option<&HashSet<String>>,
+    system_instructions: Option<&str>,
+    turn_contexts: Option<&HashMap<String, String>>,
 ) -> CompiledProviderRequest {
     let mut thinking_by_item: HashMap<&str, &[AnthropicThinkingBlock]> = HashMap::new();
     if segment_chain_valid {
@@ -680,6 +745,7 @@ fn compile_anthropic_messages(
     let steps = build_logical_steps(
         &item_refs,
         active_segment_turn_ids,
+        turn_contexts,
         !tools.is_empty(),
         true,
     );
@@ -793,6 +859,10 @@ fn compile_anthropic_messages(
         "messages": messages_json,
     });
 
+    if let Some(sys) = system_instructions {
+        body["system"] = json!(sys);
+    }
+
     if !tools.is_empty() {
         let mapped_tools: Vec<Value> = tools
             .iter()
@@ -838,6 +908,8 @@ fn compile_chat_completions(
     continuations: &[StoredContinuation],
     tools: &[ToolSpec],
     active_segment_turn_ids: Option<&HashSet<String>>,
+    system_instructions: Option<&str>,
+    turn_contexts: Option<&HashMap<String, String>>,
 ) -> CompiledProviderRequest {
     let mut reasoning_by_item: HashMap<&str, &str> = HashMap::new();
     if segment_chain_valid {
@@ -866,11 +938,18 @@ fn compile_chat_completions(
     let steps = build_logical_steps(
         &item_refs,
         active_segment_turn_ids,
+        turn_contexts,
         !tools.is_empty(),
         true,
     );
 
     let mut messages: Vec<Value> = Vec::new();
+    if let Some(sys) = system_instructions {
+        messages.push(json!({
+            "role": "system",
+            "content": sys,
+        }));
+    }
     let mut reused = false;
 
     for step in steps {
@@ -1510,5 +1589,196 @@ mod tests {
         assert_eq!(ds_msgs[2]["tool_call_id"], "call_edit_1");
         assert_eq!(ds_msgs[3]["role"], "tool");
         assert_eq!(ds_msgs[3]["tool_call_id"], "call_edit_2");
+    }
+
+    #[test]
+    fn async_queued_running_and_unknown_actions_stay_grouped_across_all_three_protocols() {
+        let tools = vec![ToolSpec {
+            name: "sftp_transfer".into(),
+            description: "transfer".into(),
+            input_schema: serde_json::json!({ "type": "object" }),
+        }];
+        let mut seg_turns = HashSet::new();
+        seg_turns.insert("turn-async".to_string());
+
+        let step_items = vec![
+            ConversationItem::UserMessage {
+                id: "u-async".into(),
+                turn_id: "turn-async".into(),
+                text: "批量传输三个文件".into(),
+                context_label: None,
+                created_at: 1,
+            },
+            ConversationItem::AssistantMessage {
+                id: "asst-async".into(),
+                turn_id: "turn-async".into(),
+                text: "已提交三项任务".into(),
+                provider_id: "p1".into(),
+                model_id: "m1".into(),
+                streaming: false,
+                interrupted: false,
+                created_at: 2,
+            },
+            ConversationItem::Action {
+                id: "act-q".into(),
+                turn_id: "turn-async".into(),
+                assistant_item_id: Some("asst-async".into()),
+                tool_call_id: "call_q".into(),
+                tool_name: Some("sftp_transfer".into()),
+                arguments_json: Some("{\"file\":\"a.bin\"}".into()),
+                verb: "上传".into(),
+                target_label: "a.bin".into(),
+                detail: Some("排队中".into()),
+                output_text: None,
+                diff_preview: None,
+                exit_code: None,
+                state: ActionState::Queued,
+                operation_id: Some("op-q".into()),
+                artifact_ref: None,
+                created_at: 3,
+            },
+            ConversationItem::Action {
+                id: "act-u".into(),
+                turn_id: "turn-async".into(),
+                assistant_item_id: Some("asst-async".into()),
+                tool_call_id: "call_u".into(),
+                tool_name: Some("sftp_transfer".into()),
+                arguments_json: Some("{\"file\":\"b.bin\"}".into()),
+                verb: "上传".into(),
+                target_label: "b.bin".into(),
+                detail: None,
+                output_text: None,
+                diff_preview: None,
+                exit_code: None,
+                state: ActionState::Unknown,
+                operation_id: Some("op-u".into()),
+                artifact_ref: None,
+                created_at: 4,
+            },
+            ConversationItem::Action {
+                id: "act-r".into(),
+                turn_id: "turn-async".into(),
+                assistant_item_id: Some("asst-async".into()),
+                tool_call_id: "call_r".into(),
+                tool_name: Some("sftp_transfer".into()),
+                arguments_json: Some("{\"file\":\"c.bin\"}".into()),
+                verb: "上传".into(),
+                target_label: "c.bin".into(),
+                detail: Some("传输中".into()),
+                output_text: None,
+                diff_preview: None,
+                exit_code: None,
+                state: ActionState::Running,
+                operation_id: Some("op-r".into()),
+                artifact_ref: None,
+                created_at: 5,
+            },
+        ];
+
+        // 1. Anthropic Messages: single assistant message with 1 thinking block (never duplicated!) + 3 tool_use + 3 tool_result
+        let claude = ProviderProfile {
+            id: "p1".into(),
+            name: "Claude".into(),
+            protocol: WireProtocol::AnthropicMessages,
+            endpoint: "https://api.anthropic.com/v1/messages".into(),
+            has_api_key: true,
+            is_local_loopback: false,
+            models: Vec::new(),
+            default_model: "m1".into(),
+            external_consent_granted: true,
+            verified_at: None,
+            capabilities: ModelCapabilities::default(),
+        };
+        let claude_cont = vec![StoredContinuation {
+            id: "c-async".into(),
+            thread_id: "th-async".into(),
+            turn_id: "turn-async".into(),
+            assistant_item_id: Some("asst-async".into()),
+            segment_id: "seg-a".into(),
+            provider_id: "p1".into(),
+            endpoint: "https://api.anthropic.com/v1/messages".into(),
+            protocol: WireProtocol::AnthropicMessages,
+            model_id: "m1".into(),
+            adapter_version: ADAPTER_VERSION.into(),
+            history_prefix_hash: compute_portable_history_hash(&[]),
+            data: ContinuationData {
+                anthropic_thinking: vec![AnthropicThinkingBlock {
+                    thinking: "规划三文件传输".into(),
+                    signature: "sig_async_1".into(),
+                }],
+                ..Default::default()
+            },
+            created_at: 2,
+        }];
+        let c_req = compile_provider_request_for_segment(
+            &claude,
+            "m1",
+            "seg-a",
+            &[],
+            &step_items,
+            &claude_cont,
+            &tools,
+            Some(&seg_turns),
+        );
+        let c_msgs = c_req.body["messages"].as_array().unwrap();
+        assert_eq!(c_msgs.len(), 3, "must stay grouped into [user, 1 assistant, 1 user]");
+        let c_asst = c_msgs[1]["content"].as_array().unwrap();
+        assert_eq!(c_asst.iter().filter(|b| b["type"] == "thinking").count(), 1);
+        assert_eq!(c_asst.iter().filter(|b| b["type"] == "tool_use").count(), 3);
+        let c_results = c_msgs[2]["content"].as_array().unwrap();
+        assert_eq!(c_results.len(), 3);
+        assert!(c_results[1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("待人工核实"));
+
+        // 2. OpenAI Responses: 3 function_call + 3 function_call_output
+        let openai = ProviderProfile {
+            protocol: WireProtocol::OpenAiResponses,
+            endpoint: "https://api.openai.com/v1/responses".into(),
+            ..claude.clone()
+        };
+        let o_req = compile_provider_request_for_segment(
+            &openai,
+            "m1",
+            "seg-a",
+            &[],
+            &step_items,
+            &[],
+            &tools,
+            Some(&seg_turns),
+        );
+        let o_input = o_req.body["input"].as_array().unwrap();
+        assert_eq!(
+            o_input.iter().filter(|i| i["type"] == "function_call").count(),
+            3
+        );
+        assert_eq!(
+            o_input
+                .iter()
+                .filter(|i| i["type"] == "function_call_output")
+                .count(),
+            3
+        );
+
+        // 3. OpenAI Chat Completions: 1 assistant with 3 tool_calls + 3 role:"tool"
+        let chat = ProviderProfile {
+            protocol: WireProtocol::OpenAiChatCompletions,
+            endpoint: "https://api.deepseek.com/chat/completions".into(),
+            ..claude
+        };
+        let ch_req = compile_provider_request_for_segment(
+            &chat,
+            "m1",
+            "seg-a",
+            &[],
+            &step_items,
+            &[],
+            &tools,
+            Some(&seg_turns),
+        );
+        let ch_msgs = ch_req.body["messages"].as_array().unwrap();
+        assert_eq!(ch_msgs.len(), 5, "[user, 1 assistant, tool_q, tool_u, tool_r]");
+        assert_eq!(ch_msgs[1]["tool_calls"].as_array().unwrap().len(), 3);
     }
 }

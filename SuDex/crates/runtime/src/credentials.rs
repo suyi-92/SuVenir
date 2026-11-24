@@ -17,6 +17,9 @@ pub fn validate_endpoint(raw: &str) -> Result<ValidatedEndpoint, String> {
     if trimmed.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
         return Err("接口地址不能包含空白或控制字符".into());
     }
+    if trimmed.contains('\\') {
+        return Err("接口地址不允许包含反斜杠 (\\)".into());
+    }
 
     let (scheme, rest) = if let Some(rest) = trimmed.strip_prefix("https://") {
         ("https", rest)
@@ -74,7 +77,33 @@ pub fn validate_endpoint(raw: &str) -> Result<ValidatedEndpoint, String> {
         return Err("接口地址主机名不能为空".into());
     }
 
-    let host_lower = host.to_ascii_lowercase();
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|e| format!("接口地址 URL 格式无效：{e}"))?;
+    if parsed.scheme() != scheme {
+        return Err("接口地址协议头不一致".into());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("接口地址不允许包含用户名或口令信息".into());
+    }
+    if parsed.port() == Some(0) {
+        return Err("接口地址端口号不能为 0".into());
+    }
+    if parsed
+        .query()
+        .is_some_and(|q| q.chars().any(|c| c.is_control() || c == '\\'))
+        || parsed
+            .fragment()
+            .is_some_and(|f| f.chars().any(|c| c.is_control() || c == '\\'))
+    {
+        return Err("接口地址查询参数或锚点包含非法字符".into());
+    }
+    let parsed_host = parsed
+        .host_str()
+        .ok_or_else(|| "接口地址缺少有效主机名".to_string())?;
+    let host_lower = parsed_host.to_ascii_lowercase();
+    if host_lower != host.to_ascii_lowercase() {
+        return Err("接口地址主机名格式异常".into());
+    }
     let is_local_loopback = matches!(host_lower.as_str(), "localhost" | "127.0.0.1" | "[::1]");
 
     if scheme == "http" && !is_local_loopback {
@@ -459,6 +488,10 @@ mod tests {
         assert!(validate_endpoint("http://api.openai.com/v1/responses").is_err());
         assert!(validate_endpoint("http://localhost.evil.com/v1").is_err());
         assert!(validate_endpoint("http://localhost@evil.com/v1").is_err());
+        assert!(validate_endpoint("https://user:pass@api.openai.com/v1").is_err());
+        assert!(validate_endpoint("https://evil.com\\@127.0.0.1/v1").is_err());
+        assert!(validate_endpoint("https://api.openai.com\\v1\\responses").is_err());
+        assert!(validate_endpoint("https://api.openai.com/v1?x=\x07").is_err());
     }
 
     #[cfg(windows)]

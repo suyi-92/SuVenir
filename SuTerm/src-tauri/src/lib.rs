@@ -2,7 +2,7 @@ mod port_forward;
 mod ssh;
 mod startup;
 mod config_webdav;
-mod ai_assistant;
+mod sudex_host;
 mod sftp_protocol;
 mod sftp_files;
 mod sftp_drop;
@@ -118,6 +118,9 @@ pub fn run() {
                 webview.state::<terminal_transfer::TerminalTransfers>().shutdown();
                 webview.state::<terminal_recording::TerminalRecordings>().shutdown();
                 webview.state::<terminal_actions::TerminalActions>().reset_page();
+                if let Some(sudex) = webview.try_state::<sudex_host::SuDexHost>() {
+                    sudex.reset_page();
+                }
             } else if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                 native_windows::child_reloading(webview.app_handle(), webview.label());
             }
@@ -134,6 +137,8 @@ pub fn run() {
             let recording_path = std::env::var_os("SUTERM_RECORDING_PATH").map(std::path::PathBuf::from)
                 .map(Ok).unwrap_or_else(|| app.path().app_data_dir().map(|p|p.join("terminal-recordings-v1.sqlite3")).map_err(|e|e.to_string()));
             app.state::<terminal_recording::TerminalRecordings>().configure(recording_path);
+            let sudex = sudex_host::SuDexHost::init(app)?;
+            app.manage(sudex);
             let _main = startup::create_main_window(app.handle())?;
             #[cfg(windows)]
             context_menu::install(&_main);
@@ -160,7 +165,26 @@ pub fn run() {
             startup::workbench_titlebar_bounds,
             config_webdav::config_webdav_fetch,
             config_webdav::config_webdav_publish,
-            ai_assistant::assistant_chat_complete,
+            sudex_host::sudex_list_threads,
+            sudex_host::sudex_history_overview,
+            sudex_host::sudex_search_history,
+            sudex_host::sudex_create_thread,
+            sudex_host::sudex_open_thread,
+            sudex_host::sudex_delete_thread,
+            sudex_host::sudex_start_turn,
+            sudex_host::sudex_interrupt_turn,
+            sudex_host::sudex_respond_approval,
+            sudex_host::sudex_get_workspace,
+            sudex_host::sudex_set_workspace,
+            sudex_host::sudex_select_model,
+            sudex_host::sudex_grant_external_destination,
+            sudex_host::sudex_list_providers,
+            sudex_host::sudex_save_provider,
+            sudex_host::sudex_delete_provider,
+            sudex_host::sudex_test_provider,
+            sudex_host::sudex_events_after,
+            sudex_host::sudex_sync_workbench_context,
+            sudex_host::sudex_provide_terminal_tail,
             terminal_clipboard::terminal_read_clipboard,
             terminal_clipboard::terminal_write_clipboard,
             terminal_links::open_terminal_link,

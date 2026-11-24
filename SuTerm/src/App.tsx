@@ -121,10 +121,11 @@ import {
   repairHostStorage,
   type HostMutation,
 } from "./host-storage";
+import { SuDexDrawer } from "./SuDexDrawer";
+import { readSudexOpenPreference, saveSudexOpenPreference, sudexOpenPreferenceKey } from "./sudex-client";
 
 const ConfigBackup = lazy(() => import("./ConfigBackup").then(module => ({ default: module.ConfigBackup })));
 const RemoteDesktop = lazy(() => import("./RemoteDesktop").then(module => ({ default: module.RemoteDesktop })));
-const AiAssistant = lazy(() => import("./AiAssistant").then(module => ({ default: module.AiAssistant })));
 const ExtensionCatalog = lazy(() => import("./ExtensionCatalog"));
 
 interface Session extends SessionSnapshot {
@@ -400,7 +401,20 @@ function Workbench() {
   const [hostDialog, setHostDialog] = useState(false);
   const [configBackupEntry, setConfigBackupEntry] = useState<HTMLElement | null>(null);
   const [remoteDesktop, setRemoteDesktop] = useState<{ host: string } | null>(null);
-  const [assistantTarget, setAssistantTarget] = useState<{ sessionId: string; attempt: number; paneId?: string } | null>(null);
+  const [sudexOpen, setSudexOpen] = useState<boolean>(() => readSudexOpenPreference());
+  const [sudexMounted, setSudexMounted] = useState<boolean>(() => sudexOpen);
+  useEffect(() => {
+    if (sudexOpen) setSudexMounted(true);
+  }, [sudexOpen]);
+  useEffect(() => {
+    function syncSudexPreference(event: StorageEvent) {
+      if (event.key === null || event.key === sudexOpenPreferenceKey) {
+        setSudexOpen(readSudexOpenPreference());
+      }
+    }
+    window.addEventListener("storage", syncSudexPreference);
+    return () => window.removeEventListener("storage", syncSudexPreference);
+  }, []);
   const [extensionCatalogOpen, setExtensionCatalogOpen] = useState(false);
   const [hostDetails, setHostDetails] = useState<"sources" | "preferences" | null>(null);
   const [hostSourceError, setHostSourceError] = useState("");
@@ -491,6 +505,7 @@ function Workbench() {
   }, [pendingHostDiagnostic,hostDialog,nativeWindows.mainModal,modalToolBlocked]);
   const hostSearch = useRef<HTMLDivElement>(null);
   const browseHostsButton = useRef<HTMLButtonElement>(null);
+  const homeSudexButton = useRef<HTMLButtonElement>(null);
   const [terminalSearchId, setTerminalSearchId] = useState<string | null>(null);
   const [terminalSearchFocus, setTerminalSearchFocus] = useState(0);
   const pasteGeneration = useRef(0);
@@ -1141,7 +1156,7 @@ function Workbench() {
         || target.closest('.terminal-emulator, [role="dialog"], [role="alertdialog"], [data-ui-popover-content], [role="listbox"], [role="option"], [role="menu"], [role="menuitem"]')) return;
       const action = resolveTerminalShortcut(event);
       if (!action || action === "paste" || action === "copy") return;
-      if (action !== "focus-actions" && target.closest('.tool-sidebar, .command-sidebar, input, textarea, select, [contenteditable="true"], [role="combobox"]')) return;
+      if (action !== "focus-actions" && action !== "toggle-sudex" && target.closest('.tool-sidebar, .command-sidebar, .sudex-drawer, input, textarea, select, [contenteditable="true"], [role="combobox"]')) return;
       event.preventDefault();
       shortcutHandler.current(action);
     };
@@ -2163,10 +2178,59 @@ function Workbench() {
     if (commandInput && activeId === commandInput.sessionId) focusSession(commandInput.sessionId);
   }
 
+  function updateSudexDrawer(nextOpen: boolean, focusComposer = false) {
+    if (modalToolBlocked || nativeWorkbenchBlocked) return;
+    const wasFocusInsideDrawer =
+      document.activeElement instanceof HTMLElement &&
+      Boolean(document.activeElement.closest("#sudex-panel"));
+    if (nextOpen) setSudexMounted(true);
+    setSudexOpen(nextOpen);
+    saveSudexOpenPreference(nextOpen);
+    if (nextOpen) {
+      if (focusComposer) {
+        scheduleFocus(() => {
+          const composer = document.querySelector<HTMLElement>('[data-testid="sudex-composer-input"]');
+          if (composer && composer.getClientRects().length) {
+            composer.focus({ preventScroll: true });
+            return;
+          }
+          const fallbackControl = document.querySelector<HTMLElement>(
+            '#sudex-panel :is(input, textarea, select, button):not(:disabled)',
+          );
+          fallbackControl?.focus({ preventScroll: true });
+        });
+      }
+    } else if (filesWorkspaceActive) {
+      scheduleFocus(() => {
+        const sftpPanel = document.getElementById("sftp-panel");
+        const target =
+          sftpPanel?.querySelector<HTMLElement>(
+            'button:not(:disabled), input:not(:disabled), [tabindex="0"]',
+          ) ?? sftpPanel;
+        target?.focus({ preventScroll: true });
+      });
+    } else if (activeId) {
+      focusSession(activeId);
+    } else if (wasFocusInsideDrawer) {
+      scheduleFocus(() => {
+        const homeBtn =
+          homeSudexButton.current?.isConnected && homeSudexButton.current.getClientRects().length
+            ? homeSudexButton.current
+            : null;
+        (homeBtn ?? commandTrigger.current)?.focus({ preventScroll: true });
+      });
+    }
+  }
+
+  function toggleSudexDrawer(focusComposer = false) {
+    updateSudexDrawer(!sudexOpen, focusComposer);
+  }
+
   function runTerminalAction(action: TerminalAction, sessionId: string | null) {
     if (nativeWindows.mainBlocked) return;
     if (action === "new-session") { chooseHost(); return; }
     if (action === "focus-actions") { openTerminalCommands(); return; }
+    if (action === "toggle-sudex") { toggleSudexDrawer(true); return; }
     if (action === "next-tab" || action === "previous-tab") {
       if (!workspaceTabs.length) return;
       const index = workspaceTabs.findIndex(tab => tab.id === workspace.activeTabId);
@@ -2246,7 +2310,7 @@ function Workbench() {
   groups={[...(active ? [{ label: "会话与连接", items: [
     { id: "compose", label: "编辑命令", disabled: active.status !== "connected", reason: "终端连接后可用", onSelect: () => openCommandInput(active.id) },
     { id: "compose-dock", label: "打开底部命令栏", disabled: active.status !== "connected", reason: "终端连接后可用", onSelect: () => openCommandInput(active.id, true) },
-    { id: "assistant", label: "AI 助手", onSelect: () => setAssistantTarget({ sessionId: active.id, attempt: active.attempt, paneId: activeRuntime?.getActivePaneId() }) },
+    { id: "assistant", label: "SuDex 助手", keywords: "AI 助手 对话 模型 Codex Claude GPT DeepSeek", onSelect: () => updateSudexDrawer(true, true) },
     { id: "extensions", label: "扩展市场", onSelect: () => setExtensionCatalogOpen(true) },
     { id: "tab-scope", label: tabsForActiveHost ? "显示全部会话" : "只显示当前主机的会话", onSelect: () => setTabsForActiveHost(!tabsForActiveHost) },
     { id: "snippets", label: "命令片段", onSelect: openCommandLibrary },
@@ -2302,6 +2366,7 @@ function Workbench() {
     id: `host-tool-${kind}`, label: toolNames[kind], disabled: modalToolBlocked,
     onSelect: () => openForegroundTool(kind, commandSource.current)
   })) }, { label: "工作台", items: [
+    ...(!active ? [{ id: "workbench-assistant", label: "SuDex 助手", keywords: "AI 助手 对话 模型 Codex Claude GPT DeepSeek", onSelect: () => updateSudexDrawer(true, true) }] : []),
     { id: "workbench-quick", label: "快速连接 SSH", onSelect: () => chooseHost() },
     { id: "workbench-host", label: "新建主机", onSelect: () => openHost() },
     { id: "workbench-shell", label: "本地 PowerShell", onSelect: () => openLocalShell() },
@@ -2338,6 +2403,22 @@ function Workbench() {
             工作台命令
           </Button>
           {commandPicker}
+        </div>
+        <div className="workbench-titlebar-actions">
+          <Tooltip content="SuDex 助手 (Ctrl+Shift+I)">
+            <IconButton
+              icon="columns"
+              label="SuDex 助手"
+              size="sm"
+              variant="ghost"
+              aria-controls="sudex-panel"
+              aria-expanded={sudexOpen}
+              aria-pressed={sudexOpen}
+              disabled={workbenchControlsDisabled}
+              onClick={() => toggleSudexDrawer(false)}
+              data-testid="suterm-sudex-toggle"
+            />
+          </Tooltip>
         </div>
       </WorkbenchTitlebar>
       <div className="workbench-body" ref={workbenchBody}>
@@ -2455,6 +2536,7 @@ function Workbench() {
             return missingHostMessage(id);
           }} onScan={() => void scanSshEnvironment()} />
         {sidebar && !filesWorkspaceActive && <SidebarResizeHandle key={sidebar} panelId={sidebar === "hosts" ? "connection-panel" : sidebar + "-panel"}
+          rightInsetOpen={sudexOpen}
           onResizingChange={resizing => sessionManager.setResizing(resizing, "sidebar")} />}
         <div className="workspace-content" hidden={filesWorkspaceActive}>
           {(active || automationRunning) && <header className="workspace-topbar" data-automation-running={automationRunning || undefined}>
@@ -2556,12 +2638,14 @@ function Workbench() {
                 recentIds={recentHostIds}
                 disambiguators={hostLabels}
                 browseRef={browseHostsButton}
+                assistantRef={homeSudexButton}
                 sidebarOpen={connectionsOpen}
                 browseBlocked={modalToolBlocked}
                 onBrowse={() => chooseHost()}
                 onQuickConnect={() => chooseHost()}
                 onLocalShell={openLocalShell}
                 onRemoteDesktop={() => setRemoteDesktop({ host: "" })}
+                onOpenAssistant={() => updateSudexDrawer(true, false)}
                 onConnect={host => { const existing = hostSessions.get(host.id); if (existing) selectSession(existing.id); else connect(host); }}
                 onCreate={() => openHost()}
                 onRecover={hasRecoverableSession ? () => setRecoveryOpen(true) : undefined}
@@ -2695,19 +2779,22 @@ function Workbench() {
             {commandInput?.docked && commandInputView}
           </main>
         </div>
+        {sudexMounted && (
+          <SuDexDrawer
+            open={sudexOpen}
+            activeSessionId={activeId}
+            activeScopeLabel={active && active.status === "connected" && active.attempt >= 0 ? `@${active.host.name}` : ""}
+            sessionManager={sessionManager}
+            sftpManager={sftpManager}
+            onClose={() => updateSudexDrawer(false, false)}
+          />
+        )}
       </div>
       <Suspense fallback={null}>
         {configBackupEntry && <ConfigBackup open onOpenChange={open => { if (!open) closeConfigBackup(); }} onRestored={setHostStorage} />}
         {remoteDesktop && <RemoteDesktop initialHost={remoteDesktop.host} onClose={() => setRemoteDesktop(null)} />}
         {extensionCatalogOpen && <ExtensionCatalog repository={commandRepository} onClose={() => setExtensionCatalogOpen(false)}
           onOpenCommands={() => { setExtensionCatalogOpen(false); openCommandLibrary(); }} />}
-        {assistantTarget && <AiAssistant open onOpenChange={open => { if (!open) setAssistantTarget(null); }}
-          readTerminalSummary={() => {
-            const runtime = sessionManager.get(assistantTarget.sessionId);
-            if (!runtime || runtime.getSnapshot().attempt !== assistantTarget.attempt
-              || runtime.getActivePaneId() !== assistantTarget.paneId) throw new Error("原终端已变化，请重新打开助手。");
-            return runtime.readAssistantTail();
-          }} />}
       </Suspense>
       <Dialog ref={commandWindowRef} nativeKind="shell-commands" nativeSource={commandPopupIntent ?? (active ? `${active.id}:${active.attempt}:${activeRuntime?.getActivePaneId() ?? ""}:${active.shellIntegration?.binding.channelId ?? active.channelId ?? ""}:${active.shellIntegration?.binding.generation ?? ""}` : "")}
         open={commandWindowVisible} onOpenChange={open => { if (!open) (commandEditor?.close ?? closeCommandWindow)(); }}
